@@ -32,6 +32,19 @@ try {
 } catch (e) {
     print(e.type)
 }
+// The review of 2.2: a block's errors don't suggest passing a native pointer in.
+try {
+    @py { print(p) }
+} catch (e) {
+    print(e.type, "|", e.hint)
+}
+try {
+    @py {
+        @import { p } from v2
+    }
+} catch (e) {
+    print(e.type + ": " + e.message)
+}
 // A native function is a V2 function like any other: Python gets one it can call.
 let back = keep(abs)
 print(back == abs, @py(f: abs) { f(-5) })

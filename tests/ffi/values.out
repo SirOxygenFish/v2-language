@@ -5,4 +5,4 @@ handle true true true
 true true true
 0
 3
-true func <func abs (native)>
+true func <func abs (extern)>

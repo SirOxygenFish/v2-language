@@ -32,6 +32,9 @@ pub struct Param {
     pub name: Option<Rc<str>>,
     /// Only for compiled-block string parameters (`std::string`, `&str`, `String`, 15.3).
     pub non_null: bool,
+    /// A non-const `char*`, `unsigned char*` (also through `CHAR`, `BYTE`, `LPSTR`): a buffer the
+    /// function may write, which a V2 str can't be (16.5's message says what to declare).
+    pub char_buffer: bool,
 }
 
 /// A function signature read from C declarations.

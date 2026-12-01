@@ -35,8 +35,9 @@ pub struct HandleRef {
 /// releases) is ever sent for them.
 pub const NATIVE: usize = usize::MAX;
 
-/// What every operation on a native pointer raises (16.6).
-const NATIVE_OPS: &str = "native pointers support no operations — pass them to extern functions";
+/// What every operation on a native pointer raises (16.6), and the hint wherever a message would
+/// otherwise suggest a block or `to_v2` for a handle.
+pub const NATIVE_OPS: &str = "native pointers support no operations — pass them to extern functions";
 
 impl HandleRef {
     /// For a value that `to_v2` can't make data of (a date, a Decimal), the block that can, as

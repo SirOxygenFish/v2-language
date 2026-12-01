@@ -8,6 +8,8 @@ extern "c" as c {
     unsigned long long strtoull(const char* s, char** end, int base);
     const char* strchr(const char* s, int c);
     char* strcpy(char* dst, const char* src);
+    char* strcat(CHAR* dst, const char* src);
+    char* strncpy(LPSTR dst, const char* src, size_t n);
 }
 extern "m" {
     float sqrtf(float x);
@@ -30,6 +32,9 @@ show(func() => c.malloc(-1))
 show(func() => sqrtf(1e39))
 show(func() => cos("0"))
 show(func() => c.strcpy("x", "y"))
+// The review of 2.2: also through Windows' typedefs (16.3).
+show(func() => c.strcat("x", "y"))
+show(func() => c.strncpy("x", "y", 1))
 show(func() => c.free(5))
 show(func() => c.strtoull("18446744073709551615", null, 10))
 show(func() => c.strchr("é", 169))

@@ -85,6 +85,9 @@ impl Interp {
         // A signal that cut the call short (a C sleep returns early): the next statement doesn't
         // run (6.5).
         crate::engines::process::stop_if_interrupted();
+        if super::call::flush_due() {
+            self.out.flush_or_stop();
+        }
         r.map_err(|flow| self.raise(flow, at))
     }
 }

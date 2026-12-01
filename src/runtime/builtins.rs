@@ -218,6 +218,9 @@ fn same_stream() -> bool {
 pub fn write_pending(wait: Duration) {
     let (done, finished) = std::sync::mpsc::channel();
     let writer = crate::engines::process::spawn_helper(std::thread::Builder::new(), move || {
+        // What native code still buffers, too (16.7): from this thread, as a native call the
+        // interpreter thread is still in may hold C's stdout lock, which `wait` bounds.
+        let _ = crate::ffi::call::flush_native();
         let mut pending = lock(&PENDING);
         if !pending.is_empty() {
             let _ = raw_stdout().write_all(&pending);
@@ -313,7 +316,9 @@ impl Out {
     /// Bytes as they are (`write_file("/dev/stdout", b"…")`, 5.10).
     pub fn write_bytes(&mut self, s: &[u8]) -> Exec<()> {
         // What native code printed comes first (16.7).
-        crate::ffi::call::flush_native();
+        if let Err(e) = crate::ffi::call::flush_native() {
+            return self.raise(Err(e));
+        }
         let mut pending = lock(self.pending);
         pending.extend_from_slice(s);
         if !self.tty && pending.len() < OUT_BUFFER && self.flushed.elapsed() < OUT_HOLD {
@@ -329,7 +334,7 @@ impl Out {
     }
 
     pub fn flush(&mut self) -> std::io::Result<()> {
-        crate::ffi::call::flush_native();
+        crate::ffi::call::flush_native()?;
         let r = drain(&mut *self.w, &mut lock(self.pending));
         self.flushed = std::time::Instant::now();
         r
@@ -1549,7 +1554,10 @@ fn input(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
     // Echo goes off before the prompt shows, so nothing typed after it is shown. A failed write
     // turns it back on before it is reported: a reader that went away ends the run at once.
     let quiet = if echo { None } else { EchoOff::start() };
-    crate::ffi::call::flush_native();
+    if let Err(e) = crate::ffi::call::flush_native() {
+        drop(quiet);
+        return it.out.raise(Err(e)).map(|()| Value::Null);
+    }
     lock(it.out.pending).extend_from_slice(prompt.as_bytes());
     if let Err(e) = it.out.flush() {
         drop(quiet);
@@ -2061,7 +2069,9 @@ fn null_number(f: &str) -> Flow {
 pub(crate) fn number_error<T>(message: &str, h: &crate::engines::handles::HandleRef, int: bool) -> Exec<T> {
     let tag = &*h.tag;
     let js = matches!(tag, "js" | "ts");
-    let hint = if int && h.big_int() {
+    let hint = if h.is_native() {
+        crate::engines::handles::NATIVE_OPS.to_string()
+    } else if int && h.big_int() {
         let (digits, float) = if js { ("h.toString()", "Number(h)") } else { ("str(h)", "float(h)") };
         format!("this integer needs more than 64 bits, which V2's int doesn't have: keep the math in the block, or use @{tag}(h) {{ {digits} }} for its digits or @{tag}(h) {{ {float} }}")
     } else {

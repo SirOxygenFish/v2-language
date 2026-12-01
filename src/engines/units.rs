@@ -117,6 +117,10 @@ fn hint_v2_variable(b: &EngineBlock, env: &Env, e: &ErrorValue) {
         crate::runtime::value::Value::Func(f) if matches!(&**f, crate::runtime::value::Callable::Closure { .. }) => {
             format!("'{name}' is a V2 function, and blocks don't see V2's names: import it in the block, @import {{ {name} }} from v2, or pass it in, @{tag}({name}) {{ ... }}")
         }
+        // A native pointer goes only to extern functions (16.6): a block can't have it.
+        crate::runtime::value::Value::Handle(h) if h.is_native() => {
+            format!("'{name}' is a native pointer, and native pointers go only to extern functions, not to blocks")
+        }
         // What the file imported from a language: the block imports it its own way.
         crate::runtime::value::Value::Func(_) | crate::runtime::value::Value::Handle(_) => {
             format!("'{name}' is a name V2 imported, and blocks don't see V2's names: import it in the block, as its language does, or pass it in, @{tag}({name}) {{ ... }}")

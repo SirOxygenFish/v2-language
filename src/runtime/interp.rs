@@ -2239,7 +2239,8 @@ impl Interp {
             Callable::Builtin(def) => out.push_str(&format!("<builtin {}>", def.name)),
             Callable::Proxy { session, name, .. } => out.push_str(&format!("<func {name} ({})>", self.sessions[*session].key)),
             Callable::Route { name, .. } | Callable::Waiting { local: name, .. } => out.push_str(&format!("<func {name}>")),
-            Callable::Native(f) => out.push_str(&format!("<func {} (native)>", f.sig.name)),
+            // 5.10: `(extern)`; compiled exports (2.3) will show their language, `(rust)`.
+            Callable::Native(f) => out.push_str(&format!("<func {} (extern)>", f.sig.name)),
         },
         Value::Error(e) => out.push_str(&format!("{}: {}", super::error::kind_text(e), e.message)),
     }

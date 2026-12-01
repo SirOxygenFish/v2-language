@@ -8,6 +8,8 @@ MarshalError: argument 1 ('n', size_t) of 'malloc': -1 does not fit in size_t (0
 MarshalError: argument 1 ('x', float) of 'sqrtf': 1e39 does not fit in float
 MarshalError: argument 1 (double) of 'cos': expected a number, got str
 MarshalError: argument 1 ('dst', char*) of 'strcpy': got str — declare the parameter const char* to pass a string
+MarshalError: argument 1 ('dst', CHAR*) of 'strcat': got str — declare the parameter const char* to pass a string
+MarshalError: argument 1 ('dst', LPSTR) of 'strncpy': got str — declare the parameter const char* to pass a string
 MarshalError: argument 1 ('p', void*) of 'free': expected a native pointer or null, got int
 MarshalError: return value 18446744073709551615 of 'strtoull' does not fit in a V2 int
 MarshalError: the string 'strchr' returned is not valid UTF-8 (at byte 0)

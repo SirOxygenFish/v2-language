@@ -1,0 +1,10 @@
+TypeError: int() can't convert handle
+  hint: native pointers support no operations — pass them to extern functions
+TypeError: float() can't convert handle
+  hint: native pointers support no operations — pass them to extern functions
+TypeError: the :.2f format needs a number, got handle
+  hint: native pointers support no operations — pass them to extern functions
+TypeError: cannot convert handle to JSON (native pointers support no operations — pass them to extern functions; a native pointer isn't data)
+  hint: null
+TypeError: cannot convert handle to JSON at ["a"][0] (native pointers support no operations — pass them to extern functions; a native pointer isn't data)
+  hint: null

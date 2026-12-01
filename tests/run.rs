@@ -9303,11 +9303,13 @@ fn extern_finds_libraries_next_to_the_script_and_by_path() {
     }
     std::fs::copy(&lib, proj.join("sub").join(format!("libv2t.{ext}"))).unwrap();
     let script = format!(
-        "extern \"v2t\" as t {{\n    int v2_twice(int x);\n    int keys(void);\n}}\nprint(t.v2_twice(21), t.keys())\nextern \"./sub/libv2t.{ext}\" as s {{\n    int v2_twice(int x);\n}}\nprint(s.v2_twice(4))\n"
+        "extern \"v2t\" as t {{\n    int v2_twice(int x);\n    int keys(void);\n}}\nprint(t.v2_twice(21), t.keys())\nextern \"./sub/libv2t.{ext}\" as s {{\n    int v2_twice(int x);\n}}\nprint(s.v2_twice(4))\nextern \"./sub/../libv2t.{ext}\" as u {{\n    int v2_twice(int x);\n}}\nprint(t.v2_twice == u.v2_twice, t.v2_twice == s.v2_twice)\n"
     );
     std::fs::write(proj.join("main.v2"), script).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
-    assert_eq!((code, stdout.as_str()), (Some(0), "42 7\n8\n"), "{stderr}");
+    // One library named two ways has one function of each symbol (5.2); the copy in sub/ is
+    // another library.
+    assert_eq!((code, stdout.as_str()), (Some(0), "42 7\n8\ntrue false\n"), "{stderr}");
     #[cfg(target_os = "linux")]
     {
         // Only versioned files: the highest version wins (1.10 over 1.2).
@@ -9318,4 +9320,69 @@ fn extern_finds_libraries_next_to_the_script_and_by_path() {
         let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
         assert_eq!((code, stdout.as_str()), (Some(0), "110\n"), "{stderr}");
     }
+}
+
+#[test]
+fn an_interrupt_still_writes_what_extern_code_printed() {
+    // The review of 2.2: what C's stdio still buffers (stdout a pipe, so fully buffered) reaches
+    // the output when the run is interrupted, as V2's own output does (DOCS 15's 130 row, 16.7).
+    let home = TempHome::new();
+    let src = "extern \"c\" {\n    int puts(const char* s);\n}\nprint(\"1 v2\")\nputs(\"2 c\")\nwrite_file(\"ready\", \"\")\nwhile true { }\n";
+    std::fs::write(home.0.join("main.v2"), src).unwrap();
+    let mut cmd = v2_command(&home.0);
+    cmd.arg("main.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    interruptible(&mut cmd);
+    let child = cmd.spawn().expect("start v2");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !home.0.join("ready").exists() {
+        assert!(Instant::now() < deadline, "the script never got to its loop");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    interrupt(&child);
+    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("v2 ended after the interrupt");
+    #[cfg(unix)]
+    assert_interrupted(&out.status, libc::SIGINT, &String::from_utf8_lossy(&out.stderr));
+    #[cfg(windows)]
+    assert_interrupted(&out.status, 0, &String::from_utf8_lossy(&out.stderr));
+    assert_eq!(normalize(&String::from_utf8_lossy(&out.stdout)), "1 v2\n2 c\n");
+}
+
+#[test]
+fn extern_output_to_a_reader_that_went_away_stops_the_run() {
+    // The review of 2.2: a failed flush of C's stdout is stdout's failure, as a print's is (6.5):
+    // with the reader gone, a flush on the way (here, sleep) stops the run with 141, and a loop
+    // that prints only from C finds out too (a flush every 256 native calls).
+    for (name, src) in [
+        ("sleeps.v2", "extern \"c\" {\n    int puts(const char* s);\n}\nfor i in 0..300 {\n    puts(f\"c line ${i}\")\n    sleep(0.01)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
+        ("loops.v2", "extern \"c\" {\n    int puts(const char* s);\n}\nlet n = 0\nwhile n < 100000000 {\n    puts(\"c line\")\n    n += 1\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
+    ] {
+        let home = TempHome::new();
+        std::fs::write(home.0.join(name), src).unwrap();
+        let mut cmd = v2_command(&home.0);
+        cmd.arg(name).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd.spawn().expect("start v2");
+        let mut stdout = child.stdout.take().unwrap();
+        let mut first = [0u8; 6];
+        stdout.read_exact(&mut first).unwrap();
+        assert_eq!(&first, b"c line", "{name}");
+        drop(stdout);
+        let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(30)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(out.status.code(), Some(141), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(!home.0.join("ran_to_end").exists(), "{name}: the rest of the script ran");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn extern_output_to_a_full_disk_is_reported() {
+    // The review of 2.2: C's output that can't be written is said, as V2's own is (6.5).
+    let home = TempHome::new();
+    std::fs::write(home.0.join("main.v2"), "extern \"c\" {\n    int puts(const char* s);\n}\nputs(\"lost to a full disk\")\n").unwrap();
+    let full = std::fs::File::create("/dev/full").unwrap();
+    let mut cmd = v2_command(&home.0);
+    cmd.arg("main.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(full).stderr(Stdio::piped());
+    let out = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(30)).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("v2: cannot write to stdout: No space left on device"), "{stderr}");
 }

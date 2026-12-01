@@ -1790,7 +1790,10 @@ impl Interp {
                             return Err(self.raise(constant_error(&name), span));
                         }
                         if let Some(v) = own_value(frame, &name).filter(|v| not_func(v) && !matches!(v, Value::Null)) {
-                            let msg = format!("'{name}' is {}, not a function — pass it in as a block arg", v.a_type_name());
+                            let msg = match &v {
+                                Value::Handle(h) if h.is_native() => format!("'{name}' is a native pointer, not a function: native pointers go only to extern functions"),
+                                _ => format!("'{name}' is {}, not a function — pass it in as a block arg", v.a_type_name()),
+                            };
                             return Err(self.raise(import_error(msg), span));
                         }
                         let r = self.route(b.unit_id, i, &name, Route::V2 { file, name: name.clone() });

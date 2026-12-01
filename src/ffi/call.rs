@@ -33,6 +33,11 @@ impl NativeFn {
     pub fn new(lib: &'static LoadedLib, sig: Sig, code: *mut c_void) -> NativeFn {
         NativeFn { lib, sig, code, cif: OnceCell::new() }
     }
+
+    /// The function's address: the same for one library reached through two specs (5.2).
+    pub fn address(&self) -> usize {
+        self.code as usize
+    }
 }
 
 /// The C runtime's stdout holds output of an `extern` call that hasn't been flushed (16.7).
@@ -41,24 +46,54 @@ static C_RUNTIME_DIRTY: AtomicBool = AtomicBool::new(false);
 /// Flush what native code buffered, so its output keeps program order with V2's (DOCS 4.6): run
 /// before every write to the host's stdout, before `input()` reads, before a child that inherits
 /// stdout starts, and at the end of the run (16.7). Nothing to do, and nothing done, after no
-/// native call.
-pub fn flush_native() {
+/// native call. An error is stdout's (a reader that went away, a full disk), which the caller
+/// treats as its own write's (6.5).
+pub fn flush_native() -> std::io::Result<()> {
     if C_RUNTIME_DIRTY.swap(false, Ordering::Relaxed) {
-        flush_c_runtime();
+        flush_c_runtime()?;
     }
+    Ok(())
+}
+
+/// Native calls since the last timed flush (`flush_due`).
+static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Every 256th native call: a program that prints only from native code still finds out that
+/// stdout's reader went away, as a `print` would (6.5). Cheap: one fflush per 256 calls.
+pub fn flush_due() -> bool {
+    CALLS.fetch_add(1, Ordering::Relaxed) % 256 == 255
 }
 
 #[cfg(unix)]
-fn flush_c_runtime() {
-    // SAFETY: fflush(NULL) flushes every output stream of the C runtime.
-    unsafe {
-        libc::fflush(std::ptr::null_mut());
+fn flush_c_runtime() -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    extern "C" {
+        #[link_name = "__stdoutp"]
+        static C_STDOUT: *mut libc::FILE;
     }
+    #[cfg(not(target_os = "macos"))]
+    extern "C" {
+        #[link_name = "stdout"]
+        static C_STDOUT: *mut libc::FILE;
+    }
+    // SAFETY: fflush(NULL) flushes every output stream of the C runtime. Only stdout's error
+    // counts (its error flag; glibc drops what it couldn't write), so a library's own file that
+    // fails isn't taken for stdout. The flag is cleared once reported.
+    unsafe {
+        if libc::fflush(std::ptr::null_mut()) != 0 {
+            let e = std::io::Error::last_os_error();
+            if libc::ferror(C_STDOUT) != 0 {
+                libc::clearerr(C_STDOUT);
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Windows: `fflush(NULL)` in each C runtime that is loaded; a program can hold both (16.7).
 #[cfg(windows)]
-fn flush_c_runtime() {
+fn flush_c_runtime() -> std::io::Result<()> {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     type Fflush = unsafe extern "C" fn(*mut c_void) -> i32;
     thread_local! {
@@ -83,12 +118,14 @@ fn flush_c_runtime() {
             }
         };
         if let Some(fflush) = flusher {
-            // SAFETY: fflush(NULL) flushes every output stream of that runtime.
-            unsafe {
-                fflush(std::ptr::null_mut());
+            // SAFETY: fflush(NULL) flushes every output stream of that runtime. Its failed write
+            // left Windows' error (a closed pipe is ERROR_NO_DATA, a BrokenPipe to Rust).
+            if unsafe { fflush(std::ptr::null_mut()) } != 0 {
+                return Err(std::io::Error::last_os_error());
             }
         }
     }
+    Ok(())
 }
 
 /// One converted argument, kept until the call returns (16.5).
@@ -209,16 +246,11 @@ fn convert(p: &Param, v: &Value, strings: &mut Vec<CString>) -> Result<Slot, Str
         CType::Ptr => match v {
             Value::Null => Ok(Slot::Ptr(std::ptr::null())),
             Value::Handle(h) if h.is_native() => Ok(Slot::Ptr(h.id as usize as *const c_void)),
-            Value::Str(_) if is_char_pointer(&p.spelling) => Err("got str — declare the parameter const char* to pass a string".into()),
+            Value::Str(_) if p.char_buffer => Err("got str — declare the parameter const char* to pass a string".into()),
             other => Err(format!("expected a native pointer or null, got {}", other.type_name())),
         },
         CType::Void => unreachable!("cdecl never gives a void parameter"),
     }
-}
-
-/// `char*`, `unsigned char*`: a string's bytes a function may change, so a V2 str can't go there.
-fn is_char_pointer(spelling: &str) -> bool {
-    spelling.ends_with("char*") && !spelling.contains("const") && spelling.matches('*').count() == 1
 }
 
 /// `cos() takes 1 argument (2 given)`.
@@ -358,7 +390,8 @@ mod tests {
         assert_eq!(int_range(1, false), (0, 255));
         assert_eq!(int_range(4, true), (-2147483648, 2147483647));
         assert_eq!(int_range(8, false), (0, 18446744073709551615));
-        assert!(is_char_pointer("char*") && is_char_pointer("unsigned char*"));
-        assert!(!is_char_pointer("const char*") && !is_char_pointer("char**") && !is_char_pointer("void*"));
+        let buffers = |decl: &str| super::super::cdecl::parse_extern(decl).unwrap()[0].0.params.iter().map(|p| p.char_buffer).collect::<Vec<_>>();
+        assert_eq!(buffers("void f(char* a, unsigned char* b, CHAR* c, BYTE* d, LPSTR e, uint8_t* g);"), [true; 6]);
+        assert_eq!(buffers("void f(const char* a, char** b, void* c, LPCSTR d, const LPSTR e, int* g);"), [false; 6]);
     }
 }

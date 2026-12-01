@@ -521,7 +521,7 @@ pub struct ErrorValue {
 | `Str`, `Bytes` | byte equality |
 | `List`, `Dict` | `Rc::ptr_eq`, else pairwise `eq` (list) or the same key set with `eq` values (dict, order ignored) |
 | `Handle` | same session and id (11.6); native pointers: same address (16.6) |
-| `Func` | `Closure`/`Builtin`: `Rc::ptr_eq`; `Proxy`: same session, unit, name; `Route`: same route; `Native`: same library and symbol; `HandleMethod`: equal handles, same method |
+| `Func` | `Closure`/`Builtin`: `Rc::ptr_eq`; `Proxy`: same session, unit, name; `Route`: same route; `Native`: the same function (address), however its library was named; `HandleMethod`: equal handles, same method |
 | `Error` | `Rc::ptr_eq` |
 | different types (`Int` vs `Bool` too) | `false`, never an error |
 
@@ -2269,7 +2269,7 @@ Libraries are never unloaded. Because `lib.compiled` is `Some`, the call path (1
 The lexer raw-captures the body with the CLike(C) profile (3.9); the parser runs `cdecl::parse_extern` at once, filling 4.3's `Extern.decls`, and lowers each declaration to a `Sig` (16.4). So every declaration error, including a function declared twice in one body, is a `SyntaxError` at the exact token (2.4), reported before anything runs and by `v2 check`. The first reach runs steps 1–3 and caches their callables on the statement node (a failure caches nothing, so the next reach tries again); every reach runs step 4:
 1. Resolve and load the library (16.2).
 2. Look up every symbol. All missing names go into one error, at the first missing declaration: `FFILoadError: not found in library 'm' (libm.so.6): cosf128, foo`, the library as it was found (its path, or the name the system search loaded). On any failure nothing is bound.
-3. Make one `NativeFn` per declaration (`ffi/call.rs`: the library, the `Sig`, the symbol's address, and the `Cif` built at its first call) and keep them on the statement node (`Extern.natives`), so every reach binds the same functions (`==` holds for any two of the same library and symbol, 5.2). Each is a `Callable::Native` (5.1), printed `<func cos (native)>`.
+3. Make one `NativeFn` per declaration (`ffi/call.rs`: the library, the `Sig`, the symbol's address, and the `Cif` built at its first call) and keep them on the statement node (`Extern.natives`), so every reach binds the same functions (`==` holds for any two with the same address, 5.2: one library named two ways, `"c"` and `"libc.so.6"`, has one `strlen`). Each is a `Callable::Native` (5.1), printed `<func cos (extern)>` (5.10).
 4. Bind. Without `as`, each name is declared like a `const` in the current block; a same-block redeclaration is a static `SyntaxError` (4.5). With `as ns`, `const ns` is a new dict `{name: func}` in declaration order, the module-namespace form (6.4): `win.MessageBoxA(…)` is member access plus a call, and because a key holding a function wins over dict methods (5.5), `ns.keys()` calls a C function named `keys`.
 
 `extern` is not hoisted: a name used before its `extern` ran is a `NameError`.
@@ -2280,7 +2280,7 @@ The lexer raw-captures the body with the CLike(C) profile (3.9); the parser runs
 |---|---|---|
 | `"c"` | C runtime | Windows `ucrtbase.dll`, `msvcrt.dll`; Linux `libc.so.6`, `libc.so`; macOS `/usr/lib/libSystem.B.dylib` |
 | `"m"` | math library | Windows, macOS: as `"c"`; Linux `libm.so.6`, `libm.so`, then the `"c"` list (musl keeps libm in libc) |
-| contains `/` or `\` | path | `file_dir.join(spec)` if relative (the `.v2` file's folder, never the cwd), else as is; loaded directly, no search, no suffixes |
+| contains `/` or `\` | path | `file_dir.join(spec)` if relative (the `.v2` file's folder, never the cwd), else as is; loaded directly, no search, no suffixes (a path that fails to load and isn't there is `not found`, with the hint; macOS's system libraries load by path from the dyld cache with no file on disk) |
 | ends in `.dll`, `.dylib`, `.so`, `.so.N…` | file name | `[spec]` |
 | otherwise | bare name `N` | Windows `N.dll`, `libN.dll`; Linux `libN.so`, `N.so`; macOS `libN.dylib`, `N.dylib` |
 
@@ -2399,7 +2399,7 @@ Arity is checked first: `ArityError: cos() takes 1 argument (2 given)` (`takes 3
 | `F32`, `F64` | `float`; `int` (converted `as f64`) | F32: finite values beyond `f32::MAX` (NaN and ±inf pass): `1e39 does not fit in float`; another type: `expected a number, got str` |
 | `Bool` | `bool` | anything else: `expected a bool, got int` |
 | `Str` | `str` → `CString` copy; `null` → NULL unless `non_null` | `string contains a NUL byte at index 5` (a character index); `null is not a string`; another type: `expected a str or null, got int` |
-| `Ptr` | native pointer handle → its address; `null` → NULL | `expected a native pointer or null, got int`; a `str` for a non-const `char*` or `unsigned char*`: `got str — declare the parameter const char* to pass a string` |
+| `Ptr` | native pointer handle → its address; `null` → NULL | `expected a native pointer or null, got int`; a `str` for a non-const `char*` or `unsigned char*`, also through `CHAR*`, `BYTE*` or `LPSTR` (`Param.char_buffer`, from the parsed type): `got str — declare the parameter const char* to pass a string` |
 
 Converted values live in `slots: Vec<Slot>` and `strings: Vec<CString>` (`ffi/call.rs`), filled completely before any `libffi::middle::Arg` is taken and dropped after the call returns. So strings are valid **for the call only**: an API that keeps the pointer (`sqlite3_bind_text` with `SQLITE_STATIC`, `setvbuf`) ends up with a dangling pointer, and avoiding that is the declaration author's responsibility (DOCS 16).
 
@@ -2418,7 +2418,7 @@ Converted values live in `slots: Vec<Slot>` and `strings: Vec<CString>` (`ffi/ca
 A **native pointer handle** is a `Value::Handle(Rc<HandleRef>)` whose session is the reserved `handles::NATIVE` and whose release queue is `None`; no worker owns it, so nothing of ch. 11 that needs a worker (ops, releases) ever reaches it: every handle operation checks `is_native()` first. Its `id` is the address, its `type_name` the declared type (`sqlite3*`), its repr and `str(p)` `<native sqlite3* 0x000001d2c3e4f5a0>` (16 hex digits), and `type(p)` is `"handle"`.
 - `==` compares addresses only. NULL is always `null`, so native handles stay truthy.
 - Dropping a handle sends nothing: V2 never frees native memory.
-- `.attr` (read or set), calls and method calls, indexing (read or set), `len` and iteration raise `TypeError: native pointers support no operations — pass them to extern functions`; an operator's TypeError gets the same words as its hint. `to_v2(h)` is `MarshalError: to_v2() can't convert a native pointer (void*): it isn't data; pass it to extern functions`, and passing one to py or js code (a block arg, a call's argument) `MarshalError: cannot pass a native pointer (void*) to py code; native pointers go only to extern functions`.
+- `.attr` (read or set), calls and method calls, indexing (read or set), `len` and iteration raise `TypeError: native pointers support no operations — pass them to extern functions`; an operator's TypeError gets the same words as its hint. `to_v2(h)` is `MarshalError: to_v2() can't convert a native pointer (void*): it isn't data; pass it to extern functions`, and passing one to py or js code (a block arg, a call's argument) `MarshalError: cannot pass a native pointer (void*) to py code; native pointers go only to extern functions`. Messages that would suggest a block or `to_v2` for a handle say what is true for a native pointer: `int(p)`, `float(p)` and `${p:.2f}` get the hint `native pointers support no operations — pass them to extern functions`; `json_stringify` says `cannot convert handle to JSON (native pointers support no operations — pass them to extern functions; a native pointer isn't data)`; a block that names one gets the hint `'p' is a native pointer, and native pointers go only to extern functions, not to blocks`, and `@import { p } from v2` in a block is `ImportError: 'p' is a native pointer, not a function: native pointers go only to extern functions`.
 - Any native handle fits any `Ptr` parameter. There is no pointee check, because `void*` round trips need that.
 
 ### 16.7 The call path (`ffi/call.rs`)
@@ -2428,7 +2428,8 @@ The libffi types are: `Void` → void, `Bool` → u8, `Int` → i8…u64 by size
 **Output order (DOCS 4.6)** uses a lazy flush, so tight loops pay nothing per call:
 - `C_RUNTIME_DIRTY`, set before every `extern` call, says the C runtime may hold output; with compiled blocks (2.3), `NATIVE_DIRTY` adds the libraries whose `__v2_flush` is due.
 - `flush_native()` runs what is due and clears it. For the C runtime that is libc `fflush(NULL)` on Unix, and on Windows `fflush(NULL)` in `ucrtbase.dll` and `msvcrt.dll` if they are loaded (`GetModuleHandleW`, pointers cached).
-- It runs in `Out::write_bytes` and `Out::flush`: before every write to the host's stdout (`print`, forwarded `out` frames), before a child that inherits stdout starts (the run engines flush `Out` first), and at the end of the run; and before `input()` writes its prompt. After no native call it does nothing.
+- It runs in `Out::write_bytes` and `Out::flush`: before every write to the host's stdout (`print`, forwarded `out` frames), before a child that inherits stdout starts (the run engines flush `Out` first), and at the end of the run; before `input()` writes its prompt; on the interrupt path, from `write_pending`'s thread (a native call the interpreter thread is in may hold C's stdout lock; the 300 ms bound covers it); and after every 256th native call (`flush_due`), so a loop that prints only from C still finds a reader that went away. After no native call it does nothing.
+- A failed flush is stdout's when `ferror(stdout)` says so after `fflush(NULL)` (glibc drops what it couldn't write; the flag is then cleared), so a library's own file that fails isn't taken for stdout: it is reported as `Out`'s own write error is, a reader that went away stopping the run with 141 and another failure an `IOError` (`cannot write to stdout: No space left on device`), or at the end of the run (6.5). Windows reads the error of `fflush(NULL)` in each C runtime from `GetLastError`.
 
 `Interp::call_native` (`ffi/exec.rs`) and `ffi::call::call_native` run these steps:
 1. Flush the host's stdout buffer if it is non-empty (`Out::flush_pending`). Enter one level of 9.7's depth count (at 64, the RecursionError).

@@ -711,7 +711,9 @@ impl<'a> P<'a> {
             let ty = resolve(&specs, stars, false).map_err(|m| CdeclError::new(m, specs.lo, specs.hi))?;
             // A C++ string parameter can't be null: the shim builds the string (15.3).
             let non_null = matches!(specs.base, Base::CppString) && stars == 0;
-            params.push(Param { ty, spelling: spelling(&specs, stars).into(), name, non_null });
+            let char_buffer = !specs.is_const
+                && ((stars == 1 && matches!(specs.base, Base::Int { size: 1, .. })) || (stars == 0 && specs.spelling.split_whitespace().last() == Some("LPSTR")));
+            params.push(Param { ty, spelling: spelling(&specs, stars).into(), name, non_null, char_buffer });
             match self.peek() {
                 Some(CT::Punct(',')) => self.pos += 1,
                 Some(CT::Punct(')')) => {

@@ -61,12 +61,14 @@ pub fn load(spec: &str, file_dir: &Path) -> Result<&'static LoadedLib, LoadError
         "m" => (math_library(), false),
         _ if spec.contains(['/', '\\']) => {
             let path = std::path::absolute(file_dir.join(spec)).unwrap_or_else(|_| file_dir.join(spec));
-            if !path.exists() {
-                tried.push(format!("{}: not found", path.display()));
-                return Err(refused(tried, Some(HINT)));
-            }
+            // Loaded first: macOS's system libraries load by path from the dyld cache, with no
+            // file on disk. Only a failed load of a path that isn't there is "not found".
             return match open_path(&path, spec) {
                 Ok(lib) => Ok(lib),
+                Err(_) if !path.exists() => {
+                    tried.push(format!("{}: not found", path.display()));
+                    Err(refused(tried, Some(HINT)))
+                }
                 Err(why) => {
                     tried.push(format!("{}: {why}", path.display()));
                     Err(refused(tried, None))

@@ -238,7 +238,11 @@ fn not_json<T>(v: &Value, path: &[Step]) -> Exec<T> {
 #[cold]
 #[inline(never)]
 fn handle_not_json<T>(h: &crate::engines::handles::HandleRef, path: &[Step]) -> Exec<T> {
-    let how = h.plain_way().map_or_else(|| " (use to_v2(h) first)".to_string(), |w| format!(" ({w})"));
+    let how = if h.is_native() {
+        format!(" ({}; a native pointer isn't data)", crate::engines::handles::NATIVE_OPS)
+    } else {
+        h.plain_way().map_or_else(|| " (use to_v2(h) first)".to_string(), |w| format!(" ({w})"))
+    };
     not_json_hint("handle", path, &how)
 }
 

@@ -76,8 +76,9 @@ fn eq_at(a: &Value, b: &Value, depth: usize) -> Exec<bool> {
                     s1 == s2 && u1 == u2 && n1 == n2
                 }
                 (Callable::Route { route: r1, .. }, Callable::Route { route: r2, .. }) => r1 == r2,
-                // The same library and symbol, whichever extern statement declared it (5.2).
-                (Callable::Native(a), Callable::Native(b)) => std::ptr::eq(a.lib, b.lib) && a.sig.name == b.sig.name,
+                // The same function, whichever extern statement declared it and however its
+                // library was named (5.2).
+                (Callable::Native(a), Callable::Native(b)) => a.address() == b.address(),
                 _ => Func::ptr_eq(x, y),
             }
         }
