@@ -8,9 +8,9 @@ says *in what order* and *what's done*.
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 2 (compiled blocks and native libraries), on Linux: 2.2 `extern`, 2.1, 2.3 (C) and 2.5 (Rust) done; Phase 3 (custom engines) was done ahead of it |
-| **Next task** | Phase 2, in its order: 2.6, compiled code calling other languages. Windows and macOS come in 2.7's platform step. A release waits for my OK (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
-| **Last update** | 2026-12-01: 2.5, Rust blocks on Linux (progress log) |
+| **Current phase** | Phase 2 (compiled blocks and native libraries), on Linux: 2.2 `extern`, 2.1, 2.3 (C), 2.5 (Rust) and 2.6 (calls from compiled code) done; Phase 3 (custom engines) was done ahead of it |
+| **Next task** | Phase 2, in its order: 2.4, C++ blocks, then 2.7 (the sweep and the platform step for Windows and macOS). A release waits for my OK (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
+| **Last update** | 2026-12-01: 2.6, compiled code calling other languages (progress log) |
 
 ## Rules
 
@@ -397,9 +397,11 @@ On Linux, like 2.3 (Windows and macOS: 2.7's platform step).
   R57's Rust and C parts too)
 
 ### 2.6 Calling other languages from compiled code
-- [ ] The host API in `v2.h` and the Rust `v2` module: per-import functions, `v2_last_error`
+On Linux, like 2.3 and 2.5.
+- [x] The host API in `v2.h` and the Rust `v2` module: per-import functions, `v2_last_error`
       (§15.4); `host_call` reverse calls (§15.9)
-- **Done when:** R50 passes (the DOCS 8.3 example, Rust calling `py.statistics`, among it)
+- **Done when:** R50 passes (the DOCS 8.3 example, Rust calling `py.statistics`, among it) —
+  **passed 2026-12-01 on Linux** (`tests/compiled/{c,rust}`; DOCS 8.3 runs as a test)
 
 ### 2.7 Phase 2 test sweep
 - [ ] R17 (native part), R24, R51, R57
@@ -569,3 +571,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-01 | 2.3's review (two finders, a refuter each; 7 of 11 findings confirmed, 6 distinct), each fixed with a test that fails without the fix: a cached library cut short was never rebuilt (`cannot read file data`, or SIGBUS with no message), now checked against its ELF headers before `dlopen`; an entry left with `build.log` but no library broke the block for good; a library missing V2's symbols was rebuilt but the stale image dlopen keeps for its path was bound again (now loaded from a copy); a comma in the script's folder broke the rpath (`-Xlinker`); a linker's `undefined reference` line was dropped from the diagnostics; BuildError columns counted bytes. Rejected: a wrapped program's `#include` lines leave their `#ifdef` (15.5 says so), a program linked against a library beside the script has no rpath, unsupported types in heads read as unreadable (16.3), a stored build error keeps its first trace (5.9) |
 | 2026-12-01 | 2.5, Rust blocks on Linux: the `rust` engine (`rustc -vV`, the host-triple check, 1.56+; the rustup sysroot pin on a cache miss), 15.3's tokenizer and item walk (nested comments, raw strings, lifetimes, attributes skipped; generics, `unsafe`, `async` and `where` unreadable; types as token lists), `lib.rs` with `mod v2`, `catch_unwind` shims and a panic hook that records the panic's body line, `String` and `&str` both ways, programs that may define helpers without `main`, rustc's JSON diagnostics mapped to `.v2` lines. A panic is a ForeignError with `lang` `rust`, `foreign_type` `panic` and the frame `f (main.v2:L, in @rust fast)`; the library keeps working. Found while building: Rust's `usize` isn't `u64`, so shims keep integer types as written. Tests from DOCS 11 and INTERNALS 15: `tests/compiled/rust` (R21, R51, R57, types, programs), R51's and R57's C parts, the toolchain's judging; DOCS 1's taste example and 11.4's now run as tests (the first had a stale skip reason). CI requires `rust` on the Linux jobs |
 | 2026-12-01 | 2.5's review (two finders, a refuter each; 13 of 15 findings confirmed, 11 distinct), each fixed with a test that fails without the fix: rustup's proxy was probe-cached, so a folder's `rust-toolchain.toml` picking a toolchain for another target or too old went unchecked (now never cached; a build's pinned rustc is judged and cached by its own path); a configured `rustup run stable rustc`, `rustc +stable` or `env rustc` broke every build (the pin compiles with the toolchain's rustc alone); a `&'static str` parameter let the function keep a string V2 frees after the call (now refused, so R57 and 15.3 say `&'_ str`); a Rust export's `println!` into a closed pipe was a catchable ForeignError, not 141, and a C export's `printf` there went unnoticed; a rustc error with no place in the body made the message rustc's raw JSON, and a linker's reason was lost; shim locals clashed with exports named `v2_a1` and statics named `v`; a panic caught inside an export left its line for the next; a payload whose `Drop` panics aborted V2; `cr"…"` and `r#type` misread; `*` exports' wrapper errors said "generated code"; doctor's fix line for a broken rustc named Node.js. Rejected: two findings the spec covers as written |
+| 2026-12-01 | 2.6 on Linux: an `@import` inside a `@c` or `@rust` definition block gets a route (13.6) and a generated function by its local name (C `const char* mean(const char* args_json)` in `v2.h`, Rust `fn mean(args_json: &str) -> Result<String, String>`); `host_call` checks it runs on the calling thread during that call, decodes the JSON array, calls the route at the native call's place as one level of the depth limit, and returns JSON text (valid until the next call) or NULL with `v2_last_error()` as `Type: message`; `exit(n)` inside it ends the run past every native frame without a `finally`; a panic inside V2 resumes once the native call returns. Tests from DOCS 8.3/11.6 and INTERNALS 15.9: R50 (DOCS 8.3's Rust calling `py.statistics`, a Python error reaching C, `exit(4)` from C), V2 functions from C and Rust, another thread refused; DOCS 8.3 runs as a test |

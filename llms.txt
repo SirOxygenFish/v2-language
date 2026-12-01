@@ -9,8 +9,8 @@
 Built in this version: the host language, `@py`, `@js` and `@ts` blocks, `@export`/`@import` across
 them, Python and npm packages, handles, callbacks, errors across languages, the run engines (`@lua`,
 `@ruby`, `@go`, `@java`, `@zig`, `@cs`), custom engines, `extern` for native libraries, and C and
-Rust blocks (`@c`, `@rust`) on Linux. Not built yet: C++ blocks (`@cpp`; the tag raises
-`EngineUnknown`), `@c` and `@rust` on Windows and macOS, and `@import` inside compiled blocks.
+Rust blocks (`@c`, `@rust`) on Linux, calling other languages too. Not built yet: C++ blocks
+(`@cpp`; the tag raises `EngineUnknown`), and `@c` and `@rust` on Windows and macOS.
 
 ## Running
 
@@ -322,6 +322,12 @@ print(answer)                                // 42
   `null`), and return those (not `&str`) or `()`. A panic is a `ForeignError` (`lang` `"rust"`,
   `foreign_type` `"panic"`) at its line, and the library keeps working. No Cargo crates: the
   standard library only. A Rust program block may define helper functions without `main`.
+- `@import { mean } from py.statistics` inside a compiled block (one with `@export`) makes a
+  function taking the arguments as a JSON array and returning JSON text: in C `const char*
+  mean(const char* args_json)` (NULL on error; `v2_last_error()` says why; the result is valid
+  until the next call into V2), in Rust `fn mean(args_json: &str) -> Result<String, String>`. It
+  works from the thread V2 called the block on, while that call runs; `from v2` reaches V2's own
+  functions.
 - Without `@export` it is a program: its output prints, or is the block's value. Without `main`,
   V2 wraps the statements in one (`#include` lines stay at the top; helper functions need your own
   `main`).

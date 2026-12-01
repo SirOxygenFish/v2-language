@@ -80,8 +80,11 @@ impl Interp {
             return Err(self.raise(crate::engines::session::depth_error(), at));
         }
         self.xdepth += 1;
-        let r = super::call::call_native(f, args, named);
+        let unit = f.compiled.as_ref().map(|c| c.unit);
+        let scoped = self.native_call_scope(unit, at, || super::call::call_native(f, args, named));
         self.xdepth -= 1;
+        // `exit(n)` inside a reverse call: on the way out, as V2's own exit (15.9).
+        let r = scoped?;
         // A signal that cut the call short (a C sleep returns early): the next statement doesn't
         // run (6.5).
         crate::engines::process::stop_if_interrupted();

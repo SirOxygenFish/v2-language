@@ -1,0 +1,22 @@
+// requires: c
+// exit: 4
+// R50 (INTERNALS 22.3): a V2 function imported from v2 that runs exit(4), called from a @c
+// export, ends the run with 4, without running the finally around the export's call (15.9, 5.8).
+func quit() {
+    print("quitting")
+    exit(4)
+}
+@c calls {
+    @import { quit } from v2
+    int go(void) {
+        quit("[]");
+        return 1;
+    }
+    @export { go }
+}
+@import { go } from calls
+try {
+    go()
+} finally {
+    print("finally ran")
+}

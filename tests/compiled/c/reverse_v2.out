@@ -1,0 +1,4 @@
+5
+{"x":"a","twice":["a","a"]}
+MarshalError: a function cannot be returned to compiled code
+ValueError: nope

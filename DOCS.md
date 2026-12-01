@@ -3,9 +3,9 @@
 > **Status:** being built; [ROADMAP.md](https://github.com/SirOxygenFish/v2-language/blob/main/ROADMAP.md) "Where we are" says which parts work. Built:
 > the host language, Python, JavaScript and TypeScript blocks, `@export`/`@import` across them,
 > packages, handles, callbacks and errors, the built-in run engines (`@lua`, `@ruby`, …), custom
-> engines, `extern`, and C and Rust blocks (`@c`, `@rust`) on Linux. Not built yet, and marked where
-> they appear: C++ blocks (`@cpp`), C and Rust blocks on Windows and macOS, and calls into other
-> languages from compiled code. How it works under the
+> engines, `extern`, and C and Rust blocks (`@c`, `@rust`) on Linux, calling other languages
+> included. Not built yet, and marked where they appear: C++ blocks (`@cpp`), and C and Rust blocks
+> on Windows and macOS. How it works under the
 > hood is specified in [INTERNALS.md](https://github.com/SirOxygenFish/v2-language/blob/main/INTERNALS.md).
 
 ---
@@ -1465,7 +1465,7 @@ such a callback in a small helper function that holds only what it needs.
 
 ### 8.3 Compiled code calling other languages
 
-> **Not built yet** (ROADMAP Phase 2): it comes with compiled blocks.
+> **Built on Linux** (ROADMAP Phase 2): `@c` and `@rust` blocks there; `@cpp` comes later.
 
 Compiled blocks can import too. Because C, C++ and Rust have no common dynamic data type,
 imported functions there take and return **JSON text** (see [11.6](#116-calling-other-languages-from-compiled-code)):
@@ -1713,9 +1713,8 @@ missing engine is an error.
 ## 11. Compiled blocks: C, C++, Rust
 
 > **Partly built** (ROADMAP Phase 2): C and Rust blocks (`@c`, `@rust`) work on Linux, with the
-> build cache and `v2 cache clean`. `@cpp`, and `@c` and `@rust` on Windows and macOS, raise
-> `EngineUnknown` for now, and an `@import` inside a compiled block (11.6) isn't in this version
-> yet.
+> build cache, `v2 cache clean` and calls into other languages (11.6). `@cpp`, and `@c` and `@rust`
+> on Windows and macOS, raise `EngineUnknown` for now.
 
 A compiled block is built into a native library the first time it is needed, cached, loaded into
 the V2 process and called directly — no worker process, no per-call overhead beyond converting

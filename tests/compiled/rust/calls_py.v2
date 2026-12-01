@@ -1,0 +1,12 @@
+// requires: rust py
+// R50 (INTERNALS 22.3): DOCS 8.3's example, Rust calling Python's statistics through V2 (15.9).
+@rust stats {
+    @import { mean } from py.statistics
+    fn average(a: f64, b: f64) -> f64 {
+        let json = mean(&format!("[[{}, {}]]", a, b)).expect("python failed");
+        json.parse().unwrap()
+    }
+    @export { average }
+}
+@import { average } from stats
+print(average(3.0, 4.0))   // 3.5 — Rust called a Python library

@@ -34,6 +34,8 @@ pub struct Compiled {
     pub flush: unsafe extern "C" fn(),
     /// Where the block is, for the frame of an error its code raised (15.4).
     pub origin: Rc<Origin>,
+    /// Its unit's token: the host API's, for reverse calls (15.9).
+    pub unit: usize,
 }
 
 /// A compiled block's place in its `.v2` file.

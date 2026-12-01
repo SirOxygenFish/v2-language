@@ -1,0 +1,2 @@
+30
+V2 can only be called from the thread that called into this library, while that call is running

@@ -45,6 +45,8 @@ pub struct State {
     unit_ordinals: HashMap<UnitId, u32>,
     /// What `@export { * }` left out of each block, and why (15.2).
     pub skipped: HashMap<UnitId, Vec<(String, String)>>,
+    /// Loaded libraries' units, by the token their host API carries (15.8).
+    units: Vec<CompiledUnit>,
 }
 
 /// A built (or cached) library or program.
@@ -280,28 +282,31 @@ impl Interp {
     /// program's value.
     pub(crate) fn run_compiled(&mut self, b: &Rc<EngineBlock>, tag: &'static str, want_value: bool) -> Exec<(Value, Vec<Export>)> {
         let at = b.tag.span;
-        // Calls into V2 from compiled code come with 2.6.
-        if let Some(imp) = b.directives.imports.first() {
-            let msg = "@import inside compiled blocks isn't in this version of V2 yet";
-            return Err(self.raise(raise_new("Error", msg), self.selector_span(&imp.selector)));
+        // 12.1 step 5: each inner import's route (13.6), called by local name (15.2, 15.9).
+        let mut routes: Vec<(Rc<str>, usize)> = Vec::new();
+        for entry in self.inner_imports(b, tag)? {
+            if let (Some(alias), Some(r)) = (entry.get("as").and_then(|a| a.as_str()), entry.get("route").and_then(|r| r.as_u64())) {
+                routes.push((alias.into(), r as usize));
+            }
         }
-        let art = self.artifact(b, tag)?;
+        let imports: Vec<Rc<str>> = routes.iter().map(|(a, _)| a.clone()).collect();
+        let art = self.artifact(b, tag, &imports)?;
         if !art.library {
             let argv = [art.path.clone().into_os_string()];
             let limit = self.call_limit(tag);
             let value = self.run_program(tag, &argv, &[], want_value, limit, at)?;
             return Ok((value, Vec::new()));
         }
-        let exports = self.load_library(b, tag, &art)?;
+        let exports = self.load_library(b, tag, &art, &routes)?;
         Ok((Value::Null, exports))
     }
 
     /// Steps 1-4, memoized for the run (15.1).
-    fn artifact(&mut self, b: &EngineBlock, tag: &'static str) -> Exec<Rc<Artifact>> {
+    fn artifact(&mut self, b: &EngineBlock, tag: &'static str, imports: &[Rc<str>]) -> Exec<Rc<Artifact>> {
         if let Some(done) = self.compiled.memo.get(&b.unit_id) {
             return done.clone().map_err(Flow::Error);
         }
-        let r = self.build(b, tag);
+        let r = self.build(b, tag, imports);
         match &r {
             Ok(a) => {
                 self.compiled.memo.insert(b.unit_id, Ok(a.clone()));
@@ -314,7 +319,7 @@ impl Interp {
         r
     }
 
-    fn build(&mut self, b: &EngineBlock, tag: &'static str) -> Exec<Rc<Artifact>> {
+    fn build(&mut self, b: &EngineBlock, tag: &'static str, imports: &[Rc<str>]) -> Exec<Rc<Artifact>> {
         let at = b.tag.span;
         let script = self.sm.file(b.unit_id.file).path.clone();
         let dir = std::path::absolute(script.parent().unwrap_or(&script)).unwrap_or_else(|_| script.parent().unwrap_or(&script).to_path_buf());
@@ -328,9 +333,10 @@ impl Interp {
         let (gen, exports) = if library {
             let exports = self.export_list(b, &defs)?;
             let named: Vec<(&str, &Sig)> = exports.iter().map(|(n, s, _)| (&**n, s)).collect();
+            let imports: Vec<&str> = imports.iter().map(|i| &**i).collect();
             let gen = match lang {
-                Lang::C => shims::c_library(&b.body, &named),
-                Lang::Rust => rust::library(&b.body, &named),
+                Lang::C => shims::c_library(&b.body, &named, &imports),
+                Lang::Rust => rust::library(&b.body, &named, &imports),
             };
             (gen, exports)
         } else {
@@ -586,24 +592,25 @@ impl Interp {
 
     /// 15.8: load and bind; a library from the cache whose image is damaged, or that lacks a
     /// symbol, is evicted and rebuilt once.
-    fn load_library(&mut self, b: &EngineBlock, tag: &'static str, art: &Rc<Artifact>) -> Exec<Vec<Export>> {
+    fn load_library(&mut self, b: &EngineBlock, tag: &'static str, art: &Rc<Artifact>, routes: &[(Rc<str>, usize)]) -> Exec<Vec<Export>> {
         // A cached library cut short is damaged before dlopen sees it: dlopen could map pages
         // past its end and the run would die of SIGBUS (15.8).
         let first = if art.cached && !art.fresh && !cache::elf_complete(&art.path) {
             Err((String::new(), true))
         } else {
-            self.bind_library(b, tag, art, &art.path)
+            self.bind_library(b, tag, art, &art.path, routes)
         };
         match first {
             Ok(exports) => Ok(exports),
             Err((_, damaged)) if damaged && art.cached && !art.fresh => {
                 let _ = std::fs::remove_dir_all(&art.entry);
                 self.compiled.memo.remove(&b.unit_id);
-                let fresh = self.artifact(b, tag)?;
+                let imports: Vec<Rc<str>> = routes.iter().map(|(a, _)| a.clone()).collect();
+                let fresh = self.artifact(b, tag, &imports)?;
                 // The old image may still be loaded at that path (it loaded, but lacked a
                 // symbol), and dlopen would hand it back: the new one loads from a copy.
                 let path = if crate::ffi::lib::is_loaded(&fresh.path) { self.fresh_copy(&fresh.path, b.tag.span)? } else { fresh.path.clone() };
-                self.bind_library(b, tag, &fresh, &path).map_err(|(why, _)| self.raise(raise_new("FFILoadError", why), b.tag.span))
+                self.bind_library(b, tag, &fresh, &path, routes).map_err(|(why, _)| self.raise(raise_new("FFILoadError", why), b.tag.span))
             }
             Err((why, _)) => Err(self.raise(raise_new("FFILoadError", why), b.tag.span)),
         }
@@ -621,7 +628,7 @@ impl Interp {
 
     /// The library loaded, its `__v2_*` functions found and `__v2_init` called, each export bound
     /// as a native function; or why not, and whether a rebuild would help.
-    fn bind_library(&mut self, b: &EngineBlock, tag: &'static str, art: &Artifact, path: &Path) -> Result<Vec<Export>, (String, bool)> {
+    fn bind_library(&mut self, b: &EngineBlock, tag: &'static str, art: &Artifact, path: &Path, routes: &[(Rc<str>, usize)]) -> Result<Vec<Export>, (String, bool)> {
         let lib = crate::ffi::lib::load_path(path).map_err(|text| {
             let damaged = ["invalid ELF header", "file too short", "cannot read file data", "not a mach-o file", "(os error 193)", "(os error 1006)"].iter().any(|m| text.contains(m));
             (format!("cannot load the library of {}: {text}", self.block_name(b)), damaged)
@@ -649,11 +656,13 @@ impl Interp {
                 std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(flush.expect("checked")),
             )
         };
-        let api: &'static HostApi = Box::leak(Box::new(HostApi { unit: 0, call: host_call, last_error: host_last_error }));
+        let unit = self.compiled.units.len();
+        self.compiled.units.push(CompiledUnit { routes: routes.iter().cloned().collect(), active: std::cell::Cell::new(0) });
+        let api: &'static HostApi = Box::leak(Box::new(HostApi { unit: unit as u64, call: host_call, last_error: host_last_error }));
         // SAFETY: the library stores the pointer, which lives for the rest of the process.
         unsafe { init(api) };
         let origin = Rc::new(crate::ffi::call::Origin { file: b.unit_id.file, desc: self.block_desc(b).into(), first_line: b.loc.body_first_line, line_count: b.loc.line_count });
-        let compiled = Compiled { tag, free, flush, origin };
+        let compiled = Compiled { tag, free, flush, origin, unit };
         Ok(art
             .exports
             .iter()
@@ -666,8 +675,7 @@ impl Interp {
     }
 }
 
-/// The host API a library's `__v2_init` receives (15.4). Calls into V2 from compiled code come
-/// with 2.6; until then `call` fails, saying so.
+/// The host API a library's `__v2_init` receives (15.4).
 #[repr(C)]
 struct HostApi {
     unit: u64,
@@ -675,12 +683,152 @@ struct HostApi {
     last_error: unsafe extern "C" fn() -> *const c_char,
 }
 
-unsafe extern "C" fn host_call(_unit: u64, _route: *const c_char, _args: *const c_char) -> *const c_char {
-    std::ptr::null()
+/// A loaded library's unit (15.8, 15.9): its inner imports' routes by local name, and how many
+/// of its calls are running.
+pub struct CompiledUnit {
+    routes: HashMap<Rc<str>, usize>,
+    active: std::cell::Cell<u32>,
+}
+
+thread_local! {
+    /// The interpreter while a native call runs on this thread, and that call's place (15.9);
+    /// null otherwise, and on every other thread.
+    static ACTIVE: std::cell::Cell<(*mut Interp, Option<Span>)> = const { std::cell::Cell::new((std::ptr::null_mut(), None)) };
+    static LAST_RESULT: std::cell::RefCell<Option<std::ffi::CString>> = const { std::cell::RefCell::new(None) };
+    static LAST_ERROR: std::cell::RefCell<std::ffi::CString> = std::cell::RefCell::new(std::ffi::CString::default());
+    /// `exit(code)` ran inside a reverse call: every native call on the way out re-raises it.
+    static PENDING_EXIT: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// A panic inside the interpreter during a reverse call, resumed once the native call returns.
+    static PENDING_PANIC: std::cell::RefCell<Option<Box<dyn std::any::Any + Send>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn set_last_error(text: &str) {
+    let c = std::ffi::CString::new(text.replace('\0', "\\0")).unwrap_or_default();
+    LAST_ERROR.with(|e| *e.borrow_mut() = c);
+}
+
+/// A value as JSON for compiled code (15.9 step 5): what can't go is a MarshalError (10.1).
+fn result_json(v: &Value) -> Result<String, String> {
+    fn bad(v: &Value) -> Option<&'static str> {
+        match v {
+            Value::Handle(_) => Some("a handle cannot be returned to compiled code — convert it with to_v2(h) first"),
+            Value::Func(_) => Some("a function cannot be returned to compiled code"),
+            Value::Bytes(_) => Some("bytes cannot be returned to compiled code: pass text"),
+            Value::Error(_) => Some("an error value cannot be returned to compiled code"),
+            Value::Float(x) if !x.is_finite() => Some("NaN and infinity have no JSON form"),
+            Value::List(l) => l.borrow().iter().find_map(bad),
+            Value::Dict(d) => d.borrow().values().find_map(bad),
+            _ => None,
+        }
+    }
+    if let Some(why) = bad(v) {
+        return Err(format!("MarshalError: {why}"));
+    }
+    crate::codec::json::stringify(v, None).map_err(|f| match f {
+        Flow::Error(e) => format!("{}: {}", crate::runtime::error::kind_text(&e), e.message),
+        _ => "MarshalError: the value can't be returned to compiled code".to_string(),
+    })
+}
+
+/// 15.9: compiled code calls a route of its unit by local name, with the arguments as a JSON
+/// array; the result's JSON text (valid until the next call into V2 on this thread), or NULL
+/// with `v2_last_error()` set.
+unsafe extern "C" fn host_call(unit: u64, route: *const c_char, args: *const c_char) -> *const c_char {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host_call_inner(unit, route, args))) {
+        Ok(Ok(p)) => p,
+        Ok(Err(text)) => {
+            set_last_error(&text);
+            std::ptr::null()
+        }
+        Err(payload) => {
+            PENDING_PANIC.with(|p| *p.borrow_mut() = Some(payload));
+            set_last_error("V2 stopped with an internal error");
+            std::ptr::null()
+        }
+    }
+}
+
+fn host_call_inner(unit: u64, route: *const c_char, args: *const c_char) -> Result<*const c_char, String> {
+    let (it, at) = ACTIVE.with(|a| a.get());
+    let wrong_thread = "V2 can only be called from the thread that called into this library, while that call is running";
+    if it.is_null() {
+        return Err(wrong_thread.into());
+    }
+    if PENDING_EXIT.with(|e| e.get()).is_some() {
+        return Err("exit() was called".into());
+    }
+    // SAFETY: the interpreter that set ACTIVE is inside a native call on this thread, holding no
+    // borrow of its state across it (15.9's "why this is sound"); this is the only access.
+    let it: &mut Interp = unsafe { &mut *it };
+    let Some(u) = it.compiled.units.get(unit as usize) else { return Err(wrong_thread.into()) };
+    if u.active.get() == 0 {
+        return Err(wrong_thread.into());
+    }
+    if route.is_null() {
+        return Err("a call with no name".into());
+    }
+    // SAFETY: NUL-terminated strings from the generated wrappers.
+    let name = unsafe { std::ffi::CStr::from_ptr(route) }.to_string_lossy().into_owned();
+    let Some(&n) = u.routes.get(name.as_str()) else { return Err(format!("'{name}' is not imported by this block")) };
+    let pos = if args.is_null() {
+        Vec::new()
+    } else {
+        let text = unsafe { std::ffi::CStr::from_ptr(args) }.to_string_lossy().into_owned();
+        match crate::codec::json::parse(&text) {
+            Ok(Value::List(l)) => l.borrow().clone(),
+            Ok(_) => return Err("MarshalError: args_json must be a JSON array".into()),
+            Err(Flow::Error(e)) => return Err(format!("MarshalError: args_json is not valid JSON: {}", e.message)),
+            Err(_) => return Err("MarshalError: args_json is not valid JSON".into()),
+        }
+    };
+    let at = at.expect("a native call's place");
+    if it.xdepth >= crate::engines::session::MAX_XDEPTH {
+        return Err(format!("RecursionError: cross-language call depth limit ({}) exceeded", crate::engines::session::MAX_XDEPTH));
+    }
+    it.xdepth += 1;
+    let r = it.call_route(n, pos, Vec::new(), at, false);
+    it.xdepth -= 1;
+    match r {
+        Ok(v) => {
+            let text = result_json(&v)?;
+            let c = std::ffi::CString::new(text).map_err(|_| "MarshalError: the result holds a NUL character".to_string())?;
+            Ok(LAST_RESULT.with(|r| r.borrow_mut().insert(c).as_ptr()))
+        }
+        Err(Flow::Exit(code)) => {
+            PENDING_EXIT.with(|e| e.set(Some(code)));
+            Err("exit() was called".into())
+        }
+        Err(Flow::Error(e)) => Err(format!("{}: {}", crate::runtime::error::kind_text(&e), e.message)),
+        Err(_) => Err("Error: the call ended early".into()),
+    }
 }
 
 unsafe extern "C" fn host_last_error() -> *const c_char {
-    c"calling V2 from compiled code isn't in this version of V2 yet".as_ptr()
+    LAST_ERROR.with(|e| e.borrow().as_ptr())
+}
+
+impl Interp {
+    /// Around a native call (15.9): ACTIVE points at this interpreter and the compiled unit
+    /// counts the call; afterwards a pending exit or panic from a reverse call goes on.
+    pub(crate) fn native_call_scope<T>(&mut self, unit: Option<usize>, at: Span, call: impl FnOnce() -> T) -> Result<T, Flow> {
+        let me: *mut Interp = self;
+        let outer = ACTIVE.with(|a| a.replace((me, Some(at))));
+        if let Some(u) = unit.and_then(|u| self.compiled.units.get(u)) {
+            u.active.set(u.active.get() + 1);
+        }
+        let r = call();
+        if let Some(u) = unit.and_then(|u| self.compiled.units.get(u)) {
+            u.active.set(u.active.get() - 1);
+        }
+        ACTIVE.with(|a| a.set(outer));
+        if let Some(payload) = PENDING_PANIC.with(|p| p.borrow_mut().take()) {
+            std::panic::resume_unwind(payload);
+        }
+        if let Some(code) = PENDING_EXIT.with(|e| e.take()) {
+            return Err(Flow::Exit(code));
+        }
+        Ok(r)
+    }
 }
 
 #[cfg(test)]

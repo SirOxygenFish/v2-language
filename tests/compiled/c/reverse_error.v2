@@ -1,0 +1,21 @@
+// requires: c py
+// R50 (INTERNALS 22.3): in a @c export, an imported Python function that raises returns NULL,
+// and v2_last_error() says what it raised (15.9).
+@py risky {
+    def ratio(a, b):
+        return a / b
+    @export { ratio }
+}
+@c calls {
+    @import { ratio } from risky
+    const char* try_ratio(const char* args) {
+        const char* r = ratio(args);
+        return r ? r : v2_last_error();
+    }
+    @export { try_ratio }
+}
+@import { try_ratio } from calls
+print(try_ratio("[6, 4]"))
+print(try_ratio("[1, 0]"))
+print(try_ratio("not json").starts_with("MarshalError: args_json is not valid JSON: invalid JSON at line 1 column "))
+print(try_ratio("{\"a\": 1}"))

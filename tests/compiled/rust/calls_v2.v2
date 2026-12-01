@@ -1,0 +1,19 @@
+// requires: rust
+// INTERNALS 15.9: Rust calls V2 through its generated function (DOCS 11.6), only from the thread
+// V2 called it on, while that call runs; another thread gets Err with why.
+func square(x) {
+    return x * x
+}
+@rust calls {
+    @import { square } from v2
+    fn sum_squares(n: i64) -> i64 {
+        (1..=n).map(|i| square(&format!("[{}]", i)).unwrap().parse::<i64>().unwrap()).sum()
+    }
+    fn from_a_thread() -> String {
+        std::thread::spawn(|| square("[2]")).join().unwrap().unwrap_err()
+    }
+    @export { sum_squares, from_a_thread }
+}
+@import { sum_squares, from_a_thread } from calls
+print(sum_squares(4))
+print(from_a_thread())

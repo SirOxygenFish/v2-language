@@ -1,6 +1,6 @@
 # V2 Internals — how everything works
 
-> **Status: being built;** [`ROADMAP.md`](ROADMAP.md) "Where we are" says which parts work. Phases 0 and 1 are: the host, py, js and ts; so are chapter 17's custom engines and 7.2's built-in run engines (Phase 3). So are chapter 16 (`extern`) and, on Linux, chapter 15's C and Rust blocks (2.1, 2.3, 2.5). C++ (2.4), calls from compiled code into V2 (2.6, 15.9), and C and Rust on Windows and macOS (2.7's platform step) are still to come. [`DOCS.md`](DOCS.md) defines what V2 does and this file how it works; where the two disagree, DOCS.md wins and this file is fixed.
+> **Status: being built;** [`ROADMAP.md`](ROADMAP.md) "Where we are" says which parts work. Phases 0 and 1 are: the host, py, js and ts; so are chapter 17's custom engines and 7.2's built-in run engines (Phase 3). So are chapter 16 (`extern`) and, on Linux, chapter 15's C and Rust blocks with their calls into V2 (2.1, 2.3, 2.5, 2.6, 15.9). C++ (2.4), and C and Rust on Windows and macOS (2.7's platform step), are still to come. [`DOCS.md`](DOCS.md) defines what V2 does and this file how it works; where the two disagree, DOCS.md wins and this file is fixed.
 
 ## Contents
 
@@ -2170,7 +2170,7 @@ The generated tail defines `void __v2_init(const v2_host_api*)`, which stores th
 - `pub fn call(name: &str, args_json: &str) -> Result<String, String>`: a NUL in either argument is `Err`, NULL becomes `Err(last_error)`, otherwise the result is copied at once;
 - per import, a crate-root `fn mean(args_json: &str) -> Result<String, String> { v2::call("mean", args_json) }`.
 
-The per-import functions and `v2_last_error` are what DOCS 11.6 documents; `v2_call` and `v2::call` are internal helpers of the per-import functions. Until 2.6, the host's `call` returns NULL and `last_error` says `calling V2 from compiled code isn't in this version of V2 yet`, and an `@import` inside a compiled block raises `Error: @import inside compiled blocks isn't in this version of V2 yet` at its selector when the block is reached.
+The per-import functions and `v2_last_error` are what DOCS 11.6 documents; `v2_call` and `v2::call` are internal helpers of the per-import functions. A route a library's unit doesn't have is `'x' is not imported by this block`.
 
 ### 15.5 Program mode (no `@export`)
 

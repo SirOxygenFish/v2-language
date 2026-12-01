@@ -694,9 +694,8 @@ another language, it needs a small adapter program: DOCS 13.
 
 ## Known limitations
 
-- **Not built yet:** C++ blocks (`@cpp`), C and Rust blocks (`@c`, `@rust`) on Windows and macOS
-  (they work on Linux), and calls into other languages from compiled code. The docs describe them
-  and mark each one; using one says so.
+- **Not built yet:** C++ blocks (`@cpp`), and C and Rust blocks (`@c`, `@rust`) on Windows and
+  macOS (they work on Linux). The docs describe them and mark each one; using one says so.
 - **Ready-made downloads** exist for the three computers listed above. Others, Intel Macs
   included, build from source.
 - **The downloads aren't code-signed**, so a browser may warn about them. The install commands

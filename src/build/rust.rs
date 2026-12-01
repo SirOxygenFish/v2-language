@@ -536,10 +536,14 @@ fn shim(name: &str, sig: &Sig) -> String {
 }
 
 /// Library mode (15.4): `lib.rs` = the body on lines 1..N, then `mod v2`, the shims and the tail.
-pub fn library(body: &str, exports: &[(&str, &Sig)]) -> Generated {
+pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Generated {
     let body_lines = body.lines().count() as u32;
     let nl = if body.ends_with('\n') || body.is_empty() { "" } else { "\n" };
     let mut gen = String::from(MOD_V2);
+    // One function per inner `@import`, by its local name (DOCS 11.6).
+    for n in imports {
+        gen.push_str(&format!("#[allow(dead_code)]\nfn {n}(args_json: &str) -> ::std::result::Result<::std::string::String, ::std::string::String> {{\n    v2::call(\"{n}\", args_json)\n}}\n"));
+    }
     let mut shim_lines = Vec::new();
     for (i, (name, sig)) in exports.iter().enumerate() {
         let s = shim(name, sig);

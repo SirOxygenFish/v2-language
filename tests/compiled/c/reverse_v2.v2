@@ -1,0 +1,35 @@
+// requires: c
+// INTERNALS 15.9: compiled code calls V2 functions with JSON arguments and gets JSON back; what
+// can't be returned is a MarshalError, and V2's errors arrive as "Type: message".
+func add(a, b) {
+    return a + b
+}
+func pair(x) {
+    return {x: x, twice: [x, x]}
+}
+func handle() {
+    return add
+}
+func fails() {
+    throw error("ValueError", "nope")
+}
+@c calls {
+    @import { add, pair, handle, fails } from v2
+    #include <string.h>
+    #include <stdlib.h>
+    static char buf[256];
+    const char* run(const char* which) {
+        const char* r = NULL;
+        if (strcmp(which, "add") == 0) r = add("[2, 3]");
+        else if (strcmp(which, "pair") == 0) r = pair("[\"a\"]");
+        else if (strcmp(which, "handle") == 0) r = handle(NULL);
+        else r = fails("[]");
+        snprintf(buf, sizeof buf, "%s", r ? r : v2_last_error());
+        return buf;
+    }
+    @export { run }
+}
+@import { run } from calls
+for which in ["add", "pair", "handle", "fails"] {
+    print(run(which))
+}

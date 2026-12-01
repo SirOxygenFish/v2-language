@@ -50,7 +50,7 @@ try {
 }
 try {
     @c r {
-        @import { mean } from py.statistics
+        @import { no_such_function } from v2
         double f(double x) { return x; }
         @export { f }
     }
