@@ -1,0 +1,34 @@
+// requires: rust
+// R57 (INTERNALS 22.3), the Rust part: a lifetime in a type is read past (15.3), and a type V2
+// can't pass names itself in the BuildError (15.2).
+@rust text {
+    fn chars(s: &'static str) -> usize {
+        s.chars().count()
+    }
+    pub(crate) fn bytes(s: &'_ str) -> u64 {
+        s.len() as u64
+    }
+    @export { chars, bytes }
+}
+@import { chars, bytes } from text
+print(chars("héllo"), bytes("héllo"))
+try {
+    @rust edit {
+        fn upper(s: &mut str) {
+            s.make_ascii_uppercase();
+        }
+        @export { upper }
+    }
+} catch (e) {
+    print(e.type, e.message)
+}
+try {
+    @rust generic {
+        fn first<T: Copy>(x: T) -> T {
+            x
+        }
+        @export { first }
+    }
+} catch (e) {
+    print(e.type, e.message)
+}

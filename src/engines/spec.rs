@@ -45,6 +45,8 @@ pub enum VersionPattern {
     /// cc, gcc, clang: the first `(\d+)\.(\d+)(?:\.(\d+))?` of the first line (`cc (GCC) 13.2.1
     /// 20230801`, `Ubuntu clang version 18.1.3`) (7.7).
     Cc,
+    /// `rustc -vV`: `release: (\d+)\.(\d+)\.(\d+)`; its `host:` line is the target (7.6).
+    Rustc,
 }
 
 /// `(\d+)(?:\.(\d+))?(?:\.(\d+))?` at the start of `s`, a missing part 0; `need_dot`: the
@@ -100,6 +102,7 @@ impl VersionPattern {
                 up_to_three(rest, false)
             }
             VersionPattern::Cc => VersionPattern::Generic.find(output.lines().next()?),
+            VersionPattern::Rustc => output.lines().find_map(|l| three_numbers(l.strip_prefix("release: ")?)),
         }
     }
 
@@ -111,6 +114,7 @@ impl VersionPattern {
             VersionPattern::Generic => "generic",
             VersionPattern::Java => "java",
             VersionPattern::Cc => "cc",
+            VersionPattern::Rustc => "rustc",
         }
     }
 }
@@ -216,14 +220,15 @@ pub fn builtins() -> Vec<EngineSpec> {
     .collect()
 }
 
-/// 7.2's Compiled rows: `c` (2.3). Linux only until Phase 2's platform step, which brings `cl` on
-/// Windows and macOS's Command Line Tools check (7.6); elsewhere `@c` keeps 7.3's later-phase
-/// message (`registry::later_language`).
+/// 7.2's Compiled rows: `c` (2.3) and `rust` (2.5). Linux only until Phase 2's platform step,
+/// which brings `cl` on Windows and macOS's Command Line Tools check (7.6); elsewhere their tags
+/// keep 7.3's later-phase message (`registry::later_language`).
 fn compiled_builtins() -> Vec<EngineSpec> {
     if !cfg!(target_os = "linux") {
         return Vec::new();
     }
-    vec![EngineSpec {
+    vec![
+    EngineSpec {
         id: "c".into(),
         kind: EngineKind::Compiled,
         ext: None,
@@ -238,7 +243,29 @@ fn compiled_builtins() -> Vec<EngineSpec> {
         probe: Some((strs(&["--version"]), VersionPattern::Cc)),
         protocol_fds: false,
         custom: None,
-    }]
+    },
+    EngineSpec {
+        id: "rust".into(),
+        kind: EngineKind::Compiled,
+        ext: None,
+        language: "Rust".into(),
+        aliases: strs(&["rs"]),
+        session_of: None,
+        candidates: vec![strs(&["rustc"])],
+        fixed_args: Vec::new(),
+        env: Vec::new(),
+        // Edition 2021.
+        min_version: Some(Version(1, 56, 0)),
+        probe: Some((strs(&["-vV"]), VersionPattern::Rustc)),
+        protocol_fds: false,
+        custom: None,
+    },
+    ]
+}
+
+/// `rustc -vV`'s `host:` line, which must be V2's own target (7.6).
+pub fn rustc_host(output: &str) -> Option<&str> {
+    output.lines().find_map(|l| l.strip_prefix("host: ")).map(str::trim)
 }
 
 /// One of 7.2's Run rows.
@@ -505,6 +532,8 @@ pub fn install_hint(id: &str) -> String {
             let (family, sudo) = this_linux();
             package_line(family, sudo, "build-essential", "gcc gcc-c++", None)
         }
+        ("rust", "windows") => "winget install -e --id Rustlang.Rustup".into(),
+        ("rust", _) => "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh".into(),
         (_, "windows") => "winget install -e --id OpenJS.NodeJS.LTS (or https://nodejs.org), then open a new terminal".into(),
         (_, "macos") => "brew install node (or https://nodejs.org)".into(),
         _ => "https://nodejs.org/en/download (distro packages may be older than 22.13)".into(),
@@ -663,7 +692,7 @@ mod tests {
         let specs = builtins();
         let ids: Vec<&str> = specs.iter().map(|s| &*s.id).collect();
         // c is built on Linux (2.3); Windows and macOS get it at Phase 2's platform step.
-        let want: &[&str] = if cfg!(target_os = "linux") { &["py", "js", "ts", "c", "lua", "ruby", "go", "java", "zig", "cs"] } else { &["py", "js", "ts", "lua", "ruby", "go", "java", "zig", "cs"] };
+        let want: &[&str] = if cfg!(target_os = "linux") { &["py", "js", "ts", "c", "rust", "lua", "ruby", "go", "java", "zig", "cs"] } else { &["py", "js", "ts", "lua", "ruby", "go", "java", "zig", "cs"] };
         assert_eq!(ids, want);
         // 7.2's Run rows: each one's temp-file extension and `{file}` in its fixed args.
         for s in specs.iter().filter(|s| s.kind == EngineKind::Run) {

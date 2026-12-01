@@ -88,6 +88,29 @@ impl Interp {
         if super::call::flush_due() {
             self.out.flush_or_stop();
         }
-        r.map_err(|flow| self.raise(flow, at))
+        match r {
+            Ok(v) => Ok(v),
+            Err((flow, Some(line))) => Err(self.slot_raise(f, flow, line, at)),
+            Err((flow, None)) => Err(self.raise(flow, at)),
+        }
+    }
+
+    /// An error a compiled block's code raised (a Rust panic, a C++ exception, 15.4): at its
+    /// line in the block (a panic's; else the block's first line), with the frame
+    /// `f (main.v2:L, in @rust fast)` above the V2 frames of the call.
+    fn slot_raise(&self, f: &NativeFn, flow: crate::runtime::error::Flow, line: u32, at: Span) -> crate::runtime::error::Flow {
+        let (crate::runtime::error::Flow::Error(e), Some(c)) = (&flow, &f.compiled) else { return self.raise(flow, at) };
+        let o = &c.origin;
+        let v2_line = if line >= 1 && line <= o.line_count { o.first_line + line - 1 } else { o.first_line };
+        let display = self.sm.file(o.file).display.clone();
+        let text = self.sm.line_text(o.file, v2_line);
+        let col = text.chars().take_while(|c| c.is_whitespace()).count() as u32 + 1;
+        if let Some(span) = self.sm.span_at(o.file, v2_line, col) {
+            let _ = e.span.set(span);
+        }
+        let mut trace: Vec<Rc<str>> = vec![format!("{} ({display}:{v2_line}, in {})", f.sig.name, o.desc).into()];
+        trace.extend(self.trace_at(at).iter().cloned());
+        let _ = e.trace.set(trace.into());
+        flow
     }
 }

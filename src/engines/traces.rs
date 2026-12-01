@@ -25,7 +25,7 @@ fn first_text_col(line: &str) -> u32 {
 
 impl Interp {
     /// `@py risky`, or `@py block at main.v2:1` without a label (2.5).
-    fn block_desc(&self, b: &EngineBlock) -> String {
+    pub(crate) fn block_desc(&self, b: &EngineBlock) -> String {
         let tag = self.canonical_tag(b);
         match &b.label {
             Some(l) => format!("@{tag} {}", l.text),

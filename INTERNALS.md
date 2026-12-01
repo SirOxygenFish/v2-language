@@ -1,6 +1,6 @@
 # V2 Internals — how everything works
 
-> **Status: being built;** [`ROADMAP.md`](ROADMAP.md) "Where we are" says which parts work. Phases 0 and 1 are: the host, py, js and ts; so are chapter 17's custom engines and 7.2's built-in run engines (Phase 3). So are chapter 16 (`extern`) and, on Linux, chapter 15's C blocks (2.1, 2.3). C++ (2.4), Rust (2.5), calls from compiled code into V2 (2.6, 15.9), and C on Windows and macOS (2.7's platform step) are still to come. [`DOCS.md`](DOCS.md) defines what V2 does and this file how it works; where the two disagree, DOCS.md wins and this file is fixed.
+> **Status: being built;** [`ROADMAP.md`](ROADMAP.md) "Where we are" says which parts work. Phases 0 and 1 are: the host, py, js and ts; so are chapter 17's custom engines and 7.2's built-in run engines (Phase 3). So are chapter 16 (`extern`) and, on Linux, chapter 15's C and Rust blocks (2.1, 2.3, 2.5). C++ (2.4), calls from compiled code into V2 (2.6, 15.9), and C and Rust on Windows and macOS (2.7's platform step) are still to come. [`DOCS.md`](DOCS.md) defines what V2 does and this file how it works; where the two disagree, DOCS.md wins and this file is fixed.
 
 ## Contents
 
@@ -790,7 +790,7 @@ Scanning profiles are not part of `EngineSpec`: the lexer takes them from `synta
 | `zig` | | Run / Plain | `zig` | `run {file}` | | | `version` |
 | `cs` | `csharp` | Run / Plain | `dotnet` | `run {file}` (file-based apps) | | 10.0 (the SDK) | `--version` |
 
-The `c` row is registered on Linux only until Phase 2's platform step (2.7) brings Windows' `cl` and macOS's Command Line Tools check (7.6); until then `@c` there keeps 7.3's later-phase message. The Run rows are the built-in run engines (17.3, 17.4; configuration 18.2), with the temp-file extensions `lua`, `rb`, `go`, `java`, `zig` and `cs`. Shells (`sh`, `bash`, `pwsh`, `cmd`) are not built in (2026-11-26): V2 is the script and `exec` runs programs, and a shell is one `define_engine` away (DOCS 5); a custom engine's `bat`/`cmd` file still gets CRLF and a `ps1` file its BOM (17.3).
+The `c` and `rust` rows are registered on Linux only until Phase 2's platform step (2.7) brings Windows' `cl` (and rustc's MSVC linker) and macOS's Command Line Tools check (7.6); until then `@c`, `@rust` and `@rs` there keep 7.3's later-phase message. The Run rows are the built-in run engines (17.3, 17.4; configuration 18.2), with the temp-file extensions `lua`, `rb`, `go`, `java`, `zig` and `cs`. Shells (`sh`, `bash`, `pwsh`, `cmd`) are not built in (2026-11-26): V2 is the script and `exec` runs programs, and a shell is one `define_engine` away (DOCS 5); a custom engine's `bat`/`cmd` file still gets CRLF and a `ps1` file its BOM (17.3).
 
 ### 7.3 Tags, EngineUnknown and `engine_available`
 
@@ -2131,7 +2131,7 @@ Generated text is **position-independent**: it never contains the `.v2` path, ab
 **Shims.** Each export `f` becomes `RET __v2x_f(P1 v2_a1, …, Pn v2_an, char** v2_err)` with the C ABI and the lowered types, spelled by what they lowered to (`int32_t`, `uint64_t`, `const char*`, `char*`), never as the body wrote them, so a typedef or a Windows name in the body needs no definition in the shim:
 - **C:** a `V2_EXTERN_C V2_EXPORT` function returning `f(v2_a1, …)`; it is in the same translation unit, so `static` functions work. `V2_EXPORT` is `__declspec(dllexport)` on Windows and `__attribute__((visibility("default")))` elsewhere, where builds pass `-fvisibility=hidden`, so only `__v2x_*` and `__v2_*` are exported.
 - **C++:** an `extern "C"` shim whose body is `try { … } catch (const std::exception& e) { … } catch (...) { … }`; a catch fills `*v2_err` and returns a zero value. `std::string` parameters are built from the `const char*`; `std::string` results are copied into a `malloc` buffer (one holding a NUL byte sets `V2:MarshalError` instead).
-- **Rust:** `#[no_mangle] pub extern "C" fn` (edition 2021, where plain `#[no_mangle]` is valid on every stable rustc; `#[unsafe(no_mangle)]` needs 1.82), its body inside `std::panic::catch_unwind(AssertUnwindSafe(…))`. `&str` parameters come from `CStr::from_ptr(p).to_str()` (`String` adds `.to_owned()`); `String` results leave as `CString::new(s)` then `.into_raw()` (a NUL byte gives `V2:MarshalError`).
+- **Rust:** integer parameters and results keep the type the function wrote (`usize` is not `u64` to Rust), and the shim is a `#[no_mangle] pub extern "C" fn` (edition 2021, where plain `#[no_mangle]` is valid on every stable rustc; `#[unsafe(no_mangle)]` needs 1.82), its body inside `std::panic::catch_unwind(AssertUnwindSafe(…))`. `&str` parameters come from `CStr::from_ptr(p).to_str()` (`String` adds `.to_owned()`); `String` results leave as `CString::new(s)` then `.into_raw()` (a NUL byte gives `V2:MarshalError`).
 
 **Error slot.** `*v2_err` is a library-allocated string `TYPE "\n" LINE "\n" MESSAGE`:
 
@@ -2214,7 +2214,7 @@ There is no lock: an entry appears only through one atomic rename, so concurrent
 | `c`, macOS (`cc`, `gcc`, `clang`) | `-std=gnu11 -O2 -dynamiclib -fvisibility=hidden -IDIR -Wl,-rpath,DIR unit.c FLAGS -o OUT.dylib` | `-std=gnu11 -O2 -IDIR unit.c FLAGS -o prog` |
 | `cpp`, Linux and macOS (`c++`, `g++`, `clang++`) | that OS's `c` row with `-std=gnu++17`, `unit.cpp`, no `-lm` | same |
 | `c`, `cpp`, Windows (`cl`) | `/nologo /LD /O2 /utf-8 /std:c11 /TC /IDIR /Fe:OUT.dll unit.c FLAGS`; C++: `/std:c++17 /EHs /TP` and `unit.cpp` | no `/LD`; `/Fe:prog.exe` |
-| `rust` (`rustc`) | `--crate-type cdylib --edition 2021 -C opt-level=2 [-C target-feature=+crt-static] [-C link-arg=-Wl,-rpath,DIR] --crate-name v2block --error-format=json lib.rs FLAGS -o OUT.<ext>` | `--crate-type bin`, `main.rs`, `-o prog[.exe]`, no rpath |
+| `rust` (`rustc`) | `--crate-type cdylib --edition 2021 -C opt-level=2 [-C target-feature=+crt-static] [-C link-arg=-Xlinker -C link-arg=-rpath -C link-arg=-Xlinker -C link-arg=DIR] --crate-name v2block --error-format=json lib.rs FLAGS -o OUT.<ext>` | `--crate-type bin`, `main.rs`, `-o prog[.exe]`, no rpath |
 
 - User flags come after V2's own flags, so they win (`-O3`, `-C opt-level=3`), and after the source, so `-lfoo` links. For cl, FLAGS come last because a `/link …` part must end the command line.
 - Relative paths in FLAGS (`./inc`, `-I../include`) are made absolute against the `v2.toml`'s folder first (18.1).
@@ -2226,7 +2226,7 @@ There is no lock: an entry appears only through one atomic rename, so concurrent
 **Diagnostics.** The full output always goes to `build.log`. For the error, V2 maps:
 - gcc/clang lines matching `^(__v2_body|__v2_gen):(\d+):(?:(\d+):)? (fatal error|error|warning|note): (.*)`;
 - cl lines matching `^(__v2_body|__v2_gen)\((\d+)(?:,(\d+))?\): (fatal error|error|warning) (\w+): (.*)`;
-- rustc stderr lines that parse as JSON with `"$message_type":"diagnostic"`: `level`, `message`, `code.code`, `rendered`, and the `is_primary` span's `file_name`/`line_start`/`column_start`.
+- rustc stderr lines that parse as JSON with `"$message_type":"diagnostic"`: `level` (`help` counts as a note; `failure-note` and the closing `aborting due to …`, `Some errors have detailed explanations` and `For more information about …` summaries are left out), `message`, and the `is_primary` span's `file_name`/`line_start`/`column_start` (characters). A line of `lib.rs` past the body is the generated part's; in a wrapped program, `main.rs`'s line minus 1 is the body's.
 
 A body position maps to a `.v2` position as 2.3 says: line `body_first_line + line − 1`, column through `UnitLoc::col`. `__v2_gen` positions, and Rust lines past the body, are reported at the `@export`/`@import` item that produced them, as `in generated wrapper for 'f': …`. Lines about other files (system headers), span-less diagnostics and linker lines (`undefined reference to 'sqrt'`, `ld: cannot find -lfoo`) are kept verbatim: in `data.diagnostics` with `file`, `line` and `col` `null`, and printed as they are. gcc and clang count columns in bytes under `#line` (they can't read `__v2_body`), so a column becomes a character column of its body line before 2.3's mapping. Warnings are never printed. The resulting `BuildError` has the first mapped error as its span, the message `{block_name} failed to compile: <first error>` (`block 'fast' failed to compile: …`), and `data = {diagnostics: [{file, line, col, severity, message}], output: <raw output, at most 64 KiB>}`; uncaught, it prints up to 20 diagnostics (2.4), errors and notes, each as `  file:line:col: severity: message`. When no diagnostic maps to an error (a linker's `undefined reference to 'sqrt'`), the message is the first output line containing `error`, else the last one.
 

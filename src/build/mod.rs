@@ -1,6 +1,6 @@
 //! Compiled blocks: the build bridge (INTERNALS ch. 15).
 //!
-//! `@c` blocks (2.3; C++ and Rust come with 2.4 and 2.5): a definition block is built into a
+//! `@c` (2.3) and `@rust` (2.5) blocks, on Linux (C++ comes with 2.4): a definition block is built into a
 //! native library, cached under `~/.v2/cache/build`, loaded and its exports called through
 //! `ffi/call`; a block without `@export` is built into a program and run (15.5). The pipeline is
 //! 15.1's: body, signatures (no toolchain), generation, the cache, and only on a miss the
@@ -94,14 +94,117 @@ fn char_col(line: &str, byte_col: u32) -> u32 {
     line[..cut].chars().count() as u32 + 1
 }
 
+/// A compiled block's language.
+#[derive(Clone, Copy, PartialEq)]
+enum Lang {
+    C,
+    Rust,
+}
+
+impl Lang {
+    fn of(tag: &str) -> Lang {
+        if tag == "rust" {
+            Lang::Rust
+        } else {
+            Lang::C
+        }
+    }
+}
+
+/// Where a compiler's diagnostic points (15.7).
+enum Place {
+    /// A body line (1-based) and its character column.
+    Body(u32, Option<u32>),
+    /// A line of the generated part (1-based), for the export it belongs to.
+    Gen(u32),
+    /// Anything else: kept verbatim.
+    Other,
+}
+
+/// rustc's `--error-format=json` lines (15.7): `level`, `message`, the primary span's line and
+/// column (characters), placed in the generated source.
+fn rustc_diagnostics(output: &str, gen: &shims::Generated, body_lines: u32) -> Vec<(Place, String, String)> {
+    let mut out = Vec::new();
+    for line in output.lines() {
+        let Ok(j) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if j.get("$message_type").and_then(|t| t.as_str()) != Some("diagnostic") {
+            continue;
+        }
+        let severity = match j.get("level").and_then(|l| l.as_str()).unwrap_or("error") {
+            "help" => "note",
+            "failure-note" => continue,
+            l if l.starts_with("error") => "error",
+            l => l,
+        }
+        .to_string();
+        let message = j.get("message").and_then(|m| m.as_str()).unwrap_or_default().to_string();
+        // rustc's closing summaries repeat what came before.
+        if ["aborting due to", "Some errors have detailed explanations", "For more information about"].iter().any(|p| message.starts_with(p)) {
+            continue;
+        }
+        let span = j.get("spans").and_then(|s| s.as_array()).and_then(|s| s.iter().find(|x| x.get("is_primary").and_then(|p| p.as_bool()) == Some(true)));
+        let place = match span {
+            Some(s) if s.get("file_name").and_then(|f| f.as_str()) == Some(gen.file) => {
+                let n = s.get("line_start").and_then(|l| l.as_u64()).unwrap_or(0) as u32;
+                let col = s.get("column_start").and_then(|c| c.as_u64()).map(|c| c as u32);
+                if gen.gen_line > 0 && n >= gen.gen_line {
+                    Place::Gen(n - gen.gen_line + 1)
+                } else if n >= gen.body_line && n - gen.body_line < body_lines {
+                    Place::Body(n - gen.body_line + 1, col)
+                } else {
+                    Place::Other
+                }
+            }
+            _ => Place::Other,
+        };
+        out.push((place, severity, message));
+    }
+    out
+}
+
+/// gcc's and clang's lines (15.7), placed: `__v2_body` and `__v2_gen` lines, columns made
+/// characters; other files' and the linker's lines kept verbatim.
+fn gcc_diagnostics(output: &str, body: &str) -> Vec<(Place, String, String)> {
+    let mut out = Vec::new();
+    for line in output.lines() {
+        match parse_gcc_line(line) {
+            Some((true, n, _, severity, message)) => out.push((Place::Gen(n), severity.to_string(), message.to_string())),
+            Some((false, n, col, severity, message)) => {
+                let text = body.lines().nth((n as usize).saturating_sub(1)).unwrap_or_default();
+                out.push((Place::Body(n, col.map(|c| char_col(text, c))), severity.to_string(), message.to_string()));
+            }
+            None => {
+                if let Some(severity) = other_diagnostic(line) {
+                    out.push((Place::Other, severity.to_string(), line.trim_end().to_string()));
+                }
+            }
+        }
+    }
+    out
+}
+
 fn raise_new(kind: &str, message: impl Into<Rc<str>>) -> Flow {
     Flow::Error(Rc::new(ErrorValue::new(kind, message)))
 }
 
-/// 15.7's command line for gcc and clang on Linux, with `{src}` and `{out}` for the files, the
-/// user's flags after the source (so they win, and `-lfoo` links).
-fn compile_args(library: bool, dir: &Path, flags: &[String]) -> Vec<String> {
+/// 15.7's command line for gcc and clang on Linux, or rustc, with `{src}` and `{out}` for the
+/// files, the user's flags after the source (so they win, and `-lfoo` links).
+fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<String> {
     let dir = dir.display().to_string();
+    if lang == Lang::Rust {
+        let mut args: Vec<String> = vec!["--crate-type".into(), if library { "cdylib" } else { "bin" }.into(), "--edition".into(), "2021".into(), "-C".into(), "opt-level=2".into()];
+        if library {
+            // The .v2 folder in the library's dependency search; `-Xlinker`, as `-Wl,` would
+            // split a folder's name at its commas.
+            for a in ["-Xlinker", "-rpath", "-Xlinker", &dir] {
+                args.extend(["-C".into(), format!("link-arg={a}")]);
+            }
+        }
+        args.extend(["--crate-name".into(), "v2block".into(), "--error-format=json".into(), "{src}".into()]);
+        args.extend(flags.iter().cloned());
+        args.extend(["-o".into(), "{out}".into()]);
+        return args;
+    }
     let mut args: Vec<String> = vec!["-std=gnu11".into(), "-O2".into()];
     if library {
         args.extend(["-shared".into(), "-fPIC".into(), "-fvisibility=hidden".into(), "-Wl,--no-undefined".into()]);
@@ -140,9 +243,25 @@ fn parse_gcc_line(line: &str) -> Option<(bool, u32, Option<u32>, &str, &str)> {
     None
 }
 
+/// 7.6: the `rustc` on PATH is usually rustup's proxy, which picks a toolchain from the cwd; a
+/// build compiles with `<sysroot>/bin/rustc`, asked once, from the user's cwd.
+fn sysroot_rustc(argv: &[OsString]) -> Vec<OsString> {
+    let mut ask = argv.to_vec();
+    ask.extend(["--print".into(), "sysroot".into()]);
+    let Ok(done) = crate::engines::process::run_captured(&ask, &[], Some(std::time::Duration::from_secs(30)), None, false) else { return argv.to_vec() };
+    let root = String::from_utf8_lossy(&done.stdout).trim().to_string();
+    let rustc = Path::new(&root).join("bin").join(if cfg!(windows) { "rustc.exe" } else { "rustc" });
+    if !done.status.success() || root.is_empty() || !rustc.is_file() {
+        return argv.to_vec();
+    }
+    let mut out = vec![rustc.into_os_string()];
+    out.extend(argv.iter().skip(1).cloned());
+    out
+}
+
 impl Interp {
-    /// A `@c` block reached (12.1 step 6, ch. 15): a definition block's exports, or a program's
-    /// value.
+    /// A `@c` or `@rust` block reached (12.1 step 6, ch. 15): a definition block's exports, or a
+    /// program's value.
     pub(crate) fn run_compiled(&mut self, b: &Rc<EngineBlock>, tag: &'static str, want_value: bool) -> Exec<(Value, Vec<Export>)> {
         let at = b.tag.span;
         // Calls into V2 from compiled code come with 2.6.
@@ -184,27 +303,40 @@ impl Interp {
         let script = self.sm.file(b.unit_id.file).path.clone();
         let dir = std::path::absolute(script.parent().unwrap_or(&script)).unwrap_or_else(|_| script.parent().unwrap_or(&script).to_path_buf());
         // Steps 1-2: the body and its signatures, text only.
-        let defs = c::definitions(&b.body);
+        let lang = Lang::of(tag);
+        let defs = match lang {
+            Lang::C => c::definitions(&b.body),
+            Lang::Rust => rust::definitions(&b.body),
+        };
         let library = b.directives.exports.is_some();
         let (gen, exports) = if library {
             let exports = self.export_list(b, &defs)?;
             let named: Vec<(&str, &Sig)> = exports.iter().map(|(n, s, _)| (&**n, s)).collect();
-            (shims::c_library(&b.body, &named), exports)
+            let gen = match lang {
+                Lang::C => shims::c_library(&b.body, &named),
+                Lang::Rust => rust::library(&b.body, &named),
+            };
+            (gen, exports)
         } else {
             let has_main = defs.iter().any(|d| d.name == "main");
-            if !has_main && !defs.is_empty() {
+            // A Rust block may define helpers without main: they are legal inside it (15.5).
+            if lang == Lang::C && !has_main && !defs.is_empty() {
                 let msg = format!("{} defines functions but no main — write main yourself to use helper functions", self.block_name(b));
                 return Err(self.raise(raise_new("BuildError", msg), at));
             }
-            (shims::c_program(&b.body, has_main), Vec::new())
+            let gen = match lang {
+                Lang::C => shims::c_program(&b.body, has_main),
+                Lang::Rust => rust::program(&b.body, has_main),
+            };
+            (gen, Vec::new())
         };
         // Step 3: the cache.
         let cfg = self.registry.config();
         let engine_cfg = cfg.engines.get(tag);
         let flags = engine_cfg.and_then(|e| e.flags.as_ref()).map(|f| f.value.clone()).unwrap_or_default();
         let command = engine_cfg.and_then(|e| e.command.as_ref()).map(|c| c.value.clone());
-        let tail = compile_args(library, &dir, &flags);
-        let headers = cache::local_headers(&b.body, &dir);
+        let tail = compile_args(lang, library, &dir, &flags);
+        let headers = if lang == Lang::C { cache::local_headers(&b.body, &dir) } else { Vec::new() };
         let mut parts = cache::KeyParts { engine: tag, mode: if library { "lib" } else { "prog" }, command: command.as_deref(), flags: &tail, prelude: &gen.prelude, source: &b.body, ordinal: 0, headers: &headers };
         if library {
             let base = cache::key(&parts);
@@ -232,7 +364,8 @@ impl Interp {
         }
         // Step 4: the toolchain, only now, and the build.
         let engine = self.registry.resolve_tag(tag).map_err(|f| self.raise(f, at))?;
-        self.compile(b, &engine.argv, &root, &k, &gen, &tail, &name)?;
+        let program = if lang == Lang::Rust { sysroot_rustc(&engine.argv) } else { engine.argv.clone() };
+        self.compile(b, lang, &program, &root, &k, &gen, &tail, &name)?;
         Ok(Rc::new(Artifact { path: entry.join(&name), entry, cached, fresh: true, library, exports }))
     }
 
@@ -283,7 +416,7 @@ impl Interp {
     /// 15.6's miss and 15.7: build in a temp folder, keep only the artifact and `build.log`,
     /// rename it into place; a failure is a BuildError and leaves nothing.
     #[allow(clippy::too_many_arguments)]
-    fn compile(&mut self, b: &EngineBlock, program: &[OsString], root: &Path, k: &str, gen: &shims::Generated, tail: &[String], name: &str) -> Exec<()> {
+    fn compile(&mut self, b: &EngineBlock, lang: Lang, program: &[OsString], root: &Path, k: &str, gen: &shims::Generated, tail: &[String], name: &str) -> Exec<()> {
         let at = b.tag.span;
         let io = |what: &str, e: std::io::Error| raise_new("IOError", format!("cannot build {}: {what}: {}", "the block", crate::syntax::span::os_message(&e)));
         cache::sweep(root);
@@ -291,7 +424,7 @@ impl Interp {
         let cleanup = |tmp: &Path| {
             let _ = std::fs::remove_dir_all(tmp);
         };
-        let written = std::fs::write(tmp.join("unit.c"), &gen.source).and_then(|()| match &gen.header {
+        let written = std::fs::write(tmp.join(gen.file), &gen.source).and_then(|()| match &gen.header {
             Some(h) => std::fs::write(tmp.join("v2.h"), h),
             None => Ok(()),
         });
@@ -300,7 +433,7 @@ impl Interp {
             return Err(self.raise(io("cannot write its source", e), at));
         }
         let mut argv: Vec<OsString> = program.to_vec();
-        argv.extend(tail.iter().map(|a| OsString::from(a.replace("{src}", "unit.c").replace("{out}", name))));
+        argv.extend(tail.iter().map(|a| OsString::from(a.replace("{src}", gen.file).replace("{out}", name))));
         // Diagnostics in English, whatever the user's locale (15.7).
         let env = [(OsString::from("LC_ALL"), OsString::from("C"))];
         let ran = crate::engines::process::run_captured_in(&argv, &tmp, &env, None);
@@ -317,7 +450,7 @@ impl Interp {
         let _ = std::fs::write(tmp.join("build.log"), format!("{}\n\n{output}", shown.join(" ")));
         if !done.status.success() || !tmp.join(name).is_file() {
             cleanup(&tmp);
-            return Err(self.build_error(b, gen, &output, done.status.describe()));
+            return Err(self.build_error(b, lang, gen, &output, done.status.describe()));
         }
         // Only the artifact and build.log stay (15.6).
         if let Ok(files) = std::fs::read_dir(&tmp) {
@@ -337,40 +470,43 @@ impl Interp {
 
     /// 15.7: the compiler's output mapped to `.v2` positions; the first error is the message and
     /// the span; `data` holds every mapped diagnostic and the raw output.
-    fn build_error(&self, b: &EngineBlock, gen: &shims::Generated, output: &str, status: String) -> Flow {
+    fn build_error(&self, b: &EngineBlock, lang: Lang, gen: &shims::Generated, output: &str, status: String) -> Flow {
         let file = b.unit_id.file;
         let display = self.sm.file(file).display.clone();
         let mut diags: Vec<Diagnostic> = Vec::new();
-        for line in output.lines() {
-            let Some((generated, n, col, severity, message)) = parse_gcc_line(line) else {
-                if let Some(severity) = other_diagnostic(line) {
-                    diags.push(Diagnostic { span: None, at: None, severity: severity.to_string(), message: line.trim_end().to_string() });
+        let raw = match lang {
+            Lang::C => gcc_diagnostics(output, &b.body),
+            Lang::Rust => rustc_diagnostics(output, gen, b.loc.line_count),
+        };
+        for (place, severity, message) in raw {
+            let (span, message) = match place {
+                Place::Other => {
+                    diags.push(Diagnostic { span: None, at: None, severity, message });
+                    continue;
                 }
-                continue;
-            };
-            let (span, message) = if generated {
+                Place::Gen(n) => {
                 // A shim's line: the `@export` item that made it (15.7).
                 let item = gen.shim_lines.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&n)).map(|&(_, _, i)| i);
                 let ex = b.directives.exports.as_ref();
                 let name = item.and_then(|i| ex.and_then(|e| e.items.get(i)).map(|it| it.text.to_string()));
                 let span = item.and_then(|i| ex.and_then(|e| e.items.get(i).map(|it| it.span).or(e.star)));
-                match name {
-                    Some(name) => (span, format!("in generated wrapper for '{name}': {message}")),
-                    None => (span.or(Some(b.tag.span)), format!("in generated code: {message}")),
+                    match name {
+                        Some(name) => (span, format!("in generated wrapper for '{name}': {message}")),
+                        None => (span.or(Some(b.tag.span)), format!("in generated code: {message}")),
+                    }
                 }
-            } else if n >= 1 && n <= b.loc.line_count {
-                let line = b.loc.body_first_line + n - 1;
-                let body_line = b.body.lines().nth(n as usize - 1).unwrap_or_default();
-                let col = col.map(|c| char_col(body_line, c)).and_then(|c| b.loc.col(n, c)).unwrap_or_else(|| {
-                    let text = self.sm.line_text(file, line);
-                    text.chars().take_while(|c| c.is_whitespace()).count() as u32 + 1
-                });
-                (self.sm.span_at(file, line, col), message.to_string())
-            } else {
-                (None, message.to_string())
+                Place::Body(n, col) if n >= 1 && n <= b.loc.line_count => {
+                    let line = b.loc.body_first_line + n - 1;
+                    let col = col.and_then(|c| b.loc.col(n, c)).unwrap_or_else(|| {
+                        let text = self.sm.line_text(file, line);
+                        text.chars().take_while(|c| c.is_whitespace()).count() as u32 + 1
+                    });
+                    (self.sm.span_at(file, line, col), message)
+                }
+                Place::Body(..) => (None, message),
             };
             let at = span.map(|s| (display.to_string(), s.line, s.col));
-            diags.push(Diagnostic { span, at, severity: severity.to_string(), message });
+            diags.push(Diagnostic { span, at, severity, message });
         }
         let first = diags.iter().find(|d| d.severity.ends_with("error") && d.at.is_some());
         let reason = match first {
@@ -488,13 +624,14 @@ impl Interp {
         let api: &'static HostApi = Box::leak(Box::new(HostApi { unit: 0, call: host_call, last_error: host_last_error }));
         // SAFETY: the library stores the pointer, which lives for the rest of the process.
         unsafe { init(api) };
-        let compiled = Compiled { tag, free, flush };
+        let origin = Rc::new(crate::ffi::call::Origin { file: b.unit_id.file, desc: self.block_desc(b).into(), first_line: b.loc.body_first_line, line_count: b.loc.line_count });
+        let compiled = Compiled { tag, free, flush, origin };
         Ok(art
             .exports
             .iter()
             .zip(codes)
             .map(|((name, sig), code)| {
-                let f = NativeFn::compiled(lib, sig.clone(), code.expect("checked"), compiled);
+                let f = NativeFn::compiled(lib, sig.clone(), code.expect("checked"), compiled.clone());
                 Export { name: name.clone(), value: Value::func(Callable::Native(Rc::new(f))), func: true }
             })
             .collect())
@@ -546,8 +683,13 @@ mod tests {
 
     #[test]
     fn command_lines_put_user_flags_after_the_source() {
-        let args = compile_args(true, Path::new("/proj"), &["-O3".into(), "-lfoo".into()]);
+        let args = compile_args(Lang::C, true, Path::new("/proj"), &["-O3".into(), "-lfoo".into()]);
         assert_eq!(args.join(" "), "-std=gnu11 -O2 -shared -fPIC -fvisibility=hidden -Wl,--no-undefined -I/proj -Xlinker -rpath -Xlinker /proj {src} -O3 -lfoo -o {out} -lm");
-        assert_eq!(compile_args(false, Path::new("/proj"), &[]).join(" "), "-std=gnu11 -O2 -I/proj {src} -o {out} -lm");
+        assert_eq!(compile_args(Lang::C, false, Path::new("/proj"), &[]).join(" "), "-std=gnu11 -O2 -I/proj {src} -o {out} -lm");
+        assert_eq!(
+            compile_args(Lang::Rust, true, Path::new("/a,b"), &["-C".into(), "opt-level=3".into()]).join(" "),
+            "--crate-type cdylib --edition 2021 -C opt-level=2 -C link-arg=-Xlinker -C link-arg=-rpath -C link-arg=-Xlinker -C link-arg=/a,b --crate-name v2block --error-format=json {src} -C opt-level=3 -o {out}"
+        );
+        assert_eq!(compile_args(Lang::Rust, false, Path::new("/p"), &[]).join(" "), "--crate-type bin --edition 2021 -C opt-level=2 --crate-name v2block --error-format=json {src} -o {out}");
     }
 }

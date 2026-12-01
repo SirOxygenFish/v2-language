@@ -364,6 +364,7 @@ impl Interp {
         if let Some(spec) = self.registry.canonical(&b.tag.text).filter(|s| s.kind == crate::engines::spec::EngineKind::Compiled) {
             let tag: &'static str = match &*spec.id {
                 "c" => "c",
+                "rust" => "rust",
                 other => unreachable!("no compiled engine '{other}' in this version"),
             };
             let _ = need;

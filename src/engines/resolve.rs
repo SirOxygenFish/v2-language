@@ -321,6 +321,13 @@ fn judge(spec: &EngineSpec, alias: bool, outcome: &ProbeOutcome, limit: Option<D
                 let program = if &*spec.id == "js" { "Node.js" } else { &*spec.language };
                 return Judged::Skipped(format!("no {program} version in its {} output{}", args.join(" "), said.unwrap_or_default()));
             };
+            // rustc must build for V2's own target (7.6).
+            if *pattern == super::spec::VersionPattern::Rustc {
+                let mine = env!("V2_TARGET");
+                if let Some(host) = super::spec::rustc_host(output).filter(|h| *h != mine) {
+                    return Judged::Skipped(format!("targets {host} but V2 is {mine}"));
+                }
+            }
             match spec.too_old_in(version, output) {
                 Some(why) => Judged::TooOld(version, why),
                 None => Judged::Usable(version),
@@ -3439,6 +3446,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn compilers_are_judged_by_their_version_and_target() {
+        // 7.6, 7.7: gcc and clang by their first line's version, clang held to 5 and gcc to 7;
+        // rustc by `release:`, and only when its `host:` is V2's own target.
+        let exited = |output: &str| ProbeOutcome::Exited { code: Some(0), output: output.into() };
+        let c = spec("c");
+        assert_eq!(judge(&c, false, &exited("cc (GCC) 16.2.1 20260103\nCopyright\n"), None), Judged::Usable(Version(16, 2, 1)));
+        assert!(matches!(judge(&c, false, &exited("gcc (GCC) 6.3.0\n"), None), Judged::TooOld(..)));
+        assert_eq!(judge(&c, false, &exited("Ubuntu clang version 6.0.0\n"), None), Judged::Usable(Version(6, 0, 0)));
+        let rust = spec("rust");
+        let mine = env!("V2_TARGET");
+        let vv = |host: &str, release: &str| exited(&format!("rustc {release} (abc 2026-01-01)\nbinary: rustc\nhost: {host}\nrelease: {release}\n"));
+        assert_eq!(judge(&rust, false, &vv(mine, "1.80.0"), None), Judged::Usable(Version(1, 80, 0)));
+        assert!(matches!(judge(&rust, false, &vv(mine, "1.55.0"), None), Judged::TooOld(..)));
+        assert_eq!(judge(&rust, false, &vv("i686-unknown-linux-gnu", "1.80.0"), None), Judged::Skipped(format!("targets i686-unknown-linux-gnu but V2 is {mine}")));
     }
 
     #[test]

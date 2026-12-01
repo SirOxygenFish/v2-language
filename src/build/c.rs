@@ -12,6 +12,8 @@ pub struct Def {
     pub name: String,
     /// The head read by cdecl, or why it couldn't be.
     pub head: Result<Sig, String>,
+    /// A readable head with a type compiled exports can't take (Rust's table, 15.3): why.
+    pub unsupported: Option<String>,
     pub is_static: bool,
     pub is_inline: bool,
 }
@@ -125,7 +127,7 @@ fn definition(body: &str, head: &[Tok<'_>]) -> Option<Def> {
     let words = |w: &[&str]| kept[..open].iter().any(|t| matches!(t.kind, CT::Ident(x) if w.contains(&x)));
     let text = &body[head[0].lo..head[head.len() - 1].hi];
     let head = cdecl::parse_definition_head(text, Dialect::C).map_err(|e| e.message);
-    Some(Def { name: name.to_string(), head, is_static: words(&["static"]), is_inline: words(&["inline", "__inline", "__inline__"]) })
+    Some(Def { name: name.to_string(), head, unsupported: None, is_static: words(&["static"]), is_inline: words(&["inline", "__inline", "__inline__"]) })
 }
 
 /// The index after the parenthesized group that starts at `open`.
@@ -200,6 +202,9 @@ pub fn lowered(defs: &[&Def]) -> Result<Sig, Unexportable> {
     let mut sigs = Vec::new();
     for d in defs {
         let Ok(sig) = &d.head else { return Err(Unexportable::Unreadable) };
+        if let Some(why) = &d.unsupported {
+            return Err(Unexportable::Type(why.clone()));
+        }
         sigs.push(lower(sig.clone()).map_err(Unexportable::Type)?);
     }
     let first = sigs.remove(0);

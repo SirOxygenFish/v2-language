@@ -1,0 +1,5 @@
+2 -5 2.0 1.5 true
+hello, Ada null <func greet (rust)>
+MarshalError: argument 1 ('x', i8) of 'neg8': 200 does not fit in i8 (-128..127)
+MarshalError: argument 1 ('name', String) of 'greet': null is not a string
+MarshalError: return value 18446744073709551615 of 'big' does not fit in a V2 int

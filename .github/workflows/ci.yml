@@ -17,8 +17,8 @@ jobs:
           # require: the engines that must be there, so their tests fail instead of skipping
           # (22.5): Linux gets Lua below.
           - { name: windows-latest, os: windows-latest, python: '3.13', node: '22', require: 'py,js,ts' }
-          - { name: ubuntu-latest, os: ubuntu-latest, python: '3.13', node: '22', require: 'py,js,ts,lua,c' }
-          - { name: minimum versions, os: ubuntu-22.04, python: '3.10', node: '22.13.0', require: 'py,js,ts,lua,c' }
+          - { name: ubuntu-latest, os: ubuntu-latest, python: '3.13', node: '22', require: 'py,js,ts,lua,c,rust' }
+          - { name: minimum versions, os: ubuntu-22.04, python: '3.10', node: '22.13.0', require: 'py,js,ts,lua,c,rust' }
     env:
       V2_TEST_REQUIRE: ${{ matrix.require }}
     steps:

@@ -1,0 +1,29 @@
+// requires: rust
+// DOCS 11.4 for Rust: a block without @export is a program; without main it is wrapped, and may
+// define helpers (15.5); a non-zero exit, or a panic, is EngineExitError.
+@rust {
+    fn main() {
+        println!("Hello from Rust!");
+    }
+}
+let v = @rust {
+    fn twice(x: u32) -> u32 { x * 2 }
+    print!("{}", twice(21));
+}
+print(v)
+try {
+    @rust {
+        eprintln!("leaving");
+        std::process::exit(3);
+    }
+} catch (e) {
+    print(e.type, e.message, e.data.stderr.trim())
+}
+try {
+    @rust {
+        let v: Vec<i32> = Vec::new();
+        println!("{}", v[1]);
+    }
+} catch (e) {
+    print(e.type, e.message)
+}

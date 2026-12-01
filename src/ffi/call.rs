@@ -26,12 +26,24 @@ pub struct NativeFn {
 }
 
 /// What a compiled block's library gives each of its exports (15.8).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Compiled {
     /// The block's engine tag, as messages and `str()` name it: `c`.
     pub tag: &'static str,
     pub free: unsafe extern "C" fn(*mut std::ffi::c_char),
     pub flush: unsafe extern "C" fn(),
+    /// Where the block is, for the frame of an error its code raised (15.4).
+    pub origin: Rc<Origin>,
+}
+
+/// A compiled block's place in its `.v2` file.
+pub struct Origin {
+    pub file: crate::syntax::span::FileId,
+    /// `@rust fast`, as frames name a block (2.5).
+    pub desc: Rc<str>,
+    /// `.v2` line of body line 1, and the body's lines.
+    pub first_line: u32,
+    pub line_count: u32,
 }
 
 impl std::fmt::Debug for NativeFn {
@@ -291,20 +303,46 @@ fn arity_message(name: &str, n: usize, given: usize) -> String {
 
 /// Call `f` with V2 values (16.5-16.7). The caller has flushed the host's stdout and entered
 /// the depth level; errors are placed at the call site by the caller.
-pub fn call_native(f: &NativeFn, args: &[Value], named: bool) -> Exec<Value> {
+/// A failed native call: the error, and for an error the library's code raised through its slot,
+/// the body line it gave (0: none), for its frame (15.4).
+pub type NativeFail = (crate::runtime::error::Flow, Option<u32>);
+
+pub fn call_native(f: &NativeFn, args: &[Value], named: bool) -> Result<Value, NativeFail> {
+    call_inner(f, args, named).map_err(|e| match e {
+        Inner::Flow(f) => (f, None),
+        Inner::Slot(f, line) => (f, Some(line)),
+    })
+}
+
+enum Inner {
+    Flow(crate::runtime::error::Flow),
+    Slot(crate::runtime::error::Flow, u32),
+}
+
+impl From<crate::runtime::error::Flow> for Inner {
+    fn from(f: crate::runtime::error::Flow) -> Inner {
+        Inner::Flow(f)
+    }
+}
+
+fn fail_i(kind: &str, message: impl Into<Rc<str>>) -> Result<Value, Inner> {
+    fail(kind, message).map_err(Inner::Flow)
+}
+
+fn call_inner(f: &NativeFn, args: &[Value], named: bool) -> Result<Value, Inner> {
     let sig = &f.sig;
     if named {
-        return fail("ArityError", format!("{}() takes positional arguments only", sig.name));
+        return fail_i("ArityError", format!("{}() takes positional arguments only", sig.name));
     }
     if args.len() != sig.params.len() {
-        return fail("ArityError", arity_message(&sig.name, sig.params.len(), args.len()));
+        return fail_i("ArityError", arity_message(&sig.name, sig.params.len(), args.len()));
     }
     // An engine's handle anywhere in the arguments (11.7).
     if let Some(h) = args.iter().find_map(|v| match v {
         Value::Handle(h) if !h.is_native() => Some(h),
         _ => None,
     }) {
-        return fail("MarshalError", format!("cannot pass a {} handle ({}) to native code; convert it with to_v2(h) first", h.tag, h.type_name));
+        return fail_i("MarshalError", format!("cannot pass a {} handle ({}) to native code; convert it with to_v2(h) first", h.tag, h.type_name));
     }
     let mut strings = Vec::new();
     let mut slots = Vec::with_capacity(args.len());
@@ -316,7 +354,7 @@ pub fn call_native(f: &NativeFn, args: &[Value], named: bool) -> Exec<Value> {
                     Some(n) => format!("'{n}', {}", p.spelling),
                     None => p.spelling.to_string(),
                 };
-                return fail("MarshalError", format!("argument {} ({which}) of '{}': {why}", i + 1, sig.name, why = why));
+                return fail_i("MarshalError", format!("argument {} ({which}) of '{}': {why}", i + 1, sig.name, why = why));
             }
         }
     }
@@ -390,19 +428,19 @@ pub fn call_native(f: &NativeFn, args: &[Value], named: bool) -> Exec<Value> {
 }
 
 /// The error slot's `TYPE "\n" LINE "\n" MESSAGE` as a V2 error (15.4): `V2:Kind` names a V2
-/// kind; anything else is a ForeignError of the block's language.
-fn slot_error(text: &str, lang: &str) -> crate::runtime::error::Flow {
+/// kind; anything else is a ForeignError of the block's language, with its body line (0: none).
+fn slot_error(text: &str, lang: &str) -> Inner {
     let mut parts = text.splitn(3, '\n');
     let ty = parts.next().unwrap_or_default();
-    let _line = parts.next();
+    let line = parts.next().and_then(|l| l.parse().ok()).unwrap_or(0);
     let message = parts.next().unwrap_or_default();
     if let Some(kind) = ty.strip_prefix("V2:") {
-        return crate::runtime::error::Flow::Error(Rc::new(crate::runtime::error::ErrorValue::new(kind, message)));
+        return Inner::Flow(crate::runtime::error::Flow::Error(Rc::new(crate::runtime::error::ErrorValue::new(kind, message))));
     }
     let mut e = crate::runtime::error::ErrorValue::new("ForeignError", message);
     e.lang = Some(lang.into());
     e.foreign_type = Some(ty.into());
-    crate::runtime::error::Flow::Error(Rc::new(e))
+    Inner::Slot(crate::runtime::error::Flow::Error(Rc::new(e)), line)
 }
 
 /// An integer result, truncated or sign-extended to its declared size (16.7).

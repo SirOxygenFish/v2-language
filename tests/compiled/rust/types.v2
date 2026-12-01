@@ -1,0 +1,29 @@
+// requires: rust
+// DOCS 11.2-11.3 for Rust: each type of the table in and out, statics, and what doesn't fit.
+@rust kinds {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    fn bump() -> u32 { CALLS.fetch_add(1, Ordering::SeqCst) + 1 }
+    fn neg8(x: i8) -> i8 { -x }
+    fn wide(x: u16, y: i64, z: isize) -> f64 { x as f64 + y as f64 + z as f64 }
+    fn halve(x: f32) -> f32 { x / 2.0 }
+    fn flip(b: bool) -> bool { !b }
+    fn greet(name: String) -> String { format!("hello, {}", name) }
+    fn nothing() {}
+    fn big() -> u64 { u64::MAX }
+    @export { bump, neg8, wide, halve, flip, greet, nothing, big }
+}
+@import { bump, neg8, wide, halve, flip, greet, nothing, big } from kinds
+bump()
+print(bump(), neg8(5), wide(1, -2, 3), halve(3), flip(false))
+print(greet("Ada"), nothing(), str(greet))
+func show(f) {
+    try {
+        f()
+    } catch (e) {
+        print(e.type + ": " + e.message)
+    }
+}
+show(func() => neg8(200))
+show(func() => greet(null))
+show(func() => big())

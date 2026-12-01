@@ -1,5 +1,5 @@
-// Tags of engines this build does not have yet say so, before any did-you-mean: `@rs` is Rust,
-// not a typo of `@ts`; another tag says how to declare a custom engine, and a declared engine
+// Tags of engines this build does not have yet say so, before any did-you-mean: `@cxx` is C++,
+// not a typo of `@cs`; another tag says how to declare a custom engine, and a declared engine
 // whose program isn't there is EngineNotFound, naming where it was declared (INTERNALS 7.3, 7.4,
 // 17.2, DOCS 5, 13).
 // The list of known engines differs by OS (c is on Linux since 2.3): it is shown as "…".
@@ -18,12 +18,12 @@ try {
     print(e.type, known(e.message))
 }
 try {
-    @rs { let x = 1; }
+    @cxx { int x = 1; }
 } catch (e) {
     print(known(e.message))
 }
 try {
-    @r { cat(1) }
+    @octave { disp(1) }
 } catch (e) {
     print(known(e.message))
 }

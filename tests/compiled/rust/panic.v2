@@ -1,0 +1,24 @@
+// requires: rust
+// R21 (INTERNALS 22.3): DOCS 11.1's count_primes; an export that panics raises ForeignError with
+// lang "rust", foreign_type "panic" and the panic's message, and the next call works (15.4).
+@rust primes {
+    fn count_primes(limit: u32) -> u32 {
+        (2..limit).filter(|n| (2..*n).take_while(|d| d * d <= *n).all(|d| n % d != 0)).count() as u32
+    }
+    fn risky(x: i32) -> i32 {
+        if x > 0 {
+            panic!("boom at {}", x);
+        }
+        -x
+    }
+    @export { count_primes, risky }
+}
+@import { count_primes, risky } from primes
+print(count_primes(100000))
+try {
+    risky(3)
+} catch (e) {
+    print(e.type, e.lang, e.foreign_type, "boom" in e.message, e.message)
+    print(e.line, e.trace[0])
+}
+print(risky(-4))
