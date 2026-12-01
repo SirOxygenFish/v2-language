@@ -1907,7 +1907,7 @@ pub(crate) mod tests {
     }
 
     /// argv and env that run this test binary as a helper child playing `role` (`helper_main`).
-    fn helper(role: &str) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
+    pub(crate) fn helper(role: &str) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
         let exe = std::env::current_exe().expect("the test binary");
         let argv = ["--exact", "engines::process::tests::helper_main", "--nocapture", "--test-threads=1"]
             .into_iter()
@@ -1983,6 +1983,18 @@ pub(crate) mod tests {
         let mut out = std::io::stdout();
         match role {
             "sleep" => std::thread::sleep(Duration::from_millis(arg.parse().unwrap())),
+            // A line to stdout and one to stderr (runonly's tests, 2.1).
+            "say" => {
+                writeln!(out, "{arg}").unwrap();
+                eprintln!("note from {arg}");
+            }
+            // 200 numbered lines to stderr, then exit with `arg` (runonly's tests, 2.1).
+            "fail" => {
+                for i in 0..200 {
+                    eprintln!("stderr line {i:03} of a failing program");
+                }
+                std::process::exit(arg.parse().unwrap());
+            }
             "exit" => std::process::exit(arg.parse().unwrap()),
             "chatty" => {
                 let chunk = vec![b'x'; 64 * 1024];

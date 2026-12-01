@@ -342,11 +342,14 @@ gcc and clang, with `cl` right after (Windows accepts only `cl`, 7.6); then 2.5 
 C++ last; 2.7.
 
 ### 2.1 Process helper
-- [ ] `engines/runonly` on `engines/process`: what compiled programs use (§17.3 steps 3–5 and
+- [x] `engines/runonly` on `engines/process`: what compiled programs use (§17.3 steps 3–5 and
       7): spawn, stdout inherited or captured, 4 KiB stderr tail, timeout, EngineExitError
-      (§6.3, §15.5, §17.3); the temp file (steps 1, 2, 6) comes with run engines in Phase 3
+      (§6.3, §15.5, §17.3); the temp file (steps 1, 2, 6) comes with run engines in Phase 3.
+      `Interp::run_program`, shared by run engines and compiled programs; `finish` turns a run
+      into its value or error
 - **Done when:** its unit tests (statement and expression output, the stderr tail, timeout and
-  tree kill, EngineExitError's message and `data`) pass on Windows and Linux
+  tree kill, EngineExitError's message and `data`) pass on Windows and Linux — **passed
+  2026-12-01** on Linux and in CI on Windows (`engines::runonly::tests`)
 
 ### 2.2 Native FFI (`extern`)
 - [x] The `extern` statement and library resolution per platform, `SetDllDirectoryW(L"")` on

@@ -217,6 +217,53 @@ fn lossy(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// 17.3 step 7 for a finished run: its value (in expression position: what it printed, one
+/// trailing line break removed), `None` in statement position, or the error. `tag` names the
+/// block: `@c block exited with status 3`.
+fn finish(tag: &str, done: Finished, want_value: bool, limit: Option<Duration>) -> Result<Option<String>, Flow> {
+    if done.too_much {
+        // V2 stopped it, not the block's own failure: as exec says it (5.10).
+        return Err(error("IOError", format!("@{tag} block wrote more than 1 GiB of output: send it to a file in the block, or read it in pieces")));
+    }
+    if done.timed_out {
+        let secs = limit.map_or(0.0, |l| l.as_secs_f64());
+        return Err(error("EngineTimeout", format!("@{tag} block ran longer than call_timeout ({secs}s) and was stopped")));
+    }
+    if !done.status.success() {
+        let message = match (done.status.code, done.status.signal) {
+            (_, Some(_)) => format!("@{tag} block was {}", done.status.describe()),
+            (Some(code), None) if cfg!(windows) && code as u32 >= 0x8000_0000 => format!("@{tag} block exited with status 0x{:08X}", code as u32),
+            (Some(code), None) => format!("@{tag} block exited with status {code}"),
+            (None, None) => format!("@{tag} block ended with an unknown status"),
+        };
+        // A tail cut out of a longer stderr starts after its first line break (17.3).
+        let mut tail = done.stderr_tail.as_slice();
+        if done.stderr_cut {
+            if let Some(nl) = tail.iter().position(|&b| b == b'\n') {
+                tail = &tail[nl + 1..];
+            }
+        }
+        let mut data = DictMap::new();
+        data.insert(Rc::from("status"), done.status.code.map_or(Value::Null, |c| Value::Int(c as i64)));
+        data.insert(Rc::from("signal"), done.status.signal.map_or(Value::Null, |s| Value::Int(s as i64)));
+        data.insert(Rc::from("stderr"), Value::str(&lossy(tail)));
+        let mut e = ErrorValue::new("EngineExitError", message);
+        e.data = Value::dict(data);
+        e.lang = Some(tag.into());
+        return Err(Flow::Error(Rc::new(e)));
+    }
+    if !want_value {
+        return Ok(None);
+    }
+    let mut text = lossy(&done.stdout);
+    if text.ends_with("\r\n") {
+        text.truncate(text.len() - 2);
+    } else if text.ends_with('\n') {
+        text.truncate(text.len() - 1);
+    }
+    Ok(Some(text))
+}
+
 impl Interp {
     /// A run-engine block (17.3), reached: `args` already evaluated, the directive check done.
     pub(crate) fn run_engine_block(&mut self, engine: &Rc<ResolvedEngine>, body: &str, args: &[(Rc<str>, Value, Span)], want_value: bool, at: Span) -> Exec<Value> {
@@ -236,71 +283,110 @@ impl Interp {
             })
             .collect();
         let limit = self.call_limit(&tag);
+        let r = self.run_program(&tag, &argv, &env, want_value, limit, at);
+        drop(file);
+        r
+    }
+
+    /// 17.3 steps 3-5 and 7 (2.1): a run engine's command or a compiled block's program (15.5),
+    /// with stdout streamed (statement position) or captured as the value, stderr shown live and
+    /// its tail kept, `limit` as `call_timeout`, the tree killed at the end, `EngineExitError`.
+    pub(crate) fn run_program(&mut self, tag: &str, argv: &[OsString], env: &[(OsString, OsString)], want_value: bool, limit: Option<Duration>, at: Span) -> Exec<Value> {
         // Program order: what V2 printed goes out before the block's own output (17.3 step 3).
         self.out.flush_or_stop();
-        let ran = run(&argv, &env, want_value, limit);
+        let ran = run(argv, env, want_value, limit);
         process::stop_if_interrupted();
-        drop(file);
         let done = match ran {
             Ok(d) => d,
             Err(spawn) => return Err(self.raise(error("EngineNotFound", spawn.message), at)),
         };
-        if done.too_much {
-            // V2 stopped it, not the block's own failure: as exec says it (5.10).
-            return Err(self.raise(error("IOError", format!("@{tag} block wrote more than 1 GiB of output: send it to a file in the block, or read it in pieces")), at));
+        // A block in statement position writes V2's stdout itself: when its reader has gone
+        // (`v2 x.v2 | head`), the block died of SIGPIPE, and the run ends as for V2's own print,
+        // quietly with 141 (6.5).
+        let sigpipe = cfg!(unix) && (done.status.code == Some(141) || done.status.signal == Some(13));
+        if !want_value && !done.status.success() && sigpipe && process::stdout_gone() {
+            process::exit_broken_pipe();
         }
-        if done.timed_out {
-            let secs = limit.map_or(0.0, |l| l.as_secs_f64());
-            return Err(self.raise(error("EngineTimeout", format!("@{tag} block ran longer than call_timeout ({secs}s) and was stopped")), at));
+        match finish(tag, done, want_value, limit) {
+            Ok(Some(text)) => Ok(Value::str(&text)),
+            Ok(None) => Ok(Value::Null),
+            Err(f) => Err(self.raise(f, at)),
         }
-        if !done.status.success() {
-            // A block in statement position writes V2's stdout itself: when its reader has gone
-            // (`v2 x.v2 | head`), the block died of SIGPIPE, and the run ends as for V2's own
-            // print, quietly with 141 (6.5).
-            let sigpipe = cfg!(unix) && (done.status.code == Some(141) || done.status.signal == Some(13));
-            if !want_value && sigpipe && process::stdout_gone() {
-                process::exit_broken_pipe();
-            }
-            let message = match (done.status.code, done.status.signal) {
-                (_, Some(_)) => format!("@{tag} block was {}", done.status.describe()),
-                (Some(code), None) if cfg!(windows) && code as u32 >= 0x8000_0000 => format!("@{tag} block exited with status 0x{:08X}", code as u32),
-                (Some(code), None) => format!("@{tag} block exited with status {code}"),
-                (None, None) => format!("@{tag} block ended with an unknown status"),
-            };
-            // A tail cut out of a longer stderr starts after its first line break (17.3).
-            let mut tail = done.stderr_tail.as_slice();
-            if done.stderr_cut {
-                if let Some(nl) = tail.iter().position(|&b| b == b'\n') {
-                    tail = &tail[nl + 1..];
-                }
-            }
-            let mut data = DictMap::new();
-            data.insert(Rc::from("status"), done.status.code.map_or(Value::Null, |c| Value::Int(c as i64)));
-            data.insert(Rc::from("signal"), done.status.signal.map_or(Value::Null, |s| Value::Int(s as i64)));
-            data.insert(Rc::from("stderr"), Value::str(&lossy(tail)));
-            let mut e = ErrorValue::new("EngineExitError", message);
-            e.data = Value::dict(data);
-            e.lang = Some(tag.clone());
-            return Err(self.raise(Flow::Error(Rc::new(e)), at));
-        }
-        if !want_value {
-            return Ok(Value::Null);
-        }
-        let mut text = lossy(&done.stdout);
-        if text.ends_with("\r\n") {
-            text.truncate(text.len() - 2);
-        } else if text.ends_with('\n') {
-            text.truncate(text.len() - 1);
-        }
-        Ok(Value::str(&text))
     }
 
-    /// A run engine's `call_timeout` (18.2): per run, none by default.
-    fn call_limit(&self, tag: &str) -> Option<Duration> {
+    /// A run engine's or compiled block's `call_timeout` (18.2): per run, none by default.
+    pub(crate) fn call_limit(&self, tag: &str) -> Option<Duration> {
         let secs = match self.registry.canonical(tag).and_then(|s| s.custom.clone()) {
             Some(c) => c.call_timeout,
             None => self.registry.config().engines.get(tag).and_then(|c| c.call_timeout.as_ref()).map(|t| t.value),
         };
         secs.and_then(|s| Duration::try_from_secs_f64(s).ok()).filter(|d| !d.is_zero())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engines::process::tests::{helper, serial};
+
+    fn ran(role: &str, capture: bool, limit: Option<Duration>) -> Finished {
+        let (argv, env) = helper(role);
+        run(&argv, &env, capture, limit).expect("the helper starts")
+    }
+
+    fn error_of(r: Result<Option<String>, Flow>) -> Rc<ErrorValue> {
+        match r {
+            Err(Flow::Error(e)) => e,
+            other => panic!("expected an error, got {:?}", other.map_err(|_| ())),
+        }
+    }
+
+    #[test]
+    fn a_program_s_output_is_its_value_or_goes_to_stdout() {
+        // 2.1: in expression position the value is stdout minus one line break; in statement
+        // position stdout is the host's own (nothing captured) and the value is null.
+        let _serial = serial();
+        // The helper is the test binary, whose harness prints a line of its own first.
+        let done = ran("say:hello", true, None);
+        assert!(done.stdout.ends_with(b" hello\n"), "{}", lossy(&done.stdout));
+        let value = finish("t", done, true, None).ok().flatten().unwrap();
+        assert!(value.ends_with(" hello") && !value.ends_with('\n'), "{value}");
+        let done = ran("say:streamed", false, None);
+        assert!(done.stdout.is_empty() && done.status.success());
+        assert!(matches!(finish("t", done, false, None), Ok(None)));
+    }
+
+    #[test]
+    fn a_failing_program_is_an_engine_exit_error_with_its_stderr_tail() {
+        // 2.1, 17.3: the message names the block and the status; `data` holds the status, no
+        // signal, and the last 4 KiB of stderr, cut at a line start.
+        let _serial = serial();
+        let done = ran("fail:3", true, None);
+        assert!(done.stderr_cut, "200 lines are more than the 4 KiB tail");
+        let e = error_of(finish("c", done, true, None));
+        assert_eq!((&*e.kind, &*e.message, e.lang.as_deref()), ("EngineExitError", "@c block exited with status 3", Some("c")));
+        let Value::Dict(data) = &e.data else { panic!("data is a dict") };
+        let data = data.borrow();
+        assert!(matches!(data.get("status"), Some(Value::Int(3))));
+        assert!(matches!(data.get("signal"), Some(Value::Null)));
+        let Some(Value::Str(tail)) = data.get("stderr") else { panic!("stderr is a str") };
+        assert!(tail.len() <= STDERR_TAIL && tail.starts_with("stderr line ") && tail.trim_end().ends_with("stderr line 199 of a failing program"), "{tail}");
+    }
+
+    #[test]
+    fn a_program_past_its_timeout_is_stopped_with_its_tree() {
+        // 2.1, 17.3: past `call_timeout` the program and what it started are killed, and the
+        // block raises EngineTimeout.
+        let _serial = serial();
+        let marker = std::env::temp_dir().join(format!("v2-runonly-tree-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let start = std::time::Instant::now();
+        let done = ran(&format!("grandchild:{}", marker.display()), true, Some(Duration::from_millis(500)));
+        assert!(done.timed_out && start.elapsed() < Duration::from_secs(10));
+        let e = error_of(finish("c", done, true, Some(Duration::from_millis(500))));
+        assert_eq!((&*e.kind, &*e.message), ("EngineTimeout", "@c block ran longer than call_timeout (0.5s) and was stopped"));
+        // The grandchild would write the marker 1.5 s after it started, had it lived.
+        std::thread::sleep(Duration::from_millis(2000));
+        assert!(!marker.exists(), "the grandchild outlived the timeout");
     }
 }
