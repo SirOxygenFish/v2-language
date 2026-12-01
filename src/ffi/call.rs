@@ -96,6 +96,18 @@ pub fn flush_native() -> std::io::Result<()> {
     Ok(())
 }
 
+/// Native code is about to run (again): the C runtime's stdout, and the compiled library's own
+/// `__v2_flush` when there is one, are due before V2's next write (16.7).
+pub fn mark_due(flush: Option<usize>) {
+    C_RUNTIME_DIRTY.store(true, Ordering::Relaxed);
+    if let Some(f) = flush {
+        let mut due = NATIVE_DIRTY.lock().unwrap_or_else(|e| e.into_inner());
+        if !due.contains(&f) {
+            due.push(f);
+        }
+    }
+}
+
 /// Compiled libraries whose `__v2_flush` is due (16.7's `NATIVE_DIRTY`), as addresses: the
 /// interrupt path flushes from another thread.
 static NATIVE_DIRTY: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
@@ -378,13 +390,7 @@ fn call_inner(f: &NativeFn, args: &[Value], named: bool) -> Result<Value, Inner>
     if sig.err_slot {
         ffi_args.push(arg(&err_ptr));
     }
-    C_RUNTIME_DIRTY.store(true, Ordering::Relaxed);
-    if let Some(c) = &f.compiled {
-        let mut due = NATIVE_DIRTY.lock().unwrap_or_else(|e| e.into_inner());
-        if !due.contains(&(c.flush as usize)) {
-            due.push(c.flush as usize);
-        }
-    }
+    mark_due(f.compiled.as_ref().map(|c| c.flush as usize));
     let code = CodePtr(f.code);
     // SAFETY: the declaration says how to call the function, and `extern` is trusted (DOCS 16):
     // a wrong declaration is the author's to fix. The arguments live in `slots` and `strings`

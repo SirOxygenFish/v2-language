@@ -1,0 +1,29 @@
+// requires: c
+// DOCS 4.6 and INTERNALS 16.7 with 15.9 (2.6 review): output stays in program order around a
+// reverse call, stdout being a pipe here. V2's print inside the call goes out before the C
+// code goes on, and C's printf after the call goes out before V2's next print.
+func say(s) {
+    print(s)
+}
+@c lib {
+    @import { say } from v2
+    #include <stdio.h>
+    void go(void) {
+        printf("A\n");
+        say("[\"B\"]");
+        printf("C\n");
+    }
+    void flushed(void) {
+        printf("F\n");
+        say("[\"G\"]");
+        printf("H\n");
+        fflush(stdout);
+    }
+    @export { go, flushed }
+}
+@import { go, flushed } from lib
+print("start")
+go()
+print("D")
+flushed()
+print("I")

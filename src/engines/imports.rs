@@ -1678,6 +1678,12 @@ impl Interp {
     /// A module unit's id (13.5), after checking the name: `py:os.path`, `js:date-fns`, or for a
     /// relative or absolute JS specifier the absolute path from the importing file's folder.
     fn module_unit(&self, file: FileId, key: &str, name: &str) -> Exec<String> {
+        // Only bridged engines take module selectors (13.5): nothing is run or sent.
+        match self.registry.canonical(key).map(|s| s.kind) {
+            Some(crate::engines::spec::EngineKind::Run) => return Err(import_error(format!("module imports need a bridged engine — '{key}' is a run engine"))),
+            Some(crate::engines::spec::EngineKind::Compiled) => return Err(import_error(format!("module imports need a bridged engine — '{key}' is compiled"))),
+            _ => {}
+        }
         if key == "py" {
             if !name.split('.').all(py_part) && !pip_style(name) {
                 // `py."./helper.py"`, as js takes a file: Python's names are module names.
@@ -1720,10 +1726,6 @@ impl Interp {
     fn import_module(&mut self, file: FileId, sel: &Selector, names: Json, at: Span) -> Exec<ModuleAnswer> {
         let Selector::Module { lang, path } = sel else { unreachable!("a module selector") };
         let key = self.selector_key(lang).map_err(|f| self.raise(f, at))?;
-        // Only bridged engines take module selectors (13.5): nothing is run or sent.
-        if self.registry.canonical(&key).is_some_and(|s| s.kind == crate::engines::spec::EngineKind::Run) {
-            return Err(self.raise(import_error(format!("module imports need a bridged engine — '{key}' is a run engine")), at));
-        }
         let joined = path.iter().map(|n| &*n.text).collect::<Vec<_>>().join(".");
         let unit = self.module_unit(file, &key, &joined).map_err(|f| self.raise(f, at))?;
         let s = self.start_engine(&key, at)?;

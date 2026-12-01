@@ -1,0 +1,28 @@
+// requires: c
+// exit: 5
+// INTERNALS 15.9 step 1 (2.6 review): C's exit() inside an export runs the library's atexit
+// handlers as the process ends; one that calls into V2 is refused, and the process ends with
+// the code C gave, never an abort.
+func sq(x) {
+    print("sq ran")
+    return x * x
+}
+@c t {
+    @import { sq } from v2
+    #include <stdio.h>
+    #include <stdlib.h>
+    static void handler(void) {
+        const char* r = sq("[2]");
+        printf("handler: %s\n", r ? r : "NULL");
+        fflush(stdout);
+    }
+    void quit(void) {
+        printf("%s\n", sq("[3]"));
+        atexit(handler);
+        exit(5);
+    }
+    @export { quit }
+}
+@import { quit } from t
+quit()
+print("not reached")

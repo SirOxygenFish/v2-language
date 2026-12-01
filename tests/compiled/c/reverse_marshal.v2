@@ -1,0 +1,77 @@
+// requires: c
+// INTERNALS 15.9 steps 3 and 5 with 10.1/10.5 (2.6 review): args_json and results follow the
+// compiled path's rules. A value that contains itself is a MarshalError, not a crash; nesting is
+// held to 256 levels both ways; an integer token past 64 bits arrives as a float; bytes that
+// aren't UTF-8 are a MarshalError, never replaced.
+func cyc_list() {
+    let a = [1]
+    a.push(a)
+    return a
+}
+func cyc_dict() {
+    let d = {a: 1}
+    d["me"] = d
+    return d
+}
+func deep(n) {
+    let x = 0
+    for i in 0..n {
+        x = [x]
+    }
+    return x
+}
+func depth(x) {
+    let d = 0
+    while type(x) == "list" {
+        d += 1
+        x = x[0]
+    }
+    return d
+}
+func kind(x) {
+    return type(x)
+}
+func echo(s) {
+    return s
+}
+@c c {
+    @import { cyc_list, cyc_dict, deep, depth, kind, echo } from v2
+    #include <stdio.h>
+    #include <string.h>
+    static char buf[200];
+    static const char* show(const char* r) {
+        snprintf(buf, sizeof buf, "%.120s", r ? r : v2_last_error());
+        return buf;
+    }
+    static char nested[2100];
+    static const char* brackets(int n) {
+        memset(nested, '[', n);
+        nested[n] = '0';
+        memset(nested + n + 1, ']', n);
+        nested[2 * n + 1] = 0;
+        return nested;
+    }
+    const char* list_cycle(void) { return show(cyc_list("[]")); }
+    const char* dict_cycle(void) { return show(cyc_dict("[]")); }
+    const char* res(int n) {
+        char a[32];
+        snprintf(a, sizeof a, "[%d]", n);
+        return show(deep(a));
+    }
+    const char* args(int n) { return show(depth(brackets(n))); }
+    const char* big(void) { return show(kind("[18446744073709551616]")); }
+    const char* not_utf8(void) { return show(echo("[\"caf\xe9\"]")); }
+    @export { list_cycle, dict_cycle, res, args, big, not_utf8 }
+}
+@import { list_cycle, dict_cycle, res, args, big, not_utf8 } from c
+print(list_cycle())
+print(dict_cycle())
+print(res(256)[0:4])
+print(res(257))
+print(res(2000))
+print(args(257))
+print(args(258))
+print(args(1001))
+print(big())
+print(not_utf8())
+print("still running")

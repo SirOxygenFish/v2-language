@@ -1,0 +1,30 @@
+// requires: c py
+// INTERNALS 13.5 and ch. 21 (2.6 review): a module selector names a bridged engine's module;
+// on a compiled engine, inside a compiled block or not, it is an ImportError, never an
+// internal error.
+@c a {
+    @import { foo } from c.bar
+    const char* go(void) {
+        const char* r = foo("[]");
+        return r ? r : v2_last_error();
+    }
+    @export { go }
+}
+@import { go } from a
+try {
+    go()
+} catch (e) {
+    print(e.type, e.line, e.message)
+}
+@py p {
+    @import { foo } from rust.bar
+    def call():
+        return foo()
+    @export { call }
+}
+@import { call } from p
+try {
+    call()
+} catch (e) {
+    print(e.type, e.message)
+}

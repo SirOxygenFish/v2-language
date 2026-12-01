@@ -1,0 +1,24 @@
+// requires: rust
+// INTERNALS 15.4, Rust panics (2.6 review): a call back into the same library through V2 leaves
+// the outer call inside its shim, so a later panic there is reported at its own line, with
+// nothing printed by Rust's own panic hook.
+func mid() {
+    return inner()
+}
+@rust r {
+    @import { mid } from v2
+    fn inner() -> i64 {
+        1
+    }
+    fn outer() -> i64 {
+        let _ = mid("[]");
+        panic!("boom");
+    }
+    @export { inner, outer }
+}
+@import { inner, outer } from r
+try {
+    outer()
+} catch (e) {
+    print(e.type, e.foreign_type, e.message, e.line)
+}

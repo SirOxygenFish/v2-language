@@ -1,0 +1,16 @@
+// requires: rust
+// INTERNALS 15.7 (2.6 review): a compile error in the function V2 generates for an inner
+// @import (here its name clashes with the block's own fn) is reported at that @import item.
+func f() {
+    return 1
+}
+try {
+    @rust r {
+        @import { f } from v2
+        fn f() -> i64 { 1 }
+        fn g() -> i64 { 2 }
+        @export { g }
+    }
+} catch (e) {
+    print(e.line, e.message)
+}

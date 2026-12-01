@@ -530,7 +530,7 @@ fn shim(name: &str, sig: &Sig) -> String {
     let z = zero(sig.ret);
     // A panic's payload is forgotten, not dropped: a payload whose Drop panics would abort V2.
     format!(
-        "#[no_mangle]\npub extern \"C\" fn __v2x_{name}({}){ret} {{\n    v2::IN_SHIM.with(|__v2_f| __v2_f.set(true));\n    v2::PANIC_LINE.with(|__v2_l| __v2_l.set(0));\n    let __v2_r = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| -> ::std::result::Result<{ok_ty}, (&'static str, ::std::string::String)> {{\n{setup}{value}    }}));\n    v2::IN_SHIM.with(|__v2_f| __v2_f.set(false));\n    match __v2_r {{\n        ::std::result::Result::Ok(::std::result::Result::Ok(__v2_v)) => __v2_v,\n        ::std::result::Result::Ok(::std::result::Result::Err((__v2_t, __v2_m))) => {{\n            v2::set_err(__v2_err, __v2_t, 0, &__v2_m);\n            {z}\n        }}\n        ::std::result::Result::Err(__v2_p) => {{\n            let __v2_line = v2::PANIC_LINE.with(|__v2_l| __v2_l.replace(0));\n            v2::set_err(__v2_err, \"panic\", __v2_line, &v2::payload(&*__v2_p));\n            ::std::mem::forget(__v2_p);\n            {z}\n        }}\n    }}\n}}\n",
+        "#[no_mangle]\npub extern \"C\" fn __v2x_{name}({}){ret} {{\n    let __v2_was = v2::IN_SHIM.with(|__v2_f| __v2_f.replace(true));\n    v2::PANIC_LINE.with(|__v2_l| __v2_l.set(0));\n    let __v2_r = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| -> ::std::result::Result<{ok_ty}, (&'static str, ::std::string::String)> {{\n{setup}{value}    }}));\n    v2::IN_SHIM.with(|__v2_f| __v2_f.set(__v2_was));\n    match __v2_r {{\n        ::std::result::Result::Ok(::std::result::Result::Ok(__v2_v)) => __v2_v,\n        ::std::result::Result::Ok(::std::result::Result::Err((__v2_t, __v2_m))) => {{\n            v2::set_err(__v2_err, __v2_t, 0, &__v2_m);\n            {z}\n        }}\n        ::std::result::Result::Err(__v2_p) => {{\n            let __v2_line = v2::PANIC_LINE.with(|__v2_l| __v2_l.replace(0));\n            v2::set_err(__v2_err, \"panic\", __v2_line, &v2::payload(&*__v2_p));\n            ::std::mem::forget(__v2_p);\n            {z}\n        }}\n    }}\n}}\n",
         params.join(", ")
     )
 }
@@ -541,8 +541,12 @@ pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Genera
     let nl = if body.ends_with('\n') || body.is_empty() { "" } else { "\n" };
     let mut gen = String::from(MOD_V2);
     // One function per inner `@import`, by its local name (DOCS 11.6).
+    let mut import_lines = Vec::new();
     for n in imports {
-        gen.push_str(&format!("#[allow(dead_code)]\nfn {n}(args_json: &str) -> ::std::result::Result<::std::string::String, ::std::string::String> {{\n    v2::call(\"{n}\", args_json)\n}}\n"));
+        let w = format!("#[allow(dead_code)]\nfn {n}(args_json: &str) -> ::std::result::Result<::std::string::String, ::std::string::String> {{\n    v2::call(\"{n}\", args_json)\n}}\n");
+        let first = gen.lines().count() as u32 + 1;
+        import_lines.push((first, first + w.lines().count() as u32 - 1, n.to_string()));
+        gen.push_str(&w);
     }
     let mut shim_lines = Vec::new();
     for (i, (name, sig)) in exports.iter().enumerate() {
@@ -552,7 +556,7 @@ pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Genera
         gen.push_str(&s);
     }
     gen.push_str(TAIL);
-    Generated { source: format!("{body}{nl}{gen}"), header: None, prelude: gen.clone(), shim_lines, file: "lib.rs", body_line: 1, gen_line: body_lines + 1 }
+    Generated { source: format!("{body}{nl}{gen}"), header: None, prelude: gen.clone(), shim_lines, import_lines, file: "lib.rs", body_line: 1, gen_line: body_lines + 1 }
 }
 
 /// Program mode (15.5): a body with `fn main` as it is; one without, inside `fn main() { … }`,
@@ -560,10 +564,10 @@ pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Genera
 pub fn program(body: &str, has_main: bool) -> Generated {
     let nl = if body.ends_with('\n') || body.is_empty() { "" } else { "\n" };
     if has_main {
-        return Generated { source: format!("{body}{nl}"), header: None, prelude: String::new(), shim_lines: Vec::new(), file: "main.rs", body_line: 1, gen_line: 0 };
+        return Generated { source: format!("{body}{nl}"), header: None, prelude: String::new(), shim_lines: Vec::new(), import_lines: Vec::new(), file: "main.rs", body_line: 1, gen_line: 0 };
     }
     let (head, tail) = ("fn main() {\n", "}\n");
-    Generated { source: format!("{head}{body}{nl}{tail}"), header: None, prelude: format!("{head}\u{0}{tail}"), shim_lines: Vec::new(), file: "main.rs", body_line: 2, gen_line: 0 }
+    Generated { source: format!("{head}{body}{nl}{tail}"), header: None, prelude: format!("{head}\u{0}{tail}"), shim_lines: Vec::new(), import_lines: Vec::new(), file: "main.rs", body_line: 2, gen_line: 0 }
 }
 
 #[cfg(test)]

@@ -1,0 +1,26 @@
+// requires: rust
+// DOCS 4.6 and INTERNALS 16.7 with 15.9 (2.6 review): output stays in program order around a
+// reverse call, stdout being a pipe here, and what Rust prints after the call isn't lost.
+func say(s) {
+    print(s)
+}
+@rust lib {
+    @import { say } from v2
+    fn go() {
+        println!("A");
+        say("[\"B\"]").unwrap();
+        println!("C");
+    }
+    fn partial() {
+        print!("E");
+        say("[\"F\"]").unwrap();
+        print!("G");
+    }
+    @export { go, partial }
+}
+@import { go, partial } from lib
+print("start")
+go()
+print("D")
+partial()
+print("H")

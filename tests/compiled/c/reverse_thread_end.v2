@@ -1,0 +1,39 @@
+// requires: c
+// INTERNALS 15.9 step 1 (2.6 review): a call into V2 from a thread that is ending, from a
+// destructor of its thread-specific data, is refused like any call from another thread; it
+// never stops V2.
+func sq(x) {
+    return x * x
+}
+@c t {
+    @import { sq } from v2
+    #include <pthread.h>
+    #include <stdio.h>
+    #include <string.h>
+    static pthread_key_t key;
+    static char seen[2][200];
+    static void at_thread_end(void* p) {
+        const char* r = sq("[2]");
+        snprintf(seen[1], sizeof seen[1], "%s", r ? r : "NULL");
+    }
+    static void* worker(void* arg) {
+        pthread_setspecific(key, (void*)1);
+        const char* r = sq("[3]");
+        snprintf(seen[0], sizeof seen[0], "%s", r ? r : v2_last_error());
+        return NULL;
+    }
+    const char* from_thread(int which) {
+        if (which == 0) {
+            pthread_t th;
+            pthread_key_create(&key, at_thread_end);
+            pthread_create(&th, NULL, worker, NULL);
+            pthread_join(th, NULL);
+        }
+        return seen[which];
+    }
+    @export { from_thread }
+}
+@import { from_thread } from t
+print(from_thread(0))
+print(from_thread(1))
+print("still running")

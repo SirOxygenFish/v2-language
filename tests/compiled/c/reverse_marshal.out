@@ -1,0 +1,11 @@
+MarshalError: cannot send a list that contains itself
+MarshalError: cannot send a dict that contains itself
+[[[[
+MarshalError: value nested deeper than 256 levels
+MarshalError: value nested deeper than 256 levels
+256
+MarshalError: args_json is nested deeper than 256 levels
+MarshalError: args_json is not valid JSON: invalid JSON at line 1 column 1001: nested deeper than 1000 levels
+"float"
+MarshalError: args_json is not valid UTF-8 (at byte 5)
+still running

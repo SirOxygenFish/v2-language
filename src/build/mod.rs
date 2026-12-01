@@ -201,6 +201,14 @@ fn gcc_diagnostics(output: &str, body: &str) -> Vec<(Place, String, String)> {
     out
 }
 
+/// The `@import` item of a block whose local name (the alias, else the name) is `local`.
+fn import_span(b: &EngineBlock, local: &str) -> Option<Span> {
+    b.directives.imports.iter().find_map(|imp| match &imp.items {
+        crate::syntax::ast::ImportItems::Names(items) => items.iter().find(|i| i.alias.as_ref().map_or(&*i.name, |a| &*a.text) == local).map(|i| i.span),
+        crate::syntax::ast::ImportItems::Module(_) => None,
+    })
+}
+
 fn raise_new(kind: &str, message: impl Into<Rc<str>>) -> Flow {
     Flow::Error(Rc::new(ErrorValue::new(kind, message)))
 }
@@ -518,8 +526,13 @@ impl Interp {
                     // A shim's line: the export it is for, at the `@export` item (or `*`) that
                     // made it (15.7).
                     let item = gen.shim_lines.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&n)).map(|&(_, _, i)| i);
-                    let name = item.and_then(|i| exports.get(i)).map(|(n, _)| n.to_string());
-                    let span = item.and_then(|i| exports.get(i)).map(|(_, s)| *s);
+                    let mut name = item.and_then(|i| exports.get(i)).map(|(n, _)| n.to_string());
+                    let mut span = item.and_then(|i| exports.get(i)).map(|(_, s)| *s);
+                    // A per-import function: at the `@import` item that made it.
+                    if let Some((_, _, local)) = gen.import_lines.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&n)) {
+                        span = import_span(b, local);
+                        name = Some(local.clone());
+                    }
                     match name {
                         Some(name) => (span, format!("in generated wrapper for '{name}': {message}")),
                         None => (span.or(Some(b.tag.span)), format!("in generated code: {message}")),
@@ -657,7 +670,7 @@ impl Interp {
             )
         };
         let unit = self.compiled.units.len();
-        self.compiled.units.push(CompiledUnit { routes: routes.iter().cloned().collect(), active: std::cell::Cell::new(0) });
+        self.compiled.units.push(CompiledUnit { routes: routes.iter().cloned().collect(), active: std::cell::Cell::new(0), flush: flush as usize });
         let api: &'static HostApi = Box::leak(Box::new(HostApi { unit: unit as u64, call: host_call, last_error: host_last_error }));
         // SAFETY: the library stores the pointer, which lives for the rest of the process.
         unsafe { init(api) };
@@ -683,11 +696,12 @@ struct HostApi {
     last_error: unsafe extern "C" fn() -> *const c_char,
 }
 
-/// A loaded library's unit (15.8, 15.9): its inner imports' routes by local name, and how many
-/// of its calls are running.
+/// A loaded library's unit (15.8, 15.9): its inner imports' routes by local name, how many of
+/// its calls are running, and its `__v2_flush` (due again when a reverse call returns, 16.7).
 pub struct CompiledUnit {
     routes: HashMap<Rc<str>, usize>,
     active: std::cell::Cell<u32>,
+    flush: usize,
 }
 
 thread_local! {
@@ -704,24 +718,42 @@ thread_local! {
 
 fn set_last_error(text: &str) {
     let c = std::ffi::CString::new(text.replace('\0', "\\0")).unwrap_or_default();
-    LAST_ERROR.with(|e| *e.borrow_mut() = c);
+    // A thread whose thread-locals are gone (a thread-exit destructor, C's exit()) keeps none.
+    let _ = LAST_ERROR.try_with(|e| *e.borrow_mut() = c);
 }
 
-/// A value as JSON for compiled code (15.9 step 5): what can't go is a MarshalError (10.1).
+/// A value as JSON for compiled code (15.9 step 5): what can't go is a MarshalError (10.1),
+/// a cycle (10.5) and nesting past 256 levels (10.1) included.
 fn result_json(v: &Value) -> Result<String, String> {
-    fn bad(v: &Value) -> Option<&'static str> {
-        match v {
-            Value::Handle(_) => Some("a handle cannot be returned to compiled code — convert it with to_v2(h) first"),
-            Value::Func(_) => Some("a function cannot be returned to compiled code"),
-            Value::Bytes(_) => Some("bytes cannot be returned to compiled code: pass text"),
-            Value::Error(_) => Some("an error value cannot be returned to compiled code"),
-            Value::Float(x) if !x.is_finite() => Some("NaN and infinity have no JSON form"),
-            Value::List(l) => l.borrow().iter().find_map(bad),
-            Value::Dict(d) => d.borrow().values().find_map(bad),
-            _ => None,
+    fn bad(v: &Value, open: &mut Vec<usize>) -> Option<String> {
+        let (addr, kind) = match v {
+            Value::Handle(_) => return Some("a handle cannot be returned to compiled code — convert it with to_v2(h) first".into()),
+            Value::Func(_) => return Some("a function cannot be returned to compiled code".into()),
+            Value::Bytes(_) => return Some("bytes cannot be returned to compiled code: pass text".into()),
+            Value::Error(_) => return Some("an error value cannot be returned to compiled code".into()),
+            Value::Float(x) if !x.is_finite() => return Some("NaN and infinity have no JSON form".into()),
+            Value::List(l) => (l.addr(), "a list"),
+            Value::Dict(d) => (d.addr(), "a dict"),
+            _ => return None,
+        };
+        if open.contains(&addr) {
+            return Some(format!("cannot send {kind} that contains itself"));
         }
+        if open.len() >= crate::codec::vep::MAX_DEPTH {
+            return Some(format!("value nested deeper than {} levels", crate::codec::vep::MAX_DEPTH));
+        }
+        open.push(addr);
+        // Items cloned out: no borrow is held while walking (5.11).
+        let items: Vec<Value> = match v {
+            Value::List(l) => l.borrow().clone(),
+            Value::Dict(d) => d.borrow().values().cloned().collect(),
+            _ => Vec::new(),
+        };
+        let found = items.iter().find_map(|x| bad(x, open));
+        open.pop();
+        found
     }
-    if let Some(why) = bad(v) {
+    if let Some(why) = bad(v, &mut Vec::new()) {
         return Err(format!("MarshalError: {why}"));
     }
     crate::codec::json::stringify(v, None).map_err(|f| match f {
@@ -734,28 +766,37 @@ fn result_json(v: &Value) -> Result<String, String> {
 /// array; the result's JSON text (valid until the next call into V2 on this thread), or NULL
 /// with `v2_last_error()` set.
 unsafe extern "C" fn host_call(unit: u64, route: *const c_char, args: *const c_char) -> *const c_char {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host_call_inner(unit, route, args))) {
-        Ok(Ok(p)) => p,
-        Ok(Err(text)) => {
+    // Wrapped whole: no panic, not even a thread-local's, unwinds into C frames.
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match host_call_inner(unit, route, args) {
+        Ok(p) => p,
+        Err(text) => {
             set_last_error(&text);
             std::ptr::null()
         }
-        Err(payload) => {
-            PENDING_PANIC.with(|p| *p.borrow_mut() = Some(payload));
-            set_last_error("V2 stopped with an internal error");
-            std::ptr::null()
-        }
-    }
+    }));
+    r.unwrap_or_else(|payload| {
+        let _ = PENDING_PANIC.try_with(|p| *p.borrow_mut() = Some(payload));
+        set_last_error("V2 stopped with an internal error");
+        std::ptr::null()
+    })
 }
 
 fn host_call_inner(unit: u64, route: *const c_char, args: *const c_char) -> Result<*const c_char, String> {
-    let (it, at) = ACTIVE.with(|a| a.get());
     let wrong_thread = "V2 can only be called from the thread that called into this library, while that call is running";
-    if it.is_null() {
+    // A thread whose thread-locals are being destroyed (a thread-exit destructor, or C's exit()
+    // running atexit handlers) is ending: it is never in a call V2 can serve.
+    let Ok((it, at)) = ACTIVE.try_with(|a| a.get()) else { return Err(wrong_thread.into()) };
+    let ending = LAST_RESULT.try_with(|_| ()).is_err() || LAST_ERROR.try_with(|_| ()).is_err() || PENDING_PANIC.try_with(|_| ()).is_err();
+    if it.is_null() || ending {
         return Err(wrong_thread.into());
     }
     if PENDING_EXIT.with(|e| e.get()).is_some() {
         return Err("exit() was called".into());
+    }
+    // After an internal error V2's state can't be trusted: nothing more runs until it reaches
+    // the top (exit 101).
+    if PENDING_PANIC.with(|p| p.borrow().is_some()) {
+        return Err("V2 stopped with an internal error".into());
     }
     // SAFETY: the interpreter that set ACTIVE is inside a native call on this thread, holding no
     // borrow of its state across it (15.9's "why this is sound"); this is the only access.
@@ -770,15 +811,16 @@ fn host_call_inner(unit: u64, route: *const c_char, args: *const c_char) -> Resu
     // SAFETY: NUL-terminated strings from the generated wrappers.
     let name = unsafe { std::ffi::CStr::from_ptr(route) }.to_string_lossy().into_owned();
     let Some(&n) = u.routes.get(name.as_str()) else { return Err(format!("'{name}' is not imported by this block")) };
+    let flush = u.flush;
     let pos = if args.is_null() {
         Vec::new()
     } else {
-        let text = unsafe { std::ffi::CStr::from_ptr(args) }.to_string_lossy().into_owned();
-        match crate::codec::json::parse(&text) {
+        // Bytes that aren't UTF-8 are a MarshalError, never replaced (0.1, 15.4).
+        let text = unsafe { std::ffi::CStr::from_ptr(args) }.to_str().map_err(|e| format!("MarshalError: args_json is not valid UTF-8 (at byte {})", e.valid_up_to()))?;
+        match crate::codec::json::parse_compiled(text) {
             Ok(Value::List(l)) => l.borrow().clone(),
             Ok(_) => return Err("MarshalError: args_json must be a JSON array".into()),
-            Err(Flow::Error(e)) => return Err(format!("MarshalError: args_json is not valid JSON: {}", e.message)),
-            Err(_) => return Err("MarshalError: args_json is not valid JSON".into()),
+            Err(why) => return Err(format!("MarshalError: args_json {why}")),
         }
     };
     let at = at.expect("a native call's place");
@@ -788,6 +830,10 @@ fn host_call_inner(unit: u64, route: *const c_char, args: *const c_char) -> Resu
     it.xdepth += 1;
     let r = it.call_route(n, pos, Vec::new(), at, false);
     it.xdepth -= 1;
+    // Back to native code: what V2 printed goes out now, and what the library prints next is
+    // due again before V2's next write (16.7, DOCS 4.6).
+    it.out.flush_pending();
+    crate::ffi::call::mark_due(Some(flush));
     match r {
         Ok(v) => {
             let text = result_json(&v)?;
@@ -804,7 +850,7 @@ fn host_call_inner(unit: u64, route: *const c_char, args: *const c_char) -> Resu
 }
 
 unsafe extern "C" fn host_last_error() -> *const c_char {
-    LAST_ERROR.with(|e| e.borrow().as_ptr())
+    LAST_ERROR.try_with(|e| e.borrow().as_ptr()).unwrap_or(c"".as_ptr())
 }
 
 impl Interp {

@@ -15,9 +15,10 @@ fn invalid<T>(line: usize, col: usize, what: &str) -> Exec<T> {
     value_error(format!("invalid JSON at line {line} column {col}: {what}"))
 }
 
-/// The 10.1 byte scan, outside strings: bracket nesting past 1,000 levels, and integer tokens
-/// outside i64 (serde_json would already have made them floats). Columns count chars.
-fn scan(text: &str) -> Exec<()> {
+/// The 10.1 byte scan, outside strings: bracket nesting past 1,000 levels, and (for
+/// `json_parse`, `strict_ints`) integer tokens outside i64, which serde_json would already have
+/// made floats, as the compiled path wants (10.2). Columns count chars.
+fn scan(text: &str, strict_ints: bool) -> Exec<()> {
     let b = text.as_bytes();
     let (mut line, mut col) = (1usize, 0usize);
     let mut depth = 0usize;
@@ -65,7 +66,7 @@ fn scan(text: &str) -> Exec<()> {
                 let token = &text[start..=i];
                 let digits = token.strip_prefix('-').unwrap_or(token);
                 let integral = !digits.is_empty() && digits.bytes().all(|d| d.is_ascii_digit());
-                if integral && token.parse::<i64>().is_err() {
+                if strict_ints && integral && token.parse::<i64>().is_err() {
                     // Valid JSON, but not V2 data: an id of 20 digits is common (10.2).
                     return value_error(format!("JSON at line {line} column {start_col} holds an integer beyond V2's 64-bit range (the JSON itself is fine): parse it in a @py block, as in @py(text) {{ import json; json.loads(text) }}, or have the number written as a string"));
                 }
@@ -83,7 +84,36 @@ fn scan(text: &str) -> Exec<()> {
 /// `open()` keeps the one Windows tools write; `read_file` drops it).
 pub fn parse(text: &str) -> Exec<Value> {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-    scan(text)?;
+    scan(text, true)?;
+    one_value(text).map(from_json)
+}
+
+/// `args_json` of a compiled block's reverse call (15.9 step 3): the plain mode, except that an
+/// integer outside i64 is a Float (10.1, 10.2) and nesting is held to 256 levels (10.5). The
+/// error completes "args_json …".
+pub fn parse_compiled(text: &str) -> Result<Value, String> {
+    let invalid = |f: Flow| match f {
+        Flow::Error(e) => format!("is not valid JSON: {}", e.message),
+        _ => "is not valid JSON".to_string(),
+    };
+    scan(text, false).map_err(invalid)?;
+    let j = one_value(text).map_err(invalid)?;
+    fn depth(j: &serde_json::Value) -> usize {
+        match j {
+            serde_json::Value::Array(a) => 1 + a.iter().map(depth).max().unwrap_or(0),
+            serde_json::Value::Object(o) => 1 + o.values().map(depth).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+    // The array of arguments itself is the first level.
+    if depth(&j) > crate::codec::vep::MAX_DEPTH + 1 {
+        return Err(format!("is nested deeper than {} levels", crate::codec::vep::MAX_DEPTH));
+    }
+    Ok(from_json(j))
+}
+
+/// Exactly one JSON value, after the byte scan.
+fn one_value(text: &str) -> Exec<serde_json::Value> {
     let mut de = serde_json::Deserializer::from_str(text);
     de.disable_recursion_limit();
     let mut values = de.into_iter::<serde_json::Value>();
@@ -102,7 +132,7 @@ pub fn parse(text: &str) -> Exec<Value> {
         let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
         return invalid(line, col, "trailing characters");
     }
-    Ok(from_json(parsed))
+    Ok(parsed)
 }
 
 /// serde_json counts columns in bytes; V2 counts chars (2.2).
