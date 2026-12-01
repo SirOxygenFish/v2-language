@@ -851,14 +851,6 @@ fn native_ident(lang: &str, name: &str) -> bool {
         "_Alignof", "_Atomic", "_Bool", "_Complex", "_Generic", "_Imaginary", "_Noreturn", "_Static_assert",
         "_Thread_local",
     ];
-    const CPP: &[&str] = &[
-        "alignas", "alignof", "and", "and_eq", "asm", "bitand", "bitor", "bool", "catch", "char16_t", "char32_t",
-        "char8_t", "class", "compl", "concept", "consteval", "constexpr", "constinit", "const_cast", "co_await",
-        "co_return", "co_yield", "decltype", "delete", "dynamic_cast", "explicit", "export", "false", "friend",
-        "mutable", "namespace", "new", "noexcept", "not", "not_eq", "nullptr", "operator", "or", "or_eq", "private",
-        "protected", "public", "reinterpret_cast", "requires", "static_assert", "static_cast", "template", "this",
-        "thread_local", "throw", "true", "try", "typeid", "typename", "using", "virtual", "wchar_t", "xor", "xor_eq",
-    ];
     const RUST: &[&str] = &[
         "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn",
         "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self",
@@ -869,7 +861,7 @@ fn native_ident(lang: &str, name: &str) -> bool {
     let ident = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
     let keyword = match lang {
         "C" => C.contains(&name),
-        "C++" => C.contains(&name) || CPP.contains(&name),
+        "C++" => C.contains(&name) || crate::ffi::cdecl::CPP_KEYWORDS.contains(&name),
         _ => RUST.contains(&name),
     };
     ident && !keyword && name != "_"

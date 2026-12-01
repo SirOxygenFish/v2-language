@@ -655,6 +655,10 @@ impl Interp {
     /// The library loaded, its `__v2_*` functions found and `__v2_init` called, each export bound
     /// as a native function; or why not, and whether a rebuild would help.
     fn bind_library(&mut self, b: &EngineBlock, tag: &'static str, art: &Artifact, path: &Path, routes: &[(Rc<str>, usize)]) -> Result<Vec<Export>, (String, bool)> {
+        // Loading runs the library's constructors (C++ statics, `__attribute__((constructor))`),
+        // which may print: V2's own output goes first (DOCS 4.6).
+        self.out.flush_pending();
+        crate::ffi::call::mark_due(None);
         let lib = crate::ffi::lib::load_path(path).map_err(|text| {
             let damaged = ["invalid ELF header", "file too short", "cannot read file data", "not a mach-o file", "(os error 193)", "(os error 1006)"].iter().any(|m| text.contains(m));
             (format!("cannot load the library of {}: {text}", self.block_name(b)), damaged)
@@ -687,6 +691,8 @@ impl Interp {
         let api: &'static HostApi = Box::leak(Box::new(HostApi { unit: unit as u64, call: host_call, last_error: host_last_error }));
         // SAFETY: the library stores the pointer, which lives for the rest of the process.
         unsafe { init(api) };
+        // What its constructors printed goes out before V2's next write.
+        crate::ffi::call::mark_due(Some(flush as usize));
         let origin = Rc::new(crate::ffi::call::Origin { file: b.unit_id.file, desc: self.block_desc(b).into(), first_line: b.loc.body_first_line, line_count: b.loc.line_count });
         let compiled = Compiled { tag, free, flush, origin, unit };
         Ok(art

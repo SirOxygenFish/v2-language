@@ -29,3 +29,11 @@ try {
 for i in 0..3 {
     print(@c { printf("built once, run %s", "each time"); })
 }
+// The review of 2.4: an #include in a comment of a wrapped program stays in the comment (15.5).
+let commented = @c {
+    /*
+    #include <no_such_header_here.h>
+    */
+    printf("commented");
+}
+print(commented)

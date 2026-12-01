@@ -95,6 +95,11 @@ fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect) -> Option<Def> {
                 continue;
             }
             CT::Ident(w) if CALLCONV.contains(&w) => {}
+            // C++ `[[…]]`, which may hold parentheses (`[[deprecated("…")]]`).
+            CT::Punct('[') if matches!(head.get(i + 1).map(|t| t.kind), Some(CT::Punct('['))) => {
+                i = after_attribute(head, i);
+                continue;
+            }
             _ => kept.push(&head[i]),
         }
         i += 1;
@@ -128,10 +133,32 @@ fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect) -> Option<Def> {
     if cdecl::C_KEYWORDS.contains(&name) || cdecl::INT_WORDS.contains(&name) || matches!(name, "void" | "struct" | "union" | "enum" | "sizeof") {
         return None;
     }
+    // `std::vector<decltype(x)> v{…};` in a program is a statement, not a function.
+    if dialect == Dialect::Cpp && cdecl::CPP_KEYWORDS.contains(&name) {
+        return None;
+    }
     let words = |w: &[&str]| kept[..open].iter().any(|t| matches!(t.kind, CT::Ident(x) if w.contains(&x)));
     let text = &body[head[0].lo..head[head.len() - 1].hi];
     let head = cdecl::parse_definition_head(text, dialect).map_err(|e| e.message);
     Some(Def { name: name.to_string(), head, unsupported: None, is_static: words(&["static"]), is_inline: words(&["inline", "__inline", "__inline__"]) })
+}
+
+/// The index after the `[[…]]` group that starts at `open` (its first `[`).
+fn after_attribute(toks: &[Tok<'_>], open: usize) -> usize {
+    let mut depth = 0usize;
+    for (k, t) in toks.iter().enumerate().skip(open) {
+        match t.kind {
+            CT::Punct('[') => depth += 1,
+            CT::Punct(']') => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return k + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    toks.len()
 }
 
 /// The index after the parenthesized group that starts at `open`.
@@ -211,10 +238,17 @@ pub fn lowered(defs: &[&Def]) -> Result<Sig, Unexportable> {
         }
         sigs.push(lower(sig.clone()).map_err(Unexportable::Type)?);
     }
-    let first = sigs.remove(0);
+    let mut first = sigs.remove(0);
     let same = |s: &Sig| s.ret == first.ret && s.params.len() == first.params.len() && s.params.iter().zip(&first.params).all(|(a, b)| a.ty == b.ty);
     if !sigs.iter().all(same) {
         return Err(Unexportable::Several);
+    }
+    // An `#ifdef` pair of `const char*` and `const std::string&`: null is refused if either
+    // can't take it (the shim passes the `const char*` to whichever the compiler sees).
+    for s in &sigs {
+        for (p, q) in first.params.iter_mut().zip(&s.params) {
+            p.non_null |= q.non_null;
+        }
     }
     Ok(first)
 }

@@ -33,3 +33,35 @@ try {
 } catch (e) {
     print(e.type, e.message)
 }
+// The review of 2.4: only top-level #include lines move to the top (15.5): one in a raw string,
+// a comment or an initializer stays where it is; decltype and alignof are no function names.
+let raw = @cpp {
+    const char* s = R"(
+#include <vector>
+)";
+    printf("%d", (int)strlen(s));
+}
+print(raw)
+let commented = @cpp {
+    /*
+    #include <no_such_header_here.h>
+    */
+    printf("commented");
+}
+print(commented)
+let xmacro = @cpp {
+    const char* names[] = {
+        #include "names.inc"
+    };
+    printf("%d", (int)(sizeof(names) / sizeof(names[0])));
+}
+print(xmacro)
+let kinds = @cpp {
+    #include <vector>
+    #include <array>
+    int x = 3;
+    std::vector<decltype(x)> v{x, x};
+    std::array<char, alignof(double)> buf{};
+    printf("%d %d", (int)v.size(), (int)buf.size());
+}
+print(kinds)

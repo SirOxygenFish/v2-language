@@ -1,0 +1,3 @@
+# The review of 2.4: V2's generated C++ builds under strict user flags (15.7).
+[engines.cpp]
+flags = ["-Wall", "-Wextra", "-Werror"]

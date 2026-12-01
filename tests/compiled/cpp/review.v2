@@ -1,0 +1,59 @@
+// requires: cpp
+// The review of 2.4 (INTERNALS 15.2, 15.3, 15.4, DOCS 4.6): `[[…]]` attributes with arguments
+// are left out of a head; an #ifdef pair of const char* and std::string definitions counts as
+// one export and the shim calls whichever the compiler sees; an unsynced std::cout keeps program
+// order; what a library's constructor prints as it loads comes out where it loaded.
+print("before")
+@cpp boot {
+    #include <cstdio>
+    struct Init {
+        Init() { std::printf("init\n"); }
+    } init_obj;
+    int one(int x) { return x; }
+    @export { one }
+}
+@import { one } from boot
+let held = one
+print("after the import")
+@cpp attrs {
+    #include <string>
+    #include <cstring>
+    [[deprecated("use something else")]] int legacy(int x) { return x + 1; }
+    [[gnu::noinline]] int plain(int x) { return x + 2; }
+    #ifdef _WIN32
+    int length(const std::string& s) { return (int)s.size(); }
+    char* shout(const char* s) { return strdup(s); }
+    #else
+    int length(const char* s) { return (int)std::strlen(s); }
+    std::string shout(const std::string& s) { return s + "!"; }
+    #endif
+    @export { legacy, plain, length, shout }
+}
+@import { legacy, plain, length, shout } from attrs
+print(legacy(1), plain(1), length("hello"), shout("hey"))
+// An #ifdef pair where one side takes std::string refuses null, whichever side is compiled.
+try {
+    length(null)
+} catch (e) {
+    print(e.type)
+}
+@cpp star {
+    [[deprecated("old")]] int old_one(int x) { return x; }
+    int other(int x) { return x; }
+    @export { * }
+}
+@import { old_one } from star
+print(old_one(5))
+@cpp unsynced {
+    #include <iostream>
+    void off() { std::ios::sync_with_stdio(false); }
+    void w(int n) { std::cout << "W" << n << " "; }
+    @export { off, w }
+}
+@import { off, w } from unsynced
+off()
+w(1)
+print("v2-a")
+w(2)
+print("v2-b")
+print(held(7))

@@ -1,0 +1,25 @@
+// requires: cpp
+// The review of 2.4 (INTERNALS 15.4, 15.7): user flags come after V2's, and V2's generated C++
+// builds under -Wall -Wextra -Werror (this folder's v2.toml), with or without a string result
+// and with a `*` that leaves every function out.
+@cpp plain {
+    int thrice(int x) { return 3 * x; }
+    @export { thrice }
+}
+@cpp text {
+    #include <string>
+    std::string twice(const std::string& s) { return s + s; }
+    @export { twice }
+}
+@cpp none {
+    static inline int hidden(int x) { return x; }
+    @export { * }
+}
+@import { thrice } from plain
+@import { twice } from text
+print(thrice(14), twice("ab"))
+try {
+    @import { hidden } from none
+} catch (e) {
+    print(e.message)
+}
