@@ -1,0 +1,64 @@
+// requires: cpp
+// DOCS 11.1-11.3 and INTERNALS 15.2-15.4 for C++: std::string in (by value or const&) and out,
+// const char* accepting null, a returned string holding a NUL byte, static state, std::cout in
+// program order, and what the scan leaves alone: namespaces, classes, members defined outside
+// their class, raw strings and digit separators.
+@cpp text {
+    #include <string>
+    #include <iostream>
+    #include <stdexcept>
+    static const char* doc = R"json({"a": "}", "b": "{"})json";
+    static const long big = 1'000'000;
+    namespace util {
+        int hidden(int x) { return x * 10; }
+    }
+    struct Counter {
+        int n = 0;
+        int next();
+    };
+    int Counter::next() { return ++n; }
+    static Counter counter;
+    std::string greet(const std::string& name) {
+        return "hello " + name;
+    }
+    std::string with_nul(int n) {
+        std::string s = "ab";
+        s.push_back('\0');
+        s += "c";
+        return s.substr(0, n);
+    }
+    std::string checked(std::string s) {
+        if (s.empty()) {
+            throw std::invalid_argument("empty name");
+        }
+        return s;
+    }
+    bool is_null(const char* p) { return p == nullptr; }
+    int next_count() { return counter.next(); }
+    int scaled(int x) { return util::hidden(x); }
+    long million() { return big; }
+    int doc_length() { return (int)std::string(doc).size(); }
+    void say(int n) { std::cout << "cout " << n; }
+    @export { greet, with_nul, checked, is_null, next_count, scaled, million, doc_length, say }
+}
+@import { greet, with_nul, checked, is_null, next_count, scaled, million, doc_length, say } from text
+print(greet("Ada"), greet("Zoë"))
+print(with_nul(2))
+try {
+    with_nul(4)
+} catch (e) {
+    print(e.type, e.message)
+}
+try {
+    checked("")
+} catch (e) {
+    print(e.type, e.message, "invalid_argument" in e.foreign_type)
+}
+print(checked("x"), is_null(null), is_null("a"))
+print(next_count(), next_count(), next_count())
+print(scaled(4), million(), doc_length())
+say(1)
+print(" then V2")
+say(2)
+print("")
+print(greet)

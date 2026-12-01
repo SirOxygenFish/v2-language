@@ -3,9 +3,9 @@
 > **Status:** being built; [ROADMAP.md](https://github.com/SirOxygenFish/v2-language/blob/main/ROADMAP.md) "Where we are" says which parts work. Built:
 > the host language, Python, JavaScript and TypeScript blocks, `@export`/`@import` across them,
 > packages, handles, callbacks and errors, the built-in run engines (`@lua`, `@ruby`, …), custom
-> engines, `extern`, and C and Rust blocks (`@c`, `@rust`) on Linux, calling other languages
-> included. Not built yet, and marked where they appear: C++ blocks (`@cpp`), and C and Rust blocks
-> on Windows and macOS. How it works under the
+> engines, `extern`, and C, C++ and Rust blocks (`@c`, `@cpp`, `@rust`) on Linux, calling other
+> languages included. Not built yet, and marked where they appear: compiled blocks on Windows and
+> macOS. How it works under the
 > hood is specified in [INTERNALS.md](https://github.com/SirOxygenFish/v2-language/blob/main/INTERNALS.md).
 
 ---
@@ -81,8 +81,8 @@ let top = @py(data) { sorted(data, reverse=True)[:2] }
 print(top)   // [9, 8]
 ```
 
-C, C++ and Rust blocks, compiled once and cached, join them in the same way (C and Rust on Linux so
-far; the rest is ROADMAP Phase 2).
+C, C++ and Rust blocks, compiled once and cached, join them in the same way (on Linux so far;
+Windows and macOS are ROADMAP Phase 2).
 
 ### Not in V2
 
@@ -142,8 +142,8 @@ v2 0.1.0 (VEP/1), windows x86_64
 ready: py, js, ts, c, cpp, rust, ...
 ```
 
-(This version lists `py`, `js`, `ts`, the built-in run engines and, on Linux, `c` and `rust`: the
-`cpp` row comes with it, ROADMAP Phase 2.) An engine that isn't found, or is too old, gets a note with the command that installs
+(This version lists `py`, `js`, `ts`, the built-in run engines and, on Linux, `c`, `cpp` and
+`rust`: Windows and macOS get them in ROADMAP Phase 2.) An engine that isn't found, or is too old, gets a note with the command that installs
 it, and the last lines say what that means for your scripts:
 
 ```text
@@ -1123,9 +1123,9 @@ usually in about a millisecond, longer if its memory has to return from disk. A 
 
 ### C — `@c`, C++ — `@cpp`, Rust — `@rust`
 
-> **Partly built** (ROADMAP Phase 2): `@c` and `@rust` work on Linux. `@cpp`, and `@c` and `@rust`
-> on Windows and macOS, raise `EngineUnknown` for now (`unknown engine '@cpp': C++ blocks aren't in
-> this version of V2 yet`).
+> **Partly built** (ROADMAP Phase 2): `@c`, `@cpp` and `@rust` work on Linux. On Windows and
+> macOS they raise `EngineUnknown` for now (`unknown engine '@cpp': C++ blocks aren't in this
+> version of V2 yet`).
 
 - On Linux and macOS, found as `cc`/`gcc`/`clang` (C) and `c++`/`g++`/`clang++` (C++). On
   Windows, C and C++ use MSVC `cl` only (found even outside a Developer Prompt, through the Visual
@@ -1465,7 +1465,7 @@ such a callback in a small helper function that holds only what it needs.
 
 ### 8.3 Compiled code calling other languages
 
-> **Built on Linux** (ROADMAP Phase 2): `@c` and `@rust` blocks there; `@cpp` comes later.
+> **Built on Linux** (ROADMAP Phase 2): `@c`, `@cpp` and `@rust` blocks there.
 
 Compiled blocks can import too. Because C, C++ and Rust have no common dynamic data type,
 imported functions there take and return **JSON text** (see [11.6](#116-calling-other-languages-from-compiled-code)):
@@ -1712,9 +1712,9 @@ missing engine is an error.
 
 ## 11. Compiled blocks: C, C++, Rust
 
-> **Partly built** (ROADMAP Phase 2): C and Rust blocks (`@c`, `@rust`) work on Linux, with the
-> build cache, `v2 cache clean` and calls into other languages (11.6). `@cpp`, and `@c` and `@rust`
-> on Windows and macOS, raise `EngineUnknown` for now.
+> **Partly built** (ROADMAP Phase 2): C, C++ and Rust blocks (`@c`, `@cpp`, `@rust`) work on
+> Linux, with the build cache, `v2 cache clean` and calls into other languages (11.6). On Windows
+> and macOS they raise `EngineUnknown` for now.
 
 A compiled block is built into a native library the first time it is needed, cached, loaded into
 the V2 process and called directly — no worker process, no per-call overhead beyond converting

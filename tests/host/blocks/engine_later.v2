@@ -1,8 +1,8 @@
-// Tags of engines this build does not have yet say so, before any did-you-mean: `@cxx` is C++,
-// not a typo of `@cs`; another tag says how to declare a custom engine, and a declared engine
-// whose program isn't there is EngineNotFound, naming where it was declared (INTERNALS 7.3, 7.4,
-// 17.2, DOCS 5, 13).
-// The list of known engines differs by OS (c is on Linux since 2.3): it is shown as "…".
+// A tag no engine has says how to declare a custom engine, and a declared engine whose program
+// isn't there is EngineNotFound, naming where it was declared (INTERNALS 7.3, 7.4, 17.2, DOCS 5,
+// 13). The tags of compiled engines this build doesn't have yet (C, C++ and Rust off Linux
+// until Phase 2's platform step) are registry.rs's unit tests.
+// The list of known engines differs by OS (c, cpp and rust are on Linux): it is shown as "…".
 func known(m) {
     let at = m.index_of(" — known engines: ")
     if at < 0 {
@@ -11,16 +11,6 @@ func known(m) {
     let rest = m[at:]
     let end = rest.index_of(";")
     return m[0:at] + " — known engines: …" + (end < 0 ? "" : rest[end:])
-}
-try {
-    @cpp { int x = 1; }
-} catch (e) {
-    print(e.type, known(e.message))
-}
-try {
-    @cxx { int x = 1; }
-} catch (e) {
-    print(known(e.message))
 }
 try {
     @octave { disp(1) }
@@ -33,4 +23,4 @@ try {
 } catch (e) {
     print(e.type, e.message)
 }
-print(engine_available("cpp"), engine_available("r"), engine_available("nosuch"))
+print(engine_available("r"), engine_available("nosuch"))

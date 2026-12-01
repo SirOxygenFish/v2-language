@@ -1,0 +1,13 @@
+// requires: cpp
+// R51 (INTERNALS 22.3), the C++ part: a block opened on line 4 with an undeclared name on line 7.
+try {
+    @cpp bad {
+        int f(void) {
+            int x = 1;
+            return x + not_declared;
+        }
+        @export { f }
+    }
+} catch (e) {
+    print(e.type, e.message.starts_with("block 'bad' failed to compile: "), e.line, e.data.diagnostics[0].line)
+}

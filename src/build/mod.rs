@@ -8,7 +8,6 @@
 
 pub mod c;
 pub mod cache;
-pub mod cpp;
 pub mod rust;
 pub mod shims;
 
@@ -100,16 +99,22 @@ fn char_col(line: &str, byte_col: u32) -> u32 {
 #[derive(Clone, Copy, PartialEq)]
 enum Lang {
     C,
+    Cpp,
     Rust,
 }
 
 impl Lang {
     fn of(tag: &str) -> Lang {
-        if tag == "rust" {
-            Lang::Rust
-        } else {
-            Lang::C
+        match tag {
+            "rust" => Lang::Rust,
+            "cpp" => Lang::Cpp,
+            _ => Lang::C,
         }
+    }
+
+    /// C and C++, which share the scan (15.3), `#line` and gcc/clang (15.7).
+    fn c_family(self) -> bool {
+        self != Lang::Rust
     }
 }
 
@@ -231,7 +236,8 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
         args.extend(["-o".into(), "{out}".into()]);
         return args;
     }
-    let mut args: Vec<String> = vec!["-std=gnu11".into(), "-O2".into()];
+    let std = if lang == Lang::Cpp { "-std=gnu++17" } else { "-std=gnu11" };
+    let mut args: Vec<String> = vec![std.into(), "-O2".into()];
     if library {
         args.extend(["-shared".into(), "-fPIC".into(), "-fvisibility=hidden".into(), "-Wl,--no-undefined".into()]);
         args.push(format!("-I{dir}"));
@@ -242,7 +248,11 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
     }
     args.push("{src}".into());
     args.extend(flags.iter().cloned());
-    args.extend(["-o".into(), "{out}".into(), "-lm".into()]);
+    args.extend(["-o".into(), "{out}".into()]);
+    // C++ links libm through libstdc++ (15.7: no -lm).
+    if lang == Lang::C {
+        args.push("-lm".into());
+    }
     args
 }
 
@@ -334,7 +344,8 @@ impl Interp {
         // Steps 1-2: the body and its signatures, text only.
         let lang = Lang::of(tag);
         let defs = match lang {
-            Lang::C => c::definitions(&b.body),
+            Lang::C => c::definitions(&b.body, crate::ffi::cdecl::Dialect::C),
+            Lang::Cpp => c::definitions(&b.body, crate::ffi::cdecl::Dialect::Cpp),
             Lang::Rust => rust::definitions(&b.body),
         };
         let library = b.directives.exports.is_some();
@@ -344,18 +355,20 @@ impl Interp {
             let imports: Vec<&str> = imports.iter().map(|i| &**i).collect();
             let gen = match lang {
                 Lang::C => shims::c_library(&b.body, &named, &imports),
+                Lang::Cpp => shims::cpp_library(&b.body, &named, &imports),
                 Lang::Rust => rust::library(&b.body, &named, &imports),
             };
             (gen, exports)
         } else {
             let has_main = defs.iter().any(|d| d.name == "main");
             // A Rust block may define helpers without main: they are legal inside it (15.5).
-            if lang == Lang::C && !has_main && !defs.is_empty() {
+            if lang.c_family() && !has_main && !defs.is_empty() {
                 let msg = format!("{} defines functions but no main — write main yourself to use helper functions", self.block_name(b));
                 return Err(self.raise(raise_new("BuildError", msg), at));
             }
             let gen = match lang {
-                Lang::C => shims::c_program(&b.body, has_main),
+                Lang::C => shims::c_program(&b.body, has_main, "unit.c"),
+                Lang::Cpp => shims::c_program(&b.body, has_main, "unit.cpp"),
                 Lang::Rust => rust::program(&b.body, has_main),
             };
             (gen, Vec::new())
@@ -366,7 +379,7 @@ impl Interp {
         let flags = engine_cfg.and_then(|e| e.flags.as_ref()).map(|f| f.value.clone()).unwrap_or_default();
         let command = engine_cfg.and_then(|e| e.command.as_ref()).map(|c| c.value.clone());
         let tail = compile_args(lang, library, &dir, &flags);
-        let headers = if lang == Lang::C { cache::local_headers(&b.body, &dir) } else { Vec::new() };
+        let headers = if lang.c_family() { cache::local_headers(&b.body, &dir) } else { Vec::new() };
         let mut parts = cache::KeyParts { engine: tag, mode: if library { "lib" } else { "prog" }, command: command.as_deref(), flags: &tail, prelude: &gen.prelude, source: &b.body, ordinal: 0, headers: &headers };
         if library {
             let base = cache::key(&parts);
@@ -513,7 +526,7 @@ impl Interp {
         let display = self.sm.file(file).display.clone();
         let mut diags: Vec<Diagnostic> = Vec::new();
         let raw = match lang {
-            Lang::C => gcc_diagnostics(output, &b.body),
+            Lang::C | Lang::Cpp => gcc_diagnostics(output, &b.body),
             Lang::Rust => rustc_diagnostics(output, gen, b.loc.line_count),
         };
         for (place, severity, message) in raw {
@@ -908,6 +921,8 @@ mod tests {
         let args = compile_args(Lang::C, true, Path::new("/proj"), &["-O3".into(), "-lfoo".into()]);
         assert_eq!(args.join(" "), "-std=gnu11 -O2 -shared -fPIC -fvisibility=hidden -Wl,--no-undefined -I/proj -Xlinker -rpath -Xlinker /proj {src} -O3 -lfoo -o {out} -lm");
         assert_eq!(compile_args(Lang::C, false, Path::new("/proj"), &[]).join(" "), "-std=gnu11 -O2 -I/proj {src} -o {out} -lm");
+        // C++: the c row with -std=gnu++17 and no -lm (15.7).
+        assert_eq!(compile_args(Lang::Cpp, false, Path::new("/proj"), &[]).join(" "), "-std=gnu++17 -O2 -I/proj {src} -o {out}");
         assert_eq!(
             compile_args(Lang::Rust, true, Path::new("/a,b"), &["-C".into(), "opt-level=3".into()]).join(" "),
             "--crate-type cdylib --edition 2021 -C opt-level=2 -C link-arg=-Xlinker -C link-arg=-rpath -C link-arg=-Xlinker -C link-arg=/a,b --crate-name v2block --error-format=json {src} -C opt-level=3 -o {out}"

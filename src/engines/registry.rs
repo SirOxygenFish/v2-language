@@ -26,9 +26,9 @@ pub(crate) fn shell_engine(tag: &str) -> Option<String> {
 /// (roadmap Phase 2). Each row goes when its engine joins the registry (7.3).
 pub(crate) fn later_language(tag: &str) -> Option<&'static str> {
     Some(match tag {
-        // Built on Linux (2.3); Windows and macOS get it at Phase 2's platform step.
+        // Built on Linux (2.3-2.5); Windows and macOS get them at Phase 2's platform step.
         "c" if !cfg!(target_os = "linux") => "C",
-        "cpp" | "cxx" => "C++",
+        "cpp" | "cxx" if !cfg!(target_os = "linux") => "C++",
         "rust" | "rs" if !cfg!(target_os = "linux") => "Rust",
         _ => return None,
     })
@@ -280,11 +280,11 @@ mod tests {
         for (tag, id) in [("py", "py"), ("python", "py"), ("js", "js"), ("javascript", "js"), ("ts", "ts"), ("typescript", "ts"), ("csharp", "cs"), ("lua", "lua")] {
             assert_eq!(reg.canonical(tag).map(|s| &*s.id), Some(id), "{tag}");
         }
-        for tag in ["PY", "cpp", "cxx", "perl", "sh", "bash", "pwsh", "cmd"] {
+        for tag in ["PY", "perl", "sh", "bash", "pwsh", "cmd"] {
             assert!(reg.canonical(tag).is_none(), "{tag}");
         }
-        // c and rust: on Linux since 2.3 and 2.5 (Windows and macOS at Phase 2's platform step).
-        for (tag, id) in [("c", "c"), ("rust", "rust"), ("rs", "rust")] {
+        // c, cpp and rust: on Linux since 2.3-2.5 (Windows and macOS at Phase 2's platform step).
+        for (tag, id) in [("c", "c"), ("cpp", "cpp"), ("cxx", "cpp"), ("rust", "rust"), ("rs", "rust")] {
             assert_eq!(reg.canonical(tag).map(|s| &*s.id), cfg!(target_os = "linux").then_some(id), "{tag}");
         }
     }
@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(reg.unknown_message("pyhton"), "unknown engine '@pyhton' (did you mean '@py'?)");
         assert_eq!(reg.unknown_message("javscript"), "unknown engine '@javscript' (did you mean '@js'?)");
         assert_eq!(reg.unknown_message("PY"), "unknown engine '@PY' (did you mean '@py'?)");
-        let known = if cfg!(target_os = "linux") { "py, js, ts, c, rust, lua, ruby, go, java, zig, cs" } else { "py, js, ts, lua, ruby, go, java, zig, cs" };
+        let known = if cfg!(target_os = "linux") { "py, js, ts, c, cpp, rust, lua, ruby, go, java, zig, cs" } else { "py, js, ts, lua, ruby, go, java, zig, cs" };
         assert_eq!(reg.unknown_message("perl"), format!("unknown engine '@perl' — known engines: {known}; declare it in [engines.perl] in v2.toml, or with define_engine"));
         if !cfg!(target_os = "linux") {
             assert_eq!(reg.unknown_message("c"), format!("unknown engine '@c': C blocks aren't in this version of V2 yet — known engines: {known}"));
@@ -304,7 +304,9 @@ mod tests {
         if !cfg!(target_os = "linux") {
             assert_eq!(reg.unknown_message("rs"), format!("unknown engine '@rs': Rust blocks aren't in this version of V2 yet — known engines: {known}"));
         }
-        assert_eq!(reg.unknown_message("cxx"), format!("unknown engine '@cxx': C++ blocks aren't in this version of V2 yet — known engines: {known}"));
+        if !cfg!(target_os = "linux") {
+            assert_eq!(reg.unknown_message("cxx"), format!("unknown engine '@cxx': C++ blocks aren't in this version of V2 yet — known engines: {known}"));
+        }
         assert_eq!(reg.unknown_message("rubby"), "unknown engine '@rubby' (did you mean '@ruby'?)");
         // A shell says how to declare one (DOCS 5).
         assert_eq!(reg.unknown_message("sh"), "unknown engine '@sh': V2 has no built-in shell blocks: run a program with exec([\"git\", \"status\"]), or declare the shell first: define_engine(\"sh\", kind: \"run\", command: [\"bash\", \"{file}\"], ext: \"sh\")");

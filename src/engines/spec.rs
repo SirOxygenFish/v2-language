@@ -220,7 +220,7 @@ pub fn builtins() -> Vec<EngineSpec> {
     .collect()
 }
 
-/// 7.2's Compiled rows: `c` (2.3) and `rust` (2.5). Linux only until Phase 2's platform step,
+/// 7.2's Compiled rows: `c` (2.3), `cpp` (2.4) and `rust` (2.5). Linux only until Phase 2's platform step,
 /// which brings `cl` on Windows and macOS's Command Line Tools check (7.6); elsewhere their tags
 /// keep 7.3's later-phase message (`registry::later_language`).
 fn compiled_builtins() -> Vec<EngineSpec> {
@@ -239,6 +239,22 @@ fn compiled_builtins() -> Vec<EngineSpec> {
         fixed_args: Vec::new(),
         env: Vec::new(),
         // gcc 7; clang's 5 when the probe says clang (`min_for`).
+        min_version: Some(Version(7, 0, 0)),
+        probe: Some((strs(&["--version"]), VersionPattern::Cc)),
+        protocol_fds: false,
+        custom: None,
+    },
+    EngineSpec {
+        id: "cpp".into(),
+        kind: EngineKind::Compiled,
+        ext: None,
+        language: "C++".into(),
+        aliases: strs(&["cxx"]),
+        session_of: None,
+        candidates: vec![strs(&["c++"]), strs(&["g++"]), strs(&["clang++"])],
+        fixed_args: Vec::new(),
+        env: Vec::new(),
+        // As c: gcc 7, clang 5 (full C++17).
         min_version: Some(Version(7, 0, 0)),
         probe: Some((strs(&["--version"]), VersionPattern::Cc)),
         protocol_fds: false,
@@ -692,7 +708,7 @@ mod tests {
         let specs = builtins();
         let ids: Vec<&str> = specs.iter().map(|s| &*s.id).collect();
         // c is built on Linux (2.3); Windows and macOS get it at Phase 2's platform step.
-        let want: &[&str] = if cfg!(target_os = "linux") { &["py", "js", "ts", "c", "rust", "lua", "ruby", "go", "java", "zig", "cs"] } else { &["py", "js", "ts", "lua", "ruby", "go", "java", "zig", "cs"] };
+        let want: &[&str] = if cfg!(target_os = "linux") { &["py", "js", "ts", "c", "cpp", "rust", "lua", "ruby", "go", "java", "zig", "cs"] } else { &["py", "js", "ts", "lua", "ruby", "go", "java", "zig", "cs"] };
         assert_eq!(ids, want);
         // 7.2's Run rows: each one's temp-file extension and `{file}` in its fixed args.
         for s in specs.iter().filter(|s| s.kind == EngineKind::Run) {

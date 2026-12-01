@@ -1,0 +1,10 @@
+hello Ada hello Zoë
+ab
+MarshalError the returned string has a NUL byte at index 2
+ForeignError empty name true
+x true false
+1 2 3
+40 1000000 20
+cout 1 then V2
+cout 2
+<func greet (cpp)>

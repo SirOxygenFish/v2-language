@@ -4964,12 +4964,14 @@ fn a_signal_during_exec_stops_the_next_statement() {
 #[test]
 fn doctor_notes_engine_tables_of_later_versions() {
     // INTERNALS 19.2: a v2.toml written for C++ says, before any block is written, that this
-    // version doesn't run it; a custom run engine and a configured built-in one get rows.
+    // version doesn't run it (off Linux until Phase 2's platform step; on Linux C++ has its row);
+    // a custom run engine and a configured built-in one get rows.
     let toml = "[engines.r]\nkind = \"run\"\ncommand = [\"Rscript\", \"{file}\"]\n\n[engines.cpp]\nflags = [\"-O2\"]\n\n[engines.lua]\ncommand = [\"lua\", \"-W\", \"{file}\"]\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("v2.toml", toml)], &["doctor"]);
     assert_eq!(code, Some(0), "{stderr}");
-    assert!(stdout.contains("\n  cpp: [engines.cpp] in v2.toml configures @cpp, which isn't in this version of V2 yet\n"), "{stdout}");
+    let later = stdout.contains("\n  cpp: [engines.cpp] in v2.toml configures @cpp, which isn't in this version of V2 yet\n");
     let rows = doctor_rows(&stdout);
+    assert_eq!((later, rows.contains_key("cpp")), (!cfg!(target_os = "linux"), cfg!(target_os = "linux")), "{stdout}");
     assert!(rows.contains_key("r"), "{stdout}");
     if rows["lua"][0] == "ok" {
         assert!(rows["lua"].iter().any(|c| c.ends_with(" -W {file}")), "{stdout}");
@@ -4980,9 +4982,9 @@ fn doctor_notes_engine_tables_of_later_versions() {
 fn doctor_prints_the_engine_table() {
     // INTERNALS 19.2: one row per registered engine, in order, the built-in run engines included
     // (R58); exit 0 even when some are missing.
-    // c: on Linux since 2.3; Windows and macOS get it at Phase 2's platform step.
-    // c and rust: on Linux since 2.3 and 2.5.
-    let all: Vec<&str> = ["py", "js", "ts"].into_iter().chain(if cfg!(target_os = "linux") { vec!["c", "rust"] } else { vec![] }).chain(["lua", "ruby", "go", "java", "zig", "cs"]).collect();
+    // c, cpp and rust: on Linux since 2.3-2.5; Windows and macOS get them at Phase 2's platform
+    // step.
+    let all: Vec<&str> = ["py", "js", "ts"].into_iter().chain(if cfg!(target_os = "linux") { vec!["c", "cpp", "rust"] } else { vec![] }).chain(["lua", "ruby", "go", "java", "zig", "cs"]).collect();
     let probe: String = all.iter().map(|t| format!("print(engine_available(\"{t}\"))\n")).collect();
     let (code, stdout, stderr, home) = run_with_files(&[("probe.v2", &probe)], &["probe.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -6787,8 +6789,8 @@ fn doctor_without_engines_notes_install_hints() {
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
-        // c and rust: on Linux since 2.3 and 2.5.
-        if cfg!(target_os = "linux") { "c, rust, " } else { "" },
+        // c, cpp and rust: on Linux since 2.3-2.5.
+        if cfg!(target_os = "linux") { "c, cpp, rust, " } else { "" },
     );
     assert!(stdout.ends_with(&end), "{stdout}");
 }
@@ -7712,7 +7714,7 @@ fn docs_examples_run_as_documented() {
     let skip_text = std::fs::read_to_string(dir.join("skip.txt")).unwrap();
     let skips: Vec<&str> = skip_text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_whitespace().next()).collect();
     let os = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
-    let available = engine_availability(&["py".to_string(), "js".to_string(), "ts".to_string(), "c".to_string(), "rust".to_string()]).unwrap_or_else(|e| panic!("{e}"));
+    let available = engine_availability(&["py".to_string(), "js".to_string(), "ts".to_string(), "c".to_string(), "cpp".to_string(), "rust".to_string()]).unwrap_or_else(|e| panic!("{e}"));
     let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default();
     let read = |name: String| std::fs::read_to_string(dir.join(name)).ok();
     let mut failures = Vec::new();
@@ -7727,7 +7729,7 @@ fn docs_examples_run_as_documented() {
         };
         // `@c` (not `@cpp`): a tag is followed by a space, a `{`, a `(` or a `.`.
         let tagged = |t: &str| code.match_indices(&format!("@{t}")).any(|(i, m)| code[i + m.len()..].starts_with([' ', '{', '(', '.']));
-        let needs: Vec<&str> = ["py", "js", "ts", "c", "rust"].into_iter().filter(|t| tagged(t) || code.contains(&format!(" {t}."))).collect();
+        let needs: Vec<&str> = ["py", "js", "ts", "c", "cpp", "rust"].into_iter().filter(|t| tagged(t) || code.contains(&format!(" {t}."))).collect();
         if let Some(t) = needs.iter().find(|t| !available[**t]) {
             if required.split(',').any(|r| r.trim() == *t) {
                 failures.push(format!("{key}: engine {t} not available, and V2_TEST_REQUIRE requires it"));

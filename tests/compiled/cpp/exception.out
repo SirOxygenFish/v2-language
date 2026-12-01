@@ -1,0 +1,5 @@
+true
+MarshalError argument 1 ('s', std::string) of 'reversed': null is not a string
+ForeignError cpp true bad 6
+ForeignError cpp unknown unknown C++ exception
+7

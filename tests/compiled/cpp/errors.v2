@@ -1,0 +1,56 @@
+// requires: cpp
+// INTERNALS 15.2 for C++: an overload set is several definitions, a template's head can't be
+// read, a member defined outside its class is no top-level function, and `*` says why it left
+// each one out.
+try {
+    @cpp over {
+        int f(int x) { return x; }
+        double f(double x) { return x; }
+        @export { f }
+    }
+} catch (e) {
+    print(e.type, e.line, e.message)
+}
+try {
+    @cpp tmpl {
+        template <typename T> T twice(T x) { return x + x; }
+        @export { twice }
+    }
+} catch (e) {
+    print(e.type, e.line, e.message)
+}
+try {
+    @cpp member {
+        struct S { int get(); };
+        int S::get() { return 1; }
+        @export { get }
+    }
+} catch (e) {
+    print(e.type, e.line, e.message)
+}
+@cpp star {
+    #include <string>
+    int f(int x) { return x; }
+    double f(double x) { return x; }
+    template <typename T> T twice(T x) { return x + x; }
+    static int hidden() { return 0; }
+    int ok(int x) { return x + 1; }
+    @export { * }
+}
+@import { ok } from star
+print(ok(1))
+try {
+    @import { f } from star
+} catch (e) {
+    print(e.type, e.message)
+}
+try {
+    @import { twice } from star
+} catch (e) {
+    print(e.message)
+}
+try {
+    @import { hidden } from star
+} catch (e) {
+    print(e.message)
+}

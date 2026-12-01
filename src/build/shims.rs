@@ -88,17 +88,85 @@ fn c_type(t: CType) -> &'static str {
     }
 }
 
+/// C++'s headers and helpers before the shims (15.4): the error slot's text, and a
+/// `std::string` result as a `malloc` copy (one holding a NUL byte is a MarshalError).
+const CPP_HELPERS: &str = r#"#include <string>
+#include <exception>
+#include <typeinfo>
+#include <cstdlib>
+#include <cstring>
+static char* __v2_error(const char* type, const char* message) {
+    size_t t = std::strlen(type), m = std::strlen(message);
+    char* p = static_cast<char*>(std::malloc(t + m + 3));
+    if (p) {
+        std::memcpy(p, type, t);
+        p[t] = '\n';
+        p[t + 1] = '\n';
+        std::memcpy(p + t + 2, message, m + 1);
+    }
+    return p;
+}
+static char* __v2_string(const std::string& s, char** v2_err) {
+    size_t nul = s.find('\0');
+    if (nul != std::string::npos) {
+        std::string m = "the returned string has a NUL byte at index " + std::to_string(nul);
+        *v2_err = __v2_error("V2:MarshalError", m.c_str());
+        return nullptr;
+    }
+    char* p = static_cast<char*>(std::malloc(s.size() + 1));
+    if (p) {
+        std::memcpy(p, s.c_str(), s.size() + 1);
+    }
+    return p;
+}
+"#;
+
+/// A C shim: the call, nothing else (15.4).
+fn c_shim(name: &str, sig: &Sig) -> String {
+    let params: Vec<String> = sig.params.iter().enumerate().map(|(k, p)| format!("{} v2_a{}", c_type(p.ty), k + 1)).chain(std::iter::once("char** v2_err".to_string())).collect();
+    let args: Vec<String> = (1..=sig.params.len()).map(|k| format!("v2_a{k}")).collect();
+    let call = format!("{name}({})", args.join(", "));
+    let ret = if sig.ret == CType::Void { format!("    {call};\n") } else { format!("    return {call};\n") };
+    format!("V2_EXTERN_C V2_EXPORT {} __v2x_{name}({}) {{\n    (void)v2_err;\n{ret}}}\n", c_type(sig.ret), params.join(", "))
+}
+
+/// A C++ shim (15.4): the call inside `try`; a `std::string` parameter is built from its
+/// `const char*`, a `std::string` result copied into a `malloc` buffer, and an exception becomes
+/// the error slot's text and a zero value.
+fn cpp_shim(name: &str, sig: &Sig) -> String {
+    let params: Vec<String> = sig.params.iter().enumerate().map(|(k, p)| format!("{} v2_a{}", c_type(p.ty), k + 1)).chain(std::iter::once("char** v2_err".to_string())).collect();
+    // A non-null string parameter is a C++ string's (cdecl, 15.3).
+    let args: Vec<String> = sig.params.iter().enumerate().map(|(k, p)| if p.non_null { format!("std::string(v2_a{})", k + 1) } else { format!("v2_a{}", k + 1) }).collect();
+    let call = format!("{name}({})", args.join(", "));
+    let body = match sig.ret {
+        CType::Void => format!("        {call};\n        return;\n"),
+        CType::OwnedStr if sig.ret_spelling.contains("std::string") => format!("        return __v2_string({call}, v2_err);\n"),
+        _ => format!("        return {call};\n"),
+    };
+    let zero = if sig.ret == CType::Void { "" } else { "    return {};\n" };
+    format!(
+        "V2_EXTERN_C V2_EXPORT {} __v2x_{name}({}) {{\n    try {{\n{body}    }} catch (const std::exception& e) {{\n        *v2_err = __v2_error(typeid(e).name(), e.what());\n    }} catch (...) {{\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }}\n{zero}}}\n",
+        c_type(sig.ret),
+        params.join(", ")
+    )
+}
+
 /// Library mode (15.4): `unit.c` with the body, one shim per export and the `__v2_*` functions.
 pub fn c_library(body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Generated {
-    let mut gen = String::new();
-    let mut line = 1u32;
+    library(body, exports, imports, false)
+}
+
+/// Library mode for C++ (15.4): `unit.cpp`, its headers and helpers, then shims with `try`.
+pub fn cpp_library(body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Generated {
+    library(body, exports, imports, true)
+}
+
+fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], cpp: bool) -> Generated {
+    let mut gen = String::from(if cpp { CPP_HELPERS } else { "" });
+    let mut line = gen.lines().count() as u32 + 1;
     let mut shim_lines = Vec::new();
     for (i, (name, sig)) in exports.iter().enumerate() {
-        let params: Vec<String> = sig.params.iter().enumerate().map(|(k, p)| format!("{} v2_a{}", c_type(p.ty), k + 1)).chain(std::iter::once("char** v2_err".to_string())).collect();
-        let args: Vec<String> = (1..=sig.params.len()).map(|k| format!("v2_a{k}")).collect();
-        let call = format!("{name}({})", args.join(", "));
-        let ret = if sig.ret == CType::Void { format!("    {call};\n") } else { format!("    return {call};\n") };
-        let shim = format!("V2_EXTERN_C V2_EXPORT {} __v2x_{name}({}) {{\n    (void)v2_err;\n{ret}}}\n", c_type(sig.ret), params.join(", "));
+        let shim = if cpp { cpp_shim(name, sig) } else { c_shim(name, sig) };
         let n = shim.lines().count() as u32;
         shim_lines.push((line, line + n - 1, i));
         line += n;
@@ -111,7 +179,8 @@ pub fn c_library(body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Gene
     let tail = format!("#line 1 \"__v2_gen\"\n{gen}");
     let header = v2_h(imports);
     let source = format!("{head}{}{}{tail}", body, if body.ends_with('\n') { "" } else { "\n" });
-    Generated { prelude: format!("{header}\u{0}{head}\u{0}{tail}"), source, header: Some(header), shim_lines, import_lines: Vec::new(), file: "unit.c", body_line: 0, gen_line: 0 }
+    let file = if cpp { "unit.cpp" } else { "unit.c" };
+    Generated { prelude: format!("{header}\u{0}{head}\u{0}{tail}"), source, header: Some(header), shim_lines, import_lines: Vec::new(), file, body_line: 0, gen_line: 0 }
 }
 
 /// The top-level `#include` lines of a body without `main`, by 1-based line (15.5).
@@ -121,11 +190,12 @@ fn include_lines(body: &str) -> Vec<(u32, &str)> {
 
 /// Program mode (15.5): a body with `main` as it is; one without, wrapped in a `main` with the
 /// usual headers and its own `#include` lines kept at the top, each at its own line.
-pub fn c_program(body: &str, has_main: bool) -> Generated {
+/// `file` is `unit.c` or `unit.cpp`: the language the compiler reads it as.
+pub fn c_program(body: &str, has_main: bool, file: &'static str) -> Generated {
     let nl = if body.ends_with('\n') { "" } else { "\n" };
     if has_main {
         let head = "#line 1 \"__v2_body\"\n";
-        return Generated { source: format!("{head}{body}{nl}"), header: None, prelude: head.to_string(), shim_lines: Vec::new(), import_lines: Vec::new(), file: "unit.c", body_line: 0, gen_line: 0 };
+        return Generated { source: format!("{head}{body}{nl}"), header: None, prelude: head.to_string(), shim_lines: Vec::new(), import_lines: Vec::new(), file, body_line: 0, gen_line: 0 };
     }
     let includes = include_lines(body);
     let mut head = String::from("#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n");
@@ -137,7 +207,7 @@ pub fn c_program(body: &str, has_main: bool) -> Generated {
     let tail = "return 0;\n}\n";
     // The prelude leaves the include lines out: they are part of the body, which the key has.
     let prelude = format!("{}\u{0}{tail}", "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\nint main(void) {\n#line 1 \"__v2_body\"\n");
-    Generated { source: format!("{head}{blanked}{tail}"), header: None, prelude, shim_lines: Vec::new(), import_lines: Vec::new(), file: "unit.c", body_line: 0, gen_line: 0 }
+    Generated { source: format!("{head}{blanked}{tail}"), header: None, prelude, shim_lines: Vec::new(), import_lines: Vec::new(), file, body_line: 0, gen_line: 0 }
 }
 
 #[cfg(test)]
@@ -170,10 +240,30 @@ mod tests {
     }
 
     #[test]
+    fn a_cpp_unit_catches_exceptions_and_copies_strings() {
+        let mut greet = sig("greet", CType::OwnedStr, &[CType::Str]);
+        greet.ret_spelling = "std::string".into();
+        greet.params[0].non_null = true;
+        let raw = sig("raw", CType::OwnedStr, &[CType::Str]);
+        let hello = sig("hello", CType::Void, &[]);
+        let g = cpp_library("std::string greet(const std::string& n) { return n; }", &[("greet", &greet), ("raw", &raw), ("hello", &hello)], &[]);
+        assert_eq!(g.file, "unit.cpp");
+        assert!(g.source.contains("    try {\n        return __v2_string(greet(std::string(v2_a1)), v2_err);\n    } catch (const std::exception& e) {\n        *v2_err = __v2_error(typeid(e).name(), e.what());\n    } catch (...) {\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }\n    return {};\n}\n"), "{}", g.source);
+        // A char* result is the function's own malloc'd string; a const char* parameter is as is.
+        assert!(g.source.contains("        return raw(v2_a1);\n"));
+        assert!(g.source.contains("        hello();\n        return;\n    }"));
+        // The shims' lines are counted after the helpers, in `__v2_gen`.
+        let helpers = CPP_HELPERS.lines().count() as u32;
+        assert_eq!(g.shim_lines[0].0, helpers + 1);
+        // C's unit is unchanged by C++'s (its cache keys stay).
+        assert!(!c_library("int f(void) { return 0; }", &[], &[]).source.contains("try"));
+    }
+
+    #[test]
     fn a_program_without_main_is_wrapped() {
-        let g = c_program("#include <math.h>\nprintf(\"%d\", 6 * 7);\n", false);
+        let g = c_program("#include <math.h>\nprintf(\"%d\", 6 * 7);\n", false, "unit.c");
         assert_eq!(g.source, "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#line 1 \"__v2_body\"\n#include <math.h>\nint main(void) {\n#line 1 \"__v2_body\"\n\nprintf(\"%d\", 6 * 7);\nreturn 0;\n}\n");
-        let g = c_program("int main(void) { return 3; }", true);
+        let g = c_program("int main(void) { return 3; }", true, "unit.c");
         assert_eq!(g.source, "#line 1 \"__v2_body\"\nint main(void) { return 3; }\n");
     }
 }

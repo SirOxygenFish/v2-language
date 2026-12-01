@@ -103,6 +103,12 @@ pub(crate) struct Tok<'a> {
 
 /// Comments dropped; a preprocessor line, with its `\` continuations, is one token (15.3).
 pub(crate) fn tokenize(src: &str) -> Vec<Tok<'_>> {
+    tokenize_in(src, false)
+}
+
+/// `tokenize`, with C++'s raw strings when `cpp` (3.8: `R"d(…)d"`, its prefixes `u8R`, `uR`,
+/// `UR` and `LR`, a delimiter of at most 16 characters), so a brace or quote inside one is text.
+pub(crate) fn tokenize_in(src: &str, cpp: bool) -> Vec<Tok<'_>> {
     let b = src.as_bytes();
     let mut toks = Vec::new();
     let mut i = 0;
@@ -142,9 +148,17 @@ pub(crate) fn tokenize(src: &str) -> Vec<Tok<'_>> {
             while i < b.len() && (b[i] == b'_' || b[i].is_ascii_alphanumeric()) {
                 i += 1;
             }
+            if cpp && matches!(&src[lo..i], "R" | "u8R" | "uR" | "UR" | "LR") && b.get(i) == Some(&b'"') {
+                if let Some(end) = raw_string_end(src, i + 1) {
+                    i = end;
+                    toks.push(Tok { kind: CT::Literal, lo, hi: i });
+                    continue;
+                }
+            }
             toks.push(Tok { kind: CT::Ident(&src[lo..i]), lo, hi: i });
         } else if c.is_ascii_digit() {
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'.') {
+            // A `'` between a number's characters is a digit separator (`1'000'000`, 3.8).
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'.' || (b[i] == b'\'' && b.get(i + 1).is_some_and(u8::is_ascii_alphanumeric))) {
                 i += 1;
             }
             toks.push(Tok { kind: CT::Int, lo, hi: i });
@@ -168,6 +182,20 @@ pub(crate) fn tokenize(src: &str) -> Vec<Tok<'_>> {
         }
     }
     toks
+}
+
+/// The end of a C++ raw string whose delimiter starts at `start` (just past `R"`): after `)`,
+/// the delimiter and `"`; `None` when the delimiter is not one (no `(` within 16 characters, or
+/// a space, `\` or `)` in it), so the text is read as usual.
+fn raw_string_end(src: &str, start: usize) -> Option<usize> {
+    let open = src[start..].bytes().take(17).position(|c| c == b'(')?;
+    let delim = &src[start..start + open];
+    if delim.bytes().any(|c| matches!(c, b' ' | b'\\' | b')' | b'\t' | b'\n')) {
+        return None;
+    }
+    let close = format!("){delim}\"");
+    let body = start + open + 1;
+    Some(src[body..].find(&close).map_or(src.len(), |k| body + k + close.len()))
 }
 
 // ---------------------------------------------------------------------------------------------

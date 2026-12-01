@@ -1,0 +1,23 @@
+// requires: cpp py
+// DOCS 11.6 and INTERNALS 15.9 for C++: the generated function of an inner @import takes a JSON
+// array and returns JSON text, or NULL with v2_last_error(); a Python error reaches C++ as text.
+func square(x) {
+    return x * x
+}
+@cpp calls {
+    @import { square } from v2
+    @import { mean } from py.statistics
+    #include <string>
+    std::string run() {
+        std::string out = square("[7]");
+        out += " ";
+        out += mean("[[1, 2, 3, 4]]");
+        const char* bad = mean("[[]]");
+        out += " ";
+        out += bad ? bad : v2_last_error();
+        return out;
+    }
+    @export { run }
+}
+@import { run } from calls
+print(run())

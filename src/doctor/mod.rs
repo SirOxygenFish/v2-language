@@ -404,7 +404,8 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
                     let program = match id.as_ref() {
                         "py" => "Python",
                         "js" | "ts" => "Node.js",
-                        "c" | "cpp" => "C compiler",
+                        "c" => "C compiler",
+                        "cpp" => "C++ compiler",
                         "rust" => "Rust",
                         _ => "program",
                     };

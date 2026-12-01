@@ -1,0 +1,35 @@
+// requires: cpp
+// DOCS 11.4, INTERNALS 15.5 for C++: a block without @export is a program, wrapped in main
+// with its #include lines kept at the top, or compiled as it is with main; one defining a helper
+// without main is a BuildError.
+@cpp {
+    #include <iostream>
+    #include <vector>
+    std::vector<int> v = {1, 2, 3};
+    int sum = 0;
+    for (int x : v) { sum += x; }
+    std::cout << "sum " << sum << std::endl;
+}
+let s = @cpp {
+    #include <string>
+    std::string t = "ab";
+    printf("%s", (t + t).c_str());
+}
+print(s)
+let m = @cpp {
+    #include <iostream>
+    int twice(int x) { return 2 * x; }
+    int main() {
+        std::cout << twice(21);
+        return 0;
+    }
+}
+print(m)
+try {
+    @cpp {
+        int helper() { return 1; }
+        printf("%d", helper());
+    }
+} catch (e) {
+    print(e.type, e.message)
+}

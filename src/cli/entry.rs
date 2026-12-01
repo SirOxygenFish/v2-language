@@ -396,11 +396,11 @@ pub fn foreign_file_note(file: &str) -> Option<String> {
         _ => return None,
     };
     let file = shown_path(file);
-    Some(match tag {
-        "py" | "js" | "ts" => format!(
-            "note: '{file}' is a {language} file, and V2 runs .v2 scripts: put {language} code in a @{tag} {{ }} block in a .v2 file"
-        ),
-        _ => format!("note: '{file}' is a {language} file, and V2 runs .v2 scripts ({language} blocks aren't in this version of V2 yet)"),
+    // A compiled language this build doesn't have yet (Windows and macOS until Phase 2's
+    // platform step) says so (19.1).
+    Some(match crate::engines::registry::later_language(tag) {
+        None => format!("note: '{file}' is a {language} file, and V2 runs .v2 scripts: put {language} code in a @{tag} {{ }} block in a .v2 file"),
+        Some(_) => format!("note: '{file}' is a {language} file, and V2 runs .v2 scripts ({language} blocks aren't in this version of V2 yet)"),
     })
 }
 
@@ -612,7 +612,14 @@ there is a 'hallo.v2.txt': your editor added '.txt', so rename it to 'hallo.v2'"
             "note: 'app.py' is a Python file, and V2 runs .v2 scripts: put Python code in a @py { } block in a .v2 file"
         );
         assert!(foreign_file_note("x.MJS").unwrap().contains("@js { }"));
-        assert!(foreign_file_note("x.rs").unwrap().ends_with("(Rust blocks aren't in this version of V2 yet)"));
+        // Compiled languages: a block where this build has them (Linux since 2.3-2.5).
+        if cfg!(target_os = "linux") {
+            assert_eq!(foreign_file_note("x.rs").unwrap(), "note: 'x.rs' is a Rust file, and V2 runs .v2 scripts: put Rust code in a @rust { } block in a .v2 file");
+            assert!(foreign_file_note("x.cc").unwrap().ends_with("put C++ code in a @cpp { } block in a .v2 file"));
+            assert!(foreign_file_note("x.h").unwrap().ends_with("put C code in a @c { } block in a .v2 file"));
+        } else {
+            assert!(foreign_file_note("x.rs").unwrap().ends_with("(Rust blocks aren't in this version of V2 yet)"));
+        }
         assert!(foreign_file_note("x.v2").is_none() && foreign_file_note("x").is_none() && foreign_file_note("x.txt").is_none());
     }
 }

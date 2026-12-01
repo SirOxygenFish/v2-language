@@ -1,0 +1,42 @@
+// requires: cpp
+// R22 (INTERNALS 22.3, 15.3, 15.4): std::string in and out, a null std::string argument is a
+// MarshalError, and C++ exceptions become ForeignError with lang "cpp": a std::exception's type
+// (mangled on gcc and clang) and what(), or "unknown" for anything else thrown.
+@cpp words {
+    #include <string>
+    #include <algorithm>
+    #include <stdexcept>
+    std::string reversed(std::string s) {
+        std::reverse(s.begin(), s.end());
+        return s;
+    }
+    int fails(int how) {
+        if (how == 1) {
+            throw std::runtime_error("bad");
+        }
+        if (how == 2) {
+            throw 42;
+        }
+        return how;
+    }
+    @export { reversed, fails }
+}
+@import { reversed, fails } from words
+print(reversed("stressed") == "desserts")
+try {
+    reversed(null)
+} catch (e) {
+    print(e.type, e.message)
+}
+try {
+    fails(1)
+} catch (e) {
+    print(e.type, e.lang, "runtime_error" in e.foreign_type, e.message, e.line)
+}
+try {
+    fails(2)
+} catch (e) {
+    print(e.type, e.lang, e.foreign_type, e.message)
+}
+// The library stays loaded and usable.
+print(fails(7))

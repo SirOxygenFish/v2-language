@@ -1,0 +1,11 @@
+// requires: cpp
+// R57 (INTERNALS 22.3), the C++ part: exports are found behind attributes, C++ `[[…]]` among
+// them, and after `noexcept` (15.3).
+@cpp attrs {
+    [[nodiscard]] int thrice(int x) { return 3 * x; }
+    __attribute__((noinline)) int twice(int x) noexcept { return 2 * x; }
+    extern "C" int plain(int x) { return x + 1; }
+    @export { thrice, twice, plain }
+}
+@import { thrice, twice, plain } from attrs
+print(thrice(5), twice(21), plain(1))

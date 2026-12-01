@@ -1,4 +1,4 @@
-//! C blocks: signature extraction and the export table (INTERNALS 15.2, 15.3).
+//! C and C++ blocks: signature extraction and the export table (INTERNALS 15.2, 15.3).
 //!
 //! Text analysis only, no toolchain: the body is scanned at depth 0 for definition heads, each
 //! read with `cdecl::parse_definition_head`, then lowered to what a compiled export can take.
@@ -26,8 +26,8 @@ const ATTRIBUTE_CALLS: &[&str] = &["__declspec", "__attribute__", "alignas", "_A
 const CALLCONV: &[&str] = &["__cdecl", "_cdecl", "__stdcall", "_stdcall", "__fastcall", "_fastcall", "WINAPI", "WINAPIV", "APIENTRY", "CALLBACK"];
 
 /// Every top-level function definition of `body`, in order (15.3).
-pub fn definitions(body: &str) -> Vec<Def> {
-    let toks = cdecl::tokenize(body);
+pub fn definitions(body: &str, dialect: Dialect) -> Vec<Def> {
+    let toks = cdecl::tokenize_in(body, dialect == Dialect::Cpp);
     let mut defs = Vec::new();
     let mut head: Option<usize> = None;
     let mut paren = 0usize;
@@ -41,7 +41,7 @@ pub fn definitions(body: &str) -> Vec<Def> {
             CT::Punct(';') if paren == 0 => head = None,
             CT::Punct('{') if paren == 0 => {
                 if let Some(start) = head {
-                    if let Some(def) = definition(body, &toks[start..i]) {
+                    if let Some(def) = definition(body, &toks[start..i], dialect) {
                         defs.push(def);
                     }
                 }
@@ -79,7 +79,7 @@ pub fn definitions(body: &str) -> Vec<Def> {
 }
 
 /// `head` (the tokens before a depth-0 `{`) as a definition head, if it is one (15.3).
-fn definition(body: &str, head: &[Tok<'_>]) -> Option<Def> {
+fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect) -> Option<Def> {
     if let Some(CT::Ident(first)) = head.first().map(|t| t.kind) {
         if STATEMENTS.contains(&first) {
             return None;
@@ -121,12 +121,16 @@ fn definition(body: &str, head: &[Tok<'_>]) -> Option<Def> {
         return None;
     }
     let CT::Ident(name) = kept[open - 1].kind else { return None };
+    // `int Counter::next() {`: a member of a class or namespace, not a top-level function.
+    if matches!(kept[open - 2].kind, CT::ColonColon | CT::Punct('~')) {
+        return None;
+    }
     if cdecl::C_KEYWORDS.contains(&name) || cdecl::INT_WORDS.contains(&name) || matches!(name, "void" | "struct" | "union" | "enum" | "sizeof") {
         return None;
     }
     let words = |w: &[&str]| kept[..open].iter().any(|t| matches!(t.kind, CT::Ident(x) if w.contains(&x)));
     let text = &body[head[0].lo..head[head.len() - 1].hi];
-    let head = cdecl::parse_definition_head(text, Dialect::C).map_err(|e| e.message);
+    let head = cdecl::parse_definition_head(text, dialect).map_err(|e| e.message);
     Some(Def { name: name.to_string(), head, unsupported: None, is_static: words(&["static"]), is_inline: words(&["inline", "__inline", "__inline__"]) })
 }
 
@@ -220,7 +224,7 @@ mod tests {
     use super::*;
 
     fn names(body: &str) -> Vec<String> {
-        definitions(body).into_iter().map(|d| d.name).collect()
+        definitions(body, Dialect::C).into_iter().map(|d| d.name).collect()
     }
 
     #[test]
@@ -229,7 +233,7 @@ mod tests {
         // and the contents of braces are skipped.
         let body = "#include <math.h>\n#define TWICE(x) \\\n  ((x) * 2)\nint table[3] = {1, 2, 3};\nstruct point { int x; int y; };\nint proto(int a);\nstatic double hypot3(double x, double y, double z) {\n    if (x > 0) { return 1; }\n    for (int i = 0; i < 3; i++) { }\n    return sqrt(x * x + y * y + z * z);\n}\n__attribute__((noinline)) int __cdecl twice(int x) { return 2 * x; }\nconst char* name(void) { return \"}\"; }\nchar c = '{';\nint main(void) { return 0; }\n";
         assert_eq!(names(body), ["hypot3", "twice", "name", "main"]);
-        let defs = definitions(body);
+        let defs = definitions(body, Dialect::C);
         assert!(defs[0].is_static && !defs[1].is_static && !defs[0].is_inline);
         assert_eq!(defs[0].head.as_ref().unwrap().params.len(), 3);
         // A statement block at the top level of a program (no main) is no head.
@@ -238,7 +242,7 @@ mod tests {
 
     #[test]
     fn lowering_follows_the_table() {
-        let one = |body: &str| definitions(body).remove(0).head.unwrap();
+        let one = |body: &str| definitions(body, Dialect::C).remove(0).head.unwrap();
         assert!(lower(one("double f(double x) { }")).is_ok_and(|s| s.err_slot));
         assert!(lower(one("const char* f(const char* s) { }")).is_ok_and(|s| s.ret == CType::Str && s.params[0].ty == CType::Str));
         assert!(lower(one("char* f(void) { }")).is_ok_and(|s| s.ret == CType::OwnedStr));
@@ -249,7 +253,7 @@ mod tests {
 
     #[test]
     fn what_star_leaves_out() {
-        let defs = definitions("static int s(void) { }\ninline int i(void) { }\nint main(void) { }\nint p(int* x) { }\n#ifdef A\nint two(int a) { }\n#else\nint two(double a) { }\n#endif\n#ifdef B\nint same(int a) { }\n#else\nint same(int b) { }\n#endif\nint ok(int a) { }\n");
+        let defs = definitions("static int s(void) { }\ninline int i(void) { }\nint main(void) { }\nint p(int* x) { }\n#ifdef A\nint two(int a) { }\n#else\nint two(double a) { }\n#endif\n#ifdef B\nint same(int a) { }\n#else\nint same(int b) { }\n#endif\nint ok(int a) { }\n", Dialect::C);
         let reason = |name: &str| star_skip(&defs.iter().filter(|d| d.name == name).collect::<Vec<_>>());
         assert_eq!(reason("s").as_deref(), Some("it is static"));
         assert_eq!(reason("i").as_deref(), Some("it is inline"));
@@ -258,5 +262,26 @@ mod tests {
         assert_eq!(reason("two").as_deref(), Some("it has several definitions"));
         assert_eq!(reason("same"), None);
         assert_eq!(reason("ok"), None);
+    }
+
+    #[test]
+    fn the_cpp_dialect() {
+        // 15.3 and 3.8: a raw string's braces and quotes are text, a digit separator is no char
+        // literal, `[[…]]` and `noexcept` are read, and members defined outside their class or
+        // namespace are no top-level functions.
+        let body = "const char* doc = R\"x({ \"k\": \"}\" })x\";\nint after_raw(int a) { return a; }\nconst char* b2 = R\"({)\";\nlong big = 1'000'000;\nint after_sep(int a) { return a; }\nlong k = 1'000; int on_line(int a) { return a; }\n[[nodiscard]] int thrice(int x) noexcept { return 3 * x; }\nnamespace n { int inner(int x) { return x; } }\nstruct S { int get(); ~S(); };\nint S::get() { return 1; }\nS::~S() { }\nint n2::f(int x) { return x; }\nchar c = '{';\nint last(void) { return 0; }\n";
+        let defs = definitions(body, Dialect::Cpp);
+        let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["after_raw", "after_sep", "on_line", "thrice", "last"]);
+        assert!(defs.iter().all(|d| d.head.is_ok()), "{defs:?}");
+        // In C, `R"…"` is a name and a string, as the compiler reads it.
+        assert_eq!(cdecl::tokenize_in("R\"(x)\"", false).len(), 2);
+        assert_eq!(cdecl::tokenize_in("R\"(x)\"", true).len(), 1);
+        // A delimiter longer than 16 characters is no raw string.
+        assert_eq!(cdecl::tokenize_in("R\"aaaaaaaaaaaaaaaaa(x)aaaaaaaaaaaaaaaaa\"", true).len(), 2);
+        // std::string in and out (15.3's table).
+        let one = |body: &str| definitions(body, Dialect::Cpp).remove(0).head.unwrap();
+        let g = one("std::string greet(const std::string& name) { return name; }");
+        assert_eq!((g.ret, g.params[0].ty, g.params[0].non_null), (CType::OwnedStr, CType::Str, true));
     }
 }
