@@ -1,0 +1,10 @@
+v2 1
+c export 1
+py print
+c, no newline: v2 2
+c program
+py write, no newline: c export 2
+js log
+run engine
+c export 3
+v2 3

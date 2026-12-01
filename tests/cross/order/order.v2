@@ -1,7 +1,7 @@
 // requires: py js
 // R17 (py and js): with stdout captured, output keeps program order across V2 and its blocks,
 // also text without a newline and output around a callback (DOCS 4.6, INTERNALS 9.9), and a
-// run-engine block's (17.3). The compiled part comes with Phase 2.
+// run-engine block's (17.3). The native part is order_native.v2.
 print("v2 1")
 @py { print("py print") }
 @py {

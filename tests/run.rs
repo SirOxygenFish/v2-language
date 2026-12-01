@@ -9638,3 +9638,102 @@ fn doctor_names_rust_when_rustc_is_broken() {
     let line = stdout.lines().find(|l| l.trim_start().starts_with("rust: fix: ")).unwrap_or_else(|| panic!("{stdout}"));
     assert!(!line.contains("Node.js"), "{line}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Phase 2's sweep (ROADMAP 2.7): ch. 21's compiled and native rows not covered above
+
+#[test]
+fn a_c_block_with_no_compiler_on_a_cache_miss_is_engine_not_found() {
+    // ch. 21, Setup: no usable toolchain when the cache has no entry is EngineNotFound, exit 3
+    // when uncaught (7.4, 7.8, 15.1).
+    if !needs("c", "a_c_block_with_no_compiler_on_a_cache_miss_is_engine_not_found") {
+        return;
+    }
+    let home = TempHome::new();
+    let empty = home.0.join("empty-path");
+    std::fs::create_dir_all(&empty).unwrap();
+    std::fs::write(home.0.join("caught.v2"), "try {\n    @c k {\n        int one(void) { return 1; }\n        @export { one }\n    }\n} catch (e) {\n    print(e.type)\n}\n").unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["caught.v2"], &[("PATH", empty.as_os_str())]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "EngineNotFound\n"), "{stderr}");
+    std::fs::write(home.0.join("main.v2"), HYPOT3).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[("PATH", empty.as_os_str())]);
+    assert_eq!((code, stdout.as_str()), (Some(3), ""), "{stderr}");
+    assert!(stderr.contains("EngineNotFound: engine 'c' (C)"), "{stderr}");
+    assert!(!home.0.join(".v2").join("cache").join("build").exists() || files_under(&home.0.join(".v2").join("cache").join("build")).is_empty(), "nothing cached");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_code_calling_exit_ends_v2_and_its_workers() {
+    // ch. 21, Calls and values: native code calling exit() ends the process without V2's
+    // shutdown, with that code, and the workers stop with it (16.7, 8.3).
+    if !needs("c", "native_code_calling_exit_ends_v2_and_its_workers") || !needs("py", "native_code_calling_exit_ends_v2_and_its_workers") {
+        return;
+    }
+    let home = TempHome::new();
+    let src = "@py {\n    import os\n    print(os.getpid(), flush=True)\n}\n@c k {\n    #include <stdlib.h>\n    void quit(void) { exit(7); }\n    @export { quit }\n}\n@import { quit } from k\ntry {\n    quit()\n} finally {\n    print(\"finally ran\")\n}\n";
+    std::fs::write(home.0.join("main.v2"), src).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
+    assert_eq!(code, Some(7), "{stdout}{stderr}");
+    assert!(!stdout.contains("finally ran"), "{stdout}");
+    let pid: u32 = stdout.trim().parse().unwrap_or_else(|_| panic!("the worker's pid: {stdout}"));
+    let gone = || !Path::new(&format!("/proc/{pid}")).exists() || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.contains(") Z "));
+    let start = Instant::now();
+    while !gone() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(gone(), "the Python worker {pid} outlived v2");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_compiled_program_past_its_call_timeout_is_stopped_with_its_tree() {
+    // ch. 21, Calls and values: a compiled program past [engines.c] call_timeout is
+    // EngineTimeout, and its process tree is killed (8.5, 17.3).
+    if !needs("c", "a_compiled_program_past_its_call_timeout_is_stopped_with_its_tree") {
+        return;
+    }
+    let src = "try {\n    @c {\n        #include <unistd.h>\n        if (fork() == 0) {\n            FILE* f = fopen(\"child.pid\", \"w\");\n            fprintf(f, \"%d\", getpid());\n            fclose(f);\n            sleep(60);\n            return 0;\n        }\n        sleep(60);\n    }\n} catch (e) {\n    print(e.type)\n}\n";
+    let start = Instant::now();
+    let (code, stdout, stderr, home) = run_with_files(&[("v2.toml", "[engines.c]\ncall_timeout = 2\n"), ("main.v2", src)], &["main.v2"]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "EngineTimeout\n"), "{stderr}");
+    assert!(start.elapsed() < Duration::from_secs(40), "stopped at its timeout, not after the sleep");
+    let pid = std::fs::read_to_string(home.0.join("child.pid")).expect("the program's child wrote its pid");
+    let gone = || !Path::new(&format!("/proc/{pid}")).exists() || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.contains(") Z "));
+    let wait = Instant::now();
+    while !gone() && wait.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(gone(), "the program's child {pid} outlived the timeout");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cached_library_missing_a_dependency_fails_at_once_without_a_rebuild() {
+    // ch. 21, Build: a cached library that can't load for another cause than damage (a library
+    // it links to is gone) is FFILoadError at once; the entry stays, and works again once the
+    // dependency is back (15.8).
+    if !needs("c", "a_cached_library_missing_a_dependency_fails_at_once_without_a_rebuild") {
+        return;
+    }
+    let home = TempHome::new();
+    std::fs::write(home.0.join("dep.c"), "int dep_value(void) { return 41; }\n").unwrap();
+    let dep = home.0.join("libv2dep.so");
+    let built = Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(&dep).arg(home.0.join("dep.c")).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(home.0.join("v2.toml"), "[engines.c]\nflags = [\"-L./\", \"-lv2dep\"]\n").unwrap();
+    std::fs::write(home.0.join("main.v2"), "@c k {\n    int dep_value(void);\n    int next(void) { return dep_value() + 1; }\n    @export { next }\n}\n@import { next } from k\nprint(next())\n").unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "42\n"), "{stderr}");
+    let build = home.0.join(".v2").join("cache").join("build");
+    let before = files_under(&build);
+    let kept = home.0.join("kept.so");
+    std::fs::rename(&dep, &kept).unwrap();
+    let (code, _, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("FFILoadError: cannot load the library of block 'k'") && stderr.contains("libv2dep.so"), "{stderr}");
+    assert_eq!(files_under(&build), before, "not evicted, not rebuilt");
+    std::fs::rename(&kept, &dep).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "42\n"), "{stderr}");
+}

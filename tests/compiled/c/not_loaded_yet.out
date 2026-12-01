@@ -1,0 +1,4 @@
+ImportError: block 'later' has not run yet — 'later_fn' can't be called before it loads
+42
+ImportError 27 block 'consts' exports 'answer', but does not define it as a function
+ImportError 24 block 'consts' failed to load: block 'consts' exports 'answer', but does not define it as a function

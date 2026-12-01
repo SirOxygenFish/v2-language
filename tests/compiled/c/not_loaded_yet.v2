@@ -1,0 +1,32 @@
+// requires: c py
+// INTERNALS ch. 21 (Blocks and imports) with 13.6, 13.7 and 15.9: a compiled block's inner
+// @import whose target block hasn't loaded yet gives NULL and the ImportError through
+// v2_last_error(); a later call looks the target up again and works. A compiled block that
+// exports a constant fails as "not defined as a function" (15.2), and stays failed (12.1).
+@c caller {
+    @import { later_fn } from later
+    const char* call_it(void) {
+        const char* r = later_fn("[2]");
+        return r ? r : v2_last_error();
+    }
+    @export { call_it }
+}
+@import { call_it } from caller
+print(call_it())
+@py later {
+    def later_fn(x):
+        return x * 21
+    @export { later_fn }
+}
+print(call_it())
+for i in 0..2 {
+    try {
+        @c consts {
+            const int answer = 42;
+            int f(void) { return answer; }
+            @export { answer, f }
+        }
+    } catch (e) {
+        print(e.type, e.line, e.message)
+    }
+}

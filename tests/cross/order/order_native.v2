@@ -1,0 +1,30 @@
+// requires: py js c
+// R17 (INTERNALS 22.3), the native part: with stdout captured, program order holds across V2's
+// print, @py's print and a write with no newline, @js's console.log, a @c action block, an
+// exported @c function that calls printf (with and without a newline), and a run-engine block
+// (DOCS 4.6, INTERNALS 9.9, 16.7).
+define_engine("echoer", kind: "run", command: ["python3", "{file}"], ext: "py")
+@c lib {
+    #include <stdio.h>
+    void say(const char* s) { printf("c export %s\n", s); }
+    void part(void) { printf("c, no newline: "); }
+    @export { say, part }
+}
+@import { say, part } from lib
+print("v2 1")
+say("1")
+@py { print("py print") }
+part()
+print("v2 2")
+@c {
+    printf("c program\n");
+}
+@py {
+    import sys
+    sys.stdout.write("py write, no newline: ")
+}
+say("2")
+@js { console.log("js log") }
+@echoer { print("run engine") }
+say("3")
+print("v2 3")
