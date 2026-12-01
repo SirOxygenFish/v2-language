@@ -1,0 +1,27 @@
+// requires: c
+// DOCS 6.1, INTERNALS 15.2: @export { * } takes every function it can, and an @import of one it
+// left out says why.
+@c fast {
+    int twice(int x) { return 2 * x; }
+    static int hidden(int x) { return x; }
+    int sum_ptr(int* p) { return *p; }
+    int main(void) { return 0; }
+    @export { * }
+}
+@import { twice } from fast
+print(twice(21))
+for name in ["sum_ptr", "hidden", "main", "nope"] {
+    try {
+        if name == "sum_ptr" {
+            @import { sum_ptr } from fast
+        } elif name == "hidden" {
+            @import { hidden } from fast
+        } elif name == "main" {
+            @import { main } from fast
+        } else {
+            @import { nope } from fast
+        }
+    } catch (e) {
+        print(e.type + ": " + e.message)
+    }
+}

@@ -1,0 +1,18 @@
+// requires: c
+// INTERNALS 15.6: two blocks with the same code never share a library, so each has its own
+// statics (DOCS 11.3).
+@c one {
+    static int n = 0;
+    int next(void) { return ++n; }
+    @export { next }
+}
+@c two {
+    static int n = 0;
+    int next(void) { return ++n; }
+    @export { next }
+}
+@import { next as a } from one
+@import { next as b } from two
+a()
+a()
+print(a(), b(), a == b)

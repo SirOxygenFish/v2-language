@@ -496,6 +496,19 @@ impl File {
         }
         Ok(argv)
     }
+
+    /// A compiler flag with a relative path made absolute against this file's folder (DOCS
+    /// 11.1, 18.1): one that starts with `./` or `../` (or `.\`, `..\`), on its own or right after
+    /// `-I`, `-L`, `/I` or `/LIBPATH:`. Other flags stay as written.
+    fn flag_path(&self, flag: &str) -> String {
+        let dotted = |s: &str| ["./", "../", ".\\", "..\\"].iter().any(|d| s.starts_with(d));
+        for prefix in ["", "-I", "-L", "/I", "/LIBPATH:"] {
+            if let Some(rest) = flag.strip_prefix(prefix).filter(|r| dotted(r)) {
+                return format!("{prefix}{}", self.base.join(rest).to_string_lossy());
+            }
+        }
+        flag.to_string()
+    }
 }
 
 /// What iconv's line converts for a `v2.toml` at `path` that isn't UTF-8 (2.1, 18.5): the file
@@ -780,7 +793,8 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
                     if !matches!(tag.as_str(), "c" | "cpp" | "rust") {
                         return Err(f.error(format!("{what} only applies to c, cpp and rust")));
                     }
-                    e.flags = Some(f.sourced(f.strings(&what, kv, false, false)?));
+                    let flags = f.strings(&what, kv, false, false)?.into_iter().map(|a| f.flag_path(&a)).collect();
+                    e.flags = Some(f.sourced(flags));
                 }
                 "startup_timeout" => {
                     if !matches!(tag.as_str(), "py" | "js") {

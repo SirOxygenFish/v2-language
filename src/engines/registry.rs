@@ -26,7 +26,8 @@ pub(crate) fn shell_engine(tag: &str) -> Option<String> {
 /// (roadmap Phase 2). Each row goes when its engine joins the registry (7.3).
 pub(crate) fn later_language(tag: &str) -> Option<&'static str> {
     Some(match tag {
-        "c" => "C",
+        // Built on Linux (2.3); Windows and macOS get it at Phase 2's platform step.
+        "c" if !cfg!(target_os = "linux") => "C",
         "cpp" | "cxx" => "C++",
         "rust" | "rs" => "Rust",
         _ => return None,
@@ -268,9 +269,11 @@ mod tests {
         for (tag, id) in [("py", "py"), ("python", "py"), ("js", "js"), ("javascript", "js"), ("ts", "ts"), ("typescript", "ts"), ("csharp", "cs"), ("lua", "lua")] {
             assert_eq!(reg.canonical(tag).map(|s| &*s.id), Some(id), "{tag}");
         }
-        for tag in ["PY", "c", "cpp", "rust", "rs", "cxx", "perl", "sh", "bash", "pwsh", "cmd"] {
+        for tag in ["PY", "cpp", "rust", "rs", "cxx", "perl", "sh", "bash", "pwsh", "cmd"] {
             assert!(reg.canonical(tag).is_none(), "{tag}");
         }
+        // c: on Linux since 2.3 (Windows and macOS at Phase 2's platform step).
+        assert_eq!(reg.canonical("c").is_some(), cfg!(target_os = "linux"));
     }
 
     #[test]
@@ -279,9 +282,11 @@ mod tests {
         assert_eq!(reg.unknown_message("pyhton"), "unknown engine '@pyhton' (did you mean '@py'?)");
         assert_eq!(reg.unknown_message("javscript"), "unknown engine '@javscript' (did you mean '@js'?)");
         assert_eq!(reg.unknown_message("PY"), "unknown engine '@PY' (did you mean '@py'?)");
-        assert_eq!(reg.unknown_message("perl"), "unknown engine '@perl' — known engines: py, js, ts, lua, ruby, go, java, zig, cs; declare it in [engines.perl] in v2.toml, or with define_engine");
-        let known = "py, js, ts, lua, ruby, go, java, zig, cs";
-        assert_eq!(reg.unknown_message("c"), format!("unknown engine '@c': C blocks aren't in this version of V2 yet — known engines: {known}"));
+        let known = if cfg!(target_os = "linux") { "py, js, ts, c, lua, ruby, go, java, zig, cs" } else { "py, js, ts, lua, ruby, go, java, zig, cs" };
+        assert_eq!(reg.unknown_message("perl"), format!("unknown engine '@perl' — known engines: {known}; declare it in [engines.perl] in v2.toml, or with define_engine"));
+        if !cfg!(target_os = "linux") {
+            assert_eq!(reg.unknown_message("c"), format!("unknown engine '@c': C blocks aren't in this version of V2 yet — known engines: {known}"));
+        }
         // A later tag one edit away from a known one is not a typo of it.
         assert_eq!(reg.unknown_message("rs"), format!("unknown engine '@rs': Rust blocks aren't in this version of V2 yet — known engines: {known}"));
         assert_eq!(reg.unknown_message("rubby"), "unknown engine '@rubby' (did you mean '@ruby'?)");

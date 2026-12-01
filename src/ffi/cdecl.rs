@@ -61,7 +61,6 @@ pub fn parse_extern(text: &str) -> Result<Vec<(Sig, usize, usize)>, CdeclError> 
 }
 
 /// One definition head or prototype (`;` optional), for compiled C/C++ functions (15.3).
-#[allow(dead_code)] // read by compiled-block signature extraction (roadmap 2.3)
 pub fn parse_definition_head(text: &str, dialect: Dialect) -> Result<Sig, CdeclError> {
     let mut p = P::new(text, dialect)?;
     if p.at_end() {
@@ -85,7 +84,7 @@ pub fn parse_definition_head(text: &str, dialect: Dialect) -> Result<Sig, CdeclE
 // Tokens
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum CT<'a> {
+pub(crate) enum CT<'a> {
     Ident(&'a str),
     Int,
     Punct(char),
@@ -96,13 +95,14 @@ enum CT<'a> {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Tok<'a> {
-    kind: CT<'a>,
-    lo: usize,
-    hi: usize,
+pub(crate) struct Tok<'a> {
+    pub kind: CT<'a>,
+    pub lo: usize,
+    pub hi: usize,
 }
 
-fn tokenize(src: &str) -> Vec<Tok<'_>> {
+/// Comments dropped; a preprocessor line, with its `\` continuations, is one token (15.3).
+pub(crate) fn tokenize(src: &str) -> Vec<Tok<'_>> {
     let b = src.as_bytes();
     let mut toks = Vec::new();
     let mut i = 0;
@@ -130,7 +130,8 @@ fn tokenize(src: &str) -> Vec<Tok<'_>> {
         }
         let lo = i;
         if c == b'#' && line_start {
-            while i < b.len() && b[i] != b'\n' {
+            // A `\` at a line's end continues the directive on the next line.
+            while i < b.len() && (b[i] != b'\n' || src[lo..i].trim_end_matches('\r').ends_with('\\')) {
                 i += 1;
             }
             toks.push(Tok { kind: CT::Preproc, lo, hi: i });
@@ -225,9 +226,9 @@ fn typedef(name: &str) -> Option<Base> {
 const QUALS: &[&str] = &["const", "volatile", "restrict", "__restrict", "__restrict__"];
 const CALLCONV: &[&str] = &["__cdecl", "_cdecl", "__stdcall", "_stdcall", "__fastcall", "_fastcall", "WINAPI", "WINAPIV", "APIENTRY", "CALLBACK"];
 const IGNORED: &[&str] = &["extern", "static", "inline", "__inline", "__extension__", "WINBASEAPI", "WINUSERAPI"];
-const INT_WORDS: &[&str] = &["signed", "unsigned", "char", "short", "int", "long"];
+pub(crate) const INT_WORDS: &[&str] = &["signed", "unsigned", "char", "short", "int", "long"];
 /// C keywords that are not type words: never a function name.
-const C_KEYWORDS: &[&str] = &[
+pub(crate) const C_KEYWORDS: &[&str] = &[
     "auto", "break", "case", "continue", "default", "do", "else", "for", "goto", "if", "register", "return", "sizeof",
     "switch", "typedef", "while", "_Alignas", "_Alignof", "_Atomic", "_Generic", "_Noreturn", "_Static_assert",
     "_Thread_local",

@@ -4963,12 +4963,12 @@ fn a_signal_during_exec_stops_the_next_statement() {
 
 #[test]
 fn doctor_notes_engine_tables_of_later_versions() {
-    // INTERNALS 19.2: a v2.toml written for C says, before any block is written, that this
+    // INTERNALS 19.2: a v2.toml written for C++ says, before any block is written, that this
     // version doesn't run it; a custom run engine and a configured built-in one get rows.
-    let toml = "[engines.r]\nkind = \"run\"\ncommand = [\"Rscript\", \"{file}\"]\n\n[engines.c]\nflags = [\"-O2\"]\n\n[engines.lua]\ncommand = [\"lua\", \"-W\", \"{file}\"]\n";
+    let toml = "[engines.r]\nkind = \"run\"\ncommand = [\"Rscript\", \"{file}\"]\n\n[engines.cpp]\nflags = [\"-O2\"]\n\n[engines.lua]\ncommand = [\"lua\", \"-W\", \"{file}\"]\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("v2.toml", toml)], &["doctor"]);
     assert_eq!(code, Some(0), "{stderr}");
-    assert!(stdout.contains("\n  c: [engines.c] in v2.toml configures @c, which isn't in this version of V2 yet\n"), "{stdout}");
+    assert!(stdout.contains("\n  cpp: [engines.cpp] in v2.toml configures @cpp, which isn't in this version of V2 yet\n"), "{stdout}");
     let rows = doctor_rows(&stdout);
     assert!(rows.contains_key("r"), "{stdout}");
     if rows["lua"][0] == "ok" {
@@ -4980,17 +4980,18 @@ fn doctor_notes_engine_tables_of_later_versions() {
 fn doctor_prints_the_engine_table() {
     // INTERNALS 19.2: one row per registered engine, in order, the built-in run engines included
     // (R58); exit 0 even when some are missing.
-    const ALL: [&str; 9] = ["py", "js", "ts", "lua", "ruby", "go", "java", "zig", "cs"];
-    let probe: String = ALL.iter().map(|t| format!("print(engine_available(\"{t}\"))\n")).collect();
+    // c: on Linux since 2.3; Windows and macOS get it at Phase 2's platform step.
+    let all: Vec<&str> = ["py", "js", "ts"].into_iter().chain(cfg!(target_os = "linux").then_some("c")).chain(["lua", "ruby", "go", "java", "zig", "cs"]).collect();
+    let probe: String = all.iter().map(|t| format!("print(engine_available(\"{t}\"))\n")).collect();
     let (code, stdout, stderr, home) = run_with_files(&[("probe.v2", &probe)], &["probe.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
     let available: Vec<bool> = stdout.split_whitespace().map(|w| w == "true").collect();
     let (code, stdout, stderr, _) = run_with_files(&[], &["doctor"]);
     assert_eq!(code, Some(0), "{stderr}");
-    let ids: Vec<&str> = stdout.lines().skip(1).take(ALL.len()).map(|l| l.split_whitespace().next().unwrap_or_default()).collect();
-    assert_eq!(ids, ALL, "{stdout}");
+    let ids: Vec<&str> = stdout.lines().skip(1).take(all.len()).map(|l| l.split_whitespace().next().unwrap_or_default()).collect();
+    assert_eq!(ids, all, "{stdout}");
     let rows = doctor_rows(&stdout);
-    for (id, avail) in ALL.iter().zip(available) {
+    for (id, avail) in all.iter().zip(available) {
         let row = &rows[*id];
         assert!(["ok", "missing", "old", "unsupported", "broken"].contains(&row[0].as_str()), "{stdout}");
         assert_eq!(row[0] == "ok", avail, "{id}: doctor and engine_available agree:\n{stdout}");
@@ -5000,7 +5001,7 @@ fn doctor_prints_the_engine_table() {
     }
     assert!(stdout.contains("config file: none"), "{stdout}");
     // The summary names the engines that are ready (19.2).
-    let ok: Vec<&str> = ALL.into_iter().filter(|id| rows[*id][0] == "ok").collect();
+    let ok: Vec<&str> = all.iter().copied().filter(|id| rows[*id][0] == "ok").collect();
     let ready = if ok.is_empty() { "none".to_string() } else { ok.join(", ") };
     assert!(stdout.contains(&format!("\nready: {ready}\n")), "{stdout}");
     drop(home);
@@ -6781,10 +6782,12 @@ fn doctor_without_engines_notes_install_hints() {
     assert!(unset.contains("\n  ts: not found: PATH isn't set, so nothing was searched; set it, or name the program in v2.toml, [engines.js] command\n"), "{unset}");
     // Then the version line for bug reports and what it means for the user's scripts (19.2).
     let end = format!(
-        "config file: none\nv2 {} (VEP/1), {} {}\nready: none\nnot ready: py, js, ts, lua, ruby, go, java, zig, cs (see the notes); plain V2 scripts still run\n",
+        "config file: none\nv2 {} (VEP/1), {} {}\nready: none\nnot ready: py, js, ts, {}lua, ruby, go, java, zig, cs (see the notes); plain V2 scripts still run\n",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
-        std::env::consts::ARCH
+        std::env::consts::ARCH,
+        // c: on Linux since 2.3.
+        if cfg!(target_os = "linux") { "c, " } else { "" },
     );
     assert!(stdout.ends_with(&end), "{stdout}");
 }
@@ -7708,7 +7711,7 @@ fn docs_examples_run_as_documented() {
     let skip_text = std::fs::read_to_string(dir.join("skip.txt")).unwrap();
     let skips: Vec<&str> = skip_text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_whitespace().next()).collect();
     let os = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
-    let available = engine_availability(&["py".to_string(), "js".to_string(), "ts".to_string()]).unwrap_or_else(|e| panic!("{e}"));
+    let available = engine_availability(&["py".to_string(), "js".to_string(), "ts".to_string(), "c".to_string()]).unwrap_or_else(|e| panic!("{e}"));
     let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default();
     let read = |name: String| std::fs::read_to_string(dir.join(name)).ok();
     let mut failures = Vec::new();
@@ -7721,7 +7724,9 @@ fn docs_examples_run_as_documented() {
             failures.push(format!("{key}: no tests/docs/{key}.out (write it from the docs) and not in skip.txt"));
             continue;
         };
-        let needs: Vec<&str> = ["py", "js", "ts"].into_iter().filter(|t| code.contains(&format!("@{t}")) || code.contains(&format!(" {t}."))).collect();
+        // `@c` (not `@cpp`): a tag is followed by a space, a `{`, a `(` or a `.`.
+        let tagged = |t: &str| code.match_indices(&format!("@{t}")).any(|(i, m)| code[i + m.len()..].starts_with([' ', '{', '(', '.']));
+        let needs: Vec<&str> = ["py", "js", "ts", "c"].into_iter().filter(|t| tagged(t) || code.contains(&format!(" {t}."))).collect();
         if let Some(t) = needs.iter().find(|t| !available[**t]) {
             if required.split(',').any(|r| r.trim() == *t) {
                 failures.push(format!("{key}: engine {t} not available, and V2_TEST_REQUIRE requires it"));
@@ -9385,4 +9390,108 @@ fn extern_output_to_a_full_disk_is_reported() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("v2: cannot write to stdout: No space left on device"), "{stderr}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// C blocks (INTERNALS ch. 15; ROADMAP 2.3)
+
+/// Every file under `dir`, with its size and modification time.
+fn files_under(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            let m = e.metadata().unwrap();
+            if m.is_dir() {
+                stack.push(e.path());
+            } else {
+                out.push((e.path(), m.len(), m.modified().unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+const HYPOT3: &str = "@c fastmath {\n    #include <math.h>\n    double hypot3(double x, double y, double z) {\n        return sqrt(x * x + y * y + z * z);\n    }\n    @export { hypot3 }\n}\n@import { hypot3 } from fastmath\nprint(hypot3(1, 2, 2))\n";
+
+#[test]
+fn a_cached_c_block_needs_no_compiler_and_a_damaged_one_is_rebuilt() {
+    // R20 (INTERNALS 22.3, 15.6, 15.8): DOCS 11.1's hypot3 prints 3.0; a second run (same HOME)
+    // changes nothing under ~/.v2/cache/build, and a run with no compiler on PATH still works;
+    // a cached library overwritten by 4096 zero bytes is evicted, rebuilt, and works again.
+    if !needs("c", "a_cached_c_block_needs_no_compiler_and_a_damaged_one_is_rebuilt") {
+        return;
+    }
+    let home = TempHome::new();
+    std::fs::write(home.0.join("main.v2"), HYPOT3).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "3.0\n"), "{stderr}");
+    let build = home.0.join(".v2").join("cache").join("build");
+    let before = files_under(&build);
+    let names: Vec<String> = before.iter().map(|(p, _, _)| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(names.len(), 2, "one entry: its library and build.log: {names:?}");
+    assert!(names.iter().any(|n| n == "build.log") && names.iter().any(|n| n.starts_with("v2_") && n.ends_with(".so")), "{names:?}");
+    let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "3.0\n"), "{stderr}");
+    assert_eq!(files_under(&build), before, "a cache hit changes nothing");
+    let empty = home.0.join("empty-path");
+    std::fs::create_dir_all(&empty).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[("PATH", empty.as_os_str())]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "3.0\n"), "no compiler, served from the cache: {stderr}");
+    let lib = before.iter().map(|(p, _, _)| p).find(|p| p.extension().is_some_and(|e| e == "so")).unwrap();
+    std::fs::write(lib, vec![0u8; 4096]).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "3.0\n"), "rebuilt: {stderr}");
+    assert_ne!(std::fs::read(lib).unwrap(), vec![0u8; 4096], "the damaged library was replaced");
+}
+
+#[test]
+fn c_blocks_find_files_next_to_the_script_and_the_v2_toml() {
+    // R56 (INTERNALS 22.3, 15.6-15.8, 18.1): with the cwd elsewhere, `#include "helper.h"` finds
+    // the header beside the .v2 file; `flags = ["-I./inc"]` finds inc/ beside the v2.toml; a block
+    // linked through flags against a library built into the .v2 folder loads; after helper.h
+    // changes, the next run (same HOME) rebuilds and prints the new value.
+    if !needs("c", "c_blocks_find_files_next_to_the_script_and_the_v2_toml") {
+        return;
+    }
+    let home = TempHome::new();
+    let proj = home.0.join("proj");
+    std::fs::create_dir_all(proj.join("inc")).unwrap();
+    std::fs::write(proj.join("helper.h"), "#define HELPER_VALUE 41\n").unwrap();
+    std::fs::write(proj.join("inc").join("extra.h"), "#define EXTRA 1\n").unwrap();
+    std::fs::write(proj.join("v2.toml"), "[engines.c]\nflags = [\"-I./inc\", \"-L./\", \"-lv2dep\"]\n").unwrap();
+    std::fs::write(proj.join("dep.c"), "int dep_value(void) { return 100; }\n").unwrap();
+    let built = Command::new("cc").args(["-shared", "-fPIC", "-o", "libv2dep.so", "dep.c"]).current_dir(&proj).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let script = "@c local {\n    #include \"helper.h\"\n    #include \"extra.h\"\n    int dep_value(void);\n    int value(void) { return HELPER_VALUE + EXTRA + dep_value(); }\n    @export { value }\n}\n@import { value } from local\nprint(value())\n";
+    std::fs::write(proj.join("main.v2"), script).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "142\n"), "{stderr}");
+    std::fs::write(proj.join("helper.h"), "#define HELPER_VALUE 51\n").unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "152\n"), "a changed local header rebuilds: {stderr}");
+    // 15.8: a dependency that's gone is FFILoadError with the system's text, not a rebuild.
+    std::fs::remove_file(proj.join("libv2dep.so")).unwrap();
+    let (code, _, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("FFILoadError: cannot load the library of block 'local': ") && stderr.contains("libv2dep.so"), "{stderr}");
+}
+
+#[test]
+fn cache_clean_empties_the_cache() {
+    // INTERNALS 19.4: everything under ~/.v2/cache goes, entry by entry; exit 0; without a home
+    // folder, exit 2.
+    let home = TempHome::new();
+    let cache = home.0.join(".v2").join("cache");
+    std::fs::create_dir_all(cache.join("build").join("0123abcd")).unwrap();
+    std::fs::write(cache.join("build").join("0123abcd").join("build.log"), "x").unwrap();
+    std::fs::write(cache.join("toolchains.json"), "{}").unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["cache", "clean"], &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stdout, format!("v2: cache clean: removed 2 entries from {}\n", cache.display()));
+    assert_eq!(names_in(&cache), Vec::<String>::new(), "nothing left");
+    let (code, _, stderr) = run_in_home(&home.0, &["cache", "clean"], &[(if cfg!(windows) { "USERPROFILE" } else { "HOME" }, std::ffi::OsStr::new(""))]);
+    assert_eq!(code, Some(2), "{stderr}");
 }

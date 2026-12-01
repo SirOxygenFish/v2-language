@@ -8,8 +8,8 @@
 7-2      needs numpy, which the CI matrix doesn't install
 8.3-1    needs @rust (Phase 2)
 9.2-1    needs pandas, which the CI matrix doesn't install
-11.1-1   compiled blocks (Phase 2)
-11.4-1   compiled blocks (Phase 2)
+11.1-1   needs @cpp and @rust (Phase 2); tests/compiled/c/library.v2 and run.rs's R20 run its @c part
+11.4-1   needs @rust (Phase 2); tests/compiled/c/program.v2 runs its @c part
 12-1     opens a Windows message box (MessageBoxA); tests/ffi/libc_libm.v2 runs its extern "m" part
 12-2     needs SQLite's library, and prints its version, which differs from machine to machine
 13.1-1   needs R (Rscript) and Perl, which the CI matrix doesn't install; tests/custom/run covers run engines

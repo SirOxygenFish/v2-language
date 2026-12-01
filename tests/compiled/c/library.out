@@ -1,0 +1,11 @@
+3
+2.5 2.0 0.5
+true false
+52 -5
+9007199254740993
+6 0
+hello ABC
+null
+func <func half (c)>
+MarshalError
+ArityError half() takes positional arguments only

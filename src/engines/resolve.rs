@@ -321,7 +321,7 @@ fn judge(spec: &EngineSpec, alias: bool, outcome: &ProbeOutcome, limit: Option<D
                 let program = if &*spec.id == "js" { "Node.js" } else { &*spec.language };
                 return Judged::Skipped(format!("no {program} version in its {} output{}", args.join(" "), said.unwrap_or_default()));
             };
-            match spec.too_old(version) {
+            match spec.too_old_in(version, output) {
                 Some(why) => Judged::TooOld(version, why),
                 None => Judged::Usable(version),
             }

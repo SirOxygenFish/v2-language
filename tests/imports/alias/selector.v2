@@ -2,11 +2,21 @@
 // Round 18: an @import whose selector starts with a V2 module's alias (import "…" as lib) reads
 // it as an engine's tag or a block's label; the hint says what lib is (INTERNALS 13.1).
 import "./fixtures/lib.v2" as lib
+// The list of known engines differs by OS (c is on Linux since 2.3): it is shown as "…".
+func known(m) {
+    let at = m.index_of(" — known engines: ")
+    if at < 0 {
+        return m
+    }
+    let rest = m[at:]
+    let end = rest.index_of(";")
+    return m[0:at] + " — known engines: …" + (end < 0 ? "" : rest[end:])
+}
 func show(f) {
     try {
         f()
     } catch (e) {
-        print(e.type, "|", e.message)
+        print(e.type, "|", known(e.message))
         print("  hint:", e.hint)
     }
 }

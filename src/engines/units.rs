@@ -60,6 +60,8 @@ pub struct Line {
     /// What needed the language, while a waiting block of the line loads: the V2 frames below
     /// its foreign ones are the need's (2.5, 12.7).
     need: Option<Span>,
+    /// A waiting compiled block being loaded by its first call: it doesn't wait again (12.7).
+    loading: Option<UnitId>,
 }
 
 /// `startup_timeout` when the config gives none, in seconds (DOCS 14).
@@ -226,7 +228,11 @@ impl Interp {
             }
             if let Some(key) = self.block_waits(b) {
                 self.units.insert(b.unit_id, UnitState::Waiting);
-                self.line.push(key, Waiting::Block(b.clone()));
+                // A compiled block has no process and no line: it waits for the first call into
+                // it (12.7).
+                if !self.is_compiled(&b.tag.text) {
+                    self.line.push(key, Waiting::Block(b.clone()));
+                }
                 return Ok(Value::Null);
             }
         }
@@ -265,6 +271,25 @@ impl Interp {
         Some(self.raise(error("ImportError", format!("@{tag} blocks cannot @export or @import — '{tag}' is a run engine")), span))
     }
 
+    /// A compiled engine's tag (ch. 15): its blocks have no session and no line.
+    pub(crate) fn is_compiled(&self, tag: &str) -> bool {
+        self.registry.canonical(tag).is_some_and(|s| s.kind == crate::engines::spec::EngineKind::Compiled)
+    }
+
+    /// The first call into a waiting compiled definition block (12.7): it loads now, with the
+    /// build's errors stored as its own (12.1).
+    pub(crate) fn load_waiting(&mut self, b: &Rc<EngineBlock>) -> Exec<()> {
+        if !matches!(self.units.get(&b.unit_id), Some(UnitState::Waiting)) {
+            return Ok(());
+        }
+        self.units.remove(&b.unit_id);
+        let frame = self.files[&b.unit_id.file].frame.clone();
+        let outer = self.line.loading.replace(b.unit_id);
+        let r = self.exec_block(b, &frame, false).map(|_| ());
+        self.line.loading = outer;
+        r
+    }
+
     /// Whether a session exists for `key`, a dead one included (12.7).
     pub(crate) fn running(&self, key: &str) -> bool {
         self.sessions.iter().any(|s| &*s.key == key)
@@ -272,7 +297,7 @@ impl Interp {
 
     /// The line `b` joins instead of running now (12.7).
     fn block_waits(&self, b: &EngineBlock) -> Option<Rc<str>> {
-        if !self.files[&b.unit_id.file].block_may_wait(b.unit_id) {
+        if !self.files[&b.unit_id.file].block_may_wait(b.unit_id) || self.line.loading == Some(b.unit_id) {
             return None;
         }
         self.engine_key(&b.tag.text).filter(|key| !self.running(key))
@@ -334,6 +359,16 @@ impl Interp {
     fn run_unit(&mut self, b: &Rc<EngineBlock>, env: &Env, want_value: bool) -> Exec<(Value, Vec<Export>)> {
         let at = b.tag.span;
         let need = self.line.need.take();
+        // Compiled: the cache comes before the toolchain, so a cached block needs no compiler
+        // (15.1); compiled blocks take no args (4.4).
+        if let Some(spec) = self.registry.canonical(&b.tag.text).filter(|s| s.kind == crate::engines::spec::EngineKind::Compiled) {
+            let tag: &'static str = match &*spec.id {
+                "c" => "c",
+                other => unreachable!("no compiled engine '{other}' in this version"),
+            };
+            let _ = need;
+            return self.run_compiled(b, tag, want_value);
+        }
         let engine = self.registry.resolve_tag(&b.tag.text).map_err(|f| self.raise(f, at))?;
         if engine.spec.kind == crate::engines::spec::EngineKind::Run {
             // 12.1 step 3, after the tag is resolved and before the args: a run engine has no

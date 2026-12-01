@@ -169,6 +169,11 @@ fn versioned(dir: &Path, candidates: &[String]) -> Option<PathBuf> {
     None
 }
 
+/// A compiled block's library, by its full path (15.8): the system's text when it doesn't load.
+pub fn load_path(path: &Path) -> Result<&'static LoadedLib, String> {
+    open_path(path, &path.display().to_string())
+}
+
 /// Load a library by its full path, once per path.
 fn open_path(path: &Path, spec: &str) -> Result<&'static LoadedLib, String> {
     let key = path.to_string_lossy().into_owned();

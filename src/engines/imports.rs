@@ -1438,7 +1438,7 @@ impl Interp {
                 .iter()
                 .find(|b| b.directives.exports.as_ref().is_some_and(|e| e.star.is_some()) && self.loaded_for(b, seen).is_none())
                 .cloned()
-                .ok_or_else(|| import_error(not_exported_by_block(name, &text, cands.iter().flat_map(|b| b.directives.exports.iter().flat_map(|x| x.items.iter().map(|i| &*i.text))), true, cands.iter().find_map(|b| star_tag(b))))),
+                .ok_or_else(|| import_error(self.star_miss(&cands, name).unwrap_or_else(|| not_exported_by_block(name, &text, cands.iter().flat_map(|b| b.directives.exports.iter().flat_map(|x| x.items.iter().map(|i| &*i.text))), true, cands.iter().find_map(|b| star_tag(b)))))),
             many => Err(self.ambiguous(name, &text, many)),
         }
     }
@@ -1486,6 +1486,19 @@ impl Interp {
         })
     }
 
+    /// 15.2: no export named `name`, and a candidate is a loaded compiled block with `@export { * }`:
+    /// the first such block says why `*` left it out, or that it has no such function.
+    fn star_miss(&self, blocks: &[Rc<EngineBlock>], name: &str) -> Option<String> {
+        let b = blocks.iter().find(|b| {
+            self.is_compiled(&b.tag.text) && b.directives.exports.as_ref().is_some_and(|e| e.star.is_some()) && matches!(self.units.get(&b.unit_id), Some(UnitState::Loaded(_)))
+        })?;
+        let block = self.block_name(b);
+        Some(match self.compiled.skipped.get(&b.unit_id).and_then(|s| s.iter().find(|(n, _)| n == name)) {
+            Some((_, why)) => format!("'{name}' was left out of @export {{ * }} in {block}: {why}"),
+            None => format!("{block} has no top-level function '{name}'"),
+        })
+    }
+
     /// One name from a block selector at V2 level (13.3).
     fn resolve_name(&mut self, file: FileId, sel: &Selector, name: &str, seen: Seen, at: Span) -> Exec<Value> {
         self.start_waiting(file, sel, at)?;
@@ -1493,7 +1506,7 @@ impl Interp {
         match self.loaded_for(&b, seen) {
             Some(exports) => match find(exports, name) {
                 Some(e) => Ok(e.value.clone()),
-                None => Err(import_error(not_exported_by_block(name, &self.selector_text(sel), exports.iter().map(|e| &*e.name), false, star_tag(&b)))),
+                None => Err(import_error(self.star_miss(std::slice::from_ref(&b), name).unwrap_or_else(|| not_exported_by_block(name, &self.selector_text(sel), exports.iter().map(|e| &*e.name), false, star_tag(&b))))),
             },
             None => Err(self.state_error(&b, None)),
         }
@@ -1504,7 +1517,11 @@ impl Interp {
     fn start_waiting(&mut self, file: FileId, sel: &Selector, at: Span) -> Exec<()> {
         for b in self.candidates(file, sel)? {
             if matches!(self.units.get(&b.unit_id), Some(UnitState::Waiting)) {
-                self.start_engine(&b.tag.text, at)?;
+                if self.is_compiled(&b.tag.text) {
+                    self.load_waiting(&b)?;
+                } else {
+                    self.start_engine(&b.tag.text, at)?;
+                }
             }
         }
         Ok(())
@@ -1558,7 +1575,10 @@ impl Interp {
         }
         let blocks = &self.files[&imp.span.file].blocks;
         let seen: Rc<[UnitId]> = blocks.iter().map(|b| b.unit_id).filter(|id| self.units.contains_key(id)).collect();
-        self.line.push(key, Waiting::Import(imp.clone(), seen.clone()));
+        // A compiled block's import waits on no line: the first call loads the block (12.7).
+        if !self.is_compiled(&key) {
+            self.line.push(key, Waiting::Import(imp.clone(), seen.clone()));
+        }
         let locals: Vec<Rc<str>> = match &imp.items {
             ImportItems::Names(items) => named_items(items).into_iter().map(|(_, alias, _)| alias).collect(),
             ImportItems::Module(alias) => vec![alias.text.clone()],
@@ -1620,7 +1640,18 @@ impl Interp {
             return Ok(v.clone());
         }
         if let Some(tag) = self.import_tag(import) {
-            self.start_engine(&tag, at)?;
+            if self.is_compiled(&tag) {
+                // The first call into a compiled block loads the blocks the import names (12.7).
+                if let ImportItems::Names(items) = &import.items {
+                    for item in items {
+                        if let Ok(b) = self.provider(import.span.file, &import.selector, &item.name, None) {
+                            self.run_for(at, |it| it.load_waiting(&b))?;
+                        }
+                    }
+                }
+            } else {
+                self.start_engine(&tag, at)?;
+            }
         }
         let value = self.run_for(at, |it| it.resolve_import(import, Some(seen)))?.into_iter().find(|(name, _)| name == local).map(|(_, v)| v);
         let value = value.expect("an @import binds each of its local names");
@@ -1932,7 +1963,7 @@ impl Interp {
         match self.loaded(&hit).map(|ex| find(ex, name).cloned()) {
             Some(Some(e)) if e.func => Ok(e.value),
             Some(Some(_)) => Err(constant_error(name)),
-            Some(None) => Err(import_error(not_exported_by_block(name, &self.selector_text(&imp.selector), self.loaded(&hit).into_iter().flat_map(|l| l.iter()).map(|e| &*e.name), false, star_tag(&hit)))),
+            Some(None) => Err(import_error(self.star_miss(std::slice::from_ref(&hit), name).unwrap_or_else(|| not_exported_by_block(name, &self.selector_text(&imp.selector), self.loaded(&hit).into_iter().flat_map(|l| l.iter()).map(|e| &*e.name), false, star_tag(&hit))))),
             None => Err(self.state_error(&hit, Some(name))),
         }
     }

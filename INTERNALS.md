@@ -1,6 +1,6 @@
 # V2 Internals — how everything works
 
-> **Status: being built;** [`ROADMAP.md`](ROADMAP.md) "Where we are" says which parts work. Phases 0 and 1 are: the host, py, js and ts; so are chapter 17's custom engines and 7.2's built-in run engines (Phase 3). So is chapter 16 (`extern`, Phase 2's first milestone). Chapter 15 (compiled blocks) and the parts of others about it specify the rest of Phase 2. [`DOCS.md`](DOCS.md) defines what V2 does and this file how it works; where the two disagree, DOCS.md wins and this file is fixed.
+> **Status: being built;** [`ROADMAP.md`](ROADMAP.md) "Where we are" says which parts work. Phases 0 and 1 are: the host, py, js and ts; so are chapter 17's custom engines and 7.2's built-in run engines (Phase 3). So are chapter 16 (`extern`) and, on Linux, chapter 15's C blocks (2.1, 2.3). C++ (2.4), Rust (2.5), calls from compiled code into V2 (2.6, 15.9), and C on Windows and macOS (2.7's platform step) are still to come. [`DOCS.md`](DOCS.md) defines what V2 does and this file how it works; where the two disagree, DOCS.md wins and this file is fixed.
 
 ## Contents
 
@@ -790,7 +790,7 @@ Scanning profiles are not part of `EngineSpec`: the lexer takes them from `synta
 | `zig` | | Run / Plain | `zig` | `run {file}` | | | `version` |
 | `cs` | `csharp` | Run / Plain | `dotnet` | `run {file}` (file-based apps) | | 10.0 (the SDK) | `--version` |
 
-The Run rows are the built-in run engines (17.3, 17.4; configuration 18.2), with the temp-file extensions `lua`, `rb`, `go`, `java`, `zig` and `cs`. Shells (`sh`, `bash`, `pwsh`, `cmd`) are not built in (2026-11-26): V2 is the script and `exec` runs programs, and a shell is one `define_engine` away (DOCS 5); a custom engine's `bat`/`cmd` file still gets CRLF and a `ps1` file its BOM (17.3).
+The `c` row is registered on Linux only until Phase 2's platform step (2.7) brings Windows' `cl` and macOS's Command Line Tools check (7.6); until then `@c` there keeps 7.3's later-phase message. The Run rows are the built-in run engines (17.3, 17.4; configuration 18.2), with the temp-file extensions `lua`, `rb`, `go`, `java`, `zig` and `cs`. Shells (`sh`, `bash`, `pwsh`, `cmd`) are not built in (2026-11-26): V2 is the script and `exec` runs programs, and a shell is one `define_engine` away (DOCS 5); a custom engine's `bat`/`cmd` file still gets CRLF and a `ps1` file its BOM (17.3).
 
 ### 7.3 Tags, EngineUnknown and `engine_available`
 
@@ -2084,7 +2084,7 @@ The items are 4.3's `Exports { items, star }`: each explicit item follows its ro
 
 | Item | Found, supported | Unsupported type | Several definitions | Head unreadable | Not found |
 |---|---|---|---|---|---|
-| `name` | exported | `BuildError` naming the parameter and its type | `BuildError: 'f' has several definitions — write a wrapper with a plain signature` | `BuildError: cannot read the signature of 'f' — write a wrapper with a plain signature` | `ImportError: block 'fastmath' exports 'x', but does not define it as a function` |
+| `name` | exported | `BuildError: 'f' can't be exported: parameter 1 has unsupported type int* — write a wrapper with a plain signature` | `BuildError: 'f' has several definitions — write a wrapper with a plain signature` | `BuildError: cannot read the signature of 'f' — write a wrapper with a plain signature` | `ImportError: block 'fastmath' exports 'x', but does not define it as a function` |
 | `*` | exported, except `main` and `static`/`inline` functions | skipped | skipped | skipped | — |
 
 - *Several definitions*: a C++ overload set, or C/C++ definitions that differ under `#if`/`#else`. Definitions with identical lowered signatures (the usual `#ifdef _WIN32` pair) count as one.
@@ -2128,7 +2128,7 @@ Generated text is **position-independent**: it never contains the `.v2` path, ab
 - **C/C++** (`unit.c`/`unit.cpp`): `#include "v2.h"`, `#line 1 "__v2_body"`, the body, `#line 1 "__v2_gen"`, in C++ `<string>` `<exception>` `<typeinfo>` `<cstdlib>` `<cstring>`, the shims, then `__v2_init`, `__v2_free` and `__v2_flush`.
 - **Rust** (`lib.rs`): the body on lines 1..N (Rust has no `#line`, and item order is free), then one crate-root wrapper per inner import, `mod v2`, the shims and the three `__v2_*` functions. Generated Rust uses absolute paths (`::std::ffi::CString`), so user `use` lines cannot clash.
 
-**Shims.** Each export `f` becomes `RET __v2x_f(P1 v2_a1, …, Pn v2_an, char** v2_err)` with the C ABI and the lowered types:
+**Shims.** Each export `f` becomes `RET __v2x_f(P1 v2_a1, …, Pn v2_an, char** v2_err)` with the C ABI and the lowered types, spelled by what they lowered to (`int32_t`, `uint64_t`, `const char*`, `char*`), never as the body wrote them, so a typedef or a Windows name in the body needs no definition in the shim:
 - **C:** a `V2_EXTERN_C V2_EXPORT` function returning `f(v2_a1, …)`; it is in the same translation unit, so `static` functions work. `V2_EXPORT` is `__declspec(dllexport)` on Windows and `__attribute__((visibility("default")))` elsewhere, where builds pass `-fvisibility=hidden`, so only `__v2x_*` and `__v2_*` are exported.
 - **C++:** an `extern "C"` shim whose body is `try { … } catch (const std::exception& e) { … } catch (...) { … }`; a catch fills `*v2_err` and returns a zero value. `std::string` parameters are built from the `const char*`; `std::string` results are copied into a `malloc` buffer (one holding a NUL byte sets `V2:MarshalError` instead).
 - **Rust:** `#[no_mangle] pub extern "C" fn` (edition 2021, where plain `#[no_mangle]` is valid on every stable rustc; `#[unsafe(no_mangle)]` needs 1.82), its body inside `std::panic::catch_unwind(AssertUnwindSafe(…))`. `&str` parameters come from `CStr::from_ptr(p).to_str()` (`String` adds `.to_owned()`); `String` results leave as `CString::new(s)` then `.into_raw()` (a NUL byte gives `V2:MarshalError`).
@@ -2170,7 +2170,7 @@ The generated tail defines `void __v2_init(const v2_host_api*)`, which stores th
 - `pub fn call(name: &str, args_json: &str) -> Result<String, String>`: a NUL in either argument is `Err`, NULL becomes `Err(last_error)`, otherwise the result is copied at once;
 - per import, a crate-root `fn mean(args_json: &str) -> Result<String, String> { v2::call("mean", args_json) }`.
 
-The per-import functions and `v2_last_error` are what DOCS 11.6 documents; `v2_call` and `v2::call` are internal helpers of the per-import functions.
+The per-import functions and `v2_last_error` are what DOCS 11.6 documents; `v2_call` and `v2::call` are internal helpers of the per-import functions. Until 2.6, the host's `call` returns NULL and `last_error` says `calling V2 from compiled code isn't in this version of V2 yet`, and an `@import` inside a compiled block raises `Error: @import inside compiled blocks isn't in this version of V2 yet` at its selector when the block is reached.
 
 ### 15.5 Program mode (no `@export`)
 
@@ -2192,7 +2192,7 @@ The key is `k = hex(sha256(serde_json::to_string(&key)))` over a struct, so the 
  "ordinal":0,"headers":[]}
 ```
 
-`target` is V2's own target triple, and `command` the engine's configured `command` as written, or `null`. No compiler path or version is in the key, so a lookup runs nothing, and updating a compiler rebuilds nothing until `v2 cache clean` (19.4). `flags` is the exact argv including user flags, with the input and output paths replaced by `{src}`/`{out}`. `prelude` covers the shims and wrappers, so a changed export or import list, or a generator change, rebuilds; exports are re-derived from the source on every run. `ordinal` counts the units loaded earlier in this run, from any file, whose key would otherwise be equal, so two identical blocks never share a library: each gets its own entry, `static`s (DOCS 11.3) and host-API token. `headers` (C/C++; `[]` for Rust) is the sha256 of each local header's contents, in first-include order, each once: every quoted `#include "x"` that resolves against the including file's folder (for the body, the `.v2` folder), then the `.v2` folder, followed recursively; other includes are the compiler's business. The entry directory `~/.v2/cache/build/<k>/` holds only:
+`target` is V2's own target triple, and `command` the engine's configured `command` as written, or `null`. No compiler path or version is in the key, so a lookup runs nothing, and updating a compiler rebuilds nothing until `v2 cache clean` (19.4). `flags` is the exact argv including user flags, with the input and output paths replaced by `{src}`/`{out}`. `prelude` covers the shims and wrappers, so a changed export or import list, or a generator change, rebuilds; exports are re-derived from the source on every run. `ordinal` counts the units loaded earlier in this run, from any file, whose key would otherwise be equal, so two identical blocks never share a library: each gets its own entry, `static`s (DOCS 11.3) and host-API token. A unit keeps its ordinal when its damaged library is rebuilt (15.8). Program mode's key has ordinal 0: two identical programs may share one. `headers` (C/C++; `[]` for Rust) is the sha256 of each local header's contents, in first-include order, each once: every quoted `#include "x"` that resolves against the including file's folder (for the body, the `.v2` folder), then the `.v2` folder, followed recursively; other includes are the compiler's business. The entry directory `~/.v2/cache/build/<k>/` holds only:
 - the artifact: `v2_<k[0..16]>.dll|.so|.dylib`, or `prog[.exe]`;
 - `build.log`: the argv, the full compiler output and any warnings.
 
@@ -2228,7 +2228,7 @@ There is no lock: an entry appears only through one atomic rename, so concurrent
 - cl lines matching `^(__v2_body|__v2_gen)\((\d+)(?:,(\d+))?\): (fatal error|error|warning) (\w+): (.*)`;
 - rustc stderr lines that parse as JSON with `"$message_type":"diagnostic"`: `level`, `message`, `code.code`, `rendered`, and the `is_primary` span's `file_name`/`line_start`/`column_start`.
 
-A body position maps to a `.v2` position as 2.3 says: line `body_first_line + line − 1`, column through `UnitLoc::col`. `__v2_gen` positions, and Rust lines past the body, are reported at the `@export`/`@import` item that produced them, as `in generated wrapper for 'f': …`. Lines about other files (system headers), span-less diagnostics and linker lines (`undefined reference to 'sqrt'`) are kept verbatim. Warnings are never printed. The resulting `BuildError` has the first mapped error as its span, the message `{block_name} failed to compile: <first error>` (`block 'fast' failed to compile: …`), and `data = {diagnostics: [{file, line, col, severity, message}], output: <raw output, at most 64 KiB>}`; uncaught, it prints up to 20 diagnostics (2.4).
+A body position maps to a `.v2` position as 2.3 says: line `body_first_line + line − 1`, column through `UnitLoc::col`. `__v2_gen` positions, and Rust lines past the body, are reported at the `@export`/`@import` item that produced them, as `in generated wrapper for 'f': …`. Lines about other files (system headers), span-less diagnostics and linker lines (`undefined reference to 'sqrt'`) are kept verbatim. Warnings are never printed. The resulting `BuildError` has the first mapped error as its span, the message `{block_name} failed to compile: <first error>` (`block 'fast' failed to compile: …`), and `data = {diagnostics: [{file, line, col, severity, message}], output: <raw output, at most 64 KiB>}`; uncaught, it prints up to 20 diagnostics (2.4), errors and notes, each as `  file:line:col: severity: message`. When no diagnostic maps to an error (a linker's `undefined reference to 'sqrt'`), the message is the first output line containing `error`, else the last one.
 
 ### 15.8 Loading, binding and calling
 
@@ -2677,7 +2677,7 @@ Check parses and runs the static checks; it executes nothing (no engine, compile
 
 ### 19.4 v2 cache clean
 
-`v2 cache clean` deletes everything under `~/.v2/cache/` (`build/`, 15.6; `toolchains.json`, 7.7), entry by entry and best effort: what it cannot delete (on Windows, a library a running V2 has loaded) is skipped and listed. It is the one cache reset: a damaged cached library is rebuilt on its own (15.8), and `v2 doctor` probes afresh (19.2). Exit 0, or 2 if the home folder is unknown.
+`v2 cache clean` deletes everything under `~/.v2/cache/` (`build/`, 15.6; `toolchains.json`, 7.7), entry by entry and best effort: what it cannot delete (on Windows, a library a running V2 has loaded) is skipped and listed. It is the one cache reset: a damaged cached library is rebuilt on its own (15.8), and `v2 doctor` probes afresh (19.2). It prints `v2: cache clean: removed 3 entries from /home/me/.v2/cache` (each `build/` entry and `toolchains.json` count as one), and when some remain, `; these could not be removed:` and one `  path: reason` line each. Exit 0, or 2 if the home folder is unknown.
 
 ---
 

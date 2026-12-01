@@ -1,0 +1,31 @@
+// requires: c
+// DOCS 11.4, INTERNALS 15.5: a block without @export is a program: its output printed as a
+// statement or its value as an expression; without main it is wrapped in one; a non-zero exit is
+// EngineExitError with the end of its error output.
+@c {
+    printf("from a program\n");
+}
+let v = @c {
+    #include <math.h>
+    printf("%.1f", sqrt(2.0) * sqrt(2.0));
+}
+print(v)
+let w = @c {
+    #include <stdio.h>
+    int main(void) {
+        puts("with main");
+        return 0;
+    }
+}
+print(w)
+try {
+    @c {
+        fprintf(stderr, "going wrong\n");
+        return 3;
+    }
+} catch (e) {
+    print(e.type, e.message, e.data.status, e.data.stderr.trim())
+}
+for i in 0..3 {
+    print(@c { printf("built once, run %s", "each time"); })
+}

@@ -1,0 +1,31 @@
+// requires: c
+// INTERNALS 12.7: a C definition block at a file's top level waits for the first call into it. One
+// never called is never built, so its error never shows; one that fails to build says so at its
+// first call, and later calls get 12.1's "failed to load".
+@c never {
+    int f(void) { return undefined_name; }
+    @export { f }
+}
+@import { f } from never
+@c broken {
+    int g(void) { return nope; }
+    @export { g }
+}
+@import { g } from broken
+print("not called, not built")
+try {
+    g()
+} catch (e) {
+    print(e.type)
+}
+try {
+    g()
+} catch (e) {
+    print(e.type, e.message.starts_with("block 'broken' failed to load: "))
+}
+@c works {
+    int h(void) { return 7; }
+    @export { h }
+}
+@import { h } from works
+print(h())

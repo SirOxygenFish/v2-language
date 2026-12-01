@@ -8,9 +8,9 @@ says *in what order* and *what's done*.
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 2 (compiled blocks and native libraries): 2.2 `extern` done; Phase 3 (custom engines) was done ahead of it |
-| **Next task** | Phase 2, in its order: 2.1 with 2.3 (C blocks). A release with Phase 3 waits for my OK (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
-| **Last update** | 2026-12-01: 2.2 `extern` (progress log) |
+| **Current phase** | Phase 2 (compiled blocks and native libraries), on Linux: 2.2 `extern`, 2.1 and 2.3 (C blocks) done; Phase 3 (custom engines) was done ahead of it |
+| **Next task** | Phase 2, in its order: 2.5 Rust. Windows and macOS come in 2.7's platform step. A release waits for my OK (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
+| **Last update** | 2026-12-01: 2.1 and 2.3, C blocks on Linux (progress log) |
 
 ## Rules
 
@@ -360,24 +360,27 @@ C++ last; 2.7.
   extern cases too, its `@c` ones wait for 2.3)
 
 ### 2.3 C blocks
-- [ ] C/C++ toolchains: `cl` via vswhere + vcvars on Windows, gcc/clang elsewhere (§7.6,
-      §15.7); `[engines.c|cpp] command/flags/call_timeout` (§18.2); their spec rows and `v2
-      doctor` rows (§7.2, §19.2)
-- [ ] Pipeline, exports and inner imports (why `@export { * }` left a function out),
-      signature extraction (attributes and calling conventions skipped), generated sources and
-      shims with the `v2.h` prelude (`V2_EXPORT`, `V2_EXTERN_C`, `__v2_init`/`free`/`flush`),
-      `#line` mapping (§15.1–15.4)
-- [ ] Files next to the script: the `.v2` folder as include directory, relative paths in `flags`,
+Built on Linux (my rule, 2026-12-01: Windows and macOS come after the phase, in 2.7's platform
+step); `@c` there keeps 7.3's later-phase message until then.
+- [x] The C toolchain on Linux: gcc/clang (§7.6, §15.7); `[engines.c] command/flags/call_timeout`
+      (§18.2); its spec row and `v2 doctor` row (§7.2, §19.2). `cl` on Windows: 2.7
+- [x] Pipeline and exports (why `@export { * }` left a function out), signature extraction
+      (attributes and calling conventions skipped), generated sources and shims with the `v2.h`
+      prelude (`V2_EXPORT`, `V2_EXTERN_C`, `__v2_init`/`free`/`flush`), `#line` mapping (§15.1–15.4).
+      Inner imports come with 2.6; until then they say they aren't in this version
+- [x] Files next to the script: the `.v2` folder as include directory, relative paths in `flags`,
       local headers in the cache key, the `.v2` folder in the library's dependency search
       (§15.6–15.8, §18.1)
-- [ ] Program mode (no `@export`): `main` wrapping, run, capture (§15.5)
-- [ ] Build cache in `~/.v2/cache/build`, looked up before any toolchain, so a hit touches no
+- [x] Program mode (no `@export`): `main` wrapping, run, capture (§15.5)
+- [x] Build cache in `~/.v2/cache/build`, looked up before any toolchain, so a hit touches no
       compiler (§15.1, §15.6); `v2 cache clean` empties all of `~/.v2/cache` (the build cache and
       `toolchains.json`) (§19.4)
-- [ ] Definition blocks wait for their first call (§12.7)
-- [ ] Loading and binding: evict-and-rebuild only for a damaged library, FFILoadError for a
+- [x] Definition blocks wait for their first call (§12.7)
+- [x] Loading and binding: evict-and-rebuild only for a damaged library, FFILoadError for a
       missing dependency (§15.8)
-- **Done when:** R06 (C), R20, R56 and the `cl` cases of the `engines/resolve` unit tests (§22.3) pass
+- **Done when:** R06 (C), R20, R56 and the `cl` cases of the `engines/resolve` unit tests (§22.3)
+  pass — **passed 2026-12-01 on Linux** (`tests/compiled/c`, run.rs R20, R56, `cache clean`); the
+  `cl` cases are 2.7's platform step
 
 ### 2.4 C++ blocks
 - [ ] `std::string`, `extern "C"` shims with `try`/`catch` (§15.3, §15.4)
@@ -400,6 +403,10 @@ C++ last; 2.7.
 - [ ] R17 (native part), R24, R51, R57
 - [ ] ch. 21 rows: Build, FFI, and the compiled and native parts of Setup, Blocks and imports,
       Calls and values, and Host
+- [ ] The platform step (my rule, 2026-12-01: during a phase Linux only, then the other systems):
+      Windows' `cl` via vswhere + vcvars (§7.6, §15.7) and the `cl` cases of the `engines/resolve`
+      unit tests; macOS's Command Line Tools check and `.dylib` builds (§7.6, §15.7); every Phase 2
+      test on Windows (CI) and on my Mac
 
 **Phase 2 complete when:** `tests/compiled`, `tests/ffi`, R06 (C), R17 (native part), R20–R25,
 R50, R51, R56 and R57 pass.
@@ -556,3 +563,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-01 | `llms.txt`: the language in about 350 lines for coding agents, written from DOCS (which wins where they differ): running, the host language, builtins, blocks, `@export`/`@import`, values and handles, errors, run and custom engines, `v2.toml`, and a table of Python and JavaScript habits with V2's form. Its seven examples run as tests beside DOCS's and README's (`llms-N`), outputs written from the docs. README links it. Phase 2 starts next |
 | 2026-12-01 | 2.2, `extern`: libraries found as 16.2 says (the `.v2` file's folder first, where a library that doesn't load is the error; then the system's search; Linux's highest-versioned `libN.so.X`; on Windows never the current folder), every symbol looked up before anything binds, calls through libffi with range-checked arguments, `const char*` both ways and native pointers as handles no worker owns, and C's buffered output kept in order with V2's. Tests from INTERNALS 16 and DOCS 12: `tests/ffi` (R23, R24's extern cases, values, marshal errors, pointers, binding, output order through a pipe, missing symbols, handles across engines) and run.rs (R25's search order per OS, a broken library next to the script, a DLL only in the cwd on Windows, libraries built next to the script). Found while building: a signal that cut a C `sleep` short let the next statement run (now stopped as after a worker's reply), and two native functions of the same symbol compared unequal, against 5.2. Unspecified messages written into INTERNALS 16.5-16.6. `llms.txt` has an `extern` section |
 | 2026-12-01 | 2.2's review (two finders, a refuter each; 7 of 8 findings confirmed), each fixed with a test that fails without the fix: an interrupt lost what C's stdio still buffered; a failed flush of C's stdout went unnoticed (a closed pipe let the script run on, or a loop printing only from C run forever; a full disk lost the output silently), now stdout's error as a print's is, with a flush every 256 native calls; one library named two ways gave unequal functions (now by address, 5.2); a str for a `CHAR*` or `LPSTR` parameter missed 16.5's message; hints for native pointers suggested blocks and `to_v2`; INTERNALS printed extern functions two ways (`<func cos (extern)>` now, 5.10). Also fixed: a path spec that isn't on disk but loads (macOS's dyld cache) was refused. Rejected: a symbol found through the library's dependencies binds, as dlsym and ctypes do |
+| 2026-12-01 | 2.1: run engines and compiled programs share `Interp::run_program` (spawn, stdout streamed or captured, the stderr tail, `call_timeout`, tree kill, EngineExitError), with unit tests. 2.3, C blocks on Linux (my rule: Windows and macOS after the phase, in 2.7's platform step): the `c` engine (cc, gcc, clang; doctor's row; 7.8's install lines), 15.3's scan of definition heads over the cdecl tokenizer, 15.2's export table with what `*` left out and why, `unit.c` with `v2.h` and the shims, the build cache (key, local headers, temp folder and rename, sweeping, the run dir without a usable `~/.v2`), gcc/clang diagnostics mapped to `.v2` lines in a BuildError, loading with evict-and-rebuild, program mode, definition blocks that wait for their first call, `flags` paths from the `v2.toml`, `v2 cache clean`. Found while testing: a damaged library's rebuild took a new ordinal and so a new entry; fixed with R20. Tests: `tests/compiled/c` (R06, the 11.2 types, `*`, programs, errors, waiting, ordinals), run.rs R20, R56, `cache clean`; tests that listed the known engines no longer depend on the OS. CI requires `c` on the Linux jobs. This machine's `~/.v2` is read-only (`dr-x------`, made 2026-11-26), so runs here build in the run dir and cache nothing, as 15.6 says |

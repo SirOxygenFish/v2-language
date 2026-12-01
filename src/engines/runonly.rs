@@ -154,7 +154,7 @@ struct Finished {
 fn run(argv: &[OsString], env: &[(OsString, OsString)], capture: bool, limit: Option<Duration>) -> Result<Finished, process::SpawnError> {
     let remove = inherited_args();
     let stdout = if capture { Pipe::Piped } else { Pipe::Inherit };
-    let mut child = ChildProc::spawn(&Spawn { argv, env, stdin: Pipe::Null, stdout, stderr: Pipe::Piped, remove: &remove, keep: &[], raw_tail: false })?;
+    let mut child = ChildProc::spawn(&Spawn { argv, env, stdin: Pipe::Null, stdout, stderr: Pipe::Piped, remove: &remove, keep: &[], raw_tail: false, cwd: None })?;
     // stderr: copied to V2's stderr as it comes, its last bytes kept.
     let err = child.take_stderr();
     let tee = process::spawn_helper(std::thread::Builder::new(), move || {

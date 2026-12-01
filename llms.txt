@@ -8,8 +8,9 @@
 
 Built in this version: the host language, `@py`, `@js` and `@ts` blocks, `@export`/`@import` across
 them, Python and npm packages, handles, callbacks, errors across languages, the run engines (`@lua`,
-`@ruby`, `@go`, `@java`, `@zig`, `@cs`), custom engines and `extern` for native libraries. Not built
-yet: compiled blocks (`@c`, `@cpp`, `@rust`; these tags raise `EngineUnknown`) and `v2 cache clean`.
+`@ruby`, `@go`, `@java`, `@zig`, `@cs`), custom engines, `extern` for native libraries, and C blocks
+(`@c`) on Linux. Not built yet: C++ and Rust blocks (`@cpp`, `@rust`; these tags raise
+`EngineUnknown`), `@c` on Windows and macOS, and `@import` inside compiled blocks.
 
 ## Running
 
@@ -289,6 +290,37 @@ with `.v2` line numbers. A V2 error thrown in a callback reaches the foreign cod
   command: [...], ext: …, startup_timeout: …, call_timeout: …)` at the top of the script. A `run`
   command contains `{file}`. A `bridged` engine is an adapter that speaks VEP/1 (INTERNALS.md ch.
   9-10, 17; checked with `examples/vep_check.rs`) and supports `@export`/`@import`.
+
+## C blocks (`@c`, Linux)
+
+```v2
+@c fastmath {
+    #include <math.h>
+    double hypot3(double x, double y, double z) {
+        return sqrt(x * x + y * y + z * z);
+    }
+    @export { hypot3 }
+}
+@import { hypot3 } from fastmath
+print(hypot3(1, 2, 2))               // 3.0
+let answer = @c { printf("%d", 6 * 7); }
+print(answer)                        // 42
+```
+
+- A block with `@export` is built into a native library (gcc or clang, `-std=gnu11 -O2`), cached in
+  `~/.v2/cache/build` and called directly: no worker, no `extern "C"` or export boilerplate. It is
+  built at the first call into it, and later runs load the cached library without a compiler.
+- Without `@export` it is a program: its output prints, or is the block's value. Without `main`,
+  V2 wraps the statements in one (`#include` lines stay at the top; helper functions need your own
+  `main`).
+- Exported types: integers, `float`/`double`, `bool`, `const char*` in and out (copied; `null` is
+  NULL), `char*` out (must come from `malloc`; V2 frees it), `void`. Anything else: pass JSON text.
+  `@export { * }` takes every function it can and an `@import` of one it left out says why.
+- `static` variables keep their values between calls. Compile errors are a `BuildError` at the `.v2`
+  line (`e.data.diagnostics`); a program's non-zero exit is `EngineExitError`.
+- `[engines.c] flags` add compiler flags (`./` paths are relative to the `v2.toml`); the `.v2` file's
+  folder is an include directory and where linked libraries load from. `v2 cache clean` empties the
+  cache.
 
 ## Native libraries: `extern`
 

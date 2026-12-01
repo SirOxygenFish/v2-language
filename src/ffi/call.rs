@@ -13,14 +13,25 @@ use crate::engines::handles::HandleRef;
 use crate::runtime::error::{fail, Exec};
 use crate::runtime::value::Value;
 
-/// A native function: an `extern` declaration bound to its symbol (16.1), or, from 2.3, a
-/// compiled block's export (15.8).
+/// A native function: an `extern` declaration bound to its symbol (16.1), or a compiled block's
+/// export (15.8).
 pub struct NativeFn {
     pub lib: &'static LoadedLib,
     pub sig: Sig,
     code: *mut c_void,
     /// Built at the first call (16.7).
     cif: OnceCell<Cif>,
+    /// A compiled block's export: its library's own `free` and `fflush` (15.4, 15.8).
+    pub compiled: Option<Compiled>,
+}
+
+/// What a compiled block's library gives each of its exports (15.8).
+#[derive(Clone, Copy)]
+pub struct Compiled {
+    /// The block's engine tag, as messages and `str()` name it: `c`.
+    pub tag: &'static str,
+    pub free: unsafe extern "C" fn(*mut std::ffi::c_char),
+    pub flush: unsafe extern "C" fn(),
 }
 
 impl std::fmt::Debug for NativeFn {
@@ -31,7 +42,17 @@ impl std::fmt::Debug for NativeFn {
 
 impl NativeFn {
     pub fn new(lib: &'static LoadedLib, sig: Sig, code: *mut c_void) -> NativeFn {
-        NativeFn { lib, sig, code, cif: OnceCell::new() }
+        NativeFn { lib, sig, code, cif: OnceCell::new(), compiled: None }
+    }
+
+    /// A compiled block's export `__v2x_<name>` (15.8): `sig.err_slot` is set.
+    pub fn compiled(lib: &'static LoadedLib, sig: Sig, code: *mut c_void, compiled: Compiled) -> NativeFn {
+        NativeFn { lib, sig, code, cif: OnceCell::new(), compiled: Some(compiled) }
+    }
+
+    /// `<func cos (extern)>`, `<func hypot3 (c)>` (5.10).
+    pub fn label(&self) -> &str {
+        self.compiled.as_ref().map_or("extern", |c| c.tag)
     }
 
     /// The function's address: the same for one library reached through two specs (5.2).
@@ -49,11 +70,21 @@ static C_RUNTIME_DIRTY: AtomicBool = AtomicBool::new(false);
 /// native call. An error is stdout's (a reader that went away, a full disk), which the caller
 /// treats as its own write's (6.5).
 pub fn flush_native() -> std::io::Result<()> {
+    let due: Vec<usize> = std::mem::take(&mut *NATIVE_DIRTY.lock().unwrap_or_else(|e| e.into_inner()));
+    for f in due {
+        // SAFETY: the address of a loaded library's `__v2_flush`, which is never unloaded.
+        let flush: unsafe extern "C" fn() = unsafe { std::mem::transmute::<usize, unsafe extern "C" fn()>(f) };
+        unsafe { flush() };
+    }
     if C_RUNTIME_DIRTY.swap(false, Ordering::Relaxed) {
         flush_c_runtime()?;
     }
     Ok(())
 }
+
+/// Compiled libraries whose `__v2_flush` is due (16.7's `NATIVE_DIRTY`), as addresses: the
+/// interrupt path flushes from another thread.
+static NATIVE_DIRTY: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
 /// Native calls since the last timed flush (`flush_due`).
 static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -289,9 +320,27 @@ pub fn call_native(f: &NativeFn, args: &[Value], named: bool) -> Exec<Value> {
             }
         }
     }
-    let cif = f.cif.get_or_init(|| Cif::new(sig.params.iter().map(|p| ffi_type(p.ty)), ffi_type(sig.ret)));
-    let ffi_args: Vec<Arg<'_>> = slots.iter().map(Slot::arg).collect();
+    // A compiled export's trailing `char** v2_err` (15.4).
+    let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
+    let err_ptr: *mut *mut std::ffi::c_char = &mut err;
+    let cif = f.cif.get_or_init(|| {
+        let mut types: Vec<Type> = sig.params.iter().map(|p| ffi_type(p.ty)).collect();
+        if sig.err_slot {
+            types.push(Type::pointer());
+        }
+        Cif::new(types, ffi_type(sig.ret))
+    });
+    let mut ffi_args: Vec<Arg<'_>> = slots.iter().map(Slot::arg).collect();
+    if sig.err_slot {
+        ffi_args.push(arg(&err_ptr));
+    }
     C_RUNTIME_DIRTY.store(true, Ordering::Relaxed);
+    if let Some(c) = &f.compiled {
+        let mut due = NATIVE_DIRTY.lock().unwrap_or_else(|e| e.into_inner());
+        if !due.contains(&(c.flush as usize)) {
+            due.push(c.flush as usize);
+        }
+    }
     let code = CodePtr(f.code);
     // SAFETY: the declaration says how to call the function, and `extern` is trusted (DOCS 16):
     // a wrong declaration is the author's to fix. The arguments live in `slots` and `strings`
@@ -307,7 +356,16 @@ pub fn call_native(f: &NativeFn, args: &[Value], named: bool) -> Exec<Value> {
             CType::Int { size, signed } => int_result(cif.call::<u64>(code, &ffi_args), size, signed, &sig.name)?,
             CType::F32 => Value::Float(f64::from(cif.call::<f32>(code, &ffi_args))),
             CType::F64 => Value::Float(cif.call::<f64>(code, &ffi_args)),
-            CType::Str | CType::OwnedStr => str_result(cif.call::<*mut c_void>(code, &ffi_args), &sig.name)?,
+            CType::Str => str_result(cif.call::<*mut c_void>(code, &ffi_args), &sig.name)?,
+            // Copied, then given back to the library's own `free`, also when it isn't UTF-8 (15.4).
+            CType::OwnedStr => {
+                let p = cif.call::<*mut c_void>(code, &ffi_args);
+                let r = str_result(p, &sig.name);
+                if let (Some(c), false) = (&f.compiled, p.is_null()) {
+                    (c.free)(p.cast());
+                }
+                r?
+            }
             CType::Ptr => {
                 let p = cif.call::<*mut c_void>(code, &ffi_args);
                 if p.is_null() {
@@ -320,7 +378,31 @@ pub fn call_native(f: &NativeFn, args: &[Value], named: bool) -> Exec<Value> {
     };
     drop(ffi_args);
     drop(strings);
+    if !err.is_null() {
+        // SAFETY: a NUL-terminated string the library made (15.4), given back to its own free.
+        let text = unsafe { CStr::from_ptr(err) }.to_string_lossy().into_owned();
+        if let Some(c) = &f.compiled {
+            unsafe { (c.free)(err) };
+        }
+        return Err(slot_error(&text, f.label()));
+    }
     Ok(result)
+}
+
+/// The error slot's `TYPE "\n" LINE "\n" MESSAGE` as a V2 error (15.4): `V2:Kind` names a V2
+/// kind; anything else is a ForeignError of the block's language.
+fn slot_error(text: &str, lang: &str) -> crate::runtime::error::Flow {
+    let mut parts = text.splitn(3, '\n');
+    let ty = parts.next().unwrap_or_default();
+    let _line = parts.next();
+    let message = parts.next().unwrap_or_default();
+    if let Some(kind) = ty.strip_prefix("V2:") {
+        return crate::runtime::error::Flow::Error(Rc::new(crate::runtime::error::ErrorValue::new(kind, message)));
+    }
+    let mut e = crate::runtime::error::ErrorValue::new("ForeignError", message);
+    e.lang = Some(lang.into());
+    e.foreign_type = Some(ty.into());
+    crate::runtime::error::Flow::Error(Rc::new(e))
 }
 
 /// An integer result, truncated or sign-extended to its declared size (16.7).

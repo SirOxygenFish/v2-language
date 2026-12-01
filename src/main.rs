@@ -235,10 +235,7 @@ fn run(command: Command) -> i32 {
                 Err(code) => code,
             }
         }
-        Command::CacheClean => {
-            stderrln!("v2: `v2 cache clean` is not implemented yet in this build");
-            EXIT_USAGE
-        }
+        Command::CacheClean => build::cache::clean(),
         Command::Help | Command::Version => unreachable!("handled in main"),
     }
 }

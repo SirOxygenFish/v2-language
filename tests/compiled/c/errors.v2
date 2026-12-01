@@ -1,0 +1,59 @@
+// requires: c
+// INTERNALS 15.2, 15.5, 15.7: what a C block gets wrong. Compiler messages differ between gcc and
+// clang, so the test reads positions and kinds, not their words.
+try {
+    @c bad {
+        int twice(int x) {
+            return x * y;
+        }
+        @export { twice }
+    }
+} catch (e) {
+    print(e.type, e.line, e.message.starts_with("block 'bad' failed to compile: "))
+    let d = e.data.diagnostics[0]
+    print(d.line, d.severity, d.file, type(e.data.output))
+}
+// Reached again: stored, not built again (12.1).
+for i in 0..2 {
+    try {
+        @c again {
+            int f(void) { return nope; }
+            @export { f }
+        }
+    } catch (e) {
+        print(e.type, e.message.starts_with("block 'again' failed"))
+    }
+}
+try {
+    @c p {
+        int f(int* p) { return 0; }
+        @export { f }
+    }
+} catch (e) {
+    print(e.type, e.line, e.message)
+}
+try {
+    @c q {
+        int f(void) { return 0; }
+        @export { g }
+    }
+} catch (e) {
+    print(e.type, e.line, e.message)
+}
+try {
+    @c {
+        int helper(void) { return 1; }
+        printf("%d", helper());
+    }
+} catch (e) {
+    print(e.type, e.message)
+}
+try {
+    @c r {
+        @import { mean } from py.statistics
+        double f(double x) { return x; }
+        @export { f }
+    }
+} catch (e) {
+    print(e.type, e.line, e.message)
+}

@@ -1,0 +1,48 @@
+// requires: c
+// DOCS 11.1-11.3: a definition block's functions, called from V2 with the types of 11.2;
+// statics keep their values between calls.
+@c lib {
+    #include <string.h>
+    #include <stdlib.h>
+    #include <ctype.h>
+    static int counter = 0;
+    int bump(void) { return ++counter; }
+    double half(double x) { return x / 2; }
+    float third(float x) { return x / 3; }
+    bool is_even(long long n) { return n % 2 == 0; }
+    unsigned char low_byte(int x) { return (unsigned char)(x & 0xff); }
+    int8_t negate8(int8_t x) { return -x; }
+    uint64_t big(void) { return 9007199254740993ULL; }
+    size_t length(const char* s) { return s ? strlen(s) : 0; }
+    const char* greeting(void) { return "hello"; }
+    char* shout(const char* s) {
+        size_t n = strlen(s);
+        char* out = malloc(n + 1);
+        for (size_t i = 0; i < n; i++) out[i] = (char)toupper((unsigned char)s[i]);
+        out[n] = 0;
+        return out;
+    }
+    void nothing(void) { }
+    @export { bump, half, third, is_even, low_byte, negate8, big, length, greeting, shout, nothing }
+}
+@import { bump, half, third, is_even, low_byte, negate8, big, length, greeting, shout, nothing } from lib
+bump(); bump()
+print(bump())
+print(half(5), half(4), third(1.5))
+print(is_even(10), is_even(7))
+print(low_byte(4660), negate8(5))
+print(big())
+print(length("héllo"), length(null))
+print(greeting(), shout("abc"))
+print(nothing())
+print(type(half), str(half))
+try {
+    low_byte(1.5)
+} catch (e) {
+    print(e.type)
+}
+try {
+    half(x: 1)
+} catch (e) {
+    print(e.type, e.message)
+}

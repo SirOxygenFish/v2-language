@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
@@ -815,6 +815,8 @@ pub struct Spawn<'a> {
     /// Windows: the last argument goes on the command line as written, not quoted, as cmd.exe
     /// reads the command after `/c` (`exec`, 5.10).
     pub raw_tail: bool,
+    /// The child's working folder; `None` is V2's (a compiler runs in its build folder, 15.7).
+    pub cwd: Option<&'a Path>,
 }
 
 /// How a child ended: an exit code, or (Unix) the signal that killed it.
@@ -1391,6 +1393,9 @@ impl ChildProc {
             return Err(SpawnError { message: format!("could not start '{}': {reason}", program.to_string_lossy()), reason, code: None, short: None });
         }
         let mut cmd = Command::new(started);
+        if let Some(dir) = s.cwd {
+            cmd.current_dir(dir);
+        }
         // `ls: cannot access …` as from a shell, not `/usr/bin/ls: …`; Windows's command line
         // starts with the path either way.
         #[cfg(unix)]
@@ -1755,8 +1760,25 @@ pub fn run_captured_as(
     input: Option<Vec<u8>>,
     raw_tail: bool,
 ) -> Result<Captured, SpawnError> {
+    run_captured_full(argv, arg0, None, env, limit, input, raw_tail)
+}
+
+/// `run_captured` in the folder `cwd`, stdin null: a compiler in its build folder (15.7).
+pub fn run_captured_in(argv: &[OsString], cwd: &Path, env: &[(OsString, OsString)], limit: Option<Duration>) -> Result<Captured, SpawnError> {
+    run_captured_full(argv, None, Some(cwd), env, limit, None, false)
+}
+
+fn run_captured_full(
+    argv: &[OsString],
+    arg0: Option<&std::ffi::OsStr>,
+    cwd: Option<&Path>,
+    env: &[(OsString, OsString)],
+    limit: Option<Duration>,
+    input: Option<Vec<u8>>,
+    raw_tail: bool,
+) -> Result<Captured, SpawnError> {
     let stdin = if input.is_some() { Pipe::Piped } else { Pipe::Null };
-    let mut child = ChildProc::spawn_as(&Spawn { argv, env, stdin, stdout: Pipe::Piped, stderr: Pipe::Piped, remove: &[], keep: &[], raw_tail }, arg0)?;
+    let mut child = ChildProc::spawn_as(&Spawn { argv, env, stdin, stdout: Pipe::Piped, stderr: Pipe::Piped, remove: &[], keep: &[], raw_tail, cwd }, arg0)?;
     // A child that exits without reading gets a write error here, which is not the caller's.
     let feed = input.zip(child.take_stdin()).map(|(bytes, mut pipe)| {
         spawn_helper(std::thread::Builder::new(), move || {
@@ -1940,7 +1962,7 @@ pub(crate) mod tests {
     fn a_worker_parks_once_per_idle_period() {
         // 8.8, on the bookkeeping alone: a real `Watch` is global and its clock is real.
         let (argv, env) = helper("sleep:20000");
-        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false }).unwrap();
+        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None }).unwrap();
         let kill = child.kill_handle();
         let after = Duration::from_secs(10);
         let t0 = Instant::now();
@@ -2058,7 +2080,7 @@ pub(crate) mod tests {
             // A host killed with no exit path: its children must die with it (6.5, 8.3).
             "owner" => {
                 let (argv, env) = helper(&format!("late:{arg}"));
-                let _child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false }).unwrap();
+                let _child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None }).unwrap();
                 wait_for(&started(arg));
                 writeln!(out, "ready").unwrap();
                 out.flush().unwrap();
@@ -2068,7 +2090,7 @@ pub(crate) mod tests {
             "spawn_after_interrupt" => {
                 INTERRUPTED.store(true, Ordering::SeqCst);
                 let (argv, env) = helper(&format!("late:{arg}"));
-                let _ = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false });
+                let _ = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None });
                 writeln!(out, "spawned").unwrap();
             }
             // Leave a grandchild holding stdout, then exit at once.
@@ -2091,7 +2113,7 @@ pub(crate) mod tests {
                 set_run_dir(dir.clone());
                 let (argv, env) = helper(&format!("grandchild:{marker}"));
                 // The child's cwd is the run dir (as a compiler's would be); the host's is not.
-                let mut child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Piped, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false }).unwrap();
+                let mut child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Piped, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None }).unwrap();
                 std::env::set_current_dir(std::env::temp_dir()).unwrap();
                 wait_ready(&mut child.take_stdout().unwrap());
                 Watchdog::start();
@@ -2296,7 +2318,7 @@ pub(crate) mod tests {
         let junk = folder.join("clang-cl-like.exe");
         std::fs::write(&junk, "not a program").unwrap();
         let argv = [junk.clone().into_os_string()];
-        let Err(e) = ChildProc::spawn(&Spawn { argv: &argv, env: &[], stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false }) else {
+        let Err(e) = ChildProc::spawn(&Spawn { argv: &argv, env: &[], stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None }) else {
             panic!("a text file started")
         };
         assert!(e.message.starts_with(&format!("could not start '{}': ", junk.display())), "{}", e.message);
@@ -2399,7 +2421,7 @@ pub(crate) mod tests {
         // A session reads its worker's stdout to EOF (8.5): when the worker exits but a
         // grandchild still holds the pipe, the watchdog's exited check kills the tree.
         let (argv, env) = helper("holder");
-        let mut child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Piped, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false })
+        let mut child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Piped, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None })
             .expect("spawn");
         let timer = push_timer(None, child.kill_handle());
         let start = Instant::now();
@@ -2459,7 +2481,7 @@ pub(crate) mod tests {
         let spawn = |name: &str| {
             let marker = dir.join(name);
             let (argv, env) = helper(&format!("grandchild:{}", marker.display()));
-            let mut c = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Piped, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false })
+            let mut c = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Piped, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None })
                 .expect("spawn");
             wait_ready(&mut c.take_stdout().unwrap());
             (c, marker)
@@ -2480,7 +2502,7 @@ pub(crate) mod tests {
     fn dropped_timers_and_reaped_children_leave_no_state() {
         let _serial = crate::engines::process::tests::serial();
         let (argv, env) = helper("sleep:20000");
-        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false })
+        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None })
             .expect("spawn");
         let reg = child.reg;
         assert!(lock().children.iter().any(|(id, _)| *id == reg), "registered for the interrupt path");
@@ -2502,7 +2524,7 @@ pub(crate) mod tests {
         let _serial = crate::engines::process::tests::serial();
         // A session reaps a dead worker while its request still holds the timer (8.5, 8.6).
         let (argv, env) = helper("exit:0");
-        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false })
+        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None })
             .expect("spawn");
         child.wait_exit();
         let timer = push_timer(Some(Duration::from_millis(200)), child.kill_handle());
@@ -2517,7 +2539,7 @@ pub(crate) mod tests {
     fn a_paused_timer_fires_only_after_resume() {
         let _serial = crate::engines::process::tests::serial();
         let (argv, env) = helper("sleep:20000");
-        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false })
+        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None })
             .expect("spawn");
         let timer = push_timer(Some(Duration::from_millis(300)), child.kill_handle());
         timer.pause();
@@ -2595,7 +2617,7 @@ pub(crate) mod tests {
     #[test]
     fn a_killed_child_reports_its_signal() {
         let (argv, env) = helper("sleep:20000");
-        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false })
+        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None })
             .expect("spawn");
         child.kill_tree();
         let killed = ExitInfo { code: None, signal: Some(libc::SIGKILL) };
@@ -2610,7 +2632,7 @@ pub(crate) mod tests {
         let bad = temp("bad").join("not-a-program.exe");
         std::fs::write(&bad, b"").unwrap();
         let argv = [bad.into_os_string()];
-        let e = ChildProc::spawn(&Spawn { argv: &argv, env: &[], stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false })
+        let e = ChildProc::spawn(&Spawn { argv: &argv, env: &[], stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None })
             .err()
             .expect("an error");
         assert!(e.message.ends_with(" (not a valid program for this machine)") && !e.message.contains("%1"), "{e:?}");
@@ -2625,7 +2647,7 @@ pub(crate) mod tests {
         let _serial = crate::engines::process::tests::serial();
         // In this child's job, not just in some job (the test runner may be in one already).
         let (argv, env) = helper("sleep:5000");
-        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false })
+        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None })
             .expect("spawn");
         let kill = child.kill_handle();
         let mut in_job = 0;

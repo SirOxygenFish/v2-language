@@ -1,1 +1,257 @@
-//! C blocks (INTERNALS ch. 15).
+//! C blocks: signature extraction and the export table (INTERNALS 15.2, 15.3).
+//!
+//! Text analysis only, no toolchain: the body is scanned at depth 0 for definition heads, each
+//! read with `cdecl::parse_definition_head`, then lowered to what a compiled export can take.
+
+use crate::ffi::cdecl::{self, Dialect, Tok, CT};
+use crate::ffi::types::{CType, Sig};
+
+/// A top-level function definition found in a block's body (15.3).
+#[derive(Debug)]
+pub struct Def {
+    pub name: String,
+    /// The head read by cdecl, or why it couldn't be.
+    pub head: Result<Sig, String>,
+    pub is_static: bool,
+    pub is_inline: bool,
+}
+
+/// Words that start a statement, never a definition head (15.3).
+const STATEMENTS: &[&str] = &["if", "else", "for", "while", "do", "switch", "return", "try", "catch"];
+
+/// Attribute groups and calling conventions, left out when judging a head (15.3).
+const ATTRIBUTE_CALLS: &[&str] = &["__declspec", "__attribute__", "alignas", "_Alignas"];
+const CALLCONV: &[&str] = &["__cdecl", "_cdecl", "__stdcall", "_stdcall", "__fastcall", "_fastcall", "WINAPI", "WINAPIV", "APIENTRY", "CALLBACK"];
+
+/// Every top-level function definition of `body`, in order (15.3).
+pub fn definitions(body: &str) -> Vec<Def> {
+    let toks = cdecl::tokenize(body);
+    let mut defs = Vec::new();
+    let mut head: Option<usize> = None;
+    let mut paren = 0usize;
+    let mut i = 0;
+    while i < toks.len() {
+        match toks[i].kind {
+            CT::Preproc => {
+                head = None;
+                paren = 0;
+            }
+            CT::Punct(';') if paren == 0 => head = None,
+            CT::Punct('{') if paren == 0 => {
+                if let Some(start) = head {
+                    if let Some(def) = definition(body, &toks[start..i]) {
+                        defs.push(def);
+                    }
+                }
+                // The body, a statement block, or a struct's or namespace's contents: skipped.
+                let mut depth = 0usize;
+                while i < toks.len() {
+                    match toks[i].kind {
+                        CT::Punct('{') => depth += 1,
+                        CT::Punct('}') => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                head = None;
+                paren = 0;
+            }
+            CT::Punct('}') if paren == 0 => head = None,
+            kind => {
+                head.get_or_insert(i);
+                match kind {
+                    CT::Punct('(') => paren += 1,
+                    CT::Punct(')') => paren = paren.saturating_sub(1),
+                    _ => {}
+                }
+            }
+        }
+        i += 1;
+    }
+    defs
+}
+
+/// `head` (the tokens before a depth-0 `{`) as a definition head, if it is one (15.3).
+fn definition(body: &str, head: &[Tok<'_>]) -> Option<Def> {
+    if let Some(CT::Ident(first)) = head.first().map(|t| t.kind) {
+        if STATEMENTS.contains(&first) {
+            return None;
+        }
+    }
+    // The head without attribute groups and calling conventions.
+    let mut kept: Vec<&Tok<'_>> = Vec::new();
+    let mut i = 0;
+    while i < head.len() {
+        match head[i].kind {
+            CT::Ident(w) if ATTRIBUTE_CALLS.contains(&w) && matches!(head.get(i + 1).map(|t| t.kind), Some(CT::Punct('('))) => {
+                i = after_group(head, i + 1);
+                continue;
+            }
+            CT::Ident(w) if CALLCONV.contains(&w) => {}
+            _ => kept.push(&head[i]),
+        }
+        i += 1;
+    }
+    let mut depth = 0usize;
+    let mut open = None;
+    for (k, t) in kept.iter().enumerate() {
+        match t.kind {
+            CT::Punct('(') => {
+                if depth == 0 && open.is_none() {
+                    open = Some(k);
+                }
+                depth += 1;
+            }
+            CT::Punct(')') => depth = depth.saturating_sub(1),
+            // An initializer: not a function.
+            CT::Punct('=') if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    let open = open?;
+    // The name just before the first `(`, with something (a return type) before it.
+    if open < 2 {
+        return None;
+    }
+    let CT::Ident(name) = kept[open - 1].kind else { return None };
+    if cdecl::C_KEYWORDS.contains(&name) || cdecl::INT_WORDS.contains(&name) || matches!(name, "void" | "struct" | "union" | "enum" | "sizeof") {
+        return None;
+    }
+    let words = |w: &[&str]| kept[..open].iter().any(|t| matches!(t.kind, CT::Ident(x) if w.contains(&x)));
+    let text = &body[head[0].lo..head[head.len() - 1].hi];
+    let head = cdecl::parse_definition_head(text, Dialect::C).map_err(|e| e.message);
+    Some(Def { name: name.to_string(), head, is_static: words(&["static"]), is_inline: words(&["inline", "__inline", "__inline__"]) })
+}
+
+/// The index after the parenthesized group that starts at `open`.
+fn after_group(toks: &[Tok<'_>], open: usize) -> usize {
+    let mut depth = 0usize;
+    for (k, t) in toks.iter().enumerate().skip(open) {
+        match t.kind {
+            CT::Punct('(') => depth += 1,
+            CT::Punct(')') => {
+                depth -= 1;
+                if depth == 0 {
+                    return k + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    toks.len()
+}
+
+/// A head as a compiled export can take it (15.3's table), or why not: `parameter 1 has
+/// unsupported type int*`.
+pub fn lower(mut sig: Sig) -> Result<Sig, String> {
+    for (i, p) in sig.params.iter().enumerate() {
+        if p.ty == CType::Ptr {
+            return Err(format!("parameter {} has unsupported type {}", i + 1, p.spelling));
+        }
+    }
+    if sig.ret == CType::Ptr {
+        // A `char*` result: copied, then freed with the library's own free (15.4).
+        if sig.ret_spelling.split_whitespace().collect::<String>() == "char*" {
+            sig.ret = CType::OwnedStr;
+        } else {
+            return Err(format!("the result has unsupported type {}", sig.ret_spelling));
+        }
+    }
+    sig.err_slot = true;
+    Ok(sig)
+}
+
+/// Why `@export { * }` leaves a function out, or `None` when it exports it (15.2).
+pub fn star_skip(defs: &[&Def]) -> Option<String> {
+    let first = defs[0];
+    if first.name == "main" {
+        return Some("it is main".into());
+    }
+    if defs.iter().any(|d| d.is_static) {
+        return Some("it is static".into());
+    }
+    if defs.iter().any(|d| d.is_inline) {
+        return Some("it is inline".into());
+    }
+    match lowered(defs) {
+        Ok(_) => None,
+        Err(Unexportable::Unreadable) => Some("its signature cannot be read".into()),
+        Err(Unexportable::Several) => Some("it has several definitions".into()),
+        Err(Unexportable::Type(why)) => Some(why),
+    }
+}
+
+/// Why a function can't be exported (15.2's columns).
+pub enum Unexportable {
+    Unreadable,
+    Several,
+    /// `parameter 1 has unsupported type int*`.
+    Type(String),
+}
+
+/// The one lowered signature of a function's definitions: definitions under `#if`/`#else` with
+/// identical lowered signatures count as one (15.2).
+pub fn lowered(defs: &[&Def]) -> Result<Sig, Unexportable> {
+    let mut sigs = Vec::new();
+    for d in defs {
+        let Ok(sig) = &d.head else { return Err(Unexportable::Unreadable) };
+        sigs.push(lower(sig.clone()).map_err(Unexportable::Type)?);
+    }
+    let first = sigs.remove(0);
+    let same = |s: &Sig| s.ret == first.ret && s.params.len() == first.params.len() && s.params.iter().zip(&first.params).all(|(a, b)| a.ty == b.ty);
+    if !sigs.iter().all(same) {
+        return Err(Unexportable::Several);
+    }
+    Ok(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(body: &str) -> Vec<String> {
+        definitions(body).into_iter().map(|d| d.name).collect()
+    }
+
+    #[test]
+    fn heads_at_depth_zero_only() {
+        // 15.3: prototypes, globals, structs, statements and initializers are not heads; bodies
+        // and the contents of braces are skipped.
+        let body = "#include <math.h>\n#define TWICE(x) \\\n  ((x) * 2)\nint table[3] = {1, 2, 3};\nstruct point { int x; int y; };\nint proto(int a);\nstatic double hypot3(double x, double y, double z) {\n    if (x > 0) { return 1; }\n    for (int i = 0; i < 3; i++) { }\n    return sqrt(x * x + y * y + z * z);\n}\n__attribute__((noinline)) int __cdecl twice(int x) { return 2 * x; }\nconst char* name(void) { return \"}\"; }\nchar c = '{';\nint main(void) { return 0; }\n";
+        assert_eq!(names(body), ["hypot3", "twice", "name", "main"]);
+        let defs = definitions(body);
+        assert!(defs[0].is_static && !defs[1].is_static && !defs[0].is_inline);
+        assert_eq!(defs[0].head.as_ref().unwrap().params.len(), 3);
+        // A statement block at the top level of a program (no main) is no head.
+        assert!(names("if (1) { printf(\"x\"); }\nfor (;;) { break; }\nwhile (0) { }\n").is_empty());
+    }
+
+    #[test]
+    fn lowering_follows_the_table() {
+        let one = |body: &str| definitions(body).remove(0).head.unwrap();
+        assert!(lower(one("double f(double x) { }")).is_ok_and(|s| s.err_slot));
+        assert!(lower(one("const char* f(const char* s) { }")).is_ok_and(|s| s.ret == CType::Str && s.params[0].ty == CType::Str));
+        assert!(lower(one("char* f(void) { }")).is_ok_and(|s| s.ret == CType::OwnedStr));
+        assert_eq!(lower(one("int f(int* p) { }")).err().unwrap(), "parameter 1 has unsupported type int*");
+        assert_eq!(lower(one("int* f(void) { }")).err().unwrap(), "the result has unsupported type int*");
+        assert_eq!(lower(one("void f(int a, char* buf) { }")).err().unwrap(), "parameter 2 has unsupported type char*");
+    }
+
+    #[test]
+    fn what_star_leaves_out() {
+        let defs = definitions("static int s(void) { }\ninline int i(void) { }\nint main(void) { }\nint p(int* x) { }\n#ifdef A\nint two(int a) { }\n#else\nint two(double a) { }\n#endif\n#ifdef B\nint same(int a) { }\n#else\nint same(int b) { }\n#endif\nint ok(int a) { }\n");
+        let reason = |name: &str| star_skip(&defs.iter().filter(|d| d.name == name).collect::<Vec<_>>());
+        assert_eq!(reason("s").as_deref(), Some("it is static"));
+        assert_eq!(reason("i").as_deref(), Some("it is inline"));
+        assert_eq!(reason("main").as_deref(), Some("it is main"));
+        assert_eq!(reason("p").as_deref(), Some("parameter 1 has unsupported type int*"));
+        assert_eq!(reason("two").as_deref(), Some("it has several definitions"));
+        assert_eq!(reason("same"), None);
+        assert_eq!(reason("ok"), None);
+    }
+}

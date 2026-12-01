@@ -1,0 +1,12 @@
+// requires: c
+// R06 (INTERNALS 22.3), the C part: braces in a C block's strings, characters and comments
+// don't end it (4.2), and a program's output is its value (DOCS 11.4).
+let v = @c { char c = '{'; printf("%c", c); }
+print(v)
+print(@c { printf("%s", "}{"); })
+let w = @c {
+    /* a } in a comment */
+    const char* s = "}";   // and one in a line comment: }
+    printf("%s%c", s, '}');
+}
+print(w)

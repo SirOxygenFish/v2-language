@@ -1,7 +1,7 @@
 //! EngineSpec and the built-in engine table (INTERNALS 7.1, 7.2).
 //!
 //! Phase 1 registers py, js and ts; c, cpp and rust join with their toolchains in Phase 2
-//! (ROADMAP rule 2). Scanning profiles are not here: the lexer takes them from the static table
+//! (ROADMAP rule 2): c from 2.3, on Linux until Phase 2's platform step brings Windows and macOS. Scanning profiles are not here: the lexer takes them from the static table
 //! in `syntax::scan` (3.8), which a test keeps in step with this one.
 
 use std::fmt;
@@ -42,6 +42,9 @@ pub enum VersionPattern {
     /// java: `^\S+ (\d+)(?:\.(\d+))?(?:\.(\d+))?` on the first line (`openjdk 21 2023-09-19` is
     /// 21.0.0) (7.7).
     Java,
+    /// cc, gcc, clang: the first `(\d+)\.(\d+)(?:\.(\d+))?` of the first line (`cc (GCC) 13.2.1
+    /// 20230801`, `Ubuntu clang version 18.1.3`) (7.7).
+    Cc,
 }
 
 /// `(\d+)(?:\.(\d+))?(?:\.(\d+))?` at the start of `s`, a missing part 0; `need_dot`: the
@@ -96,6 +99,7 @@ impl VersionPattern {
                 let (_, rest) = first.split_once(' ')?;
                 up_to_three(rest, false)
             }
+            VersionPattern::Cc => VersionPattern::Generic.find(output.lines().next()?),
         }
     }
 
@@ -106,6 +110,7 @@ impl VersionPattern {
             VersionPattern::Node => "node",
             VersionPattern::Generic => "generic",
             VersionPattern::Java => "java",
+            VersionPattern::Cc => "cc",
         }
     }
 }
@@ -115,6 +120,8 @@ impl VersionPattern {
 pub enum EngineKind {
     Bridged,
     Run,
+    /// Built into a native library or a program (ch. 15).
+    Compiled,
 }
 
 /// A built-in engine (7.1; the fields Phase 1 uses).
@@ -204,8 +211,34 @@ pub fn builtins() -> Vec<EngineSpec> {
         },
     ]
     .into_iter()
+    .chain(compiled_builtins())
     .chain(run_builtins())
     .collect()
+}
+
+/// 7.2's Compiled rows: `c` (2.3). Linux only until Phase 2's platform step, which brings `cl` on
+/// Windows and macOS's Command Line Tools check (7.6); elsewhere `@c` keeps 7.3's later-phase
+/// message (`registry::later_language`).
+fn compiled_builtins() -> Vec<EngineSpec> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    vec![EngineSpec {
+        id: "c".into(),
+        kind: EngineKind::Compiled,
+        ext: None,
+        language: "C".into(),
+        aliases: Vec::new(),
+        session_of: None,
+        candidates: vec![strs(&["cc"]), strs(&["gcc"]), strs(&["clang"])],
+        fixed_args: Vec::new(),
+        env: Vec::new(),
+        // gcc 7; clang's 5 when the probe says clang (`min_for`).
+        min_version: Some(Version(7, 0, 0)),
+        probe: Some((strs(&["--version"]), VersionPattern::Cc)),
+        protocol_fds: false,
+        custom: None,
+    }]
 }
 
 /// One of 7.2's Run rows.
@@ -406,7 +439,14 @@ impl EngineSpec {
     /// Why version `v` can't be used (7.2), or `None` when it can: below the minimum, or a Node
     /// 23.0 or 23.1 (one Node rule for js and ts, since ts runs on the js engine).
     pub fn too_old(&self, v: Version) -> Option<String> {
-        let min = self.min_version?;
+        self.too_old_in(v, "")
+    }
+
+    /// `too_old`, with the probe's output: a C compiler that says it is clang is held to clang's
+    /// minimum, 5, not gcc's 7 (7.2, 7.7).
+    pub fn too_old_in(&self, v: Version, output: &str) -> Option<String> {
+        let clang = self.probe.as_ref().is_some_and(|(_, p)| *p == VersionPattern::Cc) && output.contains("clang");
+        let min = if clang { Version(5, 0, 0) } else { self.min_version? };
         if v < min {
             return Some(format!("too old: {v} < {}", min.short()));
         }
@@ -458,6 +498,12 @@ pub fn install_hint(id: &str) -> String {
         ("py", _) => {
             let (family, sudo) = this_linux();
             format!("{} (or https://www.python.org/downloads/)", package_line(family, sudo, "python3", "python3", None))
+        }
+        ("c" | "cpp", "windows") => "winget install -e --id Microsoft.VisualStudio.2022.BuildTools (workload \"Desktop development with C++\")".into(),
+        ("c" | "cpp", "macos") => "xcode-select --install".into(),
+        ("c" | "cpp", _) => {
+            let (family, sudo) = this_linux();
+            package_line(family, sudo, "build-essential", "gcc gcc-c++", None)
         }
         (_, "windows") => "winget install -e --id OpenJS.NodeJS.LTS (or https://nodejs.org), then open a new terminal".into(),
         (_, "macos") => "brew install node (or https://nodejs.org)".into(),
@@ -616,7 +662,9 @@ mod tests {
     fn builtin_rows() {
         let specs = builtins();
         let ids: Vec<&str> = specs.iter().map(|s| &*s.id).collect();
-        assert_eq!(ids, ["py", "js", "ts", "lua", "ruby", "go", "java", "zig", "cs"]);
+        // c is built on Linux (2.3); Windows and macOS get it at Phase 2's platform step.
+        let want: &[&str] = if cfg!(target_os = "linux") { &["py", "js", "ts", "c", "lua", "ruby", "go", "java", "zig", "cs"] } else { &["py", "js", "ts", "lua", "ruby", "go", "java", "zig", "cs"] };
+        assert_eq!(ids, want);
         // 7.2's Run rows: each one's temp-file extension and `{file}` in its fixed args.
         for s in specs.iter().filter(|s| s.kind == EngineKind::Run) {
             assert!(s.ext.is_some() && s.fixed_args.iter().any(|a| &**a == "{file}"), "{}", s.id);
