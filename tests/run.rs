@@ -7692,9 +7692,10 @@ fn doc_examples(text: &str, prefix: &str) -> Vec<(String, String)> {
 
 #[test]
 fn docs_examples_run_as_documented() {
-    // ROADMAP release gate: every runnable example of DOCS.md and README.md runs and prints what
-    // tests/docs/<key>.out says, written from the docs; tests/docs/skip.txt says why the others
-    // don't. An example in neither, or a file there naming no example, fails, so they can't drift.
+    // ROADMAP release gate: every runnable example of DOCS.md, README.md and llms.txt runs and
+    // prints what tests/docs/<key>.out says, written from the docs; tests/docs/skip.txt says why
+    // the others don't. An example in neither, or a file there naming no example, fails, so they
+    // can't drift.
     // Next to `<key>.out` (or `<key>.<os>.out`): `.args` (one per line), `.before` (V2 code put
     // before the example), `.uses` (`file key`: another example written as that file), and
     // fixtures/<key>/ (files copied next to it).
@@ -7702,6 +7703,7 @@ fn docs_examples_run_as_documented() {
     let dir = root.join("tests").join("docs");
     let mut examples = doc_examples(&std::fs::read_to_string(root.join("DOCS.md")).unwrap(), "");
     examples.extend(doc_examples(&std::fs::read_to_string(root.join("README.md")).unwrap(), "readme"));
+    examples.extend(doc_examples(&std::fs::read_to_string(root.join("llms.txt")).unwrap(), "llms"));
     let code_of: HashMap<&str, &str> = examples.iter().map(|(k, c)| (k.as_str(), c.as_str())).collect();
     let skip_text = std::fs::read_to_string(dir.join("skip.txt")).unwrap();
     let skips: Vec<&str> = skip_text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_whitespace().next()).collect();

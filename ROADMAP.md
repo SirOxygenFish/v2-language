@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 3 (custom engines) done ahead of Phase 2 and on `main`; CI green on Windows, Linux and the minimum versions |
-| **Next task** | When I say go: `llms.txt`, then Phase 2. A release with Phase 3 waits for my OK (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
-| **Last update** | 2026-12-01: roadmap brought up to date after Phase 3 landed (progress log) |
+| **Next task** | Phase 2, in its order: 2.2 `extern` first. A release with Phase 3 waits for my OK (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
+| **Last update** | 2026-12-01: `llms.txt` (progress log) |
 
 ## Rules
 
@@ -294,8 +294,9 @@ so CI, the minimum versions and macOS are proven on what exists.
       and `$v2` tag names are reserved, nothing more (§9.3, §10.3)
 - [x] 2026-11-12: `old/` removed, `v2-reboot` merged into `main`, tag
       `v0.1.0-alpha.1` (`v0.1.0` stays for the release after Phase 3), CI green on `main`
-- After the gate: `llms.txt`, a condensed spec of a few hundred lines for coding agents, its
-  examples run as tests like DOCS's
+- [x] After the gate: `llms.txt`, a condensed spec of a few hundred lines for coding agents, its
+      examples run as tests like DOCS's (`docs_examples_run_as_documented`, keys `llms-N`;
+      2026-12-01)
 
 ---
 
@@ -548,3 +549,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-11-26 | Shells out of the built-in run engines: `bash`/`sh`, `pwsh`/`powershell` and `cmd` were wrappers over what `exec` and V2 itself do, the parts that don't travel between systems (cmd Windows only, bash on Windows only through Git Bash, PowerShell rare elsewhere) and most of Phase 3's Windows special cases. A shell is one `define_engine` line, which DOCS 5 shows and their tags' EngineUnknown says. R58 is now the lua engine, the shell tags' message and doctor's rows. |
 | 2026-11-26 | Interpreter speed measured again on the new machine (release, Python 3.14): `fib(32)` 510-600 ms against Python's 168, the calls benchmark 240 against 149, a 10M loop 245 against 500. The instruction counts are close to Python's; V2 runs them slower because every value, reference count and borrow flag goes through memory. A prototype compiling function and loop bodies into closures was correct but gained only 9-16% on calls and lost 5-8% elsewhere, so it was set aside. The fix is a bytecode VM (Later); parked until I say go |
 | 2026-11-26 | Phase 3 landed on `main`: CI green on Windows, Linux and the minimum versions (the Windows job caught one test that compared the `v2.toml` path whole, and Windows shows its long form; it now compares the end). `main` fast-forwarded with IgorCielniak's commit kept, so pull request #2 shows merged; the work branches deleted. **Phase 3 complete.** No release yet |
+| 2026-12-01 | `llms.txt`: the language in about 350 lines for coding agents, written from DOCS (which wins where they differ): running, the host language, builtins, blocks, `@export`/`@import`, values and handles, errors, run and custom engines, `v2.toml`, and a table of Python and JavaScript habits with V2's form. Its seven examples run as tests beside DOCS's and README's (`llms-N`), outputs written from the docs. README links it. Phase 2 starts next |

@@ -786,6 +786,8 @@ how to build V2 and run its tests.
 
 - [DOCS.md](https://github.com/SirOxygenFish/v2-language/blob/main/DOCS.md): the language, from
   the first script to the cookbook
+- [llms.txt](https://github.com/SirOxygenFish/v2-language/blob/main/llms.txt): the language in a
+  few hundred lines, for coding agents (or a quick refresher)
 - [INTERNALS.md](https://github.com/SirOxygenFish/v2-language/blob/main/INTERNALS.md): how it
   works, for contributors
 - [ROADMAP.md](https://github.com/SirOxygenFish/v2-language/blob/main/ROADMAP.md): what's done and

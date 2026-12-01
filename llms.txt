@@ -1,0 +1,345 @@
+# V2
+
+> V2 is a small glue language: you write the orchestration in V2 and the heavy lifting in Python,
+> JavaScript or TypeScript blocks written in the same `.v2` file. Blocks share functions with
+> `@export`/`@import`, call each other and V2 back, and hand objects around as handles. The host
+> language is tiny on purpose. This file is a condensed spec for coding agents; DOCS.md is the full
+> one and wins where they differ.
+
+Built in this version: the host language, `@py`, `@js` and `@ts` blocks, `@export`/`@import` across
+them, Python and npm packages, handles, callbacks, errors across languages, the run engines (`@lua`,
+`@ruby`, `@go`, `@java`, `@zig`, `@cs`) and custom engines. Not built yet: compiled blocks (`@c`,
+`@cpp`, `@rust`; these tags raise `EngineUnknown`), `extern` (raises `Error: extern (native
+libraries) isn't in this version of V2 yet`) and `v2 cache clean`.
+
+## Running
+
+- `v2 file.v2 [args...]` runs a script top to bottom (no `main`); `args()` is the list of arguments.
+- `v2 check file.v2` checks V2 syntax of the file and its imports without running anything.
+- `v2 doctor` lists the engines V2 finds (Python 3.10+, Node.js 22.13+, not 23.0/23.1).
+- Exit codes: 0 ok; 1 uncaught error or SyntaxError; 2 usage or `v2.toml` error; 3 a needed engine
+  missing; 130 interrupted; 141 the output's reader went away; 101 a bug in V2.
+- No flags besides `--version` and `--help`; no REPL; scripts aren't read from standard input.
+
+## The host language
+
+```v2
+// line comment; /* block comment */; `;` is optional and joins statements on one line
+let names = ["ada", "grace", "linus"]
+let loud = names
+    .filter(func(s) => s != "linus")      // a line starting with `.` continues the last one
+    .map(func(s) => s.upper())
+print(loud)                               // ["ADA", "GRACE"]
+print(f"${len(names)} names, first ${names[0]}")
+
+const LIMIT = 3
+let total = 0
+for i in 0..LIMIT { total += i }          // 0, 1, 2: the end is excluded
+print(total, 7 / 2, div(7, 2), -7 % 3, 2 ** 10)
+print(null ?? "default", 1 == 1.0, [1, [2]] == [1, [2]])
+```
+
+- Values: `null`, `bool`, `int` (64-bit; overflow is a `ValueError`), `float`, `str` (immutable,
+  indexed by code point), `bytes` (`b"\x00"`), `list`, `dict` (string keys, insertion order),
+  `func`, `handle` (a live foreign object), `error`. `type(x)` gives the name as a string.
+- Falsy: `null`, `false`, `0`, `0.0`, `""`, `b""`, `[]`, `{}`. Every handle is truthy.
+- Lists and dicts are shared, not copied, on assignment and in calls; `.copy()` is shallow.
+- `let x = 1`, `let x` (null), `const X = 1`. Assigning an undeclared name is an error (no
+  accidental globals); declaring a name twice in one body is an error; inner bodies may shadow.
+  A loop body's `let i = i + 1` for an outer `i` is an error: write `i += 1`.
+- Operators, lowest first: `c ? a : b`; `??`; `||`; `&&`; `==` `!=`; `<` `>` `<=` `>=` `in`
+  `not in`; `+` `-`; `*` `/` `%`; unary `-` `!`; `**` (right-assoc); calls, `x[i]`, `x[a:b]`,
+  `x.y`, `x?.y`. `/` is always a float; `div(a, b)` is integer division (`//` starts a comment).
+  `%` follows the divisor's sign. `==` is deep; ints equal floats of the same value; other types
+  are never equal. Comparisons don't chain. `+` joins strs, lists or bytes, never str + number.
+- Strings: `"…"`, `'…'`, `r"C:\raw"`, `f"${expr}"` (`{x}` without `$` is a SyntaxError), `${x:.2f}`
+  is the only format. `"""` starts a multi-line string; its closing indentation is removed.
+  Escapes: `\n \t \r \\ \" \' \0 \$ \xNN \u{1F600}`; any other is a SyntaxError.
+- String methods: `upper lower trim split(sep = null) lines replace(old, new) starts_with
+  ends_with index_of encode`. bytes: `len`, index, slice, `decode()`, `hex()`.
+- List methods: `push(...items) pop(i = -1) insert(i, x) sort(key = null, reverse = false)
+  reverse() map(f) filter(f) join(sep) index_of(x) get(i, default = null) copy()`. `push`, `pop`,
+  `insert`, `sort` and `reverse` change the list (`sort` and `reverse` return `null`).
+- Dict methods: `keys() values() get(k, default = null) remove(k) copy()`. `d.key` and `d["key"]`
+  read (a missing key is a `KeyError`); a dict literal's bare word is a string key; `[expr]: v`
+  computes one. A function stored under a key wins over a dict method of that name.
+- `x += y` is `x = x + y`: on a list that makes a new list (use `push`); on a str it is cheap.
+- Control flow: `if c { } elif c { } else { }`, `while c { }`, `for x in xs { }`,
+  `for i, x in xs { }` (index and item), `for k, v in d { }`, `for ch in "text" { }`,
+  `for i in 0..n { }` (`a..b` only in a `for` head; elsewhere `range(a, b)`). `break`, `continue`.
+  Braces are required and `{` stays on the header's line. A loop walks a snapshot of its list.
+- Functions: `func f(a, b = 2, ...rest) { return … }`; anonymous `func(x) => x * 2` or
+  `func(x) { … }`. Named arguments: `f(1, b: 3)`. `...xs` spreads a list into arguments (no dict
+  spread). Named functions are hoisted in their body; closures capture variables, and each loop
+  iteration has its own. Missing, extra or unknown arguments are an `ArityError`.
+- There are no classes, structs, enums, `match`, destructuring, generators, async/await, type
+  annotations, tuples, sets, comprehensions, bitwise operators or `++`. Write that part in a block.
+
+```v2
+func greet(name, greeting = "Hello") {
+    return f"${greeting}, ${name}!"
+}
+print(greet("Ada"), greet("Grace", greeting: "Hi"))
+
+let user = {name: "Ada", "favorite number": 7}
+user.email = "ada@example.com"
+print(user.name, user["favorite number"], user.get("phone", "none"))
+for k, v in user { print(k, v) }
+
+func parse_port(text) {
+    let port = int(text)                  // a ValueError when text isn't a number
+    if port < 1 || port > 65535 {
+        throw error("ValueError", f"port out of range: ${port}")
+    }
+    return port
+}
+try {
+    parse_port("99999")
+} catch (e) {
+    print(e.type, "-", e.message)
+} finally {
+    print("done")
+}
+```
+
+### Errors
+
+- `error(type, message, data = null)` makes an error value; `throw e` raises it; `throw "text"` is
+  `throw error("Error", "text")`. `catch (e) { }` catches every error (test `e.type`); `catch { }`
+  without a name is fine; `finally` runs after both.
+- Fields: `e.type`, `e.message`, `e.file`, `e.line`, `e.col`, `e.trace` (innermost first),
+  `e.data`, `e.lang` (null, or the engine tag), `e.foreign_type`, `e.cause`, `e.hint`.
+- Types: `Error TypeError ValueError KeyError IndexError NameError ArityError IOError
+  RecursionError ImportError AssertionError`, and the engine ones: `EngineUnknown EngineNotFound
+  EngineCrashed EngineTimeout EngineExitError MarshalError BuildError ForeignError ProtocolError
+  FFILoadError`.
+- A SyntaxError is reported before anything runs and can't be caught in the same file. An uncaught
+  error prints `file:line:col: Type: message`, the source line, a caret and the stack, and exits 1.
+
+### Modules
+
+```text
+import "./util.v2" as util       // relative to this file; runs once; util is a dict of its names
+util.slug("Hello World")         // every top-level name not starting with _ is exported
+```
+
+Circular imports are an `ImportError`. A module's names are a snapshot taken when it finished
+running: export a function to read state that changes.
+
+### Builtins (the complete list)
+
+`print(...values, sep: " ", end: "\n", stderr: false)`, `input(prompt = "", echo: true)` (null at
+end of input), `len`, `type`, `str`, `int`, `float`, `bool`, `range(end)` / `range(start, end,
+step = 1)`, `min`, `max`, `sum`, `abs`, `round(x, digits = 0)` (ties to even), `div(a, b)`,
+`json_parse(text)`, `json_stringify(value, indent = null)`, `read_file(path, binary: false)`,
+`write_file(path, data, append: false)`, `exists`, `list_dir`, `make_dir`, `remove_file`,
+`script_dir()`, `exec(argv, input = null)` (no shell; returns `{code, stdout, stderr}`),
+`getenv(name, default = null)`, `args()`, `sleep(seconds)`, `time()`, `exit(code = 0)`,
+`error(type, message, data = null)`, `assert(cond, message = "assertion failed")`, `to_v2(h)`,
+`define_engine(tag, kind, command, …)`, `engine_available(tag)`.
+
+File paths are relative to the working directory; for a file next to the script write
+`f"${script_dir()}/data.csv"`. `~` and `$HOME` aren't expanded (use `getenv`). Anything else
+(dates, regex, HTTP, random numbers, math) comes from a block or an `@import`.
+
+## Blocks
+
+```text
+@tag [label] [(args)] { foreign code }
+```
+
+```v2
+let nums = [4, 8, 15, 16, 23, 42]
+@py(nums) { print("sum", sum(nums)) }          // a statement: prints, in program order
+let avg = @py(nums) { sum(nums) / len(nums) }  // an expression: Python's last expression
+let up = @js(name: "ada") { name.toUpperCase() }
+print(avg, up)
+```
+
+- Tags: `py` (`python`), `js` (`javascript`), `ts` (`typescript`; Node strips the types, nothing
+  checks them), the run engines, custom engines. Labels are unique per file.
+- The code goes to the other language as written, minus the common indentation. A multi-line
+  block's `{` ends the header line and its `}` starts a line of its own. For braces V2 can't match
+  (a regex like `/\{+/` in JS), use the fence form: three backticks after the header, closed by a
+  line holding only the same backticks.
+- `(args)` copies V2 values in as variables: `@py(nums)`, `@py(label: expr)`. Blocks can't see V2
+  variables otherwise, and V2 never pastes values into code.
+- A block used as a value: Python's last expression (null after an assignment, `def` or `import`;
+  an error after a `for`/`if`/`with`/`try` statement), JS's completion value (`undefined` → null;
+  an object literal needs parentheses: `@js { ({a: 1}) }`), a run engine's standard output minus
+  one trailing newline. Inside a larger expression a block needs parentheses: `(@py { 1 }) + 2`.
+- An **action block** (no `@export`) runs every time it is reached, in a fresh namespace. A
+  **definition block** (with `@export`) runs once and keeps its state; at a file's top level it
+  waits until its language is first needed, so its top-level output may come late or never.
+- Blocks of one language share one worker process, started on first need and kept until the end.
+  Blocks can't read standard input (read it in V2 and pass it in). In JS use `require(...)`, not
+  `import` statements; `process.exit()` and Python's `sys.exit()` raise instead of exiting.
+
+## Sharing functions: `@export` and `@import`
+
+```v2
+@py stats {
+    def spread(xs):
+        return max(xs) - min(xs)
+    def sort_by(items, key):
+        return sorted(items, key=key)
+    @export { spread, sort_by }
+}
+@import { spread, sort_by } from stats
+@import { mean } from py.statistics
+
+let people = [{name: "Ada", age: 36}, {name: "Grace", age: 84}, {name: "Linus", age: 21}]
+let ages = people.map(func(p) => p.age)
+print(spread(ages), mean(ages))
+print(sort_by(people, func(p) => p.age).map(func(p) => p.name))
+```
+
+- `@export { a, b }` on its own line inside a block; `@export { * }` exports every function (and
+  Python class) the block defines, not names starting with `_` or imported names. Constants can be
+  exported from py/js/ts blocks (copied when the block loads).
+- `@import { name [as alias], … } from SELECTOR`, where SELECTOR is `stats` (a label), `@py` (all
+  py blocks), `@py.stats`, `py.statistics` (a Python module, dotted names work), `js.lodash` (an npm
+  package or Node built-in; quote odd names: `js."date-fns"`, `js."./helpers.js"`), or `v2` (this
+  file's V2 functions; only inside blocks). A JS default export: `@import { "default" as dayjs }
+  from js.dayjs`. There is no `@import { * }`: list every name.
+- `@import py.numpy as np` (V2 code only) gives the whole module as a handle.
+- In V2 code an `@import` must come after the block it names. Imported names are constants.
+- Inside a block, `@import` brings in functions of other blocks, packages or V2 itself; they are
+  looked up when called. Calls are synchronous, nest up to 64 deep, cost about 0.1 ms a hop.
+
+```v2
+func log_line(msg) {
+    print(f"[log] ${msg}")
+}
+@py calc {
+    def square(x):
+        return x * x
+    @export { square }
+}
+@js report {
+    @import { square } from calc
+    @import { log_line } from v2
+    function summary(xs) {
+        log_line(`summarizing ${xs.length}`)
+        return xs.map(x => square(x))
+    }
+    @export { summary }
+}
+@import { summary } from report
+print(summary([1, 2, 3]))
+```
+
+- V2 functions passed to Python or JS are callables there (callbacks work). JS passes callbacks
+  every argument it has, and V2 functions ignore the extras; from Python extras are an
+  `ArityError`. Foreign code may call V2 only while V2 is waiting on that engine, on that thread.
+- Promises and coroutines are awaited. JS timers and servers run only while V2 waits on JS.
+
+## Values across languages
+
+- Copied: null, bool, int, float, str, bytes (Python `bytes`, JS `Buffer`), lists, dicts (string
+  keys), and functions (as callables). A whole-number JS number arrives as an int; a V2 int from
+  ±2^53 on is a `BigInt` in JS. One value is at most 64 MiB, nested at most 256 deep. Changes a
+  block makes to a copied list don't reach V2's list: return the new value.
+- Everything else arrives as a **handle**: attributes (`h.x`, `h.x = 1`), method calls with named
+  arguments for Python (`h.m(1, key: 2)`), calls `h(3)`, indexing `h[k]`, `len(h)`, `for x in h`,
+  `print`/`str(h)` (the foreign text form). No operators on handles (`TypeError`); `==` means the
+  same object. `to_v2(h)` makes plain data (sets become lists, objects use `to_dict()` or
+  `tolist()`), or raises `MarshalError` with a hint naming a block that can.
+- A handle works only in its own language (passing it to another is a `MarshalError`), except a
+  callable handle, which the other language gets as a function.
+
+```v2
+@import py.datetime as dt
+let d = dt.date(2024, 3, 9)
+print(d.year, d.isoformat(), type(d))
+print(d.replace(day: 30))
+let s = @py { {3, 1, 2} }                  // a set isn't plain data: a handle
+print(len(s), 2 in to_v2(s))
+```
+
+## Errors across languages
+
+```v2
+@py risky {
+    def ratio(a, b):
+        return a / b
+    @export { ratio }
+}
+@import { ratio } from risky
+try {
+    ratio(1, 0)
+} catch (e) {
+    print(e.type, e.foreign_type, e.lang)
+    print(e.message)
+}
+```
+
+A foreign exception is a `ForeignError` with `foreign_type` and `lang`; uncaught, its stack prints
+with `.v2` line numbers. A V2 error thrown in a callback reaches the foreign code as `V2Error`
+(`except V2Error as e`, `e instanceof V2Error`) and comes back to V2 with its own type.
+
+## Run engines and custom engines
+
+- Built-in run engines: `lua`, `ruby`, `go` (`go run`), `java`, `zig` (`zig run`), `cs` (`dotnet
+  run`). A run block is written to a temp file and run; its output prints, or is the block's value;
+  args arrive as environment variables `V2_ARG_<name>` (lists and dicts as JSON); a non-zero exit
+  is `EngineExitError` with `e.data.stderr`. No `@export`/`@import` in run blocks.
+- Shells aren't built in: declare one, `define_engine("sh", kind: "run", command: ["bash",
+  "{file}"])`, then `@sh { git status }`.
+- Custom engines: `[engines.<tag>]` in `v2.toml`, or `define_engine(tag, kind: "run" | "bridged",
+  command: [...], ext: …, startup_timeout: …, call_timeout: …)` at the top of the script. A `run`
+  command contains `{file}`. A `bridged` engine is an adapter that speaks VEP/1 (INTERNALS.md ch.
+  9-10, 17; checked with `examples/vep_check.rs`) and supports `@export`/`@import`.
+
+## `v2.toml`
+
+Found in the script's folder or a parent; that folder is the project root. All keys optional:
+
+```toml
+[python]
+venv = ".venv"                 # this venv's python and packages
+
+[engines.py]                   # also [engines.js] (ts uses it), [engines.lua], ...
+command = ["python3.12"]       # always an array; skips the search
+startup_timeout = 30           # seconds; 0 = no limit
+call_timeout = 0               # seconds per call; 0 = no limit
+
+[engines.perl]                 # a custom engine
+kind = "run"
+command = ["perl", "{file}"]
+ext = "pl"
+```
+
+`V2_ENGINE_<TAG>` (canonical tag, upper case) replaces an engine's program. Unknown keys are
+configuration errors (exit 2). Packages: install them with pip/uv/npm; V2 finds the venv, the
+`node_modules` folders from the script's folder up, and `.py` files next to the script
+(`py.helpers`); a JavaScript file of yours is imported by its path, `js."./helpers.js"`.
+
+## Habits that are wrong in V2
+
+| Python / JavaScript | V2 |
+| --- | --- |
+| `def f(x):`, `function f(x) {}` | `func f(x) { … }` |
+| `lambda x: x * 2`, `x => x * 2` | `func(x) => x * 2` |
+| `True`, `None`, `undefined` | `true`, `null` |
+| `and`, `or`, `not` | `&&`, `\|\|`, `!` |
+| `f"{x}"`, `` `${x}` `` | `f"${x}"` |
+| `else if` | `elif` |
+| `i++` | `i += 1` |
+| `a // b` | `div(a, b)` |
+| `f(x, key=1)` | `f(x, key: 1)` |
+| `f(**opts)` | name each argument, or `@py(f, opts) { f(**opts) }` |
+| `{**a, **b}`, `{...a, ...b}` | `let c = a.copy()`, then `for k, v in b { c[k] = v }` |
+| `for k, v in d.items()` | `for k, v in d` |
+| `raise ValueError("x")`, `throw new Error("x")` | `throw error("ValueError", "x")` |
+| `except E as e`, `catch (e: Error)` | `catch (e) { … }`, then test `e.type` |
+| `xs.append(x)`, `xs.length` | `xs.push(x)`, `len(xs)` |
+| `", ".join(xs)` | `xs.join(", ")` |
+| `print(x, file=sys.stderr)` | `print(x, stderr: true)` |
+| `sys.argv`, `process.argv` | `args()` |
+| `import os`, `import x from "x"` | `@import py.os as os`, `@import { "default" as x } from js.x` |
+| `import util` (a file of yours) | `import "./util.v2" as util` |
+| `x if c else y` | `c ? x : y` |
+| `[x * 2 for x in xs]` | `xs.map(func(x) => x * 2)` |
+| `${x:>8}`, `{x:.3e}` | `:.Nf` only; pad with `" " * n`, other formats in a block |
+| a `#!` first line | not allowed: run `v2 file.v2` |
