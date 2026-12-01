@@ -9445,6 +9445,46 @@ fn a_cached_c_block_needs_no_compiler_and_a_damaged_one_is_rebuilt() {
     let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
     assert_eq!((code, stdout.as_str()), (Some(0), "3.0\n"), "rebuilt: {stderr}");
     assert_ne!(std::fs::read(lib).unwrap(), vec![0u8; 4096], "the damaged library was replaced");
+    // The review of 2.3: other damage is rebuilt too. A library cut short (dlopen says `cannot
+    // read file data`, or maps past the end and dies of SIGBUS); one that loads but lacks V2's
+    // symbols (rebuilt and loaded fresh, not the stale image dlopen keeps for that path); an
+    // entry whose library is gone, build.log left.
+    let good = std::fs::read(lib).unwrap();
+    for cut in [100usize, 4000] {
+        std::fs::write(lib, &good[..cut]).unwrap();
+        let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
+        assert_eq!((code, stdout.as_str()), (Some(0), "3.0\n"), "cut to {cut} bytes: {stderr}");
+    }
+    std::fs::write(home.0.join("other.c"), "int unrelated(void) { return 1; }\n").unwrap();
+    let built = Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(lib).arg(home.0.join("other.c")).output().unwrap();
+    assert!(built.status.success());
+    let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "3.0\n"), "no V2 symbols: {stderr}");
+    std::fs::remove_file(lib).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "3.0\n"), "library gone: {stderr}");
+    assert!(lib.is_file(), "the entry has its library again");
+    std::fs::write(home.0.join("prog.v2"), "print(@c { printf(\"%d\", 6 * 7); })\n").unwrap();
+    let (_, stdout, _) = run_in_home(&home.0, &["prog.v2"], &[]);
+    assert_eq!(stdout, "42\n");
+    let prog = files_under(&build).into_iter().map(|(p, _, _)| p).find(|p| p.file_name().is_some_and(|n| n == "prog")).unwrap();
+    std::fs::remove_file(&prog).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["prog.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "42\n"), "program gone: {stderr}");
+}
+
+#[test]
+fn a_c_library_builds_in_a_folder_with_a_comma() {
+    // The review of 2.3: the rpath to the .v2 folder reaches the linker whole (`-Xlinker`, not
+    // `-Wl,`, which splits at commas).
+    if !needs("c", "a_c_library_builds_in_a_folder_with_a_comma") {
+        return;
+    }
+    let home = TempHome::new();
+    std::fs::create_dir_all(home.0.join("a,b")).unwrap();
+    std::fs::write(home.0.join("a,b").join("main.v2"), HYPOT3).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["a,b/main.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "3.0\n"), "{stderr}");
 }
 
 #[test]

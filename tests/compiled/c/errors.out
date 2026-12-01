@@ -6,3 +6,5 @@ BuildError 30 'f' can't be exported: parameter 1 has unsupported type int* — w
 ImportError 38 block 'q' exports 'g', but does not define it as a function
 BuildError @c block at errors.v2:44 defines functions but no main — write main yourself to use helper functions
 Error 53 @import inside compiled blocks isn't in this version of V2 yet
+BuildError true null null
+74 54

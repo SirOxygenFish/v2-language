@@ -133,17 +133,55 @@ pub fn temp_dir(root: &Path, k: &str) -> std::io::Result<PathBuf> {
 }
 
 /// The finished temp folder becomes entry `k`; if another builder's rename came first, theirs is
-/// kept and ours deleted. The entry's folder.
-pub fn commit(root: &Path, tmp: &Path, k: &str) -> std::io::Result<PathBuf> {
+/// kept and ours deleted. An entry without its artifact (only `build.log` left) is no entry: it
+/// is replaced. The entry's folder.
+pub fn commit(root: &Path, tmp: &Path, k: &str, artifact: &str) -> std::io::Result<PathBuf> {
     let entry = root.join(k);
-    match std::fs::rename(tmp, &entry) {
-        Ok(()) => Ok(entry),
-        Err(_) if entry.is_dir() => {
-            let _ = std::fs::remove_dir_all(tmp);
-            Ok(entry)
+    for _ in 0..2 {
+        match std::fs::rename(tmp, &entry) {
+            Ok(()) => return Ok(entry),
+            Err(_) if entry.join(artifact).is_file() => {
+                let _ = std::fs::remove_dir_all(tmp);
+                return Ok(entry);
+            }
+            Err(_) if entry.is_dir() => {
+                let _ = std::fs::remove_dir_all(&entry);
+            }
+            Err(e) => return Err(e),
         }
-        Err(e) => Err(e),
     }
+    std::fs::rename(tmp, &entry).map(|()| entry)
+}
+
+/// Whether an ELF file holds every byte its headers point at: a cached library cut short (a
+/// crash or a sync tool mid-write) would make `dlopen` fail with `cannot read file data`, or map
+/// pages past the end and die of SIGBUS, so it counts as damaged first (15.8). Not ELF, or not
+/// 64-bit little-endian: `true`, and `dlopen` says what it is.
+pub fn elf_complete(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else { return true };
+    if bytes.len() < 4 || &bytes[..4] != b"\x7fELF" {
+        return true;
+    }
+    if bytes.len() < 64 {
+        return false;
+    }
+    if bytes[4] != 2 || bytes[5] != 1 {
+        return true;
+    }
+    let u16_at = |o: usize| u16::from_le_bytes([bytes[o], bytes[o + 1]]) as u64;
+    let u64_at = |o: usize| bytes.get(o..o + 8).map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes")));
+    let len = bytes.len() as u64;
+    let (Some(phoff), Some(shoff)) = (u64_at(0x20), u64_at(0x28)) else { return false };
+    let (phentsize, phnum, shentsize, shnum) = (u16_at(0x36), u16_at(0x38), u16_at(0x3a), u16_at(0x3c));
+    let table_end = |off: u64, size: u64, n: u64| off.checked_add(size.saturating_mul(n));
+    if table_end(phoff, phentsize, phnum).is_none_or(|end| end > len) || table_end(shoff, shentsize, shnum).is_none_or(|end| end > len) {
+        return false;
+    }
+    (0..phnum).all(|i| {
+        let h = (phoff + i * phentsize) as usize;
+        let (Some(offset), Some(filesz)) = (u64_at(h + 8), u64_at(h + 0x20)) else { return false };
+        offset.checked_add(filesz).is_some_and(|end| end <= len)
+    })
 }
 
 /// `v2 cache clean` (19.4): everything under `~/.v2/cache/`, entry by entry, best effort; what

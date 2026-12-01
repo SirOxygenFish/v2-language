@@ -59,14 +59,39 @@ pub struct Artifact {
     exports: Vec<(Rc<str>, Sig)>,
 }
 
-/// One mapped compiler diagnostic (15.7).
+/// One compiler diagnostic (15.7): mapped to a `.v2` position, or kept verbatim (a system
+/// header's, a linker's), with no position.
 struct Diagnostic {
     span: Option<Span>,
-    file: String,
-    line: u32,
-    col: u32,
+    /// `None`: kept verbatim.
+    at: Option<(String, u32, u32)>,
     severity: String,
     message: String,
+}
+
+/// A line of compiler output that isn't about the block itself but is a diagnostic all the same,
+/// and its severity: another file's (`/usr/include/x.h:3:1: error: …`) or a linker's
+/// (`undefined reference to 'sqrt'`, `/usr/bin/ld: cannot find -lfoo`), kept verbatim (15.7).
+fn other_diagnostic(line: &str) -> Option<&'static str> {
+    if line.starts_with(char::is_whitespace) {
+        return None;
+    }
+    for (needle, severity) in [(": fatal error: ", "fatal error"), (": error: ", "error"), (": warning: ", "warning"), (": note: ", "note")] {
+        if line.contains(needle) {
+            return Some(severity);
+        }
+    }
+    let linker = ["undefined reference to", "multiple definition of", "ld: cannot find", "ld returned"];
+    linker.iter().any(|m| line.contains(m)).then_some("error")
+}
+
+/// A byte column of a body line (gcc and clang count bytes under `#line`) as a character column.
+fn char_col(line: &str, byte_col: u32) -> u32 {
+    let mut cut = (byte_col as usize).saturating_sub(1).min(line.len());
+    while !line.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    line[..cut].chars().count() as u32 + 1
 }
 
 fn raise_new(kind: &str, message: impl Into<Rc<str>>) -> Flow {
@@ -81,7 +106,8 @@ fn compile_args(library: bool, dir: &Path, flags: &[String]) -> Vec<String> {
     if library {
         args.extend(["-shared".into(), "-fPIC".into(), "-fvisibility=hidden".into(), "-Wl,--no-undefined".into()]);
         args.push(format!("-I{dir}"));
-        args.push(format!("-Wl,-rpath,{dir}"));
+        // Not `-Wl,-rpath,DIR`: -Wl splits at commas, and a folder's name may have one.
+        args.extend(["-Xlinker".into(), "-rpath".into(), "-Xlinker".into(), dir.clone()]);
     } else {
         args.push(format!("-I{dir}"));
     }
@@ -302,7 +328,7 @@ impl Interp {
                 }
             }
         }
-        if let Err(e) = cache::commit(root, &tmp, k) {
+        if let Err(e) = cache::commit(root, &tmp, k, name) {
             cleanup(&tmp);
             return Err(self.raise(io("cannot store it in the build cache", e), at));
         }
@@ -316,7 +342,12 @@ impl Interp {
         let display = self.sm.file(file).display.clone();
         let mut diags: Vec<Diagnostic> = Vec::new();
         for line in output.lines() {
-            let Some((generated, n, col, severity, message)) = parse_gcc_line(line) else { continue };
+            let Some((generated, n, col, severity, message)) = parse_gcc_line(line) else {
+                if let Some(severity) = other_diagnostic(line) {
+                    diags.push(Diagnostic { span: None, at: None, severity: severity.to_string(), message: line.trim_end().to_string() });
+                }
+                continue;
+            };
             let (span, message) = if generated {
                 // A shim's line: the `@export` item that made it (15.7).
                 let item = gen.shim_lines.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&n)).map(|&(_, _, i)| i);
@@ -329,7 +360,8 @@ impl Interp {
                 }
             } else if n >= 1 && n <= b.loc.line_count {
                 let line = b.loc.body_first_line + n - 1;
-                let col = col.and_then(|c| b.loc.col(n, c)).unwrap_or_else(|| {
+                let body_line = b.body.lines().nth(n as usize - 1).unwrap_or_default();
+                let col = col.map(|c| char_col(body_line, c)).and_then(|c| b.loc.col(n, c)).unwrap_or_else(|| {
                     let text = self.sm.line_text(file, line);
                     text.chars().take_while(|c| c.is_whitespace()).count() as u32 + 1
                 });
@@ -337,10 +369,10 @@ impl Interp {
             } else {
                 (None, message.to_string())
             };
-            let (line, col) = span.map_or((0, 0), |s| (s.line, s.col));
-            diags.push(Diagnostic { span, file: display.to_string(), line, col, severity: severity.to_string(), message });
+            let at = span.map(|s| (display.to_string(), s.line, s.col));
+            diags.push(Diagnostic { span, at, severity: severity.to_string(), message });
         }
-        let first = diags.iter().find(|d| d.severity.ends_with("error"));
+        let first = diags.iter().find(|d| d.severity.ends_with("error") && d.at.is_some());
         let reason = match first {
             Some(d) => d.message.clone(),
             // A linker's error (`undefined reference to 'sqrt'`) names no line of the block.
@@ -351,9 +383,13 @@ impl Interp {
             .iter()
             .map(|d| {
                 let mut m = DictMap::new();
-                m.insert("file".into(), Value::str(&d.file));
-                m.insert("line".into(), Value::Int(d.line.into()));
-                m.insert("col".into(), Value::Int(d.col.into()));
+                let (file, line, col) = match &d.at {
+                    Some((f, l, c)) => (Value::str(f), Value::Int((*l).into()), Value::Int((*c).into())),
+                    None => (Value::Null, Value::Null, Value::Null),
+                };
+                m.insert("file".into(), file);
+                m.insert("line".into(), line);
+                m.insert("col".into(), col);
                 m.insert("severity".into(), Value::str(&d.severity));
                 m.insert("message".into(), Value::str(&d.message));
                 Value::dict(m)
@@ -368,7 +404,15 @@ impl Interp {
         data.insert("output".into(), Value::str(&output[..cut]));
         e.data = Value::dict(data);
         // Uncaught, it prints its diagnostics after the excerpt; warnings never (2.4, 15.7).
-        let printed: Vec<String> = diags.iter().filter(|d| d.severity != "warning").take(MAX_PRINTED).map(|d| format!("  {}:{}:{}: {}: {}\n", d.file, d.line, d.col, d.severity, d.message)).collect();
+        let printed: Vec<String> = diags
+            .iter()
+            .filter(|d| d.severity != "warning")
+            .take(MAX_PRINTED)
+            .map(|d| match &d.at {
+                Some((file, line, col)) => format!("  {file}:{line}:{col}: {}: {}\n", d.severity, d.message),
+                None => format!("  {}\n", d.message),
+            })
+            .collect();
         if !printed.is_empty() {
             let _ = e.detail.set(printed.concat().into());
         }
@@ -379,23 +423,43 @@ impl Interp {
     /// 15.8: load and bind; a library from the cache whose image is damaged, or that lacks a
     /// symbol, is evicted and rebuilt once.
     fn load_library(&mut self, b: &EngineBlock, tag: &'static str, art: &Rc<Artifact>) -> Exec<Vec<Export>> {
-        match self.bind_library(b, tag, art) {
+        // A cached library cut short is damaged before dlopen sees it: dlopen could map pages
+        // past its end and the run would die of SIGBUS (15.8).
+        let first = if art.cached && !art.fresh && !cache::elf_complete(&art.path) {
+            Err((String::new(), true))
+        } else {
+            self.bind_library(b, tag, art, &art.path)
+        };
+        match first {
             Ok(exports) => Ok(exports),
             Err((_, damaged)) if damaged && art.cached && !art.fresh => {
                 let _ = std::fs::remove_dir_all(&art.entry);
                 self.compiled.memo.remove(&b.unit_id);
                 let fresh = self.artifact(b, tag)?;
-                self.bind_library(b, tag, &fresh).map_err(|(why, _)| self.raise(raise_new("FFILoadError", why), b.tag.span))
+                // The old image may still be loaded at that path (it loaded, but lacked a
+                // symbol), and dlopen would hand it back: the new one loads from a copy.
+                let path = if crate::ffi::lib::is_loaded(&fresh.path) { self.fresh_copy(&fresh.path, b.tag.span)? } else { fresh.path.clone() };
+                self.bind_library(b, tag, &fresh, &path).map_err(|(why, _)| self.raise(raise_new("FFILoadError", why), b.tag.span))
             }
             Err((why, _)) => Err(self.raise(raise_new("FFILoadError", why), b.tag.span)),
         }
     }
 
+    /// A copy of a rebuilt library in the run dir, for loading beside a stale image at its path.
+    fn fresh_copy(&self, path: &Path, at: Span) -> Exec<PathBuf> {
+        let dir = crate::config::rundir::run_dir().map_err(|m| self.raise(raise_new("IOError", m), at))?.join("reloaded");
+        let _ = std::fs::create_dir_all(&dir);
+        let n = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
+        let copy = dir.join(format!("{n}-{}", path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
+        std::fs::copy(path, &copy).map_err(|e| self.raise(raise_new("IOError", format!("cannot copy {}: {}", path.display(), crate::syntax::span::os_message(&e))), at))?;
+        Ok(copy)
+    }
+
     /// The library loaded, its `__v2_*` functions found and `__v2_init` called, each export bound
     /// as a native function; or why not, and whether a rebuild would help.
-    fn bind_library(&mut self, b: &EngineBlock, tag: &'static str, art: &Artifact) -> Result<Vec<Export>, (String, bool)> {
-        let lib = crate::ffi::lib::load_path(&art.path).map_err(|text| {
-            let damaged = ["invalid ELF header", "file too short", "not a mach-o file", "(os error 193)", "(os error 1006)"].iter().any(|m| text.contains(m));
+    fn bind_library(&mut self, b: &EngineBlock, tag: &'static str, art: &Artifact, path: &Path) -> Result<Vec<Export>, (String, bool)> {
+        let lib = crate::ffi::lib::load_path(path).map_err(|text| {
+            let damaged = ["invalid ELF header", "file too short", "cannot read file data", "not a mach-o file", "(os error 193)", "(os error 1006)"].iter().any(|m| text.contains(m));
             (format!("cannot load the library of {}: {text}", self.block_name(b)), damaged)
         })?;
         let mut missing = Vec::new();
@@ -411,7 +475,7 @@ impl Interp {
         let flush = find("__v2_flush");
         let codes: Vec<Option<*mut c_void>> = art.exports.iter().map(|(n, _)| find(&format!("__v2x_{n}"))).collect();
         if !missing.is_empty() {
-            return Err((format!("not found in library '{}' ({}): {}", self.block_name(b), lib.shown, missing.join(", ")), true));
+            return Err((format!("not found in the library of {} ({}): {}", self.block_name(b), lib.shown, missing.join(", ")), true));
         }
         // SAFETY: the generated tail defines these with exactly these signatures (15.4).
         let (init, free, flush) = unsafe {
@@ -468,9 +532,22 @@ mod tests {
     }
 
     #[test]
+    fn other_lines_and_columns() {
+        assert_eq!(other_diagnostic("/usr/bin/ld: unit.o: in function `f':"), None);
+        assert_eq!(other_diagnostic("unit.c:(.text+0x9): undefined reference to `missing_fn'"), Some("error"));
+        assert_eq!(other_diagnostic("/usr/bin/ld: cannot find -lnope: No such file or directory"), Some("error"));
+        assert_eq!(other_diagnostic("/usr/include/x.h:3:1: error: unknown type name 'foo'"), Some("error"));
+        assert_eq!(other_diagnostic("    4 |     return x * y;"), None);
+        // gcc counts bytes: `ż` and `ó` are two each.
+        assert_eq!(char_col("const char* s = \"żó\"; nope", 26), 24);
+        assert_eq!(char_col("abc", 2), 2);
+        assert_eq!(char_col("abc", 99), 4);
+    }
+
+    #[test]
     fn command_lines_put_user_flags_after_the_source() {
         let args = compile_args(true, Path::new("/proj"), &["-O3".into(), "-lfoo".into()]);
-        assert_eq!(args.join(" "), "-std=gnu11 -O2 -shared -fPIC -fvisibility=hidden -Wl,--no-undefined -I/proj -Wl,-rpath,/proj {src} -O3 -lfoo -o {out} -lm");
+        assert_eq!(args.join(" "), "-std=gnu11 -O2 -shared -fPIC -fvisibility=hidden -Wl,--no-undefined -I/proj -Xlinker -rpath -Xlinker /proj {src} -O3 -lfoo -o {out} -lm");
         assert_eq!(compile_args(false, Path::new("/proj"), &[]).join(" "), "-std=gnu11 -O2 -I/proj {src} -o {out} -lm");
     }
 }

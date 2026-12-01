@@ -169,6 +169,11 @@ fn versioned(dir: &Path, candidates: &[String]) -> Option<PathBuf> {
     None
 }
 
+/// Whether a library was loaded from this full path in this run.
+pub fn is_loaded(path: &Path) -> bool {
+    LIBS.with(|l| l.borrow().contains_key(&*path.to_string_lossy()))
+}
+
 /// A compiled block's library, by its full path (15.8): the system's text when it doesn't load.
 pub fn load_path(path: &Path) -> Result<&'static LoadedLib, String> {
     open_path(path, &path.display().to_string())

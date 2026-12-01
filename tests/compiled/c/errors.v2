@@ -57,3 +57,23 @@ try {
 } catch (e) {
     print(e.type, e.line, e.message)
 }
+// The review of 2.3: a linker's lines are kept verbatim, with no position (15.7).
+try {
+    @c ld {
+        int missing_fn(int);
+        int f(int x) { return missing_fn(x); }
+        @export { f }
+    }
+} catch (e) {
+    let named = e.data.diagnostics.filter(func(d) => "missing_fn" in d.message)
+    print(e.type, len(named) > 0, named[0].file, named[0].line)
+}
+// Columns count characters, though compilers count bytes (2.3).
+try {
+    @c utf {
+        int f(void) { const char* s = "żółć"; return undefined_u; }
+        @export { f }
+    }
+} catch (e) {
+    print(e.line, e.col)
+}
