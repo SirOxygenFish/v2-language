@@ -10,8 +10,8 @@
 9.2-1    needs pandas, which the CI matrix doesn't install
 11.1-1   compiled blocks (Phase 2)
 11.4-1   compiled blocks (Phase 2)
-12-1     extern (Phase 2)
-12-2     extern (Phase 2)
+12-1     opens a Windows message box (MessageBoxA); tests/ffi/libc_libm.v2 runs its extern "m" part
+12-2     needs SQLite's library, and prints its version, which differs from machine to machine
 13.1-1   needs R (Rscript) and Perl, which the CI matrix doesn't install; tests/custom/run covers run engines
 13.3-1   needs R and a Ruby adapter; tests/custom/define_engine covers define_engine
 17.2-1   needs pandas, which the CI matrix doesn't install

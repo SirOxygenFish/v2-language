@@ -1,6 +1,6 @@
 # V2 Internals — how everything works
 
-> **Status: being built;** [`ROADMAP.md`](ROADMAP.md) "Where we are" says which parts work. Phases 0 and 1 are: the host, py, js and ts; so are chapter 17's custom engines and 7.2's built-in run engines (Phase 3). Chapters 15 (compiled blocks) and 16 (`extern`) and the parts of others about them specify Phase 2. [`DOCS.md`](DOCS.md) defines what V2 does and this file how it works; where the two disagree, DOCS.md wins and this file is fixed.
+> **Status: being built;** [`ROADMAP.md`](ROADMAP.md) "Where we are" says which parts work. Phases 0 and 1 are: the host, py, js and ts; so are chapter 17's custom engines and 7.2's built-in run engines (Phase 3). So is chapter 16 (`extern`, Phase 2's first milestone). Chapter 15 (compiled blocks) and the parts of others about it specify the rest of Phase 2. [`DOCS.md`](DOCS.md) defines what V2 does and this file how it works; where the two disagree, DOCS.md wins and this file is fixed.
 
 ## Contents
 
@@ -331,7 +331,7 @@ The scanner works in state Code, where `{` adds 1 to the depth, `}` subtracts 1,
 - **Python f-strings** are scanned as plain strings. PEP 701 same-quote nesting still scans correctly whenever its quotes pair up.
 - **Line states.** For every body line, the scanner records whether it starts in Code or inside a multi-line string, raw string, template or block comment (`RawBody.starts_in_code`, used by dedent in 4.4). A fenced body is scanned only for these states, never for its end. A Plain body marks every line as Code.
 ### 3.9 `extern` bodies
-After `extern`, the lexer expects a string literal, an optional `as` NAME, and `{` on the same line. It captures the body with the C dialect of CLike, under C1, C2 and the unterminated rule, and emits `ExternBody`. The parser hands the body to `ffi::cdecl` at once, so a declaration V2 cannot read is a `SyntaxError` at the offending token (16.1, 16.3), with the hint `an extern body holds C declarations, as in double cos(double x); (extern itself isn't in this version of V2 yet)` (the parenthesis goes when `extern` runs). `extern` has no fence form.
+After `extern`, the lexer expects a string literal, an optional `as` NAME, and `{` on the same line. It captures the body with the C dialect of CLike, under C1, C2 and the unterminated rule, and emits `ExternBody`. The parser hands the body to `ffi::cdecl` at once, so a declaration V2 cannot read is a `SyntaxError` at the offending token (16.1, 16.3), with the hint `an extern body holds C declarations, as in double cos(double x);`. `extern` has no fence form.
 
 ---
 
@@ -491,7 +491,7 @@ pub enum Callable {
     Proxy { session: SessionId, unit: Rc<str>, name: Rc<str> },      // bridged export; unit = wire unit id (13.4)
     Waiting { import: Rc<EngineImport>, local: Rc<str>, seen: Rc<[UnitId]>, resolved: OnceCell<Value> },  // a name an `@import` bound without running (12.7)
     Route { route: usize, name: Rc<str> },                           // a route stub passed back unresolved (11.8)
-    Native { lib: LibId, sym: Rc<str>, sig: Rc<Sig> },               // compiled export (15.8) or extern (16.1)
+    Native(Rc<NativeFn>),          // extern (16.1) or compiled export (15.8): NativeFn { lib, sig, code, cif }
     HandleMethod { handle: Rc<HandleRef>, method: Rc<str> },         // built only as the callee of h.m(...) (11.3)
 }
 pub struct ErrorValue {
@@ -2240,7 +2240,7 @@ struct CompiledLib { token: u32, free: unsafe extern "C" fn(*mut c_char), flush:
 1. **Load** by absolute path as a full-path library (16.2). On Windows, V2 calls `SetDllDirectoryW(DIR)` (15.7) just before the load and `SetDllDirectoryW(L"")` right after, whatever the outcome, so dependencies are searched in the standard order with DIR in the slot the cwd would have: the library's folder, DIR, the system folders, then `PATH`. If a library served from the cache has a damaged image (Windows error 193 or 1006; dlopen's `invalid ELF header` or `file too short`; macOS `not a mach-o file`), V2 evicts the entry (deletes `<k>/`) and rebuilds once. Any other load failure, such as a missing dependency (Windows error 126, `cannot open shared object file`), and any failure after a fresh build, is `FFILoadError` at once with the OS text (16.2).
 2. **Resolve** `__v2_init`, `__v2_free`, `__v2_flush` and every `__v2x_<name>`. Missing symbols evict and rebuild once like a damaged image; after a fresh build they are `FFILoadError` naming them in 16.1's `not found in library …` form.
 3. **Init.** `Box::leak` a `HostApi{unit: token, call: host_call, last_error: host_last_error}` and call `__v2_init`. `token` indexes `Vec<CompiledUnit{routes, loc: UnitLoc, name, active: Cell<u32>}>`.
-4. **Bind** each export as `Value::Func(Rc<Callable::Native{lib, sym, sig}>)` (5.1) with `sig.err_slot = true`, registered like a bridged export (13.2). Calls take positional arguments only (5.7).
+4. **Bind** each export as `Callable::Native(Rc<NativeFn>)` (5.1, 16.1) with `sig.err_slot = true`, registered like a bridged export (13.2). Calls take positional arguments only (5.7).
 
 Libraries are never unloaded. Because `lib.compiled` is `Some`, the call path (16.7) adds the error slot, `ACTIVE` and the unit's `active` count (15.9), the library's flush target and `__v2_free` for `OwnedStr` results.
 
@@ -2262,14 +2262,14 @@ Libraries are never unloaded. Because `lib.compiled` is `Some`, the call path (1
 
 ## 16. Native FFI layer
 
-`extern` binds functions of an existing native library, described with C declarations, and calls them through libffi. Code: `ffi/cdecl.rs` (the declaration parser, shared with 15.3), `ffi/types.rs` (`CType` and platform sizes), `ffi/lib.rs` (library resolution and loading) and `ffi/call.rs` (the call path, shared with compiled blocks). Only the 64-bit targets of ch. 1 are supported: `ffi/types.rs` has `#[cfg(not(target_pointer_width = "64"))] compile_error!`.
+`extern` binds functions of an existing native library, described with C declarations, and calls them through libffi. Code: `ffi/cdecl.rs` (the declaration parser, shared with 15.3), `ffi/types.rs` (`CType` and platform sizes), `ffi/lib.rs` (library resolution and loading), `ffi/call.rs` (the call path, shared with compiled blocks) and `ffi/exec.rs` (the statement and calls inside the interpreter). Only the 64-bit targets of ch. 1 are supported: `ffi/types.rs` has `#[cfg(not(target_pointer_width = "64"))] compile_error!`.
 
 ### 16.1 The `extern` statement
 
 The lexer raw-captures the body with the CLike(C) profile (3.9); the parser runs `cdecl::parse_extern` at once, filling 4.3's `Extern.decls`, and lowers each declaration to a `Sig` (16.4). So every declaration error, including a function declared twice in one body, is a `SyntaxError` at the exact token (2.4), reported before anything runs and by `v2 check`. The first reach runs steps 1–3 and caches their callables on the statement node (a failure caches nothing, so the next reach tries again); every reach runs step 4:
 1. Resolve and load the library (16.2).
-2. Look up every symbol. All missing names go into one error: `FFILoadError: not found in library 'm' (/lib/x86_64-linux-gnu/libm.so.6): cosf128, foo`. On any failure nothing is bound.
-3. Make one `Callable::Native{lib, sym, sig}` (5.1) per declaration (`lib.compiled` is `None`).
+2. Look up every symbol. All missing names go into one error, at the first missing declaration: `FFILoadError: not found in library 'm' (libm.so.6): cosf128, foo`, the library as it was found (its path, or the name the system search loaded). On any failure nothing is bound.
+3. Make one `NativeFn` per declaration (`ffi/call.rs`: the library, the `Sig`, the symbol's address, and the `Cif` built at its first call) and keep them on the statement node (`Extern.natives`), so every reach binds the same functions (`==` holds for any two of the same library and symbol, 5.2). Each is a `Callable::Native` (5.1), printed `<func cos (native)>`.
 4. Bind. Without `as`, each name is declared like a `const` in the current block; a same-block redeclaration is a static `SyntaxError` (4.5). With `as ns`, `const ns` is a new dict `{name: func}` in declaration order, the module-namespace form (6.4): `win.MessageBoxA(…)` is member access plus a call, and because a key holding a function wins over dict methods (5.5), `ns.keys()` calls a C function named `keys`.
 
 `extern` is not hoisted: a name used before its `extern` ran is a `NameError`.
@@ -2302,7 +2302,7 @@ FFILoadError: cannot load library 'sqlite3'
   hint: put the library next to the script or give its path
 ```
 
-On Windows, error 126 for a file that exists is reworded `found, but a library it depends on could not be loaded (os error 126)`, and error 193 `not a library for this machine — 32-bit or another architecture? (os error 193)`. On Unix the `dlerror()` text is kept as is (e.g. `wrong ELF class: ELFCLASS32`).
+On Windows, error 126 for a file that exists is reworded `found, but a library it depends on could not be loaded (os error 126)`, and error 193 `not a library for this machine — 32-bit or another architecture? (os error 193)`. On Unix the `dlerror()` text is kept as is (e.g. `wrong ELF class: ELFCLASS32`). A library that was found but doesn't load (a path spec, a hit in D) is the only line, without the hint: the search stopped there. On macOS each fixed folder tried is a line of its own (`/opt/homebrew/lib/libsqlite3.dylib: <dlerror>`); Linux's versioned match adds a line only for a file it found and couldn't load. The message holds the lines and `e.hint` the hint, so an uncaught one prints the lines after the source line, then `hint:`.
 
 Loaded libraries (`LIBS: HashMap<LibKey, Rc<LoadedLib>>`, keyed by absolute path or `system:<candidate>`) are **never unloaded**: function values outlive scopes, and libraries hold atexit handlers and thread-locals.
 
@@ -2391,17 +2391,17 @@ pub struct Sig { pub name: Rc<str>, pub ret: CType, pub ret_spelling: Rc<str>,
 
 ### 16.5 Argument conversion (V2 → C)
 
-Arity is checked first: `ArityError: cos() takes 1 argument (2 given)`; named arguments are `ArityError: cos() takes positional arguments only` (5.7). An engine handle anywhere in the arguments, callable or not, is a `MarshalError` (11.7): `MarshalError: cannot pass a py handle (datetime.date) to native code; convert it with to_v2(h) first`. A conversion failure is `MarshalError: argument 2 ('exponent', double) of 'pow': <reason>` (an unnamed parameter omits the name).
+Arity is checked first: `ArityError: cos() takes 1 argument (2 given)` (`takes 3 arguments`); named arguments are `ArityError: cos() takes positional arguments only` (5.7). An engine handle anywhere in the arguments, callable or not, is a `MarshalError` (11.7): `MarshalError: cannot pass a py handle (datetime.date) to native code; convert it with to_v2(h) first`. A conversion failure is `MarshalError: argument 2 ('exponent', double) of 'pow': <reason>` (an unnamed parameter omits the name).
 
 | CType | Accepts | Rejects with |
 |---|---|---|
-| `Int{size,signed}` | `int` in range (unsigned: `0..=min(2^(8·size)−1, i64::MAX)`) | `300 does not fit in uint8_t (0..255)`; any other type |
-| `F32`, `F64` | `float`; `int` (converted `as f64`) | F32: finite values beyond `f32::MAX` (NaN and ±inf pass) |
-| `Bool` | `bool` | anything else |
-| `Str` | `str` → `CString` copy; `null` → NULL unless `non_null` | `string contains a NUL byte at index 5`; `null is not a string` |
-| `Ptr` | native pointer handle → its address; `null` → NULL | `expected a native pointer or null, got int`; for `char*`: `got str — declare the parameter const char* to pass a string` |
+| `Int{size,signed}` | `int` in range (unsigned: `0..=min(2^(8·size)−1, i64::MAX)`) | `300 does not fit in uint8_t (0..255)`, the type as declared and its whole C range; any other type: `expected an int, got float` |
+| `F32`, `F64` | `float`; `int` (converted `as f64`) | F32: finite values beyond `f32::MAX` (NaN and ±inf pass): `1e39 does not fit in float`; another type: `expected a number, got str` |
+| `Bool` | `bool` | anything else: `expected a bool, got int` |
+| `Str` | `str` → `CString` copy; `null` → NULL unless `non_null` | `string contains a NUL byte at index 5` (a character index); `null is not a string`; another type: `expected a str or null, got int` |
+| `Ptr` | native pointer handle → its address; `null` → NULL | `expected a native pointer or null, got int`; a `str` for a non-const `char*` or `unsigned char*`: `got str — declare the parameter const char* to pass a string` |
 
-Converted values live in `ArgStore { slots: Vec<Slot>, strings: Vec<CString> }`, filled completely before any `libffi::middle::Arg` is taken and dropped after the call returns. So strings are valid **for the call only**: an API that keeps the pointer (`sqlite3_bind_text` with `SQLITE_STATIC`, `setvbuf`) ends up with a dangling pointer, and avoiding that is the declaration author's responsibility (DOCS 16).
+Converted values live in `slots: Vec<Slot>` and `strings: Vec<CString>` (`ffi/call.rs`), filled completely before any `libffi::middle::Arg` is taken and dropped after the call returns. So strings are valid **for the call only**: an API that keeps the pointer (`sqlite3_bind_text` with `SQLITE_STATIC`, `setvbuf`) ends up with a dangling pointer, and avoiding that is the declaration author's responsibility (DOCS 16).
 
 ### 16.6 Return conversion and native pointers
 
@@ -2411,30 +2411,30 @@ Converted values live in `ArgStore { slots: Vec<Slot>, strings: Vec<CString> }`,
 | `Bool` | `bool` (non-zero = `true`) |
 | `Int` | `int`; a `uint64_t`/`size_t` above `i64::MAX` is `MarshalError: return value 18446744073709551615 of 'f' does not fit in a V2 int` (never wrapped) |
 | `F32`, `F64` | `float` (F32 widened) |
-| `Str` | NULL → `null`; otherwise the bytes up to NUL, copied into a `str`; invalid UTF-8 → `MarshalError`; never freed |
+| `Str` | NULL → `null`; otherwise the bytes up to NUL, copied into a `str` before the arguments' strings are dropped (a result pointing into one is fine); invalid UTF-8 → `MarshalError: the string 'f' returned is not valid UTF-8 (at byte 0)`; never freed |
 | `OwnedStr` | as `Str`, then the library's `__v2_free(p)` (also on the UTF-8 error path) |
 | `Ptr` | NULL → `null`; otherwise a native pointer handle |
 
-A **native pointer handle** is a `Value::Handle(Rc<HandleRef>)` whose session is the reserved `SessionId::NATIVE`; no worker owns it, so nothing of ch. 11 that needs a worker (ops, releases) ever reaches it. Its `id` is the address, its `type_name` the declared pointee (`sqlite3*`), its repr `<native sqlite3* 0x000001d2c3e4f5a0>`, and `type(p)` is `"handle"`.
+A **native pointer handle** is a `Value::Handle(Rc<HandleRef>)` whose session is the reserved `handles::NATIVE` and whose release queue is `None`; no worker owns it, so nothing of ch. 11 that needs a worker (ops, releases) ever reaches it: every handle operation checks `is_native()` first. Its `id` is the address, its `type_name` the declared type (`sqlite3*`), its repr and `str(p)` `<native sqlite3* 0x000001d2c3e4f5a0>` (16 hex digits), and `type(p)` is `"handle"`.
 - `==` compares addresses only. NULL is always `null`, so native handles stay truthy.
 - Dropping a handle sends nothing: V2 never frees native memory.
-- `.attr`, calls, indexing, `len` and iteration raise `TypeError: native pointers support no operations — pass them to extern functions`; `to_v2(h)`, and passing a native handle to py or js code, are `MarshalError`.
+- `.attr` (read or set), calls and method calls, indexing (read or set), `len` and iteration raise `TypeError: native pointers support no operations — pass them to extern functions`; an operator's TypeError gets the same words as its hint. `to_v2(h)` is `MarshalError: to_v2() can't convert a native pointer (void*): it isn't data; pass it to extern functions`, and passing one to py or js code (a block arg, a call's argument) `MarshalError: cannot pass a native pointer (void*) to py code; native pointers go only to extern functions`.
 - Any native handle fits any `Ptr` parameter. There is no pointee check, because `void*` round trips need that.
 
 ### 16.7 The call path (`ffi/call.rs`)
 
-The libffi types are: `Void` → void, `Bool` → u8, `Int` → i8…u64 by size and sign, `F32`/`F64` → f32/f64, and pointer for `Str`, `OwnedStr`, `Ptr` and the error slot. Each `Sig` builds its `Cif` at its first call and keeps it in `Sig.cif`.
+The libffi types are: `Void` → void, `Bool` → u8, `Int` → i8…u64 by size and sign, `F32`/`F64` → f32/f64, and pointer for `Str`, `OwnedStr`, `Ptr` and the error slot. Each `NativeFn` builds its `Cif` at its first call and keeps it (`NativeFn.cif`).
 
 **Output order (DOCS 4.6)** uses a lazy flush, so tight loops pay nothing per call:
-- `NATIVE_DIRTY` records flush targets: a compiled library's `__v2_flush`, or "C runtime" for `extern`.
-- `flush_native()` runs every dirty target and clears the set. "C runtime" means libc `fflush(NULL)` on Unix, and on Windows `fflush(NULL)` in `ucrtbase.dll` and `msvcrt.dll` if they are loaded (`GetModuleHandleW`, pointers cached).
-- It runs before every write to the host's stdout (`print`, forwarded `out` frames), before `input()` reads, before spawning a process that inherits stdout, and at exit.
+- `C_RUNTIME_DIRTY`, set before every `extern` call, says the C runtime may hold output; with compiled blocks (2.3), `NATIVE_DIRTY` adds the libraries whose `__v2_flush` is due.
+- `flush_native()` runs what is due and clears it. For the C runtime that is libc `fflush(NULL)` on Unix, and on Windows `fflush(NULL)` in `ucrtbase.dll` and `msvcrt.dll` if they are loaded (`GetModuleHandleW`, pointers cached).
+- It runs in `Out::write_bytes` and `Out::flush`: before every write to the host's stdout (`print`, forwarded `out` frames), before a child that inherits stdout starts (the run engines flush `Out` first), and at the end of the run; and before `input()` writes its prompt. After no native call it does nothing.
 
-`call_native(interp, f, args, span)` runs these steps:
-1. Check arity and convert the arguments (16.5). Compiled exports get a trailing pointer to a local `err = NULL`.
-2. Flush the host's stdout buffer if it is non-empty. Add the callee's flush target to `NATIVE_DIRTY` before the call, so V2 output during a reverse call flushes it. Enter one level of 9.7's depth count. Compiled exports also save and set `ACTIVE` and increment their unit's `active` (15.9).
+`Interp::call_native` (`ffi/exec.rs`) and `ffi::call::call_native` run these steps:
+1. Flush the host's stdout buffer if it is non-empty (`Out::flush_pending`). Enter one level of 9.7's depth count (at 64, the RecursionError).
+2. Check arity and convert the arguments (16.5). Compiled exports get a trailing pointer to a local `err = NULL`. Mark the callee's flush target due before the call, so V2 output during a reverse call flushes it. Compiled exports also save and set `ACTIVE` and increment their unit's `active` (15.9).
 3. Call `unsafe { cif.call::<R>(CodePtr(sym), &args) }`. For `Bool`/`Int`, `R = u64`, then truncate or sign-extend to the declared size: libffi widens small integer results to a full `ffi_arg`, so a narrower `R` would be overrun. Otherwise `R` is `f32`, `f64`, `*mut c_void` or `()`.
-4. Restore `ACTIVE`, decrement `active` and leave the depth level.
+4. Restore `ACTIVE`, decrement `active` and leave the depth level. An interrupt that came during the call (a signal cuts a C `sleep` short) stops the run here, before the next statement (`stop_if_interrupted`, 6.5).
 5. Handle the error slot (15.4), convert the return value (16.6), then re-raise a pending panic or exit (15.9).
 
 In-process calls have no timeout (`call_timeout` cannot interrupt a thread running native code) and no crash guard: a fault ends the process with the OS status (DOCS 11.7, 16). Ctrl+C during a long native call ends the process with 130 through 6.5's interrupt path. A library that calls `exit()` ends the process without V2's shutdown; workers then see EOF on stdin, and the kill-on-close Job Objects or `PR_SET_PDEATHSIG` end the other children (8.3).

@@ -1,7 +1,331 @@
 //! The libffi call path (INTERNALS 16.5-16.7).
 
+use std::cell::OnceCell;
+use std::ffi::{c_void, CStr, CString};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use libffi::middle::{arg, Arg, Cif, CodePtr, Type};
+
+use super::lib::LoadedLib;
+use super::types::{CType, Param, Sig};
+use crate::engines::handles::HandleRef;
+use crate::runtime::error::{fail, Exec};
+use crate::runtime::value::Value;
+
+/// A native function: an `extern` declaration bound to its symbol (16.1), or, from 2.3, a
+/// compiled block's export (15.8).
+pub struct NativeFn {
+    pub lib: &'static LoadedLib,
+    pub sig: Sig,
+    code: *mut c_void,
+    /// Built at the first call (16.7).
+    cif: OnceCell<Cif>,
+}
+
+impl std::fmt::Debug for NativeFn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<native {} in {:?}>", self.sig.name, self.lib)
+    }
+}
+
+impl NativeFn {
+    pub fn new(lib: &'static LoadedLib, sig: Sig, code: *mut c_void) -> NativeFn {
+        NativeFn { lib, sig, code, cif: OnceCell::new() }
+    }
+}
+
+/// The C runtime's stdout holds output of an `extern` call that hasn't been flushed (16.7).
+static C_RUNTIME_DIRTY: AtomicBool = AtomicBool::new(false);
+
+/// Flush what native code buffered, so its output keeps program order with V2's (DOCS 4.6): run
+/// before every write to the host's stdout, before `input()` reads, before a child that inherits
+/// stdout starts, and at the end of the run (16.7). Nothing to do, and nothing done, after no
+/// native call.
+pub fn flush_native() {
+    if C_RUNTIME_DIRTY.swap(false, Ordering::Relaxed) {
+        flush_c_runtime();
+    }
+}
+
+#[cfg(unix)]
+fn flush_c_runtime() {
+    // SAFETY: fflush(NULL) flushes every output stream of the C runtime.
+    unsafe {
+        libc::fflush(std::ptr::null_mut());
+    }
+}
+
+/// Windows: `fflush(NULL)` in each C runtime that is loaded; a program can hold both (16.7).
+#[cfg(windows)]
+fn flush_c_runtime() {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    type Fflush = unsafe extern "C" fn(*mut c_void) -> i32;
+    thread_local! {
+        static FLUSHERS: std::cell::RefCell<Vec<(&'static str, Option<Fflush>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    for dll in ["ucrtbase.dll", "msvcrt.dll"] {
+        let known = FLUSHERS.with(|f| f.borrow().iter().find(|(d, _)| *d == dll).map(|(_, p)| *p));
+        let flusher = match known {
+            Some(p) => p,
+            None => {
+                let wide: Vec<u16> = dll.encode_utf16().chain(std::iter::once(0)).collect();
+                // SAFETY: a null-terminated name; the module, if loaded, is never unloaded.
+                let module = unsafe { GetModuleHandleW(wide.as_ptr()) };
+                if module.is_null() {
+                    // Not loaded yet: asked again next time.
+                    continue;
+                }
+                // SAFETY: fflush has this signature in both C runtimes.
+                let p = unsafe { GetProcAddress(module, c"fflush".as_ptr().cast()) }.map(|f| unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, Fflush>(f) });
+                FLUSHERS.with(|f| f.borrow_mut().push((dll, p)));
+                p
+            }
+        };
+        if let Some(fflush) = flusher {
+            // SAFETY: fflush(NULL) flushes every output stream of that runtime.
+            unsafe {
+                fflush(std::ptr::null_mut());
+            }
+        }
+    }
+}
+
+/// One converted argument, kept until the call returns (16.5).
+enum Slot {
+    I8(i8),
+    U8(u8),
+    I16(i16),
+    U16(u16),
+    I32(i32),
+    U32(u32),
+    I64(i64),
+    U64(u64),
+    F32(f32),
+    F64(f64),
+    Ptr(*const c_void),
+}
+
+impl Slot {
+    fn arg(&self) -> Arg<'_> {
+        match self {
+            Slot::I8(x) => arg(x),
+            Slot::U8(x) => arg(x),
+            Slot::I16(x) => arg(x),
+            Slot::U16(x) => arg(x),
+            Slot::I32(x) => arg(x),
+            Slot::U32(x) => arg(x),
+            Slot::I64(x) => arg(x),
+            Slot::U64(x) => arg(x),
+            Slot::F32(x) => arg(x),
+            Slot::F64(x) => arg(x),
+            Slot::Ptr(x) => arg(x),
+        }
+    }
+}
+
+fn ffi_type(t: CType) -> Type {
+    match t {
+        CType::Void => Type::void(),
+        CType::Bool => Type::u8(),
+        CType::Int { size: 1, signed: true } => Type::i8(),
+        CType::Int { size: 1, signed: false } => Type::u8(),
+        CType::Int { size: 2, signed: true } => Type::i16(),
+        CType::Int { size: 2, signed: false } => Type::u16(),
+        CType::Int { size: 4, signed: true } => Type::i32(),
+        CType::Int { size: 4, signed: false } => Type::u32(),
+        CType::Int { signed: true, .. } => Type::i64(),
+        CType::Int { signed: false, .. } => Type::u64(),
+        CType::F32 => Type::f32(),
+        CType::F64 => Type::f64(),
+        CType::Str | CType::OwnedStr | CType::Ptr => Type::pointer(),
+    }
+}
+
+/// The range of an integer type, for messages and checks.
+fn int_range(size: u8, signed: bool) -> (i128, i128) {
+    let bits = 8 * u32::from(size);
+    if signed {
+        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+    } else {
+        (0, (1i128 << bits) - 1)
+    }
+}
+
+/// V2 → C for one parameter, or the reason it doesn't fit (16.5).
+fn convert(p: &Param, v: &Value, strings: &mut Vec<CString>) -> Result<Slot, String> {
+    match p.ty {
+        CType::Int { size, signed } => {
+            let Value::Int(n) = *v else { return Err(format!("expected an int, got {}", v.type_name())) };
+            let (lo, hi) = int_range(size, signed);
+            if i128::from(n) < lo || i128::from(n) > hi {
+                return Err(format!("{n} does not fit in {} ({lo}..{hi})", p.spelling));
+            }
+            Ok(match (size, signed) {
+                (1, true) => Slot::I8(n as i8),
+                (1, false) => Slot::U8(n as u8),
+                (2, true) => Slot::I16(n as i16),
+                (2, false) => Slot::U16(n as u16),
+                (4, true) => Slot::I32(n as i32),
+                (4, false) => Slot::U32(n as u32),
+                (_, true) => Slot::I64(n),
+                (_, false) => Slot::U64(n as u64),
+            })
+        }
+        CType::F32 | CType::F64 => {
+            let x = match *v {
+                Value::Float(x) => x,
+                Value::Int(n) => n as f64,
+                _ => return Err(format!("expected a number, got {}", v.type_name())),
+            };
+            if p.ty == CType::F64 {
+                return Ok(Slot::F64(x));
+            }
+            // NaN and the infinities pass; a finite value past float's range doesn't fit.
+            if x.is_finite() && x.abs() > f64::from(f32::MAX) {
+                return Err(format!("{} does not fit in {}", crate::runtime::value::float_str(x), p.spelling));
+            }
+            Ok(Slot::F32(x as f32))
+        }
+        CType::Bool => match *v {
+            Value::Bool(b) => Ok(Slot::U8(u8::from(b))),
+            _ => Err(format!("expected a bool, got {}", v.type_name())),
+        },
+        CType::Str | CType::OwnedStr => match v {
+            Value::Str(s) => {
+                let text: &str = s;
+                if let Some(at) = text.find('\0') {
+                    return Err(format!("string contains a NUL byte at index {}", text[..at].chars().count()));
+                }
+                let c = CString::new(text).expect("checked for NUL above");
+                let ptr = c.as_ptr().cast::<c_void>();
+                strings.push(c);
+                Ok(Slot::Ptr(ptr))
+            }
+            Value::Null if !p.non_null => Ok(Slot::Ptr(std::ptr::null())),
+            Value::Null => Err("null is not a string".into()),
+            other => Err(format!("expected a str or null, got {}", other.type_name())),
+        },
+        CType::Ptr => match v {
+            Value::Null => Ok(Slot::Ptr(std::ptr::null())),
+            Value::Handle(h) if h.is_native() => Ok(Slot::Ptr(h.id as usize as *const c_void)),
+            Value::Str(_) if is_char_pointer(&p.spelling) => Err("got str — declare the parameter const char* to pass a string".into()),
+            other => Err(format!("expected a native pointer or null, got {}", other.type_name())),
+        },
+        CType::Void => unreachable!("cdecl never gives a void parameter"),
+    }
+}
+
+/// `char*`, `unsigned char*`: a string's bytes a function may change, so a V2 str can't go there.
+fn is_char_pointer(spelling: &str) -> bool {
+    spelling.ends_with("char*") && !spelling.contains("const") && spelling.matches('*').count() == 1
+}
+
+/// `cos() takes 1 argument (2 given)`.
+fn arity_message(name: &str, n: usize, given: usize) -> String {
+    format!("{name}() takes {n} argument{} ({given} given)", if n == 1 { "" } else { "s" })
+}
+
+/// Call `f` with V2 values (16.5-16.7). The caller has flushed the host's stdout and entered
+/// the depth level; errors are placed at the call site by the caller.
+pub fn call_native(f: &NativeFn, args: &[Value], named: bool) -> Exec<Value> {
+    let sig = &f.sig;
+    if named {
+        return fail("ArityError", format!("{}() takes positional arguments only", sig.name));
+    }
+    if args.len() != sig.params.len() {
+        return fail("ArityError", arity_message(&sig.name, sig.params.len(), args.len()));
+    }
+    // An engine's handle anywhere in the arguments (11.7).
+    if let Some(h) = args.iter().find_map(|v| match v {
+        Value::Handle(h) if !h.is_native() => Some(h),
+        _ => None,
+    }) {
+        return fail("MarshalError", format!("cannot pass a {} handle ({}) to native code; convert it with to_v2(h) first", h.tag, h.type_name));
+    }
+    let mut strings = Vec::new();
+    let mut slots = Vec::with_capacity(args.len());
+    for (i, (p, v)) in sig.params.iter().zip(args).enumerate() {
+        match convert(p, v, &mut strings) {
+            Ok(s) => slots.push(s),
+            Err(why) => {
+                let which = match &p.name {
+                    Some(n) => format!("'{n}', {}", p.spelling),
+                    None => p.spelling.to_string(),
+                };
+                return fail("MarshalError", format!("argument {} ({which}) of '{}': {why}", i + 1, sig.name, why = why));
+            }
+        }
+    }
+    let cif = f.cif.get_or_init(|| Cif::new(sig.params.iter().map(|p| ffi_type(p.ty)), ffi_type(sig.ret)));
+    let ffi_args: Vec<Arg<'_>> = slots.iter().map(Slot::arg).collect();
+    C_RUNTIME_DIRTY.store(true, Ordering::Relaxed);
+    let code = CodePtr(f.code);
+    // SAFETY: the declaration says how to call the function, and `extern` is trusted (DOCS 16):
+    // a wrong declaration is the author's to fix. The arguments live in `slots` and `strings`
+    // until the call returns.
+    let result = unsafe {
+        match sig.ret {
+            CType::Void => {
+                cif.call::<()>(code, &ffi_args);
+                Value::Null
+            }
+            // libffi widens small integer results to a full ffi_arg (16.7).
+            CType::Bool => Value::Bool(cif.call::<u64>(code, &ffi_args) as u8 != 0),
+            CType::Int { size, signed } => int_result(cif.call::<u64>(code, &ffi_args), size, signed, &sig.name)?,
+            CType::F32 => Value::Float(f64::from(cif.call::<f32>(code, &ffi_args))),
+            CType::F64 => Value::Float(cif.call::<f64>(code, &ffi_args)),
+            CType::Str | CType::OwnedStr => str_result(cif.call::<*mut c_void>(code, &ffi_args), &sig.name)?,
+            CType::Ptr => {
+                let p = cif.call::<*mut c_void>(code, &ffi_args);
+                if p.is_null() {
+                    Value::Null
+                } else {
+                    Value::Handle(Rc::new(HandleRef::native(p as usize as u64, sig.ret_spelling.clone())))
+                }
+            }
+        }
+    };
+    drop(ffi_args);
+    drop(strings);
+    Ok(result)
+}
+
+/// An integer result, truncated or sign-extended to its declared size (16.7).
+fn int_result(raw: u64, size: u8, signed: bool, name: &str) -> Exec<Value> {
+    Ok(Value::Int(match (size, signed) {
+        (1, true) => i64::from(raw as u8 as i8),
+        (1, false) => i64::from(raw as u8),
+        (2, true) => i64::from(raw as u16 as i16),
+        (2, false) => i64::from(raw as u16),
+        (4, true) => i64::from(raw as u32 as i32),
+        (4, false) => i64::from(raw as u32),
+        (_, true) => raw as i64,
+        (_, false) => match i64::try_from(raw) {
+            Ok(n) => n,
+            Err(_) => return fail("MarshalError", format!("return value {raw} of '{name}' does not fit in a V2 int")),
+        },
+    }))
+}
+
+/// A returned `const char*`: copied, never freed; NULL is `null` (16.6).
+///
+/// # Safety
+/// `p` is NULL or points at a NUL-terminated string, as the declaration says.
+unsafe fn str_result(p: *mut c_void, name: &str) -> Exec<Value> {
+    if p.is_null() {
+        return Ok(Value::Null);
+    }
+    let bytes = CStr::from_ptr(p.cast()).to_bytes();
+    match std::str::from_utf8(bytes) {
+        Ok(s) => Ok(Value::str(s)),
+        Err(e) => fail("MarshalError", format!("the string '{name}' returned is not valid UTF-8 (at byte {})", e.valid_up_to())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
     use libffi::middle::{arg, Cif, CodePtr, Type};
 
     extern "C" fn mixed(a: i64, b: f64, c: i32) -> f64 {
@@ -16,5 +340,25 @@ mod tests {
         let (a, b, c) = (2i64, 0.5f64, 40i32);
         let r: f64 = unsafe { cif.call(CodePtr(mixed as *mut _), &[arg(&a), arg(&b), arg(&c)]) };
         assert_eq!(r, 42.5);
+    }
+
+    #[test]
+    fn integer_results_keep_their_declared_size() {
+        // A function returning int -1 leaves garbage above 32 bits in a widened register.
+        assert!(matches!(int_result(0xdead_beef_ffff_ffff, 4, true, "f"), Ok(Value::Int(-1))));
+        assert!(matches!(int_result(0x1234_00ff, 1, false, "f"), Ok(Value::Int(255))));
+        assert!(matches!(int_result(0x1234_8000, 2, true, "f"), Ok(Value::Int(-32768))));
+        assert!(matches!(int_result(u64::MAX, 8, true, "f"), Ok(Value::Int(-1))));
+        let Err(crate::runtime::error::Flow::Error(e)) = int_result(u64::MAX, 8, false, "f") else { panic!() };
+        assert_eq!(&*e.message, "return value 18446744073709551615 of 'f' does not fit in a V2 int");
+    }
+
+    #[test]
+    fn ranges_and_char_pointers() {
+        assert_eq!(int_range(1, false), (0, 255));
+        assert_eq!(int_range(4, true), (-2147483648, 2147483647));
+        assert_eq!(int_range(8, false), (0, 18446744073709551615));
+        assert!(is_char_pointer("char*") && is_char_pointer("unsigned char*"));
+        assert!(!is_char_pointer("const char*") && !is_char_pointer("char**") && !is_char_pointer("void*"));
     }
 }

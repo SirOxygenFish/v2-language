@@ -8,9 +8,9 @@ says *in what order* and *what's done*.
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 3 (custom engines) done ahead of Phase 2 and on `main`; CI green on Windows, Linux and the minimum versions |
-| **Next task** | Phase 2, in its order: 2.2 `extern` first. A release with Phase 3 waits for my OK (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
-| **Last update** | 2026-12-01: `llms.txt` (progress log) |
+| **Current phase** | Phase 2 (compiled blocks and native libraries): 2.2 `extern` done; Phase 3 (custom engines) was done ahead of it |
+| **Next task** | Phase 2, in its order: 2.1 with 2.3 (C blocks). A release with Phase 3 waits for my OK (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
+| **Last update** | 2026-12-01: 2.2 `extern` (progress log) |
 
 ## Rules
 
@@ -349,11 +349,12 @@ C++ last; 2.7.
   tree kill, EngineExitError's message and `data`) pass on Windows and Linux
 
 ### 2.2 Native FFI (`extern`)
-- [ ] The `extern` statement and library resolution per platform, `SetDllDirectoryW(L"")` on
+- [x] The `extern` statement and library resolution per platform, `SetDllDirectoryW(L"")` on
       Windows (§16.1, §16.2)
-- [ ] Argument and return conversion with range checks, strings, opaque pointers (§16.5, §16.6)
-- [ ] libffi call path and lazy native flush (§16.7)
-- **Done when:** R23 and R25 pass
+- [x] Argument and return conversion with range checks, strings, opaque pointers (§16.5, §16.6)
+- [x] libffi call path and lazy native flush (§16.7)
+- **Done when:** R23 and R25 pass — **passed 2026-12-01** (`tests/ffi`, run.rs `extern_*`; R24's
+  extern cases too, its `@c` ones wait for 2.3)
 
 ### 2.3 C blocks
 - [ ] C/C++ toolchains: `cl` via vswhere + vcvars on Windows, gcc/clang elsewhere (§7.6,
@@ -550,3 +551,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-11-26 | Interpreter speed measured again on the new machine (release, Python 3.14): `fib(32)` 510-600 ms against Python's 168, the calls benchmark 240 against 149, a 10M loop 245 against 500. The instruction counts are close to Python's; V2 runs them slower because every value, reference count and borrow flag goes through memory. A prototype compiling function and loop bodies into closures was correct but gained only 9-16% on calls and lost 5-8% elsewhere, so it was set aside. The fix is a bytecode VM (Later); parked until I say go |
 | 2026-11-26 | Phase 3 landed on `main`: CI green on Windows, Linux and the minimum versions (the Windows job caught one test that compared the `v2.toml` path whole, and Windows shows its long form; it now compares the end). `main` fast-forwarded with IgorCielniak's commit kept, so pull request #2 shows merged; the work branches deleted. **Phase 3 complete.** No release yet |
 | 2026-12-01 | `llms.txt`: the language in about 350 lines for coding agents, written from DOCS (which wins where they differ): running, the host language, builtins, blocks, `@export`/`@import`, values and handles, errors, run and custom engines, `v2.toml`, and a table of Python and JavaScript habits with V2's form. Its seven examples run as tests beside DOCS's and README's (`llms-N`), outputs written from the docs. README links it. Phase 2 starts next |
+| 2026-12-01 | 2.2, `extern`: libraries found as 16.2 says (the `.v2` file's folder first, where a library that doesn't load is the error; then the system's search; Linux's highest-versioned `libN.so.X`; on Windows never the current folder), every symbol looked up before anything binds, calls through libffi with range-checked arguments, `const char*` both ways and native pointers as handles no worker owns, and C's buffered output kept in order with V2's. Tests from INTERNALS 16 and DOCS 12: `tests/ffi` (R23, R24's extern cases, values, marshal errors, pointers, binding, output order through a pipe, missing symbols, handles across engines) and run.rs (R25's search order per OS, a broken library next to the script, a DLL only in the cwd on Windows, libraries built next to the script). Found while building: a signal that cut a C `sleep` short let the next statement run (now stopped as after a worker's reply), and two native functions of the same symbol compared unequal, against 5.2. Unspecified messages written into INTERNALS 16.5-16.6. `llms.txt` has an `extern` section |

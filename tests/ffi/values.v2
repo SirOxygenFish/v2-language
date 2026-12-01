@@ -1,0 +1,39 @@
+// Values into and out of native code (16.4-16.6), through functions every C runtime has.
+extern "c" as c {
+    int abs(int x);
+    long long llabs(long long x);
+    int atoi(const char* s);
+    int toupper(int c);
+    double strtod(const char* s, char** end);
+    unsigned long long strtoull(const char* s, char** end, int base);
+    const char* getenv(const char* name);
+    const char* strchr(const char* s, int c);
+    void* malloc(size_t n);
+    void* memset(void* p, int c, size_t n);
+    size_t strlen(void* s);
+    void free(void* p);
+}
+extern "m" {
+    float sqrtf(float x);
+}
+
+// Ints: in range, either sign; the result keeps its declared size.
+print(c.abs(-7), c.llabs(-9007199254740993), c.atoi("  42xyz"), c.toupper(97))
+// Doubles and floats: an int goes in as a float; a float result is widened.
+print(c.strtod("2.5", null), sqrtf(2.25), sqrtf(16))
+// const char* in and out: null is NULL both ways, a result is copied.
+print(c.getenv("V2_FFI_SURELY_UNSET"), c.strchr("key=value", 61))
+// An opaque pointer: a handle in the native session, equal by address.
+let p = c.malloc(16)
+let q = c.memset(p, 65, 15)
+print(type(p), p == q, p != null, bool(p))
+let s = str(p)
+print(s.starts_with("<native void* 0x"), s.ends_with(">"), len(s) == len("<native void* 0x>") + 16)
+// A pointer goes to a void* parameter: strlen declared over void* reads the bytes memset wrote.
+c.memset(p, 0, 16)
+print(c.strlen(p))
+c.memset(p, 66, 3)
+print(c.strlen(p))
+c.free(p)
+// One declaration is one function, however often it is read.
+print(c.abs == c.abs, type(c.abs), c.abs)

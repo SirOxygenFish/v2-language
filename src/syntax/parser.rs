@@ -1305,9 +1305,7 @@ impl<'a> Parser<'a> {
         let file = raw.text_span.file;
         let at = |lo: usize, hi: usize| self.sm.span(file, base + lo as u32, base + hi.max(lo + 1) as u32);
         let parsed = cdecl::parse_extern(&raw.text).map_err(|e| {
-            // The body holds C declarations, and extern itself comes with compiled blocks (7.3).
-            let d = Diag::new(e.message, at(e.lo, e.hi))
-                .hint("an extern body holds C declarations, as in double cos(double x); (extern itself isn't in this version of V2 yet)");
+            let d = Diag::new(e.message, at(e.lo, e.hi)).hint("an extern body holds C declarations, as in double cos(double x);");
             match e.note {
                 Some((text, lo, hi)) => d.note(text, at(lo, hi)),
                 None => d,
@@ -1315,7 +1313,7 @@ impl<'a> Parser<'a> {
         })?;
         let decl_spans = parsed.iter().map(|(_, lo, hi)| self.sm.span(file, base + *lo as u32, base + *hi as u32)).collect();
         let decls = parsed.into_iter().map(|(s, _, _)| s).collect();
-        Ok(Extern { lib, alias, decls, decl_spans, body_span: raw.text_span })
+        Ok(Extern { lib, alias, decls, decl_spans, body_span: raw.text_span, natives: Default::default() })
     }
 
     // -- blocks -------------------------------------------------------------------------------

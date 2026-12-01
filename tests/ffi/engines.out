@@ -1,0 +1,4 @@
+MarshalError: cannot pass a py handle (datetime.date) to native code; convert it with to_v2(h) first
+MarshalError: cannot pass a native pointer (void*) to py code; native pointers go only to extern functions (at p)
+MarshalError
+true 5

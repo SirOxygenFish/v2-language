@@ -2,9 +2,9 @@
 
 > **Status:** being built; [ROADMAP.md](https://github.com/SirOxygenFish/v2-language/blob/main/ROADMAP.md) "Where we are" says which parts work. Built:
 > the host language, Python, JavaScript and TypeScript blocks, `@export`/`@import` across them,
-> packages, handles, callbacks and errors, the built-in run engines (`@lua`, `@ruby`, …) and custom
-> engines. Not built yet, and marked where they appear: compiled blocks (`@c`, `@cpp`, `@rust`) and
-> `extern`. How it works under the
+> packages, handles, callbacks and errors, the built-in run engines (`@lua`, `@ruby`, …), custom
+> engines and `extern`. Not built yet, and marked where they appear: compiled blocks (`@c`, `@cpp`,
+> `@rust`). How it works under the
 > hood is specified in [INTERNALS.md](https://github.com/SirOxygenFish/v2-language/blob/main/INTERNALS.md).
 
 ---
@@ -1866,9 +1866,6 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
 ---
 
 ## 12. Native libraries: `extern`
-
-> **Not built yet** (ROADMAP Phase 2): `extern` raises `Error: extern (native libraries) isn't in
-> this version of V2 yet` for now.
 
 `extern` calls functions in an **existing** native library (a `.dll`, `.so` or `.dylib`) with no
 compiler involved. You describe the functions with ordinary C declarations — copy them straight

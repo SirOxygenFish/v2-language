@@ -312,6 +312,8 @@ impl Out {
 
     /// Bytes as they are (`write_file("/dev/stdout", b"…")`, 5.10).
     pub fn write_bytes(&mut self, s: &[u8]) -> Exec<()> {
+        // What native code printed comes first (16.7).
+        crate::ffi::call::flush_native();
         let mut pending = lock(self.pending);
         pending.extend_from_slice(s);
         if !self.tty && pending.len() < OUT_BUFFER && self.flushed.elapsed() < OUT_HOLD {
@@ -327,6 +329,7 @@ impl Out {
     }
 
     pub fn flush(&mut self) -> std::io::Result<()> {
+        crate::ffi::call::flush_native();
         let r = drain(&mut *self.w, &mut lock(self.pending));
         self.flushed = std::time::Instant::now();
         r
@@ -340,6 +343,13 @@ impl Out {
             if e.kind() == std::io::ErrorKind::BrokenPipe {
                 crate::engines::process::exit_broken_pipe();
             }
+        }
+    }
+
+    /// Before a native call (16.7): what V2 printed goes out, if anything waits.
+    pub fn flush_pending(&mut self) {
+        if !lock(self.pending).is_empty() {
+            self.flush_or_stop();
         }
     }
 
@@ -1539,6 +1549,7 @@ fn input(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
     // Echo goes off before the prompt shows, so nothing typed after it is shown. A failed write
     // turns it back on before it is reported: a reader that went away ends the run at once.
     let quiet = if echo { None } else { EchoOff::start() };
+    crate::ffi::call::flush_native();
     lock(it.out.pending).extend_from_slice(prompt.as_bytes());
     if let Err(e) = it.out.flush() {
         drop(quiet);

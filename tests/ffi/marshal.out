@@ -1,0 +1,18 @@
+MarshalError: argument 1 ('x', int) of 'abs': 2147483648 does not fit in int (-2147483648..2147483647)
+MarshalError: argument 1 ('x', int) of 'abs': -2147483649 does not fit in int (-2147483648..2147483647)
+MarshalError: argument 1 ('x', int) of 'abs': expected an int, got float
+MarshalError: argument 1 ('x', int) of 'abs': expected an int, got str
+MarshalError: argument 1 ('s', const char*) of 'strlen': string contains a NUL byte at index 1
+MarshalError: argument 1 ('s', const char*) of 'strlen': expected a str or null, got int
+MarshalError: argument 1 ('n', size_t) of 'malloc': -1 does not fit in size_t (0..18446744073709551615)
+MarshalError: argument 1 ('x', float) of 'sqrtf': 1e39 does not fit in float
+MarshalError: argument 1 (double) of 'cos': expected a number, got str
+MarshalError: argument 1 ('dst', char*) of 'strcpy': got str — declare the parameter const char* to pass a string
+MarshalError: argument 1 ('p', void*) of 'free': expected a native pointer or null, got int
+MarshalError: return value 18446744073709551615 of 'strtoull' does not fit in a V2 int
+MarshalError: the string 'strchr' returned is not valid UTF-8 (at byte 0)
+ArityError: abs() takes 1 argument (0 given)
+ArityError: abs() takes 1 argument (2 given)
+ArityError: strtoull() takes 3 arguments (1 given)
+ArityError: abs() takes positional arguments only
+2147483647 2.0 1.0

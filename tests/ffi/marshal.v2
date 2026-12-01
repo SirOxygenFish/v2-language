@@ -1,0 +1,42 @@
+// What doesn't fit (16.5, 16.6): MarshalError with the argument, its name and C type; R24's
+// extern cases.
+extern "c" as c {
+    int abs(int x);
+    size_t strlen(const char* s);
+    void* malloc(size_t n);
+    void free(void* p);
+    unsigned long long strtoull(const char* s, char** end, int base);
+    const char* strchr(const char* s, int c);
+    char* strcpy(char* dst, const char* src);
+}
+extern "m" {
+    float sqrtf(float x);
+    double cos(double);
+}
+func show(f) {
+    try {
+        f()
+    } catch (e) {
+        print(e.type + ": " + e.message)
+    }
+}
+show(func() => c.abs(2147483648))
+show(func() => c.abs(-2147483649))
+show(func() => c.abs(1.5))
+show(func() => c.abs("1"))
+show(func() => c.strlen("a\0b"))
+show(func() => c.strlen(7))
+show(func() => c.malloc(-1))
+show(func() => sqrtf(1e39))
+show(func() => cos("0"))
+show(func() => c.strcpy("x", "y"))
+show(func() => c.free(5))
+show(func() => c.strtoull("18446744073709551615", null, 10))
+show(func() => c.strchr("é", 169))
+// Arity and named arguments: positional only (5.7).
+show(func() => c.abs())
+show(func() => c.abs(1, 2))
+show(func() => c.strtoull("1"))
+show(func() => c.abs(x: 1))
+// Within range: no error.
+print(c.abs(-2147483647), sqrtf(4), cos(0))

@@ -1,0 +1,38 @@
+// requires: py
+// A handle goes only to its own language (11.7, 16.5, 16.6): an engine's handle can't go to
+// native code, and a native pointer can't go to an engine.
+extern "c" {
+    void* malloc(size_t n);
+    void free(void* p);
+    int abs(int x);
+}
+let p = malloc(4)
+let d = @py {
+    import datetime
+    datetime.date(2024, 1, 2)
+}
+try {
+    abs(d)
+} catch (e) {
+    print(e.type + ": " + e.message)
+}
+try {
+    @py(p) { print(p) }
+} catch (e) {
+    print(e.type + ": " + e.message)
+}
+@py stash {
+    def keep(x):
+        return x
+    @export { keep }
+}
+@import { keep } from stash
+try {
+    keep(p)
+} catch (e) {
+    print(e.type)
+}
+// A native function is a V2 function like any other: Python gets one it can call.
+let back = keep(abs)
+print(back == abs, @py(f: abs) { f(-5) })
+free(p)

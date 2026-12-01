@@ -2,6 +2,10 @@
 
 use std::rc::Rc;
 
+// Only the 64-bit targets of INTERNALS ch. 1: pointers and size_t are 8 bytes (16.4).
+#[cfg(not(target_pointer_width = "64"))]
+compile_error!("V2 supports 64-bit targets only");
+
 /// The V2-visible meaning of a C type.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CType {

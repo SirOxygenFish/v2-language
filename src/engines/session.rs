@@ -317,7 +317,7 @@ fn error(kind: &str, message: String) -> Flow {
     }
 }
 
-fn depth_error() -> Flow {
+pub(crate) fn depth_error() -> Flow {
     error("RecursionError", format!("cross-language call depth limit ({MAX_XDEPTH}) exceeded"))
 }
 

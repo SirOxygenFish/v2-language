@@ -76,6 +76,8 @@ fn eq_at(a: &Value, b: &Value, depth: usize) -> Exec<bool> {
                     s1 == s2 && u1 == u2 && n1 == n2
                 }
                 (Callable::Route { route: r1, .. }, Callable::Route { route: r2, .. }) => r1 == r2,
+                // The same library and symbol, whichever extern statement declared it (5.2).
+                (Callable::Native(a), Callable::Native(b)) => std::ptr::eq(a.lib, b.lib) && a.sig.name == b.sig.name,
                 _ => Func::ptr_eq(x, y),
             }
         }
@@ -185,6 +187,9 @@ fn unsupported<T>(op: &str, a: &Value, b: &Value) -> Exec<T> {
 /// language, as `py` or `js` writes it; nothing for another value.
 pub fn handle_hint(v: &Value, py: &str, js: &str) -> String {
     let Value::Handle(h) = v else { return String::new() };
+    if h.is_native() {
+        return " — native pointers support no operations: pass them to extern functions".into();
+    }
     let (tag, example) = if &*h.tag == "js" { ("js", js) } else { (&*h.tag, py) };
     format!(" — do it inside a block of its language, as in @{tag}(h) {{ {example} }}, or call a method on it; to_v2(h) converts one that holds plain data (lists, dicts, numbers, text)")
 }

@@ -287,7 +287,6 @@ pub enum Selector {
 }
 
 /// `extern "lib" [as name] { C declarations }` (4.3, 16.1).
-#[allow(dead_code)] // read by the FFI layer (roadmap 2.2)
 #[derive(Debug)]
 pub struct Extern {
     pub lib: Name,
@@ -295,5 +294,8 @@ pub struct Extern {
     pub decls: Vec<Sig>,
     /// Span of each declaration, parallel to `decls` (for redeclaration checks).
     pub decl_spans: Vec<Span>,
+    #[allow(dead_code)] // for compiled blocks' heads (roadmap 2.3)
     pub body_span: Span,
+    /// The functions, once the first reach found them all (16.1).
+    pub natives: std::cell::OnceCell<Rc<[Rc<crate::ffi::call::NativeFn>]>>,
 }

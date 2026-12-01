@@ -1,0 +1,11 @@
+TypeError: native pointers support no operations — pass them to extern functions
+TypeError: native pointers support no operations — pass them to extern functions
+TypeError: native pointers support no operations — pass them to extern functions
+TypeError: native pointers support no operations — pass them to extern functions
+TypeError: native pointers support no operations — pass them to extern functions
+TypeError: native pointers support no operations — pass them to extern functions
+TypeError: native pointers support no operations — pass them to extern functions
+MarshalError: to_v2() can't convert a native pointer (void*): it isn't data; pass it to extern functions
+TypeError: unsupported operand types for +: 'handle' and 'int' — native pointers support no operations: pass them to extern functions
+true true true
+true true

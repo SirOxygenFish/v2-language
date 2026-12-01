@@ -2,5 +2,6 @@
 
 pub mod call;
 pub mod cdecl;
+pub mod exec;
 pub mod lib;
 pub mod types;

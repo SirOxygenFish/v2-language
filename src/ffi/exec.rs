@@ -1,0 +1,90 @@
+//! The `extern` statement and native calls inside the interpreter (INTERNALS 16.1, 16.7).
+
+use std::rc::Rc;
+
+use super::call::NativeFn;
+use crate::engines::session::MAX_XDEPTH;
+use crate::runtime::env::{declare, Env};
+use crate::runtime::error::{ErrorValue, Exec, Flow};
+use crate::runtime::interp::Interp;
+use crate::runtime::value::{Callable, DictMap, Value};
+use crate::syntax::ast::Extern;
+use crate::syntax::span::Span;
+
+impl Interp {
+    /// `extern "lib" [as ns] { … }` (16.1): the first reach loads the library and finds every
+    /// symbol, kept on the statement (a failure keeps nothing, so the next reach tries again);
+    /// every reach binds the names as constants, or `ns` as a dict of them in declaration order.
+    pub(crate) fn exec_extern(&mut self, x: &Extern, env: &Env) -> Exec<()> {
+        let natives = match x.natives.get() {
+            Some(n) => n.clone(),
+            None => {
+                let n: Rc<[Rc<NativeFn>]> = self.bind_extern(x)?.into();
+                let _ = x.natives.set(n.clone());
+                n
+            }
+        };
+        let value = |f: &Rc<NativeFn>| Value::func(Callable::Native(f.clone()));
+        match &x.alias {
+            None => {
+                for f in natives.iter() {
+                    declare(env, f.sig.name.clone(), value(f), true);
+                }
+            }
+            Some(ns) => {
+                let mut map = DictMap::new();
+                for f in natives.iter() {
+                    map.insert(f.sig.name.clone(), value(f));
+                }
+                declare(env, ns.text.clone(), Value::dict(map), true);
+            }
+        }
+        Ok(())
+    }
+
+    /// 16.1 steps 1-3: the library, then every declared symbol in it.
+    fn bind_extern(&mut self, x: &Extern) -> Exec<Vec<Rc<NativeFn>>> {
+        let script = &self.sm.file(x.lib.span.file).path;
+        let dir = script.parent().unwrap_or(script).to_path_buf();
+        let lib = match super::lib::load(&x.lib.text, &dir) {
+            Ok(lib) => lib,
+            Err(e) => {
+                let err = ErrorValue::new("FFILoadError", e.message);
+                if let Some(h) = e.hint {
+                    let _ = err.hint.set(h.into());
+                }
+                return Err(self.raise(Flow::Error(Rc::new(err)), x.lib.span));
+            }
+        };
+        let mut found = Vec::with_capacity(x.decls.len());
+        let mut missing: Vec<(&str, Span)> = Vec::new();
+        for (sig, at) in x.decls.iter().zip(&x.decl_spans) {
+            match lib.symbol(&sig.name) {
+                Some(code) => found.push(Rc::new(NativeFn::new(lib, sig.clone(), code))),
+                None => missing.push((&sig.name, *at)),
+            }
+        }
+        if let Some((_, at)) = missing.first() {
+            let names: Vec<&str> = missing.iter().map(|(n, _)| *n).collect();
+            let msg = format!("not found in library '{}' ({}): {}", x.lib.text, lib.shown, names.join(", "));
+            return Err(self.raise(Flow::Error(Rc::new(ErrorValue::new("FFILoadError", msg))), *at));
+        }
+        Ok(found)
+    }
+
+    /// A call of a native function (16.7 steps 2-4): what V2 printed goes out first, and the
+    /// call counts as one level of cross-language depth (9.7).
+    pub(crate) fn call_native(&mut self, f: &NativeFn, args: &[Value], named: bool, at: Span) -> Exec<Value> {
+        self.out.flush_pending();
+        if self.xdepth >= MAX_XDEPTH {
+            return Err(self.raise(crate::engines::session::depth_error(), at));
+        }
+        self.xdepth += 1;
+        let r = super::call::call_native(f, args, named);
+        self.xdepth -= 1;
+        // A signal that cut the call short (a C sleep returns early): the next statement doesn't
+        // run (6.5).
+        crate::engines::process::stop_if_interrupted();
+        r.map_err(|flow| self.raise(flow, at))
+    }
+}

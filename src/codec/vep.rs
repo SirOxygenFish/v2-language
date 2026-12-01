@@ -160,6 +160,9 @@ impl Encoder<'_, '_> {
                 }
                 _ => self.callable(v, f.name())?,
             },
+            Value::Handle(h) if h.is_native() => {
+                return self.fail(format!("cannot pass a native pointer ({}) to {} code; native pointers go only to extern functions", h.type_name, self.wire.tag));
+            }
             Value::Handle(h) => {
                 // Another session's callable handle goes as a function its own session calls (11.6).
                 if h.session != self.wire.session && (h.callable || self.passing) {

@@ -533,13 +533,6 @@ impl Interp {
         self.calls.len()
     }
 
-    /// Temporary until the roadmap milestone of `what` lands: said the way the user sees it, as
-    /// for the tags of later phases (7.3).
-    pub(crate) fn not_yet(&self, what: &str, span: Span) -> Flow {
-        let msg = format!("{what} isn't in this version of V2 yet");
-        self.raise(Flow::Error(Rc::new(ErrorValue::new("Error", msg))), span)
-    }
-
     // -- statements -------------------------------------------------------------------------------
 
     /// Turn each `func` statement into a closure over `env` before the body runs (5.6).
@@ -743,7 +736,7 @@ impl Interp {
                 declare_at(env, alias.slot, ns, false);
             }
             StmtKind::EngineImport(imp) => self.exec_import(imp, env)?,
-            StmtKind::Extern(_) => return Err(self.not_yet("extern (native libraries)", Span { hi: s.span.lo + 6, ..s.span })),
+            StmtKind::Extern(x) => self.exec_extern(x, env)?,
             StmtKind::Block(b) => {
                 self.exec_block(b, env, false)?;
             }
@@ -1806,6 +1799,7 @@ impl Interp {
                 self.foreign_call(*session, target, pos, named, &format!("a call to '{name}'"), call_site)
             }
             Callable::Route { route, .. } => self.call_route(*route, pos, named, call_site, false),
+            Callable::Native(f) => self.call_native(f, &pos, !named.is_empty(), call_site),
             Callable::Waiting { .. } => {
                 let target = self.settle(c, call_site)?;
                 self.call_value(&target, pos, named, call_site)
@@ -2245,6 +2239,7 @@ impl Interp {
             Callable::Builtin(def) => out.push_str(&format!("<builtin {}>", def.name)),
             Callable::Proxy { session, name, .. } => out.push_str(&format!("<func {name} ({})>", self.sessions[*session].key)),
             Callable::Route { name, .. } | Callable::Waiting { local: name, .. } => out.push_str(&format!("<func {name}>")),
+            Callable::Native(f) => out.push_str(&format!("<func {} (native)>", f.sig.name)),
         },
         Value::Error(e) => out.push_str(&format!("{}: {}", super::error::kind_text(e), e.message)),
     }

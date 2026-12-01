@@ -27,8 +27,16 @@ pub struct HandleRef {
     pub type_name: Rc<str>,
     /// A function, method, class or callable object (the `h` tag's `callable`, 11.1, 11.6).
     pub callable: bool,
-    releases: ReleaseQueue,
+    /// `None` for a native pointer: no worker owns it, so dropping it sends nothing (16.6).
+    releases: Option<ReleaseQueue>,
 }
+
+/// The session of native pointers (16.6): no worker has it, so nothing that needs one (ops,
+/// releases) is ever sent for them.
+pub const NATIVE: usize = usize::MAX;
+
+/// What every operation on a native pointer raises (16.6).
+const NATIVE_OPS: &str = "native pointers support no operations — pass them to extern functions";
 
 impl HandleRef {
     /// For a value that `to_v2` can't make data of (a date, a Decimal), the block that can, as
@@ -60,7 +68,17 @@ impl HandleRef {
     }
 
     pub fn new(session: usize, tag: Rc<str>, id: u64, type_name: Rc<str>, releases: ReleaseQueue) -> HandleRef {
-        HandleRef { session, tag, id, type_name, callable: false, releases }
+        HandleRef { session, tag, id, type_name, callable: false, releases: Some(releases) }
+    }
+
+    /// A pointer a native function returned: `id` is its address, `type_name` the declared type
+    /// (`sqlite3*`) (16.6).
+    pub fn native(address: u64, type_name: Rc<str>) -> HandleRef {
+        HandleRef { session: NATIVE, tag: "native".into(), id: address, type_name, callable: false, releases: None }
+    }
+
+    pub fn is_native(&self) -> bool {
+        self.session == NATIVE
     }
 
     pub fn with_callable(mut self, callable: bool) -> HandleRef {
@@ -68,8 +86,12 @@ impl HandleRef {
         self
     }
 
-    /// `<py datetime.date>`, as diagnostics show a handle (11.6).
+    /// `<py datetime.date>`, as diagnostics show a handle (11.6); a native pointer with its
+    /// address, `<native sqlite3* 0x000055d0c3e4f5a0>`, which is also its `str()` (16.6).
     pub fn text(&self) -> String {
+        if self.is_native() {
+            return format!("<native {} 0x{:016x}>", self.type_name, self.id);
+        }
         format!("<{} {}>", self.tag, self.type_name)
     }
 
@@ -82,7 +104,7 @@ impl HandleRef {
 impl Drop for HandleRef {
     /// Only queues the id: never sends anything, so it is safe anywhere (11.2).
     fn drop(&mut self) {
-        if let Ok(mut q) = self.releases.try_borrow_mut() {
+        if let Some(Ok(mut q)) = self.releases.as_ref().map(|r| r.try_borrow_mut()) {
             q.push(self.id);
         }
     }
@@ -170,14 +192,25 @@ impl Interp {
         self.wire(h.session).encode(v, root).map_err(|f| self.raise(f, at))
     }
 
+    /// The TypeError of any operation on a native pointer (16.6).
+    fn native_op<T>(&self, h: &HandleRef, at: Span) -> Option<Exec<T>> {
+        h.is_native().then(|| fail("TypeError", NATIVE_OPS).map_err(|f| self.raise(f, at)))
+    }
+
     /// `h.name` (11.3).
     pub fn handle_getattr(&mut self, h: &HandleRef, name: &str, at: Span) -> Exec<Value> {
+        if let Some(r) = self.native_op(h, at) {
+            return r;
+        }
         let what = format!("reading '{name}' of {}", h.text());
         self.handle_op(h, "getattr", Map::from_iter([("name".to_string(), json!(name))]), &what, at)
     }
 
     /// `h.name = v` (11.3).
     pub fn handle_setattr(&mut self, h: &HandleRef, name: &str, v: &Value, at: Span) -> Exec<()> {
+        if let Some(r) = self.native_op(h, at) {
+            return r;
+        }
         let value = self.encode_for(h, v, "value", at)?;
         let what = format!("setting '{name}' of {}", h.text());
         self.handle_op(h, "setattr", Map::from_iter([("name".to_string(), json!(name)), ("value".to_string(), value)]), &what, at)?;
@@ -186,6 +219,9 @@ impl Interp {
 
     /// `h[k]` (11.3).
     pub fn handle_getitem(&mut self, h: &HandleRef, k: &Value, at: Span) -> Exec<Value> {
+        if let Some(r) = self.native_op(h, at) {
+            return r;
+        }
         let key = self.encode_for(h, k, "key", at)?;
         let what = format!("indexing {}", h.text());
         self.handle_op(h, "getitem", Map::from_iter([("key".to_string(), key)]), &what, at)
@@ -193,6 +229,9 @@ impl Interp {
 
     /// `h[k] = v` (11.3).
     pub fn handle_setitem(&mut self, h: &HandleRef, k: &Value, v: &Value, at: Span) -> Exec<()> {
+        if let Some(r) = self.native_op(h, at) {
+            return r;
+        }
         let key = self.encode_for(h, k, "key", at)?;
         let value = match self.encode_for(h, v, "value", at) {
             Ok(j) => j,
@@ -208,6 +247,9 @@ impl Interp {
 
     /// `len(h)` (11.3).
     pub fn handle_len(&mut self, h: &HandleRef, at: Span) -> Exec<i64> {
+        if let Some(r) = self.native_op(h, at) {
+            return r;
+        }
         let what = format!("len() of {}", h.text());
         match self.handle_op(h, "len", Map::new(), &what, at)? {
             Value::Int(n) => Ok(n),
@@ -217,6 +259,9 @@ impl Interp {
 
     /// `str(h)`: the foreign text form (11.3).
     pub fn handle_str(&mut self, h: &HandleRef, at: Span) -> Exec<String> {
+        if h.is_native() {
+            return Ok(h.text());
+        }
         let what = format!("str() of {}", h.text());
         match self.handle_op(h, "str", Map::new(), &what, at)? {
             Value::Str(s) => Ok(s.to_string()),
@@ -226,12 +271,19 @@ impl Interp {
 
     /// `to_v2(h)`: the object as plain data, converted inside the worker (11.5).
     pub fn handle_value(&mut self, h: &HandleRef, at: Span) -> Exec<Value> {
+        if h.is_native() {
+            let msg = format!("to_v2() can't convert a native pointer ({}): it isn't data; pass it to extern functions", h.type_name);
+            return fail("MarshalError", msg).map_err(|f| self.raise(f, at));
+        }
         let what = format!("to_v2() of {}", h.text());
         self.handle_op(h, "value", Map::new(), &what, at)
     }
 
     /// `h(args)`, or `h.method(args)` in one round trip (9.5, 11.3).
     pub fn handle_call(&mut self, h: &HandleRef, method: Option<&str>, pos: Vec<Value>, named: Vec<(Rc<str>, Value)>, at: Span) -> Exec<Value> {
+        if let Some(r) = self.native_op(h, at) {
+            return r;
+        }
         let target = match method {
             Some(m) => json!({"h": h.id, "method": m}),
             None => json!({"h": h.id}),
@@ -281,6 +333,9 @@ impl Interp {
     /// `pairs`: the loop has two variables, so a Python object with an `items()` method gives
     /// keys and values (11.4).
     pub fn handle_iter(&mut self, h: &HandleRef, pairs: bool, at: Span) -> Exec<(Rc<HandleRef>, bool)> {
+        if let Some(r) = self.native_op(h, at) {
+            return r;
+        }
         let what = format!("iterating {}", h.text());
         let fields = if pairs { Map::from_iter([("pairs".to_string(), json!(true))]) } else { Map::new() };
         let reply = self.handle_op(h, "iter", fields, &what, at).inspect_err(|f| {

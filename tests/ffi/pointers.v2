@@ -1,0 +1,31 @@
+// A native pointer is a handle no worker owns (16.6): it goes to extern functions and nowhere
+// else, and supports no operations.
+extern "c" {
+    void* malloc(size_t n);
+    void free(void* p);
+}
+let p = malloc(8)
+func show(f) {
+    try {
+        f()
+    } catch (e) {
+        print(e.type + ": " + e.message)
+    }
+}
+show(func() => p.size)
+show(func() => p[0])
+show(func() => len(p))
+show(func() => p())
+show(func() => p.close())
+show(func() {
+    for x in p { }
+})
+show(func() {
+    p.size = 1
+})
+show(func() => to_v2(p))
+show(func() => p + 1)
+print([p][0] == p, {k: p}.k == p, p in [p])
+let text = str([p])
+print(text.starts_with("[<native void* 0x"), text.ends_with(">]"))
+free(p)

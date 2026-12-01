@@ -1,0 +1,51 @@
+// The extern statement binds when it runs (16.1): names as constants of the current body, or one
+// dict under `as`, in declaration order; not hoisted.
+func early() {
+    return number_twice("3")
+}
+try {
+    early()
+} catch (e) {
+    print(e.type)
+}
+extern "c" {
+    int abs(int x);
+    int atoi(const char* s);
+}
+func number_twice(s) {
+    return atoi(s) * 2
+}
+print(early())
+
+extern "m" as m {
+    double floor(double x);
+    double ceil(double x);
+    double sqrt(double x);
+}
+print(type(m), len(m), m.keys())
+print(m.floor(2.7), m["ceil"](2.2), m.sqrt(9))
+
+// Inside a body, the names belong to that body.
+func local() {
+    extern "c" {
+        long long atoll(const char* s);
+    }
+    return atoll("12")
+}
+print(local())
+try {
+    print(atoll("1"))
+} catch (e) {
+    print(e.type)
+}
+
+// Reached again, it binds the same functions; a function is equal to any of the same library
+// and symbol (5.2).
+let seen = []
+for i in 0..3 {
+    extern "c" as again {
+        int abs(int x);
+    }
+    seen.push(again.abs)
+}
+print(seen[0] == seen[2], seen[0] == abs)

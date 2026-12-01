@@ -86,6 +86,10 @@ const EXIT_USAGE: i32 = 2;
 const EXIT_PANIC: i32 = 101;
 
 fn main() {
+    // Windows: the current folder never joins a DLL search, so a downloaded folder can't slip
+    // in a fake library (16.2).
+    #[cfg(windows)]
+    ffi::lib::no_dll_from_cwd();
     // Before any thread starts: only the interpreter thread takes SIGINT and the others (6.5).
     #[cfg(unix)]
     engines::process::take_interrupts(false);

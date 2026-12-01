@@ -1,0 +1,16 @@
+// Output order with native code (DOCS 4.6, 16.7): what C's stdio buffers comes out between V2's
+// prints, also when stdout is a pipe (as here) and C holds it in a full buffer. Part of R17.
+extern "c" {
+    int puts(const char* s);
+    int putchar(int c);
+}
+print("1 from V2")
+puts("2 from C")
+print("3 from V2, ", end: "")
+putchar(52)
+putchar(10)
+for i in 0..3 {
+    puts(f"loop ${i}")
+    print(f"v2 ${i}")
+}
+puts("last, from C")

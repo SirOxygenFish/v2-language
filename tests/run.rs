@@ -9180,3 +9180,142 @@ fn custom_engine_programs_their_overrides_and_messages() {
     let rows = doctor_rows(&stdout);
     assert_eq!(rows["perl"], ["missing", "-", "-", "-"], "{stdout}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// extern (INTERNALS 16.1, 16.2; ROADMAP 2.2)
+
+/// A folder as V2 shows it: its real path, without Windows' `\\?\`.
+fn shown_dir(p: &Path) -> String {
+    let real = std::fs::canonicalize(p).unwrap();
+    let real = real.to_string_lossy();
+    real.strip_prefix(r"\\?\").unwrap_or(&real).to_string()
+}
+
+#[test]
+fn extern_lists_the_search_order_when_a_library_is_missing() {
+    // R25: the `.v2` file's folder, then the system's search, each candidate of this platform in
+    // 16.2's order, with the hint.
+    let script = "try {\n    extern \"v2_no_such_lib\" { int f(void); }\n} catch (e) {\n    print(e.message)\n    print(e.hint)\n}\n";
+    let (code, stdout, stderr, home) = run_with_files(&[("proj/main.v2", script)], &["proj/main.v2"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let dir = shown_dir(&home.0.join("proj"));
+    let sep = std::path::MAIN_SEPARATOR;
+    let (local, system): (Vec<String>, Vec<String>) = if cfg!(windows) {
+        (
+            vec![format!("{dir}{sep}v2_no_such_lib.dll: not found"), format!("{dir}{sep}libv2_no_such_lib.dll: not found")],
+            vec!["v2_no_such_lib.dll (system): ".into(), "libv2_no_such_lib.dll (system): ".into()],
+        )
+    } else if cfg!(target_os = "macos") {
+        let names = ["libv2_no_such_lib.dylib", "v2_no_such_lib.dylib"];
+        let system = names.iter().flat_map(|n| ["/opt/homebrew/lib", "/usr/local/lib", "/usr/lib"].map(|d| format!("{d}/{n}: "))).collect();
+        (names.iter().map(|n| format!("{dir}/{n}: not found")).collect(), system)
+    } else {
+        (
+            vec![format!("{dir}/libv2_no_such_lib.so: not found"), format!("{dir}/v2_no_such_lib.so: not found")],
+            vec!["libv2_no_such_lib.so (system): ".into(), "v2_no_such_lib.so (system): ".into()],
+        )
+    };
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[0], "cannot load library 'v2_no_such_lib'", "{stdout}");
+    assert_eq!(lines.len(), 1 + local.len() + system.len() + 1, "{stdout}");
+    for (i, want) in local.iter().enumerate() {
+        assert_eq!(lines[1 + i], format!("  {want}"), "{stdout}");
+    }
+    for (i, want) in system.iter().enumerate() {
+        let got = lines[1 + local.len() + i];
+        assert!(got.starts_with(&format!("  {want}")) && got.len() > want.len() + 2, "{stdout}");
+    }
+    assert_eq!(*lines.last().unwrap(), "put the library next to the script or give its path", "{stdout}");
+}
+
+#[test]
+fn extern_keeps_a_broken_library_next_to_the_script_as_the_error() {
+    // 16.2 step 1: the first candidate in the script's folder is loaded and the search stops, so a
+    // file there that isn't a library is the error, never silently replaced by another.
+    let name = if cfg!(windows) { "v2bad.dll" } else if cfg!(target_os = "macos") { "libv2bad.dylib" } else { "libv2bad.so" };
+    let script = "try {\n    extern \"v2bad\" { int f(void); }\n} catch (e) {\n    print(e.message)\n    print(e.hint)\n}\n";
+    let home = TempHome::new();
+    std::fs::create_dir_all(home.0.join("proj")).unwrap();
+    std::fs::write(home.0.join("proj").join("main.v2"), script).unwrap();
+    std::fs::write(home.0.join("proj").join(name), "not a library\n".repeat(100)).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let path = format!("{}{}{name}", shown_dir(&home.0.join("proj")), std::path::MAIN_SEPARATOR);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 3, "one attempt, then the hint (none): {stdout}");
+    assert_eq!(lines[0], "cannot load library 'v2bad'");
+    assert!(lines[1].starts_with(&format!("  {path}: ")), "{stdout}");
+    if cfg!(windows) {
+        assert_eq!(lines[1], format!("  {path}: not a library for this machine — 32-bit or another architecture? (os error 193)"));
+    }
+    assert_eq!(lines[2], "null", "found, so no hint about where to put it: {stdout}");
+}
+
+#[cfg(windows)]
+#[test]
+fn extern_never_loads_a_dll_from_the_current_folder() {
+    // R25, Windows half: `SetDllDirectoryW(L"")` keeps the cwd out of every DLL search (16.2), so
+    // a DLL only in the cwd isn't found; the same file next to the script is.
+    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let dll = Path::new(&system).join("System32").join("version.dll");
+    let script = "extern \"v2_cwd_only\" {\n    unsigned int GetFileVersionInfoSizeA(const char* file, void* handle);\n}\nprint(GetFileVersionInfoSizeA(\"C:/Windows/System32/kernel32.dll\", null) > 0)\n";
+    let home = TempHome::new();
+    std::fs::create_dir_all(home.0.join("proj")).unwrap();
+    std::fs::write(home.0.join("proj").join("main.v2"), script).unwrap();
+    std::fs::copy(&dll, home.0.join("v2_cwd_only.dll")).unwrap();
+    let (code, _, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("FFILoadError: cannot load library 'v2_cwd_only'"), "{stderr}");
+    std::fs::copy(&dll, home.0.join("proj").join("v2_cwd_only.dll")).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "true\n"), "{stderr}");
+}
+
+/// Build `source` into a shared library at `out` with the system C compiler; `false` when there
+/// is none (the test then says so and passes).
+#[cfg(unix)]
+fn build_library(source: &str, out: &Path) -> bool {
+    let src = out.with_extension("c");
+    std::fs::write(&src, source).unwrap();
+    match Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(out).arg(&src).output() {
+        Ok(o) if o.status.success() => true,
+        Ok(o) => panic!("cc failed: {}", String::from_utf8_lossy(&o.stderr)),
+        Err(_) => {
+            let _ = writeln!(std::io::stderr(), "SKIP extern library tests: no cc");
+            false
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn extern_finds_libraries_next_to_the_script_and_by_path() {
+    // 16.2: a bare name in the script's folder (with the cwd elsewhere), a path relative to the
+    // script, and on Linux the highest-versioned file when only versioned ones are there. Also
+    // 16.1: under `as`, a C function named like a dict method wins (`t.keys()`).
+    let home = TempHome::new();
+    let proj = home.0.join("proj");
+    std::fs::create_dir_all(proj.join("sub")).unwrap();
+    let ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    let lib = proj.join(format!("libv2t.{ext}"));
+    if !build_library("int v2_twice(int x) { return 2 * x; }\nint keys(void) { return 7; }\n", &lib) {
+        return;
+    }
+    std::fs::copy(&lib, proj.join("sub").join(format!("libv2t.{ext}"))).unwrap();
+    let script = format!(
+        "extern \"v2t\" as t {{\n    int v2_twice(int x);\n    int keys(void);\n}}\nprint(t.v2_twice(21), t.keys())\nextern \"./sub/libv2t.{ext}\" as s {{\n    int v2_twice(int x);\n}}\nprint(s.v2_twice(4))\n"
+    );
+    std::fs::write(proj.join("main.v2"), script).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "42 7\n8\n"), "{stderr}");
+    #[cfg(target_os = "linux")]
+    {
+        // Only versioned files: the highest version wins (1.10 over 1.2).
+        std::fs::remove_file(&lib).unwrap();
+        assert!(build_library("int v2_twice(int x) { return 2 * x; }\nint keys(void) { return 12; }\n", &proj.join("libv2t.so.1.2")));
+        assert!(build_library("int v2_twice(int x) { return 2 * x; }\nint keys(void) { return 110; }\n", &proj.join("libv2t.so.1.10")));
+        std::fs::write(proj.join("main.v2"), "extern \"v2t\" as t {\n    int keys(void);\n}\nprint(t.keys())\n").unwrap();
+        let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
+        assert_eq!((code, stdout.as_str()), (Some(0), "110\n"), "{stderr}");
+    }
+}

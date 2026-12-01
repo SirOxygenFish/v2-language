@@ -8,9 +8,8 @@
 
 Built in this version: the host language, `@py`, `@js` and `@ts` blocks, `@export`/`@import` across
 them, Python and npm packages, handles, callbacks, errors across languages, the run engines (`@lua`,
-`@ruby`, `@go`, `@java`, `@zig`, `@cs`) and custom engines. Not built yet: compiled blocks (`@c`,
-`@cpp`, `@rust`; these tags raise `EngineUnknown`), `extern` (raises `Error: extern (native
-libraries) isn't in this version of V2 yet`) and `v2 cache clean`.
+`@ruby`, `@go`, `@java`, `@zig`, `@cs`), custom engines and `extern` for native libraries. Not built
+yet: compiled blocks (`@c`, `@cpp`, `@rust`; these tags raise `EngineUnknown`) and `v2 cache clean`.
 
 ## Running
 
@@ -290,6 +289,37 @@ with `.v2` line numbers. A V2 error thrown in a callback reaches the foreign cod
   command: [...], ext: …, startup_timeout: …, call_timeout: …)` at the top of the script. A `run`
   command contains `{file}`. A `bridged` engine is an adapter that speaks VEP/1 (INTERNALS.md ch.
   9-10, 17; checked with `examples/vep_check.rs`) and supports `@export`/`@import`.
+
+## Native libraries: `extern`
+
+```v2
+extern "m" {
+    double cos(double x);
+    double pow(double base, double exponent);
+}
+print(cos(0), pow(2, 10))
+extern "c" as c {
+    size_t strlen(const char* s);
+    void* malloc(size_t n);
+    void free(void* p);
+}
+let p = c.malloc(16)                // an opaque pointer: a handle you pass to other functions
+print(c.strlen("héllo"), type(p))   // strlen counts bytes
+c.free(p)
+```
+
+- `extern "lib" { C declarations }` binds the functions in the current scope when the statement
+  runs; `extern "lib" as ns { … }` puts them in the dict `ns`. Copy the prototypes from the header.
+- Libraries: `"c"` (the C runtime) and `"m"` (math) on every OS; a bare name (`"sqlite3"` →
+  `sqlite3.dll` / `libsqlite3.so` / `libsqlite3.dylib`) searched in the `.v2` file's folder, then the
+  system's (never the current folder on Windows); a path (`"./lib/libfoo.so"`) relative to the file.
+- Types: ints (range-checked: `MarshalError` when a value doesn't fit), `float`/`double`, `bool`,
+  `const char*` (a `str` in, copied for the call; `null` is NULL; a returned one is copied into a
+  `str`), and any other pointer as an opaque handle (no operations, never freed by V2). Positional
+  arguments only. No structs, callbacks, variadic functions (`printf`) or `#include`.
+- Errors: `FFILoadError` (the library or a function isn't there; the message lists every place
+  tried), `MarshalError`, and a `SyntaxError` for a declaration V2 can't read. A wrong declaration
+  can crash the program: `extern` is trusted code, with no timeout.
 
 ## `v2.toml`
 

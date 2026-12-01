@@ -29,7 +29,7 @@ pub enum Value {
     Error(Rc<ErrorValue>),
 }
 
-/// Something callable (5.1). Native functions arrive with Phase 2.
+/// Something callable (5.1).
 pub enum Callable {
     /// A `func` (named or anonymous) with the frame it closes over. `name` is the function's
     /// name, or `func@main.v2:12` (5.7).
@@ -42,6 +42,8 @@ pub enum Callable {
     /// A name bound by an `@import` that waited: `local` in `import`, the blocks reached by that
     /// statement, and what it turned out to be once its language started (12.7).
     Waiting { import: Rc<EngineImport>, local: Rc<str>, seen: Rc<[UnitId]>, resolved: OnceCell<Value> },
+    /// An `extern` function (16.1), or from 2.3 a compiled block's export (15.8).
+    Native(Rc<crate::ffi::call::NativeFn>),
 }
 
 impl Callable {
@@ -50,6 +52,7 @@ impl Callable {
             Callable::Closure { name, .. } | Callable::Proxy { name, .. } | Callable::Route { name, .. } => name,
             Callable::Waiting { local, .. } => local,
             Callable::Builtin(def) => def.name,
+            Callable::Native(f) => &f.sig.name,
         }
     }
 }
