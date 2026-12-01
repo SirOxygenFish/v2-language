@@ -61,8 +61,23 @@ fn tokenize(src: &str) -> Vec<T<'_>> {
             continue;
         }
         let lo = i;
-        // Raw strings: r"…", r#"…"#, br#"…"#.
-        let raw_at = if src[i..].starts_with("br") { Some(i + 2) } else if src[i..].starts_with('r') { Some(i + 1) } else { None };
+        // A raw identifier: `r#type`.
+        if src[i..].starts_with("r#") && b.get(i + 2).is_some_and(|&x| x == b'_' || x.is_ascii_alphabetic()) {
+            i += 2;
+            while i < b.len() && (b[i] == b'_' || b[i].is_ascii_alphanumeric()) {
+                i += 1;
+            }
+            out.push(T { kind: K::Ident(&src[lo..i]), lo, hi: i });
+            continue;
+        }
+        // Raw strings: r"…", r#"…"#, br#"…"#, cr#"…"#.
+        let raw_at = if src[i..].starts_with("br") || src[i..].starts_with("cr") {
+            Some(i + 2)
+        } else if src[i..].starts_with('r') {
+            Some(i + 1)
+        } else {
+            None
+        };
         if let Some(mut j) = raw_at {
             let hashes = src[j..].bytes().take_while(|&x| x == b'#').count();
             j += hashes;
@@ -73,8 +88,8 @@ fn tokenize(src: &str) -> Vec<T<'_>> {
                 continue;
             }
         }
-        if c == b'"' || (c == b'b' && b.get(i + 1) == Some(&b'"')) {
-            i += if c == b'b' { 2 } else { 1 };
+        if c == b'"' || ((c == b'b' || c == b'c') && b.get(i + 1) == Some(&b'"')) {
+            i += if c == b'"' { 1 } else { 2 };
             while i < b.len() && b[i] != b'"' {
                 i += if b[i] == b'\\' { 2 } else { 1 };
             }
@@ -277,7 +292,14 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize]) -> Option<Def> {
         };
         let ty = &p[2..];
         let spelling = text(body, toks, ty);
+        // V2's string lives only during the call, so a parameter that claims it for longer (a
+        // `&'static str`, which the function could keep) can't be given one (15.3).
+        let named_lifetime = ty.iter().any(|&x| toks[x].kind == K::Lifetime && &body[toks[x].lo..toks[x].hi] != "'_");
         let ctype = match rust_type(toks, ty, false) {
+            Some(CType::Str) if named_lifetime => {
+                unsupported.get_or_insert(format!("parameter {} has type {spelling}, but V2's string lives only during the call: take &str", n + 1));
+                CType::Void
+            }
             Some(t) => t,
             None => {
                 unsupported.get_or_insert(format!("parameter {} has unsupported type {spelling}", n + 1));
@@ -449,25 +471,23 @@ mod v2 {
 /// The `__v2_*` functions (15.4): `__v2_init` stores the API and installs the panic hook, which
 /// inside a shim prints nothing and records the panic's line in `lib.rs` (its body lines).
 const TAIL: &str = r#"#[no_mangle]
-pub extern "C" fn __v2_init(api: *const v2::HostApi) {
-    v2::API.store(api as *mut v2::HostApi, ::std::sync::atomic::Ordering::SeqCst);
-    let v2_default = ::std::panic::take_hook();
-    ::std::panic::set_hook(::std::boxed::Box::new(move |info| {
-        if v2::IN_SHIM.with(|s| s.get()) {
-            if let ::std::option::Option::Some(loc) = info.location() {
-                if loc.file().ends_with("lib.rs") {
-                    v2::PANIC_LINE.with(|l| l.set(loc.line()));
-                }
-            }
+pub extern "C" fn __v2_init(__v2_api: *const v2::HostApi) {
+    v2::API.store(__v2_api as *mut v2::HostApi, ::std::sync::atomic::Ordering::SeqCst);
+    let __v2_default = ::std::panic::take_hook();
+    ::std::panic::set_hook(::std::boxed::Box::new(move |__v2_info| {
+        if v2::IN_SHIM.with(|__v2_s| __v2_s.get()) {
+            // The latest panic's line in lib.rs, or 0 for one elsewhere (in std).
+            let __v2_line = __v2_info.location().filter(|__v2_l| __v2_l.file().ends_with("lib.rs")).map_or(0, |__v2_l| __v2_l.line());
+            v2::PANIC_LINE.with(|__v2_l| __v2_l.set(__v2_line));
         } else {
-            v2_default(info)
+            __v2_default(__v2_info)
         }
     }));
 }
 #[no_mangle]
-pub extern "C" fn __v2_free(p: *mut ::std::os::raw::c_char) {
-    if !p.is_null() {
-        unsafe { ::std::mem::drop(::std::ffi::CString::from_raw(p)); }
+pub extern "C" fn __v2_free(__v2_p: *mut ::std::os::raw::c_char) {
+    if !__v2_p.is_null() {
+        unsafe { ::std::mem::drop(::std::ffi::CString::from_raw(__v2_p)); }
     }
 }
 #[no_mangle]
@@ -479,35 +499,38 @@ pub extern "C" fn __v2_flush() {
 /// One export's shim: its arguments turned into Rust values, the call inside `catch_unwind`, the
 /// result as the C ABI takes it; a panic or a bad string goes to the error slot.
 fn shim(name: &str, sig: &Sig) -> String {
-    let mut params: Vec<String> = sig.params.iter().enumerate().map(|(k, p)| format!("v2_a{}: {}", k + 1, shim_type(p.ty, &p.spelling))).collect();
-    params.push("v2_err: *mut *mut ::std::os::raw::c_char".into());
+    // Every name the shim binds starts with `__v2`, which 15.2 reserves, and the export is called
+    // by its path: a user's function, static or struct of any other name can't clash.
+    let mut params: Vec<String> = sig.params.iter().enumerate().map(|(k, p)| format!("__v2_a{}: {}", k + 1, shim_type(p.ty, &p.spelling))).collect();
+    params.push("__v2_err: *mut *mut ::std::os::raw::c_char".into());
     let mut setup = String::new();
     let mut args = Vec::new();
     for (k, p) in sig.params.iter().enumerate() {
         let n = k + 1;
         if p.ty == CType::Str {
             setup.push_str(&format!(
-                "        let v2_s{n} = match unsafe {{ ::std::ffi::CStr::from_ptr(v2_a{n}) }}.to_str() {{ ::std::result::Result::Ok(s) => s, ::std::result::Result::Err(_) => return ::std::result::Result::Err((\"V2:MarshalError\", ::std::string::String::from(\"argument {n} is not valid UTF-8\"))) }};\n"
+                "        let __v2_s{n} = match unsafe {{ ::std::ffi::CStr::from_ptr(__v2_a{n}) }}.to_str() {{ ::std::result::Result::Ok(__v2_x) => __v2_x, ::std::result::Result::Err(_) => return ::std::result::Result::Err((\"V2:MarshalError\", ::std::string::String::from(\"argument {n} is not valid UTF-8\"))) }};\n"
             ));
-            args.push(if &*p.spelling == "String" { format!("v2_s{n}.to_owned()") } else { format!("v2_s{n}") });
+            args.push(if &*p.spelling == "String" { format!("::std::borrow::ToOwned::to_owned(__v2_s{n})") } else { format!("__v2_s{n}") });
         } else {
-            args.push(format!("v2_a{n}"));
+            args.push(format!("__v2_a{n}"));
         }
     }
-    let call = format!("{name}({})", args.join(", "));
+    let call = format!("crate::{name}({})", args.join(", "));
     let (ok_ty, value) = match sig.ret {
         CType::OwnedStr => (
             abi_type(CType::OwnedStr).to_string(),
             format!(
-                "        match ::std::ffi::CString::new({call}) {{ ::std::result::Result::Ok(c) => ::std::result::Result::Ok(c.into_raw()), ::std::result::Result::Err(e) => ::std::result::Result::Err((\"V2:MarshalError\", ::std::format!(\"the returned string has a NUL byte at index {{}}\", e.nul_position()))) }}\n"
+                "        match ::std::ffi::CString::new({call}) {{ ::std::result::Result::Ok(__v2_c) => ::std::result::Result::Ok(__v2_c.into_raw()), ::std::result::Result::Err(__v2_e) => ::std::result::Result::Err((\"V2:MarshalError\", ::std::format!(\"the returned string has a NUL byte at index {{}}\", __v2_e.nul_position()))) }}\n"
             ),
         ),
         t => (shim_type(t, &sig.ret_spelling), format!("        ::std::result::Result::Ok({call})\n")),
     };
     let ret = if sig.ret == CType::Void { String::new() } else { format!(" -> {}", shim_type(sig.ret, &sig.ret_spelling)) };
     let z = zero(sig.ret);
+    // A panic's payload is forgotten, not dropped: a payload whose Drop panics would abort V2.
     format!(
-        "#[no_mangle]\npub extern \"C\" fn __v2x_{name}({}){ret} {{\n    v2::IN_SHIM.with(|s| s.set(true));\n    let v2_r = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| -> ::std::result::Result<{ok_ty}, (&'static str, ::std::string::String)> {{\n{setup}{value}    }}));\n    v2::IN_SHIM.with(|s| s.set(false));\n    match v2_r {{\n        ::std::result::Result::Ok(::std::result::Result::Ok(v)) => v,\n        ::std::result::Result::Ok(::std::result::Result::Err((t, m))) => {{\n            v2::set_err(v2_err, t, 0, &m);\n            {z}\n        }}\n        ::std::result::Result::Err(p) => {{\n            let line = v2::PANIC_LINE.with(|l| l.replace(0));\n            v2::set_err(v2_err, \"panic\", line, &v2::payload(&*p));\n            {z}\n        }}\n    }}\n}}\n",
+        "#[no_mangle]\npub extern \"C\" fn __v2x_{name}({}){ret} {{\n    v2::IN_SHIM.with(|__v2_f| __v2_f.set(true));\n    v2::PANIC_LINE.with(|__v2_l| __v2_l.set(0));\n    let __v2_r = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| -> ::std::result::Result<{ok_ty}, (&'static str, ::std::string::String)> {{\n{setup}{value}    }}));\n    v2::IN_SHIM.with(|__v2_f| __v2_f.set(false));\n    match __v2_r {{\n        ::std::result::Result::Ok(::std::result::Result::Ok(__v2_v)) => __v2_v,\n        ::std::result::Result::Ok(::std::result::Result::Err((__v2_t, __v2_m))) => {{\n            v2::set_err(__v2_err, __v2_t, 0, &__v2_m);\n            {z}\n        }}\n        ::std::result::Result::Err(__v2_p) => {{\n            let __v2_line = v2::PANIC_LINE.with(|__v2_l| __v2_l.replace(0));\n            v2::set_err(__v2_err, \"panic\", __v2_line, &v2::payload(&*__v2_p));\n            ::std::mem::forget(__v2_p);\n            {z}\n        }}\n    }}\n}}\n",
         params.join(", ")
     )
 }
@@ -549,7 +572,7 @@ mod tests {
 
     #[test]
     fn items_at_depth_zero() {
-        let body = "use std::collections::HashMap;\n#[inline]\npub fn count(limit: u32) -> u32 { if limit > 0 { 1 } else { 0 } }\nconst N: [u8; 2] = [1, 2];\nstruct S { a: i32 }\nimpl S { fn inner(&self) -> i32 { self.a } }\nmod m { pub fn hidden() {} }\nfn s(x: &'static str) -> usize { x.len() } // fn fake() {}\n/* fn nope() { /* nested */ } */\nfn main() { let c = '{'; let s = \"}\"; let r = r#\"}\"#; }\n";
+        let body = "use std::collections::HashMap;\n#[inline]\npub fn count(limit: u32) -> u32 { if limit > 0 { 1 } else { 0 } }\nconst N: [u8; 2] = [1, 2];\nstruct S { a: i32 }\nimpl S { fn inner(&self) -> i32 { self.a } }\nmod m { pub fn hidden() {} }\nfn s(x: &'_ str) -> usize { x.len() } // fn fake() {}\n/* fn nope() { /* nested */ } */\nfn main() { let c = '{'; let s = \"}\"; let r = r#\"}\"#; }\n";
         assert_eq!(names(body), ["count", "s", "main"]);
         let d = definitions(body);
         let s = d[1].head.as_ref().unwrap();
@@ -563,6 +586,7 @@ mod tests {
         let s = d.head.unwrap();
         assert_eq!((s.params[0].ty, s.params[0].non_null, s.ret), (CType::Str, true, CType::OwnedStr));
         assert_eq!(one("fn f(s: &mut str) {}").unsupported.as_deref(), Some("parameter 1 has unsupported type &mut str"));
+        assert_eq!(one("fn f(s: &'static str) {}").unsupported.as_deref(), Some("parameter 1 has type &'static str, but V2's string lives only during the call: take &str"));
         assert_eq!(one("fn f() -> &'static str { \"\" }").unsupported.as_deref(), Some("the result has unsupported type &'static str"));
         assert_eq!(one("fn f(v: Vec<i32>, n: i128) {}").unsupported.as_deref(), Some("parameter 1 has unsupported type Vec<i32>"));
         assert!(one("fn f<T>(x: T) {}").head.is_err());

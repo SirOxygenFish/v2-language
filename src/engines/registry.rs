@@ -101,6 +101,17 @@ impl Registry {
         r
     }
 
+    /// 7.6: a build's own compiler (rustc as rustup picks it in the user's folder), probed and
+    /// judged like a candidate, its verdict cached by its own path.
+    pub fn check_program(&self, id: &str, argv: &[std::ffi::OsString]) -> Result<(), String> {
+        let Some(spec) = self.canonical(id) else { return Ok(()) };
+        let mut cache = self.cache.borrow_mut();
+        let mut r = Resolver { cfg: &self.cfg, lookup: &self.lookup, prober: &*self.prober, cache: &mut cache };
+        let judged = r.check(spec, argv);
+        cache.save();
+        judged.map(|_| ())
+    }
+
     /// A custom engine resolves only `command[0]` (17.1, 7.5): a path (already absolute, 18.1)
     /// must be an executable file; a bare name is looked up on `PATH`. Nothing is probed or
     /// started.

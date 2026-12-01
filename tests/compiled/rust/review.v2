@@ -1,0 +1,50 @@
+// requires: rust
+// The review of 2.5, each case a finding fixed: names the shims use can't clash with a user's;
+// raw identifiers and C-string literals are read as Rust reads them; a panic caught inside an
+// export leaves no stale line; a payload whose Drop panics is a ForeignError, not an abort.
+@rust names {
+    #[allow(non_upper_case_globals)]
+    static v: i32 = 5;
+    #[allow(non_upper_case_globals)]
+    static line: i32 = 1;
+    struct Shadow;
+    const DIR: &std::ffi::CStr = cr"C:\temp\";
+    fn v2_a1(x: i32) -> i32 { x + v + line }
+    fn v2_err(r#type: &str) -> usize { r#type.len() + DIR.to_bytes().len() }
+    fn v2_s1(s: String) -> String { let _ = Shadow; s + "!" }
+    @export { v2_a1, v2_err, v2_s1 }
+}
+@import { v2_a1, v2_err, v2_s1 } from names
+print(v2_a1(1), v2_err("abc"), v2_s1("hi"))
+@rust panics {
+    fn quiet(s: &str) -> i32 {
+        std::panic::catch_unwind(|| s.trim().parse::<i32>().unwrap()).unwrap_or(0)
+    }
+    fn reserve(n: usize) -> usize {
+        let v: Vec<u64> = Vec::with_capacity(n);
+        v.capacity()
+    }
+    struct Bomb;
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            panic!("dropping the payload");
+        }
+    }
+    fn bomb() -> i32 {
+        std::panic::panic_any(Bomb)
+    }
+    @export { quiet, reserve, bomb }
+}
+@import { quiet, reserve, bomb } from panics
+print(quiet("x"))
+try {
+    reserve(9223372036854775807)
+} catch (e) {
+    print(e.foreign_type, e.line)
+}
+try {
+    bomb()
+} catch (e) {
+    print(e.type, e.message)
+}
+print(quiet("7"))

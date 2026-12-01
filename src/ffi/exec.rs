@@ -100,6 +100,11 @@ impl Interp {
     /// `f (main.v2:L, in @rust fast)` above the V2 frames of the call.
     fn slot_raise(&self, f: &NativeFn, flow: crate::runtime::error::Flow, line: u32, at: Span) -> crate::runtime::error::Flow {
         let (crate::runtime::error::Flow::Error(e), Some(c)) = (&flow, &f.compiled) else { return self.raise(flow, at) };
+        // Rust's println! panics when stdout's reader went away (V2 ignores SIGPIPE): the run
+        // stops quietly with 141, as V2's own print does (6.5).
+        if e.foreign_type.as_deref() == Some("panic") && e.message.starts_with("failed printing to stdout") && crate::engines::process::stdout_gone() {
+            crate::engines::process::exit_broken_pipe();
+        }
         let o = &c.origin;
         let v2_line = if line >= 1 && line <= o.line_count { o.first_line + line - 1 } else { o.first_line };
         let display = self.sm.file(o.file).display.clone();

@@ -479,7 +479,30 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 
 /// sha256 over the argv, the canonical path, size, mtime and the spec hash (7.7). An alias is
 /// stat'ed as the link itself.
+/// Whether `program` is rustup's proxy: a link to `rustup`, or a hard link of the `rustup` beside
+/// it (rustup-init's `~/.cargo/bin`).
+fn rustup_proxy(program: &Path) -> bool {
+    if std::fs::canonicalize(program).ok().and_then(|p| p.file_stem().map(|s| s == "rustup")).unwrap_or(false) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let sibling = program.with_file_name("rustup");
+        if let (Ok(a), Ok(b)) = (std::fs::metadata(program), std::fs::metadata(&sibling)) {
+            return a.dev() == b.dev() && a.ino() == b.ino();
+        }
+    }
+    false
+}
+
 fn cache_key(spec: &EngineSpec, argv: &[OsString], path: &Path) -> Option<String> {
+    // rustup's proxy answers for whatever toolchain the folder picks (rust-toolchain.toml,
+    // RUSTUP_TOOLCHAIN), while its file never changes: it is probed every time; a build keys the
+    // cache on the toolchain's own rustc instead (7.6).
+    if &*spec.id == "rust" && rustup_proxy(path) {
+        return None;
+    }
     let meta = std::fs::metadata(path).or_else(|_| std::fs::symlink_metadata(path)).ok()?;
     let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     let mut h = Sha256::new();
@@ -1167,6 +1190,16 @@ impl Resolver<'_> {
             self.cache.put(key, path, &judged, output);
         }
         judged
+    }
+
+    /// A program judged as the engine's candidates are (7.6, 7.7): rustc as rustup picks it for
+    /// a build (`<sysroot>/bin/rustc`). Its version, or why it can't be used.
+    pub(crate) fn check(&mut self, spec: &EngineSpec, argv: &[OsString]) -> Result<Version, String> {
+        let path = PathBuf::from(&argv[0]);
+        match self.probe(spec, argv, &path, None) {
+            Judged::Usable(v) => Ok(v),
+            other => Err(other.reason().unwrap_or("it doesn't run").to_string()),
+        }
     }
 
     /// py or js: the configured command, else `[python] venv`, never falling back to

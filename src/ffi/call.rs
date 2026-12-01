@@ -123,12 +123,16 @@ fn flush_c_runtime() -> std::io::Result<()> {
     // counts (its error flag; glibc drops what it couldn't write), so a library's own file that
     // fails isn't taken for stdout. The flag is cleared once reported.
     unsafe {
-        if libc::fflush(std::ptr::null_mut()) != 0 {
-            let e = std::io::Error::last_os_error();
-            if libc::ferror(C_STDOUT) != 0 {
-                libc::clearerr(C_STDOUT);
-                return Err(e);
+        let failed = libc::fflush(std::ptr::null_mut()) != 0;
+        let e = std::io::Error::last_os_error();
+        // A compiled library's own `__v2_flush` may have met the error first (the same C
+        // runtime), leaving fflush(NULL) nothing to write: stdout's error flag says so.
+        if libc::ferror(C_STDOUT) != 0 {
+            libc::clearerr(C_STDOUT);
+            if !failed && crate::engines::process::stdout_gone() {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
             }
+            return Err(e);
         }
     }
     Ok(())

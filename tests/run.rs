@@ -9536,3 +9536,103 @@ fn cache_clean_empties_the_cache() {
     let (code, _, stderr) = run_in_home(&home.0, &["cache", "clean"], &[(if cfg!(windows) { "USERPROFILE" } else { "HOME" }, std::ffi::OsStr::new(""))]);
     assert_eq!(code, Some(2), "{stderr}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Rust blocks (INTERNALS ch. 15; ROADMAP 2.5)
+
+const RUST_ONE: &str = "@rust one {\n    fn one() -> i32 { 1 }\n    @export { one }\n}\n@import { one } from one\nprint(one())\n";
+
+#[test]
+fn a_rust_command_with_more_words_builds_with_the_rustc_it_picks() {
+    // The review of 2.5: `[engines.rust] command` may be a launcher with words of its own
+    // (`env rustc`, `rustup run stable rustc`, `rustc +stable`); a build asks it for the sysroot
+    // and compiles with that toolchain's rustc alone (7.6).
+    if !needs("rust", "a_rust_command_with_more_words_builds_with_the_rustc_it_picks") {
+        return;
+    }
+    let toml = "[engines.rust]\ncommand = [\"/usr/bin/env\", \"rustc\"]\n";
+    let (code, stdout, stderr, _home) = run_with_files(&[("v2.toml", toml), ("main.v2", RUST_ONE)], &["main.v2"]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "1\n"), "{stderr}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rust_toolchain_the_folder_picks_is_judged_by_its_own_target() {
+    // The review of 2.5 (7.6): rustup's proxy answers for whatever toolchain a folder picks, so
+    // it isn't probe-cached; a folder whose rust-toolchain.toml picks a toolchain for another
+    // target is EngineNotFound, also after a run elsewhere found rustc usable.
+    if !needs("rust", "a_rust_toolchain_the_folder_picks_is_judged_by_its_own_target") {
+        return;
+    }
+    let proxy = Command::new("rustup").arg("--version").output();
+    if !proxy.is_ok_and(|o| o.status.success()) {
+        let _ = writeln!(std::io::stderr(), "SKIP a_rust_toolchain_the_folder_picks_is_judged_by_its_own_target (no rustup)");
+        return;
+    }
+    let home = TempHome::new();
+    let fake = home.0.join("faketc");
+    std::fs::create_dir_all(fake.join("bin")).unwrap();
+    let script = "#!/bin/sh\ncase \"$*\" in\n  *-vV*) printf 'rustc 1.80.0 (fake)\\nbinary: rustc\\nhost: i686-unknown-linux-gnu\\nrelease: 1.80.0\\n' ;;\n  *sysroot*) cd \"$(dirname \"$0\")/..\" && pwd ;;\n  *) echo 'the fake rustc built something' >&2; exit 1 ;;\nesac\n";
+    std::fs::write(fake.join("bin").join("rustc"), script).unwrap();
+    std::fs::set_permissions(fake.join("bin").join("rustc"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(home.0.join("pinned")).unwrap();
+    std::fs::write(home.0.join("pinned").join("rust-toolchain.toml"), format!("[toolchain]\npath = \"{}\"\n", fake.display())).unwrap();
+    std::fs::write(home.0.join("a.v2"), RUST_ONE).unwrap();
+    std::fs::write(home.0.join("pinned").join("b.v2"), RUST_ONE.replace("1 }", "2 }")).unwrap();
+    // cargo, run through rustup, sets RUSTUP_TOOLCHAIN, which would win over the folder's file.
+    let mut cmd = v2_command(&home.0);
+    cmd.arg("a.v2").current_dir(&home.0).stdin(Stdio::null()).env_remove("RUSTUP_TOOLCHAIN");
+    let out = cmd.output().unwrap();
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).as_ref()), (Some(0), "1\n"), "{}", String::from_utf8_lossy(&out.stderr));
+    let mut cmd = v2_command(&home.0);
+    cmd.arg("b.v2").current_dir(home.0.join("pinned")).stdin(Stdio::null()).env_remove("RUSTUP_TOOLCHAIN");
+    let out = cmd.output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    assert!(stderr.contains("targets i686-unknown-linux-gnu but V2 is "), "{stderr}");
+    assert!(!stderr.contains("the fake rustc built something"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn compiled_output_to_a_reader_that_went_away_stops_the_run() {
+    // The review of 2.5: a Rust export's println! into a closed pipe (it panics, as V2 ignores
+    // SIGPIPE) and a C export's printf there stop the run quietly with 141, as V2's own print does.
+    for (tag, src) in [
+        ("rust", "@rust out {\n    fn line(i: i64) { println!(\"compiled line {}\", i); }\n    @export { line }\n}\n@import { line } from out\nfor i in range(200000) {\n    line(i)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
+        ("c", "@c out {\n    void line(long long i) { printf(\"compiled line %lld\\n\", i); }\n    @export { line }\n}\n@import { line } from out\nfor i in range(200000) {\n    line(i)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
+    ] {
+        if !needs(tag, "compiled_output_to_a_reader_that_went_away_stops_the_run") {
+            continue;
+        }
+        let home = TempHome::new();
+        std::fs::write(home.0.join("main.v2"), src).unwrap();
+        let mut cmd = v2_command(&home.0);
+        cmd.arg("main.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd.spawn().expect("start v2");
+        let mut stdout = child.stdout.take().unwrap();
+        let mut first = [0u8; 13];
+        stdout.read_exact(&mut first).unwrap();
+        assert_eq!(&first, b"compiled line", "{tag}");
+        drop(stdout);
+        let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(60)).unwrap_or_else(|e| panic!("{tag}: {e}"));
+        assert_eq!(out.status.code(), Some(141), "{tag}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(!home.0.join("ran_to_end").exists(), "{tag}: the rest of the script ran");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_names_rust_when_rustc_is_broken() {
+    // The review of 2.5: a rustc on PATH that doesn't run gets a fix line about Rust (19.2).
+    let home = TempHome::new();
+    let bin = home.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("rustc"), "#!/bin/sh\necho 'rustc: error while loading shared libraries: libLLVM.so.99: cannot open shared object file' >&2\nexit 127\n").unwrap();
+    std::fs::set_permissions(bin.join("rustc"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = bin.clone().into_os_string();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &[("PATH", path.as_os_str())]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let line = stdout.lines().find(|l| l.trim_start().starts_with("rust: fix: ")).unwrap_or_else(|| panic!("{stdout}"));
+    assert!(!line.contains("Node.js"), "{line}");
+}

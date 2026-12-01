@@ -401,7 +401,13 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
                 // missing engine.
                 let fixes: Vec<String> = crate::engines::resolve::library_fixes(&id, &nf.skipped).into_iter().map(|fix| format!("{id}: fix: {fix}")).collect();
                 if fixes.is_empty() && matches!(nf.status, Status::Broken) && nf.command.is_none() {
-                    let program = if id == "py" { "Python" } else { "Node.js" };
+                    let program = match id.as_ref() {
+                        "py" => "Python",
+                        "js" | "ts" => "Node.js",
+                        "c" | "cpp" => "C compiler",
+                        "rust" => "Rust",
+                        _ => "program",
+                    };
                     // A batch file passed over in a \\server\share folder: the program is fine.
                     let fix = crate::engines::resolve::batch_fix(&id, &nf.skipped).or_else(|| crate::engines::resolve::probe_fix(&id, &nf.skipped, &crate::engines::spec::startup_variables(&id)));
                     notes.push(match fix {

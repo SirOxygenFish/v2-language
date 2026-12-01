@@ -1,3 +1,4 @@
 5 6
 BuildError 'upper' can't be exported: parameter 1 has unsupported type &mut str — write a wrapper with a plain signature
+BuildError 'keep' can't be exported: parameter 1 has type &'static str, but V2's string lives only during the call: take &str — write a wrapper with a plain signature
 BuildError cannot read the signature of 'first' — write a wrapper with a plain signature

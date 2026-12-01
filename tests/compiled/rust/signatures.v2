@@ -1,8 +1,9 @@
 // requires: rust
 // R57 (INTERNALS 22.3), the Rust part: a lifetime in a type is read past (15.3), and a type V2
-// can't pass names itself in the BuildError (15.2).
+// can't pass names itself in the BuildError (15.2). A `&'static str` is refused: V2's string lives
+// only during the call, and a function could keep it (the review of 2.5).
 @rust text {
-    fn chars(s: &'static str) -> usize {
+    fn chars(s: &'_ str) -> usize {
         s.chars().count()
     }
     pub(crate) fn bytes(s: &'_ str) -> u64 {
@@ -18,6 +19,16 @@ try {
             s.make_ascii_uppercase();
         }
         @export { upper }
+    }
+} catch (e) {
+    print(e.type, e.message)
+}
+try {
+    @rust keeper {
+        fn keep(s: &'static str) -> usize {
+            s.len()
+        }
+        @export { keep }
     }
 } catch (e) {
     print(e.type, e.message)

@@ -1,0 +1,34 @@
+// requires: rust
+// The review of 2.5: a rustc error with no place in the body says what it is, never rustc's raw
+// JSON; an error at a wrapped program's closing brace is placed at the body's last line; a
+// linker's reason is kept; an error in a wrapper of `*` names its function.
+try {
+    @rust {
+        let v = vec![1, 2;
+        println!("{:?}", v);
+    }
+} catch (e) {
+    print(e.type, "$message_type" in e.message, e.line)
+}
+try {
+    @rust {
+        extern "C" {
+            fn v2_no_such_symbol_xyz() -> i32;
+        }
+        println!("{}", unsafe { v2_no_such_symbol_xyz() });
+    }
+} catch (e) {
+    let named = e.data.diagnostics.filter(func(d) => "v2_no_such_symbol_xyz" in d.message)
+    print(e.type, "$message_type" in e.message, len(named) > 0)
+}
+try {
+    @rust star {
+        struct String(i32);
+        fn g(s: String) -> i32 {
+            s.0
+        }
+        @export { * }
+    }
+} catch (e) {
+    print(e.type, e.message.starts_with("block 'star' failed to compile: in generated wrapper for 'g': "))
+}

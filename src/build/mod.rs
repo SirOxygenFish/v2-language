@@ -151,13 +151,29 @@ fn rustc_diagnostics(output: &str, gen: &shims::Generated, body_lines: u32) -> V
                     Place::Gen(n - gen.gen_line + 1)
                 } else if n >= gen.body_line && n - gen.body_line < body_lines {
                     Place::Body(n - gen.body_line + 1, col)
+                } else if gen.gen_line == 0 && body_lines > 0 {
+                    // A wrapped program's own `fn main() {` or closing `}` (an unclosed bracket in
+                    // the body): the body's first or last line.
+                    Place::Body(if n < gen.body_line { 1 } else { body_lines }, None)
                 } else {
                     Place::Other
                 }
             }
             _ => Place::Other,
         };
+        let other = matches!(place, Place::Other);
         out.push((place, severity, message));
+        // A linker's failure carries its reason in a note (`rust-lld: error: undefined symbol:
+        // …`, `cannot find -lfoo`): those lines are kept too.
+        if other {
+            let children = j.get("children").and_then(|c| c.as_array()).into_iter().flatten();
+            for line in children.filter_map(|c| c.get("message").and_then(|m| m.as_str())).flat_map(str::lines) {
+                let line = line.trim().trim_start_matches("= note: ").trim();
+                if line.contains("error:") || line.contains("undefined") || line.contains("cannot find") {
+                    out.push((Place::Other, "note".to_string(), line.to_string()));
+                }
+            }
+        }
     }
     out
 }
@@ -244,7 +260,9 @@ fn parse_gcc_line(line: &str) -> Option<(bool, u32, Option<u32>, &str, &str)> {
 }
 
 /// 7.6: the `rustc` on PATH is usually rustup's proxy, which picks a toolchain from the cwd; a
-/// build compiles with `<sysroot>/bin/rustc`, asked once, from the user's cwd.
+/// build compiles with `<sysroot>/bin/rustc`, asked once, from the user's cwd, by the whole
+/// command (`rustup run stable rustc`, `rustc +stable`): that rustc alone, as the words before
+/// and after only chose it.
 fn sysroot_rustc(argv: &[OsString]) -> Vec<OsString> {
     let mut ask = argv.to_vec();
     ask.extend(["--print".into(), "sysroot".into()]);
@@ -254,9 +272,7 @@ fn sysroot_rustc(argv: &[OsString]) -> Vec<OsString> {
     if !done.status.success() || root.is_empty() || !rustc.is_file() {
         return argv.to_vec();
     }
-    let mut out = vec![rustc.into_os_string()];
-    out.extend(argv.iter().skip(1).cloned());
-    out
+    vec![rustc.into_os_string()]
 }
 
 impl Interp {
@@ -358,6 +374,7 @@ impl Interp {
         };
         let name = cache::artifact_name(&k, library);
         let entry = root.join(&k);
+        let spans: Vec<(Rc<str>, Span)> = exports.iter().map(|(n, _, s)| (n.clone(), *s)).collect();
         let exports: Vec<(Rc<str>, Sig)> = exports.into_iter().map(|(n, s, _)| (n, s)).collect();
         if entry.join(&name).is_file() {
             return Ok(Rc::new(Artifact { path: entry.join(&name), entry, cached, fresh: false, library, exports }));
@@ -365,7 +382,14 @@ impl Interp {
         // Step 4: the toolchain, only now, and the build.
         let engine = self.registry.resolve_tag(tag).map_err(|f| self.raise(f, at))?;
         let program = if lang == Lang::Rust { sysroot_rustc(&engine.argv) } else { engine.argv.clone() };
-        self.compile(b, lang, &program, &root, &k, &gen, &tail, &name)?;
+        // The toolchain the folder picked is judged as a candidate is: its target and version.
+        if lang == Lang::Rust && program != engine.argv {
+            if let Err(why) = self.registry.check_program(tag, &program) {
+                let msg = format!("engine 'rust' (Rust) can't build here: rustup picks {} in this folder, which is not usable: {why}", Path::new(&program[0]).display());
+                return Err(self.raise(raise_new("EngineNotFound", msg), at));
+            }
+        }
+        self.compile(b, lang, &program, &root, &k, &gen, &spans, &tail, &name)?;
         Ok(Rc::new(Artifact { path: entry.join(&name), entry, cached, fresh: true, library, exports }))
     }
 
@@ -416,7 +440,7 @@ impl Interp {
     /// 15.6's miss and 15.7: build in a temp folder, keep only the artifact and `build.log`,
     /// rename it into place; a failure is a BuildError and leaves nothing.
     #[allow(clippy::too_many_arguments)]
-    fn compile(&mut self, b: &EngineBlock, lang: Lang, program: &[OsString], root: &Path, k: &str, gen: &shims::Generated, tail: &[String], name: &str) -> Exec<()> {
+    fn compile(&mut self, b: &EngineBlock, lang: Lang, program: &[OsString], root: &Path, k: &str, gen: &shims::Generated, exports: &[(Rc<str>, Span)], tail: &[String], name: &str) -> Exec<()> {
         let at = b.tag.span;
         let io = |what: &str, e: std::io::Error| raise_new("IOError", format!("cannot build {}: {what}: {}", "the block", crate::syntax::span::os_message(&e)));
         cache::sweep(root);
@@ -450,7 +474,7 @@ impl Interp {
         let _ = std::fs::write(tmp.join("build.log"), format!("{}\n\n{output}", shown.join(" ")));
         if !done.status.success() || !tmp.join(name).is_file() {
             cleanup(&tmp);
-            return Err(self.build_error(b, lang, gen, &output, done.status.describe()));
+            return Err(self.build_error(b, lang, gen, exports, &output, done.status.describe()));
         }
         // Only the artifact and build.log stay (15.6).
         if let Ok(files) = std::fs::read_dir(&tmp) {
@@ -470,7 +494,7 @@ impl Interp {
 
     /// 15.7: the compiler's output mapped to `.v2` positions; the first error is the message and
     /// the span; `data` holds every mapped diagnostic and the raw output.
-    fn build_error(&self, b: &EngineBlock, lang: Lang, gen: &shims::Generated, output: &str, status: String) -> Flow {
+    fn build_error(&self, b: &EngineBlock, lang: Lang, gen: &shims::Generated, exports: &[(Rc<str>, Span)], output: &str, status: String) -> Flow {
         let file = b.unit_id.file;
         let display = self.sm.file(file).display.clone();
         let mut diags: Vec<Diagnostic> = Vec::new();
@@ -485,11 +509,11 @@ impl Interp {
                     continue;
                 }
                 Place::Gen(n) => {
-                // A shim's line: the `@export` item that made it (15.7).
-                let item = gen.shim_lines.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&n)).map(|&(_, _, i)| i);
-                let ex = b.directives.exports.as_ref();
-                let name = item.and_then(|i| ex.and_then(|e| e.items.get(i)).map(|it| it.text.to_string()));
-                let span = item.and_then(|i| ex.and_then(|e| e.items.get(i).map(|it| it.span).or(e.star)));
+                    // A shim's line: the export it is for, at the `@export` item (or `*`) that
+                    // made it (15.7).
+                    let item = gen.shim_lines.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&n)).map(|&(_, _, i)| i);
+                    let name = item.and_then(|i| exports.get(i)).map(|(n, _)| n.to_string());
+                    let span = item.and_then(|i| exports.get(i)).map(|(_, s)| *s);
                     match name {
                         Some(name) => (span, format!("in generated wrapper for '{name}': {message}")),
                         None => (span.or(Some(b.tag.span)), format!("in generated code: {message}")),
@@ -511,8 +535,12 @@ impl Interp {
         let first = diags.iter().find(|d| d.severity.ends_with("error") && d.at.is_some());
         let reason = match first {
             Some(d) => d.message.clone(),
-            // A linker's error (`undefined reference to 'sqrt'`) names no line of the block.
-            None => output.lines().map(str::trim).find(|l| l.contains("error")).or_else(|| output.lines().map(str::trim).rfind(|l| !l.is_empty())).map_or_else(|| format!("the compiler {status}"), str::to_string),
+            // A linker's error (`undefined reference to 'sqrt'`) names no line of the block: the
+            // first error kept verbatim, else the output's last line.
+            None => match diags.iter().find(|d| d.severity.ends_with("error")) {
+                Some(d) => d.message.clone(),
+                None => output.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with('{')).map_or_else(|| format!("the compiler {status}"), str::to_string),
+            },
         };
         let mut e = ErrorValue::new("BuildError", format!("{} failed to compile: {reason}", self.block_name(b)));
         let list: Vec<Value> = diags
