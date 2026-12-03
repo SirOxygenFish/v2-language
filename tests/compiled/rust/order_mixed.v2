@@ -1,0 +1,28 @@
+// requires: c rust
+// DOCS 4.6 and INTERNALS 16.7 (the review of the native call path, 2026-12-03): with stdout a
+// pipe, output keeps program order across a C export (C's buffered stdout), a Rust export (its
+// own buffer, written at a newline) and an `extern` function, whichever order they run in.
+@c cc {
+    #include <stdio.h>
+    void c_say(const char* s) { printf("%s", s); }
+    @export { c_say }
+}
+@rust rr {
+    fn r_say(s: &str) { print!("{}", s); }
+    @export { r_say }
+}
+extern "c" {
+    int puts(const char* s);
+}
+@import { c_say } from cc
+@import { r_say } from rr
+c_say("1\n")
+r_say("2\n")
+print("3")
+r_say("4 ")
+c_say("5 ")
+print("6")
+r_say("7 ")
+puts("8")
+r_say("9 ")
+print("10")

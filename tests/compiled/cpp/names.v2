@@ -1,0 +1,12 @@
+// requires: cpp
+// INTERNALS 15.2 (the review of the native call path, 2026-12-03): only v2_, V2_ and __v2 names
+// are V2's in a C++ block; V2's generated helpers declare no other name, so a block may call
+// something `abi` (which <cxxabi.h> would have declared).
+@cpp p {
+    #include <string>
+    const char* abi = "sysv";
+    std::string which(int x) { return std::string(abi) + std::to_string(x); }
+    @export { which }
+}
+@import { which } from p
+print(which(1))

@@ -689,7 +689,7 @@ impl Interp {
             (
                 std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const HostApi)>(init.expect("checked")),
                 std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_char)>(free.expect("checked")),
-                std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(flush.expect("checked")),
+                std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(flush.expect("checked")),
             )
         };
         let unit = self.compiled.units.len();
@@ -860,9 +860,10 @@ fn host_call_inner(unit: u64, route: *const c_char, args: *const c_char) -> Resu
     it.xdepth += 1;
     let r = it.call_route(n, pos, Vec::new(), at, false);
     it.xdepth -= 1;
-    // Back to native code: what V2 printed goes out now, and what the library prints next is
-    // due again before V2's next write (16.7, DOCS 4.6).
-    it.out.flush_pending();
+    // Back to native code: what V2 and the libraries it called printed goes out now, and what
+    // this library prints next is due again before V2's next write (16.7, DOCS 4.6).
+    it.out.flush_or_stop();
+    crate::ffi::call::back_in(flush);
     crate::ffi::call::mark_due(Some(flush));
     match r {
         Ok(v) => {

@@ -461,8 +461,11 @@ pub extern "C" fn __v2_free(__v2_p: *mut ::std::os::raw::c_char) {
     }
 }
 #[no_mangle]
-pub extern "C" fn __v2_flush() {
-    let _ = ::std::io::Write::flush(&mut ::std::io::stdout());
+pub extern "C" fn __v2_flush() -> i32 {
+    match ::std::io::Write::flush(&mut ::std::io::stdout()) {
+        ::std::result::Result::Ok(()) => 0,
+        ::std::result::Result::Err(_) => 1,
+    }
 }
 "#;
 

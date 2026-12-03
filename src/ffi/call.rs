@@ -87,19 +87,42 @@ static C_RUNTIME_DIRTY: AtomicBool = AtomicBool::new(false);
 /// native call. An error is stdout's (a reader that went away, a full disk), which the caller
 /// treats as its own write's (6.5).
 pub fn flush_native() -> std::io::Result<()> {
+    // A library whose own stdout stream failed (a C++ `std::cout` unsynced from C's, Rust's
+    // `stdout()`) says so through its `__v2_flush` (15.4).
+    let mut failed = false;
     if ANY_DUE.swap(false, Ordering::AcqRel) {
         let targets: Vec<&'static FlushTarget> = TARGETS.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for t in targets {
             if t.due.swap(false, Ordering::AcqRel) {
                 // SAFETY: a loaded library's `__v2_flush`, which is never unloaded.
-                unsafe { (t.flush)() };
+                failed |= unsafe { (t.flush)() } != 0;
             }
         }
     }
     if C_RUNTIME_DIRTY.swap(false, Ordering::Relaxed) {
         flush_c_runtime()?;
     }
+    if failed {
+        if crate::engines::process::stdout_gone() {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        return Err(std::io::Error::other("a compiled block's write to stdout failed"));
+    }
     Ok(())
+}
+
+/// Before a native call (16.7): when it calls into another flush target than the last native
+/// call did (another library, or the C runtime for `extern`), what is due goes out first, so
+/// two libraries' buffered output keeps program order; a loop that calls one library pays
+/// nothing. `true`: a flush is due now.
+pub fn switching_to(target: Option<&FlushTarget>) -> bool {
+    let me = target.map_or(0, |t| t as *const FlushTarget as usize);
+    LAST_TARGET.with(|last| last.replace(me) != me) && (ANY_DUE.load(Ordering::Acquire) || C_RUNTIME_DIRTY.load(Ordering::Relaxed))
+}
+
+/// After a reverse call returns into a library (15.9): it is the last target again.
+pub fn back_in(target: &FlushTarget) {
+    LAST_TARGET.with(|last| last.set(target as *const FlushTarget as usize));
 }
 
 /// Native code is about to run (again): the C runtime's stdout, and the compiled library's own
@@ -116,7 +139,8 @@ pub fn mark_due(target: Option<&FlushTarget>) {
 /// A compiled library's `__v2_flush` and whether it is due (16.7's `NATIVE_DIRTY`, one flag per
 /// library): atomics, as the interrupt path flushes from another thread.
 pub struct FlushTarget {
-    flush: unsafe extern "C" fn(),
+    /// `int __v2_flush(void)`: non-zero when the library's own stdout stream failed.
+    flush: unsafe extern "C" fn() -> i32,
     due: AtomicBool,
 }
 
@@ -127,7 +151,7 @@ static TARGETS: std::sync::Mutex<Vec<&'static FlushTarget>> = std::sync::Mutex::
 static ANY_DUE: AtomicBool = AtomicBool::new(false);
 
 /// A loaded library's flush target, for the rest of the process (libraries are never unloaded).
-pub fn flush_target(flush: unsafe extern "C" fn()) -> &'static FlushTarget {
+pub fn flush_target(flush: unsafe extern "C" fn() -> i32) -> &'static FlushTarget {
     let t: &'static FlushTarget = Box::leak(Box::new(FlushTarget { flush, due: AtomicBool::new(false) }));
     TARGETS.lock().unwrap_or_else(|e| e.into_inner()).push(t);
     t
@@ -136,6 +160,9 @@ pub fn flush_target(flush: unsafe extern "C" fn()) -> &'static FlushTarget {
 thread_local! {
     /// Native calls on this thread, for `flush_due`: the interpreter thread's only.
     static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The flush target of the last native call (its address; 0: the C runtime), for
+    /// `switching_to`.
+    static LAST_TARGET: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Every 256th native call: a program that prints only from native code still finds out that

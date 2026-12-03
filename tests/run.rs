@@ -9600,7 +9600,11 @@ fn a_rust_toolchain_the_folder_picks_is_judged_by_its_own_target() {
 fn compiled_output_to_a_reader_that_went_away_stops_the_run() {
     // The review of 2.5: a Rust export's println! into a closed pipe (it panics, as V2 ignores
     // SIGPIPE) and a C export's printf there stop the run quietly with 141, as V2's own print does.
+    // The review of the native call path (2026-12-03): so does a C++ export writing through a
+    // std::cout unsynced from C's stdout, whose failure only its badbit shows (15.4's
+    // `int __v2_flush`).
     for (tag, src) in [
+        ("cpp", "@cpp out {\n    #include <iostream>\n    void unsync() { std::ios::sync_with_stdio(false); }\n    void line(long long i) { std::cout << \"compiled line \" << i << \"\\n\"; }\n    @export { unsync, line }\n}\n@import { unsync, line } from out\nunsync()\nfor i in range(2000000) {\n    line(i)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
         ("rust", "@rust out {\n    fn line(i: i64) { println!(\"compiled line {}\", i); }\n    @export { line }\n}\n@import { line } from out\nfor i in range(200000) {\n    line(i)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
         ("c", "@c out {\n    void line(long long i) { printf(\"compiled line %lld\\n\", i); }\n    @export { line }\n}\n@import { line } from out\nfor i in range(200000) {\n    line(i)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
     ] {

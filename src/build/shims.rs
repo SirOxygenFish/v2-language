@@ -103,7 +103,11 @@ const CPP_HELPERS: &str = r#"#include <string>
 #include <cstdlib>
 #include <cstring>
 #if defined(__GNUC__) || defined(__clang__)
-#include <cxxabi.h>
+// <cxxabi.h>'s own declaration, without the header: it would also declare `namespace abi`,
+// which a block may use as a name (15.2 reserves only v2_, V2_ and __v2).
+namespace __cxxabiv1 {
+extern "C" char* __cxa_demangle(const char* mangled, char* buffer, size_t* length, int* status);
+}
 #endif
 static inline char* __v2_error(const char* type, const char* message) {
     size_t t = std::strlen(type), m = std::strlen(message);
@@ -119,7 +123,7 @@ static inline char* __v2_error(const char* type, const char* message) {
 static inline char* __v2_exception(const std::type_info& type, const char* message) {
 #if defined(__GNUC__) || defined(__clang__)
     int status = 0;
-    char* readable = abi::__cxa_demangle(type.name(), nullptr, nullptr, &status);
+    char* readable = __cxxabiv1::__cxa_demangle(type.name(), nullptr, nullptr, &status);
     char* slot = __v2_error(readable ? readable : type.name(), message);
     std::free(readable);
     return slot;
@@ -223,8 +227,14 @@ fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], cpp: bool) ->
     gen.push_str("V2_EXTERN_C V2_EXPORT void __v2_free(char* p) {\n    free(p);\n}\n");
     // C++ also flushes std::cout, whose own buffer an unsynced stream (sync_with_stdio(false))
     // keeps apart from C's stdout (DOCS 4.6).
-    let flush = if cpp { "    std::cout.flush();\n    fflush(NULL);\n" } else { "    fflush(NULL);\n" };
-    gen.push_str(&format!("V2_EXTERN_C V2_EXPORT void __v2_flush(void) {{\n{flush}}}\n"));
+    // C++'s `std::cout` reports a failed write (a reader that went away) by its badbit, which
+    // the host learns from the result; C's stdout is the C runtime's, which the host checks.
+    let flush = if cpp {
+        "    std::cout.flush();\n    int failed = std::cout.bad() ? 1 : 0;\n    std::cout.clear(std::cout.rdstate() & ~std::ios::badbit);\n    fflush(NULL);\n    return failed;\n"
+    } else {
+        "    fflush(NULL);\n    return 0;\n"
+    };
+    gen.push_str(&format!("V2_EXTERN_C V2_EXPORT int __v2_flush(void) {{\n{flush}}}\n"));
     let head = "#include \"v2.h\"\n#line 1 \"__v2_body\"\n";
     let tail = format!("#line 1 \"__v2_gen\"\n{gen}");
     let header = v2_h(imports);
@@ -326,7 +336,7 @@ mod tests {
         assert!(g.source.contains("    try {\n        v2_r->p = __v2_owned(greet((const char*)v2_a[0].p), v2_err);\n    } catch (const std::exception& e) {\n        *v2_err = __v2_exception(typeid(e), e.what());\n    } catch (...) {\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }\n}\n"), "{}", g.source);
         // A char* result is the function's own malloc'd string: __v2_owned's char* overload.
         assert!(g.source.contains("        v2_r->p = __v2_owned(raw((const char*)v2_a[0].p), v2_err);\n"));
-        assert!(g.source.contains("void __v2_flush(void) {\n    std::cout.flush();\n    fflush(NULL);\n}\n"));
+        assert!(g.source.contains("int __v2_flush(void) {\n    std::cout.flush();\n    int failed = std::cout.bad() ? 1 : 0;\n"));
         assert!(g.source.contains("    try {\n        hello();\n    }"));
         // The shims' lines are counted after the helpers, in `__v2_gen`.
         let helpers = CPP_HELPERS.lines().count() as u32;

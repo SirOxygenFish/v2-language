@@ -75,6 +75,10 @@ impl Interp {
     /// A call of a native function (16.7 steps 2-4): what V2 printed goes out first, and the
     /// call counts as one level of cross-language depth (9.7).
     pub(crate) fn call_native(&mut self, f: &NativeFn, args: &[Value], named: bool, at: Span) -> Exec<Value> {
+        // Another library's (or the C runtime's) buffered output goes out before this one runs.
+        if super::call::switching_to(f.compiled.as_ref().map(|c| c.flush)) {
+            self.out.flush_or_stop();
+        }
         self.out.flush_pending();
         if self.xdepth >= MAX_XDEPTH {
             return Err(self.raise(crate::engines::session::depth_error(), at));
