@@ -203,6 +203,21 @@ pub fn write(env: &Env, hops: u32, index: u32, value: Value) -> Result<(), Write
     Ok(())
 }
 
+/// `write` of an int, made in the slot (a value passed through memory just after it was made is
+/// read back wider than it was written: a stall).
+#[inline]
+pub fn write_int(env: &Env, hops: u32, index: u32, n: i64) -> Result<(), WriteError> {
+    match &mut frame_at(env, hops).slots.borrow_mut()[index as usize] {
+        Some(slot) if slot.is_const => Err(WriteError::Const),
+        Some(slot) => {
+            let old = std::mem::replace(&mut slot.value, Value::Int(n));
+            drop(old);
+            Ok(())
+        }
+        None => Err(WriteError::Empty(Value::Int(n))),
+    }
+}
+
 /// `s += piece` on the variable at a position, in place: see `grow`. `old` comes back when the
 /// slot is a constant or empty, for the usual path and its errors.
 pub fn append_at(env: &Env, hops: u32, index: u32, old: Str, piece: &str) -> Result<(), Str> {
@@ -487,6 +502,22 @@ pub fn empty_registers(regs: &mut [Option<Value>]) {
             Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) => std::mem::forget(r.take()),
             _ => *r = None,
         }
+    }
+}
+
+/// A call frame's values moved out to a compiled body's registers (5.12); `put_values` moves
+/// them back before the frame is left.
+pub fn take_values_for_registers(env: &Env, regs: &mut [Option<Value>]) {
+    let mut slots = env.slots.borrow_mut();
+    for (r, slot) in regs.iter_mut().zip(slots.iter_mut()) {
+        *r = slot.take().map(|s| s.value);
+    }
+}
+
+pub fn put_values(env: &Env, regs: &mut [Option<Value>], consts: &[bool]) {
+    let mut slots = env.slots.borrow_mut();
+    for ((slot, r), &is_const) in slots.iter_mut().zip(regs.iter_mut()).zip(consts) {
+        *slot = r.take().map(|value| Slot { value, is_const });
     }
 }
 

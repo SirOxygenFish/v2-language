@@ -30,6 +30,9 @@ pub struct Code {
     pub(super) nlocals: u16,
     /// The function scope's registers (its layout): what the call leaves (5.12).
     pub(super) fn_scope_len: u16,
+    /// Whether the body loops: only then does running it from a walker's frame (`run_in_frame`)
+    /// pay for moving the frame's values.
+    pub(super) loops: bool,
 }
 
 impl std::fmt::Debug for Code {
@@ -645,6 +648,21 @@ impl Interp {
             }
         }
         self.run_window(code, base, captured, name, at)
+    }
+
+    /// A compiled body called by one of the walker's paths that make a frame (named arguments,
+    /// defaults, `call_value`'s callbacks): its values move to a window and back before the
+    /// walker leaves the frame, which releases them and counts as the walker's would.
+    pub(super) fn run_in_frame(&mut self, code: &Code, frame: &Env) -> Exec<Value> {
+        let base = self.window(code.nregs);
+        let n = code.fn_scope_len as usize;
+        env::take_values_for_registers(frame, &mut self.vm.regs[base..base + n]);
+        // The body's outer frames: borrowed, not copied (a frame's count is the collector's).
+        let captured = frame.parent.as_ref().expect("a call frame has a parent");
+        let r = self.run_code(code, base, captured);
+        env::put_values(frame, &mut self.vm.regs[base..base + n], &code.scopes[0].consts);
+        self.vm.top = base;
+        r
     }
 
     /// The call itself, its arguments in the window: enter, run, leave (5.7 step 4).
@@ -1433,8 +1451,17 @@ impl Interp {
                     self.put(base + r as usize, v);
                 }
                 Op::EnvSet { hops, index, src, site } => {
-                    let v = self.take_reg(base + src as usize).expect("a value");
-                    match env::write(captured, hops as u32, index as u32, v) {
+                    let written = match self.peek_reg_int(base, src) {
+                        Some(n) => {
+                            self.forget_reg(base + src as usize);
+                            env::write_int(captured, hops as u32, index as u32, n)
+                        }
+                        None => {
+                            let v = self.take_reg(base + src as usize).expect("a value");
+                            env::write(captured, hops as u32, index as u32, v)
+                        }
+                    };
+                    match written {
                         Ok(()) => {}
                         Err(env::WriteError::Const) => {
                             let n = code.sites[site as usize].node.name();
@@ -1534,10 +1561,18 @@ impl Interp {
                     self.put(base + dst as usize, v);
                 }
                 Op::Ret { src } => {
-                    let v = self.get(code, base, src);
                     if self.vm.frames.len() == floor {
-                        return Ok(v);
+                        // Out of the loop: an int made in the result itself (one built on the
+                        // stack and copied out is read back wider than it was written: a stall).
+                        if let Some(n) = self.peek_reg_int(base, src) {
+                            if src >= code.nlocals {
+                                self.forget_reg(base + src as usize);
+                            }
+                            return Ok(Value::Int(n));
+                        }
+                        return Ok(self.get(code, base, src));
                     }
+                    let v = self.get(code, base, src);
                     let a = self.end_activation(code, base);
                     code_at = a.code;
                     captured_at = a.captured;

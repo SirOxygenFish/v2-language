@@ -2071,6 +2071,11 @@ impl Interp {
     /// A function's body in its frame. One that ends in `return e`, as most do, gives `e`'s value
     /// at the end without going through `Flow::Return`.
     fn run_body(&mut self, decl: &FuncDecl, frame: &Env) -> Exec<Value> {
+        // A compiled body that loops runs its code, the frame's values in registers meanwhile
+        // (5.12); a short one costs less walked than moved.
+        if let Some(code) = vm::compiled(decl).filter(|c| c.loops) {
+            return self.run_in_frame(code, frame);
+        }
         let b = match &decl.body {
             FuncBody::Expr(e) => return self.eval(e, frame),
             FuncBody::Block(b) => b,

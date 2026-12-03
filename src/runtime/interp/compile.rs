@@ -148,6 +148,8 @@ struct Compiler<'a> {
     max_temp: u16,
     /// The furthest forward jump target patched so far: code past it may be jumped into.
     label: u32,
+    /// A `while` or `for` was compiled.
+    loops_seen: bool,
 }
 
 const UNSUPPORTED_EXPR: Why = Why::Unsupported("an expression not compiled yet");
@@ -187,6 +189,7 @@ impl<'a> Compiler<'a> {
             next_temp: nlocals as u16,
             max_temp: nlocals as u16,
             label: 0,
+            loops_seen: false,
         };
         // The function scope: its parameters declared on entry.
         let id = c.add_scope(&decl.layout)?;
@@ -1067,6 +1070,7 @@ impl<'a> Compiler<'a> {
                 }
             }
             StmtKind::While { cond, body } => {
+                self.loops_seen = true;
                 let top = self.here();
                 let exit = self.jump_unless(cond)?;
                 let outer = self.live.len();
@@ -1089,6 +1093,7 @@ impl<'a> Compiler<'a> {
                 }
             }
             StmtKind::For { first, second: None, iter: ForIter::Range(a, b), body } => {
+                self.loops_seen = true;
                 let lo = self.value(a)?;
                 let hi = self.value(b)?;
                 let site = self.site(a.span, Node::None);
@@ -1123,6 +1128,7 @@ impl<'a> Compiler<'a> {
                 self.next_temp = lo;
             }
             StmtKind::For { first, second, iter: ForIter::Value(e), body } => {
+                self.loops_seen = true;
                 let layout = body.layout.as_ref().ok_or(Why::Unsupported("a for body without a frame"))?;
                 let start = self.next_temp;
                 // `for i in range(…)` counts without making the list, when `range` is the builtin
@@ -1374,6 +1380,7 @@ impl<'a> Compiler<'a> {
             nregs,
             nlocals: self.nlocals,
             fn_scope_len: self.decl.layout.len() as u16,
+            loops: self.loops_seen,
         })
     }
 }
