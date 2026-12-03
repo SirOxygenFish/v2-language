@@ -195,7 +195,6 @@ pub fn lower(mut sig: Sig) -> Result<Sig, String> {
             return Err(format!("the result has unsupported type {}", sig.ret_spelling));
         }
     }
-    sig.err_slot = true;
     Ok(sig)
 }
 
@@ -277,7 +276,7 @@ mod tests {
     #[test]
     fn lowering_follows_the_table() {
         let one = |body: &str| definitions(body, Dialect::C).remove(0).head.unwrap();
-        assert!(lower(one("double f(double x) { }")).is_ok_and(|s| s.err_slot));
+        assert!(lower(one("double f(double x) { }")).is_ok());
         assert!(lower(one("const char* f(const char* s) { }")).is_ok_and(|s| s.ret == CType::Str && s.params[0].ty == CType::Str));
         assert!(lower(one("char* f(void) { }")).is_ok_and(|s| s.ret == CType::OwnedStr));
         assert_eq!(lower(one("int f(int* p) { }")).err().unwrap(), "parameter 1 has unsupported type int*");

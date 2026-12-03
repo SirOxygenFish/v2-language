@@ -318,7 +318,7 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize]) -> Option<Def> {
             CType::Void
         }
     };
-    let sig = Sig { name: name.as_str().into(), ret, ret_spelling: ret_spelling.into(), params, err_slot: true };
+    let sig = Sig { name: name.as_str().into(), ret, ret_spelling: ret_spelling.into(), params };
     def(Ok(sig), unsupported)
 }
 
@@ -376,51 +376,20 @@ fn rust_type(toks: &[T<'_>], ty: &[usize], result: bool) -> Option<CType> {
     }
 }
 
-/// The Rust type a shim's parameter or result has at the C ABI.
-fn abi_type(t: CType) -> &'static str {
-    match t {
-        CType::Void => "()",
-        CType::Bool => "bool",
-        CType::Int { size: 1, signed: true } => "i8",
-        CType::Int { size: 1, signed: false } => "u8",
-        CType::Int { size: 2, signed: true } => "i16",
-        CType::Int { size: 2, signed: false } => "u16",
-        CType::Int { size: 4, signed: true } => "i32",
-        CType::Int { size: 4, signed: false } => "u32",
-        CType::Int { signed: true, .. } => "i64",
-        CType::Int { signed: false, .. } => "u64",
-        CType::F32 => "f32",
-        CType::F64 => "f64",
-        CType::Str => "*const ::std::os::raw::c_char",
-        CType::OwnedStr | CType::Ptr => "*mut ::std::os::raw::c_char",
-    }
-}
-
-/// The shim's type for a parameter or result: an integer as the function wrote it (`usize` is not
-/// `u64` to Rust), anything else as the ABI takes it.
-fn shim_type(t: CType, spelling: &str) -> String {
-    match t {
-        CType::Int { .. } => spelling.to_string(),
-        _ => abi_type(t).to_string(),
-    }
-}
-
-/// A result's value when the shim returns an error instead.
-fn zero(t: CType) -> &'static str {
-    match t {
-        CType::Void => "()",
-        CType::Bool => "false",
-        CType::Int { .. } => "0",
-        CType::F32 | CType::F64 => "0.0",
-        CType::Str | CType::OwnedStr | CType::Ptr => "::std::ptr::null_mut()",
-    }
-}
-
 /// `mod v2` (15.4): the host API, the error slot and the panic hook's state. Absolute paths
 /// throughout, so the body's `use` lines can't clash.
 const MOD_V2: &str = r#"
 #[allow(dead_code)]
 mod v2 {
+    /// One argument or the result of a shim (15.4), as `v2.h`'s `v2_slot`.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub union Slot {
+        pub i: i64,
+        pub u: u64,
+        pub d: f64,
+        pub p: *const ::std::ffi::c_void,
+    }
     #[repr(C)]
     pub struct HostApi {
         pub unit: u64,
@@ -500,38 +469,47 @@ pub extern "C" fn __v2_flush() {
 /// result as the C ABI takes it; a panic or a bad string goes to the error slot.
 fn shim(name: &str, sig: &Sig) -> String {
     // Every name the shim binds starts with `__v2`, which 15.2 reserves, and the export is called
-    // by its path: a user's function, static or struct of any other name can't clash.
-    let mut params: Vec<String> = sig.params.iter().enumerate().map(|(k, p)| format!("__v2_a{}: {}", k + 1, shim_type(p.ty, &p.spelling))).collect();
-    params.push("__v2_err: *mut *mut ::std::os::raw::c_char".into());
+    // by its path: a user's function, static or struct of any other name can't clash. One
+    // signature for every export (15.4): the arguments come out of their `v2::Slot`s.
     let mut setup = String::new();
     let mut args = Vec::new();
     for (k, p) in sig.params.iter().enumerate() {
         let n = k + 1;
-        if p.ty == CType::Str {
-            setup.push_str(&format!(
-                "        let __v2_s{n} = match unsafe {{ ::std::ffi::CStr::from_ptr(__v2_a{n}) }}.to_str() {{ ::std::result::Result::Ok(__v2_x) => __v2_x, ::std::result::Result::Err(_) => return ::std::result::Result::Err((\"V2:MarshalError\", ::std::string::String::from(\"argument {n} is not valid UTF-8\"))) }};\n"
-            ));
-            args.push(if &*p.spelling == "String" { format!("::std::borrow::ToOwned::to_owned(__v2_s{n})") } else { format!("__v2_s{n}") });
-        } else {
-            args.push(format!("__v2_a{n}"));
+        let read = |field: &str| format!("unsafe {{ (*__v2_a.add({k})).{field} }}");
+        match p.ty {
+            CType::Str => {
+                setup.push_str(&format!(
+                    "        let __v2_p{n} = {} as *const ::std::os::raw::c_char;\n        let __v2_s{n} = match unsafe {{ ::std::ffi::CStr::from_ptr(__v2_p{n}) }}.to_str() {{ ::std::result::Result::Ok(__v2_x) => __v2_x, ::std::result::Result::Err(_) => return ::std::result::Result::Err((\"V2:MarshalError\", ::std::string::String::from(\"argument {n} is not valid UTF-8\"))) }};\n",
+                    read("p")
+                ));
+                args.push(if &*p.spelling == "String" { format!("::std::borrow::ToOwned::to_owned(__v2_s{n})") } else { format!("__v2_s{n}") });
+                continue;
+            }
+            CType::Int { signed: true, .. } => setup.push_str(&format!("        let __v2_a{n} = {} as {};\n", read("i"), p.spelling)),
+            CType::Int { signed: false, .. } => setup.push_str(&format!("        let __v2_a{n} = {} as {};\n", read("u"), p.spelling)),
+            CType::F64 => setup.push_str(&format!("        let __v2_a{n} = {};\n", read("d"))),
+            CType::F32 => setup.push_str(&format!("        let __v2_a{n} = {} as f32;\n", read("d"))),
+            // Bool (no other type is a parameter of an export, 15.3).
+            _ => setup.push_str(&format!("        let __v2_a{n} = {} != 0;\n", read("i"))),
         }
+        args.push(format!("__v2_a{n}"));
     }
     let call = format!("crate::{name}({})", args.join(", "));
-    let (ok_ty, value) = match sig.ret {
-        CType::OwnedStr => (
-            abi_type(CType::OwnedStr).to_string(),
-            format!(
-                "        match ::std::ffi::CString::new({call}) {{ ::std::result::Result::Ok(__v2_c) => ::std::result::Result::Ok(__v2_c.into_raw()), ::std::result::Result::Err(__v2_e) => ::std::result::Result::Err((\"V2:MarshalError\", ::std::format!(\"the returned string has a NUL byte at index {{}}\", __v2_e.nul_position()))) }}\n"
-            ),
+    let store = |field: &str, cast: &str| format!("        let __v2_v = {call};\n        unsafe {{ (*__v2_ret).{field} = __v2_v{cast}; }}\n        ::std::result::Result::Ok(())\n");
+    let value = match sig.ret {
+        CType::Void => format!("        {call};\n        ::std::result::Result::Ok(())\n"),
+        CType::OwnedStr => format!(
+            "        match ::std::ffi::CString::new({call}) {{ ::std::result::Result::Ok(__v2_c) => {{ unsafe {{ (*__v2_ret).p = __v2_c.into_raw() as *const ::std::ffi::c_void; }} ::std::result::Result::Ok(()) }} ::std::result::Result::Err(__v2_e) => ::std::result::Result::Err((\"V2:MarshalError\", ::std::format!(\"the returned string has a NUL byte at index {{}}\", __v2_e.nul_position()))) }}\n"
         ),
-        t => (shim_type(t, &sig.ret_spelling), format!("        ::std::result::Result::Ok({call})\n")),
+        CType::Int { signed: true, .. } | CType::Bool => store("i", " as i64"),
+        CType::Int { signed: false, .. } => store("u", " as u64"),
+        CType::F64 => store("d", ""),
+        // F32 (a `&str` result is refused, 15.3).
+        _ => store("d", " as f64"),
     };
-    let ret = if sig.ret == CType::Void { String::new() } else { format!(" -> {}", shim_type(sig.ret, &sig.ret_spelling)) };
-    let z = zero(sig.ret);
     // A panic's payload is forgotten, not dropped: a payload whose Drop panics would abort V2.
     format!(
-        "#[no_mangle]\npub extern \"C\" fn __v2x_{name}({}){ret} {{\n    let __v2_was = v2::IN_SHIM.with(|__v2_f| __v2_f.replace(true));\n    v2::PANIC_LINE.with(|__v2_l| __v2_l.set(0));\n    let __v2_r = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| -> ::std::result::Result<{ok_ty}, (&'static str, ::std::string::String)> {{\n{setup}{value}    }}));\n    v2::IN_SHIM.with(|__v2_f| __v2_f.set(__v2_was));\n    match __v2_r {{\n        ::std::result::Result::Ok(::std::result::Result::Ok(__v2_v)) => __v2_v,\n        ::std::result::Result::Ok(::std::result::Result::Err((__v2_t, __v2_m))) => {{\n            v2::set_err(__v2_err, __v2_t, 0, &__v2_m);\n            {z}\n        }}\n        ::std::result::Result::Err(__v2_p) => {{\n            let __v2_line = v2::PANIC_LINE.with(|__v2_l| __v2_l.replace(0));\n            v2::set_err(__v2_err, \"panic\", __v2_line, &v2::payload(&*__v2_p));\n            ::std::mem::forget(__v2_p);\n            {z}\n        }}\n    }}\n}}\n",
-        params.join(", ")
+        "#[no_mangle]\npub extern \"C\" fn __v2x_{name}(__v2_a: *const v2::Slot, __v2_ret: *mut v2::Slot, __v2_err: *mut *mut ::std::os::raw::c_char) {{\n    let _ = (__v2_a, __v2_ret);\n    let __v2_was = v2::IN_SHIM.with(|__v2_f| __v2_f.replace(true));\n    v2::PANIC_LINE.with(|__v2_l| __v2_l.set(0));\n    let __v2_r = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| -> ::std::result::Result<(), (&'static str, ::std::string::String)> {{\n{setup}{value}    }}));\n    v2::IN_SHIM.with(|__v2_f| __v2_f.set(__v2_was));\n    match __v2_r {{\n        ::std::result::Result::Ok(::std::result::Result::Ok(())) => {{}}\n        ::std::result::Result::Ok(::std::result::Result::Err((__v2_t, __v2_m))) => v2::set_err(__v2_err, __v2_t, 0, &__v2_m),\n        ::std::result::Result::Err(__v2_p) => {{\n            let __v2_line = v2::PANIC_LINE.with(|__v2_l| __v2_l.replace(0));\n            v2::set_err(__v2_err, \"panic\", __v2_line, &v2::payload(&*__v2_p));\n            ::std::mem::forget(__v2_p);\n        }}\n    }}\n}}\n"
     )
 }
 

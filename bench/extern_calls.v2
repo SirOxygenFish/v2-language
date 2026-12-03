@@ -1,0 +1,10 @@
+// An `extern` function of the C library called in a loop: the cost of a libffi call (16.7).
+let n = int(args().get(0, "1000000"))
+extern "c" {
+    long labs(long x);
+}
+let s = 0
+for i in 0..n {
+    s = s + labs(i % 7)
+}
+print(s)

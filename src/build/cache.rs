@@ -11,7 +11,7 @@ use serde_json::{json, Value as Json};
 use sha2::{Digest, Sha256};
 
 /// Bumped by any change to the host contract that `v2.h`'s text doesn't show (15.4).
-pub const V2ABI: u32 = 1;
+pub const V2ABI: u32 = 2;
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()

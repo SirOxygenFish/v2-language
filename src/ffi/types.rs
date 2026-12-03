@@ -45,8 +45,6 @@ pub struct Sig {
     pub ret: CType,
     pub ret_spelling: Rc<str>,
     pub params: Vec<Param>,
-    /// Compiled exports with an error slot (15.4); never for `extern`.
-    pub err_slot: bool,
 }
 
 /// `long` / `unsigned long`: 4 bytes on Windows (LLP64), 8 on Linux and macOS (LP64).

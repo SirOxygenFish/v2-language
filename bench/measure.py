@@ -1,7 +1,8 @@
 """Wall-time medians of the benchmarks: python bench/measure.py V2_BINARY [RUNS] [NAME ...]
 
 Each runs RUNS times (default 5) at its full size; the median and the fastest run are printed.
-The engine benchmarks (first_*, both, py_calls) need Python and Node.js. For instruction counts,
+The engine benchmarks (first_*, both, py_calls) need Python and Node.js; c_calls a C compiler
+(its first run builds the block into ~/.v2/cache). For instruction counts,
 which a 1% change shows, use bench/callgrind.sh on Linux.
 """
 import os
@@ -14,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 V2 = os.path.abspath(sys.argv[1])
 RUNS = int(sys.argv[2]) if len(sys.argv) > 2 else 5
 ALL = ["fib", "loop", "while", "calls", "closures", "lists", "dicts", "strings", "errors",
-       "empty", "first_py", "first_js", "first_ts", "both", "py_calls"]
+       "empty", "first_py", "first_js", "first_ts", "both", "py_calls", "c_calls", "extern_calls"]
 names = sys.argv[3:] or ALL
 for name in names:
     times = []

@@ -31,7 +31,7 @@ pub struct Compiled {
     /// The block's engine tag, as messages and `str()` name it: `c`.
     pub tag: &'static str,
     pub free: unsafe extern "C" fn(*mut std::ffi::c_char),
-    pub flush: unsafe extern "C" fn(),
+    pub flush: &'static FlushTarget,
     /// Where the block is, for the frame of an error its code raised (15.4).
     pub origin: Rc<Origin>,
     /// Its unit's token: the host API's, for reverse calls (15.9).
@@ -59,7 +59,7 @@ impl NativeFn {
         NativeFn { lib, sig, code, cif: OnceCell::new(), compiled: None }
     }
 
-    /// A compiled block's export `__v2x_<name>` (15.8): `sig.err_slot` is set.
+    /// A compiled block's export: its shim `__v2x_<name>` (15.4, 15.8).
     pub fn compiled(lib: &'static LoadedLib, sig: Sig, code: *mut c_void, compiled: Compiled) -> NativeFn {
         NativeFn { lib, sig, code, cif: OnceCell::new(), compiled: Some(compiled) }
     }
@@ -84,11 +84,14 @@ static C_RUNTIME_DIRTY: AtomicBool = AtomicBool::new(false);
 /// native call. An error is stdout's (a reader that went away, a full disk), which the caller
 /// treats as its own write's (6.5).
 pub fn flush_native() -> std::io::Result<()> {
-    let due: Vec<usize> = std::mem::take(&mut *NATIVE_DIRTY.lock().unwrap_or_else(|e| e.into_inner()));
-    for f in due {
-        // SAFETY: the address of a loaded library's `__v2_flush`, which is never unloaded.
-        let flush: unsafe extern "C" fn() = unsafe { std::mem::transmute::<usize, unsafe extern "C" fn()>(f) };
-        unsafe { flush() };
+    if ANY_DUE.swap(false, Ordering::AcqRel) {
+        let targets: Vec<&'static FlushTarget> = TARGETS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for t in targets {
+            if t.due.swap(false, Ordering::AcqRel) {
+                // SAFETY: a loaded library's `__v2_flush`, which is never unloaded.
+                unsafe { (t.flush)() };
+            }
+        }
     }
     if C_RUNTIME_DIRTY.swap(false, Ordering::Relaxed) {
         flush_c_runtime()?;
@@ -97,28 +100,49 @@ pub fn flush_native() -> std::io::Result<()> {
 }
 
 /// Native code is about to run (again): the C runtime's stdout, and the compiled library's own
-/// `__v2_flush` when there is one, are due before V2's next write (16.7).
-pub fn mark_due(flush: Option<usize>) {
+/// `__v2_flush` when there is one, are due before V2's next write (16.7). Atomic stores only:
+/// it runs on every native call.
+pub fn mark_due(target: Option<&FlushTarget>) {
     C_RUNTIME_DIRTY.store(true, Ordering::Relaxed);
-    if let Some(f) = flush {
-        let mut due = NATIVE_DIRTY.lock().unwrap_or_else(|e| e.into_inner());
-        if !due.contains(&f) {
-            due.push(f);
-        }
+    if let Some(t) = target {
+        t.due.store(true, Ordering::Release);
+        ANY_DUE.store(true, Ordering::Release);
     }
 }
 
-/// Compiled libraries whose `__v2_flush` is due (16.7's `NATIVE_DIRTY`), as addresses: the
-/// interrupt path flushes from another thread.
-static NATIVE_DIRTY: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+/// A compiled library's `__v2_flush` and whether it is due (16.7's `NATIVE_DIRTY`, one flag per
+/// library): atomics, as the interrupt path flushes from another thread.
+pub struct FlushTarget {
+    flush: unsafe extern "C" fn(),
+    due: AtomicBool,
+}
 
-/// Native calls since the last timed flush (`flush_due`).
-static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Every loaded library's flush target, in load order.
+static TARGETS: std::sync::Mutex<Vec<&'static FlushTarget>> = std::sync::Mutex::new(Vec::new());
+
+/// Some target is due: `flush_native` looks at `TARGETS` only then.
+static ANY_DUE: AtomicBool = AtomicBool::new(false);
+
+/// A loaded library's flush target, for the rest of the process (libraries are never unloaded).
+pub fn flush_target(flush: unsafe extern "C" fn()) -> &'static FlushTarget {
+    let t: &'static FlushTarget = Box::leak(Box::new(FlushTarget { flush, due: AtomicBool::new(false) }));
+    TARGETS.lock().unwrap_or_else(|e| e.into_inner()).push(t);
+    t
+}
+
+thread_local! {
+    /// Native calls on this thread, for `flush_due`: the interpreter thread's only.
+    static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
 
 /// Every 256th native call: a program that prints only from native code still finds out that
 /// stdout's reader went away, as a `print` would (6.5). Cheap: one fflush per 256 calls.
 pub fn flush_due() -> bool {
-    CALLS.fetch_add(1, Ordering::Relaxed) % 256 == 255
+    CALLS.with(|c| {
+        let n = c.get().wrapping_add(1);
+        c.set(n);
+        n % 256 == 0
+    })
 }
 
 #[cfg(unix)]
@@ -190,6 +214,7 @@ fn flush_c_runtime() -> std::io::Result<()> {
 }
 
 /// One converted argument, kept until the call returns (16.5).
+#[derive(Clone, Copy)]
 enum Slot {
     I8(i8),
     U8(u8),
@@ -347,6 +372,9 @@ fn fail_i(kind: &str, message: impl Into<Rc<str>>) -> Result<Value, Inner> {
     fail(kind, message).map_err(Inner::Flow)
 }
 
+/// Arguments a native call keeps on the stack; more go to the heap.
+const STACK: usize = 8;
+
 fn call_inner(f: &NativeFn, args: &[Value], named: bool) -> Result<Value, Inner> {
     let sig = &f.sig;
     if named {
@@ -363,10 +391,19 @@ fn call_inner(f: &NativeFn, args: &[Value], named: bool) -> Result<Value, Inner>
         return fail_i("MarshalError", format!("cannot pass a {} handle ({}) to native code; convert it with to_v2(h) first", h.tag, h.type_name));
     }
     let mut strings = Vec::new();
-    let mut slots = Vec::with_capacity(args.len());
+    // Up to STACK arguments live on the stack: a call allocates nothing for them (16.7).
+    let n = args.len();
+    let mut stack_slots = [Slot::I64(0); STACK];
+    let mut heap_slots = Vec::new();
+    let slots: &mut [Slot] = if n <= STACK {
+        &mut stack_slots[..n]
+    } else {
+        heap_slots.resize(n, Slot::I64(0));
+        &mut heap_slots
+    };
     for (i, (p, v)) in sig.params.iter().zip(args).enumerate() {
         match convert(p, v, &mut strings) {
-            Ok(s) => slots.push(s),
+            Ok(s) => slots[i] = s,
             Err(why) => {
                 let which = match &p.name {
                     Some(n) => format!("'{n}', {}", p.spelling),
@@ -376,57 +413,13 @@ fn call_inner(f: &NativeFn, args: &[Value], named: bool) -> Result<Value, Inner>
             }
         }
     }
-    // A compiled export's trailing `char** v2_err` (15.4).
+    // A compiled export's error slot (15.4).
     let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
-    let err_ptr: *mut *mut std::ffi::c_char = &mut err;
-    let cif = f.cif.get_or_init(|| {
-        let mut types: Vec<Type> = sig.params.iter().map(|p| ffi_type(p.ty)).collect();
-        if sig.err_slot {
-            types.push(Type::pointer());
-        }
-        Cif::new(types, ffi_type(sig.ret))
-    });
-    let mut ffi_args: Vec<Arg<'_>> = slots.iter().map(Slot::arg).collect();
-    if sig.err_slot {
-        ffi_args.push(arg(&err_ptr));
-    }
-    mark_due(f.compiled.as_ref().map(|c| c.flush as usize));
-    let code = CodePtr(f.code);
-    // SAFETY: the declaration says how to call the function, and `extern` is trusted (DOCS 16):
-    // a wrong declaration is the author's to fix. The arguments live in `slots` and `strings`
-    // until the call returns.
-    let result = unsafe {
-        match sig.ret {
-            CType::Void => {
-                cif.call::<()>(code, &ffi_args);
-                Value::Null
-            }
-            // libffi widens small integer results to a full ffi_arg (16.7).
-            CType::Bool => Value::Bool(cif.call::<u64>(code, &ffi_args) as u8 != 0),
-            CType::Int { size, signed } => int_result(cif.call::<u64>(code, &ffi_args), size, signed, &sig.name)?,
-            CType::F32 => Value::Float(f64::from(cif.call::<f32>(code, &ffi_args))),
-            CType::F64 => Value::Float(cif.call::<f64>(code, &ffi_args)),
-            CType::Str => str_result(cif.call::<*mut c_void>(code, &ffi_args), &sig.name)?,
-            // Copied, then given back to the library's own `free`, also when it isn't UTF-8 (15.4).
-            CType::OwnedStr => {
-                let p = cif.call::<*mut c_void>(code, &ffi_args);
-                let r = str_result(p, &sig.name);
-                if let (Some(c), false) = (&f.compiled, p.is_null()) {
-                    (c.free)(p.cast());
-                }
-                r?
-            }
-            CType::Ptr => {
-                let p = cif.call::<*mut c_void>(code, &ffi_args);
-                if p.is_null() {
-                    Value::Null
-                } else {
-                    Value::Handle(Rc::new(HandleRef::native(p as usize as u64, sig.ret_spelling.clone())))
-                }
-            }
-        }
+    let slots: &[Slot] = slots;
+    let result = match &f.compiled {
+        Some(c) => call_compiled(f, c, slots, &mut err)?,
+        None => call_ffi(f, slots)?,
     };
-    drop(ffi_args);
     drop(strings);
     if !err.is_null() {
         // SAFETY: a NUL-terminated string the library made (15.4), given back to its own free.
@@ -437,6 +430,125 @@ fn call_inner(f: &NativeFn, args: &[Value], named: bool) -> Result<Value, Inner>
         return Err(slot_error(&text, f.label()));
     }
     Ok(result)
+}
+
+/// One argument or the result of a compiled export's shim: `v2.h`'s `v2_slot` (15.4).
+#[repr(C)]
+#[derive(Clone, Copy)]
+union Word {
+    i: i64,
+    u: u64,
+    d: f64,
+    p: *const c_void,
+}
+
+fn word(s: &Slot) -> Word {
+    match *s {
+        Slot::I8(x) => Word { i: i64::from(x) },
+        Slot::U8(x) => Word { u: u64::from(x) },
+        Slot::I16(x) => Word { i: i64::from(x) },
+        Slot::U16(x) => Word { u: u64::from(x) },
+        Slot::I32(x) => Word { i: i64::from(x) },
+        Slot::U32(x) => Word { u: u64::from(x) },
+        Slot::I64(x) => Word { i: x },
+        Slot::U64(x) => Word { u: x },
+        Slot::F32(x) => Word { d: f64::from(x) },
+        Slot::F64(x) => Word { d: x },
+        Slot::Ptr(p) => Word { p },
+    }
+}
+
+/// Every compiled export's shim (15.4): `void __v2x_f(const v2_slot*, v2_slot*, char**)`.
+type Entry = unsafe extern "C" fn(*const Word, *mut Word, *mut *mut std::ffi::c_char);
+
+/// A compiled export, called directly through its shim's one signature: no libffi (16.7).
+fn call_compiled(f: &NativeFn, c: &Compiled, slots: &[Slot], err: &mut *mut std::ffi::c_char) -> Result<Value, Inner> {
+    let sig = &f.sig;
+    let mut stack = [Word { u: 0 }; STACK];
+    let heap: Vec<Word>;
+    let words: &[Word] = if slots.len() <= STACK {
+        for (w, s) in stack.iter_mut().zip(slots) {
+            *w = word(s);
+        }
+        &stack[..slots.len()]
+    } else {
+        heap = slots.iter().map(word).collect();
+        &heap
+    };
+    let mut ret = Word { u: 0 };
+    mark_due(Some(c.flush));
+    // SAFETY: V2 generated this shim with exactly this signature (15.4), in a library that is
+    // never unloaded; the arguments live in `words` and the caller's strings until it returns.
+    let entry = unsafe { std::mem::transmute::<*mut c_void, Entry>(f.code) };
+    unsafe { entry(words.as_ptr(), &mut ret, err) };
+    // SAFETY: the shim wrote the field its result type names, or nothing (an error), which leaves
+    // the zero V2 put there.
+    Ok(unsafe {
+        match sig.ret {
+            CType::Void => Value::Null,
+            CType::Bool => Value::Bool(ret.i != 0),
+            CType::Int { size, signed } => int_result(ret.u, size, signed, &sig.name)?,
+            CType::F32 | CType::F64 => Value::Float(ret.d),
+            CType::Str => str_result(ret.p as *mut c_void, &sig.name)?,
+            // Copied, then given back to the library's own `free`, also when it isn't UTF-8.
+            CType::OwnedStr => {
+                let p = ret.p as *mut c_void;
+                let r = str_result(p, &sig.name);
+                if !p.is_null() {
+                    (c.free)(p.cast());
+                }
+                r?
+            }
+            // No export returns a pointer (15.3).
+            CType::Ptr => Value::Null,
+        }
+    })
+}
+
+/// An `extern` function, through libffi with the `Cif` its declaration gives (16.7).
+fn call_ffi(f: &NativeFn, slots: &[Slot]) -> Result<Value, Inner> {
+    let sig = &f.sig;
+    let cif = f.cif.get_or_init(|| Cif::new(sig.params.iter().map(|p| ffi_type(p.ty)), ffi_type(sig.ret)));
+    let unused = 0u8;
+    let n = slots.len();
+    let mut stack_args: [Arg<'_>; STACK] = std::array::from_fn(|_| arg(&unused));
+    let heap_args: Vec<Arg<'_>>;
+    let ffi_args: &[Arg<'_>] = if n <= STACK {
+        for (a, s) in stack_args.iter_mut().zip(slots) {
+            *a = s.arg();
+        }
+        &stack_args[..n]
+    } else {
+        heap_args = slots.iter().map(Slot::arg).collect();
+        &heap_args
+    };
+    mark_due(None);
+    let code = CodePtr(f.code);
+    // SAFETY: the declaration says how to call the function, and `extern` is trusted (DOCS 16):
+    // a wrong declaration is the author's to fix. The arguments live in `slots` and the caller's
+    // strings until the call returns.
+    Ok(unsafe {
+        match sig.ret {
+            CType::Void => {
+                cif.call::<()>(code, ffi_args);
+                Value::Null
+            }
+            // libffi widens small integer results to a full ffi_arg (16.7).
+            CType::Bool => Value::Bool(cif.call::<u64>(code, ffi_args) as u8 != 0),
+            CType::Int { size, signed } => int_result(cif.call::<u64>(code, ffi_args), size, signed, &sig.name)?,
+            CType::F32 => Value::Float(f64::from(cif.call::<f32>(code, ffi_args))),
+            CType::F64 => Value::Float(cif.call::<f64>(code, ffi_args)),
+            CType::Str | CType::OwnedStr => str_result(cif.call::<*mut c_void>(code, ffi_args), &sig.name)?,
+            CType::Ptr => {
+                let p = cif.call::<*mut c_void>(code, ffi_args);
+                if p.is_null() {
+                    Value::Null
+                } else {
+                    Value::Handle(Rc::new(HandleRef::native(p as usize as u64, sig.ret_spelling.clone())))
+                }
+            }
+        }
+    })
 }
 
 /// The error slot's `TYPE "\n" LINE "\n" MESSAGE` as a V2 error (15.4): `V2:Kind` names a V2

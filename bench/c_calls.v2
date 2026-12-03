@@ -1,0 +1,12 @@
+// A compiled C export called in a loop: the cost of a native call (16.7).
+let n = int(args().get(0, "1000000"))
+@c m {
+    long add(long a, long b) { return a + b; }
+    @export { add }
+}
+@import { add } from m
+let s = 0
+for i in 0..n {
+    s = add(s, i % 7)
+}
+print(s)

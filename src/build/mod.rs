@@ -687,12 +687,13 @@ impl Interp {
             )
         };
         let unit = self.compiled.units.len();
-        self.compiled.units.push(CompiledUnit { routes: routes.iter().cloned().collect(), active: std::cell::Cell::new(0), flush: flush as usize });
+        let flush = crate::ffi::call::flush_target(flush);
+        self.compiled.units.push(CompiledUnit { routes: routes.iter().cloned().collect(), active: std::cell::Cell::new(0), flush });
         let api: &'static HostApi = Box::leak(Box::new(HostApi { unit: unit as u64, call: host_call, last_error: host_last_error }));
         // SAFETY: the library stores the pointer, which lives for the rest of the process.
         unsafe { init(api) };
         // What its constructors printed goes out before V2's next write.
-        crate::ffi::call::mark_due(Some(flush as usize));
+        crate::ffi::call::mark_due(Some(flush));
         let origin = Rc::new(crate::ffi::call::Origin { file: b.unit_id.file, desc: self.block_desc(b).into(), first_line: b.loc.body_first_line, line_count: b.loc.line_count });
         let compiled = Compiled { tag, free, flush, origin, unit };
         Ok(art
@@ -720,7 +721,7 @@ struct HostApi {
 pub struct CompiledUnit {
     routes: HashMap<Rc<str>, usize>,
     active: std::cell::Cell<u32>,
-    flush: usize,
+    flush: &'static crate::ffi::call::FlushTarget,
 }
 
 thread_local! {
@@ -733,6 +734,9 @@ thread_local! {
     static PENDING_EXIT: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// A panic inside the interpreter during a reverse call, resumed once the native call returns.
     static PENDING_PANIC: std::cell::RefCell<Option<Box<dyn std::any::Any + Send>>> = const { std::cell::RefCell::new(None) };
+    /// `PENDING_EXIT` or `PENDING_PANIC` may be set: a native call's way out checks this one
+    /// flag (a plain thread-local with no destructor), not both.
+    static PENDING_ANY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn set_last_error(text: &str) {
@@ -795,6 +799,7 @@ unsafe extern "C" fn host_call(unit: u64, route: *const c_char, args: *const c_c
     }));
     r.unwrap_or_else(|payload| {
         let _ = PENDING_PANIC.try_with(|p| *p.borrow_mut() = Some(payload));
+        PENDING_ANY.set(true);
         set_last_error("V2 stopped with an internal error");
         std::ptr::null()
     })
@@ -861,6 +866,7 @@ fn host_call_inner(unit: u64, route: *const c_char, args: *const c_char) -> Resu
         }
         Err(Flow::Exit(code)) => {
             PENDING_EXIT.with(|e| e.set(Some(code)));
+            PENDING_ANY.set(true);
             Err("exit() was called".into())
         }
         Err(Flow::Error(e)) => Err(format!("{}: {}", crate::runtime::error::kind_text(&e), e.message)),
@@ -886,6 +892,9 @@ impl Interp {
             u.active.set(u.active.get() - 1);
         }
         ACTIVE.with(|a| a.set(outer));
+        if !PENDING_ANY.replace(false) {
+            return Ok(r);
+        }
         if let Some(payload) = PENDING_PANIC.with(|p| p.borrow_mut().take()) {
             std::panic::resume_unwind(payload);
         }

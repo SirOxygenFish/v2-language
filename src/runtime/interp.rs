@@ -1576,6 +1576,20 @@ impl Interp {
     /// `call_value` then raises as before, nothing having been evaluated.
     fn direct_call(&mut self, f: &Value, args: &[Arg], env: &Env, at: Span) -> Exec<Option<Value>> {
         let Value::Func(c) = f else { return Ok(None) };
+        match &**c {
+            Callable::Native(nf) => return self.direct_native(nf, args, env, at),
+            // An `@import` settled at its first use (12.7): what it stands for, directly.
+            Callable::Waiting { resolved, .. } => {
+                return match resolved.get() {
+                    Some(target) => {
+                        let target = target.clone();
+                        self.direct_call(&target, args, env, at)
+                    }
+                    None => Ok(None),
+                };
+            }
+            _ => {}
+        }
         let Callable::Closure { decl, env: captured, name } = &**c else { return Ok(None) };
         let params = &decl.params;
         if decl.rest.is_some() || args.len() > params.len() {
@@ -1596,6 +1610,23 @@ impl Interp {
             return r.map(Some);
         }
         self.direct_call_named(decl, captured, name, args, env, at)
+    }
+
+    /// A native function (`extern`, a compiled export) given exactly its positional arguments:
+    /// they are evaluated into an array on the stack, not the binder's vectors (16.7). `None`:
+    /// anything else, which `call_value` raises as before, nothing having been evaluated.
+    #[inline(never)]
+    fn direct_native(&mut self, nf: &crate::ffi::call::NativeFn, args: &[Arg], env: &Env, at: Span) -> Exec<Option<Value>> {
+        const MAX: usize = 8;
+        if args.len() > MAX || args.len() != nf.sig.params.len() || !args.iter().all(|a| matches!(a, Arg::Pos(_))) {
+            return Ok(None);
+        }
+        let mut values: [Value; MAX] = std::array::from_fn(|_| Value::Null);
+        for (slot, a) in values.iter_mut().zip(args) {
+            let Arg::Pos(x) = a else { unreachable!("checked above") };
+            *slot = self.leaf(x, env)?;
+        }
+        self.call_native(nf, &values[..args.len()], false, at).map(Some)
     }
 
     /// `direct_call` with named arguments or defaults to fill (5.7): kept out of its fast path,

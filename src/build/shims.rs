@@ -50,6 +50,12 @@ pub fn v2_h(imports: &[&str]) -> String {
 #else
 #define V2_EXPORT __attribute__((visibility("default")))
 #endif
+typedef union v2_slot {
+    int64_t i;
+    uint64_t u;
+    double d;
+    const void* p;
+} v2_slot;
 typedef struct v2_host_api {
     uint64_t unit;
     const char* (*call)(uint64_t unit, const char* route, const char* args_json);
@@ -125,33 +131,56 @@ static inline char* __v2_owned(const std::string& s, char** v2_err) {
 }
 "#;
 
-/// A C shim: the call, nothing else (15.4).
-fn c_shim(name: &str, sig: &Sig) -> String {
-    let params: Vec<String> = sig.params.iter().enumerate().map(|(k, p)| format!("{} v2_a{}", c_type(p.ty), k + 1)).chain(std::iter::once("char** v2_err".to_string())).collect();
-    let args: Vec<String> = (1..=sig.params.len()).map(|k| format!("v2_a{k}")).collect();
-    let call = format!("{name}({})", args.join(", "));
-    let ret = if sig.ret == CType::Void { format!("    {call};\n") } else { format!("    return {call};\n") };
-    format!("V2_EXTERN_C V2_EXPORT {} __v2x_{name}({}) {{\n    (void)v2_err;\n{ret}}}\n", c_type(sig.ret), params.join(", "))
+/// The shims' arguments: each from its `v2_slot` (15.4), as the lowered type.
+fn slot_args(sig: &Sig) -> Vec<String> {
+    sig.params
+        .iter()
+        .enumerate()
+        .map(|(k, p)| match p.ty {
+            CType::Int { signed: true, .. } => format!("({})v2_a[{k}].i", c_type(p.ty)),
+            CType::Int { signed: false, .. } => format!("({})v2_a[{k}].u", c_type(p.ty)),
+            CType::F64 => format!("v2_a[{k}].d"),
+            CType::F32 => format!("(float)v2_a[{k}].d"),
+            CType::Bool => format!("(v2_a[{k}].i != 0)"),
+            // Str (OwnedStr and Ptr are never parameters of an export, 15.3).
+            _ => format!("(const char*)v2_a[{k}].p"),
+        })
+        .collect()
 }
 
-/// A C++ shim (15.4): the call inside `try`; a `std::string` parameter is built from its
-/// `const char*` by C++'s own conversion, an owned result goes through `__v2_owned` (a `char*`
-/// as it is, a `std::string` copied into a `malloc` buffer), so either definition of an `#ifdef`
-/// pair (15.2) gets the right one; an exception becomes the error slot's text and a zero value.
+/// The statement that stores the call's result in `*v2_r` (15.4); `owned` wraps an owned
+/// string's call (C++'s `__v2_owned`).
+fn store_result(sig: &Sig, call: &str, owned: &str) -> String {
+    match sig.ret {
+        CType::Void => format!("{call};"),
+        CType::Int { signed: true, .. } => format!("v2_r->i = (int64_t){call};"),
+        CType::Int { signed: false, .. } => format!("v2_r->u = (uint64_t){call};"),
+        CType::F32 | CType::F64 => format!("v2_r->d = (double){call};"),
+        CType::Bool => format!("v2_r->i = {call} ? 1 : 0;"),
+        CType::OwnedStr if !owned.is_empty() => format!("v2_r->p = {owned}({call}, v2_err);"),
+        _ => format!("v2_r->p = {call};"),
+    }
+}
+
+/// A C shim (15.4): one signature for every export, `void __v2x_f(const v2_slot* v2_a, v2_slot*
+/// v2_r, char** v2_err)`, so V2 calls it without libffi; the arguments come out of their slots
+/// as the lowered types, and the result goes into `*v2_r`.
+fn c_shim(name: &str, sig: &Sig) -> String {
+    let call = format!("{name}({})", slot_args(sig).join(", "));
+    let store = store_result(sig, &call, "");
+    format!("V2_EXTERN_C V2_EXPORT void __v2x_{name}(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {{\n    (void)v2_a;\n    (void)v2_r;\n    (void)v2_err;\n    {store}\n}}\n")
+}
+
+/// A C++ shim (15.4): `c_shim`'s signature, the call inside `try`. A `std::string` parameter is
+/// built from its `const char*` by C++'s own conversion, an owned result goes through
+/// `__v2_owned` (a `char*` as it is, a `std::string` copied into a `malloc` buffer), so either
+/// definition of an `#ifdef` pair (15.2) gets the right one; an exception becomes the error
+/// slot's text, and `*v2_r` stays the zero V2 gave it.
 fn cpp_shim(name: &str, sig: &Sig) -> String {
-    let params: Vec<String> = sig.params.iter().enumerate().map(|(k, p)| format!("{} v2_a{}", c_type(p.ty), k + 1)).chain(std::iter::once("char** v2_err".to_string())).collect();
-    let args: Vec<String> = (1..=sig.params.len()).map(|k| format!("v2_a{k}")).collect();
-    let call = format!("{name}({})", args.join(", "));
-    let body = match sig.ret {
-        CType::Void => format!("        {call};\n        return;\n"),
-        CType::OwnedStr => format!("        return __v2_owned({call}, v2_err);\n"),
-        _ => format!("        return {call};\n"),
-    };
-    let zero = if sig.ret == CType::Void { "" } else { "    return {};\n" };
+    let call = format!("{name}({})", slot_args(sig).join(", "));
+    let store = store_result(sig, &call, "__v2_owned");
     format!(
-        "V2_EXTERN_C V2_EXPORT {} __v2x_{name}({}) {{\n    try {{\n{body}    }} catch (const std::exception& e) {{\n        *v2_err = __v2_error(typeid(e).name(), e.what());\n    }} catch (...) {{\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }}\n{zero}}}\n",
-        c_type(sig.ret),
-        params.join(", ")
+        "V2_EXTERN_C V2_EXPORT void __v2x_{name}(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {{\n    (void)v2_a;\n    (void)v2_r;\n    try {{\n        {store}\n    }} catch (const std::exception& e) {{\n        *v2_err = __v2_error(typeid(e).name(), e.what());\n    }} catch (...) {{\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }}\n}}\n"
     )
 }
 
@@ -246,7 +275,6 @@ mod tests {
             ret,
             ret_spelling: "".into(),
             params: params.iter().map(|&ty| Param { ty, spelling: "".into(), name: None, non_null: false, char_buffer: false }).collect(),
-            err_slot: true,
         }
     }
 
@@ -256,9 +284,17 @@ mod tests {
         let hello = sig("hello", CType::Void, &[]);
         let g = c_library("double hypot3(double x, double y, double z) { return 0; }", &[("hypot3", &hyp), ("hello", &hello)], &[]);
         assert!(g.source.starts_with("#include \"v2.h\"\n#line 1 \"__v2_body\"\ndouble hypot3"));
-        assert!(g.source.contains("#line 1 \"__v2_gen\"\nV2_EXTERN_C V2_EXPORT double __v2x_hypot3(double v2_a1, double v2_a2, double v2_a3, char** v2_err) {\n    (void)v2_err;\n    return hypot3(v2_a1, v2_a2, v2_a3);\n}\n"));
-        assert!(g.source.contains("V2_EXPORT void __v2x_hello(char** v2_err) {\n    (void)v2_err;\n    hello();\n}\n"));
-        assert_eq!(g.shim_lines, [(1, 4, 0), (5, 8, 1)]);
+        // One signature for every shim (15.4): the arguments come out of their slots as the
+        // lowered types, the result goes into `*v2_r`.
+        assert!(g.source.contains("#line 1 \"__v2_gen\"\nV2_EXTERN_C V2_EXPORT void __v2x_hypot3(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {\n    (void)v2_a;\n    (void)v2_r;\n    (void)v2_err;\n    v2_r->d = (double)hypot3(v2_a[0].d, v2_a[1].d, v2_a[2].d);\n}\n"), "{}", g.source);
+        assert!(g.source.contains("V2_EXPORT void __v2x_hello(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {\n    (void)v2_a;\n    (void)v2_r;\n    (void)v2_err;\n    hello();\n}\n"));
+        assert_eq!(g.shim_lines, [(1, 6, 0), (7, 12, 1)]);
+        // Each type's way in and out.
+        let int = |size, signed| CType::Int { size, signed };
+        let mixed = sig("m", int(4, false), &[int(1, true), int(8, false), CType::F32, CType::Bool, CType::Str]);
+        let unit = c_library("", &[("m", &mixed)], &[]);
+        assert!(unit.source.contains("    v2_r->u = (uint64_t)m((int8_t)v2_a[0].i, (uint64_t)v2_a[1].u, (float)v2_a[2].d, (v2_a[3].i != 0), (const char*)v2_a[4].p);\n"), "{}", unit.source);
+        assert!(v2_h(&[]).contains("typedef union v2_slot {\n    int64_t i;\n    uint64_t u;\n    double d;\n    const void* p;\n} v2_slot;\n"));
         assert!(!g.prelude.contains("hypot3(double x"), "the body isn't part of the prelude");
         // Position-independent: the same body gives the same prelude.
         assert_eq!(g.prelude, c_library("double hypot3(double a, double b, double c) { return 1; }", &[("hypot3", &hyp), ("hello", &hello)], &[]).prelude);
@@ -273,11 +309,11 @@ mod tests {
         let hello = sig("hello", CType::Void, &[]);
         let g = cpp_library("std::string greet(const std::string& n) { return n; }", &[("greet", &greet), ("raw", &raw), ("hello", &hello)], &[]);
         assert_eq!(g.file, "unit.cpp");
-        assert!(g.source.contains("    try {\n        return __v2_owned(greet(v2_a1), v2_err);\n    } catch (const std::exception& e) {\n        *v2_err = __v2_error(typeid(e).name(), e.what());\n    } catch (...) {\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }\n    return {};\n}\n"), "{}", g.source);
+        assert!(g.source.contains("    try {\n        v2_r->p = __v2_owned(greet((const char*)v2_a[0].p), v2_err);\n    } catch (const std::exception& e) {\n        *v2_err = __v2_error(typeid(e).name(), e.what());\n    } catch (...) {\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }\n}\n"), "{}", g.source);
         // A char* result is the function's own malloc'd string: __v2_owned's char* overload.
-        assert!(g.source.contains("        return __v2_owned(raw(v2_a1), v2_err);\n"));
+        assert!(g.source.contains("        v2_r->p = __v2_owned(raw((const char*)v2_a[0].p), v2_err);\n"));
         assert!(g.source.contains("void __v2_flush(void) {\n    std::cout.flush();\n    fflush(NULL);\n}\n"));
-        assert!(g.source.contains("        hello();\n        return;\n    }"));
+        assert!(g.source.contains("    try {\n        hello();\n    }"));
         // The shims' lines are counted after the helpers, in `__v2_gen`.
         let helpers = CPP_HELPERS.lines().count() as u32;
         assert_eq!(g.shim_lines[0].0, helpers + 1);

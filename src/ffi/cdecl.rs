@@ -482,7 +482,7 @@ impl<'a> P<'a> {
         }
         let ret = resolve(&specs, stars, true).map_err(|m| CdeclError::new(m, specs.lo, specs.hi))?;
         let n = self.toks[name_i];
-        let sig = Sig { name: name.into(), ret, ret_spelling: spelling(&specs, stars).into(), params, err_slot: false };
+        let sig = Sig { name: name.into(), ret, ret_spelling: spelling(&specs, stars).into(), params };
         Ok((sig, n.lo, n.hi))
     }
 

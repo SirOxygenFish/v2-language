@@ -80,17 +80,21 @@ impl Interp {
             return Err(self.raise(crate::engines::session::depth_error(), at));
         }
         self.xdepth += 1;
-        let unit = f.compiled.as_ref().map(|c| c.unit);
-        let scoped = self.native_call_scope(unit, at, || super::call::call_native(f, args, named));
+        // Only a compiled library can call V2 back (15.9): an `extern` call needs no scope.
+        let r = match &f.compiled {
+            Some(c) => self.native_call_scope(Some(c.unit), at, || super::call::call_native(f, args, named)),
+            None => Ok(super::call::call_native(f, args, named)),
+        };
         self.xdepth -= 1;
         // `exit(n)` inside a reverse call: on the way out, as V2's own exit (15.9).
-        let r = scoped?;
+        let r = r?;
         // A signal that cut the call short (a C sleep returns early): the next statement doesn't
         // run (6.5).
         crate::engines::process::stop_if_interrupted();
         if super::call::flush_due() {
             self.out.flush_or_stop();
         }
+
         match r {
             Ok(v) => Ok(v),
             Err((flow, Some(line))) => Err(self.slot_raise(f, flow, line, at)),

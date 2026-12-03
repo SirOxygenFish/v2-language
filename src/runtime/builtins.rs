@@ -278,6 +278,10 @@ pub struct Out {
     pending: &'static Mutex<Vec<u8>>,
     /// When `pending` was last written out.
     flushed: std::time::Instant,
+    /// `pending` may hold bytes: set when a write is held, so a native call checks a flag, not
+    /// the lock (16.7). Only this thread adds bytes; the flusher thread only takes them, which
+    /// leaves the flag set at worst.
+    held: bool,
     /// Output that couldn't be written and whose `IOError` never reached the program (a block's
     /// own error won): the end of the run reports it (6.5).
     pub lost: Option<Rc<str>>,
@@ -288,7 +292,7 @@ impl Out {
         let stdout = std::io::stdout();
         let tty = stdout.is_terminal();
         let lock: StdoutLock<'static> = stdout.lock();
-        Out { w: Box::new(lock), tty, pending: &PENDING, flushed: std::time::Instant::now(), lost: None }
+        Out { w: Box::new(lock), tty, pending: &PENDING, flushed: std::time::Instant::now(), held: false, lost: None }
     }
 
     /// An `Out` that collects into a shared buffer (tests).
@@ -306,7 +310,7 @@ impl Out {
         }
         let buf = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let pending = Box::leak(Box::new(Mutex::new(Vec::new())));
-        (Out { w: Box::new(Shared(buf.clone())), tty: true, pending, flushed: std::time::Instant::now(), lost: None }, buf)
+        (Out { w: Box::new(Shared(buf.clone())), tty: true, pending, flushed: std::time::Instant::now(), held: false, lost: None }, buf)
     }
 
     pub fn write_str(&mut self, s: &str) -> Exec<()> {
@@ -322,12 +326,14 @@ impl Out {
         let mut pending = lock(self.pending);
         pending.extend_from_slice(s);
         if !self.tty && pending.len() < OUT_BUFFER && self.flushed.elapsed() < OUT_HOLD {
+            self.held = true;
             if let Some(t) = flusher() {
                 t.unpark();
             }
             return Ok(());
         }
         let r = drain(&mut *self.w, &mut pending);
+        self.held = !pending.is_empty();
         drop(pending);
         self.flushed = std::time::Instant::now();
         self.raise(r)
@@ -335,7 +341,10 @@ impl Out {
 
     pub fn flush(&mut self) -> std::io::Result<()> {
         crate::ffi::call::flush_native()?;
-        let r = drain(&mut *self.w, &mut lock(self.pending));
+        let mut pending = lock(self.pending);
+        let r = drain(&mut *self.w, &mut pending);
+        self.held = !pending.is_empty();
+        drop(pending);
         self.flushed = std::time::Instant::now();
         r
     }
@@ -353,9 +362,10 @@ impl Out {
 
     /// Before a native call (16.7): what V2 printed goes out, if anything waits.
     pub fn flush_pending(&mut self) {
-        if !lock(self.pending).is_empty() {
+        if self.held && !lock(self.pending).is_empty() {
             self.flush_or_stop();
         }
+        self.held = false;
     }
 
     /// Drop what is waiting: the rest of the output of a request whose write failed (9.9).
