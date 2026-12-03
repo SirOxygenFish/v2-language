@@ -1,0 +1,22 @@
+// requires: c rust
+// INTERNALS 16.7: a native call keeps up to 8 arguments on the stack; more go to the heap. Ten
+// arguments of every kind of 15.3's table, to C and to Rust, through the shims' slots (15.4).
+@c m {
+    double sum10(int a, long b, double c, float d, unsigned char e, short f, long long g, const char* h, int i, double j) {
+        return a + b + c + d + e + f + g + (h ? 1000 : 0) + i + j;
+    }
+    @export { sum10 }
+}
+@rust r {
+    fn sum10(a: i32, b: i64, c: f64, d: f32, e: u8, f: i16, g: i64, h: &str, i: i32, j: f64) -> f64 {
+        a as f64 + b as f64 + c + d as f64 + e as f64 + f as f64 + g as f64 + h.len() as f64 * 1000.0 + i as f64 + j
+    }
+    @export { sum10 }
+}
+@import { sum10 } from m
+@import { sum10 as rsum } from r
+print(sum10(1, 2, 3.5, 4.25, 5, 6, 7, "x", 9, 10.5))
+print(rsum(1, 2, 3.5, 4.25, 5, 6, 7, "x", 9, 10.5))
+for i in 0..3 {
+    print(sum10(i, 0, 0, 0, 0, 0, 0, null, 0, 0))
+}
