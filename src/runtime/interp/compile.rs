@@ -116,6 +116,9 @@ enum Live {
     /// `first`) while an iteration's scope is open.
     Iter,
     Kept { first: u16, n: u16 },
+    /// A `try`'s body or catch body: errors go to `handler`; an early exit runs `finally`
+    /// first, compiled where the `try` is (`open` scopes, `loops` and `next_local` then).
+    Try { handler: u16, finally: Option<*const Body>, open: u16, loops: u16, next_local: u16 },
 }
 
 struct Loop {
@@ -134,6 +137,7 @@ struct Compiler<'a> {
     plan_ids: HashMap<Vec<Undo>, u32>,
     consts: Vec<Value>,
     keys: Vec<Rc<str>>,
+    handlers: Vec<(u32, u16)>,
     scopes: Vec<(u16, Layout, Vec<bool>)>,
     open: Vec<Scope>,
     live: Vec<Live>,
@@ -169,6 +173,7 @@ impl<'a> Compiler<'a> {
             plan_ids: HashMap::new(),
             consts: Vec::new(),
             keys: Vec::new(),
+            handlers: Vec::new(),
             scopes: Vec::new(),
             open: Vec::new(),
             live: Vec::new(),
@@ -260,6 +265,7 @@ impl<'a> Compiler<'a> {
                 }
                 Live::Iter => plan.push(Undo::Iter),
                 Live::Kept { first, n } => plan.push(Undo::Args { first, n }),
+                Live::Try { handler, .. } => plan.push(Undo::Catch(handler)),
             }
         }
         let next = self.plans.len() as u32;
@@ -846,10 +852,17 @@ impl<'a> Compiler<'a> {
 
     /// Everything live above `keep` let go of, as an early exit does: scopes left, temporaries
     /// cleared, innermost first.
-    fn cleanup_to(&mut self, keep: usize) {
-        let items: Vec<Live> = self.live[keep..].iter().rev().copied().collect();
-        for l in items {
-            match l {
+    fn cleanup_to(&mut self, keep: usize, pending: Option<u16>) -> Result<(), Why> {
+        for idx in (keep..self.live.len()).rev() {
+            match self.live[idx] {
+                Live::Try { finally, open, loops, next_local, .. } => {
+                    // Leaving a `try` early: its finally, the outcome (`pending`) waiting (5.8).
+                    self.emit(Op::StopIfInterrupted);
+                    if let Some(f) = finally {
+                        // SAFETY: the body is in the AST the compiled function owns.
+                        self.finally_at(unsafe { &*f }, idx, open, loops, next_local, pending)?;
+                    }
+                }
                 Live::Scope(s) => {
                     self.emit(Op::Leave { scope: s });
                 }
@@ -867,6 +880,33 @@ impl<'a> Compiler<'a> {
                 Live::Call { .. } | Live::Items { .. } | Live::Method { .. } | Live::Dict | Live::FStr | Live::Args { .. } | Live::MethodArgs { .. } => unreachable!("no expression is live between statements"),
             }
         }
+        Ok(())
+    }
+
+    /// A `finally` compiled for an early exit from inside its `try`: as if where the `try` is
+    /// (what was live inside it is let go of by now), the exit's value (`pending`) live.
+    fn finally_at(&mut self, f: &Body, live: usize, open: u16, loops: u16, next_local: u16, pending: Option<u16>) -> Result<(), Why> {
+        let live_tail = self.live.split_off(live);
+        let open_tail = self.open.split_off(open as usize);
+        let loops_tail = self.loops.split_off(loops as usize);
+        let local = std::mem::replace(&mut self.next_local, next_local);
+        if let Some(t) = pending {
+            self.live.push(Live::Temp(t));
+        }
+        let r = self.body(f);
+        if pending.is_some() {
+            self.live.pop();
+        }
+        self.live.extend(live_tail);
+        self.open.extend(open_tail);
+        self.loops.extend(loops_tail);
+        self.next_local = local;
+        r
+    }
+
+    fn handler(&mut self, r: u16) -> u16 {
+        self.handlers.push((0, r));
+        (self.handlers.len() - 1) as u16
     }
 
     fn stmt(&mut self, s: &Stmt) -> Result<(), Why> {
@@ -1085,10 +1125,11 @@ impl<'a> Compiler<'a> {
                 self.next_temp = start;
             }
             StmtKind::For { .. } => return Err(Why::Unsupported("a for of two variables over a range")),
-            StmtKind::Return(Some(e)) if self.fn_local(e).is_some() => {
-                // A function-scope local: read by `Ret` itself (no scope that cleanup leaves holds it).
+            StmtKind::Return(Some(e)) if self.fn_local(e).is_some() && !self.live.iter().any(|l| matches!(l, Live::Try { .. })) => {
+                // A function-scope local: read by `Ret` itself (no scope that cleanup leaves
+                // holds it, and no finally runs before it is read).
                 let src = self.fn_local(e).expect("checked");
-                self.cleanup_to(0);
+                self.cleanup_to(0, None)?;
                 self.emit(Op::Ret { src });
             }
             StmtKind::Return(value) => {
@@ -1099,7 +1140,7 @@ impl<'a> Compiler<'a> {
                 if t.is_some() {
                     self.pop_live();
                 }
-                self.cleanup_to(0);
+                self.cleanup_to(0, t)?;
                 match t {
                     Some(src) => {
                         self.emit(Op::Ret { src });
@@ -1113,7 +1154,7 @@ impl<'a> Compiler<'a> {
             StmtKind::Break | StmtKind::Continue => {
                 let lp = self.loops.last().ok_or(Why::Unsupported("a break outside a loop"))?;
                 let keep = if matches!(s.kind, StmtKind::Break) { lp.outer } else { lp.body };
-                self.cleanup_to(keep);
+                self.cleanup_to(keep, None)?;
                 let j = self.emit(Op::Jump { to: 0 });
                 let lp = self.loops.last_mut().expect("checked above");
                 if matches!(s.kind, StmtKind::Break) {
@@ -1132,7 +1173,65 @@ impl<'a> Compiler<'a> {
                 self.next_temp = t;
             }
             StmtKind::Func(_) | StmtKind::Import { .. } | StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Block(_) => return Err(Why::Ineligible),
-            StmtKind::Try { .. } => return Err(Why::Unsupported("try")),
+            StmtKind::Try { body, catch, finally } => {
+                // `exec_try` (5.8): the error, kept while a catch or finally runs, in `perr`.
+                let perr = self.alloc()?;
+                let fin = finally.as_ref().map(|b| b as *const Body);
+                let level = |c: &Self, handler| Live::Try { handler, finally: fin, open: c.open.len() as u16, loops: c.loops.len() as u16, next_local: c.next_local };
+                let h_body = self.handler(perr);
+                self.live.push(level(self, h_body));
+                self.body(body)?;
+                self.pop_live();
+                self.emit(Op::StopIfInterrupted);
+                if let Some(f) = finally {
+                    self.body(f)?;
+                }
+                let mut ends = vec![self.emit(Op::Jump { to: 0 })];
+                // The body's error, in `perr`.
+                self.handlers[h_body as usize].0 = self.here();
+                self.label = self.label.max(self.here());
+                self.emit(Op::StopIfInterrupted);
+                if let Some((name, cbody)) = catch {
+                    let layout = cbody.layout.as_ref().ok_or(Why::Unsupported("a catch body without a frame"))?;
+                    // The catch body's own errors and early exits: the error it caught goes,
+                    // then its scope, then the finally runs.
+                    let h_catch = self.handler(perr);
+                    self.live.push(level(self, h_catch));
+                    let scope = self.open_scope(layout);
+                    if let Some(n) = name {
+                        let r = self.declare(n, false);
+                        self.emit(Op::Dup { dst: r, src: perr });
+                    }
+                    self.live.push(Live::Temp(perr));
+                    self.stmts(&cbody.stmts)?;
+                    self.pop_live();
+                    self.emit(Op::Clear { r: perr });
+                    self.close_scope(scope);
+                    self.pop_live();
+                    self.emit(Op::StopIfInterrupted);
+                    if let Some(f) = finally {
+                        self.body(f)?;
+                    }
+                    ends.push(self.emit(Op::Jump { to: 0 }));
+                    // The catch body's error, in `perr`.
+                    self.handlers[h_catch as usize].0 = self.here();
+                    self.label = self.label.max(self.here());
+                    self.emit(Op::StopIfInterrupted);
+                }
+                // A pending error: the finally, then the error on its way.
+                self.live.push(Live::Temp(perr));
+                if let Some(f) = finally {
+                    self.body(f)?;
+                }
+                self.pop_live();
+                let site = self.site(s.span, Node::None);
+                self.emit(Op::Rethrow { r: perr, site });
+                let end = self.here();
+                for j in ends {
+                    self.patch(j, end);
+                }
+                self.next_temp = perr;
+            }
         }
         Ok(())
     }
@@ -1177,6 +1276,7 @@ impl<'a> Compiler<'a> {
             plans: self.plans.into_boxed_slice(),
             consts: self.consts.into_boxed_slice(),
             keys: self.keys.into_boxed_slice(),
+            handlers: self.handlers.into_boxed_slice(),
             scopes,
             nregs,
             nlocals: self.nlocals,

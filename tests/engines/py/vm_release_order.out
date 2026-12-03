@@ -18,3 +18,7 @@ ValueError 124
 ["inner", "a", "b", "c", "held"]
 ["inner", "inner", "inner", "a", "b", "c", "held"]
 2 ["g0", "g1"]
+Y
+["inner", "catch", "fin", "held"]
+["inner", "fin", "held", "ret"]
+["inner", "fin", "held"]

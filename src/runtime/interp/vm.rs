@@ -20,6 +20,9 @@ pub struct Code {
     pub(super) consts: Box<[Value]>,
     /// Constant texts: dict literal keys and f-string pieces.
     pub(super) keys: Box<[Rc<str>]>,
+    /// Where an error goes in a `try` (`Undo::Catch`): the handler's op and the register that
+    /// takes the error.
+    pub(super) handlers: Box<[(u32, u16)]>,
     pub(super) scopes: Box<[ScopeInfo]>,
     /// Registers a call's window has.
     pub(super) nregs: u16,
@@ -113,6 +116,9 @@ pub(super) enum Undo {
     Gathered,
     /// A `for` loop's iteration: what is left of its snapshot, then its iterable (`Vm.iters`).
     Iter,
+    /// A `try` (5.8): an error stops unwinding here and goes to the handler (its catch, or its
+    /// finally with the error pending); `exit` goes on.
+    Catch(u16),
 }
 
 /// One instruction. Registers are window offsets; `site` indexes `Code.sites`.
@@ -192,6 +198,13 @@ pub(super) enum Op {
     IterNext { a: u16, keep: u16, two: bool, to: u32, site: u32 },
     /// The loop's iteration let go of.
     IterEnd,
+    /// `stop_if_interrupted` (6.5), where `exec_try` calls it.
+    StopIfInterrupted,
+    /// The error in `r`, pending through a `finally`, on its way again (`site`: what is live
+    /// outside the `try`).
+    Rethrow { r: u16, site: u32 },
+    /// A copy of `src` (a caught error, for the catch's name).
+    Dup { dst: u16, src: u16 },
     Clear { r: u16 },
     /// A local declared (`let`, `const`): the temporary `src` moved in.
     Declare { r: u16, src: u16 },
@@ -256,6 +269,19 @@ struct ArgBuf {
     named: crate::runtime::call::Named,
     pos: Vec<Value>,
     target: Option<Value>,
+}
+
+/// Where an error went: out of this code, or to a handler here (5.8).
+enum Unwound {
+    Out(Flow),
+    Caught(u32),
+}
+
+/// Where an error went from the dispatch loop: out of it, or to a handler in the activation
+/// that caught it.
+enum Thrown {
+    Out(Flow),
+    Caught { code: *const Code, base: usize, pc: usize, captured: *const Env },
 }
 
 /// A `for` loop's iteration (5.8): what is left of its snapshot, dropped first, then the
@@ -605,7 +631,7 @@ impl Interp {
     /// A failing op's error: what it unwinds through released, in the walker's order.
     #[cold]
     #[inline(never)]
-    fn unwind(&mut self, code: &Code, base: usize, site: u32, flow: Flow) -> Flow {
+    fn unwind(&mut self, code: &Code, base: usize, site: u32, mut flow: Flow) -> Unwound {
         let plan = code.sites[site as usize].plan;
         for undo in code.plans[plan as usize].iter() {
             match *undo {
@@ -638,9 +664,18 @@ impl Interp {
                 Undo::FStr => drop(self.vm.strings.pop()),
                 Undo::Gathered => drop(self.vm.args.pop()),
                 Undo::Iter => drop(self.vm.iters.pop()),
+                Undo::Catch(h) => match flow {
+                    Flow::Error(e) => {
+                        let (pc, r) = code.handlers[h as usize];
+                        self.put(base + r as usize, Value::Error(e));
+                        return Unwound::Caught(pc);
+                    }
+                    // `exit`: no catch and no finally (5.8).
+                    other => flow = other,
+                },
             }
         }
-        flow
+        Unwound::Out(flow)
     }
 
     /// The window's framed scopes open at `site`, as real frames around `captured`, for code that
@@ -822,9 +857,12 @@ impl Interp {
     /// loop made ends and its caller unwinds from its call's site, down to the loop's entry.
     #[cold]
     #[inline(never)]
-    fn propagate(&mut self, code: *const Code, base: usize, site: u32, flow: Flow, floor: usize) -> Flow {
+    fn propagate(&mut self, code: *const Code, base: usize, site: u32, flow: Flow, floor: usize, captured: *const Env) -> Thrown {
         // SAFETY: as in `run_code`.
-        let mut flow = self.unwind(unsafe { &*code }, base, site, flow);
+        let mut flow = match self.unwind(unsafe { &*code }, base, site, flow) {
+            Unwound::Caught(pc) => return Thrown::Caught { code, base, pc: pc as usize, captured },
+            Unwound::Out(flow) => flow,
+        };
         let (mut code, mut base) = (code, base);
         while self.vm.frames.len() > floor {
             // SAFETY: as in `run_code`; the callee's code is not used after its value goes.
@@ -832,9 +870,12 @@ impl Interp {
             drop(self.reg(a.base + a.f as usize).take());
             code = a.code;
             base = a.base;
-            flow = self.unwind(unsafe { &*code }, base, a.site, flow);
+            flow = match self.unwind(unsafe { &*code }, base, a.site, flow) {
+                Unwound::Caught(pc) => return Thrown::Caught { code, base, pc: pc as usize, captured: a.captured },
+                Unwound::Out(flow) => flow,
+            };
         }
-        flow
+        Thrown::Out(flow)
     }
 
     /// Run `code` in the window at `base`, its parameters in place; the caller leaves the
@@ -850,7 +891,17 @@ impl Interp {
         macro_rules! fail {
             ($site:expr, $flow:expr) => {{
                 let flow = $flow;
-                return Err(self.propagate(code_at, base, $site, flow, floor));
+                match self.propagate(code_at, base, $site, flow, floor, captured_at) {
+                    Thrown::Out(flow) => return Err(flow),
+                    // A `try` here, or in a caller in this loop, took it: on from its handler.
+                    Thrown::Caught { code: c, base: b, pc: p, captured: e } => {
+                        code_at = c;
+                        base = b;
+                        pc = p;
+                        captured_at = e;
+                        continue;
+                    }
+                }
             }};
         }
         macro_rules! check {
@@ -1225,6 +1276,15 @@ impl Interp {
                     }
                 }
                 Op::IterEnd => drop(self.vm.iters.pop()),
+                Op::StopIfInterrupted => crate::engines::process::stop_if_interrupted(),
+                Op::Rethrow { r, site } => {
+                    let Some(Value::Error(e)) = self.reg(base + r as usize).take() else { unreachable!("a pending error") };
+                    fail!(site, Flow::Error(e))
+                }
+                Op::Dup { dst, src } => {
+                    let v = self.reg(base + src as usize).as_ref().expect("a value").clone();
+                    self.put(base + dst as usize, v);
+                }
                 Op::FStrNew => self.vm.strings.push(String::new()),
                 Op::FStrLit { k } => self.vm.strings.last_mut().expect("an f-string").push_str(&code.keys[k as usize]),
                 Op::FStrPart { src, fixed, site } => {

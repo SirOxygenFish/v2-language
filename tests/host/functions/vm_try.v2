@@ -1,0 +1,136 @@
+// exit: 3
+// Compiled functions (INTERNALS 5.12) run try/catch/finally as the walker does (5.8): catch sees
+// errors only; finally runs after every outcome but exit, and replaces the outcome only if it
+// doesn't complete; break, continue and return leave through finally; a return's value is taken
+// before finally runs; an error keeps its line and trace through catch and finally.
+
+func basic(k) {
+    let out = []
+    try {
+        out.push("body")
+        if k == 1 {
+            throw error("ValueError", "one")
+        }
+        if k == 2 {
+            let x = null.y
+        }
+        out.push("after")
+    } catch (e) {
+        out.push(e.type + ":" + e.message)
+    } finally {
+        out.push("fin")
+    }
+    return out
+}
+print(basic(0), basic(1), basic(2))
+
+func flow(k) {
+    let out = []
+    for i in 0..3 {
+        try {
+            if k == 0 && i == 1 {
+                break
+            }
+            if k == 1 && i == 1 {
+                continue
+            }
+            if k == 2 && i == 1 {
+                return out
+            }
+            out.push(i)
+        } finally {
+            out.push("f" + str(i))
+        }
+    }
+    return out
+}
+print(flow(0), flow(1), flow(2))
+
+func replace(k) {
+    let x = 1
+    try {
+        if k == 0 {
+            return x
+        }
+        throw error("ValueError", "lost")
+    } finally {
+        x = 2
+        if k == 1 {
+            return "from finally"
+        }
+    }
+    return x
+}
+print(replace(0), replace(1))
+try {
+    replace(2)
+} catch (e) {
+    print(e.type, e.message, e.line, e.trace)
+}
+
+func nested() {
+    let out = []
+    try {
+        try {
+            throw error("A", "inner")
+        } catch (e) {
+            out.push("c1 " + e.message)
+            throw error("B", "again")
+        } finally {
+            out.push("f1")
+        }
+    } catch (e) {
+        out.push("c2 " + e.message + " " + str(e.line))
+    } finally {
+        out.push("f2")
+    }
+    return out
+}
+print(nested())
+
+// An error from compiled calls nested in each other, caught where it is wanted.
+func deep(n) {
+    if n == 0 {
+        throw error("Deep", "bottom")
+    }
+    return deep(n - 1)
+}
+func catcher() {
+    try {
+        return deep(3)
+    } catch (e) {
+        return [e.type, len(e.trace)]
+    }
+}
+print(catcher())
+
+// A loop in a finally that breaks: the pending return is dropped.
+func loops() {
+    let out = []
+    for i in 0..3 {
+        try {
+            try {
+                return "never"
+            } finally {
+                out.push(i)
+                break
+            }
+        } finally {
+            out.push("outer")
+        }
+    }
+    return out
+}
+print(loops())
+
+func exits() {
+    try {
+        print("before exit")
+        exit(3)
+    } catch (e) {
+        print("not caught")
+    } finally {
+        print("no finally")
+    }
+}
+exits()

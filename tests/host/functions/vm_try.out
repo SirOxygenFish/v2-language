@@ -1,0 +1,8 @@
+["body", "after", "fin"] ["body", "ValueError:one", "fin"] ["body", "TypeError:cannot read 'y' of null (use ?.)", "fin"]
+[0, "f0", "f1"] [0, "f0", "f1", 2, "f2"] [0, "f0", "f1"]
+1 from finally
+ValueError lost 55 ["replace (vm_try.v2:55)", "vm_try.v2:66"]
+["c1 inner", "f1", "c2 again 78", "f2"]
+["Deep", 6]
+[0, "outer"]
+before exit

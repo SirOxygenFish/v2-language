@@ -145,3 +145,34 @@ func from_worker() {
     return n
 }
 print(from_worker(), take())
+
+// try: the body's scope goes before its catch runs; the caught error and the catch's scope
+// before its finally; a return's value after the finally and the function's own values.
+func tried(k) {
+    let held = make("held")
+    try {
+        let inner = make("inner")
+        if k == 0 {
+            throw error("X", "x")
+        }
+        if k == 1 {
+            return make("ret")
+        }
+    } catch (e) {
+        let c = make("catch")
+        if k == 0 {
+            throw error("Y", "y")
+        }
+    } finally {
+        let f = make("fin")
+    }
+    return 0
+}
+for k in 0..3 {
+    try {
+        tried(k)
+    } catch (e) {
+        print(e.type)
+    }
+    print(take())
+}
