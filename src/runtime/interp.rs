@@ -35,6 +35,34 @@ const MAX_CALLS: usize = 10_000;
 /// The most parameters `direct_call` binds without the binder (named and default arguments).
 const MAX_DIRECT: usize = 8;
 
+/// Where `direct_call_named` puts each argument of a call of `decl` (5.7): the parameter of
+/// each, given each argument's name (`None` for a positional one; the parser keeps those first
+/// and each name once). `None` when the binder would refuse it (too many arguments, an unknown
+/// name, a value given twice, a required parameter left out) or the function takes too many.
+fn named_binding<'a>(decl: &FuncDecl, count: usize, names: impl Iterator<Item = Option<&'a str>>) -> Option<[usize; MAX_DIRECT]> {
+    let params = &decl.params;
+    if decl.rest.is_some() || params.len() > MAX_DIRECT || count > params.len() {
+        return None;
+    }
+    let mut to = [0usize; MAX_DIRECT];
+    let mut given = [false; MAX_DIRECT];
+    for (i, n) in names.enumerate() {
+        let p = match n {
+            None => i,
+            Some(n) => match params.iter().position(|(p, _)| &*p.text == n) {
+                Some(p) if !given[p] => p,
+                _ => return None,
+            },
+        };
+        given[p] = true;
+        to[i] = p;
+    }
+    if params.iter().zip(&given).any(|((_, default), &g)| !g && default.is_none()) {
+        return None;
+    }
+    Some(to)
+}
+
 /// What `r.name(args)` calls: a function held under a dict key, a method (5.5), or a handle's
 /// method in one round trip (11.3).
 enum MethodTarget {
@@ -1114,22 +1142,7 @@ impl Interp {
                 None => match self.eval(e, env)? {
                     // Python's `for k, v in d.items()` unpacks each pair; V2's two variables would be
                     // its index and the pair (5.8).
-                    Value::Handle(_) | Value::List(_) if second.is_some() && pairs_call(e).is_some() => {
-                        let (method, obj) = pairs_call(e).unwrap_or(("items", e.span));
-                        let text = &self.sm.file(obj.file).text[obj.lo as usize..obj.hi as usize];
-                        let x = if text.len() <= 40 && !text.contains('\n') { text } else { "x" };
-                        let vars = format!("{}, {}", first.text, second.map_or("", |s| &*s.text));
-                        let err = ErrorValue::new("TypeError", format!("V2 doesn't unpack pairs: for {vars} in {x}.{method}() would give each pair's index and the pair"));
-                        let hint = if method == "iterrows" {
-                            format!("loop over its rows with for row in {x}.itertuples() and read their fields, as in row.Index")
-                        } else if method == "most_common" {
-                            format!("loop with one variable and read its parts: for pair in {x}.most_common(…) {{ print(pair[0], pair[1]) }}")
-                        } else {
-                            format!("write for {vars} in {x}: two variables loop over a mapping's keys and values, and over a Python object's items()")
-                        };
-                        let _ = err.hint.set(hint.into());
-                        return Err(self.raise(Flow::Error(Rc::new(err)), e.span));
-                    }
+                    Value::Handle(_) | Value::List(_) if second.is_some() && pairs_call(e).is_some() => return Err(self.pairs_error(e, first, second)),
                     Value::List(l) => {
                         let items = l.borrow().clone();
                         for (i, x) in items.into_iter().enumerate() {
@@ -1166,22 +1179,45 @@ impl Interp {
                         }
                     }
                     Value::Handle(h) => self.for_handle(&h, first, second, body, env, e.span, shared)?,
-                    other => {
-                        let err = ErrorValue::new("TypeError", format!("cannot iterate over {}", other.type_name()));
-                        let hint = match &other {
-                            Value::Int(n) => Some(format!("to count, write for i in 0..{n} (0 up to {})", n - 1)),
-                            Value::Null => Some(self.null_hint(e)),
-                            _ => None,
-                        };
-                        if let Some(h) = hint {
-                            let _ = err.hint.set(h.into());
-                        }
-                        return Err(self.raise(Flow::Error(Rc::new(err)), e.span));
-                    }
+                    other => return Err(self.cannot_iterate(&other, e)),
                 },
             },
         }
         Ok(())
+    }
+
+    /// `for k, v in x.items()`: V2's two variables would be an index and the pair (5.8).
+    #[cold]
+    pub(super) fn pairs_error(&self, e: &Expr, first: &Name, second: Option<&Name>) -> Flow {
+        let (method, obj) = pairs_call(e).unwrap_or(("items", e.span));
+        let text = &self.sm.file(obj.file).text[obj.lo as usize..obj.hi as usize];
+        let x = if text.len() <= 40 && !text.contains('\n') { text } else { "x" };
+        let vars = format!("{}, {}", first.text, second.map_or("", |s| &*s.text));
+        let err = ErrorValue::new("TypeError", format!("V2 doesn't unpack pairs: for {vars} in {x}.{method}() would give each pair's index and the pair"));
+        let hint = if method == "iterrows" {
+            format!("loop over its rows with for row in {x}.itertuples() and read their fields, as in row.Index")
+        } else if method == "most_common" {
+            format!("loop with one variable and read its parts: for pair in {x}.most_common(…) {{ print(pair[0], pair[1]) }}")
+        } else {
+            format!("write for {vars} in {x}: two variables loop over a mapping's keys and values, and over a Python object's items()")
+        };
+        let _ = err.hint.set(hint.into());
+        self.raise(Flow::Error(Rc::new(err)), e.span)
+    }
+
+    /// `for` over a value that has no items.
+    #[cold]
+    pub(super) fn cannot_iterate(&self, other: &Value, e: &Expr) -> Flow {
+        let err = ErrorValue::new("TypeError", format!("cannot iterate over {}", other.type_name()));
+        let hint = match other {
+            Value::Int(n) => Some(format!("to count, write for i in 0..{n} (0 up to {})", n - 1)),
+            Value::Null => Some(self.null_hint(e)),
+            _ => None,
+        };
+        if let Some(h) = hint {
+            let _ = err.hint.set(h.into());
+        }
+        self.raise(Flow::Error(Rc::new(err)), e.span)
     }
 
     /// `for` over a handle (11.4): batches of items from the worker's iterator. A mapping gives
@@ -1504,6 +1540,62 @@ impl Interp {
         })
     }
 
+    /// `o.name`, `o` known (5.5): a waiting import settled first. `o` goes before the result is
+    /// given back, as `chain`'s own local went. Compiled code calls the step helpers too (5.12).
+    pub(super) fn member_step(&mut self, o: Value, name: &Name) -> Exec<Value> {
+        let o = self.settled(o, name.span)?;
+        let r = self.member(&o, name);
+        let r = self.at(r, name.span);
+        drop(o);
+        r
+    }
+
+    /// `obj[k]`, both known, with its hints; then `k` and `o` go, in that order.
+    pub(super) fn index_step(&mut self, obj: &Expr, bracket: Span, o: Value, k: Value) -> Exec<Value> {
+        let r = self.index(&o, &k, bracket);
+        if let (Err(Flow::Error(e)), Value::Null) = (&r, &o) {
+            let _ = e.hint.set(self.null_hint(obj).into());
+        }
+        // `args()[0]` with no argument given: the script can say it needs one.
+        if let (Err(Flow::Error(e)), ExprKind::Call { callee, .. }) = (&r, &obj.kind) {
+            if &*e.kind == "IndexError" && matches!(&callee.kind, ExprKind::Name(n, _) if &**n == "args") {
+                let _ = e.hint.set("the script was given fewer arguments: use args().get(0, \"default\") for one that may be missing, or check len(args()) first".into());
+            }
+        }
+        // `words[1]` when the player typed one word.
+        if let (Err(Flow::Error(e)), Value::List(_)) = (&r, &o) {
+            if &*e.kind == "IndexError" {
+                let _ = e.hint.set("xs.get(i, default) gives a default past the end; or check len(xs) first".into());
+            }
+        }
+        let r = self.at(r, bracket);
+        drop(k);
+        drop(o);
+        r
+    }
+
+    /// `o[lo:hi]`, all known; then `hi`, `lo` and `o` go, in that order.
+    pub(super) fn slice_step(&mut self, bracket: Span, o: Value, lo: Option<Value>, hi: Option<Value>) -> Exec<Value> {
+        let r = self.slice(&o, lo.as_ref(), hi.as_ref());
+        let r = self.at(r, bracket);
+        drop(hi);
+        drop(lo);
+        drop(o);
+        r
+    }
+
+    /// What `obj.name(…)` calls, `o` settled, before its arguments (5.5), with the hint for
+    /// `input().strip()` at the input's end.
+    fn method_target_step(&self, o: &Value, obj: &Expr, name: &Name) -> Exec<MethodTarget> {
+        match self.method_target(o, name) {
+            Err(Flow::Error(e)) if matches!(o, Value::Null) && reads_input(obj) => {
+                let _ = e.hint.set("input() gives null when the input has ended: check it first, as in let line = input(); if line == null { break }".into());
+                Err(Flow::Error(e))
+            }
+            other => other,
+        }
+    }
+
     /// A postfix step. `None` means a `?.` met `null`: the whole chain is `null` and nothing
     /// after it is evaluated, arguments included (5.5).
     fn chain(&mut self, e: &Expr, env: &Env) -> Exec<Option<Value>> {
@@ -1513,30 +1605,12 @@ impl Interp {
                 if *optional && matches!(o, Value::Null) {
                     return Ok(None);
                 }
-                let o = self.settled(o, name.span)?;
-                let r = self.member(&o, name);
-                Ok(Some(self.at(r, name.span)?))
+                Ok(Some(self.member_step(o, name)?))
             }
             ExprKind::Index { obj, index, bracket } => {
                 let Some(o) = self.chain(obj, env)? else { return Ok(None) };
                 let k = self.eval(index, env)?;
-                let r = self.index(&o, &k, *bracket);
-                if let (Err(Flow::Error(e)), Value::Null) = (&r, &o) {
-                    let _ = e.hint.set(self.null_hint(obj).into());
-                }
-                // `args()[0]` with no argument given: the script can say it needs one.
-                if let (Err(Flow::Error(e)), ExprKind::Call { callee, .. }) = (&r, &obj.kind) {
-                    if &*e.kind == "IndexError" && matches!(&callee.kind, ExprKind::Name(n, _) if &**n == "args") {
-                        let _ = e.hint.set("the script was given fewer arguments: use args().get(0, \"default\") for one that may be missing, or check len(args()) first".into());
-                    }
-                }
-                // `words[1]` when the player typed one word.
-                if let (Err(Flow::Error(e)), Value::List(_)) = (&r, &o) {
-                    if &*e.kind == "IndexError" {
-                        let _ = e.hint.set("xs.get(i, default) gives a default past the end; or check len(xs) first".into());
-                    }
-                }
-                Ok(Some(self.at(r, *bracket)?))
+                Ok(Some(self.index_step(obj, *bracket, o, k)?))
             }
             ExprKind::Slice { obj, lo, hi, bracket } => {
                 let Some(o) = self.chain(obj, env)? else { return Ok(None) };
@@ -1548,8 +1622,7 @@ impl Interp {
                     Some(x) => Some(self.eval(x, env)?),
                     None => None,
                 };
-                let r = self.slice(&o, lo.as_ref(), hi.as_ref());
-                Ok(Some(self.at(r, *bracket)?))
+                Ok(Some(self.slice_step(*bracket, o, lo, hi)?))
             }
             ExprKind::Call { callee, args, paren } => {
                 self.guard(*paren)?;
@@ -1559,13 +1632,7 @@ impl Interp {
                         return Ok(None);
                     }
                     let o = self.settled(o, name.span)?;
-                    let target = match self.method_target(&o, name) {
-                        Err(Flow::Error(e)) if matches!(o, Value::Null) && reads_input(obj) => {
-                            let _ = e.hint.set("input() gives null when the input has ended: check it first, as in let line = input(); if line == null { break }".into());
-                            return Err(Flow::Error(e));
-                        }
-                        other => other?,
-                    };
+                    let target = self.method_target_step(&o, obj, name)?;
                     let (pos, named) = self.args(args, env)?;
                     return Ok(Some(self.call_method(&o, name, target, pos, named)?));
                 }
@@ -1651,28 +1718,14 @@ impl Interp {
     /// whose frame stays small.
     #[inline(never)]
     fn direct_call_named(&mut self, decl: &Rc<FuncDecl>, captured: &Env, name: &Rc<str>, args: &[Arg], env: &Env, at: Span) -> Exec<Option<Value>> {
-        let params = &decl.params;
-        if params.len() > MAX_DIRECT {
+        if args.iter().any(|a| matches!(a, Arg::Spread(_))) {
             return Ok(None);
         }
-        // Where each argument goes; the parser keeps positional ones first and each name once.
-        let mut to = [0usize; MAX_DIRECT];
-        let mut given = [false; MAX_DIRECT];
-        for (i, a) in args.iter().enumerate() {
-            let p = match a {
-                Arg::Pos(_) => i,
-                Arg::Named(n, _) => match params.iter().position(|(p, _)| p.text == n.text) {
-                    Some(p) if !given[p] => p,
-                    _ => return Ok(None),
-                },
-                Arg::Spread(_) => return Ok(None),
-            };
-            given[p] = true;
-            to[i] = p;
-        }
-        if params.iter().zip(&given).any(|((_, default), &g)| !g && default.is_none()) {
-            return Ok(None);
-        }
+        let names = args.iter().map(|a| match a {
+            Arg::Named(n, _) => Some(&*n.text),
+            _ => None,
+        });
+        let Some(to) = named_binding(decl, args.len(), names) else { return Ok(None) };
         let mut values: [Option<Value>; MAX_DIRECT] = Default::default();
         for (i, a) in args.iter().enumerate() {
             let (Arg::Pos(x) | Arg::Named(_, x)) = a else { unreachable!("checked above") };
@@ -1691,6 +1744,44 @@ impl Interp {
                 }
             }
         }
+        self.call_named_values(decl, captured, name, values, at).map(Some)
+    }
+
+    /// A call whose arguments are evaluated (compiled code's calls with named or spread arguments,
+    /// or not exactly a closure's parameters, 5.12), the way the walker makes it: `direct_call`'s
+    /// path for a closure (`target`: a settled import's, as `direct_call` held it), else
+    /// `call_value`.
+    pub(super) fn call_gathered(&mut self, f: &Value, target: Option<&Value>, pos: Vec<Value>, named: Named, args: &[Arg], at: Span) -> Exec<Value> {
+        let (pos, named) = if args.iter().any(|a| matches!(a, Arg::Spread(_))) {
+            (pos, named)
+        } else {
+            match self.named_direct(target.unwrap_or(f), pos, named, at) {
+                Ok(r) => return r,
+                Err(back) => back,
+            }
+        };
+        self.call_value(f, pos, named, at).inspect_err(|flow| self.decimal_comma_args(flow, f, args))
+    }
+
+    /// `direct_call_named`'s path for `f`, its arguments evaluated; `Err` gives them back when
+    /// `f` isn't a closure they bind to that way (the binder's path then).
+    #[allow(clippy::type_complexity)]
+    fn named_direct(&mut self, f: &Value, pos: Vec<Value>, named: Named, at: Span) -> Result<Exec<Value>, (Vec<Value>, Named)> {
+        let Value::Func(c) = f else { return Err((pos, named)) };
+        let Callable::Closure { decl, env: captured, name } = &**c else { return Err((pos, named)) };
+        let names = pos.iter().map(|_| None).chain(named.iter().map(|(n, _)| Some(&**n)));
+        let Some(to) = named_binding(decl, pos.len() + named.len(), names) else { return Err((pos, named)) };
+        let mut values: [Option<Value>; MAX_DIRECT] = Default::default();
+        for (i, v) in pos.into_iter().chain(named.into_iter().map(|(_, v)| v)).enumerate() {
+            values[to[i]] = Some(v);
+        }
+        Ok(self.call_named_values(decl, captured, name, values, at))
+    }
+
+    /// `direct_call_named` once its arguments are in their parameters' places: enter, the frame,
+    /// the parameters left taking their defaults in it, the body. Compiled code's calls with
+    /// named arguments or defaults end here too (5.12).
+    pub(super) fn call_named_values(&mut self, decl: &FuncDecl, captured: &Env, name: &Rc<str>, mut values: [Option<Value>; MAX_DIRECT], at: Span) -> Exec<Value> {
         self.enter(name, at)?;
         let frame = new_frame(&decl.layout, Some(captured));
         let r = match self.fill_params(decl, &frame, &mut values) {
@@ -1703,7 +1794,7 @@ impl Interp {
         };
         self.calls.pop();
         env::leave(frame);
-        r.map(Some)
+        r
     }
 
     /// Each parameter in order: the next of `pos`, or its default evaluated in `frame` (5.7 step 4).
@@ -1775,47 +1866,54 @@ impl Interp {
                 FPart::Lit(text) => s.push_str(text),
                 FPart::Expr { expr, fixed } => {
                     let v = self.eval(expr, env)?;
-                    match fixed {
-                        // A string or an int straight into the text, the usual parts.
-                        None if matches!(v, Value::Str(_) | Value::Int(_)) => match &v {
-                            Value::Str(text) => s.push_str(text),
-                            Value::Int(n) => super::value::push_int(&mut s, *n),
-                            _ => unreachable!("matched above"),
-                        },
-                        None => {
-                            let text = self.str_of(&v, expr.span);
-                            s.push_str(&self.at(text, expr.span)?);
-                        }
-                        Some(n) => {
-                            let n = *n as usize;
-                            // An int is exact: its digits, then the zeros (not through a float, 3.7).
-                            if let Value::Int(i) = v {
-                                s.push_str(&if n == 0 { i.to_string() } else { format!("{i}.{}", "0".repeat(n)) });
-                                continue;
-                            }
-                            let x = match v {
-                                Value::Int(i) => i as f64,
-                                Value::Float(x) => x,
-                                Value::Handle(h) => {
-                                    let msg = format!("the :.{n}f format needs a number, got handle");
-                                    return super::builtins::number_error(&msg, &h, false).map_err(|f| self.raise(f, expr.span));
-                                }
-                                other => {
-                                    let msg = format!("the :.{n}f format needs a number, got {}", other.type_name());
-                                    return self.fail_at("TypeError", msg, expr.span);
-                                }
-                            };
-                            if x.is_finite() {
-                                s.push_str(&format!("{x:.n$}"));
-                            } else {
-                                s.push_str(&float_str(x));
-                            }
-                        }
-                    }
+                    self.fstring_part(&mut s, v, *fixed, expr.span)?;
                 }
             }
         }
         Ok(s)
+    }
+
+    /// An f-string part's value into its text (3.7); the value goes before this returns, as the
+    /// walker's loop let go of it. Compiled code calls it too (5.12).
+    pub(super) fn fstring_part(&mut self, s: &mut String, v: Value, fixed: Option<u8>, span: Span) -> Exec<()> {
+        match fixed {
+            // A string or an int straight into the text, the usual parts.
+            None if matches!(v, Value::Str(_) | Value::Int(_)) => match &v {
+                Value::Str(text) => s.push_str(text),
+                Value::Int(n) => super::value::push_int(s, *n),
+                _ => unreachable!("matched above"),
+            },
+            None => {
+                let text = self.str_of(&v, span);
+                s.push_str(&self.at(text, span)?);
+            }
+            Some(n) => {
+                let n = n as usize;
+                // An int is exact: its digits, then the zeros (not through a float, 3.7).
+                if let Value::Int(i) = v {
+                    s.push_str(&if n == 0 { i.to_string() } else { format!("{i}.{}", "0".repeat(n)) });
+                    return Ok(());
+                }
+                let x = match v {
+                    Value::Int(i) => i as f64,
+                    Value::Float(x) => x,
+                    Value::Handle(h) => {
+                        let msg = format!("the :.{n}f format needs a number, got handle");
+                        return super::builtins::number_error(&msg, &h, false).map_err(|f| self.raise(f, span));
+                    }
+                    other => {
+                        let msg = format!("the :.{n}f format needs a number, got {}", other.type_name());
+                        return self.fail_at("TypeError", msg, span);
+                    }
+                };
+                if x.is_finite() {
+                    s.push_str(&format!("{x:.n$}"));
+                } else {
+                    s.push_str(&float_str(x));
+                }
+            }
+        }
+        Ok(())
     }
 
     // -- calls ------------------------------------------------------------------------------------

@@ -18,6 +18,8 @@ pub struct Code {
     pub(super) sites: Box<[Site]>,
     pub(super) plans: Box<[Box<[Undo]>]>,
     pub(super) consts: Box<[Value]>,
+    /// Constant texts: dict literal keys and f-string pieces.
+    pub(super) keys: Box<[Rc<str>]>,
     pub(super) scopes: Box<[ScopeInfo]>,
     /// Registers a call's window has.
     pub(super) nregs: u16,
@@ -89,6 +91,17 @@ pub(super) enum Undo {
     Prep { f: u16, argc: u16 },
     /// A scope, left.
     Leave(u16),
+    /// A call's arguments so far as `args` holds them: the named ones (from `npos` on) dropped
+    /// first, then the positional ones, each in order (its two vectors, the later first).
+    ArgsNamed { first: u16, npos: u16, n: u16 },
+    /// A method call's target, popped (`Vm.methods`).
+    Method,
+    /// A dict literal's map so far, popped and dropped (`Vm.dicts`).
+    Dict,
+    /// An f-string's text so far (`Vm.strings`).
+    FStr,
+    /// A call's gathered arguments (`Vm.args`).
+    Gathered,
 }
 
 /// One instruction. Registers are window offsets; `site` indexes `Code.sites`.
@@ -116,6 +129,47 @@ pub(super) enum Op {
     JumpIfFalsy { c: u16, to: u32 },
     JumpIfTruthy { c: u16, to: u32 },
     JumpIfNotNull { c: u16, to: u32 },
+    /// A `?.` that met null: jump, the null kept as the chain's value (5.5).
+    JumpIfNull { c: u16, to: u32 },
+    /// `dst.name`, the step at `site` (a `Member`): the object in `dst` replaced by the value.
+    Member { dst: u16, site: u32 },
+    /// `dst[k]` (an `Index` at `site`).
+    Index { dst: u16, k: u16, site: u32 },
+    /// `dst[lo:hi]` (a `Slice` at `site`); `NONE` for a bound not given.
+    Slice { dst: u16, lo: u16, hi: u16, site: u32 },
+    /// `o.name(…)` (a `Call` at `site`): `o` settled, the method found, before the arguments.
+    PrepMethod { o: u16, site: u32 },
+    /// The arguments in `o + 1 ..`, `npos` positional then named: the call, its value in `o`.
+    CallMethod { o: u16, argc: u16, npos: u16, site: u32 },
+    /// A list of the `n` values from `first` on, moved.
+    MakeList { dst: u16, first: u16, n: u16 },
+    /// A dict literal's map begins (`Vm.dicts`).
+    NewDict { cap: u16 },
+    /// A computed key in `r` must be a str (`site`: the key expression).
+    DictKey { r: u16, site: u32 },
+    /// `src` under the constant key `k`, or under the str in register `r`.
+    DictPutK { k: u32, src: u16 },
+    DictPutR { r: u16, src: u16 },
+    MakeDict { dst: u16 },
+    /// An f-string's text begins (`Vm.strings`), grows by a constant or a part's value (`fixed`:
+    /// its `:.Nf`, `NONE` without), and ends in `dst`.
+    FStrNew,
+    FStrLit { k: u32 },
+    FStrPart { src: u16, fixed: u16, site: u32 },
+    FStrEnd { dst: u16 },
+    /// A call whose arguments are gathered as the walker's `args` gathers them (named, spread,
+    /// or not exactly a closure's parameters): the callee in `f` checked, the gathering begun
+    /// (`Vm.args`, with a settled import's target, as `direct_call` holds it).
+    PrepArgs { f: u16, site: u32 },
+    /// A method call's gathering begun.
+    NewArgs,
+    ArgPos { src: u16 },
+    ArgNamed { k: u32, src: u16 },
+    /// `...src`: a list's items as positional arguments (`site`: the spread expression).
+    ArgSpread { src: u16, site: u32 },
+    /// The call with the gathered arguments, its value in `dst`.
+    CallArgs { dst: u16, f: u16, site: u32 },
+    CallMethodArgs { o: u16, site: u32 },
     Clear { r: u16 },
     /// A local declared (`let`, `const`): the temporary `src` moved in.
     Declare { r: u16, src: u16 },
@@ -152,6 +206,9 @@ pub(super) enum Op {
 // An op stays two words: the dispatch loop reads one per step.
 const _: () = assert!(std::mem::size_of::<Op>() == 16);
 
+/// A register operand that isn't there (a slice bound, an f-string part's format).
+pub(super) const NONE: u16 = u16::MAX;
+
 /// How a prepared call goes (5.7's paths).
 pub(super) enum PrepKind {
     /// A compiled closure given exactly its positional arguments: a window.
@@ -166,6 +223,16 @@ pub(super) enum PrepKind {
 /// calling it (dropped after the frame, as the walker drops them).
 pub(super) struct Prep {
     kind: PrepKind,
+    target: Option<Value>,
+}
+
+/// A call's arguments gathered as the walker's `args` gathers them (5.7): an error drops the
+/// named ones first, then the positional ones (the fields' order), then the settled import's
+/// target `direct_call` held.
+#[derive(Default)]
+struct ArgBuf {
+    named: crate::runtime::call::Named,
+    pos: Vec<Value>,
     target: Option<Value>,
 }
 
@@ -190,6 +257,12 @@ pub struct Vm {
     top: usize,
     preps: Vec<Prep>,
     frames: Vec<Activation>,
+    /// What `r.name(…)` calls, found before its arguments (5.5).
+    methods: Vec<super::MethodTarget>,
+    /// Dict literals and f-strings being made.
+    dicts: Vec<crate::runtime::value::DictMap>,
+    strings: Vec<String>,
+    args: Vec<ArgBuf>,
     /// Compiled calls running in the dispatch loop, which use no native stack of their own: the
     /// stack guard counts each as `VM_FRAME` bytes (5.9: the depth it allows depends on the
     /// build's frame sizes).
@@ -223,9 +296,29 @@ pub(super) fn compiled(decl: &FuncDecl) -> Option<&Code> {
             if no_vm() {
                 return None;
             }
-            super::compile::compile(decl).ok().map(Box::new)
+            match super::compile::compile(decl) {
+                Ok(code) => Some(Box::new(code)),
+                Err(why) => {
+                    tell_why(decl, &why);
+                    None
+                }
+            }
         })
         .as_deref()
+}
+
+/// Debug builds: `V2_TEST_VM_WHY` prints why a function stays on the walker (22.2).
+fn tell_why(decl: &FuncDecl, why: &super::compile::Why) {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("V2_TEST_VM_WHY").is_some() {
+        let what = match why {
+            super::compile::Why::Ineligible => "needs a heap frame",
+            super::compile::Why::Unsupported(what) => what,
+        };
+        eprintln!("vm: {} (line {}): {what}", decl.name.as_ref().map_or("func", |n| &n.text), decl.span.line);
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = (decl, why);
 }
 
 /// Debug builds: `V2_TEST_NO_VM` compiles nothing, so one binary runs a program both ways
@@ -490,6 +583,18 @@ impl Interp {
                     let lo = base + scope.first as usize;
                     env::leave_registers(&mut self.vm.regs[lo..lo + scope.layout.len()]);
                 }
+                Undo::ArgsNamed { first, npos, n } => {
+                    for k in npos.min(n)..n {
+                        drop(self.reg(base + (first + k) as usize).take());
+                    }
+                    for k in 0..npos.min(n) {
+                        drop(self.reg(base + (first + k) as usize).take());
+                    }
+                }
+                Undo::Method => drop(self.vm.methods.pop()),
+                Undo::Dict => drop(self.vm.dicts.pop()),
+                Undo::FStr => drop(self.vm.strings.pop()),
+                Undo::Gathered => drop(self.vm.args.pop()),
             }
         }
         flow
@@ -621,11 +726,8 @@ impl Interp {
             }
             PrepKind::Generic => {
                 let pos: Vec<Value> = (0..argc as usize).map(|i| self.vm.regs[first + i].take().expect("an argument")).collect();
-                let r = self.call_value(&fv, pos, Vec::new(), at);
-                if let (Err(flow), ExprKind::Call { args, .. }) = (&r, &code.sites[site as usize].node.expr().kind) {
-                    self.decimal_comma_args(flow, &fv, args);
-                }
-                r
+                let ExprKind::Call { args, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("a call's site") };
+                self.call_gathered(&fv, prep.target.as_ref(), pos, Vec::new(), args, at)
             }
         };
         drop(prep.target);
@@ -884,6 +986,174 @@ impl Interp {
                     if self.reg(base + c as usize).as_ref().expect("a value").truthy() {
                         pc = to as usize;
                     }
+                }
+                Op::JumpIfNull { c, to } => {
+                    if matches!(self.reg(base + c as usize), Some(Value::Null)) {
+                        pc = to as usize;
+                    }
+                }
+                Op::Member { dst, site } => {
+                    let ExprKind::Member { name, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("a member's site") };
+                    let o = self.take_reg(base + dst as usize).expect("an object");
+                    let v = check!(site, self.member_step(o, name));
+                    self.put(base + dst as usize, v);
+                }
+                Op::Index { dst, k, site } => {
+                    let ExprKind::Index { obj, bracket, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("an index's site") };
+                    let kv = self.take_reg(base + k as usize).expect("a key");
+                    let o = self.take_reg(base + dst as usize).expect("an object");
+                    let v = check!(site, self.index_step(obj, *bracket, o, kv));
+                    self.put(base + dst as usize, v);
+                }
+                Op::Slice { dst, lo, hi, site } => {
+                    let ExprKind::Slice { bracket, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("a slice's site") };
+                    let h = if hi == NONE { None } else { self.take_reg(base + hi as usize) };
+                    let l = if lo == NONE { None } else { self.take_reg(base + lo as usize) };
+                    let o = self.take_reg(base + dst as usize).expect("an object");
+                    let v = check!(site, self.slice_step(*bracket, o, l, h));
+                    self.put(base + dst as usize, v);
+                }
+                Op::PrepMethod { o, site } => {
+                    let e = code.sites[site as usize].node.expr();
+                    let ExprKind::Call { callee, .. } = &e.kind else { unreachable!("a call's site") };
+                    let ExprKind::Member { obj, name, .. } = &callee.kind else { unreachable!("a method call") };
+                    let ov = self.take_reg(base + o as usize).expect("an object");
+                    let ov = check!(site, self.settled(ov, name.span));
+                    let target = self.method_target_step(&ov, obj, name);
+                    self.put(base + o as usize, ov);
+                    let target = check!(site, target);
+                    self.vm.methods.push(target);
+                }
+                Op::CallMethod { o, argc, npos, site } => {
+                    let e = code.sites[site as usize].node.expr();
+                    let ExprKind::Call { callee, args, .. } = &e.kind else { unreachable!("a call's site") };
+                    let ExprKind::Member { name, .. } = &callee.kind else { unreachable!("a method call") };
+                    let target = self.vm.methods.pop().expect("a method");
+                    let first = base + o as usize + 1;
+                    let pos: Vec<Value> = (0..npos as usize).map(|i| self.take_reg(first + i).expect("an argument")).collect();
+                    let mut named: crate::runtime::call::Named = Vec::with_capacity((argc - npos) as usize);
+                    for (i, a) in args[npos as usize..].iter().enumerate() {
+                        let Arg::Named(n, _) = a else { unreachable!("named after positional") };
+                        let v = self.take_reg(first + npos as usize + i).expect("an argument");
+                        named.push((n.text.clone(), v));
+                    }
+                    let ov = self.take_reg(base + o as usize).expect("an object");
+                    let r = self.call_method(&ov, name, target, pos, named);
+                    // The object goes after the call, as the walker's local did.
+                    drop(ov);
+                    let v = check!(site, r);
+                    self.put(base + o as usize, v);
+                }
+                Op::MakeList { dst, first, n } => {
+                    let items: Vec<Value> = (0..n as usize).map(|i| self.take_reg(base + first as usize + i).expect("an item")).collect();
+                    self.put(base + dst as usize, Value::list(items));
+                }
+                Op::NewDict { cap } => self.vm.dicts.push(crate::runtime::value::DictMap::with_capacity(cap as usize)),
+                Op::DictKey { r, site } => {
+                    let reg = self.reg(base + r as usize).as_ref().expect("a key");
+                    if !matches!(reg, Value::Str(_)) {
+                        let msg = format!("dict keys must be str, got {}", reg.type_name());
+                        let flow = self.fail_at::<()>("TypeError", msg, code.sites[site as usize].span).unwrap_err();
+                        fail!(site, flow)
+                    }
+                }
+                Op::DictPutK { k, src } => {
+                    let v = self.take_reg(base + src as usize).expect("a value");
+                    let key = code.keys[k as usize].clone();
+                    let old = self.vm.dicts.last_mut().expect("a dict").insert(key, v);
+                    drop(old);
+                }
+                Op::DictPutR { r, src } => {
+                    let v = self.take_reg(base + src as usize).expect("a value");
+                    let Some(Value::Str(s)) = self.take_reg(base + r as usize) else { unreachable!("a checked key") };
+                    let old = self.vm.dicts.last_mut().expect("a dict").insert(Rc::from(&s), v);
+                    drop(old);
+                }
+                Op::MakeDict { dst } => {
+                    let map = self.vm.dicts.pop().expect("a dict");
+                    self.put(base + dst as usize, Value::dict(map));
+                }
+                Op::PrepArgs { f, site } => {
+                    let fv = self.vm.regs[base + f as usize].as_ref().expect("a callee");
+                    if !matches!(fv, Value::Func(_) | Value::Handle(_)) {
+                        let callee = match &code.sites[site as usize].node.expr().kind {
+                            ExprKind::Call { callee, .. } => &**callee,
+                            _ => unreachable!("a call's site"),
+                        };
+                        if let Some(flow) = self.hidden_builtin(callee, fv) {
+                            fail!(site, flow);
+                        }
+                    }
+                    let target = match fv {
+                        Value::Func(c) => match &**c {
+                            Callable::Waiting { resolved, .. } => resolved.get().cloned(),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    self.vm.args.push(ArgBuf { target, ..ArgBuf::default() });
+                }
+                Op::NewArgs => self.vm.args.push(ArgBuf::default()),
+                Op::ArgPos { src } => {
+                    let v = self.take_reg(base + src as usize).expect("an argument");
+                    self.vm.args.last_mut().expect("a call").pos.push(v);
+                }
+                Op::ArgNamed { k, src } => {
+                    let v = self.take_reg(base + src as usize).expect("an argument");
+                    self.vm.args.last_mut().expect("a call").named.push((code.keys[k as usize].clone(), v));
+                }
+                Op::ArgSpread { src, site } => match self.take_reg(base + src as usize).expect("an argument") {
+                    Value::List(l) => {
+                        let items = l.borrow();
+                        self.vm.args.last_mut().expect("a call").pos.extend(items.iter().cloned());
+                    }
+                    other => {
+                        let span = code.sites[site as usize].span;
+                        let flow = self.fail_at::<()>("TypeError", format!("spread argument must be a list, got {}", other.type_name()), span).unwrap_err();
+                        // JavaScript's `f(...opts)` for named arguments.
+                        if let (Value::Dict(_), Flow::Error(e)) = (&other, &flow) {
+                            let _ = e.hint.set(crate::syntax::lexer::KWARGS_HINT.into());
+                        }
+                        drop(other);
+                        fail!(site, flow)
+                    }
+                },
+                Op::CallArgs { dst, f, site } => {
+                    let ExprKind::Call { args, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("a call's site") };
+                    let buf = self.vm.args.pop().expect("a call");
+                    let fv = self.reg(base + f as usize).take().expect("a callee");
+                    let r = self.call_gathered(&fv, buf.target.as_ref(), buf.pos, buf.named, args, code.sites[site as usize].span);
+                    // The target, then the callee, as `direct_call` and `call_name` let go of them.
+                    drop(buf.target);
+                    drop(fv);
+                    let v = check!(site, r);
+                    self.put(base + dst as usize, v);
+                }
+                Op::CallMethodArgs { o, site } => {
+                    let e = code.sites[site as usize].node.expr();
+                    let ExprKind::Call { callee, .. } = &e.kind else { unreachable!("a call's site") };
+                    let ExprKind::Member { name, .. } = &callee.kind else { unreachable!("a method call") };
+                    let buf = self.vm.args.pop().expect("a call");
+                    let target = self.vm.methods.pop().expect("a method");
+                    let ov = self.take_reg(base + o as usize).expect("an object");
+                    let r = self.call_method(&ov, name, target, buf.pos, buf.named);
+                    drop(ov);
+                    let v = check!(site, r);
+                    self.put(base + o as usize, v);
+                }
+                Op::FStrNew => self.vm.strings.push(String::new()),
+                Op::FStrLit { k } => self.vm.strings.last_mut().expect("an f-string").push_str(&code.keys[k as usize]),
+                Op::FStrPart { src, fixed, site } => {
+                    let v = self.take_reg(base + src as usize).expect("a part");
+                    let mut s = std::mem::take(self.vm.strings.last_mut().expect("an f-string"));
+                    let fixed = (fixed != NONE).then_some(fixed as u8);
+                    let r = self.fstring_part(&mut s, v, fixed, code.sites[site as usize].span);
+                    *self.vm.strings.last_mut().expect("an f-string") = s;
+                    check!(site, r);
+                }
+                Op::FStrEnd { dst } => {
+                    let s = self.vm.strings.pop().expect("an f-string");
+                    self.put(base + dst as usize, Value::Str(s.into()));
                 }
                 Op::JumpIfNotNull { c, to } => {
                     if !matches!(self.reg(base + c as usize), Some(Value::Null)) {

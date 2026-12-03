@@ -1,0 +1,15 @@
+[3, 6, [4, [6]], [3], [[6]], 103, "x", [3, 4, [6]], "n=3 xs=[3, 4, [6]] d={\"a\": 103, \"b\": \"x\", \"3\": [3, 4, [6]]} f=1.50 i=3.0", 3, "none"]
+[["a", "b", "c", "z"], "A,B,C", "a,b,c,z", "a;b;c", true, "a,b,c", null, null, ["a", "b", "c"]]
+IndexError list index 5 out of range (length 2) 23 xs.get(i, default) gives a default past the end; or check len(xs) first
+KeyError key 'zz' not found 26 null
+TypeError dict keys must be str, got int 29 null
+TypeError the :.2f format needs a number, got list 32 null
+TypeError list has no method 'nope' 35 null
+TypeError cannot read 'x' of null (use ?.) 38 null
+TypeError slice bounds must be int, got str 41 null
+IndexError list index 3 out of range (length 0) 44 the script was given fewer arguments: use args().get(0, "default") for one that may be missing, or check len(args()) first
+TypeError spread argument must be a list, got int 47 null
+TypeError spread argument must be a list, got dict 50 V2 has no ** for named arguments: write them by name, or call it in a block, as in @py(f, opts) { f(**opts) }
+ArityError list.join() takes 1 positional argument but 3 were given 52 null
+[[4, 10, 5], [4, 10, 5], [4, 10, 7], [1, 2, 2], [4, [1, 2, 9]], 2, 107]
+ArityError three() got an unexpected argument 'd' 77

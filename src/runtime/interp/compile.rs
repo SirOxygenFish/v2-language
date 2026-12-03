@@ -2,10 +2,11 @@
 //! walker's node does, in its order. A body this doesn't take runs on the walker.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use super::vm::{Code, Node, Op, ScopeInfo, Site, Undo};
+use super::vm::{Code, Node, Op, ScopeInfo, Site, Undo, NONE};
 use crate::runtime::value::Value;
-use crate::syntax::ast::{Arg, BinOp, Body, Expr, ExprKind, ForIter, FuncBody, FuncDecl, Layout, Loc, Name, Stmt, StmtKind, Target, UnOp};
+use crate::syntax::ast::{Arg, BinOp, Body, DictKey, Expr, ExprKind, FPart, ForIter, FuncBody, FuncDecl, Layout, Loc, Name, Stmt, StmtKind, Target, UnOp};
 use crate::syntax::span::Span;
 
 /// Why a body isn't compiled: it needs heap frames (a closure could capture one of its scopes),
@@ -100,6 +101,17 @@ enum Live {
     /// A call of `argc` arguments with `n` evaluated so far, its callee in `f`.
     Call { f: u16, n: u16, argc: u16 },
     Scope(u16),
+    /// A list literal's items so far, from `first` on.
+    Items { first: u16, n: u16 },
+    /// A method call: its object in `o`, its target found, `n` of its arguments evaluated
+    /// (`npos` positional ones first).
+    Method { o: u16, n: u16, npos: u16 },
+    /// A dict literal's map, an f-string's text.
+    Dict,
+    FStr,
+    /// A call's gathered arguments, its callee in `f`; a method call's, its object in `o`.
+    Args { f: u16 },
+    MethodArgs { o: u16 },
 }
 
 struct Loop {
@@ -117,6 +129,7 @@ struct Compiler<'a> {
     plans: Vec<Box<[Undo]>>,
     plan_ids: HashMap<Vec<Undo>, u32>,
     consts: Vec<Value>,
+    keys: Vec<Rc<str>>,
     scopes: Vec<(u16, Layout, Vec<bool>)>,
     open: Vec<Scope>,
     live: Vec<Live>,
@@ -151,6 +164,7 @@ impl<'a> Compiler<'a> {
             plans: Vec::new(),
             plan_ids: HashMap::new(),
             consts: Vec::new(),
+            keys: Vec::new(),
             scopes: Vec::new(),
             open: Vec::new(),
             live: Vec::new(),
@@ -217,6 +231,29 @@ impl<'a> Compiler<'a> {
                     plan.push(Undo::Clear(f));
                 }
                 Live::Scope(s) => plan.push(Undo::Leave(s)),
+                Live::Items { first, n } => {
+                    if n > 0 {
+                        plan.push(Undo::Args { first, n });
+                    }
+                }
+                Live::Method { o, n, npos } => {
+                    if n > 0 {
+                        plan.push(Undo::ArgsNamed { first: o + 1, npos, n });
+                    }
+                    plan.push(Undo::Method);
+                    plan.push(Undo::Clear(o));
+                }
+                Live::Dict => plan.push(Undo::Dict),
+                Live::FStr => plan.push(Undo::FStr),
+                Live::Args { f } => {
+                    plan.push(Undo::Gathered);
+                    plan.push(Undo::Clear(f));
+                }
+                Live::MethodArgs { o } => {
+                    plan.push(Undo::Gathered);
+                    plan.push(Undo::Method);
+                    plan.push(Undo::Clear(o));
+                }
             }
         }
         let next = self.plans.len() as u32;
@@ -227,6 +264,11 @@ impl<'a> Compiler<'a> {
         let open = self.open.iter().rev().map(|s| s.id).collect();
         self.sites.push(Site { span, node, plan: id, open });
         (self.sites.len() - 1) as u32
+    }
+
+    fn key(&mut self, s: Rc<str>) -> u32 {
+        self.keys.push(s);
+        (self.keys.len() - 1) as u32
     }
 
     fn konst(&mut self, v: Value) -> u32 {
@@ -438,19 +480,209 @@ impl<'a> Compiler<'a> {
                 let end = self.here();
                 self.patch(skip, end);
             }
-            ExprKind::Call { callee, args, .. } => {
-                if !matches!(callee.kind, ExprKind::Name(..)) {
-                    return Err(Why::Unsupported("a call of a callee that isn't a name"));
+            ExprKind::Call { .. } | ExprKind::Index { .. } | ExprKind::Slice { .. } | ExprKind::Member { .. } | ExprKind::OptChain(_) => {
+                // A chain's end: a `?.` that met null in it jumps here, null its value (5.5).
+                let x = match &e.kind {
+                    ExprKind::OptChain(x) => &**x,
+                    _ => e,
+                };
+                let mut exits = Vec::new();
+                self.chain(x, dst, &mut exits)?;
+                let end = self.here();
+                for j in exits {
+                    self.patch(j, end);
                 }
-                if !args.iter().all(|a| matches!(a, Arg::Pos(_))) {
-                    return Err(Why::Unsupported("a call with named or spread arguments"));
+            }
+            ExprKind::List(items) => {
+                // The items so far go as the walker's vector drops them: in order.
+                let n = u16::try_from(items.len()).map_err(|_| UNSUPPORTED_EXPR)?;
+                self.next_temp = dst + 1;
+                self.live.push(Live::Items { first: dst + 1, n: 0 });
+                for (i, x) in items.iter().enumerate() {
+                    let t = self.value(x)?;
+                    debug_assert_eq!(t, dst + 1 + i as u16);
+                    self.pop_live();
+                    if let Some(Live::Items { n, .. }) = self.live.last_mut() {
+                        *n += 1;
+                    }
                 }
-                let argc = u16::try_from(args.len()).map_err(|_| UNSUPPORTED_EXPR)?;
-                // The callee in `dst`, then its arguments in the registers after it.
-                self.into(callee, dst)?;
+                self.pop_live();
+                self.emit(Op::MakeList { dst, first: dst + 1, n });
+            }
+            ExprKind::Dict(entries) => {
+                let cap = u16::try_from(entries.len()).map_err(|_| UNSUPPORTED_EXPR)?;
+                self.next_temp = dst + 1;
+                self.emit(Op::NewDict { cap });
+                self.live.push(Live::Dict);
+                for (k, x) in entries {
+                    match k {
+                        DictKey::Str(text, _) => {
+                            let k = self.key(text.clone());
+                            let t = self.value(x)?;
+                            self.pop_live();
+                            self.emit(Op::DictPutK { k, src: t });
+                        }
+                        DictKey::Computed(ke) => {
+                            let r = self.value(ke)?;
+                            let site = self.site(ke.span, Node::None);
+                            self.emit(Op::DictKey { r, site });
+                            let t = self.value(x)?;
+                            self.pop_live();
+                            self.pop_live();
+                            self.emit(Op::DictPutR { r, src: t });
+                        }
+                    }
+                    self.next_temp = dst + 1;
+                }
+                self.pop_live();
+                self.emit(Op::MakeDict { dst });
+            }
+            ExprKind::FStr(parts) => {
+                self.next_temp = dst + 1;
+                self.emit(Op::FStrNew);
+                self.live.push(Live::FStr);
+                for p in parts {
+                    match p {
+                        FPart::Lit(text) => {
+                            let k = self.key(text.clone());
+                            self.emit(Op::FStrLit { k });
+                        }
+                        FPart::Expr { expr, fixed } => {
+                            let t = self.value(expr)?;
+                            self.pop_live();
+                            let site = self.site(expr.span, Node::None);
+                            self.emit(Op::FStrPart { src: t, fixed: fixed.map_or(NONE, u16::from), site });
+                            self.next_temp = dst + 1;
+                        }
+                    }
+                }
+                self.pop_live();
+                self.emit(Op::FStrEnd { dst });
+            }
+            ExprKind::Func(_) | ExprKind::Block(_) => return Err(Why::Ineligible),
+        }
+        self.next_temp = dst + 1;
+        Ok(())
+    }
+
+    /// A postfix chain into `dst` (5.5): each step takes the value in `dst` and leaves its own
+    /// there; a `?.` that meets null jumps to one of `exits` (the chain's end), the null kept.
+    fn chain(&mut self, e: &Expr, dst: u16, exits: &mut Vec<usize>) -> Result<(), Why> {
+        if super::vm::stack_too_deep() {
+            return Err(TOO_DEEP);
+        }
+        match &e.kind {
+            ExprKind::Member { obj, name, optional } => {
+                self.chain(obj, dst, exits)?;
+                self.next_temp = dst + 1;
+                if *optional {
+                    exits.push(self.emit(Op::JumpIfNull { c: dst, to: 0 }));
+                }
+                let site = self.site(name.span, Node::Expr(e));
+                self.emit(Op::Member { dst, site });
+            }
+            ExprKind::Index { obj, index, bracket } => {
+                self.chain(obj, dst, exits)?;
                 self.next_temp = dst + 1;
                 self.live.push(Live::Temp(dst));
-                let site = self.site(callee.span, Node::Expr(e));
+                let k = self.value(index)?;
+                self.pop_live();
+                self.pop_live();
+                let site = self.site(*bracket, Node::Expr(e));
+                self.emit(Op::Index { dst, k, site });
+            }
+            ExprKind::Slice { obj, lo, hi, bracket } => {
+                self.chain(obj, dst, exits)?;
+                self.next_temp = dst + 1;
+                self.live.push(Live::Temp(dst));
+                let l = match lo {
+                    Some(x) => self.value(x)?,
+                    None => NONE,
+                };
+                let h = match hi {
+                    Some(x) => self.value(x)?,
+                    None => NONE,
+                };
+                if h != NONE {
+                    self.pop_live();
+                }
+                if l != NONE {
+                    self.pop_live();
+                }
+                self.pop_live();
+                let site = self.site(*bracket, Node::Expr(e));
+                self.emit(Op::Slice { dst, lo: l, hi: h, site });
+            }
+            ExprKind::Call { callee, args, paren } => {
+                let spread = args.iter().any(|a| matches!(a, Arg::Spread(_)));
+                let argc = u16::try_from(args.len()).map_err(|_| UNSUPPORTED_EXPR)?;
+                let npos = args.iter().take_while(|a| matches!(a, Arg::Pos(_))).count() as u16;
+                if let ExprKind::Member { obj, name, optional } = &callee.kind {
+                    // A method: the object, then its target, then the arguments (5.5).
+                    self.chain(obj, dst, exits)?;
+                    self.next_temp = dst + 1;
+                    if *optional {
+                        exits.push(self.emit(Op::JumpIfNull { c: dst, to: 0 }));
+                    }
+                    self.live.push(Live::Temp(dst));
+                    let site = self.site(name.span, Node::Expr(e));
+                    self.emit(Op::PrepMethod { o: dst, site });
+                    self.pop_live();
+                    if spread {
+                        self.emit(Op::NewArgs);
+                        self.live.push(Live::MethodArgs { o: dst });
+                        self.gather(args, dst)?;
+                        self.pop_live();
+                        let site = self.site(name.span, Node::Expr(e));
+                        self.emit(Op::CallMethodArgs { o: dst, site });
+                        self.next_temp = dst + 1;
+                        return Ok(());
+                    }
+                    self.live.push(Live::Method { o: dst, n: 0, npos });
+                    for (i, a) in args.iter().enumerate() {
+                        let (Arg::Pos(x) | Arg::Named(_, x)) = a else { unreachable!("checked above") };
+                        let t = self.value(x)?;
+                        debug_assert_eq!(t, dst + 1 + i as u16);
+                        self.pop_live();
+                        if let Some(Live::Method { n, .. }) = self.live.last_mut() {
+                            *n += 1;
+                        }
+                    }
+                    self.pop_live();
+                    let site = self.site(name.span, Node::Expr(e));
+                    self.emit(Op::CallMethod { o: dst, argc, npos, site });
+                    self.next_temp = dst + 1;
+                    return Ok(());
+                }
+                // The callee in `dst`, then its arguments in the registers after it. The caret
+                // goes at a callee's name, else at the `(` (2.2).
+                let at = match &callee.kind {
+                    ExprKind::Name(..) => {
+                        self.into(callee, dst)?;
+                        callee.span
+                    }
+                    _ => {
+                        self.chain(callee, dst, exits)?;
+                        *paren
+                    }
+                };
+                self.next_temp = dst + 1;
+                if npos != argc {
+                    // Named or spread arguments: gathered as `args` gathers them.
+                    self.live.push(Live::Temp(dst));
+                    let site = self.site(at, Node::Expr(e));
+                    self.emit(Op::PrepArgs { f: dst, site });
+                    self.pop_live();
+                    self.live.push(Live::Args { f: dst });
+                    self.gather(args, dst)?;
+                    self.pop_live();
+                    let site = self.site(at, Node::Expr(e));
+                    self.emit(Op::CallArgs { dst, f: dst, site });
+                    self.next_temp = dst + 1;
+                    return Ok(());
+                }
+                self.live.push(Live::Temp(dst));
+                let site = self.site(at, Node::Expr(e));
                 match self.ops.last() {
                     // The callee read from an outer frame just before, at the site before: one op.
                     Some(&Op::EnvGet { dst: d, hops, index, site: s }) if d == dst && s + 1 == site && (self.label as usize) < self.ops.len() => {
@@ -472,13 +704,40 @@ impl<'a> Compiler<'a> {
                     }
                 }
                 self.pop_live();
-                let site = self.site(callee.span, Node::Expr(e));
+                let site = self.site(at, Node::Expr(e));
                 self.emit(Op::Call { dst, f: dst, argc, site });
             }
-            ExprKind::Func(_) | ExprKind::Block(_) => return Err(Why::Ineligible),
-            _ => return Err(UNSUPPORTED_EXPR),
+            // The chain's start: any value.
+            _ => self.into(e, dst)?,
         }
         self.next_temp = dst + 1;
+        Ok(())
+    }
+
+    /// A call's arguments, each evaluated and gathered in order (the gathering is live).
+    fn gather(&mut self, args: &[Arg], dst: u16) -> Result<(), Why> {
+        for a in args {
+            match a {
+                Arg::Pos(x) => {
+                    let t = self.value(x)?;
+                    self.pop_live();
+                    self.emit(Op::ArgPos { src: t });
+                }
+                Arg::Named(n, x) => {
+                    let k = self.key(n.text.clone());
+                    let t = self.value(x)?;
+                    self.pop_live();
+                    self.emit(Op::ArgNamed { k, src: t });
+                }
+                Arg::Spread(x) => {
+                    let t = self.value(x)?;
+                    self.pop_live();
+                    let site = self.site(x.span, Node::Expr(x));
+                    self.emit(Op::ArgSpread { src: t, site });
+                }
+            }
+            self.next_temp = dst + 1;
+        }
         Ok(())
     }
 
@@ -522,7 +781,7 @@ impl<'a> Compiler<'a> {
     fn patch(&mut self, at: usize, target: u32) {
         self.label = self.label.max(target);
         match &mut self.ops[at] {
-            Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::LoopLt { to, .. } => *to = target,
+            Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::LoopLt { to, .. } => *to = target,
             _ => unreachable!("a jump"),
         }
     }
@@ -591,7 +850,7 @@ impl<'a> Compiler<'a> {
                 Live::Temp(r) => {
                     self.emit(Op::Clear { r });
                 }
-                Live::Call { .. } => unreachable!("no call is live between statements"),
+                Live::Call { .. } | Live::Items { .. } | Live::Method { .. } | Live::Dict | Live::FStr | Live::Args { .. } | Live::MethodArgs { .. } => unreachable!("no expression is live between statements"),
             }
         }
     }
@@ -805,7 +1064,7 @@ impl<'a> Compiler<'a> {
         let n = self.ops.len() as u32;
         for op in self.ops.iter() {
             let to = match *op {
-                Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::LoopLt { to, .. } => Some(to),
+                Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::LoopLt { to, .. } => Some(to),
                 _ => None,
             };
             if to.is_some_and(|t| t >= n) {
@@ -818,6 +1077,7 @@ impl<'a> Compiler<'a> {
             sites: self.sites.into_boxed_slice(),
             plans: self.plans.into_boxed_slice(),
             consts: self.consts.into_boxed_slice(),
+            keys: self.keys.into_boxed_slice(),
             scopes,
             nregs,
             nlocals: self.nlocals,

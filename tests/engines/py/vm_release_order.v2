@@ -75,3 +75,33 @@ try {
     print(e.type)
 }
 print(take())
+
+// Gathered arguments (named, spread): an error drops the named ones given so far, then the
+// positional ones, as the binder's path does; then what the function holds.
+func three(a, b = 10, c = a + 1) {
+    return [a, b, c]
+}
+func rest(a, ...more) {
+    return [a, more]
+}
+func gathered(k) {
+    let h = make("held")
+    if k == 0 {
+        return three(make("p"), c: make("named"), b: nope)
+    }
+    if k == 1 {
+        return three(make("p"), ...5)
+    }
+    if k == 2 {
+        return three(make("p"), d: make("x"))
+    }
+    return rest(make("p"), ...[make("s1"), make("s2")], nope)
+}
+for k in 0..4 {
+    try {
+        gathered(k)
+    } catch (e) {
+        print(e.type, e.line)
+    }
+    print(take())
+}
