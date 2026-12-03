@@ -1,0 +1,7 @@
+[1, "a", [2], 0, "p", 1, "q", "a", "b", "a1", "b2", "h", "é", "l", "l", "o", 0, 1, 65, 66, 0, 1, 2, [0, 10], [1, 7]]
+[7, 7]
+[1, 3, 2, 6] [1, 3]
+TypeError cannot iterate over int 77 to count, write for i in 0..5 (0 up to 4)
+TypeError cannot iterate over null 81 one side is null: a function without return gives null, and so does input() when the input has ended
+TypeError range() argument 'end' must be an int, got str 85 null
+ValueError range() step must not be zero 88 null

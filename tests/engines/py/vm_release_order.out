@@ -4,11 +4,17 @@ TypeError
 ["neg", "z"]
 TypeError
 ["arg", "inner", "middle"]
-NameError 90
+NameError 92
 ["named", "p", "held"]
-TypeError 93
+TypeError 95
 ["p", "held"]
-ArityError 96
+ArityError 98
 ["x", "p", "held"]
-NameError 98
+NameError 100
 ["p", "s1", "s2", "held"]
+["inner", "a", "b", "c", "held"]
+["inner", "a", "b", "c", "held"]
+ValueError 124
+["inner", "a", "b", "c", "held"]
+["inner", "inner", "inner", "a", "b", "c", "held"]
+2 ["g0", "g1"]

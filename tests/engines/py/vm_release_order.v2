@@ -16,9 +16,11 @@
         out = list(log)
         log.clear()
         return out
-    @export { make, take }
+    def gen(n):
+        return (make(f"g{i}") for i in range(n))
+    @export { make, take, gen }
 }
-@import { make, take } from tr
+@import { make, take, gen } from tr
 
 func reassigned() {
     let x = make("first")
@@ -105,3 +107,41 @@ for k in 0..4 {
     }
     print(take())
 }
+
+// A `for` over a list keeps its own copies of the variables: an iteration's scope goes first,
+// then those copies; leaving the loop early, what is left of its snapshot, then the list.
+func early(k) {
+    let held = make("held")
+    for x in [make("a"), make("b"), make("c")] {
+        let inner = make("inner")
+        if k == 0 {
+            break
+        }
+        if k == 1 {
+            return 1
+        }
+        if k == 2 {
+            throw error("ValueError", "boom")
+        }
+    }
+    return 0
+}
+for k in 0..4 {
+    try {
+        early(k)
+    } catch (e) {
+        print(e.type, e.line)
+    }
+    print(take())
+}
+func from_worker() {
+    let n = 0
+    for h in gen(3) {
+        n += 1
+        if n == 2 {
+            break
+        }
+    }
+    return n
+}
+print(from_worker(), take())

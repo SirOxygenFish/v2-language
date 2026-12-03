@@ -112,6 +112,10 @@ enum Live {
     /// A call's gathered arguments, its callee in `f`; a method call's, its object in `o`.
     Args { f: u16 },
     MethodArgs { o: u16 },
+    /// A `for` loop's iteration, and the loop's own copies of its variables (`n` registers from
+    /// `first`) while an iteration's scope is open.
+    Iter,
+    Kept { first: u16, n: u16 },
 }
 
 struct Loop {
@@ -254,6 +258,8 @@ impl<'a> Compiler<'a> {
                     plan.push(Undo::Method);
                     plan.push(Undo::Clear(o));
                 }
+                Live::Iter => plan.push(Undo::Iter),
+                Live::Kept { first, n } => plan.push(Undo::Args { first, n }),
             }
         }
         let next = self.plans.len() as u32;
@@ -781,7 +787,7 @@ impl<'a> Compiler<'a> {
     fn patch(&mut self, at: usize, target: u32) {
         self.label = self.label.max(target);
         match &mut self.ops[at] {
-            Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::LoopLt { to, .. } => *to = target,
+            Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => *to = target,
             _ => unreachable!("a jump"),
         }
     }
@@ -849,6 +855,14 @@ impl<'a> Compiler<'a> {
                 }
                 Live::Temp(r) => {
                     self.emit(Op::Clear { r });
+                }
+                Live::Iter => {
+                    self.emit(Op::IterEnd);
+                }
+                Live::Kept { first, n } => {
+                    for k in 0..n {
+                        self.emit(Op::Clear { r: first + k });
+                    }
                 }
                 Live::Call { .. } | Live::Items { .. } | Live::Method { .. } | Live::Dict | Live::FStr | Live::Args { .. } | Live::MethodArgs { .. } => unreachable!("no expression is live between statements"),
             }
@@ -985,7 +999,92 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::Clear { r: lo });
                 self.next_temp = lo;
             }
-            StmtKind::For { .. } => return Err(Why::Unsupported("a for over a value")),
+            StmtKind::For { first, second, iter: ForIter::Value(e), body } => {
+                let layout = body.layout.as_ref().ok_or(Why::Unsupported("a for body without a frame"))?;
+                let start = self.next_temp;
+                // `for i in range(…)` counts without making the list, when `range` is the builtin
+                // (5.8); else, as for any value, the iterable is evaluated once and walked.
+                let mut to_loop = None;
+                if let ExprKind::Call { callee, args, .. } = &e.kind {
+                    if matches!(&callee.kind, ExprKind::Name(n, _) if &**n == "range") && args.iter().all(|a| matches!(a, Arg::Pos(_))) {
+                        let n = u16::try_from(args.len()).map_err(|_| UNSUPPORTED_EXPR)?;
+                        let f = self.value(callee)?;
+                        let not_range = self.emit(Op::IsRange { r: f, to: 0 });
+                        self.live.push(Live::Items { first: f + 1, n: 0 });
+                        for (i, a) in args.iter().enumerate() {
+                            let Arg::Pos(x) = a else { unreachable!("checked above") };
+                            let t = self.value(x)?;
+                            debug_assert_eq!(t, f + 1 + i as u16);
+                            self.pop_live();
+                            if let Some(Live::Items { n, .. }) = self.live.last_mut() {
+                                *n += 1;
+                            }
+                        }
+                        self.pop_live();
+                        let site = self.site(e.span, Node::Expr(e));
+                        self.emit(Op::IterRange { first: f + 1, n, site });
+                        self.pop_live();
+                        self.emit(Op::Clear { r: f });
+                        to_loop = Some(self.emit(Op::Jump { to: 0 }));
+                        let other = self.here();
+                        self.patch(not_range, other);
+                        // Not the builtin: its value goes, and the call is evaluated as written.
+                        self.emit(Op::Clear { r: f });
+                        self.next_temp = start;
+                    }
+                }
+                let t = self.value(e)?;
+                self.pop_live();
+                let site = self.site(e.span, Node::Stmt(s));
+                self.emit(Op::IterStart { src: t, site });
+                if let Some(j) = to_loop {
+                    let here = self.here();
+                    self.patch(j, here);
+                }
+                self.live.push(Live::Iter);
+                self.next_temp = start;
+                // The variables' next values, then the loop's own copies of them.
+                let a = self.alloc()?;
+                self.alloc()?;
+                let keep = self.alloc()?;
+                self.alloc()?;
+                let two = second.is_some();
+                let top = self.here();
+                let site = self.site(e.span, Node::Stmt(s));
+                let next = self.emit(Op::IterNext { a, keep, two, to: 0, site });
+                let outer = self.live.len();
+                self.live.push(Live::Kept { first: keep, n: if two { 2 } else { 1 } });
+                let scope = self.open_scope(layout);
+                let r = self.declare(first, false);
+                self.emit(Op::Declare { r, src: a });
+                if let Some(n) = second {
+                    let r = self.declare(n, false);
+                    self.emit(Op::Declare { r, src: a + 1 });
+                }
+                self.loops.push(Loop { outer, body: self.live.len(), breaks: Vec::new(), continues: Vec::new() });
+                self.stmts(&body.stmts)?;
+                let lp = self.loops.pop().expect("this loop");
+                let cont = self.here();
+                self.close_scope(scope);
+                self.emit(Op::Clear { r: keep });
+                if two {
+                    self.emit(Op::Clear { r: keep + 1 });
+                }
+                self.pop_live();
+                self.emit(Op::Jump { to: top });
+                let end = self.here();
+                self.patch(next, end);
+                for j in lp.continues {
+                    self.patch(j, cont);
+                }
+                for j in lp.breaks {
+                    self.patch(j, end);
+                }
+                self.emit(Op::IterEnd);
+                self.pop_live();
+                self.next_temp = start;
+            }
+            StmtKind::For { .. } => return Err(Why::Unsupported("a for of two variables over a range")),
             StmtKind::Return(Some(e)) if self.fn_local(e).is_some() => {
                 // A function-scope local: read by `Ret` itself (no scope that cleanup leaves holds it).
                 let src = self.fn_local(e).expect("checked");
@@ -1064,7 +1163,7 @@ impl<'a> Compiler<'a> {
         let n = self.ops.len() as u32;
         for op in self.ops.iter() {
             let to = match *op {
-                Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::LoopLt { to, .. } => Some(to),
+                Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => Some(to),
                 _ => None,
             };
             if to.is_some_and(|t| t >= n) {

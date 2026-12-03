@@ -1,0 +1,97 @@
+// Compiled functions (INTERNALS 5.12) loop as the walker does (5.8): `for` over a list, a dict,
+// a text, bytes and range(…), with one variable or two, `range` the builtin or not, and the
+// errors of an iterable that has no items.
+
+func walk() {
+    let out = []
+    for x in [1, "a", [2]] {
+        out.push(x)
+    }
+    for i, x in ["p", "q"] {
+        out.push(i)
+        out.push(x)
+    }
+    for k in {a: 1, b: 2} {
+        out.push(k)
+    }
+    for k, v in {a: 1, b: 2} {
+        out.push(k + str(v))
+    }
+    for c in "héllo" {
+        out.push(c)
+    }
+    for i, c in "ab" {
+        out.push(i)
+    }
+    for b in b"AB" {
+        out.push(b)
+    }
+    for i in range(3) {
+        out.push(i)
+    }
+    for i, x in range(10, 4, -3) {
+        out.push([i, x])
+    }
+    for x in [] {
+        out.push("never")
+    }
+    return out
+}
+print(walk())
+
+// A parameter named range hides the builtin: the call is made as written.
+func twice(n) {
+    return [n, n]
+}
+func shadowed(range) {
+    let out = []
+    for i in range(7) {
+        out.push(i)
+    }
+    return out
+}
+print(shadowed(twice))
+
+// break, continue and return at depth, the list changed while it is walked (the loop walks a
+// snapshot).
+func nested(xs) {
+    let out = []
+    for x in xs {
+        xs.push(x * 10)
+        for y in [1, 2, 3] {
+            if y == 2 {
+                continue
+            }
+            if x == 3 {
+                return out
+            }
+            out.push(x * y)
+        }
+    }
+    return out
+}
+print(nested([1, 2, 3, 4]), nested([1]))
+
+func bad(k) {
+    if k == 0 {
+        for x in 5 {
+        }
+    }
+    if k == 1 {
+        for x in null {
+        }
+    }
+    if k == 2 {
+        for i in range("a") {
+        }
+    }
+    for i, x in range(1, 2, 0) {
+    }
+}
+for k in 0..4 {
+    try {
+        bad(k)
+    } catch (e) {
+        print(e.type, e.message, e.line, e.hint)
+    }
+}

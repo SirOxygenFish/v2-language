@@ -9,7 +9,7 @@ use crate::runtime::env::{self, declare_at, lookup, new_frame, AssignError, Env,
 use crate::runtime::error::{Exec, Flow};
 use crate::runtime::ops;
 use crate::runtime::value::{Callable, Value};
-use crate::syntax::ast::{Arg, BinOp, Expr, ExprKind, FuncDecl, Layout, Name};
+use crate::syntax::ast::{Arg, BinOp, Expr, ExprKind, ForIter, FuncDecl, Layout, Name, Stmt, StmtKind};
 use crate::syntax::span::Span;
 
 /// A function body's register code. Its `FuncDecl` owns it and the AST its sites point into.
@@ -59,6 +59,7 @@ pub(super) enum Node {
     None,
     Expr(*const Expr),
     Name(*const Name),
+    Stmt(*const Stmt),
 }
 
 impl Node {
@@ -67,6 +68,14 @@ impl Node {
             // SAFETY: see `Node`; the reference doesn't outlive the call that uses it.
             Node::Expr(p) => unsafe { &*p },
             _ => unreachable!("a site of an expression"),
+        }
+    }
+
+    fn stmt(self) -> &'static Stmt {
+        match self {
+            // SAFETY: as for `expr`.
+            Node::Stmt(p) => unsafe { &*p },
+            _ => unreachable!("a site of a statement"),
         }
     }
 
@@ -102,6 +111,8 @@ pub(super) enum Undo {
     FStr,
     /// A call's gathered arguments (`Vm.args`).
     Gathered,
+    /// A `for` loop's iteration: what is left of its snapshot, then its iterable (`Vm.iters`).
+    Iter,
 }
 
 /// One instruction. Registers are window offsets; `site` indexes `Code.sites`.
@@ -170,6 +181,17 @@ pub(super) enum Op {
     /// The call with the gathered arguments, its value in `dst`.
     CallArgs { dst: u16, f: u16, site: u32 },
     CallMethodArgs { o: u16, site: u32 },
+    /// `for … in src` (the `For` at `site`): its iteration begins (`Vm.iters`).
+    IterStart { src: u16, site: u32 },
+    /// Unless `r` is the builtin `range`, jump to `to` (`for i in range(…)` counts without a list).
+    IsRange { r: u16, to: u32 },
+    /// `range`'s `n` arguments from `first` on (the call at `site`): its counting begins.
+    IterRange { first: u16, n: u16, site: u32 },
+    /// The next item into `a` (and `a + 1` for a second variable), the loop's own copies of
+    /// them into `keep ..` when the walker keeps some (5.8); none left: jump to `to`.
+    IterNext { a: u16, keep: u16, two: bool, to: u32, site: u32 },
+    /// The loop's iteration let go of.
+    IterEnd,
     Clear { r: u16 },
     /// A local declared (`let`, `const`): the temporary `src` moved in.
     Declare { r: u16, src: u16 },
@@ -236,6 +258,25 @@ struct ArgBuf {
     target: Option<Value>,
 }
 
+/// A `for` loop's iteration (5.8): what is left of its snapshot, dropped first, then the
+/// iterable, as the walker's loop drops its iterator and then the value it matched on.
+struct IterState {
+    it: Iter,
+    value: Value,
+}
+
+enum Iter {
+    /// `range(…)`: `count` values from `x` by `step`.
+    Range { x: i128, step: i128, i: i64, count: i64 },
+    List { items: std::vec::IntoIter<Value>, i: i64 },
+    Dict { entries: std::vec::IntoIter<(Rc<str>, Value)> },
+    /// The iterable's text from byte `at`, the `i`th character next.
+    Str { at: usize, i: i64 },
+    Bytes { i: usize },
+    /// A worker's iterator (11.4): its current batch, then more until `done`.
+    Handle { batch: std::vec::IntoIter<Value>, it: Rc<crate::engines::handles::HandleRef>, mapping: bool, done: bool, index: i64 },
+}
+
 /// A compiled call made from compiled code, in progress: where its caller resumes, and the
 /// callee value the walker would hold until the call ends (it owns the callee's code and frame
 /// chain, which `code` and `captured` point into while it runs).
@@ -263,6 +304,7 @@ pub struct Vm {
     dicts: Vec<crate::runtime::value::DictMap>,
     strings: Vec<String>,
     args: Vec<ArgBuf>,
+    iters: Vec<IterState>,
     /// Compiled calls running in the dispatch loop, which use no native stack of their own: the
     /// stack guard counts each as `VM_FRAME` bytes (5.9: the depth it allows depends on the
     /// build's frame sizes).
@@ -595,6 +637,7 @@ impl Interp {
                 Undo::Dict => drop(self.vm.dicts.pop()),
                 Undo::FStr => drop(self.vm.strings.pop()),
                 Undo::Gathered => drop(self.vm.args.pop()),
+                Undo::Iter => drop(self.vm.iters.pop()),
             }
         }
         flow
@@ -1141,6 +1184,47 @@ impl Interp {
                     let v = check!(site, r);
                     self.put(base + o as usize, v);
                 }
+                Op::IterStart { src, site } => {
+                    let StmtKind::For { first, second, iter: ForIter::Value(e), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("a for's site") };
+                    let v = self.take_reg(base + src as usize).expect("an iterable");
+                    let st = check!(site, self.iter_start(v, e, first, second.as_ref()));
+                    self.vm.iters.push(st);
+                }
+                Op::IsRange { r, to } => {
+                    let is = matches!(self.reg(base + r as usize), Some(Value::Func(c)) if matches!(&**c, Callable::Builtin(def) if def.name == "range"));
+                    if !is {
+                        pc = to as usize;
+                    }
+                }
+                Op::IterRange { first, n, site } => {
+                    let args: Vec<Value> = (0..n as usize).map(|i| self.take_reg(base + first as usize + i).expect("an argument")).collect();
+                    let r = crate::runtime::builtins::range_bounds(&args);
+                    let r = self.at(r, code.sites[site as usize].span);
+                    drop(args);
+                    let (start, step, count) = check!(site, r);
+                    self.vm.iters.push(IterState { it: Iter::Range { x: start as i128, step: step as i128, i: 0, count: count as i64 }, value: Value::Null });
+                }
+                Op::IterNext { a, keep, two, to, site } => {
+                    let StmtKind::For { iter: ForIter::Value(e), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("a for's site") };
+                    match check!(site, self.iter_next(two, e.span)) {
+                        None => pc = to as usize,
+                        Some((x, y, kept)) => {
+                            let scalar = |v: &Value| matches!(v, Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_));
+                            if kept && !(scalar(&x) && y.as_ref().is_none_or(scalar)) {
+                                // The loop's own copies, let go of after the iteration's scope.
+                                self.put(base + keep as usize, x.clone());
+                                if let Some(y) = &y {
+                                    self.put(base + keep as usize + 1, y.clone());
+                                }
+                            }
+                            self.put(base + a as usize, x);
+                            if let Some(y) = y {
+                                self.put(base + a as usize + 1, y);
+                            }
+                        }
+                    }
+                }
+                Op::IterEnd => drop(self.vm.iters.pop()),
                 Op::FStrNew => self.vm.strings.push(String::new()),
                 Op::FStrLit { k } => self.vm.strings.last_mut().expect("an f-string").push_str(&code.keys[k as usize]),
                 Op::FStrPart { src, fixed, site } => {
@@ -1335,6 +1419,110 @@ impl Interp {
                     }
                 }
             }
+        }
+    }
+
+    /// `for`'s iterable taken apart as `exec_for_in` takes it (5.8): a snapshot of a list's or a
+    /// dict's items, a text's characters, a worker's iterator; else its errors.
+    fn iter_start(&mut self, v: Value, e: &Expr, first: &Name, second: Option<&Name>) -> Exec<IterState> {
+        if matches!(v, Value::Handle(_) | Value::List(_)) && second.is_some() && super::pairs_call(e).is_some() {
+            return Err(self.pairs_error(e, first, second));
+        }
+        let it = match &v {
+            Value::List(l) => Iter::List { items: l.borrow().clone().into_iter(), i: 0 },
+            Value::Dict(d) => Iter::Dict { entries: d.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>().into_iter() },
+            Value::Str(_) => Iter::Str { at: 0, i: 0 },
+            Value::Bytes(_) => Iter::Bytes { i: 0 },
+            Value::Handle(h) => {
+                let (it, mapping) = self.handle_iter(h, second.is_some(), e.span)?;
+                Iter::Handle { batch: Vec::new().into_iter(), it, mapping, done: false, index: 0 }
+            }
+            other => return Err(self.cannot_iterate(other, e)),
+        };
+        Ok(IterState { it, value: v })
+    }
+
+    /// The loop's next variables, as `exec_for_in` and `for_handle` make them: the first (and
+    /// the second, with `two`), and whether the walker keeps copies of them (`item_iteration`).
+    #[allow(clippy::type_complexity)]
+    fn iter_next(&mut self, two: bool, at: Span) -> Exec<Option<(Value, Option<Value>, bool)>> {
+        let pair = |a: Value, b: Value| if two { (a, Some(b)) } else { (b, None) };
+        loop {
+            let st = self.vm.iters.last_mut().expect("a loop");
+            let item = match &mut st.it {
+                Iter::Range { x, step, i, count } => {
+                    if *i >= *count {
+                        return Ok(None);
+                    }
+                    let (a, b) = pair(Value::Int(*i), Value::Int(*x as i64));
+                    *i += 1;
+                    *x += *step;
+                    return Ok(Some((a, b, false)));
+                }
+                Iter::List { items, i } => {
+                    let Some(x) = items.next() else { return Ok(None) };
+                    let (a, b) = pair(Value::Int(*i), x);
+                    *i += 1;
+                    return Ok(Some((a, b, true)));
+                }
+                Iter::Dict { entries } => {
+                    let Some((k, v)) = entries.next() else { return Ok(None) };
+                    let k = Value::Str(k.into());
+                    return Ok(Some(if two { (k, Some(v), true) } else { (k, None, true) }));
+                }
+                Iter::Str { at, i } => {
+                    let Value::Str(s) = &st.value else { unreachable!("a text's iteration") };
+                    let Some(ch) = s[*at..].chars().next() else { return Ok(None) };
+                    *at += ch.len_utf8();
+                    let mut buf = [0u8; 4];
+                    let (a, b) = pair(Value::Int(*i), Value::str(ch.encode_utf8(&mut buf)));
+                    *i += 1;
+                    return Ok(Some((a, b, false)));
+                }
+                Iter::Bytes { i } => {
+                    let Value::Bytes(bytes) = &st.value else { unreachable!("bytes' iteration") };
+                    let Some(&byte) = bytes.get(*i) else { return Ok(None) };
+                    let (a, b) = pair(Value::Int(*i as i64), Value::Int(byte as i64));
+                    *i += 1;
+                    return Ok(Some((a, b, false)));
+                }
+                Iter::Handle { batch, it, done, .. } => match batch.next() {
+                    Some(item) => item,
+                    None if *done => return Ok(None),
+                    None => {
+                        let it = it.clone();
+                        let (items, last) = self.handle_next(&it, at)?;
+                        if let Some(IterState { it: Iter::Handle { batch, done, .. }, .. }) = self.vm.iters.last_mut() {
+                            *batch = items.into_iter();
+                            *done = last;
+                        }
+                        continue;
+                    }
+                },
+            };
+            // A worker's item: a mapping gives [key, value] pairs (11.4).
+            let st = self.vm.iters.last_mut().expect("a loop");
+            let (Iter::Handle { mapping, index, .. }, Value::Handle(h)) = (&mut st.it, &st.value) else { unreachable!("a handle's iteration") };
+            let vars = if *mapping {
+                let (k, v) = match &item {
+                    Value::List(p) if p.borrow().len() == 2 => {
+                        let p = p.borrow();
+                        (p[0].clone(), p[1].clone())
+                    }
+                    _ => {
+                        let msg = format!("engine '{}' sent a mapping item that is not a pair", h.tag);
+                        drop(item);
+                        return self.fail_at("ProtocolError", msg, at);
+                    }
+                };
+                if two { (k, Some(v)) } else { (k, None) }
+            } else if two {
+                (Value::Int(*index), Some(item))
+            } else {
+                (item, None)
+            };
+            *index += 1;
+            return Ok(Some((vars.0, vars.1, true)));
         }
     }
 
