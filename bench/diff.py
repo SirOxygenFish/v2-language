@@ -101,6 +101,7 @@ def main():
     ap.add_argument("--gen", type=int, default=0, help="also run this many generated programs")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--only-gen", action="store_true", help="run the generated programs alone")
+    ap.add_argument("--py", action="store_true", help="generated programs log Python objects' release")
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--timeout", type=float, default=60)
     ap.add_argument("--out", default=os.path.join(ROOT, "target", "diff"))
@@ -121,7 +122,7 @@ def main():
         for i in range(o.gen):
             path = os.path.join(folder, f"g{o.seed}_{i:05}.v2")
             with open(path, "w", encoding="utf-8") as f:
-                f.write(gen.program(o.seed * 1_000_003 + i))
+                f.write(gen.program(o.seed * 1_000_003 + i, o.py))
             files.append(path)
     shutil.rmtree(os.path.join(o.out, "differ"), ignore_errors=True)
 

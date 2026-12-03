@@ -18,9 +18,18 @@
         return out
     def gen(n):
         return (make(f"g{i}") for i in range(n))
-    @export { make, take, gen }
+    import collections.abc
+    class Fresh(collections.abc.Mapping):
+        # A mapping whose values are made at each read: the loop's pair is their only holder.
+        def __getitem__(self, k):
+            return Obj("value " + k)
+        def __iter__(self):
+            return iter(["a", "b"])
+        def __len__(self):
+            return 2
+    @export { make, take, gen, Fresh }
 }
-@import { make, take, gen } from tr
+@import { make, take, gen, Fresh } from tr
 
 func reassigned() {
     let x = make("first")
@@ -176,3 +185,46 @@ for k in 0..3 {
     }
     print(take())
 }
+
+// A catch without a name: its scope goes before the error it caught (the walker's copy of the
+// error outlives the scope), whether the catch body ends, throws or returns.
+func unnamed(k) {
+    try {
+        throw error("E", "x", make("error data"))
+    } catch {
+        let c = make("catch local")
+        if k == 1 {
+            throw error("F", "y")
+        }
+        if k == 2 {
+            return 2
+        }
+    }
+    return 0
+}
+for k in 0..3 {
+    try {
+        unnamed(k)
+    } catch (e) {
+        print(e.type)
+    }
+    print(take())
+}
+
+// One variable over a dict or a mapping: the loop holds the entry's value (a worker's pair)
+// until the iteration ends, so a body that lets go of the entry doesn't release it.
+func entries(d) {
+    for k in d {
+        d[k] = null
+        print(k, take())
+    }
+    print("end", take())
+}
+entries({a: make("a"), b: make("b")})
+func mapping() {
+    for k in Fresh() {
+        print(k, take())
+    }
+    print("end", take())
+}
+mapping()

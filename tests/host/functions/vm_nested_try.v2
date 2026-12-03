@@ -1,0 +1,93 @@
+// Compiled functions (INTERNALS 5.12): a finally is compiled again on each way out of its try, so
+// trys nested in finallys multiply the code. A function past the limit stays on the walker
+// (it used to wrap its scope and handler numbers: a crash, or errors sent to another try).
+
+func f(k) {
+    let out = []
+    try {
+        if k == 0 { throw "t0" }
+        out.push(0)
+    } catch (e) {
+        out.push("c0")
+    } finally {
+        try {
+            if k == 1 { throw "t1" }
+            out.push(1)
+        } catch (e) {
+            out.push("c1")
+        } finally {
+            try {
+                if k == 2 { throw "t2" }
+                out.push(2)
+            } catch (e) {
+                out.push("c2")
+            } finally {
+                try {
+                    if k == 3 { throw "t3" }
+                    out.push(3)
+                } catch (e) {
+                    out.push("c3")
+                } finally {
+                    try {
+                        if k == 4 { throw "t4" }
+                        out.push(4)
+                    } catch (e) {
+                        out.push("c4")
+                    } finally {
+                        try {
+                            if k == 5 { throw "t5" }
+                            out.push(5)
+                        } catch (e) {
+                            out.push("c5")
+                        } finally {
+                            try {
+                                if k == 6 { throw "t6" }
+                                out.push(6)
+                            } catch (e) {
+                                out.push("c6")
+                            } finally {
+                                try {
+                                    if k == 7 { throw "t7" }
+                                    out.push(7)
+                                } catch (e) {
+                                    out.push("c7")
+                                } finally {
+                                    try {
+                                        if k == 8 { throw "t8" }
+                                        out.push(8)
+                                    } catch (e) {
+                                        out.push("c8")
+                                    } finally {
+                                        try {
+                                            if k == 9 { throw "t9" }
+                                            out.push(9)
+                                        } catch (e) {
+                                            out.push("c9")
+                                        } finally {
+                                            try {
+                                                if k == 10 { throw "t10" }
+                                                out.push(10)
+                                            } catch (e) {
+                                                out.push("c10")
+                                            } finally {
+                                                out.push("deep")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+for k in range(12) {
+    try {
+        print(k, f(k))
+    } catch (e) {
+        print(k, e.message)
+    }
+}

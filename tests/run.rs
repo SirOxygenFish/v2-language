@@ -4586,6 +4586,23 @@ fn a_virtual_memory_limit_gets_a_smaller_interpreter_stack() {
     assert!(stderr.contains("a memory limit (ulimit -v) of 400 MB is set for this shell, and Node.js reserves about 1 GB as it starts: raise it"), "{stderr}");
 }
 
+#[test]
+fn a_function_with_very_many_trys_counts_right() {
+    // Phase 4.3 review: 33,000 trys in one function wrapped compiled code's handler numbers
+    // (errors went to another try's handler: a count of 232, not 33000). Such a function is now
+    // too big to compile and stays on the walker.
+    let home = TempHome::new();
+    let mut src = String::from("func f() {\n    let count = 0\n");
+    for i in 0..33_000 {
+        src.push_str(&format!("    try {{\n        if count == {i} {{ throw \"t\" }}\n    }} catch (e) {{\n        count += 1\n    }}\n"));
+    }
+    src.push_str("    return count\n}\nprint(f())\n");
+    std::fs::write(home.0.join("t.v2"), src).unwrap();
+    let out = v2_command(&home.0).arg("t.v2").current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "33000\n");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_long_expression_runs_under_a_memory_limit() {

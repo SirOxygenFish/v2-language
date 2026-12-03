@@ -194,7 +194,9 @@ pub(super) enum Op {
     /// `range`'s `n` arguments from `first` on (the call at `site`): its counting begins.
     IterRange { first: u16, n: u16, site: u32 },
     /// The next item into `a` (and `a + 1` for a second variable), the loop's own copies of
-    /// them into `keep ..` when the walker keeps some (5.8); none left: jump to `to`.
+    /// them into `keep ..` when the walker keeps some (5.8), and into `keep + 2` what the walker's
+    /// loop holds through the iteration besides (a dict entry's value, a worker's pair, with one
+    /// variable); none left: jump to `to`.
     IterNext { a: u16, keep: u16, two: bool, to: u32, site: u32 },
     /// The loop's iteration let go of.
     IterEnd,
@@ -1305,7 +1307,10 @@ impl Interp {
                     let StmtKind::For { iter: ForIter::Value(e), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("a for's site") };
                     match check!(site, self.iter_next(two, e.span)) {
                         None => pc = to as usize,
-                        Some((x, y, kept)) => {
+                        Some((x, y, kept, held)) => {
+                            if let Some(h) = held {
+                                self.put(base + keep as usize + 2, h);
+                            }
                             let scalar = |v: &Value| matches!(v, Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_));
                             if kept && !(scalar(&x) && y.as_ref().is_none_or(scalar)) {
                                 // The loop's own copies, let go of after the iteration's scope.
@@ -1617,9 +1622,10 @@ impl Interp {
     }
 
     /// The loop's next variables, as `exec_for_in` and `for_handle` make them: the first (and
-    /// the second, with `two`), and whether the walker keeps copies of them (`item_iteration`).
+    /// the second, with `two`), whether the walker keeps copies of them (`item_iteration`), and
+    /// what its loop holds besides until the iteration ends.
     #[allow(clippy::type_complexity)]
-    fn iter_next(&mut self, two: bool, at: Span) -> Exec<Option<(Value, Option<Value>, bool)>> {
+    fn iter_next(&mut self, two: bool, at: Span) -> Exec<Option<(Value, Option<Value>, bool, Option<Value>)>> {
         let pair = |a: Value, b: Value| if two { (a, Some(b)) } else { (b, None) };
         loop {
             let st = self.vm.iters.last_mut().expect("a loop");
@@ -1631,18 +1637,19 @@ impl Interp {
                     let (a, b) = pair(Value::Int(*i), Value::Int(*x as i64));
                     *i += 1;
                     *x += *step;
-                    return Ok(Some((a, b, false)));
+                    return Ok(Some((a, b, false, None)));
                 }
                 Iter::List { items, i } => {
                     let Some(x) = items.next() else { return Ok(None) };
                     let (a, b) = pair(Value::Int(*i), x);
                     *i += 1;
-                    return Ok(Some((a, b, true)));
+                    return Ok(Some((a, b, true, None)));
                 }
                 Iter::Dict { entries } => {
                     let Some((k, v)) = entries.next() else { return Ok(None) };
+                    // With one variable, `for (k, v) in entries` still holds the value.
                     let k = Value::Str(k.into());
-                    return Ok(Some(if two { (k, Some(v), true) } else { (k, None, true) }));
+                    return Ok(Some(if two { (k, Some(v), true, None) } else { (k, None, true, Some(v)) }));
                 }
                 Iter::Str { at, i } => {
                     let Value::Str(s) = &st.value else { unreachable!("a text's iteration") };
@@ -1651,14 +1658,14 @@ impl Interp {
                     let mut buf = [0u8; 4];
                     let (a, b) = pair(Value::Int(*i), Value::str(ch.encode_utf8(&mut buf)));
                     *i += 1;
-                    return Ok(Some((a, b, false)));
+                    return Ok(Some((a, b, false, None)));
                 }
                 Iter::Bytes { i } => {
                     let Value::Bytes(bytes) = &st.value else { unreachable!("bytes' iteration") };
                     let Some(&byte) = bytes.get(*i) else { return Ok(None) };
                     let (a, b) = pair(Value::Int(*i as i64), Value::Int(byte as i64));
                     *i += 1;
-                    return Ok(Some((a, b, false)));
+                    return Ok(Some((a, b, false, None)));
                 }
                 Iter::Handle { batch, it, done, .. } => match batch.next() {
                     Some(item) => item,
@@ -1677,7 +1684,8 @@ impl Interp {
             // A worker's item: a mapping gives [key, value] pairs (11.4).
             let st = self.vm.iters.last_mut().expect("a loop");
             let (Iter::Handle { mapping, index, .. }, Value::Handle(h)) = (&mut st.it, &st.value) else { unreachable!("a handle's iteration") };
-            let vars = if *mapping {
+            let mapped = *mapping;
+            let vars = if mapped {
                 let (k, v) = match &item {
                     Value::List(p) if p.borrow().len() == 2 => {
                         let p = p.borrow();
@@ -1689,14 +1697,15 @@ impl Interp {
                         return self.fail_at("ProtocolError", msg, at);
                     }
                 };
-                if two { (k, Some(v)) } else { (k, None) }
+                // The pair stays held, as `for_handle`'s `item`, until the iteration ends.
+                (k, two.then_some(v), Some(item))
             } else if two {
-                (Value::Int(*index), Some(item))
+                (Value::Int(*index), Some(item), None)
             } else {
-                (item, None)
+                (item, None, None)
             };
             *index += 1;
-            return Ok(Some((vars.0, vars.1, true)));
+            return Ok(Some((vars.0, vars.1, true, vars.2)));
         }
     }
 

@@ -154,6 +154,10 @@ const UNSUPPORTED_EXPR: Why = Why::Unsupported("an expression not compiled yet")
 /// Compiling recurses over the AST: a body nested past the stack guard's line where it is first
 /// called stays on the walker (5.12).
 const TOO_DEEP: Why = Why::Unsupported("nested too deeply to compile here");
+/// A body whose code would pass `MAX_OPS` (a finally is compiled again on each way out of its
+/// try, so trys nested in finallys multiply it) stays on the walker.
+const TOO_BIG: Why = Why::Unsupported("too big to compile");
+const MAX_OPS: usize = 1 << 16;
 
 impl<'a> Compiler<'a> {
     fn new(decl: &'a FuncDecl) -> Result<Compiler<'a>, Why> {
@@ -185,7 +189,7 @@ impl<'a> Compiler<'a> {
             label: 0,
         };
         // The function scope: its parameters declared on entry.
-        let id = c.add_scope(&decl.layout);
+        let id = c.add_scope(&decl.layout)?;
         let scope = c.open.last_mut().expect("just opened");
         for d in scope.declared.iter_mut().take(decl.params.len()) {
             *d = true;
@@ -194,13 +198,13 @@ impl<'a> Compiler<'a> {
         Ok(c)
     }
 
-    fn add_scope(&mut self, layout: &Layout) -> u16 {
-        let id = self.scopes.len() as u16;
+    fn add_scope(&mut self, layout: &Layout) -> Result<u16, Why> {
+        let id = u16::try_from(self.scopes.len()).map_err(|_| TOO_BIG)?;
         let first = self.next_local;
         self.next_local += layout.len() as u16;
         self.scopes.push((first, layout.clone(), vec![false; layout.len()]));
         self.open.push(Scope { id, first, declared: vec![false; layout.len()] });
-        id
+        Ok(id)
     }
 
     fn emit(&mut self, op: Op) -> usize {
@@ -377,6 +381,9 @@ impl<'a> Compiler<'a> {
     fn into(&mut self, e: &Expr, dst: u16) -> Result<(), Why> {
         if super::vm::stack_too_deep() {
             return Err(TOO_DEEP);
+        }
+        if self.ops.len() > MAX_OPS {
+            return Err(TOO_BIG);
         }
         match &e.kind {
             ExprKind::Int(n) => {
@@ -811,7 +818,7 @@ impl<'a> Compiler<'a> {
     fn body(&mut self, b: &Body) -> Result<(), Why> {
         match &b.layout {
             Some(layout) => {
-                let s = self.open_scope(layout);
+                let s = self.open_scope(layout)?;
                 self.stmts(&b.stmts)?;
                 self.close_scope(s);
             }
@@ -820,11 +827,11 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
-    fn open_scope(&mut self, layout: &Layout) -> u16 {
-        let s = self.add_scope(layout);
+    fn open_scope(&mut self, layout: &Layout) -> Result<u16, Why> {
+        let s = self.add_scope(layout)?;
         self.emit(Op::Enter { scope: s });
         self.live.push(Live::Scope(s));
-        s
+        Ok(s)
     }
 
     fn close_scope(&mut self, s: u16) {
@@ -909,14 +916,17 @@ impl<'a> Compiler<'a> {
         r
     }
 
-    fn handler(&mut self, r: u16) -> u16 {
+    fn handler(&mut self, r: u16) -> Result<u16, Why> {
         self.handlers.push((0, r));
-        (self.handlers.len() - 1) as u16
+        u16::try_from(self.handlers.len() - 1).map_err(|_| TOO_BIG)
     }
 
     fn stmt(&mut self, s: &Stmt) -> Result<(), Why> {
         if super::vm::stack_too_deep() {
             return Err(TOO_DEEP);
+        }
+        if self.ops.len() > MAX_OPS {
+            return Err(TOO_BIG);
         }
         match &s.kind {
             StmtKind::Expr(e) => {
@@ -1060,7 +1070,7 @@ impl<'a> Compiler<'a> {
                 let top = self.here();
                 let exit = self.jump_unless(cond)?;
                 let outer = self.live.len();
-                let scope = body.layout.as_ref().map(|l| self.open_scope(l));
+                let scope = body.layout.as_ref().map(|l| self.open_scope(l)).transpose()?;
                 self.loops.push(Loop { outer, body: self.live.len(), breaks: Vec::new(), continues: Vec::new() });
                 self.stmts(&body.stmts)?;
                 let lp = self.loops.pop().expect("this loop");
@@ -1087,7 +1097,7 @@ impl<'a> Compiler<'a> {
                 let top = self.emit(Op::LoopLt { i: lo, end: hi, to: 0 });
                 let layout = body.layout.as_ref().ok_or(Why::Unsupported("a for body without a frame"))?;
                 let outer = self.live.len();
-                let scope = self.open_scope(layout);
+                let scope = self.open_scope(layout)?;
                 let var = self.declare(first, false);
                 self.emit(Op::DeclareInt { r: var, from: lo });
                 self.loops.push(Loop { outer, body: self.live.len(), breaks: Vec::new(), continues: Vec::new() });
@@ -1161,13 +1171,14 @@ impl<'a> Compiler<'a> {
                 self.alloc()?;
                 let keep = self.alloc()?;
                 self.alloc()?;
+                self.alloc()?;
                 let two = second.is_some();
                 let top = self.here();
                 let site = self.site(e.span, Node::Stmt(s));
                 let next = self.emit(Op::IterNext { a, keep, two, to: 0, site });
                 let outer = self.live.len();
-                self.live.push(Live::Kept { first: keep, n: if two { 2 } else { 1 } });
-                let scope = self.open_scope(layout);
+                self.live.push(Live::Kept { first: keep, n: 3 });
+                let scope = self.open_scope(layout)?;
                 let r = self.declare(first, false);
                 self.emit(Op::Declare { r, src: a });
                 if let Some(n) = second {
@@ -1179,9 +1190,8 @@ impl<'a> Compiler<'a> {
                 let lp = self.loops.pop().expect("this loop");
                 let cont = self.here();
                 self.close_scope(scope);
-                self.emit(Op::Clear { r: keep });
-                if two {
-                    self.emit(Op::Clear { r: keep + 1 });
+                for k in keep..keep + 3 {
+                    self.emit(Op::Clear { r: k });
                 }
                 self.pop_live();
                 self.emit(Op::Jump { to: top });
@@ -1251,7 +1261,7 @@ impl<'a> Compiler<'a> {
                 let perr = self.alloc()?;
                 let fin = finally.as_ref().map(|b| b as *const Body);
                 let level = |c: &Self, handler| Live::Try { handler, finally: fin, open: c.open.len() as u16, loops: c.loops.len() as u16, next_local: c.next_local };
-                let h_body = self.handler(perr);
+                let h_body = self.handler(perr)?;
                 self.live.push(level(self, h_body));
                 self.body(body)?;
                 self.pop_live();
@@ -1266,20 +1276,30 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::StopIfInterrupted);
                 if let Some((name, cbody)) = catch {
                     let layout = cbody.layout.as_ref().ok_or(Why::Unsupported("a catch body without a frame"))?;
-                    // The catch body's own errors and early exits: the error it caught goes,
-                    // then its scope, then the finally runs.
-                    let h_catch = self.handler(perr);
+                    // The catch body's own errors and early exits: the error it caught goes, then
+                    // its scope (with the name's copy), then the finally runs. Without a name,
+                    // `exec_try`'s copy of the error is let go of after the scope.
+                    let h_catch = self.handler(perr)?;
                     self.live.push(level(self, h_catch));
-                    let scope = self.open_scope(layout);
+                    if name.is_none() {
+                        self.live.push(Live::Temp(perr));
+                    }
+                    let scope = self.open_scope(layout)?;
                     if let Some(n) = name {
                         let r = self.declare(n, false);
                         self.emit(Op::Dup { dst: r, src: perr });
+                        self.live.push(Live::Temp(perr));
                     }
-                    self.live.push(Live::Temp(perr));
                     self.stmts(&cbody.stmts)?;
-                    self.pop_live();
-                    self.emit(Op::Clear { r: perr });
-                    self.close_scope(scope);
+                    if name.is_some() {
+                        self.pop_live();
+                        self.emit(Op::Clear { r: perr });
+                        self.close_scope(scope);
+                    } else {
+                        self.close_scope(scope);
+                        self.pop_live();
+                        self.emit(Op::Clear { r: perr });
+                    }
                     self.pop_live();
                     self.emit(Op::StopIfInterrupted);
                     if let Some(f) = finally {
@@ -1454,7 +1474,7 @@ mod tests {
     }
 
     /// ROADMAP 4.3: every function in the tests and the benchmarks that needs no heap frame
-    /// compiles (nothing is left to the walker as `Unsupported`).
+    /// compiles (nothing is left to the walker as `Unsupported` but a body too big on purpose).
     #[test]
     fn every_function_that_can_compile_does() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1482,7 +1502,8 @@ mod tests {
             for d in decls {
                 match compile(d) {
                     Ok(_) => compiled += 1,
-                    Err(Why::Ineligible) => {}
+                    // Needs a heap frame, or past the size limit on purpose (vm_nested_try.v2).
+                    Err(Why::Ineligible) | Err(TOO_BIG) => {}
                     Err(Why::Unsupported(what)) => left.push(format!("{} line {}: {what}", p.display(), d.span.line)),
                 }
             }

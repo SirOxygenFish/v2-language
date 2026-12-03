@@ -4,6 +4,8 @@ exits, try/catch/finally, errors caught and uncaught, uses before a `let`, and v
 release order shows. Each program is deterministic and stops quickly.
 
     python3 bench/gen.py SEED          # print one program
+    python3 bench/gen.py SEED --py     # one whose values include Python objects that log their
+                                       # release (__del__), printed after each top-level statement
 """
 import random
 import sys
@@ -13,8 +15,9 @@ CMP_OPS = ["<", "<=", ">", ">=", "==", "!="]
 
 
 class Gen:
-    def __init__(self, seed):
+    def __init__(self, seed, py=False):
         self.r = random.Random(seed)
+        self.py = py
         self.funcs = []  # (name, nparams, defaults)
         self.depth = 0
         self.counter = 0
@@ -82,6 +85,8 @@ class Gen:
         if k < 0.88:
             return f"str({self.int_expr(ints, d + 1)}) + \"!\""
         if k < 0.92:
+            if self.py and r.random() < 0.6:
+                return f'make("h{self.name("")}")'
             return "null"
         if k < 0.96:
             return f"({r.choice(['null', '1', 'x0' if 'x0' in ints else '2'])} ?? {self.int_expr(ints, d + 1)})"
@@ -193,7 +198,7 @@ class Gen:
         return lines
 
     def program(self):
-        out = []
+        out = PY_PRELUDE.splitlines() if self.py else []
         for _ in range(self.r.randint(2, 5)):
             out += self.function()
         ints = []
@@ -203,18 +208,44 @@ class Gen:
             if self.chance(0.7) and not lines[0].startswith("let "):
                 lines = ["try {"] + ["    " + l for l in lines] + ["} catch (e) {", "    print(e.type, e.message, e.line)", "}"]
             out += lines
+            if self.py:
+                out.append("print(take())")
         for _ in range(self.r.randint(2, 6)):
             call = self.call(ints, 0)
             if self.chance(0.85):
                 out += ["try {", f"    print({call})", "} catch (e) {", "    print(e.type, e.message, e.line, len(e.trace))", "}"]
             else:
                 out += [f"print({call})"]
+            if self.py:
+                out.append("print(take())")
         return "\n".join(out) + "\n"
 
 
-def program(seed):
-    return Gen(seed).program()
+# Python objects whose release shows (INTERNALS 5.1): `make` gives one, `take` the names of
+# those released since its last call.
+PY_PRELUDE = """@py tr {
+    log = []
+    class Obj:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            log.append(self.name)
+        def __repr__(self):
+            return "obj " + self.name
+    def make(name):
+        return Obj(name)
+    def take():
+        out = list(log)
+        log.clear()
+        return out
+    @export { make, take }
+}
+@import { make, take } from tr"""
+
+
+def program(seed, py=False):
+    return Gen(seed, py).program()
 
 
 if __name__ == "__main__":
-    print(program(int(sys.argv[1]) if len(sys.argv) > 1 else 1), end="")
+    print(program(int(sys.argv[1]) if len(sys.argv) > 1 else 1, "--py" in sys.argv), end="")

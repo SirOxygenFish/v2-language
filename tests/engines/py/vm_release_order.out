@@ -4,17 +4,17 @@ TypeError
 ["neg", "z"]
 TypeError
 ["arg", "inner", "middle"]
-NameError 92
+NameError 101
 ["named", "p", "held"]
-TypeError 95
+TypeError 104
 ["p", "held"]
-ArityError 98
+ArityError 107
 ["x", "p", "held"]
-NameError 100
+NameError 109
 ["p", "s1", "s2", "held"]
 ["inner", "a", "b", "c", "held"]
 ["inner", "a", "b", "c", "held"]
-ValueError 124
+ValueError 133
 ["inner", "a", "b", "c", "held"]
 ["inner", "inner", "inner", "a", "b", "c", "held"]
 2 ["g0", "g1"]
@@ -22,3 +22,13 @@ Y
 ["inner", "catch", "fin", "held"]
 ["inner", "fin", "held", "ret"]
 ["inner", "fin", "held"]
+["catch local", "error data"]
+F
+["catch local", "error data"]
+["catch local", "error data"]
+a []
+b ["a"]
+end ["b"]
+a []
+b ["value a"]
+end ["value b"]
