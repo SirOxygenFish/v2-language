@@ -36,6 +36,17 @@ pub(super) fn compile(decl: &FuncDecl) -> Result<Code, Why> {
     c.finish()
 }
 
+/// A loop in walked code (a `while` or `for`, the top level's or a walked function's), compiled
+/// as a region (5.12): its scopes in registers, the frame it is in its outer frames, a `return`
+/// in it leaving as the walker's `Flow::Return`.
+pub(super) fn compile_region(s: &Stmt) -> Result<Code, Why> {
+    let mut c = Compiler::with(need_stmt(s), 0)?;
+    c.region = true;
+    c.stmt(s)?;
+    c.emit(Op::RetNull);
+    c.finish()
+}
+
 /// Whether an expression makes a function or holds a block: something a heap frame must serve.
 fn holds_expr(e: &Expr) -> bool {
     // Too deep to look at here: treated as holding one (the walker runs the function).
@@ -106,6 +117,8 @@ enum Live {
     /// A method call: its object in `o`, its target found, `n` of its arguments evaluated
     /// (`npos` positional ones first).
     Method { o: u16, n: u16, npos: u16 },
+    /// A call with named arguments: its callee in `f`, prepared, `n` arguments evaluated.
+    CallNamed { f: u16, n: u16, npos: u16 },
     /// A dict literal's map, an f-string's text.
     Dict,
     FStr,
@@ -129,8 +142,11 @@ struct Loop {
     continues: Vec<usize>,
 }
 
-struct Compiler<'a> {
-    decl: &'a FuncDecl,
+struct Compiler {
+    /// The function scope's registers (none for a loop region).
+    fn_len: u16,
+    /// A loop region (`compile_region`): `return` leaves it as a flow for the walker.
+    region: bool,
     ops: Vec<Op>,
     sites: Vec<Site>,
     plans: Vec<Box<[Undo]>>,
@@ -161,18 +177,31 @@ const TOO_DEEP: Why = Why::Unsupported("nested too deeply to compile here");
 const TOO_BIG: Why = Why::Unsupported("too big to compile");
 const MAX_OPS: usize = 1 << 16;
 
-impl<'a> Compiler<'a> {
-    fn new(decl: &'a FuncDecl) -> Result<Compiler<'a>, Why> {
+impl Compiler {
+    fn new(decl: &FuncDecl) -> Result<Compiler, Why> {
         let below = match &decl.body {
             FuncBody::Block(b) => need_stmts(&b.stmts),
             FuncBody::Expr(_) => 0,
         };
-        let nlocals = decl.layout.len() + below;
+        let fn_len = u16::try_from(decl.layout.len()).map_err(|_| Why::Unsupported("too many locals"))?;
+        let mut c = Compiler::with(decl.layout.len() + below, fn_len)?;
+        // The function scope: its parameters declared on entry.
+        c.add_scope(&decl.layout)?;
+        let scope = c.open.last_mut().expect("just opened");
+        for d in scope.declared.iter_mut().take(decl.params.len()) {
+            *d = true;
+        }
+        Ok(c)
+    }
+
+    /// A compiler for `nlocals` registers of scopes, the first `fn_len` the function's own.
+    fn with(nlocals: usize, fn_len: u16) -> Result<Compiler, Why> {
         if nlocals > 30_000 {
             return Err(Why::Unsupported("too many locals"));
         }
-        let mut c = Compiler {
-            decl,
+        Ok(Compiler {
+            fn_len,
+            region: false,
             ops: Vec::new(),
             sites: Vec::new(),
             plans: Vec::new(),
@@ -190,15 +219,7 @@ impl<'a> Compiler<'a> {
             max_temp: nlocals as u16,
             label: 0,
             loops_seen: false,
-        };
-        // The function scope: its parameters declared on entry.
-        let id = c.add_scope(&decl.layout)?;
-        let scope = c.open.last_mut().expect("just opened");
-        for d in scope.declared.iter_mut().take(decl.params.len()) {
-            *d = true;
-        }
-        let _ = id;
-        Ok(c)
+        })
     }
 
     fn add_scope(&mut self, layout: &Layout) -> Result<u16, Why> {
@@ -258,6 +279,13 @@ impl<'a> Compiler<'a> {
                     }
                     plan.push(Undo::Method);
                     plan.push(Undo::Clear(o));
+                }
+                Live::CallNamed { f, n, npos } => {
+                    if n > 0 {
+                        plan.push(Undo::ArgsNamed { first: f + 1, npos, n });
+                    }
+                    plan.push(Undo::PrepMade);
+                    plan.push(Undo::Clear(f));
                 }
                 Live::Dict => plan.push(Undo::Dict),
                 Live::FStr => plan.push(Undo::FStr),
@@ -344,7 +372,7 @@ impl<'a> Compiler<'a> {
     fn fn_local(&self, e: &Expr) -> Option<u16> {
         match &e.kind {
             ExprKind::Name(_, loc) => match self.place(*loc) {
-                Place::Reg(r) if r < self.decl.layout.len() as u16 => Some(r),
+                Place::Reg(r) if r < self.fn_len => Some(r),
                 _ => None,
             },
             _ => None,
@@ -689,8 +717,30 @@ impl<'a> Compiler<'a> {
                     }
                 };
                 self.next_temp = dst + 1;
+                if npos != argc && !spread {
+                    // Named arguments: in registers, as positional ones are.
+                    self.live.push(Live::Temp(dst));
+                    let site = self.site(at, Node::Expr(e));
+                    self.emit(Op::PrepNamed { f: dst, site });
+                    self.pop_live();
+                    self.live.push(Live::CallNamed { f: dst, n: 0, npos });
+                    for (i, a) in args.iter().enumerate() {
+                        let (Arg::Pos(x) | Arg::Named(_, x)) = a else { unreachable!("no spread here") };
+                        let t = self.value(x)?;
+                        debug_assert_eq!(t, dst + 1 + i as u16);
+                        self.pop_live();
+                        if let Some(Live::CallNamed { n, .. }) = self.live.last_mut() {
+                            *n += 1;
+                        }
+                    }
+                    self.pop_live();
+                    let site = self.site(at, Node::Expr(e));
+                    self.emit(Op::CallNamed { dst, f: dst, argc, npos, site });
+                    self.next_temp = dst + 1;
+                    return Ok(());
+                }
                 if npos != argc {
-                    // Named or spread arguments: gathered as `args` gathers them.
+                    // Spread arguments: gathered as `args` gathers them.
                     self.live.push(Live::Temp(dst));
                     let site = self.site(at, Node::Expr(e));
                     self.emit(Op::PrepArgs { f: dst, site });
@@ -892,7 +942,7 @@ impl<'a> Compiler<'a> {
                         self.emit(Op::Clear { r: first + k });
                     }
                 }
-                Live::Call { .. } | Live::Items { .. } | Live::Method { .. } | Live::Dict | Live::FStr | Live::Args { .. } | Live::MethodArgs { .. } => unreachable!("no expression is live between statements"),
+                Live::Call { .. } | Live::CallNamed { .. } | Live::Items { .. } | Live::Method { .. } | Live::Dict | Live::FStr | Live::Args { .. } | Live::MethodArgs { .. } => unreachable!("no expression is live between statements"),
             }
         }
         Ok(())
@@ -996,13 +1046,30 @@ impl<'a> Compiler<'a> {
                     let site = self.site(s.span, Node::Stmt(s));
                     self.emit(Op::CompoundEnvI { op: *op, hops, index, imm: Self::imm(value).expect("checked"), site });
                 }
-                Place::Env { hops, index } if matches!(&value.kind, ExprKind::Name(_, l) if matches!(self.place(*l), Place::Reg(_))) => {
+                Place::Env { hops, index } if matches!(&value.kind, ExprKind::Name(_, l) if matches!(self.place(*l), Place::Reg(_) | Place::Env { .. })) => {
                     let ExprKind::Name(_, l) = &value.kind else { unreachable!("checked") };
-                    let Place::Reg(rhs) = self.place(*l) else { unreachable!("checked") };
                     let site = self.site(s.span, Node::Stmt(s));
-                    self.emit(Op::CompoundEnvR { op: *op, hops, index, rhs, site });
+                    match self.place(*l) {
+                        Place::Reg(rhs) => self.emit(Op::CompoundEnvR { op: *op, hops, index, rhs, site }),
+                        Place::Env { hops: rh, index: ri } => self.emit(Op::CompoundEnvN { op: *op, hops, index, rh, ri, site }),
+                        _ => unreachable!("checked"),
+                    };
                 }
-                // An outer name, a constant, a name by name: as the walker runs the statement.
+                Place::Env { hops, index } => {
+                    // `compound_slot`: the old value, the right side, the store.
+                    let o = self.alloc()?;
+                    let site = self.site(s.span, Node::Stmt(s));
+                    self.emit(Op::CompoundOld { dst: o, hops, index, site });
+                    self.live.push(Live::Temp(o));
+                    let t = self.value(value)?;
+                    debug_assert_eq!(t, o + 1);
+                    self.pop_live();
+                    self.pop_live();
+                    let site = self.site(s.span, Node::Stmt(s));
+                    self.emit(Op::CompoundStore { old: o, hops, index, site });
+                    self.next_temp = o;
+                }
+                // A builtin or a name by name: as the walker runs the statement.
                 _ => {
                     let site = self.site(s.span, Node::Stmt(s));
                     self.emit(Op::WalkerStmt { site });
@@ -1230,6 +1297,14 @@ impl<'a> Compiler<'a> {
                     self.pop_live();
                 }
                 self.cleanup_to(0, t)?;
+                if self.region {
+                    // Out of the loop as the walker's return, to the walker running it.
+                    self.emit(Op::ReturnOut { src: t.unwrap_or(NONE) });
+                    if let Some(src) = t {
+                        self.next_temp = src;
+                    }
+                    return Ok(());
+                }
                 match t {
                     Some(src) => {
                         self.emit(Op::Ret { src });
@@ -1379,7 +1454,7 @@ impl<'a> Compiler<'a> {
             scopes,
             nregs,
             nlocals: self.nlocals,
-            fn_scope_len: self.decl.layout.len() as u16,
+            fn_scope_len: self.fn_len,
             loops: self.loops_seen,
         })
     }
@@ -1389,6 +1464,26 @@ impl<'a> Compiler<'a> {
 mod tests {
     use super::*;
     use crate::syntax::ast::{FuncBody, FuncDecl};
+
+    /// The loops at any depth, each a region if the walker reaches it (4.5).
+    fn loops_in_stmt<'a>(s: &'a Stmt, out: &mut Vec<&'a Stmt>) {
+        let bodies: Vec<&Body> = match &s.kind {
+            StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
+                out.push(s);
+                vec![body]
+            }
+            StmtKind::If { arms, else_ } => arms.iter().map(|(_, b)| b).chain(else_.iter()).collect(),
+            StmtKind::Try { body, catch, finally } => std::iter::once(body).chain(catch.iter().map(|(_, b)| b)).chain(finally.iter()).collect(),
+            StmtKind::Func(d) => match &d.body {
+                FuncBody::Block(b) => vec![b],
+                FuncBody::Expr(_) => vec![],
+            },
+            _ => vec![],
+        };
+        for b in bodies {
+            b.stmts.iter().for_each(|s| loops_in_stmt(s, out));
+        }
+    }
 
     fn funcs_in_stmt<'a>(s: &'a Stmt, out: &mut Vec<&'a FuncDecl>) {
         match &s.kind {
@@ -1504,6 +1599,15 @@ mod tests {
             let Ok(text) = std::fs::read_to_string(p) else { continue };
             // A file the parser refuses (a test of a parse error) has no functions to compile.
             let Ok(program) = crate::syntax::parser::parse_str(&text) else { continue };
+            let mut loops = Vec::new();
+            program.iter().for_each(|s| loops_in_stmt(s, &mut loops));
+            for s in loops {
+                match compile_region(s) {
+                    Ok(_) => compiled += 1,
+                    Err(Why::Ineligible) | Err(TOO_BIG) => {}
+                    Err(Why::Unsupported(what)) => left.push(format!("{} line {}: a loop: {what}", p.display(), s.span.line)),
+                }
+            }
             let mut decls = Vec::new();
             program.iter().for_each(|s| funcs_in_stmt(s, &mut decls));
             for d in decls {

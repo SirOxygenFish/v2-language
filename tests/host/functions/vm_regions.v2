@@ -1,0 +1,94 @@
+// A loop in walked code (the top level, a function that makes closures) runs as compiled code
+// with the frame it is in as its outer frame (INTERNALS 5.12): its variables stay that frame's,
+// read and written where the walker would, a function called from the loop sees them, and a
+// return leaves the walked function as the walker's return.
+
+let total = 0
+let label = ""
+let xs = [1, 2, 3]
+for x in xs {
+    total += x
+    label += str(x)
+}
+print(total, label)
+
+let i = 0
+while i < 5 {
+    i += 1
+    if i == 2 {
+        continue
+    }
+    if i == 4 {
+        break
+    }
+    total = total + i * 10
+}
+print(i, total)
+
+// A function called from the loop changes what the loop reads.
+let count = 0
+func bump() {
+    count += 100
+    return count
+}
+for j in 0..3 {
+    count += 1
+    print(j, bump(), count)
+}
+
+for k, v in {a: 1, b: 2} {
+    try {
+        if v == 2 {
+            throw error("E", k)
+        }
+        print(k)
+    } catch (e) {
+        print("caught", e.message, e.line)
+    } finally {
+        print("fin", k)
+    }
+}
+
+// A loop inside a function the walker runs (it makes a closure): a return in the loop.
+func finder(items, wanted) {
+    let check = func(x) => x == wanted
+    for idx, item in items {
+        if check(item) {
+            return idx
+        }
+    }
+    let n = 0
+    while true {
+        n += 1
+        if n > 3 {
+            return -n
+        }
+    }
+}
+print(finder(["a", "b", "c"], "b"), finder(["a"], "z"))
+
+// Constants and names declared later, by name.
+const limit = 3
+let seen = []
+for n in 0..10 {
+    if n >= limit {
+        break
+    }
+    seen.push(n)
+}
+print(seen)
+try {
+    for n in 0..2 {
+        limit += 1
+    }
+} catch (e) {
+    print(e.type, e.message, e.line)
+}
+try {
+    for n in 0..2 {
+        later += n
+    }
+} catch (e) {
+    print(e.type, e.message, e.line)
+}
+let later = 0

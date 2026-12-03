@@ -1,0 +1,13 @@
+6 123
+4 46
+0 101 101
+1 202 202
+2 303 303
+a
+fin a
+caught b 42
+fin b
+1 -4
+[0, 1, 2]
+TypeError cannot assign to constant 'limit' 82
+NameError 'later' is used before its let on line 94 89

@@ -209,6 +209,11 @@ pub fn write(env: &Env, hops: u32, index: u32, value: Value) -> Result<(), Write
 pub fn write_int(env: &Env, hops: u32, index: u32, n: i64) -> Result<(), WriteError> {
     match &mut frame_at(env, hops).slots.borrow_mut()[index as usize] {
         Some(slot) if slot.is_const => Err(WriteError::Const),
+        // An int over an int, in place: nothing to drop.
+        Some(Slot { value: Value::Int(p), .. }) => {
+            *p = n;
+            Ok(())
+        }
         Some(slot) => {
             let old = std::mem::replace(&mut slot.value, Value::Int(n));
             drop(old);

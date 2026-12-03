@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 2 (compiled blocks and native libraries) is done on Linux: 2.1-2.6 and 2.7's sweep, each milestone reviewed, native calls made faster and compiled errors easier to read; Phase 3 (custom engines) was done ahead of it |
-| **Next task** | Phase 4, the bytecode VM (I said go 2026-12-03): 4.1, the 4.2 spike (gate passed) and 4.3 (everything a no-frame function can hold) are done; 4.4 (speed) next, then 4.5 (loop regions). Then 2.7's platform step when I say go. A release waits for my OK (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
-| **Last update** | 2026-12-03: Phase 4.3 done and reviewed (progress log) |
+| **Next task** | Phase 4 (the bytecode VM) is done on Linux (2026-12-03): 4.1-4.5, each reviewed. Next: its platform step and Phase 2's (2.7) when I say go; a release waits for my OK. Then 2.7's platform step when I say go. A release waits for my OK (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
+| **Last update** | 2026-12-03: Phase 4 done on Linux (progress log) |
 
 ## Rules
 
@@ -495,18 +495,22 @@ behavior unchanged byte for byte (INTERNALS 0.1, 5.12). Linux during the phase.
   release) and every test file agree both ways; the review's 4 confirmed findings fixed
 
 ### 4.4 Speed
-- [ ] The hot paths specialized; benchmarks against Python 3.14 recorded
+- [x] The hot paths specialized; benchmarks against Python 3.14 recorded
 - **Done when:** no benchmark slower than before, peak memory not higher
-- **So far (2026-12-03), release, best of 8, interleaved, before → now (Python 3.14):** fib 514 →
-  240 ms (160), primes 167 → 46 (99.5), errors 360 → 278 (245), loop 235 → 237 (492), while 194 →
-  192 (698), calls 237 → 236 (146), closures 225 → 226 (81), dicts 167 → 167 (81), strings 156 →
-  157 (287), lists 144 → 146 (81); peak memory the same or lower (lists 42 → 39 MB). Not done:
-  lists is 1-2% slower (1% more instructions, from inlining moved by the helpers split out of the
-  walker); its loops are top-level code, which 4.5 compiles
+- **Done 2026-12-03** (with 4.5's regions; release, best of 8, interleaved, before → now, Python
+  3.14 in brackets): fib 513 → 245 ms (160), primes 168 → 48 (99.5), loop 236 → 182 (492), while
+  194 → 141 (698), calls 236 → 180 (146), closures 225 → 212 (81), lists 144 → 126 (81), dicts 166
+  → 135 (81), strings 156 → 127 (287), errors 358 → 199 (245). Peak memory the same within 0.2 MB
+  (the binary is a little bigger), lists 42.7 → 40.0 MB, a 9,000-deep recursion 16.2 → 12.4 MB.
+  Still slower than Python: calls of tiny functions, closures, lists, dicts (their costs are
+  hashing, allocation and the collector, not dispatch, as the plan said)
 
 ### 4.5 Loop regions
-- [ ] Loops in walked code (top level included) whose body is eligible compiled with the outer frame
+- [x] Loops in walked code (top level included) whose body is eligible compiled with the outer frame
 - **Done when:** as 4.3
+- **Done 2026-12-03:** every loop in `tests/` and `bench/` that needs no heap frame compiles as a
+  region (the unit test); every test file and 8,000 generated programs (2,000 logging Python
+  objects' release) agree both ways
 
 ---
 
@@ -633,3 +637,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-03 | Review of the spike (two finders, a refuter each; 3 confirmed, fixed with tests that fail without the fix): a compiled function called from another compiled function read its call sites from the outer function's table when its callee wasn't a function (a macro's `code` meant the loop's entry code), so `x(1)` on an int crashed (exit 101) or reported another call's error; a failing unary minus released its operand after the enclosing scopes, not before (`@py`'s `__del__` order); and compiling a 6,000-term sum overflowed a 16 MiB stack (`ulimit -v` 200 MB) where the walker runs it, so compiling now stops at the stack guard's line and leaves such a body to the walker. Rejected: in debug builds, mixed walker and compiled recursion meets the stack guard before 10,000 calls (frame sizes, which 5.9 leaves to the build). The finders also ran about 4,000 generated programs of their own with Python handles logging their release: no other difference. New tests: `vm_calls.v2` (more), `engines/py/vm_release_order.v2`, `a_long_expression_runs_under_a_memory_limit` |
 | 2026-12-03 | Phase 4.3: compiled functions hold everything a function without closures can: list and dict literals, f-strings, members, indexing, slices, `?.`, method calls, named, default and spread arguments, `for` over lists, dicts, texts, bytes, workers' iterators and `range(…)`, `try`/`catch`/`finally`, and assignments to members, indexes, outer names and constants. Each takes the walker's own step helpers (split out of `chain`, `assign`, `fstring`, `direct_call_named` and `exec_for_in`, behavior unchanged) so messages, hints and release order stay theirs; values in the making wait on side stacks (method targets, dict maps, f-string texts, gathered arguments, iterations); an error in a `try` unwinds to its catch entry and resumes at the handler; `break`, `continue` and `return` leaving a `try` run a copy of its finally compiled on that path; a rare statement (an assignment by name) runs on the walker with the window's scopes lent as frames. `V2_TEST_VM_WHY` (debug) says why a function stays on the walker; `bench/gen.py --py` writes programs whose Python objects log their release. Checked: a unit test compiling every function in `tests/` and `bench/`; `bench/diff.py` on every test file and 11,000 generated programs (3,000 logging release order) with no difference, both ways. Review (two finders, a refuter each; 4 confirmed, fixed with tests that fail without the fix): a catch without a name released the caught error before its scope (the walker's copy outlives it); `for k in d` and `for k in mapping` let go of each entry's value (a worker's pair) before the iteration, not after; and a finally compiled on every path multiplied the code of trys nested in finallys until scope and handler numbers wrapped (a crash, or errors sent to another try): a body past 65,536 ops now stays on the walker. New tests: `vm_values`, `vm_loops`, `vm_try`, `vm_assign`, `vm_nested_try`, more of `engines/py/vm_release_order`, `a_function_with_very_many_trys_counts_right` |
 | 2026-12-03 | Phase 4.4, first round. The walker's other call paths (named arguments, defaults, `call_value`'s callbacks) run a compiled body that loops in a window holding the frame's values, moved back before the walker leaves the frame; a short body stays walked (moving its values cost more: calls 237 → 265 ms when every body went). Two more store-forwarding stalls gone: a value returned out of the dispatch loop to the walker, and an int written to an outer frame (a tiny function reading and writing a module variable: 1.42G → 1.09G cycles, the walker's 1.16G). Benchmarks in 4.4's box: function code 2-3.6x faster, top-level loops unchanged (4.5's), lists 1-2% slower; peak memory the same or lower. No difference on every test file and 2,500 generated programs, both ways |
+| 2026-12-03 | Phase 4.4 and 4.5. Loop regions: a `while` or `for` the walker reaches (the top level's, or in a function it runs) whose loop needs no heap frame compiles once as a region, its scopes in registers and the frame it is in its outer frame; a `return` in it leaves as the walker's. `op=` on an outer name takes the walker's fast path (an int in place) or does what `compound_slot` does natively (the old value, the right side, the store), where it first ran the statement on the walker with lent scopes: that had made `while` 1.5x slower than the walker. Calls with named arguments keep them in registers and go straight into the parameters on `direct_call_named`'s path (gathering them in vectors had made `calls` 1.2x slower). More store-forwarding stalls gone: an int written over an int in a frame, a value returned to the walker. Every benchmark is now faster than before Phase 4 (numbers in 4.4's box); peak memory the same or lower. Checked: the unit test (every loop compiles as a region too); every test file and 12,000 generated programs (2,800 logging release order) agree both ways. Review of 4.4 and 4.5 (two finders, a refuter each; about 12,700 programs of their own, collector pacing included): no behavior difference; one confirmed finding, INTERNALS 5.12's text on `op=` left stale, fixed. A finder noticed, in the walker alone, that when a collection fires can vary between runs when handles sit in remembered frames (counted once by address); not a Phase 4 matter, noted |

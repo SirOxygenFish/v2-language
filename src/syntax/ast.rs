@@ -90,6 +90,9 @@ pub struct Body {
     /// A loop body nothing in which can keep its frame (no function, engine block or import at
     /// any depth): its iterations can share one frame, emptied after each (5.6).
     pub reusable: bool,
+    /// A loop's body: the whole loop's register code, compiled the first time the walker reaches
+    /// it; `None` when the walker runs it (INTERNALS 5.12).
+    pub region: std::cell::OnceCell<Option<Box<crate::runtime::interp::vm::Code>>>,
     #[allow(dead_code)]
     pub span: Span,
 }

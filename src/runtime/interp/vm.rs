@@ -28,7 +28,8 @@ pub struct Code {
     pub(super) nregs: u16,
     /// Registers below are locals (read by copy), the rest temporaries (read by move).
     pub(super) nlocals: u16,
-    /// The function scope's registers (its layout): what the call leaves (5.12).
+    /// The function scope's registers (its layout): what the call leaves (5.12); none for a
+    /// loop region.
     pub(super) fn_scope_len: u16,
     /// Whether the body loops: only then does running it from a walker's frame (`run_in_frame`)
     /// pay for moving the frame's values.
@@ -109,6 +110,8 @@ pub(super) enum Undo {
     /// A call's arguments so far as `args` holds them: the named ones (from `npos` on) dropped
     /// first, then the positional ones, each in order (its two vectors, the later first).
     ArgsNamed { first: u16, npos: u16, n: u16 },
+    /// A call's preparation, always made (`PrepNamed`).
+    PrepMade,
     /// A method call's target, popped (`Vm.methods`).
     Method,
     /// A dict literal's map so far, popped and dropped (`Vm.dicts`).
@@ -181,6 +184,12 @@ pub(super) enum Op {
     /// or not exactly a closure's parameters): the callee in `f` checked, the gathering begun
     /// (`Vm.args`, with a settled import's target, as `direct_call` holds it).
     PrepArgs { f: u16, site: u32 },
+    /// A call with named arguments (no spread): the callee in `f` checked and prepared as
+    /// `direct_call` does before evaluating them (a settled import's target held).
+    PrepNamed { f: u16, site: u32 },
+    /// Its `argc` arguments in `f + 1 ..`, `npos` positional then named: `direct_call_named`'s
+    /// path when it applies (the arguments straight into their parameters), else `call_value`.
+    CallNamed { dst: u16, f: u16, argc: u16, npos: u16, site: u32 },
     /// A method call's gathering begun.
     NewArgs,
     ArgPos { src: u16 },
@@ -224,10 +233,19 @@ pub(super) enum Op {
     CompoundIndex { o: u16, site: u32 },
     /// An assignment to a constant: its value goes, then the error (the name at `site`).
     ConstSet { src: u16, site: u32 },
-    /// `name op= imm` or `name op= local` on an outer int, in place as the walker's fast path
-    /// does; else the whole statement as the walker runs it (`WalkerStmt`).
+    /// `name op= imm` on an outer int, in place as the walker's fast path does; else the whole
+    /// statement as the walker runs it (`walker_stmt`).
     CompoundEnvI { op: BinOp, hops: u16, index: u16, imm: i32, site: u32 },
+    /// `name op= x` on an outer name, `x` a name: the walker's fast path (an int update in place,
+    /// `x` read as an int: a register `rhs`, or the outer slot at `rh`, `ri`), else, `x` having
+    /// nothing to evaluate, `compound_slot`'s way (`CompoundOld`, `CompoundStore`) in one op.
     CompoundEnvR { op: BinOp, hops: u16, index: u16, rhs: u16, site: u32 },
+    CompoundEnvN { op: BinOp, hops: u16, index: u16, rh: u16, ri: u16, site: u32 },
+    /// `name op= …` on an outer name (the `Assign` at `site`): its old value into `dst` as
+    /// `compound_slot` reads it (an int in place, else a copy, else by name), before the right side.
+    CompoundOld { dst: u16, hops: u16, index: u16, site: u32 },
+    /// Then the store (`old`, the right side in `old + 1`): ints in place, else `compound`.
+    CompoundStore { old: u16, hops: u16, index: u16, site: u32 },
     /// A statement the walker runs (a rare assignment by name), the window's scopes lent to it as
     /// frames.
     WalkerStmt { site: u32 },
@@ -254,6 +272,8 @@ pub(super) enum Op {
     Call { dst: u16, f: u16, argc: u16, site: u32 },
     Ret { src: u16 },
     RetNull,
+    /// A loop region's `return` (`src`'s value, or null for `NONE`), as `Flow::Return`.
+    ReturnOut { src: u16 },
     Throw { src: u16, site: u32 },
     /// `a..b`'s bounds: both ints, else the walker's TypeError (at `site`'s span for `a`,
     /// `site + 1`'s for `b`).
@@ -401,18 +421,41 @@ pub(super) fn compiled(decl: &FuncDecl) -> Option<&Code> {
         .as_deref()
 }
 
+/// A loop's region code, compiled the first time the walker reaches it (5.12); `None` when the
+/// walker runs the loop.
+pub(super) fn region<'b>(s: &Stmt, body: &'b crate::syntax::ast::Body) -> Option<&'b Code> {
+    body.region
+        .get_or_init(|| {
+            if no_vm() {
+                return None;
+            }
+            match super::compile::compile_region(s) {
+                Ok(code) => Some(Box::new(code)),
+                Err(why) => {
+                    tell_why_at("loop", s.span.line, &why);
+                    None
+                }
+            }
+        })
+        .as_deref()
+}
+
 /// Debug builds: `V2_TEST_VM_WHY` prints why a function stays on the walker (22.2).
 fn tell_why(decl: &FuncDecl, why: &super::compile::Why) {
+    tell_why_at(decl.name.as_ref().map_or("func", |n| &n.text), decl.span.line, why);
+}
+
+fn tell_why_at(what: &str, line: u32, why: &super::compile::Why) {
     #[cfg(debug_assertions)]
     if std::env::var_os("V2_TEST_VM_WHY").is_some() {
-        let what = match why {
+        let reason = match why {
             super::compile::Why::Ineligible => "needs a heap frame",
-            super::compile::Why::Unsupported(what) => what,
+            super::compile::Why::Unsupported(r) => r,
         };
-        eprintln!("vm: {} (line {}): {what}", decl.name.as_ref().map_or("func", |n| &n.text), decl.span.line);
+        eprintln!("vm: {what} (line {line}): {reason}");
     }
     #[cfg(not(debug_assertions))]
-    let _ = (decl, why);
+    let _ = (what, line, why);
 }
 
 /// Debug builds: `V2_TEST_NO_VM` compiles nothing, so one binary runs a program both ways
@@ -665,6 +708,15 @@ impl Interp {
         r
     }
 
+    /// A loop region run where the walker reached it, in `env` (5.12): its scopes in a window,
+    /// `env`'s frames its outer ones.
+    pub(super) fn run_region(&mut self, code: &Code, env: &Env) -> Exec<()> {
+        let base = self.window(code.nregs);
+        let r = self.run_code(code, base, env);
+        self.vm.top = base;
+        r.map(|_| ())
+    }
+
     /// The call itself, its arguments in the window: enter, run, leave (5.7 step 4).
     #[inline]
     fn run_window(&mut self, code: &Code, base: usize, captured: &Env, name: &Rc<str>, at: Span) -> Exec<Value> {
@@ -712,6 +764,7 @@ impl Interp {
                     }
                 }
                 Undo::Method => drop(self.vm.methods.pop()),
+                Undo::PrepMade => drop(self.vm.preps.pop()),
                 Undo::Dict => drop(self.vm.dicts.pop()),
                 Undo::FStr => drop(self.vm.strings.pop()),
                 Undo::Gathered => drop(self.vm.args.pop()),
@@ -782,6 +835,14 @@ impl Interp {
             },
             _ => unreachable!("a name's site"),
         };
+        self.name_lookup(code, base, site, captured, &name, span, false)
+    }
+
+    /// `name` looked up by name from the scopes open at `site` outward, or `not_declared`.
+    #[cold]
+    #[allow(clippy::too_many_arguments)]
+    fn name_lookup(&mut self, code: &Code, base: usize, site: u32, captured: &Env, name: &str, span: Span, assigning: bool) -> Exec<Value> {
+        let s = &code.sites[site as usize];
         for &sc in s.open.iter() {
             let scope = &code.scopes[sc as usize];
             if let Some(i) = scope.layout.iter().position(|n| **n == *name) {
@@ -790,12 +851,12 @@ impl Interp {
                 }
             }
         }
-        if let Some(v) = lookup(captured, &name) {
+        if let Some(v) = lookup(captured, name) {
             return Ok(v);
         }
         let frames = self.borrow_scopes(code, base, site, captured);
         let env = frames.last().unwrap_or(captured).clone();
-        let r = self.not_declared(&name, span, &env, false);
+        let r = self.not_declared(name, span, &env, assigning);
         drop(env);
         self.give_back(code, base, site, frames);
         r
@@ -804,8 +865,13 @@ impl Interp {
     /// `name = v` by name (5.6): the scopes open here, then outward.
     #[cold]
     fn name_set(&mut self, code: &Code, base: usize, site: u32, captured: &Env, v: Value) -> Exec<()> {
+        let n = code.sites[site as usize].node.name();
+        self.assign_named(code, base, site, captured, n, v)
+    }
+
+    /// `n = v` by name: the scopes open at `site`, then outward (`assign_by_name`).
+    fn assign_named(&mut self, code: &Code, base: usize, site: u32, captured: &Env, n: &Name, v: Value) -> Exec<()> {
         let s = &code.sites[site as usize];
-        let n = s.node.name();
         for &sc in s.open.iter() {
             let scope = &code.scopes[sc as usize];
             if let Some(i) = scope.layout.iter().position(|x| **x == *n.text) {
@@ -833,6 +899,34 @@ impl Interp {
         }
     }
 
+
+    /// `Op::CallNamed`: `direct_call_named`'s path for a closure the arguments bind to (moved
+    /// straight from their registers into their parameters' places), else `call_value`.
+    #[allow(clippy::too_many_arguments)]
+    fn call_named(&mut self, fv: &Value, target: Option<&Value>, first: usize, argc: u16, npos: u16, args: &[Arg], at: Span) -> Exec<Value> {
+        let names = args.iter().map(|a| match a {
+            Arg::Named(n, _) => Some(&*n.text),
+            _ => None,
+        });
+        if let Value::Func(c) = target.unwrap_or(fv) {
+            if let Callable::Closure { decl, env: captured, name } = &**c {
+                if let Some(to) = super::named_binding(decl, argc as usize, names) {
+                    let mut values: [Option<Value>; super::MAX_DIRECT] = Default::default();
+                    for i in 0..argc as usize {
+                        values[to[i]] = self.take_reg(first + i);
+                    }
+                    return self.call_named_values(decl, captured, name, values, at);
+                }
+            }
+        }
+        let pos: Vec<Value> = (0..npos as usize).map(|i| self.take_reg(first + i).expect("an argument")).collect();
+        let mut named: crate::runtime::call::Named = Vec::with_capacity((argc - npos) as usize);
+        for (i, a) in args[npos as usize..].iter().enumerate() {
+            let Arg::Named(n, _) = a else { unreachable!("named after positional") };
+            named.push((n.text.clone(), self.take_reg(first + npos as usize + i).expect("an argument")));
+        }
+        self.call_value(fv, pos, named, at).inspect_err(|flow| self.decimal_comma_args(flow, fv, args))
+    }
 
     /// `Op::Call`: the prepared call made, the callee and its arguments consumed.
     fn call_prepared(&mut self, code: &Code, base: usize, f: u16, argc: u16, site: u32, prep: Prep) -> Exec<Value> {
@@ -1254,6 +1348,37 @@ impl Interp {
                     self.vm.args.push(ArgBuf { target, ..ArgBuf::default() });
                 }
                 Op::NewArgs => self.vm.args.push(ArgBuf::default()),
+                Op::PrepNamed { f, site } => {
+                    let fv = self.vm.regs[base + f as usize].as_ref().expect("a callee");
+                    if !matches!(fv, Value::Func(_) | Value::Handle(_)) {
+                        let callee = match &code.sites[site as usize].node.expr().kind {
+                            ExprKind::Call { callee, .. } => &**callee,
+                            _ => unreachable!("a call's site"),
+                        };
+                        if let Some(flow) = self.hidden_builtin(callee, fv) {
+                            fail!(site, flow);
+                        }
+                    }
+                    let target = match fv {
+                        Value::Func(c) => match &**c {
+                            Callable::Waiting { resolved, .. } => resolved.get().cloned(),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    self.vm.preps.push(Prep { kind: PrepKind::Generic, target });
+                }
+                Op::CallNamed { dst, f, argc, npos, site } => {
+                    let ExprKind::Call { args, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("a call's site") };
+                    let prep = self.vm.preps.pop().expect("a prepared call");
+                    let fv = self.reg(base + f as usize).take().expect("a callee");
+                    let r = self.call_named(&fv, prep.target.as_ref(), base + f as usize + 1, argc, npos, args, code.sites[site as usize].span);
+                    // The target, then the callee, as `direct_call` and `call_name` let go of them.
+                    drop(prep.target);
+                    drop(fv);
+                    let v = check!(site, r);
+                    self.put(base + dst as usize, v);
+                }
                 Op::ArgPos { src } => {
                     let v = self.take_reg(base + src as usize).expect("an argument");
                     self.vm.args.last_mut().expect("a call").pos.push(v);
@@ -1345,6 +1470,10 @@ impl Interp {
                     }
                 }
                 Op::IterEnd => drop(self.vm.iters.pop()),
+                Op::ReturnOut { src } => {
+                    let v = if src == NONE { Value::Null } else { self.take_reg(base + src as usize).expect("a value") };
+                    return Err(Flow::Return(v));
+                }
                 Op::StopIfInterrupted => crate::engines::process::stop_if_interrupted(),
                 Op::Rethrow { r, site } => {
                     let Some(Value::Error(e)) = self.reg(base + r as usize).take() else { unreachable!("a pending error") };
@@ -1408,14 +1537,49 @@ impl Interp {
                         check!(site, self.walker_stmt(code, base, site, captured));
                     }
                 }
+                Op::CompoundOld { dst, hops, index, site } => {
+                    let v = check!(site, self.compound_old(code, base, site, captured, hops, index));
+                    self.put(base + dst as usize, v);
+                }
                 Op::CompoundEnvR { op, hops, index, rhs, site } => {
                     let done = match self.peek_reg_int(base, rhs) {
                         Some(q) => env::update_int(captured, hops as u32, index as u32, |p| int_fast(op, p, q)),
                         None => false,
                     };
                     if !done {
-                        check!(site, self.walker_stmt(code, base, site, captured));
+                        let old = check!(site, self.compound_old(code, base, site, captured, hops, index));
+                        let x = copy(self.reg(base + rhs as usize).as_ref().expect("a declared local"));
+                        check!(site, self.compound_store(code, base, site, captured, (hops, index), old, x));
                     }
+                }
+                Op::CompoundEnvN { op, hops, index, rh, ri, site } => {
+                    let done = match env::read_int(captured, rh as u32, ri as u32) {
+                        Some(q) => env::update_int(captured, hops as u32, index as u32, |p| int_fast(op, p, q)),
+                        None => false,
+                    };
+                    if !done {
+                        let old = check!(site, self.compound_old(code, base, site, captured, hops, index));
+                        let x = match env::read(captured, rh as u32, ri as u32) {
+                            Some(x) => x,
+                            None => {
+                                let StmtKind::Assign { value, .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+                                let ExprKind::Name(x, _) = &value.kind else { unreachable!("a name") };
+                                match self.name_lookup(code, base, site, captured, x, value.span, false) {
+                                    Ok(x) => x,
+                                    Err(flow) => {
+                                        drop(old);
+                                        fail!(site, flow)
+                                    }
+                                }
+                            }
+                        };
+                        check!(site, self.compound_store(code, base, site, captured, (hops, index), old, x));
+                    }
+                }
+                Op::CompoundStore { old, hops, index, site } => {
+                    let rhs = self.take_reg(base + old as usize + 1).expect("a value");
+                    let ov = self.take_reg(base + old as usize).expect("a value");
+                    check!(site, self.compound_store(code, base, site, captured, (hops, index), ov, rhs));
                 }
                 Op::WalkerStmt { site } => check!(site, self.walker_stmt(code, base, site, captured)),
                 Op::Dup { dst, src } => {
@@ -1742,6 +1906,68 @@ impl Interp {
             *index += 1;
             return Ok(Some((vars.0, vars.1, true, vars.2)));
         }
+    }
+
+    /// An outer name's old value as `compound_slot` reads it before `op=`'s right side: an int
+    /// in place, else a copy, else by name (its `NameError` as an assignment's).
+    #[inline]
+    fn compound_old(&mut self, code: &Code, base: usize, site: u32, captured: &Env, hops: u16, index: u16) -> Exec<Value> {
+        if let Some(p) = env::read_int(captured, hops as u32, index as u32) {
+            return Ok(Value::Int(p));
+        }
+        if let Some(v) = env::read(captured, hops as u32, index as u32) {
+            return Ok(v);
+        }
+        let StmtKind::Assign { target: crate::syntax::ast::Target::Name(n, _), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+        self.name_lookup(code, base, site, captured, &n.text, n.span, true)
+    }
+
+    /// `op=`'s store on an outer name, both sides known: ints written in place unless they
+    /// overflow (`compound_slot`), else `compound_env`.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn compound_store(&mut self, code: &Code, base: usize, site: u32, captured: &Env, (hops, index): (u16, u16), old: Value, rhs: Value) -> Exec<()> {
+        let StmtKind::Assign { target: crate::syntax::ast::Target::Name(n, _), op: Some((op, op_span)), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+        if let (Value::Int(p), Value::Int(q)) = (&old, &rhs) {
+            if let Some(r) = int_fast(*op, *p, *q) {
+                return match env::write_int(captured, hops as u32, index as u32, r) {
+                    Ok(()) => Ok(()),
+                    Err(env::WriteError::Const) => self.fail_at("TypeError", format!("cannot assign to constant '{}'", n.text), n.span),
+                    Err(env::WriteError::Empty(v)) => self.assign_named(code, base, site, captured, n, v),
+                };
+            }
+        }
+        self.compound_env(code, base, site, captured, (hops, index), n, (*op, *op_span), old, rhs)
+    }
+
+    /// `n op= rhs` on an outer name past the int fast path, as `compound` and `store` do it: a
+    /// string grows in place where it can, else `old op rhs` is written (a constant's error; an
+    /// empty slot by name); `old` and `rhs` go after the store.
+    #[allow(clippy::too_many_arguments)]
+    fn compound_env(&mut self, code: &Code, base: usize, site: u32, captured: &Env, (hops, index): (u16, u16), n: &Name, (op, op_span): (BinOp, Span), old: Value, rhs: Value) -> Exec<()> {
+        let old = match super::in_place(op, old, &rhs, |s, piece| env::append_at(captured, hops as u32, index as u32, s, piece)) {
+            Ok(()) => {
+                drop(rhs);
+                return Ok(());
+            }
+            Err(old) => old,
+        };
+        let new = match self.at(ops::binop(op, &old, &rhs), op_span) {
+            Ok(v) => v,
+            Err(flow) => {
+                drop(old);
+                drop(rhs);
+                return Err(flow);
+            }
+        };
+        let r = match env::write(captured, hops as u32, index as u32, new) {
+            Ok(()) => Ok(()),
+            Err(env::WriteError::Const) => self.fail_at("TypeError", format!("cannot assign to constant '{}'", n.text), n.span),
+            Err(env::WriteError::Empty(v)) => self.assign_named(code, base, site, captured, n, v),
+        };
+        drop(old);
+        drop(rhs);
+        r
     }
 
     /// `x op y` past the int fast path: the walker's `binary_values`, with its null hint.
