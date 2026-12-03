@@ -1,0 +1,11 @@
+[{"a": 14, "s": "pq", "b": [4], "c": 6}, ["z", 7, 6], 18, "xy"] 18 xy
+TypeError cannot assign to constant 'c' 32 null
+TypeError cannot assign to constant 'c' 35 null
+IndexError list index 5 out of range (length 1) 38 null
+TypeError unsupported operand types for +: 'int' and 'str' — to join text, use f"...${x}" or str(x); to count with text such as input() gives, convert it: int(x) or float(x) 41 null
+KeyError key 'zz' not found 44 null
+TypeError cannot set 'a' of null 47 null
+TypeError unsupported operand types for +: 'int' and 'str' — to join text, use f"...${x}" or str(x); to count with text such as input() gives, convert it: int(x) or float(x) 50 null
+NameError 'undeclared_thing' is not declared — declare it with let 53 null
+TypeError unsupported operand types for +: 'func' and 'int' 56 null
+["ababababab", ["ccccc"], {"t": "ddddd"}, "xy!!!!!"]

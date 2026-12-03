@@ -962,55 +962,119 @@ impl Interp {
             },
             Target::Member(obj, name) => {
                 let o = self.eval(obj, env)?;
-                let new = match op {
-                    None => self.eval(value, env)?,
+                match op {
+                    None => {
+                        let new = self.eval(value, env)?;
+                        self.set_member_step(o, name, new)
+                    }
                     Some((op, op_span)) => {
                         let old = self.member(&o, name);
                         let old = self.at(old, name.span)?;
                         let rhs = self.eval(value, env)?;
-                        let old = match in_place(op, old, &rhs, |s, piece| match &o {
-                            Value::Dict(d) => grow_entry(d, &name.text, s, piece),
-                            _ => Err(s),
-                        }) {
-                            Ok(()) => return Ok(()),
-                            Err(old) => old,
-                        };
-                        self.at(ops::binop(op, &old, &rhs), op_span)?
+                        self.member_compound_step(o, name, op, op_span, old, rhs)
                     }
-                };
-                let r = self.set_member(&o, name, new);
-                self.at(r, name.span)
+                }
             }
             Target::Index(obj, index, bracket) => {
                 let o = self.eval(obj, env)?;
                 let k = self.eval(index, env)?;
-                let new = match op {
-                    None => self.eval(value, env)?,
+                match op {
+                    None => {
+                        let new = self.eval(value, env)?;
+                        self.set_index_step(o, k, new, *bracket)
+                    }
                     Some((op, op_span)) => {
                         let old = self.index(&o, &k, *bracket);
                         let old = self.at(old, *bracket)?;
                         let rhs = self.eval(value, env)?;
-                        let old = match in_place(op, old, &rhs, |s, piece| match (&o, &k) {
-                            (Value::List(l), Value::Int(i)) => {
-                                let mut items = l.borrow_mut();
-                                match normalize(*i, items.len()) {
-                                    Some(n) => env::grow(&mut items[n], s, piece),
-                                    None => Err(s),
-                                }
-                            }
-                            (Value::Dict(d), Value::Str(key)) => grow_entry(d, key, s, piece),
-                            _ => Err(s),
-                        }) {
-                            Ok(()) => return Ok(()),
-                            Err(old) => old,
-                        };
-                        self.at(ops::binop(op, &old, &rhs), op_span)?
+                        self.index_compound_step(o, k, *bracket, op, op_span, old, rhs)
                     }
-                };
-                let r = self.set_index(&o, &k, new, *bracket);
-                self.at(r, *bracket)
+                }
             }
         }
+    }
+
+    /// `o.name = new`, `o` and `new` known; `o` goes after (5.3). Compiled code calls these
+    /// steps too (5.12).
+    pub(super) fn set_member_step(&mut self, o: Value, name: &Name, new: Value) -> Exec<()> {
+        let r = self.set_member(&o, name, new);
+        let r = self.at(r, name.span);
+        drop(o);
+        r
+    }
+
+    /// `o.name op= rhs`, the old value read before `rhs` was evaluated: a string grows in place
+    /// where it can, else `old op rhs` is stored; `old` and `rhs` go before the store, `o`
+    /// after it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn member_compound_step(&mut self, o: Value, name: &Name, op: BinOp, op_span: Span, old: Value, rhs: Value) -> Exec<()> {
+        let old = match in_place(op, old, &rhs, |s, piece| match &o {
+            Value::Dict(d) => grow_entry(d, &name.text, s, piece),
+            _ => Err(s),
+        }) {
+            Ok(()) => {
+                drop(rhs);
+                drop(o);
+                return Ok(());
+            }
+            Err(old) => old,
+        };
+        let new = self.at(ops::binop(op, &old, &rhs), op_span);
+        drop(old);
+        drop(rhs);
+        let new = match new {
+            Ok(v) => v,
+            Err(flow) => {
+                drop(o);
+                return Err(flow);
+            }
+        };
+        self.set_member_step(o, name, new)
+    }
+
+    /// `o[k] = new`, all known; `k` then `o` go after.
+    pub(super) fn set_index_step(&mut self, o: Value, k: Value, new: Value, bracket: Span) -> Exec<()> {
+        let r = self.set_index(&o, &k, new, bracket);
+        let r = self.at(r, bracket);
+        drop(k);
+        drop(o);
+        r
+    }
+
+    /// `o[k] op= rhs`, as `member_compound_step`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn index_compound_step(&mut self, o: Value, k: Value, bracket: Span, op: BinOp, op_span: Span, old: Value, rhs: Value) -> Exec<()> {
+        let old = match in_place(op, old, &rhs, |s, piece| match (&o, &k) {
+            (Value::List(l), Value::Int(i)) => {
+                let mut items = l.borrow_mut();
+                match normalize(*i, items.len()) {
+                    Some(n) => env::grow(&mut items[n], s, piece),
+                    None => Err(s),
+                }
+            }
+            (Value::Dict(d), Value::Str(key)) => grow_entry(d, key, s, piece),
+            _ => Err(s),
+        }) {
+            Ok(()) => {
+                drop(rhs);
+                drop(k);
+                drop(o);
+                return Ok(());
+            }
+            Err(old) => old,
+        };
+        let new = self.at(ops::binop(op, &old, &rhs), op_span);
+        drop(old);
+        drop(rhs);
+        let new = match new {
+            Ok(v) => v,
+            Err(flow) => {
+                drop(k);
+                drop(o);
+                return Err(flow);
+            }
+        };
+        self.set_index_step(o, k, new, bracket)
     }
 
     /// `while`: its body in a frame of its own each time, or in `shared` (`Body.reusable`), made

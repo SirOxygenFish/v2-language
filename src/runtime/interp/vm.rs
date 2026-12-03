@@ -205,6 +205,27 @@ pub(super) enum Op {
     Rethrow { r: u16, site: u32 },
     /// A copy of `src` (a caught error, for the catch's name).
     Dup { dst: u16, src: u16 },
+    /// `o.name = v` (the `Assign` at `site`; `v` in `o + 1`).
+    SetMember { o: u16, site: u32 },
+    /// `o[k] = v` (`k`, `v` in `o + 1`, `o + 2`).
+    SetIndex { o: u16, site: u32 },
+    /// `o.name op= …`: the old value into `o + 1`, before the right side.
+    MemberOld { o: u16, site: u32 },
+    /// `o.name op= rhs` (`old`, `rhs` in `o + 1`, `o + 2`).
+    CompoundMember { o: u16, site: u32 },
+    /// `o[k] op= …`: the old value into `o + 2`.
+    IndexOld { o: u16, site: u32 },
+    /// `o[k] op= rhs` (`k`, `old`, `rhs` in `o + 1 ..`).
+    CompoundIndex { o: u16, site: u32 },
+    /// An assignment to a constant: its value goes, then the error (the name at `site`).
+    ConstSet { src: u16, site: u32 },
+    /// `name op= imm` or `name op= local` on an outer int, in place as the walker's fast path
+    /// does; else the whole statement as the walker runs it (`WalkerStmt`).
+    CompoundEnvI { op: BinOp, hops: u16, index: u16, imm: i32, site: u32 },
+    CompoundEnvR { op: BinOp, hops: u16, index: u16, rhs: u16, site: u32 },
+    /// A statement the walker runs (a rare assignment by name), the window's scopes lent to it as
+    /// frames.
+    WalkerStmt { site: u32 },
     Clear { r: u16 },
     /// A local declared (`let`, `const`): the temporary `src` moved in.
     Declare { r: u16, src: u16 },
@@ -459,6 +480,17 @@ fn copy(v: &Value) -> Value {
     }
 }
 
+/// `p op q` for `op=`'s in-place ints: `+`, `-`, `*` without overflow.
+#[inline(always)]
+fn int_fast(op: BinOp, p: i64, q: i64) -> Option<i64> {
+    match op {
+        BinOp::Add => p.checked_add(q),
+        BinOp::Sub => p.checked_sub(q),
+        BinOp::Mul => p.checked_mul(q),
+        _ => None,
+    }
+}
+
 /// `p op q` for a comparison, on ints.
 #[inline(always)]
 fn int_cmp(op: BinOp, p: i64, q: i64) -> bool {
@@ -703,6 +735,20 @@ impl Interp {
                 *self.reg(base + scope.first as usize + i) = slot.map(|s| s.value);
             }
         }
+    }
+
+    /// The statement at `site` run by the walker, in frames lent the window's scopes for the
+    /// moment (their values moved in and back, so no count changes).
+    #[cold]
+    #[inline(never)]
+    fn walker_stmt(&mut self, code: &Code, base: usize, site: u32, captured: &Env) -> Exec<()> {
+        let stmt = code.sites[site as usize].node.stmt();
+        let frames = self.borrow_scopes(code, base, site, captured);
+        let env = frames.last().unwrap_or(captured).clone();
+        let r = self.exec(stmt, &env);
+        drop(env);
+        self.give_back(code, base, site, frames);
+        r
     }
 
     /// `name` read by name (5.6): the scopes open here, innermost first, then outward.
@@ -1281,6 +1327,74 @@ impl Interp {
                     let Some(Value::Error(e)) = self.reg(base + r as usize).take() else { unreachable!("a pending error") };
                     fail!(site, Flow::Error(e))
                 }
+                Op::SetMember { o, site } => {
+                    let StmtKind::Assign { target: crate::syntax::ast::Target::Member(_, name), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+                    let v = self.take_reg(base + o as usize + 1).expect("a value");
+                    let ov = self.take_reg(base + o as usize).expect("an object");
+                    check!(site, self.set_member_step(ov, name, v));
+                }
+                Op::SetIndex { o, site } => {
+                    let StmtKind::Assign { target: crate::syntax::ast::Target::Index(_, _, bracket), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+                    let v = self.take_reg(base + o as usize + 2).expect("a value");
+                    let k = self.take_reg(base + o as usize + 1).expect("a key");
+                    let ov = self.take_reg(base + o as usize).expect("an object");
+                    check!(site, self.set_index_step(ov, k, v, *bracket));
+                }
+                Op::MemberOld { o, site } => {
+                    let StmtKind::Assign { target: crate::syntax::ast::Target::Member(_, name), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+                    let ov = self.reg(base + o as usize).take().expect("an object");
+                    let r = self.member(&ov, name);
+                    *self.reg(base + o as usize) = Some(ov);
+                    let old = check!(site, self.at(r, name.span));
+                    self.put(base + o as usize + 1, old);
+                }
+                Op::CompoundMember { o, site } => {
+                    let StmtKind::Assign { target: crate::syntax::ast::Target::Member(_, name), op: Some((op, op_span)), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+                    let rhs = self.take_reg(base + o as usize + 2).expect("a value");
+                    let old = self.take_reg(base + o as usize + 1).expect("a value");
+                    let ov = self.take_reg(base + o as usize).expect("an object");
+                    check!(site, self.member_compound_step(ov, name, *op, *op_span, old, rhs));
+                }
+                Op::IndexOld { o, site } => {
+                    let StmtKind::Assign { target: crate::syntax::ast::Target::Index(_, _, bracket), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+                    let ov = self.reg(base + o as usize).take().expect("an object");
+                    let k = self.reg(base + o as usize + 1).take().expect("a key");
+                    let r = self.index(&ov, &k, *bracket);
+                    *self.reg(base + o as usize) = Some(ov);
+                    *self.reg(base + o as usize + 1) = Some(k);
+                    let old = check!(site, self.at(r, *bracket));
+                    self.put(base + o as usize + 2, old);
+                }
+                Op::CompoundIndex { o, site } => {
+                    let StmtKind::Assign { target: crate::syntax::ast::Target::Index(_, _, bracket), op: Some((op, op_span)), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+                    let rhs = self.take_reg(base + o as usize + 3).expect("a value");
+                    let old = self.take_reg(base + o as usize + 2).expect("a value");
+                    let k = self.take_reg(base + o as usize + 1).expect("a key");
+                    let ov = self.take_reg(base + o as usize).expect("an object");
+                    check!(site, self.index_compound_step(ov, k, *bracket, *op, *op_span, old, rhs));
+                }
+                Op::ConstSet { src, site } => {
+                    let n = code.sites[site as usize].node.name();
+                    drop(self.take_reg(base + src as usize));
+                    let flow = self.fail_at::<()>("TypeError", format!("cannot assign to constant '{}'", n.text), n.span).unwrap_err();
+                    fail!(site, flow)
+                }
+                Op::CompoundEnvI { op, hops, index, imm, site } => {
+                    let q = imm as i64;
+                    if !env::update_int(captured, hops as u32, index as u32, |p| int_fast(op, p, q)) {
+                        check!(site, self.walker_stmt(code, base, site, captured));
+                    }
+                }
+                Op::CompoundEnvR { op, hops, index, rhs, site } => {
+                    let done = match self.peek_reg_int(base, rhs) {
+                        Some(q) => env::update_int(captured, hops as u32, index as u32, |p| int_fast(op, p, q)),
+                        None => false,
+                    };
+                    if !done {
+                        check!(site, self.walker_stmt(code, base, site, captured));
+                    }
+                }
+                Op::WalkerStmt { site } => check!(site, self.walker_stmt(code, base, site, captured)),
                 Op::Dup { dst, src } => {
                     let v = self.reg(base + src as usize).as_ref().expect("a value").clone();
                     self.put(base + dst as usize, v);

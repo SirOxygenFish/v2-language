@@ -845,7 +845,12 @@ impl<'a> Compiler<'a> {
         r
     }
 
-    /// Unless the local is a constant: assignments to those aren't compiled yet.
+    /// Whether the declared local `loc` names is a constant.
+    fn decl_const(&self, loc: Loc) -> bool {
+        matches!(self.place(loc), Place::Reg(r) if self.is_const(r))
+    }
+
+    /// Whether the local in register `r` is a constant.
     fn is_const(&self, r: u16) -> bool {
         self.open.iter().any(|s| r >= s.first && ((r - s.first) as usize) < s.declared.len() && self.scopes[s.id as usize].2[(r - s.first) as usize])
     }
@@ -923,7 +928,14 @@ impl<'a> Compiler<'a> {
             StmtKind::Let(name, value) => self.declaration(name, value.as_ref(), false)?,
             StmtKind::Const(name, value) => self.declaration(name, Some(value), true)?,
             StmtKind::Assign { target: Target::Name(n, loc), op: None, value } => match self.place(*loc) {
-                Place::Reg(r) if self.is_const(r) => return Err(Why::Unsupported("an assignment to a constant")),
+                Place::Reg(_) if self.decl_const(*loc) => {
+                    // The value, then the walker's error (`write` refuses a constant).
+                    let t = self.value(value)?;
+                    self.pop_live();
+                    let site = self.site(n.span, Node::Name(n));
+                    self.emit(Op::ConstSet { src: t, site });
+                    self.next_temp = t;
+                }
                 Place::Reg(r) => {
                     let t = self.value(value)?;
                     self.pop_live();
@@ -948,6 +960,10 @@ impl<'a> Compiler<'a> {
                 }
             },
             StmtKind::Assign { target: Target::Name(_, loc), op: Some((op, op_span)), value } => match self.place(*loc) {
+                Place::Reg(_) if self.decl_const(*loc) => {
+                    let site = self.site(s.span, Node::Stmt(s));
+                    self.emit(Op::WalkerStmt { site });
+                }
                 Place::Reg(r) if !self.is_const(r) && Self::imm(value).is_some() => {
                     let site = self.site(*op_span, Node::None);
                     self.emit(Op::CompoundI { op: *op, r, imm: Self::imm(value).expect("checked"), site });
@@ -963,9 +979,66 @@ impl<'a> Compiler<'a> {
                         self.next_temp = rhs;
                     }
                 }
-                _ => return Err(Why::Unsupported("a compound assignment to an outer or constant name")),
+                Place::Env { hops, index } if Self::imm(value).is_some() => {
+                    let site = self.site(s.span, Node::Stmt(s));
+                    self.emit(Op::CompoundEnvI { op: *op, hops, index, imm: Self::imm(value).expect("checked"), site });
+                }
+                Place::Env { hops, index } if matches!(&value.kind, ExprKind::Name(_, l) if matches!(self.place(*l), Place::Reg(_))) => {
+                    let ExprKind::Name(_, l) = &value.kind else { unreachable!("checked") };
+                    let Place::Reg(rhs) = self.place(*l) else { unreachable!("checked") };
+                    let site = self.site(s.span, Node::Stmt(s));
+                    self.emit(Op::CompoundEnvR { op: *op, hops, index, rhs, site });
+                }
+                // An outer name, a constant, a name by name: as the walker runs the statement.
+                _ => {
+                    let site = self.site(s.span, Node::Stmt(s));
+                    self.emit(Op::WalkerStmt { site });
+                }
             },
-            StmtKind::Assign { .. } => return Err(Why::Unsupported("an assignment to a member or an index")),
+            StmtKind::Assign { target: Target::Member(obj, name), op, value } => {
+                // The object, (its old value,) the value: as `assign` evaluates them (5.3).
+                let o = self.value(obj)?;
+                if op.is_some() {
+                    let site = self.site(name.span, Node::Stmt(s));
+                    self.emit(Op::MemberOld { o, site });
+                    let old = self.alloc()?;
+                    debug_assert_eq!(old, o + 1);
+                    self.live.push(Live::Temp(old));
+                }
+                let t = self.value(value)?;
+                debug_assert_eq!(t, if op.is_some() { o + 2 } else { o + 1 });
+                self.pop_live();
+                if op.is_some() {
+                    self.pop_live();
+                }
+                self.pop_live();
+                let site = self.site(name.span, Node::Stmt(s));
+                self.emit(if op.is_some() { Op::CompoundMember { o, site } } else { Op::SetMember { o, site } });
+                self.next_temp = o;
+            }
+            StmtKind::Assign { target: Target::Index(obj, index, bracket), op, value } => {
+                let o = self.value(obj)?;
+                let k = self.value(index)?;
+                debug_assert_eq!(k, o + 1);
+                if op.is_some() {
+                    let site = self.site(*bracket, Node::Stmt(s));
+                    self.emit(Op::IndexOld { o, site });
+                    let old = self.alloc()?;
+                    debug_assert_eq!(old, o + 2);
+                    self.live.push(Live::Temp(old));
+                }
+                let t = self.value(value)?;
+                debug_assert_eq!(t, if op.is_some() { o + 3 } else { o + 2 });
+                self.pop_live();
+                if op.is_some() {
+                    self.pop_live();
+                }
+                self.pop_live();
+                self.pop_live();
+                let site = self.site(*bracket, Node::Stmt(s));
+                self.emit(if op.is_some() { Op::CompoundIndex { o, site } } else { Op::SetIndex { o, site } });
+                self.next_temp = o;
+            }
             StmtKind::If { arms, else_ } => {
                 let mut ends = Vec::new();
                 for (cond, b) in arms {
@@ -1282,5 +1355,139 @@ impl<'a> Compiler<'a> {
             nlocals: self.nlocals,
             fn_scope_len: self.decl.layout.len() as u16,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syntax::ast::{FuncBody, FuncDecl};
+
+    fn funcs_in_stmt<'a>(s: &'a Stmt, out: &mut Vec<&'a FuncDecl>) {
+        match &s.kind {
+            StmtKind::Let(_, e) | StmtKind::Return(e) => e.iter().for_each(|e| funcs_in_expr(e, out)),
+            StmtKind::Const(_, e) | StmtKind::Expr(e) | StmtKind::Throw(e) => funcs_in_expr(e, out),
+            StmtKind::Assign { target, value, .. } => {
+                match target {
+                    Target::Name(..) => {}
+                    Target::Member(o, _) => funcs_in_expr(o, out),
+                    Target::Index(o, k, _) => {
+                        funcs_in_expr(o, out);
+                        funcs_in_expr(k, out);
+                    }
+                }
+                funcs_in_expr(value, out);
+            }
+            StmtKind::If { arms, else_ } => {
+                for (c, b) in arms {
+                    funcs_in_expr(c, out);
+                    b.stmts.iter().for_each(|s| funcs_in_stmt(s, out));
+                }
+                else_.iter().for_each(|b| b.stmts.iter().for_each(|s| funcs_in_stmt(s, out)));
+            }
+            StmtKind::While { cond, body } => {
+                funcs_in_expr(cond, out);
+                body.stmts.iter().for_each(|s| funcs_in_stmt(s, out));
+            }
+            StmtKind::For { iter, body, .. } => {
+                match iter {
+                    ForIter::Value(e) => funcs_in_expr(e, out),
+                    ForIter::Range(a, b) => {
+                        funcs_in_expr(a, out);
+                        funcs_in_expr(b, out);
+                    }
+                }
+                body.stmts.iter().for_each(|s| funcs_in_stmt(s, out));
+            }
+            StmtKind::Try { body, catch, finally } => {
+                for b in std::iter::once(body).chain(catch.iter().map(|(_, b)| b)).chain(finally.iter()) {
+                    b.stmts.iter().for_each(|s| funcs_in_stmt(s, out));
+                }
+            }
+            StmtKind::Func(d) => funcs_in_decl(d, out),
+            _ => {}
+        }
+    }
+
+    fn funcs_in_decl<'a>(d: &'a FuncDecl, out: &mut Vec<&'a FuncDecl>) {
+        out.push(d);
+        d.params.iter().filter_map(|(_, x)| x.as_ref()).for_each(|x| funcs_in_expr(x, out));
+        match &d.body {
+            FuncBody::Expr(e) => funcs_in_expr(e, out),
+            FuncBody::Block(b) => b.stmts.iter().for_each(|s| funcs_in_stmt(s, out)),
+        }
+    }
+
+    fn funcs_in_expr<'a>(e: &'a Expr, out: &mut Vec<&'a FuncDecl>) {
+        match &e.kind {
+            ExprKind::FStr(parts) => parts.iter().for_each(|p| {
+                if let FPart::Expr { expr, .. } = p {
+                    funcs_in_expr(expr, out)
+                }
+            }),
+            ExprKind::List(xs) => xs.iter().for_each(|x| funcs_in_expr(x, out)),
+            ExprKind::Dict(entries) => entries.iter().for_each(|(k, v)| {
+                if let DictKey::Computed(k) = k {
+                    funcs_in_expr(k, out);
+                }
+                funcs_in_expr(v, out);
+            }),
+            ExprKind::Unary(_, _, x) | ExprKind::OptChain(x) | ExprKind::Member { obj: x, .. } => funcs_in_expr(x, out),
+            ExprKind::Binary(_, _, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::Coalesce(a, b) | ExprKind::Index { obj: a, index: b, .. } => {
+                funcs_in_expr(a, out);
+                funcs_in_expr(b, out);
+            }
+            ExprKind::Ternary(a, b, c) => [a, b, c].iter().for_each(|x| funcs_in_expr(x, out)),
+            ExprKind::Call { callee, args, .. } => {
+                funcs_in_expr(callee, out);
+                args.iter().for_each(|a| match a {
+                    Arg::Pos(x) | Arg::Named(_, x) | Arg::Spread(x) => funcs_in_expr(x, out),
+                });
+            }
+            ExprKind::Slice { obj, lo, hi, .. } => {
+                funcs_in_expr(obj, out);
+                lo.iter().chain(hi.iter()).for_each(|x| funcs_in_expr(x, out));
+            }
+            ExprKind::Func(d) => funcs_in_decl(d, out),
+            _ => {}
+        }
+    }
+
+    /// ROADMAP 4.3: every function in the tests and the benchmarks that needs no heap frame
+    /// compiles (nothing is left to the walker as `Unsupported`).
+    #[test]
+    fn every_function_that_can_compile_does() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        let mut dirs = vec![root.join("tests"), root.join("bench")];
+        while let Some(d) = dirs.pop() {
+            for entry in std::fs::read_dir(&d).unwrap() {
+                let p = entry.unwrap().path();
+                if p.is_dir() {
+                    if p.file_name().is_some_and(|n| n != "fixtures") {
+                        dirs.push(p);
+                    }
+                } else if p.extension().is_some_and(|x| x == "v2") {
+                    files.push(p);
+                }
+            }
+        }
+        let (mut compiled, mut left) = (0, Vec::new());
+        for p in &files {
+            let Ok(text) = std::fs::read_to_string(p) else { continue };
+            // A file the parser refuses (a test of a parse error) has no functions to compile.
+            let Ok(program) = crate::syntax::parser::parse_str(&text) else { continue };
+            let mut decls = Vec::new();
+            program.iter().for_each(|s| funcs_in_stmt(s, &mut decls));
+            for d in decls {
+                match compile(d) {
+                    Ok(_) => compiled += 1,
+                    Err(Why::Ineligible) => {}
+                    Err(Why::Unsupported(what)) => left.push(format!("{} line {}: {what}", p.display(), d.span.line)),
+                }
+            }
+        }
+        assert!(left.is_empty(), "left to the walker:\n{}", left.join("\n"));
+        assert!(compiled > 300, "only {compiled} functions compiled");
     }
 }
