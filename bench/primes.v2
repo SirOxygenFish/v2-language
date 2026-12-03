@@ -1,0 +1,19 @@
+// A loop inside a function: counting primes by trial division.
+let n = int(args().get(0, "100000"))
+func count_primes(limit) {
+    let count = 0
+    for n in 2..limit {
+        let prime = 1
+        let d = 2
+        while d * d <= n {
+            if n % d == 0 {
+                prime = 0
+                break
+            }
+            d += 1
+        }
+        count += prime
+    }
+    return count
+}
+print(count_primes(n))

@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 2 (compiled blocks and native libraries) is done on Linux: 2.1-2.6 and 2.7's sweep, each milestone reviewed, native calls made faster and compiled errors easier to read; Phase 3 (custom engines) was done ahead of it |
-| **Next task** | 2.7's platform step (compiled blocks on Windows with `cl`, and on macOS), when I say go (2026-12-03: not now). A release waits for my OK (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
-| **Last update** | 2026-12-03: native call speed and compiled errors (progress log) |
+| **Next task** | Phase 4, the bytecode VM (I said go 2026-12-03): 4.1 and the 4.2 spike are done (gate passed); 4.3, everything a no-frame function can hold, next. Then 2.7's platform step when I say go. A release waits for my OK (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
+| **Last update** | 2026-12-03: Phase 4's spike passed its gate (progress log) |
 
 ## Rules
 
@@ -462,6 +462,45 @@ come after.
 
 ---
 
+## Phase 4: Compiled functions (the bytecode VM)
+
+Started 2026-12-03 (I said go): function bodies that need no heap frame run as register code,
+behavior unchanged byte for byte (INTERNALS 0.1, 5.12). Linux during the phase.
+
+### 4.1 Design and refactors
+- [x] INTERNALS 0.1 ("One semantics"), 5.12, 22.2 (`V2_TEST_NO_VM`); this phase in the ROADMAP
+- [x] The walker's helpers reachable from compiled code (none had to move: `interp/compile` and
+      `interp/vm` are child modules of `interp`, calling `binary_values`, `hidden_builtin`,
+      `call_value` and the rest where they are)
+- [x] `bench/diff.py` (two binaries or two modes, byte for byte) and `bench/gen.py` (programs from
+      DOCS 3), committed
+- **Done when:** tests pass, the pre-VM binary (a42fc4e) agrees on every test file, benchmarks
+  unchanged within noise
+
+### 4.2 Spike (go/no-go)
+- [x] Ints, names, assignments, operators, `if`, `while`, `for` over ranges, `return`, calls, the
+      unwinder, by-name names; the rest still on the walker; `bench/primes.v2`
+- **Done when:** fib(32) ≤ 250 ms and the prime count faster than Python 3.14 — else stop and report
+- **Passed 2026-12-03:** fib(32) 235 ms (514 before; Python 3.14: 160), the prime count 46 ms (169
+  before; Python: 99.5), release build, best of 5
+
+### 4.3 Everything a no-frame function can hold
+- [ ] Every iterable with kept loop variables, `try`/`catch`/`finally`, f-strings, list and dict
+      literals, members, indexing, slices, methods, `?.`, named/default/spread calls, `exit`
+- **Done when:** no eligible function under `tests/` and `bench/` is `Unsupported`; all tests pass;
+  `bench/diff.py` finds no difference (pre-VM binary against this one, and `V2_TEST_NO_VM` against
+  the VM) on every test file and 10,000+ generated programs, release order through `@py` included
+
+### 4.4 Speed
+- [ ] The hot paths specialized; benchmarks against Python 3.14 recorded
+- **Done when:** no benchmark slower than before, peak memory not higher
+
+### 4.5 Loop regions
+- [ ] Loops in walked code (top level included) whose body is eligible compiled with the outer frame
+- **Done when:** as 4.3
+
+---
+
 ## Release checklist (after Phase 3)
 
 - [ ] Full CI matrix from §22.5 green, with `V2_TEST_REQUIRE` set so missing engines fail
@@ -488,10 +527,8 @@ These need a DOCS + INTERNALS design pass **before** any code:
 - Cargo crates in `@rust` blocks; lists/dicts/callbacks as direct compiled-function
   parameters (DOCS 11.7)
 - Standard library beyond 0.11: additions need a design pass
-- A bytecode VM for the interpreter, so calls get faster than Python's (they're about 3× slower on
-  my Linux machine; loops are already 2× faster): one dispatch loop, locals on a flat stack with
-  heap frames only for captured ones, smaller values. Measured and parked on 2026-11-26 (progress
-  log); it's the compiler I want designed in the next phase
+- Compiled code for functions that make closures (their captured scopes as heap frames): parked
+  in Phase 4's design, as loop regions (4.5) cover most of what it would gain
 
 ---
 
@@ -583,3 +620,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-03 | I said: no Windows or macOS for now; finish Phase 2 on Linux, working properly and fast. Native calls made faster (5M calls of a two-`long` C export: 141 ns a loop pass, now 113; a V2 function: 91; `extern`: 117, now 111): compiled exports now have one shim signature, `void __v2x_f(const v2_slot*, v2_slot*, char**)`, called through a function pointer instead of libffi (15.4, `v2abi` 2), a fast path evaluates a native call's arguments into a stack array and follows a settled `@import` (it used to settle on every call), and the per-call locks (`Out`'s pending check, `NATIVE_DIRTY`) became flags and atomics. `bench/c_calls.v2` and `bench/extern_calls.v2` measure it. Errors read better: C++ exception types demangled (`std::out_of_range`, not `St12out_of_range`), an exception or a panic with no line of its own reported at the function's definition instead of the block's first line, and an uncaught BuildError no longer prints its first error twice. Measured: a cached block loads in 1-2 ms; cold builds of a one-function block take 41 ms (C), 140 ms (C++), 123 ms (Rust) |
 | 2026-12-03 | Review of the native call work (two finders, a refuter each; 3 confirmed, fixed with tests that fail on the pre-fix binary): libraries' buffered output was flushed in load order, not call order (a regression of the per-library flags; now a call into another library than the last one first flushes what is due, which also fixed an older case: C's buffered `printf` coming out after a later Rust `print!`); `<cxxabi.h>`, included for demangling, declared `namespace abi` and broke a block using that name (now `__cxa_demangle` is declared alone); and, older, a loop printing through an unsynced `std::cout` never noticed a closed pipe (`__v2_flush` now returns non-zero when the library's own stdout failed, so the run stops with 141). Rejected: user macros named like shim locals (15.2 reserves only `v2_`/`V2_`/`__v2`), `-Wuseless-cast -Werror` (not promised), an `#ifdef` pair's error line (the scan's first definition, as specified) |
 | 2026-12-03 | I asked for three speeds checked: interpretation, compilation, already compiled (release build, Linux, best of 3-5 runs). **Interpretation**: unchanged since `v0.1.0-alpha.2` (fib(32) 507 ms, 10M loop 242, while 190, calls 234, closures 221, lists 144, dicts 167, strings 155, try/catch 355); against Python 3.14 (161, 492, 698, 146, 81, 81, 81, 287, 245) top-level loops and strings are faster, calls 1.6-3x slower, and a loop inside a function (a prime count) 1.7x slower, where Python's specializing interpreter is fastest; the bytecode VM stays the fix, parked. **Compilation** (cache miss, toolchain probe cached): C 36 ms (gcc alone 23), C++ 177 → 151 ms for a block using `<string>` and 143 → 68 for one that doesn't (V2's helpers included `<string>` and `<iostream>` in every block; now only when a signature uses a string, or the body included `<iostream>`), Rust 120 ms (rustc alone on the body 36: about 50 ms is code generation for `std`'s panic and thread-local machinery V2's support code needs, kept). **Already compiled**: a cached library loads in 1-2 ms, compiled code runs as fast as the same code in a standalone `gcc -O2` binary (449 vs 448 ms), a call costs about 113 ns against 91 for a V2 function; a cached program ran in 7.3 ms, 6 of them two `/proc` scans for the tree kill: now `getsid` per pid, 1.9 ms (and `exec` and run engines gain the same) |
+| 2026-12-03 | Phase 4, 4.1 and 4.2 (the spike). INTERNALS 0.1 says "one semantics" and 5.12 describes compiled code; `bench/diff.py` runs programs under two binaries (or one binary with `V2_TEST_NO_VM`, debug builds only) and compares stdout, stderr and the exit code byte for byte; `bench/gen.py` writes random programs from DOCS 3. The spike compiles ints, names, assignments, operators, `if`, `while`, `for` over a range, `return` and positional calls; anything else in a body keeps the whole function on the walker. Calls between compiled functions stay in one dispatch loop (an activation per call, the callee held in its register until the call ends, each counted as 2 KB by the stack guard). Getting fib under the gate took more than dispatch: most of the cycles were store-forwarding stalls (a value built on the stack, then copied with wider loads than it was written with), so values now go straight to their registers. Release build, best of 5: fib(32) 514 → 235 ms (Python 3.14: 160), a prime count in a function 169 → 46 (Python: 99.5), 200 recursions 9,000 deep 247 → 64 ms with peak memory 16.2 → 12.4 MB; the top-level benchmarks (calls, loop, while) are unchanged, as loop regions (4.5) are what reach them. A side effect: under `ulimit -v` 50 MB a release build now ends 9,000-deep recursion with 5.9's RecursionError and its ulimit message (as debug builds did), so `a_virtual_memory_limit_gets_a_smaller_interpreter_stack` passes in release too. Checked: `cargo test` (only `packages.v2`, Node 24), clippy, and `bench/diff.py` with no difference on every test file and 1,300 generated programs both ways (the pre-VM binary, a42fc4e, against this one; the walker against compiled code in one debug binary); `tests/host/functions/vm_calls.v2` added |

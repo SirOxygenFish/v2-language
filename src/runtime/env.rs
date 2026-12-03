@@ -159,6 +159,12 @@ pub fn read(env: &Env, hops: u32, index: u32) -> Option<Value> {
     frame_at(env, hops).slots.borrow()[index as usize].as_ref().map(|slot| slot.value.clone())
 }
 
+/// The slots of the frame `hops` up, borrowed.
+#[inline]
+pub fn slots_at(env: &Env, hops: u32) -> std::cell::Ref<'_, Vec<Option<Slot>>> {
+    frame_at(env, hops).slots.borrow()
+}
+
 /// The int at a position, without a copy of the value: `None` if it isn't declared yet or holds
 /// something else.
 #[inline]
@@ -339,9 +345,18 @@ thread_local! {
 
 /// A closure over `env` is going and leaves at most one holder: each remembered frame from `env`
 /// up may be garbage now, so it is checked again at the next scope exit.
+#[inline]
 pub fn closure_dropped(env: &Env) {
     // Only a remembered frame is acted on, and none is before the collector has kept one.
-    if !GC_ACTIVE.try_with(Cell::get).unwrap_or(false) || CHECKING.try_with(Cell::get).unwrap_or(true) {
+    if !GC_ACTIVE.try_with(Cell::get).unwrap_or(false) {
+        return;
+    }
+    closure_dropped_checked(env);
+}
+
+#[inline(never)]
+fn closure_dropped_checked(env: &Env) {
+    if CHECKING.try_with(Cell::get).unwrap_or(true) {
         return;
     }
     let mut frame = Some(env);
@@ -427,6 +442,73 @@ fn leave_checked(env: Env, ticks: u32) {
     if due {
         collect();
     }
+}
+
+/// A compiled scope's registers being left (INTERNALS 5.12): what `leave` does for a frame no
+/// closure was made over, in its order. The frames-left count and any recheck first, then its
+/// values go, in slot order, then a collection if one is due.
+#[inline]
+pub fn leave_registers(regs: &mut [Option<Value>]) {
+    let ticks = TICKS.with(|t| {
+        let n = t.get().wrapping_add(1);
+        t.set(n);
+        n
+    });
+    if !GC_ACTIVE.with(Cell::get) {
+        empty_registers(regs);
+        return;
+    }
+    leave_registers_checked(regs, ticks);
+}
+
+#[inline(never)]
+fn leave_registers_checked(regs: &mut [Option<Value>], ticks: u32) {
+    let so_far = MADE.with(Cell::get);
+    let Ok((pending, due)) = GC.try_with(|g| {
+        let g = g.borrow();
+        (!g.recheck.is_empty(), !g.remembered.is_empty() && so_far.wrapping_sub(g.since) >= g.due)
+    }) else {
+        return;
+    };
+    if pending {
+        recheck(ticks);
+    }
+    empty_registers(regs);
+    if due {
+        collect();
+    }
+}
+
+/// Registers emptied in order, as `pool` empties a frame's slots. A scalar needs no drop.
+#[inline]
+pub fn empty_registers(regs: &mut [Option<Value>]) {
+    for r in regs.iter_mut() {
+        match r {
+            Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) => std::mem::forget(r.take()),
+            _ => *r = None,
+        }
+    }
+}
+
+/// A frame holding `slots` for a moment, not counted as made: what a compiled scope looks like to
+/// code that needs a real one (5.6's `NameError` hints). `unborrow` gives the slots back.
+pub fn borrowed(layout: &Layout, slots: Vec<Option<Slot>>, parent: &Env) -> Env {
+    Rc::new(Frame {
+        layout: RefCell::new(layout.clone()),
+        slots: RefCell::new(slots),
+        parent: Some(parent.clone()),
+        closures: Cell::new(0),
+        remembered: Cell::new(false),
+        queued: Cell::new(false),
+        weight: Cell::new(0),
+        checked: Cell::new(0),
+        born: Cell::new(TICKS.with(Cell::get)),
+    })
+}
+
+/// The slots of a frame from `borrowed`.
+pub fn unborrow(env: &Env) -> Vec<Option<Slot>> {
+    std::mem::take(&mut *env.slots.borrow_mut())
 }
 
 /// A frame being left: kept emptied for `new_frame` when nothing else holds it or can find it (no

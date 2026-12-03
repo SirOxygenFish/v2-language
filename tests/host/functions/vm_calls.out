@@ -1,0 +1,11 @@
+6765
+3
+ValueError too big: 6 15 ["inner (vm_calls.v2:15)", "middle (vm_calls.v2:20)", "outer (vm_calls.v2:23)", "vm_calls.v2:28"]
+42 null
+ArityError two() takes 2 positional arguments but 3 were given 48
+TypeError 'int' is not callable 57
+3 7
+16 1.0
+ValueError integer overflow in '+' 85
+TypeError unsupported operand types for +: 'str' and 'int' — to join text, use f"...${x}" or str(x); to count with text such as input() gives, convert it: int(x) or float(x) 85
+[50, false, 104] [3, true, 104]

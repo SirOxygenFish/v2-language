@@ -107,6 +107,9 @@ pub struct FuncDecl {
     pub span: Span,
     /// An anonymous function's name, `func@main.v2:12` (5.7), made the first time it is needed.
     pub anon_name: std::cell::OnceCell<Rc<str>>,
+    /// Its body's register code, compiled at its first call; `None` when the walker runs it
+    /// (INTERNALS 5.12).
+    pub code: std::cell::OnceCell<Option<Box<crate::runtime::interp::vm::Code>>>,
 }
 
 #[allow(dead_code)]

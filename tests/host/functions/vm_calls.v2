@@ -1,0 +1,108 @@
+// Compiled functions (INTERNALS 5.12) do what the walker does: calls between them, their errors
+// and traces, `return` of a local, `x op= int`, and values written straight to a local.
+
+func fib(n) {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+print(fib(20))
+
+// An error three compiled calls deep: its line and the calls it went through.
+func inner(n) {
+    if n > 2 {
+        throw error("ValueError", f"too big: ${n}")
+    }
+    return n
+}
+func middle(n) {
+    return inner(n + 1) * 2
+}
+func outer(n) {
+    let a = middle(n)
+    return a + 1
+}
+print(outer(0))
+try {
+    outer(5)
+} catch (e) {
+    print(e.type, e.message, e.line, e.trace)
+}
+
+// The callee is held until its call ends, even when its name lets go of it during the call.
+let again = func(n) {
+    again = null
+    return n + 1
+}
+func call_again() {
+    return again(41)
+}
+print(call_again(), again)
+
+// Calls that aren't a compiled function's exact arguments go the walker's way, errors included.
+func two(a, b) {
+    return a + b
+}
+func wrong() {
+    return two(1, 2, 3)
+}
+try {
+    wrong()
+} catch (e) {
+    print(e.type, e.message, e.line)
+}
+func not_a_function() {
+    let x = 5
+    return x(1)
+}
+try {
+    not_a_function()
+} catch (e) {
+    print(e.type, e.message, e.line)
+}
+
+// `return` of a local: the function's own, and one in a scope inside it.
+func give(n) {
+    let r = n * 3
+    if n > 1 {
+        let inside = r + 1
+        return inside
+    }
+    return r
+}
+print(give(1), give(2))
+
+// `x op= int` on ints, past the int range, and on other kinds.
+func bump(x) {
+    x += 1
+    x -= 3
+    x *= 2
+    return x
+}
+print(bump(10), bump(2.5))
+func past(x) {
+    x += 1
+    return x
+}
+try {
+    past(9223372036854775807)
+} catch (e) {
+    print(e.type, e.message, e.line)
+}
+try {
+    past("a")
+} catch (e) {
+    print(e.type, e.message, e.line)
+}
+
+// A value written straight to its local, a branch's value included (`?:`, `&&`, `??`).
+func pick(c, a) {
+    let x = c ? a + 1 : a - 1
+    let y = c && a
+    let z = null ?? a + 100
+    x = c ? x * 10 : x
+    y = !c || a > 5
+    return [x, y, z]
+}
+print(pick(true, 4), pick(false, 4))

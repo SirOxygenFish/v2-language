@@ -1,0 +1,814 @@
+//! A function body to register code (INTERNALS 5.12): every node compiled to ops that do what the
+//! walker's node does, in its order. A body this doesn't take runs on the walker.
+
+use std::collections::HashMap;
+
+use super::vm::{Code, Node, Op, ScopeInfo, Site, Undo};
+use crate::runtime::value::Value;
+use crate::syntax::ast::{Arg, BinOp, Body, Expr, ExprKind, ForIter, FuncBody, FuncDecl, Layout, Loc, Name, Stmt, StmtKind, Target, UnOp};
+use crate::syntax::span::Span;
+
+/// Why a body isn't compiled: it needs heap frames (a closure could capture one of its scopes),
+/// or it holds something not compiled yet.
+#[derive(Debug, PartialEq)]
+pub(super) enum Why {
+    Ineligible,
+    Unsupported(&'static str),
+}
+
+pub(super) fn compile(decl: &FuncDecl) -> Result<Code, Why> {
+    if decl.rest.is_some() || decl.params.iter().any(|(_, d)| d.as_ref().is_some_and(holds_expr)) {
+        return Err(Why::Ineligible);
+    }
+    let mut c = Compiler::new(decl)?;
+    match &decl.body {
+        FuncBody::Expr(e) => {
+            let t = c.value(e)?;
+            c.pop_live();
+            c.emit(Op::Ret { src: t });
+        }
+        FuncBody::Block(b) => {
+            c.stmts(&b.stmts)?;
+            c.emit(Op::RetNull);
+        }
+    }
+    c.finish()
+}
+
+/// Whether an expression makes a function or holds a block: something a heap frame must serve.
+fn holds_expr(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Func(_) | ExprKind::Block(_) => true,
+        ExprKind::FStr(parts) => parts.iter().any(|p| matches!(p, crate::syntax::ast::FPart::Expr { expr, .. } if holds_expr(expr))),
+        ExprKind::List(xs) => xs.iter().any(holds_expr),
+        ExprKind::Dict(entries) => entries.iter().any(|(k, v)| matches!(k, crate::syntax::ast::DictKey::Computed(k) if holds_expr(k)) || holds_expr(v)),
+        ExprKind::Unary(_, _, x) | ExprKind::OptChain(x) => holds_expr(x),
+        ExprKind::Binary(_, _, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::Coalesce(a, b) => holds_expr(a) || holds_expr(b),
+        ExprKind::Ternary(c, a, b) => holds_expr(c) || holds_expr(a) || holds_expr(b),
+        ExprKind::Call { callee, args, .. } => holds_expr(callee) || args.iter().any(|a| match a {
+            Arg::Pos(x) | Arg::Named(_, x) | Arg::Spread(x) => holds_expr(x),
+        }),
+        ExprKind::Index { obj, index, .. } => holds_expr(obj) || holds_expr(index),
+        ExprKind::Slice { obj, lo, hi, .. } => holds_expr(obj) || lo.as_deref().is_some_and(holds_expr) || hi.as_deref().is_some_and(holds_expr),
+        ExprKind::Member { obj, .. } => holds_expr(obj),
+        _ => false,
+    }
+}
+
+/// The locals a body's nested framed scopes need at most, below its own.
+fn need_stmts(stmts: &[Stmt]) -> usize {
+    stmts.iter().map(need_stmt).max().unwrap_or(0)
+}
+
+fn need_body(b: &Body) -> usize {
+    b.layout.as_ref().map_or(0, |l| l.len()) + need_stmts(&b.stmts)
+}
+
+fn need_stmt(s: &Stmt) -> usize {
+    match &s.kind {
+        StmtKind::If { arms, else_ } => arms.iter().map(|(_, b)| need_body(b)).chain(else_.iter().map(need_body)).max().unwrap_or(0),
+        StmtKind::While { body, .. } | StmtKind::For { body, .. } => need_body(body),
+        StmtKind::Try { body, catch, finally } => need_body(body).max(catch.as_ref().map_or(0, |(_, b)| need_body(b))).max(finally.as_ref().map_or(0, need_body)),
+        _ => 0,
+    }
+}
+
+/// Where a name is, here.
+enum Place {
+    Reg(u16),
+    Env { hops: u16, index: u16 },
+    Builtin(u16),
+    ByName,
+}
+
+/// A framed scope open while compiling: its registers and which of its names are declared by
+/// now (a scope is entered fresh each time, and nothing jumps back within one).
+struct Scope {
+    id: u16,
+    first: u16,
+    declared: Vec<bool>,
+}
+
+/// What a failing op unwinds through: the walker's Rust locals at that point.
+#[derive(Clone, Copy)]
+enum Live {
+    Temp(u16),
+    /// A call of `argc` arguments with `n` evaluated so far, its callee in `f`.
+    Call { f: u16, n: u16, argc: u16 },
+    Scope(u16),
+}
+
+struct Loop {
+    /// `live`'s length outside the loop's body scope, and inside it.
+    outer: usize,
+    body: usize,
+    breaks: Vec<usize>,
+    continues: Vec<usize>,
+}
+
+struct Compiler<'a> {
+    decl: &'a FuncDecl,
+    ops: Vec<Op>,
+    sites: Vec<Site>,
+    plans: Vec<Box<[Undo]>>,
+    plan_ids: HashMap<Vec<Undo>, u32>,
+    consts: Vec<Value>,
+    scopes: Vec<(u16, Layout, Vec<bool>)>,
+    open: Vec<Scope>,
+    live: Vec<Live>,
+    loops: Vec<Loop>,
+    next_local: u16,
+    nlocals: u16,
+    next_temp: u16,
+    max_temp: u16,
+    /// The furthest forward jump target patched so far: code past it may be jumped into.
+    label: u32,
+}
+
+const UNSUPPORTED_EXPR: Why = Why::Unsupported("an expression not compiled yet");
+
+impl<'a> Compiler<'a> {
+    fn new(decl: &'a FuncDecl) -> Result<Compiler<'a>, Why> {
+        let below = match &decl.body {
+            FuncBody::Block(b) => need_stmts(&b.stmts),
+            FuncBody::Expr(_) => 0,
+        };
+        let nlocals = decl.layout.len() + below;
+        if nlocals > 30_000 {
+            return Err(Why::Unsupported("too many locals"));
+        }
+        let mut c = Compiler {
+            decl,
+            ops: Vec::new(),
+            sites: Vec::new(),
+            plans: Vec::new(),
+            plan_ids: HashMap::new(),
+            consts: Vec::new(),
+            scopes: Vec::new(),
+            open: Vec::new(),
+            live: Vec::new(),
+            loops: Vec::new(),
+            next_local: 0,
+            nlocals: nlocals as u16,
+            next_temp: nlocals as u16,
+            max_temp: nlocals as u16,
+            label: 0,
+        };
+        // The function scope: its parameters declared on entry.
+        let id = c.add_scope(&decl.layout);
+        let scope = c.open.last_mut().expect("just opened");
+        for d in scope.declared.iter_mut().take(decl.params.len()) {
+            *d = true;
+        }
+        let _ = id;
+        Ok(c)
+    }
+
+    fn add_scope(&mut self, layout: &Layout) -> u16 {
+        let id = self.scopes.len() as u16;
+        let first = self.next_local;
+        self.next_local += layout.len() as u16;
+        self.scopes.push((first, layout.clone(), vec![false; layout.len()]));
+        self.open.push(Scope { id, first, declared: vec![false; layout.len()] });
+        id
+    }
+
+    fn emit(&mut self, op: Op) -> usize {
+        self.ops.push(op);
+        self.ops.len() - 1
+    }
+
+    fn here(&self) -> u32 {
+        self.ops.len() as u32
+    }
+
+    fn alloc(&mut self) -> Result<u16, Why> {
+        let t = self.next_temp;
+        if t >= u16::MAX - 1 {
+            return Err(Why::Unsupported("too many temporaries"));
+        }
+        self.next_temp += 1;
+        self.max_temp = self.max_temp.max(self.next_temp);
+        Ok(t)
+    }
+
+    fn pop_live(&mut self) {
+        self.live.pop();
+    }
+
+    /// A site: its span and node, and what an op failing there unwinds through now.
+    fn site(&mut self, span: Span, node: Node) -> u32 {
+        let mut plan = Vec::new();
+        for l in self.live.iter().rev() {
+            match *l {
+                Live::Temp(r) => plan.push(Undo::Clear(r)),
+                Live::Call { f, n, argc } => {
+                    if n > 0 {
+                        plan.push(Undo::Args { first: f + 1, n });
+                    }
+                    plan.push(Undo::Prep { f, argc });
+                    plan.push(Undo::Clear(f));
+                }
+                Live::Scope(s) => plan.push(Undo::Leave(s)),
+            }
+        }
+        let next = self.plans.len() as u32;
+        let id = *self.plan_ids.entry(plan.clone()).or_insert(next);
+        if id == next {
+            self.plans.push(plan.into_boxed_slice());
+        }
+        let open = self.open.iter().rev().map(|s| s.id).collect();
+        self.sites.push(Site { span, node, plan: id, open });
+        (self.sites.len() - 1) as u32
+    }
+
+    fn konst(&mut self, v: Value) -> u32 {
+        self.consts.push(v);
+        (self.consts.len() - 1) as u32
+    }
+
+    fn place(&self, loc: Loc) -> Place {
+        match loc {
+            Loc::Slot { hops, index } => {
+                let depth = self.open.len() as u32;
+                if hops < depth {
+                    let sc = &self.open[(depth - 1 - hops) as usize];
+                    if sc.declared[index as usize] {
+                        Place::Reg(sc.first + index as u16)
+                    } else {
+                        Place::ByName
+                    }
+                } else {
+                    match (u16::try_from(hops - depth), u16::try_from(index)) {
+                        (Ok(hops), Ok(index)) => Place::Env { hops, index },
+                        _ => Place::ByName,
+                    }
+                }
+            }
+            Loc::Builtin(i) => Place::Builtin(i as u16),
+            Loc::Unresolved => Place::ByName,
+        }
+    }
+
+    // -- expressions ------------------------------------------------------------------------------
+
+    /// `e`'s value in a new temporary, live until the caller takes it.
+    fn value(&mut self, e: &Expr) -> Result<u16, Why> {
+        let dst = self.alloc()?;
+        self.into(e, dst)?;
+        self.next_temp = dst + 1;
+        self.live.push(Live::Temp(dst));
+        Ok(dst)
+    }
+
+    /// An operand: a declared local's register as it is (ops copy it as the walker reads it),
+    /// else a temporary with the value, live.
+    fn operand(&mut self, e: &Expr) -> Result<(u16, bool), Why> {
+        if let ExprKind::Name(_, loc) = &e.kind {
+            if let Place::Reg(r) = self.place(*loc) {
+                return Ok((r, false));
+            }
+        }
+        Ok((self.value(e)?, true))
+    }
+
+    /// `e` is a declared local of the function's own scope: its register.
+    fn fn_local(&self, e: &Expr) -> Option<u16> {
+        match &e.kind {
+            ExprKind::Name(_, loc) => match self.place(*loc) {
+                Place::Reg(r) if r < self.decl.layout.len() as u16 => Some(r),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The op just emitted wrote the temporary `t` and nothing else: make it write the local `r`
+    /// instead, as `Set` or `Declare` would have moved it (the old value goes once the new one is
+    /// in). Whether it was done.
+    fn retarget(&mut self, t: u16, r: u16) -> bool {
+        // A jump to here (the end of `?:`, `&&`, `||`, `??`) means another op wrote `t` too.
+        if self.label as usize >= self.ops.len() {
+            return false;
+        }
+        let Some(last) = self.ops.last_mut() else { return false };
+        match last {
+            Op::Int { dst, .. } | Op::Lit { dst, .. } | Op::EnvGet { dst, .. } | Op::BuiltinGet { dst, .. } | Op::Bin { dst, .. } | Op::BinI { dst, .. } if *dst == t => {
+                *dst = r;
+                true
+            }
+            Op::Get { dst, src } if *dst == t && *src != t => {
+                *dst = r;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn imm(e: &Expr) -> Option<i32> {
+        match e.kind {
+            ExprKind::Int(n) => i32::try_from(n).ok(),
+            _ => None,
+        }
+    }
+
+    /// `e` evaluated into `dst`, with temporaries above it.
+    fn into(&mut self, e: &Expr, dst: u16) -> Result<(), Why> {
+        match &e.kind {
+            ExprKind::Int(n) => {
+                self.emit(Op::Int { dst, v: *n });
+            }
+            ExprKind::Null => {
+                let k = self.konst(Value::Null);
+                self.emit(Op::Lit { dst, k });
+            }
+            ExprKind::Bool(b) => {
+                let k = self.konst(Value::Bool(*b));
+                self.emit(Op::Lit { dst, k });
+            }
+            ExprKind::Float(x) => {
+                let k = self.konst(Value::Float(*x));
+                self.emit(Op::Lit { dst, k });
+            }
+            ExprKind::Str(s) => {
+                let k = self.konst(Value::Str(s.clone().into()));
+                self.emit(Op::Lit { dst, k });
+            }
+            ExprKind::Bytes(b) => {
+                let k = self.konst(Value::Bytes(b.clone()));
+                self.emit(Op::Lit { dst, k });
+            }
+            ExprKind::Name(_, loc) => match self.place(*loc) {
+                Place::Reg(r) => {
+                    self.emit(Op::Get { dst, src: r });
+                }
+                Place::Env { hops, index } => {
+                    let site = self.site(e.span, Node::Expr(e));
+                    self.emit(Op::EnvGet { dst, hops, index, site });
+                }
+                Place::Builtin(index) => {
+                    self.emit(Op::BuiltinGet { dst, index });
+                }
+                Place::ByName => {
+                    let site = self.site(e.span, Node::Expr(e));
+                    self.emit(Op::NameGet { dst, site });
+                }
+            },
+            ExprKind::Binary(op, span, a, b) => {
+                let (x, xt) = self.operand(a)?;
+                match Self::imm(b) {
+                    Some(imm) => {
+                        if xt {
+                            self.pop_live();
+                        }
+                        let site = self.site(*span, Node::Expr(e));
+                        self.emit(Op::BinI { op: *op, dst, a: x, imm, site });
+                    }
+                    None => {
+                        let (y, yt) = self.operand(b)?;
+                        if yt {
+                            self.pop_live();
+                        }
+                        if xt {
+                            self.pop_live();
+                        }
+                        let site = self.site(*span, Node::Expr(e));
+                        self.emit(Op::Bin { op: *op, dst, a: x, b: y, site });
+                    }
+                }
+            }
+            ExprKind::Unary(op, span, x) => {
+                let (a, at) = self.operand(x)?;
+                if at {
+                    self.pop_live();
+                }
+                match op {
+                    UnOp::Neg => {
+                        let site = self.site(*span, Node::None);
+                        self.emit(Op::Neg { dst, a, site });
+                    }
+                    UnOp::Not => {
+                        self.emit(Op::Not { dst, a });
+                    }
+                }
+            }
+            ExprKind::And(a, b) | ExprKind::Or(a, b) => {
+                // The first value is kept while the second is evaluated, and goes after (5.3).
+                self.into(a, dst)?;
+                self.next_temp = dst + 1;
+                self.live.push(Live::Temp(dst));
+                let j = match &e.kind {
+                    ExprKind::And(..) => self.emit(Op::JumpIfFalsy { c: dst, to: 0 }),
+                    _ => self.emit(Op::JumpIfTruthy { c: dst, to: 0 }),
+                };
+                let t = self.value(b)?;
+                self.pop_live();
+                self.pop_live();
+                self.emit(Op::Move { dst, src: t });
+                let end = self.here();
+                self.patch(j, end);
+            }
+            ExprKind::Coalesce(a, b) => {
+                self.into(a, dst)?;
+                self.next_temp = dst + 1;
+                let j = self.emit(Op::JumpIfNotNull { c: dst, to: 0 });
+                self.emit(Op::Clear { r: dst });
+                self.into(b, dst)?;
+                let end = self.here();
+                self.patch(j, end);
+            }
+            ExprKind::Ternary(c, a, b) => {
+                let j = self.jump_unless(c)?;
+                self.into(a, dst)?;
+                self.next_temp = dst + 1;
+                let skip = self.emit(Op::Jump { to: 0 });
+                let other = self.here();
+                self.patch(j, other);
+                self.into(b, dst)?;
+                let end = self.here();
+                self.patch(skip, end);
+            }
+            ExprKind::Call { callee, args, .. } => {
+                if !matches!(callee.kind, ExprKind::Name(..)) {
+                    return Err(Why::Unsupported("a call of a callee that isn't a name"));
+                }
+                if !args.iter().all(|a| matches!(a, Arg::Pos(_))) {
+                    return Err(Why::Unsupported("a call with named or spread arguments"));
+                }
+                let argc = u16::try_from(args.len()).map_err(|_| UNSUPPORTED_EXPR)?;
+                // The callee in `dst`, then its arguments in the registers after it.
+                self.into(callee, dst)?;
+                self.next_temp = dst + 1;
+                self.live.push(Live::Temp(dst));
+                let site = self.site(callee.span, Node::Expr(e));
+                match self.ops.last() {
+                    // The callee read from an outer frame just before, at the site before: one op.
+                    Some(&Op::EnvGet { dst: d, hops, index, site: s }) if d == dst && s + 1 == site && (self.label as usize) < self.ops.len() => {
+                        *self.ops.last_mut().expect("checked") = Op::PrepEnv { f: dst, hops, index, argc, site: s };
+                    }
+                    _ => {
+                        self.emit(Op::Prep { f: dst, argc, site });
+                    }
+                }
+                self.pop_live();
+                self.live.push(Live::Call { f: dst, n: 0, argc });
+                for (i, a) in args.iter().enumerate() {
+                    let Arg::Pos(x) = a else { unreachable!("checked above") };
+                    let t = self.value(x)?;
+                    debug_assert_eq!(t, dst + 1 + i as u16);
+                    self.pop_live();
+                    if let Some(Live::Call { n, .. }) = self.live.last_mut() {
+                        *n += 1;
+                    }
+                }
+                self.pop_live();
+                let site = self.site(callee.span, Node::Expr(e));
+                self.emit(Op::Call { dst, f: dst, argc, site });
+            }
+            ExprKind::Func(_) | ExprKind::Block(_) => return Err(Why::Ineligible),
+            _ => return Err(UNSUPPORTED_EXPR),
+        }
+        self.next_temp = dst + 1;
+        Ok(())
+    }
+
+    /// A jump taken unless `cond` holds (`condition`'s reading of it), to patch.
+    fn jump_unless(&mut self, cond: &Expr) -> Result<usize, Why> {
+        if let ExprKind::Binary(op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne), span, a, b) = &cond.kind {
+            let (x, xt) = self.operand(a)?;
+            if let Some(imm) = Self::imm(b) {
+                if xt {
+                    self.pop_live();
+                }
+                let site = self.site(*span, Node::Expr(cond));
+                let j = self.emit(Op::JumpCmpI { op: *op, a: x, imm, to: 0, site });
+                if xt {
+                    self.next_temp = x;
+                }
+                return Ok(j);
+            }
+            let (y, yt) = self.operand(b)?;
+            if yt {
+                self.pop_live();
+            }
+            if xt {
+                self.pop_live();
+            }
+            let site = self.site(*span, Node::Expr(cond));
+            let j = self.emit(Op::JumpCmp { op: *op, a: x, b: y, to: 0, site });
+            if xt {
+                self.next_temp = x;
+            } else if yt {
+                self.next_temp = y;
+            }
+            return Ok(j);
+        }
+        let t = self.value(cond)?;
+        self.pop_live();
+        self.next_temp = t;
+        Ok(self.emit(Op::JumpIfNot { c: t, to: 0 }))
+    }
+
+    fn patch(&mut self, at: usize, target: u32) {
+        self.label = self.label.max(target);
+        match &mut self.ops[at] {
+            Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::LoopLt { to, .. } => *to = target,
+            _ => unreachable!("a jump"),
+        }
+    }
+
+    // -- statements -------------------------------------------------------------------------------
+
+    fn stmts(&mut self, stmts: &[Stmt]) -> Result<(), Why> {
+        for s in stmts {
+            self.stmt(s)?;
+        }
+        Ok(())
+    }
+
+    /// A body: in a scope of its own when it has a frame (5.6).
+    fn body(&mut self, b: &Body) -> Result<(), Why> {
+        match &b.layout {
+            Some(layout) => {
+                let s = self.open_scope(layout);
+                self.stmts(&b.stmts)?;
+                self.close_scope(s);
+            }
+            None => self.stmts(&b.stmts)?,
+        }
+        Ok(())
+    }
+
+    fn open_scope(&mut self, layout: &Layout) -> u16 {
+        let s = self.add_scope(layout);
+        self.emit(Op::Enter { scope: s });
+        self.live.push(Live::Scope(s));
+        s
+    }
+
+    fn close_scope(&mut self, s: u16) {
+        self.emit(Op::Leave { scope: s });
+        self.pop_live();
+        let scope = self.open.pop().expect("an open scope");
+        self.next_local -= scope.declared.len() as u16;
+    }
+
+    /// The register a declaration in the innermost scope goes to, now declared.
+    fn declare(&mut self, name: &Name, is_const: bool) -> u16 {
+        let scope = self.open.last_mut().expect("a scope");
+        scope.declared[name.slot as usize] = true;
+        let r = scope.first + name.slot as u16;
+        if is_const {
+            self.scopes[scope.id as usize].2[name.slot as usize] = true;
+        }
+        r
+    }
+
+    /// Unless the local is a constant: assignments to those aren't compiled yet.
+    fn is_const(&self, r: u16) -> bool {
+        self.open.iter().any(|s| r >= s.first && ((r - s.first) as usize) < s.declared.len() && self.scopes[s.id as usize].2[(r - s.first) as usize])
+    }
+
+    /// Everything live above `keep` let go of, as an early exit does: scopes left, temporaries
+    /// cleared, innermost first.
+    fn cleanup_to(&mut self, keep: usize) {
+        let items: Vec<Live> = self.live[keep..].iter().rev().copied().collect();
+        for l in items {
+            match l {
+                Live::Scope(s) => {
+                    self.emit(Op::Leave { scope: s });
+                }
+                Live::Temp(r) => {
+                    self.emit(Op::Clear { r });
+                }
+                Live::Call { .. } => unreachable!("no call is live between statements"),
+            }
+        }
+    }
+
+    fn stmt(&mut self, s: &Stmt) -> Result<(), Why> {
+        match &s.kind {
+            StmtKind::Expr(e) => {
+                let t = self.value(e)?;
+                self.pop_live();
+                self.emit(Op::Clear { r: t });
+                self.next_temp = t;
+            }
+            StmtKind::Let(name, value) => self.declaration(name, value.as_ref(), false)?,
+            StmtKind::Const(name, value) => self.declaration(name, Some(value), true)?,
+            StmtKind::Assign { target: Target::Name(n, loc), op: None, value } => match self.place(*loc) {
+                Place::Reg(r) if self.is_const(r) => return Err(Why::Unsupported("an assignment to a constant")),
+                Place::Reg(r) => {
+                    let t = self.value(value)?;
+                    self.pop_live();
+                    if !self.retarget(t, r) {
+                        self.emit(Op::Set { r, src: t });
+                    }
+                    self.next_temp = t;
+                }
+                Place::Env { hops, index } => {
+                    let t = self.value(value)?;
+                    self.pop_live();
+                    let site = self.site(n.span, Node::Name(n));
+                    self.emit(Op::EnvSet { hops, index, src: t, site });
+                    self.next_temp = t;
+                }
+                Place::Builtin(_) | Place::ByName => {
+                    let t = self.value(value)?;
+                    self.pop_live();
+                    let site = self.site(n.span, Node::Name(n));
+                    self.emit(Op::NameSet { src: t, site });
+                    self.next_temp = t;
+                }
+            },
+            StmtKind::Assign { target: Target::Name(_, loc), op: Some((op, op_span)), value } => match self.place(*loc) {
+                Place::Reg(r) if !self.is_const(r) && Self::imm(value).is_some() => {
+                    let site = self.site(*op_span, Node::None);
+                    self.emit(Op::CompoundI { op: *op, r, imm: Self::imm(value).expect("checked"), site });
+                }
+                Place::Reg(r) if !self.is_const(r) => {
+                    let (rhs, rt) = self.operand(value)?;
+                    if rt {
+                        self.pop_live();
+                    }
+                    let site = self.site(*op_span, Node::None);
+                    self.emit(Op::Compound { op: *op, r, rhs, site });
+                    if rt {
+                        self.next_temp = rhs;
+                    }
+                }
+                _ => return Err(Why::Unsupported("a compound assignment to an outer or constant name")),
+            },
+            StmtKind::Assign { .. } => return Err(Why::Unsupported("an assignment to a member or an index")),
+            StmtKind::If { arms, else_ } => {
+                let mut ends = Vec::new();
+                for (cond, b) in arms {
+                    let j = self.jump_unless(cond)?;
+                    self.body(b)?;
+                    ends.push(self.emit(Op::Jump { to: 0 }));
+                    let next = self.here();
+                    self.patch(j, next);
+                }
+                if let Some(b) = else_ {
+                    self.body(b)?;
+                }
+                let end = self.here();
+                for j in ends {
+                    self.patch(j, end);
+                }
+            }
+            StmtKind::While { cond, body } => {
+                let top = self.here();
+                let exit = self.jump_unless(cond)?;
+                let outer = self.live.len();
+                let scope = body.layout.as_ref().map(|l| self.open_scope(l));
+                self.loops.push(Loop { outer, body: self.live.len(), breaks: Vec::new(), continues: Vec::new() });
+                self.stmts(&body.stmts)?;
+                let lp = self.loops.pop().expect("this loop");
+                let cont = self.here();
+                if let Some(s) = scope {
+                    self.close_scope(s);
+                }
+                self.emit(Op::Jump { to: top });
+                let end = self.here();
+                self.patch(exit, end);
+                for j in lp.continues {
+                    self.patch(j, cont);
+                }
+                for j in lp.breaks {
+                    self.patch(j, end);
+                }
+            }
+            StmtKind::For { first, second: None, iter: ForIter::Range(a, b), body } => {
+                let lo = self.value(a)?;
+                let hi = self.value(b)?;
+                let site = self.site(a.span, Node::None);
+                let _ = self.site(b.span, Node::None);
+                self.emit(Op::RangeCheck { lo, hi, site });
+                let top = self.emit(Op::LoopLt { i: lo, end: hi, to: 0 });
+                let layout = body.layout.as_ref().ok_or(Why::Unsupported("a for body without a frame"))?;
+                let outer = self.live.len();
+                let scope = self.open_scope(layout);
+                let var = self.declare(first, false);
+                self.emit(Op::DeclareInt { r: var, from: lo });
+                self.loops.push(Loop { outer, body: self.live.len(), breaks: Vec::new(), continues: Vec::new() });
+                self.stmts(&body.stmts)?;
+                let lp = self.loops.pop().expect("this loop");
+                let cont = self.here();
+                self.close_scope(scope);
+                self.emit(Op::Inc { r: lo });
+                self.emit(Op::Jump { to: top as u32 });
+                let end = self.here();
+                self.patch(top, end);
+                for j in lp.continues {
+                    self.patch(j, cont);
+                }
+                for j in lp.breaks {
+                    self.patch(j, end);
+                }
+                // The bounds, ints, let go of.
+                self.pop_live();
+                self.pop_live();
+                self.emit(Op::Clear { r: hi });
+                self.emit(Op::Clear { r: lo });
+                self.next_temp = lo;
+            }
+            StmtKind::For { .. } => return Err(Why::Unsupported("a for over a value")),
+            StmtKind::Return(Some(e)) if self.fn_local(e).is_some() => {
+                // A function-scope local: read by `Ret` itself (no scope that cleanup leaves holds it).
+                let src = self.fn_local(e).expect("checked");
+                self.cleanup_to(0);
+                self.emit(Op::Ret { src });
+            }
+            StmtKind::Return(value) => {
+                let t = match value {
+                    Some(e) => Some(self.value(e)?),
+                    None => None,
+                };
+                if t.is_some() {
+                    self.pop_live();
+                }
+                self.cleanup_to(0);
+                match t {
+                    Some(src) => {
+                        self.emit(Op::Ret { src });
+                        self.next_temp = src;
+                    }
+                    None => {
+                        self.emit(Op::RetNull);
+                    }
+                }
+            }
+            StmtKind::Break | StmtKind::Continue => {
+                let lp = self.loops.last().ok_or(Why::Unsupported("a break outside a loop"))?;
+                let keep = if matches!(s.kind, StmtKind::Break) { lp.outer } else { lp.body };
+                self.cleanup_to(keep);
+                let j = self.emit(Op::Jump { to: 0 });
+                let lp = self.loops.last_mut().expect("checked above");
+                if matches!(s.kind, StmtKind::Break) {
+                    lp.breaks.push(j);
+                } else {
+                    lp.continues.push(j);
+                }
+            }
+            StmtKind::Throw(e) => {
+                let t = self.value(e)?;
+                self.pop_live();
+                // At the keyword (5.9).
+                let keyword = Span { hi: s.span.lo + 5, ..s.span };
+                let site = self.site(keyword, Node::None);
+                self.emit(Op::Throw { src: t, site });
+                self.next_temp = t;
+            }
+            StmtKind::Func(_) | StmtKind::Import { .. } | StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Block(_) => return Err(Why::Ineligible),
+            StmtKind::Try { .. } => return Err(Why::Unsupported("try")),
+        }
+        Ok(())
+    }
+
+    /// `let`/`const`: the value, then the name declared (`let x = x + 1` reads the outer `x`).
+    fn declaration(&mut self, name: &Name, value: Option<&Expr>, is_const: bool) -> Result<(), Why> {
+        let t = match value {
+            Some(e) => self.value(e)?,
+            None => {
+                let t = self.alloc()?;
+                let k = self.konst(Value::Null);
+                self.emit(Op::Lit { dst: t, k });
+                self.live.push(Live::Temp(t));
+                t
+            }
+        };
+        self.pop_live();
+        let r = self.declare(name, is_const);
+        if !self.retarget(t, r) {
+            self.emit(Op::Declare { r, src: t });
+        }
+        self.next_temp = t;
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Code, Why> {
+        let nregs = self.max_temp;
+        let n = self.ops.len() as u32;
+        for op in self.ops.iter() {
+            let to = match *op {
+                Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::LoopLt { to, .. } => Some(to),
+                _ => None,
+            };
+            if to.is_some_and(|t| t >= n) {
+                return Err(Why::Unsupported("a jump out of the code"));
+            }
+        }
+        let scopes = self.scopes.into_iter().map(|(first, layout, consts)| ScopeInfo { first, layout, consts: consts.into_boxed_slice() }).collect();
+        Ok(Code {
+            ops: self.ops.into_boxed_slice(),
+            sites: self.sites.into_boxed_slice(),
+            plans: self.plans.into_boxed_slice(),
+            consts: self.consts.into_boxed_slice(),
+            scopes,
+            nregs,
+            nlocals: self.nlocals,
+            fn_scope_len: self.decl.layout.len() as u16,
+        })
+    }
+}

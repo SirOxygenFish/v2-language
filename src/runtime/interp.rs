@@ -26,6 +26,9 @@ use crate::engines::units::{Line, UnitState};
 use crate::syntax::ast::*;
 use crate::syntax::span::{shown_path, FileId, SourceMap, Span};
 
+mod compile;
+pub mod vm;
+
 /// Past this many nested calls a call raises `RecursionError` (5.9).
 const MAX_CALLS: usize = 10_000;
 
@@ -91,6 +94,8 @@ pub struct Interp {
     /// the stack guard allows (5.9).
     stack_base: usize,
     stack_limit: usize,
+    /// Compiled code's registers and prepared calls (5.12).
+    vm: vm::Vm,
 }
 
 /// `p op q` for the int cases `ops::binop` would reach anyway; `None` for the others and on
@@ -325,6 +330,7 @@ impl Interp {
             import_stack: Vec::new(),
             stack_base: stack_here(),
             stack_limit: stack_size / 8 * 7,
+            vm: vm::Vm::default(),
         }
     }
 
@@ -514,7 +520,8 @@ impl Interp {
     /// The stack guard: deep expressions and deep recursion stop before the thread's stack
     /// does (5.9).
     fn guard(&self, span: Span) -> Exec<()> {
-        if self.stack_base.saturating_sub(stack_here()) > self.stack_limit {
+        // Compiled calls running in the dispatch loop count as stack too (5.12).
+        if self.stack_base.saturating_sub(stack_here()) + self.vm.depth * vm::VM_FRAME > self.stack_limit {
             return self.stack_exhausted(span);
         }
         Ok(())
@@ -522,7 +529,7 @@ impl Interp {
 
     #[cold]
     #[inline(never)]
-    fn stack_exhausted(&self, span: Span) -> Exec<()> {
+    pub(super) fn stack_exhausted(&self, span: Span) -> Exec<()> {
         // A memory limit gave the thread a smaller stack (main.rs `stack_cap`): the depth isn't 10,000.
         if crate::interp_stack_bytes() < crate::INTERP_STACKS[0] {
             let n = self.calls.len();
@@ -763,10 +770,14 @@ impl Interp {
     /// already raised (5.9).
     fn throw(&mut self, e: &Expr, stmt: Span, env: &Env) -> Flow {
         let keyword = Span { hi: stmt.lo + 5, ..stmt };
-        let v = match self.eval(e, env) {
-            Ok(v) => v,
-            Err(flow) => return flow,
-        };
+        match self.eval(e, env) {
+            Ok(v) => self.throw_value(v, keyword),
+            Err(flow) => flow,
+        }
+    }
+
+    /// `throw`'s value as the error raised at `keyword` (5.9).
+    fn throw_value(&mut self, v: Value, keyword: Span) -> Flow {
         let err = match v {
             Value::Error(err) => err,
             Value::Str(m) => Rc::new(ErrorValue::new("Error", &m)),
@@ -1597,6 +1608,10 @@ impl Interp {
         }
         // Exactly its positional parameters: each straight into its slot (parameter i is slot i).
         if args.len() == params.len() && args.iter().all(|a| matches!(a, Arg::Pos(_))) {
+            // A compiled body: the same, with a window for the frame (5.12).
+            if let Some(code) = vm::compiled(decl) {
+                return self.direct_compiled(code, captured, name, args, env, at).map(Some);
+            }
             let frame = new_frame(&decl.layout, Some(captured));
             for (i, a) in args.iter().enumerate() {
                 let Arg::Pos(x) = a else { unreachable!("checked above") };

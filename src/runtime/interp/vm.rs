@@ -1,0 +1,1079 @@
+//! Compiled code (INTERNALS 5.12): register code for the function bodies that need no heap frame,
+//! run on the interpreter's register stack. The walker stays the definition: every op does what
+//! the walker's node does, in its order, releasing what it releases when it does.
+
+use std::rc::Rc;
+
+use super::{int_op, Interp};
+use crate::runtime::env::{self, declare_at, lookup, new_frame, AssignError, Env, Slot};
+use crate::runtime::error::{Exec, Flow};
+use crate::runtime::ops;
+use crate::runtime::value::{Callable, Value};
+use crate::syntax::ast::{Arg, BinOp, Expr, ExprKind, FuncDecl, Layout, Name};
+use crate::syntax::span::Span;
+
+/// A function body's register code. Its `FuncDecl` owns it and the AST its sites point into.
+pub struct Code {
+    pub(super) ops: Box<[Op]>,
+    pub(super) sites: Box<[Site]>,
+    pub(super) plans: Box<[Box<[Undo]>]>,
+    pub(super) consts: Box<[Value]>,
+    pub(super) scopes: Box<[ScopeInfo]>,
+    /// Registers a call's window has.
+    pub(super) nregs: u16,
+    /// Registers below are locals (read by copy), the rest temporaries (read by move).
+    pub(super) nlocals: u16,
+    /// The function scope's registers (its layout): what the call leaves (5.12).
+    pub(super) fn_scope_len: u16,
+}
+
+impl std::fmt::Debug for Code {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<code: {} ops, {} registers>", self.ops.len(), self.nregs)
+    }
+}
+
+/// A source scope with a frame: its registers and names.
+pub(super) struct ScopeInfo {
+    pub first: u16,
+    pub layout: Layout,
+    pub consts: Box<[bool]>,
+}
+
+/// Where an op is in the source, for its errors and the walker's hints: the span the walker
+/// raises at, the AST node, what to release if the op fails (`plans`), and the framed scopes open
+/// there, innermost first (for names looked up by name).
+pub(super) struct Site {
+    pub span: Span,
+    pub node: Node,
+    pub plan: u32,
+    pub open: Box<[u16]>,
+}
+
+/// An AST node a site points into. The `FuncDecl` that owns this code owns the node, and the AST
+/// never moves or changes after it is resolved.
+#[derive(Clone, Copy)]
+pub(super) enum Node {
+    None,
+    Expr(*const Expr),
+    Name(*const Name),
+}
+
+impl Node {
+    fn expr(self) -> &'static Expr {
+        match self {
+            // SAFETY: see `Node`; the reference doesn't outlive the call that uses it.
+            Node::Expr(p) => unsafe { &*p },
+            _ => unreachable!("a site of an expression"),
+        }
+    }
+
+    fn name(self) -> &'static Name {
+        match self {
+            // SAFETY: as for `expr`.
+            Node::Name(p) => unsafe { &*p },
+            _ => unreachable!("a site of a name"),
+        }
+    }
+}
+
+/// What a failing op releases, in order: the walker's Rust locals the error unwinds through.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Undo {
+    /// A temporary, dropped.
+    Clear(u16),
+    /// A call's arguments so far, dropped first to last (as a frame or a vector drops them).
+    Args { first: u16, n: u16 },
+    /// A call's preparation (its frame, a waiting callee's target), if it made one: the callee
+    /// is in `f` (see `window_code`).
+    Prep { f: u16, argc: u16 },
+    /// A scope, left.
+    Leave(u16),
+}
+
+/// One instruction. Registers are window offsets; `site` indexes `Code.sites`.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Op {
+    Int { dst: u16, v: i64 },
+    Lit { dst: u16, k: u32 },
+    /// A local's value (a copy, as the walker reads one) or a temporary's (moved).
+    Get { dst: u16, src: u16 },
+    Move { dst: u16, src: u16 },
+    EnvGet { dst: u16, hops: u16, index: u16, site: u32 },
+    BuiltinGet { dst: u16, index: u16 },
+    NameGet { dst: u16, site: u32 },
+    Bin { op: BinOp, dst: u16, a: u16, b: u16, site: u32 },
+    BinI { op: BinOp, dst: u16, a: u16, imm: i32, site: u32 },
+    Neg { dst: u16, a: u16, site: u32 },
+    Not { dst: u16, a: u16 },
+    Jump { to: u32 },
+    /// Jump unless the temporary `c` is truthy; `c` is dropped.
+    JumpIfNot { c: u16, to: u32 },
+    /// Jump unless `a op b` holds, the operands read as `Bin` reads them.
+    JumpCmp { op: BinOp, a: u16, b: u16, to: u32, site: u32 },
+    JumpCmpI { op: BinOp, a: u16, imm: i32, to: u32, site: u32 },
+    /// `&&`, `||`, `??`: jump keeping `c` as the result when it decides.
+    JumpIfFalsy { c: u16, to: u32 },
+    JumpIfTruthy { c: u16, to: u32 },
+    JumpIfNotNull { c: u16, to: u32 },
+    Clear { r: u16 },
+    /// A local declared (`let`, `const`): the temporary `src` moved in.
+    Declare { r: u16, src: u16 },
+    /// A declared local assigned: the old value goes once the new one is in.
+    Set { r: u16, src: u16 },
+    EnvSet { hops: u16, index: u16, src: u16, site: u32 },
+    NameSet { src: u16, site: u32 },
+    /// `r op= rhs` on a declared local (5.3): ints in place, a string grown in place, else
+    /// `old op rhs`.
+    Compound { op: BinOp, r: u16, rhs: u16, site: u32 },
+    /// `r op= imm`, as `Compound` with an int literal.
+    CompoundI { op: BinOp, r: u16, imm: i32, site: u32 },
+    Enter { scope: u16 },
+    Leave { scope: u16 },
+    /// A call's callee is in `f`: how it will be called is decided now, before its arguments
+    /// (5.7: a direct call makes its frame first).
+    Prep { f: u16, argc: u16, site: u32 },
+    /// `EnvGet` into `f` (at `site`), then `Prep` (at `site + 1`): a call of an outer name.
+    PrepEnv { f: u16, hops: u16, index: u16, argc: u16, site: u32 },
+    /// The arguments are in `f + 1 ..`: the call, its result in `dst` (which may be `f`).
+    Call { dst: u16, f: u16, argc: u16, site: u32 },
+    Ret { src: u16 },
+    RetNull,
+    Throw { src: u16, site: u32 },
+    /// `a..b`'s bounds: both ints, else the walker's TypeError (at `site`'s span for `a`,
+    /// `site + 1`'s for `b`).
+    RangeCheck { lo: u16, hi: u16, site: u32 },
+    /// Unless `i < end`, jump to `to`.
+    LoopLt { i: u16, end: u16, to: u32 },
+    DeclareInt { r: u16, from: u16 },
+    Inc { r: u16 },
+}
+
+// An op stays two words: the dispatch loop reads one per step.
+const _: () = assert!(std::mem::size_of::<Op>() == 16);
+
+/// How a prepared call goes (5.7's paths).
+pub(super) enum PrepKind {
+    /// A compiled closure given exactly its positional arguments: a window.
+    Window,
+    /// A walker closure given exactly its positional arguments: its frame, made now.
+    Frame(Env),
+    /// Anything else: `call_value`.
+    Generic,
+}
+
+/// A prepared call: its kind, then the target of a waiting `@import` the walker holds while
+/// calling it (dropped after the frame, as the walker drops them).
+pub(super) struct Prep {
+    kind: PrepKind,
+    target: Option<Value>,
+}
+
+/// A compiled call made from compiled code, in progress: where its caller resumes, and the
+/// callee value the walker would hold until the call ends (it owns the callee's code and frame
+/// chain, which `code` and `captured` point into while it runs).
+struct Activation {
+    code: *const Code,
+    base: usize,
+    pc: usize,
+    captured: *const Env,
+    /// The caller's register holding the callee until the call ends, and the one its result goes to.
+    f: u16,
+    dst: u16,
+    site: u32,
+}
+
+/// The register stack, the prepared calls and the compiled calls in progress.
+#[derive(Default)]
+pub struct Vm {
+    regs: Vec<Option<Value>>,
+    top: usize,
+    preps: Vec<Prep>,
+    frames: Vec<Activation>,
+    /// Compiled calls running in the dispatch loop, which use no native stack of their own: the
+    /// stack guard counts each as `VM_FRAME` bytes (5.9: the depth it allows depends on the
+    /// build's frame sizes).
+    pub(super) depth: usize,
+}
+
+/// What the stack guard counts for a compiled call made from compiled code: about what a
+/// walker's call uses, so a smaller stack (`ulimit -v`, 1.3) still ends deep recursion with 5.9's
+/// error, as it says.
+pub(super) const VM_FRAME: usize = 2048;
+
+/// A function's compiled code, compiled at its first call; `None` for one the walker runs.
+pub(super) fn compiled(decl: &FuncDecl) -> Option<&Code> {
+    decl.code
+        .get_or_init(|| {
+            if no_vm() {
+                return None;
+            }
+            super::compile::compile(decl).ok().map(Box::new)
+        })
+        .as_deref()
+}
+
+/// Debug builds: `V2_TEST_NO_VM` compiles nothing, so one binary runs a program both ways
+/// (22.2).
+fn no_vm() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        static NO_VM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *NO_VM.get_or_init(|| std::env::var_os("V2_TEST_NO_VM").is_some())
+    }
+    #[cfg(not(debug_assertions))]
+    false
+}
+
+/// How a call goes, decided once its callee is known and before its arguments (5.7):
+/// `direct_call`'s choice. The callee is only looked at: a copy dropped here could tell the
+/// collector a closure was let go of (5.1).
+fn prep(f: &Value, argc: usize) -> Prep {
+    if let Value::Func(c) = f {
+        match &**c {
+            Callable::Closure { decl, env, .. } if decl.rest.is_none() && argc == decl.params.len() => {
+                let kind = match compiled(decl) {
+                    Some(_) => {
+                        env::made(decl.layout.len() + 1);
+                        PrepKind::Window
+                    }
+                    None => PrepKind::Frame(new_frame(&decl.layout, Some(env))),
+                };
+                return Prep { kind, target: None };
+            }
+            Callable::Waiting { resolved, .. } => {
+                if let Some(t) = resolved.get() {
+                    // The walker holds a copy of the target while calling it.
+                    let t = t.clone();
+                    let mut p = prep(&t, argc);
+                    p.target = Some(t);
+                    return p;
+                }
+            }
+            _ => {}
+        }
+    }
+    Prep { kind: PrepKind::Generic, target: None }
+}
+
+/// The code of a callee that compiled code calls in a window of its own, in the dispatch loop: a
+/// compiled closure given exactly its positional arguments. Such a call prepares nothing beyond
+/// the frame count (`prep`'s `Window` without a target); every other call pushes a `Prep`.
+#[inline(always)]
+fn window_code(f: &Value, argc: u16) -> Option<&Code> {
+    if let Value::Func(c) = f {
+        if let Callable::Closure { decl, .. } = &**c {
+            if decl.rest.is_none() && argc as usize == decl.params.len() {
+                return compiled(decl);
+            }
+        }
+    }
+    None
+}
+
+/// A copy of `v`, the common kinds made in place (the derived `clone` is a call that returns
+/// the copy through memory).
+#[inline(always)]
+fn copy(v: &Value) -> Value {
+    match v {
+        Value::Int(n) => Value::Int(*n),
+        Value::Bool(b) => Value::Bool(*b),
+        Value::Func(f) => Value::Func(f.clone()),
+        _ => v.clone(),
+    }
+}
+
+/// `p op q` for a comparison, on ints.
+#[inline(always)]
+fn int_cmp(op: BinOp, p: i64, q: i64) -> bool {
+    match op {
+        BinOp::Lt => p < q,
+        BinOp::Le => p <= q,
+        BinOp::Gt => p > q,
+        BinOp::Ge => p >= q,
+        BinOp::Eq => p == q,
+        BinOp::Ne => p != q,
+        _ => unreachable!("a comparison"),
+    }
+}
+
+/// The closure parts of a callee value.
+#[inline(always)]
+fn closure(f: &Value) -> (&Rc<FuncDecl>, &Env, &Rc<str>) {
+    match f {
+        Value::Func(c) => match &**c {
+            Callable::Closure { decl, env, name } => (decl, env, name),
+            _ => unreachable!("prepared as a closure"),
+        },
+        _ => unreachable!("prepared as a closure"),
+    }
+}
+
+impl Interp {
+    /// A register of the current window.
+    #[inline(always)]
+    fn reg(&mut self, i: usize) -> &mut Option<Value> {
+        // SAFETY: every register an op names is below its code's `nregs` (checked when it was
+        // built), and a window's registers exist from its start (`window`).
+        unsafe { self.vm.regs.get_unchecked_mut(i) }
+    }
+
+    /// `v` into register `i`; the old value goes once the new one is in (a scalar's drop is
+    /// nothing, so it is skipped here).
+    #[inline(always)]
+    fn put(&mut self, i: usize, v: Value) {
+        let slot = self.reg(i);
+        if matches!(slot, None | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_))) {
+            // SAFETY: the old value needs no drop; only its tag was read.
+            unsafe { std::ptr::write(slot, Some(v)) };
+        } else {
+            let old = slot.replace(v);
+            drop(old);
+        }
+    }
+
+    /// Register `i`'s value moved out. An int or a bool is read by its own field, not as a whole
+    /// slot, so a register written just before is read back without a stall.
+    #[inline(always)]
+    fn take_reg(&mut self, i: usize) -> Option<Value> {
+        let slot = self.reg(i);
+        match *slot {
+            Some(Value::Int(n)) => {
+                // SAFETY: an int needs no drop.
+                unsafe { std::ptr::write(slot, None) };
+                Some(Value::Int(n))
+            }
+            Some(Value::Bool(b)) => {
+                // SAFETY: a bool needs no drop.
+                unsafe { std::ptr::write(slot, None) };
+                Some(Value::Bool(b))
+            }
+            _ => slot.take(),
+        }
+    }
+
+    /// A register known to hold a scalar emptied.
+    #[inline(always)]
+    fn forget_reg(&mut self, i: usize) {
+        // SAFETY: the caller read a scalar there, which needs no drop.
+        unsafe { std::ptr::write(self.reg(i), None) };
+    }
+
+    /// Register `r`'s value as an operand: a local's copy, a temporary moved out.
+    #[inline(always)]
+    fn get(&mut self, code: &Code, base: usize, r: u16) -> Value {
+        if r < code.nlocals {
+            copy(self.reg(base + r as usize).as_ref().expect("a declared local"))
+        } else {
+            self.take_reg(base + r as usize).expect("a set temporary")
+        }
+    }
+
+    /// A copy of the value at an outer position into register `i`; false if it isn't declared
+    /// yet. Each common kind goes straight to the register (one built elsewhere and copied over
+    /// is read back wider than it was written: a stall).
+    #[inline(always)]
+    fn env_get(&mut self, captured: &Env, hops: u16, index: u16, i: usize) -> bool {
+        let slots = env::slots_at(captured, hops as u32);
+        match &slots[index as usize] {
+            Some(env::Slot { value: Value::Func(f), .. }) => {
+                let f = f.clone();
+                drop(slots);
+                self.put(i, Value::Func(f));
+            }
+            Some(env::Slot { value: Value::Int(n), .. }) => {
+                let n = n.to_owned();
+                drop(slots);
+                self.put(i, Value::Int(n));
+            }
+            Some(slot) => {
+                let v = slot.value.clone();
+                drop(slots);
+                self.put(i, v);
+            }
+            None => return false,
+        }
+        true
+    }
+
+    /// Register `r` as an int, without a copy: a local or temporary holding one.
+    #[inline(always)]
+    fn peek_reg_int(&mut self, base: usize, r: u16) -> Option<i64> {
+        match self.reg(base + r as usize) {
+            Some(Value::Int(n)) => Some(*n),
+            _ => None,
+        }
+    }
+
+    /// Room for a window of `n` registers at the top: its start.
+    #[inline]
+    fn window(&mut self, n: u16) -> usize {
+        let base = self.vm.top;
+        let end = base + n as usize;
+        if self.vm.regs.len() < end {
+            self.vm.regs.resize_with(end.max(self.vm.regs.len() * 2), || None);
+        }
+        self.vm.top = end;
+        base
+    }
+
+    /// A walker call that `direct_call` makes with exactly the parameters' positional arguments,
+    /// of a compiled function (5.12): as the walker's own, with a window for the frame.
+    pub(super) fn direct_compiled(&mut self, code: &Code, captured: &Env, name: &Rc<str>, args: &[Arg], env: &Env, at: Span) -> Exec<Value> {
+        env::made(code.fn_scope_len as usize + 1);
+        let base = self.window(code.nregs);
+        for (i, a) in args.iter().enumerate() {
+            let Arg::Pos(x) = a else { unreachable!("checked by the caller") };
+            match self.leaf(x, env) {
+                Ok(v) => *self.reg(base + i) = Some(v),
+                Err(flow) => {
+                    // As the walker's frame goes: its slots in order, no frame left.
+                    env::empty_registers(&mut self.vm.regs[base..base + i]);
+                    self.vm.top = base;
+                    return Err(flow);
+                }
+            }
+        }
+        self.run_window(code, base, captured, name, at)
+    }
+
+    /// The call itself, its arguments in the window: enter, run, leave (5.7 step 4).
+    #[inline]
+    fn run_window(&mut self, code: &Code, base: usize, captured: &Env, name: &Rc<str>, at: Span) -> Exec<Value> {
+        if let Err(flow) = self.enter(name, at) {
+            env::empty_registers(&mut self.vm.regs[base..base + code.nregs as usize]);
+            self.vm.top = base;
+            return Err(flow);
+        }
+        let r = self.run_code(code, base, captured);
+        self.calls.pop();
+        env::leave_registers(&mut self.vm.regs[base..base + code.fn_scope_len as usize]);
+        self.vm.top = base;
+        r
+    }
+
+    /// A failing op's error: what it unwinds through released, in the walker's order.
+    #[cold]
+    #[inline(never)]
+    fn unwind(&mut self, code: &Code, base: usize, site: u32, flow: Flow) -> Flow {
+        let plan = code.sites[site as usize].plan;
+        for undo in code.plans[plan as usize].iter() {
+            match *undo {
+                Undo::Clear(r) => drop(self.reg(base + r as usize).take()),
+                Undo::Args { first, n } => {
+                    for k in 0..n {
+                        drop(self.reg(base + (first + k) as usize).take());
+                    }
+                }
+                Undo::Prep { f, argc } => {
+                    if window_code(self.vm.regs[base + f as usize].as_ref().expect("a callee"), argc).is_none() {
+                        drop(self.vm.preps.pop());
+                    }
+                }
+                Undo::Leave(s) => {
+                    let scope = &code.scopes[s as usize];
+                    let lo = base + scope.first as usize;
+                    env::leave_registers(&mut self.vm.regs[lo..lo + scope.layout.len()]);
+                }
+            }
+        }
+        flow
+    }
+
+    /// The window's framed scopes open at `site`, as real frames around `captured`, for code that
+    /// needs an `Env` (5.6's name lookups and their errors); their values moved in, and back by
+    /// `give_back`.
+    #[cold]
+    fn borrow_scopes(&mut self, code: &Code, base: usize, site: u32, captured: &Env) -> Vec<Env> {
+        let mut frames: Vec<Env> = Vec::new();
+        for &s in code.sites[site as usize].open.iter().rev() {
+            let scope = &code.scopes[s as usize];
+            let slots: Vec<Option<Slot>> = (0..scope.layout.len())
+                .map(|i| self.reg(base + scope.first as usize + i).take().map(|value| Slot { value, is_const: scope.consts[i] }))
+                .collect();
+            let parent = frames.last().unwrap_or(captured).clone();
+            frames.push(env::borrowed(&scope.layout, slots, &parent));
+        }
+        frames
+    }
+
+    #[cold]
+    fn give_back(&mut self, code: &Code, base: usize, site: u32, frames: Vec<Env>) {
+        for (&s, f) in code.sites[site as usize].open.iter().rev().zip(&frames) {
+            let scope = &code.scopes[s as usize];
+            for (i, slot) in env::unborrow(f).into_iter().enumerate() {
+                *self.reg(base + scope.first as usize + i) = slot.map(|s| s.value);
+            }
+        }
+    }
+
+    /// `name` read by name (5.6): the scopes open here, innermost first, then outward.
+    #[cold]
+    fn name_get(&mut self, code: &Code, base: usize, site: u32, captured: &Env) -> Exec<Value> {
+        let s = &code.sites[site as usize];
+        let (name, span) = match s.node {
+            Node::Expr(_) => match &s.node.expr().kind {
+                ExprKind::Name(n, _) => (n.clone(), s.node.expr().span),
+                _ => unreachable!("a name's site"),
+            },
+            _ => unreachable!("a name's site"),
+        };
+        for &sc in s.open.iter() {
+            let scope = &code.scopes[sc as usize];
+            if let Some(i) = scope.layout.iter().position(|n| **n == *name) {
+                if let Some(v) = self.reg(base + scope.first as usize + i) {
+                    return Ok(v.clone());
+                }
+            }
+        }
+        if let Some(v) = lookup(captured, &name) {
+            return Ok(v);
+        }
+        let frames = self.borrow_scopes(code, base, site, captured);
+        let env = frames.last().unwrap_or(captured).clone();
+        let r = self.not_declared(&name, span, &env, false);
+        drop(env);
+        self.give_back(code, base, site, frames);
+        r
+    }
+
+    /// `name = v` by name (5.6): the scopes open here, then outward.
+    #[cold]
+    fn name_set(&mut self, code: &Code, base: usize, site: u32, captured: &Env, v: Value) -> Exec<()> {
+        let s = &code.sites[site as usize];
+        let n = s.node.name();
+        for &sc in s.open.iter() {
+            let scope = &code.scopes[sc as usize];
+            if let Some(i) = scope.layout.iter().position(|x| **x == *n.text) {
+                if self.reg(base + scope.first as usize + i).is_some() {
+                    if scope.consts[i] {
+                        return self.fail_at("TypeError", format!("cannot assign to constant '{}'", n.text), n.span);
+                    }
+                    *self.reg(base + scope.first as usize + i) = Some(v);
+                    return Ok(());
+                }
+            }
+        }
+        match env::assign(captured, &n.text, v) {
+            Ok(()) => Ok(()),
+            Err(AssignError::NotDeclared) => {
+                let frames = self.borrow_scopes(code, base, site, captured);
+                let env = frames.last().unwrap_or(captured).clone();
+                let r = self.not_declared(&n.text, n.span, &env, true);
+                drop(env);
+                self.give_back(code, base, site, frames);
+                r
+            }
+            Err(AssignError::Const) => self.fail_at("TypeError", format!("cannot assign to constant '{}'", n.text), n.span),
+            Err(AssignError::Builtin) => self.fail_at("TypeError", format!("cannot assign to builtin '{}' — shadow it with let", n.text), n.span),
+        }
+    }
+
+
+    /// `Op::Call`: the prepared call made, the callee and its arguments consumed.
+    fn call_prepared(&mut self, code: &Code, base: usize, f: u16, argc: u16, site: u32, prep: Prep) -> Exec<Value> {
+        let fv = self.reg(base + f as usize).take().expect("a callee");
+        let at = code.sites[site as usize].span;
+        let first = base + f as usize + 1;
+        let r = match prep.kind {
+            PrepKind::Window => {
+                let callee = prep.target.as_ref().unwrap_or(&fv);
+                let (decl, captured, name) = closure(callee);
+                let callee_code = compiled(decl).expect("compiled when prepared");
+                let window = self.window(callee_code.nregs);
+                for i in 0..argc as usize {
+                    let v = self.take_reg(first + i);
+                    *self.reg(window + i) = v;
+                }
+                self.run_window(callee_code, window, captured, name, at)
+            }
+            PrepKind::Frame(frame) => {
+                let callee = prep.target.as_ref().unwrap_or(&fv);
+                let (decl, _, name) = closure(callee);
+                for i in 0..argc as usize {
+                    let v = self.vm.regs[first + i].take().expect("an argument");
+                    declare_at(&frame, i as u32, v, false);
+                }
+                match self.enter(name, at) {
+                    Ok(()) => {
+                        let r = self.run_body(decl, &frame);
+                        self.calls.pop();
+                        env::leave(frame);
+                        r
+                    }
+                    Err(flow) => Err(flow),
+                }
+            }
+            PrepKind::Generic => {
+                let pos: Vec<Value> = (0..argc as usize).map(|i| self.vm.regs[first + i].take().expect("an argument")).collect();
+                let r = self.call_value(&fv, pos, Vec::new(), at);
+                if let (Err(flow), ExprKind::Call { args, .. }) = (&r, &code.sites[site as usize].node.expr().kind) {
+                    self.decimal_comma_args(flow, &fv, args);
+                }
+                r
+            }
+        };
+        drop(prep.target);
+        drop(fv);
+        r
+    }
+
+    /// One more compiled call made from compiled code: `enter`, its stack counted (`VM_FRAME`).
+    #[inline]
+    fn enter_compiled(&mut self, name: Rc<str>, at: &Span, stack_used: usize) -> Exec<()> {
+        if self.calls.len() >= super::MAX_CALLS {
+            return self.fail_at("RecursionError", format!("maximum call depth ({}) exceeded", super::MAX_CALLS), *at);
+        }
+        self.vm.depth += 1;
+        // `guard`, with the native stack this loop runs on measured once: calls made in the loop
+        // use none of it.
+        if stack_used + self.vm.depth * VM_FRAME > self.stack_limit {
+            self.vm.depth -= 1;
+            return self.stack_exhausted(*at);
+        }
+        // The record written in place: one built on the stack and copied is read back wider than
+        // its span's last field was written, a stall on every call.
+        self.calls.reserve(1);
+        let len = self.calls.len();
+        // SAFETY: room is reserved, and both fields are written before the length covers them.
+        unsafe {
+            let p = self.calls.as_mut_ptr().add(len);
+            std::ptr::addr_of_mut!((*p).name).write(Some(name));
+            std::ptr::addr_of_mut!((*p).call_site).write(*at);
+            self.calls.set_len(len + 1);
+        }
+        Ok(())
+    }
+
+    /// A compiled call made from compiled code ending (its result or its error on the way): as
+    /// `run_window` ends one. The caller's activation comes back; its callee register goes next
+    /// (the result replaces it, or the error clears it), as the walker drops its copy.
+    #[inline(always)]
+    fn end_activation(&mut self, code: &Code, base: usize) -> Activation {
+        let a = self.vm.frames.pop().expect("an activation");
+        self.calls.pop();
+        self.vm.depth -= 1;
+        env::leave_registers(&mut self.vm.regs[base..base + code.fn_scope_len as usize]);
+        self.vm.top = base;
+        a
+    }
+
+    /// An error at `site`: what this activation unwinds through, then each compiled call this
+    /// loop made ends and its caller unwinds from its call's site, down to the loop's entry.
+    #[cold]
+    #[inline(never)]
+    fn propagate(&mut self, code: *const Code, base: usize, site: u32, flow: Flow, floor: usize) -> Flow {
+        // SAFETY: as in `run_code`.
+        let mut flow = self.unwind(unsafe { &*code }, base, site, flow);
+        let (mut code, mut base) = (code, base);
+        while self.vm.frames.len() > floor {
+            // SAFETY: as in `run_code`; the callee's code is not used after its value goes.
+            let a = self.end_activation(unsafe { &*code }, base);
+            drop(self.reg(a.base + a.f as usize).take());
+            code = a.code;
+            base = a.base;
+            flow = self.unwind(unsafe { &*code }, base, a.site, flow);
+        }
+        flow
+    }
+
+    /// Run `code` in the window at `base`, its parameters in place; the caller leaves the
+    /// function scope (5.12).
+    pub(super) fn run_code(&mut self, code: &Code, base: usize, captured: &Env) -> Exec<Value> {
+        // Compiled calls made from here run in this loop: `frames` above `floor` are theirs.
+        let floor = self.vm.frames.len();
+        let stack_used = self.stack_base.saturating_sub(super::stack_here());
+        let mut code_at: *const Code = code;
+        let mut base = base;
+        let mut captured_at: *const Env = captured;
+        let mut pc = 0usize;
+        macro_rules! fail {
+            ($site:expr, $flow:expr) => {{
+                let flow = $flow;
+                return Err(self.propagate(code_at, base, $site, flow, floor));
+            }};
+        }
+        macro_rules! check {
+            ($site:expr, $r:expr) => {
+                match $r {
+                    Ok(v) => v,
+                    Err(flow) => fail!($site, flow),
+                }
+            };
+        }
+        // `Op::Prep`: how the call in `f` goes, decided before its arguments.
+        macro_rules! prep_op {
+            ($f:expr, $argc:expr, $site:expr) => {{
+                let (f, argc, site) = ($f, $argc, $site);
+                let fv = self.vm.regs[base + f as usize].as_ref().expect("a callee");
+                if !matches!(fv, Value::Func(_) | Value::Handle(_)) {
+                    let callee = match &code.sites[site as usize].node.expr().kind {
+                        ExprKind::Call { callee, .. } => &**callee,
+                        _ => unreachable!("a call's site"),
+                    };
+                    if let Some(flow) = self.hidden_builtin(callee, fv) {
+                        fail!(site, flow);
+                    }
+                }
+                if let Some(c) = window_code(fv, argc) {
+                    env::made(c.fn_scope_len as usize + 1);
+                } else {
+                    let p = prep(fv, argc as usize);
+                    self.vm.preps.push(p);
+                }
+            }};
+        }
+        loop {
+            // SAFETY: the code and the frame chain belong to a callee value that this call's
+            // caller holds (an `Activation`, or the walker's caller) until the call ends.
+            let code: &Code = unsafe { &*code_at };
+            let captured: &Env = unsafe { &*captured_at };
+            // SAFETY: jump targets are within `ops`, and the last op returns (checked when built).
+            let op = unsafe { *code.ops.get_unchecked(pc) };
+            pc += 1;
+            match op {
+                Op::Int { dst, v } => self.put(base + dst as usize, Value::Int(v)),
+                Op::Lit { dst, k } => {
+                    let v = code.consts[k as usize].clone();
+                    self.put(base + dst as usize, v);
+                }
+                Op::Get { dst, src } => {
+                    let v = self.get(code, base, src);
+                    self.put(base + dst as usize, v);
+                }
+                Op::Move { dst, src } => {
+                    let v = self.take_reg(base + src as usize);
+                    *self.reg(base + dst as usize) = v;
+                }
+                Op::EnvGet { dst, hops, index, site } => {
+                    if !self.env_get(captured, hops, index, base + dst as usize) {
+                        let v = check!(site, self.name_get(code, base, site, captured));
+                        self.put(base + dst as usize, v);
+                    }
+                }
+                Op::BuiltinGet { dst, index } => {
+                    let v = env::read(&self.builtins, 0, index as u32).expect("a builtin");
+                    self.put(base + dst as usize, v);
+                }
+                Op::NameGet { dst, site } => {
+                    let v = check!(site, self.name_get(code, base, site, captured));
+                    self.put(base + dst as usize, v);
+                }
+                Op::Bin { op, dst, a, b, site } => {
+                    if let (Some(p), Some(q)) = (self.peek_reg_int(base, a), self.peek_reg_int(base, b)) {
+                        if let Some(v) = int_op(op, p, q) {
+                            if a >= code.nlocals {
+                                self.forget_reg(base + a as usize);
+                            }
+                            if b >= code.nlocals {
+                                self.forget_reg(base + b as usize);
+                            }
+                            self.put(base + dst as usize, v);
+                            continue;
+                        }
+                    }
+                    let x = self.get(code, base, a);
+                    let y = self.get(code, base, b);
+                    let v = check!(site, self.bin_slow(code, site, op, x, y));
+                    self.put(base + dst as usize, v);
+                }
+                Op::BinI { op, dst, a, imm, site } => {
+                    if let Some(p) = self.peek_reg_int(base, a) {
+                        if let Some(v) = int_op(op, p, imm as i64) {
+                            if a >= code.nlocals {
+                                self.forget_reg(base + a as usize);
+                            }
+                            self.put(base + dst as usize, v);
+                            continue;
+                        }
+                    }
+                    let x = self.get(code, base, a);
+                    let v = check!(site, self.bin_slow(code, site, op, x, Value::Int(imm as i64)));
+                    self.put(base + dst as usize, v);
+                }
+                Op::Neg { dst, a, site } => {
+                    let x = self.get(code, base, a);
+                    let r = ops::neg(&x);
+                    let v = check!(site, self.at(r, code.sites[site as usize].span));
+                    drop(x);
+                    self.put(base + dst as usize, v);
+                }
+                Op::Not { dst, a } => {
+                    let x = self.get(code, base, a);
+                    self.put(base + dst as usize, Value::Bool(!x.truthy()));
+                }
+                Op::Jump { to } => pc = to as usize,
+                Op::JumpIfNot { c, to } => {
+                    let v = self.take_reg(base + c as usize).expect("a condition");
+                    let yes = match v {
+                        Value::Bool(b) => b,
+                        other => other.truthy(),
+                    };
+                    if !yes {
+                        pc = to as usize;
+                    }
+                }
+                Op::JumpCmp { op, a, b, to, site } => {
+                    let yes = match (self.peek_reg_int(base, a), self.peek_reg_int(base, b)) {
+                        (Some(p), Some(q)) => {
+                            if a >= code.nlocals {
+                                self.forget_reg(base + a as usize);
+                            }
+                            if b >= code.nlocals {
+                                self.forget_reg(base + b as usize);
+                            }
+                            int_cmp(op, p, q)
+                        }
+                        _ => {
+                            let x = self.get(code, base, a);
+                            let y = self.get(code, base, b);
+                            match check!(site, self.bin_slow(code, site, op, x, y)) {
+                                Value::Bool(b) => b,
+                                other => other.truthy(),
+                            }
+                        }
+                    };
+                    if !yes {
+                        pc = to as usize;
+                    }
+                }
+                Op::JumpCmpI { op, a, imm, to, site } => {
+                    let yes = match self.peek_reg_int(base, a) {
+                        Some(p) => {
+                            if a >= code.nlocals {
+                                self.forget_reg(base + a as usize);
+                            }
+                            int_cmp(op, p, imm as i64)
+                        }
+                        None => {
+                            let x = self.get(code, base, a);
+                            match check!(site, self.bin_slow(code, site, op, x, Value::Int(imm as i64))) {
+                                Value::Bool(b) => b,
+                                other => other.truthy(),
+                            }
+                        }
+                    };
+                    if !yes {
+                        pc = to as usize;
+                    }
+                }
+                Op::JumpIfFalsy { c, to } => {
+                    if !self.reg(base + c as usize).as_ref().expect("a value").truthy() {
+                        pc = to as usize;
+                    }
+                }
+                Op::JumpIfTruthy { c, to } => {
+                    if self.reg(base + c as usize).as_ref().expect("a value").truthy() {
+                        pc = to as usize;
+                    }
+                }
+                Op::JumpIfNotNull { c, to } => {
+                    if !matches!(self.reg(base + c as usize), Some(Value::Null)) {
+                        pc = to as usize;
+                    }
+                }
+                Op::Clear { r } => drop(self.reg(base + r as usize).take()),
+                Op::Declare { r, src } => {
+                    let v = self.take_reg(base + src as usize);
+                    *self.reg(base + r as usize) = v;
+                }
+                Op::Set { r, src } => {
+                    let v = self.take_reg(base + src as usize).expect("a value");
+                    self.put(base + r as usize, v);
+                }
+                Op::EnvSet { hops, index, src, site } => {
+                    let v = self.take_reg(base + src as usize).expect("a value");
+                    match env::write(captured, hops as u32, index as u32, v) {
+                        Ok(()) => {}
+                        Err(env::WriteError::Const) => {
+                            let n = code.sites[site as usize].node.name();
+                            fail!(site, self.fail_at::<()>("TypeError", format!("cannot assign to constant '{}'", n.text), n.span).unwrap_err())
+                        }
+                        Err(env::WriteError::Empty(v)) => check!(site, self.name_set(code, base, site, captured, v)),
+                    }
+                }
+                Op::NameSet { src, site } => {
+                    let v = self.take_reg(base + src as usize).expect("a value");
+                    check!(site, self.name_set(code, base, site, captured, v));
+                }
+                Op::Compound { op, r, rhs, site } => {
+                    // Ints, the usual case, in place.
+                    if let (Some(p), Some(q)) = (self.peek_reg_int(base, r), self.peek_reg_int(base, rhs)) {
+                        let fast = match op {
+                            BinOp::Add => p.checked_add(q),
+                            BinOp::Sub => p.checked_sub(q),
+                            BinOp::Mul => p.checked_mul(q),
+                            _ => None,
+                        };
+                        if let Some(n) = fast {
+                            if rhs >= code.nlocals {
+                                self.forget_reg(base + rhs as usize);
+                            }
+                            self.put(base + r as usize, Value::Int(n));
+                            continue;
+                        }
+                    }
+                    let rhs_value = self.get(code, base, rhs);
+                    check!(site, self.compound_reg(code, base, site, op, r, rhs_value));
+                }
+                Op::CompoundI { op, r, imm, site } => {
+                    if let Some(p) = self.peek_reg_int(base, r) {
+                        let fast = match op {
+                            BinOp::Add => p.checked_add(imm as i64),
+                            BinOp::Sub => p.checked_sub(imm as i64),
+                            BinOp::Mul => p.checked_mul(imm as i64),
+                            _ => None,
+                        };
+                        if let Some(n) = fast {
+                            if let Some(Value::Int(x)) = self.reg(base + r as usize) {
+                                *x = n;
+                            }
+                            continue;
+                        }
+                    }
+                    check!(site, self.compound_reg(code, base, site, op, r, Value::Int(imm as i64)));
+                }
+                Op::Enter { scope } => env::made(code.scopes[scope as usize].layout.len() + 1),
+                Op::Leave { scope } => {
+                    let s = &code.scopes[scope as usize];
+                    let lo = base + s.first as usize;
+                    env::leave_registers(&mut self.vm.regs[lo..lo + s.layout.len()]);
+                }
+                Op::Prep { f, argc, site } => prep_op!(f, argc, site),
+                Op::PrepEnv { f, hops, index, argc, site } => {
+                    if !self.env_get(captured, hops, index, base + f as usize) {
+                        let v = check!(site, self.name_get(code, base, site, captured));
+                        self.put(base + f as usize, v);
+                    }
+                    prep_op!(f, argc, site + 1)
+                }
+                Op::Call { dst, f, argc, site } => {
+                    let fv = self.vm.regs[base + f as usize].as_ref().expect("a callee");
+                    if let Some(callee) = window_code(fv, argc) {
+                        // A compiled callee: its window above this one, and on in this loop. The
+                        // callee value stays in `f` until the call ends: it owns the code and
+                        // the frame chain the call runs with.
+                        let callee_code: *const Code = callee;
+                        let (_, callee_env, name) = closure(fv);
+                        let callee_env: *const Env = callee_env;
+                        let name = name.clone();
+                        let at = &code.sites[site as usize].span;
+                        // SAFETY: as for `code` above.
+                        let nregs = unsafe { &*callee_code }.nregs;
+                        let window = self.window(nregs);
+                        for i in 0..argc as usize {
+                            let v = self.take_reg(base + f as usize + 1 + i);
+                            *self.reg(window + i) = v;
+                        }
+                        if let Err(flow) = self.enter_compiled(name, at, stack_used) {
+                            env::empty_registers(&mut self.vm.regs[window..window + nregs as usize]);
+                            self.vm.top = window;
+                            drop(self.reg(base + f as usize).take());
+                            fail!(site, flow)
+                        }
+                        self.vm.frames.push(Activation { code: code_at, base, pc, captured: captured_at, f, dst, site });
+                        code_at = callee_code;
+                        captured_at = callee_env;
+                        base = window;
+                        pc = 0;
+                        continue;
+                    }
+                    let prep = self.vm.preps.pop().expect("a prepared call");
+                    let v = check!(site, self.call_prepared(code, base, f, argc, site, prep));
+                    self.put(base + dst as usize, v);
+                }
+                Op::Ret { src } => {
+                    let v = self.get(code, base, src);
+                    if self.vm.frames.len() == floor {
+                        return Ok(v);
+                    }
+                    let a = self.end_activation(code, base);
+                    code_at = a.code;
+                    captured_at = a.captured;
+                    base = a.base;
+                    pc = a.pc;
+                    if a.f != a.dst {
+                        drop(self.reg(base + a.f as usize).take());
+                    }
+                    self.put(base + a.dst as usize, v);
+                }
+                Op::RetNull => {
+                    if self.vm.frames.len() == floor {
+                        return Ok(Value::Null);
+                    }
+                    let a = self.end_activation(code, base);
+                    code_at = a.code;
+                    captured_at = a.captured;
+                    base = a.base;
+                    pc = a.pc;
+                    if a.f != a.dst {
+                        drop(self.reg(base + a.f as usize).take());
+                    }
+                    self.put(base + a.dst as usize, Value::Null);
+                }
+                Op::Throw { src, site } => {
+                    let v = self.take_reg(base + src as usize).expect("a value");
+                    let flow = self.throw_value(v, code.sites[site as usize].span);
+                    fail!(site, flow)
+                }
+                Op::RangeCheck { lo, hi, site } => {
+                    let (a, b) = (self.peek_reg_int(base, lo), self.peek_reg_int(base, hi));
+                    if a.is_none() || b.is_none() {
+                        // `site` is the lower bound's, `site + 1` the upper's.
+                        let (bad, span) = if a.is_some() { (hi, code.sites[site as usize + 1].span) } else { (lo, code.sites[site as usize].span) };
+                        let ty = self.reg(base + bad as usize).as_ref().expect("a bound").type_name();
+                        let flow = self.fail_at::<()>("TypeError", format!("a range needs int bounds, got {ty}"), span).unwrap_err();
+                        // The walker drops its two bounds as the error leaves: the second first.
+                        drop(self.reg(base + hi as usize).take());
+                        drop(self.reg(base + lo as usize).take());
+                        fail!(site, flow)
+                    }
+                }
+                Op::LoopLt { i, end, to } => {
+                    let (Some(Value::Int(p)), Some(Value::Int(q))) = (&self.vm.regs[base + i as usize], &self.vm.regs[base + end as usize]) else {
+                        unreachable!("checked bounds")
+                    };
+                    if p >= q {
+                        pc = to as usize;
+                    }
+                }
+                Op::DeclareInt { r, from } => {
+                    let n = self.peek_reg_int(base, from).expect("a counter");
+                    self.put(base + r as usize, Value::Int(n));
+                }
+                Op::Inc { r } => {
+                    if let Some(Value::Int(n)) = self.reg(base + r as usize) {
+                        *n += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    /// `x op y` past the int fast path: the walker's `binary_values`, with its null hint.
+    #[cold]
+    #[inline(never)]
+    fn bin_slow(&mut self, code: &Code, site: u32, op: BinOp, x: Value, y: Value) -> Exec<Value> {
+        let s = &code.sites[site as usize];
+        match &s.node.expr().kind {
+            ExprKind::Binary(_, span, a, b) => self.binary_values(op, *span, a, b, x, y),
+            _ => unreachable!("a binary's site"),
+        }
+    }
+
+    /// `r op= rhs` past the int fast path (5.3): as `compound_slot` and `compound` do it.
+    #[inline(never)]
+    fn compound_reg(&mut self, code: &Code, base: usize, site: u32, op: BinOp, r: u16, rhs: Value) -> Exec<()> {
+        let s = &code.sites[site as usize];
+        let op_span = s.span;
+        let old = self.reg(base + r as usize).as_ref().expect("a declared local").clone();
+        let old = match super::in_place(op, old, &rhs, |st, piece| env::grow(self.reg(base + r as usize).as_mut().expect("a declared local"), st, piece)) {
+            Ok(()) => return Ok(()),
+            Err(old) => old,
+        };
+        let new = self.at(ops::binop(op, &old, &rhs), op_span)?;
+        let prev = self.reg(base + r as usize).replace(new);
+        drop(prev);
+        Ok(())
+    }
+}
