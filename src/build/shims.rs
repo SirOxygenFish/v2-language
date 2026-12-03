@@ -96,10 +96,8 @@ fn c_type(t: CType) -> &'static str {
 
 /// C++'s headers and helpers before the shims (15.4): the error slot's text, and a
 /// `std::string` result as a `malloc` copy (one holding a NUL byte is a MarshalError).
-const CPP_HELPERS: &str = r#"#include <string>
-#include <exception>
+const CPP_HELPERS: &str = r#"#include <exception>
 #include <typeinfo>
-#include <iostream>
 #include <cstdlib>
 #include <cstring>
 #if defined(__GNUC__) || defined(__clang__)
@@ -134,6 +132,11 @@ static inline char* __v2_exception(const std::type_info& type, const char* messa
 static inline char* __v2_owned(char* p, char**) {
     return p;
 }
+"#;
+
+/// The `std::string` half of C++'s helpers, only for a block whose exports take or return a
+/// string (`<string>` alone costs a C++ build about 50 ms).
+const CPP_STRING_HELPERS: &str = r#"#include <string>
 static inline char* __v2_owned(const std::string& s, char** v2_err) {
     size_t nul = s.find('\0');
     if (nul != std::string::npos) {
@@ -214,6 +217,10 @@ pub fn cpp_library(body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Ge
 
 fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], cpp: bool) -> Generated {
     let mut gen = String::from(if cpp { CPP_HELPERS } else { "" });
+    // An owned result or a C++ string parameter, on either side of an `#ifdef` pair (15.2).
+    if cpp && exports.iter().any(|(_, s)| s.ret == CType::OwnedStr || s.params.iter().any(|p| p.non_null) || s.ret_spelling.contains("std::string") || s.params.iter().any(|p| p.spelling.contains("std::string"))) {
+        gen.push_str(CPP_STRING_HELPERS);
+    }
     let mut line = gen.lines().count() as u32 + 1;
     let mut shim_lines = Vec::new();
     for (i, (name, sig)) in exports.iter().enumerate() {
@@ -229,8 +236,10 @@ fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], cpp: bool) ->
     // keeps apart from C's stdout (DOCS 4.6).
     // C++'s `std::cout` reports a failed write (a reader that went away) by its badbit, which
     // the host learns from the result; C's stdout is the C runtime's, which the host checks.
+    // Only a block that included <iostream> (its guard: libstdc++, libc++, MSVC) can have used
+    // std::cout; the header alone costs a build about 25 ms.
     let flush = if cpp {
-        "    std::cout.flush();\n    int failed = std::cout.bad() ? 1 : 0;\n    std::cout.clear(std::cout.rdstate() & ~std::ios::badbit);\n    fflush(NULL);\n    return failed;\n"
+        "    int failed = 0;\n#if defined(_GLIBCXX_IOSTREAM) || defined(_LIBCPP_IOSTREAM) || defined(_IOSTREAM_)\n    std::cout.flush();\n    failed = std::cout.bad() ? 1 : 0;\n    std::cout.clear(std::cout.rdstate() & ~std::ios::badbit);\n#endif\n    fflush(NULL);\n    return failed;\n"
     } else {
         "    fflush(NULL);\n    return 0;\n"
     };
@@ -336,10 +345,13 @@ mod tests {
         assert!(g.source.contains("    try {\n        v2_r->p = __v2_owned(greet((const char*)v2_a[0].p), v2_err);\n    } catch (const std::exception& e) {\n        *v2_err = __v2_exception(typeid(e), e.what());\n    } catch (...) {\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }\n}\n"), "{}", g.source);
         // A char* result is the function's own malloc'd string: __v2_owned's char* overload.
         assert!(g.source.contains("        v2_r->p = __v2_owned(raw((const char*)v2_a[0].p), v2_err);\n"));
-        assert!(g.source.contains("int __v2_flush(void) {\n    std::cout.flush();\n    int failed = std::cout.bad() ? 1 : 0;\n"));
+        assert!(g.source.contains("int __v2_flush(void) {\n    int failed = 0;\n#if defined(_GLIBCXX_IOSTREAM)"));
+        assert!(g.source.contains("#include <string>\n"), "a string export brings <string>");
+        let plain = sig("plain", CType::Int { size: 4, signed: true }, &[CType::Int { size: 4, signed: true }]);
+        assert!(!cpp_library("int plain(int x) { return x; }", &[("plain", &plain)], &[]).source.contains("<string>"), "no string export, no <string>");
         assert!(g.source.contains("    try {\n        hello();\n    }"));
         // The shims' lines are counted after the helpers, in `__v2_gen`.
-        let helpers = CPP_HELPERS.lines().count() as u32;
+        let helpers = (CPP_HELPERS.lines().count() + CPP_STRING_HELPERS.lines().count()) as u32;
         assert_eq!(g.shim_lines[0].0, helpers + 1);
         // C's unit is unchanged by C++'s (its cache keys stay).
         assert!(!c_library("int f(void) { return 0; }", &[], &[]).source.contains("try"));

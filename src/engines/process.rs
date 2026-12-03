@@ -356,10 +356,12 @@ fn kill_session(sid: libc::pid_t) {
     let Ok(dir) = std::fs::read_dir("/proc") else { return };
     for entry in dir.flatten() {
         let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<libc::pid_t>().ok()) else { continue };
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
-        // After the command in parentheses: state, ppid, pgrp, session.
-        let session = stat.rfind(')').and_then(|i| stat[i + 1..].split_whitespace().nth(3)?.parse::<libc::pid_t>().ok());
-        if session == Some(sid) {
+        // One syscall per process, not reading and parsing its /proc/PID/stat: a run with a few
+        // hundred processes on the machine scans in a fraction of a millisecond, not 3 ms
+        // (Linux answers getsid for any process).
+        // SAFETY: a plain syscall on a pid; a process gone meanwhile gives -1.
+        let session = unsafe { libc::getsid(pid) };
+        if session == sid {
             // SAFETY: a plain signal call; `sid` is a live (unreaped) leader's, so not reused.
             unsafe {
                 libc::kill(pid, libc::SIGKILL);
