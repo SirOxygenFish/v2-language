@@ -1,0 +1,6 @@
+["first", "second"]
+["a", "b", "a", "c", "outer"]
+TypeError
+["neg", "z"]
+TypeError
+["arg", "inner", "middle"]

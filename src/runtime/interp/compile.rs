@@ -37,6 +37,10 @@ pub(super) fn compile(decl: &FuncDecl) -> Result<Code, Why> {
 
 /// Whether an expression makes a function or holds a block: something a heap frame must serve.
 fn holds_expr(e: &Expr) -> bool {
+    // Too deep to look at here: treated as holding one (the walker runs the function).
+    if super::vm::stack_too_deep() {
+        return true;
+    }
     match &e.kind {
         ExprKind::Func(_) | ExprKind::Block(_) => true,
         ExprKind::FStr(parts) => parts.iter().any(|p| matches!(p, crate::syntax::ast::FPart::Expr { expr, .. } if holds_expr(expr))),
@@ -126,6 +130,9 @@ struct Compiler<'a> {
 }
 
 const UNSUPPORTED_EXPR: Why = Why::Unsupported("an expression not compiled yet");
+/// Compiling recurses over the AST: a body nested past the stack guard's line where it is first
+/// called stays on the walker (5.12).
+const TOO_DEEP: Why = Why::Unsupported("nested too deeply to compile here");
 
 impl<'a> Compiler<'a> {
     fn new(decl: &'a FuncDecl) -> Result<Compiler<'a>, Why> {
@@ -314,6 +321,9 @@ impl<'a> Compiler<'a> {
 
     /// `e` evaluated into `dst`, with temporaries above it.
     fn into(&mut self, e: &Expr, dst: u16) -> Result<(), Why> {
+        if super::vm::stack_too_deep() {
+            return Err(TOO_DEEP);
+        }
         match &e.kind {
             ExprKind::Int(n) => {
                 self.emit(Op::Int { dst, v: *n });
@@ -587,6 +597,9 @@ impl<'a> Compiler<'a> {
     }
 
     fn stmt(&mut self, s: &Stmt) -> Result<(), Why> {
+        if super::vm::stack_too_deep() {
+            return Err(TOO_DEEP);
+        }
         match &s.kind {
             StmtKind::Expr(e) => {
                 let t = self.value(e)?;

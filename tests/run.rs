@@ -4588,6 +4588,33 @@ fn a_virtual_memory_limit_gets_a_smaller_interpreter_stack() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_long_expression_runs_under_a_memory_limit() {
+    // Phase 4 review: compiling a body recurses over its AST, and under ulimit -v 200 MB (a
+    // 16 MiB interpreter stack) a 6,000-term sum overflowed the stack while compiling, where the
+    // walker runs it. Compiling now gives up at the stack guard's line, and the walker runs it.
+    use std::os::unix::process::CommandExt;
+    let home = TempHome::new();
+    let sum = vec!["1"; 6000].join(" + ");
+    std::fs::write(home.0.join("c.v2"), format!("func f(x) {{\n    return x + {sum}\n}}\nprint(f(1))\n")).unwrap();
+    let mut cmd = v2_command(&home.0);
+    cmd.arg("c.v2").current_dir(&home.0).stdin(Stdio::null());
+    // SAFETY: setrlimit is async-signal-safe and touches only the child.
+    unsafe {
+        cmd.pre_exec(|| {
+            let limit = libc::rlimit { rlim_cur: 200 << 20, rlim_max: 200 << 20 };
+            if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "6001\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn doctor_starts_node_under_a_memory_limit() {
     // Round 19, 19.2: `node --version` answers under a limit too small for Node.js to start,
     // so doctor also runs `node -e 0` then: one that can't start is broken, with the run's words

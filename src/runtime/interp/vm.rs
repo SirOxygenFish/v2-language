@@ -201,6 +201,21 @@ pub struct Vm {
 /// error, as it says.
 pub(super) const VM_FRAME: usize = 2048;
 
+thread_local! {
+    /// The stack guard's line (5.9) as an address: compiling a body recurses over its AST, and
+    /// gives up past it (the body then runs on the walker, whose own guard applies).
+    static STACK_FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn set_stack_floor(address: usize) {
+    STACK_FLOOR.with(|f| f.set(address));
+}
+
+/// Whether the native stack is past the guard's line here.
+pub(super) fn stack_too_deep() -> bool {
+    super::stack_here() < STACK_FLOOR.with(std::cell::Cell::get)
+}
+
 /// A function's compiled code, compiled at its first call; `None` for one the walker runs.
 pub(super) fn compiled(decl: &FuncDecl) -> Option<&Code> {
     decl.code
@@ -701,10 +716,12 @@ impl Interp {
                 }
             };
         }
-        // `Op::Prep`: how the call in `f` goes, decided before its arguments.
+        // `Op::Prep`: how the call in `f` goes, decided before its arguments. `$code` is the
+        // running function's (a name used in a macro's body means what it meant where the macro
+        // was written: here, the code this loop was entered with).
         macro_rules! prep_op {
-            ($f:expr, $argc:expr, $site:expr) => {{
-                let (f, argc, site) = ($f, $argc, $site);
+            ($code:expr, $f:expr, $argc:expr, $site:expr) => {{
+                let (code, f, argc, site): (&Code, u16, u16, u32) = ($code, $f, $argc, $site);
                 let fv = self.vm.regs[base + f as usize].as_ref().expect("a callee");
                 if !matches!(fv, Value::Func(_) | Value::Handle(_)) {
                     let callee = match &code.sites[site as usize].node.expr().kind {
@@ -794,8 +811,9 @@ impl Interp {
                 Op::Neg { dst, a, site } => {
                     let x = self.get(code, base, a);
                     let r = ops::neg(&x);
-                    let v = check!(site, self.at(r, code.sites[site as usize].span));
+                    // The operand goes now, before an error leaves any scope (the walker's `?`).
                     drop(x);
+                    let v = check!(site, self.at(r, code.sites[site as usize].span));
                     self.put(base + dst as usize, v);
                 }
                 Op::Not { dst, a } => {
@@ -939,13 +957,13 @@ impl Interp {
                     let lo = base + s.first as usize;
                     env::leave_registers(&mut self.vm.regs[lo..lo + s.layout.len()]);
                 }
-                Op::Prep { f, argc, site } => prep_op!(f, argc, site),
+                Op::Prep { f, argc, site } => prep_op!(code, f, argc, site),
                 Op::PrepEnv { f, hops, index, argc, site } => {
                     if !self.env_get(captured, hops, index, base + f as usize) {
                         let v = check!(site, self.name_get(code, base, site, captured));
                         self.put(base + f as usize, v);
                     }
-                    prep_op!(f, argc, site + 1)
+                    prep_op!(code, f, argc, site + 1)
                 }
                 Op::Call { dst, f, argc, site } => {
                     let fv = self.vm.regs[base + f as usize].as_ref().expect("a callee");

@@ -308,6 +308,9 @@ impl Interp {
         for (i, def) in BUILTINS.iter().enumerate() {
             declare_at(&builtins, i as u32, Value::func(Callable::Builtin(def)), false);
         }
+        let stack_base = stack_here();
+        let stack_limit = stack_size / 8 * 7;
+        vm::set_stack_floor(stack_base.saturating_sub(stack_limit));
         Interp {
             sm,
             registry,
@@ -328,8 +331,8 @@ impl Interp {
             parsed,
             modules: HashMap::new(),
             import_stack: Vec::new(),
-            stack_base: stack_here(),
-            stack_limit: stack_size / 8 * 7,
+            stack_base,
+            stack_limit,
             vm: vm::Vm::default(),
         }
     }

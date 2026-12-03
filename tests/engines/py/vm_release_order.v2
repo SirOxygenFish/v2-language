@@ -1,0 +1,77 @@
+// requires: py
+// Compiled functions (INTERNALS 5.12) release values when the walker does, a Python object's
+// __del__ the witness: on reassignment, at a scope's end, on break and return, when an error
+// leaves scopes (a failing operator's operands go first, before any scope is left), and when one
+// leaves compiled calls nested in each other.
+@py tr {
+    log = []
+    class Obj:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            log.append(self.name)
+    def make(name):
+        return Obj(name)
+    def take():
+        out = list(log)
+        log.clear()
+        return out
+    @export { make, take }
+}
+@import { make, take } from tr
+
+func reassigned() {
+    let x = make("first")
+    x = make("second")
+    let y = x
+    y = null
+    return 1
+}
+reassigned()
+print(take())
+
+func scopes(n) {
+    let outer = make("outer")
+    for i in 0..n {
+        let a = make("a")
+        if i == 1 {
+            let b = make("b")
+            break
+        }
+    }
+    if n > 0 {
+        let c = make("c")
+        return c == null
+    }
+    return false
+}
+scopes(3)
+print(take())
+
+func negated() {
+    if true {
+        let z = make("z")
+        let y = -make("neg")
+    }
+}
+try {
+    negated()
+} catch (e) {
+    print(e.type)
+}
+print(take())
+
+func inner(h) {
+    let mine = make("inner")
+    return h + 1
+}
+func middle() {
+    let held = make("middle")
+    return inner(make("arg"))
+}
+try {
+    middle()
+} catch (e) {
+    print(e.type)
+}
+print(take())

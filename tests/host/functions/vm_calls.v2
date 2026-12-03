@@ -62,6 +62,36 @@ try {
     print(e.type, e.message, e.line)
 }
 
+// The same, in a compiled function called from another: the error is the callee's own.
+func b(n) {
+    let x = 5
+    return x(n)
+}
+func a(n) {
+    print("a")
+    print("calls b")
+    return b(n)
+}
+try {
+    a(1)
+} catch (e) {
+    print(e.type, e.message, e.line, e.trace)
+}
+let not_fn = 7
+func c2(n) {
+    print("c2")
+    print("calls not_fn")
+    return not_fn(n)
+}
+func d2() {
+    return len(c2(5))
+}
+try {
+    d2()
+} catch (e) {
+    print(e.type, e.message, e.line)
+}
+
 // `return` of a local: the function's own, and one in a scope inside it.
 func give(n) {
     let r = n * 3
