@@ -36,6 +36,9 @@ pub struct Compiled {
     pub origin: Rc<Origin>,
     /// Its unit's token: the host API's, for reverse calls (15.9).
     pub unit: usize,
+    /// The body line of the export's definition: where an error with no line of its own (a C++
+    /// exception, a panic outside the body) is reported (15.4).
+    pub def_line: u32,
 }
 
 /// A compiled block's place in its `.v2` file.

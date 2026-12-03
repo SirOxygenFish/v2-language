@@ -16,6 +16,9 @@ pub struct Def {
     pub unsupported: Option<String>,
     pub is_static: bool,
     pub is_inline: bool,
+    /// The body line of its name: where an error of its code with no line of its own (a C++
+    /// exception) is reported (15.4).
+    pub line: u32,
 }
 
 /// Words that start a statement, never a definition head (15.3).
@@ -140,7 +143,8 @@ fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect) -> Option<Def> {
     let words = |w: &[&str]| kept[..open].iter().any(|t| matches!(t.kind, CT::Ident(x) if w.contains(&x)));
     let text = &body[head[0].lo..head[head.len() - 1].hi];
     let head = cdecl::parse_definition_head(text, dialect).map_err(|e| e.message);
-    Some(Def { name: name.to_string(), head, unsupported: None, is_static: words(&["static"]), is_inline: words(&["inline", "__inline", "__inline__"]) })
+    let line = body[..kept[open - 1].lo].matches('\n').count() as u32 + 1;
+    Some(Def { name: name.to_string(), head, unsupported: None, is_static: words(&["static"]), is_inline: words(&["inline", "__inline", "__inline__"]), line })
 }
 
 /// The index after the `[[…]]` group that starts at `open` (its first `[`).

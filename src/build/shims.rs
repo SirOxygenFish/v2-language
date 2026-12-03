@@ -102,6 +102,9 @@ const CPP_HELPERS: &str = r#"#include <string>
 #include <iostream>
 #include <cstdlib>
 #include <cstring>
+#if defined(__GNUC__) || defined(__clang__)
+#include <cxxabi.h>
+#endif
 static inline char* __v2_error(const char* type, const char* message) {
     size_t t = std::strlen(type), m = std::strlen(message);
     char* p = static_cast<char*>(std::malloc(t + m + 3));
@@ -112,6 +115,17 @@ static inline char* __v2_error(const char* type, const char* message) {
         std::memcpy(p + t + 2, message, m + 1);
     }
     return p;
+}
+static inline char* __v2_exception(const std::type_info& type, const char* message) {
+#if defined(__GNUC__) || defined(__clang__)
+    int status = 0;
+    char* readable = abi::__cxa_demangle(type.name(), nullptr, nullptr, &status);
+    char* slot = __v2_error(readable ? readable : type.name(), message);
+    std::free(readable);
+    return slot;
+#else
+    return __v2_error(type.name(), message);
+#endif
 }
 static inline char* __v2_owned(char* p, char**) {
     return p;
@@ -180,7 +194,7 @@ fn cpp_shim(name: &str, sig: &Sig) -> String {
     let call = format!("{name}({})", slot_args(sig).join(", "));
     let store = store_result(sig, &call, "__v2_owned");
     format!(
-        "V2_EXTERN_C V2_EXPORT void __v2x_{name}(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {{\n    (void)v2_a;\n    (void)v2_r;\n    try {{\n        {store}\n    }} catch (const std::exception& e) {{\n        *v2_err = __v2_error(typeid(e).name(), e.what());\n    }} catch (...) {{\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }}\n}}\n"
+        "V2_EXTERN_C V2_EXPORT void __v2x_{name}(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err) {{\n    (void)v2_a;\n    (void)v2_r;\n    try {{\n        {store}\n    }} catch (const std::exception& e) {{\n        *v2_err = __v2_exception(typeid(e), e.what());\n    }} catch (...) {{\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }}\n}}\n"
     )
 }
 
@@ -309,7 +323,7 @@ mod tests {
         let hello = sig("hello", CType::Void, &[]);
         let g = cpp_library("std::string greet(const std::string& n) { return n; }", &[("greet", &greet), ("raw", &raw), ("hello", &hello)], &[]);
         assert_eq!(g.file, "unit.cpp");
-        assert!(g.source.contains("    try {\n        v2_r->p = __v2_owned(greet((const char*)v2_a[0].p), v2_err);\n    } catch (const std::exception& e) {\n        *v2_err = __v2_error(typeid(e).name(), e.what());\n    } catch (...) {\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }\n}\n"), "{}", g.source);
+        assert!(g.source.contains("    try {\n        v2_r->p = __v2_owned(greet((const char*)v2_a[0].p), v2_err);\n    } catch (const std::exception& e) {\n        *v2_err = __v2_exception(typeid(e), e.what());\n    } catch (...) {\n        *v2_err = __v2_error(\"unknown\", \"unknown C++ exception\");\n    }\n}\n"), "{}", g.source);
         // A char* result is the function's own malloc'd string: __v2_owned's char* overload.
         assert!(g.source.contains("        v2_r->p = __v2_owned(raw((const char*)v2_a[0].p), v2_err);\n"));
         assert!(g.source.contains("void __v2_flush(void) {\n    std::cout.flush();\n    fflush(NULL);\n}\n"));

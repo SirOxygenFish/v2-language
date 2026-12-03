@@ -320,7 +320,7 @@ print(answer)                                // 42
   the cached library without a compiler.
 - C++ exports take and return C's types plus `std::string` (a parameter also as `const
   std::string&`, never `null`); a thrown exception is a `ForeignError` (`lang` `"cpp"`,
-  `foreign_type` the exception's type name, mangled on gcc and clang, or `"unknown"` for anything
+  `foreign_type` the exception's type name, `std::out_of_range`, or `"unknown"` for anything
   not derived from `std::exception`) and the library keeps working. Overloads and templates need a
   plain wrapper function to be exported.
 - Rust exports take `i8`…`u64`, `isize`, `usize`, `f32`, `f64`, `bool`, `&str` and `String` (not

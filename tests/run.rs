@@ -9737,3 +9737,17 @@ fn a_cached_library_missing_a_dependency_fails_at_once_without_a_rebuild() {
     let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
     assert_eq!((code, stdout.as_str()), (Some(0), "42\n"), "{stderr}");
 }
+
+#[test]
+fn an_uncaught_build_error_lists_its_other_diagnostics_once() {
+    // INTERNALS 2.4 and 15.7: the message gives the first error; the list after the excerpt has
+    // the rest (here gcc's note), never the first again.
+    if !needs("c", "an_uncaught_build_error_lists_its_other_diagnostics_once") {
+        return;
+    }
+    let src = "@c fast {\n    double hyp(double x, double y) {\n        return x * x + y * yy;\n    }\n    @export { hyp }\n}\n@import { hyp } from fast\nprint(hyp(3, 4))\n";
+    let (code, _, stderr, _home) = run_with_files(&[("main.v2", src)], &["main.v2"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.starts_with("main.v2:3:28: BuildError: block 'fast' failed to compile: 'yy' undeclared"), "{stderr}");
+    assert_eq!(stderr.matches("'yy' undeclared").count(), 1, "{stderr}");
+}

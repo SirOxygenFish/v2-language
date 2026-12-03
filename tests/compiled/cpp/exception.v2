@@ -1,7 +1,8 @@
 // requires: cpp
 // R22 (INTERNALS 22.3, 15.3, 15.4): std::string in and out, a null std::string argument is a
 // MarshalError, and C++ exceptions become ForeignError with lang "cpp": a std::exception's type
-// (mangled on gcc and clang) and what(), or "unknown" for anything else thrown.
+// (demangled on gcc and clang: std::runtime_error) and what(), or "unknown" for anything else
+// thrown; with no line of its own, the error is at the function's definition (15.4).
 @cpp words {
     #include <string>
     #include <algorithm>
@@ -32,6 +33,7 @@ try {
     fails(1)
 } catch (e) {
     print(e.type, e.lang, "runtime_error" in e.foreign_type, e.message, e.line)
+    print(e.foreign_type)
 }
 try {
     fails(2)

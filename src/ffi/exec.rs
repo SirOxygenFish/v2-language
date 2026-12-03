@@ -113,6 +113,8 @@ impl Interp {
             crate::engines::process::exit_broken_pipe();
         }
         let o = &c.origin;
+        // The error's own line, else the line that defines the function (15.4).
+        let line = if line >= 1 && line <= o.line_count { line } else { c.def_line };
         let v2_line = if line >= 1 && line <= o.line_count { o.first_line + line - 1 } else { o.first_line };
         let display = self.sm.file(o.file).display.clone();
         let text = self.sm.line_text(o.file, v2_line);

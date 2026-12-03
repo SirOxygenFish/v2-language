@@ -217,7 +217,8 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize]) -> Option<Def> {
         Some(K::Ident(n)) => n.to_string(),
         _ => return None,
     };
-    let def = |head: Result<Sig, String>, unsupported: Option<String>| Some(Def { name: name.clone(), head, unsupported, is_static: false, is_inline: false });
+    let line = body[..toks[item[fn_at + 1]].lo].matches('\n').count() as u32 + 1;
+    let def = |head: Result<Sig, String>, unsupported: Option<String>| Some(Def { name: name.clone(), head, unsupported, is_static: false, is_inline: false, line });
     // Qualifiers: `pub`, `pub(…)`, `const`, `extern "C"`; anything else (`unsafe`, `async`) makes
     // the head unreadable.
     let mut k = 0;

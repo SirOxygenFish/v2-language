@@ -48,6 +48,10 @@ pub struct State {
     units: Vec<CompiledUnit>,
 }
 
+/// One export of a block (15.2): its name, lowered signature, the `@export` item (or `*`) that
+/// named it, and the body line of its definition.
+type ExportRow = (Rc<str>, Sig, Span, u32);
+
 /// A built (or cached) library or program.
 pub struct Artifact {
     path: PathBuf,
@@ -57,7 +61,8 @@ pub struct Artifact {
     /// Built by this run.
     fresh: bool,
     library: bool,
-    exports: Vec<(Rc<str>, Sig)>,
+    /// Each export's name, signature and the body line of its definition.
+    exports: Vec<(Rc<str>, Sig, u32)>,
 }
 
 /// One compiler diagnostic (15.7): mapped to a `.v2` position, or kept verbatim (a system
@@ -351,7 +356,7 @@ impl Interp {
         let library = b.directives.exports.is_some();
         let (gen, exports) = if library {
             let exports = self.export_list(b, &defs)?;
-            let named: Vec<(&str, &Sig)> = exports.iter().map(|(n, s, _)| (&**n, s)).collect();
+            let named: Vec<(&str, &Sig)> = exports.iter().map(|(n, s, _, _)| (&**n, s)).collect();
             let imports: Vec<&str> = imports.iter().map(|i| &**i).collect();
             let gen = match lang {
                 Lang::C => shims::c_library(&b.body, &named, &imports),
@@ -401,8 +406,8 @@ impl Interp {
         };
         let name = cache::artifact_name(&k, library);
         let entry = root.join(&k);
-        let spans: Vec<(Rc<str>, Span)> = exports.iter().map(|(n, _, s)| (n.clone(), *s)).collect();
-        let exports: Vec<(Rc<str>, Sig)> = exports.into_iter().map(|(n, s, _)| (n, s)).collect();
+        let spans: Vec<(Rc<str>, Span)> = exports.iter().map(|(n, _, s, _)| (n.clone(), *s)).collect();
+        let exports: Vec<(Rc<str>, Sig, u32)> = exports.into_iter().map(|(n, s, _, line)| (n, s, line)).collect();
         if entry.join(&name).is_file() {
             return Ok(Rc::new(Artifact { path: entry.join(&name), entry, cached, fresh: false, library, exports }));
         }
@@ -422,7 +427,7 @@ impl Interp {
 
     /// 15.2: each export's name, lowered signature and the item it came from; what `*` leaves out
     /// is recorded with why.
-    fn export_list(&mut self, b: &EngineBlock, defs: &[c::Def]) -> Exec<Vec<(Rc<str>, Sig, Span)>> {
+    fn export_list(&mut self, b: &EngineBlock, defs: &[c::Def]) -> Exec<Vec<ExportRow>> {
         let ex = b.directives.exports.as_ref().expect("a definition block");
         let block = self.block_name(b);
         let of = |name: &str| -> Vec<&c::Def> { defs.iter().filter(|d| d.name == name).collect() };
@@ -436,7 +441,7 @@ impl Interp {
             let name = &item.text;
             let msg = match c::lowered(&ds) {
                 Ok(sig) => {
-                    out.push((item.text.clone(), sig, item.span));
+                    out.push((item.text.clone(), sig, item.span, ds[0].line));
                     continue;
                 }
                 Err(c::Unexportable::Unreadable) => format!("cannot read the signature of '{name}' — write a wrapper with a plain signature"),
@@ -455,7 +460,7 @@ impl Interp {
                 seen.push(&d.name);
                 let ds = of(&d.name);
                 match c::star_skip(&ds) {
-                    None => out.push((d.name.as_str().into(), c::lowered(&ds).ok().expect("star_skip checked it"), star)),
+                    None => out.push((d.name.as_str().into(), c::lowered(&ds).ok().expect("star_skip checked it"), star, d.line)),
                     Some(why) => skipped.push((d.name.clone(), why)),
                 }
             }
@@ -565,14 +570,13 @@ impl Interp {
             diags.push(Diagnostic { span, at, severity, message });
         }
         let first = diags.iter().find(|d| d.severity.ends_with("error") && d.at.is_some());
-        let reason = match first {
-            Some(d) => d.message.clone(),
+        // The diagnostic the message gives, which the printed list leaves out.
+        let headline = diags.iter().position(|d| d.severity.ends_with("error") && d.at.is_some()).or_else(|| diags.iter().position(|d| d.severity.ends_with("error")));
+        let reason = match headline {
+            Some(i) => diags[i].message.clone(),
             // A linker's error (`undefined reference to 'sqrt'`) names no line of the block: the
             // first error kept verbatim, else the output's last line.
-            None => match diags.iter().find(|d| d.severity.ends_with("error")) {
-                Some(d) => d.message.clone(),
-                None => output.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with('{')).map_or_else(|| format!("the compiler {status}"), str::to_string),
-            },
+            None => output.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with('{')).map_or_else(|| format!("the compiler {status}"), str::to_string),
         };
         let mut e = ErrorValue::new("BuildError", format!("{} failed to compile: {reason}", self.block_name(b)));
         let list: Vec<Value> = diags
@@ -599,10 +603,12 @@ impl Interp {
         data.insert("diagnostics".into(), Value::list(list));
         data.insert("output".into(), Value::str(&output[..cut]));
         e.data = Value::dict(data);
-        // Uncaught, it prints its diagnostics after the excerpt; warnings never (2.4, 15.7).
+        // Uncaught, it prints its other diagnostics after the excerpt; warnings never (2.4, 15.7).
         let printed: Vec<String> = diags
             .iter()
-            .filter(|d| d.severity != "warning")
+            .enumerate()
+            .filter(|&(i, d)| d.severity != "warning" && Some(i) != headline)
+            .map(|(_, d)| d)
             .take(MAX_PRINTED)
             .map(|d| match &d.at {
                 Some((file, line, col)) => format!("  {file}:{line}:{col}: {}: {}\n", d.severity, d.message),
@@ -674,7 +680,7 @@ impl Interp {
         let init = find("__v2_init");
         let free = find("__v2_free");
         let flush = find("__v2_flush");
-        let codes: Vec<Option<*mut c_void>> = art.exports.iter().map(|(n, _)| find(&format!("__v2x_{n}"))).collect();
+        let codes: Vec<Option<*mut c_void>> = art.exports.iter().map(|(n, _, _)| find(&format!("__v2x_{n}"))).collect();
         if !missing.is_empty() {
             return Err((format!("not found in the library of {} ({}): {}", self.block_name(b), lib.shown, missing.join(", ")), true));
         }
@@ -695,13 +701,13 @@ impl Interp {
         // What its constructors printed goes out before V2's next write.
         crate::ffi::call::mark_due(Some(flush));
         let origin = Rc::new(crate::ffi::call::Origin { file: b.unit_id.file, desc: self.block_desc(b).into(), first_line: b.loc.body_first_line, line_count: b.loc.line_count });
-        let compiled = Compiled { tag, free, flush, origin, unit };
+        let compiled = Compiled { tag, free, flush, origin, unit, def_line: 0 };
         Ok(art
             .exports
             .iter()
             .zip(codes)
-            .map(|((name, sig), code)| {
-                let f = NativeFn::compiled(lib, sig.clone(), code.expect("checked"), compiled.clone());
+            .map(|((name, sig, line), code)| {
+                let f = NativeFn::compiled(lib, sig.clone(), code.expect("checked"), Compiled { def_line: *line, ..compiled.clone() });
                 Export { name: name.clone(), value: Value::func(Callable::Native(Rc::new(f))), func: true }
             })
             .collect())
