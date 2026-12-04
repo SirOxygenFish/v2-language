@@ -190,15 +190,37 @@ class Gen:
             lines += ["        print(r)", "    }"]
         # The body calls only functions defined before this one, so every call chain ends.
         lines += self.block(ints, 1, 4, False, True)
-        if self.chance(0.25):
-            # Makes a closure: the walker runs this one (5.12).
-            lines += [f"    let g = func(y) => y + n", "    print(g(1))"]
+        if self.chance(0.4):
+            # Makes closures: framed code, or the walker's for one made in a nested scope (5.12).
+            lines += self.closures(ints)
         lines += [f"    return {self.any_expr(ints)}", "}"]
         self.funcs.append((name, n, defaults))
         return lines
 
+    def closures(self, ints):
+        """Closures made in a function's own scope, which keeps what they use (5.6)."""
+        r = self.r
+        k = r.random()
+        g = self.name("g")
+        if k < 0.15:
+            return [f"    let {g} = func(y) => y + n", f"    print({g}(1))"]
+        if k < 0.3:
+            c = self.name("c")
+            return [f"    let {c} = {self.int_expr(ints)}", f"    let {g} = func() {{", f"        {c} += {r.randint(1, 3)}", f"        return {c}", "    }", f"    print({g}(), {g}(), {c})"]
+        if k < 0.45:
+            # A func statement, hoisted to the top of the body.
+            return [f"    func {g}(x) {{", f"        return x + n", "    }", f"    print({g}({self.int_expr(ints)}))"]
+        if k < 0.6:
+            return [f"    let {g} = [func() => {self.int_expr(ints)}, func(z) => z * n]", f"    print({g}[0](), {g}[1](3))"]
+        if k < 0.75 or not self.py:
+            t = self.name("t")
+            return ["    if n >= 0 {", f"        let {t} = {self.int_expr(ints)}", f"        let {g} = func() => {t} + n", f"        print({g}())", "    }"]
+        # A closure that outlives the call, keeping one object; the other goes when the call ends.
+        o, u = self.name("o"), self.name("u")
+        return [f'    let {o} = make("{o}")', f'    let {u} = make("{u}")', f"    let {g} = func() => {o}", f"    kept.push({g})", f"    print({g}(), {u})"]
+
     def program(self):
-        out = PY_PRELUDE.splitlines() if self.py else []
+        out = PY_PRELUDE.splitlines() + ["let kept = []"] if self.py else []
         for _ in range(self.r.randint(2, 5)):
             out += self.function()
         ints = []
@@ -210,6 +232,8 @@ class Gen:
             out += lines
             if self.py:
                 out.append("print(take())")
+                if self.chance(0.3):
+                    out += ["kept = []", "print(take())"]
         for _ in range(self.r.randint(2, 6)):
             call = self.call(ints, 0)
             if self.chance(0.85):

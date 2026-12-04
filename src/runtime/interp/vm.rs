@@ -1,6 +1,7 @@
-//! Compiled code (INTERNALS 5.12): register code for the function bodies that need no heap frame,
-//! run on the interpreter's register stack. The walker stays the definition: every op does what
-//! the walker's node does, in its order, releasing what it releases when it does.
+//! Compiled code (INTERNALS 5.12): register code for function bodies, run on the interpreter's
+//! register stack (framed code in the walker's call frame too). The walker stays the definition:
+//! every op does what the walker's node does, in its order, releasing what it releases when it
+//! does.
 
 use std::rc::Rc;
 
@@ -34,6 +35,9 @@ pub struct Code {
     /// Whether the body loops: only then does running it from a walker's frame (`run_in_frame`)
     /// pay for moving the frame's values.
     pub(super) loops: bool,
+    /// Framed code (`compile`): it runs in the walker's call frame (`run_framed`), never in a
+    /// window of its own; its function scope is that frame.
+    pub(super) framed: bool,
 }
 
 impl std::fmt::Debug for Code {
@@ -282,6 +286,11 @@ pub(super) enum Op {
     LoopLt { i: u16, end: u16, to: u32 },
     DeclareInt { r: u16, from: u16 },
     Inc { r: u16 },
+    /// What only code with a frame of its own does, out of the dispatch loop (`frame_op`): a
+    /// `let` (`what` 0) or `const` (1) of framed code's own scope declared in the frame, from
+    /// register `b` into slot `a` (`declare_at`); a closure over `captured` (2), of the `func`
+    /// at site `b`, into register `a` (`Interp::closure`).
+    Frame { what: u8, a: u16, b: u32 },
 }
 
 // An op stays two words: the dispatch loop reads one per step.
@@ -403,8 +412,14 @@ pub(super) fn stack_too_deep() -> bool {
     super::stack_here() < STACK_FLOOR.with(std::cell::Cell::get)
 }
 
-/// A function's compiled code, compiled at its first call; `None` for one the walker runs.
+/// A function's code in a window of its own, compiled at its first call; `None` for one the
+/// walker runs or framed code.
 pub(super) fn compiled(decl: &FuncDecl) -> Option<&Code> {
+    code(decl).filter(|c| !c.framed)
+}
+
+/// A function's code, compiled at its first call, framed or not; `None` for one the walker runs.
+pub(super) fn code(decl: &FuncDecl) -> Option<&Code> {
     decl.code
         .get_or_init(|| {
             if no_vm() {
@@ -451,6 +466,7 @@ fn tell_why_at(what: &str, line: u32, why: &super::compile::Why) {
         let reason = match why {
             super::compile::Why::Ineligible => "needs a heap frame",
             super::compile::Why::Unsupported(r) => r,
+            super::compile::Why::Frame => unreachable!("compiled framed instead"),
         };
         eprintln!("vm: {what} (line {line}): {reason}");
     }
@@ -708,6 +724,29 @@ impl Interp {
         r
     }
 
+    /// Framed code run in the call frame the walker made and bound (5.12): the frame is the
+    /// code's `captured` and holds the function scope's values, as for a walked body, so the
+    /// collector sees what it would see; the window holds the nested scopes and temporaries.
+    pub(super) fn run_framed(&mut self, code: &Code, frame: &Env) -> Exec<Value> {
+        let base = self.window(code.nregs);
+        let r = self.run_code(code, base, frame);
+        self.vm.top = base;
+        r
+    }
+
+    /// `Op::Frame`.
+    #[inline(never)]
+    fn frame_op(&mut self, code: &Code, base: usize, what: u8, a: u16, b: u32, captured: &Env) {
+        if what == 2 {
+            let ExprKind::Func(decl) = &code.sites[b as usize].node.expr().kind else { unreachable!("a func's site") };
+            let f = self.closure(decl, captured);
+            self.put(base + a as usize, f);
+            return;
+        }
+        let v = self.take_reg(base + b as usize).expect("a value");
+        declare_at(captured, a as u32, v, what == 1);
+    }
+
     /// A loop region run where the walker reached it, in `env` (5.12): its scopes in a window,
     /// `env`'s frames its outer ones.
     pub(super) fn run_region(&mut self, code: &Code, env: &Env) -> Exec<()> {
@@ -785,12 +824,15 @@ impl Interp {
 
     /// The window's framed scopes open at `site`, as real frames around `captured`, for code that
     /// needs an `Env` (5.6's name lookups and their errors); their values moved in, and back by
-    /// `give_back`.
+    /// `give_back`. Framed code's function scope is its frame, `captured`, already.
     #[cold]
     fn borrow_scopes(&mut self, code: &Code, base: usize, site: u32, captured: &Env) -> Vec<Env> {
         let mut frames: Vec<Env> = Vec::new();
         for &s in code.sites[site as usize].open.iter().rev() {
             let scope = &code.scopes[s as usize];
+            if code.framed && s == 0 {
+                continue;
+            }
             let slots: Vec<Option<Slot>> = (0..scope.layout.len())
                 .map(|i| self.reg(base + scope.first as usize + i).take().map(|value| Slot { value, is_const: scope.consts[i] }))
                 .collect();
@@ -802,7 +844,9 @@ impl Interp {
 
     #[cold]
     fn give_back(&mut self, code: &Code, base: usize, site: u32, frames: Vec<Env>) {
-        for (&s, f) in code.sites[site as usize].open.iter().rev().zip(&frames) {
+        let open = code.sites[site as usize].open.iter().rev();
+        let own = code.framed && open.clone().next() == Some(&0);
+        for (&s, f) in open.skip(usize::from(own)).zip(&frames) {
             let scope = &code.scopes[s as usize];
             for (i, slot) in env::unborrow(f).into_iter().enumerate() {
                 *self.reg(base + scope.first as usize + i) = slot.map(|s| s.value);
@@ -1636,6 +1680,7 @@ impl Interp {
                         Err(env::WriteError::Empty(v)) => check!(site, self.name_set(code, base, site, captured, v)),
                     }
                 }
+                Op::Frame { what, a, b } => self.frame_op(code, base, what, a, b, captured),
                 Op::NameSet { src, site } => {
                     let v = self.take_reg(base + src as usize).expect("a value");
                     check!(site, self.name_set(code, base, site, captured, v));

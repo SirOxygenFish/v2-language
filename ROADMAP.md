@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 5 (finishing V2 on Linux) started 2026-12-04. Phases 2 and 4 are done on Linux, Phase 3 everywhere |
-| **Next task** | 5.7's second box (functions that make closures compile). The platform step of Phases 2 and 4 waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
-| **Last update** | 2026-12-04: Phase 5 planned (progress log) |
+| **Next task** | 5.8 (Lua's adapter built in). The platform step of Phases 2 and 4 waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
+| **Last update** | 2026-12-04: 5.1-5.7 done (progress log) |
 
 ## Rules
 
@@ -603,7 +603,24 @@ milestone starts with its DOCS and INTERNALS text; what users see goes to me fir
   hint lost them too (a function holding a block or naming something undeclared now keeps every
   name in reach), and dropping the last closure over a frame below a cycle no longer rechecked
   the cycle (it never did for an anonymous one: both do now, as 5.1 says)
-- [ ] Functions that make closures compile too (§5.12)
+- [x] Functions that make closures compile too (§5.12)
+- **Done 2026-12-04:** a function that makes closures over its own scope (or binds `...rest` or a
+  default making a function) compiles as framed code: the walker makes, binds and leaves its
+  frame, and the body runs as register code, its own names in that frame and its nested scopes
+  and temporaries in registers. A closure made in a nested scope with a frame keeps its function
+  on the walker (its loops still compile as regions). Closure makers run faster, in cycles: a
+  straight-line one -11%, a tiny one -5%, one with a loop -2% (the walker already compiled its
+  loop as a region); the benchmarks move a few percent each way (`while` +3-6%, `errors` -4 to
+  -11%), as they do when the committed code just gets one unused op: the dispatch loop's code
+  placement, not framed code's work. The new op runs out of line. Two faster designs lost: the function's values in registers hid them from 5.1's collector (the review
+  caught its pacing changing), and framed calls in the dispatch loop gained nothing and slowed
+  `fib`. Found on the way, fixed with a test: an `op=` by name that compiled code hands to the
+  walker made its closure over a borrowed frame, emptied right after (an internal error when the
+  closure ran; Phase 4's). `bench/gen.py` makes more closure shapes; `diff.py`: no difference on
+  every test and 5,000 generated programs (2,000 logging releases). The review (two finders, a
+  refuter each) confirmed 3 of 5, fixed with tests: that pacing, `gen.py --py` writing
+  `kept.clear()` (lists have none, so most programs stopped there), and an engine block in a
+  walker-run `op=` compiling framed against 5.12's rule
 
 ### 5.8 Lua's adapter built in
 - [ ] `lua` becomes a bridged engine with V2's own adapter (`@export`/`@import`, handles,
@@ -738,3 +755,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-04 | 5.5: `extern` reaches structs, pointers to lists and dicts, typed pointers, callbacks, variadic functions and headers (DOCS 12.1-12.5, §16.8-16.11). The review's 18 confirmed findings are in its box, each fixed with a test; the reviewers' programs fail on the pre-fix binary. Checked by hand against real libraries: SQLite through `#include <sqlite3.h>` (DOCS 12.5), and glibc's `stdlib.h` (strtol bound to `__isoc23_strtol`, so `0b101` reads as 5; `lldiv`). Linux: 383 unit, 215 CLI tests and the `.v2` files pass but packages.v2 (Node 24) |
 | 2026-12-04 | 5.6: compiled functions take lists, dicts, structs, callbacks and native pointers (C, C++: `extern`'s types with the block's own typedefs and structs; Rust: slices, `Vec`, `#[repr(C)]` structs, references, `extern "C" fn`), and Rust blocks name Cargo crates with `// crate:` lines (DOCS 11.2, 11.5). The review's 14 confirmed findings are in its box, each with a test that fails on the pre-fix binary. DOCS examples run (11.2's two); the crates one, which downloads `fastrand`, by hand. Linux: 385 unit, 216 CLI tests and the `.v2` files pass but packages.v2 (Node 24) |
 | 2026-12-04 | 5.7, first box: a closure keeps only the variables functions of its scope use (`Names.kept` from the resolver, `env::trim` when a held frame is left); the rest go when their scope ends (DOCS 8.2, §5.1, §5.6). Review: 4 confirmed, fixed with tests (did-you-mean and a block's hint in a closure after its scope ended; the recheck after the last closure below a cycle goes, now for anonymous closures too). New tests: `host/closure_trim`, `engines/py/closure_release`, a CLI case |
+| 2026-12-04 | 5.7, second box: functions that make closures over their own scope compile as framed code (§5.12): the walker's frame, register code for the body. Closure makers 2-11% faster; the benchmarks within the few percent any new op moves them. Fixed on the way: a closure made in an `op=` the VM hands to the walker crashed (Phase 4's). Review: 3 confirmed, fixed with tests (the collector's pacing, the generator's `kept.clear()`, a block in a walker-run `op=`). New tests: `vm_closures`, `engines/py/vm_closure_release`, `vm_closure_pacing`, a compiler unit test |

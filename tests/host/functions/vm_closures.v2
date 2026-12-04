@@ -1,0 +1,162 @@
+// Functions that make closures run as framed code (INTERNALS 5.12), loops and all, and do what
+// the walker does: their closures see and change the variables they use, func statements are
+// there from the body's first line, a name read before its let is the outer one, and a hint
+// lists the names of a scope in their order.
+
+func make(i) {
+    let k = i * 10
+    let ops = {add: func(a) => a + k}
+    let total = 0
+    for j in 0..2 {
+        total += ops.add(j)
+    }
+    return total
+}
+print(make(3), make(4))
+
+func counter(start) {
+    let c = start
+    let step = func() {
+        c += 1
+        return c
+    }
+    for i in 0..2 {
+        step()
+    }
+    c *= 10
+    return [step, func() => c]
+}
+let pair = counter(1)
+print(pair[0](), pair[1]())
+
+func hoisted(n) {
+    let first = down(n)
+    let laps = 0
+    while laps < n {
+        laps += 1
+    }
+    func down(m) {
+        if m == 0 {
+            return "done"
+        }
+        return down(m - 1)
+    }
+    return f"${first} ${laps}"
+}
+print(hoisted(3))
+
+// `...rest` and a default that makes a function bind as the walker binds them.
+func gather(first, ...more) {
+    let count = func() => len(more)
+    let sum = first
+    for m in more {
+        sum += m
+    }
+    return f"${first} ${count()} ${sum}"
+}
+print(gather(1), gather(1, 2, 3))
+func apply(x, f = func(v) => v * 2) {
+    let out = []
+    for i in 0..2 {
+        out.push(f(x + i))
+    }
+    return out
+}
+print(apply(5), apply(5, func(v) => v + 1))
+
+let late = "outer"
+func before() {
+    let f = func() => late
+    let a = f()
+    for i in 0..1 {
+        a += "!"
+    }
+    let late = "inner"
+    return f"${a} ${f()} ${late}"
+}
+print(before())
+
+func typo() {
+    let alpha1 = 1
+    let alpha2 = 2
+    let keep = func() => alpha2
+    for i in 0..1 {
+        alpha1 += i
+    }
+    return alpha
+}
+try {
+    typo()
+} catch (e) {
+    print(e.message)
+}
+
+// A compound assignment by name runs on the walker: a closure made in it keeps the frame.
+let x = 0
+let saved = []
+func keep(f) {
+    saved.push(f)
+    return 1
+}
+func early(k) {
+    x += keep(func() => k)
+    for i in 0..1 {
+        k += 1
+    }
+    let x = 5
+    return x
+}
+print(early(3), x, saved[0]())
+
+func consts() {
+    const K = 10
+    let get = func() => K
+    for i in 0..1 {
+        try {
+            K = 3
+        } catch (e) {
+            print(e.message)
+        }
+    }
+    return get()
+}
+print(consts())
+
+// A closure made in a loop's own scope: the walker runs this function.
+func nested(n) {
+    let out = []
+    for i in 0..n {
+        out.push(func() => i * n)
+    }
+    return out
+}
+let fs = nested(3)
+print(fs[0](), fs[1](), fs[2]())
+
+// A loop at the top level making closures over the top level (a loop region).
+let made = []
+let j = 0
+while j < 3 {
+    made.push(func(v) => v + j)
+    j += 1
+}
+print(made[0](1), made[2](1))
+
+func risky(n) {
+    let check = func(v) {
+        if v > n {
+            throw error("ValueError", f"${v} > ${n}")
+        }
+        return v
+    }
+    let last = 0
+    for i in 0..n + 2 {
+        last = check(i)
+    }
+    return last
+}
+try {
+    risky(2)
+} catch (e) {
+    print(e.type, e.message, e.line, e.trace)
+}

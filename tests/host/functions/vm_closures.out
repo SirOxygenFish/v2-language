@@ -1,0 +1,13 @@
+61 81
+31 31
+done 3
+1 0 1 1 2 6
+[10, 12] [6, 7]
+outer! inner inner
+'alpha' is not declared — did you mean 'alpha1'?
+5 1 4
+cannot assign to constant 'K'
+10
+0 3 6
+4 4
+ValueError 3 > 2 148 ["func@vm_closures.v2:146 (vm_closures.v2:148)", "risky (vm_closures.v2:154)", "vm_closures.v2:159"]

@@ -1,0 +1,41 @@
+// requires: py
+// INTERNALS 5.1, 5.12: a collection that reaches a running framed call's frame through a closure
+// sees all of the function's values, as in the walker's frame. Here it counts `data` (300,000
+// items) as alive, so the next collection is due only after about as many more are made: the
+// garbage cycle is freed after eight steps of 40,000, not after three.
+@py {
+    class Big:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            print("freed", self.name)
+    def say(text):
+        print(text)
+    @export { Big, say }
+}
+@import { Big, say } from @py
+let saved = []
+// A frame in a cycle (its box holds the closure twice): remembered, and freed only by a
+// collection.
+func remembered(big) {
+    let box = []
+    let k = func() => [box, big]
+    box.push(k)
+    box.push(k)
+    return k
+}
+let hold = remembered(null)
+func framed() {
+    saved.push(func() => 1)
+    let data = range(300000)
+    for i in 0..1 {
+    }
+    return len(data)
+}
+say(f"${framed()}")
+let g = remembered(Big("cycle"))
+g = null
+for step in 0..10 {
+    let x = range(40000)
+    say(f"step ${step}")
+}

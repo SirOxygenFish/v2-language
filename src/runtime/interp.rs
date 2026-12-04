@@ -2091,9 +2091,13 @@ impl Interp {
     /// at the end without going through `Flow::Return`.
     fn run_body(&mut self, decl: &FuncDecl, frame: &Env) -> Exec<Value> {
         // A compiled body that loops runs its code, the frame's values in registers meanwhile
-        // (5.12); a short one costs less walked than moved.
-        if let Some(code) = vm::compiled(decl).filter(|c| c.loops) {
-            return self.run_in_frame(code, frame);
+        // (5.12); a short one costs less walked than moved. Framed code moves nothing, so it
+        // always runs, its `func` statements hoisted first, as here.
+        if let Some(code) = vm::code(decl).filter(|c| c.loops || c.framed) {
+            if !code.framed {
+                return self.run_in_frame(code, frame);
+            }
+            return self.run_framed_body(decl, code, frame);
         }
         let b = match &decl.body {
             FuncBody::Expr(e) => return self.eval(e, frame),
@@ -2129,6 +2133,17 @@ impl Interp {
             Some(e) => self.leaf(e, frame),
             None => Ok(Value::Null),
         }
+    }
+
+    /// Framed code run in its call frame, its `func` statements hoisted first (5.12).
+    #[inline(never)]
+    fn run_framed_body(&mut self, decl: &FuncDecl, code: &vm::Code, frame: &Env) -> Exec<Value> {
+        if let FuncBody::Block(b) = &decl.body {
+            if !b.funcs.is_empty() {
+                self.hoist(b.funcs.iter().map(|&i| &b.stmts[i]), frame);
+            }
+        }
+        self.run_framed(code, frame)
     }
 
     /// `r.name(args)` (5.5): a dict key holding a function, or a handle (a foreign callable got as

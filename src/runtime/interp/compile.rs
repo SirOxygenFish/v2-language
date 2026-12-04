@@ -9,19 +9,29 @@ use crate::runtime::value::Value;
 use crate::syntax::ast::{Arg, BinOp, Body, DictKey, Expr, ExprKind, FPart, ForIter, FuncBody, FuncDecl, Layout, Loc, Name, Stmt, StmtKind, Target, UnOp};
 use crate::syntax::span::Span;
 
-/// Why a body isn't compiled: it needs heap frames (a closure could capture one of its scopes),
-/// or it holds something not compiled yet.
+/// Why a body isn't compiled: it needs heap frames (a closure could capture one of its nested
+/// scopes, or it declares names by name), or it holds something not compiled yet. `Frame`: it
+/// makes a closure over its own scope, so it compiles again as framed code.
 #[derive(Debug, PartialEq)]
 pub(super) enum Why {
     Ineligible,
     Unsupported(&'static str),
+    Frame,
 }
 
+/// A function's code: in a window of its own when it can be, else framed (5.12): run in the call
+/// frame the walker makes, binds and leaves, because the function makes closures over it, or its
+/// parameters bind as only the binder does (`...rest`, a default making a function).
 pub(super) fn compile(decl: &FuncDecl) -> Result<Code, Why> {
-    if decl.rest.is_some() || decl.params.iter().any(|(_, d)| d.as_ref().is_some_and(holds_expr)) {
-        return Err(Why::Ineligible);
+    let framed = decl.rest.is_some() || decl.params.iter().any(|(_, d)| d.as_ref().is_some_and(holds_expr));
+    match compile_as(decl, framed) {
+        Err(Why::Frame) => compile_as(decl, true),
+        r => r,
     }
-    let mut c = Compiler::new(decl)?;
+}
+
+fn compile_as(decl: &FuncDecl, framed: bool) -> Result<Code, Why> {
+    let mut c = Compiler::new(decl, framed)?;
     match &decl.body {
         FuncBody::Expr(e) => {
             let t = c.value(e)?;
@@ -49,24 +59,32 @@ pub(super) fn compile_region(s: &Stmt) -> Result<Code, Why> {
 
 /// Whether an expression makes a function or holds a block: something a heap frame must serve.
 fn holds_expr(e: &Expr) -> bool {
+    holds(e, &|k| matches!(k, ExprKind::Func(_) | ExprKind::Block(_)))
+}
+
+/// Whether `e` has a node `what` takes, outside the bodies of the functions it makes.
+fn holds(e: &Expr, what: &dyn Fn(&ExprKind) -> bool) -> bool {
     // Too deep to look at here: treated as holding one (the walker runs the function).
     if super::vm::stack_too_deep() {
         return true;
     }
+    if what(&e.kind) {
+        return true;
+    }
+    let h = |x: &Expr| holds(x, what);
     match &e.kind {
-        ExprKind::Func(_) | ExprKind::Block(_) => true,
-        ExprKind::FStr(parts) => parts.iter().any(|p| matches!(p, crate::syntax::ast::FPart::Expr { expr, .. } if holds_expr(expr))),
-        ExprKind::List(xs) => xs.iter().any(holds_expr),
-        ExprKind::Dict(entries) => entries.iter().any(|(k, v)| matches!(k, crate::syntax::ast::DictKey::Computed(k) if holds_expr(k)) || holds_expr(v)),
-        ExprKind::Unary(_, _, x) | ExprKind::OptChain(x) => holds_expr(x),
-        ExprKind::Binary(_, _, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::Coalesce(a, b) => holds_expr(a) || holds_expr(b),
-        ExprKind::Ternary(c, a, b) => holds_expr(c) || holds_expr(a) || holds_expr(b),
-        ExprKind::Call { callee, args, .. } => holds_expr(callee) || args.iter().any(|a| match a {
-            Arg::Pos(x) | Arg::Named(_, x) | Arg::Spread(x) => holds_expr(x),
+        ExprKind::FStr(parts) => parts.iter().any(|p| matches!(p, crate::syntax::ast::FPart::Expr { expr, .. } if h(expr))),
+        ExprKind::List(xs) => xs.iter().any(h),
+        ExprKind::Dict(entries) => entries.iter().any(|(k, v)| matches!(k, crate::syntax::ast::DictKey::Computed(k) if h(k)) || h(v)),
+        ExprKind::Unary(_, _, x) | ExprKind::OptChain(x) => h(x),
+        ExprKind::Binary(_, _, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::Coalesce(a, b) => h(a) || h(b),
+        ExprKind::Ternary(c, a, b) => h(c) || h(a) || h(b),
+        ExprKind::Call { callee, args, .. } => h(callee) || args.iter().any(|a| match a {
+            Arg::Pos(x) | Arg::Named(_, x) | Arg::Spread(x) => h(x),
         }),
-        ExprKind::Index { obj, index, .. } => holds_expr(obj) || holds_expr(index),
-        ExprKind::Slice { obj, lo, hi, .. } => holds_expr(obj) || lo.as_deref().is_some_and(holds_expr) || hi.as_deref().is_some_and(holds_expr),
-        ExprKind::Member { obj, .. } => holds_expr(obj),
+        ExprKind::Index { obj, index, .. } => h(obj) || h(index),
+        ExprKind::Slice { obj, lo, hi, .. } => h(obj) || lo.as_deref().is_some_and(h) || hi.as_deref().is_some_and(h),
+        ExprKind::Member { obj, .. } => h(obj),
         _ => false,
     }
 }
@@ -147,6 +165,9 @@ struct Compiler {
     fn_len: u16,
     /// A loop region (`compile_region`): `return` leaves it as a flow for the walker.
     region: bool,
+    /// Framed code (`compile`): the function scope's names live in the call frame, the code's
+    /// `captured`, where the walker has them; its nested scopes and temporaries in registers.
+    framed: bool,
     ops: Vec<Op>,
     sites: Vec<Site>,
     plans: Vec<Box<[Undo]>>,
@@ -178,14 +199,15 @@ const TOO_BIG: Why = Why::Unsupported("too big to compile");
 const MAX_OPS: usize = 1 << 16;
 
 impl Compiler {
-    fn new(decl: &FuncDecl) -> Result<Compiler, Why> {
+    fn new(decl: &FuncDecl, framed: bool) -> Result<Compiler, Why> {
         let below = match &decl.body {
             FuncBody::Block(b) => need_stmts(&b.stmts),
             FuncBody::Expr(_) => 0,
         };
         let fn_len = u16::try_from(decl.layout.len()).map_err(|_| Why::Unsupported("too many locals"))?;
         let mut c = Compiler::with(decl.layout.len() + below, fn_len)?;
-        // The function scope: its parameters declared on entry.
+        c.framed = framed;
+        // The function scope: its parameters declared on entry (framed code's are in the frame).
         c.add_scope(&decl.layout)?;
         let scope = c.open.last_mut().expect("just opened");
         for d in scope.declared.iter_mut().take(decl.params.len()) {
@@ -202,6 +224,7 @@ impl Compiler {
         Ok(Compiler {
             fn_len,
             region: false,
+            framed: false,
             ops: Vec::new(),
             sites: Vec::new(),
             plans: Vec::new(),
@@ -328,14 +351,20 @@ impl Compiler {
             Loc::Slot { hops, index } => {
                 let depth = self.open.len() as u32;
                 if hops < depth {
-                    let sc = &self.open[(depth - 1 - hops) as usize];
+                    let at = (depth - 1 - hops) as usize;
+                    // Framed code's function scope is its frame.
+                    if at == 0 && self.framed {
+                        return Place::Env { hops: 0, index: index as u16 };
+                    }
+                    let sc = &self.open[at];
                     if sc.declared[index as usize] {
                         Place::Reg(sc.first + index as u16)
                     } else {
                         Place::ByName
                     }
                 } else {
-                    match (u16::try_from(hops - depth), u16::try_from(index)) {
+                    // Framed code's own frame is the first of its outer ones.
+                    match (u16::try_from(hops - depth + u32::from(self.framed)), u16::try_from(index)) {
                         (Ok(hops), Ok(index)) => Place::Env { hops, index },
                         _ => Place::ByName,
                     }
@@ -344,6 +373,30 @@ impl Compiler {
             Loc::Builtin(i) => Place::Builtin(i as u16),
             Loc::Unresolved => Place::ByName,
         }
+    }
+
+    /// Where a closure made here goes, if compiled code can make it: over the code's `captured`,
+    /// which is the frame the walker would make it over only where no scope of the code's own
+    /// with a frame is open (framed code's function scope is its frame).
+    fn closure_here(&self) -> Result<(), Why> {
+        match (self.region, self.framed, self.open.len()) {
+            (true, _, 0) | (false, true, 1) => Ok(()),
+            (false, false, 1) => Err(Why::Frame),
+            _ => Err(Why::Ineligible),
+        }
+    }
+
+    /// A statement the walker runs (`WalkerStmt`) makes its closures over the scopes lent it, so
+    /// it may hold one only where compiled code could make it; an engine block needs heap frames
+    /// as everywhere else.
+    fn walker_value(&self, value: &Expr) -> Result<(), Why> {
+        if holds(value, &|k| matches!(k, ExprKind::Block(_))) {
+            return Err(Why::Ineligible);
+        }
+        if holds_expr(value) {
+            return self.closure_here();
+        }
+        Ok(())
     }
 
     // -- expressions ------------------------------------------------------------------------------
@@ -609,7 +662,12 @@ impl Compiler {
                 self.pop_live();
                 self.emit(Op::FStrEnd { dst });
             }
-            ExprKind::Func(_) | ExprKind::Block(_) => return Err(Why::Ineligible),
+            ExprKind::Func(_) => {
+                self.closure_here()?;
+                let site = self.site(e.span, Node::Expr(e));
+                self.emit(Op::Frame { what: 2, a: dst, b: site });
+            }
+            ExprKind::Block(_) => return Err(Why::Ineligible),
         }
         self.next_temp = dst + 1;
         Ok(())
@@ -1024,6 +1082,7 @@ impl Compiler {
             },
             StmtKind::Assign { target: Target::Name(_, loc), op: Some((op, op_span)), value } => match self.place(*loc) {
                 Place::Reg(_) if self.decl_const(*loc) => {
+                    self.walker_value(value)?;
                     let site = self.site(s.span, Node::Stmt(s));
                     self.emit(Op::WalkerStmt { site });
                 }
@@ -1071,6 +1130,7 @@ impl Compiler {
                 }
                 // A builtin or a name by name: as the walker runs the statement.
                 _ => {
+                    self.walker_value(value)?;
                     let site = self.site(s.span, Node::Stmt(s));
                     self.emit(Op::WalkerStmt { site });
                 }
@@ -1336,6 +1396,12 @@ impl Compiler {
                 self.emit(Op::Throw { src: t, site });
                 self.next_temp = t;
             }
+            // Hoisted by the walker before the body runs: in framed code's own scope only.
+            StmtKind::Func(_) if !self.region && self.open.len() == 1 => {
+                if !self.framed {
+                    return Err(Why::Frame);
+                }
+            }
             StmtKind::Func(_) | StmtKind::Import { .. } | StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Block(_) => return Err(Why::Ineligible),
             StmtKind::Try { body, catch, finally } => {
                 // `exec_try` (5.8): the error, kept while a catch or finally runs, in `perr`.
@@ -1423,6 +1489,12 @@ impl Compiler {
             }
         };
         self.pop_live();
+        if self.open.len() == 1 && self.framed {
+            // Framed code's own scope: into the frame, as the walker declares it.
+            self.emit(Op::Frame { what: u8::from(is_const), a: name.slot as u16, b: u32::from(t) });
+            self.next_temp = t;
+            return Ok(());
+        }
         let r = self.declare(name, is_const);
         if !self.retarget(t, r) {
             self.emit(Op::Declare { r, src: t });
@@ -1456,6 +1528,7 @@ impl Compiler {
             nlocals: self.nlocals,
             fn_scope_len: self.fn_len,
             loops: self.loops_seen,
+            framed: self.framed,
         })
     }
 }
@@ -1575,8 +1648,25 @@ mod tests {
         }
     }
 
-    /// ROADMAP 4.3: every function in the tests and the benchmarks that needs no heap frame
-    /// compiles (nothing is left to the walker as `Unsupported` but a body too big on purpose).
+    /// The review of 5.7: an engine block in a statement compiled code hands to the walker (`op=`
+    /// on a name nothing declares, or a builtin) keeps its function on the walker, as a block
+    /// anywhere else does (5.12), while a `func` there makes it framed.
+    #[test]
+    fn a_walker_statement_holding_a_block_needs_heap_frames() {
+        let compiled = |src: &str| {
+            let program = crate::syntax::parser::parse_str(src).unwrap();
+            let mut decls = Vec::new();
+            program.iter().for_each(|s| funcs_in_stmt(s, &mut decls));
+            compile(decls[0]).map(|c| c.framed)
+        };
+        assert_eq!(compiled("func f(k) {\n    nope += @py(k) { k }\n    return k\n}\n"), Err(Why::Ineligible));
+        assert_eq!(compiled("func f(k) {\n    nope += len([func() => k])\n    return k\n}\n"), Ok(true));
+    }
+
+    /// ROADMAP 4.3 and 5.7: every function in the tests and the benchmarks compiles, framed when
+    /// it makes closures over its own scope, unless it needs heap frames the walker makes (a
+    /// closure made in a nested scope, a name declared by name): nothing is left to the walker as
+    /// `Unsupported` but a body too big on purpose.
     #[test]
     fn every_function_that_can_compile_does() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1594,7 +1684,7 @@ mod tests {
                 }
             }
         }
-        let (mut compiled, mut left) = (0, Vec::new());
+        let (mut compiled, mut framed, mut left) = (0, 0, Vec::new());
         for p in &files {
             let Ok(text) = std::fs::read_to_string(p) else { continue };
             // A file the parser refuses (a test of a parse error) has no functions to compile.
@@ -1606,20 +1696,26 @@ mod tests {
                     Ok(_) => compiled += 1,
                     Err(Why::Ineligible) | Err(TOO_BIG) => {}
                     Err(Why::Unsupported(what)) => left.push(format!("{} line {}: a loop: {what}", p.display(), s.span.line)),
+                    Err(Why::Frame) => left.push(format!("{} line {}: a loop asked for a frame", p.display(), s.span.line)),
                 }
             }
             let mut decls = Vec::new();
             program.iter().for_each(|s| funcs_in_stmt(s, &mut decls));
             for d in decls {
                 match compile(d) {
-                    Ok(_) => compiled += 1,
-                    // Needs a heap frame, or past the size limit on purpose (vm_nested_try.v2).
+                    Ok(code) => {
+                        compiled += 1;
+                        framed += usize::from(code.framed);
+                    }
+                    // Needs heap frames, or past the size limit on purpose (vm_nested_try.v2).
                     Err(Why::Ineligible) | Err(TOO_BIG) => {}
                     Err(Why::Unsupported(what)) => left.push(format!("{} line {}: {what}", p.display(), d.span.line)),
+                    Err(Why::Frame) => left.push(format!("{} line {}: asked for a frame", p.display(), d.span.line)),
                 }
             }
         }
         assert!(left.is_empty(), "left to the walker:\n{}", left.join("\n"));
         assert!(compiled > 300, "only {compiled} functions compiled");
+        assert!(framed > 50, "only {framed} framed functions compiled");
     }
 }

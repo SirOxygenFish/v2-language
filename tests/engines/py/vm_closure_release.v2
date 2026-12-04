@@ -1,0 +1,95 @@
+// requires: py
+// Framed code (INTERNALS 5.12) releases what the walker releases, when it does: the function's
+// values stay in its frame, which the walker leaves (5.1, 5.6), while its loops and temporaries
+// run in registers.
+@py {
+    class Big:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            print("freed", self.name)
+    def say(text):
+        print(text)
+    @export { Big, say }
+}
+@import { Big, say } from @py
+let ticks = 0
+
+// A closure in the frame: a cycle, so what it doesn't use goes first, then the frame.
+func local() {
+    let a = Big("a")
+    let b = Big("b")
+    let f = func() => b.name
+    let c = Big("c")
+    for i in 0..2 {
+        ticks += i
+    }
+    say(f())
+    return 1
+}
+local()
+say("local done")
+
+// No closure is left: everything goes in slot order.
+func passing() {
+    let a = Big("a1")
+    let b = Big("b1")
+    say((func() => b.name)())
+    let c = Big("c1")
+    for i in 0..2 {
+        ticks += i
+    }
+    return 1
+}
+passing()
+say("passing done")
+
+// A closure outlives the call: it keeps only what it uses.
+func escape() {
+    let a = Big("a2")
+    let kept = Big("k2")
+    let b = Big("b2")
+    for i in 0..2 {
+        ticks += i
+    }
+    return func() => kept.name
+}
+let g = escape()
+say("escaped")
+say(g())
+g = null
+say("g gone")
+
+// An error leaves the frame before the catch runs.
+func fails() {
+    let a = Big("a3")
+    let f = func() => a.name
+    let b = Big("b3")
+    for i in 0..2 {
+        ticks += i
+    }
+    throw error("ValueError", "no")
+}
+try {
+    fails()
+} catch (e) {
+    say(e.message)
+}
+
+// Assigned values go when they are replaced, in a register or in the frame.
+func replace() {
+    let r = Big("r1")
+    let k = Big("k1")
+    let set = func() {
+        k = Big("k2")
+    }
+    r = Big("r2")
+    for i in 0..2 {
+        ticks += i
+    }
+    set()
+    say("replaced")
+    return 1
+}
+replace()
+say("replace done")
