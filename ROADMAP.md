@@ -9,7 +9,7 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 5 (finishing V2 on Linux) started 2026-12-04. Phases 2 and 4 are done on Linux, Phase 3 everywhere |
-| **Next task** | 5.7 (narrower closure capture, then compiled closures). The platform step of Phases 2 and 4 waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
+| **Next task** | 5.7's second box (functions that make closures compile). The platform step of Phases 2 and 4 waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
 | **Last update** | 2026-12-04: Phase 5 planned (progress log) |
 
 ## Rules
@@ -591,8 +591,18 @@ milestone starts with its DOCS and INTERNALS text; what users see goes to me fir
   built from a copy); a symlink loop in a crate hung the key
 
 ### 5.7 Narrower closure capture, then compiled closures
-- [ ] A closure keeps only the variables it uses (§5.1, §5.6); values it doesn't use are released
+- [x] A closure keeps only the variables it uses (§5.1, §5.6); values it doesn't use are released
       when their scope ends
+- **Done 2026-12-04:** I chose trimmed frames over cells: the resolver marks each slot a function
+  made inside its scope uses (`Names.kept`), and a frame left while a closure holds it drops the
+  other slots first, in slot order (`env::trim`), so frames, the VM and the collector stay as
+  they were. DOCS 8.2's "small helper function" advice is gone. The release-order test was
+  written from the new text; the speed is unchanged (closures 219 → 207 ms). The review (two
+  finders, a refuter each) confirmed 4 of 4, fixed with tests: a NameError's did-you-mean inside
+  a closure lost the trimmed names (and so disagreed with `v2 check`), a block's "pass it in"
+  hint lost them too (a function holding a block or naming something undeclared now keeps every
+  name in reach), and dropping the last closure over a frame below a cycle no longer rechecked
+  the cycle (it never did for an anonymous one: both do now, as 5.1 says)
 - [ ] Functions that make closures compile too (§5.12)
 
 ### 5.8 Lua's adapter built in
@@ -727,3 +737,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-04 | Phase 5 planned with my answers: the DOCS examples checked by hand, a short README, `#!` lines, `v2 check` finding undeclared names, static members of imported classes, `extern` structs, out-parameters, callbacks, variadic functions and headers, lists, dicts, callbacks and Cargo crates for compiled blocks, narrower closure capture and compiled closures, Lua's adapter built in. Dropped: standard library additions (a block exports what is missing). Later: the other run engines' adapters, more speed. The platform step and v0.1.0 wait for my idea and my go |
 | 2026-12-04 | 5.5: `extern` reaches structs, pointers to lists and dicts, typed pointers, callbacks, variadic functions and headers (DOCS 12.1-12.5, §16.8-16.11). The review's 18 confirmed findings are in its box, each fixed with a test; the reviewers' programs fail on the pre-fix binary. Checked by hand against real libraries: SQLite through `#include <sqlite3.h>` (DOCS 12.5), and glibc's `stdlib.h` (strtol bound to `__isoc23_strtol`, so `0b101` reads as 5; `lldiv`). Linux: 383 unit, 215 CLI tests and the `.v2` files pass but packages.v2 (Node 24) |
 | 2026-12-04 | 5.6: compiled functions take lists, dicts, structs, callbacks and native pointers (C, C++: `extern`'s types with the block's own typedefs and structs; Rust: slices, `Vec`, `#[repr(C)]` structs, references, `extern "C" fn`), and Rust blocks name Cargo crates with `// crate:` lines (DOCS 11.2, 11.5). The review's 14 confirmed findings are in its box, each with a test that fails on the pre-fix binary. DOCS examples run (11.2's two); the crates one, which downloads `fastrand`, by hand. Linux: 385 unit, 216 CLI tests and the `.v2` files pass but packages.v2 (Node 24) |
+| 2026-12-04 | 5.7, first box: a closure keeps only the variables functions of its scope use (`Names.kept` from the resolver, `env::trim` when a held frame is left); the rest go when their scope ends (DOCS 8.2, §5.1, §5.6). Review: 4 confirmed, fixed with tests (did-you-mean and a block's hint in a closure after its scope ended; the recheck after the last closure below a cycle goes, now for anonymous closures too). New tests: `host/closure_trim`, `engines/py/closure_release`, a CLI case |

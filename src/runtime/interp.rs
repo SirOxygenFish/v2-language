@@ -334,7 +334,7 @@ impl Interp {
     /// `parsed` holds the files the entry file's imports name (6.1 step 2); `stack_size` is the
     /// size of the thread this runs on, and the guard trips at 7/8 of it.
     pub fn new(sm: SourceMap, parsed: HashMap<PathBuf, Parsed>, stack_size: usize, registry: Registry) -> Interp {
-        let names: Layout = BUILTINS.iter().map(|def| Rc::from(def.name)).collect();
+        let names: Layout = Rc::new(BUILTINS.iter().map(|def| Rc::from(def.name)).collect());
         let builtins = new_frame(&names, None);
         for (i, def) in BUILTINS.iter().enumerate() {
             declare_at(&builtins, i as u32, Value::func(Callable::Builtin(def)), false);

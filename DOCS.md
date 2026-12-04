@@ -1633,11 +1633,13 @@ often calls back with fewer, as `emitter.emit("data")` does): give such paramete
 `func(x, y = null)`.
 
 A V2 function that foreign code keeps (a listener, a callback stored on an object) keeps the
-function that made it alive, with all its variables, until the foreign side lets go. Python lets
-go at once; JavaScript when its garbage collector next runs, which V2 asks for after every 200 or
-so V2 functions it hands over. If one of
-those variables holds the foreign object that keeps the callback, neither side can let go: make
-such a callback in a small helper function that holds only what it needs.
+variables it uses alive until the foreign side lets go, and so the ones another function made in
+the same function or block uses; the others are released when that function or block ends (one
+holding a block keeps them all).
+Python lets go at once; JavaScript when its garbage collector next runs, which V2 asks for after
+every 200 or so V2 functions it hands over. If a variable the callback uses holds the foreign
+object that keeps the callback, neither side can let go: give the callback what it needs as an
+argument, or set that variable to `null` once it is done.
 
 ### 8.3 Compiled code calling other languages
 

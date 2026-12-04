@@ -24,7 +24,50 @@ impl Name {
 }
 
 /// A scope's names, in the order its frame holds them (5.6).
-pub type Layout = Rc<[Rc<str>]>;
+pub type Layout = Rc<Names>;
+
+/// A layout's names, and which of them a function made inside the scope uses: what its frame
+/// keeps when the scope ends while a closure holds it (5.6).
+#[derive(Debug, Default, PartialEq)]
+pub struct Names {
+    names: Box<[Rc<str>]>,
+    kept: Box<[bool]>,
+}
+
+impl Names {
+    pub fn new(names: Vec<Rc<str>>, kept: Vec<bool>) -> Names {
+        debug_assert_eq!(names.len(), kept.len());
+        Names { names: names.into(), kept: kept.into() }
+    }
+
+    /// Whether a function made inside the scope uses slot `i`.
+    pub fn kept(&self, i: usize) -> bool {
+        self.kept.get(i).copied().unwrap_or(true)
+    }
+
+    /// These names and `name` after them, its slot kept.
+    pub fn with(&self, name: Rc<str>) -> Names {
+        let names = self.names.iter().cloned().chain(std::iter::once(name)).collect();
+        let kept = self.kept.iter().copied().chain(std::iter::once(true)).collect();
+        Names { names, kept }
+    }
+}
+
+impl std::ops::Deref for Names {
+    type Target = [Rc<str>];
+    fn deref(&self) -> &[Rc<str>] {
+        &self.names
+    }
+}
+
+/// Names whose slots are all kept: a frame no resolver walked (the builtins', a test's).
+impl FromIterator<Rc<str>> for Names {
+    fn from_iter<I: IntoIterator<Item = Rc<str>>>(it: I) -> Names {
+        let names: Box<[Rc<str>]> = it.into_iter().collect();
+        let kept = vec![true; names.len()].into();
+        Names { names, kept }
+    }
+}
 
 /// Where a use of a name looks first (`syntax/resolve`, 5.6).
 #[derive(Debug, Clone, Copy, PartialEq)]

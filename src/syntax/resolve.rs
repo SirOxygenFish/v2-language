@@ -25,7 +25,8 @@ fn declared(stmts: &[Stmt]) -> Vec<(Rc<str>, u32)> {
 
 /// A file's module frame.
 pub fn module_layout(program: &[Stmt]) -> Layout {
-    declared(program).into_iter().map(|(name, _)| name).collect::<Vec<_>>().into()
+    // A module's frame lasts the run: every slot is kept.
+    Rc::new(declared(program).into_iter().map(|(name, _)| name).collect())
 }
 
 fn builtin(name: &str) -> Option<u32> {
@@ -72,6 +73,10 @@ struct Scope {
     function: bool,
     /// Whether this scope is a frame at run time. A scope without one declares nothing.
     frame: bool,
+    /// The slots a function made inside the scope uses: kept when the scope ends (5.6).
+    kept: Vec<bool>,
+    /// The names in slot order.
+    order: Vec<Rc<str>>,
 }
 
 struct Resolver {
@@ -85,32 +90,77 @@ struct Resolver {
 }
 
 impl Resolver {
-    fn enter(&mut self, names: Vec<(Rc<str>, u32)>, frame: bool) -> Layout {
+    fn enter(&mut self, names: Vec<(Rc<str>, u32)>, frame: bool) {
         let index = names.iter().enumerate().map(|(i, (n, _))| (n.clone(), i as u32)).collect();
         let from = names.iter().map(|(_, at)| *at).collect();
-        self.scopes.push(Scope { names: index, from, frame, function: false });
-        names.into_iter().map(|(n, _)| n).collect::<Vec<_>>().into()
+        let kept = vec![false; names.len()];
+        let order = names.into_iter().map(|(n, _)| n).collect();
+        self.scopes.push(Scope { names: index, from, frame, function: false, kept, order });
     }
 
-    fn leave(&mut self) {
-        self.scopes.pop();
+    /// The scope just resolved, as its layout: its names, and the slots functions inside use.
+    fn leave(&mut self) -> Layout {
+        let s = self.scopes.pop().expect("entered");
+        Rc::new(crate::syntax::ast::Names::new(s.order, s.kept))
     }
 
-    /// Where a use of `name` looks first: the innermost scope that declares it.
-    fn find(&self, name: &str) -> Loc {
+    /// Where a use of `name` at `at` looks first: the innermost scope that declares it. One
+    /// outside the function the use is in is kept when its scope ends (5.6); so is any slot of
+    /// that name further out, which the use falls back to by name when the slot it resolves to
+    /// is empty (used before its declaration ran).
+    fn find(&mut self, name: &str, at: u32) -> Loc {
         let mut hops = 0;
-        for scope in self.scopes.iter().rev() {
+        let mut crossed = false;
+        let mut found = None;
+        for scope in self.scopes.iter_mut().rev() {
             if let Some(&index) = scope.names.get(name) {
-                return Loc::Slot { hops, index };
+                match found {
+                    None => {
+                        if crossed {
+                            scope.kept[index as usize] = true;
+                        }
+                        found = Some(Loc::Slot { hops, index });
+                        let early = scope.from[index as usize] > at;
+                        if !crossed && !early {
+                            break;
+                        }
+                    }
+                    Some(_) if crossed => scope.kept[index as usize] = true,
+                    Some(_) => {}
+                }
             }
             hops += u32::from(scope.frame);
+            crossed |= scope.function;
         }
-        builtin(name).map_or(Loc::Unresolved, Loc::Builtin)
+        if let Some(loc) = found {
+            return loc;
+        }
+        match builtin(name) {
+            Some(i) => Loc::Builtin(i),
+            None => {
+                // A NameError's did-you-mean lists the names in reach (5.9).
+                self.keep_reach();
+                Loc::Unresolved
+            }
+        }
+    }
+
+    /// Every slot of the scopes outside the function being resolved kept: one that holds a block
+    /// or names something no scope declares asks for any name in reach in its errors' hints
+    /// (12.1, 5.9), after those scopes may have ended (5.6).
+    fn keep_reach(&mut self) {
+        let mut crossed = false;
+        for scope in self.scopes.iter_mut().rev() {
+            if crossed {
+                scope.kept.iter_mut().for_each(|k| *k = true);
+            }
+            crossed |= scope.function;
+        }
     }
 
     /// `find`, noting a name nothing declares when `undeclared` asked for them.
     fn use_name(&mut self, name: &Rc<str>, span: Span, assigning: bool) -> Loc {
-        let loc = self.find(name);
+        let loc = self.find(name, span.lo);
         if let (Loc::Unresolved, Some(_)) = (loc, &self.found) {
             // Once per name and line: `nope + nope` is one mistake.
             if !self.seen.insert((name.clone(), span.line)) {
@@ -151,26 +201,26 @@ impl Resolver {
     fn body(&mut self, b: &mut Body) {
         let names = declared(&b.stmts);
         let frame = !names.is_empty() || b.stmts.iter().any(creates_function);
-        let layout = self.enter(names, frame);
-        b.layout = frame.then_some(layout);
+        self.enter(names, frame);
         let holders = self.holders;
         self.stmts(&mut b.stmts);
         b.reusable = self.holders == holders;
-        self.leave();
+        let layout = self.leave();
+        b.layout = frame.then_some(layout);
     }
 
     /// A body whose frame also holds `first` (loop variables, the catch name).
     fn body_with(&mut self, b: &mut Body, first: Vec<&mut Name>) {
         let mut names: Vec<(Rc<str>, u32)> = first.iter().map(|n| (n.text.clone(), 0)).collect();
         names.extend(declared(&b.stmts));
-        b.layout = Some(self.enter(names, true));
+        self.enter(names, true);
         for n in first {
             self.bind(n);
         }
         let holders = self.holders;
         self.stmts(&mut b.stmts);
         b.reusable = self.holders == holders;
-        self.leave();
+        b.layout = Some(self.leave());
     }
 
     fn func(&mut self, f: &mut FuncDecl) {
@@ -181,7 +231,7 @@ impl Resolver {
         if let FuncBody::Block(b) = &f.body {
             names.extend(declared(&b.stmts));
         }
-        f.layout = self.enter(names, true);
+        self.enter(names, true);
         self.scopes.last_mut().expect("just entered").function = true;
         for (n, default) in &mut f.params {
             self.bind(n);
@@ -196,11 +246,12 @@ impl Resolver {
             FuncBody::Block(b) => self.stmts(&mut b.stmts),
             FuncBody::Expr(e) => self.expr(e),
         }
-        self.leave();
+        f.layout = self.leave();
     }
 
     fn block(&mut self, b: &mut Rc<EngineBlock>) {
         self.holders += 1;
+        self.keep_reach();
         let b = Rc::get_mut(b).expect("nothing else holds a block during resolution");
         for (_, e) in &mut b.args {
             self.expr(e);

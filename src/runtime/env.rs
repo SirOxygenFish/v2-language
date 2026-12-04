@@ -135,7 +135,7 @@ pub fn declare(env: &Env, name: Rc<str>, value: Value, is_const: bool) {
     let found = env.layout.borrow().iter().position(|n| *n == name);
     let index = found.unwrap_or_else(|| {
         let mut layout = env.layout.borrow_mut();
-        let extended: Layout = layout.iter().cloned().chain(std::iter::once(name)).collect();
+        let extended: Layout = Rc::new(layout.with(name));
         *layout = extended;
         env.slots.borrow_mut().push(None);
         layout.len() - 1
@@ -441,6 +441,7 @@ fn leave_checked(env: Env, ticks: u32) {
         }
         return;
     }
+    trim(&env);
     let weight = match walk(std::slice::from_ref(&env), true, CHECK_BUDGET, MAX_NODES) {
         Some(found) if !found.dead.is_empty() => return free(found.frames),
         Some(found) => {
@@ -468,6 +469,18 @@ fn leave_checked(env: Env, ticks: u32) {
     if due {
         collect();
     }
+}
+
+/// The scope of `env` ended while a closure holds its frame (5.6): what no function made inside
+/// the scope uses goes now, in slot order, so a closure keeps only the variables functions of
+/// its scope use. A slot cleared so reads as not declared, which only those functions could ask.
+fn trim(env: &Env) {
+    let gone: Vec<Slot> = {
+        let layout = env.layout.borrow();
+        let mut slots = env.slots.borrow_mut();
+        slots.iter_mut().enumerate().filter(|(i, _)| !layout.kept(*i)).filter_map(|(_, s)| s.take()).collect()
+    };
+    drop(gone);
 }
 
 /// A compiled scope's registers being left (INTERNALS 5.12): what `leave` does for a frame no
@@ -1022,7 +1035,7 @@ mod tests {
     }
 
     fn frame() -> Env {
-        new_frame(&Layout::from([]), None)
+        new_frame(&Layout::default(), None)
     }
 
     #[test]
@@ -1146,7 +1159,7 @@ mod tests {
 
     #[test]
     fn an_empty_slot_means_an_outer_name() {
-        let layout = Layout::from(["x".into()]);
+        let layout = Rc::new(["x".into()].into_iter().collect::<crate::syntax::ast::Names>());
         let outer = new_frame(&layout, None);
         let inner = new_frame(&layout, Some(&outer));
         declare_at(&outer, 0, Value::Int(1), false);

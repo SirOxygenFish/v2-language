@@ -1,0 +1,61 @@
+// INTERNALS 5.6 (what a closure keeps): a closure still reads and writes the variables it uses
+// after their scope ends, and so do the closures beside it; a use before its let falls back to
+// the outer name; a local function that calls itself keeps its own slot; a closure naming
+// something no scope declares keeps the names in reach for its did-you-mean (5.9).
+func counter() {
+    let n = 0
+    let unused = [1, 2, 3]
+    return func() {
+        n += 1
+        return n
+    }
+}
+let c = counter()
+c()
+print(c())
+func outer() {
+    let m = 1
+    return func() {
+        let seen = m
+        let m = 2
+        return [seen, m]
+    }
+}
+print(outer()())
+func fact_maker() {
+    func fact(k) {
+        return k <= 1 ? 1 : k * fact(k - 1)
+    }
+    return fact
+}
+print(fact_maker()(5))
+func two() {
+    let shared = 10
+    let a = func() => shared
+    let b = func() { shared += 1 }
+    return [a, b]
+}
+let ab = two()
+ab[1]()
+print(ab[0]())
+let total_prices = [1, 2]
+func make() {
+    let total_price = 10
+    return func() => totl_price + 1
+}
+try {
+    make()()
+} catch (e) {
+    print(e.message)
+}
+func setter() {
+    let tally = 0
+    return func() {
+        taly = 1
+    }
+}
+try {
+    setter()()
+} catch (e) {
+    print(e.message)
+}

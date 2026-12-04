@@ -1,0 +1,86 @@
+// requires: py
+// DOCS 8.2, INTERNALS 5.6: when a scope ends while a closure holds its frame, what no function
+// made in it uses is released then; what one of them uses lives as long as the frame does.
+@py {
+    class Big:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            print("freed", self.name)
+    def say(text):
+        print(text)
+    @export { Big, say }
+}
+@import { Big, say } from @py
+func make() {
+    let unused = Big("unused")
+    let used = Big("used")
+    let other = Big("other")
+    let f = func() => used.name
+    let g = func() => other.name
+    return f
+}
+let f = make()
+say("made")
+say(f())
+f = null
+say("dropped")
+// Used two functions down, kept; an if's own frame is trimmed when the if ends.
+func outer() {
+    let x = Big("x")
+    let y = Big("y")
+    func mid() {
+        return func() => x.name
+    }
+    return mid()
+}
+let h = outer()
+say(h())
+func arm() {
+    let k = null
+    if true {
+        let z = Big("z")
+        k = func() => 1
+    }
+    return k
+}
+let a = arm()
+say("arm")
+// A local function that names itself makes a cycle through its frame. Dropping the last closure
+// over a frame below it rechecks that frame at the next scope exits, which frees it (5.1).
+func noop() {
+    let z = 1
+}
+func cycle() {
+    func again() {
+        return again
+    }
+    let v = Big("v")
+    if true {
+        func h() {
+            return v.name
+        }
+        return h
+    }
+}
+let hv = cycle()
+hv = null
+for i in 0..1000 {
+    noop()
+}
+say("rechecked")
+func cycle2() {
+    func again() {
+        return again
+    }
+    let w = Big("w")
+    if true {
+        return func() => w.name
+    }
+}
+let hw = cycle2()
+hw = null
+for i in 0..1000 {
+    noop()
+}
+say("rechecked again")

@@ -1234,7 +1234,7 @@ fn a_dict_key_holding_a_handle_wins_over_the_dict_methods() {
         w.recv_t("bye");
     });
     it.handshake(s, at()).unwrap();
-    let env = crate::runtime::env::new_frame(&crate::syntax::ast::Layout::from([]), None);
+    let env = crate::runtime::env::new_frame(&crate::syntax::ast::Layout::default(), None);
     let releases = it.sessions[s].releases.clone();
     // A function arrives callable (the `h` tag's `callable`, 11.1); other handles are data (DOCS 3.6).
     let h = Value::Handle(Rc::new(crate::engines::handles::HandleRef::new(s, "py".into(), 1, "function".into(), releases).with_callable(true)));

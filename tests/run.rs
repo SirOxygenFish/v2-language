@@ -618,6 +618,8 @@ fn cross_language_mistakes_say_what_to_do() {
     let cases = [
         ("var.v2", "let n = 10\nlet h = @js { n * 2 }\n", "  hint: 'n' is a V2 variable, and blocks don't see V2 variables: pass it in, @js(n) { ... }\n"),
         ("loop.v2", "for i in 0..2 {\n    print(@py { i * 100 })\n}\n", "  hint: 'i' is a V2 variable, and blocks don't see V2 variables: pass it in, @py(i) { ... }\n"),
+        // A block in a closure, its outer scope over: the closure keeps the names in reach (5.6).
+        ("closure.v2", "func make() {\n    let n = 5\n    return func() {\n        @py { print(n) }\n    }\n}\nmake()()\n", "  hint: 'n' is a V2 variable, and blocks don't see V2 variables: pass it in, @py(n) { ... }\n"),
         // Round 16: a V2 func, and a name the file imported, each get the way in that fits.
         ("func.v2", "func helper() {\n    return 1\n}\nprint(@py { helper() })\n", "  hint: 'helper' is a V2 function, and blocks don't see V2's names: import it in the block, @import { helper } from v2, or pass it in, @py(helper) { ... }\n"),
         ("imported.v2", "@import { mean } from py.statistics\nprint(@js { mean([1, 2]) })\n", "  hint: 'mean' is a name V2 imported, and blocks don't see V2's names: import it in the block, as its language does, or pass it in, @js(mean) { ... }\n"),
