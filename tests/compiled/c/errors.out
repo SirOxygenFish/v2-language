@@ -2,7 +2,7 @@ BuildError 7 true
 7 error errors.v2 str
 BuildError true
 ImportError true
-BuildError 30 'f' can't be exported: parameter 1 has unsupported type int* — write a wrapper with a plain signature
+BuildError 30 'f' can't be exported: unions are not supported: pass a pointer to one — write a wrapper with a plain signature
 ImportError 38 block 'q' exports 'g', but does not define it as a function
 BuildError @c block at errors.v2:44 defines functions but no main — write main yourself to use helper functions
 ImportError 53 'no_such_function' is not a top-level name in errors.v2

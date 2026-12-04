@@ -4,16 +4,17 @@
 @c fast {
     int twice(int x) { return 2 * x; }
     static int hidden(int x) { return x; }
-    int sum_ptr(int* p) { return *p; }
+    union u { int a; float f; };
+    int by_union(union u x) { return x.a; }
     int main(void) { return 0; }
     @export { * }
 }
 @import { twice } from fast
 print(twice(21))
-for name in ["sum_ptr", "hidden", "main", "nope"] {
+for name in ["by_union", "hidden", "main", "nope"] {
     try {
-        if name == "sum_ptr" {
-            @import { sum_ptr } from fast
+        if name == "by_union" {
+            @import { by_union } from fast
         } elif name == "hidden" {
             @import { hidden } from fast
         } elif name == "main" {

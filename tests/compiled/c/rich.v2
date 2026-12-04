@@ -1,0 +1,47 @@
+// requires: c
+// DOCS 11.2, INTERNALS 15.3, 15.4: C exports take extern's types (16.8, 16.9): a callback in a
+// struct's field (the run's first), structs by value and by pointer (copied back unless const),
+// lists inside a list, a byte buffer, a typed pointer result, the body's typedefs and enums.
+@c shapes {
+    #include <stdlib.h>
+    typedef struct { int w, h; } size2;
+    struct box { size2 s; char label[8]; int tags[2]; };
+    typedef enum { RED, GREEN = 5 } color;
+    struct ops { int (*op)(int); int base; };
+    static struct box kept = {{3, 4}, "kept", {7, 8}};
+
+    int run_ops(struct ops o, int x) { return o.op(x) + o.base; }
+    int area(const struct box* b) { return b->s.w * b->s.h; }
+    void grow(struct box* b, int by) { b->s.w += by; b->s.h += by; b->tags[1] = 99; }
+    struct box* kept_box(void) { return &kept; }
+    void* nothing(void) { return NULL; }
+    int sum_rows(int** rows, int n, int m) { int t = 0; for (int i = 0; i < n; i++) for (int j = 0; j < m; j++) t += rows[i][j]; return t; }
+    void fill(unsigned char* buf, int n) { for (int i = 0; i < n; i++) buf[i] = (unsigned char)(i * 2); }
+    int shade(color c) { return (int)c + 1; }
+    int fold(const int* xs, int n, int (*f)(int acc, int x), int start) { for (int i = 0; i < n; i++) start = f(start, xs[i]); return start; }
+    size2 swap(size2 s) { size2 t = {s.h, s.w}; return t; }
+    @export { * }
+}
+@import { run_ops, area, grow, kept_box, nothing, sum_rows, fill, shade, fold, swap } from shapes
+print(run_ops({op: func(x) => x * 2, base: 1}, 20))
+let b = {s: {w: 2, h: 5}, label: "box", tags: [1, 2]}
+print(area(b), b)
+grow(b, 1)
+print(b)
+let k = kept_box()
+print(k.label, k.s.w, k.tags)
+k.s = {w: 10, h: 10}
+print(area(k))
+print(nothing())
+print(sum_rows([[1, 2], [3, 4]], 2, 2))
+let buf = [0, 0, 0]
+fill(buf, 3)
+print(buf)
+print(shade(5))
+print(fold([1, 2, 3], 3, func(acc, x) => acc * 10 + x, 0))
+print(swap({w: 1, h: 2}))
+try {
+    grow({s: {w: 1}, label: "", tags: [0, 0]}, 1)
+} catch (e) {
+    print(e.type + ": " + e.message)
+}

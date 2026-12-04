@@ -1956,17 +1956,82 @@ V2 reads each exported function's signature from the source. Supported types:
 | text in   | `const char*`, `std::string`                              | `&str`, `String`          | `str`    |
 | text out  | `const char*`, `char*`, `std::string`                     | `String`                  | `str`    |
 | nothing   | `void`                                                    | `()` / no return type     | `null`   |
+| lists     | a pointer to a number, `bool`, pointer or struct (`double* xs`, `const int* xs`) | `&[T]`, `&mut [T]`, `Vec<T>` | `list` |
+| dicts     | a struct, by value or by pointer                          | a `#[repr(C)]` struct `S`, `&S`, `&mut S` | `dict` |
+| callbacks | a function pointer (`int (*f)(int)`)                      | `extern "C" fn(i64) -> i64` | function |
+| pointers  | any other pointer (`void*`, `FILE*`)                      | —                         | native pointer |
 
-For anything else, pass JSON text as a string and parse it on the other side, or export a
-function with a simpler signature. If V2 can't read a signature (heavy macros, templates,
-overloads), export a small wrapper function with a plain signature that calls it.
+Lists, dicts and callbacks work as they do for `extern` ([12.1](#121-structs)-[12.3](#123-callbacks)):
+
+```v2
+@c geo {
+    typedef struct { double x, y; } point;
+    point mid(point a, point b) {
+        point m = {(a.x + b.x) / 2, (a.y + b.y) / 2};
+        return m;
+    }
+    void scale(double* xs, int n, double k) {
+        for (int i = 0; i < n; i++) xs[i] *= k;
+    }
+    int apply(int (*f)(int), int x) { return f(x); }
+    @export { mid, scale, apply }
+}
+@import { mid, scale, apply } from geo
+print(mid({x: 0.0, y: 0.0}, {x: 4.0, y: 2.0}))    // {"x": 2.0, "y": 1.0}
+let xs = [1.0, 2.0, 3.0]
+scale(xs, len(xs), 10.0)
+print(xs)                                         // [10.0, 20.0, 30.0]
+print(apply(func(n) => n * n, 7))                 // 49
+```
+
+- A list or a dict is copied in for the call, and the function's changes are copied back after
+  it, unless the pointer is `const` (in Rust: `&mut` copies back, `&` and `Vec<T>` don't).
+- C and C++ read the structs, typedefs and enums the block defines above the function, as
+  `extern` reads them (unions, bitfields and packed layouts are refused, and so is a type
+  defined one way under `#if` and another under `#else`). Rust takes structs marked
+  `#[repr(C)]` (not `packed` or `align`), whose fields are numbers, `bool`, arrays `[T; N]` or
+  such structs.
+- Results: a struct comes back as a dict, a Rust `Vec<T>` as a list, a C pointer to a type V2
+  knows as a typed pointer ([12.2](#122-pointers-out-parameters-and-arrays)), any other as a native
+  pointer.
+- A V2 function passed as a callback stays valid for the rest of the run, as in
+  [12.3](#123-callbacks).
+
+```v2
+@rust stats {
+    #[repr(C)]
+    pub struct Span { pub lo: f64, pub hi: f64 }
+    fn span(xs: &[f64]) -> Span {
+        let lo = xs.iter().cloned().fold(f64::INFINITY, f64::min);
+        let hi = xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        Span { lo, hi }
+    }
+    fn doubled(xs: &[i64]) -> Vec<i64> { xs.iter().map(|x| x * 2).collect() }
+    fn bump(xs: &mut [i64]) { for x in xs.iter_mut() { *x += 1; } }
+    fn twice(f: extern "C" fn(i64) -> i64, x: i64) -> i64 { f(f(x)) }
+    @export { span, doubled, bump, twice }
+}
+@import { span, doubled, bump, twice } from stats
+print(span([3.0, 1.0, 2.0]))          // {"lo": 1.0, "hi": 3.0}
+print(doubled([1, 2, 3]))             // [2, 4, 6]
+let ys = [1, 2]
+bump(ys)
+print(ys)                             // [2, 3]
+print(twice(func(n) => n + 10, 1))    // 21
+```
+
+For anything else (a map, a list of strings), pass JSON text as a string and parse it on the
+other side, or export a function with a simpler signature. If V2 can't read a signature (heavy
+macros, templates, overloads), export a small wrapper function with a plain signature that
+calls it.
 
 **Who frees returned strings:** a returned `const char*` must point to memory that stays valid
 (a literal or a static buffer); V2 copies it. A returned `char*` must come from `malloc`; V2
 copies it and frees it. A Rust `String` or C++ `std::string` is handled for you.
 
-**`null` and named arguments:** a `const char*` parameter accepts `null` (passed as `NULL`);
-`std::string`, `&str` and `String` parameters don't (`MarshalError`). Native functions take
+**`null` and named arguments:** a `const char*` parameter accepts `null` (passed as `NULL`), and
+so does a C pointer; `std::string`, `&str`, `String`, Rust slices, `Vec` and references don't
+(`MarshalError`). Native functions take
 positional arguments only — named arguments are an `ArityError`.
 
 ### 11.3 State
@@ -2014,6 +2079,29 @@ folder (`~/.v2/cache/build`), never inside the project, and keeps every version 
 
 Compiler errors are reported as a `BuildError` with line numbers pointing into your `.v2` file.
 
+**Cargo crates.** A `@rust` block names the crates it uses in `// crate:` lines, written as in
+`Cargo.toml`'s `[dependencies]`:
+
+```v2
+@rust dice {
+    // crate: fastrand = "2"
+    fn roll() -> u32 {
+        fastrand::u32(1..=6)
+    }
+    @export { roll }
+}
+@import { roll } from dice
+print(roll() <= 6)    // true
+```
+
+- A version (`"2"`), or a table: `{ version = "1", features = ["derive"] }`, or a crate of your
+  own, `{ path = "./mylib" }` (relative to the `.v2` file's folder).
+- A block with crates is built with `cargo` (the one beside the `rustc` V2 uses, else the one on
+  `PATH`; without it, `EngineNotFound`). The first build downloads and compiles the crates (a
+  version needs the network, unless cargo has it already); later builds reuse them. The result
+  is cached as any block is: changing a crate line, or a file of a `path` crate, rebuilds (a
+  crate that one depends on in turn isn't watched: `v2 cache clean` rebuilds).
+
 ### 11.6 Calling other languages from compiled code
 
 An `@import` inside a compiled block generates, for each name, a function that takes the
@@ -2038,9 +2126,8 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
 - Exported functions run inside the V2 process, so `call_timeout` doesn't apply to them
   ([14](#14-project-file-v2toml)), and they share standard input with V2's `input()` — don't read
   stdin from them.
-- Lists, dicts and callbacks as direct parameters of compiled functions are not supported; use
-  JSON text.
-- Cargo crates in `@rust` blocks are not supported; only the standard library.
+- Unions, C++ references (but `const std::string&`), Rust `Option`, enums, tuples, generic types
+  and strings inside lists or structs are not supported as parameters; use JSON text.
 
 ---
 

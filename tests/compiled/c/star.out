@@ -1,5 +1,5 @@
 42
-ImportError: 'sum_ptr' was left out of @export { * } in block 'fast': parameter 1 has unsupported type int*
+ImportError: 'by_union' was left out of @export { * } in block 'fast': unions are not supported: pass a pointer to one
 ImportError: 'hidden' was left out of @export { * } in block 'fast': it is static
 ImportError: 'main' was left out of @export { * } in block 'fast': it is main
 ImportError: block 'fast' has no top-level function 'nope'

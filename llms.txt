@@ -326,9 +326,12 @@ print(answer)                                // 42
   not derived from `std::exception`) and the library keeps working. Overloads and templates need a
   plain wrapper function to be exported.
 - Rust exports take `i8`…`u64`, `isize`, `usize`, `f32`, `f64`, `bool`, `&str` and `String` (not
-  `null`), and return those (not `&str`) or `()`. A panic is a `ForeignError` (`lang` `"rust"`,
-  `foreign_type` `"panic"`) at its line, and the library keeps working. No Cargo crates: the
-  standard library only. A Rust program block may define helper functions without `main`.
+  `null`), and return those (not `&str`) or `()`; also lists as `&[T]`, `&mut [T]` (copied back)
+  and `Vec<T>` (a result too), dicts as `#[repr(C)]` structs, `&S`, `&mut S`, and callbacks as
+  `extern "C" fn(i64) -> i64`. A panic is a `ForeignError` (`lang` `"rust"`, `foreign_type`
+  `"panic"`) at its line, and the library keeps working. `// crate: rand = "0.8"` lines (as in
+  Cargo.toml; `{ path = "./mylib" }` too) build the block with cargo. A Rust program block may
+  define helper functions without `main`.
 - `@import { mean } from py.statistics` inside a compiled block (one with `@export`) makes a
   function taking the arguments as a JSON array and returning JSON text: in C `const char*
   mean(const char* args_json)` (C and C++; NULL on error; `v2_last_error()` says why; the result is valid
@@ -339,7 +342,10 @@ print(answer)                                // 42
   V2 wraps the statements in one (`#include` lines stay at the top; helper functions need your own
   `main`).
 - Exported types: integers, `float`/`double`, `bool`, `const char*` in and out (copied; `null` is
-  NULL), `char*` out (must come from `malloc`; V2 frees it), `void`. Anything else: pass JSON text.
+  NULL), `char*` out (must come from `malloc`; V2 frees it), `void`; and `extern`'s: structs as
+  dicts, pointers to numbers or structs as lists or dicts (copied back unless `const`), function
+  pointers as callbacks, other pointers as native pointers, using the block's own typedefs and
+  structs. Anything else (a union, a list of strings): pass JSON text.
   `@export { * }` takes every function it can and an `@import` of one it left out says why.
 - `static` variables keep their values between calls. Compile errors are a `BuildError` at the `.v2`
   line (`e.data.diagnostics`); a program's non-zero exit is `EngineExitError`.

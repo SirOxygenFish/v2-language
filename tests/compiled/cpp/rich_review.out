@@ -1,0 +1,4 @@
+20
+1 [2]
+{"x": 1, "y": 2} 2
+MarshalError: argument 1 ('p', Pk*) of 'getb': expected a native pointer or null, got dict

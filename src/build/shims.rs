@@ -91,7 +91,8 @@ fn c_type(t: CType) -> &'static str {
         CType::Str => "const char*",
         CType::OwnedStr => "char*",
         CType::Ptr => "void*",
-        CType::Struct => unreachable!("compiled exports take no struct by value (15.3)"),
+        // Only rich parameters, which `slot_args` spells by their declarations.
+        CType::Struct => "void*",
     }
 }
 
@@ -153,27 +154,45 @@ static inline char* __v2_owned(const std::string& s, char** v2_err) {
 }
 "#;
 
-/// The shims' arguments: each from its `v2_slot` (15.4), as the lowered type.
+/// The shims' arguments: each from its `v2_slot` (15.4), as the lowered type; a rich one
+/// (15.3) cast to its own type, spelled from its declaration: a pointer from the slot, a struct
+/// from the memory it points at.
 fn slot_args(sig: &Sig) -> Vec<String> {
     sig.params
         .iter()
         .enumerate()
-        .map(|(k, p)| match p.ty {
-            CType::Int { signed: true, .. } => format!("({})v2_a[{k}].i", c_type(p.ty)),
-            CType::Int { signed: false, .. } => format!("({})v2_a[{k}].u", c_type(p.ty)),
-            CType::F64 => format!("v2_a[{k}].d"),
-            CType::F32 => format!("(float)v2_a[{k}].d"),
-            CType::Bool => format!("(v2_a[{k}].i != 0)"),
-            // Str (OwnedStr and Ptr are never parameters of an export, 15.3).
-            _ => format!("(const char*)v2_a[{k}].p"),
+        .map(|(k, p)| match (p.ty, &p.decl) {
+            (CType::Ptr, Some(d)) => format!("({})(void*)v2_a[{k}].p", d.replace('@', "")),
+            (CType::Struct, Some(d)) => format!("*({})(void*)v2_a[{k}].p", d.replace('@', "(*)")),
+            // A number of a rich head as its own type: a C++ enum takes no int (15.4).
+            (CType::Int { .. } | CType::F32 | CType::F64 | CType::Bool, Some(d)) => format!("({})({})", d.replace('@', ""), slot_value(p.ty, k)),
+            _ => slot_value(p.ty, k),
         })
         .collect()
+}
+
+/// A parameter of 15.3's table from its slot, as the lowered type.
+fn slot_value(ty: CType, k: usize) -> String {
+    match ty {
+        CType::Int { signed: true, .. } => format!("({})v2_a[{k}].i", c_type(ty)),
+        CType::Int { signed: false, .. } => format!("({})v2_a[{k}].u", c_type(ty)),
+        CType::F64 => format!("v2_a[{k}].d"),
+        CType::F32 => format!("(float)v2_a[{k}].d"),
+        CType::Bool => format!("(v2_a[{k}].i != 0)"),
+        // Str (OwnedStr is never a parameter of an export, 15.3).
+        _ => format!("(const char*)v2_a[{k}].p"),
+    }
 }
 
 /// The statement that stores the call's result in `*v2_r` (15.4); `owned` wraps an owned
 /// string's call (C++'s `__v2_owned`).
 fn store_result(sig: &Sig, call: &str, owned: &str) -> String {
+    let cpp = !owned.is_empty();
     match sig.ret {
+        // A struct into the buffer V2 put in the result slot; a pointer as it is (15.4).
+        CType::Struct if cpp => format!("auto v2_res = {call};\n    std::memcpy((void*)v2_r->p, &v2_res, sizeof v2_res);"),
+        CType::Struct => format!("__typeof__({call}) v2_res = {call};\n    memcpy((void*)v2_r->p, &v2_res, sizeof v2_res);"),
+        CType::Ptr => format!("v2_r->p = (const void*)({call});"),
         CType::Void => format!("{call};"),
         CType::Int { signed: true, .. } => format!("v2_r->i = (int64_t){call};"),
         CType::Int { signed: false, .. } => format!("v2_r->u = (uint64_t){call};"),
@@ -308,10 +327,11 @@ mod tests {
             name: name.into(),
             ret,
             ret_spelling: "".into(),
-            params: params.iter().map(|&ty| Param { ty, spelling: "".into(), name: None, non_null: false, char_buffer: false, c: crate::ffi::types::CTy::from_ctype(ty) }).collect(),
+            params: params.iter().map(|&ty| Param { ty, spelling: "".into(), name: None, non_null: false, char_buffer: false, c: crate::ffi::types::CTy::from_ctype(ty), decl: None, slice: false }).collect(),
             ret_c: crate::ffi::types::CTy::from_ctype(ret),
             variadic: false,
             link: None,
+            ret_slice: false,
         }
     }
 

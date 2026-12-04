@@ -42,6 +42,11 @@ pub struct Param {
     /// The whole C type (16.8): what a pointer points at, a struct's fields, a callback's
     /// signature.
     pub c: CTy,
+    /// A compiled C/C++ export's rich parameter (15.3): its declaration as written, `@` for its
+    /// name (`int (*@)(int)`), for the shim's local.
+    pub decl: Option<Rc<str>>,
+    /// A Rust slice or `Vec` (15.3): V2 passes the pointer and the length, as two words.
+    pub slice: bool,
 }
 
 /// A function signature read from C declarations.
@@ -58,6 +63,8 @@ pub struct Sig {
     pub variadic: bool,
     /// The symbol, when a header's `__asm__("name")` gives one other than `name` (16.11).
     pub link: Option<Rc<str>>,
+    /// A Rust `Vec<T>` result (15.3): `ret_c` is a pointer to `T`, given with its length.
+    pub ret_slice: bool,
 }
 
 impl Sig {
@@ -113,7 +120,7 @@ impl std::fmt::Debug for Later {
 }
 
 /// A struct's fields and layout, as C lays it out (16.8).
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StructDef {
     /// `struct tm`, or the typedef's name for an anonymous one.
     pub name: Rc<str>,
@@ -122,7 +129,7 @@ pub struct StructDef {
     pub align: usize,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Field {
     pub name: Rc<str>,
     pub ty: CTy,

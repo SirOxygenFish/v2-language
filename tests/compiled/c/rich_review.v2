@@ -1,0 +1,52 @@
+// requires: c
+// The 5.6 review (INTERNALS 15.3, 15.4, 16.8): a struct typedef'd before its fields, by value
+// both ways; arrays of arrays, array typedefs and function-typed parameters; the body's own
+// typedef of a name V2 also knows (LONG, BOOL); a trailing packed attribute and types defined
+// differently under #if and #else refused, never guessed.
+@c fw {
+    typedef struct point point;
+    struct point { int x; int y; };
+    int sum(point p) { return p.x + p.y; }
+    point make(int x) { point p = {x, x + 1}; return p; }
+    int mm(int g[][2], int n) { g[1][1] = 7; return g[0][1] + n; }
+    typedef double vec3[3];
+    double norm1(vec3 v) { return v[0] + v[1] + v[2]; }
+    int apply(int f(int), int x) { return f(x); }
+    typedef int fn(int);
+    int apply2(fn f, int x) { return f(f(x)); }
+    typedef long LONG;
+    typedef bool BOOL;
+    LONG big(void) { return 5000000000L; }
+    LONG twice(LONG x) { return x * 2; }
+    BOOL even(int n) { return n % 2 == 0; }
+    @export { sum, make, mm, norm1, apply, apply2, big, twice, even }
+}
+@import { sum, make, mm, norm1, apply, apply2, big, twice, even } from fw
+print(sum({x: 1, y: 2}), make(1))
+let gg = [[1, 2], [3, 4]]
+print(mm(gg, 0), gg)
+print(norm1([1.0, 2.0, 3.0]))
+print(apply(func(n) => n * 3, 2), apply2(func(n) => n + 1, 0))
+print(big(), twice(3000000000), even(2))
+try {
+    @c pk {
+        struct pk { char a; int b; } __attribute__((packed));
+        int getb(struct pk v) { return v.b; }
+        @export { getb }
+    }
+} catch (e) {
+    print(e.type + ": " + e.message)
+}
+try {
+    @c pair {
+        #ifdef _WIN32
+        typedef struct { int a; int b; } pt;
+        #else
+        typedef struct { long a; int b; } pt;
+        #endif
+        int getb(pt* p) { return p->b; }
+        @export { getb }
+    }
+} catch (e) {
+    print(e.type + ": " + e.message)
+}

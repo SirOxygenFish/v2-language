@@ -35,6 +35,8 @@ pub struct Compiled {
     /// The block's engine tag, as messages and `str()` name it: `c`.
     pub tag: &'static str,
     pub free: unsafe extern "C" fn(*mut std::ffi::c_char),
+    /// Rust's `__v2_free_bytes(p, size, align)`, for a `Vec` result (15.4).
+    pub free_bytes: Option<unsafe extern "C" fn(*mut u8, usize, usize)>,
     pub flush: &'static FlushTarget,
     /// Where the block is, for the frame of an error its code raised (15.4).
     pub origin: Rc<Origin>,
@@ -69,7 +71,9 @@ impl NativeFn {
 
     /// A compiled block's export: its shim `__v2x_<name>` (15.4, 15.8).
     pub fn compiled(lib: &'static LoadedLib, sig: Sig, code: *mut c_void, compiled: Compiled) -> NativeFn {
-        NativeFn { lib, sig, code, cif: OnceCell::new(), compiled: Some(compiled), rich: false }
+        // A rich signature (15.3): a struct, a pointer, a slice.
+        let rich = sig.ret_slice || matches!(sig.ret, CType::Ptr | CType::Struct) || sig.params.iter().any(|p| matches!(p.ty, CType::Ptr | CType::Struct));
+        NativeFn { lib, sig, code, cif: OnceCell::new(), compiled: Some(compiled), rich }
     }
 
     /// A struct, a typed pointer, a callback or `...` (16.8-16.10): a call that may make a
@@ -707,6 +711,9 @@ fn which_arg(sig: &Sig, i: usize) -> String {
 /// arguments converted with the call's own memory, the call, then C's values copied back into
 /// the lists and dicts passed, before that memory goes.
 fn call_rich(f: &NativeFn, args: &[Value]) -> Result<Value, Inner> {
+    if let Some(c) = &f.compiled {
+        return call_compiled_rich(f, c, args);
+    }
     let sig = &f.sig;
     let mut keep = Keep::default();
     let mut slots = Vec::with_capacity(args.len());
@@ -765,6 +772,144 @@ fn call_rich(f: &NativeFn, args: &[Value]) -> Result<Value, Inner> {
     }
     drop(keep);
     Ok(result)
+}
+
+/// A pointer a function returned (16.8): `null`, a typed pointer to what V2 knows (named by the
+/// declared spelling), a V2 function for one of its callbacks, else a native pointer.
+fn pointer_result(p: usize, sig: &Sig) -> Value {
+    match &sig.ret_c {
+        _ if p == 0 => Value::Null,
+        CTy::Ptr { to, .. } if knowable(to) => super::mem::native(p, sig.ret_spelling.clone(), Some(to.clone())),
+        CTy::Ptr { to, .. } if matches!(**to, CTy::Func(_)) && super::callback::function_at(p).is_some() => super::callback::function_at(p).expect("checked"),
+        _ => Value::Handle(Rc::new(HandleRef::native(p as u64, sig.ret_spelling.clone()))),
+    }
+}
+
+/// A compiled export with a rich signature (15.3, 16.7): the arguments converted with the call's
+/// own memory (a Rust slice as its two words `{data, len}`), a struct's or a `Vec`'s room in the
+/// result slot, the shim called, its error slot read, then the result, then the lists and dicts
+/// copied back.
+fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Value, Inner> {
+    let sig = &f.sig;
+    let mut keep = Keep::default();
+    let mut words = Vec::with_capacity(args.len());
+    for (i, (p, v)) in sig.params.iter().zip(args).enumerate() {
+        let which = which_arg(sig, i);
+        let slot = if p.slice {
+            slice_arg(p, v, &mut keep, &which)
+        } else if let (true, CType::Ptr, CTy::Ptr { to, .. }) = (p.non_null, p.ty, &p.c) {
+            // A Rust reference takes one dict, a callback a function; never null (15.3).
+            match (to.get(), v) {
+                (CTy::Struct(_), Value::Dict(_)) => convert_rich(p, v, &mut keep, &which),
+                (CTy::Struct(def), _) => Err(format!("expected a dict for {}, got {}", def.name, v.type_name())),
+                (_, Value::Null) => Err("expected a function, got null".into()),
+                _ => convert_rich(p, v, &mut keep, &which),
+            }
+        } else if matches!(p.ty, CType::Ptr | CType::Struct) {
+            convert_rich(p, v, &mut keep, &which)
+        } else {
+            convert(p, v, &mut keep.strings)
+        };
+        match slot {
+            Ok(s) => words.push(word(&s)),
+            Err(why) => return fail_i("MarshalError", format!("{which}: {why}")),
+        }
+    }
+    // A struct result goes into V2's buffer, a `Vec` result's pointer and length into two words.
+    let room = match &sig.ret_c {
+        _ if sig.ret_slice => Some(keep.alloc(16)),
+        CTy::Struct(def) if sig.ret == CType::Struct => Some(keep.alloc(def.size)),
+        _ => None,
+    };
+    let mut ret = Word { p: room.map_or(std::ptr::null(), |p| p.cast_const().cast()) };
+    let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
+    mark_due(Some(c.flush));
+    // SAFETY: V2 generated this shim with exactly this signature (15.4); the arguments and the
+    // result's room live in `words` and `keep` until it returns.
+    let entry = unsafe { std::mem::transmute::<*mut c_void, Entry>(f.code) };
+    unsafe { entry(words.as_ptr(), &mut ret, &mut err) };
+    if !err.is_null() {
+        // SAFETY: a NUL-terminated string the library made (15.4), given back to its own free.
+        let text = unsafe { CStr::from_ptr(err) }.to_string_lossy().into_owned();
+        unsafe { (c.free)(err) };
+        return Err(slot_error(&text, f.label()));
+    }
+    // SAFETY: the shim wrote the result its type names (15.4).
+    let result = unsafe {
+        match (&sig.ret_c, room) {
+            (CTy::Ptr { to, .. }, Some(room)) if sig.ret_slice => {
+                let words = room.cast::<usize>();
+                let (p, n) = (words.read(), words.add(1).read());
+                let (size, align) = to.size_align().unwrap_or((0, 1));
+                let mut items = Vec::with_capacity(n);
+                let mut bad = None;
+                for i in 0..n {
+                    match super::mem::read((p as *const u8).add(i * size), to) {
+                        Ok(v) => items.push(v),
+                        Err(why) => {
+                            bad = Some(format!("the result of '{}': item {i}: {why}", sig.name));
+                            break;
+                        }
+                    }
+                }
+                if let (Some(free), true) = (c.free_bytes, n * size > 0) {
+                    free(p as *mut u8, n * size, align);
+                }
+                match bad {
+                    Some(why) => Err(why),
+                    None => Ok(Value::list(items)),
+                }
+            }
+            (_, Some(room)) => super::mem::read(room, &sig.ret_c).map_err(|why| format!("the result of '{}': {why}", sig.name)),
+            _ => Ok(match sig.ret {
+                CType::Void => Value::Null,
+                CType::Bool => Value::Bool(ret.i != 0),
+                CType::Int { size, signed } => int_result(ret.u, size, signed, &sig.name)?,
+                CType::F32 | CType::F64 => Value::Float(ret.d),
+                CType::Str => str_result(ret.p as *mut c_void, &sig.name)?,
+                CType::OwnedStr => {
+                    let p = ret.p as *mut c_void;
+                    let r = str_result(p, &sig.name);
+                    if !p.is_null() {
+                        (c.free)(p.cast());
+                    }
+                    r?
+                }
+                CType::Ptr | CType::Struct => pointer_result(ret.p as usize, sig),
+            }),
+        }
+    };
+    let result = match result {
+        Ok(v) => v,
+        Err(why) => return fail_i("MarshalError", why),
+    };
+    let mut done = std::collections::HashSet::new();
+    for w in &keep.writeback {
+        if let Err(why) = super::mem::write_back(w, &keep, &mut done) {
+            return fail_i("MarshalError", format!("{}: after the call, {why}", w.which));
+        }
+    }
+    drop(keep);
+    Ok(result)
+}
+
+/// A Rust slice or `Vec` (15.4): a list copied into the call's memory (and back after it for
+/// `&mut`), passed as two words `{data, len}`.
+fn slice_arg(p: &Param, v: &Value, keep: &mut Keep, which: &str) -> Result<Slot, String> {
+    let Value::List(l) = v else { return Err(format!("expected a list, got {}", v.type_name())) };
+    let CTy::Ptr { to, konst } = &p.c else { unreachable!("a slice is a pointer to its items (15.3)") };
+    let n = l.borrow().len();
+    let data = super::mem::pointer_arg(&p.c, to, v, Some(keep))?;
+    if !konst {
+        keep.writeback.push(WriteBack { ptr: data as *mut u8, elem: (**to).clone(), target: v.clone(), count: n, which: which.to_string() });
+    }
+    let head = keep.alloc(16).cast::<usize>();
+    // SAFETY: two words, just allocated.
+    unsafe {
+        head.write(data);
+        head.add(1).write(n);
+    }
+    Ok(Slot::Mem(head.cast()))
 }
 
 /// A result 16.6 converts, from a call through `cif`.

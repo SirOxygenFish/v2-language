@@ -1,0 +1,12 @@
+41
+10 {"s": {"w": 2, "h": 5}, "label": "box", "tags": [1, 2]}
+{"s": {"w": 3, "h": 6}, "label": "box", "tags": [1, 99]}
+kept 3 [7, 8]
+100
+null
+10
+[0, 2, 4]
+6
+123
+{"w": 2, "h": 1}
+MarshalError: argument 1 ('b', struct box*) of 'grow': field 's': the dict has no 'h', a field of size2

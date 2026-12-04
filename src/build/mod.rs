@@ -261,6 +261,65 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
     args
 }
 
+/// A cargo build (15.7): cargo, the rustc it builds with, and `Cargo.toml` with `{pkg}`.
+struct Cargo {
+    program: OsString,
+    rustc: OsString,
+    manifest: String,
+    /// The path crates, built from a copy in the build folder: a new path, so cargo builds
+    /// them afresh whatever their files' dates (15.7).
+    copies: Vec<PathBuf>,
+}
+
+/// 15.7's `Cargo.toml` for a block with crates, `{pkg}` for its package's name.
+fn cargo_manifest(library: bool, crates: &[rust::Crate]) -> String {
+    let target = if library { "[lib]\npath = \"lib.rs\"\ncrate-type = [\"cdylib\"]\n" } else { "[[bin]]\nname = \"{pkg}\"\npath = \"main.rs\"\n" };
+    let deps: String = crates.iter().map(|c| format!("{}\n", c.line)).collect();
+    format!("[package]\nname = \"{{pkg}}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n{target}[dependencies]\n{deps}[workspace]\n")
+}
+
+/// 15.7's cargo command line: `cargo rustc` for the package `{pkg}`, V2's own rustc flags and the
+/// user's after `--`.
+fn cargo_args(library: bool, dir: &Path, flags: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = vec!["rustc".into(), "--release".into(), "--message-format=json".into()];
+    if library {
+        args.push("--lib".into());
+    } else {
+        args.extend(["--bin".into(), "{pkg}".into()]);
+    }
+    args.extend(["--".into(), "-C".into(), "opt-level=2".into()]);
+    if library {
+        for a in ["-Xlinker", "-rpath", "-Xlinker", &dir.display().to_string()] {
+            args.extend(["-C".into(), format!("link-arg={a}")]);
+        }
+    }
+    args.extend(flags.iter().cloned());
+    args
+}
+
+/// cargo's output for 15.7's diagnostics: the rustc diagnostic in each `compiler-message` line,
+/// then cargo's own `error:` lines as diagnostics without a place, then what it wrote to stderr.
+fn cargo_output(stdout: &str, stderr: &str) -> String {
+    let mut out = String::new();
+    for line in stdout.lines() {
+        let Ok(j) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if j.get("reason").and_then(|r| r.as_str()) == Some("compiler-message") {
+            if let Some(m) = j.get("message") {
+                out.push_str(&m.to_string());
+                out.push('\n');
+            }
+        }
+    }
+    for line in stderr.lines() {
+        if let Some(message) = line.strip_prefix("error: ").filter(|m| !m.starts_with("could not compile")) {
+            out.push_str(&serde_json::json!({"$message_type": "diagnostic", "level": "error", "message": message, "spans": []}).to_string());
+            out.push('\n');
+        }
+    }
+    out.push_str(stderr);
+    out
+}
+
 /// 15.7: `__v2_body:12:5: error: …` and `__v2_gen:3: warning: …`, as (generated part, line,
 /// column, severity, message).
 fn parse_gcc_line(line: &str) -> Option<(bool, u32, Option<u32>, &str, &str)> {
@@ -378,14 +437,32 @@ impl Interp {
             };
             (gen, Vec::new())
         };
+        // A Rust block's crates (15.7): built by cargo.
+        let crates = if lang == Lang::Rust {
+            rust::crates(&b.body, &dir).map_err(|(line, why)| {
+                let msg = format!("cannot read this crate line: {why} — write it as in Cargo.toml's [dependencies], as in // crate: rand = \"0.8\"");
+                let n = b.loc.body_first_line + line - 1;
+                let col = self.sm.line_text(b.unit_id.file, n).chars().take_while(|c| c.is_whitespace()).count() as u32 + 1;
+                let span = self.sm.span_at(b.unit_id.file, n, col).unwrap_or(at);
+                self.raise(raise_new("BuildError", msg), span)
+            })?
+        } else {
+            Vec::new()
+        };
         // Step 3: the cache.
         let cfg = self.registry.config();
         let engine_cfg = cfg.engines.get(tag);
         let flags = engine_cfg.and_then(|e| e.flags.as_ref()).map(|f| f.value.clone()).unwrap_or_default();
         let command = engine_cfg.and_then(|e| e.command.as_ref()).map(|c| c.value.clone());
-        let tail = compile_args(lang, library, &dir, &flags);
+        let tail = if crates.is_empty() { compile_args(lang, library, &dir, &flags) } else { cargo_args(library, &dir, &flags) };
         let headers = if lang.c_family() { cache::local_headers(&b.body, &dir) } else { Vec::new() };
-        let mut parts = cache::KeyParts { engine: tag, mode: if library { "lib" } else { "prog" }, command: command.as_deref(), flags: &tail, prelude: &gen.prelude, source: &b.body, ordinal: 0, headers: &headers };
+        let crate_keys: Vec<String> = crates.iter().map(|c| c.path.as_ref().map_or_else(|| c.line.clone(), |p| format!("{} # {}", c.line, cache::folder_hash(p)))).collect();
+        let manifest = (!crates.is_empty()).then(|| cargo_manifest(library, &crates));
+        let prelude = match &manifest {
+            Some(m) => format!("{}\u{0}{m}", gen.prelude),
+            None => gen.prelude.clone(),
+        };
+        let mut parts = cache::KeyParts { engine: tag, mode: if library { "lib" } else { "prog" }, command: command.as_deref(), flags: &tail, prelude: &prelude, source: &b.body, ordinal: 0, headers: &headers, crates: &crate_keys };
         if library {
             let base = cache::key(&parts);
             let state = &mut self.compiled;
@@ -421,7 +498,19 @@ impl Interp {
                 return Err(self.raise(raise_new("EngineNotFound", msg), at));
             }
         }
-        self.compile(b, lang, &program, &root, &k, &gen, &spans, &tail, &name)?;
+        // With crates, cargo builds, with that rustc (15.7).
+        let cargo = match manifest {
+            Some(manifest) => {
+                let beside = Path::new(&program[0]).parent().map(|d| d.join(if cfg!(windows) { "cargo.exe" } else { "cargo" })).filter(|p| p.is_file());
+                let Some(path) = beside.or_else(|| crate::engines::resolve::first_program("cargo", &crate::engines::resolve::Lookup::from_env())) else {
+                    return Err(self.raise(raise_new("EngineNotFound", "a @rust block with crates needs cargo, which V2 didn't find beside rustc or on PATH"), at));
+                };
+                let copies = crates.iter().filter_map(|c| c.path.clone()).collect();
+                Some(Cargo { program: path.into_os_string(), rustc: program[0].clone(), manifest, copies })
+            }
+            None => None,
+        };
+        self.compile(b, lang, &program, &root, &k, &gen, &spans, &tail, &name, cargo.as_ref())?;
         Ok(Rc::new(Artifact { path: entry.join(&name), entry, cached, fresh: true, library, exports }))
     }
 
@@ -472,7 +561,7 @@ impl Interp {
     /// 15.6's miss and 15.7: build in a temp folder, keep only the artifact and `build.log`,
     /// rename it into place; a failure is a BuildError and leaves nothing.
     #[allow(clippy::too_many_arguments)]
-    fn compile(&mut self, b: &EngineBlock, lang: Lang, program: &[OsString], root: &Path, k: &str, gen: &shims::Generated, exports: &[(Rc<str>, Span)], tail: &[String], name: &str) -> Exec<()> {
+    fn compile(&mut self, b: &EngineBlock, lang: Lang, program: &[OsString], root: &Path, k: &str, gen: &shims::Generated, exports: &[(Rc<str>, Span)], tail: &[String], name: &str, cargo: Option<&Cargo>) -> Exec<()> {
         let at = b.tag.span;
         let io = |what: &str, e: std::io::Error| raise_new("IOError", format!("cannot build {}: {what}: {}", "the block", crate::syntax::span::os_message(&e)));
         cache::sweep(root);
@@ -480,18 +569,43 @@ impl Interp {
         let cleanup = |tmp: &Path| {
             let _ = std::fs::remove_dir_all(tmp);
         };
-        let written = std::fs::write(tmp.join(gen.file), &gen.source).and_then(|()| match &gen.header {
-            Some(h) => std::fs::write(tmp.join("v2.h"), h),
-            None => Ok(()),
-        });
+        // cargo's package: named by the key, so builds sharing its target folder never share an
+        // artifact (15.7).
+        let pkg = format!("v2block_{}", &k[..16]);
+        let written = std::fs::write(tmp.join(gen.file), &gen.source)
+            .and_then(|()| match &gen.header {
+                Some(h) => std::fs::write(tmp.join("v2.h"), h),
+                None => Ok(()),
+            })
+            .and_then(|()| match cargo {
+                Some(c) => {
+                    let mut manifest = c.manifest.replace("{pkg}", &pkg);
+                    for (i, from) in c.copies.iter().enumerate() {
+                        let to = tmp.join("crates").join(i.to_string());
+                        cache::copy_crate(from, &to)?;
+                        let quoted = |p: &Path| toml::Value::String(p.to_string_lossy().into_owned()).to_string();
+                        manifest = manifest.replace(&quoted(from), &quoted(&to));
+                    }
+                    std::fs::write(tmp.join("Cargo.toml"), manifest)
+                }
+                None => Ok(()),
+            });
         if let Err(e) = written {
             cleanup(&tmp);
             return Err(self.raise(io("cannot write its source", e), at));
         }
-        let mut argv: Vec<OsString> = program.to_vec();
-        argv.extend(tail.iter().map(|a| OsString::from(a.replace("{src}", gen.file).replace("{out}", name))));
+        let mut argv: Vec<OsString> = match cargo {
+            Some(c) => vec![c.program.clone()],
+            None => program.to_vec(),
+        };
+        argv.extend(tail.iter().map(|a| OsString::from(a.replace("{src}", gen.file).replace("{out}", name).replace("{pkg}", &pkg))));
         // Diagnostics in English, whatever the user's locale (15.7).
-        let env = [(OsString::from("LC_ALL"), OsString::from("C"))];
+        let mut env = vec![(OsString::from("LC_ALL"), OsString::from("C"))];
+        let target = root.join("cargo");
+        if let Some(c) = cargo {
+            env.push(("RUSTC".into(), c.rustc.clone()));
+            env.push(("CARGO_TARGET_DIR".into(), target.clone().into_os_string()));
+        }
         let ran = crate::engines::process::run_captured_in(&argv, &tmp, &env, None, None);
         crate::engines::process::stop_if_interrupted();
         let done = match ran {
@@ -502,7 +616,18 @@ impl Interp {
             }
         };
         let shown: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-        let output = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+        let output = match cargo {
+            // cargo's JSON lines hold rustc's; its artifact moves into the build folder.
+            Some(_) => {
+                let built = if gen.file == "lib.rs" { format!("{}{pkg}{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX) } else { format!("{pkg}{}", std::env::consts::EXE_SUFFIX) };
+                let from = target.join("release").join(built);
+                if done.status.success() && std::fs::rename(&from, tmp.join(name)).is_err() {
+                    let _ = std::fs::copy(&from, tmp.join(name));
+                }
+                cargo_output(&String::from_utf8_lossy(&done.stdout), &String::from_utf8_lossy(&done.stderr))
+            }
+            None => format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr)),
+        };
         let _ = std::fs::write(tmp.join("build.log"), format!("{}\n\n{output}", shown.join(" ")));
         if !done.status.success() || !tmp.join(name).is_file() {
             cleanup(&tmp);
@@ -701,7 +826,10 @@ impl Interp {
         // What its constructors printed goes out before V2's next write.
         crate::ffi::call::mark_due(Some(flush));
         let origin = Rc::new(crate::ffi::call::Origin { file: b.unit_id.file, desc: self.block_desc(b).into(), first_line: b.loc.body_first_line, line_count: b.loc.line_count });
-        let compiled = Compiled { tag, free, flush, origin, unit, def_line: 0 };
+        // Rust's, for a `Vec` result (15.4).
+        // SAFETY: the generated tail defines it with this signature.
+        let free_bytes = lib.symbol("__v2_free_bytes").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut u8, usize, usize)>(p) });
+        let compiled = Compiled { tag, free, free_bytes, flush, origin, unit, def_line: 0 };
         Ok(art
             .exports
             .iter()

@@ -1,0 +1,50 @@
+// requires: rust
+// DOCS 11.2, INTERNALS 15.3, 15.4: Rust exports take slices, Vec, #[repr(C)] structs (defined
+// in any order), references to them and extern "C" fn callbacks; &mut copies back, & and Vec
+// don't; Vec results come back as lists, empty ones too; null is refused; a panic is a
+// ForeignError, and nothing is copied back after it.
+@rust geo {
+    fn total(xs: &[i64]) -> i64 { xs.iter().sum() }
+    fn shift(pts: &mut [Pt], dx: i32) { for p in pts.iter_mut() { p.x += dx; } }
+    fn owned(v: Vec<f64>) -> usize { v.len() }
+    fn corners(r: Rect) -> Vec<Pt> {
+        vec![r.min, Pt { x: r.max.x, y: r.min.y }, r.max]
+    }
+    fn none() -> Vec<u8> { Vec::new() }
+    fn width(r: &Rect) -> i32 { r.max.x - r.min.x }
+    fn widen(r: &mut Rect, by: i32) { r.max.x += by; r.tags[0] = true; }
+    fn apply(f: extern "C" fn(Pt) -> i64, p: Pt) -> i64 { f(p) }
+    fn panics(xs: &mut [i64]) { xs[0] = 100; panic!("no more"); }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Rect { pub min: Pt, pub max: Pt, pub tags: [bool; 2] }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Pt { pub x: i32, pub y: i32 }
+    @export { * }
+}
+@import { total, shift, owned, corners, none, width, widen, apply, panics } from geo
+print(total([1, 2, 3]), total([]))
+let pts = [{x: 1, y: 1}, {x: 2, y: 2}]
+shift(pts, 10)
+print(pts)
+let v = [1.5, 2.5]
+print(owned(v), v)
+let r = {min: {x: 0, y: 0}, max: {x: 4, y: 3}, tags: [false, false]}
+print(corners(r))
+print(none())
+print(width(r), r)
+widen(r, 2)
+print(r)
+print(apply(func(p) => p.x * 100 + p.y, {x: 7, y: 8}))
+try {
+    total(null)
+} catch (e) {
+    print(e.type + ": " + e.message)
+}
+let ys = [1, 2]
+try {
+    panics(ys)
+} catch (e) {
+    print(e.type, e.foreign_type, e.message, ys)
+}

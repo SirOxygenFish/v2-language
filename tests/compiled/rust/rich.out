@@ -1,0 +1,10 @@
+6 0
+[{"x": 11, "y": 1}, {"x": 12, "y": 2}]
+2 [1.5, 2.5]
+[{"x": 0, "y": 0}, {"x": 4, "y": 0}, {"x": 4, "y": 3}]
+[]
+4 {"min": {"x": 0, "y": 0}, "max": {"x": 4, "y": 3}, "tags": [false, false]}
+{"min": {"x": 0, "y": 0}, "max": {"x": 6, "y": 3}, "tags": [true, false]}
+708
+MarshalError: argument 1 ('xs', &[i64]) of 'total': expected a list, got null
+ForeignError panic no more [1, 2]

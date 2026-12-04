@@ -1,0 +1,8 @@
+argument 1 ('p', &Big) of 'last': expected a dict for Big, got list
+argument 1 ('p', &Big) of 'last': expected a dict for Big, got list
+argument 1 ('p', &Big) of 'last': expected a dict for Big, got str
+argument 1 ('p', &Big) of 'last': expected a dict for Big, got null
+ImportError: 'get_b' was left out of @export { * } in block 'rv': parameter 1 has type P, whose #[repr(packed)] layout V2 can't follow: use #[repr(C)] alone
+ImportError: 'sum' was left out of @export { * } in block 'rv': parameter 1 has type A, whose #[repr(align)] layout V2 can't follow: use #[repr(C)] alone
+ImportError: 'hold' was left out of @export { * } in block 'rv': parameter 1 has type &'static [i64], but V2's list lives only during the call: take &[i64]
+ImportError: 'second' was left out of @export { * } in block 'rv': parameter 1 has type S, which has several definitions (under #[cfg]), so V2 can't tell which one Rust builds

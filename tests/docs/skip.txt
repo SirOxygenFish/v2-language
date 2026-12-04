@@ -6,6 +6,7 @@
 7-1      needs the npm package lodash, which the CI matrix doesn't install
 7-2      needs numpy, which the CI matrix doesn't install
 9.2-1    needs pandas, which the CI matrix doesn't install
+11.5-1   downloads the crate fastrand (needs the network); tests/run.rs builds a block with a path crate of its own
 12-1     opens a Windows message box (MessageBoxA); tests/ffi/libc_libm.v2 runs its extern "m" part
 12-2     needs SQLite's library, and prints its version, which differs from machine to machine
 12.4-1   Windows' C runtime (ucrtbase) exports no printf; tests/ffi/variadic.v2 runs printf on Linux and macOS

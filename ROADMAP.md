@@ -9,7 +9,7 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 5 (finishing V2 on Linux) started 2026-12-04. Phases 2 and 4 are done on Linux, Phase 3 everywhere |
-| **Next task** | 5.6 (compiled blocks: lists, dicts and callbacks as parameters; Cargo crates). The platform step of Phases 2 and 4 waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
+| **Next task** | 5.7 (narrower closure capture, then compiled closures). The platform step of Phases 2 and 4 waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
 | **Last update** | 2026-12-04: Phase 5 planned (progress log) |
 
 ## Rules
@@ -574,8 +574,21 @@ milestone starts with its DOCS and INTERNALS text; what users see goes to me fir
   names now need `as` (they shadowed names unseen, and `v2 check` couldn't see them)
 
 ### 5.6 Compiled blocks: lists, dicts and callbacks as parameters; Cargo crates
-- [ ] Lists, dicts and callbacks as direct parameters of compiled functions; Cargo crates in
+- [x] Lists, dicts and callbacks as direct parameters of compiled functions; Cargo crates in
       `@rust` blocks (DOCS 11.7, ch. 15)
+- **Done 2026-12-04:** C and C++ exports take `extern`'s types (a head 15.3's table can't take is
+  read again with the body's types above it; the shim casts each argument to its own type),
+  Rust takes `&[T]`, `&mut [T]`, `Vec<T>`, `#[repr(C)]` structs, `&S`, `&mut S` and
+  `extern "C" fn`, and `// crate:` lines build a block with cargo (§15.3, §15.4, §15.6, §15.7).
+  Blocks with plain types keep their shims and cache keys. The review (two finders, a refuter
+  each) confirmed 14 of 16, fixed with tests: a struct typedef'd before its fields crashed by
+  value (also in `extern`); a trailing `packed`, a `#pragma pack` below a C++ raw string and
+  Rust's `repr(packed/align)` were laid out wrong (now refused); types defined differently under
+  `#if`/`#else` or `#[cfg]` took one side (now refused); C++ enums, arrays of arrays, array and
+  function typedefs made wrappers that didn't compile; the body's `typedef long LONG` lost to V2's
+  own; C++ static members were taken as fields; a list for Rust's `&S` overran memory;
+  `&'static [T]` was accepted; a path crate edited with an old file date kept its old build (now
+  built from a copy); a symlink loop in a crate hung the key
 
 ### 5.7 Narrower closure capture, then compiled closures
 - [ ] A closure keeps only the variables it uses (§5.1, §5.6); values it doesn't use are released
@@ -713,3 +726,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-03 | Phase 4.4 and 4.5. Loop regions: a `while` or `for` the walker reaches (the top level's, or in a function it runs) whose loop needs no heap frame compiles once as a region, its scopes in registers and the frame it is in its outer frame; a `return` in it leaves as the walker's. `op=` on an outer name takes the walker's fast path (an int in place) or does what `compound_slot` does natively (the old value, the right side, the store), where it first ran the statement on the walker with lent scopes: that had made `while` 1.5x slower than the walker. Calls with named arguments keep them in registers and go straight into the parameters on `direct_call_named`'s path (gathering them in vectors had made `calls` 1.2x slower). More store-forwarding stalls gone: an int written over an int in a frame, a value returned to the walker. Every benchmark is now faster than before Phase 4 (numbers in 4.4's box); peak memory the same or lower. Checked: the unit test (every loop compiles as a region too); every test file and 12,000 generated programs (2,800 logging release order) agree both ways. Review of 4.4 and 4.5 (two finders, a refuter each; about 12,700 programs of their own, collector pacing included): no behavior difference; one confirmed finding, INTERNALS 5.12's text on `op=` left stale, fixed. A finder noticed, in the walker alone, that when a collection fires can vary between runs when handles sit in remembered frames (counted once by address); not a Phase 4 matter, noted |
 | 2026-12-04 | Phase 5 planned with my answers: the DOCS examples checked by hand, a short README, `#!` lines, `v2 check` finding undeclared names, static members of imported classes, `extern` structs, out-parameters, callbacks, variadic functions and headers, lists, dicts, callbacks and Cargo crates for compiled blocks, narrower closure capture and compiled closures, Lua's adapter built in. Dropped: standard library additions (a block exports what is missing). Later: the other run engines' adapters, more speed. The platform step and v0.1.0 wait for my idea and my go |
 | 2026-12-04 | 5.5: `extern` reaches structs, pointers to lists and dicts, typed pointers, callbacks, variadic functions and headers (DOCS 12.1-12.5, §16.8-16.11). The review's 18 confirmed findings are in its box, each fixed with a test; the reviewers' programs fail on the pre-fix binary. Checked by hand against real libraries: SQLite through `#include <sqlite3.h>` (DOCS 12.5), and glibc's `stdlib.h` (strtol bound to `__isoc23_strtol`, so `0b101` reads as 5; `lldiv`). Linux: 383 unit, 215 CLI tests and the `.v2` files pass but packages.v2 (Node 24) |
+| 2026-12-04 | 5.6: compiled functions take lists, dicts, structs, callbacks and native pointers (C, C++: `extern`'s types with the block's own typedefs and structs; Rust: slices, `Vec`, `#[repr(C)]` structs, references, `extern "C" fn`), and Rust blocks name Cargo crates with `// crate:` lines (DOCS 11.2, 11.5). The review's 14 confirmed findings are in its box, each with a test that fails on the pre-fix binary. DOCS examples run (11.2's two); the crates one, which downloads `fastrand`, by hand. Linux: 385 unit, 216 CLI tests and the `.v2` files pass but packages.v2 (Node 24) |

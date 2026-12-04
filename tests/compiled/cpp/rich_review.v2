@@ -1,0 +1,29 @@
+// requires: cpp
+// The 5.6 review (INTERNALS 15.3, 15.4): C++ enums as parameters, a static member that isn't a
+// field, and a struct under #pragma pack refused even below a raw string.
+@cpp cx {
+    static const char* HELP = R"(usage: "x" "y")";
+    enum Color { RED, GREEN, BLUE };
+    typedef enum { S, M, L } size;
+    struct A { int x; static double scale; int y; };
+    double A::scale = 1.0;
+    #pragma pack(push, 1)
+    struct Pk { char a; int b; };
+    #pragma pack(pop)
+    int code(Color c) { return (int)c * 10; }
+    int code2(size s, int* out) { out[0] = (int)s; return 1; }
+    A make() { A a; a.x = 1; a.y = 2; return a; }
+    int gety(A* p) { return p->y; }
+    int getb(Pk* p) { return p->b + (HELP[0] == 'u' ? 0 : 1); }
+    @export { code, code2, make, gety, getb }
+}
+@import { code, code2, make, gety, getb } from cx
+print(code(2))
+let o = [0]
+print(code2(2, o), o)
+print(make(), gety({x: 1, y: 2}))
+try {
+    getb({a: 1, b: 2})
+} catch (e) {
+    print(e.type + ": " + e.message)
+}

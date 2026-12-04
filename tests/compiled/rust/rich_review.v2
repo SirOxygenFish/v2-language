@@ -1,0 +1,47 @@
+// requires: rust
+// The 5.6 review (INTERNALS 15.3): &S takes one dict, never a list; packed or aligned repr
+// layouts, a named lifetime on a slice, and a struct defined differently under #[cfg] are
+// refused, never guessed.
+@rust rv {
+    #[repr(C)]
+    pub struct Big { a: [i64; 64] }
+    fn last(p: &Big) -> i64 { p.a[63] }
+    #[repr(C, packed)]
+    pub struct P { a: u8, b: i64 }
+    fn get_b(p: P) -> i64 { p.b }
+    #[repr(C, align(16))]
+    pub struct A { a: i64 }
+    fn sum(xs: &[A]) -> i64 { xs.iter().map(|x| x.a).sum() }
+    fn hold(xs: &'static [i64]) -> i64 { xs[0] }
+    #[cfg(target_os = "linux")]
+    #[repr(C)]
+    pub struct S { a: i32, b: i32 }
+    #[cfg(not(target_os = "linux"))]
+    #[repr(C)]
+    pub struct S { a: i64, b: i64 }
+    fn second(s: &S) -> i64 { s.b as i64 }
+    @export { * }
+}
+@import { last } from rv
+for bad in [[], [{a: []}], "text", null] {
+    try {
+        last(bad)
+    } catch (e) {
+        print(e.message)
+    }
+}
+for name in ["get_b", "sum", "hold", "second"] {
+    try {
+        if name == "get_b" {
+            @import { get_b } from rv
+        } elif name == "sum" {
+            @import { sum } from rv
+        } elif name == "hold" {
+            @import { hold } from rv
+        } else {
+            @import { second } from rv
+        }
+    } catch (e) {
+        print(e.type + ": " + e.message)
+    }
+}

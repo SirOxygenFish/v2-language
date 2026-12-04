@@ -9557,6 +9557,60 @@ changed [4, 5, 6]
 
 #[cfg(target_os = "linux")]
 #[test]
+fn rust_blocks_build_with_crates_through_cargo() {
+    // DOCS 11.5, INTERNALS 15.6, 15.7: `// crate:` lines with a path crate of my own build a
+    // library block and a program with cargo; the next run is the cache's; a change to a file of
+    // the crate rebuilds; a crate line V2 can't read, and a crate cargo can't find, are
+    // BuildErrors at the block.
+    if !needs("rust", "rust_blocks_build_with_crates_through_cargo") {
+        return;
+    }
+    if Command::new("cargo").arg("--version").output().map_or(true, |o| !o.status.success()) {
+        let _ = writeln!(std::io::stderr(), "SKIP rust_blocks_build_with_crates_through_cargo (no cargo)");
+        return;
+    }
+    let home = TempHome::new();
+    let proj = home.0.join("proj");
+    std::fs::create_dir_all(proj.join("mylib").join("src")).unwrap();
+    std::fs::write(proj.join("mylib").join("Cargo.toml"), "[package]\nname = \"mylib\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+    let lib_rs = proj.join("mylib").join("src").join("lib.rs");
+    std::fs::write(&lib_rs, "pub fn triple(x: i64) -> i64 { x * 3 }\n").unwrap();
+    let script = "@rust t {\n    // crate: mylib = { path = \"./mylib\" }\n    fn nine(x: i64) -> i64 { mylib::triple(mylib::triple(x)) }\n    @export { nine }\n}\n@import { nine } from t\nprint(nine(2))\n@rust {\n    // crate: mylib = { path = \"./mylib\" }\n    fn main() { println!(\"prog {}\", mylib::triple(5)); }\n}\n";
+    std::fs::write(proj.join("main.v2"), script).unwrap();
+    for (run, want) in [("first", "18\nprog 15\n"), ("cached", "18\nprog 15\n")] {
+        let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
+        assert_eq!((code, stdout.as_str()), (Some(0), want), "{run}: {stderr}");
+    }
+    let entries = || std::fs::read_dir(home.0.join(".v2/cache/build")).unwrap().flatten().filter(|e| e.file_name() != "cargo").count();
+    assert_eq!(entries(), 2, "a library and a program");
+    std::fs::write(&lib_rs, "pub fn triple(x: i64) -> i64 { x * 4 }\n").unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "32\nprog 20\n"), "{stderr}");
+    assert_eq!(entries(), 4, "the crate's change made new entries");
+    // A change whose file is dated before the last build (a tar, `cp -p`) rebuilds too: cargo
+    // builds a copy, whatever the dates (15.7).
+    std::fs::write(&lib_rs, "pub fn triple(x: i64) -> i64 { x * 5 }\n").unwrap();
+    let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    std::fs::File::options().write(true).open(&lib_rs).unwrap().set_modified(old).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "50\nprog 25\n"), "{stderr}");
+    // A symlink loop in the crate's folder: hashed as a link, never followed (15.6).
+    std::os::unix::fs::symlink(".", proj.join("mylib").join("src").join("again")).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "50\nprog 25\n"), "{stderr}");
+    std::fs::write(proj.join("bad.v2"), "@rust t {\n    // crate: mylib 0.1\n    fn f() -> i64 { 1 }\n    @export { f }\n}\n@import { f } from t\nprint(f())\n").unwrap();
+    let (code, _, stderr) = run_in_home(&home.0, &["proj/bad.v2"], &[]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.starts_with("proj/bad.v2:2:5: BuildError: cannot read this crate line: "), "{stderr}");
+    assert!(stderr.contains("— write it as in Cargo.toml's [dependencies], as in // crate: rand = \"0.8\""), "{stderr}");
+    std::fs::write(proj.join("missing.v2"), "@rust t {\n    // crate: nosuch_v2 = { path = \"./nosuch\" }\n    fn f() -> i64 { 1 }\n    @export { f }\n}\n@import { f } from t\nprint(f())\n").unwrap();
+    let (code, _, stderr) = run_in_home(&home.0, &["proj/missing.v2"], &[]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("BuildError: block 't' failed to compile: ") && stderr.contains("nosuch_v2"), "{stderr}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn extern_follows_c_through_tricky_declarations() {
     // The 5.5 review's cases against a library of my own, its header read with the current folder
     // elsewhere (where a decoy header of the same name is): functions in a struct's field and in

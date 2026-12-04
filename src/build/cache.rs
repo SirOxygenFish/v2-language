@@ -27,6 +27,8 @@ pub struct KeyParts<'a> {
     pub source: &'a str,
     pub ordinal: u32,
     pub headers: &'a [String],
+    /// A `@rust` block's crates (15.6): absent from the key when there are none.
+    pub crates: &'a [String],
 }
 
 /// `hex(sha256(serde_json::to_string(&key)))`: fixed field order, no whitespace.
@@ -43,7 +45,102 @@ pub fn key(p: &KeyParts<'_>) -> String {
         "ordinal": p.ordinal,
         "headers": p.headers,
     });
+    let mut key = key;
+    if !p.crates.is_empty() {
+        key["crates"] = json!(p.crates);
+    }
     sha256_hex(key.to_string().as_bytes())
+}
+
+/// The sha256 of a `path` crate's files (15.6): every file under `dir` but `target/` and hidden
+/// ones, by relative path, each `path NUL contents`.
+pub fn folder_hash(dir: &Path) -> String {
+    let mut files = Vec::new();
+    crate_files(dir, "", &mut files);
+    files.sort();
+    let mut h = Sha256::new();
+    for (rel, p, link) in files {
+        h.update(rel.as_bytes());
+        h.update([0]);
+        // A symlink is hashed as where it points, never followed: a loop must end (15.6).
+        match link {
+            true => h.update(std::fs::read_link(&p).map(|t| t.to_string_lossy().into_owned()).unwrap_or_default().as_bytes()),
+            false => h.update(std::fs::read(&p).unwrap_or_default()),
+        }
+        h.update([0]);
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A path crate's files (15.6): every file under `dir` but `target/` and hidden ones, by
+/// relative path; a symlink as itself (`true`), never followed.
+fn crate_files(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf, bool)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || (rel.is_empty() && name == "target") {
+            continue;
+        }
+        let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_symlink() {
+            out.push((r, e.path(), true));
+        } else if kind.is_dir() {
+            crate_files(&e.path(), &r, out);
+        } else {
+            out.push((r, e.path(), false));
+        }
+    }
+}
+
+/// A copy of the path crate at `from` in `to`, for one build (15.7): its files (a symlink to a
+/// file as that file's contents, one to a folder left out), and its `Cargo.toml`'s own relative
+/// `path` dependencies made absolute against `from`.
+pub fn copy_crate(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut files = Vec::new();
+    crate_files(from, "", &mut files);
+    for (rel, p, link) in files {
+        if link && !p.is_file() {
+            continue;
+        }
+        let dest = to.join(&rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(&p, &dest)?;
+    }
+    let manifest = to.join("Cargo.toml");
+    if let Ok(text) = std::fs::read_to_string(&manifest) {
+        if let Ok(mut t) = text.parse::<toml::Table>() {
+            absolute_paths(&mut t, from);
+            std::fs::write(&manifest, t.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Every `path = "…"` of a dependency table in `t` (also under `[target.…]`), made absolute.
+fn absolute_paths(t: &mut toml::Table, from: &Path) {
+    for (key, v) in t.iter_mut() {
+        let toml::Value::Table(inner) = v else { continue };
+        if matches!(key.as_str(), "dependencies" | "dev-dependencies" | "build-dependencies") {
+            for (_, dep) in inner.iter_mut() {
+                if let toml::Value::Table(d) = dep {
+                    if let Some(toml::Value::String(p)) = d.get_mut("path") {
+                        if Path::new(p.as_str()).is_relative() {
+                            *p = from.join(&*p).to_string_lossy().into_owned();
+                        }
+                    }
+                }
+            }
+        } else if key == "target" {
+            for (_, cfg) in inner.iter_mut() {
+                if let toml::Value::Table(c) = cfg {
+                    absolute_paths(c, from);
+                }
+            }
+        }
+    }
 }
 
 /// The local headers a C/C++ body includes, each once, in first-include order: every quoted
@@ -227,7 +324,7 @@ mod tests {
     use super::*;
 
     fn parts<'a>(source: &'a str, ordinal: u32, headers: &'a [String]) -> KeyParts<'a> {
-        KeyParts { engine: "c", mode: "lib", command: None, flags: &[], prelude: "p", source, ordinal, headers }
+        KeyParts { engine: "c", mode: "lib", command: None, flags: &[], prelude: "p", source, ordinal, headers, crates: &[] }
     }
 
     #[test]

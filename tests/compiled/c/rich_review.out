@@ -1,0 +1,7 @@
+3 {"x": 1, "y": 2}
+2 [[1, 2], [3, 7]]
+6.0
+6 2
+5000000000 6000000000 true
+BuildError: 'getb' can't be exported: struct pk is refused: 'packed' changes how the type is laid out, which V2 can't follow: pass a pointer to it — write a wrapper with a plain signature
+BuildError: 'getb' can't be exported: type 'pt' has several definitions (under #if and #else), so V2 can't tell which one C builds: define it once — write a wrapper with a plain signature
