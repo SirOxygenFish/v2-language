@@ -1,0 +1,25 @@
+// platform: unix
+// A variadic function (DOCS 12.4, INTERNALS 16.10): each extra argument by its V2 type, an int
+// as a long long, a float as a double, a bool as an int, a str as a const char*. C's output keeps
+// its place among V2's (16.7).
+extern "c" {
+    int printf(const char* format, ...);
+    int snprintf(char* buffer, size_t size, const char* format, ...);
+}
+print("first")
+let n = printf("%s has %lld items costing %.2f (%d)\n", "cart", 3, 9.5, true)
+print("then", n)
+printf("no extras\n")
+let buf = [0, 0, 0, 0, 0, 0]
+snprintf(buf, 6, "%lld", 12345)
+print(buf)
+try {
+    printf("%s\n", [1])
+} catch (e) {
+    print(e.type, e.message)
+}
+try {
+    printf()
+} catch (e) {
+    print(e.type, e.message)
+}

@@ -1,0 +1,7 @@
+first
+cart has 3 items costing 9.50 (1)
+then 34
+no extras
+[49, 50, 51, 52, 53, 0]
+MarshalError argument 2 (...) of 'printf': expected an int, a float, a bool, a str, null or a native pointer, got list
+ArityError printf() takes at least 1 argument (0 given)

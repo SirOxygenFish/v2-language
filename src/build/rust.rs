@@ -6,7 +6,7 @@
 
 use super::c::Def;
 use super::shims::Generated;
-use crate::ffi::types::{CType, Param, Sig};
+use crate::ffi::types::{CTy, CType, Param, Sig};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum K<'a> {
@@ -307,7 +307,7 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize]) -> Option<Def> {
                 CType::Void
             }
         };
-        params.push(Param { ty: ctype, non_null: ctype == CType::Str, char_buffer: false, name: pname.map(Into::into), spelling: spelling.into() });
+        params.push(Param { ty: ctype, non_null: ctype == CType::Str, char_buffer: false, name: pname.map(Into::into), spelling: spelling.into(), c: CTy::from_ctype(ctype) });
     }
     let ret_spelling = if ret_toks.is_empty() { "()".to_string() } else { text(body, toks, ret_toks) };
     let ret = match rust_type(toks, ret_toks, true) {
@@ -319,7 +319,7 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize]) -> Option<Def> {
             CType::Void
         }
     };
-    let sig = Sig { name: name.as_str().into(), ret, ret_spelling: ret_spelling.into(), params };
+    let sig = Sig { name: name.as_str().into(), ret, ret_spelling: ret_spelling.into(), params, ret_c: CTy::from_ctype(ret), variadic: false, link: None };
     def(Ok(sig), unsupported)
 }
 

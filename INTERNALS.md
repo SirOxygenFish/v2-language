@@ -2297,9 +2297,9 @@ Libraries are never unloaded. Because `lib.compiled` is `Some`, the call path (1
 
 ### 16.1 The `extern` statement
 
-The lexer raw-captures the body with the CLike(C) profile (3.9); the parser runs `cdecl::parse_extern` at once, filling 4.3's `Extern.decls`, and lowers each declaration to a `Sig` (16.4). So every declaration error, including a function declared twice in one body, is a `SyntaxError` at the exact token (2.4), reported before anything runs and by `v2 check`. The first reach runs steps 1–3 and caches their callables on the statement node (a failure caches nothing, so the next reach tries again); every reach runs step 4:
+The lexer raw-captures the body with the CLike(C) profile (3.9); the parser runs `cdecl::parse_extern` at once, filling 4.3's `Extern.decls`, and lowers each declaration to a `Sig` (16.4). So every declaration error, including a function declared twice in one body, is a `SyntaxError` at the exact token (2.4), reported before anything runs and by `v2 check`. A body with a preprocessor line (`#include`, `#define`) is the exception: `Extern.preproc` keeps those lines, `decls` stays empty, and the whole body is read at the first reach, after the headers (16.11), its errors then `FFILoadError`s at the declaration. The first reach runs steps 1–3 and caches their callables on the statement node (a failure caches nothing, so the next reach tries again); every reach runs step 4:
 1. Resolve and load the library (16.2).
-2. Look up every symbol. All missing names go into one error, at the first missing declaration: `FFILoadError: not found in library 'm' (libm.so.6): cosf128, foo`, the library as it was found (its path, or the name the system search loaded). On any failure nothing is bound.
+2. Look up every symbol (`Sig::symbol`: a header's `__asm__` label, else the name). All missing names go into one error, at the first missing declaration: `FFILoadError: not found in library 'm' (libm.so.6): cosf128, foo`, the library as it was found (its path, or the name the system search loaded). On any failure nothing is bound.
 3. Make one `NativeFn` per declaration (`ffi/call.rs`: the library, the `Sig`, the symbol's address, and the `Cif` built at its first call, 16.7) and keep them on the statement node (`Extern.natives`), so every reach binds the same functions (`==` holds for any two with the same address, 5.2: one library named two ways, `"c"` and `"libc.so.6"`, has one `strlen`). Each is a `Callable::Native` (5.1), printed `<func cos (extern)>` (5.10).
 4. Bind. Without `as`, each name is declared like a `const` in the current block; a same-block redeclaration is a static `SyntaxError` (4.5). With `as ns`, `const ns` is a new dict `{name: func}` in declaration order, the module-namespace form (6.4): `win.MessageBoxA(…)` is member access plus a call, and because a key holding a function wins over dict methods (5.5), `ns.keys()` calls a C function named `keys`.
 
@@ -2339,7 +2339,7 @@ Loaded libraries (`LIBS: HashMap<LibKey, Rc<LoadedLib>>`, keyed by absolute path
 
 ### 16.3 The C declaration parser (`ffi/cdecl`)
 
-Two callers: `extern` bodies (a list of prototypes) at parse time (4.3), and compiled C/C++ definition heads at build time (15.3: parameter names optional; `static`, `inline` and `template` recorded). The C++ dialect adds `std::string`, `const std::string&`, `noexcept`, `[[…]]`, `extern "C"` and `::`. The tokenizer yields identifiers, integers, punctuation, `...` and literals; it skips comments and returns a preprocessor line as one token.
+Three modes (`cdecl::Mode`): a compiled C/C++ definition head at build time (15.3: one prototype; parameter names optional; `static`, `inline` and `template` recorded), an `extern` body at parse time (4.3), and a header's preprocessed text (16.11). The grammar below is a head's; an `extern` body and a header read items instead: prototypes, `typedef`s and struct, union and enum definitions, with C's full declarators (16.8), each item through `P::item`. The C++ dialect adds `std::string`, `const std::string&`, `noexcept`, `[[…]]`, `extern "C"` and `::`. The tokenizer yields identifiers, integers, punctuation, `...` and literals; it skips comments and returns a preprocessor line as one token.
 
 ```text
 decls      = { proto ";" }
@@ -2358,7 +2358,7 @@ callconv   = "__cdecl" | "_cdecl" | "__stdcall" | "_stdcall" | "__fastcall" | "_
 ```
 
 Rules on top of the grammar:
-- Calling-convention words are ignored: x64 and arm64 each have a single C calling convention. `()` means no parameters, and array parameters decay to pointers.
+- Calling-convention words are ignored: x64 and arm64 each have a single C calling convention. `()` means no parameters, and array parameters decay to pointers (`const char* out[]` is `const char** out`: the items' own constness, not their pointee's).
 - An unknown `IDENT`, or `struct/union/enum X`, is allowed **only before `*`**, as an opaque pointee such as `sqlite3*` or `FILE*`.
 - Known typedefs are `int8_t`…`uint64_t`, `size_t`, `ssize_t`, `intptr_t`, `uintptr_t` and `ptrdiff_t`, plus these Windows names on every OS:
 
@@ -2373,6 +2373,44 @@ Rules on top of the grammar:
 | `LPARAM`, `LRESULT`, `INT_PTR`, `LONG_PTR` | `intptr_t` |
 | `HANDLE`, `HWND`, `HMODULE`, `HINSTANCE`, `LPVOID`, `LPCVOID`, `LPWSTR`, `LPCWSTR` | opaque pointer |
 | `LPSTR`; `LPCSTR` | `char*`; `const char*` |
+
+Items of an `extern` body or a header:
+
+```text
+item       = ";" | "typedef" specs declarator { "," declarator } ";"
+           | specs ";"                                   (a struct, union or enum, defined or declared)
+           | specs declarator [ asm ] { attribute } ";"   (a function)
+specs      = as above, plus TYPEDEF names read so far, and ("struct" | "union" | "enum") [ IDENT ] [ "{" body "}" ]
+declarator = { "*" { qual } } ( IDENT | "(" declarator ")" | "" ) { "(" params ")" | "[" [ INT ] "]" }
+params     = "void" | "" | param { "," param } [ "," "..." ]
+param      = specs declarator                            (a function is a pointer to one, an array a pointer)
+asm        = ("__asm__" | "__asm" | "asm") "(" STRING { STRING } ")"
+```
+
+A struct's fields are `specs declarator { "," declarator } ";"`, laid out as C lays them out (16.8); a union is opaque in a header and refused in a body. `struct X` without fields is a `CTy::Later`: the struct once a definition of `X` is read anywhere in the text (so a struct can point at itself, or at one defined further down), opaque until then. An enum is the integer type that holds its enumerators' values, as gcc picks it (`int` while they fit, then `unsigned int`, `long long`, `unsigned long long`), or the type C23's `enum e : T` names; a value is C's integer constant expression over numbers, characters and earlier enumerators (`cdecl::Expr`: unary and binary operators, `?:`; no casts, no `sizeof`). An enum V2 can't work out is an error in a body and opaque in a header; one used but never defined is an `int`. Typedef names, struct tags and enumerators are the body's own (`cdecl::Tables`), the headers' first when it has `#include`s; the text's typedefs come before V2's table, and a typedef may name one of V2's own names again (`typedef long LONG;`). A typedef's `const` goes with its name (`typedef const double cdouble;` makes `cdouble*` point at const). `typedef` may follow ignored words (glibc's `__extension__ typedef`).
+
+Layouts V2 doesn't follow are refused rather than guessed: an attribute group naming `packed`, `aligned`, `align`, `mode` or `vector_size` (wherever an attribute may be), and a struct defined under a `#pragma pack(n)` with `n` below its alignment (the parser keeps the `#pragma pack` lines' push/pop/n state by token, `P.packs`). The head mode keeps the rows below; in an `extern` body the 16.8-16.11 features replace their rows (struct, typedef, `...`, function pointers, `#include`), and these are added:
+
+| Input (`extern` body) | Message |
+|---|---|
+| a struct V2 has no fields of, by value | `struct point is declared without its fields, so it can only be pointed at: declare its fields, as in struct point { int x; int y; };` |
+| a union by value, or its definition | `unions are not supported in extern: pass a pointer to one, or wrap the function in a @c block` |
+| a bitfield | `bitfields are not supported in extern: pass a pointer to the struct, or wrap the function in a @c block` |
+| a field of a type without a size (opaque, `void`) | `field 'inner' has type struct t, which V2 can't lay out: declare its fields first, or make the field a pointer` |
+| `char data[];` in a struct | `field 'data' has no size: a flexible array isn't supported` |
+| a function's body | `a function's body can't be in extern: declare it, and define it in a @c block` |
+| a callback returning a struct, or taking `...` | `a callback can't return a struct by value`, `a callback can't take \`...\`` |
+| a callback's result V2 can't convert (also in a struct's field) | `a callback's result: ` + that type's message |
+| a struct without fields by value; a field of one | `struct e has no fields, so it can't be passed by value: pass a pointer to it`; `field 'x' has type struct e, which has no fields: make the field a pointer` |
+| a layout attribute | `'packed' changes how the type is laid out, which extern can't follow: pass a pointer to it, or wrap the function in a @c block` |
+| a struct under `#pragma pack` | `this struct is laid out under #pragma pack(1), which extern can't follow: pass a pointer to it, or wrap the function in a @c block` |
+| an enumerator V2 can't work out; values past 64 bits; `enum e : float` | `V2 can't work out the value of 'A': write it as a number`; `this enum's values don't fit in 64 bits`; `an enum's type must be an integer type` |
+
+A type refused by value keeps its message through a typedef (`typedef long double ld;`, a union's typedef): `cdecl::opaque_reason` reads it from the type's name.
+| an array size that isn't a number | `an array's size must be a number` |
+| `...` not last | `` `...` must end the parameter list `` |
+
+A header skips an item it can't read (`P::header_items`: to its `;`, or past a function's body), so a macro only C expands, a variable, an inline function or a `_Static_assert` costs nothing; a function declared again keeps its first declaration, with the `__asm__` symbol a later one gives (glibc's `__isoc23_strtol`), and a body declaration of a header's function keeps that symbol.
 
 Errors are `SyntaxError`s in `extern` bodies; in a definition head the same rejection makes the head unreadable (15.2):
 
@@ -2400,11 +2438,17 @@ pub enum CType {
     F32, F64,
     Str,      // const char*: V2 str in (temporary copy); result copied, never freed
     OwnedStr, // compiled exports only: result copied, then freed by the library (15.4)
-    Ptr,      // any other pointer: opaque native pointer
+    Ptr,      // any other pointer: a native pointer, typed when `c` says what it points at
+    Struct,   // `extern` only: a struct by value, its layout in `c` (16.8)
 }
-pub struct Param { pub ty: CType, pub spelling: Rc<str>, pub name: Option<Rc<str>>, pub non_null: bool }
-pub struct Sig { pub name: Rc<str>, pub ret: CType, pub ret_spelling: Rc<str>,
-                 pub params: Vec<Param> }
+pub enum CTy { Void, Bool, Int { size, signed, plain_char }, F32, F64,
+               Ptr { to: Rc<CTy>, konst: bool }, Opaque(Rc<str>), Struct(Rc<StructDef>),
+               Array(Rc<CTy>, usize), Func(Rc<FnTy>),
+               Later(Rc<Later>) }   // the whole C type (16.8); Later: a struct tag read before its fields
+pub struct Param { pub ty: CType, pub spelling: Rc<str>, pub name: Option<Rc<str>>, pub non_null: bool,
+                   pub char_buffer: bool, pub c: CTy }
+pub struct Sig { pub name: Rc<str>, pub ret: CType, pub ret_spelling: Rc<str>, pub params: Vec<Param>,
+                 pub ret_c: CTy, pub variadic: bool, pub link: Option<Rc<str>> }
 pub struct NativeFn { lib, sig: Sig, code, cif: OnceCell<Cif>, compiled: Option<Compiled> }
 ```
 
@@ -2418,7 +2462,7 @@ pub struct NativeFn { lib, sig: Sig, code, cif: OnceCell<Cif>, compiled: Option<
 | `float` / `double` | 4 / 8 | 4 / 8 |
 
 - Plain `char` is unsigned on aarch64 Linux and signed on every other supported target.
-- `const char*` is `Str`, and so are `char const*` and `const char* const`. Every other pointer is `Ptr` (`char*`, `unsigned char*`, `void*`, `char**`, `T*`), so a non-const `char*` in `extern` is an opaque pointer in both directions (DOCS 12). To get a copied string back, declare the function with `const char*`, e.g. `const char* getenv(const char*)`; this is ABI-identical.
+- `const char*` is `Str`, and so are `char const*` and `const char* const`. Every other pointer is `Ptr` (`char*`, `unsigned char*`, `void*`, `char**`, `T*`), so a non-const `char*` is never text: a result is a typed pointer to its bytes (16.8), a parameter a buffer (a native pointer, `null` or a list). To get a copied string back, declare the function with `const char*`, e.g. `const char* getenv(const char*)`; this is ABI-identical.
 - `non_null` is set only for the compiled-block string parameters of 15.3 (`std::string`, `&str`, `String`); `const char*` takes `null` as NULL.
 
 ### 16.5 Argument conversion (V2 → C)
@@ -2452,6 +2496,7 @@ A **native pointer handle** is a `Value::Handle(Rc<HandleRef>)` whose session is
 - Dropping a handle sends nothing: V2 never frees native memory.
 - `.attr` (read or set), calls and method calls, indexing (read or set), `len` and iteration raise `TypeError: native pointers support no operations — pass them to extern functions`; an operator's TypeError gets the same words as its hint. `to_v2(h)` is `MarshalError: to_v2() can't convert a native pointer (void*): it isn't data; pass it to extern functions`, and passing one to py or js code (a block arg, a call's argument) `MarshalError: cannot pass a native pointer (void*) to py code; native pointers go only to extern functions`. Messages that would suggest a block or `to_v2` for a handle say what is true for a native pointer: `int(p)`, `float(p)` and `${p:.2f}` get the hint `native pointers support no operations — pass them to extern functions`; `json_stringify` says `cannot convert handle to JSON (native pointers support no operations — pass them to extern functions; a native pointer isn't data)`; a block that names one gets the hint `'p' is a native pointer, and native pointers go only to extern functions, not to blocks`, and `@import { p } from v2` in a block is `ImportError: 'p' is a native pointer, not a function: native pointers go only to extern functions`.
 - Any native handle fits any `Ptr` parameter. There is no pointee check, because `void*` round trips need that.
+- A native pointer to a type V2 knows is **typed** (`HandleRef.pointee`, 16.8): field and item reads and writes go to memory instead of the TypeError above; everything else on it is as for any native pointer.
 
 ### 16.7 The call path (`ffi/call.rs`)
 
@@ -2474,6 +2519,38 @@ A **native pointer handle** is a `Value::Handle(Rc<HandleRef>)` whose session is
 5. Handle the error slot (15.4), convert the return value (16.6), then re-raise a pending panic or exit (15.9).
 
 In-process calls have no timeout (`call_timeout` cannot interrupt a thread running native code) and no crash guard: a fault ends the process with the OS status (DOCS 11.7, 16). Ctrl+C during a long native call ends the process with 130 through 6.5's interrupt path. A library that calls `exit()` ends the process without V2's shutdown; workers then see EOF on stdin, and the kill-on-close Job Objects or `PR_SET_PDEATHSIG` end the other children (8.3).
+
+### 16.8 Structs, lists for pointers, typed pointers (`ffi/mem.rs`)
+
+`CTy` is the whole C type the parser reads beside each `CType`. A **struct**'s fields are laid out as C does on every 64-bit target V2 supports (`StructDef::new`): each at a multiple of its alignment (a number's size; 8 for a pointer; a struct's largest field's; an array's item's), the size rounded up to the struct's alignment. libffi gets the same as `Type::structure`, an array field as that many items (`call::ffi_type_c`).
+
+A NativeFn whose signature has a struct by value, a pointer to a type V2 knows (a number, a bool, a pointer, a struct: `mem::knowable`), a function pointer or `...` (`NativeFn.rich`) goes through `call::call_rich`; any other through 16.7's paths, unchanged. There, a call keeps a `mem::Keep` until it returns: its strings, zeroed 8-byte-aligned buffers, and what to copy back.
+- **V2 → C** (`mem::write`, `mem::pointer_arg`): a struct takes a dict with exactly its fields (`MarshalError: … the dict has no 'y', a field of struct point`, `… struct point has no field 'z'`; a field's own error is prefixed `field 'x': `); a `char name[N]` field a `str` of at most N-1 bytes; another array field a list of exactly N. A pointer takes `null`, a native pointer, a function for a function pointer (16.9), a `str` for `char*`/`const char*` (a copy in `Keep`), a **list** for a pointer to a knowable type (its items copied into a buffer; `item 1: expected an int, got str`), a **dict** for a pointer to a struct. A list or a dict is copied back after the call (`mem::write_back`: each item read again, a dict's fields set), unless the pointer points at `const`. A pointer C left at the copy of a list or dict passed in (`Keep.made`, by the copy's address) reads back as that list or dict, itself copied back unless that pointer points at `const`, each copy once per call: `int**` given `[[1, 2], [3, 4]]` keeps its inner lists, never pointers into memory gone with the call. The buffers go after that, so a `char*` C left pointing into the call's own memory (`strtol`'s `end`) is read before it goes. Outside a call's argument (a field written through a pointer, a callback's result) there is no `Keep`: a `str`, a list or a dict there is `V2 can't store a str through a pointer: its copy would outlive the call; store a native pointer`.
+- **C → V2** (`mem::read`): numbers as 16.6; a `char*` or `const char*` (plain `char`) as a copied `str`, NULL `null`; a `char[N]` up to its first NUL; another array as a list; a struct as a dict; a function pointer that is one of V2's callbacks as its V2 function (`callback::function_at`); another pointer as a native pointer, typed when its pointee is knowable (`mem::pointer_value`; through a `Later`, once its struct is read).
+- A result: a struct by value through `call_return_into`; a pointer to a knowable type is a typed native pointer named by the declared spelling, a `char*` one too (`p[i]` reads its bytes as ints; only a `const char*` result is copied as text, 16.6). A struct without fields can't be passed by value (libffi has no such type): 16.3 refuses it.
+- **Typed pointers** (`HandleRef.pointee`; `handles.rs` checks it before 16.6's TypeError): `p.f` and `p.f = v` read and write field `f` of the struct it points at (`TypeError: struct point has no field 'z'` with 5.9's did-you-mean; on a pointer to a non-struct `TypeError: int* points at int, which has no fields: read it with p[0]`); `p[i]` and `p[i] = v` the `i`th item at `p + i * size` (an int index, negative included: `TypeError: a pointer's index must be an int, got str`; a struct item is read as a dict). Conversion failures are `MarshalError: struct point*.x: 3000000000 does not fit in int (…)`. Nothing is checked: a pointer is trusted as the declaration says (DOCS 16).
+
+### 16.9 Callbacks (`ffi/callback.rs`)
+
+A parameter `T (*f)(…)` (or a function-typed one, or a typedef of either) takes any V2 function or callable handle: `callback::make` builds a libffi closure for it with the signature's `Cif`, once per function and signature: two declarations of the same signature (the result, the parameters' `CTy`s, `...`) share one (`MADE`), so a library sees one pointer per V2 function and can compare it. It leaks the closure, its `Cif` and a clone of the function: a library may keep the pointer and call it in any later call (DOCS 12.3). `FUNCS` maps each closure's code back to its function (16.8). A callback can't return a struct by value or take `...`, and its result is a type 16.6 converts (16.3, at parse time).
+
+The closure's `trampoline` runs under `catch_unwind` (a panic is handed to `build::pend_panic` and resumed when the native call returns, as 15.9's are):
+1. It needs the interpreter: `build::active()`, set by `native_call_scope` around every call through `call_rich` (a callback may come in a struct's field or a list's item, made while the arguments are converted), and around every `extern` call once any closure exists (`callback::any`). On another thread, or with no native call running, it writes `v2: a C library called a V2 callback from another thread, or while V2 wasn't calling it: …` to stderr and aborts: V2 can't run there.
+2. If a callback raised already during this call, it returns 0 at once.
+3. Its arguments are read as 16.8's C → V2 (`a callback's argument 2: …` is a MarshalError); the function is called (`call_value`, at the native call's place, one level of 9.7's depth); V2's output is flushed and C's due again (16.7); the result is written as V2 → C without `Keep` into libffi's slot, a small integer widened to the full slot (`a callback's result: expected an int, got str`).
+4. An error, or `exit(n)`'s `Flow::Exit`, is kept (`PENDING`, the first only) and C gets 0. `call_native` raises it once the native call returns, before its own result (`callback::take_pending`).
+
+### 16.10 Variadic functions
+
+`Sig.variadic`: a declaration ending in `...` takes at least its parameters (`ArityError: printf() takes at least 1 argument (0 given)`). Each extra argument is converted by its V2 type, as C's default promotions expect: `int` → `long long`, `float` → `double`, `bool` → `int`, `str` → a `const char*` copy, `null` and native pointers → pointers; anything else `MarshalError: argument 2 (...) of 'printf': expected an int, a float, a bool, a str, null or a native pointer, got list`. The `Cif` is built per call (`Cif::new_variadic`, the fixed count first).
+
+### 16.11 Headers (`ffi/header.rs`)
+
+The parser requires `as` on an `extern` with `#include` (`SyntaxError: an extern with #include needs a name for the header's functions`, `hint: write extern "lib" as name { … } and call them as name.function(…)`): a header declares many names that neither the parser nor `v2 check` sees, which in the scope would shadow the program's names and the builtins unseen. At the first reach of such a body (16.1), `Interp::read_headers`:
+1. Resolves the `c` engine (15.7); without it, `FFILoadError: cannot read the headers without a C compiler: …` at the first `#include`, `hint: install gcc or clang (v2 doctor shows what V2 finds), or write the declarations in the body`.
+2. Runs `<cc> -E -x c -I <the .v2 file's folder> -` in that folder (so its `"local.h"` comes first, whatever the current folder) with the body's preprocessor lines as input and `LC_ALL=C`. A failure is `FFILoadError: cannot read the headers: <the compiler's error message>` at the first `#include`; a missing file adds `hint: install the library's development files (on Debian and Ubuntu its -dev package, as in libsqlite3-dev), or write the declarations in the body`.
+3. Keeps the output in `<cache root>/headers/<sha256 of the command and input>.i` (15.6's root): `v2-header 1`, a `<size> <mtime> <path>` line per file its line markers name (a relative one from the `.v2` file's folder), `--`, the text. A later run reuses it while every file listed is unchanged; a cache that can't be written costs only the next run.
+4. Reads the text in header mode (16.3), then the body in `extern` mode with the headers' typedefs and structs (`cdecl::parse_with_header`). Every header function whose symbol the library has is bound, the others left out; a body declaration of the same name replaces the header's (keeping its `__asm__` symbol), and the body's own missing symbols are 16.1's error.
 
 ---
 

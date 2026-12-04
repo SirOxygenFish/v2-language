@@ -9,7 +9,7 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 5 (finishing V2 on Linux) started 2026-12-04. Phases 2 and 4 are done on Linux, Phase 3 everywhere |
-| **Next task** | 5.5 (`extern`: structs, out-parameters, callbacks, variadic functions, `#include`). The platform step of Phases 2 and 4 waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
+| **Next task** | 5.6 (compiled blocks: lists, dicts and callbacks as parameters; Cargo crates). The platform step of Phases 2 and 4 waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
 | **Last update** | 2026-12-04: Phase 5 planned (progress log) |
 
 ## Rules
@@ -556,8 +556,22 @@ milestone starts with its DOCS and INTERNALS text; what users see goes to me fir
   followed, and a method call didn't follow what a field read did
 
 ### 5.5 `extern`: structs, out-parameters, callbacks, variadic functions, `#include`
-- [ ] Structs by value and by pointer, out-parameters, V2 functions as C callbacks, variadic
+- [x] Structs by value and by pointer, out-parameters, V2 functions as C callbacks, variadic
       functions, and declarations read from a header (DOCS 12, ch. 16)
+- **Done 2026-12-04:** structs as dicts, lists for pointers (copied back unless `const`), typed
+  pointers (`p.field`, `p[i]`), callbacks as libffi closures kept for the run, `...` by V2 type,
+  `#include` through the `@c` compiler, cached (§16.8-16.11). The review (two finders, a refuter
+  each) confirmed 18 of 19, all fixed with tests: a struct without fields by value crashed
+  (exit 101); a function in a struct's field or a list's item aborted as the run's first
+  callback; lists inside a list became pointers into freed memory; one V2 function got two C
+  pointers from two declarations; a struct pointing at itself or at a later one was untyped;
+  `const` through a typedef and `const char* out[]` were read wrong; packed, aligned and
+  `#pragma pack` layouts and enums past 32 bits or with C23's type were laid out wrong (now
+  refused, or sized as C does); a header's `__asm__` symbol on a second declaration
+  (`__isoc23_strtol`), `__extension__ typedef` and a header's own `typedef long LONG` were
+  missed; `"local.h"` was looked for in the current folder first; a typedef of a refused type
+  and a callback's result got the wrong or a late message; a malformed MarshalError. A header's
+  names now need `as` (they shadowed names unseen, and `v2 check` couldn't see them)
 
 ### 5.6 Compiled blocks: lists, dicts and callbacks as parameters; Cargo crates
 - [ ] Lists, dicts and callbacks as direct parameters of compiled functions; Cargo crates in
@@ -698,3 +712,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-03 | Phase 4.4, first round. The walker's other call paths (named arguments, defaults, `call_value`'s callbacks) run a compiled body that loops in a window holding the frame's values, moved back before the walker leaves the frame; a short body stays walked (moving its values cost more: calls 237 → 265 ms when every body went). Two more store-forwarding stalls gone: a value returned out of the dispatch loop to the walker, and an int written to an outer frame (a tiny function reading and writing a module variable: 1.42G → 1.09G cycles, the walker's 1.16G). Benchmarks in 4.4's box: function code 2-3.6x faster, top-level loops unchanged (4.5's), lists 1-2% slower; peak memory the same or lower. No difference on every test file and 2,500 generated programs, both ways |
 | 2026-12-03 | Phase 4.4 and 4.5. Loop regions: a `while` or `for` the walker reaches (the top level's, or in a function it runs) whose loop needs no heap frame compiles once as a region, its scopes in registers and the frame it is in its outer frame; a `return` in it leaves as the walker's. `op=` on an outer name takes the walker's fast path (an int in place) or does what `compound_slot` does natively (the old value, the right side, the store), where it first ran the statement on the walker with lent scopes: that had made `while` 1.5x slower than the walker. Calls with named arguments keep them in registers and go straight into the parameters on `direct_call_named`'s path (gathering them in vectors had made `calls` 1.2x slower). More store-forwarding stalls gone: an int written over an int in a frame, a value returned to the walker. Every benchmark is now faster than before Phase 4 (numbers in 4.4's box); peak memory the same or lower. Checked: the unit test (every loop compiles as a region too); every test file and 12,000 generated programs (2,800 logging release order) agree both ways. Review of 4.4 and 4.5 (two finders, a refuter each; about 12,700 programs of their own, collector pacing included): no behavior difference; one confirmed finding, INTERNALS 5.12's text on `op=` left stale, fixed. A finder noticed, in the walker alone, that when a collection fires can vary between runs when handles sit in remembered frames (counted once by address); not a Phase 4 matter, noted |
 | 2026-12-04 | Phase 5 planned with my answers: the DOCS examples checked by hand, a short README, `#!` lines, `v2 check` finding undeclared names, static members of imported classes, `extern` structs, out-parameters, callbacks, variadic functions and headers, lists, dicts, callbacks and Cargo crates for compiled blocks, narrower closure capture and compiled closures, Lua's adapter built in. Dropped: standard library additions (a block exports what is missing). Later: the other run engines' adapters, more speed. The platform step and v0.1.0 wait for my idea and my go |
+| 2026-12-04 | 5.5: `extern` reaches structs, pointers to lists and dicts, typed pointers, callbacks, variadic functions and headers (DOCS 12.1-12.5, §16.8-16.11). The review's 18 confirmed findings are in its box, each fixed with a test; the reviewers' programs fail on the pre-fix binary. Checked by hand against real libraries: SQLite through `#include <sqlite3.h>` (DOCS 12.5), and glibc's `stdlib.h` (strtol bound to `__isoc23_strtol`, so `0b101` reads as 5; `lldiv`). Linux: 383 unit, 215 CLI tests and the `.v2` files pass but packages.v2 (Node 24) |

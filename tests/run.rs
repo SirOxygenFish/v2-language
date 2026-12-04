@@ -9469,6 +9469,211 @@ fn build_library(source: &str, out: &Path) -> bool {
 
 #[cfg(unix)]
 #[test]
+fn extern_reaches_structs_pointers_callbacks_and_headers() {
+    // DOCS 12.1-12.5 against a library of my own: structs by value with nested structs and
+    // arrays, a pointer to one copied back, a typed pointer's fields written in place, a callback
+    // the library keeps and calls in a later call, `...`, then the same through `#include` of its
+    // header, a second run reading the header from the cache.
+    const HEADER: &str = "typedef struct { double x, y; } point;
+typedef struct { point corner; double size[2]; char name[16]; int tags[3]; } rect;
+typedef int (*visit)(int i, const char* what);
+double area(rect r);
+rect grow(rect r, double by);
+void move_by(rect* r, point by);
+rect* kept_rect(void);
+const char* name_of(const rect* r);
+void keep(visit f);
+int run_kept(int n);
+long long total(int n, ...);
+point mid(point a, point b);
+#define SHAPES_VERSION 2
+";
+    const SOURCE: &str = r#"#include <stdarg.h>
+#include <string.h>
+#include "shapes.h"
+double area(rect r) { return r.size[0] * r.size[1]; }
+rect grow(rect r, double by) { r.size[0] += by; r.size[1] += by; strcat(r.name, "+"); r.tags[2] += 1; return r; }
+void move_by(rect* r, point by) { r->corner.x += by.x; r->corner.y += by.y; }
+static rect kept = {{1, 2}, {3, 4}, "kept", {7, 8, 9}};
+rect* kept_rect(void) { return &kept; }
+const char* name_of(const rect* r) { return r->name; }
+static visit saved;
+void keep(visit f) { saved = f; }
+int run_kept(int n) { int t = 0; for (int i = 0; i < n; i++) t += saved(i, "tick"); return t; }
+long long total(int n, ...) { va_list ap; va_start(ap, n); long long t = 0; for (int i = 0; i < n; i++) t += va_arg(ap, long long); va_end(ap); return t; }
+point mid(point a, point b) { point m = {(a.x + b.x) / 2, (a.y + b.y) / 2}; return m; }
+"#;
+    const USE: &str = r#"let r = {corner: {x: 0.0, y: 0.0}, size: [2.0, 3.0], name: "box", tags: [1, 2, 3]}
+print(sh.area(r))
+let g = sh.grow(r, 1.0)
+print(g.size, g.name, g.tags, r.size)
+sh.move_by(r, {x: 1.5, y: -2.0})
+print(r.corner)
+let k = sh.kept_rect()
+print(k.name, k.size, k.tags, k.corner.x)
+k.name = "changed"
+k.tags = [4, 5, 6]
+print(sh.name_of(k), k.tags)
+let log = []
+sh.keep(func(i, what) {
+    log.push(f"${what} ${i}")
+    return i * 10
+})
+print(sh.run_kept(3), log)
+print(sh.total(3, 1, 2, 39), sh.mid({x: 0.0, y: 0.0}, {x: 4.0, y: 2.0}))
+"#;
+    const WANT: &str = "6.0
+[3.0, 4.0] box+ [1, 2, 4] [2.0, 3.0]
+{\"x\": 1.5, \"y\": -2.0}
+kept [3.0, 4.0] [7, 8, 9] 1.0
+changed [4, 5, 6]
+30 [\"tick 0\", \"tick 1\", \"tick 2\"]
+42 {\"x\": 2.0, \"y\": 1.0}
+";
+    let home = TempHome::new();
+    std::fs::write(home.0.join("shapes.h"), HEADER).unwrap();
+    let ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    if !build_library(SOURCE, &home.0.join(format!("libshapes.{ext}"))) {
+        return;
+    }
+    let decls: String = HEADER.lines().filter(|l| !l.starts_with('#')).map(|l| format!("    {l}\n")).collect();
+    std::fs::write(home.0.join("body.v2"), format!("extern \"shapes\" as sh {{\n{decls}}}\n{USE}")).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["body.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), WANT), "{stderr}");
+    std::fs::write(home.0.join("header.v2"), format!("extern \"shapes\" as sh {{\n    #include \"shapes.h\"\n}}\n{USE}")).unwrap();
+    for run in ["first", "cached"] {
+        let (code, stdout, stderr) = run_in_home(&home.0, &["header.v2"], &[]);
+        assert_eq!((code, stdout.as_str()), (Some(0), WANT), "{run}: {stderr}");
+    }
+    let cached = std::fs::read_dir(home.0.join(".v2/cache/build/headers")).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(cached, 1, "the preprocessed header is kept");
+    // A header that isn't there: the preprocessor's word for it, at the #include, with a hint.
+    std::fs::write(home.0.join("missing.v2"), "extern \"shapes\" as sh {\n    #include <no_such_header_v2.h>\n}\n").unwrap();
+    let (code, _, stderr) = run_in_home(&home.0, &["missing.v2"], &[]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("missing.v2:2:5: FFILoadError: cannot read the headers: no_such_header_v2.h: No such file or directory"), "{stderr}");
+    assert!(stderr.contains("hint: install the library's development files"), "{stderr}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn extern_follows_c_through_tricky_declarations() {
+    // The 5.5 review's cases against a library of my own, its header read with the current folder
+    // elsewhere (where a decoy header of the same name is): functions in a struct's field and in
+    // a list as the run's first callbacks, read back as themselves; lists of lists copied back in
+    // place; one C pointer per V2 function across declarations; a list walked through a struct
+    // that points at itself; const through a typedef; an array parameter of pointers; an enum
+    // past 32 bits; a header's own `typedef long LONG`; `__extension__ typedef`; an `__asm__`
+    // label on a second declaration.
+    const HEADER: &str = "struct ops { int (*twice)(int); int base; };
+int run_ops(struct ops o, int x);
+int run_all(int (**fs)(int), int n, int x);
+int sum_rows(int** rows, int n, int m);
+void fill_rows(int** rows, int n, int m);
+void add_listener(void (*f)(int));
+int remove_listener(void (*f)(int));
+void fire(int e);
+struct node { int v; struct node* next; };
+struct node* head(void);
+int sum_list(const struct node* n);
+typedef const double cdouble;
+double sum_d(cdouble* xs, int n);
+void get_names(const char* out[], int n);
+enum big { BIG_A = 0, BIG_B = 0x100000000 };
+struct brec { char c; enum big b; };
+struct brec mk_brec(void);
+typedef long LONG;
+LONG big_long(void);
+__extension__ typedef struct { long long quot; long long rem; } pair_t;
+pair_t make_pair(long long a, long long b);
+int second(void);
+int second(void) __asm__(\"second_impl\");
+";
+    const SOURCE: &str = r#"#include "tricky.h"
+int run_ops(struct ops o, int x) { return o.twice(x) + o.base; }
+int run_all(int (**fs)(int), int n, int x) { int t = 0; for (int i = 0; i < n; i++) t += fs[i](x); return t; }
+int sum_rows(int** rows, int n, int m) { int s = 0; for (int i = 0; i < n; i++) for (int j = 0; j < m; j++) s += rows[i][j]; return s; }
+void fill_rows(int** rows, int n, int m) { for (int i = 0; i < n; i++) for (int j = 0; j < m; j++) rows[i][j] = i; }
+static void (*listeners[8])(int);
+static int n_listeners;
+void add_listener(void (*f)(int)) { listeners[n_listeners++] = f; }
+int remove_listener(void (*f)(int)) { for (int i = 0; i < n_listeners; i++) if (listeners[i] == f) { listeners[i] = listeners[--n_listeners]; return 1; } return 0; }
+void fire(int e) { for (int i = 0; i < n_listeners; i++) listeners[i](e); }
+static struct node n3 = {3, 0}, n2 = {2, &n3}, n1 = {1, &n2};
+struct node* head(void) { return &n1; }
+int sum_list(const struct node* n) { int t = 0; for (; n; n = n->next) t += n->v; return t; }
+double sum_d(cdouble* xs, int n) { double s = 0; for (int i = 0; i < n; i++) s += xs[i]; return s; }
+void get_names(const char* out[], int n) { const char* names[] = {"ada", "grace"}; for (int i = 0; i < n && i < 2; i++) out[i] = names[i]; }
+struct brec mk_brec(void) { struct brec r = {'c', BIG_B}; return r; }
+LONG big_long(void) { return 1099511627776L; }
+pair_t make_pair(long long a, long long b) { pair_t p = {a, b}; return p; }
+int second(void) { return 2; }
+"#;
+    const USE: &str = r#"extern "tricky" as t {
+    #include "tricky.h"
+}
+print(t.run_ops({twice: func(x) => x * 2, base: 10}, 50))
+let fs = [func(x) => x + 1, func(x) => x * 3]
+print(t.run_all(fs, 2, 5), fs[0](1))
+let rows = [[1, 2], [3, 4]]
+print(t.sum_rows(rows, 2, 2), rows)
+print(t.sum_rows(rows, 2, 2))
+t.fill_rows(rows, 2, 2)
+print(rows)
+extern "tricky" as again {
+    void add_listener(void (*listener)(int));
+}
+let heard = []
+let on = func(e) { heard.push(e) }
+again.add_listener(on)
+t.fire(1)
+print(t.remove_listener(on))
+t.fire(2)
+print(heard)
+let n = t.head()
+let total = 0
+while n != null {
+    total += n.v
+    n = n.next
+}
+print(total, t.sum_list({v: 1, next: {v: 2, next: null}}))
+let xs = [1, 2]
+print(t.sum_d(xs, 2), xs)
+let names = [null, null]
+t.get_names(names, 2)
+print(names)
+print(t.mk_brec(), t.big_long(), t.make_pair(3, 4), t.second())
+"#;
+    const WANT: &str = "110
+21 2
+10 [[1, 2], [3, 4]]
+10
+[[0, 0], [1, 1]]
+1
+[1]
+6 3
+3.0 [1, 2]
+[\"ada\", \"grace\"]
+{\"c\": 99, \"b\": 4294967296} 1099511627776 {\"quot\": 3, \"rem\": 4} 2
+";
+    let home = TempHome::new();
+    let proj = home.0.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("tricky.h"), HEADER).unwrap();
+    if !build_library(SOURCE, &proj.join("libtricky.so")) {
+        return;
+    }
+    // The current folder (the home) has its own tricky.h: the script's folder's is the one read.
+    std::fs::write(home.0.join("tricky.h"), "int decoy(void);\n").unwrap();
+    std::fs::write(proj.join("main.v2"), USE).unwrap();
+    for run in ["first", "cached"] {
+        let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
+        assert_eq!((code, stdout.as_str()), (Some(0), WANT), "{run}: {stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn extern_finds_libraries_next_to_the_script_and_by_path() {
     // 16.2: a bare name in the script's folder (with the cwd elsewhere), a path relative to the
     // script, and on Linux the highest-versioned file when only versioned ones are there. Also

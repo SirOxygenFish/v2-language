@@ -2073,11 +2073,13 @@ win.MessageBoxA(null, "Hello from V2", "V2", 0)
   - A path (`"./native/libfoo.so"`) is used as given (relative to the `.v2` file).
   - Search order: the `.v2` file's folder, then the system's normal search. On Windows that
     includes `PATH` but never the current folder, so a downloaded folder can't slip in a fake DLL.
-- **Types:** the same scalar types as compiled blocks (11.2), plus pointers:
+- **Types:** the same scalar types as compiled blocks (11.2), plus pointers, structs and function
+  pointers:
   - `const char*` parameters take a V2 `str` (converted to a NUL-terminated copy for the
     duration of the call) or `null`; a returned `const char*` is copied into a `str`.
-  - Any other pointer (`void*`, `FILE*`, `sqlite3*`, and also non-const `char*`) is an **opaque
-    handle**: you get it from one function and pass it to another. `null` is the NULL pointer.
+  - A pointer you get from one function and pass to another (`void*`, `FILE*`, `sqlite3*`) is a
+    **native pointer**: V2 keeps it as it is. `null` is the NULL pointer. A pointer to a type V2
+    knows does more ([12.2](#122-pointers-out-parameters-and-arrays)).
 - Positional arguments only. Like compiled code, `extern` functions run inside the V2 process, so
   `call_timeout` doesn't apply to them ([14](#14-project-file-v2toml)).
 
@@ -2088,17 +2090,132 @@ extern "sqlite3" as sq {
 print(sq.sqlite3_libversion())    // 3.45.1
 ```
 
-Not supported: structs, callbacks (function pointers), variadic functions like `printf`, and
-reading C headers directly with `#include`. Wrap those in a small `@c` block instead.
-
 `extern` is trusted: a wrong declaration can crash the program. See
 [chapter 16](#16-security-and-trust).
 
+### 12.1 Structs
+
+Declare a struct in the body as C does; a function that takes or returns one by value takes or
+gives a dict with its fields:
+
+```v2
+extern "c" as c {
+    struct div_t { int quot; int rem; };
+    struct div_t div(int numer, int denom);
+}
+print(c.div(17, 5))               // {"quot": 3, "rem": 2}
+```
+
+- A dict passed for a struct must have exactly its fields: a missing or extra key is a
+  `MarshalError` that names it. Field types are the parameter types above, structs included.
+- A `char name[32]` field is a `str` (at most 31 bytes); any other array field, `int xs[4]`, a
+  list of exactly that many items.
+- `typedef` works as in C: `typedef struct { int x; int y; } point;`, then `point`. An enum is
+  the integer type C gives it (an `int` while its values fit).
+- Unions, bitfields and packed or aligned layouts (`__attribute__((packed))`, `#pragma pack`) are
+  refused; behind a pointer, a struct V2 doesn't know the fields of is a native pointer as
+  before.
+
+### 12.2 Pointers: out-parameters and arrays
+
+For a pointer to a type V2 knows (a number, a pointer, a struct), you can pass a **list**: V2
+copies its items into a C array for the call, and C's values back into the list after it, unless
+the pointer is `const`. One item makes an out-parameter, several an array; a dict passed for a
+pointer to a struct is updated the same way, and so are lists and dicts inside them (a list of
+lists for `int**`). The C copy lives only during the call: a pointer into it that C returns or
+keeps is no good afterwards.
+
+```v2
+extern "c" as c {
+    long strtol(const char* text, char** end, int base);
+}
+let end = [null]
+print(c.strtol("42 apples", end, 10), end[0])    // 42  apples
+```
+
+A pointer C gives you to a type V2 knows is a **typed pointer**: read and write a struct's fields
+with `p.field`, and items with `p[i]` (`p[0]` is what it points at). A struct can point at
+itself, so `n = n.next` walks a linked list. Reading a `char*` this way, through a field, an item
+or a callback's argument, gives a `str` (or `null`).
+
+```v2
+extern "c" as c {
+    struct lconv { char* decimal_point; char* thousands_sep; };
+    struct lconv* localeconv(void);
+}
+print(c.localeconv().decimal_point)   // .
+```
+
+V2 can't check a pointer: reading past the end of what it points at, or through a pointer the
+library has freed, can crash the program, as in C. V2 never frees memory C gives it.
+
+### 12.3 Callbacks
+
+A parameter declared as a function pointer takes a V2 function. C calls it with its arguments
+converted as for a typed pointer, and gets back its result converted to the declared type:
+
+```v2
+extern "c" as c {
+    void qsort(int* items, size_t count, size_t size, int (*compare)(const int*, const int*));
+}
+let xs = [5, 3, 9, 1]
+c.qsort(xs, len(xs), 4, func(a, b) => a[0] - b[0])
+print(xs)                         // [1, 3, 5, 9]
+```
+
+- A callback stays valid for the rest of the run, so a library may keep it and call it from a
+  later call. V2 makes one C function per V2 function, whatever declaration passes it, so a
+  library that compares pointers (`remove_listener(f)` after `add_listener(f)`) finds it, and
+  reading it back (a struct's field, a list's item) gives the V2 function again.
+- An error in it can't travel through C: C gets `0` (or NULL), the callback isn't called again
+  during that call, and the error is raised when the call returns. The same for `exit(n)`.
+- It runs on V2's thread, while V2 is in a call to that library. A call from another thread
+  (a library's worker thread, a signal handler) stops the program with a message.
+
+### 12.4 Variadic functions
+
+A declaration ending in `...` takes extra arguments, each converted by its V2 type: an `int` as a
+`long long` (so `%lld`), a `float` as a `double`, a `bool` as an `int`, a `str` as a `const char*`,
+`null` and native pointers as pointers.
+
+```v2
+extern "c" {
+    int printf(const char* format, ...);
+}
+printf("%s has %lld items\n", "cart", 3)
+```
+
+### 12.5 Reading a header
+
+`#include` lines in the body read the declarations from C headers, as a C compiler does:
+
+```v2
+extern "sqlite3" as sq {
+    #include <sqlite3.h>
+}
+let db = [null]
+sq.sqlite3_open(":memory:", db)
+sq.sqlite3_exec(db[0], "select 6 * 7", func(data, n, values, names) {
+    print(names[0], values[0])    // 6 * 7 42
+    return 0
+}, null, null)
+```
+
+- An `extern` with `#include` needs `as name`: a header declares many names (a system one,
+  hundreds), so they go under `name.` rather than into your scope.
+- V2 runs the header through the C compiler it uses for `@c` blocks (`gcc`, `clang` or `cc`,
+  [11](#11-compiled-blocks-c-c-rust)), with the `.v2` file's folder searched for `"local.h"`
+  headers (whatever the current folder), and keeps the result until a header changes.
+- Every function the headers declare that the library has is bound; one it doesn't have is left
+  out. Structs and typedefs come too. A declaration V2 can't read (a macro that only C can
+  expand, a union) is skipped; write it out in the body if you need it, where it wins.
+- Without a C compiler, the `extern` raises `FFILoadError`, which says so.
+
 ### Errors
 
-`FFILoadError` (library not found — the message lists every place V2 looked — or a declared
-function not in the library), `MarshalError` (argument or result doesn't fit), and a
-`SyntaxError` for a declaration V2 can't read.
+`FFILoadError` (library not found — the message lists every place V2 looked — a declared
+function not in the library, or a header that can't be read), `MarshalError` (an argument or
+result doesn't fit), and a `SyntaxError` for a declaration V2 can't read.
 
 ---
 

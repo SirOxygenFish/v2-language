@@ -1,0 +1,49 @@
+// exit: 3
+// A V2 function as a C callback (DOCS 12.3, INTERNALS 16.9): called with its arguments as typed
+// pointers, its result converted; an error in it is raised once the C call returns, and C's later
+// calls of it during that call get 0; so is exit(n).
+extern "c" as c {
+    void qsort(int* items, size_t count, size_t size, int (*compare)(const int*, const int*));
+}
+extern "c" as d {
+    void qsort(double* items, size_t count, size_t size, int (*compare)(const double*, const double*));
+}
+let xs = [5, 3, 9, 1]
+c.qsort(xs, len(xs), 4, func(a, b) => a[0] - b[0])
+print(xs)
+let calls = [0]
+func backwards(a, b) {
+    calls[0] += 1
+    return b[0] - a[0]
+}
+c.qsort(xs, len(xs), 4, backwards)
+c.qsort(xs, len(xs), 4, backwards)
+print(xs, calls[0] > 0)
+let ys = [2.5, -1.0, 2.25]
+d.qsort(ys, 3, 8, func(a, b) => a[0] < b[0] ? -1 : 1)
+print(ys)
+
+// An error: raised after the call, the callback not called again meanwhile.
+let seen = [0]
+try {
+    c.qsort([4, 3, 2, 1], 4, 4, func(a, b) {
+        seen[0] += 1
+        throw error("ValueError", "no comparing today")
+    })
+} catch (e) {
+    print(e.type, e.message, seen[0])
+}
+try {
+    c.qsort([2, 1], 2, 4, func(a, b) => "less")
+} catch (e) {
+    print(e.type, e.message)
+}
+try {
+    c.qsort([2, 1], 2, 4, 42)
+} catch (e) {
+    print(e.type, e.message)
+}
+c.qsort([2, 1], 2, 4, func(a, b) {
+    exit(3)
+})
+print("not reached")

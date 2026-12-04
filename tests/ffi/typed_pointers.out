@@ -1,0 +1,15 @@
+42  apples
+[0, 0, 3]
+0 [1, 2] [1, 2]
+{"x": 0, "y": 6}
+3 -4 {"x": 3, "y": -4} handle
+TypeError: struct point has no field 'z'
+TypeError: struct point has no field 'xx' — did you mean 'x'?
+MarshalError: struct point*.x: expected an int, got str
+MarshalError: struct point*.x: 3000000000 does not fit in int (-2147483648..2147483647)
+TypeError: a pointer's index must be an int, got str
+MarshalError: argument 1 ('items', int*) of 'memset': expected a native pointer, null or a list, got str
+MarshalError: argument 1 ('items', int*) of 'memset': item 1: expected an int, got str
+MarshalError: argument 1 ('p', struct point*) of 'memset': the dict has no 'y', a field of struct point
+MarshalError: argument 1 ('p', struct point*) of 'memset': struct point has no field 'z'
+MarshalError: argument 1 ('dst', char*) of 'strcpy': expected a native pointer or null, got int

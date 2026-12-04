@@ -1,0 +1,6 @@
+[1, 3, 5, 9]
+[9, 5, 3, 1] true
+[-1.0, 2.25, 2.5]
+ValueError no comparing today 1
+MarshalError a callback's result: expected an int, got str
+MarshalError argument 4 ('compare', int (*)(const int*, const int*)) of 'qsort': expected a native pointer, null or a function, got int

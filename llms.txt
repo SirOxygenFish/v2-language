@@ -372,8 +372,21 @@ c.free(p)
   system's (never the current folder on Windows); a path (`"./lib/libfoo.so"`) relative to the file.
 - Types: ints (range-checked: `MarshalError` when a value doesn't fit), `float`/`double`, `bool`,
   `const char*` (a `str` in, copied for the call; `null` is NULL; a returned one is copied into a
-  `str`), and any other pointer as an opaque handle (no operations, never freed by V2). Positional
-  arguments only. No structs, callbacks, variadic functions (`printf`) or `#include`.
+  `str`), and any other pointer as a native pointer (never freed by V2). Positional arguments only.
+- Structs: declare them in the body (`struct div_t { int quot; int rem; };`, `typedef` too); by
+  value they are dicts with exactly their fields. A pointer to a known type takes a list (or a dict
+  for a struct): copied in, and C's values copied back after the call unless `const`, so
+  `let db = [null]; sq.sqlite3_open(path, db)` leaves the pointer in `db[0]` (a list of lists
+  for `int**` too). A pointer C returns to a known type reads and writes as `p.field` and `p[i]`
+  (a struct may point at itself); a `char*` read so is a `str`. Unions, bitfields and packed or
+  aligned layouts are refused; an enum has the size C gives it.
+- Callbacks: a function-pointer parameter (`int (*cmp)(const int*, const int*)`) takes a V2
+  function, valid for the rest of the run, one C pointer per function (read back, it is the V2
+  function again); its errors are raised when the C call returns. A
+  declaration ending in `...` is variadic: extra ints go as `long long` (`%lld`), floats as
+  `double`, strs as `const char*`. `#include <sqlite3.h>` in the body (which then needs
+  `as name`) reads a header through the C compiler of `@c` blocks and binds every function the
+  library has.
 - Errors: `FFILoadError` (the library or a function isn't there; the message lists every place
   tried), `MarshalError`, and a `SyntaxError` for a declaration V2 can't read. A wrong declaration
   can crash the program: `extern` is trusted code, with no timeout.

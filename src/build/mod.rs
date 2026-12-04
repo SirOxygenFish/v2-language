@@ -492,7 +492,7 @@ impl Interp {
         argv.extend(tail.iter().map(|a| OsString::from(a.replace("{src}", gen.file).replace("{out}", name))));
         // Diagnostics in English, whatever the user's locale (15.7).
         let env = [(OsString::from("LC_ALL"), OsString::from("C"))];
-        let ran = crate::engines::process::run_captured_in(&argv, &tmp, &env, None);
+        let ran = crate::engines::process::run_captured_in(&argv, &tmp, &env, None, None);
         crate::engines::process::stop_if_interrupted();
         let done = match ran {
             Ok(d) => d,
@@ -879,6 +879,23 @@ fn host_call_inner(unit: u64, route: *const c_char, args: *const c_char) -> Resu
         Err(Flow::Error(e)) => Err(format!("{}: {}", crate::runtime::error::kind_text(&e), e.message)),
         Err(_) => Err("Error: the call ended early".into()),
     }
+}
+
+/// The interpreter a native call on this thread runs in, and that call's place (15.9): what an
+/// `extern` callback calls (16.9). `None` on another thread, or with no native call running.
+pub(crate) fn active() -> Option<(*mut Interp, Span)> {
+    let (it, at) = ACTIVE.try_with(|a| a.get()).ok()?;
+    if it.is_null() {
+        return None;
+    }
+    Some((it, at?))
+}
+
+/// A panic inside an `extern` callback (16.9): resumed once the native call returns, as a
+/// reverse call's is.
+pub(crate) fn pend_panic(payload: Box<dyn std::any::Any + Send>) {
+    let _ = PENDING_PANIC.try_with(|p| *p.borrow_mut() = Some(payload));
+    let _ = PENDING_ANY.try_with(|a| a.set(true));
 }
 
 unsafe extern "C" fn host_last_error() -> *const c_char {

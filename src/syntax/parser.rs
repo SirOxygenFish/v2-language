@@ -1311,9 +1311,17 @@ impl<'a> Parser<'a> {
                 None => d,
             }
         })?;
-        let decl_spans = parsed.iter().map(|(_, lo, hi)| self.sm.span(file, base + *lo as u32, base + *hi as u32)).collect();
-        let decls = parsed.into_iter().map(|(s, _, _)| s).collect();
-        Ok(Extern { lib, alias, decls, decl_spans, body_span: raw.text_span, natives: Default::default() })
+        // A header declares many names, which neither this parser nor `v2 check` sees: they go
+        // under a name (16.11).
+        if let (Some(line), None) = (parsed.preproc.first(), &alias) {
+            let lo = raw.text.find(line.as_str()).unwrap_or(0);
+            return Err(Diag::new("an extern with #include needs a name for the header's functions", at(lo, lo + line.len()))
+                .hint("write extern \"lib\" as name { … } and call them as name.function(…)"));
+        }
+        let decl_spans = parsed.sigs.iter().map(|(_, lo, hi)| self.sm.span(file, base + *lo as u32, base + *hi as u32)).collect();
+        let decls = parsed.sigs.into_iter().map(|(s, _, _)| s).collect();
+        let preproc = parsed.preproc.into_iter().map(Into::into).collect();
+        Ok(Extern { lib, alias, decls, decl_spans, preproc, body: raw.text.clone(), body_span: raw.text_span, natives: Default::default() })
     }
 
     // -- blocks -------------------------------------------------------------------------------
@@ -2056,7 +2064,10 @@ extern "m" as m { double cos(double x); }
         assert_eq!(err("@import { \"from\" } from py.x"), "quoted name 'from' needs an alias: \"from\" as NAME");
         assert_eq!(err("@import { from } from py.x"), "expected a name in the @import list, found keyword `from`");
         assert_eq!(err("@import stats as s"), "only a package selector (py.name, js.name) can be imported as a whole module");
-        assert_eq!(err("extern \"c\" { int printf(const char* f, ...); }"), "variadic functions (like printf) are not supported — wrap the call in a @c block");
+        assert_eq!(err("extern \"c\" { union u f(void); }"), "unions are not supported in extern: pass a pointer to one, or wrap the function in a @c block");
+        // A header's names go under `as` (16.11): neither the parser nor `v2 check` sees them.
+        assert_eq!(err("extern \"c\" {\n    #include <time.h>\n}"), "an extern with #include needs a name for the header's functions");
+        assert!(parse_str("extern \"c\" as c {\n    #include <time.h>\n}").is_ok());
         assert_eq!(err("@c fast {\n  @export { \"int f(...)\" }\n}"), "compiled blocks export functions by name");
         assert_eq!(err("@import { f } from \"odd name\""), "a block label can't be a string");
         assert_eq!(err("@import { f } from @py.\"odd name\""), "a block label can't be a string");

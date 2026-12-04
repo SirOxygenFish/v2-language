@@ -1766,8 +1766,8 @@ pub fn run_captured_as(
 }
 
 /// `run_captured` in the folder `cwd`, stdin null: a compiler in its build folder (15.7).
-pub fn run_captured_in(argv: &[OsString], cwd: &Path, env: &[(OsString, OsString)], limit: Option<Duration>) -> Result<Captured, SpawnError> {
-    run_captured_full(argv, None, Some(cwd), env, limit, None, false)
+pub fn run_captured_in(argv: &[OsString], cwd: &Path, env: &[(OsString, OsString)], limit: Option<Duration>, input: Option<Vec<u8>>) -> Result<Captured, SpawnError> {
+    run_captured_full(argv, None, Some(cwd), env, limit, input, false)
 }
 
 fn run_captured_full(

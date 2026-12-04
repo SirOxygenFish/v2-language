@@ -56,10 +56,24 @@ impl Interp {
                 return Err(self.raise(Flow::Error(Rc::new(err)), x.lib.span));
             }
         };
-        let mut found = Vec::with_capacity(x.decls.len());
+        let (header, decls, spans) = if x.preproc.is_empty() {
+            (Vec::new(), x.decls.clone(), x.decl_spans.clone())
+        } else {
+            self.read_headers(x)?
+        };
+        let mut found = Vec::with_capacity(decls.len() + header.len());
+        // A header's function the library doesn't have is left out; the body's own wins (16.11).
+        for sig in header {
+            if decls.iter().any(|d| d.name == sig.name) {
+                continue;
+            }
+            if let Some(code) = lib.symbol(sig.symbol()) {
+                found.push(Rc::new(NativeFn::new(lib, sig, code)));
+            }
+        }
         let mut missing: Vec<(&str, Span)> = Vec::new();
-        for (sig, at) in x.decls.iter().zip(&x.decl_spans) {
-            match lib.symbol(&sig.name) {
+        for (sig, at) in decls.iter().zip(&spans) {
+            match lib.symbol(sig.symbol()) {
                 Some(code) => found.push(Rc::new(NativeFn::new(lib, sig.clone(), code))),
                 None => missing.push((&sig.name, *at)),
             }
@@ -70,6 +84,44 @@ impl Interp {
             return Err(self.raise(Flow::Error(Rc::new(ErrorValue::new("FFILoadError", msg))), *at));
         }
         Ok(found)
+    }
+
+    /// A body with `#include` lines (16.11): the headers' functions, then the body's own with
+    /// their spans, read now that the headers are.
+    fn read_headers(&mut self, x: &Extern) -> Exec<(Vec<crate::ffi::types::Sig>, Vec<crate::ffi::types::Sig>, Vec<Span>)> {
+        let file = x.body_span.file;
+        let base = x.body_span.lo;
+        let at = |sm: &crate::syntax::span::SourceMap, lo: usize, hi: usize| sm.span(file, base + lo as u32, base + hi.max(lo + 1) as u32);
+        let first = x.body.find(&*x.preproc[0]).unwrap_or(0);
+        let include_at = at(&self.sm, first, first + x.preproc[0].len());
+        let fail_at = |it: &Self, message: String, hint: Option<String>, span: Span| {
+            let err = ErrorValue::new("FFILoadError", message);
+            if let Some(h) = hint {
+                let _ = err.hint.set(h.into());
+            }
+            it.raise(Flow::Error(Rc::new(err)), span)
+        };
+        let compiler = match self.registry.resolve_tag("c") {
+            Ok(engine) => engine.argv.clone(),
+            Err(Flow::Error(e)) => {
+                let hint = "install gcc or clang (v2 doctor shows what V2 finds), or write the declarations in the body".to_string();
+                return Err(fail_at(self, format!("cannot read the headers without a C compiler: {}", e.message), Some(hint), include_at));
+            }
+            Err(flow) => return Err(flow),
+        };
+        let script = &self.sm.file(file).path;
+        let dir = script.parent().unwrap_or(script).to_path_buf();
+        let text = match super::header::preprocess(&compiler, &x.preproc, &dir) {
+            Ok(t) => t,
+            Err((message, hint)) => return Err(fail_at(self, message, hint, include_at)),
+        };
+        match super::cdecl::parse_with_header(&text, &x.body) {
+            Ok((header, own)) => {
+                let spans = own.iter().map(|(_, lo, hi)| at(&self.sm, *lo, *hi)).collect();
+                Ok((header, own.into_iter().map(|(s, _, _)| s).collect(), spans))
+            }
+            Err(e) => Err(fail_at(self, e.message, None, at(&self.sm, e.lo, e.hi))),
+        }
     }
 
     /// A call of a native function (16.7 steps 2-4): what V2 printed goes out first, and the
@@ -84,9 +136,12 @@ impl Interp {
             return Err(self.raise(crate::engines::session::depth_error(), at));
         }
         self.xdepth += 1;
-        // Only a compiled library can call V2 back (15.9): an `extern` call needs no scope.
+        // A compiled library can call V2 back (15.9), and so can any library once it holds a
+        // callback (16.9), and a call whose arguments may make one; before that, an `extern`
+        // call needs no scope.
         let r = match &f.compiled {
             Some(c) => self.native_call_scope(Some(c.unit), at, || super::call::call_native(f, args, named)),
+            None if super::callback::any() || f.is_rich() => self.native_call_scope(None, at, || super::call::call_native(f, args, named)),
             None => Ok(super::call::call_native(f, args, named)),
         };
         self.xdepth -= 1;
@@ -99,6 +154,10 @@ impl Interp {
             self.out.flush_or_stop();
         }
 
+        // What a callback raised during the call (16.9).
+        if let Some(flow) = super::callback::take_pending() {
+            return Err(self.raise(flow, at));
+        }
         match r {
             Ok(v) => Ok(v),
             Err((flow, Some(line))) => Err(self.slot_raise(f, flow, line, at)),

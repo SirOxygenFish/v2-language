@@ -300,7 +300,11 @@ pub struct Extern {
     pub decls: Vec<Sig>,
     /// Span of each declaration, parallel to `decls` (for redeclaration checks).
     pub decl_spans: Vec<Span>,
-    #[allow(dead_code)] // for compiled blocks' heads (roadmap 2.3)
+    /// The body's preprocessor lines (`#include`, 16.11): then `decls` is empty, and the body is
+    /// read with the headers when the statement first runs.
+    pub preproc: Vec<Rc<str>>,
+    /// The body's text, for that.
+    pub body: Rc<str>,
     pub body_span: Span,
     /// The functions, once the first reach found them all (16.1).
     pub natives: std::cell::OnceCell<Rc<[Rc<crate::ffi::call::NativeFn>]>>,

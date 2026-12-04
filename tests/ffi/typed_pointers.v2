@@ -1,0 +1,53 @@
+// Pointers to types V2 knows (DOCS 12.2, INTERNALS 16.8): a list or a dict copied in and back,
+// unless the pointer is const; a returned pointer read and written as p.field and p[i].
+extern "c" as c {
+    struct point { int x; int y; };
+    long strtol(const char* text, char** end, int base);
+    void* memset(int* items, int value, size_t n);
+    int memcmp(const int* a, const int* b, size_t n);
+    void* calloc(size_t count, size_t size);
+    void free(void* p);
+    char* strcpy(char* dst, const char* src);
+}
+extern "c" as s {
+    struct point { int x; int y; };
+    void* memset(struct point* p, int value, size_t n);
+    struct point* calloc(size_t count, size_t size);
+}
+let end = [null]
+print(c.strtol("42 apples", end, 10), end[0])
+
+// Copied back after the call, unless const.
+let xs = [1, 2, 3]
+c.memset(xs, 0, 8)
+print(xs)
+let a = [1, 2]
+let b = [1, 2]
+print(c.memcmp(a, b, 8), a, b)
+let pt = {x: 5, y: 6}
+s.memset(pt, 0, 4)
+print(pt)
+
+// A pointer C returns: its fields and items, read and written.
+let p = s.calloc(1, 8)
+p.x = 3
+p.y = -4
+print(p.x, p.y, p[0], type(p))
+func show(f) {
+    try {
+        f()
+    } catch (e) {
+        print(e.type + ": " + e.message)
+    }
+}
+show(func() => p.z)
+show(func() => p.xx)
+show(func() { p.x = "no" })
+show(func() { p.x = 3000000000 })
+show(func() => p["0"])
+show(func() => c.memset("text", 0, 1))
+show(func() => c.memset([1, "two"], 0, 1))
+show(func() => s.memset({x: 1}, 0, 1))
+show(func() => s.memset({x: 1, y: 2, z: 3}, 0, 1))
+show(func() => c.strcpy(5, "x"))
+c.free(p)

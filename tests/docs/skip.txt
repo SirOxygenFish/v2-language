@@ -8,6 +8,8 @@
 9.2-1    needs pandas, which the CI matrix doesn't install
 12-1     opens a Windows message box (MessageBoxA); tests/ffi/libc_libm.v2 runs its extern "m" part
 12-2     needs SQLite's library, and prints its version, which differs from machine to machine
+12.4-1   Windows' C runtime (ucrtbase) exports no printf; tests/ffi/variadic.v2 runs printf on Linux and macOS
+12.5-1   needs SQLite's header (libsqlite3-dev), which the CI matrix doesn't install; tests/run.rs reads a header of its own
 13.1-1   needs R (Rscript) and Perl, which the CI matrix doesn't install; tests/custom/run covers run engines
 13.3-1   needs R and a Ruby adapter; tests/custom/define_engine covers define_engine
 17.2-1   needs pandas, which the CI matrix doesn't install

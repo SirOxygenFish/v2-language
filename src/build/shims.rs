@@ -91,6 +91,7 @@ fn c_type(t: CType) -> &'static str {
         CType::Str => "const char*",
         CType::OwnedStr => "char*",
         CType::Ptr => "void*",
+        CType::Struct => unreachable!("compiled exports take no struct by value (15.3)"),
     }
 }
 
@@ -307,7 +308,10 @@ mod tests {
             name: name.into(),
             ret,
             ret_spelling: "".into(),
-            params: params.iter().map(|&ty| Param { ty, spelling: "".into(), name: None, non_null: false, char_buffer: false }).collect(),
+            params: params.iter().map(|&ty| Param { ty, spelling: "".into(), name: None, non_null: false, char_buffer: false, c: crate::ffi::types::CTy::from_ctype(ty) }).collect(),
+            ret_c: crate::ffi::types::CTy::from_ctype(ret),
+            variadic: false,
+            link: None,
         }
     }
 

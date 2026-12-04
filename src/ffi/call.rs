@@ -5,10 +5,11 @@ use std::ffi::{c_void, CStr, CString};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use libffi::middle::{arg, Arg, Cif, CodePtr, Type};
+use libffi::middle::{arg, Arg, Cif, CodePtr, Ret, Type};
 
 use super::lib::LoadedLib;
-use super::types::{CType, Param, Sig};
+use super::mem::{knowable, Keep, WriteBack};
+use super::types::{CTy, CType, Param, Sig};
 use crate::engines::handles::HandleRef;
 use crate::runtime::error::{fail, Exec};
 use crate::runtime::value::Value;
@@ -23,6 +24,9 @@ pub struct NativeFn {
     cif: OnceCell<Cif>,
     /// A compiled block's export: its library's own `free` and `fflush` (15.4, 15.8).
     pub compiled: Option<Compiled>,
+    /// A struct, a typed pointer, a callback or `...` in the declaration: the call goes the way
+    /// that converts them (16.8-16.10), not the plain one.
+    rich: bool,
 }
 
 /// What a compiled block's library gives each of its exports (15.8).
@@ -59,12 +63,19 @@ impl std::fmt::Debug for NativeFn {
 
 impl NativeFn {
     pub fn new(lib: &'static LoadedLib, sig: Sig, code: *mut c_void) -> NativeFn {
-        NativeFn { lib, sig, code, cif: OnceCell::new(), compiled: None }
+        let rich = sig.variadic || sig.params.iter().any(rich_param) || rich_result(&sig);
+        NativeFn { lib, sig, code, cif: OnceCell::new(), compiled: None, rich }
     }
 
     /// A compiled block's export: its shim `__v2x_<name>` (15.4, 15.8).
     pub fn compiled(lib: &'static LoadedLib, sig: Sig, code: *mut c_void, compiled: Compiled) -> NativeFn {
-        NativeFn { lib, sig, code, cif: OnceCell::new(), compiled: Some(compiled) }
+        NativeFn { lib, sig, code, cif: OnceCell::new(), compiled: Some(compiled), rich: false }
+    }
+
+    /// A struct, a typed pointer, a callback or `...` (16.8-16.10): a call that may make a
+    /// callback, wherever its arguments hold one (a struct's field, a list's item).
+    pub fn is_rich(&self) -> bool {
+        self.rich
     }
 
     /// `<func cos (extern)>`, `<func hypot3 (c)>` (5.10).
@@ -257,11 +268,15 @@ enum Slot {
     F32(f32),
     F64(f64),
     Ptr(*const c_void),
+    /// A struct by value: the argument is the memory it is in (16.8).
+    Mem(*const u8),
 }
 
 impl Slot {
     fn arg(&self) -> Arg<'_> {
         match self {
+            // SAFETY: the struct's memory lives in the call's `Keep` until the call returns.
+            Slot::Mem(p) => arg(unsafe { &**p }),
             Slot::I8(x) => arg(x),
             Slot::U8(x) => arg(x),
             Slot::I16(x) => arg(x),
@@ -292,6 +307,49 @@ fn ffi_type(t: CType) -> Type {
         CType::F32 => Type::f32(),
         CType::F64 => Type::f64(),
         CType::Str | CType::OwnedStr | CType::Ptr => Type::pointer(),
+        CType::Struct => unreachable!("a struct's type comes from its layout: ffi_type_c"),
+    }
+}
+
+/// The libffi type of a whole C type (16.8): a struct's fields in order, an array field as that
+/// many items.
+pub(crate) fn ffi_type_c(c: &CTy) -> Type {
+    match c.get() {
+        CTy::Void => Type::void(),
+        CTy::Bool => Type::u8(),
+        CTy::Int { size, signed, .. } => ffi_type(CType::Int { size: *size, signed: *signed }),
+        CTy::F32 => Type::f32(),
+        CTy::F64 => Type::f64(),
+        CTy::Struct(def) => Type::structure(
+            def.fields
+                .iter()
+                .flat_map(|f| match &f.ty {
+                    CTy::Array(t, n) => std::iter::repeat_n(ffi_type_c(t), *n).collect::<Vec<_>>(),
+                    t => vec![ffi_type_c(t)],
+                })
+                .collect::<Vec<_>>(),
+        ),
+        CTy::Array(t, n) => Type::structure(std::iter::repeat_n(ffi_type_c(t), *n)),
+        CTy::Ptr { .. } | CTy::Opaque(_) | CTy::Func(_) | CTy::Later(_) => Type::pointer(),
+    }
+}
+
+/// A parameter whose conversion goes beyond 16.5's: a struct by value, a pointer to what V2
+/// knows (a list or a dict for it, 16.8), a function pointer (16.9).
+fn rich_param(p: &Param) -> bool {
+    match &p.c {
+        CTy::Struct(_) => true,
+        CTy::Ptr { to, .. } => p.ty == CType::Ptr && (knowable(to) || matches!(**to, CTy::Func(_))),
+        _ => false,
+    }
+}
+
+/// A result that is a struct, or a pointer to what V2 knows (a typed pointer, 16.8).
+fn rich_result(sig: &Sig) -> bool {
+    match &sig.ret_c {
+        CTy::Struct(_) => true,
+        CTy::Ptr { to, .. } => sig.ret == CType::Ptr && knowable(to),
+        _ => false,
     }
 }
 
@@ -366,7 +424,51 @@ fn convert(p: &Param, v: &Value, strings: &mut Vec<CString>) -> Result<Slot, Str
             other => Err(format!("expected a native pointer or null, got {}", other.type_name())),
         },
         CType::Void => unreachable!("cdecl never gives a void parameter"),
+        CType::Struct => unreachable!("a struct goes through convert_rich"),
     }
+}
+
+/// V2 → C for a parameter `rich_param` names (16.8, 16.9): a struct copied into the call's
+/// memory, a list or a dict copied in for a pointer (and back after the call unless it points at
+/// `const`), a V2 function as a callback, or what 16.5 takes for a pointer.
+fn convert_rich(p: &Param, v: &Value, keep: &mut Keep, which: &str) -> Result<Slot, String> {
+    match &p.c {
+        CTy::Struct(def) => {
+            let buf = keep.alloc(def.size);
+            super::mem::write(buf, &p.c, v, Some(keep))?;
+            Ok(Slot::Mem(buf))
+        }
+        // A buffer the function may write isn't a str's copy (16.5).
+        CTy::Ptr { .. } if p.char_buffer && matches!(v, Value::Str(_)) => Err("got str — declare the parameter const char* to pass a string".into()),
+        CTy::Ptr { to, konst } => {
+            let addr = super::mem::pointer_arg(&p.c, to, v, Some(keep))?;
+            let count = match v {
+                Value::List(l) if knowable(to) => Some(l.borrow().len()),
+                Value::Dict(_) if matches!(**to, CTy::Struct(_)) => Some(1),
+                _ => None,
+            };
+            if let (Some(count), false, true) = (count, *konst, addr != 0) {
+                keep.writeback.push(WriteBack { ptr: addr as *mut u8, elem: (**to).clone(), target: v.clone(), count, which: which.to_string() });
+            }
+            Ok(Slot::Ptr(addr as *const c_void))
+        }
+        _ => convert(p, v, &mut keep.strings),
+    }
+}
+
+/// An argument past a variadic function's parameters (16.10), by its V2 type: an int as a
+/// `long long`, a float as a `double`, a bool as an `int`, a str as a `const char*`, null and
+/// native pointers as pointers.
+fn variadic_arg(v: &Value, keep: &mut Keep) -> Result<(Slot, Type), String> {
+    Ok(match v {
+        Value::Int(n) => (Slot::I64(*n), Type::i64()),
+        Value::Float(x) => (Slot::F64(*x), Type::f64()),
+        Value::Bool(b) => (Slot::I32(i32::from(*b)), Type::i32()),
+        Value::Str(s) => (Slot::Ptr(keep.string(s)?), Type::pointer()),
+        Value::Null => (Slot::Ptr(std::ptr::null()), Type::pointer()),
+        Value::Handle(h) if h.is_native() => (Slot::Ptr(h.id as usize as *const c_void), Type::pointer()),
+        other => return Err(format!("expected an int, a float, a bool, a str, null or a native pointer, got {}", other.type_name())),
+    })
 }
 
 /// `cos() takes 1 argument (2 given)`.
@@ -410,7 +512,11 @@ fn call_inner(f: &NativeFn, args: &[Value], named: bool) -> Result<Value, Inner>
     if named {
         return fail_i("ArityError", format!("{}() takes positional arguments only", sig.name));
     }
-    if args.len() != sig.params.len() {
+    if sig.variadic && args.len() < sig.params.len() {
+        let n = sig.params.len();
+        return fail_i("ArityError", format!("{}() takes at least {n} argument{} ({} given)", sig.name, if n == 1 { "" } else { "s" }, args.len()));
+    }
+    if !sig.variadic && args.len() != sig.params.len() {
         return fail_i("ArityError", arity_message(&sig.name, sig.params.len(), args.len()));
     }
     // An engine's handle anywhere in the arguments (11.7).
@@ -419,6 +525,9 @@ fn call_inner(f: &NativeFn, args: &[Value], named: bool) -> Result<Value, Inner>
         _ => None,
     }) {
         return fail_i("MarshalError", format!("cannot pass a {} handle ({}) to native code; convert it with to_v2(h) first", h.tag, h.type_name));
+    }
+    if f.rich {
+        return call_rich(f, args);
     }
     let mut strings = Vec::new();
     // Up to STACK arguments live on the stack: a call allocates nothing for them (16.7).
@@ -485,6 +594,7 @@ fn word(s: &Slot) -> Word {
         Slot::F32(x) => Word { d: f64::from(x) },
         Slot::F64(x) => Word { d: x },
         Slot::Ptr(p) => Word { p },
+        Slot::Mem(p) => Word { p: p.cast() },
     }
 }
 
@@ -529,8 +639,8 @@ fn call_compiled(f: &NativeFn, c: &Compiled, slots: &[Slot], err: &mut *mut std:
                 }
                 r?
             }
-            // No export returns a pointer (15.3).
-            CType::Ptr => Value::Null,
+            // No export returns a pointer or a struct (15.3).
+            CType::Ptr | CType::Struct => Value::Null,
         }
     })
 }
@@ -577,7 +687,110 @@ fn call_ffi(f: &NativeFn, slots: &[Slot]) -> Result<Value, Inner> {
                     Value::Handle(Rc::new(HandleRef::native(p as usize as u64, sig.ret_spelling.clone())))
                 }
             }
+            CType::Struct => unreachable!("a struct result goes through call_rich"),
         }
+    })
+}
+
+/// `argument 2 ('db', sqlite3**) of 'sqlite3_open'`, for messages (16.5).
+fn which_arg(sig: &Sig, i: usize) -> String {
+    match sig.params.get(i) {
+        Some(p) => match &p.name {
+            Some(n) => format!("argument {} ('{n}', {}) of '{}'", i + 1, p.spelling, sig.name),
+            None => format!("argument {} ({}) of '{}'", i + 1, p.spelling, sig.name),
+        },
+        None => format!("argument {} (...) of '{}'", i + 1, sig.name),
+    }
+}
+
+/// An `extern` function with a struct, a typed pointer, a callback or `...` (16.8-16.10): the
+/// arguments converted with the call's own memory, the call, then C's values copied back into
+/// the lists and dicts passed, before that memory goes.
+fn call_rich(f: &NativeFn, args: &[Value]) -> Result<Value, Inner> {
+    let sig = &f.sig;
+    let mut keep = Keep::default();
+    let mut slots = Vec::with_capacity(args.len());
+    let mut extra = Vec::new();
+    for (i, v) in args.iter().enumerate() {
+        let which = which_arg(sig, i);
+        let slot = match sig.params.get(i) {
+            Some(p) if rich_param(p) => convert_rich(p, v, &mut keep, &which),
+            Some(p) => convert(p, v, &mut keep.strings),
+            None => variadic_arg(v, &mut keep).map(|(slot, t)| {
+                extra.push(t);
+                slot
+            }),
+        };
+        match slot {
+            Ok(s) => slots.push(s),
+            Err(why) => return fail_i("MarshalError", format!("{which}: {why}")),
+        }
+    }
+    let owned;
+    let cif: &Cif = if sig.variadic {
+        let types: Vec<Type> = sig.params.iter().map(|p| ffi_type_c(&p.c)).chain(extra).collect();
+        owned = Cif::new_variadic(types, sig.params.len(), ffi_type_c(&sig.ret_c));
+        &owned
+    } else {
+        f.cif.get_or_init(|| Cif::new(sig.params.iter().map(|p| ffi_type_c(&p.c)), ffi_type_c(&sig.ret_c)))
+    };
+    let ffi_args: Vec<Arg<'_>> = slots.iter().map(Slot::arg).collect();
+    let code = CodePtr(f.code);
+    mark_due(None);
+    // SAFETY: as call_ffi's: the declaration says how to call the function (extern is trusted,
+    // DOCS 16); the arguments live in `slots` and `keep` until the call returns.
+    let result = unsafe {
+        match &sig.ret_c {
+            CTy::Struct(def) => {
+                let mut buf = vec![0u64; def.size.div_ceil(8).max(1)];
+                cif.call_return_into(code, &ffi_args, Ret::new(&mut buf[..]));
+                super::mem::read(buf.as_ptr().cast::<u8>(), &sig.ret_c).map_err(|why| format!("the result of '{}': {why}", sig.name))
+            }
+            CTy::Ptr { to, .. } if sig.ret == CType::Ptr && knowable(to) => {
+                let p = cif.call::<*mut c_void>(code, &ffi_args) as usize;
+                Ok(if p == 0 { Value::Null } else { super::mem::native(p, sig.ret_spelling.clone(), Some(to.clone())) })
+            }
+            _ => Ok(plain_result(cif, code, &ffi_args, sig)?),
+        }
+    };
+    let result = match result {
+        Ok(v) => v,
+        Err(why) => return fail_i("MarshalError", why),
+    };
+    let mut done = std::collections::HashSet::new();
+    for w in &keep.writeback {
+        if let Err(why) = super::mem::write_back(w, &keep, &mut done) {
+            return fail_i("MarshalError", format!("{}: after the call, {why}", w.which));
+        }
+    }
+    drop(keep);
+    Ok(result)
+}
+
+/// A result 16.6 converts, from a call through `cif`.
+///
+/// # Safety
+/// As `Cif::call`: the declaration matches the function.
+unsafe fn plain_result(cif: &Cif, code: CodePtr, args: &[Arg<'_>], sig: &Sig) -> Exec<Value> {
+    Ok(match sig.ret {
+        CType::Void => {
+            cif.call::<()>(code, args);
+            Value::Null
+        }
+        CType::Bool => Value::Bool(cif.call::<u64>(code, args) as u8 != 0),
+        CType::Int { size, signed } => int_result(cif.call::<u64>(code, args), size, signed, &sig.name)?,
+        CType::F32 => Value::Float(f64::from(cif.call::<f32>(code, args))),
+        CType::F64 => Value::Float(cif.call::<f64>(code, args)),
+        CType::Str | CType::OwnedStr => str_result(cif.call::<*mut c_void>(code, args), &sig.name)?,
+        CType::Ptr => {
+            let p = cif.call::<*mut c_void>(code, args);
+            if p.is_null() {
+                Value::Null
+            } else {
+                Value::Handle(Rc::new(HandleRef::native(p as usize as u64, sig.ret_spelling.clone())))
+            }
+        }
+        CType::Struct => unreachable!("a struct result goes through call_rich"),
     })
 }
 
@@ -664,7 +877,7 @@ mod tests {
         assert_eq!(int_range(1, false), (0, 255));
         assert_eq!(int_range(4, true), (-2147483648, 2147483647));
         assert_eq!(int_range(8, false), (0, 18446744073709551615));
-        let buffers = |decl: &str| super::super::cdecl::parse_extern(decl).unwrap()[0].0.params.iter().map(|p| p.char_buffer).collect::<Vec<_>>();
+        let buffers = |decl: &str| super::super::cdecl::parse_extern(decl).unwrap().sigs[0].0.params.iter().map(|p| p.char_buffer).collect::<Vec<_>>();
         assert_eq!(buffers("void f(char* a, unsigned char* b, CHAR* c, BYTE* d, LPSTR e, uint8_t* g);"), [true; 6]);
         assert_eq!(buffers("void f(const char* a, char** b, void* c, LPCSTR d, const LPSTR e, int* g);"), [false; 6]);
     }
