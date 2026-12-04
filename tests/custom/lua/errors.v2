@@ -42,5 +42,8 @@ try {
         return t[1]
     }
 } catch (e) { print("RT", e.type, e.foreign_type, e.message, e.line, e.trace) }
+// A member of an imported function of a custom engine: V2 reaches an imported class's own members
+// only through its py and js adapters (INTERNALS 13.4, 11.7).
+try { print(divide.x) } catch (e) { print("MEM", e.type, e.message) }
 // Uncaught: the report points into the block (12.6).
 divide(5, 0)

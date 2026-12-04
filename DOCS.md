@@ -1387,9 +1387,12 @@ Inside a block, on its own line:
   signature V2 can convert; the others are left out, and an `@import` of one says why.
 - In `py`, `js` and `ts` blocks you may also export a constant, e.g. `@export { VERSION }`; V2
   copies its value when the block loads. Compiled blocks export functions only.
-- Exporting a class (Python) or constructor (JS) gives you a function that returns handles. To
-  reach a class's own members, such as `Path.cwd()`, import the module: `@import py.pathlib as m`,
-  then `m.Path.cwd()`.
+- Exporting a class (Python) or constructor (JS) gives you a function that returns handles, and its
+  own members work too, from a block or a package: `Temp.unit`, `Temp.parse("3")`, `Temp.unit = "F"`,
+  `Path.cwd()` after `@import { Path } from py.pathlib`. So do a function's own properties
+  (`dayjs.extend` after `@import { "default" as dayjs } from js.dayjs`). They belong to the object
+  the name had when its first member was used: a block that binds the name to something else later
+  changes what a call reaches, not what its members are.
 - Every exported name is checked when the block loads; a missing name is an `ImportError`.
 - A name that isn't a valid V2 name (JavaScript's `$x`) can be written in quotes: `@export { "$x" }`,
   and V2 code imports it in quotes too, with a V2 name after `as`: `@import { "$x" as dx } from …`.
@@ -2602,8 +2605,6 @@ Keywords may still be used after a `.` (`h.from`, `result.in`) and, quoted, in i
   which returns `{code, stdout, stderr}`.
 - **Output from blocks is text:** bytes that aren't UTF-8 come out as U+FFFD, so write binary data
   to a file.
-- **A class imported from a block is a function here:** you can make objects and call their
-  methods, but not reach the class's own attributes; export a function that uses them.
 - **Calls between languages nest at most 64 deep.**
 - **`v2 check` runs nothing:** engine tags, packages and the code inside blocks are checked when
   the script runs.

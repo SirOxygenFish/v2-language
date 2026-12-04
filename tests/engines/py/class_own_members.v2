@@ -1,0 +1,76 @@
+// requires: py
+// Members of an imported class or function reach the object itself (DOCS 6, INTERNALS 13.4):
+// class attributes, static and class methods, assignment, a function's own attributes; from a
+// block and from a package; in compiled code too. They are the object the name had at the first
+// member use, while a call looks the name up when it is made.
+@py temps {
+    class Temp:
+        unit = "C"
+        count = 0
+        def __init__(self, d):
+            self.d = d
+        @staticmethod
+        def parse(s):
+            return Temp(float(s))
+        @classmethod
+        def zero(cls):
+            return cls(0)
+    def helper():
+        return 1
+    helper.tag = "h"
+    def rebind():
+        global Temp
+        class Other:
+            unit = "O"
+            def __init__(self, d):
+                self.d = -d
+        Temp = Other
+    @export { Temp, helper, rebind }
+}
+@import { Temp, helper, rebind } from temps
+print(Temp.unit)
+print(Temp.parse("3").d, Temp.zero().d)
+let t = Temp(5)
+print(t.d)
+Temp.unit = "F"
+print(Temp.unit, t.unit)
+Temp.count += 2
+print(Temp.count)
+print(helper.tag, helper(), Temp.__name__)
+func f() {
+    return Temp.parse("7").d + Temp.count
+}
+print(f())
+try {
+    print(Temp.nope)
+} catch (e) {
+    print(e.type, e.foreign_type)
+}
+rebind()
+print(Temp(1).d, Temp.unit)
+
+// From a package, without importing the module whole.
+@import { Path } from py.pathlib
+print(type(Path.cwd()))
+@import { OrderedDict } from py.collections
+print(to_v2(OrderedDict.fromkeys(["a", "b"])))
+
+// The review of 5.4: a callable str subclass is a str here, its methods a str's; an awaitable
+// class isn't awaited to reach its members.
+@py more {
+    class Word(str):
+        def __call__(self):
+            return "called " + self
+    w = Word("abc")
+    class Lazy:
+        n = 1
+        def __await__(self):
+            yield
+    @export { w, Lazy }
+}
+@import { w, Lazy } from more
+print(w(), w.upper())
+func shout() {
+    return w.upper()
+}
+print(shout(), Lazy.n)

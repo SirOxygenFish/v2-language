@@ -1406,7 +1406,7 @@ A hook that raises gives a `ForeignError`. `to_v2(x)` on a non-handle returns `x
 | a handle as an argument of a compiled export or `extern` function; returned to compiled code by a reverse call | `MarshalError: cannot pass a py handle (datetime.date) to native code; convert it with to_v2(h) first` (16.5); `MarshalError` (15.9) |
 | any use after its session died | `EngineCrashed` (8.2) |
 | arithmetic, ordering, `in`, slicing | `TypeError` with the hint `— do it inside a block of its language, as in @py(h) { h + 1 }, or call a method on it; to_v2(h) converts one that holds plain data (lists, dicts, numbers, text)` (5.2, 5.3), the example in the handle's own language and for the operation: `h + 1` (the operator used), `h < x`, `-h`, `x in h` (`h.includes(x)`), `h in text`, `h[1:3]` (`h.slice(1, 3)`), `sorted(h)` (`[...h].sort()`), `min(h)` (`Math.min(...h)`); for a handle to an integer past 64 bits (`type_name` `int` or `bigint`), which `to_v2` can't convert: `— this integer needs more than 64 bits, which V2's int doesn't have: keep the arithmetic in the block` |
-| a member of an imported function or class (a Proxy, which is a function in V2) | for a block's export, `TypeError: func has no method 'hello' — an imported class is only a function here; @export a function from the block that uses C.hello`; for a package's, `… — an imported function or class brings none of its own properties; reach them through the module: @import py.pkg as m, then m.C.hello` (the package quoted unless a plain name; a local file: `@import its file as a module, as in @import js."./file.js" as m`; for a name imported as `default`: `then m.hello (for an ES module's default export, m.default.hello)`) |
+| a member of an imported function or class of a custom engine (a Proxy, which is a function in V2; py's and js's reach the object, 13.4) | for a block's export, `TypeError: func has no method 'hello' — an imported class is only a function here; @export a function from the block that uses C.hello`; for a package's, `… — an imported function or class brings none of its own properties; reach them through the module: @import py.pkg as m, then m.C.hello` (the package quoted unless a plain name; a local file: `@import its file as a module, as in @import js."./file.js" as m`; for a name imported as `default`: `then m.hello (for an ES module's default export, m.default.hello)`) |
 | a handle as a dict key (`d[h]`, `{[h]: 1}`) | `TypeError: dict keys must be str, got handle` |
 | `json_stringify(h)` | `TypeError` (5.10) |
 
@@ -1786,6 +1786,19 @@ Imported functions are `func`s: a foreign function becomes `Callable::Proxy { se
 and calling it sends `call` with target `{"unit","name"}` plus `args`/`kwargs` (9.5, 10.8). Proxies are ordinary
 values: stored, passed, re-exported by V2 modules (6.4), sent to other engines as `fn` tags (11.8). `sel as NAME` binds
 a module handle (13.5).
+
+**Members of a Proxy.** `P.x`, `P.m(…)`, `P.x = v` and `P.x op= v` on a Proxy of a py or js session (a block's export
+or a module's name, ts included) reach the object itself (`Interp::members_of`). The first one fetches it with one action
+`load` in the Proxy's session: unit `v2:member`, the V2 file at line 0 (no line of it, whose text the adapters keep for
+traces, 12.6), `want_value`, source `[v2_target]`, and the arg `v2_target`, the Proxy, which goes home as itself
+(`{"$v2":"fn","unit","name"}`, 11.8). The value is a list, so an awaitable or thenable class isn't awaited (9.4), and its
+item comes back as a handle (11.3; a function as a callable one), or as data when the name now holds data (a `str`
+subclass is a `str`). It is kept for the run by `(session, unit, name)` (`Interp.proxy_objects`), so members belong to
+the object the name had at the first member use, while calls look the name up at call time (9.5). A route (13.6) is
+followed to its target, and so is a fetched value that is itself a Proxy or a route (a stub of another session), up to
+9.7's depth of 64, past which the member raises 9.7's RecursionError (two stubs naming each other). Then members are the
+object's (11.3: `getattr`, `setattr`, method calls, with the object as the receiver). A failure is raised at the member.
+A Proxy of another session (a custom engine's) keeps the TypeError of 11.7's row.
 
 ### 13.5 Module units
 

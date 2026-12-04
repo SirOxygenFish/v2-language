@@ -21,7 +21,7 @@ use crate::engines::handles::HandleRef;
 use crate::engines::imports::{FileScope, Route};
 use crate::engines::process::stop_if_interrupted;
 use crate::engines::registry::Registry;
-use crate::engines::session::Session;
+use crate::engines::session::{Session, SessionId};
 use crate::engines::units::{Line, UnitState};
 use crate::syntax::ast::*;
 use crate::syntax::span::{shown_path, FileId, SourceMap, Span};
@@ -93,6 +93,9 @@ pub struct Interp {
     pub registry: Registry,
     /// The worker sessions, by `SessionId` (8.1).
     pub sessions: Vec<Session>,
+    /// The objects imported classes and functions name, for their members, by session, unit and
+    /// name (13.4).
+    proxy_objects: HashMap<(SessionId, Rc<str>, Rc<str>), Value>,
     /// A worker reported an error no V2 call could raise: the run ends with 1, not 0 (6.5, 9.9).
     pub reported: bool,
     /// Cross-language crossings in progress (9.7).
@@ -343,6 +346,7 @@ impl Interp {
             sm,
             registry,
             sessions: Vec::new(),
+            proxy_objects: HashMap::new(),
             reported: false,
             xdepth: 0,
             units: HashMap::new(),
@@ -1551,6 +1555,72 @@ impl Interp {
         })
     }
 
+    /// For a member of an imported class or function (13.4), the object itself: a Proxy of a py
+    /// or js session is fetched once for the run, a route is followed to its target, and so on
+    /// while the result is one of those, up to 9.7's depth (which a cycle reaches). `None` for any
+    /// other value, whose members are its own.
+    pub(super) fn members_of(&mut self, o: &Value, at: Span) -> Exec<Option<Value>> {
+        let follow = |v: &Value, it: &Interp| match v {
+            Value::Func(f) => match &**f {
+                Callable::Route { .. } => true,
+                Callable::Proxy { session, .. } => matches!(&*it.sessions[*session].key, "py" | "js"),
+                _ => false,
+            },
+            _ => false,
+        };
+        if !follow(o, self) {
+            return Ok(None);
+        }
+        let mut v = o.clone();
+        for _ in 0..crate::engines::session::MAX_XDEPTH {
+            let Value::Func(f) = &v else { break };
+            v = match &**f {
+                Callable::Route { route, .. } => self.route_target(*route, at)?,
+                Callable::Proxy { session, unit, name } => self.proxy_fetch(*session, unit.clone(), name.clone(), at)?,
+                _ => break,
+            };
+            if !follow(&v, self) {
+                return Ok(Some(v));
+            }
+        }
+        Err(self.raise(crate::engines::session::depth_error(), at))
+    }
+
+    /// The object a Proxy names, as a handle, fetched once for the run (13.4): an action unit
+    /// whose value is a list of its arg, the Proxy, which goes home as itself (11.8); in a list,
+    /// so a thenable or awaitable class isn't awaited.
+    fn proxy_fetch(&mut self, s: SessionId, unit: Rc<str>, name: Rc<str>, at: Span) -> Exec<Value> {
+        let key = (s, unit, name);
+        if let Some(v) = self.proxy_objects.get(&key) {
+            return Ok(v.clone());
+        }
+        let (_, unit, name) = &key;
+        let mut args = serde_json::Map::new();
+        args.insert("v2_target".into(), serde_json::json!({"$v2": "fn", "unit": &**unit, "name": &**name}));
+        let file = self.sm.file(at.file).path.to_string_lossy().into_owned();
+        let lang = self.sessions[s].key.clone();
+        let frame = crate::engines::vep::load(crate::engines::vep::Load {
+            unit: "v2:member",
+            definition: false,
+            lang: &lang,
+            file: &file,
+            // Line 0: no line of the file, whose text the adapter remembers for traces (12.6).
+            line: 0,
+            source: "[v2_target]",
+            args,
+            imports: Vec::new(),
+            exports: Vec::new(),
+            want_value: true,
+        });
+        let reply = self.request(s, frame, &format!("{name}'s members"), at)?;
+        let v = match reply.value {
+            Value::List(l) => l.borrow().first().cloned().unwrap_or(Value::Null),
+            other => other,
+        };
+        self.proxy_objects.insert(key, v.clone());
+        Ok(v)
+    }
+
     /// `o.name`, `o` known (5.5): a waiting import settled first. `o` goes before the result is
     /// given back, as `chain`'s own local went. Compiled code calls the step helpers too (5.12).
     pub(super) fn member_step(&mut self, o: Value, name: &Name) -> Exec<Value> {
@@ -1643,6 +1713,8 @@ impl Interp {
                         return Ok(None);
                     }
                     let o = self.settled(o, name.span)?;
+                    // An imported class's own method: the object is the receiver (13.4).
+                    let o = self.members_of(&o, name.span)?.unwrap_or(o);
                     let target = self.method_target_step(&o, obj, name)?;
                     let (pos, named) = self.args(args, env)?;
                     return Ok(Some(self.call_method(&o, name, target, pos, named)?));
@@ -2134,6 +2206,9 @@ impl Interp {
     // -- members, indexing, slicing (5.4, 5.5) --------------------------------------------------
 
     fn member(&mut self, o: &Value, name: &Name) -> Exec<Value> {
+        if let Some(target) = self.members_of(o, name.span)? {
+            return self.member(&target, name);
+        }
         let n = &name.text;
         match o {
             Value::Handle(h) => self.handle_getattr(h, n, name.span),
@@ -2174,6 +2249,9 @@ impl Interp {
     }
 
     fn set_member(&mut self, o: &Value, name: &Name, v: Value) -> Exec<()> {
+        if let Some(target) = self.members_of(o, name.span)? {
+            return self.set_member(&target, name, v);
+        }
         let n = &name.text;
         match o {
             Value::Handle(h) => self.handle_setattr(h, n, &v, name.span),

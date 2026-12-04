@@ -203,6 +203,8 @@ print(sort_by(people, func(p) => p.age).map(func(p) => p.name))
   file's V2 functions; only inside blocks). A JS default export: `@import { "default" as dayjs }
   from js.dayjs`. There is no `@import { * }`: list every name.
 - `@import py.numpy as np` (V2 code only) gives the whole module as a handle.
+- An imported class or function is a V2 function that also has its own members: `Temp(5)` makes a
+  handle, `Temp.parse("3")`, `Temp.unit` and `Path.cwd()` reach the class (py, js, ts).
 - In V2 code an `@import` must come after the block it names. Imported names are constants.
 - Inside a block, `@import` brings in functions of other blocks, packages or V2 itself; they are
   looked up when called. Calls are synchronous, nest up to 64 deep, cost about 0.1 ms a hop.

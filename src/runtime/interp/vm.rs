@@ -1273,6 +1273,8 @@ impl Interp {
                     let ExprKind::Member { obj, name, .. } = &callee.kind else { unreachable!("a method call") };
                     let ov = self.take_reg(base + o as usize).expect("an object");
                     let ov = check!(site, self.settled(ov, name.span));
+                    // An imported class's own method: the object is the receiver (13.4).
+                    let ov = check!(site, self.members_of(&ov, name.span)).unwrap_or(ov);
                     let target = self.method_target_step(&ov, obj, name);
                     self.put(base + o as usize, ov);
                     let target = check!(site, target);

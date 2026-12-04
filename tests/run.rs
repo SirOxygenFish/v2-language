@@ -628,11 +628,6 @@ fn cross_language_mistakes_say_what_to_do() {
         ),
         ("nonpm.v2", "@import { chunk } from js.no_such_package_xyz\nprint(chunk([1], 1))\n", "  hint: if 'no_such_package_xyz' isn't misspelled, install it with npm install no_such_package_xyz in "),
         ("noexport.v2", "@py tools {\n    def a():\n        return 1\n}\n@import { a } from tools\nprint(a())\n", "ImportError: block 'tools' exports nothing: add @export { a } inside it\n"),
-        (
-            "static.v2",
-            "@py k {\n    class C:\n        @staticmethod\n        def hello():\n            return 1\n    @export { C }\n}\n@import { C } from k\nprint(C.hello())\n",
-            "an imported class is only a function here; @export a function from the block that uses C.hello\n",
-        ),
         ("big.v2", "let b = @py { 2 ** 100 }\nprint(b + 1)\n", "this integer needs more than 64 bits, which V2's int doesn't have: keep the arithmetic in the block\n"),
     ];
     for (name, src, needle) in cases {

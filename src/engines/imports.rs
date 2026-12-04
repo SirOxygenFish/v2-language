@@ -1917,6 +1917,16 @@ impl Interp {
     /// A worker's `call {"route": n}` (13.6), or a call of a route stub passed back to V2.
     /// `js`: the caller is JavaScript, whose extra arguments a V2 function ignores (DOCS 8.2).
     pub(crate) fn call_route(&mut self, n: usize, mut pos: Vec<Value>, named: Vec<(Rc<str>, Value)>, at: Span, js: bool) -> Exec<Value> {
+        let f = self.route_target(n, at)?;
+        if js {
+            crate::engines::session::drop_js_extras(&f, &mut pos);
+        }
+        self.call_value(&f, pos, named, at)
+    }
+
+    /// What route `n` calls now (13.6): its target, a V2 function's current value, or a pending
+    /// route resolved now and kept.
+    pub(crate) fn route_target(&mut self, n: usize, at: Span) -> Exec<Value> {
         let f = match self.routes.get(n) {
             None => return fail("ProtocolError", format!("unknown callable id {n}")),
             Some(Route::Target(f)) => f.clone(),
@@ -1943,10 +1953,7 @@ impl Interp {
                 f
             }
         };
-        if js {
-            crate::engines::session::drop_js_extras(&f, &mut pos);
-        }
-        self.call_value(&f, pos, named, at)
+        Ok(f)
     }
 
     /// What route `n` calls now, if it is settled (a target, or a V2 function's current value),

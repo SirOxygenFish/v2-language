@@ -1,0 +1,58 @@
+// requires: py js
+// Members of an imported class reached through another language (INTERNALS 13.4, the review of
+// 5.4): a block's re-export (a route) is followed to the class, and so is a name rebound to
+// another language's stub, for fields, assignments and method calls alike; two stubs naming
+// each other are a RecursionError at the member, not a crash.
+@js a {
+    class K { static n = 1; static hi() { return "hi" } }
+    @export { K }
+}
+@py b {
+    @import { K } from a
+    @export { K }
+}
+@import { K } from b
+print(K.n, K.hi())
+
+@py k {
+    class C:
+        x = 1
+        @staticmethod
+        def m():
+            return 2
+    @export { C }
+}
+@js j {
+    let g = function () { return 0 }
+    function setg(f) { g = f }
+    @export { g, setg }
+}
+@import { C } from k
+@import { g, setg } from j
+setg(C)
+print(g.x, g.m())
+g.x = 5
+print(C.x, g.x)
+
+@py p {
+    def h():
+        return 1
+    def seth(x):
+        global h
+        h = x
+    @export { h, seth }
+}
+@js q {
+    let f = function () { return 2 }
+    function setf(x) { f = x }
+    @export { f, setf }
+}
+@import { h, seth } from p
+@import { f, setf } from q
+seth(f)
+setf(h)
+try {
+    print(h.x)
+} catch (e) {
+    print(e.type, e.message)
+}

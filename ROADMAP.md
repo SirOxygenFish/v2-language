@@ -9,7 +9,7 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 5 (finishing V2 on Linux) started 2026-12-04. Phases 2 and 4 are done on Linux, Phase 3 everywhere |
-| **Next task** | 5.4 (static members of imported classes). The platform step of Phases 2 and 4 waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
+| **Next task** | 5.5 (`extern`: structs, out-parameters, callbacks, variadic functions, `#include`). The platform step of Phases 2 and 4 waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
 | **Last update** | 2026-12-04: Phase 5 planned (progress log) |
 
 ## Rules
@@ -546,8 +546,14 @@ milestone starts with its DOCS and INTERNALS text; what users see goes to me fir
   `nope + nope` is one error
 
 ### 5.4 Static members of imported classes
-- [ ] `C.x`, `C.f(…)` and `C.x = v` on an imported class or function reach the object itself
+- [x] `C.x`, `C.f(…)` and `C.x = v` on an imported class or function reach the object itself
       (Python, JavaScript, TypeScript; a block's export and a package's), over VEP/1 as it is
+- **Done 2026-12-04:** one hidden action `load` per imported name fetches the object (§13.4); custom
+  engines keep 11.7's TypeError. The review (two finders, a refuter each) confirmed 6, fixed with
+  tests: a method call on a fetched value that is data (a `str` subclass) crashed (exit 101), two
+  stubs naming each other overflowed the stack, a thenable or awaitable class was awaited, a
+  re-export through another block (a route) and a name rebound to another language's stub weren't
+  followed, and a method call didn't follow what a field read did
 
 ### 5.5 `extern`: structs, out-parameters, callbacks, variadic functions, `#include`
 - [ ] Structs by value and by pointer, out-parameters, V2 functions as C callbacks, variadic

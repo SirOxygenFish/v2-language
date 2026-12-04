@@ -1,0 +1,40 @@
+// requires: js ts
+// Members of an imported JavaScript or TypeScript class or function reach the object itself
+// (DOCS 6, INTERNALS 13.4): static fields and methods, assignment, a function's own properties.
+@js shapes {
+    class Circle {
+        static count = 0
+        static unit() { return "cm" }
+        constructor(r) { this.r = r; Circle.count += 1 }
+    }
+    function greet(n) { return "hi " + n }
+    greet.version = 2
+    @export { Circle, greet }
+}
+@import { Circle, greet } from shapes
+let c = Circle(2)
+print(c.r, Circle.count, Circle.unit())
+Circle.count = 10
+print(Circle.count)
+print(greet.version, greet("ada"))
+
+@ts tools {
+    class Counter {
+        static start: number = 5
+        static next(n: number): number { return n + 1 }
+    }
+    @export { Counter }
+}
+@import { Counter } from tools
+print(Counter.start, Counter.next(Counter.start))
+
+// The review of 5.4: a class with a static `then` isn't awaited to reach its members.
+@js later {
+    class Q {
+        static n = 1
+        static then(ok) { ok(42) }
+    }
+    @export { Q }
+}
+@import { Q } from later
+print(Q.n)

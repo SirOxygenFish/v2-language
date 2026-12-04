@@ -8,3 +8,4 @@ ForeignError | error | (error object is a nil value) | 23 | luab | null
 ForeignError | MyErr | custom text | 24 | luab | null
 SYN ForeignError SyntaxError unexpected symbol near '=' 36
 RT ForeignError error attempt to index a nil value (local 't') 42 ["errors.v2:42, in @luab block at errors.v2:40", "errors.v2:40"]
+MEM TypeError func has no field 'x' — an imported class is only a function here; @export a function from the block that uses divide.x
