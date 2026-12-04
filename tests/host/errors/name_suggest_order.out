@@ -1,0 +1,4 @@
+'lne' is not declared — did you mean 'len'? (or declare it with let)
+'mux' is not declared — did you mean 'max'?
+'x2' is not declared — did you mean 'x'? (its let is on line 19, further on)
+'ii' is not declared — did you mean 'i'?

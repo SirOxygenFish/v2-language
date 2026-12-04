@@ -15,7 +15,7 @@ compiled blocks on Windows and macOS (their tags raise `EngineUnknown` there).
 ## Running
 
 - `v2 file.v2 [args...]` runs a script top to bottom (no `main`); `args()` is the list of arguments.
-- `v2 check file.v2` checks V2 syntax of the file and its imports without running anything.
+- `v2 check file.v2` checks V2 syntax and undeclared names of the file and its imports without running anything.
 - `v2 doctor` lists the engines V2 finds (Python 3.10+, Node.js 22.13+, not 23.0/23.1).
 - Exit codes: 0 ok; 1 uncaught error or SyntaxError; 2 usage or `v2.toml` error; 3 a needed engine
   missing; 130 interrupted; 141 the output's reader went away; 101 a bug in V2.

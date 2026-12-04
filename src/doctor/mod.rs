@@ -16,7 +16,13 @@ use crate::engines::process::stop_if_interrupted;
 use crate::runtime::error::{render_diag, render_error, ErrorValue};
 use crate::runtime::module;
 use crate::syntax::span::{FileId, LoadError, SourceMap, Span};
-use crate::syntax::{check as static_check, lexer, parser, Diag};
+use crate::engines::imports::FileScope;
+use crate::runtime::builtins::BUILTINS;
+use crate::runtime::env;
+use crate::runtime::interp::undeclared_text;
+use crate::syntax::ast::{EngineBlock, Stmt};
+use crate::syntax::scan::canonical_tag;
+use crate::syntax::{check as static_check, lexer, parser, resolve, Diag};
 
 /// A file being checked: its id, its canonical path, and the imports still to follow.
 type Frame = (FileId, PathBuf, std::vec::IntoIter<(Rc<str>, Span)>);
@@ -80,7 +86,7 @@ impl Checker {
     fn enter(&mut self, id: FileId) -> Option<Vec<(Rc<str>, Span)>> {
         self.files += 1;
         self.met.insert(id.0, self.files);
-        let program = match lexer::lex(&self.sm, id).and_then(|toks| parser::parse_program(&self.sm, toks)) {
+        let mut program = match lexer::lex(&self.sm, id).and_then(|toks| parser::parse_program(&self.sm, toks)) {
             Ok(p) => p,
             Err(d) => {
                 self.diag(&d);
@@ -91,7 +97,49 @@ impl Checker {
         for d in static_check::check(&program) {
             self.diag(&d);
         }
+        self.undeclared(&mut program);
         Some(module::import_sites(&program))
+    }
+
+    /// 19.3 step 3: each name nothing declares, once per line, as the NameError a run reaching it
+    /// would raise (5.9), its text from the run's own code.
+    fn undeclared(&mut self, program: &mut [Stmt]) {
+        let found = resolve::undeclared(program);
+        if found.is_empty() {
+            return;
+        }
+        let layout = resolve::module_layout(program);
+        let scope = FileScope::new(program, env::new_frame(&layout, None), false);
+        let all_builtins: Vec<Rc<str>> = BUILTINS.iter().map(|b| Rc::from(b.name)).collect();
+        let builtin_names: HashSet<&str> = BUILTINS.iter().map(|b| b.name).collect();
+        let is_builtin = |n: &str| builtin_names.contains(n);
+        let sm = &self.sm;
+        let block_name = |b: &EngineBlock| match &b.label {
+            Some(label) => format!("block '{}'", label.text),
+            None => format!("@{} block at {}:{}", canonical_tag(&b.tag.text), sm.file(b.span.file).display, b.span.line),
+        };
+        let top = scope.top_names();
+        let mut errors = Vec::new();
+        for u in found {
+            let text = scope.declared_inside(&u.name, u.span).unwrap_or_else(|| {
+                // As a run there has them (`not_declared`): the names in scope, the file's names it
+                // doesn't have yet, the builtins (none for an assignment).
+                let builtins = if u.assigning { &[][..] } else { &all_builtins[..] };
+                let pending: HashSet<&Rc<str>> = u.pending.iter().collect();
+                let own: HashSet<&Rc<str>> = u.own.iter().collect();
+                let later: Vec<(Rc<str>, u32, &'static str)> =
+                    top.iter().filter(|(n, ..)| pending.contains(n) && !own.contains(n) && !(!u.assigning && is_builtin(n))).cloned().collect();
+                undeclared_text(&u.name, u.assigning, &u.own, &later, builtins, &|| scope.import_hint(&u.name, &block_name))
+            });
+            errors.push((text, u.span));
+        }
+        for (text, at) in errors {
+            self.errors += 1;
+            let e = ErrorValue::new("NameError", text);
+            let _ = e.span.set(at);
+            let text = render_error(&self.sm, &e);
+            self.problems.push(Problem { met: self.met[&at.file.0], lo: at.lo, text });
+        }
     }
 
     /// The entry and every file it imports, depth-first with an explicit stack (an import

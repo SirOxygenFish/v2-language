@@ -229,7 +229,7 @@ ForeignError ZeroDivisionError division by zero
 Coming from Python or JavaScript? [DOCS 2](DOCS.md#coming-from-python-or-javascript) has a table
 of what each thing is called in V2, and the rest of the language in short.
 
-`v2 check FILE` checks a script's V2 syntax without running it. The
+`v2 check FILE` checks a script's V2 syntax, and the names it uses, without running it. The
 [docs](https://github.com/SirOxygenFish/v2-language/blob/main/DOCS.md) have the whole language:
 [the host language](https://github.com/SirOxygenFish/v2-language/blob/main/DOCS.md#3-the-host-language),
 [blocks](https://github.com/SirOxygenFish/v2-language/blob/main/DOCS.md#4-embedded-blocks),

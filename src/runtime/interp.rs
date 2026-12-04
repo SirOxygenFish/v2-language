@@ -834,73 +834,15 @@ impl Interp {
         if let Some(msg) = self.declared_inside(span.file, name, span) {
             return self.fail_at("NameError", msg, span);
         }
-        let mut names = env::visible_names(env);
+        let (own, mut builtins) = env::visible_names_split(env);
         // A builtin can't be assigned to, so `count = 1` isn't a typo of round.
         if assigning {
-            names.retain(|n| !super::builtins::BUILTINS.iter().any(|b| b.name == &**n));
+            builtins.clear();
         }
-        let base = format!("'{name}' is not declared");
-        // Python's and JavaScript's names for what V2 spells differently (5.9).
-        let habit = match name {
-            "True" | "False" => Some(format!("V2 writes {}", name.to_lowercase())),
-            "None" | "undefined" | "nil" | "NULL" => Some("V2 writes null".to_string()),
-            "console" | "System" => Some("V2 prints with print(...)".to_string()),
-            "require" => Some("V2 imports a package with @import { name } from js.package".to_string()),
-            "open" | "readFile" | "readFileSync" => Some("V2 reads a file with read_file(path) and writes one with write_file(path, text)".to_string()),
-            "sorted" => Some("V2 sorts a list with xs.sort()".to_string()),
-            "process" => Some("V2 gets the script's arguments with args() and prints without a newline with print(x, end: \"\")".to_string()),
-            "sys" => Some("V2 gets the script's arguments with args() and stops with exit(n); a Python module is imported with @import py.sys as sys".to_string()),
-            "Math" => Some("V2 has min, max, abs, round, sum and div(a, b) built in; JavaScript's Math works in a @js block".to_string()),
-            "json" | "JSON" => Some("V2 reads JSON with json_parse(text) and writes it with json_stringify(value)".to_string()),
-            "os" => Some("V2 has getenv(name), list_dir(path), exists(path) and exec([...]) built in; a Python module is imported with @import py.os as os".to_string()),
-            "env" | "environ" | "ENV" => Some("V2 reads an environment variable with getenv(name)".to_string()),
-            // Python's and JavaScript's functions where V2 has a method or a literal.
-            "map" => Some("V2 maps a list with xs.map(f)".to_string()),
-            "filter" => Some("V2 filters a list with xs.filter(f)".to_string()),
-            "enumerate" => Some("V2 loops with an index with for i, x in xs { ... }".to_string()),
-            "zip" => Some("V2 has no zip: loop with for i in 0..len(xs) and read xs[i] and ys[i]".to_string()),
-            "list" | "Array" => Some("V2 writes a list as [1, 2], and copies one with xs.copy()".to_string()),
-            "dict" | "Object" => Some("V2 writes a dict as {a: 1}, and copies one with d.copy()".to_string()),
-            "parseInt" | "parseFloat" | "Number" => Some("V2 converts with int(s) and float(s)".to_string()),
-            "String" => Some("V2 converts with str(x)".to_string()),
-            "floor" | "ceil" | "trunc" => Some("V2 has int(x) (toward zero), round(x) and div(a, b); Python's math and JavaScript's Math work in a block".to_string()),
-            "isinstance" => Some("V2 checks a type with type(x) == \"int\"".to_string()),
-            // What a beginner's game or math exercise reaches for, from Python's library.
-            "random" | "randint" | "randrange" | "choice" | "shuffle" | "uniform" => {
-                Some("V2 gets random numbers from Python: @import { randint, choice } from py.random".to_string())
-            }
-            "math" => Some("V2 has min, max, abs, round, sum and div(a, b) built in; for more, @import py.math as math".to_string()),
-            "sqrt" | "pi" | "pow" | "log" | "sin" | "cos" | "tan" | "exp" | "factorial" | "gcd" => {
-                Some(format!("Python's math has it: @import {{ {name} }} from py.math"))
-            }
-            "datetime" | "date" | "Date" | "now" | "today" => {
-                Some("V2's time() gives the seconds since 1970; dates come from Python: @import py.datetime as dt, then dt.datetime.now()".to_string())
-            }
-            _ => None,
-        };
-        if let Some(h) = habit {
-            return self.fail_at("NameError", format!("{base} — {h}"), span);
-        }
-        // A block's export used without its @import, or a block's label used as a name.
-        if let Some(h) = self.import_hint(span.file, name).filter(|_| !assigning) {
-            return self.fail_at("NameError", format!("{base} — {h}"), span);
-        }
-        // The file's own names declared further on come before the builtins: `totl` is the
-        // `total` of line 9, not `bool`.
-        let later: Vec<(Rc<str>, u32, &'static str)> = self.top_names(span.file).into_iter().filter(|(n, ..)| !names.contains(n)).collect();
-        let (builtins, own): (Vec<Rc<str>>, Vec<Rc<str>>) = names.iter().cloned().partition(|n| super::builtins::BUILTINS.iter().any(|b| b.name == &**n));
-        let candidates: Vec<&str> = own.iter().map(|n| &**n).chain(later.iter().map(|(n, ..)| &**n)).chain(builtins.iter().map(|n| &**n)).collect();
-        let near = super::error::did_you_mean(name, candidates.iter().copied());
-        if let Some((n, line, how)) = near.and_then(|s| later.iter().find(|(n, ..)| &**n == s)) {
-            return self.fail_at("NameError", format!("{base} — did you mean '{n}'? (its {how} is on line {line}, further on)"), span);
-        }
-        let msg = match (near, assigning) {
-            (Some(s), false) => format!("{base} — did you mean '{s}'?"),
-            (Some(s), true) => format!("{base} — did you mean '{s}'? (or declare it with let)"),
-            (None, false) => base,
-            (None, true) => format!("{base} — declare it with let"),
-        };
-        self.fail_at("NameError", msg, span)
+        // The file's own names declared further on: not there yet, and not hidden by a name that is.
+        let later: Vec<(Rc<str>, u32, &'static str)> = self.top_names(span.file).into_iter().filter(|(n, ..)| !own.contains(n) && !builtins.contains(n)).collect();
+        let hint = || self.import_hint(span.file, name);
+        self.fail_at("NameError", undeclared_text(name, assigning, &own, &later, &builtins, &hint), span)
     }
 
     /// A write by position that didn't happen: the name's slot is a constant, or empty, so the
@@ -2469,5 +2411,79 @@ impl Interp {
         Value::Error(e) => out.push_str(&format!("{}: {}", super::error::kind_text(e), e.message)),
     }
     Ok(())
+    }
+}
+
+/// The message of the NameError for `name`, which no scope declares (5.9), after the cases that
+/// know where it is declared: Python's and JavaScript's names, a block's export without its
+/// `@import`, then the did-you-mean. `own` are the names in scope, innermost first, `later` the
+/// file's top-level names declared further on (with line and how), `builtins` the builtins (none
+/// for an assignment). Shared by a run and `v2 check` (19.3).
+pub(crate) fn undeclared_text(
+    name: &str,
+    assigning: bool,
+    own: &[Rc<str>],
+    later: &[(Rc<str>, u32, &'static str)],
+    builtins: &[Rc<str>],
+    import_hint: &dyn Fn() -> Option<String>,
+) -> String {
+    let base = format!("'{name}' is not declared");
+    // Python's and JavaScript's names for what V2 spells differently (5.9).
+    let habit = match name {
+        "True" | "False" => Some(format!("V2 writes {}", name.to_lowercase())),
+        "None" | "undefined" | "nil" | "NULL" => Some("V2 writes null".to_string()),
+        "console" | "System" => Some("V2 prints with print(...)".to_string()),
+        "require" => Some("V2 imports a package with @import { name } from js.package".to_string()),
+        "open" | "readFile" | "readFileSync" => Some("V2 reads a file with read_file(path) and writes one with write_file(path, text)".to_string()),
+        "sorted" => Some("V2 sorts a list with xs.sort()".to_string()),
+        "process" => Some("V2 gets the script's arguments with args() and prints without a newline with print(x, end: \"\")".to_string()),
+        "sys" => Some("V2 gets the script's arguments with args() and stops with exit(n); a Python module is imported with @import py.sys as sys".to_string()),
+        "Math" => Some("V2 has min, max, abs, round, sum and div(a, b) built in; JavaScript's Math works in a @js block".to_string()),
+        "json" | "JSON" => Some("V2 reads JSON with json_parse(text) and writes it with json_stringify(value)".to_string()),
+        "os" => Some("V2 has getenv(name), list_dir(path), exists(path) and exec([...]) built in; a Python module is imported with @import py.os as os".to_string()),
+        "env" | "environ" | "ENV" => Some("V2 reads an environment variable with getenv(name)".to_string()),
+        // Python's and JavaScript's functions where V2 has a method or a literal.
+        "map" => Some("V2 maps a list with xs.map(f)".to_string()),
+        "filter" => Some("V2 filters a list with xs.filter(f)".to_string()),
+        "enumerate" => Some("V2 loops with an index with for i, x in xs { ... }".to_string()),
+        "zip" => Some("V2 has no zip: loop with for i in 0..len(xs) and read xs[i] and ys[i]".to_string()),
+        "list" | "Array" => Some("V2 writes a list as [1, 2], and copies one with xs.copy()".to_string()),
+        "dict" | "Object" => Some("V2 writes a dict as {a: 1}, and copies one with d.copy()".to_string()),
+        "parseInt" | "parseFloat" | "Number" => Some("V2 converts with int(s) and float(s)".to_string()),
+        "String" => Some("V2 converts with str(x)".to_string()),
+        "floor" | "ceil" | "trunc" => Some("V2 has int(x) (toward zero), round(x) and div(a, b); Python's math and JavaScript's Math work in a block".to_string()),
+        "isinstance" => Some("V2 checks a type with type(x) == \"int\"".to_string()),
+        // What a beginner's game or math exercise reaches for, from Python's library.
+        "random" | "randint" | "randrange" | "choice" | "shuffle" | "uniform" => {
+            Some("V2 gets random numbers from Python: @import { randint, choice } from py.random".to_string())
+        }
+        "math" => Some("V2 has min, max, abs, round, sum and div(a, b) built in; for more, @import py.math as math".to_string()),
+        "sqrt" | "pi" | "pow" | "log" | "sin" | "cos" | "tan" | "exp" | "factorial" | "gcd" => {
+            Some(format!("Python's math has it: @import {{ {name} }} from py.math"))
+        }
+        "datetime" | "date" | "Date" | "now" | "today" => {
+            Some("V2's time() gives the seconds since 1970; dates come from Python: @import py.datetime as dt, then dt.datetime.now()".to_string())
+        }
+        _ => None,
+    };
+    if let Some(h) = habit {
+        return format!("{base} — {h}");
+    }
+    // A block's export used without its @import, or a block's label used as a name.
+    if let Some(h) = (!assigning).then(import_hint).flatten() {
+        return format!("{base} — {h}");
+    }
+    // The file's own names declared further on come before the builtins: `totl` is the
+    // `total` of line 9, not `bool`.
+    let candidates: Vec<&str> = own.iter().map(|n| &**n).chain(later.iter().map(|(n, ..)| &**n)).chain(builtins.iter().map(|n| &**n)).collect();
+    let near = super::error::did_you_mean(name, candidates.iter().copied());
+    if let Some((n, line, how)) = near.and_then(|s| later.iter().find(|(n, ..)| &**n == s)) {
+        return format!("{base} — did you mean '{n}'? (its {how} is on line {line}, further on)");
+    }
+    match (near, assigning) {
+        (Some(s), false) => format!("{base} — did you mean '{s}'?"),
+        (Some(s), true) => format!("{base} — did you mean '{s}'? (or declare it with let)"),
+        (None, false) => base,
+        (None, true) => format!("{base} — declare it with let"),
     }
 }

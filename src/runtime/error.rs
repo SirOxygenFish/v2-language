@@ -138,6 +138,11 @@ pub fn did_you_mean<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str
         if c == name || (!(name.is_ascii() && c.is_ascii()) && c.nfc().eq(composed.chars())) {
             continue;
         }
+        // An edit changes the length by one at most, so a plain name further away in length can't
+        // be near (the accents rule below is for names that aren't plain).
+        if name.is_ascii() && c.is_ascii() && c.len().abs_diff(target.len()) > limit {
+            continue;
+        }
         let cand: Vec<char> = c.to_lowercase().chars().collect();
         let accents = !(name.is_ascii() && c.is_ascii()) && folded(c) == plain;
         let d = if accents { 0 } else { osa(&target, &cand) };

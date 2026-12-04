@@ -9,7 +9,7 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 5 (finishing V2 on Linux) started 2026-12-04. Phases 2 and 4 are done on Linux, Phase 3 everywhere |
-| **Next task** | 5.3 (`v2 check` finds undeclared names). The platform step of Phases 2 and 4 waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
+| **Next task** | 5.4 (static members of imported classes). The platform step of Phases 2 and 4 waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
 | **Last update** | 2026-12-04: Phase 5 planned (progress log) |
 
 ## Rules
@@ -535,8 +535,15 @@ milestone starts with its DOCS and INTERNALS text; what users see goes to me fir
       Linux and macOS (§3.2; `host/syntax/shebang*.v2`, a CLI test running `./hello.v2 a b`)
 
 ### 5.3 `v2 check` finds undeclared names
-- [ ] A name no scope, file or builtin declares is a `v2 check` error with its did-you-mean; a run
+- [x] A name no scope, file or builtin declares is a `v2 check` error with its did-you-mean; a run
       is unchanged (a typo in a branch never taken still runs until it is reached)
+- **Done 2026-12-04:** `resolve::undeclared`, its text from the run's own code (§19.3); over the
+  577 test files it flags only the 17 that raise NameError on purpose. The review (two finders,
+  a refuter each) confirmed 6 differences between check's did-you-mean and the run's, all fixed
+  with tests: a let's own name, defaults, names around a nested function, a name further on that
+  an inner one hides, a variable named like a builtin, ties among names further on (which the
+  run picked at random: now declaration order, as §5.9 says). Once per name and line, so
+  `nope + nope` is one error
 
 ### 5.4 Static members of imported classes
 - [ ] `C.x`, `C.f(…)` and `C.x = v` on an imported class or function reach the object itself

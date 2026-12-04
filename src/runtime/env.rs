@@ -305,17 +305,23 @@ pub fn bindings(env: &Env) -> Vec<(Rc<str>, Value)> {
 }
 
 /// Every visible name, innermost frame first, each frame in declaration order (the did-you-mean
-/// tie-break, 5.9). A name not declared yet isn't visible.
-pub fn visible_names(env: &Env) -> Vec<Rc<str>> {
-    let mut names = Vec::new();
+/// tie-break, 5.9), in two lists: the program's, then the builtins' (the frame at the root, which
+/// has no parent). A name not declared yet isn't visible.
+pub fn visible_names_split(env: &Env) -> (Vec<Rc<str>>, Vec<Rc<str>>) {
+    let (mut own, mut builtins) = (Vec::new(), Vec::new());
     let mut cur = Some(env);
     while let Some(f) = cur {
         let layout = f.layout.borrow();
         let slots = f.slots.borrow();
-        names.extend(layout.iter().zip(slots.iter()).filter(|(_, slot)| slot.is_some()).map(|(name, _)| name.clone()));
+        let names = layout.iter().zip(slots.iter()).filter(|(_, slot)| slot.is_some()).map(|(name, _)| name.clone());
+        if f.parent.is_some() {
+            own.extend(names);
+        } else {
+            builtins.extend(names);
+        }
         cur = f.parent.as_ref();
     }
-    names
+    (own, builtins)
 }
 
 /// Take a frame's values out, to free them outside it.
@@ -1149,6 +1155,7 @@ mod tests {
         assert!(matches!(write(&inner, 0, 0, Value::Int(2)), Err(WriteError::Empty(Value::Int(2)))));
         assert!(matches!(write(&inner, 1, 0, Value::Int(3)), Ok(())));
         assert!(matches!(read(&outer, 0, 0), Some(Value::Int(3))));
-        assert_eq!(visible_names(&inner).len(), 1, "only what is declared is visible");
+        let (own, root) = visible_names_split(&inner);
+        assert_eq!((own.len(), root.len()), (0, 1), "only what is declared is visible, the root's apart");
     }
 }

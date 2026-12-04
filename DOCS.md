@@ -2275,7 +2275,7 @@ temp directory, and caches live in `~/.v2/`.
 | Command                        | Does                                                                 |
 | ------------------------------ | -------------------------------------------------------------------- |
 | `v2 file.v2 [args...]`         | run a script                                                         |
-| `v2 check file.v2`             | parse and check the script and every file it `import`s, without running or writing anything; prints the errors (a file with a syntax error shows only that one: fix it and check again) |
+| `v2 check file.v2`             | parse and check the script and every file it `import`s, without running or writing anything; prints the errors, a name used but never declared (a typo) included, which a run reports only when it gets there (a file with a syntax error shows only that one: fix it and check again) |
 | `v2 doctor`                    | show every engine: found or not, command, version, and where the setting came from |
 | `v2 cache clean`               | delete V2's caches (compiled blocks and toolchain probe results)     |
 | `v2 --version`, `v2 --help`    | (`-h` is `--help` too)                                               |
@@ -2605,8 +2605,8 @@ Keywords may still be used after a `.` (`h.from`, `result.in`) and, quoted, in i
 - **A class imported from a block is a function here:** you can make objects and call their
   methods, but not reach the class's own attributes; export a function that uses them.
 - **Calls between languages nest at most 64 deep.**
-- **`v2 check` checks V2's syntax only:** names, engine tags and the code inside blocks are checked
-  when the script runs.
+- **`v2 check` runs nothing:** engine tags, packages and the code inside blocks are checked when
+  the script runs.
 - **Ctrl+C and `exit(n)` stop at once:** `finally` blocks don't run, in any language. After
   `exit(n)` Python and Node.js run their exit handlers (`atexit`, `process.on("exit")`) and
   Python's open files are flushed; a JavaScript stream's writes still pending when `exit(n)` runs

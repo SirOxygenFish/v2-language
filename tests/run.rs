@@ -4235,6 +4235,108 @@ fn a_closed_stdout_or_stderr_never_panics() {
 }
 
 #[test]
+fn check_finds_names_nothing_declares() {
+    // INTERNALS 19.3 step 3: each use of a name no scope declares is the NameError a run would
+    // raise there, with the run's text; a run still goes as far as it goes (none of these is
+    // reached).
+    let main = "let total = 0
+@py tools {
+    def first(xs):
+        return xs[0]
+    @export { first }
+}
+func count_up(n) {
+    if n > 100 {
+        print(totl, step)
+    }
+    let steps = n
+    return steps
+}
+if total > 0 {
+    print(True)
+    for i in 0..3 {
+        let summe = i
+    }
+    print(summe)
+    totl = 1
+    print(first([1]))
+    print(later_nam)
+}
+print(\"ran\", count_up(1))
+let later_name = 5
+";
+    let files = [("main.v2", main)];
+    let (code, stdout, stderr) = run_in_project(&files, ".", &["check", "main.v2"]);
+    assert_eq!((code, stdout.as_str()), (Some(1), "check main.v2: 1 file, 7 errors\n"), "{stderr}");
+    let order = [
+        // In a function, every top-level name counts as declared.
+        "main.v2:9:15: NameError: 'totl' is not declared — did you mean 'total'?",
+        // A local declared further on isn't offered, as a run wouldn't have it yet.
+        "main.v2:9:21: NameError: 'step' is not declared\n",
+        "main.v2:15:11: NameError: 'True' is not declared — V2 writes true",
+        "main.v2:19:11: NameError: 'summe' is not declared here: its let on line 17 is inside the for loop, so it exists only there — declare it with let before the for loop, and change it inside with summe = …",
+        "main.v2:20:5: NameError: 'totl' is not declared — did you mean 'total'? (or declare it with let)",
+        "main.v2:21:11: NameError: 'first' is not declared — block 'tools' exports it: add @import { first } from tools",
+        // At the top level, a name declared after the use is further on.
+        "main.v2:22:11: NameError: 'later_nam' is not declared — did you mean 'later_name'? (its let is on line 25, further on)",
+    ];
+    let mut at = 0;
+    for needle in order {
+        let i = stderr[at..].find(needle).unwrap_or_else(|| panic!("{needle:?} not in order in:\n{stderr}"));
+        at += i + needle.len();
+    }
+    // The run never reaches them.
+    let (code, stdout, stderr) = run_in_project(&files, ".", &["main.v2"]);
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "ran 1\n", ""));
+    // What a run has there (the review of 5.3): not a let's own name in its value; in a default,
+    // the earlier parameters only, not the body's funcs; in a nested function, every name of the
+    // function around it, as when it is called; a name further on is offered once, in its order.
+    let main = "let total = totl + 1
+func f(y = yy, x = 1) {
+    return y
+}
+func g(a = helpr) {
+    func helper() {
+        return 1
+    }
+    return a
+}
+func outer() {
+    func inner() {
+        return valu
+    }
+    let value = 5
+    return inner()
+}
+print(x2)
+let x = 1
+let w2 = 2
+";
+    let (code, stdout, stderr) = run_in_project(&[("main.v2", main)], ".", &["check", "main.v2"]);
+    assert_eq!((code, stdout.as_str()), (Some(1), "check main.v2: 1 file, 5 errors\n"), "{stderr}");
+    let order = [
+        "main.v2:1:13: NameError: 'totl' is not declared — did you mean 'total'? (its let is on line 1, further on)\n",
+        "main.v2:2:12: NameError: 'yy' is not declared\n",
+        "main.v2:5:12: NameError: 'helpr' is not declared\n",
+        "main.v2:13:16: NameError: 'valu' is not declared — did you mean 'value'?\n",
+        "main.v2:18:7: NameError: 'x2' is not declared — did you mean 'x'? (its let is on line 19, further on)\n",
+    ];
+    let mut at = 0;
+    for needle in order {
+        let i = stderr[at..].find(needle).unwrap_or_else(|| panic!("{needle:?} not in order in:\n{stderr}"));
+        at += i + needle.len();
+    }
+    // A name repeated on a line is one mistake.
+    let (code, stdout, stderr) = run_in_project(&[("main.v2", "print(nope + nope * nope)\n")], ".", &["check", "main.v2"]);
+    assert_eq!((code, stdout.as_str()), (Some(1), "check main.v2: 1 file, 1 error\n"), "{stderr}");
+    // In an imported file, under that file's name.
+    let files = [("main.v2", "import \"./util.v2\" as u\nprint(u.f())\n"), ("util.v2", "func f() {\n    return valeu\n}\nlet value = 1\n")];
+    let (code, stdout, stderr) = run_in_project(&files, ".", &["check", "main.v2"]);
+    assert_eq!((code, stdout.as_str()), (Some(1), "check main.v2: 2 files, 1 error\n"), "{stderr}");
+    assert!(stderr.starts_with("util.v2:2:12: NameError: 'valeu' is not declared — did you mean 'value'?\n"), "{stderr}");
+}
+
+#[test]
 fn check_keeps_file_order_for_files_that_are_not_utf8() {
     // INTERNALS 19.3: a file that isn't UTF-8 reports at the place it was met.
     let home = TempHome::new();

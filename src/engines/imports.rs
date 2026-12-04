@@ -96,6 +96,56 @@ impl FileScope {
         FileScope { frame, blocks, bodies, top, waiting, top_blocks, eligible, inner, modules }
     }
 
+    /// `print(summe)` after the loop whose body declared `summe` (5.9): where it is declared, and
+    /// what to do. The nearest such declaration before the use, else the first after it.
+    pub(crate) fn declared_inside(&self, name: &str, at: Span) -> Option<String> {
+        let found = self.inner.get(name)?;
+        let outside = |d: &&Inner| !(d.body.lo <= at.lo && at.lo < d.body.hi);
+        let d = found.iter().filter(outside).rfind(|d| d.at.lo < at.lo).or_else(|| found.iter().find(outside))?;
+        let what = &*d.what;
+        let fix = if what.starts_with("function") {
+            "return it from the function, or declare it with let outside it".to_string()
+        } else {
+            format!("declare it with let before the {what}, and change it inside with {name} = …")
+        };
+        Some(format!("'{name}' is not declared here: its {} on line {} is inside the {what}, so it exists only there — {fix}", d.how, d.at.line))
+    }
+
+    /// The top-level names with their line and how they are declared, in declaration order.
+    pub(crate) fn top_names(&self) -> Vec<(Rc<str>, u32, &'static str)> {
+        let mut names: Vec<(&Rc<str>, &(Span, &'static str))> = self.top.iter().collect();
+        names.sort_by_key(|(_, (at, _))| at.lo);
+        names.into_iter().map(|(n, (at, how))| (n.clone(), at.line, *how)).collect()
+    }
+
+    /// A NameError's hint (5.9): a block of the file exports `name`, or `name` is a block's label,
+    /// so the `@import` that would bring it in is missing. `block_name` says which block.
+    pub(crate) fn import_hint(&self, name: &str, block_name: &dyn Fn(&EngineBlock) -> String) -> Option<String> {
+        let bodies = &self.bodies;
+        let exporter = bodies.iter().find(|b| b.directives.exports.as_ref().is_some_and(|x| x.items.iter().any(|i| &*i.text == name)));
+        if let Some(b) = exporter {
+            let from = match &b.label {
+                Some(l) => l.text.to_string(),
+                None => format!("@{}", canonical_tag(&b.tag.text)),
+            };
+            return Some(format!("{} exports it: add @import {{ {name} }} from {from}", block_name(b)));
+        }
+        if bodies.iter().any(|b| b.label.as_ref().is_some_and(|l| &*l.text == name)) {
+            return Some(format!("it is a block's label: bring the block's names in with @import {{ … }} from {name}"));
+        }
+        // `@py { def double(x): ... }`, then `double(4)`: defined at a block's top level, so V2
+        // can have it once the block exports it.
+        let b = bodies.iter().find(|b| defines(b, name))?;
+        let from = match &b.label {
+            Some(l) => l.text.to_string(),
+            None => format!("@{}", canonical_tag(&b.tag.text)),
+        };
+        Some(match b.directives.exports.as_ref().filter(|x| x.star.is_some() && !name.starts_with('_')) {
+            Some(_) => format!("{} exports it: add @import {{ {name} }} from {from}", block_name(b)),
+            None => format!("{} defines it without exporting it: add @export {{ {name} }} inside it, then @import {{ {name} }} from {from}", block_name(b)),
+        })
+    }
+
     pub(crate) fn block_may_wait(&self, id: UnitId) -> bool {
         self.waiting.contains(&id)
     }
@@ -1246,8 +1296,6 @@ impl Interp {
         }
     }
 
-    /// A NameError's hint (5.9): a block of the file exports `name`, or `name` is a block's label,
-    /// so the `@import` that would bring it in is missing.
     /// A name whose scope declares it, but further on (5.9): `'y' is used before its let on line
     /// 3`. `env` is where the lookup started.
     pub(crate) fn declared_later(&self, file: FileId, name: &str, env: &Env) -> Option<String> {
@@ -1266,51 +1314,20 @@ impl Interp {
         None
     }
 
-    /// `print(summe)` after the loop whose body declared `summe` (5.9): where it is declared, and
-    /// what to do. The nearest such declaration before the use, else the first after it.
+    /// `print(summe)` after the loop whose body declared `summe` (5.9): `FileScope::declared_inside`.
     pub(crate) fn declared_inside(&self, file: FileId, name: &str, at: Span) -> Option<String> {
-        let found = self.files.get(&file)?.inner.get(name)?;
-        let outside = |d: &&Inner| !(d.body.lo <= at.lo && at.lo < d.body.hi);
-        let d = found.iter().filter(outside).rfind(|d| d.at.lo < at.lo).or_else(|| found.iter().find(outside))?;
-        let what = &*d.what;
-        let fix = if what.starts_with("function") {
-            "return it from the function, or declare it with let outside it".to_string()
-        } else {
-            format!("declare it with let before the {what}, and change it inside with {name} = …")
-        };
-        Some(format!("'{name}' is not declared here: its {} on line {} is inside the {what}, so it exists only there — {fix}", d.how, d.at.line))
+        self.files.get(&file)?.declared_inside(name, at)
     }
 
     /// The file's top-level names with their line and how they are declared, for a
     /// did-you-mean that includes the ones further on (5.9).
     pub(crate) fn top_names(&self, file: FileId) -> Vec<(Rc<str>, u32, &'static str)> {
-        self.files.get(&file).map_or_else(Vec::new, |f| f.top.iter().map(|(n, (at, how))| (n.clone(), at.line, *how)).collect())
+        self.files.get(&file).map_or_else(Vec::new, FileScope::top_names)
     }
 
+    /// A NameError's hint about blocks (5.9): `FileScope::import_hint`.
     pub(crate) fn import_hint(&self, file: FileId, name: &str) -> Option<String> {
-        let bodies = &self.files.get(&file)?.bodies;
-        let exporter = bodies.iter().find(|b| b.directives.exports.as_ref().is_some_and(|x| x.items.iter().any(|i| &*i.text == name)));
-        if let Some(b) = exporter {
-            let from = match &b.label {
-                Some(l) => l.text.to_string(),
-                None => format!("@{}", canonical_tag(&b.tag.text)),
-            };
-            return Some(format!("{} exports it: add @import {{ {name} }} from {from}", self.block_name(b)));
-        }
-        if bodies.iter().any(|b| b.label.as_ref().is_some_and(|l| &*l.text == name)) {
-            return Some(format!("it is a block's label: bring the block's names in with @import {{ … }} from {name}"));
-        }
-        // `@py { def double(x): ... }`, then `double(4)`: defined at a block's top level, so V2
-        // can have it once the block exports it.
-        let b = bodies.iter().find(|b| defines(b, name))?;
-        let from = match &b.label {
-            Some(l) => l.text.to_string(),
-            None => format!("@{}", canonical_tag(&b.tag.text)),
-        };
-        Some(match b.directives.exports.as_ref().filter(|x| x.star.is_some() && !name.starts_with('_')) {
-            Some(_) => format!("{} exports it: add @import {{ {name} }} from {from}", self.block_name(b)),
-            None => format!("{} defines it without exporting it: add @export {{ {name} }} inside it, then @import {{ {name} }} from {from}", self.block_name(b)),
-        })
+        self.files.get(&file)?.import_hint(name, &|b| self.block_name(b))
     }
 
     /// 13.3: what follows already fails for `name` whatever loads now: its provider is neither

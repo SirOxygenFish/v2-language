@@ -1,0 +1,21 @@
+// A NameError's did-you-mean (INTERNALS 5.9): the names declared by then, innermost first, then
+// the file's names declared further on, in declaration order, then the builtins. A variable named
+// like a builtin is the program's; a name further on that an inner name hides isn't offered.
+func show(f) {
+    try {
+        f()
+    } catch (e) {
+        print(e.message)
+    }
+}
+let len = 1
+show(func() { lne = 2 })
+show(func() => mux)
+show(func() => x2)
+for i in 0..1 {
+    show(func() => ii)
+}
+let max = 2
+let x = 1
+let w2 = 2
+let i = 5

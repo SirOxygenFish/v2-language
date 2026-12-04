@@ -3,24 +3,29 @@
 //! arrays. A slot can still be empty at run time (`let` hasn't run yet); then the interpreter walks
 //! by name, which is what makes this pass invisible.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
 use super::ast::*;
 use super::check::declarations;
+use super::span::Span;
 use crate::runtime::builtins::BUILTINS;
 
-/// The names a body declares directly, in the order a frame gets them: hoisted `func`s first.
-fn declared(stmts: &[Stmt]) -> Vec<Rc<str>> {
+/// The names a body declares directly, in the order a frame gets them: hoisted `func`s first,
+/// each with where a run has it (`v2 check`, 19.3): a hoisted `func` from the body's start, any
+/// other name once its statement has run (`let x = e` evaluates `e`, then declares `x`, 5.6).
+fn declared(stmts: &[Stmt]) -> Vec<(Rc<str>, u32)> {
+    let start = stmts.first().map_or(0, |s| s.span.lo);
     let funcs = stmts.iter().filter(|s| matches!(s.kind, StmtKind::Func(_)));
     let others = stmts.iter().filter(|s| !matches!(s.kind, StmtKind::Func(_)));
-    funcs.chain(others).flat_map(|s| declarations(s).into_iter().map(|(name, _)| name)).collect()
+    let hoisted = funcs.flat_map(|s| declarations(s).into_iter().map(move |(name, _)| (name, start)));
+    hoisted.chain(others.flat_map(|s| declarations(s).into_iter().map(move |(name, _)| (name, s.span.hi)))).collect()
 }
 
 /// A file's module frame.
 pub fn module_layout(program: &[Stmt]) -> Layout {
-    declared(program).into()
+    declared(program).into_iter().map(|(name, _)| name).collect::<Vec<_>>().into()
 }
 
 fn builtin(name: &str) -> Option<u32> {
@@ -30,13 +35,41 @@ fn builtin(name: &str) -> Option<u32> {
 
 /// Resolve a whole file, after its static checks.
 pub fn resolve(program: &mut [Stmt]) {
-    let mut r = Resolver { scopes: Vec::new(), holders: 0 };
+    let mut r = Resolver { scopes: Vec::new(), holders: 0, found: None, seen: HashSet::new() };
     r.enter(declared(program), true);
     r.stmts(program);
 }
 
+/// A use of a name that no scope declares and that isn't a builtin: a `NameError` when a run
+/// reaches it (`v2 check`, INTERNALS 19.3).
+pub struct Undeclared {
+    pub name: Rc<str>,
+    pub span: Span,
+    /// The name is assigned to (`x = 1`), not read.
+    pub assigning: bool,
+    /// The names a run has in scope there, innermost scope first, each in slot order (19.3): in
+    /// the scopes of the function the use is in (or the file's, outside any), what is declared
+    /// before the use; in the scopes outside that function, the file's included, every name, as
+    /// when it is called.
+    pub own: Vec<Rc<str>>,
+    /// The file's names a run doesn't have yet there: declared after a use outside any function.
+    pub pending: Vec<Rc<str>>,
+}
+
+/// Resolve a whole file, as `resolve`, and list the uses of names nothing declares.
+pub fn undeclared(program: &mut [Stmt]) -> Vec<Undeclared> {
+    let mut r = Resolver { scopes: Vec::new(), holders: 0, found: Some(Vec::new()), seen: HashSet::new() };
+    r.enter(declared(program), true);
+    r.stmts(program);
+    r.found.unwrap_or_default()
+}
+
 struct Scope {
     names: HashMap<Rc<str>, u32>,
+    /// Where a run has each slot's name, by slot (`declared`): a use at or after it sees it.
+    from: Vec<u32>,
+    /// A function's own scope: the scopes outside it are complete by the time it is called.
+    function: bool,
     /// Whether this scope is a frame at run time. A scope without one declares nothing.
     frame: bool,
 }
@@ -45,13 +78,18 @@ struct Resolver {
     scopes: Vec<Scope>,
     /// Functions, engine blocks and imports seen so far: what could keep a frame (`Body.reusable`).
     holders: u32,
+    /// `undeclared`'s list; `None` for a run.
+    found: Option<Vec<Undeclared>>,
+    /// The names and lines `found` has.
+    seen: HashSet<(Rc<str>, u32)>,
 }
 
 impl Resolver {
-    fn enter(&mut self, names: Vec<Rc<str>>, frame: bool) -> Layout {
-        let index = names.iter().enumerate().map(|(i, n)| (n.clone(), i as u32)).collect();
-        self.scopes.push(Scope { names: index, frame });
-        names.into()
+    fn enter(&mut self, names: Vec<(Rc<str>, u32)>, frame: bool) -> Layout {
+        let index = names.iter().enumerate().map(|(i, (n, _))| (n.clone(), i as u32)).collect();
+        let from = names.iter().map(|(_, at)| *at).collect();
+        self.scopes.push(Scope { names: index, from, frame, function: false });
+        names.into_iter().map(|(n, _)| n).collect::<Vec<_>>().into()
     }
 
     fn leave(&mut self) {
@@ -68,6 +106,34 @@ impl Resolver {
             hops += u32::from(scope.frame);
         }
         builtin(name).map_or(Loc::Unresolved, Loc::Builtin)
+    }
+
+    /// `find`, noting a name nothing declares when `undeclared` asked for them.
+    fn use_name(&mut self, name: &Rc<str>, span: Span, assigning: bool) -> Loc {
+        let loc = self.find(name);
+        if let (Loc::Unresolved, Some(_)) = (loc, &self.found) {
+            // Once per name and line: `nope + nope` is one mistake.
+            if !self.seen.insert((name.clone(), span.line)) {
+                return loc;
+            }
+            let (mut own, mut pending) = (Vec::new(), Vec::new());
+            let mut inside = true;
+            for (k, scope) in self.scopes.iter().enumerate().rev() {
+                let mut names: Vec<(&Rc<str>, u32)> = scope.names.iter().map(|(n, i)| (n, *i)).collect();
+                names.sort_by_key(|(_, i)| *i);
+                for (n, i) in names {
+                    if !inside || scope.from[i as usize] <= span.lo {
+                        own.push(n.clone());
+                    } else if k == 0 {
+                        pending.push(n.clone());
+                    }
+                }
+                inside &= !scope.function;
+            }
+            let u = Undeclared { name: name.clone(), span, assigning, own, pending };
+            self.found.as_mut().expect("checked above").push(u);
+        }
+        loc
     }
 
     /// `name`'s slot in the scope that declares it, the innermost one.
@@ -95,7 +161,7 @@ impl Resolver {
 
     /// A body whose frame also holds `first` (loop variables, the catch name).
     fn body_with(&mut self, b: &mut Body, first: Vec<&mut Name>) {
-        let mut names: Vec<Rc<str>> = first.iter().map(|n| n.text.clone()).collect();
+        let mut names: Vec<(Rc<str>, u32)> = first.iter().map(|n| (n.text.clone(), 0)).collect();
         names.extend(declared(&b.stmts));
         b.layout = Some(self.enter(names, true));
         for n in first {
@@ -108,11 +174,15 @@ impl Resolver {
     }
 
     fn func(&mut self, f: &mut FuncDecl) {
-        let mut names: Vec<Rc<str>> = f.params.iter().map(|(n, _)| n.text.clone()).chain(f.rest.iter().map(|r| r.text.clone())).collect();
+        // A parameter is there once its default (if any) has run: a default sees the earlier ones
+        // (5.7 step 4), and the body's hoisted funcs come after (step 5).
+        let params = f.params.iter().map(|(n, d)| (n.text.clone(), d.as_ref().map_or(n.span.hi, |d| d.span.hi)));
+        let mut names: Vec<(Rc<str>, u32)> = params.chain(f.rest.iter().map(|r| (r.text.clone(), r.span.hi))).collect();
         if let FuncBody::Block(b) = &f.body {
             names.extend(declared(&b.stmts));
         }
         f.layout = self.enter(names, true);
+        self.scopes.last_mut().expect("just entered").function = true;
         for (n, default) in &mut f.params {
             self.bind(n);
             if let Some(d) = default {
@@ -154,7 +224,7 @@ impl Resolver {
             StmtKind::EngineImport(_) | StmtKind::Extern(_) => self.holders += 1,
             StmtKind::Assign { target, value, .. } => {
                 match target {
-                    Target::Name(n, loc) => *loc = self.find(&n.text),
+                    Target::Name(n, loc) => *loc = self.use_name(&n.text, n.span, true),
                     Target::Member(o, _) => self.expr(o),
                     Target::Index(o, i, _) => {
                         self.expr(o);
@@ -214,7 +284,7 @@ impl Resolver {
     fn expr(&mut self, e: &mut Expr) {
         match &mut e.kind {
             ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bytes(_) => {}
-            ExprKind::Name(n, loc) => *loc = self.find(n),
+            ExprKind::Name(n, loc) => *loc = self.use_name(n, e.span, false),
             ExprKind::FStr(parts) => {
                 for p in parts {
                     if let FPart::Expr { expr, .. } = p {
