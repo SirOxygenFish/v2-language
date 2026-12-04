@@ -1,7 +1,8 @@
 // requires: lua
-// The Lua adapter as a bridged engine (DOCS 13.2, INTERNALS 17.5): definitions, constants,
+// platform: linux
+// The built-in Lua engine (DOCS 5, INTERNALS 10.9, 17.5): definitions, constants,
 // @export { * }, state kept between calls, a missing name, aliases, a module.
-@luab geometry {
+@lua geometry {
     function area(r) return math.pi * r * r end
     function greet(name, punct) return "hi " .. name .. (punct or "!") end
     VERSION = "1.2"
@@ -14,7 +15,7 @@
 print(area(2), greet("ada"), greet("ada", "?"), VERSION, LIMITS)
 bump()
 print(bump())
-@luab stars {
+@lua stars {
     function one() return 1 end
     function two() return 2 end
     function _hidden() return 3 end
@@ -30,15 +31,24 @@ try {
     print(e.type, e.message)
 }
 try {
-    @luab broken {
+    @lua broken {
         function f() end
         @export { f, typo }
     }
 } catch (e) {
     print(e.type, e.message)
 }
-@import { greet as g2 } from @luab
+@import { greet as g2 } from @lua
 print(g2("grace"))
-@import { upper, rep, format } from luab.string
+@import { upper, rep, format } from lua.string
 print(upper("abc"), rep("ab", 3), format("%03.1f", 3.14159))
-print(@luab { 6 * 7 }, @luab(x: 2) { x ^ 10 })
+print(@lua { 6 * 7 }, @lua(x: 2) { x ^ 10 })
+// A local is gone when the block's code ends, so it isn't the block's to export (INTERNALS 14.6).
+try {
+    @lua locals {
+        local function helper(x) return x end
+        @export { helper }
+    }
+} catch (e) {
+    print(e.type, e.message)
+}

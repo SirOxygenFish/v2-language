@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value as Json};
 use super::handles::{CallableTable, ReleaseQueue};
 use super::process::{self, ChildProc, ExitInfo, Pipe, Spawn, TimerGuard};
 use super::resolve::ResolvedEngine;
-use super::spec::Version;
+use super::spec::VersionPattern;
 use super::vep::{self, Caps, Frame, FrameReader, Hello, ReadErr, Stream, Target, WriteErr};
 use crate::codec::vep::Wire;
 use crate::runtime::error::{fail, ErrorValue, Exec, Flow};
@@ -348,8 +348,9 @@ impl Interp {
         #[cfg(not(unix))]
         let keep: Vec<i32> = Vec::new();
         let mut env = env.to_vec();
-        if let [to_worker, from_worker] = keep[..] {
-            env.push(("V2_VEP_FDS".into(), format!("{to_worker},{from_worker}").into()));
+        // The child gets them at 3 and 4 (`Spawn.keep`).
+        if keep.len() == 2 {
+            env.push(("V2_VEP_FDS".into(), "3,4".into()));
         }
         let (stdin, stdout) = if fds.is_some() { (Pipe::Null, Pipe::Stderr) } else { (Pipe::Piped, Pipe::Piped) };
         let spawned = match no_pipes {
@@ -579,12 +580,13 @@ impl Interp {
         // block started is held to js's minimum.
         let spec = self.sessions[s].engine.spec.clone();
         let spec = spec.session_of.as_deref().and_then(|o| self.registry.canonical(o).cloned()).unwrap_or(spec);
-        if let (Some(min), Some(v)) = (spec.min_version, Version::parse(&hello.version)) {
+        // `major.minor` is enough: Lua's own version has no patch level (`_VERSION`, 14.6).
+        if let (Some(min), Some(v)) = (spec.min_version, VersionPattern::Generic.find(&hello.version)) {
             if spec.too_old(v).is_some() {
                 let path = self.sessions[s].engine.argv[0].to_string_lossy().into_owned();
                 let e = Rc::new(ErrorValue::new(
                     "EngineNotFound",
-                    format!("{} {v} at {path} is too old (needs {})", spec.language, spec.needs(min)),
+                    format!("{} {} at {path} is too old (needs {})", spec.language, hello.version, spec.needs(min)),
                 ));
                 self.kill_session(s, DeadReason::SpawnFailed(e.clone()));
                 return Err(self.raise(Flow::Error(e), at));

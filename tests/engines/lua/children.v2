@@ -1,0 +1,18 @@
+// requires: lua py js
+// platform: linux
+// stderr: fds=unset
+// Children of os.execute and io.popen hold none of the protocol's descriptors (INTERNALS 9.9,
+// 14.6, review of 5.8): V2 puts the pipes at 3 and 4 whatever else it has open (here py's and
+// js's), and children close 3 to 9, single digits, as dash reads them.
+@py { print("py") }
+@js { console.log("js") }
+print(@lua { os.getenv("V2_VEP_FDS") })
+@lua { os.execute('echo "fds=${V2_VEP_FDS:-unset}" >&2') }
+@lua { os.execute("for n in 3 4 5 6 7 8 9; do (echo garbage >&$n) 2>/dev/null; done") }
+print(@lua {
+    local p = io.popen("for n in 3 4 5 6 7 8 9; do (echo garbage >&$n) 2>/dev/null; done; echo popen ok")
+    local s = p:read("a")
+    p:close()
+    return (s:gsub("%s+$", ""))
+})
+print(@lua { 1 + 1 })

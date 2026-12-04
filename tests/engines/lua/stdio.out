@@ -1,0 +1,11 @@
+v2 first
+lua	1
+no newline, then one
+py between
+io.stdout
+v2 last
+ForeignError blocks cannot read standard input: V2's input() owns it; pass the data in as a block arg
+ForeignError blocks cannot read standard input: V2's input() owns it; pass the data in as a block arg
+ForeignError os.exit(4) can't end V2's Lua engine; raise an error instead, or end the program with V2's exit(4) {"exit_code": 4}
+popen read
+still talking: 42

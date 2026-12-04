@@ -7,16 +7,17 @@
 > one and wins where they differ.
 
 Built in this version: the host language, `@py`, `@js` and `@ts` blocks, `@export`/`@import` across
-them, Python and npm packages, handles, callbacks, errors across languages, the run engines (`@lua`,
-`@ruby`, `@go`, `@java`, `@zig`, `@cs`), custom engines, `extern` for native libraries, and C, C++
-and Rust blocks (`@c`, `@cpp`, `@rust`) on Linux, calling other languages too. Not built yet:
-compiled blocks on Windows and macOS (their tags raise `EngineUnknown` there).
+them, Python and npm packages, handles, callbacks, errors across languages, the run engines
+(`@ruby`, `@go`, `@java`, `@zig`, `@cs`), custom engines, `extern` for native libraries, and on
+Linux Lua blocks (`@lua`) and C, C++ and Rust blocks (`@c`, `@cpp`, `@rust`), calling other
+languages too. Not built yet: those on Windows and macOS (compiled tags raise `EngineUnknown`
+there, and `@lua` is a run engine there).
 
 ## Running
 
 - `v2 file.v2 [args...]` runs a script top to bottom (no `main`); `args()` is the list of arguments.
 - `v2 check file.v2` checks V2 syntax and undeclared names of the file and its imports without running anything.
-- `v2 doctor` lists the engines V2 finds (Python 3.10+, Node.js 22.13+, not 23.0/23.1).
+- `v2 doctor` lists the engines V2 finds (Python 3.10+, Node.js 22.13+, not 23.0/23.1, Lua 5.4+).
 - Exit codes: 0 ok; 1 uncaught error or SyntaxError; 2 usage or `v2.toml` error; 3 a needed engine
   missing; 130 interrupted; 141 the output's reader went away; 101 a bug in V2.
 - No flags besides `--version` and `--help`; no REPL; scripts aren't read from standard input.
@@ -157,7 +158,7 @@ print(avg, up)
 ```
 
 - Tags: `py` (`python`), `js` (`javascript`), `ts` (`typescript`; Node strips the types, nothing
-  checks them), the run engines, custom engines. Labels are unique per file.
+  checks them), `lua` (Linux), the run engines, custom engines. Labels are unique per file.
 - The code goes to the other language as written, minus the common indentation. A multi-line
   block's `{` ends the header line and its `}` starts a line of its own. For braces V2 can't match
   (a regex like `/\{+/` in JS), use the fence form: three backticks after the header, closed by a
@@ -166,8 +167,8 @@ print(avg, up)
   variables otherwise, and V2 never pastes values into code.
 - A block used as a value: Python's last expression (null after an assignment, `def` or `import`;
   an error after a `for`/`if`/`with`/`try` statement), JS's completion value (`undefined` → null;
-  an object literal needs parentheses: `@js { ({a: 1}) }`), a run engine's standard output minus
-  one trailing newline. Inside a larger expression a block needs parentheses: `(@py { 1 }) + 2`.
+  an object literal needs parentheses: `@js { ({a: 1}) }`), Lua's block read as an expression, else
+  what it returns, a run engine's standard output minus one trailing newline. Inside a larger expression a block needs parentheses: `(@py { 1 }) + 2`.
 - An **action block** (no `@export`) runs every time it is reached, in a fresh namespace. A
   **definition block** (with `@export`) runs once and keeps its state; at a file's top level it
   waits until its language is first needed, so its top-level output may come late or never.
@@ -280,10 +281,42 @@ A foreign exception is a `ForeignError` with `foreign_type` and `lang`; uncaught
 with `.v2` line numbers. A V2 error thrown in a callback reaches the foreign code as `V2Error`
 (`except V2Error as e`, `e instanceof V2Error`) and comes back to V2 with its own type.
 
+## Lua blocks (`@lua`, Linux)
+
+```v2
+@lua shapes {
+    Point = {}
+    Point.__index = Point
+    function Point.new(x, y) return setmetatable({x = x, y = y}, Point) end
+    function Point:dist() return math.sqrt(self.x ^ 2 + self.y ^ 2) end
+    @export { Point }
+}
+@import { Point } from shapes
+let p = Point.new(3, 4)               // a handle to the Lua object
+print(p.x, p.dist(), to_v2(p))        // 3 5.0 {"x": 3, "y": 4}
+print(@lua(xs: [1, 2, 3]) { #xs })    // 3
+```
+
+- Lua 5.4+, found as `lua5.5`, `lua5.4` or `lua`. On Windows and macOS `@lua` is still a run
+  engine (below).
+- Each block has its own globals over Lua's; `@export` names globals, not `local`s. `nil` is null
+  (`V2.null` inside lists and dicts); a table with keys 1..n is a list, one with string keys a dict,
+  `{}` an empty list (`V2.dict()` an empty dict); a string that isn't UTF-8 is a `MarshalError`
+  (`V2.bytes(s)` sends bytes).
+- Functions, coroutines, userdata, tables with a metatable and tables holding functions come back
+  as handles: `h.x`, `h[k]` (Lua's keys: a list's first item is `h[1]`), `len(h)` (`#`), `str(h)`.
+  `h.m(a)` is `h:m(a)` when `m` was written with `:` (first parameter `self`) or `h` is userdata,
+  else `h.m(a)`. `for x in h`: a list's items, a table's keys (`for k, v`: pairs), an iterator
+  function's values (`string.gmatch`), a coroutine's yields.
+- `@import { f } from lua.mod` is `require("mod")` (the `.v2` file's folder and the project root
+  first); `@import lua.mod as m` gives the module as a handle. No named arguments into Lua.
+- `error("x")` is a `ForeignError` with `foreign_type` `"error"`; `error({type = "Bad", message =
+  "x"})` names the type. `os.exit()` raises; `os.execute` output goes to stderr.
+
 ## Run engines and custom engines
 
-- Built-in run engines: `lua`, `ruby`, `go` (`go run`), `java`, `zig` (`zig run`), `cs` (`dotnet
-  run`). A run block is written to a temp file and run; its output prints, or is the block's value;
+- Built-in run engines: `ruby`, `go` (`go run`), `java`, `zig` (`zig run`), `cs` (`dotnet run`), and
+  `lua` off Linux. A run block is written to a temp file and run; its output prints, or is the block's value;
   args arrive as environment variables `V2_ARG_<name>` (lists and dicts as JSON); a non-zero exit
   is `EngineExitError` with `e.data.stderr`. No `@export`/`@import` in run blocks.
 - Shells aren't built in: declare one, `define_engine("sh", kind: "run", command: ["bash",
@@ -405,7 +438,7 @@ Found in the script's folder or a parent; that folder is the project root. All k
 [python]
 venv = ".venv"                 # this venv's python and packages
 
-[engines.py]                   # also [engines.js] (ts uses it), [engines.lua], ...
+[engines.py]                   # also [engines.js] (ts uses it), [engines.lua] (no {file}), ...
 command = ["python3.12"]       # always an array; skips the search
 startup_timeout = 30           # seconds; 0 = no limit
 call_timeout = 0               # seconds per call; 0 = no limit

@@ -1,0 +1,87 @@
+// requires: lua
+// platform: linux
+// Lua handles (INTERNALS 11.1-11.6, Lua's column; DOCS 5 "Lua", 9.2): objects, the self rule,
+// bound methods, members, items, len, str, iteration, to_v2 and identity.
+@lua objs {
+    Account = {}
+    Account.__index = Account
+    Account.__tostring = function(a) return "Account(" .. a.owner .. ")" end
+    Account.__len = function(a) return #a.history end
+    function Account.new(owner) return setmetatable({owner = owner, balance = 0, history = {}}, Account) end
+    function Account:deposit(n)
+        self.balance = self.balance + n
+        self.history[#self.history + 1] = n
+        return self.balance
+    end
+    function Account.describe(kind) return "an account of kind " .. tostring(kind) end
+    function counter()
+        local i = 0
+        return function() i = i + 1 if i <= 3 then return i * 10 end end
+    end
+    function gen()
+        return coroutine.create(function() coroutine.yield("a") coroutine.yield("b") return "not an item" end)
+    end
+    function same(x) return x end
+    @export { Account, counter, gen, same }
+}
+@import { Account, counter, gen, same } from objs
+let a = Account.new("ada")
+print(type(a), a)
+print(a.deposit(5), a.deposit(7))
+print(a.balance, a.owner, a.missing)
+print(Account.describe("plain"))
+let d = a.deposit
+print(d(1), a.deposit == d, same(a) == a)
+a.owner = "grace"
+print(str(a), len(a), f"${a}")
+// A table of plain data is copied; one with a metatable is a handle, indexed by Lua's keys.
+print(a.history, to_v2(a))
+let stack = @lua { setmetatable({10, 20, 30}, {__name = "Stack"}) }
+print(type(stack), stack[1], stack[3], len(stack))
+stack[4] = 40
+print(to_v2(stack))
+for x in stack { print("item", x) }
+for i, x in stack { print("index", i, x) }
+let m = @lua { {b = 2, a = 1, f = print} }
+// A mapping goes in pairs' order, which Lua doesn't fix: sorted here.
+let keys = []
+for k in m { keys.push(k) }
+let kinds = []
+for k, v in m { kinds.push(f"${k}=${type(v)}") }
+keys.sort()
+kinds.sort()
+print(keys, kinds)
+for x in counter() { print("from a function", x) }
+for x in gen() { print("from a coroutine", x) }
+for w in (@lua { string.gmatch("one two", "%a+") }) { print("word", w) }
+for pair in (@lua { string.gmatch("k=v x=y", "(%a)=(%a)") }) { print("captures", pair) }
+let f = @lua { function(x, y) return x * y, "second" end }
+print(type(f), f(6, 7))
+let mixed = @lua { {1, 2, x = 3} }
+print(type(mixed), mixed.x, mixed[1])
+try { to_v2(mixed) } catch (e) { print(e.type, e.message) }
+try { to_v2(f) } catch (e) { print(e.type, e.message) }
+try { to_v2(m) } catch (e) { print(e.type, e.message) }
+try { len(f) } catch (e) { print(e.type, e.foreign_type, e.message) }
+try { print(f.x) } catch (e) { print(e.type, e.foreign_type, e.message) }
+try { a.nothing(1) } catch (e) { print(e.type, e.foreign_type, e.message) }
+try { for x in (@lua { io.tmpfile() }) { print(x) } } catch (e) { print(e.type, e.foreign_type, e.message) }
+try { a.deposit(n: 1) } catch (e) { print(e.type, e.message) }
+try { let sum = a + 1 } catch (e) { print(e.type, e.message) }
+// A protected metatable (__metatable) still makes an object (10.9, review of 5.8), and an error
+// object with one still reports its message.
+for p in [null, false, "locked"] {
+    let c = @lua(p) { setmetatable({}, {__index = {host = "example.org"}, __metatable = p}) }
+    print(p, type(c), c.host)
+}
+try { @lua { error(setmetatable({message = "boom"}, {__metatable = "locked"})) } } catch (e) { print(e.type, e.message) }
+// to_v2's message names the keys a table really has (11.5).
+let holes = @lua { setmetatable({1, nil, 3}, {}) }
+let odd = @lua { setmetatable({[true] = 1}, {}) }
+let zero = @lua { setmetatable({[0] = "a", [1] = "b"}, {}) }
+for t in [holes, odd, zero] {
+    try { to_v2(t) } catch (e) { print(e.message) }
+}
+// A table with __pairs goes through it whatever its keys (11.4).
+let pr = @lua { setmetatable({10, 20}, {__pairs = function(t) return next, {a = 1}, nil end}) }
+for k, v in pr { print("pairs", k, v) }

@@ -393,6 +393,7 @@ pub fn foreign_file_note(file: &str) -> Option<String> {
         "c" | "h" => ("C", "c"),
         "cpp" | "cc" | "cxx" | "hpp" => ("C++", "cpp"),
         "rs" => ("Rust", "rust"),
+        "lua" => ("Lua", "lua"),
         _ => return None,
     };
     let file = shown_path(file);

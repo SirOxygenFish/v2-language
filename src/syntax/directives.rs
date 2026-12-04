@@ -173,6 +173,7 @@ pub fn process(sm: &SourceMap, raw: &RawBody, tag: &str) -> Result<Processed, Di
         match profile {
             Profile::Python => t.starts_with('#'),
             Profile::CLike(_) => t.starts_with("//") || t.starts_with("/*"),
+            Profile::Lua => t.starts_with("--"),
             Profile::Plain => false,
         }
     };

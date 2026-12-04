@@ -1,0 +1,21 @@
+// requires: lua py
+// platform: linux
+// stderr: from os.execute
+// stderr: to fd 1
+// stderr: to io.stderr
+// Lua's stdio (DOCS 4.6, INTERNALS 9.9, 14.6): output in program order with V2's and Python's,
+// input and os.exit raising, os.execute's output on stderr, io.popen reading a command,
+// a write to /dev/stdout (fd 1, V2's stderr) not breaking the protocol.
+print("v2 first")
+@lua { print("lua", 1) io.write("no newline, ") io.write("then one\n") }
+@py { print("py between") }
+@lua { io.stdout:write("io.stdout", "\n") }
+print("v2 last")
+try { @lua { io.read("l") } } catch (e) { print(e.type, e.message) }
+try { @lua { for l in io.lines() do end } } catch (e) { print(e.type, e.message) }
+try { @lua { os.exit(4) } } catch (e) { print(e.type, e.message, e.data) }
+@lua { os.execute("echo from os.execute") }
+print(@lua { local p = io.popen("echo popen read") local s = p:read("l") p:close() return s })
+@lua { local f = io.open("/dev/stdout", "a") f:write("to fd 1\n") f:close() }
+@lua { io.stderr:write("to io.stderr\n") }
+print("still talking:", @lua { 6 * 7 })

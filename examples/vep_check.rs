@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! vep_check KIT.json -- COMMAND [ARG ...]
-//! cargo run --example vep_check -- examples/lua_adapter.kit.json -- lua examples/lua_adapter.lua
+//! cargo run --example vep_check -- tests/custom/kit/lua.kit.json -- lua src/adapters/lua.lua
 //! ```
 //!
 //! `KIT.json` holds snippets in the adapter's language (DOCS 13.2):

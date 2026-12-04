@@ -2,7 +2,7 @@
 # and why. Every other example needs its tests/docs/<key>.out, written from the docs.
 3.11-1   runs git: what it prints depends on the repository it runs in
 4.5-1    prints today's year
-5-2      needs Lua, which the Windows runner lacks; tests/custom/builtin/lua.v2 runs the lua engine
+5-3      needs Ruby, which the CI matrix doesn't install; tests/custom/run and tests/custom/builtin cover run engines
 7-1      needs the npm package lodash, which the CI matrix doesn't install
 7-2      needs numpy, which the CI matrix doesn't install
 9.2-1    needs pandas, which the CI matrix doesn't install

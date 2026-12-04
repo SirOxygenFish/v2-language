@@ -1,0 +1,11 @@
+// requires: lua
+// platform: linux
+// What a finalizer writes as Lua ends, a last line without its line break too, goes out
+// (INTERNALS 9.10, 14.6; review of 5.8).
+@lua keep {
+    holder = setmetatable({}, {__gc = function() io.write("bye from lua") end})
+    function f() return 1 end
+    @export { f }
+}
+@import { f } from keep
+print(f())

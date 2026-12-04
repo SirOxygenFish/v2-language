@@ -48,7 +48,7 @@ impl Lookup {
             windows_apps,
             cwd: std::env::current_dir().unwrap_or_default(),
             xcrun_shims: if cfg!(target_os = "macos") { vec![PathBuf::from("/usr/bin/python3")] } else { Vec::new() },
-            startup: ["py", "js"].into_iter().flat_map(crate::engines::spec::startup_variables).collect(),
+            startup: ["py", "js", "lua"].into_iter().flat_map(crate::engines::spec::startup_variables).collect(),
         }
     }
 
@@ -548,10 +548,18 @@ fn venv_stamps(python: &Path) -> Vec<Vec<u8>> {
     vec![stamp(&venv.join("pyvenv.cfg")), path, stat]
 }
 
-/// sha256(engine id, probe args, pattern, V2 version): a new V2 or rule re-probes (7.7).
+/// sha256(engine id, kind, minimum, probe args, pattern, V2 version): a new V2 or rule re-probes
+/// (7.7), and so does an engine that changed kind or minimum (a usable entry is never judged
+/// again: roadmap 5.8 gave lua a minimum).
 fn spec_hash(spec: &EngineSpec) -> Vec<u8> {
     let mut h = Sha256::new();
     h.update(spec.id.as_bytes());
+    h.update([0]);
+    h.update(format!("{:?}", spec.kind));
+    if let Some(min) = spec.min_version {
+        h.update([0]);
+        h.update(min.to_string());
+    }
     if let Some((args, pattern)) = &spec.probe {
         for a in args {
             h.update([0]);
@@ -2662,22 +2670,22 @@ mod tests {
         // 7.6: a built-in run engine found on PATH and probed with its own args; a configured
         // command resolves and probes command[0] only, never `{file}`; no fallback past it.
         let d = temp("runeng");
-        let lua = exe(&d, "lua");
-        let p = fake(|_| says("Lua 5.4.6  Copyright (C) 1994-2023 Lua.org, PUC-Rio"));
-        let e = resolve_with(&Config::default(), &lookup(&[&d], None), &p, &mut ProbeCache::off(), "lua").unwrap();
-        assert_eq!((e.argv.clone(), e.version), (vec![lua.clone().into_os_string()], Some(Version(5, 4, 6))));
-        assert_eq!(p.argvs.borrow()[0][1..], [OsString::from("-v")]);
-        let cfg = with_command("lua", &["lua", "-W", "{file}"], project_source());
-        let p = fake(|_| says("Lua 5.4.6"));
-        let e = resolve_with(&cfg, &lookup(&[&d], None), &p, &mut ProbeCache::off(), "lua").unwrap();
-        assert_eq!(e.argv, vec![lua.into_os_string()]);
-        assert_eq!(p.argvs.borrow()[0][1..], [OsString::from("-v")]);
-        let cfg = with_command("lua", &["nowhere-lua", "{file}"], project_source());
-        let nf = resolve_with(&cfg, &lookup(&[&d], None), &p, &mut ProbeCache::off(), "lua").unwrap_err();
+        let ruby = exe(&d, "ruby");
+        let p = fake(|_| says("ruby 3.3.0 (2023-12-25 revision 5124f9ac75) [x86_64-linux]"));
+        let e = resolve_with(&Config::default(), &lookup(&[&d], None), &p, &mut ProbeCache::off(), "ruby").unwrap();
+        assert_eq!((e.argv.clone(), e.version), (vec![ruby.clone().into_os_string()], Some(Version(3, 3, 0))));
+        assert_eq!(p.argvs.borrow()[0][1..], [OsString::from("--version")]);
+        let cfg = with_command("ruby", &["ruby", "-W", "{file}"], project_source());
+        let p = fake(|_| says("ruby 3.3.0"));
+        let e = resolve_with(&cfg, &lookup(&[&d], None), &p, &mut ProbeCache::off(), "ruby").unwrap();
+        assert_eq!(e.argv, vec![ruby.into_os_string()]);
+        assert_eq!(p.argvs.borrow()[0][1..], [OsString::from("--version")]);
+        let cfg = with_command("ruby", &["nowhere-ruby", "{file}"], project_source());
+        let nf = resolve_with(&cfg, &lookup(&[&d], None), &p, &mut ProbeCache::off(), "ruby").unwrap_err();
         assert_eq!(nf.status, Status::Broken);
-        // Missing on PATH: no install line for a run engine (7.8 has rows for py and js only).
-        let nf = resolve_with(&Config::default(), &lookup(&[&d], None), &p, &mut ProbeCache::off(), "ruby").unwrap_err();
-        assert_eq!(nf.message, "engine 'ruby' (Ruby) not found\ntried: ruby on PATH\nor set [engines.ruby] command in v2.toml, or V2_ENGINE_RUBY");
+        // Missing on PATH: no install line for a run engine (7.8's rows are the others').
+        let nf = resolve_with(&Config::default(), &lookup(&[&d], None), &p, &mut ProbeCache::off(), "go").unwrap_err();
+        assert_eq!(nf.message, "engine 'go' (Go) not found\ntried: go on PATH\nor set [engines.go] command in v2.toml, or V2_ENGINE_GO");
     }
 
     #[test]

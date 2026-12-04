@@ -216,8 +216,34 @@ pub fn builtins() -> Vec<EngineSpec> {
     ]
     .into_iter()
     .chain(compiled_builtins())
+    .chain(lua_builtin())
     .chain(run_builtins())
     .collect()
+}
+
+/// 7.2's Lua row (roadmap 5.8): a bridged engine with V2's own adapter, on Linux until Phase 5's
+/// platform step; elsewhere `lua` is still a run engine (`run_builtins`). `lua5.5` and `lua5.4`
+/// before `lua`, which some systems point at an older Lua. Its adapter has no `dup2`, so the
+/// protocol runs on two pipes of its own (9.9).
+fn lua_builtin() -> Vec<EngineSpec> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    vec![EngineSpec {
+        id: "lua".into(),
+        kind: EngineKind::Bridged,
+        ext: None,
+        language: "Lua".into(),
+        aliases: Vec::new(),
+        session_of: None,
+        candidates: vec![strs(&["lua5.5"]), strs(&["lua5.4"]), strs(&["lua"])],
+        fixed_args: strs(&["{adapter}"]),
+        env: Vec::new(),
+        min_version: Some(Version(5, 4, 0)),
+        probe: Some((strs(&["-v"]), VersionPattern::Generic)),
+        protocol_fds: true,
+        custom: None,
+    }]
 }
 
 /// 7.2's Compiled rows: `c` (2.3), `cpp` (2.4) and `rust` (2.5). Linux only until Phase 2's platform step,
@@ -308,6 +334,8 @@ fn run_builtins() -> Vec<EngineSpec> {
         RunRow { id: "cs", language: "C#", aliases: &["csharp"], candidates: vec![strs(&["dotnet"])], fixed_args: strs(&["run", "{file}"]), ext: "cs", probe: generic(&["--version"]), min_version: Some(Version(10, 0, 0)) },
     ];
     rows.into_iter()
+        // Linux has the bridged lua (`lua_builtin`).
+        .filter(|r| !(r.id == "lua" && cfg!(target_os = "linux")))
         .map(|r| EngineSpec {
             id: r.id.into(),
             kind: EngineKind::Run,
@@ -550,6 +578,11 @@ pub fn install_hint(id: &str) -> String {
         }
         ("rust", "windows") => "winget install -e --id Rustlang.Rustup".into(),
         ("rust", _) => "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh".into(),
+        // Only Linux has the Lua worker until Phase 5's platform step (7.2).
+        ("lua", _) => {
+            let (family, sudo) = this_linux();
+            format!("{} (or https://www.lua.org/download.html)", package_line(family, sudo, "lua5.4", "lua", None))
+        }
         (_, "windows") => "winget install -e --id OpenJS.NodeJS.LTS (or https://nodejs.org), then open a new terminal".into(),
         (_, "macos") => "brew install node (or https://nodejs.org)".into(),
         _ => "https://nodejs.org/en/download (distro packages may be older than 22.13)".into(),
@@ -572,6 +605,8 @@ fn startup_names(id: &str) -> &'static [&'static str] {
     match id {
         "py" => &["PYTHONHOME", "PYTHONPATH"],
         "js" => &["NODE_OPTIONS"],
+        // Lua 5.5 reads LUA_INIT_5_5 first, 5.4 LUA_INIT_5_4, then LUA_INIT: code it runs first.
+        "lua" => &["LUA_INIT_5_5", "LUA_INIT_5_4", "LUA_INIT"],
         _ => &[],
     }
 }
@@ -581,6 +616,8 @@ fn startup_names(id: &str) -> &'static [&'static str] {
 pub fn probe_variables(id: &str) -> &'static [&'static str] {
     match id {
         "js" => &["NODE_OPTIONS"],
+        // `lua -v` prints its version, then runs LUA_INIT, whose error ends it with status 1.
+        "lua" => &["LUA_INIT_5_5", "LUA_INIT_5_4", "LUA_INIT"],
         _ => &[],
     }
 }
@@ -595,6 +632,7 @@ pub fn start_args(id: &str) -> &'static [&'static str] {
     match id {
         "py" => &["-c", PY_START_CHECK],
         "js" => &["-e", "0"],
+        "lua" => &["-e", ""],
         _ => &[],
     }
 }
@@ -609,6 +647,7 @@ const PY_START_CHECK: &str = "import sys; sys.path[:1] = [p for p in sys.path[:1
 pub fn start_check_failed(id: &str) -> String {
     match id {
         "py" => "can't import the standard modules V2's worker uses".into(),
+        "lua" => "-e \"\" failed".into(),
         _ => format!("{} failed", start_args(id).join(" ")),
     }
 }
@@ -616,7 +655,11 @@ pub fn start_check_failed(id: &str) -> String {
 /// `node didn't start: NODE_OPTIONS is set (--bogus), which it reads as it starts: unset it or
 /// fix it` (7.8, 19.2), for the variables `set` (each `startup_variables`' pair).
 pub fn startup_fix(id: &str, set: &[(&str, String)]) -> String {
-    let program = if id == "py" { "python" } else { "node" };
+    let program = match id {
+        "py" => "python",
+        "lua" => "lua",
+        _ => "node",
+    };
     format!("{program} didn't start: {}", startup_vars_fix(set))
 }
 

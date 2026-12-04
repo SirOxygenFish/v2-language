@@ -8,7 +8,7 @@
 //! // exit: 1                  expected exit code (default 0)
 //! // stderr: <text>           must appear in stderr; repeatable, matched in order
 //! // args: a b                arguments passed after the file name
-//! // platform: windows|unix   run only on that platform (otherwise SKIP)
+//! // platform: windows|unix|linux|macos   run only there; several names: any of them (else SKIP)
 //! // timeout: 60              seconds before the test is killed (default 30)
 //! ```
 //!
@@ -68,10 +68,12 @@ fn parse_header(src: &str) -> Result<Header, String> {
             "exit" => h.exit = value.parse().map_err(|_| format!("bad `exit:` header `{value}`"))?,
             "stderr" => h.stderr.push(value.to_string()),
             "args" => h.args = value.split_whitespace().map(String::from).collect(),
-            "platform" => match value {
-                "windows" | "unix" => h.platform = Some(value.to_string()),
-                _ => return Err(format!("bad `platform:` header `{value}` (windows or unix)")),
-            },
+            "platform" => {
+                if value.is_empty() || value.split_whitespace().any(|p| !matches!(p, "windows" | "unix" | "linux" | "macos")) {
+                    return Err(format!("bad `platform:` header `{value}` (windows, unix, linux or macos)"));
+                }
+                h.platform = Some(value.to_string());
+            }
             "timeout" => {
                 h.timeout = value.parse().map_err(|_| format!("bad `timeout:` header `{value}`"))?
             }
@@ -106,11 +108,14 @@ fn normalize_bytes(b: &[u8]) -> Vec<u8> {
     out
 }
 
-fn this_platform() -> &'static str {
-    if cfg!(windows) {
-        "windows"
-    } else {
-        "unix"
+/// Whether a `platform:` name covers the platform the tests run on (`unix` is Linux and macOS).
+fn on_platform(name: &str) -> bool {
+    match name {
+        "windows" => cfg!(windows),
+        "unix" => cfg!(unix),
+        "linux" => cfg!(target_os = "linux"),
+        "macos" => cfg!(target_os = "macos"),
+        _ => false,
     }
 }
 
@@ -171,17 +176,14 @@ fn v2_command(home: &Path) -> Command {
     // tests/custom's bridged engines run the scripted adapter; a script that doesn't declare
     // `fake` ignores the variable (22.2, 18.4).
     cmd.env("V2_ENGINE_FAKE", fake_adapter());
-    // tests/custom/lua's bridged engine runs examples/lua_adapter.lua on the Lua found here.
-    if let Some(lua) = lua_program() {
-        cmd.env("V2_ENGINE_LUAB", lua);
-    }
     cmd
 }
 
-/// A Lua for the Lua adapter: `lua5.4` (Debian and Ubuntu name it so), else `lua`, on PATH.
+/// A Lua for the conformance kit, looked up as V2 looks (7.2): `lua5.5`, `lua5.4` (Debian and
+/// Ubuntu name them so), then `lua`, on PATH.
 fn lua_program() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    let names: &[&str] = if cfg!(windows) { &["lua5.4.exe", "lua.exe"] } else { &["lua5.4", "lua"] };
+    let names: &[&str] = if cfg!(windows) { &["lua5.5.exe", "lua5.4.exe", "lua.exe"] } else { &["lua5.5", "lua5.4", "lua"] };
     names.iter().find_map(|n| std::env::split_paths(&path).map(|d| d.join(n)).find(|p| p.is_file()))
 }
 
@@ -219,11 +221,11 @@ fn the_conformance_kit_passes_the_fake_adapter() {
 
 #[test]
 fn the_conformance_kit_passes_the_lua_adapter() {
-    // 17.6: examples/lua_adapter.lua, written from the spec alone, passes every check.
+    // 17.6: the built-in Lua adapter (5.8; first written from the spec alone) passes every check.
     let Some(lua) = lua_program().filter(|_| needs("lua", "the_conformance_kit_passes_the_lua_adapter")) else {
         return;
     };
-    let adapter = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/lua_adapter.lua");
+    let adapter = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adapters/lua.lua");
     if let Err(report) = kit_check("lua.kit.json", &[lua.as_os_str(), adapter.as_os_str()], &[]) {
         panic!("{report}");
     }
@@ -292,7 +294,7 @@ fn run_test(path: &Path, engines: &Engines) -> Outcome {
         Err(e) => return Outcome::Fail(e),
     };
     if let Some(p) = &header.platform {
-        if p != this_platform() {
+        if !p.split_whitespace().any(on_platform) {
             return Outcome::Skip(format!("platform {p} only"));
         }
     }
@@ -1845,6 +1847,52 @@ fn a_node_options_that_stops_node_is_named() {
     let (_, stdout, _) = run_in_home(&home.0, &["doctor"], &[("NODE_OPTIONS", std::ffi::OsStr::new("--max-old-space-size=512"))]);
     assert_eq!(doctor_rows(&stdout)["js"][0], "ok", "{stdout}");
     assert!(stdout.contains("\n  js: NODE_OPTIONS is set (--max-old-space-size=512), which Node.js reads as it starts\n"), "{stdout}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn an_old_lua_and_lua_init_are_named() {
+    // 5.8, INTERNALS 7.6, 7.8, 9.9, 19.2: a Lua below 5.4 is too old; LUA_INIT's output goes to
+    // stderr, never into the protocol, and one that stops Lua is named, not a reinstall.
+    let home = TempHome::new();
+    let bin = home.0.join("fake bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let old = bin.join("lua");
+    std::fs::write(&old, "#!/bin/sh\necho 'Lua 5.3.6  Copyright (C) 1994-2020 Lua.org, PUC-Rio'\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(home.0.join("l.v2"), "print(@lua { 1 + 1 })\n").unwrap();
+    let only_old = [("PATH", bin.as_os_str())];
+    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &only_old);
+    assert_eq!(code, Some(0), "{stderr}");
+    let shown = old.display().to_string();
+    assert_eq!(doctor_rows(&stdout)["lua"], ["old", shown.as_str(), "5.3.6", "PATH"], "{stdout}");
+    assert!(stdout.contains("\n  lua: too old: found 5.3.6, V2 needs 5.4+; install: "), "{stdout}");
+    let (code, _, stderr) = run_in_home(&home.0, &["l.v2"], &only_old);
+    assert_eq!(code, Some(3), "{stderr}");
+    assert!(stderr.contains("EngineNotFound: engine 'lua' (Lua) is too old: found 5.3.6, V2 needs 5.4+"), "{stderr}");
+    if !needs("lua", "an_old_lua_and_lua_init_are_named") {
+        return;
+    }
+    let noise = [("LUA_INIT", std::ffi::OsStr::new("print('noise from LUA_INIT')"))];
+    let (code, stdout, stderr) = run_in_home(&home.0, &["l.v2"], &noise);
+    assert_eq!((code, stdout.as_str()), (Some(0), "2\n"), "{stderr}");
+    assert!(stderr.contains("noise from LUA_INIT\n"), "{stderr}");
+    let (_, stdout, _) = run_in_home(&home.0, &["doctor"], &noise);
+    assert!(stdout.contains("\n  lua: LUA_INIT is set (print('noise from LUA_INIT')), which Lua reads as it starts\n"), "{stdout}");
+    // One that stops Lua: the probe fails (nothing cached yet), or, with this Lua's probe cached,
+    // the worker's start does (8.4).
+    let bad = [("LUA_INIT", std::ffi::OsStr::new("error('bad init')"))];
+    let fresh = TempHome::new();
+    std::fs::write(fresh.0.join("l.v2"), "print(@lua { 1 + 1 })\n").unwrap();
+    let (code, _, stderr) = run_in_home(&fresh.0, &["l.v2"], &bad);
+    assert_eq!(code, Some(3), "{stderr}");
+    assert!(stderr.contains("\n    fix: lua didn't start: LUA_INIT is set (error('bad init')), which it reads as it starts: unset it or fix it\n"), "{stderr}");
+    let (code, _, stderr) = run_in_home(&home.0, &["l.v2"], &bad);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("EngineCrashed: engine 'lua' exited during startup (exit code 1); see its error output above, if any; LUA_INIT is set (error('bad init')), which it reads as it starts: unset it or fix it\n"), "{stderr}");
 }
 
 #[test]
@@ -5139,16 +5187,19 @@ fn a_signal_during_exec_stops_the_next_statement() {
 fn doctor_notes_engine_tables_of_later_versions() {
     // INTERNALS 19.2: a v2.toml written for C++ says, before any block is written, that this
     // version doesn't run it (off Linux until Phase 2's platform step; on Linux C++ has its row);
-    // a custom run engine and a configured built-in one get rows.
-    let toml = "[engines.r]\nkind = \"run\"\ncommand = [\"Rscript\", \"{file}\"]\n\n[engines.cpp]\nflags = [\"-O2\"]\n\n[engines.lua]\ncommand = [\"lua\", \"-W\", \"{file}\"]\n";
-    let (code, stdout, stderr, _home) = run_with_files(&[("v2.toml", toml)], &["doctor"]);
+    // a custom run engine and a configured built-in one get rows (lua: a worker's program on
+    // Linux since 5.8, a run engine's whole command elsewhere).
+    let lua = if cfg!(target_os = "linux") { "[\"lua\", \"-W\"]" } else { "[\"lua\", \"-W\", \"{file}\"]" };
+    let toml = format!("[engines.r]\nkind = \"run\"\ncommand = [\"Rscript\", \"{{file}}\"]\n\n[engines.cpp]\nflags = [\"-O2\"]\n\n[engines.lua]\ncommand = {lua}\n");
+    let (code, stdout, stderr, _home) = run_with_files(&[("v2.toml", &toml)], &["doctor"]);
     assert_eq!(code, Some(0), "{stderr}");
     let later = stdout.contains("\n  cpp: [engines.cpp] in v2.toml configures @cpp, which isn't in this version of V2 yet\n");
     let rows = doctor_rows(&stdout);
     assert_eq!((later, rows.contains_key("cpp")), (!cfg!(target_os = "linux"), cfg!(target_os = "linux")), "{stdout}");
     assert!(rows.contains_key("r"), "{stdout}");
     if rows["lua"][0] == "ok" {
-        assert!(rows["lua"].iter().any(|c| c.ends_with(" -W {file}")), "{stdout}");
+        let end = if cfg!(target_os = "linux") { " -W" } else { " -W {file}" };
+        assert!(rows["lua"].iter().any(|c| c.ends_with(end)), "{stdout}");
     }
 }
 
@@ -6879,6 +6930,9 @@ fn header_parsing() {
     assert_eq!(h.args, vec!["x", "y"]);
     assert_eq!(h.timeout, DEFAULT_TIMEOUT_SECS);
     assert!(parse_header("// platform: beos\n").is_err());
+    assert!(parse_header("// platform:\n").is_err());
+    assert_eq!(parse_header("// platform: windows macos\n").unwrap().platform.as_deref(), Some("windows macos"));
+    assert!(on_platform("unix") == cfg!(unix) && on_platform("linux") == cfg!(target_os = "linux"));
     assert!(parse_header("// exit: one\n").is_err());
     assert_eq!(parse_header("\u{feff}// exit: 3\r\n").unwrap().exit, 3);
 }
@@ -7888,7 +7942,12 @@ fn docs_examples_run_as_documented() {
     let skip_text = std::fs::read_to_string(dir.join("skip.txt")).unwrap();
     let skips: Vec<&str> = skip_text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_whitespace().next()).collect();
     let os = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
-    let available = engine_availability(&["py".to_string(), "js".to_string(), "ts".to_string(), "c".to_string(), "cpp".to_string(), "rust".to_string()]).unwrap_or_else(|e| panic!("{e}"));
+    let mut available = engine_availability(&["py", "js", "ts", "c", "cpp", "rust", "lua"].map(String::from)).unwrap_or_else(|e| panic!("{e}"));
+    // Off Linux `@lua` is still a run engine (until Phase 5's platform step): the docs' Lua
+    // examples are the bridged engine's.
+    if !cfg!(target_os = "linux") {
+        available.insert("lua".into(), false);
+    }
     let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default();
     let read = |name: String| std::fs::read_to_string(dir.join(name)).ok();
     let mut failures = Vec::new();
@@ -7903,7 +7962,7 @@ fn docs_examples_run_as_documented() {
         };
         // `@c` (not `@cpp`): a tag is followed by a space, a `{`, a `(` or a `.`.
         let tagged = |t: &str| code.match_indices(&format!("@{t}")).any(|(i, m)| code[i + m.len()..].starts_with([' ', '{', '(', '.']));
-        let needs: Vec<&str> = ["py", "js", "ts", "c", "cpp", "rust"].into_iter().filter(|t| tagged(t) || code.contains(&format!(" {t}."))).collect();
+        let needs: Vec<&str> = ["py", "js", "ts", "c", "cpp", "rust", "lua"].into_iter().filter(|t| tagged(t) || code.contains(&format!(" {t}."))).collect();
         if let Some(t) = needs.iter().find(|t| !available[**t]) {
             if required.split(',').any(|r| r.trim() == *t) {
                 failures.push(format!("{key}: engine {t} not available, and V2_TEST_REQUIRE requires it"));

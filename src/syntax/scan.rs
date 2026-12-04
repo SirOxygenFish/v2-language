@@ -11,6 +11,8 @@
 pub enum Profile {
     Python,
     CLike(Dialect),
+    /// Lua: `--` and `--[[ ]]` comments, quoted strings, long strings `[[ ]]`/`[==[ ]==]`.
+    Lua,
     /// Every custom engine: braces are counted, nothing is skipped.
     Plain,
 }
@@ -30,6 +32,7 @@ pub fn profile_for(tag: &str) -> Profile {
         "c" => Profile::CLike(Dialect::C),
         "cpp" | "cxx" => Profile::CLike(Dialect::Cpp),
         "rust" | "rs" => Profile::CLike(Dialect::Rust),
+        "lua" => Profile::Lua,
         _ => Profile::Plain,
     }
 }
@@ -76,6 +79,8 @@ enum Inner {
     Char { start: usize },
     RawCpp { delim_start: usize, delim_end: usize, start: usize },
     RawRust { hashes: usize, start: usize },
+    /// Lua's long bracket of `level` `=` signs: a long string, or after `--` a long comment.
+    Long { level: usize, comment: bool, start: usize },
 }
 
 impl Inner {
@@ -86,6 +91,8 @@ impl Inner {
             Inner::Str { start, .. } => Some((start, "string")),
             Inner::Char { start } => Some((start, "character literal")),
             Inner::RawCpp { start, .. } | Inner::RawRust { start, .. } => Some((start, "raw string")),
+            Inner::Long { comment: true, start, .. } => Some((start, "block comment")),
+            Inner::Long { comment: false, start, .. } => Some((start, "long string")),
         }
     }
 }
@@ -294,6 +301,28 @@ impl<'a> Scanner<'a> {
         let rest = &self.text[i..];
         match self.profile {
             Profile::Plain => i + c.len_utf8(),
+            Profile::Lua => {
+                if let Some(after) = rest.strip_prefix("--") {
+                    match long_bracket(after) {
+                        Some(level) => {
+                            self.inner = Some(Inner::Long { level, comment: true, start: i });
+                            i + 2 + level + 2
+                        }
+                        None => {
+                            self.inner = Some(Inner::LineComment);
+                            i + 2
+                        }
+                    }
+                } else if let Some(level) = long_bracket(rest) {
+                    self.inner = Some(Inner::Long { level, comment: false, start: i });
+                    i + level + 2
+                } else if c == '"' || c == '\'' {
+                    self.inner = Some(Inner::Str { quote: c, triple: false, multiline: false, start: i });
+                    i + 1
+                } else {
+                    i + c.len_utf8()
+                }
+            }
             Profile::Python => match c {
                 '#' => {
                     self.inner = Some(Inner::LineComment);
@@ -425,7 +454,17 @@ impl<'a> Scanner<'a> {
                 }
             }
             Inner::Str { quote, triple, .. } => {
-                if c == '\\' {
+                if c == '\\' && self.profile == Profile::Lua && rest[1..].starts_with('z') {
+                    // Lua's `\z` skips the white space after it, line breaks included.
+                    let mut j = i + 2;
+                    while let Some(w) = self.text[j..].chars().next().filter(|w| w.is_ascii_whitespace()) {
+                        if w == '\n' {
+                            self.states.push(self.in_code());
+                        }
+                        j += 1;
+                    }
+                    j
+                } else if c == '\\' {
                     self.skip_escaped(i + 1)
                 } else if triple {
                     let close = if quote == '"' { "\"\"\"" } else { "'''" };
@@ -469,8 +508,24 @@ impl<'a> Scanner<'a> {
                     i + c.len_utf8()
                 }
             }
+            Inner::Long { level, .. } => {
+                let close = rest.strip_prefix(']').is_some_and(|r| r.len() > level && r.as_bytes()[..level].iter().all(|b| *b == b'=') && r.as_bytes()[level] == b']');
+                if close {
+                    self.inner = None;
+                    i + level + 2
+                } else {
+                    i + c.len_utf8()
+                }
+            }
         }
     }
+}
+
+/// The level of a Lua long bracket that opens `text` (`[[` is 0, `[==[` is 2), if one does.
+fn long_bracket(text: &str) -> Option<usize> {
+    let after = text.strip_prefix('[')?;
+    let level = after.bytes().take_while(|b| *b == b'=').count();
+    after[level..].starts_with('[').then_some(level)
 }
 
 #[cfg(test)]
@@ -488,7 +543,7 @@ mod tests {
         assert_eq!(profile_for("ts"), Profile::CLike(Dialect::Js));
         assert_eq!(profile_for("cxx"), Profile::CLike(Dialect::Cpp));
         assert_eq!(profile_for("rs"), Profile::CLike(Dialect::Rust));
-        assert_eq!(profile_for("lua"), Profile::Plain);
+        assert_eq!(profile_for("lua"), Profile::Lua);
         assert_eq!(profile_for("PY"), Profile::Plain);
     }
 
@@ -523,6 +578,30 @@ mod tests {
         assert_eq!(body(r" let c = '\u{7D}'; }", rs).unwrap(), r" let c = '\u{7D}'; ");
         assert_eq!(body(" /* /* } */ } */ }", rs).unwrap(), " /* /* } */ } */ ");
         assert_eq!(body(" let s = \"a\n}\"; }", rs).unwrap(), " let s = \"a\n}\"; ");
+    }
+
+    #[test]
+    fn lua() {
+        let lua = Profile::Lua;
+        assert_eq!(body(" print(\"}\") }", lua).unwrap(), " print(\"}\") ");
+        assert_eq!(body(" s = '}' -- }\n }", lua).unwrap(), " s = '}' -- }\n ");
+        assert_eq!(body(" t = {a = {1}} }", lua).unwrap(), " t = {a = {1}} ");
+        // Long strings and comments, of any level; `--[` alone starts a line comment.
+        assert_eq!(body(" s = [[\n}\n]] }", lua).unwrap(), " s = [[\n}\n]] ");
+        assert_eq!(body(" s = [==[ ]] } ]=] ]==] }", lua).unwrap(), " s = [==[ ]] } ]=] ]==] ");
+        assert_eq!(body(" --[[ }\n } ]] x = 1 }", lua).unwrap(), " --[[ }\n } ]] x = 1 ");
+        assert_eq!(body(" --[=[ ]] } ]=] }", lua).unwrap(), " --[=[ ]] } ]=] ");
+        assert_eq!(body(" --[ }\n }", lua).unwrap(), " --[ }\n ");
+        // `#` is the length operator; a string goes on past `\` and a line break, and `\z`.
+        assert_eq!(body(" n = #t -- '\n }", lua).unwrap(), " n = #t -- '\n ");
+        assert_eq!(body(" s = 'a\\\n}' }", lua).unwrap(), " s = 'a\\\n}' ");
+        assert_eq!(body(" s = \"a\\z\n  }\" }", lua).unwrap(), " s = \"a\\z\n  }\" ");
+        let s = scan_braces("\n x = [[\n text\n]]\n y\n}", 0, lua).unwrap();
+        assert_eq!(s.starts_in_code, vec![true, true, false, false, true, true]);
+        let e = body(" s = [=[\n never ]]", lua).unwrap_err();
+        assert_eq!(e.open_construct, Some((5, "long string")));
+        let e = body(" --[[\n never", lua).unwrap_err();
+        assert_eq!(e.open_construct, Some((1, "block comment")));
     }
 
     #[test]

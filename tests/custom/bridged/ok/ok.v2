@@ -25,3 +25,6 @@ try {
     print(e.type, e.message)
 }
 print(engine_available("fake"))
+// A member of an imported function of a custom engine: a Proxy, a function in V2 (11.7); py's,
+// js's and lua's reach the object itself (13.4).
+try { print(echo.x) } catch (e) { print(e.type, e.message) }

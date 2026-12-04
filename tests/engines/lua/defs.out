@@ -6,3 +6,4 @@ ImportError @export lists 'typo' but block 'broken' does not define it
 hi grace!
 ABC ababab 3.1
 42 1024.0
+ImportError @export lists 'helper', which block 'locals' declares local: @export takes the block's globals, so drop local before it

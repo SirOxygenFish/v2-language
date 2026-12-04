@@ -15,6 +15,7 @@ languages as if they were one program. V2 itself stays tiny: the libraries come 
 - **Python 3.10 or newer**, only for `@py` blocks and Python packages.
 - **Node.js 22.13 or newer** (but not 23.0 or 23.1), only for `@js` and `@ts` blocks and npm
   packages.
+- **Lua 5.4 or newer**, only for `@lua` blocks (a full engine on Linux, a run engine elsewhere).
 
 A script without those blocks needs only V2. The ready-made downloads are for Windows 10 and 11
 (64-bit), macOS on Apple Silicon (M1 or newer), and 64-bit Intel/AMD Linux with glibc 2.35 or newer

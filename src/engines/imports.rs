@@ -1876,7 +1876,11 @@ impl Interp {
                             let f = constant_error(&name);
                             if let Flow::Error(err) = &f {
                                 let module = path.iter().map(|n| &*n.text).collect::<Vec<_>>().join(".");
-                                let own = if key == "py" { format!("from {module} import {name}") } else { format!("const {{ {name} }} = require(\"{}\")", module.trim_matches('"')) };
+                                let own = match key {
+                                    "py" => format!("from {module} import {name}"),
+                                    "lua" => format!("local {name} = require(\"{}\").{name}", module.trim_matches('"')),
+                                    _ => format!("const {{ {name} }} = require(\"{}\")", module.trim_matches('"')),
+                                };
                                 let _ = err.hint.set(format!("a block imports only functions; in the block, import the package the language's own way: {own}").into());
                             }
                             return Err(self.raise(f, span));

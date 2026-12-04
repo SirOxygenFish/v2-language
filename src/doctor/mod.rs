@@ -361,7 +361,11 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
                 skipped(&e.skipped, &mut notes);
                 notes.extend(activated_venv_note(&id, &e.skipped).filter(|_| e.origin == crate::engines::resolve::Origin::Path));
                 for (name, value) in vars {
-                    notes.push(format!("{id}: {name} is set ({value}), which {} reads as it starts", if id == "py" { "Python" } else { "Node.js" }));
+                    notes.push(format!("{id}: {name} is set ({value}), which {} reads as it starts", match id.as_ref() {
+                        "py" => "Python",
+                        "lua" => "Lua",
+                        _ => "Node.js",
+                    }));
                 }
                 notes.extend(embeddable_note(&e));
                 // Windows: wsl.exe, which runs a Linux interpreter (7.6).
@@ -455,6 +459,7 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
                         "c" => "C compiler",
                         "cpp" => "C++ compiler",
                         "rust" => "Rust",
+                        "lua" => "Lua",
                         _ => "program",
                     };
                     // A batch file passed over in a \\server\share folder: the program is fine.

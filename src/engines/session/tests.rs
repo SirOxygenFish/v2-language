@@ -10,7 +10,7 @@ use super::*;
 use crate::config::Config;
 use crate::engines::registry::Registry;
 use crate::engines::resolve::{Lookup, Origin, ProbeCache, ProbeOutcome, Prober};
-use crate::engines::spec::builtins;
+use crate::engines::spec::{builtins, Version};
 use crate::runtime::builtins::{BuiltinDef, Out};
 use crate::runtime::call::ParamSpec;
 use crate::runtime::value::{Callable, Func};

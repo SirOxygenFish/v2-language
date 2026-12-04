@@ -1,0 +1,46 @@
+handle Account(ada)
+5 12
+12 ada null
+an account of kind plain
+13 true true
+Account(grace) 3 Account(grace)
+[5, 7, 1] {"balance": 13, "history": [5, 7, 1], "owner": "grace"}
+handle 10 30 3
+[10, 20, 30, 40]
+item 10
+item 20
+item 30
+item 40
+index 0 10
+index 1 20
+index 2 30
+index 3 40
+["a", "b", "f"] ["a=int", "b=int", "f=handle"]
+from a function 10
+from a function 20
+from a function 30
+from a coroutine a
+from a coroutine b
+word one
+word two
+captures ["k", "v"]
+captures ["x", "y"]
+handle 42
+handle 3 1
+MarshalError to_v2(): a table with the key 1 (an integer) and the key "x" is neither a list (keys 1..n) nor a dict (string keys)
+MarshalError to_v2(): can't convert a Lua function to V2 data: make plain data of it in a block first, as in @lua(h) { tostring(h) }
+MarshalError to_v2(): an item inside h has the type function, which isn't V2 data: make plain data of h in a block first (at ["f"])
+ForeignError TypeError a Lua function has no length
+ForeignError TypeError a Lua function has no fields
+ForeignError TypeError the Lua table has no method 'nothing'
+ForeignError TypeError a Lua FILE* can't be iterated
+ArityError lua functions take positional arguments only (got 'n')
+TypeError unsupported operand types for +: 'handle' and 'int' — do it inside a block of its language, as in @lua(h) { h + 1 }, or call a method on it; to_v2(h) converts one that holds plain data (lists, dicts, numbers, text)
+null handle example.org
+false handle example.org
+locked handle example.org
+ForeignError boom
+to_v2(): a table with integer keys but no key 2 is neither a list (keys 1..n) nor a dict (string keys)
+to_v2(): a table with the key true (a boolean) is neither a list (keys 1..n) nor a dict (string keys)
+to_v2(): a table with the key 0 (an integer) is neither a list (keys 1..n) nor a dict (string keys)
+pairs a 1

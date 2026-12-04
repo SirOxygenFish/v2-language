@@ -1,0 +1,14 @@
+3
+["a"]
+null
+42
+ADA2
+11
+once
+null
+a statement block
+nil	1
+nil	2
+2 null function
+ValueError block arg 'V2' is reserved in @lua blocks: pass it under another name, as in @lua(V2_: …)
+ValueError block arg 'end' is not a valid Lua name: pass it under another name, as in @lua(end_: …)

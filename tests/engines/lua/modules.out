@@ -1,0 +1,13 @@
+12 geo
+handle 3 geo {"scale": 2}
+ABC ---
+a+b
+geo true
+ImportError 'nothing' is not exported by 'lua.fixtures.geo'
+ImportError module 'fixtures.empty' gave require a boolean, not a table of its functions
+a module imported whole returns a table: end it with return M (M holding its functions), or import its functions by name: @import { f } from lua.fixtures.empty
+ForeignError SyntaxError <name> or '...' expected near 'return' 18
+ImportError module 'no_such_module' not found
+Lua's require found no no_such_module.lua (or C module) on package.path and package.cpath: put it next to the .v2 file or in the project folder
+ImportError 'NAME' is a constant — pass it in as a block arg
+a block imports only functions; in the block, import the package the language's own way: local NAME = require("fixtures.geo").NAME

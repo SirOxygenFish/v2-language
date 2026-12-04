@@ -812,7 +812,7 @@ pub struct Spawn<'a> {
     pub stderr: Pipe,
     /// Inherited variables the child doesn't get (a run engine's `V2_ARG_*`, 17.4).
     pub remove: &'a [OsString],
-    /// Unix: descriptors the child keeps, at their own numbers (a worker's protocol, 9.9).
+    /// Unix: descriptors the child gets at 3, 4, … in order (a worker's protocol, 9.9); at most 8.
     pub keep: &'a [i32],
     /// Windows: the last argument goes on the command line as written, not quoted, as cmd.exe
     /// reads the command after `/c` (`exec`, 5.10).
@@ -1516,8 +1516,19 @@ fn platform_spawn(cmd: &mut Command, keep: &[i32]) -> std::io::Result<(std::proc
             }
             // V2 ignores SIGXFSZ; the programs it starts behave as they would anywhere.
             libc::signal(libc::SIGXFSZ, libc::SIG_DFL);
-            for &fd in &keep {
-                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+            // The kept descriptors go to 3, 4, … in order (a worker's protocol, 9.9): numbers below
+            // 10, which every /bin/sh can name (dash reads one digit), whatever else V2 has open.
+            // Each is first copied above 9, so placing one never closes another; the copies and
+            // the originals close at exec, and dup2's targets don't.
+            let mut high = [0; 8];
+            for (i, &fd) in keep.iter().enumerate().take(high.len()) {
+                high[i] = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10);
+                if high[i] == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            for (i, &fd) in high.iter().enumerate().take(keep.len()) {
+                if libc::dup2(fd, 3 + i as libc::c_int) == -1 {
                     return Err(std::io::Error::last_os_error());
                 }
             }

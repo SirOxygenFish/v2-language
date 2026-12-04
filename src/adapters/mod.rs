@@ -1,6 +1,6 @@
-//! The built-in engine adapters `py.py` and `js.js`, embedded with `include_str!` and written into
-//! the run dir when their session first starts; never read from the project, `PATH` or `~/.v2`
-//! (INTERNALS 14.1, 20.2).
+//! The built-in engine adapters `py.py`, `js.js` and `lua.lua`, embedded with `include_str!` and
+//! written into the run dir when their session first starts; never read from the project, `PATH`
+//! or `~/.v2` (INTERNALS 14.1, 20.2).
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -11,11 +11,15 @@ pub const PY: &str = include_str!("py.py");
 /// The JavaScript adapter, which also runs ts blocks (14.4).
 pub const JS: &str = include_str!("js.js");
 
+/// The Lua adapter (14.6), for Lua 5.4 and 5.5.
+pub const LUA: &str = include_str!("lua.lua");
+
 /// The adapter a built-in bridged engine's session runs: its file name and text.
 pub fn for_session(key: &str) -> Option<(&'static str, &'static str)> {
     match key {
         "py" => Some(("py.py", PY)),
         "js" => Some(("js.cjs", JS)),
+        "lua" => Some(("lua.lua", LUA)),
         _ => None,
     }
 }
@@ -25,7 +29,11 @@ pub fn for_session(key: &str) -> Option<(&'static str, &'static str)> {
 pub fn materialize(file: &str, text: &str) -> Result<PathBuf, String> {
     let dir = crate::config::rundir::run_dir()?.join("adapters");
     let failed = |e: std::io::Error| {
-        let lang = if file.starts_with("py") { "Python" } else { "Node.js" };
+        let lang = match file {
+            "py.py" => "Python",
+            "lua.lua" => "Lua",
+            _ => "Node.js",
+        };
         let why = crate::syntax::span::os_message(&e);
         // ENOSPC (Linux, macOS) and ERROR_DISK_FULL / ERROR_HANDLE_DISK_FULL (Windows).
         let full = if cfg!(windows) { matches!(e.raw_os_error(), Some(112 | 39)) } else { e.raw_os_error() == Some(28) };

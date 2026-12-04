@@ -436,7 +436,8 @@ come after.
 - [x] A conformance kit: a test runner any adapter can be checked with, beside
       `examples/fake_adapter.rs` (§17.6, §22.3)
 - [x] A Lua bridged adapter written only from the spec, passing the kit (`examples/lua_adapter.lua`,
-      Lua 5.4 and 5.5; `tests/custom/lua`)
+      Lua 5.4 and 5.5; `tests/custom/lua`; since 5.8 the built-in `src/adapters/lua.lua` and
+      `tests/engines/lua`)
 
 - [x] Custom `[engines.<tag>]` tables in `v2.toml`: spec and tag validation, registration,
       resolving only `command[0]`, `V2_ENGINE_<TAG>` replacing `command[0]`, config errors, one
@@ -623,8 +624,26 @@ milestone starts with its DOCS and INTERNALS text; what users see goes to me fir
   walker-run `op=` compiling framed against 5.12's rule
 
 ### 5.8 Lua's adapter built in
-- [ ] `lua` becomes a bridged engine with V2's own adapter (`@export`/`@import`, handles,
+- [x] `lua` becomes a bridged engine with V2's own adapter (`@export`/`@import`, handles,
       callbacks); Ruby, Go, Java, Zig and C# later, once their toolchains are here
+- **Done 2026-12-04:** on Linux `@lua` runs the adapter Phase 3 wrote from the spec, now built in
+  like py.py and js.js (`src/adapters/lua.lua`, §14.6): a block's value is its Lua value, args are
+  Lua variables, `lua.mod` is `require`, and functions, coroutines, userdata and objects come back
+  as handles (Lua's indexing, `#`, `tostring`, iteration of lists, mappings, iterator functions
+  and coroutines, `to_v2`; `h.m()` passes `h` as `self` to a method written with `:`). Lua 5.4+,
+  found as `lua5.5`, `lua5.4`, `lua`. The protocol runs on two pipes of its own, so `LUA_INIT` and
+  C modules writing fd 1 can't break it, and a Lua scanning profile reads Lua's strings, long
+  brackets and comments. Windows and macOS keep the run engine until the platform step. The
+  review (two finders, a refuter each) confirmed 11 of 12 (9 distinct), all fixed with tests
+  that fail without the fix: a runaway recursion took 2.5 minutes to report (the trace walk was
+  quadratic; now the innermost 200 levels) and an error over 64 MiB broke the protocol; a
+  coroutine yielding inside a V2 call answered requests out of order (now an error); `os.execute`
+  children held the protocol pipes, and past fd 9 dash couldn't close them (V2 now puts them at 3
+  and 4, for js too); a metatable hidden by `__metatable` gave an internal error or an empty dict;
+  a finalizer's last partial line at exit was lost; `to_v2` named a nil key for a list with holes;
+  a table with `__pairs` and keys 1..n went through `__pairs`, against the spec (the spec now
+  says so); a constant imported in a block got JavaScript's hint. Also: exporting a `local`
+  says to drop `local`
 
 **Phase 5 complete when:** every box above passes on Linux. Its platform step goes with Phases 2
 and 4's.
@@ -756,3 +775,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-04 | 5.6: compiled functions take lists, dicts, structs, callbacks and native pointers (C, C++: `extern`'s types with the block's own typedefs and structs; Rust: slices, `Vec`, `#[repr(C)]` structs, references, `extern "C" fn`), and Rust blocks name Cargo crates with `// crate:` lines (DOCS 11.2, 11.5). The review's 14 confirmed findings are in its box, each with a test that fails on the pre-fix binary. DOCS examples run (11.2's two); the crates one, which downloads `fastrand`, by hand. Linux: 385 unit, 216 CLI tests and the `.v2` files pass but packages.v2 (Node 24) |
 | 2026-12-04 | 5.7, first box: a closure keeps only the variables functions of its scope use (`Names.kept` from the resolver, `env::trim` when a held frame is left); the rest go when their scope ends (DOCS 8.2, §5.1, §5.6). Review: 4 confirmed, fixed with tests (did-you-mean and a block's hint in a closure after its scope ended; the recheck after the last closure below a cycle goes, now for anonymous closures too). New tests: `host/closure_trim`, `engines/py/closure_release`, a CLI case |
 | 2026-12-04 | 5.7, second box: functions that make closures over their own scope compile as framed code (§5.12): the walker's frame, register code for the body. Closure makers 2-11% faster; the benchmarks within the few percent any new op moves them. Fixed on the way: a closure made in an `op=` the VM hands to the walker crashed (Phase 4's). Review: 3 confirmed, fixed with tests (the collector's pacing, the generator's `kept.clear()`, a block in a walker-run `op=`). New tests: `vm_closures`, `engines/py/vm_closure_release`, `vm_closure_pacing`, a compiler unit test |
+| 2026-12-04 | 5.8: `@lua` is a bridged engine on Linux with V2's own adapter (DOCS 5 "Lua", §10.9, §14.6, Lua's columns in §11.3 and §13.5). The custom-engine Lua tests became `@lua` tests (tests/engines/lua, `platform: linux`, a header the harness now takes); the run-engine test stays for Windows and macOS. The review's 9 distinct findings are in its box, each with a test that fails without the fix (swapped out and run). |

@@ -359,7 +359,7 @@ fn list_sort(it: &mut Interp, r: &Value, a: Vec<Value>, at: Span) -> Exec<Value>
         _ => None,
     };
     if let Some(bad) = keys.iter().find(|v| kind(v).is_none()) {
-        let hint = super::ops::handle_hint(bad, "sorted(h)", "[...h].sort()");
+        let hint = super::ops::handle_hint(bad, "sorted(h)", "[...h].sort()", "table.sort(h)");
         return type_error(format!("cannot sort a list containing {} (only numbers or strings){hint}", bad.type_name()));
     }
     if let (Some(first), Some(other)) = (keys.first(), keys.iter().find(|v| kind(v) != kind(&keys[0]))) {

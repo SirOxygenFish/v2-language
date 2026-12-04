@@ -1456,6 +1456,7 @@ fn script_call(name: &str) -> Option<(String, String)> {
         "ps1" => format!("exec([\"pwsh\", \"-File\", {path}])"),
         "py" => format!("exec([\"{}\", {path}]), or run its code in a @py block", if cfg!(windows) { "python" } else { "python3" }),
         "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" => format!("exec([\"node\", {path}])"),
+        "lua" => format!("exec([\"lua\", {path}])"),
         "sh" if cfg!(windows) => {
             let program_files = std::env::var_os("ProgramFiles").map(std::path::PathBuf::from);
             let bash = git_bash(&Lookup::from_env(), program_files.as_deref())?;
@@ -2909,7 +2910,7 @@ fn extreme(args: Vec<Value>, name: &str, want: Ordering) -> Exec<Value> {
         _ => None,
     };
     if let Some(bad) = items.iter().find(|v| kind(v).is_none()) {
-        let hint = handle_hint(bad, &format!("{name}(h)"), &format!("Math.{name}(...h)"));
+        let hint = handle_hint(bad, &format!("{name}(h)"), &format!("Math.{name}(...h)"), &format!("math.{name}(table.unpack(h))"));
         return type_error(format!("{name}() needs numbers or strings, got {}{hint}", bad.type_name()));
     }
     if let Some(other) = items.iter().find(|v| kind(v) != kind(first)) {

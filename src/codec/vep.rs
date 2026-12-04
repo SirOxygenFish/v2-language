@@ -84,7 +84,12 @@ impl Encoder<'_, '_> {
     #[cold]
     #[inline(never)]
     fn foreign_handle<T>(&self, h: &HandleRef) -> Exec<T> {
-        let lang = |tag: &str| if tag == "py" { "Python" } else if matches!(tag, "js" | "ts") { "JavaScript" } else { "its language" };
+        let lang = |tag: &str| match tag {
+            "py" => "Python",
+            "js" | "ts" => "JavaScript",
+            "lua" => "Lua",
+            _ => "its language",
+        };
         let how = h.plain_way().unwrap_or_else(|| {
             // What a function another language called returned: that code has no to_v2.
             if self.root == "the result" {

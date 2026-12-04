@@ -1555,15 +1555,15 @@ impl Interp {
         })
     }
 
-    /// For a member of an imported class or function (13.4), the object itself: a Proxy of a py
-    /// or js session is fetched once for the run, a route is followed to its target, and so on
+    /// For a member of an imported class or function (13.4), the object itself: a Proxy of a py,
+    /// js or lua session is fetched once for the run, a route is followed to its target, and so on
     /// while the result is one of those, up to 9.7's depth (which a cycle reaches). `None` for any
     /// other value, whose members are its own.
     pub(super) fn members_of(&mut self, o: &Value, at: Span) -> Exec<Option<Value>> {
         let follow = |v: &Value, it: &Interp| match v {
             Value::Func(f) => match &**f {
                 Callable::Route { .. } => true,
-                Callable::Proxy { session, .. } => matches!(&*it.sessions[*session].key, "py" | "js"),
+                Callable::Proxy { session, .. } => matches!(&*it.sessions[*session].key, "py" | "js" | "lua"),
                 _ => false,
             },
             _ => false,
@@ -1588,7 +1588,7 @@ impl Interp {
 
     /// The object a Proxy names, as a handle, fetched once for the run (13.4): an action unit
     /// whose value is a list of its arg, the Proxy, which goes home as itself (11.8); in a list,
-    /// so a thenable or awaitable class isn't awaited.
+    /// so a thenable or awaitable class isn't awaited. Lua writes the list as a table.
     fn proxy_fetch(&mut self, s: SessionId, unit: Rc<str>, name: Rc<str>, at: Span) -> Exec<Value> {
         let key = (s, unit, name);
         if let Some(v) = self.proxy_objects.get(&key) {
@@ -1606,7 +1606,7 @@ impl Interp {
             file: &file,
             // Line 0: no line of the file, whose text the adapter remembers for traces (12.6).
             line: 0,
-            source: "[v2_target]",
+            source: if &*lang == "lua" { "{v2_target}" } else { "[v2_target]" },
             args,
             imports: Vec::new(),
             exports: Vec::new(),
@@ -2420,7 +2420,7 @@ impl Interp {
                 let (x, y) = (self.chars.byte_of(s, a), self.chars.byte_of(s, b));
                 Ok(Value::str(&s[x..y]))
             }
-            h @ Value::Handle(_) => type_error(format!("cannot slice a handle{}", ops::handle_hint(h, "h[1:3]", "h.slice(1, 3)"))),
+            h @ Value::Handle(_) => type_error(format!("cannot slice a handle{}", ops::handle_hint(h, "h[1:3]", "h.slice(1, 3)", "{table.unpack(h, 2, 3)}"))),
             other => type_error(format!("cannot slice {}", other.type_name())),
         }
     }

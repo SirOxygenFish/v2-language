@@ -2,10 +2,10 @@
 
 > **Status:** being built; [ROADMAP.md](https://github.com/SirOxygenFish/v2-language/blob/main/ROADMAP.md) "Where we are" says which parts work. Built:
 > the host language, Python, JavaScript and TypeScript blocks, `@export`/`@import` across them,
-> packages, handles, callbacks and errors, the built-in run engines (`@lua`, `@ruby`, …), custom
-> engines, `extern`, and C, C++ and Rust blocks (`@c`, `@cpp`, `@rust`) on Linux, calling other
-> languages included. Not built yet, and marked where they appear: compiled blocks on Windows and
-> macOS. How it works under the
+> packages, handles, callbacks and errors, the built-in run engines (`@ruby`, …), custom
+> engines, `extern`, and on Linux Lua blocks (`@lua`) and C, C++ and Rust blocks (`@c`, `@cpp`,
+> `@rust`), calling other languages included. Not built yet, and marked where they appear: those
+> on Windows and macOS (where `@lua` is a run engine). How it works under the
 > hood is specified in [INTERNALS.md](https://github.com/SirOxygenFish/v2-language/blob/main/INTERNALS.md).
 
 ---
@@ -199,8 +199,8 @@ v2 0.1.0 (VEP/1), windows x86_64
 ready: py, js, ts, c, cpp, rust, ...
 ```
 
-(This version lists `py`, `js`, `ts`, the built-in run engines and, on Linux, `c`, `cpp` and
-`rust`: Windows and macOS get them in ROADMAP Phase 2.) An engine that isn't found, or is too old, gets a note with the command that installs
+(This version lists `py`, `js`, `ts`, `lua`, the built-in run engines and, on Linux, `c`, `cpp`
+and `rust`: Windows and macOS get them in ROADMAP Phase 2.) An engine that isn't found, or is too old, gets a note with the command that installs
 it, and the last lines say what that means for your scripts:
 
 ```text
@@ -213,10 +213,10 @@ ready: py
 not ready: js, ts (see the notes); scripts that don't use them still run
 ```
 
-With `PYTHONHOME`, `PYTHONPATH` or `NODE_OPTIONS` set, which Python or Node.js reads as it starts,
-or under a memory limit (`ulimit -v`) that may be too low (under 2 GB for Node.js, 256 MB for
+With `PYTHONHOME`, `PYTHONPATH`, `NODE_OPTIONS` or `LUA_INIT` set, which Python, Node.js or Lua
+reads as it starts, or under a memory limit (`ulimit -v`) that may be too low (under 2 GB for Node.js, 256 MB for
 Python), doctor also starts the program (Python imports the standard modules V2's worker uses;
-`node -e 0`): one that can't is `broken`, and its note names
+`node -e 0`, `lua -e ""`): one that can't is `broken`, and its note names
 the variable to unset or fix, or the limit to raise. A `PATH` entry that starts with `~` (from a
 quoted `export PATH="~/.nvm/…/bin:$PATH"`) is one only bash expands: V2 skips it, as other
 programs do, and when it holds the program, doctor's notes (and the error, when nothing else is
@@ -1078,6 +1078,7 @@ An action block can be used as an expression. Its value is:
 - for `py`: the value of the **last expression** in the block,
 - for `js`, `ts`: JavaScript's **completion value** — what `eval` of the block would return
   (`undefined` becomes `null`),
+- for `lua`: the block read as an **expression**, else what it **returns** ([Lua](#lua--lua)),
 - for compiled languages and `run` engines (built-in or custom): the program's **standard
   output** as a `str` (invalid UTF-8 becomes U+FFFD), with one trailing newline removed.
 
@@ -1115,9 +1116,9 @@ A block value used as an operand, or followed by `.method()`, must be in parenth
 Output from blocks (`print` in Python, `console.log` in JavaScript, `printf` in C, …) goes to the
 same place as V2's `print`, **in program order** — even when output is redirected to a file.
 
-One exception: output written *below* the language level — by a Python C extension,
-`os.write(1, …)`, `os.system`, or a child process a Python/JS block starts — goes to standard
-error instead, so it can't mix into V2's internal communication with the engine. It isn't ordered
+One exception: output written *below* the language level — by a Python C extension or a Lua C
+module, `os.write(1, …)`, `os.system` (Lua's `os.execute`), or a child process a block starts —
+goes to standard error instead, so it can't mix into V2's internal communication with the engine. It isn't ordered
 with the block's own prints: it can come before them. In JavaScript, `fs.writeSync(1, …)` is the
 block's standard output, as `process.stdout.write` is.
 
@@ -1161,7 +1162,7 @@ mean the same thing: `@python stats` and `@py stats` are the same block kind.
 
 ## 5. Engines
 
-An **engine** is what runs one language. V2 ships six built-in engines that share functions with
+An **engine** is what runs one language. V2 ships seven built-in engines that share functions with
 `@export` / `@import`, plus the [built-in run engines](#built-in-run-engines) below.
 
 | Tag (aliases)          | Language   | Needs                                  | Kind        |
@@ -1169,6 +1170,7 @@ An **engine** is what runs one language. V2 ships six built-in engines that shar
 | `py` (`python`)        | Python     | Python 3.10+                           | interpreted |
 | `js` (`javascript`)    | JavaScript | Node.js 22.13+ (not 23.0 or 23.1)      | interpreted |
 | `ts` (`typescript`)    | TypeScript | Node.js 22.13+ (not 23.0 or 23.1)      | interpreted |
+| `lua`                  | Lua        | Lua 5.4+                               | interpreted |
 | `c`                    | C          | MSVC `cl` on Windows; gcc or clang     | compiled    |
 | `cpp` (`cxx`)          | C++        | MSVC `cl` on Windows; g++ or clang++   | compiled    |
 | `rust` (`rs`)          | Rust       | rustc (stable)                         | compiled    |
@@ -1294,6 +1296,66 @@ usually in about a millisecond, longer if its memory has to return from disk. A 
   `package.json` `"imports"` (`"#lib/*": "./lib/*"`).
 - `@js` and `@ts` blocks can import from each other directly.
 
+### Lua — `@lua`
+
+> **Partly built** (ROADMAP 5.8): `@lua` is this engine on Linux. On Windows and macOS it is
+> still a [run engine](#built-in-run-engines) for now: a block's value is what it prints, and
+> its args are `V2_ARG_<name>` variables.
+
+```v2
+@lua shapes {
+    Point = {}
+    Point.__index = Point
+    function Point.new(x, y) return setmetatable({x = x, y = y}, Point) end
+    function Point:dist() return math.sqrt(self.x ^ 2 + self.y ^ 2) end
+    function words(s) return s:gmatch("%a+") end
+    @export { Point, words }
+}
+@import { Point, words } from shapes
+
+let p = Point.new(3, 4)                  // a handle to the Lua object
+print(p.x, p.dist())                     // 3 5.0: dist is written with :, so p is its self
+p.x = 6
+print(@lua(p) { p.x + p.y })             // 10
+for w in words("one two") { print(w) }   // a Lua iterator, called until it returns nil
+print(@lua(xs: [1, 2, 3]) { #xs })       // 3
+```
+
+- Found as `lua5.5`, `lua5.4` or `lua`, whichever comes first on `PATH` (Debian and Ubuntu name
+  it `lua5.4`); it needs Lua 5.4 or later, and an older one is passed over (`v2 doctor` says
+  why). Override with `[engines.lua] command`: the program and its options (`["lua", "-W"]`),
+  as V2 adds its own adapter file.
+- A block's value is its code read as an expression, as Lua's own prompt reads it
+  (`@lua { 1 + 2 }`), else what the block returns (`@lua { local t = {} … return t }`).
+- Block args and the names a block imports are variables of the block. Each block has globals of
+  its own, over Lua's (`print`, `string`, …): a definition block's stay for its functions, and an
+  action block starts afresh each time it runs. `@export` names globals of the block, not `local`s.
+- `nil` is `null`; inside lists and dicts it is `V2.null`, as a Lua table can't hold `nil`.
+  Integers and floats keep their kind (`1.0` stays a float). A string that isn't UTF-8 is a
+  `MarshalError`: for bytes, wrap it, `V2.bytes(s)`. A table whose keys are 1..n is a list, one
+  whose keys are strings a dict (its keys sorted: a Lua table has no order), `{}` an empty list
+  (`V2.dict()` is an empty dict).
+- Functions, coroutines, userdata, tables with a metatable (objects) and tables holding
+  functions by name (modules, objects) come back as [handles](#92-handles-everything-else):
+  `h.x` and `h[k]` index as Lua does (a Lua list's first item is `h[1]`), `len(h)` is `#h`,
+  `str(h)` is `tostring(h)`. `h.m(a)` is Lua's `h:m(a)` when `m` is written with `:` (its first
+  parameter is `self`) or `h` is userdata, else `h.m(a)`. `for x in h` gives a list's items, a
+  table's keys in `pairs`' order, which Lua doesn't fix (`for k, v in h`: its pairs; a table
+  with a `__pairs` metamethod always goes through it), a function's values until it returns
+  `nil` (`string.gmatch`), and what a coroutine yields.
+- Lua functions take no named arguments: calling one with them is an `ArityError`.
+- A coroutine can't yield while a V2 function it called is still running: that `coroutine.yield`
+  raises an error (`attempt to yield across a call into V2`), as Lua's own yields across a C
+  call do. Yield before the call or after it returns.
+- `@import { f } from lua.mod` is `require("mod")`, which looks in the `.v2` file's folder and the
+  project root first, so a `mod.lua` next to the script is found. `@import lua.mod as m` gives the
+  whole module as a handle.
+- `os.exit()` raises a `ForeignError` (`e.data.exit_code`) instead of ending your program; V2's
+  own `exit(3)` ends it.
+- `error("text")` is a `ForeignError` whose `foreign_type` is `"error"`; `error({type =
+  "ParseError", message = "bad input"})` names the type, and the table's other plain fields are
+  `e.data`.
+
 ### C — `@c`, C++ — `@cpp`, Rust — `@rust`
 
 > **Partly built** (ROADMAP Phase 2): `@c`, `@cpp` and `@rust` work on Linux. On Windows and
@@ -1316,7 +1378,7 @@ printed, or the block's value as a `str`; args as `V2_ARG_<name>` variables; no 
 
 | Tag (aliases)          | Runs                            | File   | Needs                       |
 | ---------------------- | ------------------------------- | ------ | --------------------------- |
-| `lua`                  | `lua {file}`                    | `.lua` | Lua (`lua` or `lua5.4`)     |
+| `lua` (not on Linux)   | `lua {file}`                    | `.lua` | Lua (`lua` or `lua5.4`)     |
 | `ruby`                 | `ruby {file}`                   | `.rb`  | Ruby                        |
 | `go`                   | `go run {file}`                 | `.go`  | Go                          |
 | `java`                 | `java {file}`                   | `.java`| Java 11+                    |
@@ -1324,7 +1386,7 @@ printed, or the block's value as a `str`; args as `V2_ARG_<name>` variables; no 
 | `cs` (`csharp`)        | `dotnet run {file}`             | `.cs`  | .NET 10+                    |
 
 ```v2
-let total = @lua(n: 10) { local s = 0 for i = 1, tonumber(os.getenv("V2_ARG_n")) do s = s + i end print(s) }
+let total = @ruby(n: 10) { puts (1..ENV["V2_ARG_n"].to_i).sum }
 print(f"total ${total}")
 ```
 
@@ -1345,7 +1407,8 @@ print(f"total ${total}")
 - Configure them in `[engines.<tag>]` (`command`, `call_timeout`) or with `V2_ENGINE_<TAG>`
   ([14](#14-project-file-v2toml)); `v2 doctor` lists them.
 - For `@export` / `@import` in one of these languages, declare a bridged engine under another tag
-  ([13.2](#132-bridged-engines-full-importexport)).
+  ([13.2](#132-bridged-engines-full-importexport)). On Linux, `@lua` is one built in
+  ([Lua](#lua--lua)).
 
 ---
 
@@ -1379,14 +1442,17 @@ Inside a block, on its own line:
 
 - The list may span several lines.
 - `@export { * }` exports every function (and, in Python, class) the block **defines**. In `py`,
-  `js` and `ts` blocks it skips names starting with `_`; in Python it also leaves out names the
+  `js`, `ts` and `lua` blocks it skips names starting with `_`; in Python it also leaves out names the
   block imported. In `js` and `ts` blocks it exports the top-level `function` declarations and
   every top-level `var` holding a function, including one set from `require(...)` (names from the
   block's `@import` lines are not included); list `const`, `let` and `class` names explicitly. In
+  `lua` blocks it exports the block's global functions, not its args or imported names; list a
+  table (an object, a module) explicitly. In
   compiled blocks it exports every non-`static`, non-`inline` function except `main` whose
   signature V2 can convert; the others are left out, and an `@import` of one says why.
-- In `py`, `js` and `ts` blocks you may also export a constant, e.g. `@export { VERSION }`; V2
-  copies its value when the block loads. Compiled blocks export functions only.
+- In `py`, `js`, `ts` and `lua` blocks you may also export a constant, e.g. `@export { VERSION }`; V2
+  copies its value when the block loads (a Lua table holding functions, like `Point` in
+  [Lua](#lua--lua), comes as a handle). Compiled blocks export functions only.
 - Exporting a class (Python) or constructor (JS) gives you a function that returns handles, and its
   own members work too, from a block or a package: `Temp.unit`, `Temp.parse("3")`, `Temp.unit = "F"`,
   `Path.cwd()` after `@import { Path } from py.pathlib`. So do a function's own properties
@@ -1492,7 +1558,13 @@ print(chunk([1, 2, 3, 4, 5], 2))    // [[1, 2], [3, 4], [5]]
   compiled first, and you import the `.js` your build writes, unless a loader set through
   `NODE_OPTIONS` runs it (`NODE_OPTIONS="--require @babel/register"`).
 - A JavaScript default export is imported by name: `@import { "default" as dayjs } from js.dayjs`.
-- **Whole module as a handle:** `@import py.numpy as np` gives you the module itself. If a
+- `lua.name` (on Linux) is Lua's `require("name")`, dots included (`lua.socket.http`). A
+  `name.lua` (or `name/init.lua`) in the `.v2` file's folder or the project root comes first,
+  then Lua's own `package.path` and `package.cpath` (your `LUA_PATH`, `LUA_CPATH`, a LuaRocks
+  tree). A module that isn't there is an `ImportError` whose hint says where Lua looked. As with
+  `require`, a name is loaded once per run: a `.v2` file in another folder that imports the same
+  name gets the module already loaded.
+- **Whole module as a handle:** `@import py.numpy as np` (or `lua.string as s`) gives you the module itself. If a
   JavaScript package *is* a function (`module.exports = function …`), the handle can be called
   directly. A function imported by name is a V2 `func` and brings none of its own properties: for
   `dayjs.extend` or `_.chunk`, import the whole module, `@import js.dayjs as dayjs`.
@@ -1713,24 +1785,24 @@ print(average(3.0, 4.0))   // 3.5 — Rust called a Python library
 
 Plain data is **copied** when it crosses between languages:
 
-| V2      | Python              | JavaScript                         | C / C++                   | Rust            |
-| ------- | ------------------- | ---------------------------------- | ------------------------- | --------------- |
-| `null`  | `None`              | `null` (`undefined` becomes `null`) | `NULL` for `const char*` and pointer parameters; a NULL result is `null` | — |
-| `bool`  | `bool`              | `boolean`                          | `bool`                    | `bool`          |
-| `int`   | `int`               | `number` (from ±2⁵³ on: `BigInt`)  | `int`, `long`, `int64_t`… | `i8`…`i64`, `u8`…`u64` |
-| `float` | `float`             | `number`                           | `float`, `double`         | `f32`, `f64`    |
-| `str`   | `str`               | `string`                           | `const char*` / `std::string` | `&str` / `String` |
-| `bytes` | `bytes`             | `Buffer`                           | —                         | —               |
-| `list`  | `list` (tuples come back as lists) | `Array`             | — (pass `json_stringify(x)` as a `str`, 11.7) | — (pass `json_stringify(x)` as a `str`, 11.7) |
-| `dict`  | `dict` (string keys) | plain object (keys that look like numbers come first, as JavaScript orders them) | — (pass `json_stringify(x)` as a `str`, 11.7) | — (pass `json_stringify(x)` as a `str`, 11.7) |
-| `func`  | callable            | function                           | —                         | —               |
+| V2      | Python              | JavaScript                         | Lua                       | C / C++                   | Rust            |
+| ------- | ------------------- | ---------------------------------- | ------------------------- | ------------------------- | --------------- |
+| `null`  | `None`              | `null` (`undefined` becomes `null`) | `nil` (in lists and dicts `V2.null`) | `NULL` for `const char*` and pointer parameters; a NULL result is `null` | — |
+| `bool`  | `bool`              | `boolean`                          | `boolean`                 | `bool`                    | `bool`          |
+| `int`   | `int`               | `number` (from ±2⁵³ on: `BigInt`)  | integer                   | `int`, `long`, `int64_t`… | `i8`…`i64`, `u8`…`u64` |
+| `float` | `float`             | `number`                           | float                     | `float`, `double`         | `f32`, `f64`    |
+| `str`   | `str`               | `string`                           | string (UTF-8 only)       | `const char*` / `std::string` | `&str` / `String` |
+| `bytes` | `bytes`             | `Buffer`                           | `V2.bytes(s)`             | —                         | —               |
+| `list`  | `list` (tuples come back as lists) | `Array`             | table with keys 1..n (`{}` too) | — (pass `json_stringify(x)` as a `str`, 11.7) | — (pass `json_stringify(x)` as a `str`, 11.7) |
+| `dict`  | `dict` (string keys) | plain object (keys that look like numbers come first, as JavaScript orders them) | table with string keys (`V2.dict()` for an empty one) | — (pass `json_stringify(x)` as a `str`, 11.7) | — (pass `json_stringify(x)` as a `str`, 11.7) |
+| `func`  | callable            | function                           | function                  | —                         | —               |
 
 JSON text is used automatically only when compiled code calls other languages through `@import`
 ([11.6](#116-calling-other-languages-from-compiled-code)).
 
 Only plain `list`, `tuple` and `dict` values convert; subclasses such as `namedtuple`,
 `OrderedDict` or `Counter` come back as handles (9.2), and so does a JavaScript object with methods
-of its own, which would lose `this` as a copy. Subclasses of `int`, `float` and `str`
+of its own, which would lose `this` as a copy, or a Lua table with a metatable or functions in it. Subclasses of `int`, `float` and `str`
 arrive as the plain value, so an `IntEnum` member is just its number. Functions go *into* foreign
 code as callables. Foreign functions, methods and classes that come *back* as values are callable
 handles (`type()` says `"handle"`); names you bring in with `@import` are ordinary `func` values,
@@ -1779,8 +1851,8 @@ What you can do with a handle:
 | print / `str(h)`       | the foreign text form      |
 | convert to data        | `to_v2(h)`                 |
 
-Iterating a Python mapping or a JS `Map` works like a dict: `for k in h` gives keys,
-`for k, v in h` keys and values. With two variables, a Python object with an `items()` method (a
+Iterating a Python mapping, a JS `Map` or a Lua table that isn't a list works like a dict:
+`for k in h` gives keys, `for k, v in h` keys and values. With two variables, a Python object with an `items()` method (a
 pandas Series or DataFrame) gives keys and values too, from `items()`, while one variable gives
 what Python's own `for` gives. Other handles give items, or index and item with two variables:
 V2 never unpacks pairs, so `for k, v in h.items()` is a `TypeError` that says to write
@@ -1792,7 +1864,8 @@ recursively; Python sets and JS `Set`s become lists, JS typed arrays (`Float64Ar
 their numbers, JS `Map`s become dicts, and mapping keys that
 are numbers, booleans or `None`/`null` become strings in V2's `str()` form (`1` → `"1"`, `True` → `"true"`, so a
 pandas Series with the default index gives `{"0": …, "1": …}`). Other objects use their
-`to_dict()` method if they have one, otherwise `tolist()`. Anything else — a `datetime`, a class
+`to_dict()` method if they have one, otherwise `tolist()`. A Lua table converts by 9.1's rule,
+its metatable ignored, so an object gives its fields. Anything else — a `datetime`, a class
 instance without those methods, an int beyond 64 bits, other key types, two keys that become the
 same string (`1` and `"1"`) — is a `MarshalError`. For a value it can't convert, the message names
 a block that makes plain data of it, for an item of the object (a pandas Series of dates) one that
@@ -2376,7 +2449,9 @@ the program when it contains a path separator, and a later element when it start
 `../` (or `.\`, `..\`), or when it names a file that exists there (`adapters/v2_adapter.rb`).
 Options (`-c`) and elements containing `{` are left alone. Custom blocks are scanned by counting
 braces (4.2), so use the fence form when the code has unbalanced braces. The protocol is specified
-in [INTERNALS.md](https://github.com/SirOxygenFish/v2-language/blob/main/INTERNALS.md), with a checklist of messages an adapter must handle. To test an
+in [INTERNALS.md](https://github.com/SirOxygenFish/v2-language/blob/main/INTERNALS.md), with a checklist of messages an adapter must handle. V2's own Lua
+engine is such an adapter, in one file of Lua's standard library alone: `src/adapters/lua.lua` in
+V2's repository is a complete example to start from. To test an
 adapter, run a two-line `.v2` file that uses it, then the conformance kit, which checks it message by
 message against the protocol: `cargo run --example vep_check -- kit.json -- ruby adapters/v2_adapter.rb`
 in a clone of V2's repository (`examples/vep_check.rs` says what `kit.json` holds).
@@ -2416,8 +2491,9 @@ Only a regular file named `v2.toml` counts (or a link to one): a
 broken link, a folder or a pipe of that name is passed over, and the search goes on (`v2 doctor`'s
 `config file:` line shows which file was used). Every key is optional, except that a custom
 engine needs `kind` and `command` (a `run` command, custom or built-in, must contain `{file}`;
-`ext` defaults to the tag). `command` is always an array of strings; a plain string is a
-configuration error (`[engines.lua] command must be an array: write ["lua", "{file}"]`).
+`ext` defaults to the tag; a `py`, `js` or `lua` command names the program and its options, without
+`{file}`, as V2 adds its own file). `command` is always an array of strings; a plain string is a
+configuration error (`[engines.ruby] command must be an array: write ["ruby", "{file}"]`).
 Relative paths are relative to the folder of the `v2.toml`, and a path that starts with `~` is
 in your home folder; nothing else is expanded (`%USERPROFILE%`, `$HOME`: the message says so).
 In `"…"` a backslash starts an escape (`"C:\new"` holds a line break), so write Windows paths with
@@ -2765,14 +2841,15 @@ Keywords may still be used after a `.` (`h.from`, `result.in`) and, quoted, in i
 ### Known limitations
 
 - **Not built yet:** C, C++ and Rust blocks (`@c`, `@cpp`, `@rust`) on Windows and macOS (they
-  work on Linux). The docs describe them and mark each one; using one says so.
+  work on Linux), and Lua's engine there (`@lua` is a run engine on Windows and macOS). The docs
+  describe them and mark each one; using one says so.
 - **Ready-made downloads** exist for the three computers listed above. Others, Intel Macs
   included, build from source.
 - **The downloads aren't code-signed**, so a browser may warn about them. The install commands
   don't get those warnings.
 - **Values cross between languages as copies** (numbers, strings, lists, dicts) or as handles to
   the foreign object; one value can be at most 64 MiB, and a list or dict nest at most 256 deep
-  (deeper parts of a value from Python or JavaScript arrive as handles). `to_v2` of a DataFrame
+  (deeper parts of a value from Python, JavaScript or Lua arrive as handles). `to_v2` of a DataFrame
   or array clearly too big is refused at once, from a sample of it; one just over the limit is
   converted first, which takes time and memory: convert a slice (`to_v2(df.head(1000))`), or
   keep it in its block and write it to a file (`df.to_parquet(path)`).
@@ -2806,7 +2883,7 @@ Keywords may still be used after a `.` (`h.from`, `result.in`) and, quoted, in i
 - **Blocks can't read standard input:** V2's `input()` owns it. Read the input in V2 and pass it
   in.
 - **Programs a block starts print to standard error**, not standard output (`subprocess.run`,
-  `os.system`, `child_process`), so `v2 x.v2 > out.txt` doesn't catch what they print. Capture
+  `os.system`, `child_process`, Lua's `os.execute`), so `v2 x.v2 > out.txt` doesn't catch what they print. Capture
   their output in the block and print it, or run them with V2's own `exec(["git", "status"])`,
   which returns `{code, stdout, stderr}`.
 - **Output from blocks is text:** bytes that aren't UTF-8 come out as U+FFFD, so write binary data
@@ -3030,9 +3107,10 @@ text. Uncaught, it goes back to V2 as it was.
 **What is `VEP/1` in `v2 --version`?** The version of the protocol V2 speaks with its Python and
 Node.js workers, and with the adapters of other languages (13.2).
 
-**Can I use another language, like Lua, R or the shell?** `@lua`, `@ruby`, `@go`, `@java`, `@zig`
-and `@cs` work when that language is installed: the block runs as a script, and what it prints is
-its value. Any other language, a shell included, is one line at the top of the script (or a table
+**Can I use another language, like Lua, R or the shell?** On Linux `@lua` is a full engine, like
+`@py` ([Lua](#lua--lua)). `@ruby`, `@go`, `@java`, `@zig` and `@cs` (and `@lua` on Windows and
+macOS, for now) work when that language is installed: the block runs as a script, and what it
+prints is its value. Any other language, a shell included, is one line at the top of the script (or a table
 in `v2.toml`):
 
 ```

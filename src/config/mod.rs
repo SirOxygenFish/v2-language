@@ -73,7 +73,16 @@ pub struct ConfigError(pub String);
 pub const BUILTIN_TAGS: &[&str] = &["py", "js", "ts", "c", "cpp", "rust", "lua", "ruby", "go", "java", "zig", "cs"];
 
 /// The built-in run engines (7.2's Run rows): their `command` is the whole argv, with `{file}`.
+/// On Linux `lua` is a bridged engine (roadmap 5.8; elsewhere at Phase 5's platform step).
+#[cfg(target_os = "linux")]
+pub const RUN_TAGS: &[&str] = &["ruby", "go", "java", "zig", "cs"];
+#[cfg(not(target_os = "linux"))]
 pub const RUN_TAGS: &[&str] = &["lua", "ruby", "go", "java", "zig", "cs"];
+
+/// The built-in bridged engines with a worker of their own, which `startup_timeout` applies to.
+fn worker_tag(tag: &str) -> bool {
+    matches!(tag, "py" | "js") || (tag == "lua" && cfg!(target_os = "linux"))
+}
 
 const SECTIONS: &[&str] = &["engines", "python"];
 const ENGINE_KEYS: &[&str] = &["command", "flags", "startup_timeout", "call_timeout"];
@@ -432,7 +441,7 @@ impl File {
     }
 
     /// An array of strings. For a `command`, a string gets the array to write instead (18.2):
-    /// `[engines.lua] command must be an array: write ["lua", "{file}"]`.
+    /// `[engines.ruby] command must be an array: write ["ruby", "{file}"]`.
     fn strings(&self, what: &str, v: &toml::Value, command: bool, non_empty: bool) -> Result<Vec<String>, ConfigError> {
         let list: Vec<String> = match v {
             toml::Value::String(s) if command && !s.trim().is_empty() => {
@@ -787,6 +796,12 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
                     if RUN_TAGS.contains(&tag.as_str()) && !argv.iter().any(|a| a.contains("{file}")) {
                         return Err(f.error(format!("[engines.{name}]: command must contain {{file}}")));
                     }
+                    // A worker's command names its program (and options): V2 adds its adapter.
+                    if worker_tag(&tag) && argv.iter().any(|a| a.contains("{file}")) {
+                        // Its words without the {file} ones (the program itself is never one).
+                        let kept: Vec<String> = argv.iter().enumerate().filter(|(i, a)| *i == 0 || !a.contains("{file}")).map(|(_, a)| toml_string(a)).collect();
+                        return Err(f.error(format!("[engines.{name}]: command names the program that runs V2's worker, so it has no {{file}}: write [{}]", kept.join(", "))));
+                    }
                     e.command = Some(f.sourced(argv));
                 }
                 "flags" => {
@@ -797,11 +812,12 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
                     e.flags = Some(f.sourced(flags));
                 }
                 "startup_timeout" => {
-                    if !matches!(tag.as_str(), "py" | "js") {
+                    if !worker_tag(&tag) {
                         if RUN_TAGS.contains(&tag.as_str()) {
                             return Err(f.error(format!("{what} doesn't apply to run engines, which have no startup: use call_timeout")));
                         }
-                        return Err(f.error(format!("{what} only applies to py and js")));
+                        let which = if cfg!(target_os = "linux") { "py, js and lua" } else { "py and js" };
+                        return Err(f.error(format!("{what} only applies to {which}")));
                     }
                     e.startup_timeout = Some(f.sourced(f.seconds(&what, kv)?));
                 }
@@ -1070,6 +1086,18 @@ mod tests {
         assert!(e.ends_with("[engines.perl]: 'kind' is required: \"run\" or \"bridged\""), "{e}");
         let e = project("runkind", "[engines.lua]\nkind = \"run\"\ncommand = [\"lua\", \"{file}\"]\n").unwrap_err().0;
         assert!(e.ends_with("built-in engine 'lua' can't change 'kind'"), "{e}");
+        // A worker's command names its program: V2 adds the adapter (roadmap 5.8 made lua one, on
+        // Linux, where it takes a startup_timeout too).
+        let e = project("workerfile", "[engines.py]\ncommand = [\"python3\", \"{file}\"]\n").unwrap_err().0;
+        assert!(e.ends_with("[engines.py]: command names the program that runs V2's worker, so it has no {file}: write [\"python3\"]"), "{e}");
+        if cfg!(target_os = "linux") {
+            let e = project("luafile", "[engines.lua]\ncommand = [\"lua5.4\", \"-W\", \"{file}\"]\n").unwrap_err().0;
+            assert!(e.ends_with("[engines.lua]: command names the program that runs V2's worker, so it has no {file}: write [\"lua5.4\", \"-W\"]"), "{e}");
+            let cfg = project("luastart", "[engines.lua]\ncommand = [\"lua5.4\"]\nstartup_timeout = 5\n").unwrap();
+            assert_eq!(cfg.engines["lua"].startup_timeout.as_ref().map(|t| t.value), Some(5.0));
+            let e = project("rubystart", "[engines.ruby]\nstartup_timeout = 5\n").unwrap_err().0;
+            assert!(e.ends_with("[engines.ruby] startup_timeout doesn't apply to run engines, which have no startup: use call_timeout"), "{e}");
+        }
         // A shell is no built-in engine (7.2): its table declares a custom one.
         assert!(project("shell", "[engines.sh]\nkind = \"run\"\ncommand = [\"bash\", \"{file}\"]\n").is_ok());
         // A table with `kind` is a custom engine's (DOCS 13.1), not a misspelling: `r` isn't `rs`.
@@ -1104,7 +1132,7 @@ mod tests {
             // A known key with more after it.
             ("[python]\nvenv_dir = \".venv\"\n", "unknown key [python] venv_dir (did you mean 'venv'?)"),
             ("[engines.py]\nflags = []\n", "[engines.py] flags only applies to c, cpp and rust"),
-            ("[engines.rust]\nstartup_timeout = 5\n", "[engines.rust] startup_timeout only applies to py and js"),
+            ("[engines.rust]\nstartup_timeout = 5\n", if cfg!(target_os = "linux") { "[engines.rust] startup_timeout only applies to py, js and lua" } else { "[engines.rust] startup_timeout only applies to py and js" }),
         ] {
             let e = project("unknown", toml_text).unwrap_err().0;
             assert!(e.ends_with(&format!("v2.toml: config error: {message}")), "{toml_text:?}: {e}");
@@ -1199,14 +1227,14 @@ mod tests {
         let d = temp("argv");
         std::fs::create_dir_all(d.join("adapters")).unwrap();
         std::fs::write(d.join("adapters/x.py"), "").unwrap();
-        let toml_text = "[engines.py]\ncommand = [\"tools/python\", \"adapters/x.py\", \"./run.sh\", \"-X\", \"-a/b\", \"{file}/x\", \"utf8\", \"cd src/x && make\", \"lib/missing.py\"]\n[engines.js]\ncommand = [\"node\"]\n";
+        let toml_text = "[engines.py]\ncommand = [\"tools/python\", \"adapters/x.py\", \"./run.sh\", \"-X\", \"-a/b\", \"{x}/y\", \"utf8\", \"cd src/x && make\", \"lib/missing.py\"]\n[engines.js]\ncommand = [\"node\"]\n";
         std::fs::write(d.join("v2.toml"), toml_text).unwrap();
         let cfg = load_from(&d, vars(&[])).unwrap();
         let py = &cfg.engines["py"].command.as_ref().unwrap().value;
         assert_eq!(py[0], cfg.root.join("tools/python").to_string_lossy());
         assert_eq!(py[1], cfg.root.join("adapters/x.py").to_string_lossy());
         assert_eq!(py[2], cfg.root.join("./run.sh").to_string_lossy());
-        assert_eq!(&py[3..], ["-X", "-a/b", "{file}/x", "utf8", "cd src/x && make", "lib/missing.py"]);
+        assert_eq!(&py[3..], ["-X", "-a/b", "{x}/y", "utf8", "cd src/x && make", "lib/missing.py"]);
         assert_eq!(cfg.engines["js"].command.as_ref().unwrap().value, vec!["node"]);
         // Later elements with a root (Windows switches such as /c) are not paths to rewrite.
         let switches = project("argvroot", "[engines.py]\ncommand = [\"cmd\", \"/c\", \"python\", \"/tools/x.py\"]\n").unwrap();
@@ -1270,14 +1298,21 @@ mod tests {
     fn overrides_of_custom_and_undeclared_tags() {
         // A custom engine and a built-in run engine get command[0]; a tag nobody declares is
         // ignored (18.4).
-        let env = [("V2_ENGINE_PERL", "p5"), ("V2_ENGINE_LUA", "lua5"), ("V2_ENGINE_NOSUCH", "x")];
+        let env = [("V2_ENGINE_PERL", "p5"), ("V2_ENGINE_RUBY", "ruby3"), ("V2_ENGINE_LUA", "lua5"), ("V2_ENGINE_NOSUCH", "x")];
         let cfg = project_env("custom-env", "[engines.perl]\nkind = \"run\"\ncommand = [\"perl\", \"{file}\"]\n", &env).unwrap();
         let perl = &cfg.custom_engines["perl"];
         assert_eq!((perl.command.as_slice(), perl.program_from.as_deref()), (&["p5".to_string(), "{file}".to_string()][..], Some("V2_ENGINE_PERL")));
         // It was still declared in the v2.toml (17.2's "already declared" names that).
         assert!(perl.origin.ends_with("v2.toml"), "{}", perl.origin);
-        assert_eq!(cfg.engines["lua"].program.as_ref().map(|p| p.value.as_str()), Some("lua5"));
-        assert!(cfg.engines["lua"].command.is_none());
+        assert_eq!(cfg.engines["ruby"].program.as_ref().map(|p| p.value.as_str()), Some("ruby3"));
+        assert!(cfg.engines["ruby"].command.is_none());
+        // lua: a worker on Linux (roadmap 5.8), whose whole command it is; a run engine elsewhere.
+        let lua = &cfg.engines["lua"];
+        if cfg!(target_os = "linux") {
+            assert_eq!((lua.command.as_ref().map(|c| c.value.clone()), lua.program.is_none()), (Some(vec!["lua5".to_string()]), true));
+        } else {
+            assert_eq!((lua.program.as_ref().map(|p| p.value.as_str()), lua.command.is_none()), (Some("lua5"), true));
+        }
         assert!(!cfg.custom.contains_key("nosuch") && !cfg.engines.contains_key("nosuch"));
         // Kept for a later define_engine of that tag (17.2).
         assert_eq!(cfg.unclaimed.get("nosuch").map(|(_, var)| var.as_str()), Some("V2_ENGINE_NOSUCH"));

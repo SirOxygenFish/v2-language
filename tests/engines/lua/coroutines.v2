@@ -1,0 +1,29 @@
+// requires: lua
+// platform: linux
+// A coroutine can't yield while a V2 function it called is still running (INTERNALS 14.6, review
+// of 5.8): the yield is an error in the callback, and the engine keeps running (9.7).
+func call(f) { return f() }
+let gen = @lua(call) { coroutine.wrap(function() call(function() coroutine.yield("a") end) end) }
+try { print(gen()) } catch (e) { print(e.type, e.message) }
+// The same through a for loop over a coroutine handle (11.4).
+func each(f) {
+    f(1)
+    f(2)
+}
+let co = @lua(each) { coroutine.create(function() each(function(x) coroutine.yield(x) end) end) }
+try {
+    for x in co { print(x) }
+} catch (e) {
+    print(e.type, e.message)
+}
+// A coroutine that a callback runs to its end yields as it likes; so does one that called V2
+// and got its answer back.
+print(@lua(call) {
+    call(function()
+        local c = coroutine.wrap(function() coroutine.yield("in") return "done" end)
+        return c() .. " " .. c()
+    end)
+})
+let after = @lua(call) { coroutine.wrap(function() local v = call(function() return 5 end) coroutine.yield(v * 2) end) }
+print(after())
+print(@lua { 1 + 1 })

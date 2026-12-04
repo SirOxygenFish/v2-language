@@ -91,9 +91,12 @@ fn hint_v2_variable(b: &EngineBlock, env: &Env, e: &ErrorValue) {
         return;
     }
     let first = e.message.lines().next().unwrap_or_default();
+    let lang = crate::syntax::scan::canonical_tag(&b.tag.text);
     let name = match e.foreign_type.as_deref() {
         Some("NameError") => first.strip_prefix("name '").and_then(|rest| rest.split('\'').next()),
         Some("ReferenceError") => first.strip_suffix(" is not defined"),
+        // Lua reads a missing name as nil: `attempt to call a nil value (global 'len')`.
+        Some("error") if lang == "lua" => first.rsplit_once("(global '").and_then(|(_, rest)| rest.strip_suffix("')")),
         _ => None,
     };
     let Some(name) = name.filter(|n| crate::syntax::lexer::is_plain_name(n)) else { return };
@@ -104,9 +107,11 @@ fn hint_v2_variable(b: &EngineBlock, env: &Env, e: &ErrorValue) {
     let tag = &b.tag.text;
     // V2's own functions (`print` in a @js block): the block's language has its own way.
     if crate::runtime::builtins::BUILTINS.iter().any(|f| f.name == name) {
-        let py = crate::syntax::scan::canonical_tag(tag) == "py";
-        let own = if py { python_way(name) } else { javascript_way(name) };
-        let lang = if py { "Python" } else { "JavaScript" };
+        let (own, lang) = match lang {
+            "py" => (python_way(name), "Python"),
+            "lua" => (lua_way(name), "Lua"),
+            _ => (javascript_way(name), "JavaScript"),
+        };
         let text = match own {
             Some(way) => format!("{name} is V2's function, which blocks don't see: in {lang}, write {way}"),
             None => format!("{name} is V2's function, which blocks don't see: use {lang}'s own, or pass it in, @{tag}({name}) {{ ... }}"),
@@ -166,6 +171,34 @@ fn javascript_way(name: &str) -> Option<&'static str> {
         "json_parse" => "JSON.parse(text)",
         "json_stringify" => "JSON.stringify(value)",
         "type" => "typeof x",
+        _ => return None,
+    })
+}
+
+/// Whether Lua code declares `name` local on a line of its own: `local function name`, or
+/// `local a, name <const> = …` (14.6). A look at the text, for a message only.
+fn lua_local(body: &str, name: &str) -> bool {
+    body.lines().any(|line| {
+        let Some(rest) = line.trim_start().strip_prefix("local").filter(|r| r.starts_with([' ', '\t'])) else { return false };
+        let rest = rest.trim_start();
+        let rest = rest.strip_prefix("function").filter(|r| r.starts_with([' ', '\t'])).map_or(rest, str::trim_start);
+        let names = rest.split('=').next().unwrap_or_default();
+        names.split(',').any(|n| n.trim_start().split(['<', '(', ' ', '\t']).next() == Some(name))
+    })
+}
+
+/// What Lua writes for V2's builtin `name`, for the ones Lua lacks.
+fn lua_way(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "len" => "#x",
+        "str" => "tostring(x)",
+        "int" => "math.tointeger(x)",
+        "float" => "tonumber(x)",
+        "abs" | "min" | "max" => "math.abs, math.min or math.max",
+        "read_file" => "io.open(path):read(\"a\")",
+        "write_file" => "io.open(path, \"w\"):write(text)",
+        "getenv" => "os.getenv(name)",
+        "div" => "a // b",
         _ => return None,
     })
 }
@@ -454,6 +487,10 @@ impl Interp {
     /// the first character that changes (`(U+FF48 …)`: more change).
     fn missing_export(&self, b: &EngineBlock, missing: &str, lang: &str) -> String {
         use unicode_normalization::UnicodeNormalization;
+        // Lua's `local function helper`: gone when the chunk ends, so not the block's (14.6).
+        if lang == "lua" && lua_local(&b.body, missing) {
+            return format!("@export lists '{missing}', which {} declares local: @export takes the block's globals, so drop local before it", self.block_name(b));
+        }
         let read: String = missing.nfkc().collect();
         let name = read.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') && read.chars().all(|c| c.is_alphanumeric() || c == '_');
         if lang != "py" || read == missing || !name || !mentions_read(&b.body, &read) {

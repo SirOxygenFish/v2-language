@@ -1,10 +1,11 @@
 // requires: lua py
+// platform: linux
 // The reverse cap (17.5): V2 functions as call and block args, a V2 error coming back through
 // Lua with its type, inner @import from v2 and from another language, and the depth limit (9.7).
 func double(x) {
     return x * 2
 }
-@luab cb {
+@lua cb {
     function apply(f, x) return f(x) end
     function apply_all(f, xs)
         local out = V2.list({})
@@ -16,7 +17,7 @@ func double(x) {
 }
 @import { apply, apply_all, bounce } from cb
 print(apply(double, 21), apply_all(double, [1, 2, 3]))
-print(@luab(f: double) { f(5) })
+print(@lua(f: double) { f(5) })
 func failing(x) {
     throw error("ValueError", f"bad ${x}")
 }
@@ -37,7 +38,7 @@ try {
 func hello(n) {
     return f"hello ${n}"
 }
-@luab r {
+@lua r {
     @import { hello } from v2
     @import { py_up } from pyb
     function greet(n) return hello(n) .. " / " .. py_up(n) end

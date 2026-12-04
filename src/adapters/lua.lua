@@ -1,16 +1,11 @@
 --[[
-lua_adapter.lua: a VEP/1 bridged engine adapter for Lua 5.4 and 5.5, standard library only.
+lua.lua: V2's built-in Lua engine (INTERNALS 14.6), a VEP/1 adapter for Lua 5.4 and 5.5, standard
+library only. V2 embeds it and runs it as `lua <run>/adapters/lua.lua`; the conformance kit runs it
+the same way (17.6).
 
-    [engines.luab]                    # in v2.toml; `lua` itself is V2's built-in run engine
-    kind    = "bridged"
-    command = ["lua", "examples/lua_adapter.lua"]
+Caps: "modules", "handles" and "reverse" (no "kwargs": Lua functions take positional arguments).
 
-The examples below write the tag as `lua`; read it as the tag you chose.
-
-Caps: "modules" and "reverse" (no "handles", no "kwargs"). Written from the spec alone (DOCS.md 4, 6
-and 13; INTERNALS.md 9-14 and 17).
-
-How V2 values look in Lua (decisions, INTERNALS 10):
+How V2 values look in Lua (DOCS 9.1, INTERNALS 10.9):
 - null is nil where a value stands alone (block args, call arguments, results, a block's value).
   Inside lists and dicts it is the sentinel V2.null, so a list keeps its length and a dict its keys.
   nil and V2.null both go out as null. (V2.null is truthy in Lua: compare with V2.null.)
@@ -24,13 +19,22 @@ How V2 values look in Lua (decisions, INTERNALS 10):
 - list <-> a table marked V2.list; dict <-> a table marked V2.dict (its key order is kept for the
   trip back). An unmarked table goes out as a list when its keys are exactly 1..n, as a dict when
   all keys are strings, and an empty unmarked table {} as an empty LIST. For an empty dict use
-  V2.dict() (V2.dict(t) / V2.list(t) mark an existing table). Other key mixes, cycles, more than
-  256 levels, and tables with a metatable of their own (objects) are MarshalErrors: without the
-  handles cap nothing can go out as a handle.
+  V2.dict() (V2.dict(t) / V2.list(t) mark an existing table).
+- Everything else goes out as a handle (INTERNALS 11): functions, coroutines, userdata, tables
+  with a metatable of their own (objects), string-keyed tables holding a function (objects and
+  modules), other key mixes, a table met again inside itself, and the 257th level.
 - A dict with a "$v2" key travels in the dict tag, both ways.
 - V2 functions (and other languages' functions) arrive as real Lua functions; calling one calls
-  back into V2. A Lua function cannot be sent to V2 as a value (no handles): @export it.
-- A V2 error value arrives as a V2Error object (V2.iserror(e)); raised, it goes back unchanged.
+  back into V2. A V2 error value arrives as a V2Error object (V2.iserror(e)); raised, it goes back
+  unchanged.
+
+Handles (INTERNALS 11.3-11.5, Lua's column): h.x and h[k] are Lua's indexing; len(h) is #h;
+str(h) is tostring(h); h(...) calls. h.m(...) passes h as self when m is a Lua function whose first
+parameter is self (written with ':') or h is userdata, and h.m read as a value is that bound
+method. for x in h: a table with __pairs is a mapping that goes through it; else a table with keys
+1..n gives its items and another table is a mapping (pairs); a function is called until it returns
+nil, a coroutine is resumed until it ends. to_v2(h) copies a table by the rule above, its metatable
+ignored; anything else in it is a MarshalError. A metatable that __metatable hides still counts.
 
 Blocks:
 - Each unit runs in its own environment table whose __index is the real globals (fresh for an
@@ -40,7 +44,7 @@ Blocks:
   same rule, so `@lua { f() }` and `@lua { 1 + 2 }` both run.
 - Block args and import aliases must be Lua names (not keywords); V2 and _ENV are reserved.
 - @import { f } from lua.mod is require("mod"), with the .v2 file's folder and the project root
-  first on package.path. The whole-module form (@import lua.mod as m) needs handles: ImportError.
+  first on package.path; @import lua.mod as m gives the module's table as a handle.
 
 Errors (err frames, INTERNALS 9.6):
 - error("text") -> ForeignError, foreign_type "error", message without the "file:line:" prefix.
@@ -49,15 +53,21 @@ Errors (err frames, INTERNALS 9.6):
   table's other simple fields in e.data. Other values: tostring, or "(error object is a X value)".
 - A syntax error -> ForeignError, foreign_type "SyntaxError", at the .v2 line.
 - Trace frames: the .v2 path is the chunk name and line - 1 newlines go in front of the source
-  (Lua has no line offset), so Lua's own line numbers are .v2 lines; col is always null.
+  (Lua has no line offset), so Lua's own line numbers are .v2 lines; col is always null. A trace
+  looks at the innermost 200 levels only. An error too large to send is a MarshalError.
 
-Stdio (INTERNALS 9.9): Lua has no dup2, so the language level is wrapped instead: print,
-io.write, io.stdout and io.stderr send out frames; io.read, io.lines(), io.stdin and debug.debug
-raise; os.exit raises (e.data.exit_code); os.execute and io.popen children get stdin from the null
-device and stdout on stderr. Not covered (the remaining gap): io.open("/dev/stdout"), C modules
-writing fd 1, and a child's own redirections; those corrupt the protocol stream.
+Stdio (INTERNALS 9.9): on Unix V2 starts Lua with the protocol on two pipes of its own, named in
+V2_VEP_FDS, fd 0 on the null device and fd 1 on V2's stderr; the adapter opens the pipes as
+/dev/fd/N. Lua has no dup2, so the language level is wrapped too: print, io.write, io.stdout and
+io.stderr send out frames; io.read, io.lines(), io.stdin and debug.debug raise; os.exit raises
+(e.data.exit_code); os.execute and io.popen children get stdin from the null device, stdout on
+stderr and descriptors 3 to 9 closed (the protocol's, at 3 and 4, and this file's copies of them).
+Without V2_VEP_FDS (Windows, the kit) the protocol is on stdin and stdout, and C modules writing
+fd 1 corrupt it. A coroutine can't yield while a call into V2 it made is still running.
 Releases: V2 function stubs are collected by Lua's GC; their release goes out before the next
-frame, and the adapter runs a full collection after a request once 64 stubs were made.
+frame, and the adapter runs a full collection after a request once 64 stubs were made. A handle's
+object is the adapter's to keep until V2 releases it. At bye, Lua closes its state, so finalizers
+run like exit handlers, and what they write goes out.
 ]]
 
 local REAL = {
@@ -70,11 +80,36 @@ local LIMIT = 64 * 1024 * 1024
 local MAXSAFE = 9007199254740991
 local SEP = package.config:sub(1, 1)
 local WINDOWS = SEP == "\\"
+
+-- The protocol (9.9): on the two pipes V2_VEP_FDS names, else on stdin and stdout.
+local PROTO_IN, PROTO_OUT, FD_CLOSE = io.stdin, io.stdout, ""
+do
+  local a, b = (os.getenv("V2_VEP_FDS") or ""):match("^(%d+),(%d+)$")
+  if a and not WINDOWS and tonumber(a) > 2 and tonumber(b) > 2 then
+    local i, ierr = io.open("/dev/fd/" .. a, "rb")
+    local o, oerr = io.open("/dev/fd/" .. b, "wb")
+    if not i or not o then
+      io.stderr:write("lua adapter: cannot open V2's protocol pipes: " .. tostring(ierr or oerr) .. "\n")
+      os.exit(2, false)
+    end
+    PROTO_IN, PROTO_OUT = i, o
+    -- Children of os.execute and io.popen get none of them, nor the variable naming them. V2 puts
+    -- the pipes at 3 and 4, and the copies io.open just made (5 and 6, unless LUA_INIT opened
+    -- files first) stay open in children too, as Lua can't open a file that closes at exec: so
+    -- 3 to 9 are closed, single digits, which is all dash reads (POSIX promises only 0-9).
+    FD_CLOSE = " 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-\nunset V2_VEP_FDS"
+  end
+end
 local ADAPTER_SOURCE = debug.getinfo(1, "S").source
 local HINT_BIG = "write it to a file and pass the file's path, or send it in parts"
+-- 9.1's message, the size rounded up as py.py and js.js round it.
+local function too_big(n, about)
+  return string.format("value too large to send to V2 (%s%d MiB, limit 64 MiB)", about and "about " or "", (n + 1048575) // 1048576)
+end
 local STDIN_MSG = "blocks cannot read standard input: V2's input() owns it; pass the data in as a block arg"
 
 local STACK = {}        -- "request" / "waiting" entries (INTERNALS 14.2)
+local OPEN = setmetatable({}, {__mode = "k"})   -- coroutine -> its calls into V2 still running
 local UNITS = {}        -- wire unit id -> {env, kinds} (definitions) or {mod, name, kinds} (modules)
 local PENDING = {}      -- unit -> weak env -> {alias -> {stub, name}}: same-session stubs to replace
 local KNOWN_SRC = {}    -- short_src of a block chunk -> .v2 path
@@ -85,6 +120,11 @@ local TAG = "lua"
 local PROJECT_ROOT = nil
 local BYE = false
 local STUBS_MADE = 0
+local HANDLES = {}      -- hid -> {obj = object, count = references V2 holds} (11.1)
+local BY_OBJ = {}       -- object -> hid, while V2 holds it: one object is one handle
+local NEXT_HID = 0
+local COUNTED = {}      -- hids counted since the last frame was written: undone if it isn't (10.1)
+local BOUND = setmetatable({}, {__mode = "k"})   -- object -> (method -> bound function)
 
 ------------------------------------------------------------------------------------------------
 -- Sentinels, markers, V2Error
@@ -407,8 +447,7 @@ local function put(B, s)
   B[n] = s; B.n = n
   B.size = B.size + #s
   if B.size > LIMIT then
-    error(v2err("MarshalError", string.format("value too large to send to V2 (about %d MiB, limit 64 MiB)",
-      B.size // 1048576), HINT_BIG), 0)
+    error(v2err("MarshalError", too_big(B.size, true), HINT_BIG), 0)
   end
 end
 local function key_text(k)
@@ -431,38 +470,125 @@ local function ordered_keys(v, mt)
   return keys
 end
 
-local enc
-local function enc_table(B, v, mt, depth, path, seen)
-  if seen[v] then mfail("cannot send a table that contains itself", path) end
-  if depth > 256 then mfail("value nested deeper than 256 levels", path) end
-  local kind = mt and rawget(mt, "__v2")
-  if mt and not kind then
-    mfail("a table with a metatable (an object) can't be copied to V2, and this adapter has no handles: send plain tables", path)
+------------------------------------------------------------------------------------------------
+-- Handles (INTERNALS 11, 14.6)
+
+local function real_mt(v)
+  local mt = debug.getmetatable(v)
+  if type(mt) == "table" then return mt end
+  return nil
+end
+
+-- A handle's `type`: the metatable's __name (Lua's own convention, as for FILE*), else type().
+local function type_name(obj)
+  local mt = real_mt(obj)
+  local n = mt and rawget(mt, "__name")
+  if type(n) == "string" and n ~= "" and utf8.len(n) then return n end
+  return type(obj)
+end
+
+local function obj_callable(obj)
+  if type(obj) == "function" then return true end
+  local mt = real_mt(obj)
+  return mt ~= nil and rawget(mt, "__call") ~= nil
+end
+
+-- Counts the references V2 gets back, undone with the frame if it isn't written (10.1).
+local function handle_put(B, obj)
+  local hid = BY_OBJ[obj]
+  local e = hid and HANDLES[hid]
+  if not e then
+    NEXT_HID = NEXT_HID + 1
+    hid = NEXT_HID
+    e = {obj = obj, count = 0}
+    HANDLES[hid] = e
+    BY_OBJ[obj] = hid
   end
-  local count, maxk, nonstr, nonint = 0, 0, nil, nil
-  for k in next, v do
+  e.count = e.count + 1
+  COUNTED[#COUNTED + 1] = hid
+  put(B, '{"$v2":"h","id":' .. string.format("%d", hid) .. ',"type":' .. qtext(type_name(obj))
+    .. (obj_callable(obj) and ',"callable":true}' or '}'))
+end
+
+local function drop_ref(hid)
+  local e = HANDLES[hid]
+  if e then
+    e.count = e.count - 1
+    if e.count <= 0 then HANDLES[hid] = nil; BY_OBJ[e.obj] = nil end
+  end
+end
+
+local function rollback_to(mark)
+  for i = #COUNTED, mark + 1, -1 do
+    local hid = COUNTED[i]
+    COUNTED[i] = nil
+    drop_ref(hid)
+  end
+end
+
+-- to_v2 (11.5): what isn't data is an error there, not a handle.
+local function plain_fail(B, v, depth, path)
+  local name = type_name(v)
+  if depth == B.top then
+    mfail("to_v2(): can't convert a Lua " .. name .. " to V2 data: make plain data of it in a block first,"
+      .. " as in @lua(h) { tostring(h) }", "")
+  end
+  mfail("to_v2(): an item inside h has the type " .. name .. ", which isn't V2 data: make plain data of h in a"
+    .. " block first", path)
+end
+
+local enc, enc_error
+local function enc_table(B, v, mt, depth, path, seen)
+  local kind = mt and rawget(mt, "__v2")
+  if seen[v] then
+    if B.plain then mfail("to_v2(): can't convert a table that contains itself", path) end
+    handle_put(B, v); return
+  end
+  if depth > 256 then
+    if B.plain then mfail("value nested deeper than 256 levels", path) end
+    handle_put(B, v); return
+  end
+  -- An object: its own metatable. to_v2 copies its fields.
+  if mt and not kind and not B.plain then handle_put(B, v); return end
+  if not kind then mt = nil end
+  -- a key of each kind: 1..n's (an integer from 1), a string, and one that is neither
+  local count, maxk, intkey, strkey, badkey, hasfn = 0, 0, nil, nil, nil, false
+  for k, x in next, v do
     count = count + 1
+    if type(x) == "function" then hasfn = true end
     if math.type(k) == "integer" and k >= 1 then
       if k > maxk then maxk = k end
-      if nonstr == nil then nonstr = k end
+      if intkey == nil then intkey = k end
     elseif type(k) == "string" then
-      if nonint == nil then nonint = k end
-    else
-      if nonint == nil then nonint = k end
-      if nonstr == nil then nonstr = k end
+      if strkey == nil then strkey = k end
+    elseif badkey == nil then
+      badkey = k
     end
   end
   if kind == nil then
-    if count == 0 or (nonint == nil and maxk == count) then kind = "list"
-    elseif nonstr == nil then kind = "dict"
+    if count == 0 or (strkey == nil and badkey == nil and maxk == count) then kind = "list"
+    -- string keys: a dict, unless a function is among its values (an object or a module)
+    elseif intkey == nil and badkey == nil and (B.plain or not hasfn) then kind = "dict"
+    elseif not B.plain then handle_put(B, v); return
     else
-      mfail("a table with the key " .. key_text(nonstr) .. " and the key " .. key_text(nonint)
-        .. " is neither a list (keys 1..n) nor a dict (string keys)", path)
+      local what
+      if badkey ~= nil then
+        what = "the key " .. key_text(badkey)
+      elseif strkey == nil then
+        -- integers only, with a hole: the first one (no further than count + 1)
+        local hole = 1
+        while rawget(v, hole) ~= nil do hole = hole + 1 end
+        what = "integer keys but no key " .. hole
+      else
+        what = "the key " .. key_text(intkey) .. " and the key " .. key_text(strkey)
+      end
+      mfail("to_v2(): a table with " .. what .. " is neither a list (keys 1..n) nor a dict (string keys)", path)
     end
   end
   seen[v] = true
   if kind == "list" then
-    if nonint ~= nil then mfail("a V2.list table has the key " .. key_text(nonint), path) end
+    local other = strkey or badkey
+    if other ~= nil then mfail("a V2.list table has the key " .. key_text(other), path) end
     put(B, "[")
     for i = 1, maxk do
       if i > 1 then put(B, ",") end
@@ -470,7 +596,8 @@ local function enc_table(B, v, mt, depth, path, seen)
     end
     put(B, "]")
   else
-    if nonstr ~= nil then mfail("dict keys must be strings, got " .. key_text(nonstr), path) end
+    local other = intkey or badkey
+    if other ~= nil then mfail("dict keys must be strings, got " .. key_text(other), path) end
     local wrap = rawget(v, "$v2") ~= nil
     put(B, wrap and '{"$v2":"dict","v":{' or "{")
     for i, k in ipairs(ordered_keys(v, mt)) do
@@ -503,15 +630,12 @@ enc = function(B, v, depth, path, seen)
     end
     put(B, quote(v))
   elseif tv == "table" then
-    local mt = getmetatable(v)
+    -- past __metatable (10.9): a protected metatable still makes an object
+    local mt = real_mt(v)
     if mt == BYTES_MT then
       put(B, '{"$v2":"bytes","b64":"' .. b64enc(rawget(v, "data")) .. '"}')
     elseif mt == V2ERR_MT then
-      if rawget(v, "_raw") then put(B, raw_json(v._raw))
-      else
-        put(B, '{"$v2":"error","type":' .. qtext(v.type or "Error") .. ',"message":' .. qtext(v.message or "")
-          .. ',"data":null,"lang":' .. quote(TAG) .. ',"foreign_type":null,"file":null,"line":null,"col":null,"trace":[],"cause":null}')
-      end
+      enc_error(B, v, depth, path, seen)
     else
       enc_table(B, v, mt, depth, path, seen)
     end
@@ -519,18 +643,60 @@ enc = function(B, v, depth, path, seen)
     local info = STUB_INFO[v]
     if info and info.kind == "fn" then put(B, '{"$v2":"fn","id":' .. info.cell.id .. '}')
     elseif info and info.route then put(B, '{"$v2":"fn","route":' .. info.route .. '}')
-    else
-      mfail("a Lua function can't be sent to V2 as a value: this adapter has no handles", path,
-        "@export the function from a block and @import it in V2")
-    end
+    elseif B.plain then plain_fail(B, v, depth, path)
+    else handle_put(B, v) end
+  elseif B.plain then
+    plain_fail(B, v, depth, path)
   else
-    mfail("a Lua " .. tv .. " can't be sent to V2: this adapter has no handles", path)
+    handle_put(B, v)
   end
 end
 
+-- A V2Error as an error tag (10.3). One that came from V2 keeps its members (location, trace, the
+-- host's ref), but its data and cause are encoded again, so their handles and stubs are counted
+-- for this frame (11.1, 11.8). An error is a nesting level, like a list (10.5).
+enc_error = function(B, e, depth, path, seen)
+  if seen[e] or depth > 256 then
+    if B.plain then mfail("value nested deeper than 256 levels", path) end
+    handle_put(B, e); return
+  end
+  local raw = rawget(e, "_raw")
+  if not raw then
+    put(B, '{"$v2":"error","type":' .. qtext(e.type or "Error") .. ',"message":' .. qtext(e.message or "")
+      .. ',"data":null,"lang":' .. quote(TAG) .. ',"foreign_type":null,"file":null,"line":null,"col":null,"trace":[],"cause":null}')
+    return
+  end
+  seen[e] = true
+  put(B, "{")
+  local first = true
+  for _, k in ipairs(raw.keys) do
+    if k ~= "data" and k ~= "cause" then
+      put(B, (first and "" or ",") .. quote(k) .. ":" .. raw_json(raw.map[k]))
+      first = false
+    end
+  end
+  put(B, ',"data":')
+  enc(B, rawget(e, "data"), depth + 1, path .. ".data", seen)
+  put(B, ',"cause":')
+  local cause = rawget(e, "cause")
+  if getmetatable(cause) == V2ERR_MT then enc_error(B, cause, depth + 1, path .. ".cause", seen) else put(B, "null") end
+  put(B, "}")
+  seen[e] = nil
+end
+
+-- One value's JSON; on failure the handles it counted are let go of again (10.1).
 local function encode(v, root)
   local B = {n = 0, size = 0}
-  enc(B, v, 1, root or "", {})
+  local mark = #COUNTED
+  local ok, err = pcall(enc, B, v, 1, root or "", {})
+  if not ok then rollback_to(mark); error(err, 0) end
+  return table.concat(B, "", 1, B.n)
+end
+
+-- to_v2(h) (11.5): the object as plain data.
+local function plain_value(v)
+  local B = {n = 0, size = 0, plain = true, top = 1}
+  enc(B, v, 1, "", {})
   return table.concat(B, "", 1, B.n)
 end
 
@@ -610,7 +776,9 @@ dec = function(r, depth)
       hint = rstr(m.hint), _raw = r,
     }, V2ERR_MT)
   elseif tag == "h" then
-    pfail("V2 sent a handle, but this adapter has no 'handles' capability")
+    local e = math.type(m.id) == "integer" and HANDLES[m.id]
+    if not e then pfail("unknown handle id " .. tostring(m.id)) end
+    return e.obj
   end
   pfail("unknown $v2 tag " .. tostring(tag))
 end
@@ -628,8 +796,8 @@ end
 -- Output (9.9) and frames
 
 local function raw_write(s)
-  local ok = REAL.stdout:write(s, "\n")
-  if ok then ok = REAL.stdout:flush() end
+  local ok = PROTO_OUT:write(s, "\n")
+  if ok then ok = PROTO_OUT:flush() end
   if not ok then REAL.exit(0, false) end   -- the host is gone (9.1)
 end
 
@@ -701,6 +869,7 @@ local function send(f)
     raw_write('{"t":"release","fn":[' .. table.concat(q, ",") .. ']}')
   end
   raw_write(f)
+  COUNTED = {}   -- written: V2 holds these references now
 end
 
 local function bad_input(what, line)
@@ -717,27 +886,42 @@ local HANDLER_FUNCS = {}
 
 local CALL_NAMES = {}   -- request depth -> the export a host call named (Lua names a function by its caller)
 
+-- How many levels a trace looks at, the innermost: each debug.getinfo walks the stack from its
+-- top, so walking all of a deep recursion's would take time quadratic in its depth (minutes for
+-- a stack overflow's 500,000 levels). The host folds a recursion's repeated frames (2.4).
+local TRACE_LEVELS = 200
+
 local function collect_frames(level)
-  local frames, srcs, stopped, last = {}, {}, false, nil
-  while true do
+  -- between: only the adapter's own frames lie between the last frame kept and this one
+  local frames, srcs, last, between = {}, {}, nil, true
+  local stop = level + TRACE_LEVELS
+  while level < stop do
     local info = debug.getinfo(level, "Slnf")
     if not info then break end
-    if not stopped and HANDLER_FUNCS[info.func] then
-      stopped = true
-      if last == level - 1 and frames[#frames].func and CALL_NAMES[#STACK] then
-        frames[#frames].func = CALL_NAMES[#STACK]
-      end
-    end
     if info.what ~= "C" and info.currentline and info.currentline > 0 then
       srcs[info.short_src .. ":" .. info.currentline] = true
-      if not stopped and info.source ~= ADAPTER_SOURCE then
+    end
+    if HANDLER_FUNCS[info.func] then
+      -- the function the request called directly, or through the adapter's own helpers: Lua
+      -- names it by the caller's expression, so it gets the name the request used (or none);
+      -- below it lie the adapter's frames and outer requests'
+      local named = CALL_NAMES[#STACK]
+      if last and between and frames[#frames].func and named ~= nil then
+        frames[#frames].func = named or nil
+      end
+      break
+    elseif last and info.source ~= ADAPTER_SOURCE then
+      between = false
+    end
+    if info.what ~= "C" and info.currentline and info.currentline > 0 then
+      if info.source ~= ADAPTER_SOURCE then
         local src, file = info.source, nil
         local c = src:sub(1, 1)
         if c == "@" or c == "=" then file = src:sub(2) end
         if file then
           frames[#frames + 1] = {file = file, line = info.currentline,
                                  func = info.what ~= "main" and (info.name or "?") or nil}
-          last = level
+          last, between = level, true
         end
       end
     end
@@ -799,14 +983,14 @@ local function error_json(rep)
   local e, frames = rep.e, rep.frames or {}
   local etype, msg, ftype, data, hint, v2 = "ForeignError", nil, "error", nil, nil, nil
   local te = type(e)
-  local mt = te == "table" and getmetatable(e) or nil
+  local mt = te == "table" and real_mt(e) or nil
   if mt == SYNTAX_MT then
     ftype, msg = "SyntaxError", e.message
     frames = {{file = e.file, line = e.line or 1}}
   elseif mt == V2ERR_MT then
     msg = tostring(rawget(e, "message"))
     if rawget(e, "_raw") then
-      etype, ftype, v2 = tostring(e.type), rstr(e.foreign_type), raw_json(e._raw)
+      etype, ftype, v2 = tostring(e.type), rstr(e.foreign_type), encode(e)
     else
       etype, ftype, hint = tostring(e.type), nil, rstr(e.hint)
     end
@@ -867,19 +1051,29 @@ host_call = function(target, name, is_route, ...)
   end
   local a = table.pack(...)
   local parts = {}
-  for i = 1, a.n do parts[i] = encode(a[i], "args[" .. (i - 1) .. "]") end
+  local mark = #COUNTED
+  for i = 1, a.n do
+    local ok, j = pcall(encode, a[i], "args[" .. (i - 1) .. "]")
+    if not ok then rollback_to(mark); error(j, 0) end
+    parts[i] = j
+  end
   local id = OUT_ID + 1
   local f = '{"t":"call","id":' .. id .. ',"target":' .. target .. ',"args":[' .. table.concat(parts, ",")
     .. '],"kwargs":{}}'
   if #f > LIMIT then
-    error(v2err("MarshalError", string.format("value too large to send to V2 (%d MiB, limit 64 MiB)", #f // 1048576),
-      HINT_BIG), 0)
+    rollback_to(mark)
+    error(v2err("MarshalError", too_big(#f), HINT_BIG), 0)
   end
   OUT_ID = id
   send(f)
   if a.n < 0 then error("unreachable") end   -- keeps the arguments alive until the frame is written
   STACK[#STACK + 1] = "waiting"
+  -- A coroutine waiting here can't yield (coroutine.yield below): what V2 asks meanwhile runs on
+  -- its stack, and a yield would leave those requests open while the outer one answers (9.7).
+  local co, main = coroutine.running()
+  if not main then OPEN[co] = (OPEN[co] or 0) + 1 end
   local t, m = serve(id)
+  if not main then OPEN[co] = OPEN[co] - 1 end
   STACK[#STACK] = nil
   if t == "ret" then return to_lua(dec(m.map.value, 0)) end
   error(error_from_err(m.map.error), 0)
@@ -894,8 +1088,8 @@ end
 
 local function is_callable(v)
   if type(v) == "function" then return true end
-  local mt = (type(v) == "table" or type(v) == "userdata") and getmetatable(v)
-  return type(mt) == "table" and rawget(mt, "__call") ~= nil
+  local mt = real_mt(v)
+  return mt ~= nil and rawget(mt, "__call") ~= nil
 end
 
 local function mod_get(mod, name)
@@ -1166,9 +1360,16 @@ HANDLERS.module = function(m)
     UNITS[unit] = u
   end
   if getmetatable(names) ~= RAWARR then
-    error(v2err("ImportError", "the " .. TAG .. " engine can't import a whole Lua module: that needs handles,"
-      .. " which this adapter doesn't have", "import the functions you use: @import { f } from " .. TAG .. "."
-      .. tostring(name)), 0)
+    -- @import lua.mod as m: the module itself, as a handle (13.5)
+    local mod, t = u.mod, type(u.mod)
+    if t ~= "table" and t ~= "userdata" and t ~= "function" then
+      error(v2err("ImportError", "module '" .. tostring(name) .. "' gave require a " .. t .. ", not a table of its functions",
+        "a module imported whole returns a table: end it with return M (M holding its functions), or import its"
+        .. " functions by name: @import { f } from " .. TAG .. "." .. tostring(name)), 0)
+    end
+    local B = {n = 0, size = 0}
+    handle_put(B, mod)
+    return ',"value":' .. table.concat(B, "", 1, B.n) .. ',"exports":[],"missing":[]', nil, mod
   end
   local ex, missing = {}, {}
   for i = 1, names.n do
@@ -1201,13 +1402,216 @@ HANDLERS.module = function(m)
     .. ']' .. extra, nil, u.mod
 end
 
+local function handle_entry(hid)
+  local e = math.type(hid) == "integer" and HANDLES[hid]
+  if not e then pfail("unknown handle id " .. tostring(hid)) end
+  return e
+end
+
+local function type_error(msg) error({type = "TypeError", message = msg}, 0) end
+
+-- Lua's indexing, its metamethods included, of what can be indexed.
+local function index_of(obj, k)
+  local t = type(obj)
+  if t == "table" or (t == "userdata" and real_mt(obj) and rawget(real_mt(obj), "__index") ~= nil) then
+    return obj[k]
+  end
+  type_error("a Lua " .. type_name(obj) .. " has no fields")
+end
+
+local function set_index(obj, k, v)
+  local t = type(obj)
+  if t == "table" or (t == "userdata" and real_mt(obj) and rawget(real_mt(obj), "__newindex") ~= nil) then
+    obj[k] = v
+    return
+  end
+  type_error("a Lua " .. type_name(obj) .. " has no fields to set")
+end
+
+-- A method call passes the object as self: to a Lua function whose first parameter is self
+-- (written with ':'), and to any function of userdata (14.6).
+local function wants_self(obj, f)
+  return type(f) == "function" and (type(obj) == "userdata" or debug.getlocal(f, 1) == "self")
+end
+
+-- h.m read as a value: the method bound to h, one function per object and method.
+local function bound(obj, f)
+  local per = BOUND[obj]
+  if not per then per = setmetatable({}, {__mode = "k"}); BOUND[obj] = per end
+  local b = per[f]
+  if not b then
+    b = function(...) return f(obj, ...) end
+    per[f] = b
+  end
+  return b
+end
+
+local function call_handle(target, args, n)
+  local obj = handle_entry(target.h).obj
+  local f, method = obj, target.method
+  if method ~= nil then
+    if type(method) ~= "string" then pfail("a handle call with a bad method name") end
+    f = index_of(obj, method)
+    if f == nil then type_error("the Lua " .. type_name(obj) .. " has no method '" .. method .. "'") end
+    CALL_NAMES[#STACK] = method
+    if wants_self(obj, f) then
+      if not obj_callable(f) then type_error("'" .. method .. "' of the Lua " .. type_name(obj) .. " is a " .. type_name(f) .. ", not a function") end
+      return (f(obj, table.unpack(args, 1, n)))
+    end
+  else
+    CALL_NAMES[#STACK] = false
+  end
+  if not obj_callable(f) then
+    type_error((method and ("'" .. method .. "' of the Lua " .. type_name(obj) .. " is a ") or "a Lua ")
+      .. type_name(f) .. (method and ", not a function" or " can't be called"))
+  end
+  return (f(table.unpack(args, 1, n)))
+end
+
+-- Iterators (11.4): a step function giving (true, item) or false at the end.
+local ITER_MT = {__name = "iterator"}
+local function is_sequence(t)
+  local count, maxk = 0, 0
+  for k in next, t do
+    if math.type(k) ~= "integer" or k < 1 then return false end
+    count = count + 1
+    if k > maxk then maxk = k end
+  end
+  return maxk == count
+end
+local function pack_values(r)
+  -- a call's values: the one value, or a list of them
+  if r.n <= 2 then return r[2] == nil and NULL or r[2] end
+  local l = {}
+  for i = 2, r.n do l[i - 1] = r[i] == nil and NULL or r[i] end
+  return setmetatable(l, LIST_MT)
+end
+local function make_iter(obj)
+  local t, mt = type(obj), real_mt(obj)
+  local pairs_mm = mt and rawget(mt, "__pairs")
+  if t == "table" and not pairs_mm and is_sequence(obj) then
+    -- its own items, read raw: no __index runs, so the batch has no side effects
+    local i = 0
+    return setmetatable({step = function()
+      i = i + 1
+      local v = rawget(obj, i)
+      if v == nil then return false end
+      return true, v
+    end, batch = true, pending = {n = 0}}, ITER_MT), false
+  elseif t == "table" or (t == "userdata" and pairs_mm) then
+    local f, st, key = pairs(obj)
+    return setmetatable({step = function()
+      local k, v = f(st, key)
+      if k == nil then return false end
+      key = k
+      return true, setmetatable({k, v == nil and NULL or v}, LIST_MT)
+    end, batch = not pairs_mm, pending = {n = 0}}, ITER_MT), true
+  elseif t == "function" then
+    return setmetatable({step = function()
+      local r = table.pack(true, obj())
+      if r[2] == nil then return false end
+      return true, pack_values(r)
+    end, pending = {n = 0}}, ITER_MT), false
+  elseif t == "thread" then
+    return setmetatable({step = function()
+      if coroutine.status(obj) == "dead" then return false end
+      local r = table.pack(coroutine.resume(obj))
+      if not r[1] then error(r[2], 0) end
+      -- what it returns at its end is no item: only what it yields
+      if coroutine.status(obj) == "dead" then return false end
+      return true, pack_values(r)
+    end, pending = {n = 0}}, ITER_MT), false
+  end
+  type_error("a Lua " .. type_name(obj) .. " can't be iterated")
+end
+
+-- `next` (11.4): up to n items of a batched iterator, else one; an item that doesn't encode stays
+-- for the next call, which raises its error, and so does what would pass half the frame limit.
+local function next_items(it, n)
+  local want = it.batch and math.max(1, math.min(math.tointeger(n) or 1, 1024)) or 1
+  local items = it.pending
+  it.pending = {n = 0}
+  while items.n < want and not it.done do
+    local more, v = it.step()
+    if not more then it.done = true else items.n = items.n + 1; items[items.n] = v end
+  end
+  local B = {n = 0, size = 0}
+  put(B, '{"items":[')
+  for i = 1, items.n do
+    local mark, at, size = #COUNTED, B.n, B.size
+    if i > 1 then put(B, ",") end
+    -- at their depth inside the reply (11.4): a pair one level more, as a list
+    local ok, err = pcall(enc, B, items[i], 3, "", {})
+    if not ok or (i > 1 and B.size > LIMIT // 2) then
+      rollback_to(mark)
+      for j = at + 1, B.n do B[j] = nil end
+      B.n, B.size = at, size
+      if i == 1 then error(err, 0) end
+      for k = i, items.n do it.pending.n = it.pending.n + 1; it.pending[it.pending.n] = items[k] end
+      break
+    end
+  end
+  put(B, '],"done":' .. ((it.done and it.pending.n == 0) and "true" or "false") .. '}')
+  return table.concat(B, "", 1, B.n), items
+end
+
+HANDLERS.op = function(m)
+  local p = m.map
+  local op, e = p.op, handle_entry(p.h)
+  local obj = e.obj
+  local v
+  if op == "getattr" then
+    if type(p.name) ~= "string" then pfail("a getattr without a name") end
+    v = index_of(obj, p.name)
+    if wants_self(obj, v) then v = bound(obj, v) end
+  elseif op == "setattr" then
+    if type(p.name) ~= "string" then pfail("a setattr without a name") end
+    set_index(obj, p.name, to_lua(dec(p.value, 0)))
+    return ',"value":null'
+  elseif op == "getitem" then
+    v = index_of(obj, to_lua(dec(p.key, 0)))
+  elseif op == "setitem" then
+    set_index(obj, to_lua(dec(p.key, 0)), to_lua(dec(p.value, 0)))
+    return ',"value":null'
+  elseif op == "len" then
+    local t, mt = type(obj), real_mt(obj)
+    if t ~= "table" and not (t == "userdata" and mt and rawget(mt, "__len") ~= nil) then
+      type_error("a Lua " .. type_name(obj) .. " has no length")
+    end
+    v = #obj
+    if math.type(v) ~= "integer" then type_error("the length of the Lua " .. type_name(obj) .. " is a " .. type(v) .. ", not an integer") end
+  elseif op == "str" then
+    return ',"value":' .. qtext(tostring(obj))
+  elseif op == "value" then
+    return ',"value":' .. plain_value(obj)
+  elseif op == "iter" then
+    local it, mapping = make_iter(obj)
+    local B = {n = 0, size = 0}
+    put(B, '{"it":')
+    handle_put(B, it)
+    put(B, ',"mapping":' .. (mapping and "true" or "false") .. '}')
+    return ',"value":' .. table.concat(B, "", 1, B.n), nil, it
+  elseif op == "next" then
+    if getmetatable(obj) ~= ITER_MT then type_error("a Lua " .. type_name(obj) .. " is not an iterator") end
+    local body, keep = next_items(obj, p.n)
+    return ',"value":' .. body, nil, keep
+  else
+    pfail("unknown op " .. tostring(op))
+  end
+  return ',"value":' .. encode(v), nil, {v}
+end
+
 HANDLERS.call = function(m)
   local p = m.map
   local target = getmetatable(p.target) == RAWOBJ and p.target.map or pfail("a call without a target")
   if target.route ~= nil or target.fn ~= nil then pfail("V2 sent a call to a route or fn target") end
-  if target.h ~= nil then pfail("V2 sent a handle call, but this adapter has no 'handles' capability") end
   if getmetatable(p.kwargs) == RAWOBJ and #p.kwargs.keys > 0 then
     pfail("V2 sent named arguments, but this adapter has no 'kwargs' capability")
+  end
+  if target.h ~= nil then
+    local args, n = dec_args(p.args)
+    local v = call_handle(target, args, n)
+    return ',"value":' .. encode(v), nil, {v, args}
   end
   local unit, name = target.unit, target.name
   CALL_NAMES[#STACK] = type(name) == "string" and name or nil
@@ -1237,15 +1641,21 @@ local function dispatch(t, m)
   if ok then
     frame = '{"t":"ret","id":' .. idj .. body .. '}'
     if #frame > LIMIT then
-      frame = '{"t":"err","id":' .. idj .. ',"error":' .. simple_err("MarshalError", string.format(
-        "value too large to send to V2 (%d MiB, limit 64 MiB)", #frame // 1048576)) .. '}'
+      rollback_to(0)
+      frame = '{"t":"err","id":' .. idj .. ',"error":' .. simple_err("MarshalError", too_big(#frame)) .. '}'
       after = nil
     end
   else
+    -- what the handler encoded before it failed isn't sent
+    rollback_to(0)
     local rep = type(body) == "table" and body.report and body or {e = body, frames = {}, srcs = {}}
     local ok2, ej = pcall(error_json, rep)
     if not ok2 then ej = simple_err("Error", "the Lua adapter could not report an error: " .. tostring(ej)) end
     frame = '{"t":"err","id":' .. idj .. ',"error":' .. ej .. '}'
+    -- an error is a reply too: never past the limit (9.1), its text cut to the message
+    if #frame > LIMIT then
+      frame = '{"t":"err","id":' .. idj .. ',"error":' .. simple_err("MarshalError", too_big(#frame)) .. '}'
+    end
   end
   send(frame)
   CALL_NAMES[#STACK] = nil
@@ -1257,13 +1667,13 @@ end
 local function do_bye()
   BYE = true
   out_flush(true)
-  REAL.stdout:flush()
+  PROTO_OUT:flush()
   REAL.exit(0, true)   -- closes the state, so __gc finalizers run like exit handlers
 end
 
 serve = function(wait_id)
   while true do
-    local line = REAL.stdin:read("L")
+    local line = PROTO_IN:read("L")
     if line == nil or line:sub(-1) ~= "\n" then REAL.exit(0, false) end   -- EOF: the host is gone
     local ok, m = pcall(json_parse, line)
     if not ok or getmetatable(m) ~= RAWOBJ or type(m.map.t) ~= "string" then
@@ -1274,7 +1684,11 @@ serve = function(wait_id)
       if wait_id ~= nil and id == wait_id then return t, m end
       bad_input("got a reply to request " .. tostring(id) .. ", which is not the one waiting", line)
     elseif t == "release" then
-      -- only `h` releases exist host -> worker, and without handles none are sent
+      -- the references V2 dropped (11.1): unknown ids are ignored
+      local list = m.map.h
+      if getmetatable(list) == RAWARR then
+        for i = 1, list.n do if math.type(list[i]) == "integer" then drop_ref(list[i]) end end
+      end
     elseif t == "bye" then
       do_bye()
     elseif HANDLERS[t] then
@@ -1284,8 +1698,7 @@ serve = function(wait_id)
         collectgarbage()
       end
     elseif id ~= nil and id ~= RAW_NULL then
-      local what = t == "op" and "V2 sent an op, but this adapter has no 'handles' capability"
-        or ("unknown frame type '" .. t .. "'")
+      local what = "unknown frame type '" .. t .. "'"
       send('{"t":"err","id":' .. id_json(id) .. ',"error":' .. simple_err("ProtocolError", what) .. '}')
     else
       REAL.stderr:write("lua adapter: ignoring a frame of unknown type '" .. well_formed(t) .. "' without an id\n")
@@ -1382,7 +1795,7 @@ io.popen = function(cmd, mode)
     if WINDOWS then
       cmd = "(" .. cmd .. ")" .. (mode:sub(1, 1) == "w" and " 1>&2" or " <NUL")
     else
-      cmd = (mode:sub(1, 1) == "w" and "exec 1>&2\n" or "exec 0</dev/null\n") .. cmd
+      cmd = (mode:sub(1, 1) == "w" and "exec 1>&2" or "exec 0</dev/null") .. FD_CLOSE .. "\n" .. cmd
     end
   end
   return REAL.popen(cmd, mode)
@@ -1390,7 +1803,7 @@ end
 os.execute = function(cmd)
   if type(cmd) ~= "string" then return REAL.execute(cmd) end
   if WINDOWS then return REAL.execute("(" .. cmd .. ") <NUL 1>&2") end
-  return REAL.execute("exec 0</dev/null 1>&2\n" .. cmd)
+  return REAL.execute("exec 0</dev/null 1>&2" .. FD_CLOSE .. "\n" .. cmd)
 end
 os.exit = function(...)
   local code = ...
@@ -1400,6 +1813,13 @@ os.exit = function(...)
     .. " with V2's exit(" .. n .. ")", exit_code = n}, 2)
 end
 debug.debug = function() error(STDIN_MSG, 2) end
+local real_yield = coroutine.yield
+coroutine.yield = function(...)
+  if (OPEN[coroutine.running()] or 0) > 0 then
+    error("attempt to yield across a call into V2 (the coroutine is still in a V2 function it called)", 2)
+  end
+  return real_yield(...)
+end
 
 G.V2 = {
   null = NULL,
@@ -1434,7 +1854,16 @@ local function own_pid()
   return 0
 end
 
-REAL.stdout:setvbuf("full")
+PROTO_OUT:setvbuf("full")
+-- At the end, Lua runs finalizers newest first, so this one runs after every finalizer of the
+-- user's: what they wrote, a last line without its line break too, goes out then (9.10).
+local LAST_FLUSH = setmetatable({}, {__gc = function()
+  if BYE then
+    out_flush(true)
+    PROTO_OUT:flush()
+  end
+end})
 raw_write('{"t":"hello","vep":1,"version":' .. quote(_VERSION:match("%d+%.%d+") or _VERSION) .. ',"pid":'
-  .. own_pid() .. ',"caps":["modules","reverse"]}')
+  .. own_pid() .. ',"caps":["modules","handles","reverse"]}')
 serve(nil)
+if LAST_FLUSH then error("unreachable") end   -- keeps it alive until the end

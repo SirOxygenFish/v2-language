@@ -9,7 +9,7 @@ code with the walker, in a debug build). PATHs are .v2 files or folders searched
 
 Each program runs from its own folder, stdin from NAME.in or nothing, a fresh HOME per run (the
 caches start empty), at most 8 at a time, each under a 3 GB address-space cap and a timeout. A
-test whose `// platform:` header names another platform is left out, as tests/run.rs skips it.
+test whose `// platform:` header names only other platforms is left out, as tests/run.rs skips it.
 Differences go to --out (default target/diff): one folder per program with both outputs.
 """
 import argparse
@@ -110,9 +110,10 @@ def main():
     env_a = dict(e.split("=", 1) for e in o.env_a)
     env_b = dict(e.split("=", 1) for e in o.env_b)
     files = [] if o.only_gen else list(programs(o.paths or [os.path.join(ROOT, "tests")]))
-    # A test for another platform isn't run, as tests/run.rs skips it (it may leave files here).
-    here = "windows" if os.name == "nt" else "unix"
-    files = [f for f in files if (header(f, "platform") or here) == here]
+    # A test for another platform isn't run, as tests/run.rs skips it (it may leave files here):
+    # `platform:` names any of windows, unix, linux and macos.
+    here = {"windows": os.name == "nt", "unix": os.name != "nt", "linux": sys.platform.startswith("linux"), "macos": sys.platform == "darwin"}
+    files = [f for f in files if any(here.get(n, False) for n in (header(f, "platform") or "unix windows").split())]
     if o.gen:
         sys.path.insert(0, HERE)
         import gen

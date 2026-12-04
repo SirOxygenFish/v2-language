@@ -1,0 +1,30 @@
+// requires: lua
+// platform: linux
+// Lua blocks (DOCS 5 "Lua", 4.5; INTERNALS 14.6): a block's value, args, each block's own
+// globals, statement blocks, names that can't be args.
+print(@lua { 1 + 2 })
+print(@lua { local t = {} t[1] = "a" return t })
+print(@lua { local x = 1 })
+let n = 41
+print(@lua(n) { n + 1 })
+print(@lua(name: "ada", xs: [1, 2]) { name:upper() .. #xs })
+print(@lua(d: {a: 1, b: null}) { d.a + (d.b == V2.null and 10 or 0) })
+// A statement block reads as an expression first, and runs once.
+let v = @lua { print("once") }
+print(v)
+@lua { print("a statement block") }
+// An action block starts afresh each time.
+for i in [1, 2] {
+    @lua(i) { print(seen, i) seen = i }
+}
+// A definition block's globals stay for its functions; real globals are Lua's own.
+@lua state {
+    count = 0
+    function bump() count = count + 1 return count end
+    @export { bump }
+}
+@import { bump } from state
+bump()
+print(bump(), @lua { count }, @lua { type(string.format) })
+try { @lua(V2: 1) { 1 } } catch (e) { print(e.type, e.message) }
+try { @lua(end: 1) { 1 } } catch (e) { print(e.type, e.message) }

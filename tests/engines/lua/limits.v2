@@ -1,0 +1,15 @@
+// requires: lua
+// platform: linux
+// Lua errors at the limits (review of 5.8): a runaway recursion comes back at once, its trace the
+// innermost 200 levels (INTERNALS 14.6), not after minutes; an error too large to send is a
+// MarshalError, as py's and js's are, and the engine keeps running (9.1).
+try {
+    @lua {
+        local function f(n) return 1 + f(n + 1) end
+        return f(1)
+    }
+} catch (e) {
+    print(e.type, e.foreign_type, "stack overflow" in e.message, len(e.trace) <= 200, e.line)
+}
+try { @lua { error(string.rep("x", 65 * 1024 * 1024)) } } catch (e) { print(e.type, e.message) }
+print(@lua { 1 + 1 })

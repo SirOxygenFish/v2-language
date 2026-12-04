@@ -1,15 +1,16 @@
 // requires: lua
+// platform: linux
 // exit: 1
-// stderr: errors.v2:15:13: ForeignError: error: division by zero
-// stderr:   at divide (errors.v2:15, in @luab risky)
+// stderr: errors.v2:16:13: ForeignError: error: division by zero
+// stderr:   at divide (errors.v2:16, in @lua risky)
 try {
-    @luab broken {
+    @lua broken {
         function f() end
         @export { f, typo }
     }
 } catch (e) { print("E1", e.type, e.message) }
 
-@luab risky {
+@lua risky {
     function divide(a, b)
         if b == 0 then
             error("division by zero")
@@ -31,19 +32,19 @@ for f in [func() => divide(1, 0), func() => boom({}), custom, quit, readin, nile
     }
 }
 try {
-    @luab {
+    @lua {
         local x = 1
         x = = 2
     }
 } catch (e) { print("SYN", e.type, e.foreign_type, e.message, e.line) }
 try {
-    let v = @luab {
+    let v = @lua {
         local t = nil
         return t[1]
     }
 } catch (e) { print("RT", e.type, e.foreign_type, e.message, e.line, e.trace) }
-// A member of an imported function of a custom engine: V2 reaches an imported class's own members
-// only through its py and js adapters (INTERNALS 13.4, 11.7).
+// A member of an imported function reaches the Lua function itself (INTERNALS 13.4, 11.3),
+// which has no fields.
 try { print(divide.x) } catch (e) { print("MEM", e.type, e.message) }
 // Uncaught: the report points into the block (12.6).
 divide(5, 0)

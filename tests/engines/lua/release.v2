@@ -1,0 +1,21 @@
+// requires: lua
+// platform: linux
+// A handle keeps its Lua object alive until V2 drops it (INTERNALS 11.1, 11.2); then Lua may
+// collect it, and its __gc runs at Lua's next collection.
+@lua defs {
+    function make(name)
+        return setmetatable({name = name}, {__gc = function(o) print("collected " .. o.name) end})
+    end
+    @export { make }
+}
+@import { make } from defs
+let a = make("a")
+let b = make("b")
+@lua { collectgarbage() collectgarbage() }
+print("both held:", a.name, b.name)
+a = null
+@lua { collectgarbage() collectgarbage() }
+print("a dropped")
+b = null
+@lua { collectgarbage() collectgarbage() }
+print("end")
