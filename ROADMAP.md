@@ -9,7 +9,7 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 5 (finishing V2 on Linux) started 2026-12-04. Phases 2 and 4 are done on Linux, Phase 3 everywhere |
-| **Next task** | 5.2 (`#!` lines). The platform step of Phases 2 and 4 waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
+| **Next task** | 5.3 (`v2 check` finds undeclared names). The platform step of Phases 2 and 4 waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
 | **Last update** | 2026-12-04: Phase 5 planned (progress log) |
 
 ## Rules
@@ -531,8 +531,8 @@ milestone starts with its DOCS and INTERNALS text; what users see goes to me fir
   to the appendix; the hints and tests that named those README parts name DOCS now
 
 ### 5.2 `#!` lines
-- [ ] A first line starting with `#!` is skipped, so an executable script runs as `./x.v2` on
-      Linux and macOS (§3.x)
+- [x] A first line starting with `#!` is skipped, so an executable script runs as `./x.v2` on
+      Linux and macOS (§3.2; `host/syntax/shebang*.v2`, a CLI test running `./hello.v2 a b`)
 
 ### 5.3 `v2 check` finds undeclared names
 - [ ] A name no scope, file or builtin declares is a `v2 check` error with its did-you-mean; a run

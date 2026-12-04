@@ -12,6 +12,8 @@
 //! // timeout: 60              seconds before the test is killed (default 30)
 //! ```
 //!
+//! A `#!` first line comes before the header.
+//!
 //! Stdout must equal `<name>.out` (CRLF converted to LF). A test with neither a `.out` file nor a
 //! `stderr:` line is rejected. `// requires: py js` skips a test when an engine is missing: one
 //! generated probe per run asks `engine_available` for every tag named; a skip is listed in the
@@ -52,6 +54,8 @@ fn parse_header(src: &str) -> Result<Header, String> {
         requires: Vec::new(),
     };
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+    // A `#!` first line (DOCS 3.1) comes before the header.
+    let src = if src.starts_with("#!") { src.split_once('\n').map_or("", |(_, rest)| rest) } else { src };
     for line in src.lines() {
         let Some(comment) = line.trim_end_matches('\r').strip_prefix("//") else {
             break;
@@ -3974,6 +3978,33 @@ say("v2 ended %s, %s" % (os.waitstatus_to_exitcode(status), flags()))
         assert_eq!(shown, want.escape_debug().to_string(), "{case}");
         assert_eq!(pty.flags(), before, "{case}: the terminal's settings weren't put back: {shown}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_script_marked_executable_runs_through_its_shebang_line() {
+    // DOCS 3.1: `#!/usr/bin/env v2` first, `chmod +x`, then `./hello.v2 a b`. The kernel runs
+    // env, env finds v2 on PATH and gives it the script's path, then the arguments.
+    use std::os::unix::fs::PermissionsExt;
+    let home = TempHome::new();
+    let script = home.0.join("hello.v2");
+    std::fs::write(&script, "#!/usr/bin/env v2\nprint(\"hello\", args())\nprint(1 / 0)\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let bin_dir = Path::new(BIN).parent().unwrap();
+    let out = Command::new("./hello.v2")
+        .args(["a", "b"])
+        .current_dir(&home.0)
+        .env("HOME", &home.0)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin_dir.display()))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stdout, "hello [\"a\", \"b\"]\n", "stderr: {stderr}");
+    // Line numbers stay the file's: the division is on line 3.
+    assert!(stderr.starts_with("hello.v2:3:") && stderr.contains("division by zero"), "stderr: {stderr}");
+    assert_eq!(out.status.code(), Some(1));
 }
 
 #[cfg(target_os = "linux")]

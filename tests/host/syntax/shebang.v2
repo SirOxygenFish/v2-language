@@ -1,0 +1,9 @@
+#!/usr/bin/env v2
+// args: a b
+// A `#!` first line is skipped like a comment (DOCS 3.1), and line numbers stay the file's.
+print("ran", args())
+try {
+    throw error("ValueError", "x")
+} catch (e) {
+    print(e.line)
+}

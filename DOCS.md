@@ -384,6 +384,11 @@ Source files are UTF-8 (a BOM is fine); any other encoding is a `SyntaxError` th
 file as UTF-8 (and names UTF-16, which Windows PowerShell 5's `>` writes, and UTF-32). Identifiers are letters,
 digits and `_`, not starting with a digit. Keywords are listed in the [appendix](#keywords).
 
+A first line that starts with `#!` is skipped, so on Linux and macOS a script can run as a program:
+make `#!/usr/bin/env v2` its first line, mark it once with `chmod +x hello.v2`, then run
+`./hello.v2` (its arguments follow, as after `v2 hello.v2`). Anywhere else, `#` is an error:
+comments start with `//`.
+
 ### 3.2 Values
 
 | Type     | Examples                         | Notes                                                    |
@@ -2602,7 +2607,6 @@ Keywords may still be used after a `.` (`h.from`, `result.in`) and, quoted, in i
 - **Calls between languages nest at most 64 deep.**
 - **`v2 check` checks V2's syntax only:** names, engine tags and the code inside blocks are checked
   when the script runs.
-- **A `#!` first line is an error:** delete it, and run scripts with `v2 file.v2`.
 - **Ctrl+C and `exit(n)` stop at once:** `finally` blocks don't run, in any language. After
   `exit(n)` Python and Node.js run their exit handlers (`atexit`, `process.on("exit")`) and
   Python's open files are flushed; a JavaScript stream's writes still pending when `exit(n)` runs

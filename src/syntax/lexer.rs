@@ -368,9 +368,12 @@ impl<'a> Lexer<'a> {
                     self.bump();
                     self.push(Tok::Semi, m);
                 }
-                // A `#!` first line, as Unix scripts start, isn't read either (3.2).
-                '#' if self.pos == 0 && self.src[self.pos..].starts_with("#!") => {
-                    return Err(Diag::new("unexpected character '#'", self.span_here(1)).hint("V2 doesn't read #! lines: delete it, and run the script with v2 FILE"))
+                // A `#!` first line, as Unix scripts start, is skipped like a comment (3.2), so
+                // `#!/usr/bin/env v2` runs a script marked executable.
+                '#' if self.pos == 0 && self.src.starts_with("#!") => {
+                    while !matches!(self.peek(), None | Some('\n')) {
+                        self.bump();
+                    }
                 }
                 // `${x:#x}`: Python's alternate form, in a format.
                 '#' if self.in_format(self.pos) => return Err(self.format_error(self.span_here(1), self.pos)),

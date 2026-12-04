@@ -427,4 +427,4 @@ configuration errors (exit 2). Packages: install them with pip/uv/npm; V2 finds 
 | `x if c else y` | `c ? x : y` |
 | `[x * 2 for x in xs]` | `xs.map(func(x) => x * 2)` |
 | `${x:>8}`, `{x:.3e}` | `:.Nf` only; pad with `" " * n`, other formats in a block |
-| a `#!` first line | not allowed: run `v2 file.v2` |
+| a `#!` first line | `#!/usr/bin/env v2` is skipped: `chmod +x x.v2`, then `./x.v2` (Linux, macOS) |

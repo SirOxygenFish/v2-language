@@ -1,0 +1,5 @@
+// exit: 1
+// stderr: shebang_later.v2:4:1: SyntaxError: unexpected character '#'
+// stderr: hint: comments start with //
+#!/usr/bin/env v2
+print("a #! line anywhere but first is an error")
