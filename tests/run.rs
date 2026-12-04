@@ -3978,18 +3978,18 @@ say("v2 ended %s, %s" % (os.waitstatus_to_exitcode(status), flags()))
 
 #[cfg(target_os = "linux")]
 #[test]
-fn the_readmes_way_to_leave_a_job_running_returns_at_once() {
-    // README (round 22, L4 and its review): its line for a job that outlives V2, run as written with
+fn the_docs_way_to_leave_a_job_running_returns_at_once() {
+    // DOCS 2 (README until 2026-12-04; round 22, L4 and its review): its line for a job that outlives V2, run as written with
     // `job` a script that writes job.log 2 s later: exec returns at once (dash, Ubuntu's sh, held
     // exec's pipes while it waited for the job in the first line), and the job outlives V2 (under
     // load, `setsid -f` in a shell lost it: the shell ended, and exec's tree with it, before the
     // forked setsid had left that session; `setsid -w` waits until it has).
-    let readme = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md")).unwrap();
-    let flat = readme.split_whitespace().collect::<Vec<_>>().join(" ");
-    let line = flat.split_once("to leave a job running, `").and_then(|(_, rest)| rest.split_once('`')).expect("the README's line for a job that outlives V2").0;
+    let docs = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("DOCS.md")).unwrap();
+    let flat = docs.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = flat.split_once("to leave a job running, `").and_then(|(_, rest)| rest.split_once('`')).expect("DOCS 2's line for a job that outlives V2").0;
     let path = std::env::var_os("PATH").unwrap_or_default();
     if !std::env::split_paths(&path).any(|d| d.join("setsid").is_file()) {
-        let _ = writeln!(std::io::stderr(), "SKIP the_readmes_way_to_leave_a_job_running_returns_at_once (no setsid on PATH)");
+        let _ = writeln!(std::io::stderr(), "SKIP the_docs_way_to_leave_a_job_running_returns_at_once (no setsid on PATH)");
         return;
     }
     let home = TempHome::new();
@@ -8726,9 +8726,9 @@ fn run_msystem(home: &Path, args: &[&str], msystem: Option<&str>) -> (Option<i32
 }
 
 #[test]
-fn several_scripts_for_v2_check_get_the_readmes_loop() {
+fn several_scripts_for_v2_check_get_the_docs_loop() {
     // 19.1 (round 19): `v2 check *.v2` that a shell expanded (Git Bash, sh) gives several files:
-    // v2 check takes one, and the README's loop checks them all, the shell's, or on Windows
+    // v2 check takes one, and DOCS 2's loop checks them all, the shell's, or on Windows
     // outside Git Bash PowerShell's.
     let home = TempHome::new();
     let shell = "loop in the shell: ok=0; for f in *.v2; do v2 check \"$f\" || ok=1; done";
@@ -8746,7 +8746,7 @@ fn several_scripts_for_v2_check_get_the_readmes_loop() {
 fn a_git_bash_path_or_a_wildcard_for_file_says_what_to_type() {
     // 19.1 (round 19): Git Bash's /c/… pasted into cmd or PowerShell, which read it as \c\… on
     // this drive, gets the file builtins' hint (5.10); a * or ?, which they don't expand, says V2
-    // takes one script (v2 check: the README's PowerShell loop). In Git Bash a * that reaches V2
+    // takes one script (v2 check: DOCS 2's PowerShell loop). In Git Bash a * that reaches V2
     // matched nothing, so it is a file that isn't there.
     let home = TempHome::new();
     for f in ["hello.v2", "h2.v2"] {

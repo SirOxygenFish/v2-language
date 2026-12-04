@@ -1,6 +1,6 @@
 // requires: py
 // A dict of named arguments: V2 has no ** in calls, so the call goes in a block, as in
-// @py(f, opts) { f(**opts) } (README "Coming from Python or JavaScript", DOCS 3.8). It works for
+// @py(f, opts) { f(**opts) } (DOCS 2 "Coming from Python or JavaScript", DOCS 3.8). It works for
 // a Python function and for a V2 one.
 @import { dumps } from py.json
 let f = dumps

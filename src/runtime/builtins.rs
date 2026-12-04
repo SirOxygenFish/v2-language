@@ -1801,7 +1801,7 @@ pub fn echo_back() {
 /// ANSI code page whatever chcp says); without one, a program runs v2 and reads what it says.
 fn piped_input_hint(console: bool) -> &'static str {
     if console {
-        "in cmd.exe, run chcp 65001 first; for Windows PowerShell 5.1, README.md's Troubleshooting has the line to run; a program that sends v2 its input must send UTF-8 (in Python, encoding=\"utf-8\")"
+        "in cmd.exe, run chcp 65001 first; for Windows PowerShell 5.1, DOCS.md's Troubleshooting has the line to run; a program that sends v2 its input must send UTF-8 (in Python, encoding=\"utf-8\")"
     } else {
         "the program that sends v2 its input must send UTF-8 (in Python, encoding=\"utf-8\")"
     }
@@ -3264,7 +3264,7 @@ mod tests {
         // advice gains the program's (tests/host/builtins/input_bad_program.v2 runs the other).
         assert_eq!(
             piped_input_hint(true),
-            "in cmd.exe, run chcp 65001 first; for Windows PowerShell 5.1, README.md's Troubleshooting has the line to run; a program that sends v2 its input must send UTF-8 (in Python, encoding=\"utf-8\")"
+            "in cmd.exe, run chcp 65001 first; for Windows PowerShell 5.1, DOCS.md's Troubleshooting has the line to run; a program that sends v2 its input must send UTF-8 (in Python, encoding=\"utf-8\")"
         );
         assert_eq!(piped_input_hint(false), "the program that sends v2 its input must send UTF-8 (in Python, encoding=\"utf-8\")");
     }

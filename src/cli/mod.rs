@@ -54,7 +54,7 @@ pub fn version_line() -> String {
     format!("v2 {} (VEP/1)", env!("CARGO_PKG_VERSION"))
 }
 
-/// The README's loop that checks every `.v2` file of a folder: PowerShell's on Windows (cmd and
+/// DOCS 2's loop that checks every `.v2` file of a folder: PowerShell's on Windows (cmd and
 /// PowerShell don't expand `*`), the shell's in Git Bash (`MSYSTEM` is set) and elsewhere (19.1).
 fn check_loop() -> &'static str {
     if cfg!(windows) && std::env::var_os("MSYSTEM").is_none() {

@@ -8,9 +8,9 @@ says *in what order* and *what's done*.
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 2 (compiled blocks and native libraries) is done on Linux: 2.1-2.6 and 2.7's sweep, each milestone reviewed, native calls made faster and compiled errors easier to read; Phase 3 (custom engines) was done ahead of it |
-| **Next task** | Phase 4 (the bytecode VM) is done on Linux (2026-12-03): 4.1-4.5, each reviewed. Next: its platform step and Phase 2's (2.7) when I say go; a release waits for my OK. Then 2.7's platform step when I say go. A release waits for my OK (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
-| **Last update** | 2026-12-03: Phase 4 done on Linux (progress log) |
+| **Current phase** | Phase 5 (finishing V2 on Linux) started 2026-12-04. Phases 2 and 4 are done on Linux, Phase 3 everywhere |
+| **Next task** | 5.2 (`#!` lines). The platform step of Phases 2 and 4 waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
+| **Last update** | 2026-12-04: Phase 5 planned (progress log) |
 
 ## Rules
 
@@ -514,7 +514,57 @@ behavior unchanged byte for byte (INTERNALS 0.1, 5.12). Linux during the phase.
 
 ---
 
-## Release checklist (after Phase 3)
+## Phase 5: Finishing V2 on Linux
+
+Started 2026-12-04 (my answers that day): everything left but the platforms, on Linux. Each
+milestone starts with its DOCS and INTERNALS text; what users see goes to me first.
+
+### 5.1 Housekeeping
+- [x] The DOCS examples `tests/docs/skip.txt` lists, run by hand where this machine can (numpy,
+      pandas, lodash, slugify, SQLite, git, the HTTP server); the rest read through
+- [x] A short README: what V2 is, install, the quickstart, packages, the main limits; DOCS for the
+      rest
+- **Done 2026-12-04:** 12 of the 14 skipped examples run here and print what DOCS says (the
+  sqlite version is this machine's); R and the Windows message box were read through. The README
+  went from 796 lines to 365: the install scripts' settings, installing by hand and "Coming from
+  Python or JavaScript" moved to DOCS 2, Troubleshooting, the FAQ and the full known limitations
+  to the appendix; the hints and tests that named those README parts name DOCS now
+
+### 5.2 `#!` lines
+- [ ] A first line starting with `#!` is skipped, so an executable script runs as `./x.v2` on
+      Linux and macOS (§3.x)
+
+### 5.3 `v2 check` finds undeclared names
+- [ ] A name no scope, file or builtin declares is a `v2 check` error with its did-you-mean; a run
+      is unchanged (a typo in a branch never taken still runs until it is reached)
+
+### 5.4 Static members of imported classes
+- [ ] `C.x`, `C.f(…)` and `C.x = v` on an imported class or function reach the object itself
+      (Python, JavaScript, TypeScript; a block's export and a package's), over VEP/1 as it is
+
+### 5.5 `extern`: structs, out-parameters, callbacks, variadic functions, `#include`
+- [ ] Structs by value and by pointer, out-parameters, V2 functions as C callbacks, variadic
+      functions, and declarations read from a header (DOCS 12, ch. 16)
+
+### 5.6 Compiled blocks: lists, dicts and callbacks as parameters; Cargo crates
+- [ ] Lists, dicts and callbacks as direct parameters of compiled functions; Cargo crates in
+      `@rust` blocks (DOCS 11.7, ch. 15)
+
+### 5.7 Narrower closure capture, then compiled closures
+- [ ] A closure keeps only the variables it uses (§5.1, §5.6); values it doesn't use are released
+      when their scope ends
+- [ ] Functions that make closures compile too (§5.12)
+
+### 5.8 Lua's adapter built in
+- [ ] `lua` becomes a bridged engine with V2's own adapter (`@export`/`@import`, handles,
+      callbacks); Ruby, Go, Java, Zig and C# later, once their toolchains are here
+
+**Phase 5 complete when:** every box above passes on Linux. Its platform step goes with Phases 2
+and 4's.
+
+---
+
+## Release checklist (after the platform step)
 
 - [ ] Full CI matrix from §22.5 green, with `V2_TEST_REQUIRE` set so missing engines fail
       instead of skipping
@@ -534,14 +584,10 @@ behavior unchanged byte for byte (INTERNALS 0.1, 5.12). Linux during the phase.
 
 These need a DOCS + INTERNALS design pass **before** any code:
 
-- Full `@export`/`@import` (bridged adapters) for the Phase 3 built-in run engines: `lua`,
-  `ruby`, `go`, `java`, `zig`, `cs` (DOCS 5); Lua's adapter exists as an example (`examples/lua_adapter.lua`)
-- FFI structs, callbacks, variadic functions, `#include` headers (DOCS 12)
-- Cargo crates in `@rust` blocks; lists/dicts/callbacks as direct compiled-function
-  parameters (DOCS 11.7)
-- Standard library beyond 0.11: additions need a design pass
-- Compiled code for functions that make closures (their captured scopes as heap frames): parked
-  in Phase 4's design, as loop regions (4.5) cover most of what it would gain
+- Full `@export`/`@import` (bridged adapters) for the other built-in run engines: `ruby`, `go`,
+  `java`, `zig`, `cs` (DOCS 5), once their toolchains are on my machine
+- Interpreter speed past Phase 4 (fib, small calls, closures, lists and dicts are still slower
+  than Python 3.14)
 
 ---
 
@@ -638,3 +684,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-03 | Phase 4.3: compiled functions hold everything a function without closures can: list and dict literals, f-strings, members, indexing, slices, `?.`, method calls, named, default and spread arguments, `for` over lists, dicts, texts, bytes, workers' iterators and `range(…)`, `try`/`catch`/`finally`, and assignments to members, indexes, outer names and constants. Each takes the walker's own step helpers (split out of `chain`, `assign`, `fstring`, `direct_call_named` and `exec_for_in`, behavior unchanged) so messages, hints and release order stay theirs; values in the making wait on side stacks (method targets, dict maps, f-string texts, gathered arguments, iterations); an error in a `try` unwinds to its catch entry and resumes at the handler; `break`, `continue` and `return` leaving a `try` run a copy of its finally compiled on that path; a rare statement (an assignment by name) runs on the walker with the window's scopes lent as frames. `V2_TEST_VM_WHY` (debug) says why a function stays on the walker; `bench/gen.py --py` writes programs whose Python objects log their release. Checked: a unit test compiling every function in `tests/` and `bench/`; `bench/diff.py` on every test file and 11,000 generated programs (3,000 logging release order) with no difference, both ways. Review (two finders, a refuter each; 4 confirmed, fixed with tests that fail without the fix): a catch without a name released the caught error before its scope (the walker's copy outlives it); `for k in d` and `for k in mapping` let go of each entry's value (a worker's pair) before the iteration, not after; and a finally compiled on every path multiplied the code of trys nested in finallys until scope and handler numbers wrapped (a crash, or errors sent to another try): a body past 65,536 ops now stays on the walker. New tests: `vm_values`, `vm_loops`, `vm_try`, `vm_assign`, `vm_nested_try`, more of `engines/py/vm_release_order`, `a_function_with_very_many_trys_counts_right` |
 | 2026-12-03 | Phase 4.4, first round. The walker's other call paths (named arguments, defaults, `call_value`'s callbacks) run a compiled body that loops in a window holding the frame's values, moved back before the walker leaves the frame; a short body stays walked (moving its values cost more: calls 237 → 265 ms when every body went). Two more store-forwarding stalls gone: a value returned out of the dispatch loop to the walker, and an int written to an outer frame (a tiny function reading and writing a module variable: 1.42G → 1.09G cycles, the walker's 1.16G). Benchmarks in 4.4's box: function code 2-3.6x faster, top-level loops unchanged (4.5's), lists 1-2% slower; peak memory the same or lower. No difference on every test file and 2,500 generated programs, both ways |
 | 2026-12-03 | Phase 4.4 and 4.5. Loop regions: a `while` or `for` the walker reaches (the top level's, or in a function it runs) whose loop needs no heap frame compiles once as a region, its scopes in registers and the frame it is in its outer frame; a `return` in it leaves as the walker's. `op=` on an outer name takes the walker's fast path (an int in place) or does what `compound_slot` does natively (the old value, the right side, the store), where it first ran the statement on the walker with lent scopes: that had made `while` 1.5x slower than the walker. Calls with named arguments keep them in registers and go straight into the parameters on `direct_call_named`'s path (gathering them in vectors had made `calls` 1.2x slower). More store-forwarding stalls gone: an int written over an int in a frame, a value returned to the walker. Every benchmark is now faster than before Phase 4 (numbers in 4.4's box); peak memory the same or lower. Checked: the unit test (every loop compiles as a region too); every test file and 12,000 generated programs (2,800 logging release order) agree both ways. Review of 4.4 and 4.5 (two finders, a refuter each; about 12,700 programs of their own, collector pacing included): no behavior difference; one confirmed finding, INTERNALS 5.12's text on `op=` left stale, fixed. A finder noticed, in the walker alone, that when a collection fires can vary between runs when handles sit in remembered frames (counted once by address); not a Phase 4 matter, noted |
+| 2026-12-04 | Phase 5 planned with my answers: the DOCS examples checked by hand, a short README, `#!` lines, `v2 check` finding undeclared names, static members of imported classes, `extern` structs, out-parameters, callbacks, variadic functions and headers, lists, dicts, callbacks and Cargo crates for compiled blocks, narrower closure capture and compiled closures, Lua's adapter built in. Dropped: standard library additions (a block exports what is missing). Later: the other run engines' adapters, more speed. The platform step and v0.1.0 wait for my idea and my go |

@@ -1,4 +1,4 @@
-// Merging two dicts: copy one and set the other's keys (README "Coming from Python or
+// Merging two dicts: copy one and set the other's keys (DOCS 2 "Coming from Python or
 // JavaScript", DOCS 3.6). The later dict wins, the first keeps its own order, and the original
 // is unchanged.
 let a = {x: 1, y: 2}

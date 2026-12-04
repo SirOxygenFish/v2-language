@@ -77,7 +77,7 @@ fn other_message(file: &str, path: &Path, rest: &[&str], command: &str, e: &std:
         let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         return Some(vec![first("v2 runs one script"), files_there(folder)]);
     }
-    // The README's loop, over FILE's pattern (in quotes only for what PowerShell would split).
+    // DOCS 2's loop, over FILE's pattern (in quotes only for what PowerShell would split).
     let name = if file.contains(['/', '\\']) { "FullName" } else { "Name" };
     let pattern = if file.chars().all(|c| c.is_alphanumeric() || "._-+~\\/:*?".contains(c)) { file.to_string() } else { quoted(file) };
     Some(vec![
