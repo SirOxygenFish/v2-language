@@ -8,9 +8,9 @@ says *in what order* and *what's done*.
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 5 (finishing V2 on Linux) started 2026-12-04. Phases 2 and 4 are done on Linux, Phase 3 everywhere |
-| **Next task** | 5.8 (Lua's adapter built in). The platform step of Phases 2 and 4 waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
-| **Last update** | 2026-12-04: 5.1-5.7 done (progress log) |
+| **Current phase** | Phases 2, 4 and 5 are done on Linux (Phase 5, finishing V2 there, on 2026-12-04), Phase 3 everywhere |
+| **Next task** | The platform step of Phases 2, 4 and 5 (Windows and macOS) waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
+| **Last update** | 2026-12-04: 5.8 done; Phase 5 complete on Linux (progress log) |
 
 ## Rules
 
@@ -606,22 +606,22 @@ milestone starts with its DOCS and INTERNALS text; what users see goes to me fir
   the cycle (it never did for an anonymous one: both do now, as 5.1 says)
 - [x] Functions that make closures compile too (§5.12)
 - **Done 2026-12-04:** a function that makes closures over its own scope (or binds `...rest` or a
-  default making a function) compiles as framed code: the walker makes, binds and leaves its
-  frame, and the body runs as register code, its own names in that frame and its nested scopes
-  and temporaries in registers. A closure made in a nested scope with a frame keeps its function
-  on the walker (its loops still compile as regions). Closure makers run faster, in cycles: a
-  straight-line one -11%, a tiny one -5%, one with a loop -2% (the walker already compiled its
-  loop as a region); the benchmarks move a few percent each way (`while` +3-6%, `errors` -4 to
-  -11%), as they do when the committed code just gets one unused op: the dispatch loop's code
-  placement, not framed code's work. The new op runs out of line. Two faster designs lost: the function's values in registers hid them from 5.1's collector (the review
-  caught its pacing changing), and framed calls in the dispatch loop gained nothing and slowed
-  `fib`. Found on the way, fixed with a test: an `op=` by name that compiled code hands to the
-  walker made its closure over a borrowed frame, emptied right after (an internal error when the
-  closure ran; Phase 4's). `bench/gen.py` makes more closure shapes; `diff.py`: no difference on
-  every test and 5,000 generated programs (2,000 logging releases). The review (two finders, a
-  refuter each) confirmed 3 of 5, fixed with tests: that pacing, `gen.py --py` writing
-  `kept.clear()` (lists have none, so most programs stopped there), and an engine block in a
-  walker-run `op=` compiling framed against 5.12's rule
+  default making a function) compiles as framed code: the walker makes, binds and leaves its frame,
+  and the body runs as register code, its own names in that frame and its nested scopes and
+  temporaries in registers. A closure made in a nested scope with a frame keeps its function on the
+  walker (its loops still compile as regions). Closure makers run faster, in cycles: a straight-line
+  one -11%, a tiny one -5%, one with a loop -2% (the walker already compiled its loop as a region);
+  the benchmarks move a few percent each way (`while` +3-6%, `errors` -4 to -11%), as they do when
+  the committed code just gets one unused op: the dispatch loop's code placement, not framed code's
+  work. The new op runs out of line. Two faster designs lost: the function's values in registers hid
+  them from 5.1's collector (the review caught its pacing changing), and framed calls in the
+  dispatch loop gained nothing and slowed `fib`. Found on the way, fixed with a test: an `op=` by
+  name that compiled code hands to the walker made its closure over a borrowed frame, emptied right
+  after (an internal error when the closure ran; Phase 4's). `bench/gen.py` makes more closure
+  shapes; `diff.py`: no difference on every test and 5,000 generated programs (2,000 logging
+  releases). The review (two finders, a refuter each) confirmed 3 of 5, fixed with tests: that
+  pacing, `gen.py --py` writing `kept.clear()` (lists have none, so most programs stopped there),
+  and an engine block in a walker-run `op=` compiling framed against 5.12's rule
 
 ### 5.8 Lua's adapter built in
 - [x] `lua` becomes a bridged engine with V2's own adapter (`@export`/`@import`, handles,
@@ -647,6 +647,13 @@ milestone starts with its DOCS and INTERNALS text; what users see goes to me fir
 
 **Phase 5 complete when:** every box above passes on Linux. Its platform step goes with Phases 2
 and 4's.
+**Passed 2026-12-04** on Linux: every box's tests pass (`cargo test`, clippy clean; the one known
+failure is this machine's Node 24 `packages.v2`); every DOCS, README and `llms.txt` example runs
+as a test but those `tests/docs/skip.txt` lists, and of those Phase 5's ran by hand where this
+machine can (SQLite's two) and were read through where it can't (Ruby's, Windows' message box and
+`printf`, the crates.io download; 5.6 built a path crate); compiled code and the walker agree on
+all 577 test files and 4,500 generated programs (1,500 logging Python objects' release). CI
+hasn't run Phase 5 yet: it runs at my next push, with Lua 5.4.
 
 ---
 
@@ -654,14 +661,14 @@ and 4's.
 
 - [ ] Full CI matrix from §22.5 green, with `V2_TEST_REQUIRE` set so missing engines fail
       instead of skipping
-- [ ] Every runnable DOCS.md example runs as a test, with fixtures (cookbook included);
+- [x] Every runnable DOCS.md example runs as a test, with fixtures (cookbook included);
       fragments, and examples that need software outside the CI matrix or a GUI (MessageBoxA), are
-      checked by hand
+      checked by hand (5.1, and again at Phase 5's close)
 - [ ] Drop "being built" and the ROADMAP pointer from the status lines of DOCS.md and INTERNALS.md
       (keep DOCS.md's pointer to INTERNALS.md and INTERNALS.md's "DOCS.md wins" sentence)
 - [ ] New Windows installer, and DOCS 2 "Install" describing it
-- [ ] A short `README.md`: what V2 is, the taste example from DOCS 1, install, links to DOCS and
-      this roadmap
+- [x] A short `README.md`: what V2 is, the taste example from DOCS 1, install, links to DOCS and
+      this roadmap (5.1: its quickstart instead of the taste example)
 - [ ] Tag `v0.1.0`
 
 ---
@@ -776,3 +783,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-04 | 5.7, first box: a closure keeps only the variables functions of its scope use (`Names.kept` from the resolver, `env::trim` when a held frame is left); the rest go when their scope ends (DOCS 8.2, §5.1, §5.6). Review: 4 confirmed, fixed with tests (did-you-mean and a block's hint in a closure after its scope ended; the recheck after the last closure below a cycle goes, now for anonymous closures too). New tests: `host/closure_trim`, `engines/py/closure_release`, a CLI case |
 | 2026-12-04 | 5.7, second box: functions that make closures over their own scope compile as framed code (§5.12): the walker's frame, register code for the body. Closure makers 2-11% faster; the benchmarks within the few percent any new op moves them. Fixed on the way: a closure made in an `op=` the VM hands to the walker crashed (Phase 4's). Review: 3 confirmed, fixed with tests (the collector's pacing, the generator's `kept.clear()`, a block in a walker-run `op=`). New tests: `vm_closures`, `engines/py/vm_closure_release`, `vm_closure_pacing`, a compiler unit test |
 | 2026-12-04 | 5.8: `@lua` is a bridged engine on Linux with V2's own adapter (DOCS 5 "Lua", §10.9, §14.6, Lua's columns in §11.3 and §13.5). The custom-engine Lua tests became `@lua` tests (tests/engines/lua, `platform: linux`, a header the harness now takes); the run-engine test stays for Windows and macOS. The review's 9 distinct findings are in its box, each with a test that fails without the fix (swapped out and run). |
+| 2026-12-04 | Phase 5 complete on Linux (its box has the checks). Speed against Phase 4's end (ea52ba9), release builds side by side, median of 7: fib 246 → 247 ms, while 145 → 144, calls 181 → 185, closures 221 → 205, lists 128 → 131, dicts 143 → 144, strings 129 → 133, errors 202 → 199, all within 2.5% in instructions, and loop 181 → 203 with the same instructions (4.43G → 4.41G) and 9% more cycles: code placement, as 5.7 measured for one unused op (that build had `while` +13% instead, back to Phase 4's now), so not chased. A first `@lua` block costs 4.8 ms (Python 39, Node.js 23). |
