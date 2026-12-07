@@ -1,0 +1,4 @@
+from a Go program
+42
+EngineExitError @go block exited with status 3
+BuildError @go block at program.v2:33 defines functions but no main — write main yourself to use helper functions

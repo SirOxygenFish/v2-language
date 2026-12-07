@@ -1,0 +1,55 @@
+// requires: go
+// DOCS 11.2-11.3 for Go: each type of the table in and out, a package variable that keeps its
+// value, and what doesn't fit.
+@go kinds {
+    var calls uint32
+
+    func bump() uint32 {
+        calls++
+        return calls
+    }
+    func neg8(x int8) int8 {
+        return -x
+    }
+    func wide(x uint16, y int64, z int, w int32, b byte, r rune, u uintptr) float64 {
+        return float64(x) + float64(y) + float64(z) + float64(w) + float64(b) + float64(r) + float64(u)
+    }
+    func halve(x float32) float32 {
+        return x / 2
+    }
+    func flip(b bool) bool {
+        return !b
+    }
+    func greet(name string) string {
+        if len(name) > 3 {
+            return "hello, stranger"
+        }
+        return "hello, friend"
+    }
+    func count(s string) int {
+        return len(s)
+    }
+    func nothing() {}
+    func big() uint64 {
+        return 18446744073709551615
+    }
+    func nul() string {
+        return "a\x00b"
+    }
+    @export { bump, neg8, wide, halve, flip, greet, count, nothing, big, nul }
+}
+@import { bump, neg8, wide, halve, flip, greet, count, nothing, big, nul } from kinds
+bump()
+print(bump(), neg8(5), wide(1, -2, 3, 4, 5, 6, 7), halve(3), flip(false))
+print(greet("Ada"), greet("Grace"), count("żółw"), nothing(), str(greet))
+func show(f) {
+    try {
+        f()
+    } catch (e) {
+        print(e.type + ": " + e.message)
+    }
+}
+show(func() => neg8(200))
+show(func() => greet(null))
+show(func() => big())
+show(func() => nul())

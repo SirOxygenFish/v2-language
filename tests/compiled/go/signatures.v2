@@ -1,0 +1,48 @@
+// requires: go
+// 15.2, 15.3 for Go: what `*` leaves out and why (`init` and `_` are no functions V2 can call,
+// methods aren't top-level); an explicit export of one is a BuildError.
+@go sig {
+    type T struct{ X int64 }
+
+    func (t T) Method() int64 { return t.X }
+    func ok(x int64) int64 { return x }
+    func m(x map[string]int) int { return len(x) }
+    func v(xs ...int) int { return len(xs) }
+    func two() (int, int) { return 1, 2 }
+    func gen[E any](x E) E { return x }
+    func ss(xs []string) int { return len(xs) }
+    func ptr(x *int) int { return *x }
+    func cb(f func(string)) {}
+    func iface(x any) {}
+    func init() {}
+    func main() {}
+    @export { * }
+}
+@import { ok } from sig
+print(ok(1))
+func why(f) {
+    try {
+        f()
+    } catch (e) {
+        print(e.message)
+    }
+}
+why(func() { @import { m } from sig })
+why(func() { @import { v } from sig })
+why(func() { @import { two } from sig })
+why(func() { @import { gen } from sig })
+why(func() { @import { ss } from sig })
+why(func() { @import { ptr } from sig })
+why(func() { @import { cb } from sig })
+why(func() { @import { iface } from sig })
+why(func() { @import { main } from sig })
+why(func() { @import { init } from sig })
+why(func() { @import { Method } from sig })
+try {
+    @go ex {
+        func m(x map[string]int) int { return len(x) }
+        @export { m }
+    }
+} catch (e) {
+    print(e.type, e.message)
+}

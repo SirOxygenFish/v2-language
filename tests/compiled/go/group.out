@@ -1,0 +1,3 @@
+hello, go (1) 42 good other
+BuildError block 'bad' failed to compile: undefined: not_declared_here 18
+hello, again (2) 1 2

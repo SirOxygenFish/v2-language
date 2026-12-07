@@ -21,7 +21,7 @@ pub struct Processed {
 }
 
 /// Tags whose `@export` items are function names only (4.4, 15.2).
-const COMPILED_TAGS: &[&str] = &["c", "cpp", "cxx", "rust", "rs", "zig"];
+const COMPILED_TAGS: &[&str] = &["c", "cpp", "cxx", "rust", "rs", "zig", "go"];
 
 struct Line {
     text: String,
@@ -802,6 +802,7 @@ fn compiled_directives(d: &Directives, tag: &str) -> Result<(), Diag> {
         "c" => "C",
         "cpp" | "cxx" => "C++",
         "zig" => "Zig",
+        "go" => "Go",
         _ => "Rust",
     };
     for import in &d.imports {
@@ -844,7 +845,8 @@ fn indent_words(lead: &str) -> String {
 }
 
 /// An ASCII identifier that is not a keyword of `lang` (C11, C++17, Rust 2021 strict and
-/// reserved keywords, Zig's keywords and the primitive type names it won't let a name shadow).
+/// reserved keywords, Zig's keywords and the primitive type names it won't let a name shadow, Go's
+/// keywords, `init`, which Go reserves, and the predeclared types its generated code names).
 fn native_ident(lang: &str, name: &str) -> bool {
     const C: &[&str] = &[
         "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
@@ -869,6 +871,16 @@ fn native_ident(lang: &str, name: &str) -> bool {
         "c_ushort", "c_int", "c_uint", "c_long", "c_ulong", "c_longlong", "c_ulonglong", "c_longdouble", "f16", "f32",
         "f64", "f80", "f128",
     ];
+    // Go's keywords, `init`, and the predeclared types the generated code names (numbers, bool,
+    // string, error: a package-level function of that name would hide one from it); its builtin
+    // functions (`max`, `copy`, `delete`) and `any` are names a package may take, which the
+    // generated code doesn't use.
+    const GO: &[&str] = &[
+        "break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "for", "func", "go",
+        "goto", "if", "import", "interface", "map", "package", "range", "return", "select", "struct", "switch", "type",
+        "var", "init", "bool", "byte", "error", "float32", "float64", "int", "int8", "int16", "int32", "int64", "rune",
+        "string", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
+    ];
     let mut chars = name.chars();
     let ident = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
     // Zig's integer types are `i` or `u` and a width: `i7`, `u64`.
@@ -877,6 +889,7 @@ fn native_ident(lang: &str, name: &str) -> bool {
         "C" => C.contains(&name),
         "C++" => C.contains(&name) || crate::ffi::cdecl::CPP_KEYWORDS.contains(&name),
         "Zig" => ZIG.contains(&name) || zig_int(name),
+        "Go" => GO.contains(&name),
         _ => RUST.contains(&name),
     };
     ident && !keyword && name != "_"

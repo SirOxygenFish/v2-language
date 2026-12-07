@@ -1,0 +1,3 @@
+good 42
+badimp BuildError 5
+badtype BuildError 10

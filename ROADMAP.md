@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 6, finishing and optimizing V2 on Linux (planned 2026-12-07). Phases 2-5 are done; V2 is Linux only since 2026-12-07 |
-| **Next task** | 6.3: Go blocks (`@go`, compiled, one library per run) |
-| **Last update** | 2026-12-07: 6.2 done, CI green with Zig 0.14.1 and the latest (progress log) |
+| **Next task** | 6.3's CI run (Go 1.21 is the oldest V2 supports), then 6.4: interpreter speed |
+| **Last update** | 2026-12-07: 6.3 built and reviewed (progress log) |
 
 ## Rules
 
@@ -701,6 +701,35 @@ self-hosting, and an idea of mine.
 - [ ] `@go` is a compiled block (DOCS 11, §15): one library per run for every Go block with
       `@export` (Go's runtime loads once per process); errors and panics as `ForeignError`;
       `// require:` lines for Go modules; program mode; calls back into V2
+- **Built 2026-12-07:** DOCS 11 and §15 for Go (§3.8's scan profile, §7's engine row with Go
+  1.21 as the minimum); `build/go.rs`: a tokenizer, the statement-start walk for `func`s and
+  `type … struct`s, the shims (a deferred `recover()` per export), the run's library (a package
+  per block, `main.go` with the C-ABI wrappers) and the program wrapper; `build/mod.rs` builds the
+  library once per run from every Go block with `@export` of the files read by then (a block that
+  doesn't compile fails alone; one read later says why) and binds each block by its index. Found
+  while building it, each with a test: a Go write to a closed stdout made Go's runtime end the
+  process with SIGPIPE, past V2's exit steps (the run dir stayed), so the library ignores
+  SIGPIPE; and an error type of the block's own named V2's package (`*u0.Odd`). Go's threads
+  never take V2's interrupts: the library loads with them blocked.
+- **Review:** two finders, a refuter each: 10 findings confirmed (2 rejected: a package init's
+  panic ends the run, which DOCS 11.7 now says; a `go.work` above the cache, now `GOWORK=off`),
+  each fixed with a test that fails without its fix (tests/compiled/go/review.v2, cgo.v2,
+  failing.v2, unit tests, a CLI test):
+  - a struct-looking field inside another spec of a `type ( … )` group replaced the block's real
+    struct: wrong values, and Go writing past V2's buffer (a crash with a big struct); `[010]T`
+    was read as 10 items (Go: octal 8);
+  - a block starting with its cgo preamble didn't build (V2's `//line` comment joined the
+    preamble), and a C error in one block's preamble failed every Go block, naming V2's files;
+  - a block's own `copy`, `any` or `min` (legal Go) broke V2's generated code: V2's side moved
+    to a package of its own (`v2go/rt`), and the block's package names no builtin, imports no
+    `"C"`;
+  - Go's builtin function names (`delete`, `max`) couldn't be exported or imported;
+  - V2's package name showed in Go error types and panic messages (`*Err[v2go/u0.Pt]`);
+  - with one block failing to load and another to compile, a good block was told it was "read
+    after" the library: the library is built until no block is left to blame;
+  - a loop printing only from Go never stopped when stdout's reader went away (`__v2_flush`
+    reports it now);
+  - type spellings in messages and a callback result written `(int64)`.
 
 ### 6.4 Interpreter speed
 - [ ] fib, calls, closures, lists and dicts at or under Python 3.14 on my machine (or, where that
@@ -851,3 +880,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-07 | V2 is Linux only (my decision): no Windows or macOS work, no platform step. Phase 6 planned with my answers: Phase 5 pushed with CI on Linux only, Zig and Go as compiled blocks (only those two: Ruby, Java and C# stay run engines), interpreter speed against Python 3.14, cheaper calls into other languages, startup, then a Linux-only v0.1.0; after it, self-hosting and an idea of mine. Every Phase 6 milestone is pushed when done. Zig and Go are compiled blocks rather than the bridged adapters "Later" named: they are compiled languages, and §15's pipeline gives them in-process calls, the cache, diagnostics, programs and calls back into V2 |
 | 2026-12-07 | 6.1: CI on Linux only, Phase 5 pushed. CI's first run of it found cargo's colored `error:` lines unread and rustc 1.56's diagnostics unread (no `$message_type` before 1.70); fixed with tests, and a cargo build's cache entry no longer keeps its path-crate copies. The C-string case of 2.5's review became unit tests (C strings need Rust 1.77). CI green: Python 3.10/3.13, Node 22.13/22, Lua 5.4, Rust 1.56 and stable for `@rust` |
 | 2026-12-07 | 6.2: `@zig` as a compiled block (DOCS 11, §15). Types: numbers, text, slices, `extern struct`s by value and by pointer, callbacks, error unions as `ForeignError`; program mode; inner `@import`s; a panic ends the run through the host API's new `fatal`. Program builds 7.6 → 0.2 s with V2's light panic. The review's 7 findings are in its box, each with a test that fails without its fix; one of them, the array size overflow, was in Rust's and C's struct paths too. CI green with Zig 0.14.1 and the latest. |
+| 2026-12-07 | 6.3: `@go` as a compiled block (DOCS 11, §15): every Go block with `@export` of a program in one library (Go loads once per process), a package per block and V2's side in a package of its own (`v2go/rt`); numbers, strings, slices, the block's structs, callbacks, a last `error` and panics as `ForeignError`; program mode; `// require:` lines; cgo. Found while building it: Go's runtime ended the process past V2's exit steps on a closed stdout. The review's 10 findings are in its box, each with a test that fails without its fix. Waiting for CI's Go 1.21. |

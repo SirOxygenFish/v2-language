@@ -8,6 +8,7 @@
 
 pub mod c;
 pub mod cache;
+pub mod go;
 pub mod rust;
 pub mod shims;
 pub mod zig;
@@ -47,6 +48,8 @@ pub struct State {
     pub skipped: HashMap<UnitId, Vec<(String, String)>>,
     /// Loaded libraries' units, by the token their host API carries (15.8).
     units: Vec<CompiledUnit>,
+    /// The run's Go library, once a Go block with `@export` needed it (15.4).
+    go: Option<Rc<GoGroup>>,
 }
 
 /// One export of a block (15.2): its name, lowered signature, the `@export` item (or `*`) that
@@ -108,6 +111,7 @@ enum Lang {
     Cpp,
     Rust,
     Zig,
+    Go,
 }
 
 impl Lang {
@@ -116,6 +120,7 @@ impl Lang {
             "rust" => Lang::Rust,
             "cpp" => Lang::Cpp,
             "zig" => Lang::Zig,
+            "go" => Lang::Go,
             _ => Lang::C,
         }
     }
@@ -263,6 +268,104 @@ fn zig_diagnostics(output: &str, gen: &shims::Generated, body: &str) -> Vec<(Pla
     out
 }
 
+/// go's lines (15.7) for one program, or one block of the run's library seen through
+/// `go_view`: `__v2_body:L:C: message` (a body line, byte column; Go counts the body from line 2,
+/// 15.4), `v2.go:L:C: message` (the generated part); in a program, cgo's gcc lines for the
+/// preamble (`main.go:L:C:`, its lines counted as the body's); an indented line goes on with the
+/// one before it, but gcc's excerpt and caret lines; `# pkg` headers and cgo's own headers are
+/// left out.
+fn go_diagnostics(output: &str, body: &str, program: bool) -> Vec<(Place, String, String)> {
+    let mut out: Vec<(Place, String, String)> = Vec::new();
+    let at = |rest: &str| -> Option<(u32, u32, String)> {
+        let (n, rest) = rest.split_once(':')?;
+        let (c, rest) = rest.split_once(':')?;
+        Some((n.parse().ok()?, c.parse().ok()?, rest.strip_prefix(' ')?.to_string()))
+    };
+    for line in output.lines() {
+        // A header, or go fetching a module: not a diagnostic.
+        let noise = ["go: downloading ", "go: finding ", "go: found ", "go: added ", "go: upgraded "].iter().any(|p| line.starts_with(p)) || matches!(line.trim(), "cgo:" | "gcc errors for preamble:" | "compilation terminated.");
+        if line.starts_with('#') || line.trim().is_empty() || noise {
+            continue;
+        }
+        if line.starts_with(char::is_whitespace) {
+            // `have (int)`, `want (string)`; not a position (`other declaration of f`), which
+            // would name V2's generated files, nor gcc's excerpt (`  2 | code`, `    |  ^`).
+            let trimmed = line.trim();
+            let position = line.contains("__v2_body") || line.contains(".go:");
+            let excerpt = trimmed.starts_with('|') || trimmed.split_once(" |").is_some_and(|(n, _)| n.bytes().all(|b| b.is_ascii_digit()));
+            if let (Some(last), false, false) = (out.last_mut(), position, excerpt) {
+                let joint = if last.2.ends_with([',', ':']) { " " } else { "; " };
+                last.2 = format!("{}{joint}{trimmed}", last.2);
+            }
+            continue;
+        }
+        let l = line.strip_prefix("./").unwrap_or(line);
+        let body_at = l.strip_prefix("__v2_body:").or_else(|| l.strip_prefix("main.go:").filter(|_| program)).and_then(at);
+        if let Some((n, c, message)) = body_at {
+            let n = n.saturating_sub(1).max(1);
+            let text = body.lines().nth((n as usize).saturating_sub(1)).unwrap_or_default();
+            let (severity, message) = match message.split_once(": ") {
+                Some((s @ ("error" | "fatal error" | "warning" | "note"), m)) => (s.to_string(), m.to_string()),
+                _ => ("error".to_string(), message),
+            };
+            out.push((Place::Body(n, Some(char_col(text, c))), severity, message));
+        } else if let Some((n, _, message)) = l.strip_prefix("v2.go:").and_then(at) {
+            out.push((Place::Gen(n), "error".into(), message));
+        } else {
+            out.push((Place::Other, "error".into(), line.trim_end().to_string()));
+        }
+    }
+    out
+}
+
+/// What go said about block `i` of the run's library, its lines as a program's (`__v2_body:`,
+/// `v2.go:`), and whether any line is that block's: a line naming its files (`u<i>/…`, cgo's gcc
+/// lines as `u<i>/body.go`, counted as the body's), or under its `# v2go/u<i>` header (cgo's
+/// generated files); other blocks' lines are left out, and lines that are no block's kept.
+fn go_view(output: &str, i: usize) -> (String, bool) {
+    let unit_of = |l: &str| -> Option<usize> { l.strip_prefix('u')?.split_once('/')?.0.parse().ok() };
+    let mut mine = false;
+    // The block the last header named, if a block's: `# v2go/u3`.
+    let mut under: Option<usize> = None;
+    let mut view = String::new();
+    for line in output.lines() {
+        if let Some(pkg) = line.strip_prefix("# ") {
+            under = pkg.strip_prefix("v2go/u").and_then(|n| n.parse().ok());
+            continue;
+        }
+        let l = line.strip_prefix("./").unwrap_or(line);
+        let owner = if line.starts_with(char::is_whitespace) { under } else { unit_of(l).or(under) };
+        match owner {
+            Some(k) if k == i => {
+                mine = true;
+                let prefix = format!("u{i}/");
+                let rest = l.strip_prefix(&prefix);
+                let mapped = rest.and_then(|r| r.strip_prefix(&format!("__v2_body_{i}:")).or_else(|| r.strip_prefix("body.go:")).map(|r| format!("__v2_body:{r}")).or_else(|| r.strip_prefix("v2.go:").map(|r| format!("v2.go:{r}"))));
+                view.push_str(&mapped.unwrap_or_else(|| line.to_string()));
+                view.push('\n');
+            }
+            Some(_) => {}
+            None => {
+                view.push_str(line);
+                view.push('\n');
+            }
+        }
+    }
+    (view, mine)
+}
+
+/// The environment of a `go build` (15.7): no toolchain download, cgo on, modules from the
+/// require lines, no workspace of a folder above the build's, V2's own system.
+fn go_env() -> Vec<(OsString, OsString)> {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        "x86" => "386",
+        other => other,
+    };
+    [("GOTOOLCHAIN", "local"), ("CGO_ENABLED", "1"), ("GOFLAGS", "-mod=mod"), ("GO111MODULE", "on"), ("GOWORK", "off"), ("GOOS", std::env::consts::OS), ("GOARCH", arch)].into_iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect()
+}
+
 /// The `@import` item of a block whose local name (the alias, else the name) is `local`.
 fn import_span(b: &EngineBlock, local: &str) -> Option<Span> {
     b.directives.imports.iter().find_map(|imp| match &imp.items {
@@ -279,6 +382,17 @@ fn raise_new(kind: &str, message: impl Into<Rc<str>>) -> Flow {
 /// files, the user's flags after the source (so they win, and `-lfoo` links).
 fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<String> {
     let dir = dir.display().to_string();
+    if lang == Lang::Go {
+        // The package in the build folder: a program, or the run's library (15.4).
+        let mut args: Vec<String> = vec!["build".into()];
+        if library {
+            args.push("-buildmode=c-shared".into());
+        }
+        args.push("-trimpath".into());
+        args.extend(flags.iter().cloned());
+        args.extend(["-o".into(), "{out}".into(), ".".into()]);
+        return args;
+    }
     if lang == Lang::Zig {
         // ReleaseSafe keeps overflow and bounds checks, which panic (15.4); libc for malloc, and
         // for `extern "c"`; Zig's cache for this build in the build folder, which goes after.
@@ -436,6 +550,9 @@ impl Interp {
                 routes.push((alias.into(), r as usize));
             }
         }
+        if tag == "go" && b.directives.exports.is_some() {
+            return Ok((Value::Null, self.go_exports(b, tag, &routes)?));
+        }
         let imports: Vec<Rc<str>> = routes.iter().map(|(a, _)| a.clone()).collect();
         let art = self.artifact(b, tag, &imports)?;
         if !art.library {
@@ -477,6 +594,7 @@ impl Interp {
             Lang::Cpp => c::definitions(&b.body, crate::ffi::cdecl::Dialect::Cpp),
             Lang::Rust => rust::definitions(&b.body),
             Lang::Zig => zig::definitions(&b.body),
+            Lang::Go => go::definitions(&b.body),
         };
         let library = b.directives.exports.is_some();
         let (gen, exports) = if library {
@@ -488,12 +606,13 @@ impl Interp {
                 Lang::Cpp => shims::cpp_library(&b.body, &named, &imports),
                 Lang::Rust => rust::library(&b.body, &named, &imports),
                 Lang::Zig => zig::library(&b.body, &named, &imports),
+                Lang::Go => unreachable!("15.4: a Go block with @export is built into the run's Go library"),
             };
             (gen, exports)
         } else {
             let has_main = defs.iter().any(|d| d.name == "main");
             // A Rust block may define helpers without main: they are legal inside it (15.5); C,
-            // C++ and Zig have no functions inside functions.
+            // C++, Zig and Go have no named functions inside functions.
             if lang != Lang::Rust && !has_main && !defs.is_empty() {
                 let msg = format!("{} defines functions but no main — write main yourself to use helper functions", self.block_name(b));
                 return Err(self.raise(raise_new("BuildError", msg), at));
@@ -503,6 +622,12 @@ impl Interp {
                 Lang::Cpp => shims::c_program(&b.body, has_main, "unit.cpp"),
                 Lang::Rust => rust::program(&b.body, has_main),
                 Lang::Zig => zig::program(&b.body, has_main),
+                Lang::Go => {
+                    let module = go::go_mod("v2prog", &self.require_lines(b)?);
+                    let source = go::program(&b.body, has_main);
+                    let prelude = format!("{module}\u{0}{source}");
+                    shims::Generated { source, header: None, extra: vec![("go.mod".into(), module)], prelude, shim_lines: Vec::new(), import_lines: Vec::new(), file: "main.go", body_line: 1, gen_line: 0 }
+                }
             };
             (gen, Vec::new())
         };
@@ -579,7 +704,9 @@ impl Interp {
             }
             None => None,
         };
-        self.compile(b, lang, &program, &root, &k, &gen, &spans, &tail, &name, cargo.as_ref())?;
+        if let Err((output, status)) = self.compile(b, lang, &program, &root, &k, &gen, &tail, &name, cargo.as_ref())? {
+            return Err(self.build_error(b, lang, &gen, &spans, &output, status));
+        }
         Ok(Rc::new(Artifact { path: entry.join(&name), entry, cached, fresh: true, library, exports }))
     }
 
@@ -630,7 +757,7 @@ impl Interp {
     /// 15.6's miss and 15.7: build in a temp folder, keep only the artifact and `build.log`,
     /// rename it into place; a failure is a BuildError and leaves nothing.
     #[allow(clippy::too_many_arguments)]
-    fn compile(&mut self, b: &EngineBlock, lang: Lang, program: &[OsString], root: &Path, k: &str, gen: &shims::Generated, exports: &[(Rc<str>, Span)], tail: &[String], name: &str, cargo: Option<&Cargo>) -> Exec<()> {
+    fn compile(&mut self, b: &EngineBlock, lang: Lang, program: &[OsString], root: &Path, k: &str, gen: &shims::Generated, tail: &[String], name: &str, cargo: Option<&Cargo>) -> Exec<Result<(), (String, String)>> {
         let at = b.tag.span;
         let io = |what: &str, e: std::io::Error| raise_new("IOError", format!("cannot build {}: {what}: {}", "the block", crate::syntax::span::os_message(&e)));
         cache::sweep(root);
@@ -645,6 +772,16 @@ impl Interp {
             .and_then(|()| match &gen.header {
                 Some(h) => std::fs::write(tmp.join("v2.h"), h),
                 None => Ok(()),
+            })
+            .and_then(|()| {
+                for (name, text) in &gen.extra {
+                    let to = tmp.join(name);
+                    if let Some(dir) = to.parent() {
+                        std::fs::create_dir_all(dir)?;
+                    }
+                    std::fs::write(to, text)?;
+                }
+                Ok(())
             })
             .and_then(|()| match cargo {
                 Some(c) => {
@@ -682,6 +819,9 @@ impl Interp {
         if lang == Lang::Zig {
             env.push(("NO_COLOR".into(), "1".into()));
         }
+        if lang == Lang::Go {
+            env.extend(go_env());
+        }
         let ran = crate::engines::process::run_captured_in(&argv, &tmp, &env, None, None);
         crate::engines::process::stop_if_interrupted();
         let done = match ran {
@@ -707,7 +847,7 @@ impl Interp {
         let _ = std::fs::write(tmp.join("build.log"), format!("{}\n\n{output}", shown.join(" ")));
         if !done.status.success() || !tmp.join(name).is_file() {
             cleanup(&tmp);
-            return Err(self.build_error(b, lang, gen, exports, &output, done.status.describe()));
+            return Ok(Err((output, done.status.describe())));
         }
         // Only the artifact and build.log stay (15.6): not cargo's copies of path crates either.
         if let Ok(files) = std::fs::read_dir(&tmp) {
@@ -726,7 +866,7 @@ impl Interp {
             cleanup(&tmp);
             return Err(self.raise(io("cannot store it in the build cache", e), at));
         }
-        Ok(())
+        Ok(Ok(()))
     }
 
     /// 15.7: the compiler's output mapped to `.v2` positions; the first error is the message and
@@ -739,6 +879,7 @@ impl Interp {
             Lang::C | Lang::Cpp => gcc_diagnostics(output, &b.body),
             Lang::Rust => rustc_diagnostics(output, gen, b.loc.line_count),
             Lang::Zig => zig_diagnostics(output, gen, &b.body),
+            Lang::Go => go_diagnostics(output, &b.body, gen.file == "main.go"),
         };
         for (place, severity, message) in raw {
             let (span, message) = match place {
@@ -836,7 +977,7 @@ impl Interp {
         let first = if art.cached && !art.fresh && !cache::elf_complete(&art.path) {
             Err((String::new(), true))
         } else {
-            self.bind_library(b, tag, art, &art.path, routes)
+            self.bind_library(b, tag, art, &art.path, routes, None)
         };
         match first {
             Ok(exports) => Ok(exports),
@@ -848,7 +989,7 @@ impl Interp {
                 // The old image may still be loaded at that path (it loaded, but lacked a
                 // symbol), and dlopen would hand it back: the new one loads from a copy.
                 let path = if crate::ffi::lib::is_loaded(&fresh.path) { self.fresh_copy(&fresh.path, b.tag.span)? } else { fresh.path.clone() };
-                self.bind_library(b, tag, &fresh, &path, routes).map_err(|(why, _)| self.raise(raise_new("FFILoadError", why), b.tag.span))
+                self.bind_library(b, tag, &fresh, &path, routes, None).map_err(|(why, _)| self.raise(raise_new("FFILoadError", why), b.tag.span))
             }
             Err((why, _)) => Err(self.raise(raise_new("FFILoadError", why), b.tag.span)),
         }
@@ -865,13 +1006,16 @@ impl Interp {
     }
 
     /// The library loaded, its `__v2_*` functions found and `__v2_init` called, each export bound
-    /// as a native function; or why not, and whether a rebuild would help.
-    fn bind_library(&mut self, b: &EngineBlock, tag: &'static str, art: &Artifact, path: &Path, routes: &[(Rc<str>, usize)]) -> Result<Vec<Export>, (String, bool)> {
+    /// as a native function; or why not, and whether a rebuild would help. `group`: the block's
+    /// index in the run's Go library, whose symbols carry it (15.4).
+    fn bind_library(&mut self, b: &EngineBlock, tag: &'static str, art: &Artifact, path: &Path, routes: &[(Rc<str>, usize)], group: Option<usize>) -> Result<Vec<Export>, (String, bool)> {
         // Loading runs the library's constructors (C++ statics, `__attribute__((constructor))`),
         // which may print: V2's own output goes first (DOCS 4.6).
         self.out.flush_pending();
         crate::ffi::call::mark_due(None);
-        let lib = crate::ffi::lib::load_path(path).map_err(|text| {
+        // Go's runtime threads take the loading thread's signal mask (15.8).
+        let loaded = if group.is_some() { crate::engines::process::with_interrupts_blocked(|| crate::ffi::lib::load_path(path)) } else { crate::ffi::lib::load_path(path) };
+        let lib = loaded.map_err(|text| {
             let damaged = ["invalid ELF header", "file too short", "cannot read file data", "not a mach-o file", "(os error 193)", "(os error 1006)"].iter().any(|m| text.contains(m));
             (format!("cannot load the library of {}: {text}", self.block_name(b)), damaged)
         })?;
@@ -883,10 +1027,10 @@ impl Interp {
             }
             p
         };
-        let init = find("__v2_init");
+        let init = find(&group.map_or_else(|| "__v2_init".to_string(), |i| format!("__v2_init_{i}")));
         let free = find("__v2_free");
         let flush = find("__v2_flush");
-        let codes: Vec<Option<*mut c_void>> = art.exports.iter().map(|(n, _, _)| find(&format!("__v2x_{n}"))).collect();
+        let codes: Vec<Option<*mut c_void>> = art.exports.iter().enumerate().map(|(k, (n, _, _))| find(&group.map_or_else(|| format!("__v2x_{n}"), |i| format!("__v2x_{i}_{k}")))).collect();
         if !missing.is_empty() {
             return Err((format!("not found in the library of {} ({}): {}", self.block_name(b), lib.shown, missing.join(", ")), true));
         }
@@ -920,6 +1064,230 @@ impl Interp {
                 Export { name: name.clone(), value: Value::func(Callable::Native(Rc::new(f))), func: true }
             })
             .collect())
+    }
+}
+
+/// The run's Go library (15.4): built once, at the first need, from every Go block with `@export`
+/// of the files read by then.
+pub(crate) struct GoGroup {
+    units: HashMap<UnitId, GoPlace>,
+}
+
+/// A block's index in the run's Go library and its artifact (the library's path, the block's
+/// exports), or the error it fails with.
+type GoPlace = Result<(usize, Rc<Artifact>), Rc<ErrorValue>>;
+
+/// A block of the run's Go library while the library is built.
+struct GoUnit {
+    block: Rc<EngineBlock>,
+    index: usize,
+    exports: Vec<ExportRow>,
+    requires: Vec<String>,
+    files: go::Unit,
+}
+
+/// A copy of an error kept from the Go library's build, without its place, which `raise` sets
+/// where its block is reached: the same message and line, that reach's frames (15.4).
+fn unplaced(e: &ErrorValue) -> ErrorValue {
+    let mut n = ErrorValue::with_data(e.kind.clone(), e.message.clone(), e.data.clone());
+    n.lang = e.lang.clone();
+    n.foreign_type = e.foreign_type.clone();
+    n.cause = e.cause.clone();
+    for (from, to) in [(&e.hint, &n.hint), (&e.detail, &n.detail)] {
+        if let Some(t) = from.get() {
+            let _ = to.set(t.clone());
+        }
+    }
+    n
+}
+
+impl Interp {
+    /// The local names of a block's inner `@import`s, read from its directives (13.7): the
+    /// per-import functions of the run's Go library, which is generated before most of its blocks
+    /// are reached.
+    fn import_names(b: &EngineBlock) -> Vec<Rc<str>> {
+        let mut out = Vec::new();
+        for imp in &b.directives.imports {
+            if let crate::syntax::ast::ImportItems::Names(list) = &imp.items {
+                out.extend(list.iter().map(|i| i.alias.as_ref().map_or_else(|| i.name.clone(), |a| a.text.clone())));
+            }
+        }
+        out
+    }
+
+    /// A Go block's `// require:` lines (15.7), or a BuildError at the first one V2 can't read.
+    fn require_lines(&self, b: &EngineBlock) -> Exec<Vec<String>> {
+        go::requires(&b.body).map_err(|(line, why)| {
+            let n = b.loc.body_first_line + line - 1;
+            let col = self.sm.line_text(b.unit_id.file, n).chars().take_while(|c| c.is_whitespace()).count() as u32 + 1;
+            let span = self.sm.span_at(b.unit_id.file, n, col).unwrap_or(b.tag.span);
+            self.raise(raise_new("BuildError", format!("cannot read this require line: {why}")), span)
+        })
+    }
+
+    /// Every Go block with `@export` of the program (15.4): of the files whose top level started
+    /// and of those parsed at startup and not imported yet, in file order, then source order.
+    fn go_library_blocks(&self) -> Vec<Rc<EngineBlock>> {
+        let mut by_file: Vec<(u32, Vec<Rc<EngineBlock>>)> = self.files.iter().map(|(f, s)| (f.0, s.bodies.clone())).collect();
+        by_file.extend(self.parsed_programs().into_iter().map(|(f, p)| (f.0, crate::engines::imports::every_block(&p))));
+        by_file.sort_by_key(|(f, _)| *f);
+        let go = |b: &EngineBlock| self.registry.canonical(&b.tag.text).is_some_and(|s| &*s.id == "go" && s.kind == crate::engines::spec::EngineKind::Compiled);
+        by_file.into_iter().flat_map(|(_, bs)| bs).filter(|b| b.directives.exports.is_some() && go(b)).collect()
+    }
+
+    /// A Go block with `@export` reached (15.4): its exports, bound from the run's Go library.
+    fn go_exports(&mut self, b: &Rc<EngineBlock>, tag: &'static str, routes: &[(Rc<str>, usize)]) -> Exec<Vec<Export>> {
+        let group = self.go_group(b)?;
+        let (i, art) = self.go_unit(&group, b)?;
+        // 15.8 step 1: a damaged cached image, which dlopen refused (so no Go runtime is loaded),
+        // rebuilds the library once.
+        let first = if art.cached && !art.fresh && !cache::elf_complete(&art.path) { Err((String::new(), true)) } else { self.bind_library(b, tag, &art, &art.path, routes, Some(i)) };
+        match first {
+            Ok(exports) => Ok(exports),
+            Err((_, true)) if art.cached && !art.fresh && !crate::ffi::lib::is_loaded(&art.path) => {
+                let _ = std::fs::remove_dir_all(&art.entry);
+                self.compiled.go = None;
+                let group = self.go_group(b)?;
+                let (i, art) = self.go_unit(&group, b)?;
+                self.bind_library(b, tag, &art, &art.path, routes, Some(i)).map_err(|(why, _)| self.raise(raise_new("FFILoadError", why), b.tag.span))
+            }
+            Err((why, _)) => Err(self.raise(raise_new("FFILoadError", why), b.tag.span)),
+        }
+    }
+
+    /// A block's place in the run's Go library, or its error.
+    fn go_unit(&self, group: &GoGroup, b: &EngineBlock) -> Exec<(usize, Rc<Artifact>)> {
+        match group.units.get(&b.unit_id) {
+            Some(Ok((i, art))) => Ok((*i, art.clone())),
+            Some(Err(e)) => Err(self.raise(Flow::Error(Rc::new(unplaced(e))), e.span.get().copied().unwrap_or(b.tag.span))),
+            None => {
+                let msg = format!("{} was read after this program's Go library was built, and Go loads once per process: import its file before the first Go block runs", self.block_name(b));
+                Err(self.raise(raise_new("BuildError", msg), b.tag.span))
+            }
+        }
+    }
+
+    /// The run's Go library, built at the first need (15.4).
+    fn go_group(&mut self, b: &EngineBlock) -> Exec<Rc<GoGroup>> {
+        if let Some(g) = &self.compiled.go {
+            return Ok(g.clone());
+        }
+        let g = Rc::new(self.build_go_group(b)?);
+        self.compiled.go = Some(g.clone());
+        Ok(g)
+    }
+
+    fn build_go_group(&mut self, reached: &EngineBlock) -> Exec<GoGroup> {
+        let blocks = self.go_library_blocks();
+        let mut units: HashMap<UnitId, GoPlace> = HashMap::new();
+        // Each block's package; what can't be generated fails that block alone.
+        let mut ready: Vec<GoUnit> = Vec::new();
+        for (index, b) in blocks.iter().enumerate() {
+            let defs = go::definitions(&b.body);
+            let prepared = self.export_list(b, &defs).and_then(|e| Ok((e, self.require_lines(b)?)));
+            let (exports, requires) = match prepared {
+                Ok(p) => p,
+                Err(Flow::Error(e)) => {
+                    units.insert(b.unit_id, Err(e));
+                    continue;
+                }
+                Err(other) => return Err(other),
+            };
+            let imports = Self::import_names(b);
+            let named: Vec<(&str, &Sig)> = exports.iter().map(|(n, s, _, _)| (&**n, s)).collect();
+            let imports: Vec<&str> = imports.iter().map(|i| &**i).collect();
+            let files = go::unit(index, &b.body, &named, &imports);
+            ready.push(GoUnit { block: b.clone(), index, exports, requires, files });
+        }
+        // Builds until one works: each failed build leaves out the blocks it blamed (go stops at a
+        // package it can't load before it compiles the others), or, blaming none, fails them all.
+        while !ready.is_empty() {
+            match self.build_go_library(reached, &ready)? {
+                Ok(lib) => {
+                    for u in &ready {
+                        let exports = u.exports.iter().map(|(n, s, _, line)| (n.clone(), s.clone(), *line)).collect();
+                        let art = Rc::new(Artifact { path: lib.path.clone(), entry: lib.entry.clone(), cached: lib.cached, fresh: lib.fresh, library: true, exports });
+                        units.insert(u.block.unit_id, Ok((u.index, art)));
+                    }
+                    ready.clear();
+                }
+                Err(failed) => {
+                    let blamed = failed.iter().any(|(_, mine, _)| *mine);
+                    for (unit, mine, e) in failed {
+                        if mine || !blamed {
+                            units.insert(unit, Err(e));
+                        }
+                    }
+                    ready.retain(|u| !units.contains_key(&u.block.unit_id));
+                }
+            }
+        }
+        Ok(GoGroup { units })
+    }
+
+    /// One build of the run's Go library from `ready` (15.4, 15.6, 15.7): the library, or each
+    /// block's BuildError and whether the error is that block's own.
+    #[allow(clippy::type_complexity)]
+    fn build_go_library(&mut self, reached: &EngineBlock, ready: &[GoUnit]) -> Exec<Result<Rc<Artifact>, Vec<(UnitId, bool, Rc<ErrorValue>)>>> {
+        let at = reached.tag.span;
+        let main = go::main_go(&ready.iter().map(|u| (u.index, u.exports.len())).collect::<Vec<_>>());
+        let mut requires: Vec<String> = Vec::new();
+        for r in ready.iter().flat_map(|u| u.requires.iter()) {
+            if !requires.contains(r) {
+                requires.push(r.clone());
+            }
+        }
+        let module = go::go_mod("v2go", &requires);
+        let rt = go::rt(&ready.iter().map(|u| u.files.trampolines.as_str()).collect::<String>(), &ready.iter().map(|u| u.files.callbacks.as_str()).collect::<String>());
+        let mut extra = vec![("go.mod".to_string(), module.clone()), ("rt/rt.go".to_string(), rt.clone())];
+        let mut prelude = format!("{main}\u{0}{module}\u{0}{rt}");
+        let mut source = String::new();
+        for u in ready {
+            extra.push((format!("u{}/body.go", u.index), u.files.body.clone()));
+            extra.push((format!("u{}/v2.go", u.index), u.files.generated.clone()));
+            prelude.push_str(&format!("\u{0}{}", u.files.generated));
+            source.push_str(&format!("{}\u{0}", u.files.body));
+        }
+        let gen = shims::Generated { source: main, header: None, extra, prelude, shim_lines: Vec::new(), import_lines: Vec::new(), file: "main.go", body_line: 1, gen_line: 0 };
+        // 15.6's key: the library's.
+        let cfg = self.registry.config();
+        let engine_cfg = cfg.engines.get("go");
+        let flags = engine_cfg.and_then(|e| e.flags.as_ref()).map(|f| f.value.clone()).unwrap_or_default();
+        let command = engine_cfg.and_then(|e| e.command.as_ref()).map(|c| c.value.clone());
+        let script = self.sm.file(reached.unit_id.file).path.clone();
+        let dir = std::path::absolute(script.parent().unwrap_or(&script)).unwrap_or_default();
+        let tail = compile_args(Lang::Go, true, &dir, &flags);
+        let parts = cache::KeyParts { engine: "go", mode: "lib", command: command.as_deref(), flags: &tail, prelude: &gen.prelude, source: &source, ordinal: 0, headers: &[], crates: &[] };
+        let k = cache::key(&parts);
+        let (root, cached) = match cache::root() {
+            Some(r) => (r, true),
+            None => {
+                let run = crate::config::rundir::run_dir().map_err(|m| self.raise(raise_new("IOError", m), at))?.join("build");
+                std::fs::create_dir_all(&run).map_err(|e| self.raise(raise_new("IOError", format!("cannot make {}: {}", run.display(), crate::syntax::span::os_message(&e))), at))?;
+                (run, false)
+            }
+        };
+        let name = cache::artifact_name(&k, true);
+        let entry = root.join(&k);
+        let art = |fresh: bool| Rc::new(Artifact { path: entry.join(&name), entry: entry.clone(), cached, fresh, library: true, exports: Vec::new() });
+        if entry.join(&name).is_file() {
+            return Ok(Ok(art(false)));
+        }
+        let engine = self.registry.resolve_tag("go").map_err(|f| self.raise(f, at))?;
+        let Err((output, status)) = self.compile(reached, Lang::Go, &engine.argv, &root, &k, &gen, &tail, &name, None)? else {
+            return Ok(Ok(art(true)));
+        };
+        // Each block's share of what go said: its own lines, else the whole failure.
+        let mut failed = Vec::new();
+        for u in ready {
+            let (view, mine) = go_view(&output, u.index);
+            let unit_gen = shims::Generated { source: String::new(), header: None, extra: Vec::new(), prelude: String::new(), shim_lines: u.files.shim_lines.clone(), import_lines: u.files.import_lines.clone(), file: "v2.go", body_line: 1, gen_line: 0 };
+            let spans: Vec<(Rc<str>, Span)> = u.exports.iter().map(|(n, _, s, _)| (n.clone(), *s)).collect();
+            if let Flow::Error(e) = self.build_error(&u.block, Lang::Go, &unit_gen, &spans, if mine { &view } else { &output }, status.clone()) {
+                failed.push((u.block.unit_id, mine, e));
+            }
+        }
+        Ok(Err(failed))
     }
 }
 
@@ -1229,7 +1597,7 @@ mod tests {
     fn rustc_diagnostics_of_old_and_new_rustc() {
         // rustc 1.70 and later tag diagnostics with `$message_type`; 1.56 (the oldest V2 takes)
         // doesn't, and its future-incompat and artifact lines are no diagnostics either way.
-        let gen = shims::Generated { source: String::new(), header: None, prelude: String::new(), shim_lines: Vec::new(), import_lines: Vec::new(), file: "lib.rs", body_line: 1, gen_line: 10 };
+        let gen = shims::Generated { source: String::new(), header: None, extra: Vec::new(), prelude: String::new(), shim_lines: Vec::new(), import_lines: Vec::new(), file: "lib.rs", body_line: 1, gen_line: 10 };
         let span = r#"[{"file_name":"lib.rs","line_start":3,"column_start":5,"is_primary":true}]"#;
         let new = format!(r#"{{"$message_type":"diagnostic","message":"cannot find value `x`","level":"error","spans":{span},"children":[]}}"#);
         let old = format!(r#"{{"message":"cannot find value `x`","code":null,"level":"error","spans":{span},"children":[],"rendered":"error"}}"#);

@@ -1,0 +1,35 @@
+// requires: go
+// 6.3's review: go stops at a package it can't load before it compiles the others; the library is
+// built again until no block is left to blame, so a correct block still works.
+@go badimp {
+    import "nosuchpkg/x"
+    func a() int64 { return x.Y }
+    @export { a }
+}
+@go badtype {
+    func b() int64 { return "not an int" }
+    @export { b }
+}
+@go good {
+    func c() int64 { return 42 }
+    @export { c }
+}
+func show(name, f) {
+    try {
+        print(name, f())
+    } catch (e) {
+        print(name, e.type, e.line)
+    }
+}
+show("good", func() {
+    @import { c } from good
+    return c()
+})
+show("badimp", func() {
+    @import { a } from badimp
+    return a()
+})
+show("badtype", func() {
+    @import { b } from badtype
+    return b()
+})

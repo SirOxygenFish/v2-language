@@ -25,6 +25,8 @@ pub enum Dialect {
     Rust,
     /// Zig: `//` comments only, `\\` line strings (3.8).
     Zig,
+    /// Go: `` `…` `` raw strings across lines, `'…'` runes (3.8).
+    Go,
 }
 
 pub fn profile_for(tag: &str) -> Profile {
@@ -35,6 +37,7 @@ pub fn profile_for(tag: &str) -> Profile {
         "cpp" | "cxx" => Profile::CLike(Dialect::Cpp),
         "rust" | "rs" => Profile::CLike(Dialect::Rust),
         "zig" => Profile::CLike(Dialect::Zig),
+        "go" => Profile::CLike(Dialect::Go),
         "lua" => Profile::Lua,
         _ => Profile::Plain,
     }
@@ -82,6 +85,8 @@ enum Inner {
     Char { start: usize },
     RawCpp { delim_start: usize, delim_end: usize, start: usize },
     RawRust { hashes: usize, start: usize },
+    /// Go's `` `…` ``: no escapes, across lines.
+    RawGo { start: usize },
     /// Lua's long bracket of `level` `=` signs: a long string, or after `--` a long comment.
     Long { level: usize, comment: bool, start: usize },
 }
@@ -93,7 +98,7 @@ impl Inner {
             Inner::BlockComment { start, .. } => Some((start, "block comment")),
             Inner::Str { start, .. } => Some((start, "string")),
             Inner::Char { start } => Some((start, "character literal")),
-            Inner::RawCpp { start, .. } | Inner::RawRust { start, .. } => Some((start, "raw string")),
+            Inner::RawCpp { start, .. } | Inner::RawRust { start, .. } | Inner::RawGo { start } => Some((start, "raw string")),
             Inner::Long { comment: true, start, .. } => Some((start, "block comment")),
             Inner::Long { comment: false, start, .. } => Some((start, "long string")),
         }
@@ -363,11 +368,15 @@ impl<'a> Scanner<'a> {
                             i + 1
                         }
                         Dialect::Rust => self.rust_quote(i),
-                        Dialect::C | Dialect::Cpp | Dialect::Zig => {
+                        Dialect::C | Dialect::Cpp | Dialect::Zig | Dialect::Go => {
                             self.inner = Some(Inner::Char { start: i });
                             i + 1
                         }
                     },
+                    '`' if dialect == Dialect::Go => {
+                        self.inner = Some(Inner::RawGo { start: i });
+                        i + 1
+                    }
                     '`' if dialect == Dialect::Js => {
                         self.frames.push(Frame::Template { start: i });
                         i + 1
@@ -515,6 +524,12 @@ impl<'a> Scanner<'a> {
                 } else {
                     i + c.len_utf8()
                 }
+            }
+            Inner::RawGo { .. } => {
+                if c == '`' {
+                    self.inner = None;
+                }
+                i + c.len_utf8()
             }
             Inner::Long { level, .. } => {
                 let close = rest.strip_prefix(']').is_some_and(|r| r.len() > level && r.as_bytes()[..level].iter().all(|b| *b == b'=') && r.as_bytes()[level] == b']');

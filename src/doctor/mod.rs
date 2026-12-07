@@ -460,6 +460,7 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
                         "cpp" => "C++ compiler",
                         "rust" => "Rust",
                         "zig" => "Zig",
+                        "go" => "Go",
                         "lua" => "Lua",
                         _ => "program",
                     };

@@ -1,0 +1,4 @@
+BuildError block 'bad' failed to compile: undefined: not_declared 9 9 24 error
+BuildError 20 21
+BuildError cannot read this require line: expected a module and its version, as in // require: github.com/google/uuid v1.6.0 27
+BuildError 1

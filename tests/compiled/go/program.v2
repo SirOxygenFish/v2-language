@@ -1,0 +1,39 @@
+// requires: go
+// stderr: to stderr
+// DOCS 11.4 for Go: a block without @export is a program: as written when it has `func main`,
+// else its imports stay at the top and the rest goes inside main (15.5); helper functions need a
+// main of their own; a non-zero exit is EngineExitError.
+@go {
+    import (
+        "fmt"
+        "os"
+    )
+    fmt.Println("from a Go program")
+    fmt.Fprintln(os.Stderr, "to stderr")
+}
+let v = @go {
+    package main
+
+    import "fmt"
+
+    func twice(x int) int { return x * 2 }
+
+    func main() { fmt.Print(twice(21)) }
+}
+print(v)
+try {
+    @go {
+        import "os"
+        os.Exit(3)
+    }
+} catch (e) {
+    print(e.type, e.message)
+}
+try {
+    @go {
+        func helper() int { return 1 }
+        _ = helper()
+    }
+} catch (e) {
+    print(e.type, e.message)
+}

@@ -1,0 +1,8 @@
+6 0
+[2.0, 5.0] [0, 2, 4, 6] []
+25.0
+{"X": 1.5, "Y": 2.0, "Tag": [1, 9]} {"X": 1.5, "Y": -2.0, "Tag": [3, 4]}
+3.5
+[{"X": 0.0, "Y": 0.0, "Tag": [0, 0]}, {"X": 1.0, "Y": 0.0, "Tag": [0, 0]}]
+41 true 2
+MarshalError: argument 1 ('p', Pt) of 'norm': the dict has no 'Y', a field of Pt

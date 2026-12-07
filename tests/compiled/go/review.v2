@@ -1,0 +1,76 @@
+// requires: go
+// 6.3's review: a struct-looking field in a `type ( … )` group is no struct of the block; `[010]T`
+// is octal; Go's builtin function names (`delete`, `max`, `copy`, `any`) are names a block may
+// declare and export; an error type of the block's own, generic ones too, and panics name no
+// package of V2's; a callback's result may be written `(int64)`.
+@go pg {
+    import "encoding/json"
+    type Meta struct {
+        Version int32
+        Count   int64
+    }
+    type (
+        Page[T interface{}] struct {
+            Items []T
+            Meta  struct{ Total int32 }
+        }
+    )
+    type Rec struct {
+        Pad [010]uint8
+        N   int64
+    }
+    type Pt struct{ X int }
+    type Err[T interface{}] struct{ V T }
+
+    func (e *Err[T]) Error() string { return "generic error" }
+
+    func current() Meta { return Meta{Version: 2, Count: 5} }
+    func many() []Meta { return []Meta{{Version: 1, Count: 10}, {Version: 2, Count: 20}} }
+    func version(m Meta) int32 { return m.Version }
+    func get() Rec {
+        r := Rec{N: 77}
+        for i := range r.Pad {
+            r.Pad[i] = uint8(i + 1)
+        }
+        return r
+    }
+    func n(r Rec) int64 { return r.N }
+    func delete(id int64) bool { return id > 0 }
+    func max(a, b int64) int64 {
+        if a > b {
+            return a
+        }
+        return b
+    }
+    func copy(xs []int64) []int64 { return append([]int64{}, xs...) }
+    func any(xs []bool) bool {
+        for _, x := range xs {
+            if x {
+                return true
+            }
+        }
+        return false
+    }
+    func one() error { return &Err[Pt]{} }
+    func assert() int {
+        var v interface{} = "text"
+        return v.(Pt).X
+    }
+    func decode() error {
+        var p Pt
+        return json.Unmarshal([]byte(`"x"`), &p)
+    }
+    func ff(f func(int64) (int64)) int64 { return f(1) + 1 }
+    @export { current, many, version, get, n, delete, max, copy, any, one, assert, decode, ff }
+}
+@import { current, many, version, get, n, delete as remove, max as bigger, copy, any, one, assert, decode, ff } from pg
+print(version({Version: 2, Count: 5}), current(), many())
+print(get(), n({Pad: [1, 2, 3, 4, 5, 6, 7, 8], N: 5}))
+print(remove(1), bigger(2, 3), copy([1, 2]), any([false, true]), ff(func(x) => x * 10))
+for f in [one, assert, decode] {
+    try {
+        f()
+    } catch (e) {
+        print(e.foreign_type, "|", e.message)
+    }
+}

@@ -1,0 +1,37 @@
+// requires: go py
+// DOCS 11.6 for Go: an inner @import is `func mean(argsJSON string) (string, error)`: the
+// arguments as a JSON array in, JSON text out, from V2 and from Python; a failed call's error says
+// why.
+func sq(x) {
+    return x * x
+}
+@go calls {
+    @import { sq } from v2
+    @import { mean } from py.statistics
+    import "strconv"
+    func sqOf(n int64) string {
+        r, err := sq("[" + strconv.FormatInt(n, 10) + "]")
+        if err != nil {
+            return "error: " + err.Error()
+        }
+        return r
+    }
+    func meanText() string {
+        r, err := mean("[[1, 2, 3, 4]]")
+        if err != nil {
+            return err.Error()
+        }
+        return r
+    }
+    func why() string {
+        _, err := mean("[[]]")
+        if err != nil {
+            return err.Error()
+        }
+        return "no error"
+    }
+    @export { sqOf, meanText, why }
+}
+@import { sqOf, meanText, why } from calls
+print(sqOf(7), meanText())
+print(why())

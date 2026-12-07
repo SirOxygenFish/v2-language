@@ -11,6 +11,8 @@ use crate::ffi::types::{CType, Sig};
 pub struct Generated {
     pub source: String,
     pub header: Option<String>,
+    /// Other files of the build folder, by path in it: a Go program's `go.mod`.
+    pub extra: Vec<(String, String)>,
     pub prelude: String,
     /// `(first, last, export index)`: 1-based `__v2_gen` lines of each shim.
     pub shim_lines: Vec<(u32, u32, usize)>,
@@ -269,7 +271,7 @@ fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], cpp: bool) ->
     let header = v2_h(imports);
     let source = format!("{head}{}{}{tail}", body, if body.ends_with('\n') { "" } else { "\n" });
     let file = if cpp { "unit.cpp" } else { "unit.c" };
-    Generated { prelude: format!("{header}\u{0}{head}\u{0}{tail}"), source, header: Some(header), shim_lines, import_lines: Vec::new(), file, body_line: 0, gen_line: 0 }
+    Generated { prelude: format!("{header}\u{0}{head}\u{0}{tail}"), source, header: Some(header), extra: Vec::new(), shim_lines, import_lines: Vec::new(), file, body_line: 0, gen_line: 0 }
 }
 
 /// The top-level `#include` lines of a body without `main`, by 1-based line (15.5): read from
@@ -302,7 +304,7 @@ pub fn c_program(body: &str, has_main: bool, file: &'static str) -> Generated {
     let nl = if body.ends_with('\n') { "" } else { "\n" };
     if has_main {
         let head = "#line 1 \"__v2_body\"\n";
-        return Generated { source: format!("{head}{body}{nl}"), header: None, prelude: head.to_string(), shim_lines: Vec::new(), import_lines: Vec::new(), file, body_line: 0, gen_line: 0 };
+        return Generated { source: format!("{head}{body}{nl}"), header: None, extra: Vec::new(), prelude: head.to_string(), shim_lines: Vec::new(), import_lines: Vec::new(), file, body_line: 0, gen_line: 0 };
     }
     let includes = include_lines(body, file == "unit.cpp");
     let mut head = String::from("#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n");
@@ -314,7 +316,7 @@ pub fn c_program(body: &str, has_main: bool, file: &'static str) -> Generated {
     let tail = "return 0;\n}\n";
     // The prelude leaves the include lines out: they are part of the body, which the key has.
     let prelude = format!("{}\u{0}{tail}", "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\nint main(void) {\n#line 1 \"__v2_body\"\n");
-    Generated { source: format!("{head}{blanked}{tail}"), header: None, prelude, shim_lines: Vec::new(), import_lines: Vec::new(), file, body_line: 0, gen_line: 0 }
+    Generated { source: format!("{head}{blanked}{tail}"), header: None, extra: Vec::new(), prelude, shim_lines: Vec::new(), import_lines: Vec::new(), file, body_line: 0, gen_line: 0 }
 }
 
 #[cfg(test)]

@@ -181,6 +181,11 @@ fn v2_command(home: &Path) -> Command {
     // cargo's homes do: in a fresh HOME every @zig build would start over.
     let zig_cache = std::env::var_os("ZIG_GLOBAL_CACHE_DIR").map(PathBuf::from).or_else(|| std::env::var_os("XDG_CACHE_HOME").map(|x| PathBuf::from(x).join("zig"))).unwrap_or(real_home.join(".cache").join("zig"));
     cmd.env("ZIG_GLOBAL_CACHE_DIR", zig_cache);
+    // Go's build and module caches too: a fresh one builds Go's standard library again (22.5).
+    let go_cache = std::env::var_os("GOCACHE").map(PathBuf::from).or_else(|| std::env::var_os("XDG_CACHE_HOME").map(|x| PathBuf::from(x).join("go-build"))).unwrap_or(real_home.join(".cache").join("go-build"));
+    let go_path = std::env::var_os("GOPATH").and_then(|p| std::env::split_paths(&p).next()).unwrap_or(real_home.join("go"));
+    let go_mods = std::env::var_os("GOMODCACHE").map(PathBuf::from).unwrap_or(go_path.join("pkg").join("mod"));
+    cmd.env("GOCACHE", go_cache).env("GOMODCACHE", go_mods);
     // tests/custom's bridged engines run the scripted adapter; a script that doesn't declare
     // `fake` ignores the variable (22.2, 18.4).
     cmd.env("V2_ENGINE_FAKE", fake_adapter());
@@ -1107,7 +1112,7 @@ fn a_config_error_exits_2_before_anything_runs() {
         ("[engines.py]\nstartup_timeout = \"30s\"\n", "v2.toml: config error: [engines.py] startup_timeout: expected a non-negative number, got string \"30s\""),
         ("[engines.py]\ncomand = \"x\"\n", "v2.toml: config error: unknown key [engines.py] comand (did you mean 'command'?)"),
         ("[project]\nentry = \"app/main.v2\"\n", "v2.toml: config error: unknown section [project]"),
-        ("[engines.js]\nflags = [\"-O2\"]\n", "v2.toml: config error: [engines.js] flags only applies to c, cpp, rust and zig"),
+        ("[engines.js]\nflags = [\"-O2\"]\n", "v2.toml: config error: [engines.js] flags only applies to c, cpp, rust, zig and go"),
         ("[engines.ts]\ncall_timeout = 5\n", "v2.toml: config error: [engines.ts]: ts runs on the js engine; configure [engines.js]"),
     ] {
         let files = [("v2.toml", toml), ("app/main.v2", "print(\"ran\")\n")];
@@ -1901,6 +1906,99 @@ fn an_old_or_missing_zig_is_named() {
     let (code, _, stderr) = run_in_home(&home.0, &["z.v2"], &[("PATH", empty.as_os_str())]);
     assert_eq!(code, Some(3), "{stderr}");
     assert!(stderr.contains("ziglang.org/download"), "{stderr}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn an_old_or_missing_go_is_named() {
+    // 6.3, INTERNALS 7.6, 7.8: a Go below 1.21 is too old, in doctor and at a block; with none, a
+    // block says where to get one.
+    let home = TempHome::new();
+    let bin = home.0.join("fake bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let old = bin.join("go");
+    std::fs::write(&old, "#!/bin/sh\necho 'go version go1.20.14 linux/amd64'\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(home.0.join("g.v2"), "@go g {\n    func one() int64 { return 1 }\n    @export { one }\n}\n@import { one } from g\nprint(one())\n").unwrap();
+    let only_old = [("PATH", bin.as_os_str())];
+    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &only_old);
+    assert_eq!(code, Some(0), "{stderr}");
+    let shown = old.display().to_string();
+    assert_eq!(doctor_rows(&stdout)["go"], ["old", shown.as_str(), "1.20.14", "PATH"], "{stdout}");
+    assert!(stdout.contains("\n  go: too old: found 1.20.14, V2 needs 1.21+; install: "), "{stdout}");
+    let (code, _, stderr) = run_in_home(&home.0, &["g.v2"], &only_old);
+    assert_eq!(code, Some(3), "{stderr}");
+    assert!(stderr.contains("EngineNotFound: engine 'go' (Go) is too old: found 1.20.14, V2 needs 1.21+"), "{stderr}");
+    let empty = home.0.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let (code, _, stderr) = run_in_home(&home.0, &["g.v2"], &[("PATH", empty.as_os_str())]);
+    assert_eq!(code, Some(3), "{stderr}");
+    assert!(stderr.contains("go.dev/dl"), "{stderr}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_go_write_to_a_closed_stdout_ends_the_run_as_v2s_own_does() {
+    // 6.3, INTERNALS 15.4: Go's runtime ends the process with SIGPIPE when a Go write to stdout
+    // finds its reader gone, past V2's exit steps (the run dir stayed behind); the library takes
+    // SIGPIPE itself, so the write fails as V2's own does and the run stops with 141, cleaned up.
+    if !needs("go", "a_go_write_to_a_closed_stdout_ends_the_run_as_v2s_own_does") {
+        return;
+    }
+    let home = TempHome::new();
+    // The shell block makes the run dir, and its line is what the reader waits for.
+    let src = "define_engine(\"sh\", kind: \"run\", command: [\"sh\", \"{file}\"])\n@sh {\n    echo 0\n}\n@go chatty {\n    import \"fmt\"\n    func lines(n int) {\n        for i := 1; i <= n; i++ {\n            fmt.Println(i)\n        }\n    }\n    @export { lines }\n}\n@import { lines } from chatty\nlines(1000000)\nprint(\"not reached\")\n";
+    std::fs::write(home.0.join("chatty.v2"), src).unwrap();
+    let tmp = home.0.join("tmp");
+    let mut cmd = v2_command(&home.0);
+    with_temp(&mut cmd, &tmp);
+    let mut child = cmd.arg("chatty.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut first).unwrap();
+    assert_eq!(first, "0\n");
+    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(120)).unwrap();
+    assert_eq!(out.status.code(), Some(141), "{}", String::from_utf8_lossy(&out.stderr));
+    let left: Vec<_> = std::fs::read_dir(&tmp).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(left.is_empty(), "the run dir stayed: {left:?}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_loop_that_prints_only_from_go_stops_when_stdouts_reader_goes_away() {
+    // 6.3's review, INTERNALS 15.4, 16.7: Go's writes to a closed stdout fail with EPIPE, so the
+    // library's __v2_flush must say so, as C's does, or a loop that prints only from Go runs on.
+    if !needs("go", "a_loop_that_prints_only_from_go_stops_when_stdouts_reader_goes_away") {
+        return;
+    }
+    let home = TempHome::new();
+    let src = "@go loud {\n    import \"fmt\"\n    func line(i int) {\n        fmt.Println(\"go line\", i)\n    }\n    @export { line }\n}\n@import { line } from loud\nlet i = 0\nwhile true {\n    line(i)\n    i += 1\n}\n";
+    std::fs::write(home.0.join("loud.v2"), src).unwrap();
+    let mut child = v2_command(&home.0).arg("loud.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut first).unwrap();
+    assert_eq!(first, "go line 0\n");
+    let start = Instant::now();
+    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(60)).unwrap();
+    assert_eq!(out.status.code(), Some(141), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(start.elapsed() < Duration::from_secs(10), "it stopped only after {:?}", start.elapsed());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_go_block_read_after_the_go_library_is_built_says_so() {
+    // INTERNALS 15.4: the run's Go library holds the Go blocks of the files read by then; one in a
+    // file made during the run can't join it (Go loads once per process).
+    if !needs("go", "a_go_block_read_after_the_go_library_is_built_says_so") {
+        return;
+    }
+    let src = "@go first {\n    func one() int64 { return 1 }\n    @export { one }\n}\n@import { one } from first\nprint(one())\nwrite_file(\"later.v2\", \"@go second {\\n    func two() int64 { return 2 }\\n    @export { two }\\n}\\n@import { two } from second\\n\")\ntry {\n    import \"./later.v2\" as later\n    print(later.two())\n} catch (e) {\n    print(e.type, e.message)\n}\n";
+    let (code, stdout, stderr, _home) = run_with_files(&[("late.v2", src)], &["late.v2"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stdout, "1\nBuildError block 'second' was read after this program's Go library was built, and Go loads once per process: import its file before the first Go block runs\n");
 }
 
 #[cfg(target_os = "linux")]
@@ -5261,8 +5359,8 @@ fn doctor_notes_engine_tables_of_later_versions() {
 fn doctor_prints_the_engine_table() {
     // INTERNALS 19.2: one row per registered engine, in order, the built-in run engines included
     // (R58); exit 0 even when some are missing.
-    // c, cpp, rust and zig: compiled engines on Linux (2.3-2.5, 6.2), where V2 is built.
-    let all: Vec<&str> = if cfg!(target_os = "linux") { vec!["py", "js", "ts", "c", "cpp", "rust", "zig", "lua", "ruby", "go", "java", "cs"] } else { vec!["py", "js", "ts", "lua", "ruby", "go", "java", "zig", "cs"] };
+    // c, cpp, rust, zig and go: compiled engines on Linux (2.3-2.5, 6.2, 6.3), where V2 is built.
+    let all: Vec<&str> = if cfg!(target_os = "linux") { vec!["py", "js", "ts", "c", "cpp", "rust", "zig", "go", "lua", "ruby", "java", "cs"] } else { vec!["py", "js", "ts", "lua", "ruby", "go", "java", "zig", "cs"] };
     let probe: String = all.iter().map(|t| format!("print(engine_available(\"{t}\"))\n")).collect();
     let (code, stdout, stderr, home) = run_with_files(&[("probe.v2", &probe)], &["probe.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -7070,8 +7168,8 @@ fn doctor_without_engines_notes_install_hints() {
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
-        // The compiled engines are Linux's (2.3-2.5, 6.2).
-        if cfg!(target_os = "linux") { "c, cpp, rust, zig, lua, ruby, go, java, cs" } else { "lua, ruby, go, java, zig, cs" },
+        // The compiled engines are Linux's (2.3-2.5, 6.2, 6.3).
+        if cfg!(target_os = "linux") { "c, cpp, rust, zig, go, lua, ruby, java, cs" } else { "lua, ruby, go, java, zig, cs" },
     );
     assert!(stdout.ends_with(&end), "{stdout}");
 }
@@ -7995,7 +8093,7 @@ fn docs_examples_run_as_documented() {
     let skip_text = std::fs::read_to_string(dir.join("skip.txt")).unwrap();
     let skips: Vec<&str> = skip_text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_whitespace().next()).collect();
     let os = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
-    let mut available = engine_availability(&["py", "js", "ts", "c", "cpp", "rust", "zig", "lua"].map(String::from)).unwrap_or_else(|e| panic!("{e}"));
+    let mut available = engine_availability(&["py", "js", "ts", "c", "cpp", "rust", "zig", "go", "lua"].map(String::from)).unwrap_or_else(|e| panic!("{e}"));
     // Off Linux `@lua` is still a run engine (until Phase 5's platform step): the docs' Lua
     // examples are the bridged engine's.
     if !cfg!(target_os = "linux") {
@@ -8015,7 +8113,7 @@ fn docs_examples_run_as_documented() {
         };
         // `@c` (not `@cpp`): a tag is followed by a space, a `{`, a `(` or a `.`.
         let tagged = |t: &str| code.match_indices(&format!("@{t}")).any(|(i, m)| code[i + m.len()..].starts_with([' ', '{', '(', '.']));
-        let needs: Vec<&str> = ["py", "js", "ts", "c", "cpp", "rust", "zig", "lua"].into_iter().filter(|t| tagged(t) || code.contains(&format!(" {t}."))).collect();
+        let needs: Vec<&str> = ["py", "js", "ts", "c", "cpp", "rust", "zig", "go", "lua"].into_iter().filter(|t| tagged(t) || code.contains(&format!(" {t}."))).collect();
         if let Some(t) = needs.iter().find(|t| !available[**t]) {
             if required.split(',').any(|r| r.trim() == *t) {
                 failures.push(format!("{key}: engine {t} not available, and V2_TEST_REQUIRE requires it"));

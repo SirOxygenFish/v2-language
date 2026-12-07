@@ -22,7 +22,7 @@ const MAX_DEPTH: u32 = 256;
 const MAX_LINKS: u32 = 10_000;
 
 /// The fixed compiled tags: no block args, exports by name only (4.5, 15.2).
-pub const COMPILED_TAGS: &[&str] = &["c", "cpp", "cxx", "rust", "rs", "zig"];
+pub const COMPILED_TAGS: &[&str] = &["c", "cpp", "cxx", "rust", "rs", "zig", "go"];
 
 pub fn parse_program(sm: &SourceMap, toks: Vec<Token>) -> Result<Vec<Stmt>, Diag> {
     let mut p = Parser { sm, toks, pos: 0, depth: 0, links: 0, peak: 0 };

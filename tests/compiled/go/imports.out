@@ -1,0 +1,2 @@
+49 2.5
+ForeignError: StatisticsError: mean requires at least one data point

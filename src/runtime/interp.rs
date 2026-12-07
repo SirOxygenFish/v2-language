@@ -504,6 +504,17 @@ impl Interp {
     // -- errors ---------------------------------------------------------------------------------
 
     /// Fill in the location and trace of an error the first time it is raised (5.9).
+    /// The files parsed at startup and not imported yet (6.1 step 2), for 15.4's Go library.
+    pub(crate) fn parsed_programs(&self) -> Vec<(FileId, Rc<Vec<Stmt>>)> {
+        self.parsed
+            .values()
+            .filter_map(|p| match p {
+                Parsed::Ok { file, program } => Some((*file, program.clone())),
+                Parsed::Failed(_) => None,
+            })
+            .collect()
+    }
+
     pub fn raise(&self, flow: Flow, span: Span) -> Flow {
         if let Flow::Error(e) = &flow {
             if e.span.get().is_none() {

@@ -318,6 +318,22 @@ fn compiled_builtins() -> Vec<EngineSpec> {
         protocol_fds: false,
         custom: None,
     },
+    EngineSpec {
+        id: "go".into(),
+        kind: EngineKind::Compiled,
+        ext: None,
+        language: "Go".into(),
+        aliases: Vec::new(),
+        session_of: None,
+        candidates: vec![strs(&["go"])],
+        fixed_args: Vec::new(),
+        env: Vec::new(),
+        // `GOTOOLCHAIN=local` and fast calls from C threads (15.7).
+        min_version: Some(Version(1, 21, 0)),
+        probe: Some((strs(&["version"]), VersionPattern::Generic)),
+        protocol_fds: false,
+        custom: None,
+    },
     ]
 }
 
@@ -350,8 +366,9 @@ fn run_builtins() -> Vec<EngineSpec> {
         RunRow { id: "cs", language: "C#", aliases: &["csharp"], candidates: vec![strs(&["dotnet"])], fixed_args: strs(&["run", "{file}"]), ext: "cs", probe: generic(&["--version"]), min_version: Some(Version(10, 0, 0)) },
     ];
     rows.into_iter()
-        // Linux has the bridged lua (`lua_builtin`) and the compiled zig (`compiled_builtins`).
-        .filter(|r| !(matches!(r.id, "lua" | "zig") && cfg!(target_os = "linux")))
+        // Linux has the bridged lua (`lua_builtin`) and the compiled zig and go
+        // (`compiled_builtins`).
+        .filter(|r| !(matches!(r.id, "lua" | "zig" | "go") && cfg!(target_os = "linux")))
         .map(|r| EngineSpec {
             id: r.id.into(),
             kind: EngineKind::Run,
@@ -599,6 +616,11 @@ pub fn install_hint(id: &str) -> String {
             (Family::Dnf, sudo) => format!("{sudo}dnf install zig (or https://ziglang.org/download/)"),
             _ => "https://ziglang.org/download/ (unpack it and put its folder on PATH; Arch: pacman -S zig)".into(),
         },
+        // Debian's and Ubuntu 22.04's golang-go are older than 1.21; Fedora's is current (6.3).
+        ("go", _) if cfg!(target_os = "linux") => match this_linux() {
+            (Family::Dnf, sudo) => format!("{sudo}dnf install golang (or https://go.dev/dl/)"),
+            _ => "https://go.dev/dl/ (unpack it and put its bin folder on PATH; Arch: pacman -S go)".into(),
+        },
         // Only Linux has the Lua worker until Phase 5's platform step (7.2).
         ("lua", _) => {
             let (family, sudo) = this_linux();
@@ -771,8 +793,8 @@ mod tests {
     fn builtin_rows() {
         let specs = builtins();
         let ids: Vec<&str> = specs.iter().map(|s| &*s.id).collect();
-        // The compiled engines are Linux's (2.3-2.5, 6.2).
-        let want: &[&str] = if cfg!(target_os = "linux") { &["py", "js", "ts", "c", "cpp", "rust", "zig", "lua", "ruby", "go", "java", "cs"] } else { &["py", "js", "ts", "lua", "ruby", "go", "java", "zig", "cs"] };
+        // The compiled engines are Linux's (2.3-2.5, 6.2, 6.3).
+        let want: &[&str] = if cfg!(target_os = "linux") { &["py", "js", "ts", "c", "cpp", "rust", "zig", "go", "lua", "ruby", "java", "cs"] } else { &["py", "js", "ts", "lua", "ruby", "go", "java", "zig", "cs"] };
         assert_eq!(ids, want);
         // 7.2's Run rows: each one's temp-file extension and `{file}` in its fixed args.
         for s in specs.iter().filter(|s| s.kind == EngineKind::Run) {

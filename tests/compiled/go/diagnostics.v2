@@ -1,0 +1,51 @@
+// requires: go
+// INTERNALS 15.7 for Go: an error in the body is at its .v2 line and column, in a library and in
+// a program; a require line V2 can't read is at its line; a clash with a generated wrapper (an
+// inner import's name taken by the block's own function) names the wrapper.
+try {
+    @go bad {
+        func f() int64 {
+            x := int64(1)
+            return x + not_declared
+        }
+        @export { f }
+    }
+} catch (e) {
+    let d = e.data.diagnostics[0]
+    print(e.type, e.message, e.line, d.line, d.col, d.severity)
+}
+try {
+    @go {
+        import "fmt"
+        fmt.Println(undefined_name)
+    }
+} catch (e) {
+    print(e.type, e.line, e.data.diagnostics[0].col)
+}
+try {
+    @go req {
+        // require: github.com/google/uuid
+        func f() int64 { return 1 }
+        @export { f }
+    }
+} catch (e) {
+    print(e.type, e.message, e.line)
+}
+func f() {
+    return 1
+}
+try {
+    @go r {
+        @import { f } from v2
+        func f() int64 {
+            return 1
+        }
+        func g() int64 {
+            return 2
+        }
+        @export { g }
+    }
+} catch (e) {
+    let wrapper = e.data.diagnostics.filter(func(d) => d.message.starts_with("in generated wrapper for 'f': "))
+    print(e.type, len(wrapper))
+}

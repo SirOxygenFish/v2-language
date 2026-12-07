@@ -2684,8 +2684,8 @@ mod tests {
         let nf = resolve_with(&cfg, &lookup(&[&d], None), &p, &mut ProbeCache::off(), "ruby").unwrap_err();
         assert_eq!(nf.status, Status::Broken);
         // Missing on PATH: no install line for a run engine (7.8's rows are the others').
-        let nf = resolve_with(&Config::default(), &lookup(&[&d], None), &p, &mut ProbeCache::off(), "go").unwrap_err();
-        assert_eq!(nf.message, "engine 'go' (Go) not found\ntried: go on PATH\nor set [engines.go] command in v2.toml, or V2_ENGINE_GO");
+        let nf = resolve_with(&Config::default(), &lookup(&[&d], None), &p, &mut ProbeCache::off(), "java").unwrap_err();
+        assert_eq!(nf.message, "engine 'java' (Java) not found\ntried: java on PATH\nor set [engines.java] command in v2.toml, or V2_ENGINE_JAVA");
     }
 
     #[test]

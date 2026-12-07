@@ -1,0 +1,55 @@
+// requires: go
+// DOCS 11.2 for Go: a last `error` result is a ForeignError named by the error's Go type (one of
+// the block's own without V2's package name); a panic is a catchable ForeignError, and the
+// library keeps working.
+@go errs {
+    import (
+        "errors"
+        "fmt"
+        "os"
+        "strconv"
+    )
+
+    type Odd struct{ N int }
+
+    func (o *Odd) Error() string { return fmt.Sprintf("%d is odd", o.N) }
+
+    func div(a, b int64) (int64, error) {
+        if b == 0 {
+            return 0, errors.New("division by zero")
+        }
+        return a / b, nil
+    }
+    func open(path string) error {
+        _, err := os.Open(path)
+        return err
+    }
+    func even(n int) (string, error) {
+        if n%2 == 1 {
+            return "", &Odd{n}
+        }
+        return strconv.Itoa(n) + " is even", nil
+    }
+    func boom(xs []int64) int64 {
+        return xs[5]
+    }
+    func custom() int64 {
+        panic(fmt.Sprintf("custom %d", 42))
+    }
+    @export { div, open, even, boom, custom }
+}
+@import { div, open, even, boom, custom } from errs
+print(div(7, 2), even(4), open("errors.v2"))
+func show(f) {
+    try {
+        f()
+    } catch (e) {
+        print(e.type, e.lang, e.foreign_type, e.message)
+    }
+}
+show(func() => div(1, 0))
+show(func() => open("/no/such/file"))
+show(func() => even(3))
+show(func() => boom([1, 2]))
+show(func() => custom())
+print(div(9, 3))

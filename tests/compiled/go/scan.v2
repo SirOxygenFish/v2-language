@@ -1,0 +1,15 @@
+// requires: go
+// INTERNALS 3.8 for Go: braces in raw strings (across lines), strings, runes and comments don't
+// end the block.
+@go s {
+    /* a } in a block comment */
+    var raw = `{ raw }
+    } across lines {`
+    var str = "}{"
+    var r = '}'
+    // }
+    func n() int64 { return int64(len(raw) + len(str)) + int64(r) }
+    @export { n }
+}
+@import { n } from s
+print(n())

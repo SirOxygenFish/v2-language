@@ -1,0 +1,30 @@
+// requires: go
+// INTERNALS 15.4: every Go block of the program is one library, this file's and an imported
+// file's, each in its own package (the same name in two blocks doesn't clash, and each keeps its
+// own package variables); a block that doesn't compile fails alone, when it is reached.
+import "./fixtures/group_lib.v2" as lib
+@go good {
+    import "fmt"
+    var n int64
+    func hello(name string) string {
+        n++
+        return fmt.Sprintf("hello, %s (%d)", name, n)
+    }
+    func same() string { return "good" }
+    @export { hello, same }
+}
+@go bad {
+    func broken() int64 {
+        return not_declared_here
+    }
+    @export { broken }
+}
+@import { hello, same } from good
+print(hello("go"), lib.triple(14), same(), lib.same())
+try {
+    @import { broken } from bad
+    print(broken())
+} catch (e) {
+    print(e.type, e.message, e.line)
+}
+print(hello("again"), lib.count(), lib.count())

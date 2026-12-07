@@ -8,8 +8,8 @@
 
 Built in this version: the host language, `@py`, `@js` and `@ts` blocks, `@export`/`@import` across
 them, Python and npm packages, handles, callbacks, errors across languages, the run engines
-(`@ruby`, `@go`, `@java`, `@cs`), custom engines, `extern` for native libraries, and on
-Linux Lua blocks (`@lua`) and C, C++, Rust and Zig blocks (`@c`, `@cpp`, `@rust`, `@zig`), calling other
+(`@ruby`, `@java`, `@cs`), custom engines, `extern` for native libraries, and on
+Linux Lua blocks (`@lua`) and C, C++, Rust, Zig and Go blocks (`@c`, `@cpp`, `@rust`, `@zig`, `@go`), calling other
 languages too. Not built yet: those on Windows and macOS (compiled tags raise `EngineUnknown`
 there, and `@lua` is a run engine there).
 
@@ -315,7 +315,7 @@ print(@lua(xs: [1, 2, 3]) { #xs })    // 3
 
 ## Run engines and custom engines
 
-- Built-in run engines: `ruby`, `go` (`go run`), `java`, `cs` (`dotnet run`), and
+- Built-in run engines: `ruby`, `java`, `cs` (`dotnet run`), and
   `lua` off Linux. A run block is written to a temp file and run; its output prints, or is the block's value;
   args arrive as environment variables `V2_ARG_<name>` (lists and dicts as JSON); a non-zero exit
   is `EngineExitError` with `e.data.stderr`. No `@export`/`@import` in run blocks.
@@ -326,7 +326,7 @@ print(@lua(xs: [1, 2, 3]) { #xs })    // 3
   command contains `{file}`. A `bridged` engine is an adapter that speaks VEP/1 (INTERNALS.md ch.
   9-10, 17; checked with `examples/vep_check.rs`) and supports `@export`/`@import`.
 
-## Compiled blocks: C, C++, Rust and Zig (`@c`, `@cpp`, `@rust`, `@zig`, Linux)
+## Compiled blocks: C, C++, Rust, Zig and Go (`@c`, `@cpp`, `@rust`, `@zig`, `@go`, Linux)
 
 ```v2
 @c fastmath {
@@ -372,11 +372,19 @@ print(answer)                                // 42
   error is a `ForeignError` (`lang` `"zig"`, `foreign_type` `"error"`, message the error's name).
   A panic can't be caught: V2 prints it and exits 1. Write Zig for the `zig` you have (0.14+);
   its standard library changes between versions.
+- Go exports (Go 1.21+, cgo) take `int`, `int8`…`uint64`, `uintptr`, `byte`, `rune`, `float32`,
+  `float64`, `bool`, `string`, lists as `[]T` (copied back), dicts as the block's struct types and
+  `*S` (copied back), callbacks as `func(int64) int64`, and return those or nothing, plus a last
+  `error` (a `ForeignError` with the error's Go type as `foreign_type`); a panic is a catchable
+  `ForeignError` (`"panic"`). Every Go block with `@export` of a program builds into one library
+  (Go's runtime loads once per process), a package per block. `// require: module version` lines
+  name Go modules.
 - `@import { mean } from py.statistics` inside a compiled block (one with `@export`) makes a
   function taking the arguments as a JSON array and returning JSON text: in C `const char*
   mean(const char* args_json)` (C and C++; NULL on error; `v2_last_error()` says why; the result is valid
   until the next call into V2), in Rust `fn mean(args_json: &str) -> Result<String, String>`, in
-  Zig `fn mean(args_json: [:0]const u8) error{V2}![:0]const u8` (`v2.lastError()` says why). It
+  Zig `fn mean(args_json: [:0]const u8) error{V2}![:0]const u8` (`v2.lastError()` says why), in
+  Go `func mean(argsJSON string) (string, error)`. It
   works from the thread V2 called the block on, while that call runs; `from v2` reaches V2's own
   functions.
 - Without `@export` it is a program: its output prints, or is the block's value. Without `main`,

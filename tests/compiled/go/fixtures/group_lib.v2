@@ -1,0 +1,11 @@
+@go other {
+    var n int64
+    func triple(x int64) int64 { return x * 3 }
+    func same() string { return "other" }
+    func count() int64 {
+        n++
+        return n
+    }
+    @export { triple, same, count }
+}
+@import { triple, same, count } from other

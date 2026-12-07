@@ -1,0 +1,13 @@
+1
+'m' was left out of @export { * } in block 'sig': parameter 1 has unsupported type map[string]int
+'v' was left out of @export { * } in block 'sig': parameter 1 has unsupported type ...int
+'two' was left out of @export { * } in block 'sig': it returns 2 values; return one (and an error)
+'gen' was left out of @export { * } in block 'sig': its signature cannot be read
+'ss' was left out of @export { * } in block 'sig': parameter 1 has unsupported type []string
+'ptr' was left out of @export { * } in block 'sig': parameter 1 has unsupported type *int
+'cb' was left out of @export { * } in block 'sig': parameter 1: a callback's parameter type string isn't a number or bool
+'iface' was left out of @export { * } in block 'sig': parameter 1 has unsupported type any
+'main' was left out of @export { * } in block 'sig': it is main
+block 'sig' has no top-level function 'init'
+block 'sig' has no top-level function 'Method'
+BuildError 'm' can't be exported: parameter 1 has unsupported type map[string]int — write a wrapper with a plain signature

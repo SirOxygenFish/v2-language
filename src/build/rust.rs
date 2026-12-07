@@ -1003,7 +1003,7 @@ pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Genera
     if exports.iter().any(|(_, s)| s.ret_slice) {
         gen.push_str(FREE_BYTES);
     }
-    Generated { source: format!("{body}{nl}{gen}"), header: None, prelude: gen.clone(), shim_lines, import_lines, file: "lib.rs", body_line: 1, gen_line: body_lines + 1 }
+    Generated { source: format!("{body}{nl}{gen}"), header: None, extra: Vec::new(), prelude: gen.clone(), shim_lines, import_lines, file: "lib.rs", body_line: 1, gen_line: body_lines + 1 }
 }
 
 /// Program mode (15.5): a body with `fn main` as it is; one without, inside `fn main() { … }`,
@@ -1011,10 +1011,10 @@ pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Genera
 pub fn program(body: &str, has_main: bool) -> Generated {
     let nl = if body.ends_with('\n') || body.is_empty() { "" } else { "\n" };
     if has_main {
-        return Generated { source: format!("{body}{nl}"), header: None, prelude: String::new(), shim_lines: Vec::new(), import_lines: Vec::new(), file: "main.rs", body_line: 1, gen_line: 0 };
+        return Generated { source: format!("{body}{nl}"), header: None, extra: Vec::new(), prelude: String::new(), shim_lines: Vec::new(), import_lines: Vec::new(), file: "main.rs", body_line: 1, gen_line: 0 };
     }
     let (head, tail) = ("fn main() {\n", "}\n");
-    Generated { source: format!("{head}{body}{nl}{tail}"), header: None, prelude: format!("{head}\u{0}{tail}"), shim_lines: Vec::new(), import_lines: Vec::new(), file: "main.rs", body_line: 2, gen_line: 0 }
+    Generated { source: format!("{head}{body}{nl}{tail}"), header: None, extra: Vec::new(), prelude: format!("{head}\u{0}{tail}"), shim_lines: Vec::new(), import_lines: Vec::new(), file: "main.rs", body_line: 2, gen_line: 0 }
 }
 
 #[cfg(test)]

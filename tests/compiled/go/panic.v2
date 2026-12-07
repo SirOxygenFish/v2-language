@@ -1,0 +1,15 @@
+// requires: go
+// exit: 1
+// stderr: panic.v2:9:9: ForeignError: panic: runtime error: index out of range [5] with length 1
+// stderr: at boom (panic.v2:9, in @go p)
+// INTERNALS 15.4: an uncaught Go panic is reported at the body line it happened on, with the
+// function's frame.
+@go p {
+    func boom(xs []int64) int64 {
+        return xs[5]
+    }
+    @export { boom }
+}
+@import { boom } from p
+print("before")
+print(boom([1]))

@@ -898,7 +898,7 @@ pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Genera
     if !declares(&tokenize(body), "panic") {
         gen.push_str(LIBRARY_PANIC);
     }
-    Generated { source: format!("{body}{nl}{gen}"), header: None, prelude: gen.clone(), shim_lines, import_lines, file: "unit.zig", body_line: 1, gen_line: body_lines + 1 }
+    Generated { source: format!("{body}{nl}{gen}"), header: None, extra: Vec::new(), prelude: gen.clone(), shim_lines, import_lines, file: "unit.zig", body_line: 1, gen_line: body_lines + 1 }
 }
 
 /// Program mode (15.5): a body with `main` as it is, one without inside `pub fn main() !void`;
@@ -921,7 +921,7 @@ pub fn program(body: &str, has_main: bool) -> Generated {
     let (head, tail) = if has_main { ("", "") } else { ("pub fn main() !void {\n", "}\n") };
     let body_line = if has_main { 1 } else { 2 };
     let gen_line = if gen.is_empty() { 0 } else { body_line + body.lines().count() as u32 + u32::from(!has_main) };
-    Generated { source: format!("{head}{body}{nl}{tail}{gen}"), header: None, prelude: format!("{head}\u{0}{tail}\u{0}{gen}"), shim_lines: Vec::new(), import_lines: Vec::new(), file: "unit.zig", body_line, gen_line }
+    Generated { source: format!("{head}{body}{nl}{tail}{gen}"), header: None, extra: Vec::new(), prelude: format!("{head}\u{0}{tail}\u{0}{gen}"), shim_lines: Vec::new(), import_lines: Vec::new(), file: "unit.zig", body_line, gen_line }
 }
 
 #[cfg(test)]

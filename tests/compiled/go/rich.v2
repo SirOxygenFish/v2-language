@@ -1,0 +1,75 @@
+// requires: go
+// DOCS 11.2 for Go: lists as slices (copied back), dicts as the block's structs by value and by
+// pointer, a slice and a struct as results, callbacks.
+@go rich {
+    type Pt struct {
+        X, Y float64
+        Tag  [2]uint8
+    }
+    type Box struct {
+        Min, Max Pt
+        N        int32
+    }
+    func total(xs []int64) int64 {
+        var s int64
+        for _, x := range xs {
+            s += x
+        }
+        return s
+    }
+    func double(xs []float64) {
+        for i := range xs {
+            xs[i] *= 2
+        }
+    }
+    func evens(n int) []int64 {
+        out := []int64{}
+        for i := 0; i < n; i += 2 {
+            out = append(out, int64(i))
+        }
+        return out
+    }
+    func norm(p Pt) float64 { return p.X*p.X + p.Y*p.Y }
+    func move(p *Pt, dx float64) {
+        p.X += dx
+        p.Tag[1] = 9
+    }
+    func origin() Pt { return Pt{X: 1.5, Y: -2, Tag: [2]uint8{3, 4}} }
+    func width(b Box) float64 { return b.Max.X - b.Min.X }
+    func pts(n int) []Pt {
+        out := make([]Pt, n)
+        for i := range out {
+            out[i].X = float64(i)
+        }
+        return out
+    }
+    func apply(f func(int64) int64, x int64) int64 { return f(x) + 1 }
+    func either(f func(a, b int64, flag bool) bool) bool { return f(1, 2, true) }
+    func flags(xs []bool) int {
+        n := 0
+        for _, x := range xs {
+            if x {
+                n++
+            }
+        }
+        return n
+    }
+    @export { total, double, evens, norm, move, origin, width, pts, apply, either, flags }
+}
+@import { total, double, evens, norm, move, origin, width, pts, apply, either, flags } from rich
+print(total([1, 2, 3]), total([]))
+let xs = [1.0, 2.5]
+double(xs)
+print(xs, evens(7), evens(0))
+print(norm({X: 3.0, Y: 4.0, Tag: [0, 0]}))
+let p = {X: 1.0, Y: 2.0, Tag: [1, 2]}
+move(p, 0.5)
+print(p, origin())
+print(width({Min: {X: 1.0, Y: 0.0, Tag: [0, 0]}, Max: {X: 4.5, Y: 0.0, Tag: [0, 0]}, N: 2}))
+print(pts(2))
+print(apply(func(n) => n * 10, 4), either(func(a, b, flag) => flag && a < b), flags([true, false, true]))
+try {
+    norm({X: 1.0})
+} catch (e) {
+    print(e.type + ": " + e.message)
+}

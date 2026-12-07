@@ -157,6 +157,16 @@ fn may_wait(b: &EngineBlock) -> bool {
     b.directives.exports.is_some() && b.args.is_empty() && !b.directives.imports.iter().any(|i| matches!(i.selector, Selector::V2 { .. }))
 }
 
+/// Every block of a program, nested ones too, in source order (15.4: the run's Go library is
+/// built from the Go blocks of the files read at startup, started or not).
+pub fn every_block(program: &[Stmt]) -> Vec<Rc<EngineBlock>> {
+    let mut walk = Walk::default();
+    stmts(program, &mut walk);
+    let mut bodies = walk.bodies;
+    bodies.sort_by_key(|b| b.unit_id.offset);
+    bodies
+}
+
 /// What the walk over a file's tree collects: every block, and how each name is used, by text
 /// (13.4). Ignoring shadowing only makes an `@import` run at its statement.
 #[derive(Default)]

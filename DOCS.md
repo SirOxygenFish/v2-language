@@ -1162,7 +1162,7 @@ mean the same thing: `@python stats` and `@py stats` are the same block kind.
 
 ## 5. Engines
 
-An **engine** is what runs one language. V2 ships eight built-in engines that share functions with
+An **engine** is what runs one language. V2 ships nine built-in engines that share functions with
 `@export` / `@import`, plus the [built-in run engines](#built-in-run-engines) below.
 
 | Tag (aliases)          | Language   | Needs                                  | Kind        |
@@ -1175,6 +1175,7 @@ An **engine** is what runs one language. V2 ships eight built-in engines that sh
 | `cpp` (`cxx`)          | C++        | MSVC `cl` on Windows; g++ or clang++   | compiled    |
 | `rust` (`rs`)          | Rust       | rustc (stable)                         | compiled    |
 | `zig`                  | Zig        | Zig 0.14+                              | compiled    |
+| `go`                   | Go         | Go 1.21+                               | compiled    |
 
 Interpreted engines run in a **worker process** that starts the first time your program needs
 that language and stays until your program ends, so everything in it survives. Compiled engines
@@ -1357,16 +1358,17 @@ print(@lua(xs: [1, 2, 3]) { #xs })       // 3
   "ParseError", message = "bad input"})` names the type, and the table's other plain fields are
   `e.data`.
 
-### C — `@c`, C++ — `@cpp`, Rust — `@rust`, Zig — `@zig`
+### C — `@c`, C++ — `@cpp`, Rust — `@rust`, Zig — `@zig`, Go — `@go`
 
-> **Partly built** (ROADMAP Phase 2): `@c`, `@cpp`, `@rust` and `@zig` work on Linux. On Windows and
+> **Partly built** (ROADMAP Phase 2): `@c`, `@cpp`, `@rust`, `@zig` and `@go` work on Linux. On Windows and
 > macOS they raise `EngineUnknown` for now (`unknown engine '@cpp': C++ blocks aren't in this
 > version of V2 yet`).
 
 - On Linux and macOS, found as `cc`/`gcc`/`clang` (C) and `c++`/`g++`/`clang++` (C++). On
   Windows, C and C++ use MSVC `cl` only (found even outside a Developer Prompt, through the Visual
   Studio installer). Rust is `rustc`; on Windows it needs the same Visual Studio Build Tools.
-  Zig is `zig`. Override with `[engines.c] command`, add flags with `[engines.c] flags`.
+  Zig is `zig`, Go is `go` (with cgo, so it needs a C compiler too). Override with
+  `[engines.c] command`, add flags with `[engines.c] flags`.
 - Standards: C11, C++17, Rust edition 2021. Zig changes its language and standard library
   between versions: write a Zig block for the `zig` you have.
 - See [chapter 11](#11-compiled-blocks) for how compiled blocks work.
@@ -1382,7 +1384,6 @@ printed, or the block's value as a `str`; args as `V2_ARG_<name>` variables; no 
 | ---------------------- | ------------------------------- | ------ | --------------------------- |
 | `lua` (not on Linux)   | `lua {file}`                    | `.lua` | Lua (`lua` or `lua5.4`)     |
 | `ruby`                 | `ruby {file}`                   | `.rb`  | Ruby                        |
-| `go`                   | `go run {file}`                 | `.go`  | Go                          |
 | `java`                 | `java {file}`                   | `.java`| Java 11+                    |
 | `cs` (`csharp`)        | `dotnet run {file}`             | `.cs`  | .NET 10+                    |
 
@@ -1964,11 +1965,11 @@ missing engine is an error.
 
 ## 11. Compiled blocks
 
-> **Partly built** (ROADMAP Phase 2): C, C++, Rust and Zig blocks (`@c`, `@cpp`, `@rust`, `@zig`)
-> work on Linux, with the build cache, `v2 cache clean` and calls into other languages (11.6). On Windows
+> **Partly built** (ROADMAP Phase 2): C, C++, Rust, Zig and Go blocks (`@c`, `@cpp`, `@rust`,
+> `@zig`, `@go`) work on Linux, with the build cache, `v2 cache clean` and calls into other languages (11.6). On Windows
 > and macOS they raise `EngineUnknown` for now.
 
-A compiled block (C, C++, Rust or Zig) is built into a native library the first time it is
+A compiled block (C, C++, Rust, Zig or Go) is built into a native library the first time it is
 needed, cached, loaded into the V2 process and called directly — no worker process, no per-call overhead beyond converting
 arguments.
 
@@ -2009,21 +2010,31 @@ arguments.
     @export { mean }
 }
 
+@go loud {
+    import "strings"
+    func shout(s string) string {
+        return strings.ToUpper(s) + "!"
+    }
+    @export { shout }
+}
+
 @import { hypot3 } from fastmath
 @import { reversed } from words
 @import { count_primes } from primes
 @import { mean } from stats
+@import { shout } from loud
 
 print(hypot3(1, 2, 2))          // 3.0
 print(reversed("stressed"))     // desserts
 print(count_primes(100000))     // 9592
 print(mean([1.0, 2.0, 4.5]))    // 2.5
+print(shout("hi"))              // HI!
 ```
 
 You don't write `extern "C"`, `#[no_mangle]`, `__declspec(dllexport)`, Zig's `export` or any other
 export boilerplate: V2 generates a small C-compatible wrapper for each exported function. The
-wrapper also catches Rust panics, C++ exceptions and Zig errors and turns them into a
-`ForeignError` instead of crashing your program.
+wrapper also catches Rust panics, C++ exceptions, Zig errors and Go errors and panics and turns
+them into a `ForeignError` instead of crashing your program.
 
 **Files next to the script.** The `.v2` file's folder is an include directory for C and C++, so
 `#include "helpers.h"` finds a header there, and native libraries the block links against are
@@ -2035,18 +2046,18 @@ its own or right after `-I`, `-L`, `/I` or `/LIBPATH:` — is relative to the fo
 
 V2 reads each exported function's signature from the source. Supported types:
 
-| Kind      | C / C++                                                   | Rust                      | Zig                       | V2 value |
-| --------- | --------------------------------------------------------- | ------------------------- | ------------------------- | -------- |
-| integers  | `char`, `short`, `int`, `long`, `long long`, `unsigned …`, `int8_t`…`uint64_t`, `size_t` | `i8`…`i64`, `u8`…`u64`, `isize`, `usize` | `i8`…`i64`, `u8`…`u64`, `isize`, `usize`, `c_int`, `c_long`, … | `int` |
-| floats    | `float`, `double`                                         | `f32`, `f64`              | `f32`, `f64`              | `float` (an `int` argument is converted) |
-| bool      | `bool`                                                    | `bool`                    | `bool`                    | `bool`   |
-| text in   | `const char*`, `std::string`                              | `&str`, `String`          | `[]const u8`              | `str`    |
-| text out  | `const char*`, `char*`, `std::string`                     | `String`                  | `[]const u8`              | `str`    |
-| nothing   | `void`                                                    | `()` / no return type     | `void`                    | `null`   |
-| lists     | a pointer to a number, `bool`, pointer or struct (`double* xs`, `const int* xs`) | `&[T]`, `&mut [T]`, `Vec<T>` | `[]const T`, `[]T`  | `list` |
-| dicts     | a struct, by value or by pointer                          | a `#[repr(C)]` struct `S`, `&S`, `&mut S` | an `extern struct` `S`, `*const S`, `*S` | `dict` |
-| callbacks | a function pointer (`int (*f)(int)`)                      | `extern "C" fn(i64) -> i64` | `*const fn (i64) callconv(.c) i64` | function |
-| pointers  | any other pointer (`void*`, `FILE*`)                      | —                         | —                         | native pointer |
+| Kind      | C / C++                                                   | Rust                      | Zig                       | Go                        | V2 value |
+| --------- | --------------------------------------------------------- | ------------------------- | ------------------------- | ------------------------- | -------- |
+| integers  | `char`, `short`, `int`, `long`, `long long`, `unsigned …`, `int8_t`…`uint64_t`, `size_t` | `i8`…`i64`, `u8`…`u64`, `isize`, `usize` | `i8`…`i64`, `u8`…`u64`, `isize`, `usize`, `c_int`, `c_long`, … | `int`, `int8`…`int64`, `uint`…`uint64`, `uintptr`, `byte`, `rune` | `int` |
+| floats    | `float`, `double`                                         | `f32`, `f64`              | `f32`, `f64`              | `float32`, `float64`      | `float` (an `int` argument is converted) |
+| bool      | `bool`                                                    | `bool`                    | `bool`                    | `bool`                    | `bool`   |
+| text in   | `const char*`, `std::string`                              | `&str`, `String`          | `[]const u8`              | `string`                  | `str`    |
+| text out  | `const char*`, `char*`, `std::string`                     | `String`                  | `[]const u8`              | `string`                  | `str`    |
+| nothing   | `void`                                                    | `()` / no return type     | `void`                    | no result                 | `null`   |
+| lists     | a pointer to a number, `bool`, pointer or struct (`double* xs`, `const int* xs`) | `&[T]`, `&mut [T]`, `Vec<T>` | `[]const T`, `[]T`  | `[]T`                     | `list` |
+| dicts     | a struct, by value or by pointer                          | a `#[repr(C)]` struct `S`, `&S`, `&mut S` | an `extern struct` `S`, `*const S`, `*S` | a struct type `S`, `*S` | `dict` |
+| callbacks | a function pointer (`int (*f)(int)`)                      | `extern "C" fn(i64) -> i64` | `*const fn (i64) callconv(.c) i64` | `func(int64) int64`   | function |
+| pointers  | any other pointer (`void*`, `FILE*`)                      | —                         | —                         | —                         | native pointer |
 
 Lists, dicts and callbacks work as they do for `extern` ([12.1](#121-structs)-[12.3](#123-callbacks)):
 
@@ -2073,18 +2084,24 @@ print(apply(func(n) => n * n, 7))                 // 49
 
 - A list or a dict is copied in for the call, and the function's changes are copied back after
   it, unless the pointer is `const` (in Rust: `&mut` copies back, `&` and `Vec<T>` don't; in Zig:
-  `[]T` and `*S` copy back, `[]const T` and `*const S` don't).
+  `[]T` and `*S` copy back, `[]const T` and `*const S` don't; in Go: `[]T` and `*S` copy back,
+  `S` doesn't).
 - C and C++ read the structs, typedefs and enums the block defines above the function, as
   `extern` reads them (unions, bitfields and packed layouts are refused, and so is a type
   defined one way under `#if` and another under `#else`). Rust takes structs marked
   `#[repr(C)]` (not `packed` or `align`), whose fields are numbers, `bool`, arrays `[T; N]` or
   such structs. Zig takes `extern struct`s whose fields are numbers, `bool`, arrays `[N]T` or such
-  structs.
-- Results: a struct comes back as a dict, a Rust `Vec<T>` or a Zig slice as a list, a C pointer to
-  a type V2 knows as a typed pointer ([12.2](#122-pointers-out-parameters-and-arrays)), any other
+  structs; Go, the block's struct types whose fields are numbers, `bool`, arrays `[N]T` or such
+  structs (no embedded fields).
+- Results: a struct comes back as a dict, a Rust `Vec<T>` or a Zig or Go slice as a list, a C
+  pointer to a type V2 knows as a typed pointer ([12.2](#122-pointers-out-parameters-and-arrays)), any other
   as a native pointer.
 - A Zig function may return an error union (`!T`, `E!T`): an error comes back as a `ForeignError`
   whose `foreign_type` is `"error"` and whose message is the error's name (`DivisionByZero`).
+- A Go function may return an `error` last (`(T, error)` or `error`): a non-nil one comes back as a
+  `ForeignError` whose `foreign_type` is its Go type (`*errors.errorString`, `*fs.PathError`) and
+  whose message is `err.Error()`. A panic comes back as a `ForeignError` too (`foreign_type`
+  `"panic"`), at its line, and the library keeps working.
 - A V2 function passed as a callback stays valid for the rest of the run, as in
   [12.3](#123-callbacks).
 
@@ -2149,18 +2166,25 @@ calls it.
 
 **Who frees returned strings:** a returned `const char*` must point to memory that stays valid
 (a literal or a static buffer); V2 copies it. A returned `char*` must come from `malloc`; V2
-copies it and frees it. A Rust `String` or C++ `std::string` is handled for you. A Zig slice
-(text or a list) is copied and never freed: return a literal, static data or memory you keep.
+copies it and frees it. A Rust `String`, a C++ `std::string` and Go's strings and slices are
+handled for you. A Zig slice (text or a list) is copied and never freed: return a literal, static
+data or memory you keep.
 
 **`null` and named arguments:** a `const char*` parameter accepts `null` (passed as `NULL`), and
 so does a C pointer; `std::string`, `&str`, `String`, Rust slices, `Vec` and references don't,
-nor do Zig's slices and pointers (`MarshalError`). Native functions take
+nor do Zig's and Go's (`MarshalError`). Native functions take
 positional arguments only — named arguments are an `ArityError`.
 
 ### 11.3 State
 
-The library stays loaded until the program ends, so `static` variables, Rust `static`s and
-Zig's top-level `var`s keep their values between calls.
+The library stays loaded until the program ends, so `static` variables, Rust `static`s, Zig's
+top-level `var`s and Go's package variables keep their values between calls.
+
+**Go: one library per program.** Go can't load two of its runtimes into one process, so the
+first time a Go block with `@export` is needed, V2 builds every such block of the program (the
+script and the files it imports) into one library, each block in a package of its own, so their
+names never clash. A block that doesn't compile fails alone: its `BuildError` comes when it is
+reached, and the others work.
 
 ### 11.4 Compiled action blocks: run a program
 
@@ -2189,14 +2213,16 @@ statements go inside `pub fn main() !void`, so, as in C, a Zig block with helper
 such as `printf` work. A Zig program's panic prints `panic: <message>` and ends it
 (`EngineExitError`); V2 gives Zig programs that light panic handler, and no segfault handler,
 so they build in a fraction of a second instead of compiling Zig's stack-trace printer. A
-program that declares its own `panic` or `std_options` keeps them.
+program that declares its own `panic` or `std_options` keeps them. A Go block gets
+`package main`; without `func main`, its `import` lines stay at the top and its statements go
+inside `func main() { … }` (helper functions need `func main` of your own).
 
 The program's error output is shown live. A non-zero exit status raises `EngineExitError`; the
 last part of the error output is in `e.data.stderr`.
 
 ### 11.5 The build cache
 
-The first run of a compiled block compiles it (Rust and Zig take a second or a few); later runs load the
+The first run of a compiled block compiles it (Rust, Zig and Go take a second or a few); later runs load the
 cached library instantly without touching the compiler, so a cached block keeps working even if
 the compiler is gone. The cache key covers the source and the local headers it includes
 (`#include "x.h"` found beside the including file or the `.v2` file, not through `-I` flags), the
@@ -2207,6 +2233,10 @@ folder (`~/.v2/cache/build`), never inside the project, and keeps every version 
 `v2 cache clean` empties it (along with the toolchain probe cache).
 
 Compiler errors are reported as a `BuildError` with line numbers pointing into your `.v2` file.
+
+**Go modules.** A `@go` block names the modules it needs in `// require:` lines, as `go.mod`
+does (`// require: github.com/google/uuid v1.6.0`); the first build downloads them (the network,
+unless Go has them already).
 
 **Cargo crates.** A `@rust` block names the crates it uses in `// crate:` lines, written as in
 `Cargo.toml`'s `[dependencies]`:
@@ -2241,6 +2271,7 @@ arguments as a **JSON array** and returns the result as **JSON text**:
 | C / C++  | `const char* mean(const char* args_json)` — returns `NULL` on error; `v2_last_error()` gives the message; the result stays valid until the next V2 call |
 | Rust     | `fn mean(args_json: &str) -> Result<String, String>`                   |
 | Zig      | `fn mean(args_json: [:0]const u8) error{V2}![:0]const u8` — on `error.V2`, `v2.lastError()` gives the message; the result stays valid until the next V2 call |
+| Go       | `func mean(argsJSON string) (string, error)`                           |
 
 See the example in [8.3](#83-compiled-code-calling-other-languages).
 
@@ -2261,9 +2292,15 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
   `"panic"`) at the call and exits with status 1, and `try` can't catch it. Zig blocks build with
   `-O ReleaseSafe`, which keeps those checks; `flags = ["-O", "ReleaseFast"]` in `[engines.zig]`
   drops them.
-- Unions, C++ references (but `const std::string&`), Rust `Option`, Zig optionals, enums, tuples,
-  generic types (Zig's `anytype` and `comptime` parameters) and strings inside lists or structs
-  are not supported as parameters; use JSON text.
+- A Go panic in a goroutine of your own that nothing recovers ends the program (Go's rule), and
+  so does one in a Go block's package initialization (`var re = regexp.MustCompile(…)` with a
+  bad pattern), when the program's Go library loads; `os.Exit` ends V2 as C's `exit()` does. A
+  goroutine can't call V2: only the call V2 made, on its thread, can. A Go block may use cgo
+  (`import "C"` after its preamble).
+- Unions, C++ references (but `const std::string&`), Rust `Option`, Zig optionals, Go maps,
+  interfaces and channels, enums, tuples, generic types (Zig's `anytype` and `comptime`
+  parameters) and strings inside lists or structs are not supported as parameters; use JSON
+  text.
 
 ---
 
@@ -3169,7 +3206,7 @@ text. Uncaught, it goes back to V2 as it was.
 Node.js workers, and with the adapters of other languages (13.2).
 
 **Can I use another language, like Lua, R or the shell?** On Linux `@lua` is a full engine, like
-`@py` ([Lua](#lua--lua)). `@ruby`, `@go`, `@java` and `@cs` (and `@lua` on Windows and
+`@py` ([Lua](#lua--lua)). `@ruby`, `@java` and `@cs` (and `@lua` on Windows and
 macOS, for now) work when that language is installed: the block runs as a script, and what it
 prints is its value. Any other language, a shell included, is one line at the top of the script (or a table
 in `v2.toml`):

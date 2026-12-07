@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(reg.unknown_message("pyhton"), "unknown engine '@pyhton' (did you mean '@py'?)");
         assert_eq!(reg.unknown_message("javscript"), "unknown engine '@javscript' (did you mean '@js'?)");
         assert_eq!(reg.unknown_message("PY"), "unknown engine '@PY' (did you mean '@py'?)");
-        let known = if cfg!(target_os = "linux") { "py, js, ts, c, cpp, rust, zig, lua, ruby, go, java, cs" } else { "py, js, ts, lua, ruby, go, java, zig, cs" };
+        let known = if cfg!(target_os = "linux") { "py, js, ts, c, cpp, rust, zig, go, lua, ruby, java, cs" } else { "py, js, ts, lua, ruby, go, java, zig, cs" };
         assert_eq!(reg.unknown_message("perl"), format!("unknown engine '@perl' — known engines: {known}; declare it in [engines.perl] in v2.toml, or with define_engine"));
         if !cfg!(target_os = "linux") {
             assert_eq!(reg.unknown_message("c"), format!("unknown engine '@c': C blocks aren't in this version of V2 yet — known engines: {known}"));

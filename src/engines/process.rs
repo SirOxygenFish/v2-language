@@ -1855,6 +1855,24 @@ pub fn take_interrupts(take: bool) {
     }
 }
 
+/// `f` run with the interrupt signals blocked on this thread, so the threads it starts never take
+/// them: Go's runtime starts its own with the mask of the thread that loads it (15.8).
+pub fn with_interrupts_blocked<T>(f: impl FnOnce() -> T) -> T {
+    #[cfg(unix)]
+    {
+        let set = interrupt_set();
+        // SAFETY: blocks, then restores, this thread's mask around `f`; a signal sent meanwhile
+        // stays pending until then.
+        let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
+        unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old) };
+        let r = f();
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut()) };
+        r
+    }
+    #[cfg(not(unix))]
+    f()
+}
+
 /// A helper thread, started with the interrupt signals blocked, as it never takes them
 /// (`take_interrupts`).
 pub fn spawn_helper<F, T>(b: std::thread::Builder, f: F) -> std::io::Result<JoinHandle<T>>

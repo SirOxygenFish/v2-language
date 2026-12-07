@@ -1,0 +1,7 @@
+3 4 is even null
+ForeignError go *errors.errorString division by zero
+ForeignError go *fs.PathError open /no/such/file: no such file or directory
+ForeignError go *Odd 3 is odd
+ForeignError go panic runtime error: index out of range [5] with length 2
+ForeignError go panic custom 42
+3

@@ -1,0 +1,45 @@
+// requires: go
+// 6.3's review: a block may start with its cgo preamble (V2's //line directive stays out of it),
+// in a library and in a program; a C error in one block's preamble is that block's BuildError,
+// at its line, and the other blocks work.
+@go good {
+    func g(x int64) int64 { return x + 8 }
+    @export { g }
+}
+@go withc {
+    /*
+    #include <math.h>
+    #cgo LDFLAGS: -lm
+    static double twice(double x) { return 2 * x; }
+    */
+    import "C"
+    func hyp(a, b float64) float64 {
+        return float64(C.sqrt(C.double(a*a + b*b)))
+    }
+    func tw(x float64) float64 { return float64(C.twice(C.double(x))) }
+    @export { hyp, tw }
+}
+@go cgobad {
+    // #include <nosuch_header_v2test.h>
+    import "C"
+    func b() int64 {
+        return 1
+    }
+    @export { b }
+}
+@import { g } from good
+@import { hyp, tw } from withc
+print(g(34), hyp(3.0, 4.0), tw(2.5))
+try {
+    @import { b } from cgobad
+    print(b())
+} catch (e) {
+    print(e.type, e.line, "nosuch_header_v2test.h" in e.message, "u2/" in e.message)
+}
+let a = @go {
+    // #include <stdlib.h>
+    import "C"
+    import "fmt"
+    fmt.Print(C.abs(-5))
+}
+print(a)
