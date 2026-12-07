@@ -2599,7 +2599,7 @@ print(go())
     assert!(stderr.contains("line 14, in <lambda>"), "{stderr}");
     assert!(stderr.contains("V2Error: 'boom' called from another thread"), "{stderr}");
     assert!(stderr.contains("V2Error: ValueError: from v2"), "{stderr}");
-    assert!(!stderr.contains("py.py"), "{stderr}");
+    assert!(!stderr.contains("py.py") && !stderr.contains("boot.py"), "{stderr}");
     // No caret under a .v2 line (Python 3.13+ underlines library lines, which stay as Python shows them).
     let lines: Vec<&str> = stderr.lines().collect();
     for (i, l) in lines.iter().enumerate() {
@@ -10170,6 +10170,131 @@ fn c_blocks_find_files_next_to_the_script_and_the_v2_toml() {
     let (code, _, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("FFILoadError: cannot load the library of block 'local': ") && stderr.contains("libv2dep.so"), "{stderr}");
+}
+
+#[test]
+#[cfg(unix)]
+fn the_python_adapter_runs_its_code_from_the_cache() {
+    // INTERNALS 14.1 (6.6): py.py's code, compiled at a first start and kept in the owner-only
+    // ~/.v2/cache/adapters, runs the later starts; a damaged file there is compiled again and
+    // replaced; a cache V2 can't write only costs the compile; `v2 cache clean` takes it.
+    use std::os::unix::fs::PermissionsExt;
+    if !needs("py", "the_python_adapter_runs_its_code_from_the_cache") {
+        return;
+    }
+    let src = "@py w {\n    def boom():\n        raise ValueError('x')\n    @export { boom }\n}\n@import { boom } from w\nprint(@py { 1 + 1 })\ntry {\n    boom()\n} catch (e) {\n    print(e.trace)\n}\n";
+    let want = "2\n[\"boom (a.v2:3, in @py w)\", \"a.v2:9\"]\n";
+    let (code, stdout, stderr, home) = run_with_files(&[("a.v2", src)], &["a.v2"]);
+    assert_eq!((code, stdout.as_str()), (Some(0), want), "{stderr}");
+    let dir = home.0.join(".v2").join("cache").join("adapters");
+    let files = || -> Vec<PathBuf> { std::fs::read_dir(&dir).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default() };
+    let found = files();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let file = found[0].clone();
+    let name = file.file_name().unwrap().to_string_lossy().to_string();
+    assert!(name.starts_with("py-") && name.ends_with(".code"), "{name}");
+    assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    let first = std::fs::read(&file).unwrap();
+    // Read back by the next start, which leaves it as it is; its frames name the new run's file.
+    let (code, stdout, stderr) = run_in_home(&home.0, &["a.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), want), "{stderr}");
+    assert_eq!(std::fs::read(&file).unwrap(), first);
+    // Damaged (not marshal data; marshal data that isn't code): compiled again and replaced.
+    for damage in [&b"not code"[..], b"i\x05\x00\x00\x00"] {
+        std::fs::write(&file, damage).unwrap();
+        let (code, stdout, stderr) = run_in_home(&home.0, &["a.v2"], &[]);
+        assert_eq!((code, stdout.as_str()), (Some(0), want), "{stderr}");
+        let now = std::fs::read(&file).unwrap();
+        assert!(now != damage && now.len() > 10_000, "replaced: {} bytes", now.len());
+    }
+    // A start killed before its rename left its .tmp file: a miss removes it once it is a day
+    // old; a younger one may be another start's, still being written.
+    let old = dir.join(format!("{name}.1.tmp"));
+    let young = dir.join(format!("{name}.2.tmp"));
+    std::fs::write(&old, "part").unwrap();
+    std::fs::write(&young, "part").unwrap();
+    let aged = std::time::SystemTime::now() - Duration::from_secs(2 * 86_400);
+    std::fs::File::options().write(true).open(&old).unwrap().set_modified(aged).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["a.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), want), "{stderr}");
+    assert!(file.exists() && !old.exists() && young.exists(), "{:?}", files());
+    std::fs::remove_file(&young).unwrap();
+    // A cache it can't write: compiled at each start, nothing written, the run the same.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["a.v2"], &[]);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!((code, stdout.as_str()), (Some(0), want), "{stderr}");
+    assert_eq!(files(), Vec::<PathBuf>::new());
+    // `v2 cache clean` takes the folder with the rest.
+    let (code, _, stderr) = run_in_home(&home.0, &["a.v2"], &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let (code, _, stderr) = run_in_home(&home.0, &["cache", "clean"], &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!dir.exists(), "the adapters folder goes");
+}
+
+#[test]
+#[cfg(unix)]
+fn the_python_adapters_cache_follows_each_run() {
+    // INTERNALS 14.1 (6.6's review): a cached file per optimization level and column ranges; its
+    // name in boot.py's text (escaped, whatever the home is called), never in the environment;
+    // nothing cached with no usable home; __file__ and sys.argv[0] as Python made them.
+    if !needs("py", "the_python_adapters_cache_follows_each_run") {
+        return;
+    }
+    let base = TempHome::new();
+    let home = base.0.join("h\"o\\me");
+    std::fs::create_dir(&home).unwrap();
+    // Each start runs the code its own flags make, whichever run filled the cache first:
+    // docstrings gone only under -OO, columns only without -X no_debug_ranges. (Python takes
+    // the columns out of code it loads without them, so a run without them goes first.)
+    let flags = "print(@py {\n    import sys, __main__\n    def flat(code):\n        p = getattr(code, \"co_positions\", None)\n        return bool(p) and all(x[2] is None for x in p())\n    own = [v.__code__ for v in vars(__main__).values() if getattr(getattr(v, \"__code__\", None), \"co_filename\", None) == __main__.__file__]\n    [sys.flags.optimize, (V2Error.__doc__ is None) == (sys.flags.optimize >= 2), len(own) > 10 and flat(own[0]) == flat((lambda: 0).__code__)]\n})\n";
+    std::fs::write(home.join("flags.v2"), flags).unwrap();
+    let runs = [(Some(("PYTHONNODEBUGRANGES", "1")), "[0, true, true]\n"), (None, "[0, true, true]\n"), (Some(("PYTHONOPTIMIZE", "2")), "[2, true, true]\n"), (None, "[0, true, true]\n")];
+    for (var, want) in runs {
+        let env: Vec<(&str, &std::ffi::OsStr)> = var.iter().map(|(k, v)| (*k, std::ffi::OsStr::new(v))).collect();
+        let (code, stdout, stderr) = run_in_home(&home, &["flags.v2"], &env);
+        assert_eq!((code, stdout.as_str()), (Some(0), want), "{var:?}: {stderr}");
+    }
+    let names: Vec<String> = std::fs::read_dir(home.join(".v2/cache/adapters")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(names.iter().any(|n| n.ends_with("-opt2.code")), "{names:?}");
+    assert!(names.iter().any(|n| n.starts_with("py-") && !n.contains("-opt") && !n.contains("-noranges")), "{names:?}");
+    // Code that runs before boot.py (sitecustomize) sees no name, and a V2_PY_CODE of the
+    // user's own reaches the blocks as it is.
+    let sc = base.0.join("sc");
+    std::fs::create_dir(&sc).unwrap();
+    std::fs::write(sc.join("sitecustomize.py"), "import os\nSAW = os.environ.get(\"V2_PY_CODE\")\n").unwrap();
+    std::fs::write(home.join("env.v2"), "print(@py {\n    import os, sitecustomize\n    [sitecustomize.SAW, os.environ.get(\"V2_PY_CODE\")]\n})\n").unwrap();
+    let path = ("PYTHONPATH", sc.as_os_str());
+    let (code, stdout, stderr) = run_in_home(&home, &["env.v2"], &[path]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "[null, null]\n"), "{stderr}");
+    let mine = ("V2_PY_CODE", std::ffi::OsStr::new("mine"));
+    let (code, stdout, stderr) = run_in_home(&home, &["env.v2"], &[path, mine]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "[\"mine\", \"mine\"]\n"), "{stderr}");
+    // No usable home: nothing cached, and nothing written where the run is.
+    let not_a_folder = base.0.join("file");
+    std::fs::write(&not_a_folder, "").unwrap();
+    let no_home = ("HOME", not_a_folder.as_os_str());
+    let listing = || -> Vec<PathBuf> { std::fs::read_dir(&home).unwrap().flatten().map(|e| e.path()).collect() };
+    let before = listing();
+    let (code, stdout, stderr) = run_in_home(&home, &["env.v2"], &[path, mine, no_home]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "[\"mine\", \"mine\"]\n"), "{stderr}");
+    assert_eq!(listing(), before);
+    // A temp path through a link and "..": py.py is where the kernel finds it, both compiled
+    // (no home) and from the cache.
+    let real = base.0.join("real");
+    std::fs::create_dir_all(real.join("sub")).unwrap();
+    std::fs::create_dir_all(real.join("tmp")).unwrap();
+    std::os::unix::fs::symlink(real.join("sub"), base.0.join("link")).unwrap();
+    let tmp = base.0.join("link").join("..").join("tmp");
+    std::fs::write(home.join("argv.v2"), "print(@py {\n    import sys, os, __main__\n    [os.path.exists(sys.argv[0]), os.path.exists(__main__.__file__), \"/link/../tmp/\" in sys.argv[0]]\n})\n").unwrap();
+    for env in [vec![("TMPDIR", tmp.as_os_str()), no_home], vec![("TMPDIR", tmp.as_os_str())]] {
+        let (code, stdout, stderr) = run_in_home(&home, &["argv.v2"], &env);
+        assert_eq!((code, stdout.as_str()), (Some(0), "[true, true, true]\n"), "{env:?}: {stderr}");
+    }
 }
 
 #[test]

@@ -2660,7 +2660,7 @@ temp directory, and caches live in `~/.v2/`.
 | `v2 file.v2 [args...]`         | run a script                                                         |
 | `v2 check file.v2`             | parse and check the script and every file it `import`s, without running or writing anything; prints the errors, a name used but never declared (a typo) included, which a run reports only when it gets there (a file with a syntax error shows only that one: fix it and check again) |
 | `v2 doctor`                    | show every engine: found or not, command, version, and where the setting came from |
-| `v2 cache clean`               | delete V2's caches (compiled blocks and toolchain probe results)     |
+| `v2 cache clean`               | delete V2's caches (compiled blocks, Python's compiled adapter, toolchain probe results) |
 | `v2 --version`, `v2 --help`    | (`-h` is `--help` too)                                               |
 
 There are no other flags, and V2 doesn't read a script from standard input. A first word that is

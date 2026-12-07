@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 6, finishing and optimizing V2 on Linux (planned 2026-12-07). Phases 2-5 are done; V2 is Linux only since 2026-12-07 |
-| **Next task** | 6.6: startup (6.5's box waits for my call on its gap: −45%, −41%, −31% against −50%) |
-| **Last update** | 2026-12-07: 6.5 built and reviewed: a call into Python 18.8 → 10.3 µs, JavaScript 14.2 → 8.4, Lua 21.6 → 14.9 (progress log) |
+| **Next task** | 6.7: v0.1.0 for Linux (6.5's and 6.6's boxes wait for my call on their gaps: calls −45%, −41%, −31% against −50%; Python's imports left in its start) |
+| **Last update** | 2026-12-07: 6.6 built and reviewed: a first Python block 42.4 → 31.4 ms, Python's adapter from compiled code in the cache (progress log) |
 
 ## Rules
 
@@ -836,6 +836,43 @@ self-hosting, and an idea of mine.
 ### 6.6 Startup
 - [ ] V2's and the adapters' own share of a first block's time cut, until what's left is the
       interpreter's own start
+- **Where a first block's time went** (this machine, warm caches, before 6.6):
+  - first_py, 42 ms: Python's own start 7 ms, py.py's standard-library imports about 17 ms,
+    compiling py.py's 2,000 lines 11 ms, the rest (V2, the handshake, the block, the exits) 7 ms;
+  - first_js, 25 ms: Node's own start 14 ms, js.js's top level about 6 ms (3 of it `require`s),
+    Node's exit about 5 ms;
+  - first_ts, 52 ms: first_js and about 25 ms of Node's type stripper, a WebAssembly module it
+    loads at the first `.ts`;
+  - Lua starts in 0.5 ms. Compiling js.js or lua.lua takes about 1 ms, so Node's compile cache
+    changed nothing.
+- **Built 2026-12-07:** Python starts `boot.py`, which runs py.py's code from
+  `~/.v2/cache/adapters/`, compiled at the first start: a file per py.py, Python version,
+  optimization level and column setting, owner-only, filled by a rename (INTERNALS 14.1). Later
+  starts skip the 11 ms compile.
+- **Review:** two finders, a refuter each; 8 confirmed (6 different bugs), each fixed with a test
+  that fails without its fix: one run's `-OO` or `-X no_debug_ranges` decided what later runs got
+  (now a file each); the cache's name went in an environment variable that sitecustomize and
+  `/proc` saw and that a variable of the user's could redirect (now written into boot.py); a
+  TMPDIR through a symlink and `..` stopped Python starting (boot.py normalized the path; now only
+  the file name changes); a failed write of boot.py said "cannot start Node.js"; a start killed
+  between its write and its rename left a `.tmp` file for good (a miss now removes those more
+  than a day old). Rejected: the names boot.py leaves in `__main__`; a file that loads but isn't
+  py.py's code (only tampering makes one, as with 15.6's libraries).
+- **Numbers** (medians of 21 runs, twice, alternating the build before 6.6 and this one):
+
+  | Benchmark | Before | After |
+  | --- | --- | --- |
+  | first_py | 42.4 ms | 31.4 ms (−26%) |
+  | both | 65.8 ms | 55.5 ms (−16%) |
+  | first_js | 25.4 ms | 25.6 ms |
+  | first_ts | 51.9 ms | 52.0 ms |
+
+- **What's left, and why the box waits for my call:** past Python's own start, a first block
+  still pays py.py's standard-library imports (about 17 ms; `re` alone is 3 ms, through json,
+  inspect and traceback). They are early on purpose: imported before a project's folders join
+  `sys.path`, so a project's `json.py` or `inspect.py` can't replace them (13.5, 14.3). Making
+  them lazy needs an import that reads only the standard library. JavaScript's adapter top level
+  (6 ms), Node's exit and TypeScript's stripper are Node's own or need a smaller js.js.
 
 ### 6.7 v0.1.0 for Linux
 - [ ] DOCS, README and `llms.txt` describe Linux only; the release checklist below; a draft
@@ -976,3 +1013,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-07 | 6.3: `@go` as a compiled block (DOCS 11, §15): every Go block with `@export` of a program in one library (Go loads once per process), a package per block and V2's side in a package of its own (`v2go/rt`); numbers, strings, slices, the block's structs, callbacks, a last `error` and panics as `ForeignError`; program mode; `// require:` lines; cgo. Found while building it: Go's runtime ended the process past V2's exit steps on a closed stdout. The review's 10 findings are in its box, each with a test that fails without its fix. CI's Go 1.21 found two differences in how it prints and groups `//line` names, fixed; then green on both jobs. |
 | 2026-12-07 | 6.4: interpreter speed. Builtins and methods called from compiled code skip the binder's layers, `push` appends in place, callbacks and literal-default named calls run in a window, ints return without a stall, `sort` of only ints or only strings sorts in place, and the collector skips a walk it doesn't need. Against Python 3.14: lists 0.89, calls 1.03, fib 1.45, closures 1.42, dicts 1.41 (the build before: about 1.37, 1.24, 1.48, 1.80, 1.70); no benchmark slower; the rest of the gap needs redesigns, written in 6.4's box. The review's one confirmed finding (a call refused at the depth limit counted for the collector) and two older 5.1 slips it showed (a due collection skipped after a garbage frame, a garbage frame's strings marked counted) are fixed with tests that fail without them. |
 | 2026-12-07 | 6.4's CI green on both jobs. 6.5: calls into other languages. V2 and the Python and JavaScript workers wait awake a moment for the next frame instead of sleeping and waking each call, the watchdog is no longer woken twice a call, and each adapter's per-call work is leaner (one JSON encoder and decoder in py.py, a cached class check in js.js, a Lua JSON parser without per-frame closures). A call: Python 18.8 → 10.3 µs, JavaScript 14.2 → 8.4, Lua 21.6 → 14.9 (−45%, −41%, −31%; the goal was −50%: the gap and what closing it takes are in 6.5's box). The review's 6 findings (clocks a block can mock or freeze, `import select` hiding a project's select.py, a frozen `Error`, one C level more in Lua) are fixed with tests that fail on the build before each fix. |
+| 2026-12-07 | 6.6: startup. Where a first block's time goes, per engine: Python spent 11 of its 42 ms compiling py.py, so Python now starts `boot.py`, which runs py.py's code compiled at the first start and kept in `~/.v2/cache/adapters` (owner-only, a file per py.py, Python version, optimization level and column setting): first_py 42.4 → 31.4 ms, both 65.8 → 55.5. JavaScript, TypeScript and Lua unchanged (their adapters compile in about 1 ms). The review's 8 findings (6 bugs: flags, an environment variable sitecustomize saw, a symlinked TMPDIR, a wrong engine name, `.tmp` leftovers) are fixed with tests that fail without each fix. The box waits for my call: py.py's standard-library imports (about 17 ms) stay early so a project's same-named module can't replace them |

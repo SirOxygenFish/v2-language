@@ -534,10 +534,17 @@ impl Interp {
                     (self.registry.run_command(&engine), Vec::new())
                 } else {
                     let (file, text) = crate::adapters::for_session(&key).expect("a built-in bridged engine");
-                    let adapter = match crate::adapters::materialize(file, text) {
+                    let mut adapter = match crate::adapters::materialize(file, text) {
                         Ok(path) => path,
                         Err(msg) => return Err(self.raise(error("IOError", msg), at)),
                     };
+                    // Python starts from boot.py, which runs py.py's code from the cache (14.1).
+                    if &*key == "py" {
+                        adapter = match crate::adapters::materialize("boot.py", &crate::adapters::py_boot()) {
+                            Ok(path) => path,
+                            Err(msg) => return Err(self.raise(error("IOError", msg), at)),
+                        };
+                    }
                     worker_command(&engine, &adapter)
                 };
                 let timeouts = self.timeouts(&key);

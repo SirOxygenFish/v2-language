@@ -72,7 +72,7 @@ The run's steps are 6.1 (startup, syntax, run) and 6.5 (its end). Sessions and w
 | `runtime/` | `value`, `env`, `interp` (with `interp/compile` and `interp/vm`, 5.12), `call`, `ops`, `methods`, `strings`, `builtins` (including the `Out` writer), `error` (ErrorValue, error kinds, traces, rendering per 2.4), and `module` (`import "…"`, the run-once cache, cycles). See ch. 5 and 6. |
 | `codec/` | The single codec (ch. 10), one serde_json value model in two modes: `json`, the plain mode of the JSON builtins (10.1); `vep`, the VEP mode with the `$v2` tags, handles, callables and base64 (10.1-10.5). |
 | `engines/` | `process`: the child rules (8.3: own session or process group and Job Object, `kill_tree`, exit observed before reaping, piped streams), the watchdog thread with its timers and registered children, and the interrupt path (1.3, 6.5, 8.5); every process V2 starts goes through it. `spec` (EngineSpec and the built-in table), `registry` and `resolve` (discovery, probes, `toolchains.json`): ch. 7. `session` and `vep`: ch. 8, 9. `units`: ch. 12. `imports`: ch. 13. `handles`: ch. 11. `runonly`: 17.3, 15.5. |
-| `adapters/` | `py.py`, `js.js` and `lua.lua`, embedded with `include_str!` and installed before launch (14.1). |
+| `adapters/` | `py.py` (started through `py_boot.py`, written as `boot.py`), `js.js` and `lua.lua`, embedded with `include_str!` and installed before launch (14.1). |
 | `build/` | `mod`, `cache`, `c` (C and C++), `rust`, `shims` (ch. 15). |
 | `ffi/` | `cdecl` parses C declarations: `extern` bodies for the parser, and definition heads for 15.3. Also `types`, `lib`, `call` (ch. 16). |
 | `doctor/` | `v2 doctor` and `v2 check` (19.2, 19.3). |
@@ -799,7 +799,7 @@ Scanning profiles are not part of `EngineSpec`: the lexer takes them from `synta
 
 | id | aliases | kind / profile | candidates, in order | fixed args | env | minimum | probe |
 |---|---|---|---|---|---|---|---|
-| `py` | `python` | Bridged / Python | `python3`, `python`, Windows: `py -3` | `-B -u {adapter}` (`-B`: no `__pycache__` in the project; `-u`: unbuffered) | `PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8` | 3.10 | `--version`: `Python (\d+)\.(\d+)\.(\d+)` |
+| `py` | `python` | Bridged / Python | `python3`, `python`, Windows: `py -3` | `-B -u {adapter}` (`{adapter}`: `<run>/adapters/boot.py`, which runs py.py, 14.1; `-B`: no `__pycache__` in the project; `-u`: unbuffered) | `PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8` | 3.10 | `--version`: `Python (\d+)\.(\d+)\.(\d+)` |
 | `js` | `javascript` | Bridged / CLike(Js) | `node` | `--disable-warning=MODULE_TYPELESS_PACKAGE_JSON {adapter}` (a `.ts` file that imports another, under a `package.json` without `"type"`, makes Node advise `"type": "module"`, which would break the CommonJS files there); before them, for a Node before 22.18 on the 22 line or 23.6 on the 23 line, `--experimental-strip-types`, so it loads the `.ts`, `.mts` and `.cts` files an `@import` names, as later ones do by default (their syntax errors come as 12.5's snippet, read the same way), and `--disable-warning=ExperimentalWarning`, since such a Node warns about the flag at startup, before the adapter could drop that one warning | | 22.13, not 23.0 or 23.1 (7.6) | `--version`: `^v(\d+)\.(\d+)\.(\d+)` |
 | `ts` | `typescript` | Bridged / CLike(Js), session `js` | (js) | | | (js) | js's probe |
 | `c` | | Compiled / CLike(C) | Windows: `cl`; else `cc`, `gcc`, `clang` | | | gcc 7, clang 5 (full C++17), cl 19.28 (VS 2019 16.8, first with `/std:c11`) | 7.7 |
@@ -1964,8 +1964,23 @@ adapters follow the same shape (14.5).
 ### 14.1 Distribution and launch
 
 - The files are embedded with `include_str!` and written create-new (0600 on Unix) to `<run>/adapters/` when their
-  session first spawns (8.3); they are never read from the project, `PATH` or `~/.v2` (20.2).
-- Launch argv and environment are 7.2's: `<python> -B -u <run>/adapters/py.py` with `PYTHONUTF8=1` and
+  session first spawns (8.3); they are never read from the project or `PATH`, and from `~/.v2` only as Python's
+  compiled code, below (20.2).
+- **Python's compiled adapter** (6.6). Python compiles a main script at every start (py.py's 2,000 lines: about
+  11 ms), so Python starts `boot.py`, written beside `py.py`: it runs py.py's code from
+  `~/.v2/cache/adapters/py-<k>-<magic><flags>.code`, `k` the first 16 hex digits of sha256(py.py), `magic` the
+  Python's bytecode magic number in hex, `<flags>` what else shapes the code: `-opt<n>` under `-O`/`-OO`, `-noranges`
+  under `-X no_debug_ranges` (one file each, as Python keeps `.opt-1` and `.opt-2` apart). V2 writes the name up to
+  `py-<k>` into boot.py's `CACHE` line, not the environment, so code that runs before boot.py (sitecustomize, `.pth`
+  files) never sees it and no variable redirects it. Loaded code's frames are renamed to this run's `py.py`
+  (`_imp._fix_co_filename`, as importlib does for a moved `.pyc`). On a miss, or a file that isn't marshalled code,
+  boot.py compiles `py.py` and writes the code to a new file of its own (`<name>.<pid>.tmp`, 0600) renamed into
+  place, first removing `.tmp` files there more than a day old (a start killed before its rename leaves one), as
+  15.6 does; a file it can't write only costs the compile, and with no usable `~/.v2` (18.1) nothing is cached. The
+  folder is made 0700 on Unix; `v2 cache clean` empties it (19.4). py.py sees itself as the script: `__file__` and
+  `sys.argv[0]` are what Python made them with py.py's name (never normalized, so a temp path with `link/..` leads
+  where the kernel goes), and boot.py's frame, one below its own, counts as its own.
+- Launch argv and environment are 7.2's: `<python> -B -u <run>/adapters/boot.py` with `PYTHONUTF8=1` and
   `PYTHONIOENCODING=utf-8` (with `PYTHONINSPECT` set, py.py's `bye` ends as inside a stub, 9.10, with `os._exit(0)` after the atexit handlers and the file flush, as `python -i` would print the `SystemExit` and wait for input); `<node> <run>/adapters/js.cjs` with nothing added (`.cjs`, so it is CommonJS whatever `NODE_OPTIONS` or a `package.json` says the default is), `<lua> <run>/adapters/lua.lua` likewise, so an inherited `NODE_PATH` reaches Node
   untouched.
 - Output from code that runs before the adapter owns fd 1 (`sitecustomize`, `.pth` files, `NODE_OPTIONS=--require`) is
@@ -2958,7 +2973,7 @@ Check parses and runs the static checks; it executes nothing (no engine, compile
 
 ### 19.4 v2 cache clean
 
-`v2 cache clean` deletes everything under `~/.v2/cache/` (`build/`, 15.6; `toolchains.json`, 7.7), entry by entry and best effort: what it cannot delete (on Windows, a library a running V2 has loaded) is skipped and listed. It is the one cache reset: a damaged cached library is rebuilt on its own (15.8), and `v2 doctor` probes afresh (19.2). It prints `v2: cache clean: removed 3 entries from /home/me/.v2/cache` (each `build/` entry and `toolchains.json` count as one), and when some remain, `; these could not be removed:` and one `  path: reason` line each. Exit 0, or 2 if the home folder is unknown.
+`v2 cache clean` deletes everything under `~/.v2/cache/` (`build/`, 15.6; `toolchains.json`, 7.7; `adapters/`, 14.1), entry by entry and best effort: what it cannot delete (on Windows, a library a running V2 has loaded) is skipped and listed. It is the one cache reset: a damaged cached library is rebuilt on its own (15.8), and `v2 doctor` probes afresh (19.2). It prints `v2: cache clean: removed 3 entries from /home/me/.v2/cache` (each `build/` entry and `toolchains.json` count as one), and when some remain, `; these could not be removed:` and one `  path: reason` line each. Exit 0, or 2 if the home folder is unknown.
 
 ---
 
@@ -2979,7 +2994,7 @@ Out of scope: sandboxing, permission prompts, signature checks, defending agains
 | --- | --- | --- |
 | Running an untrusted `.v2` file or project | None: no sandbox (DOCS 16); a run runs all its code and `v2 doctor` runs the toolchain commands a project configures; `v2 check` only parses | 19.2, 19.3 |
 | Temp-file and symlink races | Temp files only in the private run dir or the owner-only build cache, always created new (a planted file or symlink is refused); nothing written into the project | 20.3, 15.6 |
-| Tampered adapter | Built-in adapters come only from the `v2` binary | 14.1 |
+| Tampered adapter | Built-in adapters come only from the `v2` binary; Python's compiled code may come back from the owner-only cache, as compiled blocks' libraries do (15.6) | 14.1 |
 | Data breaking the frame stream | No value can split or forge a frame | 9.1, 9.11 |
 | User code or its children reaching the protocol | Kept off the protocol descriptors (Node code that bypasses the wrappers can still corrupt the stream: fatal ProtocolError) | 9.9 |
 | Evaluating names | Names from frames are looked up, never evaluated; block args are bound as values | 12.4, 13.5, DOCS 4.4 |

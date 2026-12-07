@@ -23,6 +23,8 @@ if __name__ == "__main__":
     KINDS = ("ForeignError", "ImportError", "NameError", "ValueError", "MarshalError", "ProtocolError", "Error")
     MAX_CAUSES = 8  # chained causes sent (9.6)
     ADAPTER = os.path.normcase(os.path.abspath(__file__))
+    # This file and boot.py, which started it (14.1): the adapter's own frames.
+    OWN = (ADAPTER, os.path.normcase(os.path.join(os.path.dirname(ADAPTER), "boot.py")))
     # The import machinery's own frames, between an @import and the module it loads (12.6).
     IMPORTLIB = os.path.normcase(os.path.dirname(os.path.abspath(importlib.__file__)))
     DISPATCH = threading.get_ident()
@@ -34,7 +36,7 @@ if __name__ == "__main__":
     _show_warning = warnings.showwarning
 
     def show_warning(message, category, filename, lineno, file=None, line=None):
-        if isinstance(filename, str) and os.path.normcase(os.path.abspath(filename)) == ADAPTER:
+        if isinstance(filename, str) and os.path.normcase(os.path.abspath(filename)) in OWN:
             try:
                 (file if file is not None else sys.stderr).write("%s: %s (in a call from V2)\n" % (category.__name__, message))
             except Exception:
@@ -938,7 +940,7 @@ if __name__ == "__main__":
         out = []
         for fs in reversed(traceback.extract_tb(tb)):
             name = fs.filename or ""
-            if name.startswith("<frozen ") or os.path.normcase(os.path.abspath(name)) == ADAPTER:
+            if name.startswith("<frozen ") or os.path.normcase(os.path.abspath(name)) in OWN:
                 continue
             if os.path.normcase(os.path.dirname(os.path.abspath(name))) == IMPORTLIB:
                 continue
@@ -953,7 +955,7 @@ if __name__ == "__main__":
         return out
 
     def internal(fs):
-        return fs.filename.startswith("<frozen ") or os.path.normcase(os.path.abspath(fs.filename)) == ADAPTER
+        return fs.filename.startswith("<frozen ") or os.path.normcase(os.path.abspath(fs.filename)) in OWN
 
     def by_line(fs):
         # A block's frame loses its column: Python would put the caret under the dedented text.
