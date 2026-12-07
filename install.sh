@@ -1,12 +1,12 @@
 #!/bin/sh
-# Install V2 on Linux or macOS: the prebuilt binary goes to ~/.v2/bin, and that folder goes on
-# your PATH. README.md "Install" explains it.
+# Install V2 on Linux: the prebuilt binary goes to ~/.v2/bin, and that folder goes on your PATH.
+# README.md "Install" explains it.
 #
 #   curl -fsSL https://raw.githubusercontent.com/SirOxygenFish/v2-language/main/install.sh | sh
 #
 # Settings, as environment variables (all optional). With the one-liner they go after the pipe,
 # where sh sees them: `curl -fsSL .../install.sh | V2_INSTALL_DIR=~/.local/bin sh`.
-#   V2_VERSION=v0.1.0-alpha.2   the release to install (default: the one this script names)
+#   V2_VERSION=v0.1.0           the release to install (default: the one this script names)
 #   V2_INSTALL_DIR=/some/dir    where v2 goes (default: ~/.v2/bin)
 #   V2_ARCHIVE=/path/v2-....tar.gz   install from an archive you downloaded instead (a .sha256
 #                               file next to it is checked)
@@ -40,7 +40,7 @@ yes_value() {
     esac
 }
 
-version="${V2_VERSION:-v0.1.0-alpha.2}"
+version="${V2_VERSION:-v0.1.0}"
 case "$version" in
 [vV][lL][aA][tT][eE][sS][tT] | [lL][aA][tT][eE][sS][tT]) fail "V2_VERSION=latest isn't a release name: leave V2_VERSION unset to install the release this script names, or give one from https://github.com/$repo/releases" ;;
 v*) ;;
@@ -60,8 +60,9 @@ os=$(uname -s)
 arch=$(uname -m)
 case "$os/$arch" in
 Linux/x86_64 | Linux/amd64) target=x86_64-unknown-linux-gnu ;;
-Darwin/arm64 | Darwin/aarch64) target=aarch64-apple-darwin ;;
-Darwin/x86_64) fail "there is no prebuilt V2 for Intel Macs yet: $from_source" ;;
+# V2 is Linux only since 0.1.0; v0.1.0-alpha.2's own install.sh still installs it on a Mac.
+Darwin/arm64 | Darwin/aarch64) fail "V2 runs on Linux only since 0.1.0. v0.1.0-alpha.2 was the last build for macOS; to install it: curl -fsSL https://raw.githubusercontent.com/$repo/v0.1.0-alpha.2/install.sh | sh" ;;
+Darwin/*) fail "V2 runs on Linux only since 0.1.0 (v0.1.0-alpha.2, the last build for macOS, had none for Intel Macs)" ;;
 *) fail "there is no prebuilt V2 for $os on $arch yet: $from_source" ;;
 esac
 name="v2-$target.tar.gz"
