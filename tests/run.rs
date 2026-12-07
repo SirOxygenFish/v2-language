@@ -173,6 +173,10 @@ fn v2_command(home: &Path) -> Command {
         cmd.env("PATH", path);
     }
     cmd.env("HOME", home).env("USERPROFILE", home).env("RUSTUP_HOME", rustup).env("CARGO_HOME", cargo);
+    // CI's minimum-versions job compiles @rust blocks with the oldest Rust V2 supports (22.5).
+    if let Some(toolchain) = std::env::var_os("V2_TEST_RUST_TOOLCHAIN") {
+        cmd.env("RUSTUP_TOOLCHAIN", toolchain);
+    }
     // tests/custom's bridged engines run the scripted adapter; a script that doesn't declare
     // `fake` ignores the variable (22.2, 18.4).
     cmd.env("V2_ENGINE_FAKE", fake_adapter());

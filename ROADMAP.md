@@ -8,9 +8,9 @@ says *in what order* and *what's done*.
 
 | | |
 | --- | --- |
-| **Current phase** | Phases 2, 4 and 5 are done on Linux (Phase 5, finishing V2 there, on 2026-12-04), Phase 3 everywhere |
-| **Next task** | The platform step of Phases 2, 4 and 5 (Windows and macOS) waits for my idea and my go; v0.1.0 is tagged after it (the version goes up in Cargo.toml, install.sh and install.ps1 first) |
-| **Last update** | 2026-12-04: 5.8 done; Phase 5 complete on Linux (progress log) |
+| **Current phase** | Phase 6, finishing and optimizing V2 on Linux (planned 2026-12-07). Phases 2-5 are done; V2 is Linux only since 2026-12-07 |
+| **Next task** | 6.1: CI on Linux only, and Phase 5 pushed |
+| **Last update** | 2026-12-07: V2 is Linux only; Phase 6 planned (progress log) |
 
 ## Rules
 
@@ -380,7 +380,7 @@ step); `@c` there keeps 7.3's later-phase message until then.
       missing dependency (§15.8)
 - **Done when:** R06 (C), R20, R56 and the `cl` cases of the `engines/resolve` unit tests (§22.3)
   pass — **passed 2026-12-01 on Linux** (`tests/compiled/c`, run.rs R20, R56, `cache clean`); the
-  `cl` cases are 2.7's platform step
+  `cl` cases went with 2.7's platform step (dropped 2026-12-07: V2 is Linux only)
 
 ### 2.4 C++ blocks
 On Linux, like 2.3 and 2.5.
@@ -389,7 +389,7 @@ On Linux, like 2.3 and 2.5.
   R57's C++ parts too)
 
 ### 2.5 Rust blocks
-On Linux, like 2.3 (Windows and macOS: 2.7's platform step).
+On Linux, like 2.3.
 - [x] Rust toolchain, on a cache miss only: `rustc -vV`, rustup sysroot pin, target check (§7.6, §15.7);
       `[engines.rust] command/flags/call_timeout` (§18.2); its spec row and `v2 doctor` row
 - [x] Signature parser on tokens (lifetimes ignored), `catch_unwind` shims with the Rust `v2`
@@ -406,15 +406,14 @@ On Linux, like 2.3 and 2.5.
   **passed 2026-12-01 on Linux** (`tests/compiled/{c,rust}`; DOCS 8.3 runs as a test)
 
 ### 2.7 Phase 2 test sweep
-On Linux; the platform step waits for my go (2026-12-03: "don't do Windows and macOS" for now).
+On Linux (V2 is Linux only since 2026-12-07).
 - [x] R17 (native part), R24, R51, R57 — **pass on Linux** (`cross/order/order_native.v2`, `tests/ffi`,
       `tests/compiled/{c,cpp,rust}`)
 - [x] ch. 21 rows: Build, FFI, and the compiled and native parts of Setup, Blocks and imports,
       Calls and values, and Host — **each has a test that passes on Linux** (2026-12-01 sweep)
-- [ ] The platform step (my rule, 2026-12-01: during a phase Linux only, then the other systems):
-      Windows' `cl` via vswhere + vcvars (§7.6, §15.7) and the `cl` cases of the `engines/resolve`
-      unit tests; macOS's Command Line Tools check and `.dylib` builds (§7.6, §15.7); every Phase 2
-      test on Windows (CI) and on my Mac
+- Dropped 2026-12-07 (V2 is Linux only): the platform step, which was to bring Windows' `cl` via
+  vswhere + vcvars (§7.6, §15.7), macOS's Command Line Tools check and `.dylib` builds, and every
+  Phase 2 test on Windows and my Mac
 
 **Phase 2 complete when:** `tests/compiled`, `tests/ffi`, R06 (C), R17 (native part), R20–R25,
 R50, R51, R56 and R57 pass.
@@ -633,7 +632,7 @@ milestone starts with its DOCS and INTERNALS text; what users see goes to me fir
   and coroutines, `to_v2`; `h.m()` passes `h` as `self` to a method written with `:`). Lua 5.4+,
   found as `lua5.5`, `lua5.4`, `lua`. The protocol runs on two pipes of its own, so `LUA_INIT` and
   C modules writing fd 1 can't break it, and a Lua scanning profile reads Lua's strings, long
-  brackets and comments. Windows and macOS keep the run engine until the platform step. The
+  brackets and comments. Windows and macOS keep the run engine (V2 is Linux only since 2026-12-07). The
   review (two finders, a refuter each) confirmed 11 of 12 (9 distinct), all fixed with tests
   that fail without the fix: a runaway recursion took 2.5 minutes to report (the trace walk was
   quadratic; now the innermost 200 levels) and an error over 64 MiB broke the protocol; a
@@ -645,8 +644,7 @@ milestone starts with its DOCS and INTERNALS text; what users see goes to me fir
   says so); a constant imported in a block got JavaScript's hint. Also: exporting a `local`
   says to drop `local`
 
-**Phase 5 complete when:** every box above passes on Linux. Its platform step goes with Phases 2
-and 4's.
+**Phase 5 complete when:** every box above passes on Linux (V2 is Linux only since 2026-12-07).
 **Passed 2026-12-04** on Linux: every box's tests pass (`cargo test`, clippy clean; the one known
 failure is this machine's Node 24 `packages.v2`); every DOCS, README and `llms.txt` example runs
 as a test but those `tests/docs/skip.txt` lists, and of those Phase 5's ran by hand where this
@@ -657,16 +655,57 @@ hasn't run Phase 5 yet: it runs at my next push, with Lua 5.4.
 
 ---
 
-## Release checklist (after the platform step)
+## Phase 6: Finishing and optimizing V2 on Linux
 
-- [ ] Full CI matrix from §22.5 green, with `V2_TEST_REQUIRE` set so missing engines fail
+Planned 2026-12-07 (my answers that day): V2 is Linux only from now on. Only Zig and Go get full
+engines (Ruby, Java and C# stay run engines). Each milestone starts with its DOCS and INTERNALS
+text and ends with a push, so CI checks the oldest versions V2 supports. After this phase:
+self-hosting, and an idea of mine.
+
+### 6.1 Linux only
+- [ ] CI on Linux only, the current tools and the minimum versions (§22.5), the minimum-versions
+      job compiling `@rust` blocks with Rust 1.56; Phase 5 pushed, and CI green
+
+### 6.2 Zig blocks
+- [ ] `@zig` is a compiled block like `@rust` (DOCS 11, §15): library mode with numbers, text,
+      lists, `extern struct`s, callbacks and error unions; program mode; calls back into V2; a
+      panic stops the run cleanly; tested on the newest Zig and the oldest V2 supports
+
+### 6.3 Go blocks
+- [ ] `@go` is a compiled block (DOCS 11, §15): one library per run for every Go block with
+      `@export` (Go's runtime loads once per process); errors and panics as `ForeignError`;
+      `// require:` lines for Go modules; program mode; calls back into V2
+
+### 6.4 Interpreter speed
+- [ ] fib, calls, closures, lists and dicts at or under Python 3.14 on my machine (or, where that
+      needs a redesign, the gap and what closing it takes, reported), no other benchmark slower;
+      `bench/diff.py` finds no difference
+
+### 6.5 Calls into other languages
+- [ ] A call into Python, JavaScript or Lua costs half what it did (py_calls: 363 ms → 180 ms or
+      less), VEP/1 unchanged
+
+### 6.6 Startup
+- [ ] V2's and the adapters' own share of a first block's time cut, until what's left is the
+      interpreter's own start
+
+### 6.7 v0.1.0 for Linux
+- [ ] DOCS, README and `llms.txt` describe Linux only; the release checklist below; a draft
+      release with the Linux binary, which I publish
+
+**Phase 6 complete when:** every box above passes on Linux, and CI is green.
+
+---
+
+## Release checklist (v0.1.0, Linux)
+
+- [ ] CI from §22.5 green, with `V2_TEST_REQUIRE` set so missing engines fail
       instead of skipping
 - [x] Every runnable DOCS.md example runs as a test, with fixtures (cookbook included);
       fragments, and examples that need software outside the CI matrix or a GUI (MessageBoxA), are
       checked by hand (5.1, and again at Phase 5's close)
 - [ ] Drop "being built" and the ROADMAP pointer from the status lines of DOCS.md and INTERNALS.md
       (keep DOCS.md's pointer to INTERNALS.md and INTERNALS.md's "DOCS.md wins" sentence)
-- [ ] New Windows installer, and DOCS 2 "Install" describing it
 - [x] A short `README.md`: what V2 is, the taste example from DOCS 1, install, links to DOCS and
       this roadmap (5.1: its quickstart instead of the taste example)
 - [ ] Tag `v0.1.0`
@@ -677,10 +716,9 @@ hasn't run Phase 5 yet: it runs at my next push, with Lua 5.4.
 
 These need a DOCS + INTERNALS design pass **before** any code:
 
-- Full `@export`/`@import` (bridged adapters) for the other built-in run engines: `ruby`, `go`,
-  `java`, `zig`, `cs` (DOCS 5), once their toolchains are on my machine
-- Interpreter speed past Phase 4 (fib, small calls, closures, lists and dicts are still slower
-  than Python 3.14)
+- Self-hosting, and an idea of mine that may help speed and bring V2 to other systems (after
+  Phase 6; I describe it then)
+- Ruby, Java and C# stay run engines (2026-12-07: only Zig and Go get full engines, Phase 6)
 
 ---
 
@@ -784,3 +822,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-04 | 5.7, second box: functions that make closures over their own scope compile as framed code (§5.12): the walker's frame, register code for the body. Closure makers 2-11% faster; the benchmarks within the few percent any new op moves them. Fixed on the way: a closure made in an `op=` the VM hands to the walker crashed (Phase 4's). Review: 3 confirmed, fixed with tests (the collector's pacing, the generator's `kept.clear()`, a block in a walker-run `op=`). New tests: `vm_closures`, `engines/py/vm_closure_release`, `vm_closure_pacing`, a compiler unit test |
 | 2026-12-04 | 5.8: `@lua` is a bridged engine on Linux with V2's own adapter (DOCS 5 "Lua", §10.9, §14.6, Lua's columns in §11.3 and §13.5). The custom-engine Lua tests became `@lua` tests (tests/engines/lua, `platform: linux`, a header the harness now takes); the run-engine test stays for Windows and macOS. The review's 9 distinct findings are in its box, each with a test that fails without the fix (swapped out and run). |
 | 2026-12-04 | Phase 5 complete on Linux (its box has the checks). Speed against Phase 4's end (ea52ba9), release builds side by side, median of 7: fib 246 → 247 ms, while 145 → 144, calls 181 → 185, closures 221 → 205, lists 128 → 131, dicts 143 → 144, strings 129 → 133, errors 202 → 199, all within 2.5% in instructions, and loop 181 → 203 with the same instructions (4.43G → 4.41G) and 9% more cycles: code placement, as 5.7 measured for one unused op (that build had `while` +13% instead, back to Phase 4's now), so not chased. A first `@lua` block costs 4.8 ms (Python 39, Node.js 23). |
+| 2026-12-07 | V2 is Linux only (my decision): no Windows or macOS work, no platform step. Phase 6 planned with my answers: Phase 5 pushed with CI on Linux only, Zig and Go as compiled blocks (only those two: Ruby, Java and C# stay run engines), interpreter speed against Python 3.14, cheaper calls into other languages, startup, then a Linux-only v0.1.0; after it, self-hosting and an idea of mine. Every Phase 6 milestone is pushed when done. Zig and Go are compiled blocks rather than the bridged adapters "Later" named: they are compiled languages, and §15's pipeline gives them in-process calls, the cache, diagnostics, programs and calls back into V2 |

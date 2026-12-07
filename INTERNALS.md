@@ -3115,14 +3115,14 @@ The `engines/process` and `engines/session` tests need no Python or Node: the un
 
 ### 22.5 CI matrix
 
+V2 is Linux only since 2026-12-07: CI has two jobs, the current tools and the oldest versions V2 supports.
+
 | Job | Python | Node | C / C++ | `@rust` | Lua | `V2_TEST_REQUIRE` |
 | --- | --- | --- | --- | --- | --- | --- |
-| windows-latest, MSVC | 3.13 | 22 (≥ 22.13) | `cl` found via vswhere, outside a Developer Prompt | stable | — | py,js,ts,c,cpp,rust |
 | ubuntu-latest | 3.13 | 22 (≥ 22.13) | gcc/g++ | stable | 5.4 (apt `lua5.4`) | py,js,ts,lua,c,cpp,rust |
-| macOS: my Mac (Apple Silicon), run by hand over SSH, not a CI job | 3.10+ | 22 (≥ 22.13) | Apple clang | stable | the run engine, until the platform step | py,js,ts,c,cpp,rust |
 | ubuntu-22.04, minimum versions (7.2) | 3.10 | 22.13 | gcc/g++ | 1.56 | 5.4 (apt `lua5.4`) | py,js,ts,lua,c,cpp,rust |
 
-- **Build and test.** Every job builds V2 with stable Rust and runs `cargo test`. On Windows the host target is `x86_64-pc-windows-msvc`, which also proves that libffi builds with MSVC. `@rust` blocks compile with that column's toolchain: the minimum-versions job installs Rust 1.56 beside stable and sets `V2_TEST_RUST_TOOLCHAIN=1.56` (22.2).
+- **Build and test.** Every job builds V2 with stable Rust and runs `cargo test`. `@rust` blocks compile with that column's toolchain: the minimum-versions job installs Rust 1.56 beside stable and sets `V2_TEST_RUST_TOOLCHAIN=1.56`, which the harness passes to `v2` as `RUSTUP_TOOLCHAIN` (22.2).
 - **Unusual paths.** A run.rs test runs a script from a folder whose path has a space and a non-ASCII character (`v2 tést`).
 
 ### 22.6 Release builds and the install check

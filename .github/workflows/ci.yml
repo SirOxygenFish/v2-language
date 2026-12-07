@@ -1,5 +1,5 @@
-# Build and test V2 on Windows and Linux (INTERNALS 22.5). macOS is tested by hand on my Mac
-# (2026-11-10). The C/C++ and @rust columns are added when roadmap Phase 2 lands.
+# Build and test V2 on Linux (INTERNALS 22.5): with current tools, and with the oldest versions V2
+# supports. V2 is Linux only since 2026-12-07.
 name: CI
 
 on:
@@ -15,10 +15,9 @@ jobs:
       matrix:
         include:
           # require: the engines that must be there, so their tests fail instead of skipping
-          # (22.5): Linux gets Lua below.
-          - { name: windows-latest, os: windows-latest, python: '3.13', node: '22', require: 'py,js,ts' }
-          - { name: ubuntu-latest, os: ubuntu-latest, python: '3.13', node: '22', require: 'py,js,ts,lua,c,cpp,rust' }
-          - { name: minimum versions, os: ubuntu-22.04, python: '3.10', node: '22.13.0', require: 'py,js,ts,lua,c,cpp,rust' }
+          # (22.5). rust: the toolchain @rust blocks compile with (V2 itself builds with stable).
+          - { name: ubuntu-latest, os: ubuntu-latest, python: '3.13', node: '22', rust: '', require: 'py,js,ts,lua,c,cpp,rust' }
+          - { name: minimum versions, os: ubuntu-22.04, python: '3.10', node: '22.13.0', rust: '1.56', require: 'py,js,ts,lua,c,cpp,rust' }
     env:
       V2_TEST_REQUIRE: ${{ matrix.require }}
     steps:
@@ -29,10 +28,14 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
-      - name: Lua (the lua run engine and the Lua adapter's tests)
-        if: runner.os == 'Linux'
+      - name: Lua (the Lua engine's tests)
         run: sudo apt-get update -qq && sudo apt-get install -y -qq lua5.4
       - uses: dtolnay/rust-toolchain@stable
+      - name: The oldest Rust for @rust blocks
+        if: matrix.rust != ''
+        run: |
+          rustup toolchain install ${{ matrix.rust }} --profile minimal
+          echo "V2_TEST_RUST_TOOLCHAIN=${{ matrix.rust }}" >> "$GITHUB_ENV"
       - name: Build
         run: cargo build --locked
       - name: Test
