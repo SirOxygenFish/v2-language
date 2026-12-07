@@ -1,16 +1,16 @@
 // requires: rust
 // The review of 2.5, each case a finding fixed: names the shims use can't clash with a user's;
-// raw identifiers and C-string literals are read as Rust reads them; a panic caught inside an
-// export leaves no stale line; a payload whose Drop panics is a ForeignError, not an abort.
+// raw identifiers are read as Rust reads them (C-string literals, Rust 1.77, are unit tests:
+// CI builds these blocks with Rust 1.56 too); a panic caught inside an export leaves no stale
+// line; a payload whose Drop panics is a ForeignError, not an abort.
 @rust names {
     #[allow(non_upper_case_globals)]
     static v: i32 = 5;
     #[allow(non_upper_case_globals)]
     static line: i32 = 1;
     struct Shadow;
-    const DIR: &std::ffi::CStr = cr"C:\temp\";
     fn v2_a1(x: i32) -> i32 { x + v + line }
-    fn v2_err(r#type: &str) -> usize { r#type.len() + DIR.to_bytes().len() }
+    fn v2_err(r#type: &str) -> usize { r#type.len() }
     fn v2_s1(s: String) -> String { let _ = Shadow; s + "!" }
     @export { v2_a1, v2_err, v2_s1 }
 }

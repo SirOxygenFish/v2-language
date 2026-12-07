@@ -139,7 +139,13 @@ fn rustc_diagnostics(output: &str, gen: &shims::Generated, body_lines: u32) -> V
     let mut out = Vec::new();
     for line in output.lines() {
         let Ok(j) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        if j.get("$message_type").and_then(|t| t.as_str()) != Some("diagnostic") {
+        // A rustc before 1.70 (the oldest V2 takes is 1.56) gives no `$message_type`: a diagnostic
+        // is then the object with a message, a level and spans.
+        let is_diagnostic = match j.get("$message_type") {
+            Some(t) => t.as_str() == Some("diagnostic"),
+            None => j.get("message").is_some_and(|m| m.is_string()) && j.get("level").is_some() && j.get("spans").is_some(),
+        };
+        if !is_diagnostic {
             continue;
         }
         let severity = match j.get("level").and_then(|l| l.as_str()).unwrap_or("error") {
@@ -605,6 +611,8 @@ impl Interp {
         if let Some(c) = cargo {
             env.push(("RUSTC".into(), c.rustc.clone()));
             env.push(("CARGO_TARGET_DIR".into(), target.clone().into_os_string()));
+            // V2 reads cargo's `error:` lines: never in color, whatever CARGO_TERM_COLOR says.
+            env.push(("CARGO_TERM_COLOR".into(), "never".into()));
         }
         let ran = crate::engines::process::run_captured_in(&argv, &tmp, &env, None, None);
         crate::engines::process::stop_if_interrupted();
@@ -633,12 +641,16 @@ impl Interp {
             cleanup(&tmp);
             return Err(self.build_error(b, lang, gen, exports, &output, done.status.describe()));
         }
-        // Only the artifact and build.log stay (15.6).
+        // Only the artifact and build.log stay (15.6): not cargo's copies of path crates either.
         if let Ok(files) = std::fs::read_dir(&tmp) {
             for f in files.flatten() {
                 let n = f.file_name();
                 if n != name && n != "build.log" {
-                    let _ = std::fs::remove_file(f.path());
+                    if f.file_type().is_ok_and(|t| t.is_dir()) {
+                        let _ = std::fs::remove_dir_all(f.path());
+                    } else {
+                        let _ = std::fs::remove_file(f.path());
+                    }
                 }
             }
         }
@@ -1081,6 +1093,22 @@ mod tests {
         assert_eq!(char_col("const char* s = \"żó\"; nope", 26), 24);
         assert_eq!(char_col("abc", 2), 2);
         assert_eq!(char_col("abc", 99), 4);
+    }
+
+    #[test]
+    fn rustc_diagnostics_of_old_and_new_rustc() {
+        // rustc 1.70 and later tag diagnostics with `$message_type`; 1.56 (the oldest V2 takes)
+        // doesn't, and its future-incompat and artifact lines are no diagnostics either way.
+        let gen = shims::Generated { source: String::new(), header: None, prelude: String::new(), shim_lines: Vec::new(), import_lines: Vec::new(), file: "lib.rs", body_line: 1, gen_line: 10 };
+        let span = r#"[{"file_name":"lib.rs","line_start":3,"column_start":5,"is_primary":true}]"#;
+        let new = format!(r#"{{"$message_type":"diagnostic","message":"cannot find value `x`","level":"error","spans":{span},"children":[]}}"#);
+        let old = format!(r#"{{"message":"cannot find value `x`","code":null,"level":"error","spans":{span},"children":[],"rendered":"error"}}"#);
+        let other = r#"{"artifact":"/b/lib.so","emit":"link"}"#;
+        for line in [new, old] {
+            let found = rustc_diagnostics(&format!("{line}\n{other}\n"), &gen, 9);
+            assert_eq!(found.len(), 1, "{line}");
+            assert!(matches!(found[0].0, Place::Body(3, Some(5))) && found[0].1 == "error" && found[0].2 == "cannot find value `x`");
+        }
     }
 
     #[test]

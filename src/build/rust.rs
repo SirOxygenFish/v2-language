@@ -1032,6 +1032,13 @@ mod tests {
     }
 
     #[test]
+    fn c_string_literals() {
+        // Rust 1.77's C strings: `cr"C:\temp\"` is raw (its `\"` ends it), `c"…"` escapes.
+        let body = "const DIR: &std::ffi::CStr = cr\"C:\\temp\\\";\nconst B: &std::ffi::CStr = c\"{\\\"\";\nfn after(x: i32) -> i32 { x }\n";
+        assert_eq!(names(body), ["after"]);
+    }
+
+    #[test]
     fn types_and_heads() {
         let one = |body: &str| definitions(body).remove(0);
         let d = one("fn f(s: String) -> String { s }");

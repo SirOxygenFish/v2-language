@@ -9648,6 +9648,12 @@ fn rust_blocks_build_with_crates_through_cargo() {
     }
     let entries = || std::fs::read_dir(home.0.join(".v2/cache/build")).unwrap().flatten().filter(|e| e.file_name() != "cargo").count();
     assert_eq!(entries(), 2, "a library and a program");
+    // Each entry holds the artifact and build.log only, not the copy of the path crate (15.6).
+    for e in std::fs::read_dir(home.0.join(".v2/cache/build")).unwrap().flatten().filter(|e| e.file_name() != "cargo") {
+        let mut names: Vec<String> = std::fs::read_dir(e.path()).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert!(names.len() == 2 && names[0] == "build.log", "{names:?}");
+    }
     std::fs::write(&lib_rs, "pub fn triple(x: i64) -> i64 { x * 4 }\n").unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
     assert_eq!((code, stdout.as_str()), (Some(0), "32\nprog 20\n"), "{stderr}");
@@ -9669,7 +9675,8 @@ fn rust_blocks_build_with_crates_through_cargo() {
     assert!(stderr.starts_with("proj/bad.v2:2:5: BuildError: cannot read this crate line: "), "{stderr}");
     assert!(stderr.contains("— write it as in Cargo.toml's [dependencies], as in // crate: rand = \"0.8\""), "{stderr}");
     std::fs::write(proj.join("missing.v2"), "@rust t {\n    // crate: nosuch_v2 = { path = \"./nosuch\" }\n    fn f() -> i64 { 1 }\n    @export { f }\n}\n@import { f } from t\nprint(f())\n").unwrap();
-    let (code, _, stderr) = run_in_home(&home.0, &["proj/missing.v2"], &[]);
+    // cargo's `error:` lines are read in any terminal setting (CI sets CARGO_TERM_COLOR=always).
+    let (code, _, stderr) = run_in_home(&home.0, &["proj/missing.v2"], &[("CARGO_TERM_COLOR", std::ffi::OsStr::new("always"))]);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("BuildError: block 't' failed to compile: ") && stderr.contains("nosuch_v2"), "{stderr}");
 }

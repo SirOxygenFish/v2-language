@@ -578,6 +578,8 @@ mod tests {
         assert_eq!(body(r" let c = '\u{7D}'; }", rs).unwrap(), r" let c = '\u{7D}'; ");
         assert_eq!(body(" /* /* } */ } */ }", rs).unwrap(), " /* /* } */ } */ ");
         assert_eq!(body(" let s = \"a\n}\"; }", rs).unwrap(), " let s = \"a\n}\"; ");
+        // C-string literals (Rust 1.77): `cr"C:\temp\"` is raw, so its `\"` ends it.
+        assert_eq!(body(r#" const D: &CStr = cr"C:\temp\"; let b = c"}"; }"#, rs).unwrap(), r#" const D: &CStr = cr"C:\temp\"; let b = c"}"; "#);
     }
 
     #[test]
