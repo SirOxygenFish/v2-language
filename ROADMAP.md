@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 6, finishing and optimizing V2 on Linux (planned 2026-12-07). Phases 2-5 are done; V2 is Linux only since 2026-12-07 |
-| **Next task** | 6.2's CI run (Zig 0.14.1 is the oldest V2 supports), then 6.3: Go blocks |
-| **Last update** | 2026-12-07: 6.2 built and reviewed (progress log) |
+| **Next task** | 6.3: Go blocks (`@go`, compiled, one library per run) |
+| **Last update** | 2026-12-07: 6.2 done, CI green with Zig 0.14.1 and the latest (progress log) |
 
 ## Rules
 
@@ -672,7 +672,7 @@ self-hosting, and an idea of mine.
   had no diagnostics. Also: a cargo build's cache entry kept its copies of path crates
 
 ### 6.2 Zig blocks
-- [ ] `@zig` is a compiled block like `@rust` (DOCS 11, §15): library mode with numbers, text,
+- [x] `@zig` is a compiled block like `@rust` (DOCS 11, §15): library mode with numbers, text,
       lists, `extern struct`s, callbacks and error unions; program mode; calls back into V2; a
       panic stops the run cleanly; tested on the newest Zig and the oldest V2 supports
 - **Built 2026-12-07:** DOCS 11 and §15 for Zig (§3.8's scan profile, §7's engine row with Zig
@@ -694,6 +694,8 @@ self-hosting, and an idea of mine.
   - an array field past `isize::MAX` bytes overflowed V2's size arithmetic (exit 101), in Rust's
     and C's struct paths too;
   - the per-import function's `args_json` parameter clashed with a body's own `args_json`.
+- **Done 2026-12-07:** CI green with Zig 0.14.1 (the minimum-versions job) and the latest Zig:
+  586 `.v2` tests pass in each job, the Zig ones required.
 
 ### 6.3 Go blocks
 - [ ] `@go` is a compiled block (DOCS 11, §15): one library per run for every Go block with
@@ -848,4 +850,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-04 | Phase 5 complete on Linux (its box has the checks). Speed against Phase 4's end (ea52ba9), release builds side by side, median of 7: fib 246 → 247 ms, while 145 → 144, calls 181 → 185, closures 221 → 205, lists 128 → 131, dicts 143 → 144, strings 129 → 133, errors 202 → 199, all within 2.5% in instructions, and loop 181 → 203 with the same instructions (4.43G → 4.41G) and 9% more cycles: code placement, as 5.7 measured for one unused op (that build had `while` +13% instead, back to Phase 4's now), so not chased. A first `@lua` block costs 4.8 ms (Python 39, Node.js 23). |
 | 2026-12-07 | V2 is Linux only (my decision): no Windows or macOS work, no platform step. Phase 6 planned with my answers: Phase 5 pushed with CI on Linux only, Zig and Go as compiled blocks (only those two: Ruby, Java and C# stay run engines), interpreter speed against Python 3.14, cheaper calls into other languages, startup, then a Linux-only v0.1.0; after it, self-hosting and an idea of mine. Every Phase 6 milestone is pushed when done. Zig and Go are compiled blocks rather than the bridged adapters "Later" named: they are compiled languages, and §15's pipeline gives them in-process calls, the cache, diagnostics, programs and calls back into V2 |
 | 2026-12-07 | 6.1: CI on Linux only, Phase 5 pushed. CI's first run of it found cargo's colored `error:` lines unread and rustc 1.56's diagnostics unread (no `$message_type` before 1.70); fixed with tests, and a cargo build's cache entry no longer keeps its path-crate copies. The C-string case of 2.5's review became unit tests (C strings need Rust 1.77). CI green: Python 3.10/3.13, Node 22.13/22, Lua 5.4, Rust 1.56 and stable for `@rust` |
-| 2026-12-07 | 6.2: `@zig` as a compiled block (DOCS 11, §15). Types: numbers, text, slices, `extern struct`s by value and by pointer, callbacks, error unions as `ForeignError`; program mode; inner `@import`s; a panic ends the run through the host API's new `fatal`. Program builds 7.6 → 0.2 s with V2's light panic. The review's 7 findings are in its box, each with a test that fails without its fix; one of them, the array size overflow, was in Rust's and C's struct paths too. Waiting for CI's Zig 0.14.1. |
+| 2026-12-07 | 6.2: `@zig` as a compiled block (DOCS 11, §15). Types: numbers, text, slices, `extern struct`s by value and by pointer, callbacks, error unions as `ForeignError`; program mode; inner `@import`s; a panic ends the run through the host API's new `fatal`. Program builds 7.6 → 0.2 s with V2's light panic. The review's 7 findings are in its box, each with a test that fails without its fix; one of them, the array size overflow, was in Rust's and C's struct paths too. CI green with Zig 0.14.1 and the latest. |
