@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 6, finishing and optimizing V2 on Linux (planned 2026-12-07). Phases 2-5 are done; V2 is Linux only since 2026-12-07 |
-| **Next task** | 6.1: CI on Linux only, and Phase 5 pushed |
-| **Last update** | 2026-12-07: V2 is Linux only; Phase 6 planned (progress log) |
+| **Next task** | 6.2: Zig blocks (`@zig`, compiled like `@rust`) |
+| **Last update** | 2026-12-07: 6.1 done, CI green on Linux (progress log) |
 
 ## Rules
 
@@ -663,8 +663,13 @@ text and ends with a push, so CI checks the oldest versions V2 supports. After t
 self-hosting, and an idea of mine.
 
 ### 6.1 Linux only
-- [ ] CI on Linux only, the current tools and the minimum versions (§22.5), the minimum-versions
+- [x] CI on Linux only, the current tools and the minimum versions (§22.5), the minimum-versions
       job compiling `@rust` blocks with Rust 1.56; Phase 5 pushed, and CI green
+- **Done 2026-12-07:** Phases 5's and 6.1's commits pushed; CI green on both jobs. Its first run
+  found two real problems, fixed with tests that fail without them: cargo's `error:` lines came
+  in color (CI sets `CARGO_TERM_COLOR=always`), so a missing crate's message was "No such file or
+  directory"; and a rustc before 1.70 gives no `$message_type`, so with Rust 1.56 a build error
+  had no diagnostics. Also: a cargo build's cache entry kept its copies of path crates
 
 ### 6.2 Zig blocks
 - [ ] `@zig` is a compiled block like `@rust` (DOCS 11, §15): library mode with numbers, text,
@@ -823,3 +828,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-04 | 5.8: `@lua` is a bridged engine on Linux with V2's own adapter (DOCS 5 "Lua", §10.9, §14.6, Lua's columns in §11.3 and §13.5). The custom-engine Lua tests became `@lua` tests (tests/engines/lua, `platform: linux`, a header the harness now takes); the run-engine test stays for Windows and macOS. The review's 9 distinct findings are in its box, each with a test that fails without the fix (swapped out and run). |
 | 2026-12-04 | Phase 5 complete on Linux (its box has the checks). Speed against Phase 4's end (ea52ba9), release builds side by side, median of 7: fib 246 → 247 ms, while 145 → 144, calls 181 → 185, closures 221 → 205, lists 128 → 131, dicts 143 → 144, strings 129 → 133, errors 202 → 199, all within 2.5% in instructions, and loop 181 → 203 with the same instructions (4.43G → 4.41G) and 9% more cycles: code placement, as 5.7 measured for one unused op (that build had `while` +13% instead, back to Phase 4's now), so not chased. A first `@lua` block costs 4.8 ms (Python 39, Node.js 23). |
 | 2026-12-07 | V2 is Linux only (my decision): no Windows or macOS work, no platform step. Phase 6 planned with my answers: Phase 5 pushed with CI on Linux only, Zig and Go as compiled blocks (only those two: Ruby, Java and C# stay run engines), interpreter speed against Python 3.14, cheaper calls into other languages, startup, then a Linux-only v0.1.0; after it, self-hosting and an idea of mine. Every Phase 6 milestone is pushed when done. Zig and Go are compiled blocks rather than the bridged adapters "Later" named: they are compiled languages, and §15's pipeline gives them in-process calls, the cache, diagnostics, programs and calls back into V2 |
+| 2026-12-07 | 6.1: CI on Linux only, Phase 5 pushed. CI's first run of it found cargo's colored `error:` lines unread and rustc 1.56's diagnostics unread (no `$message_type` before 1.70); fixed with tests, and a cargo build's cache entry no longer keeps its path-crate copies. The C-string case of 2.5's review became unit tests (C strings need Rust 1.77). CI green: Python 3.10/3.13, Node 22.13/22, Lua 5.4, Rust 1.56 and stable for `@rust` |
