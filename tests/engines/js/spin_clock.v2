@@ -1,0 +1,33 @@
+// requires: js
+// 6.5: on Linux the worker waits awake for the next frame a moment counted in reads, not by a
+// clock, which a block may replace or freeze (fake timers): it keeps answering, and idles while
+// idle.
+@js {
+    function mockClock() {
+        process.hrtime = () => [0, 0]
+        return "mocked"
+    }
+    function freezeClock() {
+        const fake = () => [0, 0]
+        fake.bigint = () => 0n
+        process.hrtime = fake
+        return "frozen"
+    }
+    function cpu() {
+        const u = process.cpuUsage()
+        return (u.user + u.system) / 1e6
+    }
+    function ok() {
+        return 1
+    }
+    @export { mockClock, freezeClock, cpu, ok }
+}
+@import { mockClock, freezeClock, cpu, ok } from @js
+print(mockClock())
+print(ok())
+print(freezeClock())
+let before = cpu()
+sleep(0.5)
+let used = cpu() - before
+print(ok())
+print(used < 0.2 ? "idle" : f"busy: ${used} s of CPU in 0.5 s")

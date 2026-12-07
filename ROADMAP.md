@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 6, finishing and optimizing V2 on Linux (planned 2026-12-07). Phases 2-5 are done; V2 is Linux only since 2026-12-07 |
-| **Next task** | 6.5: calls into other languages |
-| **Last update** | 2026-12-07: 6.4 done: lists under Python, calls at it, fib, closures and dicts 1.4x, their gap reported (progress log) |
+| **Next task** | 6.6: startup (6.5's box waits for my call on its gap: −45%, −41%, −31% against −50%) |
+| **Last update** | 2026-12-07: 6.5 built and reviewed: a call into Python 18.8 → 10.3 µs, JavaScript 14.2 → 8.4, Lua 21.6 → 14.9 (progress log) |
 
 ## Rules
 
@@ -794,10 +794,44 @@ self-hosting, and an idea of mine.
     borrowed argument slices (every builtin and method changes) and strings that keep their hash.
   - calls (1.03) is within this machine's noise of Python; its remaining cost is the same
     argument lists.
+- **Done 2026-12-07:** CI green on both jobs (the latest tools and the minimum versions).
 
 ### 6.5 Calls into other languages
 - [ ] A call into Python, JavaScript or Lua costs half what it did (py_calls: 363 ms → 180 ms or
       less), VEP/1 unchanged
+- **Built 2026-12-07** (VEP/1 unchanged; js_calls and lua_calls added to bench/):
+  - V2 waits awake for a worker's reply for up to 50 µs before it sleeps in `poll`: a sleep and a
+    wake-up per call cost more than that wait (this machine's pipe round trip: 4.8 µs asleep,
+    2.6 µs awake);
+  - the watchdog is woken only by a deadline sooner than its next tick, not twice a call;
+  - py.py and js.js wait awake for the next request the same way (Python with `select.poll`,
+    Node through a non-blocking twin of its pipe), each bounded by a count of tries; Lua's
+    standard library can't, so lua.lua blocks as before;
+  - py.py makes its JSON encoder and decoder once and wakes waiting writer threads only when
+    there are some; js.js reads a function's source once to know a class; lua.lua's JSON parser
+    makes no closures per frame and searches for whitespace only where some stands (7.1 →
+    5.0 µs a call frame); V2 takes a reply's value out of the frame instead of copying it.
+- **Review:** two finders, a refuter each; 6 confirmed, each fixed with a test that fails on the
+  build before its fix (tests/engines/py/spin_clock.v2, select_shadow/, js/spin_clock.v2,
+  js/frozen_error.v2, lua/cstack_reply.v2): the waits read clocks a block can mock or freeze
+  (a crashed worker, or one spinning at 100% CPU while idle), py.py's new `import select` hid a
+  project's select.py, a frozen `Error` crashed js.js, and lua.lua's parse took a C level more.
+  Rejected: a pre-existing failure for objects whose class can't be hashed, unchanged.
+- **Numbers** (medians of 15 runs alternating the build before 6.5 and this one, on a busy
+  machine, so the times run high; a call is the benchmark's time less its engine's start):
+
+  | Benchmark | Before | After | A call, before → after |
+  | --- | --- | --- | --- |
+  | py_calls | 422 ms | 252 ms | 18.8 → 10.3 µs (−45%) |
+  | js_calls | 316 ms | 199 ms | 14.2 → 8.4 µs (−41%) |
+  | lua_calls | 439 ms | 305 ms | 21.6 → 14.9 µs (−31%) |
+
+  first_py, first_js and both unchanged.
+- **The gap, and what closing it takes:** a Python or JavaScript call is now the pipe's round
+  trip awake (~2.6 µs), JSON both ways (~2 µs in Python) and each side's own work (~5 µs); half
+  would need a cheaper encoding or transport, which VEP/1 fixes (frames of JSON over pipes): a
+  VEP/2 with a binary codec or shared memory. Lua's worker can't wait awake without a C module
+  (its standard library has no `poll`), and its pure-Lua JSON parse is a third of its call.
 
 ### 6.6 Startup
 - [ ] V2's and the adapters' own share of a first block's time cut, until what's left is the
@@ -941,3 +975,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-07 | 6.2: `@zig` as a compiled block (DOCS 11, §15). Types: numbers, text, slices, `extern struct`s by value and by pointer, callbacks, error unions as `ForeignError`; program mode; inner `@import`s; a panic ends the run through the host API's new `fatal`. Program builds 7.6 → 0.2 s with V2's light panic. The review's 7 findings are in its box, each with a test that fails without its fix; one of them, the array size overflow, was in Rust's and C's struct paths too. CI green with Zig 0.14.1 and the latest. |
 | 2026-12-07 | 6.3: `@go` as a compiled block (DOCS 11, §15): every Go block with `@export` of a program in one library (Go loads once per process), a package per block and V2's side in a package of its own (`v2go/rt`); numbers, strings, slices, the block's structs, callbacks, a last `error` and panics as `ForeignError`; program mode; `// require:` lines; cgo. Found while building it: Go's runtime ended the process past V2's exit steps on a closed stdout. The review's 10 findings are in its box, each with a test that fails without its fix. CI's Go 1.21 found two differences in how it prints and groups `//line` names, fixed; then green on both jobs. |
 | 2026-12-07 | 6.4: interpreter speed. Builtins and methods called from compiled code skip the binder's layers, `push` appends in place, callbacks and literal-default named calls run in a window, ints return without a stall, `sort` of only ints or only strings sorts in place, and the collector skips a walk it doesn't need. Against Python 3.14: lists 0.89, calls 1.03, fib 1.45, closures 1.42, dicts 1.41 (the build before: about 1.37, 1.24, 1.48, 1.80, 1.70); no benchmark slower; the rest of the gap needs redesigns, written in 6.4's box. The review's one confirmed finding (a call refused at the depth limit counted for the collector) and two older 5.1 slips it showed (a due collection skipped after a garbage frame, a garbage frame's strings marked counted) are fixed with tests that fail without them. |
+| 2026-12-07 | 6.4's CI green on both jobs. 6.5: calls into other languages. V2 and the Python and JavaScript workers wait awake a moment for the next frame instead of sleeping and waking each call, the watchdog is no longer woken twice a call, and each adapter's per-call work is leaner (one JSON encoder and decoder in py.py, a cached class check in js.js, a Lua JSON parser without per-frame closures). A call: Python 18.8 → 10.3 µs, JavaScript 14.2 → 8.4, Lua 21.6 → 14.9 (−45%, −41%, −31%; the goal was −50%: the gap and what closing it takes are in 6.5's box). The review's 6 findings (clocks a block can mock or freeze, `import select` hiding a project's select.py, a frozen `Error`, one C level more in Lua) are fixed with tests that fail on the build before each fix. |

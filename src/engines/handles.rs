@@ -327,7 +327,10 @@ impl Interp {
         }
         let mut args = Vec::with_capacity(pos.len());
         let mut kwargs = Map::new();
-        let encoded = pos.iter().enumerate().map(|(i, v)| (format!("args[{i}]"), None, v)).chain(named.iter().map(|(k, v)| (format!("kwargs[\"{k}\"]"), Some(k), v)));
+        // Where a value is, for a MarshalError's message (10.5): the first few made once.
+        const ROOTS: [&str; 8] = ["args[0]", "args[1]", "args[2]", "args[3]", "args[4]", "args[5]", "args[6]", "args[7]"];
+        let arg_root = |i: usize| ROOTS.get(i).map_or_else(|| std::borrow::Cow::Owned(format!("args[{i}]")), |r| std::borrow::Cow::Borrowed(*r));
+        let encoded = pos.iter().enumerate().map(|(i, v)| (arg_root(i), None, v)).chain(named.iter().map(|(k, v)| (std::borrow::Cow::Owned(format!("kwargs[\"{k}\"]")), Some(k), v)));
         for (root, key, v) in encoded {
             match self.wire(s).encode(v, &root) {
                 Ok(j) => match key {

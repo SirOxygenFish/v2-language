@@ -1,0 +1,31 @@
+// requires: py
+// 6.5: the worker waits awake for the next frame a moment counted in polls, not by a clock, which
+// a block may replace (mock) or freeze (freezegun): it keeps answering, and idles while idle.
+@py w {
+    import os, time
+    from unittest import mock
+    def mock_clock():
+        mock.patch("time.perf_counter").start()
+        return "mocked"
+    def freeze_clocks():
+        frozen = time.perf_counter()
+        time.perf_counter = lambda: frozen
+        time.monotonic = lambda: frozen
+        return "frozen"
+    def cpu():
+        t = os.times()
+        return t.user + t.system
+    def ok():
+        return 1
+    @export { mock_clock, freeze_clocks, cpu, ok }
+}
+@import { mock_clock, freeze_clocks, cpu, ok } from w
+print(mock_clock())
+sleep(0.05)
+print(ok())
+print(freeze_clocks())
+let before = cpu()
+sleep(0.5)
+let used = cpu() - before
+print(ok())
+print(used < 0.2 ? "idle" : f"busy: ${used} s of CPU in 0.5 s")

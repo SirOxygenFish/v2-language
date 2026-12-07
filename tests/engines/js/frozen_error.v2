@@ -1,0 +1,19 @@
+// requires: js
+// 6.5: the worker's wait awake turns stack traces off for its EAGAINs, which a frozen Error
+// (hardened built-ins, in the worker's own realm, where required modules run) doesn't allow: it
+// then waits with them on, and goes on serving.
+@js {
+    function inc(x) {
+        return x + 1
+    }
+    function cb(f) {
+        return f(5)
+    }
+    @export { inc, cb }
+}
+@import { inc, cb } from @js
+print(inc(1))
+@js { require("vm").runInThisContext("Object.freeze(Error)") }
+print(inc(2))
+print(cb(func(x) => x * 3))
+print("end")

@@ -1,0 +1,7 @@
+// requires: py
+// A module of the file's folder named like one V2's Python worker uses inside (select, for its
+// wait between frames, 6.5) is the project's own, as before: through @import and through a
+// block's import (INTERNALS 13.5, 14.3).
+@import { pick } from py.select
+print(pick([3, 4]))
+print(@py { hasattr(__import__("select"), "pick") })

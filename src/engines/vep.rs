@@ -257,20 +257,23 @@ pub fn parse_hello(line: &[u8]) -> Result<Hello, String> {
 
 /// A frame after `hello`, checked against 9.11's fatal cases.
 pub fn parse_frame(line: &[u8], caps: Caps) -> Result<Frame, String> {
-    let m = object(line)?;
+    // Checked in place, then what a frame carries is taken out of it, not copied: a big value
+    // would be copied whole.
+    let mut m = object(line)?;
     let t = m.get("t").and_then(Json::as_str).ok_or("a frame without a string 't'")?.to_string();
     match t.as_str() {
-        "ret" => Ok(Frame::Ret {
-            id: uint(&m, &t, "id")?,
-            value: member(&m, &t, "value")?.clone(),
-            exports: m.get("exports").cloned(),
-            missing: m.get("missing").cloned(),
-            names: m.get("names").cloned(),
-            hint: m.get("hint").and_then(Json::as_str).filter(|h| !h.is_empty()).map(Box::from),
-        }),
+        "ret" => {
+            let id = uint(&m, &t, "id")?;
+            member(&m, &t, "value")?;
+            let hint = m.get("hint").and_then(Json::as_str).filter(|h| !h.is_empty()).map(Box::from);
+            let value = m.remove("value").expect("checked above");
+            Ok(Frame::Ret { id, value, exports: m.remove("exports"), missing: m.remove("missing"), names: m.remove("names"), hint })
+        }
         "err" => {
-            let error = member(&m, &t, "error")?.as_object().ok_or("'err' frame with a bad 'error'")?;
-            Ok(Frame::Err { id: uint(&m, &t, "id")?, error: error.clone() })
+            member(&m, &t, "error")?.as_object().ok_or("'err' frame with a bad 'error'")?;
+            let id = uint(&m, &t, "id")?;
+            let Some(Json::Object(error)) = m.remove("error") else { unreachable!("checked above") };
+            Ok(Frame::Err { id, error })
         }
         "call" => {
             if !caps.reverse {
@@ -285,9 +288,11 @@ pub fn parse_frame(line: &[u8], caps: Caps) -> Result<Frame, String> {
                 (None, Some(f)) => Target::Fn(f),
                 _ => return Err("'call' frame with a bad 'target'".into()),
             };
-            let args = member(&m, &t, "args")?.as_array().ok_or("'call' frame with a bad 'args'")?.clone();
-            let kwargs = member(&m, &t, "kwargs")?.as_object().ok_or("'call' frame with a bad 'kwargs'")?.clone();
-            Ok(Frame::Call { id: uint(&m, &t, "id")?, target, args, kwargs })
+            member(&m, &t, "args")?.as_array().ok_or("'call' frame with a bad 'args'")?;
+            member(&m, &t, "kwargs")?.as_object().ok_or("'call' frame with a bad 'kwargs'")?;
+            let id = uint(&m, &t, "id")?;
+            let (Some(Json::Array(args)), Some(Json::Object(kwargs))) = (m.remove("args"), m.remove("kwargs")) else { unreachable!("checked above") };
+            Ok(Frame::Call { id, target, args, kwargs })
         }
         "out" => {
             let stream = match text(&m, &t, "stream")? {
@@ -295,7 +300,10 @@ pub fn parse_frame(line: &[u8], caps: Caps) -> Result<Frame, String> {
                 "stderr" => Stream::Stderr,
                 _ => return Err("'out' frame with a bad 'stream'".into()),
             };
-            Ok(Frame::Out { stream, text: text(&m, &t, "text")?.to_string(), error: m.get("error").and_then(Json::as_bool).unwrap_or(false) })
+            text(&m, &t, "text")?;
+            let error = m.get("error").and_then(Json::as_bool).unwrap_or(false);
+            let Some(Json::String(text)) = m.remove("text") else { unreachable!("checked above") };
+            Ok(Frame::Out { stream, text, error })
         }
         "release" => {
             let list = member(&m, &t, "fn")?.as_array().ok_or("'release' frame with a bad 'fn'")?;

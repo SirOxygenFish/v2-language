@@ -200,6 +200,24 @@ if __name__ == "__main__":
     # Framing (9.1, 14.3)
 
     _rbuf = bytearray()
+    # The next frame often comes within microseconds: recv waits for it awake for a moment (6.5),
+    # so a call isn't a sleep and a wake-up each time. The moment is SPIN_ROUNDS calls of
+    # poll(0), about 50 µs: a count, as a block may replace or freeze the clocks (mock, freezegun).
+    _had_select = "select" in sys.modules
+    import select
+    _ready = None
+    if hasattr(select, "poll"):
+        _ready = select.poll()
+        _ready.register(IN, select.POLLIN)
+    if not _had_select:
+        # Gone again: a block's `import select` finds what it found before, a select.py of the
+        # project's folders first (13.5).
+        del sys.modules["select"]
+    del select, _had_select
+    SPIN_ROUNDS = range(100)
+    # Made once: json.loads and json.dumps with arguments make them again at every frame.
+    _DECODER = json.JSONDecoder()
+    _ENCODER = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
     def recv():
         """The next frame as a dict; None at end of input."""
@@ -209,12 +227,17 @@ if __name__ == "__main__":
                 line = bytes(_rbuf[:i])
                 del _rbuf[: i + 1]
                 try:
-                    m = json.loads(line)
+                    # As json.loads decodes UTF-8 bytes.
+                    m = _DECODER.decode(line.decode("utf-8", "surrogatepass"))
                 except ValueError as e:
                     fatal("cannot parse a frame from V2: %s" % e)
                 if not isinstance(m, dict) or not isinstance(m.get("t"), str):
                     fatal("a frame from V2 that is not an object with a 't'")
                 return m
+            if _ready is not None and not _ready.poll(0):
+                for _ in SPIN_ROUNDS:
+                    if _ready.poll(0):
+                        break
             try:
                 chunk = os.read(IN, 65536)
             except OSError:
@@ -224,7 +247,7 @@ if __name__ == "__main__":
             _rbuf.extend(chunk)
 
     def dumps(obj):
-        return json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8") + b"\n"
+        return _ENCODER.encode(obj).encode("utf-8") + b"\n"
 
     def write_all(data):
         view = memoryview(data)
@@ -277,6 +300,7 @@ if __name__ == "__main__":
     # go out with the next frame, since taking the lock again would deadlock (14.2).
     _send_owner = [None]
     _out_cond = threading.Condition()
+    _out_waiting = [0]  # writer threads waiting on _out_cond, counted under it
     _out_buf = []  # (stream, text)
     _out_size = [0]
     _fn_releases = collections.deque()  # callable ids whose stubs died (11.8)
@@ -297,11 +321,14 @@ if __name__ == "__main__":
 
     def drain_out():
         """Under the send lock: buffered output as `out` frames, in order."""
+        if not _out_buf and not _out_waiting[0]:
+            return  # nothing to send and no one to wake (a writer appends under _out_cond)
         with _out_cond:
             items = _out_buf[:]
             del _out_buf[: len(items)]
             _out_size[0] = sum(len(t) for _, t in _out_buf)
-            _out_cond.notify_all()
+            if _out_waiting[0]:
+                _out_cond.notify_all()
         merged = []
         for stream, text in items:
             if merged and merged[-1][0] == stream:
@@ -324,7 +351,8 @@ if __name__ == "__main__":
             try:
                 for b in _byte_streams:
                     b.finish()
-                drain_out()
+                if _out_buf or _out_waiting[0]:
+                    drain_out()
                 ids = []
                 while _fn_releases:
                     ids.append(_fn_releases.popleft())
@@ -427,7 +455,11 @@ if __name__ == "__main__":
             with _out_cond:
                 if threading.get_ident() != DISPATCH:
                     while not active() and _out_size[0] >= IDLE_CAP:
-                        _out_cond.wait()
+                        _out_waiting[0] += 1
+                        try:
+                            _out_cond.wait()
+                        finally:
+                            _out_waiting[0] -= 1
                 _out_buf.append((self._stream, s))
                 _out_size[0] += len(s)
                 big = _out_size[0] >= FLUSH_AT
@@ -1142,10 +1174,15 @@ if __name__ == "__main__":
     NESTED_LOOP = (" while Python is already running an event loop in this thread (an async function that called "
                    "into V2): await it in Python itself, or make it a plain function")
 
+    # Exact types that can't be awaited: await_if_awaitable needs no inspect for them. Compared
+    # by identity: a type whose metaclass defines __eq__ alone can't be hashed.
+    PLAIN_TYPES = (type(None), bool, int, float, str, bytes, list, tuple, dict)
+
     def await_if_awaitable(x, refusal):
         """x, awaited on the session's loop if awaitable; `refusal` is the error when a loop is
         already running in this thread (9.8)."""
-        if not inspect.isawaitable(x):
+        t = type(x)
+        if any(t is p for p in PLAIN_TYPES) or not inspect.isawaitable(x):
             return x
         asyncio = get_asyncio()
         try:
@@ -2083,7 +2120,8 @@ if __name__ == "__main__":
         rid = m.get("id")
         stack.append(("request", rid))
         with _out_cond:
-            _out_cond.notify_all()  # idle writers may go on (9.9)
+            if _out_waiting[0]:
+                _out_cond.notify_all()  # idle writers may go on (9.9)
         try:
             try:
                 reply = {"t": "ret", "id": rid}

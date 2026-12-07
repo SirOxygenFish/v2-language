@@ -1,0 +1,29 @@
+// requires: lua
+// platform: linux
+// 6.5: reading a reply takes the worker no more C levels than before, so a V2 call made as many
+// levels down as Lua allows (200) gets its reply or a catchable error, never ends the engine.
+func tick() {
+    return 1
+}
+@lua {
+    function nest(k, f)
+        if k == 0 then return f() end
+        local ok, v = pcall(nest, k - 1, f)
+        if not ok then error(v, 0) end
+        return v
+    end
+    @export { nest }
+}
+@import { nest } from @lua
+let crashed = 0
+for k in 185..200 {
+    try {
+        nest(k, tick)
+    } catch (e) {
+        if e.type == "EngineCrashed" {
+            crashed += 1
+        }
+    }
+}
+print(crashed)
+print(nest(3, tick))

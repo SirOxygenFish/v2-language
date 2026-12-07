@@ -280,31 +280,37 @@ end
 local ESC_IN = {[34] = '"', [92] = '\\', [47] = '/', [98] = '\b', [102] = '\f', [110] = '\n',
                 [114] = '\r', [116] = '\t'}
 
-local function json_parse(s)
-  local pos, len = 1, #s
-  local function perr(msg) error("invalid JSON: " .. msg .. " at byte " .. pos, 0) end
-  local function skip() pos = s:find("[^ \t\r\n]", pos) or len + 1 end
+local json_parse
+do
+  local s_byte, s_find, s_sub, s_match = string.byte, string.find, string.sub, string.match
+  local error = error
+  -- The text being parsed and where in it, for the functions below: made once, not at every frame.
+  local J_S, J_POS, J_LEN = nil, 1, 0
+  local WS = {[32] = true, [9] = true, [10] = true, [13] = true}
+  local function perr(msg) error("invalid JSON: " .. msg .. " at byte " .. J_POS, 0) end
+  -- Called where the byte at J_POS is whitespace: V2 sends none, so mostly it isn't called.
+  local function skip_ws() J_POS = s_find(J_S, "[^ \t\r\n]", J_POS) or J_LEN + 1 end
   local function parse_string()
-    local i, parts, np = pos + 1, nil, 0
+    local i, parts, np = J_POS + 1, nil, 0
     while true do
-      local j = s:find('["\\\0-\31]', i)
+      local j = s_find(J_S, '["\\\0-\31]', i)
       if not j then perr("unterminated string") end
-      local c = s:byte(j)
+      local c = s_byte(J_S, j)
       if c == 34 then
-        pos = j + 1
-        if not parts then return s:sub(i, j - 1) end
-        np = np + 1; parts[np] = s:sub(i, j - 1)
+        J_POS = j + 1
+        if not parts then return s_sub(J_S, i, j - 1) end
+        np = np + 1; parts[np] = s_sub(J_S, i, j - 1)
         return table.concat(parts)
       elseif c == 92 then
         parts = parts or {}
-        np = np + 1; parts[np] = s:sub(i, j - 1)
-        local e = s:byte(j + 1)
+        np = np + 1; parts[np] = s_sub(J_S, i, j - 1)
+        local e = s_byte(J_S, j + 1)
         if e == 117 then
-          local hex = s:match("^%x%x%x%x", j + 2)
-          if not hex then pos = j; perr("bad \\u escape") end
+          local hex = s_match(J_S, "^%x%x%x%x", j + 2)
+          if not hex then J_POS = j; perr("bad \\u escape") end
           local cp, nexti = tonumber(hex, 16), j + 6
           if cp >= 0xD800 and cp <= 0xDBFF then
-            local lo = s:match("^\\u(%x%x%x%x)", nexti)
+            local lo = s_match(J_S, "^\\u(%x%x%x%x)", nexti)
             lo = lo and tonumber(lo, 16)
             if lo and lo >= 0xDC00 and lo <= 0xDFFF then
               cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
@@ -319,92 +325,108 @@ local function json_parse(s)
           i = nexti
         else
           local m = ESC_IN[e]
-          if not m then pos = j; perr("bad escape") end
+          if not m then J_POS = j; perr("bad escape") end
           np = np + 1; parts[np] = m
           i = j + 2
         end
       else
-        pos = j; perr("control character in a string")
+        J_POS = j; perr("control character in a string")
       end
     end
   end
   local parse_value
   local function parse_number()
-    local st = pos
-    local _, e = s:find("^-?%d+", pos)
+    local st = J_POS
+    local _, e = s_find(J_S, "^-?%d+", J_POS)
     if not e then perr("unexpected character") end
-    if s:find("^-?0%d", st) then perr("leading zero") end
-    local isfloat = false
-    local _, e2 = s:find("^%.%d+", e + 1)
-    if e2 then e = e2; isfloat = true end
-    local _, e3 = s:find("^[eE][-+]?%d+", e + 1)
-    if e3 then e = e3; isfloat = true end
-    local text = s:sub(st, e)
-    pos = e + 1
+    local d = s_byte(J_S, st) == 45 and st + 1 or st   -- the first digit
+    if e > d and s_byte(J_S, d) == 48 then perr("leading zero") end
+    -- A fraction or an exponent only when a '.', 'e' or 'E' follows (most numbers are plain).
+    local nb = s_byte(J_S, e + 1)
+    if nb == 46 or nb == 101 or nb == 69 then
+      local _, e2 = s_find(J_S, "^%.%d+", e + 1)
+      if e2 then e = e2 end
+      local _, e3 = s_find(J_S, "^[eE][-+]?%d+", e + 1)
+      if e3 then e = e3 end
+    end
+    local text = s_sub(J_S, st, e)
+    J_POS = e + 1
     if text == "-0" then return -0.0 end
     return tonumber(text)   -- a float with . or e; an integer when it fits i64, else the nearest float (10.2)
   end
   parse_value = function(depth)
     if depth > 1100 then perr("nesting too deep") end
-    skip()
-    local c = s:byte(pos)
+    if WS[s_byte(J_S, J_POS)] then skip_ws() end
+    local c = s_byte(J_S, J_POS)
     if c == 123 then
-      pos = pos + 1
+      J_POS = J_POS + 1
       local keys, map = {}, {}
       local obj = setmetatable({keys = keys, map = map}, RAWOBJ)
-      skip()
-      if s:byte(pos) == 125 then pos = pos + 1; return obj end
+      if WS[s_byte(J_S, J_POS)] then skip_ws() end
+      if s_byte(J_S, J_POS) == 125 then J_POS = J_POS + 1; return obj end
       while true do
-        skip()
-        if s:byte(pos) ~= 34 then perr("expected a key") end
+        if WS[s_byte(J_S, J_POS)] then skip_ws() end
+        if s_byte(J_S, J_POS) ~= 34 then perr("expected a key") end
         local k = parse_string()
-        skip()
-        if s:byte(pos) ~= 58 then perr("expected ':'") end
-        pos = pos + 1
+        if WS[s_byte(J_S, J_POS)] then skip_ws() end
+        if s_byte(J_S, J_POS) ~= 58 then perr("expected ':'") end
+        J_POS = J_POS + 1
         local v = parse_value(depth + 1)
         if map[k] == nil then keys[#keys + 1] = k end
         map[k] = v
-        skip()
-        local d = s:byte(pos)
-        pos = pos + 1
+        if WS[s_byte(J_S, J_POS)] then skip_ws() end
+        local d = s_byte(J_S, J_POS)
+        J_POS = J_POS + 1
         if d == 125 then return obj end
-        if d ~= 44 then pos = pos - 1; perr("expected ',' or '}'") end
+        if d ~= 44 then J_POS = J_POS - 1; perr("expected ',' or '}'") end
       end
     elseif c == 91 then
-      pos = pos + 1
+      J_POS = J_POS + 1
       local arr = setmetatable({n = 0}, RAWARR)
-      skip()
-      if s:byte(pos) == 93 then pos = pos + 1; return arr end
+      if WS[s_byte(J_S, J_POS)] then skip_ws() end
+      if s_byte(J_S, J_POS) == 93 then J_POS = J_POS + 1; return arr end
       while true do
         local v = parse_value(depth + 1)
         arr.n = arr.n + 1
         arr[arr.n] = v
-        skip()
-        local d = s:byte(pos)
-        pos = pos + 1
+        if WS[s_byte(J_S, J_POS)] then skip_ws() end
+        local d = s_byte(J_S, J_POS)
+        J_POS = J_POS + 1
         if d == 93 then return arr end
-        if d ~= 44 then pos = pos - 1; perr("expected ',' or ']'") end
+        if d ~= 44 then J_POS = J_POS - 1; perr("expected ',' or ']'") end
       end
     elseif c == 34 then
       return parse_string()
     elseif c == 116 then
-      if s:sub(pos, pos + 3) ~= "true" then perr("unexpected word") end
-      pos = pos + 4; return true
+      if s_sub(J_S, J_POS, J_POS + 3) ~= "true" then perr("unexpected word") end
+      J_POS = J_POS + 4; return true
     elseif c == 102 then
-      if s:sub(pos, pos + 4) ~= "false" then perr("unexpected word") end
-      pos = pos + 5; return false
+      if s_sub(J_S, J_POS, J_POS + 4) ~= "false" then perr("unexpected word") end
+      J_POS = J_POS + 5; return false
     elseif c == 110 then
-      if s:sub(pos, pos + 3) ~= "null" then perr("unexpected word") end
-      pos = pos + 4; return RAW_NULL
+      if s_sub(J_S, J_POS, J_POS + 3) ~= "null" then perr("unexpected word") end
+      J_POS = J_POS + 4; return RAW_NULL
     elseif c == nil then
       perr("unexpected end")
     end
     return parse_number()
   end
-  local v = parse_value(0)
-  skip()
-  if pos <= len then perr("trailing text") end
-  return v
+  local function parse_all()
+    local v = parse_value(0)
+    if WS[s_byte(J_S, J_POS)] then skip_ws() end
+    if J_POS <= J_LEN then perr("trailing text") end
+    return v
+  end
+
+  json_parse = function(s)
+    -- Saved around a nested parse: a finalizer that calls V2 mid-parse reads its reply here too.
+    -- No pcall of its own (each is a C level, 200 at most): an error ends the worker (bad_input).
+    local saved_s, saved_pos, saved_len = J_S, J_POS, J_LEN
+    J_S, J_POS, J_LEN = s, 1, #s
+    local v = parse_all()
+    J_S, J_POS, J_LEN = saved_s, saved_pos, saved_len
+    return v
+  end
 end
 
 local raw_ser

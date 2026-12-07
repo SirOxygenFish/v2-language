@@ -117,6 +117,44 @@ let parts = []; // the current frame's earlier chunks, which hold no line break
 let partsLength = 0;
 const chunk = Buffer.allocUnsafe(1 << 20);
 
+// The next frame often comes within microseconds: on Linux recv waits for it awake for a moment,
+// reading a non-blocking twin of the protocol pipe (its own open of /proc/self/fd), so a call
+// isn't a sleep and a wake-up each time (6.5). Elsewhere, or if the twin can't be opened, it
+// just blocks. The moment is SPIN_ROUNDS reads, about 50 µs: a count, as a block may replace or
+// freeze the clocks (fake timers).
+const SPIN_ROUNDS = 64;
+const spinFd = (() => {
+  if (process.platform !== 'linux') return -1;
+  try {
+    return fs.openSync(`/proc/self/fd/${IN_FD}`, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  } catch {
+    return -1;
+  }
+})();
+
+// Bytes read awake on the twin: a count, 0 at end of input, or -1 when none came in time.
+function readAwake() {
+  // An empty pipe's EAGAIN is thrown each round: with no stack, unless Error is frozen.
+  const limit = Error.stackTraceLimit;
+  let cheap = false;
+  try {
+    Error.stackTraceLimit = 0;
+    cheap = true;
+  } catch {}
+  try {
+    for (let round = 0; round < SPIN_ROUNDS; round++) {
+      try {
+        return rawReadSync(spinFd, chunk, 0, chunk.length, null);
+      } catch (e) {
+        if (e.code !== 'EAGAIN') return -1;
+      }
+    }
+    return -1;
+  } finally {
+    if (cheap) Error.stackTraceLimit = limit;
+  }
+}
+
 function recv() {
   // The next frame; exits at end of input. Only new bytes are searched for the line break, and a
   // frame's chunks are joined once, so a large frame costs time in step with its size.
@@ -145,12 +183,14 @@ function recv() {
       partsLength += rbuf.length;
       rbuf = Buffer.alloc(0);
     }
-    let n;
-    try {
-      n = rawReadSync(IN_FD, chunk, 0, chunk.length, null);
-    } catch (e) {
-      if (e.code === 'EAGAIN') continue;
-      n = 0; // EOF (Windows reports a closed pipe as an error)
+    let n = spinFd >= 0 ? readAwake() : -1;
+    if (n < 0) {
+      try {
+        n = rawReadSync(IN_FD, chunk, 0, chunk.length, null);
+      } catch (e) {
+        if (e.code === 'EAGAIN') continue;
+        n = 0; // EOF (Windows reports a closed pipe as an error)
+      }
     }
     if (n === 0) gone();
     rbuf = Buffer.from(chunk.subarray(0, n)); // a copy: `chunk` is read into again
@@ -1982,15 +2022,28 @@ function isNative(f) {
   }
 }
 
+// Whether a function's source starts with `class`, which can't change: found once per function,
+// as a function's source can be long.
+const IS_CLASS = new WeakMap();
+
+function isClass(f) {
+  let known = IS_CLASS.get(f);
+  if (known === undefined) {
+    let src = '';
+    try {
+      src = Function.prototype.toString.call(f);
+    } catch {}
+    known = /^class[\s{]/.test(src);
+    IS_CLASS.set(f, known);
+  }
+  return known;
+}
+
 function isConstructor(f) {
   // A class, or a function whose prototype has own properties besides `constructor` (ES5
   // constructors such as EventEmitter, natives such as Map and Date) (11.3).
   if (typeof f !== 'function' || (PLAIN_NATIVES.has(f.name) && isNative(f))) return false;
-  let src = '';
-  try {
-    src = Function.prototype.toString.call(f);
-  } catch {}
-  if (/^class[\s{]/.test(src)) return true;
+  if (isClass(f)) return true;
   let p;
   try {
     p = f.prototype;

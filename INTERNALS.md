@@ -957,8 +957,8 @@ One deadline covers spawn → `hello` → `init` reply: `startup_timeout` (`[eng
 ### 8.5 Requests and call_timeout
 
 - **Before each request:** check whether the child exited (without reaping; if so, Dead, 8.6), check the cross-language depth limit (64, 9.7) and send the session's queued releases first, but those for handles the request names (11.2).
-- **Frame I/O:** compact `serde_json` plus `\n` in one `write_all`, then flush; reads split on `\n` only and drop one `\r` before it; frames are at most 64 MiB in either direction (9.1). A session's stdout is read only while the host awaits a reply from it (and in 6.5's shutdown drain), so a worker can call V2 only while the host has a request outstanding to it; adapters reject calls from idle code themselves (9.8).
-- **Watchdog** (the thread: 1.3; `engines/process.rs`): a stack of timers (limit `None` = none), each with its child's `KillHandle` (the Job Object, or the pid = pgid), plus every running child's `KillHandle` (for the interrupt path, 6.5) and the run dir. Only the top timer's clock runs, and not while it is paused: a timer pushed onto another stops that one's clock until popped, and a pause lasts until its resume wherever the timer is in the stack. Each wait is bounded (a short tick, or less when the top timer's deadline or the next exit check comes first), a wake-up cuts it short (6.5's Windows handler), and every wake checks `INTERRUPTED` (6.5).
+- **Frame I/O:** compact `serde_json` plus `\n` in one `write_all`, then flush; reads split on `\n` only and drop one `\r` before it; frames are at most 64 MiB in either direction (9.1). A read of a worker's reply first waits awake for up to 50 µs (polling the pipe without a timeout, `process::SPIN`), then sleeps in `poll` as before: a quick call's reply comes sooner, and a sleep and a wake-up cost such a call more than the wait (6.5). A parsed frame's members are taken out of it, not copied. A session's stdout is read only while the host awaits a reply from it (and in 6.5's shutdown drain), so a worker can call V2 only while the host has a request outstanding to it; adapters reject calls from idle code themselves (9.8).
+- **Watchdog** (the thread: 1.3; `engines/process.rs`): a stack of timers (limit `None` = none), each with its child's `KillHandle` (the Job Object, or the pid = pgid), plus every running child's `KillHandle` (for the interrupt path, 6.5) and the run dir. Only the top timer's clock runs, and not while it is paused: a timer pushed onto another stops that one's clock until popped, and a pause lasts until its resume wherever the timer is in the stack. Each wait is bounded (a short tick, or less when the top timer's deadline or the next exit check comes first), a wake-up cuts it short (6.5's Windows handler), and every wake checks `INTERRUPTED` (6.5). A timer pushed or resumed wakes it only when its deadline comes before the end of the wait it is in (`Watch::wake_at`); one popped or paused never does: the tick bounds the wait, so the watchdog sees any change in time, and a call costs no wake-up of it.
 - **Timers:** each host request after `init` (load, module, call, op) pushes a timer with `limit = call_timeout` (`None` for 0); the handshake pushes one with `startup_timeout`, probes one with 7.7's limit. Timers have no kind: the code that pushed one words its message. An inbound `call` from that worker pauses the top timer, sending its reply resumes it, and the reply to the request pops it. Only the top timer runs, so exactly the innermost pending host→worker request is timed, never V2 code or another engine: V2 → py (A runs) → V2 callback (A paused) → js (B runs, popped) → py (A resumes). Run engines and compiled programs use the same timers, with `call_timeout` (message: 17.3); in-process calls (compiled exports, `extern`) cannot be interrupted and are never timed. Every 250 ms the watchdog also checks whether the top timer's child exited (`WaitForSingleObject(h, 0)`; `waitid` + `WNOWAIT`) and then runs `kill_tree`, so a descendant holding the stdout pipe cannot keep the read from reaching EOF (on Unix a descendant that called `setsid` is out of that kill's reach, so the read itself ends once the child has exited and what it left in the pipe has been read; whatever a descendant writes after that is not waited for).
 - **Suspension:** time the process spends stopped (Ctrl+Z, SIGSTOP) or the computer asleep runs no call, so the running clock skips it: after Ctrl+Z the time stopped; otherwise when the watchdog wakes at least 1 s later than it asked to.
 - **Expiry:** the watchdog runs `kill_tree` and marks the timer fired; the blocked read gets EOF, sees it, and the session becomes Dead(CallTimeout): `EngineTimeout: a call to 'slow' in engine 'py' exceeded call_timeout (5 s); the engine was stopped` (v1 cannot cancel a call any other way). The engine stays dead for the rest of the run; later uses raise 8.2's `EngineCrashed`. A child's timers and kill registration are removed before it is reaped, so a reused pid is never signalled or waited on.
@@ -2055,8 +2055,15 @@ the block`. Setup, in order:
    packages and an inherited `PYTHONPATH` are Python's own. Append the `BlockNames` finder to `sys.meta_path` (above).
 
 - **Framing.** `recv` reads `os.read(IN, 65536)` into a bytearray and splits on `b"\n"` only, so a `\r` inside a string
-  cannot split a frame. `send` writes `json.dumps(obj, ensure_ascii=False, allow_nan=False,
-  separators=(",", ":")).encode() + b"\n"` in an `os.write` loop under 9.9's lock. Only `send` takes that lock. While the host serves one of this worker's calls it is not reading, so a non-dispatch thread that flushes `out` then may block on a full pipe while holding the lock; the dispatch thread keeps reading stdin in its stub's `serve(id)` meanwhile and needs the lock only to send its next frame, after the host has written to it and is reading again.
+  cannot split a frame; before it blocks in `os.read` it waits awake a moment, as the host does for replies (8.5):
+  100 calls of `poll(0)` (`SPIN_ROUNDS`, about 50 µs), a count, as a block may replace or freeze the clocks (mock,
+  freezegun); none where `select.poll` is missing. `select` leaves `sys.modules` again once the poll object is made,
+  unless something had loaded it, so a block's `import select` finds what it did before (a project's `select.py`
+  first, 13.5). A frame is decoded as `json.loads`
+  decodes UTF-8 bytes (`surrogatepass`), by one `JSONDecoder` made at start. `send` writes the
+  `JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"))` made at start's text, encoded, plus
+  `b"\n"` in an `os.write` loop under 9.9's lock. Writer threads waiting for room in the output buffer are counted
+  under its condition, so a request or a send wakes them only when there are some. Only `send` takes that lock. While the host serves one of this worker's calls it is not reading, so a non-dispatch thread that flushes `out` then may block on a full pipe while holding the lock; the dispatch thread keeps reading stdin in its stub's `serve(id)` meanwhile and needs the lock only to send its next frame, after the host has written to it and is reading again.
 - **Calls** run `f(*args, **kwargs)`. `BaseException` is caught per request, so `sys.exit()` in a call or a block is an
   `err` (`ForeignError`, foreign_type `SystemExit`), not a dead worker. Awaitables run per 9.8 (one kept session
   loop; `err` when a loop already runs in the thread).
@@ -2095,7 +2102,10 @@ fd 0 (9.9).
    the same text again right after it is not printed: once `(the same error again; further repeats are not shown)`, then nothing,
    and the worker keeps running (0.1).
 
-The loop is 14.2's: an async top level that blocks in `fs.readSync` between requests, with nested `serve(id)` fully
+The loop is 14.2's: an async top level that blocks in `fs.readSync` between requests (on Linux after waiting awake
+a moment: 64 reads of a non-blocking twin of the protocol pipe opened through `/proc/self/fd`, a count, as a block may
+replace or freeze `process.hrtime`; error stacks are off while their EAGAINs are thrown, unless `Error` is frozen:
+Node has no `poll` for a synchronous read), with nested `serve(id)` fully
 synchronous; event-loop turns and Promise awaiting follow 9.8. An awaited Promise that can never settle (the
 event loop runs dry, Node's `beforeExit`) is answered with `err` type `Error`: `the block's value is a Promise that
 can never settle: nothing is left for it to wait on` (for a call, `the result is a Promise…`), and the worker keeps serving. The event loop cannot turn while `fs.readSync` blocks,
@@ -2130,7 +2140,10 @@ fresh namespace per action run, a persistent one per definition, `exports`/`miss
 its header lists its rules, which are these sections'.
 
 - **Protocol and stdio** (9.9). It opens the two pipes `V2_VEP_FDS` names as `/dev/fd/N` (`rb`, `wb`: Lua 5.4's
-  `io.open` takes no `e` mode), writes frames fully buffered and flushes each. Lua has no `dup2`, so fds 0 and 1 stay
+  `io.open` takes no `e` mode), writes frames fully buffered and flushes each. It blocks in its read between requests:
+  Lua's standard library can't wait awake as py.py and js.js do. Its JSON parser keeps its state in locals of one
+  block, made once, looks for whitespace only where a byte of it stands, and adds no C level (Lua allows 200): no
+  `pcall` of its own, as a parse error ends the worker. Lua has no `dup2`, so fds 0 and 1 stay
   what the host gave (the null device, V2's stderr) and the language level is wrapped: `print`, `io.write`, `io.stdout`
   and `io.output()` send `out` frames, `io.stderr` `"stderr"` ones; `io.read`, `io.lines()` without a file name, reads
   of `io.stdin` and `debug.debug` raise 9.9's stdin error; `os.exit(n)` raises `ForeignError: os.exit(3) can't end V2's

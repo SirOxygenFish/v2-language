@@ -23,6 +23,9 @@ const TICK: Duration = Duration::from_millis(100);
 
 /// How often the watchdog checks whether the top timer's child has exited (8.5).
 const EXIT_CHECK: Duration = Duration::from_millis(250);
+/// How long a read of a worker's reply waits awake before it sleeps (6.5).
+#[cfg(unix)]
+const SPIN: Duration = Duration::from_micros(50);
 
 /// How long a worker stays idle before it gives back its RAM (8.8).
 const PARK_AFTER: Duration = Duration::from_secs(10);
@@ -518,7 +521,10 @@ struct Watch {
     parkable: Vec<Parkable>,
     run_dir: Option<PathBuf>,
     stop: bool,
+    /// When the watchdog's wait ends, while it waits: a timer due sooner wakes it, others don't.
+    wake_at: Option<Instant>,
 }
+
 
 /// A worker that gives back its RAM when idle (8.8).
 struct Parkable {
@@ -528,6 +534,14 @@ struct Parkable {
 }
 
 impl Watch {
+    /// The top timer is due before the watchdog's wait ends (8.5).
+    fn due_sooner(&self, now: Instant) -> bool {
+        match (self.timers.time_left(now), self.wake_at) {
+            (Some(left), Some(at)) => now + left < at,
+            _ => false,
+        }
+    }
+
     /// The workers idle for `after` that haven't parked since their last request (8.8).
     fn due_to_park(&mut self, now: Instant, after: Duration) -> Vec<KillHandle> {
         let kills = &self.kills;
@@ -643,11 +657,14 @@ fn watch() {
         if w.timers.top_id().is_some() {
             wait = wait.min(EXIT_CHECK.saturating_sub(now.duration_since(last_exit_check)));
         }
-        asked = Some((Instant::now(), wait));
+        let slept = Instant::now();
+        asked = Some((slept, wait));
+        w.wake_at = Some(slept + wait);
         w = match s.wake.wait_timeout(w, wait) {
             Ok((guard, _)) => guard,
             Err(poisoned) => poisoned.into_inner().0,
         };
+        w.wake_at = None;
     }
 }
 
@@ -713,12 +730,17 @@ pub struct TimerGuard {
 pub fn push_timer(limit: Option<Duration>, kill: KillHandle) -> TimerGuard {
     ensure_thread();
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    {
+    let sooner = {
         let mut w = lock();
-        w.timers.push(id, limit, Instant::now());
+        let now = Instant::now();
+        w.timers.push(id, limit, now);
         w.kills.insert(id, kill);
+        w.due_sooner(now)
+    };
+    // The watchdog's wait is a short tick at most: it sees a later deadline in time unwoken.
+    if sooner {
+        wake();
     }
-    wake();
     TimerGuard { id }
 }
 
@@ -729,8 +751,15 @@ impl TimerGuard {
     }
 
     pub fn resume(&self) {
-        lock().timers.resume(self.id, Instant::now());
-        wake();
+        let sooner = {
+            let mut w = lock();
+            let now = Instant::now();
+            w.timers.resume(self.id, now);
+            w.due_sooner(now)
+        };
+        if sooner {
+            wake();
+        }
     }
 
     /// Whether the watchdog killed the child because this timer expired.
@@ -750,7 +779,7 @@ impl Drop for TimerGuard {
             }
             w.fired.remove(&self.id);
         }
-        wake();
+        // Nothing to wake for: a deadline gone only makes the watchdog's next wake an idle one.
     }
 }
 
@@ -1727,6 +1756,18 @@ impl Read for UntilExit {
                 let got = if k == 0 { 0 } else { self.pipe.read(&mut buf[..k])? };
                 self.left = Some(n - got);
                 return Ok(got);
+            }
+            // A reply often comes within microseconds: wait for it awake for a moment, so a call
+            // isn't a sleep and a wake-up each time (6.5).
+            let awake = Instant::now() + SPIN;
+            loop {
+                let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+                // SAFETY: one pollfd, alive for the call.
+                match unsafe { libc::poll(&mut p, 1, 0) } {
+                    0 if Instant::now() < awake => std::hint::spin_loop(),
+                    0 | -1 => break,
+                    _ => return self.pipe.read(buf),
+                }
             }
             let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
             // SAFETY: one pollfd, alive for the call.
