@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 6, finishing and optimizing V2 on Linux (planned 2026-12-07). Phases 2-5 are done; V2 is Linux only since 2026-12-07 |
-| **Next task** | 6.7's release: the 0.1.0 bump and the release run wait for my OK, as do 6.5's and 6.6's boxes (their gaps: calls −45%, −41%, −31% against −50%; Python's imports left in its start) |
-| **Last update** | 2026-12-07: 6.6 done (CI green); 6.7's docs describe Linux only (progress log) |
+| **Next task** | I publish v0.1.0's draft release (6.7). Then the two prototypes of my idea (Later): a copy-and-patch JIT, and V2 under Cosmopolitan |
+| **Last update** | 2026-12-07: 6.5 and 6.6 accepted; v0.1.0's draft release (progress log) |
 
 ## Rules
 
@@ -797,7 +797,7 @@ self-hosting, and an idea of mine.
 - **Done 2026-12-07:** CI green on both jobs (the latest tools and the minimum versions).
 
 ### 6.5 Calls into other languages
-- [ ] A call into Python, JavaScript or Lua costs half what it did (py_calls: 363 ms → 180 ms or
+- [x] A call into Python, JavaScript or Lua costs half what it did (py_calls: 363 ms → 180 ms or
       less), VEP/1 unchanged
 - **Built 2026-12-07** (VEP/1 unchanged; js_calls and lua_calls added to bench/):
   - V2 waits awake for a worker's reply for up to 50 µs before it sleeps in `poll`: a sleep and a
@@ -832,9 +832,11 @@ self-hosting, and an idea of mine.
   would need a cheaper encoding or transport, which VEP/1 fixes (frames of JSON over pipes): a
   VEP/2 with a binary codec or shared memory. Lua's worker can't wait awake without a C module
   (its standard library has no `poll`), and its pure-Lua JSON parse is a third of its call.
+- **Accepted 2026-12-07** as it is: −45%, −41% and −31% a call is 6.5's result; the rest needs a
+  VEP/2, which isn't planned.
 
 ### 6.6 Startup
-- [ ] V2's and the adapters' own share of a first block's time cut, until what's left is the
+- [x] V2's and the adapters' own share of a first block's time cut, until what's left is the
       interpreter's own start
 - **Where a first block's time went** (this machine, warm caches, before 6.6):
   - first_py, 42 ms: Python's own start 7 ms, py.py's standard-library imports about 17 ms,
@@ -873,6 +875,8 @@ self-hosting, and an idea of mine.
   `sys.path`, so a project's `json.py` or `inspect.py` can't replace them (13.5, 14.3). Making
   them lazy needs an import that reads only the standard library. JavaScript's adapter top level
   (6 ms), Node's exit and TypeScript's stripper are Node's own or need a smaller js.js.
+- **Accepted 2026-12-07** as it is: py.py's early imports stay, as the protection they give is
+  worth their 17 ms.
 
 ### 6.7 v0.1.0 for Linux
 - [ ] DOCS, README and `llms.txt` describe Linux only; the release checklist below; a draft
@@ -884,10 +888,10 @@ self-hosting, and an idea of mine.
   checks `install.ps1` (which keeps installing alpha.2), and marks a release a pre-release only
   when its tag has a suffix. Claims I rewrote were run against the binary (UTF-16 output of
   `exec`, the read-only hint, an unreadable module, the versioned library search).
-- **Waiting for my OK:** the version bump (0.1.0 in Cargo.toml and `install.sh`, whose Mac branch
-  then points to alpha.2's own installer) is a local commit: pushed only right before the release
-  run, so the one-line install on `main` never names a release that isn't published yet. Then
-  `release.yml` makes the draft, and I publish it.
+- **Release 2026-12-07:** I OK'd it. The version bump (0.1.0 in Cargo.toml and `install.sh`, whose
+  Mac branch points to alpha.2's own installer) was pushed right before the release run, so the
+  one-line install on `main` names an unpublished release only until I publish the draft
+  `release.yml` made. The box is checked when it is published.
 
 **Phase 6 complete when:** every box above passes on Linux, and CI is green.
 
@@ -912,8 +916,13 @@ self-hosting, and an idea of mine.
 
 These need a DOCS + INTERNALS design pass **before** any code:
 
-- Self-hosting, and an idea of mine that may help speed and bring V2 to other systems (after
-  Phase 6; I describe it then)
+- After Phase 6, my idea for speed and other systems (2026-12-07): a JIT, self-hosting, and V2
+  built as an Actually Portable Executable (Cosmopolitan: one file that runs on Linux, macOS,
+  Windows and the BSDs). V2 is a glue language that is interpreted and compiled, not only
+  interpreted. First two throwaway prototypes: a copy-and-patch JIT for functions of only ints
+  (fib, loops), to measure the gain, and V2's needs under Cosmopolitan (Rust, loading libraries
+  at run time, libffi, starting Python), to learn whether APE can carry V2. Self-hosting is
+  decided after them.
 - Ruby, Java and C# stay run engines (2026-12-07: only Zig and Go get full engines, Phase 6)
 
 ---
@@ -1026,3 +1035,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-07 | 6.4's CI green on both jobs. 6.5: calls into other languages. V2 and the Python and JavaScript workers wait awake a moment for the next frame instead of sleeping and waking each call, the watchdog is no longer woken twice a call, and each adapter's per-call work is leaner (one JSON encoder and decoder in py.py, a cached class check in js.js, a Lua JSON parser without per-frame closures). A call: Python 18.8 → 10.3 µs, JavaScript 14.2 → 8.4, Lua 21.6 → 14.9 (−45%, −41%, −31%; the goal was −50%: the gap and what closing it takes are in 6.5's box). The review's 6 findings (clocks a block can mock or freeze, `import select` hiding a project's select.py, a frozen `Error`, one C level more in Lua) are fixed with tests that fail on the build before each fix. |
 | 2026-12-07 | 6.6: startup. Where a first block's time goes, per engine: Python spent 11 of its 42 ms compiling py.py, so Python now starts `boot.py`, which runs py.py's code compiled at the first start and kept in `~/.v2/cache/adapters` (owner-only, a file per py.py, Python version, optimization level and column setting): first_py 42.4 → 31.4 ms, both 65.8 → 55.5. JavaScript, TypeScript and Lua unchanged (their adapters compile in about 1 ms). The review's 8 findings (6 bugs: flags, an environment variable sitecustomize saw, a symlinked TMPDIR, a wrong engine name, `.tmp` leftovers) are fixed with tests that fail without each fix. The box waits for my call: py.py's standard-library imports (about 17 ms) stay early so a project's same-named module can't replace them |
 | 2026-12-07 | 6.6's CI green on both jobs. 6.7: DOCS, README, `llms.txt` and CONTRIBUTING describe Linux only, INTERNALS marks its Windows and macOS parts unmaintained, and `release.yml` builds the Linux binary only. The 0.1.0 bump stays local until the release run, so `main`'s installer never names an unpublished release |
+| 2026-12-07 | 6.5 and 6.6 accepted as they are (calls −45/−41/−31%; Python's early imports stay). Version 0.1.0 pushed and `release.yml` run for the draft release, which I publish. My idea for after Phase 6 written in Later: a JIT, self-hosting and an Actually Portable Executable, starting with two prototypes. |
