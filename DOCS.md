@@ -813,7 +813,9 @@ if r.code == 0 { print(r.stdout.trim()) } else { print(r.stderr, stderr: true) }
 path separator is searched on `PATH` like engine commands, never in the current folder: a program
 there is run by its path, `exec(["./build.sh"])`. A script runs through its program:
 `exec(["python3", "tool.py"])`. A `str` or `bytes` `input` becomes the program's standard input
-(with `null` it is empty). The result is a dict `{code, stdout, stderr}`, both outputs captured
+(with `null` it is empty). The program runs in V2's working directory and environment (plus
+`PYTHONIOENCODING=utf-8` when that isn't set, so a Python program writes UTF-8, which V2 reads),
+with no timeout. The result is a dict `{code, stdout, stderr}`, both outputs captured
 whole (up to 1 GiB each: past that, as for `exec(["yes"])`, the program is stopped and `exec`
 raises `IOError`) and decoded as UTF-8 (invalid bytes become U+FFFD; UTF-16 output with a byte
 order mark is read as UTF-16). A non-zero `code` is not an error; a program killed by a signal
