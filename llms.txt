@@ -1,17 +1,17 @@
 # V2
 
 > V2 is a small glue language: you write the orchestration in V2 and the heavy lifting in Python,
-> JavaScript or TypeScript blocks written in the same `.v2` file. Blocks share functions with
+> JavaScript, TypeScript, Lua or compiled (C, C++, Rust, Zig, Go) blocks written in the same `.v2`
+> file. Blocks share functions with
 > `@export`/`@import`, call each other and V2 back, and hand objects around as handles. The host
 > language is tiny on purpose. This file is a condensed spec for coding agents; DOCS.md is the full
 > one and wins where they differ.
 
-Built in this version: the host language, `@py`, `@js` and `@ts` blocks, `@export`/`@import` across
-them, Python and npm packages, handles, callbacks, errors across languages, the run engines
-(`@ruby`, `@java`, `@cs`), custom engines, `extern` for native libraries, and on
-Linux Lua blocks (`@lua`) and C, C++, Rust, Zig and Go blocks (`@c`, `@cpp`, `@rust`, `@zig`, `@go`), calling other
-languages too. Not built yet: those on Windows and macOS (compiled tags raise `EngineUnknown`
-there, and `@lua` is a run engine there).
+V2 runs on Linux (v0.1.0-alpha.2 was the last build for Windows and macOS). Built: the host
+language, `@py`, `@js`, `@ts` and `@lua` blocks, C, C++, Rust, Zig and Go blocks (`@c`, `@cpp`,
+`@rust`, `@zig`, `@go`), `@export`/`@import` across all of them, Python and npm packages, handles,
+callbacks, errors across languages, the run engines (`@ruby`, `@java`, `@cs`), custom engines and
+`extern` for native libraries.
 
 ## Running
 
@@ -158,7 +158,7 @@ print(avg, up)
 ```
 
 - Tags: `py` (`python`), `js` (`javascript`), `ts` (`typescript`; Node strips the types, nothing
-  checks them), `lua` (Linux), the run engines, custom engines. Labels are unique per file.
+  checks them), `lua`, the run engines, custom engines. Labels are unique per file.
 - The code goes to the other language as written, minus the common indentation. A multi-line
   block's `{` ends the header line and its `}` starts a line of its own. For braces V2 can't match
   (a regex like `/\{+/` in JS), use the fence form: three backticks after the header, closed by a
@@ -297,8 +297,7 @@ print(p.x, p.dist(), to_v2(p))        // 3 5.0 {"x": 3, "y": 4}
 print(@lua(xs: [1, 2, 3]) { #xs })    // 3
 ```
 
-- Lua 5.4+, found as `lua5.5`, `lua5.4` or `lua`. On Windows and macOS `@lua` is still a run
-  engine (below).
+- Lua 5.4+, found as `lua5.5`, `lua5.4` or `lua`.
 - Each block has its own globals over Lua's; `@export` names globals, not `local`s. `nil` is null
   (`V2.null` inside lists and dicts); a table with keys 1..n is a list, one with string keys a dict,
   `{}` an empty list (`V2.dict()` an empty dict); a string that isn't UTF-8 is a `MarshalError`
@@ -422,9 +421,9 @@ c.free(p)
 
 - `extern "lib" { C declarations }` binds the functions in the current scope when the statement
   runs; `extern "lib" as ns { … }` puts them in the dict `ns`. Copy the prototypes from the header.
-- Libraries: `"c"` (the C runtime) and `"m"` (math) on every OS; a bare name (`"sqlite3"` →
-  `sqlite3.dll` / `libsqlite3.so` / `libsqlite3.dylib`) searched in the `.v2` file's folder, then the
-  system's (never the current folder on Windows); a path (`"./lib/libfoo.so"`) relative to the file.
+- Libraries: `"c"` (the C runtime) and `"m"` (math); a bare name (`"sqlite3"` → `libsqlite3.so`,
+  or its highest version) searched in the `.v2` file's folder, then the system's; a path
+  (`"./lib/libfoo.so"`) relative to the file.
 - Types: ints (range-checked: `MarshalError` when a value doesn't fit), `float`/`double`, `bool`,
   `const char*` (a `str` in, copied for the call; `null` is NULL; a returned one is copied into a
   `str`), and any other pointer as a native pointer (never freed by V2). Positional arguments only.
@@ -497,4 +496,4 @@ configuration errors (exit 2). Packages: install them with pip/uv/npm; V2 finds 
 | `x if c else y` | `c ? x : y` |
 | `[x * 2 for x in xs]` | `xs.map(func(x) => x * 2)` |
 | `${x:>8}`, `{x:.3e}` | `:.Nf` only; pad with `" " * n`, other formats in a block |
-| a `#!` first line | `#!/usr/bin/env v2` is skipped: `chmod +x x.v2`, then `./x.v2` (Linux, macOS) |
+| a `#!` first line | `#!/usr/bin/env v2` is skipped: `chmod +x x.v2`, then `./x.v2` |

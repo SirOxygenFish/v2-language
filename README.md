@@ -1,50 +1,30 @@
 # V2
 
-> **Alpha (0.1.0-alpha.2).** What's here works and is tested on Windows, macOS and Linux, but V2
-> is young: things can still change, and some chapters of the docs aren't built yet
+> **V2 runs on Linux.** What's here works and is tested there; v0.1.0-alpha.2 was the last build
+> for Windows and macOS. V2 is young: things can still change
 > ([Known limitations](#known-limitations)). Found a bug? [Tell us](#reporting-bugs).
 
 V2 is a small scripting language for gluing other languages together. One `.v2` file holds
-Python, JavaScript and TypeScript code in blocks, and its functions call each other across
-languages as if they were one program. V2 itself stays tiny: the libraries come from Python and npm.
+Python, JavaScript, TypeScript, Lua, C, C++, Rust, Zig and Go code in blocks, and its functions
+call each other across languages as if they were one program. V2 itself stays tiny: the libraries
+come from Python, npm and the rest.
 
 ## What you need
 
-- **V2:** a single program, `v2` (`v2.exe` on Windows). The install command below downloads it;
-  you don't need Rust or anything else to install it.
+- **V2:** a single program, `v2`. The install command below downloads it; you don't need Rust or
+  anything else to install it.
 - **Python 3.10 or newer**, only for `@py` blocks and Python packages.
 - **Node.js 22.13 or newer** (but not 23.0 or 23.1), only for `@js` and `@ts` blocks and npm
   packages.
-- **Lua 5.4 or newer**, only for `@lua` blocks (a full engine on Linux, a run engine elsewhere).
+- **Lua 5.4 or newer**, only for `@lua` blocks.
+- **gcc or clang, rustc, Zig 0.14 or newer, Go 1.21 or newer**, only for the compiled blocks of
+  that language (`@c` and `@cpp`, `@rust`, `@zig`, `@go`).
 
-A script without those blocks needs only V2. The ready-made downloads are for Windows 10 and 11
-(64-bit), macOS on Apple Silicon (M1 or newer), and 64-bit Intel/AMD Linux with glibc 2.35 or newer
-(Ubuntu 22.04, Debian 12, Fedora 36 or later). On anything else,
+A script without those blocks needs only V2. The ready-made download is for 64-bit Intel/AMD Linux
+with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or later). On anything else,
 [build it from source](#build-from-source).
 
 ## Install
-
-### Windows
-
-Open **PowerShell** (press Start, type `PowerShell`, press Enter), paste this line and press Enter:
-
-```powershell
-irm https://raw.githubusercontent.com/SirOxygenFish/v2-language/main/install.ps1 | iex
-```
-
-It puts `v2.exe` in `%USERPROFILE%\.v2\bin` and adds that folder to your user PATH. `v2` works in
-that window right away; windows that were already open need to be closed and opened again.
-
-From **cmd.exe** or **Git Bash**, run the same line through PowerShell:
-
-```text
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/SirOxygenFish/v2-language/main/install.ps1 | iex"
-```
-
-Then open a new window: cmd, PowerShell and Git Bash all find `v2` there (Git Bash reads the
-Windows PATH when it starts), but the window you ran it in doesn't.
-
-### macOS and Linux
 
 Open a terminal, paste this line and press Enter:
 
@@ -63,14 +43,13 @@ before its first `apt install`.)
 wget -qO- https://raw.githubusercontent.com/SirOxygenFish/v2-language/main/install.sh | sh
 ```
 
-Settings for the install scripts (another folder, PATH left alone, an older release, an archive
+Settings for the install script (another folder, PATH left alone, an older release, an archive
 you downloaded) and installing by hand are in [DOCS 2](DOCS.md#install).
 
 ### Build from source
 
-You need Rust (stable, from [rustup.rs](https://rustup.rs)) and a C compiler: on Windows, Visual
-Studio Build Tools with "Desktop development with C++"; on macOS, `xcode-select --install`; on
-Linux, `sudo apt install build-essential` (or your distribution's equivalent). Then:
+You need Rust (stable, from [rustup.rs](https://rustup.rs)) and a C compiler
+(`sudo apt install build-essential`, or your distribution's equivalent). Then:
 
 ```bash
 git clone https://github.com/SirOxygenFish/v2-language
@@ -88,24 +67,14 @@ v2 doctor
 ```
 
 `v2 doctor` shows whether Python and Node.js were found, with the command or the link that installs
-whatever is missing (for Node.js on Linux it is a link, as distributions' own packages are often too
-old: [DOCS, Troubleshooting](DOCS.md#troubleshooting) has the steps). Its last lines sum it up, for example
-`ready: py, js, ts`. The install scripts put only `v2` on your computer; to read the whole
+whatever is missing (for Node.js it is a link, as distributions' own packages are often too old:
+[DOCS, Troubleshooting](DOCS.md#troubleshooting) has the steps). Its last lines sum it up, for
+example `ready: py, js, ts`. The install script puts only `v2` on your computer; to read the whole
 language's guide offline, DOCS.md is in the release archive, next to `v2`.
 
 ## Quickstart
 
-Make a folder for the examples, go into it, and create the first file. In PowerShell:
-
-```powershell
-mkdir $HOME\v2-examples
-cd $HOME\v2-examples
-notepad hello.v2
-```
-
-Notepad asks whether to create `hello.v2`: say yes, paste the example, save and close. (Saving
-from a new Notepad window adds `.txt` unless you choose "All files" under "Save as type".) On
-macOS and Linux:
+Make a folder for the examples, go into it, and create the first file:
 
 ```bash
 mkdir -p ~/v2-examples && cd ~/v2-examples
@@ -252,9 +221,8 @@ folder is added for its `.py` files (npm packages are still found from each `.v2
 folder upward, as Node does). The name you `pip install` isn't always the one you import: PyYAML is
 `py.yaml`, opencv-python `py.cv2`, beautifulsoup4 `py.bs4`, Pillow `py.PIL`.
 
-- **npm:** in your project folder, `npm install lodash` (in a Windows PowerShell that blocks
-  `npm`, `npm.cmd install lodash`; in WSL, check that `type -P npm` names Linux's npm, as the
-  Windows PATH that WSL adds can bring Windows' npm), then
+- **npm:** in your project folder, `npm install lodash` (in WSL, check that `type -P npm` names
+  Linux's npm, as the Windows PATH that WSL adds can bring Windows' npm), then
   `@import { chunk } from js.lodash`. Names with other characters are quoted (`js."date-fns"`,
   `js."@scope/pkg"`), a default export is `@import { "default" as dayjs } from js.dayjs`, Node's
   own modules are `js.fs`, `js.path` and so on, and a file of your own next to the script is
@@ -268,13 +236,7 @@ folder upward, as Node does). The name you `pip install` isn't always the one yo
   package the way `require()` does (a package with separate `import` and `require` builds gives
   its `require` one), and once per run, like a Python module: a script in another folder with its
   own copy in its `node_modules` gets the first one too, and V2 says so.
-- **Python on Windows:** `py -m pip install numpy`. If `v2 doctor` shows another Python, use its
-  path, with `&` in front in PowerShell: `& "C:\Program Files\Python313\python.exe" -m pip install
-  numpy`. For a virtual environment: `py -m venv .venv`, then
-  `.venv\Scripts\python -m pip install numpy`, and a file named `v2.toml` next to your script
-  that says which venv to use, two lines: `[python]`, then `venv = ".venv"` (as shown below).
-- **Python on Linux and macOS:** the system's and Homebrew's Python refuse `pip install` outside a
-  virtual environment ("externally-managed-environment"). On Debian and Ubuntu, apt's `python3-<name>`
+- **Python:** the system's Python refuses `pip install` outside a virtual environment ("externally-managed-environment"). On Debian and Ubuntu, apt's `python3-<name>`
   packages (`sudo apt install python3-requests`) work with the system Python and need no `v2.toml`;
   for others, make a virtual environment in your project folder:
 
@@ -299,9 +261,9 @@ folder upward, as Node does). The name you `pip install` isn't always the one yo
 - **conda (Anaconda, Miniconda):** run `v2` where the environment is activated
   (`conda activate sales`): V2 finds its `python` first on `PATH`, as for an activated virtual
   environment. Or name that Python in `v2.toml`, without `venv`, which is for virtual
-  environments only: `[engines.py]` and `command = ['C:\Users\you\miniconda3\envs\sales\python.exe']`
-  (single quotes keep the backslashes). Activated is the safer way: some conda packages find
-  their DLLs through what activation puts on `PATH`. A `conda run` command needs
+  environments only: `[engines.py]` and
+  `command = ["/home/you/miniconda3/envs/sales/bin/python"]`. Activated is the safer way: some
+  conda packages rely on what activation sets up. A `conda run` command needs
   `--no-capture-output` after `run`, as V2 talks to Python over its input and output:
   `command = ["conda", "run", "--no-capture-output", "-n", "sales", "python"]`.
 
@@ -314,32 +276,27 @@ package prints when it loads, and the error for a misspelled package name, come 
 
 ## Known limitations
 
-- **Not built yet:** C, C++ and Rust blocks (`@c`, `@cpp`, `@rust`) on Windows and macOS (they
-  work on Linux).
-- **Ready-made downloads** exist for the three computers listed above, and aren't code-signed;
-  others, Intel Macs included, build from source.
+- **Linux only:** the ready-made download is for 64-bit Intel/AMD Linux and isn't code-signed;
+  other Linux machines build from source. v0.1.0-alpha.2 was the last build for Windows and macOS.
 - **Values cross between languages as copies or handles:** numbers, strings, lists and dicts are
   copied; anything else is a handle that works only in its own language (`to_v2(h)` makes plain
   data). Blocks don't see V2's variables (pass them in) and can't read standard input.
 - **A V2 function given to Python or JavaScript** can be called only while V2 is in a call to
   that language, on its main thread: not from a helper thread or a timer.
 - **Ctrl+C and `exit(n)` stop at once:** `finally` blocks don't run, in any language.
-- **No REPL, no package manager of its own, no editor plugins.** It's an alpha: syntax and
-  behavior may still change before 0.1.0.
+- **No REPL, no package manager of its own, no editor plugins.** V2 is at 0.1: syntax and
+  behavior may still change.
 
 The whole list, with the details, is in [DOCS](DOCS.md#known-limitations). Stuck? See its
 [Troubleshooting](DOCS.md#troubleshooting) and [FAQ](DOCS.md#faq).
 
 ## Uninstall
 
-1. Delete the folder `.v2` in your home folder (`%USERPROFILE%\.v2` on Windows): it holds V2's
-   caches, and V2 itself unless you installed with `V2_INSTALL_DIR`. If you did, also delete just
-   `v2` (`v2.exe`, and a `v2.exe.old` if there is one) from that folder, not the folder. If V2
-   was ever killed, also delete the `v2-…` folders it left in your temp folder (`%TEMP%` on
-   Windows, `/tmp` or `$TMPDIR` elsewhere).
-2. Take it off your PATH. Windows: Settings, search "Edit environment variables for your account",
-   select `Path`, delete the `.v2\bin` entry. macOS and Linux: in each startup file `install.sh`
-   changed (`~/.bashrc`, `~/.profile` or `~/.bash_profile`, `~/.zshenv`; `grep -ls 'added by
+1. Delete the folder `.v2` in your home folder: it holds V2's caches, and V2 itself unless you
+   installed with `V2_INSTALL_DIR`. If you did, also delete just `v2` from that folder, not the
+   folder. If V2 was ever killed, also delete the `v2-…` folders it left in your temp folder
+   (`/tmp`, or `$TMPDIR`).
+2. Take it off your PATH: in each startup file `install.sh` changed (`~/.bashrc`, `~/.profile` or `~/.bash_profile`, `~/.zshenv`; `grep -ls 'added by
    install.sh' ~/.bashrc ~/.profile ~/.bash_profile ~/.zshenv` lists them), delete the line
    `# V2 (added by install.sh)` and the line under it (and `~/.zshenv`, if that leaves it empty);
    with fish, delete

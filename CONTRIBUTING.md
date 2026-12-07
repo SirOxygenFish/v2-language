@@ -17,9 +17,10 @@ something is welcome as an issue too.
 
 ## Building and testing
 
-You need Rust (stable) and a C compiler, as in [README.md](README.md#build-from-source), and for
-the engine tests Python 3.10+ and Node.js 22.13+ (tests that need a missing one are skipped and
-listed as `SKIP`).
+V2 runs on Linux. You need Rust (stable) and a C compiler, as in
+[README.md](README.md#build-from-source), and for the engine tests Python 3.10+, Node.js 22.13+,
+Lua 5.4+, g++, Zig 0.14+ and Go 1.21+ (tests that need a missing one are skipped and listed as
+`SKIP`).
 
 ```bash
 cargo build                    # target/debug/v2
@@ -29,11 +30,11 @@ cargo clippy --all-targets     # must print no warnings
 
 `cargo test` runs the unit tests and `tests/run.rs`: every `.v2` file under `tests/`, which must
 print its `.out` file; the command-line tests; and every example in DOCS.md and README.md, which
-must print what the docs say (`tests/docs/`). CI runs the same on Windows and Linux, and with the
-oldest supported Python and Node.js, for every push. `tests/install/smoke.sh` and `smoke.ps1`
-install a release archive into a fresh home folder and follow README.md's quickstart word for word;
-`paths.sh` and `paths.ps1` check what the install scripts do with shells, settings and odd inputs
-(the release workflow runs all four; `paths.ps1` changes your user PATH only with `-ModifyPath`).
+must print what the docs say (`tests/docs/`). CI runs the same with current tools, and with the
+oldest supported Python, Node.js, Zig and Go, for every push. `tests/install/smoke.sh` installs a
+release archive into a fresh home folder and follows README.md's quickstart word for word;
+`paths.sh` checks what the install script does with shells, settings and odd inputs (the release
+workflow runs both).
 
 ## Changing V2
 

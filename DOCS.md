@@ -1,12 +1,8 @@
 # V2 — one script, every language
 
-> **Status:** being built; [ROADMAP.md](https://github.com/SirOxygenFish/v2-language/blob/main/ROADMAP.md) "Where we are" says which parts work. Built:
-> the host language, Python, JavaScript and TypeScript blocks, `@export`/`@import` across them,
-> packages, handles, callbacks and errors, the built-in run engines (`@ruby`, …), custom
-> engines, `extern`, and on Linux Lua blocks (`@lua`) and C, C++ and Rust blocks (`@c`, `@cpp`,
-> `@rust`), calling other languages included. Not built yet, and marked where they appear: those
-> on Windows and macOS (where `@lua` is a run engine). How it works under the
-> hood is specified in [INTERNALS.md](https://github.com/SirOxygenFish/v2-language/blob/main/INTERNALS.md).
+> **V2 runs on Linux** (64-bit Intel/AMD). v0.1.0-alpha.2 was the last build for Windows and macOS.
+> How it works under the hood is specified in
+> [INTERNALS.md](https://github.com/SirOxygenFish/v2-language/blob/main/INTERNALS.md).
 
 ---
 
@@ -40,7 +36,7 @@ whatever language already has the best library for the job:
 
 - **Python** for data, science, machine learning and scripting libraries,
 - **JavaScript / TypeScript** for the npm ecosystem,
-- **C, C++ and Rust** for speed and native libraries.
+- **C, C++, Rust, Zig and Go** for speed and native libraries.
 
 V2 lets those languages live in **one file**, call each other, and share functions with
 `@export` / `@import`. The host language itself is deliberately tiny: if Python or npm already
@@ -81,8 +77,7 @@ let top = @py(data) { sorted(data, reverse=True)[:2] }
 print(top)   // [9, 8]
 ```
 
-C, C++ and Rust blocks, compiled once and cached, join them in the same way (on Linux so far;
-Windows and macOS are ROADMAP Phase 2).
+C, C++, Rust, Zig and Go blocks, compiled once and cached, join them in the same way.
 
 ### Not in V2
 
@@ -96,19 +91,18 @@ macros, decorators, type annotations, tuples, sets, comprehensions, pipes, bitwi
 
 ### Install
 
-[README.md](README.md#install) has the one-line install command for Windows, macOS and Linux and
-how to build from source (`cargo install --path .` in a clone of the repository,
-which needs Rust and a C compiler: V2 bundles libffi, which is written in C). The binary is called
-`v2` and has no other dependencies. Each language you embed needs its own toolchain (`python`,
-`node`, `rustc`, and a C/C++ compiler: MSVC `cl` on Windows, `gcc` or `clang` elsewhere; see
-[chapter 5](#5-engines)). `v2 doctor` shows what V2 can find.
+[README.md](README.md#install) has the one-line install command and how to build from source
+(`cargo install --path .` in a clone of the repository, which needs Rust and a C compiler: V2
+bundles libffi, which is written in C). The binary is called `v2` and has no other dependencies.
+Each language you embed needs its own toolchain (`python`, `node`, `gcc` or `clang`, `rustc`,
+`zig`, `go`, `lua`; see [chapter 5](#5-engines)). `v2 doctor` shows what V2 can find.
 
-#### What the install scripts do, and their settings
+#### What the install script does, and its settings
 
-Both download from this repository's
+It downloads from this repository's
 [Releases](https://github.com/SirOxygenFish/v2-language/releases), check the file's SHA-256, run
 `v2 --version` to make sure it works on your computer before it replaces anything, and tell you if
-another `v2` comes first on your PATH. Running one again updates V2 (with the same `V2_INSTALL_DIR`,
+another `v2` comes first on your PATH. Running it again updates V2 (with the same `V2_INSTALL_DIR`,
 if you used one). Settings:
 
 | Setting               | Does                                                          |
@@ -120,45 +114,24 @@ if you used one). Settings:
 
 With the one-liner, a setting goes after the pipe, where `sh` sees it:
 `curl -fsSL https://raw.githubusercontent.com/SirOxygenFish/v2-language/main/install.sh | V2_INSTALL_DIR=~/bin sh`.
-In PowerShell, set it first in the same window: `$env:V2_INSTALL_DIR = "C:\Tools\v2"`, then the
-`irm` line.
 
-To install from files you downloaded: get the archive for your computer from
+To install from files you downloaded: get the archive from
 [Releases](https://github.com/SirOxygenFish/v2-language/releases) (and its `.sha256`, to have it
 checked), and save the script from the address in the one-liner
-([install.sh](https://raw.githubusercontent.com/SirOxygenFish/v2-language/main/install.sh) or
-[install.ps1](https://raw.githubusercontent.com/SirOxygenFish/v2-language/main/install.ps1)) into
-the same folder (in WSL, a Windows browser saves to `/mnt/c/Users/<you>/Downloads`). Then, in
-that folder:
+([install.sh](https://raw.githubusercontent.com/SirOxygenFish/v2-language/main/install.sh)) into
+the same folder. Then, in that folder:
 
 ```bash
-cd ~/Downloads        # in WSL: cd /mnt/c/Users/<you>/Downloads
+cd ~/Downloads
 V2_ARCHIVE=v2-x86_64-unknown-linux-gnu.tar.gz sh install.sh
 ```
 
-```powershell
-cd $HOME\Downloads
-$env:V2_ARCHIVE = "v2-x86_64-pc-windows-msvc.zip"
-powershell -ExecutionPolicy Bypass -File install.ps1
-```
-
-Run as a file, `install.ps1` shows the line that makes `v2` work in that same PowerShell window
-(from cmd.exe or Git Bash, open a new window instead); new windows have it anyway.
-
 #### Install by hand
 
-Download the file for your computer from
-[Releases](https://github.com/SirOxygenFish/v2-language/releases):
-
-| Computer                         | File                                 |
-| -------------------------------- | ------------------------------------ |
-| Windows (64-bit)                 | `v2-x86_64-pc-windows-msvc.zip`      |
-| macOS (Apple Silicon)            | `v2-aarch64-apple-darwin.tar.gz`     |
-| Linux (64-bit Intel/AMD)         | `v2-x86_64-unknown-linux-gnu.tar.gz` |
-
-Unpack it: the folder inside has `v2` (`v2.exe` on Windows), README.md and DOCS.md, the whole
-language. Put `v2` in a folder that is on your PATH. On macOS, a file downloaded with a browser is blocked the first time ("can't be
-opened"): run `xattr -d com.apple.quarantine v2` on it once.
+Download `v2-x86_64-unknown-linux-gnu.tar.gz` from
+[Releases](https://github.com/SirOxygenFish/v2-language/releases) and unpack it: the folder
+inside has `v2`, README.md and DOCS.md, the whole language. Put `v2` in a folder that is on your
+PATH.
 
 ### Hello, world
 
@@ -186,29 +159,28 @@ print(f"Hello, ${who}!")
 
 ```text
 $ v2 doctor
-ENGINE  STATUS  VERSION  FROM     COMMAND
-py      ok      3.11.6   PATH     C:\Program Files\Python311\python.exe
-js      ok      22.14.0  PATH     C:\Program Files\nodejs\node.exe
-ts      ok      22.14.0  PATH     (js engine, built-in type stripping)
-c       ok      19.40    vswhere  ...\MSVC\14.40\bin\Hostx64\x64\cl.exe
-cpp     ok      19.40    vswhere  ...\MSVC\14.40\bin\Hostx64\x64\cl.exe
-rust    ok      1.91.1   PATH     C:\Users\me\.cargo\bin\rustc.exe
+ENGINE  STATUS   VERSION  FROM  COMMAND
+py      ok       3.12.3   PATH  /usr/bin/python3
+js      ok       22.14.0  PATH  /usr/bin/node
+ts      ok       22.14.0  PATH  (js engine, built-in type stripping)
+c       ok       13.3.0   PATH  /usr/bin/cc
+cpp     ok       13.3.0   PATH  /usr/bin/c++
+rust    ok       1.91.1   PATH  /home/me/.cargo/bin/rustc
 ...
 config file: none
-v2 0.1.0 (VEP/1), windows x86_64
+v2 0.1.0 (VEP/1), linux x86_64
 ready: py, js, ts, c, cpp, rust, ...
 ```
 
-(This version lists `py`, `js`, `ts`, `lua`, the built-in run engines and, on Linux, `c`, `cpp`
-and `rust`: Windows and macOS get them in ROADMAP Phase 2.) An engine that isn't found, or is too old, gets a note with the command that installs
-it, and the last lines say what that means for your scripts:
+An engine that isn't found, or is too old, gets a note with what installs it, and the last lines
+say what that means for your scripts:
 
 ```text
 notes:
-  js: not found; install: winget install -e --id OpenJS.NodeJS.LTS (or https://nodejs.org), then open a new terminal; installed where PATH doesn't look: [engines.js] command in v2.toml, or V2_ENGINE_JS
-  ts: not found; install: winget install -e --id OpenJS.NodeJS.LTS (or https://nodejs.org), then open a new terminal; installed where PATH doesn't look: [engines.js] command in v2.toml, or V2_ENGINE_JS
+  js: not found; install: https://nodejs.org/en/download (distro packages may be older than 22.13); installed where PATH doesn't look: [engines.js] command in v2.toml, or V2_ENGINE_JS
+  ts: not found; install: https://nodejs.org/en/download (distro packages may be older than 22.13); installed where PATH doesn't look: [engines.js] command in v2.toml, or V2_ENGINE_JS
 config file: none
-v2 0.1.0 (VEP/1), windows x86_64
+v2 0.1.0 (VEP/1), linux x86_64
 ready: py
 not ready: js, ts (see the notes); scripts that don't use them still run
 ```
@@ -289,11 +261,10 @@ More of V2, in short:
   `@import { getsize, getmtime } from py.os.path` (`getmtime` is seconds since 1970, as `time()`
   is). File paths are relative to the folder you run `v2` from; for a
   file next to the script, `read_file(f"${script_dir()}/data.csv")`. They are taken as written:
-  `~` and `%USERPROFILE%` are a shell's, so write `getenv("HOME")` (`getenv("USERPROFILE")` on
-  Windows) instead; a path whose first part is one (or, on Linux and macOS, `~name` for a user
-  that exists) is refused rather than read or made as a folder named `~` (`./~` reaches a folder
+  `~` and `$HOME` are a shell's, so write `getenv("HOME")` instead; a path whose first part is one
+  (or `~name` for a user that exists) is refused rather than read or made as a folder named `~` (`./~` reaches a folder
   that is really named so).
-- **Strings** have `split`, `lines` (Windows and old Mac line endings too), `upper`, `lower`, `replace`, `trim`,
+- **Strings** have `split`, `lines` (`\r\n` and `\r` endings too), `upper`, `lower`, `replace`, `trim`,
   `starts_with`, `ends_with` and `index_of` (`upper`, `lower` and `sort` are the same in every
   locale: for a language's own, see [3.5](#35-strings)); **lists** `push`, `pop`, `insert`,
   `sort(key: f, reverse: true)` and `reverse` (they change the list and return `null`), `map` and
@@ -311,9 +282,8 @@ More of V2, in short:
   `@import { randint, choice } from py.random`; a program with a time limit with
   `@py(cmd) { __import__("subprocess").run(cmd, capture_output=True, text=True, timeout=5).stdout }`
   (exec has none: a program that never ends holds the script). To check a folder of scripts, loop
-  in the shell: `ok=0; for f in *.v2; do v2 check "$f" || ok=1; done`, in PowerShell
-  `$ok = 0; Get-ChildItem *.v2 | ForEach-Object { v2 check $_.Name; if ($LASTEXITCODE -ne 0) { $ok = 1 } }`;
-  a CI job then ends with `exit $ok`, so an error in any file fails it.
+  in the shell: `ok=0; for f in *.v2; do v2 check "$f" || ok=1; done`; a CI job then ends with
+  `exit $ok`, so an error in any file fails it.
 - **Other `.v2` files:** their top-level names not starting with `_` are imported as a snapshot
   taken when that file finished running: read state that changes through its functions.
 - **Blocks** can't see V2's variables: pass them in, as in `@py(data) { sum(data) }`, and a block's
@@ -332,19 +302,16 @@ More of V2, in short:
   the header, and three backticks alone on the line that closes it.
 - **From the shell:** `$1` is `args()[0]`, `$(cmd)` is `exec([...]).stdout.trim()` and `$?` its
   `.code`. `exec` starts one program, not a shell, so for a pipe, a glob, `cd dir && make` or
-  `VAR=x cmd`, start a shell: `exec(["sh", "-c", "cd build && make"])`, on Windows
-  `exec(["cmd", "/c", "cd /d build && make"])` (the one string after `/c` reaches cmd.exe as
-  written, so quote a path as cmd does: `"cd /d \"my build\" && make"`, and a variable as
-  `"set \"NODE_ENV=production\" && npm run build"`, or it keeps the space before `&&`). It returns when the program ends, with all its
-  output; to see the output as it comes, run the program from a `@py` block with `subprocess.run`
+  `VAR=x cmd`, start a shell: `exec(["sh", "-c", "cd build && make"])`. It returns when the
+  program ends, with all its output; to see the output as it comes, run the program from a `@py` block with `subprocess.run`
   (what it prints goes to standard error). In a `@py` block, `shutil.rmtree(path)` removes a
-  folder, `os.replace(a, b)` renames or moves a file, and `shutil.copy2(a, b)` copies one. On
-  Linux and macOS, `read_file("/dev/stdin")` reads the rest of standard input at once, after what `input()` read (anywhere:
+  folder, `os.replace(a, b)` renames or moves a file, and `shutil.copy2(a, b)` copies one.
+  `read_file("/dev/stdin")` reads the rest of standard input at once, after what `input()` read (anywhere:
   `input()` in a loop until it gives `null`), and `write_file("/dev/stdout", data)` writes text
   or bytes after what `print` wrote. A program `exec` starts has no terminal, so it can't ask
   for a password (`sudo -n`, ssh keys and git's credential helpers don't need one) or show a
   full-screen program such as `vi`. What it starts stops when it ends: to leave a job running,
-  `exec(["setsid", "-w", "sh", "-c", "job > job.log 2>&1 < /dev/null &"])` (Linux). Pass values to
+  `exec(["setsid", "-w", "sh", "-c", "job > job.log 2>&1 < /dev/null &"])`. Pass values to
   `sh -c` as arguments, not inside the command: `exec(["sh", "-c", "cd \"$1\" && make", "sh", dir])`.
 
 ---
@@ -381,10 +348,10 @@ only an expression must be a call or a block, so `x == 1` meant as `x = 1`, or a
 with `-` meant to continue the previous one, is caught as a `SyntaxError`.
 
 Source files are UTF-8 (a BOM is fine); any other encoding is a `SyntaxError` that says to save the
-file as UTF-8 (and names UTF-16, which Windows PowerShell 5's `>` writes, and UTF-32). Identifiers are letters,
+file as UTF-8 (and names UTF-16 or UTF-32, for a file in one). Identifiers are letters,
 digits and `_`, not starting with a digit. Keywords are listed in the [appendix](#keywords).
 
-A first line that starts with `#!` is skipped, so on Linux and macOS a script can run as a program:
+A first line that starts with `#!` is skipped, so a script can run as a program:
 make `#!/usr/bin/env v2` its first line, mark it once with `chmod +x hello.v2`, then run
 `./hello.v2` (its arguments follow, as after `v2 hello.v2`). Anywhere else, `#` is an error:
 comments start with `//`.
@@ -761,23 +728,14 @@ print(util.slug("Hello World"))    // hello-world
 - Paths are relative to the importing file and end in `.v2`. Another kind of file (`data.csv`,
   `helper.py`) is an `ImportError` that says how to use it instead. So is a pipe or a device
   (`cannot import './m.v2': it is a pipe or a device, not a file`, also for a link to
-  `/dev/zero`, for `/dev/stdin` from a pipe, and on Windows for WSL's, seen through
-  `\\wsl.localhost`), and a link that leads nowhere or in a loop (the
-  file, or a folder on the way, a Windows junction too) says that and what fixes it, in a run and
-  in `v2 check`, as does a Linux symlink seen from Windows, which Windows can't follow (`it is a
-  Linux (WSL) symlink, which Windows can't follow`), and `\\wsl.localhost\NAME\…` when there is no
-  WSL distribution of that name; a file V2 may not read gives the system's reason (`Access is denied`). A path
-  whose letters differ from the file's name only in case (`./Util.v2` for `util.v2`) works on
-  Windows and macOS, with a note, since Linux won't find it. A missing module's error names the
-  file of its folder you probably meant (`did you mean './Util.v2'?`, on Linux for the wrong case
-  too), or a file or a folder on the way whose name looks the same but is written as macOS writes
-  names (decomposed Unicode). On Windows a path with a name that ends in a dot or a space
-  (`./util.v2.`, which Windows would read as `./util.v2`) is refused, as in the file functions,
-  and a module WSL made from a Linux name with `:` or `?` is reached by its stand-in
-  ([3.11](#311-builtins)).
+  `/dev/zero` and for `/dev/stdin` from a pipe), and a link that leads nowhere or in a loop (the
+  file, or a folder on the way) says that and what fixes it, in a run and in `v2 check`; a file V2
+  may not read gives the system's reason (`Permission denied`). A missing module's error names the
+  file of its folder you probably meant (`did you mean './Util.v2'?`, for the wrong case too), or a
+  file or a folder on the way whose name looks the same but is written in decomposed Unicode, as
+  macOS writes names.
 - A module runs once, the first time it is imported; later imports reuse it, also when they reach
-  it by another path (a share of a local folder, `\\localhost\C$\…`, and its `C:\…`; `\\wsl$\Ubuntu\…`
-  and `\\wsl.localhost\ubuntu\…`, as Windows reads a share's name in any case).
+  it by another path (through a link, say).
 - `util` is a dict of the module's exported names, taken when the module finishes running.
   Reassigning a module variable later does not change what importers see — export a function
   if you need the current value.
@@ -804,19 +762,19 @@ bigger come from the languages you embed.
 | `round(x, digits = 0)`                  | `x` rounded to `digits` decimals, ties to even, exactly as `f"${x:.Nf}"` prints it: `round(2.5)` is `2`, `round(2.675, 2)` is `2.67`. `digits` 0 gives an int, so NaN, infinity and floats beyond the 64-bit range (about ±9.22e18) are a `ValueError`; more gives a float, for any float (`round(1e300, 1)` is `1e300`); fewer is a `ValueError`; an int `x` comes back unchanged |
 | `div(a, b)`                             | integer division of two ints, rounded down: `div(-7, 2)` is `-4`, and `div(a, b) * b + a % b == a` (V2 has no `//`: it starts a comment) |
 | `json_parse(text)`, `json_stringify(value, indent = null)` | JSON in and out, nested 1,000 levels deep at most (deeper is a `ValueError`); `json_parse` skips one leading byte-order mark, as `read_file` does, and JSON has no NaN or infinity, so `json_stringify` of one is a `TypeError` (its hint: store `null` instead) |
-| `read_file(path, binary: false)`        | file contents as `str`, without a leading byte-order mark (or `bytes` with `binary: true`); `f.txt/`, a separator after a file's name, is refused, as on Linux; a file that isn't UTF-8 is an `IOError` whose hint says how to read it (one that is UTF-8 up to a character cut at its end, as a log still being written is, says so); one that holds more than 1 GiB (`/dev/zero` too) is an `IOError` that says to read it in pieces in a block, as its hint shows (its first MiB, and for a file its last) |
-| `write_file(path, data, append: false)` | write a `str` or `bytes`, replacing the file; `append: true` adds to its end (creating it if missing); `f.txt/` is refused, as in `read_file`; on Windows the file is locked while it is written, so other programs can't read it meanwhile (for a file another program reads, below) |
-| `exists(path)`                          | `true` if a file or folder is there (a path that ends in a separator, `x/`, asks for a folder; `false` on any error; a path that starts with `~` or `$HOME`, or one Windows would read as another, is refused, below) |
+| `read_file(path, binary: false)`        | file contents as `str`, without a leading byte-order mark (or `bytes` with `binary: true`); `f.txt/`, a separator after a file's name, is refused; a file that isn't UTF-8 is an `IOError` whose hint says how to read it (one that is UTF-8 up to a character cut at its end, as a log still being written is, says so); one that holds more than 1 GiB (`/dev/zero` too) is an `IOError` that says to read it in pieces in a block, as its hint shows (its first MiB, and for a file its last) |
+| `write_file(path, data, append: false)` | write a `str` or `bytes`, replacing the file; `append: true` adds to its end (creating it if missing); `f.txt/` is refused, as in `read_file` (for a file another program reads, below) |
+| `exists(path)`                          | `true` if a file or folder is there (a path that ends in a separator, `x/`, asks for a folder; `false` on any error; a path that starts with `~` or `$HOME` is refused, below) |
 | `list_dir(path)`                        | list of the names in a folder, sorted by code point as `sort()` sorts strings (`LC_ALL=C ls`'s order, not your locale's); one name that isn't UTF-8 fails the whole call, an `IOError` (rename that file, or list the names as bytes with `os.listdir` in a `@py` block, as its hint shows) |
 | `make_dir(path)`                        | create a folder and any missing parents; an existing folder is fine |
-| `remove_file(path)`                     | delete a file (not a folder), a read-only one too, on every OS, as `rm` does: a link goes, not what it points to (a link to a folder too, a junction on Windows, one that leads nowhere too; `link/` names the folder; `f.txt/` is refused, as in `read_file`) |
+| `remove_file(path)`                     | delete a file (not a folder), a read-only one too, as `rm` does: a link goes, not what it points to (a link to a folder too, one that leads nowhere too; `link/` names the folder; `f.txt/` is refused, as in `read_file`) |
 | `script_dir()`                          | absolute path of the folder of the `.v2` file containing the call |
 | `exec(argv, input = null)`              | run a program without a shell (below)                       |
 | `getenv(name, default = null)`          | environment variable                                        |
 | `args()`                                | command-line arguments after the script name                |
 | `sleep(seconds)`                        | wait (an int or float ≥ 0); Ctrl+C still stops the program  |
 | `time()`                                | seconds since 1970-01-01 UTC, as a float                    |
-| `exit(code = 0)`                        | stop the program now; engines are shut down cleanly (their exit handlers run, and Python's open files are flushed; a JavaScript stream's writes still pending in a call from JavaScript are lost, as with `process.exit()`), but `finally` blocks don't run; `code` is a 32-bit signed int, on Windows also up to 4294967295, as `exec` gives a crashed program's code (else a `ValueError`); on Linux and macOS, and in Git Bash on Windows, a shell sees only 0-255 (`exit(256)` reads as 0), so use 0-255 for a code a shell checks |
+| `exit(code = 0)`                        | stop the program now; engines are shut down cleanly (their exit handlers run, and Python's open files are flushed; a JavaScript stream's writes still pending in a call from JavaScript are lost, as with `process.exit()`), but `finally` blocks don't run; `code` is a 32-bit signed int (else a `ValueError`); a shell sees only 0-255 (`exit(256)` reads as 0), so use 0-255 for a code a shell checks |
 | `error(type, message, data = null)`     | make an error value                                         |
 | `assert(cond, message = "assertion failed")` | throw `error("AssertionError", message)` if `cond` is falsy |
 | `to_v2(h)`                              | convert a foreign handle to plain V2 data ([9.2](#92-handles-everything-else)) |
@@ -825,52 +783,24 @@ bigger come from the languages you embed.
 
 Relative paths in the file functions and in `exec` are relative to the folder you run `v2` from
 (the working directory), like in Python and Node. For a file next to your script, use
-`script_dir()`: `read_file(f"${script_dir()}/data.csv")` (forward slashes work on Windows too).
-`import` paths and `extern` library paths are relative to the `.v2` file instead. A block that
-changes its working directory (`os.chdir`, `process.chdir`) changes it for its own language only:
-V2's file functions and `exec` keep V2's. Paths go through symbolic links: `script_dir()` is the
-real folder of the script, where the search for `v2.toml` starts too. A link on the way that leads
-nowhere or in a loop (a junction too) is named in the error, with what fixes it, and so is a
-Linux symlink seen from Windows through `\\wsl.localhost`, which Windows can't follow; a pipe or a
-device of WSL's there is refused by `read_file` and `write_file` before it is opened (`it is a pipe or a device, not a file`). `write_file` replaces a file's
-contents in place, not all at once: for a file another program reads, write a new file and rename
-it over the old one (`os.replace` in a `@py` block); on Windows the rename works only while no
-program has the old file open (else `PermissionError`, Access is denied): try again once it is
-closed, or write it in place with `write_file`. On Linux and macOS, `write_file("/dev/stdout", data)`
-(and `/dev/stderr`, `/dev/fd/1`, `/dev/fd/2`) writes through V2's own stream, after what `print`
-wrote, and `read_file("/dev/stdin")` reads the rest of standard input, after what `input()` read. The file
-functions raise `IOError` when they fail (`exists` just returns `false`); on Windows, for a file
-another program keeps open (as Excel does, or a block of the script), its hint says to close it there (a file another program has locked a part of, as databases do, or mapped, is refused by `write_file` before anything changes), for a Git Bash or WSL path
-that isn't there (`/c/Users/me/notes` or `/mnt/c/Users/me/notes`, which `make_dir` doesn't make) it gives the Windows spelling (`C:/Users/me/notes`),
-for another Linux path that isn't there (`/home/me/notes`, `/root/…`, `/usr/…`) it says where WSL's files are
-from Windows (`\\wsl.localhost\<distro>\…`),
-and for a name Windows doesn't allow (`what?.txt`, `CON`, one that ends in a dot, one over 255 characters) it says why.
-A path that Windows would read as another is refused before anything is read or written, in every
-file function, `exists` too: a name with a `:` (`notes 12:30.txt`, a hidden stream of `notes 12` to
-Windows), on a drive or a `\\server\share` path, with either slash; a name that ends in a dot or a space, which Windows drops
-(`remove_file("data.txt.")` would delete `data.txt`); and a device (a bare `CON` or `COM1`, and `NUL`
-in any folder, a relative path's too; only in a path written as `\\server\share\…` is such a name an ordinary file), where `read_file("CON")` would wait for typed input; when a file of such a name is there
-(WSL and Macs make them), the hint shows its full path with `\\?\` in front, which reaches it.
-In a path that starts with `\\?\` (a script in a folder whose name ends in a dot, run by its `\\?\`
-path, has such a `script_dir()`), the file functions and `exec` (its program, and each argument that
-starts with `\\?\`; cmd's command line after `/c` stays as written) read `/` as `\` and take out `.`
-and `..`, which Windows doesn't do there, so `read_file(f"${script_dir()}/data.csv")` works.
-WSL shows a Linux name with a character Windows names can't hold (`mod:x.v2`) to Windows with a
-stand-in for it (U+F03A for `:`), which V2 prints as `\u{f03a}`: a path with the stand-in reaches the
-file (`read_file("mod\u{f03a}x.v2")`, an import, the script), and the hint for the name as Linux
-writes it says so.
-On Windows a drive that isn't there (an unplugged USB drive) is said as such, `there is no drive Q:`,
-and so is a network drive or share that can't be reached, and a WSL distribution that isn't there
-(`there is no WSL distribution named Ubuntu-22.04: wsl --list --quiet shows them`); a write to a read-only file says how to make it
-writable (`attrib -r`; `chmod u+w` on Linux and macOS); and `/tmp`, Linux's and macOS's temp folder,
-gets `getenv("TEMP")` where the drive has no `\tmp` folder (`make_dir("/tmp/x")` is refused there, as it would make `C:\tmp`, which
-every user can write to; an existing `C:\tmp` is used as any folder is); `make_dir` of another Linux
-path whose top folder the drive doesn't have (`/root/out`, `/home/me/x`) is refused the same way.
-Paths are taken as written: `~`, `%USERPROFILE%` and `$HOME` are a shell's, so a path whose first part is one is an
-`IOError` in every file function, `exists` too (`cannot read '~/notes.txt': V2 doesn't expand ~
-in paths`, `./~` for a folder really named so), and on Linux and macOS so is another user's home
-folder, `~root/x`, when there is such a user (Word's `~WRL0001.tmp` is just a name): build such a
-path with `getenv` (the error's hint says so: on Windows `getenv("USERPROFILE")`, as only Git Bash sets `HOME`). An empty path is an `IOError` too (`exists("")` is `false`). `getenv` and `args()` turn invalid UTF-8 into U+FFFD instead of failing.
+`script_dir()`: `read_file(f"${script_dir()}/data.csv")`. `import` paths and `extern` library
+paths are relative to the `.v2` file instead. A block that changes its working directory
+(`os.chdir`, `process.chdir`) changes it for its own language only: V2's file functions and
+`exec` keep V2's. Paths go through symbolic links: `script_dir()` is the real folder of the
+script, where the search for `v2.toml` starts too. A link on the way that leads nowhere or in a
+loop is named in the error, with what fixes it. `write_file` replaces a file's contents in place,
+not all at once: for a file another program reads, write a new file and rename it over the old
+one (`os.replace` in a `@py` block). `write_file("/dev/stdout", data)` (and `/dev/stderr`,
+`/dev/fd/1`, `/dev/fd/2`) writes through V2's own stream, after what `print` wrote, and
+`read_file("/dev/stdin")` reads the rest of standard input, after what `input()` read. The file
+functions raise `IOError` when they fail (`exists` just returns `false`); a write to a read-only
+file says how to make it writable (`chmod u+w`). Paths are taken as written: `~` and `$HOME` are
+a shell's, so a path whose first part is one is an `IOError` in every file function, `exists` too
+(`cannot read '~/notes.txt': V2 doesn't expand ~ in paths`, `./~` for a folder really named so),
+and so is another user's home folder, `~root/x`, when there is such a user (Word's `~WRL0001.tmp`
+is just a name): build such a path with `getenv` (the error's hint says so). An empty path is an
+`IOError` too (`exists("")` is `false`). `getenv` and `args()` turn invalid UTF-8 into U+FFFD
+instead of failing.
 
 `exec` runs a program directly, without a shell, so its arguments reach it exactly as given:
 
@@ -879,56 +809,18 @@ let r = exec(["git", "log", "-1", "--format=%s"])
 if r.code == 0 { print(r.stdout.trim()) } else { print(r.stderr, stderr: true) }
 ```
 
-`argv` is a non-empty list of strings, each one argument as written, also on Windows for Git Bash's
-programs (`find`, `grep`, `sh`), which would otherwise expand `*.v2`, `{a,b}` and `~` and drop
-quotes themselves (they do halve a run of two or more backslashes right before a space, a tab or
-another control character, a `'` or one of `* ? [ {`); a program name without a path separator is searched on
-`PATH` like engine commands, never in the current folder (as on Linux and macOS): a program there is
-run by its path, `exec(["./build.bat"])` (a `.bat` or `.cmd` whose path holds a `%` is refused, as
-cmd.exe would read it as a variable: keep it in a folder without one). A script runs through its
-program: `exec(["python3", "tool.py"])` (`python` on Windows), or for PowerShell
-`exec(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "build.ps1"])`, and on
-Windows a `.sh` through Git for Windows' bash, by its path:
-`exec(["C:/Program Files/Git/bin/bash.exe", "build.sh"])` (a `bash` on `PATH` is often WSL's, which
-runs Linux). A `str` or `bytes`
-`input` becomes the program's standard input (with `null` it is empty). The result is a dict
-`{code, stdout, stderr}`, both outputs captured whole (up to 1 GiB each: past that, as for
-`exec(["yes"])`, the program is stopped and `exec` raises `IOError`) and decoded as UTF-8 (invalid bytes become
-U+FFFD; UTF-16 output, with a byte order mark or, on Windows, as `cmd /u` and `wsl --list` write it,
-is read as UTF-16; on Windows, other output is read in the console's code page, as `cmd` and
-other console programs write it, or at a UTF-8 console (`chcp 65001`) in the ANSI one, as `attrib`
-writes it whatever the console says, a line at a time in a single-byte code page, so that a UTF-8
-line stays; UTF-8 cut inside its last character stays UTF-8 when its line has two non-ASCII
-characters before the cut). Tools that write another code page
-still come back wrong: at the usual console (437, 850) those that write the ANSI one (`attrib`,
-`xcopy`, `findstr`), at a UTF-8 console those that write the OEM one (`robocopy`, `icacls`). Take
-names from `list_dir`, or run the tool in a `@py` block and decode there, as in
-`@py(p) { import subprocess; subprocess.run(["icacls", p], capture_output=True).stdout.decode("oem") }`
-(`"mbcs"` for the ANSI ones). A non-zero
-`code` is not an error; on
-Linux and macOS a program killed by a signal has `code` 128 + the signal number; on Windows a
-crashed program's `code` is Windows' unsigned 32-bit one, 3221225477 (0xC0000005) for an access
-violation, which `exit` takes, so `exit(r.code)` passes it on. A program that
-can't start raises `IOError: exec: cannot start 'gitt': <reason>` (`there is no such file` for a
-path that isn't there, with the Windows spelling of a Git Bash or WSL path, as for the file functions;
-on Windows `ls`, `grep`, `sed`, `awk` or `sh` not on `PATH` gets `exec(["wsl.exe", "-e", "ls", …])`,
-which runs it in WSL). V2 can't start a program from a path over 259 characters (Windows allows
-that only to programs marked long-path aware), so it starts one by its folder's short 8.3 path
-when the drive has 8.3 names, and else says so (`its path is 431 characters long`); a command line
-over 32,766 characters is refused as such (`its command line is 118,967 characters`), with a hint:
-pass the data as input, in a file, or a part at a time (on Linux and macOS the same hint goes with
-`Argument list too long`).
-For cmd.exe, the one string after `/c` (or `/k`) is a command line, passed as written, as cmd reads what you type: `exec(["cmd", "/c", "cd /d \"my dir\" && dir"])`. It runs in V2's working
-directory and environment (plus `PYTHONIOENCODING=utf-8` when that isn't set, so a Python program
-writes UTF-8, which V2 reads), with no timeout. cmd.exe can't work in a `\\server\share` folder,
-such as a project in WSL opened as `\\wsl.localhost\Ubuntu\…`, and would run in `C:\Windows`: there
-`exec` raises `IOError` instead of starting it or a `.bat` or `.cmd` file (`npm.cmd`), which cmd.exe
-runs. Run the program itself, or
-`exec(["cmd", "/c", "pushd \"\\\\wsl.localhost\\Ubuntu\\home\\ann\\p\" && npm run build"])` (a
-`pushd` or `cd /d` to an absolute folder; a relative one is looked for in `C:\Windows`). For the
-same reason an engine command that is a `.bat` or `.cmd` is `EngineNotFound` there, and one
-found on `PATH` (pyenv-win's `python.bat` shim) is passed over for the next; `v2 doctor` there
-says so.
+`argv` is a non-empty list of strings, each one argument as written; a program name without a
+path separator is searched on `PATH` like engine commands, never in the current folder: a program
+there is run by its path, `exec(["./build.sh"])`. A script runs through its program:
+`exec(["python3", "tool.py"])`. A `str` or `bytes` `input` becomes the program's standard input
+(with `null` it is empty). The result is a dict `{code, stdout, stderr}`, both outputs captured
+whole (up to 1 GiB each: past that, as for `exec(["yes"])`, the program is stopped and `exec`
+raises `IOError`) and decoded as UTF-8 (invalid bytes become U+FFFD; UTF-16 output with a byte
+order mark is read as UTF-16). A non-zero `code` is not an error; a program killed by a signal
+has `code` 128 + the signal number. A program that can't start raises
+`IOError: exec: cannot start 'gitt': <reason>` (`there is no such file` for a path that isn't
+there), and one whose arguments are too long for the system (`Argument list too long`) gets a
+hint: pass the data as input, in a file, or a part at a time.
 `exec` returns when the program exits, and what the
 program started is stopped then, or on Ctrl+C; only a process that escapes that
 ([chapter 16](#16-security-and-trust)) and keeps the outputs open makes `exec` wait until it closes
@@ -1129,14 +1021,12 @@ error), and `shutil.get_terminal_size()` gives the terminal's size; in JavaScrip
 `cursorTo`, `moveCursor` and `getColorDepth`. So colors and live progress bars (rich, tqdm, chalk,
 ora, cli-progress) show on a terminal and stay out of a file with `v2 x.v2 > out.txt`, with no
 `FORCE_COLOR`; with `2> err.log`, what draws on standard output (rich, chalk, cli-progress) stays
-on the screen, while tqdm and ora draw on standard error. On Windows a console shows them too.
+on the screen, while tqdm and ora draw on standard error.
 The size is the terminal's when the language started: a resize isn't seen. A program that ends
 during a live display (Ctrl+C, `exit(n)`, an error) gets its cursor back.
 
 Blocks cannot read standard input: V2's `input()` owns it. Read input in V2 and pass it in as a
-block arg. On Linux and macOS, terminal prompts (git, ssh, sudo, `getpass`) fail at once. On
-Windows, blocks share V2's console, so a program that reads the console directly (an ssh password
-prompt, Python `getpass`) waits for keyboard input — don't prompt from blocks.
+block arg. Terminal prompts in blocks (git, ssh, sudo, `getpass`) fail at once.
 
 ### 4.7 Labels
 
@@ -1171,8 +1061,8 @@ An **engine** is what runs one language. V2 ships nine built-in engines that sha
 | `js` (`javascript`)    | JavaScript | Node.js 22.13+ (not 23.0 or 23.1)      | interpreted |
 | `ts` (`typescript`)    | TypeScript | Node.js 22.13+ (not 23.0 or 23.1)      | interpreted |
 | `lua`                  | Lua        | Lua 5.4+                               | interpreted |
-| `c`                    | C          | MSVC `cl` on Windows; gcc or clang     | compiled    |
-| `cpp` (`cxx`)          | C++        | MSVC `cl` on Windows; g++ or clang++   | compiled    |
+| `c`                    | C          | gcc or clang                           | compiled    |
+| `cpp` (`cxx`)          | C++        | g++ or clang++                         | compiled    |
 | `rust` (`rs`)          | Rust       | rustc (stable)                         | compiled    |
 | `zig`                  | Zig        | Zig 0.14+                              | compiled    |
 | `go`                   | Go         | Go 1.21+                               | compiled    |
@@ -1220,8 +1110,8 @@ What this means for you:
 - An error from something that waited (a missing package, a failing block) appears when the
   language starts or at the first call, not at its own line. The rest of the line still runs first.
 
-A worker that has been idle for 10 seconds gives its memory back: on Windows at once, on Linux and
-macOS when the system needs it (Linux without swap keeps it in RAM). Nothing in it is lost.
+A worker that has been idle for 10 seconds gives its memory back when the system needs it
+(without swap it stays in RAM). Nothing in it is lost.
 Variables, loaded libraries and handles are all still there, and the next call brings it back,
 usually in about a millisecond, longer if its memory has to return from disk. A worker with a
 `call_timeout` keeps its memory, so coming back can never trip the timeout.
@@ -1229,8 +1119,7 @@ usually in about a millisecond, longer if its memory has to return from disk. A 
 ### Python — `@py`
 
 - Found as `python3` or `python`, whichever comes first on `PATH` (so an activated virtual
-  environment wins), else the `py -3` launcher on Windows (the Microsoft Store placeholder
-  `python.exe` is skipped). Override with `[engines.py] command`.
+  environment wins). Override with `[engines.py] command`.
 - If `[python] venv` is set, that virtual environment's Python and packages are used
   ([14](#14-project-file-v2toml)). A conda environment isn't one: run `v2` where it is activated,
   or name its `python` in `[engines.py] command`. A `conda run` command there needs
@@ -1240,7 +1129,7 @@ usually in about a millisecond, longer if its memory has to return from disk. A 
 - Named arguments become Python keyword arguments: `plot(xs, color: "red")`.
 - If a Python function returns a coroutine, V2 waits for it (see [8.4](#84-rules) for the one
   exception).
-- Output is UTF-8 on every platform: blocks run in Python's UTF-8 mode, so `open()` also reads
+- Output is UTF-8: blocks run in Python's UTF-8 mode, so `open()` also reads
   and writes UTF-8 unless given an encoding (an Excel CSV file: the code page of the Windows that saved it,
   `encoding="cp1252"` for Western European text, `cp1254` Turkish, `cp1256` Arabic; Excel's Unicode
   Text and PowerShell's `Out-File` write UTF-16, `encoding="utf-16"`: the error's hint says which), and Python
@@ -1255,8 +1144,8 @@ usually in about a millisecond, longer if its memory has to return from disk. A 
   your program; V2's own `exit(3)` ends it. In blocks, `__name__` is not `"__main__"`, so a
   block whose top level has `if __name__ == "__main__":` is an error at that line: call `main()`
   directly.
-- `multiprocessing` workers that are started rather than forked (the default on Windows and macOS,
-  and on Linux from Python 3.14) can't load functions and classes defined in `@py` blocks: each
+- `multiprocessing` workers that are started rather than forked (the default from Python 3.14)
+  can't load functions and classes defined in `@py` blocks: each
   says why, and a `Pool` using them never finishes. Put them in a `.py` file next to the `.v2` file
   and import them from there. A block's module is named for its place in the run, so a pickle of
   an object whose class a block defined loads only in that run.
@@ -1299,10 +1188,6 @@ usually in about a millisecond, longer if its memory has to return from disk. A 
 - `@js` and `@ts` blocks can import from each other directly.
 
 ### Lua — `@lua`
-
-> **Partly built** (ROADMAP 5.8): `@lua` is this engine on Linux. On Windows and macOS it is
-> still a [run engine](#built-in-run-engines) for now: a block's value is what it prints, and
-> its args are `V2_ARG_<name>` variables.
 
 ```v2
 @lua shapes {
@@ -1360,14 +1245,8 @@ print(@lua(xs: [1, 2, 3]) { #xs })       // 3
 
 ### C — `@c`, C++ — `@cpp`, Rust — `@rust`, Zig — `@zig`, Go — `@go`
 
-> **Partly built** (ROADMAP Phase 2): `@c`, `@cpp`, `@rust`, `@zig` and `@go` work on Linux. On Windows and
-> macOS they raise `EngineUnknown` for now (`unknown engine '@cpp': C++ blocks aren't in this
-> version of V2 yet`).
-
-- On Linux and macOS, found as `cc`/`gcc`/`clang` (C) and `c++`/`g++`/`clang++` (C++). On
-  Windows, C and C++ use MSVC `cl` only (found even outside a Developer Prompt, through the Visual
-  Studio installer). Rust is `rustc`; on Windows it needs the same Visual Studio Build Tools.
-  Zig is `zig`, Go is `go` (with cgo, so it needs a C compiler too). Override with
+- Found as `cc`/`gcc`/`clang` (C) and `c++`/`g++`/`clang++` (C++). Rust is `rustc`, Zig is `zig`,
+  Go is `go` (with cgo, so it needs a C compiler too). Override with
   `[engines.c] command`, add flags with `[engines.c] flags`.
 - Standards: C11, C++17, Rust edition 2021. Zig changes its language and standard library
   between versions: write a Zig block for the `zig` you have.
@@ -1382,7 +1261,6 @@ printed, or the block's value as a `str`; args as `V2_ARG_<name>` variables; no 
 
 | Tag (aliases)          | Runs                            | File   | Needs                       |
 | ---------------------- | ------------------------------- | ------ | --------------------------- |
-| `lua` (not on Linux)   | `lua {file}`                    | `.lua` | Lua (`lua` or `lua5.4`)     |
 | `ruby`                 | `ruby {file}`                   | `.rb`  | Ruby                        |
 | `java`                 | `java {file}`                   | `.java`| Java 11+                    |
 | `cs` (`csharp`)        | `dotnet run {file}`             | `.cs`  | .NET 10+                    |
@@ -1394,7 +1272,7 @@ print(f"total ${total}")
 
 - **Shells aren't built in.** V2 itself is the script, and `exec([...])` runs programs
   ([3.11](#311-builtins)). For shell syntax (pipes, globs), declare a shell as a run engine in
-  one line; `@sh`, `@cmd` and `@pwsh` without one raise `EngineUnknown` with the line to write:
+  one line; `@sh`, `@bash` and `@pwsh` without one raise `EngineUnknown` with the line to write:
 
   ```v2
   define_engine("sh", kind: "run", command: ["bash", "{file}"])
@@ -1402,15 +1280,11 @@ print(f"total ${total}")
   print(f"on branch ${branch}")
   ```
 
-  On Windows, name Git Bash's path or use `cmd` (`["cmd", "/d", "/q", "/c", "{file}"]` with
-  `ext: "bat"`, which is written with Windows line endings) or PowerShell (`["pwsh", "-NoProfile",
-  "-File", "{file}"]` with `ext: "ps1"`).
 - A `java` block is one source file run directly; a `cs` block is a .NET file-based app.
 - Configure them in `[engines.<tag>]` (`command`, `call_timeout`) or with `V2_ENGINE_<TAG>`
   ([14](#14-project-file-v2toml)); `v2 doctor` lists them.
 - For `@export` / `@import` in one of these languages, declare a bridged engine under another tag
-  ([13.2](#132-bridged-engines-full-importexport)). On Linux, `@lua` is one built in
-  ([Lua](#lua--lua)).
+  ([13.2](#132-bridged-engines-full-importexport)). `@lua` is one built in ([Lua](#lua--lua)).
 
 ---
 
@@ -1560,7 +1434,7 @@ print(chunk([1, 2, 3, 4, 5], 2))    // [[1, 2], [3, 4], [5]]
   compiled first, and you import the `.js` your build writes, unless a loader set through
   `NODE_OPTIONS` runs it (`NODE_OPTIONS="--require @babel/register"`).
 - A JavaScript default export is imported by name: `@import { "default" as dayjs } from js.dayjs`.
-- `lua.name` (on Linux) is Lua's `require("name")`, dots included (`lua.socket.http`). A
+- `lua.name` is Lua's `require("name")`, dots included (`lua.socket.http`). A
   `name.lua` (or `name/init.lua`) in the `.v2` file's folder or the project root comes first,
   then Lua's own `package.path` and `package.cpath` (your `LUA_PATH`, `LUA_CPATH`, a LuaRocks
   tree). A module that isn't there is an `ImportError` whose hint says where Lua looked. As with
@@ -1585,8 +1459,7 @@ language's own tools and tell V2 where they are:
 
 ```bash
 python -m venv .venv
-.venv\Scripts\pip install pandas      # Windows
-.venv/bin/pip install pandas          # Linux/macOS
+.venv/bin/pip install pandas
 npm install lodash                    # creates node_modules/ in the project root
 ```
 
@@ -1717,9 +1590,7 @@ argument, or set that variable to `null` once it is done.
 
 ### 8.3 Compiled code calling other languages
 
-> **Built on Linux** (ROADMAP Phase 2): `@c`, `@cpp` and `@rust` blocks there.
-
-Compiled blocks can import too. Because C, C++ and Rust have no common dynamic data type,
+Compiled blocks can import too. Because C, C++, Rust, Zig and Go have no common dynamic data type,
 imported functions there take and return **JSON text** (see [11.6](#116-calling-other-languages-from-compiled-code)):
 
 ```v2
@@ -1964,10 +1835,6 @@ missing engine is an error.
 ---
 
 ## 11. Compiled blocks
-
-> **Partly built** (ROADMAP Phase 2): C, C++, Rust, Zig and Go blocks (`@c`, `@cpp`, `@rust`,
-> `@zig`, `@go`) work on Linux, with the build cache, `v2 cache clean` and calls into other languages (11.6). On Windows
-> and macOS they raise `EngineUnknown` for now.
 
 A compiled block (C, C++, Rust, Zig or Go) is built into a native library the first time it is
 needed, cached, loaded into the V2 process and called directly — no worker process, no per-call overhead beyond converting
@@ -2306,7 +2173,7 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
 
 ## 12. Native libraries: `extern`
 
-`extern` calls functions in an **existing** native library (a `.dll`, `.so` or `.dylib`) with no
+`extern` calls functions in an **existing** native library (a `.so`) with no
 compiler involved. You describe the functions with ordinary C declarations — copy them straight
 from the library's header.
 
@@ -2327,12 +2194,11 @@ win.MessageBoxA(null, "Hello from V2", "V2", 0)
 - `extern "lib" { ... }` puts the functions in the current scope; `extern "lib" as name { ... }`
   puts them under `name.`.
 - **Library names:**
-  - `"c"` means the C runtime and `"m"` the math library, on every OS.
-  - A bare name is searched per platform: `user32` → `user32.dll`; `sqlite3` → `sqlite3.dll` /
-    `libsqlite3.so` / `libsqlite3.dylib`.
+  - `"c"` means the C runtime and `"m"` the math library.
+  - A bare name is searched as a library: `sqlite3` → `libsqlite3.so` (the highest version there
+    is, `libsqlite3.so.0`, when there's no plain `.so`).
   - A path (`"./native/libfoo.so"`) is used as given (relative to the `.v2` file).
-  - Search order: the `.v2` file's folder, then the system's normal search. On Windows that
-    includes `PATH` but never the current folder, so a downloaded folder can't slip in a fake DLL.
+  - Search order: the `.v2` file's folder, then the system's normal search.
 - **Types:** the same scalar types as compiled blocks (11.2), plus pointers, structs and function
   pointers:
   - `const char*` parameters take a V2 `str` (converted to a NUL-terminated copy for the
@@ -2517,8 +2383,7 @@ print(f"perl ${version}")
 @perl(name: "Ada") { print "hi $ENV{V2_ARG_name}\n" }
 ```
 
-- `{file}` is replaced with the temporary file's path (`.bat`/`.cmd` files are written with
-  Windows line endings). That file lives in V2's private temp folder, so a script that looks for
+- `{file}` is replaced with the temporary file's path. That file lives in V2's private temp folder, so a script that looks for
   files next to itself sees that folder: use paths relative to the working directory, or pass
   them in as block args.
 - Block args arrive as environment variables named `V2_ARG_<name>` (lists and dicts as JSON).
@@ -2593,13 +2458,13 @@ engine needs `kind` and `command` (a `run` command, custom or built-in, must con
 `{file}`, as V2 adds its own file). `command` is always an array of strings; a plain string is a
 configuration error (`[engines.ruby] command must be an array: write ["ruby", "{file}"]`).
 Relative paths are relative to the folder of the `v2.toml`, and a path that starts with `~` is
-in your home folder; nothing else is expanded (`%USERPROFILE%`, `$HOME`: the message says so).
-In `"…"` a backslash starts an escape (`"C:\new"` holds a line break), so write Windows paths with
-`/` or in single quotes, `'C:\new'`; a path that holds such a character says so.
+in your home folder; nothing else is expanded (`$HOME`: the message says so). In `"…"` a
+backslash starts an escape (`"a\new"` holds a line break): write such a path in single quotes,
+`'a\new'`; a path that holds such a character says so.
 
 ```toml
 [engines.py]
-# command = ["C:/Python312/python.exe"]   # skips auto-detection
+# command = ["/usr/bin/python3.12"]     # skips auto-detection
 startup_timeout = 30              # seconds to wait for the engine to start (default 30; 0 = no limit)
 call_timeout    = 0               # seconds per call; 0 = no limit (default). Applies to worker
                                   # engines, run engines and compiled programs — not to in-process
@@ -2620,12 +2485,7 @@ pool). For a request that may hang, use the language's own timeout, which you ca
 `urlopen(url, timeout=5)`, `fetch(url, { signal: AbortSignal.timeout(5000) })`.
 
 `V2_ENGINE_PY` wins over `[python] venv` (`v2 doctor` names a venv it leaves unused). Setting both
-`[python] venv` and `[engines.py] command` in `v2.toml` is a configuration error: keep one. So a
-project used from Windows and from Linux
-(code in WSL) keeps a venv for each system: `venv` names one, and `V2_ENGINE_PY` the other's
-python; a venv the other system made is kept, and the message says how to make this system's.
-On Windows a command names a Windows program (`python.exe`): a Linux one, on WSL's share or run
-through `wsl.exe`, can't run V2's worker, and doctor and the error say so.
+`[python] venv` and `[engines.py] command` in `v2.toml` is a configuration error: keep one.
 
 `venv` names a virtual environment, a folder with a `pyvenv.cfg` (as `python -m venv` and `uv venv`
 make); name another Python's program in `[engines.py] command` instead ([chapter 5](#5-engines)
@@ -2644,7 +2504,7 @@ C:\proj\v2.toml: config error: unknown key [engines.py] comand (did you mean 'co
 
 Settings are applied in this order, later ones winning: built-in defaults → the project's
 `v2.toml` → `V2_ENGINE_<TAG>` environment variables, which set one engine's program
-(`V2_ENGINE_PY=C:/Python312/python.exe`). `<TAG>` is the canonical tag in upper case
+(`V2_ENGINE_PY=/usr/bin/python3.12`). `<TAG>` is the canonical tag in upper case
 (`V2_ENGINE_PY`, not `V2_ENGINE_PYTHON`); a variable naming an alias, or a tag
 that is neither built in nor declared (in `v2.toml` or with `define_engine`), is ignored.
 
@@ -2668,10 +2528,7 @@ exactly `check`, `doctor` or `cache` is a command; to run a script with such a n
 path: `v2 ./doctor`. A script that isn't there, or a folder given as one, is a usage error whose
 message says what to do next: the folder V2 looked in, and the file you probably meant
 (`did you mean 'hello.v2'?`, or the `hello.v2.txt` your editor saved), or the folder on the way
-that isn't there. On Windows a script path that ends in a dot or a space (`run.v2.`), which Windows
-would read as another file, is refused, as in the file functions ([3.11](#311-builtins)), and a
-Git Bash, WSL or Linux path (`/c/…`, `/mnt/c/…`, `/root/…`) gets the Windows spelling, or where
-WSL's files are.
+that isn't there.
 
 | Exit code | Meaning                                                                  |
 | --------- | ------------------------------------------------------------------------ |
@@ -2679,7 +2536,7 @@ WSL's files are.
 | `1`       | uncaught error, or a `SyntaxError`; `v2 check` found an error; a run in which Python or JavaScript printed an error V2 couldn't raise (from a timer, a thread, a Promise nobody waits for) |
 | `2`       | usage or configuration error                                             |
 | `3`       | a required engine is missing (uncaught `EngineNotFound`)                 |
-| `130`     | interrupted (Ctrl+C or the process was told to stop); `finally` blocks don't run, engines are stopped at once (what their open files still buffer is lost, and `atexit` doesn't run), what was printed is still written. When v2's standard output is the terminal (not a pipe to a pager such as `less`, which looks after the terminal itself), the terminal gets its cursor back and, on Linux and macOS, the settings it had when v2 started (a block stopped there may have hidden the cursor or turned echo off). On Linux and macOS v2 then ends by that signal, as a program without a handler does, so a shell shows 128 + its number (130 for Ctrl+C, 143 for SIGTERM, 129 for SIGHUP) and stops a loop of `v2` runs |
+| `130`     | interrupted (Ctrl+C or the process was told to stop); `finally` blocks don't run, engines are stopped at once (what their open files still buffer is lost, and `atexit` doesn't run), what was printed is still written. When v2's standard output is the terminal (not a pipe to a pager such as `less`, which looks after the terminal itself), the terminal gets its cursor back and the settings it had when v2 started (a block stopped there may have hidden the cursor or turned echo off). v2 then ends by that signal, as a program without a handler does, so a shell shows 128 + its number (130 for Ctrl+C, 143 for SIGTERM, 129 for SIGHUP) and stops a loop of `v2` runs |
 | `141`     | the output's reader (standard output or error) went away (`v2 x.v2 \| head`): the run stops quietly, like Ctrl+C but with nothing more to show |
 | `0` for `v2 doctor` | it ran, even when an engine isn't ready (`2` for a configuration error): to fail a CI step without Python, test its summary, `v2 doctor \| grep -q '^ready:.* py'` |
 | `101`     | internal error in V2 itself (a bug — please report it)                   |
@@ -2698,21 +2555,17 @@ WSL's files are.
   `v2 doctor`'s `config file:` line names it), the modules Python imports from the script's
   folder, the folders of the `.v2` files it imports and the project root, and the `node_modules`
   and `package.json` that Node finds in those folders and the ones above. V2 doesn't check who
-  owns them, so don't keep or run scripts under a folder other users can write to, such as `/tmp`,
-  or on Windows `C:\Users\Public` and folders made directly under `C:\` (such as `C:\work`), which
-  every user can write to by default: keep projects under your user folder.
+  owns them, so don't keep or run scripts under a folder other users can write to, such as `/tmp`:
+  keep projects under your user folder.
 - When V2 searches `PATH` for toolchains or `exec` programs it skips relative entries like `.`,
   so a project folder can't slip in its own fake `python` or `gcc`.
 - Processes started by `exec`, run-engine blocks and compiled programs (and everything they start)
   are stopped when the call or block finishes or times out; processes started from Python or
-  JavaScript code are stopped when V2 exits. On Linux and macOS one that detaches itself
-  (`start_new_session`, `detached: true`, a daemon) lives on; on Windows only one created to break
-  away from V2's job (`CREATE_BREAKAWAY_FROM_JOB`) does. On Linux and macOS, if V2 itself is
-  killed with SIGKILL (`kill -9`, the out-of-memory killer, `timeout -s KILL`), it can't stop
-  anything: on Linux its workers and the programs `exec` started end with it, but what those
-  started (a `sleep` under `sh -c`, Python's `subprocess`) keeps running; on macOS the workers
-  end once their connection to V2 closes, and the rest keeps running. On Windows, V2's job ends
-  them all.
+  JavaScript code are stopped when V2 exits. One that detaches itself (`start_new_session`,
+  `detached: true`, a daemon) lives on. If V2 itself is killed with SIGKILL (`kill -9`, the
+  out-of-memory killer, `timeout -s KILL`), it can't stop anything: its workers and the programs
+  `exec` started end with it, but what those started (a `sleep` under `sh -c`, Python's
+  `subprocess`) keeps running.
 - `extern` and compiled blocks run native code inside the V2 process. A mistake there can crash
   the program or corrupt memory; V2 checks the values it converts, but cannot check what native
   code does.
@@ -2798,8 +2651,6 @@ for region, total in to_v2(by_region) {      // to_dict() -> V2 dict
 ```
 
 ### 17.3 A hot loop in Rust
-
-> **Built on Linux** (ROADMAP Phase 2): `@rust` works there; Windows and macOS come later.
 
 ```v2
 @rust sim {
@@ -2938,13 +2789,8 @@ Keywords may still be used after a `.` (`h.from`, `result.in`) and, quoted, in i
 
 ### Known limitations
 
-- **Not built yet:** C, C++ and Rust blocks (`@c`, `@cpp`, `@rust`) on Windows and macOS (they
-  work on Linux), and Lua's engine there (`@lua` is a run engine on Windows and macOS). The docs
-  describe them and mark each one; using one says so.
-- **Ready-made downloads** exist for the three computers listed above. Others, Intel Macs
-  included, build from source.
-- **The downloads aren't code-signed**, so a browser may warn about them. The install commands
-  don't get those warnings.
+- **Linux only:** a ready-made download exists for 64-bit Intel/AMD Linux; other Linux machines
+  build from source. v0.1.0-alpha.2 was the last build for Windows and macOS.
 - **Values cross between languages as copies** (numbers, strings, lists, dicts) or as handles to
   the foreign object; one value can be at most 64 MiB, and a list or dict nest at most 256 deep
   (deeper parts of a value from Python, JavaScript or Lua arrive as handles). `to_v2` of a DataFrame
@@ -2971,7 +2817,7 @@ Keywords may still be used after a `.` (`h.from`, `result.in`) and, quoted, in i
   JavaScript timers and promises and Python threads still have to do runs, for at most a second;
   what still runs then is stopped, and a note on standard error says so.
 - **A block's functions and classes can't go to another process:** `multiprocessing` with spawn
-  (the default on Windows and macOS) or forkserver (on Linux from Python 3.14) can't import them:
+  or forkserver (the default from Python 3.14) can't import them:
   each worker prints why, and a `Pool` using them hangs (press Ctrl+C). A pickle of a block's
   class loads only in the same run. Put them in a `.py` file next to the script, and import that
   in the block.
@@ -3009,19 +2855,18 @@ or `answer == "7"`.
 
 **`v2` is not recognized, or `command not found`.** Open a new terminal: the PATH change reaches
 only terminals opened after the install. Still not found? Check that the folder is on your PATH
-(Windows: `$env:Path -split ';'`; macOS and Linux: `echo $PATH`), or run V2 by its full path
-(`~/.v2/bin/v2`; in PowerShell, `& "$env:USERPROFILE\.v2\bin\v2.exe"`). Changed your shell (to zsh
+(`echo $PATH`), or run V2 by its full path (`~/.v2/bin/v2`). Changed your shell (to zsh
 or fish) after installing? Run the install command again in a new terminal of that shell, once
 it is your login shell (after `chsh`, log out and in first): it sets up the shell that `$SHELL`
 names.
 
 **`EngineNotFound: engine 'py' (Python) not found`** (or `'js'`, Node.js). Install it with the
-command the message shows, open a new terminal, and run `v2 doctor`. On Windows, if Python is
-installed but still not found, run its installer again and tick "Add python.exe to PATH". For
-Node.js on Linux, the steps are in the next entry: distributions' own packages are often too old.
+command the message shows, open a new terminal, and run `v2 doctor`. For Node.js, the steps are
+in the next entry: distributions' own packages are often too old.
 
-**`... is too old: found 3.9.6, V2 needs 3.10+`.** macOS's own `python3` is 3.9: install a newer
-one (`brew install python`, or [python.org](https://www.python.org/downloads/)). For Node.js,
+**`... is too old: found 3.9.2, V2 needs 3.10+`.** Some distributions' `python3` is older (3.9 on
+Debian 11 and RHEL 9): install a newer one (a `python3.11` package, or
+[python.org](https://www.python.org/downloads/)) and name it in a `v2.toml` (below). For Node.js,
 Linux distributions often ship older versions than 22.13 (`apt install nodejs` gives 18 on Ubuntu
 24.04): get Node.js 22 or newer from [nodejs.org](https://nodejs.org/en/download). One way there:
 its Linux `.tar.xz`, checked and unpacked into `/opt`, from a terminal (leave out `sudo` if you
@@ -3056,20 +2901,13 @@ V2 found, and where.
 **`NameError: name 'x' is not defined` from a block** (Python), or `x is not defined`
 (JavaScript). Blocks don't see V2's variables: pass `x` in, `@py(x) { ... }`.
 
-**`SyntaxError: file is not valid UTF-8`.** Save the file as UTF-8. Windows PowerShell 5.1's `>`
-and `Out-File` write UTF-16, and its `Set-Content` the old ANSI code page: use an editor, or add
-`-Encoding utf8`.
+**`SyntaxError: file is not valid UTF-8`.** Save the file as UTF-8 (an editor's "save with
+encoding", or `iconv -f latin1 -t utf-8 old.v2 > new.v2`).
 
-**Non-ASCII text turns into `├╝`, `Ã©` or `?` when piped in Windows PowerShell 5.1, or `input()`
-says `input line 1 is not valid UTF-8`.** It decodes and encodes what passes through pipes with
-the console's old code page. Run
-`[Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new()` first in that window,
-or use PowerShell 7; and read a file with `Get-Content -Encoding UTF8 file.txt`, as 5.1 reads one
-without a byte-order mark in the old code page. In cmd.exe, run `chcp 65001` first. V2's standard
-input, output and error are UTF-8 on every OS, whatever the console's code page, so a program that
-runs v2 reads and sends UTF-8 (in Python, `encoding="utf-8"`). On Linux and
-macOS, V2 and its blocks always read and write UTF-8, whatever `LANG` says: use a UTF-8 locale
-(`C.UTF-8`, `de_DE.UTF-8`), or convert with `iconv`.
+**Non-ASCII text comes out wrong, or `input()` says `input line 1 is not valid UTF-8`.** V2's
+standard input, output and error are UTF-8, and V2 and its blocks read and write UTF-8 whatever
+`LANG` says, so a program that runs v2 reads and sends UTF-8 (in Python, `encoding="utf-8"`): use
+a UTF-8 locale (`C.UTF-8`, `de_DE.UTF-8`), or convert with `iconv`.
 
 **`UnicodeDecodeError` when a `@py` block reads a file that plain Python reads.** Blocks run in
 Python's UTF-8 mode, so `open()` reads UTF-8 unless told otherwise: for an Excel CSV, pass the
@@ -3093,14 +2931,6 @@ startup files: use the full path, `~/.v2/bin/v2`. A Python or Node.js that your 
 on PATH isn't found there either: name it in a `v2.toml` as in the entry on Node.js above
 (`command = ["/opt/node/bin/node"]` on the line under `[engines.js]`), or with `V2_ENGINE_JS`.
 
-**macOS says `v2` "can't be opened".** Only files downloaded with a browser are blocked:
-`xattr -d com.apple.quarantine ~/.v2/bin/v2`.
-
-**PowerShell says running scripts is disabled.** The `irm ... | iex` line works anyway. If you
-saved `install.ps1` as a file, run it with `powershell -ExecutionPolicy Bypass -File install.ps1`.
-For `npm` ("npm.ps1 cannot be loaded"), type `npm.cmd` instead. A virtual environment needs no
-`Activate.ps1`: the `v2.toml` above finds it.
-
 **`v2: Permission denied`, or the installer says a folder "doesn't let programs run".** That
 folder's file system is mounted `noexec`, as servers often have it: install into another folder
 with `V2_INSTALL_DIR`.
@@ -3112,7 +2942,7 @@ Node.js reserves that much when it starts. Raise the limit (`ulimit -v unlimited
 allowed) or ask the server's admin.
 
 **A script hangs.** Press Ctrl+C: V2 stops it, and its Python and Node.js workers, with exit
-code 130 (on Linux and macOS, v2 ends by the signal, as other programs do, so a shell loop of
+code 130 (v2 ends by the signal, as other programs do, so a shell loop of
 `v2` runs stops too; `kill` shows 143).
 
 ### FAQ
@@ -3120,8 +2950,8 @@ code 130 (on Linux and macOS, v2 ends by the signal, as other programs do, so a 
 **Do I need Python or Node.js?** Only for the blocks and packages of that language. `v2 doctor`
 says what's ready.
 
-**Which Python and Node.js does V2 use?** The first suitable `python3`, `python` (on Windows also
-`py -3`) and `node` on your PATH, unless a `v2.toml` says otherwise; `v2 doctor`, run in the
+**Which Python and Node.js does V2 use?** The first suitable `python3`, `python` and `node` on your
+PATH, unless a `v2.toml` says otherwise; `v2 doctor`, run in the
 script's folder, shows them. To pick one, put a `v2.toml` in your
 project folder ([chapter 14](#14-project-file-v2toml)),
 each section's name on a line of its own, its keys on the lines below it:
@@ -3131,28 +2961,20 @@ each section's name on a line of its own, its keys on the lines below it:
 venv = ".venv"                              # a virtual environment, or else:
 
 [engines.py]
-command = ["C:/Python313/python.exe"]       # on macOS, for example, ["/opt/homebrew/bin/python3"]
+command = ["/usr/bin/python3.12"]
 ```
 
 (one of the two: a venv and a command for Python together are an error).
 The variable `V2_ENGINE_PY` (or `V2_ENGINE_JS`) set to a
-program's path does the same while it is set: in PowerShell, for that window,
-`$env:V2_ENGINE_PY = "C:\Program Files\Python313\python.exe"` (and `Remove-Item Env:V2_ENGINE_PY`
-ends it); in a shell, `export V2_ENGINE_PY=/opt/homebrew/bin/python3`.
-A portable Python works the same way; python.org's embeddable zip runs blocks, but has no pip or
-venv and ignores `PYTHONPATH`: for packages, use the full installer (or the nuget package) and a
-venv.
+program's path does the same while it is set: `export V2_ENGINE_PY=/usr/bin/python3.12`
+(`unset V2_ENGINE_PY` ends it). A portable Python works the same way.
 
 V2 doesn't read `.python-version`, `.nvmrc` or `.tool-versions`. A version manager's shim on PATH
 (pyenv, asdf, fnm) picks the version for the folder you run `v2` from, not the script's folder:
 run `v2` from the project folder, or pin the program in `v2.toml`; `v2 doctor`'s COMMAND column
 shows the shim, and VERSION the version it picks there.
 
-**My code lives in WSL: which V2?** Install the Linux V2 inside WSL and run it there: the project's
-venv, `node_modules` and links are Linux's. The Windows V2 on `\\wsl.localhost\<distro>\...` needs
-a Windows venv (named in `V2_ENGINE_PY`), can't follow Linux links, runs `cmd` only through
-`pushd` to an absolute folder, and runs Linux programs with `exec(["wsl.exe", "-d", "Ubuntu", "-e", "ls", "-l"])` (`-e`, not `--`, passes
-the arguments as given).
+**Does V2 run in WSL?** Yes: install it inside WSL as on any Linux.
 
 **Do TypeScript blocks check my types?** No: `@ts` blocks run on Node.js with the types removed,
 so `add("2", 3)` runs. Run `tsc` yourself for checking. Only TypeScript whose types can simply be
@@ -3174,12 +2996,11 @@ A run trusts some files near the script as much: the nearest `v2.toml` in its fo
 above (it can name the programs that run the blocks), the modules Python imports from the
 script's folder and the project folder, and the `node_modules` and `package.json` Node finds
 there and in the folders above. So don't keep or run scripts under a folder that other users can
-write to, such as `/tmp`, or on Windows `C:\Users\Public` and folders made directly under `C:\`
-(such as `C:\work`), which every user can write to by default: keep projects under your user folder.
+write to, such as `/tmp`: keep projects under your user folder.
 
 **Is it fast?** V2's own code is a small interpreter, fine for gluing things together. Heavy
-loops belong in a Python or JavaScript block, or in a C, C++ or Rust block (on Linux for now). Each call from one
-language to another takes about a tenth of a millisecond: pass a whole list to one call rather than
+loops belong in a Python or JavaScript block, or in a C, C++, Rust, Zig or Go block. Each call from
+one language to another takes about 10 microseconds (a call into a compiled block, far less): pass a whole list to one call rather than
 calling once per item. Each run of a `@js` block without `@export` also makes a new JavaScript
 realm, about 0.4 ms (a `@py` one takes about 0.06 ms): in a loop, export a function from a `@js`
 block and call it, or pass the whole list in once, `@js(xs) { xs.map(x => x * 2) }`. Each line
@@ -3205,9 +3026,8 @@ text. Uncaught, it goes back to V2 as it was.
 **What is `VEP/1` in `v2 --version`?** The version of the protocol V2 speaks with its Python and
 Node.js workers, and with the adapters of other languages (13.2).
 
-**Can I use another language, like Lua, R or the shell?** On Linux `@lua` is a full engine, like
-`@py` ([Lua](#lua--lua)). `@ruby`, `@java` and `@cs` (and `@lua` on Windows and
-macOS, for now) work when that language is installed: the block runs as a script, and what it
+**Can I use another language, like Lua, R or the shell?** `@lua` is a full engine, like `@py`
+([Lua](#lua--lua)). `@ruby`, `@java` and `@cs` work when that language is installed: the block runs as a script, and what it
 prints is its value. Any other language, a shell included, is one line at the top of the script (or a table
 in `v2.toml`):
 

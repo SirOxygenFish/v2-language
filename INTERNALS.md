@@ -1,6 +1,6 @@
 # V2 Internals — how everything works
 
-> **Status: being built;** [`ROADMAP.md`](ROADMAP.md) "Where we are" says which parts work. Phases 0 and 1 are: the host, py, js and ts; so are chapter 17's custom engines and 7.2's built-in run engines (Phase 3). So are chapter 16 (`extern`) and, on Linux, chapter 15's C, C++ and Rust blocks with their calls into V2 (2.1, 2.3-2.6, 15.9). Compiled blocks on Windows and macOS (2.7's platform step) are still to come. [`DOCS.md`](DOCS.md) defines what V2 does and this file how it works; where the two disagree, DOCS.md wins and this file is fixed.
+> **V2 runs on Linux.** The parts of this file for Windows and macOS describe code that is still in `src` but unmaintained since 2026-12-07 (v0.1.0-alpha.2 was the last build for them). [`DOCS.md`](DOCS.md) defines what V2 does and this file how it works; where the two disagree, DOCS.md wins and this file is fixed.
 
 ## Contents
 

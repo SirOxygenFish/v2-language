@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 6, finishing and optimizing V2 on Linux (planned 2026-12-07). Phases 2-5 are done; V2 is Linux only since 2026-12-07 |
-| **Next task** | 6.7: v0.1.0 for Linux (6.5's and 6.6's boxes wait for my call on their gaps: calls −45%, −41%, −31% against −50%; Python's imports left in its start) |
-| **Last update** | 2026-12-07: 6.6 built and reviewed: a first Python block 42.4 → 31.4 ms, Python's adapter from compiled code in the cache (progress log) |
+| **Next task** | 6.7's release: the 0.1.0 bump and the release run wait for my OK, as do 6.5's and 6.6's boxes (their gaps: calls −45%, −41%, −31% against −50%; Python's imports left in its start) |
+| **Last update** | 2026-12-07: 6.6 done (CI green); 6.7's docs describe Linux only (progress log) |
 
 ## Rules
 
@@ -877,6 +877,17 @@ self-hosting, and an idea of mine.
 ### 6.7 v0.1.0 for Linux
 - [ ] DOCS, README and `llms.txt` describe Linux only; the release checklist below; a draft
       release with the Linux binary, which I publish
+- **Done 2026-12-07:** DOCS, README, `llms.txt` and CONTRIBUTING describe Linux only (the
+  "partly built" notes, the per-OS notes, PowerShell and the other downloads gone; one line says
+  v0.1.0-alpha.2 was the last build for Windows and macOS); INTERNALS keeps its Windows and macOS
+  parts, marked unmaintained; `release.yml` builds and checks the Linux binary only, no longer
+  checks `install.ps1` (which keeps installing alpha.2), and marks a release a pre-release only
+  when its tag has a suffix. Claims I rewrote were run against the binary (UTF-16 output of
+  `exec`, the read-only hint, an unreadable module, the versioned library search).
+- **Waiting for my OK:** the version bump (0.1.0 in Cargo.toml and `install.sh`, whose Mac branch
+  then points to alpha.2's own installer) is a local commit: pushed only right before the release
+  run, so the one-line install on `main` never names a release that isn't published yet. Then
+  `release.yml` makes the draft, and I publish it.
 
 **Phase 6 complete when:** every box above passes on Linux, and CI is green.
 
@@ -884,13 +895,13 @@ self-hosting, and an idea of mine.
 
 ## Release checklist (v0.1.0, Linux)
 
-- [ ] CI from §22.5 green, with `V2_TEST_REQUIRE` set so missing engines fail
-      instead of skipping
+- [x] CI from §22.5 green, with `V2_TEST_REQUIRE` set so missing engines fail
+      instead of skipping (all nine engines, both jobs: 6.6's run, 2026-12-07)
 - [x] Every runnable DOCS.md example runs as a test, with fixtures (cookbook included);
       fragments, and examples that need software outside the CI matrix or a GUI (MessageBoxA), are
       checked by hand (5.1, and again at Phase 5's close)
-- [ ] Drop "being built" and the ROADMAP pointer from the status lines of DOCS.md and INTERNALS.md
-      (keep DOCS.md's pointer to INTERNALS.md and INTERNALS.md's "DOCS.md wins" sentence)
+- [x] Drop "being built" and the ROADMAP pointer from the status lines of DOCS.md and INTERNALS.md
+      (keep DOCS.md's pointer to INTERNALS.md and INTERNALS.md's "DOCS.md wins" sentence) (6.7)
 - [x] A short `README.md`: what V2 is, the taste example from DOCS 1, install, links to DOCS and
       this roadmap (5.1: its quickstart instead of the taste example)
 - [ ] Tag `v0.1.0`
@@ -1014,3 +1025,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-07 | 6.4: interpreter speed. Builtins and methods called from compiled code skip the binder's layers, `push` appends in place, callbacks and literal-default named calls run in a window, ints return without a stall, `sort` of only ints or only strings sorts in place, and the collector skips a walk it doesn't need. Against Python 3.14: lists 0.89, calls 1.03, fib 1.45, closures 1.42, dicts 1.41 (the build before: about 1.37, 1.24, 1.48, 1.80, 1.70); no benchmark slower; the rest of the gap needs redesigns, written in 6.4's box. The review's one confirmed finding (a call refused at the depth limit counted for the collector) and two older 5.1 slips it showed (a due collection skipped after a garbage frame, a garbage frame's strings marked counted) are fixed with tests that fail without them. |
 | 2026-12-07 | 6.4's CI green on both jobs. 6.5: calls into other languages. V2 and the Python and JavaScript workers wait awake a moment for the next frame instead of sleeping and waking each call, the watchdog is no longer woken twice a call, and each adapter's per-call work is leaner (one JSON encoder and decoder in py.py, a cached class check in js.js, a Lua JSON parser without per-frame closures). A call: Python 18.8 → 10.3 µs, JavaScript 14.2 → 8.4, Lua 21.6 → 14.9 (−45%, −41%, −31%; the goal was −50%: the gap and what closing it takes are in 6.5's box). The review's 6 findings (clocks a block can mock or freeze, `import select` hiding a project's select.py, a frozen `Error`, one C level more in Lua) are fixed with tests that fail on the build before each fix. |
 | 2026-12-07 | 6.6: startup. Where a first block's time goes, per engine: Python spent 11 of its 42 ms compiling py.py, so Python now starts `boot.py`, which runs py.py's code compiled at the first start and kept in `~/.v2/cache/adapters` (owner-only, a file per py.py, Python version, optimization level and column setting): first_py 42.4 → 31.4 ms, both 65.8 → 55.5. JavaScript, TypeScript and Lua unchanged (their adapters compile in about 1 ms). The review's 8 findings (6 bugs: flags, an environment variable sitecustomize saw, a symlinked TMPDIR, a wrong engine name, `.tmp` leftovers) are fixed with tests that fail without each fix. The box waits for my call: py.py's standard-library imports (about 17 ms) stay early so a project's same-named module can't replace them |
+| 2026-12-07 | 6.6's CI green on both jobs. 6.7: DOCS, README, `llms.txt` and CONTRIBUTING describe Linux only, INTERNALS marks its Windows and macOS parts unmaintained, and `release.yml` builds the Linux binary only. The 0.1.0 bump stays local until the release run, so `main`'s installer never names an unpublished release |

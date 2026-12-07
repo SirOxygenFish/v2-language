@@ -1,14 +1,15 @@
-# Build the prebuilt binaries (INTERNALS 22.6) and put them on a DRAFT GitHub release; a person
+# Build the prebuilt Linux binary (INTERNALS 22.6) and put it on a DRAFT GitHub release; a person
 # publishes it. Three ways to run it: Actions > Release > Run workflow, pushing a `v*` tag, or a push to
-# main whose commit message contains [release]. The tag must be `v` + Cargo.toml's version, and install.sh and install.ps1
-# must name it. A draft creates no tag: publishing it does, at the commit it targets.
+# main whose commit message contains [release]. The tag must be `v` + Cargo.toml's version, and install.sh
+# must name it (install.ps1 keeps installing v0.1.0-alpha.2, the last build for Windows and macOS). A
+# draft creates no tag: publishing it does, at the commit it targets.
 name: Release
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "The release's tag, e.g. v0.1.0-alpha.2 (created only when the draft is published)"
+        description: "The release's tag, e.g. v0.1.0 (created only when the draft is published)"
         required: true
   push:
     tags: ["v*"]
@@ -35,7 +36,6 @@ jobs:
           tag="${WANTED:-v$crate}"
           [ "$tag" = "v$crate" ] || { echo "the tag $tag is not v$crate (Cargo.toml)"; exit 1; }
           grep -q "V2_VERSION:-$tag}" install.sh || { echo "install.sh doesn't install $tag"; exit 1; }
-          grep -q "else { '$tag' }" install.ps1 || { echo "install.ps1 doesn't install $tag"; exit 1; }
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   build:
@@ -46,46 +46,31 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Windows: the C runtime linked in, so a fresh Windows needs no Visual C++ package.
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, rustflags: "-C target-feature=+crt-static" }
-          # Linux: built on the oldest runner, so the binary needs only glibc 2.35.
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, rustflags: "" }
-          - { os: macos-latest, target: aarch64-apple-darwin, rustflags: "" }
+          # Built on the oldest runner, so the binary needs only glibc 2.35.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
-        shell: bash
-        env:
-          RUSTFLAGS: ${{ matrix.rustflags }}
         run: cargo build --release --locked
-      - name: The Linux binary runs on glibc 2.35 (Ubuntu 22.04, Debian 12, Fedora 36)
-        if: runner.os == 'Linux'
+      - name: The binary runs on glibc 2.35 (Ubuntu 22.04, Debian 12, Fedora 36)
         run: |
           need=$(objdump -T target/release/v2 | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
           echo "needs $need"
           [ "$(printf '%s\n' GLIBC_2.35 "$need" | sort -V | tail -n 1)" = GLIBC_2.35 ] || { echo "the binary needs $need, newer than the 2.35 README promises"; exit 1; }
       # The files go in a folder named like the archive, so unpacking it by hand makes one folder.
       - name: Package
-        shell: bash
         run: |
           top="v2-${{ matrix.target }}"
           mkdir -p "stage/$top"
           cp LICENSE README.md DOCS.md "stage/$top/"
           chmod 644 "stage/$top/LICENSE" "stage/$top/README.md" "stage/$top/DOCS.md"
-          if [ "$RUNNER_OS" = Windows ]; then
-            cp target/release/v2.exe "stage/$top/"
-            asset="$top.zip"
-            (cd stage && 7z a -tzip "../$asset" "$top" >/dev/null)
-          else
-            cp target/release/v2 "stage/$top/"
-            chmod 755 "stage/$top/v2"
-            asset="$top.tar.gz"
-            # Owned by 0/0, not the runner's account, so unpacking it as root gives root's files.
-            if [ "$RUNNER_OS" = Linux ]; then own="--owner=0 --group=0 --numeric-owner"; else own="--uid 0 --gid 0 --numeric-owner"; fi
-            tar $own -czf "$asset" -C stage "$top"
-          fi
-          if command -v sha256sum >/dev/null; then sha256sum "$asset" > "$asset.sha256"; else shasum -a 256 "$asset" > "$asset.sha256"; fi
+          cp target/release/v2 "stage/$top/"
+          chmod 755 "stage/$top/v2"
+          asset="$top.tar.gz"
+          # Owned by 0/0, not the runner's account, so unpacking it as root gives root's files.
+          tar --owner=0 --group=0 --numeric-owner -czf "$asset" -C stage "$top"
+          sha256sum "$asset" > "$asset.sha256"
           echo "ASSET=$asset" >> "$GITHUB_ENV"
       # The install check follows README.md's quickstart with the packaged binary on a fresh runner.
       - uses: actions/setup-python@v6
@@ -94,22 +79,12 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
-      - name: Install and follow the README (Linux, macOS)
-        if: runner.os != 'Windows'
+      - name: Install and follow the README
         run: sh tests/install/smoke.sh "$ASSET"
-      - name: Install and follow the README (Windows PowerShell)
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\install\smoke.ps1 $env:ASSET
-      - name: The installer's choices (Linux, macOS; zsh and fish on Linux)
-        if: runner.os != 'Windows'
+      - name: The installer's choices (bash, zsh and fish)
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q >/dev/null && sudo apt-get install -y -q zsh fish >/dev/null; fi
+          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q zsh fish >/dev/null
           sh tests/install/paths.sh "$ASSET"
-      - name: The installer's choices (Windows PowerShell)
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\install\paths.ps1 $env:ASSET -ModifyPath
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
@@ -131,11 +106,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.version.outputs.tag }}
         run: |
-          notes="V2 ${TAG#v}, an alpha. Install it with the one-line command for your system in README.md, or download the file for your computer below. Python blocks need Python 3.10+, JavaScript and TypeScript blocks Node.js 22.13+. What isn't built yet: README.md, \"Known limitations\"."
+          notes="V2 ${TAG#v}, for 64-bit Intel/AMD Linux. Install it with the one-line command in README.md, or download the file below. Python blocks need Python 3.10+, JavaScript and TypeScript blocks Node.js 22.13+, Lua blocks Lua 5.4+, and compiled blocks their compiler. v0.1.0-alpha.2 was the last release for Windows and macOS."
+          # A tag with a suffix (v0.2.0-beta.1) is a pre-release.
+          case "$TAG" in *-*) pre="--prerelease" ;; *) pre="" ;; esac
           if gh release view "$TAG" >/dev/null 2>&1; then
             [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || { echo "$TAG is already published: not touching it"; exit 1; }
             gh release edit "$TAG" --target "$GITHUB_SHA"
             gh release upload "$TAG" assets/* --clobber
           else
-            gh release create "$TAG" assets/* --draft --prerelease --target "$GITHUB_SHA" --title "V2 ${TAG#v}" --notes "$notes"
+            gh release create "$TAG" assets/* --draft $pre --target "$GITHUB_SHA" --title "V2 ${TAG#v}" --notes "$notes"
           fi
