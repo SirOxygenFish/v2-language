@@ -73,9 +73,9 @@ pub struct ConfigError(pub String);
 pub const BUILTIN_TAGS: &[&str] = &["py", "js", "ts", "c", "cpp", "rust", "lua", "ruby", "go", "java", "zig", "cs"];
 
 /// The built-in run engines (7.2's Run rows): their `command` is the whole argv, with `{file}`.
-/// On Linux `lua` is a bridged engine (roadmap 5.8; elsewhere at Phase 5's platform step).
+/// On Linux `lua` is a bridged engine (roadmap 5.8) and `zig` a compiled one (6.2).
 #[cfg(target_os = "linux")]
-pub const RUN_TAGS: &[&str] = &["ruby", "go", "java", "zig", "cs"];
+pub const RUN_TAGS: &[&str] = &["ruby", "go", "java", "cs"];
 #[cfg(not(target_os = "linux"))]
 pub const RUN_TAGS: &[&str] = &["lua", "ruby", "go", "java", "zig", "cs"];
 
@@ -805,8 +805,8 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
                     e.command = Some(f.sourced(argv));
                 }
                 "flags" => {
-                    if !matches!(tag.as_str(), "c" | "cpp" | "rust") {
-                        return Err(f.error(format!("{what} only applies to c, cpp and rust")));
+                    if !matches!(tag.as_str(), "c" | "cpp" | "rust" | "zig") {
+                        return Err(f.error(format!("{what} only applies to c, cpp, rust and zig")));
                     }
                     let flags = f.strings(&what, kv, false, false)?.into_iter().map(|a| f.flag_path(&a)).collect();
                     e.flags = Some(f.sourced(flags));
@@ -1131,7 +1131,7 @@ mod tests {
             ("[python]\nvenvv = \".venv\"\n", "unknown key [python] venvv (did you mean 'venv'?)"),
             // A known key with more after it.
             ("[python]\nvenv_dir = \".venv\"\n", "unknown key [python] venv_dir (did you mean 'venv'?)"),
-            ("[engines.py]\nflags = []\n", "[engines.py] flags only applies to c, cpp and rust"),
+            ("[engines.py]\nflags = []\n", "[engines.py] flags only applies to c, cpp, rust and zig"),
             ("[engines.rust]\nstartup_timeout = 5\n", if cfg!(target_os = "linux") { "[engines.rust] startup_timeout only applies to py, js and lua" } else { "[engines.rust] startup_timeout only applies to py and js" }),
         ] {
             let e = project("unknown", toml_text).unwrap_err().0;

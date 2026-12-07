@@ -1,0 +1,11 @@
+{"id": 7, "error": 3, "score": 2.5}
+5.5
+MarshalError: argument 1 ('m', *const Msg) of 'score': the dict has no 'error', a field of Msg
+6 42 11 49
+'esc' was left out of @export { * } in block 'review': parameter 1 has type Esc, whose field @"a\x41" V2 can't read
+'cb_empty' was left out of @export { * } in block 'review': parameter 1: a callback's parameter has type E, which has no fields
+'cb_holds' was left out of @export { * } in block 'review': parameter 1: a callback's parameter has type E, which has no fields
+'by_value' was left out of @export { * } in block 'review': parameter 1 has type E, which has no fields
+'twice' was left out of @export { * } in block 'review': it is inline
+BuildError 'first' can't be exported: parameter 1 has type Big, which is too large to lay out — write a wrapper with a plain signature
+after

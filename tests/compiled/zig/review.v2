@@ -1,0 +1,103 @@
+// requires: zig
+// 6.2's review: a field named @"…", structs of no size, types spaced or holding a comment, an
+// `inline fn` under `*`, a top-level `args_json`, an array too large to lay out.
+func sq(x) {
+    return x * x
+}
+@zig review {
+    @import { sq } from v2
+    const args_json = "[7]";
+    const Msg = extern struct { id: u8, @"error": u32, score: f64 };
+    const Esc = extern struct { id: u8, @"a\x41": u32 };
+    const E = extern struct {};
+    const W = extern struct { e: E, x: i64 };
+    fn make() Msg {
+        return .{ .id = 7, .@"error" = 3, .score = 2.5 };
+    }
+    fn score(m: *const Msg) f64 {
+        return m.score + @as(f64, @floatFromInt(m.@"error"));
+    }
+    fn esc(e: Esc) u8 {
+        return e.id;
+    }
+    fn cb_empty(cb: *const fn (E, i64) callconv(.c) i64, x: i64) i64 {
+        return cb(.{}, x);
+    }
+    fn cb_holds(cb: *const fn (W) callconv(.c) i64) i64 {
+        return cb(.{ .e = .{}, .x = 1 });
+    }
+    fn by_value(e: E) i64 {
+        _ = e;
+        return 1;
+    }
+    fn total(xs: [] const i64) i64 {
+        var s: i64 = 0;
+        for (xs) |x| s += x;
+        return s;
+    }
+    fn apply(
+        f: *const fn (
+            a: i64, // the running total
+            b: i64,
+        ) callconv(.c) i64,
+        x: i64,
+    ) i64 {
+        return f(x, 1);
+    }
+    pub inline fn twice(x: i64) i64 {
+        return x * 2;
+    }
+    fn uses_twice(x: i64) i64 {
+        return twice(x) + 1;
+    }
+    fn sq_text() []const u8 {
+        return sq(args_json) catch v2.lastError();
+    }
+    @export { * }
+}
+@import { make, score, total, apply, uses_twice, sq_text } from review
+print(make())
+print(score({id: 1, "error": 3, score: 2.5}))
+try {
+    score({id: 1, score: 2.5})
+} catch (e) {
+    print(e.type + ": " + e.message)
+}
+print(total([1, 2, 3]), apply(func(a, b) => a + b, 41), uses_twice(5), sq_text())
+try {
+    @import { esc } from review
+} catch (e) {
+    print(e.message)
+}
+try {
+    @import { cb_empty } from review
+} catch (e) {
+    print(e.message)
+}
+try {
+    @import { cb_holds } from review
+} catch (e) {
+    print(e.message)
+}
+try {
+    @import { by_value } from review
+} catch (e) {
+    print(e.message)
+}
+try {
+    @import { twice } from review
+} catch (e) {
+    print(e.message)
+}
+try {
+    @zig huge {
+        const Big = extern struct { data: [2305843009213693952]u64 };
+        fn first(b: *const Big) u64 {
+            return b.data[0];
+        }
+        @export { first }
+    }
+} catch (e) {
+    print(e.type, e.message)
+}
+print("after")

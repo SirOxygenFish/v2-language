@@ -1,0 +1,51 @@
+// requires: zig
+// DOCS 11.2-11.3 for Zig: each type of the table in and out, a global that keeps its value, and
+// what doesn't fit.
+@zig kinds {
+    var calls: u32 = 0;
+    fn bump() u32 {
+        calls += 1;
+        return calls;
+    }
+    fn neg8(x: i8) i8 {
+        return -x;
+    }
+    fn wide(x: u16, y: i64, z: isize, w: c_int) f64 {
+        return @as(f64, @floatFromInt(x)) + @as(f64, @floatFromInt(y)) + @as(f64, @floatFromInt(z)) + @as(f64, @floatFromInt(w));
+    }
+    fn halve(x: f32) f32 {
+        return x / 2;
+    }
+    fn flip(b: bool) bool {
+        return !b;
+    }
+    fn greet(name: []const u8) []const u8 {
+        return if (name.len > 3) "hello, stranger" else "hello, friend";
+    }
+    fn count(s: [:0]const u8) usize {
+        return s.len;
+    }
+    fn nothing() void {}
+    fn big() u64 {
+        return 18446744073709551615;
+    }
+    fn nul() []const u8 {
+        return "a\x00b";
+    }
+    @export { bump, neg8, wide, halve, flip, greet, count, nothing, big, nul }
+}
+@import { bump, neg8, wide, halve, flip, greet, count, nothing, big, nul } from kinds
+bump()
+print(bump(), neg8(5), wide(1, -2, 3, 4), halve(3), flip(false))
+print(greet("Ada"), greet("Grace"), count("żółw"), nothing(), str(greet))
+func show(f) {
+    try {
+        f()
+    } catch (e) {
+        print(e.type + ": " + e.message)
+    }
+}
+show(func() => neg8(200))
+show(func() => greet(null))
+show(func() => big())
+show(func() => nul())

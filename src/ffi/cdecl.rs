@@ -1344,6 +1344,7 @@ impl<'a> P<'a> {
                 self.after_declarator()?;
                 match &ty {
                     CTy::Array(_, 0) => return Err(CdeclError::new(format!("field '{field}' has no size: a flexible array isn't supported"), lo, hi)),
+                    t if t.too_large() => return Err(CdeclError::new(format!("field '{field}' is too large for V2 to lay out"), lo, hi)),
                     t if t.size_align().is_none() => {
                         let what = spell(&specs, &base, t);
                         return Err(CdeclError::new(format!("field '{field}' has type {what}, which V2 can't lay out: declare its fields first, or make the field a pointer"), specs.lo, specs.hi));
@@ -1379,7 +1380,9 @@ impl<'a> P<'a> {
             self.attribute()?;
         }
         let name: Rc<str> = format!("struct {}", tag.unwrap_or("{…}")).into();
-        let def = Rc::new(StructDef::new(name, fields).expect("every field has a size: checked above"));
+        // Every field has a size (checked above): only a struct too large for memory has none.
+        let Some(def) = StructDef::new(name.clone(), fields) else { return Err(self.err_tok(open, format!("{name} is too large for V2 to lay out"))) };
+        let def = Rc::new(def);
         // Under `#pragma pack(n)` with n below a field's alignment, C lays the struct out
         // otherwise.
         if let Some(n) = self.pack_at(open).filter(|n| *n < def.align) {
@@ -2112,6 +2115,10 @@ mod tests {
         assert_eq!(err("struct e {}; int f(struct e x);"), "struct e has no fields, so it can't be passed by value: pass a pointer to it");
         assert!(err("struct e {}; struct s { struct e x; }; int f(struct s* p);").ends_with("which has no fields: make the field a pointer"));
         assert!(parse_extern("struct e {}; int f(struct e* p);").is_ok());
+        // Sizes past isize::MAX are refused, never wrapped around.
+        assert_eq!(err("struct big { unsigned long long data[2305843009213693952]; }; int f(struct big* p);"), "field 'data' is too large for V2 to lay out");
+        assert_eq!(err("struct big { char a[4611686018427387904]; char b[4611686018427387904]; }; int f(struct big* p);"), "struct big is too large for V2 to lay out");
+        assert!(parse_extern("struct ok { char a[4611686018427387904]; }; int f(struct ok* p);").is_ok());
         // A struct that points at itself, or at one defined further down, is typed through it.
         let b = parse_extern("struct node { int v; struct node* next; struct leaf* leaf; }; struct leaf { int x; }; struct node* head(void);").unwrap();
         let CTy::Ptr { to, .. } = &b.sigs[0].0.ret_c else { panic!() };

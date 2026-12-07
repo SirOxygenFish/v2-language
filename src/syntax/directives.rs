@@ -21,7 +21,7 @@ pub struct Processed {
 }
 
 /// Tags whose `@export` items are function names only (4.4, 15.2).
-const COMPILED_TAGS: &[&str] = &["c", "cpp", "cxx", "rust", "rs"];
+const COMPILED_TAGS: &[&str] = &["c", "cpp", "cxx", "rust", "rs", "zig"];
 
 struct Line {
     text: String,
@@ -244,10 +244,10 @@ fn finish(
 }
 
 /// `@export {` or `@import {` after code on a line, where it would reach the other language as
-/// code. Past a quote, or a `#` or `/` that can start a comment or a regex, the text may not be
-/// code, so it is left alone (DOCS 6.1).
+/// code. Past a quote, a `#` or `/` that can start a comment or a regex, or a `\` (Zig's `\\`
+/// line strings), the text may not be code, so it is left alone (DOCS 6.1).
 fn stray_directive(t: &str) -> Option<(usize, &'static str)> {
-    let code = &t[..t.find(['"', '\'', '`', '#', '/']).unwrap_or(t.len())];
+    let code = &t[..t.find(['"', '\'', '`', '#', '/', '\\']).unwrap_or(t.len())];
     ["@export", "@import"].into_iter().find_map(|word| {
         let (at, _) = code.match_indices(word).find(|&(i, _)| {
             i > 0 && code.as_bytes()[i - 1] != b'@' && code[i + word.len()..].trim_start().starts_with('{')
@@ -801,6 +801,7 @@ fn compiled_directives(d: &Directives, tag: &str) -> Result<(), Diag> {
     let lang = match tag {
         "c" => "C",
         "cpp" | "cxx" => "C++",
+        "zig" => "Zig",
         _ => "Rust",
     };
     for import in &d.imports {
@@ -843,7 +844,7 @@ fn indent_words(lead: &str) -> String {
 }
 
 /// An ASCII identifier that is not a keyword of `lang` (C11, C++17, Rust 2021 strict and
-/// reserved keywords).
+/// reserved keywords, Zig's keywords and the primitive type names it won't let a name shadow).
 fn native_ident(lang: &str, name: &str) -> bool {
     const C: &[&str] = &[
         "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
@@ -858,11 +859,24 @@ fn native_ident(lang: &str, name: &str) -> bool {
         "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while", "abstract", "become",
         "box", "do", "final", "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
     ];
+    const ZIG: &[&str] = &[
+        "addrspace", "align", "allowzero", "and", "anyframe", "anytype", "asm", "async", "await", "break", "callconv",
+        "catch", "comptime", "const", "continue", "defer", "else", "enum", "errdefer", "error", "export", "extern", "fn",
+        "for", "if", "inline", "linksection", "noalias", "noinline", "nosuspend", "opaque", "or", "orelse", "packed",
+        "pub", "resume", "return", "struct", "suspend", "switch", "test", "threadlocal", "try", "union", "unreachable",
+        "usingnamespace", "var", "volatile", "while", "anyerror", "anyopaque", "bool", "comptime_float", "comptime_int",
+        "false", "isize", "noreturn", "null", "true", "type", "undefined", "usize", "void", "c_char", "c_short",
+        "c_ushort", "c_int", "c_uint", "c_long", "c_ulong", "c_longlong", "c_ulonglong", "c_longdouble", "f16", "f32",
+        "f64", "f80", "f128",
+    ];
     let mut chars = name.chars();
     let ident = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    // Zig's integer types are `i` or `u` and a width: `i7`, `u64`.
+    let zig_int = |n: &str| n.len() > 1 && n.starts_with(['i', 'u']) && n[1..].bytes().all(|b| b.is_ascii_digit());
     let keyword = match lang {
         "C" => C.contains(&name),
         "C++" => C.contains(&name) || crate::ffi::cdecl::CPP_KEYWORDS.contains(&name),
+        "Zig" => ZIG.contains(&name) || zig_int(name),
         _ => RUST.contains(&name),
     };
     ident && !keyword && name != "_"
@@ -1223,6 +1237,12 @@ mod tests {
         assert_eq!(err("@c {\n    @import { café } from stats\n    void f(void) {}\n    @export { f }\n}"),
             "'café' is not a valid C identifier — rename it with 'as'");
         assert_eq!(err("@c {\n    int größe(void) { return 1; }\n    @export { größe }\n}"), "'größe' is not a valid C identifier");
+        // Zig: its keywords and the primitive types a name can't shadow, `u64` and `i7` among them.
+        assert_eq!(err("@zig {\n    @import { mean as error } from stats\n    fn f() void {}\n    @export { f }\n}"),
+            "'error' is not a valid Zig identifier — rename it with 'as'");
+        assert_eq!(err("@zig {\n    @import { i7 } from stats\n    fn f() void {}\n    @export { f }\n}"),
+            "'i7' is not a valid Zig identifier — rename it with 'as'");
+        assert!(run("@zig {\n    @import { mean, delete, int, i7x as x } from stats\n    fn f() void {}\n    @export { f }\n}").is_ok());
         // Fine: an alias fixes the name; delete is no keyword in C; py blocks take any name.
         assert!(run("@cpp {\n    @import { delete as remove } from stats\n    void f() {}\n    @export { f }\n}").is_ok());
         assert!(run("@c {\n    @import { delete } from stats\n    void f(void) {}\n    @export { f }\n}").is_ok());
@@ -1232,7 +1252,7 @@ mod tests {
     #[test]
     fn compiled_exports_are_names() {
         // 4.4, 4.5: a quoted item in a compiled block is an error; in py/js/ts blocks it is a name.
-        for tag in ["c", "cpp", "cxx", "rust", "rs"] {
+        for tag in ["c", "cpp", "cxx", "rust", "rs", "zig"] {
             let d = diag(&format!("@{tag} {{\n    @export {{ f, \"int g(int a)\" }}\n}}"));
             assert_eq!(d.message, "compiled blocks export functions by name", "{tag}");
             assert_eq!(d.hint.as_deref(), Some("export a wrapper function with a plain signature"));

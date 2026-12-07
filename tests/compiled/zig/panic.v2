@@ -1,0 +1,24 @@
+// requires: zig
+// exit: 1
+// stderr: panic.v2:10:5: ForeignError: panic: index out of bounds: index 5, len 3
+// stderr: at pick (panic.v2:10, in @zig risky)
+// stderr: at panic.v2:20
+// INTERNALS 15.9's `fatal`: a Zig panic can't unwind, so it ends the run as an uncaught
+// ForeignError at the function, after what V2 and Python printed; `catch` doesn't see it, and
+// nothing after it runs.
+@zig risky {
+    fn pick(xs: []const i64, i: usize) i64 {
+        return xs[i];
+    }
+    @export { pick }
+}
+@import { pick } from risky
+print("before", end: "")
+print(pick([1, 2, 3], 1))
+@py { print("from python") }
+try {
+    print(pick([1, 2, 3], 5))
+} catch (e) {
+    print("never caught", e)
+}
+print("never reached")

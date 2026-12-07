@@ -10,6 +10,7 @@ pub mod c;
 pub mod cache;
 pub mod rust;
 pub mod shims;
+pub mod zig;
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, OsString};
@@ -106,6 +107,7 @@ enum Lang {
     C,
     Cpp,
     Rust,
+    Zig,
 }
 
 impl Lang {
@@ -113,13 +115,14 @@ impl Lang {
         match tag {
             "rust" => Lang::Rust,
             "cpp" => Lang::Cpp,
+            "zig" => Lang::Zig,
             _ => Lang::C,
         }
     }
 
     /// C and C++, which share the scan (15.3), `#line` and gcc/clang (15.7).
     fn c_family(self) -> bool {
-        self != Lang::Rust
+        matches!(self, Lang::C | Lang::Cpp)
     }
 }
 
@@ -217,6 +220,49 @@ fn gcc_diagnostics(output: &str, body: &str) -> Vec<(Place, String, String)> {
     out
 }
 
+/// zig's lines (15.7): `unit.zig:L:C: error: …` and `note: …`, placed (a body line, the generated
+/// part's, or a wrapped program's own `pub fn main() !void {` and `}` as the body's first and last
+/// line); the excerpt and caret after each are left out; other files' lines and the linker's
+/// `error:` lines kept verbatim.
+fn zig_diagnostics(output: &str, gen: &shims::Generated, body: &str) -> Vec<(Place, String, String)> {
+    let body_lines = body.lines().count() as u32;
+    let mut out = Vec::new();
+    let prefix = format!("{}:", gen.file);
+    for line in output.lines() {
+        let parsed = line.strip_prefix(&prefix).and_then(|rest| {
+            let (n, rest) = rest.split_once(':')?;
+            let (c, rest) = rest.split_once(':')?;
+            let rest = rest.strip_prefix(' ')?;
+            let (severity, message) = ["error", "note"].into_iter().find_map(|s| rest.strip_prefix(s).and_then(|r| r.strip_prefix(": ")).map(|m| (s, m)))?;
+            Some((n.parse::<u32>().ok()?, c.parse::<u32>().ok(), severity, message))
+        });
+        match parsed {
+            Some((n, col, severity, message)) => {
+                let place = if gen.gen_line > 0 && n >= gen.gen_line {
+                    Place::Gen(n - gen.gen_line + 1)
+                } else if n >= gen.body_line && n - gen.body_line < body_lines {
+                    let k = n - gen.body_line + 1;
+                    let text = body.lines().nth(k as usize - 1).unwrap_or_default();
+                    Place::Body(k, col.map(|c| char_col(text, c)))
+                } else if body_lines > 0 {
+                    // A wrapped program's own `pub fn main() !void {` or `}`.
+                    Place::Body(if n < gen.body_line { 1 } else { body_lines }, None)
+                } else {
+                    Place::Other
+                };
+                out.push((place, severity.to_string(), message.to_string()));
+            }
+            None if line.starts_with("error: ") => out.push((Place::Other, "error".to_string(), line["error: ".len()..].trim_end().to_string())),
+            None => {
+                if let Some(severity) = other_diagnostic(line) {
+                    out.push((Place::Other, severity.to_string(), line.trim_end().to_string()));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The `@import` item of a block whose local name (the alias, else the name) is `local`.
 fn import_span(b: &EngineBlock, local: &str) -> Option<Span> {
     b.directives.imports.iter().find_map(|imp| match &imp.items {
@@ -233,6 +279,19 @@ fn raise_new(kind: &str, message: impl Into<Rc<str>>) -> Flow {
 /// files, the user's flags after the source (so they win, and `-lfoo` links).
 fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<String> {
     let dir = dir.display().to_string();
+    if lang == Lang::Zig {
+        // ReleaseSafe keeps overflow and bounds checks, which panic (15.4); libc for malloc, and
+        // for `extern "c"`; Zig's cache for this build in the build folder, which goes after.
+        let mut args: Vec<String> = if library { vec!["build-lib".into(), "-dynamic".into()] } else { vec!["build-exe".into()] };
+        args.extend(["-O".into(), "ReleaseSafe".into(), "-lc".into()]);
+        if library {
+            args.extend(["-rpath".into(), dir]);
+        }
+        args.extend(["--cache-dir".into(), "zig-cache".into(), "{src}".into()]);
+        args.extend(flags.iter().cloned());
+        args.push("-femit-bin={out}".into());
+        return args;
+    }
     if lang == Lang::Rust {
         let mut args: Vec<String> = vec!["--crate-type".into(), if library { "cdylib" } else { "bin" }.into(), "--edition".into(), "2021".into(), "-C".into(), "opt-level=2".into()];
         if library {
@@ -417,6 +476,7 @@ impl Interp {
             Lang::C => c::definitions(&b.body, crate::ffi::cdecl::Dialect::C),
             Lang::Cpp => c::definitions(&b.body, crate::ffi::cdecl::Dialect::Cpp),
             Lang::Rust => rust::definitions(&b.body),
+            Lang::Zig => zig::definitions(&b.body),
         };
         let library = b.directives.exports.is_some();
         let (gen, exports) = if library {
@@ -427,12 +487,14 @@ impl Interp {
                 Lang::C => shims::c_library(&b.body, &named, &imports),
                 Lang::Cpp => shims::cpp_library(&b.body, &named, &imports),
                 Lang::Rust => rust::library(&b.body, &named, &imports),
+                Lang::Zig => zig::library(&b.body, &named, &imports),
             };
             (gen, exports)
         } else {
             let has_main = defs.iter().any(|d| d.name == "main");
-            // A Rust block may define helpers without main: they are legal inside it (15.5).
-            if lang.c_family() && !has_main && !defs.is_empty() {
+            // A Rust block may define helpers without main: they are legal inside it (15.5); C,
+            // C++ and Zig have no functions inside functions.
+            if lang != Lang::Rust && !has_main && !defs.is_empty() {
                 let msg = format!("{} defines functions but no main — write main yourself to use helper functions", self.block_name(b));
                 return Err(self.raise(raise_new("BuildError", msg), at));
             }
@@ -440,6 +502,7 @@ impl Interp {
                 Lang::C => shims::c_program(&b.body, has_main, "unit.c"),
                 Lang::Cpp => shims::c_program(&b.body, has_main, "unit.cpp"),
                 Lang::Rust => rust::program(&b.body, has_main),
+                Lang::Zig => zig::program(&b.body, has_main),
             };
             (gen, Vec::new())
         };
@@ -614,6 +677,11 @@ impl Interp {
             // V2 reads cargo's `error:` lines: never in color, whatever CARGO_TERM_COLOR says.
             env.push(("CARGO_TERM_COLOR".into(), "never".into()));
         }
+        // The same for zig, which colors them under CLICOLOR_FORCE even into a pipe; NO_COLOR
+        // wins over it.
+        if lang == Lang::Zig {
+            env.push(("NO_COLOR".into(), "1".into()));
+        }
         let ran = crate::engines::process::run_captured_in(&argv, &tmp, &env, None, None);
         crate::engines::process::stop_if_interrupted();
         let done = match ran {
@@ -670,6 +738,7 @@ impl Interp {
         let raw = match lang {
             Lang::C | Lang::Cpp => gcc_diagnostics(output, &b.body),
             Lang::Rust => rustc_diagnostics(output, gen, b.loc.line_count),
+            Lang::Zig => zig_diagnostics(output, gen, &b.body),
         };
         for (place, severity, message) in raw {
             let (span, message) = match place {
@@ -832,7 +901,7 @@ impl Interp {
         let unit = self.compiled.units.len();
         let flush = crate::ffi::call::flush_target(flush);
         self.compiled.units.push(CompiledUnit { routes: routes.iter().cloned().collect(), active: std::cell::Cell::new(0), flush });
-        let api: &'static HostApi = Box::leak(Box::new(HostApi { unit: unit as u64, call: host_call, last_error: host_last_error }));
+        let api: &'static HostApi = Box::leak(Box::new(HostApi { unit: unit as u64, call: host_call, last_error: host_last_error, fatal: host_fatal }));
         // SAFETY: the library stores the pointer, which lives for the rest of the process.
         unsafe { init(api) };
         // What its constructors printed goes out before V2's next write.
@@ -860,6 +929,9 @@ struct HostApi {
     unit: u64,
     call: unsafe extern "C" fn(u64, *const c_char, *const c_char) -> *const c_char,
     last_error: unsafe extern "C" fn() -> *const c_char,
+    /// Zig's panic handler (15.9): only Zig's declaration names it, so C's and Rust's generated
+    /// text don't change.
+    fatal: unsafe extern "C" fn(u64, *const u8, usize) -> !,
 }
 
 /// A loaded library's unit (15.8, 15.9): its inner imports' routes by local name, how many of
@@ -883,6 +955,64 @@ thread_local! {
     /// `PENDING_EXIT` or `PENDING_PANIC` may be set: a native call's way out checks this one
     /// flag (a plain thread-local with no destructor), not both.
     static PENDING_ANY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The compiled functions being called on this thread, innermost last: where a Zig panic is
+    /// reported (15.9's `fatal`).
+    static CALLING: std::cell::RefCell<Vec<*const NativeFn>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Around a call of a compiled function: it is the innermost one `fatal` reports at.
+pub(crate) struct Calling;
+
+impl Calling {
+    pub(crate) fn enter(f: &NativeFn) -> Calling {
+        CALLING.with(|c| c.borrow_mut().push(f));
+        Calling
+    }
+}
+
+impl Drop for Calling {
+    fn drop(&mut self) {
+        let _ = CALLING.try_with(|c| c.borrow_mut().pop());
+    }
+}
+
+/// 15.9's `fatal`: a Zig panic, which can't unwind. What V2 and the libraries printed goes out,
+/// the panic is printed as an uncaught ForeignError at the call (the function's frame at its
+/// definition line, as a C++ exception's), and the run ends as a closed pipe ends it, with 1.
+unsafe extern "C" fn host_fatal(_unit: u64, message: *const u8, len: usize) -> ! {
+    let text = if message.is_null() {
+        String::new()
+    } else {
+        // SAFETY: the panic handler passes its message's pointer and length.
+        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(message, len) }).into_owned()
+    };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut e = ErrorValue::new("ForeignError", text.as_str());
+        e.lang = Some("zig".into());
+        e.foreign_type = Some("panic".into());
+        let calling = CALLING.try_with(|c| c.borrow().last().copied()).ok().flatten();
+        match (active(), calling) {
+            (Some((it, at)), Some(f)) => {
+                // SAFETY: as host_call's: the interpreter is inside this native call, on this
+                // thread, holding no borrow of its state across it (15.9).
+                let it: &mut Interp = unsafe { &mut *it };
+                let f: &NativeFn = unsafe { &*f };
+                let _ = it.out.flush();
+                let _ = crate::ffi::call::flush_native();
+                if let Flow::Error(e) = it.slot_raise(f, Flow::Error(Rc::new(e)), 0, at) {
+                    crate::runtime::builtins::start_line();
+                    stderr!("{}", crate::runtime::error::render_error(&it.sm, &e));
+                }
+            }
+            // Another thread (one the block started): no place; what V2 printed goes out as the
+            // interrupt path writes it, from any thread (6.5).
+            _ => {
+                crate::runtime::builtins::write_pending(std::time::Duration::from_millis(300));
+                stderr!("v2: ForeignError: panic: {text}\n");
+            }
+        }
+    }));
+    crate::engines::process::exit_now(1)
 }
 
 fn set_last_error(text: &str) {

@@ -399,6 +399,7 @@ impl Interp {
                 "c" => "c",
                 "cpp" => "cpp",
                 "rust" => "rust",
+                "zig" => "zig",
                 other => unreachable!("no compiled engine '{other}' in this version"),
             };
             let _ = need;

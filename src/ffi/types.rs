@@ -147,18 +147,19 @@ pub struct FnTy {
 impl StructDef {
     /// The layout of `fields` in order, each at its alignment, the size rounded up to the
     /// largest (the C rules of every 64-bit target V2 supports); `None` when a field has no
-    /// size (void, an opaque type, a function).
+    /// size (void, an opaque type, a function) or the struct is larger than `MAX_SIZE`.
     pub fn new(name: Rc<str>, fields: Vec<(Rc<str>, CTy)>) -> Option<StructDef> {
         let (mut offset, mut align) = (0usize, 1usize);
         let mut out = Vec::with_capacity(fields.len());
         for (name, ty) in fields {
             let (size, a) = ty.size_align()?;
-            offset = offset.next_multiple_of(a);
+            offset = offset.checked_next_multiple_of(a)?;
             out.push(Field { name, ty, offset });
-            offset += size;
+            offset = offset.checked_add(size)?;
             align = align.max(a);
         }
-        Some(StructDef { name, fields: out, size: offset.next_multiple_of(align), align })
+        let size = offset.checked_next_multiple_of(align).filter(|&s| s <= MAX_SIZE)?;
+        Some(StructDef { name, fields: out, size, align })
     }
 }
 
@@ -184,7 +185,8 @@ impl CTy {
         }
     }
 
-    /// Size and alignment in bytes; `None` for what has none (void, opaque, a function).
+    /// Size and alignment in bytes; `None` for what has none (void, opaque, a function) and for
+    /// an array larger than `MAX_SIZE`.
     pub fn size_align(&self) -> Option<(usize, usize)> {
         Some(match self.get() {
             CTy::Void | CTy::Opaque(_) | CTy::Func(_) | CTy::Later(_) => return None,
@@ -196,9 +198,17 @@ impl CTy {
             CTy::Struct(s) => (s.size, s.align),
             CTy::Array(t, n) => {
                 let (size, align) = t.size_align()?;
-                (size * n, align)
+                (size.checked_mul(*n).filter(|&s| s <= MAX_SIZE)?, align)
             }
         })
+    }
+
+    /// An array whose items have a size but whose whole doesn't fit in `MAX_SIZE`.
+    pub fn too_large(&self) -> bool {
+        match self.get() {
+            CTy::Array(t, _) => self.size_align().is_none() && (t.size_align().is_some() || t.too_large()),
+            _ => false,
+        }
     }
 
     /// A `char*` or `const char*`: text when read (16.8).
@@ -246,6 +256,9 @@ pub const LONG_SIZE: u8 = if cfg!(windows) { 4 } else { 8 };
 
 /// Plain `char` is unsigned on aarch64 Linux and signed on every other supported target.
 pub const CHAR_SIGNED: bool = !(cfg!(target_arch = "aarch64") && cfg!(target_os = "linux"));
+
+/// The largest type V2 lays out: what one allocation can hold.
+pub const MAX_SIZE: usize = isize::MAX as usize;
 
 /// Pointer-sized integers (`size_t`, `intptr_t`, …): V2 supports 64-bit targets only.
 pub const PTR_SIZE: u8 = 8;

@@ -1,0 +1,27 @@
+// requires: zig py
+// DOCS 11.6 for Zig: an inner @import is a function that takes the arguments as a JSON array and
+// returns JSON text, from V2 and from Python; on error.V2, v2.lastError() says why.
+func sq(x) {
+    return x * x
+}
+@zig calls {
+    @import { sq } from v2
+    @import { mean } from py.statistics
+    fn sq_of_7() i64 {
+        const r = sq("[7]") catch return -1;
+        var n: i64 = 0;
+        for (r) |ch| n = n * 10 + @as(i64, ch - '0');
+        return n;
+    }
+    fn mean_text() []const u8 {
+        return mean("[[1, 2, 3, 4]]") catch return v2.lastError();
+    }
+    fn why() []const u8 {
+        _ = mean("[[]]") catch return v2.lastError();
+        return "no error";
+    }
+    @export { sq_of_7, mean_text, why }
+}
+@import { sq_of_7, mean_text, why } from calls
+print(sq_of_7(), mean_text())
+print(why())

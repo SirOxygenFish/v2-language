@@ -1,0 +1,6 @@
+2 -5 6.0 1.5 true
+hello, friend hello, stranger 7 null <func greet (zig)>
+MarshalError: argument 1 ('x', i8) of 'neg8': 200 does not fit in i8 (-128..127)
+MarshalError: argument 1 ('name', []const u8) of 'greet': null is not a string
+MarshalError: return value 18446744073709551615 of 'big' does not fit in a V2 int
+MarshalError: the returned string has a NUL byte at index 1

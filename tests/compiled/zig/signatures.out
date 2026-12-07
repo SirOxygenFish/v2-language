@@ -1,0 +1,6 @@
+5
+ImportError: 'maybe' was left out of @export { * } in block 'mixed': parameter 1 has unsupported type ?i64
+ImportError: 'plain' was left out of @export { * } in block 'mixed': parameter 1 has type Plain, which needs extern struct
+ImportError: 'generic' was left out of @export { * } in block 'mixed': its signature cannot be read
+BuildError 'upper' can't be exported: parameter 1 has type []u8, which V2's immutable string can't fill: take []const u8 — write a wrapper with a plain signature
+BuildError cannot read the signature of 'first' — write a wrapper with a plain signature

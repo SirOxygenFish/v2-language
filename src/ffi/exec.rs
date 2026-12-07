@@ -140,7 +140,10 @@ impl Interp {
         // callback (16.9), and a call whose arguments may make one; before that, an `extern`
         // call needs no scope.
         let r = match &f.compiled {
-            Some(c) => self.native_call_scope(Some(c.unit), at, || super::call::call_native(f, args, named)),
+            Some(c) => {
+                let _calling = crate::build::Calling::enter(f);
+                self.native_call_scope(Some(c.unit), at, || super::call::call_native(f, args, named))
+            }
             None if super::callback::any() || f.is_rich() => self.native_call_scope(None, at, || super::call::call_native(f, args, named)),
             None => Ok(super::call::call_native(f, args, named)),
         };
@@ -168,7 +171,7 @@ impl Interp {
     /// An error a compiled block's code raised (a Rust panic, a C++ exception, 15.4): at its
     /// line in the block (a panic's; else the block's first line), with the frame
     /// `f (main.v2:L, in @rust fast)` above the V2 frames of the call.
-    fn slot_raise(&self, f: &NativeFn, flow: crate::runtime::error::Flow, line: u32, at: Span) -> crate::runtime::error::Flow {
+    pub(crate) fn slot_raise(&self, f: &NativeFn, flow: crate::runtime::error::Flow, line: u32, at: Span) -> crate::runtime::error::Flow {
         let (crate::runtime::error::Flow::Error(e), Some(c)) = (&flow, &f.compiled) else { return self.raise(flow, at) };
         // Rust's println! panics when stdout's reader went away (V2 ignores SIGPIPE): the run
         // stops quietly with 141, as V2's own print does (6.5).

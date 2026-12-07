@@ -302,6 +302,22 @@ fn compiled_builtins() -> Vec<EngineSpec> {
         protocol_fds: false,
         custom: None,
     },
+    EngineSpec {
+        id: "zig".into(),
+        kind: EngineKind::Compiled,
+        ext: None,
+        language: "Zig".into(),
+        aliases: Vec::new(),
+        session_of: None,
+        candidates: vec![strs(&["zig"])],
+        fixed_args: Vec::new(),
+        env: Vec::new(),
+        // `callconv(.c)` and `std.debug.FullPanic`, which the generated code uses (15.4).
+        min_version: Some(Version(0, 14, 0)),
+        probe: Some((strs(&["version"]), VersionPattern::Generic)),
+        protocol_fds: false,
+        custom: None,
+    },
     ]
 }
 
@@ -334,8 +350,8 @@ fn run_builtins() -> Vec<EngineSpec> {
         RunRow { id: "cs", language: "C#", aliases: &["csharp"], candidates: vec![strs(&["dotnet"])], fixed_args: strs(&["run", "{file}"]), ext: "cs", probe: generic(&["--version"]), min_version: Some(Version(10, 0, 0)) },
     ];
     rows.into_iter()
-        // Linux has the bridged lua (`lua_builtin`).
-        .filter(|r| !(r.id == "lua" && cfg!(target_os = "linux")))
+        // Linux has the bridged lua (`lua_builtin`) and the compiled zig (`compiled_builtins`).
+        .filter(|r| !(matches!(r.id, "lua" | "zig") && cfg!(target_os = "linux")))
         .map(|r| EngineSpec {
             id: r.id.into(),
             kind: EngineKind::Run,
@@ -578,6 +594,11 @@ pub fn install_hint(id: &str) -> String {
         }
         ("rust", "windows") => "winget install -e --id Rustlang.Rustup".into(),
         ("rust", _) => "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh".into(),
+        // Debian and Ubuntu have no zig package; Fedora and Arch do (6.2, Linux only).
+        ("zig", _) => match this_linux() {
+            (Family::Dnf, sudo) => format!("{sudo}dnf install zig (or https://ziglang.org/download/)"),
+            _ => "https://ziglang.org/download/ (unpack it and put its folder on PATH; Arch: pacman -S zig)".into(),
+        },
         // Only Linux has the Lua worker until Phase 5's platform step (7.2).
         ("lua", _) => {
             let (family, sudo) = this_linux();
@@ -750,8 +771,8 @@ mod tests {
     fn builtin_rows() {
         let specs = builtins();
         let ids: Vec<&str> = specs.iter().map(|s| &*s.id).collect();
-        // c is built on Linux (2.3); Windows and macOS get it at Phase 2's platform step.
-        let want: &[&str] = if cfg!(target_os = "linux") { &["py", "js", "ts", "c", "cpp", "rust", "lua", "ruby", "go", "java", "zig", "cs"] } else { &["py", "js", "ts", "lua", "ruby", "go", "java", "zig", "cs"] };
+        // The compiled engines are Linux's (2.3-2.5, 6.2).
+        let want: &[&str] = if cfg!(target_os = "linux") { &["py", "js", "ts", "c", "cpp", "rust", "zig", "lua", "ruby", "go", "java", "cs"] } else { &["py", "js", "ts", "lua", "ruby", "go", "java", "zig", "cs"] };
         assert_eq!(ids, want);
         // 7.2's Run rows: each one's temp-file extension and `{file}` in its fixed args.
         for s in specs.iter().filter(|s| s.kind == EngineKind::Run) {

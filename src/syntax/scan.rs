@@ -23,6 +23,8 @@ pub enum Dialect {
     C,
     Cpp,
     Rust,
+    /// Zig: `//` comments only, `\\` line strings (3.8).
+    Zig,
 }
 
 pub fn profile_for(tag: &str) -> Profile {
@@ -32,6 +34,7 @@ pub fn profile_for(tag: &str) -> Profile {
         "c" => Profile::CLike(Dialect::C),
         "cpp" | "cxx" => Profile::CLike(Dialect::Cpp),
         "rust" | "rs" => Profile::CLike(Dialect::Rust),
+        "zig" => Profile::CLike(Dialect::Zig),
         "lua" => Profile::Lua,
         _ => Profile::Plain,
     }
@@ -340,8 +343,13 @@ impl<'a> Scanner<'a> {
                     self.inner = Some(Inner::LineComment);
                     return i + 2;
                 }
-                if rest.starts_with("/*") {
+                // Zig has no block comments; its `\\` line strings run to the end of the line.
+                if rest.starts_with("/*") && dialect != Dialect::Zig {
                     self.inner = Some(Inner::BlockComment { depth: 1, start: i });
+                    return i + 2;
+                }
+                if rest.starts_with("\\\\") && dialect == Dialect::Zig {
+                    self.inner = Some(Inner::LineComment);
                     return i + 2;
                 }
                 match c {
@@ -355,7 +363,7 @@ impl<'a> Scanner<'a> {
                             i + 1
                         }
                         Dialect::Rust => self.rust_quote(i),
-                        Dialect::C | Dialect::Cpp => {
+                        Dialect::C | Dialect::Cpp | Dialect::Zig => {
                             self.inner = Some(Inner::Char { start: i });
                             i + 1
                         }
@@ -580,6 +588,18 @@ mod tests {
         assert_eq!(body(" let s = \"a\n}\"; }", rs).unwrap(), " let s = \"a\n}\"; ");
         // C-string literals (Rust 1.77): `cr"C:\temp\"` is raw, so its `\"` ends it.
         assert_eq!(body(r#" const D: &CStr = cr"C:\temp\"; let b = c"}"; }"#, rs).unwrap(), r#" const D: &CStr = cr"C:\temp\"; let b = c"}"; "#);
+    }
+
+    #[test]
+    fn zig() {
+        let zig = Profile::CLike(Dialect::Zig);
+        assert_eq!(profile_for("zig"), zig);
+        assert_eq!(body(" const s = \"}\"; const c = '}'; }", zig).unwrap(), " const s = \"}\"; const c = '}'; ");
+        assert_eq!(body(" // }\n }", zig).unwrap(), " // }\n ");
+        // A `\\` line string runs to the end of its line; `/*` is no comment in Zig.
+        assert_eq!(body(" const t =\n    \\\\ a } here\n;\n }", zig).unwrap(), " const t =\n    \\\\ a } here\n;\n ");
+        assert_eq!(body(" const q = a /*b; }", zig).unwrap(), " const q = a /*b; ");
+        assert_eq!(body(" const n = @\"}\"; }", zig).unwrap(), " const n = @\"}\"; ");
     }
 
     #[test]

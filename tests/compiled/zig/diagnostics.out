@@ -1,0 +1,4 @@
+BuildError block 'bad' failed to compile: use of undeclared identifier 'not_declared' 10 10 24 error
+BuildError 22
+BuildError true null
+44 block 'r' failed to compile: duplicate struct member name 'f' 43

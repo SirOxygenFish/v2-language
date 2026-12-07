@@ -369,7 +369,10 @@ impl Structs<'_> {
             let t = self.field_type(toks, &ty, depth).ok_or_else(|| format!("type {name}, whose field '{field}' V2 can't take (numbers, bool, [T; N] and #[repr(C)] structs)"))?;
             laid.push((Rc::<str>::from(field), t));
         }
-        let def = StructDef::new(name.into(), laid).filter(|d| d.size > 0).ok_or_else(|| format!("type {name}, which has no fields"))?;
+        let def = StructDef::new(name.into(), laid).ok_or_else(|| format!("type {name}, which is too large to lay out"))?;
+        if def.size == 0 {
+            return Err(format!("type {name}, which has no fields"));
+        }
         let def = Rc::new(def);
         self.made.insert(name.to_string(), def.clone());
         Ok(def)
@@ -1079,6 +1082,9 @@ mod tests {
         assert_eq!(why("k"), "parameter 1: a callback must be an extern \"C\" fn");
         assert!(why("m").starts_with("parameter 1: a callback's parameter type &str"), "{}", why("m"));
         assert_eq!(why("n"), "the result has unsupported type &'static [u8]");
+        // A size past isize::MAX is refused, never wrapped around (6.2's review).
+        let big = definitions("#[repr(C)] pub struct Big { data: [u64; 2305843009213693952] }\npub fn first(b: &Big) -> u64 { b.data[0] }\n");
+        assert_eq!(big[0].unsupported.as_deref(), Some("parameter 1 has type Big, which is too large to lay out"));
         // The shim reads each from its slot; a Vec result goes out as its two words.
         let lib = library(body, &[("f", f)], &[]);
         for want in ["::std::slice::from_raw_parts(*__v2_h1 as *const f64, *__v2_h1.add(1))", "::std::slice::from_raw_parts_mut(*__v2_h2 as *mut Pt", "let __v2_a3: ::std::vec::Vec<u8>", "::std::ptr::read_unaligned(unsafe { (*__v2_a.add(3)).p } as *const Pt)", "&*(unsafe { (*__v2_a.add(4)).p } as *const Pt)", "&mut *(unsafe { (*__v2_a.add(5)).p } as *mut Pt)", "::std::mem::transmute::<*const ::std::ffi::c_void, extern \"C\" fn(i64, Pt) -> i64>", "let __v2_v: ::std::boxed::Box<[Pt]>", "pub extern \"C\" fn __v2_free_bytes"] {

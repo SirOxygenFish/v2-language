@@ -1,0 +1,57 @@
+// requires: zig
+// DOCS 11.2 for Zig: lists as slices ([]T copied back, an empty one too), extern structs by value
+// and by pointer (*S copied back, a field that is an array), callbacks, a slice result (copied,
+// never freed), and an error union's error as a ForeignError the library keeps working after.
+@zig shapes {
+    const Pt = extern struct { x: f64, y: f64 };
+    const Box = extern struct { lo: Pt, hi: Pt, tags: [2]u8 };
+    fn farthest(ps: []const Pt) Pt {
+        var best = ps[0];
+        for (ps) |p| {
+            if (p.x * p.x + p.y * p.y > best.x * best.x + best.y * best.y) best = p;
+        }
+        return best;
+    }
+    fn double(xs: []i64) void {
+        for (xs) |*x| x.* *= 2;
+    }
+    fn total(xs: []const f64) f64 {
+        var s: f64 = 0;
+        for (xs) |x| s += x;
+        return s;
+    }
+    fn grow(b: *Box) void {
+        b.hi.x += 1;
+        b.tags[1] = 9;
+    }
+    fn width(b: *const Box) f64 {
+        return b.hi.x - b.lo.x;
+    }
+    fn twice(f: *const fn (i64) callconv(.c) i64, x: i64) i64 {
+        return f(f(x));
+    }
+    var table = [_]i64{ 2, 3, 5, 7 };
+    fn primes() []const i64 {
+        return &table;
+    }
+    fn ratio(a: i64, b: i64) !i64 {
+        if (b == 0) return error.DivisionByZero;
+        return @divTrunc(a, b);
+    }
+    @export { farthest, double, total, grow, width, twice, primes, ratio }
+}
+@import { farthest, double, total, grow, width, twice, primes, ratio } from shapes
+print(farthest([{x: 1.0, y: 0.0}, {x: 3.0, y: 4.0}]))
+let ns = [1, 2, 3]
+double(ns)
+print(ns, total([]), total([1.5, 2.0]))
+let b = {lo: {x: 0.0, y: 0.0}, hi: {x: 2.0, y: 1.0}, tags: [1, 2]}
+grow(b)
+print(b, width(b))
+print(twice(func(n) => n + 10, 1), primes())
+try {
+    ratio(1, 0)
+} catch (e) {
+    print(e.type, e.lang, e.foreign_type, e.message, e.line)
+}
+print(ratio(7, 2))

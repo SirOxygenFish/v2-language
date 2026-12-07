@@ -177,6 +177,10 @@ fn v2_command(home: &Path) -> Command {
     if let Some(toolchain) = std::env::var_os("V2_TEST_RUST_TOOLCHAIN") {
         cmd.env("RUSTUP_TOOLCHAIN", toolchain);
     }
+    // Zig's global cache (its standard library built once) stays the real one, as rustup's and
+    // cargo's homes do: in a fresh HOME every @zig build would start over.
+    let zig_cache = std::env::var_os("ZIG_GLOBAL_CACHE_DIR").map(PathBuf::from).or_else(|| std::env::var_os("XDG_CACHE_HOME").map(|x| PathBuf::from(x).join("zig"))).unwrap_or(real_home.join(".cache").join("zig"));
+    cmd.env("ZIG_GLOBAL_CACHE_DIR", zig_cache);
     // tests/custom's bridged engines run the scripted adapter; a script that doesn't declare
     // `fake` ignores the variable (22.2, 18.4).
     cmd.env("V2_ENGINE_FAKE", fake_adapter());
@@ -1103,7 +1107,7 @@ fn a_config_error_exits_2_before_anything_runs() {
         ("[engines.py]\nstartup_timeout = \"30s\"\n", "v2.toml: config error: [engines.py] startup_timeout: expected a non-negative number, got string \"30s\""),
         ("[engines.py]\ncomand = \"x\"\n", "v2.toml: config error: unknown key [engines.py] comand (did you mean 'command'?)"),
         ("[project]\nentry = \"app/main.v2\"\n", "v2.toml: config error: unknown section [project]"),
-        ("[engines.js]\nflags = [\"-O2\"]\n", "v2.toml: config error: [engines.js] flags only applies to c, cpp and rust"),
+        ("[engines.js]\nflags = [\"-O2\"]\n", "v2.toml: config error: [engines.js] flags only applies to c, cpp, rust and zig"),
         ("[engines.ts]\ncall_timeout = 5\n", "v2.toml: config error: [engines.ts]: ts runs on the js engine; configure [engines.js]"),
     ] {
         let files = [("v2.toml", toml), ("app/main.v2", "print(\"ran\")\n")];
@@ -1855,6 +1859,52 @@ fn a_node_options_that_stops_node_is_named() {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn zig_diagnostics_are_read_under_clicolor_force() {
+    // 15.7: V2 reads zig's `unit.zig:L:C: error:` lines, which CLICOLOR_FORCE would color even
+    // into a pipe; zig gets NO_COLOR (6.2's review).
+    if !needs("zig", "zig_diagnostics_are_read_under_clicolor_force") {
+        return;
+    }
+    let src = "@zig colored {\n    fn f() i64 {\n        return 1 + not_declared_here;\n    }\n    @export { f }\n}\n@import { f } from colored\nprint(f())\n";
+    let (code, out, err, _home) = run_with_files_env(&[("c.v2", src)], &["c.v2"], &[("CLICOLOR_FORCE", "1")]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(err.starts_with("c.v2:3:20: BuildError: block 'colored' failed to compile: use of undeclared identifier 'not_declared_here'\n"), "{err:?}");
+    assert!(!err.contains('\x1b'), "{err:?}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn an_old_or_missing_zig_is_named() {
+    // 6.2, INTERNALS 7.6, 7.8: a Zig below 0.14 is too old, in doctor and at a block; with none,
+    // a block says where to get one.
+    let home = TempHome::new();
+    let bin = home.0.join("fake bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let old = bin.join("zig");
+    std::fs::write(&old, "#!/bin/sh\necho '0.13.0'\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(home.0.join("z.v2"), "@zig z {\n    fn one() i64 {\n        return 1;\n    }\n    @export { one }\n}\n@import { one } from z\nprint(one())\n").unwrap();
+    let only_old = [("PATH", bin.as_os_str())];
+    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &only_old);
+    assert_eq!(code, Some(0), "{stderr}");
+    let shown = old.display().to_string();
+    assert_eq!(doctor_rows(&stdout)["zig"], ["old", shown.as_str(), "0.13.0", "PATH"], "{stdout}");
+    assert!(stdout.contains("\n  zig: too old: found 0.13.0, V2 needs 0.14+; install: "), "{stdout}");
+    let (code, _, stderr) = run_in_home(&home.0, &["z.v2"], &only_old);
+    assert_eq!(code, Some(3), "{stderr}");
+    assert!(stderr.contains("EngineNotFound: engine 'zig' (Zig) is too old: found 0.13.0, V2 needs 0.14+"), "{stderr}");
+    let empty = home.0.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let (code, _, stderr) = run_in_home(&home.0, &["z.v2"], &[("PATH", empty.as_os_str())]);
+    assert_eq!(code, Some(3), "{stderr}");
+    assert!(stderr.contains("ziglang.org/download"), "{stderr}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn an_old_lua_and_lua_init_are_named() {
     // 5.8, INTERNALS 7.6, 7.8, 9.9, 19.2: a Lua below 5.4 is too old; LUA_INIT's output goes to
     // stderr, never into the protocol, and one that stops Lua is named, not a reinstall.
@@ -5211,9 +5261,8 @@ fn doctor_notes_engine_tables_of_later_versions() {
 fn doctor_prints_the_engine_table() {
     // INTERNALS 19.2: one row per registered engine, in order, the built-in run engines included
     // (R58); exit 0 even when some are missing.
-    // c, cpp and rust: on Linux since 2.3-2.5; Windows and macOS get them at Phase 2's platform
-    // step.
-    let all: Vec<&str> = ["py", "js", "ts"].into_iter().chain(if cfg!(target_os = "linux") { vec!["c", "cpp", "rust"] } else { vec![] }).chain(["lua", "ruby", "go", "java", "zig", "cs"]).collect();
+    // c, cpp, rust and zig: compiled engines on Linux (2.3-2.5, 6.2), where V2 is built.
+    let all: Vec<&str> = if cfg!(target_os = "linux") { vec!["py", "js", "ts", "c", "cpp", "rust", "zig", "lua", "ruby", "go", "java", "cs"] } else { vec!["py", "js", "ts", "lua", "ruby", "go", "java", "zig", "cs"] };
     let probe: String = all.iter().map(|t| format!("print(engine_available(\"{t}\"))\n")).collect();
     let (code, stdout, stderr, home) = run_with_files(&[("probe.v2", &probe)], &["probe.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -7017,12 +7066,12 @@ fn doctor_without_engines_notes_install_hints() {
     assert!(unset.contains("\n  ts: not found: PATH isn't set, so nothing was searched; set it, or name the program in v2.toml, [engines.js] command\n"), "{unset}");
     // Then the version line for bug reports and what it means for the user's scripts (19.2).
     let end = format!(
-        "config file: none\nv2 {} (VEP/1), {} {}\nready: none\nnot ready: py, js, ts, {}lua, ruby, go, java, zig, cs (see the notes); plain V2 scripts still run\n",
+        "config file: none\nv2 {} (VEP/1), {} {}\nready: none\nnot ready: py, js, ts, {} (see the notes); plain V2 scripts still run\n",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
-        // c, cpp and rust: on Linux since 2.3-2.5.
-        if cfg!(target_os = "linux") { "c, cpp, rust, " } else { "" },
+        // The compiled engines are Linux's (2.3-2.5, 6.2).
+        if cfg!(target_os = "linux") { "c, cpp, rust, zig, lua, ruby, go, java, cs" } else { "lua, ruby, go, java, zig, cs" },
     );
     assert!(stdout.ends_with(&end), "{stdout}");
 }
@@ -7946,7 +7995,7 @@ fn docs_examples_run_as_documented() {
     let skip_text = std::fs::read_to_string(dir.join("skip.txt")).unwrap();
     let skips: Vec<&str> = skip_text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_whitespace().next()).collect();
     let os = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
-    let mut available = engine_availability(&["py", "js", "ts", "c", "cpp", "rust", "lua"].map(String::from)).unwrap_or_else(|e| panic!("{e}"));
+    let mut available = engine_availability(&["py", "js", "ts", "c", "cpp", "rust", "zig", "lua"].map(String::from)).unwrap_or_else(|e| panic!("{e}"));
     // Off Linux `@lua` is still a run engine (until Phase 5's platform step): the docs' Lua
     // examples are the bridged engine's.
     if !cfg!(target_os = "linux") {
@@ -7966,7 +8015,7 @@ fn docs_examples_run_as_documented() {
         };
         // `@c` (not `@cpp`): a tag is followed by a space, a `{`, a `(` or a `.`.
         let tagged = |t: &str| code.match_indices(&format!("@{t}")).any(|(i, m)| code[i + m.len()..].starts_with([' ', '{', '(', '.']));
-        let needs: Vec<&str> = ["py", "js", "ts", "c", "cpp", "rust", "lua"].into_iter().filter(|t| tagged(t) || code.contains(&format!(" {t}."))).collect();
+        let needs: Vec<&str> = ["py", "js", "ts", "c", "cpp", "rust", "zig", "lua"].into_iter().filter(|t| tagged(t) || code.contains(&format!(" {t}."))).collect();
         if let Some(t) = needs.iter().find(|t| !available[**t]) {
             if required.split(',').any(|r| r.trim() == *t) {
                 failures.push(format!("{key}: engine {t} not available, and V2_TEST_REQUIRE requires it"));

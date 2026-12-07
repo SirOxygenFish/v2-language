@@ -16,8 +16,8 @@ jobs:
         include:
           # require: the engines that must be there, so their tests fail instead of skipping
           # (22.5). rust: the toolchain @rust blocks compile with (V2 itself builds with stable).
-          - { name: ubuntu-latest, os: ubuntu-latest, python: '3.13', node: '22', rust: '', require: 'py,js,ts,lua,c,cpp,rust' }
-          - { name: minimum versions, os: ubuntu-22.04, python: '3.10', node: '22.13.0', rust: '1.56', require: 'py,js,ts,lua,c,cpp,rust' }
+          - { name: ubuntu-latest, os: ubuntu-latest, python: '3.13', node: '22', rust: '', zig: 'latest', require: 'py,js,ts,lua,c,cpp,rust,zig' }
+          - { name: minimum versions, os: ubuntu-22.04, python: '3.10', node: '22.13.0', rust: '1.56', zig: '0.14.1', require: 'py,js,ts,lua,c,cpp,rust,zig' }
     env:
       V2_TEST_REQUIRE: ${{ matrix.require }}
     steps:
@@ -30,6 +30,9 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: Lua (the Lua engine's tests)
         run: sudo apt-get update -qq && sudo apt-get install -y -qq lua5.4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ matrix.zig }}
       - uses: dtolnay/rust-toolchain@stable
       - name: The oldest Rust for @rust blocks
         if: matrix.rust != ''

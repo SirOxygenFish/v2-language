@@ -22,7 +22,7 @@ const MAX_DEPTH: u32 = 256;
 const MAX_LINKS: u32 = 10_000;
 
 /// The fixed compiled tags: no block args, exports by name only (4.5, 15.2).
-pub const COMPILED_TAGS: &[&str] = &["c", "cpp", "cxx", "rust", "rs"];
+pub const COMPILED_TAGS: &[&str] = &["c", "cpp", "cxx", "rust", "rs", "zig"];
 
 pub fn parse_program(sm: &SourceMap, toks: Vec<Token>) -> Result<Vec<Stmt>, Diag> {
     let mut p = Parser { sm, toks, pos: 0, depth: 0, links: 0, peak: 0 };
@@ -2098,6 +2098,7 @@ extern "m" as m { double cos(double x); }
             "a block with @export is a definition block and cannot be used as a value"
         );
         assert_eq!(err("@c(x) { int y; }"), "compiled blocks take no args — @export a function and call it with arguments");
+        assert_eq!(err("@zig(x) { _ = 1; }"), "compiled blocks take no args — @export a function and call it with arguments");
         assert_eq!(err("@py(a, a: 1) { a }"), "block arg 'a' is given twice");
         assert_eq!(err("@py(m) {\n  @import { mean as m } from py.statistics\n}"), "'m' is already declared in this block");
         assert_eq!(err("@py(np) {\n  @import py.numpy as np\n}"), "the whole-module form of @import is only valid in V2 code");

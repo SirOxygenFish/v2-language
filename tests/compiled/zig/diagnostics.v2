@@ -1,0 +1,55 @@
+// requires: zig
+// INTERNALS 15.7 for Zig: an error in the body is at its .v2 line and column; one at a wrapped
+// program's closing brace is at the body's last line; the linker's error is kept as it is; a
+// clash with a generated wrapper (an inner import's name taken by the block's own function) is
+// at the block's function, with a note at that @import item.
+try {
+    @zig bad {
+        fn f() i64 {
+            const x: i64 = 1;
+            return x + not_declared;
+        }
+        @export { f }
+    }
+} catch (e) {
+    let d = e.data.diagnostics[0]
+    print(e.type, e.message, e.line, d.line, d.col, d.severity)
+}
+try {
+    @zig {
+        const std = @import("std");
+        std.debug.print("{d}\n", .{1});
+        const y = @as(u8, 1
+    }
+} catch (e) {
+    print(e.type, e.line)
+}
+try {
+    @zig {
+        extern "c" fn v2_no_such_symbol_xyz() c_int;
+        pub fn main() void {
+            _ = v2_no_such_symbol_xyz();
+        }
+    }
+} catch (e) {
+    let named = e.data.diagnostics.filter(func(d) => "v2_no_such_symbol_xyz" in d.message)
+    print(e.type, len(named) > 0, e.data.diagnostics[0].line)
+}
+func f() {
+    return 1
+}
+try {
+    @zig r {
+        @import { f } from v2
+        fn f() i64 {
+            return 1;
+        }
+        fn g() i64 {
+            return 2;
+        }
+        @export { g }
+    }
+} catch (e) {
+    let wrapper = e.data.diagnostics.filter(func(d) => d.message.starts_with("in generated wrapper for 'f': "))
+    print(e.line, e.message, wrapper[0].line)
+}

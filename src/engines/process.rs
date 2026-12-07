@@ -75,6 +75,12 @@ pub const EXIT_BROKEN_PIPE: i32 = 141;
 /// shown, so the run ends at once and quietly, as for an interrupt but with no output left to
 /// write: every child stopped as a tree, the run dir removed, exit 141 (6.5).
 pub fn exit_broken_pipe() -> ! {
+    exit_now(EXIT_BROKEN_PIPE)
+}
+
+/// Ends the run at once with `code`, as a closed pipe does (6.5): every child stopped as a tree,
+/// workers included (no `bye`), the run dir removed. A Zig panic's way out (15.9).
+pub fn exit_now(code: i32) -> ! {
     let w = lock();
     for (_, kill) in &w.children {
         kill.kill_tree();
@@ -87,7 +93,7 @@ pub fn exit_broken_pipe() -> ! {
     if let Some(dir) = &w.run_dir {
         remove_run_dir(dir);
     }
-    hard_exit(EXIT_BROKEN_PIPE)
+    hard_exit(code)
 }
 
 /// Whether V2's stdout is a pipe or socket whose reader has gone (6.5): what a child that wrote to

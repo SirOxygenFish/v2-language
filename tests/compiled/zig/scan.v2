@@ -1,0 +1,18 @@
+// requires: zig
+// INTERNALS 3.8's Zig profile: braces in strings, chars, `\\` line strings and `//` comments don't
+// end the block, and a directive's look-alike in a line string stays the string's.
+@zig text {
+    // A comment with a } and @export { nothing }
+    const open = "{";
+    const close = '}';
+    const banner =
+        \\ } a line string with braces {
+        \\ @export { fake }
+    ;
+    fn braces() usize {
+        return open.len + banner.len + @as(usize, close - '}');
+    }
+    @export { braces }
+}
+@import { braces } from text
+print(braces())
