@@ -80,6 +80,10 @@ struct CallRecord {
     call_site: Span,
 }
 
+// `end_call` drops a record's name alone: nothing else in it may need a drop (a field added
+// changes the size).
+const _: () = assert!(!std::mem::needs_drop::<Span>() && std::mem::size_of::<CallRecord>() == std::mem::size_of::<(Option<Rc<str>>, Span)>());
+
 /// A module's state for the run (6.4): its top level runs at most once.
 enum ModuleState {
     Running,
@@ -482,7 +486,7 @@ impl Interp {
         self.import_stack.push(path.clone());
         self.calls.push(CallRecord { name: None, call_site: at });
         let r = self.run_top_level(file, &program, false);
-        self.calls.pop();
+        self.end_call();
         self.import_stack.pop();
         match r {
             Ok(frame) => {
@@ -539,7 +543,7 @@ impl Interp {
     pub(crate) fn run_for<T>(&mut self, need: Span, f: impl FnOnce(&mut Interp) -> Exec<T>) -> Exec<T> {
         self.calls.push(CallRecord { name: None, call_site: need });
         let r = f(self);
-        self.calls.pop();
+        self.end_call();
         r
     }
 
@@ -1784,7 +1788,7 @@ impl Interp {
             }
             self.enter(name, at)?;
             let r = self.run_body(decl, &frame);
-            self.calls.pop();
+            self.end_call();
             env::leave(frame);
             return r.map(Some);
         }
@@ -1876,6 +1880,30 @@ impl Interp {
     /// the parameters left taking their defaults in it, the body. Compiled code's calls with
     /// named arguments or defaults end here too (5.12).
     pub(super) fn call_named_values(&mut self, decl: &FuncDecl, captured: &Env, name: &Rc<str>, mut values: [Option<Value>; MAX_DIRECT], at: Span) -> Exec<Value> {
+        // A compiled callee whose parameters left out all default to a literal: its window, as a
+        // positional call's (5.12). A default that is code is evaluated in the frame, in order.
+        if let Some(code) = vm::compiled(decl) {
+            let literal = |d: &Option<Expr>| match d.as_ref().map(|e| &e.kind) {
+                Some(ExprKind::Null) => Some(Value::Null),
+                Some(ExprKind::Bool(b)) => Some(Value::Bool(*b)),
+                Some(ExprKind::Int(n)) => Some(Value::Int(*n)),
+                Some(ExprKind::Float(x)) => Some(Value::Float(*x)),
+                Some(ExprKind::Str(s)) => Some(Value::Str(s.clone().into())),
+                _ => None,
+            };
+            let is_literal = |d: &Option<Expr>| {
+                matches!(d.as_ref().map(|e| &e.kind), Some(ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_)))
+            };
+            let n = decl.params.len();
+            if decl.params.iter().zip(values.iter()).all(|((_, d), v)| v.is_some() || is_literal(d)) {
+                for ((_, d), v) in decl.params.iter().zip(values.iter_mut()) {
+                    if v.is_none() {
+                        *v = literal(d);
+                    }
+                }
+                return self.call_compiled_values(code, captured, name, values.into_iter().take(n).map(|v| v.expect("filled")), at);
+            }
+        }
         self.enter(name, at)?;
         let frame = new_frame(&decl.layout, Some(captured));
         let r = match self.fill_params(decl, &frame, &mut values) {
@@ -1886,7 +1914,7 @@ impl Interp {
                 Err(flow)
             }
         };
-        self.calls.pop();
+        self.end_call();
         env::leave(frame);
         r
     }
@@ -1918,6 +1946,19 @@ impl Interp {
         Ok(())
     }
 
+    /// The innermost call's record gone, its name dropped where it lies: a record moved out to be
+    /// dropped is read back wider than it was written, a stall at the end of every short call.
+    #[inline(always)]
+    pub(crate) fn end_call(&mut self) {
+        let Some(last) = self.calls.len().checked_sub(1) else { return };
+        // SAFETY: the record at `last` is initialized; the length drops first, then its one field
+        // that needs a drop does (a `Span` needs none).
+        unsafe {
+            self.calls.set_len(last);
+            std::ptr::drop_in_place(std::ptr::addr_of_mut!((*self.calls.as_mut_ptr().add(last)).name));
+        }
+    }
+
     /// One more active call, or `RecursionError` (5.9).
     #[inline]
     fn enter(&mut self, name: &Rc<str>, call_site: Span) -> Exec<()> {
@@ -1925,7 +1966,16 @@ impl Interp {
             return self.fail_at("RecursionError", format!("maximum call depth ({MAX_CALLS}) exceeded"), call_site);
         }
         self.guard(call_site)?;
-        self.calls.push(CallRecord { name: Some(name.clone()), call_site });
+        // Written in place, as `enter_compiled` writes it.
+        self.calls.reserve(1);
+        let len = self.calls.len();
+        // SAFETY: room is reserved, and both fields are written before the length covers them.
+        unsafe {
+            let p = self.calls.as_mut_ptr().add(len);
+            std::ptr::addr_of_mut!((*p).name).write(Some(name.clone()));
+            std::ptr::addr_of_mut!((*p).call_site).write(call_site);
+            self.calls.set_len(len + 1);
+        }
         Ok(())
     }
 
@@ -2012,6 +2062,21 @@ impl Interp {
 
     // -- calls ------------------------------------------------------------------------------------
 
+    /// `call_value(f, [x])`: a callback's call (`map`, `filter`, a `sort` key). A compiled closure
+    /// of one parameter runs in its window with no argument list made, as `call_value` runs it.
+    pub fn call_one(&mut self, f: &Value, x: Value, at: Span) -> Exec<Value> {
+        if let Value::Func(c) = f {
+            if let Callable::Closure { decl, env, name } = &**c {
+                if decl.params.len() == 1 && decl.rest.is_none() {
+                    if let Some(code) = vm::compiled(decl) {
+                        return self.call_compiled_values(code, env, name, std::iter::once(x), at);
+                    }
+                }
+            }
+        }
+        self.call_value(f, vec![x], Vec::new(), at)
+    }
+
     /// Call any value with already evaluated arguments; errors without a location get
     /// `call_site` (5.7).
     pub fn call_value(&mut self, f: &Value, pos: Vec<Value>, named: Vec<(Rc<str>, Value)>, call_site: Span) -> Exec<Value> {
@@ -2052,11 +2117,16 @@ impl Interp {
                 // Positional arguments that fit, the parameters left with defaults: the binder has
                 // nothing to check, so they go straight in (a callback of map, filter or sort).
                 if named.is_empty() && decl.rest.is_none() && pos.len() <= decl.params.len() && decl.params[pos.len()..].iter().all(|(_, d)| d.is_some()) {
+                    if pos.len() == decl.params.len() {
+                        if let Some(code) = vm::compiled(decl) {
+                            return self.call_compiled_values(code, env, name, pos, call_site);
+                        }
+                    }
                     self.enter(name, call_site)?;
                     let frame = new_frame(&decl.layout, Some(env));
                     let r = self.fill_params_pos(decl, &frame, pos).and_then(|()| self.run_body(decl, &frame));
                     env::leave(frame);
-                    self.calls.pop();
+                    self.end_call();
                     return r;
                 }
                 let params: Vec<Param> = decl
@@ -2068,7 +2138,7 @@ impl Interp {
                 let bound = self.at(bind(name, &params, pos, named), call_site)?;
                 self.enter(name, call_site)?;
                 let r = self.run_closure(decl, env, bound);
-                self.calls.pop();
+                self.end_call();
                 r
             }
         }
@@ -2215,6 +2285,13 @@ impl Interp {
             MethodTarget::Handle(h) => return self.handle_call(&h, Some(&name.text), pos, named, name.span),
             MethodTarget::Method(def) => def,
         };
+        // `xs.push(a, b)`, the commonest call: the items appended as the binder's rest list would
+        // append them, and counted as that list was (5.1), without making it.
+        if let (Value::List(l), true) = (o, named.is_empty() && def.name == "push") {
+            env::made(pos.len() + 1);
+            l.borrow_mut().extend(pos);
+            return Ok(Value::Null);
+        }
         // The method's name (`str.split`) is for the binder's messages only: made when it checks.
         let args = match super::call::bind_plain(def.params, pos, named) {
             Ok(args) => args,

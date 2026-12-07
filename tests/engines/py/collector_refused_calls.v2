@@ -1,0 +1,68 @@
+// requires: py
+// 5.7 step 4, 5.12: a call refused at the depth limit makes no frame, so it counts nothing
+// toward 5.1's collections, on the VM as on the walker: a compiled callback of map, and a compiled
+// function whose left-out parameter takes its literal default. Each loop's 1,000 refused calls
+// of 100 slots would bring a collection that frees the cycle before "after" if they counted.
+@py tools {
+    class Held:
+        def __del__(self):
+            print("freed")
+    @export { Held }
+}
+@import { Held } from tools
+// Garbage only a collection frees: make's frame, the list, the closure, the frame.
+func make() {
+    let h = Held()
+    let cell = [null]
+    cell[0] = func() => [h, cell]
+    return cell
+}
+let keep = make()
+keep = null
+func cb(a) {
+    let b00 = 0; let b01 = 0; let b02 = 0; let b03 = 0; let b04 = 0; let b05 = 0; let b06 = 0; let b07 = 0; let b08 = 0; let b09 = 0
+    let b10 = 0; let b11 = 0; let b12 = 0; let b13 = 0; let b14 = 0; let b15 = 0; let b16 = 0; let b17 = 0; let b18 = 0; let b19 = 0
+    let b20 = 0; let b21 = 0; let b22 = 0; let b23 = 0; let b24 = 0; let b25 = 0; let b26 = 0; let b27 = 0; let b28 = 0; let b29 = 0
+    let b30 = 0; let b31 = 0; let b32 = 0; let b33 = 0; let b34 = 0; let b35 = 0; let b36 = 0; let b37 = 0; let b38 = 0; let b39 = 0
+    let b40 = 0; let b41 = 0; let b42 = 0; let b43 = 0; let b44 = 0; let b45 = 0; let b46 = 0; let b47 = 0; let b48 = 0; let b49 = 0
+    let b50 = 0; let b51 = 0; let b52 = 0; let b53 = 0; let b54 = 0; let b55 = 0; let b56 = 0; let b57 = 0; let b58 = 0; let b59 = 0
+    let b60 = 0; let b61 = 0; let b62 = 0; let b63 = 0; let b64 = 0; let b65 = 0; let b66 = 0; let b67 = 0; let b68 = 0; let b69 = 0
+    let b70 = 0; let b71 = 0; let b72 = 0; let b73 = 0; let b74 = 0; let b75 = 0; let b76 = 0; let b77 = 0; let b78 = 0; let b79 = 0
+    let b80 = 0; let b81 = 0; let b82 = 0; let b83 = 0; let b84 = 0; let b85 = 0; let b86 = 0; let b87 = 0; let b88 = 0; let b89 = 0
+    let b90 = 0; let b91 = 0; let b92 = 0; let b93 = 0; let b94 = 0; let b95 = 0; let b96 = 0; let b97 = 0; let b98 = 0; let b99 = 0
+    return a
+}
+func with_default(a, z = 0) {
+    let c00 = 0; let c01 = 0; let c02 = 0; let c03 = 0; let c04 = 0; let c05 = 0; let c06 = 0; let c07 = 0; let c08 = 0; let c09 = 0
+    let c10 = 0; let c11 = 0; let c12 = 0; let c13 = 0; let c14 = 0; let c15 = 0; let c16 = 0; let c17 = 0; let c18 = 0; let c19 = 0
+    let c20 = 0; let c21 = 0; let c22 = 0; let c23 = 0; let c24 = 0; let c25 = 0; let c26 = 0; let c27 = 0; let c28 = 0; let c29 = 0
+    let c30 = 0; let c31 = 0; let c32 = 0; let c33 = 0; let c34 = 0; let c35 = 0; let c36 = 0; let c37 = 0; let c38 = 0; let c39 = 0
+    let c40 = 0; let c41 = 0; let c42 = 0; let c43 = 0; let c44 = 0; let c45 = 0; let c46 = 0; let c47 = 0; let c48 = 0; let c49 = 0
+    let c50 = 0; let c51 = 0; let c52 = 0; let c53 = 0; let c54 = 0; let c55 = 0; let c56 = 0; let c57 = 0; let c58 = 0; let c59 = 0
+    let c60 = 0; let c61 = 0; let c62 = 0; let c63 = 0; let c64 = 0; let c65 = 0; let c66 = 0; let c67 = 0; let c68 = 0; let c69 = 0
+    let c70 = 0; let c71 = 0; let c72 = 0; let c73 = 0; let c74 = 0; let c75 = 0; let c76 = 0; let c77 = 0; let c78 = 0; let c79 = 0
+    let c80 = 0; let c81 = 0; let c82 = 0; let c83 = 0; let c84 = 0; let c85 = 0; let c86 = 0; let c87 = 0; let c88 = 0; let c89 = 0
+    let c90 = 0; let c91 = 0; let c92 = 0; let c93 = 0; let c94 = 0; let c95 = 0; let c96 = 0; let c97 = 0; let c98 = 0; let c99 = 0
+    return a
+}
+// 10,000 calls deep: each call below is one too many.
+func deep(n) {
+    if n > 0 {
+        return deep(n - 1)
+    }
+    for i in 0..1000 {
+        try {
+            [1].map(cb)
+        } catch (e) {
+        }
+    }
+    for i in 0..1000 {
+        try {
+            with_default(1)
+        } catch (e) {
+        }
+    }
+}
+deep(9999)
+@py { pass }
+print("after")

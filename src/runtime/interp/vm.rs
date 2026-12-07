@@ -709,6 +709,21 @@ impl Interp {
         self.run_window(code, base, captured, name, at)
     }
 
+    /// `call_value`'s call of a compiled closure given exactly its positional arguments (a
+    /// callback of `map`, `filter` or `sort`, a function a dict holds), and `call_named_values`'
+    /// with the defaults in place: its window, as compiled code calls it, instead of a frame to
+    /// bind, walk and leave (5.12). Entered first and then counted, as those paths enter and
+    /// then make their frame (5.7 step 4): a call refused at the depth limit counts nothing.
+    pub(super) fn call_compiled_values(&mut self, code: &Code, captured: &Env, name: &Rc<str>, pos: impl IntoIterator<Item = Value>, at: Span) -> Exec<Value> {
+        self.enter(name, at)?;
+        env::made(code.fn_scope_len as usize + 1);
+        let base = self.window(code.nregs);
+        for (i, v) in pos.into_iter().enumerate() {
+            *self.reg(base + i) = Some(v);
+        }
+        self.run_entered(code, base, captured)
+    }
+
     /// A compiled body called by one of the walker's paths that make a frame (named arguments,
     /// defaults, `call_value`'s callbacks): its values move to a window and back before the
     /// walker leaves the frame, which releases them and counts as the walker's would.
@@ -764,8 +779,14 @@ impl Interp {
             self.vm.top = base;
             return Err(flow);
         }
+        self.run_entered(code, base, captured)
+    }
+
+    /// `run_window` once entered: run, then leave.
+    #[inline]
+    fn run_entered(&mut self, code: &Code, base: usize, captured: &Env) -> Exec<Value> {
         let r = self.run_code(code, base, captured);
-        self.calls.pop();
+        self.end_call();
         env::leave_registers(&mut self.vm.regs[base..base + code.fn_scope_len as usize]);
         self.vm.top = base;
         r
@@ -999,7 +1020,7 @@ impl Interp {
                 match self.enter(name, at) {
                     Ok(()) => {
                         let r = self.run_body(decl, &frame);
-                        self.calls.pop();
+                        self.end_call();
                         env::leave(frame);
                         r
                     }
@@ -1009,7 +1030,22 @@ impl Interp {
             PrepKind::Generic => {
                 let pos: Vec<Value> = (0..argc as usize).map(|i| self.vm.regs[first + i].take().expect("an argument")).collect();
                 let ExprKind::Call { args, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("a call's site") };
-                self.call_gathered(&fv, prep.target.as_ref(), pos, Vec::new(), args, at)
+                match (&fv, &prep.target) {
+                    // A builtin its arguments fill by position, the rest defaulted: called as
+                    // `call_value` would, without the layers before it.
+                    (Value::Func(c), None) if matches!(&**c, Callable::Builtin(_)) => {
+                        let Callable::Builtin(def) = &**c else { unreachable!("matched") };
+                        let r = match crate::runtime::call::bind_plain(def.params, pos, Vec::new()) {
+                            Ok(a) => {
+                                let r = (def.f)(self, a, at);
+                                self.at(r, at)
+                            }
+                            Err((pos, _)) => self.call_value(&fv, pos, Vec::new(), at),
+                        };
+                        r.inspect_err(|flow| self.decimal_comma_args(flow, &fv, args))
+                    }
+                    _ => self.call_gathered(&fv, prep.target.as_ref(), pos, Vec::new(), args, at),
+                }
             }
         };
         drop(prep.target);
@@ -1050,7 +1086,7 @@ impl Interp {
     #[inline(always)]
     fn end_activation(&mut self, code: &Code, base: usize) -> Activation {
         let a = self.vm.frames.pop().expect("an activation");
-        self.calls.pop();
+        self.end_call();
         self.vm.depth -= 1;
         env::leave_registers(&mut self.vm.regs[base..base + code.fn_scope_len as usize]);
         self.vm.top = base;
@@ -1315,6 +1351,15 @@ impl Interp {
                     let e = code.sites[site as usize].node.expr();
                     let ExprKind::Call { callee, .. } = &e.kind else { unreachable!("a call's site") };
                     let ExprKind::Member { obj, name, .. } = &callee.kind else { unreachable!("a method call") };
+                    // Not a function (an import waiting, a proxy): nothing to settle or follow,
+                    // so the object stays in its register.
+                    let held = self.vm.regs[base + o as usize].as_ref().expect("an object");
+                    if !matches!(held, Value::Func(_)) {
+                        let target = self.method_target_step(held, obj, name);
+                        let target = check!(site, target);
+                        self.vm.methods.push(target);
+                        continue;
+                    }
                     let ov = self.take_reg(base + o as usize).expect("an object");
                     let ov = check!(site, self.settled(ov, name.span));
                     // An imported class's own method: the object is the receiver (13.4).
@@ -1782,6 +1827,22 @@ impl Interp {
                             return Ok(Value::Int(n));
                         }
                         return Ok(self.get(code, base, src));
+                    }
+                    if let Some(n) = self.peek_reg_int(base, src) {
+                        // An int made in its new register, as above.
+                        if src >= code.nlocals {
+                            self.forget_reg(base + src as usize);
+                        }
+                        let a = self.end_activation(code, base);
+                        code_at = a.code;
+                        captured_at = a.captured;
+                        base = a.base;
+                        pc = a.pc;
+                        if a.f != a.dst {
+                            drop(self.reg(base + a.f as usize).take());
+                        }
+                        self.put(base + a.dst as usize, Value::Int(n));
+                        continue;
                     }
                     let v = self.get(code, base, src);
                     let a = self.end_activation(code, base);

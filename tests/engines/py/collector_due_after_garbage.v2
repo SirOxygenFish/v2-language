@@ -1,0 +1,43 @@
+// requires: py
+// 5.1: a collection runs at a scope exit once enough has been made, also when the frame left is
+// garbage: found so by a walk (`a` holds a list), or without one (`a` holds an int).
+@py tools {
+    class Held:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            print("freed", self.name)
+    def say(text):
+        print(text)
+    @export { Held, say }
+}
+@import { Held, say } from tools
+// A garbage cycle only a collection frees: the list holds the closure twice.
+func cycle(h) {
+    let box = []
+    let k = func() => [box, h]
+    box.push(k)
+    box.push(k)
+    return k
+}
+func garbage_walked() {
+    let a = [1]
+    let c = func() => a
+    return 0
+}
+func garbage_alone() {
+    let a = 1
+    let c = func() => a
+    return 0
+}
+let g = cycle(Held("1"))
+g = null
+// Enough made for a collection at the next scope exit.
+let big = range(100000)
+garbage_walked()
+say("after the walked frame")
+g = cycle(Held("2"))
+g = null
+let bigger = range(200000)
+garbage_alone()
+say("after the frame alone")

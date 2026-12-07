@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 6, finishing and optimizing V2 on Linux (planned 2026-12-07). Phases 2-5 are done; V2 is Linux only since 2026-12-07 |
-| **Next task** | 6.4: interpreter speed |
-| **Last update** | 2026-12-07: 6.3 done, CI green with Go 1.21 and the latest (progress log) |
+| **Next task** | 6.5: calls into other languages |
+| **Last update** | 2026-12-07: 6.4 done: lists under Python, calls at it, fib, closures and dicts 1.4x, their gap reported (progress log) |
 
 ## Rules
 
@@ -736,9 +736,64 @@ self-hosting, and an idea of mine.
 - **Done 2026-12-07:** CI green with Go 1.21.13 (the minimum-versions job) and the latest Go.
 
 ### 6.4 Interpreter speed
-- [ ] fib, calls, closures, lists and dicts at or under Python 3.14 on my machine (or, where that
+- [x] fib, calls, closures, lists and dicts at or under Python 3.14 on my machine (or, where that
       needs a redesign, the gap and what closing it takes, reported), no other benchmark slower;
       `bench/diff.py` finds no difference
+- **Built 2026-12-07** (one change at a time, judged by instruction counts and many-run medians:
+  cycles on this machine swing ±10% between identical runs):
+  - a builtin called from compiled code whose positional arguments fill its parameters goes
+    straight to its function (`len(xs)`: −36% cycles), and a method call's object that isn't a
+    function stays in its register;
+  - `xs.push(a, b)` appends straight onto the list (it made four allocations: 86 → 48 ns a push);
+  - `call_value`'s compiled callbacks (`map`, `filter`, a `sort` key, a function a dict holds)
+    and named calls whose left-out parameters default to literals run in a window, as compiled
+    calls do, with no argument list made;
+  - a returned int goes straight to the caller's register, and call records are written and
+    dropped in place (both were store-forwarding stalls);
+  - `sort()` without a key sorts a list of only ints or only strings in place;
+  - leaving a frame whose last closure the trim let go of, with only plain values left in it,
+    needs no walk, and frames a closure was made over go back to the frame pool.
+- **Review:** two finders, a refuter each. Confirmed: on the new compiled paths a call refused at
+  the depth limit still counted a frame for 5.1's collector, so collections came earlier than on
+  the walker (tests/engines/py/collector_refused_calls.v2). Rejected as not 6.4's, but fixed: the
+  old walk path broke 5.1 twice, skipping a due collection after a frame it found garbage and
+  marking a garbage frame's strings as counted, so the new path and the old one paced
+  collections differently (collector_due_after_garbage.v2, collector_counted_once.v2). Before the
+  review I found my first no-walk rule changed the release order when a kept closure leads to
+  another frame (frame_release_trim.v2). Each test fails without its fix; tests/host/functions/
+  speed_paths.v2 pins the new paths, with the same output from the build before 6.4.
+- **Checks:** `bench/diff.py`, VM against walker: 922 programs (tests, benchmarks, 300 generated)
+  and 200 generated ones logging Python objects' release, no difference; the build before 6.4
+  against this one on the same set: only the two tests of the fixed pacing differ.
+- **Numbers** (medians: before and after of 9 runs alternating the two builds, V2 / Python of 11
+  runs alternating with Python 3.14; instructions from `perf stat`):
+
+  | Benchmark | Before | After | Python | V2 / Python | Instructions |
+  | --- | --- | --- | --- | --- | --- |
+  | fib | 260 ms | 251 ms | 175 ms | 1.45 | −3.1% |
+  | calls | 192 ms | 159 ms | 155 ms | 1.03 | −4.9% |
+  | closures | 206 ms | 161 ms | 114 ms | 1.42 | −20.4% |
+  | lists | 133 ms | 88 ms | 97 ms | 0.89 | −40.9% |
+  | dicts | 148 ms | 125 ms | 87 ms | 1.41 | −7.8% |
+
+  The others: loop −6%, while −3%, strings −14%, errors −1%, primes −6% in time; the engine
+  benchmarks (first_py/js/ts, both, py_calls, c_calls, extern_calls) unchanged (±0.6%
+  instructions, their time is the other languages').
+- **The gap, and what closing it takes** (the plan's stop rule):
+  - fib (1.45): a compiled call costs about 640 instructions: a call record (its name an `Rc`
+    clone), an activation, the callee's `Rc` clone and drop, 24-byte `Option<Value>` registers,
+    and the collector's per-exit bookkeeping. Python 3.14 pushes a frame on a contiguous stack,
+    with immortal small ints. Closing it: traces read from the activations instead of a record
+    per call, callees borrowed, 16-byte values: a redesign of 5.12's calls and of `Value`.
+  - closures (1.42): a closure holds its whole frame, so one kept in its own frame is a cycle
+    the collector must look at, and such frames live on the heap. Python's closures capture
+    cells, never frames. Closing it: closures that capture cells (5.6, 5.7 and 5.1 redone).
+  - dicts (1.41): builtins and methods take a `Vec<Value>` (an allocation and the binder's layers
+    per call), and a string carries no hash, so a dict past 8 keys hashes the key (SipHash) at
+    every lookup, where Python reuses the hash stored in the string. Closing it: builtins over
+    borrowed argument slices (every builtin and method changes) and strings that keep their hash.
+  - calls (1.03) is within this machine's noise of Python; its remaining cost is the same
+    argument lists.
 
 ### 6.5 Calls into other languages
 - [ ] A call into Python, JavaScript or Lua costs half what it did (py_calls: 363 ms → 180 ms or
@@ -885,3 +940,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-07 | 6.1: CI on Linux only, Phase 5 pushed. CI's first run of it found cargo's colored `error:` lines unread and rustc 1.56's diagnostics unread (no `$message_type` before 1.70); fixed with tests, and a cargo build's cache entry no longer keeps its path-crate copies. The C-string case of 2.5's review became unit tests (C strings need Rust 1.77). CI green: Python 3.10/3.13, Node 22.13/22, Lua 5.4, Rust 1.56 and stable for `@rust` |
 | 2026-12-07 | 6.2: `@zig` as a compiled block (DOCS 11, §15). Types: numbers, text, slices, `extern struct`s by value and by pointer, callbacks, error unions as `ForeignError`; program mode; inner `@import`s; a panic ends the run through the host API's new `fatal`. Program builds 7.6 → 0.2 s with V2's light panic. The review's 7 findings are in its box, each with a test that fails without its fix; one of them, the array size overflow, was in Rust's and C's struct paths too. CI green with Zig 0.14.1 and the latest. |
 | 2026-12-07 | 6.3: `@go` as a compiled block (DOCS 11, §15): every Go block with `@export` of a program in one library (Go loads once per process), a package per block and V2's side in a package of its own (`v2go/rt`); numbers, strings, slices, the block's structs, callbacks, a last `error` and panics as `ForeignError`; program mode; `// require:` lines; cgo. Found while building it: Go's runtime ended the process past V2's exit steps on a closed stdout. The review's 10 findings are in its box, each with a test that fails without its fix. CI's Go 1.21 found two differences in how it prints and groups `//line` names, fixed; then green on both jobs. |
+| 2026-12-07 | 6.4: interpreter speed. Builtins and methods called from compiled code skip the binder's layers, `push` appends in place, callbacks and literal-default named calls run in a window, ints return without a stall, `sort` of only ints or only strings sorts in place, and the collector skips a walk it doesn't need. Against Python 3.14: lists 0.89, calls 1.03, fib 1.45, closures 1.42, dicts 1.41 (the build before: about 1.37, 1.24, 1.48, 1.80, 1.70); no benchmark slower; the rest of the gap needs redesigns, written in 6.4's box. The review's one confirmed finding (a call refused at the depth limit counted for the collector) and two older 5.1 slips it showed (a due collection skipped after a garbage frame, a garbage frame's strings marked counted) are fixed with tests that fail without them. |

@@ -132,7 +132,7 @@ pub static LIST_METHODS: &[MethodDef] = &[
         let items = the_list(r).borrow().clone();
         let mut out = Vec::with_capacity(items.len());
         for x in items {
-            out.push(it.call_value(&a[0], vec![x], Vec::new(), at)?);
+            out.push(it.call_one(&a[0], x, at)?);
         }
         Ok(Value::list(out))
     }),
@@ -140,7 +140,7 @@ pub static LIST_METHODS: &[MethodDef] = &[
         let items = the_list(r).borrow().clone();
         let mut out = Vec::new();
         for x in items {
-            if it.call_value(&a[0], vec![x.clone()], Vec::new(), at)?.truthy() {
+            if it.call_one(&a[0], x.clone(), at)?.truthy() {
                 out.push(x);
             }
         }
@@ -337,6 +337,33 @@ fn str_index_of(it: &mut Interp, r: &Value, a: Vec<Value>, _: Span) -> Exec<Valu
 fn list_sort(it: &mut Interp, r: &Value, a: Vec<Value>, at: Span) -> Exec<Value> {
     let l = the_list(r);
     let reverse = bool_arg(&a[1], "list.sort", "reverse")?;
+    // No key, and only ints or only strings: sorted in place. Equal ones can't be told apart, so
+    // this is the order the general path below gives (5.11), without its copies.
+    if matches!(a[0], Value::Null) {
+        let mut list = l.borrow_mut();
+        if list.iter().all(|v| matches!(v, Value::Int(_))) {
+            let mut ints: Vec<i64> = list.iter().map(|v| if let Value::Int(n) = v { *n } else { 0 }).collect();
+            ints.sort_unstable();
+            if reverse {
+                ints.reverse();
+            }
+            for (slot, n) in list.iter_mut().zip(ints) {
+                *slot = Value::Int(n);
+            }
+            return Ok(Value::Null);
+        }
+        if list.iter().all(|v| matches!(v, Value::Str(_))) {
+            list.sort_by(|x, y| {
+                let o = if let (Value::Str(x), Value::Str(y)) = (x, y) { x.cmp(y) } else { std::cmp::Ordering::Equal };
+                if reverse {
+                    o.reverse()
+                } else {
+                    o
+                }
+            });
+            return Ok(Value::Null);
+        }
+    }
     // No borrow is held across the key function, which may change this list (5.11).
     let items = l.borrow().clone();
     let keys = match &a[0] {
@@ -344,7 +371,7 @@ fn list_sort(it: &mut Interp, r: &Value, a: Vec<Value>, at: Span) -> Exec<Value>
         f => {
             let mut keys = Vec::with_capacity(items.len());
             for x in &items {
-                keys.push(it.call_value(f, vec![x.clone()], Vec::new(), at)?);
+                keys.push(it.call_one(f, x.clone(), at)?);
             }
             // Sorting would drop what the key function added or removed, as Python says (5.11).
             if l.borrow().len() != items.len() {

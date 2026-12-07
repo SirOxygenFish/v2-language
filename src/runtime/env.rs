@@ -92,6 +92,7 @@ pub fn new_frame(layout: &Layout, parent: Option<&Env>) -> Env {
         f.born.set(born);
         f.weight.set(0);
         f.checked.set(0);
+        f.closures.set(0);
         return env;
     }
     let mut slots = SPARE.with(|s| s.borrow_mut().pop()).unwrap_or_default();
@@ -442,12 +443,30 @@ fn leave_checked(env: Env, ticks: u32) {
         return;
     }
     trim(&env);
+    // What trim let go of held the last closure over it, and what is left reaches no other frame:
+    // the walk would find this one garbage and nothing else (5.1).
+    if Rc::strong_count(&env) == 1 && env.slots.borrow().iter().flatten().all(|s| leads_nowhere(&s.value)) {
+        pool(env);
+        if due {
+            collect();
+        }
+        return;
+    }
     let weight = match walk(std::slice::from_ref(&env), true, CHECK_BUDGET, MAX_NODES) {
-        Some(found) if !found.dead.is_empty() => return free(found.frames),
+        Some(found) if !found.dead.is_empty() => {
+            // Garbage: nothing it holds counts, and a collection that is due runs (5.1).
+            free(found.frames);
+            drop(env);
+            if due {
+                collect();
+            }
+            return;
+        }
         Some(found) => {
             // What it holds now waits for a collection, as if made now: strings, bytes and
-            // handles too, which `made` doesn't see.
+            // handles too, which `made` doesn't see; each once until then.
             made(found.held);
+            COUNTED.with(|c| c.borrow_mut().extend(found.counted));
             found.work
         }
         None => CHECK_BUDGET,
@@ -566,11 +585,11 @@ pub fn unborrow(env: &Env) -> Vec<Option<Slot>> {
     std::mem::take(&mut *env.slots.borrow_mut())
 }
 
-/// A frame being left: kept emptied for `new_frame` when nothing else holds it or can find it (no
-/// weak handle: the collector's lists), no closure was ever made over it, and the collector isn't
-/// keeping it; else dropped. Its values go first, then its parent, as when it is dropped.
+/// A frame being left: kept emptied for `new_frame` when nothing else holds it (a closure over it
+/// would) or can find it (no weak handle: the collector's lists) and the collector isn't keeping
+/// it; else dropped. Its values go first, then its parent, as when it is dropped.
 fn pool(mut env: Env) {
-    if env.closures.get() != 0 || env.remembered.get() || env.queued.get() || Rc::weak_count(&env) != 0 {
+    if env.remembered.get() || env.queued.get() || Rc::weak_count(&env) != 0 {
         return;
     }
     let Some(f) = Rc::get_mut(&mut env) else { return };
@@ -774,6 +793,11 @@ impl Node {
     }
 }
 
+/// A value a walk doesn't go into (`Ref::target` gives `None`): it can't lead to a frame.
+fn leads_nowhere(v: &Value) -> bool {
+    !matches!(v, Value::List(_) | Value::Dict(_) | Value::Func(_) | Value::Error(_))
+}
+
 /// A reference a walk follows.
 enum Ref<'a> {
     Value(&'a Value),
@@ -833,6 +857,9 @@ struct Found {
     live: usize,
     /// What the strings, bytes and handles looked at weigh, in items (5.1).
     held: usize,
+    /// In a check at a scope exit, their addresses: the check that counts `held` marks them
+    /// counted (`COUNTED`), one that doesn't leaves them for the next.
+    counted: Vec<usize>,
 }
 
 /// A handle's weight in items: its object, in another process, could be big.
@@ -896,6 +923,7 @@ fn walk(seeds: &[Env], lazy: bool, mut budget: usize, max_nodes: usize) -> Optio
     let youngest = seeds.iter().map(|s| s.born.get()).max().unwrap_or(0);
     let checked = seeds.first().map_or(0, |s| Rc::as_ptr(s) as usize);
     let mut seen = HashSet::new();
+    let mut counted = Vec::new();
     // Found by address in that list while it is short, then through a map.
     let index = |nodes: &[Entry]| nodes.iter().enumerate().map(|(k, e)| (e.addr, k)).collect::<HashMap<usize, usize>>();
     let mut by_addr = (n >= 32).then(|| index(nodes));
@@ -921,8 +949,11 @@ fn walk(seeds: &[Env], lazy: bool, mut budget: usize, max_nodes: usize) -> Optio
                     if let Some((at, w)) = weight(v) {
                         // Once per walk, and in a check at a scope exit once until the next
                         // collection: a value many frames reach counts once.
-                        if seen.insert(at) && (!lazy || COUNTED.with(|c| c.borrow_mut().insert(at))) {
+                        if seen.insert(at) && (!lazy || !COUNTED.with(|c| c.borrow().contains(&at))) {
                             held += w;
+                            if lazy {
+                                counted.push(at);
+                            }
                         }
                     }
                 }
@@ -987,7 +1018,7 @@ fn walk(seeds: &[Env], lazy: bool, mut budget: usize, max_nodes: usize) -> Optio
             todo.extend_from_slice(&edges[a..b]);
         }
     }
-    let mut found = Found { dead: Vec::new(), frames: Vec::new(), work: 0, live: 0, held: 0 };
+    let mut found = Found { dead: Vec::new(), frames: Vec::new(), work: 0, live: 0, held: 0, counted };
     for (k, (e, &l)) in nodes.iter().zip(live.iter()).enumerate() {
         found.work += e.items;
         found.held += e.held;

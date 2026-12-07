@@ -1,0 +1,29 @@
+// requires: py
+// 5.1: a frame whose last closure over it trim lets go of is still walked when what is left in it
+// can lead to another frame: `c`, a closure over `g`'s frame. Both are found garbage and their
+// slots cleared together, so their objects go as one group does (last first), not each in turn
+// as the frame's own release would let them go (F1, then G through `c`, then F2).
+@py tools {
+    class Held:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            print("freed", self.name)
+    @export { Held }
+}
+@import { Held } from tools
+func g() {
+    let h = Held("G")
+    return func() => h
+}
+func f() {
+    let h1 = Held("F1")
+    let c = g()
+    let h2 = Held("F2")
+    let user = func() => [h1, c, h2]
+    return 1
+}
+print(f())
+// The releases go out with the next request, before it.
+@py { pass }
+print("after")

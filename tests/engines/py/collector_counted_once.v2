@@ -1,0 +1,54 @@
+// requires: py
+// 5.1: what a frame still held when it is left holds counts toward the next collection, each
+// value once; a garbage frame's values count for nothing, so a string a garbage frame held first
+// counts when a frame left still held holds it (here 100,000 items: 16 bytes an item), and the
+// collection comes at the next scope exit.
+@py tools {
+    class Held:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            print("freed", self.name)
+    def say(text):
+        print(text)
+    @export { Held, say }
+}
+@import { Held, say } from tools
+func cycle(h) {
+    let box = []
+    let k = func() => [box, h]
+    box.push(k)
+    box.push(k)
+    return k
+}
+// Garbage when left, found so by a walk (`a` holds a list) or without one (`a` holds the string).
+func garbage_walked(s) {
+    let a = [s]
+    let c = func() => a
+    return 0
+}
+func garbage_alone(s) {
+    let a = s
+    let c = func() => a
+    return 0
+}
+// Still held when left: the closure it returns holds the string.
+func keep(s) {
+    return func() => s
+}
+func tick() {
+}
+let g = cycle(Held("1"))
+g = null
+let s = "x" * 1600000
+garbage_walked(s)
+let k1 = keep(s)
+tick()
+say("after the walked frame")
+g = cycle(Held("2"))
+g = null
+let t = "y" * 3200000
+garbage_alone(t)
+let k2 = keep(t)
+tick()
+say("after the frame alone")

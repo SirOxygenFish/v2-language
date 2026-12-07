@@ -1,0 +1,169 @@
+// Milestone 6.4's paths do what the general ones do (DOCS 3.3, 3.6, 3.8; INTERNALS 5.6, 5.7,
+// 5.11, 5.12): builtins and methods called from compiled code, compiled callbacks of map, filter
+// and sort, named calls whose defaults are literals, sort without a key, frames a closure was
+// made over used again, and each call's record ending with its call.
+
+// A builtin from compiled code: by position, with its defaults, with a rest parameter.
+func builtins(xs) {
+    return [len(xs), str(xs[0]), round(2.675, 2), round(7.2), max(xs), min(3, 1, 2), abs(-4)]
+}
+print(builtins([7, 9, 8]))
+
+// Its errors: where the call is, the calls it went through, a hint; too many arguments, two of
+// them written as a number with a comma.
+func convert(t) {
+    return int(t)
+}
+func count_one() {
+    return len(1,500)
+}
+try {
+    convert("abc")
+} catch (e) {
+    print(e.type, e.message, e.line, e.trace)
+}
+try {
+    count_one()
+} catch (e) {
+    print(e.type, e.message, e.line)
+    print(e.hint)
+}
+
+// A method from compiled code: a dict's own function comes first, a value that isn't one doesn't.
+func methods(d, e) {
+    return [d.get("x"), e.get("a"), e.get("zz", 0), "a,b".split(","), [3, 1].map(func(x) => x + 1)]
+}
+print(methods({get: func(k) => "own " + k}, {get: 5, a: 1}))
+func no_such(xs) {
+    return xs.nope()
+}
+try {
+    no_such([1])
+} catch (e) {
+    print(e.type, e.line)
+}
+
+// Compiled callbacks of map, filter and sort; an error in one, and the frames it went through.
+func callbacks(xs) {
+    let kept = xs.filter(func(x) => x % 2 == 1)
+    xs.sort(key: func(x) => -x)
+    return [kept, xs.map(func(x) => x * 10), xs]
+}
+print(callbacks([1, 2, 3, 4]))
+func failing(xs) {
+    return xs.map(func(x) => 10 / x)
+}
+try {
+    failing([1, 0])
+} catch (e) {
+    print(e.type, e.line, e.trace)
+}
+
+// Named arguments, the rest taking defaults that are literals, or code run in the call's frame.
+func defaults(a, b = 2, c = "x", d = null, e = true, g = 1.5) {
+    return [a, b, c, d, e, g]
+}
+func computed(a, b = a * 2) {
+    return [a, b]
+}
+func named_calls() {
+    return [defaults(1, c: "y"), defaults(a: 0, g: 2.5), computed(a: 3), computed(4, b: 1)]
+}
+print(named_calls())
+
+// sort without a key: ints, strings (in code point order), and what the general path takes.
+let ints = [3, -1, 2, 2, 10]
+print(ints.sort(), ints)
+ints.sort(reverse: true)
+print(ints)
+let words = ["pear", "Fig", "apple", "é", "Z", ""]
+words.sort()
+print(words)
+words.sort(reverse: true)
+print(words)
+let empty = []
+empty.sort()
+let mixed = [2, 1.5, 3]
+mixed.sort()
+print(empty, mixed)
+try {
+    [1, "a"].sort()
+} catch (e) {
+    print(e.type)
+}
+try {
+    [2, 1].sort(reverse: 1)
+} catch (e) {
+    print(e.type)
+}
+
+// push, the commonest call: its items appended in order and null back, a list into itself, and
+// named arguments still the binder's.
+let ps = [1]
+print(ps.push(2, 3), ps.push(), ps)
+ps.push(ps)
+print(len(ps), len(ps[3]))
+try {
+    ps.push(items: 4)
+} catch (e) {
+    print(e.type, e.message)
+}
+
+// A frame a closure was made over, and nothing holds now, is used again; one a closure still
+// holds isn't.
+func make(i) {
+    let k = i
+    let ops = {add: func(a) => a + k}
+    return ops.add(1)
+}
+func keep(i) {
+    let k = i * 10
+    return func() => k
+}
+let kept = []
+for i in 0..4 {
+    kept.push(keep(i))
+    print(make(i))
+}
+print(kept.map(func(f) => f()))
+func counter() {
+    let c = 0
+    return func() {
+        c = c + 1
+        return c
+    }
+}
+let c1 = counter()
+let c2 = counter()
+print(c1(), c1(), c2(), c1())
+
+// Calls that returned leave no record: the trace has only the calls still running.
+func ok(n) {
+    return n
+}
+func bad(n) {
+    let a = ok(n) + ok(n + 1)
+    throw error("ValueError", f"bad ${a}")
+}
+func outer() {
+    let r = bad(1)
+    return r
+}
+try {
+    outer()
+} catch (e) {
+    print(e.message, e.trace)
+}
+
+// An int returned from a local and from a temporary, into a caller's register.
+func local_int(n) {
+    let r = n * 2
+    return r
+}
+func temp_int(n) {
+    return n * 3
+}
+func sum_ints(n) {
+    return local_int(n) + temp_int(n) + local_int(temp_int(n))
+}
+print(sum_ints(5))
