@@ -302,7 +302,7 @@ fn go_diagnostics(output: &str, body: &str, program: bool) -> Vec<(Place, String
         let l = line.strip_prefix("./").unwrap_or(line);
         let body_at = l.strip_prefix("__v2_body:").or_else(|| l.strip_prefix("main.go:").filter(|_| program)).and_then(at);
         if let Some((n, c, message)) = body_at {
-            let n = n.saturating_sub(1).max(1);
+            let n = n.saturating_sub(go::LINE_BASE).max(1);
             let text = body.lines().nth((n as usize).saturating_sub(1)).unwrap_or_default();
             let (severity, message) = match message.split_once(": ") {
                 Some((s @ ("error" | "fatal error" | "warning" | "note"), m)) => (s.to_string(), m.to_string()),
@@ -323,7 +323,13 @@ fn go_diagnostics(output: &str, body: &str, program: bool) -> Vec<(Place, String
 /// lines as `u<i>/body.go`, counted as the body's), or under its `# v2go/u<i>` header (cgo's
 /// generated files); other blocks' lines are left out, and lines that are no block's kept.
 fn go_view(output: &str, i: usize) -> (String, bool) {
-    let unit_of = |l: &str| -> Option<usize> { l.strip_prefix('u')?.split_once('/')?.0.parse().ok() };
+    // `u3/…`, or (Go before 1.22, which prints a `//line` name as it is) `__v2_body_3:…`.
+    let unit_of = |l: &str| -> Option<usize> {
+        match l.strip_prefix("__v2_body_") {
+            Some(rest) => rest.split_once(':')?.0.parse().ok(),
+            None => l.strip_prefix('u')?.split_once('/')?.0.parse().ok(),
+        }
+    };
     let mut mine = false;
     // The block the last header named, if a block's: `# v2go/u3`.
     let mut under: Option<usize> = None;
@@ -339,8 +345,9 @@ fn go_view(output: &str, i: usize) -> (String, bool) {
             Some(k) if k == i => {
                 mine = true;
                 let prefix = format!("u{i}/");
-                let rest = l.strip_prefix(&prefix);
-                let mapped = rest.and_then(|r| r.strip_prefix(&format!("__v2_body_{i}:")).or_else(|| r.strip_prefix("body.go:")).map(|r| format!("__v2_body:{r}")).or_else(|| r.strip_prefix("v2.go:").map(|r| format!("v2.go:{r}"))));
+                let rest = l.strip_prefix(&prefix).unwrap_or(l);
+                let body = rest.strip_prefix(&format!("__v2_body_{i}:")).or_else(|| l.strip_prefix(&prefix).and_then(|r| r.strip_prefix("body.go:")));
+                let mapped = body.map(|r| format!("__v2_body:{r}")).or_else(|| l.strip_prefix(&prefix).and_then(|r| r.strip_prefix("v2.go:")).map(|r| format!("v2.go:{r}")));
                 view.push_str(&mapped.unwrap_or_else(|| line.to_string()));
                 view.push('\n');
             }
@@ -1591,6 +1598,28 @@ mod tests {
         assert_eq!(char_col("const char* s = \"żó\"; nope", 26), 24);
         assert_eq!(char_col("abc", 2), 2);
         assert_eq!(char_col("abc", 99), 4);
+    }
+
+    #[test]
+    fn go_lines_of_old_and_new_go() {
+        // Go 1.27 prints a `//line` file name under its package folder, Go 1.21 as it is (6.3's
+        // CI); a line under another block's header, or naming another block's file, isn't this
+        // block's; the body's lines come back from `go::LINE_BASE` on.
+        for out in ["# v2go/u1\nu1/__v2_body_1:8:12: undefined: x\n", "# v2go/u1\n__v2_body_1:8:12: undefined: x\n", "__v2_body_1:8:12: undefined: x\n"] {
+            let (view, mine) = go_view(out, 1);
+            assert!(mine, "{out}");
+            assert_eq!(view, "__v2_body:8:12: undefined: x\n");
+            assert!(!go_view(out, 0).1, "{out}");
+            let d = go_diagnostics(&view, "a\nb\n    return x + y\n", false);
+            assert!(matches!(d[0].0, Place::Body(3, Some(12))), "{out}");
+            assert_eq!(d[0].2, "undefined: x");
+        }
+        // cgo's gcc lines for a block's preamble, and lines under its header.
+        let (view, mine) = go_view("# v2go/u2\ncgo: \ngcc errors for preamble:\nu2/body.go:6:11: fatal error: x.h: No such file\n    6 | // #include <x.h>\n      |           ^~~\n", 2);
+        assert!(mine);
+        let d = go_diagnostics(&view, "// #include <x.h>\n", false);
+        assert_eq!(d.len(), 1, "{:?}", d.iter().map(|x| &x.2).collect::<Vec<_>>());
+        assert!(matches!(d[0].0, Place::Body(1, _)) && d[0].1 == "fatal error" && d[0].2 == "x.h: No such file");
     }
 
     #[test]

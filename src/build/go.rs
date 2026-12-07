@@ -861,11 +861,17 @@ fn without_package(body: &str) -> String {
     }
 }
 
-/// Unit `i` of the run's Go library: its package's two files. An empty line follows the `//line`
-/// directive: comments with none between them are one group, and a body that starts with a cgo
-/// preamble would take the directive into it; Go then counts the body from line 2 (15.7).
+/// The line the `//line` directive gives the empty line after it; the body's line k is reported
+/// as `LINE_BASE + k`, which every mapping takes back (15.4, 15.7). A cgo preamble the body
+/// starts with must not join the directive's comment group: Go 1.27 groups comments by their
+/// real lines (the empty line parts them), Go 1.21 by the directive's (a jump past the
+/// directive's own line parts them).
+pub const LINE_BASE: u32 = 5;
+
+/// Unit `i` of the run's Go library: its package's two files, the body behind a `//line`
+/// directive and an empty line (`LINE_BASE`).
 pub fn unit(i: usize, body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Unit {
-    let body_file = format!("package u{i}\n\n//line __v2_body_{i}:1:1\n\n{}", without_package(body));
+    let body_file = format!("package u{i}\n\n//line __v2_body_{i}:{LINE_BASE}:1\n\n{}", without_package(body));
     let mut cbs = Vec::new();
     let mut tail = String::new();
     let mut import_spans = Vec::new();
@@ -892,7 +898,7 @@ pub fn unit(i: usize, body: &str, exports: &[(&str, &Sig)], imports: &[&str]) ->
 /// its own so a block's declarations can't shadow what it uses; the C that calls into V2 (the
 /// host API, each callback's trampoline); and SIGPIPE.
 pub fn rt(trampolines: &str, callbacks: &str) -> String {
-    RT.replace("TRAMPOLINES\n", trampolines).replace("CALLBACKS\n", callbacks)
+    RT.replace("TRAMPOLINES\n", trampolines).replace("CALLBACKS\n", callbacks).replace("LINE_BASE", &LINE_BASE.to_string())
 }
 
 const RT: &str = r#"package rt
@@ -1041,7 +1047,7 @@ func Fail(e unsafe.Pointer, err error, i int) {
 }
 
 // Catch, deferred by every shim, turns a panic on the calling goroutine into the error slot, at
-// the innermost line of block i's body; Go counts the body from line 2 (15.4).
+// the innermost line of block i's body, which Go counts from LINE_BASE + 1 (15.4).
 func Catch(e unsafe.Pointer, i int) {
 	x := recover()
 	if x == nil {
@@ -1054,7 +1060,7 @@ func Catch(e unsafe.Pointer, i int) {
 	for {
 		f, more := frames.Next()
 		if strings.HasSuffix(f.File, file) && (len(f.File) == len(file) || f.File[len(f.File)-len(file)-1] == '/') {
-			line = f.Line - 1
+			line = f.Line - LINE_BASE
 			break
 		}
 		if !more {
@@ -1134,14 +1140,14 @@ pub fn requires(body: &str) -> Result<Vec<String>, (u32, String)> {
     Ok(out)
 }
 
-/// Program mode (15.5): `main.go` = `package main`, then the body behind `//line __v2_body:1:1`
-/// and an empty line, as a library's unit (Go counts the body from line 2); a body without
+/// Program mode (15.5): `main.go` = `package main`, then the body behind `//line __v2_body:…` and
+/// an empty line, as a library's unit (`LINE_BASE`); a body without
 /// `func main` keeps its imports at the top and the rest goes inside `func main() { … }`, its
 /// lines re-synced by a second `//line`.
 pub fn program(body: &str, has_main: bool) -> String {
     let body = without_package(body);
     if has_main {
-        return format!("package main\n\n//line __v2_body:1:1\n\n{body}\n");
+        return format!("package main\n\n//line __v2_body:{LINE_BASE}:1\n\n{body}\n");
     }
     // The leading import declarations: `import "x"`, `import f "x"`, `import ( … )`.
     let toks = tokenize(&body);
@@ -1163,7 +1169,7 @@ pub fn program(body: &str, has_main: bool) -> String {
     let lines: Vec<&str> = body.split('\n').collect();
     let (imports, rest) = lines.split_at((last_line as usize).min(lines.len()));
     let imports = if imports.is_empty() { String::new() } else { format!("{}\n", imports.join("\n")) };
-    format!("package main\n\n//line __v2_body:1:1\n\n{imports}func main() {{\n//line __v2_body:{}:1\n\n{}\n}}\n", last_line + 1, rest.join("\n"))
+    format!("package main\n\n//line __v2_body:{LINE_BASE}:1\n\n{imports}func main() {{\n//line __v2_body:{}:1\n\n{}\n}}\n", last_line + LINE_BASE, rest.join("\n"))
 }
 
 #[cfg(test)]
@@ -1251,7 +1257,8 @@ mod tests {
         assert_eq!(u.callbacks, "func Cb0_0(f unsafe.Pointer, a0 int64, a1 bool) int64 {\n\treturn int64(C.__v2_cb_0_0(f, C.int64_t(a0), cbool(a1)))\n}\n");
         assert!(rt(&u.trampolines, &u.callbacks).contains("static int64_t __v2_cb_0_0(") && rt(&u.trampolines, &u.callbacks).contains("func Cb0_0("));
         // An empty line after the directive keeps it out of a cgo preamble the body starts with.
-        assert!(u.body.starts_with("package u0\n\n//line __v2_body_0:1:1\n\ntype ("));
+        assert!(u.body.starts_with("package u0\n\n//line __v2_body_0:5:1\n\ntype ("));
+        assert!(rt("", "").contains("line = f.Line - 5\n"));
         assert!(main_go(&[(0, 1), (3, 2)]).contains("//export __v2x_3_1\nfunc __v2x_3_1(a, r, e unsafe.Pointer) { __v2u3.V2__x1(a, r, e) }"));
     }
 
@@ -1293,10 +1300,10 @@ mod tests {
 
     #[test]
     fn programs_keep_their_imports_first() {
-        assert_eq!(program("package main\nfunc main() {}\n", true), "package main\n\n//line __v2_body:1:1\n\n\nfunc main() {}\n\n");
+        assert_eq!(program("package main\nfunc main() {}\n", true), "package main\n\n//line __v2_body:5:1\n\n\nfunc main() {}\n\n");
         let g = program("import (\n\t\"fmt\"\n)\nimport s \"strings\"\nfmt.Println(s.ToUpper(\"x\"))", false);
-        assert_eq!(g, "package main\n\n//line __v2_body:1:1\n\nimport (\n\t\"fmt\"\n)\nimport s \"strings\"\nfunc main() {\n//line __v2_body:5:1\n\nfmt.Println(s.ToUpper(\"x\"))\n}\n");
-        assert_eq!(program("x := 1\n_ = x", false), "package main\n\n//line __v2_body:1:1\n\nfunc main() {\n//line __v2_body:1:1\n\nx := 1\n_ = x\n}\n");
+        assert_eq!(g, "package main\n\n//line __v2_body:5:1\n\nimport (\n\t\"fmt\"\n)\nimport s \"strings\"\nfunc main() {\n//line __v2_body:9:1\n\nfmt.Println(s.ToUpper(\"x\"))\n}\n");
+        assert_eq!(program("x := 1\n_ = x", false), "package main\n\n//line __v2_body:5:1\n\nfunc main() {\n//line __v2_body:5:1\n\nx := 1\n_ = x\n}\n");
         assert_eq!(requires("// require: github.com/google/uuid v1.6.0\n").unwrap(), ["github.com/google/uuid v1.6.0"]);
         assert_eq!(requires("\n// require: uuid\n").unwrap_err().0, 2);
     }
