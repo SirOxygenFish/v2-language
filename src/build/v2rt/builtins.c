@@ -1,6 +1,10 @@
 /* Output, the run itself and the builtins (INTERNALS 5.10, 6.5). */
 #include "v2rt.h"
 
+#ifdef __COSMOPOLITAN__
+#include <cosmo.h>
+#endif
+
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -9,7 +13,9 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -126,7 +132,7 @@ static int out_raise(int e) {
     pthread_mutex_lock(&out_mu);
     out_len = 0;
     pthread_mutex_unlock(&out_mu);
-    return v2_fail("IOError", "cannot write to stdout: %s", strerror(e));
+    return v2_fail("IOError", "cannot write to stdout: %s", v2_strerror(e));
 }
 
 int v2_out(const char *p, size_t n) {
@@ -229,7 +235,7 @@ static void end_output(void) {
         end_lost = 1;
         v2_start_line();
         char msg[256];
-        int n = snprintf(msg, sizeof msg, "v2: cannot write to stdout: %s\n", strerror(e));
+        int n = snprintf(msg, sizeof msg, "v2: cannot write to stdout: %s\n", v2_strerror(e));
         v2_report_text(msg, (size_t)n);
     }
 }
@@ -401,7 +407,21 @@ static int run_entry(void) {
 char *v2_stack_base;
 size_t v2_stack_limit, v2_stack_size;
 
+/* The stop signals (6.5): only the program's thread takes them, as only v2's interpreter thread
+ * does, so a program can't run on past one while another thread handles it (exec's program just
+ * killed, say). */
+static void stop_signals(int how) {
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGINT);
+    sigaddset(&set, SIGTERM);
+    sigaddset(&set, SIGHUP);
+    sigaddset(&set, SIGQUIT);
+    pthread_sigmask(how, &set, NULL);
+}
+
 static void *thread_main(void *code) {
+    stop_signals(SIG_UNBLOCK);
     /* the frame's own address: a local's may be elsewhere (ASan's fake stacks) */
     v2_stack_base = __builtin_frame_address(0);
     *(int *)code = run_entry();
@@ -410,8 +430,6 @@ static void *thread_main(void *code) {
 
 /* Ctrl+C and the other stops (6.5): what was printed and held goes out, nothing else is
  * printed, and the program ends by the signal, which a shell shows as 128 + its number. */
-void v2_echo_restore(void);
-
 extern volatile pid_t v2_exec_group;
 
 static double since(const struct timespec *t0) {
@@ -422,8 +440,38 @@ static double since(const struct timespec *t0) {
 
 void v2_kill_session(pid_t sid);
 
+/* The settings of stdin, stdout and stderr that were terminals when the program started, which
+ * the stop path puts back (6.5). */
+static struct termios term_saved[3];
+static int term_has[3];
+int v2_echo_is_off(void);
+
+/* On the stop path, after the output (6.5): the terminal gets the settings it started with (echo
+ * that input(echo: false) turned off), when stdout is one or the program changed it, and the
+ * cursor is shown on stdout and stderr where they are the foreground terminal (once for one
+ * device). */
+static void restore_terminal(void) {
+    if (!isatty(1) && !v2_echo_is_off()) return;
+    signal(SIGTTOU, SIG_IGN);
+    for (int fd = 0; fd < 3; fd++)
+        if (term_has[fd] && tcgetpgrp(fd) == getpgrp()) tcsetattr(fd, TCSANOW, &term_saved[fd]);
+    struct stat shown;
+    int any = 0;
+    for (int fd = 1; fd < 3; fd++) {
+        struct stat st;
+        int dev = fstat(fd, &st) == 0;
+        if (!isatty(fd) || tcgetpgrp(fd) != getpgrp()) continue;
+        if (any && dev && st.st_dev == shown.st_dev && st.st_ino == shown.st_ino) continue;
+        ssize_t w = write(fd, "\x1b[?25h", 6);
+        (void)w;
+        if (dev) {
+            shown = st;
+            any = 1;
+        }
+    }
+}
+
 static void stop(int sig) {
-    v2_echo_restore();
     /* A program exec runs goes with V2, its whole session. */
     pid_t g = v2_exec_group;
     if (g > 0) {
@@ -454,7 +502,18 @@ static void stop(int sig) {
         }
         out_len = 0;
     }
+    restore_terminal();
+    /* Ended by the signal itself, which a shell shows as 128 + its number; SIGQUIT without a
+     * core file. */
+    if (sig == SIGQUIT) {
+        struct rlimit none = {0, 0};
+        setrlimit(RLIMIT_CORE, &none);
+    }
     signal(sig, SIG_DFL);
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, sig);
+    pthread_sigmask(SIG_UNBLOCK, &set, NULL);
     raise(sig);
 }
 
@@ -463,6 +522,7 @@ int v2_main(int argc, char **argv, const Program *p) {
      * runtime makes it, so no file the program opens takes its number. */
     for (int fd = 0; fd < 3; fd++)
         if (fcntl(fd, F_GETFD) == -1 && errno == EBADF && open("/dev/null", O_RDWR) != fd) break;
+    for (int fd = 0; fd < 3; fd++) term_has[fd] = isatty(fd) && tcgetattr(fd, &term_saved[fd]) == 0;
     v2_prog = p;
     last_flush = now();
     g_argc = argc;
@@ -498,6 +558,7 @@ int v2_main(int argc, char **argv, const Program *p) {
     pthread_attr_init(&attr);
     size_t sizes[] = {(size_t)256 << 20, (size_t)64 << 20, (size_t)16 << 20};
     int started = 0;
+    stop_signals(SIG_BLOCK);
     for (int i = 0; i < 3 && !started; i++) {
         v2_stack_size = sizes[i];
         v2_stack_limit = sizes[i] / 8 * 7;
@@ -567,7 +628,7 @@ int v2b_print(V *a, int site, V *out) {
     else r = v2_out(b.p, b.len);
     free(b.p);
     if (r) return 1;
-    if (e) return v2_fail("IOError", "cannot write to stderr: %s", strerror(e));
+    if (e) return v2_fail("IOError", "cannot write to stderr: %s", v2_strerror(e));
     *out = V2_NULLV;
     return 0;
 }
@@ -1048,7 +1109,19 @@ int v2b_to_v2(V *a, int site, V *out) {
 Str *v2_script_dir_of(int site) {
     if (!exe_dir) {
         char path[4096];
+#ifdef __COSMOPOLITAN__
+        /* An APE may run through Cosmopolitan's loader, which /proc/self/exe would name. */
+        ssize_t n = -1;
+        const char *exe = GetProgramExecutableName();
+        char *real = exe ? realpath(exe, NULL) : NULL;
+        if (real && strlen(real) < sizeof path) {
+            n = (ssize_t)strlen(real);
+            memcpy(path, real, (size_t)n);
+        }
+        free(real);
+#else
         ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
+#endif
         if (n <= 0) {
             const char *p = g_argv[0];
             n = (ssize_t)strlen(p);

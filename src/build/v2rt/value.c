@@ -1,6 +1,8 @@
 /* Values: memory, strings, bytes, lists, dicts and their canonical text (INTERNALS 5.1, 5.10). */
 #include "v2rt.h"
 
+#include <errno.h>
+
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -835,4 +837,11 @@ int v2_str_of(V *v, int site, V *out) {
     v2_rel(v);
     *out = v2_str(v2_buf_take(&b));
     return 0;
+}
+
+/* The OS's text for errno `e` as V2 prints it: glibc's (Rust's io::Error), whichever C library
+ * built the program (Cosmopolitan's differ: "Arg list too long"). */
+const char *v2_strerror(int e) {
+#include "errnos.h"
+    return strerror(e);
 }

@@ -320,6 +320,7 @@ Str *v2_buf_take(Buf *b);
 
 void v2_float_text(Buf *b, double x);
 int v2_shortest(double x, char *digits, int *e10, int even);
+const char *v2_strerror(int e); /* glibc's text, as V2 prints it */
 void v2_quoted(Buf *b, const char *s, size_t n);
 int v2_repr(Buf *b, V v, int depth, int site); /* str() of a value inside a container; borrows */
 int v2_str_of(V *v, int site, V *out);         /* str(v) */

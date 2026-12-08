@@ -33,7 +33,7 @@ extern char **environ;
 static const char *os_msg(int e) {
     if (e == NUL_ERR) return "file name contained an unexpected NUL byte";
     if (e == TREE_ERR) return "failed to create whole tree";
-    return strerror(e);
+    return v2_strerror(e);
 }
 
 /* The 1 GiB the most a read takes (5.10); debug builds of v2 take V2_TEST_MAX_READ. */
@@ -135,11 +135,25 @@ static void shell_word(Buf *b, const char *s, size_t n) {
 /* -- the OS, as Rust's std::fs calls it --------------------------------------------------------- */
 
 /* A NUL-terminated copy of p, or NUL_ERR when p holds a NUL (Rust refuses such a path). */
+/* p as the OS is given it: a NUL-terminated copy. Cosmopolitan (--ape) reads `/zip` and
+ * `/zip/…` as the program's own embedded zip, so there they are written `/./zip…`, the file
+ * system's. */
+char *v2_os_path(const char *p, size_t n) {
+#ifdef __COSMOPOLITAN__
+    int zip = n >= 4 && !memcmp(p, "/zip", 4) && (n == 4 || p[4] == '/');
+#else
+    int zip = 0;
+#endif
+    char *z = v2_alloc(n + 3);
+    if (zip) memcpy(z, "/.", 2);
+    memcpy(z + (zip ? 2 : 0), p, n);
+    z[n + (zip ? 2 : 0)] = 0;
+    return z;
+}
+
 static int zpath(const char *p, size_t n, char **z) {
     if (memchr(p, 0, n)) return NUL_ERR;
-    *z = v2_alloc(n + 1);
-    memcpy(*z, p, n);
-    (*z)[n] = 0;
+    *z = v2_os_path(p, n);
     return 0;
 }
 
@@ -1025,7 +1039,7 @@ int v2b_write_file(V *a, int site, V *out) {
     if ((n == 11 && !memcmp(p, "/dev/stderr", 11)) || (n == 9 && !memcmp(p, "/dev/fd/2", 9)) ||
         (n == 15 && !memcmp(p, "/proc/self/fd/2", 15))) {
         int e = v2_errout(data, dn);
-        if (e) return v2_fail("IOError", "cannot write to stderr: %s", strerror(e));
+        if (e) return v2_fail("IOError", "cannot write to stderr: %s", v2_strerror(e));
         *out = V2_NULLV;
         return 0;
     }

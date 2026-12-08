@@ -8,8 +8,15 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
+#include <dirent.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
+#ifdef __COSMOPOLITAN__
+#include <cosmo.h>
+#define ON_LINUX IsLinux()
+#else
+#define ON_LINUX 1
+#endif
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -34,9 +41,26 @@ static size_t read_cap(void) {
     return (size_t)1 << 30;
 }
 
+char *v2_os_path(const char *p, size_t n);
+
+/* stat and access of a path as the OS is given it (v2_os_path: Cosmopolitan's `/zip`). */
+static int os_stat(const char *p, struct stat *st) {
+    char *z = v2_os_path(p, strlen(p));
+    int r = stat(z, st);
+    free(z);
+    return r;
+}
+
+static int os_access(const char *p, int mode) {
+    char *z = v2_os_path(p, strlen(p));
+    int r = access(z, mode);
+    free(z);
+    return r;
+}
+
 static int is_regular(const char *p) {
     struct stat st;
-    return stat(p, &st) == 0 && S_ISREG(st.st_mode);
+    return os_stat(p, &st) == 0 && S_ISREG(st.st_mode);
 }
 
 static int has_sep(const char *s, size_t n) { return memchr(s, '/', n) || memchr(s, '\\', n); }
@@ -64,7 +88,7 @@ static int first_program(const char *name, size_t n, const char *path, const cha
             v2_buf_add(&p, d, dn);
             if (p.p[p.len - 1] != '/') v2_buf_add(&p, "/", 1);
             v2_buf_add(&p, name, n);
-            if (is_regular(p.p) && access(p.p, X_OK) == 0) {
+            if (is_regular(p.p) && os_access(p.p, X_OK) == 0) {
                 *out = p;
                 return 1;
             }
@@ -151,7 +175,7 @@ static int script_call(const char *name, size_t n, Buf *call, Buf *ext) {
  * alone). */
 static int unmarked_hint(const char *file, const char *shown, size_t sn, int bare, Buf *h) {
     struct stat st;
-    if (stat(file, &st) || !S_ISREG(st.st_mode) || (st.st_mode & 0111)) return 0;
+    if (os_stat(file, &st) || !S_ISREG(st.st_mode) || (st.st_mode & 0111)) return 0;
     Buf word = {0};
     int plain = 1;
     for (size_t i = 0; i < sn; i++) {
@@ -231,6 +255,54 @@ static int is_space(uint32_t c) {
 
 /* Every process of the session `sid` killed: one that only left the group is still in it. With
  * raw calls only, as the stop path runs it in a signal handler. */
+#ifdef __COSMOPOLITAN__
+/* Cosmopolitan (--ape): no raw getdents, so /proc is read with readdir, only where it is Linux's,
+ * and never in a signal handler: the stop path asks the sweeper thread (`v2_kill_session`). */
+static void kill_session_proc(pid_t sid);
+static int sweep_pipe[2] = {-1, -1};
+static volatile sig_atomic_t sweep_done;
+static volatile pid_t sweep_sid;
+
+static void *sweeper(void *arg) {
+    (void)arg;
+    for (;;) {
+        char c;
+        ssize_t n = read(sweep_pipe[0], &c, 1);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return NULL;
+        kill_session_proc(sweep_sid);
+        sweep_done = 1;
+    }
+}
+
+/* From the stop handler: the sweeper kills the session's processes that left the group; at most
+ * 300 ms are given to it (it may wait on a lock the stopped thread holds). */
+void v2_kill_session(pid_t sid) {
+    if (sweep_pipe[1] < 0) return;
+    sweep_sid = sid;
+    sweep_done = 0;
+    char c = 1;
+    if (write(sweep_pipe[1], &c, 1) != 1) return;
+    for (int i = 0; i < 30 && !sweep_done; i++) {
+        struct timespec ts = {0, 10 * 1000 * 1000};
+        nanosleep(&ts, NULL);
+    }
+}
+
+static void kill_session_proc(pid_t sid) {
+    if (!IsLinux()) return;
+    DIR *d = opendir("/proc");
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        char *end;
+        long p = strtol(e->d_name, &end, 10);
+        if (*end || p <= 0) continue;
+        if (getsid((pid_t)p) == sid) kill((pid_t)p, SIGKILL);
+    }
+    closedir(d);
+}
+#else
 void v2_kill_session(pid_t sid) {
     int fd = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return;
@@ -259,9 +331,12 @@ void v2_kill_session(pid_t sid) {
     close(fd);
 }
 
+static void kill_session_proc(pid_t sid) { v2_kill_session(sid); }
+#endif
+
 static void kill_tree(pid_t pid) {
     if (kill(-pid, SIGKILL) == -1 && errno == ESRCH) kill(pid, SIGKILL);
-    v2_kill_session(pid);
+    kill_session_proc(pid);
 }
 
 typedef struct Reader {
@@ -373,17 +448,64 @@ typedef struct Ran {
     Buf out, err;
 } Ran;
 
+/* The environment the child gets: a Python program writes UTF-8 to the pipe unless the user
+ * chose otherwise. Unchanged, it is V2's own, as it is; with PYTHONIOENCODING added, it is made
+ * as Rust's Command makes a changed one: each name once (its last value), by name in byte order. */
+static int by_name(const void *a, const void *b) {
+    const char *x = *(const char *const *)a, *y = *(const char *const *)b;
+    size_t xn = strchr(x + 1, '=') - x, yn = strchr(y + 1, '=') - y;
+    int c = memcmp(x, y, xn < yn ? xn : yn);
+    return c ? c : (xn > yn) - (xn < yn);
+}
+
+static char **child_env(void) {
+    size_t ne = 0;
+    while (environ && environ[ne]) ne++;
+    char **envp = v2_alloc((ne + 2) * sizeof(char *));
+    if (getenv("PYTHONIOENCODING")) {
+        memcpy(envp, environ, ne * sizeof(char *));
+        envp[ne] = NULL;
+        return envp;
+    }
+    size_t k = 0;
+    /* each name's last entry, in environ order (entries without a name and `=` are left out) */
+    for (size_t i = 0; i < ne; i++) {
+        const char *e = environ[i];
+        const char *eq = e[0] ? strchr(e + 1, '=') : NULL;
+        if (!eq) continue;
+        size_t len = (size_t)(eq - e);
+        int later = 0;
+        for (size_t j = i + 1; j < ne && !later; j++) {
+            const char *f = environ[j];
+            const char *fq = f[0] ? strchr(f + 1, '=') : NULL;
+            later = fq && (size_t)(fq - f) == len && !memcmp(e, f, len);
+        }
+        if (!later) envp[k++] = (char *)e;
+    }
+    envp[k++] = "PYTHONIOENCODING=utf-8";
+    qsort(envp, k, sizeof *envp, by_name);
+    envp[k] = NULL;
+    return envp;
+}
+
 /* Run the program at `path` with `argv` (argv[0] the name as written); 0, or the errno that kept
  * it from starting. */
 static int run(const char *path, char **argv, const char *input, size_t in_len, int has_input, Ran *r) {
     /* The environment the child gets: a Python program writes UTF-8 to the pipe unless the user
      * chose otherwise. */
-    size_t ne = 0;
-    while (environ && environ[ne]) ne++;
-    char **envp = v2_alloc((ne + 2) * sizeof(char *));
-    memcpy(envp, environ, ne * sizeof(char *));
-    if (!getenv("PYTHONIOENCODING")) envp[ne++] = "PYTHONIOENCODING=utf-8";
-    envp[ne] = NULL;
+    char **envp = child_env();
+    char *os = v2_os_path(path, strlen(path));
+#ifdef __COSMOPOLITAN__
+    if (sweep_pipe[0] < 0 && pipe2(sweep_pipe, O_CLOEXEC) == 0) {
+        pthread_t t;
+        if (start_thread(&t, sweeper, NULL) == 0) pthread_detach(t);
+        else {
+            close(sweep_pipe[0]);
+            close(sweep_pipe[1]);
+            sweep_pipe[0] = sweep_pipe[1] = -1;
+        }
+    }
+#endif
     int in[2] = {-1, -1}, out[2], err[2], rep[2];
     if (has_input) {
         if (pipe2(in, O_CLOEXEC)) return errno;
@@ -394,6 +516,7 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
     if (pipe2(out, O_CLOEXEC) || pipe2(err, O_CLOEXEC) || pipe2(rep, O_CLOEXEC)) {
         int e = errno;
         free(envp);
+        free(os);
         return e;
     }
     pid_t host = getpid();
@@ -401,6 +524,7 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
     if (pid < 0) {
         int e = errno;
         free(envp);
+        free(os);
         return e;
     }
     if (pid == 0) {
@@ -414,19 +538,19 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
             sigset_t none;
             sigemptyset(&none);
             sigprocmask(SIG_SETMASK, &none, NULL);
-            if (setsid() == -1) e = errno;
+            if (setsid() == -1 && ON_LINUX) e = errno;
         }
         if (!e) {
             /* V2 ignores SIGXFSZ; the programs it starts behave as they would anywhere. */
             signal(SIGXFSZ, SIG_DFL);
-            if (prctl(PR_SET_PDEATHSIG, SIGKILL) == -1) e = errno;
+            if (ON_LINUX && prctl(PR_SET_PDEATHSIG, SIGKILL) == -1) e = errno;
             else if (getppid() != host) _exit(1);
         }
         /* The stop signals V2 catches are the default again after exec; those ignored when V2
          * started stay ignored. */
         if (!e) {
             environ = envp;
-            execvp(path, argv);
+            execvp(os, argv);
             e = errno;
         }
         ssize_t w = write(rep[1], &e, sizeof e);
@@ -434,6 +558,7 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
         _exit(1);
     }
     free(envp);
+    free(os);
     close(in[0]);
     close(out[1]);
     close(err[1]);
@@ -472,6 +597,17 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
     if (!ok_o) reader(&ro);
     int ok_e = start_thread(&te, reader, &re) == 0;
     if (!ok_e) reader(&re);
+    int status = 0;
+#ifdef __COSMOPOLITAN__
+    /* No waitid: reaped at once, then the rest of its group and session killed (their numbers
+     * free again only once the last of them is gone). */
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    kill_tree(pid);
+    if (ok_o) pthread_join(to, NULL);
+    if (ok_e) pthread_join(te, NULL);
+#else
+    /* Waited for unreaped, so its group's number isn't reused while the group is killed. */
     siginfo_t info;
     while (waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT) < 0 && errno == EINTR) {
     }
@@ -479,9 +615,9 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
     if (ok_o) pthread_join(to, NULL);
     if (ok_e) pthread_join(te, NULL);
     kill_tree(pid);
-    int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
+#endif
     v2_exec_group = 0;
     r->has_code = 1;
     if (WIFSIGNALED(status)) r->signal = WTERMSIG(status);
@@ -603,7 +739,7 @@ int v2b_exec(V *a, int site, V *out) {
             Buf p = {0};
             v2_joined_path(&p, cwd, name->p, name->len);
             struct stat st;
-            int there = stat(p.p, &st) == 0;
+            int there = os_stat(p.p, &st) == 0;
             if (there && S_ISDIR(st.st_mode)) {
                 v2_buf_fmt(&msg, "exec: cannot start '%s': it is a folder, not a program", name->p);
                 r = io_hint(&msg, NULL);
@@ -675,7 +811,7 @@ int v2b_exec(V *a, int site, V *out) {
         free(child_argv);
         if (e) {
             Buf msg = {0}, h = {0};
-            v2_buf_fmt(&msg, "exec: cannot start '%s': %s", name->p, strerror(e));
+            v2_buf_fmt(&msg, "exec: cannot start '%s': %s", name->p, v2_strerror(e));
             if (e == E2BIG) v2_buf_str(&h, "pass the data another way: as input (one per line), in a file, or a part at a time");
             else if (!unmarked_hint(path0, name->p, name->len, 0, &h) && is_regular(path0)) {
                 Buf call2 = {0}, ext = {0};

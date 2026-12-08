@@ -90,10 +90,9 @@ const char *v2_code_page_way(void) {
 static struct termios echo_saved;
 static volatile sig_atomic_t echo_off;
 
-/* On the stop path (6.5): echo back on. */
-void v2_echo_restore(void) {
-    if (echo_off) tcsetattr(0, TCSANOW, &echo_saved);
-}
+/* Whether input(echo: false) has the terminal's echo off: the stop path then puts the terminal
+ * back whatever stdout is (6.5). */
+int v2_echo_is_off(void) { return echo_off; }
 
 static int background(void) {
     pid_t job = tcgetpgrp(0);
@@ -205,7 +204,7 @@ int v2b_input(V *a, int site, V *out) {
     }
     if (err) {
         free(line.p);
-        return v2_fail("IOError", "cannot read from stdin: %s", strerror(err));
+        return v2_fail("IOError", "cannot read from stdin: %s", v2_strerror(err));
     }
     if (!got) {
         free(line.p);

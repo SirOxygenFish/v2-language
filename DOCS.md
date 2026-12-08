@@ -2568,7 +2568,15 @@ It needs a C compiler: the one compiled blocks use (`cc`, else `gcc` or `clang`,
 `[engines.c]` in v2.toml, [11.1](#11-compiled-blocks)). `v2 build --ape app.v2` writes `app.com`
 instead, an Actually Portable Executable: one file that runs on Linux, macOS, Windows and the BSDs,
 on 64-bit Intel/AMD and ARM. It needs Cosmopolitan's `cosmocc` on PATH
-([cosmo.zip](https://cosmo.zip)). I test it on Linux only.
+([cosmo.zip](https://cosmo.zip)). I test it on Linux only. A shell runs it (`./app.com`); a
+program that starts it without a shell, as Python's `subprocess` does, gets "Exec format error",
+and needs `sh ./app.com` instead, or the file made a plain program of this system once with
+`./app.com --assimilate` (so that word can't be its first argument). The first run puts
+Cosmopolitan's small loader in `~/.ape-1.10`. Its math comes from Cosmopolitan's C library: a float
+`**` can differ from `v2 app.v2`'s in its last digit, rarely (`10.0 ** 126.0` is
+`1.0000000000000001e126`). Cosmopolitan also decides three small things: `exec` of a file this system can't run (a broken or
+foreign binary) gives code 127 and its `ape error: …` instead of a shell's 126, `~name` in a path
+counts as a user only for the users in `/etc/passwd`, and `getenv("_")` is `null`.
 
 A built program is plain V2. What needs another language's runtime can't be built: blocks of any
 engine, compiled ones included, `@import` and `@export`, `extern`, `define_engine` and
@@ -2581,7 +2589,9 @@ app.v2:4:1: v2 build can't build a @py block: run the script with v2 app.v2
 A built program reads no `v2.toml`. `v2 build` itself exits 0 when it built the program, 1 for a
 syntax error or something it can't build, 2 for a usage or configuration error, 3 when it finds no
 C compiler (or no `cosmocc` for `--ape`), and 101 when the C compiler refuses the code V2 made from
-your program: that is a bug in V2 (the compiler's messages are shown), so please report it.
+your program: that is a bug in V2 (the compiler's messages are shown), so please report it. A C
+compiler that runs out of memory on a very big script is no bug (exit 1): split the script into
+files.
 
 ---
 

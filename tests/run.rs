@@ -342,7 +342,9 @@ fn run_test(path: &Path, engines: &Engines) -> Outcome {
     });
     if let Some(out) = &built {
         let mut cmd = v2_command(&home.0);
-        cmd.args(["build", &name]).env("V2_TEST_BUILD_OUT", out).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // `V2_TEST_BUILD=ape`: built with --ape, an Actually Portable Executable (8.4).
+        let ape = std::env::var_os("V2_TEST_BUILD").is_some_and(|v| v == "ape");
+        cmd.arg("build").args(ape.then_some("--ape")).arg(&name).env("V2_TEST_BUILD_OUT", out).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => return Outcome::Fail(format!("cannot start v2 build: {e}")),
@@ -359,13 +361,19 @@ fn run_test(path: &Path, engines: &Engines) -> Outcome {
             }
             // V2's own problems with the program (a SyntaxError, a bad v2.toml) are the build's
             // to report, as a run reports them; the build's own failures fail the test.
-            if stderr.contains("internal error") || stderr.contains("doesn't build") || stderr.contains("v2 build needs") {
+            if stderr.contains("internal error") || stderr.contains("doesn't build") || stderr.contains("v2 build needs") || stderr.contains("v2 build --ape needs") {
                 return Outcome::Fail(format!("v2 build failed ({:?}):\n{stderr}", output.status.code()));
             }
             return judge(&header, expected_out, output);
         }
     }
     let mut cmd = match &built {
+        // An APE starts as a shell starts it: execve alone refuses it (DOCS 15.1).
+        Some(out) if std::env::var_os("V2_TEST_BUILD").is_some_and(|v| v == "ape") => {
+            let mut cmd = program_command(Path::new("/bin/sh"), &home.0);
+            cmd.arg(out);
+            cmd
+        }
         Some(out) => program_command(out, &home.0),
         None => {
             let mut cmd = v2_command(&home.0);
@@ -378,11 +386,9 @@ fn run_test(path: &Path, engines: &Engines) -> Outcome {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => return Outcome::Fail(format!("cannot start v2: {e}")),
-    };
-    let output = wait_with_timeout(child, stdin_data, Duration::from_secs(header.timeout));
+    let spawned = cmd.spawn();
+    let output = spawned.map_err(|e| format!("cannot start v2: {e}")).and_then(|child| wait_with_timeout(child, stdin_data, Duration::from_secs(header.timeout)));
+    // The built program goes however its run ended, one that couldn't start too.
     if let Some(out) = &built {
         let _ = std::fs::remove_file(out);
     }
@@ -10808,6 +10814,160 @@ fn built_programs_take_closed_and_stalled_streams() {
     assert_eq!(text.matches("line 0\n").count(), 1, "{} bytes", got.len());
 }
 
+/// `name`.v2 in `home` built, each kind as the words that run it: the native program, and with
+/// Cosmopolitan's cosmocc on PATH the APE too (8.4), run by a shell; then the run itself (`v2
+/// name.v2`), to compare with.
+#[cfg(target_os = "linux")]
+fn built_kinds(home: &TempHome, name: &str) -> Vec<(&'static str, Vec<String>)> {
+    let build = |ape: bool| {
+        let mut cmd = v2_command(&home.0);
+        cmd.arg("build").args(ape.then_some("--ape")).arg(format!("{name}.v2")).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(300)).unwrap();
+        assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    build(false);
+    let mut kinds = vec![("native", vec![home.0.join(name).to_string_lossy().into_owned()])];
+    if std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| d.join("cosmocc").is_file()) {
+        build(true);
+        kinds.push(("ape", vec!["/bin/sh".to_string(), format!("./{name}.com")]));
+    }
+    kinds.push(("run", vec![BIN.to_string(), format!("{name}.v2")]));
+    kinds
+}
+
+/// Ctrl+C in a built program gives the terminal back as the run does (6.5; the review of 8.4):
+/// the settings it had when the program started, echo turned off by `input(echo: false)`
+/// included, and the cursor shown.
+#[cfg(target_os = "linux")]
+#[test]
+fn built_programs_give_the_terminal_back() {
+    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
+    let home = TempHome::new();
+    std::fs::write(home.0.join("pw.v2"), "let s = input(\"pw: \", echo: false)\nprint(\"got\", s)\n").unwrap();
+    std::fs::write(home.0.join("hide.v2"), "print(\"\\x1b[?25l\", end: \"\")\nprint(\"ready\")\nwhile true {\n    sleep(0.05)\n}\n").unwrap();
+    for (name, ready) in [("pw", "pw: "), ("hide", "ready")] {
+        for (kind, argv) in built_kinds(&home, name) {
+            let what = format!("{name} ({kind})");
+            let mut pty = Pty::open(80, 24);
+            let before = pty.flags();
+            let mut cmd = program_command(Path::new(&argv[0]), &home.0);
+            cmd.args(&argv[1..]).current_dir(&home.0);
+            pty.attach(&mut cmd);
+            let mut child = cmd.spawn().expect("start the program");
+            let mut seen = Vec::new();
+            let mut ready_now = pty.read_until(&mut seen, Instant::now() + Duration::from_secs(30), |s| find(s, ready.as_bytes()).is_some());
+            // input() turns echo off once its prompt is out.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while ready_now && name == "pw" && pty.flags()[3] & libc::ECHO != 0 {
+                ready_now = Instant::now() < deadline;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if !ready_now {
+                pty.reap(&mut child, &mut seen);
+                panic!("{what}: the program never got ready: {}", String::from_utf8_lossy(&seen).escape_debug());
+            }
+            pty.master.write_all(b"\x03").unwrap();
+            let Some(status) = pty.wait(&mut child, &mut seen, Instant::now() + Duration::from_secs(10)) else {
+                panic!("{what}: the program didn't stop on Ctrl+C");
+            };
+            let at = find(&seen, ready.as_bytes()).unwrap() + ready.len();
+            pty.read_until(&mut seen, Instant::now() + Duration::from_secs(2), |s| find(&s[at..], b"\x1b[?25h").is_some());
+            let shown = String::from_utf8_lossy(&seen).escape_debug().to_string();
+            assert_interrupted(&status, SIGINT, &format!("{what}: {shown}"));
+            assert!(find(&seen[at..], b"\x1b[?25h").is_some(), "{what}: the cursor wasn't shown again: {shown}");
+            assert_eq!(pty.flags(), before, "{what}: the terminal's settings weren't put back: {shown}");
+        }
+    }
+}
+
+/// A stop signal while `exec` runs ends a built program as it ends the run (6.5, 7.x; the review of
+/// 8.4): nothing printed after it, not even the result of the exec it cut short, and every process
+/// of exec's session gone, those in a process group of their own (`set -m`) too.
+#[cfg(target_os = "linux")]
+#[test]
+fn built_programs_stop_what_exec_started() {
+    let home = TempHome::new();
+    std::fs::write(home.0.join("s.v2"), "print(\"start\")\nlet r = exec([\"sh\", \"-c\", \"set -m; sleep 60 & sleep 60; echo done\"])\nprint(r)\n").unwrap();
+    // The processes of session `sid`.
+    let in_session = |sid: libc::pid_t| -> Vec<libc::pid_t> {
+        std::fs::read_dir("/proc").unwrap().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok())
+            // SAFETY: getsid only reads a process's session id.
+            .filter(|&p| unsafe { libc::getsid(p) } == sid)
+            .collect()
+    };
+    // The session `pid`'s child heads (exec's), once it has `n` processes.
+    let exec_session = |pid: libc::pid_t| -> Option<libc::pid_t> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default();
+            for t in tasks {
+                let kids = std::fs::read_to_string(t.join("children")).unwrap_or_default();
+                for k in kids.split_whitespace().filter_map(|k| k.parse::<libc::pid_t>().ok()) {
+                    // SAFETY: as above.
+                    let sid = unsafe { libc::getsid(k) };
+                    if sid == k && in_session(sid).len() >= 3 {
+                        return Some(sid);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
+    };
+    for (kind, argv) in built_kinds(&home, "s") {
+        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            let what = format!("{kind}, signal {sig}");
+            let mut cmd = program_command(Path::new(&argv[0]), &home.0);
+            cmd.args(&argv[1..]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            let child = cmd.spawn().unwrap();
+            let pid = child.id() as libc::pid_t;
+            let Some(sid) = exec_session(pid) else {
+                let o = wait_with_timeout(child, Vec::new(), Duration::from_secs(90)).unwrap();
+                panic!("{what}: exec's processes never started: {o:?}");
+            };
+            // SAFETY: a signal to the child this test started and hasn't reaped.
+            unsafe { libc::kill(pid, sig) };
+            let o = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut left = in_session(sid);
+            while !left.is_empty() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+                left = in_session(sid);
+            }
+            for p in &left {
+                // SAFETY: a process of the session this test's program started.
+                unsafe { libc::kill(*p, libc::SIGKILL) };
+            }
+            let status = std::os::unix::process::ExitStatusExt::signal(&o.status);
+            assert_eq!((status, String::from_utf8_lossy(&o.stdout).into_owned()), (Some(sig), "start\n".to_string()), "{what}: {}", String::from_utf8_lossy(&o.stderr));
+            assert!(left.is_empty(), "{what}: exec's processes {left:?} outlived the program");
+        }
+    }
+}
+
+/// `exec`'s programs get the environment the run gives them (12.x, the review of 8.4): the
+/// program's own, each name once and in name order, with PYTHONIOENCODING=utf-8 when it has none.
+#[cfg(target_os = "linux")]
+#[test]
+fn built_programs_give_exec_the_runs_environment() {
+    let home = TempHome::new();
+    std::fs::write(home.0.join("e.v2"), "print(exec([\"env\"]).stdout, end: \"\")\n").unwrap();
+    let home_var = format!("HOME={}", home.0.display());
+    let mut outs = Vec::new();
+    for (kind, argv) in built_kinds(&home, "e") {
+        let mut cmd = Command::new("env");
+        cmd.args(["-i", "ZZ=1", &home_var, "AA=2", "PATH=/usr/bin:/bin", "MM=3"]).args(&argv).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
+        // What a shell adds for the APE it starts.
+        let lines: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().filter(|l| !["_=", "PWD=", "OLDPWD=", "SHLVL="].iter().any(|p| l.starts_with(p))).map(str::to_string).collect();
+        outs.push((kind, o.status.code(), lines, String::from_utf8_lossy(&o.stderr).into_owned()));
+    }
+    let want = ["AA=2".to_string(), home_var.clone(), "MM=3".into(), "PATH=/usr/bin:/bin".into(), "PYTHONIOENCODING=utf-8".into(), "ZZ=1".into()];
+    for (kind, code, lines, err) in &outs {
+        assert_eq!((code, lines.as_slice()), (&Some(0), &want[..]), "{kind}: {err}");
+    }
+}
+
 /// `v2 build` of a link writes the program next to the link, as named (DOCS 15.1; the review of
 /// 8.3); a C compiler out of memory is the machine's limit, not an internal error.
 #[cfg(target_os = "linux")]
@@ -10834,6 +10994,56 @@ fn build_writes_next_to_the_name_given() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert_eq!(o.status.code(), Some(1), "{err}");
     assert!(err.contains("v2: the C compiler ran out of memory on the generated code (1 MB of C): split the script into smaller files"), "{err}");
+}
+
+/// `v2 build --ape` (8.4, DOCS 15.1): with Cosmopolitan's cosmocc on PATH, one file, `app.com`
+/// (`tool.com` for a script named `tool`), that a shell runs and that does what the native build
+/// does, the OS's error texts glibc's (Cosmopolitan has its own: "Arg list too long") and
+/// `script_dir()` the program's folder, not its loader's. Without cosmocc, what to install (exit
+/// 3), which is what CI checks.
+#[cfg(target_os = "linux")]
+#[test]
+fn build_ape_makes_one_portable_file() {
+    let src = "print(json_stringify([0.1, 1e21, -0.0]), script_dir() == args()[0])\ntry { exec([\"echo\", \"x\" * 300000]) } catch (e) { print(e.message) }\ntry { read_file(\"nope/x\") } catch (e) { print(e.message) }\nprint(exists(\"/zip\"), exists(\"/zip/\"))\n";
+    let cosmocc = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|d| d.join("cosmocc")).find(|p| p.is_file());
+    let Some(cosmocc) = cosmocc else {
+        let (code, _, err, _home) = run_with_files_env(&[("app.v2", src)], &["build", "--ape", "app.v2"], &[("PATH", "/usr/bin:/bin")]);
+        assert_eq!((code, err.as_str()), (Some(3), "v2: v2 build --ape needs Cosmopolitan's cosmocc on PATH: unzip https://cosmo.zip/pub/cosmocc/cosmocc.zip and put its bin folder on PATH\n"));
+        return;
+    };
+    let home = TempHome::new();
+    // In a folder of its own: Cosmopolitan's loader goes to $HOME/.ape-*, whose folder
+    // /proc/self/exe would name.
+    let dir = home.0.join("sub");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("app.v2"), src).unwrap();
+    std::fs::write(dir.join("tool"), "print(1)\n").unwrap();
+    let path = std::env::join_paths(std::iter::once(cosmocc.parent().unwrap().to_path_buf()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
+    let build = |args: &[&str]| {
+        let mut cmd = v2_command(&home.0);
+        cmd.args(args).env("PATH", &path).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(300)).unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    assert_eq!(build(&["build", "--ape", "app.v2"]).1, "built app.com (1 file)\n");
+    assert_eq!(build(&["build", "app.v2"]).1, "built app (1 file)\n");
+    assert_eq!(build(&["build", "--ape", "tool"]).1, "built tool.com (1 file)\n");
+    let ape = std::fs::read(dir.join("app.com")).unwrap();
+    assert!(ape.starts_with(b"MZqFpD"), "not an APE");
+    let run = |program: &str, first: &str| {
+        let mut cmd = program_command(Path::new(program), &home.0);
+        cmd.arg(first).arg(dir.to_string_lossy().as_ref()).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    // A shell runs it, as `./app.com` from one does; the native program takes the folder alone.
+    let ape = run("/bin/sh", "./app.com");
+    let mut native = program_command(&dir.join("app"), &home.0);
+    native.arg(dir.to_string_lossy().as_ref()).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let o = wait_with_timeout(native.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
+    let native = (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned());
+    assert_eq!(ape.1, "[0.1,1e+21,-0.0] true\nexec: cannot start 'echo': Argument list too long\ncannot read 'nope/x': there is no folder 'nope'\nfalse false\n", "{ape:?}");
+    assert_eq!(ape, native);
 }
 
 /// A runtime the C compiler refuses leaves no temp folder in the cache (23.3; a killed build's
