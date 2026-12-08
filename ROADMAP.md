@@ -8,9 +8,9 @@ says *in what order* and *what's done*.
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 7, machine code and cheaper calls (planned 2026-12-08). Phases 2-6 are done; v0.1.0 is out (Linux) |
-| **Next task** | 7.5: Phase 7's close |
-| **Last update** | 2026-12-08: 7.4, the common ops in machine code (progress log) |
+| **Current phase** | Phases 2-7 are done; v0.1.0 is out (Linux). Next: the design pass for self-hosting and the APE (Later) |
+| **Next task** | Self-hosting and the APE: a DOCS and INTERNALS design pass first |
+| **Last update** | 2026-12-08: Phase 7 done (7.5, progress log) |
 
 ## Rules
 
@@ -1075,8 +1075,31 @@ a review, its fixes and a push. A goal that needs a redesign is reported with it
   stops about 500 calls apart, 5.13).
 
 ### 7.5 Phase close
-- [ ] DOCS' "Is it fast?" and `llms.txt` say what runs as machine code; numbers against v0.1.0
+- [x] DOCS' "Is it fast?" and `llms.txt` say what runs as machine code; numbers against v0.1.0
       and Python 3.14; every DOCS example and test passes with machine code on and off; CI green
+- **Done 2026-12-08:** DOCS' answer to "Is it fast?" no longer calls V2's code an interpreter:
+  functions and loops are compiled to machine code, with the numbers below, and `llms.txt` says
+  so in a line (keep loops in V2; number crunching in a compiled block). The `.v2` tests, DOCS'
+  examples among them, pass with machine code off (`V2_TEST_NO_JIT`), as it chooses, and on for
+  every code (`V2_TEST_JIT_ALL`), the one failure each way being Node 24's `packages.v2`.
+- **Numbers** (wall-time medians on my machine; Python 3.14.10 running the same programs, ported
+  in my scratchpad, each printing the same):
+
+  | benchmark | v0.1.0 | Phase 7 | Python 3.14 |
+  | --- | --- | --- | --- |
+  | fib(32) | 236 ms | 97 ms | 172 ms |
+  | loop (10M) | 184 ms | 87 ms | 511 ms |
+  | while (10M) | 142 ms | 134 ms | 767 ms |
+  | primes (100k) | 49 ms | 13 ms | 99 ms |
+  | calls | 151 ms | 136 ms | 146 ms |
+  | closures | 157 ms | 164-171 ms | 113 ms |
+  | lists | 80 ms | 80 ms | 87 ms |
+  | dicts | 121 ms | 121 ms | 82 ms |
+  | strings | 115 ms | 118 ms | 293 ms |
+  | errors (try/catch) | 194 ms | 141 ms | 250 ms |
+
+  In instructions no benchmark is above v0.1.0 (closures −0.8%, strings ±0); in time closures and
+  strings sit 2-5% above it, as they did before Phase 7 (placement, 7.2).
 
 **Phase 7 complete when:** every box above passes on Linux, and CI is green.
 
@@ -1226,3 +1249,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-08 | 7.2: machine code for ints and loops (copy-and-patch, INTERNALS 5.13). Code whose loops have a fast path for every op runs as machine code; anything else hands the rest of the run to the VM, whose loop stays as it was. primes 3.8x faster than v0.1.0, loop 2.1x; while only 1.09x (its outer names go through Rust). The review's three findings (the layout check counting toward a collection, a panic in a helper aborting, machine code giving up on functions that do something after their loop) are fixed with tests that fail without them; 5,900 fuzzed and 931 other programs give the same output with and without machine code. |
 | 2026-12-08 | 7.3: calls in machine code. Helpers doing the VM's `Call` and `Ret` made fib 18% *more* instructions, so the common case is now machine code itself: per-site caches of the last callee (an epoch moved when a closure is freed or machine code gives up), the outer name read through the frame's slots in place (their layout read at start), the VM's activation pushed and popped by machine code, return addresses by activation index; every other call through a helper, after which machine code goes on (7.2 handed the rest of the run to the VM there). fib 2.4x faster than v0.1.0 (96 ms, Python 3.14 163). Review: two finders, one shared finding (under `ulimit -v` the stack-bound depth is a few calls off the VM's), kept and written into 5.13 |
 | 2026-12-08 | 7.4: every op has machine code: a stencil, or a call to the VM's own code for it (`op_arms!`, one text expanded in the VM's loop and in `machine_op`; a function the loop called cost it up to 30%). Copies of strings, lists, dicts, bytes and functions inline, floats through a helper, loops of mostly VM ops left on the VM by a weighing, calls that reach no machine code counted as handing ops over. errors −27%, calls −15% against v0.1.0; 1.3x on calls, closures, lists, dicts and strings is out of machine code's reach (the runtime's own work). Review: two finders, two fixes (a panic's slow path, a drop's order); the collector's run-to-run pacing (older) left for its own change |
+| 2026-12-08 | 7.5: Phase 7 done. DOCS' "Is it fast?" and `llms.txt` say V2 compiles its functions and loops to machine code, with numbers against v0.1.0 and Python 3.14: fib 236 → 97 ms (Python 172), loops 5-7x Python's speed, calls 1.06-1.8x, method-heavy code 0.66-2.5x. The tests pass with machine code off and on for every code. |

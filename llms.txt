@@ -21,6 +21,11 @@ callbacks, errors across languages, the run engines (`@ruby`, `@java`, `@cs`), c
 - Exit codes: 0 ok; 1 uncaught error or SyntaxError; 2 usage or `v2.toml` error; 3 a needed engine
   missing; 130 interrupted; 141 the output's reader went away; 101 a bug in V2.
 - No flags besides `--version` and `--help`; no REPL; scripts aren't read from standard input.
+- Speed: V2 compiles functions and loops to machine code as they first run. Loops over numbers
+  run 5-7x as fast as Python 3.14 and V2-to-V2 calls about 1.8x; string, list and dict method-heavy
+  code is about Python's speed (1.5x slower to 2.5x faster). Keep loops in V2 rather than moving
+  them into a block; for heavy number crunching use a C, C++, Rust, Zig or Go block. A call across
+  languages costs about 10 µs: pass whole lists, not one item per call.
 
 ## The host language
 

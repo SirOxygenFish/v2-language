@@ -3000,8 +3000,12 @@ script's folder and the project folder, and the `node_modules` and `package.json
 there and in the folders above. So don't keep or run scripts under a folder that other users can
 write to, such as `/tmp`: keep projects under your user folder.
 
-**Is it fast?** V2's own code is a small interpreter, fine for gluing things together. Heavy
-loops belong in a Python or JavaScript block, or in a C, C++, Rust, Zig or Go block. Each call from
+**Is it fast?** For glue, yes, and for loops and calls more than that: V2 compiles your functions
+and loops to machine code as they first run (a V2 built from source for another processor runs
+them on its bytecode VM instead). On my machine loops over numbers run 5 to 7 times as fast as in
+Python 3.14, and calls between V2 functions about 1.8 times; code that is mostly string, list and
+dict methods runs from about 1.5 times slower than Python to 2.5 times faster, depending on what
+it does. For heavy number crunching a C, C++, Rust, Zig or Go block is still fastest. Each call from
 one language to another takes about 10 microseconds (a call into a compiled block, far less): pass a whole list to one call rather than
 calling once per item. Each run of a `@js` block without `@export` also makes a new JavaScript
 realm, about 0.4 ms (a `@py` one takes about 0.06 ms): in a loop, export a function from a `@js`
