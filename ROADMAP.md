@@ -8,9 +8,9 @@ says *in what order* and *what's done*.
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 6, finishing and optimizing V2 on Linux (planned 2026-12-07). Phases 2-5 are done; V2 is Linux only since 2026-12-07 |
-| **Next task** | I publish v0.1.0's draft release (6.7). Then the two prototypes of my idea (Later): a copy-and-patch JIT, and V2 under Cosmopolitan |
-| **Last update** | 2026-12-07: 6.5 and 6.6 accepted; v0.1.0's draft release (progress log) |
+| **Current phase** | Phase 7, machine code and cheaper calls (planned 2026-12-08). Phases 2-6 are done; v0.1.0 is out (Linux) |
+| **Next task** | 7.1: cheaper compiled calls |
+| **Last update** | 2026-12-08: v0.1.0 published; Phase 7 planned from the JIT and APE prototypes (progress log) |
 
 ## Rules
 
@@ -879,7 +879,7 @@ self-hosting, and an idea of mine.
   worth their 17 ms.
 
 ### 6.7 v0.1.0 for Linux
-- [ ] DOCS, README and `llms.txt` describe Linux only; the release checklist below; a draft
+- [x] DOCS, README and `llms.txt` describe Linux only; the release checklist below; a draft
       release with the Linux binary, which I publish
 - **Done 2026-12-07:** DOCS, README, `llms.txt` and CONTRIBUTING describe Linux only (the
   "partly built" notes, the per-OS notes, PowerShell and the other downloads gone; one line says
@@ -891,9 +891,56 @@ self-hosting, and an idea of mine.
 - **Release 2026-12-07:** I OK'd it. The version bump (0.1.0 in Cargo.toml and `install.sh`, whose
   Mac branch points to alpha.2's own installer) was pushed right before the release run, so the
   one-line install on `main` names an unpublished release only until I publish the draft
-  `release.yml` made. The box is checked when it is published.
+  `release.yml` made. Published 2026-12-08: the tag `v0.1.0` is a56b0fa, and its two downloads
+  answer.
 
-**Phase 6 complete when:** every box above passes on Linux, and CI is green.
+**Phase 6 complete when:** every box above passes on Linux, and CI is green. **Done 2026-12-08.**
+
+## Phase 7: Machine code and cheaper calls
+
+Planned 2026-12-08 from two throwaway prototypes of my idea (in `proto/`, not in git; ROADMAP
+log). V2's compiled functions and loops get machine code, made by copy-and-patch (INTERNALS
+5.13), and compiled calls get cheaper. Linux on 64-bit Intel/AMD; elsewhere the VM runs as now.
+The prototype ran int loops 5x faster than a lean interpreter but fib only 2.4x faster, and V2's
+calls cost about 640 instructions each (fib), mostly bookkeeping: so the calls come first.
+Every milestone keeps 5.12's rule (output, errors, traces, the order of releases and the
+collector's counting stay the walker's), starts with its DOCS and INTERNALS text, and ends with
+a review, its fixes and a push. A goal that needs a redesign is reported with its gap, as 6.4's.
+
+### 7.1 Cheaper compiled calls
+- [ ] A call from compiled code to a compiled function costs at most 450 instructions in fib
+      (from about 640), no benchmark slower, `bench/diff.py` finds no difference
+- Planned: no call record for such a call (its activation already holds the callee and the
+  call's site: traces and the depth limit read both stacks, 5.9); then what profiling shows
+  next (bounds-checked register indexes, `PrepEnv`'s read of the callee from the file's frame,
+  the callee's drop).
+
+### 7.2 Machine code for ints and loops
+- [ ] Function bodies and loop regions whose ops all have stencils run as machine code (ints,
+      bools, moves, compares and jumps, `for` over a range, `while`, `return`): primes at least 3x
+      faster than v0.1.0, loop and while at least 2x, no benchmark slower; `bench/diff.py` finds
+      no difference between machine code and the VM, nor the VM and the walker
+- Planned: `src/runtime/jit/`: stencils in C compiled by clang ahead of time into a checked-in
+  `stencils.rs` (building V2 needs no clang; a test fails when it's stale), executable memory
+  (never writable and executable at once), the value layout read at start, entry from
+  `run_code`, exits to the VM at any op; `V2_TEST_NO_JIT` in debug builds.
+
+### 7.3 Calls in machine code
+- [ ] Compiled calls and returns, names read from outer scopes, and builtins given positional
+      arguments run from machine code: fib at least 2x faster than v0.1.0 (under Python 3.14's
+      time on my machine), no benchmark slower
+
+### 7.4 The common ops
+- [ ] Floats, lists, dicts, strings, members, methods and f-strings run from machine code (the
+      VM's own code for each op, called from it), so most compiled functions in tests/ and bench/
+      get machine code; calls, closures, lists, dicts and strings at least 1.3x faster than
+      v0.1.0, none slower
+
+### 7.5 Phase close
+- [ ] DOCS' "Is it fast?" and `llms.txt` say what runs as machine code; numbers against v0.1.0
+      and Python 3.14; every DOCS example and test passes with machine code on and off; CI green
+
+**Phase 7 complete when:** every box above passes on Linux, and CI is green.
 
 ---
 
@@ -908,7 +955,7 @@ self-hosting, and an idea of mine.
       (keep DOCS.md's pointer to INTERNALS.md and INTERNALS.md's "DOCS.md wins" sentence) (6.7)
 - [x] A short `README.md`: what V2 is, the taste example from DOCS 1, install, links to DOCS and
       this roadmap (5.1: its quickstart instead of the taste example)
-- [ ] Tag `v0.1.0`
+- [x] Tag `v0.1.0` (2026-12-08)
 
 ---
 
@@ -916,13 +963,13 @@ self-hosting, and an idea of mine.
 
 These need a DOCS + INTERNALS design pass **before** any code:
 
-- After Phase 6, my idea for speed and other systems (2026-12-07): a JIT, self-hosting, and V2
-  built as an Actually Portable Executable (Cosmopolitan: one file that runs on Linux, macOS,
-  Windows and the BSDs). V2 is a glue language that is interpreted and compiled, not only
-  interpreted. First two throwaway prototypes: a copy-and-patch JIT for functions of only ints
-  (fib, loops), to measure the gain, and V2's needs under Cosmopolitan (Rust, loading libraries
-  at run time, libffi, starting Python), to learn whether APE can carry V2. Self-hosting is
-  decided after them.
+- After Phase 7, the rest of my idea (2026-12-07): self-hosting, and V2 built as an Actually
+  Portable Executable (Cosmopolitan: one file that runs on Linux, macOS, Windows and the BSDs).
+  V2 is a glue language that is interpreted and compiled. The APE prototype (2026-12-08) ran
+  everything V2 needs from the system in one Cosmopolitan file, but Rust can't build a correct
+  one (no Rust target for Cosmopolitan: its layouts, thread-locals and raw Linux syscalls
+  differ), so the APE comes with self-hosting: V2 compiled by V2 into C built with cosmocc. The
+  same compiler would let me compile my own programs into one file.
 - Ruby, Java and C# stay run engines (2026-12-07: only Zig and Go get full engines, Phase 6)
 
 ---
@@ -1036,3 +1083,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-07 | 6.6: startup. Where a first block's time goes, per engine: Python spent 11 of its 42 ms compiling py.py, so Python now starts `boot.py`, which runs py.py's code compiled at the first start and kept in `~/.v2/cache/adapters` (owner-only, a file per py.py, Python version, optimization level and column setting): first_py 42.4 → 31.4 ms, both 65.8 → 55.5. JavaScript, TypeScript and Lua unchanged (their adapters compile in about 1 ms). The review's 8 findings (6 bugs: flags, an environment variable sitecustomize saw, a symlinked TMPDIR, a wrong engine name, `.tmp` leftovers) are fixed with tests that fail without each fix. The box waits for my call: py.py's standard-library imports (about 17 ms) stay early so a project's same-named module can't replace them |
 | 2026-12-07 | 6.6's CI green on both jobs. 6.7: DOCS, README, `llms.txt` and CONTRIBUTING describe Linux only, INTERNALS marks its Windows and macOS parts unmaintained, and `release.yml` builds the Linux binary only. The 0.1.0 bump stays local until the release run, so `main`'s installer never names an unpublished release |
 | 2026-12-07 | 6.5 and 6.6 accepted as they are (calls −45/−41/−31%; Python's early imports stay). Version 0.1.0 pushed and `release.yml` run for the draft release, which I publish. My idea for after Phase 6 written in Later: a JIT, self-hosting and an Actually Portable Executable, starting with two prototypes. |
+| 2026-12-08 | v0.1.0 published (the tag at a56b0fa): Phase 6 done. My idea's two prototypes (in `proto/`, not in git): a copy-and-patch JIT (C stencils compiled by clang, copied and patched at run time; values in V2's 24-byte shape, tags, overflow and Ctrl+C checked) ran fib(32) in 25.6 ms, a 10M loop in 14.5 and primes to 100k in 8.3, against V2's 251, 201 and 49 and Python 3.14's 164, 558 and 98; a lean interpreter of the same code took 61, 75 and 43, so V2's calls, not its dispatch, are what fib pays. The APE prototype ran everything V2 needs from the system (Python over pipes, a gcc-built library with callbacks, machine code made at run time, a 256 MiB thread, signals) in one Cosmopolitan file on Linux; Rust built as if for Linux compiled and linked, but its thread-locals, `pthread_attr_t`, `sigaction` and `termios` layouts and raw Linux syscalls don't fit Cosmopolitan, so starting a thread crashed. So Phase 7 is machine code and cheaper calls in today's V2, and self-hosting with the APE comes after it. |
