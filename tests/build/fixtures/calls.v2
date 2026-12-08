@@ -1,0 +1,24 @@
+// calls: defaults, named, rest, recursion limit, reassignment during a call
+func add(a, b = 10, ...more) {
+    let s = a + b
+    for m in more { s += m }
+    return s
+}
+print(add(1), add(1, 2), add(1, 2, 3, 4), add(b: 5, a: 1))
+func down(n) {
+    if n == 0 { return 0 }
+    return 1 + down(n - 1)
+}
+print(down(5000))
+try { down(20000) } catch (e) { print(e.type, e.message) }
+func g() {
+    g = null
+    return 2
+}
+print(g(), g)
+func boom(n) {
+    let k = n
+    return k / 0
+}
+func mid(n) { return boom(n) + 1 }
+mid(3)

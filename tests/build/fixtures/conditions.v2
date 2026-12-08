@@ -1,0 +1,20 @@
+// conditions that are arithmetic, not comparisons (the review of 8.5)
+let x = 5
+if x % 2 {
+    print("odd")
+}
+let n = 1
+if n < 0 {
+    print("neg")
+} elif n - 1 {
+    print("not one")
+} else {
+    print("one")
+}
+func f(k) {
+    while k * 1 {
+        k -= 1
+    }
+    return k
+}
+print(f(3))

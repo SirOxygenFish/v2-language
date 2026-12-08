@@ -1,0 +1,32 @@
+// a name read before its let in a scope of C variables falls back by name
+let x = "global"
+func f() {
+    for i in 0..2 {
+        if i == 1 { print("inner sees", x) }
+        let x = i * 10
+        print("then", x)
+    }
+    let x = "local"
+    print(x)
+}
+f()
+func g() {
+    let total = 0
+    for i in 0..3 {
+        total += i
+    }
+    try { print(totl) } catch (e) { print(e.type, e.message, e.hint) }
+    try { totl = 1 } catch (e) { print(e.type, e.message, e.hint) }
+    try { totl += 1 } catch (e) { print(e.type, e.message, e.hint) }
+    return total
+}
+print(g())
+func h() {
+    const k = 5
+    try { k = 6 } catch (e) { print(e.type, e.message) }
+    try { k += 1 } catch (e) { print(e.type, e.message) }
+    let s = ""
+    for i in 0..5 { s += str(i) }
+    return [k, s]
+}
+print(h())

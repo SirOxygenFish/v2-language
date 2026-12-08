@@ -1,0 +1,803 @@
+// a script long enough to be built in several pieces of top level (8.5)
+let v1 = 1
+try { print(v1 * 2 + 1, [v1][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v2 = 2
+try { print(v2 * 2 + 1, [v2][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v3 = 3
+try { print(v3 * 2 + 1, [v3][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v4 = 4
+try { print(v4 * 2 + 1, [v4][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v5 = 5
+try { print(v5 * 2 + 1, [v5][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v6 = 6
+try { print(v6 * 2 + 1, [v6][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v7 = 7
+try { print(v7 * 2 + 1, [v7][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v8 = 8
+try { print(v8 * 2 + 1, [v8][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v9 = 9
+try { print(v9 * 2 + 1, [v9][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v10 = 10
+try { print(v10 * 2 + 1, [v10][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v11 = 11
+try { print(v11 * 2 + 1, [v11][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v12 = 12
+try { print(v12 * 2 + 1, [v12][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v13 = 13
+try { print(v13 * 2 + 1, [v13][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v14 = 14
+try { print(v14 * 2 + 1, [v14][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v15 = 15
+try { print(v15 * 2 + 1, [v15][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v16 = 16
+try { print(v16 * 2 + 1, [v16][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v17 = 17
+try { print(v17 * 2 + 1, [v17][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v18 = 18
+try { print(v18 * 2 + 1, [v18][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v19 = 19
+try { print(v19 * 2 + 1, [v19][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v20 = 20
+try { print(v20 * 2 + 1, [v20][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v21 = 21
+try { print(v21 * 2 + 1, [v21][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v22 = 22
+try { print(v22 * 2 + 1, [v22][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v23 = 23
+try { print(v23 * 2 + 1, [v23][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v24 = 24
+try { print(v24 * 2 + 1, [v24][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v25 = 25
+try { print(v25 * 2 + 1, [v25][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v26 = 26
+try { print(v26 * 2 + 1, [v26][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v27 = 27
+try { print(v27 * 2 + 1, [v27][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v28 = 28
+try { print(v28 * 2 + 1, [v28][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v29 = 29
+try { print(v29 * 2 + 1, [v29][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v30 = 30
+try { print(v30 * 2 + 1, [v30][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v31 = 31
+try { print(v31 * 2 + 1, [v31][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v32 = 32
+try { print(v32 * 2 + 1, [v32][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v33 = 33
+try { print(v33 * 2 + 1, [v33][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v34 = 34
+try { print(v34 * 2 + 1, [v34][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v35 = 35
+try { print(v35 * 2 + 1, [v35][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v36 = 36
+try { print(v36 * 2 + 1, [v36][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v37 = 37
+try { print(v37 * 2 + 1, [v37][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v38 = 38
+try { print(v38 * 2 + 1, [v38][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v39 = 39
+try { print(v39 * 2 + 1, [v39][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v40 = 40
+try { print(v40 * 2 + 1, [v40][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v41 = 41
+try { print(v41 * 2 + 1, [v41][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v42 = 42
+try { print(v42 * 2 + 1, [v42][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v43 = 43
+try { print(v43 * 2 + 1, [v43][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v44 = 44
+try { print(v44 * 2 + 1, [v44][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v45 = 45
+try { print(v45 * 2 + 1, [v45][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v46 = 46
+try { print(v46 * 2 + 1, [v46][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v47 = 47
+try { print(v47 * 2 + 1, [v47][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v48 = 48
+try { print(v48 * 2 + 1, [v48][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v49 = 49
+try { print(v49 * 2 + 1, [v49][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v50 = 50
+try { print(v50 * 2 + 1, [v50][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v51 = 51
+try { print(v51 * 2 + 1, [v51][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v52 = 52
+try { print(v52 * 2 + 1, [v52][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v53 = 53
+try { print(v53 * 2 + 1, [v53][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v54 = 54
+try { print(v54 * 2 + 1, [v54][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v55 = 55
+try { print(v55 * 2 + 1, [v55][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v56 = 56
+try { print(v56 * 2 + 1, [v56][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v57 = 57
+try { print(v57 * 2 + 1, [v57][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v58 = 58
+try { print(v58 * 2 + 1, [v58][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v59 = 59
+try { print(v59 * 2 + 1, [v59][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v60 = 60
+try { print(v60 * 2 + 1, [v60][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v61 = 61
+try { print(v61 * 2 + 1, [v61][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v62 = 62
+try { print(v62 * 2 + 1, [v62][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v63 = 63
+try { print(v63 * 2 + 1, [v63][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v64 = 64
+try { print(v64 * 2 + 1, [v64][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v65 = 65
+try { print(v65 * 2 + 1, [v65][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v66 = 66
+try { print(v66 * 2 + 1, [v66][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v67 = 67
+try { print(v67 * 2 + 1, [v67][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v68 = 68
+try { print(v68 * 2 + 1, [v68][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v69 = 69
+try { print(v69 * 2 + 1, [v69][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v70 = 70
+try { print(v70 * 2 + 1, [v70][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v71 = 71
+try { print(v71 * 2 + 1, [v71][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v72 = 72
+try { print(v72 * 2 + 1, [v72][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v73 = 73
+try { print(v73 * 2 + 1, [v73][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v74 = 74
+try { print(v74 * 2 + 1, [v74][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v75 = 75
+try { print(v75 * 2 + 1, [v75][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v76 = 76
+try { print(v76 * 2 + 1, [v76][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v77 = 77
+try { print(v77 * 2 + 1, [v77][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v78 = 78
+try { print(v78 * 2 + 1, [v78][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v79 = 79
+try { print(v79 * 2 + 1, [v79][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v80 = 80
+try { print(v80 * 2 + 1, [v80][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v81 = 81
+try { print(v81 * 2 + 1, [v81][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v82 = 82
+try { print(v82 * 2 + 1, [v82][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v83 = 83
+try { print(v83 * 2 + 1, [v83][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v84 = 84
+try { print(v84 * 2 + 1, [v84][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v85 = 85
+try { print(v85 * 2 + 1, [v85][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v86 = 86
+try { print(v86 * 2 + 1, [v86][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v87 = 87
+try { print(v87 * 2 + 1, [v87][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v88 = 88
+try { print(v88 * 2 + 1, [v88][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v89 = 89
+try { print(v89 * 2 + 1, [v89][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v90 = 90
+try { print(v90 * 2 + 1, [v90][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v91 = 91
+try { print(v91 * 2 + 1, [v91][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v92 = 92
+try { print(v92 * 2 + 1, [v92][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v93 = 93
+try { print(v93 * 2 + 1, [v93][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v94 = 94
+try { print(v94 * 2 + 1, [v94][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v95 = 95
+try { print(v95 * 2 + 1, [v95][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v96 = 96
+try { print(v96 * 2 + 1, [v96][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v97 = 97
+try { print(v97 * 2 + 1, [v97][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v98 = 98
+try { print(v98 * 2 + 1, [v98][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v99 = 99
+try { print(v99 * 2 + 1, [v99][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v100 = 100
+try { print(v100 * 2 + 1, [v100][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v101 = 101
+try { print(v101 * 2 + 1, [v101][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v102 = 102
+try { print(v102 * 2 + 1, [v102][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v103 = 103
+try { print(v103 * 2 + 1, [v103][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v104 = 104
+try { print(v104 * 2 + 1, [v104][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v105 = 105
+try { print(v105 * 2 + 1, [v105][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v106 = 106
+try { print(v106 * 2 + 1, [v106][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v107 = 107
+try { print(v107 * 2 + 1, [v107][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v108 = 108
+try { print(v108 * 2 + 1, [v108][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v109 = 109
+try { print(v109 * 2 + 1, [v109][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v110 = 110
+try { print(v110 * 2 + 1, [v110][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v111 = 111
+try { print(v111 * 2 + 1, [v111][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v112 = 112
+try { print(v112 * 2 + 1, [v112][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v113 = 113
+try { print(v113 * 2 + 1, [v113][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v114 = 114
+try { print(v114 * 2 + 1, [v114][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v115 = 115
+try { print(v115 * 2 + 1, [v115][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v116 = 116
+try { print(v116 * 2 + 1, [v116][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v117 = 117
+try { print(v117 * 2 + 1, [v117][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v118 = 118
+try { print(v118 * 2 + 1, [v118][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v119 = 119
+try { print(v119 * 2 + 1, [v119][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v120 = 120
+try { print(v120 * 2 + 1, [v120][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v121 = 121
+try { print(v121 * 2 + 1, [v121][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v122 = 122
+try { print(v122 * 2 + 1, [v122][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v123 = 123
+try { print(v123 * 2 + 1, [v123][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v124 = 124
+try { print(v124 * 2 + 1, [v124][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v125 = 125
+try { print(v125 * 2 + 1, [v125][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v126 = 126
+try { print(v126 * 2 + 1, [v126][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v127 = 127
+try { print(v127 * 2 + 1, [v127][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v128 = 128
+try { print(v128 * 2 + 1, [v128][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v129 = 129
+try { print(v129 * 2 + 1, [v129][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v130 = 130
+try { print(v130 * 2 + 1, [v130][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v131 = 131
+try { print(v131 * 2 + 1, [v131][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v132 = 132
+try { print(v132 * 2 + 1, [v132][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v133 = 133
+try { print(v133 * 2 + 1, [v133][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v134 = 134
+try { print(v134 * 2 + 1, [v134][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v135 = 135
+try { print(v135 * 2 + 1, [v135][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v136 = 136
+try { print(v136 * 2 + 1, [v136][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v137 = 137
+try { print(v137 * 2 + 1, [v137][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v138 = 138
+try { print(v138 * 2 + 1, [v138][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v139 = 139
+try { print(v139 * 2 + 1, [v139][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v140 = 140
+try { print(v140 * 2 + 1, [v140][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v141 = 141
+try { print(v141 * 2 + 1, [v141][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v142 = 142
+try { print(v142 * 2 + 1, [v142][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v143 = 143
+try { print(v143 * 2 + 1, [v143][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v144 = 144
+try { print(v144 * 2 + 1, [v144][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v145 = 145
+try { print(v145 * 2 + 1, [v145][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v146 = 146
+try { print(v146 * 2 + 1, [v146][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v147 = 147
+try { print(v147 * 2 + 1, [v147][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v148 = 148
+try { print(v148 * 2 + 1, [v148][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v149 = 149
+try { print(v149 * 2 + 1, [v149][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v150 = 150
+try { print(v150 * 2 + 1, [v150][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v151 = 151
+try { print(v151 * 2 + 1, [v151][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v152 = 152
+try { print(v152 * 2 + 1, [v152][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v153 = 153
+try { print(v153 * 2 + 1, [v153][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v154 = 154
+try { print(v154 * 2 + 1, [v154][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v155 = 155
+try { print(v155 * 2 + 1, [v155][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v156 = 156
+try { print(v156 * 2 + 1, [v156][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v157 = 157
+try { print(v157 * 2 + 1, [v157][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v158 = 158
+try { print(v158 * 2 + 1, [v158][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v159 = 159
+try { print(v159 * 2 + 1, [v159][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v160 = 160
+try { print(v160 * 2 + 1, [v160][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v161 = 161
+try { print(v161 * 2 + 1, [v161][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v162 = 162
+try { print(v162 * 2 + 1, [v162][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v163 = 163
+try { print(v163 * 2 + 1, [v163][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v164 = 164
+try { print(v164 * 2 + 1, [v164][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v165 = 165
+try { print(v165 * 2 + 1, [v165][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v166 = 166
+try { print(v166 * 2 + 1, [v166][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v167 = 167
+try { print(v167 * 2 + 1, [v167][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v168 = 168
+try { print(v168 * 2 + 1, [v168][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v169 = 169
+try { print(v169 * 2 + 1, [v169][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v170 = 170
+try { print(v170 * 2 + 1, [v170][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v171 = 171
+try { print(v171 * 2 + 1, [v171][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v172 = 172
+try { print(v172 * 2 + 1, [v172][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v173 = 173
+try { print(v173 * 2 + 1, [v173][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v174 = 174
+try { print(v174 * 2 + 1, [v174][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v175 = 175
+try { print(v175 * 2 + 1, [v175][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v176 = 176
+try { print(v176 * 2 + 1, [v176][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v177 = 177
+try { print(v177 * 2 + 1, [v177][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v178 = 178
+try { print(v178 * 2 + 1, [v178][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v179 = 179
+try { print(v179 * 2 + 1, [v179][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v180 = 180
+try { print(v180 * 2 + 1, [v180][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v181 = 181
+try { print(v181 * 2 + 1, [v181][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v182 = 182
+try { print(v182 * 2 + 1, [v182][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v183 = 183
+try { print(v183 * 2 + 1, [v183][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v184 = 184
+try { print(v184 * 2 + 1, [v184][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v185 = 185
+try { print(v185 * 2 + 1, [v185][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v186 = 186
+try { print(v186 * 2 + 1, [v186][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v187 = 187
+try { print(v187 * 2 + 1, [v187][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v188 = 188
+try { print(v188 * 2 + 1, [v188][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v189 = 189
+try { print(v189 * 2 + 1, [v189][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v190 = 190
+try { print(v190 * 2 + 1, [v190][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v191 = 191
+try { print(v191 * 2 + 1, [v191][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v192 = 192
+try { print(v192 * 2 + 1, [v192][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v193 = 193
+try { print(v193 * 2 + 1, [v193][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v194 = 194
+try { print(v194 * 2 + 1, [v194][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v195 = 195
+try { print(v195 * 2 + 1, [v195][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v196 = 196
+try { print(v196 * 2 + 1, [v196][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v197 = 197
+try { print(v197 * 2 + 1, [v197][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v198 = 198
+try { print(v198 * 2 + 1, [v198][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v199 = 199
+try { print(v199 * 2 + 1, [v199][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v200 = 200
+try { print(v200 * 2 + 1, [v200][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v201 = 201
+try { print(v201 * 2 + 1, [v201][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v202 = 202
+try { print(v202 * 2 + 1, [v202][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v203 = 203
+try { print(v203 * 2 + 1, [v203][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v204 = 204
+try { print(v204 * 2 + 1, [v204][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v205 = 205
+try { print(v205 * 2 + 1, [v205][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v206 = 206
+try { print(v206 * 2 + 1, [v206][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v207 = 207
+try { print(v207 * 2 + 1, [v207][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v208 = 208
+try { print(v208 * 2 + 1, [v208][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v209 = 209
+try { print(v209 * 2 + 1, [v209][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v210 = 210
+try { print(v210 * 2 + 1, [v210][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v211 = 211
+try { print(v211 * 2 + 1, [v211][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v212 = 212
+try { print(v212 * 2 + 1, [v212][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v213 = 213
+try { print(v213 * 2 + 1, [v213][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v214 = 214
+try { print(v214 * 2 + 1, [v214][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v215 = 215
+try { print(v215 * 2 + 1, [v215][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v216 = 216
+try { print(v216 * 2 + 1, [v216][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v217 = 217
+try { print(v217 * 2 + 1, [v217][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v218 = 218
+try { print(v218 * 2 + 1, [v218][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v219 = 219
+try { print(v219 * 2 + 1, [v219][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v220 = 220
+try { print(v220 * 2 + 1, [v220][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v221 = 221
+try { print(v221 * 2 + 1, [v221][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v222 = 222
+try { print(v222 * 2 + 1, [v222][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v223 = 223
+try { print(v223 * 2 + 1, [v223][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v224 = 224
+try { print(v224 * 2 + 1, [v224][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v225 = 225
+try { print(v225 * 2 + 1, [v225][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v226 = 226
+try { print(v226 * 2 + 1, [v226][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v227 = 227
+try { print(v227 * 2 + 1, [v227][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v228 = 228
+try { print(v228 * 2 + 1, [v228][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v229 = 229
+try { print(v229 * 2 + 1, [v229][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v230 = 230
+try { print(v230 * 2 + 1, [v230][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v231 = 231
+try { print(v231 * 2 + 1, [v231][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v232 = 232
+try { print(v232 * 2 + 1, [v232][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v233 = 233
+try { print(v233 * 2 + 1, [v233][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v234 = 234
+try { print(v234 * 2 + 1, [v234][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v235 = 235
+try { print(v235 * 2 + 1, [v235][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v236 = 236
+try { print(v236 * 2 + 1, [v236][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v237 = 237
+try { print(v237 * 2 + 1, [v237][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v238 = 238
+try { print(v238 * 2 + 1, [v238][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v239 = 239
+try { print(v239 * 2 + 1, [v239][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v240 = 240
+try { print(v240 * 2 + 1, [v240][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v241 = 241
+try { print(v241 * 2 + 1, [v241][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v242 = 242
+try { print(v242 * 2 + 1, [v242][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v243 = 243
+try { print(v243 * 2 + 1, [v243][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v244 = 244
+try { print(v244 * 2 + 1, [v244][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v245 = 245
+try { print(v245 * 2 + 1, [v245][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v246 = 246
+try { print(v246 * 2 + 1, [v246][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v247 = 247
+try { print(v247 * 2 + 1, [v247][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v248 = 248
+try { print(v248 * 2 + 1, [v248][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v249 = 249
+try { print(v249 * 2 + 1, [v249][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v250 = 250
+try { print(v250 * 2 + 1, [v250][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v251 = 251
+try { print(v251 * 2 + 1, [v251][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v252 = 252
+try { print(v252 * 2 + 1, [v252][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v253 = 253
+try { print(v253 * 2 + 1, [v253][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v254 = 254
+try { print(v254 * 2 + 1, [v254][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v255 = 255
+try { print(v255 * 2 + 1, [v255][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v256 = 256
+try { print(v256 * 2 + 1, [v256][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v257 = 257
+try { print(v257 * 2 + 1, [v257][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v258 = 258
+try { print(v258 * 2 + 1, [v258][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v259 = 259
+try { print(v259 * 2 + 1, [v259][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v260 = 260
+try { print(v260 * 2 + 1, [v260][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v261 = 261
+try { print(v261 * 2 + 1, [v261][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v262 = 262
+try { print(v262 * 2 + 1, [v262][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v263 = 263
+try { print(v263 * 2 + 1, [v263][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v264 = 264
+try { print(v264 * 2 + 1, [v264][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v265 = 265
+try { print(v265 * 2 + 1, [v265][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v266 = 266
+try { print(v266 * 2 + 1, [v266][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v267 = 267
+try { print(v267 * 2 + 1, [v267][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v268 = 268
+try { print(v268 * 2 + 1, [v268][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v269 = 269
+try { print(v269 * 2 + 1, [v269][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v270 = 270
+try { print(v270 * 2 + 1, [v270][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v271 = 271
+try { print(v271 * 2 + 1, [v271][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v272 = 272
+try { print(v272 * 2 + 1, [v272][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v273 = 273
+try { print(v273 * 2 + 1, [v273][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v274 = 274
+try { print(v274 * 2 + 1, [v274][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v275 = 275
+try { print(v275 * 2 + 1, [v275][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v276 = 276
+try { print(v276 * 2 + 1, [v276][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v277 = 277
+try { print(v277 * 2 + 1, [v277][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v278 = 278
+try { print(v278 * 2 + 1, [v278][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v279 = 279
+try { print(v279 * 2 + 1, [v279][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v280 = 280
+try { print(v280 * 2 + 1, [v280][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v281 = 281
+try { print(v281 * 2 + 1, [v281][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v282 = 282
+try { print(v282 * 2 + 1, [v282][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v283 = 283
+try { print(v283 * 2 + 1, [v283][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v284 = 284
+try { print(v284 * 2 + 1, [v284][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v285 = 285
+try { print(v285 * 2 + 1, [v285][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v286 = 286
+try { print(v286 * 2 + 1, [v286][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v287 = 287
+try { print(v287 * 2 + 1, [v287][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v288 = 288
+try { print(v288 * 2 + 1, [v288][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v289 = 289
+try { print(v289 * 2 + 1, [v289][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v290 = 290
+try { print(v290 * 2 + 1, [v290][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v291 = 291
+try { print(v291 * 2 + 1, [v291][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v292 = 292
+try { print(v292 * 2 + 1, [v292][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v293 = 293
+try { print(v293 * 2 + 1, [v293][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v294 = 294
+try { print(v294 * 2 + 1, [v294][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v295 = 295
+try { print(v295 * 2 + 1, [v295][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v296 = 296
+try { print(v296 * 2 + 1, [v296][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v297 = 297
+try { print(v297 * 2 + 1, [v297][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v298 = 298
+try { print(v298 * 2 + 1, [v298][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v299 = 299
+try { print(v299 * 2 + 1, [v299][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v300 = 300
+try { print(v300 * 2 + 1, [v300][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v301 = 301
+try { print(v301 * 2 + 1, [v301][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v302 = 302
+try { print(v302 * 2 + 1, [v302][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v303 = 303
+try { print(v303 * 2 + 1, [v303][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v304 = 304
+try { print(v304 * 2 + 1, [v304][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v305 = 305
+try { print(v305 * 2 + 1, [v305][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v306 = 306
+try { print(v306 * 2 + 1, [v306][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v307 = 307
+try { print(v307 * 2 + 1, [v307][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v308 = 308
+try { print(v308 * 2 + 1, [v308][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v309 = 309
+try { print(v309 * 2 + 1, [v309][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v310 = 310
+try { print(v310 * 2 + 1, [v310][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v311 = 311
+try { print(v311 * 2 + 1, [v311][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v312 = 312
+try { print(v312 * 2 + 1, [v312][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v313 = 313
+try { print(v313 * 2 + 1, [v313][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v314 = 314
+try { print(v314 * 2 + 1, [v314][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v315 = 315
+try { print(v315 * 2 + 1, [v315][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v316 = 316
+try { print(v316 * 2 + 1, [v316][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v317 = 317
+try { print(v317 * 2 + 1, [v317][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v318 = 318
+try { print(v318 * 2 + 1, [v318][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v319 = 319
+try { print(v319 * 2 + 1, [v319][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v320 = 320
+try { print(v320 * 2 + 1, [v320][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v321 = 321
+try { print(v321 * 2 + 1, [v321][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v322 = 322
+try { print(v322 * 2 + 1, [v322][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v323 = 323
+try { print(v323 * 2 + 1, [v323][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v324 = 324
+try { print(v324 * 2 + 1, [v324][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v325 = 325
+try { print(v325 * 2 + 1, [v325][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v326 = 326
+try { print(v326 * 2 + 1, [v326][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v327 = 327
+try { print(v327 * 2 + 1, [v327][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v328 = 328
+try { print(v328 * 2 + 1, [v328][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v329 = 329
+try { print(v329 * 2 + 1, [v329][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v330 = 330
+try { print(v330 * 2 + 1, [v330][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v331 = 331
+try { print(v331 * 2 + 1, [v331][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v332 = 332
+try { print(v332 * 2 + 1, [v332][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v333 = 333
+try { print(v333 * 2 + 1, [v333][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v334 = 334
+try { print(v334 * 2 + 1, [v334][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v335 = 335
+try { print(v335 * 2 + 1, [v335][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v336 = 336
+try { print(v336 * 2 + 1, [v336][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v337 = 337
+try { print(v337 * 2 + 1, [v337][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v338 = 338
+try { print(v338 * 2 + 1, [v338][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v339 = 339
+try { print(v339 * 2 + 1, [v339][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v340 = 340
+try { print(v340 * 2 + 1, [v340][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v341 = 341
+try { print(v341 * 2 + 1, [v341][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v342 = 342
+try { print(v342 * 2 + 1, [v342][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v343 = 343
+try { print(v343 * 2 + 1, [v343][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v344 = 344
+try { print(v344 * 2 + 1, [v344][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v345 = 345
+try { print(v345 * 2 + 1, [v345][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v346 = 346
+try { print(v346 * 2 + 1, [v346][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v347 = 347
+try { print(v347 * 2 + 1, [v347][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v348 = 348
+try { print(v348 * 2 + 1, [v348][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v349 = 349
+try { print(v349 * 2 + 1, [v349][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v350 = 350
+try { print(v350 * 2 + 1, [v350][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v351 = 351
+try { print(v351 * 2 + 1, [v351][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v352 = 352
+try { print(v352 * 2 + 1, [v352][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v353 = 353
+try { print(v353 * 2 + 1, [v353][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v354 = 354
+try { print(v354 * 2 + 1, [v354][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v355 = 355
+try { print(v355 * 2 + 1, [v355][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v356 = 356
+try { print(v356 * 2 + 1, [v356][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v357 = 357
+try { print(v357 * 2 + 1, [v357][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v358 = 358
+try { print(v358 * 2 + 1, [v358][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v359 = 359
+try { print(v359 * 2 + 1, [v359][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v360 = 360
+try { print(v360 * 2 + 1, [v360][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v361 = 361
+try { print(v361 * 2 + 1, [v361][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v362 = 362
+try { print(v362 * 2 + 1, [v362][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v363 = 363
+try { print(v363 * 2 + 1, [v363][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v364 = 364
+try { print(v364 * 2 + 1, [v364][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v365 = 365
+try { print(v365 * 2 + 1, [v365][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v366 = 366
+try { print(v366 * 2 + 1, [v366][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v367 = 367
+try { print(v367 * 2 + 1, [v367][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v368 = 368
+try { print(v368 * 2 + 1, [v368][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v369 = 369
+try { print(v369 * 2 + 1, [v369][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v370 = 370
+try { print(v370 * 2 + 1, [v370][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v371 = 371
+try { print(v371 * 2 + 1, [v371][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v372 = 372
+try { print(v372 * 2 + 1, [v372][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v373 = 373
+try { print(v373 * 2 + 1, [v373][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v374 = 374
+try { print(v374 * 2 + 1, [v374][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v375 = 375
+try { print(v375 * 2 + 1, [v375][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v376 = 376
+try { print(v376 * 2 + 1, [v376][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v377 = 377
+try { print(v377 * 2 + 1, [v377][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v378 = 378
+try { print(v378 * 2 + 1, [v378][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v379 = 379
+try { print(v379 * 2 + 1, [v379][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v380 = 380
+try { print(v380 * 2 + 1, [v380][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v381 = 381
+try { print(v381 * 2 + 1, [v381][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v382 = 382
+try { print(v382 * 2 + 1, [v382][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v383 = 383
+try { print(v383 * 2 + 1, [v383][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v384 = 384
+try { print(v384 * 2 + 1, [v384][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v385 = 385
+try { print(v385 * 2 + 1, [v385][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v386 = 386
+try { print(v386 * 2 + 1, [v386][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v387 = 387
+try { print(v387 * 2 + 1, [v387][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v388 = 388
+try { print(v388 * 2 + 1, [v388][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v389 = 389
+try { print(v389 * 2 + 1, [v389][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v390 = 390
+try { print(v390 * 2 + 1, [v390][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v391 = 391
+try { print(v391 * 2 + 1, [v391][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v392 = 392
+try { print(v392 * 2 + 1, [v392][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v393 = 393
+try { print(v393 * 2 + 1, [v393][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v394 = 394
+try { print(v394 * 2 + 1, [v394][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v395 = 395
+try { print(v395 * 2 + 1, [v395][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v396 = 396
+try { print(v396 * 2 + 1, [v396][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v397 = 397
+try { print(v397 * 2 + 1, [v397][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v398 = 398
+try { print(v398 * 2 + 1, [v398][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v399 = 399
+try { print(v399 * 2 + 1, [v399][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+let v400 = 400
+try { print(v400 * 2 + 1, [v400][0] / 0) } catch (e) { print(e.type, e.message, e.line) }
+print(v1 + v400)
+let z = nope

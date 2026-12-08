@@ -9,6 +9,7 @@
 #include <stdlib.h>
 
 enum { BLACK = 0, GRAY = 1, WHITE = 2, PURPLE = 3, COLOR = 3, BUFFERED = 4 };
+_Static_assert((PURPLE | BUFFERED) == V2_QUEUED, "v2rt.h's V2_QUEUED");
 
 static Obj **roots;
 static size_t nroots, roots_cap, limit = 10000, live;

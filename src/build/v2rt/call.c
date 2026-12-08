@@ -283,20 +283,26 @@ int v2_call(V *c, int n, int nn, Str *const *names, int site, V *out) {
                 v2_rel(c);
                 return 1;
             }
-            Frame *fr = v2_frame(fn->layout, f->env);
-            for (int i = 0; i < n; i++) {
-                V *slot = &fr->s[fn->pslots[i]];
-                *slot = c[1 + i];
-                slot->konst = 0;
-                c[1 + i].t = T_NULL;
-            }
             V res = V2_NULLV;
-            int r = fn->body(fr, &res);
-            v2_leave(fr);
+            int r;
+            if (fn->direct) {
+                r = fn->direct(f->env, c + 1, &res);
+            } else {
+                Frame *fr = v2_frame(fn->layout, f->env);
+                for (int i = 0; i < n; i++) {
+                    V *slot = &fr->s[fn->pslots[i]];
+                    *slot = c[1 + i];
+                    slot->konst = 0;
+                    c[1 + i].t = T_NULL;
+                }
+                r = fn->body(fr, &res);
+                v2_leave(fr);
+            }
             v2_end_call();
             v2_rel(c);
             if (r) return 1;
-            *out = res;
+            out->t = res.t;
+            out->i = res.i;
             return 0;
         }
     }

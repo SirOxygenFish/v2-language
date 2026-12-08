@@ -126,6 +126,10 @@ typedef struct V2Fn {
     const Layout *layout;
     int (*body)(Frame *f, V *ret);
     int (*dflt)(int i, Frame *f, V *out);
+    /* a function no closure can see into (23.2): its locals are C variables, and a call with
+     * exactly its positional arguments makes no frame: env the closure's, a the arguments
+     * (consumed); else NULL */
+    int (*direct)(Frame *env, V *a, V *ret);
 } V2Fn;
 
 typedef struct Func {
@@ -166,7 +170,8 @@ typedef struct MTable {
 /* The program's tables, written by the compiler. */
 typedef struct Site {
     int file, line, col;
-    const char *excerpt; /* the source line and its caret, as an uncaught error shows them */
+    const char *text; /* the source line, as an uncaught error shows it above its caret (2.4) */
+    int pad;          /* the caret's columns */
 } Site;
 
 typedef struct Top {
@@ -225,10 +230,13 @@ static inline void v2_inc(V v) {
     if (V2_ISOBJ(v.t)) v.o->rc++;
 }
 void v2_maybe_cycle(Obj *o);
+/* gc.c's PURPLE | BUFFERED: queued as a possible root already, which v2_maybe_cycle leaves so (a
+ * function called again and again, its count going up and down, costs no call). */
+#define V2_QUEUED 7
 /* A container's count went down without reaching 0: a cycle may have lost its last outside holder. */
 static inline void v2_decref_obj(Obj *o) {
     if (--o->rc == 0) v2_free(o);
-    else if (o->kind >= T_LIST && o->rc < V2_IMMORTAL) v2_maybe_cycle(o);
+    else if (o->kind >= T_LIST && o->rc < V2_IMMORTAL && o->gc != V2_QUEUED) v2_maybe_cycle(o);
 }
 static inline void v2_dec(V v) {
     if (V2_ISOBJ(v.t)) v2_decref_obj(v.o);
@@ -340,32 +348,76 @@ static inline int v2_bin(int op, V *a, V *b, int site, int ha, int hb, V *out) {
         switch (op) {
         case OP_ADD:
             if (__builtin_add_overflow(x, y, &r)) break;
-            *out = v2_int(r);
+            V2_SET(*out, T_INT, i, r);
             return 0;
         case OP_SUB:
             if (__builtin_sub_overflow(x, y, &r)) break;
-            *out = v2_int(r);
+            V2_SET(*out, T_INT, i, r);
             return 0;
         case OP_MUL:
             if (__builtin_mul_overflow(x, y, &r)) break;
-            *out = v2_int(r);
+            V2_SET(*out, T_INT, i, r);
             return 0;
-        case OP_LT: *out = v2_bool(x < y); return 0;
-        case OP_GT: *out = v2_bool(x > y); return 0;
-        case OP_LE: *out = v2_bool(x <= y); return 0;
-        case OP_GE: *out = v2_bool(x >= y); return 0;
-        case OP_EQ: *out = v2_bool(x == y); return 0;
-        case OP_NE: *out = v2_bool(x != y); return 0;
+        case OP_LT: V2_SET(*out, T_BOOL, i, x < y); return 0;
+        case OP_GT: V2_SET(*out, T_BOOL, i, x > y); return 0;
+        case OP_LE: V2_SET(*out, T_BOOL, i, x <= y); return 0;
+        case OP_GE: V2_SET(*out, T_BOOL, i, x >= y); return 0;
+        case OP_EQ: V2_SET(*out, T_BOOL, i, x == y); return 0;
+        case OP_NE: V2_SET(*out, T_BOOL, i, x != y); return 0;
         case OP_REM:
             if (y == 0 || y == -1) break;
             r = x % y;
             if (r != 0 && ((r < 0) != (y < 0))) r += y;
-            *out = v2_int(r);
+            V2_SET(*out, T_INT, i, r);
             return 0;
         default: break;
         }
     }
+    /* Floats, or an int and a float, as ops.c's num() takes them: + - * on doubles; two floats
+     * compared as C compares them, which is V2's order (NaN unordered: every comparison false but
+     * !=). */
+    int af = a->t == T_FLOAT, bf = b->t == T_FLOAT;
+    if ((af || a->t == T_INT) && (bf || b->t == T_INT) && (af || bf)) {
+        double x = af ? a->f : (double)a->i, y = bf ? b->f : (double)b->i;
+        switch (op) {
+        case OP_ADD: V2_SET(*out, T_FLOAT, f, x + y); return 0;
+        case OP_SUB: V2_SET(*out, T_FLOAT, f, x - y); return 0;
+        case OP_MUL: V2_SET(*out, T_FLOAT, f, x * y); return 0;
+        default: break;
+        }
+        if (af && bf) {
+            switch (op) {
+            case OP_LT: V2_SET(*out, T_BOOL, i, x < y); return 0;
+            case OP_GT: V2_SET(*out, T_BOOL, i, x > y); return 0;
+            case OP_LE: V2_SET(*out, T_BOOL, i, x <= y); return 0;
+            case OP_GE: V2_SET(*out, T_BOOL, i, x >= y); return 0;
+            case OP_EQ: V2_SET(*out, T_BOOL, i, x == y); return 0;
+            case OP_NE: V2_SET(*out, T_BOOL, i, x != y); return 0;
+            default: break;
+            }
+        }
+    }
     return v2_binop(op, a, b, site, ha, hb, out);
+}
+/* x op= y in place when x's slot holds a non-constant int and old (x as read) and rhs are ints
+ * whose +, - or * doesn't overflow: 0; else 1, nothing done. */
+static inline int v2_cint(V *s, int op, const V *old, const V *rhs) {
+    int64_t r;
+    if (s->t != T_INT || s->konst || old->t != T_INT || rhs->t != T_INT) return 1;
+    switch (op) {
+    case OP_ADD:
+        if (__builtin_add_overflow(old->i, rhs->i, &r)) return 1;
+        break;
+    case OP_SUB:
+        if (__builtin_sub_overflow(old->i, rhs->i, &r)) return 1;
+        break;
+    case OP_MUL:
+        if (__builtin_mul_overflow(old->i, rhs->i, &r)) return 1;
+        break;
+    default: return 1;
+    }
+    s->i = r;
+    return 0;
 }
 
 /* -- errors (error.c) -------------------------------------------------------------------------- */
@@ -395,6 +447,74 @@ static inline void v2_decl(Frame *f, uint32_t i, V *v, int konst) {
     v->t = T_NULL;
     if (old.t != T_EMPTY) v2_dec(old);
 }
+/* A slot of a scope whose slots are C variables (23.2) or of a frame, read and written in place:
+ * 1 when it goes by name instead (empty: not declared yet; a write to a constant), nothing done. */
+/* (Field by field: a value copied whole goes through a vector register, and reading its tag back
+ * then stalls on store forwarding.) */
+static inline int v2_rget(const V *s, V *out) {
+    uint8_t t = s->t;
+    if (t == T_EMPTY) return 1;
+    out->t = t;
+    out->konst = 0;
+    out->i = s->i;
+    if (V2_ISOBJ(t)) s->o->rc++;
+    return 0;
+}
+static inline int v2_rset(V *s, V *v) {
+    uint8_t ot = s->t;
+    if (ot == T_EMPTY || s->konst) return 1;
+    Obj *oo = s->o;
+    s->t = v->t;
+    s->i = v->i;
+    v->t = T_NULL;
+    if (V2_ISOBJ(ot)) v2_decref_obj(oo);
+    return 0;
+}
+static inline void v2_decl_slot(V *s, V *v, int konst) {
+    uint8_t ot = s->t;
+    Obj *oo = s->o;
+    s->t = v->t;
+    s->konst = (uint8_t)konst;
+    s->i = v->i;
+    v->t = T_NULL;
+    if (V2_ISOBJ(ot)) v2_decref_obj(oo);
+}
+/* x % y as V2 takes it (the sign of y), when y is neither 0 nor -1: 0; else 1. */
+static inline int v2_irem(int64_t x, int64_t y, int64_t *r) {
+    if (y == 0 || y == -1) return 1;
+    int64_t m = x % y;
+    if (m != 0 && ((m < 0) != (y < 0))) m += y;
+    *r = m;
+    return 0;
+}
+/* The scopes whose slots are C variables open at a by-name site, outermost first: each a layout
+ * and where its slots start in the function's array. */
+typedef struct RegScopes {
+    int n;
+    const Layout *const *l;
+    const int *base;
+} RegScopes;
+/* Frames for them (their slots moved in), the innermost returned, on env: what the walker's
+ * frames would be, for 5.6's by-name paths and 5.9's names in reach; then the slots back. */
+Frame *v2_regs_in(Frame *env, const RegScopes *rs, V *L);
+void v2_regs_out(Frame *inner, const RegScopes *rs, V *L);
+static inline Frame *v2_up(Frame *f, int hops) {
+    while (hops-- > 0) f = f->parent;
+    return f;
+}
+/* x op= y on a slot: 0 done, 1 an error, 2 the result in *rhs to be stored by name (the slot is
+ * empty, or a constant). */
+int v2_compound_slot(V *s, int op, int opsite, V *old, V *rhs);
+/* 5.6's by-name paths from env with the scopes of C variables rs open (NULL: none), on frames
+ * made of them (v2_regs_in), as one call where the generated code needs one. A slot's frame is
+ * `at`, or (NULL) the one made of the scope `hops` out. */
+int v2_lookup_r(Frame *env, const RegScopes *rs, V *L, int name, V *out);
+int v2_assign_r(Frame *env, const RegScopes *rs, V *L, Frame *at, int hops, uint32_t i, V *v, int name);
+int v2_assign_name_r(Frame *env, const RegScopes *rs, V *L, V *v, int name);
+int v2_get_old_r(Frame *env, const RegScopes *rs, V *L, int name, V *out);
+int v2_compound_store_r(Frame *env, const RegScopes *rs, V *L, int op, int opsite, int name, V *old, V *rhs);
+/* x op= y on slot s (v2_compound_slot), stored by name when it must be */
+int v2_compound_r(Frame *env, const RegScopes *rs, V *L, V *s, Frame *at, int hops, uint32_t i, int op, int opsite, int name, V *old, V *rhs);
 int v2_lookup(Frame *env, int name, V *out);     /* by name, from env; NameError when undeclared */
 int v2_assign(Frame *env, Frame *at, uint32_t i, V *v, int name); /* a write by position */
 int v2_assign_name(Frame *env, V *v, int name);  /* a write by name */

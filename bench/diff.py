@@ -4,7 +4,10 @@ exit code byte for byte (INTERNALS 5.12, 22.2; ROADMAP Phase 4).
     python3 bench/diff.py A B [options] [PATH ...]
 
 A and B are v2 binaries (the same one twice with --env-b V2_TEST_NO_VM=1 compares the compiled
-code with the walker, in a debug build). PATHs are .v2 files or folders searched for them
+code with the walker, in a debug build). With --build-b, B (a debug build, which takes
+V2_TEST_BUILD_OUT) builds each program with `v2 build` (23.4), next to it under a hidden name so
+that script_dir() is its folder, and the built program runs in its place; the builds share one
+cache (target/diff/build-home), so the runtime is compiled once. PATHs are .v2 files or folders searched for them
 (default: tests/, without fixtures/ folders). --gen N adds N programs from bench/gen.py.
 
 Each program runs from its own folder, stdin from NAME.in or nothing, a fresh HOME per run (the
@@ -21,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -59,17 +63,30 @@ def cap():
     os.setsid()
 
 
-def run(binary, path, extra_env, timeout):
+def run(binary, path, extra_env, timeout, build_home=None):
     home = tempfile.mkdtemp(prefix="v2diff-")
     env = dict(os.environ, HOME=home, USERPROFILE=home)
     for k in [k for k in env if k.startswith("V2_ENGINE_")]:
         del env[k]
     env.update(extra_env)
     args = (header(path, "args") or "").split()
+    cmd = [binary, os.path.basename(path)]
+    built = None
+    if build_home:
+        built = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.diff-{os.getpid()}-{threading.get_ident()}")
+        b = subprocess.run([binary, "build", os.path.basename(path)], cwd=os.path.dirname(path),
+                           env=dict(env, HOME=build_home, USERPROFILE=build_home, V2_TEST_BUILD_OUT=built),
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=600, preexec_fn=cap)
+        if b.returncode != 0:
+            shutil.rmtree(home, ignore_errors=True)
+            if os.path.exists(built):
+                os.remove(built)
+            return b.stdout, b.stderr, b.returncode
+        cmd = [built]
     stdin_path = path[:-3] + ".in"
     stdin = open(stdin_path, "rb") if os.path.exists(stdin_path) else subprocess.DEVNULL
     try:
-        p = subprocess.Popen([binary, os.path.basename(path)] + args, cwd=os.path.dirname(path), env=env,
+        p = subprocess.Popen(cmd + args, cwd=os.path.dirname(path), env=env,
                              stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=cap)
         try:
             out, err = p.communicate(timeout=timeout)
@@ -82,6 +99,8 @@ def run(binary, path, extra_env, timeout):
         if stdin is not subprocess.DEVNULL:
             stdin.close()
         shutil.rmtree(home, ignore_errors=True)
+        if built and os.path.exists(built):
+            os.remove(built)
     # The temp home's and the run dir's names differ from run to run (20.3: v2-PID-random).
     def norm(b):
         return RUN_DIR.sub(b"$RUNDIR", b.replace(home.encode(), b"$HOME"))
@@ -102,6 +121,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--only-gen", action="store_true", help="run the generated programs alone")
     ap.add_argument("--py", action="store_true", help="generated programs log Python objects' release")
+    ap.add_argument("--build-b", action="store_true", help="B builds each program, which runs in its place (23.4)")
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--timeout", type=float, default=60)
     ap.add_argument("--out", default=os.path.join(ROOT, "target", "diff"))
@@ -127,9 +147,14 @@ def main():
             files.append(path)
     shutil.rmtree(os.path.join(o.out, "differ"), ignore_errors=True)
 
+    build_home = None
+    if o.build_b:
+        build_home = os.path.join(o.out, "build-home")
+        os.makedirs(build_home, exist_ok=True)
+
     def one(path):
         a = run(o.a, path, env_a, o.timeout)
-        b = run(o.b, path, env_b, o.timeout)
+        b = run(o.b, path, env_b, o.timeout, build_home)
         return path, a, b
 
     differ = 0

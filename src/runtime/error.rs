@@ -179,6 +179,13 @@ pub fn folded(name: &str) -> String {
 /// print as one space, other control characters as their visible symbols, bidi formatting
 /// characters escaped (`\u{202e}`), and lines over 120 chars are cut to a window around the caret.
 pub fn excerpt(sm: &SourceMap, span: Span) -> String {
+    let (text, pad) = excerpt_parts(sm, span);
+    format!("    {text}\n    {}^\n", " ".repeat(pad))
+}
+
+/// An excerpt's source text and the columns before its caret, apart: a built program keeps each
+/// text once for all the places on its line (23.2).
+pub fn excerpt_parts(sm: &SourceMap, span: Span) -> (String, usize) {
     let line = sm.line_text(span.file, span.line);
     let removed = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
     let col = (span.col as usize).saturating_sub(1 + removed);
@@ -210,7 +217,7 @@ pub fn excerpt(sm: &SourceMap, span: Span) -> String {
             w
         })
         .sum();
-    format!("    {text}\n    {}^\n", " ".repeat(pad))
+    (text, pad)
 }
 
 /// The terminal columns a character takes (2.4): 2 for East Asian wide and fullwidth characters

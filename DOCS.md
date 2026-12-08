@@ -2546,7 +2546,7 @@ that isn't there.
 
 ### 15.1 Building a program
 
-*Not in a release yet: `v2 build` is being built (ROADMAP Phase 8).*
+*Not in a release yet (ROADMAP Phase 8).*
 
 `v2 build app.v2` compiles `app.v2` and every V2 file it imports into one executable, `app`,
 written next to `app.v2` (replacing a file of that name; a script whose name doesn't end in `.v2`
@@ -2574,9 +2574,10 @@ and needs `sh ./app.com` instead, or the file made a plain program of this syste
 `./app.com --assimilate` (so that word can't be its first argument). The first run puts
 Cosmopolitan's small loader in `~/.ape-1.10`. Its math comes from Cosmopolitan's C library: a float
 `**` can differ from `v2 app.v2`'s in its last digit, rarely (`10.0 ** 126.0` is
-`1.0000000000000001e126`). Cosmopolitan also decides three small things: `exec` of a file this system can't run (a broken or
-foreign binary) gives code 127 and its `ape error: …` instead of a shell's 126, `~name` in a path
-counts as a user only for the users in `/etc/passwd`, and `getenv("_")` is `null`.
+`1.0000000000000001e126`). Cosmopolitan also decides three small things: `exec` of a file this
+system can't run (a broken or foreign binary) gives code 127 and its `ape error: …` instead of a
+shell's 126, `~name` in a path counts as a user only for the users in `/etc/passwd`, and
+`getenv("_")` is `null`.
 
 A built program is plain V2. What needs another language's runtime can't be built: blocks of any
 engine, compiled ones included, `@import` and `@export`, `extern`, `define_engine` and
@@ -2586,7 +2587,11 @@ engine, compiled ones included, `@import` and `@export`, `extern`, `define_engin
 app.v2:4:1: v2 build can't build a @py block: run the script with v2 app.v2
 ```
 
-A built program reads no `v2.toml`. `v2 build` itself exits 0 when it built the program, 1 for a
+A built program reads no `v2.toml`. It starts in under a millisecond, and runs plain V2 faster
+than `v2 app.v2` does: from about 1.2 times as fast on text and 1.4 on recursive calls to 6 to 9
+times on loops of arithmetic. Building takes a few seconds the first time, when V2 compiles its runtime for your C
+compiler (kept in `~/.v2/cache/build`), then well under a second for a small script and about
+half a minute for 8,000 lines. `v2 build` itself exits 0 when it built the program, 1 for a
 syntax error or something it can't build, 2 for a usage or configuration error, 3 when it finds no
 C compiler (or no `cosmocc` for `--ape`), and 101 when the C compiler refuses the code V2 made from
 your program: that is a bug in V2 (the compiler's messages are shown), so please report it. A C

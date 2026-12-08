@@ -47,6 +47,9 @@ const RUNTIME: &[(&str, &str)] = &[
 /// Past this many temporaries a function keeps them on the heap (`Gen::locals`).
 const BIG_TEMPS: usize = 64;
 
+/// About how many bytes of C a piece of a file's top level takes (`Gen::module`).
+const PIECE: usize = 16_000;
+
 /// The builtins a built program doesn't have (23.1).
 const ENGINE_BUILTINS: [&str; 2] = ["define_engine", "engine_available"];
 
@@ -445,6 +448,19 @@ fn walk_stmt(s: &Stmt, fs: &mut dyn FnMut(&Stmt), fe: &mut dyn FnMut(&Expr)) {
     }
 }
 
+/// Whether no closure can see into a function's scopes, so they can be C variables (23.2):
+/// nothing in it, its defaults included, makes a function, imports a file or holds a block (the
+/// resolver's holders, 5.6).
+fn sealed(d: &FuncDecl) -> bool {
+    let (mut by_stmt, mut by_expr) = (false, false);
+    walk_func(
+        d,
+        &mut |s| by_stmt |= matches!(s.kind, StmtKind::Func(_) | StmtKind::Import { .. } | StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Block(_)),
+        &mut |e| by_expr |= matches!(e.kind, ExprKind::Func(_) | ExprKind::Block(_)),
+    );
+    !by_stmt && !by_expr
+}
+
 fn walk_func(d: &FuncDecl, fs: &mut dyn FnMut(&Stmt), fe: &mut dyn FnMut(&Expr)) {
     for (_, def) in &d.params {
         if let Some(e) = def {
@@ -582,6 +598,39 @@ struct FinCtx {
     stubs: Vec<String>,
 }
 
+/// A scope open in the C function being written: a frame (its C expression), or a scope whose
+/// slots are C variables, `L[base..base + n]` (23.2): a body nothing in which makes a closure, or
+/// such a function's own scope.
+#[derive(Clone)]
+enum Sc {
+    Heap(String),
+    Reg { base: usize, n: usize, layout: String },
+}
+
+/// Where a slot is: in a frame (its C expression), or `L[k]`, `hops` scopes out.
+enum At {
+    Heap(String),
+    Reg(usize, u32),
+}
+
+impl At {
+    fn lvalue(&self, index: u32) -> String {
+        match self {
+            At::Heap(f) => format!("{f}->s[{index}]"),
+            At::Reg(k, _) => format!("L[{k}]"),
+        }
+    }
+
+    /// The frame holding it and the hops to it on a by-name path's frames (`Gen::by_name`):
+    /// a frame's, or NULL and the hops to the frame made of its scope.
+    fn frame(&self) -> String {
+        match self {
+            At::Heap(f) => format!("{f}, 0"),
+            At::Reg(_, hops) => format!("NULL, {hops}"),
+        }
+    }
+}
+
 /// The state of the C function being written.
 #[derive(Default)]
 struct Fun {
@@ -590,7 +639,17 @@ struct Fun {
     max_t: usize,
     depth: usize,
     max_f: usize,
-    scopes: Vec<String>,
+    scopes: Vec<Sc>,
+    /// The frame outside `scopes[0]`.
+    root: String,
+    /// `L`'s slots in use, and the most ever.
+    nl: usize,
+    max_l: usize,
+    /// `q`, the C ints of an int expression (`int_expr`): those in use, and the most ever.
+    nq: usize,
+    max_q: usize,
+    /// Writing the general code of an expression whose ints-in-place code is already there.
+    slow: bool,
     err: String,
     loops: Vec<LoopCtx>,
     fins: Vec<FinCtx>,
@@ -622,6 +681,10 @@ struct Gen<'a> {
     hints: Vec<String>,
     hint_index: HashMap<String, usize>,
     layouts: HashMap<usize, usize>,
+    /// The source texts of excerpts (`X<n>`), by their text.
+    excerpts: HashMap<String, usize>,
+    /// `RegScopes` tables (`by_name`), by their scopes.
+    reg_tables: HashMap<Vec<(usize, String)>, usize>,
     fns: HashMap<usize, usize>,
     queue: Vec<&'a FuncDecl>,
     bodies: String,
@@ -672,6 +735,8 @@ impl<'a> Gen<'a> {
             hints: Vec::new(),
             hint_index: HashMap::new(),
             layouts: HashMap::new(),
+            reg_tables: HashMap::new(),
+            excerpts: HashMap::new(),
             fns: HashMap::new(),
             queue: Vec::new(),
             bodies: String::new(),
@@ -719,9 +784,19 @@ impl<'a> Gen<'a> {
         if let Some(&i) = self.site_index.get(&(file, span.lo)) {
             return i;
         }
-        let excerpt = crate::runtime::error::excerpt(self.sm, span);
+        // The source text once for every place on its line (`X<n>`), the caret's columns apiece.
+        let (text, pad) = crate::runtime::error::excerpt_parts(self.sm, span);
+        let x = match self.excerpts.get(&text) {
+            Some(&x) => x,
+            None => {
+                let x = self.excerpts.len();
+                let _ = writeln!(self.decls, "static const char X{x}[] = {};", c_string(text.as_bytes()));
+                self.excerpts.insert(text, x);
+                x
+            }
+        };
         let i = self.sites.len();
-        self.sites.push(format!("{{{file}, {}, {}, {}}}", span.line, span.col, c_string(excerpt.as_bytes())));
+        self.sites.push(format!("{{{file}, {}, {}, X{x}, {pad}}}", span.line, span.col));
         self.site_index.insert((file, span.lo), i);
         i
     }
@@ -826,22 +901,127 @@ impl<'a> Gen<'a> {
         k
     }
 
+    /// The innermost frame: what a by-name path starts from when no scope of C variables is open.
     fn env(&self) -> String {
-        self.f.scopes.last().cloned().expect("a scope")
+        self.f.scopes.iter().rev().find_map(|s| match s {
+            Sc::Heap(e) => Some(e.clone()),
+            Sc::Reg { .. } => None,
+        })
+        .unwrap_or_else(|| self.f.root.clone())
     }
 
-    /// The C expression for the frame `hops` up from the current one.
-    fn frame_at(&self, hops: u32) -> String {
+    /// Where the slot `hops` scopes up from the current one is.
+    fn slot_at(&self, hops: u32) -> At {
         let n = self.f.scopes.len();
-        let hops = hops as usize;
-        if hops < n {
-            return self.f.scopes[n - 1 - hops].clone();
+        let h = hops as usize;
+        if h < n {
+            return match &self.f.scopes[n - 1 - h] {
+                Sc::Heap(e) => At::Heap(e.clone()),
+                Sc::Reg { base, .. } => At::Reg(*base, hops),
+            };
         }
-        let mut s = self.f.scopes[0].clone();
-        for _ in 0..(hops - (n - 1)) {
+        let mut s = self.f.root.clone();
+        for _ in 0..(h - n) {
             s.push_str("->parent");
         }
-        s
+        At::Heap(s)
+    }
+
+    /// A slot's place: `slot_at` with its index in a scope of C variables added.
+    fn place(&self, hops: u32, index: u32) -> At {
+        match self.slot_at(hops) {
+            At::Reg(base, h) => At::Reg(base + index as usize, h),
+            at => at,
+        }
+    }
+
+    /// What a by-name operation (5.6, 5.9; the runtime's `v2_*_r`) starts from: the innermost
+    /// frame and the scopes of C variables open here (`RegScopes`, or NULL), on frames made of
+    /// which it finds and names their slots as the walker would.
+    fn by_name(&mut self) -> String {
+        let regs: Vec<(usize, String)> = self.f.scopes.iter().filter_map(|s| match s {
+            Sc::Reg { base, layout, .. } => Some((*base, layout.clone())),
+            Sc::Heap(_) => None,
+        })
+        .collect();
+        let env = self.env();
+        if regs.is_empty() {
+            return format!("{env}, NULL, L");
+        }
+        let rs = match self.reg_tables.get(&regs) {
+            Some(&k) => k,
+            None => {
+                let k = self.reg_tables.len();
+                let ls: Vec<&str> = regs.iter().map(|(_, l)| l.as_str()).collect();
+                let bs: Vec<String> = regs.iter().map(|(b, _)| b.to_string()).collect();
+                let _ = writeln!(self.decls, "static const Layout *const RSL{k}[] = {{{}}};", ls.join(", "));
+                let _ = writeln!(self.decls, "static const int RSB{k}[] = {{{}}};", bs.join(", "));
+                let _ = writeln!(self.decls, "static const RegScopes RS{k} = {{{}, RSL{k}, RSB{k}}};", regs.len());
+                self.reg_tables.insert(regs, k);
+                k
+            }
+        };
+        format!("{env}, &RS{rs}, L")
+    }
+
+    /// A declaration into the innermost scope.
+    fn decl(&mut self, slot: u32, r: usize, konst: bool) {
+        let k = konst as i32;
+        match self.f.scopes.last().expect("a scope").clone() {
+            Sc::Heap(f) => self.line(format!("v2_decl({f}, {slot}, &t[{r}], {k});")),
+            Sc::Reg { base, .. } => self.line(format!("v2_decl_slot(&L[{}], &t[{r}], {k});", base + slot as usize)),
+        }
+    }
+
+    /// A body's scope opened: a frame of `layout` at the next depth, or, for a body nothing in
+    /// which makes a closure (`reusable`), its slots in `L`, empty; then `enter` it.
+    fn open(&mut self, layout: &Layout, reusable: bool) -> Sc {
+        let lsym = self.layout(layout, None);
+        if reusable {
+            let (base, n) = (self.f.nl, layout.len());
+            for k in base..base + n {
+                self.line(format!("L[{k}].t = T_EMPTY;"));
+            }
+            return Sc::Reg { base, n, layout: lsym };
+        }
+        let d = self.f.depth;
+        let env = self.env();
+        self.line(format!("F[{d}] = v2_frame({lsym}, {env});"));
+        Sc::Heap(format!("F[{d}]"))
+    }
+
+    fn enter(&mut self, sc: Sc) {
+        if let Sc::Reg { base, n, .. } = sc {
+            self.f.nl = base + n;
+            self.f.max_l = self.f.max_l.max(self.f.nl);
+        }
+        self.f.scopes.push(sc);
+        self.f.depth += 1;
+        self.f.max_f = self.f.max_f.max(self.f.depth);
+    }
+
+    /// The innermost scope closed: its frame left, or its slots let go of.
+    fn close(&mut self) {
+        let sc = self.f.scopes.pop().expect("an open scope");
+        self.f.depth -= 1;
+        let code = Self::leave_one(&sc, self.f.depth);
+        self.f.code.push_str(&code);
+        if let Sc::Reg { base, .. } = sc {
+            self.f.nl = base;
+        }
+    }
+
+    /// The code that leaves the scope at `depth`.
+    fn leave_one(sc: &Sc, depth: usize) -> String {
+        match sc {
+            Sc::Heap(_) => format!("    if (F[{depth}]) {{ v2_leave(F[{depth}]); F[{depth}] = NULL; }}\n"),
+            Sc::Reg { base, n, .. } => (*base..base + n).map(|k| format!("    v2_rel(&L[{k}]);\n")).collect(),
+        }
+    }
+
+    /// The code that leaves the open scopes from `depth` to `to`, innermost first.
+    fn leave_code(&self, to: usize, depth: usize) -> String {
+        (to..depth).rev().map(|d| Self::leave_one(&self.f.scopes[d + 1], d)).collect()
     }
 
     fn fail(&mut self) -> String {
@@ -855,9 +1035,8 @@ impl<'a> Gen<'a> {
     }
 
     fn leave_to(&mut self, depth: usize) {
-        for k in (depth..self.f.depth).rev() {
-            self.line(format!("if (F[{k}]) {{ v2_leave(F[{k}]); F[{k}] = NULL; }}"));
-        }
+        let code = self.leave_code(depth, self.f.depth);
+        self.f.code.push_str(&code);
     }
 
     // -- the program -------------------------------------------------------------------------------
@@ -912,23 +1091,43 @@ impl<'a> Gen<'a> {
         // The module's layout lives as long as the tables: kept.
         let layout_sym = self.layout(&layout, Some(fidx));
         std::mem::forget(layout);
-        self.f = Fun { scopes: vec!["E0".into()], err: "L_err".into(), ..Fun::default() };
+        let new_fun = || Fun { scopes: vec![Sc::Heap("E0".into())], root: "E0->parent".into(), err: "L_err".into(), ..Fun::default() };
+        self.f = new_fun();
         let funcs: Vec<usize> = program.iter().enumerate().filter(|(_, s)| matches!(s.kind, StmtKind::Func(_))).map(|(i, _)| i).collect();
         self.hoist(funcs.iter().map(|&i| &program[i]));
-        for s in program {
-            self.stmt(s);
-        }
-        let body = std::mem::take(&mut self.f);
+        let hoists = std::mem::take(&mut self.f).code;
+        // The statements in pieces of about PIECE bytes of C, each a function of its own
+        // (`mod<k>_<j>`, never inlined): a C compiler's time and memory grow faster than a
+        // function's size. No jump crosses top-level statements.
         let mut out = String::new();
+        let mut pieces = 0;
+        self.f = new_fun();
+        for (n, s) in program.iter().enumerate() {
+            self.stmt(s);
+            if self.f.code.len() < PIECE && n + 1 < program.len() {
+                continue;
+            }
+            let body = std::mem::replace(&mut self.f, new_fun());
+            let _ = writeln!(out, "static __attribute__((noinline)) int mod{k}_{pieces}(Frame *E0) {{");
+            Self::locals(&mut out, &body);
+            out.push_str(&body.code);
+            let _ = writeln!(out, "L_ret:;");
+            Self::cleanup(&mut out, &body);
+            let _ = writeln!(out, "    return 0;");
+            let _ = writeln!(out, "L_err:;");
+            Self::cleanup(&mut out, &body);
+            let _ = writeln!(out, "    return 1;\n}}\n");
+            pieces += 1;
+        }
         let _ = writeln!(out, "static int mod{k}(V *ns) {{");
         let _ = writeln!(out, "    Frame *E0 = v2_frame({layout_sym}, v2_builtins);");
-        Self::locals(&mut out, &body);
-        out.push_str(&body.code);
-        let _ = writeln!(out, "L_ret:;");
+        out.push_str(&hoists);
+        for j in 0..pieces {
+            let _ = writeln!(out, "    if (mod{k}_{j}(E0)) goto L_err;");
+        }
         let _ = writeln!(out, "    if (ns) {{ *ns = v2_namespace(E0); v2_leave(E0); }}");
         let _ = writeln!(out, "    return 0;");
         let _ = writeln!(out, "L_err:;");
-        Self::cleanup(&mut out, &body);
         let _ = writeln!(out, "    if (ns) v2_leave(E0);");
         let _ = writeln!(out, "    return 1;\n}}\n");
         let shown = self.s(&crate::runtime::module::shown(path));
@@ -973,7 +1172,13 @@ impl<'a> Gen<'a> {
             let _ = writeln!(out, "    int pk[{}];", f.pks);
         }
         let _ = writeln!(out, "    V rv = V2_NULLV; (void)rv;");
-        let _ = writeln!(out, "    enum {{ NT = {}, NF = {} }};", f.max_t.max(1), f.max_f.max(1));
+        let _ = writeln!(out, "    enum {{ NT = {}, NF = {}, NL = {} }};", f.max_t.max(1), f.max_f.max(1), f.max_l.max(1));
+        // A scope's slots that are C variables (23.2): on the heap past as many as temporaries.
+        if f.max_l > BIG_TEMPS {
+            let _ = writeln!(out, "    V *L = v2_alloc(NL * sizeof(V));\n    memset(L, 0, NL * sizeof(V));");
+        } else {
+            let _ = writeln!(out, "    V L[NL];\n    memset(L, 0, sizeof L);");
+        }
         // Many temporaries (a call with hundreds of arguments) go on the heap: on the stack they
         // would make each call of a recursion big, and the stack guard trip far below 5.9's depth.
         if f.max_t > BIG_TEMPS {
@@ -987,18 +1192,27 @@ impl<'a> Gen<'a> {
         if f.ranges > 0 {
             let _ = writeln!(out, "    int64_t ri[{0}], re[{0}];", f.ranges);
         }
+        if f.max_q > 0 {
+            let _ = writeln!(out, "    int64_t q[{}];", f.max_q);
+        }
         if f.methods > 0 {
             let _ = writeln!(out, "    const Method *M[{}];", f.methods);
         }
-        let _ = writeln!(out, "    (void)t; (void)F;");
+        let _ = writeln!(out, "    (void)t; (void)F; (void)L;");
     }
 
     fn cleanup(out: &mut String, f: &Fun) {
         let _ = writeln!(out, "    v2_rel(&rv);");
         let _ = writeln!(out, "    for (int k = NF - 1; k >= 0; k--) if (F[k]) v2_leave(F[k]);");
         let _ = writeln!(out, "    for (int k = 0; k < NT; k++) v2_rel(&t[k]);");
+        if f.max_l > 0 {
+            let _ = writeln!(out, "    for (int k = 0; k < NL; k++) v2_rel(&L[k]);");
+        }
         if f.max_t > BIG_TEMPS {
             let _ = writeln!(out, "    free(t);");
+        }
+        if f.max_l > BIG_TEMPS {
+            let _ = writeln!(out, "    free(L);");
         }
     }
 
@@ -1013,12 +1227,25 @@ impl<'a> Gen<'a> {
         let name_sym = self.s(&name);
         let layout = self.layout(&d.layout, None);
         let _ = fidx;
-        // The body.
-        self.f = Fun { scopes: vec!["E0".into()], err: "L_err".into(), ..Fun::default() };
+        // The body: with its locals C variables when no closure can see them (23.2), entered with
+        // its arguments, else in the call frame the binder made.
+        let sealed = sealed(d);
+        let nslots = d.layout.len();
+        let nargs = d.params.len() + usize::from(d.rest.is_some());
+        if sealed {
+            self.f = Fun { scopes: vec![Sc::Reg { base: 0, n: nslots, layout: layout.clone() }], root: "P".into(), nl: nslots, max_l: nslots, err: "L_err".into(), ..Fun::default() };
+            self.line(format!("for (int k = 0; k < {nslots}; k++) L[k].t = T_EMPTY;"));
+            let slots = d.params.iter().map(|(p, _)| p.slot).chain(d.rest.iter().map(|r| r.slot));
+            for (k, slot) in slots.enumerate() {
+                self.line(format!("L[{slot}].t = a[{k}].t; L[{slot}].konst = 0; L[{slot}].i = a[{k}].i; a[{k}].t = T_NULL;"));
+            }
+        } else {
+            self.f = Fun { scopes: vec![Sc::Heap("E0".into())], root: "E0->parent".into(), err: "L_err".into(), ..Fun::default() };
+        }
         match &d.body {
             FuncBody::Expr(e) => {
                 let r = self.expr(e);
-                self.line(format!("*ret = t[{r}]; t[{r}].t = T_NULL;"));
+                self.line(format!("ret->t = t[{r}].t; ret->i = t[{r}].i; t[{r}].t = T_NULL;"));
                 self.line("goto L_ret;");
             }
             FuncBody::Block(b) => {
@@ -1032,7 +1259,20 @@ impl<'a> Gen<'a> {
         }
         let body = std::mem::take(&mut self.f);
         let mut out = String::new();
-        let _ = writeln!(out, "static int fb{i}(Frame *E0, V *ret) {{");
+        if sealed {
+            // The binder's way in (defaults, named arguments, `...rest`): its frame's parameters
+            // taken out.
+            let _ = writeln!(out, "static int fb{i}(Frame *E0, V *ret) {{");
+            let _ = writeln!(out, "    V a[{}];", nargs.max(1));
+            let slots = d.params.iter().map(|(p, _)| p.slot).chain(d.rest.iter().map(|r| r.slot));
+            for (k, slot) in slots.enumerate() {
+                let _ = writeln!(out, "    a[{k}] = E0->s[{slot}]; E0->s[{slot}].t = T_EMPTY;");
+            }
+            let _ = writeln!(out, "    return fx{i}(E0->parent, a, ret);\n}}\n");
+            let _ = writeln!(out, "static int fx{i}(Frame *P, V *a, V *ret) {{");
+        } else {
+            let _ = writeln!(out, "static int fb{i}(Frame *E0, V *ret) {{");
+        }
         Self::locals(&mut out, &body);
         out.push_str(&body.code);
         let _ = writeln!(out, "L_ret:;");
@@ -1044,7 +1284,7 @@ impl<'a> Gen<'a> {
         // The defaults, each evaluated in the call frame.
         let has_defaults = d.params.iter().any(|(_, def)| def.is_some());
         if has_defaults {
-            self.f = Fun { scopes: vec!["E0".into()], err: "L_err".into(), ..Fun::default() };
+            self.f = Fun { scopes: vec![Sc::Heap("E0".into())], root: "E0->parent".into(), err: "L_err".into(), ..Fun::default() };
             self.line("switch (i) {");
             for (k, (_, def)) in d.params.iter().enumerate() {
                 if let Some(e) = def {
@@ -1077,6 +1317,9 @@ impl<'a> Gen<'a> {
         let np = d.params.len();
         let arr = |v: Vec<String>, z: &str| if v.is_empty() { z.to_string() } else { v.join(", ") };
         let _ = writeln!(self.decls, "static int fb{i}(Frame *E0, V *ret);");
+        if sealed {
+            let _ = writeln!(self.decls, "static int fx{i}(Frame *P, V *a, V *ret);");
+        }
         if has_defaults {
             let _ = writeln!(self.decls, "static int fd{i}(int i, Frame *E0, V *out);");
         }
@@ -1088,7 +1331,8 @@ impl<'a> Gen<'a> {
             None => (-1, "NULL".to_string()),
         };
         let dflt = if has_defaults { format!("fd{i}") } else { "NULL".into() };
-        let _ = writeln!(self.decls, "static const V2Fn FN{i} = {{{name_sym}, {np}, PN{i}, PS{i}, HD{i}, {rest_slot}, {rest_name}, {layout}, fb{i}, {dflt}}};");
+        let direct = if sealed { format!("fx{i}") } else { "NULL".into() };
+        let _ = writeln!(self.decls, "static const V2Fn FN{i} = {{{name_sym}, {np}, PN{i}, PS{i}, HD{i}, {rest_slot}, {rest_name}, {layout}, fb{i}, {dflt}, {direct}}};");
     }
 
     /// The tables, the functions and `main`.
@@ -1222,21 +1466,17 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// A body in a frame of its own when it has a layout (5.6).
+    /// A body in a scope of its own when it has a layout (5.6).
     fn body(&mut self, b: &'a Body) {
         match &b.layout {
             Some(l) => {
-                let lsym = self.layout(l, None);
-                let d = self.f.depth;
-                let env = self.env();
-                self.line(format!("F[{d}] = v2_frame({lsym}, {env});"));
-                self.push_frame();
+                let sc = self.open(l, b.reusable);
+                self.enter(sc);
                 self.hoist(b.funcs.iter().map(|&k| &b.stmts[k]));
                 for s in &b.stmts {
                     self.stmt(s);
                 }
-                self.pop_frame();
-                self.line(format!("v2_leave(F[{d}]); F[{d}] = NULL;"));
+                self.close();
             }
             None => {
                 for s in &b.stmts {
@@ -1244,18 +1484,6 @@ impl<'a> Gen<'a> {
                 }
             }
         }
-    }
-
-    fn push_frame(&mut self) {
-        let d = self.f.depth;
-        self.f.scopes.push(format!("F[{d}]"));
-        self.f.depth += 1;
-        self.f.max_f = self.f.max_f.max(self.f.depth);
-    }
-
-    fn pop_frame(&mut self) {
-        self.f.scopes.pop();
-        self.f.depth -= 1;
     }
 
     fn stmt(&mut self, s: &'a Stmt) {
@@ -1274,21 +1502,18 @@ impl<'a> Gen<'a> {
                         r
                     }
                 };
-                let env = self.env();
-                self.line(format!("v2_decl({env}, {}, &t[{r}], 0);", name.slot));
+                self.decl(name.slot, r, false);
             }
             StmtKind::Const(name, e) => {
                 let r = self.expr(e);
-                let env = self.env();
-                self.line(format!("v2_decl({env}, {}, &t[{r}], 1);", name.slot));
+                self.decl(name.slot, r, true);
             }
             StmtKind::Assign { target, op, value } => self.assign(target, *op, value),
             StmtKind::If { arms, else_ } => {
                 let end = self.label();
                 for (cond, body) in arms {
                     let next = self.label();
-                    let r = self.expr(cond);
-                    self.line(format!("if (!v2_truth(&t[{r}])) goto {next};"));
+                    self.unless(cond, &next);
                     self.f.sp = base;
                     self.body(body);
                     self.line(format!("goto {end};"));
@@ -1302,8 +1527,7 @@ impl<'a> Gen<'a> {
             StmtKind::While { cond, body } => {
                 let (top, brk) = (self.label(), self.label());
                 self.put_label(&top);
-                let r = self.expr(cond);
-                self.line(format!("if (!v2_truth(&t[{r}])) goto {brk};"));
+                self.unless(cond, &brk);
                 self.f.sp = base;
                 let depth = self.f.depth;
                 let fins = self.f.fins.len();
@@ -1332,7 +1556,7 @@ impl<'a> Gen<'a> {
                     }
                 };
                 if self.f.fins.is_empty() {
-                    self.line(format!("*ret = t[{r}]; t[{r}].t = T_NULL;"));
+                    self.line(format!("ret->t = t[{r}].t; ret->i = t[{r}].i; t[{r}].t = T_NULL;"));
                     self.line("goto L_ret;");
                 } else {
                     // A return a finally abandoned left its value here: released first.
@@ -1367,8 +1591,7 @@ impl<'a> Gen<'a> {
                         }
                         let r = self.alloc();
                         self.check(format!("v2_import({k}, {site}, &t[{r}])"));
-                        let env = self.env();
-                        self.line(format!("v2_decl({env}, {}, &t[{r}], 0);", alias.slot));
+                        self.decl(alias.slot, r, false);
                     }
                 }
             }
@@ -1402,9 +1625,7 @@ impl<'a> Gen<'a> {
                 }
                 None => (depth, last.clone()),
             };
-            for d in (to_depth..here).rev() {
-                let _ = writeln!(code, "    if (F[{d}]) {{ v2_leave(F[{d}]); F[{d}] = NULL; }}");
-            }
+            code.push_str(&self.leave_code(to_depth, here));
             for l in then.lines() {
                 let _ = writeln!(code, "    {}", l.trim());
             }
@@ -1420,6 +1641,7 @@ impl<'a> Gen<'a> {
     fn try_stmt(&mut self, body: &'a Body, catch: Option<&'a (Option<Name>, Body)>, finally: Option<&'a Body>) {
         let tb = self.f.sp;
         let fb = self.f.depth;
+        let lb = self.f.nl;
         let outer = self.f.err.clone();
         let (handler, pending, fin, end) = (self.label(), self.label(), self.label(), self.label());
         // With a finally: its pending error's temporary, and its context while body and catch run.
@@ -1443,28 +1665,25 @@ impl<'a> Gen<'a> {
         // An error in the body: its frames and temporaries go, then the catch.
         self.put_label(&handler);
         self.line(format!("for (int k = NF - 1; k >= {fb}; k--) if (F[k]) {{ v2_leave(F[k]); F[k] = NULL; }}"));
+        self.line(format!("for (int k = {lb}; k < NL; k++) v2_rel(&L[k]);"));
         self.line(format!("for (int k = {tb}; k < NT; k++) v2_rel(&t[k]);"));
         if let Some((name, cbody)) = catch {
             let layout = cbody.layout.as_ref().expect("a catch body has a frame");
-            let lsym = self.layout(layout, None);
-            let env = self.env();
-            let d = self.f.depth;
             self.f.err = if finally.is_some() { pending.clone() } else { outer.clone() };
-            self.line(format!("F[{d}] = v2_frame({lsym}, {env});"));
+            let sc = self.open(layout, cbody.reusable);
+            self.enter(sc);
             let r = self.alloc();
             self.line(format!("V2_SET(t[{r}], T_ERROR, o, &v2_err->h); v2_err = NULL;"));
             match name {
-                Some(n) => self.line(format!("v2_decl(F[{d}], {}, &t[{r}], 0);", n.slot)),
+                Some(n) => self.decl(n.slot, r, false),
                 None => self.line(format!("v2_rel(&t[{r}]);")),
             }
             self.f.sp = r;
-            self.push_frame();
             self.hoist(cbody.funcs.iter().map(|&k| &cbody.stmts[k]));
             for s in &cbody.stmts {
                 self.stmt(s);
             }
-            self.pop_frame();
-            self.line(format!("v2_leave(F[{d}]); F[{d}] = NULL;"));
+            self.close();
             after(self);
         }
         self.f.err = outer.clone();
@@ -1482,6 +1701,7 @@ impl<'a> Gen<'a> {
         // An error on its way out (from the body without a catch, or from the catch).
         self.put_label(&pending);
         self.line(format!("for (int k = NF - 1; k >= {fb}; k--) if (F[k]) {{ v2_leave(F[k]); F[k] = NULL; }}"));
+        self.line(format!("for (int k = {lb}; k < NL; k++) v2_rel(&L[k]);"));
         self.line(format!("for (int k = {tb}; k < NT; k++) v2_rel(&t[k]);"));
         self.line(format!("t[{}] = v2_obj(T_ERROR, v2_err); v2_err = NULL; pk[{pk}] = 1;", fc.pending));
         // The finally, once; then on as it was reached (5.8).
@@ -1505,10 +1725,8 @@ impl<'a> Gen<'a> {
 
     fn for_loop(&mut self, first: &'a Name, second: Option<&'a Name>, iter: &'a ForIter, body: &'a Body) {
         let layout = body.layout.as_ref().expect("a loop body has a frame");
-        let lsym = self.layout(layout, None);
         let (top, cont, brk) = (self.label(), self.label(), self.label());
         let base = self.f.sp;
-        let env = self.env();
         let d = self.f.depth;
         let fins = self.f.fins.len();
         match iter {
@@ -1517,20 +1735,24 @@ impl<'a> Gen<'a> {
                 let y = self.expr(b);
                 let (sa, sb) = (self.site(a.span), self.site(b.span));
                 let fail = self.fail();
-                self.line(format!(
-                    "if (t[{x}].t != T_INT) {{ v2_fail_at({sa}, \"TypeError\", \"a range needs int bounds, got %s\", v2_type_name(t[{x}])); {fail}; }}"
-                ));
-                self.line(format!(
-                    "if (t[{y}].t != T_INT) {{ v2_fail_at({sb}, \"TypeError\", \"a range needs int bounds, got %s\", v2_type_name(t[{y}])); {fail}; }}"
-                ));
+                // (An int literal needs no look.)
+                for (e, r, site) in [(a, x, sa), (b, y, sb)] {
+                    if !matches!(e.kind, ExprKind::Int(_)) {
+                        self.line(format!(
+                            "if (t[{r}].t != T_INT) {{ v2_fail_at({site}, \"TypeError\", \"a range needs int bounds, got %s\", v2_type_name(t[{r}])); {fail}; }}"
+                        ));
+                    }
+                }
                 let k = self.f.ranges;
                 self.f.ranges += 1;
                 self.line(format!("ri[{k}] = t[{x}].i; re[{k}] = t[{y}].i;"));
                 self.f.sp = base;
                 self.put_label(&top);
                 self.line(format!("if (ri[{k}] >= re[{k}]) goto {brk};"));
-                self.line(format!("F[{d}] = v2_frame({lsym}, {env});"));
-                self.line(format!("F[{d}]->s[{}] = v2_int(ri[{k}]);", first.slot));
+                let sc = self.open(layout, body.reusable);
+                self.enter(sc);
+                let first_slot = self.place(0, first.slot).lvalue(first.slot);
+                self.line(format!("V2_SET({first_slot}, T_INT, i, ri[{k}]); {first_slot}.konst = 0;"));
                 self.loop_body(body, d, &brk, &cont, fins);
                 self.put_label(&cont);
                 self.line(format!("ri[{k}]++;"));
@@ -1584,13 +1806,14 @@ impl<'a> Gen<'a> {
                 self.put_label(&top);
                 let two = second.is_some() as i32;
                 self.line(format!("if (!v2_iter_next(&t[{s}], &it[{k}], {two}, &t[{a}], &t[{b}])) goto {brk};"));
-                self.line(format!("F[{d}] = v2_frame({lsym}, {env});"));
+                let sc = self.open(layout, body.reusable);
+                self.enter(sc);
                 match second {
                     Some(sn) => {
-                        self.line(format!("v2_decl(F[{d}], {}, &t[{a}], 0);", first.slot));
-                        self.line(format!("v2_decl(F[{d}], {}, &t[{b}], 0);", sn.slot));
+                        self.decl(first.slot, a, false);
+                        self.decl(sn.slot, b, false);
                     }
-                    None => self.line(format!("v2_decl(F[{d}], {}, &t[{b}], 0);", first.slot)),
+                    None => self.decl(first.slot, b, false),
                 }
                 self.loop_body(body, d, &brk, &cont, fins);
                 self.put_label(&cont);
@@ -1627,9 +1850,8 @@ impl<'a> Gen<'a> {
         (c_string(msg.as_bytes()), c_string(hint.as_bytes()))
     }
 
-    /// A loop body in the frame F[d] already made, which it leaves.
+    /// A loop body in the scope already entered at depth d, which it closes.
     fn loop_body(&mut self, body: &'a Body, d: usize, brk: &str, cont: &str, fins: usize) {
-        self.push_frame();
         let temps = self.f.sp;
         self.f.loops.push(LoopCtx { brk: brk.to_string(), cont: cont.to_string(), depth: d, temps, fins });
         self.hoist(body.funcs.iter().map(|&k| &body.stmts[k]));
@@ -1637,34 +1859,48 @@ impl<'a> Gen<'a> {
             self.stmt(s);
         }
         self.f.loops.pop();
-        self.pop_frame();
-        self.line(format!("v2_leave(F[{d}]); F[{d}] = NULL;"));
+        self.close();
     }
 
     fn assign(&mut self, target: &'a Target, op: Option<(BinOp, Span)>, value: &'a Expr) {
         match target {
             Target::Name(n, loc) => {
                 let ns = self.name_site(&n.text, n.span);
-                let env = self.env();
                 let at = match loc {
-                    Loc::Slot { hops, index } => Some((self.frame_at(*hops), *index)),
+                    Loc::Slot { hops, index } => Some((self.place(*hops, *index), *index)),
                     _ => None,
                 };
-                match op {
-                    None => {
+                // A slot written in place; by name when it is empty or a constant (5.6, 5.3).
+                match (op, at) {
+                    (None, Some((at, i))) => {
                         let r = self.expr(value);
-                        match &at {
-                            Some((f, i)) => self.check(format!("v2_assign({env}, {f}, {i}, &t[{r}], {ns})")),
-                            None => self.check(format!("v2_assign_name({env}, &t[{r}], {ns})")),
-                        }
+                        let ctx = self.by_name();
+                        let at_frame = at.frame();
+                        self.check(format!("v2_rset(&{}, &t[{r}]) && v2_assign_r({ctx}, {at_frame}, {i}, &t[{r}], {ns})", at.lvalue(i)));
                     }
-                    Some((op, op_span)) => {
+                    (None, None) => {
+                        let r = self.expr(value);
+                        let ctx = self.by_name();
+                        self.check(format!("v2_assign_name_r({ctx}, &t[{r}], {ns})"));
+                    }
+                    (Some((op, op_span)), Some((at, i))) => {
                         let old = self.alloc();
-                        let (f, i) = at.clone().unwrap_or(("NULL".into(), 0));
-                        self.check(format!("v2_get_old({env}, {f}, {i}, {ns}, &t[{old}])"));
+                        let lv = at.lvalue(i);
+                        let ctx = self.by_name();
+                        self.check(format!("v2_rget(&{lv}, &t[{old}]) && v2_get_old_r({ctx}, {ns}, &t[{old}])"));
                         let r = self.expr(value);
                         let opsite = self.site(op_span);
-                        self.check(format!("v2_compound_store({env}, {f}, {i}, {}, {opsite}, {ns}, &t[{old}], &t[{r}])", op_name(op)));
+                        let op = op_name(op);
+                        let at_frame = at.frame();
+                        self.check(format!("v2_cint(&{lv}, {op}, &t[{old}], &t[{r}]) && v2_compound_r({ctx}, &{lv}, {at_frame}, {i}, {op}, {opsite}, {ns}, &t[{old}], &t[{r}])"));
+                    }
+                    (Some((op, op_span)), None) => {
+                        let old = self.alloc();
+                        let ctx = self.by_name();
+                        self.check(format!("v2_get_old_r({ctx}, {ns}, &t[{old}])"));
+                        let r = self.expr(value);
+                        let opsite = self.site(op_span);
+                        self.check(format!("v2_compound_store_r({ctx}, {}, {opsite}, {ns}, &t[{old}], &t[{r}])", op_name(op)));
                     }
                 }
             }
@@ -1708,6 +1944,88 @@ impl<'a> Gen<'a> {
     }
 
     // -- expressions -------------------------------------------------------------------------------
+
+    /// To `to` unless `cond` holds; a comparison of ints compared in C (`int_code`).
+    fn unless(&mut self, cond: &'a Expr, to: &str) {
+        // (Only a bool: an int condition, `if x % 2`, goes through truth.)
+        let fast = self.int_code(cond).filter(|(_, _, is_bool)| *is_bool);
+        if let Some((guard, value, _)) = &fast {
+            self.line(format!("if ({guard}) {{ if (!({value})) goto {to}; }} else {{"));
+        }
+        let slow = self.f.slow;
+        self.f.slow |= fast.is_some();
+        let r = self.expr(cond);
+        self.line(format!("if (!v2_truth(&t[{r}])) goto {to};"));
+        self.f.slow = slow;
+        if fast.is_some() {
+            self.line("}");
+        }
+    }
+
+    /// An expression of `+ - * %` and comparisons over names and int literals, computed in C
+    /// (23.2's ints in place): a guard that holds when every name holds an int and nothing
+    /// overflows or divides by 0 or -1, the value, and whether it is a bool. When the guard
+    /// fails, the general code runs instead: reading names has no effect but its errors, so
+    /// it does what the walker does. `None` for anything else, and inside such a general code.
+    fn int_code(&mut self, e: &Expr) -> Option<(String, String, bool)> {
+        if self.f.slow || !matches!(e.kind, ExprKind::Binary(..)) {
+            return None;
+        }
+        let mut guard = Vec::new();
+        let q = self.f.nq;
+        let r = self.int_expr(e, &mut guard);
+        self.f.nq = q;
+        let (value, is_bool) = r?;
+        let guard = if guard.is_empty() { "1".to_string() } else { guard.join(" && ") };
+        Some((guard, value, is_bool))
+    }
+
+    fn int_expr(&mut self, e: &Expr, guard: &mut Vec<String>) -> Option<(String, bool)> {
+        match &e.kind {
+            ExprKind::Int(n) if *n == i64::MIN => Some(("INT64_MIN".into(), false)),
+            ExprKind::Int(n) => Some((format!("INT64_C({n})"), false)),
+            ExprKind::Name(_, Loc::Slot { hops, index }) => {
+                let lv = self.place(*hops, *index).lvalue(*index);
+                let test = format!("{lv}.t == T_INT");
+                if !guard.contains(&test) {
+                    guard.push(test);
+                }
+                Some((format!("{lv}.i"), false))
+            }
+            ExprKind::Binary(op, _, a, b) => {
+                let (x, xb) = self.int_expr(a, guard)?;
+                let (y, yb) = self.int_expr(b, guard)?;
+                if xb || yb {
+                    return None;
+                }
+                let cmp = match op {
+                    BinOp::Lt => "<",
+                    BinOp::Gt => ">",
+                    BinOp::Le => "<=",
+                    BinOp::Ge => ">=",
+                    BinOp::Eq => "==",
+                    BinOp::Ne => "!=",
+                    _ => "",
+                };
+                if !cmp.is_empty() {
+                    return Some((format!("({x} {cmp} {y})"), true));
+                }
+                let k = self.f.nq;
+                self.f.nq += 1;
+                self.f.max_q = self.f.max_q.max(self.f.nq);
+                let test = match op {
+                    BinOp::Add => format!("!__builtin_add_overflow({x}, {y}, &q[{k}])"),
+                    BinOp::Sub => format!("!__builtin_sub_overflow({x}, {y}, &q[{k}])"),
+                    BinOp::Mul => format!("!__builtin_mul_overflow({x}, {y}, &q[{k}])"),
+                    BinOp::Rem => format!("!v2_irem({x}, {y}, &q[{k}])"),
+                    _ => return None,
+                };
+                guard.push(test);
+                Some((format!("q[{k}]"), false))
+            }
+            _ => None,
+        }
+    }
 
     /// `e`'s value in a new temporary, its index; the ones above it are free again.
     fn expr(&mut self, e: &'a Expr) -> usize {
@@ -1800,12 +2118,23 @@ impl<'a> Gen<'a> {
                 }
             }
             ExprKind::Binary(op, span, a, b) => {
+                let fast = self.int_code(e);
+                if let Some((guard, value, is_bool)) = &fast {
+                    let tag = if *is_bool { "T_BOOL" } else { "T_INT" };
+                    self.line(format!("if ({guard}) V2_SET(t[{r}], {tag}, i, {value}); else {{"));
+                }
+                let slow = self.f.slow;
+                self.f.slow |= fast.is_some();
                 self.expr_into(a, r);
                 self.f.sp = r + 1;
                 let y = self.expr(b);
                 let site = self.site(*span);
                 let (ha, hb) = (self.null_hint(a), self.null_hint(b));
                 self.check(format!("v2_bin({}, &t[{r}], &t[{y}], {site}, {ha}, {hb}, &t[{r}])", op_name(*op)));
+                self.f.slow = slow;
+                if fast.is_some() {
+                    self.line("}");
+                }
             }
             ExprKind::And(a, b) | ExprKind::Or(a, b) => {
                 let end = self.label();
@@ -1853,21 +2182,22 @@ impl<'a> Gen<'a> {
     }
 
     fn name(&mut self, n: &Rc<str>, loc: Loc, span: Span, r: usize) {
-        let env = self.env();
         let ns = self.name_site(n, span);
+        let ctx = self.by_name();
+        let lookup = format!("v2_lookup_r({ctx}, {ns}, &t[{r}])");
         match loc {
             Loc::Slot { hops, index } => {
-                let f = self.frame_at(hops);
-                self.check(format!("v2_get({env}, {f}, {index}, {ns}, &t[{r}])"));
+                let lv = self.place(hops, index).lvalue(index);
+                self.check(format!("v2_rget(&{lv}, &t[{r}]) && {lookup}"));
             }
             Loc::Builtin(i) => {
                 let name = BUILTINS[i as usize].name;
                 match self.builtin_c.get(name) {
                     Some(&c) => self.line(format!("t[{r}] = v2_builtins->s[{c}]; v2_inc(t[{r}]);")),
-                    None => self.check(format!("v2_lookup({env}, {ns}, &t[{r}])")),
+                    None => self.check(lookup),
                 }
             }
-            Loc::Unresolved => self.check(format!("v2_lookup({env}, {ns}, &t[{r}])")),
+            Loc::Unresolved => self.check(lookup),
         }
     }
 

@@ -1,0 +1,11 @@
+// Float arithmetic in a loop.
+let n = int(args().get(0, "5000000"))
+let x = 0.0
+let y = 1.5
+for i in 0..n {
+    x = x + y * 0.5
+    if x > 1000.0 {
+        x = x - 1000.0
+    }
+}
+print(x)

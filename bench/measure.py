@@ -14,7 +14,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 V2 = os.path.abspath(sys.argv[1])
 RUNS = int(sys.argv[2]) if len(sys.argv) > 2 else 5
-ALL = ["fib", "loop", "while", "calls", "closures", "lists", "dicts", "strings", "errors",
+ALL = ["fib", "loop", "while", "calls", "closures", "lists", "dicts", "strings", "errors", "floats",
        "empty", "first_py", "first_js", "first_ts", "both", "py_calls", "js_calls", "lua_calls", "c_calls",
        "extern_calls"]
 names = sys.argv[3:] or ALL

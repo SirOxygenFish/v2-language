@@ -1,0 +1,34 @@
+// finally, break, continue and return across scopes of C variables
+func f(n) {
+    let out = []
+    for i in 0..n {
+        let a = i
+        try {
+            if a == 1 { continue }
+            if a == 3 { break }
+            let b = a * 2
+            out.push(b)
+        } finally {
+            out.push(f"f${a}")
+        }
+    }
+    while true {
+        let c = len(out)
+        try {
+            return [out, c]
+        } finally {
+            out.push("last")
+        }
+    }
+}
+print(f(5))
+func g(x) {
+    try {
+        let y = x + 1
+        throw error("E", f"bad ${y}")
+    } catch (e) {
+        let z = e.message
+        return z
+    }
+}
+print(g(1))

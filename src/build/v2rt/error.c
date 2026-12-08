@@ -410,7 +410,11 @@ void v2_report(Err *e) {
         v2_buf_str(&out, ": ");
         v2_buf_add(&out, ls, ln);
         v2_buf_str(&out, "\n");
-        v2_buf_str(&out, s->excerpt);
+        v2_buf_str(&out, "    ");
+        v2_buf_str(&out, s->text);
+        v2_buf_str(&out, "\n    ");
+        for (int k = 0; k < s->pad; k++) v2_buf_str(&out, " ");
+        v2_buf_str(&out, "^\n");
     } else {
         v2_buf_str(&out, "v2: ");
         v2_buf_add(&out, e->kind->p, e->kind->len);

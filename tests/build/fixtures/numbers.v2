@@ -1,0 +1,17 @@
+func h(a, b) { return a % b }
+try { print(h(5, 0)) } catch (e) { print(e.type, e.message) }
+print(h(-9223372036854775807 - 1, -1))
+let i = 0
+let s = 0.5
+while i < 3 { s += i; i += 1 }
+print(s, 1 < 2.5, "a" < "b")
+for k in 0..3 { if k * 2 == 2 { print("one") } }
+let n = null
+try { print(n + 1) } catch (e) { print(e.type, e.message, e.hint) }
+func deep(n) {
+    let a = n
+    let b = [a]
+    if n == 0 { return b }
+    return deep(n - 1)
+}
+print(deep(9000))

@@ -10,9 +10,10 @@
 V2 runs on Linux (v0.1.0-alpha.2 was the last build for Windows and macOS). Built: the host
 language, `@py`, `@js`, `@ts` and `@lua` blocks, C, C++, Rust, Zig and Go blocks (`@c`, `@cpp`,
 `@rust`, `@zig`, `@go`), `@export`/`@import` across all of them, Python and npm packages, handles,
-callbacks, errors across languages, the run engines (`@ruby`, `@java`, `@cs`), custom engines and
-`extern` for native libraries. Not built yet: `v2 build`, which compiles a plain V2 program (no
-blocks) into one executable (DOCS 15.1).
+callbacks, errors across languages, the run engines (`@ruby`, `@java`, `@cs`), custom engines,
+`extern` for native libraries, and `v2 build`, which compiles a plain V2 program (no blocks) into
+one executable, or with `--ape` into one file for Linux, macOS, Windows and the BSDs (DOCS 15.1;
+not in a release yet).
 
 ## Running
 
@@ -21,7 +22,12 @@ blocks) into one executable (DOCS 15.1).
 - `v2 doctor` lists the engines V2 finds (Python 3.10+, Node.js 22.13+, not 23.0/23.1, Lua 5.4+).
 - Exit codes: 0 ok; 1 uncaught error or SyntaxError; 2 usage or `v2.toml` error; 3 a needed engine
   missing; 130 interrupted; 141 the output's reader went away; 101 a bug in V2.
-- No flags besides `--version` and `--help`; no REPL; scripts aren't read from standard input.
+- `v2 build file.v2` compiles a plain V2 script (no blocks, `extern`, `define_engine` or
+  `engine_available`) and the V2 files it imports into one program next to it (`file`; `--ape`
+  writes `file.com`, which needs `cosmocc` on PATH): same output, errors and exit codes as
+  `v2 file.v2`, faster, with no V2 installed. Needs a C compiler.
+- No flags besides `--version`, `--help` and `v2 build`'s `--ape`; no REPL; scripts aren't read
+  from standard input.
 - Speed: V2 compiles functions and loops to machine code as they first run. Loops over numbers
   run 5-7x as fast as Python 3.14 and V2-to-V2 calls about 1.8x; string, list and dict method-heavy
   code is about Python's speed (1.5x slower to 2.5x faster). Keep loops in V2 rather than moving

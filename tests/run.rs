@@ -11127,6 +11127,39 @@ fn build_usage_errors() {
     assert!(err.starts_with("bad.v2:1:5: SyntaxError:"), "{err}");
 }
 
+/// 8.5's code (INTERNALS 23.2) does what the walker does: scopes whose slots are C variables
+/// (names read or written before their `let`, did-you-mean over them, constants, `finally`
+/// across loops), calls without a frame (defaults, named, `...rest`, the depth limit, a function
+/// that reassigns its own name), ints and floats in place (overflow, `%`, NaN, -0.0, ints past
+/// 2^53 against floats), conditions that are arithmetic (`if x % 2`, the review of 8.5: the C
+/// compiler refused them) and a top level built in pieces; each fixture built and run, against
+/// `v2 FILE`.
+#[cfg(target_os = "linux")]
+#[test]
+fn built_programs_keep_scopes_and_numbers_as_the_run_does() {
+    let fixtures = [
+        ("scopes.v2", include_str!("build/fixtures/scopes.v2")),
+        ("exits.v2", include_str!("build/fixtures/exits.v2")),
+        ("calls.v2", include_str!("build/fixtures/calls.v2")),
+        ("ints.v2", include_str!("build/fixtures/ints.v2")),
+        ("numbers.v2", include_str!("build/fixtures/numbers.v2")),
+        ("floats.v2", include_str!("build/fixtures/floats.v2")),
+        ("pieces.v2", include_str!("build/fixtures/pieces.v2")),
+        ("conditions.v2", include_str!("build/fixtures/conditions.v2")),
+    ];
+    for (name, src) in fixtures {
+        let (code, out, err, home) = run_with_files(&[(name, src)], &["build", name]);
+        assert_eq!(code, Some(0), "{name}: {out}{err}");
+        let program = name.trim_end_matches(".v2");
+        let built = run_built(&home, program, &[]);
+        let mut cmd = v2_command(&home.0);
+        cmd.arg(name).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
+        let ran = (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned());
+        assert_eq!(built, ran, "{name}");
+    }
+}
+
 /// What 8.2's review found built programs doing differently (INTERNALS 23.4): each program built
 /// and run, against `v2 FILE`.
 #[cfg(target_os = "linux")]
