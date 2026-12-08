@@ -2523,11 +2523,12 @@ temp directory, and caches live in `~/.v2/`.
 | `v2 check file.v2`             | parse and check the script and every file it `import`s, without running or writing anything; prints the errors, a name used but never declared (a typo) included, which a run reports only when it gets there (a file with a syntax error shows only that one: fix it and check again) |
 | `v2 doctor`                    | show every engine: found or not, command, version, and where the setting came from |
 | `v2 cache clean`               | delete V2's caches (compiled blocks, Python's compiled adapter, toolchain probe results) |
+| `v2 build [--ape] file.v2`     | compile the script and the V2 files it imports into one program ([15.1](#151-building-a-program)) |
 | `v2 --version`, `v2 --help`    | (`-h` is `--help` too)                                               |
 
-There are no other flags, and V2 doesn't read a script from standard input. A first word that is
-exactly `check`, `doctor` or `cache` is a command; to run a script with such a name, write it as a
-path: `v2 ./doctor`. A script that isn't there, or a folder given as one, is a usage error whose
+There are no other flags (`--ape` is `v2 build`'s), and V2 doesn't read a script from standard
+input. A first word that is exactly `check`, `doctor`, `cache` or `build` is a command; to run a
+script with such a name, write it as a path: `v2 ./doctor`. A script that isn't there, or a folder given as one, is a usage error whose
 message says what to do next: the folder V2 looked in, and the file you probably meant
 (`did you mean 'hello.v2'?`, or the `hello.v2.txt` your editor saved), or the folder on the way
 that isn't there.
@@ -2542,6 +2543,42 @@ that isn't there.
 | `141`     | the output's reader (standard output or error) went away (`v2 x.v2 \| head`): the run stops quietly, like Ctrl+C but with nothing more to show |
 | `0` for `v2 doctor` | it ran, even when an engine isn't ready (`2` for a configuration error): to fail a CI step without Python, test its summary, `v2 doctor \| grep -q '^ready:.* py'` |
 | `101`     | internal error in V2 itself (a bug — please report it)                   |
+
+### 15.1 Building a program
+
+*Not in a release yet: `v2 build` is being built (ROADMAP Phase 8).*
+
+`v2 build app.v2` compiles `app.v2` and every V2 file it imports into one executable, `app`,
+written next to `app.v2` (replacing a file of that name). `./app a b` then does what `v2 app.v2 a b`
+does, on a machine without V2: the same output, the same errors with the same messages and traces,
+the same exit codes. Error messages and traces name the source files as they were when you built
+it, and quote their lines, which the program carries. `script_dir()` is the folder the program is
+in, so files you keep next to it are found the same way.
+
+```text
+$ v2 build hello.v2
+built hello (1 file)
+$ ./hello
+Hello from V2!
+```
+
+It needs a C compiler: the one compiled blocks use (`cc`, else `gcc` or `clang`, or the command in
+`[engines.c]` in v2.toml, [11.1](#11-compiled-blocks)). `v2 build --ape app.v2` writes `app.com`
+instead, an Actually Portable Executable: one file that runs on Linux, macOS, Windows and the BSDs,
+on 64-bit Intel/AMD and ARM. It needs Cosmopolitan's `cosmocc` on PATH
+([cosmo.zip](https://cosmo.zip)). I test it on Linux only.
+
+A built program is plain V2. What needs another language's runtime can't be built: blocks of any
+engine, compiled ones included, `@import` and `@export`, `extern`, `define_engine` and
+`engine_available`. `v2 build` stops at the first, and says where:
+
+```text
+app.v2:4:1: v2 build can't build a @py block: run the script with v2 app.v2
+```
+
+A built program reads no `v2.toml`. `v2 build` itself exits 0 when it built the program, 1 for a
+syntax error, something it can't build or the C compiler's error (its messages shown), 2 for a
+usage error, and 3 when it finds no C compiler (or no `cosmocc` for `--ape`).
 
 ---
 

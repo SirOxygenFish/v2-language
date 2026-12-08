@@ -9,7 +9,7 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phases 2-7 are done; v0.1.0 is out (Linux), v0.2.0 (Phase 7's machine code) is a draft for me to publish |
-| **Next task** | `v2 build` (V2 compiled to C, one file): a design list for me first (Later) |
+| **Next task** | 8.1: `v2 build`'s design (DOCS 15.1, INTERNALS 19.5 and ch. 23) |
 | **Last update** | 2026-12-08: Phase 7 done, v0.2.0 prepared (progress log) |
 
 ## Rules
@@ -1108,6 +1108,44 @@ checks (`tests/install/smoke.sh`, `paths.sh`) passed on my machine first.
 
 ---
 
+## Phase 8: `v2 build`, a V2 program as one file
+
+Planned 2026-12-08 with my OK (the first step of self-hosting and the APE, Later). `v2 build
+app.v2` compiles a script and the V2 files it imports into one executable; `--ape` makes it an
+Actually Portable Executable with Cosmopolitan's `cosmocc`. A built program does what `v2 app.v2`
+does: the same output, errors, traces and exit codes (DOCS 15.1). Plain V2 only at first: blocks,
+`@import`, `extern` and the engine builtins are refused when building. The compiler is Rust inside
+`v2` and follows the walker (5.6-5.8: the bytecode leaves some code to the walker, which a built
+program doesn't have); the runtime is new C, `v2rt` (INTERNALS ch. 23), the base for self-hosting.
+Every milestone starts with its DOCS and INTERNALS text and ends with a review and a push.
+
+### 8.1 Design
+- [ ] DOCS 15.1 (the command, what it takes and refuses, what a built program does), INTERNALS
+      19.5 (the command) and ch. 23 (the compiler, the C runtime, conformance)
+
+### 8.2 The core
+- [ ] `v2 build` makes a native executable with the C compiler `@c` uses: values, frames,
+      functions, closures, control flow, errors and traces, exit codes and `print`; a harness mode
+      builds every test without blocks and compares it with its `.out`; fib, loop, primes and
+      errors build and print the same as `v2`
+
+### 8.3 Builtins, methods and modules
+- [ ] Every builtin but the engine ones, every method, `import "x.v2"`, f-strings, JSON, files,
+      `input` and `exec`: every test without blocks gives the same output, errors and exit code
+      built as run
+
+### 8.4 `--ape`
+- [ ] `v2 build --ape` makes an APE with `cosmocc`: the built tests pass as one on Linux (macOS,
+      Windows and the BSDs are untested here, and DOCS says so)
+
+### 8.5 Phase close
+- [ ] DOCS' example and `llms.txt`; numbers (build time, size, speed against `v2 app.v2`); every
+      test without blocks passes built in CI; CI green
+
+**Phase 8 complete when:** every box above passes on Linux, and CI is green.
+
+---
+
 ## Release checklist (v0.1.0, Linux)
 
 - [x] CI from §22.5 green, with `V2_TEST_REQUIRE` set so missing engines fail
@@ -1127,10 +1165,7 @@ checks (`tests/install/smoke.sh`, `paths.sh`) passed on my machine first.
 
 These need a DOCS + INTERNALS design pass **before** any code:
 
-- Next (2026-12-08, my answer after Phase 7): a compiler first, `v2 build`: plain V2 programs
-  (no blocks at first) compiled to C, so to one native file, or an APE with cosmocc. Useful on
-  its own, and the compiler and C runtime are what self-hosting needs. Its design list comes to
-  me before any code.
+- Phase 8 (`v2 build`) is the first step of what follows: self-hosting on top of its C runtime.
 - After Phase 7, the rest of my idea (2026-12-07): self-hosting, and V2 built as an Actually
   Portable Executable (Cosmopolitan: one file that runs on Linux, macOS, Windows and the BSDs).
   V2 is a glue language that is interpreted and compiled. The APE prototype (2026-12-08) ran
@@ -1258,3 +1293,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-08 | 7.4: every op has machine code: a stencil, or a call to the VM's own code for it (`op_arms!`, one text expanded in the VM's loop and in `machine_op`; a function the loop called cost it up to 30%). Copies of strings, lists, dicts, bytes and functions inline, floats through a helper, loops of mostly VM ops left on the VM by a weighing, calls that reach no machine code counted as handing ops over. errors −27%, calls −15% against v0.1.0; 1.3x on calls, closures, lists, dicts and strings is out of machine code's reach (the runtime's own work). Review: two finders, two fixes (a panic's slow path, a drop's order); the collector's run-to-run pacing (older) left for its own change |
 | 2026-12-08 | 7.5: Phase 7 done. DOCS' "Is it fast?" and `llms.txt` say V2 compiles its functions and loops to machine code, with numbers against v0.1.0 and Python 3.14: fib 236 → 97 ms (Python 172), loops 5-7x Python's speed, calls 1.06-1.8x, method-heavy code 0.66-2.5x. The tests pass with machine code off and on for every code. |
 | 2026-12-08 | After Phase 7 I chose a compiler first (`v2 build`: V2 compiled to C, one file; its design list to me before code) over the whole self-hosting design, which would rewrite V2's 58,000 lines of Rust in V2, and OK'd v0.2.0: the version bumped in a `[release]` commit, the draft release for me to publish. |
+| 2026-12-08 | Phase 8 planned with my OK: `v2 build` (native by default, `--ape` with cosmocc), plain V2 first, a built program doing what `v2` does, the compiler in Rust following the walker, a new C runtime; 8.1 design, 8.2 core, 8.3 builtins and modules, 8.4 APE, 8.5 close. v0.2.0's draft is up (release.yml green), for me to publish. |

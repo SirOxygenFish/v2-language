@@ -11,7 +11,8 @@ V2 runs on Linux (v0.1.0-alpha.2 was the last build for Windows and macOS). Buil
 language, `@py`, `@js`, `@ts` and `@lua` blocks, C, C++, Rust, Zig and Go blocks (`@c`, `@cpp`,
 `@rust`, `@zig`, `@go`), `@export`/`@import` across all of them, Python and npm packages, handles,
 callbacks, errors across languages, the run engines (`@ruby`, `@java`, `@cs`), custom engines and
-`extern` for native libraries.
+`extern` for native libraries. Not built yet: `v2 build`, which compiles a plain V2 program (no
+blocks) into one executable (DOCS 15.1).
 
 ## Running
 
