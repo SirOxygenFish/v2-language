@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 7, machine code and cheaper calls (planned 2026-12-08). Phases 2-6 are done; v0.1.0 is out (Linux) |
-| **Next task** | 7.3: calls in machine code |
-| **Last update** | 2026-12-08: 7.2, machine code for ints and loops (progress log) |
+| **Next task** | 7.4: the common ops in machine code |
+| **Last update** | 2026-12-08: 7.3, calls in machine code (progress log) |
 
 ## Rules
 
@@ -979,9 +979,52 @@ a review, its fixes and a push. A goal that needs a redesign is reported with it
   the crate (how it splits into codegen units), which no change to the loop can hold still.
 
 ### 7.3 Calls in machine code
-- [ ] Compiled calls and returns, names read from outer scopes, and builtins given positional
+- [x] Compiled calls and returns, names read from outer scopes, and builtins given positional
       arguments run from machine code: fib at least 2x faster than v0.1.0 (under Python 3.14's
       time on my machine), no benchmark slower
+- **Built 2026-12-08** (INTERNALS 5.13): a first version did each call through Rust helpers
+  doing what the VM's `Call` and `Ret` do, and fib got 18% *more* instructions than on the VM:
+  a helper call per op costs what the VM's dispatch saves. So the common case is done in
+  machine code itself. Each `Prep`, `PrepEnv` and `Call` has a cache: the compiled closure it
+  last saw (by its `Rc`'s address) and what a call of it needs. For that callee, `PrepEnv` reads
+  the outer name through the frame's slots in place (their layout, a `RefCell`'s borrow flag and
+  a `Vec`'s words, read at start as values' is) and counts the window; `Call` checks the depth
+  against 5.9's limits, moves the arguments, pushes the VM's activation and jumps to the callee's
+  machine code; `Ret` ends the activation and jumps back (return addresses kept by activation
+  index). A cache stands while an epoch counter does: freeing a closure (another function's can
+  be made at its address: a test shows the wrong code ran without it) and giving up move it.
+  Everything else is a helper: a callee without machine code runs on the VM and returns to
+  machine code; builtins, workers' functions and `extern` are called from machine code, which
+  goes on (7.2 handed the rest of the run to the VM there), their errors going to the `try` that
+  takes them. `Get` of a function, `EnvSet` of any value and `StopIfInterrupted` (every `try` has
+  one) got fast paths. Code without loops gets machine code when it makes calls or every op has a
+  fast path; Rust enters only code that loops or makes calls (entering costs more than short code
+  saves: `calls` and `closures` were 4% slower before that). The VM's loop is unchanged.
+- **Review:** two finders (an oracle fuzzer from DOCS and INTERNALS run four ways: 2,920 programs
+  and probes for `finally`, Python and JavaScript calling back into recursion, `exit`, Ctrl+C,
+  `extern` and C callbacks, release order and the collector; and a reading of each stencil and
+  helper against the VM's op, with 300 programs of its own). Both found one thing: under a memory
+  limit (`ulimit -v`), where the stack and not the 10,000 calls stops a recursion, machine code
+  goes a few calls further or less far than the VM (1 in a release build, up to 28 in a debug
+  one): it measures the stack where its run starts, the VM inside its own bigger frame. Kept, as
+  5.9 and 5.12 already allow it of the VM against the walker; 5.13 now says so. Also from the
+  review: the state block's and the caches' offsets are checked by both C and Rust when built.
+  My tests (tests/host/functions/machine_calls.v2, machine_trace.v2,
+  tests/engines/py/collector_machine_calls.v2) each fail without the fix they cover: with the
+  epoch not moved, closures of one function ran another's code at the same address; with a
+  call's window not counted, the collector freed a cycle at iteration 49,969, not 8,328. 1,500
+  random call-heavy programs, every test, 800 generated programs, 300 logging Python objects'
+  release and 7.2's 3,000 give the same output with and without machine code (the 1,500 also
+  against the walker).
+- **Numbers** (wall-time medians of 11 runs, v0.1.0 → 7.3): fib 234 → 96 ms (2.4x; Python 3.14:
+  163 ms), loop 185 → 94 ms, primes 48.7 → 12.8 ms, errors −8%, while −4%. In instructions every
+  other benchmark is within +0.7% of 7.2 (none of them runs machine code: their loops have named
+  arguments, methods or strings, 7.4's), lists +1.8% and dicts +1.3% against v0.1.0 as in 7.2;
+  in time they move ±2-10% from run to run on this machine, both ways, even with every block
+  aligned.
+- **The gaps:** the depth a memory limit allows (above). The epoch is one number: a loop that
+  makes and frees a closure on each pass misses every call cache and takes the helpers' way
+  (correct, slower).
 
 ### 7.4 The common ops
 - [ ] Floats, lists, dicts, strings, members, methods and f-strings run from machine code (the
@@ -1139,3 +1182,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-08 | v0.1.0 published (the tag at a56b0fa): Phase 6 done. My idea's two prototypes (in `proto/`, not in git): a copy-and-patch JIT (C stencils compiled by clang, copied and patched at run time; values in V2's 24-byte shape, tags, overflow and Ctrl+C checked) ran fib(32) in 25.6 ms, a 10M loop in 14.5 and primes to 100k in 8.3, against V2's 251, 201 and 49 and Python 3.14's 164, 558 and 98; a lean interpreter of the same code took 61, 75 and 43, so V2's calls, not its dispatch, are what fib pays. The APE prototype ran everything V2 needs from the system (Python over pipes, a gcc-built library with callbacks, machine code made at run time, a 256 MiB thread, signals) in one Cosmopolitan file on Linux; Rust built as if for Linux compiled and linked, but its thread-locals, `pthread_attr_t`, `sigaction` and `termios` layouts and raw Linux syscalls don't fit Cosmopolitan, so starting a thread crashed. So Phase 7 is machine code and cheaper calls in today's V2, and self-hosting with the APE comes after it. |
 | 2026-12-08 | 7.1: cheaper compiled calls. A compiled call made from compiled code pushes no record (its activation is one: traces and the depth count read both stacks), a declaration remembers its window code, and a return takes the callee out by its pointer. fib −16.5% in instructions (−19% in time), every benchmark fewer; 532 instructions a fib call against the 450 hoped for, the rest being the VM's 36 or so a op, which machine code replaces. Two finders found no bugs; 929 programs and the finders' 1,780 more match v0.1.0. |
 | 2026-12-08 | 7.2: machine code for ints and loops (copy-and-patch, INTERNALS 5.13). Code whose loops have a fast path for every op runs as machine code; anything else hands the rest of the run to the VM, whose loop stays as it was. primes 3.8x faster than v0.1.0, loop 2.1x; while only 1.09x (its outer names go through Rust). The review's three findings (the layout check counting toward a collection, a panic in a helper aborting, machine code giving up on functions that do something after their loop) are fixed with tests that fail without them; 5,900 fuzzed and 931 other programs give the same output with and without machine code. |
+| 2026-12-08 | 7.3: calls in machine code. Helpers doing the VM's `Call` and `Ret` made fib 18% *more* instructions, so the common case is now machine code itself: per-site caches of the last callee (an epoch moved when a closure is freed or machine code gives up), the outer name read through the frame's slots in place (their layout read at start), the VM's activation pushed and popped by machine code, return addresses by activation index; every other call through a helper, after which machine code goes on (7.2 handed the rest of the run to the VM there). fib 2.4x faster than v0.1.0 (96 ms, Python 3.14 163). Review: two finders, one shared finding (under `ulimit -v` the stack-bound depth is a few calls off the VM's), kept and written into 5.13 |

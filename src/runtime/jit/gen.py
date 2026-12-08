@@ -19,7 +19,7 @@ FLAGS = ["-O3", "-c", "-fno-pic", "-mcmodel=small", "-ffunction-sections",
          "-fno-asynchronous-unwind-tables", "-fno-stack-protector", "-fomit-frame-pointer",
          "-fno-jump-tables", "-mgeneral-regs-only", "-std=c23", "-Wall", "-Wextra", "-Werror"]
 # x86-64 relocation types: how a hole is written.
-KINDS = {2: "Rel32", 4: "Rel32", 10: "Abs32", 11: "Abs32S"}  # PC32, PLT32, 32, 32S
+KINDS = {1: "Abs64", 2: "Rel32", 4: "Rel32", 10: "Abs32", 11: "Abs32S"}  # 64, PC32, PLT32, 32, 32S
 
 with tempfile.TemporaryDirectory() as tmp:
     obj = os.path.join(tmp, "stencils.o")
@@ -67,6 +67,10 @@ for idx, s in enumerate(secs):
                 if typ not in KINDS or not name.startswith("_JIT_"):
                     sys.exit(f"{fn}: relocation {typ} against {name!r} is no hole")
                 sym = "".join(w.title() for w in name[len("_JIT_"):].split("_"))
+                # Only code is reached relative to the code: a value hole read that way (the
+                # compiler doing arithmetic on its "address") couldn't be patched.
+                if KINDS[typ] == "Rel32" and sym not in ("Continue", "Jump", "Slow"):
+                    sys.exit(f"{fn}: {name} is read relative to the code")
                 holes.append((off, KINDS[typ], sym, addend))
     holes.sort()
     # A tail call to the next op at the very end: cut, so the next op follows on.

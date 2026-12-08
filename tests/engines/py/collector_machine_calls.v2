@@ -1,0 +1,47 @@
+// requires: py
+// 5.13: calls that machine code makes count toward the collector as the VM's do (5.1), and once
+// it has begun they leave their frames its way: the cycle let go of here is freed at the same
+// iteration as on the VM and the walker, while a loop in machine code calls a recursive function
+// and a worker's function.
+@py tracker {
+    alive = 0
+    class Obj:
+        def __init__(self):
+            global alive
+            alive += 1
+        def __del__(self):
+            global alive
+            alive -= 1
+    def make():
+        return Obj()
+    def count():
+        return alive
+    @export { make, count }
+}
+@import { make, count } from tracker
+
+func keep(h) {
+    let box = [h]
+    let f = func() { return box }
+    box.push(f)
+    return box
+}
+func work(n) {
+    if n < 2 {
+        return n
+    }
+    return work(n - 1) + work(n - 2)
+}
+func watch() {
+    for j in 0..200000 {
+        work(3)
+        if count() == 0 {
+            return j
+        }
+    }
+    return -1
+}
+let b = keep(make())
+b = null
+print(count())
+print("freed at", watch())

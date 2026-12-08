@@ -1,0 +1,175 @@
+// Milestone 7.3's calls in machine code do what the VM's do (INTERNALS 5.13; DOCS 3.3):
+// recursion, calls between functions, outer names, functions passed around, results of each
+// kind, errors that leave through many calls or that a caller's try takes, the depth limit, and
+// calls to builtins and to functions without machine code in between.
+
+// Recursion, and calls between functions with machine code.
+func fib(n) {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+print(fib(20))
+func is_even(n) {
+    if n == 0 {
+        return true
+    }
+    return is_odd(n - 1)
+}
+func is_odd(n) {
+    if n == 0 {
+        return false
+    }
+    return is_even(n - 1)
+}
+print(is_even(10), is_odd(7), is_even(7))
+
+// Results of each kind: plain ones, and others (a string, a list) that the call's machine code
+// gives to the VM's way of returning.
+let word = "text"
+let items = [1, 2]
+func pass(x) {
+    return x
+}
+func relay_word() {
+    return pass(word)
+}
+func relay_items() {
+    return pass(items)
+}
+func relay(x) {
+    return pass(x)
+}
+func nothing() {
+}
+func relay_nothing() {
+    return nothing()
+}
+print(relay_word(), relay_items(), relay(3), relay(true), relay_nothing())
+print(items == relay_items())
+
+// A function passed around, and one whose name is given another function between calls.
+func twice(f, x) {
+    return f(f(x))
+}
+func inc(x) {
+    return x + 1
+}
+print(twice(inc, 5))
+let step = func(n) { return n + 1 }
+func apply3(x) {
+    return step(step(step(x)))
+}
+print(apply3(0))
+step = func(n) { return n * 10 }
+print(apply3(1))
+
+// Closures made and freed one after another: each call reaches the closure it was given, even
+// where a new one, of another function, is made where the last one was (a call site remembers
+// its last callee).
+func adder(k) {
+    return func(x) { return x + k }
+}
+func scaler(k) {
+    return func(x) { return x * k }
+}
+let g = null
+func call_g(x) {
+    return g(x)
+}
+let sum = 0
+for i in 0..200 {
+    g = adder(i)
+    sum = sum + call_g(1000)
+}
+print(sum)
+let ids = []
+for i in 0..300 {
+    ids.push(i)
+}
+let total = 0
+for v in ids.map(func(i) => twice(adder(i), 1000)) {
+    total += v
+}
+print(total)
+print(ids.map(func(i) {
+    g = adder(i)
+    return call_g(1)
+})[0:4])
+let mixed = ids.map(func(i) {
+    if i % 2 == 0 {
+        return twice(adder(i), 1000)
+    }
+    return twice(scaler(i), 1)
+})
+print(mixed[0:6], mixed[299])
+let alternating = ids.map(func(i) {
+    if i % 2 == 0 {
+        g = adder(i)
+    } else {
+        g = scaler(i)
+    }
+    return call_g(2)
+})
+print(alternating[0:6], alternating[299])
+
+// A callee whose holder lets go of it while it runs: the call still holds it.
+let once = func(n) {
+    once = null
+    return n * 2
+}
+func call_once(n) {
+    return once(n)
+}
+print(call_once(21), once)
+
+// Builtins and functions without machine code, called from machine code.
+func describe(n) {
+    return f"n=${n}"
+}
+func count_up(n) {
+    let total = 0
+    for i in 0..n {
+        total += len(str(i)) + len(describe(i))
+    }
+    return total
+}
+print(count_up(12))
+
+// An error deep in calls leaves through all of them, at its own line.
+func down(n) {
+    if n == 0 {
+        return 1 % n
+    }
+    return down(n - 1) + 1
+}
+try {
+    down(30)
+} catch (e) {
+    print(e.type, e.message, e.line)
+}
+
+// A caller's try in machine code takes an error from its callees.
+func catcher(n) {
+    try {
+        return down(n)
+    } catch (e) {
+        return -1
+    }
+}
+print(catcher(4), catcher(0))
+
+// 5.9's depth limit, through calls in machine code: the same depth as everywhere.
+let reached = 0
+func deep(n) {
+    reached = n
+    return deep(n + 1)
+}
+try {
+    deep(1)
+} catch (e) {
+    print(e.type, e.message, reached)
+}
+print(catcher(-1))
+print(fib(15))

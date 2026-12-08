@@ -10536,18 +10536,20 @@ fn an_uncaught_build_error_lists_its_other_diagnostics_once() {
 #[cfg_attr(not(debug_assertions), ignore = "the V2_TEST_VM_DUMP and V2_TEST_NO_JIT switches exist in debug builds only")]
 fn loops_of_ints_run_as_machine_code() {
     // INTERNALS 5.13: a function whose loop has a fast path for every op gets machine code (the
-    // debug dump says so), one whose loop calls a function doesn't (7.2), and V2_TEST_NO_JIT
-    // makes none; the results are the same.
-    let src = "func sum(n) {\n    let s = 0\n    for i in 0..n {\n        s += i * i % 7\n    }\n    return s\n}\nfunc calls(n) {\n    let s = 0\n    for i in 0..n {\n        s += len(\"ab\")\n    }\n    return s\n}\nprint(sum(10), calls(3))\n";
+    // debug dump says so), calls included (7.3), as does a short function without a loop whose
+    // ops all have one; a loop with an op that has none (a string, until 7.4) doesn't, and
+    // V2_TEST_NO_JIT makes none; the results are the same.
+    let src = "func sq(x) {\n    return x * x\n}\nfunc sum(n) {\n    let s = 0\n    for i in 0..n {\n        s += sq(i) % 7\n    }\n    return s\n}\nfunc words(n) {\n    let s = 0\n    for i in 0..n {\n        s += len(\"ab\")\n    }\n    return s\n}\nprint(sum(10), words(3))\n";
     let heads = |err: &str| -> Vec<(String, bool)> {
         err.lines().filter_map(|l| l.strip_prefix("vm: ")).map(|l| (l.split(' ').next().unwrap().to_string(), l.ends_with(", machine code"))).collect()
     };
+    let named = |v: &[(&str, bool)]| -> Vec<(String, bool)> { v.iter().map(|&(n, m)| (n.to_string(), m)).collect() };
     let (code, out, err, _h) = run_with_files_env(&[("m.v2", src)], &["m.v2"], &[("V2_TEST_VM_DUMP", "1")]);
     assert_eq!((code, out.as_str()), (Some(0), "19 6\n"), "{err}");
-    assert_eq!(heads(&err), [("sum".to_string(), true), ("calls".to_string(), false)], "{err}");
+    assert_eq!(heads(&err), named(&[("sum", true), ("sq", true), ("words", false)]), "{err}");
     let (code, out, err, _h) = run_with_files_env(&[("m.v2", src)], &["m.v2"], &[("V2_TEST_VM_DUMP", "1"), ("V2_TEST_NO_JIT", "1")]);
     assert_eq!((code, out.as_str()), (Some(0), "19 6\n"), "{err}");
-    assert_eq!(heads(&err), [("sum".to_string(), false), ("calls".to_string(), false)], "{err}");
+    assert_eq!(heads(&err), named(&[("sum", false), ("sq", false), ("words", false)]), "{err}");
 }
 
 #[test]

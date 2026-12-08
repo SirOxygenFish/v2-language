@@ -1,0 +1,19 @@
+// exit: 1
+// stderr: machine_trace.v2:12:18: ValueError: division by zero
+// stderr:   at down (machine_trace.v2:12)
+// stderr:   at down (machine_trace.v2:14)
+// stderr:   ... the frame above repeated 2 more times
+// stderr:   at start (machine_trace.v2:17)
+// stderr:   at machine_trace.v2:19
+// A trace through calls that machine code made (5.9, 5.13): each call, innermost last, as the VM
+// and the walker give it.
+func down(n) {
+    if n == 0 {
+        return 1 % n
+    }
+    return down(n - 1) + 1
+}
+func start(n) {
+    return down(n)
+}
+print(start(3))

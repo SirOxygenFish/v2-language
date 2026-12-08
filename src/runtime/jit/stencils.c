@@ -8,6 +8,7 @@
 // over a value that needs no drop. Anything else goes to `op_step`'s path: the VM's own code runs
 // that op (`st->step`), and machine code goes on wherever the VM says. Values move in 8-byte
 // words (-mgeneral-regs-only): a 16-byte copy read back in halves stalls on store forwarding.
+#include <stddef.h>
 #include <stdint.h>
 
 // A register: an Option<Value>, 24 bytes. Its tag is a byte at offset 0; an int's or a float's
@@ -19,8 +20,30 @@ typedef struct St St;
 #define PN __attribute__((preserve_none))
 typedef PN int64_t Fn(Reg *r, St *st);
 
-// The state machine code shares with jit/mod.rs (`St`, repr(C)): the window's first register, the
-// op a step runs, and the Rust helpers. Rust keeps `r` current after every helper.
+// A call site's cache (jit/mod.rs `Cache`): the callee it last saw, the `Rc` allocation of a
+// compiled closure (none is at address 0), valid while the epoch hasn't moved (a closure was freed
+// since, so its address may hold another; or machine code gave up). `made` is what `Prep` counts;
+// the rest is what `Call` needs: the callee's machine code, code, frame chain, window, and its
+// machine code's run count.
+typedef struct {
+    uint64_t rc, epoch, made;
+    void *entry;
+    const void *code, *captured;
+    uint64_t nregs;
+    uint64_t *runs;
+} Cache;
+
+// A compiled call in progress (vm.rs `Activation`, whose offsets Rust checks against these).
+typedef struct {
+    const void *code;
+    uint64_t base;
+    const void *captured;
+    uint32_t pc, calls_at, site;
+    uint16_t f, dst;
+} Act;
+
+// The state machine code shares with interp/machine.rs (`St`, repr(C)): the window's first
+// register, the op a step runs, and the Rust helpers. Rust keeps `r` current after every helper.
 struct St {
     Reg *r;
     uint64_t pc;
@@ -37,9 +60,42 @@ struct St {
     uint64_t (*env_get)(St *, uint64_t, uint64_t, uint64_t);
     uint64_t (*env_set)(St *, uint64_t, uint64_t, uint64_t);
     uint64_t (*cenv)(St *, uint64_t, uint64_t, uint64_t, uint64_t);
-    // `Ret` and `RetNull` (register 0xffff): the run's result set, or nothing.
-    uint64_t (*ret)(St *, uint64_t);
+    // `Ret` and `RetNull` (register 0xffff): null, nothing done; 1, the run's result set; else
+    // the caller's machine code to go on with.
+    void *(*ret)(St *, uint64_t);
+    // `Prep` (f, argc, cache) and `PrepEnv` (f, hops, index, argc, cache): done (the cache
+    // filled when the callee can be), or nothing changed.
+    uint64_t (*prep)(St *, uint64_t, uint64_t, Cache *);
+    uint64_t (*prep_env)(St *, uint64_t, uint64_t, uint64_t, uint64_t, Cache *);
+    // `Call` (dst | f << 16 | argc << 32, site | op << 32, cache, where the caller goes on): the
+    // machine code to go on with; null, nothing changed; 1, the run's result set.
+    void *(*call)(St *, uint64_t, uint64_t, Cache *, void *);
+    // The running code, its window's first register (a number), its frame chain (an `*const Env`).
+    const void *code;
+    uint64_t base;
+    const void *captured;
+    // The activations below the run's own; the call records below them all (constant while
+    // machine code runs); the depth a call may reach (5.9's two limits in one).
+    uint64_t floor, calls_at, depth_limit;
+    const uint64_t *epoch;
+    // The VM's (vm.rs `Vm`): its depth, the top of its register stack, the registers' vector and
+    // the activations' (where each keeps its pointer and length), and where each activation that
+    // machine code made goes on in its caller, by its index.
+    uint64_t *depth, *top;
+    Reg *const *regs;
+    const uint64_t *regs_len;
+    Act *const *frames;
+    uint64_t *frames_len;
+    const uint64_t *frames_cap;
+    void **rets;
+    // Set once an interrupt came (process.rs `INTERRUPTED`, an atomic bool).
+    const uint8_t *interrupted;
 };
+// machine.rs checks the same offsets of its `St`, jit/mod.rs those of its `Cache`.
+static_assert(offsetof(St, call) == 14 * 8 && offsetof(St, code) == 15 * 8 && offsetof(St, floor) == 18 * 8);
+static_assert(offsetof(St, epoch) == 21 * 8 && offsetof(St, depth) == 22 * 8 && offsetof(St, frames) == 26 * 8);
+static_assert(offsetof(St, rets) == 29 * 8 && sizeof(St) == 31 * 8);
+static_assert(offsetof(Cache, made) == 16 && offsetof(Cache, entry) == 24 && offsetof(Cache, nregs) == 48 && sizeof(Cache) == 64);
 
 // Operand holes: their "addresses" are the values patched in. Weak, so the compiler can't take
 // them for non-zero (an address of a defined object is never null): a flag or offset may be 0.
@@ -47,11 +103,19 @@ struct St {
 HOLE_DECL _JIT_A[], _JIT_B[], _JIT_D[], _JIT_IMM[], _JIT_PC[], _JIT_N[];
 // The layout's tags: none's, int's, bool's; the plain kinds (null, bool, int, float) are the
 // tags PLO..PLO+PSPAN.
-HOLE_DECL _JIT_T_NONE[], _JIT_T_BOOL[], _JIT_T_INT[], _JIT_T_PLO[], _JIT_T_PSPAN[];
+HOLE_DECL _JIT_T_NONE[], _JIT_T_BOOL[], _JIT_T_INT[], _JIT_T_PLO[], _JIT_T_PSPAN[], _JIT_T_FUNC[];
+// Where a frame keeps its slots (env.rs `frame_layout`): its parent's offset (an `Option<Env>`),
+// its slots' borrow flag (negative: mutably borrowed) and the pointer and length of their vector;
+// a slot's size, its value's offset, and its constant flag's (over 1: the slot is empty).
+HOLE_DECL _JIT_FR_PARENT[], _JIT_FR_FLAG[], _JIT_FR_PTR[], _JIT_FR_LEN[], _JIT_SLOT_SIZE[], _JIT_SLOT_VALUE[], _JIT_SLOT_CONST[];
+// An `Rc`'s value is 16 bytes into its allocation, after the counts (strong first): jit/mod.rs
+// checks it.
+#define RC_VALUE 16
 // Code holes: the next op, a jump's target, this op's slow path (op_step's copy for it).
 extern Fn _JIT_CONTINUE, _JIT_JUMP, _JIT_SLOW;
 
 #define HOLE(h) ((intptr_t)(h))
+#define U(h) ((uint64_t)HOLE(h))
 // An immediate: 32 bits, signed (jit/mod.rs patches a negative one as its two's complement).
 #define IMM ((int64_t)(int32_t)HOLE(_JIT_IMM))
 #define REG(h) ((Reg *)((char *)r + HOLE(h)))
@@ -107,12 +171,15 @@ PN int64_t op_move(Reg *r, St *st) {
     NEXT;
 }
 
-// `Get` of a plain value: a local's copy, or a temporary's move (`_t`).
+// `Get` of a plain value or a function: a local's copy (a function's count goes up), or a
+// temporary's move (`_t`).
 #define GET(name, TEMP)                                                                \
     PN int64_t name(Reg *r, St *st) {                                                  \
         Reg *d = REG(_JIT_D), *a = REG(_JIT_A);                                         \
-        if (!PLAIN(a) || IS(a, _JIT_T_NONE) || !PLAIN(d)) SLOW;                         \
+        int func = IS(a, _JIT_T_FUNC);                                                  \
+        if ((!PLAIN(a) && !func) || IS(a, _JIT_T_NONE) || !PLAIN(d)) SLOW;              \
         uint64_t w0 = a->w[0], w1 = a->w[1], w2 = a->w[2];                              \
+        if (func && !(TEMP)) *(uint64_t *)w1 += 1;                                      \
         FORGET(_JIT_A, TEMP);                                                           \
         d->w[0] = w0;                                                                   \
         d->w[1] = w1;                                                                   \
@@ -336,12 +403,166 @@ PN int64_t op_cenv(Reg *r, St *st) {
     NEXT;
 }
 
-// `Ret` and `RetNull` (`_JIT_A` the register, 0xffff for null): the result goes to Rust, and
-// machine code returns.
+// A call site's cache: 64 bits patched in (`_JIT_CACHE`, an absolute relocation).
+static inline Cache *cache(void) {
+    Cache *c;
+    __asm__("movabsq $_JIT_CACHE, %0" : "=r"(c));
+    return c;
+}
+
+// Where the op after this one starts: where a call's caller goes on.
+static inline void *after(void) {
+    void *p;
+    __asm__("leaq _JIT_CONTINUE(%%rip), %0" : "=r"(p));
+    return p;
+}
+
+// Whether register `f` holds the compiled closure the site's cache saw, and the cache is good.
+static inline int seen(St *st, Reg *f, Cache *c) {
+    return IS(f, _JIT_T_FUNC) && f->w[1] == c->rc && c->epoch == *st->epoch;
+}
+
+// `Ret` and `RetNull` (`_JIT_A` the register, 0xffff for null; `_JIT_B` 1 when it is a
+// temporary; `_JIT_N` the function scope's registers). Above the run's floor, before the
+// collector has begun, a plain result over a plain one or the callee's register, the function
+// scope's registers all plain, a callee held elsewhere too: the activation ends as the VM's `Ret`
+// ends it, and the caller's machine code goes on (7.3). Anything else is Rust's: at the floor the
+// result goes to Rust and machine code returns.
 PN int64_t op_ret(Reg *r, St *st) {
-    if (!st->ret(st, (uint64_t)HOLE(_JIT_A))) SLOW;
-    (void)r;
-    return 0;
+    uint64_t len = *st->frames_len, src = U(_JIT_A), n = U(_JIT_N);
+    if (len != st->floor && !*st->gc_active) {
+        Reg *v = r + src;
+        int null = src == 0xffff;
+        Act *a = *st->frames + (len - 1);
+        Reg *cr = *st->regs + a->base;
+        Reg *cf = cr + a->f, *cd = cr + a->dst;
+        uint64_t *strong = (uint64_t *)cf->w[1];
+        int ok = (null || (PLAIN(v) && !IS(v, _JIT_T_NONE))) && *strong >= 2 && (a->f == a->dst || PLAIN(cd));
+        // (Loops over a hole's count aren't unrolled: the remainder's test would take the hole's
+        // value as an address, relative to the code.)
+#pragma clang loop unroll(disable)
+        for (uint64_t i = 0; ok && i < n; i++) ok = PLAIN(r + i);
+        if (ok) {
+            uint64_t w0 = (uint8_t)HOLE(_JIT_T_PLO), w1 = 0, w2 = 0;
+            if (!null) {
+                w0 = v->w[0], w1 = v->w[1], w2 = v->w[2];
+                if (U(_JIT_B)) TAG(v) = (uint8_t)HOLE(_JIT_T_NONE);
+            }
+            // `end_activation`: a tick and the scope's registers emptied (`leave_registers`).
+            *st->ticks += 1;
+#pragma clang loop unroll(disable)
+            for (uint64_t i = 0; i < n; i++) TAG(r + i) = (uint8_t)HOLE(_JIT_T_NONE);
+            *st->frames_len = len - 1;
+            *st->depth -= 1;
+            *st->top = st->base;
+            // The callee let go of (held elsewhere, and the collector not begun: `Func`'s drop
+            // does nothing else), the result in its place.
+            *strong -= 1;
+            if (a->f != a->dst) TAG(cf) = (uint8_t)HOLE(_JIT_T_NONE);
+            cd->w[0] = w0;
+            cd->w[1] = w1;
+            cd->w[2] = w2;
+            st->code = a->code;
+            st->base = a->base;
+            st->captured = a->captured;
+            st->r = cr;
+            [[clang::musttail]] return ((Fn *)st->rets[len - 1])(cr, st);
+        }
+    }
+    Fn *next = (Fn *)st->ret(st, src);
+    if (!next) SLOW;
+    if ((uintptr_t)next == 1) return 0;
+    [[clang::musttail]] return next(st->r, st);
+}
+
+// `Prep` (`_JIT_A` the callee's register, `_JIT_N` the arguments): for the callee the cache saw,
+// its window counted (`prep_op!`); else a Rust helper does the VM's case for a function or a
+// handle.
+PN int64_t op_prep(Reg *r, St *st) {
+    Cache *c = cache();
+    if (seen(st, r + U(_JIT_A), c)) {
+        *st->made += c->made;
+        NEXT;
+    }
+    if (!st->prep(st, U(_JIT_A), U(_JIT_N), c)) SLOW;
+    r = st->r;
+    NEXT;
+}
+
+// `PrepEnv` (`_JIT_B` hops, `_JIT_D` index): the outer name read as `EnvGet` reads it (a copy:
+// the function's count goes up), then `Prep`.
+PN int64_t op_prep_env(Reg *r, St *st) {
+    Cache *c = cache();
+    Reg *d = r + U(_JIT_A);
+    char *fr = *(char *const *)st->captured + RC_VALUE;
+    for (uint64_t h = U(_JIT_B); h; h--) {
+        char *p = *(char **)(fr + U(_JIT_FR_PARENT));
+        if (!p) goto helper;
+        fr = p + RC_VALUE;
+    }
+    if (*(int64_t *)(fr + U(_JIT_FR_FLAG)) < 0 || U(_JIT_D) >= *(uint64_t *)(fr + U(_JIT_FR_LEN))) goto helper;
+    char *slot = *(char **)(fr + U(_JIT_FR_PTR)) + U(_JIT_D) * U(_JIT_SLOT_SIZE);
+    Reg *v = (Reg *)(slot + U(_JIT_SLOT_VALUE));
+    if (*(uint8_t *)(slot + U(_JIT_SLOT_CONST)) > 1 || !seen(st, v, c) || !PLAIN(d)) goto helper;
+    *(uint64_t *)v->w[1] += 1;
+    d->w[0] = v->w[0];
+    d->w[1] = v->w[1];
+    d->w[2] = v->w[2];
+    *st->made += c->made;
+    NEXT;
+helper:
+    if (!st->prep_env(st, U(_JIT_A), U(_JIT_B), U(_JIT_D), U(_JIT_N), c)) SLOW;
+    r = st->r;
+    NEXT;
+}
+
+// `Call` (`_JIT_D` the result's register, `_JIT_A` the callee's, `_JIT_N` the arguments, `_JIT_IMM`
+// the site). The callee the cache saw, the depth within 5.9's limits, room for its window and its
+// activation: the arguments moved into its window, its activation pushed (returning to the op after
+// this one), and on in its machine code, as the VM's `Call` goes on in its loop. Anything else is a
+// Rust helper's (the cache filled for a compiled callee with machine code; 1: machine code leaves),
+// or, when it is too deep, the VM's.
+PN int64_t op_call(Reg *r, St *st) {
+    Cache *c = cache();
+    Reg *fv = r + U(_JIT_A);
+    uint64_t depth = *st->depth, top = *st->top, len = *st->frames_len;
+    if (seen(st, fv, c) && depth < st->depth_limit && top + c->nregs <= *st->regs_len && len < *st->frames_cap) {
+        Reg *w = *st->regs + top;
+#pragma clang loop unroll(disable)
+        for (uint64_t i = 0; i < U(_JIT_N); i++) {
+            w[i] = fv[1 + i];
+            TAG(fv + 1 + i) = (uint8_t)HOLE(_JIT_T_NONE);
+        }
+        Act *a = *st->frames + len;
+        a->code = st->code;
+        a->base = st->base;
+        a->captured = st->captured;
+        a->pc = (uint32_t)U(_JIT_PC) + 1;
+        a->calls_at = (uint32_t)st->calls_at;
+        a->site = (uint32_t)IMM;
+        a->f = (uint16_t)U(_JIT_A);
+        a->dst = (uint16_t)U(_JIT_D);
+        *st->frames_len = len + 1;
+        st->rets[len] = after();
+        *st->depth = depth + 1;
+        *st->top = top + c->nregs;
+        *c->runs += 1;
+        st->code = c->code;
+        st->base = top;
+        st->captured = c->captured;
+        st->r = w;
+        [[clang::musttail]] return ((Fn *)c->entry)(w, st);
+    }
+    Fn *next = (Fn *)st->call(st, U(_JIT_D) | U(_JIT_A) << 16 | U(_JIT_N) << 32, (uint32_t)IMM | U(_JIT_PC) << 32, c, after());
+    if (!next) SLOW;
+    if ((uintptr_t)next == 1) return 0;
+    [[clang::musttail]] return next(st->r, st);
+}
+
+// `StopIfInterrupted`: on, unless an interrupt came (the VM's step then ends the run, 6.5).
+PN int64_t op_stop_if_interrupted(Reg *r, St *st) {
+    if (__atomic_load_n(st->interrupted, __ATOMIC_SEQ_CST)) SLOW;
+    NEXT;
 }
 
 // `RangeCheck`: a range's bounds are ints (else the VM raises its TypeError).

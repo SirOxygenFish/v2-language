@@ -338,7 +338,7 @@ enum Unwound {
 
 /// Where an error went from the dispatch loop: out of it, or to a handler in the activation
 /// that caught it.
-enum Thrown {
+pub(super) enum Thrown {
     Out(Flow),
     Caught { code: *const Code, base: usize, pc: usize, captured: *const Env },
 }
@@ -377,6 +377,73 @@ struct Activation {
     f: u16,
     dst: u16,
     site: u32,
+}
+
+// Machine code reads and writes activations by these offsets (stencils.c `Act`).
+const _: () = {
+    use std::mem::{offset_of, size_of};
+    assert!(offset_of!(Activation, code) == 0 && offset_of!(Activation, base) == 8 && offset_of!(Activation, captured) == 16);
+    assert!(offset_of!(Activation, pc) == 24 && offset_of!(Activation, calls_at) == 28 && offset_of!(Activation, site) == 32);
+    assert!(offset_of!(Activation, f) == 36 && offset_of!(Activation, dst) == 38 && size_of::<Activation>() == 40);
+};
+
+/// Whether the activations' vector has the layout of the others machine code reads.
+pub(super) fn frames_vec_is(vec: crate::runtime::jit::VecWords) -> bool {
+    let a = || Activation { code: std::ptr::null(), base: 0, pc: 0, calls_at: 0, captured: std::ptr::null(), f: 0, dst: 0, site: 0 };
+    let mut v = Vec::with_capacity(7);
+    v.extend([a(), a()]);
+    crate::runtime::jit::vec_words(&v) == Some(vec)
+}
+
+/// The VM's state machine code reads and writes in place (5.13): the depth, the register stack's
+/// top, and the words of the registers' and the activations' vectors (`VecWords`).
+pub(super) struct Places {
+    pub depth: *mut usize,
+    pub top: *mut usize,
+    pub regs: *const u8,
+    pub regs_len: *const usize,
+    pub frames: *const u8,
+    pub frames_len: *mut usize,
+    pub frames_cap: *const usize,
+}
+
+/// `interp`'s `Places`, from its pointer (the one machine code's helpers use).
+pub(super) fn places(interp: *mut Interp, vec: crate::runtime::jit::VecWords) -> Places {
+    // SAFETY: field addresses of a live `Interp`, taken without a reference.
+    unsafe {
+        let regs = std::ptr::addr_of_mut!((*interp).vm.regs) as *mut u8;
+        let frames = std::ptr::addr_of_mut!((*interp).vm.frames) as *mut u8;
+        Places {
+            depth: std::ptr::addr_of_mut!((*interp).vm.depth),
+            top: std::ptr::addr_of_mut!((*interp).vm.top),
+            regs: regs.add(vec.ptr),
+            regs_len: regs.add(vec.len) as *const usize,
+            frames: frames.add(vec.ptr),
+            frames_len: frames.add(vec.len) as *mut usize,
+            frames_cap: frames.add(vec.cap) as *const usize,
+        }
+    }
+}
+
+/// What a call from machine code came to (`machine_call`).
+pub(super) enum Called {
+    /// A compiled callee's activation, pushed: its machine code goes on.
+    Machine(Resume),
+    /// The same for a callee without machine code: the VM runs it.
+    Vm(Resume),
+    /// A call `Prep` prepared (a builtin, a worker's function…): nothing done yet.
+    Prepared,
+    /// Too deep: nothing done, the VM raises it.
+    No,
+}
+
+/// Where machine code goes on (5.13): a code, its window, its frame chain, the op.
+#[derive(Clone, Copy)]
+pub(super) struct Resume {
+    pub code: *const Code,
+    pub base: usize,
+    pub captured: *const Env,
+    pub pc: usize,
 }
 
 /// The register stack, the prepared calls and the compiled calls in progress.
@@ -1135,6 +1202,168 @@ impl Interp {
         r
     }
 
+    /// `Prep`'s case machine code does (5.13): a function or a handle in `f`, its window counted
+    /// or its call prepared, as `prep_op!` does. `None`, nothing changed, for anything else (the
+    /// VM's `Prep` sees to it: a name that hides a builtin, say); else what a window's count was
+    /// (0 for a prepared call), for the site's cache.
+    pub(super) fn machine_prep(&mut self, base: usize, f: u16, argc: u16) -> Option<u64> {
+        let fv = self.reg_ref(base + f as usize).as_ref().expect("a callee");
+        if !matches!(fv, Value::Func(_) | Value::Handle(_)) {
+            return None;
+        }
+        if let Some(c) = window_code(fv, argc) {
+            let n = c.fn_scope_len as usize + 1;
+            env::made(n);
+            Some(n as u64)
+        } else {
+            let p = prep(fv, argc as usize);
+            self.vm.preps.push(p);
+            Some(0)
+        }
+    }
+
+    /// `PrepEnv`'s case: an outer name that holds a function or a handle, read into `f` as
+    /// `EnvGet` reads it, then `Prep`. `None`, nothing changed, for anything else.
+    pub(super) fn machine_prep_env(&mut self, captured: &Env, base: usize, f: u16, hops: u16, index: u16, argc: u16) -> Option<u64> {
+        let callable = matches!(env::slots_at(captured, hops as u32)[index as usize], Some(Slot { value: Value::Func(_) | Value::Handle(_), .. }));
+        if !callable || !self.env_get(captured, hops, index, base + f as usize) {
+            return None;
+        }
+        self.machine_prep(base, f, argc)
+    }
+
+    /// `EnvSet`'s case machine code does (5.13): a value into a declared variable that isn't a
+    /// constant, as `vm_loop`'s `EnvSet` writes it (an int in place). False, nothing changed, for
+    /// anything else (the VM raises the constant's error, or sets a name not declared yet).
+    #[inline]
+    pub(super) fn machine_env_set(&mut self, captured: &Env, base: usize, hops: u16, index: u16, src: u16) -> bool {
+        if let Some(n) = self.peek_reg_int(base, src) {
+            if env::write_int(captured, hops as u32, index as u32, n).is_err() {
+                return false;
+            }
+            self.forget_reg(base + src as usize);
+            return true;
+        }
+        if !matches!(env::slots_at(captured, hops as u32)[index as usize], Some(Slot { is_const: false, .. })) {
+            return false;
+        }
+        let v = self.take_reg(base + src as usize).expect("a value");
+        let written = env::write(captured, hops as u32, index as u32, v);
+        debug_assert!(written.is_ok(), "a declared variable");
+        true
+    }
+
+    /// The `Rc` pointer of the function in register `i` (what a call site's cache keys on), or 0.
+    pub(super) fn func_word(&self, i: usize) -> u64 {
+        match self.reg_ref(i) {
+            // SAFETY: a function's payload is its `Rc`'s pointer, 8 bytes in (`jit::layout`).
+            Some(Value::Func(_)) => unsafe { *(self.reg_ref(i) as *const Option<Value> as *const u64).add(1) },
+            _ => 0,
+        }
+    }
+
+    /// `Call` from machine code: for a compiled callee given exactly its positional arguments,
+    /// the depth within 5.9's limits (checked first, so nothing changes when it isn't), its
+    /// activation pushed as `vm_loop`'s `Call` pushes it, the caller resuming at `at.pc`; where the
+    /// callee starts, and whether it has machine code. `Prepared` for a call `Prep` prepared,
+    /// `No` (nothing changed) when the depth is too deep: the VM's `Call` raises it.
+    pub(super) fn machine_call(&mut self, at: Resume, f: u16, dst: u16, argc: u16, site: u32, stack_used: usize) -> Called {
+        let fv = self.reg_ref(at.base + f as usize).as_ref().expect("a callee");
+        let Some(callee) = window_code(fv, argc) else { return Called::Prepared };
+        if self.active_calls() >= super::MAX_CALLS || stack_used + (self.vm.depth + 1) * VM_FRAME > self.stack_limit {
+            return Called::No;
+        }
+        let machine = callee.machine.as_ref().is_some_and(|m| m.on());
+        // The callee value stays in `f` until the call ends: it owns the code and frame chain.
+        let (callee_code, nregs): (*const Code, u16) = (callee, callee.nregs);
+        let callee_env: *const Env = closure(fv).1;
+        let window = self.window(nregs);
+        for i in 0..argc as usize {
+            let v = self.take_reg(at.base + f as usize + 1 + i);
+            *self.reg(window + i) = v;
+        }
+        // SAFETY: the caller's code is held by its own caller (5.12).
+        let entered = self.enter_compiled(unsafe { &*at.code }, site, stack_used);
+        debug_assert!(entered.is_ok(), "the depth was checked");
+        let calls_at = self.calls.len() as u32;
+        self.vm.frames.push(Activation { code: at.code, base: at.base, pc: at.pc as u32, calls_at, captured: at.captured, f, dst, site });
+        let next = Resume { code: callee_code, base: window, captured: callee_env, pc: 0 };
+        if machine { Called::Machine(next) } else { Called::Vm(next) }
+    }
+
+    /// `Call`'s other case, as `vm_loop` does it: the call `Prep` prepared, its result into `dst`.
+    pub(super) fn machine_call_prepared(&mut self, code: &Code, base: usize, f: u16, dst: u16, argc: u16, site: u32) -> Exec<()> {
+        let prep = self.vm.preps.pop().expect("a prepared call");
+        let v = self.call_prepared(code, base, f, argc, site, prep)?;
+        self.put(base + dst as usize, v);
+        Ok(())
+    }
+
+    /// An error at `site` of the code machine code runs at `at`, as `vm_loop`'s `fail!` takes it:
+    /// where a `try` took it, or the run's result (it left the run, whose activations are those
+    /// above `floor`).
+    pub(super) fn machine_fail(&mut self, at: Resume, site: u32, flow: Flow, floor: usize) -> Result<Resume, Exec<Value>> {
+        match self.propagate(at.code, at.base, site, flow, floor, at.captured) {
+            Thrown::Caught { code, base, pc, captured } => Ok(Resume { code, base, captured, pc }),
+            Thrown::Out(flow) => Err(Err(flow)),
+        }
+    }
+
+    /// `Ret`'s (`RetNull`'s: `src` is `NONE`) case above the run's floor: the result made and
+    /// the activation ended as `vm_loop`'s `Ret` does them. Where the caller goes on.
+    pub(super) fn machine_return(&mut self, code: &Code, base: usize, src: u16) -> Resume {
+        let v = if src == NONE {
+            Value::Null
+        } else if let Some(n) = self.peek_reg_int(base, src) {
+            if src >= code.nlocals {
+                self.forget_reg(base + src as usize);
+            }
+            Value::Int(n)
+        } else {
+            self.get(code, base, src)
+        };
+        let a = self.end_activation(code, base);
+        self.give_result(&a, v);
+        Resume { code: a.code, base: a.base, captured: a.captured, pc: a.pc as usize }
+    }
+
+    /// A call's result into its caller's register, the callee let go of as `Ret` lets go of it.
+    fn give_result(&mut self, a: &Activation, v: Value) {
+        let callee = self.take_callee(a.base + a.f as usize);
+        if a.f != a.dst {
+            drop(callee);
+            self.put(a.base + a.dst as usize, v);
+        } else {
+            self.put(a.base + a.dst as usize, v);
+            drop(callee);
+        }
+    }
+
+    /// The VM finishing a compiled call machine code made, from op `at.pc` of its code (5.13):
+    /// its own loop, whose floor is this call's activation, so its `Ret` gives the result here;
+    /// the activation then ends as `Ret` ends it above a floor, or an error goes on through the
+    /// callers down to the run's `floor` as `propagate` takes it. Where to go on, or the run's
+    /// result (an error that left it).
+    pub(super) fn machine_finish(&mut self, at: Resume, floor: usize) -> Result<Resume, Exec<Value>> {
+        // SAFETY: the code and frame chain are held by the call's callee value (5.12).
+        let (code, captured) = unsafe { (&*at.code, &*at.captured) };
+        let r = self.vm_loop(code, at.base, captured, at.pc);
+        let a = self.end_activation(code, at.base);
+        match r {
+            Ok(v) => {
+                self.give_result(&a, v);
+                Ok(Resume { code: a.code, base: a.base, captured: a.captured, pc: a.pc as usize })
+            }
+            Err(flow) => {
+                drop(self.reg(a.base + a.f as usize).take());
+                match self.propagate(a.code, a.base, a.site, flow, floor, a.captured) {
+                    Thrown::Caught { code, base, pc, captured } => Ok(Resume { code, base, captured, pc }),
+                    Thrown::Out(flow) => Err(Err(flow)),
+                }
+            }
+        }
+    }
+
     /// One more compiled call made from compiled code: `enter`'s checks, its stack counted
     /// (`VM_FRAME`). It pushes no record: its activation is the record (5.8).
     #[inline]
@@ -1180,7 +1409,7 @@ impl Interp {
     /// loop made ends and its caller unwinds from its call's site, down to the loop's entry.
     #[cold]
     #[inline(never)]
-    fn propagate(&mut self, code: *const Code, base: usize, site: u32, flow: Flow, floor: usize, captured: *const Env) -> Thrown {
+    pub(super) fn propagate(&mut self, code: *const Code, base: usize, site: u32, flow: Flow, floor: usize, captured: *const Env) -> Thrown {
         // SAFETY: as in `run_code`.
         let mut flow = match self.unwind(unsafe { &*code }, base, site, flow) {
             Unwound::Caught(pc) => return Thrown::Caught { code, base, pc: pc as usize, captured },
@@ -1205,7 +1434,7 @@ impl Interp {
     /// function scope (5.12): as machine code when it has some (5.13), else on the VM.
     #[inline]
     pub(super) fn run_code(&mut self, code: &Code, base: usize, captured: &Env) -> Exec<Value> {
-        if let Some(m) = code.machine.as_ref().filter(|m| m.on()) {
+        if let Some(m) = code.machine.as_ref().filter(|m| m.entered()) {
             return self.run_machine(m, code, base, captured);
         }
         self.vm_loop(code, base, captured, 0)

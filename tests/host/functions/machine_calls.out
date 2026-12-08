@@ -1,0 +1,19 @@
+6765
+true true false
+text [1, 2] 3 true null
+true
+7
+3
+1000
+219900
+389700
+[1, 2, 3, 4]
+[1000, 1, 1004, 9, 1008, 25] 89401
+[2, 2, 4, 6, 6, 10] 598
+42 null
+52
+ValueError division by zero 143
+-1 -1
+RecursionError maximum call depth (10000) exceeded 10000
+-1
+610

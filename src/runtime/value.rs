@@ -413,18 +413,28 @@ impl Drop for Dict {
 impl Drop for Func {
     fn drop(&mut self) {
         if let Callable::Closure { env, .. } = &*self.0 {
-            // The last reference to a closure whose frame nothing else holds: free the frame's
-            // values here, not through the frame's own drop.
-            if Rc::strong_count(&self.0) == 1 && Rc::strong_count(env) == 1 {
-                release(super::env::take_values(env));
-                // Its frame goes too, and with it a hold on the frames above (5.1).
-                super::env::closure_dropped(env);
-            } else if Rc::strong_count(&self.0) <= 2 {
+            match Rc::strong_count(&self.0) {
+                1 => closure_freed(env),
                 // One holder will be left, which can be the frame's own: not a call's copy going.
-                super::env::closure_dropped(env);
+                2 => super::env::closure_dropped(env),
+                _ => {}
             }
         }
     }
+}
+
+/// A closure's last reference going (out of line: a call's copy going is the common drop).
+#[cold]
+#[inline(never)]
+fn closure_freed(env: &super::env::Env) {
+    // Its address is free for another: call sites' caches that saw it go stale (5.13).
+    crate::runtime::jit::forget_callees();
+    // A frame nothing else holds: its values freed here, not through the frame's own drop.
+    if Rc::strong_count(env) == 1 {
+        release(super::env::take_values(env));
+    }
+    // Its frame goes too, and with it a hold on the frames above (5.1).
+    super::env::closure_dropped(env);
 }
 
 thread_local! {

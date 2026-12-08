@@ -160,6 +160,72 @@ pub fn read(env: &Env, hops: u32, index: u32) -> Option<Value> {
     frame_at(env, hops).slots.borrow()[index as usize].as_ref().map(|slot| slot.value.clone())
 }
 
+/// Where machine code finds a frame's slots (5.13), as byte offsets from a `Frame`: its parent (an
+/// `Option<Env>`, null for none), its slots' borrow flag (negative while mutably borrowed), their
+/// vector's pointer and length; a slot's size, its value's offset and its constant flag's. A
+/// `None` slot is a `Some`'s size (its niche is in the flag, or in the value's tag): a flag over 1
+/// or a tag no value has says empty, and the stencils check both.
+#[derive(Clone, Copy, Debug)]
+pub struct FrameLayout {
+    pub parent: usize,
+    pub flag: usize,
+    pub ptr: usize,
+    pub len: usize,
+    pub slot_size: usize,
+    pub slot_value: usize,
+    pub slot_const: usize,
+}
+
+/// The layout, read from probes made here without a frame (`new_frame` would count toward the
+/// next collection): `None` when it isn't one the stencils can read.
+pub fn frame_layout(vec: crate::runtime::jit::VecWords) -> Option<FrameLayout> {
+    use std::mem::{offset_of, size_of};
+    if size_of::<Option<Slot>>() != size_of::<Slot>() || size_of::<Option<Env>>() != 8 || std::mem::align_of::<Frame>() > 16 {
+        return None;
+    }
+    // SAFETY: an `Option<Rc>` is a word, null for none (checked by value).
+    let none: usize = unsafe { std::mem::transmute_copy(&None::<Env>) };
+    let mut slots: Vec<Option<Slot>> = Vec::with_capacity(7);
+    slots.extend([None, None]);
+    if none != 0 || crate::runtime::jit::vec_words(&slots)? != vec {
+        return None;
+    }
+    // The borrow flag: the word of the `RefCell` that isn't its value, 0 unborrowed, 1 with one
+    // borrow, negative while mutably borrowed.
+    let cell = RefCell::new(slots);
+    let at = &cell as *const RefCell<Vec<Option<Slot>>> as usize;
+    let value = cell.as_ptr() as usize - at;
+    let flag = match (size_of::<RefCell<Vec<Option<Slot>>>>(), value) {
+        (32, 8) => 0,
+        (32, 0) => 24,
+        _ => return None,
+    };
+    // SAFETY: the flag's word inside the cell, read as it changes.
+    let read = || unsafe { *((at + flag) as *const isize) };
+    let unborrowed = read() == 0;
+    let shared = {
+        let _b = cell.borrow();
+        read() == 1
+    };
+    let mutable = {
+        let _b = cell.borrow_mut();
+        read() < 0
+    };
+    if !(unborrowed && shared && mutable && read() == 0) {
+        return None;
+    }
+    let slots = offset_of!(Frame, slots) + value;
+    Some(FrameLayout {
+        parent: offset_of!(Frame, parent),
+        flag: offset_of!(Frame, slots) + flag,
+        ptr: slots + vec.ptr,
+        len: slots + vec.len,
+        slot_size: size_of::<Slot>(),
+        slot_value: offset_of!(Slot, value),
+        slot_const: offset_of!(Slot, is_const),
+    })
+}
+
 /// The slots of the frame `hops` up, borrowed.
 #[inline]
 pub fn slots_at(env: &Env, hops: u32) -> std::cell::Ref<'_, Vec<Option<Slot>>> {

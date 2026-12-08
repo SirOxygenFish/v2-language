@@ -8,7 +8,8 @@
 #[allow(clippy::all, dead_code)]
 pub mod stencils;
 
-use crate::runtime::value::Value;
+use crate::runtime::value::{Callable, Func, Value};
+use std::cell::{Cell, UnsafeCell};
 
 /// A stencil's machine code and the holes patched when it is copied.
 pub struct Stencil {
@@ -32,6 +33,8 @@ pub enum Kind {
     Abs32S,
     /// A 32-bit offset from the hole's own end (its addend says where that is).
     Rel32,
+    /// A 64-bit value.
+    Abs64,
 }
 
 /// What a hole takes (`_JIT_A` is `A`): see stencils.c.
@@ -48,12 +51,22 @@ pub enum Sym {
     TInt,
     TPlo,
     TPspan,
+    TFunc,
+    FrParent,
+    FrFlag,
+    FrPtr,
+    FrLen,
+    SlotSize,
+    SlotValue,
+    SlotConst,
+    Cache,
     Continue,
     Jump,
     Slow,
 }
 
-/// The tag bytes of V2's values, as read at start (`layout`).
+/// The tag bytes of V2's values and where the stencils find a frame's slots, as read at start
+/// (`layout`).
 #[derive(Clone, Copy, Debug)]
 pub struct Tags {
     pub none: u8,
@@ -61,6 +74,47 @@ pub struct Tags {
     pub int: u8,
     /// Null, bool, int and float: the tags `plain..=plain + 3`.
     pub plain: u8,
+    /// A function's: its payload, at offset 8, is its `Rc`'s pointer.
+    pub func: u8,
+    pub vec: VecWords,
+    pub frame: crate::runtime::env::FrameLayout,
+}
+
+/// Where a `Vec` keeps its pointer, length and capacity: byte offsets, the same for each `Vec`
+/// the stencils read (checked for each).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VecWords {
+    pub ptr: usize,
+    pub len: usize,
+    pub cap: usize,
+}
+
+/// `v`'s words, told apart by their values: `v` needs a length other than its capacity (and
+/// neither can equal its pointer, which is past the first page).
+pub fn vec_words<T>(v: &Vec<T>) -> Option<VecWords> {
+    if std::mem::size_of::<Vec<T>>() != 24 || v.len() == v.capacity() || v.capacity() >= 4096 {
+        return None;
+    }
+    // SAFETY: a `Vec` is three words (checked); they are read, not interpreted.
+    let w: [usize; 3] = unsafe { std::mem::transmute_copy(v) };
+    let find = |x: usize| {
+        let mut at = (0..3).filter(|&i| w[i] == x);
+        match (at.next(), at.next()) {
+            (Some(i), None) => Some(i * 8),
+            _ => None,
+        }
+    };
+    Some(VecWords { ptr: find(v.as_ptr() as usize)?, len: find(v.len())?, cap: find(v.capacity())? })
+}
+
+/// An `Rc`'s allocation: its strong count first, its value 16 bytes in (stencils.c `RC_VALUE`).
+fn rc_layout() -> bool {
+    let rc = std::rc::Rc::new(7u64);
+    let _other = rc.clone();
+    // SAFETY: an `Rc` is its allocation's pointer; the count and value are read within it.
+    let inner: usize = unsafe { std::mem::transmute_copy(&rc) };
+    let strong = unsafe { *(inner as *const usize) };
+    std::rc::Rc::as_ptr(&rc) as usize == inner + 16 && strong == 2 && std::mem::align_of::<Callable>() <= 16
 }
 
 /// The stencils' layout of a register (stencils.c): an `Option<Value>` of 24 bytes, its tag a
@@ -121,7 +175,22 @@ fn read_layout() -> Option<Tags> {
     if others.iter().any(|v| is_plain(tag(v)) || tag(v) == none) {
         return None;
     }
-    Some(Tags { none, bool: tag(&f), int: tag(&i1), plain: null })
+    // A function: a builtin's (made without a side effect), its payload its `Rc`'s pointer.
+    let builtin = Func::new(Callable::Builtin(&crate::runtime::builtins::BUILTINS[0]));
+    // SAFETY: a `Func` is an `Rc`, its allocation's pointer.
+    let inner: usize = unsafe { std::mem::transmute_copy(&builtin) };
+    let fv = Some(Value::Func(builtin));
+    if is_plain(tag(&fv)) || tag(&fv) == none || int_at(&fv) as usize != inner || !rc_layout() {
+        return None;
+    }
+    let vec = vec_words(&Vec::<Option<Value>>::with_capacity(7))?;
+    let mut probe = Vec::<Option<Value>>::with_capacity(7);
+    probe.extend([None, None]);
+    if vec_words(&probe)? != vec {
+        return None;
+    }
+    let frame = crate::runtime::env::frame_layout(vec)?;
+    Some(Tags { none, bool: tag(&f), int: tag(&i1), plain: null, func: tag(&fv), vec, frame })
 }
 
 /// The operands one op's stencil is patched with.
@@ -136,6 +205,65 @@ pub struct Vals {
     pub n: i64,
     /// A jump's target: the index of the piece it goes to.
     pub jump: usize,
+    /// Whether the op has a call site's cache (`_JIT_CACHE`).
+    pub cache: bool,
+}
+
+/// A call site's cache (stencils.c `Cache`): the compiled closure the site last saw, by its `Rc`'s
+/// pointer, while `epoch` is current; what `Prep` counts for it (`made`), and what `Call` needs.
+/// Machine code only reads it; the helpers fill it.
+#[repr(C)]
+pub struct Cache {
+    pub rc: u64,
+    pub epoch: u64,
+    pub made: u64,
+    pub entry: *const u8,
+    pub code: *const u8,
+    pub captured: *const u8,
+    pub nregs: u64,
+    pub runs: *const Cell<u64>,
+}
+
+// stencils.c checks the same offsets of its `Cache`.
+const _: () = {
+    use std::mem::{offset_of, size_of};
+    assert!(offset_of!(Cache, made) == 16 && offset_of!(Cache, entry) == 24 && offset_of!(Cache, nregs) == 48 && size_of::<Cache>() == 64);
+};
+
+impl Default for Cache {
+    fn default() -> Cache {
+        Cache { rc: 0, epoch: 0, made: 0, entry: std::ptr::null(), code: std::ptr::null(), captured: std::ptr::null(), nregs: 0, runs: std::ptr::null() }
+    }
+}
+
+thread_local! {
+    /// Moves whenever a cache may have gone stale: a closure freed (another may be made at its
+    /// address) or machine code given up.
+    static EPOCH: Cell<u64> = const { Cell::new(1) };
+    /// Where each activation that machine code pushed goes on in its caller, by the activation's
+    /// index (fewer than 5.9's 10,000 calls are ever in progress).
+    static RETS: Cell<*mut *const u8> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+/// The epoch the caches are checked against.
+pub fn epoch() -> *const u64 {
+    EPOCH.with(|e| e.as_ptr() as *const u64)
+}
+
+/// Every call site's cache stale.
+#[inline]
+pub fn forget_callees() {
+    let _ = EPOCH.try_with(|e| e.set(e.get() + 1));
+}
+
+/// The activations' places to go on in their callers (`RETS`), made at first use for the thread.
+pub fn rets(max: usize) -> *mut *const u8 {
+    RETS.with(|r| {
+        if r.get().is_null() {
+            r.set(Box::leak(vec![std::ptr::null(); max + 1].into_boxed_slice()).as_mut_ptr());
+        }
+        r.get()
+    })
 }
 
 /// One op's machine code to be: its stencil, its operands, and whether its fast path can give
@@ -154,8 +282,13 @@ pub struct Piece {
 pub struct Machine {
     base: *const u8,
     at: Box<[u32]>,
+    /// The call sites' caches, in their ops' order: kept here, read by address.
+    #[allow(dead_code)]
+    caches: Box<[UnsafeCell<Cache>]>,
     /// The ops from here on come after every loop: handing them to the VM costs a run nothing.
     tail: u32,
+    /// Whether a run from Rust enters it (`entered`).
+    enter: bool,
     runs: std::cell::Cell<u64>,
     steps: std::cell::Cell<u64>,
     off: std::cell::Cell<bool>,
@@ -170,6 +303,15 @@ impl Machine {
     #[inline(always)]
     pub fn on(&self) -> bool {
         !self.off.get()
+    }
+
+    /// Whether a run from Rust (a walker's call, a callback) runs it: it hasn't given up, and its
+    /// code loops or makes calls, where machine code stays a while. Short code without either
+    /// runs on the VM from Rust (entering machine code costs more than it saves) and as machine
+    /// code when machine code calls it.
+    #[inline(always)]
+    pub fn entered(&self) -> bool {
+        self.enter && !self.off.get()
     }
 
     /// One more run.
@@ -189,7 +331,14 @@ impl Machine {
         self.steps.set(n);
         if n > STEPS_MARGIN && n.saturating_mul(4) > self.runs.get() {
             self.off.set(true);
+            // Calls into it from machine code stop too.
+            forget_callees();
         }
+    }
+
+    /// Its run count, for a call site's cache.
+    pub fn runs(&self) -> *const Cell<u64> {
+        &self.runs
     }
 
     /// Where the machine code of piece (op) `i` starts.
@@ -203,7 +352,7 @@ impl Machine {
 /// The pieces' stencils copied one after another, each slow path's copy of `step` after them, all
 /// holes patched; `None` when there is no executable memory or a value doesn't fit its hole.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-pub fn assemble(pieces: &[Piece], step: &'static Stencil, tail: usize) -> Option<Machine> {
+pub fn assemble(pieces: &[Piece], step: &'static Stencil, tail: usize, enter: bool) -> Option<Machine> {
     let tags = layout()?;
     let mut at = Vec::with_capacity(pieces.len() + 1);
     let mut size = 0usize;
@@ -227,25 +376,45 @@ pub fn assemble(pieces: &[Piece], step: &'static Stencil, tail: usize) -> Option
         for h in s.holes {
             let place = start + h.at as usize;
             let x = value(h.sym)?.checked_add(h.addend)?;
+            if let Kind::Abs64 = h.kind {
+                buf[place..place + 8].copy_from_slice(&x.to_le_bytes());
+                continue;
+            }
             let word: [u8; 4] = match h.kind {
                 // An immediate may be negative: stencils read it as a 32-bit signed value.
                 Kind::Abs32 if h.sym == Sym::Imm => (i32::try_from(x).ok()? as u32).to_le_bytes(),
                 Kind::Abs32 => u32::try_from(x).ok()?.to_le_bytes(),
                 Kind::Abs32S => i32::try_from(x).ok()?.to_le_bytes(),
                 Kind::Rel32 => i32::try_from(x - (base + place) as i64).ok()?.to_le_bytes(),
+                Kind::Abs64 => unreachable!("written above"),
             };
             buf[place..place + 4].copy_from_slice(&word);
         }
         Some(())
     };
+    let fr = tags.frame;
     let tag = |sym: Sym| match sym {
         Sym::TNone => Some(i64::from(tags.none)),
         Sym::TBool => Some(i64::from(tags.bool)),
         Sym::TInt => Some(i64::from(tags.int)),
         Sym::TPlo => Some(i64::from(tags.plain)),
         Sym::TPspan => Some(3),
+        Sym::TFunc => Some(i64::from(tags.func)),
+        Sym::FrParent => Some(fr.parent as i64),
+        Sym::FrFlag => Some(fr.flag as i64),
+        Sym::FrPtr => Some(fr.ptr as i64),
+        Sym::FrLen => Some(fr.len as i64),
+        Sym::SlotSize => Some(fr.slot_size as i64),
+        Sym::SlotValue => Some(fr.slot_value as i64),
+        Sym::SlotConst => Some(fr.slot_const as i64),
         _ => None,
     };
+    // A cache for each op that has one, in their order.
+    let caches: Box<[UnsafeCell<Cache>]> = pieces.iter().filter(|p| p.vals.cache).map(|_| UnsafeCell::new(Cache::default())).collect();
+    let mut cache_of = vec![usize::MAX; pieces.len()];
+    for (k, i) in (0..pieces.len()).filter(|&i| pieces[i].vals.cache).enumerate() {
+        cache_of[i] = k;
+    }
     for (i, p) in pieces.iter().enumerate() {
         let v = p.vals;
         let next = if i + 1 < pieces.len() { at[i + 1] as usize } else { end };
@@ -260,6 +429,7 @@ pub fn assemble(pieces: &[Piece], step: &'static Stencil, tail: usize) -> Option
             Sym::Continue => (i + 1 < pieces.len()).then(|| (base + next) as i64),
             Sym::Jump => at.get(v.jump).map(|&t| (base + t as usize) as i64),
             Sym::Slow => (slow_at[i] != usize::MAX).then(|| (base + slow_at[i]) as i64),
+            Sym::Cache => caches.get(cache_of[i]).map(|c| c.get() as i64),
             other => tag(other),
         })?;
         if p.slow {
@@ -270,11 +440,11 @@ pub fn assemble(pieces: &[Piece], step: &'static Stencil, tail: usize) -> Option
         }
     }
     let base = mem.seal()?;
-    Some(Machine { base, at: at.into_boxed_slice(), tail: tail as u32, runs: Default::default(), steps: Default::default(), off: Default::default() })
+    Some(Machine { base, at: at.into_boxed_slice(), caches, tail: tail as u32, enter, runs: Default::default(), steps: Default::default(), off: Default::default() })
 }
 
 #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-pub fn assemble(_: &[Piece], _: &'static Stencil, _: usize) -> Option<Machine> {
+pub fn assemble(_: &[Piece], _: &'static Stencil, _: usize, _: bool) -> Option<Machine> {
     None
 }
 
@@ -369,7 +539,7 @@ mod tests {
         // A code whose loops are machine code gives up only for runs handed to the VM before
         // its last loop's end (`tail`), when more than a quarter of its runs are (past 64).
         let piece = || super::Piece { stencil: &super::stencils::OP_RET, vals: super::Vals { a: 0xffff, ..Default::default() }, slow: true };
-        let m = super::assemble(&[piece()], &super::stencils::OP_STEP, 1).expect("machine code");
+        let m = super::assemble(&[piece()], &super::stencils::OP_STEP, 1, true).expect("machine code");
         for _ in 0..1000 {
             m.ran();
             m.stepped(1);

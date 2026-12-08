@@ -4,12 +4,12 @@
 //! other case, and every other op, is the VM's own loop, which runs the rest of the run from that
 //! op (`vm_loop`).
 
-use super::vm::{Code, Op, NONE};
+use super::vm::{Called, Code, Op, Resume, NONE};
 use crate::runtime::env::Env;
 use super::Interp;
 use crate::runtime::env;
 use crate::runtime::error::Exec;
-use crate::runtime::jit::{self, Piece, Stencil, Vals};
+use crate::runtime::jit::{self, Cache, Piece, Stencil, Vals};
 use crate::runtime::value::Value;
 use crate::syntax::ast::BinOp;
 
@@ -32,14 +32,33 @@ struct St {
     env_get: extern "C" fn(&mut St, u64, u64, u64) -> u64,
     env_set: extern "C" fn(&mut St, u64, u64, u64) -> u64,
     cenv: extern "C" fn(&mut St, u64, u64, u64, u64) -> u64,
-    ret: extern "C" fn(&mut St, u64) -> u64,
-    // Rust's own from here.
-    interp: *mut Interp,
-    /// The running code, its window, its frame chain, and the activations below the run's.
+    ret: extern "C" fn(&mut St, u64) -> *const u8,
+    prep: extern "C" fn(&mut St, u64, u64, *mut Cache) -> u64,
+    prep_env: extern "C" fn(&mut St, u64, u64, u64, u64, *mut Cache) -> u64,
+    call: extern "C" fn(&mut St, u64, u64, *mut Cache, *const u8) -> *const u8,
+    /// The running code, its window, its frame chain; the activations below the run's, the
+    /// records below them all, the depth a call may reach (5.9's two limits in one).
     code: *const Code,
     base: usize,
     captured: *const Env,
     floor: usize,
+    calls_at: usize,
+    depth_limit: usize,
+    epoch: *const u64,
+    /// The VM's own (`vm::Places`), and where machine code's activations go on (`jit::rets`).
+    depth: *mut usize,
+    top: *mut usize,
+    regs: *const u8,
+    regs_len: *const usize,
+    frames: *const u8,
+    frames_len: *mut usize,
+    frames_cap: *const usize,
+    rets: *mut *const u8,
+    interrupted: *const bool,
+    // Rust's own from here.
+    interp: *mut Interp,
+    /// The native stack the run began with, measured once, as `vm_loop` measures it.
+    stack_used: usize,
     /// What the run came to: set when machine code leaves.
     result: Option<Exec<Value>>,
     /// A panic in a helper, resumed once machine code has left: it can't unwind through machine
@@ -47,6 +66,14 @@ struct St {
     /// exit 101, an abort a crash).
     panic: Option<Box<dyn std::any::Any + Send>>,
 }
+
+// stencils.c checks the same offsets of its `St`: the fields machine code reads come first.
+const _: () = {
+    use std::mem::offset_of;
+    assert!(offset_of!(St, call) == 14 * 8 && offset_of!(St, code) == 15 * 8 && offset_of!(St, floor) == 18 * 8);
+    assert!(offset_of!(St, epoch) == 21 * 8 && offset_of!(St, depth) == 22 * 8 && offset_of!(St, frames) == 26 * 8);
+    assert!(offset_of!(St, rets) == 29 * 8 && offset_of!(St, interp) == 31 * 8);
+};
 
 /// A helper's body, a panic in it kept in `st` (`failed` is returned then: the stencil goes to its
 /// slow path, whose step sees the panic and leaves).
@@ -70,13 +97,16 @@ pub(super) fn make(code: &Code) -> Option<jit::Machine> {
     make_on(code)
 }
 
-/// Machine code only where it pays (7.2): code with a loop whose every op has a fast path. Each
-/// op without one costs a trip from machine code to the VM's step and back, more than the VM's
-/// own dispatch, so code that would make that trip in a loop stays on the VM; ops outside the
-/// loops run once.
+/// Machine code only where it pays: code with a loop whose every op has a fast path (7.2), code
+/// without loops whose every op has one, or that makes calls (7.3: a call from machine code to
+/// machine code is what pays there). An op without one hands the rest of the run to the VM, so
+/// code that would do so in a loop stays on the VM; ops after the loops run once, and code that
+/// keeps handing its runs to the VM gives up (`Machine::stepped`).
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn make_on(code: &Code) -> Option<jit::Machine> {
-    jit::layout()?;
+    if !layout_ok() {
+        return None;
+    }
     let pieces: Vec<Piece> = code.ops.iter().enumerate().map(|(pc, op)| piece(code, pc, op)).collect();
     let fast: Vec<bool> = pieces.iter().map(|p| !std::ptr::eq(p.stencil, &OP_STEP)).collect();
     // Past the last loop's jump back: ops whose handing to the VM costs a run nothing.
@@ -90,7 +120,21 @@ fn make_on(code: &Code) -> Option<jit::Machine> {
             }
         }
     }
-    jit::assemble(&pieces, &OP_STEP, tail?)
+    // Without a loop, every op: then any of them falling back counts.
+    let calls = code.ops.iter().any(|op| matches!(op, Op::Call { .. }));
+    let (tail, enter) = match tail {
+        Some(t) => (t, true),
+        None if calls || fast.iter().all(|&f| f) => (code.ops.len(), calls),
+        None => return None,
+    };
+    jit::assemble(&pieces, &OP_STEP, tail, enter)
+}
+
+/// Whether the stencils can read V2's values, frames and the VM's vectors (`jit::layout`, and the
+/// activations' vector like the others).
+fn layout_ok() -> bool {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| jit::layout().is_some_and(|l| super::vm::frames_vec_is(l.vec)))
 }
 
 /// Where an op may jump to.
@@ -250,14 +294,40 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
         Op::CompoundEnvI { op, hops, index, imm, .. } => cenv(op, hops, index, CENV_IMM, i64::from(imm)),
         Op::CompoundEnvR { op, hops, index, rhs, .. } => cenv(op, hops, index, CENV_REG, i64::from(rhs)),
         Op::CompoundEnvN { op, hops, index, rh, ri, .. } => cenv(op, hops, index, CENV_NAME, i64::from(rh) << 16 | i64::from(ri)),
+        Op::Prep { f, argc, .. } => {
+            v.a = i64::from(f);
+            v.n = i64::from(argc);
+            v.cache = true;
+            fast(&OP_PREP, v)
+        }
+        Op::PrepEnv { f, hops, index, argc, .. } => {
+            v.a = i64::from(f);
+            v.b = i64::from(hops);
+            v.d = i64::from(index);
+            v.n = i64::from(argc);
+            v.cache = true;
+            fast(&OP_PREP_ENV, v)
+        }
+        Op::Call { dst, f, argc, site } => {
+            v.d = i64::from(dst);
+            v.a = i64::from(f);
+            v.n = i64::from(argc);
+            v.imm = i64::from(site);
+            v.cache = true;
+            fast(&OP_CALL, v)
+        }
         Op::Ret { src } => {
             v.a = i64::from(src);
+            v.b = i64::from(temp(src));
+            v.n = i64::from(code.fn_scope_len);
             fast(&OP_RET, v)
         }
         Op::RetNull => {
             v.a = i64::from(NONE);
+            v.n = i64::from(code.fn_scope_len);
             fast(&OP_RET, v)
         }
+        Op::StopIfInterrupted => fast(&OP_STOP_IF_INTERRUPTED, v),
         Op::RangeCheck { lo, hi, .. } => {
             v.a = reg(lo);
             v.b = reg(hi);
@@ -359,27 +429,100 @@ extern "C" fn step(st: &mut St) -> *const u8 {
         }
         // SAFETY: `run_machine`'s `&mut Interp`, unused while machine code runs; the running
         // code's owner holds it while it runs (5.12).
-        let (interp, code, captured) = unsafe { (&mut *st.interp, &*st.code, &*st.captured) };
+        let code = unsafe { &*st.code };
         if let Some(m) = code.machine.as_ref() {
             m.stepped(st.pc as usize);
         }
-        st.result = Some(interp.vm_loop(code, st.base, captured, st.pc as usize));
-        std::ptr::null()
+        let at = Resume { code: st.code, base: st.base, captured: st.captured, pc: st.pc as usize };
+        resume(st, at)
     })
+}
+
+/// Machine code going on at `at`: there, when its code has machine code and no step is due; else
+/// the VM. At the run's floor the VM runs the rest of the run (null: machine code leaves with the
+/// result); above it, the VM finishes that compiled call (`machine_finish`) and its caller goes on
+/// the same way.
+fn resume(st: &mut St, mut at: Resume) -> *const u8 {
+    // SAFETY: as in `step`.
+    let interp = unsafe { &mut *st.interp };
+    loop {
+        if interp.activations_len() == st.floor {
+            // SAFETY: the code and frame chain are held by their owners (5.12).
+            let (code, captured) = unsafe { (&*at.code, &*at.captured) };
+            st.result = Some(interp.vm_loop(code, at.base, captured, at.pc));
+            return std::ptr::null();
+        }
+        match interp.machine_finish(at, st.floor) {
+            Ok(next) => {
+                // SAFETY: as above.
+                if let Some(m) = unsafe { &*next.code }.machine.as_ref() {
+                    go(st, next);
+                    return m.entry(next.pc);
+                }
+                at = next;
+            }
+            Err(r) => {
+                st.result = Some(r);
+                return std::ptr::null();
+            }
+        }
+    }
+}
+
+/// Machine code going on at `at`, where it has some; else as `resume` (null: machine code leaves
+/// with the run's result).
+fn go_on(st: &mut St, at: Resume) -> *const u8 {
+    // SAFETY: as in `step`.
+    match unsafe { &*at.code }.machine.as_ref() {
+        Some(m) if m.on() => {
+            go(st, at);
+            m.entry(at.pc)
+        }
+        _ => resume(st, at),
+    }
+}
+
+/// A helper's way out of machine code (`resume`'s null) as `call` and `ret` say it: 1.
+fn left(next: *const u8) -> *const u8 {
+    if next.is_null() {
+        std::ptr::dangling::<u8>()
+    } else {
+        next
+    }
+}
+
+/// The state machine code runs with, at `at`.
+fn go(st: &mut St, at: Resume) {
+    st.code = at.code;
+    st.base = at.base;
+    st.captured = at.captured;
+    // SAFETY: as in `step`.
+    st.r = unsafe { &mut *st.interp }.window_at(at.base);
 }
 
 /// `Ret`'s and `RetNull`'s case at the run's floor: the result, as the VM's `Ret` makes it there.
 /// Machine code makes no call of its own (7.2), so its returns are there; anything else is the
 /// VM's.
-extern "C" fn ret(st: &mut St, src: u64) -> u64 {
-    guard(st, 0, |st| ret_here(st, src))
+extern "C" fn ret(st: &mut St, src: u64) -> *const u8 {
+    guard(st, std::ptr::null(), |st| ret_here(st, src))
 }
 
-fn ret_here(st: &mut St, src: u64) -> u64 {
+/// `Ret` and `RetNull`: at the run's floor, the result (1); above it, the activation ends as the
+/// VM's `Ret` ends it, and the caller's machine code goes on (the caller made the call from
+/// machine code, so it has some).
+fn ret_here(st: &mut St, src: u64) -> *const u8 {
     // SAFETY: as in `step`.
     let (interp, code) = unsafe { (&mut *st.interp, &*st.code) };
     if interp.activations_len() != st.floor {
-        return 0;
+        let next = interp.machine_return(code, st.base, src as u16);
+        // SAFETY: as in `step`.
+        return match unsafe { &*next.code }.machine.as_ref() {
+            Some(m) => {
+                go(st, next);
+                m.entry(next.pc)
+            }
+            None => left(resume(st, next)),
+        };
     }
     let v = if src == u64::from(NONE) {
         Value::Null
@@ -396,7 +539,101 @@ fn ret_here(st: &mut St, src: u64) -> u64 {
         }
     };
     st.result = Some(Ok(v));
-    1
+    // Address 1: the result is set.
+    std::ptr::dangling::<u8>()
+}
+
+/// `Prep`'s case for a function or a handle (`machine_prep`), or nothing; a compiled closure's
+/// window count goes in the site's cache.
+extern "C" fn prep(st: &mut St, f: u64, argc: u64, cache: *mut Cache) -> u64 {
+    guard(st, 0, |st| {
+        // SAFETY: as in `step`.
+        let interp = unsafe { &mut *st.interp };
+        let made = interp.machine_prep(st.base, f as u16, argc as u16);
+        seen_prep(cache, interp.func_word(st.base + f as usize), made)
+    })
+}
+
+/// `PrepEnv`'s case for an outer name holding a function or a handle, or nothing; as `prep`.
+extern "C" fn prep_env(st: &mut St, f: u64, hops: u64, index: u64, argc: u64, cache: *mut Cache) -> u64 {
+    guard(st, 0, |st| {
+        // SAFETY: as in `env_get`.
+        let (interp, captured) = unsafe { (&mut *st.interp, &*st.captured) };
+        let made = interp.machine_prep_env(captured, st.base, f as u16, hops as u16, index as u16, argc as u16);
+        seen_prep(cache, interp.func_word(st.base + f as usize), made)
+    })
+}
+
+/// A `Prep` done (`Some`): a window's count (non-zero) is the cache's for the callee `rc`.
+fn seen_prep(cache: *mut Cache, rc: u64, made: Option<u64>) -> u64 {
+    match made {
+        Some(n) => {
+            if n > 0 && rc != 0 {
+                // SAFETY: the op's own cache (`jit::assemble`), which machine code only reads.
+                let c = unsafe { &mut *cache };
+                (c.rc, c.epoch, c.made) = (rc, current_epoch(), n);
+            }
+            1
+        }
+        None => 0,
+    }
+}
+
+fn current_epoch() -> u64 {
+    // SAFETY: the thread's epoch.
+    unsafe { *jit::epoch() }
+}
+
+/// `Call` (`machine_call`), as the VM's: a compiled callee with machine code goes on there, the
+/// caller resuming at the op after this one (`pc`, at `cont` in its machine code), the callee in
+/// the site's cache; one without runs on the VM (`resume`); any other call is made here and
+/// machine code goes on at `cont`, or where a `try` took its error. Null, nothing changed, when
+/// the call is too deep (the VM's step raises it); 1, machine code leaves with the run's result.
+/// `ops` is dst | f << 16 | argc << 32, `site_pc` site | pc << 32.
+extern "C" fn call(st: &mut St, ops: u64, site_pc: u64, cache: *mut Cache, cont: *const u8) -> *const u8 {
+    guard(st, std::ptr::null(), |st| {
+        // SAFETY: as in `step`.
+        let interp = unsafe { &mut *st.interp };
+        let (dst, f, argc) = (ops as u16, (ops >> 16) as u16, (ops >> 32) as u16);
+        let (site, pc) = (site_pc as u32, (site_pc >> 32) as usize);
+        let rc = interp.func_word(st.base + f as usize);
+        let at = Resume { code: st.code, base: st.base, captured: st.captured, pc: pc + 1 };
+        let next = match interp.machine_call(at, f, dst, argc, site, st.stack_used) {
+            Called::Machine(next) => next,
+            Called::Vm(next) => return left(resume(st, next)),
+            Called::No => return std::ptr::null(),
+            Called::Prepared => {
+                // SAFETY: as in `step`.
+                let code = unsafe { &*st.code };
+                return match interp.machine_call_prepared(code, st.base, f, dst, argc, site) {
+                    Ok(()) => {
+                        go(st, at);
+                        cont
+                    }
+                    Err(flow) => match interp.machine_fail(at, site, flow, st.floor) {
+                        Ok(handler) => left(go_on(st, handler)),
+                        Err(r) => {
+                            st.result = Some(r);
+                            left(std::ptr::null())
+                        }
+                    },
+                };
+            }
+        };
+        // SAFETY: the activation just pushed is below 5.9's limit (`jit::rets`' size).
+        unsafe { *st.rets.add(interp.activations_len() - 1) = cont };
+        // SAFETY: `machine_call` took only a callee that has machine code; its value, in `f`
+        // until the call ends, holds the code.
+        let callee = unsafe { &*next.code };
+        let m = callee.machine.as_ref().expect("machine code");
+        m.ran();
+        // SAFETY: as in `seen_prep`.
+        unsafe {
+            *cache = Cache { rc, epoch: current_epoch(), made: 0, entry: m.entry(0), code: next.code as *const u8, captured: next.captured as *const u8, nregs: u64::from(callee.nregs), runs: m.runs() };
+        }
+        go(st, next);
+        m.entry(0)
+    })
 }
 
 /// `EnvGet`'s fast case (`env_get`: a copy of the declared value), or nothing.
@@ -408,20 +645,13 @@ extern "C" fn env_get(st: &mut St, hops: u64, index: u64, dst: u64) -> u64 {
     })
 }
 
-/// `EnvSet`'s fast case: an int into a declared variable that isn't a constant, or nothing.
+/// `EnvSet`'s case: a value into a declared variable that isn't a constant, or nothing.
 extern "C" fn env_set(st: &mut St, hops: u64, index: u64, src: u64) -> u64 {
-    guard(st, 0, |st| env_set_here(st, hops, index, src))
-}
-
-fn env_set_here(st: &mut St, hops: u64, index: u64, src: u64) -> u64 {
-    // SAFETY: as in `env_get`.
-    let (interp, captured) = unsafe { (&mut *st.interp, &*st.captured) };
-    let Some(n) = interp.peek_reg_int(st.base, src as u16) else { return 0 };
-    if env::write_int(captured, hops as u32, index as u32, n).is_err() {
-        return 0;
-    }
-    interp.forget_reg(st.base + src as usize);
-    1
+    guard(st, 0, |st| {
+        // SAFETY: as in `env_get`.
+        let (interp, captured) = unsafe { (&mut *st.interp, &*st.captured) };
+        u64::from(interp.machine_env_set(captured, st.base, hops as u16, index as u16, src as u16))
+    })
 }
 
 /// `CompoundEnv*`'s fast case: an int variable updated in place by an int, or nothing.
@@ -475,7 +705,51 @@ impl Interp {
         machine.ran();
         let floor = self.activations_len();
         let (made, ticks, gc_active) = env::counters();
-        let mut st = St { r: self.window_at(base), pc: 0, step, made, ticks, gc_active, leave, empty, env_get, env_set, cenv, ret, interp: self as *mut Interp, code, base, captured, floor, result: None, panic: None };
+        let stack_used = self.stack_base.saturating_sub(super::stack_here());
+        let calls_at = self.calls.len();
+        // `enter_compiled`'s two checks: under 10,000 calls, and the stack they would take.
+        let depth_limit = super::MAX_CALLS.saturating_sub(calls_at).min(self.stack_limit.saturating_sub(stack_used) / super::vm::VM_FRAME);
+        let vec = jit::layout().expect("machine code is made only with a layout").vec;
+        let rets = jit::rets(super::MAX_CALLS);
+        let interp = self as *mut Interp;
+        let p = super::vm::places(interp, vec);
+        let mut st = St {
+            r: self.window_at(base),
+            pc: 0,
+            step,
+            made,
+            ticks,
+            gc_active,
+            leave,
+            empty,
+            env_get,
+            env_set,
+            cenv,
+            ret,
+            prep,
+            prep_env,
+            call,
+            code,
+            base,
+            captured,
+            floor,
+            calls_at,
+            depth_limit,
+            epoch: jit::epoch(),
+            depth: p.depth,
+            top: p.top,
+            regs: p.regs,
+            regs_len: p.regs_len,
+            frames: p.frames,
+            frames_len: p.frames_len,
+            frames_cap: p.frames_cap,
+            rets,
+            interrupted: crate::engines::process::INTERRUPTED.as_ptr(),
+            interp,
+            stack_used,
+            result: None,
+            panic: None,
+        };
         // SAFETY: the copied `jit_enter` with the state stencils.c's `St` describes, and the
         // machine code of the code the run starts in.
         unsafe { enter(&mut st as *mut St as *mut u8, machine.entry(0)) };
@@ -483,5 +757,14 @@ impl Interp {
             std::panic::resume_unwind(p);
         }
         st.result.take().expect("machine code leaves with the run's result")
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64", target_os = "linux"))]
+mod tests {
+    #[test]
+    fn the_stencils_can_read_the_vms_vectors() {
+        // A layout the stencils can't read turns machine code off without a word: this says so.
+        assert!(super::layout_ok(), "the VM's activations or V2's frames changed layout: the stencils can't read them");
     }
 }
