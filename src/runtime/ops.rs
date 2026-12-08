@@ -90,12 +90,12 @@ fn eq_at(a: &Value, b: &Value, depth: usize) -> Exec<bool> {
 }
 
 /// Exact: never `i as f64 == f`, which is wrong beyond 2^53.
-fn int_float_eq(i: i64, f: f64) -> bool {
+pub(crate) fn int_float_eq(i: i64, f: f64) -> bool {
     f.fract() == 0.0 && (-TWO_63..TWO_63).contains(&f) && f as i64 == i
 }
 
 /// The exact order of an int and a float; `None` when `f` is NaN (5.2).
-fn cmp_int_float(i: i64, f: f64) -> Option<Ordering> {
+pub(crate) fn cmp_int_float(i: i64, f: f64) -> Option<Ordering> {
     if f.is_nan() {
         return None;
     }
@@ -274,7 +274,7 @@ pub(crate) fn floor_rem_int(a: i64, b: i64) -> i64 {
 }
 
 /// The same on floats, where a zero result takes the divisor's sign too (`-6.0 % 3` is `0.0`).
-fn floor_rem_float(a: f64, b: f64) -> f64 {
+pub(crate) fn floor_rem_float(a: f64, b: f64) -> f64 {
     let r = a % b;
     if r == 0.0 {
         0.0f64.copysign(b)

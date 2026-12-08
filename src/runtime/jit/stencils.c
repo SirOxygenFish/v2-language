@@ -90,11 +90,17 @@ struct St {
     void **rets;
     // Set once an interrupt came (process.rs `INTERRUPTED`, an atomic bool).
     const uint8_t *interrupted;
+    // Any op as the VM does it (7.4: its own code, `machine_op`): null, on to the next op; 1,
+    // machine code leaves; else the machine code to go on with.
+    void *(*op)(St *, uint64_t);
+    // `Bin`, `BinI`, `JumpCmp`, `JumpCmpI` on numbers, one of them a float, that can't fail: 1,
+    // done; 2, done and the jump taken; 0, nothing done.
+    uint64_t (*num)(St *, uint64_t);
 };
 // machine.rs checks the same offsets of its `St`, jit/mod.rs those of its `Cache`.
 static_assert(offsetof(St, call) == 14 * 8 && offsetof(St, code) == 15 * 8 && offsetof(St, floor) == 18 * 8);
 static_assert(offsetof(St, epoch) == 21 * 8 && offsetof(St, depth) == 22 * 8 && offsetof(St, frames) == 26 * 8);
-static_assert(offsetof(St, rets) == 29 * 8 && sizeof(St) == 31 * 8);
+static_assert(offsetof(St, rets) == 29 * 8 && offsetof(St, op) == 31 * 8 && sizeof(St) == 33 * 8);
 static_assert(offsetof(Cache, made) == 16 && offsetof(Cache, entry) == 24 && offsetof(Cache, nregs) == 48 && sizeof(Cache) == 64);
 
 // Operand holes: their "addresses" are the values patched in. Weak, so the compiler can't take
@@ -131,6 +137,24 @@ extern Fn _JIT_CONTINUE, _JIT_JUMP, _JIT_SLOW;
 // a temporary is known when the machine code is made: a stencil for each case (`_t` names).
 #define FORGET(h, temp) do { if (temp) TAG(REG(h)) = (uint8_t)HOLE(_JIT_T_NONE); } while (0)
 
+// 64-bit holes (an absolute relocation, `movabs`): the kinds copied by their words and one more on
+// their count (bit `t` for tag `t`, jit/mod.rs `Tags::rc`), and a constant's address.
+static inline uint64_t rc_tags(void) {
+    uint64_t m;
+    __asm__("movabsq $_JIT_RC_TAGS, %0" : "=r"(m));
+    return m;
+}
+static inline const Reg *konst(void) {
+    const Reg *k;
+    __asm__("movabsq $_JIT_K, %0" : "=r"(k));
+    return k;
+}
+// A value whose payload is its `Rc`'s pointer, the strong count first there: a copy is its words
+// and one more on the count (strings, bytes, lists, dicts, functions). The pointer is the word at
+// offset 8, or at 16 where that is 0 (a string that grew: both kinds of string have one tag).
+static inline int rc_kind(const Reg *p) { return TAG(p) < 64 && ((rc_tags() >> TAG(p)) & 1); }
+static inline void count_up(uint64_t w1, uint64_t w2) { *(uint64_t *)(w1 ? w1 : w2) += 1; }
+
 static inline void put_int(Reg *d, int64_t x) {
     d->w[0] = (uint8_t)HOLE(_JIT_T_INT);
     d->w[1] = (uint64_t)x;
@@ -140,6 +164,40 @@ static inline void put_int(Reg *d, int64_t x) {
 static inline void put_bool(Reg *d, int b) { d->w[0] = (uint8_t)HOLE(_JIT_T_BOOL) | ((uint64_t)(b != 0) << 8); }
 
 static inline int get_bool(Reg *p) { return *((uint8_t *)p + 1) != 0; }
+
+// The op `_JIT_PC` as the VM does it (7.4), then on: the next op (null), where it says (a jump's
+// target, a `try`'s handler), or machine code leaves (1). For ops without a stencil, and the slow
+// path of most that have one.
+PN int64_t op_vm(Reg *r, St *st) {
+    Fn *next = (Fn *)st->op(st, U(_JIT_PC));
+    if (!next) {
+        r = st->r;
+        NEXT;
+    }
+    if ((uintptr_t)next == 1) return 0;
+    [[clang::musttail]] return next(st->r, st);
+}
+
+// The slow path of `Bin`, `BinI`, `JumpCmp` and `JumpCmpI`: numbers, one a float (`st->num`),
+// else the VM's code for the op (as `op_vm`).
+PN int64_t op_num(Reg *r, St *st) {
+    uint64_t k = st->num(st, U(_JIT_PC));
+    if (k == 1) {
+        r = st->r;
+        NEXT;
+    }
+    if (k == 2) {
+        r = st->r;
+        JUMP;
+    }
+    Fn *next = (Fn *)st->op(st, U(_JIT_PC));
+    if (!next) {
+        r = st->r;
+        NEXT;
+    }
+    if ((uintptr_t)next == 1) return 0;
+    [[clang::musttail]] return next(st->r, st);
+}
 
 // The VM from this op (`_JIT_PC`) on: it runs the rest of the run (`st->step` returns null), so
 // the VM's loop stays as it is. A step that names machine code to go on with is followed.
@@ -171,15 +229,15 @@ PN int64_t op_move(Reg *r, St *st) {
     NEXT;
 }
 
-// `Get` of a plain value or a function: a local's copy (a function's count goes up), or a
-// temporary's move (`_t`).
+// `Get` of a plain value or one copied by its count (`rc_kind`): a local's copy (its count goes
+// up), or a temporary's move (`_t`). `Dup` is the local's copy.
 #define GET(name, TEMP)                                                                \
     PN int64_t name(Reg *r, St *st) {                                                  \
         Reg *d = REG(_JIT_D), *a = REG(_JIT_A);                                         \
-        int func = IS(a, _JIT_T_FUNC);                                                  \
-        if ((!PLAIN(a) && !func) || IS(a, _JIT_T_NONE) || !PLAIN(d)) SLOW;              \
+        int rc = rc_kind(a);                                                            \
+        if ((!PLAIN(a) && !rc) || IS(a, _JIT_T_NONE) || !PLAIN(d)) SLOW;                \
         uint64_t w0 = a->w[0], w1 = a->w[1], w2 = a->w[2];                              \
-        if (func && !(TEMP)) *(uint64_t *)w1 += 1;                                      \
+        if (rc && !(TEMP)) count_up(w1, w2);                                            \
         FORGET(_JIT_A, TEMP);                                                           \
         d->w[0] = w0;                                                                   \
         d->w[1] = w1;                                                                   \
@@ -188,6 +246,20 @@ PN int64_t op_move(Reg *r, St *st) {
     }
 GET(op_get, 0)
 GET(op_get_t, 1)
+
+// `Lit`: a constant (`_JIT_K`, its address in the code's constants), plain or copied by its count.
+PN int64_t op_lit(Reg *r, St *st) {
+    Reg *d = REG(_JIT_D);
+    const Reg *k = konst();
+    int rc = rc_kind(k);
+    if (!PLAIN(d) || (!rc && !PLAIN(k))) SLOW;
+    uint64_t w0 = k->w[0], w1 = k->w[1], w2 = k->w[2];
+    if (rc) count_up(w1, w2);
+    d->w[0] = w0;
+    d->w[1] = w1;
+    d->w[2] = w2;
+    NEXT;
+}
 
 // `Bin` and `BinI` on two ints: a stencil per operator and per operand that is a temporary
 // (`_ta`, `_tb`, `_tab`). B is `RR` (`_JIT_B`'s int, and whether it is one) or `RI` (the immediate).

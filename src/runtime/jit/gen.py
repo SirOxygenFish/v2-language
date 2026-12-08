@@ -73,11 +73,12 @@ for idx, s in enumerate(secs):
                     sys.exit(f"{fn}: {name} is read relative to the code")
                 holes.append((off, KINDS[typ], sym, addend))
     holes.sort()
-    # A tail call to the next op at the very end: cut, so the next op follows on.
-    if holes and holes[-1][2] == "Continue" and holes[-1][0] == len(code) - 4 and code[-5] == 0xE9:
+    # A tail call to the next op at the very end: cut, so the next op follows on (`fall`).
+    fall = bool(holes and holes[-1][2] == "Continue" and holes[-1][0] == len(code) - 4 and code[-5] == 0xE9)
+    if fall:
         holes.pop()
         del code[-5:]
-    stencils[fn] = (bytes(code), holes)
+    stencils[fn] = (bytes(code), holes, fall)
 
 digest = hashlib.sha256(open(SOURCE, "rb").read()).hexdigest()
 out = [
@@ -89,8 +90,8 @@ out = [
     f'pub const SOURCE_SHA256: &str = "{digest}";',
     "",
 ]
-for fn, (code, holes) in sorted(stencils.items()):
+for fn, (code, holes, fall) in sorted(stencils.items()):
     hs = ", ".join(f"Hole {{ at: {o}, kind: {k}, sym: {n}, addend: {a} }}" for o, k, n, a in holes)
-    out.append(f"pub static {fn.upper()}: Stencil = Stencil {{ code: &{list(code)}, holes: &[{hs}] }};")
+    out.append(f"pub static {fn.upper()}: Stencil = Stencil {{ code: &{list(code)}, holes: &[{hs}], fall: {str(fall).lower()} }};")
 open(os.path.join(HERE, "stencils.rs"), "w").write("\n".join(out) + "\n")
-print(f"stencils.rs: {len(stencils)} stencils, {sum(len(c) for c, _ in stencils.values())} bytes")
+print(f"stencils.rs: {len(stencils)} stencils, {sum(len(c) for c, _, _ in stencils.values())} bytes")

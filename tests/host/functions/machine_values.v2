@@ -1,0 +1,114 @@
+// Milestone 7.4: the other values in machine code do what the VM does (INTERNALS 5.13; DOCS
+// 3.3): floats and ints mixed, strings, lists and dicts copied, f-strings, methods, members,
+// indexing, iteration, and errors from the VM's code for an op, taken by a try in machine code.
+
+// Floats, and ints mixed with them: arithmetic, comparisons and jumps on them.
+func floats(n) {
+    let x = 0.5
+    let below = 0
+    for i in 0..n {
+        x = x * 1.5 + i
+        if x / 2 < i + 0.25 {
+            below += 1
+        }
+    }
+    return [x, below]
+}
+print(floats(5))
+func edges() {
+    let out = []
+    for v in [0.0, -0.0, 1.5, -2.25, 9007199254740993, 1e308] {
+        out.push([v * 2, v - 1, v % 4, v == 0, v < 9007199254740992.0])
+    }
+    return out
+}
+print(edges())
+func divide(a, b) {
+    let r = 0.0
+    for i in 0..1 {
+        r = a / b
+    }
+    return r
+}
+print(divide(1.0, 4), divide(7, 2.0))
+try {
+    divide(1.0, 0)
+} catch (e) {
+    print(e.type, e.message, e.line)
+}
+print(float("inf") > 1e308, float("nan") == float("nan"), 2 ** -1.0, 7.5 % -2)
+
+// Strings, lists and dicts, copied and shared: a list changed through one name is the same
+// list through the other.
+func shapes(n) {
+    let xs = []
+    let names = {}
+    for i in 0..n {
+        let s = f"item-${i}"
+        let copy = s
+        xs.push(copy)
+        names[s] = len(copy)
+        let same = xs
+        same.push(i)
+    }
+    return [xs, names, len(xs)]
+}
+print(shapes(3))
+
+// Methods, members, slices and indexing, iteration over lists and dicts, `x[i] += `.
+func words(text) {
+    let counts = {}
+    for w in text.split(" ") {
+        let key = w.lower().trim()
+        counts[key] = counts.get(key, 0) + 1
+    }
+    let total = 0
+    for k, v in counts {
+        total += v * len(k)
+    }
+    let xs = [1, 2, 3]
+    for i in 0..len(xs) {
+        xs[i] += i * 10
+    }
+    return [counts, total, xs[1:], text.upper()[0:3]]
+}
+print(words("The cat the Hat THE end"))
+
+// An error from the VM's code for an op, taken by a try in machine code, the loop going on.
+func lookups(keys) {
+    let d = {a: 1, b: 2}
+    let found = 0
+    let missing = []
+    for k in keys {
+        try {
+            found += d[k]
+        } catch (e) {
+            missing.push(e.type)
+        }
+    }
+    return [found, missing]
+}
+print(lookups(["a", "x", "b", "y"]))
+
+// A return from inside a loop with strings, and a throw from machine code.
+func first_long(xs, n) {
+    for x in xs {
+        if len(x) > n {
+            return x
+        }
+    }
+    throw error("ValueError", f"none longer than ${n}")
+}
+print(first_long(["ab", "abcd", "abcdef"], 3))
+try {
+    first_long(["ab"], 3)
+} catch (e) {
+    print(e.type, e.message)
+}
+
+// The same functions after many runs: still right.
+let all = 0.0
+for k in 0..200 {
+    all += floats(3)[0]
+}
+print(all)

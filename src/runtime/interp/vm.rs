@@ -425,6 +425,16 @@ pub(super) fn places(interp: *mut Interp, vec: crate::runtime::jit::VecWords) ->
     }
 }
 
+/// What an op came to (`machine_op`): the next op, a jump, an error at a site (to go where the
+/// loop's `fail!` sends it), or the run left (a region's `return`); the flow of the last two is
+/// given apart, so this stays two words.
+pub(super) enum OpEnd {
+    Next,
+    Jump(u32),
+    Fail(u32),
+    Out,
+}
+
 /// What a call from machine code came to (`machine_call`).
 pub(super) enum Called {
     /// A compiled callee's activation, pushed: its machine code goes on.
@@ -444,6 +454,681 @@ pub(super) struct Resume {
     pub base: usize,
     pub captured: *const Env,
     pub pc: usize,
+}
+
+/// What an op does (5.12), for every op but the jump, the calls and the returns, which move the
+/// dispatch loop's own state (the caller's own arms, first in the same `match`): one text,
+/// expanded in `vm_loop` and in `machine_op` (machine code's way to the VM's own code for an op,
+/// 5.13), each defining `next!`, `jump!`, `out!`, `fail!` and `check!` (`prep_op!` is below). In
+/// `vm_loop` they are its `continue`s and `return`s and its own arms join the match, so the loop
+/// compiles as when the arms were written in it (an op returning what it came to cost every op of
+/// the loop about 14 instructions, and a second `match` around this one 2 to 6, measured).
+macro_rules! op_arms {
+    ($s:ident, $op:expr, $code:ident, $base:ident, $captured:ident, { $($own:tt)* }) => {
+        match $op {
+            $($own)*
+            Op::Int { dst, v } => $s.put($base + dst as usize, Value::Int(v)),
+            Op::Lit { dst, k } => {
+                let v = $code.consts[k as usize].clone();
+                $s.put($base + dst as usize, v);
+            }
+            Op::Get { dst, src } => {
+                let v = $s.get($code, $base, src);
+                $s.put($base + dst as usize, v);
+            }
+            Op::Move { dst, src } => {
+                let v = $s.take_reg($base + src as usize);
+                *$s.reg($base + dst as usize) = v;
+            }
+            Op::EnvGet { dst, hops, index, site } => {
+                if !$s.env_get($captured, hops, index, $base + dst as usize) {
+                    let v = check!(site, $s.name_get($code, $base, site, $captured));
+                    $s.put($base + dst as usize, v);
+                }
+            }
+            Op::BuiltinGet { dst, index } => {
+                let v = env::read(&$s.builtins, 0, index as u32).expect("a builtin");
+                $s.put($base + dst as usize, v);
+            }
+            Op::NameGet { dst, site } => {
+                let v = check!(site, $s.name_get($code, $base, site, $captured));
+                $s.put($base + dst as usize, v);
+            }
+            Op::Bin { op, dst, a, b, site } => {
+                if let (Some(p), Some(q)) = ($s.peek_reg_int($base, a), $s.peek_reg_int($base, b)) {
+                    if let Some(v) = int_op(op, p, q) {
+                        if a >= $code.nlocals {
+                            $s.forget_reg($base + a as usize);
+                        }
+                        if b >= $code.nlocals {
+                            $s.forget_reg($base + b as usize);
+                        }
+                        $s.put($base + dst as usize, v);
+                        next!();
+                    }
+                }
+                let x = $s.get($code, $base, a);
+                let y = $s.get($code, $base, b);
+                let v = check!(site, $s.bin_slow($code, site, op, x, y));
+                $s.put($base + dst as usize, v);
+            }
+            Op::BinI { op, dst, a, imm, site } => {
+                if let Some(p) = $s.peek_reg_int($base, a) {
+                    if let Some(v) = int_op(op, p, imm as i64) {
+                        if a >= $code.nlocals {
+                            $s.forget_reg($base + a as usize);
+                        }
+                        $s.put($base + dst as usize, v);
+                        next!();
+                    }
+                }
+                let x = $s.get($code, $base, a);
+                let v = check!(site, $s.bin_slow($code, site, op, x, Value::Int(imm as i64)));
+                $s.put($base + dst as usize, v);
+            }
+            Op::Neg { dst, a, site } => {
+                let x = $s.get($code, $base, a);
+                let r = ops::neg(&x);
+                // The operand goes now, before an error leaves any scope (the walker's `?`).
+                drop(x);
+                let v = check!(site, $s.at(r, $code.sites[site as usize].span));
+                $s.put($base + dst as usize, v);
+            }
+            Op::Not { dst, a } => {
+                let x = $s.get($code, $base, a);
+                $s.put($base + dst as usize, Value::Bool(!x.truthy()));
+            }
+            Op::JumpIfNot { c, to } => {
+                let v = $s.take_reg($base + c as usize).expect("a condition");
+                let yes = match v {
+                    Value::Bool(b) => b,
+                    other => other.truthy(),
+                };
+                if !yes {
+                    jump!(to);
+                }
+            }
+            Op::JumpCmp { op, a, b, to, site } => {
+                let yes = match ($s.peek_reg_int($base, a), $s.peek_reg_int($base, b)) {
+                    (Some(p), Some(q)) => {
+                        if a >= $code.nlocals {
+                            $s.forget_reg($base + a as usize);
+                        }
+                        if b >= $code.nlocals {
+                            $s.forget_reg($base + b as usize);
+                        }
+                        int_cmp(op, p, q)
+                    }
+                    _ => {
+                        let x = $s.get($code, $base, a);
+                        let y = $s.get($code, $base, b);
+                        match check!(site, $s.bin_slow($code, site, op, x, y)) {
+                            Value::Bool(b) => b,
+                            other => other.truthy(),
+                        }
+                    }
+                };
+                if !yes {
+                    jump!(to);
+                }
+            }
+            Op::JumpCmpI { op, a, imm, to, site } => {
+                let yes = match $s.peek_reg_int($base, a) {
+                    Some(p) => {
+                        if a >= $code.nlocals {
+                            $s.forget_reg($base + a as usize);
+                        }
+                        int_cmp(op, p, imm as i64)
+                    }
+                    None => {
+                        let x = $s.get($code, $base, a);
+                        match check!(site, $s.bin_slow($code, site, op, x, Value::Int(imm as i64))) {
+                            Value::Bool(b) => b,
+                            other => other.truthy(),
+                        }
+                    }
+                };
+                if !yes {
+                    jump!(to);
+                }
+            }
+            Op::JumpIfFalsy { c, to } => {
+                if !$s.reg($base + c as usize).as_ref().expect("a value").truthy() {
+                    jump!(to);
+                }
+            }
+            Op::JumpIfTruthy { c, to } => {
+                if $s.reg($base + c as usize).as_ref().expect("a value").truthy() {
+                    jump!(to);
+                }
+            }
+            Op::JumpIfNull { c, to } => {
+                if matches!($s.reg($base + c as usize), Some(Value::Null)) {
+                    jump!(to);
+                }
+            }
+            Op::Member { dst, site } => {
+                let ExprKind::Member { name, .. } = &$code.sites[site as usize].node.expr().kind else { unreachable!("a member's site") };
+                let o = $s.take_reg($base + dst as usize).expect("an object");
+                let v = check!(site, $s.member_step(o, name));
+                $s.put($base + dst as usize, v);
+            }
+            Op::Index { dst, k, site } => {
+                let ExprKind::Index { obj, bracket, .. } = &$code.sites[site as usize].node.expr().kind else { unreachable!("an index's site") };
+                let kv = $s.take_reg($base + k as usize).expect("a key");
+                let o = $s.take_reg($base + dst as usize).expect("an object");
+                let v = check!(site, $s.index_step(obj, *bracket, o, kv));
+                $s.put($base + dst as usize, v);
+            }
+            Op::Slice { dst, lo, hi, site } => {
+                let ExprKind::Slice { bracket, .. } = &$code.sites[site as usize].node.expr().kind else { unreachable!("a slice's site") };
+                let h = if hi == NONE { None } else { $s.take_reg($base + hi as usize) };
+                let l = if lo == NONE { None } else { $s.take_reg($base + lo as usize) };
+                let o = $s.take_reg($base + dst as usize).expect("an object");
+                let v = check!(site, $s.slice_step(*bracket, o, l, h));
+                $s.put($base + dst as usize, v);
+            }
+            Op::PrepMethod { o, site } => {
+                let e = $code.sites[site as usize].node.expr();
+                let ExprKind::Call { callee, .. } = &e.kind else { unreachable!("a call's site") };
+                let ExprKind::Member { obj, name, .. } = &callee.kind else { unreachable!("a method call") };
+                // Not a function (an import waiting, a proxy): nothing to settle or follow,
+                // so the object stays in its register.
+                let held = $s.vm.regs[$base + o as usize].as_ref().expect("an object");
+                if !matches!(held, Value::Func(_)) {
+                    let target = $s.method_target_step(held, obj, name);
+                    let target = check!(site, target);
+                    $s.vm.methods.push(target);
+                    next!();
+                }
+                let ov = $s.take_reg($base + o as usize).expect("an object");
+                let ov = check!(site, $s.settled(ov, name.span));
+                // An imported class's own method: the object is the receiver (13.4).
+                let ov = match $s.members_of(&ov, name.span) {
+                    Ok(m) => m.unwrap_or(ov),
+                    // The object goes before the error leaves any scope (the walker's `?`).
+                    Err(flow) => {
+                        drop(ov);
+                        fail!(site, flow)
+                    }
+                };
+                let target = $s.method_target_step(&ov, obj, name);
+                $s.put($base + o as usize, ov);
+                let target = check!(site, target);
+                $s.vm.methods.push(target);
+            }
+            Op::CallMethod { o, argc, npos, site } => {
+                let e = $code.sites[site as usize].node.expr();
+                let ExprKind::Call { callee, args, .. } = &e.kind else { unreachable!("a call's site") };
+                let ExprKind::Member { name, .. } = &callee.kind else { unreachable!("a method call") };
+                let target = $s.vm.methods.pop().expect("a method");
+                let first = $base + o as usize + 1;
+                let pos: Vec<Value> = (0..npos as usize).map(|i| $s.take_reg(first + i).expect("an argument")).collect();
+                let mut named: crate::runtime::call::Named = Vec::with_capacity((argc - npos) as usize);
+                for (i, a) in args[npos as usize..].iter().enumerate() {
+                    let Arg::Named(n, _) = a else { unreachable!("named after positional") };
+                    let v = $s.take_reg(first + npos as usize + i).expect("an argument");
+                    named.push((n.text.clone(), v));
+                }
+                let ov = $s.take_reg($base + o as usize).expect("an object");
+                let r = $s.call_method(&ov, name, target, pos, named);
+                // The object goes after the call, as the walker's local did.
+                drop(ov);
+                let v = check!(site, r);
+                $s.put($base + o as usize, v);
+            }
+            Op::MakeList { dst, first, n } => {
+                let items: Vec<Value> = (0..n as usize).map(|i| $s.take_reg($base + first as usize + i).expect("an item")).collect();
+                $s.put($base + dst as usize, Value::list(items));
+            }
+            Op::NewDict { cap } => $s.vm.dicts.push(crate::runtime::value::DictMap::with_capacity(cap as usize)),
+            Op::DictKey { r, site } => {
+                let reg = $s.reg($base + r as usize).as_ref().expect("a key");
+                if !matches!(reg, Value::Str(_)) {
+                    let msg = format!("dict keys must be str, got {}", reg.type_name());
+                    let flow = $s.fail_at::<()>("TypeError", msg, $code.sites[site as usize].span).unwrap_err();
+                    fail!(site, flow)
+                }
+            }
+            Op::DictPutK { k, src } => {
+                let v = $s.take_reg($base + src as usize).expect("a value");
+                let key = $code.keys[k as usize].clone();
+                let old = $s.vm.dicts.last_mut().expect("a dict").insert(key, v);
+                drop(old);
+            }
+            Op::DictPutR { r, src } => {
+                let v = $s.take_reg($base + src as usize).expect("a value");
+                let Some(Value::Str(s)) = $s.take_reg($base + r as usize) else { unreachable!("a checked key") };
+                let old = $s.vm.dicts.last_mut().expect("a dict").insert(Rc::from(&s), v);
+                drop(old);
+            }
+            Op::MakeDict { dst } => {
+                let map = $s.vm.dicts.pop().expect("a dict");
+                $s.put($base + dst as usize, Value::dict(map));
+            }
+            Op::PrepArgs { f, site } => {
+                let fv = $s.reg_ref($base + f as usize).as_ref().expect("a callee");
+                if !matches!(fv, Value::Func(_) | Value::Handle(_)) {
+                    let callee = match &$code.sites[site as usize].node.expr().kind {
+                        ExprKind::Call { callee, .. } => &**callee,
+                        _ => unreachable!("a call's site"),
+                    };
+                    if let Some(flow) = $s.hidden_builtin(callee, fv) {
+                        fail!(site, flow);
+                    }
+                }
+                let target = match fv {
+                    Value::Func(c) => match &**c {
+                        Callable::Waiting { resolved, .. } => resolved.get().cloned(),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                $s.vm.args.push(ArgBuf { target, ..ArgBuf::default() });
+            }
+            Op::NewArgs => $s.vm.args.push(ArgBuf::default()),
+            Op::PrepNamed { f, site } => {
+                let fv = $s.reg_ref($base + f as usize).as_ref().expect("a callee");
+                if !matches!(fv, Value::Func(_) | Value::Handle(_)) {
+                    let callee = match &$code.sites[site as usize].node.expr().kind {
+                        ExprKind::Call { callee, .. } => &**callee,
+                        _ => unreachable!("a call's site"),
+                    };
+                    if let Some(flow) = $s.hidden_builtin(callee, fv) {
+                        fail!(site, flow);
+                    }
+                }
+                let target = match fv {
+                    Value::Func(c) => match &**c {
+                        Callable::Waiting { resolved, .. } => resolved.get().cloned(),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                $s.vm.preps.push(Prep { kind: PrepKind::Generic, target });
+            }
+            Op::CallNamed { dst, f, argc, npos, site } => {
+                let ExprKind::Call { args, .. } = &$code.sites[site as usize].node.expr().kind else { unreachable!("a call's site") };
+                let prep = $s.vm.preps.pop().expect("a prepared call");
+                let fv = $s.reg($base + f as usize).take().expect("a callee");
+                let r = $s.call_named(&fv, prep.target.as_ref(), $base + f as usize + 1, argc, npos, args, $code.sites[site as usize].span);
+                // The target, then the callee, as `direct_call` and `call_name` let go of them.
+                drop(prep.target);
+                drop(fv);
+                let v = check!(site, r);
+                $s.put($base + dst as usize, v);
+            }
+            Op::ArgPos { src } => {
+                let v = $s.take_reg($base + src as usize).expect("an argument");
+                $s.vm.args.last_mut().expect("a call").pos.push(v);
+            }
+            Op::ArgNamed { k, src } => {
+                let v = $s.take_reg($base + src as usize).expect("an argument");
+                $s.vm.args.last_mut().expect("a call").named.push(($code.keys[k as usize].clone(), v));
+            }
+            Op::ArgSpread { src, site } => match $s.take_reg($base + src as usize).expect("an argument") {
+                Value::List(l) => {
+                    let items = l.borrow();
+                    $s.vm.args.last_mut().expect("a call").pos.extend(items.iter().cloned());
+                }
+                other => {
+                    let span = $code.sites[site as usize].span;
+                    let flow = $s.fail_at::<()>("TypeError", format!("spread argument must be a list, got {}", other.type_name()), span).unwrap_err();
+                    // JavaScript's `f(...opts)` for named arguments.
+                    if let (Value::Dict(_), Flow::Error(e)) = (&other, &flow) {
+                        let _ = e.hint.set(crate::syntax::lexer::KWARGS_HINT.into());
+                    }
+                    drop(other);
+                    fail!(site, flow)
+                }
+            },
+            Op::CallArgs { dst, f, site } => {
+                let ExprKind::Call { args, .. } = &$code.sites[site as usize].node.expr().kind else { unreachable!("a call's site") };
+                let buf = $s.vm.args.pop().expect("a call");
+                let fv = $s.reg($base + f as usize).take().expect("a callee");
+                let r = $s.call_gathered(&fv, buf.target.as_ref(), buf.pos, buf.named, args, $code.sites[site as usize].span);
+                // The target, then the callee, as `direct_call` and `call_name` let go of them.
+                drop(buf.target);
+                drop(fv);
+                let v = check!(site, r);
+                $s.put($base + dst as usize, v);
+            }
+            Op::CallMethodArgs { o, site } => {
+                let e = $code.sites[site as usize].node.expr();
+                let ExprKind::Call { callee, .. } = &e.kind else { unreachable!("a call's site") };
+                let ExprKind::Member { name, .. } = &callee.kind else { unreachable!("a method call") };
+                let buf = $s.vm.args.pop().expect("a call");
+                let target = $s.vm.methods.pop().expect("a method");
+                let ov = $s.take_reg($base + o as usize).expect("an object");
+                let r = $s.call_method(&ov, name, target, buf.pos, buf.named);
+                drop(ov);
+                let v = check!(site, r);
+                $s.put($base + o as usize, v);
+            }
+            Op::IterStart { src, site } => {
+                let StmtKind::For { first, second, iter: ForIter::Value(e), .. } = &$code.sites[site as usize].node.stmt().kind else { unreachable!("a for's site") };
+                let v = $s.take_reg($base + src as usize).expect("an iterable");
+                let st = check!(site, $s.iter_start(v, e, first, second.as_ref()));
+                $s.vm.iters.push(st);
+            }
+            Op::IsRange { r, to } => {
+                let is = matches!($s.reg($base + r as usize), Some(Value::Func(c)) if matches!(&**c, Callable::Builtin(def) if def.name == "range"));
+                if !is {
+                    jump!(to);
+                }
+            }
+            Op::IterRange { first, n, site } => {
+                let args: Vec<Value> = (0..n as usize).map(|i| $s.take_reg($base + first as usize + i).expect("an argument")).collect();
+                let r = crate::runtime::builtins::range_bounds(&args);
+                let r = $s.at(r, $code.sites[site as usize].span);
+                drop(args);
+                let (start, step, count) = check!(site, r);
+                $s.vm.iters.push(IterState { it: Iter::Range { x: start as i128, step: step as i128, i: 0, count: count as i64 }, value: Value::Null });
+            }
+            Op::IterNext { a, keep, two, to, site } => {
+                let StmtKind::For { iter: ForIter::Value(e), .. } = &$code.sites[site as usize].node.stmt().kind else { unreachable!("a for's site") };
+                match check!(site, $s.iter_next(two, e.span)) {
+                    None => jump!(to),
+                    Some((x, y, kept, held)) => {
+                        if let Some(h) = held {
+                            $s.put($base + keep as usize + 2, h);
+                        }
+                        let scalar = |v: &Value| matches!(v, Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_));
+                        if kept && !(scalar(&x) && y.as_ref().is_none_or(scalar)) {
+                            // The loop's own copies, let go of after the iteration's scope.
+                            $s.put($base + keep as usize, x.clone());
+                            if let Some(y) = &y {
+                                $s.put($base + keep as usize + 1, y.clone());
+                            }
+                        }
+                        $s.put($base + a as usize, x);
+                        if let Some(y) = y {
+                            $s.put($base + a as usize + 1, y);
+                        }
+                    }
+                }
+            }
+            Op::IterEnd => drop($s.vm.iters.pop()),
+            Op::ReturnOut { src } => {
+                let v = if src == NONE { Value::Null } else { $s.take_reg($base + src as usize).expect("a value") };
+                out!(Flow::Return(v));
+            }
+            Op::StopIfInterrupted => crate::engines::process::stop_if_interrupted(),
+            Op::Rethrow { r, site } => {
+                let Some(Value::Error(e)) = $s.reg($base + r as usize).take() else { unreachable!("a pending error") };
+                fail!(site, Flow::Error(e))
+            }
+            Op::SetMember { o, site } => {
+                let StmtKind::Assign { target: crate::syntax::ast::Target::Member(_, name), .. } = &$code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+                let v = $s.take_reg($base + o as usize + 1).expect("a value");
+                let ov = $s.take_reg($base + o as usize).expect("an object");
+                check!(site, $s.set_member_step(ov, name, v));
+            }
+            Op::SetIndex { o, site } => {
+                let StmtKind::Assign { target: crate::syntax::ast::Target::Index(_, _, bracket), .. } = &$code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+                let v = $s.take_reg($base + o as usize + 2).expect("a value");
+                let k = $s.take_reg($base + o as usize + 1).expect("a key");
+                let ov = $s.take_reg($base + o as usize).expect("an object");
+                check!(site, $s.set_index_step(ov, k, v, *bracket));
+            }
+            Op::MemberOld { o, site } => {
+                let StmtKind::Assign { target: crate::syntax::ast::Target::Member(_, name), .. } = &$code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+                let ov = $s.reg($base + o as usize).take().expect("an object");
+                let r = $s.member(&ov, name);
+                *$s.reg($base + o as usize) = Some(ov);
+                let old = check!(site, $s.at(r, name.span));
+                $s.put($base + o as usize + 1, old);
+            }
+            Op::CompoundMember { o, site } => {
+                let StmtKind::Assign { target: crate::syntax::ast::Target::Member(_, name), op: Some((op, op_span)), .. } = &$code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+                let rhs = $s.take_reg($base + o as usize + 2).expect("a value");
+                let old = $s.take_reg($base + o as usize + 1).expect("a value");
+                let ov = $s.take_reg($base + o as usize).expect("an object");
+                check!(site, $s.member_compound_step(ov, name, *op, *op_span, old, rhs));
+            }
+            Op::IndexOld { o, site } => {
+                let StmtKind::Assign { target: crate::syntax::ast::Target::Index(_, _, bracket), .. } = &$code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+                let ov = $s.reg($base + o as usize).take().expect("an object");
+                let k = $s.reg($base + o as usize + 1).take().expect("a key");
+                let r = $s.index(&ov, &k, *bracket);
+                *$s.reg($base + o as usize) = Some(ov);
+                *$s.reg($base + o as usize + 1) = Some(k);
+                let old = check!(site, $s.at(r, *bracket));
+                $s.put($base + o as usize + 2, old);
+            }
+            Op::CompoundIndex { o, site } => {
+                let StmtKind::Assign { target: crate::syntax::ast::Target::Index(_, _, bracket), op: Some((op, op_span)), .. } = &$code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+                let rhs = $s.take_reg($base + o as usize + 3).expect("a value");
+                let old = $s.take_reg($base + o as usize + 2).expect("a value");
+                let k = $s.take_reg($base + o as usize + 1).expect("a key");
+                let ov = $s.take_reg($base + o as usize).expect("an object");
+                check!(site, $s.index_compound_step(ov, k, *bracket, *op, *op_span, old, rhs));
+            }
+            Op::ConstSet { src, site } => {
+                let n = $code.sites[site as usize].node.name();
+                drop($s.take_reg($base + src as usize));
+                let flow = $s.fail_at::<()>("TypeError", format!("cannot assign to constant '{}'", n.text), n.span).unwrap_err();
+                fail!(site, flow)
+            }
+            Op::CompoundEnvI { op, hops, index, imm, site } => {
+                let q = imm as i64;
+                if !env::update_int($captured, hops as u32, index as u32, |p| int_fast(op, p, q)) {
+                    check!(site, $s.walker_stmt($code, $base, site, $captured));
+                }
+            }
+            Op::CompoundOld { dst, hops, index, site } => {
+                let v = check!(site, $s.compound_old($code, $base, site, $captured, hops, index));
+                $s.put($base + dst as usize, v);
+            }
+            Op::CompoundEnvR { op, hops, index, rhs, site } => {
+                let done = match $s.peek_reg_int($base, rhs) {
+                    Some(q) => env::update_int($captured, hops as u32, index as u32, |p| int_fast(op, p, q)),
+                    None => false,
+                };
+                if !done {
+                    let old = check!(site, $s.compound_old($code, $base, site, $captured, hops, index));
+                    let x = copy($s.reg($base + rhs as usize).as_ref().expect("a declared local"));
+                    check!(site, $s.compound_store($code, $base, site, $captured, (hops, index), old, x));
+                }
+            }
+            Op::CompoundEnvN { op, hops, index, rh, ri, site } => {
+                let done = match env::read_int($captured, rh as u32, ri as u32) {
+                    Some(q) => env::update_int($captured, hops as u32, index as u32, |p| int_fast(op, p, q)),
+                    None => false,
+                };
+                if !done {
+                    let old = check!(site, $s.compound_old($code, $base, site, $captured, hops, index));
+                    let x = match env::read($captured, rh as u32, ri as u32) {
+                        Some(x) => x,
+                        None => {
+                            let StmtKind::Assign { value, .. } = &$code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
+                            let ExprKind::Name(x, _) = &value.kind else { unreachable!("a name") };
+                            match $s.name_lookup($code, $base, site, $captured, x, value.span, false) {
+                                Ok(x) => x,
+                                Err(flow) => {
+                                    drop(old);
+                                    fail!(site, flow)
+                                }
+                            }
+                        }
+                    };
+                    check!(site, $s.compound_store($code, $base, site, $captured, (hops, index), old, x));
+                }
+            }
+            Op::CompoundStore { old, hops, index, site } => {
+                let rhs = $s.take_reg($base + old as usize + 1).expect("a value");
+                let ov = $s.take_reg($base + old as usize).expect("a value");
+                check!(site, $s.compound_store($code, $base, site, $captured, (hops, index), ov, rhs));
+            }
+            Op::WalkerStmt { site } => check!(site, $s.walker_stmt($code, $base, site, $captured)),
+            Op::Dup { dst, src } => {
+                let v = $s.reg($base + src as usize).as_ref().expect("a value").clone();
+                $s.put($base + dst as usize, v);
+            }
+            Op::FStrNew => $s.vm.strings.push(String::new()),
+            Op::FStrLit { k } => $s.vm.strings.last_mut().expect("an f-string").push_str(&$code.keys[k as usize]),
+            Op::FStrPart { src, fixed, site } => {
+                let v = $s.take_reg($base + src as usize).expect("a part");
+                let mut s = std::mem::take($s.vm.strings.last_mut().expect("an f-string"));
+                let fixed = (fixed != NONE).then_some(fixed as u8);
+                let r = $s.fstring_part(&mut s, v, fixed, $code.sites[site as usize].span);
+                *$s.vm.strings.last_mut().expect("an f-string") = s;
+                check!(site, r);
+            }
+            Op::FStrEnd { dst } => {
+                let s = $s.vm.strings.pop().expect("an f-string");
+                $s.put($base + dst as usize, Value::Str(s.into()));
+            }
+            Op::JumpIfNotNull { c, to } => {
+                if !matches!($s.reg($base + c as usize), Some(Value::Null)) {
+                    jump!(to);
+                }
+            }
+            Op::Clear { r } => drop($s.reg($base + r as usize).take()),
+            Op::Declare { r, src } => {
+                let v = $s.take_reg($base + src as usize);
+                *$s.reg($base + r as usize) = v;
+            }
+            Op::Set { r, src } => {
+                let v = $s.take_reg($base + src as usize).expect("a value");
+                $s.put($base + r as usize, v);
+            }
+            Op::EnvSet { hops, index, src, site } => {
+                let written = match $s.peek_reg_int($base, src) {
+                    Some(n) => {
+                        $s.forget_reg($base + src as usize);
+                        env::write_int($captured, hops as u32, index as u32, n)
+                    }
+                    None => {
+                        let v = $s.take_reg($base + src as usize).expect("a value");
+                        env::write($captured, hops as u32, index as u32, v)
+                    }
+                };
+                match written {
+                    Ok(()) => {}
+                    Err(env::WriteError::Const) => {
+                        let n = $code.sites[site as usize].node.name();
+                        fail!(site, $s.fail_at::<()>("TypeError", format!("cannot assign to constant '{}'", n.text), n.span).unwrap_err())
+                    }
+                    Err(env::WriteError::Empty(v)) => check!(site, $s.name_set($code, $base, site, $captured, v)),
+                }
+            }
+            Op::Frame { what, a, b } => $s.frame_op($code, $base, what, a, b, $captured),
+            Op::NameSet { src, site } => {
+                let v = $s.take_reg($base + src as usize).expect("a value");
+                check!(site, $s.name_set($code, $base, site, $captured, v));
+            }
+            Op::Compound { op, r, rhs, site } => {
+                // Ints, the usual case, in place.
+                if let (Some(p), Some(q)) = ($s.peek_reg_int($base, r), $s.peek_reg_int($base, rhs)) {
+                    let fast = match op {
+                        BinOp::Add => p.checked_add(q),
+                        BinOp::Sub => p.checked_sub(q),
+                        BinOp::Mul => p.checked_mul(q),
+                        _ => None,
+                    };
+                    if let Some(n) = fast {
+                        if rhs >= $code.nlocals {
+                            $s.forget_reg($base + rhs as usize);
+                        }
+                        $s.put($base + r as usize, Value::Int(n));
+                        next!();
+                    }
+                }
+                let rhs_value = $s.get($code, $base, rhs);
+                check!(site, $s.compound_reg($code, $base, site, op, r, rhs_value));
+            }
+            Op::CompoundI { op, r, imm, site } => {
+                if let Some(p) = $s.peek_reg_int($base, r) {
+                    let fast = match op {
+                        BinOp::Add => p.checked_add(imm as i64),
+                        BinOp::Sub => p.checked_sub(imm as i64),
+                        BinOp::Mul => p.checked_mul(imm as i64),
+                        _ => None,
+                    };
+                    if let Some(n) = fast {
+                        if let Some(Value::Int(x)) = $s.reg($base + r as usize) {
+                            *x = n;
+                        }
+                        next!();
+                    }
+                }
+                check!(site, $s.compound_reg($code, $base, site, op, r, Value::Int(imm as i64)));
+            }
+            Op::Enter { scope } => env::made($code.scopes[scope as usize].layout.len() + 1),
+            Op::Leave { scope } => {
+                let s = &$code.scopes[scope as usize];
+                let lo = $base + s.first as usize;
+                env::leave_registers(&mut $s.vm.regs[lo..lo + s.layout.len()]);
+            }
+            Op::Prep { f, argc, site } => prep_op!($s, $base, $code, f, argc, site),
+            Op::PrepEnv { f, hops, index, argc, site } => {
+                if !$s.env_get($captured, hops, index, $base + f as usize) {
+                    let v = check!(site, $s.name_get($code, $base, site, $captured));
+                    $s.put($base + f as usize, v);
+                }
+                prep_op!($s, $base, $code, f, argc, site + 1)
+            }
+            Op::Throw { src, site } => {
+                let v = $s.take_reg($base + src as usize).expect("a value");
+                let flow = $s.throw_value(v, $code.sites[site as usize].span);
+                fail!(site, flow)
+            }
+            Op::RangeCheck { lo, hi, site } => {
+                let (a, b) = ($s.peek_reg_int($base, lo), $s.peek_reg_int($base, hi));
+                if a.is_none() || b.is_none() {
+                    // `site` is the lower bound's, `site + 1` the upper's.
+                    let (bad, span) = if a.is_some() { (hi, $code.sites[site as usize + 1].span) } else { (lo, $code.sites[site as usize].span) };
+                    let ty = $s.reg($base + bad as usize).as_ref().expect("a bound").type_name();
+                    let flow = $s.fail_at::<()>("TypeError", format!("a range needs int bounds, got {ty}"), span).unwrap_err();
+                    // The walker drops its two bounds as the error leaves: the second first.
+                    drop($s.reg($base + hi as usize).take());
+                    drop($s.reg($base + lo as usize).take());
+                    fail!(site, flow)
+                }
+            }
+            Op::LoopLt { i, end, to } => {
+                let (Some(Value::Int(p)), Some(Value::Int(q))) = (&$s.vm.regs[$base + i as usize], &$s.vm.regs[$base + end as usize]) else {
+                    unreachable!("checked bounds")
+                };
+                if p >= q {
+                    jump!(to);
+                }
+            }
+            Op::DeclareInt { r, from } => {
+                let n = $s.peek_reg_int($base, from).expect("a counter");
+                $s.put($base + r as usize, Value::Int(n));
+            }
+            Op::Inc { r } => {
+                if let Some(Value::Int(n)) = $s.reg($base + r as usize) {
+                    *n += 1;
+                }
+            }
+        }
+    };
+}
+
+/// `Op::Prep`: how the call in `f` goes, decided before its arguments (`fail!` is the caller's).
+macro_rules! prep_op {
+    ($s:ident, $base:ident, $code:expr, $f:expr, $argc:expr, $site:expr) => {{
+        let (code, f, argc, site): (&Code, u16, u16, u32) = ($code, $f, $argc, $site);
+        let fv = $s.reg_ref($base + f as usize).as_ref().expect("a callee");
+        if !matches!(fv, Value::Func(_) | Value::Handle(_)) {
+            let callee = match &code.sites[site as usize].node.expr().kind {
+                ExprKind::Call { callee, .. } => &**callee,
+                _ => unreachable!("a call's site"),
+            };
+            if let Some(flow) = $s.hidden_builtin(callee, fv) {
+                fail!(site, flow);
+            }
+        }
+        if let Some(c) = window_code(fv, argc) {
+            env::made(c.fn_scope_len as usize + 1);
+        } else {
+            let p = prep(fv, argc as usize);
+            $s.vm.preps.push(p);
+        }
+    }};
 }
 
 /// The register stack, the prepared calls and the compiled calls in progress.
@@ -1142,7 +1827,9 @@ impl Interp {
         self.call_value(fv, pos, named, at).inspect_err(|flow| self.decimal_comma_args(flow, fv, args))
     }
 
-    /// `Op::Call`: the prepared call made, the callee and its arguments consumed.
+    /// `Op::Call`: the prepared call made, the callee and its arguments consumed. Inlined into
+    /// `vm_loop`, as when it was the loop's alone (machine code's helper calls it too, 5.13).
+    #[inline(always)]
     fn call_prepared(&mut self, code: &Code, base: usize, f: u16, argc: u16, site: u32, prep: Prep) -> Exec<Value> {
         let fv = self.reg(base + f as usize).take().expect("a callee");
         let at = code.sites[site as usize].span;
@@ -1289,6 +1976,14 @@ impl Interp {
         self.vm.frames.push(Activation { code: at.code, base: at.base, pc: at.pc as u32, calls_at, captured: at.captured, f, dst, site });
         let next = Resume { code: callee_code, base: window, captured: callee_env, pc: 0 };
         if machine { Called::Machine(next) } else { Called::Vm(next) }
+    }
+
+    /// Whether a call from machine code of the callee in `f` reaches no machine code (a builtin, a
+    /// walker's function, a compiled one without machine code): the VM makes such a call as
+    /// cheaply, so machine code counts it as handing an op to the VM (`Machine::stepped`).
+    pub(super) fn machine_call_slow(&self, base: usize, f: u16, argc: u16) -> bool {
+        let fv = self.reg_ref(base + f as usize).as_ref().expect("a callee");
+        window_code(fv, argc).and_then(|c| c.machine.as_ref()).is_none_or(|m| !m.on())
     }
 
     /// `Call`'s other case, as `vm_loop` does it: the call `Prep` prepared, its result into `dst`.
@@ -1440,6 +2135,142 @@ impl Interp {
         self.vm_loop(code, base, captured, 0)
     }
 
+    /// `Bin`, `BinI`, `JumpCmp`, `JumpCmpI` on two numbers, one of them a float (two ints are
+    /// the stencils' own), where `ops::binop` can't fail: the VM's result, its temporaries moved
+    /// out as the VM's `get` moves them (5.13). 1 done, 2 done with the jump taken, 0 nothing done
+    /// (the VM's code for the op then runs, its errors included).
+    pub(super) fn machine_num(&mut self, code: &Code, base: usize, op: Op) -> u64 {
+        let (bop, a, b, imm, dst) = match op {
+            Op::Bin { op, dst, a, b, .. } => (op, a, b, None, Some(dst)),
+            Op::BinI { op, dst, a, imm, .. } => (op, a, NONE, Some(imm), Some(dst)),
+            Op::JumpCmp { op, a, b, .. } => (op, a, b, None, None),
+            Op::JumpCmpI { op, a, imm, .. } => (op, a, NONE, Some(imm), None),
+            _ => return 0,
+        };
+        // A number read in place: a float, or an int (as `ops`' `num` reads it).
+        #[derive(Clone, Copy)]
+        enum N {
+            I(i64),
+            F(f64),
+        }
+        let read = |v: &Option<Value>| match v {
+            Some(Value::Int(n)) => Some(N::I(*n)),
+            Some(Value::Float(x)) => Some(N::F(*x)),
+            _ => None,
+        };
+        let Some(x) = read(self.reg_ref(base + a as usize)) else { return 0 };
+        let y = match imm {
+            Some(n) => N::I(n as i64),
+            None => match read(self.reg_ref(base + b as usize)) {
+                Some(y) => y,
+                None => return 0,
+            },
+        };
+        let f = |n: N| match n {
+            N::I(i) => i as f64,
+            N::F(x) => x,
+        };
+        let (p, q) = (f(x), f(y));
+        // `ops::binop` on numbers, one a float, where it can't fail: arithmetic as floats,
+        // comparisons as `ops::order` and `ops::eq` make them (an int and a float exactly).
+        let order = || match (x, y) {
+            (N::F(x), N::F(y)) => x.partial_cmp(&y),
+            (N::I(i), N::F(f)) => ops::cmp_int_float(i, f),
+            (N::F(f), N::I(i)) => ops::cmp_int_float(i, f).map(std::cmp::Ordering::reverse),
+            (N::I(_), N::I(_)) => unreachable!("only `/` takes two ints"),
+        };
+        let equal = || match (x, y) {
+            (N::F(x), N::F(y)) => x == y,
+            (N::I(i), N::F(f)) | (N::F(f), N::I(i)) => ops::int_float_eq(i, f),
+            (N::I(_), N::I(_)) => unreachable!("only `/` takes two ints"),
+        };
+        // Two ints are the stencils' (their overflow the VM's), but `/` of two ints is a float.
+        if let (N::I(_), N::I(_)) = (x, y) {
+            if bop != BinOp::Div {
+                return 0;
+            }
+        }
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let r: Result<f64, bool> = match bop {
+            BinOp::Add => Ok(p + q),
+            BinOp::Sub => Ok(p - q),
+            BinOp::Mul => Ok(p * q),
+            BinOp::Div if q != 0.0 => Ok(p / q),
+            BinOp::Rem if q != 0.0 => Ok(ops::floor_rem_float(p, q)),
+            BinOp::Pow if !(p == 0.0 && q < 0.0) => Ok(p.powf(q)),
+            BinOp::Eq => Err(equal()),
+            BinOp::Ne => Err(!equal()),
+            BinOp::Lt => Err(order() == Some(Less)),
+            BinOp::Gt => Err(order() == Some(Greater)),
+            BinOp::Le => Err(matches!(order(), Some(Less | Equal))),
+            BinOp::Ge => Err(matches!(order(), Some(Greater | Equal))),
+            _ => return 0,
+        };
+        if a >= code.nlocals {
+            self.forget_reg(base + a as usize);
+        }
+        if imm.is_none() && b >= code.nlocals {
+            self.forget_reg(base + b as usize);
+        }
+        match (dst, r) {
+            (Some(d), Ok(z)) => {
+                // In place over a float (a loop's `s = s + x`), as `put` otherwise.
+                match self.reg(base + d as usize) {
+                    Some(Value::Float(old)) => *old = z,
+                    _ => self.put(base + d as usize, Value::Float(z)),
+                }
+                1
+            }
+            (Some(d), Err(yes)) => {
+                self.put(base + d as usize, Value::Bool(yes));
+                1
+            }
+            (None, Err(true)) => 1,
+            (None, Err(false)) => 2,
+            (None, Ok(_)) => unreachable!("a comparison"),
+        }
+    }
+
+    /// One op as the VM runs it (`op_arms!`), for machine code (5.13): an op it has no stencil
+    /// for, or one whose stencil doesn't take its operands (a float's `+`, a string's `==`).
+    #[inline(never)]
+    pub(super) fn machine_op(&mut self, code: &Code, base: usize, captured: &Env, op: Op, flow_out: &mut Option<Flow>) -> OpEnd {
+        macro_rules! fail {
+            ($site:expr, $flow:expr) => {{
+                *flow_out = Some($flow);
+                return OpEnd::Fail($site);
+            }};
+        }
+        macro_rules! check {
+            ($site:expr, $r:expr) => {
+                match $r {
+                    Ok(v) => v,
+                    Err(flow) => fail!($site, flow),
+                }
+            };
+        }
+        macro_rules! next {
+            () => {
+                return OpEnd::Next
+            };
+        }
+        macro_rules! jump {
+            ($to:expr) => {
+                return OpEnd::Jump($to)
+            };
+        }
+        macro_rules! out {
+            ($flow:expr) => {{
+                *flow_out = Some($flow);
+                return OpEnd::Out;
+            }};
+        }
+        op_arms!(self, op, code, base, captured, {
+            Op::Jump { .. } | Op::Call { .. } | Op::Ret { .. } | Op::RetNull => unreachable!("the loop's own op"),
+        });
+        OpEnd::Next
+    }
+
     /// The VM's dispatch loop from `run`'s op on, to the code's result (machine code hands it the
     /// rest of a run this way, 5.13): a function of its own, so what is around it can change
     /// without changing how the loop is compiled. Nothing in it may change for machine code: in a
@@ -1478,29 +2309,22 @@ impl Interp {
                 }
             };
         }
-        // `Op::Prep`: how the call in `f` goes, decided before its arguments. `$code` is the
-        // running function's (a name used in a macro's body means what it meant where the macro
-        // was written: here, the code this loop was entered with).
-        macro_rules! prep_op {
-            ($code:expr, $f:expr, $argc:expr, $site:expr) => {{
-                let (code, f, argc, site): (&Code, u16, u16, u32) = ($code, $f, $argc, $site);
-                let fv = self.reg_ref(base + f as usize).as_ref().expect("a callee");
-                if !matches!(fv, Value::Func(_) | Value::Handle(_)) {
-                    let callee = match &code.sites[site as usize].node.expr().kind {
-                        ExprKind::Call { callee, .. } => &**callee,
-                        _ => unreachable!("a call's site"),
-                    };
-                    if let Some(flow) = self.hidden_builtin(callee, fv) {
-                        fail!(site, flow);
-                    }
-                }
-                if let Some(c) = window_code(fv, argc) {
-                    env::made(c.fn_scope_len as usize + 1);
-                } else {
-                    let p = prep(fv, argc as usize);
-                    self.vm.preps.push(p);
-                }
+        // `op_arms!`'s ways on: the next op, a jump, out of the loop.
+        macro_rules! next {
+            () => {
+                continue
+            };
+        }
+        macro_rules! jump {
+            ($to:expr) => {{
+                pc = $to as usize;
+                continue;
             }};
+        }
+        macro_rules! out {
+            ($flow:expr) => {
+                return Err($flow)
+            };
         }
         loop {
             // SAFETY: the code and the frame chain belong to a callee value that this call's
@@ -1510,603 +2334,8 @@ impl Interp {
             // SAFETY: jump targets are within `ops`, and the last op returns (checked when built).
             let op = unsafe { *code.ops.get_unchecked(pc) };
             pc += 1;
-            match op {
-                Op::Int { dst, v } => self.put(base + dst as usize, Value::Int(v)),
-                Op::Lit { dst, k } => {
-                    let v = code.consts[k as usize].clone();
-                    self.put(base + dst as usize, v);
-                }
-                Op::Get { dst, src } => {
-                    let v = self.get(code, base, src);
-                    self.put(base + dst as usize, v);
-                }
-                Op::Move { dst, src } => {
-                    let v = self.take_reg(base + src as usize);
-                    *self.reg(base + dst as usize) = v;
-                }
-                Op::EnvGet { dst, hops, index, site } => {
-                    if !self.env_get(captured, hops, index, base + dst as usize) {
-                        let v = check!(site, self.name_get(code, base, site, captured));
-                        self.put(base + dst as usize, v);
-                    }
-                }
-                Op::BuiltinGet { dst, index } => {
-                    let v = env::read(&self.builtins, 0, index as u32).expect("a builtin");
-                    self.put(base + dst as usize, v);
-                }
-                Op::NameGet { dst, site } => {
-                    let v = check!(site, self.name_get(code, base, site, captured));
-                    self.put(base + dst as usize, v);
-                }
-                Op::Bin { op, dst, a, b, site } => {
-                    if let (Some(p), Some(q)) = (self.peek_reg_int(base, a), self.peek_reg_int(base, b)) {
-                        if let Some(v) = int_op(op, p, q) {
-                            if a >= code.nlocals {
-                                self.forget_reg(base + a as usize);
-                            }
-                            if b >= code.nlocals {
-                                self.forget_reg(base + b as usize);
-                            }
-                            self.put(base + dst as usize, v);
-                            continue;
-                        }
-                    }
-                    let x = self.get(code, base, a);
-                    let y = self.get(code, base, b);
-                    let v = check!(site, self.bin_slow(code, site, op, x, y));
-                    self.put(base + dst as usize, v);
-                }
-                Op::BinI { op, dst, a, imm, site } => {
-                    if let Some(p) = self.peek_reg_int(base, a) {
-                        if let Some(v) = int_op(op, p, imm as i64) {
-                            if a >= code.nlocals {
-                                self.forget_reg(base + a as usize);
-                            }
-                            self.put(base + dst as usize, v);
-                            continue;
-                        }
-                    }
-                    let x = self.get(code, base, a);
-                    let v = check!(site, self.bin_slow(code, site, op, x, Value::Int(imm as i64)));
-                    self.put(base + dst as usize, v);
-                }
-                Op::Neg { dst, a, site } => {
-                    let x = self.get(code, base, a);
-                    let r = ops::neg(&x);
-                    // The operand goes now, before an error leaves any scope (the walker's `?`).
-                    drop(x);
-                    let v = check!(site, self.at(r, code.sites[site as usize].span));
-                    self.put(base + dst as usize, v);
-                }
-                Op::Not { dst, a } => {
-                    let x = self.get(code, base, a);
-                    self.put(base + dst as usize, Value::Bool(!x.truthy()));
-                }
+            op_arms!(self, op, code, base, captured, {
                 Op::Jump { to } => pc = to as usize,
-                Op::JumpIfNot { c, to } => {
-                    let v = self.take_reg(base + c as usize).expect("a condition");
-                    let yes = match v {
-                        Value::Bool(b) => b,
-                        other => other.truthy(),
-                    };
-                    if !yes {
-                        pc = to as usize;
-                    }
-                }
-                Op::JumpCmp { op, a, b, to, site } => {
-                    let yes = match (self.peek_reg_int(base, a), self.peek_reg_int(base, b)) {
-                        (Some(p), Some(q)) => {
-                            if a >= code.nlocals {
-                                self.forget_reg(base + a as usize);
-                            }
-                            if b >= code.nlocals {
-                                self.forget_reg(base + b as usize);
-                            }
-                            int_cmp(op, p, q)
-                        }
-                        _ => {
-                            let x = self.get(code, base, a);
-                            let y = self.get(code, base, b);
-                            match check!(site, self.bin_slow(code, site, op, x, y)) {
-                                Value::Bool(b) => b,
-                                other => other.truthy(),
-                            }
-                        }
-                    };
-                    if !yes {
-                        pc = to as usize;
-                    }
-                }
-                Op::JumpCmpI { op, a, imm, to, site } => {
-                    let yes = match self.peek_reg_int(base, a) {
-                        Some(p) => {
-                            if a >= code.nlocals {
-                                self.forget_reg(base + a as usize);
-                            }
-                            int_cmp(op, p, imm as i64)
-                        }
-                        None => {
-                            let x = self.get(code, base, a);
-                            match check!(site, self.bin_slow(code, site, op, x, Value::Int(imm as i64))) {
-                                Value::Bool(b) => b,
-                                other => other.truthy(),
-                            }
-                        }
-                    };
-                    if !yes {
-                        pc = to as usize;
-                    }
-                }
-                Op::JumpIfFalsy { c, to } => {
-                    if !self.reg(base + c as usize).as_ref().expect("a value").truthy() {
-                        pc = to as usize;
-                    }
-                }
-                Op::JumpIfTruthy { c, to } => {
-                    if self.reg(base + c as usize).as_ref().expect("a value").truthy() {
-                        pc = to as usize;
-                    }
-                }
-                Op::JumpIfNull { c, to } => {
-                    if matches!(self.reg(base + c as usize), Some(Value::Null)) {
-                        pc = to as usize;
-                    }
-                }
-                Op::Member { dst, site } => {
-                    let ExprKind::Member { name, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("a member's site") };
-                    let o = self.take_reg(base + dst as usize).expect("an object");
-                    let v = check!(site, self.member_step(o, name));
-                    self.put(base + dst as usize, v);
-                }
-                Op::Index { dst, k, site } => {
-                    let ExprKind::Index { obj, bracket, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("an index's site") };
-                    let kv = self.take_reg(base + k as usize).expect("a key");
-                    let o = self.take_reg(base + dst as usize).expect("an object");
-                    let v = check!(site, self.index_step(obj, *bracket, o, kv));
-                    self.put(base + dst as usize, v);
-                }
-                Op::Slice { dst, lo, hi, site } => {
-                    let ExprKind::Slice { bracket, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("a slice's site") };
-                    let h = if hi == NONE { None } else { self.take_reg(base + hi as usize) };
-                    let l = if lo == NONE { None } else { self.take_reg(base + lo as usize) };
-                    let o = self.take_reg(base + dst as usize).expect("an object");
-                    let v = check!(site, self.slice_step(*bracket, o, l, h));
-                    self.put(base + dst as usize, v);
-                }
-                Op::PrepMethod { o, site } => {
-                    let e = code.sites[site as usize].node.expr();
-                    let ExprKind::Call { callee, .. } = &e.kind else { unreachable!("a call's site") };
-                    let ExprKind::Member { obj, name, .. } = &callee.kind else { unreachable!("a method call") };
-                    // Not a function (an import waiting, a proxy): nothing to settle or follow,
-                    // so the object stays in its register.
-                    let held = self.vm.regs[base + o as usize].as_ref().expect("an object");
-                    if !matches!(held, Value::Func(_)) {
-                        let target = self.method_target_step(held, obj, name);
-                        let target = check!(site, target);
-                        self.vm.methods.push(target);
-                        continue;
-                    }
-                    let ov = self.take_reg(base + o as usize).expect("an object");
-                    let ov = check!(site, self.settled(ov, name.span));
-                    // An imported class's own method: the object is the receiver (13.4).
-                    let ov = check!(site, self.members_of(&ov, name.span)).unwrap_or(ov);
-                    let target = self.method_target_step(&ov, obj, name);
-                    self.put(base + o as usize, ov);
-                    let target = check!(site, target);
-                    self.vm.methods.push(target);
-                }
-                Op::CallMethod { o, argc, npos, site } => {
-                    let e = code.sites[site as usize].node.expr();
-                    let ExprKind::Call { callee, args, .. } = &e.kind else { unreachable!("a call's site") };
-                    let ExprKind::Member { name, .. } = &callee.kind else { unreachable!("a method call") };
-                    let target = self.vm.methods.pop().expect("a method");
-                    let first = base + o as usize + 1;
-                    let pos: Vec<Value> = (0..npos as usize).map(|i| self.take_reg(first + i).expect("an argument")).collect();
-                    let mut named: crate::runtime::call::Named = Vec::with_capacity((argc - npos) as usize);
-                    for (i, a) in args[npos as usize..].iter().enumerate() {
-                        let Arg::Named(n, _) = a else { unreachable!("named after positional") };
-                        let v = self.take_reg(first + npos as usize + i).expect("an argument");
-                        named.push((n.text.clone(), v));
-                    }
-                    let ov = self.take_reg(base + o as usize).expect("an object");
-                    let r = self.call_method(&ov, name, target, pos, named);
-                    // The object goes after the call, as the walker's local did.
-                    drop(ov);
-                    let v = check!(site, r);
-                    self.put(base + o as usize, v);
-                }
-                Op::MakeList { dst, first, n } => {
-                    let items: Vec<Value> = (0..n as usize).map(|i| self.take_reg(base + first as usize + i).expect("an item")).collect();
-                    self.put(base + dst as usize, Value::list(items));
-                }
-                Op::NewDict { cap } => self.vm.dicts.push(crate::runtime::value::DictMap::with_capacity(cap as usize)),
-                Op::DictKey { r, site } => {
-                    let reg = self.reg(base + r as usize).as_ref().expect("a key");
-                    if !matches!(reg, Value::Str(_)) {
-                        let msg = format!("dict keys must be str, got {}", reg.type_name());
-                        let flow = self.fail_at::<()>("TypeError", msg, code.sites[site as usize].span).unwrap_err();
-                        fail!(site, flow)
-                    }
-                }
-                Op::DictPutK { k, src } => {
-                    let v = self.take_reg(base + src as usize).expect("a value");
-                    let key = code.keys[k as usize].clone();
-                    let old = self.vm.dicts.last_mut().expect("a dict").insert(key, v);
-                    drop(old);
-                }
-                Op::DictPutR { r, src } => {
-                    let v = self.take_reg(base + src as usize).expect("a value");
-                    let Some(Value::Str(s)) = self.take_reg(base + r as usize) else { unreachable!("a checked key") };
-                    let old = self.vm.dicts.last_mut().expect("a dict").insert(Rc::from(&s), v);
-                    drop(old);
-                }
-                Op::MakeDict { dst } => {
-                    let map = self.vm.dicts.pop().expect("a dict");
-                    self.put(base + dst as usize, Value::dict(map));
-                }
-                Op::PrepArgs { f, site } => {
-                    let fv = self.reg_ref(base + f as usize).as_ref().expect("a callee");
-                    if !matches!(fv, Value::Func(_) | Value::Handle(_)) {
-                        let callee = match &code.sites[site as usize].node.expr().kind {
-                            ExprKind::Call { callee, .. } => &**callee,
-                            _ => unreachable!("a call's site"),
-                        };
-                        if let Some(flow) = self.hidden_builtin(callee, fv) {
-                            fail!(site, flow);
-                        }
-                    }
-                    let target = match fv {
-                        Value::Func(c) => match &**c {
-                            Callable::Waiting { resolved, .. } => resolved.get().cloned(),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    self.vm.args.push(ArgBuf { target, ..ArgBuf::default() });
-                }
-                Op::NewArgs => self.vm.args.push(ArgBuf::default()),
-                Op::PrepNamed { f, site } => {
-                    let fv = self.reg_ref(base + f as usize).as_ref().expect("a callee");
-                    if !matches!(fv, Value::Func(_) | Value::Handle(_)) {
-                        let callee = match &code.sites[site as usize].node.expr().kind {
-                            ExprKind::Call { callee, .. } => &**callee,
-                            _ => unreachable!("a call's site"),
-                        };
-                        if let Some(flow) = self.hidden_builtin(callee, fv) {
-                            fail!(site, flow);
-                        }
-                    }
-                    let target = match fv {
-                        Value::Func(c) => match &**c {
-                            Callable::Waiting { resolved, .. } => resolved.get().cloned(),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    self.vm.preps.push(Prep { kind: PrepKind::Generic, target });
-                }
-                Op::CallNamed { dst, f, argc, npos, site } => {
-                    let ExprKind::Call { args, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("a call's site") };
-                    let prep = self.vm.preps.pop().expect("a prepared call");
-                    let fv = self.reg(base + f as usize).take().expect("a callee");
-                    let r = self.call_named(&fv, prep.target.as_ref(), base + f as usize + 1, argc, npos, args, code.sites[site as usize].span);
-                    // The target, then the callee, as `direct_call` and `call_name` let go of them.
-                    drop(prep.target);
-                    drop(fv);
-                    let v = check!(site, r);
-                    self.put(base + dst as usize, v);
-                }
-                Op::ArgPos { src } => {
-                    let v = self.take_reg(base + src as usize).expect("an argument");
-                    self.vm.args.last_mut().expect("a call").pos.push(v);
-                }
-                Op::ArgNamed { k, src } => {
-                    let v = self.take_reg(base + src as usize).expect("an argument");
-                    self.vm.args.last_mut().expect("a call").named.push((code.keys[k as usize].clone(), v));
-                }
-                Op::ArgSpread { src, site } => match self.take_reg(base + src as usize).expect("an argument") {
-                    Value::List(l) => {
-                        let items = l.borrow();
-                        self.vm.args.last_mut().expect("a call").pos.extend(items.iter().cloned());
-                    }
-                    other => {
-                        let span = code.sites[site as usize].span;
-                        let flow = self.fail_at::<()>("TypeError", format!("spread argument must be a list, got {}", other.type_name()), span).unwrap_err();
-                        // JavaScript's `f(...opts)` for named arguments.
-                        if let (Value::Dict(_), Flow::Error(e)) = (&other, &flow) {
-                            let _ = e.hint.set(crate::syntax::lexer::KWARGS_HINT.into());
-                        }
-                        drop(other);
-                        fail!(site, flow)
-                    }
-                },
-                Op::CallArgs { dst, f, site } => {
-                    let ExprKind::Call { args, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("a call's site") };
-                    let buf = self.vm.args.pop().expect("a call");
-                    let fv = self.reg(base + f as usize).take().expect("a callee");
-                    let r = self.call_gathered(&fv, buf.target.as_ref(), buf.pos, buf.named, args, code.sites[site as usize].span);
-                    // The target, then the callee, as `direct_call` and `call_name` let go of them.
-                    drop(buf.target);
-                    drop(fv);
-                    let v = check!(site, r);
-                    self.put(base + dst as usize, v);
-                }
-                Op::CallMethodArgs { o, site } => {
-                    let e = code.sites[site as usize].node.expr();
-                    let ExprKind::Call { callee, .. } = &e.kind else { unreachable!("a call's site") };
-                    let ExprKind::Member { name, .. } = &callee.kind else { unreachable!("a method call") };
-                    let buf = self.vm.args.pop().expect("a call");
-                    let target = self.vm.methods.pop().expect("a method");
-                    let ov = self.take_reg(base + o as usize).expect("an object");
-                    let r = self.call_method(&ov, name, target, buf.pos, buf.named);
-                    drop(ov);
-                    let v = check!(site, r);
-                    self.put(base + o as usize, v);
-                }
-                Op::IterStart { src, site } => {
-                    let StmtKind::For { first, second, iter: ForIter::Value(e), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("a for's site") };
-                    let v = self.take_reg(base + src as usize).expect("an iterable");
-                    let st = check!(site, self.iter_start(v, e, first, second.as_ref()));
-                    self.vm.iters.push(st);
-                }
-                Op::IsRange { r, to } => {
-                    let is = matches!(self.reg(base + r as usize), Some(Value::Func(c)) if matches!(&**c, Callable::Builtin(def) if def.name == "range"));
-                    if !is {
-                        pc = to as usize;
-                    }
-                }
-                Op::IterRange { first, n, site } => {
-                    let args: Vec<Value> = (0..n as usize).map(|i| self.take_reg(base + first as usize + i).expect("an argument")).collect();
-                    let r = crate::runtime::builtins::range_bounds(&args);
-                    let r = self.at(r, code.sites[site as usize].span);
-                    drop(args);
-                    let (start, step, count) = check!(site, r);
-                    self.vm.iters.push(IterState { it: Iter::Range { x: start as i128, step: step as i128, i: 0, count: count as i64 }, value: Value::Null });
-                }
-                Op::IterNext { a, keep, two, to, site } => {
-                    let StmtKind::For { iter: ForIter::Value(e), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("a for's site") };
-                    match check!(site, self.iter_next(two, e.span)) {
-                        None => pc = to as usize,
-                        Some((x, y, kept, held)) => {
-                            if let Some(h) = held {
-                                self.put(base + keep as usize + 2, h);
-                            }
-                            let scalar = |v: &Value| matches!(v, Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_));
-                            if kept && !(scalar(&x) && y.as_ref().is_none_or(scalar)) {
-                                // The loop's own copies, let go of after the iteration's scope.
-                                self.put(base + keep as usize, x.clone());
-                                if let Some(y) = &y {
-                                    self.put(base + keep as usize + 1, y.clone());
-                                }
-                            }
-                            self.put(base + a as usize, x);
-                            if let Some(y) = y {
-                                self.put(base + a as usize + 1, y);
-                            }
-                        }
-                    }
-                }
-                Op::IterEnd => drop(self.vm.iters.pop()),
-                Op::ReturnOut { src } => {
-                    let v = if src == NONE { Value::Null } else { self.take_reg(base + src as usize).expect("a value") };
-                    return Err(Flow::Return(v));
-                }
-                Op::StopIfInterrupted => crate::engines::process::stop_if_interrupted(),
-                Op::Rethrow { r, site } => {
-                    let Some(Value::Error(e)) = self.reg(base + r as usize).take() else { unreachable!("a pending error") };
-                    fail!(site, Flow::Error(e))
-                }
-                Op::SetMember { o, site } => {
-                    let StmtKind::Assign { target: crate::syntax::ast::Target::Member(_, name), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
-                    let v = self.take_reg(base + o as usize + 1).expect("a value");
-                    let ov = self.take_reg(base + o as usize).expect("an object");
-                    check!(site, self.set_member_step(ov, name, v));
-                }
-                Op::SetIndex { o, site } => {
-                    let StmtKind::Assign { target: crate::syntax::ast::Target::Index(_, _, bracket), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
-                    let v = self.take_reg(base + o as usize + 2).expect("a value");
-                    let k = self.take_reg(base + o as usize + 1).expect("a key");
-                    let ov = self.take_reg(base + o as usize).expect("an object");
-                    check!(site, self.set_index_step(ov, k, v, *bracket));
-                }
-                Op::MemberOld { o, site } => {
-                    let StmtKind::Assign { target: crate::syntax::ast::Target::Member(_, name), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
-                    let ov = self.reg(base + o as usize).take().expect("an object");
-                    let r = self.member(&ov, name);
-                    *self.reg(base + o as usize) = Some(ov);
-                    let old = check!(site, self.at(r, name.span));
-                    self.put(base + o as usize + 1, old);
-                }
-                Op::CompoundMember { o, site } => {
-                    let StmtKind::Assign { target: crate::syntax::ast::Target::Member(_, name), op: Some((op, op_span)), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
-                    let rhs = self.take_reg(base + o as usize + 2).expect("a value");
-                    let old = self.take_reg(base + o as usize + 1).expect("a value");
-                    let ov = self.take_reg(base + o as usize).expect("an object");
-                    check!(site, self.member_compound_step(ov, name, *op, *op_span, old, rhs));
-                }
-                Op::IndexOld { o, site } => {
-                    let StmtKind::Assign { target: crate::syntax::ast::Target::Index(_, _, bracket), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
-                    let ov = self.reg(base + o as usize).take().expect("an object");
-                    let k = self.reg(base + o as usize + 1).take().expect("a key");
-                    let r = self.index(&ov, &k, *bracket);
-                    *self.reg(base + o as usize) = Some(ov);
-                    *self.reg(base + o as usize + 1) = Some(k);
-                    let old = check!(site, self.at(r, *bracket));
-                    self.put(base + o as usize + 2, old);
-                }
-                Op::CompoundIndex { o, site } => {
-                    let StmtKind::Assign { target: crate::syntax::ast::Target::Index(_, _, bracket), op: Some((op, op_span)), .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
-                    let rhs = self.take_reg(base + o as usize + 3).expect("a value");
-                    let old = self.take_reg(base + o as usize + 2).expect("a value");
-                    let k = self.take_reg(base + o as usize + 1).expect("a key");
-                    let ov = self.take_reg(base + o as usize).expect("an object");
-                    check!(site, self.index_compound_step(ov, k, *bracket, *op, *op_span, old, rhs));
-                }
-                Op::ConstSet { src, site } => {
-                    let n = code.sites[site as usize].node.name();
-                    drop(self.take_reg(base + src as usize));
-                    let flow = self.fail_at::<()>("TypeError", format!("cannot assign to constant '{}'", n.text), n.span).unwrap_err();
-                    fail!(site, flow)
-                }
-                Op::CompoundEnvI { op, hops, index, imm, site } => {
-                    let q = imm as i64;
-                    if !env::update_int(captured, hops as u32, index as u32, |p| int_fast(op, p, q)) {
-                        check!(site, self.walker_stmt(code, base, site, captured));
-                    }
-                }
-                Op::CompoundOld { dst, hops, index, site } => {
-                    let v = check!(site, self.compound_old(code, base, site, captured, hops, index));
-                    self.put(base + dst as usize, v);
-                }
-                Op::CompoundEnvR { op, hops, index, rhs, site } => {
-                    let done = match self.peek_reg_int(base, rhs) {
-                        Some(q) => env::update_int(captured, hops as u32, index as u32, |p| int_fast(op, p, q)),
-                        None => false,
-                    };
-                    if !done {
-                        let old = check!(site, self.compound_old(code, base, site, captured, hops, index));
-                        let x = copy(self.reg(base + rhs as usize).as_ref().expect("a declared local"));
-                        check!(site, self.compound_store(code, base, site, captured, (hops, index), old, x));
-                    }
-                }
-                Op::CompoundEnvN { op, hops, index, rh, ri, site } => {
-                    let done = match env::read_int(captured, rh as u32, ri as u32) {
-                        Some(q) => env::update_int(captured, hops as u32, index as u32, |p| int_fast(op, p, q)),
-                        None => false,
-                    };
-                    if !done {
-                        let old = check!(site, self.compound_old(code, base, site, captured, hops, index));
-                        let x = match env::read(captured, rh as u32, ri as u32) {
-                            Some(x) => x,
-                            None => {
-                                let StmtKind::Assign { value, .. } = &code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
-                                let ExprKind::Name(x, _) = &value.kind else { unreachable!("a name") };
-                                match self.name_lookup(code, base, site, captured, x, value.span, false) {
-                                    Ok(x) => x,
-                                    Err(flow) => {
-                                        drop(old);
-                                        fail!(site, flow)
-                                    }
-                                }
-                            }
-                        };
-                        check!(site, self.compound_store(code, base, site, captured, (hops, index), old, x));
-                    }
-                }
-                Op::CompoundStore { old, hops, index, site } => {
-                    let rhs = self.take_reg(base + old as usize + 1).expect("a value");
-                    let ov = self.take_reg(base + old as usize).expect("a value");
-                    check!(site, self.compound_store(code, base, site, captured, (hops, index), ov, rhs));
-                }
-                Op::WalkerStmt { site } => check!(site, self.walker_stmt(code, base, site, captured)),
-                Op::Dup { dst, src } => {
-                    let v = self.reg(base + src as usize).as_ref().expect("a value").clone();
-                    self.put(base + dst as usize, v);
-                }
-                Op::FStrNew => self.vm.strings.push(String::new()),
-                Op::FStrLit { k } => self.vm.strings.last_mut().expect("an f-string").push_str(&code.keys[k as usize]),
-                Op::FStrPart { src, fixed, site } => {
-                    let v = self.take_reg(base + src as usize).expect("a part");
-                    let mut s = std::mem::take(self.vm.strings.last_mut().expect("an f-string"));
-                    let fixed = (fixed != NONE).then_some(fixed as u8);
-                    let r = self.fstring_part(&mut s, v, fixed, code.sites[site as usize].span);
-                    *self.vm.strings.last_mut().expect("an f-string") = s;
-                    check!(site, r);
-                }
-                Op::FStrEnd { dst } => {
-                    let s = self.vm.strings.pop().expect("an f-string");
-                    self.put(base + dst as usize, Value::Str(s.into()));
-                }
-                Op::JumpIfNotNull { c, to } => {
-                    if !matches!(self.reg(base + c as usize), Some(Value::Null)) {
-                        pc = to as usize;
-                    }
-                }
-                Op::Clear { r } => drop(self.reg(base + r as usize).take()),
-                Op::Declare { r, src } => {
-                    let v = self.take_reg(base + src as usize);
-                    *self.reg(base + r as usize) = v;
-                }
-                Op::Set { r, src } => {
-                    let v = self.take_reg(base + src as usize).expect("a value");
-                    self.put(base + r as usize, v);
-                }
-                Op::EnvSet { hops, index, src, site } => {
-                    let written = match self.peek_reg_int(base, src) {
-                        Some(n) => {
-                            self.forget_reg(base + src as usize);
-                            env::write_int(captured, hops as u32, index as u32, n)
-                        }
-                        None => {
-                            let v = self.take_reg(base + src as usize).expect("a value");
-                            env::write(captured, hops as u32, index as u32, v)
-                        }
-                    };
-                    match written {
-                        Ok(()) => {}
-                        Err(env::WriteError::Const) => {
-                            let n = code.sites[site as usize].node.name();
-                            fail!(site, self.fail_at::<()>("TypeError", format!("cannot assign to constant '{}'", n.text), n.span).unwrap_err())
-                        }
-                        Err(env::WriteError::Empty(v)) => check!(site, self.name_set(code, base, site, captured, v)),
-                    }
-                }
-                Op::Frame { what, a, b } => self.frame_op(code, base, what, a, b, captured),
-                Op::NameSet { src, site } => {
-                    let v = self.take_reg(base + src as usize).expect("a value");
-                    check!(site, self.name_set(code, base, site, captured, v));
-                }
-                Op::Compound { op, r, rhs, site } => {
-                    // Ints, the usual case, in place.
-                    if let (Some(p), Some(q)) = (self.peek_reg_int(base, r), self.peek_reg_int(base, rhs)) {
-                        let fast = match op {
-                            BinOp::Add => p.checked_add(q),
-                            BinOp::Sub => p.checked_sub(q),
-                            BinOp::Mul => p.checked_mul(q),
-                            _ => None,
-                        };
-                        if let Some(n) = fast {
-                            if rhs >= code.nlocals {
-                                self.forget_reg(base + rhs as usize);
-                            }
-                            self.put(base + r as usize, Value::Int(n));
-                            continue;
-                        }
-                    }
-                    let rhs_value = self.get(code, base, rhs);
-                    check!(site, self.compound_reg(code, base, site, op, r, rhs_value));
-                }
-                Op::CompoundI { op, r, imm, site } => {
-                    if let Some(p) = self.peek_reg_int(base, r) {
-                        let fast = match op {
-                            BinOp::Add => p.checked_add(imm as i64),
-                            BinOp::Sub => p.checked_sub(imm as i64),
-                            BinOp::Mul => p.checked_mul(imm as i64),
-                            _ => None,
-                        };
-                        if let Some(n) = fast {
-                            if let Some(Value::Int(x)) = self.reg(base + r as usize) {
-                                *x = n;
-                            }
-                            continue;
-                        }
-                    }
-                    check!(site, self.compound_reg(code, base, site, op, r, Value::Int(imm as i64)));
-                }
-                Op::Enter { scope } => env::made(code.scopes[scope as usize].layout.len() + 1),
-                Op::Leave { scope } => {
-                    let s = &code.scopes[scope as usize];
-                    let lo = base + s.first as usize;
-                    env::leave_registers(&mut self.vm.regs[lo..lo + s.layout.len()]);
-                }
-                Op::Prep { f, argc, site } => prep_op!(code, f, argc, site),
-                Op::PrepEnv { f, hops, index, argc, site } => {
-                    if !self.env_get(captured, hops, index, base + f as usize) {
-                        let v = check!(site, self.name_get(code, base, site, captured));
-                        self.put(base + f as usize, v);
-                    }
-                    prep_op!(code, f, argc, site + 1)
-                }
                 Op::Call { dst, f, argc, site } => {
                     let fv = self.reg_ref(base + f as usize).as_ref().expect("a callee");
                     if let Some(callee) = window_code(fv, argc) {
@@ -2206,42 +2435,7 @@ impl Interp {
                         drop(callee);
                     }
                 }
-                Op::Throw { src, site } => {
-                    let v = self.take_reg(base + src as usize).expect("a value");
-                    let flow = self.throw_value(v, code.sites[site as usize].span);
-                    fail!(site, flow)
-                }
-                Op::RangeCheck { lo, hi, site } => {
-                    let (a, b) = (self.peek_reg_int(base, lo), self.peek_reg_int(base, hi));
-                    if a.is_none() || b.is_none() {
-                        // `site` is the lower bound's, `site + 1` the upper's.
-                        let (bad, span) = if a.is_some() { (hi, code.sites[site as usize + 1].span) } else { (lo, code.sites[site as usize].span) };
-                        let ty = self.reg(base + bad as usize).as_ref().expect("a bound").type_name();
-                        let flow = self.fail_at::<()>("TypeError", format!("a range needs int bounds, got {ty}"), span).unwrap_err();
-                        // The walker drops its two bounds as the error leaves: the second first.
-                        drop(self.reg(base + hi as usize).take());
-                        drop(self.reg(base + lo as usize).take());
-                        fail!(site, flow)
-                    }
-                }
-                Op::LoopLt { i, end, to } => {
-                    let (Some(Value::Int(p)), Some(Value::Int(q))) = (&self.vm.regs[base + i as usize], &self.vm.regs[base + end as usize]) else {
-                        unreachable!("checked bounds")
-                    };
-                    if p >= q {
-                        pc = to as usize;
-                    }
-                }
-                Op::DeclareInt { r, from } => {
-                    let n = self.peek_reg_int(base, from).expect("a counter");
-                    self.put(base + r as usize, Value::Int(n));
-                }
-                Op::Inc { r } => {
-                    if let Some(Value::Int(n)) = self.reg(base + r as usize) {
-                        *n += 1;
-                    }
-                }
-            }
+            });
         }
     }
 

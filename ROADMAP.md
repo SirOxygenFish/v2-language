@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 7, machine code and cheaper calls (planned 2026-12-08). Phases 2-6 are done; v0.1.0 is out (Linux) |
-| **Next task** | 7.4: the common ops in machine code |
-| **Last update** | 2026-12-08: 7.3, calls in machine code (progress log) |
+| **Next task** | 7.5: Phase 7's close |
+| **Last update** | 2026-12-08: 7.4, the common ops in machine code (progress log) |
 
 ## Rules
 
@@ -1027,10 +1027,52 @@ a review, its fixes and a push. A goal that needs a redesign is reported with it
   (correct, slower).
 
 ### 7.4 The common ops
-- [ ] Floats, lists, dicts, strings, members, methods and f-strings run from machine code (the
+- [x] Floats, lists, dicts, strings, members, methods and f-strings run from machine code (the
       VM's own code for each op, called from it), so most compiled functions in tests/ and bench/
       get machine code; calls, closures, lists, dicts and strings at least 1.3x faster than
-      v0.1.0, none slower
+      v0.1.0, none slower (1.3x: the gap below)
+- **Built 2026-12-08** (INTERNALS 5.13): every op has machine code. The VM's ops (all but the
+  jump, the calls and the returns) are one text, `op_arms!`, expanded in the VM's loop and in
+  `machine_op`, which machine code calls for an op without a stencil and for a stencil's slow
+  path: an op no longer hands the rest of the run to the VM. Moving the arms into a function the
+  loop calls made the VM up to 30% slower (an op returning what it came to cost every op 14
+  instructions, a second `match` 2 to 6); the macro keeps the loop as it was compiled (within
+  ±3%). Copies of strings, bytes, lists, dicts and functions (`Get`, `Dup`, constants) are done
+  in machine code, their layout checked at start (a string that grew keeps its pointer 8 bytes
+  further: both kinds of string share a tag); floats, and `/` of ints, go to a small helper
+  (where `ops::binop` can't fail; errors stay the VM's). A call to the VM's code costs about 60
+  instructions against the VM's 8 for dispatch, so a loop whose ops are mostly such calls stays
+  on the VM: each code's loops are weighed (`make_on`); code without loops always gets machine
+  code, for machine code's calls. A call that reaches no machine code counts as handing an op to
+  the VM, so a loop whose calls all go to builtins or the walker ends up on the VM (closures was
+  10% slower before that). Debug `V2_TEST_JIT_ALL` makes machine code for every code, so tests
+  and `bench/diff.py` run every op through it.
+- **Review:** two finders (an oracle fuzzer from DOCS run three ways, 1,750 programs and probes
+  with handles, aliasing, failing dict literals and f-strings, regions that return; and a reading
+  of each moved arm, diffed mechanically against the old loop, and of each new path). No
+  difference in output. Fixed: after a helper's panic, its slow path (now the VM's code for the
+  op) ran the op again and machine code went on before exiting 101 (the test fails without the
+  fix, with `V2_TEST_PANIC_STEP=env`); a failed member lookup of an imported class dropped the
+  object after the error's unwinding on the VM, before it in machine code and the walker (the VM
+  now drops it first, as its other arms do). Found, older than Phase 7: when the collector runs
+  changes from run to run on the walker too (5.1 counts values by address, and malloc's reuse of
+  addresses varies with other threads): left for its own change. 1,600 programs mixing ints and
+  floats, every test, 1,600 generated, 300 logging Python objects' release, 4,500 from the
+  earlier fuzzers give the same output on machine code (every code as machine code too), the VM
+  and the walker.
+- **Numbers** (v0.1.0 → 7.4, instructions; wall-time medians of 11): errors −27% (194 → 141 ms),
+  calls −15% (152 → 135 ms), lists −1%, dicts −0.4%, closures −0.8%, strings ±0; fib, loop and
+  primes as in 7.3. A float loop (`s = s * 1.5 + i`) runs in 2.6x fewer instructions than on the
+  VM. In time closures is +5% and strings +2.5% (7.2: +6.6% and +5.3%): with every block aligned
+  closures is 1.5% faster than 7.3, strings 3.5% slower, as the crate's inlining moved.
+- **The gaps:** 1.3x for calls, closures, lists, dicts and strings is out of machine code's
+  reach: in those benchmarks the VM's dispatch is under 10% of the time; the rest is the
+  runtime's own work (a method found by name at each call, an argument vector per call, values
+  copied and dropped through Rust's generic code, allocation), the same with or without machine
+  code. Closing it means speeding those paths up, which helps the VM as much. Each function's
+  machine code takes at least a page (20,000 small functions: 211 MB against 150 without); in
+  debug builds the stack the native call paths take differs more (recursion through a named call
+  stops about 500 calls apart, 5.13).
 
 ### 7.5 Phase close
 - [ ] DOCS' "Is it fast?" and `llms.txt` say what runs as machine code; numbers against v0.1.0
@@ -1183,3 +1225,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-08 | 7.1: cheaper compiled calls. A compiled call made from compiled code pushes no record (its activation is one: traces and the depth count read both stacks), a declaration remembers its window code, and a return takes the callee out by its pointer. fib −16.5% in instructions (−19% in time), every benchmark fewer; 532 instructions a fib call against the 450 hoped for, the rest being the VM's 36 or so a op, which machine code replaces. Two finders found no bugs; 929 programs and the finders' 1,780 more match v0.1.0. |
 | 2026-12-08 | 7.2: machine code for ints and loops (copy-and-patch, INTERNALS 5.13). Code whose loops have a fast path for every op runs as machine code; anything else hands the rest of the run to the VM, whose loop stays as it was. primes 3.8x faster than v0.1.0, loop 2.1x; while only 1.09x (its outer names go through Rust). The review's three findings (the layout check counting toward a collection, a panic in a helper aborting, machine code giving up on functions that do something after their loop) are fixed with tests that fail without them; 5,900 fuzzed and 931 other programs give the same output with and without machine code. |
 | 2026-12-08 | 7.3: calls in machine code. Helpers doing the VM's `Call` and `Ret` made fib 18% *more* instructions, so the common case is now machine code itself: per-site caches of the last callee (an epoch moved when a closure is freed or machine code gives up), the outer name read through the frame's slots in place (their layout read at start), the VM's activation pushed and popped by machine code, return addresses by activation index; every other call through a helper, after which machine code goes on (7.2 handed the rest of the run to the VM there). fib 2.4x faster than v0.1.0 (96 ms, Python 3.14 163). Review: two finders, one shared finding (under `ulimit -v` the stack-bound depth is a few calls off the VM's), kept and written into 5.13 |
+| 2026-12-08 | 7.4: every op has machine code: a stencil, or a call to the VM's own code for it (`op_arms!`, one text expanded in the VM's loop and in `machine_op`; a function the loop called cost it up to 30%). Copies of strings, lists, dicts, bytes and functions inline, floats through a helper, loops of mostly VM ops left on the VM by a weighing, calls that reach no machine code counted as handing ops over. errors −27%, calls −15% against v0.1.0; 1.3x on calls, closures, lists, dicts and strings is out of machine code's reach (the runtime's own work). Review: two finders, two fixes (a panic's slow path, a drop's order); the collector's run-to-run pacing (older) left for its own change |

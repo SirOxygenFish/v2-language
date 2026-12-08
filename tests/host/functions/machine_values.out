@@ -1,0 +1,11 @@
+[20.171875, 1]
+[[0.0, -1.0, 0.0, true, true], [-0.0, -1.0, 0.0, true, true], [3.0, 0.5, 1.5, false, true], [-4.5, -3.25, 1.75, false, true], [18014398509481986, 9007199254740992, 1, false, false], [inf, 1e308, 0.0, false, false]]
+0.25 3.5
+ValueError division by zero 29
+true false 0.5 -0.5
+[["item-0", 0, "item-1", 1, "item-2", 2], {"item-0": 6, "item-1": 6, "item-2": 6}, 6]
+[{"the": 3, "cat": 1, "hat": 1, "end": 1}, 18, [12, 23], "THE"]
+[3, ["KeyError", "KeyError"]]
+abcd
+ValueError none longer than 3
+1037.5

@@ -15,6 +15,9 @@ use std::cell::{Cell, UnsafeCell};
 pub struct Stencil {
     pub code: &'static [u8],
     pub holes: &'static [Hole],
+    /// Its jump to the next op at its end was cut (it falls through): a copy placed elsewhere (a
+    /// slow path) gets the jump back.
+    pub fall: bool,
 }
 
 /// A relocation against a `_JIT_*` symbol: at byte `at`, `sym`'s value plus `addend`.
@@ -52,6 +55,8 @@ pub enum Sym {
     TPlo,
     TPspan,
     TFunc,
+    RcTags,
+    K,
     FrParent,
     FrFlag,
     FrPtr,
@@ -76,6 +81,11 @@ pub struct Tags {
     pub plain: u8,
     /// A function's: its payload, at offset 8, is its `Rc`'s pointer.
     pub func: u8,
+    /// The kinds a copy of is its words and one more on its `Rc`'s strong count: the payload at
+    /// offset 8 is the `Rc`'s pointer, as for functions, or 0 and the pointer at 16 (a string that
+    /// grew: both kinds of string have one tag); strings, bytes, lists, dicts, functions; bit `t`
+    /// for tag `t`.
+    pub rc: u64,
     pub vec: VecWords,
     pub frame: crate::runtime::env::FrameLayout,
 }
@@ -190,7 +200,47 @@ fn read_layout() -> Option<Tags> {
         return None;
     }
     let frame = crate::runtime::env::frame_layout(vec)?;
-    Some(Tags { none, bool: tag(&f), int: tag(&i1), plain: null, func: tag(&fv), vec, frame })
+    // Values copied by their words and one more on their count: each kind made here, its payload
+    // the `Rc` whose value is at `addr` (16 bytes on), its count going up by one with a clone.
+    let mut grown = crate::runtime::value::Str::from("x");
+    grown.append("y");
+    let rc_kinds: [(Option<Value>, usize); 6] = {
+        let s = crate::runtime::value::Str::from("x");
+        let (sa, ga) = (s.addr(), grown.addr());
+        let b: std::rc::Rc<[u8]> = std::rc::Rc::from(&b"x"[..]);
+        let ba = std::rc::Rc::as_ptr(&b) as *const u8 as usize;
+        let l = List::new(std::cell::RefCell::new(vec![]));
+        let la = l.addr();
+        let d = Dict::new(std::cell::RefCell::new(Default::default()));
+        let da = d.addr();
+        // The builtin's function: its `Rc`'s pointer is `inner` (checked above).
+        [(Some(Value::Str(s)), sa), (Some(Value::Str(grown)), ga), (Some(Value::Bytes(b)), ba), (Some(Value::List(l)), la), (Some(Value::Dict(d)), da), (fv.clone(), inner + 16)]
+    };
+    let mut rc = 0u64;
+    for (v, addr) in &rc_kinds {
+        let t = tag(v);
+        // SAFETY: a value is three words (checked below); they are read, not interpreted.
+        let words: [usize; 3] = unsafe { std::mem::transmute_copy(v) };
+        // The `Rc`'s pointer: at offset 8, or at 16 where 8 holds 0 (a string that grew).
+        let w = if words[1] != 0 { words[1] } else { words[2] };
+        if t >= 64 || is_plain(t) || t == none || w + 16 != *addr {
+            return None;
+        }
+        // SAFETY: `w` is the `Rc`'s allocation (checked above), its strong count first.
+        let strong = || unsafe { *(w as *const usize) };
+        let before = strong();
+        let copy = v.clone();
+        let after = strong();
+        drop(copy);
+        if after != before + 1 || strong() != before {
+            return None;
+        }
+        rc |= 1 << t;
+    }
+    if std::mem::size_of::<Value>() != 24 {
+        return None;
+    }
+    Some(Tags { none, bool: tag(&f), int: tag(&i1), plain: null, func: tag(&fv), rc, vec, frame })
 }
 
 /// The operands one op's stencil is patched with.
@@ -207,6 +257,8 @@ pub struct Vals {
     pub jump: usize,
     /// Whether the op has a call site's cache (`_JIT_CACHE`).
     pub cache: bool,
+    /// A constant's address (`_JIT_K`).
+    pub k: i64,
 }
 
 /// A call site's cache (stencils.c `Cache`): the compiled closure the site last saw, by its `Rc`'s
@@ -266,13 +318,13 @@ pub fn rets(max: usize) -> *mut *const u8 {
     })
 }
 
-/// One op's machine code to be: its stencil, its operands, and whether its fast path can give
-/// up (`slow`): then a copy of `step` for the same op follows the code, its `_JIT_SLOW`.
+/// One op's machine code to be: its stencil, its operands, and what its fast path gives up to
+/// (`slow`): a copy of that stencil for the same op follows the code, its `_JIT_SLOW`.
 #[derive(Clone, Copy)]
 pub struct Piece {
     pub stencil: &'static Stencil,
     pub vals: Vals,
-    pub slow: bool,
+    pub slow: Option<&'static Stencil>,
 }
 
 /// A code's machine code, in memory kept executable for the run: where each piece starts. It
@@ -349,10 +401,10 @@ impl Machine {
     }
 }
 
-/// The pieces' stencils copied one after another, each slow path's copy of `step` after them, all
-/// holes patched; `None` when there is no executable memory or a value doesn't fit its hole.
+/// The pieces' stencils copied one after another, each slow path's stencil after them, all holes
+/// patched; `None` when there is no executable memory or a value doesn't fit its hole.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-pub fn assemble(pieces: &[Piece], step: &'static Stencil, tail: usize, enter: bool) -> Option<Machine> {
+pub fn assemble(pieces: &[Piece], tail: usize, enter: bool) -> Option<Machine> {
     let tags = layout()?;
     let mut at = Vec::with_capacity(pieces.len() + 1);
     let mut size = 0usize;
@@ -362,10 +414,12 @@ pub fn assemble(pieces: &[Piece], step: &'static Stencil, tail: usize, enter: bo
     }
     let end = size;
     let mut slow_at = vec![usize::MAX; pieces.len()];
+    // A slow path's copy that fell through gets its jump to the next op back (5 bytes).
+    let slow_len = |s: &Stencil| s.code.len() + if s.fall { 5 } else { 0 };
     for (i, p) in pieces.iter().enumerate() {
-        if p.slow {
+        if let Some(slow) = p.slow {
             slow_at[i] = size;
-            size += step.code.len();
+            size += slow_len(slow);
         }
     }
     let mem = Memory::new(size)?;
@@ -400,6 +454,7 @@ pub fn assemble(pieces: &[Piece], step: &'static Stencil, tail: usize, enter: bo
         Sym::TPlo => Some(i64::from(tags.plain)),
         Sym::TPspan => Some(3),
         Sym::TFunc => Some(i64::from(tags.func)),
+        Sym::RcTags => Some(tags.rc as i64),
         Sym::FrParent => Some(fr.parent as i64),
         Sym::FrFlag => Some(fr.flag as i64),
         Sym::FrPtr => Some(fr.ptr as i64),
@@ -430,13 +485,24 @@ pub fn assemble(pieces: &[Piece], step: &'static Stencil, tail: usize, enter: bo
             Sym::Jump => at.get(v.jump).map(|&t| (base + t as usize) as i64),
             Sym::Slow => (slow_at[i] != usize::MAX).then(|| (base + slow_at[i]) as i64),
             Sym::Cache => caches.get(cache_of[i]).map(|c| c.get() as i64),
+            Sym::K => (v.k != 0).then_some(v.k),
             other => tag(other),
         })?;
-        if p.slow {
-            patch(buf, slow_at[i], step, &|sym| match sym {
+        if let Some(slow) = p.slow {
+            // Its next op and jump target are the piece's.
+            let resolve = |sym| match sym {
                 Sym::Pc => Some(v.pc),
+                Sym::Continue => (i + 1 < pieces.len()).then(|| (base + next) as i64),
+                Sym::Jump => at.get(v.jump).map(|&t| (base + t as usize) as i64),
                 other => tag(other),
-            })?;
+            };
+            patch(buf, slow_at[i], slow, &resolve)?;
+            if slow.fall {
+                let place = slow_at[i] + slow.code.len();
+                let to = resolve(Sym::Continue)?;
+                buf[place] = 0xE9;
+                buf[place + 1..place + 5].copy_from_slice(&i32::try_from(to - (base + place + 5) as i64).ok()?.to_le_bytes());
+            }
         }
     }
     let base = mem.seal()?;
@@ -444,7 +510,7 @@ pub fn assemble(pieces: &[Piece], step: &'static Stencil, tail: usize, enter: bo
 }
 
 #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-pub fn assemble(_: &[Piece], _: &'static Stencil, _: usize, _: bool) -> Option<Machine> {
+pub fn assemble(_: &[Piece], _: usize, _: bool) -> Option<Machine> {
     None
 }
 
@@ -511,6 +577,18 @@ pub fn enter() -> Option<unsafe extern "C" fn(*mut u8, *const u8) -> i64> {
     None
 }
 
+/// Debug builds: `V2_TEST_JIT_ALL` makes machine code for every code and enters it from Rust,
+/// whatever its ops weigh (`machine::make_on`), so tests run every op through machine code (22.2).
+pub fn all() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ALL.get_or_init(|| std::env::var_os("V2_TEST_JIT_ALL").is_some())
+    }
+    #[cfg(not(debug_assertions))]
+    false
+}
+
 /// Debug builds: `V2_TEST_NO_JIT` makes no machine code, so one binary runs a program both ways
 /// (22.2).
 pub fn off() -> bool {
@@ -538,8 +616,8 @@ mod tests {
     fn falling_back_after_the_loops_costs_nothing() {
         // A code whose loops are machine code gives up only for runs handed to the VM before
         // its last loop's end (`tail`), when more than a quarter of its runs are (past 64).
-        let piece = || super::Piece { stencil: &super::stencils::OP_RET, vals: super::Vals { a: 0xffff, ..Default::default() }, slow: true };
-        let m = super::assemble(&[piece()], &super::stencils::OP_STEP, 1, true).expect("machine code");
+        let piece = || super::Piece { stencil: &super::stencils::OP_RET, vals: super::Vals { a: 0xffff, ..Default::default() }, slow: Some(&super::stencils::OP_STEP) };
+        let m = super::assemble(&[piece()], 1, true).expect("machine code");
         for _ in 0..1000 {
             m.ran();
             m.stepped(1);

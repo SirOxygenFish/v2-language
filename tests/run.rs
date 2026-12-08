@@ -10535,21 +10535,35 @@ fn an_uncaught_build_error_lists_its_other_diagnostics_once() {
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[cfg_attr(not(debug_assertions), ignore = "the V2_TEST_VM_DUMP and V2_TEST_NO_JIT switches exist in debug builds only")]
 fn loops_of_ints_run_as_machine_code() {
-    // INTERNALS 5.13: a function whose loop has a fast path for every op gets machine code (the
-    // debug dump says so), calls included (7.3), as does a short function without a loop whose
-    // ops all have one; a loop with an op that has none (a string, until 7.4) doesn't, and
-    // V2_TEST_NO_JIT makes none; the results are the same.
-    let src = "func sq(x) {\n    return x * x\n}\nfunc sum(n) {\n    let s = 0\n    for i in 0..n {\n        s += sq(i) % 7\n    }\n    return s\n}\nfunc words(n) {\n    let s = 0\n    for i in 0..n {\n        s += len(\"ab\")\n    }\n    return s\n}\nprint(sum(10), words(3))\n";
+    // INTERNALS 5.13: a function whose loop has a fast path for most ops gets machine code (the
+    // debug dump says so), calls (7.3), strings and builtins (7.4) included, and so does every
+    // short function without a loop; a loop whose ops are mostly the VM's (methods, f-strings)
+    // doesn't, and V2_TEST_NO_JIT makes none; the results are the same.
+    let src = "func sq(x) {\n    return x * x\n}\nfunc sum(n) {\n    let s = 0\n    for i in 0..n {\n        s += sq(i) % 7\n    }\n    return s\n}\nfunc words(n) {\n    let s = 0\n    for i in 0..n {\n        s += len(\"ab\")\n    }\n    return s\n}\nfunc shout(n) {\n    let out = \"\"\n    for i in 0..n {\n        out = f\"${out.trim()}${\"ab\".upper()}\".lower()\n    }\n    return out\n}\nprint(sum(10), words(3), shout(2))\n";
     let heads = |err: &str| -> Vec<(String, bool)> {
         err.lines().filter_map(|l| l.strip_prefix("vm: ")).map(|l| (l.split(' ').next().unwrap().to_string(), l.ends_with(", machine code"))).collect()
     };
     let named = |v: &[(&str, bool)]| -> Vec<(String, bool)> { v.iter().map(|&(n, m)| (n.to_string(), m)).collect() };
     let (code, out, err, _h) = run_with_files_env(&[("m.v2", src)], &["m.v2"], &[("V2_TEST_VM_DUMP", "1")]);
-    assert_eq!((code, out.as_str()), (Some(0), "19 6\n"), "{err}");
-    assert_eq!(heads(&err), named(&[("sum", true), ("sq", true), ("words", false)]), "{err}");
+    assert_eq!((code, out.as_str()), (Some(0), "19 6 abab\n"), "{err}");
+    assert_eq!(heads(&err), named(&[("sum", true), ("sq", true), ("words", true), ("shout", false)]), "{err}");
     let (code, out, err, _h) = run_with_files_env(&[("m.v2", src)], &["m.v2"], &[("V2_TEST_VM_DUMP", "1"), ("V2_TEST_NO_JIT", "1")]);
-    assert_eq!((code, out.as_str()), (Some(0), "19 6\n"), "{err}");
-    assert_eq!(heads(&err), named(&[("sum", false), ("sq", false), ("words", false)]), "{err}");
+    assert_eq!((code, out.as_str()), (Some(0), "19 6 abab\n"), "{err}");
+    assert_eq!(heads(&err), named(&[("sum", false), ("sq", false), ("words", false), ("shout", false)]), "{err}");
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg_attr(not(debug_assertions), ignore = "the V2_TEST_JIT_ALL switch exists in debug builds only")]
+fn every_code_as_machine_code_does_what_the_vm_does() {
+    // INTERNALS 5.13: whatever its ops weigh, code run as machine code (V2_TEST_JIT_ALL) runs each
+    // op the VM's way, its own stencil or the VM's code for it: the machine code tests' output.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/host/functions");
+    for name in ["machine_code", "machine_calls", "machine_values"] {
+        let out = Command::new(BIN).arg(format!("{name}.v2")).current_dir(&dir).env("V2_TEST_JIT_ALL", "1").output().expect("v2 runs");
+        let want = std::fs::read_to_string(dir.join(format!("{name}.out"))).expect("the test's output");
+        assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned()), (Some(0), want), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+    }
 }
 
 #[test]
@@ -10558,9 +10572,15 @@ fn loops_of_ints_run_as_machine_code() {
 fn a_panic_under_machine_code_exits_101() {
     // INTERNALS 6.5: a panic is one line and exit 101, never an abort, also when it happens in a
     // Rust helper machine code called (5.13), which it can't unwind through: the helper keeps it
-    // and it is resumed once machine code has left. Here the step for `[s]` panics.
+    // and it is resumed once machine code has left. Here the VM's code for `[s]` panics.
     let src = "func f(n) {\n    let s = 0\n    for i in 0..n {\n        s += i\n    }\n    return [s]\n}\nprint(f(3))\n";
     let (code, out, err, _h) = run_with_files_env(&[("m.v2", src)], &["m.v2"], &[("V2_TEST_PANIC_STEP", "1")]);
+    assert_eq!((code, out.as_str()), (Some(101), ""), "{err}");
+    assert!(err.starts_with("v2: internal error: V2_TEST_PANIC_STEP is set (") && err.lines().count() == 1, "{err:?}");
+    // A panic in a helper whose slow path is the VM's code for the op (7.4: `EnvGet`'s here) leaves
+    // machine code at once too: the op doesn't run again, nor does anything after it.
+    let src = "let x = 5\nfunc f(n) {\n    let s = 0\n    for i in 0..n {\n        s += x\n    }\n    print(\"after\")\n    return s\n}\nprint(f(3))\n";
+    let (code, out, err, _h) = run_with_files_env(&[("m.v2", src)], &["m.v2"], &[("V2_TEST_PANIC_STEP", "env")]);
     assert_eq!((code, out.as_str()), (Some(101), ""), "{err}");
     assert!(err.starts_with("v2: internal error: V2_TEST_PANIC_STEP is set (") && err.lines().count() == 1, "{err:?}");
 }
