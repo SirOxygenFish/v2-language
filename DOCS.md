@@ -168,7 +168,7 @@ cpp     ok       13.3.0   PATH  /usr/bin/c++
 rust    ok       1.91.1   PATH  /home/me/.cargo/bin/rustc
 ...
 config file: none
-v2 0.1.0 (VEP/1), linux x86_64
+v2 0.2.0 (VEP/1), linux x86_64
 ready: py, js, ts, c, cpp, rust, ...
 ```
 
@@ -180,7 +180,7 @@ notes:
   js: not found; install: https://nodejs.org/en/download (distro packages may be older than 22.13); installed where PATH doesn't look: [engines.js] command in v2.toml, or V2_ENGINE_JS
   ts: not found; install: https://nodejs.org/en/download (distro packages may be older than 22.13); installed where PATH doesn't look: [engines.js] command in v2.toml, or V2_ENGINE_JS
 config file: none
-v2 0.1.0 (VEP/1), linux x86_64
+v2 0.2.0 (VEP/1), linux x86_64
 ready: py
 not ready: js, ts (see the notes); scripts that don't use them still run
 ```

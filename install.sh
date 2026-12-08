@@ -6,7 +6,7 @@
 #
 # Settings, as environment variables (all optional). With the one-liner they go after the pipe,
 # where sh sees them: `curl -fsSL .../install.sh | V2_INSTALL_DIR=~/.local/bin sh`.
-#   V2_VERSION=v0.1.0           the release to install (default: the one this script names)
+#   V2_VERSION=v0.2.0           the release to install (default: the one this script names)
 #   V2_INSTALL_DIR=/some/dir    where v2 goes (default: ~/.v2/bin)
 #   V2_ARCHIVE=/path/v2-....tar.gz   install from an archive you downloaded instead (a .sha256
 #                               file next to it is checked)
@@ -40,7 +40,7 @@ yes_value() {
     esac
 }
 
-version="${V2_VERSION:-v0.1.0}"
+version="${V2_VERSION:-v0.2.0}"
 case "$version" in
 [vV][lL][aA][tT][eE][sS][tT] | [lL][aA][tT][eE][sS][tT]) fail "V2_VERSION=latest isn't a release name: leave V2_VERSION unset to install the release this script names, or give one from https://github.com/$repo/releases" ;;
 v*) ;;
