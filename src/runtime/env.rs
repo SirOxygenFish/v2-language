@@ -537,6 +537,12 @@ fn leave_registers_checked(regs: &mut [Option<Value>], ticks: u32) {
     }
 }
 
+/// Where this thread's collector counters are, for machine code (INTERNALS 5.13), which does
+/// `made` and the common case of `leave_registers` itself: `MADE`, `TICKS`, `GC_ACTIVE`.
+pub fn counters() -> (*mut usize, *mut u32, *const bool) {
+    (MADE.with(Cell::as_ptr), TICKS.with(Cell::as_ptr), GC_ACTIVE.with(Cell::as_ptr))
+}
+
 /// Registers emptied in order, as `pool` empties a frame's slots. A scalar needs no drop.
 #[inline]
 pub fn empty_registers(regs: &mut [Option<Value>]) {

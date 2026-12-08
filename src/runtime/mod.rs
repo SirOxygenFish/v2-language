@@ -5,6 +5,7 @@ pub mod call;
 pub mod env;
 pub mod error;
 pub mod interp;
+pub mod jit;
 pub mod methods;
 pub mod module;
 pub mod ops;

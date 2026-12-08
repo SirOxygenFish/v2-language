@@ -27,6 +27,7 @@ use crate::syntax::ast::*;
 use crate::syntax::span::{shown_path, FileId, SourceMap, Span};
 
 mod compile;
+mod machine;
 pub mod vm;
 
 /// Past this many nested calls a call raises `RecursionError` (5.9).

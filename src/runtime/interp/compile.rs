@@ -1534,6 +1534,7 @@ impl Compiler {
             fn_scope_len: self.fn_len,
             loops: self.loops_seen,
             framed: self.framed,
+            machine: None,
         })
     }
 }

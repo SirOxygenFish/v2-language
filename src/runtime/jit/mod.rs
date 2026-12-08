@@ -1,0 +1,396 @@
+//! Machine code by copy and patch (INTERNALS 5.13): the stencils `gen.py` cut out of
+//! `stencils.c`, copied one after another into executable memory with their holes patched.
+//! What each op becomes is `interp/machine.rs`'s; this module only assembles, and checks at start
+//! that V2's values have the layout the stencils read.
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[rustfmt::skip]
+#[allow(clippy::all, dead_code)]
+pub mod stencils;
+
+use crate::runtime::value::Value;
+
+/// A stencil's machine code and the holes patched when it is copied.
+pub struct Stencil {
+    pub code: &'static [u8],
+    pub holes: &'static [Hole],
+}
+
+/// A relocation against a `_JIT_*` symbol: at byte `at`, `sym`'s value plus `addend`.
+pub struct Hole {
+    pub at: u32,
+    pub kind: Kind,
+    pub sym: Sym,
+    pub addend: i64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Kind {
+    /// A 32-bit value, zero-extended.
+    Abs32,
+    /// A 32-bit value, sign-extended.
+    Abs32S,
+    /// A 32-bit offset from the hole's own end (its addend says where that is).
+    Rel32,
+}
+
+/// What a hole takes (`_JIT_A` is `A`): see stencils.c.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sym {
+    A,
+    B,
+    D,
+    Imm,
+    Pc,
+    N,
+    TNone,
+    TBool,
+    TInt,
+    TPlo,
+    TPspan,
+    Continue,
+    Jump,
+    Slow,
+}
+
+/// The tag bytes of V2's values, as read at start (`layout`).
+#[derive(Clone, Copy, Debug)]
+pub struct Tags {
+    pub none: u8,
+    pub bool: u8,
+    pub int: u8,
+    /// Null, bool, int and float: the tags `plain..=plain + 3`.
+    pub plain: u8,
+}
+
+/// The stencils' layout of a register (stencils.c): an `Option<Value>` of 24 bytes, its tag a
+/// byte at offset 0 distinct for none and each plain kind, those of null, bool, int and float
+/// consecutive and no other kind's among them; an int's and a float's payload at offset 8, a
+/// bool's at offset 1. `None` (machine code off) for any other layout: Rust promises none.
+pub fn layout() -> Option<Tags> {
+    static TAGS: std::sync::OnceLock<Option<Tags>> = std::sync::OnceLock::new();
+    *TAGS.get_or_init(read_layout)
+}
+
+fn read_layout() -> Option<Tags> {
+    if std::mem::size_of::<Option<Value>>() != 24 {
+        return None;
+    }
+    // Bytes of an initialized value: the tag byte and the bytes `at` of its payload.
+    fn byte(v: &Option<Value>, at: usize) -> u8 {
+        // SAFETY: only bytes the layout under test says are initialized are read: a tag at 0,
+        // a payload at 1 (a bool) or 8..16 (an int, a float), each checked against two values.
+        unsafe { *(v as *const Option<Value> as *const u8).add(at) }
+    }
+    let tag = |v: &Option<Value>| byte(v, 0);
+    let int_at = |v: &Option<Value>| i64::from_ne_bytes(std::array::from_fn(|i| byte(v, 8 + i)));
+    let none = tag(&None);
+    let null = tag(&Some(Value::Null));
+    let (f, t) = (Some(Value::Bool(false)), Some(Value::Bool(true)));
+    let (i1, i2) = (Some(Value::Int(0x0102_0304_0506_0708)), Some(Value::Int(-2)));
+    let (x1, x2) = (Some(Value::Float(1.5)), Some(Value::Float(-0.25)));
+    let ok = tag(&f) == tag(&t)
+        && byte(&f, 1) == 0
+        && byte(&t, 1) == 1
+        && tag(&i1) == tag(&i2)
+        && int_at(&i1) == 0x0102_0304_0506_0708
+        && int_at(&i2) == -2
+        && tag(&x1) == tag(&x2)
+        && int_at(&x1) == 1.5f64.to_bits() as i64
+        && int_at(&x2) == (-0.25f64).to_bits() as i64;
+    let plain = [null, tag(&f), tag(&i1), tag(&x1)];
+    if !ok || plain != [null, null.wrapping_add(1), null.wrapping_add(2), null.wrapping_add(3)] || null > 252 {
+        return None;
+    }
+    let is_plain = |t: u8| (null..=null + 3).contains(&t);
+    if is_plain(none) {
+        return None;
+    }
+    // Other kinds made here without a side effect (`Value::list` and `Value::dict` would count
+    // toward the next collection, 5.1, changing when it runs): outside the plain tags, and not
+    // none's. The rest (functions, handles, errors) come after them in `Value`, so rustc's
+    // ordering keeps them outside too.
+    use crate::runtime::value::{Dict, List};
+    let others = [
+        Some(Value::str("x")),
+        Some(Value::str("")),
+        Some(Value::List(List::new(std::cell::RefCell::new(vec![])))),
+        Some(Value::Dict(Dict::new(std::cell::RefCell::new(Default::default())))),
+        Some(Value::Bytes(std::rc::Rc::from(&b"x"[..]))),
+    ];
+    if others.iter().any(|v| is_plain(tag(v)) || tag(v) == none) {
+        return None;
+    }
+    Some(Tags { none, bool: tag(&f), int: tag(&i1), plain: null })
+}
+
+/// The operands one op's stencil is patched with.
+#[derive(Clone, Copy, Default)]
+pub struct Vals {
+    /// Registers, as byte offsets from the window's first.
+    pub a: i64,
+    pub b: i64,
+    pub d: i64,
+    pub imm: i64,
+    pub pc: i64,
+    pub n: i64,
+    /// A jump's target: the index of the piece it goes to.
+    pub jump: usize,
+}
+
+/// One op's machine code to be: its stencil, its operands, and whether its fast path can give
+/// up (`slow`): then a copy of `step` for the same op follows the code, its `_JIT_SLOW`.
+#[derive(Clone, Copy)]
+pub struct Piece {
+    pub stencil: &'static Stencil,
+    pub vals: Vals,
+    pub slow: bool,
+}
+
+/// A code's machine code, in memory kept executable for the run: where each piece starts. It
+/// counts its runs and the runs it handed to the VM, and gives up (`off`) when its values keep
+/// falling to the VM: code whose int ops meet strings, say, pays for entering machine code and
+/// leaving it again on each run.
+pub struct Machine {
+    base: *const u8,
+    at: Box<[u32]>,
+    /// The ops from here on come after every loop: handing them to the VM costs a run nothing.
+    tail: u32,
+    runs: std::cell::Cell<u64>,
+    steps: std::cell::Cell<u64>,
+    off: std::cell::Cell<bool>,
+}
+
+/// Past its first `STEPS_MARGIN` runs handed to the VM, a code's machine code gives up when more
+/// than a quarter of its runs were.
+const STEPS_MARGIN: u64 = 64;
+
+impl Machine {
+    /// Whether to run it: it hasn't given up.
+    #[inline(always)]
+    pub fn on(&self) -> bool {
+        !self.off.get()
+    }
+
+    /// One more run.
+    #[inline(always)]
+    pub fn ran(&self) {
+        self.runs.set(self.runs.get() + 1);
+    }
+
+    /// One more run handed to the VM at op `pc`; too many, and it gives up. An op after the last
+    /// loop (making a result, say) doesn't count: the loops ran as machine code.
+    #[inline(always)]
+    pub fn stepped(&self, pc: usize) {
+        if pc >= self.tail as usize {
+            return;
+        }
+        let n = self.steps.get() + 1;
+        self.steps.set(n);
+        if n > STEPS_MARGIN && n.saturating_mul(4) > self.runs.get() {
+            self.off.set(true);
+        }
+    }
+
+    /// Where the machine code of piece (op) `i` starts.
+    #[inline(always)]
+    pub fn entry(&self, i: usize) -> *const u8 {
+        // SAFETY: each offset is inside the mapping `assemble` made, kept for the run.
+        unsafe { self.base.add(self.at[i] as usize) }
+    }
+}
+
+/// The pieces' stencils copied one after another, each slow path's copy of `step` after them, all
+/// holes patched; `None` when there is no executable memory or a value doesn't fit its hole.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+pub fn assemble(pieces: &[Piece], step: &'static Stencil, tail: usize) -> Option<Machine> {
+    let tags = layout()?;
+    let mut at = Vec::with_capacity(pieces.len() + 1);
+    let mut size = 0usize;
+    for p in pieces {
+        at.push(size as u32);
+        size += p.stencil.code.len();
+    }
+    let end = size;
+    let mut slow_at = vec![usize::MAX; pieces.len()];
+    for (i, p) in pieces.iter().enumerate() {
+        if p.slow {
+            slow_at[i] = size;
+            size += step.code.len();
+        }
+    }
+    let mem = Memory::new(size)?;
+    let base = mem.ptr as usize;
+    let buf = unsafe { std::slice::from_raw_parts_mut(mem.ptr, size) };
+    let patch = |buf: &mut [u8], start: usize, s: &Stencil, value: &dyn Fn(Sym) -> Option<i64>| -> Option<()> {
+        buf[start..start + s.code.len()].copy_from_slice(s.code);
+        for h in s.holes {
+            let place = start + h.at as usize;
+            let x = value(h.sym)?.checked_add(h.addend)?;
+            let word: [u8; 4] = match h.kind {
+                // An immediate may be negative: stencils read it as a 32-bit signed value.
+                Kind::Abs32 if h.sym == Sym::Imm => (i32::try_from(x).ok()? as u32).to_le_bytes(),
+                Kind::Abs32 => u32::try_from(x).ok()?.to_le_bytes(),
+                Kind::Abs32S => i32::try_from(x).ok()?.to_le_bytes(),
+                Kind::Rel32 => i32::try_from(x - (base + place) as i64).ok()?.to_le_bytes(),
+            };
+            buf[place..place + 4].copy_from_slice(&word);
+        }
+        Some(())
+    };
+    let tag = |sym: Sym| match sym {
+        Sym::TNone => Some(i64::from(tags.none)),
+        Sym::TBool => Some(i64::from(tags.bool)),
+        Sym::TInt => Some(i64::from(tags.int)),
+        Sym::TPlo => Some(i64::from(tags.plain)),
+        Sym::TPspan => Some(3),
+        _ => None,
+    };
+    for (i, p) in pieces.iter().enumerate() {
+        let v = p.vals;
+        let next = if i + 1 < pieces.len() { at[i + 1] as usize } else { end };
+        patch(buf, at[i] as usize, p.stencil, &|sym| match sym {
+            Sym::A => Some(v.a),
+            Sym::B => Some(v.b),
+            Sym::D => Some(v.d),
+            Sym::Imm => Some(v.imm),
+            Sym::Pc => Some(v.pc),
+            Sym::N => Some(v.n),
+            // The last op never goes on (it returns): a continue there is a mistake.
+            Sym::Continue => (i + 1 < pieces.len()).then(|| (base + next) as i64),
+            Sym::Jump => at.get(v.jump).map(|&t| (base + t as usize) as i64),
+            Sym::Slow => (slow_at[i] != usize::MAX).then(|| (base + slow_at[i]) as i64),
+            other => tag(other),
+        })?;
+        if p.slow {
+            patch(buf, slow_at[i], step, &|sym| match sym {
+                Sym::Pc => Some(v.pc),
+                other => tag(other),
+            })?;
+        }
+    }
+    let base = mem.seal()?;
+    Some(Machine { base, at: at.into_boxed_slice(), tail: tail as u32, runs: Default::default(), steps: Default::default(), off: Default::default() })
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+pub fn assemble(_: &[Piece], _: &'static Stencil, _: usize) -> Option<Machine> {
+    None
+}
+
+/// Pages for one code's machine code: writable while it is copied in, then executable, never
+/// both. Kept for the run, as the code they belong to is (a function's code lives as long as its
+/// declaration, which the program holds).
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+struct Memory {
+    ptr: *mut u8,
+    len: usize,
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+impl Memory {
+    fn new(size: usize) -> Option<Memory> {
+        let len = size.max(1).div_ceil(4096) * 4096;
+        // SAFETY: a fresh private anonymous mapping.
+        let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) };
+        (ptr != libc::MAP_FAILED).then(|| Memory { ptr: ptr.cast(), len })
+    }
+
+    /// Made executable, no longer writable: its address, for the run. A mapping that can't be
+    /// made executable (a system that forbids it) is given back.
+    fn seal(self) -> Option<*const u8> {
+        // SAFETY: the mapping `new` made, whole.
+        if unsafe { libc::mprotect(self.ptr.cast(), self.len, libc::PROT_READ | libc::PROT_EXEC) } != 0 {
+            return None;
+        }
+        let ptr = self.ptr;
+        std::mem::forget(self);
+        Some(ptr as *const u8)
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+impl Drop for Memory {
+    // Only a mapping that never got sealed (an error while it was filled) is given back.
+    fn drop(&mut self) {
+        // SAFETY: the mapping `new` made, unused by anyone.
+        unsafe { libc::munmap(self.ptr.cast(), self.len) };
+    }
+}
+
+/// The way in from Rust (`jit_enter`, the C calling convention), copied once: it calls a code's
+/// first op with `st` and returns what the last op returns.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+pub fn enter() -> Option<unsafe extern "C" fn(*mut u8, *const u8) -> i64> {
+    static ENTER: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let at = (*ENTER.get_or_init(|| {
+        layout()?;
+        let s = &stencils::JIT_ENTER;
+        let mem = Memory::new(s.code.len())?;
+        // SAFETY: the mapping holds the stencil's bytes; it has no holes.
+        unsafe { std::ptr::copy_nonoverlapping(s.code.as_ptr(), mem.ptr, s.code.len()) };
+        debug_assert!(s.holes.is_empty());
+        mem.seal().map(|p| p as usize)
+    }))?;
+    // SAFETY: the copied `jit_enter`, whose signature this is.
+    Some(unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(*mut u8, *const u8) -> i64>(at) })
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+pub fn enter() -> Option<unsafe extern "C" fn(*mut u8, *const u8) -> i64> {
+    None
+}
+
+/// Debug builds: `V2_TEST_NO_JIT` makes no machine code, so one binary runs a program both ways
+/// (22.2).
+pub fn off() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *OFF.get_or_init(|| std::env::var_os("V2_TEST_NO_JIT").is_some())
+    }
+    #[cfg(not(debug_assertions))]
+    false
+}
+
+#[cfg(all(test, target_arch = "x86_64", target_os = "linux"))]
+mod tests {
+    use sha2::Digest;
+
+    #[test]
+    fn the_stencils_are_those_of_stencils_c() {
+        let digest = sha2::Sha256::digest(include_bytes!("stencils.c"));
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, super::stencils::SOURCE_SHA256, "stencils.c changed: run python3 src/runtime/jit/gen.py");
+    }
+
+    #[test]
+    fn falling_back_after_the_loops_costs_nothing() {
+        // A code whose loops are machine code gives up only for runs handed to the VM before
+        // its last loop's end (`tail`), when more than a quarter of its runs are (past 64).
+        let piece = || super::Piece { stencil: &super::stencils::OP_RET, vals: super::Vals { a: 0xffff, ..Default::default() }, slow: true };
+        let m = super::assemble(&[piece()], &super::stencils::OP_STEP, 1).expect("machine code");
+        for _ in 0..1000 {
+            m.ran();
+            m.stepped(1);
+        }
+        assert!(m.on(), "after the last loop: nothing counts");
+        for _ in 0..200 {
+            m.ran();
+            m.stepped(0);
+        }
+        assert!(m.on(), "200 of 1,200 runs: under a quarter");
+        for _ in 0..200 {
+            m.ran();
+            m.stepped(0);
+        }
+        assert!(!m.on(), "400 of 1,400 runs: over a quarter");
+    }
+
+    #[test]
+    fn machine_code_is_on_for_this_build() {
+        // A layout the stencils can't read turns machine code off without a word: this says so.
+        assert!(super::layout().is_some(), "V2's value layout changed: the stencils can't read it");
+        assert!(super::enter().is_some());
+    }
+}

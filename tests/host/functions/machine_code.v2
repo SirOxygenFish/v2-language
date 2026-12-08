@@ -1,0 +1,120 @@
+// Milestone 7.2's machine code does what the VM does (INTERNALS 5.13; DOCS 3.3): ints in loops,
+// a loop's outer names, returns, and each way an op goes back to the VM: an overflow, a division
+// by zero, values that aren't ints, a constant, a name used before its let.
+
+// Ints in a function's loops: + - * and compound assignment, a range, a while.
+func ints(n) {
+    let total = 0
+    for i in 0..n {
+        total += i * i
+    }
+    let j = n
+    while j > 0 {
+        j -= 3
+    }
+    return [total, j]
+}
+print(ints(10))
+
+// `%` follows the divisor's sign, with a literal divisor too.
+func rems() {
+    let acc = 0
+    for i in 0..3 {
+        let a = i - 7
+        acc = acc * 100 + a % 3 * 10 + (a % -3 + 5)
+    }
+    return acc
+}
+print(rems())
+
+// A return from inside a loop.
+func first_over(n, limit) {
+    for i in 0..n {
+        if i * i > limit {
+            return i
+        }
+    }
+    return -1
+}
+print(first_over(100, 50), first_over(5, 50))
+
+// An overflow raises where the VM would, after the steps before it.
+func grow(start) {
+    let x = start
+    let steps = 0
+    while steps < 10 {
+        x = x + 1
+        steps += 1
+    }
+    return x
+}
+print(grow(5))
+try {
+    grow(9223372036854775800)
+} catch (e) {
+    print(e.type, e.message, e.line)
+}
+
+// A remainder by zero.
+func rem_by(n, d) {
+    let s = 0
+    for i in 0..n {
+        s += i % d
+    }
+    return s
+}
+print(rem_by(10, 4))
+try {
+    rem_by(3, 0)
+} catch (e) {
+    print(e.type, e.message, e.line)
+}
+
+// Values that aren't ints: the same code with strings, ints and floats.
+func join(n, piece) {
+    let s = piece
+    for i in 0..n {
+        s = s + piece
+    }
+    return s
+}
+print(join(3, "ab"), join(3, 2), join(2, 0.5))
+// Many runs with strings: still right once the machine code has given up on them.
+let joined = 0
+for k in 0..300 {
+    joined += len(join(2, "x"))
+}
+print(joined)
+
+// Loops at the top level: their names are the file's.
+let total = 0
+let k = 0
+while k < 5 {
+    total += k
+    k += 1
+}
+print(total, k)
+let acc = 1
+for i in 1..6 {
+    acc = acc * i
+}
+print(acc)
+
+// An outer constant, and a name used before its let, from a loop.
+const LIMIT = 3
+try {
+    for i in 0..2 {
+        LIMIT += 1
+    }
+} catch (e) {
+    print(e.type, e.message)
+}
+try {
+    for i in 0..1 {
+        later += 1
+    }
+} catch (e) {
+    print(e.type, e.message)
+}
+let later = 0
+print(LIMIT, later)

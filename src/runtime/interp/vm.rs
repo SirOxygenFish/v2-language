@@ -40,6 +40,8 @@ pub struct Code {
     /// Framed code (`compile`): it runs in the walker's call frame (`run_framed`), never in a
     /// window of its own; its function scope is that frame.
     pub(super) framed: bool,
+    /// Its machine code (5.13), made once it is compiled.
+    pub(super) machine: Option<crate::runtime::jit::Machine>,
 }
 
 impl std::fmt::Debug for Code {
@@ -431,7 +433,8 @@ pub(super) fn code(decl: &FuncDecl) -> Option<&Code> {
                 return None;
             }
             match super::compile::compile(decl) {
-                Ok(code) => {
+                Ok(mut code) => {
+                    code.machine = super::machine::make(&code);
                     dump(decl.name.as_ref().map_or("func", |n| &n.text), decl.span.line, &code);
                     Some(Box::new(code))
                 }
@@ -453,7 +456,8 @@ pub(super) fn region<'b>(s: &Stmt, body: &'b crate::syntax::ast::Body) -> Option
                 return None;
             }
             match super::compile::compile_region(s) {
-                Ok(code) => {
+                Ok(mut code) => {
+                    code.machine = super::machine::make(&code);
                     dump("loop", s.span.line, &code);
                     Some(Box::new(code))
                 }
@@ -485,11 +489,13 @@ fn tell_why_at(what: &str, line: u32, why: &super::compile::Why) {
     let _ = (what, line, why);
 }
 
-/// Debug builds: `V2_TEST_VM_DUMP` prints each compiled function's and loop's ops (22.2).
+/// Debug builds: `V2_TEST_VM_DUMP` prints each compiled function's and loop's ops, and whether it
+/// has machine code (22.2).
 fn dump(what: &str, line: u32, code: &Code) {
     #[cfg(debug_assertions)]
     if std::env::var_os("V2_TEST_VM_DUMP").is_some() {
-        stderrln!("vm: {what} (line {line}): {} registers, {} locals", code.nregs, code.nlocals);
+        let machine = if code.machine.is_some() { ", machine code" } else { "" };
+        stderrln!("vm: {what} (line {line}): {} registers, {} locals{machine}", code.nregs, code.nlocals);
         for (pc, op) in code.ops.iter().enumerate() {
             stderrln!("  {pc:4} {op:?}");
         }
@@ -586,7 +592,7 @@ fn copy(v: &Value) -> Value {
 
 /// `p op q` for `op=`'s in-place ints: `+`, `-`, `*` without overflow.
 #[inline(always)]
-fn int_fast(op: BinOp, p: i64, q: i64) -> Option<i64> {
+pub(super) fn int_fast(op: BinOp, p: i64, q: i64) -> Option<i64> {
     match op {
         BinOp::Add => p.checked_add(q),
         BinOp::Sub => p.checked_sub(q),
@@ -664,6 +670,18 @@ impl Interp {
         }
     }
 
+    /// The compiled calls in progress: a run's own are those above its `floor`.
+    pub(super) fn activations_len(&self) -> usize {
+        self.vm.frames.len()
+    }
+
+    /// Where the window at `base` starts in the register vector, for machine code (5.13).
+    pub(super) fn window_at(&mut self, base: usize) -> *mut Option<Value> {
+        debug_assert!(base <= self.vm.regs.len());
+        // SAFETY: at most one past the end (an empty window at the top), never read through.
+        unsafe { self.vm.regs.as_mut_ptr().add(base) }
+    }
+
     /// A register of the current window, read only (as `reg`, unchecked: windows are in the
     /// vector, and their registers were checked when the code was built).
     #[inline(always)]
@@ -690,14 +708,14 @@ impl Interp {
 
     /// A register known to hold a scalar emptied.
     #[inline(always)]
-    fn forget_reg(&mut self, i: usize) {
+    pub(super) fn forget_reg(&mut self, i: usize) {
         // SAFETY: the caller read a scalar there, which needs no drop.
         unsafe { std::ptr::write(self.reg(i), None) };
     }
 
     /// Register `r`'s value as an operand: a local's copy, a temporary moved out.
     #[inline(always)]
-    fn get(&mut self, code: &Code, base: usize, r: u16) -> Value {
+    pub(super) fn get(&mut self, code: &Code, base: usize, r: u16) -> Value {
         if r < code.nlocals {
             copy(self.reg(base + r as usize).as_ref().expect("a declared local"))
         } else {
@@ -709,7 +727,7 @@ impl Interp {
     /// yet. Each common kind goes straight to the register (one built elsewhere and copied over
     /// is read back wider than it was written: a stall).
     #[inline(always)]
-    fn env_get(&mut self, captured: &Env, hops: u16, index: u16, i: usize) -> bool {
+    pub(super) fn env_get(&mut self, captured: &Env, hops: u16, index: u16, i: usize) -> bool {
         let slots = env::slots_at(captured, hops as u32);
         match &slots[index as usize] {
             Some(env::Slot { value: Value::Func(f), .. }) => {
@@ -734,7 +752,7 @@ impl Interp {
 
     /// Register `r` as an int, without a copy: a local or temporary holding one.
     #[inline(always)]
-    fn peek_reg_int(&mut self, base: usize, r: u16) -> Option<i64> {
+    pub(super) fn peek_reg_int(&mut self, base: usize, r: u16) -> Option<i64> {
         match self.reg(base + r as usize) {
             Some(Value::Int(n)) => Some(*n),
             _ => None,
@@ -1184,15 +1202,29 @@ impl Interp {
     }
 
     /// Run `code` in the window at `base`, its parameters in place; the caller leaves the
-    /// function scope (5.12).
+    /// function scope (5.12): as machine code when it has some (5.13), else on the VM.
+    #[inline]
     pub(super) fn run_code(&mut self, code: &Code, base: usize, captured: &Env) -> Exec<Value> {
+        if let Some(m) = code.machine.as_ref().filter(|m| m.on()) {
+            return self.run_machine(m, code, base, captured);
+        }
+        self.vm_loop(code, base, captured, 0)
+    }
+
+    /// The VM's dispatch loop from `run`'s op on, to the code's result (machine code hands it the
+    /// rest of a run this way, 5.13): a function of its own, so what is around it can change
+    /// without changing how the loop is compiled. Nothing in it may change for machine code: in a
+    /// function this big, one more value held through the loop moves its registers around and
+    /// costs every op.
+    #[inline(never)]
+    pub(super) fn vm_loop(&mut self, code: &Code, base: usize, captured: &Env, pc: usize) -> Exec<Value> {
         // Compiled calls made from here run in this loop: `frames` above `floor` are theirs.
         let floor = self.vm.frames.len();
         let stack_used = self.stack_base.saturating_sub(super::stack_here());
         let mut code_at: *const Code = code;
         let mut base = base;
         let mut captured_at: *const Env = captured;
-        let mut pc = 0usize;
+        let mut pc = pc;
         macro_rules! fail {
             ($site:expr, $flow:expr) => {{
                 let flow = $flow;

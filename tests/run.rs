@@ -10530,3 +10530,35 @@ fn an_uncaught_build_error_lists_its_other_diagnostics_once() {
     assert!(stderr.starts_with("main.v2:3:28: BuildError: block 'fast' failed to compile: 'yy' undeclared"), "{stderr}");
     assert_eq!(stderr.matches("'yy' undeclared").count(), 1, "{stderr}");
 }
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg_attr(not(debug_assertions), ignore = "the V2_TEST_VM_DUMP and V2_TEST_NO_JIT switches exist in debug builds only")]
+fn loops_of_ints_run_as_machine_code() {
+    // INTERNALS 5.13: a function whose loop has a fast path for every op gets machine code (the
+    // debug dump says so), one whose loop calls a function doesn't (7.2), and V2_TEST_NO_JIT
+    // makes none; the results are the same.
+    let src = "func sum(n) {\n    let s = 0\n    for i in 0..n {\n        s += i * i % 7\n    }\n    return s\n}\nfunc calls(n) {\n    let s = 0\n    for i in 0..n {\n        s += len(\"ab\")\n    }\n    return s\n}\nprint(sum(10), calls(3))\n";
+    let heads = |err: &str| -> Vec<(String, bool)> {
+        err.lines().filter_map(|l| l.strip_prefix("vm: ")).map(|l| (l.split(' ').next().unwrap().to_string(), l.ends_with(", machine code"))).collect()
+    };
+    let (code, out, err, _h) = run_with_files_env(&[("m.v2", src)], &["m.v2"], &[("V2_TEST_VM_DUMP", "1")]);
+    assert_eq!((code, out.as_str()), (Some(0), "19 6\n"), "{err}");
+    assert_eq!(heads(&err), [("sum".to_string(), true), ("calls".to_string(), false)], "{err}");
+    let (code, out, err, _h) = run_with_files_env(&[("m.v2", src)], &["m.v2"], &[("V2_TEST_VM_DUMP", "1"), ("V2_TEST_NO_JIT", "1")]);
+    assert_eq!((code, out.as_str()), (Some(0), "19 6\n"), "{err}");
+    assert_eq!(heads(&err), [("sum".to_string(), false), ("calls".to_string(), false)], "{err}");
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg_attr(not(debug_assertions), ignore = "the V2_TEST_PANIC_STEP trigger exists in debug builds only")]
+fn a_panic_under_machine_code_exits_101() {
+    // INTERNALS 6.5: a panic is one line and exit 101, never an abort, also when it happens in a
+    // Rust helper machine code called (5.13), which it can't unwind through: the helper keeps it
+    // and it is resumed once machine code has left. Here the step for `[s]` panics.
+    let src = "func f(n) {\n    let s = 0\n    for i in 0..n {\n        s += i\n    }\n    return [s]\n}\nprint(f(3))\n";
+    let (code, out, err, _h) = run_with_files_env(&[("m.v2", src)], &["m.v2"], &[("V2_TEST_PANIC_STEP", "1")]);
+    assert_eq!((code, out.as_str()), (Some(101), ""), "{err}");
+    assert!(err.starts_with("v2: internal error: V2_TEST_PANIC_STEP is set (") && err.lines().count() == 1, "{err:?}");
+}

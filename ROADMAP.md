@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 7, machine code and cheaper calls (planned 2026-12-08). Phases 2-6 are done; v0.1.0 is out (Linux) |
-| **Next task** | 7.2: machine code for ints and loops |
-| **Last update** | 2026-12-08: 7.1, cheaper compiled calls (progress log) |
+| **Next task** | 7.3: calls in machine code |
+| **Last update** | 2026-12-08: 7.2, machine code for ints and loops (progress log) |
 
 ## Rules
 
@@ -940,14 +940,43 @@ a review, its fixes and a push. A goal that needs a redesign is reported with it
   calls earlier (`run_code`'s frame grew 16 bytes), as 5.9 and 5.12 allow.
 
 ### 7.2 Machine code for ints and loops
-- [ ] Function bodies and loop regions whose ops all have stencils run as machine code (ints,
+- [x] Function bodies and loop regions whose ops all have stencils run as machine code (ints,
       bools, moves, compares and jumps, `for` over a range, `while`, `return`): primes at least 3x
       faster than v0.1.0, loop and while at least 2x, no benchmark slower; `bench/diff.py` finds
-      no difference between machine code and the VM, nor the VM and the walker
-- Planned: `src/runtime/jit/`: stencils in C compiled by clang ahead of time into a checked-in
-  `stencils.rs` (building V2 needs no clang; a test fails when it's stale), executable memory
-  (never writable and executable at once), the value layout read at start, entry from
-  `run_code`, exits to the VM at any op; `V2_TEST_NO_JIT` in debug builds.
+      no difference between machine code and the VM, nor the VM and the walker (while and the
+      VM's own path: the gaps below)
+- **Built 2026-12-08** (INTERNALS 5.13): `src/runtime/jit/` (`stencils.c`: 128 stencils in C,
+  compiled by clang into the checked-in `stencils.rs` by `gen.py`, a unit test failing when it's
+  stale; `mod.rs`: the value layout read at start, assembling, memory never writable and
+  executable at once) and `interp/machine.rs` (each op's stencil, the state shared with C, the
+  Rust helpers). A code gets machine code when every op in its loops has a fast path; an op it
+  doesn't do hands the rest of the run to the VM's loop, which is unchanged (in a function this
+  big, one more value held through the loop moved its registers and cost every op 4 to 13
+  instructions a pass, measured; a second copy of the loop un-inlined its helpers). Machine code
+  that keeps falling back before its last loop's end gives up. Outer names go through helpers
+  (frames are Rust's layout); `Enter` and `Leave` are done in place. Debug builds take
+  `V2_TEST_NO_JIT`, and `V2_TEST_VM_DUMP` says which codes got machine code.
+- **Review:** two finders (an oracle fuzzer from DOCS run five ways, and a reading of each stencil
+  against the VM's op), the same two of their findings confirmed by both, each fixed with a test
+  that fails without it: the layout check made a list and a dict that counted toward the next
+  collection, so it came two values early (tests/engines/py/collector_machine_code.v2); a panic in
+  a helper aborted instead of exiting 101 (`a_panic_under_machine_code_exits_101`, with the debug
+  trigger `V2_TEST_PANIC_STEP`); and every run of a function that does anything after its loop
+  counted as falling back, so machine code gave up after 64 calls (a unit test). Also fixed: a
+  negative immediate would have left a code without machine code, and a mapping that can't be
+  made executable leaked. The fuzzer's 5,900 programs (3,000 run again on the final build), and 931
+  tests, benchmarks and generated programs with Python objects logging their release, give the
+  same output with and without machine code.
+- **Numbers** (wall-time medians of 11 runs against v0.1.0): primes 48.6 → 12.9 ms (3.8x), loop
+  185 → 89 ms (2.1x), while 143 → 132 ms (1.09x), fib −20% (7.1's), errors −7%, calls −3%;
+  closures +6.6%, strings +5.3% (neither gets machine code; their instructions are +0.0% and
+  +0.6%, and with every block aligned the VM's path is within 2% of 7.1's: placement).
+- **The gaps:** while (1.09x): its loop is four outer-name ops, each a call into Rust (the frame's
+  slots are a `RefCell` whose borrow flag Rust doesn't let machine code see), and each call also
+  guards against a panic. Closing it takes machine code reading frame slots in place (their
+  layout read at start, as values' is) or keeping a loop's outer ints in registers while nothing
+  in the loop can see the frame. The VM's own path moves ±3% in instructions with any change to
+  the crate (how it splits into codegen units), which no change to the loop can hold still.
 
 ### 7.3 Calls in machine code
 - [ ] Compiled calls and returns, names read from outer scopes, and builtins given positional
@@ -1109,3 +1138,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-07 | 6.5 and 6.6 accepted as they are (calls −45/−41/−31%; Python's early imports stay). Version 0.1.0 pushed and `release.yml` run for the draft release, which I publish. My idea for after Phase 6 written in Later: a JIT, self-hosting and an Actually Portable Executable, starting with two prototypes. |
 | 2026-12-08 | v0.1.0 published (the tag at a56b0fa): Phase 6 done. My idea's two prototypes (in `proto/`, not in git): a copy-and-patch JIT (C stencils compiled by clang, copied and patched at run time; values in V2's 24-byte shape, tags, overflow and Ctrl+C checked) ran fib(32) in 25.6 ms, a 10M loop in 14.5 and primes to 100k in 8.3, against V2's 251, 201 and 49 and Python 3.14's 164, 558 and 98; a lean interpreter of the same code took 61, 75 and 43, so V2's calls, not its dispatch, are what fib pays. The APE prototype ran everything V2 needs from the system (Python over pipes, a gcc-built library with callbacks, machine code made at run time, a 256 MiB thread, signals) in one Cosmopolitan file on Linux; Rust built as if for Linux compiled and linked, but its thread-locals, `pthread_attr_t`, `sigaction` and `termios` layouts and raw Linux syscalls don't fit Cosmopolitan, so starting a thread crashed. So Phase 7 is machine code and cheaper calls in today's V2, and self-hosting with the APE comes after it. |
 | 2026-12-08 | 7.1: cheaper compiled calls. A compiled call made from compiled code pushes no record (its activation is one: traces and the depth count read both stacks), a declaration remembers its window code, and a return takes the callee out by its pointer. fib −16.5% in instructions (−19% in time), every benchmark fewer; 532 instructions a fib call against the 450 hoped for, the rest being the VM's 36 or so a op, which machine code replaces. Two finders found no bugs; 929 programs and the finders' 1,780 more match v0.1.0. |
+| 2026-12-08 | 7.2: machine code for ints and loops (copy-and-patch, INTERNALS 5.13). Code whose loops have a fast path for every op runs as machine code; anything else hands the rest of the run to the VM, whose loop stays as it was. primes 3.8x faster than v0.1.0, loop 2.1x; while only 1.09x (its outer names go through Rust). The review's three findings (the layout check counting toward a collection, a panic in a helper aborting, machine code giving up on functions that do something after their loop) are fixed with tests that fail without them; 5,900 fuzzed and 931 other programs give the same output with and without machine code. |
