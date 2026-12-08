@@ -1,6 +1,8 @@
 /* Calls: closures, the binder, the call stack and methods (INTERNALS 5.5, 5.7, 5.11). */
 #include "v2rt.h"
 
+#include <strings.h>
+
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -151,6 +153,26 @@ static int bind_spec(const char *fname, const Param *ps, int np, V *pos, int n, 
     return 0;
 }
 
+/* A call's one argument, by position or as `encoding:`, is "utf-8" or "utf8" in any case. */
+static int names_utf8(V *pos, int n, V *named, Str *const *names, int nn) {
+    V *only = n == 1 && nn == 0 ? &pos[0] : n == 0 && nn == 1 && !strcmp(names[0]->p, "encoding") ? &named[0] : NULL;
+    if (!only || only->t != T_STR) return 0;
+    Str *s = (Str *)only->o;
+    return (s->len == 5 && !strcasecmp(s->p, "utf-8")) || (s->len == 4 && !strcasecmp(s->p, "utf8"));
+}
+
+/* b.decode("latin-1"), s.encode(encoding: "cp1254"), bytes that aren't UTF-8: V2's own read and
+ * write UTF-8 only, a block any encoding (5.4). The hint of the ArityError or ValueError. */
+static void utf8_only(const char *method, int utf8) {
+    if (!v2_err || (strcmp(v2_err->kind->p, "ArityError") && strcmp(v2_err->kind->p, "ValueError"))) return;
+    if (!strcmp(method, "bytes.decode"))
+        v2_set_hint(utf8 ? "V2's decode() reads UTF-8: write b.decode()"
+                         : "V2's decode() reads UTF-8 only: for another encoding, decode in a block, as in @py(b) { b.decode(\"cp1254\") }");
+    else if (!strcmp(method, "str.encode"))
+        v2_set_hint(utf8 ? "V2's encode() writes UTF-8: write s.encode()"
+                         : "V2's encode() writes UTF-8 only: for another encoding, encode in a block, as in @py(s) { s.encode(\"cp1254\") }");
+}
+
 static void release(V *v, int n) {
     for (int i = 0; i < n; i++) v2_rel(&v[i]);
 }
@@ -162,7 +184,15 @@ static int call_builtin(const Builtin *bi, V *pos, int n, V *named, Str *const *
         release(named, nn);
         return v2_fail_at(site, "ArityError", "%s() takes positional arguments only", bi->name->p);
     }
-    if (bind_spec(bi->name->p, bi->p, bi->np, pos, n, named, names, nn, a)) return v2_raise(site);
+    if (bind_spec(bi->name->p, bi->p, bi->np, pos, n, named, names, nn, a)) {
+        /* `exec(argv, env: …)`, `exec(argv, cwd: …)`: what to do instead (5.10). */
+        const char *g = nn ? names[0]->p : "";
+        if (!strcmp(bi->name->p, "exec") && v2_err && !strcmp(v2_err->kind->p, "ArityError") &&
+            (!strcmp(g, "env") || !strcmp(g, "cwd") || !strcmp(g, "dir") || !strcmp(g, "environment")))
+            v2_set_hint("exec takes argv and input only: for a variable or another folder, start a shell, as in exec([\"sh\", "
+                        "\"-c\", \"cd web && NODE_ENV=production npm run build\"])");
+        return v2_raise(site);
+    }
     int r = bi->f(a, site, out);
     release(a, bi->np);
     return r ? v2_raise(site) : 0;
@@ -414,7 +444,9 @@ int v2_call_method(V *o, V *f, const Method *m, int n, int nn, Str *const *names
     V a[MAX_PARAMS];
     char fname[96];
     snprintf(fname, sizeof fname, "%s.%s", v2_type_name(*o), m->name->p);
+    int utf8 = m->np == 0 && names_utf8(pos, n, named, names, nn);
     if (bind_spec(fname, m->p, m->np, pos, n, named, names, nn, a)) {
+        utf8_only(fname, utf8);
         v2_rel(o);
         return v2_raise(site);
     }

@@ -10652,6 +10652,211 @@ fn run_built(home: &TempHome, program: &str, args: &[&str]) -> (Option<i32>, Str
     (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
+/// A built program's streams as the run's (6.5, 5.10): a failed write to stdout is the print's
+/// IOError, one to stderr too; held output reaches a pipe once 100 ms old while the program
+/// computes; a stop signal ignored when it starts stays ignored.
+#[cfg(target_os = "linux")]
+#[test]
+fn built_programs_keep_the_runs_streams() {
+    let full = || std::fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full");
+    let src = "try {\n    for i in 0..20000 { print(\"line\", i) }\n} catch (e) { print(e.message, stderr: true) }\ntry { print(\"x\", stderr: true) } catch (e) { print(e.type, e.message) }\nprint(\"after\", stderr: true)\n";
+    let (code, _, err, home) = run_with_files(&[("p.v2", src)], &["build", "p.v2"]);
+    assert_eq!(code, Some(0), "{err}");
+    let run = |mut cmd: Command, out: std::fs::File, err: std::fs::File| {
+        cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(out).stderr(err);
+        let mut child = cmd.spawn().unwrap();
+        child.wait().unwrap().code()
+    };
+    // stdout full: the loop's print raises, the message goes to stderr.
+    let (out_b, out_r) = (home.0.join("built.err"), home.0.join("ran.err"));
+    let mut ran = v2_command(&home.0);
+    ran.arg("p.v2");
+    let built_code = run(program_command(&home.0.join("p"), &home.0), full(), std::fs::File::create(&out_b).unwrap());
+    let ran_code = run(ran, full(), std::fs::File::create(&out_r).unwrap());
+    let (b, r) = (std::fs::read_to_string(&out_b).unwrap(), std::fs::read_to_string(&out_r).unwrap());
+    assert_eq!((built_code, b.as_str()), (Some(0), "cannot write to stdout: No space left on device\nx\nafter\n"), "{r}");
+    assert_eq!((built_code, &b), (ran_code, &r));
+    // stderr full: print(stderr: true) raises, caught, said on stdout.
+    let (so_b, so_r) = (home.0.join("built.out"), home.0.join("ran.out"));
+    let mut ran = v2_command(&home.0);
+    ran.arg("p.v2");
+    let built_code = run(program_command(&home.0.join("p"), &home.0), std::fs::File::create(&so_b).unwrap(), full());
+    let ran_code = run(ran, std::fs::File::create(&so_r).unwrap(), full());
+    let (b, r) = (std::fs::read_to_string(&so_b).unwrap(), std::fs::read_to_string(&so_r).unwrap());
+    assert!(b.ends_with("IOError cannot write to stderr: No space left on device\n"), "{b:?}");
+    assert_eq!((built_code, &b), (ran_code, &r));
+    // Held output reaches a pipe while the program computes.
+    let src = "print(\"a\")\nprint(\"b\")\nlet t = time()\nwhile time() - t < 1.5 { }\nprint(\"c\")\n";
+    let (code, _, err, home) = run_with_files(&[("q.v2", src)], &["build", "q.v2"]);
+    assert_eq!(code, Some(0), "{err}");
+    let mut cmd = program_command(&home.0.join("q"), &home.0);
+    cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = cmd.spawn().unwrap();
+    let mut pipe = child.stdout.take().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reader = {
+        let seen = seen.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 256];
+            while let Ok(n) = pipe.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                seen.lock().unwrap().extend_from_slice(&buf[..n]);
+            }
+        })
+    };
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(String::from_utf8_lossy(&seen.lock().unwrap()), "a\nb\n");
+    child.wait().unwrap();
+    reader.join().unwrap();
+    assert_eq!(String::from_utf8_lossy(&seen.lock().unwrap()), "a\nb\nc\n");
+    // SIGINT ignored when the program starts (nohup, a shell's background job) stays ignored.
+    let src = "let t = time()\nwhile time() - t < 1.5 { }\nprint(\"survived\")\n";
+    let (code, _, err, home) = run_with_files(&[("i.v2", src)], &["build", "i.v2"]);
+    assert_eq!(code, Some(0), "{err}");
+    let mut cmd = program_command(Path::new("sh"), &home.0);
+    cmd.args(["-c", "trap '' INT; exec ./i"]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = cmd.spawn().unwrap();
+    let pid = child.id() as libc::pid_t;
+    std::thread::sleep(Duration::from_millis(500));
+    // SAFETY: a signal to the child this test started and hasn't reaped.
+    unsafe { libc::kill(pid, libc::SIGINT) };
+    let o = wait_with_timeout(child, Vec::new(), Duration::from_secs(30)).unwrap();
+    assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned()), (Some(0), "survived\n".to_string()));
+}
+
+/// A built program's standard streams when they start closed or broken (the review of 8.3): a
+/// closed one reads and writes /dev/null, as Rust's runtime makes it, and V2's own report to a
+/// stderr whose reader is gone is no reason to exit 141; Ctrl+C while stdout's reader has
+/// stopped reading ends the run at once, the held output written once.
+#[cfg(target_os = "linux")]
+#[test]
+fn built_programs_take_closed_and_stalled_streams() {
+    use std::os::unix::process::CommandExt;
+    let src = "print(input(\"? \"))\nprint(exec([\"cat\"], \"hello\").stdout, exec([\"cat\"]).code)\nprint([read_file(\"/dev/stdin\")])\nlet x = 1 / 0\n";
+    let (code, _, err, home) = run_with_files(&[("p.v2", src)], &["build", "p.v2"]);
+    assert_eq!(code, Some(0), "{err}");
+    let both = |prepare: &dyn Fn(&mut Command)| {
+        let mut built = program_command(&home.0.join("p"), &home.0);
+        let mut ran = v2_command(&home.0);
+        ran.arg("p.v2");
+        let mut outs = Vec::new();
+        for cmd in [&mut built, &mut ran] {
+            cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            prepare(cmd);
+            let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
+            outs.push((o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned()));
+        }
+        outs
+    };
+    // stdin closed: input() gives null, exec's programs get no input, /dev/stdin reads nothing.
+    let outs = both(&|cmd: &mut Command| {
+        // SAFETY: close() in the child before exec.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::close(0);
+                Ok(())
+            });
+        }
+    });
+    assert_eq!(outs[0].1, "? null\nhello 0\n[\"\"]\n", "{:?}", outs[0]);
+    assert_eq!(outs[0], outs[1]);
+    // stderr a pipe whose reader is gone: the uncaught error's report fails quietly, exit 1.
+    let outs = both(&|cmd: &mut Command| {
+        let mut fds = [0; 2];
+        // SAFETY: a pipe of this process; its read end closed at once.
+        unsafe {
+            libc::pipe(fds.as_mut_ptr());
+            libc::close(fds[0]);
+        }
+        // SAFETY: the write end, owned from here on.
+        cmd.stderr(unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fds[1]) });
+    });
+    assert_eq!((outs[0].0, outs[1].0), (Some(1), Some(1)), "{outs:?}");
+    // Ctrl+C with stdout a pipe nobody reads.
+    let (code, _, err, home) = run_with_files(&[("f.v2", "let i = 0\nwhile true {\n    print(\"line\", i)\n    i += 1\n}\n")], &["build", "f.v2"]);
+    assert_eq!(code, Some(0), "{err}");
+    let mut fds = [0; 2];
+    // SAFETY: a pipe of this test, read only after the program ends.
+    unsafe { libc::pipe(fds.as_mut_ptr()) };
+    let mut cmd = program_command(&home.0.join("f"), &home.0);
+    // SAFETY: the write end, owned by the child's stdout from here on.
+    cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fds[1]) }).stderr(Stdio::null());
+    let mut child = cmd.spawn().unwrap();
+    drop(cmd);
+    std::thread::sleep(Duration::from_millis(800));
+    // SAFETY: a signal to the child this test started and hasn't reaped.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+    let start = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            let _ = child.kill();
+            panic!("still running 5 s after Ctrl+C");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGINT));
+    // SAFETY: the read end, owned from here on.
+    let mut pipe = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fds[0]) };
+    let mut got = Vec::new();
+    pipe.read_to_end(&mut got).unwrap();
+    let text = String::from_utf8_lossy(&got);
+    assert_eq!(text.matches("line 0\n").count(), 1, "{} bytes", got.len());
+}
+
+/// `v2 build` of a link writes the program next to the link, as named (DOCS 15.1; the review of
+/// 8.3); a C compiler out of memory is the machine's limit, not an internal error.
+#[cfg(target_os = "linux")]
+#[test]
+fn build_writes_next_to_the_name_given() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = TempHome::new();
+    std::fs::create_dir_all(home.0.join("real")).unwrap();
+    std::fs::create_dir_all(home.0.join("lnk")).unwrap();
+    std::fs::write(home.0.join("real/main.v2"), "print(\"hi\")\n").unwrap();
+    std::os::unix::fs::symlink("../real/main.v2", home.0.join("lnk/entry.v2")).unwrap();
+    let mut cmd = v2_command(&home.0);
+    cmd.args(["build", "lnk/entry.v2"]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
+    assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned()), (Some(0), "built entry (1 file)\n".to_string()), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(home.0.join("lnk/entry").is_file() && !home.0.join("real/main").exists());
+    // cc, except that prog.c runs it out of memory
+    let fake = home.0.join("fakecc");
+    std::fs::write(&fake, "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = prog.c ] && { echo 'cc1: out of memory allocating 65536 bytes after a total of 1900000000 bytes' >&2; exit 1; }; done\nexec cc \"$@\"\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cmd = v2_command(&home.0);
+    cmd.args(["build", "real/main.v2"]).env("V2_ENGINE_C", &fake).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(1), "{err}");
+    assert!(err.contains("v2: the C compiler ran out of memory on the generated code (1 MB of C): split the script into smaller files"), "{err}");
+}
+
+/// A runtime the C compiler refuses leaves no temp folder in the cache (23.3; a killed build's
+/// are swept a day later).
+#[cfg(target_os = "linux")]
+#[test]
+fn build_leaves_no_temp_folder_when_the_compiler_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = TempHome::new();
+    std::fs::write(home.0.join("p.v2"), "print(1)\n").unwrap();
+    // cc, except for the runtime's value.c
+    let fake = home.0.join("fakecc");
+    std::fs::write(&fake, "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = value.c ] && { echo 'value.c:1:1: error: refused' >&2; exit 1; }; done\nexec cc \"$@\"\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cmd = v2_command(&home.0);
+    cmd.args(["build", "p.v2"]).env("V2_ENGINE_C", &fake).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
+    assert_ne!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let root = home.0.join(".v2").join("cache").join("build");
+    let left: Vec<String> = std::fs::read_dir(&root).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    assert!(left.iter().all(|n| !n.starts_with(".tmp-")), "{left:?}");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn build_makes_a_program_that_does_what_the_script_does() {
@@ -10733,6 +10938,10 @@ fn built_programs_do_what_the_run_does() {
         "try { print(range(-9223372036854775807 - 1, 9223372036854775807)) } catch (e) { print(e.message) }\nlet n = 0\nfor i in range(-1, 9223372036854775807, 9223372036854775807) { n += 1 }\nprint(n)\n",
         // A return abandoned by a finally (its value is kept until another return replaces it).
         "func f() {\n    for i in 0..3 {\n        try { return [i] } finally { continue }\n    }\n    return null\n}\nfunc g() {\n    try {\n        try { return [1, 2, 3] } finally { return [4] }\n    } finally { }\n}\nprint(f(), g())\n",
+        // A NUL in a key, an error's type or error()'s one argument ends no message (the review of 8.3).
+        "let d = {\"a\\0b\": 1}\ntry { let v = d[\"a\\0c\"] } catch (e) { print([e.message, e.hint]) }\ntry { print({\"xy\": 1}[\"x\\0y\"]) } catch (e) { print([e.message, e.hint]) }\ntry { error(\"a\\0b\") } catch (e) { print([e.message]) }\nthrow error(\"Bad\\0Type\", \"m\")\n",
+        // str::trim's whitespace includes U+1680 and U+205F; a NUL ends no number's text.
+        "print(int(\"\\u{1680}7\\u{205f}\"), float(\"\\u{205f}2.5\\u{1680}\"))\ntry { print(float(\"inf\\0x\")) } catch (e) { print([e.message]) }\n",
     ];
     for src in programs {
         let (code, out, err, home) = run_with_files(&[("p.v2", src)], &["build", "p.v2"]);
@@ -10746,6 +10955,18 @@ fn built_programs_do_what_the_run_does() {
     }
     // A call of hundreds of arguments in a recursion: its temporaries on the heap and its values
     // written field by field, so the stack guard trips near 10,000 calls, as the run's does.
+    // args() of bytes that aren't UTF-8: each maximal bad part one U+FFFD, as Rust's lossy text.
+    let (code, _, err, home) = run_with_files(&[("a.v2", "print(args())\n")], &["build", "a.v2"]);
+    assert_eq!(code, Some(0), "{err}");
+    let bad = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"x\xE0\x80y\xF0\x9F\x98z\xC3");
+    let mut built = program_command(&home.0.join("a"), &home.0);
+    built.arg(bad).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut ran = v2_command(&home.0);
+    ran.arg("a.v2").arg(bad).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let built = wait_with_timeout(built.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
+    let ran = wait_with_timeout(ran.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
+    assert_eq!(String::from_utf8_lossy(&built.stdout), "[\"x\u{FFFD}\u{FFFD}y\u{FFFD}z\u{FFFD}\"]\n");
+    assert_eq!(built.stdout, ran.stdout);
     let args = vec!["0"; 1600].join(", ");
     let src = format!("func h(...xs) {{ return len(xs) }}\nfunc f(n) {{\n    if n == 0 {{ return 0 }}\n    if n < 0 {{ return h({args}) }}\n    return f(n - 1) + 1\n}}\nprint(f(9990))\ntry {{ print(f(20000)) }} catch (e) {{ print(e.type, e.message) }}\n");
     let (code, _, err, home) = run_with_files(&[("deep.v2", &src)], &["build", "deep.v2"]);

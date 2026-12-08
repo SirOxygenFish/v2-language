@@ -1,7 +1,8 @@
 //! The Unicode tables of the C runtime (`v2rt/unicode_tables.h`, INTERNALS 23.3): case mappings
 //! as Rust's `to_lowercase`/`to_uppercase` give them, canonical decompositions and combining
-//! classes for did-you-mean's accents (5.9). Written from this Rust's own data by the test
-//! below, so a built program changes case as `v2 FILE` does.
+//! classes for did-you-mean's accents (5.9), compositions for a file hint's names in another
+//! Unicode form (5.10). Written from this Rust's own data by the test below, so a built program
+//! changes case as `v2 FILE` does.
 
 #[cfg(test)]
 pub(crate) fn tables() -> String {
@@ -42,6 +43,23 @@ pub(crate) fn tables() -> String {
     }
     let _ = writeln!(out, "static const uint32_t DECOMP_CHARS[{}] = {{\n    {}\n}};\n", flat.len(), flat.join(", "));
     let _ = writeln!(out, "static const DecompRow DECOMP[{}] = {{\n    {}\n}};\n", rows.len(), rows.join(",\n    "));
+    // Canonical compositions (NFC's), as pairs: the last char of a composite's decomposition
+    // joined to what the rest composes to. Hangul composes by arithmetic, in C.
+    let mut rows = Vec::new();
+    for c in chars() {
+        let d: Vec<char> = c.to_string().nfd().collect();
+        if d.len() < 2 || (0xAC00..=0xD7A3).contains(&(c as u32)) || c.to_string().nfc().ne([c]) {
+            continue;
+        }
+        let first: String = d[..d.len() - 1].iter().collect::<String>().nfc().collect();
+        let a = first.chars().next().filter(|_| first.chars().count() == 1).expect("a composite's first part");
+        let b = d[d.len() - 1];
+        assert_eq!(unicode_normalization::char::compose(a, b), Some(c), "{c:?}");
+        rows.push((a as u32, b as u32, c as u32));
+    }
+    rows.sort();
+    let rows: Vec<String> = rows.iter().map(|(a, b, c)| format!("{{0x{a:x}, 0x{b:x}, 0x{c:x}}}")).collect();
+    let _ = writeln!(out, "static const ComposeRow COMPOSE[{}] = {{\n    {}\n}};\n", rows.len(), rows.join(",\n    "));
     // Combining classes, as ranges of one class.
     let mut ranges: Vec<(u32, u32, u8)> = Vec::new();
     for c in chars() {
@@ -77,7 +95,17 @@ pub(crate) fn tables() -> String {
             add(&mut cased, c as u32);
         }
     }
-    for (name, list) in [("IGNORABLE", &ignorable), ("CASED", &cased)] {
+    // char::is_alphanumeric, for a shell word in a hint (cli::shell_word).
+    let mut alnum: Vec<(u32, u32)> = Vec::new();
+    for c in chars().filter(|c| c.is_alphanumeric()) {
+        add(&mut alnum, c as u32);
+    }
+    // char::is_numeric, for int()'s and float()'s hints (5.10).
+    let mut numeric: Vec<(u32, u32)> = Vec::new();
+    for c in chars().filter(|c| c.is_numeric()) {
+        add(&mut numeric, c as u32);
+    }
+    for (name, list) in [("IGNORABLE", &ignorable), ("CASED", &cased), ("ALNUM", &alnum), ("NUMERIC", &numeric)] {
         let rows: Vec<String> = list.iter().map(|(a, b)| format!("{{0x{a:x}, 0x{b:x}}}")).collect();
         let _ = writeln!(out, "static const RangeRow {name}[{}] = {{\n    {}\n}};\n", rows.len(), rows.join(",\n    "));
     }

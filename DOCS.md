@@ -2554,7 +2554,8 @@ gets `.bin` added, so `v2 build tool` writes `tool.bin`). `./app a b` then does 
 does, on a machine without V2: the same output, the same errors with the same messages and traces,
 the same exit codes. Error messages and traces name the source files as they were when you built
 it, and quote their lines, which the program carries. `script_dir()` is the folder the program is
-in, so files you keep next to it are found the same way.
+in (in an imported file, that folder plus where the file was from the script, `fixtures` or
+`../lib`), so files you keep next to the program, in the same folders, are found the same way.
 
 ```text
 $ v2 build hello.v2

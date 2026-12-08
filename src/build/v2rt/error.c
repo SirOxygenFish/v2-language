@@ -49,6 +49,8 @@ static int vfail(const char *kind, const char *hint, const char *fmt, va_list ap
     return set_err(e);
 }
 
+void v2_set_error(Err *e) { set_err(e); }
+
 int v2_fail(const char *kind, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -403,12 +405,16 @@ void v2_report(Err *e) {
     next_line(&p, end, &ls, &ln);
     if (e->site >= 0) {
         const Site *s = &v2_prog->sites[e->site];
-        v2_buf_fmt(&out, "%s:%d:%d: %s: ", v2_prog->files[s->file].display->p, s->line, s->col, e->kind->p);
+        v2_buf_fmt(&out, "%s:%d:%d: ", v2_prog->files[s->file].display->p, s->line, s->col);
+        v2_buf_add(&out, e->kind->p, e->kind->len);
+        v2_buf_str(&out, ": ");
         v2_buf_add(&out, ls, ln);
         v2_buf_str(&out, "\n");
         v2_buf_str(&out, s->excerpt);
     } else {
-        v2_buf_fmt(&out, "v2: %s: ", e->kind->p);
+        v2_buf_str(&out, "v2: ");
+        v2_buf_add(&out, e->kind->p, e->kind->len);
+        v2_buf_str(&out, ": ");
         v2_buf_add(&out, ls, ln);
         v2_buf_str(&out, "\n");
     }
@@ -418,7 +424,11 @@ void v2_report(Err *e) {
         v2_buf_str(&out, "\n");
     }
     if (e->detail) v2_buf_add(&out, e->detail->p, e->detail->len);
-    if (e->hint) v2_buf_fmt(&out, "  hint: %s\n", e->hint->p);
+    if (e->hint) {
+        v2_buf_str(&out, "  hint: ");
+        v2_buf_add(&out, e->hint->p, e->hint->len);
+        v2_buf_str(&out, "\n");
+    }
     if (e->site >= 0) render_frames(&out, e->trace, e->ntrace, "  ");
     V cause = e->cause;
     for (int k = 0; k < 8 && cause.t == T_ERROR; k++) {
@@ -426,12 +436,14 @@ void v2_report(Err *e) {
         const char *q = c->msg->p, *qe = q + c->msg->len, *cl = "";
         size_t cn = 0;
         next_line(&q, qe, &cl, &cn);
-        v2_buf_fmt(&out, "  caused by: %s: ", c->kind->p);
+        v2_buf_str(&out, "  caused by: ");
+        v2_buf_add(&out, c->kind->p, c->kind->len);
+        v2_buf_str(&out, ": ");
         v2_buf_add(&out, cl, cn);
         v2_buf_str(&out, "\n");
         if (c->site >= 0) render_frames(&out, c->trace, c->ntrace, "    ");
         cause = c->cause;
     }
-    v2_errout(out.p, out.len);
+    v2_report_text(out.p, out.len);
     free(out.p);
 }

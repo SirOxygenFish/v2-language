@@ -18,6 +18,7 @@ use crate::runtime::builtins::BUILTINS;
 use crate::runtime::methods::{MethodDef, BYTES_METHODS, DICT_METHODS, LIST_METHODS, STR_METHODS};
 use crate::runtime::value::Value;
 use crate::syntax::ast::*;
+use crate::runtime::module::Parsed;
 use crate::syntax::span::{FileId, LoadError, SourceMap, Span};
 use crate::syntax::{check, lexer, parser};
 
@@ -35,6 +36,11 @@ const RUNTIME: &[(&str, &str)] = &[
     ("gc.c", include_str!("v2rt/gc.c")),
     ("unicode_tables.h", include_str!("v2rt/unicode_tables.h")),
     ("unicode.c", include_str!("v2rt/unicode.c")),
+    ("io.c", include_str!("v2rt/io.c")),
+    ("json.c", include_str!("v2rt/json.c")),
+    ("files.c", include_str!("v2rt/files.c")),
+    ("exec.c", include_str!("v2rt/exec.c")),
+    ("numbers.c", include_str!("v2rt/numbers.c")),
 ];
 
 /// Past this many temporaries a function keeps them on the heap (`Gen::locals`).
@@ -83,21 +89,28 @@ pub fn build(path: &str, ape: bool, cfg: Rc<crate::config::Config>) -> i32 {
         return 1;
     }
     crate::syntax::resolve::resolve(&mut program);
-    // What a built program can't hold, the first in source order (23.1).
-    if let Some((span, what)) = refused(&program) {
-        let f = sm.file(span.file);
-        stderrln!("{}:{}:{}: v2 build can't build {what}: run the script with v2 {path}", f.display, span.line, span.col);
-        return 1;
+    // The files the import literals name, as a run reads them at startup (6.1 step 2), and what
+    // each import statement finds.
+    let mut parsed = HashMap::new();
+    crate::runtime::module::parse_graph(&mut sm, file, &program, &mut parsed);
+    let (outcomes, order) = import_outcomes(&mut sm, file, &program, &parsed);
+    // What a built program can't hold, the first in source order, the entry file first (23.1).
+    let programs: Vec<&[Stmt]> = std::iter::once(&program[..]).chain(order.iter().filter_map(|p| match parsed.get(p) {
+        Some(Parsed::Ok { program, .. }) => Some(&program[..]),
+        _ => None,
+    })).collect();
+    for prog in &programs {
+        if let Some((span, what)) = refused(prog) {
+            let f = sm.file(span.file);
+            stderrln!("{}:{}:{}: v2 build can't build {what}: run the script with v2 {path}", f.display, span.line, span.col);
+            return 1;
+        }
     }
-    if let Some(span) = first_import(&program) {
-        let f = sm.file(span.file);
-        stderrln!("{}:{}:{}: v2 build doesn't build import yet (ROADMAP 8.3)", f.display, span.line, span.col);
-        return 1;
-    }
-    let mut gen = Gen::new(&sm);
+    let mut gen = Gen::new(&sm, &parsed, &outcomes);
     let c = gen.program(file, &program);
-    let source = sm.file(file).path.clone();
-    let mut out = output_path(&source);
+    let nfiles = gen.files.len();
+    // Next to the script as it was named (a link's own folder, not its target's: DOCS 15.1).
+    let mut out = output_path(Path::new(path));
     // Debug builds: where the test harness wants the program (`V2_TEST_BUILD`, 22.2).
     if cfg!(debug_assertions) {
         if let Some(p) = std::env::var_os("V2_TEST_BUILD_OUT") {
@@ -107,12 +120,18 @@ pub fn build(path: &str, ape: bool, cfg: Rc<crate::config::Config>) -> i32 {
     match compile(&c, &out, cfg) {
         Ok(()) => {
             let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            stdoutln!("built {name} (1 file)");
+            stdoutln!("built {name} ({nfiles} file{})", if nfiles == 1 { "" } else { "s" });
             0
         }
         Err(Failure::NoCompiler(msg)) => {
             stderrln!("v2: {msg}");
             3
+        }
+        // The machine's limit, not V2's mistake: a very big script makes a lot of C (23.2).
+        Err(Failure::Refused(text)) if ["out of memory", "memory exhausted", "Killed signal terminated program", "Cannot allocate memory"].iter().any(|m| text.contains(m)) => {
+            stderr!("{text}");
+            stderrln!("v2: the C compiler ran out of memory on the generated code ({} MB of C): split the script into smaller files, or build it where the compiler has more memory", c.len().div_ceil(1 << 20));
+            1
         }
         Err(Failure::Refused(text)) => {
             stderr!("{text}");
@@ -153,13 +172,14 @@ fn compile(c: &str, out: &Path, cfg: Rc<crate::config::Config>) -> Result<(), Fa
         Err(_) => return Err(Failure::NoCompiler("v2 build needs a C compiler".into())),
     };
     let cc: Vec<OsString> = engine.argv.clone();
-    let flags = ["-O2", "-std=gnu11", "-w"];
+    // Debug builds of v2 make programs that take its test switches (V2_TEST_MAX_READ).
+    let flags: &[&str] = if cfg!(debug_assertions) { &["-O2", "-std=gnu11", "-w", "-DV2_DEBUG"] } else { &["-O2", "-std=gnu11", "-w"] };
     let mut hasher_input = Vec::new();
     for a in &cc {
         hasher_input.extend_from_slice(a.to_string_lossy().as_bytes());
         hasher_input.push(0);
     }
-    for f in flags {
+    for f in flags.iter() {
         hasher_input.extend_from_slice(f.as_bytes());
         hasher_input.push(0);
     }
@@ -176,22 +196,36 @@ fn compile(c: &str, out: &Path, cfg: Rc<crate::config::Config>) -> Result<(), Fa
     let rt_name = format!("rt-{}", &key[..16]);
     let rt = root.join(&rt_name);
     let objects: Vec<String> = RUNTIME.iter().filter(|(n, _)| n.ends_with(".c")).map(|(n, _)| n.replace(".c", ".o")).collect();
+    // Temp folders a killed build left behind, a day old (15.7).
+    super::cache::sweep(&root);
     if !objects.iter().all(|o| rt.join(o).is_file()) {
         let tmp = super::cache::temp_dir(&root, &rt_name).map_err(|e| Failure::Io(format!("cannot make a build folder in {}: {e}", root.display())))?;
-        for (name, text) in RUNTIME {
-            std::fs::write(tmp.join(name), text).map_err(|e| Failure::Io(format!("cannot write {name}: {e}")))?;
-        }
-        for (name, _) in RUNTIME.iter().filter(|(n, _)| n.ends_with(".c")) {
-            let mut argv = cc.clone();
-            argv.extend(flags.iter().map(OsString::from));
-            argv.extend(["-c", name, "-o", &name.replace(".c", ".o")].map(OsString::from));
-            run_cc(&argv, &tmp)?;
+        let built = (|| {
+            for (name, text) in RUNTIME {
+                std::fs::write(tmp.join(name), text).map_err(|e| Failure::Io(format!("cannot write {name}: {e}")))?;
+            }
+            for (name, _) in RUNTIME.iter().filter(|(n, _)| n.ends_with(".c")) {
+                let mut argv = cc.clone();
+                argv.extend(flags.iter().map(OsString::from));
+                argv.extend(["-c", name, "-o", &name.replace(".c", ".o")].map(OsString::from));
+                run_cc(&argv, &tmp)?;
+            }
+            Ok(())
+        })();
+        if let Err(f) = built {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(f);
         }
         super::cache::commit(&root, &tmp, &rt_name, "builtins.o").map_err(|e| Failure::Io(format!("cannot keep the runtime's build: {e}")))?;
     }
     let tmp = super::cache::temp_dir(&root, "prog").map_err(|e| Failure::Io(format!("cannot make a build folder in {}: {e}", root.display())))?;
-    std::fs::write(tmp.join("v2rt.h"), RUNTIME[0].1).map_err(|e| Failure::Io(format!("cannot write v2rt.h: {e}")))?;
-    std::fs::write(tmp.join("prog.c"), c).map_err(|e| Failure::Io(format!("cannot write prog.c: {e}")))?;
+    let written = std::fs::write(tmp.join("v2rt.h"), RUNTIME[0].1)
+        .map_err(|e| Failure::Io(format!("cannot write v2rt.h: {e}")))
+        .and_then(|()| std::fs::write(tmp.join("prog.c"), c).map_err(|e| Failure::Io(format!("cannot write prog.c: {e}"))));
+    if let Err(f) = written {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(f);
+    }
     let mut argv = cc.clone();
     argv.extend(flags.iter().map(OsString::from));
     argv.extend(["prog.c"].map(OsString::from));
@@ -228,6 +262,82 @@ fn run_cc(argv: &[OsString], dir: &Path) -> Result<(), Failure> {
     }
 }
 
+// -- imports (6.4) --------------------------------------------------------------------------------
+
+/// What an `import` statement finds, as a run's `import` finds it (6.4).
+enum Found {
+    /// A file that parsed (or the entry, whose import is circular).
+    Module(PathBuf),
+    /// A file whose parse failed: its ImportError, made once.
+    Failed(PathBuf),
+    /// An ImportError made at the statement each time (a file that isn't there, a link that
+    /// leads nowhere): its message and hint.
+    Error(String, Option<String>),
+}
+
+struct Outcome {
+    found: Found,
+    /// The case note (6.4), printed once per site.
+    note: Option<String>,
+}
+
+/// Every import statement's outcome, by file and offset, and the files parsed in the order a
+/// depth-first walk from the entry meets them.
+fn import_outcomes(sm: &mut SourceMap, entry: FileId, program: &[Stmt], parsed: &HashMap<PathBuf, Parsed>) -> (HashMap<(u32, u32), Outcome>, Vec<PathBuf>) {
+    let mut outcomes = HashMap::new();
+    let mut order: Vec<PathBuf> = Vec::new();
+    let entry_path = sm.file(entry).path.clone();
+    // Each file on the walk, its import sites and the next one to follow.
+    type Walk = (FileId, Vec<(Rc<str>, Span)>, usize);
+    let mut stack: Vec<Walk> = vec![(entry, crate::runtime::module::import_sites(program), 0)];
+    while let Some((importer, sites, next)) = stack.last_mut() {
+        let importer = *importer;
+        let Some((spec, at)) = sites.get(*next).cloned() else {
+            stack.pop();
+            continue;
+        };
+        *next += 1;
+        let outcome = match crate::runtime::module::locate_noted(sm, importer, &spec) {
+            Err((msg, hint)) => Outcome { found: Found::Error(msg, hint), note: None },
+            Ok((path, note)) => {
+                let found = if path == entry_path {
+                    Found::Module(path)
+                } else {
+                    match parsed.get(&path) {
+                        Some(Parsed::Ok { file, program }) => {
+                            if !order.contains(&path) {
+                                order.push(path.clone());
+                                stack.push((*file, crate::runtime::module::import_sites(program), 0));
+                            }
+                            Found::Module(path)
+                        }
+                        Some(Parsed::Failed(_)) => {
+                            if !order.contains(&path) {
+                                order.push(path.clone());
+                            }
+                            Found::Failed(path)
+                        }
+                        // Not read at startup: why it can't be, as the run's import says it.
+                        None => match crate::runtime::module::parse_file(sm, &path) {
+                            Err(e) => {
+                                let (msg, hint) = match e {
+                                    LoadError::Io(m, hint) => (m, hint),
+                                    LoadError::NotUtf8 { message, .. } => (message.into(), None),
+                                };
+                                Found::Error(crate::syntax::span::shown_path(&format!("cannot import '{spec}': {msg}")), hint.map(str::to_string))
+                            }
+                            Ok(_) => Found::Error(format!("cannot import '{spec}': it changed while it was being built"), None),
+                        },
+                    }
+                };
+                Outcome { found, note }
+            }
+        };
+        outcomes.insert((at.file.0, at.lo), outcome);
+    }
+    (outcomes, order)
+}
+
 // -- what a built program can't hold (23.1) ------------------------------------------------------
 
 /// The first block, `@import`, `extern` or call of an engine builtin by name, with what it is.
@@ -256,18 +366,6 @@ fn refused(program: &[Stmt]) -> Option<(Span, String)> {
         _ => {}
     });
     found.into_inner()
-}
-
-fn first_import(program: &[Stmt]) -> Option<Span> {
-    let mut found: Option<Span> = None;
-    walk_stmts(program, &mut |s| {
-        if let StmtKind::Import { .. } = s.kind {
-            if found.is_none_or(|f| s.span.lo < f.lo) {
-                found = Some(s.span);
-            }
-        }
-    }, &mut |_| {});
-    found
 }
 
 fn walk_stmts(stmts: &[Stmt], fs: &mut dyn FnMut(&Stmt), fe: &mut dyn FnMut(&Expr)) {
@@ -494,6 +592,13 @@ struct Fun {
 
 struct Gen<'a> {
     sm: &'a SourceMap,
+    parsed: &'a HashMap<PathBuf, Parsed>,
+    outcomes: &'a HashMap<(u32, u32), Outcome>,
+    module_index: HashMap<PathBuf, usize>,
+    module_queue: Vec<usize>,
+    module_defs: Vec<String>,
+    /// The spec an import of each failed module was written with (its message names it).
+    module_specs: HashMap<usize, String>,
     files: Vec<FileId>,
     file_index: HashMap<FileId, usize>,
     scopes: HashMap<FileId, FileScope>,
@@ -518,7 +623,7 @@ struct Gen<'a> {
 }
 
 impl<'a> Gen<'a> {
-    fn new(sm: &'a SourceMap) -> Gen<'a> {
+    fn new(sm: &'a SourceMap, parsed: &'a HashMap<PathBuf, Parsed>, outcomes: &'a HashMap<(u32, u32), Outcome>) -> Gen<'a> {
         let mut runtime_fns = HashSet::new();
         for (_, text) in RUNTIME {
             for line in text.lines() {
@@ -538,6 +643,12 @@ impl<'a> Gen<'a> {
         }
         Gen {
             sm,
+            parsed,
+            outcomes,
+            module_index: HashMap::new(),
+            module_queue: Vec::new(),
+            module_defs: Vec::new(),
+            module_specs: HashMap::new(),
             files: Vec::new(),
             file_index: HashMap::new(),
             scopes: HashMap::new(),
@@ -742,14 +853,55 @@ impl<'a> Gen<'a> {
     // -- the program -------------------------------------------------------------------------------
 
     fn program(&mut self, file: FileId, program: &'a [Stmt]) -> String {
-        let module = new_frame_for_scope(program);
-        self.scopes.insert(file, FileScope::new(program, module, true));
+        let path = self.sm.file(file).path.clone();
+        self.module_index.insert(path.clone(), 0);
+        self.module_defs.push(String::new());
+        let mut main = self.module(0, file, program, true, &path);
+        // Every function and module reached, compiled.
+        loop {
+            if let Some(d) = self.queue.pop() {
+                self.function(d);
+            } else if let Some(k) = self.module_queue.pop() {
+                let path = self.module_index.iter().find(|(_, &i)| i == k).map(|(p, _)| p.clone()).expect("a module's path");
+                match self.parsed.get(&path) {
+                    Some(Parsed::Ok { file, program }) => {
+                        let code = self.module(k, *file, program, false, &path);
+                        main.push_str(&code);
+                    }
+                    Some(Parsed::Failed(diags)) => {
+                        let code = self.failed_module(k, &path, diags);
+                        main.push_str(&code);
+                    }
+                    None => unreachable!("a module that parsed or failed"),
+                }
+            } else {
+                break;
+            }
+        }
+        self.finish(main)
+    }
+
+    /// The module of `path` (6.4): its index, compiled later from the queue.
+    fn module_of(&mut self, path: &Path) -> usize {
+        if let Some(&k) = self.module_index.get(path) {
+            return k;
+        }
+        let k = self.module_defs.len();
+        self.module_defs.push(String::new());
+        self.module_index.insert(path.to_path_buf(), k);
+        self.module_queue.push(k);
+        k
+    }
+
+    /// A file's top level as `mod<k>`: for an import, its namespace into *ns (6.4).
+    fn module(&mut self, k: usize, file: FileId, program: &'a [Stmt], entry: bool, path: &Path) -> String {
+        let frame = new_frame_for_scope(program);
+        self.scopes.insert(file, FileScope::new(program, frame, entry));
         let fidx = self.file_of(file);
         let layout = crate::syntax::resolve::module_layout(program);
-        // The module's layout lives as long as this function's tables: keep it.
+        // The module's layout lives as long as the tables: kept.
         let layout_sym = self.layout(&layout, Some(fidx));
         std::mem::forget(layout);
-        // The entry module's top level.
         self.f = Fun { scopes: vec!["E0".into()], err: "L_err".into(), ..Fun::default() };
         let funcs: Vec<usize> = program.iter().enumerate().filter(|(_, s)| matches!(s.kind, StmtKind::Func(_))).map(|(i, _)| i).collect();
         self.hoist(funcs.iter().map(|&i| &program[i]));
@@ -757,22 +909,53 @@ impl<'a> Gen<'a> {
             self.stmt(s);
         }
         let body = std::mem::take(&mut self.f);
-        let mut main = String::new();
-        let _ = writeln!(main, "static int module0(void) {{");
-        let _ = writeln!(main, "    Frame *E0 = v2_frame({layout_sym}, v2_builtins);");
-        Self::locals(&mut main, &body);
-        main.push_str(&body.code);
-        let _ = writeln!(main, "L_ret:;");
-        Self::cleanup(&mut main, &body);
-        let _ = writeln!(main, "    return 0;");
-        let _ = writeln!(main, "L_err:;");
-        Self::cleanup(&mut main, &body);
-        let _ = writeln!(main, "    return 1;\n}}\n");
-        // Every function reached, compiled.
-        while let Some(d) = self.queue.pop() {
-            self.function(d);
+        let mut out = String::new();
+        let _ = writeln!(out, "static int mod{k}(V *ns) {{");
+        let _ = writeln!(out, "    Frame *E0 = v2_frame({layout_sym}, v2_builtins);");
+        Self::locals(&mut out, &body);
+        out.push_str(&body.code);
+        let _ = writeln!(out, "L_ret:;");
+        let _ = writeln!(out, "    if (ns) {{ *ns = v2_namespace(E0); v2_leave(E0); }}");
+        let _ = writeln!(out, "    return 0;");
+        let _ = writeln!(out, "L_err:;");
+        Self::cleanup(&mut out, &body);
+        let _ = writeln!(out, "    if (ns) v2_leave(E0);");
+        let _ = writeln!(out, "    return 1;\n}}\n");
+        let shown = self.s(&crate::runtime::module::shown(path));
+        let _ = writeln!(self.decls, "static int mod{k}(V *ns);");
+        self.module_defs[k] = format!("{{mod{k}, {shown}, 0}}");
+        out
+    }
+
+    /// A file that didn't parse: its ImportError, as a run makes it (6.4), made once.
+    fn failed_module(&mut self, k: usize, path: &Path, diags: &[crate::runtime::module::ModuleDiag]) -> String {
+        let spec = self.module_specs.get(&k).cloned().unwrap_or_default();
+        let d = &diags[0];
+        let msg = format!("cannot import '{}': {}:{}:{}: SyntaxError: {}", crate::syntax::span::shown_path(&spec), d.display, d.line, d.col, d.message);
+        let mut out = String::new();
+        let _ = writeln!(out, "static int mod{k}(V *ns) {{\n    (void)ns;");
+        let _ = writeln!(out, "    List *l = v2_list_new({});", diags.len());
+        for d in diags {
+            let _ = writeln!(out, "    {{ Dict *d = v2_dict_new();");
+            let _ = writeln!(out, "      v2_dict_set(d, v2_str_cstr(\"file\"), v2_str(v2_str_new({}, {})));", c_string(d.display.as_bytes()), d.display.len());
+            let _ = writeln!(out, "      v2_dict_set(d, v2_str_cstr(\"line\"), v2_int({}));", d.line);
+            let _ = writeln!(out, "      v2_dict_set(d, v2_str_cstr(\"col\"), v2_int({}));", d.col);
+            let _ = writeln!(out, "      v2_dict_set(d, v2_str_cstr(\"message\"), v2_str(v2_str_new({}, {})));", c_string(d.message.as_bytes()), d.message.len());
+            let _ = writeln!(out, "      v2_list_push(l, v2_obj(T_DICT, d)); }}");
         }
-        self.finish(main)
+        let _ = writeln!(out, "    Err *e = v2_error_new(v2_str_cstr(\"ImportError\"), v2_str_new({}, {}), v2_obj(T_LIST, l));", c_string(msg.as_bytes()), msg.len());
+        if !d.excerpt.is_empty() {
+            let detail = format!("  in {}:\n{}", d.display, d.excerpt);
+            let _ = writeln!(out, "    e->detail = v2_str_new({}, {});", c_string(detail.as_bytes()), detail.len());
+        }
+        if let Some(h) = &d.hint {
+            let _ = writeln!(out, "    e->hint = v2_str_new({}, {});", c_string(h.as_bytes()), h.len());
+        }
+        let _ = writeln!(out, "    v2_set_error(e);\n    return 1;\n}}\n");
+        let shown = self.s(&crate::runtime::module::shown(path));
+        let _ = writeln!(self.decls, "static int mod{k}(V *ns);");
+        self.module_defs[k] = format!("{{mod{k}, {shown}, 1}}");
+        out
     }
 
     fn locals(out: &mut String, f: &Fun) {
@@ -936,7 +1119,9 @@ impl<'a> Gen<'a> {
             let tops: Vec<(Rc<str>, u32, &'static str)> = self.scopes.get(id).map(FileScope::top_names).unwrap_or_default();
             let entries: Vec<String> = tops.iter().map(|(n, line, how)| format!("{{{}, {line}, \"{how}\"}}", self.s(n))).collect();
             let _ = writeln!(file_tables, "static const Top TOP{k}[] = {{{}}};", if entries.is_empty() { "{0}".into() } else { entries.join(", ") });
-            finfos.push(format!("{{{display}, NULL, {}, TOP{k}}}", entries.len()));
+            let rel = relative_dir(&self.sm.file(self.files[0]).path, &self.sm.file(*id).path);
+            let dir = self.s(&rel);
+            finfos.push(format!("{{{display}, {dir}, {}, TOP{k}}}", entries.len()));
         }
         let mut protos: Vec<String> = protos.into_iter().collect();
         protos.sort();
@@ -959,15 +1144,17 @@ impl<'a> Gen<'a> {
         out.push_str(&self.bodies);
         out.push_str(&main);
         let m = |k: usize| format!("{{{}, MT{k}}}", mtables[k]);
+        let _ = writeln!(out, "static const ModuleDef MODULES[] = {{{}}};", self.module_defs.join(", "));
         let _ = writeln!(
             out,
-            "static const Program PROGRAM = {{{}, FILES, SITES, NAMES, HINTS, {}, BUILTINS_, &BL, {}, {}, {}, {}, module0}};",
+            "static const Program PROGRAM = {{{}, FILES, SITES, NAMES, HINTS, {}, BUILTINS_, &BL, {}, {}, {}, {}, {}, MODULES}};",
             self.files.len(),
             bnames.len(),
             m(0),
             m(1),
             m(2),
-            m(3)
+            m(3),
+            self.module_defs.len()
         );
         out.push_str("int main(int argc, char **argv) { return v2_main(argc, argv, &PROGRAM); }\n");
         out
@@ -1151,7 +1338,31 @@ impl<'a> Gen<'a> {
             }
             StmtKind::Try { body, catch, finally } => self.try_stmt(body, catch.as_ref(), finally.as_ref()),
             StmtKind::Func(_) => {}
-            StmtKind::Import { .. } | StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Block(_) => {
+            StmtKind::Import { path, alias } => {
+                let site = self.site(s.span);
+                let outcome = self.outcomes.get(&(s.span.file.0, s.span.lo)).expect("every import's outcome");
+                if let Some(note) = &outcome.note {
+                    self.line(format!("v2_note_once({site}, {});", c_string(note.as_bytes())));
+                }
+                match &outcome.found {
+                    Found::Error(msg, hint) => {
+                        let hint = hint.as_ref().map_or("NULL".to_string(), |h| c_string(h.as_bytes()));
+                        let fail = self.fail();
+                        self.line(format!("v2_fail_hint(\"ImportError\", {hint}, \"%s\", {}); v2_raise({site}); {fail};", c_string(msg.as_bytes())));
+                    }
+                    Found::Module(p) | Found::Failed(p) => {
+                        let k = self.module_of(p);
+                        if matches!(outcome.found, Found::Failed(_)) {
+                            self.module_specs.entry(k).or_insert_with(|| path.to_string());
+                        }
+                        let r = self.alloc();
+                        self.check(format!("v2_import({k}, {site}, &t[{r}])"));
+                        let env = self.env();
+                        self.line(format!("v2_decl({env}, {}, &t[{r}], 0);", alias.slot));
+                    }
+                }
+            }
+            StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Block(_) => {
                 unreachable!("refused before code is made (23.1)")
             }
         }
@@ -1842,6 +2053,18 @@ impl<'a> Gen<'a> {
         let names = self.name_array(names);
         (list, named, names)
     }
+}
+
+/// `file`'s folder relative to `entry`'s, as a built program's `script_dir()` adds it to its own
+/// folder (`""`, `fixtures`, `../lib`; DOCS 15.1).
+fn relative_dir(entry: &Path, file: &Path) -> String {
+    use std::path::Component;
+    let parts = |p: &Path| -> Vec<String> { p.parent().map(|d| d.components().filter(|c| matches!(c, Component::Normal(_))).map(|c| c.as_os_str().to_string_lossy().into_owned()).collect()).unwrap_or_default() };
+    let (a, b) = (parts(entry), parts(file));
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut out: Vec<String> = std::iter::repeat_n("..".to_string(), a.len() - common).collect();
+    out.extend(b[common..].iter().cloned());
+    out.join("/")
 }
 
 /// A frame for a file's `FileScope` at build time: it only answers questions about names.

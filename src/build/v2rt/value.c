@@ -495,8 +495,9 @@ Str *v2_buf_take(Buf *b) {
 /* -- floats as Rust's {:?} prints them (5.10) -------------------------------------------------- */
 
 /* The shortest digits that read back as x (x > 0, finite), and the exponent e with
- * x = 0.DIGITS * 10^e. */
-static int shortest(double x, char *digits, int *e10) {
+ * x = 0.DIGITS * 10^e. Exactly halfway between two such forms, Rust's {:?} rounds away from
+ * zero and serde_json's writer (json_stringify) to even: `even` picks the second. */
+int v2_shortest(double x, char *digits, int *e10, int even) {
     char buf[64];
     for (int p = 1; p <= 17; p++) {
         snprintf(buf, sizeof buf, "%.*e", p - 1, x);
@@ -530,7 +531,7 @@ static int shortest(double x, char *digits, int *e10) {
                 }
             }
         }
-        if (ok) {
+        if (ok && !even) {
             /* Exactly halfway between two forms of p digits (printf rounds the tie to even):
              * Rust's shortest form rounds it away from zero, as long as that reads back too. */
             static char exact[1100];
@@ -566,6 +567,8 @@ static int shortest(double x, char *digits, int *e10) {
                 else snprintf(cand, sizeof cand, "%c.%.*se%d", t[0], p - 1, t + 1, ex);
                 if (strtod(cand, NULL) == x) memcpy(buf, cand, strlen(cand) + 1);
             }
+        }
+        if (ok) {
             char *e = strchr(buf, 'e');
             int n = 0;
             for (char *q = buf; q < e; q++)
@@ -606,7 +609,7 @@ void v2_float_text(Buf *b, double x) {
     }
     char d[32];
     int e;
-    int n = shortest(x, d, &e);
+    int n = v2_shortest(x, d, &e, 0);
     if (x >= 1e-4 && x < 1e16) {
         if (e <= 0) {
             v2_buf_str(b, "0.");

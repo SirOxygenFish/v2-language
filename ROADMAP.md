@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phases 2-7 are done; v0.1.0 is out (Linux), v0.2.0 (Phase 7's machine code) is a draft for me to publish |
-| **Next task** | 8.3: builtins, methods and modules in built programs |
-| **Last update** | 2026-12-08: 8.2 done, `v2 build`'s core (progress log) |
+| **Next task** | 8.4: `v2 build --ape` with Cosmopolitan's `cosmocc` |
+| **Last update** | 2026-12-08: 8.3 done, every builtin but the engine ones in built programs (progress log) |
 
 ## Rules
 
@@ -1130,7 +1130,7 @@ Every milestone starts with its DOCS and INTERNALS text and ends with a review a
       errors build and print the same as `v2`
 
 ### 8.3 Builtins, methods and modules
-- [ ] Every builtin but the engine ones, every method, `import "x.v2"`, f-strings, JSON, files,
+- [x] Every builtin but the engine ones, every method, `import "x.v2"`, f-strings, JSON, files,
       `input` and `exec`: every test without blocks gives the same output, errors and exit code
       built as run
 
@@ -1141,7 +1141,9 @@ Every milestone starts with its DOCS and INTERNALS text and ends with a review a
 ### 8.5 Phase close
 - [ ] Speed: the generated code reads ints and floats in place and keeps frames in C variables, so
       a built program runs the benchmarks at least as fast as `v2 app.v2` with its machine code
-      (8.2's first version is 1-16x slower on arithmetic loops, faster on closures and dicts)
+      (8.2's first version is 1-16x slower on arithmetic loops, faster on closures and dicts);
+      and smaller: 8.3's C is about 44 times the script's size, and gcc needs about 2 GB for an
+      8,000-line script (its common paths as runtime calls instead)
 - [ ] DOCS' example and `llms.txt`; numbers (build time, size, speed against `v2 app.v2`); every
       test without blocks passes built in CI; CI green
 
@@ -1298,3 +1300,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-08 | After Phase 7 I chose a compiler first (`v2 build`: V2 compiled to C, one file; its design list to me before code) over the whole self-hosting design, which would rewrite V2's 58,000 lines of Rust in V2, and OK'd v0.2.0: the version bumped in a `[release]` commit, the draft release for me to publish. |
 | 2026-12-08 | Phase 8 planned with my OK: `v2 build` (native by default, `--ape` with cosmocc), plain V2 first, a built program doing what `v2` does, the compiler in Rust following the walker, a new C runtime; 8.1 design, 8.2 core, 8.3 builtins and modules, 8.4 APE, 8.5 close. v0.2.0's draft is up (release.yml green), for me to publish. |
 | 2026-12-08 | 8.2: `v2 build` makes a native program of plain V2 (`src/build/program.rs` writes C from the resolved syntax tree as the walker runs it; `src/build/v2rt/`, a C runtime of about 5,300 lines plus generated Unicode tables, compiled once per compiler into `~/.v2/cache/build/rt-<key>`). Source excerpts, null hints, NameError texts and parameter lists are made at build time from the interpreter's own code and tables. A `finally` is compiled once with a dispatch (each way out compiling it again grew as 3^depth); cycles go to a trial-deletion collector (2,000,000 closure cycles: 12 MB, the interpreter 444 MB). `V2_TEST_BUILD=1` builds every test: 134 of the 171 without blocks pass, the rest need 8.3's builtins. Review: two finders (3,780 differential programs; sanitizer builds), 13 fixes with tests and swap-out proofs: the collector freed garbage another garbage object still read, removed dict keys filled the index until a lookup never ended, the value of a return a finally abandoned leaked, a NUL cut runtime messages short, float ties and Greek final sigma went Rust's other way, `range()`'s count overflowed, big frames overflowed the stack below the guard. Two were the interpreter's own: the VM ran `range(MIN, MAX)` zero times, and `for x in MIN` panicked in its hint. Built programs are slower than v2's machine code on arithmetic loops (fib 363 ms against 98): 8.5's speed box. |
+| 2026-12-08 | 8.3: built programs have every builtin but `define_engine` and `engine_available`, `import "x.v2"` (one C function per file, `script_dir()` of an imported file its folder relative to the script's) and every hint the run gives. New runtime files: `io.c` (input, echo off, Ctrl+Z), `json.c` (serde_json's parser step by step, as its messages and positions are what a program sees, and its float writer: ties to even, `1e+16`), `files.c` (the six file builtins with their Linux messages and hints, Rust's `Path` reading of a path), `exec.c` (PATH lookup, a session of its own, threads draining its pipes, the tree killed at the end), `numbers.c` (`int()`'s and `float()`'s hints); Unicode tables gained compositions, alphanumerics and numerics; stdout got a flusher thread (held output out once 100 ms old) and a failed write is the print's IOError. Porting found 8.2 bugs, fixed: lossy UTF-8 of `args()`/`getenv()` (Rust's maximal parts), `trim` without U+1680 and U+205F, `float("inf\0x")` read as inf, a failed stderr write not raised, stop signals ignored at start no longer ignored, temp folders left in the build cache. Checked against `v2 FILE`: 3,337 JSON texts, 20,111 stringify lines, 374 file and 57 `exec` cases, 8,088 number-hint lines, all the same; every test without blocks passes built (170; 456 hold blocks, `extern` or engine builtins, or are Windows'). Review: two finders (I/O; JSON, modules, hints and the core), each finding reproduced and fixed with a test that fails without it: Ctrl+C while stdout's reader stopped reading hung, then wrote the output twice (the handler now takes the output lock, writes for at most 500 ms, and kills `exec`'s session too); closed standard streams (opened on /dev/null at start, as Rust's runtime does); V2's own report to a broken stderr exited 141; three messages cut at a NUL; a linked script's program went next to the link's target; a C compiler out of memory was called an internal error. One finder's command was refused (killing leftover processes found by name); I checked Ctrl+C during `exec` myself: nothing left in its session. Left for 8.5: the generated C is about 44 times the script, and gcc needs about 2 GB for an 8,000-line script |

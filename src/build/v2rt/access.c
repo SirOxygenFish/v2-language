@@ -258,7 +258,7 @@ static int do_index(V o, V k, V *out) {
         V *v = v2_dict_get((Dict *)o.o, key->p, key->len);
         if (!v) {
             key_error(key->p, key->len, (Dict *)o.o);
-            if (!strstr(v2_err->msg->p, "did you mean"))
+            if (!memmem(v2_err->msg->p, v2_err->msg->len, "did you mean", 12))
                 v2_set_hint("when a key may be missing, read it with d.get(k, default), as in counts[w] = counts.get(w, 0) + 1, or test it first with k in d");
             return 1;
         }

@@ -189,6 +189,12 @@ typedef struct NameSite {
     const char *habit;  /* Python's or JavaScript's name for what V2 spells otherwise, or NULL */
 } NameSite;
 
+typedef struct ModuleDef {
+    int (*run)(V *ns); /* the file's top level; ns: its namespace, or NULL for the entry */
+    Str *shown;        /* the path a circular import's message shows */
+    int failed;        /* run only makes the error: the file didn't parse (6.4) */
+} ModuleDef;
+
 typedef struct Program {
     int nfiles;
     const FileInfo *files;
@@ -199,7 +205,8 @@ typedef struct Program {
     const Builtin *builtins;
     const Layout *builtin_layout;
     MTable str_m, bytes_m, list_m, dict_m;
-    int (*entry)(void);
+    int nmodules;
+    const ModuleDef *modules; /* 0 is the entry */
 } Program;
 
 /* -- the runtime's state ------------------------------------------------------------------------ */
@@ -312,6 +319,7 @@ void v2_buf_fmt(Buf *b, const char *fmt, ...);
 Str *v2_buf_take(Buf *b);
 
 void v2_float_text(Buf *b, double x);
+int v2_shortest(double x, char *digits, int *e10, int even);
 void v2_quoted(Buf *b, const char *s, size_t n);
 int v2_repr(Buf *b, V v, int depth, int site); /* str() of a value inside a container; borrows */
 int v2_str_of(V *v, int site, V *out);         /* str(v) */
@@ -416,6 +424,10 @@ int v2_call_lists(V *callee, V *args, V *named, Str *const *names, int site, V *
 int v2_spread(V *list, V *x, int site);                              /* `...x` onto an argument list */
 int v2_hidden_builtin(V *f, int name, int site);
 int v2_comma_candidate(V f, int nargs);
+int v2_import(int k, int site, V *out);          /* import "x.v2" as m (6.4) */
+V v2_namespace(Frame *f);                        /* a module's names, those not starting with _ */
+void v2_note_once(int site, const char *text);   /* a note on stderr, once per site */
+void v2_set_error(Err *e);                       /* takes e as the error being raised */
 void v2_comma_hint(int h);
 int v2_enter(Str *name, int site);
 static inline void v2_end_call(void) { v2_ncalls--; }
@@ -462,10 +474,16 @@ void v2_fstr_lit(V *s, Str *lit);
 
 /* -- output, builtins (builtins.c) ------------------------------------------------------------- */
 
-void v2_out(const char *p, size_t n);
+int v2_out(const char *p, size_t n); /* 1: an IOError (a reader that went away ends the run) */
+int v2_out_now(const char *p, size_t n); /* written at once, what is held first */
 int v2_out_flush(void);
-void v2_errout(const char *p, size_t n);
+int v2_errout(const char *p, size_t n); /* 0, or the errno of a failed write (EPIPE ends the run) */
+int v2_write_all(int fd, const char *p, size_t n);
+Str *v2_lossy(const char *s, size_t n);   /* as Rust's String::from_utf8_lossy */
+void v2_shown_path(Buf *b, const char *p, size_t n); /* a path as messages show it (2.1) */
+Str *v2_script_dir_of(int site);
 void v2_start_line(void);
+void v2_report_text(const char *p, size_t n); /* V2's own stderr text: errors ignored */
 int v2_main(int argc, char **argv, const Program *p);
 _Noreturn void v2_exit(int code);
 

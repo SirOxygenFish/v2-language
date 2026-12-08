@@ -14,6 +14,10 @@ typedef struct DecompRow {
     uint32_t cp, at, n;
 } DecompRow;
 
+typedef struct ComposeRow {
+    uint32_t a, b, c;
+} ComposeRow;
+
 typedef struct CccRow {
     uint32_t lo, hi;
     uint8_t k;
@@ -197,4 +201,58 @@ uint32_t *v2_nfd(const char *s, size_t len, size_t *n) {
     if (!out.p) out.p = v2_alloc(sizeof(uint32_t));
     *n = out.n;
     return out.p;
+}
+
+static uint32_t compose(uint32_t a, uint32_t b) {
+    /* Hangul: L + V, and LV + T. */
+    if (a >= 0x1100 && a < 0x1113 && b >= 0x1161 && b < 0x1176) return 0xAC00 + ((a - 0x1100) * 21 + (b - 0x1161)) * 28;
+    if (a >= 0xAC00 && a <= 0xD7A3 && (a - 0xAC00) % 28 == 0 && b > 0x11A7 && b < 0x11C3) return a + (b - 0x11A7);
+    size_t lo = 0, hi = LEN(COMPOSE);
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (COMPOSE[mid].a < a || (COMPOSE[mid].a == a && COMPOSE[mid].b < b)) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < LEN(COMPOSE) && COMPOSE[lo].a == a && COMPOSE[lo].b == b ? COMPOSE[lo].c : 0;
+}
+
+/* The NFC form of s as code points (Unicode's canonical composition of the NFD form); *n set. */
+uint32_t *v2_nfc(const char *s, size_t len, size_t *n) {
+    size_t m;
+    uint32_t *p = v2_nfd(s, len, &m);
+    if (!m) {
+        *n = 0;
+        return p;
+    }
+    size_t starter = 0, out = 1;
+    int starter_ok = ccc(p[0]) == 0, last = starter_ok ? 0 : 256;
+    for (size_t k = 1; k < m; k++) {
+        uint32_t c = p[k];
+        int kc = ccc(c);
+        uint32_t joined = starter_ok && (last < kc || (last == 0 && out == starter + 1)) ? compose(p[starter], c) : 0;
+        if (joined) {
+            p[starter] = joined;
+            continue;
+        }
+        if (kc == 0) {
+            starter = out;
+            starter_ok = 1;
+        }
+        last = kc;
+        p[out++] = c;
+    }
+    *n = out;
+    return p;
+}
+
+/* char::is_alphanumeric. */
+int v2_alnum(uint32_t c) {
+    if (c < 0x80) return (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z');
+    return in_ranges(ALNUM, LEN(ALNUM), c);
+}
+
+/* char::is_numeric. */
+int v2_numeric(uint32_t c) {
+    if (c < 0x80) return c >= '0' && c <= '9';
+    return in_ranges(NUMERIC, LEN(NUMERIC), c);
 }

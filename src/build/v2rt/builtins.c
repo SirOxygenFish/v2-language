@@ -2,7 +2,9 @@
 #include "v2rt.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -16,12 +18,16 @@ const Program *v2_prog;
 /* -- output (5.10) ------------------------------------------------------------------------------ */
 
 #define OUT_CAP 65536
-static char out_buf[OUT_CAP];
-static size_t out_len;
-static int out_tty = -1;
+/* What the program printed and V2 holds: written when stdout is a terminal, past OUT_CAP, once
+ * 100 ms old (by the flusher thread, so a line printed before a long computation reaches a file
+ * or a pipe while it runs), and at the end. The flusher writes under the same lock. */
+static pthread_mutex_t out_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t out_cv = PTHREAD_COND_INITIALIZER;
+static char *out_buf;
+static size_t out_len, out_cap;
+static int out_tty = -1, flusher_up, flusher_wake;
 static double last_flush;
-static unsigned char last_byte, last_err_byte;
-static int out_lost; /* an errno that lost output, reported at the end */
+static volatile unsigned char last_byte, last_err_byte;
 
 static double now(void) {
     struct timespec ts;
@@ -30,51 +36,165 @@ static double now(void) {
 }
 
 /* Rust ignores SIGPIPE: a reader that went away ends the run with 141 (6.5). */
-_Noreturn static void broken_pipe(void) { _exit(141); }
+_Noreturn static void broken_pipe(void) {
+    extern volatile pid_t v2_exec_group;
+    pid_t g = v2_exec_group;
+    if (g > 0 && kill(-g, SIGKILL) == -1) kill(g, SIGKILL);
+    _exit(141);
+}
 
-static int write_all(int fd, const char *p, size_t n) {
+int v2_write_all(int fd, const char *p, size_t n) {
     while (n) {
         ssize_t w = write(fd, p, n);
         if (w < 0) {
             if (errno == EINTR) continue;
             return errno;
         }
+        if (w == 0) return EIO;
         p += w;
         n -= (size_t)w;
     }
     return 0;
 }
 
-int v2_out_flush(void) {
-    if (!out_len) return 0;
-    int e = write_all(1, out_buf, out_len);
-    last_byte = (unsigned char)out_buf[out_len - 1];
-    out_len = 0;
-    last_flush = now();
-    if (e == EPIPE) broken_pipe();
-    if (e && e != EBADF && !out_lost) out_lost = e;
-    return 0;
-}
-
-void v2_out(const char *p, size_t n) {
-    if (out_tty < 0) out_tty = isatty(1);
-    while (n) {
-        size_t room = OUT_CAP - out_len, k = n < room ? n : room;
-        memcpy(out_buf + out_len, p, k);
-        out_len += k;
-        p += k;
-        n -= k;
-        if (out_len == OUT_CAP) v2_out_flush();
+/* Write what is held, keeping what stdout didn't take; the lock is held. A closed stdout takes
+ * everything, as Rust's does. */
+static int drain_locked(void) {
+    size_t done = 0;
+    int e = 0;
+    while (done < out_len) {
+        ssize_t w = write(1, out_buf + done, out_len - done);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            e = errno;
+            break;
+        }
+        if (w == 0) {
+            e = EIO;
+            break;
+        }
+        done += (size_t)w;
     }
-    if (out_tty || now() - last_flush >= 0.1) v2_out_flush();
+    if (e == EBADF) {
+        e = 0;
+        done = out_len;
+    }
+    if (done) last_byte = (unsigned char)out_buf[done - 1];
+    memmove(out_buf, out_buf + done, out_len - done);
+    out_len -= done;
+    return e;
 }
 
-void v2_errout(const char *p, size_t n) {
-    v2_out_flush();
-    if (!n) return;
-    int e = write_all(2, p, n);
+static void *flusher(void *arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&out_mu);
+        while (!flusher_wake) pthread_cond_wait(&out_cv, &out_mu);
+        flusher_wake = 0;
+        pthread_mutex_unlock(&out_mu);
+        struct timespec ts = {0, 100 * 1000 * 1000};
+        while (nanosleep(&ts, &ts) && errno == EINTR) {
+        }
+        pthread_mutex_lock(&out_mu);
+        /* a failed write leaves the bytes for the next write, which reports it */
+        if (out_len) drain_locked();
+        pthread_mutex_unlock(&out_mu);
+    }
+    return NULL;
+}
+
+/* A thread that never takes the stop signals: only the program's thread does (6.5). */
+static int helper_thread(void *(*f)(void *)) {
+    sigset_t set, old;
+    sigemptyset(&set);
+    sigaddset(&set, SIGINT);
+    sigaddset(&set, SIGTERM);
+    sigaddset(&set, SIGHUP);
+    sigaddset(&set, SIGQUIT);
+    pthread_sigmask(SIG_BLOCK, &set, &old);
+    pthread_t t;
+    int r = pthread_create(&t, NULL, f, NULL);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    if (!r) pthread_detach(t);
+    return r == 0;
+}
+
+/* A failed write's IOError; what it couldn't write goes with it (6.5). */
+static int out_raise(int e) {
+    if (!e) return 0;
     if (e == EPIPE) broken_pipe();
+    pthread_mutex_lock(&out_mu);
+    out_len = 0;
+    pthread_mutex_unlock(&out_mu);
+    return v2_fail("IOError", "cannot write to stdout: %s", strerror(e));
+}
+
+int v2_out(const char *p, size_t n) {
+    if (out_tty < 0) out_tty = isatty(1);
+    pthread_mutex_lock(&out_mu);
+    if (out_len + n + 1 > out_cap) {
+        size_t cap = out_cap ? out_cap : OUT_CAP;
+        while (cap < out_len + n + 1) cap *= 2;
+        out_buf = v2_realloc(out_buf, cap);
+        out_cap = cap;
+    }
+    memcpy(out_buf + out_len, p, n);
+    out_len += n;
+    if (!out_tty && out_len < OUT_CAP && now() - last_flush < 0.1) {
+        if (!flusher_up) flusher_up = helper_thread(flusher) ? 1 : -1;
+        flusher_wake = 1;
+        pthread_cond_signal(&out_cv);
+        pthread_mutex_unlock(&out_mu);
+        return 0;
+    }
+    int e = drain_locked();
+    last_flush = now();
+    pthread_mutex_unlock(&out_mu);
+    return out_raise(e);
+}
+
+/* p, and what is held before it, written now: input()'s prompt. */
+int v2_out_now(const char *p, size_t n) {
+    pthread_mutex_lock(&out_mu);
+    if (out_len + n + 1 > out_cap) {
+        size_t cap = out_cap ? out_cap : OUT_CAP;
+        while (cap < out_len + n + 1) cap *= 2;
+        out_buf = v2_realloc(out_buf, cap);
+        out_cap = cap;
+    }
+    memcpy(out_buf + out_len, p, n);
+    out_len += n;
+    int e = drain_locked();
+    last_flush = now();
+    pthread_mutex_unlock(&out_mu);
+    return out_raise(e);
+}
+
+/* Write what is held: 0, or the errno (it stays held). */
+static int out_flush(void) {
+    pthread_mutex_lock(&out_mu);
+    int e = out_len ? drain_locked() : 0;
+    last_flush = now();
+    pthread_mutex_unlock(&out_mu);
+    return e;
+}
+
+/* A flush on the way (before input, a program, stderr text): a reader that went away stops the
+ * run, as at a print; another failure waits for the next write or the end of the run. */
+int v2_out_flush(void) {
+    int e = out_flush();
+    if (e == EPIPE) broken_pipe();
+    return e;
+}
+
+int v2_errout(const char *p, size_t n) {
+    v2_out_flush();
+    if (!n) return 0;
+    int e = v2_write_all(2, p, n);
+    if (e == EPIPE) broken_pipe();
+    if (e) return e;
     last_byte = last_err_byte = (unsigned char)p[n - 1];
+    return 0;
 }
 
 static int same_stream(void) {
@@ -82,67 +202,193 @@ static int same_stream(void) {
     return fstat(1, &a) == 0 && fstat(2, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 
+/* V2's own text for stderr (a report, a note): a write that fails is ignored, as v2's stderr!
+ * ignores it; only the program's own stderr text ends the run when its reader went away. */
+void v2_report_text(const char *p, size_t n) {
+    if (!n) return;
+    v2_write_all(2, p, n);
+    last_byte = last_err_byte = (unsigned char)p[n - 1];
+}
+
 /* Before a report of V2's own: a line break when the program left its line unfinished (2.4). */
 void v2_start_line(void) {
-    v2_out_flush();
     int any = last_byte && last_byte != '\n', err = last_err_byte && last_err_byte != '\n';
-    if ((any || err) && (same_stream() ? any : err)) v2_errout("\n", 1);
+    if ((any || err) && (same_stream() ? any : err)) v2_report_text("\n", 1);
+}
+
+/* The end of the run's output (6.5): what can't be written is reported, before an uncaught
+ * error; a run that would have exited 0 exits 1, or 141 when stdout's reader went away. */
+static int ended, end_lost, end_broken;
+
+static void end_output(void) {
+    if (ended) return;
+    ended = 1;
+    int e = out_flush();
+    if (e == EPIPE) end_broken = 1;
+    else if (e) {
+        end_lost = 1;
+        v2_start_line();
+        char msg[256];
+        int n = snprintf(msg, sizeof msg, "v2: cannot write to stdout: %s\n", strerror(e));
+        v2_report_text(msg, (size_t)n);
+    }
 }
 
 _Noreturn void v2_exit(int code) {
-    v2_out_flush();
-    if (out_lost) {
-        v2_start_line();
-        char msg[256];
-        int n = snprintf(msg, sizeof msg, "v2: cannot write to stdout: %s\n", strerror(out_lost));
-        v2_errout(msg, (size_t)n);
-        if (code == 0) code = 1;
-    }
+    end_output();
+    if (code == 0 && end_broken) code = 141;
+    else if (code == 0 && end_lost) code = 1;
     exit(code);
 }
 
 /* -- arguments, the run ------------------------------------------------------------------------- */
 
-static int g_argc;
-static char **g_argv;
+int g_argc;
+char **g_argv;
 static Str *exe_dir;
 
 /* Text that may not be UTF-8, with U+FFFD for each bad sequence (lossy, as Rust decodes). */
-static Str *lossy(const char *s, size_t n) {
+/* Text as Rust's String::from_utf8_lossy makes it: each maximal invalid part (a lead byte and
+ * the continuation bytes it allows, cut short) one U+FFFD. */
+Str *v2_lossy(const char *s, size_t n) {
     Buf b = {0};
     size_t i = 0;
     while (i < n) {
         unsigned char c = (unsigned char)s[i];
-        size_t len = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
-        int ok = len && i + len <= n;
-        for (size_t k = 1; ok && k < len; k++) ok = ((unsigned char)s[i + k] & 0xC0) == 0x80;
-        if (ok && len == 2 && c < 0xC2) ok = 0;
-        if (ok && len == 3) {
-            unsigned char d = (unsigned char)s[i + 1];
-            if ((c == 0xE0 && d < 0xA0) || (c == 0xED && d >= 0xA0)) ok = 0;
+        if (c < 0x80) {
+            size_t j = i;
+            while (j < n && (unsigned char)s[j] < 0x80) j++;
+            v2_buf_add(&b, s + i, j - i);
+            i = j;
+            continue;
         }
-        if (ok && len == 4) {
-            unsigned char d = (unsigned char)s[i + 1];
-            if ((c == 0xF0 && d < 0x90) || (c == 0xF4 && d >= 0x90) || c > 0xF4) ok = 0;
+        size_t w = 0;
+        unsigned char lo = 0x80, hi = 0xBF;
+        if (c >= 0xC2 && c <= 0xDF) w = 2;
+        else if (c >= 0xE0 && c <= 0xEF) {
+            w = 3;
+            if (c == 0xE0) lo = 0xA0;
+            if (c == 0xED) hi = 0x9F;
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            w = 4;
+            if (c == 0xF0) lo = 0x90;
+            if (c == 0xF4) hi = 0x8F;
         }
-        if (ok) {
-            v2_buf_add(&b, s + i, len);
-            i += len;
-        } else {
-            v2_buf_str(&b, "\xEF\xBF\xBD");
-            /* Rust replaces each maximal invalid prefix: skip what can't start a sequence */
-            i++;
-            while (i < n && ((unsigned char)s[i] & 0xC0) == 0x80 && len > 1) {
-                i++;
-                len--;
-            }
+        size_t k = 1;
+        if (w && i + 1 < n && (unsigned char)s[i + 1] >= lo && (unsigned char)s[i + 1] <= hi) {
+            k = 2;
+            while (k < w && i + k < n && ((unsigned char)s[i + k] & 0xC0) == 0x80) k++;
         }
+        if (w && k == w) v2_buf_add(&b, s + i, w);
+        else v2_buf_str(&b, "\xEF\xBF\xBD");
+        i += k;
     }
     return v2_buf_take(&b);
 }
 
+/* -- modules (6.4) ----------------------------------------------------------------------------- */
+
+enum { MOD_NEW, MOD_RUNNING, MOD_DONE, MOD_FAILED };
+static int *mod_state;
+static V *mod_ns;
+static Err **mod_err;
+static int *import_stack, import_depth;
+
+V v2_namespace(Frame *f) {
+    Dict *d = v2_dict_new();
+    for (int i = 0; i < f->l->n; i++) {
+        if (f->s[i].t == T_EMPTY || f->l->names[i]->p[0] == '_') continue;
+        f->l->names[i]->h.rc++;
+        V v = f->s[i];
+        v2_inc(v);
+        v2_dict_set(d, f->l->names[i], v);
+    }
+    return v2_obj(T_DICT, d);
+}
+
+void v2_note_once(int site, const char *text) {
+    static unsigned char *noted;
+    static int nnoted;
+    if (site >= nnoted) {
+        int n = site + 64;
+        noted = v2_realloc(noted, (size_t)n);
+        memset(noted + nnoted, 0, (size_t)(n - nnoted));
+        nnoted = n;
+    }
+    if (noted[site]) return;
+    noted[site] = 1;
+    v2_out_flush();
+    v2_start_line();
+    v2_report_text(text, strlen(text));
+    v2_report_text("\n", 1);
+}
+
+int v2_import(int k, int site, V *out) {
+    const ModuleDef *m = &v2_prog->modules[k];
+    switch (mod_state[k]) {
+    case MOD_DONE:
+        *out = mod_ns[k];
+        v2_inc(*out);
+        return 0;
+    case MOD_FAILED:
+        /* A module's top level never runs twice: the same error again, with its place. */
+        mod_err[k]->h.rc++;
+        v2_set_error(mod_err[k]);
+        return 1;
+    case MOD_RUNNING: {
+        int first = 0;
+        while (first < import_depth && import_stack[first] != k) first++;
+        Buf b = {0};
+        for (int i = first; i < import_depth; i++) {
+            v2_buf_str(&b, v2_prog->modules[import_stack[i]].shown->p);
+            v2_buf_str(&b, " -> ");
+        }
+        v2_buf_str(&b, m->shown->p);
+        v2_fail("ImportError", "circular import: %s", b.p);
+        free(b.p);
+        return v2_raise(site);
+    }
+    }
+    if (m->failed) {
+        m->run(NULL);
+        v2_raise(site);
+        mod_state[k] = MOD_FAILED;
+        mod_err[k] = v2_err;
+        v2_err->h.rc++;
+        return 1;
+    }
+    if (v2_ncalls >= 10000) return v2_fail_at(site, "RecursionError", "maximum call depth (10000) exceeded");
+    mod_state[k] = MOD_RUNNING;
+    import_stack[import_depth++] = k;
+    v2_enter(NULL, site);
+    V ns = V2_NULLV;
+    int r = m->run(&ns);
+    v2_end_call();
+    import_depth--;
+    if (r) {
+        mod_state[k] = MOD_FAILED;
+        mod_err[k] = v2_err;
+        v2_err->h.rc++;
+        return 1;
+    }
+    mod_state[k] = MOD_DONE;
+    mod_ns[k] = ns;
+    *out = ns;
+    v2_inc(*out);
+    return 0;
+}
+
 static int run_entry(void) {
-    int r = v2_prog->entry();
+    int n = v2_prog->nmodules;
+    mod_state = calloc((size_t)n, sizeof(int));
+    mod_ns = calloc((size_t)n, sizeof(V));
+    mod_err = calloc((size_t)n, sizeof(Err *));
+    import_stack = calloc((size_t)n + 1, sizeof(int));
+    mod_state[0] = MOD_RUNNING;
+    import_stack[import_depth++] = 0;
+    int r = v2_prog->modules[0].run(NULL);
+    /* Program output comes before the error that ended it (5.10). */
+    end_output();
     if (r) {
         v2_start_line();
         v2_report(v2_err);
@@ -164,26 +410,75 @@ static void *thread_main(void *code) {
 
 /* Ctrl+C and the other stops (6.5): what was printed and held goes out, nothing else is
  * printed, and the program ends by the signal, which a shell shows as 128 + its number. */
+void v2_echo_restore(void);
+
+extern volatile pid_t v2_exec_group;
+
+static double since(const struct timespec *t0) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)(t.tv_sec - t0->tv_sec) + (double)(t.tv_nsec - t0->tv_nsec) / 1e9;
+}
+
+void v2_kill_session(pid_t sid);
+
 static void stop(int sig) {
-    size_t n = out_len, done = 0;
-    while (done < n) {
-        ssize_t w = write(1, out_buf + done, n - done);
-        if (w <= 0) break;
-        done += (size_t)w;
+    v2_echo_restore();
+    /* A program exec runs goes with V2, its whole session. */
+    pid_t g = v2_exec_group;
+    if (g > 0) {
+        if (kill(-g, SIGKILL) == -1) kill(g, SIGKILL);
+        v2_kill_session(g);
+    }
+    /* What is held goes out under the output lock, so no other writer has it half written; all
+     * of it within half a second, as v2's interrupt path waits at most that long for a reader
+     * that stopped reading (this thread may be the one stopped inside a write, holding it). */
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int locked = 0;
+    while (!(locked = pthread_mutex_trylock(&out_mu) == 0) && since(&t0) < 0.5) {
+        struct timespec ts = {0, 10 * 1000 * 1000};
+        nanosleep(&ts, NULL);
+    }
+    if (locked) {
+        size_t n = out_buf ? out_len : 0, done = 0;
+        while (done < n) {
+            int left = (int)((0.5 - since(&t0)) * 1000);
+            struct pollfd pf = {1, POLLOUT, 0};
+            if (left <= 0 || poll(&pf, 1, left) <= 0) break;
+            size_t k = n - done < 4096 ? n - done : 4096;
+            ssize_t w = write(1, out_buf + done, k);
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) break;
+            done += (size_t)w;
+        }
+        out_len = 0;
     }
     signal(sig, SIG_DFL);
     raise(sig);
 }
 
 int v2_main(int argc, char **argv, const Program *p) {
+    /* A standard stream closed when the program starts reads and writes /dev/null, as Rust's
+     * runtime makes it, so no file the program opens takes its number. */
+    for (int fd = 0; fd < 3; fd++)
+        if (fcntl(fd, F_GETFD) == -1 && errno == EBADF && open("/dev/null", O_RDWR) != fd) break;
     v2_prog = p;
+    last_flush = now();
     g_argc = argc;
     g_argv = argv;
     signal(SIGPIPE, SIG_IGN);
-    signal(SIGINT, stop);
-    signal(SIGTERM, stop);
-    signal(SIGHUP, stop);
-    signal(SIGQUIT, stop);
+    /* A write past the file size limit fails with EFBIG, as in v2, instead of ending the run. */
+    signal(SIGXFSZ, SIG_IGN);
+    void v2_catch_tstp(void);
+    v2_catch_tstp();
+    /* A stop ignored when the program starts (nohup) stays ignored. */
+    int stops[] = {SIGINT, SIGTERM, SIGHUP, SIGQUIT};
+    for (int i = 0; i < 4; i++) {
+        struct sigaction old;
+        if (sigaction(stops[i], NULL, &old) == 0 && old.sa_handler == SIG_IGN) continue;
+        signal(stops[i], stop);
+    }
     /* the builtins' frame: one function value per builtin */
     v2_builtins = v2_frame(p->builtin_layout, NULL);
     for (int i = 0; i < p->nbuiltins; i++) {
@@ -267,9 +562,12 @@ int v2b_print(V *a, int site, V *out) {
         }
     }
     v2_buf_add(&b, end->p, end->len);
-    if (on_stderr) v2_errout(b.p, b.len);
-    else v2_out(b.p, b.len);
+    int e = 0, r = 0;
+    if (on_stderr) e = v2_errout(b.p, b.len);
+    else r = v2_out(b.p, b.len);
     free(b.p);
+    if (r) return 1;
+    if (e) return v2_fail("IOError", "cannot write to stderr: %s", strerror(e));
     *out = V2_NULLV;
     return 0;
 }
@@ -280,7 +578,15 @@ int v2b_error(V *a, int site, V *out) {
     if (str_arg(a[0], "error", "type", &kind)) return 1;
     if (!kind->len) return v2_fail("ValueError", "error() argument 'type' must not be empty");
     if (a[1].t == T_NULL)
-        return v2_fail("ArityError", "error() needs a type and a message, as in error(\"ValueError\", \"%s\"); throw \"%s\" throws a plain Error", kind->p, kind->p);
+        {
+            Buf m = {0};
+            v2_buf_str(&m, "error() needs a type and a message, as in error(\"ValueError\", \"");
+            v2_buf_add(&m, kind->p, kind->len);
+            v2_buf_str(&m, "\"); throw \"");
+            v2_buf_add(&m, kind->p, kind->len);
+            v2_buf_str(&m, "\" throws a plain Error");
+            return v2_fail_str("ArityError", v2_buf_take(&m));
+        }
     if (str_arg(a[1], "error", "message", &msg)) return 1;
     kind->h.rc++;
     msg->h.rc++;
@@ -320,6 +626,8 @@ int v2b_bool(V *a, int site, V *out) {
 }
 
 /* A ValueError whose message holds the text as it is, NULs too. */
+void v2_number_hint(const char *p, size_t n, int is_int);
+
 static int quoted_fail(const char *before, Str *s, const char *after) {
     Buf b = {0};
     v2_buf_str(&b, before);
@@ -344,6 +652,8 @@ static void trim(const char *p, size_t n, const char **tp, size_t *tn) {
         if (a + 2 < b && (unsigned char)p[a] == 0xE2 && (unsigned char)p[a + 1] == 0x80 &&
             (((unsigned char)p[a + 2] >= 0x80 && (unsigned char)p[a + 2] <= 0x8A) || (unsigned char)p[a + 2] == 0xA8 || (unsigned char)p[a + 2] == 0xA9 || (unsigned char)p[a + 2] == 0xAF)) { a += 3; continue; }
         if (a + 2 < b && (unsigned char)p[a] == 0xE3 && (unsigned char)p[a + 1] == 0x80 && (unsigned char)p[a + 2] == 0x80) { a += 3; continue; }
+        if (a + 2 < b && (((unsigned char)p[a] == 0xE1 && (unsigned char)p[a + 1] == 0x9A && (unsigned char)p[a + 2] == 0x80) ||
+                          ((unsigned char)p[a] == 0xE2 && (unsigned char)p[a + 1] == 0x81 && (unsigned char)p[a + 2] == 0x9F))) { a += 3; continue; }
         break;
     }
     for (;;) {
@@ -352,6 +662,8 @@ static void trim(const char *p, size_t n, const char **tp, size_t *tn) {
         if (b >= a + 3 && (unsigned char)p[b - 3] == 0xE2 && (unsigned char)p[b - 2] == 0x80 &&
             (((unsigned char)p[b - 1] >= 0x80 && (unsigned char)p[b - 1] <= 0x8A) || (unsigned char)p[b - 1] == 0xA8 || (unsigned char)p[b - 1] == 0xA9 || (unsigned char)p[b - 1] == 0xAF)) { b -= 3; continue; }
         if (b >= a + 3 && (unsigned char)p[b - 3] == 0xE3 && (unsigned char)p[b - 2] == 0x80 && (unsigned char)p[b - 1] == 0x80) { b -= 3; continue; }
+        if (b >= a + 3 && (((unsigned char)p[b - 3] == 0xE1 && (unsigned char)p[b - 2] == 0x9A && (unsigned char)p[b - 1] == 0x80) ||
+                           ((unsigned char)p[b - 3] == 0xE2 && (unsigned char)p[b - 2] == 0x81 && (unsigned char)p[b - 1] == 0x9F))) { b -= 3; continue; }
         break;
     }
     *tp = p + a;
@@ -384,7 +696,11 @@ int v2b_int(V *a, int site, V *out) {
         size_t i = n && (t[0] == '+' || t[0] == '-') ? 1 : 0;
         int ok = i < n;
         for (size_t k = i; k < n && ok; k++) ok = t[k] >= '0' && t[k] <= '9';
-        if (!ok) return quoted_fail("invalid int: '", s, "'");
+        if (!ok) {
+            quoted_fail("invalid int: '", s, "'");
+            v2_number_hint(t, n, 1);
+            return 1;
+        }
         int neg = t[0] == '-';
         uint64_t m = 0, limit = neg ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
         for (size_t k = i; k < n; k++) {
@@ -401,11 +717,9 @@ int v2b_int(V *a, int site, V *out) {
 }
 
 /* Rust's f64::from_str: decimal, an exponent, inf, infinity and nan in any case, a sign. */
-static int parse_float(const char *t, size_t n, double *x) {
+int v2_parse_f64(const char *t, size_t n, double *x) {
     char buf[512];
-    if (n == 0 || n >= sizeof buf) {
-        if (n == 0) return 0;
-    }
+    if (n == 0 || memchr(t, 0, n)) return 0;
     char *s = n < sizeof buf ? buf : v2_alloc(n + 1);
     memcpy(s, t, n);
     s[n] = 0;
@@ -458,7 +772,11 @@ int v2b_float(V *a, int site, V *out) {
         size_t n;
         double d;
         trim(s->p, s->len, &t, &n);
-        if (!parse_float(t, n, &d)) return quoted_fail("invalid float: '", s, "'");
+        if (!v2_parse_f64(t, n, &d)) {
+            quoted_fail("invalid float: '", s, "'");
+            v2_number_hint(t, n, 0);
+            return 1;
+        }
         *out = v2_float(d);
         return 0;
     }
@@ -512,7 +830,7 @@ int v2b_args(V *a, int site, V *out) {
     (void)a;
     (void)site;
     List *l = v2_list_new(g_argc > 1 ? (size_t)(g_argc - 1) : 0);
-    for (int i = 1; i < g_argc; i++) v2_list_push(l, v2_str(lossy(g_argv[i], strlen(g_argv[i]))));
+    for (int i = 1; i < g_argc; i++) v2_list_push(l, v2_str(v2_lossy(g_argv[i], strlen(g_argv[i]))));
     *out = v2_obj(T_LIST, l);
     return 0;
 }
@@ -553,7 +871,7 @@ int v2b_getenv(V *a, int site, V *out) {
     }
     if (!name->len || memchr(name->p, '=', name->len)) return v2_fail("ValueError", "invalid environment variable name: '%s'", name->p);
     const char *v = getenv(name->p);
-    if (v) *out = v2_str(lossy(v, strlen(v)));
+    if (v) *out = v2_str(v2_lossy(v, strlen(v)));
     else {
         *out = a[1];
         v2_inc(*out);
@@ -726,9 +1044,8 @@ int v2b_to_v2(V *a, int site, V *out) {
     return 0;
 }
 
-int v2b_script_dir(V *a, int site, V *out) {
-    (void)a;
-    (void)site;
+/* script_dir() of the code at `site`: a new reference. */
+Str *v2_script_dir_of(int site) {
     if (!exe_dir) {
         char path[4096];
         ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
@@ -742,10 +1059,37 @@ int v2b_script_dir(V *a, int site, V *out) {
         char *slash = strrchr(path, '/');
         if (slash && slash != path) *slash = 0;
         else if (slash) slash[1] = 0;
-        exe_dir = lossy(path, strlen(path));
+        exe_dir = v2_lossy(path, strlen(path));
         exe_dir->h.rc = V2_IMMORTAL;
     }
-    exe_dir->h.rc++;
-    *out = v2_str(exe_dir);
+    /* An imported file's folder is the program's, then where the file was from the script's
+     * (DOCS 15.1): its parts added, a `..` taking one off. */
+    Str *rel = v2_prog->files[v2_prog->sites[site].file].dir;
+    if (!rel || !rel->len) {
+        exe_dir->h.rc++;
+        return exe_dir;
+    }
+    Buf b = {0};
+    v2_buf_add(&b, exe_dir->p, exe_dir->len);
+    const char *p = rel->p, *end = rel->p + rel->len;
+    while (p < end) {
+        const char *slash = memchr(p, '/', (size_t)(end - p));
+        size_t n = slash ? (size_t)(slash - p) : (size_t)(end - p);
+        if (n == 2 && p[0] == '.' && p[1] == '.') {
+            char *last = b.len > 1 ? memrchr(b.p, '/', b.len) : NULL;
+            if (last) b.len = last == b.p ? 1 : (size_t)(last - b.p);
+            b.p[b.len] = 0;
+        } else {
+            if (b.len && b.p[b.len - 1] != '/') v2_buf_add(&b, "/", 1);
+            v2_buf_add(&b, p, n);
+        }
+        p += n + (slash ? 1 : 0);
+    }
+    return v2_buf_take(&b);
+}
+
+int v2b_script_dir(V *a, int site, V *out) {
+    (void)a;
+    *out = v2_str(v2_script_dir_of(site));
     return 0;
 }
