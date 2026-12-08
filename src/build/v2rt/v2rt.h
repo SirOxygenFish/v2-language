@@ -1,0 +1,472 @@
+/* v2rt: the runtime of a built V2 program (INTERNALS ch. 23). The generated C includes this
+ * file; the runtime's own files are compiled with it. C11 and libc only, so cosmocc builds it.
+ *
+ * Conventions:
+ * - A value is a `V`: a tag and a payload. Strings, bytes, lists, dicts, functions, errors (and
+ *   frames, which are no value) are reference-counted objects.
+ * - A function that can fail returns 0 for success and 1 for an error, which it leaves in
+ *   `v2_err`. One that takes `V *` inputs consumes them, on success and on failure alike (it
+ *   sets them to null), unless its comment says it borrows them; its output may be one of its
+ *   inputs.
+ * - `site` is an index into the program's table of places (file, line, column, the source line
+ *   with its caret): where an error that has no place yet is placed. */
+#ifndef V2RT_H
+#define V2RT_H
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum {
+    T_NULL = 0, T_BOOL, T_INT, T_FLOAT,
+    T_STR, T_BYTES, T_LIST, T_DICT, T_FUNC, T_ERROR,
+    T_FRAME, /* an object kind only, never a value's tag */
+    T_EMPTY = 15 /* a slot not declared yet */
+};
+#define V2_ISOBJ(t) ((unsigned)((t) - T_STR) <= (unsigned)(T_ERROR - T_STR))
+
+typedef struct Obj {
+    int64_t rc;
+    uint8_t kind;
+    uint8_t gc; /* the cycle collector's colour and flags */
+    uint16_t pad;
+    uint32_t pad2;
+} Obj;
+
+#define V2_IMMORTAL (INT64_C(1) << 60)
+
+typedef struct V {
+    uint8_t t;
+    uint8_t konst; /* in a slot: declared with const */
+    uint8_t pad[6];
+    union {
+        int64_t i;
+        double f;
+        Obj *o;
+    };
+} V;
+
+typedef struct Str {
+    Obj h;
+    size_t len;    /* bytes */
+    size_t cap;    /* 0: the text is inline or static; else p's own allocation's size */
+    int64_t chars; /* characters, -1 not counted yet */
+    char *p;       /* UTF-8, NUL after it */
+} Str;
+
+typedef struct Bytes {
+    Obj h;
+    size_t len;
+    uint8_t *p;
+} Bytes;
+
+typedef struct List {
+    Obj h;
+    size_t len, cap;
+    V *items;
+} List;
+
+typedef struct DEnt {
+    Str *k; /* NULL: a removed entry's hole */
+    V v;
+} DEnt;
+
+typedef struct Dict {
+    Obj h;
+    size_t n;    /* entries */
+    size_t used; /* slots, holes included */
+    size_t cap;
+    DEnt *e;
+    int32_t *idx; /* past 8 slots: open addressing, slot + 1 (0 empty, -1 deleted) */
+    size_t icap;
+    size_t tomb; /* -1 entries in idx: they count toward its load */
+} Dict;
+
+typedef struct Layout {
+    int n;
+    Str *const *names;
+    const uint8_t *kept; /* which slots a function made in the scope uses (5.6) */
+    int module;          /* a file's top level: the file's index; else -1 */
+} Layout;
+
+typedef struct Frame {
+    Obj h;
+    const Layout *l;
+    struct Frame *parent;
+    V s[];
+} Frame;
+
+typedef struct Param {
+    Str *name;
+    V def;
+    uint8_t has_def, rest;
+} Param;
+
+typedef int (*BuiltinFn)(V *a, int site, V *out);
+typedef struct Builtin {
+    Str *name;
+    int np;
+    const Param *p;
+    BuiltinFn f;
+} Builtin;
+
+typedef struct V2Fn {
+    Str *name; /* `greet`, or `func@main.v2:12` */
+    int np;
+    Str *const *pnames;
+    const uint32_t *pslots;
+    const uint8_t *hasdef;
+    int rest_slot; /* -1: none */
+    Str *rest_name;
+    const Layout *layout;
+    int (*body)(Frame *f, V *ret);
+    int (*dflt)(int i, Frame *f, V *out);
+} V2Fn;
+
+typedef struct Func {
+    Obj h;
+    const V2Fn *fn; /* a closure's, else NULL */
+    Frame *env;
+    const Builtin *bi; /* a builtin's, else NULL */
+} Func;
+
+typedef struct TraceEnt {
+    Str *name; /* NULL: the top level */
+    int site;
+} TraceEnt;
+
+typedef struct Err {
+    Obj h;
+    Str *kind, *msg;
+    V data, cause;
+    Str *hint, *detail;
+    int site; /* -1 until raised */
+    int ntrace;
+    TraceEnt *trace;
+} Err;
+
+typedef int (*MethodFn)(V *self, V *a, int site, V *out);
+typedef struct Method {
+    Str *name;
+    int np;
+    const Param *p;
+    MethodFn f;
+} Method;
+
+typedef struct MTable {
+    int n;
+    const Method *m;
+} MTable;
+
+/* The program's tables, written by the compiler. */
+typedef struct Site {
+    int file, line, col;
+    const char *excerpt; /* the source line and its caret, as an uncaught error shows them */
+} Site;
+
+typedef struct Top {
+    Str *name;
+    int line;
+    const char *how; /* let, const, func, import */
+} Top;
+
+typedef struct FileInfo {
+    Str *display;
+    Str *dir; /* script_dir() of code in it */
+    int ntop;
+    const Top *top;
+} FileInfo;
+
+typedef struct NameSite {
+    Str *name;
+    int site;
+    const char *inside; /* the NameError for a name declared in a nested body (5.9), or NULL */
+    const char *habit;  /* Python's or JavaScript's name for what V2 spells otherwise, or NULL */
+} NameSite;
+
+typedef struct Program {
+    int nfiles;
+    const FileInfo *files;
+    const Site *sites;
+    const NameSite *names;
+    const char *const *hints; /* where a null came from (5.3), by index */
+    int nbuiltins;
+    const Builtin *builtins;
+    const Layout *builtin_layout;
+    MTable str_m, bytes_m, list_m, dict_m;
+    int (*entry)(void);
+} Program;
+
+/* -- the runtime's state ------------------------------------------------------------------------ */
+
+extern const Program *v2_prog;
+extern Err *v2_err;       /* the error being raised */
+extern Frame *v2_builtins; /* the builtins' frame, the root of every chain */
+
+/* -- memory ------------------------------------------------------------------------------------ */
+
+void v2_free(Obj *o);
+void *v2_alloc(size_t n);
+void *v2_realloc(void *p, size_t n);
+
+static inline void v2_inc(V v) {
+    if (V2_ISOBJ(v.t)) v.o->rc++;
+}
+void v2_maybe_cycle(Obj *o);
+/* A container's count went down without reaching 0: a cycle may have lost its last outside holder. */
+static inline void v2_decref_obj(Obj *o) {
+    if (--o->rc == 0) v2_free(o);
+    else if (o->kind >= T_LIST && o->rc < V2_IMMORTAL) v2_maybe_cycle(o);
+}
+static inline void v2_dec(V v) {
+    if (V2_ISOBJ(v.t)) v2_decref_obj(v.o);
+}
+static inline void v2_rel(V *v) {
+    if (V2_ISOBJ(v->t)) v2_decref_obj(v->o);
+    v->t = T_NULL;
+}
+
+#define V2_NULLV ((V){.t = T_NULL})
+static inline V v2_int(int64_t i) {
+    V v = {.t = T_INT};
+    v.i = i;
+    return v;
+}
+static inline V v2_float(double f) {
+    V v = {.t = T_FLOAT};
+    v.f = f;
+    return v;
+}
+static inline V v2_bool(int b) {
+    V v = {.t = T_BOOL};
+    v.i = b != 0;
+    return v;
+}
+static inline V v2_obj(int t, void *o) {
+    V v = {.t = (uint8_t)t};
+    v.o = (Obj *)o;
+    return v;
+}
+/* Generated code writes a value's fields, never a struct returned by value: GCC at -O2 gives
+ * each such site a stack slot of its own, and a call of 2,500 arguments took 40 KB a call. */
+#define V2_SET(d, tag, field, val) ((d).t = (uint8_t)(tag), (d).field = (val))
+#define V2_LIT(d, tag, obj) ((obj)->h.rc++, (d).t = (uint8_t)(tag), (d).o = &(obj)->h)
+static inline double v2_dbits(uint64_t b) {
+    double f;
+    memcpy(&f, &b, 8);
+    return f;
+}
+
+/* A static object of the program (a literal): a new reference to it. */
+static inline V v2_lit(int t, void *o) {
+    ((Obj *)o)->rc++;
+    return v2_obj(t, o);
+}
+
+#define V2_STR_LIT(text) \
+    { {V2_IMMORTAL, T_STR, 0, 0, 0}, sizeof(text) - 1, 0, -1, (char *)(text) }
+
+/* -- values (value.c) -------------------------------------------------------------------------- */
+
+Str *v2_str_new(const char *p, size_t n);
+Str *v2_str_alloc(size_t n); /* n bytes to fill, NUL after them */
+Bytes *v2_bytes_alloc(size_t n);
+void v2_str_append(V *slot, const char *p, size_t n); /* in place when nothing else holds it */
+size_t v2_str_byte(Str *s, int64_t ch); /* the byte offset of character ch */
+Str *v2_str_cstr(const char *p);
+Str *v2_str_fmt(const char *fmt, ...);
+int64_t v2_str_chars(Str *s);
+V v2_str(Str *s);
+Bytes *v2_bytes_new(const uint8_t *p, size_t n);
+List *v2_list_new(size_t cap);
+List *v2_list_try(size_t cap); /* NULL when memory has no room */
+Str *v2_str_try(size_t n);
+void v2_list_push(List *l, V v); /* takes v */
+Dict *v2_dict_new(void);
+V *v2_dict_get(Dict *d, const char *k, size_t n);
+void v2_dict_set(Dict *d, Str *k, V v); /* takes k's reference and v */
+int v2_dict_remove(Dict *d, const char *k, size_t n, V *out);
+
+const char *v2_type_name(V v);
+const char *v2_a_type_name(V v);
+int v2_truthy(V v); /* borrows */
+static inline int v2_truth(V *v) {
+    int b = v->t == T_BOOL ? (int)v->i : v2_truthy(*v);
+    v2_rel(v);
+    return b;
+}
+
+/* A growing text buffer. */
+typedef struct Buf {
+    char *p;
+    size_t len, cap;
+} Buf;
+void v2_buf_add(Buf *b, const char *p, size_t n);
+void v2_buf_str(Buf *b, const char *s);
+void v2_buf_fmt(Buf *b, const char *fmt, ...);
+Str *v2_buf_take(Buf *b);
+
+void v2_float_text(Buf *b, double x);
+void v2_quoted(Buf *b, const char *s, size_t n);
+int v2_repr(Buf *b, V v, int depth, int site); /* str() of a value inside a container; borrows */
+int v2_str_of(V *v, int site, V *out);         /* str(v) */
+
+int v2_eq(V a, V b, int *out);    /* borrows */
+int v2_order(V a, V b, const char *op, int *out); /* -1, 0, 1, or 2 for unordered; borrows */
+int v2_binop(int op, V *a, V *b, int site, int ha, int hb, V *out);
+int v2_neg(V *a, int site, V *out);
+int v2_contains(V y, V x, int *out); /* borrows */
+
+enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_POW, OP_EQ, OP_NE, OP_LT, OP_GT, OP_LE, OP_GE, OP_IN, OP_NOTIN };
+
+/* Two ints, the hottest path there is; anything else goes to v2_binop. */
+static inline int v2_bin(int op, V *a, V *b, int site, int ha, int hb, V *out) {
+    if (a->t == T_INT && b->t == T_INT) {
+        int64_t x = a->i, y = b->i, r;
+        switch (op) {
+        case OP_ADD:
+            if (__builtin_add_overflow(x, y, &r)) break;
+            *out = v2_int(r);
+            return 0;
+        case OP_SUB:
+            if (__builtin_sub_overflow(x, y, &r)) break;
+            *out = v2_int(r);
+            return 0;
+        case OP_MUL:
+            if (__builtin_mul_overflow(x, y, &r)) break;
+            *out = v2_int(r);
+            return 0;
+        case OP_LT: *out = v2_bool(x < y); return 0;
+        case OP_GT: *out = v2_bool(x > y); return 0;
+        case OP_LE: *out = v2_bool(x <= y); return 0;
+        case OP_GE: *out = v2_bool(x >= y); return 0;
+        case OP_EQ: *out = v2_bool(x == y); return 0;
+        case OP_NE: *out = v2_bool(x != y); return 0;
+        case OP_REM:
+            if (y == 0 || y == -1) break;
+            r = x % y;
+            if (r != 0 && ((r < 0) != (y < 0))) r += y;
+            *out = v2_int(r);
+            return 0;
+        default: break;
+        }
+    }
+    return v2_binop(op, a, b, site, ha, hb, out);
+}
+
+/* -- errors (error.c) -------------------------------------------------------------------------- */
+
+int v2_fail(const char *kind, const char *fmt, ...);       /* a new error in v2_err; returns 1 */
+int v2_fail_hint(const char *kind, const char *hint, const char *fmt, ...);
+int v2_raise(int site);                                     /* place v2_err if it has no place; returns 1 */
+int v2_fail_at(int site, const char *kind, const char *fmt, ...);
+void v2_set_hint(const char *hint);                         /* v2_err's hint, unless it has one */
+Err *v2_error_new(Str *kind, Str *msg, V data);             /* takes all three */
+int v2_throw(V *v, int site);
+int v2_error_field(Err *e, Str *name, V *out);
+const char *v2_did_you_mean(const char *name, const char *const *cands, int n);
+/* the same with lengths (text may hold NUL): the index of the closest, or -1 */
+int v2_did_you_mean_n(const char *name, size_t nlen, const char *const *cands, const size_t *lens, int count);
+int v2_fail_str(const char *kind, Str *msg); /* takes msg */
+void v2_report(Err *e);                                     /* an uncaught error, to stderr */
+
+/* -- frames (frame.c) -------------------------------------------------------------------------- */
+
+Frame *v2_frame(const Layout *l, Frame *parent); /* holds parent */
+void v2_leave(Frame *f);                         /* a scope ends: its frame, trimmed if held (5.6) */
+static inline void v2_decl(Frame *f, uint32_t i, V *v, int konst) {
+    V old = f->s[i];
+    f->s[i] = *v;
+    f->s[i].konst = (uint8_t)konst;
+    v->t = T_NULL;
+    if (old.t != T_EMPTY) v2_dec(old);
+}
+int v2_lookup(Frame *env, int name, V *out);     /* by name, from env; NameError when undeclared */
+int v2_assign(Frame *env, Frame *at, uint32_t i, V *v, int name); /* a write by position */
+int v2_assign_name(Frame *env, V *v, int name);  /* a write by name */
+int v2_not_declared(Frame *env, int name, int assigning);
+static inline int v2_get(Frame *env, Frame *at, uint32_t i, int name, V *out) {
+    V v = at->s[i];
+    if (v.t == T_EMPTY) return v2_lookup(env, name, out);
+    v.konst = 0;
+    v2_inc(v);
+    *out = v;
+    return 0;
+}
+/* -- calls (call.c) ---------------------------------------------------------------------------- */
+
+typedef struct CallRec {
+    Str *name; /* NULL: a module's top level */
+    int site;
+} CallRec;
+extern CallRec *v2_calls;
+extern int v2_ncalls;
+
+V v2_closure(const V2Fn *fn, Frame *env);
+void v2_hoist(Frame *f, uint32_t slot, const V2Fn *fn);
+/* callee, then n positional arguments after it in memory, then nn named ones named by `names`:
+ * all consumed; the result in *out (which may be the callee). */
+int v2_call(V *callee, int n, int nn, Str *const *names, int site, V *out);
+int v2_call_lists(V *callee, V *args, V *named, Str *const *names, int site, V *out); /* args: a list; named: a list of the values names names */
+int v2_spread(V *list, V *x, int site);                              /* `...x` onto an argument list */
+int v2_hidden_builtin(V *f, int name, int site);
+int v2_comma_candidate(V f, int nargs);
+void v2_comma_hint(int h);
+int v2_enter(Str *name, int site);
+static inline void v2_end_call(void) { v2_ncalls--; }
+
+/* r.name(args): the callee resolved first (5.7): a function under a dict key into *f, else the
+ * method into *m. Borrows o. */
+int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Method **m);
+/* o, f, then the arguments after f in memory; all consumed */
+int v2_call_method(V *o, V *f, const Method *m, int n, int nn, Str *const *names, int site, V *out);
+int v2_call_method_lists(V *o, V *f, const Method *m, V *args, V *named, Str *const *names, int site, V *out);
+
+/* -- members, indexing (value.c) ---------------------------------------------------------------- */
+
+int v2_member(V *o, Str *name, int site, V *out);
+int v2_set_member(V *o, Str *name, V *v, int site);
+int v2_index(V *o, V *k, int site, int nh, int flags, V *out); /* flags: 1 the list hint, 2 o is args() */
+int v2_set_index(V *o, V *k, V *v, int site);
+int v2_slice(V *o, V *lo, V *hi, int site, V *out); /* lo, hi may be T_EMPTY for missing */
+int v2_member_old(V *o, Str *name, int site, V *out);                 /* borrows o */
+int v2_index_old(V *o, V *k, int site, V *out);                       /* borrows o, k */
+int v2_compound_member(V *o, Str *name, int op, int site, int opsite, V *old, V *rhs);
+int v2_compound_index(V *o, V *k, int op, int site, int opsite, V *old, V *rhs);
+int v2_get_old(Frame *env, Frame *at, uint32_t i, int name, V *out); /* x op= y: x read before y, NameError as for an assignment */
+int v2_compound_store(Frame *env, Frame *at, uint32_t i, int op, int opsite, int name, V *old, V *rhs); /* at NULL: by name */
+
+/* -- iteration -------------------------------------------------------------------------------- */
+
+typedef struct Iter {
+    int kind;
+    size_t i, n;
+    int64_t a, step; /* range(): the first item and the step; n is the count */
+} Iter;
+int v2_iter_init(V *x, Iter *it, int site, int hint, const char *pairs, const char *pairs_hint); /* x becomes the snapshot */
+/* 1 while there is one: with two variables *a is the index (a dict's key) and *b the item (its value); with one, *b alone */
+int v2_iter_next(V *x, Iter *it, int two, V *a, V *b);
+int v2_range_bounds(V *args, int n, int site, int64_t *start, int64_t *step, uint64_t *count);
+int v2_range_iter(V *args, int n, Iter *it); /* for i in range(…): a counter, no list (5.8); consumes args */
+int v2_is_builtin(V f, const char *name);
+
+/* -- f-strings ----------------------------------------------------------------------------------- */
+
+int v2_fstr_add(V *s, V *v, int fixed, int site); /* fixed: -1 none, else the decimals */
+void v2_fstr_lit(V *s, Str *lit);
+
+/* -- output, builtins (builtins.c) ------------------------------------------------------------- */
+
+void v2_out(const char *p, size_t n);
+int v2_out_flush(void);
+void v2_errout(const char *p, size_t n);
+void v2_start_line(void);
+int v2_main(int argc, char **argv, const Program *p);
+_Noreturn void v2_exit(int code);
+
+#endif

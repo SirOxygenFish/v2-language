@@ -2549,7 +2549,8 @@ that isn't there.
 *Not in a release yet: `v2 build` is being built (ROADMAP Phase 8).*
 
 `v2 build app.v2` compiles `app.v2` and every V2 file it imports into one executable, `app`,
-written next to `app.v2` (replacing a file of that name). `./app a b` then does what `v2 app.v2 a b`
+written next to `app.v2` (replacing a file of that name; a script whose name doesn't end in `.v2`
+gets `.bin` added, so `v2 build tool` writes `tool.bin`). `./app a b` then does what `v2 app.v2 a b`
 does, on a machine without V2: the same output, the same errors with the same messages and traces,
 the same exit codes. Error messages and traces name the source files as they were when you built
 it, and quote their lines, which the program carries. `script_dir()` is the folder the program is
@@ -2577,8 +2578,9 @@ app.v2:4:1: v2 build can't build a @py block: run the script with v2 app.v2
 ```
 
 A built program reads no `v2.toml`. `v2 build` itself exits 0 when it built the program, 1 for a
-syntax error, something it can't build or the C compiler's error (its messages shown), 2 for a
-usage error, and 3 when it finds no C compiler (or no `cosmocc` for `--ape`).
+syntax error or something it can't build, 2 for a usage or configuration error, 3 when it finds no
+C compiler (or no `cosmocc` for `--ape`), and 101 when the C compiler refuses the code V2 made from
+your program: that is a bug in V2 (the compiler's messages are shown), so please report it.
 
 ---
 

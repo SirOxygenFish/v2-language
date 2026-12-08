@@ -1,0 +1,200 @@
+/* Unicode: case mappings as Rust's str::to_lowercase/to_uppercase, and canonical decomposition
+ * (NFD) for did-you-mean's accents (INTERNALS 5.9, 5.11). The tables are generated from Rust's
+ * own data (src/build/unicode.rs). */
+#include "v2rt.h"
+
+#include <stdlib.h>
+
+typedef struct CaseRow {
+    uint32_t cp;
+    uint32_t to[3];
+} CaseRow;
+
+typedef struct DecompRow {
+    uint32_t cp, at, n;
+} DecompRow;
+
+typedef struct CccRow {
+    uint32_t lo, hi;
+    uint8_t k;
+} CccRow;
+
+typedef struct RangeRow {
+    uint32_t lo, hi;
+} RangeRow;
+
+#include "unicode_tables.h"
+
+#define LEN(a) (sizeof(a) / sizeof((a)[0]))
+
+uint32_t v2_utf8_next(const char *s, size_t n, size_t *i) {
+    unsigned char c = (unsigned char)s[*i];
+    uint32_t cp;
+    int extra;
+    if (c < 0x80) {
+        (*i)++;
+        return c;
+    }
+    if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; extra = 1; }
+    else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; extra = 2; }
+    else { cp = c & 0x07; extra = 3; }
+    (*i)++;
+    while (extra-- && *i < n) cp = (cp << 6) | ((unsigned char)s[(*i)++] & 0x3F);
+    return cp;
+}
+
+void v2_utf8_put(Buf *b, uint32_t c) {
+    char t[4];
+    size_t n;
+    if (c < 0x80) { t[0] = (char)c; n = 1; }
+    else if (c < 0x800) { t[0] = (char)(0xC0 | (c >> 6)); t[1] = (char)(0x80 | (c & 0x3F)); n = 2; }
+    else if (c < 0x10000) { t[0] = (char)(0xE0 | (c >> 12)); t[1] = (char)(0x80 | ((c >> 6) & 0x3F)); t[2] = (char)(0x80 | (c & 0x3F)); n = 3; }
+    else { t[0] = (char)(0xF0 | (c >> 18)); t[1] = (char)(0x80 | ((c >> 12) & 0x3F)); t[2] = (char)(0x80 | ((c >> 6) & 0x3F)); t[3] = (char)(0x80 | (c & 0x3F)); n = 4; }
+    v2_buf_add(b, t, n);
+}
+
+static const CaseRow *case_row(const CaseRow *t, size_t n, uint32_t c) {
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (t[mid].cp < c) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < n && t[lo].cp == c ? &t[lo] : NULL;
+}
+
+static int in_ranges(const RangeRow *t, size_t n, uint32_t c) {
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (t[mid].hi < c) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < n && t[lo].lo <= c && c <= t[lo].hi;
+}
+
+/* Unicode's Cased and Case_Ignorable, as Rust's final sigma reads them. */
+static int cased(uint32_t c) { return in_ranges(CASED, LEN(CASED), c); }
+static int ignorable(uint32_t c) { return in_ranges(IGNORABLE, LEN(IGNORABLE), c); }
+
+/* The code point that ends just before byte i of s. */
+static uint32_t prev_cp(const char *s, size_t *i) {
+    size_t j = *i;
+    do j--;
+    while (j > 0 && ((unsigned char)s[j] & 0xC0) == 0x80);
+    size_t k = j;
+    uint32_t c = v2_utf8_next(s, *i, &k);
+    *i = j;
+    return c;
+}
+
+/* Σ at byte at (2 bytes) is final: after a cased letter, case-ignorable ones skipped, and
+ * before none. */
+static int final_sigma(const char *s, size_t n, size_t at) {
+    size_t i = at;
+    int before = 0;
+    while (i > 0) {
+        uint32_t c = prev_cp(s, &i);
+        if (ignorable(c)) continue;
+        before = cased(c);
+        break;
+    }
+    if (!before) return 0;
+    i = at + 2;
+    while (i < n) {
+        uint32_t c = v2_utf8_next(s, n, &i);
+        if (ignorable(c)) continue;
+        return !cased(c);
+    }
+    return 1;
+}
+
+/* str.lower() / str.upper(): Rust's full mappings, a final capital sigma as ς (5.11). */
+void v2_case(const char *s, size_t n, int upper, Buf *out) {
+    size_t i = 0;
+    while (i < n) {
+        size_t at = i;
+        uint32_t c = v2_utf8_next(s, n, &i);
+        if (c < 0x80) {
+            char ch = (char)c;
+            if (upper && ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
+            if (!upper && ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
+            v2_buf_add(out, &ch, 1);
+            continue;
+        }
+        if (!upper && c == 0x3A3) {
+            v2_utf8_put(out, final_sigma(s, n, at) ? 0x3C2 : 0x3C3);
+            continue;
+        }
+        const CaseRow *r = upper ? case_row(UPPER, LEN(UPPER), c) : case_row(LOWER, LEN(LOWER), c);
+        if (!r) v2_buf_add(out, s + at, i - at);
+        else
+            for (int k = 0; k < 3 && r->to[k]; k++) v2_utf8_put(out, r->to[k]);
+    }
+}
+
+static int ccc(uint32_t c) {
+    size_t lo = 0, hi = LEN(CCC);
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (CCC[mid].hi < c) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < LEN(CCC) && CCC[lo].lo <= c && c <= CCC[lo].hi ? CCC[lo].k : 0;
+}
+
+typedef struct Cps {
+    uint32_t *p;
+    size_t n, cap;
+} Cps;
+
+static void cps_add(Cps *c, uint32_t x) {
+    if (c->n == c->cap) {
+        c->cap = c->cap ? c->cap * 2 : 32;
+        c->p = v2_realloc(c->p, c->cap * sizeof(uint32_t));
+    }
+    c->p[c->n++] = x;
+}
+
+static void decompose(uint32_t c, Cps *out) {
+    if (c >= 0xAC00 && c <= 0xD7A3) {
+        uint32_t s = c - 0xAC00, l = 0x1100 + s / 588, v = 0x1161 + (s % 588) / 28, t = 0x11A7 + s % 28;
+        cps_add(out, l);
+        cps_add(out, v);
+        if (t != 0x11A7) cps_add(out, t);
+        return;
+    }
+    size_t lo = 0, hi = LEN(DECOMP);
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (DECOMP[mid].cp < c) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < LEN(DECOMP) && DECOMP[lo].cp == c) {
+        for (uint32_t k = 0; k < DECOMP[lo].n; k++) cps_add(out, DECOMP_CHARS[DECOMP[lo].at + k]);
+        return;
+    }
+    cps_add(out, c);
+}
+
+/* The NFD form of s as code points, combining marks in canonical order; *n set. */
+uint32_t *v2_nfd(const char *s, size_t len, size_t *n) {
+    Cps out = {0};
+    size_t i = 0;
+    while (i < len) decompose(v2_utf8_next(s, len, &i), &out);
+    /* canonical ordering: a stable sort of each run of non-starters by class */
+    for (size_t k = 1; k < out.n; k++) {
+        uint32_t c = out.p[k];
+        int kc = ccc(c);
+        if (!kc) continue;
+        size_t j = k;
+        while (j > 0 && ccc(out.p[j - 1]) > kc) {
+            out.p[j] = out.p[j - 1];
+            j--;
+        }
+        out.p[j] = c;
+    }
+    if (!out.p) out.p = v2_alloc(sizeof(uint32_t));
+    *n = out.n;
+    return out.p;
+}

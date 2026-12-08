@@ -1,0 +1,190 @@
+/* Frames: slots by position, by name when a slot is empty, and the NameErrors (INTERNALS 5.6, 5.9). */
+#include "v2rt.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+Frame *v2_builtins;
+
+/* Frames of up to 16 slots are kept for the next call when freed (256 of each size at most). */
+#define POOLED 16
+#define POOL_MAX 256
+static Frame *pool[POOLED + 1][POOL_MAX];
+static int pooled[POOLED + 1];
+
+void v2_frame_free(Frame *f) {
+    int n = f->l->n;
+    if (n <= POOLED && pooled[n] < POOL_MAX) {
+        pool[n][pooled[n]++] = f;
+        return;
+    }
+    free(f);
+}
+
+Frame *v2_frame(const Layout *l, Frame *parent) {
+    int n = l->n;
+    Frame *f = n <= POOLED && pooled[n] ? pool[n][--pooled[n]] : v2_alloc(sizeof(Frame) + (size_t)n * sizeof(V));
+    f->h = (Obj){1, T_FRAME, 0, 0, 0};
+    f->l = l;
+    f->parent = parent;
+    if (parent) parent->h.rc++;
+    for (int i = 0; i < l->n; i++) f->s[i] = (V){.t = T_EMPTY};
+    return f;
+}
+
+/* A scope ends (5.6): a frame something else still holds (a closure) keeps only the slots a
+ * function made in the scope uses, cleared in slot order; then the scope's own reference goes. */
+void v2_leave(Frame *f) {
+    if (f->h.rc > 1 && f->l->module < 0) {
+        for (int i = 0; i < f->l->n; i++) {
+            if (!f->l->kept[i] && f->s[i].t != T_EMPTY) {
+                V old = f->s[i];
+                f->s[i] = (V){.t = T_EMPTY};
+                v2_dec(old);
+            }
+        }
+    }
+    v2_decref_obj(&f->h);
+}
+
+static int name_is(Str *a, Str *b) { return a == b || (a->len == b->len && memcmp(a->p, b->p, a->len) == 0); }
+
+/* Where `name` is declared by now in f itself: its slot, or -1. */
+static int position(Frame *f, Str *name) {
+    for (int i = 0; i < f->l->n; i++)
+        if (name_is(f->l->names[i], name)) return f->s[i].t == T_EMPTY ? -1 : i;
+    return -1;
+}
+
+int v2_lookup(Frame *env, int name, V *out) {
+    Str *n = v2_prog->names[name].name;
+    for (Frame *f = env; f; f = f->parent) {
+        int i = position(f, n);
+        if (i >= 0) {
+            *out = f->s[i];
+            out->konst = 0;
+            v2_inc(*out);
+            return 0;
+        }
+    }
+    v2_not_declared(env, name, 0);
+    return v2_raise(v2_prog->names[name].site);
+}
+
+int v2_assign_name(Frame *env, V *v, int name) {
+    Str *n = v2_prog->names[name].name;
+    int site = v2_prog->names[name].site;
+    for (Frame *f = env; f; f = f->parent) {
+        int i = position(f, n);
+        if (i < 0) continue;
+        if (!f->parent) {
+            v2_rel(v);
+            return v2_fail_at(site, "TypeError", "cannot assign to builtin '%s' — shadow it with let", n->p);
+        }
+        if (f->s[i].konst) {
+            v2_rel(v);
+            return v2_fail_at(site, "TypeError", "cannot assign to constant '%s'", n->p);
+        }
+        V old = f->s[i];
+        f->s[i] = *v;
+        f->s[i].konst = 0;
+        v->t = T_NULL;
+        v2_dec(old);
+        return 0;
+    }
+    v2_rel(v);
+    v2_not_declared(env, name, 1);
+    return v2_raise(site);
+}
+
+int v2_assign(Frame *env, Frame *at, uint32_t i, V *v, int name) {
+    V *slot = &at->s[i];
+    if (slot->t == T_EMPTY) return v2_assign_name(env, v, name);
+    if (slot->konst) {
+        v2_rel(v);
+        return v2_fail_at(v2_prog->names[name].site, "TypeError", "cannot assign to constant '%s'", v2_prog->names[name].name->p);
+    }
+    V old = *slot;
+    *slot = *v;
+    slot->konst = 0;
+    v->t = T_NULL;
+    v2_dec(old);
+    return 0;
+}
+
+typedef struct Names {
+    const char **p;
+    int n, cap;
+} Names;
+
+static void names_add(Names *ns, const char *s) {
+    if (ns->n == ns->cap) {
+        ns->cap = ns->cap ? ns->cap * 2 : 32;
+        ns->p = v2_realloc(ns->p, (size_t)ns->cap * sizeof(char *));
+    }
+    ns->p[ns->n++] = s;
+}
+
+static int names_has(Names *ns, const char *s) {
+    for (int i = 0; i < ns->n; i++)
+        if (!strcmp(ns->p[i], s)) return 1;
+    return 0;
+}
+
+/* The NameError's message for a name no frame has (5.6, 5.9), into v2_err (not placed). */
+int v2_not_declared(Frame *env, int name, int assigning) {
+    const NameSite *ns = &v2_prog->names[name];
+    const char *n = ns->name->p;
+    /* Declared, but further on: no did-you-mean, as it isn't a typo. */
+    for (Frame *f = env; f; f = f->parent) {
+        int found = 0;
+        for (int i = 0; i < f->l->n && !found; i++) found = name_is(f->l->names[i], ns->name);
+        if (!found) continue;
+        if (f->l->module >= 0) {
+            const FileInfo *fi = &v2_prog->files[f->l->module];
+            for (int k = 0; k < fi->ntop; k++)
+                if (!strcmp(fi->top[k].name->p, n)) return v2_fail("NameError", "'%s' is used before its %s on line %d", n, fi->top[k].how, fi->top[k].line);
+            break;
+        }
+        return v2_fail("NameError", "'%s' is used before it is declared: its declaration comes later", n);
+    }
+    /* Declared inside a loop, an if or a function, and used outside it. */
+    if (ns->inside) return v2_fail("NameError", "%s", ns->inside);
+    if (ns->habit) return v2_fail("NameError", "'%s' is not declared — %s", n, ns->habit);
+    Names own = {0}, builtins = {0}, cands = {0};
+    for (Frame *f = env; f; f = f->parent) {
+        for (int i = 0; i < f->l->n; i++) {
+            if (f->s[i].t == T_EMPTY) continue;
+            names_add(f->parent ? &own : &builtins, f->l->names[i]->p);
+        }
+    }
+    if (assigning) builtins.n = 0;
+    const FileInfo *fi = &v2_prog->files[v2_prog->sites[ns->site].file];
+    for (int i = 0; i < own.n; i++) names_add(&cands, own.p[i]);
+    int later_from = cands.n;
+    for (int k = 0; k < fi->ntop; k++) {
+        const char *t = fi->top[k].name->p;
+        if (!names_has(&own, t) && !names_has(&builtins, t)) names_add(&cands, t);
+    }
+    int later_to = cands.n;
+    for (int i = 0; i < builtins.n; i++) names_add(&cands, builtins.p[i]);
+    const char *near = v2_did_you_mean(n, cands.p, cands.n);
+    int r;
+    const Top *later = NULL;
+    if (near) {
+        for (int i = later_from; i < later_to && !later; i++) {
+            if (cands.p[i] != near) continue;
+            for (int k = 0; k < fi->ntop; k++)
+                if (fi->top[k].name->p == near) later = &fi->top[k];
+        }
+    }
+    if (later) r = v2_fail("NameError", "'%s' is not declared — did you mean '%s'? (its %s is on line %d, further on)", n, near, later->how, later->line);
+    else if (near && !assigning) r = v2_fail("NameError", "'%s' is not declared — did you mean '%s'?", n, near);
+    else if (near) r = v2_fail("NameError", "'%s' is not declared — did you mean '%s'? (or declare it with let)", n, near);
+    else if (!assigning) r = v2_fail("NameError", "'%s' is not declared", n);
+    else r = v2_fail("NameError", "'%s' is not declared — declare it with let", n);
+    free(own.p);
+    free(builtins.p);
+    free(cands.p);
+    return r;
+}

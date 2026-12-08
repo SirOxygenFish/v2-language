@@ -9,6 +9,8 @@
 pub mod c;
 pub mod cache;
 pub mod go;
+pub mod program;
+pub mod unicode;
 pub mod rust;
 pub mod shims;
 pub mod zig;

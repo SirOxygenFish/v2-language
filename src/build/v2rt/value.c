@@ -1,0 +1,835 @@
+/* Values: memory, strings, bytes, lists, dicts and their canonical text (INTERNALS 5.1, 5.10). */
+#include "v2rt.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+/* -- memory ------------------------------------------------------------------------------------ */
+
+/* Out of memory: what Rust's allocator says, then an abort, as `v2 FILE` ends. */
+_Noreturn static void out_of_memory(size_t n) {
+    char msg[96];
+    int k = snprintf(msg, sizeof msg, "memory allocation of %zu bytes failed\n", n);
+    if (write(2, msg, (size_t)k) < 0) {
+    }
+    abort();
+}
+
+void *v2_alloc(size_t n) {
+    void *p = malloc(n ? n : 1);
+    if (!p) out_of_memory(n);
+    return p;
+}
+
+void *v2_realloc(void *p, size_t n) {
+    void *q = realloc(p, n ? n : 1);
+    if (!q) out_of_memory(n);
+    return q;
+}
+
+void v2_gc_forget(Obj *o);
+void v2_frame_free(Frame *f);
+
+/* Freeing is iterative (5.1): an object whose count reaches 0 goes on a queue that the outermost
+ * free empties, so a value nested a million levels deep can't overflow the stack. */
+static Obj **queue;
+static size_t queued, queue_cap;
+static int freeing;
+
+static void drop_v(V v) {
+    if (V2_ISOBJ(v.t)) v2_decref_obj(v.o);
+}
+
+static void drop_o(Obj *o) {
+    if (o) v2_decref_obj(o);
+}
+
+static void free_one(Obj *o) {
+    if (o->gc) v2_gc_forget(o);
+    switch (o->kind) {
+    case T_STR: {
+        Str *s = (Str *)o;
+        if (s->cap) free(s->p);
+        break;
+    }
+    case T_BYTES: break;
+    case T_LIST: {
+        List *l = (List *)o;
+        for (size_t i = 0; i < l->len; i++) drop_v(l->items[i]);
+        free(l->items);
+        break;
+    }
+    case T_DICT: {
+        Dict *d = (Dict *)o;
+        for (size_t i = 0; i < d->used; i++) {
+            if (d->e[i].k) {
+                drop_o(&d->e[i].k->h);
+                drop_v(d->e[i].v);
+            }
+        }
+        free(d->e);
+        free(d->idx);
+        break;
+    }
+    case T_FUNC: {
+        Func *f = (Func *)o;
+        if (f->env) drop_o(&f->env->h);
+        break;
+    }
+    case T_ERROR: {
+        Err *e = (Err *)o;
+        drop_o(&e->kind->h);
+        drop_o(&e->msg->h);
+        drop_v(e->data);
+        drop_v(e->cause);
+        if (e->hint) drop_o(&e->hint->h);
+        if (e->detail) drop_o(&e->detail->h);
+        for (int i = 0; i < e->ntrace; i++)
+            if (e->trace[i].name) drop_o(&e->trace[i].name->h);
+        free(e->trace);
+        break;
+    }
+    case T_FRAME: {
+        Frame *f = (Frame *)o;
+        for (int i = 0; i < f->l->n; i++)
+            if (f->s[i].t != T_EMPTY) drop_v(f->s[i]);
+        if (f->parent) drop_o(&f->parent->h);
+        v2_frame_free(f);
+        return;
+    }
+    }
+    free(o);
+}
+
+int v2_freeing(void) { return freeing; }
+
+void v2_free(Obj *o) {
+    if (queued == queue_cap) {
+        queue_cap = queue_cap ? queue_cap * 2 : 256;
+        queue = v2_realloc(queue, queue_cap * sizeof *queue);
+    }
+    queue[queued++] = o;
+    if (freeing) return;
+    freeing = 1;
+    while (queued) free_one(queue[--queued]);
+    freeing = 0;
+}
+
+static void *obj_new(size_t size, int kind) {
+    Obj *o = v2_alloc(size);
+    o->rc = 1;
+    o->kind = (uint8_t)kind;
+    o->gc = 0;
+    o->pad = 0;
+    o->pad2 = 0;
+    return o;
+}
+
+/* -- strings ----------------------------------------------------------------------------------- */
+
+Str *v2_str_new(const char *p, size_t n) {
+    Str *s = obj_new(sizeof(Str) + n + 1, T_STR);
+    s->len = n;
+    s->cap = 0;
+    s->chars = -1;
+    s->p = (char *)(s + 1);
+    if (n) memcpy(s->p, p, n);
+    s->p[n] = 0;
+    return s;
+}
+
+Str *v2_str_alloc(size_t n) {
+    Str *s = obj_new(sizeof(Str) + n + 1, T_STR);
+    s->len = n;
+    s->cap = 0;
+    s->chars = -1;
+    s->p = (char *)(s + 1);
+    s->p[n] = 0;
+    return s;
+}
+
+/* s += piece (5.1): in place when the slot's string is held by nothing else. */
+void v2_str_append(V *slot, const char *p, size_t n) {
+    Str *s = (Str *)slot->o;
+    if (s->h.rc == 1) {
+        size_t need = s->len + n + 1;
+        if (s->cap == 0) {
+            size_t cap = need * 2;
+            char *q = v2_alloc(cap);
+            memcpy(q, s->p, s->len);
+            s->p = q;
+            s->cap = cap;
+        } else if (need > s->cap) {
+            size_t cap = s->cap * 2;
+            while (cap < need) cap *= 2;
+            s->p = v2_realloc(s->p, cap);
+            s->cap = cap;
+        }
+        memcpy(s->p + s->len, p, n);
+        s->len += n;
+        s->p[s->len] = 0;
+        s->chars = -1;
+        return;
+    }
+    Str *t = v2_str_alloc(s->len + n);
+    memcpy(t->p, s->p, s->len);
+    memcpy(t->p + s->len, p, n);
+    uint8_t konst = slot->konst;
+    v2_rel(slot);
+    *slot = v2_str(t);
+    slot->konst = konst;
+}
+
+size_t v2_str_byte(Str *s, int64_t ch) {
+    if (v2_str_chars(s) == (int64_t)s->len) return (size_t)ch;
+    size_t i = 0;
+    int64_t c = 0;
+    while (i < s->len) {
+        if (((unsigned char)s->p[i] & 0xC0) != 0x80) {
+            if (c == ch) return i;
+            c++;
+        }
+        i++;
+    }
+    return s->len;
+}
+
+Str *v2_str_cstr(const char *p) { return v2_str_new(p, strlen(p)); }
+
+Str *v2_str_fmt(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    char small[256];
+    int n = vsnprintf(small, sizeof small, fmt, ap);
+    va_end(ap);
+    if (n < (int)sizeof small) return v2_str_new(small, (size_t)n);
+    char *big = v2_alloc((size_t)n + 1);
+    va_start(ap, fmt);
+    vsnprintf(big, (size_t)n + 1, fmt, ap);
+    va_end(ap);
+    Str *s = v2_str_new(big, (size_t)n);
+    free(big);
+    return s;
+}
+
+V v2_str(Str *s) { return v2_obj(T_STR, s); }
+
+int64_t v2_str_chars(Str *s) {
+    if (s->chars < 0) {
+        int64_t c = 0;
+        for (size_t i = 0; i < s->len; i++) c += ((unsigned char)s->p[i] & 0xC0) != 0x80;
+        s->chars = c;
+    }
+    return s->chars;
+}
+
+/* -- bytes, lists ------------------------------------------------------------------------------ */
+
+Bytes *v2_bytes_new(const uint8_t *p, size_t n) {
+    Bytes *b = obj_new(sizeof(Bytes) + n + 1, T_BYTES);
+    b->len = n;
+    b->p = (uint8_t *)(b + 1);
+    if (n) memcpy(b->p, p, n);
+    return b;
+}
+
+Bytes *v2_bytes_alloc(size_t n) {
+    Bytes *b = obj_new(sizeof(Bytes) + n + 1, T_BYTES);
+    b->len = n;
+    b->p = (uint8_t *)(b + 1);
+    return b;
+}
+
+/* A list with room for cap items, or NULL when memory has none (range(), `*`: their ValueError). */
+List *v2_list_try(size_t cap) {
+    if (cap > SIZE_MAX / sizeof(V)) return NULL;
+    V *items = cap ? malloc(cap * sizeof(V)) : NULL;
+    if (cap && !items) return NULL;
+    List *l = obj_new(sizeof(List), T_LIST);
+    l->len = 0;
+    l->cap = cap;
+    l->items = items;
+    return l;
+}
+
+/* A string of n bytes to fill, or NULL when memory has none. */
+Str *v2_str_try(size_t n) {
+    Str *s = malloc(sizeof(Str) + n + 1);
+    if (!s) return NULL;
+    s->h = (Obj){1, T_STR, 0, 0, 0};
+    s->len = n;
+    s->cap = 0;
+    s->chars = -1;
+    s->p = (char *)(s + 1);
+    s->p[n] = 0;
+    return s;
+}
+
+List *v2_list_new(size_t cap) {
+    List *l = obj_new(sizeof(List), T_LIST);
+    l->len = 0;
+    l->cap = cap;
+    l->items = cap ? v2_alloc(cap * sizeof(V)) : NULL;
+    return l;
+}
+
+void v2_list_push(List *l, V v) {
+    if (l->len == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 4;
+        l->items = v2_realloc(l->items, l->cap * sizeof(V));
+    }
+    v.konst = 0;
+    l->items[l->len++] = v;
+}
+
+/* -- dicts (5.1's DictMap: insertion order, holes for removed entries) -------------------------- */
+
+static uint64_t hash(const char *p, size_t n) {
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < n; i++) h = (h ^ (unsigned char)p[i]) * 1099511628211ULL;
+    return h;
+}
+
+static int key_is(Str *k, const char *p, size_t n) { return k && k->len == n && memcmp(k->p, p, n) == 0; }
+
+static void index_rebuild(Dict *d) {
+    free(d->idx);
+    d->idx = NULL;
+    d->icap = 0;
+    d->tomb = 0;
+    if (d->used <= 8) return;
+    size_t cap = 16;
+    while (cap < d->used * 2) cap *= 2;
+    d->icap = cap;
+    d->idx = v2_alloc(cap * sizeof(int32_t));
+    memset(d->idx, 0, cap * sizeof(int32_t));
+    for (size_t j = 0; j < d->used; j++) {
+        if (!d->e[j].k) continue;
+        size_t at = hash(d->e[j].k->p, d->e[j].k->len) & (cap - 1);
+        while (d->idx[at] != 0) at = (at + 1) & (cap - 1);
+        d->idx[at] = (int32_t)j + 1;
+    }
+}
+
+/* The slot of key k, or -1; *pos is where the index holds it. */
+static long find(Dict *d, const char *k, size_t n, size_t *pos) {
+    if (!d->idx) {
+        for (size_t j = 0; j < d->used; j++)
+            if (key_is(d->e[j].k, k, n)) return (long)j;
+        return -1;
+    }
+    size_t at = hash(k, n) & (d->icap - 1);
+    for (;;) {
+        int32_t x = d->idx[at];
+        if (x == 0) return -1;
+        if (x > 0 && key_is(d->e[x - 1].k, k, n)) {
+            if (pos) *pos = at;
+            return x - 1;
+        }
+        at = (at + 1) & (d->icap - 1);
+    }
+}
+
+Dict *v2_dict_new(void) {
+    Dict *d = obj_new(sizeof(Dict), T_DICT);
+    d->n = d->used = d->cap = 0;
+    d->e = NULL;
+    d->idx = NULL;
+    d->icap = 0;
+    d->tomb = 0;
+    return d;
+}
+
+V *v2_dict_get(Dict *d, const char *k, size_t n) {
+    long j = find(d, k, n, NULL);
+    return j < 0 ? NULL : &d->e[j].v;
+}
+
+void v2_dict_set(Dict *d, Str *k, V v) {
+    v.konst = 0;
+    long j = find(d, k->p, k->len, NULL);
+    if (j >= 0) {
+        V old = d->e[j].v;
+        d->e[j].v = v;
+        drop_v(old);
+        drop_o(&k->h);
+        return;
+    }
+    if (d->used == d->cap) {
+        d->cap = d->cap ? d->cap * 2 : 4;
+        d->e = v2_realloc(d->e, d->cap * sizeof(DEnt));
+    }
+    d->e[d->used].k = k;
+    d->e[d->used].v = v;
+    d->used++;
+    d->n++;
+    if (d->used > 8 && (!d->idx || (d->used + d->tomb) * 2 > d->icap)) {
+        index_rebuild(d);
+    } else if (d->idx) {
+        size_t at = hash(k->p, k->len) & (d->icap - 1);
+        while (d->idx[at] > 0) at = (at + 1) & (d->icap - 1);
+        if (d->idx[at] < 0) d->tomb--;
+        d->idx[at] = (int32_t)d->used;
+    }
+}
+
+int v2_dict_remove(Dict *d, const char *k, size_t n, V *out) {
+    size_t pos = 0;
+    long j = find(d, k, n, &pos);
+    if (j < 0) return 0;
+    drop_o(&d->e[j].k->h);
+    d->e[j].k = NULL;
+    *out = d->e[j].v;
+    d->n--;
+    if (d->idx) {
+        d->idx[pos] = -1;
+        d->tomb++;
+    }
+    /* Holes at the end go at once; the rest once they outnumber the entries (5.1). */
+    while (d->used && !d->e[d->used - 1].k) d->used--;
+    if (d->used > 2 * d->n + 8) {
+        size_t w = 0;
+        for (size_t r = 0; r < d->used; r++)
+            if (d->e[r].k) d->e[w++] = d->e[r];
+        d->used = w;
+        index_rebuild(d);
+    } else if (d->idx && (d->used <= 8 || (d->used + d->tomb) * 2 > d->icap)) {
+        index_rebuild(d);
+    }
+    return 1;
+}
+
+/* -- types, truthiness ------------------------------------------------------------------------- */
+
+const char *v2_type_name(V v) {
+    switch (v.t) {
+    case T_NULL: return "null";
+    case T_BOOL: return "bool";
+    case T_INT: return "int";
+    case T_FLOAT: return "float";
+    case T_STR: return "str";
+    case T_BYTES: return "bytes";
+    case T_LIST: return "list";
+    case T_DICT: return "dict";
+    case T_FUNC: return "func";
+    case T_ERROR: return "error";
+    }
+    return "?";
+}
+
+const char *v2_a_type_name(V v) {
+    switch (v.t) {
+    case T_NULL: return "null";
+    case T_INT: return "an int";
+    case T_ERROR: return "an error";
+    case T_BOOL: return "a bool";
+    case T_FLOAT: return "a float";
+    case T_STR: return "a str";
+    case T_BYTES: return "a bytes";
+    case T_LIST: return "a list";
+    case T_DICT: return "a dict";
+    case T_FUNC: return "a func";
+    }
+    return "?";
+}
+
+int v2_truthy(V v) {
+    switch (v.t) {
+    case T_NULL: return 0;
+    case T_BOOL: return v.i != 0;
+    case T_INT: return v.i != 0;
+    case T_FLOAT: return v.f != 0.0;
+    case T_STR: return ((Str *)v.o)->len != 0;
+    case T_BYTES: return ((Bytes *)v.o)->len != 0;
+    case T_LIST: return ((List *)v.o)->len != 0;
+    case T_DICT: return ((Dict *)v.o)->n != 0;
+    }
+    return 1;
+}
+
+/* -- text buffers ------------------------------------------------------------------------------ */
+
+void v2_buf_add(Buf *b, const char *p, size_t n) {
+    if (b->len + n + 1 > b->cap) {
+        size_t cap = b->cap ? b->cap * 2 : 64;
+        while (cap < b->len + n + 1) cap *= 2;
+        b->p = v2_realloc(b->p, cap);
+        b->cap = cap;
+    }
+    if (n) memcpy(b->p + b->len, p, n);
+    b->len += n;
+    b->p[b->len] = 0;
+}
+
+void v2_buf_str(Buf *b, const char *s) { v2_buf_add(b, s, strlen(s)); }
+
+void v2_buf_fmt(Buf *b, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    char small[256];
+    int n = vsnprintf(small, sizeof small, fmt, ap);
+    va_end(ap);
+    if (n < (int)sizeof small) {
+        v2_buf_add(b, small, (size_t)n);
+        return;
+    }
+    char *big = v2_alloc((size_t)n + 1);
+    va_start(ap, fmt);
+    vsnprintf(big, (size_t)n + 1, fmt, ap);
+    va_end(ap);
+    v2_buf_add(b, big, (size_t)n);
+    free(big);
+}
+
+Str *v2_buf_take(Buf *b) {
+    Str *s = v2_str_new(b->p ? b->p : "", b->len);
+    free(b->p);
+    b->p = NULL;
+    b->len = b->cap = 0;
+    return s;
+}
+
+/* -- floats as Rust's {:?} prints them (5.10) -------------------------------------------------- */
+
+/* The shortest digits that read back as x (x > 0, finite), and the exponent e with
+ * x = 0.DIGITS * 10^e. */
+static int shortest(double x, char *digits, int *e10) {
+    char buf[64];
+    for (int p = 1; p <= 17; p++) {
+        snprintf(buf, sizeof buf, "%.*e", p - 1, x);
+        int ok = strtod(buf, NULL) == x;
+        if (!ok && p < 17) {
+            /* At a power of two the interval below is narrower: a neighbour may read back. */
+            char *e = strchr(buf, 'e');
+            int ex = atoi(e + 1);
+            char mant[32];
+            int m = 0;
+            for (char *q = buf; q < e; q++)
+                if (*q >= '0' && *q <= '9') mant[m++] = *q;
+            mant[m] = 0;
+            for (int dir = -1; dir <= 1 && !ok; dir += 2) {
+                char t[32];
+                memcpy(t, mant, (size_t)m + 1);
+                int k = m - 1, carry = dir;
+                while (k >= 0 && carry) {
+                    int d = t[k] - '0' + carry;
+                    carry = 0;
+                    if (d < 0) { d += 10; carry = -1; }
+                    if (d > 9) { d -= 10; carry = 1; }
+                    t[k--] = (char)('0' + d);
+                }
+                if (carry || t[0] == '0') continue;
+                char cand[64];
+                snprintf(cand, sizeof cand, "%c.%se%d", t[0], t + 1, ex);
+                if (strtod(cand, NULL) == x) {
+                    memcpy(buf, cand, strlen(cand) + 1);
+                    ok = 1;
+                }
+            }
+        }
+        if (ok) {
+            /* Exactly halfway between two forms of p digits (printf rounds the tie to even):
+             * Rust's shortest form rounds it away from zero, as long as that reads back too. */
+            static char exact[1100];
+            char next[64];
+            snprintf(next, sizeof next, "%.*e", p, x);
+            char *ne = strchr(next, 'e');
+            int nd = 0;
+            char last = 0;
+            for (char *q = next; q < ne; q++)
+                if (*q >= '0' && *q <= '9' && nd++ == p) last = *q;
+            char m[820];
+            int mn = 0;
+            char *ee = NULL;
+            if (last == '5') {
+                snprintf(exact, sizeof exact, "%.800e", x);
+                ee = strchr(exact, 'e');
+                for (char *q = exact; q < ee && mn < 810; q++)
+                    if (*q >= '0' && *q <= '9') m[mn++] = *q;
+            }
+            int tie = mn > p && m[p] == '5';
+            for (int k = p + 1; tie && k < mn; k++) tie = m[k] == '0';
+            if (tie) {
+                char t[32];
+                memcpy(t, m, (size_t)p);
+                int k = p - 1, carry = 1;
+                while (k >= 0 && carry) {
+                    if (t[k] == '9') t[k--] = '0';
+                    else { t[k]++; carry = 0; }
+                }
+                int ex = atoi(ee + 1);
+                char cand[64];
+                if (carry) snprintf(cand, sizeof cand, "1e%d", ex + 1);
+                else snprintf(cand, sizeof cand, "%c.%.*se%d", t[0], p - 1, t + 1, ex);
+                if (strtod(cand, NULL) == x) memcpy(buf, cand, strlen(cand) + 1);
+            }
+            char *e = strchr(buf, 'e');
+            int n = 0;
+            for (char *q = buf; q < e; q++)
+                if (*q >= '0' && *q <= '9') digits[n++] = *q;
+            while (n > 1 && digits[n - 1] == '0') n--;
+            digits[n] = 0;
+            *e10 = atoi(e + 1) + 1;
+            return n;
+        }
+    }
+    snprintf(buf, sizeof buf, "%.16e", x);
+    char *e = strchr(buf, 'e');
+    int n = 0;
+    for (char *q = buf; q < e; q++)
+        if (*q >= '0' && *q <= '9') digits[n++] = *q;
+    while (n > 1 && digits[n - 1] == '0') n--;
+    digits[n] = 0;
+    *e10 = atoi(e + 1) + 1;
+    return n;
+}
+
+void v2_float_text(Buf *b, double x) {
+    if (isnan(x)) {
+        v2_buf_str(b, "nan");
+        return;
+    }
+    if (isinf(x)) {
+        v2_buf_str(b, x > 0 ? "inf" : "-inf");
+        return;
+    }
+    if (x == 0.0) {
+        v2_buf_str(b, signbit(x) ? "-0.0" : "0.0");
+        return;
+    }
+    if (x < 0) {
+        v2_buf_add(b, "-", 1);
+        x = -x;
+    }
+    char d[32];
+    int e;
+    int n = shortest(x, d, &e);
+    if (x >= 1e-4 && x < 1e16) {
+        if (e <= 0) {
+            v2_buf_str(b, "0.");
+            for (int i = 0; i < -e; i++) v2_buf_add(b, "0", 1);
+            v2_buf_add(b, d, (size_t)n);
+        } else if (n <= e) {
+            v2_buf_add(b, d, (size_t)n);
+            for (int i = n; i < e; i++) v2_buf_add(b, "0", 1);
+            v2_buf_str(b, ".0");
+        } else {
+            v2_buf_add(b, d, (size_t)e);
+            v2_buf_add(b, ".", 1);
+            v2_buf_add(b, d + e, (size_t)(n - e));
+        }
+    } else {
+        v2_buf_add(b, d, 1);
+        if (n > 1) {
+            v2_buf_add(b, ".", 1);
+            v2_buf_add(b, d + 1, (size_t)(n - 1));
+        }
+        v2_buf_fmt(b, "e%d", e - 1);
+    }
+}
+
+/* -- quoting (5.10) ---------------------------------------------------------------------------- */
+
+/* The next character of s at *i, as a code point. */
+static uint32_t next_cp(const char *s, size_t n, size_t *i) {
+    unsigned char c = (unsigned char)s[*i];
+    uint32_t cp;
+    int extra;
+    if (c < 0x80) { (*i)++; return c; }
+    if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; extra = 1; }
+    else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; extra = 2; }
+    else { cp = c & 0x07; extra = 3; }
+    (*i)++;
+    while (extra-- && *i < n) cp = (cp << 6) | ((unsigned char)s[(*i)++] & 0x3F);
+    return cp;
+}
+
+static int is_space_cp(uint32_t c) {
+    return (c >= 9 && c <= 13) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
+           c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
+}
+
+static int stand_in(uint32_t c) {
+    return (c >= 0xF001 && c <= 0xF01F) || c == 0xF022 || c == 0xF02A || c == 0xF03A || c == 0xF03C || c == 0xF03E ||
+           c == 0xF03F || c == 0xF05C || c == 0xF07C;
+}
+
+void v2_quoted(Buf *b, const char *s, size_t n) {
+    v2_buf_add(b, "\"", 1);
+    /* Code points first: a joiner looks at its neighbours. */
+    size_t cap = n + 1, m = 0;
+    uint32_t small[256];
+    uint32_t *cps = cap <= 256 ? small : v2_alloc(cap * sizeof(uint32_t));
+    for (size_t i = 0; i < n;) cps[m++] = next_cp(s, n, &i);
+    size_t byte = 0;
+    for (size_t k = 0; k < m; k++) {
+        uint32_t c = cps[k];
+        size_t start = byte;
+        size_t tmp = byte;
+        next_cp(s, n, &tmp);
+        byte = tmp;
+        switch (c) {
+        case '"': v2_buf_str(b, "\\\""); continue;
+        case '\\': v2_buf_str(b, "\\\\"); continue;
+        case '\n': v2_buf_str(b, "\\n"); continue;
+        case '\r': v2_buf_str(b, "\\r"); continue;
+        case '\t': v2_buf_str(b, "\\t"); continue;
+        }
+        if (c == 0x200C || c == 0x200D) {
+            int before = k > 0 && cps[k - 1] >= 0x80 && !is_space_cp(cps[k - 1]);
+            int after = k + 1 < m && cps[k + 1] >= 0x80 && !is_space_cp(cps[k + 1]);
+            if (before && after) {
+                v2_buf_add(b, s + start, byte - start);
+                continue;
+            }
+        }
+        if (c < 0x20 || (c >= 0x7F && c <= 0x9F) || stand_in(c) || c == 0xA0 || c == 0xAD || c == 0x1680 ||
+            (c >= 0x2000 && c <= 0x200F) || (c >= 0x2028 && c <= 0x202F) || (c >= 0x205F && c <= 0x2064) || c == 0x3000 ||
+            c == 0xFEFF) {
+            v2_buf_fmt(b, "\\u{%x}", c);
+            continue;
+        }
+        v2_buf_add(b, s + start, byte - start);
+    }
+    if (cps != small) free(cps);
+    v2_buf_add(b, "\"", 1);
+}
+
+static void bytes_repr(Buf *b, Bytes *x) {
+    v2_buf_str(b, "b\"");
+    for (size_t i = 0; i < x->len; i++) {
+        uint8_t c = x->p[i];
+        switch (c) {
+        case '"': v2_buf_str(b, "\\\""); break;
+        case '\\': v2_buf_str(b, "\\\\"); break;
+        case '\n': v2_buf_str(b, "\\n"); break;
+        case '\r': v2_buf_str(b, "\\r"); break;
+        case '\t': v2_buf_str(b, "\\t"); break;
+        default:
+            if (c >= 0x20 && c <= 0x7e) {
+                char ch = (char)c;
+                v2_buf_add(b, &ch, 1);
+            } else {
+                v2_buf_fmt(b, "\\x%02x", c);
+            }
+        }
+    }
+    v2_buf_str(b, "\"");
+}
+
+/* -- str() (5.10) ------------------------------------------------------------------------------ */
+
+#define MAX_VALUE_DEPTH 1000
+
+typedef struct Path {
+    Obj **at;
+    size_t n, cap;
+} Path;
+
+static int on_path(Path *p, Obj *o) {
+    for (size_t i = 0; i < p->n; i++)
+        if (p->at[i] == o) return 1;
+    return 0;
+}
+
+static void path_push(Path *p, Obj *o) {
+    if (p->n == p->cap) {
+        p->cap = p->cap ? p->cap * 2 : 16;
+        p->at = v2_realloc(p->at, p->cap * sizeof(Obj *));
+    }
+    p->at[p->n++] = o;
+}
+
+static int repr_at(Buf *b, V v, Path *path) {
+    switch (v.t) {
+    case T_NULL: v2_buf_str(b, "null"); return 0;
+    case T_BOOL: v2_buf_str(b, v.i ? "true" : "false"); return 0;
+    case T_INT: v2_buf_fmt(b, "%lld", (long long)v.i); return 0;
+    case T_FLOAT: v2_float_text(b, v.f); return 0;
+    case T_STR: v2_quoted(b, ((Str *)v.o)->p, ((Str *)v.o)->len); return 0;
+    case T_BYTES: bytes_repr(b, (Bytes *)v.o); return 0;
+    case T_FUNC: {
+        Func *f = (Func *)v.o;
+        if (f->bi) v2_buf_fmt(b, "<builtin %s>", f->bi->name->p);
+        else v2_buf_fmt(b, "<func %s>", f->fn->name->p);
+        return 0;
+    }
+    case T_ERROR: {
+        Err *e = (Err *)v.o;
+        v2_buf_add(b, e->kind->p, e->kind->len);
+        v2_buf_str(b, ": ");
+        v2_buf_add(b, e->msg->p, e->msg->len);
+        return 0;
+    }
+    case T_LIST: {
+        List *l = (List *)v.o;
+        if (on_path(path, v.o)) {
+            v2_buf_str(b, "[...]");
+            return 0;
+        }
+        if (path->n >= MAX_VALUE_DEPTH) return v2_fail("RecursionError", "value nested too deeply (or cyclic)");
+        path_push(path, v.o);
+        v2_buf_add(b, "[", 1);
+        for (size_t i = 0; i < l->len; i++) {
+            if (i) v2_buf_str(b, ", ");
+            if (repr_at(b, l->items[i], path)) return 1;
+        }
+        v2_buf_add(b, "]", 1);
+        path->n--;
+        return 0;
+    }
+    case T_DICT: {
+        Dict *d = (Dict *)v.o;
+        if (on_path(path, v.o)) {
+            v2_buf_str(b, "{...}");
+            return 0;
+        }
+        if (path->n >= MAX_VALUE_DEPTH) return v2_fail("RecursionError", "value nested too deeply (or cyclic)");
+        path_push(path, v.o);
+        v2_buf_add(b, "{", 1);
+        int first = 1;
+        for (size_t i = 0; i < d->used; i++) {
+            if (!d->e[i].k) continue;
+            if (!first) v2_buf_str(b, ", ");
+            first = 0;
+            v2_quoted(b, d->e[i].k->p, d->e[i].k->len);
+            v2_buf_str(b, ": ");
+            if (repr_at(b, d->e[i].v, path)) return 1;
+        }
+        v2_buf_add(b, "}", 1);
+        path->n--;
+        return 0;
+    }
+    }
+    return 0;
+}
+
+int v2_repr(Buf *b, V v, int depth, int site) {
+    (void)depth;
+    Path path = {0};
+    int r = repr_at(b, v, &path);
+    free(path.at);
+    if (r) return site >= 0 ? v2_raise(site) : 1;
+    return 0;
+}
+
+int v2_str_of(V *v, int site, V *out) {
+    if (v->t == T_STR) {
+        *out = *v;
+        out->konst = 0;
+        if (out != v) v->t = T_NULL;
+        return 0;
+    }
+    Buf b = {0};
+    if (v2_repr(&b, *v, 0, site)) {
+        free(b.p);
+        v2_rel(v);
+        return 1;
+    }
+    v2_rel(v);
+    *out = v2_str(v2_buf_take(&b));
+    return 0;
+}

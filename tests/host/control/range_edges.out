@@ -1,0 +1,6 @@
+4
+-1
+0
+1
+cannot iterate over int | to count, write for i in 0..-9223372036854775808 (0 up to 9223372036854775807)
+range too large: a list of 18446744073709551615 items (100000000 at most)

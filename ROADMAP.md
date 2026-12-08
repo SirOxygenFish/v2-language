@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phases 2-7 are done; v0.1.0 is out (Linux), v0.2.0 (Phase 7's machine code) is a draft for me to publish |
-| **Next task** | 8.1: `v2 build`'s design (DOCS 15.1, INTERNALS 19.5 and ch. 23) |
-| **Last update** | 2026-12-08: Phase 7 done, v0.2.0 prepared (progress log) |
+| **Next task** | 8.3: builtins, methods and modules in built programs |
+| **Last update** | 2026-12-08: 8.2 done, `v2 build`'s core (progress log) |
 
 ## Rules
 
@@ -1120,11 +1120,11 @@ program doesn't have); the runtime is new C, `v2rt` (INTERNALS ch. 23), the base
 Every milestone starts with its DOCS and INTERNALS text and ends with a review and a push.
 
 ### 8.1 Design
-- [ ] DOCS 15.1 (the command, what it takes and refuses, what a built program does), INTERNALS
+- [x] DOCS 15.1 (the command, what it takes and refuses, what a built program does), INTERNALS
       19.5 (the command) and ch. 23 (the compiler, the C runtime, conformance)
 
 ### 8.2 The core
-- [ ] `v2 build` makes a native executable with the C compiler `@c` uses: values, frames,
+- [x] `v2 build` makes a native executable with the C compiler `@c` uses: values, frames,
       functions, closures, control flow, errors and traces, exit codes and `print`; a harness mode
       builds every test without blocks and compares it with its `.out`; fib, loop, primes and
       errors build and print the same as `v2`
@@ -1139,6 +1139,9 @@ Every milestone starts with its DOCS and INTERNALS text and ends with a review a
       Windows and the BSDs are untested here, and DOCS says so)
 
 ### 8.5 Phase close
+- [ ] Speed: the generated code reads ints and floats in place and keeps frames in C variables, so
+      a built program runs the benchmarks at least as fast as `v2 app.v2` with its machine code
+      (8.2's first version is 1-16x slower on arithmetic loops, faster on closures and dicts)
 - [ ] DOCS' example and `llms.txt`; numbers (build time, size, speed against `v2 app.v2`); every
       test without blocks passes built in CI; CI green
 
@@ -1294,3 +1297,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-08 | 7.5: Phase 7 done. DOCS' "Is it fast?" and `llms.txt` say V2 compiles its functions and loops to machine code, with numbers against v0.1.0 and Python 3.14: fib 236 → 97 ms (Python 172), loops 5-7x Python's speed, calls 1.06-1.8x, method-heavy code 0.66-2.5x. The tests pass with machine code off and on for every code. |
 | 2026-12-08 | After Phase 7 I chose a compiler first (`v2 build`: V2 compiled to C, one file; its design list to me before code) over the whole self-hosting design, which would rewrite V2's 58,000 lines of Rust in V2, and OK'd v0.2.0: the version bumped in a `[release]` commit, the draft release for me to publish. |
 | 2026-12-08 | Phase 8 planned with my OK: `v2 build` (native by default, `--ape` with cosmocc), plain V2 first, a built program doing what `v2` does, the compiler in Rust following the walker, a new C runtime; 8.1 design, 8.2 core, 8.3 builtins and modules, 8.4 APE, 8.5 close. v0.2.0's draft is up (release.yml green), for me to publish. |
+| 2026-12-08 | 8.2: `v2 build` makes a native program of plain V2 (`src/build/program.rs` writes C from the resolved syntax tree as the walker runs it; `src/build/v2rt/`, a C runtime of about 5,300 lines plus generated Unicode tables, compiled once per compiler into `~/.v2/cache/build/rt-<key>`). Source excerpts, null hints, NameError texts and parameter lists are made at build time from the interpreter's own code and tables. A `finally` is compiled once with a dispatch (each way out compiling it again grew as 3^depth); cycles go to a trial-deletion collector (2,000,000 closure cycles: 12 MB, the interpreter 444 MB). `V2_TEST_BUILD=1` builds every test: 134 of the 171 without blocks pass, the rest need 8.3's builtins. Review: two finders (3,780 differential programs; sanitizer builds), 13 fixes with tests and swap-out proofs: the collector freed garbage another garbage object still read, removed dict keys filled the index until a lookup never ended, the value of a return a finally abandoned leaked, a NUL cut runtime messages short, float ties and Greek final sigma went Rust's other way, `range()`'s count overflowed, big frames overflowed the stack below the guard. Two were the interpreter's own: the VM ran `range(MIN, MAX)` zero times, and `for x in MIN` panicked in its hint. Built programs are slower than v2's machine code on arithmetic loops (fib 363 ms against 98): 8.5's speed box. |

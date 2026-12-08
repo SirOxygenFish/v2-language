@@ -352,7 +352,7 @@ struct IterState {
 
 enum Iter {
     /// `range(…)`: `count` values from `x` by `step`.
-    Range { x: i128, step: i128, i: i64, count: i64 },
+    Range { x: i128, step: i128, i: u64, count: u64 },
     List { items: std::vec::IntoIter<Value>, i: i64 },
     Dict { entries: std::vec::IntoIter<(Rc<str>, Value)> },
     /// The iterable's text from byte `at`, the `i`th character next.
@@ -823,7 +823,7 @@ macro_rules! op_arms {
                 let r = $s.at(r, $code.sites[site as usize].span);
                 drop(args);
                 let (start, step, count) = check!(site, r);
-                $s.vm.iters.push(IterState { it: Iter::Range { x: start as i128, step: step as i128, i: 0, count: count as i64 }, value: Value::Null });
+                $s.vm.iters.push(IterState { it: Iter::Range { x: start as i128, step: step as i128, i: 0, count }, value: Value::Null });
             }
             Op::IterNext { a, keep, two, to, site } => {
                 let StmtKind::For { iter: ForIter::Value(e), .. } = &$code.sites[site as usize].node.stmt().kind else { unreachable!("a for's site") };
@@ -2472,7 +2472,8 @@ impl Interp {
                     if *i >= *count {
                         return Ok(None);
                     }
-                    let (a, b) = pair(Value::Int(*i), Value::Int(*x as i64));
+                    // The count is a u64, as the walker's: range(MIN, MAX) has 2^64 - 1 items (5.8).
+                    let (a, b) = pair(Value::Int(*i as i64), Value::Int(*x as i64));
                     *i += 1;
                     *x += *step;
                     return Ok(Some((a, b, false, None)));

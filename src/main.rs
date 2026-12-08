@@ -225,6 +225,10 @@ fn run(command: Command) -> i32 {
             Ok(_) => doctor::check(&file),
             Err(code) => code,
         },
+        Command::Build { file, ape } => match load_config(&folder_of(&file)) {
+            Ok(cfg) => build::program::build(&file, ape, std::rc::Rc::new(cfg)),
+            Err(code) => code,
+        },
         Command::Doctor => {
             // The cwd with its links followed (a junction, a symlink), as a run of a script there
             // starts from the script's real folder (18.1).

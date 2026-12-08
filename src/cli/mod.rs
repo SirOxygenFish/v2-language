@@ -1,9 +1,10 @@
 //! Command-line parsing (INTERNALS 19.1).
 //!
-//! `v2 FILE [ARGS...]`, `v2 check FILE`, `v2 doctor`, `v2 cache clean`, `v2 --version`,
-//! `v2 --help`. `--version` and `--help` (or `-h`) are the only flags, and only as the first
-//! word. A first word that is exactly `check`, `doctor` or `cache` is a subcommand; any other
-//! word is the script, and everything after it goes to `args()` untouched.
+//! `v2 FILE [ARGS...]`, `v2 check FILE`, `v2 build [--ape] FILE`, `v2 doctor`, `v2 cache clean`,
+//! `v2 --version`, `v2 --help`. `--version` and `--help` (or `-h`) are the only flags, and only as
+//! the first word (`--ape` is `v2 build`'s). A first word that is exactly `check`, `build`,
+//! `doctor` or `cache` is a subcommand; any other word is the script, and everything after it
+//! goes to `args()` untouched.
 
 mod entry;
 pub use entry::{entry_error, foreign_file_note, shell_word};
@@ -16,6 +17,8 @@ pub enum Command {
     Script { file: String, args: Vec<String> },
     /// `v2 check FILE`
     Check { file: String },
+    /// `v2 build [--ape] FILE`
+    Build { file: String, ape: bool },
     /// `v2 doctor`
     Doctor,
     /// `v2 cache clean`
@@ -32,6 +35,7 @@ V2: one script, every language.
 Usage:
   v2 FILE [ARGS...]   run a script; ARGS become args()
   v2 check FILE       check a script's V2 syntax without running anything
+  v2 build FILE       compile a script into one program (--ape: one file for every OS)
   v2 doctor           show whether Python and Node.js were found, and where
   v2 cache clean      delete V2's caches (~/.v2/cache); not built yet
   v2 --version        print the version
@@ -83,7 +87,17 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
         "--" => Err(UsageError("unknown flag `--`: to run a file whose name starts with -, write v2 ./-name.v2".into())),
         s if s.starts_with('-') => Err(UsageError(format!("unknown flag `{s}`"))),
         // `--help` after a command is a request for help, not a file or a typo.
-        "check" | "doctor" | "cache" if rest.first().is_some_and(|w| w == "--help" || w == "-h") => Ok(Command::Help),
+        "check" | "build" | "doctor" | "cache" if rest.first().is_some_and(|w| w == "--help" || w == "-h") => Ok(Command::Help),
+        "build" => {
+            let ape = rest.iter().any(|w| w == "--ape");
+            let files: Vec<&String> = rest.iter().filter(|w| *w != "--ape").collect();
+            match files[..] {
+                [file] if rest.iter().filter(|w| *w == "--ape").count() <= 1 => Ok(Command::Build { file: file.clone(), ape }),
+                [] => Err(UsageError("`v2 build` needs a FILE".into())),
+                [file] => Err(UsageError(format!("unexpected argument `--ape` after `v2 build --ape {file}`"))),
+                [_, extra, ..] => Err(UsageError(format!("unexpected argument `{extra}` after `v2 build FILE`: it builds one script"))),
+            }
+        }
         "check" => match rest {
             [file] => Ok(Command::Check { file: file.clone() }),
             [] => Err(UsageError("`v2 check` needs a FILE".into())),

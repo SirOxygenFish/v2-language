@@ -1258,7 +1258,7 @@ impl Interp {
     pub(super) fn cannot_iterate(&self, other: &Value, e: &Expr) -> Flow {
         let err = ErrorValue::new("TypeError", format!("cannot iterate over {}", other.type_name()));
         let hint = match other {
-            Value::Int(n) => Some(format!("to count, write for i in 0..{n} (0 up to {})", n - 1)),
+            Value::Int(n) => Some(format!("to count, write for i in 0..{n} (0 up to {})", n.wrapping_sub(1))),
             Value::Null => Some(self.null_hint(e)),
             _ => None,
         };
@@ -1472,47 +1472,10 @@ impl Interp {
         Ok(Some(out))
     }
 
-    /// Where the null that `e` gave came from, as far as its code says (5.3): a call, input(),
-    /// a list method, or the `let` of a name.
+    /// Where the null that `e` gave came from (`null_hint`).
     #[cold]
     fn null_hint(&self, e: &Expr) -> String {
-        let generic = "a function without return gives null, and so does input() when the input has ended";
-        if reads_input(e) {
-            return "input() gives null when the input has ended: check it first, as in let line = input(); if line == null { break }".into();
-        }
-        match &e.kind {
-            ExprKind::Call { callee, args, .. } => match &callee.kind {
-                ExprKind::Name(n, _) if &**n == "getenv" => {
-                    let var = match args.first() {
-                        Some(Arg::Pos(Expr { kind: ExprKind::Str(s), .. })) => Some(&**s),
-                        _ => None,
-                    };
-                    let call = var.map_or("getenv(…)".to_string(), |v| format!("getenv({})", quoted_text(v)));
-                    format!("{call} gave null: {}", getenv_advice(var))
-                }
-                // A builtin that gives null (print, write_file, sleep): its value isn't data.
-                ExprKind::Name(n, _) if super::builtins::BUILTINS.iter().any(|b| b.name == &**n) => format!("{n}() gives null: it does its work and has no value to use"),
-                ExprKind::Name(n, _) => format!("{n}(…) gave null: a function without return gives null, so end it with return …"),
-                ExprKind::Member { name, .. } if matches!(&*name.text, "sort" | "reverse" | "push" | "insert") => {
-                    format!("{}() changes the list itself and gives null: use the list", name.text)
-                }
-                ExprKind::Member { name, .. } if &*name.text == "get" => {
-                    "get() gave null: the key or index isn't there: pass a default, as in d.get(k, 0)".into()
-                }
-                _ => format!("the call gave null: {generic}"),
-            },
-            ExprKind::Block(_) => "the block gave null: a block's value is its last line, and that line isn't an expression".into(),
-            ExprKind::Name(n, _) => {
-                // Its `let` on an earlier line of this file, as written.
-                let found = (1..=e.span.line).rev().find_map(|line| {
-                    let text = self.sm.line_text(e.span.file, line).trim_start();
-                    let rest = text.strip_prefix("let ")?.trim_start().strip_prefix(&**n)?.trim_start();
-                    rest.strip_prefix('=').filter(|r| !r.starts_with('=')).map(str::to_string)
-                });
-                found.and_then(|v| null_from(n, &v)).unwrap_or_else(|| format!("'{n}' is null here: {generic}"))
-            }
-            _ => format!("one side is null: {generic}"),
-        }
+        null_hint(&self.sm, e)
     }
 
     #[inline(never)]
@@ -2613,22 +2576,51 @@ impl Interp {
     }
 }
 
-/// The message of the NameError for `name`, which no scope declares (5.9), after the cases that
-/// know where it is declared: Python's and JavaScript's names, a block's export without its
-/// `@import`, then the did-you-mean. `own` are the names in scope, innermost first, `later` the
-/// file's top-level names declared further on (with line and how), `builtins` the builtins (none
-/// for an assignment). Shared by a run and `v2 check` (19.3).
-pub(crate) fn undeclared_text(
-    name: &str,
-    assigning: bool,
-    own: &[Rc<str>],
-    later: &[(Rc<str>, u32, &'static str)],
-    builtins: &[Rc<str>],
-    import_hint: &dyn Fn() -> Option<String>,
-) -> String {
-    let base = format!("'{name}' is not declared");
-    // Python's and JavaScript's names for what V2 spells differently (5.9).
-    let habit = match name {
+/// Where the null that `e` gave came from, as far as its code says (5.3): a call, input(),
+/// a list method, or the `let` of a name. `v2 build` writes it into the program (23.2).
+pub(crate) fn null_hint(sm: &SourceMap, e: &Expr) -> String {
+    let generic = "a function without return gives null, and so does input() when the input has ended";
+    if reads_input(e) {
+        return "input() gives null when the input has ended: check it first, as in let line = input(); if line == null { break }".into();
+    }
+    match &e.kind {
+        ExprKind::Call { callee, args, .. } => match &callee.kind {
+            ExprKind::Name(n, _) if &**n == "getenv" => {
+                let var = match args.first() {
+                    Some(Arg::Pos(Expr { kind: ExprKind::Str(s), .. })) => Some(&**s),
+                    _ => None,
+                };
+                let call = var.map_or("getenv(…)".to_string(), |v| format!("getenv({})", quoted_text(v)));
+                format!("{call} gave null: {}", getenv_advice(var))
+            }
+            // A builtin that gives null (print, write_file, sleep): its value isn't data.
+            ExprKind::Name(n, _) if super::builtins::BUILTINS.iter().any(|b| b.name == &**n) => format!("{n}() gives null: it does its work and has no value to use"),
+            ExprKind::Name(n, _) => format!("{n}(…) gave null: a function without return gives null, so end it with return …"),
+            ExprKind::Member { name, .. } if matches!(&*name.text, "sort" | "reverse" | "push" | "insert") => {
+                format!("{}() changes the list itself and gives null: use the list", name.text)
+            }
+            ExprKind::Member { name, .. } if &*name.text == "get" => {
+                "get() gave null: the key or index isn't there: pass a default, as in d.get(k, 0)".into()
+            }
+            _ => format!("the call gave null: {generic}"),
+        },
+        ExprKind::Block(_) => "the block gave null: a block's value is its last line, and that line isn't an expression".into(),
+        ExprKind::Name(n, _) => {
+            // Its `let` on an earlier line of this file, as written.
+            let found = (1..=e.span.line).rev().find_map(|line| {
+                let text = sm.line_text(e.span.file, line).trim_start();
+                let rest = text.strip_prefix("let ")?.trim_start().strip_prefix(&**n)?.trim_start();
+                rest.strip_prefix('=').filter(|r| !r.starts_with('=')).map(str::to_string)
+            });
+            found.and_then(|v| null_from(n, &v)).unwrap_or_else(|| format!("'{n}' is null here: {generic}"))
+        }
+        _ => format!("one side is null: {generic}"),
+    }
+}
+
+/// Python's and JavaScript's names for what V2 spells differently, as a NameError says them (5.9).
+pub(crate) fn name_habit(name: &str) -> Option<String> {
+    match name {
         "True" | "False" => Some(format!("V2 writes {}", name.to_lowercase())),
         "None" | "undefined" | "nil" | "NULL" => Some("V2 writes null".to_string()),
         "console" | "System" => Some("V2 prints with print(...)".to_string()),
@@ -2664,7 +2656,24 @@ pub(crate) fn undeclared_text(
             Some("V2's time() gives the seconds since 1970; dates come from Python: @import py.datetime as dt, then dt.datetime.now()".to_string())
         }
         _ => None,
-    };
+    }
+}
+
+/// The message of the NameError for `name`, which no scope declares (5.9), after the cases that
+/// know where it is declared: Python's and JavaScript's names, a block's export without its
+/// `@import`, then the did-you-mean. `own` are the names in scope, innermost first, `later` the
+/// file's top-level names declared further on (with line and how), `builtins` the builtins (none
+/// for an assignment). Shared by a run and `v2 check` (19.3).
+pub(crate) fn undeclared_text(
+    name: &str,
+    assigning: bool,
+    own: &[Rc<str>],
+    later: &[(Rc<str>, u32, &'static str)],
+    builtins: &[Rc<str>],
+    import_hint: &dyn Fn() -> Option<String>,
+) -> String {
+    let base = format!("'{name}' is not declared");
+    let habit = name_habit(name);
     if let Some(h) = habit {
         return format!("{base} — {h}");
     }

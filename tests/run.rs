@@ -146,12 +146,17 @@ impl Drop for TempHome {
 /// inherited `V2_ENGINE_*` overrides, nor a developer's activated venv (`VIRTUAL_ENV`, which
 /// doctor's notes and an ImportError's hint read): a test that wants one sets it.
 fn v2_command(home: &Path) -> Command {
+    program_command(Path::new(BIN), home)
+}
+
+/// `v2_command`'s environment for another program: a built test (`V2_TEST_BUILD`, 23.4).
+fn program_command(program: &Path, home: &Path) -> Command {
     let real_home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .unwrap_or_default();
     let rustup = std::env::var_os("RUSTUP_HOME").map(PathBuf::from).unwrap_or(real_home.join(".rustup"));
     let cargo = std::env::var_os("CARGO_HOME").map(PathBuf::from).unwrap_or(real_home.join(".cargo"));
-    let mut cmd = Command::new(BIN);
+    let mut cmd = Command::new(program);
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().to_ascii_uppercase().starts_with("V2_ENGINE_") {
             cmd.env_remove(&key);
@@ -329,9 +334,46 @@ fn run_test(path: &Path, engines: &Engines) -> Outcome {
     let stdin_data = std::fs::read(path.with_extension("in")).unwrap_or_default();
 
     let home = TempHome::new();
-    let mut cmd = v2_command(&home.0);
-    cmd.arg(&name)
-        .args(&header.args)
+    // `V2_TEST_BUILD=1` (23.4): the test built with `v2 build`, next to it so `script_dir()` is
+    // its folder, and the built program run in its place; one that can't be built is skipped.
+    let built = std::env::var_os("V2_TEST_BUILD").is_some().then(|| {
+        static N: AtomicU64 = AtomicU64::new(0);
+        dir.join(format!(".{name}.built-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
+    });
+    if let Some(out) = &built {
+        let mut cmd = v2_command(&home.0);
+        cmd.args(["build", &name]).env("V2_TEST_BUILD_OUT", out).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => return Outcome::Fail(format!("cannot start v2 build: {e}")),
+        };
+        let output = match wait_with_timeout(child, Vec::new(), Duration::from_secs(300)) {
+            Ok(o) => o,
+            Err(e) => return Outcome::Fail(e),
+        };
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        if !output.status.success() {
+            let _ = std::fs::remove_file(out);
+            if stderr.contains("v2 build can't build") {
+                return Outcome::Skip("holds what v2 build can't build".into());
+            }
+            // V2's own problems with the program (a SyntaxError, a bad v2.toml) are the build's
+            // to report, as a run reports them; the build's own failures fail the test.
+            if stderr.contains("internal error") || stderr.contains("doesn't build") || stderr.contains("v2 build needs") {
+                return Outcome::Fail(format!("v2 build failed ({:?}):\n{stderr}", output.status.code()));
+            }
+            return judge(&header, expected_out, output);
+        }
+    }
+    let mut cmd = match &built {
+        Some(out) => program_command(out, &home.0),
+        None => {
+            let mut cmd = v2_command(&home.0);
+            cmd.arg(&name);
+            cmd
+        }
+    };
+    cmd.args(&header.args)
         .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -340,10 +382,19 @@ fn run_test(path: &Path, engines: &Engines) -> Outcome {
         Ok(c) => c,
         Err(e) => return Outcome::Fail(format!("cannot start v2: {e}")),
     };
-    let output = match wait_with_timeout(child, stdin_data, Duration::from_secs(header.timeout)) {
+    let output = wait_with_timeout(child, stdin_data, Duration::from_secs(header.timeout));
+    if let Some(out) = &built {
+        let _ = std::fs::remove_file(out);
+    }
+    let output = match output {
         Ok(o) => o,
         Err(e) => return Outcome::Fail(e),
     };
+    judge(&header, expected_out, output)
+}
+
+/// A test's output against its expectations.
+fn judge(header: &Header, expected_out: Option<Vec<u8>>, output: Output) -> Outcome {
 
     let stdout = normalize_bytes(&output.stdout);
     let stderr = normalize(&String::from_utf8_lossy(&output.stderr));
@@ -487,8 +538,13 @@ fn v2_files() {
             .collect(),
     };
     let (mut passed, mut failed, mut skipped) = (0, Vec::new(), Vec::new());
+    // `V2_TEST_ONLY=text`: the tests whose path holds it (22.2).
+    let only = std::env::var("V2_TEST_ONLY").ok();
     for path in &tests {
         let shown = path.strip_prefix(&root).unwrap_or(path).display().to_string();
+        if only.as_ref().is_some_and(|o| !shown.contains(o.as_str())) {
+            continue;
+        }
         match run_test(path, &engines) {
             Outcome::Pass => passed += 1,
             Outcome::Fail(why) => failed.push(format!("FAIL {shown}: {why}")),
@@ -10583,4 +10639,116 @@ fn a_panic_under_machine_code_exits_101() {
     let (code, out, err, _h) = run_with_files_env(&[("m.v2", src)], &["m.v2"], &[("V2_TEST_PANIC_STEP", "env")]);
     assert_eq!((code, out.as_str()), (Some(101), ""), "{err}");
     assert!(err.starts_with("v2: internal error: V2_TEST_PANIC_STEP is set (") && err.lines().count() == 1, "{err:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// `v2 build` (DOCS 15.1, INTERNALS 19.5, ch. 23)
+
+/// The program `v2 build` made in `home`, run there: exit code, stdout, stderr.
+fn run_built(home: &TempHome, program: &str, args: &[&str]) -> (Option<i32>, String, String) {
+    let mut cmd = program_command(&home.0.join(program), &home.0);
+    cmd.args(args).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = wait_with_timeout(cmd.spawn().expect("start the built program"), Vec::new(), Duration::from_secs(60)).unwrap();
+    (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn build_makes_a_program_that_does_what_the_script_does() {
+    // 15.1: next to the script, named without .v2; its output, errors, traces and exit codes are
+    // the run's.
+    let src = "func check(n) {\n    if n > 2 { throw error(\"ValueError\", f\"too big: ${n}\") }\n    return n\n}\nprint(\"args\", args())\nprint(check(int(args().get(0, \"1\"))))\n";
+    let (code, out, err, home) = run_with_files(&[("app.v2", src)], &["build", "app.v2"]);
+    assert_eq!((code, out.as_str()), (Some(0), "built app (1 file)\n"), "{err}");
+    let ran = |args: &[&str]| {
+        let mut cmd = v2_command(&home.0);
+        cmd.arg("app.v2").args(args).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    for args in [&[][..], &["2"][..], &["5", "x"][..]] {
+        assert_eq!(run_built(&home, "app", args), ran(args), "args {args:?}");
+    }
+    let (code, _, err) = run_built(&home, "app", &["7"]);
+    assert_eq!(code, Some(1));
+    assert!(err.starts_with("app.v2:2:16: ValueError: too big: 7\n") && err.contains("  at check (app.v2:2)\n  at app.v2:6\n"), "{err}");
+    // A name without .v2 gets .bin, so the script stays.
+    let (code, out, _, home) = run_with_files(&[("tool", "print(1)\n")], &["build", "tool"]);
+    assert_eq!((code, out.as_str()), (Some(0), "built tool.bin (1 file)\n"));
+    assert_eq!(std::fs::read_to_string(home.0.join("tool")).unwrap(), "print(1)\n");
+    assert_eq!(run_built(&home, "tool.bin", &[]).1, "1\n");
+}
+
+#[test]
+fn build_refuses_what_needs_another_language() {
+    // 23.1: the first in source order, with where it is and what to do instead.
+    let cases = [
+        ("let x = 1\n@py {\n    print(1)\n}\n", "app.v2:2:1: v2 build can't build a @py block: run the script with v2 app.v2\n"),
+        ("let x = @js { 1 }\n", "app.v2:1:9: v2 build can't build a @js block: run the script with v2 app.v2\n"),
+        ("print(engine_available(\"py\"))\n", "app.v2:1:7: v2 build can't build engine_available: run the script with v2 app.v2\n"),
+    ];
+    for (src, want) in cases {
+        let (code, out, err, home) = run_with_files(&[("app.v2", src)], &["build", "app.v2"]);
+        assert_eq!((code, out.as_str(), err.as_str()), (Some(1), "", want), "{src}");
+        assert!(!home.0.join("app").exists());
+    }
+}
+
+#[test]
+fn build_usage_errors() {
+    // 19.5: one FILE, `--ape` before or after it.
+    for (args, want) in [
+        (&["build"][..], "`v2 build` needs a FILE"),
+        (&["build", "a.v2", "b.v2"][..], "unexpected argument `b.v2` after `v2 build FILE`: it builds one script"),
+        (&["build", "--ape"][..], "`v2 build` needs a FILE"),
+    ] {
+        let (code, _, err, _) = run_with_files(&[], args);
+        assert_eq!(code, Some(2), "{args:?}");
+        assert!(err.contains(want), "{args:?}: {err}");
+    }
+    // A syntax error is reported as a run reports it.
+    let (code, _, err, _) = run_with_files(&[("bad.v2", "let = 1\n")], &["build", "bad.v2"]);
+    assert_eq!(code, Some(1));
+    assert!(err.starts_with("bad.v2:1:5: SyntaxError:"), "{err}");
+}
+
+/// What 8.2's review found built programs doing differently (INTERNALS 23.4): each program built
+/// and run, against `v2 FILE`.
+#[cfg(target_os = "linux")]
+#[test]
+fn built_programs_do_what_the_run_does() {
+    let programs = [
+        // The cycle collector freed one garbage object before another that pointed at it was
+        // let go of: heap corruption, an abort.
+        "for i in 0..60000 {\n    let a = []\n    let b = [a]\n    a.push(b)\n    let c = {}\n    let d = {c: c}\n    c.d = d\n    let f = func() => a\n    a.push(f)\n}\nprint(\"done\")\n",
+        // A dict's removed keys filled its index until a lookup of a missing key never ended.
+        "let d = {}\nfor i in 0..20 { d[f\"k${i}\"] = i }\nfor i in 0..300 {\n    d[f\"x${i}\"] = i\n    d.remove(f\"x${i}\")\n}\nprint(len(d), \"nope\" in d, d.get(\"k7\"))\n",
+        // A NUL in the text of a message ended it.
+        "try { assert(false, \"x\\0y\") } catch (x) { print([x.message]) }\ntry { print({}[\"k\\0z\"]) } catch (x) { print([x.message]) }\nlet d = {\"k\\0a\": 1}\ntry { print(d[\"k\\0b\"]) } catch (x) { print([x.message]) }\ntry { print(int(\"1\\0\")) } catch (x) { print([x.message]) }\ntry { print(float(\"2\\0\")) } catch (x) { print([x.message]) }\n",
+        // A float halfway between two shortest forms takes the one away from zero, as Rust does.
+        "print(1650000000000000.25, -1.48056793212890625, [2151485498588627.25], str(0.125), f\"${2.5e-7}\")\n",
+        // Σ is final after a cased letter, case-ignorable ones skipped, and before none.
+        "print(\"ΑΣ'Α\".lower(), \"Α'Σ\".lower(), \"Α\\u{301}Σ\".lower(), \"Α:Σ\".lower(), \"ΑΣ\\u{1D400}\".lower(), \"ΟΔΟΣ ΟΔΟΣ.\".lower())\n",
+        // range()'s count is unsigned: 2^64 - 1 items.
+        "try { print(range(-9223372036854775807 - 1, 9223372036854775807)) } catch (e) { print(e.message) }\nlet n = 0\nfor i in range(-1, 9223372036854775807, 9223372036854775807) { n += 1 }\nprint(n)\n",
+        // A return abandoned by a finally (its value is kept until another return replaces it).
+        "func f() {\n    for i in 0..3 {\n        try { return [i] } finally { continue }\n    }\n    return null\n}\nfunc g() {\n    try {\n        try { return [1, 2, 3] } finally { return [4] }\n    } finally { }\n}\nprint(f(), g())\n",
+    ];
+    for src in programs {
+        let (code, out, err, home) = run_with_files(&[("p.v2", src)], &["build", "p.v2"]);
+        assert_eq!((code, out.as_str()), (Some(0), "built p (1 file)\n"), "{err}\n{src}");
+        let built = run_built(&home, "p", &[]);
+        let mut cmd = v2_command(&home.0);
+        cmd.arg("p.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
+        let ran = (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned());
+        assert_eq!(built, ran, "{src}");
+    }
+    // A call of hundreds of arguments in a recursion: its temporaries on the heap and its values
+    // written field by field, so the stack guard trips near 10,000 calls, as the run's does.
+    let args = vec!["0"; 1600].join(", ");
+    let src = format!("func h(...xs) {{ return len(xs) }}\nfunc f(n) {{\n    if n == 0 {{ return 0 }}\n    if n < 0 {{ return h({args}) }}\n    return f(n - 1) + 1\n}}\nprint(f(9990))\ntry {{ print(f(20000)) }} catch (e) {{ print(e.type, e.message) }}\n");
+    let (code, _, err, home) = run_with_files(&[("deep.v2", &src)], &["build", "deep.v2"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(run_built(&home, "deep", &[]), (Some(0), "9990\nRecursionError maximum call depth (10000) exceeded\n".into(), String::new()));
 }
