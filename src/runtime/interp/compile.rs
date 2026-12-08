@@ -43,7 +43,11 @@ fn compile_as(decl: &FuncDecl, framed: bool) -> Result<Code, Why> {
             c.emit(Op::RetNull);
         }
     }
-    c.finish()
+    let mut code = c.finish()?;
+    // A function with more parameters than a u16 counts never compiles (too many locals); the
+    // cap only keeps the count in range.
+    code.nparams = u16::try_from(decl.params.len()).unwrap_or(u16::MAX);
+    Ok(code)
 }
 
 /// A loop in walked code (a `while` or `for`, the top level's or a walked function's), compiled
@@ -1525,6 +1529,7 @@ impl Compiler {
             handlers: self.handlers.into_boxed_slice(),
             scopes,
             nregs,
+            nparams: 0,
             nlocals: self.nlocals,
             fn_scope_len: self.fn_len,
             loops: self.loops_seen,

@@ -156,6 +156,9 @@ pub struct FuncDecl {
     /// Its body's register code, compiled at its first call; `None` when the walker runs it
     /// (INTERNALS 5.12).
     pub code: std::cell::OnceCell<Option<Box<crate::runtime::interp::vm::Code>>>,
+    /// What a compiled call reads to learn that the callee runs in a window of its own (5.12):
+    /// 0 before its first call, 1 when it doesn't, else its `Code`'s address.
+    pub window: std::cell::Cell<usize>,
 }
 
 #[allow(dead_code)]

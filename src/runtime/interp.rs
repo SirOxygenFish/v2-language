@@ -478,7 +478,7 @@ impl Interp {
                 return Err(flow);
             }
         };
-        if self.calls.len() >= MAX_CALLS {
+        if self.active_calls() >= MAX_CALLS {
             return self.fail_at("RecursionError", format!("maximum call depth ({MAX_CALLS}) exceeded"), at);
         }
         self.guard(at)?;
@@ -547,14 +547,24 @@ impl Interp {
         r
     }
 
-    /// Innermost first: the raise location, then each call's site (5.9, 2.5).
+    /// Innermost first: the raise location, then each call's site (5.9, 2.5). The active calls
+    /// are the records and the compiled calls' activations, each activation above the records
+    /// that were there when it began (5.8).
     pub(crate) fn trace_at(&self, span: Span) -> Rc<[Rc<str>]> {
-        let mut out: Vec<Rc<str>> = Vec::with_capacity(self.calls.len() + 1);
+        let mut out: Vec<Rc<str>> = Vec::with_capacity(self.active_calls() + 1);
         let mut loc = span;
-        for rec in self.calls.iter().rev() {
-            out.push(self.frame_str(rec.name.as_deref(), loc));
-            loc = rec.call_site;
+        let mut activations = self.activations().rev().peekable();
+        for i in (0..=self.calls.len()).rev() {
+            while let Some((_, name, at)) = activations.next_if(|(below, _, _)| *below == i) {
+                out.push(self.frame_str(Some(name), loc));
+                loc = at;
+            }
+            if let Some(rec) = i.checked_sub(1).map(|i| &self.calls[i]) {
+                out.push(self.frame_str(rec.name.as_deref(), loc));
+                loc = rec.call_site;
+            }
         }
+        debug_assert!(activations.next().is_none(), "every activation placed");
         out.push(self.frame_str(None, loc));
         out.into()
     }
@@ -582,7 +592,7 @@ impl Interp {
     pub(super) fn stack_exhausted(&self, span: Span) -> Exec<()> {
         // A memory limit gave the thread a smaller stack (main.rs `stack_cap`): the depth isn't 10,000.
         if crate::interp_stack_bytes() < crate::INTERP_STACKS[0] {
-            let n = self.calls.len();
+            let n = self.active_calls();
             return self.fail_at("RecursionError", format!("maximum call depth exceeded at {n} calls deep: a memory limit for this shell (ulimit -v) left V2 a smaller stack"), span);
         }
         self.fail_at("RecursionError", format!("maximum call depth ({MAX_CALLS}) exceeded"), span)
@@ -590,7 +600,14 @@ impl Interp {
 
     /// Active V2 calls (5.8): the frames below a request to a worker.
     pub(crate) fn call_depth(&self) -> usize {
-        self.calls.len()
+        self.active_calls()
+    }
+
+    /// The calls in progress: the records, and the compiled calls made from compiled code, which
+    /// push none (5.8).
+    #[inline(always)]
+    fn active_calls(&self) -> usize {
+        self.calls.len() + self.vm.depth
     }
 
     // -- statements -------------------------------------------------------------------------------
@@ -1962,7 +1979,7 @@ impl Interp {
     /// One more active call, or `RecursionError` (5.9).
     #[inline]
     fn enter(&mut self, name: &Rc<str>, call_site: Span) -> Exec<()> {
-        if self.calls.len() >= MAX_CALLS {
+        if self.active_calls() >= MAX_CALLS {
             return self.fail_at("RecursionError", format!("maximum call depth ({MAX_CALLS}) exceeded"), call_site);
         }
         self.guard(call_site)?;

@@ -27,6 +27,8 @@ pub struct Code {
     pub(super) scopes: Box<[ScopeInfo]>,
     /// Registers a call's window has.
     pub(super) nregs: u16,
+    /// The function's parameters (none for a loop region): a call in a window gives exactly these.
+    pub(super) nparams: u16,
     /// Registers below are locals (read by copy), the rest temporaries (read by move).
     pub(super) nlocals: u16,
     /// The function scope's registers (its layout): what the call leaves (5.12); none for a
@@ -360,11 +362,14 @@ enum Iter {
 
 /// A compiled call made from compiled code, in progress: where its caller resumes, and the
 /// callee value the walker would hold until the call ends (it owns the callee's code and frame
-/// chain, which `code` and `captured` point into while it runs).
+/// chain, which `code` and `captured` point into while it runs). It is the call's record too
+/// (5.8): its callee names it, its call op's site is where it was called from.
 struct Activation {
     code: *const Code,
     base: usize,
-    pc: usize,
+    pc: u32,
+    /// How many `CallRecord`s were below it when it began: where it goes among them in a trace.
+    calls_at: u32,
     captured: *const Env,
     /// The caller's register holding the callee until the call ends, and the one its result goes to.
     f: u16,
@@ -426,7 +431,10 @@ pub(super) fn code(decl: &FuncDecl) -> Option<&Code> {
                 return None;
             }
             match super::compile::compile(decl) {
-                Ok(code) => Some(Box::new(code)),
+                Ok(code) => {
+                    dump(decl.name.as_ref().map_or("func", |n| &n.text), decl.span.line, &code);
+                    Some(Box::new(code))
+                }
                 Err(why) => {
                     tell_why(decl, &why);
                     None
@@ -445,7 +453,10 @@ pub(super) fn region<'b>(s: &Stmt, body: &'b crate::syntax::ast::Body) -> Option
                 return None;
             }
             match super::compile::compile_region(s) {
-                Ok(code) => Some(Box::new(code)),
+                Ok(code) => {
+                    dump("loop", s.span.line, &code);
+                    Some(Box::new(code))
+                }
                 Err(why) => {
                     tell_why_at("loop", s.span.line, &why);
                     None
@@ -468,10 +479,23 @@ fn tell_why_at(what: &str, line: u32, why: &super::compile::Why) {
             super::compile::Why::Unsupported(r) => r,
             super::compile::Why::Frame => unreachable!("compiled framed instead"),
         };
-        eprintln!("vm: {what} (line {line}): {reason}");
+        stderrln!("vm: {what} (line {line}): {reason}");
     }
     #[cfg(not(debug_assertions))]
     let _ = (what, line, why);
+}
+
+/// Debug builds: `V2_TEST_VM_DUMP` prints each compiled function's and loop's ops (22.2).
+fn dump(what: &str, line: u32, code: &Code) {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("V2_TEST_VM_DUMP").is_some() {
+        stderrln!("vm: {what} (line {line}): {} registers, {} locals", code.nregs, code.nlocals);
+        for (pc, op) in code.ops.iter().enumerate() {
+            stderrln!("  {pc:4} {op:?}");
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = (what, line, code);
 }
 
 /// Debug builds: `V2_TEST_NO_VM` compiles nothing, so one binary runs a program both ways
@@ -524,12 +548,28 @@ fn prep(f: &Value, argc: usize) -> Prep {
 fn window_code(f: &Value, argc: u16) -> Option<&Code> {
     if let Value::Func(c) = f {
         if let Callable::Closure { decl, .. } = &**c {
-            if decl.rest.is_none() && argc as usize == decl.params.len() {
-                return compiled(decl);
+            let w = decl.window.get();
+            if w > 1 {
+                // SAFETY: the address of the `Code` boxed in `decl.code`, which never changes
+                // once set and lives as long as `decl`.
+                let code = unsafe { &*(w as *const Code) };
+                return (code.nparams == argc).then_some(code);
+            }
+            if w == 0 {
+                return first_window(decl, argc);
             }
         }
     }
     None
+}
+
+/// `window_code` at a function's first compiled call: whether it runs in a window, remembered.
+#[cold]
+#[inline(never)]
+fn first_window(decl: &FuncDecl, argc: u16) -> Option<&Code> {
+    let code = if decl.rest.is_none() { compiled(decl) } else { None };
+    decl.window.set(code.map_or(1, |c| c as *const Code as usize));
+    code.filter(|c| c.nparams == argc)
 }
 
 /// A copy of `v`, the common kinds made in place (the derived `clone` is a call that returns
@@ -622,6 +662,30 @@ impl Interp {
             }
             _ => slot.take(),
         }
+    }
+
+    /// A register of the current window, read only (as `reg`, unchecked: windows are in the
+    /// vector, and their registers were checked when the code was built).
+    #[inline(always)]
+    fn reg_ref(&self, i: usize) -> &Option<Value> {
+        debug_assert!(i < self.vm.regs.len());
+        // SAFETY: as `reg`.
+        unsafe { self.vm.regs.get_unchecked(i) }
+    }
+
+    /// A compiled call's callee out of its register, its pointer read alone: a whole slot copied
+    /// out and read back in parts stalls on store forwarding (as `take_reg`'s ints). The caller
+    /// drops it where the walker lets go of its copy: before the result is in place when the
+    /// result goes to another register, after it when it replaces the callee.
+    #[inline(always)]
+    fn take_callee(&mut self, i: usize) -> crate::runtime::value::Func {
+        let slot = self.reg(i);
+        let Some(Value::Func(f)) = slot else { unreachable!("a compiled call's callee is a function") };
+        // SAFETY: the function is moved out by its pointer, then the slot is marked empty without
+        // a drop of what was moved.
+        let f = unsafe { std::ptr::read(f) };
+        unsafe { std::ptr::write(slot, None) };
+        f
     }
 
     /// A register known to hold a scalar emptied.
@@ -1053,31 +1117,33 @@ impl Interp {
         r
     }
 
-    /// One more compiled call made from compiled code: `enter`, its stack counted (`VM_FRAME`).
+    /// One more compiled call made from compiled code: `enter`'s checks, its stack counted
+    /// (`VM_FRAME`). It pushes no record: its activation is the record (5.8).
     #[inline]
-    fn enter_compiled(&mut self, name: Rc<str>, at: &Span, stack_used: usize) -> Exec<()> {
-        if self.calls.len() >= super::MAX_CALLS {
-            return self.fail_at("RecursionError", format!("maximum call depth ({}) exceeded", super::MAX_CALLS), *at);
+    fn enter_compiled(&mut self, code: &Code, site: u32, stack_used: usize) -> Exec<()> {
+        if self.active_calls() >= super::MAX_CALLS {
+            let at = code.sites[site as usize].span;
+            return self.fail_at("RecursionError", format!("maximum call depth ({}) exceeded", super::MAX_CALLS), at);
         }
         self.vm.depth += 1;
         // `guard`, with the native stack this loop runs on measured once: calls made in the loop
         // use none of it.
         if stack_used + self.vm.depth * VM_FRAME > self.stack_limit {
             self.vm.depth -= 1;
-            return self.stack_exhausted(*at);
-        }
-        // The record written in place: one built on the stack and copied is read back wider than
-        // its span's last field was written, a stall on every call.
-        self.calls.reserve(1);
-        let len = self.calls.len();
-        // SAFETY: room is reserved, and both fields are written before the length covers them.
-        unsafe {
-            let p = self.calls.as_mut_ptr().add(len);
-            std::ptr::addr_of_mut!((*p).name).write(Some(name));
-            std::ptr::addr_of_mut!((*p).call_site).write(*at);
-            self.calls.set_len(len + 1);
+            return self.stack_exhausted(code.sites[site as usize].span);
         }
         Ok(())
+    }
+
+    /// The compiled calls made from compiled code that are in progress, innermost last: how many
+    /// records were below each, its callee's name and its call's site (5.9's trace).
+    pub(super) fn activations(&self) -> impl DoubleEndedIterator<Item = (usize, &str, Span)> {
+        self.vm.frames.iter().map(|a| {
+            let (_, _, name) = closure(self.vm.regs[a.base + a.f as usize].as_ref().expect("a callee"));
+            // SAFETY: the caller's code outlives its activation, as in `run_code`.
+            let at = unsafe { &*a.code }.sites[a.site as usize].span;
+            (a.calls_at as usize, &**name, at)
+        })
     }
 
     /// A compiled call made from compiled code ending (its result or its error on the way): as
@@ -1086,7 +1152,6 @@ impl Interp {
     #[inline(always)]
     fn end_activation(&mut self, code: &Code, base: usize) -> Activation {
         let a = self.vm.frames.pop().expect("an activation");
-        self.end_call();
         self.vm.depth -= 1;
         env::leave_registers(&mut self.vm.regs[base..base + code.fn_scope_len as usize]);
         self.vm.top = base;
@@ -1158,7 +1223,7 @@ impl Interp {
         macro_rules! prep_op {
             ($code:expr, $f:expr, $argc:expr, $site:expr) => {{
                 let (code, f, argc, site): (&Code, u16, u16, u32) = ($code, $f, $argc, $site);
-                let fv = self.vm.regs[base + f as usize].as_ref().expect("a callee");
+                let fv = self.reg_ref(base + f as usize).as_ref().expect("a callee");
                 if !matches!(fv, Value::Func(_) | Value::Handle(_)) {
                     let callee = match &code.sites[site as usize].node.expr().kind {
                         ExprKind::Call { callee, .. } => &**callee,
@@ -1419,7 +1484,7 @@ impl Interp {
                     self.put(base + dst as usize, Value::dict(map));
                 }
                 Op::PrepArgs { f, site } => {
-                    let fv = self.vm.regs[base + f as usize].as_ref().expect("a callee");
+                    let fv = self.reg_ref(base + f as usize).as_ref().expect("a callee");
                     if !matches!(fv, Value::Func(_) | Value::Handle(_)) {
                         let callee = match &code.sites[site as usize].node.expr().kind {
                             ExprKind::Call { callee, .. } => &**callee,
@@ -1440,7 +1505,7 @@ impl Interp {
                 }
                 Op::NewArgs => self.vm.args.push(ArgBuf::default()),
                 Op::PrepNamed { f, site } => {
-                    let fv = self.vm.regs[base + f as usize].as_ref().expect("a callee");
+                    let fv = self.reg_ref(base + f as usize).as_ref().expect("a callee");
                     if !matches!(fv, Value::Func(_) | Value::Handle(_)) {
                         let callee = match &code.sites[site as usize].node.expr().kind {
                             ExprKind::Call { callee, .. } => &**callee,
@@ -1782,16 +1847,14 @@ impl Interp {
                     prep_op!(code, f, argc, site + 1)
                 }
                 Op::Call { dst, f, argc, site } => {
-                    let fv = self.vm.regs[base + f as usize].as_ref().expect("a callee");
+                    let fv = self.reg_ref(base + f as usize).as_ref().expect("a callee");
                     if let Some(callee) = window_code(fv, argc) {
                         // A compiled callee: its window above this one, and on in this loop. The
                         // callee value stays in `f` until the call ends: it owns the code and
                         // the frame chain the call runs with.
                         let callee_code: *const Code = callee;
-                        let (_, callee_env, name) = closure(fv);
+                        let (_, callee_env, _) = closure(fv);
                         let callee_env: *const Env = callee_env;
-                        let name = name.clone();
-                        let at = &code.sites[site as usize].span;
                         // SAFETY: as for `code` above.
                         let nregs = unsafe { &*callee_code }.nregs;
                         let window = self.window(nregs);
@@ -1799,13 +1862,14 @@ impl Interp {
                             let v = self.take_reg(base + f as usize + 1 + i);
                             *self.reg(window + i) = v;
                         }
-                        if let Err(flow) = self.enter_compiled(name, at, stack_used) {
+                        if let Err(flow) = self.enter_compiled(code, site, stack_used) {
                             env::empty_registers(&mut self.vm.regs[window..window + nregs as usize]);
                             self.vm.top = window;
                             drop(self.reg(base + f as usize).take());
                             fail!(site, flow)
                         }
-                        self.vm.frames.push(Activation { code: code_at, base, pc, captured: captured_at, f, dst, site });
+                        let calls_at = self.calls.len() as u32;
+                        self.vm.frames.push(Activation { code: code_at, base, pc: pc as u32, calls_at, captured: captured_at, f, dst, site });
                         code_at = callee_code;
                         captured_at = callee_env;
                         base = window;
@@ -1837,11 +1901,15 @@ impl Interp {
                         code_at = a.code;
                         captured_at = a.captured;
                         base = a.base;
-                        pc = a.pc;
+                        pc = a.pc as usize;
+                        let callee = self.take_callee(base + a.f as usize);
                         if a.f != a.dst {
-                            drop(self.reg(base + a.f as usize).take());
+                            drop(callee);
+                            self.put(base + a.dst as usize, Value::Int(n));
+                        } else {
+                            self.put(base + a.dst as usize, Value::Int(n));
+                            drop(callee);
                         }
-                        self.put(base + a.dst as usize, Value::Int(n));
                         continue;
                     }
                     let v = self.get(code, base, src);
@@ -1849,11 +1917,15 @@ impl Interp {
                     code_at = a.code;
                     captured_at = a.captured;
                     base = a.base;
-                    pc = a.pc;
+                    pc = a.pc as usize;
+                    let callee = self.take_callee(base + a.f as usize);
                     if a.f != a.dst {
-                        drop(self.reg(base + a.f as usize).take());
+                        drop(callee);
+                        self.put(base + a.dst as usize, v);
+                    } else {
+                        self.put(base + a.dst as usize, v);
+                        drop(callee);
                     }
-                    self.put(base + a.dst as usize, v);
                 }
                 Op::RetNull => {
                     if self.vm.frames.len() == floor {
@@ -1863,11 +1935,15 @@ impl Interp {
                     code_at = a.code;
                     captured_at = a.captured;
                     base = a.base;
-                    pc = a.pc;
+                    pc = a.pc as usize;
+                    let callee = self.take_callee(base + a.f as usize);
                     if a.f != a.dst {
-                        drop(self.reg(base + a.f as usize).take());
+                        drop(callee);
+                        self.put(base + a.dst as usize, Value::Null);
+                    } else {
+                        self.put(base + a.dst as usize, Value::Null);
+                        drop(callee);
                     }
-                    self.put(base + a.dst as usize, Value::Null);
                 }
                 Op::Throw { src, site } => {
                     let v = self.take_reg(base + src as usize).expect("a value");

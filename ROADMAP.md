@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 7, machine code and cheaper calls (planned 2026-12-08). Phases 2-6 are done; v0.1.0 is out (Linux) |
-| **Next task** | 7.1: cheaper compiled calls |
-| **Last update** | 2026-12-08: v0.1.0 published; Phase 7 planned from the JIT and APE prototypes (progress log) |
+| **Next task** | 7.2: machine code for ints and loops |
+| **Last update** | 2026-12-08: 7.1, cheaper compiled calls (progress log) |
 
 ## Rules
 
@@ -908,12 +908,36 @@ collector's counting stay the walker's), starts with its DOCS and INTERNALS text
 a review, its fixes and a push. A goal that needs a redesign is reported with its gap, as 6.4's.
 
 ### 7.1 Cheaper compiled calls
-- [ ] A call from compiled code to a compiled function costs at most 450 instructions in fib
-      (from about 640), no benchmark slower, `bench/diff.py` finds no difference
-- Planned: no call record for such a call (its activation already holds the callee and the
-  call's site: traces and the depth limit read both stacks, 5.9); then what profiling shows
-  next (bounds-checked register indexes, `PrepEnv`'s read of the callee from the file's frame,
-  the callee's drop).
+- [x] A call from compiled code to a compiled function costs at most 450 instructions in fib
+      (from about 640), no benchmark slower, `bench/diff.py` finds no difference (532: the gap
+      is below)
+- **Built 2026-12-08:**
+  - no call record for a compiled call made from compiled code: its activation is the record
+    (the callee in its register names it, its call op's site is where it was called, `calls_at`
+    places it among the records), so traces, the depth limit, the `ulimit -v` message and a
+    worker's frames spliced into a V2 error read both stacks (5.8, 5.9);
+  - a declaration remembers whether it runs in a window (`FuncDecl.window`: its code's address,
+    or none) and `Code.nparams` its parameter count, so a call no longer walks from the callee to
+    its code twice;
+  - a return takes the callee out of its register by its pointer alone (`take_callee`) and puts
+    the result into the emptied register: a whole register copied out and read back in parts
+    stalled;
+  - the call's span is read only for an error, and the callee's register unchecked, as `reg` is;
+  - debug builds take `V2_TEST_VM_DUMP`, which prints each compiled code's ops.
+- **Numbers** (instructions, `perf stat`): fib −16.5%, errors −8.9%, calls −6.0%, loop −4.6%,
+  primes −4.1%, while −3.8%, closures −1.7%, lists −1.5%, dicts −1.3%, strings −0.5%. fib's time
+  233 → 190 ms (−19%). `calls` ran 8% slower in time with 6% fewer instructions: code placement,
+  as both builds with every block aligned (`-C llvm-args=-align-all-nofallthru-blocks=6`) gave
+  764M and 760M cycles.
+- **The gap:** a fib call costs 532 instructions, not 450. What's left is mostly the VM's cost
+  per op, about 36 instructions (an empty `while` pass is 109 for its 3 ops), and a fib call
+  runs 9 ops: what 7.2 and 7.3's machine code replaces.
+- **Review:** two finders (traces and the depth count; the window cache and the order of
+  releases), no bugs. 929 programs (tests, benchmarks, 300 generated) give the same output,
+  errors and exit codes as v0.1.0, as did the finders' (random mixed call chains compared down to
+  10,001-frame traces, V2 errors crossing Python, JavaScript and Lua, the release order of Python
+  objects, 1,300 generated programs). Under `ulimit -v`, recursion through the walker stops a few
+  calls earlier (`run_code`'s frame grew 16 bytes), as 5.9 and 5.12 allow.
 
 ### 7.2 Machine code for ints and loops
 - [ ] Function bodies and loop regions whose ops all have stencils run as machine code (ints,
@@ -1084,3 +1108,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-07 | 6.6's CI green on both jobs. 6.7: DOCS, README, `llms.txt` and CONTRIBUTING describe Linux only, INTERNALS marks its Windows and macOS parts unmaintained, and `release.yml` builds the Linux binary only. The 0.1.0 bump stays local until the release run, so `main`'s installer never names an unpublished release |
 | 2026-12-07 | 6.5 and 6.6 accepted as they are (calls −45/−41/−31%; Python's early imports stay). Version 0.1.0 pushed and `release.yml` run for the draft release, which I publish. My idea for after Phase 6 written in Later: a JIT, self-hosting and an Actually Portable Executable, starting with two prototypes. |
 | 2026-12-08 | v0.1.0 published (the tag at a56b0fa): Phase 6 done. My idea's two prototypes (in `proto/`, not in git): a copy-and-patch JIT (C stencils compiled by clang, copied and patched at run time; values in V2's 24-byte shape, tags, overflow and Ctrl+C checked) ran fib(32) in 25.6 ms, a 10M loop in 14.5 and primes to 100k in 8.3, against V2's 251, 201 and 49 and Python 3.14's 164, 558 and 98; a lean interpreter of the same code took 61, 75 and 43, so V2's calls, not its dispatch, are what fib pays. The APE prototype ran everything V2 needs from the system (Python over pipes, a gcc-built library with callbacks, machine code made at run time, a 256 MiB thread, signals) in one Cosmopolitan file on Linux; Rust built as if for Linux compiled and linked, but its thread-locals, `pthread_attr_t`, `sigaction` and `termios` layouts and raw Linux syscalls don't fit Cosmopolitan, so starting a thread crashed. So Phase 7 is machine code and cheaper calls in today's V2, and self-hosting with the APE comes after it. |
+| 2026-12-08 | 7.1: cheaper compiled calls. A compiled call made from compiled code pushes no record (its activation is one: traces and the depth count read both stacks), a declaration remembers its window code, and a return takes the callee out by its pointer. fib −16.5% in instructions (−19% in time), every benchmark fewer; 532 instructions a fib call against the 450 hoped for, the rest being the VM's 36 or so a op, which machine code replaces. Two finders found no bugs; 929 programs and the finders' 1,780 more match v0.1.0. |
