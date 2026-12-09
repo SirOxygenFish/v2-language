@@ -2522,7 +2522,7 @@ temp directory, and caches live in `~/.v2/`.
 | `v2 file.v2 [args...]`         | run a script                                                         |
 | `v2 check file.v2`             | parse and check the script and every file it `import`s, without running or writing anything; prints the errors, a name used but never declared (a typo) included, which a run reports only when it gets there (a file with a syntax error shows only that one: fix it and check again) |
 | `v2 doctor`                    | show every engine: found or not, command, version, and where the setting came from |
-| `v2 cache clean`               | delete V2's caches (compiled blocks, Python's compiled adapter, toolchain probe results) |
+| `v2 cache clean`               | delete V2's caches (compiled blocks, native code, Python's compiled adapter, toolchain probe results) |
 | `v2 build [--ape] file.v2`     | compile the script and the V2 files it imports into one program ([15.1](#151-building-a-program)) |
 | `v2 --version`, `v2 --help`    | (`-h` is `--help` too)                                               |
 
@@ -3055,12 +3055,19 @@ script's folder and the project folder, and the `node_modules` and `package.json
 there and in the folders above. So don't keep or run scripts under a folder that other users can
 write to, such as `/tmp`: keep projects under your user folder.
 
-**Is it fast?** For glue, yes, and for loops and calls more than that: V2 compiles your functions
+**Is it fast?** For glue, yes, and for number code much more than that. V2 compiles your functions
 and loops to machine code as they first run (a V2 built from source for another processor runs
-them on its bytecode VM instead). On my machine loops over numbers run 5 to 7 times as fast as in
-Python 3.14, and calls between V2 functions about 1.8 times; code that is mostly string, list and
-dict methods runs from about 1.5 times slower than Python to 2.5 times faster, depending on what
-it does. For heavy number crunching a C, C++, Rust, Zig or Go block is still fastest. Each call from
+them on its bytecode VM instead). A function or loop that works only on numbers (ints, floats,
+bools) and calls only such functions goes further once it has run a thousand times: V2 turns it
+into C, compiles that with your system's C compiler (`cc`, `gcc` or `clang`) in the background
+while the script goes on, and keeps it in `~/.v2/cache/native`, so later runs use it from the
+start (a compile can finish just after the script ends). Only the speed changes: where V2 would
+raise an error, the compiled code steps aside and V2 runs that part as before. On my machine such
+code then runs near C's speed, 15 to 190 times as fast as Python 3.14 (`fib(32)` in 10 ms against
+Python's 160; on a first run, while it compiles, about 40). Without a C compiler it stays machine
+code, 2 to 7 times as fast as Python. Calls between V2 functions run at about Python's speed, and
+code that is mostly string, list and dict work from about 1.7 times slower than Python to 2.5
+times faster, depending on what it does. Each call from
 one language to another takes about 10 microseconds (a call into a compiled block, far less): pass a whole list to one call rather than
 calling once per item. Each run of a `@js` block without `@export` also makes a new JavaScript
 realm, about 0.4 ms (a `@py` one takes about 0.06 ms): in a loop, export a function from a `@js`

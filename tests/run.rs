@@ -4908,6 +4908,48 @@ fn a_package_another_folder_has_its_own_copy_of_is_noted_once() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn native_code_goes_as_deep_as_the_vm_and_no_deeper() {
+    // INTERNALS 5.14 (9.5's review): under ulimit -v 200 MB the interpreter's stack is small;
+    // native code may make only the calls the VM would (5.9: `VM_FRAME` a call), and checks the
+    // stack guard's line itself, as its frames can be far bigger (300 locals live across the call).
+    use std::os::unix::process::CommandExt;
+    let home = TempHome::new();
+    std::fs::write(home.0.join("d.v2"), "func f(n) {\n    if n == 0 { return 0 }\n    return 1 + f(n - 1)\n}\nprint(f(9000))\n").unwrap();
+    let mut big = String::from("func big(n) {\n    if n == 0 { return 0 }\n");
+    for k in 0..300 {
+        big += &format!("    let a{k} = n * {k} + n % {}\n", k + 2);
+    }
+    big += "    let s = big(n - 1)\n";
+    for k in 0..300 {
+        big += &format!("    s = s + a{k}\n");
+    }
+    big += "    return s\n}\nprint(big(7000))\n";
+    std::fs::write(home.0.join("big.v2"), big).unwrap();
+    for file in ["d.v2", "big.v2"] {
+        let run = |native: &str| {
+            let mut cmd = v2_command(&home.0);
+            cmd.arg(file).current_dir(&home.0).stdin(Stdio::null()).env(native, if native == "V2_TEST_NATIVE" { "now" } else { "1" });
+            // SAFETY: setrlimit is async-signal-safe and touches only the child.
+            unsafe {
+                cmd.pre_exec(|| {
+                    let limit = libc::rlimit { rlim_cur: 200 << 20, rlim_max: 200 << 20 };
+                    if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            cmd.output().unwrap()
+        };
+        let (vm, native) = (run("V2_TEST_NO_NATIVE"), run("V2_TEST_NATIVE"));
+        assert_eq!(native.status.code(), vm.status.code(), "{file}: {}", String::from_utf8_lossy(&native.stderr));
+        assert_eq!(String::from_utf8_lossy(&native.stdout), String::from_utf8_lossy(&vm.stdout), "{file}");
+        assert_eq!(String::from_utf8_lossy(&native.stderr), String::from_utf8_lossy(&vm.stderr), "{file}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_virtual_memory_limit_gets_a_smaller_interpreter_stack() {
     // main.rs: under ulimit -v 260000 (254 MiB) the 256 MiB stack can't be reserved, so the
     // interpreter starts on a smaller one, and the script runs.

@@ -42,6 +42,8 @@ pub struct Code {
     pub(super) framed: bool,
     /// Its machine code (5.13), made once it is compiled.
     pub(super) machine: Option<crate::runtime::jit::Machine>,
+    /// Where native code may start (5.14): each `Native` op's entry, by its `e`.
+    pub(super) natives: Box<[super::native::Entry]>,
 }
 
 impl std::fmt::Debug for Code {
@@ -86,7 +88,7 @@ impl Node {
         }
     }
 
-    fn stmt(self) -> &'static Stmt {
+    pub(super) fn stmt(self) -> &'static Stmt {
         match self {
             // SAFETY: as for `expr`.
             Node::Stmt(p) => unsafe { &*p },
@@ -295,6 +297,11 @@ pub(super) enum Op {
     /// register `b` into slot `a` (`declare_at`); a closure over `captured` (2), of the `func`
     /// at site `b`, into register `a` (`Interp::closure`).
     Frame { what: u8, a: u16, b: u32 },
+    /// Where native code may start (5.14): a function's first op, a loop's head. Its entry
+    /// (`Code.natives[e]`) counts its runs down; at zero, `native_entry` runs native code for the
+    /// values here if there is some, and the VM goes on where that code left (`to`, the `Ret` of
+    /// `dst`, when it returned), else at the next op.
+    Native { e: u16, dst: u16, to: u32 },
 }
 
 // An op stays two words: the dispatch loop reads one per step.
@@ -1160,6 +1167,15 @@ macro_rules! op_arms {
                     *n += 1;
                 }
             }
+            Op::Native { e, dst, to } => {
+                let left = &$code.natives[e as usize].countdown;
+                left.set(left.get() - 1);
+                if left.get() <= 0 {
+                    if let Some(pc) = $s.native_entry($code, $base, $captured, e, dst, to) {
+                        jump!(pc);
+                    }
+                }
+            }
         }
     };
 }
@@ -1190,7 +1206,7 @@ macro_rules! prep_op {
 /// The register stack, the prepared calls and the compiled calls in progress.
 #[derive(Default)]
 pub struct Vm {
-    regs: Vec<Option<Value>>,
+    pub(super) regs: Vec<Option<Value>>,
     top: usize,
     preps: Vec<Prep>,
     frames: Vec<Activation>,

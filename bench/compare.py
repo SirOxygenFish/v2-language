@@ -2,7 +2,7 @@
 
     python3 bench/compare.py V2_BINARY [RUNS] [NAME ...]
 
-Each benchmark runs RUNS times (default 5) as `v2 NAME.v2`, as the program `v2 build` makes of
+Each benchmark runs once uncounted, then RUNS times (default 5), as `v2 NAME.v2`, as the program `v2 build` makes of
 it (built once, in a temp folder), and as its ports in bench/ports when they exist and the tool
 is installed: NAME.py with python3, NAME.js with node, NAME.c built with `cc -O2`. One table of
 medians in ms; the last column is v2's time over Python's. Every output is compared with `v2`'s;
@@ -25,6 +25,11 @@ names = sys.argv[3:] or ALL
 
 def median_ms(cmd, cwd):
     times, out = [], None
+    # One run first, not counted: V2 compiles hot number code in the background and keeps it in
+    # ~/.v2/cache/native (INTERNALS 5.14), so a script's later runs are the ones timed (and a
+    # second wait lets a compile that outlived the first run finish).
+    subprocess.run(cmd, cwd=cwd, capture_output=True)
+    time.sleep(0.2)
     for _ in range(RUNS):
         start = time.perf_counter()
         p = subprocess.run(cmd, cwd=cwd, capture_output=True)

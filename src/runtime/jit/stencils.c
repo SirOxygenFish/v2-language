@@ -424,6 +424,14 @@ PN int64_t op_clear(Reg *r, St *st) {
     NEXT;
 }
 
+// `Native` (5.14): its entry's countdown (at `_JIT_K`) goes down; at zero, the VM's code for the op
+// looks for native code to run.
+PN int64_t op_native(Reg *r, St *st) {
+    int64_t *left = (int64_t *)konst();
+    if (--*left > 0) NEXT;
+    SLOW;
+}
+
 // `Enter`: a scope counted as a made frame (5.12: `env::made`).
 PN int64_t op_enter(Reg *r, St *st) {
     *st->made += (uint64_t)HOLE(_JIT_N);

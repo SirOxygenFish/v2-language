@@ -1,0 +1,45 @@
+// Native code (INTERNALS 5.14) is made for the types it meets: other types get their own, or the
+// VM; a function assigned another, a variable of two types, a result that is sometimes null.
+func add(a, b) {
+    let s = a
+    for i in 0..3 {
+        s = s + b
+    }
+    return s
+}
+for k in 0..3000 {
+    add(k, 1)
+}
+print(add(1, 2), add(1.5, 2), add(2, 0.25), add("a", "b"))
+try { add(true, 1) } catch (e) { print(e.message) }
+func twice(v) { return v * 2 }
+func thrice(v) { return v * 3 }
+func run(k) {
+    let s = 0
+    for i in 0..k { s += twice(i) }
+    return s
+}
+print(run(3000))
+twice = thrice
+print(run(3000))
+twice = func(v) { return "x" }
+try { print(run(3)) } catch (e) { print(e.type) }
+func mixed(v) {
+    let x = 0
+    for i in 0..v {
+        if i % 2 == 0 { x = 1 } else { x = 2.5 }
+    }
+    return x
+}
+print(mixed(3001), mixed(3000))
+func maybe(v) {
+    if v > 2 {
+        return v
+    }
+    return null
+}
+let t = 0
+for i in 0..3000 {
+    if maybe(i) != null { t += 1 }
+}
+print(t)

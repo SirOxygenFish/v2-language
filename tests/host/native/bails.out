@@ -1,0 +1,8 @@
+ValueError integer overflow in '+' 5807 9223372036854775807
+1.60903799243409
+division by zero
+integer overflow in '**' 4611686018427387904
+integer overflow in '-' 9223372036854775807
+5000
+RecursionError maximum call depth (10000) exceeded
+9223372036854775805 9223372036854775807

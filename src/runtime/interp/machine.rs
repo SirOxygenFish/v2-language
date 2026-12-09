@@ -224,6 +224,10 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.k = &code.consts[k as usize] as *const Value as i64;
             fast(&OP_LIT, v)
         }
+        Op::Native { e, .. } => {
+            v.k = code.natives[e as usize].countdown.as_ptr() as i64;
+            fast(&OP_NATIVE, v)
+        }
         // `/` and `**` have no int stencil: numbers first (`num`), then the VM's code.
         Op::Bin { op: BinOp::Div | BinOp::Pow, .. } | Op::BinI { op: BinOp::Div | BinOp::Pow, .. } => Piece { stencil: &OP_NUM, vals: v, slow: None },
         Op::Bin { op, dst, a, b, .. } => {

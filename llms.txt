@@ -13,7 +13,7 @@ language, `@py`, `@js`, `@ts` and `@lua` blocks, C, C++, Rust, Zig and Go blocks
 callbacks, errors across languages, the run engines (`@ruby`, `@java`, `@cs`), custom engines,
 `extern` for native libraries, and `v2 build`, which compiles a plain V2 program (no blocks) into
 one executable, or with `--ape` into one file for Linux, macOS, Windows and the BSDs (DOCS 15.1;
-not in a release yet).
+not in a release yet), and native code for hot number functions and loops (not in a release yet).
 
 ## Running
 
@@ -28,10 +28,12 @@ not in a release yet).
   `v2 file.v2`, faster, with no V2 installed. Needs a C compiler.
 - No flags besides `--version`, `--help` and `v2 build`'s `--ape`; no REPL; scripts aren't read
   from standard input.
-- Speed: V2 compiles functions and loops to machine code as they first run. Loops over numbers
-  run 5-7x as fast as Python 3.14 and V2-to-V2 calls about 1.8x; string, list and dict method-heavy
-  code is about Python's speed (1.5x slower to 2.5x faster). Keep loops in V2 rather than moving
-  them into a block; for heavy number crunching use a C, C++, Rust, Zig or Go block. A call across
+- Speed: V2 compiles functions and loops to machine code as they first run; a function or loop
+  that only works on numbers (and calls only such functions) is, once hot, compiled to C by the
+  system's cc/gcc/clang in the background and cached in ~/.v2/cache/native: near C's speed, 15-190x
+  Python 3.14, from the next run on (results and errors unchanged). Without a C compiler: 2-7x
+  Python. V2-to-V2 calls are about Python's speed; string, list and dict-heavy code 1.7x slower to
+  2.5x faster. Keep number loops in V2 rather than moving them into a block. A call across
   languages costs about 10 µs: pass whole lists, not one item per call.
 
 ## The host language

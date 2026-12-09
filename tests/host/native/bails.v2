@@ -1,0 +1,57 @@
+// exit: 1
+// stderr: bails.v2:54:21: ValueError: integer overflow in '+'
+// stderr: at f (bails.v2:54)
+// stderr: at bails.v2:57
+// Native code (INTERNALS 5.14) gives up where V2 would raise, with nothing written back, and the
+// VM runs on from where it started: the same error, at the same place, with the same values.
+let s = 9223372036854770000
+let i = 0
+try {
+    while i < 100000 {
+        s += 1
+        i += 1
+    }
+} catch (e) {
+    print(e.type, e.message, i, s)
+}
+func harmonic(n) {
+    let t = 0.0
+    for k in 0..n {
+        t += 1.0 / (5000 - k)
+    }
+    return t
+}
+print(harmonic(4000))
+try { print(harmonic(6000)) } catch (e) { print(e.message) }
+let r = 0
+try {
+    for k in 0..5000 {
+        r = 2 ** (62 + k)
+    }
+} catch (e) {
+    print(e.message, r)
+}
+let lo = -9223372036854775807 + 1000
+try {
+    for k in 0..5000 {
+        r = -(lo - k)
+    }
+} catch (e) {
+    print(e.message, r)
+}
+func depth(n) {
+    if n == 0 {
+        return 0
+    }
+    return 1 + depth(n - 1)
+}
+print(depth(5000))
+try { print(depth(20000)) } catch (e) { print(e.type, e.message) }
+func f(n) {
+    if n == 0 {
+        return 9223372036854775800
+    }
+    return f(n - 1) + 1
+}
+print(f(5), f(7))
+print(f(8))

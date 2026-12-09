@@ -1,0 +1,84 @@
+// Native code (INTERNALS 5.14) computes as ops.rs does: ints exactly and floats as IEEE doubles,
+// an int and a float compared exactly, `%` with the divisor's sign, `**`, `&&` and `||` giving an
+// operand, outer names assigned in loops and in called functions, one that holds null.
+let big = 9007199254740993
+let f = 9007199254740992.0
+let n = 0
+for i in 0..5000 {
+    if big > f { n += 1 }
+    if big == f { n += 100000 }
+    if f < big { n += 1 }
+}
+print(n)
+let c = 0
+let x = 1e308
+for i in 0..5000 {
+    let y = x * 10.0
+    let z = y - y
+    if z == z { c += 1 }
+    if z < 1.0 || z >= 1.0 { c += 1000 }
+    if z != z { c += 1 }
+}
+print(c, -7 % 3, 7 % -3, -7.5 % 2, 7.5 % -2, -6.0 % 3)
+let m = 0
+for i in 0..3000 {
+    m = (-9223372036854775807 - 1) % -1 + i % -7 + (-i) % 7
+}
+print(m)
+let p = 0
+for i in 0..3000 {
+    p = 2 ** 62 + 3 ** 2 + (-2) ** 63 % 7
+}
+print(p, 2 ** -1, 2.0 ** 0.5, 10.0 ** 2)
+let q = 0.0
+for i in 1..3000 {
+    q = q + 1.0 / i + i % 3.5 + i ** 0.5
+}
+print(q)
+let s = 0
+for i in 0..4000 {
+    let a = i % 3 || 7
+    let b = i % 5 && 2
+    let k = !(i % 2)
+    if k { s += a } else { s += b }
+    s += i > 10 ? 1 : 2
+}
+print(s)
+let counter = 0
+let total = 0.0
+const STEP = 3
+func bump(k) {
+    counter += STEP
+    total += k * 0.5
+    return counter
+}
+let last = 0
+for i in 0..5000 {
+    last = bump(i)
+}
+print(counter, total, last)
+func busy(limit) {
+    let a = 0
+    let flag = false
+    for i in 0..limit {
+        if i % 2 == 0 && i % 3 == 0 { continue }
+        if i > 4000 { flag = true; break }
+        a += i
+    }
+    return [a, flag]
+}
+print(busy(10000))
+func fib(k) {
+    if k < 2 {
+        return k
+    }
+    return fib(k - 1) + fib(k - 2)
+}
+print(fib(24), fib(10.5))
+let nothing = null
+let seen = 0
+for i in 0..3000 {
+    if nothing == null { seen += 1 }
+    nothing = null
+}
+print(seen, nothing)

@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 9 (speed); Phases 2-8 are done; v0.1.0 is out (Linux), v0.2.0 is a draft for me to publish; `v2 build` is in no release yet |
-| **Next task** | 9.2: dicts, strings, lists and method calls |
-| **Last update** | 2026-12-09: 9.1 done, V2 measured against Python, Node and C (progress log) |
+| **Next task** | 9.6: block-free scripts on the C runtime |
+| **Last update** | 2026-12-09: 9.5 done, native code for number functions and loops (progress log) |
 
 ## Rules
 
@@ -1165,30 +1165,31 @@ numbers, never hidden.
       plus two realistic programs (text processing, JSON in and out)
 
 ### 9.2 Dicts, strings, lists and method calls
-- [ ] A fast hash cached in each string for `DictMap`; VM ops for `d[k]`, `d[k] = v`,
-      `d.get(k, x)`, `xs[i]`, `xs.push(x)`, `len(x)` without method dispatch; method arguments
-      without a Vec: dicts ≤ 50 ms, lists ≤ 45, strings ≤ 80, and text and jsonio faster than
-      Python (116 and 63 ms)
+- [x] JSON straight between values and text; the VM's own paths for `len(x)`, `d.get(k)`,
+      `d.get(k, x)`, `xs.push(…)`, `xs[i]`, `d[k]`. Gap: dicts 103 ms (goal 50), lists 76 (45),
+      strings 111 (80), text 163 (Python 120), jsonio 77 (Python 63): the cost is each op's own
+      work in Rust, and a leaner-values prototype gave 5-14%. My call (2026-12-09): number code
+      to native code (9.5), then block-free scripts on the C runtime (9.6), whose built programs
+      already beat Python on these
 
-### 9.3 Top-level loops and floats in machine code
-- [ ] Module and outer-frame variables read and written inline by stencils; float arithmetic
-      and comparisons inline: floats ≤ 50 ms, loop ≤ 40, while ≤ 50
-
-### 9.4 Cheaper calls
-- [ ] Compiled calls with exact positional arguments: arguments straight into the callee's
-      registers, no `CallRecord`, no frame unless the callee needs one: fib ≤ 60 ms, calls ≤ 70,
-      closures faster than Python (95 ms)
+### 9.3 and 9.4 (folded into 9.5 and 9.6, 2026-12-09)
+Machine code was measured worth almost nothing over the VM (9.2's log), so stencil work for
+top-level loops, floats and calls wouldn't reach their goals (floats ≤ 50 ms, loop ≤ 40, while
+≤ 50; fib ≤ 60, calls ≤ 70, closures faster than Python): number loops and calls go to 9.5, the
+rest to 9.6.
 
 ### 9.5 A native tier for number code
-- [ ] Functions and loops that only work on ints and floats compiled to typed C by the system C
-      compiler in the background (Phase 8's generator), cached, entered at a call or a loop's
-      back edge; any surprise (overflow, `% 0`, a type) bails with nothing written back and the
-      JIT runs it from its start; no C compiler: the JIT only. fib ≤ 10 ms; number loops within
-      2x of C plus startup
+- [x] Functions and loops that only work on numbers, bools and null compiled to typed C by the
+      system C compiler in the background, cached, entered at a function's start or a loop's
+      head; any surprise (overflow, `% 0`, a type) bails with nothing written back and the VM
+      runs on from there; no C compiler: the JIT only. fib ≤ 10 ms; number loops within 2x of C
+      plus startup
 
-### 9.6 `v2 build` gets the typed code
-- [ ] Built programs use 9.5's typed C directly; the generated C split into files compiled on
-      all cores (8,000 lines under 10 s)
+### 9.6 Block-free scripts on the C runtime
+- [ ] `v2 app.v2` for a script with no blocks: built in the background with `v2 build`'s
+      compiler (9.5's typed code for number functions, the C split into files compiled on all
+      cores), cached, and run as that program from the next start; scripts with blocks stay on
+      the interpreter. Calls, closures, dicts, lists, strings and text faster than Python
 
 ### 9.7 Phase close
 - [ ] Numbers against Python, Node and C in DOCS, llms.txt and here; differential checks over
@@ -1356,3 +1357,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-09 | 8.5, Phase 8 done. Built programs keep in C variables the scopes no closure can see into (loop and `if` bodies, and whole functions that make no closure, whose calls with exactly their positional arguments make no frame); the walker's by-name paths run on frames made from those variables for the call, so every message stays the same. `+ - * %` and comparisons of ints are computed in C under a guard (else the general code runs), floats take `v2_bin`'s inline path, and values are copied field by field (a whole 16-byte copy stalled on store forwarding: fib 535M cycles to 361M). Every benchmark runs faster built than `v2 app.v2` with its machine code (built/run, ms): fib 72/99, loop 14/93, while 27/136, calls 73/128, closures 59/163, lists 47/86, dicts 60/121, strings 95/114, errors 34/138, primes 5.8/12.9, floats (new) 23/221, an empty script 0.4/1.1. Smaller: a file's top level is cut into C functions of about 16 KB (gcc's time and memory grew faster than one huge function's size) and each source line's text is kept once for all its error sites: 8,000 lines of top-level code build in 27 s with 515 MB of gcc (8.4: 88 s, 2.3 GB), 8,000 lines of functions in 29 s with 519 MB (34 s, 740 MB); the C is about 25 times the script (27 in 8.4 for the same scripts). hello is 407 KB, built in 44 ms once the runtime is (2.5 s the first time). CI runs every test built on both jobs; `bench/diff.py --build-b` compares runs with built programs (4,000 generated programs, none differ). Review: one finder (1,450 programs, 380 of them under ASan and UBSan) found one difference, fixed with a test that fails without it: a condition that is arithmetic (`if x % 2`) made the C compiler refuse the program (a brace opened only for comparisons). Deep recursion with named arguments stops earlier under a debug `v2` (its own stack frames), not a release one. |
 | 2026-12-09 | Phase 9 planned with my OK: no release and no self-hosting until V2 is clearly fast. 9.1: `bench/compare.py` puts V2 next to Python 3.14, Node 24 and C (ports in `bench/ports/`), with two realistic programs, `text` (words counted and sorted) and `jsonio` (records to JSON and back). The baseline, ms, `v2`/built/Python/Node/C: fib 102/74/163/32/2.6, loop 91/15/470/24/4.8, while 139/28/667/23/4.9, primes 13/6/96/19/4.9, floats 223/23/285/21/4.8, calls 129/72/135/17, closures 157/60/95/24, lists 83/47/79/63, dicts 121/62/76/24, strings 115/97/287/53, errors 138/34/230/93, text 208/101/116/66, jsonio 121/84/63/47. `v2` is slower than Python on closures (1.7x), dicts (1.6x), text (1.8x) and jsonio (1.9x), and Node beats it everywhere; profiles: a top-level loop's variables go through helper calls (floats: 66% of the time), dict loops stay on the VM, SipHash without a cached hash, method dispatch and argument Vecs. 9.2 and 9.4 got targets for these. |
 | 2026-12-09 | 9.2, first part (box open): `json_parse` builds V2 values straight from serde_json's parser and `json_stringify` writes them straight through it (no serde_json tree in between; the same errors and positions): jsonio 121 → 77 ms (Python 63). The VM reads `len(x)`, `d.get(k)`/`d.get(k, x)`, `xs.push(…)` and `xs[i]`/`d[k]` without a Vec, the binder or `index_step`, falling back to them for anything else; machine code tries `xs[i]`/`d[k]` before the VM's op. dicts 121 → 115, text 208 → 173. Measured on the way: Phase 7's machine code is now worth almost nothing over the VM (fib 497M against 498M cycles, loop 440M against 448M); the cost is each op's own work in Rust (values moved through memory, `Result`s of values, `RefCell` borrows, reference counts), several hundred instructions for an index or a method call. A `repr(C, u8)` `Value` (every payload at 8) made copies aligned but cost 8-10% on closures, strings and dicts: reverted. Checked: 1,616 programs (the tests and 1,000 generated) the same as 8.5's binary; tests/host/fast_paths.v2. |
+| 2026-12-09 | 9.2 closed with its gap (the box says it); 9.3 and 9.4 folded into 9.5 and 9.6, my call. 9.5 done: native code (INTERNALS 5.14). A function or loop that works only on numbers, bools and null, once it has run 1,000 times, is turned from its VM ops into C for the types its values have there (a C function for each callee and its argument types, results found to a fixed point), compiled by cc, gcc or clang in the background (by a shell that renames the library into place and outlives the run), cached in ~/.v2/cache/native, and run from a `Native` op at the function's start or the loop's head (kept only where native code may run, else taken out: other code is what it was). It works on copies and bails, changing nothing, where V2 would raise or can't be sure (an overflow, a division by zero, `**` at its edges, a call deeper than the VM allows), and the VM runs on from the same op. Warm (bench/compare.py now times after one uncounted run): fib 101 → 9.4 ms (Python 162, Node 32, C 2.5), loop 91 → 3.6 (C 4.7), while 139 → 3.6, primes 13 → 5.7, floats 223 → 5.8; a first run, while it compiles: fib 39, loop 35, while 32, primes 14, floats 34. The other benchmarks run the same instructions as before. Checked: every .v2 test under `V2_TEST_NATIVE=now` (a CI step now); 1,617 programs (the tests and 1,000 generated) and 3,000 generated number programs (a scratch generator; 2,782 native libraries made) the same with native code and without; tests/host/native/{bails,numbers,types}.v2. The review (one finder) found three, each fixed with a test that fails without the fix: native recursion went deeper than the VM allows under ulimit -v (now counted as the VM counts, `VM_FRAME` a call), a big C frame could overflow the real stack (each native call checks the stack guard's line), and an outer name holding null made C that didn't compile. Found on the way: a local of two types written back empty at a loop's exit (refused now); `@c`'s compiler probe could panic where no thread can start (cc, gcc, clang on PATH instead); polling a compile cost 5 µs a time. Gaps: calls 139 ms (named arguments aren't native code), closures, containers and text as 9.2 left them: 9.6's. |

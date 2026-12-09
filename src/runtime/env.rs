@@ -603,6 +603,18 @@ fn leave_registers_checked(regs: &mut [Option<Value>], ticks: u32) {
     }
 }
 
+/// Whether the collector has begun (it had something to recheck or keep): native code (5.14)
+/// runs only before, when leaving a scope is only counted.
+pub fn gc_active() -> bool {
+    GC_ACTIVE.try_with(Cell::get).unwrap_or(true)
+}
+
+/// What native code made and left (5.14), counted as its scopes and calls would have been.
+pub fn count_native(made: usize, ticks: u32) {
+    let _ = MADE.try_with(|m| m.set(m.get().wrapping_add(made)));
+    let _ = TICKS.try_with(|t| t.set(t.get().wrapping_add(ticks)));
+}
+
 /// Where this thread's collector counters are, for machine code (INTERNALS 5.13), which does
 /// `made` and the common case of `leave_registers` itself: `MADE`, `TICKS`, `GC_ACTIVE`.
 pub fn counters() -> (*mut usize, *mut u32, *const bool) {
