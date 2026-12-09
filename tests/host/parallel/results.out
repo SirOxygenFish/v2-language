@@ -1,0 +1,14 @@
+item 0
+item 1
+item 2
+item 3
+item 4
+item 5
+6 0 25 a true [1.5, null, true]
+ValueError v4 [4]
+[]
+[]
+[1, 2, 3]
+[[10], [20, 21], [30, 31, 32]]
+[[1, 2, 3], [1, 2]] [1, 2]
+true

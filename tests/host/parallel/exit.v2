@@ -1,0 +1,10 @@
+// exit: 7
+// DOCS 3.11: exit() in f ends the program as it would in the loop, after what the items
+// before it printed.
+func f(x) {
+    print("f", x)
+    if x == 2 { exit(7) }
+    return x
+}
+parallel(range(6), f)
+print("not reached")

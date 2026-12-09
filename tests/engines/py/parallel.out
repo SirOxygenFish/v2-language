@@ -1,0 +1,6 @@
+Error: parallel(): a copy of the program can't start py's worker
+do that part before or after parallel(): a copy can't run blocks or reach another language's process
+Error: parallel(): a copy of the program can't run @py block at parallel.v2:7
+do that part before or after parallel(): a copy can't run blocks or reach another language's process
+3.0 42
+parallel(): a copy of the program can't reach py's worker (a call to 'sqrt')

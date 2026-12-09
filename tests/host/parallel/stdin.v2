@@ -1,0 +1,4 @@
+// DOCS 3.11: a copy reads no standard input; the program reads on where it was.
+print(input())
+print(parallel([1, 2], func(x) => input()))
+print(input())

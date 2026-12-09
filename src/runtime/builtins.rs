@@ -82,6 +82,11 @@ pub static BUILTINS: &[BuiltinDef] = &[
     BuiltinDef { name: "remove_file", params: &[ParamSpec::req("path")], f: remove_file },
     BuiltinDef { name: "script_dir", params: &[], f: script_dir },
     BuiltinDef { name: "exec", params: &[ParamSpec::req("argv"), ParamSpec::opt("input", || Value::Null)], f: exec },
+    BuiltinDef {
+        name: "parallel",
+        params: &[ParamSpec::req("items"), ParamSpec::req("f"), ParamSpec::opt("workers", || Value::Null)],
+        f: super::parallel::parallel,
+    },
     BuiltinDef { name: "sleep", params: &[ParamSpec::req("seconds")], f: sleep },
     BuiltinDef { name: "time", params: &[], f: time },
     BuiltinDef { name: "min", params: &[ParamSpec::rest("values")], f: |_, a, _| extreme(a, "min", Ordering::Less) },
@@ -129,6 +134,12 @@ const OUT_HOLD: Duration = Duration::from_millis(100);
 
 fn lock(m: &Mutex<Vec<u8>>) -> MutexGuard<'_, Vec<u8>> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `PENDING`, held while `parallel` makes its copies, so the flusher thread isn't holding it in
+/// one (5.15).
+pub(crate) fn fork_lock() -> MutexGuard<'static, Vec<u8>> {
+    lock(&PENDING)
 }
 
 /// Write `buf` to `w`, keeping what it didn't take.
@@ -179,7 +190,7 @@ pub fn start_line() {
 
 /// Whether stdout and stderr are the same terminal, pipe or file: on Unix the same device and
 /// inode; on Windows both consoles, one kernel object (`2>&1`), or one file opened twice.
-fn same_stream() -> bool {
+pub(crate) fn same_stream() -> bool {
     #[cfg(unix)]
     {
         let id = |fd| {
@@ -3102,7 +3113,7 @@ fn print(it: &mut Interp, mut args: Vec<Value>, at: Span) -> Exec<Value> {
 
 /// `print(stderr: true)` and `write_file("/dev/stderr", …)`: one write to the host's stderr
 /// after `Out` is flushed, so on one stream the text keeps program order (5.10).
-fn to_stderr(it: &mut Interp, bytes: &[u8]) -> Exec<Value> {
+pub(crate) fn to_stderr(it: &mut Interp, bytes: &[u8]) -> Exec<Value> {
     it.out.flush_or_stop();
     match write_stderr(bytes) {
         Ok(()) => Ok(Value::Null),

@@ -1,0 +1,8 @@
+// exit: 1
+// stderr: uncaught.v2:6:15: ValueError: division by zero
+// stderr:   at share (uncaught.v2:6)
+// stderr:   at uncaught.v2:8
+func share(x) {
+    return 10 / (x - 2)
+}
+print(parallel([0, 1, 2, 3], share))

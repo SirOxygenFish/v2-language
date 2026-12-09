@@ -2,7 +2,8 @@
 // 5.13: machine code changes nothing the collector counts (5.1). Its check of V2's value layout,
 // at the first compile, makes lists and dicts that must count toward no collection: here `keep`
 // compiles (and so machine code is tried) before the cycle is let go of, and the collection that
-// frees it comes at the same iteration as on the VM and the walker.
+// frees it comes at the same iteration as on the VM and the walker. Which iteration that is
+// depends on how many values are alive, the builtins' frame included: a new builtin moves it.
 @py tracker {
     alive = 0
     class Obj:

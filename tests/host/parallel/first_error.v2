@@ -1,0 +1,42 @@
+// DOCS 3.11: an error from f ends parallel as it ends the loop: the first item, in the items'
+// order, whose call fails decides, after what the items before it printed; what later items
+// printed is dropped. The error is f's own: its type, message, data, place and trace.
+func check(x) {
+    print("start", x)
+    if x == 3 || x == 6 {
+        throw error("ValueError", "bad " + str(x), {n: x})
+    }
+    print("end", x)
+    return x
+}
+try {
+    parallel(range(10), check)
+} catch (e) {
+    print(e.type, e.message, e.data, e.line, e.trace)
+}
+// What comes back must be data.
+func gives(x) {
+    return {k: [1, x == 1 ? func() => 1 : 2]}
+}
+try { parallel([0, 1, 2], gives) } catch (e) { print(e.type + ": " + e.message) }
+func deep(x) {
+    let l = [x]
+    l.push(l)
+    return l
+}
+try { parallel([7], deep) } catch (e) { print(e.type + ": " + e.message) }
+try { parallel("abc", len) } catch (e) { print(e.type + ": " + e.message) }
+try { parallel([1], 5) } catch (e) { print(e.type + ": " + e.message) }
+try { parallel([1], len, workers: 0) } catch (e) { print(e.type + ": " + e.message) }
+try { parallel([1], len, workers: 1.5) } catch (e) { print(e.type + ": " + e.message) }
+// A copy that dies is an Error naming its item.
+func dies(x) {
+    if x == 1 { exec(["sh", "-c", "kill -9 $PPID"]) }
+    return x
+}
+try { parallel([0, 1, 2], dies) } catch (e) { print(e.type + ": " + e.message) }
+// The path to what isn't data goes through an error's data.
+func in_data(x) {
+    return [1, error("E", "m", [0, {f: len}])]
+}
+try { parallel([0], in_data) } catch (e) { print(e.message) }

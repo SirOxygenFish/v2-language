@@ -770,6 +770,7 @@ bigger come from the languages you embed.
 | `remove_file(path)`                     | delete a file (not a folder), a read-only one too, as `rm` does: a link goes, not what it points to (a link to a folder too, one that leads nowhere too; `link/` names the folder; `f.txt/` is refused, as in `read_file`) |
 | `script_dir()`                          | absolute path of the folder of the `.v2` file containing the call |
 | `exec(argv, input = null)`              | run a program without a shell (below)                       |
+| `parallel(items, f, workers: null)`     | `f(item)` for each item of a list, on all the computer's cores at once: the list of results, in the items' order (below) |
 | `getenv(name, default = null)`          | environment variable                                        |
 | `args()`                                | command-line arguments after the script name                |
 | `sleep(seconds)`                        | wait (an int or float ≥ 0); Ctrl+C still stops the program  |
@@ -827,6 +828,52 @@ hint: pass the data as input, in a file, or a part at a time.
 program started is stopped then, or on Ctrl+C; only a process that escapes that
 ([chapter 16](#16-security-and-trust)) and keeps the outputs open makes `exec` wait until it closes
 them.
+
+`parallel(items, f)` calls `f` on the items of a list at the same time, one copy of the program
+per core, and gives the list of what it returned, in the items' order:
+
+```v2
+func steps(n) {
+    let count = 0
+    while n != 1 {
+        n = n % 2 == 0 ? div(n, 2) : 3 * n + 1
+        count += 1
+    }
+    return count
+}
+print(parallel([27, 97, 871], steps))     // [111, 118, 178]
+```
+
+It does what a loop calling `f` on each item in turn would: the same results, the same output in
+the same order, the same error. Only the time differs, and one thing more: each copy is the
+program as it was at the call (Linux's `fork`, so nothing is copied until it changes), so `f`
+sees every variable and function, but what it changes in them stays in its copy: the caller
+never sees it, and a later item may or may not (a copy runs several items, one after another,
+and which ones is up to chance), so return what you need rather than keep it in a variable. A
+module that first runs inside `f` (at its first `import`) runs once in each copy that imports it:
+import it before `parallel` to run it once. Files `f` writes are real files. `workers`
+says how many copies (an int, at least 1); by default one per core, and never more than there
+are items. Each copy takes the next item no copy has taken yet, so long items and short ones
+share out.
+
+- What `f` prints waits until the items before it are done, then shows, item by item (each
+  item's stdout, then its stderr; as printed when they are one terminal, pipe or file).
+- What `f` returns comes back as a copy: it must be data, `null`, bools, numbers, strings,
+  bytes, lists, dicts and errors, nested 1,000 levels at most (deeper, or a list that holds
+  itself, is a `ValueError`); a function or a handle is a `TypeError`. A list that appears twice
+  comes back as two lists.
+- An error from `f` (or an `exit()`) ends `parallel` as it ends the loop: the first item, in the
+  items' order, whose call fails decides it, after what the items before it printed. Copies busy
+  with later items are stopped and what they printed is dropped, but what they did to files
+  stays done. A copy that dies (killed, out of memory) is an `Error` naming its item.
+- A copy reads no standard input (`input()` gives `null`), and it can't run a block or call into
+  a language that runs in a process of its own (a function or handle from Python, JavaScript,
+  TypeScript or Lua): that's an `Error` in the copy, so do that part before or after `parallel`.
+  `extern` functions, and functions of compiled blocks that have run, work there.
+- A `parallel` inside `f` makes copies of its own. Ctrl+C stops them all.
+- A copy takes about a millisecond to start (more for a program holding a lot of memory), so
+  `parallel` pays off when each item takes a millisecond or more: give it a list of slices, not a
+  million tiny items.
 
 ---
 
@@ -3078,7 +3125,8 @@ dicts, lists, calls, strings and errors 1.1 to 6.5 times as fast; reading and wr
 about 1.4 times slower than Python's. Node 24 is 3 to 6 times slower on number code and slower on
 lists and errors, and 1.5 to 3.7 times faster on calls, dicts, strings, text and JSON. Without a C compiler everything
 runs on the interpreter: number code 2 to 7 times as fast as Python, the rest from 1.7 times
-slower to 2.5 times faster. Each call from
+slower to 2.5 times faster. A program runs on one core; `parallel` ([3.11](#311-builtins)) spreads a
+list's items over all of them. Each call from
 one language to another takes about 10 microseconds (a call into a compiled block, far less): pass a whole list to one call rather than
 calling once per item. Each run of a `@js` block without `@export` also makes a new JavaScript
 realm, about 0.4 ms (a `@py` one takes about 0.06 ms): in a loop, export a function from a `@js`

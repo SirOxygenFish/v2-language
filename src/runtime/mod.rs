@@ -9,6 +9,7 @@ pub mod jit;
 pub mod methods;
 pub mod module;
 pub mod ops;
+pub mod parallel;
 pub mod strings;
 pub mod value;
 

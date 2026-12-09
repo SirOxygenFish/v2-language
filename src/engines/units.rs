@@ -235,6 +235,12 @@ impl Interp {
     /// `want_value`: the block is in expression position (6.3).
     pub fn exec_block(&mut self, b: &Rc<EngineBlock>, env: &Env, want_value: bool) -> Exec<Value> {
         let definition = b.directives.exports.is_some();
+        // A copy `parallel` made runs no block; a definition block already reached does nothing
+        // new (5.15).
+        if crate::runtime::parallel::in_copy() && !(definition && self.units.contains_key(&b.unit_id)) {
+            let what = format!("run {}", self.block_name(b));
+            return Err(self.raise(crate::runtime::parallel::refused(&what), b.tag.span));
+        }
         if definition {
             match self.units.get(&b.unit_id) {
                 Some(UnitState::Loaded(_) | UnitState::Waiting) => return Ok(Value::Null),

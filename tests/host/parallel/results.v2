@@ -1,0 +1,24 @@
+// stderr: note 0
+// stderr: note 1
+// stderr: note 5
+// DOCS 3.11: parallel gives what a loop calling f on each item in turn gives: the results and
+// the output in the items' order, item by item; what f changes stays in its copy.
+let seen = []
+func show(x) {
+    print("item", x)
+    print("note", x, stderr: true)
+    seen.push(x)
+    return {n: x, sq: x * x, tags: ["a", b"\x00\xff", 1.5, null, true], e: error("ValueError", "v" + str(x), [x])}
+}
+let r = parallel(range(6), show, workers: 3)
+print(len(r), r[0]["n"], r[5]["sq"], r[2]["tags"][0], r[2]["tags"][1] == b"\x00\xff", r[2]["tags"][2:])
+print(r[4]["e"].type, r[4]["e"].message, r[4]["e"].data)
+print(seen)
+print(parallel([], show))
+print(parallel(["a", "bb", "ccc"], len))
+print(parallel([1, 2, 3], func(x) => parallel(range(x), func(y) => x * 10 + y, workers: 2)))
+let shared = [1, 2]
+let two = parallel([0], func(x) => [shared, shared])[0]
+two[0].push(3)
+print(two, shared)
+print(parallel(range(20), func(x) => x * x, workers: 100) == range(20).map(func(x) => x * x))

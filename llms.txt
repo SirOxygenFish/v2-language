@@ -13,8 +13,8 @@ language, `@py`, `@js`, `@ts` and `@lua` blocks, C, C++, Rust, Zig and Go blocks
 callbacks, errors across languages, the run engines (`@ruby`, `@java`, `@cs`), custom engines,
 `extern` for native libraries, and `v2 build`, which compiles a plain V2 program (no blocks) into
 one executable, or with `--ape` into one file for Linux, macOS, Windows and the BSDs (DOCS 15.1;
-not in a release yet), native code for hot number functions and loops, and scripts without blocks
-run as their built programs from the second run (both not in a release yet).
+not in a release yet), native code for hot number functions and loops, scripts without blocks
+run as their built programs from the second run, and `parallel` (all three not in a release yet).
 
 ## Running
 
@@ -39,7 +39,8 @@ run as their built programs from the second run (both not in a release yet).
   calls, strings: 1.1-6.5x Python built, 1.7x slower to 2.5x faster on the interpreter; JSON in
   and out about 1.4x slower than Python; Node 24: 3-6x slower on number code, 1.5-3.7x faster on
   calls, dicts, strings, text, JSON. Keep number loops in V2 rather than moving them into a block. A
-  call across languages costs about 10 µs: pass whole lists, not one item per call.
+  call across languages costs about 10 µs: pass whole lists, not one item per call. V2 runs on one
+core; `parallel` spreads a list's items over all of them.
 
 ## The host language
 
@@ -154,9 +155,19 @@ step = 1)`, `min`, `max`, `sum`, `abs`, `round(x, digits = 0)` (ties to even), `
 `json_parse(text)`, `json_stringify(value, indent = null)`, `read_file(path, binary: false)`,
 `write_file(path, data, append: false)`, `exists`, `list_dir`, `make_dir`, `remove_file`,
 `script_dir()`, `exec(argv, input = null)` (no shell; returns `{code, stdout, stderr}`),
+`parallel(items, f, workers: null)` (below),
 `getenv(name, default = null)`, `args()`, `sleep(seconds)`, `time()`, `exit(code = 0)`,
 `error(type, message, data = null)`, `assert(cond, message = "assertion failed")`, `to_v2(h)`,
 `define_engine(tag, kind, command, …)`, `engine_available(tag)`.
+
+`parallel(items, f)` calls `f` on a list's items in forked copies of the program, one per core:
+the results in the items' order, each item's output printed in that order, and the first failing
+item's error (or `exit`), as a loop calling `f` on each item would give. A copy sees every name as
+it was at the call, but what it changes stays in the copy (the caller never sees it; a later item
+in the same copy may, by chance), so return what you need; a module first imported inside `f` runs
+once per copy (import it before `parallel`); results must be
+data (no functions or handles); a copy reads no stdin and can't run a block or call into
+Python/JS/TS/Lua (an `Error`). Starting a copy costs about a millisecond.
 
 File paths are relative to the working directory; for a file next to the script write
 `f"${script_dir()}/data.csv"`. `~` and `$HOME` aren't expanded (use `getenv`). Anything else

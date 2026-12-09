@@ -11138,6 +11138,66 @@ fn built_kinds(home: &TempHome, name: &str) -> Vec<(&'static str, Vec<String>)> 
     kinds
 }
 
+/// Ctrl+C during `parallel` (DOCS 3.11, INTERNALS 5.15) ends the run as it ends one without it
+/// (6.5): by the signal, with nothing more printed, and every copy stops with the programs it
+/// started; built programs the same.
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_c_stops_the_copies_of_parallel_and_what_they_started() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    let home = TempHome::new();
+    std::fs::write(home.0.join("slow.v2"), "func f(x) {\n    exec([\"sh\", \"-c\", \"echo $$ > pid\" + str(x) + \".tmp && mv pid\" + str(x) + \".tmp pid\" + str(x) + \" && exec sleep 30\"])\n    return x\n}\nprint(\"start\")\nparallel(range(3), f)\nprint(\"not reached\")\n").unwrap();
+    for (kind, argv) in built_kinds(&home, "slow") {
+        for k in 0..3 {
+            let _ = std::fs::remove_file(home.0.join(format!("pid{k}")));
+        }
+        let mut cmd = program_command(Path::new(&argv[0]), &home.0);
+        cmd.args(&argv[1..]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+        let child = cmd.spawn().unwrap();
+        let group = child.id() as i32;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let pids: Vec<i32> = loop {
+            let read: Vec<Option<i32>> = (0..3).map(|k| std::fs::read_to_string(home.0.join(format!("pid{k}"))).ok().and_then(|s| s.trim().parse().ok())).collect();
+            if read.iter().all(Option::is_some) {
+                break read.into_iter().flatten().collect();
+            }
+            assert!(Instant::now() < deadline, "{kind}: the copies' programs didn't start");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        // SAFETY: a signal to the group the run leads.
+        unsafe { libc::killpg(group, libc::SIGINT) };
+        let o = wait_with_timeout(child, Vec::new(), Duration::from_secs(30)).unwrap();
+        assert_eq!(o.status.signal(), Some(libc::SIGINT), "{kind}: {o:?}");
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "start\n", "{kind}");
+        // SAFETY: signal 0 only asks whether the process is there.
+        let alive = |p: i32| unsafe { libc::kill(p, 0) } == 0;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while pids.iter().any(|&p| alive(p)) {
+            assert!(Instant::now() < deadline, "{kind}: a copy's program outlived the run: {pids:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// What was printed before `parallel` goes out as before a child starts (5.15, 6.5): a stdout
+/// that can't take it (a full disk) raises nothing at the call, the program goes on, and the end
+/// of the run reports it, as a loop's run would; no copy prints it again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_stdout_before_parallel_waits_for_the_end_of_the_run() {
+    let home = TempHome::new();
+    std::fs::write(home.0.join("full.v2"), "print(\"before\")\nlet r = parallel([1, 2], func(x) => x * 2)\nwrite_file(\"after.txt\", str(r))\n").unwrap();
+    for (kind, argv) in built_kinds(&home, "full") {
+        let _ = std::fs::remove_file(home.0.join("after.txt"));
+        let mut cmd = program_command(Path::new(&argv[0]), &home.0);
+        cmd.args(&argv[1..]).current_dir(&home.0).stdin(Stdio::null()).stdout(std::fs::File::create("/dev/full").unwrap()).stderr(Stdio::piped());
+        let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
+        assert_eq!(o.status.code(), Some(1), "{kind}: {o:?}");
+        assert_eq!(String::from_utf8_lossy(&o.stderr), "v2: cannot write to stdout: No space left on device\n", "{kind}");
+        assert_eq!(std::fs::read_to_string(home.0.join("after.txt")).unwrap(), "[2, 4]", "{kind}");
+    }
+}
+
 /// Ctrl+C in a built program gives the terminal back as the run does (6.5; the review of 8.4):
 /// the settings it had when the program started, echo turned off by `input(echo: false)`
 /// included, and the cursor shown.

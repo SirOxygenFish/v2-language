@@ -41,6 +41,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("json.c", include_str!("v2rt/json.c")),
     ("files.c", include_str!("v2rt/files.c")),
     ("exec.c", include_str!("v2rt/exec.c")),
+    ("parallel.c", include_str!("v2rt/parallel.c")),
     ("numbers.c", include_str!("v2rt/numbers.c")),
 ];
 

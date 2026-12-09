@@ -1,0 +1,16 @@
+start 0
+end 0
+start 1
+end 1
+start 2
+end 2
+start 3
+ValueError bad 3 {"n": 3} 7 ["check (first_error.v2:7)", "first_error.v2:13"]
+TypeError: parallel(): f(items[1]) returned a func at ["k"][1]: only data comes back from a copy of the program (null, bool, int, float, str, bytes, list, dict, error)
+ValueError: parallel(): f(items[0]) returned a value nested deeper than 1000 levels (a list or dict that holds itself?)
+TypeError: parallel() argument 'items' must be a list, got str
+TypeError: parallel() argument 'f' must be a func, got int
+ValueError: parallel() argument 'workers' must be at least 1, got 0
+TypeError: parallel() argument 'workers' must be an int or null, got float
+Error: parallel(): the copy of the program running items[1] ended without its result (killed by signal 9 (SIGKILL))
+parallel(): f(items[0]) returned a func at [1].data[1]["f"]: only data comes back from a copy of the program (null, bool, int, float, str, bytes, list, dict, error)

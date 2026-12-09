@@ -1,0 +1,19 @@
+// requires: py
+// DOCS 3.11: a copy of the program can't run a block or call into a language that runs in a
+// process of its own; the program's own worker goes on as before.
+@import { sqrt } from py.math
+func f(x) {
+    if x == 0 { return sqrt(4.0) }
+    return @py(x) { x * 2 }
+}
+for i in 0..2 {
+    try {
+        print(parallel([i], f))
+    } catch (e) {
+        print(e.type + ": " + e.message)
+        print(e.hint)
+    }
+}
+print(sqrt(9.0), @py { 6 * 7 })
+// Python is running now: a copy can't reach it either.
+try { print(parallel([0], f)) } catch (e) { print(e.message) }

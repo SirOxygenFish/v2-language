@@ -783,6 +783,36 @@ impl Drop for TimerGuard {
     }
 }
 
+/// The watchdog's state, held while `parallel` makes its copies, so the watchdog thread isn't
+/// holding it in one (5.15).
+pub struct ForkLock(MutexGuard<'static, Watch>);
+
+pub fn fork_lock() -> ForkLock {
+    ForkLock(lock())
+}
+
+impl ForkLock {
+    /// In a copy: none of the run's children, timers, workers or run dir are the copy's (its
+    /// interrupt path must not stop or remove them), and a watchdog thread of its own ends it
+    /// on an interrupt, stopping what it started, as it ends a run (6.5).
+    pub fn in_copy(mut self) {
+        let w = &mut *self.0;
+        std::mem::forget(std::mem::take(&mut w.children));
+        std::mem::forget(std::mem::take(&mut w.kills));
+        std::mem::forget(std::mem::take(&mut w.parkable));
+        w.timers = TimerStack::default();
+        w.fired.clear();
+        w.run_dir = None;
+        w.wake_at = None;
+        drop(self);
+        if THREAD_STARTED.get() == Some(&true) {
+            if let Ok(handle) = spawn_helper(std::thread::Builder::new().name("v2-watchdog".into()), watch) {
+                *shared().thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+            }
+        }
+    }
+}
+
 /// Let `kill`'s child park when idle (8.8). It counts as idle from now.
 pub fn allow_parking(kill: KillHandle) {
     ensure_thread();

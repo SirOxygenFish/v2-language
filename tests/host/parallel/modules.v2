@@ -1,0 +1,9 @@
+// DOCS 3.11: a module that first runs inside f runs in the copy, not in the caller: import it
+// before parallel to run it once.
+func f(x) {
+    import "fixtures/noisy.v2" as n
+    return n.value + x
+}
+print(parallel([1, 2], f, workers: 1))
+import "fixtures/noisy.v2" as m
+print(m.value)

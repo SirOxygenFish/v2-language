@@ -331,6 +331,10 @@ impl Interp {
         timeouts: Timeouts,
         at: Span,
     ) -> Exec<SessionId> {
+        if crate::runtime::parallel::in_copy() {
+            let what = format!("start {}'s worker", engine.spec.id);
+            return Err(self.raise(crate::runtime::parallel::refused(&what), at));
+        }
         self.check_depth(at)?;
         let key = engine.spec.session_of.clone().unwrap_or_else(|| engine.spec.id.clone());
         // Unix, for an adapter without `dup2`: the protocol on two pipes of its own (9.9).
@@ -676,6 +680,10 @@ impl Interp {
     /// which may be its last holder, waits for a later frame (11.2). A write error is the worker
     /// going away (9.1).
     fn send(&mut self, s: SessionId, frame: &Json) -> Result<(), WriteErr> {
+        // Never into the run's worker from a copy (5.15: `request` refuses first).
+        if crate::runtime::parallel::in_copy() {
+            return Err(WriteErr::Io(std::io::ErrorKind::BrokenPipe.into()));
+        }
         self.out.flush_or_stop();
         let session = &mut self.sessions[s];
         let Some(w) = session.writer.as_mut() else { return Err(WriteErr::Io(std::io::ErrorKind::BrokenPipe.into())) };
@@ -701,6 +709,11 @@ impl Interp {
     /// A request to the worker (`load`, `module`, `call`, `op`) and its reply, serving the
     /// worker's calls into V2 meanwhile (9.7). `name` describes it for messages.
     pub fn request(&mut self, s: SessionId, frame: Json, name: &str, at: Span) -> Exec<Reply> {
+        // The worker is the run's, not a copy's (5.15).
+        if crate::runtime::parallel::in_copy() {
+            let what = format!("reach {}'s worker ({name})", self.tag(s));
+            return Err(self.raise(crate::runtime::parallel::refused(&what), at));
+        }
         if let Err(flow) = self.check_alive(s, at) {
             self.sessions[s].callables.release(&crate::codec::vep::fn_ids(&frame));
             return Err(flow);

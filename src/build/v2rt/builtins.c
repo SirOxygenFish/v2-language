@@ -185,6 +185,18 @@ static int out_flush(void) {
     return e;
 }
 
+/* parallel (5.15): out_mu held while the copies are made, so the flusher thread isn't holding
+ * it in one; a copy drops what the program still holds. */
+void v2_out_fork_lock(int lock) {
+    if (lock) pthread_mutex_lock(&out_mu);
+    else pthread_mutex_unlock(&out_mu);
+}
+void v2_out_drop(void) {
+    pthread_mutex_lock(&out_mu);
+    out_len = 0;
+    pthread_mutex_unlock(&out_mu);
+}
+
 /* A flush on the way (before input, a program, stderr text): a reader that went away stops the
  * run, as at a print; another failure waits for the next write or the end of the run. */
 int v2_out_flush(void) {
@@ -207,6 +219,8 @@ static int same_stream(void) {
     struct stat a, b;
     return fstat(1, &a) == 0 && fstat(2, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
+
+int v2_same_stream(void) { return same_stream(); }
 
 /* V2's own text for stderr (a report, a note): a write that fails is ignored, as v2's stderr!
  * ignores it; only the program's own stderr text ends the run when its reader went away. */
@@ -240,7 +254,12 @@ static void end_output(void) {
     }
 }
 
+extern int v2_in_copy;
+_Noreturn void v2_copy_exit(int code);
+
 _Noreturn void v2_exit(int code) {
+    /* exit() in a copy parallel made: the program decides (5.15) */
+    if (v2_in_copy) v2_copy_exit(code);
     end_output();
     if (code == 0 && end_broken) code = 141;
     else if (code == 0 && end_lost) code = 1;
