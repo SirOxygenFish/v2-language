@@ -310,6 +310,7 @@ int v2_dict_remove(Dict *d, const char *k, size_t n, V *out);
 const char *v2_type_name(V v);
 const char *v2_a_type_name(V v);
 int v2_truthy(V v); /* borrows */
+int64_t v2_typed_room(int64_t bound, uintptr_t *floor);
 static inline int v2_truth(V *v) {
     int b = v->t == T_BOOL ? (int)v->i : v2_truthy(*v);
     v2_rel(v);

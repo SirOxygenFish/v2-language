@@ -49,12 +49,24 @@ const BIG_TEMPS: usize = 64;
 
 /// About how many bytes of C a piece of a file's top level takes (`Gen::module`).
 const PIECE: usize = 16_000;
+/// Generated C past which its functions go in files compiled at once (`split`).
+const SPLIT: usize = 256 << 10;
 
 /// The builtins a built program doesn't have (23.1).
 const ENGINE_BUILTINS: [&str; 2] = ["define_engine", "engine_available"];
 
 /// `v2 build [--ape] FILE`: the exit code (19.5).
 pub fn build(path: &str, ape: bool, cfg: Rc<crate::config::Config>) -> i32 {
+    // A build a run started (23.5): its lock goes, and a failure is marked, however it ends.
+    let for_run = super::runs::for_run();
+    let code = build_to(path, ape, cfg, for_run.as_deref());
+    if let Some(exe) = &for_run {
+        super::runs::finished(exe, code);
+    }
+    code
+}
+
+fn build_to(path: &str, ape: bool, cfg: Rc<crate::config::Config>, for_run: Option<&Path>) -> i32 {
     if let Some(msg) = crate::cli::entry_error(path, &[], "v2 build") {
         stderrln!("v2: {msg}");
         return 2;
@@ -106,7 +118,24 @@ pub fn build(path: &str, ape: bool, cfg: Rc<crate::config::Config>) -> i32 {
             return 1;
         }
     }
+    // A build a run started: only of the files that run hashed (one may have changed since).
+    if let Some(exe) = for_run {
+        if super::runs::name(&sm, file).is_none_or(|n| exe.file_name() != Some(n.as_ref())) {
+            return super::runs::CHANGED;
+        }
+    }
     let mut gen = Gen::new(&sm, &parsed, &outcomes);
+    // A build a run started (23.5): each file's folder is script_dir(), as in the run.
+    gen.absolute_dirs = for_run.is_some();
+    let mut typed_files: Vec<(FileId, &[Stmt])> = vec![(file, &program[..])];
+    for p in &order {
+        if let Some(Parsed::Ok { file: f, program: prog }) = parsed.get(p) {
+            if !typed_files.iter().any(|(x, _)| x == f) {
+                typed_files.push((*f, &prog[..]));
+            }
+        }
+    }
+    gen.typed = super::typed::Plan::new(&typed_files);
     let c = gen.program(file, &program);
     let nfiles = gen.files.len();
     // Next to the script as it was named (a link's own folder, not its target's: DOCS 15.1).
@@ -116,6 +145,9 @@ pub fn build(path: &str, ape: bool, cfg: Rc<crate::config::Config>) -> i32 {
         if let Some(p) = std::env::var_os("V2_TEST_BUILD_OUT") {
             out = PathBuf::from(p);
         }
+    }
+    if let Some(exe) = for_run {
+        return if compile(&c, exe, cfg, ape).is_ok() { 0 } else { 1 };
     }
     match compile(&c, &out, cfg, ape) {
         Ok(()) => {
@@ -130,7 +162,8 @@ pub fn build(path: &str, ape: bool, cfg: Rc<crate::config::Config>) -> i32 {
         // The machine's limit, not V2's mistake: a very big script makes a lot of C (23.2).
         Err(Failure::Refused(text)) if ["out of memory", "memory exhausted", "Killed signal terminated program", "Cannot allocate memory"].iter().any(|m| text.contains(m)) => {
             stderr!("{text}");
-            stderrln!("v2: the C compiler ran out of memory on the generated code ({} MB of C): split the script into smaller files, or build it where the compiler has more memory", c.len().div_ceil(1 << 20));
+            let size: usize = c.iter().map(|(_, text)| text.len()).sum();
+            stderrln!("v2: the C compiler ran out of memory on the generated code ({} MB of C): split the script into smaller files, or build it where the compiler has more memory", size.div_ceil(1 << 20));
             1
         }
         Err(Failure::Refused(text)) => {
@@ -166,7 +199,7 @@ enum Failure {
 /// The generated C and the runtime, compiled: the runtime's objects once per compiler and
 /// runtime text (cached in `~/.v2/cache/build/rt-<key>`), then the program, into `out` through a
 /// temp name and a rename.
-fn compile(c: &str, out: &Path, cfg: Rc<crate::config::Config>, ape: bool) -> Result<(), Failure> {
+fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config>, ape: bool) -> Result<(), Failure> {
     // `--ape`: Cosmopolitan's cosmocc, which builds for x86-64 and ARM64 at once (15.1, 19.5).
     let cc: Vec<OsString> = if ape {
         match crate::engines::resolve::first_program("cosmocc", &crate::engines::resolve::Lookup::from_env()) {
@@ -217,13 +250,8 @@ fn compile(c: &str, out: &Path, cfg: Rc<crate::config::Config>, ape: bool) -> Re
             for (name, text) in RUNTIME {
                 std::fs::write(tmp.join(name), text).map_err(|e| Failure::Io(format!("cannot write {name}: {e}")))?;
             }
-            for (name, _) in RUNTIME.iter().filter(|(n, _)| n.ends_with(".c")) {
-                let mut argv = cc.clone();
-                argv.extend(flags.iter().map(OsString::from));
-                argv.extend(["-c", name, "-o", &name.replace(".c", ".o")].map(OsString::from));
-                run_cc(&argv, &tmp)?;
-            }
-            Ok(())
+            let names: Vec<&str> = RUNTIME.iter().map(|(n, _)| *n).filter(|n| n.ends_with(".c")).collect();
+            compile_each(&cc, flags, &names, &tmp)
         })();
         if let Err(f) = built {
             let _ = std::fs::remove_dir_all(&tmp);
@@ -232,19 +260,29 @@ fn compile(c: &str, out: &Path, cfg: Rc<crate::config::Config>, ape: bool) -> Re
         super::cache::commit(&root, &tmp, &rt_name, "builtins.o").map_err(|e| Failure::Io(format!("cannot keep the runtime's build: {e}")))?;
     }
     let tmp = super::cache::temp_dir(&root, "prog").map_err(|e| Failure::Io(format!("cannot make a build folder in {}: {e}", root.display())))?;
-    let written = std::fs::write(tmp.join("v2rt.h"), RUNTIME[0].1)
-        .map_err(|e| Failure::Io(format!("cannot write v2rt.h: {e}")))
-        .and_then(|()| std::fs::write(tmp.join("prog.c"), c).map_err(|e| Failure::Io(format!("cannot write prog.c: {e}"))));
+    let written = std::iter::once(("v2rt.h", RUNTIME[0].1)).chain(files.iter().map(|(n, c)| (n.as_str(), c.as_str()))).try_for_each(|(name, text)| {
+        std::fs::write(tmp.join(name), text).map_err(|e| Failure::Io(format!("cannot write {name}: {e}")))
+    });
     if let Err(f) = written {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(f);
     }
-    let mut argv = cc.clone();
-    argv.extend(flags.iter().map(OsString::from));
-    argv.extend(["prog.c"].map(OsString::from));
-    argv.extend(objects.iter().map(|o| rt.join(o).into_os_string()));
-    argv.extend(["-o", "prog", "-lm", "-lpthread"].map(OsString::from));
-    let r = run_cc(&argv, &tmp);
+    // Several files: each compiled at once, then linked.
+    let sources: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).filter(|n| n.ends_with(".c")).collect();
+    let mut inputs: Vec<OsString> = sources.iter().map(OsString::from).collect();
+    let mut r = Ok(());
+    if sources.len() > 1 {
+        r = compile_each(&cc, flags, &sources, &tmp);
+        inputs = sources.iter().map(|n| OsString::from(n.replace(".c", ".o"))).collect();
+    }
+    if r.is_ok() {
+        let mut argv = cc.clone();
+        argv.extend(flags.iter().map(OsString::from));
+        argv.extend(inputs);
+        argv.extend(objects.iter().map(|o| rt.join(o).into_os_string()));
+        argv.extend(["-o", "prog", "-lm", "-lpthread"].map(OsString::from));
+        r = run_cc(&argv, &tmp);
+    }
     if r.is_ok() {
         let staged = out.with_file_name(format!(".{}.tmp{}", out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), std::process::id()));
         let moved = std::fs::copy(tmp.join("prog"), &staged).and_then(|_| std::fs::rename(&staged, out));
@@ -258,6 +296,30 @@ fn compile(c: &str, out: &Path, cfg: Rc<crate::config::Config>, ape: bool) -> Re
         let _ = std::fs::remove_dir_all(&tmp);
     } else {
         stderrln!("v2: kept {}", tmp.display());
+    }
+    r
+}
+
+/// `cc -c` for each of `names` in `dir`, all at once (a helper thread each); the first failure,
+/// in their order.
+fn compile_each(cc: &[OsString], flags: &[&str], names: &[&str], dir: &Path) -> Result<(), Failure> {
+    let jobs: Vec<_> = names.iter().map(|name| {
+        let mut argv = cc.to_vec();
+        argv.extend(flags.iter().map(OsString::from));
+        argv.extend(["-c", name, "-o", &name.replace(".c", ".o")].map(OsString::from));
+        let dir = dir.to_path_buf();
+        crate::engines::process::spawn_helper(std::thread::Builder::new(), move || run_cc(&argv, &dir))
+    })
+    .collect();
+    let mut r = Ok(());
+    for job in jobs {
+        let done = match job {
+            Ok(h) => h.join().unwrap_or_else(|_| Err(Failure::Io("a C compiler's thread failed".into()))),
+            Err(e) => Err(Failure::Io(format!("cannot start a thread for the C compiler: {e}"))),
+        };
+        if r.is_ok() {
+            r = done;
+        }
     }
     r
 }
@@ -354,7 +416,7 @@ fn import_outcomes(sm: &mut SourceMap, entry: FileId, program: &[Stmt], parsed: 
 // -- what a built program can't hold (23.1) ------------------------------------------------------
 
 /// The first block, `@import`, `extern` or call of an engine builtin by name, with what it is.
-fn refused(program: &[Stmt]) -> Option<(Span, String)> {
+pub(super) fn refused(program: &[Stmt]) -> Option<(Span, String)> {
     let found: std::cell::RefCell<Option<(Span, String)>> = std::cell::RefCell::new(None);
     let note = |span: Span, what: String| {
         let mut f = found.borrow_mut();
@@ -379,6 +441,14 @@ fn refused(program: &[Stmt]) -> Option<(Span, String)> {
         _ => {}
     });
     found.into_inner()
+}
+
+/// Whether a program names an engine builtin at all: a built program gets a NameError where it
+/// uses one other than by a call (23.1), which a run that runs the program (23.5) mustn't.
+pub(super) fn names_engine_builtin(program: &[Stmt]) -> bool {
+    let mut named = false;
+    walk_stmts(program, &mut |_| {}, &mut |e| named |= matches!(&e.kind, ExprKind::Name(n, _) if ENGINE_BUILTINS.contains(&&**n)));
+    named
 }
 
 fn walk_stmts(stmts: &[Stmt], fs: &mut dyn FnMut(&Stmt), fe: &mut dyn FnMut(&Expr)) {
@@ -451,7 +521,7 @@ fn walk_stmt(s: &Stmt, fs: &mut dyn FnMut(&Stmt), fe: &mut dyn FnMut(&Expr)) {
 /// Whether no closure can see into a function's scopes, so they can be C variables (23.2):
 /// nothing in it, its defaults included, makes a function, imports a file or holds a block (the
 /// resolver's holders, 5.6).
-fn sealed(d: &FuncDecl) -> bool {
+pub(super) fn sealed(d: &FuncDecl) -> bool {
     let (mut by_stmt, mut by_expr) = (false, false);
     walk_func(
         d,
@@ -687,12 +757,20 @@ struct Gen<'a> {
     reg_tables: HashMap<Vec<(usize, String)>, usize>,
     fns: HashMap<usize, usize>,
     queue: Vec<&'a FuncDecl>,
-    bodies: String,
+    /// The functions' C, one piece each.
+    bodies: Vec<String>,
     name_arrays: HashMap<Vec<Rc<str>>, usize>,
     labels: usize,
     builtin_c: HashMap<&'static str, usize>,
     runtime_fns: HashSet<String>,
     f: Fun,
+    /// Typed code for number functions and loops (`typed.rs`).
+    typed: super::typed::Plan<'a>,
+    /// A program a run builds (23.5): `script_dir()` each file's own folder, not the program's.
+    absolute_dirs: bool,
+    /// The most stack a call of each function's general code takes (`fx<n>`, by the
+    /// `FuncDecl`'s address): typed code's stack guard (`v2_typed_room`).
+    frames: HashMap<usize, usize>,
 }
 
 impl<'a> Gen<'a> {
@@ -739,12 +817,15 @@ impl<'a> Gen<'a> {
             excerpts: HashMap::new(),
             fns: HashMap::new(),
             queue: Vec::new(),
-            bodies: String::new(),
+            bodies: Vec::new(),
             name_arrays: HashMap::new(),
             labels: 0,
             builtin_c,
             runtime_fns,
             f: Fun::default(),
+            typed: super::typed::Plan::default(),
+            absolute_dirs: false,
+            frames: HashMap::new(),
         }
     }
 
@@ -767,7 +848,7 @@ impl<'a> Gen<'a> {
             return format!("&S{i}");
         }
         let i = self.strs.len();
-        let _ = writeln!(self.decls, "static Str S{i} = V2_STR_LIT({});", c_string(&bytes));
+        let _ = writeln!(self.decls, "Str S{i} = V2_STR_LIT({});", c_string(&bytes));
         self.strs.insert(bytes, i);
         format!("&S{i}")
     }
@@ -775,7 +856,7 @@ impl<'a> Gen<'a> {
     fn bytes(&mut self, b: &[u8]) -> String {
         let i = self.nbytes;
         self.nbytes += 1;
-        let _ = writeln!(self.decls, "static Bytes B{i} = {{{{V2_IMMORTAL, T_BYTES, 0, 0, 0}}, {}, (uint8_t *){}}};", b.len(), c_string(b));
+        let _ = writeln!(self.decls, "Bytes B{i} = {{{{V2_IMMORTAL, T_BYTES, 0, 0, 0}}, {}, (uint8_t *){}}};", b.len(), c_string(b));
         format!("&B{i}")
     }
 
@@ -790,7 +871,7 @@ impl<'a> Gen<'a> {
             Some(&x) => x,
             None => {
                 let x = self.excerpts.len();
-                let _ = writeln!(self.decls, "static const char X{x}[] = {};", c_string(text.as_bytes()));
+                let _ = writeln!(self.decls, "const char X{x}[] = {};", c_string(text.as_bytes()));
                 self.excerpts.insert(text, x);
                 x
             }
@@ -843,9 +924,9 @@ impl<'a> Gen<'a> {
         let kept: Vec<String> = (0..l.len()).map(|k| if l.kept(k) { "1" } else { "0" }.to_string()).collect();
         let n = l.len();
         let pad = |v: Vec<String>, z: &str| if v.is_empty() { z.to_string() } else { v.join(", ") };
-        let _ = writeln!(self.decls, "static Str *const LN{i}[] = {{{}}};", pad(names, "NULL"));
-        let _ = writeln!(self.decls, "static const uint8_t LK{i}[] = {{{}}};", pad(kept, "0"));
-        let _ = writeln!(self.decls, "static const Layout L{i} = {{{n}, LN{i}, LK{i}, {}}};", module.map_or(-1, |m| m as i64));
+        let _ = writeln!(self.decls, "Str *const LN{i}[] = {{{}}};", pad(names, "NULL"));
+        let _ = writeln!(self.decls, "const uint8_t LK{i}[] = {{{}}};", pad(kept, "0"));
+        let _ = writeln!(self.decls, "const Layout L{i} = {{{n}, LN{i}, LK{i}, {}}};", module.map_or(-1, |m| m as i64));
         self.layouts.insert(key, i);
         format!("&L{i}")
     }
@@ -859,7 +940,7 @@ impl<'a> Gen<'a> {
         }
         let i = self.name_arrays.len();
         let syms: Vec<String> = names.iter().map(|n| self.s(n)).collect();
-        let _ = writeln!(self.decls, "static Str *const NA{i}[] = {{{}}};", syms.join(", "));
+        let _ = writeln!(self.decls, "Str *const NA{i}[] = {{{}}};", syms.join(", "));
         self.name_arrays.insert(names, i);
         format!("NA{i}")
     }
@@ -954,9 +1035,9 @@ impl<'a> Gen<'a> {
                 let k = self.reg_tables.len();
                 let ls: Vec<&str> = regs.iter().map(|(_, l)| l.as_str()).collect();
                 let bs: Vec<String> = regs.iter().map(|(b, _)| b.to_string()).collect();
-                let _ = writeln!(self.decls, "static const Layout *const RSL{k}[] = {{{}}};", ls.join(", "));
-                let _ = writeln!(self.decls, "static const int RSB{k}[] = {{{}}};", bs.join(", "));
-                let _ = writeln!(self.decls, "static const RegScopes RS{k} = {{{}, RSL{k}, RSB{k}}};", regs.len());
+                let _ = writeln!(self.decls, "const Layout *const RSL{k}[] = {{{}}};", ls.join(", "));
+                let _ = writeln!(self.decls, "const int RSB{k}[] = {{{}}};", bs.join(", "));
+                let _ = writeln!(self.decls, "const RegScopes RS{k} = {{{}, RSL{k}, RSB{k}}};", regs.len());
                 self.reg_tables.insert(regs, k);
                 k
             }
@@ -1041,7 +1122,7 @@ impl<'a> Gen<'a> {
 
     // -- the program -------------------------------------------------------------------------------
 
-    fn program(&mut self, file: FileId, program: &'a [Stmt]) -> String {
+    fn program(&mut self, file: FileId, program: &'a [Stmt]) -> Vec<(String, String)> {
         let path = self.sm.file(file).path.clone();
         self.module_index.insert(path.clone(), 0);
         self.module_defs.push(String::new());
@@ -1055,11 +1136,11 @@ impl<'a> Gen<'a> {
                 match self.parsed.get(&path) {
                     Some(Parsed::Ok { file, program }) => {
                         let code = self.module(k, *file, program, false, &path);
-                        main.push_str(&code);
+                        main.extend(code);
                     }
                     Some(Parsed::Failed(diags)) => {
                         let code = self.failed_module(k, &path, diags);
-                        main.push_str(&code);
+                        main.push(code);
                     }
                     None => unreachable!("a module that parsed or failed"),
                 }
@@ -1083,7 +1164,7 @@ impl<'a> Gen<'a> {
     }
 
     /// A file's top level as `mod<k>`: for an import, its namespace into *ns (6.4).
-    fn module(&mut self, k: usize, file: FileId, program: &'a [Stmt], entry: bool, path: &Path) -> String {
+    fn module(&mut self, k: usize, file: FileId, program: &'a [Stmt], entry: bool, path: &Path) -> Vec<String> {
         let frame = new_frame_for_scope(program);
         self.scopes.insert(file, FileScope::new(program, frame, entry));
         let fidx = self.file_of(file);
@@ -1099,7 +1180,7 @@ impl<'a> Gen<'a> {
         // The statements in pieces of about PIECE bytes of C, each a function of its own
         // (`mod<k>_<j>`, never inlined): a C compiler's time and memory grow faster than a
         // function's size. No jump crosses top-level statements.
-        let mut out = String::new();
+        let mut chunks = Vec::new();
         let mut pieces = 0;
         self.f = new_fun();
         for (n, s) in program.iter().enumerate() {
@@ -1108,7 +1189,9 @@ impl<'a> Gen<'a> {
                 continue;
             }
             let body = std::mem::replace(&mut self.f, new_fun());
-            let _ = writeln!(out, "static __attribute__((noinline)) int mod{k}_{pieces}(Frame *E0) {{");
+            let mut out = String::new();
+            let _ = writeln!(self.decls, "int mod{k}_{pieces}(Frame *E0);");
+            let _ = writeln!(out, "__attribute__((noinline)) int mod{k}_{pieces}(Frame *E0) {{");
             Self::locals(&mut out, &body);
             out.push_str(&body.code);
             let _ = writeln!(out, "L_ret:;");
@@ -1117,9 +1200,11 @@ impl<'a> Gen<'a> {
             let _ = writeln!(out, "L_err:;");
             Self::cleanup(&mut out, &body);
             let _ = writeln!(out, "    return 1;\n}}\n");
+            chunks.push(out);
             pieces += 1;
         }
-        let _ = writeln!(out, "static int mod{k}(V *ns) {{");
+        let mut out = String::new();
+        let _ = writeln!(out, "int mod{k}(V *ns) {{");
         let _ = writeln!(out, "    Frame *E0 = v2_frame({layout_sym}, v2_builtins);");
         out.push_str(&hoists);
         for j in 0..pieces {
@@ -1131,9 +1216,10 @@ impl<'a> Gen<'a> {
         let _ = writeln!(out, "    if (ns) v2_leave(E0);");
         let _ = writeln!(out, "    return 1;\n}}\n");
         let shown = self.s(&crate::runtime::module::shown(path));
-        let _ = writeln!(self.decls, "static int mod{k}(V *ns);");
+        let _ = writeln!(self.decls, "int mod{k}(V *ns);");
         self.module_defs[k] = format!("{{mod{k}, {shown}, 0}}");
-        out
+        chunks.push(out);
+        chunks
     }
 
     /// A file that didn't parse: its ImportError, as a run makes it (6.4), made once.
@@ -1142,7 +1228,7 @@ impl<'a> Gen<'a> {
         let d = &diags[0];
         let msg = format!("cannot import '{}': {}:{}:{}: SyntaxError: {}", crate::syntax::span::shown_path(&spec), d.display, d.line, d.col, d.message);
         let mut out = String::new();
-        let _ = writeln!(out, "static int mod{k}(V *ns) {{\n    (void)ns;");
+        let _ = writeln!(out, "int mod{k}(V *ns) {{\n    (void)ns;");
         let _ = writeln!(out, "    List *l = v2_list_new({});", diags.len());
         for d in diags {
             let _ = writeln!(out, "    {{ Dict *d = v2_dict_new();");
@@ -1162,7 +1248,7 @@ impl<'a> Gen<'a> {
         }
         let _ = writeln!(out, "    v2_set_error(e);\n    return 1;\n}}\n");
         let shown = self.s(&crate::runtime::module::shown(path));
-        let _ = writeln!(self.decls, "static int mod{k}(V *ns);");
+        let _ = writeln!(self.decls, "int mod{k}(V *ns);");
         self.module_defs[k] = format!("{{mod{k}, {shown}, 1}}");
         out
     }
@@ -1234,6 +1320,9 @@ impl<'a> Gen<'a> {
         let nargs = d.params.len() + usize::from(d.rest.is_some());
         if sealed {
             self.f = Fun { scopes: vec![Sc::Reg { base: 0, n: nslots, layout: layout.clone() }], root: "P".into(), nl: nslots, max_l: nslots, err: "L_err".into(), ..Fun::default() };
+            for entry in self.typed.fx_entry(d) {
+                self.line(entry);
+            }
             self.line(format!("for (int k = 0; k < {nslots}; k++) L[k].t = T_EMPTY;"));
             let slots = d.params.iter().map(|(p, _)| p.slot).chain(d.rest.iter().map(|r| r.slot));
             for (k, slot) in slots.enumerate() {
@@ -1258,20 +1347,21 @@ impl<'a> Gen<'a> {
             }
         }
         let body = std::mem::take(&mut self.f);
+        self.frames.insert(d as *const FuncDecl as usize, frame_bytes(&body));
         let mut out = String::new();
         if sealed {
             // The binder's way in (defaults, named arguments, `...rest`): its frame's parameters
             // taken out.
-            let _ = writeln!(out, "static int fb{i}(Frame *E0, V *ret) {{");
+            let _ = writeln!(out, "int fb{i}(Frame *E0, V *ret) {{");
             let _ = writeln!(out, "    V a[{}];", nargs.max(1));
             let slots = d.params.iter().map(|(p, _)| p.slot).chain(d.rest.iter().map(|r| r.slot));
             for (k, slot) in slots.enumerate() {
                 let _ = writeln!(out, "    a[{k}] = E0->s[{slot}]; E0->s[{slot}].t = T_EMPTY;");
             }
             let _ = writeln!(out, "    return fx{i}(E0->parent, a, ret);\n}}\n");
-            let _ = writeln!(out, "static int fx{i}(Frame *P, V *a, V *ret) {{");
+            let _ = writeln!(out, "int fx{i}(Frame *P, V *a, V *ret) {{");
         } else {
-            let _ = writeln!(out, "static int fb{i}(Frame *E0, V *ret) {{");
+            let _ = writeln!(out, "int fb{i}(Frame *E0, V *ret) {{");
         }
         Self::locals(&mut out, &body);
         out.push_str(&body.code);
@@ -1299,7 +1389,7 @@ impl<'a> Gen<'a> {
             self.line("}");
             self.line("*out = V2_NULLV;");
             let body = std::mem::take(&mut self.f);
-            let _ = writeln!(out, "static int fd{i}(int i, Frame *E0, V *out) {{");
+            let _ = writeln!(out, "int fd{i}(int i, Frame *E0, V *out) {{");
             Self::locals(&mut out, &body);
             out.push_str(&body.code);
             let _ = writeln!(out, "L_ret:;");
@@ -1309,36 +1399,38 @@ impl<'a> Gen<'a> {
             Self::cleanup(&mut out, &body);
             let _ = writeln!(out, "    return 1;\n}}\n");
         }
-        self.bodies.push_str(&out);
+        self.bodies.push(out);
         // The descriptor.
         let pnames: Vec<String> = d.params.iter().map(|(n, _)| self.s(&n.text)).collect();
         let pslots: Vec<String> = d.params.iter().map(|(n, _)| n.slot.to_string()).collect();
         let hasdef: Vec<String> = d.params.iter().map(|(_, def)| if def.is_some() { "1" } else { "0" }.to_string()).collect();
         let np = d.params.len();
         let arr = |v: Vec<String>, z: &str| if v.is_empty() { z.to_string() } else { v.join(", ") };
-        let _ = writeln!(self.decls, "static int fb{i}(Frame *E0, V *ret);");
+        let _ = writeln!(self.decls, "int fb{i}(Frame *E0, V *ret);");
         if sealed {
-            let _ = writeln!(self.decls, "static int fx{i}(Frame *P, V *a, V *ret);");
+            let _ = writeln!(self.decls, "int fx{i}(Frame *P, V *a, V *ret);");
         }
         if has_defaults {
-            let _ = writeln!(self.decls, "static int fd{i}(int i, Frame *E0, V *out);");
+            let _ = writeln!(self.decls, "int fd{i}(int i, Frame *E0, V *out);");
         }
-        let _ = writeln!(self.decls, "static Str *const PN{i}[] = {{{}}};", arr(pnames, "NULL"));
-        let _ = writeln!(self.decls, "static const uint32_t PS{i}[] = {{{}}};", arr(pslots, "0"));
-        let _ = writeln!(self.decls, "static const uint8_t HD{i}[] = {{{}}};", arr(hasdef, "0"));
+        let _ = writeln!(self.decls, "Str *const PN{i}[] = {{{}}};", arr(pnames, "NULL"));
+        let _ = writeln!(self.decls, "const uint32_t PS{i}[] = {{{}}};", arr(pslots, "0"));
+        let _ = writeln!(self.decls, "const uint8_t HD{i}[] = {{{}}};", arr(hasdef, "0"));
         let (rest_slot, rest_name) = match &d.rest {
             Some(r) => (r.slot as i64, self.s(&r.text)),
             None => (-1, "NULL".to_string()),
         };
         let dflt = if has_defaults { format!("fd{i}") } else { "NULL".into() };
         let direct = if sealed { format!("fx{i}") } else { "NULL".into() };
-        let _ = writeln!(self.decls, "static const V2Fn FN{i} = {{{name_sym}, {np}, PN{i}, PS{i}, HD{i}, {rest_slot}, {rest_name}, {layout}, fb{i}, {dflt}, {direct}}};");
+        let _ = writeln!(self.decls, "const V2Fn FN{i} = {{{name_sym}, {np}, PN{i}, PS{i}, HD{i}, {rest_slot}, {rest_name}, {layout}, fb{i}, {dflt}, {direct}}};");
     }
 
-    /// The tables, the functions and `main`.
-    fn finish(&mut self, main: String) -> String {
+    /// The program's C files (23.2): `prog.h`, every declaration they share; `tables.c`, the
+    /// tables, `PROGRAM` and `main`; `typed.c`, the typed code; and the functions in files of
+    /// about the same size, one per core (`split`), compiled at once. A small program is one file.
+    fn finish(&mut self, main: Vec<String>) -> Vec<(String, String)> {
         let mut out = String::new();
-        out.push_str("/* Generated by v2 build (INTERNALS ch. 23). */\n#include \"v2rt.h\"\n\n");
+        out.push_str("/* Generated by v2 build (INTERNALS ch. 23). */\n#include \"prog.h\"\n\n");
 
         // The builtins and the methods, from the interpreter's own tables.
         let mut tables = String::new();
@@ -1373,15 +1465,37 @@ impl<'a> Gen<'a> {
             let tops: Vec<(Rc<str>, u32, &'static str)> = self.scopes.get(id).map(FileScope::top_names).unwrap_or_default();
             let entries: Vec<String> = tops.iter().map(|(n, line, how)| format!("{{{}, {line}, \"{how}\"}}", self.s(n))).collect();
             let _ = writeln!(file_tables, "static const Top TOP{k}[] = {{{}}};", if entries.is_empty() { "{0}".into() } else { entries.join(", ") });
-            let rel = relative_dir(&self.sm.file(self.files[0]).path, &self.sm.file(*id).path);
+            let rel = if self.absolute_dirs {
+                // As the run's script_dir() gives it.
+                let path = &self.sm.file(*id).path;
+                path.parent().unwrap_or(path).to_string_lossy().into_owned()
+            } else {
+                relative_dir(&self.sm.file(self.files[0]).path, &self.sm.file(*id).path)
+            };
             let dir = self.s(&rel);
             finfos.push(format!("{{{display}, {dir}, {}, TOP{k}}}", entries.len()));
         }
         let mut protos: Vec<String> = protos.into_iter().collect();
         protos.sort();
+        let mut header = String::from("/* Generated by v2 build (INTERNALS ch. 23). */\n#include \"v2rt.h\"\n\n");
         for p in &protos {
-            let _ = writeln!(out, "{p}");
+            let _ = writeln!(header, "{p}");
         }
+        // Each definition's declaration: what comes before its ` = `.
+        for line in self.decls.lines() {
+            match line.split_once(" = ") {
+                Some((lhs, _)) => {
+                    let _ = writeln!(header, "extern {lhs};");
+                }
+                None => {
+                    let _ = writeln!(header, "{line}");
+                }
+            }
+        }
+        let frames = std::mem::take(&mut self.frames);
+        let typed = std::mem::take(&mut self.typed);
+        let typed_c = typed.c(&mut |d| self.func(d), &|k| frames.get(&k).copied().unwrap_or(1 << 16));
+        header.push_str(&typed.protos());
         out.push_str(&self.decls);
         out.push_str(&tables);
         let _ = writeln!(out, "static const Builtin BUILTINS_[] = {{{}}};", bentries.join(",\n    "));
@@ -1395,8 +1509,6 @@ impl<'a> Gen<'a> {
         let _ = writeln!(out, "static const Site SITES[] = {{{}}};", if self.sites.is_empty() { "{0}".into() } else { self.sites.join(",\n    ") });
         let _ = writeln!(out, "static const NameSite NAMES[] = {{{}}};", if self.names.is_empty() { "{0}".into() } else { self.names.join(",\n    ") });
         let _ = writeln!(out, "static const char *const HINTS[] = {{{}}};", if self.hints.is_empty() { "NULL".into() } else { self.hints.join(",\n    ") });
-        out.push_str(&self.bodies);
-        out.push_str(&main);
         let m = |k: usize| format!("{{{}, MT{k}}}", mtables[k]);
         let _ = writeln!(out, "static const ModuleDef MODULES[] = {{{}}};", self.module_defs.join(", "));
         let _ = writeln!(
@@ -1411,7 +1523,26 @@ impl<'a> Gen<'a> {
             self.module_defs.len()
         );
         out.push_str("int main(int argc, char **argv) { return v2_main(argc, argv, &PROGRAM); }\n");
-        out
+        let mut chunks = std::mem::take(&mut self.bodies);
+        chunks.extend(main);
+        let mut files = vec![("prog.h".to_string(), header), ("tables.c".to_string(), out)];
+        if !typed_c.is_empty() {
+            files.push(("typed.c".to_string(), format!("#include \"prog.h\"\n{typed_c}")));
+        }
+        for (k, part) in split(chunks).into_iter().enumerate() {
+            files.push((format!("p{k}.c"), format!("#include \"prog.h\"\n{part}")));
+        }
+        let total: usize = files.iter().map(|(_, c)| c.len()).sum();
+        if total < SPLIT {
+            // One file: the header's text first, as `prog.h` would bring it.
+            let mut one = String::new();
+            for (name, c) in &files {
+                one.push_str(if name == "prog.h" { c } else { c.strip_prefix("#include \"prog.h\"\n").unwrap_or(c) });
+            }
+            let one = one.replacen("/* Generated by v2 build (INTERNALS ch. 23). */\n#include \"prog.h\"\n", "", 1);
+            return vec![("prog.c".to_string(), one)];
+        }
+        files
     }
 
     fn params(&mut self, sym: &str, specs: &[crate::runtime::call::ParamSpec], tables: &mut String) -> String {
@@ -1526,6 +1657,7 @@ impl<'a> Gen<'a> {
             }
             StmtKind::While { cond, body } => {
                 let (top, brk) = (self.label(), self.label());
+                self.typed_loop(s, &brk, "0", "0");
                 self.put_label(&top);
                 self.unless(cond, &brk);
                 self.f.sp = base;
@@ -1538,7 +1670,7 @@ impl<'a> Gen<'a> {
                 self.line(format!("goto {top};"));
                 self.put_label(&brk);
             }
-            StmtKind::For { first, second, iter, body } => self.for_loop(first, second.as_ref(), iter, body),
+            StmtKind::For { first, second, iter, body } => self.for_loop(s, first, second.as_ref(), iter, body),
             StmtKind::Break | StmtKind::Continue => {
                 let brk = matches!(s.kind, StmtKind::Break);
                 let lp = self.f.loops.last().expect("break inside a loop (4.5)");
@@ -1723,7 +1855,7 @@ impl<'a> Gen<'a> {
         self.f.sp = tb;
     }
 
-    fn for_loop(&mut self, first: &'a Name, second: Option<&'a Name>, iter: &'a ForIter, body: &'a Body) {
+    fn for_loop(&mut self, s: &Stmt, first: &'a Name, second: Option<&'a Name>, iter: &'a ForIter, body: &'a Body) {
         let layout = body.layout.as_ref().expect("a loop body has a frame");
         let (top, cont, brk) = (self.label(), self.label(), self.label());
         let base = self.f.sp;
@@ -1746,6 +1878,7 @@ impl<'a> Gen<'a> {
                 let k = self.f.ranges;
                 self.f.ranges += 1;
                 self.line(format!("ri[{k}] = t[{x}].i; re[{k}] = t[{y}].i;"));
+                self.typed_loop(s, &brk, &format!("ri[{k}]"), &format!("re[{k}]"));
                 self.f.sp = base;
                 self.put_label(&top);
                 self.line(format!("if (ri[{k}] >= re[{k}]) goto {brk};"));
@@ -1848,6 +1981,14 @@ impl<'a> Gen<'a> {
             format!("write for {vars} in {x}: two variables loop over a mapping's keys and values, and over a Python object's items()")
         };
         (c_string(msg.as_bytes()), c_string(hint.as_bytes()))
+    }
+
+    /// A loop's typed code (`typed.rs`), tried before it: when it ran, the loop is done.
+    fn typed_loop(&mut self, s: &Stmt, brk: &str, lo: &str, hi: &str) {
+        let Some(r) = self.typed.region(s) else { return };
+        let At::Heap(module) = self.slot_at(r.module_hops()) else { return };
+        let call = r.call(&mut |hops, slot| self.place(hops, slot).lvalue(slot), &module, lo, hi);
+        self.line(format!("if ({call}) goto {brk};"));
     }
 
     /// A loop body in the scope already entered at depth d, which it closes.
@@ -2397,6 +2538,29 @@ impl<'a> Gen<'a> {
 
 /// `file`'s folder relative to `entry`'s, as a built program's `script_dir()` adds it to its own
 /// folder (`""`, `fixtures`, `../lib`; DOCS 15.1).
+/// The functions' C in files of about the same size, one per core: the biggest piece first into
+/// the smallest file.
+fn split(mut chunks: Vec<String>) -> Vec<String> {
+    let total: usize = chunks.iter().map(String::len).sum();
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let n = cores.min(total.div_ceil(SPLIT / 2)).max(1);
+    chunks.sort_by_key(|c| std::cmp::Reverse(c.len()));
+    let mut files = vec![String::new(); n];
+    for c in chunks {
+        let smallest = files.iter_mut().min_by_key(|f| f.len()).expect("a file");
+        smallest.push_str(&c);
+    }
+    files.retain(|f| !f.is_empty());
+    files
+}
+
+/// The most stack one call of a function's general code takes: its arrays (`locals`), with room
+/// for the rest of its frame and the runtime's call path (`v2_call`).
+fn frame_bytes(f: &Fun) -> usize {
+    let on_stack = |n: usize| if n > BIG_TEMPS { 0 } else { n.max(1) };
+    16 * on_stack(f.max_t) + 16 * on_stack(f.max_l) + 8 * f.max_f.max(1) + 48 * f.iters + 16 * f.ranges + 8 * f.max_q + 8 * f.methods + 4 * f.pks + 4096
+}
+
 fn relative_dir(entry: &Path, file: &Path) -> String {
     use std::path::Component;
     let parts = |p: &Path| -> Vec<String> { p.parent().map(|d| d.components().filter(|c| matches!(c, Component::Normal(_))).map(|c| c.as_os_str().to_string_lossy().into_owned()).collect()).unwrap_or_default() };

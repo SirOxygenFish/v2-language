@@ -2522,7 +2522,7 @@ temp directory, and caches live in `~/.v2/`.
 | `v2 file.v2 [args...]`         | run a script                                                         |
 | `v2 check file.v2`             | parse and check the script and every file it `import`s, without running or writing anything; prints the errors, a name used but never declared (a typo) included, which a run reports only when it gets there (a file with a syntax error shows only that one: fix it and check again) |
 | `v2 doctor`                    | show every engine: found or not, command, version, and where the setting came from |
-| `v2 cache clean`               | delete V2's caches (compiled blocks, native code, Python's compiled adapter, toolchain probe results) |
+| `v2 cache clean`               | delete V2's caches (compiled blocks, native code, scripts' programs, Python's compiled adapter, toolchain probe results) |
 | `v2 build [--ape] file.v2`     | compile the script and the V2 files it imports into one program ([15.1](#151-building-a-program)) |
 | `v2 --version`, `v2 --help`    | (`-h` is `--help` too)                                               |
 
@@ -2587,11 +2587,13 @@ engine, compiled ones included, `@import` and `@export`, `extern`, `define_engin
 app.v2:4:1: v2 build can't build a @py block: run the script with v2 app.v2
 ```
 
-A built program reads no `v2.toml`. It starts in under a millisecond, and runs plain V2 faster
-than `v2 app.v2` does: from about 1.2 times as fast on text and 1.4 on recursive calls to 6 to 9
-times on loops of arithmetic. Building takes a few seconds the first time, when V2 compiles its runtime for your C
-compiler (kept in `~/.v2/cache/build`), then well under a second for a small script and about
-half a minute for 8,000 lines. `v2 build` itself exits 0 when it built the program, 1 for a
+A built program reads no `v2.toml`. It starts in under a millisecond, and runs plain V2 as fast as
+`v2 app.v2` does from its second run (which runs such a program, ["Is it fast?"](#faq)), and
+faster than its first run: from about 1.2 times as fast on strings to 11 times on loops of
+arithmetic, whose functions and loops run as C on plain numbers. Building takes under a second
+the first time, when V2 compiles its runtime for your C compiler (kept in `~/.v2/cache/build`),
+then a fraction of a second for a small script and a few seconds for 8,000 lines (the C is
+compiled in pieces, one per core: 3 to 5 seconds on my 16 cores). `v2 build` itself exits 0 when it built the program, 1 for a
 syntax error or something it can't build, 2 for a usage or configuration error, 3 when it finds no
 C compiler (or no `cosmocc` for `--ape`), and 101 when the C compiler refuses the code V2 made from
 your program: that is a bug in V2 (the compiler's messages are shown), so please report it. A C
@@ -3055,19 +3057,26 @@ script's folder and the project folder, and the `node_modules` and `package.json
 there and in the folders above. So don't keep or run scripts under a folder that other users can
 write to, such as `/tmp`: keep projects under your user folder.
 
-**Is it fast?** For glue, yes, and for number code much more than that. V2 compiles your functions
-and loops to machine code as they first run (a V2 built from source for another processor runs
-them on its bytecode VM instead). A function or loop that works only on numbers (ints, floats,
-bools) and calls only such functions goes further once it has run a thousand times: V2 turns it
-into C, compiles that with your system's C compiler (`cc`, `gcc` or `clang`) in the background
-while the script goes on, and keeps it in `~/.v2/cache/native`, so later runs use it from the
-start (a compile can finish just after the script ends). Only the speed changes: where V2 would
-raise an error, the compiled code steps aside and V2 runs that part as before. On my machine such
-code then runs near C's speed, 15 to 190 times as fast as Python 3.14 (`fib(32)` in 10 ms against
-Python's 160; on a first run, while it compiles, about 40). Without a C compiler it stays machine
-code, 2 to 7 times as fast as Python. Calls between V2 functions run at about Python's speed, and
-code that is mostly string, list and dict work from about 1.7 times slower than Python to 2.5
-times faster, depending on what it does. Each call from
+**Is it fast?** Yes: faster than Python on most code, and near C on number code. A script
+without blocks (what `v2 build` can build, [15.1](#151-building-a-program): no block, `@import`,
+`extern` or engine builtin in it or the files it imports) runs as a compiled program from its
+second run on. After a run that took more than about 50 ms, V2 builds it in the background with
+your system's C compiler (`cc`, `gcc` or `clang`), as `v2 build` would, and keeps the program in
+`~/.v2/cache/run`; from then on `v2 app.v2` starts that program instead, while the script and the
+files it imports stay as they are (after a change, the script runs once more and V2 builds it
+again). It does what the script does, with the same output, errors and exit codes; in it, a
+function or loop that works only on numbers (ints, floats, bools) runs as C on plain numbers.
+Scripts with blocks, and a script's first run, run on V2's interpreter, which compiles your
+functions and loops to machine code as they first run (a V2 built from source for another
+processor runs them on its bytecode VM instead), and turns a function or loop that works only on
+numbers into C too once it has run a thousand times, compiled in the background and kept in
+`~/.v2/cache/native` (a compile can finish just after the script ends). Only the speed changes:
+where V2 would raise an error, the compiled code steps aside and V2 runs that part as before. On
+my machine, number code runs near C's speed, 17 to 190 times as fast as Python 3.14 (`fib(32)` in
+9 ms against Python's 160), and text, dicts, lists, calls, strings and errors 1.1 to 6.5 times as
+fast; reading and writing JSON is about 1.4 times slower than Python's. Without a C compiler everything
+runs on the interpreter: number code 2 to 7 times as fast as Python, the rest from 1.7 times
+slower to 2.5 times faster. Each call from
 one language to another takes about 10 microseconds (a call into a compiled block, far less): pass a whole list to one call rather than
 calling once per item. Each run of a `@js` block without `@export` also makes a new JavaScript
 realm, about 0.4 ms (a `@py` one takes about 0.06 ms): in a loop, export a function from a `@js`

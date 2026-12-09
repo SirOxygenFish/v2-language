@@ -74,6 +74,12 @@ pub fn run_script(path: &str, args: Vec<String>, cfg: Rc<crate::config::Config>)
     // import that reaches them (6.1 step 2).
     let mut parsed = HashMap::new();
     module::parse_graph(&mut sm, file, &program, &mut parsed);
+    // A script v2 build can build runs as its program when there is one (INTERNALS 23.5).
+    let cached = crate::build::runs::find(path, &sm, file, &program, &parsed);
+    if let Some(c) = &cached {
+        c.run_built(&args);
+    }
+    let started = std::time::Instant::now();
     let mut interp = Interp::new(sm, parsed, crate::interp_stack_bytes(), Registry::real(cfg, CacheMode::ReadWrite));
     interp.args = args;
     let result = interp.run(file, &program);
@@ -135,6 +141,10 @@ pub fn run_script(path: &str, args: Vec<String>, cfg: Rc<crate::config::Config>)
     // `exit(n)` or an uncaught error: a block's live display may never have ended (6.5).
     if ended_early {
         crate::engines::process::cursor_back();
+    }
+    // A run that took a while: its program built for the next start (23.5).
+    if let Some(c) = cached.filter(|_| started.elapsed() >= crate::build::runs::WORTH_BUILDING && !crate::engines::process::interrupted()) {
+        c.build_later();
     }
     match code {
         0 if broken.get() => crate::engines::process::EXIT_BROKEN_PIPE,

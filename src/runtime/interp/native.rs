@@ -5,7 +5,7 @@
 //! raise or can't be sure of (an overflow, a division by zero, a call too deep) makes it give up
 //! with nothing written back (a bail), and the VM runs on from the same op, as if it never ran.
 
-mod gen;
+pub(crate) mod gen;
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;

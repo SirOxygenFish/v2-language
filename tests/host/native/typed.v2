@@ -1,0 +1,185 @@
+// Typed code in built programs (INTERNALS 23.2) checks what it assumed where it starts (each
+// name's type, that a called name still holds its function, that a name it assigns isn't a
+// constant) and gives up, having written nothing, where the general code would raise: the general
+// code then runs from the same place, with its values and its errors. A run (5.14) does the same.
+let total = 0
+func add(a, b) {
+    return a + b
+}
+for i in 0..10 {
+    total = add(total, i)
+}
+print(total)
+print(add(1.5, 2.25), add(2, 0.5))
+
+// A name of another type when the loop starts.
+let x = 0
+x = "a"
+try {
+    for i in 0..3 {
+        x = x + 1
+    }
+} catch (e) {
+    print(e.type)
+}
+
+// A called name holding another function.
+func twice(n) {
+    return n * 2
+}
+func thrice(n) {
+    return n * 3
+}
+let s = 0
+for i in 0..4 {
+    s += twice(i)
+}
+print(s)
+twice = thrice
+s = 0
+for i in 0..4 {
+    s += twice(i)
+}
+print(s)
+
+// A constant assigned.
+const K = 5
+let k = 0
+try {
+    while k < 3 {
+        K += 1
+        k += 1
+    }
+} catch (e) {
+    print(e.type, e.message, k)
+}
+
+// As deep as the general code goes, and no deeper.
+func depth(n) {
+    if n == 0 {
+        return 0
+    }
+    return depth(n - 1) + 1
+}
+print(depth(9999))
+try {
+    depth(10000)
+} catch (e) {
+    print(e.type, e.message)
+}
+
+// Overflowing again and again: the general code each time.
+func sq(n) {
+    return n * n
+}
+let caught = 0
+for i in 0..6 {
+    try {
+        total = sq(3037000500 + i)
+    } catch (e) {
+        caught += 1
+    }
+}
+print(caught, sq(3037000499))
+
+// A loop in a function that prints: its locals written back.
+func sums(n) {
+    let a = 0
+    let f = 0.5
+    for i in 0..n {
+        a += i
+        f = f * 2.0
+    }
+    print(a, f)
+}
+sums(10)
+
+// && and || give one of their values, and the right one only when needed.
+func pick(a, b) {
+    return a && b || 7
+}
+func divides(a, b) {
+    return b != 0 && a % b == 0
+}
+print(pick(0, 5), pick(3, 4), pick(3, 0), divides(6, 0), divides(6, 3), divides(7, 2))
+func sign(v) {
+    return v < 0 ? -1 : v > 0 ? 1 : 0
+}
+print(sign(-2.5), sign(0), sign(9), !sign(0), -sign(4))
+
+// Floats as V2 computes them; ints and floats compared exactly.
+func rem(a, b) {
+    return a % b
+}
+func gt(a, b) {
+    return a > b
+}
+print(rem(-7.5, 2.0), rem(7.5, -2.0), rem(-0.0, 1.0), rem(-7, 2))
+print(gt(9007199254740993, 9007199254740992.0), gt(9007199254740992, 9007199254740992.0))
+
+// break and continue.
+let found = -1
+let odd = 0
+for i in 0..100 {
+    if i % 2 == 0 {
+        continue
+    }
+    let j = i * i
+    if j > 50 {
+        found = i
+        break
+    }
+    odd += 1
+}
+print(found, odd)
+
+// Top-level names a function reads and writes, while a loop writes them too.
+let scale = 3
+func scaled(n) {
+    return n * scale
+}
+let acc = 0
+for i in 0..5 {
+    acc += scaled(i)
+}
+print(acc)
+scale = 2.5
+acc = 0
+for i in 0..5 {
+    acc += scaled(i)
+}
+print(acc)
+let level = 0
+func at_level(n) {
+    return n + level
+}
+let sum2 = 0
+for i in 0..4 {
+    level = i
+    sum2 += at_level(10)
+}
+print(sum2, level)
+let calls = 0
+func counted(n) {
+    calls += 1
+    return n
+}
+let z = 0
+for i in 0..5 {
+    z += counted(i)
+}
+print(z, calls)
+
+// A name read before its let, in a loop: the general code's error.
+try {
+    let m = 0
+    while m < 2 {
+        if m == 1 {
+            m = later + 1
+        }
+        let later = 5
+        m += 1
+    }
+} catch (e) {
+    print(e.type)
+}

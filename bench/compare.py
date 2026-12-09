@@ -26,10 +26,15 @@ names = sys.argv[3:] or ALL
 def median_ms(cmd, cwd):
     times, out = [], None
     # One run first, not counted: V2 compiles hot number code in the background and keeps it in
-    # ~/.v2/cache/native (INTERNALS 5.14), so a script's later runs are the ones timed (and a
-    # second wait lets a compile that outlived the first run finish).
+    # ~/.v2/cache/native (INTERNALS 5.14), and builds a script without blocks into a program in
+    # ~/.v2/cache/run that later runs are (23.5), so a script's later runs are the ones timed,
+    # after the compiles and builds the first one started have finished.
     subprocess.run(cmd, cwd=cwd, capture_output=True)
     time.sleep(0.2)
+    runs = os.path.join(os.path.expanduser("~"), ".v2", "cache", "run")
+    deadline = time.time() + 60
+    while time.time() < deadline and os.path.isdir(runs) and any(f.endswith(".lock") for f in os.listdir(runs)):
+        time.sleep(0.05)
     for _ in range(RUNS):
         start = time.perf_counter()
         p = subprocess.run(cmd, cwd=cwd, capture_output=True)

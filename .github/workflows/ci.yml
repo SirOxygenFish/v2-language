@@ -53,3 +53,6 @@ jobs:
       # Every .v2 test with native code made at each Native op's first run (INTERNALS 5.14).
       - name: Test native code
         run: V2_TEST_NATIVE=now cargo test --locked --test run -- v2_files
+      # Every .v2 test run by `v2 FILE` as its built program, built first (INTERNALS 23.5).
+      - name: Test scripts run as their programs
+        run: V2_TEST_BUILT_RUN=now cargo test --locked --test run -- v2_files

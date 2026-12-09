@@ -301,6 +301,11 @@ impl SourceMap {
         id
     }
 
+    /// Every file loaded, in the order they were.
+    pub fn files(&self) -> &[SourceFile] {
+        &self.files
+    }
+
     pub fn file(&self, id: FileId) -> &SourceFile {
         &self.files[id.0 as usize]
     }

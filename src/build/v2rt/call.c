@@ -47,6 +47,22 @@ int v2_enter(Str *name, int site) {
     return 0;
 }
 
+/* Typed code's room (INTERNALS 23.2): the calls it may make before 5.9's limit, or the stack
+ * guard, would stop the general code, whose calls take at most `bound` bytes of stack each; and
+ * the stack's lowest address, for its own guard. */
+int64_t v2_typed_room(int64_t bound, uintptr_t *floor) {
+    int64_t d = MAX_CALLS - v2_ncalls;
+    *floor = 0;
+    if (v2_stack_base) {
+        char *here = __builtin_frame_address(0);
+        size_t used = (size_t)(v2_stack_base - here);
+        int64_t room = used < v2_stack_limit ? (int64_t)((v2_stack_limit - used) / (size_t)bound) : 0;
+        if (room < d) d = room;
+        *floor = (uintptr_t)(v2_stack_base - v2_stack_limit);
+    }
+    return d;
+}
+
 /* -- the binder (5.7) --------------------------------------------------------------------------- */
 
 typedef struct BParam {

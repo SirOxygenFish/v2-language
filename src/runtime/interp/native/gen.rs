@@ -14,7 +14,7 @@ use crate::syntax::ast::{BinOp, FuncDecl};
 /// emptied or never written); `Other`: a value native code doesn't take; `Fn(k)`: the function
 /// in outer name `k`, prepared for a call; `Conflict`: two of these on two paths.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub(super) enum Ty {
+pub(crate) enum Ty {
     #[default]
     Bot,
     Undef,
@@ -27,7 +27,7 @@ pub(super) enum Ty {
     Conflict,
 }
 
-fn join(a: Ty, b: Ty) -> Ty {
+pub(crate) fn join(a: Ty, b: Ty) -> Ty {
     match (a, b) {
         _ if a == b => a,
         (Ty::Bot, x) | (x, Ty::Bot) => x,
@@ -55,7 +55,7 @@ fn number(t: Ty) -> bool {
 /// Why there is no native code: `Never` for this entry, whatever its values; `Types` for these
 /// values (an op they would make fail every time, a value native code doesn't take).
 #[derive(Debug, PartialEq)]
-pub(super) enum Refuse {
+pub(crate) enum Refuse {
     Never,
     Types,
 }
@@ -297,7 +297,7 @@ fn touched(code: &Code, lo: usize, hi: usize) -> BTreeSet<u16> {
 }
 
 /// The result of `a op b` on these types, or why not. `Bot` in, `Bot` out.
-fn bin_ty(op: BinOp, a: Ty, b: Ty) -> Result<Ty, Refuse> {
+pub(crate) fn bin_ty(op: BinOp, a: Ty, b: Ty) -> Result<Ty, Refuse> {
     if a == Ty::Bot || b == Ty::Bot {
         return Ok(Ty::Bot);
     }
@@ -731,6 +731,7 @@ pub(super) fn unit(code: &Code, pc: usize, lo: usize, hi: usize, window: &[Optio
     };
     let mut c = Gen { a: &a, out: String::new() };
     c.out.push_str(PRELUDE);
+    c.out.push_str(NUMBERS);
     for (k, f) in a.funs.iter().enumerate() {
         let ret = c_type(f.ret).ok_or(Refuse::Types)?;
         let params: Vec<String> = f.params.iter().enumerate().map(|(i, &t)| format!("{} p{i}", c_type(t).unwrap_or("int"))).collect();
@@ -763,7 +764,11 @@ const PRELUDE: &str = r#"#include <stdint.h>
 #include <string.h>
 #include <math.h>
 typedef struct { uint64_t *g; int64_t depth; uintptr_t floor; uint64_t made, ticks, ret; int32_t bail; } Cx;
-/* The stack pointer, for the stack guard's line (no frame pointer needed). */
+"#;
+
+/// The C `bin_c` and the code around it use: numbers as `ops.rs` computes them, the stack
+/// pointer, a float's bits. Built programs' typed code (`build/typed.rs`) has it too.
+pub(crate) const NUMBERS: &str = r#"/* The stack pointer, for the stack guard's line (no frame pointer needed). */
 static inline uintptr_t SP(void) {
     uintptr_t sp;
 #if defined(__x86_64__)
@@ -778,20 +783,20 @@ static inline uintptr_t SP(void) {
 static inline uint64_t BF(double x) { uint64_t u; memcpy(&u, &x, 8); return u; }
 static inline double FB(uint64_t u) { double x; memcpy(&x, &u, 8); return x; }
 /* ops.rs floor_rem_int and floor_rem_float. */
-static inline int64_t v2_irem(int64_t a, int64_t b) {
+static inline int64_t vn_irem(int64_t a, int64_t b) {
     if (b == -1) return 0;
     int64_t r = a % b;
     if (r != 0 && ((r < 0) != (b < 0))) r += b;
     return r;
 }
-static inline double v2_frem(double a, double b) {
+static inline double vn_frem(double a, double b) {
     double r = fmod(a, b);
     if (r == 0.0) return copysign(0.0, b);
     if ((r < 0.0) != (b < 0.0)) return r + b;
     return r;
 }
 /* ops.rs cmp_int_float: -1, 0, 1; 2 for NaN. */
-static inline int v2_cmp_if(int64_t i, double f) {
+static inline int vn_cmp_if(int64_t i, double f) {
     if (f != f) return 2;
     if (f >= 9223372036854775808.0) return -1;
     if (f < -9223372036854775808.0) return 1;
@@ -802,11 +807,11 @@ static inline int v2_cmp_if(int64_t i, double f) {
     return frac > 0.0 ? -1 : frac < 0.0 ? 1 : 0;
 }
 /* ops.rs int_float_eq. */
-static inline int v2_eq_if(int64_t i, double f) {
+static inline int vn_eq_if(int64_t i, double f) {
     return f - trunc(f) == 0.0 && f >= -9223372036854775808.0 && f < 9223372036854775808.0 && (int64_t)f == i;
 }
 /* ops.rs int_pow on ints; non-zero: what the VM does (a float, an error). */
-static int v2_ipow(int64_t b, int64_t e, int64_t *out) {
+static int vn_ipow(int64_t b, int64_t e, int64_t *out) {
     if (e < 0) return 1;
     if (e > 4294967295LL) {
         if (b == 0 || b == 1) { *out = b; return 0; }
@@ -827,7 +832,7 @@ static int v2_ipow(int64_t b, int64_t e, int64_t *out) {
 }
 "#;
 
-fn c_type(t: Ty) -> Option<&'static str> {
+pub(crate) fn c_type(t: Ty) -> Option<&'static str> {
     match t {
         Ty::Int => Some("int64_t"),
         Ty::Float => Some("double"),
@@ -858,7 +863,7 @@ fn glob(k: usize, t: Ty) -> Result<String, Refuse> {
     })
 }
 
-fn int_lit(v: i64) -> String {
+pub(crate) fn int_lit(v: i64) -> String {
     if v == i64::MIN {
         "(-9223372036854775807LL - 1)".into()
     } else {
@@ -875,7 +880,7 @@ fn dbl(x: &str, t: Ty) -> String {
     }
 }
 
-fn truthy(x: &str, t: Ty) -> String {
+pub(crate) fn truthy(x: &str, t: Ty) -> String {
     match t {
         Ty::Int => format!("({x} != 0)"),
         Ty::Float => format!("({x} != 0.0)"),
@@ -886,7 +891,7 @@ fn truthy(x: &str, t: Ty) -> String {
 
 /// C for `d = a op b` (`d` of the result's type), as `ops::binop` makes it when it succeeds;
 /// a bail (`goto bail`) where it would fail.
-fn bin_c(op: BinOp, (a, ta): (&str, Ty), (b, tb): (&str, Ty), d: &str) -> Result<String, Refuse> {
+pub(crate) fn bin_c(op: BinOp, (a, ta): (&str, Ty), (b, tb): (&str, Ty), d: &str) -> Result<String, Refuse> {
     bin_ty(op, ta, tb)?;
     let both_int = ta == Ty::Int && tb == Ty::Int;
     Ok(match op {
@@ -902,15 +907,15 @@ fn bin_c(op: BinOp, (a, ta): (&str, Ty), (b, tb): (&str, Ty), d: &str) -> Result
         BinOp::Sub => format!("{d} = {} - {};", dbl(a, ta), dbl(b, tb)),
         BinOp::Mul => format!("{d} = {} * {};", dbl(a, ta), dbl(b, tb)),
         BinOp::Div => format!("{{ double x_ = {}, y_ = {}; if (y_ == 0.0) goto bail; {d} = x_ / y_; }}", dbl(a, ta), dbl(b, tb)),
-        BinOp::Rem if both_int => format!("{{ int64_t y_ = {b}; if (y_ == 0) goto bail; {d} = v2_irem({a}, y_); }}"),
-        BinOp::Rem => format!("{{ double x_ = {}, y_ = {}; if (y_ == 0.0) goto bail; {d} = v2_frem(x_, y_); }}", dbl(a, ta), dbl(b, tb)),
-        BinOp::Pow if both_int => format!("if (v2_ipow({a}, {b}, &{d})) goto bail;"),
+        BinOp::Rem if both_int => format!("{{ int64_t y_ = {b}; if (y_ == 0) goto bail; {d} = vn_irem({a}, y_); }}"),
+        BinOp::Rem => format!("{{ double x_ = {}, y_ = {}; if (y_ == 0.0) goto bail; {d} = vn_frem(x_, y_); }}", dbl(a, ta), dbl(b, tb)),
+        BinOp::Pow if both_int => format!("if (vn_ipow({a}, {b}, &{d})) goto bail;"),
         BinOp::Pow => format!("{{ double x_ = {}, y_ = {}; if (x_ == 0.0 && y_ < 0.0) goto bail; {d} = pow(x_, y_); }}", dbl(a, ta), dbl(b, tb)),
         BinOp::Eq | BinOp::Ne => {
             let eq = match (ta, tb) {
                 (Ty::Int, Ty::Int) | (Ty::Float, Ty::Float) | (Ty::Bool, Ty::Bool) => format!("({a} == {b})"),
-                (Ty::Int, Ty::Float) => format!("v2_eq_if({a}, {b})"),
-                (Ty::Float, Ty::Int) => format!("v2_eq_if({b}, {a})"),
+                (Ty::Int, Ty::Float) => format!("vn_eq_if({a}, {b})"),
+                (Ty::Float, Ty::Int) => format!("vn_eq_if({b}, {a})"),
                 (Ty::Null, Ty::Null) => "1".into(),
                 _ => "0".into(),
             };
@@ -938,7 +943,7 @@ fn bin_c(op: BinOp, (a, ta): (&str, Ty), (b, tb): (&str, Ty), d: &str) -> Result
                         BinOp::Le => format!("(c_ == {less} || c_ == 0)"),
                         _ => format!("(c_ == {more} || c_ == 0)"),
                     };
-                    format!("{{ int c_ = v2_cmp_if({i}, {f}); {d} = {test}; }}")
+                    format!("{{ int c_ = vn_cmp_if({i}, {f}); {d} = {test}; }}")
                 }
                 _ => format!("{d} = ({a} {sym} {b});"),
             }

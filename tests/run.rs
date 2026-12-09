@@ -4948,6 +4948,174 @@ fn native_code_goes_as_deep_as_the_vm_and_no_deeper() {
     }
 }
 
+/// `v2 FILE` (INTERNALS 23.5): a run of a script without blocks that took 50 ms builds its program
+/// in the background, and the next run is that program (here a stand-in, to see it ran), until a
+/// file it loads changes; a script with a block never gets one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_script_runs_as_its_program_from_the_next_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = TempHome::new();
+    std::fs::write(home.0.join("lib.v2"), "func word(i) {\n    return \"w\" + str(i % 50)\n}\n").unwrap();
+    std::fs::write(home.0.join("slow.v2"), "import \"lib.v2\" as lib\nlet d = {}\nfor i in 0..100000 {\n    let w = lib.word(i)\n    d[w] = d.get(w, 0) + 1\n}\nprint(len(d), d[\"w7\"])\n").unwrap();
+    // A block it never reaches: no Python needed.
+    std::fs::write(home.0.join("block.v2"), "let d = {}\nfor i in 0..100000 {\n    d[str(i % 9)] = i\n}\nif len(d) == 0 {\n    print(@py { 1 + 1 })\n}\nprint(len(d))\n").unwrap();
+    let run = |file: &str| {
+        let mut cmd = v2_command(&home.0);
+        cmd.arg(file).current_dir(&home.0).stdin(Stdio::null()).env("V2_TEST_BUILT_RUN", "1");
+        let o = cmd.output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let runs = home.0.join(".v2").join("cache").join("run");
+    let programs = || -> Vec<PathBuf> { std::fs::read_dir(&runs).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default() };
+    let wait_built = || {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let ps = programs();
+            if !ps.is_empty() && ps.iter().all(|p| p.extension().is_none()) {
+                return ps;
+            }
+            assert!(Instant::now() < deadline, "no program built: {ps:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    assert_eq!(run("slow.v2"), (Some(0), "50 2000\n".to_string(), String::new()));
+    let built = wait_built();
+    assert_eq!(built.len(), 1, "{built:?}");
+    // The program is what runs now: a stand-in for it says so.
+    std::fs::write(&built[0], "#!/bin/sh\necho cached \"$@\"\n").unwrap();
+    std::fs::set_permissions(&built[0], std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(run("slow.v2").1, "cached\n");
+    // A file it imports changed: the script runs, and builds again, in place of the old one.
+    std::fs::write(home.0.join("lib.v2"), "func word(i) {\n    return \"w\" + str(i % 40)\n}\n").unwrap();
+    assert_eq!(run("slow.v2"), (Some(0), "40 2500\n".to_string(), String::new()));
+    let rebuilt = wait_built();
+    assert_eq!(rebuilt.len(), 1, "{rebuilt:?}");
+    assert_ne!(rebuilt[0], built[0]);
+    assert_eq!(run("slow.v2"), (Some(0), "40 2500\n".to_string(), String::new()));
+    // A block: no program.
+    assert_eq!(run("block.v2").1, "9\n");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(programs(), rebuilt);
+}
+
+/// What a cached program can't do the same, a run doesn't cache (INTERNALS 23.5, 9.6's review):
+/// a script naming an engine builtin other than in a call (a built program's NameError), or
+/// importing a file that wasn't there when it started (a run looks for it again at the import);
+/// and a build a run started whose files changed since builds nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cached_program_never_changes_what_a_script_does() {
+    let home = TempHome::new();
+    std::fs::write(home.0.join("engine.v2"), "let f = engine_available\nprint(f != null)\n").unwrap();
+    std::fs::write(home.0.join("writes.v2"), "write_file(script_dir() + \"/gen.v2\", \"let v = 7\\n\")\nimport \"./gen.v2\" as g\nprint(g.v)\n").unwrap();
+    let run = |file: &str| {
+        let mut cmd = v2_command(&home.0);
+        cmd.arg(file).current_dir(&home.0).stdin(Stdio::null()).env("V2_TEST_BUILT_RUN", "now");
+        let o = cmd.output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let runs = home.0.join(".v2").join("cache").join("run");
+    let programs = || -> Vec<PathBuf> { std::fs::read_dir(&runs).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default() };
+    assert_eq!(run("engine.v2"), (Some(0), "true\n".to_string(), String::new()));
+    let _ = std::fs::remove_file(home.0.join("gen.v2"));
+    assert_eq!(run("writes.v2"), (Some(0), "7\n".to_string(), String::new()));
+    assert_eq!(programs(), Vec::<PathBuf>::new());
+    // A build for files that aren't these: nothing built, nothing marked, its lock gone.
+    std::fs::create_dir_all(&runs).unwrap();
+    let exe = runs.join("0000000000000000-0000000000000000");
+    std::fs::write(runs.join("0000000000000000-0000000000000000.lock"), "").unwrap();
+    let mut cmd = v2_command(&home.0);
+    cmd.args(["build", "engine.v2"]).current_dir(&home.0).stdin(Stdio::null()).env("V2_BUILD_FOR_RUN", &exe);
+    let o = cmd.output().unwrap();
+    assert_eq!(o.status.code(), Some(4), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(programs(), Vec::<PathBuf>::new());
+}
+
+/// A big program's C is several files compiled at once (23.2: `split`, past 256 KB): functions in
+/// one file call those in others and read the tables in a third, and the program does what the
+/// run does.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_big_program_is_compiled_in_several_files() {
+    let home = TempHome::new();
+    let mut src = String::new();
+    for k in 0..120 {
+        src += &format!("func f{k}(n, s) {{\n    let xs = [n, s, \"f{k}\"]\n    let d = {{\"k\": n * {k}, \"t\": s + \"{k}\"}}\n    for i in 0..n {{\n        d[\"k\"] += i % 3\n    }}\n    return d[\"k\"] + len(xs) + (n > 2 ? f{}(n - 1, s) : 0)\n}}\n", k.max(1) - 1);
+    }
+    src += "let t = 0\n";
+    for k in 0..120 {
+        src += &format!("t += f{k}({}, \"s\")\nlet v{k} = [t, \"{k}\", {{\"a\": t % 7}}]\nif v{k}[2][\"a\"] == 3 {{\n    t -= 1\n}}\n", k % 5 + 1);
+    }
+    src += "print(t)\nprint(f119(9, \"z\"))\n";
+    std::fs::write(home.0.join("many.v2"), &src).unwrap();
+    let mut cmd = v2_command(&home.0);
+    cmd.args(["build", "many.v2"]).current_dir(&home.0).stdin(Stdio::null()).env("V2_TEST_BUILD_KEEP", "1");
+    let b = cmd.output().unwrap();
+    assert_eq!(b.status.code(), Some(0), "{}", String::from_utf8_lossy(&b.stderr));
+    // The kept build folder (debug builds' V2_TEST_BUILD_KEEP) holds the files it was made of.
+    let err = String::from_utf8_lossy(&b.stderr);
+    let kept = err.lines().find_map(|l| l.strip_prefix("v2: kept ")).expect("the kept folder");
+    let parts = std::fs::read_dir(kept).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with('p')).count();
+    assert!(parts >= 2 || std::thread::available_parallelism().map_or(1, |n| n.get()) == 1, "{parts} files of functions");
+    let _ = std::fs::remove_dir_all(kept);
+    let built = program_command(&home.0.join("many"), &home.0).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
+    let ran = v2_command(&home.0).arg("many.v2").current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(built.status.code(), ran.status.code(), "{}", String::from_utf8_lossy(&built.stderr));
+    assert_eq!(String::from_utf8_lossy(&built.stdout), String::from_utf8_lossy(&ran.stdout));
+    assert_eq!(String::from_utf8_lossy(&built.stderr), String::from_utf8_lossy(&ran.stderr));
+}
+
+/// Typed code in a built program (INTERNALS 23.2) makes only the calls the general code would:
+/// 5.9's 10,000, and under ulimit -v 20 MB, where the program gets a small stack, only as many as
+/// the general code's frames (50 locals each) fit in it.
+#[cfg(target_os = "linux")]
+#[test]
+fn typed_code_goes_as_deep_as_the_general_code_and_no_deeper() {
+    use std::os::unix::process::CommandExt;
+    let home = TempHome::new();
+    std::fs::write(home.0.join("d.v2"), "func f(n) {\n    if n == 0 { return 0 }\n    return 1 + f(n - 1)\n}\nprint(f(9999))\nprint(f(10000))\n").unwrap();
+    let mut mid = String::from("func mid(n) {\n    if n == 0 { return 0 }\n");
+    for k in 0..50 {
+        mid += &format!("    let a{k} = n * {k} + n % {}\n", k + 2);
+    }
+    mid += "    let s = mid(n - 1)\n";
+    for k in 0..50 {
+        mid += &format!("    s = s + a{k}\n");
+    }
+    mid += "    return s\n}\nprint(mid(9000))\n";
+    std::fs::write(home.0.join("mid.v2"), mid).unwrap();
+    for name in ["d", "mid"] {
+        let run = |typed: bool| {
+            let out = home.0.join(if typed { format!("{name}-typed") } else { format!("{name}-plain") });
+            let mut cmd = v2_command(&home.0);
+            cmd.arg("build").arg(format!("{name}.v2")).current_dir(&home.0).stdin(Stdio::null()).env("V2_TEST_BUILD_OUT", &out);
+            if !typed {
+                cmd.env("V2_TEST_NO_TYPED", "1");
+            }
+            let b = cmd.output().unwrap();
+            assert_eq!(b.status.code(), Some(0), "{}", String::from_utf8_lossy(&b.stderr));
+            let mut cmd = program_command(&out, &home.0);
+            cmd.current_dir(&home.0).stdin(Stdio::null());
+            // SAFETY: setrlimit is async-signal-safe and touches only the child.
+            unsafe {
+                cmd.pre_exec(|| {
+                    let limit = libc::rlimit { rlim_cur: 20 << 20, rlim_max: 20 << 20 };
+                    if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            cmd.output().unwrap()
+        };
+        let (plain, typed) = (run(false), run(true));
+        assert_eq!(typed.status.code(), plain.status.code(), "{name}: {}", String::from_utf8_lossy(&typed.stderr));
+        assert_eq!(String::from_utf8_lossy(&typed.stdout), String::from_utf8_lossy(&plain.stdout), "{name}");
+        assert_eq!(String::from_utf8_lossy(&typed.stderr), String::from_utf8_lossy(&plain.stderr), "{name}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_virtual_memory_limit_gets_a_smaller_interpreter_stack() {

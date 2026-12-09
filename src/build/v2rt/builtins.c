@@ -1142,6 +1142,11 @@ Str *v2_script_dir_of(int site) {
         exe_dir->h.rc++;
         return exe_dir;
     }
+    /* A program a run built (INTERNALS 23.5): the file's own folder. */
+    if (rel->p[0] == '/') {
+        rel->h.rc++;
+        return rel;
+    }
     Buf b = {0};
     v2_buf_add(&b, exe_dir->p, exe_dir->len);
     const char *p = rel->p, *end = rel->p + rel->len;
