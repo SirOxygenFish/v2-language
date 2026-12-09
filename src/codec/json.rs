@@ -1,8 +1,12 @@
 //! JSON on serde_json (INTERNALS 10.1, 10.2). The plain mode, for `json_parse` and
 //! `json_stringify` (5.10); the VEP mode with `$v2` tags (10.3) arrives with the engines.
 
+use std::cell::RefCell;
+use std::fmt;
 use std::rc::Rc;
 
+use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde::ser::{SerializeMap, SerializeSeq};
 use serde_json::{Map, Number};
 
 use crate::runtime::error::{type_error, value_error, Exec, Flow};
@@ -85,7 +89,7 @@ fn scan(text: &str, strict_ints: bool) -> Exec<()> {
 pub fn parse(text: &str) -> Exec<Value> {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     scan(text, true)?;
-    one_value(text).map(from_json)
+    one::<Parsed>(text).map(|p| p.0)
 }
 
 /// `args_json` of a compiled block's reverse call (15.9 step 3): the plain mode, except that an
@@ -114,9 +118,89 @@ pub fn parse_compiled(text: &str) -> Result<Value, String> {
 
 /// Exactly one JSON value, after the byte scan.
 fn one_value(text: &str) -> Exec<serde_json::Value> {
+    one(text)
+}
+
+/// A V2 value made straight from the parser, as `from_json` makes it from a serde_json value
+/// (9.2: no tree in between): an integer that fits i64 is an Int, any other number a Float.
+struct Parsed(Value);
+
+impl<'de> serde::Deserialize<'de> for Parsed {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Parsed, D::Error> {
+        d.deserialize_any(Make).map(Parsed)
+    }
+}
+
+struct Make;
+
+impl<'de> Visitor<'de> for Make {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a JSON value")
+    }
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_bool<E>(self, b: bool) -> Result<Value, E> {
+        Ok(Value::Bool(b))
+    }
+    fn visit_i64<E>(self, n: i64) -> Result<Value, E> {
+        Ok(Value::Int(n))
+    }
+    fn visit_u64<E>(self, n: u64) -> Result<Value, E> {
+        Ok(i64::try_from(n).map_or(Value::Float(n as f64), Value::Int))
+    }
+    fn visit_f64<E>(self, x: f64) -> Result<Value, E> {
+        Ok(Value::Float(x))
+    }
+    fn visit_str<E>(self, s: &str) -> Result<Value, E> {
+        Ok(Value::Str(s.into()))
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
+        let mut items = Vec::with_capacity(a.size_hint().unwrap_or(0));
+        while let Some(Parsed(v)) = a.next_element()? {
+            items.push(v);
+        }
+        Ok(Value::list(items))
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
+        let mut out = DictMap::new();
+        // A key seen again keeps its first place with the last value (`DictMap::insert`).
+        while let Some(k) = a.next_key_seed(Key)? {
+            let Parsed(v) = a.next_value()?;
+            out.insert(k, v);
+        }
+        Ok(Value::dict(out))
+    }
+}
+
+/// A key, straight into the `Rc<str>` a dict keeps.
+struct Key;
+
+impl<'de> DeserializeSeed<'de> for Key {
+    type Value = Rc<str>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Rc<str>, D::Error> {
+        struct K;
+        impl Visitor<'_> for K {
+            type Value = Rc<str>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a key")
+            }
+            fn visit_str<E>(self, s: &str) -> Result<Rc<str>, E> {
+                Ok(s.into())
+            }
+        }
+        d.deserialize_str(K)
+    }
+}
+
+/// Exactly one JSON value of type `T`, after the byte scan.
+fn one<T: serde::de::DeserializeOwned>(text: &str) -> Exec<T> {
     let mut de = serde_json::Deserializer::from_str(text);
     de.disable_recursion_limit();
-    let mut values = de.into_iter::<serde_json::Value>();
+    let mut values = de.into_iter::<T>();
     let parsed = match values.next() {
         Some(Ok(v)) => v,
         Some(Err(e)) => return serde_error(text, &e),
@@ -175,15 +259,95 @@ fn from_json(v: serde_json::Value) -> Value {
 
 /// `json_stringify(value, indent = null)` (5.10): compact, or pretty with `indent` spaces.
 pub fn stringify(v: &Value, indent: Option<usize>) -> Exec<String> {
+    let Some(n) = indent else {
+        // Compact: written straight from the value by serde_json (9.2), its errors `to_json`'s.
+        let st = RefCell::new(EncState { path: Vec::new(), open: Vec::new(), err: None });
+        return match serde_json::to_string(&Enc { v, st: &st }) {
+            Ok(text) => Ok(text),
+            Err(_) => match st.into_inner().err {
+                Some(f) => Err(f),
+                None => value_error("json_stringify() failed"),
+            },
+        };
+    };
     let j = to_json(v, &mut Vec::new(), &mut Vec::new())?;
-    Ok(match indent {
-        None => j.to_string(),
-        Some(n) => {
-            let mut out = String::new();
-            pretty(&j, n, 0, &mut out)?;
-            out
+    let mut out = String::new();
+    pretty(&j, n, 0, &mut out)?;
+    Ok(out)
+}
+
+/// The encoder's path, open containers and the V2 error that stopped it.
+struct EncState {
+    path: Vec<Step>,
+    open: Vec<usize>,
+    err: Option<Flow>,
+}
+
+/// A value written by serde_json as `to_json` would have made it: the same checks, paths and
+/// errors, the error kept in `st` while serde_json is told only that it failed.
+struct Enc<'a> {
+    v: &'a Value,
+    st: &'a RefCell<EncState>,
+}
+
+impl Enc<'_> {
+    fn fail<E: serde::ser::Error>(&self, r: Exec<()>) -> Result<(), E> {
+        match r {
+            Ok(()) => Ok(()),
+            Err(f) => {
+                self.st.borrow_mut().err = Some(f);
+                Err(E::custom("v2"))
+            }
         }
-    })
+    }
+}
+
+impl serde::Serialize for Enc<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let st = self.st;
+        match self.v {
+            Value::Null => s.serialize_unit(),
+            Value::Bool(b) => s.serialize_bool(*b),
+            Value::Int(n) => s.serialize_i64(*n),
+            Value::Float(x) if x.is_finite() => s.serialize_f64(*x),
+            Value::Str(text) => s.serialize_str(text),
+            Value::List(l) => {
+                let r = enter(l.addr(), "list", &mut st.borrow_mut().open);
+                self.fail(r)?;
+                // Clone the items out: no borrow is held while encoding (5.11 borrow rule).
+                let items = l.borrow().clone();
+                let mut seq = s.serialize_seq(Some(items.len()))?;
+                for (i, x) in items.iter().enumerate() {
+                    st.borrow_mut().path.push(Step::Index(i));
+                    seq.serialize_element(&Enc { v: x, st })?;
+                    st.borrow_mut().path.pop();
+                }
+                st.borrow_mut().open.pop();
+                seq.end()
+            }
+            Value::Dict(d) => {
+                let r = enter(d.addr(), "dict", &mut st.borrow_mut().open);
+                self.fail(r)?;
+                let entries: Vec<(Rc<str>, Value)> = d.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                let mut map = s.serialize_map(Some(entries.len()))?;
+                for (k, x) in &entries {
+                    st.borrow_mut().path.push(Step::Key(k.clone()));
+                    map.serialize_entry(&**k, &Enc { v: x, st })?;
+                    st.borrow_mut().path.pop();
+                }
+                st.borrow_mut().open.pop();
+                map.end()
+            }
+            Value::Handle(h) => {
+                let r = handle_not_json(h, &st.borrow().path);
+                self.fail(r).and_then(|()| unreachable!("handle_not_json fails"))
+            }
+            other => {
+                let r = not_json(other, &st.borrow().path);
+                self.fail(r).and_then(|()| unreachable!("not_json fails"))
+            }
+        }
+    }
 }
 
 /// A newline and `indent * level` spaces; the size is checked and reserved first, as for `*`

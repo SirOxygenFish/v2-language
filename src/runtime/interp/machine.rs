@@ -540,6 +540,14 @@ extern "C" fn op(st: &mut St, pc: u64) -> *const u8 {
         // SAFETY: as in `env_get`; the running code has machine code (this is in it).
         let (interp, code, captured) = unsafe { (&mut *st.interp, &*st.code, &*st.captured) };
         let pc = pc as usize;
+        // The commonest ops' own fast paths first (9.2): the VM's op through `machine_op` costs
+        // several hundred instructions.
+        // SAFETY: as below.
+        if let super::vm::Op::Index { dst, k, .. } = unsafe { *code.ops.get_unchecked(pc) } {
+            if interp.index_fast(st.base, dst, k) {
+                return std::ptr::null();
+            }
+        }
         let mut flow = None;
         // SAFETY: `pc` is one of the code's ops (`piece`).
         let end = interp.machine_op(code, st.base, captured, unsafe { *code.ops.get_unchecked(pc) }, &mut flow);

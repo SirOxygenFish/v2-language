@@ -1,0 +1,15 @@
+1 null 7 1
+own x
+TypeError
+[1, 2, 3, 4] 4 5 2 1
+len() needs a str, bytes, list or dict, got int
+1 4 1
+list index 9 out of range (length 4)
+key 'zz' not found
+TypeError
+[2, 5, 0, 3]
+{"a": 2, "b": [1.5, 100.0, -0.0, null]}
+{"a":[1,2.5,"x\n"],"b":null,"c":true}
+cannot convert the float nan to JSON at [1]
+cannot convert a cyclic list to JSON
+invalid JSON at line 1 column 5: EOF while parsing a list

@@ -318,6 +318,7 @@ dependencies = [
  "libc",
  "libffi",
  "libloading",
+ "serde",
  "serde_json",
  "sha2",
  "toml",

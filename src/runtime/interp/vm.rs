@@ -614,6 +614,12 @@ macro_rules! op_arms {
                 $s.put($base + dst as usize, v);
             }
             Op::Index { dst, k, site } => {
+                // `xs[i]` in range and `d[k]` present, the commonest reads: the item cloned
+                // straight into the register, the object and key left as they are and dropped
+                // after (9.2); anything else is `index_step`, with its errors.
+                if $s.index_fast($base, dst, k) {
+                    next!();
+                }
                 let ExprKind::Index { obj, bracket, .. } = &$code.sites[site as usize].node.expr().kind else { unreachable!("an index's site") };
                 let kv = $s.take_reg($base + k as usize).expect("a key");
                 let o = $s.take_reg($base + dst as usize).expect("an object");
@@ -663,6 +669,56 @@ macro_rules! op_arms {
                 let ExprKind::Member { name, .. } = &callee.kind else { unreachable!("a method call") };
                 let target = $s.vm.methods.pop().expect("a method");
                 let first = $base + o as usize + 1;
+                // `d.get(k)`, `d.get(k, x)` with a str key and `xs.push(…)`, the commonest method
+                // calls: their arguments read where they are, no Vec, no binder (9.2), dropped in
+                // the order the binder's list would drop them, the object after.
+                if argc == npos {
+                    if let super::MethodTarget::Method(def) = &target {
+                        if def.name == "get" && (npos == 1 || npos == 2) {
+                            let regs = &$s.vm.regs;
+                            let found = match (regs[$base + o as usize].as_ref(), regs[first].as_ref()) {
+                                (Some(Value::Dict(d)), Some(Value::Str(k))) => Some(d.borrow().get(k).cloned()),
+                                _ => None,
+                            };
+                            if let Some(found) = found {
+                                let key = $s.take_reg(first);
+                                let other = if npos == 2 { $s.take_reg(first + 1) } else { None };
+                                let v = match found {
+                                    Some(v) => {
+                                        drop(key);
+                                        drop(other);
+                                        v
+                                    }
+                                    None => {
+                                        drop(key);
+                                        other.unwrap_or(Value::Null)
+                                    }
+                                };
+                                let ov = $s.take_reg($base + o as usize);
+                                drop(ov);
+                                $s.put($base + o as usize, v);
+                                next!();
+                            }
+                        } else if def.name == "push" {
+                            let list = match $s.vm.regs[$base + o as usize].as_ref() {
+                                Some(Value::List(l)) => Some(l.clone()),
+                                _ => None,
+                            };
+                            if let Some(l) = list {
+                                crate::runtime::env::made(npos as usize + 1);
+                                for i in 0..npos as usize {
+                                    let v = $s.take_reg(first + i).expect("an argument");
+                                    l.borrow_mut().push(v);
+                                }
+                                drop(l);
+                                let ov = $s.take_reg($base + o as usize);
+                                drop(ov);
+                                $s.put($base + o as usize, Value::Null);
+                                next!();
+                            }
+                        }
+                    }
+                }
                 let pos: Vec<Value> = (0..npos as usize).map(|i| $s.take_reg(first + i).expect("an argument")).collect();
                 let mut named: crate::runtime::call::Named = Vec::with_capacity((argc - npos) as usize);
                 for (i, a) in args[npos as usize..].iter().enumerate() {
@@ -1388,6 +1444,31 @@ impl Interp {
         unsafe { self.vm.regs.get_unchecked_mut(i) }
     }
 
+    /// `xs[i]` in range and `d[k]` present (`Op::Index`), the commonest reads: the item cloned
+    /// straight into `dst`, the object and key dropped after (9.2). False: nothing done, and
+    /// `index_step` does it, with its errors. Machine code calls this before the VM's op.
+    #[inline(always)]
+    pub(super) fn index_fast(&mut self, base: usize, dst: u16, k: u16) -> bool {
+        let hit = {
+            let regs = &self.vm.regs;
+            match (regs[base + dst as usize].as_ref(), regs[base + k as usize].as_ref()) {
+                (Some(Value::List(l)), Some(Value::Int(i))) => {
+                    let l = l.borrow();
+                    crate::runtime::methods::normalize(*i, l.len()).map(|n| l[n].clone())
+                }
+                (Some(Value::Dict(d)), Some(Value::Str(key))) => d.borrow().get(key).cloned(),
+                _ => None,
+            }
+        };
+        let Some(v) = hit else { return false };
+        let kv = self.take_reg(base + k as usize);
+        let o = self.take_reg(base + dst as usize);
+        self.put(base + dst as usize, v);
+        drop(kv);
+        drop(o);
+        true
+    }
+
     /// `v` into register `i`; the old value goes once the new one is in (a scalar's drop is
     /// nothing, so it is skipped here).
     #[inline(always)]
@@ -1864,6 +1945,26 @@ impl Interp {
                 }
             }
             PrepKind::Generic => {
+                // `len(x)` of a str, bytes, list or dict, the commonest builtin call: no Vec, no
+                // binder (9.2); anything else is the call below, with its errors.
+                if let (Value::Func(c), None, 1) = (&fv, &prep.target, argc) {
+                    if let Callable::Builtin(def) = &**c {
+                        if def.name == "len" {
+                            let n = match self.vm.regs[first].as_ref().expect("an argument") {
+                                Value::Str(s) => Some(self.chars.len(s) as i64),
+                                Value::Bytes(b) => Some(b.len() as i64),
+                                Value::List(l) => Some(l.borrow().len() as i64),
+                                Value::Dict(d) => Some(d.borrow().len() as i64),
+                                _ => None,
+                            };
+                            if let Some(n) = n {
+                                drop(self.take_reg(first));
+                                drop(fv);
+                                return Ok(Value::Int(n));
+                            }
+                        }
+                    }
+                }
                 let pos: Vec<Value> = (0..argc as usize).map(|i| self.vm.regs[first + i].take().expect("an argument")).collect();
                 let ExprKind::Call { args, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("a call's site") };
                 match (&fv, &prep.target) {

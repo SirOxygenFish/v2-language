@@ -12,6 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 serde_json = { version = "1.0.151", features = ["preserve_order", "float_roundtrip", "unbounded_depth"] }
+# Only its traits: json_parse and json_stringify go straight between V2 values and text (9.2).
+serde = "1.0.229"
 toml = { version = "1.1", features = ["preserve_order"] }
 indexmap = "2.14"
 libloading = "0.9"
