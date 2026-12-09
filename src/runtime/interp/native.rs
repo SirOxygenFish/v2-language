@@ -245,10 +245,8 @@ impl Interp {
             Status::Compiling(job) => match job.state.load(Ordering::Acquire) {
                 0 => return Status::Compiling(job),
                 1 => {}
+                // Debug builds too (`now`, which CI runs every test with, panics instead).
                 _ => {
-                    if cfg!(debug_assertions) {
-                        panic!("native code failed to compile: {}", job.error.lock().map(|e| e.clone()).unwrap_or_default());
-                    }
                     let _ = std::fs::write(path.with_extension("failed"), b"");
                     return Status::Dead;
                 }

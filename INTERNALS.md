@@ -3087,6 +3087,10 @@ Out of scope: sandboxing, permission prompts, signature checks, defending agains
 | **Build** | | | |
 | Compiler error; an export with an unreadable signature, an unsupported type or several definitions | BuildError | 15.2, 15.7 | nothing cached; memoized for the run (15.1); a definition unit is `Failed` (12.1) |
 | Compiled library fails to load or lacks a `__v2_*` or `__v2x_*` symbol | FFILoadError | 15.8 | from the cache with a damaged image or missing symbols: the entry is evicted and rebuilt once, and only a second failure raises; any other cause (a missing dependency): raised at once, no rebuild |
+| Native code's C compiler missing or refusing a unit's C | none | 5.14 | the unit's `.failed` mark in `~/.v2/cache/native`: never compiled again; the VM runs it |
+| A script's program fails to build (no C compiler, the compiler refuses or runs out of memory) | none | 23.5 | `.failed` next to the program's name: no run builds it again until a file or `v2` changes; the script runs as before |
+| A script's file changes between the run and its program's build | none | 23.5 | nothing built or marked (the build's exit 4); the next run builds again |
+| A script's program can't be started (`exec` fails) | none | 23.5 | the script runs |
 | **FFI** | | | |
 | `extern` library not found or fails to load; declared symbols missing | FFILoadError | 16.1, 16.2 | no names bound |
 | Unsigned result above `i64::MAX`; returned string not valid UTF-8 | MarshalError | 16.6 | an owned string is still freed |

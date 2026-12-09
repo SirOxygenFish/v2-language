@@ -4986,6 +4986,9 @@ fn a_script_runs_as_its_program_from_the_next_start() {
     std::fs::write(&built[0], "#!/bin/sh\necho cached \"$@\"\n").unwrap();
     std::fs::set_permissions(&built[0], std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(run("slow.v2").1, "cached\n");
+    // One that can't start (ch. 21): the script runs.
+    std::fs::set_permissions(&built[0], std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(run("slow.v2"), (Some(0), "50 2000\n".to_string(), String::new()));
     // A file it imports changed: the script runs, and builds again, in place of the old one.
     std::fs::write(home.0.join("lib.v2"), "func word(i) {\n    return \"w\" + str(i % 40)\n}\n").unwrap();
     assert_eq!(run("slow.v2"), (Some(0), "40 2500\n".to_string(), String::new()));
@@ -5030,6 +5033,96 @@ fn a_cached_program_never_changes_what_a_script_does() {
     let o = cmd.output().unwrap();
     assert_eq!(o.status.code(), Some(4), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(programs(), Vec::<PathBuf>::new());
+}
+
+/// A C compiler that refuses everything, first in PATH: a program in `bin`, writing a line to
+/// `log` each time it runs.
+#[cfg(target_os = "linux")]
+fn refusing_cc(home: &Path) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let (bin, log) = (home.join("bin"), home.join("cc.log"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("cc"), format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 1\n", log.display())).unwrap();
+    std::fs::set_permissions(bin.join("cc"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    (bin, log)
+}
+
+/// ch. 21 (Build): a script's program that fails to build (here the C compiler refuses it) leaves
+/// a mark, so no run builds it again until a file changes, and the script runs as before.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_script_whose_program_fails_to_build_runs_as_before() {
+    let home = TempHome::new();
+    let (bin, log) = refusing_cc(&home.0);
+    let run = |src: &str| {
+        std::fs::write(home.0.join("slow.v2"), src).unwrap();
+        let mut cmd = v2_command(&home.0);
+        cmd.arg("slow.v2").current_dir(&home.0).stdin(Stdio::null()).env("PATH", &bin).env("V2_TEST_BUILT_RUN", "1").env("V2_TEST_NO_NATIVE", "1");
+        let o = cmd.output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let runs = home.0.join(".v2").join("cache").join("run");
+    let names = || -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(&runs).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+        v.sort();
+        v
+    };
+    let wait_marks = |n: usize| {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while names().iter().any(|f| f.ends_with(".lock")) || names().iter().filter(|f| f.ends_with(".failed")).count() < n {
+            assert!(Instant::now() < deadline, "no mark: {:?}", names());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        names()
+    };
+    let calls = || std::fs::read_to_string(&log).map_or(0, |s| s.lines().count());
+    let src = "let d = {}\nfor i in 0..100000 {\n    d[str(i % 50)] = i\n}\nprint(len(d))\n";
+    assert_eq!(run(src), (Some(0), "50\n".to_string(), String::new()));
+    let marked = wait_marks(1);
+    assert_eq!(marked.len(), 1, "{marked:?}");
+    assert!(calls() > 0, "the build didn't run the refusing cc");
+    let before = calls();
+    assert_eq!(run(src), (Some(0), "50\n".to_string(), String::new()));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!((names(), calls()), (marked.clone(), before));
+    // Changed: built again (and marked again).
+    assert_eq!(run(&src.replace("50", "40")), (Some(0), "40\n".to_string(), String::new()));
+    assert_eq!(wait_marks(2).len(), 2);
+}
+
+/// ch. 21 (Build), INTERNALS 5.14: without a C compiler native code isn't made; one that refuses
+/// it leaves a mark in ~/.v2/cache/native, and it is never compiled again. The VM runs it, with
+/// the same output.
+#[cfg(target_os = "linux")]
+#[test]
+fn native_code_that_fails_to_compile_is_never_compiled_again() {
+    let home = TempHome::new();
+    let empty = home.0.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    // A function that loops (5.14: one that doesn't isn't worth entering), called from a loop
+    // that isn't number code.
+    std::fs::write(home.0.join("sq.v2"), "func sumsq(n) {\n    let t = 0\n    for i in 0..n {\n        t += i * i % 7\n    }\n    return t\n}\nlet xs = []\nfor i in 0..200000 {\n    xs.push(sumsq(i % 10))\n}\nprint(len(xs), xs[199998])\n").unwrap();
+    let run = |path: &Path| {
+        let mut cmd = v2_command(&home.0);
+        cmd.arg("sq.v2").current_dir(&home.0).stdin(Stdio::null()).env("PATH", path).env_remove("V2_TEST_NATIVE").env_remove("V2_TEST_NO_NATIVE");
+        let o = cmd.output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let ok = (Some(0), "200000 14\n".to_string(), String::new());
+    let native = home.0.join(".v2").join("cache").join("native");
+    let names = || -> Vec<String> { std::fs::read_dir(&native).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default() };
+    assert_eq!(run(&empty), ok);
+    assert_eq!(names(), Vec::<String>::new());
+    let (bin, log) = refusing_cc(&home.0);
+    // The compile's shell needs `rm` and `mv`.
+    let bin = PathBuf::from(format!("{}:/usr/bin:/bin", bin.display()));
+    assert_eq!(run(&bin), ok);
+    let marked = names();
+    assert!(!marked.is_empty() && marked.iter().all(|n| n.ends_with(".failed")), "{marked:?}");
+    let calls = std::fs::read_to_string(&log).unwrap().lines().count();
+    assert_eq!(run(&bin), ok);
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), calls);
+    assert_eq!(names(), marked);
 }
 
 /// A big program's C is several files compiled at once (23.2: `split`, past 256 KB): functions in

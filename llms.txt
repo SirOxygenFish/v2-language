@@ -37,7 +37,8 @@ run as their built programs from the second run (both not in a release yet).
   machine code as they first run, and number functions and loops, once hot, to C in the background
   (cached in ~/.v2/cache/native). Number code: near C, 17-190x Python 3.14; text, dicts, lists,
   calls, strings: 1.1-6.5x Python built, 1.7x slower to 2.5x faster on the interpreter; JSON in
-  and out about 1.4x slower than Python. Keep number loops in V2 rather than moving them into a block. A
+  and out about 1.4x slower than Python; Node 24: 3-6x slower on number code, 1.5-3.7x faster on
+  calls, dicts, strings, text, JSON. Keep number loops in V2 rather than moving them into a block. A
   call across languages costs about 10 µs: pass whole lists, not one item per call.
 
 ## The host language

@@ -3072,9 +3072,11 @@ processor runs them on its bytecode VM instead), and turns a function or loop th
 numbers into C too once it has run a thousand times, compiled in the background and kept in
 `~/.v2/cache/native` (a compile can finish just after the script ends). Only the speed changes:
 where V2 would raise an error, the compiled code steps aside and V2 runs that part as before. On
-my machine, number code runs near C's speed, 17 to 190 times as fast as Python 3.14 (`fib(32)` in
-9 ms against Python's 160), and text, dicts, lists, calls, strings and errors 1.1 to 6.5 times as
-fast; reading and writing JSON is about 1.4 times slower than Python's. Without a C compiler everything
+my machine, number code runs near C's speed (loops in about 1.2 times C's time, `fib(32)`'s calls
+in 9 ms against C's 2.5) and 17 to 190 times as fast as Python 3.14 (`fib(32)`: 160 ms), and text,
+dicts, lists, calls, strings and errors 1.1 to 6.5 times as fast; reading and writing JSON is
+about 1.4 times slower than Python's. Node 24 is 3 to 6 times slower on number code and slower on
+lists and errors, and 1.5 to 3.7 times faster on calls, dicts, strings, text and JSON. Without a C compiler everything
 runs on the interpreter: number code 2 to 7 times as fast as Python, the rest from 1.7 times
 slower to 2.5 times faster. Each call from
 one language to another takes about 10 microseconds (a call into a compiled block, far less): pass a whole list to one call rather than

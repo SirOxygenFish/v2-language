@@ -9,8 +9,8 @@ says *in what order* and *what's done*.
 | | |
 | --- | --- |
 | **Current phase** | Phase 9 (speed); Phases 2-8 are done; v0.1.0 is out (Linux), v0.2.0 is a draft for me to publish; `v2 build` is in no release yet |
-| **Next task** | 9.7: phase close |
-| **Last update** | 2026-12-09: 9.6 done, scripts without blocks run as their built programs (progress log) |
+| **Next task** | 9.8 (opt): a parallelism design for me (a proposal, no code) |
+| **Last update** | 2026-12-09: 9.7 done, Phase 9's numbers (9.7's table) |
 
 ## Rules
 
@@ -1193,8 +1193,32 @@ rest to 9.6.
       (gap: jsonio stays 1.4x slower than Python, 86 ms against 63)
 
 ### 9.7 Phase close
-- [ ] Numbers against Python, Node and C in DOCS, llms.txt and here; differential checks over
+- [x] Numbers against Python, Node and C in DOCS, llms.txt and here; differential checks over
       the tests and generated programs (bailing ones too); CI green
+
+Phase 9's result (ms, medians of `bench/compare.py` on my machine; `v2` from its second run):
+
+| | `v2` at 9.1 | `v2` now | built | Python 3.14 | Node 24 | C -O2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib | 102 | 9.3 | 8.4 | 155 | 32 | 2.5 |
+| loop | 91 | 3.6 | 2.9 | 431 | 23 | 4.8 |
+| while | 139 | 3.5 | 3.2 | 664 | 23 | 4.9 |
+| primes | 13 | 5.6 | 5.0 | 95 | 19 | 4.7 |
+| floats | 223 | 5.6 | 5.1 | 284 | 20 | 4.7 |
+| calls | 129 | 68 | 66 | 132 | 18 | |
+| closures | 157 | 60 | 59 | 95 | 24 | |
+| lists | 83 | 49 | 47 | 76 | 61 | |
+| dicts | 121 | 61 | 60 | 72 | 23 | |
+| strings | 115 | 94 | 93 | 285 | 52 | |
+| errors | 138 | 34 | 33 | 222 | 93 | |
+| text | 208 | 101 | 100 | 115 | 66 | |
+| jsonio | 121 | 87 | 84 | 65 | 48 | |
+
+Against the goals: number loops at C's time, `fib(32)` 3.7x C's (goal 2x); faster than Python
+everywhere but jsonio (1.34x slower), and only 1.1-1.2x on text and dicts; faster than Node on
+number code, lists and errors, 1.5-3.7x slower on calls, closures, dicts, strings, text and
+jsonio. A first run from an empty cache runs on the interpreter (fib 40 ms, dicts 106, text 167);
+a run of 50 ms or more builds its program in about half a second, runtime included.
 
 ### 9.8 (opt) Parallelism: a design for me first
 - [ ] A DOCS + INTERNALS proposal (a `parallel` builtin with separate memory, worker processes,
@@ -1360,3 +1384,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-09 | 9.2, first part (box open): `json_parse` builds V2 values straight from serde_json's parser and `json_stringify` writes them straight through it (no serde_json tree in between; the same errors and positions): jsonio 121 → 77 ms (Python 63). The VM reads `len(x)`, `d.get(k)`/`d.get(k, x)`, `xs.push(…)` and `xs[i]`/`d[k]` without a Vec, the binder or `index_step`, falling back to them for anything else; machine code tries `xs[i]`/`d[k]` before the VM's op. dicts 121 → 115, text 208 → 173. Measured on the way: Phase 7's machine code is now worth almost nothing over the VM (fib 497M against 498M cycles, loop 440M against 448M); the cost is each op's own work in Rust (values moved through memory, `Result`s of values, `RefCell` borrows, reference counts), several hundred instructions for an index or a method call. A `repr(C, u8)` `Value` (every payload at 8) made copies aligned but cost 8-10% on closures, strings and dicts: reverted. Checked: 1,616 programs (the tests and 1,000 generated) the same as 8.5's binary; tests/host/fast_paths.v2. |
 | 2026-12-09 | 9.2 closed with its gap (the box says it); 9.3 and 9.4 folded into 9.5 and 9.6, my call. 9.5 done: native code (INTERNALS 5.14). A function or loop that works only on numbers, bools and null, once it has run 1,000 times, is turned from its VM ops into C for the types its values have there (a C function for each callee and its argument types, results found to a fixed point), compiled by cc, gcc or clang in the background (by a shell that renames the library into place and outlives the run), cached in ~/.v2/cache/native, and run from a `Native` op at the function's start or the loop's head (kept only where native code may run, else taken out: other code is what it was). It works on copies and bails, changing nothing, where V2 would raise or can't be sure (an overflow, a division by zero, `**` at its edges, a call deeper than the VM allows), and the VM runs on from the same op. Warm (bench/compare.py now times after one uncounted run): fib 101 → 9.4 ms (Python 162, Node 32, C 2.5), loop 91 → 3.6 (C 4.7), while 139 → 3.6, primes 13 → 5.7, floats 223 → 5.8; a first run, while it compiles: fib 39, loop 35, while 32, primes 14, floats 34. The other benchmarks run the same instructions as before. Checked: every .v2 test under `V2_TEST_NATIVE=now` (a CI step now); 1,617 programs (the tests and 1,000 generated) and 3,000 generated number programs (a scratch generator; 2,782 native libraries made) the same with native code and without; tests/host/native/{bails,numbers,types}.v2. The review (one finder) found three, each fixed with a test that fails without the fix: native recursion went deeper than the VM allows under ulimit -v (now counted as the VM counts, `VM_FRAME` a call), a big C frame could overflow the real stack (each native call checks the stack guard's line), and an outer name holding null made C that didn't compile. Found on the way: a local of two types written back empty at a loop's exit (refused now); `@c`'s compiler probe could panic where no thread can start (cc, gcc, clang on PATH instead); polling a compile cost 5 µs a time. Gaps: calls 139 ms (named arguments aren't native code), closures, containers and text as 9.2 left them: 9.6's. |
 | 2026-12-09 | 9.6 done. Typed code in built programs (INTERNALS 23.2, `build/typed.rs`): 5.14's native code made at build time from the syntax tree, for functions of a file's top level and loops that only work on numbers, bools and null, on types guessed from declarations and calls, checked where the code starts (each name's tag, that a called name holds its function, no constant assigned), bailing with nothing written back where the general code would raise; calls counted as 5.9 counts them, with the stack guard's room over the general code's frames (`v2_typed_room`). Built (ms, before → after): fib 73 → 8.2, loop 15 → 3.1, while 28 → 3.4, primes 5.9 → 5.0, floats 24 → 4.9. The C of a big program is split into files (`prog.h`, tables, typed code, the functions one file per core) compiled at once, the runtime's objects too: 8,000 lines of top-level code build in 3.3 s, of functions in 4.3 s (29 s and 40 s), the runtime in 0.4 s (2.5 s). `v2 FILE` for a script `v2 build` can build runs its program from `~/.v2/cache/run` (23.5), keyed by this v2, the folder and every file's text; a run of 50 ms or more without one builds it in the background (nice 10, its own session, `V2_BUILD_FOR_RUN`: each file's folder its `script_dir()`), and the next start `exec`s it. Warm, `v2` against Python: calls 67/132, closures 60/95, lists 49/77, dicts 61/73, strings 95/287, errors 34/220, text 101/114, number code as 9.5 (fib 9.4, which stays under 50 ms, so on the interpreter); jsonio 87/63 stays a gap. Checked: every .v2 test through the cached program (`V2_TEST_BUILT_RUN=now`, a CI step now) and built; 1,174 tests and generated programs and 1,500 generated number programs the same built as run; tests/host/native/typed.v2 and run.rs tests for the depth limit under ulimit -v (proven by swapping the room check out), the split build and the cache. The review (one finder, 750 fuzzed programs and hand cases) found two, each fixed with a test that fails without it: a script naming an engine builtin other than in a call changed its output once cached (a built program's NameError), and a cached program could be built from other files than the run read (a script that writes a module it then imports; a file edited right after a run): now such scripts aren't cached and a run's build checks the files it read hash to the run's name. Left: number code whose types can't be guessed at build time (an argument from a call of unknown type) stays general code built, where the interpreter's 9.5 code would see the real types; two older bugs offered as their own tasks (a relative HOME breaks `v2 build`'s link; a deep recursion under ulimit -v 20 MB crashes a built program). |
+| 2026-12-09 | 9.7 done (9.8 is optional and waits for my choice). Phase 9's table is in 9.7, DOCS ("Is it fast?") and llms.txt, now with Node and C beside Python. Differential checks (`bench/diff.py`, a debug `v2`), none differ: every test and 1,000 generated programs run against their cached programs (`V2_TEST_BUILT_RUN=now`), and with native code against without; 1,500 generated number programs (overflow, `% 0` and type changes mid-loop, so they bail) built, cached and native against the plain run; every test and 2,000 generated programs built against the run (the only differences are the 446 tests `v2 build` refuses, blocks and `extern`). ch. 21 got rows for native code that fails to compile, a script's program that fails to build, files that change during that build and a program that can't start, each with a test (two swapped out and failing without their check); debug builds now mark a failed background native compile as release builds do, instead of panicking (`V2_TEST_NATIVE=now` still panics, and CI runs every test with it). |
