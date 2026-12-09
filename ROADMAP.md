@@ -8,9 +8,9 @@ says *in what order* and *what's done*.
 
 | | |
 | --- | --- |
-| **Current phase** | Phases 2-8 are done; v0.1.0 is out (Linux), v0.2.0 (Phase 7's machine code) is a draft for me to publish; `v2 build` (Phase 8) is in no release yet |
-| **Next task** | My call: a release with `v2 build`, and the design pass for self-hosting (Later) |
-| **Last update** | 2026-12-09: Phase 8 done, built programs faster than `v2` on every benchmark (progress log) |
+| **Current phase** | Phase 9 (speed); Phases 2-8 are done; v0.1.0 is out (Linux), v0.2.0 is a draft for me to publish; `v2 build` is in no release yet |
+| **Next task** | 9.2: dicts, strings, lists and method calls |
+| **Last update** | 2026-12-09: 9.1 done, V2 measured against Python, Node and C (progress log) |
 
 ## Rules
 
@@ -1151,6 +1151,57 @@ Every milestone starts with its DOCS and INTERNALS text and ends with a review a
 
 ---
 
+## Phase 9: make V2 fast
+
+Planned 2026-12-09 with my OK (plan ~/.claude/plans/cheerful-dreaming-platypus-of-9eaf89b7-3c83-49e9-84f6-7796b940e7e7.md):
+no release and no self-hosting until V2 is clearly fast. Measured that day: dicts 1.6x slower
+than Python 3.14, calls and lists even, floats barely faster, Node 3-10x faster than `v2`
+everywhere. Goal: `v2 app.v2` clearly faster than Python everywhere, near Node on most
+benchmarks, and number code within about 2x of C. A target missed is reported as a gap with its
+numbers, never hidden.
+
+### 9.1 Measure
+- [x] Python, Node and C ports of the benchmarks and `bench/compare.py` (one table of medians),
+      plus two realistic programs (text processing, JSON in and out)
+
+### 9.2 Dicts, strings, lists and method calls
+- [ ] A fast hash cached in each string for `DictMap`; VM ops for `d[k]`, `d[k] = v`,
+      `d.get(k, x)`, `xs[i]`, `xs.push(x)`, `len(x)` without method dispatch; method arguments
+      without a Vec: dicts ≤ 50 ms, lists ≤ 45, strings ≤ 80, and text and jsonio faster than
+      Python (116 and 63 ms)
+
+### 9.3 Top-level loops and floats in machine code
+- [ ] Module and outer-frame variables read and written inline by stencils; float arithmetic
+      and comparisons inline: floats ≤ 50 ms, loop ≤ 40, while ≤ 50
+
+### 9.4 Cheaper calls
+- [ ] Compiled calls with exact positional arguments: arguments straight into the callee's
+      registers, no `CallRecord`, no frame unless the callee needs one: fib ≤ 60 ms, calls ≤ 70,
+      closures faster than Python (95 ms)
+
+### 9.5 A native tier for number code
+- [ ] Functions and loops that only work on ints and floats compiled to typed C by the system C
+      compiler in the background (Phase 8's generator), cached, entered at a call or a loop's
+      back edge; any surprise (overflow, `% 0`, a type) bails with nothing written back and the
+      JIT runs it from its start; no C compiler: the JIT only. fib ≤ 10 ms; number loops within
+      2x of C plus startup
+
+### 9.6 `v2 build` gets the typed code
+- [ ] Built programs use 9.5's typed C directly; the generated C split into files compiled on
+      all cores (8,000 lines under 10 s)
+
+### 9.7 Phase close
+- [ ] Numbers against Python, Node and C in DOCS, llms.txt and here; differential checks over
+      the tests and generated programs (bailing ones too); CI green
+
+### 9.8 (opt) Parallelism: a design for me first
+- [ ] A DOCS + INTERNALS proposal (a `parallel` builtin with separate memory, worker processes,
+      or nothing); code only after my OK
+
+**Phase 9 complete when:** every box above passes on Linux, and CI is green.
+
+---
+
 ## Release checklist (v0.1.0, Linux)
 
 - [x] CI from §22.5 green, with `V2_TEST_REQUIRE` set so missing engines fail
@@ -1303,3 +1354,4 @@ These need a DOCS + INTERNALS design pass **before** any code:
 | 2026-12-08 | 8.3: built programs have every builtin but `define_engine` and `engine_available`, `import "x.v2"` (one C function per file, `script_dir()` of an imported file its folder relative to the script's) and every hint the run gives. New runtime files: `io.c` (input, echo off, Ctrl+Z), `json.c` (serde_json's parser step by step, as its messages and positions are what a program sees, and its float writer: ties to even, `1e+16`), `files.c` (the six file builtins with their Linux messages and hints, Rust's `Path` reading of a path), `exec.c` (PATH lookup, a session of its own, threads draining its pipes, the tree killed at the end), `numbers.c` (`int()`'s and `float()`'s hints); Unicode tables gained compositions, alphanumerics and numerics; stdout got a flusher thread (held output out once 100 ms old) and a failed write is the print's IOError. Porting found 8.2 bugs, fixed: lossy UTF-8 of `args()`/`getenv()` (Rust's maximal parts), `trim` without U+1680 and U+205F, `float("inf\0x")` read as inf, a failed stderr write not raised, stop signals ignored at start no longer ignored, temp folders left in the build cache. Checked against `v2 FILE`: 3,337 JSON texts, 20,111 stringify lines, 374 file and 57 `exec` cases, 8,088 number-hint lines, all the same; every test without blocks passes built (170; 456 hold blocks, `extern` or engine builtins, or are Windows'). Review: two finders (I/O; JSON, modules, hints and the core), each finding reproduced and fixed with a test that fails without it: Ctrl+C while stdout's reader stopped reading hung, then wrote the output twice (the handler now takes the output lock, writes for at most 500 ms, and kills `exec`'s session too); closed standard streams (opened on /dev/null at start, as Rust's runtime does); V2's own report to a broken stderr exited 141; three messages cut at a NUL; a linked script's program went next to the link's target; a C compiler out of memory was called an internal error. One finder's command was refused (killing leftover processes found by name); I checked Ctrl+C during `exec` myself: nothing left in its session. Left for 8.5: the generated C is about 44 times the script, and gcc needs about 2 GB for an 8,000-line script |
 | 2026-12-08 | 8.4: `v2 build --ape app.v2` makes `app.com`, one Actually Portable Executable, with the first `cosmocc` on PATH (none: what to install, exit 3); Cosmopolitan compiles each runtime file for x86-64 and ARM64. hello: 1.6 MB against the native 393 KB, built in 190 ms once the runtime is (3.0 s the first time; native 48 ms and 2.5 s). A shell runs it (`execve` alone refuses it; `--assimilate` makes it a plain program). What Cosmopolitan did differently, fixed: its own OS error texts (`errnos.h`: glibc's, made once from glibc 2.44), `script_dir()` naming its loader's folder, no `waitid`, no raw `getdents64`. `V2_TEST_BUILD=ape`: the 170 tests without blocks pass as APEs, and still built natively. Review: one finder on the APE and the stop path, each finding reproduced and fixed with a test that fails without it: `/zip` paths reached the APE's own zip (Cosmopolitan's view of it); Ctrl+C left `exec`'s `set -m` jobs running in the APE (its handler can't read `/proc`: a sweeper thread does it); the APE printed `exec`'s result after a Ctrl+C (the signal ran on a pipe reader's thread: now only the program's thread takes stop signals); and, in both builds, Ctrl+C didn't put the terminal's settings back or show the cursor, and `exec`'s programs got the environment in the program's own order, with any repeated name repeated (the run gives each name once, sorted). Documented instead: under an APE, `exec` of a broken or foreign binary is Cosmopolitan's (`ape error`, 127), `~name` knows only `/etc/passwd`'s users, `getenv("_")` is null, and float `**` can differ in its last digit. One check was refused (a program whose working folder is removed under it) and not done. |
 | 2026-12-09 | 8.5, Phase 8 done. Built programs keep in C variables the scopes no closure can see into (loop and `if` bodies, and whole functions that make no closure, whose calls with exactly their positional arguments make no frame); the walker's by-name paths run on frames made from those variables for the call, so every message stays the same. `+ - * %` and comparisons of ints are computed in C under a guard (else the general code runs), floats take `v2_bin`'s inline path, and values are copied field by field (a whole 16-byte copy stalled on store forwarding: fib 535M cycles to 361M). Every benchmark runs faster built than `v2 app.v2` with its machine code (built/run, ms): fib 72/99, loop 14/93, while 27/136, calls 73/128, closures 59/163, lists 47/86, dicts 60/121, strings 95/114, errors 34/138, primes 5.8/12.9, floats (new) 23/221, an empty script 0.4/1.1. Smaller: a file's top level is cut into C functions of about 16 KB (gcc's time and memory grew faster than one huge function's size) and each source line's text is kept once for all its error sites: 8,000 lines of top-level code build in 27 s with 515 MB of gcc (8.4: 88 s, 2.3 GB), 8,000 lines of functions in 29 s with 519 MB (34 s, 740 MB); the C is about 25 times the script (27 in 8.4 for the same scripts). hello is 407 KB, built in 44 ms once the runtime is (2.5 s the first time). CI runs every test built on both jobs; `bench/diff.py --build-b` compares runs with built programs (4,000 generated programs, none differ). Review: one finder (1,450 programs, 380 of them under ASan and UBSan) found one difference, fixed with a test that fails without it: a condition that is arithmetic (`if x % 2`) made the C compiler refuse the program (a brace opened only for comparisons). Deep recursion with named arguments stops earlier under a debug `v2` (its own stack frames), not a release one. |
+| 2026-12-09 | Phase 9 planned with my OK: no release and no self-hosting until V2 is clearly fast. 9.1: `bench/compare.py` puts V2 next to Python 3.14, Node 24 and C (ports in `bench/ports/`), with two realistic programs, `text` (words counted and sorted) and `jsonio` (records to JSON and back). The baseline, ms, `v2`/built/Python/Node/C: fib 102/74/163/32/2.6, loop 91/15/470/24/4.8, while 139/28/667/23/4.9, primes 13/6/96/19/4.9, floats 223/23/285/21/4.8, calls 129/72/135/17, closures 157/60/95/24, lists 83/47/79/63, dicts 121/62/76/24, strings 115/97/287/53, errors 138/34/230/93, text 208/101/116/66, jsonio 121/84/63/47. `v2` is slower than Python on closures (1.7x), dicts (1.6x), text (1.8x) and jsonio (1.9x), and Node beats it everywhere; profiles: a top-level loop's variables go through helper calls (floats: 66% of the time), dict loops stay on the VM, SipHash without a cached hash, method dispatch and argument Vecs. 9.2 and 9.4 got targets for these. |
