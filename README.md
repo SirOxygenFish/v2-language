@@ -66,10 +66,11 @@ v2 --version
 v2 doctor
 ```
 
-`v2 doctor` shows whether Python and Node.js were found, with the command or the link that installs
-whatever is missing (for Node.js it is a link, as distributions' own packages are often too old:
+`v2 doctor` shows every engine (Python, Node.js, Lua, the compilers and the rest): found or not,
+its version and where it came from, with the command or the link that installs what is missing
+(for Node.js it is a link, as distributions' own packages are often too old:
 [DOCS, Troubleshooting](DOCS.md#troubleshooting) has the steps). Its last lines sum it up, for
-example `ready: py, js, ts`. The install script puts only `v2` on your computer; to read the whole
+example `ready: py, js, ts, lua`. The install script puts only `v2` on your computer; to read the whole
 language's guide offline, DOCS.md is in the release archive, next to `v2`.
 
 ## Quickstart

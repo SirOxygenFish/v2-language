@@ -8,8 +8,8 @@ Open an issue and pick "Bug report". The most useful report has:
 
 - the smallest `.v2` script that shows the problem (and any `.py` or `.js` files it imports),
 - what you expected, and what happened, with the whole error message,
-- the output of `v2 doctor`: it shows V2's version, your system, and which Python and Node.js
-  V2 found.
+- the output of `v2 doctor`: it shows V2's version, your system, and which engines (Python,
+  Node.js, the compilers…) V2 found.
 
 `v2: internal error: …` (exit code 101) is always a bug in V2, whatever the script does. So is a
 message that doesn't tell you what went wrong or what to do about it. A question about how to do

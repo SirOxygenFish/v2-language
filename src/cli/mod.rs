@@ -36,8 +36,8 @@ Usage:
   v2 FILE [ARGS...]   run a script; ARGS become args()
   v2 check FILE       check a script's V2 syntax without running anything
   v2 build FILE       compile a script into one program (--ape: one file for every OS)
-  v2 doctor           show whether Python and Node.js were found, and where
-  v2 cache clean      delete V2's caches (~/.v2/cache); not built yet
+  v2 doctor           show every engine: found or not, its version, and where
+  v2 cache clean      delete V2's caches (~/.v2/cache)
   v2 --version        print the version
   v2 --help           print this help
 

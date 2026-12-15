@@ -8,7 +8,7 @@ use crate::syntax::span::{os_message, shown_path};
 
 /// Words people type expecting a command V2 doesn't have; with no such file they get a hint.
 const NOT_COMMANDS: &[&str] = &[
-    "build", "compile", "format", "fmt", "init", "install", "lint", "new", "repl", "setup", "test", "uninstall", "update",
+    "compile", "format", "fmt", "init", "install", "lint", "new", "repl", "setup", "test", "uninstall", "update",
     "upgrade",
 ];
 
@@ -232,7 +232,7 @@ fn missing_hint(file: &str, path: &Path, folder: &Path, rest: &[&str], command: 
             "help" => return "for help, type: v2 --help".into(),
             "version" => return "for the version, type: v2 --version".into(),
             w if NOT_COMMANDS.contains(&w) => {
-                return format!("'{file}' isn't a V2 command; the commands are check, doctor and cache clean (see v2 --help)");
+                return format!("'{file}' isn't a V2 command; the commands are check, build, doctor and cache clean (see v2 --help)");
             }
             _ => {}
         }
@@ -511,7 +511,7 @@ mod tests {
         assert_eq!(hint("run", Some("my file.v2")).unwrap(), "there is no 'run' command: to run my file.v2, type: v2 \"my file.v2\"");
         assert_eq!(hint("help", None).unwrap(), "for help, type: v2 --help");
         assert_eq!(hint("version", None).unwrap(), "for the version, type: v2 --version");
-        assert_eq!(hint("install", None).unwrap(), "'install' isn't a V2 command; the commands are check, doctor and cache clean (see v2 --help)");
+        assert_eq!(hint("install", None).unwrap(), "'install' isn't a V2 command; the commands are check, build, doctor and cache clean (see v2 --help)");
     }
 
     #[test]

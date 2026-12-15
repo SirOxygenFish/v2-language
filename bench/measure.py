@@ -3,7 +3,7 @@
 Each runs RUNS times (default 5) at its full size; the median and the fastest run are printed.
 The engine benchmarks (first_*, both, py_calls) need Python and Node.js; c_calls a C compiler
 (its first run builds the block into ~/.v2/cache). For instruction counts,
-which a 1% change shows, use bench/callgrind.sh on Linux.
+which a 1% change shows, use `perf stat -e instructions:u`.
 """
 import os
 import statistics
