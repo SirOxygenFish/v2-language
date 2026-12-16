@@ -5140,18 +5140,15 @@ fn a_signal_during_exec_stops_the_next_statement() {
 }
 
 #[test]
-fn doctor_notes_engine_tables_of_later_versions() {
-    // INTERNALS 19.2: a v2.toml written for C++ says, before any block is written, that this
-    // version doesn't run it (off Linux until Phase 2's platform step; on Linux C++ has its row);
-    // a custom run engine and a configured built-in one get rows (lua: a worker's program on
-    // Linux since 5.8, a run engine's whole command elsewhere).
+fn doctor_rows_for_configured_engines() {
+    // INTERNALS 19.2: a configured compiled engine (cpp), a custom run engine and a configured
+    // worker (lua: its program and flags) each get a row.
     let lua = "[\"lua\", \"-W\"]";
     let toml = format!("[engines.r]\nkind = \"run\"\ncommand = [\"Rscript\", \"{{file}}\"]\n\n[engines.cpp]\nflags = [\"-O2\"]\n\n[engines.lua]\ncommand = {lua}\n");
     let (code, stdout, stderr, _home) = run_with_files(&[("v2.toml", &toml)], &["doctor"]);
     assert_eq!(code, Some(0), "{stderr}");
-    let later = stdout.contains("\n  cpp: [engines.cpp] in v2.toml configures @cpp, which isn't in this version of V2 yet\n");
     let rows = doctor_rows(&stdout);
-    assert_eq!((later, rows.contains_key("cpp")), (!cfg!(target_os = "linux"), cfg!(target_os = "linux")), "{stdout}");
+    assert!(rows.contains_key("cpp") && !stdout.contains("isn't in this version"), "{stdout}");
     assert!(rows.contains_key("r"), "{stdout}");
     if rows["lua"][0] == "ok" {
         let end = " -W";

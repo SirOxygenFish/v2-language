@@ -474,11 +474,6 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
             }
         }
     }
-    // An engine table in v2.toml for a built-in language this version doesn't run yet (19.2):
-    // the compiled engines of Phase 2.
-    for tag in cfg.engines.keys().filter(|t| crate::engines::registry::later_language(t).is_some()) {
-        notes.push(format!("{tag}: [engines.{tag}] in v2.toml configures @{tag}, which isn't in this version of V2 yet"));
-    }
     // Blocks also need a temp folder (20.3).
     if let Some(problem) = crate::config::rundir::temp_problem() {
         notes.push(format!("temp: {problem}"));

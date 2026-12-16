@@ -22,18 +22,6 @@ pub(crate) fn shell_engine(tag: &str) -> Option<String> {
     Some(format!("define_engine(\"{tag}\", kind: \"run\", command: {command}, ext: \"{ext}\")"))
 }
 
-/// The language of a tag that DOCS 5 lists but this build doesn't register yet: compiled blocks
-/// (roadmap Phase 2). Each row goes when its engine joins the registry (7.3).
-pub(crate) fn later_language(tag: &str) -> Option<&'static str> {
-    Some(match tag {
-        // Built on Linux (2.3-2.5); Windows and macOS get them at Phase 2's platform step.
-        "c" if !cfg!(target_os = "linux") => "C",
-        "cpp" | "cxx" if !cfg!(target_os = "linux") => "C++",
-        "rust" | "rs" if !cfg!(target_os = "linux") => "Rust",
-        _ => return None,
-    })
-}
-
 /// The engines of this run. Resolution is lazy and memoized per id, failures included (7.1).
 pub struct Registry {
     specs: Vec<Rc<EngineSpec>>,
@@ -183,10 +171,6 @@ impl Registry {
     /// Why `define_engine` can't declare `tag` (17.2): a built-in tag or alias, or a tag already
     /// declared. Checked before the other keys, so `define_engine("py")` says what is wrong.
     pub fn taken(&self, tag: &str) -> Option<String> {
-        // The compiled engines of Phase 2 are built in too, though not in this build yet (DOCS 13).
-        if later_language(tag).is_some() {
-            return Some(format!("'{tag}' is a built-in engine — configure it in [engines.{}] in v2.toml", crate::syntax::scan::canonical_tag(tag)));
-        }
         let existing = self.canonical(tag)?;
         Some(match &existing.custom {
             Some(c) => format!("engine '{tag}' is already declared ({})", c.origin),
@@ -224,9 +208,6 @@ impl Registry {
         };
         if let Some((id, how)) = tool {
             return format!("unknown engine '@{tag}' (did you mean '@{id}'? {how})");
-        }
-        if let Some(language) = later_language(tag) {
-            return format!("unknown engine '@{tag}': {language} blocks aren't in this version of V2 yet — known engines: {}", ids.join(", "));
         }
         // A shell isn't a built-in engine (7.2): V2 runs programs itself, and a shell is one
         // define_engine away.
@@ -269,7 +250,7 @@ mod tests {
 
     fn registry(path: Option<OsString>) -> (Registry, Rc<Cell<usize>>) {
         let calls = Rc::new(Cell::new(0));
-        let lookup = Lookup { path, cwd: std::env::temp_dir(), xcrun_shims: Vec::new(), startup: Vec::new() };
+        let lookup = Lookup { path, cwd: std::env::temp_dir(), startup: Vec::new() };
         let reg = Registry::new(Rc::new(Config::default()), Box::new(Counting(calls.clone())), lookup, ProbeCache::off());
         (reg, calls)
     }
@@ -339,7 +320,7 @@ mod tests {
         #[cfg(unix)]
         std::fs::set_permissions(&python, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let calls = Rc::new(Cell::new(0));
-        let lookup = Lookup { path: Some(d.into_os_string()), cwd: std::env::temp_dir(), xcrun_shims: Vec::new(), startup: Vec::new() };
+        let lookup = Lookup { path: Some(d.into_os_string()), cwd: std::env::temp_dir(), startup: Vec::new() };
         let reg = Registry::new(Rc::new(Config::default()), Box::new(Old(calls.clone())), lookup, ProbeCache::off());
         for _ in 0..3 {
             let Err(crate::runtime::error::Flow::Error(e)) = reg.resolve_tag("py") else { panic!("too old") };

@@ -326,12 +326,7 @@ pub fn foreign_file_note(file: &str) -> Option<String> {
         _ => return None,
     };
     let file = shown_path(file);
-    // A compiled language this build doesn't have yet (Windows and macOS until Phase 2's
-    // platform step) says so (19.1).
-    Some(match crate::engines::registry::later_language(tag) {
-        None => format!("note: '{file}' is a {language} file, and V2 runs .v2 scripts: put {language} code in a @{tag} {{ }} block in a .v2 file"),
-        Some(_) => format!("note: '{file}' is a {language} file, and V2 runs .v2 scripts ({language} blocks aren't in this version of V2 yet)"),
-    })
+    Some(format!("note: '{file}' is a {language} file, and V2 runs .v2 scripts: put {language} code in a @{tag} {{ }} block in a .v2 file"))
 }
 
 #[cfg(test)]

@@ -21,9 +21,6 @@ pub struct Lookup {
     pub path: Option<OsString>,
     /// The base of a name with a separator (18.1: already absolute when it came from config).
     pub cwd: PathBuf,
-    /// macOS: `xcrun` shims that open an install dialog when the Command Line Tools are
-    /// missing, so `xcode-select -p` is asked first (7.6).
-    pub xcrun_shims: Vec<PathBuf>,
     /// The variables the engines' programs read as they start that are set (8.4), for a probe
     /// that fails (7.8).
     pub startup: Vec<(&'static str, String)>,
@@ -34,7 +31,6 @@ impl Lookup {
         Lookup {
             path: std::env::var_os("PATH"),
             cwd: std::env::current_dir().unwrap_or_default(),
-            xcrun_shims: Vec::new(),
             startup: ["py", "js", "lua"].into_iter().flat_map(crate::engines::spec::startup_variables).collect(),
         }
     }
@@ -1304,10 +1300,6 @@ impl Resolver<'_> {
                 if !seen.insert((file, candidate[1..].iter().map(|a| a.to_string()).collect())) {
                     continue;
                 }
-                if self.lookup.xcrun_shims.contains(&hit) && !self.command_line_tools() {
-                    skipped.push((hit, "Command Line Tools missing".into()));
-                    continue;
-                }
                 // Windows: pyenv-win's shims\python.bat from a \\server\share folder, where cmd.exe
                 // would start the worker in the Windows folder: installed, but not usable here.
                 let mut argv = vec![hit.clone().into_os_string()];
@@ -1369,13 +1361,6 @@ impl Resolver<'_> {
                 .join("\n");
         }
         Err(NotFound { status, message, command: None, from: None, skipped })
-    }
-
-    /// macOS: whether the Command Line Tools are installed, so the `xcrun` shims can run
-    /// without opening an install dialog (7.6).
-    fn command_line_tools(&self) -> bool {
-        let argv = [OsString::from("/usr/bin/xcode-select"), OsString::from("-p")];
-        matches!(self.prober.probe(&argv, &[], Some(PROBE_LIMIT)), ProbeOutcome::Exited { code: Some(0), .. })
     }
 
     /// ts: the js engine, if its Node has built-in type stripping (7.6).
@@ -1640,7 +1625,6 @@ mod tests {
         Lookup {
             path: Some(std::env::join_paths(dirs).unwrap()),
             cwd: std::env::temp_dir(),
-            xcrun_shims: Vec::new(),
             startup: Vec::new(),
         }
     }
@@ -1908,7 +1892,7 @@ mod tests {
         let abs = temp("relabs");
         let good = exe(&abs, "node");
         let path = std::env::join_paths([PathBuf::new(), PathBuf::from("."), rel.clone(), abs.clone()]).unwrap();
-        let l = Lookup { path: Some(path), cwd: std::env::current_dir().unwrap(), xcrun_shims: Vec::new(), startup: Vec::new() };
+        let l = Lookup { path: Some(path), cwd: std::env::current_dir().unwrap(), startup: Vec::new() };
         assert_eq!(find_program("node", &l), [good]);
         let _ = std::fs::remove_dir_all(&rel);
     }
@@ -1918,7 +1902,7 @@ mod tests {
         let (a, b) = (temp("first-a"), temp("first-b"));
         let (first, second) = (exe(&a, "tool"), exe(&b, "tool"));
         let path = std::env::join_paths([a, b]).unwrap();
-        let l = Lookup { path: Some(path), cwd: std::env::current_dir().unwrap(), xcrun_shims: Vec::new(), startup: Vec::new() };
+        let l = Lookup { path: Some(path), cwd: std::env::current_dir().unwrap(), startup: Vec::new() };
         assert_eq!(find_program("tool", &l), [first.clone(), second]);
         assert_eq!(first_program("tool", &l), Some(first));
         assert_eq!(first_program("no-such-tool", &l), None);
@@ -2709,33 +2693,6 @@ mod tests {
         let mut c = ProbeCache::open(Some(&home), CacheMode::ReadWrite);
         let nf = resolve_with(&cfg, &l, &p_old, &mut c, "js").unwrap_err();
         assert_eq!((p_old.calls.get(), nf.status), (2, Status::Old(Version(16, 0, 0))));
-    }
-
-    #[test]
-    fn xcrun_shims_wait_for_the_command_line_tools() {
-        // macOS: /usr/bin/python3 opens an install dialog without the Command Line Tools (7.6).
-        let d = temp("xcrun");
-        let shim = exe(&d, "python3");
-        let mut l = lookup(&[&d]);
-        l.xcrun_shims = vec![shim.clone()];
-        // (The Command Line Tools' own Python is 3.9, below the minimum; a newer one stands in.)
-        for (clt, expect) in [(1, None), (0, Some(Version(3, 12, 4)))] {
-            let p = fake(move |prog| {
-                if prog.ends_with("xcode-select") {
-                    ProbeOutcome::Exited { code: Some(clt), output: String::new() }
-                } else {
-                    says("Python 3.12.4")
-                }
-            });
-            let r = resolve_with(&Config::default(), &l, &p, &mut ProbeCache::off(), "py");
-            match expect {
-                Some(v) => assert_eq!(r.unwrap().version, Some(v)),
-                None => {
-                    assert_eq!(r.unwrap_err().skipped, [(shim.clone(), "Command Line Tools missing".to_string())]);
-                    assert_eq!(p.argvs.borrow().len(), 1, "the shim itself never ran");
-                }
-            }
-        }
     }
 
     #[cfg(target_os = "linux")]

@@ -240,9 +240,7 @@ fn lua_builtin() -> Vec<EngineSpec> {
     }]
 }
 
-/// 7.2's Compiled rows: `c` (2.3), `cpp` (2.4) and `rust` (2.5). Linux only until Phase 2's platform step,
-/// which brings `cl` on Windows and macOS's Command Line Tools check (7.6); elsewhere their tags
-/// keep 7.3's later-phase message (`registry::later_language`).
+/// 7.2's Compiled rows: `c` (2.3), `cpp` (2.4) and `rust` (2.5).
 fn compiled_builtins() -> Vec<EngineSpec> {
     vec![
     EngineSpec {
@@ -588,19 +586,14 @@ pub fn node_needs_strip_flag(node: Version) -> bool {
 /// The install line of an `EngineNotFound` message, for this system (7.8).
 pub fn install_hint(id: &str) -> String {
     match (id, std::env::consts::OS) {
-        ("py", "windows") => "winget install -e --id Python.Python.3.13 (or https://www.python.org/downloads/), then open a new terminal".into(),
-        ("py", "macos") => "brew install python (or https://www.python.org/downloads/)".into(),
         ("py", _) => {
             let (family, sudo) = this_linux();
             format!("{} (or https://www.python.org/downloads/)", package_line(family, sudo, "python3", "python3", None))
         }
-        ("c" | "cpp", "windows") => "winget install -e --id Microsoft.VisualStudio.2022.BuildTools (workload \"Desktop development with C++\")".into(),
-        ("c" | "cpp", "macos") => "xcode-select --install".into(),
         ("c" | "cpp", _) => {
             let (family, sudo) = this_linux();
             package_line(family, sudo, "build-essential", "gcc gcc-c++", None)
         }
-        ("rust", "windows") => "winget install -e --id Rustlang.Rustup".into(),
         ("rust", _) => "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh".into(),
         // Debian and Ubuntu have no zig package; Fedora and Arch do (6.2, Linux only).
         ("zig", _) => match this_linux() {
@@ -617,8 +610,6 @@ pub fn install_hint(id: &str) -> String {
             let (family, sudo) = this_linux();
             format!("{} (or https://www.lua.org/download.html)", package_line(family, sudo, "lua5.4", "lua", None))
         }
-        (_, "windows") => "winget install -e --id OpenJS.NodeJS.LTS (or https://nodejs.org), then open a new terminal".into(),
-        (_, "macos") => "brew install node (or https://nodejs.org)".into(),
         _ => "https://nodejs.org/en/download (distro packages may be older than 22.13)".into(),
     }
 }

@@ -735,7 +735,7 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
         // no word (18.2); a later engine's name isn't a misspelling, nor is a table with a `kind`,
         // which only a custom engine has (`[engines.r]`, DOCS 13).
         let custom = t.contains_key("kind");
-        if !BUILTIN_TAGS.contains(&tag.as_str()) && crate::engines::registry::later_language(&tag).is_none() && !custom {
+        if !BUILTIN_TAGS.contains(&tag.as_str()) && !custom {
             if let Some(near) = crate::runtime::error::did_you_mean(name, ENGINE_NAMES.iter().copied()) {
                 return Err(f.error(format!("[engines.{name}] isn't an engine of this version: did you mean [engines.{near}]? (a custom engine's table needs a kind: \"bridged\" or \"run\")")));
             }
