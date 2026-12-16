@@ -1,4 +1,4 @@
-// Native code (INTERNALS 5.14) computes as ops.rs does: ints exactly and floats as IEEE doubles,
+// Number code (machine code, 5.13; typed code built, 23.2) computes as ops.rs does: ints exactly and floats as IEEE doubles,
 // an int and a float compared exactly, `%` with the divisor's sign, `**`, `&&` and `||` giving an
 // operand, outer names assigned in loops and in called functions, one that holds null.
 let big = 9007199254740993

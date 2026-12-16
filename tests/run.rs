@@ -4906,48 +4906,6 @@ fn a_package_another_folder_has_its_own_copy_of_is_noted_once() {
     assert!(Path::new(first).ends_with("node_modules/legacy/index.js") && !first.contains("deep"), "{first}");
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn native_code_goes_as_deep_as_the_vm_and_no_deeper() {
-    // INTERNALS 5.14 (9.5's review): under ulimit -v 200 MB the interpreter's stack is small;
-    // native code may make only the calls the VM would (5.9: `VM_FRAME` a call), and checks the
-    // stack guard's line itself, as its frames can be far bigger (300 locals live across the call).
-    use std::os::unix::process::CommandExt;
-    let home = TempHome::new();
-    std::fs::write(home.0.join("d.v2"), "func f(n) {\n    if n == 0 { return 0 }\n    return 1 + f(n - 1)\n}\nprint(f(9000))\n").unwrap();
-    let mut big = String::from("func big(n) {\n    if n == 0 { return 0 }\n");
-    for k in 0..300 {
-        big += &format!("    let a{k} = n * {k} + n % {}\n", k + 2);
-    }
-    big += "    let s = big(n - 1)\n";
-    for k in 0..300 {
-        big += &format!("    s = s + a{k}\n");
-    }
-    big += "    return s\n}\nprint(big(7000))\n";
-    std::fs::write(home.0.join("big.v2"), big).unwrap();
-    for file in ["d.v2", "big.v2"] {
-        let run = |native: &str| {
-            let mut cmd = v2_command(&home.0);
-            cmd.arg(file).current_dir(&home.0).stdin(Stdio::null()).env(native, if native == "V2_TEST_NATIVE" { "now" } else { "1" });
-            // SAFETY: setrlimit is async-signal-safe and touches only the child.
-            unsafe {
-                cmd.pre_exec(|| {
-                    let limit = libc::rlimit { rlim_cur: 200 << 20, rlim_max: 200 << 20 };
-                    if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-            cmd.output().unwrap()
-        };
-        let (vm, native) = (run("V2_TEST_NO_NATIVE"), run("V2_TEST_NATIVE"));
-        assert_eq!(native.status.code(), vm.status.code(), "{file}: {}", String::from_utf8_lossy(&native.stderr));
-        assert_eq!(String::from_utf8_lossy(&native.stdout), String::from_utf8_lossy(&vm.stdout), "{file}");
-        assert_eq!(String::from_utf8_lossy(&native.stderr), String::from_utf8_lossy(&vm.stderr), "{file}");
-    }
-}
-
 /// `v2 FILE` (INTERNALS 23.5): a run of a script without blocks that took 50 ms builds its program
 /// in the background, and the next run is that program (here a stand-in, to see it ran), until a
 /// file it loads changes; a script with a block never gets one.
@@ -5057,7 +5015,7 @@ fn a_script_whose_program_fails_to_build_runs_as_before() {
     let run = |src: &str| {
         std::fs::write(home.0.join("slow.v2"), src).unwrap();
         let mut cmd = v2_command(&home.0);
-        cmd.arg("slow.v2").current_dir(&home.0).stdin(Stdio::null()).env("PATH", &bin).env("V2_TEST_BUILT_RUN", "1").env("V2_TEST_NO_NATIVE", "1");
+        cmd.arg("slow.v2").current_dir(&home.0).stdin(Stdio::null()).env("PATH", &bin).env("V2_TEST_BUILT_RUN", "1");
         let o = cmd.output().unwrap();
         (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
     };
@@ -5088,41 +5046,6 @@ fn a_script_whose_program_fails_to_build_runs_as_before() {
     // Changed: built again (and marked again).
     assert_eq!(run(&src.replace("50", "40")), (Some(0), "40\n".to_string(), String::new()));
     assert_eq!(wait_marks(2).len(), 2);
-}
-
-/// ch. 21 (Build), INTERNALS 5.14: without a C compiler native code isn't made; one that refuses
-/// it leaves a mark in ~/.v2/cache/native, and it is never compiled again. The VM runs it, with
-/// the same output.
-#[cfg(target_os = "linux")]
-#[test]
-fn native_code_that_fails_to_compile_is_never_compiled_again() {
-    let home = TempHome::new();
-    let empty = home.0.join("empty");
-    std::fs::create_dir_all(&empty).unwrap();
-    // A function that loops (5.14: one that doesn't isn't worth entering), called from a loop
-    // that isn't number code.
-    std::fs::write(home.0.join("sq.v2"), "func sumsq(n) {\n    let t = 0\n    for i in 0..n {\n        t += i * i % 7\n    }\n    return t\n}\nlet xs = []\nfor i in 0..200000 {\n    xs.push(sumsq(i % 10))\n}\nprint(len(xs), xs[199998])\n").unwrap();
-    let run = |path: &Path| {
-        let mut cmd = v2_command(&home.0);
-        cmd.arg("sq.v2").current_dir(&home.0).stdin(Stdio::null()).env("PATH", path).env_remove("V2_TEST_NATIVE").env_remove("V2_TEST_NO_NATIVE");
-        let o = cmd.output().unwrap();
-        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
-    };
-    let ok = (Some(0), "200000 14\n".to_string(), String::new());
-    let native = home.0.join(".v2").join("cache").join("native");
-    let names = || -> Vec<String> { std::fs::read_dir(&native).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default() };
-    assert_eq!(run(&empty), ok);
-    assert_eq!(names(), Vec::<String>::new());
-    let (bin, log) = refusing_cc(&home.0);
-    // The compile's shell needs `rm` and `mv`.
-    let bin = PathBuf::from(format!("{}:/usr/bin:/bin", bin.display()));
-    assert_eq!(run(&bin), ok);
-    let marked = names();
-    assert!(!marked.is_empty() && marked.iter().all(|n| n.ends_with(".failed")), "{marked:?}");
-    let calls = std::fs::read_to_string(&log).unwrap().lines().count();
-    assert_eq!(run(&bin), ok);
-    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), calls);
-    assert_eq!(names(), marked);
 }
 
 /// A big program's C is several files compiled at once (23.2: `split`, past 256 KB): functions in

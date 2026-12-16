@@ -13,8 +13,8 @@ language, `@py`, `@js`, `@ts` and `@lua` blocks, C, C++, Rust, Zig and Go blocks
 callbacks, errors across languages, the run engines (`@ruby`, `@java`, `@cs`), custom engines,
 `extern` for native libraries, and `v2 build`, which compiles a plain V2 program (no blocks) into
 one executable, or with `--ape` into one file for Linux, macOS, Windows and the BSDs (DOCS 15.1;
-not in a release yet), native code for hot number functions and loops, scripts without blocks
-run as their built programs from the second run, and `parallel` (all three not in a release yet).
+not in a release yet), scripts without blocks run as their built programs from the second run,
+and `parallel` (both not in a release yet).
 
 ## Running
 
@@ -33,12 +33,12 @@ run as their built programs from the second run, and `parallel` (all three not i
   second run: after a run of 50 ms or more, V2 builds it in the background with cc/gcc/clang and
   caches it in ~/.v2/cache/run; `v2 file.v2` then runs that program until a file changes (same
   output, errors and exit codes). In it, functions and loops that only work on numbers run as C on
-  plain numbers. Other scripts run on the interpreter, which compiles functions and loops to
-  machine code as they first run, and number functions and loops, once hot, to C in the background
-  (cached in ~/.v2/cache/native). Number code: near C, 17-190x Python 3.14; text, dicts, lists,
-  calls, strings: 1.1-6.5x Python built, 1.7x slower to 2.5x faster on the interpreter; JSON in
-  and out about 1.4x slower than Python; Node 24: 3-6x slower on number code, 1.5-3.7x faster on
-  calls, dicts, strings, text, JSON. Keep number loops in V2 rather than moving them into a block. A
+  plain numbers. Other scripts (and every script without a C compiler) run on the interpreter,
+  which compiles functions and loops to machine code as they first run. Number code: near C built,
+  17-190x Python 3.14, and 1.3-7x Python on the interpreter; text, dicts, lists, calls, strings:
+  1.1-6.5x Python built, 1.7x slower to 2.5x faster on the interpreter; JSON in and out about 1.4x
+  slower than Python; Node 24: 3-6x slower on number code, 1.5-3.7x faster on calls, dicts,
+  strings, text, JSON. A heavy number loop in a script with blocks is faster in a compiled block. A
   call across languages costs about 10 µs: pass whole lists, not one item per call. V2 runs on one
 core; `parallel` spreads a list's items over all of them.
 

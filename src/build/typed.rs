@@ -1,4 +1,4 @@
-//! Typed code in built programs (INTERNALS 23.2): 5.14's native code, made at build time from the
+//! Typed code in built programs (INTERNALS 23.2): C on plain numbers, made at build time from the
 //! syntax tree. A function at a file's top level that only works on ints, floats, bools and null
 //! (arithmetic, comparisons, `if`, `while`, `for` over a range, calls of such functions with
 //! exactly their positional arguments) gets a C function on `int64_t`, `double` and `int` for each
@@ -9,7 +9,7 @@
 //! still holds that function), and runs only when they hold. It works on copies and bails where
 //! the general code would raise or might act otherwise (an overflow, a division by zero, a call
 //! deeper than 5.9 allows, a stack the general code's frames could fill), having written nothing
-//! back; the general code then runs from the same place, as 5.14's VM does. Nothing it skips can
+//! back; the general code then runs from the same place. Nothing it skips can
 //! be seen: these statements make no object, print nothing and call nothing else.
 
 use std::cell::RefCell;
@@ -17,7 +17,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-use crate::runtime::interp::native::gen::{bin_c, bin_ty, c_type, int_lit, join, truthy, Refuse, Ty, NUMBERS};
+mod numbers;
+
+use numbers::{bin_c, bin_ty, c_type, int_lit, join, truthy, Refuse, Ty, NUMBERS};
 use crate::syntax::ast::{Arg, Body, Expr, ExprKind, ForIter, FuncBody, FuncDecl, Loc, Name, Stmt, StmtKind, Target, UnOp};
 use crate::syntax::span::FileId;
 
@@ -25,7 +27,7 @@ type R<T> = Result<T, Refuse>;
 
 /// Most argument lists one function gets typed code for.
 const MAX_SPECS: usize = 4;
-/// Bails after which an entry stops trying its typed code (5.14's `MAX_BAILS`).
+/// Bails after which an entry stops trying its typed code.
 const MAX_BAILS: u32 = 3;
 
 fn addr<T>(x: &T) -> usize {

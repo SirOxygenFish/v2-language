@@ -32,9 +32,6 @@ pub(super) fn compile(decl: &FuncDecl) -> Result<Code, Why> {
 
 fn compile_as(decl: &FuncDecl, framed: bool) -> Result<Code, Why> {
     let mut c = Compiler::new(decl, framed)?;
-    if !framed {
-        c.native_here();
-    }
     match &decl.body {
         FuncBody::Expr(e) => {
             let t = c.value(e)?;
@@ -194,8 +191,6 @@ struct Compiler {
     label: u32,
     /// A `while` or `for` was compiled.
     loops_seen: bool,
-    /// Where each `Native` op is (5.14): `finish` keeps those native code may start from.
-    natives: Vec<usize>,
 }
 
 const UNSUPPORTED_EXPR: Why = Why::Unsupported("an expression not compiled yet");
@@ -251,7 +246,6 @@ impl Compiler {
             max_temp: nlocals as u16,
             label: 0,
             loops_seen: false,
-            natives: Vec::new(),
         })
     }
 
@@ -271,12 +265,6 @@ impl Compiler {
 
     fn here(&self) -> u32 {
         self.ops.len() as u32
-    }
-
-    /// A `Native` op here (5.14): `finish` keeps it, or takes it out.
-    fn native_here(&mut self) {
-        let pc = self.emit(Op::Native { e: 0, dst: 0, to: 0 });
-        self.natives.push(pc);
     }
 
     fn alloc(&mut self) -> Result<u16, Why> {
@@ -1215,7 +1203,6 @@ impl Compiler {
             StmtKind::While { cond, body } => {
                 self.loops_seen = true;
                 let top = self.here();
-                self.native_here();
                 let exit = self.jump_unless(cond)?;
                 let outer = self.live.len();
                 let scope = body.layout.as_ref().map(|l| self.open_scope(l)).transpose()?;
@@ -1244,7 +1231,6 @@ impl Compiler {
                 let _ = self.site(b.span, Node::None);
                 self.emit(Op::RangeCheck { lo, hi, site });
                 let head = self.here();
-                self.native_here();
                 let top = self.emit(Op::LoopLt { i: lo, end: hi, to: 0 });
                 let layout = body.layout.as_ref().ok_or(Why::Unsupported("a for body without a frame"))?;
                 let outer = self.live.len();
@@ -1522,9 +1508,8 @@ impl Compiler {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<Code, Why> {
-        let mut nregs = self.max_temp;
-        let natives = super::native::plan(&mut self.ops, &mut self.handlers, &self.natives, &mut nregs);
+    fn finish(self) -> Result<Code, Why> {
+        let nregs = self.max_temp;
         let n = self.ops.len() as u32;
         for op in self.ops.iter() {
             let to = match *op {
@@ -1551,7 +1536,6 @@ impl Compiler {
             loops: self.loops_seen,
             framed: self.framed,
             machine: None,
-            natives,
         })
     }
 }

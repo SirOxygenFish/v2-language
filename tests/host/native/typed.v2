@@ -1,7 +1,7 @@
 // Typed code in built programs (INTERNALS 23.2) checks what it assumed where it starts (each
 // name's type, that a called name still holds its function, that a name it assigns isn't a
 // constant) and gives up, having written nothing, where the general code would raise: the general
-// code then runs from the same place, with its values and its errors. A run (5.14) does the same.
+// code then runs from the same place, with its values and its errors.
 let total = 0
 func add(a, b) {
     return a + b

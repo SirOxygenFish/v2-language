@@ -28,7 +28,6 @@ use crate::syntax::span::{shown_path, FileId, SourceMap, Span};
 
 mod compile;
 mod machine;
-pub(crate) mod native;
 pub mod vm;
 
 /// Past this many nested calls a call raises `RecursionError` (5.9).
@@ -133,8 +132,6 @@ pub struct Interp {
     stack_limit: usize,
     /// Compiled code's registers and prepared calls (5.12).
     vm: vm::Vm,
-    /// Native code's compiler and libraries (5.14).
-    native: native::State,
 }
 
 /// `p op q` for the int cases `ops::binop` would reach anyway; `None` for the others and on
@@ -374,7 +371,6 @@ impl Interp {
             stack_base,
             stack_limit,
             vm: vm::Vm::default(),
-            native: native::State::default(),
         }
     }
 

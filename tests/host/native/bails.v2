@@ -2,8 +2,8 @@
 // stderr: bails.v2:54:21: ValueError: integer overflow in '+'
 // stderr: at f (bails.v2:54)
 // stderr: at bails.v2:57
-// Native code (INTERNALS 5.14) gives up where V2 would raise, with nothing written back, and the
-// VM runs on from where it started: the same error, at the same place, with the same values.
+// Number code (machine code 5.13, built typed code 23.2) gives up where V2 would raise, nothing
+// written back, and runs on from where it began: the same error, place and values.
 let s = 9223372036854770000
 let i = 0
 try {

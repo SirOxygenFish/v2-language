@@ -1,5 +1,5 @@
-// Native code (INTERNALS 5.14) is made for the types it meets: other types get their own, or the
-// VM; a function assigned another, a variable of two types, a result that is sometimes null.
+// Number code meets other types (machine code, 5.13; typed code built, 23.2): a function
+// assigned another, a variable of two types, a result that is sometimes null.
 func add(a, b) {
     let s = a
     for i in 0..3 {

@@ -2569,7 +2569,7 @@ temp directory, and caches live in `~/.v2/`.
 | `v2 file.v2 [args...]`         | run a script                                                         |
 | `v2 check file.v2`             | parse and check the script and every file it `import`s, without running or writing anything; prints the errors, a name used but never declared (a typo) included, which a run reports only when it gets there (a file with a syntax error shows only that one: fix it and check again) |
 | `v2 doctor`                    | show every engine: found or not, command, version, and where the setting came from |
-| `v2 cache clean`               | delete V2's caches (compiled blocks, native code, scripts' programs, Python's compiled adapter, toolchain probe results) |
+| `v2 cache clean`               | delete V2's caches (compiled blocks, scripts' programs, Python's compiled adapter, toolchain probe results) |
 | `v2 build [--ape] file.v2`     | compile the script and the V2 files it imports into one program ([15.1](#151-building-a-program)) |
 | `v2 --version`, `v2 --help`    | (`-h` is `--help` too)                                               |
 
@@ -2636,7 +2636,7 @@ app.v2:4:1: v2 build can't build a @py block: run the script with v2 app.v2
 
 A built program reads no `v2.toml`. It starts in under a millisecond, and runs plain V2 as fast as
 `v2 app.v2` does from its second run (which runs such a program, ["Is it fast?"](#faq)), and
-faster than its first run: from about 1.2 times as fast on strings to 11 times on loops of
+faster than its first run: from about 1.2 times as fast on strings to 45 times on loops of
 arithmetic, whose functions and loops run as C on plain numbers. Building takes under a second
 the first time, when V2 compiles its runtime for your C compiler (kept in `~/.v2/cache/build`),
 then a fraction of a second for a small script and a few seconds for 8,000 lines (the C is
@@ -3113,19 +3113,19 @@ your system's C compiler (`cc`, `gcc` or `clang`), as `v2 build` would, and keep
 files it imports stay as they are (after a change, the script runs once more and V2 builds it
 again). It does what the script does, with the same output, errors and exit codes; in it, a
 function or loop that works only on numbers (ints, floats, bools) runs as C on plain numbers.
-Scripts with blocks, and a script's first run, run on V2's interpreter, which compiles your
-functions and loops to machine code as they first run (a V2 built from source for another
-processor runs them on its bytecode VM instead), and turns a function or loop that works only on
-numbers into C too once it has run a thousand times, compiled in the background and kept in
-`~/.v2/cache/native` (a compile can finish just after the script ends). Only the speed changes:
-where V2 would raise an error, the compiled code steps aside and V2 runs that part as before. On
+Scripts with blocks, a script's first run, and every script on a system with no C compiler run
+on V2's interpreter, which compiles your functions and loops to machine code as they first run (a
+V2 built from source for another processor runs them on its bytecode VM instead). Only the speed
+changes: where V2 would raise an error, the compiled code steps aside and V2 runs that part as
+before. On
 my machine, number code runs near C's speed (loops in about 1.2 times C's time, `fib(32)`'s calls
 in 9 ms against C's 2.5) and 17 to 190 times as fast as Python 3.14 (`fib(32)`: 160 ms), and text,
 dicts, lists, calls, strings and errors 1.1 to 6.5 times as fast; reading and writing JSON is
 about 1.4 times slower than Python's. Node 24 is 3 to 6 times slower on number code and slower on
-lists and errors, and 1.5 to 3.7 times faster on calls, dicts, strings, text and JSON. Without a C compiler everything
-runs on the interpreter: number code 2 to 7 times as fast as Python, the rest from 1.7 times
-slower to 2.5 times faster. A program runs on one core; `parallel` ([3.11](#311-builtins)) spreads a
+lists and errors, and 1.5 to 3.7 times faster on calls, dicts, strings, text and JSON. On the
+interpreter, number code is 1.3 to 7 times as fast as Python and the rest from 1.7 times slower
+to 2.5 times faster: a heavy number loop in a script with blocks is faster in a compiled block
+(`@c`, `@zig`, `@rust`), called once with the whole input. A program runs on one core; `parallel` ([3.11](#311-builtins)) spreads a
 list's items over all of them. Each call from
 one language to another takes about 10 microseconds (a call into a compiled block, far less): pass a whole list to one call rather than
 calling once per item. Each run of a `@js` block without `@export` also makes a new JavaScript
