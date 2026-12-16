@@ -9,7 +9,7 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 | | |
 | --- | --- |
 | **Current phase** | Phase 10, finishing V2: 10.1-10.5 done, 10.6 under way |
-| **Next task** | 10.6: release prep for v0.2.0 |
+| **Next task** | Publishing v0.2.0 (the draft is ready: my OK) |
 | **Released** | v0.1.0 (2026-12-08, Linux). v0.2.0 is a draft from before `v2 build`: the next release replaces it |
 | **Last update** | 2026-12-16 |
 
@@ -116,6 +116,9 @@ Linux only.
       program found there.
   - [x] `v2.toml` was read from any parent folder, `/tmp` too, where another user can put one: one
         that another user owns is skipped now (my call), and `v2 doctor` names it.
+  - [x] CI (minimum versions) caught a race: a stop signal right after `exec` started its program
+        left that program's own children running in built programs; v2rt now publishes the child
+        at the fork, with the stop signals held, as v2 does under the watchdog's lock.
   - Release prep:
   - the version in Cargo.toml and install.sh;
   - release notes with a "Removed" section;
@@ -166,9 +169,10 @@ Since 10.2:
   "e-1000000")` is `inf` in `v2` and `1.0` built. Only digits that long show it.
 - **Undecided:** self-hosting and an APE of V2 itself; folding the walker into the VM.
 
-## Release checklist (next release)
+## Release checklist (v0.2.0)
 
-- [ ] Version in Cargo.toml and install.sh (release.yml checks both)
-- [ ] CI green on the commit to tag; the release's files built from that tag
-- [ ] Notes: what's new since v0.1.0, and what was removed (the native tier, Windows and macOS code)
-- [ ] The old v0.2.0 draft replaced; tag and publish: my OK
+- [x] Version in Cargo.toml and install.sh (release.yml checks both): 0.2.0
+- [x] CI green on the commit to tag (`7976df1`); the draft's files built from it by release.yml
+- [x] Notes: what's new since v0.1.0, fixed, security, and what was removed
+- [x] The old v0.2.0 draft replaced (retargeted to `7976df1`, new files and notes)
+- [ ] Publish (which makes the tag `v0.2.0`): my OK
