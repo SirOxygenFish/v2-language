@@ -520,7 +520,19 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
         return e;
     }
     pid_t host = getpid();
+    /* The stop signals wait from the fork until the child is v2_exec_group, as v2 spawns under the
+     * watchdog's lock (6.5): a stop in between found no group while the child's program started
+     * its own (`sh -c "sleep 60 &"`), which outlived the program. Only this thread takes them. */
+    sigset_t stops, old_mask;
+    sigemptyset(&stops);
+    sigaddset(&stops, SIGINT);
+    sigaddset(&stops, SIGTERM);
+    sigaddset(&stops, SIGHUP);
+    sigaddset(&stops, SIGQUIT);
+    pthread_sigmask(SIG_BLOCK, &stops, &old_mask);
     pid_t pid = fork();
+    if (pid > 0) v2_exec_group = pid;
+    if (pid != 0) pthread_sigmask(SIG_SETMASK, &old_mask, NULL);
     if (pid < 0) {
         int e = errno;
         free(envp);
@@ -569,6 +581,7 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
     while (got < 0 && errno == EINTR);
     close(rep[0]);
     if (got == (ssize_t)sizeof child_err) {
+        v2_exec_group = 0; /* before the reap: a reaped child's number may be another's */
         while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {
         }
         if (has_input) close(in[1]);
@@ -576,7 +589,15 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
         close(err[0]);
         return child_err;
     }
-    v2_exec_group = pid;
+#ifdef V2_DEBUG
+    /* Debug builds: where the child's program has started its own, a pause for the test of the
+     * stop path (V2_TEST_EXEC_PAUSE, 22.2). */
+    if (getenv("V2_TEST_EXEC_PAUSE")) {
+        struct timespec ts = {0, 300 * 1000 * 1000};
+        while (nanosleep(&ts, &ts) < 0 && errno == EINTR) {
+        }
+    }
+#endif
     size_t cap = read_cap();
     Reader ro = {out[0], pid, cap, {0}, 0}, re = {err[0], pid, cap, {0}, 0};
     pthread_t to, te, tw;
@@ -604,6 +625,7 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
     kill_tree(pid);
+    v2_exec_group = 0; /* its group and session gone, the number may be another's */
     if (ok_o) pthread_join(to, NULL);
     if (ok_e) pthread_join(te, NULL);
 #else
@@ -615,10 +637,10 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
     if (ok_o) pthread_join(to, NULL);
     if (ok_e) pthread_join(te, NULL);
     kill_tree(pid);
+    v2_exec_group = 0; /* before the reap: a reaped child's number may be another's */
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
 #endif
-    v2_exec_group = 0;
     r->has_code = 1;
     if (WIFSIGNALED(status)) r->signal = WTERMSIG(status);
     else if (WIFEXITED(status)) r->code = WEXITSTATUS(status);

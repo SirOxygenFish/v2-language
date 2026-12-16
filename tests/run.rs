@@ -9077,11 +9077,16 @@ fn built_programs_stop_what_exec_started() {
         }
         None
     };
+    // V2_TEST_EXEC_PAUSE (debug v2rt): the program waits after the fork, where it learned of the
+    // child only once its program had started its own: a stop there left them running (CI, 10.6).
     for (kind, argv) in built_kinds(&home, "s") {
-        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-            let what = format!("{kind}, signal {sig}");
+        for (sig, pause) in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP].into_iter().flat_map(|s| [(s, false), (s, true)]) {
+            let what = format!("{kind}, signal {sig}, paused {pause}");
             let mut cmd = program_command(Path::new(&argv[0]), &home.0);
             cmd.args(&argv[1..]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            if pause {
+                cmd.env("V2_TEST_EXEC_PAUSE", "1");
+            }
             let child = cmd.spawn().unwrap();
             let pid = child.id() as libc::pid_t;
             let Some(sid) = exec_session(pid) else {
