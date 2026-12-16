@@ -11,7 +11,7 @@
 pub mod rundir;
 
 use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 
@@ -398,20 +398,6 @@ impl File {
         }
     }
 
-    /// A Windows drive-relative path (`C:venv`) would resolve against that drive's cwd, so it
-    /// is an error (18.1). `"C:\bin\node.exe"` is one too, `\b` and `\n` being escapes: shown
-    /// escaped, with the hint that says so.
-    fn not_drive_relative(&self, what: &str, text: &str) -> Result<(), ConfigError> {
-        let p = Path::new(text);
-        if matches!(p.components().next(), Some(Component::Prefix(_))) && !p.has_root() {
-            let shown = crate::syntax::span::shown_path(text);
-            let key = if what.ends_with("venv") { "venv" } else if what.starts_with("[engines.py") { "py" } else { "js" };
-            let hint = escape_hint(text, key).map(|h| format!("\n  hint: {h}")).unwrap_or_default();
-            return Err(self.error(format!("{what}: '{shown}' is a drive-relative path: write it relative to the file, or absolute{hint}")));
-        }
-        Ok(())
-    }
-
     /// `~/x` with no home folder set (`env -i`, a service without one): an error, not a folder
     /// named `~` next to the file (18.1).
     fn no_home(&self, what: &str, text: &str) -> Result<(), ConfigError> {
@@ -431,7 +417,6 @@ impl File {
             return Ok(absolute_clean(&home));
         }
         self.no_home(what, &text)?;
-        self.not_drive_relative(what, &text)?;
         // `../venvs/.venv` shown and used without the `..` (doctor prints it).
         Ok(absolute_clean(&self.base.join(text)))
     }
@@ -486,9 +471,6 @@ impl File {
             let p = Path::new(a.as_str());
             let path_like = a.contains(['/', '\\']);
             let candidate = !a.starts_with('-') && !a.contains('{') && !p.has_root();
-            if i == 0 || (path_like && candidate) {
-                self.not_drive_relative(what, a)?;
-            }
             let dotted = ["./", "../", ".\\", "..\\"].iter().any(|d| a.starts_with(d));
             let join = if i == 0 {
                 path_like && p.is_relative()

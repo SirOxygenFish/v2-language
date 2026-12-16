@@ -556,7 +556,7 @@ fn file_error_hint<T>(verb: &str, path: &str, e: &std::io::Error, hint: Option<S
         let _ = err.hint.set(format!("V2 doesn't expand ~ in paths: write {write}").into());
     } else if let Some(var) = crate::config::unexpanded(path).filter(|_| !p.exists()) {
         let name = var.trim_matches(['%', '$', '{', '}']).trim_start_matches("env:");
-        let _ = err.hint.set(format!("V2 doesn't expand {var} in paths: write getenv(\"{}\") in its place", home_var(name)).into());
+        let _ = err.hint.set(format!("V2 doesn't expand {var} in paths: write getenv(\"{}\") in its place", name).into());
     } else if let Some(d) = no_folder.filter(|_| verb == "write") {
         let mut folder = String::new();
         super::value::quoted(&d.to_string_lossy(), &mut folder);
@@ -646,12 +646,6 @@ fn read_only_hint(verb: &str, path: &str, e: &std::io::Error) -> Option<String> 
     }
 }
 
-/// The variable to name for `$HOME` in a path: on Windows, where `HOME` isn't set (PowerShell's
-/// `$HOME` is its own, cmd has none), `USERPROFILE`, as for `~` (5.10).
-fn home_var(name: &str) -> &str {
-    name
-}
-
 /// A path whose first part a shell would have expanded (`~`, `~root`, `$HOME`, `%USERPROFILE%`):
 /// V2 takes paths as written, so `make_dir("~/out")` would quietly make a folder named `~` here,
 /// and a later `rm -rf ~` would take the home folder. Refused with what to write; `./~` is a
@@ -675,7 +669,7 @@ fn shell_shorthand(verb: &str, path: &str) -> Exec<()> {
         format!("the path of {user}'s home folder (what {first} is in a shell)")
     } else if crate::config::unexpanded(first) == Some(first) {
         let name = first.trim_matches(['%', '$', '{', '}']).trim_start_matches("env:");
-        format!("getenv(\"{}\") in its place", home_var(name))
+        format!("getenv(\"{}\") in its place", name)
     } else {
         return Ok(());
     };
@@ -779,13 +773,8 @@ fn unmarked_hint(file: &std::path::Path, shown: &str, bare: bool) -> Option<Stri
 /// How a block reads a file in an old Windows code page: the one of the Windows that saved it,
 /// this Windows' own first (`GetACP`: cp1254 on a Turkish one), then the common others, and
 /// euc-jp, Linux's older Japanese (5.10).
-fn code_page_way() -> String {
-    let here = "cp1252".to_string();
-    // Said only where it isn't the usual one, so the hint reads the same on most machines.
-    let own = if here != "cp1252" { format!(" (this Windows saves {here})") } else { String::new() };
-    format!(
-        "the code page of the Windows that saved it, as in @py(path) {{ open(path, encoding=\"{here}\").read() }}{own}: cp1252 for Western European text, cp1250 Central European, cp1251 Cyrillic, cp1253 Greek, cp1254 Turkish, cp1255 Hebrew, cp1256 Arabic, gbk Chinese, cp932 or euc-jp Japanese"
-    )
+fn code_page_way() -> &'static str {
+    "the code page of the Windows that saved it, as in @py(path) { open(path, encoding=\"cp1252\").read() }: cp1252 for Western European text, cp1250 Central European, cp1251 Cyrillic, cp1253 Greek, cp1254 Turkish, cp1255 Hebrew, cp1256 Arabic, gbk Chinese, cp932 or euc-jp Japanese"
 }
 
 /// What text that isn't UTF-8 probably is (5.10). `start`: `bytes` begin a file or stream, where

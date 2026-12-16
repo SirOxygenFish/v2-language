@@ -19,8 +19,6 @@ pub const PROBE_LIMIT: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug, Default)]
 pub struct Lookup {
     pub path: Option<OsString>,
-    /// `%LOCALAPPDATA%\Microsoft\WindowsApps`: hits there are App Execution Aliases (7.6).
-    pub windows_apps: Option<PathBuf>,
     /// The base of a name with a separator (18.1: already absolute when it came from config).
     pub cwd: PathBuf,
     /// macOS: `xcrun` shims that open an install dialog when the Command Line Tools are
@@ -33,23 +31,12 @@ pub struct Lookup {
 
 impl Lookup {
     pub fn from_env() -> Lookup {
-        let windows_apps = None;
         Lookup {
             path: std::env::var_os("PATH"),
-            windows_apps,
             cwd: std::env::current_dir().unwrap_or_default(),
             xcrun_shims: Vec::new(),
             startup: ["py", "js", "lua"].into_iter().flat_map(crate::engines::spec::startup_variables).collect(),
         }
-    }
-
-    /// In `windows_apps`, or in any folder named `Microsoft\WindowsApps` (another user's, or
-    /// with `LOCALAPPDATA` moved): Windows keeps App Execution Aliases there (7.6).
-    fn is_alias(&self, path: &Path) -> bool {
-        let Some(apps) = &self.windows_apps else { return false };
-        let (p, a) = (path.to_string_lossy().to_lowercase(), apps.to_string_lossy().to_lowercase());
-        let named = |p: &Path| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("WindowsApps")) && p.parent().and_then(Path::file_name).is_some_and(|n| n.eq_ignore_ascii_case("Microsoft"));
-        (p.starts_with(&a) && p[a.len()..].starts_with(['\\', '/'])) || path.parent().is_some_and(named)
     }
 
 }
@@ -171,9 +158,6 @@ impl Judged {
     }
 }
 
-/// The skip reason of the Store's fake `python.exe` (7.6): the one skip the cache remembers (7.7).
-const PLACEHOLDER: &str = "Microsoft Store placeholder";
-
 /// What to write instead of a folder where the program goes (7.8): a virtual environment's
 /// `[python] venv`, else the program in the folder, when there is one.
 fn folder_hint(who: &str, id: &str, dir: &Path) -> String {
@@ -204,16 +188,12 @@ fn slashed(p: &Path) -> String {
 /// is installed, so the engine is missing, not broken (7.8).
 const NO_RUNTIME: &str = "a py launcher with no Python installed";
 
-fn judge(spec: &EngineSpec, alias: bool, outcome: &ProbeOutcome, limit: Option<Duration>) -> Judged {
+fn judge(spec: &EngineSpec, outcome: &ProbeOutcome, limit: Option<Duration>) -> Judged {
     match outcome {
         ProbeOutcome::SpawnFailed(msg) => Judged::Skipped(msg.clone()),
         ProbeOutcome::TimedOut => Judged::Skipped(format!("version probe timed out ({} s)", limit.unwrap_or(PROBE_LIMIT).as_secs_f64())),
         ProbeOutcome::Killed(sig) => Judged::Skipped(format!("version probe failed ({})", ExitInfo { code: None, signal: Some(*sig) }.describe())),
         ProbeOutcome::Exited { code, output } => {
-            // The placeholder prints "Python was not found" and exits 9009 (7.6).
-            if alias && (*code == Some(9009) || output.contains("Python was not found")) {
-                return Judged::Skipped(PLACEHOLDER.into());
-            }
             // What the launcher says once Python is uninstalled.
             if *code != Some(0) && output.contains("No suitable Python runtime found") {
                 return Judged::Skipped(NO_RUNTIME.into());
@@ -299,34 +279,24 @@ impl ProbeCache {
         ProbeCache::open(None, CacheMode::Off)
     }
 
-    /// A cached usable version, or the Store placeholder. A stale version is caught by `hello`'s
-    /// version check (8.4); a placeholder's key changes with its alias file.
+    /// A cached usable version. A stale one is caught by `hello`'s version check (8.4).
     fn get(&self, key: &str) -> Option<Judged> {
         if self.mode != CacheMode::ReadWrite {
             return None;
         }
         let e = self.entries.get(key)?;
-        if e.get("placeholder").and_then(Json::as_bool) == Some(true) {
-            return Some(Judged::Skipped(PLACEHOLDER.into()));
-        }
         if e.get("ok").and_then(Json::as_bool) != Some(true) {
             return None;
         }
         e.get("version").and_then(Json::as_str).and_then(Version::parse).map(Judged::Usable)
     }
 
-    /// The cache holds usable entries and the Store placeholder (7.7): any other skipped hit is
+    /// The cache holds usable entries (7.7): a skipped hit is
     /// probed again by every run, because a version-manager shim (pyenv, asdf, volta) runs another
     /// interpreter in another project, and a timeout may have been passing. A skip drops an entry
     /// doctor re-probed.
     fn put(&mut self, key: String, path: &Path, j: &Judged, output: &str) {
         if self.mode == CacheMode::Off {
-            return;
-        }
-        if matches!(j, Judged::Skipped(reason) if reason == PLACEHOLDER) {
-            let entry = json!({"path": path.to_string_lossy(), "placeholder": true});
-            self.entries.insert(key.clone(), entry.clone());
-            self.changed.push((key, Some(entry)));
             return;
         }
         let Judged::Usable(version) = j else {
@@ -991,7 +961,7 @@ impl Resolver<'_> {
             full.extend(args.iter().map(|a| OsString::from(&**a)));
         }
         let outcome = self.prober.probe(&full, &Self::env(spec), limit);
-        let judged = judge(spec, self.lookup.is_alias(path), &outcome, limit);
+        let judged = judge(spec, &outcome, limit);
         if let Some(key) = key {
             let output = match &outcome {
                 ProbeOutcome::Exited { output, .. } => output.as_str(),
@@ -1043,28 +1013,6 @@ impl Resolver<'_> {
                     format!("; a probe waits at least {} s: raise [engines.{}] startup_timeout above that if the program is only slow", PROBE_LIMIT.as_secs(), spec.id)
                 } else if reason.starts_with("version probe timed out") {
                     format!("; raise [engines.{}] startup_timeout if it is only slow", spec.id)
-                } else if reason == PLACEHOLDER {
-                    // `V2_ENGINE_PY=python3`, a Linux habit, where Windows' Python is `python`:
-                    // the one the search finds, named the way this one was (7.6). By its name
-                    // only when that name finds it: a WindowsApps folder first on PATH has a
-                    // placeholder for `python` too (and the configured name found one), so
-                    // otherwise by its path.
-                    match matches!(origin, Origin::Config(_)).then(|| self.search(spec).ok()).flatten() {
-                        Some(found) => {
-                            let program = PathBuf::from(&found.argv[0]);
-                            let stem = program.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| first_program(s, self.lookup).as_ref() == Some(&program));
-                            let name = stem.unwrap_or_else(|| program.display().to_string());
-                            let named = match from {
-                                ConfigSource::Env(var) => format!("{var}={name}"),
-                                ConfigSource::Project(_) => {
-                                    let words: Vec<String> = std::iter::once(name).chain(found.argv[1..].iter().map(|a| a.to_string_lossy().into_owned())).map(|w| crate::config::toml_string(&w)).collect();
-                                    format!("[engines.{}] command = [{}]", spec.id, words.join(", "))
-                                }
-                            };
-                            format!("; {} is installed as {}: name that one, as in {named}", spec.language, program.display())
-                        }
-                        None => format!("; install {} and name its full path, or leave command out: {}", spec.language, install_hint(&spec.id)),
-                    }
                 } else if let Some(fix) = library_fix(&spec.id, &path, reason) {
                     format!("\nfix: {fix}")
                 } else if let Some(fix) = probe_fix(&spec.id, &[(path.clone(), reason.to_string())], &self.lookup.startup) {
@@ -1394,7 +1342,7 @@ impl Resolver<'_> {
                         skipped.push((hit, reason));
                     }
                     Judged::Skipped(reason) => {
-                        failed |= reason != PLACEHOLDER && reason != NO_RUNTIME;
+                        failed |= reason != NO_RUNTIME;
                         skipped.push((hit, reason));
                     }
                 }
@@ -1688,10 +1636,9 @@ mod tests {
         Fake { answer: Box::new(answer), calls: Rc::new(Cell::new(0)), argvs: Rc::new(RefCell::new(Vec::new())), limits: Rc::default() }
     }
 
-    fn lookup(dirs: &[&Path], apps: Option<&Path>) -> Lookup {
+    fn lookup(dirs: &[&Path]) -> Lookup {
         Lookup {
             path: Some(std::env::join_paths(dirs).unwrap()),
-            windows_apps: apps.map(Path::to_path_buf),
             cwd: std::env::temp_dir(),
             xcrun_shims: Vec::new(),
             startup: Vec::new(),
@@ -1710,30 +1657,6 @@ mod tests {
         ConfigSource::Project(PathBuf::from("C:/proj/v2.toml"))
     }
 
-    #[test]
-    fn r41_store_placeholder_skipped_next_used() {
-        let root = temp("r41a");
-        let (apps, real) = (root.join("WindowsApps"), root.join("Python312"));
-        std::fs::create_dir_all(&apps).unwrap();
-        std::fs::create_dir_all(&real).unwrap();
-        let alias = exe(&apps, "python3");
-        let python = exe(&real, "python");
-        let apps2 = apps.clone();
-        let p = fake(move |prog| {
-            if prog.starts_with(&apps2) {
-                ProbeOutcome::Exited { code: Some(9009), output: "Python was not found; run without arguments to install from the Microsoft Store".into() }
-            } else {
-                says("Python 3.12.1")
-            }
-        });
-        let l = lookup(&[&apps, &real], Some(&apps));
-        let e = resolve_with(&Config::default(), &l, &p, &mut ProbeCache::off(), "py").expect("the real python");
-        assert_eq!(e.argv, [python.into_os_string()]);
-        assert_eq!(e.version, Some(Version(3, 12, 1)));
-        assert_eq!(e.origin, Origin::Path);
-        assert_eq!(e.skipped, [(alias, "Microsoft Store placeholder".to_string())]);
-    }
-
     #[cfg(unix)]
     #[test]
     fn a_venv_whose_python_is_gone_says_so() {
@@ -1744,7 +1667,7 @@ mod tests {
         std::fs::write(d.join(".venv").join("pyvenv.cfg"), "home = /nonexistent\n").unwrap();
         std::os::unix::fs::symlink("/nonexistent/python3.99", bin.join("python")).unwrap();
         let cfg = Config { python_venv: Some(Sourced { value: d.join(".venv"), from: project_source() }), ..Config::default() };
-        let nf = resolve_with(&cfg, &lookup(&[], None), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&cfg, &lookup(&[]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
         // Round 22 (0): no python3 on PATH, and its Python gone: the one the user wants.
         let want = format!(
             "[python] venv '{}' has a python that links to /nonexistent/python3.99, which isn't there (was Python upgraded?): make the venv again with the Python you want, its python3 -m venv --clear {}, and install its packages again",
@@ -1782,7 +1705,7 @@ mod tests {
         let cfg_text = format!("home = {}\nversion = 3.13.18\n", base.display());
         let (venv, python) = fake_venv(&d, ".venv", &cfg_text);
         let p = fake(|_| says("Python 3.11.18"));
-        let nf = resolve_with(&venv_config(&venv), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&venv_config(&venv), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         let made = |who: String| {
             format!(
                 "{who} was made with Python 3.13 (its pyvenv.cfg says so), but its python now runs 3.11 (was Python upgraded?): make the venv again, {} -m venv --clear {}, and install its packages again",
@@ -1793,22 +1716,22 @@ mod tests {
         assert_eq!(nf.message, made(format!("[python] venv '{}'", venv.display())));
         assert_eq!((nf.status, nf.command.clone(), nf.from.as_deref()), (Status::Broken, Some(python.display().to_string()), Some("venv")));
         // Another patch release is the same Python.
-        let e = resolve_with(&venv_config(&venv), &lookup(&[], None), &fake(|_| says("Python 3.13.2")), &mut ProbeCache::off(), "py").unwrap();
+        let e = resolve_with(&venv_config(&venv), &lookup(&[]), &fake(|_| says("Python 3.13.2")), &mut ProbeCache::off(), "py").unwrap();
         assert_eq!(e.origin, Origin::Venv);
         // version_info (uv's, virtualenv's 3.11.18.final.0) is read before version; none: used.
         for cfg in ["version_info = 3.11.18.final.0\nversion = 3.13.18\n", "home = /usr/bin\n"] {
             std::fs::write(venv.join("pyvenv.cfg"), cfg).unwrap();
-            assert!(resolve_with(&venv_config(&venv), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").is_ok(), "{cfg}");
+            assert!(resolve_with(&venv_config(&venv), &lookup(&[]), &p, &mut ProbeCache::off(), "py").is_ok(), "{cfg}");
         }
         // The same venv found on PATH (an activated one): named by its folder, FROM PATH.
         std::fs::write(venv.join("pyvenv.cfg"), &cfg_text).unwrap();
         let bin = python.parent().unwrap();
-        let nf = resolve_with(&Config::default(), &lookup(&[bin], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&Config::default(), &lookup(&[bin]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.message, made(format!("the venv {} on PATH", venv.display())));
         assert_eq!((nf.status, nf.command, nf.from.as_deref()), (Status::Broken, Some(python.display().to_string()), Some("PATH")));
         // A node in a venv's bin (a pip package's) has no say.
         exe(bin, "node");
-        assert!(resolve_with(&Config::default(), &lookup(&[bin], None), &fake(|_| says("v24.11.1")), &mut ProbeCache::off(), "js").is_ok());
+        assert!(resolve_with(&Config::default(), &lookup(&[bin]), &fake(|_| says("v24.11.1")), &mut ProbeCache::off(), "js").is_ok());
     }
 
     #[test]
@@ -1818,22 +1741,22 @@ mod tests {
         let d = temp("uvvenv");
         let (venv, _) = fake_venv(&d, ".venv", "uv = 0.13.8\nversion_info = 3.13.18\n");
         let p = fake(|_| says("Python 3.11.18"));
-        let nf = resolve_with(&venv_config(&venv), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&venv_config(&venv), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with(&format!("(was Python upgraded?): make the venv again, uv venv --clear {}, and install its packages again", venv.display())), "{}", nf.message);
         // A uv project's .venv (a pyproject.toml and uv.lock beside it): uv sync there.
         std::fs::write(d.join("pyproject.toml"), "").unwrap();
         std::fs::write(d.join("uv.lock"), "").unwrap();
         let sync = format!("make the venv again and install its packages: run uv sync in {}", d.display());
-        let nf = resolve_with(&venv_config(&venv), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&venv_config(&venv), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with(&format!("(was Python upgraded?): {sync}")), "{}", nf.message);
         // A python that doesn't run, the same way.
         let gone = fake(|_| ProbeOutcome::Exited { code: Some(103), output: "No Python at 'C:\\uv\\python.exe'".into() });
-        let nf = resolve_with(&venv_config(&venv), &lookup(&[], None), &gone, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&venv_config(&venv), &lookup(&[]), &gone, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with(&format!("; {sync}")), "{}", nf.message);
         assert_eq!(nf.from.as_deref(), Some("venv"));
         // Another folder name than .venv: uv sync wouldn't make that one.
         let (other, _) = fake_venv(&d, "env2", "uv = 0.13.8\n");
-        assert_eq!(remake_venv(&other, &lookup(&[], None)), format!("make the venv again, uv venv --clear {}, and install its packages again", other.display()));
+        assert_eq!(remake_venv(&other, &lookup(&[])), format!("make the venv again, uv venv --clear {}, and install its packages again", other.display()));
     }
 
     #[cfg(unix)]
@@ -1850,11 +1773,11 @@ mod tests {
         std::os::unix::fs::symlink(gone, bin.join("python")).unwrap();
         std::os::unix::fs::symlink("python", bin.join("python3")).unwrap();
         let again = format!("make the venv again, uv venv --clear {}, and install its packages again", venv.display());
-        let nf = resolve_with(&venv_config(&venv), &lookup(&[], None), &fake(|_| says("Python 3.13.1")), &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&venv_config(&venv), &lookup(&[]), &fake(|_| says("Python 3.13.1")), &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.message, format!("[python] venv '{}' has a python that links to {gone}, which isn't there (was Python upgraded?): {again}", venv.display()));
         // Activated (VIRTUAL_ENV), the search passes it over: doctor and the hint say so.
         assert_eq!(
-            activated_venv_problem(&venv, &[], &lookup(&[], None)),
+            activated_venv_problem(&venv, &[], &lookup(&[])),
             Some(format!("the activated venv {} (VIRTUAL_ENV) has a python that links to {gone}, which isn't there (was Python upgraded?), so V2 can't use it: {again}", venv.display()))
         );
     }
@@ -1864,7 +1787,7 @@ mod tests {
         // Round 19 (L4): VIRTUAL_ENV names a venv whose python is missing (or the venv itself).
         let d = temp("activated");
         let (venv, python) = fake_venv(&d, ".venv", "home = x\n");
-        let none = lookup(&[], None);
+        let none = lookup(&[]);
         assert_eq!(activated_venv_problem(&venv, &[], &none), None, "its python is there");
         std::fs::remove_file(&python).unwrap();
         let (py, exe_name, want) = ("python3", "python3", "bin/python");
@@ -1872,7 +1795,7 @@ mod tests {
         let tools = d.join("tools");
         std::fs::create_dir_all(&tools).unwrap();
         exe(&tools, py);
-        let with_py = lookup(&[&tools], None);
+        let with_py = lookup(&[&tools]);
         let who = format!("the activated venv {} (VIRTUAL_ENV)", venv.display());
         assert_eq!(
             activated_venv_problem(&venv, &[], &with_py),
@@ -1903,13 +1826,13 @@ mod tests {
         let said = "No Python at '\"C:\\nonexistent\\Python311\\python.exe'";
         let venv2 = venv.clone();
         let p = fake(move |prog| if prog.starts_with(&venv2) { ProbeOutcome::Exited { code: Some(103), output: format!("{said}\n") } } else { says("Python 3.12.1") });
-        let e = resolve_with(&Config::default(), &lookup(&[python.parent().unwrap(), &other], None), &p, &mut ProbeCache::off(), "py").unwrap();
+        let e = resolve_with(&Config::default(), &lookup(&[python.parent().unwrap(), &other]), &p, &mut ProbeCache::off(), "py").unwrap();
         assert_eq!((e.origin.clone(), e.argv.clone()), (Origin::Path, vec![found.into_os_string()]));
         assert_eq!(e.skipped, [(python.clone(), format!("version probe failed (exit code 103): {said}"))]);
         let exe_name = "python3";
         let again = format!("make the venv again with the Python you want, its {exe_name} -m venv --clear {}, and install its packages again", venv.display());
         let who = format!("the activated venv {} (VIRTUAL_ENV)", venv.display());
-        let l = lookup(&[], None);
+        let l = lookup(&[]);
         // Round 22 (0): on Windows, its home names the Python that isn't there any more.
         let doesnt_run = |said: &str| format!("{who} has a python that doesn't run ({said}), so V2 can't use it: {again}");
         assert_eq!(activated_venv_problem(&venv, &e.skipped, &l), Some(doesnt_run(said)));
@@ -1940,7 +1863,7 @@ mod tests {
         let p = fake(|_| says("Python 3.11.6"));
         let run = || {
             let mut cache = ProbeCache::open(Some(&home), CacheMode::ReadWrite);
-            resolve_with(&venv_config(&venv), &lookup(&[], None), &p, &mut cache, "py").unwrap();
+            resolve_with(&venv_config(&venv), &lookup(&[]), &p, &mut cache, "py").unwrap();
             cache.save();
             p.calls.get()
         };
@@ -1969,121 +1892,11 @@ mod tests {
     fn an_unset_path_is_named() {
         // 7.8: `env -i v2 x.v2` has no PATH to search, and the message says so.
         let p = fake(|_| says("Python 3.12.1"));
-        let nf = resolve_with(&Config::default(), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&Config::default(), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.contains(" on PATH, which isn't set\n"), "{}", nf.message);
         // Round 16: no install line for what may be installed, but how to point V2 at it.
         assert!(!nf.message.contains("install:"), "{}", nf.message);
         assert!(nf.message.ends_with("fix: set PATH, or name the program with V2_ENGINE_PY or in v2.toml, [engines.py] command"), "{}", nf.message);
-    }
-
-    #[test]
-    fn r41_a_placeholder_outside_localappdata_is_still_one() {
-        // 7.6: a Microsoft\WindowsApps folder that isn't LOCALAPPDATA's (moved, or another
-        // user's) holds aliases too, so with only placeholders py is missing, not broken (7.8).
-        let root = temp("r41moved");
-        let apps = root.join("Microsoft").join("WindowsApps");
-        std::fs::create_dir_all(&apps).unwrap();
-        let alias = exe(&apps, "python3");
-        let p = fake(|_| ProbeOutcome::Exited { code: Some(9009), output: "Python was not found; run without arguments to install from the Microsoft Store".into() });
-        let l = lookup(&[&apps], Some(&root.join("elsewhere").join("WindowsApps")));
-        let nf = resolve_with(&Config::default(), &l, &p, &mut ProbeCache::off(), "py").expect_err("no Python");
-        assert_eq!(nf.status, Status::Missing, "{}", nf.message);
-        assert!(nf.skipped.contains(&(alias, "Microsoft Store placeholder".to_string())), "{:?}", nf.skipped);
-    }
-
-    #[test]
-    fn r67_the_placeholder_is_probed_once() {
-        let home = temp("r67home");
-        let root = temp("r67");
-        let (apps, real) = (root.join("WindowsApps"), root.join("Python312"));
-        std::fs::create_dir_all(&apps).unwrap();
-        std::fs::create_dir_all(&real).unwrap();
-        let alias = exe(&apps, "python3");
-        exe(&real, "python");
-        let apps2 = apps.clone();
-        let p = fake(move |prog| {
-            if prog.starts_with(&apps2) {
-                ProbeOutcome::Exited { code: Some(9009), output: "Python was not found".into() }
-            } else {
-                says("Python 3.12.1")
-            }
-        });
-        let l = lookup(&[&apps, &real], Some(&apps));
-        let cfg = Config::default();
-        for _ in 0..2 {
-            let mut c = ProbeCache::open(Some(&home), CacheMode::ReadWrite);
-            let e = resolve_with(&cfg, &l, &p, &mut c, "py").expect("the real python");
-            assert_eq!(e.skipped, [(alias.clone(), "Microsoft Store placeholder".to_string())]);
-            c.save();
-        }
-        assert_eq!(p.calls.get(), 2, "the placeholder and python, once each, across two runs");
-        // doctor probes afresh.
-        let mut c = ProbeCache::open(Some(&home), CacheMode::Refresh);
-        resolve_with(&cfg, &l, &p, &mut c, "py").expect("the real python");
-        assert_eq!(p.calls.get(), 4);
-        // Other skips are never remembered (7.7).
-        let bin = temp("r67other");
-        let other = exe(&bin, "python");
-        let broken = fake(|_| ProbeOutcome::Exited { code: Some(1), output: String::new() });
-        let l = lookup(&[&bin], None);
-        for _ in 0..2 {
-            let mut c = ProbeCache::open(Some(&home), CacheMode::ReadWrite);
-            assert!(resolve_with(&cfg, &l, &broken, &mut c, "py").is_err());
-            c.save();
-        }
-        assert_eq!(broken.calls.get(), 2, "{}", other.display());
-    }
-
-    #[test]
-    fn r67_a_real_alias_is_never_cached_as_a_placeholder() {
-        // R67's last part: an alias that runs a real Python is cached as usable, one that fails
-        // another way isn't cached, and a cached placeholder whose alias file changed (the Store
-        // app was installed) is probed again and used.
-        let apps = temp("r67alias").join("WindowsApps");
-        std::fs::create_dir_all(&apps).unwrap();
-        let alias = exe(&apps, "python3");
-        let l = lookup(&[&apps], Some(&apps));
-        let cfg = Config::default();
-        let runs = |home: &Path, p: &Fake| {
-            (0..2)
-                .map(|_| {
-                    let mut c = ProbeCache::open(Some(home), CacheMode::ReadWrite);
-                    let ok = resolve_with(&cfg, &l, p, &mut c, "py").is_ok();
-                    c.save();
-                    ok
-                })
-                .collect::<Vec<_>>()
-        };
-        let home = temp("r67alias-real");
-        let real = fake(|_| says("Python 3.12.1"));
-        assert_eq!(runs(&home, &real), [true, true]);
-        assert_eq!(real.calls.get(), 1, "the second run is served from the cache");
-        let saved: Json = serde_json::from_slice(&std::fs::read(home.join(".v2/cache/toolchains.json")).unwrap()).unwrap();
-        let entry = saved["entries"].as_object().unwrap().values().next().unwrap();
-        assert_eq!((&entry["ok"], &entry["version"], entry.get("placeholder")), (&Json::Bool(true), &Json::from("3.12.1"), None), "{saved}");
-        let broken = fake(|_| ProbeOutcome::Exited { code: Some(1), output: String::new() });
-        assert_eq!(runs(&temp("r67alias-broken"), &broken), [false, false]);
-        assert_eq!(broken.calls.get(), 2, "a failure other than 9009 is never remembered");
-        let home = temp("r67alias-installed");
-        let placeholder = fake(|_| ProbeOutcome::Exited { code: Some(9009), output: "Python was not found".into() });
-        assert_eq!(runs(&home, &placeholder), [false, false]);
-        assert_eq!(placeholder.calls.get(), 1);
-        std::fs::write(&alias, b"installed").unwrap();
-        assert_eq!(runs(&home, &real), [true, true]);
-        assert_eq!(real.calls.get(), 2, "the changed alias is probed again, once");
-    }
-
-    #[test]
-    fn r41_store_alias_with_real_python_kept() {
-        let root = temp("r41b");
-        let apps = root.join("WindowsApps");
-        std::fs::create_dir_all(&apps).unwrap();
-        let alias = exe(&apps, "python3");
-        let p = fake(|_| says("Python 3.12.1"));
-        let l = lookup(&[&apps], Some(&apps));
-        let e = resolve_with(&Config::default(), &l, &p, &mut ProbeCache::off(), "py").expect("the alias");
-        assert_eq!(e.argv, [alias.into_os_string()]);
-        assert!(e.skipped.is_empty());
     }
 
     #[test]
@@ -2095,7 +1908,7 @@ mod tests {
         let abs = temp("relabs");
         let good = exe(&abs, "node");
         let path = std::env::join_paths([PathBuf::new(), PathBuf::from("."), rel.clone(), abs.clone()]).unwrap();
-        let l = Lookup { path: Some(path), windows_apps: None, cwd: std::env::current_dir().unwrap(), xcrun_shims: Vec::new(), startup: Vec::new() };
+        let l = Lookup { path: Some(path), cwd: std::env::current_dir().unwrap(), xcrun_shims: Vec::new(), startup: Vec::new() };
         assert_eq!(find_program("node", &l), [good]);
         let _ = std::fs::remove_dir_all(&rel);
     }
@@ -2105,7 +1918,7 @@ mod tests {
         let (a, b) = (temp("first-a"), temp("first-b"));
         let (first, second) = (exe(&a, "tool"), exe(&b, "tool"));
         let path = std::env::join_paths([a, b]).unwrap();
-        let l = Lookup { path: Some(path), windows_apps: None, cwd: std::env::current_dir().unwrap(), xcrun_shims: Vec::new(), startup: Vec::new() };
+        let l = Lookup { path: Some(path), cwd: std::env::current_dir().unwrap(), xcrun_shims: Vec::new(), startup: Vec::new() };
         assert_eq!(find_program("tool", &l), [first.clone(), second]);
         assert_eq!(first_program("tool", &l), Some(first));
         assert_eq!(first_program("no-such-tool", &l), None);
@@ -2117,7 +1930,7 @@ mod tests {
     fn requires_x_ok() {
         let d = temp("xok");
         std::fs::write(d.join("node"), b"").unwrap();
-        let l = lookup(&[&d], None);
+        let l = lookup(&[&d]);
         assert!(find_program("node", &l).is_empty());
         let good = exe(&d, "node");
         assert_eq!(find_program("node", &l), [good]);
@@ -2134,14 +1947,14 @@ mod tests {
         let venv_python = exe(&venv, "python");
         exe(&other, "python3");
         let p = fake(|_| says("Python 3.12.1"));
-        let e = resolve_with(&Config::default(), &lookup(&[&venv, &other], None), &p, &mut ProbeCache::off(), "py").unwrap();
+        let e = resolve_with(&Config::default(), &lookup(&[&venv, &other]), &p, &mut ProbeCache::off(), "py").unwrap();
         assert_eq!(e.argv, [venv_python.into_os_string()]);
         // In one folder the names keep their order: python3 first.
         let both = root.join("both");
         std::fs::create_dir_all(&both).unwrap();
         let both3 = exe(&both, "python3");
         exe(&both, "python");
-        let e = resolve_with(&Config::default(), &lookup(&[&both], None), &p, &mut ProbeCache::off(), "py").unwrap();
+        let e = resolve_with(&Config::default(), &lookup(&[&both]), &p, &mut ProbeCache::off(), "py").unwrap();
         assert_eq!(e.argv, [both3.into_os_string()]);
     }
 
@@ -2159,7 +1972,7 @@ mod tests {
             link
         };
         let p = fake(|_| says("v18.19.1"));
-        let nf = resolve_with(&Config::default(), &lookup(&[&real, &other], None), &p, &mut ProbeCache::off(), "js").unwrap_err();
+        let nf = resolve_with(&Config::default(), &lookup(&[&real, &other]), &p, &mut ProbeCache::off(), "js").unwrap_err();
         assert_eq!(nf.skipped.len(), 1, "{:?}", nf.skipped);
         assert_eq!(nf.skipped[0].0, real.join("node"));
         assert_eq!(p.calls.get(), 1);
@@ -2175,14 +1988,14 @@ mod tests {
         let new = exe(&b, "python3");
         let a2 = a.clone();
         let p = fake(move |prog| says(if prog.starts_with(&a2) { "Python 3.6.8" } else { "Python 3.11.6" }));
-        let l = lookup(&[&a, &b], None);
+        let l = lookup(&[&a, &b]);
         let e = resolve_with(&Config::default(), &l, &p, &mut ProbeCache::off(), "py").unwrap();
         assert_eq!(e.argv, [new.into_os_string()]);
         assert_eq!(e.skipped, [(old.clone(), "too old: 3.6.8 < 3.10".to_string())]);
         // Only old ones: status Old with the newest version.
         exe(&a, "python");
         let p = fake(|prog| says(if prog.to_string_lossy().contains("python3") { "Python 3.7.9" } else { "Python 3.6.8" }));
-        let nf = resolve_with(&Config::default(), &lookup(&[&a], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&Config::default(), &lookup(&[&a]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.status, Status::Old(Version(3, 7, 9)));
         // The first line says what was found and what V2 needs, not "not found" (7.8).
         assert!(nf.message.starts_with("engine 'py' (Python) is too old: found 3.7.9, V2 needs 3.10+\ntried: "), "{}", nf.message);
@@ -2205,7 +2018,7 @@ mod tests {
             (says("node, but no version"), "no Node.js version in its --version output (it printed: node, but no version)"),
         ] {
             let p = fake(move |_| outcome.clone());
-            let nf = resolve_with(&Config::default(), &lookup(&[&d], None), &p, &mut ProbeCache::off(), "js").unwrap_err();
+            let nf = resolve_with(&Config::default(), &lookup(&[&d]), &p, &mut ProbeCache::off(), "js").unwrap_err();
             // Installed but not running is broken, not missing (7.8).
             assert_eq!(nf.status, Status::Broken);
             assert!(nf.message.starts_with("engine 'js' (JavaScript) was found but doesn't run (see why below)\n"), "{}", nf.message);
@@ -2223,12 +2036,12 @@ mod tests {
         let bad = ProbeOutcome::Exited { code: Some(9), output: "node: --bogus-flag is not allowed in NODE_OPTIONS\n".into() };
         let p = fake(move |_| bad.clone());
         let set = vec![("NODE_OPTIONS", "--bogus-flag".to_string()), ("PYTHONHOME", "/nope".to_string())];
-        let l = Lookup { startup: set.clone(), ..lookup(&[&d], None) };
+        let l = Lookup { startup: set.clone(), ..lookup(&[&d]) };
         let fix = "\nfix: node didn't start: NODE_OPTIONS is set (--bogus-flag), which it reads as it starts: unset it or fix it\ninstall: ";
         let nf = resolve_with(&Config::default(), &l, &p, &mut ProbeCache::off(), "js").unwrap_err();
         assert!(nf.message.contains(fix), "{}", nf.message);
         // Unset, or another kind of failure: the install advice alone.
-        let nf = resolve_with(&Config::default(), &lookup(&[&d], None), &p, &mut ProbeCache::off(), "js").unwrap_err();
+        let nf = resolve_with(&Config::default(), &lookup(&[&d]), &p, &mut ProbeCache::off(), "js").unwrap_err();
         assert!(!nf.message.contains("fix:"), "{}", nf.message);
         let slow = fake(|_| ProbeOutcome::TimedOut);
         assert!(!resolve_with(&Config::default(), &l, &slow, &mut ProbeCache::off(), "js").unwrap_err().message.contains("fix:"));
@@ -2344,7 +2157,7 @@ mod tests {
         // unusable at 10 s; what auto-detection finds still is.
         let d = temp("slowstart");
         let node = exe(&d, "node");
-        let l = lookup(&[&d], None);
+        let l = lookup(&[&d]);
         let mut cfg = with_command("js", &[&node.to_string_lossy()], project_source());
         cfg.engines.get_mut("js").unwrap().startup_timeout = Some(Sourced { value: 60.0, from: project_source() });
         let p = fake(|_| says("v24.11.1"));
@@ -2383,7 +2196,7 @@ mod tests {
         let mut first = ProbeCache::open(Some(&home), CacheMode::ReadWrite);
         let mut second = ProbeCache::open(Some(&home), CacheMode::ReadWrite);
         for (cache, exe) in [(&mut first, &a), (&mut second, &b)] {
-            let mut r = Resolver { cfg: &Config::default(), lookup: &lookup(&[], None), prober: &p, cache };
+            let mut r = Resolver { cfg: &Config::default(), lookup: &lookup(&[]), prober: &p, cache };
             assert!(matches!(r.probe(&spec, &[exe.clone().into_os_string()], exe, Some(PROBE_LIMIT)), Judged::Usable(_)));
         }
         first.save();
@@ -2400,19 +2213,19 @@ mod tests {
         let d = temp("runeng");
         let ruby = exe(&d, "ruby");
         let p = fake(|_| says("ruby 3.3.0 (2023-12-25 revision 5124f9ac75) [x86_64-linux]"));
-        let e = resolve_with(&Config::default(), &lookup(&[&d], None), &p, &mut ProbeCache::off(), "ruby").unwrap();
+        let e = resolve_with(&Config::default(), &lookup(&[&d]), &p, &mut ProbeCache::off(), "ruby").unwrap();
         assert_eq!((e.argv.clone(), e.version), (vec![ruby.clone().into_os_string()], Some(Version(3, 3, 0))));
         assert_eq!(p.argvs.borrow()[0][1..], [OsString::from("--version")]);
         let cfg = with_command("ruby", &["ruby", "-W", "{file}"], project_source());
         let p = fake(|_| says("ruby 3.3.0"));
-        let e = resolve_with(&cfg, &lookup(&[&d], None), &p, &mut ProbeCache::off(), "ruby").unwrap();
+        let e = resolve_with(&cfg, &lookup(&[&d]), &p, &mut ProbeCache::off(), "ruby").unwrap();
         assert_eq!(e.argv, vec![ruby.into_os_string()]);
         assert_eq!(p.argvs.borrow()[0][1..], [OsString::from("--version")]);
         let cfg = with_command("ruby", &["nowhere-ruby", "{file}"], project_source());
-        let nf = resolve_with(&cfg, &lookup(&[&d], None), &p, &mut ProbeCache::off(), "ruby").unwrap_err();
+        let nf = resolve_with(&cfg, &lookup(&[&d]), &p, &mut ProbeCache::off(), "ruby").unwrap_err();
         assert_eq!(nf.status, Status::Broken);
         // Missing on PATH: no install line for a run engine (7.8's rows are the others').
-        let nf = resolve_with(&Config::default(), &lookup(&[&d], None), &p, &mut ProbeCache::off(), "java").unwrap_err();
+        let nf = resolve_with(&Config::default(), &lookup(&[&d]), &p, &mut ProbeCache::off(), "java").unwrap_err();
         assert_eq!(nf.message, "engine 'java' (Java) not found\ntried: java on PATH\nor set [engines.java] command in v2.toml, or V2_ENGINE_JAVA");
     }
 
@@ -2423,68 +2236,17 @@ mod tests {
         let missing = d.join("nowhere").join("python.exe");
         let cfg = with_command("py", &[&missing.to_string_lossy()], project_source());
         let p = fake(|_| says("Python 3.12.1"));
-        let nf = resolve_with(&cfg, &lookup(&[&d], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&cfg, &lookup(&[&d]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.status, Status::Broken);
         assert_eq!(nf.message, format!("engine 'py' command '{}' not found (set by C:/proj/v2.toml)", missing.display()));
         assert_eq!(nf.from.as_deref(), Some("v2.toml"));
         assert_eq!(p.calls.get(), 0, "no fallback to the PATH python");
         // A bare configured name is looked up on PATH; prefix arguments are kept.
         let cfg = with_command("py", &["python3", "-X", "utf8"], ConfigSource::Env("V2_ENGINE_PY".into()));
-        let e = resolve_with(&cfg, &lookup(&[&d], None), &p, &mut ProbeCache::off(), "py").unwrap();
+        let e = resolve_with(&cfg, &lookup(&[&d]), &p, &mut ProbeCache::off(), "py").unwrap();
         assert_eq!(e.argv[1..], [OsString::from("-X"), OsString::from("utf8")]);
         assert_eq!(e.origin.label(), "V2_ENGINE_PY");
         assert_eq!(p.argvs.borrow()[0][1..], [OsString::from("-X"), OsString::from("utf8"), OsString::from("--version")]);
-    }
-
-    #[test]
-    fn a_configured_store_placeholder_names_the_python_on_path() {
-        // 7.8 (round 18): V2_ENGINE_PY=python3 on Windows is the Store's placeholder while Python
-        // is installed as python: the message names that one, the way the command was set.
-        let root = temp("r18ph");
-        let (apps, real) = (root.join("WindowsApps"), root.join("Python311"));
-        std::fs::create_dir_all(&apps).unwrap();
-        std::fs::create_dir_all(&real).unwrap();
-        exe(&apps, "python3");
-        let python = exe(&real, "python");
-        let apps2 = apps.clone();
-        let p = fake(move |prog| {
-            if prog.starts_with(&apps2) {
-                ProbeOutcome::Exited { code: Some(9009), output: "Python was not found; run without arguments to install from the Microsoft Store".into() }
-            } else {
-                says("Python 3.11.6")
-            }
-        });
-        let start = "engine 'py' command 'python3' (set by";
-        let l = lookup(&[&apps, &real], Some(&apps));
-        let env = with_command("py", &["python3"], ConfigSource::Env("V2_ENGINE_PY".into()));
-        let nf = resolve_with(&env, &l, &p, &mut ProbeCache::off(), "py").unwrap_err();
-        let installed = format!("is not usable: Microsoft Store placeholder; Python is installed as {}: name that one, as in", python.display());
-        assert_eq!(nf.message, format!("{start} V2_ENGINE_PY) {installed} V2_ENGINE_PY=python"));
-        let toml = with_command("py", &["python3"], project_source());
-        let nf = resolve_with(&toml, &l, &p, &mut ProbeCache::off(), "py").unwrap_err();
-        assert_eq!(nf.message, format!("{start} C:/proj/v2.toml) {installed} [engines.py] command = [\"python\"]"));
-        // No Python on PATH: what to install.
-        let nf = resolve_with(&env, &lookup(&[&apps], Some(&apps)), &p, &mut ProbeCache::off(), "py").unwrap_err();
-        let install = format!("is not usable: Microsoft Store placeholder; install Python and name its full path, or leave command out: {}", install_hint("py"));
-        assert_eq!(nf.message, format!("{start} V2_ENGINE_PY) {install}"));
-        // Round 18 review: WindowsApps, first on PATH, has a python placeholder too, so python
-        // would find it again: the message names Python by its path, never the configured name.
-        exe(&apps, "python");
-        let shown = python.display().to_string();
-        let toml_word = if shown.contains('\\') { format!("'{shown}'") } else { format!("\"{shown}\"") };
-        for configured in ["python3", "python"] {
-            let start = format!("engine 'py' command '{configured}' (set by");
-            let installed = format!("is not usable: Microsoft Store placeholder; Python is installed as {shown}: name that one, as in");
-            let env = with_command("py", &[configured], ConfigSource::Env("V2_ENGINE_PY".into()));
-            let nf = resolve_with(&env, &l, &p, &mut ProbeCache::off(), "py").unwrap_err();
-            assert_eq!(nf.message, format!("{start} V2_ENGINE_PY) {installed} V2_ENGINE_PY={shown}"));
-            let toml = with_command("py", &[configured], project_source());
-            let nf = resolve_with(&toml, &l, &p, &mut ProbeCache::off(), "py").unwrap_err();
-            assert_eq!(nf.message, format!("{start} C:/proj/v2.toml) {installed} [engines.py] command = [{toml_word}]"));
-        }
-        // Python first on PATH: its name finds it, past both placeholders.
-        let nf = resolve_with(&env, &lookup(&[&real, &apps], Some(&apps)), &p, &mut ProbeCache::off(), "py").unwrap_err();
-        assert_eq!(nf.message, format!("{start} V2_ENGINE_PY) {installed} V2_ENGINE_PY=python"));
     }
 
     #[test]
@@ -2493,14 +2255,14 @@ mod tests {
         let node = exe(&d, "node");
         let cfg = with_command("js", &[&node.to_string_lossy()], ConfigSource::Env("V2_ENGINE_JS".into()));
         let p = fake(|_| ProbeOutcome::Exited { code: Some(1), output: String::new() });
-        let nf = resolve_with(&cfg, &lookup(&[], None), &p, &mut ProbeCache::off(), "js").unwrap_err();
+        let nf = resolve_with(&cfg, &lookup(&[]), &p, &mut ProbeCache::off(), "js").unwrap_err();
         assert_eq!(nf.status, Status::Broken);
         assert_eq!(
             nf.message,
             format!("engine 'js' command '{}' (set by V2_ENGINE_JS) is not usable: version probe failed (exit code 1)", node.display())
         );
         let p = fake(|_| says("v16.20.0"));
-        let nf = resolve_with(&cfg, &lookup(&[], None), &p, &mut ProbeCache::off(), "js").unwrap_err();
+        let nf = resolve_with(&cfg, &lookup(&[]), &p, &mut ProbeCache::off(), "js").unwrap_err();
         assert_eq!(nf.status, Status::Old(Version(16, 20, 0)));
     }
 
@@ -2545,7 +2307,7 @@ mod tests {
         let d = temp("onecmd");
         exe(&d, "py");
         let cfg = with_command("py", &["py -3"], ConfigSource::Env("V2_ENGINE_PY".into()));
-        let nf = resolve_with(&cfg, &lookup(&[&d], None), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with("; V2_ENGINE_PY names one program, without arguments: for a command with arguments, write [engines.py] command = [\"py\", \"-3\"] in v2.toml"), "{}", nf.message);
         // A folder: the program in it, if there is one, or a virtual environment's [python] venv
         // (7.8), from a variable or from v2.toml.
@@ -2553,9 +2315,9 @@ mod tests {
         let spaced = d.join("My Python");
         std::fs::create_dir_all(&spaced).unwrap();
         exe(&spaced, "python");
-        let program = first_program(&spaced.join("python").to_string_lossy(), &lookup(&[], None)).unwrap();
+        let program = first_program(&spaced.join("python").to_string_lossy(), &lookup(&[])).unwrap();
         let cfg = with_command("py", &[&format!("{} -X utf8", program.display())], ConfigSource::Env("V2_ENGINE_PY".into()));
-        let nf = resolve_with(&cfg, &lookup(&[&d], None), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
         let shown = if program.display().to_string().contains('\\') { format!("'{}'", program.display()) } else { format!("\"{}\"", program.display()) };
         assert!(nf.message.ends_with(&format!("for a command with arguments, write [engines.py] command = [{shown}, \"-X\", \"utf8\"] in v2.toml")), "{}", nf.message);
         let folder = d.join("Python Folder");
@@ -2563,7 +2325,7 @@ mod tests {
         let env = ConfigSource::Env("V2_ENGINE_PY".into());
         let says_for = |source: &ConfigSource, dir: &Path| {
             let cfg = with_command("py", &[&dir.to_string_lossy()], source.clone());
-            resolve_with(&cfg, &lookup(&[&d], None), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err().message
+            resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err().message
         };
         let m = says_for(&env, &folder);
         assert!(m.ends_with("; V2_ENGINE_PY names a folder: point it at the program, not at its folder"), "{m}");
@@ -2583,12 +2345,12 @@ mod tests {
         let m = says_for(&ConfigSource::Project(d.join("v2.toml")), &venv);
         assert!(m.ends_with(&format!("; [engines.py] command names a virtual environment: write [python] venv = {shown} in v2.toml, or point [engines.py] command at its python, {}", slashed(&python))), "{m}");
         let cfg = with_command("py", &["no such python"], ConfigSource::Env("V2_ENGINE_PY".into()));
-        let nf = resolve_with(&cfg, &lookup(&[&d], None), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with("not found (set by V2_ENGINE_PY)"), "{}", nf.message);
         // A variable V2 doesn't expand, as PowerShell's single quotes keep it (18.4).
         let unexpanded = d.join("%ProgramFiles%").join("Python311").join("python.exe");
         let cfg = with_command("py", &[&unexpanded.to_string_lossy()], ConfigSource::Env("V2_ENGINE_PY".into()));
-        let nf = resolve_with(&cfg, &lookup(&[&d], None), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with("not found (set by V2_ENGINE_PY); V2 doesn't expand %ProgramFiles%: write the path out"), "{}", nf.message);
         // A ~ that quotes kept, joined to the cwd as config does (18.4, round 20). A bare ~ is the
         // home folder, no program: the hint gives no example (the second review of round 20).
@@ -2596,7 +2358,7 @@ mod tests {
         for (value, path) in [("~/tools 1/bin/python3", "tools 1/bin/python3"), ("~", ""), ("~/", ""), ("~\\", "")] {
             let joined = if value == "~" { value.into() } else { cwd.join(value).to_string_lossy().into_owned() };
             let cfg = with_command("py", &[&joined], ConfigSource::Env("V2_ENGINE_PY".into()));
-            let nf = resolve_with(&cfg, &lookup(&[&d], None), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
+            let nf = resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
             let want = if path.is_empty() {
                 String::new()
             } else {
@@ -2608,12 +2370,12 @@ mod tests {
         let launcher = temp("noruntime");
         exe(&launcher, "python3");
         let p = fake(|_| ProbeOutcome::Exited { code: Some(103), output: "No suitable Python runtime found\nPass --list (-0) to see all detected environments on your machine\n".into() });
-        let nf = resolve_with(&Config::default(), &lookup(&[&launcher], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&Config::default(), &lookup(&[&launcher]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.status, Status::Missing, "{}", nf.message);
         assert!(nf.message.contains("(a py launcher with no Python installed)"), "{}", nf.message);
         // A configured one that is too old is worded as one found on PATH, with what to do (7.8).
         let cfg = with_command("py", &["py"], ConfigSource::Env("V2_ENGINE_PY".into()));
-        let nf = resolve_with(&cfg, &lookup(&[&d], None), &fake(|_| says("Python 3.9.6")), &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.9.6")), &mut ProbeCache::off(), "py").unwrap_err();
         let next = format!("; point it at a newer Python, or install one: {}", install_hint("py"));
         assert!(nf.message.contains(&format!("(set by V2_ENGINE_PY) is too old: found 3.9.6, V2 needs 3.10+{next}")), "{}", nf.message);
         assert_eq!(nf.status, Status::Old(Version(3, 9, 6)), "{}", nf.message);
@@ -2630,7 +2392,7 @@ mod tests {
         let hint = |example: &str| format!(r#"in "…", a backslash starts an escape (\n is a line break, \t a tab): write the path with / or in single quotes, as in {example}"#);
         let js = |program: &Path, from: ConfigSource| {
             let cfg = with_command("js", &[&program.to_string_lossy()], from);
-            resolve_with(&cfg, &lookup(&[], None), &fake(|_| says("v22.13.0")), &mut ProbeCache::off(), "js").unwrap_err().message
+            resolve_with(&cfg, &lookup(&[]), &fake(|_| says("v22.13.0")), &mut ProbeCache::off(), "js").unwrap_err().message
         };
         let program = d.join("nodejs\node.exe");
         let m = js(&program, toml.clone());
@@ -2639,12 +2401,12 @@ mod tests {
         assert!(m.ends_with(&format!("; {}", hint(r"command = ['C:\Program Files\nodejs\node.exe']"))), "{m}");
         assert!(!js(&program, ConfigSource::Env("V2_ENGINE_JS".into())).contains("backslash"));
         let cfg = with_command("py", &[&d.join("Python311\tpython.exe").to_string_lossy()], toml.clone());
-        let nf = resolve_with(&cfg, &lookup(&[], None), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&cfg, &lookup(&[]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with(&format!("; {}", hint(r"command = ['C:\Program Files\Python311\python.exe']"))), "{}", nf.message);
         let want = "bin/python";
         let venv_says = |venv: &Path, from: ConfigSource| {
             let cfg = Config { python_venv: Some(Sourced { value: venv.to_path_buf(), from }), ..Config::default() };
-            resolve_with(&cfg, &lookup(&[], None), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err().message
+            resolve_with(&cfg, &lookup(&[]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err().message
         };
         let venv = d.join("work\new");
         let shown = crate::syntax::span::shown_path(&venv.display().to_string());
@@ -2662,7 +2424,7 @@ mod tests {
         let venv = d.join(".venv");
         let missing = Config { python_venv: Some(Sourced { value: venv.clone(), from: project_source() }), ..Config::default() };
         let p = fake(|_| says("Python 3.12.1"));
-        let nf = resolve_with(&missing, &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&missing, &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         let want = "bin/python";
         // Round 22 (0): no py (python3) on PATH: the Python the user wants.
         let neutral = "with the Python you want: its python3";
@@ -2672,45 +2434,45 @@ mod tests {
         // A folder with a space is quoted, so the command can be pasted (7.6).
         let spaced = d.join("my env");
         let cfg = Config { python_venv: Some(Sourced { value: spaced.clone(), from: project_source() }), ..Config::default() };
-        let nf = resolve_with(&cfg, &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&cfg, &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with(&format!("(create it {neutral} -m venv \"{}\")", spaced.display())), "{}", nf.message);
         // With py on PATH (python3 elsewhere), that one.
         let tools = d.join("tools");
         std::fs::create_dir_all(&tools).unwrap();
         let launcher = "python3";
         exe(&tools, launcher);
-        let nf = resolve_with(&cfg, &lookup(&[&tools], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&cfg, &lookup(&[&tools]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with(&format!("(create it: {launcher} -m venv \"{}\")", spaced.display())), "{}", nf.message);
         let bin = venv.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let python = exe(&bin, "python");
         std::fs::write(venv.join("pyvenv.cfg"), "home = x\n").unwrap();
-        let e = resolve_with(&missing, &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap();
+        let e = resolve_with(&missing, &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap();
         assert_eq!((e.argv, e.origin), (vec![python.clone().into_os_string()], Origin::Venv));
         // The interpreter instead of its folder, and a venv under another name (7.6).
         let toml = d.join("v2.toml");
         let at = |p: &Path| Config { python_venv: Some(Sourced { value: p.to_path_buf(), from: ConfigSource::Project(toml.clone()) }), ..Config::default() };
-        let nf = resolve_with(&at(&python), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&at(&python), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.message, format!("[python] venv '{}' is a file: venv names the virtual environment's folder: write venv = \".venv\"", python.display()));
-        let nf = resolve_with(&at(&d.join("venv")), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&at(&d.join("venv")), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with(&format!("; there is a virtual environment in {}: did you mean venv = \".venv\"?", venv.display())), "{}", nf.message);
         // Its bin (Scripts) folder, or a python in one that isn't there: the folder above (7.6).
-        let nf = resolve_with(&at(&bin), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&at(&bin), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         let inside = "is inside a virtual environment, and venv names the environment's folder: write";
         assert_eq!(nf.message, format!("[python] venv '{}' {inside} venv = \".venv\"", bin.display()));
         let none = d.join("none").join("bin").join("python");
-        let nf = resolve_with(&at(&none), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&at(&none), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.message, format!("[python] venv '{}' {inside} venv = \"none\" (create it {neutral} -m venv {})", none.display(), d.join("none").display()));
         // A variable V2 doesn't expand: no venv to create there (18.1).
         let var = d.join("%USERPROFILE%").join(".venv");
-        let nf = resolve_with(&at(&var), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&at(&var), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with("V2 doesn't expand %USERPROFILE%: write the path out (a ~ at its start is your home folder)") && !nf.message.contains("-m venv"), "{}", nf.message);
         // A configured command wins over the venv, from v2.toml or V2_ENGINE_PY (7.6).
         let other = exe(&d, "python3");
         for command_from in [project_source(), ConfigSource::Env("V2_ENGINE_PY".into())] {
             let mut cfg = with_command("py", &[&other.to_string_lossy()], command_from);
             cfg.python_venv = Some(Sourced { value: venv.clone(), from: project_source() });
-            let e = resolve_with(&cfg, &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap();
+            let e = resolve_with(&cfg, &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap();
             assert_ne!(e.origin, Origin::Venv);
         }
     }
@@ -2742,7 +2504,7 @@ mod tests {
         named.push((bare.clone(), "a Python installation", &bare_py));
     
         for (v, what, py) in named {
-            let nf = resolve_with(&at(&v), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+            let nf = resolve_with(&at(&v), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
             let head = format!("[python] venv '{}' is {what}, not a virtual environment: name its python instead, [engines.py] command = ", v.display());
             assert!(nf.message.starts_with(&head) && nf.message.ends_with(" -m venv .venv"), "{}", nf.message);
             assert!(nf.message.contains(&py.display().to_string()) && !nf.message.contains(&format!("-m venv {created}")), "{}", nf.message);
@@ -2753,13 +2515,13 @@ mod tests {
         // a damaged venv: made again, not named as a Python to run.
         #[cfg(unix)]
         std::fs::write(bare.join("bin").join("activate"), "").unwrap();
-        let nf = resolve_with(&at(&bare), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&at(&bare), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.message, format!("[python] venv '{}' has no pyvenv.cfg, so it is damaged: make it again {python} -m venv --clear {}", bare.display(), bare.display()));
         assert_eq!((nf.status, nf.from.as_deref()), (Status::Broken, Some("venv")));
         // Its Scripts (bin) folder, or its python (the launcher on Windows), named instead: the
         // same venv made again, never its launcher as a command (round 19, the second review).
         for (v, what) in [(bare_py.parent().unwrap().to_path_buf(), "inside"), (bare_py.clone(), "a file in")] {
-            let nf = resolve_with(&at(&v), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+            let nf = resolve_with(&at(&v), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
             let want = format!("[python] venv '{}' is {what} a virtual environment that has no pyvenv.cfg, so it is damaged: make it again {python} -m venv --clear {}, and write venv = ", v.display(), bare.display());
             assert!(nf.message.starts_with(&want) && !nf.message.contains("[engines.py]"), "{}", nf.message);
         }
@@ -2778,7 +2540,7 @@ mod tests {
             if name == "base" {
                 std::fs::write(conda_bin.join("activate"), "").unwrap();
             }
-            let nf = resolve_with(&at(&env), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+            let nf = resolve_with(&at(&env), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
             let want = format!(
                 "[python] venv '{}' is a conda environment, not a virtual environment: run v2 where it is activated (conda activate {name}) and leave venv out, or name its python instead: [engines.py] command = {}",
                 env.display(),
@@ -2787,25 +2549,25 @@ mod tests {
             assert_eq!(nf.message, want);
         }
         // The python itself, not in a venv: name it as the command.
-        let nf = resolve_with(&at(&py), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&at(&py), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.contains("is a file: venv names a virtual environment's folder; for a Python that isn't in one, write [engines.py] command = "), "{}", nf.message);
         // Another file (round 16: `venv = "v2.toml"`): not offered as a Python.
         let toml_file = d.join("v2.toml");
         std::fs::write(&toml_file, "").unwrap();
-        let nf = resolve_with(&at(&toml_file), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&at(&toml_file), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with("is a file: venv names a virtual environment's folder, as in venv = \".venv\""), "{}", nf.message);
         // A folder of other things: nothing to create in it.
         let src = d.join("src");
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("main.py"), "").unwrap();
-        let nf = resolve_with(&at(&src), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&at(&src), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         let colon = python.replacen(", its", ": its", 1);
         assert!(nf.message.ends_with(&format!("and it isn't a virtual environment (it has no pyvenv.cfg): write the folder of one, or make one {colon} -m venv .venv")), "{}", nf.message);
         // A venv without the python this system needs (made on another one): make it again.
         let other = d.join("wslenv");
         std::fs::create_dir_all(other.join("Scripts")).unwrap();
         std::fs::write(other.join("pyvenv.cfg"), "home = x\n").unwrap();
-        let nf = resolve_with(&at(&other), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&at(&other), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with(&format!(", so it was made on another system or is damaged: make it again here {python} -m venv --clear {}", other.display())), "{}", nf.message);
         // A venv whose python is there but doesn't run: the Python it was made with is gone.
         let old = d.join("oldvenv");
@@ -2814,7 +2576,7 @@ mod tests {
         std::fs::write(old.join("pyvenv.cfg"), "home = C:\\nonexistent\\Python39\n").unwrap();
         exe(&bin, "python");
         let gone = fake(|_| ProbeOutcome::Exited { code: Some(103), output: "No Python at '\"C:\\nonexistent\\Python39\\python.exe'".into() });
-        let nf = resolve_with(&at(&old), &lookup(&[], None), &gone, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&at(&old), &lookup(&[]), &gone, &mut ProbeCache::off(), "py").unwrap_err();
         let again = format!("make the venv again {python} -m venv --clear {}, and install its packages again", old.display());
         // Round 22 (0): on Windows its home names that Python, by its path (elsewhere C:\... is no
         // absolute path, so the launcher's words stay).
@@ -2844,7 +2606,7 @@ mod tests {
         };
         // Its python alone, its home alone, or both.
         for v in [make("both", home, true), make("python", "x", true), make("home", home, false)] {
-            let nf = resolve_with(&at(&v), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+            let nf = resolve_with(&at(&v), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
             let want = {
                 let new = d.join(".venv-linux");
                 format!(
@@ -2870,7 +2632,7 @@ mod tests {
     fn ts_follows_js() {
         let d = temp("ts");
         exe(&d, "node");
-        let l = lookup(&[&d], None);
+        let l = lookup(&[&d]);
         let mut cache = ProbeCache::off();
         let cfg = Config::default();
         // A Node without type stripping is too old for js too, so ts never sees one (7.2).
@@ -2889,7 +2651,7 @@ mod tests {
         assert_eq!((ts.shown(), ts.version, &ts.argv), ("(js engine, built-in type stripping)".to_string(), js.version, &js.argv));
         assert_eq!(js.shown(), join(&js.argv));
         // Without js there is no ts.
-        let js_missing = resolve_with(&cfg, &lookup(&[], None), &p, &mut ProbeCache::off(), "js").unwrap_err();
+        let js_missing = resolve_with(&cfg, &lookup(&[]), &p, &mut ProbeCache::off(), "js").unwrap_err();
         let mut r = Resolver { cfg: &cfg, lookup: &l, prober: &p, cache: &mut cache };
         let nf = r.resolve_ts(&spec("ts"), Err(&js_missing)).unwrap_err();
         assert!(nf.message.starts_with("engine 'ts' (TypeScript) not found — @ts blocks run on the js engine\ntried: node on PATH"), "{}", nf.message);
@@ -2898,19 +2660,19 @@ mod tests {
     #[test]
     fn not_found_message_lines() {
         let root = temp("message");
-        let apps = root.join("WindowsApps");
-        std::fs::create_dir_all(&apps).unwrap();
-        let alias = exe(&apps, "python3");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let broken = exe(&bin, "python3");
         let p = fake(|_| ProbeOutcome::Exited { code: Some(9009), output: String::new() });
-        let nf = resolve_with(&Config::default(), &lookup(&[&apps], Some(&apps)), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&Config::default(), &lookup(&[&bin]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         let tried = "python3, python";
         let want = format!(
-            "engine 'py' (Python) not found\ntried: {tried} on PATH\nskipped: {} (Microsoft Store placeholder)\ninstall: {}\nor set [engines.py] command in v2.toml, or V2_ENGINE_PY",
-            alias.display(),
+            "engine 'py' (Python) was found but doesn't run (see why below)\ntried: {tried} on PATH\nskipped: {} (version probe failed (exit code 9009))\ninstall: {}\nor set [engines.py] command in v2.toml, or V2_ENGINE_PY",
+            broken.display(),
             install_hint("py")
         );
         assert_eq!(nf.message, want);
-        assert_eq!(nf.status, Status::Missing);
+        assert_eq!(nf.status, Status::Broken);
     }
 
     #[test]
@@ -2918,7 +2680,7 @@ mod tests {
         let home = temp("cachehome");
         let d = temp("cachebin");
         let node = exe(&d, "node");
-        let l = lookup(&[&d], None);
+        let l = lookup(&[&d]);
         let cfg = Config::default();
         let p = fake(|_| says("v24.11.1"));
         let mut cache = ProbeCache::open(Some(&home), CacheMode::ReadWrite);
@@ -2954,7 +2716,7 @@ mod tests {
         // macOS: /usr/bin/python3 opens an install dialog without the Command Line Tools (7.6).
         let d = temp("xcrun");
         let shim = exe(&d, "python3");
-        let mut l = lookup(&[&d], None);
+        let mut l = lookup(&[&d]);
         l.xcrun_shims = vec![shim.clone()];
         // (The Command Line Tools' own Python is 3.9, below the minimum; a newer one stands in.)
         for (clt, expect) in [(1, None), (0, Some(Version(3, 12, 4)))] {
@@ -2983,20 +2745,20 @@ mod tests {
         // rustc by `release:`, and only when its `host:` is V2's own target.
         let exited = |output: &str| ProbeOutcome::Exited { code: Some(0), output: output.into() };
         let c = spec("c");
-        assert_eq!(judge(&c, false, &exited("cc (GCC) 16.2.1 20260103\nCopyright\n"), None), Judged::Usable(Version(16, 2, 1)));
-        assert!(matches!(judge(&c, false, &exited("gcc (GCC) 6.3.0\n"), None), Judged::TooOld(..)));
-        assert_eq!(judge(&c, false, &exited("Ubuntu clang version 6.0.0\n"), None), Judged::Usable(Version(6, 0, 0)));
+        assert_eq!(judge(&c, &exited("cc (GCC) 16.2.1 20260103\nCopyright\n"), None), Judged::Usable(Version(16, 2, 1)));
+        assert!(matches!(judge(&c, &exited("gcc (GCC) 6.3.0\n"), None), Judged::TooOld(..)));
+        assert_eq!(judge(&c, &exited("Ubuntu clang version 6.0.0\n"), None), Judged::Usable(Version(6, 0, 0)));
         let rust = spec("rust");
         let mine = env!("V2_TARGET");
         let vv = |host: &str, release: &str| exited(&format!("rustc {release} (abc 2026-01-01)\nbinary: rustc\nhost: {host}\nrelease: {release}\n"));
-        assert_eq!(judge(&rust, false, &vv(mine, "1.80.0"), None), Judged::Usable(Version(1, 80, 0)));
-        assert!(matches!(judge(&rust, false, &vv(mine, "1.55.0"), None), Judged::TooOld(..)));
-        assert_eq!(judge(&rust, false, &vv("i686-unknown-linux-gnu", "1.80.0"), None), Judged::Skipped(format!("targets i686-unknown-linux-gnu but V2 is {mine}")));
+        assert_eq!(judge(&rust, &vv(mine, "1.80.0"), None), Judged::Usable(Version(1, 80, 0)));
+        assert!(matches!(judge(&rust, &vv(mine, "1.55.0"), None), Judged::TooOld(..)));
+        assert_eq!(judge(&rust, &vv("i686-unknown-linux-gnu", "1.80.0"), None), Judged::Skipped(format!("targets i686-unknown-linux-gnu but V2 is {mine}")));
     }
 
     #[test]
     fn a_probe_killed_by_a_signal_says_so() {
-        let j = judge(&spec("py"), false, &ProbeOutcome::Killed(9), Some(PROBE_LIMIT));
+        let j = judge(&spec("py"), &ProbeOutcome::Killed(9), Some(PROBE_LIMIT));
         let text = ExitInfo { code: None, signal: Some(9) }.describe();
         assert_eq!(j, Judged::Skipped(format!("version probe failed ({text})")));
         assert!(text.starts_with("killed by signal 9"), "{text}");
@@ -3010,7 +2772,7 @@ mod tests {
         let f = d.join("python3");
         std::fs::write(&f, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
-        let l = Lookup { cwd: d.clone(), ..lookup(&[&d], None) };
+        let l = Lookup { cwd: d.clone(), ..lookup(&[&d]) };
         assert_eq!(find_program("./python3", &l), [d.join("./python3")]);
         assert!(find_program("python3", &l).is_empty(), "not on the PATH walk");
     }
@@ -3020,7 +2782,7 @@ mod tests {
         let home = temp("cachebad");
         let d = temp("cachebadbin");
         exe(&d, "node");
-        let l = lookup(&[&d], None);
+        let l = lookup(&[&d]);
         let cfg = Config::default();
         let file = home.join(".v2").join("cache").join("toolchains.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -3058,7 +2820,7 @@ mod tests {
         exe(&d, "python3");
         exe(&d, "node");
         let p = fake(|prog| says(if prog.to_string_lossy().contains("node") { "v22.13.0" } else { "Python 3.10.0" }));
-        let l = lookup(&[&d], None);
+        let l = lookup(&[&d]);
         assert_eq!(resolve_with(&Config::default(), &l, &p, &mut ProbeCache::off(), "py").unwrap().version, Some(Version(3, 10, 0)));
         assert_eq!(resolve_with(&Config::default(), &l, &p, &mut ProbeCache::off(), "js").unwrap().version, Some(Version(22, 13, 0)));
     }
@@ -3069,7 +2831,7 @@ mod tests {
         exe(&d, "python3");
         exe(&d, "python");
         let p = fake(|prog| says(if prog.file_stem().is_some_and(|s| s == "python3") { "Python 3.6.8" } else { "Python 3.7.9" }));
-        let nf = resolve_with(&Config::default(), &lookup(&[&d], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&Config::default(), &lookup(&[&d]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.status, Status::Old(Version(3, 7, 9)));
     }
 
@@ -3079,7 +2841,7 @@ mod tests {
         let d = temp("kcachemtimebin");
         let node = exe(&d, "node");
         std::fs::write(&node, b"v1").unwrap();
-        let l = lookup(&[&d], None);
+        let l = lookup(&[&d]);
         let cfg = Config::default();
         let p = fake(|_| says("v24.11.1"));
         let mut c = ProbeCache::open(Some(&home), CacheMode::ReadWrite);
@@ -3100,7 +2862,7 @@ mod tests {
     fn ts_origin_follows_js() {
         let d = temp("kts");
         let node = exe(&d, "node");
-        let l = lookup(&[&d], None);
+        let l = lookup(&[&d]);
         let mut cache = ProbeCache::off();
         let p = fake(|_| says("v24.11.1"));
         // js set by V2_ENGINE_JS: ts shows js's FROM (19.2).
@@ -3115,7 +2877,7 @@ mod tests {
     fn ts_names_a_one_line_js_failure() {
         let cfg = with_command("js", &["missing/node.exe"], ConfigSource::Env("V2_ENGINE_JS".into()));
         let p = fake(|_| says("v24.11.1"));
-        let l = lookup(&[], None);
+        let l = lookup(&[]);
         let mut cache = ProbeCache::off();
         let mut r = Resolver { cfg: &cfg, lookup: &l, prober: &p, cache: &mut cache };
         let js = r.resolve(&spec("js")).unwrap_err();
@@ -3129,7 +2891,7 @@ mod tests {
     fn a_folder_listed_twice_is_one_hit() {
         let d = temp("ktwice");
         let node = exe(&d, "node");
-        assert_eq!(find_program("node", &lookup(&[&d, &d], None)), [node]);
+        assert_eq!(find_program("node", &lookup(&[&d, &d])), [node]);
     }
 
 
@@ -3144,7 +2906,7 @@ mod tests {
         std::fs::write(d.join(".venv").join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
         let cfg = Config { python_venv: Some(Sourced { value: d.join(".venv"), from: project_source() }), ..Config::default() };
         let p = fake(|_| says("Python 3.12.1"));
-        let e = resolve_with(&cfg, &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap();
+        let e = resolve_with(&cfg, &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap();
         assert_eq!(e.argv, [python.into_os_string()]);
     }
 
@@ -3161,11 +2923,11 @@ mod tests {
         assert_eq!(cut.chars().count(), 160);
         assert!(cut.starts_with("No Python at '\"C:\\Users\\me\\aaa") && cut.ends_with("aaa\\py312nuget\\tools\\python.exe'") && cut.contains("a…a"), "{cut}");
         let py = spec("py");
-        let j = judge(&py, false, &ProbeOutcome::Exited { code: Some(103), output: format!("{line}\r\n") }, None);
+        let j = judge(&py, &ProbeOutcome::Exited { code: Some(103), output: format!("{line}\r\n") }, None);
         let reason = j.reason().unwrap_or_default().to_string();
         assert!(reason.starts_with("version probe failed (exit code 103): No Python at '\"C:\\Users\\me\\") && reason.ends_with("\\py312nuget\\tools\\python.exe'") && reason.contains('…'), "{reason}");
         let js = spec("js");
-        let j = judge(&js, false, &says(&format!("{}/bin/npm-cli.js", "x".repeat(100))), None);
+        let j = judge(&js, &says(&format!("{}/bin/npm-cli.js", "x".repeat(100))), None);
         let reason = j.reason().unwrap_or_default();
         assert!(reason.starts_with("no Node.js version in its --version output (it printed: xxx") && reason.ends_with("x/bin/npm-cli.js)") && reason.contains('…'), "{reason}");
         let p = fake(|_| ProbeOutcome::Exited { code: Some(1), output: format!("Fatal Python error: init_fs_encoding: {}\\Lib\\encodings missing\n", "b".repeat(200)) });
@@ -3192,14 +2954,14 @@ mod tests {
             base.display()
         );
         let exe_name = "python3";
-        let nf = resolve_with(&venv_config(&venv), &lookup(&[], None), &gone, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&venv_config(&venv), &lookup(&[]), &gone, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.message, format!("{head}make the venv again with the Python you want, its {exe_name} -m venv --clear {}, and install its packages again", venv.display()));
         assert_eq!((nf.status, nf.from.as_deref()), (Status::Broken, Some("venv")));
         let tools = d.join("tools");
         std::fs::create_dir_all(&tools).unwrap();
         let launcher = "python3";
         exe(&tools, launcher);
-        let nf = resolve_with(&venv_config(&venv), &lookup(&[&tools], None), &gone, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&venv_config(&venv), &lookup(&[&tools]), &gone, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.message, format!("{head}make the venv again, {launcher} -m venv --clear {}, and install its packages again", venv.display()));
         // Put back, in a folder with a space: that Python makes it again (its probe failing for
         // another reason here), pasteable.
@@ -3207,12 +2969,12 @@ mod tests {
         std::fs::create_dir_all(&spaced).unwrap();
         let back = exe(&spaced, "python3");
         std::fs::write(venv.join("pyvenv.cfg"), format!("home = {}\nversion = 3.12.10\n", spaced.display())).unwrap();
-        let nf = resolve_with(&venv_config(&venv), &lookup(&[&tools], None), &gone, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&venv_config(&venv), &lookup(&[&tools]), &gone, &mut ProbeCache::off(), "py").unwrap_err();
         let pasted = format!("\"{}\"", back.display());
         assert!(nf.message.ends_with(&format!("; make the venv again, {pasted} -m venv --clear {}, and install its packages again", venv.display())), "{}", nf.message);
         // A venv with no home line: the launcher's own words, as before.
         std::fs::write(venv.join("pyvenv.cfg"), "version = 3.12.10\n").unwrap();
-        let nf = resolve_with(&venv_config(&venv), &lookup(&[&tools], None), &gone, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&venv_config(&venv), &lookup(&[&tools]), &gone, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.contains("is not usable: version probe failed (exit code 103): No Python at '") && !nf.message.contains("isn't there any more"), "{}", nf.message);
     }
 
@@ -3245,17 +3007,17 @@ mod tests {
         std::fs::write(bin.join("python313._pth"), "python313.zip\n.\n").unwrap();
         let command = format!("[engines.py] command = [\"{}\"]", py.display());
         let head = format!("[python] venv '{}' is a Python installation, not a virtual environment: name its python instead, {command}", root.display());
-        let nf = resolve_with(&venv_config(&root), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&venv_config(&root), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.message, head);
         let pasted = format!("\"{}\"", py.display());
         // Round 22 review (2): with virtualenv, which pip put in its Lib\site-packages, that.
         let virtualenv = bin.join("Lib").join("site-packages").join("virtualenv");
         std::fs::create_dir_all(&virtualenv).unwrap();
-        let nf = resolve_with(&venv_config(&root), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&venv_config(&root), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.message, format!("{head}, or make a virtual environment with it: {pasted} -m virtualenv .venv"));
         std::fs::remove_dir_all(&virtualenv).unwrap();
         std::fs::remove_file(bin.join("python313._pth")).unwrap();
-        let nf = resolve_with(&venv_config(&root), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        let nf = resolve_with(&venv_config(&root), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.message, format!("{head}, or make a virtual environment with it: {pasted} -m venv .venv"));
     }
 
@@ -3303,7 +3065,7 @@ mod tests {
         let p = fake(|_| says("Python 3.11.4"));
         let message = |l: &Lookup| resolve_with(&venv_config(&venv), l, &p, &mut ProbeCache::off(), "py").unwrap_err().message;
         let tail = |maker: &str| format!("(was Python upgraded?): make the venv again{maker} --clear {}, and install its packages again", venv.display());
-        let none = lookup(&[], None);
+        let none = lookup(&[]);
         let m = message(&none);
         assert!(m.ends_with(&tail(&format!(", {} -m virtualenv", base_py.display()))), "{m}");
         // Its base without virtualenv: py (python3) or the Python the user wants.
@@ -3315,7 +3077,7 @@ mod tests {
         std::fs::create_dir_all(&tools).unwrap();
         let launcher = "python3";
         exe(&tools, launcher);
-        let m = message(&lookup(&[&tools], None));
+        let m = message(&lookup(&[&tools]));
         assert!(m.ends_with(&tail(&format!(", {launcher} -m venv"))), "{m}");
         // A venv made with -m venv from the embeddable package can't be, but one whose pyvenv.cfg
         // says so still never gets its -m venv; a full Python given a ._pth (its Lib has venv) does.
@@ -3337,7 +3099,7 @@ mod tests {
         let p = fake(|_| says("10.9.9"));
         let js = |program: &Path| {
             let cfg = with_command("js", &[program.to_string_lossy().as_ref()], ConfigSource::Env("V2_ENGINE_JS".into()));
-            resolve_with(&cfg, &lookup(&[], None), &p, &mut ProbeCache::off(), "js").unwrap_err().message
+            resolve_with(&cfg, &lookup(&[]), &p, &mut ProbeCache::off(), "js").unwrap_err().message
         };
         let exe_name = "node";
         let head = |program: &Path| format!("engine 'js' command '{}' (set by V2_ENGINE_JS) is not usable: no Node.js version in its --version output (it printed: 10.9.9)", program.display());
