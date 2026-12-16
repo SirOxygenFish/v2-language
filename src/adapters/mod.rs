@@ -59,11 +59,7 @@ fn py_code() -> Option<std::ffi::OsString> {
     use sha2::Digest;
     let home = crate::config::home_dir().filter(|h| h.is_dir())?;
     let dir = home.join(".v2").join("cache").join("adapters");
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(&dir).ok()?;
+    crate::config::private_dir(&dir).ok()?;
     let k: String = sha2::Sha256::digest(PY.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
     Some(dir.join(format!("py-{k}")).into_os_string())
 }

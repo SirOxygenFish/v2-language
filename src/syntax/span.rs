@@ -427,6 +427,16 @@ pub fn shown_path(path: &str) -> String {
     out
 }
 
+/// A message's text as the error report prints it (2.4): as `shown_path`, but its line breaks and
+/// tabs stay, so text an error quotes from data (a key, `int`'s argument) can't move the cursor,
+/// clear the screen or retitle the terminal.
+pub fn shown_text(text: &str) -> String {
+    if !text.chars().any(|c| (c.is_control() && c != '\n' && c != '\t') || is_bidi_format(c) || is_stand_in(c)) {
+        return text.to_string();
+    }
+    text.split('\n').map(|line| line.split('\t').map(shown_path).collect::<Vec<_>>().join("\t")).collect::<Vec<_>>().join("\n")
+}
+
 /// The bidi embeddings, overrides and isolates (U+202A to U+202E, U+2066 to U+2069), which
 /// reorder the text after them on screen (2.1, 2.4).
 pub fn is_bidi_format(c: char) -> bool {

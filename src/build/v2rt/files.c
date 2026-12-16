@@ -56,12 +56,14 @@ static int is_stand_in(uint32_t c) {
            c == 0xF03F || c == 0xF05C || c == 0xF07C;
 }
 
-void v2_shown_path(Buf *b, const char *p, size_t n) {
+/* `lines`: a line break and a tab stay as they are (v2_shown_text). */
+static void shown_chars(Buf *b, const char *p, size_t n, int lines) {
     size_t i = 0;
     while (i < n) {
         size_t at = i;
         uint32_t c = v2_utf8_next(p, n, &i);
-        if (c == '\n') v2_buf_str(b, "\\n");
+        if (lines && (c == '\n' || c == '\t')) v2_buf_add(b, p + at, i - at);
+        else if (c == '\n') v2_buf_str(b, "\\n");
         else if (c == '\r') v2_buf_str(b, "\\r");
         else if (c == '\t') v2_buf_str(b, "\\t");
         else if (c < 0x20 || (c >= 0x7F && c <= 0x9F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069) ||
@@ -70,6 +72,10 @@ void v2_shown_path(Buf *b, const char *p, size_t n) {
         else v2_buf_add(b, p + at, i - at);
     }
 }
+
+void v2_shown_path(Buf *b, const char *p, size_t n) { shown_chars(b, p, n, 0); }
+
+void v2_shown_text(Buf *b, const char *p, size_t n) { shown_chars(b, p, n, 1); }
 
 static void shown(Buf *b, const char *p, size_t n) { v2_shown_path(b, p, n); }
 

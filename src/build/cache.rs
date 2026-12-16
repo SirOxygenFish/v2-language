@@ -185,7 +185,7 @@ fn quoted_includes(text: &str) -> Vec<String> {
 pub fn root() -> Option<PathBuf> {
     let home = crate::config::home_dir().filter(|h| h.is_dir())?;
     let root = home.join(".v2").join("cache").join("build");
-    std::fs::create_dir_all(&root).ok()?;
+    crate::config::private_dir(&root).ok()?;
     Some(root)
 }
 

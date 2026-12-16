@@ -4,7 +4,7 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 
 use super::value::Value;
-use crate::syntax::span::{SourceMap, Span};
+use crate::syntax::span::{shown_text, SourceMap, Span};
 use crate::syntax::Diag;
 
 /// An error value (5.1, 5.9). `span` and `trace` are set by the first raise, so a rethrow keeps
@@ -98,26 +98,45 @@ pub fn with_suggestion<'a>(message: String, name: &str, candidates: impl IntoIte
 // ---------------------------------------------------------------------------------------------
 // Did-you-mean (5.9)
 
-/// Optimal string alignment distance.
-fn osa(a: &[char], b: &[char]) -> usize {
+/// Optimal string alignment distance, if it is at most `limit`; else `limit + 1`. Only the cells
+/// within `limit` of the diagonal can be that close, so a row costs `2 * limit + 1` cells and three
+/// rows are kept: two long names cost their length, not its square (a key missed in a dict).
+fn osa(a: &[char], b: &[char], limit: usize) -> usize {
     let (n, m) = (a.len(), b.len());
-    let mut d = vec![vec![0usize; m + 1]; n + 1];
-    for (i, row) in d.iter_mut().enumerate() {
-        row[0] = i;
+    if n.abs_diff(m) > limit {
+        return limit + 1;
     }
-    for (j, cell) in d[0].iter_mut().enumerate() {
+    const FAR: usize = usize::MAX / 2;
+    let (mut before, mut prev, mut cur) = (vec![FAR; m + 1], vec![FAR; m + 1], vec![FAR; m + 1]);
+    for (j, cell) in prev.iter_mut().enumerate().take(limit.min(m) + 1) {
         *cell = j;
     }
-    for i in 1..=n {
-        for j in 1..=m {
-            let cost = usize::from(a[i - 1] != b[j - 1]);
-            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
-            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
-            }
-        }
+    if limit < m {
+        prev[limit + 1] = FAR;
     }
-    d[n][m]
+    for i in 1..=n {
+        let (lo, hi) = (i.saturating_sub(limit).max(1), (i + limit).min(m));
+        cur[lo - 1] = if lo == 1 { i } else { FAR };
+        let mut least = cur[lo - 1];
+        for j in lo..=hi {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut d = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d = d.min(before[j - 2] + 1);
+            }
+            cur[j] = d;
+            least = least.min(d);
+        }
+        if hi < m {
+            cur[hi + 1] = FAR;
+        }
+        if least > limit {
+            return limit + 1;
+        }
+        std::mem::swap(&mut before, &mut prev);
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[m].min(limit + 1)
 }
 
 /// The closest candidate, compared lower-cased, if within 1 for a name of up to 5 chars, else
@@ -145,7 +164,7 @@ pub fn did_you_mean<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str
         }
         let cand: Vec<char> = c.to_lowercase().chars().collect();
         let accents = !(name.is_ascii() && c.is_ascii()) && folded(c) == plain;
-        let d = if accents { 0 } else { osa(&target, &cand) };
+        let d = if accents { 0 } else { osa(&target, &cand, limit) };
         // A suggestion keeps some of the name: `y` isn't a typo of `f`.
         let prefix = cand.starts_with(&target);
         let better = |(bd, b): (usize, &str)| d < bd || (d == bd && prefix && !b.to_lowercase().starts_with(&*name.to_lowercase()));
@@ -383,20 +402,20 @@ pub fn render_error(sm: &SourceMap, e: &ErrorValue) -> String {
     let mut out = match e.span.get().copied() {
         Some(span) => {
             let display = &sm.file(span.file).display;
-            let mut s = format!("{display}:{}:{}: {}: {first}\n", span.line, span.col, kind_text(e));
+            let mut s = format!("{display}:{}:{}: {}: {}\n", span.line, span.col, kind_text(e), shown_text(first));
             s.push_str(&excerpt(sm, span));
             s
         }
-        None => format!("v2: {}: {first}\n", kind_text(e)),
+        None => format!("v2: {}: {}\n", kind_text(e), shown_text(first)),
     };
     for line in rest {
-        out.push_str(&format!("    {line}\n"));
+        out.push_str(&format!("    {}\n", shown_text(line)));
     }
     if let Some(d) = e.detail.get() {
-        out.push_str(d);
+        out.push_str(&shown_text(d));
     }
     if let Some(h) = e.hint.get() {
-        out.push_str(&format!("  hint: {h}\n"));
+        out.push_str(&format!("  hint: {}\n", shown_text(h)));
     }
     if let Some(trace) = e.trace.get() {
         render_frames(&mut out, trace, "  ");
@@ -404,7 +423,7 @@ pub fn render_error(sm: &SourceMap, e: &ErrorValue) -> String {
     let mut cause = &e.cause;
     for _ in 0..MAX_CAUSES {
         let Value::Error(c) = cause else { break };
-        out.push_str(&format!("  caused by: {}: {}\n", kind_text(c), split_message(&c.message).0));
+        out.push_str(&format!("  caused by: {}: {}\n", kind_text(c), shown_text(split_message(&c.message).0)));
         if let Some(trace) = c.trace.get() {
             render_frames(&mut out, trace, "    ");
         }
@@ -438,13 +457,13 @@ fn render_frames(out: &mut String, trace: &[Rc<str>], indent: &str) {
         }
         match best {
             Some((period, reps)) => {
-                lines.extend(trace[i..i + period].iter().map(|f| (format!("at {f}"), 1)));
+                lines.extend(trace[i..i + period].iter().map(|f| (format!("at {}", shown_text(f)), 1)));
                 let what = if period == 1 { "the frame above".to_string() } else { format!("the {period} frames above") };
                 lines.push((format!("... {what} repeated {} more times", reps - 1), period * (reps - 1)));
                 i += period * reps;
             }
             None => {
-                lines.push((format!("at {}", trace[i]), 1));
+                lines.push((format!("at {}", shown_text(&trace[i])), 1));
                 i += 1;
             }
         }
@@ -482,6 +501,53 @@ pub fn render_diag(sm: &SourceMap, d: &Diag) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_banded_distance_is_the_full_tables() {
+        // 5.9: osa computes only the cells within `limit` of the diagonal; up to `limit` it agrees
+        // with the whole table, and past it says `limit + 1`.
+        fn full(a: &[char], b: &[char]) -> usize {
+            let (n, m) = (a.len(), b.len());
+            let mut d = vec![vec![0usize; m + 1]; n + 1];
+            for (i, row) in d.iter_mut().enumerate() {
+                row[0] = i;
+            }
+            for (j, cell) in d[0].iter_mut().enumerate() {
+                *cell = j;
+            }
+            for i in 1..=n {
+                for j in 1..=m {
+                    let cost = usize::from(a[i - 1] != b[j - 1]);
+                    d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+                    if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                        d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+                    }
+                }
+            }
+            d[n][m]
+        }
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..20_000 {
+            let mut word = |len: u64| -> Vec<char> { (0..next() % len).map(|_| char::from(b'a' + (next() % 3) as u8)).collect() };
+            let (a, b) = (word(10), word(10));
+            for limit in 1..=3 {
+                let want = full(&a, &b).min(limit + 1);
+                assert_eq!(osa(&a, &b, limit), want, "{a:?} {b:?} {limit}");
+            }
+        }
+        // Two long names cost their length: 40,000 characters each, one apart.
+        let a: Vec<char> = "ab".repeat(20_000).chars().collect();
+        let mut b = a.clone();
+        b.swap(100, 101);
+        assert_eq!(osa(&a, &b, 3), 1);
+        assert_eq!(osa(&a, &vec!['c'; 40_000], 3), 4);
+    }
     use crate::syntax::span::FileId;
     use std::path::PathBuf;
 

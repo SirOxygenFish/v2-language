@@ -101,6 +101,25 @@ pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os(HOME_VAR).filter(|v| !v.is_empty()).map(|v| crate::syntax::span::absolute_clean(Path::new(&v)))
 }
 
+/// A folder of V2's under `~/.v2` (caches: 18.1), made with its parents if missing (0700), and
+/// never open to others whatever the umask made it: group and other access is taken away (the
+/// owner's bits stay as they are). A group-writable cache would let another user plant the programs
+/// and libraries V2 runs from it; one that isn't the user's is an error, and the caller caches
+/// nothing then.
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let m = std::fs::metadata(dir)?;
+    // SAFETY: geteuid has no preconditions.
+    if m.uid() != unsafe { libc::geteuid() } {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the folder isn't the user's"));
+    }
+    if m.mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m.mode() & 0o700))?;
+    }
+    Ok(())
+}
+
 /// The nearest folder at or above `start` holding a regular file `v2.toml` (18.1).
 pub fn find_root(start: &Path) -> Option<PathBuf> {
     let start = absolute_clean(start);

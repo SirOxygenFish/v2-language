@@ -318,7 +318,7 @@ impl ProbeCache {
             return;
         }
         let Some(dir) = file.parent() else { return };
-        if create_private_dir(dir).is_err() {
+        if crate::config::private_dir(dir).is_err() {
             return;
         }
         let mut entries = read_cache(file).unwrap_or_default();
@@ -345,14 +345,6 @@ fn read_cache(file: &Path) -> Option<Map<String, Json>> {
 }
 
 /// `~/.v2/cache`, owner-only on Unix.
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    let mut b = std::fs::DirBuilder::new();
-    b.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-    b.create(dir)
-}
-
 /// sha256 over the argv, the canonical path, size, mtime and the spec hash (7.7). An alias is
 /// stat'ed as the link itself.
 /// Whether `program` is rustup's proxy: a link to `rustup`, or a hard link of the `rustup` beside

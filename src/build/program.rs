@@ -285,10 +285,7 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
         r = run_cc(&argv, &tmp);
     }
     if r.is_ok() {
-        let staged = out.with_file_name(format!(".{}.tmp{}", out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), std::process::id()));
-        let moved = std::fs::copy(tmp.join("prog"), &staged).and_then(|_| std::fs::rename(&staged, out));
-        if let Err(e) = moved {
-            let _ = std::fs::remove_file(&staged);
+        if let Err(e) = put_in_place(&tmp.join("prog"), out) {
             let _ = std::fs::remove_dir_all(&tmp);
             return Err(Failure::Io(format!("cannot write {}: {e}", out.display())));
         }
@@ -299,6 +296,30 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
         stderrln!("v2: kept {}", tmp.display());
     }
     r
+}
+
+/// `prog` copied next to `out` under a new name, then renamed over it, so `out` is never half
+/// written. The name is a new file of V2's own (`create_new`: O_EXCL, never a file or a link
+/// another user put there first, as in a shared folder), the next number when it is taken.
+fn put_in_place(prog: &Path, out: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut from = std::fs::File::open(prog)?;
+    let mode = from.metadata()?.permissions();
+    let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    for n in 0.. {
+        let staged = out.with_file_name(format!(".{name}.tmp{}-{n}", std::process::id()));
+        let mut to = match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&staged) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => continue,
+            Err(e) => return Err(e),
+        };
+        let moved = std::io::copy(&mut from, &mut to).and_then(|_| to.set_permissions(mode.clone())).and_then(|_| std::fs::rename(&staged, out));
+        if moved.is_err() {
+            let _ = std::fs::remove_file(&staged);
+        }
+        return moved;
+    }
+    unreachable!()
 }
 
 /// `cc -c` for each of `names` in `dir`, all at once (a helper thread each); the first failure,

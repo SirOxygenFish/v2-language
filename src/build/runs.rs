@@ -82,7 +82,7 @@ pub fn find(path: &str, sm: &SourceMap, entry: FileId, program: &[Stmt], parsed:
     }
     let cwd = std::env::current_dir().ok()?;
     let dir = crate::config::home_dir().filter(|h| h.is_dir())?.join(".v2").join("cache").join("run");
-    std::fs::create_dir_all(&dir).ok()?;
+    crate::config::private_dir(&dir).ok()?;
     Some(Cached { mode, path: path.to_string(), cwd, exe: dir.join(name(sm, entry)?) })
 }
 
@@ -123,6 +123,14 @@ impl Cached {
     pub fn run_built(&self, args: &[String]) {
         use std::os::unix::process::CommandExt;
         if !self.exe.is_file() && (self.mode != Mode::Now || !self.build(true)) {
+            return;
+        }
+        // Only a program of the user's (the folder is owner-only, but one made under another umask
+        // by an older V2 may hold another user's): else the script runs as it is.
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        if !std::fs::symlink_metadata(&self.exe).is_ok_and(|m| m.is_file() && m.uid() == me) {
             return;
         }
         // Used now: not one of the old ones a build clears out.

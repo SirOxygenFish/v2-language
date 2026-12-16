@@ -4439,6 +4439,44 @@ fn a_script_runs_as_its_program_from_the_next_start() {
     assert_eq!(programs(), rebuilt);
 }
 
+/// 10.6 (security review): under umask 002 the build and run caches came out group-writable
+/// (0775), and `v2 app.v2` ran whatever program was in `run/`. Every cache folder is owner-only
+/// now, one left 0775 by an older V2 too (18.1).
+#[cfg(target_os = "linux")]
+#[test]
+fn caches_are_owner_only_whatever_the_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+    let home = TempHome::new();
+    std::fs::write(home.0.join("app.v2"), "print(\"hi\")\n").unwrap();
+    let runs = home.0.join(".v2").join("cache").join("run");
+    std::fs::create_dir_all(&runs).unwrap();
+    std::fs::set_permissions(&runs, std::fs::Permissions::from_mode(0o775)).unwrap();
+    // run_built marks the program used just before it runs it: the second run runs the program.
+    let program = || std::fs::read_dir(&runs).unwrap().flatten().find(|e| !e.file_name().to_string_lossy().contains('.')).map(|e| e.path());
+    let mut used = Vec::new();
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_millis(20));
+        let mut cmd = v2_command(&home.0);
+        cmd.arg("app.v2").current_dir(&home.0).stdin(Stdio::null()).env("V2_TEST_BUILT_RUN", "now");
+        // SAFETY: umask is async-signal-safe and touches only the child.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::umask(0o002);
+                Ok(())
+            });
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned()), (Some(0), "hi\n".to_string()), "{}", String::from_utf8_lossy(&out.stderr));
+        used.push(program().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok()));
+    }
+    assert!(used[0].is_some() && used[1] > used[0], "the cached program wasn't run: {used:?}");
+    for name in ["run", "build"] {
+        let mode = std::fs::metadata(home.0.join(".v2").join("cache").join(name)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "{name}: {mode:o}");
+    }
+}
+
 /// What a cached program can't do the same, a run doesn't cache (INTERNALS 23.5, 9.6's review):
 /// a script naming an engine builtin other than in a call (a built program's NameError), or
 /// importing a file that wasn't there when it started (a run looks for it again at the import);
@@ -4735,6 +4773,97 @@ fn a_function_with_very_many_trys_counts_right() {
     let out = v2_command(&home.0).arg("t.v2").current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "33000\n");
+}
+
+#[test]
+fn an_error_report_escapes_the_terminals_control_characters() {
+    // 10.6 (security review): text an error quotes from data printed raw in the report, so a key
+    // or int()'s argument read from a file could retitle the terminal, clear it or write the
+    // clipboard (OSC 52). The report shows control and bidi characters escaped, as it shows a
+    // file's name (2.4); its line breaks and tabs stay, and e.message keeps the text.
+    let home = TempHome::new();
+    let src = "let bad = \"x\\u{1b}]0;owned\\u{7}\\u{1b}[2J\\u{202e}y\"\ntry {\n    print({\"a\": 1}[bad])\n} catch (e) {\n    print(len(e.message) > len(\"key '' not found\"), \"\\u{1b}\" in e.message)\n}\nprint(int(bad))\n";
+    std::fs::write(home.0.join("ctl.v2"), src).unwrap();
+    let built = v2_command(&home.0).args(["build", "ctl.v2"]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut ran = v2_command(&home.0);
+    ran.arg("ctl.v2");
+    for mut cmd in [ran, program_command(&home.0.join("ctl"), &home.0)] {
+        let out = cmd.current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned()), (Some(1), "true true\n".to_string()), "{err}");
+        assert!(!err.contains(['\u{1b}', '\u{7}', '\u{202e}']), "a control character reached the terminal: {err:?}");
+        assert!(err.contains("ValueError: invalid int: 'x\\u{1b}]0;owned\\u{7}\\u{1b}[2J\\u{202e}y'"), "{err}");
+    }
+    // A thrown message's line break and tab stay.
+    let home = TempHome::new();
+    std::fs::write(home.0.join("lines.v2"), "throw error(\"ValueError\", \"two\\nlines\\tand \\u{1b}[31mred\")\n").unwrap();
+    let out = v2_command(&home.0).arg("lines.v2").current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("ValueError: two\n") && err.contains("    lines\tand \\u{1b}[31mred\n"), "{err}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn v2_build_never_writes_through_a_planted_link() {
+    // 10.6 (security review): `v2 build` staged its program as `.app.tmp<pid>` with fs::copy,
+    // which follows a link: another user who can write the folder (a shared one) planted links for
+    // the next pids and got their target overwritten with the program, mode 0755. The staged file
+    // is now a new one of V2's own (O_EXCL), whatever is there.
+    let home = TempHome::new();
+    std::fs::write(home.0.join("app.v2"), "print(\"hi\")\n").unwrap();
+    std::fs::write(home.0.join("victim.txt"), "mine\n").unwrap();
+    let last: u32 = std::fs::read_to_string("/proc/sys/kernel/ns_last_pid").unwrap().trim().parse().unwrap();
+    let range = last + 1..last + 2000;
+    for pid in range.clone() {
+        for name in [format!(".app.tmp{pid}"), format!(".app.tmp{pid}-0"), format!(".app.tmp{pid}-1")] {
+            std::os::unix::fs::symlink("victim.txt", home.0.join(name)).unwrap();
+        }
+    }
+    let child = v2_command(&home.0).args(["build", "app.v2"]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let pid = child.id();
+    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(120)).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(std::fs::read(home.0.join("victim.txt")).unwrap() == b"mine\n", "the build wrote through a link");
+    let app = std::fs::symlink_metadata(home.0.join("app")).unwrap();
+    assert!(app.is_file(), "app isn't a file of its own");
+    let ran = program_command(&home.0.join("app"), &home.0).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "hi\n");
+    if !range.contains(&pid) {
+        eprintln!("note: the build's pid {pid} was outside the planted range; the links weren't in its way");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_long_missing_key_costs_its_length() {
+    // 10.6 (security review): a missed key's "did you mean" compared it with each key of about its
+    // length over a whole (n+1) x (m+1) table: two keys of 32,768 characters, data a script reads,
+    // aborted v2 and the built program under ulimit -v 1 GB. Only the cells within 3 of the
+    // diagonal count (5.9).
+    use std::os::unix::process::CommandExt;
+    let home = TempHome::new();
+    let src = "func long(c) {\n    let s = c\n    while len(s) < 20000 {\n        s = s + s\n    }\n    return s\n}\nlet table = {[long(\"b\")]: 1, [long(\"a\") + \"x\"]: 2}\ntry {\n    print(table[long(\"a\")])\n} catch (e) {\n    print(e.type, \"did you mean\" in e.message)\n}\n";
+    std::fs::write(home.0.join("miss.v2"), src).unwrap();
+    let built = v2_command(&home.0).args(["build", "miss.v2"]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut ran = v2_command(&home.0);
+    ran.arg("miss.v2");
+    for mut cmd in [ran, program_command(&home.0.join("miss"), &home.0)] {
+        cmd.current_dir(&home.0).stdin(Stdio::null());
+        // SAFETY: setrlimit is async-signal-safe and touches only the child.
+        unsafe {
+            cmd.pre_exec(|| {
+                let limit = libc::rlimit { rlim_cur: 1 << 30, rlim_max: 1 << 30 };
+                if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned()), (Some(0), "KeyError true\n".to_string()), "{}", String::from_utf8_lossy(&out.stderr));
+    }
 }
 
 #[cfg(target_os = "linux")]

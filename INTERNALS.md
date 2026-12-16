@@ -85,6 +85,7 @@ One binary crate (edition 2021, stable Rust) for 64-bit Linux; CI: 22.5.
 - `builtins::start_line` first ends a line the program left open (`same_stream` when fds 1 and 2 are one file).
 - Excerpt: controls print as Control Pictures; the caret goes by terminal columns (`error.rs` `columns`); lines over 120 chars are windowed with `...`.
 - `hint` is never part of `e.message`. Another language's spelling gets a `parser.rs` `habit` hint.
+- Message lines, detail, hint, frames and causes print through `span::shown_text` (v2rt `v2_shown_text`): control and bidi characters escaped as in `shown_path`, line breaks and tabs kept; `e.message` stays raw.
 - `caused by:` 8 levels. Repeated frames fold (`  ... the frame above repeated N more times`); past 100 lines: 50, `  ... N frames omitted`, 20.
 - `SyntaxError`: the entry file prints all in source order and exits 1 before running; an imported file's `import` raises `ImportError` (6.4).
 ### 2.5 Frames and messages
@@ -206,7 +207,7 @@ Callee first (`r.name(args)` resolves the method first), then arguments left to 
 - Kinds, all catchable: `Error TypeError ValueError KeyError IndexError NameError ArityError IOError RecursionError ImportError AssertionError EngineUnknown EngineNotFound EngineCrashed EngineTimeout EngineExitError MarshalError BuildError ForeignError ProtocolError FFILoadError`.
 - The first raise sets span and trace; `error()` sets neither. Trace: the raise span, then each active call's name and call site (activations placed by the records below them); a proxy call adds the reply's mapped frames (12.6).
 - Past 10,000 active calls: `RecursionError: maximum call depth (10000) exceeded`. A stack guard compares a local's address (`black_box`) with the thread start's and raises past 7/8 of the stack; on a smaller stack (1.3): `RecursionError: maximum call depth exceeded at N calls deep: a memory limit for this shell (ulimit -v) left V2 a smaller stack`. Cross-language nesting: 64 (9.7).
-- Did-you-mean: OSA distance on lowercased names, `d <= 1` up to 5 chars, else `d <= min(3, (len + 2) / 3)`; an accent-folded match (`error::folded`) counts 0. Candidates: names declared so far (innermost first), later top-level names, builtins. Habits come first (`interp.rs` `habit`, `imports.rs` `import_hint`).
+- Did-you-mean: OSA distance on lowercased names, `d <= 1` up to 5 chars, else `d <= min(3, (len + 2) / 3)`; an accent-folded match (`error::folded`) counts 0. `osa` computes only the band within the limit of the diagonal (three rows), so a long missed key costs its length. Candidates: names declared so far (innermost first), later top-level names, builtins. Habits come first (`interp.rs` `habit`, `imports.rs` `import_hint`).
 ### 5.10 Builtins
 DOCS 3.11 is the behavior. Builtins live in the builtins frame, so user names shadow them.
 - `input(echo: false)` on a terminal clears `ECHO` (`builtins::EchoOff`); Ctrl+C (`restore_terminal`) and Ctrl+Z (`echo_around_stop`) restore it. 1000 `null`s in a row raise an IOError.

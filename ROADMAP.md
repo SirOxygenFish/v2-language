@@ -8,8 +8,8 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 10, finishing V2: 10.1-10.4 done |
-| **Next task** | 10.5 (docs), then 10.6 (review and release prep) |
+| **Current phase** | Phase 10, finishing V2: 10.1-10.5 done, 10.6 under way |
+| **Next task** | 10.6: the `v2.toml` search (my call), then release prep |
 | **Released** | v0.1.0 (2026-12-08, Linux). v0.2.0 is a draft from before `v2 build`: the next release replaces it |
 | **Last update** | 2026-12-16 |
 
@@ -100,12 +100,22 @@ Linux only.
   - Ctrl+Z sent to v2 alone left `parallel`'s copies running (in the interpreter and in built
     programs);
   - a panic in a copy (exit 101) now has a test.
-- [ ] **10.5** Docs:
-  - INTERNALS cut to about a tenth, Linux only, every section number kept;
-  - this file rewritten (the progress log is in `git log` now);
-  - the code map updated.
-- [ ] **10.6** A final review: an oracle fuzzer from DOCS, the run against built programs, and a
-      security pass. Then release prep:
+- [x] **10.5** Docs: INTERNALS cut to about a tenth (743 KB to 86 KB), Linux only, every section
+      number kept; this file rewritten (the progress log is in `git log` now); the code map updated.
+- [ ] **10.6** A final review, then release prep.
+  - [x] Interpreted against built: 581 programs (400 generated) the same byte for byte; the other
+        447 hold what `v2 build` refuses (blocks, `@import`).
+  - [x] A security review (threat model: another local user, hostile data, files in the folder
+        tree, the installer). Fixed, each with a test that fails without it:
+    - a missed key 32,768 characters long aborted v2 and built programs under `ulimit -v 1 GB` (the
+      "did you mean" distance used a whole table; now the band within 3 of the diagonal);
+    - `v2 build` staged its program under a name another user could plant a link at;
+    - the error report printed control characters from data raw (a key, `int`'s argument), so
+      data could retitle or clear the terminal;
+    - under umask 002 the build and run caches were group-writable, and `v2 app.v2` ran the
+      program found there.
+  - [ ] `v2.toml` is read from any parent folder, `/tmp` too, where another user can put one.
+  - Release prep:
   - the version in Cargo.toml and install.sh;
   - release notes with a "Removed" section;
   - CI green on the commit that gets the tag.
@@ -149,6 +159,10 @@ Since 10.2:
   - Node is faster on calls, dicts, strings and text;
   - built `fib` is 3 times C's time;
   - 7.4's goal of 1.3x on method-heavy code wasn't met (the runtime's own work).
+- **`len(s)` counts a string's characters each time** (UTF-8), so a loop that tests the length of a
+  growing string is quadratic: 400,000 characters in 0.48 s, twice as many in four times that.
+- **Rust's float parser caps a written exponent near ±65,536**: `float("1" + a million zeros +
+  "e-1000000")` is `inf` in `v2` and `1.0` built. Only digits that long show it.
 - **Undecided:** self-hosting and an APE of V2 itself; folding the walker into the VM.
 
 ## Release checklist (next release)

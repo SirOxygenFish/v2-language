@@ -603,6 +603,7 @@ int v2_errout(const char *p, size_t n); /* 0, or the errno of a failed write (EP
 int v2_write_all(int fd, const char *p, size_t n);
 Str *v2_lossy(const char *s, size_t n);   /* as Rust's String::from_utf8_lossy */
 void v2_shown_path(Buf *b, const char *p, size_t n); /* a path as messages show it (2.1) */
+void v2_shown_text(Buf *b, const char *p, size_t n); /* a message as the report shows it (2.4) */
 Str *v2_script_dir_of(int site);
 void v2_start_line(void);
 void v2_report_text(const char *p, size_t n); /* V2's own stderr text: errors ignored */

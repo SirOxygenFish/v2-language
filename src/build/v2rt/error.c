@@ -230,23 +230,38 @@ static int is_ascii(const char *s, size_t len) {
 
 static int cps_eq(Cps a, Cps b) { return a.n == b.n && (a.n == 0 || memcmp(a.p, b.p, a.n * sizeof(uint32_t)) == 0); }
 
-static size_t osa(const uint32_t *a, size_t n, const uint32_t *b, size_t m) {
-    size_t *d = v2_alloc((n + 1) * (m + 1) * sizeof(size_t));
-#define D(i, j) d[(i) * (m + 1) + (j)]
-    for (size_t i = 0; i <= n; i++) D(i, 0) = i;
-    for (size_t j = 0; j <= m; j++) D(0, j) = j;
-    for (size_t i = 1; i <= n; i++)
-        for (size_t j = 1; j <= m; j++) {
+/* Optimal string alignment distance if it is at most `limit`, else `limit + 1`: only the cells
+ * within `limit` of the diagonal, three rows (error.rs's `osa`). */
+static size_t osa(const uint32_t *a, size_t n, const uint32_t *b, size_t m, size_t limit) {
+    if ((n > m ? n - m : m - n) > limit) return limit + 1;
+    const size_t far = SIZE_MAX / 2;
+    size_t *block = v2_alloc((m + 1) * sizeof(size_t) * 3), *before = block, *prev = block + (m + 1), *cur = prev + (m + 1);
+    for (size_t j = 0; j <= m; j++) before[j] = prev[j] = cur[j] = far;
+    for (size_t j = 0; j <= m && j <= limit; j++) prev[j] = j;
+    size_t r = limit + 1;
+    for (size_t i = 1; i <= n; i++) {
+        size_t lo = i > limit ? i - limit : 1, hi = i + limit < m ? i + limit : m;
+        cur[lo - 1] = lo == 1 ? i : far;
+        size_t least = cur[lo - 1];
+        for (size_t j = lo; j <= hi; j++) {
             size_t cost = a[i - 1] != b[j - 1];
-            size_t v = D(i - 1, j) + 1;
-            if (D(i, j - 1) + 1 < v) v = D(i, j - 1) + 1;
-            if (D(i - 1, j - 1) + cost < v) v = D(i - 1, j - 1) + cost;
-            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] && D(i - 2, j - 2) + 1 < v) v = D(i - 2, j - 2) + 1;
-            D(i, j) = v;
+            size_t v = prev[j] + 1;
+            if (cur[j - 1] + 1 < v) v = cur[j - 1] + 1;
+            if (prev[j - 1] + cost < v) v = prev[j - 1] + cost;
+            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] && before[j - 2] + 1 < v) v = before[j - 2] + 1;
+            cur[j] = v;
+            if (v < least) least = v;
         }
-    size_t r = D(n, m);
-#undef D
-    free(d);
+        if (hi < m) cur[hi + 1] = far;
+        if (least > limit) goto done;
+        size_t *t = before;
+        before = prev;
+        prev = cur;
+        cur = t;
+    }
+    r = prev[m] < limit + 1 ? prev[m] : limit + 1;
+done:
+    free(block);
     return r;
 }
 
@@ -285,7 +300,7 @@ int v2_did_you_mean_n(const char *name, size_t nlen, const char *const *cands, c
             accents = cps_eq(fc, plain);
             free(fc.p);
         }
-        size_t d = accents ? 0 : osa(target.p, tn, cand.p, cand.n);
+        size_t d = accents ? 0 : osa(target.p, tn, cand.p, cand.n, limit);
         int prefix = starts_with(cand, target);
         int better = best < 0 || d < bd;
         if (best >= 0 && d == bd && prefix) {
@@ -408,7 +423,7 @@ void v2_report(Err *e) {
         v2_buf_fmt(&out, "%s:%d:%d: ", v2_prog->files[s->file].display->p, s->line, s->col);
         v2_buf_add(&out, e->kind->p, e->kind->len);
         v2_buf_str(&out, ": ");
-        v2_buf_add(&out, ls, ln);
+        v2_shown_text(&out, ls, ln);
         v2_buf_str(&out, "\n");
         v2_buf_str(&out, "    ");
         v2_buf_str(&out, s->text);
@@ -419,18 +434,18 @@ void v2_report(Err *e) {
         v2_buf_str(&out, "v2: ");
         v2_buf_add(&out, e->kind->p, e->kind->len);
         v2_buf_str(&out, ": ");
-        v2_buf_add(&out, ls, ln);
+        v2_shown_text(&out, ls, ln);
         v2_buf_str(&out, "\n");
     }
     while (next_line(&p, end, &ls, &ln)) {
         v2_buf_str(&out, "    ");
-        v2_buf_add(&out, ls, ln);
+        v2_shown_text(&out, ls, ln);
         v2_buf_str(&out, "\n");
     }
-    if (e->detail) v2_buf_add(&out, e->detail->p, e->detail->len);
+    if (e->detail) v2_shown_text(&out, e->detail->p, e->detail->len);
     if (e->hint) {
         v2_buf_str(&out, "  hint: ");
-        v2_buf_add(&out, e->hint->p, e->hint->len);
+        v2_shown_text(&out, e->hint->p, e->hint->len);
         v2_buf_str(&out, "\n");
     }
     if (e->site >= 0) render_frames(&out, e->trace, e->ntrace, "  ");
@@ -443,7 +458,7 @@ void v2_report(Err *e) {
         v2_buf_str(&out, "  caused by: ");
         v2_buf_add(&out, c->kind->p, c->kind->len);
         v2_buf_str(&out, ": ");
-        v2_buf_add(&out, cl, cn);
+        v2_shown_text(&out, cl, cn);
         v2_buf_str(&out, "\n");
         if (c->site >= 0) render_frames(&out, c->trace, c->ntrace, "    ");
         cause = c->cause;
