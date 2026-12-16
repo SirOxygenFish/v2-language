@@ -13,6 +13,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <termios.h>
@@ -439,6 +440,38 @@ static void stop_signals(int how) {
     pthread_sigmask(how, &set, NULL);
 }
 
+/* How much of the main thread's stack the program may use when no thread of its own could start
+   (a memory limit, ulimit -v): half the address space still free (the heap needs the rest), at
+   most `most` and within the stack's own limit, in whole MiB (so programs of slightly different
+   sizes stop at the same depth), else 256 KiB. */
+static size_t main_stack_room(size_t most) {
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < most + ((size_t)256 << 10))
+        most = rl.rlim_cur > ((size_t)512 << 10) ? rl.rlim_cur - ((size_t)256 << 10) : ((size_t)256 << 10);
+    size_t lo = 0, hi = most * 2;
+    while (hi - lo > 4096) {
+        size_t mid = lo + (hi - lo) / 2;
+        void *p = mmap(NULL, mid, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (p == MAP_FAILED) {
+            hi = mid;
+        } else {
+            munmap(p, mid);
+            lo = mid;
+        }
+    }
+    size_t room = lo / 2 < most ? lo / 2 : most;
+    room &= ~(((size_t)1 << 20) - 1);
+    return room ? room : (size_t)256 << 10;
+}
+
+/* The pages of `n` bytes of stack below here, touched: a memory limit counts them from now on, so
+   the heap can't take the room a deep recursion grows into (it would end by SIGSEGV). */
+__attribute__((noinline)) static void touch_stack(size_t n) {
+    volatile char *p = __builtin_alloca(n);
+    for (size_t i = 0; i < n; i += 4096)
+        p[i] = 0;
+}
+
 static void *thread_main(void *code) {
     stop_signals(SIG_UNBLOCK);
     /* the frame's own address: a local's may be elsewhere (ASan's fake stacks) */
@@ -588,9 +621,12 @@ int v2_main(int argc, char **argv, const Program *p) {
         }
     }
     if (!started) {
-        /* the main thread's own stack, whatever its size: a guard for 8 MiB */
-        v2_stack_size = (size_t)8 << 20;
-        v2_stack_limit = v2_stack_size / 8 * 7;
+        /* The main thread's own stack: as much as `main_stack_room` allows, touched now, with the
+           guard (5.9) inside it. */
+        size_t room = main_stack_room((size_t)8 << 20);
+        touch_stack(room);
+        v2_stack_size = room;
+        v2_stack_limit = room / 8 * 7;
         thread_main(&code);
     }
     v2_exit(code);

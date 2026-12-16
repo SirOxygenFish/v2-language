@@ -168,6 +168,13 @@ fn drain(w: &mut dyn Write, buf: &mut Vec<u8>) -> std::io::Result<()> {
 static LAST_BYTE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static LAST_ERR_BYTE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+/// Note what a write to stdout that didn't go through `Out` ended with (C's stdout, 16.7).
+pub fn wrote_stdout(text: &[u8]) {
+    if let Some(&b) = text.last() {
+        LAST_BYTE.store(b, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Note what a write to stderr ended with (`stderr!`, `print(stderr: true)`).
 pub fn wrote_stderr(text: &[u8]) {
     if let Some(&b) = text.last() {

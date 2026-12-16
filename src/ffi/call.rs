@@ -105,6 +105,9 @@ pub fn flush_native() -> std::io::Result<()> {
     // A library whose own stdout stream failed (a C++ `std::cout` unsynced from C's, Rust's
     // `stdout()`) says so through its `__v2_flush` (15.4).
     let mut failed = false;
+    if ANY_DUE.load(Ordering::Acquire) || C_RUNTIME_DIRTY.load(Ordering::Relaxed) {
+        note_c_stdout_end();
+    }
     if ANY_DUE.swap(false, Ordering::AcqRel) {
         let targets: Vec<&'static FlushTarget> = TARGETS.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for t in targets {
@@ -188,6 +191,26 @@ pub fn flush_due() -> bool {
         c.set(n);
         n % 256 == 0
     })
+}
+
+/// What native code left in C's stdout buffer ends the line V2's next report goes on (2.4): its
+/// last byte, read before anything flushes it, from glibc's FILE (`_IO_write_base` and
+/// `_IO_write_ptr`, at 32 and 40: its public layout). A library's own stream (Rust's `stdout()`)
+/// isn't C's.
+fn note_c_stdout_end() {
+    #[cfg(all(target_env = "gnu", target_pointer_width = "64"))]
+    // SAFETY: C's stdout is a live FILE; the two pointers bound what it holds.
+    unsafe {
+        extern "C" {
+            #[link_name = "stdout"]
+            static C_STDOUT: *mut libc::FILE;
+        }
+        let f = C_STDOUT as *const u8;
+        let (base, ptr) = (*(f.add(32) as *const *const u8), *(f.add(40) as *const *const u8));
+        if !base.is_null() && ptr > base {
+            crate::runtime::builtins::wrote_stdout(std::slice::from_ref(&*ptr.sub(1)));
+        }
+    }
 }
 
 #[cfg(unix)]

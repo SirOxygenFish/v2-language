@@ -129,12 +129,21 @@ static void echo_stop(void) {
  * V2 goes on as the foreground job, echo goes off again. Gone on in the background, V2 waits for
  * the foreground first (tcdrain stops it with SIGTTOU, as its read would be by SIGTTIN). */
 extern volatile pid_t v2_exec_group;
+extern volatile pid_t *v2_copy_pids;
+extern volatile int v2_copy_count;
+
+/* `sig` to parallel()'s live copies (parallel.c). */
+static void signal_copies(int sig) {
+    for (int k = 0; k < v2_copy_count; k++)
+        if (v2_copy_pids[k] > 0) kill(v2_copy_pids[k], sig);
+}
 
 static void on_tstp(int sig) {
     (void)sig;
     int saved_errno = errno;
     pid_t g = v2_exec_group;
     if (g > 0) kill(-g, SIGSTOP);
+    signal_copies(SIGSTOP);
     int off = echo_off;
     if (off && !background()) tcsetattr(0, TCSANOW, &echo_saved);
     raise(SIGSTOP);
@@ -147,6 +156,7 @@ static void on_tstp(int sig) {
         }
     }
     if (g > 0) kill(-g, SIGCONT);
+    signal_copies(SIGCONT);
     errno = saved_errno;
 }
 

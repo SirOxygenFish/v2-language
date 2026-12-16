@@ -3039,6 +3039,62 @@ fn ctrl_z_stops_the_workers_with_v2() {
     assert_eq!(lines(), 40);
 }
 
+/// 5.15 (9.8's untested paths): a panic in a copy of the program is the run's internal error,
+/// one line and exit 101, as one in the run itself is (6.5).
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "the V2_TEST_PANIC_COPY trigger exists in debug builds only")]
+fn a_panic_in_a_parallel_copy_exits_101() {
+    let src = "print(\"before\")\nprint(parallel([1, 2, 3], func(x) { return x }))\nprint(\"after\")\n";
+    let (code, out, err, _h) = run_with_files_env(&[("p.v2", src)], &["p.v2"], &[("V2_TEST_PANIC_COPY", "1")]);
+    assert_eq!((code, out.as_str()), (Some(101), "before\n"), "{err}");
+    assert!(err.starts_with("v2: internal error: V2_TEST_PANIC_COPY is set (") && err.lines().count() == 1, "{err:?}");
+}
+
+/// 5.15, 6.5 (9.8's untested paths): Ctrl+Z (SIGTSTP) stops parallel's copies with v2, and
+/// SIGCONT goes on with all of them: the results are a loop's.
+#[cfg(unix)]
+#[test]
+fn ctrl_z_stops_parallels_copies_with_v2() {
+    let home = TempHome::new();
+    let src = "func work(i) {\n    for k in 0..30 {\n        write_file(f\"progress-${i}.txt\", \"x\\n\", append: true)\n        sleep(0.05)\n    }\n    return i * 2\n}\nprint(parallel([0, 1, 2, 3], work, workers: 4))\n";
+    std::fs::write(home.0.join("busy.v2"), src).unwrap();
+    // The run, then the program `v2 build` makes of it (v2rt's own Ctrl+Z).
+    let built = v2_command(&home.0).args(["build", "busy.v2"]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut ran = v2_command(&home.0);
+    ran.arg("busy.v2");
+    for mut cmd in [ran, program_command(&home.0.join("busy"), &home.0)] {
+        for i in 0..4 {
+            let _ = std::fs::remove_file(home.0.join(format!("progress-{i}.txt")));
+        }
+        let child = cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let v2 = child.id() as libc::pid_t;
+        let lines = || (0..4).map(|i| std::fs::read_to_string(home.0.join(format!("progress-{i}.txt"))).map(|s| s.lines().count()).unwrap_or(0)).sum::<usize>();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while lines() < 8 {
+            assert!(Instant::now() < deadline, "the copies never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let state = |pid: libc::pid_t| String::from_utf8_lossy(&Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap().stdout).trim().to_string();
+        // SAFETY: signals to our own child.
+        unsafe { libc::kill(v2, libc::SIGTSTP) };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !state(v2).starts_with('T') {
+            assert!(Instant::now() < deadline, "it wasn't stopped ({})", state(v2));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let before = lines();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(lines(), before, "the copies ran on while the job was stopped");
+        // SAFETY: as above.
+        unsafe { libc::kill(v2, libc::SIGCONT) };
+        let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(30)).unwrap();
+        assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned()), (Some(0), "[0, 2, 4, 6]\n".to_string()), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(lines(), 120);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn time_stopped_doesnt_count_toward_call_timeout() {
@@ -4552,6 +4608,43 @@ fn typed_code_goes_as_deep_as_the_general_code_and_no_deeper() {
         assert_eq!(typed.status.code(), plain.status.code(), "{name}: {}", String::from_utf8_lossy(&typed.stderr));
         assert_eq!(String::from_utf8_lossy(&typed.stdout), String::from_utf8_lossy(&plain.stdout), "{name}");
         assert_eq!(String::from_utf8_lossy(&typed.stderr), String::from_utf8_lossy(&plain.stderr), "{name}");
+    }
+}
+
+/// 5.9 (9.6's review): a built program that can't start a thread of its own under a tight
+/// ulimit -v runs on the main thread, whose stack the heap could take: a deep recursion meets the
+/// guard (RecursionError) or the memory's end, never a SIGSEGV. A shallow one still runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_built_program_on_the_main_threads_stack_never_crashes() {
+    use std::os::unix::process::CommandExt;
+    let home = TempHome::new();
+    let src = |n: u32| format!("func g(n) {{\n    if n == 0 {{ return 0 }}\n    let xs = [n]\n    return g(n - 1) + len(xs)\n}}\nprint(g({n}))\n");
+    for (name, n) in [("deep", 9990), ("shallow", 200)] {
+        std::fs::write(home.0.join(format!("{name}.v2")), src(n)).unwrap();
+        let b = v2_command(&home.0).args(["build", &format!("{name}.v2")]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
+        assert_eq!(b.status.code(), Some(0), "{}", String::from_utf8_lossy(&b.stderr));
+        let mut cmd = program_command(&home.0.join(name), &home.0);
+        cmd.current_dir(&home.0).stdin(Stdio::null());
+        // SAFETY: setrlimit is async-signal-safe and touches only the child.
+        unsafe {
+            cmd.pre_exec(|| {
+                let limit = libc::rlimit { rlim_cur: 7000 << 10, rlim_max: 7000 << 10 };
+                if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let out = cmd.output().unwrap();
+        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        if name == "shallow" {
+            assert_eq!((out.status.code(), stdout.as_ref()), (Some(0), "200\n"), "{stderr}");
+        } else {
+            let guarded = out.status.code() == Some(1) && stderr.contains("RecursionError: maximum call depth exceeded at ") && stderr.contains("a memory limit for this shell (ulimit -v) left V2 a smaller stack");
+            let finished = out.status.code() == Some(0) && stdout == "9990\n";
+            assert!(guarded || finished, "{:?} {stdout} {stderr}", out.status);
+        }
     }
 }
 
@@ -7102,6 +7195,21 @@ fn an_uncaught_error_starts_on_a_line_of_its_own() {
     assert!(stderr.starts_with("open.v2:2:1: Error: 10 uncaught\n"), "{stderr:?}");
     let (_, _, stderr) = run_in_home(&home.0, &["err.v2"], &[]);
     assert!(stderr.starts_with("w\nerr.v2:2:1: Error: e\n"), "{stderr:?}");
+    // A compiled block's unfinished line too (C's stdout buffer, 16.7; 9.8's review), and its
+    // finished one gets no blank line. Needs a C compiler.
+    let has_cc = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("cc").is_file()));
+    if has_cc || std::env::var("V2_TEST_REQUIRE").is_ok_and(|r| r.split(',').any(|e| e == "c")) {
+        for (name, said) in [("c_open.v2", "partial"), ("c_ended.v2", "line\\n")] {
+            let src = format!("@c out {{\n    #include <stdio.h>\n    void say(void) {{ printf(\"{said}\"); }}\n    @export {{ say }}\n}}\n@import {{ say }} from out\nsay()\nthrow \"e\"\n");
+            std::fs::write(home.0.join(name), src).unwrap();
+        }
+        for joined in joiners {
+            let text = joined("c_open.v2");
+            assert!(text.starts_with("partial\nc_open.v2:8:1: Error: e\n"), "{text:?}");
+            let text = joined("c_ended.v2");
+            assert!(text.starts_with("line\nc_ended.v2:8:1: Error: e\n"), "{text:?}");
+        }
+    }
 }
 
 /// A link to a folder: a junction on Windows (which needs no administrator), else a symlink.
@@ -8489,6 +8597,20 @@ fn run_built(home: &TempHome, program: &str, args: &[&str]) -> (Option<i32>, Str
     cmd.args(args).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = wait_with_timeout(cmd.spawn().expect("start the built program"), Vec::new(), Duration::from_secs(60)).unwrap();
     (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// 18.1: a relative HOME is read from the current folder, once: the build cache's paths reach a C
+/// compiler and a linker that run in other folders (9.6's review found `v2 build` exiting 101).
+#[test]
+fn a_relative_home_is_read_from_the_current_folder() {
+    let home = TempHome::new();
+    std::fs::create_dir_all(home.0.join("rel")).unwrap();
+    std::fs::write(home.0.join("hello.v2"), "print(\"hi\")\n").unwrap();
+    let mut cmd = v2_command(&home.0);
+    let out = cmd.args(["build", "hello.v2"]).current_dir(&home.0).env("HOME", "rel").stdin(Stdio::null()).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(home.0.join("rel/.v2/cache/build").is_dir());
+    assert_eq!(run_built(&home, "hello", &[]), (Some(0), "hi\n".to_string(), String::new()));
 }
 
 /// A built program's streams as the run's (6.5, 5.10): a failed write to stdout is the print's

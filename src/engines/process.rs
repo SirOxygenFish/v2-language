@@ -423,6 +423,9 @@ struct Watch {
     stop: bool,
     /// When the watchdog's wait ends, while it waits: a timer due sooner wakes it, others don't.
     wake_at: Option<Instant>,
+    /// parallel()'s live copies (5.15): in v2's own process group, so a stop sent to v2 alone
+    /// doesn't reach them; `suspend` stops them with it.
+    copies: Vec<libc::pid_t>,
 }
 
 
@@ -580,6 +583,10 @@ fn suspend(w: &mut Watch) {
     for (_, kill) in &w.children {
         kill.signal_group(libc::SIGSTOP);
     }
+    for &pid in &w.copies {
+        // SAFETY: a plain signal to a copy not reaped yet.
+        unsafe { libc::kill(pid, libc::SIGSTOP) };
+    }
     let stopped = Instant::now();
     // SAFETY: a plain signal to this process; it stops every thread until SIGCONT.
     crate::runtime::builtins::echo_around_stop(|| unsafe {
@@ -587,6 +594,10 @@ fn suspend(w: &mut Watch) {
     });
     for (_, kill) in &w.children {
         kill.signal_group(libc::SIGCONT);
+    }
+    for &pid in &w.copies {
+        // SAFETY: as above.
+        unsafe { libc::kill(pid, libc::SIGCONT) };
     }
     let now = Instant::now();
     w.timers.skip(now.saturating_duration_since(stopped), now);
@@ -685,6 +696,16 @@ impl Drop for TimerGuard {
 /// holding it in one (5.15).
 pub struct ForkLock(MutexGuard<'static, Watch>);
 
+/// A copy `parallel()` started, until it is reaped (`copy_reaped`): Ctrl+Z stops it with v2.
+pub fn copy_started(pid: libc::pid_t) {
+    lock().copies.push(pid);
+}
+
+/// The copy `pid` is reaped: its pid may be another process's now.
+pub fn copy_reaped(pid: libc::pid_t) {
+    lock().copies.retain(|&p| p != pid);
+}
+
 pub fn fork_lock() -> ForkLock {
     ForkLock(lock())
 }
@@ -702,6 +723,7 @@ impl ForkLock {
         w.fired.clear();
         w.run_dir = None;
         w.wake_at = None;
+        w.copies.clear();
         drop(self);
         if THREAD_STARTED.get() == Some(&true) {
             if let Ok(handle) = spawn_helper(std::thread::Builder::new().name("v2-watchdog".into()), watch) {

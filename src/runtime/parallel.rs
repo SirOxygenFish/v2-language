@@ -442,6 +442,7 @@ mod copies {
                 let r = unsafe { libc::waitpid(self.pid, &mut st, 0) };
                 if r == self.pid || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
                     self.status = Some(st);
+                    process::copy_reaped(self.pid);
                 }
             }
         }
@@ -516,6 +517,9 @@ mod copies {
                     }
                 }
             }
+        }
+        for c in &copies.list {
+            process::copy_started(c.pid);
         }
         // Fewer copies than asked share the items; none is an error.
         if copies.list.is_empty() {
@@ -759,7 +763,14 @@ mod copies {
                 break;
             }
             board.cur(k).store(i, Ordering::SeqCst);
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| it.call_value(f, vec![items[i as usize].clone()], Vec::new(), at)));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Debug builds only: a copy's deliberate panic, for the exit-101 test (22.2).
+                #[cfg(debug_assertions)]
+                if std::env::var_os("V2_TEST_PANIC_COPY").is_some() {
+                    panic!("V2_TEST_PANIC_COPY is set");
+                }
+                it.call_value(f, vec![items[i as usize].clone()], Vec::new(), at)
+            }));
             let mut body = Vec::new();
             let kind = match r {
                 Ok(Ok(v)) => match encode(&v, &mut body, 0) {

@@ -94,9 +94,11 @@ const KEY_ENGINE_NAMES: &[&str] = &["py", "python", "js", "javascript", "ts", "t
 /// The variable `~` is read from (18.1).
 const HOME_VAR: &str = "HOME";
 
-/// `~`: `%USERPROFILE%` on Windows, `$HOME` elsewhere, from exactly these variables (18.1).
+/// `~`: `$HOME`, from exactly this variable (18.1), absolute (a relative one is read from the
+/// current folder): the caches under it reach compilers, linkers and workers that run in other
+/// folders.
 pub fn home_dir() -> Option<PathBuf> {
-    std::env::var_os(HOME_VAR).filter(|v| !v.is_empty()).map(PathBuf::from)
+    std::env::var_os(HOME_VAR).filter(|v| !v.is_empty()).map(|v| crate::syntax::span::absolute_clean(Path::new(&v)))
 }
 
 /// The nearest folder at or above `start` holding a regular file `v2.toml` (18.1).

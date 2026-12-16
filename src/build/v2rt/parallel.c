@@ -284,6 +284,12 @@ static void say(int kind, Buf *body) {
 }
 
 /* exit() in a copy: the program exits there, after what the items before printed. */
+/* The live copies, for Ctrl+Z (io.c's `on_tstp`): they share the program's process group, so a
+ * stop sent to the program alone doesn't reach them. Set and cleared on the program's thread,
+ * which alone takes stop signals; a reaped copy's entry is 0. */
+volatile pid_t *v2_copy_pids;
+volatile int v2_copy_count;
+
 _Noreturn void v2_copy_exit(int code) {
     Buf body = {0};
     put_u32(&body, (uint32_t)code);
@@ -325,6 +331,7 @@ _Noreturn static void copy_main(List *items, V f, int site, int k, int pipe_w, u
     v2_out_fork_lock(0);
     v2_out_drop();
     v2_in_copy = 1;
+    v2_copy_count = 0;
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     if (getppid() != parent) _exit(1);
     for (int i = 0; i < nothers; i++) close(others[i]);
@@ -406,6 +413,8 @@ static void reap(Copy *c) {
         if (r == c->pid || errno != EINTR) {
             c->status = st;
             c->reaped = 1;
+            for (int k = 0; k < v2_copy_count; k++)
+                if (v2_copy_pids[k] == c->pid) v2_copy_pids[k] = 0;
         }
     }
 }
@@ -629,6 +638,10 @@ int v2b_parallel(V *a, int site, V *out) {
     }
     v2_out_fork_lock(0);
     free(fdlist);
+    pid_t *pids = v2_alloc(sizeof(pid_t) * (size_t)(nc ? nc : 1));
+    for (int k = 0; k < nc; k++) pids[k] = cs[k].pid;
+    v2_copy_pids = pids;
+    v2_copy_count = nc;
     if (!nc) {
         v2_fail("Error", "parallel() cannot start a copy of the program%s%s", why ? ": " : "", why ? v2_strerror(why) : "");
         goto done_board;
@@ -709,6 +722,9 @@ int v2b_parallel(V *a, int site, V *out) {
     for (size_t i = 0; i < n; i++) free(said[i].body.p), free(said[i].out.p), free(said[i].err.p);
     free(said);
 done_board:
+    v2_copy_count = 0;
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    free(pids);
     for (int k = 0; k < nc; k++) free(cs[k].buf.p);
     free(cs);
     munmap(board, (size_t)(2 + w) * 8);
