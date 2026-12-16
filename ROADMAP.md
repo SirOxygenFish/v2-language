@@ -8,9 +8,9 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 10, finishing V2: 10.1-10.5 done, 10.6 under way |
-| **Next task** | Publishing v0.2.0 (the draft is ready: my OK) |
-| **Released** | v0.1.0 (2026-12-08, Linux). v0.2.0 is a draft from before `v2 build`: the next release replaces it |
+| **Current phase** | Phase 10, finishing V2: done 2026-12-16 |
+| **Next task** | What comes next: my call |
+| **Released** | v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
 | **Last update** | 2026-12-16 |
 
 ## What V2 is made of
@@ -79,7 +79,7 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
   - `parallel(items, f)` on forked copies;
   - a native tier for hot number code, later removed in 10.2.
 
-## Phase 10: finish V2 (current)
+## Phase 10: finish V2 (done 2026-12-16)
 
 Planned 2026-12-15: trim what doesn't pull its weight, fix the known bugs, cut the docs to what
 helps, then a release. The plan: three ways to run a program (interpreted, JIT, compiled) and
@@ -102,7 +102,7 @@ Linux only.
   - a panic in a copy (exit 101) now has a test.
 - [x] **10.5** Docs: INTERNALS cut to about a tenth (743 KB to 86 KB), Linux only, every section
       number kept; this file rewritten (the progress log is in `git log` now); the code map updated.
-- [ ] **10.6** A final review, then release prep.
+- [x] **10.6** A final review, then the release.
   - [x] Interpreted against built: 581 programs (400 generated) the same byte for byte; the other
         447 hold what `v2 build` refuses (blocks, `@import`).
   - [x] A security review (threat model: another local user, hostile data, files in the folder
@@ -119,38 +119,36 @@ Linux only.
   - [x] CI (minimum versions) caught a race: a stop signal right after `exec` started its program
         left that program's own children running in built programs; v2rt now publishes the child
         at the fork, with the stop signals held, as v2 does under the watchdog's lock.
-  - Release prep:
-  - the version in Cargo.toml and install.sh;
-  - release notes with a "Removed" section;
-  - CI green on the commit that gets the tag.
-  - Tagging and publishing wait for my OK.
+  - [x] v0.2.0 published 2026-12-16: the tag is on `7976df1` (CI green), its files were built
+        from that commit by release.yml, and its notes have a "Removed" section.
 
 ## Speed
 
-Phase 9's table (ms, medians of `bench/compare.py` on my machine, 2026-12-09):
+The table (ms, medians of `bench/compare.py` on my machine with the v0.2.0 code, 2026-12-16):
 
 | | `v2` | built | Python 3.14 | Node 24 | C -O2 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| fib | 9.3 | 8.4 | 155 | 32 | 2.5 |
-| loop | 3.6 | 2.9 | 431 | 23 | 4.8 |
-| while | 3.5 | 3.2 | 664 | 23 | 4.9 |
-| primes | 5.6 | 5.0 | 95 | 19 | 4.7 |
-| floats | 5.6 | 5.1 | 284 | 20 | 4.7 |
-| calls | 68 | 66 | 132 | 18 | |
-| closures | 60 | 59 | 95 | 24 | |
-| lists | 49 | 47 | 76 | 61 | |
-| dicts | 61 | 60 | 72 | 23 | |
-| strings | 94 | 93 | 285 | 52 | |
-| errors | 34 | 33 | 222 | 93 | |
-| text | 101 | 100 | 115 | 66 | |
-| jsonio | 87 | 84 | 65 | 48 | |
+| fib | 9.0 | 8.3 | 163 | 31 | 2.5 |
+| loop | 3.7 | 2.8 | 447 | 23 | 4.8 |
+| while | 3.9 | 3.3 | 697 | 23 | 4.7 |
+| primes | 13 | 4.8 | 96 | 19 | 4.7 |
+| floats | 5.7 | 4.8 | 294 | 21 | 4.9 |
+| calls | 69 | 69 | 132 | 17 | |
+| closures | 61 | 60 | 93 | 27 | |
+| lists | 48 | 47 | 80 | 62 | |
+| dicts | 63 | 62 | 76 | 24 | |
+| strings | 98 | 95 | 280 | 52 | |
+| errors | 35 | 34 | 223 | 91 | |
+| text | 103 | 101 | 117 | 67 | |
+| jsonio | 84 | 83 | 61 | 45 | |
 
 Since 10.2:
 - A block-free script that runs 50 ms or more matches the "built" column from its second run.
 - Scripts with blocks, and a script's first run, run on the interpreter with machine code
   (2026-12-16, no C compiler on PATH): fib 102, loop 94, while 147, primes 13, floats 228,
   calls 146, closures 161, lists 76, dicts 107, strings 115, errors 148, text 170, jsonio 89.
-- 10.6 measures the table again on a quiet machine.
+- primes is the one row that changed since Phase 9's table (5.6 ms then): it runs under 50 ms,
+  so it stays on the interpreter, where the native tier used to compile it.
 
 ## Open
 
@@ -168,11 +166,3 @@ Since 10.2:
 - **Rust's float parser caps a written exponent near ±65,536**: `float("1" + a million zeros +
   "e-1000000")` is `inf` in `v2` and `1.0` built. Only digits that long show it.
 - **Undecided:** self-hosting and an APE of V2 itself; folding the walker into the VM.
-
-## Release checklist (v0.2.0)
-
-- [x] Version in Cargo.toml and install.sh (release.yml checks both): 0.2.0
-- [x] CI green on the commit to tag (`7976df1`); the draft's files built from it by release.yml
-- [x] Notes: what's new since v0.1.0, fixed, security, and what was removed
-- [x] The old v0.2.0 draft replaced (retargeted to `7976df1`, new files and notes)
-- [ ] Publish (which makes the tag `v0.2.0`): my OK
