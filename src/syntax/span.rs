@@ -75,7 +75,7 @@ pub struct SourceFile {
 /// Why a file could not be loaded.
 pub enum LoadError {
     /// The file can't be read (missing, unreadable): a startup error, exit 2; then what to do,
-    /// when the OS's reason has an answer (`read_hint`).
+    /// when there is an answer.
     Io(String, Option<&'static str>),
     /// The bytes aren't UTF-8: a `SyntaxError` at the line and column of the first bad byte;
     /// `message` says so and how to fix it (2.1).
@@ -109,9 +109,6 @@ pub fn not_utf8_named(bytes: &[u8]) -> Option<&'static str> {
 /// suggests (`locale_code_page`), then a look at the text, as iconv converts from a wrong code page
 /// without an error.
 pub fn older_encoding(files: &str) -> String {
-    if cfg!(windows) {
-        return "it may be in an older encoding, such as Windows-1252 (what Windows PowerShell's Set-Content writes): save it as UTF-8".to_string();
-    }
     let (page, name) = locale_code_page();
     format!("it may be in an older encoding, such as {name}: save it as UTF-8, as in iconv -f {page} -t utf-8 {files}, then check the text")
 }
@@ -151,36 +148,12 @@ pub fn bomless_utf16(bytes: &[u8]) -> bool {
     pairs >= 2 && (count(true) * 4 >= pairs * 3 || count(false) * 4 >= pairs * 3)
 }
 
-/// What to do about a file V2 can't read, for the script, the files it imports and the project's
-/// v2.toml (19.1, 6.4, 18.5): on Windows one another program opened without sharing
-/// (`ERROR_SHARING_VIOLATION`, `ERROR_LOCK_VIOLATION`), as the file builtins say too (5.10).
-pub fn read_hint(e: &std::io::Error) -> Option<&'static str> {
-    (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))).then_some("another program has it open (Excel keeps an open file locked): close it there")
-}
-
 /// A file's identity, the same however a path reaches it: the volume's serial number and the
 /// file's 128-bit ID on Windows (`FILE_ID_INFO`; the older 64-bit index isn't unique on ReFS, a
 /// Dev Drive's file system), the device and inode elsewhere. Two canonical paths can name one
 /// file (a share of a local folder, `\\localhost\C$\…`, and its `C:\…`), so a module is looked up
 /// by it too (6.4). An ID of all zeros or all ones (some network redirectors give one) is none.
 pub fn file_identity(path: &Path) -> Option<(u64, u128)> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{FileIdInfo, GetFileInformationByHandleEx, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO};
-        // No access to the data: another program's lock (no sharing) doesn't stop it.
-        let f = std::fs::OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path).ok()?;
-        // SAFETY: a zeroed struct of the size given, for an open handle that `f` keeps open
-        // during the call.
-        let mut info: FILE_ID_INFO = unsafe { std::mem::zeroed() };
-        let size = std::mem::size_of::<FILE_ID_INFO>() as u32;
-        if unsafe { GetFileInformationByHandleEx(f.as_raw_handle(), FileIdInfo, (&mut info as *mut FILE_ID_INFO).cast(), size) } == 0 {
-            return None;
-        }
-        let id = u128::from_le_bytes(info.FileId.Identifier);
-        (id != 0 && id != u128::MAX).then_some((info.VolumeSerialNumber, id))
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -194,8 +167,6 @@ pub struct SourceMap {
     by_path: HashMap<PathBuf, FileId>,
     /// Loaded files by `file_identity`.
     by_identity: HashMap<(u64, u128), FileId>,
-    /// Windows: loaded files on a `\\server\share` by `unc_key`.
-    by_unc: HashMap<String, FileId>,
 }
 
 impl SourceMap {
@@ -206,7 +177,7 @@ impl SourceMap {
     /// Read, validate and normalize a file (3.1). A path that is already loaded returns its id.
     pub fn load(&mut self, path: &Path) -> Result<FileId, LoadError> {
         let canonical = canonicalize(path)
-            .map_err(|e| LoadError::Io(format!("cannot read '{}': {}", shown_path(&path.to_string_lossy()), os_message(&e)), read_hint(&e)))?;
+            .map_err(|e| LoadError::Io(format!("cannot read '{}': {}", shown_path(&path.to_string_lossy()), os_message(&e)), None))?;
         let canonical = strip_verbatim(&canonical);
         // `v2 x.v2` in a folder whose name isn't UTF-8: script_dir() and messages couldn't name
         // it, as main says for such a FILE (19.1, round 16).
@@ -223,7 +194,7 @@ impl SourceMap {
             return Ok(id);
         }
         let bytes = std::fs::read(&canonical)
-            .map_err(|e| LoadError::Io(format!("cannot read '{}': {}", display_path(&canonical), os_message(&e)), read_hint(&e)))?;
+            .map_err(|e| LoadError::Io(format!("cannot read '{}': {}", display_path(&canonical), os_message(&e)), None))?;
         let identity = file_identity(&canonical);
         let display = display_path(&canonical);
         // Latin text in UTF-16 is valid UTF-8 with a NUL between the letters.
@@ -264,11 +235,6 @@ impl SourceMap {
         if self.by_path.contains_key(path) {
             return None;
         }
-        // `\\wsl$\D\m.v2` or `\\WSL.LOCALHOST\d\m.v2` for a loaded `\\wsl.localhost\D\m.v2`: one
-        // file, though WSL's share gives no file IDs.
-        if let Some(&id) = path.to_str().filter(|_| cfg!(windows)).and_then(unc_key).and_then(|k| self.by_unc.get(&k)) {
-            return Some(id);
-        }
         if self.by_identity.is_empty() {
             return None;
         }
@@ -293,9 +259,6 @@ impl SourceMap {
             }
         }
         let id = FileId(self.files.len() as u32);
-        if let Some(key) = path.to_str().filter(|_| cfg!(windows)).and_then(unc_key) {
-            self.by_unc.entry(key).or_insert(id);
-        }
         self.by_path.insert(path.clone(), id);
         self.files.push(SourceFile { path, display, text: text.into(), line_starts });
         id
@@ -405,38 +368,9 @@ pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
         Ok(p) => return Ok(p),
         Err(e) => e,
     };
-    // ERROR_FILE_NOT_FOUND, which GetFinalPathNameByHandleW gives for such a name.
-    #[cfg(windows)]
-    if e.raw_os_error() == Some(2) {
-        if let Some(p) = opened_path(path) {
-            return Ok(p);
-        }
-    }
     Err(e)
 }
 
-/// Windows: the path a file is opened by (`FILE_NAME_OPENED`), `\\?\` in front, or `None` when
-/// it doesn't open.
-#[cfg(windows)]
-fn opened_path(path: &Path) -> Option<PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_FLAG_BACKUP_SEMANTICS, FILE_NAME_OPENED};
-    // No access to the data, and folders too (`FILE_FLAG_BACKUP_SEMANTICS`), as canonicalize opens.
-    let f = std::fs::OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path).ok()?;
-    let mut buf = vec![0u16; 512];
-    loop {
-        // SAFETY: a buffer of the length given, for a handle that `f` keeps open during the call.
-        let n = unsafe { GetFinalPathNameByHandleW(f.as_raw_handle(), buf.as_mut_ptr(), buf.len() as u32, FILE_NAME_OPENED) } as usize;
-        match n {
-            0 => return None,
-            n if n < buf.len() => return Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]))),
-            // Too small: `n` is the length it needs.
-            n => buf.resize(n, 0),
-        }
-    }
-}
 
 /// `p` without `\\?\` (`\\?\UNC\` becomes `\\`), but as it is when a part ends in a dot or a
 /// space (WSL and Macs make such names), which Windows would drop without it: `\\?\C:\x\run.v2.`
@@ -454,21 +388,6 @@ pub fn strip_verbatim(p: &Path) -> PathBuf {
     } else {
         p.to_path_buf()
     }
-}
-
-/// A `\\server\share\…` path (as `strip_verbatim` leaves one, with `\`) as module identity
-/// compares it on Windows: the server and share in lower case, as Windows reads them in any case,
-/// and `wsl$` as `wsl.localhost`, the same WSL share; the rest as it is (on WSL's share it is a
-/// Linux path, where case matters) (6.4). `None` for another path.
-pub fn unc_key(path: &str) -> Option<String> {
-    let mut parts = path.strip_prefix(r"\\").filter(|r| !r.starts_with(['?', '.']))?.splitn(3, '\\');
-    let server = parts.next().filter(|s| !s.is_empty())?.to_lowercase();
-    let share = parts.next().filter(|s| !s.is_empty())?.to_lowercase();
-    let server = if server == "wsl$" { "wsl.localhost".to_string() } else { server };
-    Some(match parts.next() {
-        Some(rest) => format!(r"\\{server}\{share}\{rest}"),
-        None => format!(r"\\{server}\{share}"),
-    })
 }
 
 /// Relative to the current directory with `/` separators when inside it, else absolute, with
@@ -603,27 +522,6 @@ mod tests {
         assert_eq!(m.line_col(id, 5), (2, 2));
         assert_eq!(m.line_text(id, 2), "\u{e9}x");
         assert_eq!(m.line_text(id, 3), "");
-    }
-
-    #[test]
-    fn a_shares_name_is_one_however_it_is_spelled() {
-        // 6.4 (round 21): Windows reads a server and a share in any case, and \\wsl$ is
-        // \\wsl.localhost; WSL's share gives no file IDs, so a module there ran once per spelling.
-        assert_eq!(unc_key(r"\\WSL$\Ubuntu\home\Me\m.v2").as_deref(), Some(r"\\wsl.localhost\ubuntu\home\Me\m.v2"));
-        assert_eq!(unc_key(r"\\wsl.localhost\V2Win21").as_deref(), Some(r"\\wsl.localhost\v2win21"));
-        assert_eq!(unc_key(r"\\Srv\Docs\A.v2").as_deref(), Some(r"\\srv\docs\A.v2"));
-        for other in [r"C:\x\m.v2", r"\\?\C:\x", r"\\.\pipe\x", r"\\srv", r"\\", "m.v2"] {
-            assert_eq!(unc_key(other), None, "{other}");
-        }
-        if cfg!(windows) {
-            let mut m = SourceMap::new();
-            let id = m.add(PathBuf::from(r"\\wsl.localhost\Ubuntu\root\m.v2"), "m.v2".into(), "");
-            assert_eq!(m.same_file(Path::new(r"\\wsl$\ubuntu\root\m.v2")), Some(id));
-            assert_eq!(m.same_file(Path::new(r"\\WSL.LOCALHOST\UBUNTU\root\m.v2")), Some(id));
-            // The rest is a Linux path there, where case matters.
-            assert_eq!(m.same_file(Path::new(r"\\wsl$\Ubuntu\root\M.v2")), None);
-            assert_eq!(m.same_file(Path::new(r"\\wsl.localhost\Ubuntu\root\m.v2")), None, "the path itself is loaded");
-        }
     }
 
     #[test]

@@ -269,7 +269,7 @@ mod tests {
 
     fn registry(path: Option<OsString>) -> (Registry, Rc<Cell<usize>>) {
         let calls = Rc::new(Cell::new(0));
-        let lookup = Lookup { path, pathext: None, windows_apps: None, cwd: std::env::temp_dir(), xcrun_shims: Vec::new(), startup: Vec::new() };
+        let lookup = Lookup { path, windows_apps: None, cwd: std::env::temp_dir(), xcrun_shims: Vec::new(), startup: Vec::new() };
         let reg = Registry::new(Rc::new(Config::default()), Box::new(Counting(calls.clone())), lookup, ProbeCache::off());
         (reg, calls)
     }
@@ -295,18 +295,9 @@ mod tests {
         assert_eq!(reg.unknown_message("pyhton"), "unknown engine '@pyhton' (did you mean '@py'?)");
         assert_eq!(reg.unknown_message("javscript"), "unknown engine '@javscript' (did you mean '@js'?)");
         assert_eq!(reg.unknown_message("PY"), "unknown engine '@PY' (did you mean '@py'?)");
-        let known = if cfg!(target_os = "linux") { "py, js, ts, c, cpp, rust, zig, go, lua, ruby, java, cs" } else { "py, js, ts, lua, ruby, go, java, zig, cs" };
+        let known = "py, js, ts, c, cpp, rust, zig, go, lua, ruby, java, cs";
         assert_eq!(reg.unknown_message("perl"), format!("unknown engine '@perl' — known engines: {known}; declare it in [engines.perl] in v2.toml, or with define_engine"));
-        if !cfg!(target_os = "linux") {
-            assert_eq!(reg.unknown_message("c"), format!("unknown engine '@c': C blocks aren't in this version of V2 yet — known engines: {known}"));
-        }
         // A later tag one edit away from a known one is not a typo of it.
-        if !cfg!(target_os = "linux") {
-            assert_eq!(reg.unknown_message("rs"), format!("unknown engine '@rs': Rust blocks aren't in this version of V2 yet — known engines: {known}"));
-        }
-        if !cfg!(target_os = "linux") {
-            assert_eq!(reg.unknown_message("cxx"), format!("unknown engine '@cxx': C++ blocks aren't in this version of V2 yet — known engines: {known}"));
-        }
         assert_eq!(reg.unknown_message("rubby"), "unknown engine '@rubby' (did you mean '@ruby'?)");
         // A shell says how to declare one (DOCS 5).
         assert_eq!(reg.unknown_message("sh"), "unknown engine '@sh': V2 has no built-in shell blocks: run a program with exec([\"git\", \"status\"]), or declare the shell first: define_engine(\"sh\", kind: \"run\", command: [\"bash\", \"{file}\"], ext: \"sh\")");
@@ -343,12 +334,12 @@ mod tests {
         let d = std::env::temp_dir().join(format!("v2reg-{}-old", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let python = d.join(if cfg!(windows) { "python.exe" } else { "python" });
+        let python = d.join("python");
         std::fs::write(&python, b"").unwrap();
         #[cfg(unix)]
         std::fs::set_permissions(&python, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let calls = Rc::new(Cell::new(0));
-        let lookup = Lookup { path: Some(d.into_os_string()), pathext: None, windows_apps: None, cwd: std::env::temp_dir(), xcrun_shims: Vec::new(), startup: Vec::new() };
+        let lookup = Lookup { path: Some(d.into_os_string()), windows_apps: None, cwd: std::env::temp_dir(), xcrun_shims: Vec::new(), startup: Vec::new() };
         let reg = Registry::new(Rc::new(Config::default()), Box::new(Old(calls.clone())), lookup, ProbeCache::off());
         for _ in 0..3 {
             let Err(crate::runtime::error::Flow::Error(e)) = reg.resolve_tag("py") else { panic!("too old") };
@@ -371,7 +362,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("v2reg-{}-memo", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let node = d.join(if cfg!(windows) { "node.exe" } else { "node" });
+        let node = d.join("node");
         std::fs::write(&node, b"").unwrap();
         #[cfg(unix)]
         std::fs::set_permissions(&node, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();

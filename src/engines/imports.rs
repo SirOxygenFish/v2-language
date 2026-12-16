@@ -594,7 +594,7 @@ fn pip_for(engine: &crate::engines::resolve::ResolvedEngine, active: Option<Path
 /// holds `conda-meta`, above `bin/python` (on Windows, beside `python.exe`).
 fn conda_prefix(python: &Path) -> Option<PathBuf> {
     let dir = python.parent()?;
-    let prefix = if cfg!(windows) { dir } else { dir.parent()? };
+    let prefix = dir.parent()?;
     prefix.join("conda-meta").is_dir().then(|| prefix.to_path_buf())
 }
 
@@ -613,7 +613,7 @@ fn install_line(argv: &[std::ffi::OsString], name: &str) -> String {
     }
     let quoted: Vec<String> = words.iter().map(|w| crate::cli::shell_word(w)).collect();
     // PowerShell runs a quoted path only after `&`.
-    let amp = if cfg!(windows) && quoted.first().is_some_and(|w| w.starts_with('"')) { "& " } else { "" };
+    let amp = "";
     let run = format!("{amp}{}", quoted.join(" "));
     match crate::engines::resolve::venv_of(program).filter(|_| words.len() == 1) {
         Some(venv) if crate::engines::resolve::made_by_uv(&venv) => match crate::engines::resolve::uv_project(&venv) {
@@ -652,9 +652,7 @@ fn pypi_name(name: &str) -> &str {
 /// without pip. That package, then the venv made again. `run`: its python, as pasted.
 fn no_ensurepip_line(venv: &Path, run: &str, name: &str) -> String {
     let dir = crate::cli::shell_word(&venv.display().to_string());
-    let first = if cfg!(windows) {
-        ": ".to_string()
-    } else {
+    let first = {
         let sudo = crate::engines::spec::this_linux().1;
         format!(" (on Debian and Ubuntu: {}): then ", crate::engines::spec::package_line(crate::engines::spec::Family::Apt, sudo, "python3-venv", "python3", None))
     };
@@ -794,11 +792,6 @@ fn npm_hint(name: &str, dir: &Path, call: Option<&str>) -> String {
         _ => name.to_string(),
     };
     let modules: Vec<PathBuf> = dir.ancestors().map(|d| d.join("node_modules")).filter(|m| m.is_dir()).collect();
-    // A package that is a Linux symlink (npm link, workspaces) seen through \\wsl.localhost, which
-    // Windows' Node can't follow: so, not a folder of the script's own nor a missing package.
-    if let Some(link) = modules.iter().map(|m| m.join(&package)).find(|p| crate::runtime::module::wsl_file(p) == Some(crate::runtime::module::WslFile::Link)) {
-        return crate::runtime::module::wsl_link_line(&link);
-    }
     if package != name && modules.iter().any(|m| m.join(&package).is_dir()) {
         let rest = name[package.len()..].trim_start_matches('/');
         return format!("'{package}' is installed, but has no '{rest}': check the path after '{package}/'");
@@ -1063,7 +1056,7 @@ fn ts_file(p: &Path) -> bool {
 /// interface (`export type Shape`, `export interface Shape`, read from its lines), which
 /// TypeScript removes before the file runs (13.5).
 fn ts_type_hint(name: &str, module: &str, dir: &Path) -> Option<String> {
-    let relative = module.starts_with("./") || module.starts_with("../") || (cfg!(windows) && (module.starts_with(".\\") || module.starts_with("..\\")));
+    let relative = module.starts_with("./") || module.starts_with("../");
     if !relative && !Path::new(module).is_absolute() {
         return None;
     }
@@ -1720,8 +1713,7 @@ impl Interp {
         } else if name.is_empty() {
             return Err(import_error("'' is not a valid module name".into()));
         }
-        let relative = name == "." || name == ".." || name.starts_with("./") || name.starts_with("../")
-            || (cfg!(windows) && (name.starts_with(".\\") || name.starts_with("..\\")));
+        let relative = name == "." || name == ".." || name.starts_with("./") || name.starts_with("../");
         if key == "js" && (relative || Path::new(name).is_absolute()) {
             let dir = self.sm.file(file).path.parent().map(Path::to_path_buf).unwrap_or_default();
             return Ok(format!("js:{}", absolute_clean(&dir.join(name)).display()));
@@ -2143,15 +2135,15 @@ mod tests {
         let pyenv = d.join("pyenv");
         assert_eq!(hint(&told(&[&pyenv, exec, python])), format!("{head}: {} exec python -m pip install tabulate", pyenv.display()));
         let spaced = d.join("my tools").join("pyenv");
-        let amp = if cfg!(windows) { "& " } else { "" };
+        let amp = "";
         assert_eq!(hint(&told(&[&spaced, exec, python])), format!("{head}: {amp}\"{}\" exec python -m pip install tabulate", spaced.display()));
         // One that runs uv (uv run python): uv add.
         assert_eq!(hint(&told(&[&d.join("uv"), Path::new("run"), python])), format!("{head}: uv add tabulate"));
         // A venv uv made, which has no pip: uv pip install --python, or uv add in its uv project.
         let venv = d.join(".venv");
-        let bin = venv.join(if cfg!(windows) { "Scripts" } else { "bin" });
+        let bin = venv.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let venv_python = bin.join(if cfg!(windows) { "python.exe" } else { "python" });
+        let venv_python = bin.join("python");
         std::fs::write(venv.join("pyvenv.cfg"), "uv = 0.13.8\nversion_info = 3.13.18\n").unwrap();
         assert_eq!(hint(&told(&[&venv_python])), format!("{head}: uv pip install --python {} tabulate", venv.display()));
         std::fs::write(d.join("pyproject.toml"), "").unwrap();
@@ -2159,7 +2151,7 @@ mod tests {
         assert_eq!(hint(&told(&[&venv_python])), format!("{head}: uv add tabulate in {}", d.display()));
         // Another venv without pip (python -m venv --without-pip): ensurepip first.
         std::fs::write(venv.join("pyvenv.cfg"), "home = x\nversion = 3.13.18\n").unwrap();
-        let site_packages = if cfg!(windows) { venv.join("Lib").join("site-packages") } else { venv.join("lib").join("python3.13").join("site-packages") };
+        let site_packages = venv.join("lib").join("python3.13").join("site-packages");
         std::fs::create_dir_all(&site_packages).unwrap();
         let py = venv_python.display();
         assert_eq!(hint(&told(&[&venv_python])), format!("{head}, whose venv has no pip: {py} -m ensurepip, then {py} -m pip install tabulate"));
@@ -2190,10 +2182,10 @@ mod tests {
         assert!(hint("tabulate", None).starts_with("if 'tabulate' isn't misspelled, install it with pip"));
         // A venv uv made: uv pip install.
         let venv = d.join(".venv");
-        let bin = venv.join(if cfg!(windows) { "Scripts" } else { "bin" });
+        let bin = venv.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(venv.join("pyvenv.cfg"), "uv = 0.13.8\n").unwrap();
-        let venv_python = bin.join(if cfg!(windows) { "python.exe" } else { "python" });
+        let venv_python = bin.join("python");
         let shown = crate::cli::shell_word(&venv.display().to_string());
         assert!(hint("sklearn", Some(&told(&[&venv_python]))).ends_with(&format!(": uv pip install --python {shown} scikit-learn")));
     }
@@ -2225,10 +2217,10 @@ mod tests {
     /// A venv `dir/name` with this pyvenv.cfg, and where its python goes.
     fn venv_at(dir: &Path, name: &str, cfg: &str) -> (PathBuf, PathBuf) {
         let venv = dir.join(name);
-        let bin = venv.join(if cfg!(windows) { "Scripts" } else { "bin" });
+        let bin = venv.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(venv.join("pyvenv.cfg"), cfg).unwrap();
-        (venv, bin.join(if cfg!(windows) { "python.exe" } else { "python3" }))
+        (venv, bin.join("python3"))
     }
 
     #[test]
@@ -2288,7 +2280,7 @@ mod tests {
         // doctor shows".
         let d = temp("conda");
         let prefix = d.join("envs").join("sales");
-        let python = if cfg!(windows) { prefix.join("python.exe") } else { prefix.join("bin").join("python") };
+        let python = prefix.join("bin").join("python");
         std::fs::create_dir_all(python.parent().unwrap()).unwrap();
         std::fs::write(&python, "").unwrap();
         let spec = Rc::new(crate::engines::spec::builtins().into_iter().find(|s| &*s.id == "py").unwrap());
@@ -2310,29 +2302,26 @@ mod tests {
         // python3.X/ensurepip, Windows <home>\Lib\ensurepip) to add one: the package, then the
         // venv made again, never -m ensurepip.
         let d = temp("noensurepip");
-        let (home, stdlib) = if cfg!(windows) { (d.join("base"), d.join("base").join("Lib")) } else { (d.join("base").join("bin"), d.join("base").join("lib").join("python3.12")) };
+        let (home, stdlib) = (d.join("base").join("bin"), d.join("base").join("lib").join("python3.12"));
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&stdlib).unwrap();
         std::fs::write(stdlib.join("os.py"), "").unwrap();
         // Round 22 (0): made again with the Python it was made from, which is there.
-        let base = home.join(if cfg!(windows) { "python.exe" } else { "python3" });
+        let base = home.join("python3");
         std::fs::write(&base, "").unwrap();
         let (venv, python) = venv_at(&d, ".venv", &format!("home = {}\nversion = 3.12.3\n", home.display()));
-        std::fs::create_dir_all(if cfg!(windows) { venv.join("Lib").join("site-packages") } else { venv.join("lib").join("python3.12").join("site-packages") }).unwrap();
+        std::fs::create_dir_all(venv.join("lib").join("python3.12").join("site-packages")).unwrap();
         let hint = || missing_package_hint("No module named 'tabulate'", &site(&d), Some(&PipFor::Told(vec![python.clone().into_os_string()]))).unwrap();
         let head = "if 'tabulate' isn't misspelled, install it for the Python V2 uses";
         #[cfg(unix)]
         let first = format!(" (on Debian and Ubuntu: {}): then ", if unsafe { libc::geteuid() } == 0 { "apt update && apt install python3-venv" } else { "sudo apt install python3-venv" });
-        #[cfg(not(unix))]
-        let first = ": ".to_string();
         let (v, p, py) = (venv.display(), python.display(), base.display());
         let remake = format!("{head}, whose venv has no pip, and its Python has no ensurepip to add it{first}make the venv again, {py} -m venv --clear {v}, and install its packages, as in {p} -m pip install tabulate");
         assert_eq!(hint(), remake);
-        if cfg!(unix) {
-            // No version in pyvenv.cfg: the python3.X folders there.
-            std::fs::write(venv.join("pyvenv.cfg"), format!("home = {}\n", home.display())).unwrap();
-            assert_eq!(hint(), remake);
-        }
+        // No version in pyvenv.cfg: the python3.X folders there.
+        std::fs::write(venv.join("pyvenv.cfg"), format!("home = {}\n", home.display())).unwrap();
+        assert_eq!(hint(), remake);
+    
         // Its Python has ensurepip: that first.
         std::fs::create_dir_all(stdlib.join("ensurepip")).unwrap();
         let ensurepip = format!("{head}, whose venv has no pip: {p} -m ensurepip, then {p} -m pip install tabulate");
@@ -2349,7 +2338,7 @@ mod tests {
         let d = temp("embeddable");
         let portable = d.join("py313embed");
         std::fs::create_dir_all(&portable).unwrap();
-        let python = portable.join(if cfg!(windows) { "python.exe" } else { "python3" });
+        let python = portable.join("python3");
         std::fs::write(&python, "").unwrap();
         std::fs::write(portable.join("python313._pth"), "python313.zip\n.\n").unwrap();
         let spec = Rc::new(crate::engines::spec::builtins().into_iter().find(|s| &*s.id == "py").unwrap());
@@ -2390,10 +2379,10 @@ mod tests {
         // venv's site-packages has the module, the hint says so first.
         let d = temp("unused-venv");
         let venv = d.join(".venv");
-        let sp = if cfg!(windows) { venv.join("Lib").join("site-packages") } else { venv.join("lib").join("python3.12").join("site-packages") };
+        let sp = venv.join("lib").join("python3.12").join("site-packages");
         std::fs::create_dir_all(sp.join("tabulate-0.9.0.dist-info")).unwrap();
         std::fs::write(sp.join("tabulate.py"), "").unwrap();
-        let unset = if cfg!(windows) { "Remove-Item Env:V2_ENGINE_PY" } else { "unset V2_ENGINE_PY" };
+        let unset = "unset V2_ENGINE_PY";
         let note = format!("V2_ENGINE_PY is set, so [python] venv '{}' (v2.toml) isn't used: to use it, {unset}", venv.display());
         let unused = (venv.clone(), note.clone());
         let pip = "if 'tabulate' isn't misspelled, install it for the Python V2 uses: C:\\py\\python.exe -m pip install tabulate".to_string();

@@ -109,10 +109,6 @@ pub fn stdout_gone() -> bool {
     n > 0 && fd.revents & (libc::POLLERR | libc::POLLHUP) != 0
 }
 
-#[cfg(not(unix))]
-pub fn stdout_gone() -> bool {
-    false
-}
 
 fn die(w: &Watch) -> ! {
     for (_, kill) in &w.children {
@@ -128,9 +124,6 @@ fn die(w: &Watch) -> ! {
     }
     // Once nothing draws on it any more.
     restore_terminal();
-    // Windows: the console shows what is typed again after Ctrl+C in `input(echo: false)`.
-    #[cfg(windows)]
-    crate::runtime::builtins::echo_back();
     if let Some(dir) = &w.run_dir {
         remove_run_dir(dir);
     }
@@ -224,23 +217,6 @@ fn show_cursor() {
                 }
             }
         }
-        #[cfg(windows)]
-        // SAFETY: plain calls on the standard handles, which stay open for the process.
-        unsafe {
-            use windows_sys::Win32::Foundation::CompareObjectHandles;
-            use windows_sys::Win32::System::Console::{GetConsoleMode, GetStdHandle, WriteConsoleA, ENABLE_VIRTUAL_TERMINAL_PROCESSING, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
-            let mut shown = Vec::new();
-            for kind in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-                let h = GetStdHandle(kind);
-                let mut mode = 0;
-                if GetConsoleMode(h, &mut mode) == 0 || mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING == 0 || shown.iter().any(|&o| CompareObjectHandles(o, h) != 0) {
-                    continue;
-                }
-                let mut written = 0;
-                WriteConsoleA(h, SHOW.as_ptr(), SHOW.len() as u32, &mut written, std::ptr::null());
-                shown.push(h);
-            }
-        }
         let _ = done.send(());
     });
     if writer.is_ok() {
@@ -264,76 +240,10 @@ pub fn terminal_size(fd: i32) -> Option<(u16, u16)> {
         }
         Some((ws.ws_col, ws.ws_row))
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::System::Console::{GetConsoleMode, GetConsoleScreenBufferInfo, CONSOLE_SCREEN_BUFFER_INFO};
-        let h = if fd == 1 { std::io::stdout().as_raw_handle() } else { std::io::stderr().as_raw_handle() };
-        // SAFETY: the standard handle stays open for the process; each call fills its out-parameter.
-        unsafe {
-            let mut mode = 0;
-            if GetConsoleMode(h, &mut mode) == 0 {
-                return None;
-            }
-            let mut info: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
-            if GetConsoleScreenBufferInfo(h, &mut info) == 0 {
-                return Some((0, 0));
-            }
-            let w = info.srWindow;
-            let span = |a: i16, b: i16| u16::try_from(i32::from(b) - i32::from(a) + 1).unwrap_or(0);
-            Some((span(w.Left, w.Right), span(w.Top, w.Bottom)))
-        }
-    }
 }
 
-/// Windows: what `console_vt_on` changed: a standard handle, the mode its console had, and the mode
-/// v2 set, put back at every exit (6.5).
-#[cfg(windows)]
-static CONSOLE_MODES: OnceLock<Vec<(u32, u32, u32)>> = OnceLock::new();
 
-/// Windows, at startup: stdout's and stderr's consoles get `ENABLE_VIRTUAL_TERMINAL_PROCESSING`, so
-/// the escape sequences of colors and live displays render in conhost too (6.5, 9.9). A console
-/// whose VT processing is on already (Windows Terminal, another v2 on it: `v2 a.v2 | v2 b.v2`) is
-/// left as it is and not recorded.
-#[cfg(windows)]
-fn console_vt_on() {
-    use windows_sys::Win32::System::Console::{GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_VIRTUAL_TERMINAL_PROCESSING, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
-    // Both modes first: stdout and stderr are often one console, which the first change alters.
-    // SAFETY: plain calls on the standard handles; each fills its out-parameter.
-    let found: Vec<(u32, u32)> = [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
-        .into_iter()
-        .filter_map(|kind| unsafe {
-            let mut mode = 0;
-            (GetConsoleMode(GetStdHandle(kind), &mut mode) != 0 && mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING == 0).then_some((kind, mode))
-        })
-        .collect();
-    let mut changed = Vec::new();
-    for (kind, mode) in found {
-        let set = mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
-        // SAFETY: as above; a Windows without VT processing refuses the flag, which changes nothing.
-        if unsafe { SetConsoleMode(GetStdHandle(kind), set) } != 0 {
-            changed.push((kind, mode, set));
-        }
-    }
-    let _ = CONSOLE_MODES.set(changed);
-}
 
-/// Windows, at every exit (the end of the run, an interrupt, a closed pipe): a console v2 turned VT
-/// processing on for gets back the mode it had, unless its mode has changed since (6.5).
-#[cfg(windows)]
-pub fn restore_console() {
-    use windows_sys::Win32::System::Console::{GetConsoleMode, GetStdHandle, SetConsoleMode};
-    for &(kind, mode, set) in CONSOLE_MODES.get().into_iter().flatten() {
-        // SAFETY: plain calls on the standard handles; GetConsoleMode fills its out-parameter.
-        unsafe {
-            let h = GetStdHandle(kind);
-            let mut now = 0;
-            if GetConsoleMode(h, &mut now) != 0 && now == set {
-                SetConsoleMode(h, mode);
-            }
-        }
-    }
-}
 
 /// Unix: end by the signal that came, as a program without a handler does, so the shell sees a
 /// process killed by SIGINT (shown as 130, SIGTERM 143, SIGHUP 129) and stops a loop of v2 runs
@@ -379,29 +289,19 @@ fn kill_session(sid: libc::pid_t) {
     }
 }
 
-/// Remove the run dir; on Windows up to 3 more tries 50 ms apart while killed processes
-/// release their locks; errors are ignored (6.5, 20.3).
+/// Remove the run dir; errors are ignored (6.5, 20.3).
 pub fn remove_run_dir(dir: &std::path::Path) {
-    for attempt in 0..4 {
-        if std::fs::remove_dir_all(dir).is_ok() || !dir.exists() || !cfg!(windows) || attempt == 3 {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// `_exit` on Unix (no atexit handlers, no C stdio flushing); on Windows Rust's exit is
 /// `ExitProcess`, after the consoles get their modes back.
 fn hard_exit(code: i32) -> ! {
-    #[cfg(windows)]
-    restore_console();
     #[cfg(unix)]
     // SAFETY: `_exit` ends the process; nothing here relies on cleanup.
     unsafe {
         libc::_exit(code)
     }
-    #[cfg(not(unix))]
-    std::process::exit(code)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -702,8 +602,6 @@ impl Watchdog {
         default_sigchld();
         #[cfg(unix)]
         remember_terminal();
-        #[cfg(windows)]
-        console_vt_on();
         if ensure_thread() {
             install_interrupt_handler();
         }
@@ -860,8 +758,6 @@ impl Pipe {
             Pipe::Stderr => {
                 #[cfg(unix)]
                 let copy = std::os::fd::AsFd::as_fd(&std::io::stderr()).try_clone_to_owned().map(Stdio::from);
-                #[cfg(windows)]
-                let copy = std::os::windows::io::AsHandle::as_handle(&std::io::stderr()).try_clone_to_owned().map(Stdio::from);
                 copy.unwrap_or_else(|_| Stdio::null())
             }
         }
@@ -879,9 +775,6 @@ pub struct Spawn<'a> {
     pub remove: &'a [OsString],
     /// Unix: descriptors the child gets at 3, 4, … in order (a worker's protocol, 9.9); at most 8.
     pub keep: &'a [i32],
-    /// Windows: the last argument goes on the command line as written, not quoted, as cmd.exe
-    /// reads the command after `/c` (`exec`, 5.10).
-    pub raw_tail: bool,
     /// The child's working folder; `None` is V2's (a compiler runs in its build folder, 15.7).
     pub cwd: Option<&'a Path>,
 }
@@ -905,9 +798,6 @@ impl ExitInfo {
                 Some(name) => format!("killed by signal {sig} ({name})"),
                 None => format!("killed by signal {sig}"),
             },
-            (Some(code), None) if cfg!(windows) && code as u32 >= 0x8000_0000 => {
-                format!("exit code {} = 0x{:08X}", code as u32, code as u32)
-            }
             (Some(code), None) => format!("exit code {code}"),
             (None, None) => "an unknown exit status".into(),
         }
@@ -916,8 +806,6 @@ impl ExitInfo {
     fn from_status(status: std::process::ExitStatus) -> ExitInfo {
         #[cfg(unix)]
         let signal = std::os::unix::process::ExitStatusExt::signal(&status);
-        #[cfg(not(unix))]
-        let signal = None;
         ExitInfo { code: status.code(), signal }
     }
 }
@@ -976,10 +864,6 @@ pub(crate) fn signal_name(sig: i32) -> Option<String> {
     None
 }
 
-#[cfg(not(unix))]
-pub(crate) fn signal_name(_: i32) -> Option<String> {
-    None
-}
 
 /// V2 needs its children's exit statuses, so an inherited `SIGCHLD = SIG_IGN` (which makes the
 /// kernel reap them at once) is put back to the default (8.3, 8.6). And a write past the file
@@ -998,8 +882,6 @@ fn default_sigchld() {
     }
 }
 
-#[cfg(not(unix))]
-fn default_sigchld() {}
 
 /// What kills a child's tree, shared by the child and the watchdog (8.3, 8.5). Windows: the
 /// child's Job Object and a duplicated process handle; Unix: the session leader's pid, which
@@ -1007,31 +889,8 @@ fn default_sigchld() {}
 #[derive(Clone)]
 pub struct KillHandle(std::sync::Arc<KillInner>);
 
-#[cfg(windows)]
-struct KillInner {
-    job: windows_sys::Win32::Foundation::HANDLE,
-    process: windows_sys::Win32::Foundation::HANDLE,
-}
 
-// SAFETY: the handles are owned by this struct, used only through thread-safe Win32 calls and
-// closed exactly once, on drop.
-#[cfg(windows)]
-unsafe impl Send for KillInner {}
-#[cfg(windows)]
-unsafe impl Sync for KillInner {}
 
-#[cfg(windows)]
-impl Drop for KillInner {
-    fn drop(&mut self) {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        // SAFETY: both handles are owned and still open; closing the job kills what is left
-        // in it (KILL_ON_JOB_CLOSE).
-        unsafe {
-            CloseHandle(self.process);
-            CloseHandle(self.job);
-        }
-    }
-}
 
 #[cfg(unix)]
 struct KillInner {
@@ -1053,11 +912,6 @@ impl KillHandle {
 
     /// Kill the child and everything it started that did not detach (8.3).
     pub fn kill_tree(&self) {
-        #[cfg(windows)]
-        // SAFETY: the job handle is open for as long as `self` lives.
-        unsafe {
-            windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0.job, 1);
-        }
         #[cfg(unix)]
         // SAFETY: plain signal calls; the leader is not reaped yet, so its pgid is not reused.
         unsafe {
@@ -1074,30 +928,6 @@ impl KillHandle {
     /// Wait until every process of the tree has stopped, or `deadline`. Windows only: a
     /// terminated job's processes take a moment to go and hold their files until then.
     fn wait_stopped(&self, deadline: Instant) {
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::System::JobObjects::{
-                JobObjectBasicAccountingInformation, QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-            };
-            loop {
-                let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
-                // SAFETY: the job handle is open; `info` is sized for this information class.
-                let ok = unsafe {
-                    QueryInformationJobObject(
-                        self.0.job,
-                        JobObjectBasicAccountingInformation,
-                        &mut info as *mut _ as *mut core::ffi::c_void,
-                        std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
-                        std::ptr::null_mut(),
-                    )
-                };
-                if ok == 0 || info.ActiveProcesses == 0 || Instant::now() >= deadline {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
-        #[cfg(not(windows))]
         let _ = deadline;
     }
 
@@ -1106,59 +936,12 @@ impl KillHandle {
         self.exit_info(false).is_some()
     }
 
-    /// Move the pages of every process in the job out of RAM; they fault back in on use (8.8). A
-    /// process may have gone, so errors are ignored.
-    #[cfg(windows)]
-    fn release_memory(&self) {
-        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_MORE_DATA};
-        use windows_sys::Win32::System::JobObjects::{JobObjectBasicProcessIdList, QueryInformationJobObject, JOBOBJECT_BASIC_PROCESS_ID_LIST};
-        use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
-        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA};
-        // Room for far more processes than a worker has. A longer list comes back cut off, with
-        // ERROR_MORE_DATA, which is fine: the worker itself is at its start.
-        let mut buf = [0usize; 256];
-        let size = std::mem::size_of_val(&buf) as u32;
-        // SAFETY: the job handle is open; `buf` is usize-aligned and sized for this information class.
-        let ok = unsafe { QueryInformationJobObject(self.0.job, JobObjectBasicProcessIdList, buf.as_mut_ptr().cast(), size, std::ptr::null_mut()) };
-        // SAFETY: a plain query.
-        if ok == 0 && unsafe { GetLastError() } != ERROR_MORE_DATA {
-            return;
-        }
-        // SAFETY: the kernel filled `buf` as this struct: two u32 counts, then the ids.
-        let list = unsafe { &*(buf.as_ptr() as *const JOBOBJECT_BASIC_PROCESS_ID_LIST) };
-        let start = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList) / std::mem::size_of::<usize>();
-        for &pid in buf[start..].iter().take(list.NumberOfProcessIdsInList as usize) {
-            // SAFETY: a plain open of a process id; the handle is closed below.
-            unsafe {
-                let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION, 0, pid as u32);
-                if !process.is_null() {
-                    K32EmptyWorkingSet(process);
-                    CloseHandle(process);
-                }
-            }
-        }
-    }
 
     /// Nothing to do: a normal user can't trim a child, and the kernel reclaims idle pages (8.8).
-    #[cfg(not(windows))]
     fn release_memory(&self) {}
 
     /// The child's exit, waiting for it when `block`; never reaps it.
     fn exit_info(&self, block: bool) -> Option<ExitInfo> {
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-            use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
-            // SAFETY: the process handle is open for as long as `self` lives.
-            unsafe {
-                if WaitForSingleObject(self.0.process, if block { INFINITE } else { 0 }) != WAIT_OBJECT_0 {
-                    return None;
-                }
-                let mut code = 0u32;
-                GetExitCodeProcess(self.0.process, &mut code);
-                Some(ExitInfo { code: Some(code as i32), signal: None })
-            }
-        }
         #[cfg(unix)]
         {
             let flags = libc::WEXITED | libc::WNOWAIT | if block { 0 } else { libc::WNOHANG };
@@ -1198,10 +981,6 @@ fn siginfo_pid_status(info: &libc::siginfo_t) -> (libc::pid_t, i32) {
     unsafe { (info.si_pid(), info.si_status()) }
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
-fn siginfo_pid_status(info: &libc::siginfo_t) -> (libc::pid_t, i32) {
-    (info.si_pid, info.si_status)
-}
 
 /// A child process started under 8.3's rules. Dropping it kills and reaps its tree.
 pub struct ChildProc {
@@ -1225,147 +1004,18 @@ pub struct SpawnError {
     pub short: Option<OsString>,
 }
 
-/// Windows messages such as `%1 is not a valid Win32 application` come with their `%1`
-/// unfilled. `program` is the path as given, also when it started by its `short` one.
+/// `program` is the path as given.
 fn spawn_error(program: &OsString, e: &std::io::Error, short: Option<OsString>) -> SpawnError {
-    let mut reason = crate::syntax::span::os_message(e).replace("%1", "the program");
-    if cfg!(windows) && e.raw_os_error() == Some(193) {
-        reason.push_str(" (not a valid program for this machine)");
-    }
+    let reason = crate::syntax::span::os_message(e);
     SpawnError { message: format!("could not start '{}': {reason}", program.to_string_lossy()), reason, code: e.raw_os_error(), short }
 }
 
-/// Windows: the length of `program`'s path in UTF-16 units, without a `\\?\` in front, when it
-/// is over 259, the most V2 starts a program from: CreateProcessW takes more only from a program
-/// marked long-path aware, which v2.exe isn't (5.10). A batch file's limit is 246: from 247 Rust
-/// gives cmd.exe its path with `\\?\` in front, which cmd.exe can't run ("The system cannot find
-/// the path specified").
-#[cfg(windows)]
-pub fn long_program(program: &std::ffi::OsStr) -> Option<usize> {
-    let full = std::path::absolute(program).unwrap_or_else(|_| program.into());
-    let shown = full.to_string_lossy();
-    let plain = shown.strip_prefix(r"\\?\UNC\").map(|rest| format!(r"\\{rest}")).unwrap_or_else(|| shown.strip_prefix(r"\\?\").unwrap_or(&shown).to_string());
-    let ext = full.extension().map(|e| e.to_ascii_lowercase());
-    let limit = if ext.as_deref() == Some("bat".as_ref()) || ext.as_deref() == Some("cmd".as_ref()) { 246 } else { 259 };
-    Some(plain.encode_utf16().count()).filter(|&n| n > limit)
-}
 
-/// Windows: a program whose path is too long to start from (`long_program`) by a shorter one
-/// (5.10): its folder's 8.3 path and its own name, which a multi-call program (or clang's driver)
-/// reads, when that is at most 259 units; else its whole 8.3 path, when that is.
-#[cfg(windows)]
-fn short_program(program: &std::ffi::OsStr) -> Option<OsString> {
-    long_program(program)?;
-    let full = std::path::absolute(program).ok()?;
-    let fits = |p: OsString| long_program(&p).is_none().then_some(p);
-    let named = short_path(full.parent()?.as_os_str()).map(|folder| std::path::Path::new(&folder).join(full.file_name().unwrap_or_default()).into_os_string());
-    named.and_then(fits).or_else(|| short_path(full.as_os_str()).and_then(fits))
-}
 
-#[cfg(not(windows))]
 fn short_program(_: &std::ffi::OsStr) -> Option<OsString> {
     None
 }
 
-/// Windows: `path` with each part by its 8.3 name where the volume has one (`GetShortPathNameW`,
-/// which reaches a long path by its `\\?\` form), without a `\\?\` in front.
-#[cfg(windows)]
-fn short_path(path: &std::ffi::OsStr) -> Option<OsString> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
-    let text = path.to_string_lossy();
-    let verbatim = if text.starts_with(r"\\?\") {
-        text.into_owned()
-    } else if let Some(share) = text.strip_prefix(r"\\") {
-        format!(r"\\?\UNC\{share}")
-    } else {
-        format!(r"\\?\{text}")
-    };
-    let wide: Vec<u16> = std::ffi::OsStr::new(&verbatim).encode_wide().chain([0]).collect();
-    // SAFETY: `wide` is NUL-terminated; a null buffer of size 0 asks for the size.
-    let n = unsafe { GetShortPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0) };
-    let mut short = vec![0u16; usize::try_from(n).ok().filter(|&n| n > 0)?];
-    // SAFETY: `short` holds the `n` units the first call asked for.
-    let m = unsafe { GetShortPathNameW(wide.as_ptr(), short.as_mut_ptr(), n) };
-    short.truncate(usize::try_from(m).ok().filter(|&m| m > 0 && m < short.len())?);
-    let short = String::from_utf16(&short).ok()?;
-    Some(OsString::from(match short.strip_prefix(r"\\?\UNC\") {
-        Some(share) => format!(r"\\{share}"),
-        None => short.strip_prefix(r"\\?\").unwrap_or(&short).to_string(),
-    }))
-}
-
-/// Windows: the length in UTF-16 units of the command line `ChildProc::spawn_as` makes of
-/// `program` (the path it starts) and `args` (8.3), of which CreateProcessW takes at most 32,766
-/// (32,767 with its closing NUL).
-#[cfg(any(windows, test))]
-pub fn command_line_units(program: &std::ffi::OsStr, args: &[OsString], raw_tail: bool) -> usize {
-    let units = |a: &std::ffi::OsStr| a.to_string_lossy().encode_utf16().collect::<Vec<u16>>();
-    let path = std::path::Path::new(program);
-    let ext = path.extension().map(|e| e.to_ascii_lowercase());
-    let batch = ext.as_deref() == Some("bat".as_ref()) || ext.as_deref() == Some("cmd".as_ref());
-    let cmd_exe = path.file_name().is_some_and(|f| f.eq_ignore_ascii_case("cmd.exe"));
-    let is = |u: u16, c: u8| u == u16::from(c);
-    // Rust's for cmd.exe: quotes around one with a space or a tab (or an empty one), a backslash
-    // before each `"` and the backslashes before it, and before the closing quote.
-    let rust = |a: &[u16]| {
-        let quote = a.is_empty() || a.iter().any(|&u| is(u, b' ') || is(u, b'\t'));
-        let (mut n, mut run) = (a.len() + if quote { 2 } else { 0 }, 0);
-        for &u in a {
-            if is(u, b'\\') {
-                run += 1;
-            } else {
-                if is(u, b'"') {
-                    n += run + 1;
-                }
-                run = 0;
-            }
-        }
-        n + if quote { run } else { 0 }
-    };
-    // Rust's for a batch file: quotes around one with an ASCII symbol but `#$*+-./:?@\_`, a
-    // control character, or none at all or a `\` at its end; `"` doubled after the backslashes
-    // before it, `%` as `%%cd:~,%`, and the backslashes before the closing quote doubled.
-    let bat = |a: &[u16]| {
-        let symbol = |u: u16| u8::try_from(u).is_ok_and(|b| b.is_ascii() && !b.is_ascii_alphanumeric() && !b"#$*+-./:?@\\_".contains(&b));
-        let control = |u: u16| char::from_u32(u32::from(u)).is_some_and(char::is_control);
-        let quote = a.is_empty() || a.last().is_some_and(|&u| is(u, b'\\')) || a.iter().any(|&u| symbol(u) || control(u));
-        let (mut n, mut run) = (a.len() + if quote { 2 } else { 0 }, 0);
-        for &u in a {
-            if is(u, b'\\') {
-                run += 1;
-            } else {
-                if is(u, b'"') {
-                    n += run + 1;
-                } else if is(u, b'%') || is(u, b'\r') {
-                    n += "%%cd:~,".len();
-                }
-                run = 0;
-            }
-        }
-        n + if quote { run } else { 0 }
-    };
-    let last = args.len().saturating_sub(1);
-    let line: usize = args
-        .iter()
-        .enumerate()
-        .map(|(i, a)| {
-            1 + if raw_tail && i == last && args.len() > 1 {
-                units(a).len()
-            } else if batch {
-                bat(&units(a))
-            } else if cmd_exe || raw_tail {
-                rust(&units(a))
-            } else {
-                command_line_arg(&units(a)).len()
-            }
-        })
-        .sum();
-    // A batch file runs as `cmd.exe /e:ON /v:OFF /d /c ""script" args"`, its path as Rust's
-    // `to_user_path` gives it (`batch_script_units`).
-    let (shell, script) = if batch { ("cmd.exe /e:ON /v:OFF /d /c \"\"".len(), batch_script_units(&units(program))) } else { (0, units(program).len()) };
-    shell + script + 2 + line
-}
 
 /// How long Rust makes a batch file's path on cmd.exe's command line (its `to_user_path`): one of
 /// 247 to 259 units gets `\\?\` in front (`\\?\UNC\` for a share's), as Rust's `get_long_path`
@@ -1445,20 +1095,6 @@ impl ChildProc {
         // volume has 8.3 names that short (5.10). Messages name the path as given.
         let short = short_program(program);
         let started = short.as_ref().unwrap_or(program);
-        // Windows runs a batch file through cmd.exe, which would expand `%NAME%` in its path
-        // (Rust escapes only the arguments) and run something else (7.5).
-        let ext = std::path::Path::new(program).extension().map(|e| e.to_ascii_lowercase());
-        let batch = cfg!(windows) && (ext.as_deref() == Some("bat".as_ref()) || ext.as_deref() == Some("cmd".as_ref()));
-        if batch && started.to_string_lossy().contains('%') {
-            let reason = "a batch file whose path contains '%' can't be started safely: move it to a folder whose path has no %, or start the program it runs directly".to_string();
-            return Err(SpawnError { message: format!("could not start '{}': {reason}", program.to_string_lossy()), reason, code: None, short: None });
-        }
-        // Rust refuses them ("batch file arguments are invalid"): cmd.exe would end the command
-        // line there.
-        if batch && s.argv[1..].iter().any(|a| a.as_encoded_bytes().iter().any(|b| matches!(b, b'\n' | b'\r'))) {
-            let reason = "a batch file can't take an argument with a line break: pass the text as input, as in exec(argv, input: text)".to_string();
-            return Err(SpawnError { message: format!("could not start '{}': {reason}", program.to_string_lossy()), reason, code: None, short: None });
-        }
         let mut cmd = Command::new(started);
         if let Some(dir) = s.cwd {
             cmd.current_dir(dir);
@@ -1469,29 +1105,7 @@ impl ChildProc {
         if let Some(name) = arg0 {
             std::os::unix::process::CommandExt::arg0(&mut cmd, name);
         }
-        #[cfg(windows)]
-        let _ = arg0;
-        // Windows: a program parses its own command line. cmd.exe and batch files keep Rust's
-        // quoting, which is cmd's; every other program gets `command_line_arg`'s (8.3).
-        #[cfg(windows)]
-        let cmd_exe = std::path::Path::new(program).file_name().is_some_and(|f| f.eq_ignore_ascii_case("cmd.exe"));
-        match s.argv.split_last() {
-            #[cfg(windows)]
-            Some((last, rest)) if s.raw_tail && rest.len() > 1 => {
-                std::os::windows::process::CommandExt::raw_arg(cmd.args(&rest[1..]), last);
-            }
-            #[cfg(windows)]
-            Some(_) if !batch && !cmd_exe => {
-                use std::os::windows::ffi::{OsStrExt, OsStringExt};
-                for arg in &s.argv[1..] {
-                    let wide: Vec<u16> = arg.encode_wide().collect();
-                    std::os::windows::process::CommandExt::raw_arg(&mut cmd, OsString::from_wide(&command_line_arg(&wide)));
-                }
-            }
-            _ => {
-                cmd.args(&s.argv[1..]);
-            }
-        }
+        cmd.args(&s.argv[1..]);
         for k in s.remove {
             cmd.env_remove(k);
         }
@@ -1614,93 +1228,6 @@ fn platform_spawn(cmd: &mut Command, keep: &[i32]) -> std::io::Result<(std::proc
     Ok((child, KillHandle(std::sync::Arc::new(KillInner { pid }))))
 }
 
-/// Windows: created suspended in a new process group, put in its own kill-on-close Job Object,
-/// then resumed, so every descendant is in the job (8.3).
-#[cfg(windows)]
-fn platform_spawn(cmd: &mut Command, _keep: &[i32]) -> std::io::Result<(std::process::Child, KillHandle)> {
-    use std::os::windows::io::AsRawHandle;
-    use std::os::windows::process::CommandExt;
-    use windows_sys::Win32::Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
-    use windows_sys::Win32::System::Console::GetConsoleCP;
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    };
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, TerminateProcess, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
-    };
-
-    let mut flags = CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP;
-    // Only a host with no console at all: children share any console the host has, even one
-    // without a window (8.3). SAFETY: a plain query; 0 means there is no console.
-    if unsafe { GetConsoleCP() } == 0 {
-        flags |= CREATE_NO_WINDOW;
-    }
-    cmd.creation_flags(flags);
-    let mut child = cmd.spawn()?;
-    let fail = |child: &mut std::process::Child, e: std::io::Error| -> std::io::Error {
-        // SAFETY: the child's own handle, still open.
-        unsafe { TerminateProcess(child.as_raw_handle() as HANDLE, 1) };
-        let _ = child.wait();
-        e
-    };
-    // SAFETY: creating and configuring a job we own; the struct is zeroed then filled.
-    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-    if job.is_null() {
-        let e = std::io::Error::last_os_error();
-        return Err(fail(&mut child, e));
-    }
-    let close_job = |job: HANDLE| unsafe {
-        CloseHandle(job);
-    };
-    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-    let ok = unsafe {
-        SetInformationJobObject(
-            job,
-            JobObjectExtendedLimitInformation,
-            &info as *const _ as *const core::ffi::c_void,
-            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        ) != 0
-            && AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE) != 0
-    };
-    if !ok {
-        let e = std::io::Error::last_os_error();
-        close_job(job);
-        return Err(fail(&mut child, e));
-    }
-    let mut process: HANDLE = std::ptr::null_mut();
-    // SAFETY: duplicating the child's handle into our own process.
-    let dup = unsafe {
-        DuplicateHandle(
-            GetCurrentProcess(),
-            child.as_raw_handle() as HANDLE,
-            GetCurrentProcess(),
-            &mut process,
-            0,
-            0,
-            DUPLICATE_SAME_ACCESS,
-        )
-    };
-    if dup == 0 {
-        let e = std::io::Error::last_os_error();
-        close_job(job);
-        return Err(fail(&mut child, e));
-    }
-    let kill = KillHandle(std::sync::Arc::new(KillInner { job, process }));
-    #[link(name = "ntdll")]
-    extern "system" {
-        fn NtResumeProcess(process: HANDLE) -> i32;
-    }
-    // SAFETY: the child's own handle, still open.
-    let status = unsafe { NtResumeProcess(child.as_raw_handle() as HANDLE) };
-    if status < 0 {
-        let e = std::io::Error::other(format!("NtResumeProcess failed (0x{status:08X})"));
-        kill.kill_tree();
-        return Err(fail(&mut child, e));
-    }
-    Ok((child, kill))
-}
 
 /// A child's output after it ended: version probes (7.7), `exec` (5.10).
 pub struct Captured {
@@ -1836,9 +1363,8 @@ pub fn run_captured(
     env: &[(OsString, OsString)],
     limit: Option<Duration>,
     input: Option<Vec<u8>>,
-    raw_tail: bool,
 ) -> Result<Captured, SpawnError> {
-    run_captured_as(argv, None, env, limit, input, raw_tail)
+    run_captured_as(argv, None, env, limit, input)
 }
 
 /// `run_captured`, the program seeing `arg0` as its `argv[0]` on Unix (`ChildProc::spawn_as`).
@@ -1848,14 +1374,13 @@ pub fn run_captured_as(
     env: &[(OsString, OsString)],
     limit: Option<Duration>,
     input: Option<Vec<u8>>,
-    raw_tail: bool,
 ) -> Result<Captured, SpawnError> {
-    run_captured_full(argv, arg0, None, env, limit, input, raw_tail)
+    run_captured_full(argv, arg0, None, env, limit, input)
 }
 
 /// `run_captured` in the folder `cwd`, stdin null: a compiler in its build folder (15.7).
 pub fn run_captured_in(argv: &[OsString], cwd: &Path, env: &[(OsString, OsString)], limit: Option<Duration>, input: Option<Vec<u8>>) -> Result<Captured, SpawnError> {
-    run_captured_full(argv, None, Some(cwd), env, limit, input, false)
+    run_captured_full(argv, None, Some(cwd), env, limit, input)
 }
 
 fn run_captured_full(
@@ -1865,10 +1390,9 @@ fn run_captured_full(
     env: &[(OsString, OsString)],
     limit: Option<Duration>,
     input: Option<Vec<u8>>,
-    raw_tail: bool,
 ) -> Result<Captured, SpawnError> {
     let stdin = if input.is_some() { Pipe::Piped } else { Pipe::Null };
-    let mut child = ChildProc::spawn_as(&Spawn { argv, env, stdin, stdout: Pipe::Piped, stderr: Pipe::Piped, remove: &[], keep: &[], raw_tail, cwd }, arg0)?;
+    let mut child = ChildProc::spawn_as(&Spawn { argv, env, stdin, stdout: Pipe::Piped, stderr: Pipe::Piped, remove: &[], keep: &[], cwd }, arg0)?;
     // A child that exits without reading gets a write error here, which is not the caller's.
     let feed = input.zip(child.take_stdin()).map(|(bytes, mut pipe)| {
         spawn_helper(std::thread::Builder::new(), move || {
@@ -1940,8 +1464,6 @@ pub fn with_interrupts_blocked<T>(f: impl FnOnce() -> T) -> T {
         unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut()) };
         r
     }
-    #[cfg(not(unix))]
-    f()
 }
 
 /// A helper thread, started with the interrupt signals blocked, as it never takes them
@@ -1962,8 +1484,6 @@ where
         unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut()) };
         r
     }
-    #[cfg(not(unix))]
-    b.spawn(f)
 }
 
 /// Unix: SIGINT, SIGTERM, SIGHUP and SIGQUIT set `INTERRUPTED`, an async-signal-safe store. A signal
@@ -2004,25 +1524,6 @@ fn install_interrupt_handler() {
     }
 }
 
-/// Windows: Ctrl+C, Ctrl+Break and console close. The routine runs on its own thread: it sets
-/// `INTERRUPTED`, wakes the watchdog, then blocks until the process ends, because returning
-/// would let `CTRL_CLOSE_EVENT` end the process before the watchdog cleans up (6.5).
-#[cfg(windows)]
-fn install_interrupt_handler() {
-    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
-
-    unsafe extern "system" fn on_ctrl(_kind: u32) -> windows_sys::core::BOOL {
-        INTERRUPTED.store(true, Ordering::SeqCst);
-        wake();
-        loop {
-            std::thread::sleep(Duration::from_secs(60));
-        }
-    }
-    // SAFETY: registering a handler routine with the right signature.
-    unsafe {
-        SetConsoleCtrlHandler(Some(on_ctrl), 1);
-    }
-}
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -2070,7 +1571,7 @@ pub(crate) mod tests {
     fn a_worker_parks_once_per_idle_period() {
         // 8.8, on the bookkeeping alone: a real `Watch` is global and its clock is real.
         let (argv, env) = helper("sleep:20000");
-        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None }).unwrap();
+        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None }).unwrap();
         let kill = child.kill_handle();
         let after = Duration::from_secs(10);
         let t0 = Instant::now();
@@ -2159,20 +1660,6 @@ pub(crate) mod tests {
                 plain_helper(&format!("late:{arg}")).stdin(Stdio::null()).spawn().unwrap();
                 wait_for(&started(arg));
             }
-            // The length of the command line this process was started with, as Windows keeps it.
-            #[cfg(windows)]
-            "cmdline" => {
-                #[link(name = "kernel32")]
-                extern "system" {
-                    fn GetCommandLineW() -> *const u16;
-                }
-                // SAFETY: Windows keeps the process's NUL-terminated command line for its lifetime.
-                let n = unsafe {
-                    let line = GetCommandLineW();
-                    (0..).take_while(|&i| *line.add(i) != 0).count()
-                };
-                writeln!(out, "\ncmdline {n}").unwrap();
-            }
             "cat" => {
                 let mut input = Vec::new();
                 std::io::stdin().read_to_end(&mut input).unwrap();
@@ -2188,7 +1675,7 @@ pub(crate) mod tests {
             // A host killed with no exit path: its children must die with it (6.5, 8.3).
             "owner" => {
                 let (argv, env) = helper(&format!("late:{arg}"));
-                let _child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None }).unwrap();
+                let _child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None }).unwrap();
                 wait_for(&started(arg));
                 writeln!(out, "ready").unwrap();
                 out.flush().unwrap();
@@ -2198,7 +1685,7 @@ pub(crate) mod tests {
             "spawn_after_interrupt" => {
                 INTERRUPTED.store(true, Ordering::SeqCst);
                 let (argv, env) = helper(&format!("late:{arg}"));
-                let _ = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None });
+                let _ = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None });
                 writeln!(out, "spawned").unwrap();
             }
             // Leave a grandchild holding stdout, then exit at once.
@@ -2221,7 +1708,7 @@ pub(crate) mod tests {
                 set_run_dir(dir.clone());
                 let (argv, env) = helper(&format!("grandchild:{marker}"));
                 // The child's cwd is the run dir (as a compiler's would be); the host's is not.
-                let mut child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Piped, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None }).unwrap();
+                let mut child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Piped, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None }).unwrap();
                 std::env::set_current_dir(std::env::temp_dir()).unwrap();
                 wait_ready(&mut child.take_stdout().unwrap());
                 Watchdog::start();
@@ -2241,22 +1728,8 @@ pub(crate) mod tests {
             "child_status" => {
                 Watchdog::start();
                 let (argv, env) = helper("exit:3");
-                let c = run_captured(&argv, &env, Some(Duration::from_secs(30)), None, false).unwrap();
+                let c = run_captured(&argv, &env, Some(Duration::from_secs(30)), None).unwrap();
                 writeln!(out, "status {:?}", c.status.code).unwrap();
-            }
-            // A host with a console but no window: its child must share that console (8.3).
-            #[cfg(windows)]
-            "console_host" => {
-                let (argv, env) = helper("console_list");
-                let c = run_captured(&argv, &env, Some(Duration::from_secs(30)), None, false).unwrap();
-                out.write_all(&c.stdout).unwrap();
-            }
-            #[cfg(windows)]
-            "console_list" => {
-                let mut pids = [0u32; 16];
-                // SAFETY: a buffer of 16 pids.
-                let n = unsafe { windows_sys::Win32::System::Console::GetConsoleProcessList(pids.as_mut_ptr(), 16) };
-                writeln!(out, "console processes {n}").unwrap();
             }
             other => panic!("unknown helper role {other}"),
         }
@@ -2355,89 +1828,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn command_line_units_counts_what_createprocess_gets() {
-        // Round 23 (W5), 5.10: exec's error names the command line's length past 32,766. The
-        // program in quotes, then each argument after a space, quoted as `command_line_arg` does.
-        let argv = |a: &[&str]| a.iter().map(OsString::from).collect::<Vec<_>>();
-        let units = |program: &str, args: &[&str], raw_tail| command_line_units(program.as_ref(), &argv(args), raw_tail);
-        assert_eq!(units(r"C:\p\x.exe", &["a b", "c"], false), 12 + 6 + 2);
-        // cmd.exe: Rust's quoting, and with /c the last argument as written.
-        assert_eq!(units("cmd.exe", &["/c", "echo \"hi\""], true), 9 + 3 + 10);
-        assert_eq!(units("cmd.exe", &["/c", "a b", "q\"x"], false), 9 + 3 + 6 + 5);
-        // A batch file (review of round 23): `cmd.exe /e:ON /v:OFF /d /c ""C:\b.bat" …"`, an
-        // argument with a symbol in quotes, `%` as `%%cd:~,%`, `"` doubled, a `\` at the end quoted.
-        assert_eq!(units(r"C:\b.bat", &["x,yz", "%a%", "plain", "q\"x", "tail\\"], false), 29 + 10 + 7 + 20 + 6 + 7 + 9);
-        // Its path as Rust gives it to cmd.exe: from 247 to 259 units with \\?\ in front (second
-        // review of round 23), a share's with \\?\UNC\; a \\?\ one of at most 259 without.
-        let path = |head: &str, n: usize| format!("{head}{}.bat", "a".repeat(n - head.len() - 4)).encode_utf16().collect::<Vec<u16>>();
-        let lengths = [246, 247, 259, 260].map(|n| batch_script_units(&path(r"C:\", n)));
-        assert_eq!(lengths, [246, 251, 263, 260]);
-        assert_eq!((batch_script_units(&path(r"\\srv\share\", 250)), batch_script_units(&path(r"\\?\C:\", 200)), batch_script_units(&path(r"\\?\UNC\srv\s\", 200))), (256, 196, 194));
-        assert_eq!(units(&String::from_utf16(&path(r"C:\", 250)).unwrap(), &["x"], false), 29 + 254 + 2 + 2);
-        // On Windows, the count is the length the child sees.
-        #[cfg(windows)]
-        {
-            let words = ["plain", "with space", "q\"uote", "trail\\", "a\\\\\"b", "", "*.v2", "{a,b}", "Čeština", "x,yz", "%a%"];
-            let (mut argv, env) = helper("cmdline");
-            argv.extend(words.map(OsString::from));
-            let c = run_captured(&argv, &env, None, None, false).unwrap();
-            let out = String::from_utf8_lossy(&c.stdout);
-            let seen = out.lines().find_map(|l| l.strip_prefix("cmdline ")).unwrap_or_else(|| panic!("{out}"));
-            assert_eq!(command_line_units(&argv[0], &argv[1..], false).to_string(), seen);
-            // A batch file sees its command line as %CMDCMDLINE%.
-            let d = temp("batchline");
-            let bat = d.join("line.bat");
-            std::fs::write(&bat, "@echo off\r\necho %CMDCMDLINE%\r\n").unwrap();
-            let argv: Vec<OsString> = std::iter::once(bat.into_os_string()).chain(words.into_iter().filter(|w| !w.is_empty()).map(OsString::from)).collect();
-            let c = run_captured(&argv, &[], None, None, false).unwrap();
-            let line = String::from_utf8_lossy(&c.stdout);
-            assert_eq!(line.trim_end_matches(['\r', '\n']).encode_utf16().count(), command_line_units(&argv[0], &argv[1..], false), "{line}");
-            // At a path of 250 units, which Rust gives cmd.exe with \\?\ in front.
-            let room = 250 - d.as_os_str().len() - r"\\line.bat".len();
-            let folder = d.join("f".repeat(room));
-            std::fs::create_dir_all(&folder).unwrap();
-            let bat = folder.join("line.bat");
-            assert_eq!(bat.as_os_str().len(), 250);
-            std::fs::write(&bat, "@echo off\r\necho %CMDCMDLINE%\r\n").unwrap();
-            // cmd.exe can't run it by that path, so it starts by its 8.3 one (long_program's 246
-            // for a batch file), and the count is of the path it started by.
-            let argv = [bat.into_os_string(), OsString::from("x,yz")];
-            let c = run_captured(&argv, &[], None, None, false).unwrap();
-            let line = String::from_utf8_lossy(&c.stdout);
-            let started = short_program(&argv[0]).expect("an 8.3 path for the batch file");
-            assert!(line.contains('~') && !line.contains(r"\\?\"), "{line} | {}", String::from_utf8_lossy(&c.stderr));
-            assert_eq!(line.trim_end_matches(['\r', '\n']).encode_utf16().count(), command_line_units(&started, &argv[1..], false), "{line}");
-            let _ = std::fs::remove_dir_all(&d);
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_program_at_a_long_path_starts_by_a_shorter_one_but_is_named_as_given() {
-        // Review of round 23 (W5), 5.10: the folder by its 8.3 path, the file by its own name
-        // (multi-call programs read it); a start that fails names the path as given.
-        let d = temp("longprogram");
-        let mut folder = d.clone();
-        for _ in 0..3 {
-            folder.push("d".repeat(100));
-        }
-        std::fs::create_dir_all(&folder).unwrap();
-        let junk = folder.join("clang-cl-like.exe");
-        std::fs::write(&junk, "not a program").unwrap();
-        let argv = [junk.clone().into_os_string()];
-        let Err(e) = ChildProc::spawn(&Spawn { argv: &argv, env: &[], stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None }) else {
-            panic!("a text file started")
-        };
-        assert!(e.message.starts_with(&format!("could not start '{}': ", junk.display())), "{}", e.message);
-        // Where the volume has 8.3 names (not every CI drive does).
-        if let Some(short) = &e.short {
-            let short = std::path::Path::new(short);
-            assert_eq!(short.file_name(), junk.file_name());
-            assert!(short.to_string_lossy().contains('~') && long_program(short.as_os_str()).is_none(), "{}", short.display());
-        }
-        let _ = std::fs::remove_dir_all(&d);
-    }
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("v2proc-{}-{name}", std::process::id()));
@@ -2529,7 +1919,7 @@ pub(crate) mod tests {
         // A session reads its worker's stdout to EOF (8.5): when the worker exits but a
         // grandchild still holds the pipe, the watchdog's exited check kills the tree.
         let (argv, env) = helper("holder");
-        let mut child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Piped, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None })
+        let mut child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Piped, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None })
             .expect("spawn");
         let timer = push_timer(None, child.kill_handle());
         let start = Instant::now();
@@ -2569,7 +1959,6 @@ pub(crate) mod tests {
         assert!(!started(&marker.display().to_string()).exists(), "a process was started after the interrupt");
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn children_die_with_a_killed_host() {
         // PR_SET_PDEATHSIG (Linux) and kill-on-close Job Objects (Windows): no exit path runs.
@@ -2589,7 +1978,7 @@ pub(crate) mod tests {
         let spawn = |name: &str| {
             let marker = dir.join(name);
             let (argv, env) = helper(&format!("grandchild:{}", marker.display()));
-            let mut c = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Piped, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None })
+            let mut c = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Piped, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None })
                 .expect("spawn");
             wait_ready(&mut c.take_stdout().unwrap());
             (c, marker)
@@ -2610,7 +1999,7 @@ pub(crate) mod tests {
     fn dropped_timers_and_reaped_children_leave_no_state() {
         let _serial = crate::engines::process::tests::serial();
         let (argv, env) = helper("sleep:20000");
-        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None })
+        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None })
             .expect("spawn");
         let reg = child.reg;
         assert!(lock().children.iter().any(|(id, _)| *id == reg), "registered for the interrupt path");
@@ -2632,7 +2021,7 @@ pub(crate) mod tests {
         let _serial = crate::engines::process::tests::serial();
         // A session reaps a dead worker while its request still holds the timer (8.5, 8.6).
         let (argv, env) = helper("exit:0");
-        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None })
+        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None })
             .expect("spawn");
         child.wait_exit();
         let timer = push_timer(Some(Duration::from_millis(200)), child.kill_handle());
@@ -2647,7 +2036,7 @@ pub(crate) mod tests {
     fn a_paused_timer_fires_only_after_resume() {
         let _serial = crate::engines::process::tests::serial();
         let (argv, env) = helper("sleep:20000");
-        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None })
+        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None })
             .expect("spawn");
         let timer = push_timer(Some(Duration::from_millis(300)), child.kill_handle());
         timer.pause();
@@ -2668,7 +2057,7 @@ pub(crate) mod tests {
         let _serial = crate::engines::process::tests::serial();
         let (argv, env) = helper("sleep:20000");
         let start = Instant::now();
-        let c = run_captured(&argv, &env, Some(Duration::from_millis(500)), None, false).expect("spawn");
+        let c = run_captured(&argv, &env, Some(Duration::from_millis(500)), None).expect("spawn");
         assert!(c.timed_out, "{:?}", c.status);
         assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
     }
@@ -2680,7 +2069,7 @@ pub(crate) mod tests {
         let (argv, env) = helper("cat");
         // libtest's own lines come before the helper's output.
         let echoed = |input: Option<Vec<u8>>| {
-            let c = run_captured(&argv, &env, None, input, false).expect("spawn");
+            let c = run_captured(&argv, &env, None, input).expect("spawn");
             let at = c.stdout.iter().position(|&b| b == b'<').expect("the helper's output");
             c.stdout[at..].to_vec()
         };
@@ -2697,12 +2086,12 @@ pub(crate) mod tests {
         let _serial = crate::engines::process::tests::serial();
         let input = vec![b'y'; 1 << 20];
         let (argv, env) = helper("chatty_cat");
-        let c = run_captured(&argv, &env, Some(Duration::from_secs(30)), Some(input.clone()), false).expect("spawn");
+        let c = run_captured(&argv, &env, Some(Duration::from_secs(30)), Some(input.clone())).expect("spawn");
         assert!(!c.timed_out);
         assert!(c.stdout.ends_with(b"<read 1048576>"), "{}", String::from_utf8_lossy(&c.stdout[c.stdout.len().saturating_sub(40)..]));
         assert!(c.stdout.len() > 1 << 20 && c.stderr.len() >= 1 << 20, "{} {}", c.stdout.len(), c.stderr.len());
         let (argv, env) = helper("chatty");
-        let c = run_captured(&argv, &env, Some(Duration::from_secs(30)), Some(input), false).expect("spawn");
+        let c = run_captured(&argv, &env, Some(Duration::from_secs(30)), Some(input)).expect("spawn");
         assert!(!c.timed_out && c.status.success(), "{:?}", c.status);
     }
 
@@ -2714,7 +2103,7 @@ pub(crate) mod tests {
         let marker = dir.join("late");
         let (argv, env) = helper(&format!("orphan:{}", marker.display()));
         let start = Instant::now();
-        let c = run_captured(&argv, &env, None, None, false).expect("spawn");
+        let c = run_captured(&argv, &env, None, None).expect("spawn");
         assert!(c.status.success(), "{:?}", c.status);
         assert!(start.elapsed() < Duration::from_millis(1400), "{:?}", start.elapsed());
         std::thread::sleep(Duration::from_millis(2500));
@@ -2725,7 +2114,7 @@ pub(crate) mod tests {
     #[test]
     fn a_killed_child_reports_its_signal() {
         let (argv, env) = helper("sleep:20000");
-        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None })
+        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None })
             .expect("spawn");
         child.kill_tree();
         let killed = ExitInfo { code: None, signal: Some(libc::SIGKILL) };
@@ -2734,58 +2123,7 @@ pub(crate) mod tests {
         assert_eq!(killed.describe(), format!("killed by signal {} (SIGKILL)", libc::SIGKILL));
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn windows_spawn_and_exit_texts() {
-        let bad = temp("bad").join("not-a-program.exe");
-        std::fs::write(&bad, b"").unwrap();
-        let argv = [bad.into_os_string()];
-        let e = ChildProc::spawn(&Spawn { argv: &argv, env: &[], stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None })
-            .err()
-            .expect("an error");
-        assert!(e.message.ends_with(" (not a valid program for this machine)") && !e.message.contains("%1"), "{e:?}");
-        let describe = |c: u32| ExitInfo { code: Some(c as i32), signal: None }.describe();
-        assert_eq!(describe(0x8000_0000), "exit code 2147483648 = 0x80000000");
-        assert_eq!(describe(0x7FFF_FFFF), "exit code 2147483647");
-    }
 
-    #[cfg(windows)]
-    #[test]
-    fn children_are_in_their_own_job() {
-        let _serial = crate::engines::process::tests::serial();
-        // In this child's job, not just in some job (the test runner may be in one already).
-        let (argv, env) = helper("sleep:5000");
-        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], raw_tail: false, cwd: None })
-            .expect("spawn");
-        let kill = child.kill_handle();
-        let mut in_job = 0;
-        // SAFETY: a plain query with handles the KillHandle keeps open.
-        unsafe { windows_sys::Win32::System::JobObjects::IsProcessInJob(kill.0.process, kill.0.job, &mut in_job) };
-        assert_ne!(in_job, 0);
-        // Kill on close (a host that dies takes its children along) and breakaway allowed (8.3).
-        use windows_sys::Win32::System::JobObjects::{
-            JobObjectExtendedLimitInformation, QueryInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        };
-        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        // SAFETY: `info` is sized for this information class.
-        let ok = unsafe {
-            QueryInformationJobObject(
-                kill.0.job,
-                JobObjectExtendedLimitInformation,
-                &mut info as *mut _ as *mut core::ffi::c_void,
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                std::ptr::null_mut(),
-            )
-        };
-        assert_ne!(ok, 0);
-        let flags = info.BasicLimitInformation.LimitFlags;
-        assert_eq!(flags & (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK), JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK);
-        assert_eq!(child.exited(), None, "still running");
-        child.kill_tree();
-        assert!(child.wait_exit().is_some_and(|e| e.code == Some(1)), "TerminateJobObject(job, 1)");
-        child.reap();
-    }
 
     #[test]
     fn the_run_dir_is_registered_for_the_interrupt_path() {

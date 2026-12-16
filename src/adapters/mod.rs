@@ -76,10 +76,10 @@ pub fn materialize(file: &str, text: &str) -> Result<PathBuf, String> {
         let lang = language(file);
         let why = crate::syntax::span::os_message(&e);
         // ENOSPC (Linux, macOS) and ERROR_DISK_FULL / ERROR_HANDLE_DISK_FULL (Windows).
-        let full = if cfg!(windows) { matches!(e.raw_os_error(), Some(112 | 39)) } else { e.raw_os_error() == Some(28) };
+        let full = e.raw_os_error() == Some(28);
         if full {
             let temp = dir.parent().and_then(|d| d.parent()).unwrap_or(&dir);
-            let var = if cfg!(windows) { "TEMP" } else { "TMPDIR" };
+            let var = "TMPDIR";
             return format!("cannot start {lang}: the temp folder {} is full ({why}): free some space there, or set {var} to a folder with room", temp.display());
         }
         format!("cannot start {lang}: V2 couldn't write its worker for it into {}: {why}", dir.display())

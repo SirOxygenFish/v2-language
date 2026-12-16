@@ -191,13 +191,7 @@ pub fn root() -> Option<PathBuf> {
 
 /// The artifact's file name in an entry: `v2_<k[0..16]>.so` or `prog`.
 pub fn artifact_name(k: &str, library: bool) -> String {
-    let (lib_ext, exe) = if cfg!(windows) {
-        ("dll", ".exe")
-    } else if cfg!(target_os = "macos") {
-        ("dylib", "")
-    } else {
-        ("so", "")
-    };
+    let (lib_ext, exe) = ("so", "");
     if library {
         format!("v2_{}.{lib_ext}", &k[..16])
     } else {

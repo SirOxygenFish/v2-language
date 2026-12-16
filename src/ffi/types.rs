@@ -252,7 +252,7 @@ impl CTy {
 }
 
 /// `long` / `unsigned long`: 4 bytes on Windows (LLP64), 8 on Linux and macOS (LP64).
-pub const LONG_SIZE: u8 = if cfg!(windows) { 4 } else { 8 };
+pub const LONG_SIZE: u8 = 8;
 
 /// Plain `char` is unsigned on aarch64 Linux and signed on every other supported target.
 pub const CHAR_SIGNED: bool = !(cfg!(target_arch = "aarch64") && cfg!(target_os = "linux"));

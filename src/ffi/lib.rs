@@ -102,21 +102,12 @@ pub fn load(spec: &str, file_dir: &Path) -> Result<&'static LoadedLib, LoadError
 
 /// `"c"`: the C runtime.
 fn c_runtime() -> Vec<String> {
-    let names: &[&str] = if cfg!(windows) {
-        &["ucrtbase.dll", "msvcrt.dll"]
-    } else if cfg!(target_os = "macos") {
-        &["/usr/lib/libSystem.B.dylib"]
-    } else {
-        &["libc.so.6", "libc.so"]
-    };
+    let names: &[&str] = &["libc.so.6", "libc.so"];
     names.iter().map(|s| s.to_string()).collect()
 }
 
 /// `"m"`: the math library; on Linux libm first, then libc (musl keeps libm in libc).
 fn math_library() -> Vec<String> {
-    if cfg!(windows) || cfg!(target_os = "macos") {
-        return c_runtime();
-    }
     let mut names = vec!["libm.so.6".to_string(), "libm.so".to_string()];
     names.extend(c_runtime());
     names
@@ -136,21 +127,12 @@ fn is_file_name(spec: &str) -> bool {
 
 /// A bare name's candidates per platform.
 fn bare_candidates(name: &str) -> Vec<String> {
-    if cfg!(windows) {
-        vec![format!("{name}.dll"), format!("lib{name}.dll")]
-    } else if cfg!(target_os = "macos") {
-        vec![format!("lib{name}.dylib"), format!("{name}.dylib")]
-    } else {
-        vec![format!("lib{name}.so"), format!("{name}.so")]
-    }
+    vec![format!("lib{name}.so"), format!("{name}.so")]
 }
 
 /// Linux: the highest-versioned `<candidate>.<digits>[.<digits>…]` in `dir`, for candidates
 /// that end in `.so` (`libsqlite3.so.0` for `libsqlite3.so`).
 fn versioned(dir: &Path, candidates: &[String]) -> Option<PathBuf> {
-    if !cfg!(target_os = "linux") {
-        return None;
-    }
     let names: Vec<String> = std::fs::read_dir(dir).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
     for c in candidates.iter().filter(|c| c.ends_with(".so")) {
         let best = names
@@ -185,7 +167,7 @@ fn open_path(path: &Path, spec: &str) -> Result<&'static LoadedLib, String> {
     if let Some(lib) = LIBS.with(|l| l.borrow().get(&key).copied()) {
         return Ok(lib);
     }
-    let lib = open_file(path).map_err(|e| reworded(&e, true))?;
+    let lib = open_file(path).map_err(|e| reworded(&e))?;
     Ok(remember(key, spec, path.display().to_string(), lib))
 }
 
@@ -200,33 +182,21 @@ fn system(candidates: &[String], spec: &str, tried: &mut Vec<String>) -> Option<
     for c in candidates {
         // macOS: never a bare dlopen, which searches the current folder; its system libraries
         // live in the dyld cache, so fixed folders are tried without checking that files exist.
-        if cfg!(target_os = "macos") && !c.starts_with('/') {
-            for dir in ["/opt/homebrew/lib", "/usr/local/lib", "/usr/lib"] {
-                let path = Path::new(dir).join(c);
-                match open_path(&path, spec) {
-                    Ok(lib) => return Some(lib),
-                    Err(why) => tried.push(format!("{}: {why}", path.display())),
-                }
-            }
-            continue;
-        }
         let key = format!("system:{c}");
         if let Some(lib) = LIBS.with(|l| l.borrow().get(&key).copied()) {
             return Some(lib);
         }
         match open_system(c) {
             Ok(lib) => return Some(remember(key, spec, c.clone(), lib)),
-            Err(e) => tried.push(format!("{c} (system): {}", reworded(&e, false))),
+            Err(e) => tried.push(format!("{c} (system): {}", reworded(&e))),
         }
     }
     // Linux: `sqlite3` finds `libsqlite3.so.0` without the -dev package's symlink.
-    if cfg!(target_os = "linux") {
-        for dir in linux_dirs() {
-            if let Some(path) = versioned(Path::new(&dir), candidates) {
-                match open_path(&path, spec) {
-                    Ok(lib) => return Some(lib),
-                    Err(why) => tried.push(format!("{}: {why}", path.display())),
-                }
+    for dir in linux_dirs() {
+        if let Some(path) = versioned(Path::new(&dir), candidates) {
+            match open_path(&path, spec) {
+                Ok(lib) => return Some(lib),
+                Err(why) => tried.push(format!("{}: {why}", path.display())),
             }
         }
     }
@@ -254,47 +224,13 @@ fn open_system(name: &str) -> Result<libloading::Library, libloading::Error> {
     unsafe { Library::open(Some(name), RTLD_NOW | RTLD_LOCAL) }.map(Into::into)
 }
 
-/// A full path: its dependencies are searched in its own folder first (16.2). libloading sets
-/// `SEM_FAILCRITICALERRORS` around the load, so a bad image never opens a dialog.
-#[cfg(windows)]
-fn open_file(path: &Path) -> Result<libloading::Library, libloading::Error> {
-    use libloading::os::windows::{Library, LOAD_WITH_ALTERED_SEARCH_PATH};
-    // SAFETY: as on Unix.
-    unsafe { Library::load_with_flags(path, LOAD_WITH_ALTERED_SEARCH_PATH) }.map(Into::into)
+
+
+/// The system's own text for a failed load (`dlerror()`).
+fn reworded(e: &libloading::Error) -> String {
+    std::error::Error::source(e).map_or_else(|| e.to_string(), |s| s.to_string())
 }
 
-/// The standard search, without the current folder (main calls `SetDllDirectoryW(L"")`).
-#[cfg(windows)]
-fn open_system(name: &str) -> Result<libloading::Library, libloading::Error> {
-    use libloading::os::windows::Library;
-    // SAFETY: as on Unix.
-    unsafe { Library::load_with_flags(name, 0) }.map(Into::into)
-}
-
-/// The system's own text for a failed load (`dlerror()` on Unix, the Windows message), with
-/// Windows' 126 and 193 said plainly for a file that exists.
-fn reworded(e: &libloading::Error, exists: bool) -> String {
-    let text = std::error::Error::source(e).map_or_else(|| e.to_string(), |s| s.to_string());
-    if cfg!(windows) && exists {
-        if text.ends_with("(os error 126)") {
-            return "found, but a library it depends on could not be loaded (os error 126)".into();
-        }
-        if text.ends_with("(os error 193)") {
-            return "not a library for this machine — 32-bit or another architecture? (os error 193)".into();
-        }
-    }
-    text
-}
-
-/// Windows: before anything loads, the current folder leaves the DLL search (16.2).
-#[cfg(windows)]
-pub fn no_dll_from_cwd() {
-    let empty: [u16; 1] = [0];
-    // SAFETY: a null-terminated empty string.
-    unsafe {
-        windows_sys::Win32::System::LibraryLoader::SetDllDirectoryW(empty.as_ptr());
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -305,14 +241,9 @@ mod tests {
         assert!(is_file_name("libfoo.so") && is_file_name("foo.DLL") && is_file_name("libz.so.1.3") && is_file_name("x.dylib"));
         assert!(!is_file_name("sqlite3") && !is_file_name("libz.so.x") && !is_file_name("libz.so.") && !is_file_name("libz.so.1.") && !is_file_name("libsomething"));
         let bare = bare_candidates("sqlite3");
-        if cfg!(windows) {
-            assert_eq!(bare, ["sqlite3.dll", "libsqlite3.dll"]);
-        } else if cfg!(target_os = "macos") {
-            assert_eq!(bare, ["libsqlite3.dylib", "sqlite3.dylib"]);
-        } else {
-            assert_eq!(bare, ["libsqlite3.so", "sqlite3.so"]);
-            assert_eq!(math_library(), ["libm.so.6", "libm.so", "libc.so.6", "libc.so"]);
-        }
+        assert_eq!(bare, ["libsqlite3.so", "sqlite3.so"]);
+        assert_eq!(math_library(), ["libm.so.6", "libm.so", "libc.so.6", "libc.so"]);
+    
     }
 
     #[test]

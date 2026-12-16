@@ -192,12 +192,6 @@ pub fn flush_due() -> bool {
 
 #[cfg(unix)]
 fn flush_c_runtime() -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
-    extern "C" {
-        #[link_name = "__stdoutp"]
-        static C_STDOUT: *mut libc::FILE;
-    }
-    #[cfg(not(target_os = "macos"))]
     extern "C" {
         #[link_name = "stdout"]
         static C_STDOUT: *mut libc::FILE;
@@ -221,42 +215,6 @@ fn flush_c_runtime() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Windows: `fflush(NULL)` in each C runtime that is loaded; a program can hold both (16.7).
-#[cfg(windows)]
-fn flush_c_runtime() -> std::io::Result<()> {
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    type Fflush = unsafe extern "C" fn(*mut c_void) -> i32;
-    thread_local! {
-        static FLUSHERS: std::cell::RefCell<Vec<(&'static str, Option<Fflush>)>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-    for dll in ["ucrtbase.dll", "msvcrt.dll"] {
-        let known = FLUSHERS.with(|f| f.borrow().iter().find(|(d, _)| *d == dll).map(|(_, p)| *p));
-        let flusher = match known {
-            Some(p) => p,
-            None => {
-                let wide: Vec<u16> = dll.encode_utf16().chain(std::iter::once(0)).collect();
-                // SAFETY: a null-terminated name; the module, if loaded, is never unloaded.
-                let module = unsafe { GetModuleHandleW(wide.as_ptr()) };
-                if module.is_null() {
-                    // Not loaded yet: asked again next time.
-                    continue;
-                }
-                // SAFETY: fflush has this signature in both C runtimes.
-                let p = unsafe { GetProcAddress(module, c"fflush".as_ptr().cast()) }.map(|f| unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, Fflush>(f) });
-                FLUSHERS.with(|f| f.borrow_mut().push((dll, p)));
-                p
-            }
-        };
-        if let Some(fflush) = flusher {
-            // SAFETY: fflush(NULL) flushes every output stream of that runtime. Its failed write
-            // left Windows' error (a closed pipe is ERROR_NO_DATA, a BrokenPipe to Rust).
-            if unsafe { fflush(std::ptr::null_mut()) } != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-        }
-    }
-    Ok(())
-}
 
 /// One converted argument, kept until the call returns (16.5).
 #[derive(Clone, Copy)]

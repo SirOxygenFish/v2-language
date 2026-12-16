@@ -76,8 +76,6 @@ pub const BUILTIN_TAGS: &[&str] = &["py", "js", "ts", "c", "cpp", "rust", "lua",
 /// On Linux `lua` is a bridged engine (roadmap 5.8), `zig` and `go` compiled ones (6.2, 6.3).
 #[cfg(target_os = "linux")]
 pub const RUN_TAGS: &[&str] = &["ruby", "java", "cs"];
-#[cfg(not(target_os = "linux"))]
-pub const RUN_TAGS: &[&str] = &["lua", "ruby", "go", "java", "zig", "cs"];
 
 /// The built-in bridged engines with a worker of their own, which `startup_timeout` applies to.
 fn worker_tag(tag: &str) -> bool {
@@ -94,7 +92,7 @@ const ENGINE_NAMES: &[&str] = &["py", "python", "js", "javascript", "c", "cpp", 
 const KEY_ENGINE_NAMES: &[&str] = &["py", "python", "js", "javascript", "ts", "typescript", "c", "cpp", "cxx", "rust", "rs"];
 
 /// The variable `~` is read from (18.1).
-const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+const HOME_VAR: &str = "HOME";
 
 /// `~`: `%USERPROFILE%` on Windows, `$HOME` elsewhere, from exactly these variables (18.1).
 pub fn home_dir() -> Option<PathBuf> {
@@ -176,11 +174,7 @@ fn engine_overrides(env: impl Iterator<Item = (OsString, OsString)>) -> Result<O
         // Compare bytes: a name may have a multibyte char across the prefix's end.
         let head = k.as_bytes().get(..prefix_len);
         let has_prefix = k.len() > prefix_len
-            && if cfg!(windows) {
-                head.is_some_and(|h| h.eq_ignore_ascii_case(b"V2_ENGINE_"))
-            } else {
-                head == Some(&b"V2_ENGINE_"[..])
-            };
+            && head == Some(&b"V2_ENGINE_"[..]);
         if !has_prefix || v.is_empty() || !k.is_char_boundary(prefix_len) {
             continue;
         }
@@ -188,7 +182,7 @@ fn engine_overrides(env: impl Iterator<Item = (OsString, OsString)>) -> Result<O
         // any other unknown tag. Off Windows the tag is upper case, as the prefix is, so no two
         // variables can name one engine (18.4).
         let rest = &k[prefix_len..];
-        if !cfg!(windows) && rest.bytes().any(|b| b.is_ascii_lowercase()) {
+        if rest.bytes().any(|b| b.is_ascii_lowercase()) {
             continue;
         }
         let tag = rest.to_lowercase();
@@ -540,9 +534,7 @@ fn read_file(cfg: &mut Config, path: &Path, overrides: &Overrides) -> Result<(),
     // A folder's name can't act on the terminal (2.1).
     let shown = crate::syntax::span::shown_path(&path.display().to_string());
     let bytes = std::fs::read(path).map_err(|e| {
-        // Another program has it open without sharing: what FILE gets (19.1).
-        let hint = crate::syntax::span::read_hint(&e).map(|h| format!("\n  hint: {h}")).unwrap_or_default();
-        ConfigError(format!("{shown}: config error: cannot read the file: {}{hint}", crate::syntax::span::os_message(&e)))
+        ConfigError(format!("{shown}: config error: cannot read the file: {}", crate::syntax::span::os_message(&e)))
     })?;
     let text = String::from_utf8(bytes).map_err(|e| {
         // iconv's line names this file (2.1).
@@ -816,7 +808,7 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
                         if RUN_TAGS.contains(&tag.as_str()) {
                             return Err(f.error(format!("{what} doesn't apply to run engines, which have no startup: use call_timeout")));
                         }
-                        let which = if cfg!(target_os = "linux") { "py, js and lua" } else { "py and js" };
+                        let which = "py, js and lua";
                         return Err(f.error(format!("{what} only applies to {which}")));
                     }
                     e.startup_timeout = Some(f.sourced(f.seconds(&what, kv)?));
@@ -1061,7 +1053,7 @@ mod tests {
         assert!(e.ends_with("command must be an array: write [\"my tools/py\", \"-X\", \"utf8\"]"), "{e}");
         assert_eq!(toml_string("it's \"x\"\\y"), "\"it's \\\"x\\\"\\\\y\"");
         // Explorer's "Copy as path" in a TOML string: the quotes are taken off (18.1).
-        let exe = if cfg!(windows) { "C:\\Program Files\\Python311\\python.exe" } else { "/opt/my python/bin/python3" };
+        let exe = "/opt/my python/bin/python3";
         let cfg = project("cmdpasted", &format!("[engines.py]\ncommand = ['\"{exe}\"', \"-X\"]\n")).unwrap();
         assert_eq!(cfg.engines["py"].command.as_ref().unwrap().value, [exe, "-X"]);
         let cfg = project("venvpasted", "[python]\nvenv = '\".venv\"'\n").unwrap();
@@ -1090,7 +1082,7 @@ mod tests {
         // Linux, where it takes a startup_timeout too).
         let e = project("workerfile", "[engines.py]\ncommand = [\"python3\", \"{file}\"]\n").unwrap_err().0;
         assert!(e.ends_with("[engines.py]: command names the program that runs V2's worker, so it has no {file}: write [\"python3\"]"), "{e}");
-        if cfg!(target_os = "linux") {
+        {
             let e = project("luafile", "[engines.lua]\ncommand = [\"lua5.4\", \"-W\", \"{file}\"]\n").unwrap_err().0;
             assert!(e.ends_with("[engines.lua]: command names the program that runs V2's worker, so it has no {file}: write [\"lua5.4\", \"-W\"]"), "{e}");
             let cfg = project("luastart", "[engines.lua]\ncommand = [\"lua5.4\"]\nstartup_timeout = 5\n").unwrap();
@@ -1132,7 +1124,7 @@ mod tests {
             // A known key with more after it.
             ("[python]\nvenv_dir = \".venv\"\n", "unknown key [python] venv_dir (did you mean 'venv'?)"),
             ("[engines.py]\nflags = []\n", "[engines.py] flags only applies to c, cpp, rust, zig and go"),
-            ("[engines.rust]\nstartup_timeout = 5\n", if cfg!(target_os = "linux") { "[engines.rust] startup_timeout only applies to py, js and lua" } else { "[engines.rust] startup_timeout only applies to py and js" }),
+            ("[engines.rust]\nstartup_timeout = 5\n", "[engines.rust] startup_timeout only applies to py, js and lua"),
         ] {
             let e = project("unknown", toml_text).unwrap_err().0;
             assert!(e.ends_with(&format!("v2.toml: config error: {message}")), "{toml_text:?}: {e}");
@@ -1173,9 +1165,7 @@ mod tests {
         // by its path, as the tests' folder isn't the file's (tests/run.rs runs it in both).
         std::fs::write(d.join("v2.toml"), b"# Gr\xfc\xdfe\n").unwrap();
         let e = load_from(&d, vars(&[])).unwrap_err().0;
-        let want = if cfg!(windows) {
-            "v2.toml: config error: the file is not valid UTF-8: it may be in an older encoding, such as Windows-1252 (what Windows PowerShell's Set-Content writes): save it as UTF-8".to_string()
-        } else {
+        let want = {
             let (page, name) = crate::syntax::span::locale_code_page();
             let word = |name: &str| crate::cli::shell_word(&d.join(name).display().to_string());
             let (file, new) = (word("v2.toml"), word("new.toml"));
@@ -1183,11 +1173,10 @@ mod tests {
         };
         assert!(e.ends_with(&want), "{e}");
         assert_eq!(iconv_files(&std::env::current_dir().unwrap().join("v2.toml")), "v2.toml > new.toml && mv new.toml v2.toml");
-        if cfg!(unix) {
-            assert_eq!(iconv_files(Path::new("/my proj/v2.toml")), "\"/my proj/v2.toml\" > \"/my proj/new.toml\" && mv \"/my proj/new.toml\" \"/my proj/v2.toml\"");
-        }
+        assert_eq!(iconv_files(Path::new("/my proj/v2.toml")), "\"/my proj/v2.toml\" > \"/my proj/new.toml\" && mv \"/my proj/new.toml\" \"/my proj/v2.toml\"");
+    
         // cmd's `set V2_ENGINE_PY="C:\…\python.exe"` keeps its quotes; one pair is taken off (18.4).
-        let exe = if cfg!(windows) { "C:\\Python 3\\python.exe" } else { "/opt/python 3/bin/python3" };
+        let exe = "/opt/python 3/bin/python3";
         let cfg = project_env("quoted", "", &[("V2_ENGINE_PY", &format!("\"{exe}\""))]).unwrap();
         assert_eq!(cfg.engines["py"].command.as_ref().unwrap().value, vec![exe]);
     }
@@ -1241,33 +1230,6 @@ mod tests {
         assert_eq!(switches.engines["py"].command.as_ref().unwrap().value, vec!["cmd", "/c", "python", "/tools/x.py"]);
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn a_drive_relative_path_is_a_config_error() {
-        // `C:venv` would resolve against drive C's cwd, not the project root.
-        let e = project("driverel", "[python]\nvenv = \"C:venv\"\n").unwrap_err().0;
-        assert!(e.ends_with("v2.toml: config error: [python] venv: 'C:venv' is a drive-relative path: write it relative to the file, or absolute"), "{e}");
-        // Engine commands too: argv[0] with or without a separator, and later path-like elements.
-        for (toml_text, what, bad) in [
-            ("[engines.py]\ncommand = [\"C:python.exe\"]\n", "[engines.py] command", "C:python.exe"),
-            ("[engines.py]\ncommand = [\"C:tools/python\"]\n", "[engines.py] command", "C:tools/python"),
-            ("[engines.py]\ncommand = [\"python\", \"C:adapters/x.py\"]\n", "[engines.py] command", "C:adapters/x.py"),
-        ] {
-            let e = project("driverelcmd", toml_text).unwrap_err().0;
-            assert!(e.ends_with(&format!("config error: {what}: '{bad}' is a drive-relative path: write it relative to the file, or absolute")), "{e}");
-        }
-        // A later element that isn't path-like is left alone.
-        assert!(project("driverelok", "[engines.py]\ncommand = [\"python\", \"-X\", \"C:x\"]\n").is_ok());
-        // Round 19: "C:\bin\node.exe" is one too, its \b and \n being escapes: shown escaped,
-        // with the hint that says so (18.5).
-        let hint = |example: &str| format!("\n  hint: in \"…\", a backslash starts an escape (\\n is a line break, \\t a tab): write the path with / or in single quotes, as in {example}");
-        let e = project("driverelesc", "[engines.js]\ncommand = [\"C:\\bin\\node.exe\"]\n").unwrap_err().0;
-        let want = format!("config error: [engines.js] command: 'C:\\u{{8}}in\\node.exe' is a drive-relative path: write it relative to the file, or absolute{}", hint(r"command = ['C:\Program Files\nodejs\node.exe']"));
-        assert!(e.ends_with(&want), "{e}");
-        let e = project("driverelvenv", "[python]\nvenv = \"C:\\new\"\n").unwrap_err().0;
-        let want = format!("config error: [python] venv: 'C:\\new' is a drive-relative path: write it relative to the file, or absolute{}", hint(r"venv = 'C:\proj\.venv'"));
-        assert!(e.ends_with(&want), "{e}");
-    }
 
     #[test]
     fn environment_overrides() {
@@ -1284,7 +1246,6 @@ mod tests {
         assert!(cfg.engines.is_empty(), "aliases are not tags here");
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn engine_variables_name_tags_in_upper_case() {
         // 18.4: off Windows the tag is upper case like the prefix, so no two variables name one
@@ -1308,11 +1269,8 @@ mod tests {
         assert!(cfg.engines["ruby"].command.is_none());
         // lua: a worker on Linux (roadmap 5.8), whose whole command it is; a run engine elsewhere.
         let lua = &cfg.engines["lua"];
-        if cfg!(target_os = "linux") {
-            assert_eq!((lua.command.as_ref().map(|c| c.value.clone()), lua.program.is_none()), (Some(vec!["lua5".to_string()]), true));
-        } else {
-            assert_eq!((lua.program.as_ref().map(|p| p.value.as_str()), lua.command.is_none()), (Some("lua5"), true));
-        }
+        assert_eq!((lua.command.as_ref().map(|c| c.value.clone()), lua.program.is_none()), (Some(vec!["lua5".to_string()]), true));
+    
         assert!(!cfg.custom.contains_key("nosuch") && !cfg.engines.contains_key("nosuch"));
         // Kept for a later define_engine of that tag (17.2).
         assert_eq!(cfg.unclaimed.get("nosuch").map(|(_, var)| var.as_str()), Some("V2_ENGINE_NOSUCH"));

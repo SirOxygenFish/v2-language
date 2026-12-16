@@ -194,7 +194,6 @@ fn conda_run_advice(id: &str, argv: &[OsString], fds: bool, failed: bool) -> Opt
     let name = words[run + 1..].windows(2).find(|w| w[0] == "-n" || w[0] == "--name").map(|w| w[1].clone());
     let name = name.or_else(|| words[run + 1..].iter().find_map(|w| w.strip_prefix("--name=").map(str::to_string)));
     let (program, place) = match (id, name) {
-        ("py", Some(n)) if cfg!(windows) => ("python", format!(" (envs\\{n}\\python.exe in {tool}'s folder)")),
         ("py", Some(n)) => ("python", format!(" (envs/{n}/bin/python in {tool}'s folder)")),
         ("py", None) => ("python", String::new()),
         // `fds` is js on Unix, where an environment's node is in its bin folder.
@@ -217,7 +216,7 @@ pub(crate) fn conda_run_note(e: &ResolvedEngine) -> Option<String> {
     if e.spec.session_of.is_some() {
         return None;
     }
-    let fds = cfg!(unix) && e.spec.protocol_fds;
+    let fds = e.spec.protocol_fds;
     let advice = conda_run_advice(&e.spec.id, &e.argv, fds, false)?;
     Some(format!("V2 talks to the program over {}, and {advice}", channel(fds).0))
 }
@@ -338,7 +337,7 @@ impl Interp {
         self.check_depth(at)?;
         let key = engine.spec.session_of.clone().unwrap_or_else(|| engine.spec.id.clone());
         // Unix, for an adapter without `dup2`: the protocol on two pipes of its own (9.9).
-        let fds = (cfg!(unix) && engine.spec.protocol_fds).then(|| Ok::<_, std::io::Error>((std::io::pipe()?, std::io::pipe()?))).transpose();
+        let fds = engine.spec.protocol_fds.then(|| Ok::<_, std::io::Error>((std::io::pipe()?, std::io::pipe()?))).transpose();
         // No pipes is a worker that couldn't start.
         let (fds, no_pipes) = match fds {
             Ok(fds) => (fds, None),
@@ -349,8 +348,6 @@ impl Interp {
             use std::os::fd::AsRawFd;
             [to_worker.as_raw_fd(), from_worker.as_raw_fd()]
         }).collect();
-        #[cfg(not(unix))]
-        let keep: Vec<i32> = Vec::new();
         let mut env = env.to_vec();
         // The child gets them at 3 and 4 (`Spawn.keep`).
         if keep.len() == 2 {
@@ -362,7 +359,7 @@ impl Interp {
                 let reason = crate::syntax::span::os_message(&e);
                 Err(process::SpawnError { message: format!("could not start '{}': {reason}", argv[0].to_string_lossy()), reason, code: e.raw_os_error(), short: None })
             }
-            None => ChildProc::spawn(&Spawn { argv, env: &env, stdin, stdout, stderr: Pipe::Inherit, remove: &[], keep: &keep, raw_tail: false, cwd: None }),
+            None => ChildProc::spawn(&Spawn { argv, env: &env, stdin, stdout, stderr: Pipe::Inherit, remove: &[], keep: &keep, cwd: None }),
         };
         let mut child = match spawned {
             Ok(c) => c,
@@ -504,23 +501,12 @@ impl Interp {
         self.sessions[s].state = State::Dead(DeadReason::Exited { exit, during, at: Some(at) });
         let how = exit.map_or_else(|| "an unknown exit status".to_string(), |e| e.describe());
         if pending.startup {
-            if cfg!(windows) && exit.is_some_and(|e| e.code == Some(9009)) {
-                let path = self.sessions[s].engine.argv[0].to_string_lossy().into_owned();
-                let e = Rc::new(ErrorValue::new(
-                    "EngineNotFound",
-                    format!("engine '{tag}' could not start: {path} is the Microsoft Store placeholder (exit code 9009)"),
-                ));
-                self.sessions[s].state = State::Dead(DeadReason::SpawnFailed(e.clone()));
-                return Flow::Error(e);
-            }
             // A clean exit during startup: a wrapper that kept the protocol from the program (8.4),
             // or held its output until it ended (then its `hello` came). By the session's engine: a
             // session a ts block started is js's.
             let session = &self.sessions[s];
-            let fds = cfg!(unix) && session.engine.spec.protocol_fds;
+            let fds = session.engine.spec.protocol_fds;
             let wrapper = if exit.is_some_and(|e| e.code == Some(0)) { wrapper_note(&tag, &session.engine.argv, fds, session.hello.is_some()) } else { String::new() };
-            // Windows: a command through wsl.exe, whose Linux interpreter can't read the adapter.
-            let wrapper = wrapper + &super::resolve::linux_interpreter_note(&tag, &session.engine.argv).map(|n| format!("; {n}")).unwrap_or_default();
             // A variable the program reads as it starts may be why (8.4); not one Python's
             // embeddable package ignores.
             let set = super::resolve::read_at_start(&session.engine);

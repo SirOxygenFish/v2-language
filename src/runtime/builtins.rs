@@ -15,7 +15,7 @@ use super::ops::{binop, handle_hint, order};
 use super::value::{float_str, DictMap, Str, Value};
 use crate::codec::json;
 use crate::engines::process::{self, stop_if_interrupted};
-use crate::engines::resolve::{first_program, git_bash, is_drive_relative, Lookup};
+use crate::engines::resolve::{first_program, Lookup};
 use crate::syntax::ast::BinOp;
 use crate::syntax::span::{os_message, shown_path, Span};
 
@@ -200,27 +200,6 @@ pub(crate) fn same_stream() -> bool {
         };
         id(1).is_some_and(|a| id(2) == Some(a))
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Foundation::CompareObjectHandles;
-        use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
-        use windows_sys::Win32::System::Console::GetConsoleMode;
-        let (out, err) = (std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle());
-        let mut mode = 0;
-        // SAFETY: the standard handles stay open for the process; each call only reads them and
-        // fills its out-parameter.
-        unsafe {
-            if (GetConsoleMode(out, &mut mode) != 0 && GetConsoleMode(err, &mut mode) != 0) || CompareObjectHandles(out, err) != 0 {
-                return true;
-            }
-            let id = |h| {
-                let mut i: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
-                (GetFileInformationByHandle(h, &mut i) != 0).then_some((i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow))
-            };
-            id(out).is_some_and(|a| id(err) == Some(a))
-        }
-    }
 }
 
 /// The interrupt path (6.5): write what the program printed straight to the descriptor (the
@@ -272,12 +251,6 @@ fn raw_stdout() -> std::mem::ManuallyDrop<std::fs::File> {
         use std::os::fd::{AsRawFd, FromRawFd};
         // SAFETY: fd 1 stays open for the process, and `ManuallyDrop` never closes it.
         std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(std::io::stdout().as_raw_fd()) })
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::{AsRawHandle, FromRawHandle};
-        // SAFETY: the standard handle stays open for the process, and `ManuallyDrop` never closes it.
-        std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_handle(std::io::stdout().as_raw_handle()) })
     }
 }
 
@@ -407,18 +380,8 @@ fn child_text(bytes: &[u8]) -> String {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.to_string();
     }
-    // A double-byte code page first, when the whole output is valid in it: its characters can
-    // read as UTF-8 cut at the end (cp936's 图片恪).
-    #[cfg(windows)]
-    if let Some(s) = other_code_page().filter(|&cp| !single_byte(cp)).and_then(|cp| strict_code_page_text(bytes, cp)) {
-        return s;
-    }
     if cut_output(bytes) {
         return String::from_utf8_lossy(bytes).into_owned();
-    }
-    #[cfg(windows)]
-    if let Some(cp) = other_code_page() {
-        return other_text(bytes, single_byte(cp), |run| code_page_text(run, cp));
     }
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -482,14 +445,6 @@ fn by_lines(bytes: &[u8], decode: impl Fn(&[u8]) -> Option<String>) -> String {
     out
 }
 
-/// Windows: whether `cp` has one byte a character (`GetCPInfo`'s MaxCharSize).
-#[cfg(windows)]
-fn single_byte(cp: u32) -> bool {
-    use windows_sys::Win32::Globalization::{GetCPInfo, CPINFO};
-    // SAFETY: `info` is a zeroed CPINFO that GetCPInfo fills.
-    let mut info: CPINFO = unsafe { std::mem::zeroed() };
-    unsafe { GetCPInfo(cp, &mut info) != 0 && info.MaxCharSize == 1 }
-}
 
 /// The code page of output lines that aren't UTF-8 (5.10): the console's output code page (the
 /// OEM one with no console), as cmd and other console programs write it; at a UTF-8 console,
@@ -505,19 +460,8 @@ fn pick_code_page(console: u32, oem: u32, ansi: u32) -> Option<u32> {
     (cp != 65001).then_some(cp)
 }
 
-/// `pick_code_page` for this console and this Windows.
-#[cfg(windows)]
-fn other_code_page() -> Option<u32> {
-    use windows_sys::Win32::Globalization::{GetACP, GetOEMCP};
-    use windows_sys::Win32::System::Console::GetConsoleOutputCP;
-    // SAFETY: none of them takes arguments or has preconditions.
-    pick_code_page(unsafe { GetConsoleOutputCP() }, unsafe { GetOEMCP() }, unsafe { GetACP() })
-}
 
-/// A child's output in UTF-16 (`cmd /u`, `wsl --list`, a program that set its console to
-/// Unicode): it starts with a byte order mark, or, on Windows, at least half of its odd bytes
-/// are NUL and its even ones nearly never are, as Latin text in UTF-16LE is. Text in UTF-8 or a
-/// code page has no NULs (5.10).
+/// A child's output in UTF-16: it starts with a byte order mark (5.10).
 fn utf16_text(bytes: &[u8]) -> Option<String> {
     let decode = |b: &[u8], le: bool| {
         let (pairs, tail) = b.split_at(b.len() & !1);
@@ -534,39 +478,11 @@ fn utf16_text(bytes: &[u8]) -> Option<String> {
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         return Some(decode(rest, false));
     }
-    if !cfg!(windows) || bytes.len() < 2 || !bytes.len().is_multiple_of(2) {
-        return None;
-    }
-    let odd = bytes.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
-    let even = bytes.iter().step_by(2).filter(|&&b| b == 0).count();
-    (odd * 2 >= bytes.len() / 2 && even * 4 <= odd).then(|| decode(bytes, true))
+    None
 }
 
-/// `bytes` in the code page `cp`; `None` when Windows can't read them so.
-#[cfg(windows)]
-fn code_page_text(bytes: &[u8], cp: u32) -> Option<String> {
-    multi_byte_text(bytes, cp, 0)
-}
 
-/// `bytes` in code page `cp` when every byte of it is valid there (MB_ERR_INVALID_CHARS), else
-/// `None`.
-#[cfg(windows)]
-fn strict_code_page_text(bytes: &[u8], cp: u32) -> Option<String> {
-    multi_byte_text(bytes, cp, windows_sys::Win32::Globalization::MB_ERR_INVALID_CHARS)
-}
 
-#[cfg(windows)]
-fn multi_byte_text(bytes: &[u8], cp: u32, flags: u32) -> Option<String> {
-    use windows_sys::Win32::Globalization::MultiByteToWideChar;
-    let len = i32::try_from(bytes.len()).ok()?;
-    // SAFETY: the input is `len` readable bytes; a null output with size 0 asks for the length.
-    let n = unsafe { MultiByteToWideChar(cp, flags, bytes.as_ptr(), len, std::ptr::null_mut(), 0) };
-    let mut wide = vec![0u16; usize::try_from(n).ok().filter(|&n| n > 0)?];
-    // SAFETY: `wide` holds the `n` units the first call asked for.
-    let m = unsafe { MultiByteToWideChar(cp, flags, bytes.as_ptr(), len, wide.as_mut_ptr(), n) };
-    wide.truncate(usize::try_from(m).ok().filter(|&m| m > 0)?);
-    Some(String::from_utf16_lossy(&wide))
-}
 
 /// `to_v2(h)`: a handle's object as plain data, converted inside its worker; anything else
 /// unchanged (containers are not walked) (5.10, 11.5).
@@ -643,27 +559,8 @@ fn file_error<T>(verb: &str, path: &str, e: &std::io::Error) -> Exec<T> {
 
 /// `file_error`, with a hint of the caller's when the path itself needs none.
 fn file_error_hint<T>(verb: &str, path: &str, e: &std::io::Error, hint: Option<String>) -> Exec<T> {
-    // Windows: a pipe or a device (`\\.\pipe\x`): each look at the path below would open it
-    // again, and each open of a pipe takes one of its server's instances (5.10).
-    if device_path(path) {
-        return root_error(verb, path, os_message(e));
-    }
-    // On Windows /dev/stdin and the others are Linux's names, whatever the current folder: on a
-    // \\wsl.localhost share they are WSL's links, and their hint is Windows' way, below.
-    if !(cfg!(windows) && matches!(path, "/dev/stdin" | "/dev/stdout" | "/dev/stderr")) {
-        super::module::link_error(verb, path).map_or(Ok(()), |err| Err(Flow::Error(Rc::new(err))))?;
-    }
-    if let Some(why) = unreachable_root(path, e) {
-        return root_error(verb, path, why);
-    }
-    // A name longer than Windows takes, which it says as a bad name or a folder that isn't there
-    // (so a make_dir hint would fail too).
-    if let Some(why) = long_name(path) {
-        let err = ErrorValue::new("IOError", format!("cannot {verb} '{}': {why}", shown_path(path)));
-        let _ = err.hint.set("shorten it".into());
-        return Err(Flow::Error(Rc::new(err)));
-    }
-    let hint = hint.or_else(|| tmp_hint(path)).or_else(|| read_only_hint(verb, path, e));
+    super::module::link_error(verb, path).map_or(Ok(()), |err| Err(Flow::Error(Rc::new(err))))?;
+    let hint = hint.or_else(|| read_only_hint(verb, path, e));
     // A file where a folder goes, or the other way round: Windows says "Access is denied", "The
     // directory name is invalid" or "Cannot create a file when that file already exists".
     let p = std::path::Path::new(path);
@@ -688,7 +585,7 @@ fn file_error_hint<T>(verb: &str, path: &str, e: &std::io::Error, hint: Option<S
         _ => os_message(e),
     };
     let err = ErrorValue::new("IOError", format!("cannot {verb} '{}': {why}", shown_path(path)));
-    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let home = "HOME";
     let tilde = path == "~" || path.starts_with("~/") || path.starts_with("~\\");
     if path.chars().any(char::is_control) {
         let _ = err
@@ -698,33 +595,14 @@ fn file_error_hint<T>(verb: &str, path: &str, e: &std::io::Error, hint: Option<S
         let _ = err.hint.set(h.into());
     } else if let Some(h) = hint {
         let _ = err.hint.set(h.into());
-    } else if cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33 | 1224)) {
-        // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_USER_MAPPED_FILE: the OS says only
-        // that a process uses it.
-        let _ = err.hint.set(busy_hint(verb).into());
-    } else if cfg!(windows) && verb == "remove" && e.raw_os_error() == Some(5) && program_file(p) && p.is_file() {
-        // A running program's .exe (or a .dll it loaded) can't be removed; 5 also comes from a
-        // file's permissions, hence "if" (a folder named `tool.exe` gets the folder's hint).
-        let _ = err.hint.set("if that program is running, stop it first".into());
     } else if link.is_some() && slash {
         let mut q = String::new();
         super::value::quoted(super::module::trim_separators(path), &mut q);
         let _ = err.hint.set(format!("to remove the link alone, leave out the slash at its end: remove_file({q})").into());
     } else if verb == "remove" && link.is_none() && p.is_dir() {
         let _ = err.hint.set("a @py block removes a folder with what is in it: @py(path) { import shutil; shutil.rmtree(path) }".into());
-    } else if cfg!(windows) && matches!(path, "/dev/stdin" | "/dev/stdout" | "/dev/stderr") {
-        // Linux's and macOS's names for the standard streams.
-        let _ = err.hint.set("/dev/stdin, /dev/stdout and /dev/stderr are Linux's and macOS's: on Windows read standard input with input(), a line at a time, and write with print() and print(…, stderr: true)".into());
-    } else if let Some(h) = msys_hint(path).filter(|_| e.kind() == std::io::ErrorKind::NotFound) {
-        let _ = err.hint.set(h.into());
-    } else if let Some(h) = linux_path_hint(path).filter(|_| e.kind() == std::io::ErrorKind::NotFound) {
-        let _ = err.hint.set(h.into());
     } else if let Some(h) = unicode_twin_hint(path, e) {
         let _ = err.hint.set(h.into());
-    } else if let Some(h) = stand_in_hint(verb, path) {
-        let _ = err.hint.set(h.into());
-    } else if bad_windows_name(path) {
-        let _ = err.hint.set(format!("{BAD_NAME}: choose another name").into());
     } else if tilde && !p.exists() {
         // A shell expands them, V2 doesn't (5.10); `$env:X\…` fails as a bad name, not as missing.
         let write = if path == "~" { format!("getenv(\"{home}\")") } else { format!("getenv(\"{home}\") + \"{}\"", &path[1..]) };
@@ -736,28 +614,11 @@ fn file_error_hint<T>(verb: &str, path: &str, e: &std::io::Error, hint: Option<S
         let mut folder = String::new();
         super::value::quoted(&d.to_string_lossy(), &mut folder);
         let _ = err.hint.set(format!("make the folder first, with make_dir({folder})").into());
-    } else if e.raw_os_error() == Some(27) && cfg!(unix) {
+    } else if e.raw_os_error() == Some(27) {
         // EFBIG: the file size limit (V2 ignores SIGXFSZ, so the write fails instead).
         let _ = err.hint.set("the file size limit (ulimit -f) stops it: raise the limit, or write less".into());
     }
     Err(Flow::Error(Rc::new(err)))
-}
-
-/// Windows: the hint for a file another process has open without sharing, locked or mapped
-/// (5.10): V2's own blocks are processes too. Only a write can go to another name.
-fn busy_hint(verb: &str) -> String {
-    let close = "another program has it open (Excel keeps an open file locked; so does a block of this script that opened it): close it there";
-    if verb == "write" {
-        format!("{close}, or write to another file name")
-    } else {
-        close.to_string()
-    }
-}
-
-/// Whether `p` names a program or a library by its extension (`.exe`, `.dll`), which Windows
-/// keeps while it runs.
-fn program_file(p: &std::path::Path) -> bool {
-    p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe") || x.eq_ignore_ascii_case("dll"))
 }
 
 /// Where `path` (without the separators at its end) points when it is a link to a folder that is
@@ -768,33 +629,6 @@ fn folder_link(path: &str) -> Option<std::path::PathBuf> {
         return None;
     }
     Some(super::module::link_target(link, &std::fs::read_link(link).ok()?))
-}
-
-/// Windows: what is wrong with a part of `path` longer than a Windows file or folder name can be,
-/// 255 UTF-16 units (an emoji is 2): `the name 'nnnnnnnnnnnnnnnnnnnn…' is 256 characters long, and
-/// a Windows file or folder name can have at most 255` (5.10).
-fn long_name(path: &str) -> Option<String> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let (part, units) = path.split(['/', '\\']).map(|p| (p, p.encode_utf16().count())).find(|&(_, n)| n > 255)?;
-    let start: String = part.chars().take(20).collect();
-    let counted = if units == part.chars().count() { "" } else { " as Windows counts them (an emoji is 2)" };
-    Some(format!("the name '{}…' is {units} characters long{counted}, and a Windows file or folder name can have at most 255", shown_path(&start)))
-}
-
-/// Windows: a path in the device namespace that names no file: `\\.\pipe\x`, `\\.\COM1`,
-/// `\\?\pipe\x` (either slash), not a drive's, a share's (`UNC`) or a volume's path after it
-/// (5.10). Each look at such a path opens it, and each open of a named pipe takes an instance.
-fn device_path(path: &str) -> bool {
-    let b = path.as_bytes();
-    let sep = |c: u8| c == b'\\' || c == b'/';
-    if !cfg!(windows) || b.len() < 4 || !sep(b[0]) || !sep(b[1]) || !matches!(b[2], b'.' | b'?') || !sep(b[3]) {
-        return false;
-    }
-    let first = path[4..].split(['/', '\\']).next().unwrap_or_default();
-    let drive = first.len() == 2 && first.as_bytes()[0].is_ascii_alphabetic() && first.as_bytes()[1] == b':';
-    !(drive || first.eq_ignore_ascii_case("UNC") || first.get(..7).is_some_and(|v| v.eq_ignore_ascii_case("Volume{")))
 }
 
 /// A path holding U+FFFD, which `args()` and `getenv()` put where bytes weren't UTF-8 (5.10): it
@@ -823,183 +657,12 @@ fn unicode_twin_hint(path: &str, e: &std::io::Error) -> Option<String> {
     super::module::unicode_twin(folder, name).or_else(|| super::module::folder_twin(p)).map(|h| shown_path(&h))
 }
 
-/// Windows: `/c/Users/me/x.txt`, Git Bash's spelling of `C:/Users/me/x.txt`, or `/mnt/c/…`, WSL's
-/// (`unix_drive`): what to write instead (5.10).
-fn msys_hint(path: &str) -> Option<String> {
-    let (written, windows, whose) = unix_drive(path)?;
-    let mut write = String::new();
-    super::value::quoted(&windows, &mut write);
-    Some(format!("on Windows, {}/… is {whose} spelling of {}/…: write {write}", written.to_ascii_lowercase(), &windows[..2]))
-}
-
-/// Windows: a path in Git Bash's spelling, `/c/Users/me/x.txt` (one letter after the first `/`),
-/// or WSL's, `/mnt/c/Users/me/x.txt`, of `C:/Users/me/x.txt`, where that drive exists and this
-/// drive has no such folder (`\c`, `\mnt\c`): the part that names the drive as written, the
-/// Windows spelling, and whose spelling it is (5.10, 19.1).
-pub(crate) fn unix_drive(path: &str) -> Option<(&str, String, &'static str)> {
-    let (at, whose) = if path.starts_with("/mnt/") { (5, "WSL's") } else { (1, "Git Bash's") };
-    let b = path.as_bytes();
-    if !cfg!(windows) || b.first() != Some(&b'/') || !b.get(at).is_some_and(u8::is_ascii_alphabetic) || !matches!(b.get(at + 1), None | Some(b'/')) {
-        return None;
-    }
-    let drive = format!("{}:", (b[at] as char).to_ascii_uppercase());
-    let written = &path[..at + 1];
-    if !std::path::Path::new(&format!("{drive}/")).is_dir() || std::path::Path::new(written).exists() {
-        return None;
-    }
-    Some((written, format!("{drive}{}", if path.len() > at + 1 { &path[at + 1..] } else { "/" }), whose))
-}
-
-/// Windows: a Linux path that isn't there, whose first folder is one of Linux's own (`/root`,
-/// `/home`, `/usr`, `/etc`, `/opt`, `/srv`, `/var`) and not on this drive: where WSL's files are
-/// from Windows (5.10, 19.1).
-pub(crate) fn linux_path_hint(path: &str) -> Option<String> {
-    let first = path.strip_prefix('/')?.split('/').next()?;
-    if !cfg!(windows) || !matches!(first, "root" | "home" | "usr" | "etc" | "opt" | "srv" | "var") || std::path::Path::new(&format!("/{first}")).exists() {
-        return None;
-    }
-    Some(r"a Linux path: from Windows, WSL's files are \\wsl.localhost\<distro>\…".to_string())
-}
-
-/// Windows: a part of `path` that Windows refuses as a file name: a device (`CON`, `PRN`, `AUX`,
-/// `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, when the path through that part is one: on Windows 11 a
-/// bare name, and `NUL` in any folder; Windows 10 also in a folder or with an extension, as
-/// `sub\aux` or `con.txt`), one that ends in a dot or a space, or one holding `< > " | ? *`
-/// (5.10). A `\\?\` or `\\.\` path is taken as written.
-fn bad_windows_name(path: &str) -> bool {
-    if !cfg!(windows) || path.starts_with(r"\\?\") || path.starts_with(r"\\.\") {
-        return false;
-    }
-    let after_drive = if path.as_bytes().get(1) == Some(&b':') { &path[2..] } else { path };
-    // Where the part being looked at ends in `path`: the device check takes the path up to it.
-    let mut end = path.len() - after_drive.len();
-    after_drive.split(['/', '\\']).any(|part| {
-        end += part.len();
-        let through = &path[..end];
-        let last = end >= path.len();
-        end += 1;
-        let stem = part.split('.').next().unwrap_or_default().trim_end_matches(' ').to_ascii_uppercase();
-        let device_name = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && matches!(stem.as_bytes()[3], b'1'..=b'9'));
-        // A bare `aux` is the device, but in `aux/x.txt` Windows 11 reads a folder `aux`, which
-        // `make_dir("./aux")` can make: a folder there is no bad name.
-        let device = device_name && windows_device(through) && (last || !as_folder(std::path::Path::new(through)).is_dir());
-        device || (!matches!(part, "." | "..") && (part.ends_with('.') || part.ends_with(' '))) || part.contains(['<', '>', '"', '|', '?', '*'])
-    })
-}
-
 /// A folder of a longer path as Windows reads it there: a relative `aux` with `.\` before it,
 /// as Windows 11 takes a bare `aux` for the device but `aux\x.txt` for a file in a folder (5.10).
 fn as_folder(d: &std::path::Path) -> std::borrow::Cow<'_, std::path::Path> {
-    if cfg!(windows) && matches!(d.components().next(), Some(std::path::Component::Normal(_))) {
-        std::path::Path::new(".").join(d).into()
-    } else {
-        d.into()
-    }
+    d.into()
 }
 
-/// Whether Windows takes the path `name` for a device, as its full path says (`\\.\CON`):
-/// Windows 11 takes `con.txt` and `sub\aux` for a file.
-#[cfg(windows)]
-fn windows_device(name: &str) -> bool {
-    use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
-    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
-    let mut buf = [0u16; 1024];
-    // SAFETY: a NUL-terminated name and a buffer of the length given.
-    let n = unsafe { GetFullPathNameW(wide.as_ptr(), buf.len() as u32, buf.as_mut_ptr(), std::ptr::null_mut()) } as usize;
-    n > 0 && n < buf.len() && String::from_utf16_lossy(&buf[..n]).starts_with(r"\\.\")
-}
-
-#[cfg(not(windows))]
-fn windows_device(_name: &str) -> bool {
-    false
-}
-
-/// What Windows refuses as a file name, for the hints that say so (5.10).
-const BAD_NAME: &str = r#"Windows doesn't allow this file name (CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9 are devices; a name can't end in a dot or a space, or hold < > " | ? *)"#;
-
-/// Windows: a path that would reach something other than what it names, refused before the OS
-/// sees it (5.10). A part (not `.` or `..`) that ends in a dot or a space, which Windows drops
-/// (`remove_file("data.txt.")` would delete `data.txt`), and a path that Windows makes a device
-/// (`GetFullPathNameW` gives `\\.\CON`: a bare `CON`, `AUX`, `PRN`, `COM1`-`COM9` or `LPT1`-`LPT9`
-/// on Windows 11, `NUL` in any folder), where `read_file("CON")` would wait for typed input and
-/// `write_file("nul")` would throw the data away. A `\\?\` or `\\.\` path is taken as written:
-/// when such a name is really there (WSL and Macs make them; for `dir./new.txt`, the folder
-/// `dir.`), the hint shows that way to reach it.
-fn windows_name(verb: &str, path: &str) -> Exec<()> {
-    if !cfg!(windows) || path.starts_with(r"\\?\") || path.starts_with(r"\\.\") {
-        return Ok(());
-    }
-    // A device: what must be there for `\\?\` to reach it is its whole path.
-    let (why, there) = match (dotted_name(path), device_name(path)) {
-        (Some(dotted), _) => dotted,
-        (None, Some(device)) => (format!("{} is the name of a device on Windows", shown_path(&device)), verbatim(path).filter(|v| std::fs::symlink_metadata(v).is_ok())),
-        (None, None) => return Ok(()),
-    };
-    let err = ErrorValue::new("IOError", format!("cannot {verb} '{}': {why}", shown_path(path)));
-    let builtin = builtin_name(verb);
-    let hint = match there {
-        Some(v) => {
-            let mut q = String::new();
-            super::value::quoted(&v, &mut q);
-            format!(r"{BAD_NAME}, but one of that name is there (WSL and Macs can make one): reach it by its full path with \\?\ in front, as in {builtin}({q})")
-        }
-        None => format!("{BAD_NAME}: choose another name"),
-    };
-    let _ = err.hint.set(hint.into());
-    Err(Flow::Error(Rc::new(err)))
-}
-
-/// Windows: a `\\?\` path with its `/` read as `\` and its `.` and `..` parts taken out, as
-/// Windows reads any other path, though it passes a `\\?\` one on as written: no Windows name is
-/// `.` or `..` or holds `/`, so `f"${script_dir()}/data.csv"` works in a script run by its `\\?\`
-/// path (2.1, 5.10). Other paths come back as they are.
-fn verbatim_parts(path: &str) -> std::borrow::Cow<'_, str> {
-    let Some(rest) = path.strip_prefix(r"\\?\").filter(|_| cfg!(windows)) else { return path.into() };
-    let parts: Vec<&str> = rest.split(['/', '\\']).collect();
-    if !rest.contains('/') && !parts.iter().any(|p| matches!(*p, "." | "..")) {
-        return path.into();
-    }
-    // The root: `C:`, `Volume{…}`, or `UNC\server\share`.
-    let root = if parts[0].eq_ignore_ascii_case("UNC") { 3 } else { 1 };
-    let mut kept: Vec<&str> = parts.iter().take(root).copied().collect();
-    for part in parts.iter().skip(root) {
-        match *part {
-            "" | "." => {}
-            ".." => {
-                if kept.len() > root {
-                    kept.pop();
-                }
-            }
-            p => kept.push(p),
-        }
-    }
-    // A path that ends at its root keeps the `\` after it (`\\?\C:\`), and so does one written
-    // with a separator (or `/.`) at its end, which names a folder (`slash_after_a_file`).
-    let folder = matches!(parts.last(), Some(&"" | &".")) && kept.len() > root;
-    let tail = if (kept.len() == root && root == 1) || folder { r"\" } else { "" };
-    format!(r"\\?\{}{tail}", kept.join(r"\")).into()
-}
-
-/// Windows: exec's arguments after the program that are `\\?\` paths, as `verbatim_parts` reads
-/// them (`f"${script_dir()}/x.py"` in a script run by its `\\?\` path, which Python can't open
-/// with its `/`); other arguments reach the program as given, and cmd's command line after `/c`
-/// (`raw_tail`) stays as written (2.1, 5.10).
-fn verbatim_arguments(argv: &mut [OsString], raw_tail: bool) {
-    let last = argv.len().saturating_sub(1);
-    for (i, arg) in argv.iter_mut().enumerate().skip(1) {
-        if raw_tail && i == last {
-            continue;
-        }
-        let read = arg.to_str().filter(|s| s.starts_with(r"\\?\")).and_then(|s| match verbatim_parts(s) {
-            std::borrow::Cow::Owned(p) => Some(p),
-            std::borrow::Cow::Borrowed(_) => None,
-        });
-        if let Some(p) = read {
-            *arg = p.into();
-        }
-    }
-}
 
 /// The file builtin whose messages say `cannot {verb}`.
 fn builtin_name(verb: &str) -> &'static str {
@@ -1013,276 +676,7 @@ fn builtin_name(verb: &str) -> &'static str {
     }
 }
 
-/// Windows: for a path with a part (not `.` or `..`) that ends in a dot or a space, which Windows
-/// drops (`data.txt.` is `data.txt` to it), the reason it is refused, `a Windows file name can't
-/// end in a dot or a space ('data.txt.' would be 'data.txt')`, and the `\\?\` path that reaches it
-/// when one of that name is there (`verbatim`; WSL and Macs make them: the path through its last
-/// part that ends so, `through_last_dotted`, so for `dir./new.txt` the folder `dir.`); for the file
-/// builtins (`windows_name`), an import and FILE (5.10, 6.4, 19.1). A `\\?\` or `\\.\` path is
-/// taken as written.
-pub(crate) fn dotted_name(path: &str) -> Option<(String, Option<String>)> {
-    if !cfg!(windows) || path.starts_with(r"\\?\") || path.starts_with(r"\\.\") {
-        return None;
-    }
-    let after_drive = if path.as_bytes().get(1) == Some(&b':') { &path[2..] } else { path };
-    let part = after_drive.split(['/', '\\']).find(|part| !matches!(*part, "." | "..") && (part.ends_with('.') || part.ends_with(' ')))?;
-    let kept = part.trim_end_matches(['.', ' ']);
-    let would = if kept.is_empty() { String::new() } else { format!(" ('{}' would be '{}')", shown_path(part), shown_path(kept)) };
-    let there = verbatim(path).filter(|_| verbatim(through_last_dotted(path)).is_some_and(|t| std::fs::symlink_metadata(t).is_ok()));
-    Some((format!("a Windows file name can't end in a dot or a space{would}"), there))
-}
 
-/// Windows: a path that names with `: * ? " < > |` what WSL made from a Linux name with them
-/// (`module::stand_in_twin`: `mod:x.v2`, which Windows shows as `mod\u{f03a}x.v2`): how to reach
-/// it, `WSL made one of that name, which Windows shows with \u{f03a} for ':': reach it as
-/// read_file("…mod\u{f03a}x.v2"), or rename it in WSL` (5.10).
-fn stand_in_hint(verb: &str, path: &str) -> Option<String> {
-    let twin = super::module::stand_in_twin(path)?;
-    let held = super::module::after_root(path)?.chars().find(|c| super::module::HELD.contains(c))?;
-    let mut q = String::new();
-    super::value::quoted(&twin, &mut q);
-    Some(format!("WSL made one of that name, which Windows shows with \\u{{{:x}}} for '{held}': reach it as {}({q}), or rename it in WSL", 0xF000 + held as u32, builtin_name(verb)))
-}
-
-/// `path` up to the end of its last part (not `.` or `..`) that ends in a dot or a space:
-/// `dir./x.` for `dir./x./new.txt` (5.10); the whole path when it has none.
-fn through_last_dotted(path: &str) -> &str {
-    let after_drive = if path.as_bytes().get(1) == Some(&b':') { &path[2..] } else { path };
-    let mut end = path.len() - after_drive.len();
-    let mut last = path.len();
-    for part in after_drive.split(['/', '\\']) {
-        end += part.len();
-        if !matches!(part, "." | "..") && (part.ends_with('.') || part.ends_with(' ')) {
-            last = end;
-        }
-        end += 1;
-    }
-    &path[..last]
-}
-
-/// Windows: the device a path names, as its full path says (`\\.\CON` gives `CON`) (5.10).
-#[cfg(windows)]
-fn device_name(path: &str) -> Option<String> {
-    use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
-    let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
-    let mut buf = [0u16; 1024];
-    // SAFETY: a NUL-terminated name and a buffer of the length given.
-    let n = unsafe { GetFullPathNameW(wide.as_ptr(), buf.len() as u32, buf.as_mut_ptr(), std::ptr::null_mut()) } as usize;
-    // 0 is a failure, and a length that doesn't fit is the size it would need.
-    let full = String::from_utf16_lossy(buf.get(..n).filter(|_| n > 0 && n < buf.len())?);
-    full.strip_prefix(r"\\.\").map(str::to_string)
-}
-
-#[cfg(not(windows))]
-fn device_name(_path: &str) -> Option<String> {
-    None
-}
-
-/// Windows: `path` made absolute with `.` and `..` taken out by its text and `\\?\` in front, so
-/// that nothing is dropped from its parts (`notes.txt ` keeps its space); `None` for a path
-/// relative to another drive's folder (`D:notes.txt`) (5.10).
-fn verbatim(path: &str) -> Option<String> {
-    let given = path.replace('/', "\\");
-    let b = given.as_bytes();
-    let abs = if given.starts_with(r"\\") || (b.get(1) == Some(&b':') && b.get(2) == Some(&b'\\')) {
-        given
-    } else if b.get(1) == Some(&b':') {
-        return None;
-    } else {
-        let cwd = std::env::current_dir().ok()?.to_str()?.to_string();
-        if cwd.starts_with(r"\\?\") {
-            return None;
-        }
-        // The top of the current drive, or of the share (`\\server\share`) the cwd is on.
-        let top = match cwd.strip_prefix(r"\\") {
-            Some(unc) => {
-                let mut it = unc.splitn(3, '\\');
-                format!(r"\\{}\{}", it.next()?, it.next()?)
-            }
-            None => cwd.get(..2)?.to_string(),
-        };
-        match given.strip_prefix('\\') {
-            // `\x`: at the top of the current drive.
-            Some(rest) => format!(r"{top}\{rest}"),
-            None => format!(r"{}\{given}", cwd.trim_end_matches('\\')),
-        }
-    };
-    let (root, rest) = match abs.strip_prefix(r"\\") {
-        Some(unc) => {
-            let mut it = unc.splitn(3, '\\');
-            let (server, share) = (it.next()?, it.next()?);
-            (format!(r"\\?\UNC\{server}\{share}"), it.next().unwrap_or_default().to_string())
-        }
-        None => (format!(r"\\?\{}", abs.get(..2)?), abs.get(3..).unwrap_or_default().to_string()),
-    };
-    let mut parts: Vec<&str> = Vec::new();
-    for part in rest.split('\\') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            p => parts.push(p),
-        }
-    }
-    Some(format!(r"{root}\{}", parts.join(r"\")))
-}
-
-/// Windows: a path on a drive that isn't there (an unplugged USB drive, `x:y.txt` with no `X:`)
-/// or on a mapped drive or share that can't be reached: what to say instead of a folder to make
-/// (5.10).
-fn unreachable_root(path: &str, e: &std::io::Error) -> Option<String> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let p = path.replace('/', "\\");
-    let p = match (p.strip_prefix(r"\\?\UNC\"), p.strip_prefix(r"\\?\")) {
-        (Some(unc), _) => format!(r"\\{unc}"),
-        (None, Some(rest)) => rest.to_string(),
-        (None, None) => p,
-    };
-    let b = p.as_bytes();
-    if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
-        let letter = (b[0] as char).to_ascii_uppercase();
-        return drive_problem(letter, drive_type(letter), e);
-    }
-    let unc = p.strip_prefix(r"\\").filter(|r| !r.starts_with(['?', '.']))?;
-    if let Some(why) = wsl_share(unc, e) {
-        return Some(why);
-    }
-    let mut parts = unc.split('\\');
-    let (server, share) = (parts.next().filter(|s| !s.is_empty())?, parts.next().filter(|s| !s.is_empty())?);
-    network_error(e).then(|| format!(r"the share \\{}\{} can't be reached (is that computer on and connected, and is the share's name right?)", shown_path(server), shown_path(share)))
-}
-
-/// Windows: `wsl_share` for `path` as written (`/` or `\`, `\\?\UNC\` too), for the file builtins,
-/// an import and FILE that failed with `e` (5.10, 6.4, 19.1).
-pub(crate) fn wsl_root(path: &str, e: &std::io::Error) -> Option<String> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let p = path.replace('/', "\\");
-    let unc = p.strip_prefix(r"\\?\UNC\").or_else(|| p.strip_prefix(r"\\").filter(|r| !r.starts_with(['?', '.'])))?;
-    wsl_share(unc, e)
-}
-
-/// A `\\wsl.localhost` or `\\wsl$` path (`unc`, what follows its `\\`, with `\`) that names no
-/// WSL distribution, or one that isn't there, which Windows says as "The user name or password is
-/// incorrect" (ERROR_LOGON_FAILURE) or as a network's error (`network_error`: ERROR_BAD_NET_NAME,
-/// under load ERROR_NETNAME_DELETED too): what to say instead (5.10).
-fn wsl_share(unc: &str, e: &std::io::Error) -> Option<String> {
-    let mut parts = unc.split('\\');
-    let server = parts.next().filter(|s| s.eq_ignore_ascii_case("wsl.localhost") || s.eq_ignore_ascii_case("wsl$"))?;
-    match parts.next().filter(|d| !d.is_empty()) {
-        None => Some(format!(r"\\{server} needs a WSL distribution's name after it, as in \\{server}\Ubuntu: wsl --list --quiet shows them")),
-        Some(distro) if e.raw_os_error() == Some(1326) || network_error(e) => Some(format!("there is no WSL distribution named {}: wsl --list --quiet shows them", shown_path(distro))),
-        Some(_) => None,
-    }
-}
-
-/// Windows: an error of the network, not of the path (5.10): ERROR_BAD_NETPATH (53),
-/// ERROR_BAD_NET_NAME (67), ERROR_DEV_NOT_EXIST (55), ERROR_CONNECTION_UNAVAIL (1201, a remembered
-/// connection that isn't made) and the network's other failures.
-fn network_error(e: &std::io::Error) -> bool {
-    matches!(e.raw_os_error(), Some(51 | 53 | 55 | 59 | 64 | 67 | 1201 | 1203 | 1222 | 1231 | 1232))
-}
-
-/// `unreachable_root`'s IOError, and a device's (`device_path`): no hint of a folder to make,
-/// but the escapes' one when the path holds a control character (`"Q:\temp"`).
-fn root_error<T>(verb: &str, path: &str, why: String) -> Exec<T> {
-    let err = ErrorValue::new("IOError", format!("cannot {verb} '{}': {why}", shown_path(path)));
-    if path.chars().any(char::is_control) {
-        let _ = err
-            .hint
-            .set(r#"in "…", a backslash starts an escape (\n is a line break, \t a tab): write Windows paths with / or \\, as in "notes/new.txt""#.into());
-    }
-    Err(Flow::Error(Rc::new(err)))
-}
-
-/// `GetDriveTypeW`'s `DRIVE_NO_ROOT_DIR` (no such drive) and `DRIVE_REMOTE` (a network drive).
-const NO_DRIVE: u32 = 1;
-const REMOTE_DRIVE: u32 = 4;
-
-/// What is wrong with the drive `letter:` of a path the OS failed on with `e`, from its type
-/// (`drive_type`): there is none, or it is a mapped network drive whose computer isn't reached
-/// (`GetDriveTypeW` still knows its letter). A network error on a local drive comes from
-/// something on the path (a link to a share), not the drive: `None` (the second review of round
-/// 19).
-fn drive_problem(letter: char, kind: u32, e: &std::io::Error) -> Option<String> {
-    match kind {
-        NO_DRIVE => Some(format!("there is no drive {letter}: (is it plugged in or connected?)")),
-        REMOTE_DRIVE if network_error(e) => Some(format!("the drive {letter}: can't be reached (is it connected?)")),
-        _ => None,
-    }
-}
-
-/// Windows: the type of the drive `letter:` (`GetDriveTypeW`); it doesn't touch the drive, so a
-/// network drive that is slow to answer doesn't hold it up.
-#[cfg(windows)]
-fn drive_type(letter: char) -> u32 {
-    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-    let root: Vec<u16> = format!(r"{letter}:\").encode_utf16().chain([0]).collect();
-    // SAFETY: a NUL-terminated root path.
-    unsafe { GetDriveTypeW(root.as_ptr()) }
-}
-
-/// Elsewhere every letter is a local drive (`DRIVE_FIXED`): nothing to say about it.
-#[cfg(not(windows))]
-fn drive_type(_letter: char) -> u32 {
-    3
-}
-
-/// Windows: `/tmp/x.txt` or `/var/tmp/x.txt` where this drive has no such folder: Linux's and
-/// macOS's temp folders, which `make_dir` would make at the top of the drive, where every user
-/// can write: the temp folder to use instead (5.10).
-fn tmp_hint(path: &str) -> Option<String> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let (tmp, rest) = unix_tmp(path, &|tmp| std::path::Path::new(tmp).is_dir())?;
-    Some(tmp_advice(tmp, rest))
-}
-
-/// The Linux temp folder `path` starts with (`/var/tmp` or `/tmp`) and the rest of it, when
-/// `there(folder)` says this drive has no such folder (5.10). It asks nothing of the OS itself,
-/// so a test can say what is there.
-fn unix_tmp<'a>(path: &'a str, there: &dyn Fn(&str) -> bool) -> Option<(&'static str, &'a str)> {
-    let (tmp, rest) = ["/var/tmp", "/tmp"].into_iter().find_map(|t| Some((t, path.strip_prefix(t).filter(|r| r.is_empty() || r.starts_with('/'))?)))?;
-    (!there(tmp)).then_some((tmp, rest))
-}
-
-/// Windows: `make_dir`'s refusal of a `/tmp` or `/var/tmp` path where this drive has no such
-/// folder (`unix_tmp`), which it would make at the top of the drive, where every user can write.
-fn tmp_refusal(path: &str, there: &dyn Fn(&str) -> bool) -> Option<ErrorValue> {
-    let (tmp, rest) = unix_tmp(path, there)?;
-    let made = tmp.replace('/', "\\");
-    let err = ErrorValue::new("IOError", format!("cannot create '{}': on Windows that makes {made} at the top of the drive, a folder other users can write to", shown_path(path)));
-    let _ = err.hint.set(tmp_advice(tmp, rest).into());
-    Some(err)
-}
-
-/// Windows: `make_dir`'s refusal of another Linux path whose top folder this drive doesn't have
-/// (`linux_path_hint`: `/root/proj`), which it would make at the top of the drive, as `/tmp`'s is
-/// (5.10).
-fn linux_dir_refusal(path: &str) -> Option<ErrorValue> {
-    let hint = linux_path_hint(path)?;
-    let top = path[1..].split('/').next().unwrap_or_default();
-    let err = ErrorValue::new("IOError", format!("cannot create '{}': on Windows that makes \\{top} at the top of the drive, a folder other users can write to", shown_path(path)));
-    let _ = err.hint.set(hint.into());
-    Some(err)
-}
-
-/// The `/tmp` hint: `getenv("TEMP")`, with the rest of the path after it.
-fn tmp_advice(tmp: &str, rest: &str) -> String {
-    let example = if rest.is_empty() {
-        "getenv(\"TEMP\")".to_string()
-    } else {
-        let mut q = String::new();
-        super::value::quoted(rest, &mut q);
-        format!("getenv(\"TEMP\") + {q}")
-    };
-    format!("{tmp} is Linux's and macOS's temp folder: on Windows use getenv(\"TEMP\"), as in {example}")
-}
 
 /// A write refused because the file is read-only: how to make it writable (Windows: its
 /// read-only attribute; elsewhere the owner's write permission, for a file of this user) (5.10).
@@ -1291,18 +685,6 @@ fn read_only_hint(verb: &str, path: &str, e: &std::io::Error) -> Option<String> 
         return None;
     }
     let meta = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
-    #[cfg(windows)]
-    {
-        if !meta.permissions().readonly() {
-            return None;
-        }
-        // attrib reads a `/` as the start of a switch, and a name that starts with `-` as an
-        // attribute to clear: `.\` before it.
-        let arg = path.replace('/', "\\");
-        let arg = if arg.starts_with('-') { format!(".\\{arg}") } else { arg };
-        let arg = if arg.chars().all(|c| c.is_alphanumeric() || "._-\\:".contains(c)) { arg } else { format!("\"{arg}\"") };
-        Some(format!("'{}' is read-only: clear that with attrib -r {arg} (or in its Properties)", shown_path(path)))
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -1315,21 +697,12 @@ fn read_only_hint(verb: &str, path: &str, e: &std::io::Error) -> Option<String> 
         let word = if path_arg.chars().all(|c| c.is_ascii_alphanumeric() || "._/-+".contains(c)) { path_arg } else { format!("'{}'", path_arg.replace('\'', "'\\''")) };
         Some(format!("'{}' is read-only: make it writable with chmod u+w {word}", shown_path(path)))
     }
-    #[cfg(not(any(windows, unix)))]
-    {
-        let _ = meta;
-        None
-    }
 }
 
 /// The variable to name for `$HOME` in a path: on Windows, where `HOME` isn't set (PowerShell's
 /// `$HOME` is its own, cmd has none), `USERPROFILE`, as for `~` (5.10).
 fn home_var(name: &str) -> &str {
-    if cfg!(windows) && name.eq_ignore_ascii_case("HOME") && std::env::var_os("HOME").is_none() {
-        "USERPROFILE"
-    } else {
-        name
-    }
+    name
 }
 
 /// A path whose first part a shell would have expanded (`~`, `~root`, `$HOME`, `%USERPROFILE%`):
@@ -1343,7 +716,7 @@ fn shell_shorthand(verb: &str, path: &str) -> Exec<()> {
         return io_error(format!("cannot {verb} '': the path is empty"));
     }
     let mut first = path.split(['/', '\\']).next().unwrap_or_default();
-    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let home = "HOME";
     let user = other_home(path);
     let write = if first == "~" {
         match &path[1..] {
@@ -1357,17 +730,7 @@ fn shell_shorthand(verb: &str, path: &str) -> Exec<()> {
         let name = first.trim_matches(['%', '$', '{', '}']).trim_start_matches("env:");
         format!("getenv(\"{}\") in its place", home_var(name))
     } else {
-        // `notes 12:30.txt` on Windows: a `:` after the drive, or after a share's
-        // `\\server\share` (either slash), names a hidden stream of the file before it, so the
-        // write would seem to work and leave that file empty (WSL's share takes it as a Linux
-        // name's): refused on every path alike.
-        if cfg!(windows) && super::module::after_root(path).is_some_and(|rest| rest.contains(':')) {
-            let err = ErrorValue::new("IOError", format!("cannot {verb} '{}': a Windows file name can't have ':' in it", shown_path(path)));
-            let hint = stand_in_hint(verb, path).unwrap_or_else(|| "use another character, as in 12-30 for a time".into());
-            let _ = err.hint.set(hint.into());
-            return Err(Flow::Error(Rc::new(err)));
-        }
-        return windows_name(verb, path);
+        return Ok(());
     };
     let err = ErrorValue::new("IOError", format!("cannot {verb} '{}': V2 doesn't expand {first} in paths", shown_path(path)));
     let _ = err.hint.set(format!("write {write}, or ./{first} for a folder that is really named {first}").into());
@@ -1386,20 +749,12 @@ fn other_home(path: &str) -> Option<&str> {
     found.then_some(name)
 }
 
-#[cfg(not(unix))]
-fn other_home(_path: &str) -> Option<&str> {
-    None
-}
 
 /// A command of the shell (`dir`, `cd`), not a program on PATH: what to write instead (5.10).
 fn shell_command_hint(name: &str, argv: &[Value]) -> Option<String> {
-    const CMD: &[&str] = &[
-        "assoc", "call", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir", "echo", "erase", "ftype", "md", "mkdir", "mklink", "move", "path", "pause", "popd",
-        "pushd", "rd", "ren", "rename", "rmdir", "set", "start", "time", "title", "type", "ver", "vol",
-    ];
     const SH: &[&str] = &["alias", "cd", "eval", "export", "set", "source", "ulimit", "umask", "unalias", "unset"];
     let lower = name.to_ascii_lowercase();
-    let (shell, list) = if cfg!(windows) { ("cmd.exe", CMD) } else { ("the shell", SH) };
+    let (shell, list) = ("the shell", SH);
     if !list.contains(&lower.as_str()) {
         return None;
     }
@@ -1412,69 +767,31 @@ fn shell_command_hint(name: &str, argv: &[Value]) -> Option<String> {
     // `cd` ends with its shell: the program to run there goes after it, in the same command.
     if lower == "cd" || lower == "chdir" {
         let dir = words.get(1).map_or("folder", String::as_str);
-        let line = if cfg!(windows) { format!("cd /d {dir} && program") } else { format!("cd {dir} && program") };
-        let (sh, flag) = if cfg!(windows) { ("cmd", "/c") } else { ("sh", "-c") };
+        let line = format!("cd {dir} && program");
+        let (sh, flag) = ("sh", "-c");
         return Some(format!("'{name}' is a command of {shell}, not a program: to run a program in another folder, write exec([\"{sh}\", \"{flag}\", {}])", quoted(&line)));
     }
-    let rest: Vec<String> = words.iter().map(|w| quoted(w)).collect();
-    let call = if cfg!(windows) { format!("exec([\"cmd\", \"/c\", {}])", rest.join(", ")) } else { format!("exec([\"sh\", \"-c\", {}])", quoted(&words.join(" "))) };
+    let call = format!("exec([\"sh\", \"-c\", {}])", quoted(&words.join(" ")));
     let also = if lower == "dir" { " (or list_dir(path) for the names in a folder)" } else { "" };
     Some(format!("'{name}' is a command of {shell}, not a program: write {call}{also}"))
 }
 
-/// Windows: a Linux program (`ls`, `grep`, `sed`, `awk`, `sh`) that isn't on PATH: run it in WSL,
-/// `run Linux programs with exec(["wsl.exe", "-e", "ls", "-la"])`, with the arguments as given
-/// (`-e`, not `--`, passes them on as they are) (5.10).
-fn linux_program_hint(name: &str, argv: &[Value]) -> Option<String> {
-    if !cfg!(windows) || !matches!(name, "ls" | "grep" | "sed" | "awk" | "sh") {
-        return None;
-    }
-    let mut call = String::from(r#"exec(["wsl.exe", "-e""#);
-    // exec has checked that every item is a str.
-    for v in argv {
-        if let Value::Str(s) = v {
-            call.push_str(", ");
-            super::value::quoted(s, &mut call);
-        }
-    }
-    Some(format!("run Linux programs with {call}])"))
-}
-
-/// A script that doesn't start by itself (`./build.ps1`, `./tool.py` on Windows; one without
-/// `#!` or the execute bit elsewhere): the program that runs it (5.10).
+/// A script that doesn't start by itself (one without `#!` or the execute bit): the program that
+/// runs it (5.10).
 fn script_hint(name: &str) -> Option<String> {
-    match script_call(name) {
-        Some((ext, call)) => Some(format!("a .{ext} file runs through its program: write {call}")),
-        // Windows without Git for Windows: no bash to name (7.6).
-        None if cfg!(windows) && std::path::Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("sh")) => {
-            let mut path = String::new();
-            super::value::quoted(name, &mut path);
-            Some(format!("a .sh file needs a shell to run it, such as Git for Windows' bash (winget install -e --id Git.Git): then write exec([\"C:/Program Files/Git/bin/bash.exe\", {path}])"))
-        }
-        None => None,
-    }
+    script_call(name).map(|(ext, call)| format!("a .{ext} file runs through its program: write {call}"))
 }
 
-/// The exec call that runs a script through its program, and the script's extension. On
-/// Windows a `.sh` runs through Git for Windows' bash, by its full path: a `bash` on PATH is
-/// often WSL's, which runs Linux (7.6).
+/// The exec call that runs a script through its program, and the script's extension.
 fn script_call(name: &str) -> Option<(String, String)> {
     let ext = std::path::Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
     let mut path = String::new();
     super::value::quoted(name, &mut path);
     let call = match ext.as_str() {
-        "ps1" if cfg!(windows) => format!("exec([\"powershell\", \"-NoProfile\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", {path}])"),
         "ps1" => format!("exec([\"pwsh\", \"-File\", {path}])"),
-        "py" => format!("exec([\"{}\", {path}]), or run its code in a @py block", if cfg!(windows) { "python" } else { "python3" }),
+        "py" => format!("exec([\"{}\", {path}]), or run its code in a @py block", "python3"),
         "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" => format!("exec([\"node\", {path}])"),
         "lua" => format!("exec([\"lua\", {path}])"),
-        "sh" if cfg!(windows) => {
-            let program_files = std::env::var_os("ProgramFiles").map(std::path::PathBuf::from);
-            let bash = git_bash(&Lookup::from_env(), program_files.as_deref())?;
-            let mut shown = String::new();
-            super::value::quoted(&bash.to_string_lossy().replace('\\', "/"), &mut shown);
-            format!("exec([{shown}, {path}])")
-        }
         "sh" => format!("exec([\"sh\", {path}])"),
         "v2" => format!("exec([\"v2\", {path}])"),
         _ => return None,
@@ -1510,21 +827,12 @@ fn unmarked_hint(file: &std::path::Path, shown: &str, bare: bool) -> Option<Stri
             None => format!("{start}{shown} isn't marked as a program: {mark}, or run it through its program, as in exec([\"sh\", {q}])"),
         })
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (file, shown, bare);
-        None
-    }
 }
 
 /// How a block reads a file in an old Windows code page: the one of the Windows that saved it,
 /// this Windows' own first (`GetACP`: cp1254 on a Turkish one), then the common others, and
 /// euc-jp, Linux's older Japanese (5.10).
 fn code_page_way() -> String {
-    #[cfg(windows)]
-    // SAFETY: a plain query.
-    let here = format!("cp{}", unsafe { windows_sys::Win32::Globalization::GetACP() });
-    #[cfg(not(windows))]
     let here = "cp1252".to_string();
     // Said only where it isn't the usual one, so the hint reads the same on most machines.
     let own = if here != "cp1252" { format!(" (this Windows saves {here})") } else { String::new() };
@@ -1638,8 +946,6 @@ fn input(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
             if stdin_is_file() {
                 // `v2 x.v2 < data.txt`: no shell setting changes a file's bytes.
                 let _ = err.hint.set(format!("the file sent as input isn't UTF-8: save it as UTF-8, or read it in a @py block with {}", code_page_way()).into());
-            } else if cfg!(windows) {
-                let _ = err.hint.set(piped_input_hint(std::io::stderr().is_terminal()).into());
             }
             Err(Flow::Error(Rc::new(err)))
         }
@@ -1655,8 +961,6 @@ fn input(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
 struct EchoOff {
     #[cfg(unix)]
     saved: libc::termios,
-    #[cfg(windows)]
-    saved: u32,
 }
 
 /// Unix: the settings the terminal had before the live `EchoOff` turned echo off (`None`: none is
@@ -1705,12 +1009,6 @@ pub fn echo_around_stop(stop: impl FnOnce()) {
     }
 }
 
-/// Windows: the console input mode `input(echo: false)` changed, while it is changed
-/// (`NO_MODE`: none).
-#[cfg(windows)]
-static ECHO_MODE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(NO_MODE);
-#[cfg(windows)]
-const NO_MODE: u32 = u32::MAX;
 
 impl EchoOff {
     /// Echo off, or `None` when stdin isn't a terminal (a pipe or a file reads as usual) or its
@@ -1751,27 +1049,6 @@ impl EchoOff {
             *live = Some(saved);
             Some(EchoOff { saved })
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsRawHandle;
-            use std::sync::atomic::Ordering;
-            use windows_sys::Win32::System::Console::{GetConsoleMode, SetConsoleMode, ENABLE_ECHO_INPUT};
-            let stdin = std::io::stdin().as_raw_handle();
-            let mut saved = 0;
-            // SAFETY: the standard input handle stays open for the process; GetConsoleMode fails
-            // for one that isn't a console, and fills its out-parameter.
-            if unsafe { GetConsoleMode(stdin, &mut saved) } == 0 {
-                return None;
-            }
-            // Kept first, so a Ctrl+C right after the change puts it back.
-            ECHO_MODE.store(saved, Ordering::SeqCst);
-            // SAFETY: as above.
-            if unsafe { SetConsoleMode(stdin, saved & !ENABLE_ECHO_INPUT) } == 0 {
-                ECHO_MODE.store(NO_MODE, Ordering::SeqCst);
-                return None;
-            }
-            Some(EchoOff { saved })
-        }
     }
 }
 
@@ -1785,53 +1062,15 @@ impl Drop for EchoOff {
             *live = None;
             crate::engines::process::TERMINAL_CHANGED.store(false, std::sync::atomic::Ordering::SeqCst);
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsRawHandle;
-            // SAFETY: the standard input handle stays open for the process.
-            unsafe { windows_sys::Win32::System::Console::SetConsoleMode(std::io::stdin().as_raw_handle(), self.saved) };
-            ECHO_MODE.store(NO_MODE, std::sync::atomic::Ordering::SeqCst);
-        }
     }
 }
 
-/// Windows, on the interrupt path (6.5): Ctrl+C during `input(echo: false)` gives the console its
-/// echo back. Stdin's handle without its lock, which the interpreter thread holds while it reads.
-#[cfg(windows)]
-pub fn echo_back() {
-    use std::os::windows::io::AsRawHandle;
-    let mode = ECHO_MODE.load(std::sync::atomic::Ordering::SeqCst);
-    if mode != NO_MODE {
-        // SAFETY: the standard input handle stays open for the process.
-        unsafe { windows_sys::Win32::System::Console::SetConsoleMode(std::io::stdin().as_raw_handle(), mode) };
-    }
-}
-
-/// On Windows, `input()`'s hint for a line from a pipe or a console that isn't UTF-8 (5.10). With
-/// a console on standard error the sender is a shell, which sends its console's old code page
-/// unless told otherwise, or a program run there (Python's `input=` with `text=True` sends its
-/// ANSI code page whatever chcp says); without one, a program runs v2 and reads what it says.
-fn piped_input_hint(console: bool) -> &'static str {
-    if console {
-        "in cmd.exe, run chcp 65001 first; for Windows PowerShell 5.1, DOCS.md's Troubleshooting has the line to run; a program that sends v2 its input must send UTF-8 (in Python, encoding=\"utf-8\")"
-    } else {
-        "the program that sends v2 its input must send UTF-8 (in Python, encoding=\"utf-8\")"
-    }
-}
 
 /// Whether stdin is a file (`v2 x.v2 < data.txt`), not a terminal or a pipe.
 fn stdin_is_file() -> bool {
     #[cfg(unix)]
     {
         std::os::fd::AsFd::as_fd(&std::io::stdin()).try_clone_to_owned().map(std::fs::File::from).and_then(|f| f.metadata()).is_ok_and(|m| m.is_file())
-    }
-    // A pipe's handle reports a file's metadata on Windows: its type says what it is.
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_DISK};
-        // SAFETY: the standard input handle stays open for the process.
-        unsafe { GetFileType(std::io::stdin().as_raw_handle()) == FILE_TYPE_DISK }
     }
 }
 
@@ -2194,9 +1433,7 @@ fn json_stringify(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> 
 fn read_file(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
     let path = str_arg(&args[0], "read_file", "path")?;
     shell_shorthand("read", &path)?;
-    let path = verbatim_parts(&path);
     let binary = bool_arg(&args[1], "read_file", "binary")?;
-    wsl_special("read", &path)?;
     slash_after_a_file("read", &path)?;
     let bytes = match read_path(&path) {
         Ok(Some(b)) => b,
@@ -2255,41 +1492,6 @@ fn read_file(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
     }
 }
 
-/// Windows: `read_file` or `write_file` (`verb` `read` or `write`) of a pipe or a device WSL made
-/// (`module::WslFile::Special`, seen through \\wsl.localhost), refused before it is opened:
-/// Windows takes it for a file, and opening a pipe would wait 10 s for its other end (leaving
-/// WSL's file server waiting too), a read of a device read Linux's (1 GiB of `/dev/zero`) (5.10).
-/// One look at the path's attributes (`wsl_file`), and only on a share (`on_a_share`).
-fn wsl_special(verb: &str, path: &str) -> Exec<()> {
-    if !on_a_share(path) || super::module::wsl_file(std::path::Path::new(path)) != Some(super::module::WslFile::Special) {
-        return Ok(());
-    }
-    let err = ErrorValue::new("IOError", format!("cannot {verb} '{}': it is a pipe or a device, not a file", shown_path(path)));
-    let how = if verb == "read" { "read" } else { "write to" };
-    let _ = err.hint.set(format!("Windows can't {how} WSL's pipes and devices: run V2 inside WSL").into());
-    Err(Flow::Error(Rc::new(err)))
-}
-
-/// Windows: whether `path` is on a `\\server\share` or a network drive (as WSL's files are, on
-/// \\wsl.localhost or a drive mapped to it), by its text, or a relative one by the current
-/// folder's: where `wsl_special` looks, as its look at a local file would make a small read a
-/// quarter slower (5.10). A pipe or a device (`device_path`) is none: the look would open it.
-fn on_a_share(path: &str) -> bool {
-    let unc = |b: &[u8]| b.len() >= 2 && matches!(b[0], b'\\' | b'/') && matches!(b[1], b'\\' | b'/');
-    let drive = |b: &[u8]| (b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic()).then(|| (b[0] as char).to_ascii_uppercase());
-    if !cfg!(windows) || device_path(path) {
-        return false;
-    }
-    if unc(path.as_bytes()) {
-        return true;
-    }
-    if let Some(letter) = drive(path.as_bytes()) {
-        return drive_type(letter) == REMOTE_DRIVE;
-    }
-    let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-    unc(cwd.as_bytes()) || drive(cwd.as_bytes()).is_some_and(|l| drive_type(l) == REMOTE_DRIVE)
-}
-
 /// The bytes at `path`, or `None` past `process::read_cap()` (1 GiB), read no further, so a
 /// device that never ends can't use up the memory (5.10). Unix: standard input by any of its
 /// names is V2's own stream, as for input(): what input() holds comes first, then the rest from
@@ -2298,7 +1500,7 @@ fn on_a_share(path: &str) -> bool {
 fn read_path(path: &str) -> std::io::Result<Option<Vec<u8>>> {
     let cap = process::read_cap();
     let mut buf = Vec::new();
-    if cfg!(unix) && matches!(path, "/dev/stdin" | "/dev/fd/0" | "/proc/self/fd/0") {
+    if matches!(path, "/dev/stdin" | "/dev/fd/0" | "/proc/self/fd/0") {
         return Ok(process::read_capped(std::io::stdin().lock(), cap, 0, &mut buf)?.then_some(buf));
     }
     let file = std::fs::File::open(path)?;
@@ -2315,7 +1517,6 @@ fn read_path(path: &str) -> std::io::Result<Option<Vec<u8>>> {
 fn write_file(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let path = str_arg(&args[0], "write_file", "path")?;
     shell_shorthand("write", &path)?;
-    let path = verbatim_parts(&path);
     let bytes: &[u8] = match &args[1] {
         Value::Str(s) => s.as_bytes(),
         Value::Bytes(b) => b,
@@ -2338,24 +1539,20 @@ fn write_file(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     // stream, so it comes after what print wrote and a redirected file isn't opened again at its
     // start and cut short (5.10).
     match path.as_ref() {
-        "/dev/stdout" | "/dev/fd/1" | "/proc/self/fd/1" if cfg!(unix) => {
+        "/dev/stdout" | "/dev/fd/1" | "/proc/self/fd/1" => {
             it.out.write_bytes(bytes)?;
             return Ok(Value::Null);
         }
-        "/dev/stderr" | "/dev/fd/2" | "/proc/self/fd/2" if cfg!(unix) => return to_stderr(it, bytes),
+        "/dev/stderr" | "/dev/fd/2" | "/proc/self/fd/2" => return to_stderr(it, bytes),
         _ => {}
     }
-    wsl_special("write", &path)?;
     slash_after_a_file("write", &path)?;
     let r = if append {
         // A named pipe refuses a write with only the access that appends (FILE_APPEND_DATA is a
         // pipe's FILE_CREATE_PIPE_INSTANCE): a pipe or a console has no end to add at, and is
         // written, opened once. Anything else, a disk file reached by its volume's device path
         // too (`\\?\GLOBALROOT\Device\HarddiskVolume3\…`), is appended to.
-        match device_path(&path).then(|| write_to_stream(&path, bytes)).flatten() {
-            Some(written) => written,
-            None => std::fs::OpenOptions::new().append(true).create(true).open(&*path).and_then(|mut f| f.write_all(bytes)),
-        }
+        std::fs::OpenOptions::new().append(true).create(true).open(&*path).and_then(|mut f| f.write_all(bytes))
     } else {
         replace_file(&path, bytes)
     };
@@ -2379,54 +1576,7 @@ fn write_file(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
 /// a handle whose type the OS can't say (`FILE_TYPE_UNKNOWN`: a mailslot) when the cut fails with
 /// ERROR_INVALID_FUNCTION or ERROR_INVALID_PARAMETER.
 fn replace_file(path: &str, bytes: &[u8]) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_CHAR, FILE_TYPE_PIPE, FILE_TYPE_UNKNOWN};
-        // Opened as `OPEN_ALWAYS`, as `fs::write` does: a hidden or system file keeps working.
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(path)?;
-        // SAFETY: a handle that `f` keeps open during the call.
-        let kind = unsafe { GetFileType(f.as_raw_handle()) };
-        if matches!(kind, FILE_TYPE_PIPE | FILE_TYPE_CHAR) {
-            return f.write_all(bytes);
-        }
-        let locked = match f.try_lock() {
-            Ok(()) => true,
-            Err(std::fs::TryLockError::WouldBlock) => return Err(std::io::Error::from_raw_os_error(33)),
-            Err(std::fs::TryLockError::Error(_)) => false,
-        };
-        let cut = match f.set_len(0) {
-            Err(e) if kind == FILE_TYPE_UNKNOWN && matches!(e.raw_os_error(), Some(1 | 87)) => Ok(()),
-            cut => cut,
-        };
-        let written = cut.and_then(|()| f.write_all(bytes));
-        if locked {
-            let _ = f.unlock();
-        }
-        written
-    }
-    #[cfg(not(windows))]
     std::fs::write(path, bytes)
-}
-
-/// Windows: `write_file`'s append to a `device_path`: `path` opened for writing and written when
-/// its handle is a pipe's or a console's (`GetFileType`); `None` when it can't be opened so, or
-/// is anything else, a disk file's handle above all, which would be written from its start: that
-/// is appended to (5.10).
-fn write_to_stream(path: &str, bytes: &[u8]) -> Option<std::io::Result<()>> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_CHAR, FILE_TYPE_PIPE};
-        let mut f = std::fs::OpenOptions::new().write(true).open(path).ok()?;
-        // SAFETY: a handle that `f` keeps open during the call.
-        matches!(unsafe { GetFileType(f.as_raw_handle()) }, FILE_TYPE_PIPE | FILE_TYPE_CHAR).then(|| f.write_all(bytes))
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (path, bytes);
-        None
-    }
 }
 
 /// A path that ends in a slash (`f.txt/`, `f.txt\`, `f.txt/.`: `module::trim_separators`; a
@@ -2467,7 +1617,6 @@ fn exists(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     }
     // `exists("~/.config/x")` would be false for a file that is there: refused as in the others.
     shell_shorthand("check", &path)?;
-    let path = verbatim_parts(&path);
     // `f.txt/` names a folder: Windows would find the file, Linux and macOS don't. A root or a
     // share (`C:/`, `\\?\C:\`, `\\server\share\`) has no name, and is looked at as it is.
     let name = super::module::trim_separators(&path);
@@ -2481,7 +1630,6 @@ fn exists(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
 fn list_dir(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let path = str_arg(&args[0], "list_dir", "path")?;
     shell_shorthand("list", &path)?;
-    let path = verbatim_parts(&path);
     let failed = |e: std::io::Error| file_error("list", &path, &e);
     let entries = match std::fs::read_dir(&*path) {
         Ok(rd) => rd,
@@ -2512,20 +1660,6 @@ fn list_dir(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
 fn make_dir(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let path = str_arg(&args[0], "make_dir", "path")?;
     shell_shorthand("create", &path)?;
-    let path = verbatim_parts(&path);
-    // Windows: `/c/Users/me/out`, Git Bash's spelling, would make `\c\Users\me\out` on this
-    // drive, where nothing else finds it, and WSL's `/mnt/c/…` `\mnt\c\…`: refused as the missing
-    // folder it is (5.10).
-    if let (Some((written, ..)), Some(h)) = (unix_drive(&path), msys_hint(&path)) {
-        let err = ErrorValue::new("IOError", format!("cannot create '{}': there is no folder '{written}'", shown_path(&path)));
-        let _ = err.hint.set(h.into());
-        return Err(Flow::Error(Rc::new(err)));
-    }
-    // Windows: `/tmp/out` would make `\tmp` at the top of the drive, where every user can write.
-    let refused = if cfg!(windows) { tmp_refusal(&path, &|tmp| std::path::Path::new(tmp).is_dir()) } else { None };
-    if let Some(err) = refused.or_else(|| linux_dir_refusal(&path)) {
-        return Err(Flow::Error(Rc::new(err)));
-    }
     match std::fs::create_dir_all(&*path) {
         // Newer Rust's create_dir_all stops at a root it can't make without an error (`Z:/` on a
         // drive that isn't there): the folder must be there now, else the OS's reason for it.
@@ -2563,12 +1697,7 @@ fn whole_tree_error(e: &std::io::Error) -> bool {
 fn remove_file(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let path = str_arg(&args[0], "remove_file", "path")?;
     shell_shorthand("remove", &path)?;
-    let path = verbatim_parts(&path);
     slash_after_a_file("remove", &path)?;
-    #[cfg(windows)]
-    let dir_link = super::module::trim_separators(&path).len() == path.len()
-        && std::fs::symlink_metadata(&*path).is_ok_and(|m| std::os::windows::fs::FileTypeExt::is_symlink_dir(&m.file_type()));
-    #[cfg(not(windows))]
     let dir_link = false;
     let removed = if dir_link { remove_dir_link(&path) } else { std::fs::remove_file(&*path) };
     match removed {
@@ -2577,32 +1706,9 @@ fn remove_file(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     }
 }
 
-/// Windows: `remove_dir` of a link made as a folder's, whose read-only attribute (`attrib +r j
-/// /L`) Windows' RemoveDirectoryW refuses, as `rm` doesn't: the attribute goes from the link
-/// itself (`SetFileAttributesW` doesn't follow it), and comes back if the link can't go (5.10).
+/// `remove_dir` of a link made as a folder's (5.10).
 fn remove_dir_link(path: &str) -> std::io::Result<()> {
-    let first = std::fs::remove_dir(path);
-    #[cfg(windows)]
-    if let Err(e) = &first {
-        use std::os::windows::fs::MetadataExt;
-        use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_READONLY};
-        let attributes = std::fs::symlink_metadata(path).map(|m| m.file_attributes()).unwrap_or(0);
-        if e.kind() != std::io::ErrorKind::PermissionDenied || attributes & FILE_ATTRIBUTE_READONLY == 0 {
-            return first;
-        }
-        let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
-        // SAFETY: a NUL-terminated path; the link's own attributes, without the read-only one.
-        if unsafe { SetFileAttributesW(wide.as_ptr(), attributes & !FILE_ATTRIBUTE_READONLY) } == 0 {
-            return first;
-        }
-        let again = std::fs::remove_dir(path);
-        if again.is_err() {
-            // SAFETY: as above; the attributes it had.
-            unsafe { SetFileAttributesW(wide.as_ptr(), attributes) };
-        }
-        return again;
-    }
-    first
+    std::fs::remove_dir(path)
 }
 
 /// `script_dir()`: the folder of the file containing the call, not the entry file's (5.10).
@@ -2620,7 +1726,7 @@ fn npm_tool(name: &str) -> bool {
         return false;
     }
     let Ok(cwd) = std::env::current_dir() else { return false };
-    cwd.ancestors().map(|d| d.join("node_modules").join(".bin")).any(|bin| bin.join(name).is_file() || (cfg!(windows) && bin.join(format!("{name}.cmd")).is_file()))
+    cwd.ancestors().map(|d| d.join("node_modules").join(".bin")).any(|bin| bin.join(name).is_file())
 }
 
 /// A named argument a builtin doesn't take, that people try: what to write instead.
@@ -2628,50 +1734,7 @@ pub(crate) fn named_hint(builtin: &str, name: &str) -> Option<String> {
     if builtin != "exec" || !matches!(name, "env" | "cwd" | "dir" | "environment") {
         return None;
     }
-    Some(if cfg!(windows) {
-        r#"exec takes argv and input only: for a variable or another folder, start a shell, as in exec(["cmd", "/c", "cd /d web && set \"NODE_ENV=production\" && npm run build"])"#.to_string()
-    } else {
-        r#"exec takes argv and input only: for a variable or another folder, start a shell, as in exec(["sh", "-c", "cd web && NODE_ENV=production npm run build"])"#.to_string()
-    })
-}
-
-/// Windows: a working folder on a `\\server\share` (`\\wsl.localhost\Ubuntu\…`, also as
-/// `\\?\UNC\…`), as cmd's `pushd` takes it; cmd.exe can't work in one (7.5).
-/// A cmd.exe command line whose first command moves to an absolute folder, `pushd
-/// "\\server\share\p"` or `cd /d C:\p` (`X:\`, `X:/` or `\\`, quoted or not): it works from the
-/// Windows folder cmd starts in, where a relative one (`cd /d logs`) would be looked for (7.5).
-fn moves_to_absolute(line: &str) -> bool {
-    let line = line.trim_start();
-    let lower = line.to_ascii_lowercase();
-    let Some(rest) = ["pushd ", "cd /d ", "chdir /d "].iter().find(|c| lower.starts_with(*c)).map(|c| &line[c.len()..]) else { return false };
-    let target = rest.trim_start().trim_start_matches('"');
-    let b = target.as_bytes();
-    (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')) || target.starts_with(r"\\")
-}
-
-/// Windows: exec's refusal of cmd.exe, or a `.bat` or `.cmd` file it would run (`npm.cmd`), in a
-/// `\\server\share` working folder, where cmd says "UNC paths are not supported" and works in the
-/// Windows folder instead, exit code 0 (7.5): what to run instead. Not for a cmd.exe whose
-/// command line first moves to an absolute folder (`pushd "\\server\share\p" && …`).
-fn cmd_in_share(argv: &[OsString], cwd: &std::path::Path) -> Option<String> {
-    let folder = crate::engines::resolve::share_folder(cwd)?;
-    let program = std::path::Path::new(argv.first()?);
-    let file = program.file_name()?.to_string_lossy().into_owned();
-    let ext = program.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    let line = argv.iter().skip(1).position(|a| a.eq_ignore_ascii_case("/c") || a.eq_ignore_ascii_case("/k")).map(|i| {
-        let rest: Vec<String> = argv[i + 2..].iter().map(|a| a.to_string_lossy().into_owned()).collect();
-        rest.join(" ")
-    });
-    let who = if file.eq_ignore_ascii_case("cmd.exe") && !line.is_some_and(|l| moves_to_absolute(&l)) {
-        "cmd.exe".to_string()
-    } else if ext == "bat" || ext == "cmd" {
-        format!("{file} runs in cmd.exe, which")
-    } else {
-        return None;
-    };
-    let mut line = String::new();
-    super::value::quoted(&format!("pushd \"{folder}\" && …"), &mut line);
-    Some(format!("exec: {who} {}: run the program itself, or exec([\"cmd\", \"/c\", {line}])", crate::engines::resolve::cmd_cant_work()))
+    Some(r#"exec takes argv and input only: for a variable or another folder, start a shell, as in exec(["sh", "-c", "cd web && NODE_ENV=production npm run build"])"#.to_string())
 }
 
 fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
@@ -2718,9 +1781,7 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let Some(Value::Str(name)) = items.first() else {
         return value_error("exec() argument 'argv' must not be empty");
     };
-    // Windows: `f"${script_dir()}/tool.exe"` in a script run by its `\\?\` path (2.1).
-    let written = verbatim_parts(name);
-    let name: &str = &written;
+    let name: &str = name;
     let input = match &args[1] {
         Value::Null => None,
         Value::Str(s) => Some(s.as_bytes().to_vec()),
@@ -2730,9 +1791,6 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let lookup = Lookup::from_env();
     argv[0] = match first_program(name, &lookup) {
         Some(p) => p.into_os_string(),
-        None if is_drive_relative(std::path::Path::new(name)) => {
-            return io_error(format!("exec: cannot start '{name}': a drive-relative path: write it relative to the working directory, or absolute"));
-        }
         None if name.contains(['/', '\\']) => {
             let p: std::path::PathBuf = lookup.cwd.join(name).components().collect();
             if p.is_dir() {
@@ -2741,9 +1799,6 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
             // Not there: a batch file's path would go to cmd.exe, which says so as its output.
             if !p.exists() {
                 let err = ErrorValue::new("IOError", format!("exec: cannot start '{name}': there is no such file"));
-                if let Some(h) = msys_hint(name).or_else(|| linux_path_hint(name)) {
-                    let _ = err.hint.set(h.into());
-                }
                 return Err(Flow::Error(Rc::new(err)));
             }
             // A path that names nothing usable: starting it gives the OS's reason.
@@ -2777,33 +1832,22 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
                 let mut quoted = String::new();
                 super::value::quoted(name, &mut quoted);
                 let _ = err.hint.set(format!("{name} is in node_modules/.bin, where npm puts a package's programs: run it with npx, as in exec([\"npx\", {quoted}, …])").into());
-            } else if let Some(hint) = linux_program_hint(name, &items) {
-                let _ = err.hint.set(hint.into());
             }
             return Err(Flow::Error(Rc::new(err)));
         }
     };
-    // Windows: cmd.exe in a \\server\share folder would run in C:\Windows instead (7.5).
-    if let Some(refused) = cmd_in_share(&argv, &lookup.cwd) {
-        return io_error(refused);
-    }
     it.out.flush_or_stop();
     // A Python program writes a pipe in the locale's encoding (ANSI on Windows: café as cafÚ in
     // the console's code page, and CJK not at all): UTF-8 instead, unless the user chose (5.10).
     let utf8 = std::env::var_os("PYTHONIOENCODING").is_none().then(|| (OsString::from("PYTHONIOENCODING"), OsString::from("utf-8")));
-    // `exec(["cmd", "/c", "cd /d \"my dir\" && dir"])`: the one string after /c is a command line
-    // for cmd.exe, which reads it as typed; quoted for a program (`\"`), cmd would misread it.
-    let is_cmd = std::path::Path::new(&argv[0]).file_name().is_some_and(|f| f.eq_ignore_ascii_case("cmd.exe"));
-    let raw_tail = cfg!(windows) && is_cmd && argv.len() >= 3 && argv[argv.len() - 2].to_str().is_some_and(|s| s.eq_ignore_ascii_case("/c") || s.eq_ignore_ascii_case("/k"));
-    verbatim_arguments(&mut argv, raw_tail);
     // On Unix the program sees the name as written (`ls`), as from a shell (7.5).
-    let ran = process::run_captured_as(&argv, Some(std::ffi::OsStr::new(name)), utf8.as_slice(), None, input, raw_tail);
+    let ran = process::run_captured_as(&argv, Some(std::ffi::OsStr::new(name)), utf8.as_slice(), None, input);
     // A signal that came while the program ran (its own `kill $PPID` too) ends the run here.
     stop_if_interrupted();
     let c = match ran {
         Ok(c) => c,
         Err(e) => {
-            let err = start_error(name, &argv, raw_tail, &e);
+            let err = start_error(name, &e);
             let file = std::path::Path::new(&argv[0]);
             if let Some(h) = unmarked_hint(file, name, false).or_else(|| script_hint(name).filter(|_| file.is_file())) {
                 let _ = err.hint.set(h.into());
@@ -2817,7 +1861,6 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     }
     let code = match (c.status.code, c.status.signal) {
         (_, Some(signal)) => 128 + signal as i64,
-        (Some(code), None) if cfg!(windows) => code as u32 as i64,
         (Some(code), None) => code as i64,
         (None, None) => -1,
     };
@@ -2834,25 +1877,8 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
 /// (CreateProcessW's 2, 3 or 206, when `ChildProc::spawn_as` found no shorter path for it), and a
 /// command line over 32,766 (206), counted with the path it started by. A command line too
 /// long, there or for Unix (E2BIG), says how to pass the arguments.
-fn start_error(name: &str, argv: &[OsString], raw_tail: bool, e: &process::SpawnError) -> ErrorValue {
+fn start_error(name: &str, e: &process::SpawnError) -> ErrorValue {
     const ANOTHER_WAY: &str = "pass the data another way: as input (one per line), in a file, or a part at a time";
-    #[cfg(windows)]
-    {
-        if let Some(n) = process::long_program(&argv[0]).filter(|_| e.short.is_none() && matches!(e.code, Some(2 | 3 | 206))) {
-            return ErrorValue::new(
-                "IOError",
-                format!("exec: cannot start '{name}': its path is {} characters long, and V2 can start a program only from a path of at most 259: move it to a shorter folder", with_commas(n)),
-            );
-        }
-        let units = if e.code == Some(206) { process::command_line_units(e.short.as_ref().unwrap_or(&argv[0]), &argv[1..], raw_tail) } else { 0 };
-        if units > 32_766 {
-            let err = ErrorValue::new("IOError", format!("exec: cannot start '{name}': its command line is {} characters, and Windows takes at most 32,766", with_commas(units)));
-            let _ = err.hint.set(ANOTHER_WAY.into());
-            return err;
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = (argv, raw_tail);
     let err = ErrorValue::new("IOError", format!("exec: cannot start '{name}': {}", e.reason));
     #[cfg(unix)]
     if e.code == Some(libc::E2BIG) {
@@ -3037,26 +2063,16 @@ fn exit(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
         Some(c) => Err(Flow::Exit(c)),
         None => {
             let err = ErrorValue::new("ValueError", format!("exit code {code} is out of range"));
-            let range = if cfg!(windows) {
-                "exit() takes a code from -2147483648 to 4294967295 on Windows"
-            } else {
-                "exit() takes a code from -2147483648 to 2147483647, and a shell sees only 0-255: use those for a code a shell checks"
-            };
+            let range = "exit() takes a code from -2147483648 to 2147483647, and a shell sees only 0-255: use those for a code a shell checks";
             let _ = err.hint.set(range.into());
             Err(Flow::Error(Rc::new(err)))
         }
     }
 }
 
-/// The code `exit(code)` ends the process with: an i32, and on Windows, whose exit codes are 32
-/// unsigned bits (exec's `code` of a crashed program is 3221225477), 2147483648 to 4294967295 too,
-/// passed on as those same bits (5.10).
+/// The code `exit(code)` ends the process with: an i32 (5.10).
 fn exit_code(code: i64) -> Option<i32> {
-    match i32::try_from(code) {
-        Ok(c) => Some(c),
-        Err(_) if cfg!(windows) => u32::try_from(code).ok().map(|c| c as i32),
-        Err(_) => None,
-    }
+    i32::try_from(code).ok()
 }
 
 /// A `str` argument, or `TypeError: print() argument 'sep' must be a str, got int`.
@@ -3197,16 +2213,6 @@ mod tests {
         assert_eq!(pick_code_page(65001, 437, 1252), Some(1252));
         assert_eq!(pick_code_page(65001, 65001, 65001), None);
         assert_eq!(pick_code_page(0, 65001, 65001), None);
-        #[cfg(windows)]
-        {
-            assert_eq!(code_page_text(b"caf\xe9", 1252).as_deref(), Some("café"));
-            assert_eq!(code_page_text(b"caf\x82", 437).as_deref(), Some("café"));
-            assert!(single_byte(1252) && single_byte(437) && single_byte(850) && !single_byte(936) && !single_byte(932));
-            // `dir /b` at chcp 936: 图片 文档 下载 视频 in GBK, the first one valid UTF-8 too.
-            let gbk = b"\xcd\xbc\xc6\xac\r\n\xce\xc4\xb5\xb5\r\n\xcf\xc2\xd4\xd8\r\n\xca\xd3\xc6\xb5\r\n";
-            assert_eq!(other_text(gbk, single_byte(936), |b| code_page_text(b, 936)), "图片\r\n文档\r\n下载\r\n视频\r\n");
-            assert_eq!(other_text(b"\x93\xfa\x96\x7b sjis\r\nok", single_byte(932), |b| code_page_text(b, 932)), "日本 sjis\r\nok");
-        }
         assert_eq!([0, 999, 1000, 32_766, 115_123, 1_234_567].map(with_commas), ["0", "999", "1,000", "32,766", "115,123", "1,234,567"]);
     }
 
@@ -3222,151 +2228,13 @@ mod tests {
         assert_eq!(child_text(&be), "ok");
         // Without one (`cmd /u`, `wsl --list`): Windows only, where programs write it.
         let plain = utf16le("Ubuntu\r\ndocker-desktop\r\n");
-        assert_eq!(child_text(&plain), if cfg!(windows) { "Ubuntu\r\ndocker-desktop\r\n".to_string() } else { String::from_utf8_lossy(&plain).into_owned() });
+        assert_eq!(child_text(&plain), String::from_utf8_lossy(&plain).into_owned());
         // UTF-8, and binary data with NULs on both sides, stay as they were.
         assert_eq!(child_text("café\n".as_bytes()), "café\n");
         let ints = [1u8, 0, 0, 0, 2, 0, 0, 0];
         assert_eq!(child_text(&ints), String::from_utf8_lossy(&ints));
     }
 
-    #[test]
-    fn exec_refuses_cmd_in_a_share_folder_unless_it_moves() {
-        // Round 21 (W1), 7.5: cmd.exe, and a batch file it runs, in a \\server\share working
-        // folder (also as \\?\UNC\…) would run in the Windows folder; a cmd line that first moves
-        // (pushd, cd /d) works. Drive folders and other programs are fine; elsewhere a path has
-        // no share prefix at all.
-        let argv = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
-        let share = std::path::Path::new(r"\\wsl.localhost\Ubuntu\home\ann\p");
-        let cmd = argv(&[r"C:\WINDOWS\system32\cmd.exe", "/c", "npm run build"]);
-        let npm = argv(&[r"C:\Program Files\nodejs\npm.cmd", "run", "build"]);
-        if cfg!(windows) {
-            let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-            let rest = format!(
-                "can't work in a \\\\server\\share folder and would run in {windows}: run the program itself, or exec([\"cmd\", \"/c\", \"pushd \\\"\\\\\\\\wsl.localhost\\\\Ubuntu\\\\home\\\\ann\\\\p\\\" && …\"])"
-            );
-            assert_eq!(cmd_in_share(&cmd, share), Some(format!("exec: cmd.exe {rest}")));
-            assert_eq!(cmd_in_share(&npm, share), Some(format!("exec: npm.cmd runs in cmd.exe, which {rest}")));
-            assert_eq!(cmd_in_share(&npm, std::path::Path::new(r"\\?\UNC\wsl.localhost\Ubuntu\home\ann\p")), Some(format!("exec: npm.cmd runs in cmd.exe, which {rest}")));
-            assert_eq!(cmd_in_share(&argv(&["C:\\x\\BUILD.BAT"]), share).map(|m| m.starts_with("exec: BUILD.BAT runs in cmd.exe, ")), Some(true));
-            // The review of round 21: a relative folder is looked for in the Windows folder cmd
-            // starts in (`cd /d logs` is C:\Windows\Logs), so it moves nowhere V2 meant.
-            for relative in [&["cmd.exe", "/c", "cd /d logs && cd"][..], &["cmd.exe", "/c", "pushd src && dir"], &["cmd.exe", "/c", "chdir /d \"build\" && make"], &["cmd.exe", "/c", "pushd", "system32"], &["cmd.exe", "/c", "cd /d build && make"]] {
-                assert_eq!(cmd_in_share(&argv(relative), share), Some(format!("exec: cmd.exe {rest}")), "{relative:?}");
-            }
-        }
-        let absolute: [&[&str]; 5] = [
-            &["cmd.exe", "/C", "pushd \"\\\\wsl.localhost\\Ubuntu\\p\" && npm run build"],
-            &["cmd.exe", "/k", " cd /d C:\\p && dir"],
-            &["cmd.exe", "/c", "CD /D \"D:/work p\" && dir"],
-            &["cmd.exe", "/c", "chdir /d C:/p&&dir"],
-            &["cmd.exe", "/c", "pushd", "\\\\server\\share"],
-        ];
-        for moves in absolute {
-            assert_eq!(cmd_in_share(&argv(moves), share), None, "{moves:?}");
-        }
-        assert_eq!(cmd_in_share(&argv(&[r"C:\Program Files\nodejs\node.exe", "x.js"]), share), None);
-        assert_eq!(cmd_in_share(&cmd, std::path::Path::new(r"C:\Users\ann\p")), None);
-        assert_eq!(cmd_in_share(&npm, std::path::Path::new(r"\\?\C:\Users\ann\p")), None);
-    }
-
-    #[test]
-    fn input_from_a_console_names_the_shell_and_a_program() {
-        // The second review of round 20 (INTERNALS 5.10): a program run in a console, with v2's
-        // standard error left there, sends its ANSI code page whatever chcp says, so the shell's
-        // advice gains the program's (tests/host/builtins/input_bad_program.v2 runs the other).
-        assert_eq!(
-            piped_input_hint(true),
-            "in cmd.exe, run chcp 65001 first; for Windows PowerShell 5.1, DOCS.md's Troubleshooting has the line to run; a program that sends v2 its input must send UTF-8 (in Python, encoding=\"utf-8\")"
-        );
-        assert_eq!(piped_input_hint(false), "the program that sends v2 its input must send UTF-8 (in Python, encoding=\"utf-8\")");
-    }
-
-    #[test]
-    fn a_unix_temp_folder_is_refused_where_the_drive_has_none() {
-        // Round 19 review (INTERNALS 5.10): the /tmp decision, told what the drive has, so no test
-        // makes or needs \tmp at the top of a real drive; /var/tmp names \var\tmp, not \tmp.
-        let none = |_: &str| false;
-        assert_eq!(unix_tmp("/tmp/work", &none), Some(("/tmp", "/work")));
-        assert_eq!(unix_tmp("/tmp", &none), Some(("/tmp", "")));
-        assert_eq!(unix_tmp("/var/tmp/x", &none), Some(("/var/tmp", "/x")));
-        assert_eq!(unix_tmp("/tmpfiles/x", &none), None);
-        assert_eq!(unix_tmp("tmp/x", &none), None);
-        // A folder the drive has is the user's own: nothing to say.
-        assert_eq!(unix_tmp("/tmp/work", &|_: &str| true), None);
-        assert_eq!(unix_tmp("/var/tmp/x", &|t: &str| t == "/tmp"), Some(("/var/tmp", "/x")));
-        assert_eq!(unix_tmp("/tmp/x", &|t: &str| t == "/var/tmp"), Some(("/tmp", "/x")));
-        assert!(tmp_refusal("/tmp/work", &|_: &str| true).is_none());
-        let refused = |path: &str| tmp_refusal(path, &none).map(|e| (e.message.to_string(), e.hint.get().map(|h| h.to_string())));
-        let temp = |tmp: &str, example: &str| Some(format!("{tmp} is Linux's and macOS's temp folder: on Windows use getenv(\"TEMP\"), as in {example}"));
-        let makes = |path: &str, folder: &str| format!("cannot create '{path}': on Windows that makes {folder} at the top of the drive, a folder other users can write to");
-        assert_eq!(refused("/tmp/work"), Some((makes("/tmp/work", r"\tmp"), temp("/tmp", "getenv(\"TEMP\") + \"/work\""))));
-        assert_eq!(refused("/var/tmp/x"), Some((makes("/var/tmp/x", r"\var\tmp"), temp("/var/tmp", "getenv(\"TEMP\") + \"/x\""))));
-        assert_eq!(refused("/tmp"), Some((makes("/tmp", r"\tmp"), temp("/tmp", "getenv(\"TEMP\")"))));
-    }
-
-    #[test]
-    fn wsls_and_linuxs_paths_get_their_windows_way() {
-        // INTERNALS 5.10 (round 21): /mnt/c/… is WSL's spelling of C:/…, as /c/… is Git Bash's;
-        // a Linux path whose first folder this drive doesn't have is WSL's; ls not on PATH runs
-        // in WSL. Each only where its folder isn't on the current drive (`\mnt`, `\root`).
-        let cwd = std::env::current_dir().unwrap().to_string_lossy().into_owned();
-        let letter = cwd[..1].to_ascii_lowercase();
-        let here = |p: &str| std::path::Path::new(p).exists();
-        if cfg!(windows) && !here("/mnt") && !here(&format!("/{letter}")) {
-            let upper = letter.to_ascii_uppercase();
-            assert_eq!(unix_drive(&format!("/mnt/{letter}/Users/me/x.txt")), Some((&*format!("/mnt/{letter}"), format!("{upper}:/Users/me/x.txt"), "WSL's")));
-            assert_eq!(unix_drive(&format!("/mnt/{letter}")), Some((&*format!("/mnt/{letter}"), format!("{upper}:/"), "WSL's")));
-            assert_eq!(unix_drive(&format!("/{letter}/x")), Some((&*format!("/{letter}"), format!("{upper}:/x"), "Git Bash's")));
-            let hint = msys_hint(&format!("/mnt/{upper}/x/y.txt"));
-            assert_eq!(hint.as_deref(), Some(&*format!("on Windows, /mnt/{letter}/… is WSL's spelling of {upper}:/…: write \"{upper}:/x/y.txt\"")));
-        }
-        for not in ["/mnt", "/mnt/", "/mnt/cc/x", "/mnty/c/x", "mnt/c/x", "/mnt//c"] {
-            assert_eq!(unix_drive(not), None, "{not}");
-        }
-        if cfg!(windows) && !here("/root") {
-            assert_eq!(linux_path_hint("/root/proj/main.v2").as_deref(), Some(r"a Linux path: from Windows, WSL's files are \\wsl.localhost\<distro>\…"));
-        }
-        for not in ["/rooty/x", "root/x", "/proc/self", "/dev/stdin", "C:/root/x"] {
-            assert_eq!(linux_path_hint(not), None, "{not}");
-        }
-        let argv = [Value::str("ls"), Value::str("-la"), Value::str("my dir")];
-        let want = cfg!(windows).then(|| r#"run Linux programs with exec(["wsl.exe", "-e", "ls", "-la", "my dir"])"#.to_string());
-        assert_eq!(linux_program_hint("ls", &argv), want);
-        assert_eq!(linux_program_hint("dir", &argv), None);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn names_with_a_dot_or_space_at_the_end_are_read_as_written() {
-        // INTERNALS 5.10, 6.4, 19.1 (round 21): an import and FILE take the file builtins' reason.
-        let (why, there) = dotted_name("lib./util.v2").expect("a dotted folder");
-        assert_eq!((why.as_str(), there), ("a Windows file name can't end in a dot or a space ('lib.' would be 'lib')", None));
-        assert_eq!(dotted_name("run.v2 ").map(|d| d.0).as_deref(), Some("a Windows file name can't end in a dot or a space ('run.v2 ' would be 'run.v2')"));
-        for fine in ["./run.v2", "../x.v2", r"\\?\C:\x\run.v2.", r"\\.\C:\x.", "C:x.v2"] {
-            assert!(dotted_name(fine).is_none(), "{fine}");
-        }
-        // The review: such a script's script_dir() is a \\?\ path, where Windows reads no / or ..
-        assert_eq!(verbatim_parts(r"\\?\C:\x\dots./data.csv"), r"\\?\C:\x\dots.\data.csv");
-        assert_eq!(verbatim_parts(r"\\?\C:\x\dots.\./..\top.txt"), r"\\?\C:\x\top.txt");
-        // A separator (or `/.`) at the end stays: it names a folder (the second review of round 23).
-        assert_eq!(verbatim_parts(r"\\?\UNC\srv\share\a/../b/"), r"\\?\UNC\srv\share\b\");
-        assert_eq!(verbatim_parts(r"\\?\C:\x\f.txt/"), r"\\?\C:\x\f.txt\");
-        assert_eq!(verbatim_parts(r"\\?\C:\x/f.txt/."), r"\\?\C:\x\f.txt\");
-        assert_eq!(verbatim_parts(r"\\?\UNC\srv\share/"), r"\\?\UNC\srv\share");
-        assert_eq!(verbatim_parts(r"\\?\C:\x\..\.."), r"\\?\C:\");
-        for kept in [r"\\?\C:\x\notes.txt ", "C:/x/../y", r"\\.\C:/x", "./a/../b"] {
-            assert!(matches!(verbatim_parts(kept), std::borrow::Cow::Borrowed(k) if k == kept), "{kept}");
-        }
-        // The second review: exec's arguments that are such paths too, but not cmd's command line
-        // after /c, nor another argument.
-        let args = |raw_tail: bool| {
-            let mut argv: Vec<OsString> = ["cmd.exe", r"\\?\C:\x\dots./a.py", "./b/../c", "/c", r"\\?\C:/x & echo y"].map(OsString::from).to_vec();
-            verbatim_arguments(&mut argv, raw_tail);
-            argv.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
-        };
-        assert_eq!(args(true), ["cmd.exe", r"\\?\C:\x\dots.\a.py", "./b/../c", "/c", r"\\?\C:/x & echo y"]);
-        assert_eq!(args(false)[4], r"\\?\C:\x & echo y");
-    }
 
     #[test]
     fn only_create_dir_alls_own_error_is_taken_for_the_roots() {
@@ -3374,94 +2242,7 @@ mod tests {
         // either, and is the true reason; create_dir_all's for a root it can't make is replaced.
         let nul = std::fs::create_dir_all("a\0b").unwrap_err();
         assert!(nul.raw_os_error().is_none() && !whole_tree_error(&nul), "{nul}");
-        // Windows: a drive that isn't there (every letter is a local drive elsewhere). Rust 1.91's
-        // create_dir_all gives its own error there, newer ones (CI's stable) the OS's: either way
-        // what make_dir says is the drive's (unreachable_root), and nothing is left without a reason.
-        if let Some(letter) = ('D'..='Z').rev().find(|&l| drive_type(l) == NO_DRIVE) {
-            let path = format!(r"{letter}:\v2-r19-no-drive\x");
-            let e = std::fs::create_dir_all(&path).unwrap_err();
-            assert!(whole_tree_error(&e) || e.raw_os_error().is_some(), "{e}");
-            let root = std::path::Path::new(&path).ancestors().last().map(std::fs::metadata);
-            assert!(matches!(root, Some(Err(ref r)) if r.raw_os_error().is_some()), "{root:?}");
-            assert_eq!(unreachable_root(&path, &e).as_deref(), Some(&*format!("there is no drive {letter}: (is it plugged in or connected?)")));
-        }
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn a_mapped_drive_that_cant_be_reached_is_named() {
-        // Round 19 review (INTERNALS 5.10): a mapped network drive whose computer isn't reached
-        // is a letter GetDriveTypeW knows, so it got "there is no folder 'Z:\reports'" and a
-        // make_dir hint. A network error on a drive that is there names the drive, with no hint.
-        // Only a network drive (DRIVE_REMOTE) is named so (the second review: a network error on
-        // a local drive comes from a link to a share on the path, not from the drive).
-        for code in [53, 55, 64, 67, 1201, 1231] {
-            let e = std::io::Error::from_raw_os_error(code);
-            assert_eq!(drive_problem('Z', REMOTE_DRIVE, &e).as_deref(), Some("the drive Z: can't be reached (is it connected?)"), "{code}");
-            assert_eq!(drive_problem('C', 3, &e), None, "a local drive, {code}");
-        }
-        assert_eq!(drive_problem('Z', REMOTE_DRIVE, &std::io::Error::from_raw_os_error(3)), None, "a folder that isn't there");
-        assert_eq!(drive_problem('Q', NO_DRIVE, &std::io::Error::from_raw_os_error(3)).as_deref(), Some("there is no drive Q: (is it plugged in or connected?)"));
-        // Each way of writing a drive's path is read as that drive, \\?\ and a small letter too
-        // (the third review): a letter that isn't there, and the message has no hint.
-        if let Some(letter) = ('D'..='Z').rev().find(|&l| drive_type(l) == NO_DRIVE) {
-            let none = format!("there is no drive {letter}: (is it plugged in or connected?)");
-            let small = letter.to_ascii_lowercase();
-            for path in [format!(r"{letter}:\v2-r19\out.csv"), format!(r"\\?\{letter}:\v2-r19\out.csv"), format!("{small}:/v2-r19/out.csv"), format!("{small}:out.csv")] {
-                let e = std::io::Error::from_raw_os_error(3);
-                assert_eq!(unreachable_root(&path, &e).as_deref(), Some(none.as_str()), "{path}");
-                let Err(Flow::Error(err)) = file_error::<()>("write", &path, &e) else { panic!("{path}") };
-                assert_eq!(&*err.message, format!("cannot write '{}': {none}", shown_path(&path)));
-                assert!(err.hint.get().is_none(), "{:?}", err.hint.get());
-            }
-        }
-        // The current drive is a local one: a network error on a path there isn't the drive's.
-        let cwd = std::env::current_dir().unwrap().to_string_lossy().into_owned();
-        assert_eq!(cwd.as_bytes().get(1), Some(&b':'), "{cwd}");
-        let letter = cwd.chars().next().unwrap().to_ascii_uppercase();
-        if drive_type(letter) != REMOTE_DRIVE {
-            for path in [format!(r"{letter}:\v2-r19-no-such\out.csv"), format!(r"\\?\{letter}:\v2-r19-no-such\out.csv")] {
-                assert_eq!(unreachable_root(&path, &std::io::Error::from_raw_os_error(1231)), None, "{path}");
-            }
-        }
-    }
 
-    #[test]
-    fn a_wsl_distribution_that_isnt_there_is_named() {
-        // Round 21 (INTERNALS 5.10): Windows says "The user name or password is incorrect"
-        // (1326) for \\wsl.localhost\NAME and "The network name cannot be found" (67) for
-        // \\wsl$\NAME when there is no such distribution; a bare \\wsl.localhost names none.
-        let no = "there is no WSL distribution named no-such: wsl --list --quiet shows them";
-        let err = std::io::Error::from_raw_os_error;
-        assert_eq!(wsl_share(r"wsl.localhost\no-such\x.txt", &err(1326)).as_deref(), Some(no));
-        assert_eq!(wsl_share(r"WSL$\no-such", &err(67)).as_deref(), Some(no));
-        // Under load \\wsl$ says ERROR_NETNAME_DELETED instead (the review of round 21).
-        assert_eq!(wsl_share(r"wsl$\no-such\x.txt", &err(64)).as_deref(), Some(no));
-        let bare = r"\\wsl.localhost needs a WSL distribution's name after it, as in \\wsl.localhost\Ubuntu: wsl --list --quiet shows them";
-        assert_eq!(wsl_share("wsl.localhost", &err(161)).as_deref(), Some(bare));
-        assert_eq!(wsl_share(r"wsl.localhost\", &err(1326)).as_deref(), Some(bare));
-        // Another failure in a distribution that is there, and another server, are not this.
-        assert_eq!(wsl_share(r"wsl.localhost\Ubuntu\x.txt", &err(3)), None);
-        assert_eq!(wsl_share(r"srv\docs\x.txt", &err(1326)), None);
-        // read_file looks for WSL's pipes only on a share or a network drive (a look costs a
-        // local read a quarter more): by the path, or a relative one by the current folder.
-        assert_eq!(on_a_share(r"\\wsl.localhost\Ubuntu\fifo"), cfg!(windows));
-        assert_eq!(on_a_share("//srv/docs/x.txt"), cfg!(windows));
-        let cwd = std::env::current_dir().unwrap().to_string_lossy().into_owned();
-        if cwd.as_bytes().get(1) == Some(&b':') && drive_type(cwd.chars().next().unwrap().to_ascii_uppercase()) != REMOTE_DRIVE {
-            assert!(!on_a_share(&format!(r"{}\x.txt", &cwd[..2])) && !on_a_share("x.txt") && !on_a_share(r"\x.txt"));
-        }
-        if cfg!(windows) {
-            assert_eq!(unreachable_root("//wsl.localhost/no-such/x.txt", &err(1326)).as_deref(), Some(no));
-            assert_eq!(unreachable_root(r"\\?\UNC\wsl$\no-such\x.txt", &err(67)).as_deref(), Some(no));
-            assert_eq!(unreachable_root("//WSL$/", &err(67)).as_deref(), Some(r"\\WSL$ needs a WSL distribution's name after it, as in \\WSL$\Ubuntu: wsl --list --quiet shows them"));
-            // The whole path, as an import and FILE give it (review of round 21).
-            assert_eq!(wsl_root("//wsl.localhost/no-such/m.v2", &err(1326)).as_deref(), Some(no));
-            assert_eq!(wsl_root(r"\\?\UNC\wsl.localhost\no-such\m.v2", &err(1326)).as_deref(), Some(no));
-            assert_eq!(wsl_root(r"\\wsl.localhost", &err(161)).as_deref(), Some(bare));
-            assert_eq!(wsl_root(r"C:\no-such\m.v2", &err(1326)), None);
-        } else {
-            assert_eq!(wsl_root("//wsl.localhost/no-such/m.v2", &err(1326)), None, "a Linux path");
-        }
-    }
 }

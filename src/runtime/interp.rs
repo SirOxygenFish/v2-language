@@ -238,14 +238,10 @@ fn null_from(name: &str, value: &str) -> Option<String> {
 }
 
 /// What to do when `getenv(var)` gave null (5.3), for the variable the call names when it is a
-/// literal: pass a default; on Windows for `HOME`, which only Git Bash sets, name `USERPROFILE`
-/// (and `HOME` for `USERPROFILE` elsewhere).
+/// literal: pass a default (and `HOME` for `USERPROFILE`, Windows' name).
 fn getenv_advice(var: Option<&str>) -> String {
     match var {
-        Some(v) if cfg!(windows) && v.eq_ignore_ascii_case("HOME") => {
-            "Windows sets USERPROFILE for the home folder, not HOME (Git Bash sets both): write getenv(\"USERPROFILE\")".into()
-        }
-        Some("USERPROFILE") if !cfg!(windows) => "USERPROFILE is Windows' name for the home folder: write getenv(\"HOME\")".into(),
+        Some("USERPROFILE") => "USERPROFILE is Windows' name for the home folder: write getenv(\"HOME\")".into(),
         Some(v) => format!("that environment variable isn't set: pass a default, as in getenv({}, \"…\")", quoted_text(v)),
         None => "that environment variable isn't set: pass a default, as in getenv(name, \"…\")".into(),
     }

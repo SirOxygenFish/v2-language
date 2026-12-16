@@ -53,19 +53,10 @@ fn non_finite(v: &Value) -> bool {
 /// 17.4: `V2_ARG_<name>` for each arg; a `str` as is, anything else as compact JSON.
 fn arg_vars(args: &[(Rc<str>, Value, Span)]) -> Result<Vec<(OsString, OsString)>, (Flow, Span)> {
     let mut vars = Vec::with_capacity(args.len());
-    for (i, (name, value, span)) in args.iter().enumerate() {
+    for (name, value, span) in args.iter() {
         let ok_name = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
         if !ok_name {
             return Err((error("ValueError", format!("block arg '{name}' can't be used as an environment variable name")), *span));
-        }
-        // Windows matches variable names without case.
-        if cfg!(windows) {
-            if let Some((other, _, _)) = args[..i].iter().find(|(o, _, _)| o.eq_ignore_ascii_case(name)) {
-                return Err((
-                    error("ValueError", format!("block args '{other}' and '{name}' differ only in case; run engines pass args as environment variables, which are case-insensitive on Windows")),
-                    *span,
-                ));
-            }
         }
         if let Some(kind) = unsendable(value) {
             return Err((error("MarshalError", format!("block arg '{name}': a {kind} can't be passed to a run engine")), *span));
@@ -91,11 +82,8 @@ fn inherited_args() -> Vec<OsString> {
         .map(|(k, _)| k)
         .filter(|k| {
             let k = k.to_string_lossy();
-            if cfg!(windows) {
-                k.len() >= 7 && k[..7].eq_ignore_ascii_case("V2_ARG_")
-            } else {
-                k.starts_with("V2_ARG_")
-            }
+            k.starts_with("V2_ARG_")
+        
         })
         .collect()
 }
@@ -154,7 +142,7 @@ struct Finished {
 fn run(argv: &[OsString], env: &[(OsString, OsString)], capture: bool, limit: Option<Duration>) -> Result<Finished, process::SpawnError> {
     let remove = inherited_args();
     let stdout = if capture { Pipe::Piped } else { Pipe::Inherit };
-    let mut child = ChildProc::spawn(&Spawn { argv, env, stdin: Pipe::Null, stdout, stderr: Pipe::Piped, remove: &remove, keep: &[], raw_tail: false, cwd: None })?;
+    let mut child = ChildProc::spawn(&Spawn { argv, env, stdin: Pipe::Null, stdout, stderr: Pipe::Piped, remove: &remove, keep: &[], cwd: None })?;
     // stderr: copied to V2's stderr as it comes, its last bytes kept.
     let err = child.take_stderr();
     let tee = process::spawn_helper(std::thread::Builder::new(), move || {
@@ -232,7 +220,6 @@ fn finish(tag: &str, done: Finished, want_value: bool, limit: Option<Duration>) 
     if !done.status.success() {
         let message = match (done.status.code, done.status.signal) {
             (_, Some(_)) => format!("@{tag} block was {}", done.status.describe()),
-            (Some(code), None) if cfg!(windows) && code as u32 >= 0x8000_0000 => format!("@{tag} block exited with status 0x{:08X}", code as u32),
             (Some(code), None) => format!("@{tag} block exited with status {code}"),
             (None, None) => format!("@{tag} block ended with an unknown status"),
         };
@@ -303,7 +290,7 @@ impl Interp {
         // A block in statement position writes V2's stdout itself: when its reader has gone
         // (`v2 x.v2 | head`), the block died of SIGPIPE, and the run ends as for V2's own print,
         // quietly with 141 (6.5).
-        let sigpipe = cfg!(unix) && (done.status.code == Some(141) || done.status.signal == Some(13));
+        let sigpipe = done.status.code == Some(141) || done.status.signal == Some(13);
         if !want_value && !done.status.success() && sigpipe && process::stdout_gone() {
             process::exit_broken_pipe();
         }

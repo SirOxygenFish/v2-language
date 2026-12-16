@@ -540,9 +540,9 @@ fn parse_gcc_line(line: &str) -> Option<(bool, u32, Option<u32>, &str, &str)> {
 fn sysroot_rustc(argv: &[OsString]) -> Vec<OsString> {
     let mut ask = argv.to_vec();
     ask.extend(["--print".into(), "sysroot".into()]);
-    let Ok(done) = crate::engines::process::run_captured(&ask, &[], Some(std::time::Duration::from_secs(30)), None, false) else { return argv.to_vec() };
+    let Ok(done) = crate::engines::process::run_captured(&ask, &[], Some(std::time::Duration::from_secs(30)), None) else { return argv.to_vec() };
     let root = String::from_utf8_lossy(&done.stdout).trim().to_string();
-    let rustc = Path::new(&root).join("bin").join(if cfg!(windows) { "rustc.exe" } else { "rustc" });
+    let rustc = Path::new(&root).join("bin").join("rustc");
     if !done.status.success() || root.is_empty() || !rustc.is_file() {
         return argv.to_vec();
     }
@@ -706,7 +706,7 @@ impl Interp {
         // With crates, cargo builds, with that rustc (15.7).
         let cargo = match manifest {
             Some(manifest) => {
-                let beside = Path::new(&program[0]).parent().map(|d| d.join(if cfg!(windows) { "cargo.exe" } else { "cargo" })).filter(|p| p.is_file());
+                let beside = Path::new(&program[0]).parent().map(|d| d.join("cargo")).filter(|p| p.is_file());
                 let Some(path) = beside.or_else(|| crate::engines::resolve::first_program("cargo", &crate::engines::resolve::Lookup::from_env())) else {
                     return Err(self.raise(raise_new("EngineNotFound", "a @rust block with crates needs cargo, which V2 didn't find beside rustc or on PATH"), at));
                 };

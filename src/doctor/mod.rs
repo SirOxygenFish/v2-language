@@ -368,8 +368,6 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
                     }));
                 }
                 notes.extend(embeddable_note(&e));
-                // Windows: wsl.exe, which runs a Linux interpreter (7.6).
-                notes.extend(crate::engines::resolve::linux_interpreter_note(&id, &e.argv).filter(|_| spec.session_of.is_none()).map(|note| format!("{id}: {note}")));
                 match conda {
                     Some(note) => {
                         notes.push(format!("{id}: {note}"));
@@ -465,7 +463,7 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
                         _ => "program",
                     };
                     // A batch file passed over in a \\server\share folder: the program is fine.
-                    let fix = crate::engines::resolve::batch_fix(&id, &nf.skipped).or_else(|| crate::engines::resolve::probe_fix(&id, &nf.skipped, &crate::engines::spec::startup_variables(&id)));
+                    let fix = crate::engines::resolve::probe_fix(&id, &nf.skipped, &crate::engines::spec::startup_variables(&id));
                     notes.push(match fix {
                         Some(fix) => format!("{id}: fix: {fix}"),
                         None => format!("{id}: fix: repair that {program}, or install one: {}", install_hint(&id)),

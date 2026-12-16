@@ -61,11 +61,7 @@ pub fn version_line() -> String {
 /// DOCS 2's loop that checks every `.v2` file of a folder: PowerShell's on Windows (cmd and
 /// PowerShell don't expand `*`), the shell's in Git Bash (`MSYSTEM` is set) and elsewhere (19.1).
 fn check_loop() -> &'static str {
-    if cfg!(windows) && std::env::var_os("MSYSTEM").is_none() {
-        "loop in PowerShell: $ok = 0; Get-ChildItem *.v2 | ForEach-Object { v2 check $_.Name; if ($LASTEXITCODE -ne 0) { $ok = 1 } }"
-    } else {
-        "loop in the shell: ok=0; for f in *.v2; do v2 check \"$f\" || ok=1; done"
-    }
+    "loop in the shell: ok=0; for f in *.v2; do v2 check \"$f\" || ok=1; done"
 }
 
 /// Parse the arguments after the program name.

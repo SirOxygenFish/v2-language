@@ -31,15 +31,10 @@ fn entry_lines(file: &str, rest: &[&str], command: &str) -> Option<Vec<String>> 
     if file == "/?" {
         return Some(vec!["'/?' isn't a V2 command".into(), "for help, type: v2 --help".into()]);
     }
-    if let Some(lines) = dotted_file(file, command) {
-        return Some(lines);
-    }
     let path = Path::new(file);
     match std::fs::metadata(path) {
         Ok(m) if m.is_dir() => Some(folder_message(file, path, command)),
-        // One WSL made (a FIFO through \\wsl.localhost) is a file to Windows, and a reparse point:
-        // its tag says what it is.
-        Ok(m) if !m.is_file() || (crate::runtime::module::reparse_point(&m) && crate::runtime::module::wsl_file(path) == Some(crate::runtime::module::WslFile::Special)) => {
+        Ok(m) if !m.is_file() => {
             Some(vec![format!("'{file}' is a pipe or a device, not a file: V2 runs scripts saved as .v2 files")])
         }
         Ok(m) if m.len() > DATA_LIMIT && path.extension().is_some_and(|x| !x.eq_ignore_ascii_case("v2")) => Some(vec![
@@ -47,10 +42,8 @@ fn entry_lines(file: &str, rest: &[&str], command: &str) -> Option<Vec<String>> 
             format!("to give it to a script, type: v2 SCRIPT.v2 {}", quoted(file)),
         ]),
         Ok(_) => None,
-        // \\wsl.localhost\NAME\… with no such WSL distribution, or no name at all.
-        Err(e) if crate::runtime::builtins::wsl_root(file, &e).is_some() => Some(vec![format!("cannot find '{file}'"), crate::runtime::builtins::wsl_root(file, &e)?]),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(missing_message(file, path, rest, command)),
-        Err(e) => other_message(file, path, rest, command, &e),
+        Err(_) => other_message(file, path),
     }
 }
 
@@ -58,32 +51,11 @@ fn entry_lines(file: &str, rest: &[&str], command: &str) -> Option<Vec<String>> 
 /// file cannot be resolved by the system"), or, on Windows, a wildcard that cmd and PowerShell
 /// pass on as it is ("The filename, directory name, or volume label syntax is incorrect"). Git
 /// Bash expands one, so there it matched nothing. `None`: the loader says what the OS said.
-fn other_message(file: &str, path: &Path, rest: &[&str], command: &str, e: &std::io::Error) -> Option<Vec<String>> {
+fn other_message(file: &str, path: &Path) -> Option<Vec<String>> {
     if let Some(link) = crate::runtime::module::link_problem(path) {
         return Some(vec![format!("cannot find '{file}'"), link_line(file, path, &link)]);
     }
-    // Windows: `v2 q?.v2` for a Linux q?.v2 that WSL made, which Windows shows as q\u{f03f}.v2.
-    if let Some(twin) = crate::runtime::module::stand_in_twin(file) {
-        return Some(vec![format!("cannot find '{file}'"), noted(format!("did you mean '{twin}'?"), &twin)]);
-    }
-    if !cfg!(windows) || !file.contains(['*', '?']) || e.kind() == std::io::ErrorKind::PermissionDenied {
-        return None;
-    }
-    if std::env::var_os("MSYSTEM").is_some() {
-        return Some(missing_message(file, path, rest, command));
-    }
-    let first = |what: &str| format!("cannot find '{file}': cmd and PowerShell don't expand * and ?, and {what}");
-    if command == "v2" {
-        let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        return Some(vec![first("v2 runs one script"), files_there(folder)]);
-    }
-    // DOCS 2's loop, over FILE's pattern (in quotes only for what PowerShell would split).
-    let name = if file.contains(['/', '\\']) { "FullName" } else { "Name" };
-    let pattern = if file.chars().all(|c| c.is_alphanumeric() || "._-+~\\/:*?".contains(c)) { file.to_string() } else { quoted(file) };
-    Some(vec![
-        first("v2 check takes one file"),
-        format!("to check several, loop in PowerShell: $ok = 0; Get-ChildItem {pattern} | ForEach-Object {{ v2 check $_.{name}; if ($LASTEXITCODE -ne 0) {{ $ok = 1 }} }}"),
-    ])
+    None
 }
 
 /// The line for a link on FILE's way that leads nowhere or in a loop, and what fixes it.
@@ -155,23 +127,6 @@ fn missing_message(file: &str, path: &Path, rest: &[&str], command: &str) -> Vec
     if let Some(link) = crate::runtime::module::link_problem(path) {
         return vec![format!("cannot find '{file}'"), link_line(file, path, &link)];
     }
-    // Windows: Git Bash's `/c/Users/…` (or WSL's `/mnt/c/…`) pasted into cmd or PowerShell, which
-    // read it as `\c\…` on this drive; the file builtins say the same (5.10).
-    if let Some((written, drive_path, whose)) = crate::runtime::builtins::unix_drive(file) {
-        return vec![
-            format!("cannot find '{file}'"),
-            format!("on Windows, {}/… is {whose} spelling of {}/…: run {command} {}", written.to_ascii_lowercase(), &drive_path[..2], quoted(&drive_path)),
-        ];
-    }
-    // Windows: a Linux path (`/root/proj/main.v2`), which is WSL's.
-    if let Some(hint) = crate::runtime::builtins::linux_path_hint(file) {
-        return vec![format!("cannot find '{file}'"), hint];
-    }
-    // Windows: `v2 mod:x.v2` for a Linux mod:x.v2 that WSL made, which Windows shows as
-    // mod\u{f03a}x.v2.
-    if let Some(twin) = crate::runtime::module::stand_in_twin(file) {
-        return vec![format!("cannot find '{file}'"), noted(format!("did you mean '{twin}'?"), &twin)];
-    }
     // A folder on the way that isn't there: say so, with the one it probably meant.
     if !folder.is_dir() {
         let mut missing = folder.clone();
@@ -191,7 +146,7 @@ fn missing_message(file: &str, path: &Path, rest: &[&str], command: &str) -> Vec
         // A Mac's `größe` for `größe` as typed comes first: a did-you-mean would look the same.
         let hint = match (crate::runtime::module::unicode_twin(&parent, &name), did_you_mean(&name, folders.iter().map(String::as_str))) {
             (Some(twin), _) => format!("there is no folder {shown}: {twin}"),
-            (None, Some(close)) => noted(format!("there is no folder {shown}: did you mean '{close}'?"), close),
+            (None, Some(close)) => format!("there is no folder {shown}: did you mean '{close}'?"),
             (None, None) => format!("there is no folder {shown}"),
         };
         return vec![format!("cannot find '{file}'"), hint];
@@ -298,9 +253,9 @@ fn missing_hint(file: &str, path: &Path, folder: &Path, rest: &[&str], command: 
             None => close.to_string(),
         };
         if suggestion.contains(' ') {
-            return noted(format!("did you mean \"{suggestion}\"? a name with a space goes in quotes: v2 \"{suggestion}\""), &suggestion);
+            return format!("did you mean \"{suggestion}\"? a name with a space goes in quotes: v2 \"{suggestion}\"");
         }
-        return noted(format!("did you mean '{suggestion}'?"), &suggestion);
+        return format!("did you mean '{suggestion}'?");
     }
     files_there(folder)
 }
@@ -309,8 +264,7 @@ fn missing_hint(file: &str, path: &Path, folder: &Path, rest: &[&str], command: 
 /// none, or that V2 can't list it (a deny on the folder), with the OS's reason (19.1).
 fn files_there(folder: &Path) -> String {
     let listed = |scripts: &[String], more: &str| {
-        let note = scripts.iter().find_map(|s| crate::runtime::module::stand_in_note(s)).map(|n| format!("; {n}")).unwrap_or_default();
-        format!("the .v2 files there: {}{more}{note}", scripts.join(", "))
+        format!("the .v2 files there: {}{more}", scripts.join(", "))
     };
     match v2_files(folder) {
         Err(e) => format!("V2 can't list that folder: {} (check the name, or the folder's permissions)", os_message(&e)),
@@ -318,31 +272,6 @@ fn files_there(folder: &Path) -> String {
         Ok(scripts) if scripts.len() <= 5 => listed(&scripts, ""),
         Ok(scripts) => listed(&scripts[..5], ", …"),
     }
-}
-
-/// `line`, a did-you-mean of `name`, with `module::stand_in_note` after it when `name` holds a
-/// stand-in of WSL's (`q\u{f03f}.v2`), which Windows shows for a Linux name's `?` (19.1).
-fn noted(line: String, name: &str) -> String {
-    match crate::runtime::module::stand_in_note(name) {
-        Some(note) => format!("{line} {note}"),
-        None => line,
-    }
-}
-
-/// Windows: FILE with a part that ends in a dot or a space, which Windows would read as another
-/// file (`run.v2.` as `run.v2`), refused as the file builtins refuse it (5.10): then the `\\?\` way
-/// to a file of that name when it is there (WSL and Macs make them), else the file Windows reads
-/// when that is there, else the folder's `.v2` files (19.1).
-fn dotted_file(file: &str, command: &str) -> Option<Vec<String>> {
-    let (why, there) = crate::runtime::builtins::dotted_name(file)?;
-    let what = if command == "v2" { "run" } else { "check" };
-    let plain = crate::runtime::module::without_dots(file);
-    let next = match there {
-        Some(v) => format!(r"one of that name is there (WSL and Macs can make one): {what} it by its full path with \\?\ in front: {command} {}", quoted(&v)),
-        None if Path::new(file).is_file() => format!("did you mean '{plain}'?"),
-        None => files_there(Path::new(&plain).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))),
-    };
-    Some(vec![format!("cannot read '{file}': {why}"), next])
 }
 
 /// The `.v2` files directly in `folder`, sorted, or why the folder can't be listed.
@@ -368,7 +297,7 @@ fn shown_folder(p: &Path) -> String {
 /// (19.1). Off Windows, one with a `$`, `` ` ``, `"`, `\` or `!`, which sh (or bash's history)
 /// reads in double quotes too, goes in single quotes, a `'` in it as `'\''`.
 pub fn shell_word(s: &str) -> String {
-    if !cfg!(windows) && s.contains(['$', '`', '"', '\\', '!']) {
+    if s.contains(['$', '`', '"', '\\', '!']) {
         return format!("'{}'", s.replace('\'', r"'\''"));
     }
     if !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "._-+~\\/:".contains(c)) {
@@ -417,19 +346,14 @@ mod tests {
         assert_eq!(shell_word("it's/app.v2"), "\"it's/app.v2\"");
         assert_eq!(shell_word("sub dir/deep.v2"), "\"sub dir/deep.v2\"");
         assert_eq!(shell_word("../lib/x-1.2+b.v2"), "../lib/x-1.2+b.v2");
-        if cfg!(windows) {
-            assert_eq!(shell_word(r"R&D\app.v2"), r#""R&D\app.v2""#);
-            assert_eq!(shell_word("C:\\Users\\ME~1\\donn\u{e9}es\\app.v2"), "C:\\Users\\ME~1\\donn\u{e9}es\\app.v2");
-            assert_eq!(shell_word("a$b/v2.toml"), "\"a$b/v2.toml\"");
-        } else {
-            // Round 20: sh reads $, `, " and \ in double quotes, and bash's history a !.
-            assert_eq!(shell_word("/w/a$b/v2.toml"), "'/w/a$b/v2.toml'");
-            assert_eq!(shell_word("/w/x`y/v2.toml"), "'/w/x`y/v2.toml'");
-            assert_eq!(shell_word("/w/b\\c/v2.toml"), "'/w/b\\c/v2.toml'");
-            assert_eq!(shell_word("/w/q\"r/v2.toml"), "'/w/q\"r/v2.toml'");
-            assert_eq!(shell_word("/w/wow!/v2.toml"), "'/w/wow!/v2.toml'");
-            assert_eq!(shell_word("/w/it's $5/v2.toml"), "'/w/it'\\''s $5/v2.toml'");
-        }
+        // Round 20: sh reads $, `, " and \ in double quotes, and bash's history a !.
+        assert_eq!(shell_word("/w/a$b/v2.toml"), "'/w/a$b/v2.toml'");
+        assert_eq!(shell_word("/w/x`y/v2.toml"), "'/w/x`y/v2.toml'");
+        assert_eq!(shell_word("/w/b\\c/v2.toml"), "'/w/b\\c/v2.toml'");
+        assert_eq!(shell_word("/w/q\"r/v2.toml"), "'/w/q\"r/v2.toml'");
+        assert_eq!(shell_word("/w/wow!/v2.toml"), "'/w/wow!/v2.toml'");
+        assert_eq!(shell_word("/w/it's $5/v2.toml"), "'/w/it'\\''s $5/v2.toml'");
+    
     }
 
     fn temp(name: &str) -> PathBuf {
@@ -459,9 +383,6 @@ mod tests {
         // Round 20, fourth pass: FILE with a separator at its end names hello.v2, not hello/.v2.
         assert_eq!(hint("hello/", None), format!("did you mean '{dir}hello.v2'?"));
         assert_eq!(hint("helo/", None), format!("did you mean '{dir}hello.v2'?"));
-        if cfg!(windows) {
-            assert_eq!(hint("hello\\", None), format!("did you mean '{dir}hello.v2'?"));
-        }
         assert_eq!(hint("zzzzzz.v2", None), "the .v2 files there: b.v2, hello.v2");
         // A name with a space, split by the shell or typed with _.
         std::fs::write(d.join("mein spiel.v2"), "print(1)\n").unwrap();
@@ -518,9 +439,6 @@ mod tests {
     fn a_name_in_another_unicode_form_is_named() {
         // 19.1 (round 20): `größe.v2` copied from a Mac (decomposed) for `größe.v2` as typed, and
         // a decomposed name given for a composed file. macOS's file system finds one by the other.
-        if cfg!(target_os = "macos") {
-            return;
-        }
         let d = temp("unicode");
         std::fs::write(d.join("gro\u{308}\u{df}e.v2"), "").unwrap();
         std::fs::write(d.join("caf\u{e9}.v2"), "").unwrap();
@@ -535,9 +453,6 @@ mod tests {
     fn a_folder_or_name_v2_in_another_unicode_form_is_named() {
         // 19.1 (round 20's review): a Mac's `größe` folder on FILE's way, and `v2 größe_çalış` for
         // a Mac's `größe_çalış.v2`, get the note, not a did-you-mean that looks like the name typed.
-        if cfg!(target_os = "macos") {
-            return;
-        }
         let d = temp("unicode-folder");
         let (folder, folder_nfd) = ("gr\u{f6}\u{df}e", "gro\u{308}\u{df}e");
         let (file, file_nfd) = ("gr\u{f6}\u{df}e_\u{e7}al\u{131}\u{15f}", "gro\u{308}\u{df}e_c\u{327}al\u{131}s\u{327}");
@@ -556,9 +471,6 @@ mod tests {
         assert!(checked.ends_with(&format!(": rename it, and run v2 check {with_v2}")), "{checked}");
         // With a separator at its end (fourth pass): the same run, not one of `größe_çalış/.v2`.
         assert_eq!(hint(&format!("{file}/")), format!("there is a '{file_nfd}.v2' whose name looks the same but is written in {how}: rename it, and run v2 {with_v2}"));
-        if cfg!(windows) {
-            assert!(hint(&format!("{file}\\")).ends_with(&format!(": rename it, and run v2 {with_v2}")));
-        }
         // `größe_çalış/.` names the same file (the fifth look at round 20).
         assert_eq!(hint(&format!("{file}/.")), hint(&format!("{file}/")));
         // Both forms there (Linux and NTFS keep both, fourth pass): the composed one is run as it
@@ -614,13 +526,10 @@ there is a 'hallo.v2.txt': your editor added '.txt', so rename it to 'hallo.v2'"
         );
         assert!(foreign_file_note("x.MJS").unwrap().contains("@js { }"));
         // Compiled languages: a block where this build has them (Linux since 2.3-2.5).
-        if cfg!(target_os = "linux") {
-            assert_eq!(foreign_file_note("x.rs").unwrap(), "note: 'x.rs' is a Rust file, and V2 runs .v2 scripts: put Rust code in a @rust { } block in a .v2 file");
-            assert!(foreign_file_note("x.cc").unwrap().ends_with("put C++ code in a @cpp { } block in a .v2 file"));
-            assert!(foreign_file_note("x.h").unwrap().ends_with("put C code in a @c { } block in a .v2 file"));
-        } else {
-            assert!(foreign_file_note("x.rs").unwrap().ends_with("(Rust blocks aren't in this version of V2 yet)"));
-        }
+        assert_eq!(foreign_file_note("x.rs").unwrap(), "note: 'x.rs' is a Rust file, and V2 runs .v2 scripts: put Rust code in a @rust { } block in a .v2 file");
+        assert!(foreign_file_note("x.cc").unwrap().ends_with("put C++ code in a @cpp { } block in a .v2 file"));
+        assert!(foreign_file_note("x.h").unwrap().ends_with("put C code in a @c { } block in a .v2 file"));
+    
         assert!(foreign_file_note("x.v2").is_none() && foreign_file_note("x").is_none() && foreign_file_note("x.txt").is_none());
     }
 }

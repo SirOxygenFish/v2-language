@@ -33,9 +33,6 @@ enum Mode {
 /// Release builds build later; debug builds only under `V2_TEST_BUILT_RUN` (22.2): `now` builds
 /// before the run and runs the program, anything else as a release build does.
 fn mode() -> Mode {
-    if !cfg!(unix) {
-        return Mode::Off;
-    }
     if !cfg!(debug_assertions) {
         return Mode::Later;
     }
@@ -135,8 +132,6 @@ impl Cached {
         let _ = std::process::Command::new(&self.exe).args(args).exec();
     }
 
-    #[cfg(not(unix))]
-    pub fn run_built(&self, _args: &[String]) {}
 
     /// After a run that took `WORTH_BUILDING`: the program built in the background.
     pub fn build_later(&self) {
@@ -145,13 +140,6 @@ impl Cached {
         }
     }
 
-    /// `v2 build` of the script, from the folder the run started in, at a low priority, in a
-    /// session of its own and with no terminal, so it outlives this run; waited for under
-    /// `wait`. None when one is running or this one failed before; whether it built.
-    #[cfg(not(unix))]
-    fn build(&self, _wait: bool) -> bool {
-        false
-    }
 
     #[cfg(unix)]
     fn build(&self, wait: bool) -> bool {

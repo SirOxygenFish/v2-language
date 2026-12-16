@@ -48,11 +48,6 @@ pub fn parallel(it: &mut Interp, a: Vec<Value>, at: Span) -> Exec<Value> {
     }
     #[cfg(target_os = "linux")]
     return copies::run(it, items, &a[1], workers, at);
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (it, workers, at);
-        fail("Error", "parallel() runs only on Linux")
-    }
 }
 
 // -- A result as bytes, from a copy to the run that made it -------------------------------------

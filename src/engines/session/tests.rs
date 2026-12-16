@@ -621,19 +621,6 @@ fn grace_kills_a_worker_that_ignores_bye() {
     );
 }
 
-#[cfg(windows)]
-#[test]
-fn status_9009_before_hello_is_engine_not_found() {
-    let _serial = crate::engines::process::tests::serial();
-    let (mut it, _) = interp();
-    let e = err_of(start(&mut it, "placeholder", no_timeouts()));
-    assert_eq!(&*e.kind, "EngineNotFound");
-    assert!(e.message.ends_with("is the Microsoft Store placeholder (exit code 9009)"), "{}", e.message);
-    // 21.2: Dead (SpawnFailed); a later use raises this EngineNotFound again (8.2).
-    let s = it.sessions.len() - 1;
-    let later = err_of(it.request(s, call("f"), "a call to 'f'", at()));
-    assert_eq!((&*later.kind, &*later.message), (&*e.kind, &*e.message));
-}
 
 #[test]
 fn a_clean_exit_before_hello_says_the_command_must_pass_input_and_output_through() {
@@ -663,9 +650,9 @@ fn a_clean_exit_after_hello_says_it_ended_before_v2_could_talk_to_it() {
 fn conda_run_without_no_capture_output_is_named() {
     let argv = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
     let general = "; it ended without a word to V2, which talks to the program over its standard input and output: a command that runs it through another program must pass them through";
-    let python = if cfg!(windows) { "envs\\sales\\python.exe" } else { "envs/sales/bin/python" };
+    let python = "envs/sales/bin/python";
     let conda = format!("{general}; conda run passes them through only with --no-capture-output: add it after run, or name the environment's python ({python} in conda's folder) in [engines.py] command");
-    let conda_bin = if cfg!(windows) { "C:\\miniconda3\\condabin\\conda.bat" } else { "/root/miniforge3/bin/conda" };
+    let conda_bin = "/root/miniforge3/bin/conda";
     assert_eq!(wrapper_note("py", &argv(&[conda_bin, "run", "-n", "sales", "python"]), false, false), conda);
     assert_eq!(wrapper_note("py", &argv(&[conda_bin, "run", "--name=sales", "python"]), false, false), conda);
     assert_eq!(wrapper_note("py", &argv(&[conda_bin, "run", "--name", "sales", "python"]), false, false), conda);
@@ -677,7 +664,7 @@ fn conda_run_without_no_capture_output_is_named() {
     // advice for py (the second review of round 19), but mamba 1 hands run to conda's, so after a
     // failure mamba gets conda's advice for that case (the third). Node in a conda environment
     // (Windows).
-    let x = if cfg!(windows) { "envs\\x\\python.exe" } else { "envs/x/bin/python" };
+    let x = "envs/x/bin/python";
     assert_eq!(
         wrapper_note("py", &argv(&["/opt/mamba", "run", "-n", "x", "python"]), false, false),
         format!("{general}; if this is mamba 1, whose run is conda's, it passes them through only with --no-capture-output: add it after run, or name the environment's python ({x} in mamba's folder) in [engines.py] command")
@@ -716,7 +703,7 @@ fn doctor_names_a_conda_run_that_cant_work() {
         argv: words.iter().map(OsString::from).collect(),
         ..clone_engine(&py())
     };
-    let python = if cfg!(windows) { "envs\\sales\\python.exe" } else { "envs/sales/bin/python" };
+    let python = "envs/sales/bin/python";
     assert_eq!(
         conda_run_note(&engine(0, &["conda", "run", "-n", "sales", "python"])).as_deref(),
         Some(&*format!("V2 talks to the program over its standard input and output, and conda run passes them through only with --no-capture-output: add it after run, or name the environment's python ({python} in conda's folder) in [engines.py] command"))
@@ -726,20 +713,13 @@ fn doctor_names_a_conda_run_that_cant_work() {
     for words in [&["conda", "run", "--no-capture-output", "-n", "sales", "python"][..], &["python3"], &["/usr/bin/env", "python3"], &["micromamba", "run", "-n", "sales", "python"], &["C:\\mamba\\mamba.exe", "run", "-n", "sales", "python"]] {
         assert_eq!(conda_run_note(&engine(0, words)), None, "{words:?}");
     }
-    if cfg!(unix) {
-        assert_eq!(
-            conda_run_note(&engine(1, &["micromamba", "run", "-n", "web", "node"])).as_deref(),
-            Some("V2 talks to the program over two pipes it inherits (named in V2_VEP_FDS), and micromamba run closes them: name the environment's node (envs/web/bin/node in micromamba's folder) in [engines.js] command")
-        );
-    }
+    assert_eq!(
+        conda_run_note(&engine(1, &["micromamba", "run", "-n", "web", "node"])).as_deref(),
+        Some("V2 talks to the program over two pipes it inherits (named in V2_VEP_FDS), and micromamba run closes them: name the environment's node (envs/web/bin/node in micromamba's folder) in [engines.js] command")
+    );
     let node = engine(1, &["conda", "run", "--no-capture-output", "-n", "web", "node"]);
     let js = conda_run_note(&node);
-    if cfg!(unix) {
-        assert_eq!(js.as_deref(), Some("V2 talks to the program over two pipes it inherits (named in V2_VEP_FDS), and conda run closes them, even with --no-capture-output: name the environment's node (envs/web/bin/node in conda's folder) in [engines.js] command"));
-    } else {
-        assert_eq!(js, None, "passed through on Windows");
-        assert!(conda_run_note(&engine(1, &["conda", "run", "-n", "web", "node"])).unwrap().ends_with("or name the environment's node in [engines.js] command"));
-    }
+    assert_eq!(js.as_deref(), Some("V2 talks to the program over two pipes it inherits (named in V2_VEP_FDS), and conda run closes them, even with --no-capture-output: name the environment's node (envs/web/bin/node in conda's folder) in [engines.js] command"));
     // ts runs on js's session: js's row has the note.
     assert_eq!(conda_run_note(&engine(2, &["conda", "run", "-n", "web", "node"])), None);
 }

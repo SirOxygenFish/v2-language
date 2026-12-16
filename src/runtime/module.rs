@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::syntax::ast::*;
-use crate::syntax::span::{absolute_clean, display_path, is_stand_in, os_message, shown_path, FileId, LoadError, SourceMap, Span};
+use crate::syntax::span::{absolute_clean, display_path, os_message, shown_path, FileId, LoadError, SourceMap, Span};
 use crate::syntax::{check, lexer, parser, Diag};
 
 /// A static diagnostic of a module file, kept until an `import` of it runs (6.1 step 2).
@@ -145,10 +145,6 @@ pub struct LinkProblem {
     /// read); `None` for a loop or a Linux symlink.
     target: Option<PathBuf>,
     looped: bool,
-    /// A link to a folder (a junction, a directory symlink): Windows removes it with rmdir.
-    dir: bool,
-    /// A Linux symlink WSL made (`WslFile::Link`), which Windows can't follow wherever it points.
-    linux: bool,
 }
 
 impl LinkProblem {
@@ -156,7 +152,6 @@ impl LinkProblem {
     /// `name` (`'brokenjunc'`, or `it` for the path itself).
     pub fn problem(&self, name: &str) -> String {
         match (&self.target, self.looped) {
-            _ if self.linux => format!("{name} is a Linux (WSL) symlink, which Windows can't follow"),
             (_, true) => format!("{name} is a link in a loop"),
             (Some(to), false) => format!("{name} is a link to {}, which isn't there", to.display()),
             (None, false) => format!("{name} is a link to something that isn't there"),
@@ -168,10 +163,7 @@ impl LinkProblem {
     /// (as written, or as messages show it; `remove_command`). A Linux symlink is no broken link:
     /// the path it points to, never its removal (DOCS 3.10); Windows can't read where it points.
     pub fn fix(&self, link: &str) -> String {
-        if self.linux {
-            return "use the path it points to (ls -l in WSL shows it), or run V2 inside WSL".to_string();
-        }
-        let remove = remove_command(link, self.dir, std::env::var_os("MSYSTEM").is_some());
+        let remove = remove_command(link);
         match (&self.target, self.looped) {
             (Some(to), false) => format!("remove the link ({remove}), or make {}", to.display()),
             _ => format!("remove the link ({remove}), or point it somewhere else"),
@@ -179,17 +171,9 @@ impl LinkProblem {
     }
 }
 
-/// The command that removes the link `link`: on Windows `rmdir`, or `del` for a file's link, with
-/// `\`, as cmd takes `/` for a switch; in Git Bash (`git_bash`: `MSYSTEM` is set), whose bash
-/// drops a `\` and whose rmdir refuses a junction, `rm` with `/`; elsewhere `rm`.
-fn remove_command(link: &str, dir: bool, git_bash: bool) -> String {
-    let (remove, link) = match (cfg!(windows), git_bash, dir) {
-        (true, false, true) => ("rmdir", link.replace('/', "\\")),
-        (true, false, false) => ("del", link.replace('/', "\\")),
-        (true, true, _) => ("rm", link.replace('\\', "/")),
-        (false, ..) => ("rm", link.to_string()),
-    };
-    format!("{remove} {}", crate::cli::shell_word(&link))
+/// The command that removes the link `link`.
+fn remove_command(link: &str) -> String {
+    format!("rm {}", crate::cli::shell_word(link))
 }
 
 /// Where the link `at` points, absolute: a relative target (`ln -s ../shared lib`) is relative to
@@ -221,111 +205,8 @@ pub fn written_prefix<'a>(path: &'a str, at: &Path) -> std::borrow::Cow<'a, str>
 pub fn is_link_loop(e: &std::io::Error) -> bool {
     #[cfg(unix)]
     return e.raw_os_error() == Some(libc::ELOOP);
-    #[cfg(windows)]
-    return e.raw_os_error() == Some(1921);
 }
 
-/// What WSL made that Windows can't use as a file, by its reparse tag (DOCS 3.10, 3.11): a Linux
-/// symlink (`IO_REPARSE_TAG_LX_SYMLINK`), which Windows can't follow, or a pipe, a socket or a
-/// device (`LX_FIFO`, `AF_UNIX`, `LX_CHR`, `LX_BLK`), which Windows takes for a file: a read of a
-/// pipe through \\wsl.localhost waits 10 s and leaves a thread of WSL's file server waiting for a
-/// writer, and one of a `/dev/zero` node never ends.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum WslFile {
-    Link,
-    Special,
-}
-
-/// The `WslFile` a reparse tag names.
-pub fn wsl_tag(tag: u32) -> Option<WslFile> {
-    match tag {
-        0xA000_001D => Some(WslFile::Link),
-        // AF_UNIX, LX_FIFO, LX_CHR, LX_BLK.
-        0x8000_0023..=0x8000_0026 => Some(WslFile::Special),
-        _ => None,
-    }
-}
-
-/// Windows: the `WslFile` that `path` names itself (a link isn't followed). `None` elsewhere.
-pub fn wsl_file(path: &Path) -> Option<WslFile> {
-    reparse_tag(path).and_then(wsl_tag)
-}
-
-/// Windows: the reparse tag of `path` itself: its attributes, then, for a reparse point only, its
-/// tag (`FileAttributeTagInfo`), so another file costs one call and nothing is opened for
-/// reading; a link WSL made on a drive, which Windows may not even open
-/// (`ERROR_CANT_ACCESS_FILE`), has it in its folder's listing (`listed_tag`). `None` elsewhere.
-fn reparse_tag(path: &Path) -> Option<u32> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use std::os::windows::fs::OpenOptionsExt;
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FileAttributeTagInfo, GetFileAttributesW, GetFileInformationByHandleEx, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, INVALID_FILE_ATTRIBUTES,
-        };
-        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-        if wide.is_empty() || wide.contains(&0) {
-            return None;
-        }
-        wide.push(0);
-        // SAFETY: a NUL-terminated path.
-        let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
-        if attrs == INVALID_FILE_ATTRIBUTES || attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
-            return None;
-        }
-        let f = match std::fs::OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).open(path) {
-            Ok(f) => f,
-            Err(e) if e.raw_os_error() == Some(1920) => return listed_tag(&wide),
-            Err(_) => return None,
-        };
-        // SAFETY: a zeroed struct of the size given, for a handle that `f` keeps open during the
-        // call.
-        let mut info: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
-        let size = std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32;
-        if unsafe { GetFileInformationByHandleEx(f.as_raw_handle(), FileAttributeTagInfo, (&mut info as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), size) } == 0 {
-            return None;
-        }
-        Some(info.ReparseTag)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = path;
-        None
-    }
-}
-
-/// Windows: the reparse tag that the listing of `wide`'s folder gives it (`FindFirstFileW`'s
-/// `dwReserved0`), `wide` a NUL-terminated path without wildcards.
-#[cfg(windows)]
-fn listed_tag(wide: &[u16]) -> Option<u32> {
-    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, FILE_ATTRIBUTE_REPARSE_POINT, WIN32_FIND_DATAW};
-    if wide.iter().any(|&c| c == u16::from(b'*') || c == u16::from(b'?')) {
-        return None;
-    }
-    // SAFETY: a zeroed struct that FindFirstFileW fills, for a NUL-terminated path; the handle
-    // is closed at once.
-    let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
-    let h = unsafe { FindFirstFileW(wide.as_ptr(), &mut data) };
-    if h == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
-        return None;
-    }
-    unsafe { FindClose(h) };
-    (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0).then_some(data.dwReserved0)
-}
-
-/// Whether `m`, a file's metadata, is a reparse point's (Windows' `FILE_ATTRIBUTE_REPARSE_POINT`),
-/// as WSL's pipes and devices are: only such a file needs `wsl_file`'s look.
-pub fn reparse_point(m: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    return std::os::windows::fs::MetadataExt::file_attributes(m) & 0x400 != 0;
-    #[cfg(not(windows))]
-    {
-        let _ = m;
-        false
-    }
-}
 
 /// The first link on the way to `path`, or `path` itself, that leads nowhere or in a loop: each
 /// part is looked at with `symlink_metadata`, then a link followed with `metadata` (DOCS 3.10).
@@ -339,38 +220,21 @@ pub fn link_problem(path: &Path) -> Option<LinkProblem> {
         }
         let kind = match std::fs::symlink_metadata(&at) {
             Ok(m) => m.file_type(),
-            // A link WSL made on a drive, which Windows may not even look at (1920).
-            Err(_) if wsl_file(&at) == Some(WslFile::Link) => return Some(LinkProblem { at, target: None, looped: false, dir: false, linux: true }),
             Err(_) => return None,
         };
         if !kind.is_symlink() {
             continue;
         }
-        #[cfg(windows)]
-        let dir = std::os::windows::fs::FileTypeExt::is_symlink_dir(&kind);
-        #[cfg(unix)]
-        let dir = false;
         match std::fs::metadata(&at) {
             Ok(_) => {}
-            // A Linux symlink seen through \\wsl.localhost (or made by WSL on a Windows drive),
-            // which Windows can't follow wherever it points: never one that leads nowhere.
-            Err(_) if wsl_file(&at) == Some(WslFile::Link) => return Some(LinkProblem { at, target: None, looped: false, dir, linux: true }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Some(LinkProblem { target: std::fs::read_link(&at).ok().map(|to| link_target(&at, &to)), at, looped: false, dir, linux: false });
+                return Some(LinkProblem { target: std::fs::read_link(&at).ok().map(|to| link_target(&at, &to)), at, looped: false });
             }
-            Err(e) if is_link_loop(&e) => return Some(LinkProblem { at, target: None, looped: true, dir, linux: false }),
+            Err(e) if is_link_loop(&e) => return Some(LinkProblem { at, target: None, looped: true }),
             Err(_) => return None,
         }
     }
     None
-}
-
-/// What to say of `link`, a Linux symlink (`WslFile::Link`) that another program (Windows' Node,
-/// for a package in node_modules) couldn't follow: `'…\node_modules\pkg' is a Linux (WSL)
-/// symlink, which Windows can't follow: use the path it points to (…), or run V2 inside WSL`.
-pub fn wsl_link_line(link: &Path) -> String {
-    let problem = LinkProblem { target: None, at: link.to_path_buf(), looped: false, dir: false, linux: true };
-    shown_path(&format!("{}: {}", problem.problem(&format!("'{}'", link.display())), problem.fix("")))
 }
 
 /// A file builtin's failure on a path through a link that leads nowhere or in a loop (5.10):
@@ -387,28 +251,18 @@ pub fn link_error(verb: &str, path: &str) -> Option<crate::runtime::error::Error
 }
 
 fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, ImportFailure> {
-    // `\\wsl.localhost` (or `\\wsl$`) with no distribution's name: a server without a share, which
-    // `Path` reads as a folder at the top of this drive, so it is looked at as written, with the
-    // error Windows gives for it (ERROR_BAD_PATHNAME) (DOCS 3.10).
-    if let Some(why) = crate::runtime::builtins::wsl_root(spec, &std::io::Error::from_raw_os_error(161)) {
-        return Err((format!("cannot import '{spec}': {why}"), None));
-    }
     let p = Path::new(spec);
     if matches!(p.components().next(), Some(std::path::Component::Prefix(_))) && !p.has_root() {
         return Err((format!("cannot find module '{spec}' (a drive-relative path: write it relative to the file, or absolute)"), None));
     }
     let target = resolve(sm, importer, spec);
-    // Windows: `./util.v2.` would load util.v2, as Windows drops the dot (5.10).
-    if let Some(refused) = dotted_import(&target, spec) {
-        return Err(refused);
-    }
     let found = match crate::syntax::span::canonicalize(&target) {
         Ok(found) => crate::syntax::span::strip_verbatim(&found),
         // There, but it can't be followed: a link to a file that isn't there, a link in a loop
         // (ELOOP, Windows' 1921), or the OS's reason, as for FILE (19.1).
         // A link to an anonymous pipe (/dev/stdin from a pipe, /proc/self/fd/0, <(…)) is there
         // to the OS, which follows /proc's links, though canonicalize can't name its target.
-        Err(e) if std::fs::symlink_metadata(&target).is_ok() || wsl_file(&target) == Some(WslFile::Link) => {
+        Err(e) if std::fs::symlink_metadata(&target).is_ok() => {
             if std::fs::metadata(&target).is_ok_and(|m| !m.is_dir() && !m.is_file()) {
                 return Err((format!("cannot import '{spec}': it is a pipe or a device, not a file"), None));
             }
@@ -421,10 +275,6 @@ fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, I
             return Err((message, None));
         }
         Err(e) => {
-            // \\wsl.localhost\NAME\… with no such WSL distribution (DOCS 3.10).
-            if let Some(why) = crate::runtime::builtins::wsl_root(&target.to_string_lossy(), &e) {
-                return Err((format!("cannot import '{spec}': {why}"), None));
-            }
             // A link on the way that leads nowhere or in a loop, a junction too (DOCS 3.10).
             if let Some(link) = link_problem(&target) {
                 let at = shown(&link.at);
@@ -444,8 +294,8 @@ fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, I
         }
     };
     // A pipe or a device (a FIFO, a link to /dev/zero) would never end being read; the entry
-    // FILE is refused the same way (19.1). So is one WSL made, which Windows takes for a file.
-    if std::fs::metadata(&found).is_ok_and(|m| (!m.is_dir() && !m.is_file()) || (reparse_point(&m) && wsl_file(&found) == Some(WslFile::Special))) {
+    // FILE is refused the same way (19.1).
+    if std::fs::metadata(&found).is_ok_and(|m| !m.is_dir() && !m.is_file()) {
         return Err((format!("cannot import '{spec}': it is a pipe or a device, not a file"), None));
     }
     // A folder: one of its .v2 files is what to write (Windows would say "Access is denied").
@@ -542,7 +392,7 @@ pub fn composed_v2(written: &str, name: &str) -> String {
 /// `.` parts after them, whose last name a hint changes: `hello/` and `hello/.` are `hello`, so
 /// its `.v2` is `hello.v2`, not `hello/.v2`.
 pub fn trim_separators(written: &str) -> &str {
-    let sep = |c: char| c == '/' || (cfg!(windows) && c == '\\');
+    let sep = |c: char| c == '/';
     let mut w = written.trim_end_matches(sep);
     while let Some(before) = w.strip_suffix('.').filter(|b| b.ends_with(sep)) {
         w = before.trim_end_matches(sep);
@@ -557,11 +407,6 @@ pub fn trim_separators(written: &str) -> &str {
 /// name in another Unicode form (`unicode_twin`): PATH's, PATH`.v2`'s when PATH doesn't end in
 /// `.v2` (with the import that works then), or a missing folder's on the way (`folder_twin`).
 fn nearby_module(target: &Path, spec: &str) -> (String, Option<String>) {
-    // Windows: `./q?.v2` for a Linux `q?.v2` that WSL made, `q\u{f03f}.v2` to Windows: the import
-    // that reaches it, and what its stand-in is.
-    if let Some(written) = with_stand_ins(spec).filter(|_| stand_in_twin(&target.to_string_lossy()).is_some()) {
-        return (format!(" — did you mean '{written}'?"), stand_in_note(&written));
-    }
     let (Some(folder), Some(name)) = (target.parent(), target.file_name().and_then(|n| n.to_str())) else { return (String::new(), None) };
     let with_v2 = || unicode_twin(folder, &format!("{name}.v2")).map(|t| format!("{t}, and import '{}'", composed_v2(spec, name)));
     let twin = unicode_twin(folder, name).or_else(|| if spec.ends_with(".v2") { None } else { with_v2() });
@@ -596,106 +441,14 @@ fn nearby_module(target: &Path, spec: &str) -> (String, Option<String>) {
         Some(i) => format!("{}{found}", &spec[..=i]),
         None => found.to_string(),
     };
-    let case = if found.to_lowercase() == name.to_lowercase() {
-        if cfg!(target_os = "linux") { " (Linux matches the case of file names)" } else { " (this file system matches the case of file names)" }
-    } else {
-        ""
-    };
-    (format!(" — did you mean '{written}'?{case}"), stand_in_note(found))
+    let case = if found.to_lowercase() == name.to_lowercase() { " (Linux matches the case of file names)" } else { "" };
+    (format!(" — did you mean '{written}'?{case}"), None)
 }
 
 /// `fs::canonicalize` (`span::canonicalize`) without the `\\?\` prefix, or `None` when the file
 /// is missing.
 pub fn canonical(path: &Path) -> Option<PathBuf> {
     crate::syntax::span::canonicalize(path).ok().map(|p| crate::syntax::span::strip_verbatim(&p))
-}
-
-/// Windows: an import whose path has a part that ends in a dot or a space, which Windows drops
-/// (`./util.v2.` would load util.v2), refused as the file builtins refuse it (5.10, 6.4): the
-/// `\\?\` way to a file of that name when it is there (WSL and Macs make them; one whose own name
-/// ends so isn't a `.v2` file), else the name Windows would read when that is there.
-fn dotted_import(target: &Path, spec: &str) -> Option<ImportFailure> {
-    let (why, there) = crate::runtime::builtins::dotted_name(target.to_str()?)?;
-    let message = format!("cannot import '{spec}': {why}");
-    let last = target.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(['.', ' ']));
-    Some(match there {
-        Some(_) if last => (message, Some("one of that name is there (WSL and Macs can make one), but a module's name ends in .v2: rename it".to_string())),
-        Some(v) => {
-            let mut q = String::new();
-            crate::runtime::value::quoted(&v, &mut q);
-            let stem = target.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-            let plain = stem.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') && stem.chars().all(|c| c.is_alphanumeric() || c == '_');
-            let alias = if plain { stem } else { "m" };
-            (message, Some(format!(r"one of that name is there (WSL and Macs can make one): reach it by its full path with \\?\ in front, as in import {q} as {alias}")))
-        }
-        // `./util.v2.` for util.v2: the import without the dots and spaces.
-        None if std::fs::metadata(target).is_ok() => (format!("{message} — did you mean '{}'?", without_dots(spec)), None),
-        None => (message, None),
-    })
-}
-
-/// `path` as written with the dots and spaces at the end of each part (not `.` or `..`) taken
-/// off, as Windows reads it: `./lib./util.v2.` is `./lib/util.v2` (5.10, 6.4, 19.1).
-pub fn without_dots(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    let mut at = 0;
-    for part in path.split(['/', '\\']) {
-        out.push_str(if matches!(part, "." | "..") { part } else { part.trim_end_matches(['.', ' ']) });
-        at += part.len();
-        // The separator after it, as written.
-        if let Some(sep) = path[at..].chars().next() {
-            out.push(sep);
-            at += sep.len_utf8();
-        }
-    }
-    out
-}
-
-/// Windows: the part of `path` after its root, where a name can't hold `:`: after `X:`, after the
-/// `\\server\share` of a UNC path (with either slash), or all of a relative path; `None` for a
-/// `\\?\` or `\\.\` path (`//?/`, `//./` too), which is taken as written (5.10).
-pub fn after_root(path: &str) -> Option<&str> {
-    let b = path.as_bytes();
-    let sep = |i: usize| matches!(b.get(i), Some(b'/' | b'\\'));
-    if sep(0) && sep(1) {
-        if matches!(b.get(2), Some(b'?' | b'.')) && (sep(3) || b.len() == 3) {
-            return None;
-        }
-        let mut parts = path[2..].splitn(3, ['/', '\\']);
-        let (_server, _share) = (parts.next(), parts.next());
-        return Some(parts.next().unwrap_or_default());
-    }
-    Some(if b.get(1) == Some(&b':') { &path[2..] } else { path })
-}
-
-/// The characters a Windows name can't hold whose WSL stand-ins (`span::is_stand_in`) Windows
-/// shows for a Linux name that has them; `/` and `\` are separators, and control characters are
-/// the escapes' hint's (5.10).
-pub const HELD: [char; 7] = [':', '*', '?', '"', '<', '>', '|'];
-
-/// `path` with each of `HELD` in its parts after the root (`after_root`) as WSL's stand-in
-/// (`mod:x.v2` as `mod\u{f03a}x.v2`); `None` when it has none.
-pub fn with_stand_ins(path: &str) -> Option<String> {
-    let rest = after_root(path).filter(|r| r.contains(HELD))?;
-    let root = &path[..path.len() - rest.len()];
-    Some(root.chars().chain(rest.chars().map(|c| if HELD.contains(&c) { char::from_u32(0xF000 + c as u32).unwrap_or(c) } else { c })).collect())
-}
-
-/// Windows: `with_stand_ins(path)` when something is there by that name: a Linux name WSL made,
-/// which Windows reaches only so (5.10, 6.4, 19.1).
-pub fn stand_in_twin(path: &str) -> Option<String> {
-    with_stand_ins(path).filter(|twin| cfg!(windows) && std::fs::symlink_metadata(twin).is_ok())
-}
-
-/// Windows: for a name or path that holds a WSL stand-in, which a did-you-mean or a listing
-/// offers (`q\u{f03f}.v2`, as Windows shows a Linux `q?.v2`): `\u{f03f} is how Windows shows the
-/// '?' of the Linux name 'q?.v2': rename it in WSL` (the part that holds it; 6.4, 19.1, 5.10).
-pub fn stand_in_note(text: &str) -> Option<String> {
-    let part = text.split(['/', '\\']).find(|p| cfg!(windows) && p.chars().any(is_stand_in))?;
-    let real = |c: char| if is_stand_in(c) { char::from_u32(c as u32 - 0xF000).unwrap_or(c) } else { c };
-    let c = part.chars().find(|&c| is_stand_in(c))?;
-    let linux: String = part.chars().map(real).collect();
-    Some(format!("{} is how Windows shows the '{}' of the Linux name '{}': rename it in WSL", shown_path(&c.to_string()), shown_path(&real(c).to_string()), shown_path(&linux)))
 }
 
 /// 6.1 step 2: every file the `import` literals of `program` name, depth-first in source order.
@@ -902,53 +655,12 @@ mod tests {
             note("../lib/X.v2", "lib/x.v2").as_deref(),
             Some("note: '../lib/X.v2' is spelled '../lib/x.v2' on disk: a case-sensitive file system, as Linux's, won't find it")
         );
-        if cfg!(windows) {
-            assert_eq!(
-                note(r".\Lib\x.v2", "lib/x.v2").as_deref(),
-                Some(r"note: '.\Lib\x.v2' is spelled '.\lib\x.v2' on disk: a case-sensitive file system, as Linux's, won't find it")
-            );
-            // An 8.3 short name is another name, not a case problem.
-            assert_eq!(note("./REALDI~1/x.v2", "RealDirectory/x.v2"), None);
-        }
         assert_eq!(note("./real/counter.v2", "real/counter.v2"), None);
         assert_eq!(note("./other.v2", "real.v2"), None);
     }
 
-    #[test]
-    fn the_parts_after_a_root_and_wsls_stand_ins_for_them() {
-        // INTERNALS 5.10, 6.4 (round 21): a ':' after a share's \\server\share is a stream, as
-        // after a drive, with either slash; WSL shows a Linux name's ':' as U+F03A.
-        assert_eq!(after_root(r"\\srv\share\a:b.txt"), Some("a:b.txt"));
-        assert_eq!(after_root("//srv/share/dir/a:b.txt"), Some("dir/a:b.txt"));
-        assert_eq!(after_root(r"\\wsl$\Ubuntu/root\x:y"), Some(r"root\x:y"));
-        assert_eq!(after_root(r"\\srv"), Some(""));
-        assert_eq!(after_root("C:x:y"), Some("x:y"));
-        assert_eq!(after_root("notes 12:30.txt"), Some("notes 12:30.txt"));
-        for written in [r"\\?\C:\a:b", r"\\.\pipe\x", "//?/C:/a", "//./C:/a"] {
-            assert_eq!(after_root(written), None, "{written}");
-        }
-        assert_eq!(with_stand_ins(r"\\wsl.localhost\d\root\q?.v2").as_deref(), Some("\\\\wsl.localhost\\d\\root\\q\u{f03f}.v2"));
-        assert_eq!(with_stand_ins("case/mod:x|y.v2").as_deref(), Some("case/mod\u{f03a}x\u{f07c}y.v2"));
-        assert_eq!(with_stand_ins("C:/plain.v2"), None);
-        assert_eq!(without_dots("./lib./util.v2. "), "./lib/util.v2");
-        assert_eq!(without_dots(r"..\a. \b"), r"..\a\b");
-        let note = stand_in_note("case/q\u{f03f}.v2");
-        let want = cfg!(windows).then(|| r"\u{f03f} is how Windows shows the '?' of the Linux name 'q?.v2': rename it in WSL".to_string());
-        assert_eq!(note, want);
-        assert_eq!(stand_in_note("case/plain.v2"), None);
-        // The review of round 21: a Nerd Font icon of U+F000 to U+F0FF is no stand-in of WSL's.
-        assert_eq!(stand_in_note("\u{f023}lock.v2"), None);
-        let tab = cfg!(windows).then(|| r"\u{f009} is how Windows shows the '\t' of the Linux name 'a\tb.v2': rename it in WSL".to_string());
-        assert_eq!(stand_in_note("a\u{f009}b.v2"), tab);
-    }
-
     /// A link to a folder: a junction on Windows (which needs no administrator), else a symlink.
     pub(crate) fn dir_link(link: &Path, target: &Path) {
-        #[cfg(windows)]
-        {
-            let ok = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(link).arg(target).stdout(std::process::Stdio::null()).status().unwrap().success();
-            assert!(ok, "mklink /J {}", link.display());
-        }
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, link).unwrap();
     }
@@ -969,7 +681,7 @@ mod tests {
         assert_eq!(broken.at, d.join("broken"));
         assert_eq!(broken.problem("'broken'"), format!("'broken' is a link to {}, which isn't there", d.join("gone").display()));
         // The link as given, in the command the shell needs (`remove_command`).
-        let remove = remove_command("broken", true, std::env::var_os("MSYSTEM").is_some());
+        let remove = remove_command("broken");
         assert_eq!(broken.fix("broken"), format!("remove the link ({remove}), or make {}", d.join("gone").display()));
         let looped = link_problem(&d.join("loop1").join("x").join("y.v2")).expect("the loop");
         assert_eq!((looped.at.clone(), looped.problem("it")), (d.join("loop1"), "it is a link in a loop".to_string()));
@@ -981,66 +693,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    #[test]
-    fn the_command_that_removes_a_link_suits_the_shell() {
-        // 19.1, 5.10 (round 19): cmd takes `sub/broken` for a switch ("Invalid switch"), Git
-        // Bash's bash drops a `\` and its rmdir refuses a junction, where rm removes it.
-        if cfg!(windows) {
-            assert_eq!(remove_command("sub/broken", true, false), r"rmdir sub\broken");
-            assert_eq!(remove_command("./sub/link.v2", false, false), r"del .\sub\link.v2");
-            assert_eq!(remove_command(r"sub\broken", true, true), "rm sub/broken");
-            assert_eq!(remove_command(r"C:\My Files\broken", true, false), r#"rmdir "C:\My Files\broken""#);
-            assert_eq!(remove_command(r"C:\My Files\broken", false, true), r#"rm "C:/My Files/broken""#);
-        } else {
-            for git_bash in [false, true] {
-                assert_eq!(remove_command("sub/broken", false, git_bash), "rm sub/broken");
-            }
-        }
-    }
-
-    #[test]
-    fn wsls_reparse_tags_name_its_links_and_special_files() {
-        // DOCS 3.10, 3.11 (round 21): what Windows shows of WSL's files on \\wsl.localhost.
-        assert_eq!(wsl_tag(0xA000_001D), Some(WslFile::Link));
-        for special in [0x8000_0023, 0x8000_0024, 0x8000_0025, 0x8000_0026] {
-            assert_eq!(wsl_tag(special), Some(WslFile::Special), "{special:x}");
-        }
-        // Windows' own symlinks and junctions (mount points), and no tag, are none of WSL's.
-        for other in [0xA000_000C, 0xA000_0003, 0x8000_0027, 0] {
-            assert_eq!(wsl_tag(other), None, "{other:x}");
-        }
-        // A plain file is no reparse point, so FILE and an import don't look further (the review).
-        let f = std::env::temp_dir().join(format!("v2-plain-{}.v2", std::process::id()));
-        std::fs::write(&f, "").unwrap();
-        assert!(!reparse_point(&std::fs::metadata(&f).unwrap()) && wsl_file(&f).is_none());
-        let _ = std::fs::remove_file(&f);
-    }
-
-    #[test]
-    fn an_import_of_a_bare_wsl_server_says_to_name_a_distribution() {
-        // DOCS 3.10 (the second review of round 21): `Path` takes `\\wsl.localhost` without a share
-        // for a folder at the top of this drive, so the import looked for C:\wsl.localhost.
-        let mut sm = SourceMap::new();
-        let main = sm.add(std::env::temp_dir().join("main.v2"), "main.v2".into(), "");
-        for (spec, server) in [(r"\\wsl.localhost", "wsl.localhost"), (r"\\wsl.localhost\", "wsl.localhost"), ("//wsl.localhost/", "wsl.localhost"), (r"\\wsl$", "wsl$")] {
-            let got = locate(&sm, main, spec).err().map(|(m, _)| m);
-            if cfg!(windows) {
-                let want = format!(r"cannot import '{spec}': \\{server} needs a WSL distribution's name after it, as in \\{server}\Ubuntu: wsl --list --quiet shows them");
-                assert_eq!(got.as_deref(), Some(want.as_str()));
-            } else {
-                assert!(got.is_some_and(|m| !m.contains("WSL")), "{spec}: a Linux path");
-            }
-        }
-    }
-
-    #[test]
-    fn a_linux_symlink_is_named_as_one() {
-        // DOCS 3.10 (round 21): Windows can't follow it wherever it points, so it is never a link
-        // to something that isn't there, and the fix is never its removal.
-        let lx = LinkProblem { at: PathBuf::from("links/rel.v2"), target: None, looped: false, dir: true, linux: true };
-        assert_eq!(lx.problem("'links/rel.v2'"), "'links/rel.v2' is a Linux (WSL) symlink, which Windows can't follow");
-        assert_eq!(lx.fix("links/rel.v2"), "use the path it points to (ls -l in WSL shows it), or run V2 inside WSL");
-    }
 
     #[test]
     fn a_relative_link_target_is_from_the_links_folder() {
@@ -1050,12 +702,6 @@ mod tests {
         assert_eq!(link_target(&base.join("sub").join("broken"), Path::new("../gone")), absolute_clean(&base.join("gone")));
         assert_eq!(link_target(&base.join("sub").join("broken"), Path::new("gone")), absolute_clean(&base.join("sub").join("gone")));
         assert_eq!(link_target(&base.join("broken"), &base.join("abs")), base.join("abs"));
-        #[cfg(windows)]
-        {
-            assert_eq!(link_target(&base.join("broken"), Path::new(r"\\?\C:\gone")), PathBuf::from(r"C:\gone"));
-            let volume = Path::new(r"\\?\Volume{00000000-0000-0000-0000-000000000000}\gone");
-            assert_eq!(link_target(&base.join("broken"), volume), volume.to_path_buf());
-        }
         #[cfg(unix)]
         {
             // A real one: its folder as it really is.

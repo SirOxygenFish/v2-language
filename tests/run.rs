@@ -108,15 +108,9 @@ fn normalize_bytes(b: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Whether a `platform:` name covers the platform the tests run on (`unix` is Linux and macOS).
+/// Whether a `platform:` name covers the platform the tests run on: V2 runs on Linux only.
 fn on_platform(name: &str) -> bool {
-    match name {
-        "windows" => cfg!(windows),
-        "unix" => cfg!(unix),
-        "linux" => cfg!(target_os = "linux"),
-        "macos" => cfg!(target_os = "macos"),
-        _ => false,
-    }
+    matches!(name, "unix" | "linux")
 }
 
 /// A fresh, empty home directory per test (INTERNALS 22.2, isolation).
@@ -151,7 +145,7 @@ fn v2_command(home: &Path) -> Command {
 
 /// `v2_command`'s environment for another program: a built test (`V2_TEST_BUILD`, 23.4).
 fn program_command(program: &Path, home: &Path) -> Command {
-    let real_home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+    let real_home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
     let rustup = std::env::var_os("RUSTUP_HOME").map(PathBuf::from).unwrap_or(real_home.join(".rustup"));
@@ -201,14 +195,14 @@ fn program_command(program: &Path, home: &Path) -> Command {
 /// Ubuntu name them so), then `lua`, on PATH.
 fn lua_program() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    let names: &[&str] = if cfg!(windows) { &["lua5.5.exe", "lua5.4.exe", "lua.exe"] } else { &["lua5.5", "lua5.4", "lua"] };
+    let names: &[&str] = &["lua5.5", "lua5.4", "lua"];
     names.iter().find_map(|n| std::env::split_paths(&path).map(|d| d.join(n)).find(|p| p.is_file()))
 }
 
 /// A Cargo example, which `cargo test` builds next to the binary (22.3).
 fn example(name: &str) -> PathBuf {
     let dir = Path::new(BIN).parent().expect("the binary's folder").join("examples");
-    dir.join(if cfg!(windows) { format!("{name}.exe") } else { name.to_string() })
+    dir.join(name)
 }
 
 /// `examples/fake_adapter.rs` (22.3).
@@ -730,9 +724,7 @@ fn a_closed_stdout_stops_the_run_quietly() {
     }
     // A run engine's block writes V2's stdout itself, so it dies of SIGPIPE, and V2 stops as for
     // its own print (17.3), not with an EngineExitError (the review of Phase 3).
-    if cfg!(unix) {
-        programs.push(("shloop.v2", "define_engine(\"sh\", kind: \"run\", command: [\"sh\", \"{file}\"])\n@sh {\n    i=0\n    while true; do echo $i; i=$((i+1)); done\n}\nprint(\"not reached\")\n"));
-    }
+    programs.push(("shloop.v2", "define_engine(\"sh\", kind: \"run\", command: [\"sh\", \"{file}\"])\n@sh {\n    i=0\n    while true; do echo $i; i=$((i+1)); done\n}\nprint(\"not reached\")\n"));
     for (name, src) in programs {
         let home = TempHome::new();
         std::fs::write(home.0.join(name), src).unwrap();
@@ -797,9 +789,7 @@ fn a_closed_stderr_stops_the_run_quietly() {
         programs.push(("pyerrloop.v2", "@py {\n    import sys\n    i = 0\n    while True:\n        print(i, file=sys.stderr)\n        i += 1\n}\n"));
     }
     // A run engine's stderr, which V2 copies through (17.3).
-    if cfg!(unix) {
-        programs.push(("sherrloop.v2", "define_engine(\"sh\", kind: \"run\", command: [\"sh\", \"{file}\"])\n@sh {\n    i=0\n    while true; do echo $i >&2; i=$((i+1)); done\n}\nprint(\"not reached\")\n"));
-    }
+    programs.push(("sherrloop.v2", "define_engine(\"sh\", kind: \"run\", command: [\"sh\", \"{file}\"])\n@sh {\n    i=0\n    while true; do echo $i >&2; i=$((i+1)); done\n}\nprint(\"not reached\")\n"));
     for (name, src) in programs {
         let home = TempHome::new();
         std::fs::write(home.0.join(name), src).unwrap();
@@ -834,7 +824,7 @@ fn colorama_passes_a_blocks_escape_codes_through_on_windows() {
     let mut cmd = v2_command(&home.0);
     cmd.arg("main.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(60)).unwrap();
-    let want = if cfg!(windows) { "False\n" } else { "True\n" };
+    let want = "True\n";
     assert_eq!((out.status.code(), normalize(&String::from_utf8_lossy(&out.stdout)).as_str()), (Some(0), want), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
@@ -913,7 +903,7 @@ fn a_url_in_a_string_gets_no_comment_hint() {
 #[test]
 fn an_npm_tool_not_on_path_says_to_run_it_with_npx() {
     // prettier installed for the project lives in node_modules/.bin, which PATH doesn't name.
-    let tool = if cfg!(windows) { "node_modules/.bin/v2-test-tool.cmd" } else { "node_modules/.bin/v2-test-tool" };
+    let tool = "node_modules/.bin/v2-test-tool";
     let (code, _, stderr, _home) = run_with_files(&[(tool, ""), ("t.v2", "exec([\"v2-test-tool\", \".\"])
 ")], &["t.v2"]);
     assert_eq!(code, Some(1), "{stderr}");
@@ -1223,23 +1213,12 @@ fn import_messages_show_paths_per_2_1() {
     assert!(std::path::Path::new(shown).is_absolute() && !shown.contains(".."), "{stdout}");
 }
 
-#[cfg(windows)]
-#[test]
-fn a_drive_relative_import_is_an_import_error() {
-    let src = "try { import \"C:m.v2\" as m } catch (e) { print(e.message) }\n";
-    let (code, stdout, stderr) = run_in_project(&[("main.v2", src), ("m.v2", "let x = 1\n")], ".", &["main.v2"]);
-    assert_eq!(code, Some(0), "{stderr}");
-    assert_eq!(stdout, "cannot find module 'C:m.v2' (a drive-relative path: write it relative to the file, or absolute)\n");
-}
 
 #[test]
 fn a_file_name_in_another_unicode_form_says_so() {
     // INTERNALS 19.1, 6.4, 5.10 (round 20): a file named as macOS writes names (decomposed, `o`
     // plus U+0308 for `ö`), asked for as a keyboard types it. macOS's file system finds one by the
     // other, so there they simply work.
-    if cfg!(target_os = "macos") {
-        return;
-    }
     let (typed, nfd, csv) = ("gr\u{f6}\u{df}e.v2", "gro\u{308}\u{df}e.v2", "daten_u\u{308}.csv");
     let note = |n: &str| format!("there is a '{n}' whose name looks the same but is written in decomposed Unicode (letters plus combining accents, as macOS writes names): rename it");
     let files = [(nfd, "print(\"ran\")\n"), (csv, "a,b\n"), ("imp.v2", "import \"./gr\u{f6}\u{df}e.v2\" as g\n"), ("read.v2", "print(read_file(\"daten_\u{fc}.csv\"))\n")];
@@ -1277,11 +1256,7 @@ fn a_missing_module_names_the_file_it_probably_meant() {
     let (code, stdout, stderr, home) = run_with_files(&files, &["main.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
     // Windows' and macOS's file systems find Util.v2 by util.v2, with 6.4's note.
-    let case = if cfg!(target_os = "linux") {
-        "cannot find module './lib/util.v2' (looked for lib/util.v2) — did you mean './lib/Util.v2'? (Linux matches the case of file names)\n"
-    } else {
-        "1\n"
-    };
+    let case = "cannot find module './lib/util.v2' (looked for lib/util.v2) — did you mean './lib/Util.v2'? (Linux matches the case of file names)\n";
     assert_eq!(
         stdout,
         format!("cannot find module './lib/utl.v2' (looked for lib/utl.v2) — did you mean './lib/Util.v2'?\ncannot find module './lib/buyut.v2' (looked for lib/buyut.v2) — did you mean './lib/b\u{fc}y\u{fc}t.v2'?\n1\n{case}")
@@ -1314,9 +1289,6 @@ fn a_folder_in_another_unicode_form_says_so() {
     // INTERNALS 6.4, 5.10 (round 20's review): a folder on the way named as macOS writes names
     // (decomposed), and `import "./büyüt"` for a Mac's `büyüt.v2`, get the note: not nothing, nor
     // a make_dir hint that would make a second folder that looks the same. macOS finds them.
-    if cfg!(target_os = "macos") {
-        return;
-    }
     let (folder, folder_nfd) = ("gr\u{f6}\u{df}e", "gro\u{308}\u{df}e");
     let (file, file_nfd) = ("b\u{fc}y\u{fc}t", "bu\u{308}yu\u{308}t");
     let (data, data_nfd) = ("\u{f6}rdner", "o\u{308}rdner");
@@ -1378,14 +1350,9 @@ fn a_module_whose_v2_differs_in_case_is_named() {
     // INTERNALS 6.4 (round 20's review): `./lib/Util.V2` for lib/Util.v2, whose names without
     // `.v2` are the same, so 5.9's did-you-mean, which leaves out the name itself, can't name it.
     let files = [("main.v2", "import \"./lib/Util.V2\" as u\nprint(u.x)\n"), ("lib/Util.v2", "let x = 1\n")];
-    let (code, stdout, stderr, _home) = run_with_files(&files, &["main.v2"]);
-    if cfg!(target_os = "linux") {
-        assert_eq!(code, Some(1));
-        assert!(stderr.contains("ImportError: cannot find module './lib/Util.V2' (looked for lib/Util.V2) — did you mean './lib/Util.v2'? (Linux matches the case of file names)\n"), "{stderr}");
-    } else {
-        // Windows' and macOS's file systems find it, with 6.4's note.
-        assert_eq!((code, stdout.as_str()), (Some(0), "1\n"), "{stderr}");
-    }
+    let (code, _, stderr, _home) = run_with_files(&files, &["main.v2"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("ImportError: cannot find module './lib/Util.V2' (looked for lib/Util.V2) — did you mean './lib/Util.v2'? (Linux matches the case of file names)\n"), "{stderr}");
 }
 
 #[test]
@@ -1483,7 +1450,7 @@ print(input())
         std::fs::write(p, text).unwrap();
     }
     let work = home.0.join("work");
-    std::fs::copy(BIN, work.join(if cfg!(windows) { "prog.exe" } else { "prog" })).unwrap();
+    std::fs::copy(BIN, work.join("prog")).unwrap();
     let mut cmd = v2_command(&home.0);
     cmd.arg(home.0.join("proj/sub/main.v2")).current_dir(&work).env("V2_TEST_MARK", "mark");
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -1493,135 +1460,7 @@ print(input())
     assert_eq!(stdout, "true cwd copy\ntrue false\nab false\n[]\n0 cwd copy mark null\nsecret\n");
 }
 
-#[cfg(windows)]
-#[test]
-fn exec_refuses_paths_cmd_would_rewrite() {
-    // INTERNALS 7.5: `C:prog` is relative to drive C's own current folder, so it is never
-    // found, even in the cwd; a batch file whose path holds `%` would be expanded by cmd.exe.
-    let home = TempHome::new();
-    std::fs::copy(BIN, home.0.join("prog.exe")).unwrap();
-    std::fs::create_dir_all(home.0.join("p%OS%q")).unwrap();
-    std::fs::write(home.0.join("p%OS%q").join("x.cmd"), "@echo ran\r\n").unwrap();
-    let drive = home.0.to_string_lossy()[..2].to_string();
-    let main = format!(
-        "func show(f) {{\n    try {{\n        print(f())\n    }} catch (e) {{\n        print(e.type + \": \" + e.message)\n    }}\n}}\nshow(func() => exec([\"{drive}prog\", \"--version\"]))\nshow(func() => exec([r\".\\p%OS%q\\x.cmd\"]))\n"
-    );
-    std::fs::write(home.0.join("main.v2"), main).unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("main.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(60)).unwrap();
-    let stdout = normalize(&String::from_utf8_lossy(&out.stdout));
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(
-        stdout,
-        format!(
-            "IOError: exec: cannot start '{drive}prog': a drive-relative path: write it relative to the working directory, or absolute\n\
-             IOError: exec: cannot start '.\\p%OS%q\\x.cmd': a batch file whose path contains '%' can't be started safely: move it to a folder whose path has no %, or start the program it runs directly\n"
-        )
-    );
-}
 
-#[cfg(windows)]
-#[test]
-fn exec_arguments_reach_msys_programs_and_c_runtimes_as_given() {
-    // DOCS 3.11, INTERNALS 8.3 (round 18): Git Bash's MSYS programs (printf, sh) glob, expand
-    // braces and ~, read @file and take ' as a quote in a word they see unquoted; v2 and Python
-    // read their command line by the C runtime's rules. Each gets every argument as given. A
-    // batch file keeps Rust's quoting for cmd.exe (*.v2 and @data.json unquoted).
-    let cases = [
-        "q\"uote", "it's", "*.v2", "@data.json", "{a,b}.v2", "~", r"a\b", r#"a\\"b"#, r"trailing\", "", "two words", "a\ttab", "Čeština", "%PATH%",
-        r"\\server\share\My Docs", r"C:\some dir\", "-name", "*.json",
-    ];
-    let git = std::path::Path::new(r"C:\Program Files\Git\usr\bin");
-    let main = r#"let cases = json_parse(read_file("cases.json"))
-func same(name, argv) {
-    try {
-        let r = exec(argv + cases)
-        let got = json_parse(r.stdout)
-        print(name, got == cases ? "ok" : r.stdout.trim())
-    } catch (e) {
-        print(name, "skip", e.message)
-    }
-}
-same("v2", [args()[0], "child.v2"])
-same("python", ["python", "-c", "import sys, json; print(json.dumps(sys.argv[1:]))"])
-let git = args()[1]
-if exists(git + "/printf.exe") {
-    let want = "[" + cases.join("][") + "]"
-    let p = exec([git + "/printf.exe", "[%s]"] + cases).stdout
-    print("printf", p == want ? "ok" : p)
-    let s = exec([git + "/sh.exe", "-c", "printf '[%s]' \"$@\"", "sh"] + cases).stdout
-    print("sh", s == want ? "ok" : s)
-    let found = exec([git + "/find.exe", ".", "-maxdepth", "1", "-name", "*.v2"])
-    print(found.code, len(found.stdout.trim().lines()))
-}
-print(exec(["./show.bat"] + cases).stdout.trim())
-"#;
-    let json = serde_json::to_string(&cases).unwrap();
-    // The batch file hands its %* to v2, as npm.cmd hands it to node (said in ASCII: echo's code
-    // page isn't UTF-8), then shows each argument as it got it (%1) and as %~1 reads it.
-    let bat = format!("@echo off\r\n\"{BIN}\" same.v2 %*\r\n:next\r\nif [%1]==[] goto :eof\r\necho %1 [%~1]\r\nshift\r\ngoto next\r\n");
-    let same = "print(args() == json_parse(read_file(\"cases.json\")) ? \"same\" : json_stringify(args()))\n";
-    let files = [
-        ("main.v2", main),
-        ("child.v2", "print(json_stringify(args()))\n"),
-        ("cases.json", json.as_str()),
-        ("a.v2", ""),
-        ("b.v2", ""),
-        ("data.json", "{\"id\": 1}\n"),
-        ("show.bat", bat.as_str()),
-        ("same.v2", same),
-    ];
-    let (code, stdout, stderr, _home) = run_with_files(&files, &["main.v2", BIN, &git.to_string_lossy()]);
-    assert_eq!(code, Some(0), "{stderr}");
-    let mut lines = stdout.lines();
-    assert_eq!(lines.next(), Some("v2 ok"), "{stdout}");
-    let python = lines.next().unwrap_or_default();
-    assert!(python == "python ok" || python.starts_with("python skip"), "{stdout}");
-    if git.join("printf.exe").is_file() {
-        assert_eq!(lines.next(), Some("printf ok"), "{stdout}");
-        assert_eq!(lines.next(), Some("sh ok"), "{stdout}");
-        // find's own pattern, not the shell's: a.v2, b.v2, child.v2, main.v2 and same.v2, not
-        // "paths must precede expression".
-        assert_eq!(lines.next(), Some("0 5"), "{stdout}");
-    } else {
-        let _ = writeln!(std::io::stderr(), "SKIP the MSYS part of exec_arguments_reach_msys_programs_and_c_runtimes_as_given (no Git for Windows)");
-    }
-    // The batch file: Rust's quoting for cmd.exe. A word of letters, digits and # $ * + - . / : ?
-    // @ \ _ (or other than ASCII) goes as it is, any other in quotes with " as "", %PATH% stays
-    // unexpanded, and the backslashes before a quote or the closing one are doubled.
-    assert_eq!(lines.next(), Some("same"), "{stdout}");
-    let shown = [
-        r#""q""uote" [q""uote]"#,
-        r#""it's" [it's]"#,
-        "*.v2 [*.v2]",
-        "@data.json [@data.json]",
-        r#""{a,b}.v2" [{a,b}.v2]"#,
-        r#""~" [~]"#,
-        r"a\b [a\b]",
-        r#""a\\\\""b" [a\\\\""b]"#,
-        r#""trailing\\" [trailing\\]"#,
-        r#""" []"#,
-        r#""two words" [two words]"#,
-        "\"a\ttab\" [a\ttab]",
-        "Čeština [Čeština]",
-        r#""%PATH%" [%PATH%]"#,
-        r#""\\server\share\My Docs" [\\server\share\My Docs]"#,
-        r#""C:\some dir\\" [C:\some dir\\]"#,
-        "-name [-name]",
-        "*.json [*.json]",
-    ];
-    let got: Vec<&str> = lines.collect();
-    assert_eq!(got.len(), shown.len(), "{stdout}");
-    for (got, want) in got.iter().zip(shown) {
-        // echo writes in the console's code page, which may have no Č: one character for each.
-        if want.is_ascii() {
-            assert_eq!(*got, want, "{stdout}");
-        } else {
-            assert_eq!(got.chars().count(), want.chars().count(), "{stdout}");
-        }
-    }
-}
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -1800,11 +1639,7 @@ fn an_embeddable_python_and_a_long_pythonpath_in_doctor_and_a_crash() {
     // venv is named. A fake Python that answers --version and doctor's -c check, and exits 1 as
     // a worker: no real Python needed.
     let home = TempHome::new();
-    let (name, script) = if cfg!(windows) {
-        ("python.bat", "@echo off\r\nif \"%~1\"==\"--version\" (\r\n  echo Python 3.13.9\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"-c\" exit /b 0\r\nexit /b 1\r\n")
-    } else {
-        ("python3", "#!/bin/sh\ncase \"$1\" in\n  --version) echo 'Python 3.13.9' ;;\n  -c) ;;\n  *) exit 1 ;;\nesac\n")
-    };
+    let (name, script) = ("python3", "#!/bin/sh\ncase \"$1\" in\n  --version) echo 'Python 3.13.9' ;;\n  -c) ;;\n  *) exit 1 ;;\nesac\n");
     let program = |folder: &str| {
         let p = home.0.join(folder).join(name);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -1818,7 +1653,7 @@ fn an_embeddable_python_and_a_long_pythonpath_in_doctor_and_a_crash() {
     std::fs::write(home.0.join("start.v2"), "@py { 1 }\n").unwrap();
     std::fs::write(home.0.join("v2.toml"), "[python]\nvenv = \".venv\"\n").unwrap();
     // A venv this system could use (round 22 review, 3): its python and pyvenv.cfg.
-    let venv_python = home.0.join(".venv").join(if cfg!(windows) { "Scripts\\python.exe" } else { "bin/python" });
+    let venv_python = home.0.join(".venv").join("bin/python");
     std::fs::create_dir_all(venv_python.parent().unwrap()).unwrap();
     std::fs::write(&venv_python, "").unwrap();
     std::fs::write(home.0.join(".venv").join("pyvenv.cfg"), "home = x\nversion = 3.12.3\n").unwrap();
@@ -1830,7 +1665,7 @@ fn an_embeddable_python_and_a_long_pythonpath_in_doctor_and_a_crash() {
         let pairs: Vec<(&str, &std::ffi::OsStr)> = env.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
         run_in_home(&home.0, args, &pairs)
     };
-    let unset = if cfg!(windows) { "Remove-Item Env:V2_ENGINE_PY" } else { "unset V2_ENGINE_PY" };
+    let unset = "unset V2_ENGINE_PY";
     let unused = format!(".venv' (v2.toml) isn't used: to use it, {unset}\n");
     let (code, stdout, _) = run(&full, &["doctor"]);
     assert_eq!((code, doctor_rows(&stdout)["py"][0].as_str()), (Some(0), "ok"), "{stdout}");
@@ -2118,7 +1953,7 @@ fn a_js_crash_after_startup_names_node_options() {
     }
     let during = "print(@js { 1 })\ntry {\n    @js { process.kill(process.pid, \"SIGKILL\") }\n} catch (e) {\n    print(e.type, e.message)\n}\n";
     // The worker's event loop waits while it is idle: the run kills it.
-    let kill = if cfg!(windows) { "[\"taskkill\", \"/F\", \"/PID\", str(pid)]" } else { "[\"kill\", \"-9\", str(pid)]" };
+    let kill = "[\"kill\", \"-9\", str(pid)]";
     let idle = format!("let pid = @js {{ process.pid }}\nlet r = exec({kill})\nsleep(1)\ntry {{\n    @js {{ 2 }}\n}} catch (e) {{\n    print(e.type, e.message)\n}}\n");
     let fix = "; NODE_OPTIONS is set (--max-old-space-size=4096), which it reads as it starts: unset it or fix it\n";
     let files = [("during.v2", during), ("idle.v2", idle.as_str())];
@@ -2214,141 +2049,9 @@ fn a_python_module_linked_into_another_folder_is_the_module_python_has() {
     assert_eq!((code, stdout.as_str()), (Some(0), "real helper\nreal helper\n"), "{stderr}");
 }
 
-#[cfg(windows)]
-#[test]
-fn exec_output_in_the_console_code_page_is_decoded() {
-    // INTERNALS 5.10: on Windows, a child's output that isn't UTF-8 is in the console's code page,
-    // the OEM one when there is no console (as here: v2 starts detached), not U+FFFD.
-    use std::os::windows::process::CommandExt;
-    if !needs("py", "exec_output_in_the_console_code_page_is_decoded") {
-        return;
-    }
-    let python = block_python();
-    let home = TempHome::new();
-    let src = "let r = exec([args()[0], \"-c\", \"import sys; sys.stdout.buffer.write(bytes([0x9a]))\"])\nprint(len(r.stdout), r.stdout != \"\\u{fffd}\")\n";
-    std::fs::write(home.0.join("oem.v2"), src).unwrap();
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    let out = v2_command(&home.0).args(["oem.v2", &python]).current_dir(&home.0).stdin(Stdio::null()).creation_flags(DETACHED_PROCESS).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "1 true\n", "{}", String::from_utf8_lossy(&out.stderr));
-}
 
-/// Windows: `bytes` in the code page `cp`, as the test expects V2 to read them.
-#[cfg(windows)]
-fn in_code_page(bytes: &[u8], cp: u32) -> String {
-    use windows_sys::Win32::Globalization::MultiByteToWideChar;
-    let mut wide = vec![0u16; bytes.len() * 2];
-    // SAFETY: `wide` has room for every byte as up to two units.
-    let n = unsafe { MultiByteToWideChar(cp, 0, bytes.as_ptr(), bytes.len() as i32, wide.as_mut_ptr(), wide.len() as i32) };
-    String::from_utf16(&wide[..n as usize]).unwrap()
-}
 
-#[cfg(windows)]
-#[test]
-fn exec_output_is_decoded_a_line_at_a_time() {
-    // Round 23 (W1), INTERNALS 5.10: attrib writes the ANSI code page whatever chcp says, a UTF-8
-    // program UTF-8. In one output, the UTF-8 line stays whole, and the other is read in the
-    // console's code page, or at a UTF-8 console in the ANSI one. v2 runs in a console of its own
-    // with no window (CREATE_NO_WINDOW), whose code page cmd's chcp sets. Review of round 23: a
-    // double-byte code page (936) reads the output whole, as GBK's 图片 is valid UTF-8 too; UTF-8
-    // cut inside its last character stays UTF-8 at every console.
-    use std::os::windows::process::CommandExt;
-    use windows_sys::Win32::Globalization::{GetACP, GetOEMCP};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let home = TempHome::new();
-    let ansi_line = b"caf\xe9 \xc0 ansi\r\n";
-    let mixed = [&ansi_line[..], "café utf8\r\n".as_bytes()].concat();
-    std::fs::write(home.0.join("mixed.txt"), &mixed).unwrap();
-    let cut = "Łódź utf8\r\nŁódź".as_bytes();
-    std::fs::write(home.0.join("cut.txt"), &cut[..cut.len() - 1]).unwrap();
-    std::fs::write(home.0.join("gbk.txt"), b"\xcd\xbc\xc6\xac\r\n\xce\xc4\xb5\xb5\r\n\xcf\xc2\xd4\xd8\r\n\xca\xd3\xc6\xb5\r\n").unwrap();
-    // 图片恪 with no line break: valid GBK, which also reads as UTF-8 cut at its end (the second
-    // review of round 23): a double-byte code page in which the whole output is valid comes first.
-    std::fs::write(home.0.join("gbk_end.txt"), b"\xcd\xbc\xc6\xac\xe3\xa1").unwrap();
-    let src = "for f in args() {\n    let r = exec([\"cmd\", \"/d\", \"/c\", f\"type ${f}\"])\n    for l in r.stdout.lines() { print(json_stringify(l)) }\n}\n";
-    std::fs::write(home.0.join("mixed.v2"), src).unwrap();
-    let json = |lines: &str| lines.lines().map(|l| serde_json::to_string(l).unwrap() + "\n").collect::<String>();
-    let cut_lines = json("Łódź utf8\nŁód\u{FFFD}");
-    // SAFETY: plain queries.
-    let (ansi, oem) = unsafe { (GetACP(), GetOEMCP()) };
-    let oem_text = oem.to_string();
-    for (chcp, files, want) in [
-        ("65001", "mixed.txt cut.txt", json(&format!("{}\ncafé utf8", in_code_page(&ansi_line[..ansi_line.len() - 2], ansi))) + &cut_lines),
-        (oem_text.as_str(), "mixed.txt cut.txt", json(&format!("{}\ncafé utf8", in_code_page(&ansi_line[..ansi_line.len() - 2], oem))) + &cut_lines),
-        ("936", "mixed.txt gbk.txt cut.txt gbk_end.txt", json(&in_code_page(&mixed, 936)) + &json("图片\n文档\n下载\n视频") + &cut_lines + &json("图片恪")),
-    ] {
-        let out = Command::new("cmd.exe")
-            .raw_arg(format!("/d /c chcp {chcp} >nul & \"{BIN}\" mixed.v2 {files}"))
-            .current_dir(&home.0)
-            .stdin(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "chcp {chcp}: {}", String::from_utf8_lossy(&out.stderr));
-    }
-}
 
-#[cfg(windows)]
-#[test]
-fn exec_of_a_program_at_a_long_path_starts_it_or_says_why_not() {
-    // Round 23 (W5), INTERNALS 5.10: V2 starts no program from a path over 259 characters (only
-    // a program marked long-path aware can). One whose folders have 8.3 names that short starts
-    // by them, keeping its own file name (review of round 23: multi-call programs read it); one
-    // whose folders are 8.3 names already can't, and exec says so instead of "The system cannot
-    // find the path specified". A command line too long for the one that started is said as
-    // such, counted with the path it started by, not blamed on the path.
-    let home = TempHome::new();
-    let system = std::path::Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32");
-    let mut long = home.0.join("long");
-    for _ in 0..3 {
-        long.push("d".repeat(100));
-    }
-    let mut eight = home.0.join("eight");
-    for _ in 0..30 {
-        eight.push("aaaaaaaa");
-    }
-    std::fs::create_dir_all(&long).unwrap();
-    std::fs::create_dir_all(&eight).unwrap();
-    std::fs::copy(system.join("where.exe"), long.join("w.exe")).unwrap();
-    std::fs::copy(system.join("cmd.exe"), long.join("long-tool-name.exe")).unwrap();
-    std::fs::copy(system.join("where.exe"), eight.join("w.exe")).unwrap();
-    let programs: Vec<String> = [long.join("w.exe"), long.join("long-tool-name.exe"), eight.join("w.exe")].iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
-    let src = "let p = read_file(\"programs.txt\").lines()\nlet names = []\nfor i in 0..5000 { names.push(f\"${i}\" + \"n\" * 20) }\nfunc run(argv) {\n    try {\n        let r = exec(argv)\n        let out = r.stdout.trim()\n        print(r.code, out.lower().ends_with(\"cmd.exe\") || out.index_of(\"long-tool-name.exe\\\" /d\") >= 0, out.index_of(\"~\") >= 0)\n    } catch (e) {\n        print(e.message, e.hint)\n    }\n}\nrun([p[0], \"cmd.exe\"])\nrun([p[1], \"/d\", \"/c\", \"echo %CMDCMDLINE%\"])\nrun([p[0]] + names)\nrun([p[2], \"cmd.exe\"])\nrun([p[2]] + names)\n";
-    std::fs::write(home.0.join("long.v2"), src).unwrap();
-    std::fs::write(home.0.join("programs.txt"), programs.join("\n")).unwrap();
-    let out = v2_command(&home.0).arg("long.v2").current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let lines: Vec<&str> = stdout.lines().collect();
-    let refused = |p: &str| format!("exec: cannot start '{p}': its path is {} characters long, and V2 can start a program only from a path of at most 259: move it to a shorter folder null", p.encode_utf16().count());
-    // The folder's 8.3 path, which a volume with 8.3 names off (some CI drives) doesn't shorten.
-    let short_folder = {
-        use std::os::windows::ffi::OsStrExt;
-        let wide: Vec<u16> = std::ffi::OsStr::new(&format!(r"\\?\{}", long.display())).encode_wide().chain([0]).collect();
-        let mut buf = vec![0u16; 1024];
-        // SAFETY: `wide` is NUL-terminated and `buf` holds 1,024 units.
-        let n = unsafe { windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), 1024) };
-        // No short path at all: as if it were too long, so both are refused.
-        if n == 0 { usize::MAX / 2 } else { n as usize - 4 }
-    };
-    // A folder whose 8.3 path fits w.exe but not long-tool-name.exe (a temp folder of about 230
-    // characters) starts the second by its whole 8.3 path: not what this test checks.
-    if short_folder + "\\w.exe".len() <= 259 && short_folder + "\\long-tool-name.exe".len() > 259 {
-        return;
-    }
-    let want: Vec<String> = if short_folder + "\\long-tool-name.exe".len() <= 259 {
-        let line = short_folder + "\\w.exe".len() + 2 + (0..5000).map(|i: usize| 1 + i.to_string().len() + 20).sum::<usize>();
-        let line = line.to_string();
-        let line = format!("{},{}", &line[..line.len() - 3], &line[line.len() - 3..]);
-        vec![
-            "0 true false".into(),
-            "0 true true".into(),
-            format!("exec: cannot start '{}': its command line is {line} characters, and Windows takes at most 32,766 pass the data another way: as input (one per line), in a file, or a part at a time", programs[0]),
-        ]
-    } else {
-        vec![refused(&programs[0]), refused(&programs[1]), refused(&programs[0])]
-    };
-    let want = [want, vec![refused(&programs[2]), refused(&programs[2])]].concat();
-    assert_eq!(lines, want, "{}", String::from_utf8_lossy(&out.stderr));
-}
 
 #[test]
 fn a_python_program_run_with_exec_writes_utf8() {
@@ -2437,7 +2140,7 @@ fn a_tilde_in_v2_toml_with_no_home_folder_is_an_error() {
     let home = TempHome::new();
     std::fs::write(home.0.join("v2.toml"), "[python]\nvenv = \"~/venv-home\"\n").unwrap();
     std::fs::write(home.0.join("x.v2"), "print(1)\n").unwrap();
-    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let var = "HOME";
     let child = v2_command(&home.0).arg("x.v2").env_remove(var).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start v2");
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -3067,34 +2770,10 @@ try {
     assert!(err.contains("A ForeignError\nB 42\nC 5\nD IOError\n"), "{err}");
 }
 
-/// Windows: the test process has a console, which its children share: one made for it (its
-/// standard handles kept) when it has none, as a CI runner may start the tests without one.
-#[cfg(windows)]
-fn attach_console() {
-    use windows_sys::Win32::System::Console::{AllocConsole, GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
-    static CONSOLE: std::sync::Once = std::sync::Once::new();
-    // SAFETY: plain Win32 calls; AllocConsole fails harmlessly when a console is attached.
-    CONSOLE.call_once(|| unsafe {
-        let kinds = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
-        let saved = kinds.map(|k| GetStdHandle(k));
-        if AllocConsole() != 0 {
-            for (k, h) in kinds.into_iter().zip(saved) {
-                SetStdHandle(k, h);
-            }
-        }
-    });
-}
 
 /// Windows: put the child in its own process group, so Ctrl+Break can be sent to it alone. The
 /// event travels through a console this process shares with the child (`attach_console`).
 fn interruptible(cmd: &mut Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        attach_console();
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
-    }
     #[cfg(unix)]
     let _ = cmd;
 }
@@ -3102,17 +2781,11 @@ fn interruptible(cmd: &mut Command) {
 /// Interrupt `child` the way a terminal does: SIGINT, or Ctrl+Break to its process group.
 /// A .v2 file in an older encoding: what V2 says, which on Linux and macOS names iconv (2.1),
 /// with the code page of the locale's language (`LC_ALL=C.UTF-8` here: cp1252).
-const OLDER: &str = if cfg!(windows) {
-    "file is not valid UTF-8: it may be in an older encoding, such as Windows-1252 (what Windows PowerShell's Set-Content writes): save it as UTF-8"
-} else {
-    "file is not valid UTF-8: it may be in an older encoding, such as Windows-1252 or Latin-1: save it as UTF-8, as in iconv -f cp1252 -t utf-8 old.v2 > new.v2, then check the text"
-};
+const OLDER: &str = "file is not valid UTF-8: it may be in an older encoding, such as Windows-1252 or Latin-1: save it as UTF-8, as in iconv -f cp1252 -t utf-8 old.v2 > new.v2, then check the text";
 
 /// The signal `interrupt` sends (Windows: Ctrl+Break, which has none).
 #[cfg(unix)]
 const SIGINT: i32 = libc::SIGINT;
-#[cfg(windows)]
-const SIGINT: i32 = 2;
 
 /// An interrupted run (6.5): ended by the signal that came, so a shell stops a loop of v2 runs on
 /// one Ctrl+C (shown as 128 + its number); on Windows, exit 130.
@@ -3122,11 +2795,6 @@ fn assert_interrupted(status: &std::process::ExitStatus, sig: i32, what: &str) {
         use std::os::unix::process::ExitStatusExt;
         assert_eq!((status.signal(), status.code()), (Some(sig), None), "{what}");
     }
-    #[cfg(windows)]
-    {
-        let _ = sig;
-        assert_eq!(status.code(), Some(130), "{what}");
-    }
 }
 
 fn interrupt(child: &Child) {
@@ -3134,12 +2802,6 @@ fn interrupt(child: &Child) {
     // SAFETY: sending a signal to our own child.
     unsafe {
         libc::kill(child.id() as libc::pid_t, libc::SIGINT);
-    }
-    #[cfg(windows)]
-    {
-        // SAFETY: a plain Win32 call with the child's process group id.
-        let sent = unsafe { windows_sys::Win32::System::Console::GenerateConsoleCtrlEvent(1, child.id()) };
-        assert_ne!(sent, 0, "Ctrl+Break could not be sent: {}", std::io::Error::last_os_error());
     }
 }
 
@@ -3247,7 +2909,7 @@ def square(x):
         c.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(c)
     };
     let (other, proj) = (canon(home.0.join("other")), canon(home.0.join("proj")));
-    let sep = if cfg!(windows) { ";" } else { ":" };
+    let sep = ":";
     let mut cmd = v2_command(&home.0);
     cmd.arg(home.0.join("proj/sub/main.v2")).current_dir(&home.0).env("PYTHONPATH", format!("{other}{sep}{proj}")).env("V2_OTHER", &other);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -3335,22 +2997,6 @@ fn running(pid: u32) -> bool {
             Err(_) => true,
         }
     }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-        // SAFETY: plain Win32 calls on a handle this function owns.
-        unsafe {
-            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if h.is_null() {
-                return false;
-            }
-            let mut code = 0u32;
-            let ok = GetExitCodeProcess(h, &mut code);
-            CloseHandle(h);
-            ok != 0 && code == 259 // STILL_ACTIVE
-        }
-    }
 }
 
 #[cfg(unix)]
@@ -3428,8 +3074,6 @@ fn an_interrupt_during_a_py_block_exits_130_and_cleans_up() {
     }
     #[cfg(unix)]
     let signals = [libc::SIGINT, libc::SIGTERM];
-    #[cfg(windows)]
-    let signals = [0];
     for signal in signals {
         let home = TempHome::new();
         let src = "@py {\n    import os, time\n    open(\"worker.pid\", \"w\").write(str(os.getpid()))\n    time.sleep(30)\n}\nprint(\"not reached\")\n";
@@ -3454,11 +3098,6 @@ fn an_interrupt_during_a_py_block_exits_130_and_cleans_up() {
         // SAFETY: sending a signal to our own child.
         unsafe {
             libc::kill(child.id() as libc::pid_t, signal);
-        }
-        #[cfg(windows)]
-        {
-            let _ = signal;
-            interrupt(&child);
         }
         let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("v2 ended after the interrupt");
         assert_interrupted(&out.status, signal, &String::from_utf8_lossy(&out.stderr));
@@ -3778,220 +3417,12 @@ fn blocks_see_v2s_terminal() {
     }
 }
 
-/// Windows: the test process's console (`attach_console`, a hidden one where the tests run without
-/// a window), one test at a time, with VT processing off and the cursor shown, as conhost starts;
-/// put back as it was when the test ends.
-#[cfg(windows)]
-struct Console {
-    file: std::fs::File,
-    mode: u32,
-    cursor: windows_sys::Win32::System::Console::CONSOLE_CURSOR_INFO,
-    _turn: std::sync::MutexGuard<'static, ()>,
-}
 
-#[cfg(windows)]
-impl Console {
-    fn take() -> Console {
-        use windows_sys::Win32::System::Console::{GetConsoleCursorInfo, SetConsoleCursorInfo, CONSOLE_CURSOR_INFO};
-        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-        attach_console();
-        let file = std::fs::OpenOptions::new().read(true).write(true).open("CONOUT$").expect("the console's screen buffer");
-        let (mut mode, mut cursor) = (0, CONSOLE_CURSOR_INFO { dwSize: 25, bVisible: 1 });
-        // SAFETY: plain calls on a handle this test owns; each fills its out-parameter.
-        unsafe {
-            assert_ne!(windows_sys::Win32::System::Console::GetConsoleMode(Self::raw(&file), &mut mode), 0, "{}", std::io::Error::last_os_error());
-            GetConsoleCursorInfo(Self::raw(&file), &mut cursor);
-        }
-        let console = Console { file, mode, cursor, _turn: turn };
-        console.set_mode(mode & !VT);
-        let shown = CONSOLE_CURSOR_INFO { dwSize: cursor.dwSize, bVisible: 1 };
-        // SAFETY: as above.
-        unsafe { SetConsoleCursorInfo(console.handle(), &shown) };
-        console
-    }
 
-    fn raw(file: &std::fs::File) -> windows_sys::Win32::Foundation::HANDLE {
-        std::os::windows::io::AsRawHandle::as_raw_handle(file)
-    }
 
-    fn handle(&self) -> windows_sys::Win32::Foundation::HANDLE {
-        Self::raw(&self.file)
-    }
 
-    fn mode(&self) -> u32 {
-        let mut mode = 0;
-        // SAFETY: fills its out-parameter.
-        assert_ne!(unsafe { windows_sys::Win32::System::Console::GetConsoleMode(self.handle(), &mut mode) }, 0, "{}", std::io::Error::last_os_error());
-        mode
-    }
 
-    fn set_mode(&self, mode: u32) {
-        // SAFETY: a plain call on this test's handle.
-        unsafe { windows_sys::Win32::System::Console::SetConsoleMode(self.handle(), mode) };
-    }
 
-    fn cursor_shown(&self) -> bool {
-        let mut info = windows_sys::Win32::System::Console::CONSOLE_CURSOR_INFO { dwSize: 0, bVisible: 0 };
-        // SAFETY: fills its out-parameter.
-        unsafe { windows_sys::Win32::System::Console::GetConsoleCursorInfo(self.handle(), &mut info) };
-        info.bVisible != 0
-    }
-
-    /// The console's window: columns and rows.
-    fn size(&self) -> (i32, i32) {
-        // SAFETY: fills a zeroed struct.
-        let mut info: windows_sys::Win32::System::Console::CONSOLE_SCREEN_BUFFER_INFO = unsafe { std::mem::zeroed() };
-        assert_ne!(unsafe { windows_sys::Win32::System::Console::GetConsoleScreenBufferInfo(self.handle(), &mut info) }, 0);
-        let w = info.srWindow;
-        (i32::from(w.Right) - i32::from(w.Left) + 1, i32::from(w.Bottom) - i32::from(w.Top) + 1)
-    }
-
-    fn stdio(&self) -> Stdio {
-        Stdio::from(self.file.try_clone().unwrap())
-    }
-}
-
-#[cfg(windows)]
-impl Drop for Console {
-    fn drop(&mut self) {
-        self.set_mode(self.mode);
-        // SAFETY: a plain call on this test's handle.
-        unsafe { windows_sys::Win32::System::Console::SetConsoleCursorInfo(self.handle(), &self.cursor) };
-    }
-}
-
-#[cfg(windows)]
-const VT: u32 = windows_sys::Win32::System::Console::ENABLE_VIRTUAL_TERMINAL_PROCESSING;
-
-#[cfg(windows)]
-#[test]
-fn a_console_is_v2s_terminal_to_blocks_and_renders_escape_codes() {
-    // DOCS 4.6, INTERNALS 6.5 and 9.9 (round 22, L0-L2): with stdout on a console and stderr on a
-    // pipe, blocks see a terminal of the console's size on stdout only; while v2 runs the console
-    // has VT processing on (so colors render in conhost), and afterwards its mode is as before.
-    if !needs("py", "a_console_is_v2s_terminal_to_blocks_and_renders_escape_codes") || !needs("js", "a_console_is_v2s_terminal_to_blocks_and_renders_escape_codes") {
-        return;
-    }
-    let console = Console::take();
-    let mode = console.mode();
-    let src = r#"let py = @py {
-    import ctypes, os, shutil, sys
-    from ctypes import wintypes
-    k = ctypes.WinDLL("kernel32", use_last_error=True)
-    k.CreateFileW.restype = wintypes.HANDLE
-    h = k.CreateFileW("CONOUT$", 0xC0000000, 3, None, 3, 0, None)
-    m = wintypes.DWORD()
-    k.GetConsoleMode(wintypes.HANDLE(h), ctypes.byref(m))
-    k.CloseHandle(wintypes.HANDLE(h))
-    f"py {sys.stdout.isatty()} {sys.stderr.isatty()} {os.isatty(1)} {os.isatty(2)} {tuple(shutil.get_terminal_size())} vt {bool(m.value & 4)}"
-}
-let js = @js {
-    const tty = require("tty");
-    `js ${process.stdout.isTTY} ${process.stderr.isTTY} ${tty.isatty(1)} ${tty.isatty(2)} ${process.stdout.columns}x${process.stdout.rows}`
-}
-write_file("answers.txt", f"${py}\n${js}\n")
-"#;
-    let home = TempHome::new();
-    std::fs::write(home.0.join("main.v2"), src).unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("main.v2").current_dir(&home.0).env_remove("COLUMNS").env_remove("LINES");
-    cmd.stdin(Stdio::null()).stdout(console.stdio()).stderr(Stdio::piped());
-    let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(60)).unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{stderr}");
-    let (c, r) = console.size();
-    let want = format!("py True False True False ({c}, {r}) vt True\njs true false true false {c}x{r}\n");
-    assert_eq!(std::fs::read_to_string(home.0.join("answers.txt")).unwrap(), want, "{stderr}");
-    assert_eq!(console.mode(), mode, "the console's mode is as it was before v2 ran");
-}
-
-#[cfg(windows)]
-#[test]
-fn a_console_gets_its_cursor_and_mode_back_however_v2_ends() {
-    // INTERNALS 6.5 (round 22, the second review, issues 2, 3 and 8): v2's stdout on a console with
-    // VT processing off. Ctrl+Break while the cursor is hidden (as a live display hides it), and
-    // exit(3) from a callback while a block has it hidden: the cursor is shown again before the
-    // console's mode is put back. A closed pipe on stdout, stderr on the console: the mode is put
-    // back on that path too.
-    let console = Console::take();
-    let mode = console.mode();
-    let home = TempHome::new();
-    // Ctrl+Break, with V2 alone: its stdout is the console.
-    std::fs::write(home.0.join("hide.v2"), "print(\"\\x1b[?25l\", end: \"\")\nwrite_file(\"ready\", \"1\")\nwhile true {\n    sleep(0.05)\n}\n").unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("hide.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(console.stdio()).stderr(Stdio::piped());
-    interruptible(&mut cmd);
-    let child = cmd.spawn().expect("start v2");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !home.0.join("ready").exists() {
-        assert!(Instant::now() < deadline, "hide.v2 never got ready");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let hidden = !console.cursor_shown();
-    interrupt(&child);
-    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(20)).expect("v2 ended after Ctrl+Break");
-    assert_interrupted(&out.status, SIGINT, &String::from_utf8_lossy(&out.stderr));
-    assert!(hidden, "the cursor was hidden while hide.v2 ran (VT processing on)");
-    assert!(console.cursor_shown(), "Ctrl+Break: the cursor is shown again");
-    assert_eq!(console.mode(), mode, "Ctrl+Break: the console's mode is back");
-    // exit(3) from a V2 callback a block called while it had the cursor hidden.
-    if needs("py", "a_console_gets_its_cursor_and_mode_back_however_v2_ends") {
-        let src = "func stop() { exit(3) }\n@py(stop) {\n    print(\"\\x1b[?25l\", end=\"\", flush=True)\n    stop()\n}\nprint(\"not reached\")\n";
-        std::fs::write(home.0.join("exit.v2"), src).unwrap();
-        let mut cmd = v2_command(&home.0);
-        cmd.arg("exit.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(console.stdio()).stderr(Stdio::piped());
-        let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(60)).unwrap();
-        assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
-        assert!(console.cursor_shown(), "exit(3): the cursor is shown again");
-        assert_eq!(console.mode(), mode, "exit(3): the console's mode is back");
-    }
-    // A closed pipe on stdout; stderr is the console.
-    std::fs::write(home.0.join("loop.v2"), "for i in 0..100000000 {\n    print(i)\n}\n").unwrap();
-    let (reader, writer) = std::io::pipe().expect("a pipe");
-    drop(reader);
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("loop.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(writer).stderr(console.stdio());
-    let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(30)).unwrap();
-    assert_eq!(out.status.code(), Some(141));
-    assert_eq!(console.mode(), mode, "a closed pipe: the console's mode is back");
-}
-
-#[cfg(windows)]
-#[test]
-fn a_v2_leaves_a_console_mode_it_didnt_set_alone() {
-    // INTERNALS 6.5 (round 22, the second review, issue 4): two v2 runs on one console, as in
-    // `v2 a.v2 | v2 b.v2`. A run that finds VT processing on already records nothing, so when the
-    // first run, ending, turns it off, the second doesn't turn it on again at its end; and a run
-    // puts back the mode it found only while the console still has the mode it set.
-    let console = Console::take();
-    let mode = console.mode();
-    let home = TempHome::new();
-    std::fs::write(home.0.join("wait.v2"), "write_file(\"ready\", \"1\")\nsleep(1)\n").unwrap();
-    let run = |then: u32| {
-        let _ = std::fs::remove_file(home.0.join("ready"));
-        let mut cmd = v2_command(&home.0);
-        cmd.arg("wait.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(console.stdio()).stderr(Stdio::piped());
-        let child = cmd.spawn().expect("start v2");
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !home.0.join("ready").exists() {
-            assert!(Instant::now() < deadline, "wait.v2 never got ready");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        // What another program on the console does while this v2 runs.
-        console.set_mode(then);
-        let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(30)).unwrap();
-        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-        console.mode()
-    };
-    // VT on before v2 starts; the earlier run turns it off meanwhile.
-    console.set_mode(mode | VT);
-    assert_eq!(run(mode), mode, "a mode v2 didn't set is not put back");
-    // VT off before v2 starts (v2 turns it on); meanwhile the console gets another mode.
-    console.set_mode(mode);
-    let other = mode | VT | windows_sys::Win32::System::Console::DISABLE_NEWLINE_AUTO_RETURN;
-    assert_eq!(run(other), other, "a console whose mode changed after v2 set it keeps that mode");
-}
 
 #[cfg(unix)]
 #[test]
@@ -4419,12 +3850,6 @@ fn an_interrupt_as_the_run_ends_still_exits_130() {
 fn failing_stdout(home: &Path) -> Option<Stdio> {
     #[cfg(target_os = "linux")]
     return Some(Stdio::from(std::fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full")));
-    #[cfg(windows)]
-    {
-        let path = home.join("read-only stdout");
-        std::fs::write(&path, b"").unwrap();
-        return Some(Stdio::from(std::fs::File::open(&path).unwrap()));
-    }
     None
 }
 
@@ -4633,7 +4058,7 @@ fn no_home_folder_is_silent() {
     std::fs::write(home.0.join("main.v2"), "print(\"ran\")\n").unwrap();
     let run = |args: &[&str]| {
         let child = v2_command(&home.0)
-            .env_remove(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .env_remove("HOME")
             .args(args)
             .current_dir(&home.0)
             .stdin(Stdio::null())
@@ -4803,8 +4228,6 @@ fn without_a_watchdog_an_interrupt_still_ends_the_run() {
         use std::os::unix::process::ExitStatusExt;
         assert_eq!(out.status.signal(), Some(libc::SIGINT), "{:?}", out.status);
     }
-    #[cfg(windows)]
-    assert_eq!(out.status.code(), Some(0xC000_013Au32 as i32), "STATUS_CONTROL_C_EXIT: {:?}", out.status);
 }
 
 /// `v2 ARGS` in a fresh home with `files` (path, text) written there; (code, stdout, stderr).
@@ -5629,7 +5052,7 @@ fn doctor_notes_engine_tables_of_later_versions() {
     // version doesn't run it (off Linux until Phase 2's platform step; on Linux C++ has its row);
     // a custom run engine and a configured built-in one get rows (lua: a worker's program on
     // Linux since 5.8, a run engine's whole command elsewhere).
-    let lua = if cfg!(target_os = "linux") { "[\"lua\", \"-W\"]" } else { "[\"lua\", \"-W\", \"{file}\"]" };
+    let lua = "[\"lua\", \"-W\"]";
     let toml = format!("[engines.r]\nkind = \"run\"\ncommand = [\"Rscript\", \"{{file}}\"]\n\n[engines.cpp]\nflags = [\"-O2\"]\n\n[engines.lua]\ncommand = {lua}\n");
     let (code, stdout, stderr, _home) = run_with_files(&[("v2.toml", &toml)], &["doctor"]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -5638,7 +5061,7 @@ fn doctor_notes_engine_tables_of_later_versions() {
     assert_eq!((later, rows.contains_key("cpp")), (!cfg!(target_os = "linux"), cfg!(target_os = "linux")), "{stdout}");
     assert!(rows.contains_key("r"), "{stdout}");
     if rows["lua"][0] == "ok" {
-        let end = if cfg!(target_os = "linux") { " -W" } else { " -W {file}" };
+        let end = " -W";
         assert!(rows["lua"].iter().any(|c| c.ends_with(end)), "{stdout}");
     }
 }
@@ -5648,7 +5071,7 @@ fn doctor_prints_the_engine_table() {
     // INTERNALS 19.2: one row per registered engine, in order, the built-in run engines included
     // (R58); exit 0 even when some are missing.
     // c, cpp, rust, zig and go: compiled engines on Linux (2.3-2.5, 6.2, 6.3), where V2 is built.
-    let all: Vec<&str> = if cfg!(target_os = "linux") { vec!["py", "js", "ts", "c", "cpp", "rust", "zig", "go", "lua", "ruby", "java", "cs"] } else { vec!["py", "js", "ts", "lua", "ruby", "go", "java", "zig", "cs"] };
+    let all: Vec<&str> = vec!["py", "js", "ts", "c", "cpp", "rust", "zig", "go", "lua", "ruby", "java", "cs"];
     let probe: String = all.iter().map(|t| format!("print(engine_available(\"{t}\"))\n")).collect();
     let (code, stdout, stderr, home) = run_with_files(&[("probe.v2", &probe)], &["probe.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -5715,15 +5138,10 @@ fn doctor_names_the_programs_it_could_not_use() {
     let home = TempHome::new();
     let bin = home.0.join("fake bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let ext = if cfg!(windows) { ".cmd" } else { "" };
+    let ext = "";
     let (py, node) = (bin.join(format!("python3{ext}")), bin.join(format!("node{ext}")));
-    if cfg!(windows) {
-        std::fs::write(&py, "@echo Python 3.8.1\r\n").unwrap();
-        std::fs::write(&node, "@echo node: error while loading shared libraries: libatomic.so.1: cannot open shared object file: No such file or directory 1>&2\r\n@exit /b 127\r\n").unwrap();
-    } else {
-        std::fs::write(&py, "#!/bin/sh\necho Python 3.8.1\n").unwrap();
-        std::fs::write(&node, "#!/bin/sh\necho 'node: error while loading shared libraries: libatomic.so.1: cannot open shared object file: No such file or directory' >&2\nexit 127\n").unwrap();
-    }
+    std::fs::write(&py, "#!/bin/sh\necho Python 3.8.1\n").unwrap();
+    std::fs::write(&node, "#!/bin/sh\necho 'node: error while loading shared libraries: libatomic.so.1: cannot open shared object file: No such file or directory' >&2\nexit 127\n").unwrap();
     #[cfg(unix)]
     for f in [&py, &node] {
         use std::os::unix::fs::PermissionsExt;
@@ -5749,11 +5167,7 @@ fn doctor_names_the_programs_it_could_not_use() {
     // ts runs on that node: js's notes, fix included, are its own (19.2).
     assert!(stdout.contains("\n  ts: @ts blocks run on the js engine: see js above\n"), "{stdout}");
     // The only Python fails with no word: repair it, or install one, as for a missing one.
-    if cfg!(windows) {
-        std::fs::write(&py, "@exit /b 109\r\n").unwrap();
-    } else {
-        std::fs::write(&py, "#!/bin/sh\nexit 109\n").unwrap();
-    }
+    std::fs::write(&py, "#!/bin/sh\nexit 109\n").unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &[("PATH", bin.as_os_str())]);
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(doctor_rows(&stdout)["py"][0], "broken", "{stdout}");
@@ -5804,7 +5218,7 @@ fn a_temp_folder_that_doesnt_exist_is_named() {
     // 20.3 and 19.2: blocks need a temp folder; the message and doctor name the variable.
     let home = TempHome::new();
     let missing = home.0.join("no such temp");
-    let var = if cfg!(windows) { "TMP" } else { "TMPDIR" };
+    let var = "TMPDIR";
     let env = [(var, missing.as_os_str())];
     let (code, out, _err) = run_in_home(&home.0, &["doctor"], &env);
     assert_eq!(code, Some(0));
@@ -5820,37 +5234,12 @@ fn a_temp_folder_that_doesnt_exist_is_named() {
     assert!(err.contains("IOError: cannot create a private temp folder in ") && err.contains(&format!("; {problem}")), "{err}");
 }
 
-#[cfg(windows)]
-#[test]
-fn a_run_without_temp_variables_is_told_to_pass_them_on() {
-    // Round 20, INTERNALS 20.3: a program that starts v2 with only PATH leaves out TMP, TEMP and
-    // USERPROFILE, so Windows offers its own folder, where no block can run: doctor says so and
-    // doesn't count blocks ready. USERPROFILE alone is a temp folder Windows uses.
-    let home = TempHome::new();
-    let doctor = |env: &[(&str, &Path)]| {
-        let mut cmd = Command::new(BIN);
-        cmd.arg("doctor").current_dir(&home.0).env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default());
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(120)).unwrap();
-        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
-    let note = "\n  temp: TEMP and TMP aren't set: a program that starts v2 with an environment of its own must pass them on (in Python, env=dict(os.environ, …))\n";
-    let out = doctor(&[]);
-    assert!(out.contains(note), "{out}");
-    assert!(out.lines().any(|l| l.starts_with("not ready: ") && l.contains("blocks")), "{out}");
-    let out = doctor(&[("USERPROFILE", &home.0)]);
-    assert!(!out.contains("temp:"), "{out}");
-}
 
 #[test]
 fn file_and_exec_errors_say_what_to_write() {
     // 5.10: what a shell would have done for the script (~, %VAR%, $env:VAR, its own commands)
     // and a folder given to remove_file get a hint with what to write instead.
-    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let home = "HOME";
     let mut cases: Vec<(&str, String)> = vec![
         ("read_file(\"~/no-such-v2-file.txt\")\n", format!("write getenv(\"{home}\") + \"/no-such-v2-file.txt\", or ./~ for a folder that is really named ~")),
         ("read_file(\"%NO_SUCH_V2_VAR%/x.txt\")\n", "write getenv(\"NO_SUCH_V2_VAR\") in its place, or ./%NO_SUCH_V2_VAR% for a folder that is really named %NO_SUCH_V2_VAR%".into()),
@@ -5861,13 +5250,8 @@ fn file_and_exec_errors_say_what_to_write() {
         ("make_dir(\"fold\")\nremove_file(\"fold\")\n", "a @py block removes a folder with what is in it: @py(path) { import shutil; shutil.rmtree(path) }".into()),
     ];
     // macOS has /usr/bin/cd, a program.
-    if cfg!(windows) {
-        cases.push(("exec([\"cd\", \"build\"])\n", "'cd' is a command of cmd.exe, not a program: to run a program in another folder, write exec([\"cmd\", \"/c\", \"cd /d build && program\"])".into()));
-        cases.push(("exec([\"copy\", \"a b\", \"c\"])\n", "'copy' is a command of cmd.exe, not a program: write exec([\"cmd\", \"/c\", \"copy\", \"a b\", \"c\"])".into()));
-    } else if cfg!(target_os = "linux") {
-        cases.push(("exec([\"cd\", \"build\"])\n", "'cd' is a command of the shell, not a program: to run a program in another folder, write exec([\"sh\", \"-c\", \"cd build && program\"])".into()));
-        cases.push(("exec([\"export\", \"A=1\"])\n", "'export' is a command of the shell, not a program: write exec([\"sh\", \"-c\", \"export A=1\"])".into()));
-    }
+    cases.push(("exec([\"cd\", \"build\"])\n", "'cd' is a command of the shell, not a program: to run a program in another folder, write exec([\"sh\", \"-c\", \"cd build && program\"])".into()));
+    cases.push(("exec([\"export\", \"A=1\"])\n", "'export' is a command of the shell, not a program: write exec([\"sh\", \"-c\", \"export A=1\"])".into()));
     for (src, hint) in cases {
         let (code, _, stderr) = run_generated("hint.v2", src);
         assert_eq!(code, Some(1), "{src}{stderr}");
@@ -5882,31 +5266,16 @@ fn home_in_hints_fits_the_os() {
     // so too, with no Linux default; elsewhere getenv("USERPROFILE") names HOME (INTERNALS 5.3,
     // 5.10).
     let home = TempHome::new();
-    let src = if cfg!(windows) {
-        "func hint(f) {\n    try { f() } catch (e) { print(e.hint) }\n}\n\
-         hint(func() => read_file(\"$HOME/Downloads/data.csv\"))\nhint(func() => read_file(\"${HOME}\\\\x.csv\"))\n\
-         hint(func() => read_file(\"notes/%HOME%/x.csv\"))\nhint(func() => read_file(getenv(\"HOME\") + \"/x.csv\"))\n\
-         let h = getenv(\"HOME\")\nhint(func() => read_file(h + \"/x.csv\"))\n"
-    } else {
-        "func hint(f) {\n    try { f() } catch (e) { print(e.hint) }\n}\n\
-         hint(func() => getenv(\"USERPROFILE\") + \"/x.csv\")\nlet u = getenv(\"USERPROFILE\")\nhint(func() => u + \"/x.csv\")\n"
-    };
+    let src = "func hint(f) {\n    try { f() } catch (e) { print(e.hint) }\n}\n\
+     hint(func() => getenv(\"USERPROFILE\") + \"/x.csv\")\nlet u = getenv(\"USERPROFILE\")\nhint(func() => u + \"/x.csv\")\n";
     std::fs::write(home.0.join("h.v2"), src).unwrap();
     let mut cmd = v2_command(&home.0);
-    cmd.env_remove(if cfg!(windows) { "HOME" } else { "USERPROFILE" });
+    cmd.env_remove("USERPROFILE");
     cmd.arg("h.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(60)).unwrap();
     let stdout = normalize(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    let want = if cfg!(windows) {
-        let windows = "Windows sets USERPROFILE for the home folder, not HOME (Git Bash sets both): write getenv(\"USERPROFILE\")";
-        format!(
-            "write getenv(\"USERPROFILE\") in its place, or ./$HOME for a folder that is really named $HOME\n\
-             write getenv(\"USERPROFILE\") in its place, or ./${{HOME}} for a folder that is really named ${{HOME}}\n\
-             V2 doesn't expand %HOME% in paths: write getenv(\"USERPROFILE\") in its place\n\
-             getenv(\"HOME\") gave null: {windows}\n'h' is null: it was set from getenv(\"HOME\"), and {windows}\n"
-        )
-    } else {
+    let want = {
         let unix = "USERPROFILE is Windows' name for the home folder: write getenv(\"HOME\")";
         format!("getenv(\"USERPROFILE\") gave null: {unix}\n'u' is null: it was set from getenv(\"USERPROFILE\"), and {unix}\n")
     };
@@ -5942,11 +5311,7 @@ fn a_read_only_file_says_how_to_make_it_writable() {
         let _ = writeln!(std::io::stderr(), "SKIP the hint part of a_read_only_file_says_how_to_make_it_writable (root writes read-only files)");
         return;
     }
-    let (ro, sub) = if cfg!(windows) {
-        ("clear that with attrib -r ro.txt (or in its Properties)", "clear that with attrib -r \"sub\\my ro.txt\" (or in its Properties)")
-    } else {
-        ("make it writable with chmod u+w ro.txt", "make it writable with chmod u+w 'sub/my ro.txt'")
-    };
+    let (ro, sub) = ("make it writable with chmod u+w ro.txt", "make it writable with chmod u+w 'sub/my ro.txt'");
     let denied = |name: &str| lines.iter().any(|l| l.starts_with(&format!("cannot write '{name}': ")));
     assert!(denied("ro.txt") && denied("sub/my ro.txt") && denied("-ro.txt"), "{stdout}");
     assert_eq!(lines[1], format!("'ro.txt' is read-only: {ro}"), "{stdout}");
@@ -5954,11 +5319,7 @@ fn a_read_only_file_says_how_to_make_it_writable() {
     assert_eq!(lines[5], format!("'sub/my ro.txt' is read-only: {sub}"), "{stdout}");
     // Round 19 review: a name that starts with `-`, which chmod and attrib would read as an
     // option, gets ./ (.\ for attrib) before it; the command as shown makes it writable.
-    let (dash, argv) = if cfg!(windows) {
-        ("clear that with attrib -r .\\-ro.txt (or in its Properties)", ["attrib", "-r", ".\\-ro.txt"])
-    } else {
-        ("make it writable with chmod u+w ./-ro.txt", ["chmod", "u+w", "./-ro.txt"])
-    };
+    let (dash, argv) = ("make it writable with chmod u+w ./-ro.txt", ["chmod", "u+w", "./-ro.txt"]);
     assert_eq!(lines[7], format!("'-ro.txt' is read-only: {dash}"), "{stdout}");
     let ran = Command::new(argv[0]).args(&argv[1..]).current_dir(&home.0).output().unwrap();
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
@@ -5969,43 +5330,26 @@ fn a_read_only_file_says_how_to_make_it_writable() {
 fn exec_and_file_errors_name_the_part_that_is_wrong() {
     // 5.10: a program in the current folder by its bare name, a script the OS doesn't start by
     // itself, a folder, a batch file given a line break, a missing folder and a file in the way.
-    let script = if cfg!(windows) { ("tool.cmd", "@echo off\r\necho hi\r\n") } else { ("tool.sh", "echo hi\n") };
-    let bare = if cfg!(windows) { "tool" } else { "tool.sh" };
+    let script = ("tool.sh", "echo hi\n");
+    let bare = "tool.sh";
     let mut cases: Vec<(String, String, Option<String>)> = vec![
         (
             format!("exec([\"{bare}\"])\n"),
             format!("IOError: exec: cannot start '{bare}': not found on PATH"),
             // On Unix the file has no execute bit, so the hint says what works (round 15).
-            Some(if cfg!(windows) {
-                format!("V2 doesn't look in the current folder for a bare name: write exec([\"./{}\"])", script.0)
-            } else {
-                "V2 doesn't look in the current folder for a bare name, and ./tool.sh isn't marked as a program: write exec([\"sh\", \"./tool.sh\"]), or mark it once with chmod +x ./tool.sh and write exec([\"./tool.sh\"])".into()
-            }),
+            Some("V2 doesn't look in the current folder for a bare name, and ./tool.sh isn't marked as a program: write exec([\"sh\", \"./tool.sh\"]), or mark it once with chmod +x ./tool.sh and write exec([\"./tool.sh\"])".into()),
         ),
         ("exec([\"./sub\"])\n".into(), "IOError: exec: cannot start './sub': it is a folder, not a program".into(), None),
         ("write_file(\"out/r.html\", \"x\")\n".into(), "IOError: cannot write 'out/r.html': there is no folder 'out'".into(), Some("make the folder first, with make_dir(\"out\")".into())),
         ("make_dir(\"notes.txt/sub\")\n".into(), "IOError: cannot create 'notes.txt/sub': 'notes.txt' is a file, not a folder".into(), None),
         ("read_file(\"notes.txt/a.txt\")\n".into(), "IOError: cannot read 'notes.txt/a.txt': 'notes.txt' is a file, not a folder".into(), None),
     ];
-    if cfg!(windows) {
-        cases.push((
-            "exec([\"./run.ps1\"])\n".into(),
-            "IOError: exec: cannot start './run.ps1': ".into(),
-            Some("a .ps1 file runs through its program: write exec([\"powershell\", \"-NoProfile\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", \"./run.ps1\"])".into()),
-        ));
-        cases.push((
-            "exec([\"./tool.cmd\", \"a\\nb\"])\n".into(),
-            "IOError: exec: cannot start './tool.cmd': a batch file can't take an argument with a line break: pass the text as input, as in exec(argv, input: text)".into(),
-            None,
-        ));
-    } else {
-        // Not executable: the OS says "Permission denied"; round 15's hint says what works.
-        cases.push((
-            "exec([\"./tool.sh\"])\n".into(),
-            "IOError: exec: cannot start './tool.sh': ".into(),
-            Some("./tool.sh isn't marked as a program: write exec([\"sh\", \"./tool.sh\"]), or mark it once with chmod +x ./tool.sh".into()),
-        ));
-    }
+    // Not executable: the OS says "Permission denied"; round 15's hint says what works.
+    cases.push((
+        "exec([\"./tool.sh\"])\n".into(),
+        "IOError: exec: cannot start './tool.sh': ".into(),
+        Some("./tool.sh isn't marked as a program: write exec([\"sh\", \"./tool.sh\"]), or mark it once with chmod +x ./tool.sh".into()),
+    ));
     for (src, message, hint) in cases {
         let files = [("x.v2", src.as_str()), script, ("run.ps1", "Write-Output hi\n"), ("sub/keep.txt", "k"), ("notes.txt", "n")];
         let (code, _, stderr, _home) = run_with_files(&files, &["x.v2"]);
@@ -6023,20 +5367,13 @@ fn exec_with_too_long_a_command_line_says_how_to_pass_it() {
     // Round 23 (W5), INTERNALS 5.10: Windows' error 206 reads as if the program's name were too
     // long, and Unix's E2BIG names no fix. Windows: 5,000 names past its 32,766 units; Unix:
     // 60,000 of 100 characters past ARG_MAX (2 MiB on Linux, 1 MiB on macOS).
-    let (program, count, size) = if cfg!(windows) { ("where", 5000, 20) } else { ("true", 60_000, 100) };
+    let (program, count, size) = ("true", 60_000, 100);
     let src = format!("let names = []\nfor i in 0..{count} {{ names.push(f\"${{i}}\" + \"n\" * {size}) }}\ntry {{\n    exec([\"{program}\"] + names)\n}} catch (e) {{\n    print(e.message)\n    print(e.hint)\n}}\n");
     let (code, stdout, stderr, _home) = run_with_files(&[("long.v2", &src)], &["long.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
     let (message, hint) = stdout.split_once('\n').unwrap();
-    let wanted = if cfg!(windows) { "exec: cannot start 'where': its command line is " } else { "exec: cannot start 'true': Argument list too long" };
+    let wanted = "exec: cannot start 'true': Argument list too long";
     assert!(message.starts_with(wanted), "{stdout}");
-    if cfg!(windows) {
-        // The program's path in quotes, then each name after a space.
-        let names: usize = (0..count).map(|i| 1 + i.to_string().len() + size).sum();
-        let digits = message.trim_start_matches(wanted).split(' ').next().unwrap().replace(',', "");
-        let line: usize = digits.parse().unwrap();
-        assert!(line > names && line < names + 300 && message.ends_with(" characters, and Windows takes at most 32,766"), "{stdout}");
-    }
     assert_eq!(hint, "pass the data another way: as input (one per line), in a file, or a part at a time\n");
 }
 
@@ -6053,733 +5390,22 @@ fn a_member_of_a_deprecated_builtin_named_as_a_module_prints_no_warning() {
     assert!(!stderr.contains("Warning"), "{stderr}");
 }
 
-#[cfg(windows)]
-#[test]
-fn a_batch_files_command_line_is_counted_with_its_quoting() {
-    // Review of round 23 (W5), INTERNALS 5.10: Rust quotes a batch file's argument that holds a
-    // `,` and writes each `%` as `%%cd:~,%`, so 5,000 of "x,yz" and 4,000 of "%a%" are past
-    // 32,766 although their text isn't (npm's tools are .cmd files).
-    let src = "func run(word, n) {\n    let words = []\n    for i in 0..n { words.push(word) }\n    try {\n        exec([f\"${script_dir()}/b.bat\"] + words)\n    } catch (e) {\n        print(e.message.split(\"': \")[1], \"|\", e.hint)\n    }\n}\nrun(\"x,yz\", 5000)\nrun(\"%a%\", 4000)\n";
-    let (code, stdout, stderr, home) = run_with_files(&[("long.v2", src), ("b.bat", "@echo off\r\necho bat\r\n")], &["long.v2"]);
-    assert_eq!(code, Some(0), "{stderr}");
-    // `cmd.exe /e:ON /v:OFF /d /c ""C:\…\b.bat" …"`: 29 with its closing quote, the path in
-    // quotes, then each argument after a space, `"x,yz"` (6) and `"%%cd:~,%a%%cd:~,%"` (19).
-    let bat = std::fs::canonicalize(home.0.join("b.bat")).unwrap().to_string_lossy().trim_start_matches(r"\\?\").encode_utf16().count();
-    let line = |each: usize, n: usize| {
-        let t = (29 + bat + 2 + n * (1 + each)).to_string();
-        format!("{},{}", &t[..t.len() - 3], &t[t.len() - 3..])
-    };
-    let hint = "pass the data another way: as input (one per line), in a file, or a part at a time";
-    let want = format!("its command line is {} characters, and Windows takes at most 32,766 | {hint}\nits command line is {} characters, and Windows takes at most 32,766 | {hint}\n", line(6, 5000), line(19, 4000));
-    assert_eq!(stdout, want, "{stderr}");
-}
 
-#[cfg(windows)]
-#[test]
-fn a_sh_script_on_windows_is_shown_git_bash_by_its_path() {
-    // INTERNALS 5.10, 7.6 (round 18): the hint names Git for Windows' bash by its full path
-    // (bin\bash.exe above git's folder, else in Program Files), never a bash on PATH, which is
-    // often WSL's (Linux); with none, it says a shell is needed. The call it shows runs the script.
-    let home = TempHome::new();
-    for f in ["Git/cmd/git.exe", "Git/bin/bash.exe", "wsl/bash.exe"] {
-        std::fs::create_dir_all(home.0.join(f).parent().unwrap()).unwrap();
-        std::fs::write(home.0.join(f), "").unwrap();
-    }
-    std::fs::write(home.0.join("build.sh"), "echo got $1\nuname -s\n").unwrap();
-    std::fs::write(home.0.join("x.v2"), "try { exec([\"./build.sh\", \"a\"]) } catch (e) { print(e.hint) }\n").unwrap();
-    let (wsl, git) = (home.0.join("wsl"), home.0.join("Git").join("cmd"));
-    // Windows sets a 64-bit program's ProgramFiles from ProgramW6432 as it starts.
-    let none = home.0.join("no program files");
-    let path = std::env::join_paths([&wsl, &git]).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["x.v2"], &[("PATH", &path), ("ProgramFiles", none.as_os_str()), ("ProgramW6432", none.as_os_str())]);
-    assert_eq!(code, Some(0), "{stderr}");
-    let bash = home.0.join("Git/bin/bash.exe").to_string_lossy().replace('\\', "/");
-    assert_eq!(stdout, format!("a .sh file runs through its program: write exec([\"{bash}\", \"./build.sh\"])\n"));
-    let (code, stdout, stderr) = run_in_home(&home.0, &["x.v2"], &[("PATH", wsl.as_os_str()), ("ProgramFiles", none.as_os_str()), ("ProgramW6432", none.as_os_str())]);
-    assert_eq!(code, Some(0), "{stderr}");
-    let want = "a .sh file needs a shell to run it, such as Git for Windows' bash (winget install -e --id Git.Git): then write exec([\"C:/Program Files/Git/bin/bash.exe\", \"./build.sh\"])\n";
-    assert_eq!(stdout, want);
-    let real = std::path::Path::new(r"C:\Program Files\Git\bin\bash.exe");
-    if !real.is_file() {
-        let _ = writeln!(std::io::stderr(), "SKIP the Git Bash run of a_sh_script_on_windows_is_shown_git_bash_by_its_path (no Git for Windows)");
-        return;
-    }
-    std::fs::write(home.0.join("run.v2"), "let r = exec([\"C:/Program Files/Git/bin/bash.exe\", \"./build.sh\", \"Čeština\"])\nprint(r.code, r.stdout.trim())\n").unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["run.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
-    assert!(stdout.starts_with("0 got Čeština\nMINGW") || stdout.starts_with("0 got Čeština\nMSYS"), "{stdout}");
-}
 
-#[cfg(windows)]
-#[test]
-fn git_bash_paths_and_names_windows_refuses_get_a_hint() {
-    // INTERNALS 5.10 (round 18): /c/Users/… is Git Bash's spelling of C:/Users/…, in every file
-    // builtin's not-found error and for exec's program, and make_dir refuses one; a name Windows
-    // doesn't allow says why.
-    let home = TempHome::new();
-    std::fs::write(home.0.join("data.txt"), "here").unwrap();
-    let full = home.0.to_string_lossy().replace('\\', "/");
-    let (drive, rest) = full.split_once(':').unwrap();
-    let msys = format!("/{}{rest}", drive.to_ascii_lowercase());
-    let windows = format!("{}:{rest}", drive.to_ascii_uppercase());
-    let spelling = format!("on Windows, /{}/… is Git Bash's spelling of {}:/…: write ", drive.to_ascii_lowercase(), drive.to_ascii_uppercase());
-    let q = |s: &str| serde_json::to_string(s).unwrap();
-    let src = format!(
-        "func hint(f) {{\n    try {{\n        f()\n        print(\"no error\")\n    }} catch (e) {{\n        print(e.hint)\n    }}\n}}\n\
-         hint(func() => read_file({m}))\nhint(func() => write_file({mo}, \"x\"))\nhint(func() => list_dir({md}))\nhint(func() => remove_file({m}))\n\
-         hint(func() => exec([{mp}]))\nhint(func() => make_dir({mn}))\nprint(exists({mr}))\nprint(read_file({w}))\n\
-         hint(func() => write_file(\"what?.txt\", \"x\"))\nhint(func() => read_file(\"a|b.txt\"))\nhint(func() => make_dir(\"aux\"))\n\
-         hint(func() => list_dir(\"nul\"))\nhint(func() => write_file(\"sub./x.txt\", \"x\"))\nhint(func() => read_file(\"missing.txt\"))\n\
-         hint(func() => write_file(\"sub/aux/x.txt\", \"x\"))\nhint(func() => list_dir(\"./con\"))\n\
-         hint(func() => make_dir(\"./aux\"))\nhint(func() => read_file(\"aux/missing.txt\"))\n\
-         try {{\n    read_file(\"aux/missing.txt\")\n}} catch (e) {{\n    print(\"no folder\" in e.message)\n}}\n",
-        m = q(&format!("{msys}/data.txt")),
-        mo = q(&format!("{msys}/out.txt")),
-        md = q(&msys),
-        mp = q(&format!("{msys}/prog.exe")),
-        mn = q(&format!("{msys}/new/dir")),
-        mr = q(&msys[..2]),
-        w = q(&format!("{windows}/data.txt")),
-    );
-    std::fs::write(home.0.join("h.v2"), src).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["h.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
-    let refused = "Windows doesn't allow this file name (CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9 are devices; a name can't end in a dot or a space, or hold < > \" | ? *): choose another name";
-    // Round 18 review: a device name is one only where Windows makes the path a device: on
-    // Windows 11 a bare `aux`, but `sub\aux` and `.\con` are folders (Windows 10: devices).
-    let device = |p: &std::path::Path| {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
-        let wide: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
-        let mut buf = [0u16; 1024];
-        // SAFETY: a NUL-terminated path and a buffer of the length given.
-        let n = unsafe { GetFullPathNameW(wide.as_ptr(), buf.len() as u32, buf.as_mut_ptr(), std::ptr::null_mut()) } as usize;
-        String::from_utf16_lossy(&buf[..n.min(buf.len())]).starts_with(r"\\.\")
-    };
-    assert!(device(std::path::Path::new("aux")), "a bare aux is a device");
-    let in_sub = if device(&home.0.join("sub").join("aux")) { refused.to_string() } else { "make the folder first, with make_dir(\"sub/aux\")".to_string() };
-    let dot_con = if device(&home.0.join("con")) { refused } else { "null" };
-    // Round 18 review: Windows 11 reads aux/x.txt as a file in a folder aux, which ./aux makes:
-    // no device hint and no "there is no folder 'aux'" for a file missing from it.
-    let dot_aux = device(&home.0.join("aux"));
-    let want = [
-        format!("{spelling}{}", q(&format!("{windows}/data.txt"))),
-        format!("{spelling}{}", q(&format!("{windows}/out.txt"))),
-        format!("{spelling}{}", q(&windows)),
-        format!("{spelling}{}", q(&format!("{windows}/data.txt"))),
-        format!("{spelling}{}", q(&format!("{windows}/prog.exe"))),
-        // make_dir would make \c\Users\... on this drive: refused, and nothing is made.
-        format!("{spelling}{}", q(&format!("{windows}/new/dir"))),
-        "false".into(),
-        "here".into(),
-        refused.into(),
-        refused.into(),
-        refused.into(),
-        refused.into(),
-        refused.into(),
-        "null".into(),
-        in_sub,
-        dot_con.into(),
-        if dot_aux { refused } else { "no error" }.into(),
-        if dot_aux { refused } else { "null" }.into(),
-        "false".into(),
-    ];
-    let got: Vec<_> = stdout.lines().collect();
-    // Where ./aux is the device too (Windows 10), what its message says isn't checked.
-    let checked = if dot_aux { want.len() - 1 } else { want.len() };
-    assert_eq!(got[..checked.min(got.len())], want[..checked], "{stdout}");
-}
 
-/// The script that prints each call's value, or its error's message and hint, one per line.
-#[cfg(windows)]
-const SHOW: &str = "func show(f) {\n    try {\n        print(\"ok\", f())\n    } catch (e) {\n        print(e.message)\n        print(e.hint)\n    }\n}\n";
 
-#[cfg(windows)]
-#[test]
-fn names_windows_would_read_as_another_are_refused() {
-    // INTERNALS 5.10 (round 19): Windows drops a trailing dot or space, and makes CON or NUL a
-    // device, so remove_file("data.txt.") deleted data.txt, write_file("report.") wrote report and
-    // read_file("CON") waited for typed input. Every file builtin refuses them before the OS sees
-    // them; a \\?\ path is taken as written, and the hint shows that way to a file of such a name
-    // that is really there (WSL and Macs make them).
-    let home = TempHome::new();
-    std::fs::write(home.0.join("data.txt"), "keep me").unwrap();
-    std::fs::write(format!(r"\\?\{}\notes.txt ", home.0.display()), "space content").unwrap();
-    let verbatim = serde_json::to_string(&format!(r"\\?\{}\notes.txt ", home.0.display())).unwrap();
-    let src = format!(
-        "{SHOW}show(func() => remove_file(\"data.txt.\"))\nshow(func() => read_file(\"CON\"))\nshow(func() => write_file(\"report.\", \"x\"))\n\
-         show(func() => write_file(\"other.txt \", \"x\"))\nshow(func() => write_file(\"nul\", \"x\"))\nshow(func() => write_file(\"sub/NUL\", \"x\"))\n\
-         show(func() => exists(\"CON\"))\nshow(func() => list_dir(\"com1\"))\nshow(func() => make_dir(\"out.\"))\nshow(func() => read_file(\"notes.txt \"))\n\
-         show(func() => read_file({verbatim}))\nprint(list_dir(\".\"))\n"
-    );
-    std::fs::write(home.0.join("w.v2"), src).unwrap();
-    let start = Instant::now();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["w.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
-    assert!(start.elapsed() < Duration::from_secs(30), "read_file(\"CON\") waited: {:?}", start.elapsed());
-    let refused = "Windows doesn't allow this file name (CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9 are devices; a name can't end in a dot or a space, or hold < > \" | ? *): choose another name";
-    let dot = |verb: &str, name: &str, kept: &str| format!("cannot {verb} '{name}': a Windows file name can't end in a dot or a space ('{name}' would be '{kept}')");
-    let device = |verb: &str, path: &str, name: &str| format!("cannot {verb} '{path}': {name} is the name of a device on Windows");
-    let lines: Vec<&str> = stdout.lines().collect();
-    let want = [
-        dot("remove", "data.txt.", "data.txt"),
-        refused.into(),
-        device("read", "CON", "CON"),
-        refused.into(),
-        dot("write", "report.", "report"),
-        refused.into(),
-        dot("write", "other.txt ", "other.txt"),
-        refused.into(),
-        device("write", "nul", "nul"),
-        refused.into(),
-        device("write", "sub/NUL", "NUL"),
-        refused.into(),
-        device("check", "CON", "CON"),
-        refused.into(),
-        device("list", "com1", "com1"),
-        refused.into(),
-        dot("create", "out.", "out"),
-        refused.into(),
-        dot("read", "notes.txt ", "notes.txt"),
-    ];
-    assert_eq!(lines[..want.len().min(lines.len())], want, "{stdout}");
-    // The hint for the name that is there: its full path with \\?\ in front, which reads it.
-    let there = lines[want.len()];
-    let start = "Windows doesn't allow this file name (CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9 are devices; a name can't end in a dot or a space, or hold < > \" | ? *), but one of that name is there (WSL and Macs can make one): reach it by its full path with \\\\?\\ in front, as in read_file(";
-    let literal = there.strip_prefix(start).and_then(|r| r.strip_suffix(')')).unwrap_or_else(|| panic!("{there}"));
-    let shown: String = serde_json::from_str(literal).unwrap();
-    assert!(shown.starts_with(r"\\?\") && shown.ends_with(r"\notes.txt "), "{shown}");
-    assert_eq!(std::fs::read_to_string(&shown).unwrap(), "space content");
-    assert_eq!(lines[want.len() + 1..], ["ok space content", "[\"data.txt\", \"notes.txt \", \"w.v2\"]"], "{stdout}");
-    assert_eq!(std::fs::read_to_string(home.0.join("data.txt")).unwrap(), "keep me");
-    std::fs::remove_file(format!(r"\\?\{}\notes.txt ", home.0.display())).unwrap();
-    // Round 19 review: a write or make_dir into a folder whose name ends in a dot, which WSL
-    // made, gets the \\?\ hint too (the folder through the refused part is there), and the
-    // call it shows works; with no such folder, "choose another name".
-    std::fs::create_dir(format!(r"\\?\{}\dir.", home.0.display())).unwrap();
-    let src = format!("{SHOW}show(func() => write_file(\"dir./new.txt\", \"n\"))\nshow(func() => make_dir(\"dir./sub\"))\nshow(func() => write_file(\"report./new.txt\", \"n\"))\n");
-    std::fs::write(home.0.join("d.v2"), src).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["d.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
-    let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 6, "{stdout}");
-    let dot_in = |verb: &str, path: &str, part: &str| format!("cannot {verb} '{path}': a Windows file name can't end in a dot or a space ('{part}.' would be '{part}')");
-    let want = [dot_in("write", "dir./new.txt", "dir"), dot_in("create", "dir./sub", "dir"), dot_in("write", "report./new.txt", "report"), refused.to_string()];
-    assert_eq!([lines[0], lines[2], lines[4], lines[5]], want.each_ref().map(String::as_str), "{stdout}");
-    let call = |line: &str, builtin: &str, end: &str| {
-        let start = start.replace("read_file(", &format!("{builtin}("));
-        let literal = line.strip_prefix(&start).and_then(|r| r.strip_suffix(')')).unwrap_or_else(|| panic!("{line}")).to_string();
-        let shown: String = serde_json::from_str(&literal).unwrap();
-        assert!(shown.starts_with(r"\\?\") && shown.ends_with(end), "{shown}");
-        literal
-    };
-    let (w, m) = (call(lines[1], "write_file", r"\dir.\new.txt"), call(lines[3], "make_dir", r"\dir.\sub"));
-    std::fs::write(home.0.join("h.v2"), format!("write_file({w}, \"n\")\nmake_dir({m})\nprint(read_file({w}))\n")).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["h.v2"], &[]);
-    assert_eq!((code, stdout.as_str()), (Some(0), "n\n"), "{stderr}");
-    assert!(Path::new(&format!(r"\\?\{}\dir.\sub", home.0.display())).is_dir());
-    std::fs::remove_dir_all(format!(r"\\?\{}\dir.", home.0.display())).unwrap();
-}
 
-#[cfg(windows)]
-#[test]
-fn a_drive_or_share_that_isnt_there_is_named() {
-    // INTERNALS 5.10 (round 19): a drive that isn't there (an unplugged USB drive) got "there is
-    // no folder 'Q:\reports'" and a make_dir hint, and make_dir then said Rust's "failed to
-    // create whole tree". Now every file builtin names the drive, or the share it can't reach.
-    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-    let absent = ('D'..='Z').rev().find(|l| {
-        let root: Vec<u16> = format!("{l}:\\").encode_utf16().chain([0]).collect();
-        // SAFETY: a NUL-terminated root path. 1 is DRIVE_NO_ROOT_DIR.
-        unsafe { GetDriveTypeW(root.as_ptr()) == 1 }
-    });
-    let Some(q) = absent else {
-        let _ = writeln!(std::io::stderr(), "SKIP a_drive_or_share_that_isnt_there_is_named (every drive letter is in use)");
-        return;
-    };
-    let lower = q.to_ascii_lowercase();
-    let share = r"\\localhost\v2-no-such-share-r19";
-    let src = format!(
-        "{SHOW}show(func() => write_file(\"{q}:\\\\reports\\\\out.csv\", \"x\"))\nshow(func() => make_dir(\"{q}:\\\\reports\"))\nshow(func() => make_dir(\"{q}:/\"))\n\
-         show(func() => read_file(\"{q}:/data.csv\"))\nshow(func() => list_dir(\"{q}:/\"))\nshow(func() => remove_file(\"{q}:/x.txt\"))\n\
-         show(func() => write_file(\"{lower}:y.txt\", \"x\"))\nshow(func() => write_file(\"{q}:/\", \"x\"))\nprint(exists(\"{q}:/x\"))\n\
-         show(func() => read_file(\"\\\\\\\\localhost\\\\v2-no-such-share-r19\\\\x.txt\"))\nshow(func() => make_dir(\"//localhost/v2-no-such-share-r19/out\"))\n\
-         show(func() => write_file(\"//localhost/v2-no-such-share-r19/\", \"x\"))\n"
-    );
-    let home = TempHome::new();
-    std::fs::write(home.0.join("d.v2"), src).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["d.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
-    let none = format!("there is no drive {q}: (is it plugged in or connected?)");
-    let mut want: Vec<String> = Vec::new();
-    for (verb, path) in [
-        ("write", format!("{q}:\\reports\\out.csv")),
-        ("create", format!("{q}:\\reports")),
-        ("create", format!("{q}:/")),
-        ("read", format!("{q}:/data.csv")),
-        ("list", format!("{q}:/")),
-        ("remove", format!("{q}:/x.txt")),
-        ("write", format!("{lower}:y.txt")),
-        // A root with its separator (the second review of round 23).
-        ("write", format!("{q}:/")),
-    ] {
-        want.push(format!("cannot {verb} '{path}': {none}"));
-        want.push("null".into());
-    }
-    want.push("false".into());
-    let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines[..want.len().min(lines.len())], want, "{stdout}");
-    assert!(!stdout.contains("failed to create whole tree") && !stdout.contains("make_dir"), "{stdout}");
-    // A share that can't be reached, as Windows reports it here (the Server service answers
-    // ERROR_BAD_NET_NAME, 67; without it, ERROR_BAD_NETPATH, 53).
-    let os = std::fs::metadata(format!(r"{share}\x.txt")).unwrap_err().raw_os_error();
-    if !matches!(os, Some(53 | 67)) {
-        let _ = writeln!(std::io::stderr(), "SKIP the share part of a_drive_or_share_that_isnt_there_is_named (Windows says {os:?})");
-        return;
-    }
-    let cant = format!("the share {share} can't be reached (is that computer on and connected, and is the share's name right?)");
-    let rest = [
-        format!("cannot read '{share}\\x.txt': {cant}"),
-        "null".into(),
-        format!("cannot create '//localhost/v2-no-such-share-r19/out': {cant}"),
-        "null".into(),
-        format!("cannot write '//localhost/v2-no-such-share-r19/': {cant}"),
-        "null".into(),
-    ];
-    assert_eq!(lines[want.len()..], rest, "{stdout}");
-}
 
-/// Folders a test could make outside its temp folder if what it tests is broken (`\tmp` at the
-/// top of the drive): when dropped, after a failed assertion too, each one that wasn't there
-/// when it was made is removed with what is in it; nothing that was there is touched.
-#[cfg(windows)]
-struct Leftovers(Vec<PathBuf>);
 
-#[cfg(windows)]
-impl Leftovers {
-    fn new(paths: &[PathBuf]) -> Leftovers {
-        Leftovers(paths.iter().filter(|p| std::fs::symlink_metadata(p).is_err()).cloned().collect())
-    }
-}
 
-#[cfg(windows)]
-impl Drop for Leftovers {
-    fn drop(&mut self) {
-        for p in &self.0 {
-            let _ = std::fs::remove_dir_all(p);
-        }
-    }
-}
 
-#[cfg(windows)]
-#[test]
-fn tmp_on_windows_points_to_temp() {
-    // INTERNALS 5.10 (round 19): /tmp is Linux's and macOS's; make_dir("/tmp") would make \tmp
-    // at the top of the drive, which every user can write to. The hint says getenv("TEMP").
-    // The decision itself is a unit test (builtins.rs), which never looks at a real drive: this
-    // one runs only where the drive has neither folder, and removes what a broken build makes.
-    let home = TempHome::new();
-    let drive = home.0.to_string_lossy()[..2].to_string();
-    if Path::new(&format!(r"{drive}\tmp")).exists() || Path::new(&format!(r"{drive}\var\tmp")).exists() {
-        let _ = writeln!(std::io::stderr(), "SKIP tmp_on_windows_points_to_temp ({drive}\\tmp or {drive}\\var\\tmp is there)");
-        return;
-    }
-    let _left = Leftovers::new(&[format!(r"{drive}\tmp"), format!(r"{drive}\var\tmp"), format!(r"{drive}\var")].map(PathBuf::from));
-    let src = format!(
-        "{SHOW}show(func() => write_file(\"/tmp/x.txt\", \"x\"))\nshow(func() => read_file(\"/var/tmp/x.txt\"))\nshow(func() => list_dir(\"/tmp\"))\n\
-         show(func() => make_dir(\"/tmp/work\"))\nshow(func() => make_dir(\"/var/tmp/x\"))\nprint(exists(\"/tmp\"), exists(\"/var/tmp\"))\n"
-    );
-    std::fs::write(home.0.join("t.v2"), src).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["t.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
-    let temp = |tmp: &str, rest: &str| format!("{tmp} is Linux's and macOS's temp folder: on Windows use getenv(\"TEMP\"), as in {rest}");
-    let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines[0], "cannot write '/tmp/x.txt': there is no folder '/tmp'", "{stdout}");
-    assert_eq!(lines[1], temp("/tmp", "getenv(\"TEMP\") + \"/x.txt\""), "{stdout}");
-    assert_eq!(lines[3], temp("/var/tmp", "getenv(\"TEMP\") + \"/x.txt\""), "{stdout}");
-    assert_eq!(lines[5], temp("/tmp", "getenv(\"TEMP\")"), "{stdout}");
-    assert_eq!(lines[6], "cannot create '/tmp/work': on Windows that makes \\tmp at the top of the drive, a folder other users can write to", "{stdout}");
-    assert_eq!(lines[7], temp("/tmp", "getenv(\"TEMP\") + \"/work\""), "{stdout}");
-    // Round 19 review: /var/tmp names the folder it would make, \var\tmp.
-    assert_eq!(lines[8], "cannot create '/var/tmp/x': on Windows that makes \\var\\tmp at the top of the drive, a folder other users can write to", "{stdout}");
-    assert_eq!(lines[9..], [temp("/var/tmp", "getenv(\"TEMP\") + \"/x\""), "false false".into()], "{stdout}");
-}
 
-/// A V2 string literal of `s` as V2's hints write one: `\` doubled, `"` escaped, and WSL's
-/// stand-ins (U+F000 to U+F0FF) as `\u{f03a}`.
-#[cfg(windows)]
-fn v2_literal(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\u{F000}'..='\u{F0FF}' => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
 
-#[cfg(windows)]
-#[test]
-fn a_colon_is_refused_after_a_share_as_after_a_drive() {
-    // INTERNALS 5.10 (round 21): after \\server\share\ a ':' wasn't refused, so write_file made an
-    // empty 'log 10' with the data in a hidden stream, while //server/share/ was refused. Every
-    // spelling is refused now, reads too; when WSL made a Linux name with ':' (mod\u{f03a}x.v2 to
-    // Windows), the hint names it, and the call it shows reads it.
-    let home = TempHome::new();
-    std::fs::write(home.0.join("mod\u{f03a}x.v2"), "colon module").unwrap();
-    let real = real_path(&home.0);
-    let unc = format!(r"\\localhost\{}$\{}", &real[..1], &real[3..]);
-    let share = real.as_bytes().get(1) == Some(&b':') && Path::new(&unc).is_dir();
-    let mut paths = vec!["log 10:30.txt".to_string(), format!("{real}/sub:x.txt")];
-    if share {
-        paths.extend([format!(r"{unc}\log 10:30.txt"), format!("{unc}/log 10:30.txt"), format!("{}/log 10:30.txt", unc.replace('\\', "/"))]);
-    } else {
-        let _ = writeln!(std::io::stderr(), "SKIP the share part of a_colon_is_refused_after_a_share_as_after_a_drive (no \\\\localhost share)");
-    }
-    let mut src = SHOW.to_string();
-    for p in &paths {
-        src.push_str(&format!("show(func() => write_file({0}, \"important\"))\nshow(func() => read_file({0}))\n", v2_literal(p)));
-    }
-    let twins = if share { vec!["mod:x.v2".to_string(), format!(r"{unc}\mod:x.v2")] } else { vec!["mod:x.v2".to_string()] };
-    for p in &twins {
-        src.push_str(&format!("show(func() => read_file({}))\n", v2_literal(p)));
-    }
-    std::fs::write(home.0.join("c.v2"), src).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["c.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
-    let mut want = Vec::new();
-    for p in &paths {
-        for verb in ["write", "read"] {
-            want.push(format!("cannot {verb} '{p}': a Windows file name can't have ':' in it"));
-            want.push("use another character, as in 12-30 for a time".to_string());
-        }
-    }
-    for p in &twins {
-        want.push(format!("cannot read '{p}': a Windows file name can't have ':' in it"));
-        let call = v2_literal(&p.replace("mod:x", "mod\u{f03a}x"));
-        want.push(format!("WSL made one of that name, which Windows shows with \\u{{f03a}} for ':': reach it as read_file({call}), or rename it in WSL"));
-    }
-    assert_eq!(stdout.lines().collect::<Vec<_>>(), want, "{stdout}");
-    // Nothing was written: no 'log 10' or 'sub' with a hidden stream.
-    let mut names: Vec<String> = std::fs::read_dir(&home.0).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    names.sort();
-    assert_eq!(names, ["c.v2", "mod\u{f03a}x.v2"]);
-    // The call the hint shows reads the file.
-    std::fs::write(home.0.join("r.v2"), "print(read_file(\"mod\\u{f03a}x.v2\"))\n").unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["r.v2"], &[]);
-    assert_eq!((code, stdout.as_str()), (Some(0), "colon module\n"), "{stderr}");
-}
 
-#[cfg(windows)]
-#[test]
-fn names_wsl_made_with_stand_ins_are_offered_escaped() {
-    // DOCS 3.11, INTERNALS 6.4, 19.1 (round 21): WSL shows a Linux q?.v2 to Windows as
-    // q\u{f03f}.v2, whose stand-in printed as nothing: "did you mean './q.v2'?", which doesn't
-    // work. An import or FILE of q?.v2 now gets the name escaped, with what its stand-in is, and
-    // so does the listing of a folder's .v2 files; list_dir's names print escaped; an import by
-    // the stand-in works.
-    let note = "\\u{f03f} is how Windows shows the '?' of the Linux name 'q?.v2': rename it in WSL";
-    let files = [
-        ("q\u{f03f}.v2", "func who() { return \"q\" }\n"),
-        ("imp.v2", "import \"./q?.v2\" as m\n"),
-        ("ok.v2", "import \"./q\\u{f03f}.v2\" as m\nprint(m.who(), list_dir(\".\").filter(func(n) => n.starts_with(\"q\")))\n"),
-        ("odd\u{f03a}dir/main.v2", "print(1)\n"),
-    ];
-    let (code, stdout, stderr, home) = run_with_files(&files, &["imp.v2"]);
-    let message = "ImportError: cannot find module './q?.v2' (looked for q?.v2) — did you mean './q\\u{f03f}.v2'?";
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    assert!(stderr.starts_with(&format!("imp.v2:1:1: {message}\n")) && stderr.contains(&format!("  hint: {note}\n")), "{stderr}");
-    let (code, stdout, stderr) = run_in_home(&home.0, &["check", "imp.v2"], &[]);
-    assert_eq!(code, Some(1), "{stdout}");
-    assert!(stderr.starts_with(&format!("imp.v2:1:1: {message}\n")) && stderr.contains(&format!("  hint: {note}\n")), "{stderr}");
-    let (code, stdout, stderr) = run_in_home(&home.0, &["ok.v2"], &[]);
-    assert_eq!((code, stdout.as_str()), (Some(0), "q [\"q\\u{f03f}.v2\"]\n"), "{stderr}");
-    let (code, _, stderr) = run_in_home(&home.0, &["q?.v2"], &[]);
-    assert_eq!((code, stderr.as_str()), (Some(2), format!("v2: cannot find 'q?.v2'\ndid you mean 'q\\u{{f03f}}.v2'? {note}\n").as_str()));
-    let (code, _, stderr) = run_in_home(&home.0, &["zzzzzz.v2"], &[]);
-    assert_eq!(code, Some(2), "{stderr}");
-    assert!(stderr.ends_with(&format!("\nthe .v2 files there: imp.v2, ok.v2, q\\u{{f03f}}.v2; {note}\n")), "{stderr}");
-    // The review of round 21: the did-you-mean of a folder on the way that isn't there too.
-    let (code, _, stderr) = run_in_home(&home.0, &[r"odd-dir\main.v2"], &[]);
-    assert_eq!(code, Some(2), "{stderr}");
-    let colon = "\\u{f03a} is how Windows shows the ':' of the Linux name 'odd:dir': rename it in WSL";
-    assert!(stderr.starts_with("v2: cannot find 'odd-dir\\main.v2'\nthere is no folder "), "{stderr}");
-    assert!(stderr.ends_with(&format!("odd-dir: did you mean 'odd\\u{{f03a}}dir'? {colon}\n")), "{stderr}");
-}
 
-#[cfg(windows)]
-#[test]
-fn a_script_run_by_its_verbatim_path_reaches_the_files_beside_it() {
-    // The review of round 21 (DOCS 3.11, INTERNALS 2.1): a script in a folder whose name ends in a
-    // dot, run by its \\?\ path as the refusal of `v2 dots./sd.v2` says, has a \\?\ script_dir(),
-    // where Windows reads no / and no ..: read_file(f"${script_dir()}/data.csv") said "The
-    // filename, directory name, or volume label syntax is incorrect". The file builtins and exec
-    // read a \\?\ path's / as \ and take out its . and .. parts.
-    let home = TempHome::new();
-    let v = |name: &str| format!(r"\\?\{}\{name}", home.0.display());
-    std::fs::create_dir(v("dots.")).unwrap();
-    std::fs::write(v(r"dots.\data.csv"), "a,b").unwrap();
-    std::fs::write(home.0.join("top.txt"), "top").unwrap();
-    let exe = v2_literal(&format!(r"\\?\{}/v2.exe", Path::new(BIN).parent().unwrap().display()));
-    let src = format!(
-        "let d = script_dir()\nprint(d.starts_with(\"\\\\\\\\?\\\\\"), read_file(f\"${{d}}/data.csv\"), exists(f\"${{d}}/data.csv\"))\n\
-         print(read_file(f\"${{d}}/./../top.txt\"), exists(f\"${{d}}/../top.txt\"))\nwrite_file(f\"${{d}}/out.txt\", \"w\")\nmake_dir(f\"${{d}}/sub/deeper\")\n\
-         print(list_dir(f\"${{d}}/\"), list_dir(f\"${{d}}/sub\"))\nremove_file(f\"${{d}}/out.txt\")\nprint(exists(f\"${{d}}/out.txt\"))\n\
-         let r = exec([{exe}, \"--version\"])\nprint(r.code, r.stdout.trim())\n\
-         let h = exec([{exe}, f\"${{d}}/hello.v2\"])\nprint(h.code, h.stdout.trim())\n"
-    );
-    // The second review: an argument that is such a path too (python couldn't open
-    // f"${script_dir()}/x.py"; builtins' unit test has cmd's command line, which stays as written).
-    std::fs::write(v(r"dots.\hello.v2"), "print(\"hello from dots.\")\n").unwrap();
-    std::fs::write(v(r"dots.\sd.v2"), src).unwrap();
-    let (code, _, stderr) = run_in_home(&home.0, &[r"dots.\sd.v2"], &[]);
-    let start = r"one of that name is there (WSL and Macs can make one): run it by its full path with \\?\ in front: v2 ";
-    let path = stderr.lines().nth(1).and_then(|l| l.strip_prefix(start)).map(|p| p.trim_matches('"').to_string()).unwrap_or_else(|| panic!("{stderr}"));
-    assert_eq!(code, Some(2), "{stderr}");
-    let (code, stdout, stderr) = run_in_home(&home.0, &[&path], &[]);
-    let version = format!("0 v2 {} (VEP/1)", env!("CARGO_PKG_VERSION"));
-    let want = ["true a,b true", "top true", "[\"data.csv\", \"hello.v2\", \"out.txt\", \"sd.v2\", \"sub\"] [\"deeper\"]", "false", &version, "0 hello from dots."];
-    assert_eq!(stdout.lines().collect::<Vec<_>>(), want, "{stderr}");
-    assert_eq!(code, Some(0), "{stderr}");
-    std::fs::remove_dir_all(v("dots.")).unwrap();
-}
 
-#[cfg(windows)]
-#[test]
-fn a_script_or_import_whose_name_ends_in_a_dot_is_refused() {
-    // INTERNALS 6.4, 19.1 (round 21): Windows drops a dot or a space at the end of a name, so
-    // `v2 run.v2.` ran run.v2 and import "./dotm.v2." loaded dotm.v2, without a word. Both are
-    // refused, as the file builtins refuse such a name; when a file of that name is there (WSL
-    // and Macs make them), the run, check or import the message shows reaches it.
-    let home = TempHome::new();
-    let v = |name: &str| format!(r"\\?\{}\{name}", home.0.display());
-    for (name, text) in [
-        ("run.v2", "print(\"I am run.v2\")\n"),
-        ("run.v2.", "print(\"I am run.v2.\")\n"),
-        ("dotm.v2", "func who() { return \"plain\" }\n"),
-        ("dotm.v2.", "func who() { return \"dotted\" }\n"),
-        ("plain.v2", "func who() { return \"plain.v2\" }\n"),
-    ] {
-        std::fs::write(v(name), text).unwrap();
-    }
-    std::fs::create_dir(v("lib.")).unwrap();
-    std::fs::write(v(r"lib.\m.v2"), "import \"./sib.v2\" as s\nimport \"../plain.v2\" as p\nfunc who() { return s.v() + \" \" + p.who() }\n").unwrap();
-    std::fs::write(v(r"lib.\sib.v2"), "func v() { return \"sib\" }\n").unwrap();
-    let why = |name: &str, kept: &str| format!("a Windows file name can't end in a dot or a space ('{name}' would be '{kept}')");
-    // FILE: the \\?\ path of the file that is there, which runs and checks it.
-    let shown_path = |line: &str, start: &str| -> String {
-        let rest = line.strip_prefix(start).unwrap_or_else(|| panic!("{line}"));
-        let path = rest.trim_matches('"').to_string();
-        assert!(path.starts_with(r"\\?\") && path.ends_with(r"\run.v2."), "{path}");
-        path
-    };
-    let (code, _, stderr) = run_in_home(&home.0, &["run.v2."], &[]);
-    let lines: Vec<&str> = stderr.lines().collect();
-    assert_eq!((code, lines.len(), lines[0]), (Some(2), 2, format!("v2: cannot read 'run.v2.': {}", why("run.v2.", "run.v2")).as_str()), "{stderr}");
-    let path = shown_path(lines[1], r"one of that name is there (WSL and Macs can make one): run it by its full path with \\?\ in front: v2 ");
-    let (code, stdout, stderr) = run_in_home(&home.0, &[&path], &[]);
-    assert_eq!((code, stdout.as_str()), (Some(0), "I am run.v2.\n"), "{stderr}");
-    let (code, _, stderr) = run_in_home(&home.0, &["check", "run.v2."], &[]);
-    let lines: Vec<&str> = stderr.lines().collect();
-    assert_eq!((code, lines.len()), (Some(2), 2), "{stderr}");
-    let path = shown_path(lines[1], r"one of that name is there (WSL and Macs can make one): check it by its full path with \\?\ in front: v2 check ");
-    let (code, stdout, stderr) = run_in_home(&home.0, &["check", &path], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
-    assert!(stdout.ends_with("run.v2.: 1 file, 0 errors\n"), "{stdout}");
-    // Only Windows' reading of it there: that file; neither: the folder's .v2 files.
-    let (code, _, stderr) = run_in_home(&home.0, &["plain.v2 "], &[]);
-    assert_eq!((code, stderr.as_str()), (Some(2), format!("v2: cannot read 'plain.v2 ': {}\ndid you mean 'plain.v2'?\n", why("plain.v2 ", "plain.v2")).as_str()));
-    let (code, _, stderr) = run_in_home(&home.0, &["gone.v2."], &[]);
-    assert_eq!(code, Some(2), "{stderr}");
-    assert!(stderr.ends_with("\nthe .v2 files there: dotm.v2, plain.v2, run.v2\n"), "{stderr}");
-    // Imports: a module's own name that ends in a dot is no .v2 file; a folder's is reached by
-    // the \\?\ path the hint shows, its own imports too.
-    let src = format!(
-        "{SHOW}show(func() {{\n    import \"./dotm.v2.\" as m\n    return m.who()\n}})\nshow(func() {{\n    import \"./plain.v2.\" as m\n    return m.who()\n}})\n\
-         show(func() {{\n    import \"./lib./m.v2\" as m\n    return m.who()\n}})\n"
-    );
-    std::fs::write(home.0.join("imp.v2"), src).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["imp.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
-    let lines: Vec<&str> = stdout.lines().collect();
-    let want = [
-        format!("cannot import './dotm.v2.': {}", why("dotm.v2.", "dotm.v2")),
-        "one of that name is there (WSL and Macs can make one), but a module's name ends in .v2: rename it".into(),
-        format!("cannot import './plain.v2.': {} — did you mean './plain.v2'?", why("plain.v2.", "plain.v2")),
-        "null".into(),
-        format!("cannot import './lib./m.v2': {}", why("lib.", "lib")),
-    ];
-    assert_eq!(lines[..want.len().min(lines.len())], want, "{stdout}");
-    let start = r"one of that name is there (WSL and Macs can make one): reach it by its full path with \\?\ in front, as in import ";
-    let import = lines[want.len()].strip_prefix(start).and_then(|r| r.strip_suffix(" as m")).unwrap_or_else(|| panic!("{stdout}"));
-    std::fs::write(home.0.join("lib.v2"), format!("import {import} as m\nprint(m.who())\n")).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["lib.v2"], &[]);
-    assert_eq!((code, stdout.as_str()), (Some(0), "sib plain.v2\n"), "{stderr}");
-    for name in ["run.v2.", "dotm.v2.", r"lib.\m.v2", r"lib.\sib.v2"] {
-        std::fs::remove_file(v(name)).unwrap();
-    }
-    std::fs::remove_dir(v("lib.")).unwrap();
-}
 
-#[cfg(windows)]
-#[test]
-fn wsl_and_linux_paths_get_the_windows_way() {
-    // DOCS 3.11, INTERNALS 5.10, 19.1 (round 21): /mnt/c/… pasted from WSL said only "there is no
-    // folder C:\mnt", and make_dir would have made it at the top of the drive; /root/… and /home/…
-    // said nothing of WSL; exec(["ls"]) only "not found on PATH". Runs only where the current
-    // drive has none of those folders, and removes what a broken build makes.
-    let home = TempHome::new();
-    let real = real_path(&home.0);
-    let drive = real[..2].to_string();
-    let tops = ["mnt", "root", "home", "usr"].map(|t| PathBuf::from(format!(r"{drive}\{t}")));
-    if real.as_bytes().get(1) != Some(&b':') || tops.iter().any(|t| t.exists()) {
-        let _ = writeln!(std::io::stderr(), "SKIP wsl_and_linux_paths_get_the_windows_way ({drive} has \\mnt, \\root, \\home or \\usr)");
-        return;
-    }
-    let _left = Leftovers::new(&tops);
-    let (letter, upper) = (real[..1].to_ascii_lowercase(), real[..1].to_ascii_uppercase());
-    let rest = real[3..].replace('\\', "/");
-    let mnt = format!("/mnt/{letter}/{rest}");
-    std::fs::write(home.0.join("data.txt"), "here").unwrap();
-    std::fs::write(home.0.join("x.v2"), "print(\"x ran\")\n").unwrap();
-    let q = |s: &str| serde_json::to_string(s).unwrap();
-    // make_dir only once the hint shows the path is read as WSL's, or a probe that can make
-    // nothing was refused (below), so a broken build makes nothing.
-    let src = format!(
-        "func hint(f) {{\n    try {{\n        f()\n        print(\"no error\")\n    }} catch (e) {{\n        print(e.hint)\n    }}\n}}\n\
-         hint(func() => read_file({md}))\nhint(func() => exec([{mp}]))\nhint(func() => read_file(\"/root/proj/main.v2\"))\n\
-         hint(func() => write_file(\"/home/me/x.txt\", \"x\"))\nhint(func() => exec([\"/usr/bin/python3\", \"x.py\"]))\nhint(func() => exec([\"ls\", \"-la\"]))\n\
-         let h = null\ntry {{\n    read_file({mn})\n}} catch (e) {{\n    h = e.hint\n}}\nif h != null && \"WSL's\" in h {{\n    hint(func() => make_dir({mn}))\n}}\n\
-         let m = null\ntry {{\n    make_dir(\"/root/v2\\u{{0}}probe\")\n}} catch (e) {{\n    m = e.message\n}}\nprint(m)\n\
-         if m != null && \"top of the drive\" in m {{\n    hint(func() => make_dir(\"/root/proj/out\"))\n}}\n",
-        md = q(&format!("{mnt}/data.txt")),
-        mp = q(&format!("{mnt}/prog.exe")),
-        mn = q(&format!("{mnt}/new/dir")),
-    );
-    std::fs::write(home.0.join("w.v2"), src).unwrap();
-    // A PATH without Git's Linux tools.
-    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("System32");
-    let (code, stdout, stderr) = run_in_home(&home.0, &["w.v2"], &[("PATH", system.as_os_str())]);
-    assert_eq!(code, Some(0), "{stderr}");
-    let spelling = |end: &str| format!("on Windows, /mnt/{letter}/… is WSL's spelling of {upper}:/…: write {}", q(&format!("{upper}:/{rest}/{end}")));
-    let linux = r"a Linux path: from Windows, WSL's files are \\wsl.localhost\<distro>\…";
-    let want = [
-        spelling("data.txt"),
-        spelling("prog.exe"),
-        linux.into(),
-        linux.into(),
-        linux.into(),
-        r#"run Linux programs with exec(["wsl.exe", "-e", "ls", "-la"])"#.into(),
-        spelling("new/dir"),
-        // The review of round 21: make_dir would make \root at the top of the drive. A NUL in the
-        // path stops create_dir_all before it makes anything, so the real make_dir runs only once
-        // this one was refused.
-        r"cannot create '/root/v2\u{0}probe': on Windows that makes \root at the top of the drive, a folder other users can write to".into(),
-        linux.into(),
-    ];
-    assert_eq!(stdout.lines().collect::<Vec<_>>(), want, "{stdout}");
-    assert!(tops.iter().all(|t| !t.exists()), "nothing at the top of the drive");
-    // FILE: the run it says works.
-    let file = format!("{mnt}/x.v2");
-    let (code, _, stderr) = run_in_home(&home.0, &[&file], &[]);
-    let start = format!("v2: cannot find '{file}'\non Windows, /mnt/{letter}/… is WSL's spelling of {upper}:/…: run v2 ");
-    assert_eq!(code, Some(2), "{stderr}");
-    let run = stderr.strip_prefix(&start).map(|r| r.trim_end().trim_matches('"').to_string()).unwrap_or_else(|| panic!("{stderr}"));
-    let (code, stdout, stderr) = run_in_home(&home.0, &[&run], &[]);
-    assert_eq!((code, stdout.as_str()), (Some(0), "x ran\n"), "{stderr}");
-    let (code, _, stderr) = run_in_home(&home.0, &["check", &file], &[]);
-    assert_eq!(code, Some(2), "{stderr}");
-    assert!(stderr.contains("is WSL's spelling of") && stderr.contains(": run v2 check "), "{stderr}");
-    let (code, _, stderr) = run_in_home(&home.0, &["/root/proj/main.v2"], &[]);
-    assert_eq!((code, stderr.as_str()), (Some(2), format!("v2: cannot find '/root/proj/main.v2'\n{linux}\n").as_str()));
-}
 
-#[cfg(windows)]
-#[test]
-fn names_on_wsls_share_are_reached_as_read_file_reaches_them() {
-    // Round 21 (DOCS 3.10, 3.11; INTERNALS 5.10, 6.4, 19.1) on WSL's share, which Windows CI
-    // doesn't have: set V2_TEST_WSL_DISTRO to a distro's name (and V2_TEST_WSL_DIR to a folder
-    // of it for the test's own folder, /tmp when unset). A Linux mod:x.v2 is mod\u{f03a}x.v2 to
-    // Windows, whose name canonicalize couldn't normalize, so imports and FILE failed where
-    // read_file read it; \\wsl.localhost\…\a:b was read and written, //wsl.localhost/…/a:b
-    // refused; `v2 run.v2.` ran run.v2.
-    let Some(distro) = std::env::var("V2_TEST_WSL_DISTRO").ok().filter(|d| !d.is_empty()) else {
-        let _ = writeln!(std::io::stderr(), "SKIP names_on_wsls_share_are_reached_as_read_file_reaches_them (V2_TEST_WSL_DISTRO isn't set)");
-        return;
-    };
-    let dir = format!("{}/v2-test-{}", std::env::var("V2_TEST_WSL_DIR").unwrap_or_else(|_| "/tmp".into()).trim_end_matches('/'), std::process::id());
-    // A Linux path (Git Bash would turn /root into C:/Program Files/Git/root), from / in WSL.
-    assert!(dir.starts_with('/') && !dir.contains(['\'', ':']), "V2_TEST_WSL_DIR must be a Linux folder: {dir}");
-    let in_wsl = |script: &str| Command::new("wsl.exe").args(["-d", &distro, "--cd", "/", "-e", "sh", "-c", script]).stdout(Stdio::null()).status().unwrap().success();
-    assert!(in_wsl(&format!("mkdir -p '{dir}/case' '{dir}/odd:dir'")), "mkdir in {distro}");
-    // Removed in WSL at the end, after a failed assertion too.
-    struct Gone<'a>(&'a dyn Fn(&str) -> bool, String);
-    impl Drop for Gone<'_> {
-        fn drop(&mut self) {
-            (self.0)(&format!("rm -rf '{}'", self.1));
-        }
-    }
-    let _gone = Gone(&in_wsl, dir.clone());
-    let share = PathBuf::from(format!(r"\\wsl.localhost\{distro}{}", dir.replace('/', "\\")));
-    let pua = |s: &str| s.replace(':', "\u{f03a}");
-    for (name, text) in [
-        ("case/mod:x.v2", "func who() { return \"colon\" }\n"),
-        ("odd:dir/main.v2", "import \"./m.v2\" as m\nprint(m.v())\n"),
-        ("odd:dir/m.v2", "func v() { return 7 }\n"),
-        ("imp.v2", "import \"./case/mod\\u{f03a}x.v2\" as a\nimport \"./case/mod:x.v2\" as b\nprint(a.who(), b.who())\n"),
-        ("run.v2", "print(\"I am run.v2\")\n"),
-    ] {
-        std::fs::write(share.join(pua(name)), text).unwrap();
-    }
-    std::fs::write(format!(r"\\?\UNC{}\run.v2.", &share.to_string_lossy()[1..]), "print(\"I am run.v2.\")\n").unwrap();
-    assert!(in_wsl(&format!("test -f '{dir}/case/mod:x.v2' && test -f '{dir}/run.v2.'")), "the Linux names");
-    let run = |args: &[&str]| {
-        let tmp = TempHome::new();
-        let mut cmd = v2_command(&tmp.0);
-        cmd.args(args).current_dir(&share).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(120)).unwrap();
-        (out.status.code(), normalize(&String::from_utf8_lossy(&out.stdout)), normalize(&String::from_utf8_lossy(&out.stderr)))
-    };
-    // Imports and FILE by the stand-in, and by ':', as read_file reads them.
-    assert_eq!(run(&["imp.v2"]), (Some(0), "colon colon\n".into(), String::new()));
-    for main in [pua("odd:dir\\main.v2"), "odd:dir\\main.v2".to_string()] {
-        assert_eq!(run(&[&main]), (Some(0), "7\n".into(), String::new()), "{main}");
-        let (code, stdout, stderr) = run(&["check", &main]);
-        assert_eq!(code, Some(0), "{stderr}");
-        assert!(stdout.ends_with(": 2 files, 0 errors\n"), "{stdout}");
-    }
-    // A ':' after the share is refused with either slash, and the hint's call reads the file.
-    let at = share.to_string_lossy().into_owned();
-    let src = format!(
-        "{SHOW}show(func() => read_file({0}))\nshow(func() => read_file({1}))\nshow(func() => write_file({2}, \"x\"))\n",
-        v2_literal(&format!(r"{at}\case\mod:x.v2")),
-        v2_literal(&format!("{}/case/mod:x.v2", at.replace('\\', "/"))),
-        v2_literal(&format!(r"{at}\new:x.txt")),
-    );
-    std::fs::write(share.join("rw.v2"), src).unwrap();
-    let (code, stdout, stderr) = run(&["rw.v2"]);
-    assert_eq!(code, Some(0), "{stderr}");
-    let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 6, "{stdout}");
-    let hint = |path: &str| format!("WSL made one of that name, which Windows shows with \\u{{f03a}} for ':': reach it as read_file({}), or rename it in WSL", v2_literal(&pua(path)));
-    assert_eq!(lines[1], hint(&format!(r"{at}\case\mod:x.v2")), "{stdout}");
-    assert_eq!(lines[3], hint(&format!("{}/case/mod:x.v2", at.replace('\\', "/"))), "{stdout}");
-    assert_eq!(lines[5], "use another character, as in 12-30 for a time", "{stdout}");
-    assert!(!in_wsl(&format!("test -e '{dir}/new:x.txt'")), "nothing written");
-    std::fs::write(share.join("rd.v2"), format!("print(read_file({}))\n", v2_literal(&pua(&format!(r"{at}\case\mod:x.v2"))))).unwrap();
-    assert_eq!(run(&["rd.v2"]), (Some(0), "func who() { return \"colon\" }\n\n".into(), String::new()));
-    // `v2 run.v2.`: refused, and the run it shows runs run.v2.
-    let (code, _, stderr) = run(&["run.v2."]);
-    let start = r"one of that name is there (WSL and Macs can make one): run it by its full path with \\?\ in front: v2 ";
-    let path = stderr.lines().nth(1).and_then(|l| l.strip_prefix(start)).map(|p| p.trim_matches('"').to_string()).unwrap_or_else(|| panic!("{stderr}"));
-    assert_eq!(code, Some(2), "{stderr}");
-    assert!(path.starts_with(r"\\?\UNC\wsl.localhost\"), "{path}");
-    assert_eq!(run(&[&path]), (Some(0), "I am run.v2.\n".into(), String::new()));
-}
 
 #[test]
 fn make_dir_with_a_nul_gives_the_true_reason() {
@@ -6809,7 +5435,6 @@ fn make_dir_with_a_nul_gives_the_true_reason() {
     assert_eq!(std::fs::read_dir(&home.0).unwrap().count(), 1, "only n.v2 is there");
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn list_dir_names_the_name_that_isnt_utf8() {
     // 5.10: the name, with U+FFFD for what isn't UTF-8 (Linux: a byte; Windows: a lone
@@ -6818,8 +5443,6 @@ fn list_dir_names_the_name_that_isnt_utf8() {
     std::fs::create_dir_all(home.0.join("names")).unwrap();
     #[cfg(unix)]
     let bad = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"bad\xff.txt").to_os_string();
-    #[cfg(windows)]
-    let bad = <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0x62, 0x61, 0x64, 0xD800, 0x2E, 0x74, 0x78, 0x74]);
     std::fs::write(home.0.join("names").join(bad), "x").unwrap();
     std::fs::write(home.0.join("l.v2"), "print(list_dir(\"names\"))\n").unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["l.v2"], &[]);
@@ -6862,7 +5485,7 @@ fn blocks_run_in_a_deep_temp_folder() {
         let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         if args == ["deep.v2"] {
             ran = Some(stdout == "42\n");
-            assert!(stdout == "42\n" || (cfg!(windows) && stderr.contains(&too_long)), "{stdout}{stderr}");
+            assert!(stdout == "42\n", "{stdout}{stderr}");
         } else if ran == Some(true) {
             assert!(!stdout.contains("temp: "), "{stdout}");
         } else {
@@ -6878,7 +5501,7 @@ fn a_home_folder_that_doesnt_exist_gets_no_cache() {
     let home = TempHome::new();
     let missing = home.0.join("nonexistent");
     std::fs::write(home.0.join("p.v2"), "print(engine_available(\"py\"))\n").unwrap();
-    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let var = "HOME";
     let (code, _out, err) = run_in_home(&home.0, &["p.v2"], &[(var, missing.as_os_str())]);
     assert_eq!(code, Some(0), "{err}");
     assert!(!missing.exists(), "{} was created", missing.display());
@@ -6913,8 +5536,8 @@ fn doctor_calls_node_23_1_unsupported() {
     let home = TempHome::new();
     let bin = home.0.join("fake bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let node = bin.join(if cfg!(windows) { "node.cmd" } else { "node" });
-    std::fs::write(&node, if cfg!(windows) { "@echo v23.1.0\r\n" } else { "#!/bin/sh\necho v23.1.0\n" }).unwrap();
+    let node = bin.join("node");
+    std::fs::write(&node, "#!/bin/sh\necho v23.1.0\n").unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -6969,12 +5592,8 @@ fn a_conda_run_command_is_told_to_pass_input_and_output_through() {
     let home = TempHome::new();
     let bin = home.0.join("conda").join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let conda = bin.join(if cfg!(windows) { "conda.cmd" } else { "conda" });
-    if cfg!(windows) {
-        std::fs::write(&conda, "@echo off\r\nfor %%a in (%*) do if \"%%~a\"==\"--version\" (echo Python 3.12.1& exit /b 0)\r\nexit /b 0\r\n").unwrap();
-    } else {
-        std::fs::write(&conda, "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --version ] && { echo Python 3.12.1; exit 0; }; done\nexit 0\n").unwrap();
-    }
+    let conda = bin.join("conda");
+    std::fs::write(&conda, "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --version ] && { echo Python 3.12.1; exit 0; }; done\nexit 0\n").unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -6982,7 +5601,7 @@ fn a_conda_run_command_is_told_to_pass_input_and_output_through() {
     }
     std::fs::write(home.0.join("s.v2"), "@py { 1 }\n").unwrap();
     let general = "EngineCrashed: engine 'py' exited during startup (exit code 0); see its error output above, if any; it ended without a word to V2, which talks to the program over its standard input and output: a command that runs it through another program must pass them through";
-    let python = if cfg!(windows) { "envs\\sales\\python.exe" } else { "envs/sales/bin/python" };
+    let python = "envs/sales/bin/python";
     let conda_line = format!("; conda run passes them through only with --no-capture-output: add it after run, or name the environment's python ({python} in conda's folder) in [engines.py] command\n");
     for (words, named) in [("'run', '-n', 'sales', 'python'", true), ("'run', '--no-capture-output', '-n', 'sales', 'python'", false)] {
         std::fs::write(home.0.join("v2.toml"), format!("[engines.py]\ncommand = ['{}', {words}]\n", conda.display())).unwrap();
@@ -6999,11 +5618,8 @@ fn a_conda_run_command_is_told_to_pass_input_and_output_through() {
 fn fake_conda(home: &Path) -> PathBuf {
     let bin = home.join("conda").join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let conda = bin.join(if cfg!(windows) { "conda.cmd" } else { "conda" });
-    if cfg!(windows) {
-        let script = "@echo off\r\nset v2_node=\r\nfor %%a in (%*) do if \"%%~a\"==\"node\" set v2_node=1\r\nfor %%a in (%*) do if \"%%~a\"==\"--version\" goto version\r\nexit /b 0\r\n:version\r\nif defined v2_node (echo v22.14.0) else (echo Python 3.12.1)\r\nexit /b 0\r\n";
-        std::fs::write(&conda, script).unwrap();
-    } else {
+    let conda = bin.join("conda");
+    {
         let script = "#!/bin/sh\nnode=\nfor a in \"$@\"; do [ \"$a\" = node ] && node=1; done\nfor a in \"$@\"; do\n  if [ \"$a\" = --version ]; then\n    if [ -n \"$node\" ]; then echo v22.14.0; else echo Python 3.12.1; fi\n    exit 0\n  fi\ndone\nexit 0\n";
         std::fs::write(&conda, script).unwrap();
     }
@@ -7025,11 +5641,10 @@ fn doctor_and_a_js_run_name_a_conda_run_that_cant_work() {
     let toml = |py: &str, js: &str| format!("[engines.py]\ncommand = ['{0}', {py}]\n[engines.js]\ncommand = ['{0}', {js}]\n", conda.display());
     let (captured, passed) = ("'run', '-n', 'sales', 'python'", "'run', '--no-capture-output', '-n', 'sales', 'python'");
     let (node_captured, node_passed) = ("'run', '-n', 'web', 'node'", "'run', '--no-capture-output', '-n', 'web', 'node'");
-    let python = if cfg!(windows) { "envs\\sales\\python.exe" } else { "envs/sales/bin/python" };
+    let python = "envs/sales/bin/python";
     let py_note = format!("\n  py: V2 talks to the program over its standard input and output, and conda run passes them through only with --no-capture-output: add it after run, or name the environment's python ({python} in conda's folder) in [engines.py] command\n");
     let pipes = "\n  js: V2 talks to the program over two pipes it inherits (named in V2_VEP_FDS), and conda run closes them, even with --no-capture-output: name the environment's node (envs/web/bin/node in conda's folder) in [engines.js] command\n";
-    let node_io = "\n  js: V2 talks to the program over its standard input and output, and conda run passes them through only with --no-capture-output: add it after run, or name the environment's node in [engines.js] command\n";
-    for (py, js, py_told, js_note) in [(captured, node_passed, true, cfg!(unix).then_some(pipes)), (passed, node_captured, false, Some(if cfg!(unix) { pipes } else { node_io }))] {
+    for (py, js, py_told, js_note) in [(captured, node_passed, true, Some(pipes)), (passed, node_captured, false, Some(pipes))] {
         std::fs::write(home.0.join("v2.toml"), toml(py, js)).unwrap();
         let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &[]);
         assert_eq!(code, Some(0), "{stderr}");
@@ -7054,176 +5669,17 @@ fn doctor_and_a_js_run_name_a_conda_run_that_cant_work() {
         assert!(!stdout.contains("ts: V2 talks"), "{stdout}");
     }
     // The run's words, js's channel on each OS.
-    std::fs::write(home.0.join("v2.toml"), toml(captured, if cfg!(unix) { node_passed } else { node_captured })).unwrap();
+    std::fs::write(home.0.join("v2.toml"), toml(captured, node_passed)).unwrap();
     std::fs::write(home.0.join("j.v2"), "@js { 1 }\n").unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["j.v2"], &[]);
     assert_eq!(code, Some(1), "{stderr}");
-    let want = if cfg!(unix) {
-        "EngineCrashed: engine 'js' exited during startup (exit code 0); see its error output above, if any; it ended without a word to V2, which talks to the program over two pipes it inherits (named in V2_VEP_FDS): a command that runs it through another program must leave them open; conda run closes them, even with --no-capture-output: name the environment's node (envs/web/bin/node in conda's folder) in [engines.js] command"
-    } else {
-        "EngineCrashed: engine 'js' exited during startup (exit code 0); see its error output above, if any; it ended without a word to V2, which talks to the program over its standard input and output: a command that runs it through another program must pass them through; conda run passes them through only with --no-capture-output: add it after run, or name the environment's node in [engines.js] command"
-    };
+    let want = "EngineCrashed: engine 'js' exited during startup (exit code 0); see its error output above, if any; it ended without a word to V2, which talks to the program over two pipes it inherits (named in V2_VEP_FDS): a command that runs it through another program must leave them open; conda run closes them, even with --no-capture-output: name the environment's node (envs/web/bin/node in conda's folder) in [engines.js] command";
     assert!(stderr.starts_with("j.v2:1:1: ") && stderr.contains(want), "{stderr}");
 }
 
-#[cfg(windows)]
-#[test]
-fn a_command_through_wsl_exe_is_told_it_runs_a_linux_python() {
-    // Round 21 (W7), 7.6, 8.4, 19.2: wsl.exe runs a Linux python, which answers --version but
-    // can't open the worker's adapter, a Windows path (exit code 2): doctor's note, and the
-    // run's. This wsl answers --version as Python, then exits as that python does.
-    let home = TempHome::new();
-    let bin = home.0.join("wsl-bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let wsl = bin.join("wsl.cmd");
-    std::fs::write(&wsl, "@echo off\r\nfor %%a in (%*) do if \"%%~a\"==\"--version\" (echo Python 3.12.3& exit /b 0)\r\necho python3: can't open file 1>&2\r\nexit /b 2\r\n").unwrap();
-    std::fs::write(home.0.join("v2.toml"), format!("[engines.py]\ncommand = ['{}', '-e', 'python3']\n", wsl.display())).unwrap();
-    std::fs::write(home.0.join("s.v2"), "@py { 1 }\n").unwrap();
-    let note = "wsl.exe runs a Linux python, which the Windows v2 can't use, as its adapter is a Windows path: name a python.exe, or run the Linux v2 inside WSL";
-    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
-    assert_eq!(doctor_rows(&stdout)["py"][0], "ok", "{stdout}");
-    assert!(stdout.contains(&format!("\n  py: {note}\n")), "{stdout}");
-    let (code, _, stderr) = run_in_home(&home.0, &["s.v2"], &[]);
-    assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains(&format!("EngineCrashed: engine 'py' exited during startup (exit code 2); see its error output above, if any; {note}\n")), "{stderr}");
-}
 
-#[cfg(windows)]
-#[test]
-fn exec_refuses_cmd_in_a_share_folder() {
-    // Round 21 (W1), 7.5: cmd.exe can't use a \\server\share working folder (a project in WSL):
-    // it says so on its stderr, works in the Windows folder instead and exits 0. So exec refuses
-    // it, and a batch file it would run, before starting either; other programs run there.
-    // Skipped where the \\localhost share isn't reachable.
-    let home = TempHome::new();
-    let real = real_path(&home.0);
-    let unc = format!(r"\\localhost\{}$\{}", &real[..1], &real[3..]);
-    if real.as_bytes().get(1) != Some(&b':') || !Path::new(&unc).is_dir() {
-        let _ = writeln!(std::io::stderr(), "SKIP exec_refuses_cmd_in_a_share_folder (no \\\\localhost share)");
-        return;
-    }
-    std::fs::write(home.0.join("build.bat"), "@echo off\r\necho building in %CD%\r\n").unwrap();
-    // The command line to write, as a V2 string: pushd "<folder>" && …
-    let pushd = |then: &str| format!("\"pushd \\\"{}\\\" && {then}\"", unc.replace('\\', r"\\"));
-    // What the hint says, followed: build.bat runs in the folder (pushd maps a drive to the share).
-    let script = format!(
-        "func show(f) {{\n    try {{ f() }} catch (e) {{ print(e.type + \": \" + e.message) }}\n}}\n\
-         show(func() => exec([\"cmd\", \"/c\", \"cd\"]))\nshow(func() => exec([\"./build.bat\"]))\nprint(exec([\"hostname\"]).code)\n\
-         let r = exec([\"cmd\", \"/c\", {}])\nprint(r.code, r.stdout.trim().ends_with(\"{}\"))\n",
-        pushd(r".\\build.bat"),
-        real[2..].replace('\\', r"\\")
-    );
-    std::fs::write(home.0.join("w.v2"), script).unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("w.v2").current_dir(&unc).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(120)).unwrap();
-    let (stdout, stderr) = (normalize(&String::from_utf8_lossy(&out.stdout)), normalize(&String::from_utf8_lossy(&out.stderr)));
-    assert_eq!(out.status.code(), Some(0), "{stderr}");
-    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let rest = format!("can't work in a \\\\server\\share folder and would run in {windows}: run the program itself, or exec([\"cmd\", \"/c\", {}])", pushd("…"));
-    assert_eq!(stdout, format!("IOError: exec: cmd.exe {rest}\nIOError: exec: build.bat runs in cmd.exe, which {rest}\n0\n0 true\n"), "{stderr}");
-}
 
-#[cfg(windows)]
-#[test]
-fn an_engine_through_a_batch_file_is_refused_in_a_share_folder() {
-    // The review of round 21, 7.6, 19.2: a configured .bat (pyenv-win's shim, conda.bat) runs in
-    // cmd.exe, which from a \\server\share working folder would start the worker in the Windows
-    // folder (os.getcwd() was C:\Windows): EngineNotFound, and doctor's row broken, out of
-    // ready:. From the drive folder the same command is ok. Skipped where the \\localhost share
-    // isn't reachable.
-    let home = TempHome::new();
-    let real = real_path(&home.0);
-    let unc = format!(r"\\localhost\{}$\{}", &real[..1], &real[3..]);
-    if real.as_bytes().get(1) != Some(&b':') || !Path::new(&unc).is_dir() {
-        let _ = writeln!(std::io::stderr(), "SKIP an_engine_through_a_batch_file_is_refused_in_a_share_folder (no \\\\localhost share)");
-        return;
-    }
-    let shim = home.0.join("pyshim.bat");
-    std::fs::write(&shim, "@echo off\r\nfor %%a in (%*) do if \"%%~a\"==\"--version\" (echo Python 3.12.1& exit /b 0)\r\nexit /b 1\r\n").unwrap();
-    std::fs::write(home.0.join("v2.toml"), format!("[engines.py]\ncommand = ['{}']\n", shim.display())).unwrap();
-    std::fs::write(home.0.join("s.v2"), "@py { 1 }\n").unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &[]);
-    assert_eq!((code, &*doctor_rows(&stdout)["py"][0]), (Some(0), "ok"), "{stdout}{stderr}");
-    let run = |args: &[&str]| {
-        let mut cmd = v2_command(&home.0);
-        cmd.args(args).current_dir(&unc).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(120)).unwrap();
-        (out.status.code(), normalize(&String::from_utf8_lossy(&out.stdout)), normalize(&String::from_utf8_lossy(&out.stderr)))
-    };
-    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let head = format!("engine 'py' command '{}' (set by ", shim.display());
-    let tail = format!("v2.toml) runs in cmd.exe, which can't work in a \\\\server\\share folder and would run in {windows}: name the program itself by its full path, as in V2_ENGINE_PY=C:\\…\\python.exe (for pyenv-win, pyenv which python shows it), or run v2 from a folder on a drive\n");
-    let (code, stdout, stderr) = run(&["doctor"]);
-    assert_eq!((code, &*doctor_rows(&stdout)["py"][0]), (Some(0), "broken"), "{stdout}{stderr}");
-    let note = stdout.lines().find(|l| l.starts_with("  py: ")).unwrap_or_default();
-    assert!(note.starts_with(&format!("  py: {head}")) && format!("{note}\n").ends_with(&tail), "{stdout}");
-    assert!(stdout.lines().any(|l| l.starts_with("ready: ") && !l.contains("py")), "{stdout}");
-    let (code, _, stderr) = run(&["s.v2"]);
-    assert_eq!(code, Some(3), "{stderr}");
-    assert!(stderr.contains(&format!("EngineNotFound: {head}")) && stderr.contains(&tail), "{stderr}");
-}
 
-#[cfg(windows)]
-#[test]
-fn a_batch_file_on_path_is_passed_over_in_a_share_folder() {
-    // The review of round 21, 7.6, 19.2: from a \\server\share working folder, pyenv-win's
-    // shims\python.bat on PATH is skipped like a Store placeholder and the search goes on; with
-    // nothing else py doesn't run, and doctor says what to do instead of repairing Python. From
-    // the drive folder the shim is used. Skipped where the \\localhost share isn't reachable.
-    let home = TempHome::new();
-    let real = real_path(&home.0);
-    let unc = format!(r"\\localhost\{}$\{}", &real[..1], &real[3..]);
-    if real.as_bytes().get(1) != Some(&b':') || !Path::new(&unc).is_dir() {
-        let _ = writeln!(std::io::stderr(), "SKIP a_batch_file_on_path_is_passed_over_in_a_share_folder (no \\\\localhost share)");
-        return;
-    }
-    let shims = home.0.join("shims");
-    std::fs::create_dir_all(&shims).unwrap();
-    let shim = shims.join("python.bat");
-    std::fs::write(&shim, "@echo off\r\nfor %%a in (%*) do if \"%%~a\"==\"--version\" (echo Python 3.12.1& exit /b 0)\r\nexit /b 1\r\n").unwrap();
-    std::fs::write(home.0.join("s.v2"), "@py { 1 }\n").unwrap();
-    let run = |cwd: &str, path: &std::ffi::OsStr, args: &[&str]| {
-        let mut cmd = v2_command(&home.0);
-        cmd.args(args).current_dir(cwd).env("PATH", path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(120)).unwrap();
-        (out.status.code(), normalize(&String::from_utf8_lossy(&out.stdout)), normalize(&String::from_utf8_lossy(&out.stderr)))
-    };
-    let skipped = format!("skipped {} (runs in cmd.exe, which can't work in a \\\\server\\share folder)", shim.display());
-    let fix = r"fix: name the program itself by its full path, as in V2_ENGINE_PY=C:\…\python.exe (for pyenv-win, pyenv which python shows it), or run v2 from a folder on a drive";
-    // Only the shim on PATH: doctor's row is broken, with the shim, and the fix isn't a repair.
-    let (code, stdout, stderr) = run(&unc, shims.as_os_str(), &["doctor"]);
-    assert_eq!(code, Some(0), "{stderr}");
-    assert_eq!(doctor_rows(&stdout)["py"][..2], ["broken".to_string(), shim.display().to_string()], "{stdout}");
-    assert!(stdout.contains(&format!("\n  py: engine 'py' (Python) was found but doesn't run (see why below)\n  py: {skipped}\n  py: {fix}\n")), "{stdout}");
-    assert!(!stdout.contains("repair that Python"), "{stdout}");
-    let (code, _, stderr) = run(&unc, shims.as_os_str(), &["s.v2"]);
-    assert_eq!(code, Some(3), "{stderr}");
-    assert!(stderr.contains("EngineNotFound: engine 'py' (Python) was found but doesn't run (see why below)\n"), "{stderr}");
-    // The second review of round 21: no install line, as Python is installed.
-    assert!(stderr.contains(&format!("\n    skipped: {} (runs in cmd.exe, which can't work in a \\\\server\\share folder)\n    {fix}\n", shim.display())), "{stderr}");
-    assert!(!stderr.contains("install: ") && !stderr.contains("or set [engines.py]"), "{stderr}");
-    // The drive folder: the shim, which answers --version, is used.
-    let (_, stdout, stderr) = run(&real, shims.as_os_str(), &["doctor"]);
-    assert_eq!(doctor_rows(&stdout)["py"][..2], ["ok".to_string(), shim.display().to_string()], "{stdout}{stderr}");
-    // With this machine's Python after the shim, the share folder's search goes on to it.
-    if needs("py", "a_batch_file_on_path_is_passed_over_in_a_share_folder") {
-        let path = std::env::join_paths(std::iter::once(shims.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
-        let (_, stdout, stderr) = run(&unc, &path, &["doctor"]);
-        let rows = doctor_rows(&stdout);
-        assert!(rows["py"][0] == "ok" && rows["py"][1] != shim.display().to_string(), "{stdout}{stderr}");
-        assert!(stdout.contains(&format!("\n  py: {skipped}\n")), "{stdout}");
-        // The fix followed with only the shim on PATH: that Python's python.exe by its full path.
-        let python = rows["py"][1].trim_matches('"').to_string();
-        if python.to_ascii_lowercase().ends_with("python.exe") {
-            let mut cmd = v2_command(&home.0);
-            cmd.arg("s.v2").current_dir(&unc).env("PATH", &shims).env("V2_ENGINE_PY", &python).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-            let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(120)).unwrap();
-            assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-        }
-    }
-}
 
 #[test]
 fn doctor_quotes_a_configured_command_with_a_space() {
@@ -7235,26 +5691,6 @@ fn doctor_quotes_a_configured_command_with_a_space() {
     assert!(command.starts_with('"') && command.ends_with("python\" -X utf8"), "{stdout}");
 }
 
-#[cfg(windows)]
-#[test]
-fn doctor_never_names_a_store_placeholder_as_the_broken_program() {
-    // 19.2 and 7.8: a broken row's COMMAND is the program that doesn't run, even when a Store
-    // placeholder comes first on PATH.
-    let home = TempHome::new();
-    let apps = home.0.join("lad").join("Microsoft").join("WindowsApps");
-    let bin = home.0.join("b");
-    std::fs::create_dir_all(&apps).unwrap();
-    std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(apps.join("python3.cmd"), "@echo Python was not found; run without arguments to install from the Microsoft Store\r\n@exit /b 9009\r\n").unwrap();
-    std::fs::write(bin.join("python.cmd"), "@echo No global/local python version has been set yet.\r\n@exit /b 1\r\n").unwrap();
-    let path = std::env::join_paths([&apps, &bin]).unwrap();
-    let lad = home.0.join("lad");
-    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &[("PATH", path.as_os_str()), ("LOCALAPPDATA", lad.as_os_str())]);
-    assert_eq!(code, Some(0), "{stderr}");
-    let rows = doctor_rows(&stdout);
-    assert_eq!(rows["py"][..2], ["broken".to_string(), bin.join("python.cmd").display().to_string()], "{stdout}");
-    assert!(stdout.contains("(Microsoft Store placeholder)"), "{stdout}");
-}
 
 #[test]
 fn an_uncaught_engine_not_found_exits_3() {
@@ -7371,7 +5807,7 @@ fn header_parsing() {
     assert!(parse_header("// platform: beos\n").is_err());
     assert!(parse_header("// platform:\n").is_err());
     assert_eq!(parse_header("// platform: windows macos\n").unwrap().platform.as_deref(), Some("windows macos"));
-    assert!(on_platform("unix") == cfg!(unix) && on_platform("linux") == cfg!(target_os = "linux"));
+    assert!(on_platform("unix") && on_platform("linux") && !on_platform("windows"));
     assert!(parse_header("// exit: one\n").is_err());
     assert_eq!(parse_header("\u{feff}// exit: 3\r\n").unwrap().exit, 3);
 }
@@ -7457,7 +5893,7 @@ fn doctor_without_engines_notes_install_hints() {
         std::env::consts::OS,
         std::env::consts::ARCH,
         // The compiled engines are Linux's (2.3-2.5, 6.2, 6.3).
-        if cfg!(target_os = "linux") { "c, cpp, rust, zig, go, lua, ruby, java, cs" } else { "lua, ruby, go, java, zig, cs" },
+        "c, cpp, rust, zig, go, lua, ruby, java, cs",
     );
     assert!(stdout.ends_with(&end), "{stdout}");
 }
@@ -7548,56 +5984,8 @@ print(run())
     assert_eq!((code, out.as_str()), (Some(0), "1\n2\n2024\ncalled\n"), "{err}");
 }
 
-/// A Python block that holds 30 MB and can read its own working set.
-#[cfg(windows)]
-const WORKING_SET: &str = r#"@py box {
-    import ctypes, time
-    class Mem(ctypes.Structure):
-        _fields_ = [("cb", ctypes.c_uint32), ("faults", ctypes.c_uint32)] + [(n, ctypes.c_size_t) for n in "pqrstuvw"]
-    k = ctypes.windll.kernel32
-    k.GetCurrentProcess.restype = ctypes.c_void_p
-    k.K32GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
-    blob = bytearray(b"x" * 30000000)
-    def ws():
-        m = Mem()
-        m.cb = ctypes.sizeof(m)
-        k.K32GetProcessMemoryInfo(k.GetCurrentProcess(), ctypes.byref(m), m.cb)
-        return m.q
-    def busy():
-        before = ws()
-        time.sleep(0.4)
-        return ws() > before / 2
-    @export { ws, busy }
-}
-@import { ws, busy } from box
-print(busy())
-let before = ws()
-sleep(0.4)
-print(ws() < before / 2)
-"#;
 
-#[cfg(windows)]
-#[test]
-fn an_idle_worker_gives_back_its_ram() {
-    // R65: idle, its working set goes; during a call it stays (INTERNALS 8.8).
-    if !needs("py", "an_idle_worker_gives_back_its_ram") {
-        return;
-    }
-    let (code, out, err, _home) = run_with_files_env(&[("main.v2", WORKING_SET), ("v2.toml", "")], &["main.v2"], &[("V2_TEST_PARK_MS", "50")]);
-    assert_eq!((code, out.as_str()), (Some(0), "true\ntrue\n"), "{err}");
-}
 
-#[cfg(windows)]
-#[test]
-fn a_worker_with_a_call_timeout_keeps_its_ram() {
-    // R65: coming back must never trip the timer (INTERNALS 8.8).
-    if !needs("py", "a_worker_with_a_call_timeout_keeps_its_ram") {
-        return;
-    }
-    let toml = "[engines.py]\ncall_timeout = 30\n";
-    let (code, out, err, _home) = run_with_files_env(&[("main.v2", WORKING_SET), ("v2.toml", toml)], &["main.v2"], &[("V2_TEST_PARK_MS", "50")]);
-    assert_eq!((code, out.as_str()), (Some(0), "true\nfalse\n"), "{err}");
-}
 
 // ---------------------------------------------------------------------------------------------
 // The phase 0-1 audit (ROADMAP 1.14): promises that had no test
@@ -7615,9 +6003,9 @@ fn a_syntax_error_is_the_first_thing_on_stderr() {
 #[test]
 fn exit_codes_past_8_bits() {
     // DOCS 3.11: on Linux and macOS only the low 8 bits of exit's code reach the shell.
-    for (n, unix, windows) in [(257, 1, 257), (-1, 255, -1)] {
+    for (n, unix) in [(257, 1), (-1, 255)] {
         let (code, _, stderr) = run_generated("exit.v2", &format!("exit({n})\n"));
-        assert_eq!(code, Some(if cfg!(windows) { windows } else { unix }), "exit({n}): {stderr}");
+        assert_eq!(code, Some(unix), "exit({n}): {stderr}");
     }
 }
 
@@ -7950,7 +6338,7 @@ fn a_python_venv_from_v2_toml_is_used_unless_v2_engine_py_is_set() {
     std::fs::write(home.0.join("sub/main.v2"), "@import { where } from py.venvonly\nprint(where())\n").unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["sub/main.v2"], &[("V2_ENGINE_PY", std::ffi::OsStr::new(&python))]);
     assert_eq!(code, Some(1), "{stderr}");
-    let unset = if cfg!(windows) { "Remove-Item Env:V2_ENGINE_PY" } else { "unset V2_ENGINE_PY" };
+    let unset = "unset V2_ENGINE_PY";
     let note = format!(".venv' (v2.toml) isn't used: to use it, {unset}; or if 'venvonly' isn't misspelled, install it for the Python V2 uses");
     assert!(stderr.contains("ImportError: No module named 'venvonly'") && stderr.contains("hint: V2_ENGINE_PY is set, so [python] venv '") && stderr.contains(&note), "{stderr}");
 }
@@ -8003,12 +6391,12 @@ fn an_activated_venv_whose_python_is_gone_is_named_by_doctor_and_the_hint() {
     // says it instead of pip for the Python found on PATH (INTERNALS 13.5, 19.2).
     let home = TempHome::new();
     let venv = home.0.join("proj").join(".venv");
-    std::fs::create_dir_all(venv.join(if cfg!(windows) { "Scripts" } else { "bin" })).unwrap();
+    std::fs::create_dir_all(venv.join("bin")).unwrap();
     std::fs::write(venv.join("pyvenv.cfg"), "home = /nonexistent\n").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink("/nonexistent/python3.99", venv.join("bin").join("python3")).unwrap();
     let env = [("VIRTUAL_ENV", venv.as_os_str())];
-    let what = if cfg!(windows) { r"has no Scripts\python.exe" } else { "has a python that links to /nonexistent/python3.99, which isn't there (was Python upgraded?)" };
+    let what = "has a python that links to /nonexistent/python3.99, which isn't there (was Python upgraded?)";
     let problem = format!("the activated venv {} (VIRTUAL_ENV) {what}, so V2 can't use it: make the venv again, ", venv.display());
     let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &env);
     assert_eq!(code, Some(0), "{stderr}");
@@ -8040,7 +6428,7 @@ fn an_activated_venv_gets_its_own_install_line_until_its_python_stops_running() 
     let venv = proj.join(".venv");
     let made = Command::new(&python).args(["-m", "venv", "--without-pip"]).arg(&venv).output().expect("run python -m venv");
     assert!(made.status.success(), "python -m venv: {}", String::from_utf8_lossy(&made.stderr));
-    let bin = venv.join(if cfg!(windows) { "Scripts" } else { "bin" });
+    let bin = venv.join("bin");
     let path = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
     let env = [("VIRTUAL_ENV", venv.as_os_str()), ("PATH", path.as_os_str())];
     std::fs::write(proj.join("m.v2"), "@import py.nosuch_r19_pkg as p\nprint(p.x)\n").unwrap();
@@ -8051,31 +6439,20 @@ fn an_activated_venv_gets_its_own_install_line_until_its_python_stops_running() 
     // Its python stops running: on Windows, pyvenv.cfg's home names a Python that is gone;
     // elsewhere, a program that fails as that launcher does (the links to the system's Python
     // are removed first, never written through).
-    if cfg!(windows) {
-        let cfg = venv.join("pyvenv.cfg");
-        let text = std::fs::read_to_string(&cfg).unwrap();
-        let gone: String = text.lines().map(|l| if l.trim_start().starts_with("home") { "home = C:\\nonexistent_r19\\Python311\n".to_string() } else { format!("{l}\n") }).collect();
-        std::fs::write(&cfg, gone).unwrap();
-    } else {
-        for name in ["python3", "python"] {
-            let p = bin.join(name);
-            let _ = std::fs::remove_file(&p);
-            std::fs::write(&p, "#!/bin/sh\necho \"No Python at '/nonexistent_r19/python3'\" >&2\nexit 103\n").unwrap();
-            #[cfg(unix)]
-            std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        }
+    for name in ["python3", "python"] {
+        let p = bin.join(name);
+        let _ = std::fs::remove_file(&p);
+        std::fs::write(&p, "#!/bin/sh\necho \"No Python at '/nonexistent_r19/python3'\" >&2\nexit 103\n").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
     // The launcher's own words follow: Python 3.11's "No Python at '…'", 3.13's "did not find
     // executable at '…'" (CI's). Round 22 (0): on Windows, the Python its home names instead.
-    let problem = if cfg!(windows) {
-        format!("the activated venv {} (VIRTUAL_ENV) has a python that doesn't run, so V2 can't use it: the Python this venv was made from, C:\\nonexistent_r19\\Python311\\python.exe, isn't there any more: put it back, or make the venv again", venv.display())
-    } else {
-        format!("the activated venv {} (VIRTUAL_ENV) has a python that doesn't run (", venv.display())
-    };
+    let problem = format!("the activated venv {} (VIRTUAL_ENV) has a python that doesn't run (", venv.display());
     let (code, _, stderr) = run_in_home(&home.0, &["proj/m.v2"], &env);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains(&format!("hint: {problem}")) && stderr.contains("nonexistent_r19") && stderr.contains("so V2 can't use it: "), "{stderr}");
-    assert!(cfg!(windows) || stderr.contains("so V2 can't use it: make the venv again, "), "{stderr}");
+    assert!(stderr.contains("so V2 can't use it: make the venv again, "), "{stderr}");
     assert!(!stderr.contains("pip") && !stderr.contains("which V2 isn't using"), "{stderr}");
     let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &env);
     assert_eq!(code, Some(0), "{stderr}");
@@ -8261,16 +6638,6 @@ impl Drop for Reap {
             unsafe {
                 libc::kill(pid as libc::pid_t, libc::SIGKILL);
             }
-            #[cfg(windows)]
-            // SAFETY: plain Win32 calls on a handle this function owns.
-            unsafe {
-                use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
-                let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
-                if !h.is_null() {
-                    TerminateProcess(h, 1);
-                    windows_sys::Win32::Foundation::CloseHandle(h);
-                }
-            }
         }
     }
 }
@@ -8323,7 +6690,7 @@ fn children_of_blocks_end_with_the_run_unless_they_left() {
     } else {
         assert!(running(py[1]), "the Python child that left V2 ended with it");
     }
-    assert_eq!(running(js[1]), cfg!(unix), "a detached Node child lives on only on Linux and macOS");
+    assert!(running(js[1]), "a detached Node child lives on");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -8380,13 +6747,10 @@ fn docs_examples_run_as_documented() {
     let code_of: HashMap<&str, &str> = examples.iter().map(|(k, c)| (k.as_str(), c.as_str())).collect();
     let skip_text = std::fs::read_to_string(dir.join("skip.txt")).unwrap();
     let skips: Vec<&str> = skip_text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_whitespace().next()).collect();
-    let os = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
-    let mut available = engine_availability(&["py", "js", "ts", "c", "cpp", "rust", "zig", "go", "lua"].map(String::from)).unwrap_or_else(|e| panic!("{e}"));
+    let os = "linux";
+    let available = engine_availability(&["py", "js", "ts", "c", "cpp", "rust", "zig", "go", "lua"].map(String::from)).unwrap_or_else(|e| panic!("{e}"));
     // Off Linux `@lua` is still a run engine (until Phase 5's platform step): the docs' Lua
     // examples are the bridged engine's.
-    if !cfg!(target_os = "linux") {
-        available.insert("lua".into(), false);
-    }
     let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default();
     let read = |name: String| std::fs::read_to_string(dir.join(name)).ok();
     let mut failures = Vec::new();
@@ -8436,7 +6800,7 @@ fn docs_examples_run_as_documented() {
             failures.push(format!("tests/docs/skip.txt names no example: {key}"));
         }
     }
-    let suffixes = [".windows.out", ".linux.out", ".macos.out", ".out", ".args", ".before", ".uses"];
+    let suffixes = [".linux.out", ".out", ".args", ".before", ".uses"];
     for entry in std::fs::read_dir(&dir).unwrap().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name == "skip.txt" || name == "fixtures" {
@@ -8532,9 +6896,7 @@ fn an_import_of_standard_input_from_a_pipe_is_a_pipe() {
     // not called a link to a file that isn't there.
     let home = TempHome::new();
     let mut names = vec!["/dev/stdin"];
-    if cfg!(target_os = "linux") {
-        names.push("/proc/self/fd/0");
-    }
+    names.push("/proc/self/fd/0");
     let main: String = names.iter().map(|n| format!("try {{ import \"{n}\" as m }} catch (e) {{ print(e.type + \": \" + e.message) }}\n")).collect();
     std::fs::write(home.0.join("main.v2"), main).unwrap();
     let mut cmd = v2_command(&home.0);
@@ -8688,353 +7050,13 @@ fn read_file_and_exec_stop_past_what_a_str_holds() {
     }
 }
 
-#[cfg(windows)]
-#[test]
-fn a_file_another_program_holds_open_says_to_close_it_there() {
-    // 5.10: a file another program opened without sharing, as Excel does, is refused by Windows
-    // with ERROR_SHARING_VIOLATION; each file builtin's IOError says what to do, a block of the
-    // script being one such program, and only a write can go to another name (round 23).
-    use std::os::windows::fs::OpenOptionsExt;
-    let home = TempHome::new();
-    let csv = home.0.join("results.csv");
-    std::fs::write(&csv, "a,b\n").unwrap();
-    let held = std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&csv).unwrap();
-    let src = "let f = \"results.csv\"\n\
-               for op in [func() => read_file(f), func() => write_file(f, \"x\"), func() => write_file(f, \"x\", append: true), func() => remove_file(f)] {\n\
-               \x20   try { op() } catch (e) { print(e.message.split(\": \")[0] + \" | \" + e.hint) }\n\
-               }\n";
-    std::fs::write(home.0.join("locked.v2"), src).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["locked.v2"], &[]);
-    drop(held);
-    assert_eq!(code, Some(0), "{stderr}");
-    let close = "another program has it open (Excel keeps an open file locked; so does a block of this script that opened it): close it there";
-    let write = format!("{close}, or write to another file name");
-    let want: String = [("read", close), ("write", &write), ("write", &write), ("remove", close)].iter().map(|(v, hint)| format!("cannot {v} 'results.csv' | {hint}\n")).collect();
-    assert_eq!(stdout, want);
-}
 
-#[cfg(windows)]
-#[test]
-fn write_file_leaves_a_locked_or_mapped_file_as_it_was() {
-    // 5.10 (round 23): another program's lock of a part of a file (as a database keeps: bytes
-    // 0-99, or 500-599 and 1,000,000-1,000,099, past the new data and past the end; a shared lock
-    // too) or a mapping of it refuses write_file before anything changed: Rust's fs::write had cut
-    // a locked file to nothing, then failed to write. A free file, a hidden and a system one, a
-    // new one and empty data are written as before.
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY};
-    use windows_sys::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_READ, PAGE_READONLY};
-    let home = TempHome::new();
-    let d = &home.0;
-    let old = "D".repeat(1000);
-    let held = ["lock0.db", "lock500.db", "far.db", "shared.db", "mapped.db"];
-    for (name, attributes) in held.iter().map(|&n| (n, 0)).chain([("free.db", 0), ("hidden.db", 2), ("system.db", 4), ("empty.db", 0)]) {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).attributes(attributes).open(d.join(name)).unwrap();
-        f.write_all(old.as_bytes()).unwrap();
-    }
-    // Held by this process, as another program would: closing a file ends its lock.
-    let lock = |name: &str, at: u32, exclusive: bool| {
-        let f = std::fs::OpenOptions::new().read(true).write(true).open(d.join(name)).unwrap();
-        let how = if exclusive { LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY } else { LOCKFILE_FAIL_IMMEDIATELY };
-        // SAFETY: a zeroed OVERLAPPED that says where the range starts, for a handle `f` keeps
-        // open.
-        let ok = unsafe {
-            let mut at_offset: windows_sys::Win32::System::IO::OVERLAPPED = std::mem::zeroed();
-            at_offset.Anonymous.Anonymous.Offset = at;
-            LockFileEx(f.as_raw_handle(), how, 0, 100, 0, &mut at_offset)
-        };
-        assert_ne!(ok, 0, "LockFileEx {name}");
-        f
-    };
-    let locks = [lock("lock0.db", 0, true), lock("lock500.db", 500, true), lock("far.db", 1_000_000, true), lock("shared.db", 0, false)];
-    let mapped = std::fs::File::open(d.join("mapped.db")).unwrap();
-    // SAFETY: a read-only mapping of a file `mapped` keeps open, and a view of all of it; both
-    // are closed below.
-    let (mapping, view) = unsafe {
-        let mapping = CreateFileMappingW(mapped.as_raw_handle(), std::ptr::null(), PAGE_READONLY, 0, 0, std::ptr::null());
-        assert!(!mapping.is_null(), "CreateFileMappingW");
-        let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
-        assert!(!view.Value.is_null(), "MapViewOfFile");
-        (mapping, view)
-    };
-    let src = "for f in [\"lock0.db\", \"lock500.db\", \"far.db\", \"shared.db\", \"mapped.db\"] {\n\
-               \x20   try { write_file(f, \"new contents\"); print(f, \"written\") } catch (e) { print(e.message + \" | \" + e.hint) }\n\
-               }\n\
-               write_file(\"free.db\", \"new contents\")\nwrite_file(\"hidden.db\", \"new contents\")\nwrite_file(\"system.db\", b\"new contents\")\n\
-               write_file(\"new.db\", \"new contents\")\nwrite_file(\"empty.db\", \"\")\nprint(\"done\")\n";
-    std::fs::write(d.join("held.v2"), src).unwrap();
-    let (code, stdout, stderr) = run_in_home(d, &["held.v2"], &[]);
-    // SAFETY: the view and the mapping made above, unmapped and closed once.
-    unsafe {
-        UnmapViewOfFile(view);
-        CloseHandle(mapping);
-    }
-    drop((locks, mapped));
-    assert_eq!(code, Some(0), "{stderr}");
-    let hint = "another program has it open (Excel keeps an open file locked; so does a block of this script that opened it): close it there, or write to another file name";
-    let locked = "The process cannot access the file because another process has locked a portion of the file";
-    let want = format!(
-        "cannot write 'lock0.db': {locked} | {hint}\ncannot write 'lock500.db': {locked} | {hint}\ncannot write 'far.db': {locked} | {hint}\n\
-         cannot write 'shared.db': {locked} | {hint}\ncannot write 'mapped.db': The requested operation cannot be performed on a file with a user-mapped section open | {hint}\ndone\n"
-    );
-    assert_eq!(stdout, want);
-    for name in held {
-        assert_eq!(std::fs::read_to_string(d.join(name)).unwrap(), old, "{name}");
-    }
-    for name in ["free.db", "hidden.db", "system.db", "new.db"] {
-        assert_eq!(std::fs::read_to_string(d.join(name)).unwrap(), "new contents", "{name}");
-    }
-    assert_eq!(std::fs::read(d.join("empty.db")).unwrap(), b"");
-    assert_eq!(std::fs::metadata(d.join("hidden.db")).unwrap().file_attributes() & 2, 2, "still hidden");
-    assert_eq!(std::fs::metadata(d.join("system.db")).unwrap().file_attributes() & 4, 4, "still a system file");
-}
 
-#[cfg(windows)]
-#[test]
-fn write_file_leaves_a_file_whole_when_another_program_locks_it_on_and_off() {
-    // 5.10 (the second review of round 23): a program that locks and unlocks a part of a file
-    // again and again (a database's short transactions, here 0.5 ms each way) could take its lock
-    // between a look for one and the cut, and the write then failed on a cut file. write_file holds
-    // its lock from before the cut to after the write: each write is refused with the file whole,
-    // or done. (With a look alone, some of the 300 writes left the file cut.)
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{LockFileEx, UnlockFile, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY};
-    let home = TempHome::new();
-    let d = &home.0;
-    std::fs::write(d.join("db.bin"), "D".repeat(4000)).unwrap();
-    let src = "let data = \"N\" * 4000\nlet cut = 0\nfor i in 0..300 {\n\
-               \x20   try { write_file(\"db.bin\", data) } catch (e) {\n\
-               \x20       let now = -1\n\
-               \x20       while now < 0 {\n            try { now = len(read_file(\"db.bin\", binary: true)) } catch (e2) { now = -1 }\n        }\n\
-               \x20       if now != 4000 { cut += 1 }\n    }\n}\nprint(\"cut\", cut)\n";
-    std::fs::write(d.join("w.v2"), src).unwrap();
-    let held = std::fs::OpenOptions::new().read(true).write(true).open(d.join("db.bin")).unwrap();
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let churn = {
-        let (stop, h) = (stop.clone(), held.as_raw_handle() as usize);
-        std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                // SAFETY: a zeroed OVERLAPPED (the range starts at 0), for the handle `held` keeps
-                // open until this thread has ended.
-                unsafe {
-                    let mut at: windows_sys::Win32::System::IO::OVERLAPPED = std::mem::zeroed();
-                    if LockFileEx(h as _, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 100, 0, &mut at) != 0 {
-                        std::thread::sleep(Duration::from_micros(500));
-                        UnlockFile(h as _, 0, 0, 100, 0);
-                    }
-                }
-                std::thread::sleep(Duration::from_micros(500));
-            }
-        })
-    };
-    let (code, stdout, stderr) = run_in_home(d, &["w.v2"], &[]);
-    stop.store(true, Ordering::Relaxed);
-    churn.join().unwrap();
-    drop(held);
-    assert_eq!((code, stdout.as_str()), (Some(0), "cut 0\n"), "{stderr}");
-}
 
-#[cfg(windows)]
-#[test]
-fn write_file_to_a_named_pipe_opens_it_once() {
-    // 5.10 (round 23): a named pipe is no disk file: write_file writes to it without the cut that
-    // failed ("The parameter is incorrect"), and opens it once: each look at the path (for WSL's
-    // pipes, then for the error's message) had taken another of its server's instances. With
-    // append: true it is written too (the access that appends is a pipe's "create an instance",
-    // which it refused).
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{ReadFile, PIPE_ACCESS_INBOUND};
-    use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES};
-    let home = TempHome::new();
-    let name = format!(r"\\.\pipe\v2-test-pipe-{}", std::process::id());
-    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
-    let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    // Four instances wait; each keeps what its client sent.
-    let servers: Vec<_> = (0..4)
-        .map(|_| {
-            // SAFETY: a NUL-terminated name; the handle is closed by its thread.
-            let h = unsafe { CreateNamedPipeW(wide.as_ptr(), PIPE_ACCESS_INBOUND, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, std::ptr::null()) };
-            assert_ne!(h, INVALID_HANDLE_VALUE, "CreateNamedPipeW");
-            let (h, got) = (h as usize, got.clone());
-            std::thread::spawn(move || {
-                let h = h as HANDLE;
-                let mut data = Vec::new();
-                let mut buf = [0u8; 64];
-                // SAFETY: the instance made above, read into `buf` until its client is gone.
-                unsafe {
-                    ConnectNamedPipe(h, std::ptr::null_mut());
-                    let mut n = 0u32;
-                    while ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut()) != 0 && n > 0 {
-                        data.extend_from_slice(&buf[..n as usize]);
-                    }
-                    CloseHandle(h);
-                }
-                got.lock().unwrap().push(data);
-            })
-        })
-        .collect();
-    let lit = name.replace('\\', "\\\\");
-    let src = format!("write_file(\"{lit}\", \"hello\")\nwrite_file(\"{lit}\", \"again\", append: true)\nprint(\"ok\")\n");
-    std::fs::write(home.0.join("pipe.v2"), src).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["pipe.v2"], &[]);
-    // The instances still waiting get a client of the test's own.
-    for _ in 0..4 {
-        if let Ok(mut client) = std::fs::OpenOptions::new().write(true).open(&name) {
-            client.write_all(b"cleanup").unwrap();
-        }
-    }
-    for s in servers {
-        s.join().unwrap();
-    }
-    assert_eq!((code, stdout.as_str()), (Some(0), "ok\n"), "{stderr}");
-    let mut from_v2: Vec<Vec<u8>> = got.lock().unwrap().iter().filter(|d| d.as_slice() != b"cleanup").cloned().collect();
-    from_v2.sort();
-    assert_eq!(from_v2, [b"again".to_vec(), b"hello".to_vec()]);
-}
 
-#[cfg(windows)]
-#[test]
-fn device_paths_of_a_disk_file_append_and_roots_keep_their_messages() {
-    // 5.10 (the second review of round 23): a file reached by its volume's device path
-    // (\\?\GLOBALROOT\Device\HarddiskVolumeN\…, \\?\HarddiskVolumeN\…) is appended to at its end
-    // and made when missing (append had written it from its start, as for a pipe), and a slash
-    // after its name is refused there too (it was dropped before the check). A root with its
-    // separator is no name with a slash: exists() of \\?\C:\, \\.\C:\ and \\?\Volume{…}\ is true,
-    // and write_file of \\?\C:\ says it is a folder.
-    use windows_sys::Win32::Storage::FileSystem::{GetVolumeNameForVolumeMountPointW, QueryDosDeviceW};
-    let home = TempHome::new();
-    let real = real_path(&home.0);
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let mut buf = [0u16; 1024];
-    // SAFETY: NUL-terminated names and a buffer of the length given.
-    let n = unsafe { QueryDosDeviceW(wide(&real[..2]).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
-    assert!(n > 0, "QueryDosDeviceW");
-    let device = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap()]);
-    // SAFETY: as above.
-    let ok = unsafe { GetVolumeNameForVolumeMountPointW(wide(&real[..3]).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
-    assert_ne!(ok, 0, "GetVolumeNameForVolumeMountPointW");
-    let volume = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap()]);
-    let lit = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\"));
-    let mut src = String::from("func show(f) {\n    try { print(f()) } catch (e) { print(e.message + \" | \" + str(e.hint)) }\n}\n");
-    for (name, at) in [("gr.txt", format!(r"\\?\GLOBALROOT{device}")), ("hv.txt", format!(r"\\?\{}", device.rsplit('\\').next().unwrap()))] {
-        let file = format!(r"{at}{}\{name}", &real[2..]);
-        src.push_str(&format!(
-            "write_file({0}, \"data\")\nwrite_file({0}, \"XY\", append: true)\nprint(read_file({0}))\nwrite_file({1}, \"fresh\", append: true)\nprint(read_file({1}))\n",
-            lit(&file),
-            lit(&format!("{file}.new"))
-        ));
-        src.push_str(&format!("show(func() => read_file({}))\nprint(exists({}))\n", lit(&format!("{file}/")), lit(&format!("{file}/"))));
-    }
-    for root in [r"\\?\C:\", r"\\.\C:\", volume.as_str()] {
-        src.push_str(&format!("print(exists({}))\n", lit(root)));
-    }
-    for root in [r"\\?\C:\", r"\\.\C:\"] {
-        src.push_str(&format!("show(func() => write_file({}, \"x\"))\n", lit(root)));
-    }
-    std::fs::write(home.0.join("dev.v2"), src).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["dev.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
-    let mut want = String::new();
-    for (name, at) in [("gr.txt", format!(r"\\?\GLOBALROOT{device}")), ("hv.txt", format!(r"\\?\{}", device.rsplit('\\').next().unwrap()))] {
-        let file = format!(r"{at}{}\{name}", &real[2..]);
-        let mut q = file.replace('\\', "\\\\");
-        q = format!("\"{q}\"");
-        want.push_str(&format!("dataXY\nfresh\ncannot read '{file}\\': it is a file, not a folder | leave out the slash at its end: read_file({q})\nfalse\n"));
-    }
-    want.push_str("true\ntrue\ntrue\ncannot write '\\\\?\\C:\\': it is a folder | null\ncannot write '\\\\.\\C:\\': it is a folder | null\n");
-    assert_eq!(stdout, want);
-}
 
-#[cfg(windows)]
-#[test]
-fn write_file_to_a_mailslot_writes_it() {
-    // 5.10 (the review of round 23): a mailslot's handle is FILE_TYPE_UNKNOWN to GetFileType,
-    // and can't be cut ("The parameter is incorrect"): it is written as it is, appended to too.
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::ReadFile;
-    use windows_sys::Win32::System::Mailslots::{CreateMailslotW, GetMailslotInfo};
-    let home = TempHome::new();
-    let name = format!(r"\\.\mailslot\v2-test-{}", std::process::id());
-    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
-    // SAFETY: a NUL-terminated name; the handle is closed below.
-    let slot = unsafe { CreateMailslotW(wide.as_ptr(), 0, 0, std::ptr::null()) };
-    assert_ne!(slot, INVALID_HANDLE_VALUE, "CreateMailslotW");
-    let lit = name.replace('\\', "\\\\");
-    std::fs::write(home.0.join("slot.v2"), format!("write_file(\"{lit}\", \"hi\")\nwrite_file(\"{lit}\", \"more\", append: true)\nprint(\"ok\")\n")).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["slot.v2"], &[]);
-    let mut got = Vec::new();
-    loop {
-        let (mut next, mut count) = (0u32, 0u32);
-        // SAFETY: the mailslot made above; each message is read into a buffer of its size.
-        unsafe {
-            GetMailslotInfo(slot, std::ptr::null_mut(), &mut next, &mut count, std::ptr::null_mut());
-            if count == 0 {
-                break;
-            }
-            let mut message = vec![0u8; next as usize];
-            let mut n = 0u32;
-            ReadFile(slot, message.as_mut_ptr(), next, &mut n, std::ptr::null_mut());
-            message.truncate(n as usize);
-            got.push(message);
-        }
-    }
-    // SAFETY: the handle made above, closed once.
-    unsafe { CloseHandle(slot) };
-    assert_eq!((code, stdout.as_str()), (Some(0), "ok\n"), "{stderr}");
-    assert_eq!(got, [b"hi".to_vec(), b"more".to_vec()]);
-}
 
-#[cfg(windows)]
-#[test]
-fn remove_file_of_a_running_program_says_to_stop_it() {
-    // 5.10 (round 23): Windows refuses to remove a running program's .exe with "Access is
-    // denied", which permissions give too: the hint says what to do if it is the program. A
-    // folder named tool.exe is a folder (the review of round 23).
-    let home = TempHome::new();
-    let d = &home.0;
-    std::fs::copy(BIN, d.join("busy.exe")).unwrap();
-    std::fs::write(d.join("wait.v2"), "sleep(60)\n").unwrap();
-    // The copy runs until the test ends it by its handle, however the test ends.
-    struct Running(Child);
-    impl Drop for Running {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    let running = Running(Command::new(d.join("busy.exe")).arg("wait.v2").current_dir(d).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
-    std::fs::create_dir(d.join("tool.exe")).unwrap();
-    std::fs::write(d.join("rm.v2"), "for f in [\"busy.exe\", \"tool.exe\"] {\n    try { remove_file(f) } catch (e) { print(e.message + \" | \" + e.hint) }\n}\n").unwrap();
-    let (code, stdout, stderr) = run_in_home(d, &["rm.v2"], &[]);
-    drop(running);
-    let want = "cannot remove 'busy.exe': Access is denied | if that program is running, stop it first\n\
-                cannot remove 'tool.exe': it is a folder, and remove_file removes files only | a @py block removes a folder with what is in it: @py(path) { import shutil; shutil.rmtree(path) }\n";
-    assert_eq!((code, stdout.as_str()), (Some(0), want), "{stderr}");
-}
 
-#[cfg(windows)]
-#[test]
-fn a_v2_toml_another_program_holds_open_says_to_close_it() {
-    // 18.5, 19.1 (round 23): the project's v2.toml that another program opened without sharing
-    // is a config error (exit 2, as before) with the hint FILE gets, in a run and in v2 check.
-    use std::os::windows::fs::OpenOptionsExt;
-    let home = TempHome::new();
-    let d = &home.0;
-    std::fs::write(d.join("v2.toml"), "# nothing\n").unwrap();
-    std::fs::write(d.join("solo.v2"), "print(1)\n").unwrap();
-    let toml = real_path(&d.join("v2.toml"));
-    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(d.join("v2.toml")).unwrap();
-    let want = format!(
-        "{toml}: config error: cannot read the file: The process cannot access the file because it is being used by another process\n  hint: another program has it open (Excel keeps an open file locked): close it there\n"
-    );
-    for args in [&["solo.v2"][..], &["check", "solo.v2"]] {
-        let (code, _, stderr) = run_in_home(d, args, &[]);
-        assert_eq!((code, stderr.as_str()), (Some(2), want.as_str()), "{args:?}");
-    }
-    drop(held);
-}
 
 #[test]
 fn an_uncaught_error_starts_on_a_line_of_its_own() {
@@ -9084,11 +7106,6 @@ fn an_uncaught_error_starts_on_a_line_of_its_own() {
 
 /// A link to a folder: a junction on Windows (which needs no administrator), else a symlink.
 fn dir_link(link: &Path, target: &Path) {
-    #[cfg(windows)]
-    {
-        let ok = Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(link).arg(target).stdout(Stdio::null()).status().unwrap().success();
-        assert!(ok, "mklink /J {}", link.display());
-    }
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, link).unwrap();
 }
@@ -9137,10 +7154,7 @@ fn links_on_the_way_that_lead_nowhere_or_in_a_loop_say_so() {
     let gone = d.join("sub").join("gone").display().to_string();
     let to_gone = format!("is a link to {gone}, which isn't there");
     for msystem in [None, Some("MINGW64")] {
-        let (broken, loop1) = match (cfg!(windows), msystem) {
-            (true, None) => (r"rmdir sub\broken", "rmdir loop1"),
-            _ => ("rm sub/broken", "rm loop1"),
-        };
+        let (broken, loop1) = ("rm sub/broken", "rm loop1");
         let fix = format!("remove the link ({broken}), or make {gone}");
         let in_loop = format!("'loop1' is a link in a loop | remove the link ({loop1}), or point it somewhere else");
         let want = [
@@ -9201,14 +7215,6 @@ fn remove_file_removes_a_link_not_the_folder_it_points_to() {
     std::fs::create_dir_all(d.join("gone")).unwrap();
     dir_link(&d.join("dead"), &d.join("gone"));
     std::fs::remove_dir(d.join("gone")).unwrap();
-    #[cfg(windows)]
-    {
-        dir_link(&d.join("readonly"), &d.join("target"));
-        let ok = Command::new("attrib").args(["+r", "readonly", "/L"]).current_dir(d).stdout(Stdio::null()).status().unwrap().success();
-        assert!(ok, "attrib +r readonly /L");
-    }
-    #[cfg(windows)]
-    let symlink = std::os::windows::fs::symlink_dir(d.join("target"), d.join("sym")).is_ok();
     #[cfg(unix)]
     let symlink = false;
     let src = "func show(f) {\n    try { f(); print(\"removed\") } catch (e) { print(e.message + \" | \" + e.hint) }\n}\n\
@@ -9221,9 +7227,6 @@ fn remove_file_removes_a_link_not_the_folder_it_points_to() {
     let target = d.join("target").display().to_string();
     let folder = |written: &str| format!("cannot remove '{written}': it is a link to {target}, a folder, and remove_file removes files only | to remove the link alone, leave out the slash at its end: remove_file(\"live\")\n");
     let mut want = folder("live/");
-    if cfg!(windows) {
-        want = format!("{want}{}{}removed\n", folder("live\\"), folder("live/."));
-    }
     want.push_str("removed\nremoved\n");
     if symlink {
         want.push_str("removed\n");
@@ -9242,12 +7245,6 @@ struct Unreadable(PathBuf);
 
 impl Unreadable {
     fn new(dir: &Path, _mode: u32) -> Unreadable {
-        #[cfg(windows)]
-        {
-            let user = std::env::var("USERNAME").unwrap();
-            let ok = Command::new("icacls").arg(dir).arg("/deny").arg(format!("{user}:(OI)(CI)(R)")).stdout(Stdio::null()).status().unwrap().success();
-            assert!(ok, "icacls /deny");
-        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -9259,11 +7256,6 @@ impl Unreadable {
 
 impl Drop for Unreadable {
     fn drop(&mut self) {
-        #[cfg(windows)]
-        {
-            let user = std::env::var("USERNAME").unwrap_or_default();
-            let _ = Command::new("icacls").arg(&self.0).arg("/remove:d").arg(user).stdout(Stdio::null()).status();
-        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -9294,7 +7286,7 @@ fn a_folder_v2_may_not_read_says_so() {
     // Off Windows a folder that can be looked into but not listed (--x) is the listing's case.
     let _a = Unreadable::new(&d.join("noread"), 0o000);
     let _b = Unreadable::new(&d.join("nolist"), 0o111);
-    let why = if cfg!(windows) { "Access is denied" } else { "Permission denied" };
+    let why = "Permission denied";
     let error = format!("t.v2:1:1: ImportError: cannot import './noread/lib.v2': {why}\n");
     let (code, _, stderr) = run_in_home(d, &["t.v2"], &[]);
     assert_eq!(code, Some(1), "{stderr}");
@@ -9314,32 +7306,6 @@ fn a_folder_v2_may_not_read_says_so() {
     }
 }
 
-#[cfg(windows)]
-#[test]
-fn a_script_or_module_another_program_holds_open_says_to_close_it() {
-    // 19.1, 6.4 (round 19): a file another program opened without sharing (as Excel keeps one)
-    // gets the file builtins' hint (5.10) as the script, in v2 check and as an import.
-    use std::os::windows::fs::OpenOptionsExt;
-    let home = TempHome::new();
-    let d = &home.0;
-    std::fs::write(d.join("locked.v2"), "print(1)\n").unwrap();
-    std::fs::write(d.join("lockedmod.v2"), "let x = 1\n").unwrap();
-    std::fs::write(d.join("usemod.v2"), "import \"./lockedmod.v2\" as m\nprint(m.x)\n").unwrap();
-    let hold = |p: &Path| std::fs::OpenOptions::new().read(true).share_mode(0).open(p).unwrap();
-    let (_a, _b) = (hold(&d.join("locked.v2")), hold(&d.join("lockedmod.v2")));
-    let busy = "The process cannot access the file because it is being used by another process";
-    let hint = "another program has it open (Excel keeps an open file locked): close it there";
-    for args in [&["locked.v2"][..], &["check", "locked.v2"]] {
-        let (code, _, stderr) = run_in_home(d, args, &[]);
-        assert_eq!((code, stderr), (Some(2), format!("v2: cannot read 'locked.v2': {busy}\n{hint}\n")));
-    }
-    for args in [&["usemod.v2"][..], &["check", "usemod.v2"]] {
-        let (code, _, stderr) = run_in_home(d, args, &[]);
-        assert_eq!(code, Some(1), "{stderr}");
-        assert!(stderr.starts_with(&format!("usemod.v2:1:1: ImportError: cannot import './lockedmod.v2': cannot read 'lockedmod.v2': {busy}\n")), "{stderr}");
-        assert!(stderr.contains(&format!("\n  hint: {hint}\n")), "{stderr}");
-    }
-}
 
 /// `v2 ARGS` in `home` with `MSYSTEM` (Git Bash's) set to `msystem`, or unset: (code, stderr).
 fn run_msystem(home: &Path, args: &[&str], msystem: Option<&str>) -> (Option<i32>, String) {
@@ -9360,346 +7326,26 @@ fn several_scripts_for_v2_check_get_the_docs_loop() {
     // outside Git Bash PowerShell's.
     let home = TempHome::new();
     let shell = "loop in the shell: ok=0; for f in *.v2; do v2 check \"$f\" || ok=1; done";
-    let powershell = "loop in PowerShell: $ok = 0; Get-ChildItem *.v2 | ForEach-Object { v2 check $_.Name; if ($LASTEXITCODE -ne 0) { $ok = 1 } }";
     let want = |how: &str| (Some(2), format!("v2: unexpected argument `b.v2` after `v2 check FILE`: it checks one file; to check several, {how}\nrun `v2 --help` for usage\n"));
-    assert_eq!(run_msystem(&home.0, &["check", "a.v2", "b.v2"], None), want(if cfg!(windows) { powershell } else { shell }));
+    assert_eq!(run_msystem(&home.0, &["check", "a.v2", "b.v2"], None), want(shell));
     assert_eq!(run_msystem(&home.0, &["check", "a.v2", "b.v2"], Some("MINGW64")), want(shell));
     // Anything else after FILE is the plain usage error.
     let plain = (Some(2), "v2: unexpected argument `--all` after `v2 check FILE`\nrun `v2 --help` for usage\n".to_string());
     assert_eq!(run_msystem(&home.0, &["check", "a.v2", "--all"], None), plain);
 }
 
-#[cfg(windows)]
-#[test]
-fn a_git_bash_path_or_a_wildcard_for_file_says_what_to_type() {
-    // 19.1 (round 19): Git Bash's /c/… pasted into cmd or PowerShell, which read it as \c\… on
-    // this drive, gets the file builtins' hint (5.10); a * or ?, which they don't expand, says V2
-    // takes one script (v2 check: DOCS 2's PowerShell loop). In Git Bash a * that reaches V2
-    // matched nothing, so it is a file that isn't there.
-    let home = TempHome::new();
-    for f in ["hello.v2", "h2.v2"] {
-        std::fs::write(home.0.join(f), "print(1)\n").unwrap();
-    }
-    let real = real_path(&home.0);
-    let (drive, rest) = real.split_at(2);
-    let letter = drive[..1].to_ascii_lowercase();
-    if drive.ends_with(':') && !Path::new(&format!("{drive}\\{letter}")).exists() {
-        let msys = format!("/{letter}{}/hello.v2", rest.replace('\\', "/"));
-        let fixed = format!("{}:{}/hello.v2", letter.to_ascii_uppercase(), rest.replace('\\', "/"));
-        let typed = if fixed.chars().all(|c| c.is_alphanumeric() || "._-+~\\/:".contains(c)) { fixed.clone() } else { format!("\"{fixed}\"") };
-        for (args, command) in [(vec![msys.as_str()], "v2"), (vec!["check", msys.as_str()], "v2 check")] {
-            let want = format!("v2: cannot find '{msys}'\non Windows, /{letter}/… is Git Bash's spelling of {}:/…: run {command} {typed}\n", letter.to_ascii_uppercase());
-            assert_eq!(run_msystem(&home.0, &args, None), (Some(2), want));
-        }
-    }
-    let loop_line = "to check several, loop in PowerShell: $ok = 0; Get-ChildItem *.v2 | ForEach-Object { v2 check $_.Name; if ($LASTEXITCODE -ne 0) { $ok = 1 } }";
-    let want = format!("v2: cannot find '*.v2': cmd and PowerShell don't expand * and ?, and v2 check takes one file\n{loop_line}\n");
-    assert_eq!(run_msystem(&home.0, &["check", "*.v2"], None), (Some(2), want));
-    let want = "v2: cannot find 'h?.v2': cmd and PowerShell don't expand * and ?, and v2 runs one script\nthe .v2 files there: h2.v2, hello.v2\n";
-    assert_eq!(run_msystem(&home.0, &["h?.v2"], None), (Some(2), want.to_string()));
-    let (code, stderr) = run_msystem(&home.0, &["check", "*.v2"], Some("MINGW64"));
-    assert_eq!(code, Some(2));
-    assert!(stderr.starts_with("v2: cannot find '*.v2' in ") && stderr.ends_with("\nthe .v2 files there: h2.v2, hello.v2\n"), "{stderr}");
-}
 
-#[cfg(windows)]
-#[test]
-fn a_module_reached_through_a_share_and_its_drive_path_is_one_module() {
-    // 6.4, 13.5 (round 19): a local folder shared as \\localhost\C$\… and its C:\… path
-    // canonicalize apart, yet name one file: a V2 module runs once, and Python's module check
-    // doesn't take one file for two. Skipped where the share isn't reachable.
-    let home = TempHome::new();
-    let real = real_path(&home.0);
-    let unc = format!(r"\\localhost\{}$\{}", &real[..1], &real[3..]);
-    if real.as_bytes().get(1) != Some(&b':') || !Path::new(&unc).is_dir() {
-        let _ = writeln!(std::io::stderr(), "SKIP a_module_reached_through_a_share_and_its_drive_path_is_one_module (no \\\\localhost share)");
-        return;
-    }
-    let c = real.replace('\\', "/");
-    let files = [
-        ("counter.v2", "print(\"counter.v2 loading\")\nlet n = 0\nfunc bump() {\n    n += 1\n    return n\n}\n".to_string()),
-        ("main.v2", format!("import \"./counter.v2\" as a\nimport \"{c}/counter.v2\" as b\nprint(a.bump(), b.bump())\n")),
-        ("helpers2.py", "def hi():\n    return 'hi'\n".to_string()),
-        ("usehelp.v2", "@import { hi } from py.helpers2\nfunc call() { return hi() }\n".to_string()),
-        ("usehelp2.v2", "@import { hi } from py.helpers2\nfunc call() { return hi() }\n".to_string()),
-        ("pymix.v2", format!("import \"./usehelp2.v2\" as u2\nimport \"{c}/usehelp.v2\" as u1\nprint(u2.call(), u1.call())\n")),
-    ];
-    for (name, text) in &files {
-        std::fs::write(home.0.join(name), text).unwrap();
-    }
-    let (code, stdout, stderr) = run_in_home(&home.0, &[&format!(r"{unc}\main.v2")], &[]);
-    assert_eq!((code, stdout.as_str()), (Some(0), "counter.v2 loading\n1 2\n"), "{stderr}");
-    let (code, stdout, stderr) = run_in_home(&home.0, &["check", &format!(r"{unc}\main.v2")], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
-    assert!(stdout.ends_with("main.v2: 2 files, 0 errors\n"), "{stdout}");
-    if needs("py", "a_module_reached_through_a_share_and_its_drive_path_is_one_module") {
-        let (code, stdout, stderr) = run_in_home(&home.0, &[&format!(r"{unc}\pymix.v2")], &[]);
-        assert_eq!((code, stdout.as_str()), (Some(0), "hi hi\n"), "{stderr}");
-    }
-}
 
-/// A folder in the WSL distribution that `V2_TEST_WSL_DISTRO` names, for the Windows v2 on its
-/// \\wsl.localhost share (INTERNALS 22.2): made with wsl.exe under `V2_TEST_WSL_DIR` (else
-/// /tmp), and removed, its pipes opened first, so no reader of one is left waiting. `None`, and
-/// the test skips, when the variable isn't set: Windows CI has no distribution.
-#[cfg(windows)]
-struct WslDir {
-    distro: String,
-    linux: String,
-    share: PathBuf,
-}
 
-/// The WSL distribution `V2_TEST_WSL_DISTRO` names, or `None` with the test's SKIP line.
-#[cfg(windows)]
-fn wsl_distro(test: &str) -> Option<String> {
-    let distro = std::env::var("V2_TEST_WSL_DISTRO").ok().filter(|d| !d.is_empty());
-    if distro.is_none() {
-        let _ = writeln!(std::io::stderr(), "SKIP {test} (V2_TEST_WSL_DISTRO names no WSL distribution)");
-    }
-    distro
-}
 
-/// wsl.exe for `distro`, as root when `root`, in a console of its own: wsl.exe sets the console's
-/// code page, which the tests running beside it read (exec_windows.v2's chcp).
-#[cfg(windows)]
-fn wsl_exe(distro: &str, root: bool) -> Command {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = Command::new("wsl.exe");
-    cmd.args(["-d", distro]).creation_flags(CREATE_NO_WINDOW);
-    if root {
-        cmd.args(["-u", "root"]);
-    }
-    cmd
-}
 
-#[cfg(windows)]
-impl WslDir {
-    fn new(test: &str) -> Option<WslDir> {
-        let distro = wsl_distro(test)?;
-        let base = std::env::var("V2_TEST_WSL_DIR").unwrap_or_else(|_| "/tmp".to_string());
-        let linux = format!("{}/v2-{test}-{}", base.trim_end_matches('/'), std::process::id());
-        let share = PathBuf::from(format!(r"\\wsl.localhost\{distro}{}", linux.replace('/', "\\")));
-        let dir = WslDir { distro, linux, share };
-        dir.sh(&format!("rm -rf '{0}' && mkdir -p '{0}'", dir.linux), false);
-        Some(dir)
-    }
 
-    /// `script` run by sh in the distribution, in the folder once it is there; as root when
-    /// `root` (mknod needs it).
-    fn sh(&self, script: &str, root: bool) {
-        let script = format!("cd '{}' 2>/dev/null; {script}", self.linux);
-        let out = self.wsl(&script, root).expect("run wsl.exe");
-        assert!(out.status.success(), "{script}: {}", String::from_utf8_lossy(&out.stderr));
-    }
 
-    /// wsl.exe running `script` with sh.
-    fn wsl(&self, script: &str, root: bool) -> std::io::Result<Output> {
-        wsl_exe(&self.distro, root).args(["-e", "sh", "-c", script]).stdin(Stdio::null()).output()
-    }
 
-    fn write(&self, rel: &str, text: &str) {
-        let p = self.share.join(rel.replace('/', "\\"));
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
 
-    /// `v2 ARGS` in the folder, with a fresh home on this computer.
-    fn v2(&self, args: &[&str]) -> (Option<i32>, String, String) {
-        let home = TempHome::new();
-        let mut cmd = v2_command(&home.0);
-        cmd.args(args).current_dir(&self.share).env_remove("MSYSTEM").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(120)).unwrap();
-        let text = |b: &[u8]| normalize(&String::from_utf8_lossy(b));
-        (out.status.code(), text(&out.stdout), text(&out.stderr))
-    }
-}
 
-#[cfg(windows)]
-impl Drop for WslDir {
-    fn drop(&mut self) {
-        // A pipe opened for reading and writing at once never waits, and gives a reader waiting on
-        // it (an open from Windows that the share passed on) its end.
-        let script = format!("for p in $(find '{0}' -type p); do : <> \"$p\"; done; rm -rf '{0}'", self.linux);
-        let _ = self.wsl(&script, true);
-    }
-}
 
-#[cfg(windows)]
-#[test]
-fn linux_symlinks_on_wsls_share_are_named_as_such() {
-    // DOCS 3.10, 3.11, 19.1 (round 21): through \\wsl.localhost a Linux symlink is a reparse point
-    // Windows can't follow (IO_REPARSE_TAG_LX_SYMLINK) wherever it points, and the share doesn't
-    // give its target: named so, with what works, never "a link to something that isn't there"
-    // with del advice. /dev/stdin keeps its Windows hint there, and a package in node_modules
-    // that is such a link says so, not "a folder of your own".
-    let Some(wsl) = WslDir::new("linux_symlinks_on_wsls_share_are_named_as_such") else { return };
-    wsl.write("links/target.v2", "print(\"target runs\")\n");
-    wsl.write("links/realdir/f.txt", "f\n");
-    wsl.sh("ln -s target.v2 links/rel.v2 && ln -s realdir links/dirlink && ln -s nowhere.v2 links/broken.v2", false);
-    let fix = "use the path it points to (ls -l in WSL shows it), or run V2 inside WSL";
-    let lx = "is a Linux (WSL) symlink, which Windows can't follow";
-    wsl.write(
-        "main.v2",
-        "for p in [\"links/rel.v2\", \"links/broken.v2\", \"links/dirlink/f.txt\"] {\n    try { read_file(p) } catch (e) { print(e.message + \" | \" + e.hint) }\n}\n\
-         try { list_dir(\"links/dirlink\") } catch (e) { print(e.message + \" | \" + e.hint) }\n\
-         try { import \"./links/rel.v2\" as r } catch (e) { print(e.message + \" | \" + e.hint) }\n\
-         for p in [\"/dev/stdin\", \"/dev/stdout\"] {\n    try { write_file(p, \"x\") } catch (e) { print(e.hint) }\n}\n",
-    );
-    let (code, stdout, stderr) = wsl.v2(&["main.v2"]);
-    let dev = "/dev/stdin, /dev/stdout and /dev/stderr are Linux's and macOS's: on Windows read standard input with input(), a line at a time, and write with print() and print(…, stderr: true)";
-    let want = format!(
-        "cannot read 'links/rel.v2': it {lx} | {fix}\ncannot read 'links/broken.v2': it {lx} | {fix}\ncannot read 'links/dirlink/f.txt': 'links/dirlink' {lx} | {fix}\n\
-         cannot list 'links/dirlink': it {lx} | {fix}\ncannot import './links/rel.v2': it {lx} | {fix}\n{dev}\n{dev}\n"
-    );
-    assert_eq!((code, stdout.as_str()), (Some(0), want.as_str()), "{stderr}");
-    // FILE, and v2 check of an import of it.
-    let (code, _, stderr) = wsl.v2(&[r"links\rel.v2"]);
-    assert_eq!(code, Some(2));
-    assert!(stderr.starts_with("v2: cannot find 'rel.v2' in ") && stderr.ends_with(&format!("\n'rel.v2' {lx}: {fix}\n")), "{stderr}");
-    let (code, _, stderr) = wsl.v2(&[r"links\dirlink\x.v2"]);
-    assert_eq!((code, stderr), (Some(2), format!("v2: cannot find 'links\\dirlink\\x.v2'\n'links\\dirlink' {lx}: {fix}\n")));
-    wsl.write("imp.v2", "import \"./links/rel.v2\" as r\n");
-    let (code, stdout, stderr) = wsl.v2(&["check", "imp.v2"]);
-    assert_eq!((code, stdout.as_str()), (Some(1), "check imp.v2: 1 file, 1 error\n"), "{stderr}");
-    assert!(stderr.contains(&format!("ImportError: cannot import './links/rel.v2': it {lx}\n")) && stderr.contains(&format!("hint: {fix}\n")), "{stderr}");
-    if needs("js", "linux_symlinks_on_wsls_share_are_named_as_such") {
-        wsl.write("localpkg/index.js", "module.exports.hello = () => \"hi\"\n");
-        wsl.sh("mkdir -p node_modules && ln -s ../localpkg node_modules/localpkg", false);
-        wsl.write("npm.v2", "@import { hello } from js.localpkg\nprint(hello())\n");
-        let (code, _, stderr) = wsl.v2(&["npm.v2"]);
-        assert_eq!(code, Some(1), "{stderr}");
-        assert!(stderr.contains(&format!("node_modules\\localpkg' {lx}: {fix}\n")), "{stderr}");
-    }
-}
 
-#[cfg(windows)]
-#[test]
-fn a_module_on_wsls_share_runs_once_however_the_share_is_spelled() {
-    // DOCS 3.10, 6.4 (round 21): \\wsl$ and \\wsl.localhost are one share, a server and a share
-    // are read in any case, and the share gives no file IDs to find one file by.
-    let Some(wsl) = WslDir::new("a_module_on_wsls_share_runs_once_however_the_share_is_spelled") else { return };
-    wsl.write("lib/util.v2", "print(\"util runs\")\nfunc v() { return 1 }\n");
-    let (dollar, upper) = (format!("//wsl$/{}{}", wsl.distro, wsl.linux), format!("//WSL.LOCALHOST/{}{}", wsl.distro.to_uppercase(), wsl.linux));
-    wsl.write("main.v2", &format!("import \"./lib/util.v2\" as a\nimport \"{dollar}/lib/util.v2\" as b\nimport \"{upper}/lib/util.v2\" as c\nprint(a.v(), b.v(), c.v())\n"));
-    let (code, stdout, stderr) = wsl.v2(&["main.v2"]);
-    assert_eq!((code, stdout.as_str()), (Some(0), "util runs\n1 1 1\n"), "{stderr}");
-    let (code, stdout, stderr) = wsl.v2(&["check", "main.v2"]);
-    assert_eq!((code, stdout.as_str()), (Some(0), "check main.v2: 2 files, 0 errors\n"), "{stderr}");
-}
-
-#[cfg(windows)]
-#[test]
-fn wsls_pipes_and_devices_on_its_share_are_refused_unread() {
-    // DOCS 3.10, 3.11, 19.1 (round 21): Windows takes WSL's FIFO or device node for a file; a read
-    // of the FIFO waited 10 s (and left a thread of WSL's file server waiting), and /dev/null's
-    // node ran as an empty script. Their reparse tags say what they are, before anything is read.
-    let Some(wsl) = WslDir::new("wsls_pipes_and_devices_on_its_share_are_refused_unread") else { return };
-    wsl.sh("mkfifo fifo.v2 && mknod null.v2 c 1 3", true);
-    let start = Instant::now();
-    for file in ["fifo.v2", "null.v2"] {
-        let (code, stdout, stderr) = wsl.v2(&[file]);
-        assert_eq!((code, stdout.as_str(), stderr), (Some(2), "", format!("v2: '{file}' is a pipe or a device, not a file: V2 runs scripts saved as .v2 files\n")));
-    }
-    wsl.write("imp.v2", "import \"./fifo.v2\" as f\n");
-    let (code, _, stderr) = wsl.v2(&["imp.v2"]);
-    assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.starts_with("imp.v2:1:1: ImportError: cannot import './fifo.v2': it is a pipe or a device, not a file\n"), "{stderr}");
-    let (code, stdout, stderr) = wsl.v2(&["check", "imp.v2"]);
-    assert_eq!((code, stdout.as_str()), (Some(1), "check imp.v2: 1 file, 1 error\n"), "{stderr}");
-    wsl.write("read.v2", "for p in [\"fifo.v2\", \"null.v2\"] {\n    try { read_file(p) } catch (e) { print(e.message + \" | \" + e.hint) }\n}\n");
-    let (code, stdout, stderr) = wsl.v2(&["read.v2"]);
-    let hint = "Windows can't read WSL's pipes and devices: run V2 inside WSL";
-    let want = format!("cannot read 'fifo.v2': it is a pipe or a device, not a file | {hint}\ncannot read 'null.v2': it is a pipe or a device, not a file | {hint}\n");
-    assert_eq!((code, stdout.as_str()), (Some(0), want.as_str()), "{stderr}");
-    // write_file too, appending or not (the review of round 21): a write's open waited as long.
-    wsl.write(
-        "write.v2",
-        "for p in [\"fifo.v2\", \"null.v2\"] {\n    for add in [false, true] {\n        try { write_file(p, \"x\", append: add) } catch (e) { print(e.message + \" | \" + e.hint) }\n    }\n}\n",
-    );
-    let (code, stdout, stderr) = wsl.v2(&["write.v2"]);
-    let hint = "Windows can't write to WSL's pipes and devices: run V2 inside WSL";
-    let want = ["fifo.v2", "fifo.v2", "null.v2", "null.v2"].map(|f| format!("cannot write '{f}': it is a pipe or a device, not a file | {hint}\n")).concat();
-    assert_eq!((code, stdout.as_str()), (Some(0), want.as_str()), "{stderr}");
-    assert!(start.elapsed() < Duration::from_secs(9), "{:?}: a read or write of the pipe was tried", start.elapsed());
-}
-
-#[cfg(windows)]
-#[test]
-fn a_linux_symlink_wsl_made_on_a_drive_is_named_as_such() {
-    // DOCS 3.10, 3.11, 19.1 (the review of round 21): WSL's ln -s under /mnt/c makes a Linux
-    // symlink there too, which Windows can't follow, and on some folders can't even open (the temp
-    // folder here: os error 1920), when its folder's listing still has its tag. In the temp folder
-    // and in the build's, which have one kind each here.
-    let Some(distro) = wsl_distro("a_linux_symlink_wsl_made_on_a_drive_is_named_as_such") else { return };
-    /// The folder and the WSL link in it, the link removed through WSL (Windows may not open it).
-    struct Made(String, PathBuf);
-    impl Drop for Made {
-        fn drop(&mut self) {
-            wsl_sh(&self.0, "rm -f \"$(wslpath -u \"$1\")\"", &self.1.join("l.v2"));
-            let _ = std::fs::remove_dir_all(&self.1);
-        }
-    }
-    let home = TempHome::new();
-    let build = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("v2-lxdrive-{}", std::process::id()));
-    std::fs::create_dir_all(&build).unwrap();
-    let fix = "use the path it points to (ls -l in WSL shows it), or run V2 inside WSL";
-    let lx = "is a Linux (WSL) symlink, which Windows can't follow";
-    let made = [home.0.clone(), build].map(|at| Made(distro.clone(), PathBuf::from(real_path(&at))));
-    for Made(_, d) in &made {
-        std::fs::write(d.join("t.v2"), "print(\"t runs\")\n").unwrap();
-        std::fs::write(d.join("main.v2"), "try { read_file(\"l.v2\") } catch (e) { print(e.message + \" | \" + e.hint) }\ntry { import \"./l.v2\" as m } catch (e) { print(e.message + \" | \" + e.hint) }\n").unwrap();
-        assert!(wsl_sh(&distro, "ln -s t.v2 \"$(wslpath -u \"$1\")\"", &d.join("l.v2")), "ln -s in {}", d.display());
-        let (code, stdout, stderr) = run_in_home(d, &["main.v2"], &[]);
-        let want = format!("cannot read 'l.v2': it {lx} | {fix}\ncannot import './l.v2': it {lx} | {fix}\n");
-        assert_eq!((code, stdout.as_str()), (Some(0), want.as_str()), "{}: {stderr}", d.display());
-        let (code, _, stderr) = run_in_home(d, &["l.v2"], &[]);
-        assert_eq!((code, stderr), (Some(2), format!("v2: cannot find 'l.v2'\nit {lx}: {fix}\n")), "{}", d.display());
-    }
-}
-
-/// `script` run by sh in the WSL distribution `distro` as root, with `arg` as its `$1`.
-#[cfg(windows)]
-fn wsl_sh(distro: &str, script: &str, arg: &Path) -> bool {
-    wsl_exe(distro, true).args(["-e", "sh", "-c", script, "sh"]).arg(arg).stdin(Stdio::null()).output().is_ok_and(|o| o.status.success())
-}
-
-#[cfg(windows)]
-#[test]
-fn a_wsl_distribution_that_isnt_there_is_named() {
-    // 5.10, 6.4, 19.1 (round 21 and its review): Windows says "The user name or password is
-    // incorrect" for one through \\wsl.localhost, and a bare \\wsl.localhost names none: in the
-    // file functions, an import, v2 FILE and v2 check FILE.
-    if wsl_distro("a_wsl_distribution_that_isnt_there_is_named").is_none() {
-        return;
-    }
-    let home = TempHome::new();
-    let main = "for p in [\"//wsl.localhost/v2-no-such-distro/x.txt\", \"//wsl$/v2-no-such-distro/x.txt\", \"//wsl.localhost\"] {\n    try { read_file(p) } catch (e) { print(e.message) }\n}\n";
-    std::fs::write(home.0.join("main.v2"), main).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
-    let no = "there is no WSL distribution named v2-no-such-distro: wsl --list --quiet shows them";
-    let want = format!(
-        "cannot read '//wsl.localhost/v2-no-such-distro/x.txt': {no}\ncannot read '//wsl$/v2-no-such-distro/x.txt': {no}\n\
-         cannot read '//wsl.localhost': \\\\wsl.localhost needs a WSL distribution's name after it, as in \\\\wsl.localhost\\Ubuntu: wsl --list --quiet shows them\n"
-    );
-    assert_eq!((code, stdout.as_str()), (Some(0), want.as_str()), "{stderr}");
-    std::fs::write(home.0.join("imp.v2"), "import \"//wsl.localhost/v2-no-such-distro/m.v2\" as m\n").unwrap();
-    let (code, _, stderr) = run_in_home(&home.0, &["imp.v2"], &[]);
-    assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.starts_with(&format!("imp.v2:1:1: ImportError: cannot import '//wsl.localhost/v2-no-such-distro/m.v2': {no}\n")), "{stderr}");
-    let (code, stdout, stderr) = run_in_home(&home.0, &["check", "imp.v2"], &[]);
-    assert_eq!((code, stdout.as_str()), (Some(1), "check imp.v2: 1 file, 1 error\n"), "{stderr}");
-    assert!(stderr.contains(&format!("ImportError: cannot import '//wsl.localhost/v2-no-such-distro/m.v2': {no}\n")), "{stderr}");
-    let file = r"\\wsl.localhost\v2-no-such-distro\x.v2";
-    for args in [vec![file], vec!["check", file], vec![r"\\wsl$\v2-no-such-distro\x.v2"]] {
-        let (code, _, stderr) = run_in_home(&home.0, &args, &[]);
-        let shown = args.last().unwrap();
-        assert_eq!((code, stderr), (Some(2), format!("v2: cannot find '{shown}'\n{no}\n")), "{args:?}");
-    }
-    let (code, _, stderr) = run_in_home(&home.0, &[r"\\wsl.localhost"], &[]);
-    let bare = r"\\wsl.localhost needs a WSL distribution's name after it, as in \\wsl.localhost\Ubuntu: wsl --list --quiet shows them";
-    assert_eq!((code, stderr), (Some(2), format!("v2: cannot find '\\\\wsl.localhost'\n{bare}\n")));
-}
 
 #[test]
 fn a_new_file_that_got_a_deleted_modules_id_is_another_module() {
@@ -9811,9 +7457,6 @@ fn custom_bridged_engines_run_through_their_adapter() {
 fn a_run_engine_value_past_what_a_str_holds_is_an_io_error() {
     // 17.3 with 5.10's cap (the review of Phase 3): a block whose value would pass it is stopped,
     // and the error says V2 stopped it, not that the block failed; one that fits is whole.
-    if !cfg!(unix) {
-        return;
-    }
     let src = "define_engine(\"sh\", kind: \"run\", command: [\"sh\", \"{file}\"])\nprint(len(@sh { head -c 900 /dev/zero }))\ntry {\n    let v = @sh { head -c 5000 /dev/zero }\n} catch (e) {\n    print(e.type, e.message)\n}\n";
     let (code, stdout, stderr, _home) = run_with_files_env(&[("big.v2", src)], &["big.v2"], &[("V2_TEST_MAX_READ", "1000")]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -9879,22 +7522,10 @@ fn extern_lists_the_search_order_when_a_library_is_missing() {
     let (code, stdout, stderr, home) = run_with_files(&[("proj/main.v2", script)], &["proj/main.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
     let dir = shown_dir(&home.0.join("proj"));
-    let sep = std::path::MAIN_SEPARATOR;
-    let (local, system): (Vec<String>, Vec<String>) = if cfg!(windows) {
-        (
-            vec![format!("{dir}{sep}v2_no_such_lib.dll: not found"), format!("{dir}{sep}libv2_no_such_lib.dll: not found")],
-            vec!["v2_no_such_lib.dll (system): ".into(), "libv2_no_such_lib.dll (system): ".into()],
-        )
-    } else if cfg!(target_os = "macos") {
-        let names = ["libv2_no_such_lib.dylib", "v2_no_such_lib.dylib"];
-        let system = names.iter().flat_map(|n| ["/opt/homebrew/lib", "/usr/local/lib", "/usr/lib"].map(|d| format!("{d}/{n}: "))).collect();
-        (names.iter().map(|n| format!("{dir}/{n}: not found")).collect(), system)
-    } else {
-        (
-            vec![format!("{dir}/libv2_no_such_lib.so: not found"), format!("{dir}/v2_no_such_lib.so: not found")],
-            vec!["libv2_no_such_lib.so (system): ".into(), "v2_no_such_lib.so (system): ".into()],
-        )
-    };
+    let (local, system): (Vec<String>, Vec<String>) = (
+        vec![format!("{dir}/libv2_no_such_lib.so: not found"), format!("{dir}/v2_no_such_lib.so: not found")],
+        vec!["libv2_no_such_lib.so (system): ".into(), "v2_no_such_lib.so (system): ".into()],
+    );
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines[0], "cannot load library 'v2_no_such_lib'", "{stdout}");
     assert_eq!(lines.len(), 1 + local.len() + system.len() + 1, "{stdout}");
@@ -9912,7 +7543,7 @@ fn extern_lists_the_search_order_when_a_library_is_missing() {
 fn extern_keeps_a_broken_library_next_to_the_script_as_the_error() {
     // 16.2 step 1: the first candidate in the script's folder is loaded and the search stops, so a
     // file there that isn't a library is the error, never silently replaced by another.
-    let name = if cfg!(windows) { "v2bad.dll" } else if cfg!(target_os = "macos") { "libv2bad.dylib" } else { "libv2bad.so" };
+    let name = "libv2bad.so";
     let script = "try {\n    extern \"v2bad\" { int f(void); }\n} catch (e) {\n    print(e.message)\n    print(e.hint)\n}\n";
     let home = TempHome::new();
     std::fs::create_dir_all(home.0.join("proj")).unwrap();
@@ -9925,31 +7556,9 @@ fn extern_keeps_a_broken_library_next_to_the_script_as_the_error() {
     assert_eq!(lines.len(), 3, "one attempt, then the hint (none): {stdout}");
     assert_eq!(lines[0], "cannot load library 'v2bad'");
     assert!(lines[1].starts_with(&format!("  {path}: ")), "{stdout}");
-    if cfg!(windows) {
-        assert_eq!(lines[1], format!("  {path}: not a library for this machine — 32-bit or another architecture? (os error 193)"));
-    }
     assert_eq!(lines[2], "null", "found, so no hint about where to put it: {stdout}");
 }
 
-#[cfg(windows)]
-#[test]
-fn extern_never_loads_a_dll_from_the_current_folder() {
-    // R25, Windows half: `SetDllDirectoryW(L"")` keeps the cwd out of every DLL search (16.2), so
-    // a DLL only in the cwd isn't found; the same file next to the script is.
-    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let dll = Path::new(&system).join("System32").join("version.dll");
-    let script = "extern \"v2_cwd_only\" {\n    unsigned int GetFileVersionInfoSizeA(const char* file, void* handle);\n}\nprint(GetFileVersionInfoSizeA(\"C:/Windows/System32/kernel32.dll\", null) > 0)\n";
-    let home = TempHome::new();
-    std::fs::create_dir_all(home.0.join("proj")).unwrap();
-    std::fs::write(home.0.join("proj").join("main.v2"), script).unwrap();
-    std::fs::copy(&dll, home.0.join("v2_cwd_only.dll")).unwrap();
-    let (code, _, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
-    assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("FFILoadError: cannot load library 'v2_cwd_only'"), "{stderr}");
-    std::fs::copy(&dll, home.0.join("proj").join("v2_cwd_only.dll")).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
-    assert_eq!((code, stdout.as_str()), (Some(0), "true\n"), "{stderr}");
-}
 
 /// Build `source` into a shared library at `out` with the system C compiler; `false` when there
 /// is none (the test then says so and passes).
@@ -10032,7 +7641,7 @@ changed [4, 5, 6]
 ";
     let home = TempHome::new();
     std::fs::write(home.0.join("shapes.h"), HEADER).unwrap();
-    let ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    let ext = "so";
     if !build_library(SOURCE, &home.0.join(format!("libshapes.{ext}"))) {
         return;
     }
@@ -10242,7 +7851,7 @@ fn extern_finds_libraries_next_to_the_script_and_by_path() {
     let home = TempHome::new();
     let proj = home.0.join("proj");
     std::fs::create_dir_all(proj.join("sub")).unwrap();
-    let ext = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    let ext = "so";
     let lib = proj.join(format!("libv2t.{ext}"));
     if !build_library("int v2_twice(int x) { return 2 * x; }\nint keys(void) { return 7; }\n", &lib) {
         return;
@@ -10288,8 +7897,6 @@ fn an_interrupt_still_writes_what_extern_code_printed() {
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("v2 ended after the interrupt");
     #[cfg(unix)]
     assert_interrupted(&out.status, libc::SIGINT, &String::from_utf8_lossy(&out.stderr));
-    #[cfg(windows)]
-    assert_interrupted(&out.status, 0, &String::from_utf8_lossy(&out.stderr));
     assert_eq!(normalize(&String::from_utf8_lossy(&out.stdout)), "1 v2\n2 c\n");
 }
 
@@ -10598,7 +8205,7 @@ fn cache_clean_empties_the_cache() {
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(stdout, format!("v2: cache clean: removed 2 entries from {}\n", cache.display()));
     assert_eq!(names_in(&cache), Vec::<String>::new(), "nothing left");
-    let (code, _, stderr) = run_in_home(&home.0, &["cache", "clean"], &[(if cfg!(windows) { "USERPROFILE" } else { "HOME" }, std::ffi::OsStr::new(""))]);
+    let (code, _, stderr) = run_in_home(&home.0, &["cache", "clean"], &[("HOME", std::ffi::OsStr::new(""))]);
     assert_eq!(code, Some(2), "{stderr}");
 }
 

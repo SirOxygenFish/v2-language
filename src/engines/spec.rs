@@ -159,12 +159,9 @@ fn strs(items: &[&str]) -> Vec<Rc<str>> {
     items.iter().map(|s| Rc::from(*s)).collect()
 }
 
-/// py, js and ts, per 7.2; `py -3` is a Windows candidate only.
+/// py, js and ts, per 7.2.
 pub fn builtins() -> Vec<EngineSpec> {
-    let mut py_candidates = vec![strs(&["python3"]), strs(&["python"])];
-    if cfg!(windows) {
-        py_candidates.push(strs(&["py", "-3"]));
-    }
+    let py_candidates = vec![strs(&["python3"]), strs(&["python"])];
     vec![
         EngineSpec {
             id: "py".into(),
@@ -226,9 +223,6 @@ pub fn builtins() -> Vec<EngineSpec> {
 /// before `lua`, which some systems point at an older Lua. Its adapter has no `dup2`, so the
 /// protocol runs on two pipes of its own (9.9).
 fn lua_builtin() -> Vec<EngineSpec> {
-    if !cfg!(target_os = "linux") {
-        return Vec::new();
-    }
     vec![EngineSpec {
         id: "lua".into(),
         kind: EngineKind::Bridged,
@@ -250,9 +244,6 @@ fn lua_builtin() -> Vec<EngineSpec> {
 /// which brings `cl` on Windows and macOS's Command Line Tools check (7.6); elsewhere their tags
 /// keep 7.3's later-phase message (`registry::later_language`).
 fn compiled_builtins() -> Vec<EngineSpec> {
-    if !cfg!(target_os = "linux") {
-        return Vec::new();
-    }
     vec![
     EngineSpec {
         id: "c".into(),
@@ -680,10 +671,7 @@ pub fn start_args(id: &str) -> &'static [&'static str] {
     }
 }
 
-#[cfg(not(windows))]
 const PY_START_CHECK: &str = "import sys; sys.path[:1] = [p for p in sys.path[:1] if p]; import os, io, json, ast, types, builtins, inspect, importlib, keyword, traceback, linecache, weakref, threading, signal, base64, codecs, collections, collections.abc, numbers, atexit, errno, warnings";
-#[cfg(windows)]
-const PY_START_CHECK: &str = "import sys; sys.path[:1] = [p for p in sys.path[:1] if p]; import os, io, json, ast, types, builtins, inspect, importlib, keyword, traceback, linecache, weakref, threading, signal, base64, codecs, collections, collections.abc, numbers, atexit, errno, warnings, msvcrt, ctypes";
 
 /// How doctor names that check in its note (19.2): `-e 0 failed`, or for Python, whose check is
 /// long, what it does.
@@ -720,8 +708,6 @@ pub fn startup_vars_fix(set: &[(&str, String)]) -> String {
 pub fn limit_fix(id: &str) -> Option<String> {
     #[cfg(unix)]
     let limit = crate::address_limit();
-    #[cfg(not(unix))]
-    let limit: Option<u64> = None;
     limit_fix_at(id, limit)
 }
 
@@ -765,8 +751,6 @@ pub fn this_linux() -> (Family, &'static str) {
         #[cfg(unix)]
         // SAFETY: geteuid has no preconditions.
         let root = unsafe { libc::geteuid() } == 0;
-        #[cfg(not(unix))]
-        let root = false;
         (family, if root { "" } else { "sudo " })
     })
 }
@@ -794,7 +778,7 @@ mod tests {
         let specs = builtins();
         let ids: Vec<&str> = specs.iter().map(|s| &*s.id).collect();
         // The compiled engines are Linux's (2.3-2.5, 6.2, 6.3).
-        let want: &[&str] = if cfg!(target_os = "linux") { &["py", "js", "ts", "c", "cpp", "rust", "zig", "go", "lua", "ruby", "java", "cs"] } else { &["py", "js", "ts", "lua", "ruby", "go", "java", "zig", "cs"] };
+        let want: &[&str] = &["py", "js", "ts", "c", "cpp", "rust", "zig", "go", "lua", "ruby", "java", "cs"];
         assert_eq!(ids, want);
         // 7.2's Run rows: each one's temp-file extension and `{file}` in its fixed args.
         for s in specs.iter().filter(|s| s.kind == EngineKind::Run) {
@@ -805,7 +789,7 @@ mod tests {
         let py = &specs[0];
         let first: Vec<&str> = py.candidates.iter().map(|c| &*c[0]).collect();
         assert_eq!(&first[..2], ["python3", "python"]);
-        assert_eq!(py.candidates.len(), if cfg!(windows) { 3 } else { 2 }, "py -3 is Windows-only");
+        assert_eq!(py.candidates.len(), 2, "py -3 is Windows-only");
         assert_eq!(py.min_version, Some(Version(3, 10, 0)));
         assert_eq!(specs[1].min_version, Some(Version(22, 13, 0)));
         assert_eq!(specs[2].session_of.as_deref(), Some("js"));
@@ -822,7 +806,7 @@ mod tests {
         let mut modules: Vec<&str> = Vec::new();
         for line in step1.lines().map(str::trim).filter(|l| l.starts_with("import ")) {
             let windows_only = matches!(line, "import msvcrt, ctypes");
-            if windows_only && !cfg!(windows) {
+            if windows_only {
                 continue;
             }
             modules.extend(line["import ".len()..].split(", ").filter(|m| *m != "sys"));

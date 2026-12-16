@@ -15,14 +15,10 @@ use crate::config::{Config, ConfigSource};
 /// How long a version probe may run (7.7).
 pub const PROBE_LIMIT: Duration = Duration::from_secs(10);
 
-/// The only extensions `CreateProcess` can start (7.5).
-const ACCEPTED: [&str; 4] = [".com", ".exe", ".bat", ".cmd"];
-
 /// Where executables are looked up; the tests inject their own (7.5).
 #[derive(Clone, Debug, Default)]
 pub struct Lookup {
     pub path: Option<OsString>,
-    pub pathext: Option<OsString>,
     /// `%LOCALAPPDATA%\Microsoft\WindowsApps`: hits there are App Execution Aliases (7.6).
     pub windows_apps: Option<PathBuf>,
     /// The base of a name with a separator (18.1: already absolute when it came from config).
@@ -37,17 +33,12 @@ pub struct Lookup {
 
 impl Lookup {
     pub fn from_env() -> Lookup {
-        let windows_apps = if cfg!(windows) {
-            std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Microsoft").join("WindowsApps"))
-        } else {
-            None
-        };
+        let windows_apps = None;
         Lookup {
             path: std::env::var_os("PATH"),
-            pathext: std::env::var_os("PATHEXT"),
             windows_apps,
             cwd: std::env::current_dir().unwrap_or_default(),
-            xcrun_shims: if cfg!(target_os = "macos") { vec![PathBuf::from("/usr/bin/python3")] } else { Vec::new() },
+            xcrun_shims: Vec::new(),
             startup: ["py", "js", "lua"].into_iter().flat_map(crate::engines::spec::startup_variables).collect(),
         }
     }
@@ -61,18 +52,6 @@ impl Lookup {
         (p.starts_with(&a) && p[a.len()..].starts_with(['\\', '/'])) || path.parent().is_some_and(named)
     }
 
-    /// `PATHEXT` entries that `CreateProcess` can start, in order (unset: `.COM;.EXE;.BAT;.CMD`).
-    fn extensions(&self) -> Vec<String> {
-        let raw = self.pathext.as_ref().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.trim().is_empty());
-        let raw = raw.unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
-        let mut out: Vec<String> = Vec::new();
-        for e in raw.split(';').map(|e| e.trim().to_lowercase()) {
-            if ACCEPTED.contains(&e.as_str()) && !out.contains(&e) {
-                out.push(e);
-            }
-        }
-        out
-    }
 }
 
 /// A regular file: `symlink_metadata` when `metadata` fails, as for WindowsApps aliases (7.5).
@@ -91,26 +70,6 @@ pub(crate) fn executable(p: &Path) -> bool {
     unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
 }
 
-#[cfg(not(unix))]
-pub(crate) fn executable(_: &Path) -> bool {
-    true
-}
-
-fn has_accepted_extension(name: &Path) -> bool {
-    name.extension().is_some_and(|e| ACCEPTED.contains(&format!(".{}", e.to_string_lossy().to_lowercase()).as_str()))
-}
-
-fn with_extension_appended(p: &Path, ext: &str) -> PathBuf {
-    let mut s = p.as_os_str().to_os_string();
-    s.push(ext);
-    PathBuf::from(s)
-}
-
-/// Windows `C:tool`: relative to that drive's own current folder, so neither a `PATH` name nor
-/// a file under the base, and never found (7.5).
-pub fn is_drive_relative(p: &Path) -> bool {
-    matches!(p.components().next(), Some(std::path::Component::Prefix(_))) && !p.has_root()
-}
 
 /// Every hit for `name`, in `PATH` order (7.5): what the resolver's folder-by-folder search
 /// meets one at a time. With a separator, `name` is joined to `l.cwd`; otherwise each absolute
@@ -125,14 +84,6 @@ pub fn first_program(name: &str, l: &Lookup) -> Option<PathBuf> {
     search(name, l, 1).pop()
 }
 
-/// Windows: Git for Windows' bash, as 7.6 finds the bash engine's: `bin\bash.exe` in the folder
-/// above the one holding `git`, else `<program_files>\Git\bin\bash.exe`. Never a `bash` on PATH,
-/// which on many machines is WSL's launcher (`System32\bash.exe`), running Linux.
-pub fn git_bash(l: &Lookup, program_files: Option<&Path>) -> Option<PathBuf> {
-    let beside_git = first_program("git", l).and_then(|git| Some(git.parent()?.parent()?.join("bin").join("bash.exe")));
-    beside_git.into_iter().chain(program_files.map(|d| d.join("Git").join("bin").join("bash.exe"))).find(|p| p.is_file())
-}
-
 fn search(name: &str, l: &Lookup, wanted: usize) -> Vec<PathBuf> {
     let mut hits: Vec<PathBuf> = Vec::new();
     // `X_OK` only on the PATH walk: a named file that can't run fails its probe with the OS
@@ -143,19 +94,11 @@ fn search(name: &str, l: &Lookup, wanted: usize) -> Vec<PathBuf> {
         }
     };
     let as_path = Path::new(name);
-    if is_drive_relative(as_path) {
-        return hits;
-    }
     if name.contains(['/', '\\']) {
         // `./x.bat` without the `.`, as cmd.exe shows a batch file's path.
         let p: PathBuf = l.cwd.join(as_path).components().collect();
-        if cfg!(windows) && !has_accepted_extension(as_path) {
-            for ext in ACCEPTED {
-                consider(&mut hits, with_extension_appended(&p, ext), false);
-            }
-        } else {
-            consider(&mut hits, p, false);
-        }
+        consider(&mut hits, p, false);
+    
         return hits;
     }
     let path = l.path.clone().unwrap_or_default();
@@ -166,16 +109,8 @@ fn search(name: &str, l: &Lookup, wanted: usize) -> Vec<PathBuf> {
         if dir.as_os_str().is_empty() || dir.is_relative() {
             continue;
         }
-        if cfg!(windows) {
-            if has_accepted_extension(as_path) {
-                consider(&mut hits, dir.join(name), true);
-            }
-            for ext in l.extensions() {
-                consider(&mut hits, with_extension_appended(&dir.join(name), &ext), true);
-            }
-        } else {
-            consider(&mut hits, dir.join(name), true);
-        }
+        consider(&mut hits, dir.join(name), true);
+    
     }
     hits
 }
@@ -204,7 +139,7 @@ pub struct RealProber;
 
 impl Prober for RealProber {
     fn probe(&self, argv: &[OsString], env: &[(OsString, OsString)], limit: Option<Duration>) -> ProbeOutcome {
-        match process::run_captured(argv, env, limit, None, false) {
+        match process::run_captured(argv, env, limit, None) {
             Err(e) => ProbeOutcome::SpawnFailed(e.message),
             Ok(c) if c.timed_out => ProbeOutcome::TimedOut,
             Ok(c) => match c.status.signal {
@@ -242,10 +177,8 @@ const PLACEHOLDER: &str = "Microsoft Store placeholder";
 /// What to write instead of a folder where the program goes (7.8): a virtual environment's
 /// `[python] venv`, else the program in the folder, when there is one.
 fn folder_hint(who: &str, id: &str, dir: &Path) -> String {
-    let names: &[&str] = match (id, cfg!(windows)) {
-        ("py", true) => &["python.exe", "Scripts\\python.exe"],
-        ("py", false) => &["python3", "python", "bin/python3", "bin/python"],
-        (_, true) => &["node.exe"],
+    let names: &[&str] = match id {
+        "py" => &["python3", "python", "bin/python3", "bin/python"],
         _ => &["node", "bin/node"],
     };
     let inside = names.iter().map(|n| dir.join(n)).find(|p| p.is_file());
@@ -264,35 +197,12 @@ fn folder_hint(who: &str, id: &str, dir: &Path) -> String {
 /// is no escape in a TOML `"…"`, as `\n` in `"C:/Program Files/nodejs\node.exe"` is (7.8).
 fn slashed(p: &Path) -> String {
     let text = p.display().to_string();
-    if cfg!(windows) { text.replace('\\', "/") } else { text }
+ text 
 }
 
 /// The skip reason of a `py` launcher left with no Python (7.6): like the placeholder, no Python
 /// is installed, so the engine is missing, not broken (7.8).
 const NO_RUNTIME: &str = "a py launcher with no Python installed";
-
-/// The skip reason of a `.bat` or `.cmd` hit (pyenv-win's `shims\python.bat`) while V2's working
-/// folder is a `\\server\share`, where cmd.exe would start the worker in the Windows folder (7.6):
-/// never probed, so never cached, as the verdict depends on the working folder.
-const BATCH_IN_SHARE: &str = r"runs in cmd.exe, which can't work in a \\server\share folder";
-
-/// Windows: a `.bat` or `.cmd` program while the working folder `cwd` is a `\\server\share`.
-fn batch_in_share(program: &Path, cwd: &Path) -> bool {
-    program.extension().is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd")) && share_folder(cwd).is_some()
-}
-
-/// What to do when the search passed over a batch file for `BATCH_IN_SHARE` (7.8, 19.2), in place
-/// of repairing the program, which is fine.
-pub fn batch_fix(id: &str, skipped: &[(PathBuf, String)]) -> Option<String> {
-    skipped.iter().any(|(_, why)| why == BATCH_IN_SHARE).then(|| program_itself(id))
-}
-
-/// Instead of a batch file in a `\\server\share` folder: the program it runs, by its full path (a
-/// bare `python.exe` would be looked for on PATH, which has only the shim), or a drive folder.
-fn program_itself(id: &str) -> String {
-    let named = if id == "py" { r"V2_ENGINE_PY=C:\…\python.exe (for pyenv-win, pyenv which python shows it)" } else { r"V2_ENGINE_JS=C:\…\node.exe" };
-    format!("name the program itself by its full path, as in {named}, or run v2 from a folder on a drive")
-}
 
 fn judge(spec: &EngineSpec, alias: bool, outcome: &ProbeOutcome, limit: Option<Duration>) -> Judged {
     match outcome {
@@ -540,7 +450,7 @@ fn venv_stamps(python: &Path) -> Vec<Vec<u8>> {
         }
         Err(_) => b"missing".to_vec(),
     };
-    let base = pyvenv_value(&venv, "home").map(|home| PathBuf::from(home).join(if cfg!(windows) { "python.exe" } else { "python3" }));
+    let base = pyvenv_value(&venv, "home").map(|home| PathBuf::from(home).join("python3"));
     let (path, stat) = match base.as_deref() {
         Some(b) => (b.as_os_str().as_encoded_bytes().to_vec(), stamp(b)),
         None => (Vec::new(), b"no home".to_vec()),
@@ -624,103 +534,15 @@ fn env_tilde(var: &str, name: &str) -> Option<String> {
     if rest.is_empty() {
         return Some(what);
     }
-    let (home, sep) = if cfg!(windows) { ("$env:USERPROFILE", "\\") } else { ("$HOME", "/") };
+    let (home, sep) = ("$HOME", "/");
     let path = format!("{home}{sep}{}", rest.replace(['/', '\\'], sep));
-    Some(if cfg!(windows) { format!("{what}, as in $env:{var} = \"{path}\"") } else { format!("{what}, as in {var}=\"{path}\"") })
+    Some(format!("{what}, as in {var}=\"{path}\""))
 }
 
-/// Windows: a working folder on a `\\server\share` (`\\wsl.localhost\Ubuntu\…`, also as
-/// `\\?\UNC\…`), as cmd's `pushd` takes it. cmd.exe can't work in one (7.5, 7.6).
-pub fn share_folder(cwd: &Path) -> Option<String> {
-    use std::path::{Component, Prefix};
-    match cwd.components().next() {
-        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)) => Some(crate::syntax::span::strip_verbatim(cwd).display().to_string()),
-        _ => None,
-    }
-}
-
-/// What cmd.exe does in a `\\server\share` working folder (it says "UNC paths are not supported"
-/// and works in the Windows folder instead), after `cmd.exe` or `… runs in cmd.exe, which`.
-pub fn cmd_cant_work() -> String {
-    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    format!(r"can't work in a \\server\share folder and would run in {windows}")
-}
-
-/// Windows: a WSL link on a drive (a Linux venv made from WSL under /mnt/c), which Windows can't
-/// even stat (`ERROR_CANT_ACCESS_FILE`), but which its folder lists as one (`module::wsl_file`).
-fn wsl_link_on_drive(p: &Path) -> bool {
-    let cant = std::fs::symlink_metadata(p).err().is_some_and(|e| cfg!(windows) && e.raw_os_error() == Some(1920));
-    cant && crate::runtime::module::wsl_file(p) == Some(crate::runtime::module::WslFile::Link)
-}
-
-/// A path on WSL's share, `\\wsl.localhost\<distro>\…` or `\\wsl$\<distro>\…` (Windows).
-fn on_wsl_share(p: &Path) -> bool {
-    use std::path::{Component, Prefix};
-    match p.components().next() {
-        Some(Component::Prefix(prefix)) => match prefix.kind() {
-            Prefix::UNC(server, _) | Prefix::VerbatimUNC(server, _) => server.eq_ignore_ascii_case("wsl.localhost") || server.eq_ignore_ascii_case("wsl$"),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-/// Windows: a configured program that is there but that Windows can't start (7.6), so never
-/// "not found": `Some(true)` for a Linux one (an ELF file, a WSL link Windows can't follow, any
-/// file on WSL's share), `Some(false)` for another (a script, a text file). `None` when nothing is
-/// there, or for a link Windows follows to nothing.
-fn not_windows_program(p: &Path) -> Option<bool> {
-    if !cfg!(windows) {
-        return None;
-    }
-    if wsl_link_on_drive(p) {
-        return Some(true);
-    }
-    let meta = std::fs::symlink_metadata(p).ok().filter(|m| !m.is_dir())?;
-    match std::fs::metadata(p) {
-        // A link: Windows' own reads back (and leads nowhere); WSL's doesn't read at all.
-        Err(_) => (meta.file_type().is_symlink() && std::fs::read_link(p).is_err()).then_some(true),
-        Ok(m) if m.is_dir() => None,
-        Ok(_) => {
-            let mut magic = [0u8; 4];
-            let elf = std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic)).is_ok() && magic == *b"\x7fELF";
-            Some(elf || on_wsl_share(p))
-        }
-    }
-}
-
-/// A configured program's path as messages and doctor show it: on Windows one that mixes `/` and
-/// `\` (a `/usr/bin/python3` or `../x/python` joined to `v2.toml`'s folder, 18.1) with `\` only.
-fn one_separator(name: &str) -> String {
-    if cfg!(windows) && name.contains('/') && name.contains('\\') {
-        name.replace('/', "\\")
-    } else {
-        name.to_string()
-    }
-}
-
-/// `one_separator`, its control characters escaped (2.1).
+/// A configured program's path as messages and doctor show it: its control characters escaped
+/// (2.1).
 pub(crate) fn shown_program(name: &str) -> String {
-    crate::syntax::span::shown_path(&one_separator(name))
-}
-
-/// Windows: the WSL launcher a command runs (`wsl.exe`, or WSL's `bash.exe` in System32, not Git
-/// for Windows'), whose Linux interpreter can't read the worker's adapter, a Windows path: what is
-/// wrong and what to do, for doctor's notes and a crash at startup (7.6, 8.4, 19.2).
-pub fn linux_interpreter_note(id: &str, argv: &[OsString]) -> Option<String> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let program = Path::new(argv.first()?);
-    let stem = program.file_stem()?.to_string_lossy().to_ascii_lowercase();
-    let system = program.parent().and_then(Path::file_name).is_some_and(|d| ["system32", "sysnative"].iter().any(|s| d.eq_ignore_ascii_case(s)));
-    let launcher = match stem.as_str() {
-        "wsl" => "wsl.exe",
-        "bash" if system => "WSL's bash.exe",
-        _ => return None,
-    };
-    let (language, exe) = if id == "py" { ("python", "python.exe") } else { ("node", "node.exe") };
-    Some(format!("{launcher} runs a Linux {language}, which the Windows v2 can't use, as its adapter is a Windows path: name a {exe}, or run the Linux v2 inside WSL"))
+    crate::syntax::span::shown_path(name)
 }
 
 /// What "(set by …)" names: the file's full path, or the variable (7.6).
@@ -855,9 +677,6 @@ pub fn remake_venv(venv: &Path, l: &Lookup) -> String {
 /// venv's version and `python`, else `python3` (7.6).
 fn base_python(venv: &Path) -> Option<PathBuf> {
     let home = pyvenv_value(venv, "home").map(PathBuf::from).filter(|h| h.is_absolute())?;
-    if cfg!(windows) {
-        return Some(home.join("python.exe"));
-    }
     let versioned = made_with(venv).map(|(major, minor)| format!("python{major}.{minor}"));
     let names: Vec<PathBuf> = std::iter::once("python3".to_string()).chain(versioned).chain(std::iter::once("python".to_string())).map(|n| home.join(n)).collect();
     names.iter().find(|p| is_regular_file(p)).or(names.first()).cloned()
@@ -879,7 +698,7 @@ pub fn venv_maker(venv: Option<&Path>, l: &Lookup) -> Option<String> {
     if let Some(b) = base.filter(|b| pth_python(b, None).is_none_or(|p| p.venv)) {
         return Some(format!("{} -m venv", pasted_program(&b)));
     }
-    let launcher = if cfg!(windows) { "py" } else { "python3" };
+    let launcher = "python3";
     first_program(launcher, l).map(|_| format!("{launcher} -m venv"))
 }
 
@@ -888,9 +707,7 @@ pub fn venv_maker(venv: Option<&Path>, l: &Lookup) -> Option<String> {
 /// `dist-packages`) elsewhere.
 fn base_has_module(venv: &Path, module: &str) -> bool {
     let Some(home) = pyvenv_value(venv, "home").map(PathBuf::from) else { return false };
-    let sites: Vec<PathBuf> = if cfg!(windows) {
-        vec![home.join("Lib").join("site-packages")]
-    } else {
+    let sites: Vec<PathBuf> = {
         let lib = home.parent().unwrap_or(&home).join("lib");
         let pythons = std::fs::read_dir(lib).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("python")));
         pythons.flat_map(|p| [p.join("site-packages"), p.join("dist-packages")]).collect()
@@ -902,11 +719,7 @@ fn base_has_module(venv: &Path, module: &str) -> bool {
 /// quoted, after `& `, as PowerShell runs a quoted path only after `&`.
 fn pasted_program(p: &Path) -> String {
     let word = crate::cli::shell_word(&p.display().to_string());
-    if cfg!(windows) && word.starts_with('"') {
-        format!("& {word}")
-    } else {
-        word
-    }
+    word
 }
 
 /// After a verb ("make it again", "(create it"): `{sep}py -m venv {args}` with `venv_maker`'s
@@ -915,7 +728,7 @@ fn pasted_program(p: &Path) -> String {
 pub fn with_maker(maker: Option<String>, sep: &str, args: &str) -> String {
     match maker {
         Some(command) => format!("{sep}{command} {args}"),
-        None => format!(" with the Python you want{sep}its {} -m venv {args}", if cfg!(windows) { "python.exe" } else { "python3" }),
+        None => format!(" with the Python you want{sep}its {} -m venv {args}", "python3"),
     }
 }
 
@@ -1004,14 +817,14 @@ pub fn unused_venv(cfg: &Config) -> Option<(PathBuf, String)> {
     let command = cfg.engines.get("py")?.command.as_ref()?;
     let ConfigSource::Env(var) = &command.from else { return None };
     let venv = cfg.python_venv.as_ref().filter(|v| matches!(v.from, ConfigSource::Project(_)))?;
-    let names: &[&str] = if cfg!(windows) { &["Scripts\\python.exe"] } else { &["bin/python", "bin/python3"] };
+    let names: &[&str] = &["bin/python", "bin/python3"];
     let usable = names.iter().any(|n| is_regular_file(&venv.value.join(n))) && made_elsewhere(&venv.value).is_none();
     let same = |a: &Path, b: &Path| a == b || std::fs::canonicalize(a).ok().is_some_and(|a| std::fs::canonicalize(b).ok() == Some(a));
     let own = command.value.first().and_then(|c| venv_of(Path::new(c))).is_some_and(|v| same(&v, &venv.value));
     if !usable || own {
         return None;
     }
-    let unset = if cfg!(windows) { format!("Remove-Item Env:{var}") } else { format!("unset {var}") };
+    let unset = format!("unset {var}");
     let shown = crate::syntax::span::shown_path(&venv.value.display().to_string());
     Some((venv.value.clone(), format!("{var} is set, so [python] venv '{shown}' (v2.toml) isn't used: to use it, {unset}")))
 }
@@ -1021,7 +834,7 @@ pub fn unused_venv(cfg: &Config) -> Option<(PathBuf, String)> {
 /// not Node.js: point it at node.exe in the same folder (C:\node\node.exe)`.
 fn npm_fix(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_string_lossy().to_ascii_lowercase();
-    let exe = if cfg!(windows) { "node.exe" } else { "node" };
+    let exe = "node";
     let node = path.parent()?.join(exe);
     let beside = stem != "node" && is_regular_file(&node);
     if !beside && !["npm", "npx", "corepack"].contains(&stem.as_str()) {
@@ -1042,14 +855,10 @@ fn npm_fix(path: &Path) -> Option<String> {
 /// beside it (made with `venv_maker`'s Python), named in `V2_ENGINE_PY`.
 pub fn foreign_venv(venv: &Path, l: &Lookup) -> Option<String> {
     let made_on = made_elsewhere(venv)?;
-    let this = if cfg!(windows) { "win" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
+    let this = "linux";
     let new = venv.parent().unwrap_or(venv).join(format!(".venv-{this}"));
     let word = |p: &Path| crate::cli::shell_word(&p.display().to_string());
-    let set = if cfg!(windows) {
-        format!("$env:V2_ENGINE_PY = \"{}\"", new.join("Scripts").join("python.exe").display())
-    } else {
-        format!("export V2_ENGINE_PY={}", word(&new.join("bin").join("python")))
-    };
+    let set = format!("export V2_ENGINE_PY={}", word(&new.join("bin").join("python")));
     Some(format!(
         "was made on {made_on}: keep it, make one for this system beside it{}, and name its python in V2_ENGINE_PY, which wins over [python] venv ({set}), or run V2 on that system",
         with_maker(venv_maker(None, l), ", ", &word(&new))
@@ -1059,12 +868,7 @@ pub fn foreign_venv(venv: &Path, l: &Lookup) -> Option<String> {
 /// `foreign_venv`'s test: the other system that made `venv`, `Linux or macOS` or `Windows`.
 fn made_elsewhere(venv: &Path) -> Option<&'static str> {
     let home = pyvenv_value(venv, "home").unwrap_or_default();
-    let there = |p: PathBuf| std::fs::symlink_metadata(&p).is_ok() || wsl_link_on_drive(&p);
-    if cfg!(windows) {
-        let bin = venv.join("bin");
-        let posix = (there(bin.join("python")) || there(bin.join("python3"))) && !there(bin.join("python.exe"));
-        (home.starts_with('/') || posix).then_some("Linux or macOS")
-    } else {
+    {
         let h = home.as_bytes();
         let drive = h.len() >= 3 && h[0].is_ascii_alphabetic() && h[1] == b':' && matches!(h[2], b'\\' | b'/');
         (drive || home.starts_with(r"\\") || is_regular_file(&venv.join("Scripts").join("python.exe"))).then_some("Windows")
@@ -1116,7 +920,7 @@ fn venv_mismatch(venv: &Path, probed: Version, who: &str, l: &Lookup) -> Option<
 /// (19.2) and an `ImportError`'s hint (13.5); `None` when its python is there and wasn't skipped
 /// for that. `l`: where `venv_maker` looks for `py`.
 pub fn activated_venv_problem(venv: &Path, skipped: &[(PathBuf, String)], l: &Lookup) -> Option<String> {
-    let names: &[&str] = if cfg!(windows) { &["Scripts\\python.exe"] } else { &["bin/python3", "bin/python"] };
+    let names: &[&str] = &["bin/python3", "bin/python"];
     let pythons: Vec<PathBuf> = names.iter().map(|n| venv.join(n)).collect();
     let who = format!("the activated venv {} (VIRTUAL_ENV)", crate::syntax::span::shown_path(&venv.display().to_string()));
     if pythons.iter().any(|p| is_regular_file(p)) {
@@ -1133,7 +937,7 @@ pub fn activated_venv_problem(venv: &Path, skipped: &[(PathBuf, String)], l: &Lo
             let make = with_maker(venv_maker(None, l), ", ", &crate::cli::shell_word(&venv.display().to_string()));
             format!("{who} isn't there, so V2 can't use it: run deactivate, or make it again{make}")
         }
-        None => format!("{who} has no {}, so V2 can't use it: {}", if cfg!(windows) { r"Scripts\python.exe" } else { "bin/python" }, remake_venv(venv, l)),
+        None => format!("{who} has no {}, so V2 can't use it: {}", "bin/python", remake_venv(venv, l)),
     })
 }
 
@@ -1152,9 +956,7 @@ fn failed_probe_in(venv: &Path, skipped: &[(PathBuf, String)]) -> Option<String>
 /// standard library there).
 pub fn base_has_ensurepip(venv: &Path) -> bool {
     let Some(home) = pyvenv_value(venv, "home").map(PathBuf::from) else { return true };
-    let libs: Vec<PathBuf> = if cfg!(windows) {
-        vec![home.join("Lib")]
-    } else {
+    let libs: Vec<PathBuf> = {
         let lib = home.parent().unwrap_or(&home).join("lib");
         match made_with(venv) {
             Some((major, minor)) => vec![lib.join(format!("python{major}.{minor}"))],
@@ -1325,18 +1127,7 @@ impl Resolver<'_> {
     fn configured(&mut self, spec: &Rc<EngineSpec>, command: &[String], from: &ConfigSource) -> Result<ResolvedEngine, NotFound> {
         let name = &command[0];
         let Some(path) = first_program(name, self.lookup) else {
-            let command_words = join(&std::iter::once(OsString::from(one_separator(name))).chain(command[1..].iter().map(OsString::from)).collect::<Vec<_>>());
-            // Windows: a file there that isn't a Windows program, as a Linux python on WSL's share.
-            let file: PathBuf = self.lookup.cwd.join(name).components().collect();
-            if let Some(linux) = name.contains(['/', '\\']).then(|| not_windows_program(&file)).flatten() {
-                let exe = if &*spec.id == "py" { "python.exe" } else { "node.exe" };
-                let what = if linux {
-                    format!("isn't a Windows program (a Linux one): the Windows v2 runs Windows programs: name a {exe}, or run the Linux v2 inside WSL")
-                } else {
-                    format!("isn't a Windows program (an .exe, .com, .bat or .cmd file): name a {exe}")
-                };
-                return Err(NotFound::broken(format!("engine '{}' command '{}' (set by {}) {what}", spec.id, shown_program(name), set_by(from)), command_words, from));
-            }
+            let command_words = join(&std::iter::once(OsString::from(name)).chain(command[1..].iter().map(OsString::from)).collect::<Vec<_>>());
             // `V2_ENGINE_PY="C:\Python311"`: a folder; `V2_ENGINE_PY="py -3"`: the variable holds
             // one program, never split (18.4).
             // The shortest run of words that is a program, then its arguments: a path with spaces
@@ -1374,36 +1165,18 @@ impl Resolver<'_> {
             let hint = crate::config::configured_escape_hint(Path::new(name), from, &spec.id).map_or(hint, |h| format!("; {h}"));
             return Err(NotFound::broken(format!("engine '{}' command '{}' not found (set by {}){hint}", spec.id, shown_program(name), set_by(from)), command_words, from));
         };
-        // Windows: a .bat or .cmd (pyenv-win's shim, conda.bat) runs in cmd.exe, which in a
-        // \\server\share working folder would start the worker in the Windows folder.
-        let batch = batch_in_share(&path, &self.lookup.cwd);
         let mut argv = vec![path.into_os_string()];
         argv.extend(command[1..].iter().map(OsString::from));
-        if batch {
-            let message = format!(
-                "engine '{}' command '{}' (set by {}) runs in cmd.exe, which {}: {}",
-                spec.id,
-                shown_program(&argv[0].to_string_lossy()),
-                set_by(from),
-                cmd_cant_work(),
-                program_itself(&spec.id)
-            );
-            return Err(NotFound::broken(message, join(&argv), from));
-        }
         self.usable(spec, argv, Origin::Config(from.clone()), &format!("command '{}'", shown_program(name)), from)
     }
 
     fn venv(&mut self, spec: &Rc<EngineSpec>, venv: &Path, from: &ConfigSource) -> Result<ResolvedEngine, NotFound> {
-        let candidates: Vec<PathBuf> = if cfg!(windows) {
-            vec![venv.join("Scripts").join("python.exe")]
-        } else {
-            vec![venv.join("bin").join("python"), venv.join("bin").join("python3")]
-        };
+        let candidates: Vec<PathBuf> = vec![venv.join("bin").join("python"), venv.join("bin").join("python3")];
         // Only a virtual environment (a pyvenv.cfg) is used: a conda environment or a Python
         // installation (`/usr`, a pyenv version) has a bin/python too, and gets the messages below
         // on every system.
         let Some(exe) = candidates.iter().find(|p| is_regular_file(p)).filter(|_| venv.join("pyvenv.cfg").is_file()) else {
-            let want = if cfg!(windows) { r"Scripts\python.exe" } else { "bin/python" };
+            let want = "bin/python";
             let shown = crate::syntax::span::shown_path(&venv.display().to_string());
             // `venv = "C:/work\new"`: `\n` became a line break, so no venv to make there (18.5).
             if let Some(h) = crate::config::configured_escape_hint(venv, from, "venv") {
@@ -1441,18 +1214,14 @@ impl Resolver<'_> {
             // again, not a Python installation (python.exe at the root, bin/python3 without
             // activate) nor a conda environment, whose base has a bin/activate too.
             let damaged = |dir: &Path| {
-                let venv_files = if cfg!(windows) {
-                    is_regular_file(&dir.join("Scripts").join("python.exe")) && !is_regular_file(&dir.join("python.exe"))
-                } else {
-                    is_regular_file(&dir.join("bin").join("activate"))
-                };
+                let venv_files = is_regular_file(&dir.join("bin").join("activate"));
                 venv_files && !is_venv(dir) && !dir.join("conda-meta").is_dir()
             };
             // A conda environment's or an installation's Python (`C:\Program Files\Python311`,
             // `/usr`): never a place to run `-m venv` in, which would turn it into a venv of
             // another Python. Nor is a folder that holds anything else.
             let installed = |dir: &Path| -> Option<PathBuf> {
-                let names: &[&str] = if cfg!(windows) { &["python.exe"] } else { &["bin/python3", "bin/python"] };
+                let names: &[&str] = &["bin/python3", "bin/python"];
                 names.iter().map(|n| dir.join(n)).find(|p| is_regular_file(p)).filter(|_| !is_venv(dir) && !damaged(dir))
             };
             let free = |dir: &Path| std::fs::read_dir(dir).map_or(true, |mut d| d.next().is_none());
@@ -1593,11 +1362,6 @@ impl Resolver<'_> {
                 }
                 // Windows: pyenv-win's shims\python.bat from a \\server\share folder, where cmd.exe
                 // would start the worker in the Windows folder: installed, but not usable here.
-                if batch_in_share(&hit, &self.lookup.cwd) {
-                    failed = true;
-                    skipped.push((hit, BATCH_IN_SHARE.into()));
-                    continue;
-                }
                 let mut argv = vec![hit.clone().into_os_string()];
                 argv.extend(candidate[1..].iter().map(|a| OsString::from(&**a)));
                 match self.probe(spec, &argv, &hit, Some(PROBE_LIMIT)) {
@@ -1702,9 +1466,6 @@ fn home() -> Option<PathBuf> {
 /// write instead: those before `upto`, the folder of the program V2 uses, or all when there is
 /// none, unless the walk met that file already (`seen`).
 fn tilde_skips(spec: &EngineSpec, path: &std::ffi::OsStr, upto: Option<&Path>, home: Option<&Path>, seen: &std::collections::HashSet<(PathBuf, Vec<String>)>, skipped: &mut Vec<(PathBuf, String)>) {
-    if !cfg!(unix) {
-        return;
-    }
     let raw: Vec<PathBuf> = std::env::split_paths(path).collect();
     let end = upto.and_then(|d| raw.iter().position(|r| r == d)).unwrap_or(raw.len());
     for entry in &raw[..end] {
@@ -1751,10 +1512,6 @@ fn home_of(name: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())))
 }
 
-#[cfg(not(unix))]
-fn home_of(_: &str) -> Option<PathBuf> {
-    None
-}
 
 /// What to do when `path`'s version probe of engine `id` failed at loading the program (7.8): its
 /// fix line in a run's EngineNotFound, in doctor's notes and after a configured command, all
@@ -1869,17 +1626,9 @@ fn not_found_message(spec: &EngineSpec, skipped: &[(PathBuf, String)], newest_ol
     for fix in library_fixes(&spec.id, skipped) {
         m.push_str(&format!("\nfix: {fix}"));
     }
-    if let Some(fix) = batch_fix(&spec.id, skipped) {
-        m.push_str(&format!("\nfix: {fix}"));
-    }
     // Before the install line: NODE_OPTIONS, not Node.js, is the likely cause.
     if let Some(fix) = probe_fix(&spec.id, skipped, set) {
         m.push_str(&format!("\nfix: {fix}"));
-    }
-    // Only batch files passed over in a \\server\share folder: the program is installed, and the
-    // fix line says how to name it.
-    if !skipped.is_empty() && skipped.iter().all(|(_, why)| why == BATCH_IN_SHARE) {
-        return m;
     }
     let id = &spec.id;
     if spec.kind == super::spec::EngineKind::Run {
@@ -1906,7 +1655,7 @@ mod tests {
 
     /// An "executable" named `name` (`.exe` added on Windows) in `dir`.
     fn exe(dir: &Path, name: &str) -> PathBuf {
-        let file = if cfg!(windows) && Path::new(name).extension().is_none() { format!("{name}.exe") } else { name.to_string() };
+        let file = name.to_string();
         let p = dir.join(file);
         std::fs::write(&p, b"").unwrap();
         #[cfg(unix)]
@@ -1942,7 +1691,6 @@ mod tests {
     fn lookup(dirs: &[&Path], apps: Option<&Path>) -> Lookup {
         Lookup {
             path: Some(std::env::join_paths(dirs).unwrap()),
-            pathext: None,
             windows_apps: apps.map(Path::to_path_buf),
             cwd: std::env::temp_dir(),
             xcrun_shims: Vec::new(),
@@ -2011,10 +1759,10 @@ mod tests {
     /// A venv `dir/name` with this pyvenv.cfg and a python where this system's venvs have one.
     fn fake_venv(dir: &Path, name: &str, cfg: &str) -> (PathBuf, PathBuf) {
         let venv = dir.join(name);
-        let bin = venv.join(if cfg!(windows) { "Scripts" } else { "bin" });
+        let bin = venv.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(venv.join("pyvenv.cfg"), cfg).unwrap();
-        (venv, exe(&bin, if cfg!(windows) { "python" } else { "python3" }))
+        (venv, exe(&bin, "python3"))
     }
 
     fn venv_config(venv: &Path) -> Config {
@@ -2030,7 +1778,7 @@ mod tests {
         // Round 22 (0): made again with the Python its home names, which is there.
         let base = d.join("base");
         std::fs::create_dir_all(&base).unwrap();
-        let base_py = exe(&base, if cfg!(windows) { "python" } else { "python3" });
+        let base_py = exe(&base, "python3");
         let cfg_text = format!("home = {}\nversion = 3.13.18\n", base.display());
         let (venv, python) = fake_venv(&d, ".venv", &cfg_text);
         let p = fake(|_| says("Python 3.11.18"));
@@ -2119,7 +1867,7 @@ mod tests {
         let none = lookup(&[], None);
         assert_eq!(activated_venv_problem(&venv, &[], &none), None, "its python is there");
         std::fs::remove_file(&python).unwrap();
-        let (py, exe_name, want) = if cfg!(windows) { ("py", "python.exe", r"Scripts\python.exe") } else { ("python3", "python3", "bin/python") };
+        let (py, exe_name, want) = ("python3", "python3", "bin/python");
         // Round 22 (0): py (python3) only when PATH has it, else the Python the user wants.
         let tools = d.join("tools");
         std::fs::create_dir_all(&tools).unwrap();
@@ -2158,15 +1906,12 @@ mod tests {
         let e = resolve_with(&Config::default(), &lookup(&[python.parent().unwrap(), &other], None), &p, &mut ProbeCache::off(), "py").unwrap();
         assert_eq!((e.origin.clone(), e.argv.clone()), (Origin::Path, vec![found.into_os_string()]));
         assert_eq!(e.skipped, [(python.clone(), format!("version probe failed (exit code 103): {said}"))]);
-        let exe_name = if cfg!(windows) { "python.exe" } else { "python3" };
+        let exe_name = "python3";
         let again = format!("make the venv again with the Python you want, its {exe_name} -m venv --clear {}, and install its packages again", venv.display());
         let who = format!("the activated venv {} (VIRTUAL_ENV)", venv.display());
         let l = lookup(&[], None);
         // Round 22 (0): on Windows, its home names the Python that isn't there any more.
-        let doesnt_run = |said: &str| match cfg!(windows) {
-            true => format!("{who} has a python that doesn't run, so V2 can't use it: the Python this venv was made from, C:\\nonexistent\\Python311\\python.exe, isn't there any more: put it back, or {again}"),
-            false => format!("{who} has a python that doesn't run ({said}), so V2 can't use it: {again}"),
-        };
+        let doesnt_run = |said: &str| format!("{who} has a python that doesn't run ({said}), so V2 can't use it: {again}");
         assert_eq!(activated_venv_problem(&venv, &e.skipped, &l), Some(doesnt_run(said)));
         // A failed probe that printed nothing: its reason.
         let quiet = [(python.clone(), "version probe failed (exit code 103)".to_string())];
@@ -2190,7 +1935,7 @@ mod tests {
         let d = temp("venvcache");
         let base = d.join("Python311");
         std::fs::create_dir_all(&base).unwrap();
-        let base_py = exe(&base, if cfg!(windows) { "python" } else { "python3" });
+        let base_py = exe(&base, "python3");
         let (venv, _) = fake_venv(&d, ".venv", &format!("home = {}\n", base.display()));
         let p = fake(|_| says("Python 3.11.6"));
         let run = || {
@@ -2209,7 +1954,7 @@ mod tests {
         // the file's mtime, which a coarse clock may leave as it was, tells).
         let other = d.join("Python312");
         std::fs::create_dir_all(&other).unwrap();
-        exe(&other, if cfg!(windows) { "python" } else { "python3" });
+        exe(&other, "python3");
         std::fs::write(venv.join("pyvenv.cfg"), format!("home = {}\n", other.display())).unwrap();
         assert_eq!(run(), 3);
         // Any other change to pyvenv.cfg.
@@ -2350,7 +2095,7 @@ mod tests {
         let abs = temp("relabs");
         let good = exe(&abs, "node");
         let path = std::env::join_paths([PathBuf::new(), PathBuf::from("."), rel.clone(), abs.clone()]).unwrap();
-        let l = Lookup { path: Some(path), pathext: None, windows_apps: None, cwd: std::env::current_dir().unwrap(), xcrun_shims: Vec::new(), startup: Vec::new() };
+        let l = Lookup { path: Some(path), windows_apps: None, cwd: std::env::current_dir().unwrap(), xcrun_shims: Vec::new(), startup: Vec::new() };
         assert_eq!(find_program("node", &l), [good]);
         let _ = std::fs::remove_dir_all(&rel);
     }
@@ -2360,26 +2105,12 @@ mod tests {
         let (a, b) = (temp("first-a"), temp("first-b"));
         let (first, second) = (exe(&a, "tool"), exe(&b, "tool"));
         let path = std::env::join_paths([a, b]).unwrap();
-        let l = Lookup { path: Some(path), pathext: None, windows_apps: None, cwd: std::env::current_dir().unwrap(), xcrun_shims: Vec::new(), startup: Vec::new() };
+        let l = Lookup { path: Some(path), windows_apps: None, cwd: std::env::current_dir().unwrap(), xcrun_shims: Vec::new(), startup: Vec::new() };
         assert_eq!(find_program("tool", &l), [first.clone(), second]);
         assert_eq!(first_program("tool", &l), Some(first));
         assert_eq!(first_program("no-such-tool", &l), None);
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn pathext_order_and_accepted_extensions() {
-        let d = temp("pathext");
-        for name in ["tool.cmd", "tool.exe", "tool.py", "tool.js", "tool"] {
-            std::fs::write(d.join(name), b"").unwrap();
-        }
-        let mut l = lookup(&[&d], None);
-        l.pathext = Some(".JS;.CMD;.EXE;.PY".into());
-        assert_eq!(find_program("tool", &l), [d.join("tool.cmd"), d.join("tool.exe")]);
-        // A name that already has an accepted extension is tried as is first.
-        assert_eq!(find_program("tool.exe", &l)[0], d.join("tool.exe"));
-        assert!(find_program("tool.py", &l).is_empty());
-    }
 
     #[cfg(unix)]
     #[test]
@@ -2427,13 +2158,10 @@ mod tests {
             std::os::unix::fs::symlink(&real, &link).unwrap();
             link
         };
-        // The same folder: Windows file names are case-insensitive.
-        #[cfg(windows)]
-        let other = root.join("USR-BIN");
         let p = fake(|_| says("v18.19.1"));
         let nf = resolve_with(&Config::default(), &lookup(&[&real, &other], None), &p, &mut ProbeCache::off(), "js").unwrap_err();
         assert_eq!(nf.skipped.len(), 1, "{:?}", nf.skipped);
-        assert_eq!(nf.skipped[0].0, real.join(if cfg!(windows) { "node.exe" } else { "node" }));
+        assert_eq!(nf.skipped[0].0, real.join("node"));
         assert_eq!(p.calls.get(), 1);
     }
 
@@ -2709,26 +2437,6 @@ mod tests {
     }
 
     #[test]
-    fn git_bash_is_found_beside_git_then_in_program_files() {
-        // 7.6 (round 18): bin\bash.exe above git's folder, else Program Files' Git; never a bash
-        // on PATH (WSL's launcher, System32\bash.exe).
-        let root = temp("gitbash");
-        let (cmd, wsl, pf) = (root.join("Git").join("cmd"), root.join("System32"), root.join("Program Files"));
-        for d in [&cmd, &wsl, &root.join("Git").join("bin"), &pf.join("Git").join("bin")] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        exe(&cmd, "git");
-        exe(&wsl, "bash");
-        let beside = root.join("Git").join("bin").join("bash.exe");
-        let installed = pf.join("Git").join("bin").join("bash.exe");
-        std::fs::write(&beside, "").unwrap();
-        std::fs::write(&installed, "").unwrap();
-        assert_eq!(git_bash(&lookup(&[&wsl, &cmd], None), Some(&pf)), Some(beside));
-        assert_eq!(git_bash(&lookup(&[&wsl], None), Some(&pf)), Some(installed));
-        assert_eq!(git_bash(&lookup(&[&wsl], None), Some(&root.join("none"))), None);
-    }
-
-    #[test]
     fn a_configured_store_placeholder_names_the_python_on_path() {
         // 7.8 (round 18): V2_ENGINE_PY=python3 on Windows is the Store's placeholder while Python
         // is installed as python: the message names that one, the way the command was set.
@@ -2859,14 +2567,13 @@ mod tests {
         };
         let m = says_for(&env, &folder);
         assert!(m.ends_with("; V2_ENGINE_PY names a folder: point it at the program, not at its folder"), "{m}");
-        let inside = folder.join(if cfg!(windows) { "python.exe" } else { "python3" });
+        let inside = folder.join("python3");
         std::fs::write(&inside, "").unwrap();
         let m = says_for(&env, &folder);
-        // With / on Windows, so it pastes into a TOML "…" too (round 19).
-        let slashed = |p: &Path| p.display().to_string().replace('\\', if cfg!(windows) { "/" } else { "\\" });
+        let slashed = |p: &Path| p.display().to_string();
         assert!(m.ends_with(&format!("; V2_ENGINE_PY names a folder: point it at the program in it, {}", slashed(&inside))), "{m}");
         let venv = d.join(".venv");
-        let python = venv.join(if cfg!(windows) { "Scripts\\python.exe" } else { "bin/python3" });
+        let python = venv.join("bin/python3");
         std::fs::create_dir_all(python.parent().unwrap()).unwrap();
         std::fs::write(venv.join("pyvenv.cfg"), "home = x\n").unwrap();
         std::fs::write(&python, "").unwrap();
@@ -2892,8 +2599,6 @@ mod tests {
             let nf = resolve_with(&cfg, &lookup(&[&d], None), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
             let want = if path.is_empty() {
                 String::new()
-            } else if cfg!(windows) {
-                format!(", as in $env:V2_ENGINE_PY = \"$env:USERPROFILE\\{}\"", path.replace('/', "\\"))
             } else {
                 format!(", as in V2_ENGINE_PY=\"$HOME/{path}\"")
             };
@@ -2901,7 +2606,7 @@ mod tests {
         }
         // A py launcher with no Python behind it: Python is missing, not broken (7.8).
         let launcher = temp("noruntime");
-        exe(&launcher, if cfg!(windows) { "py" } else { "python3" });
+        exe(&launcher, "python3");
         let p = fake(|_| ProbeOutcome::Exited { code: Some(103), output: "No suitable Python runtime found\nPass --list (-0) to see all detected environments on your machine\n".into() });
         let nf = resolve_with(&Config::default(), &lookup(&[&launcher], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.status, Status::Missing, "{}", nf.message);
@@ -2936,7 +2641,7 @@ mod tests {
         let cfg = with_command("py", &[&d.join("Python311\tpython.exe").to_string_lossy()], toml.clone());
         let nf = resolve_with(&cfg, &lookup(&[], None), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with(&format!("; {}", hint(r"command = ['C:\Program Files\Python311\python.exe']"))), "{}", nf.message);
-        let want = if cfg!(windows) { r"Scripts\python.exe" } else { "bin/python" };
+        let want = "bin/python";
         let venv_says = |venv: &Path, from: ConfigSource| {
             let cfg = Config { python_venv: Some(Sourced { value: venv.to_path_buf(), from }), ..Config::default() };
             resolve_with(&cfg, &lookup(&[], None), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err().message
@@ -2958,12 +2663,12 @@ mod tests {
         let missing = Config { python_venv: Some(Sourced { value: venv.clone(), from: project_source() }), ..Config::default() };
         let p = fake(|_| says("Python 3.12.1"));
         let nf = resolve_with(&missing, &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
-        let want = if cfg!(windows) { r"Scripts\python.exe" } else { "bin/python" };
+        let want = "bin/python";
         // Round 22 (0): no py (python3) on PATH: the Python the user wants.
-        let neutral = if cfg!(windows) { "with the Python you want: its python.exe" } else { "with the Python you want: its python3" };
+        let neutral = "with the Python you want: its python3";
         assert!(nf.message.starts_with(&format!("[python] venv '{}' has no {want} (create it {neutral} -m venv ", venv.display())), "{}", nf.message);
         // Round 19 (L9): FROM says venv for a missing one too.
-        assert_eq!((nf.command.clone(), nf.from.as_deref()), (Some(venv.join(if cfg!(windows) { r"Scripts\python.exe" } else { "bin/python" }).display().to_string()), Some("venv")));
+        assert_eq!((nf.command.clone(), nf.from.as_deref()), (Some(venv.join("bin/python").display().to_string()), Some("venv")));
         // A folder with a space is quoted, so the command can be pasted (7.6).
         let spaced = d.join("my env");
         let cfg = Config { python_venv: Some(Sourced { value: spaced.clone(), from: project_source() }), ..Config::default() };
@@ -2972,11 +2677,11 @@ mod tests {
         // With py on PATH (python3 elsewhere), that one.
         let tools = d.join("tools");
         std::fs::create_dir_all(&tools).unwrap();
-        let launcher = if cfg!(windows) { "py" } else { "python3" };
+        let launcher = "python3";
         exe(&tools, launcher);
         let nf = resolve_with(&cfg, &lookup(&[&tools], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with(&format!("(create it: {launcher} -m venv \"{}\")", spaced.display())), "{}", nf.message);
-        let bin = venv.join(if cfg!(windows) { "Scripts" } else { "bin" });
+        let bin = venv.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let python = exe(&bin, "python");
         std::fs::write(venv.join("pyvenv.cfg"), "home = x\n").unwrap();
@@ -3019,24 +2724,23 @@ mod tests {
         let p = fake(|_| says("Python 3.12.1"));
         let at = |v: &Path| Config { python_venv: Some(Sourced { value: v.to_path_buf(), from: project_source() }), ..Config::default() };
         // Round 22 (0): no py (python3) on PATH, so the Python the user wants.
-        let (python, created) = if cfg!(windows) { ("with the Python you want, its python.exe", "\"") } else { ("with the Python you want, its python3", "'") };
+        let (python, created) = ("with the Python you want, its python3", "'");
         let root = d.join("Python311");
-        let bin = if cfg!(windows) { root.clone() } else { root.join("bin") };
+        let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let py = exe(&bin, if cfg!(windows) { "python" } else { "python3" });
+        let py = exe(&bin, "python3");
         // The folder itself (round 19, L13: on Linux and macOS too, where its bin/python3 was
         // used), and its bin folder (Scripts); on Linux and macOS, a bin/python without a
         // bin/activate or pyvenv.cfg too.
         let bare = d.join("nocfg");
         let bare_py = {
-            let bin = bare.join(if cfg!(windows) { "Scripts" } else { "bin" });
+            let bin = bare.join("bin");
             std::fs::create_dir_all(&bin).unwrap();
             exe(&bin, "python")
         };
-        let mut named = vec![(root.join(if cfg!(windows) { "Scripts" } else { "bin" }), "a folder of a Python installation", &py), (root.clone(), "a Python installation", &py)];
-        if !cfg!(windows) {
-            named.push((bare.clone(), "a Python installation", &bare_py));
-        }
+        let mut named = vec![(root.join("bin"), "a folder of a Python installation", &py), (root.clone(), "a Python installation", &py)];
+        named.push((bare.clone(), "a Python installation", &bare_py));
+    
         for (v, what, py) in named {
             let nf = resolve_with(&at(&v), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
             let head = format!("[python] venv '{}' is {what}, not a virtual environment: name its python instead, [engines.py] command = ", v.display());
@@ -3061,17 +2765,17 @@ mod tests {
         }
         // A conda environment (conda-meta), its python at its root on Windows, in bin elsewhere;
         // the base environment (with condabin) is activated as base.
-        let quoted = |p: &Path| if cfg!(windows) { format!("['{}']", p.display()) } else { format!("[\"{}\"]", p.display()) };
+        let quoted = |p: &Path| format!("[\"{}\"]", p.display());
         for (env, name) in [(d.join("miniconda3").join("envs").join("sales"), "sales"), (d.join("miniforge3"), "base")] {
             std::fs::create_dir_all(env.join("conda-meta")).unwrap();
             if name == "base" {
                 std::fs::create_dir_all(env.join("condabin")).unwrap();
             }
-            let conda_bin = if cfg!(windows) { env.clone() } else { env.join("bin") };
+            let conda_bin = env.join("bin");
             std::fs::create_dir_all(&conda_bin).unwrap();
-            let conda_py = exe(&conda_bin, if cfg!(windows) { "python" } else { "python3" });
+            let conda_py = exe(&conda_bin, "python3");
             // Conda's base has a bin/activate too, and is no damaged venv (P4).
-            if cfg!(unix) && name == "base" {
+            if name == "base" {
                 std::fs::write(conda_bin.join("activate"), "").unwrap();
             }
             let nf = resolve_with(&at(&env), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
@@ -3099,13 +2803,13 @@ mod tests {
         assert!(nf.message.ends_with(&format!("and it isn't a virtual environment (it has no pyvenv.cfg): write the folder of one, or make one {colon} -m venv .venv")), "{}", nf.message);
         // A venv without the python this system needs (made on another one): make it again.
         let other = d.join("wslenv");
-        std::fs::create_dir_all(other.join(if cfg!(windows) { "bin" } else { "Scripts" })).unwrap();
+        std::fs::create_dir_all(other.join("Scripts")).unwrap();
         std::fs::write(other.join("pyvenv.cfg"), "home = x\n").unwrap();
         let nf = resolve_with(&at(&other), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with(&format!(", so it was made on another system or is damaged: make it again here {python} -m venv --clear {}", other.display())), "{}", nf.message);
         // A venv whose python is there but doesn't run: the Python it was made with is gone.
         let old = d.join("oldvenv");
-        let bin = old.join(if cfg!(windows) { "Scripts" } else { "bin" });
+        let bin = old.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(old.join("pyvenv.cfg"), "home = C:\\nonexistent\\Python39\n").unwrap();
         exe(&bin, "python");
@@ -3114,11 +2818,7 @@ mod tests {
         let again = format!("make the venv again {python} -m venv --clear {}, and install its packages again", old.display());
         // Round 22 (0): on Windows its home names that Python, by its path (elsewhere C:\... is no
         // absolute path, so the launcher's words stay).
-        let want = if cfg!(windows) {
-            format!(": the Python this venv was made from, C:\\nonexistent\\Python39\\python.exe, isn't there any more: put it back, or {again}")
-        } else {
-            format!("; {again}")
-        };
+        let want = format!("; {again}");
         assert!(nf.message.ends_with(&want), "{}", nf.message);
     }
 
@@ -3132,29 +2832,21 @@ mod tests {
         let d = temp("othersystem");
         let p = fake(|_| says("Python 3.12.1"));
         let at = |v: &Path| Config { python_venv: Some(Sourced { value: v.to_path_buf(), from: project_source() }), ..Config::default() };
-        let (other, bin, home) = if cfg!(windows) { ("Linux or macOS", "bin", "/usr/bin") } else { ("Windows", "Scripts", r"C:\Program Files\Python311") };
+        let (other, bin, home) = ("Windows", "Scripts", r"C:\Program Files\Python311");
         let make = |name: &str, home: &str, python: bool| {
             let v = d.join(name);
             std::fs::create_dir_all(v.join(bin)).unwrap();
             std::fs::write(v.join("pyvenv.cfg"), format!("home = {home}\nversion = 3.12.3\n")).unwrap();
             if python {
-                std::fs::write(v.join(bin).join(if cfg!(windows) { "python" } else { "python.exe" }), "").unwrap();
+                std::fs::write(v.join(bin).join("python.exe"), "").unwrap();
             }
             v
         };
         // Its python alone, its home alone, or both.
         for v in [make("both", home, true), make("python", "x", true), make("home", home, false)] {
             let nf = resolve_with(&at(&v), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
-            let want = if cfg!(windows) {
-                let new = d.join(".venv-win");
-                format!(
-                    "[python] venv '{}' was made on {other}: keep it, make one for this system beside it with the Python you want, its python.exe -m venv {}, and name its python in V2_ENGINE_PY, which wins over [python] venv ($env:V2_ENGINE_PY = \"{}\"), or run V2 on that system",
-                    v.display(),
-                    crate::cli::shell_word(&new.display().to_string()),
-                    new.join("Scripts").join("python.exe").display()
-                )
-            } else {
-                let new = d.join(if cfg!(target_os = "macos") { ".venv-macos" } else { ".venv-linux" });
+            let want = {
+                let new = d.join(".venv-linux");
                 format!(
                     "[python] venv '{}' was made on {other}: keep it, make one for this system beside it with the Python you want, its python3 -m venv {}, and name its python in V2_ENGINE_PY, which wins over [python] venv (export V2_ENGINE_PY={}), or run V2 on that system",
                     v.display(),
@@ -3168,216 +2860,11 @@ mod tests {
         }
         // On Windows, an MSYS2 venv's bin has a python.exe: not Linux's, so the message for a venv
         // without this system's python stays.
-        if cfg!(windows) {
-            let msys = make("msys", "C:/msys64/ucrt64/bin", true);
-            std::fs::write(msys.join("bin").join("python.exe"), "").unwrap();
-            let nf = resolve_with(&at(&msys), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
-            assert!(nf.message.contains(", so it was made on another system or is damaged: "), "{}", nf.message);
-        }
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn a_configured_program_windows_cant_start_isnt_called_missing() {
-        // Round 21 (W7), 7.6: a Linux python named in v2.toml (an ELF file, as /usr/bin/python3.12
-        // on WSL's share) is there: it isn't a Windows program, never "not found". A path that
-        // mixes separators, as `/usr/bin/x` joined to v2.toml's folder, is shown with `\` only.
-        let d = temp("notwindows");
-        let elf = d.join("python3.12");
-        std::fs::write(&elf, b"\x7fELF\x02\x01\x01\0rest").unwrap();
-        let text = d.join("pytext");
-        std::fs::write(&text, "#!/usr/bin/env python3\n").unwrap();
-        let p = fake(|_| says("Python 3.12.1"));
-        let from = ConfigSource::Project(PathBuf::from(r"C:\proj\v2.toml"));
-        let mixed = format!("{}/python3.12", d.display());
-        for (id, exe) in [("py", "python.exe"), ("js", "node.exe")] {
-            let cfg = with_command(id, &[&mixed, "-X", "utf8"], from.clone());
-            let nf = resolve_with(&cfg, &lookup(&[], None), &p, &mut ProbeCache::off(), id).unwrap_err();
-            let want = format!(
-                "engine '{id}' command '{}' (set by C:\\proj\\v2.toml) isn't a Windows program (a Linux one): the Windows v2 runs Windows programs: name a {exe}, or run the Linux v2 inside WSL",
-                elf.display()
-            );
-            assert_eq!(nf.message, want);
-            assert_eq!((nf.status, nf.command.as_deref()), (Status::Broken, Some(&*format!("{} -X utf8", crate::cli::shell_word(&elf.display().to_string())))));
-        }
-        let cfg = with_command("py", &[&text.display().to_string()], ConfigSource::Env("V2_ENGINE_PY".into()));
-        let nf = resolve_with(&cfg, &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
-        assert_eq!(nf.message, format!("engine 'py' command '{}' (set by V2_ENGINE_PY) isn't a Windows program (an .exe, .com, .bat or .cmd file): name a python.exe", text.display()));
-        // Nothing there: still not found, shown with one separator.
-        let cfg = with_command("py", &[&format!("{}/missing/python", d.display())], from.clone());
-        let nf = resolve_with(&cfg, &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
-        assert_eq!(nf.message, format!("engine 'py' command '{}' not found (set by C:\\proj\\v2.toml)", d.join("missing").join("python").display()));
-        // On WSL's share (V2_TEST_WSL_DISTRO names a distro), a Linux program and a WSL link,
-        // which Windows can't follow: /usr/bin/env and Debian's /usr/bin/sh, a link to dash.
-        let Some(distro) = std::env::var("V2_TEST_WSL_DISTRO").ok().filter(|d| !d.is_empty()) else {
-            let _ = std::io::Write::write_all(&mut std::io::stderr(), b"SKIP the WSL share part of a_configured_program_windows_cant_start_isnt_called_missing (V2_TEST_WSL_DISTRO not set)\n");
-            return;
-        };
-        let root = PathBuf::from(format!(r"\\wsl.localhost\{distro}"));
-        let mut programs = vec![root.join("usr").join("bin").join("env")];
-        let sh = root.join("usr").join("bin").join("sh");
-        if std::fs::symlink_metadata(&sh).is_ok_and(|m| m.file_type().is_symlink()) {
-            programs.push(sh);
-        }
-        for program in programs {
-            let cfg = with_command("py", &[&program.display().to_string()], from.clone());
-            let nf = resolve_with(&cfg, &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
-            assert!(nf.message.ends_with(" isn't a Windows program (a Linux one): the Windows v2 runs Windows programs: name a python.exe, or run the Linux v2 inside WSL"), "{}", nf.message);
-        }
-    }
 
-    #[cfg(windows)]
-    #[test]
-    fn a_batch_command_is_refused_in_a_share_folder() {
-        // The review of round 21, 7.6: a configured .bat or .cmd (pyenv-win's shim, conda.bat)
-        // runs in cmd.exe, which in a \\server\share working folder would start the worker in the
-        // Windows folder: refused there before any probe; from a drive folder it is probed.
-        let d = temp("batchshare");
-        let shim = d.join("pyshim.bat");
-        std::fs::write(&shim, "@echo off\r\n").unwrap();
-        let p = fake(|_| says("Python 3.12.1"));
-        let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-        // The second review of round 21: a bare python.exe would be looked for on PATH, which has
-        // only the shim: its full path.
-        let named = [("py", r"V2_ENGINE_PY=C:\…\python.exe (for pyenv-win, pyenv which python shows it)"), ("js", r"V2_ENGINE_JS=C:\…\node.exe")];
-        for (id, exe) in named {
-            let cfg = with_command(id, &[&shim.display().to_string(), "-X"], ConfigSource::Env(format!("V2_ENGINE_{}", id.to_uppercase())));
-            for share in [r"\\wsl.localhost\Ubuntu\home\ann\p", r"\\?\UNC\server\share\p"] {
-                let l = Lookup { cwd: PathBuf::from(share), ..lookup(&[], None) };
-                let nf = resolve_with(&cfg, &l, &p, &mut ProbeCache::off(), id).unwrap_err();
-                let want = format!(
-                    "engine '{id}' command '{}' (set by V2_ENGINE_{}) runs in cmd.exe, which can't work in a \\\\server\\share folder and would run in {windows}: name the program itself by its full path, as in {exe}, or run v2 from a folder on a drive",
-                    shim.display(),
-                    id.to_uppercase()
-                );
-                assert_eq!(nf.message, want);
-                assert_eq!((nf.status, nf.command.as_deref()), (Status::Broken, Some(&*format!("{} -X", crate::cli::shell_word(&shim.display().to_string())))));
-            }
-        }
-        assert_eq!(p.calls.get(), 0, "no probe");
-        let cfg = with_command("py", &[&shim.display().to_string()], ConfigSource::Env("V2_ENGINE_PY".into()));
-        assert!(resolve_with(&cfg, &lookup(&[], None), &p, &mut ProbeCache::off(), "py").is_ok());
-    }
 
-    #[cfg(windows)]
-    #[test]
-    fn a_batch_file_on_path_is_passed_over_in_a_share_folder() {
-        // The review of round 21, 7.6: from a \\server\share working folder, pyenv-win's
-        // shims\python.bat is skipped unprobed, like a Store placeholder, and the search goes on;
-        // with nothing else, py doesn't run, and the fix is not to repair Python. From a drive
-        // folder the shim is used.
-        let d = temp("batchpath");
-        let (shims, real) = (d.join("shims"), d.join("Python312"));
-        std::fs::create_dir_all(&shims).unwrap();
-        std::fs::create_dir_all(&real).unwrap();
-        let shim = shims.join("python.bat");
-        std::fs::write(&shim, "@echo off\r\n").unwrap();
-        let python = exe(&real, "python");
-        let share = PathBuf::from(r"\\wsl.localhost\Ubuntu\home\ann\p");
-        let p = fake(|_| says("Python 3.12.1"));
-        let why = r"runs in cmd.exe, which can't work in a \\server\share folder";
-        let l = Lookup { cwd: share.clone(), ..lookup(&[&shims, &real], None) };
-        let e = resolve_with(&Config::default(), &l, &p, &mut ProbeCache::off(), "py").unwrap();
-        assert_eq!(e.argv[0], python.as_os_str());
-        assert_eq!(e.skipped, vec![(shim.clone(), why.to_string())]);
-        assert!(p.argvs.borrow().iter().all(|a| a[0] != shim.as_os_str()), "the shim isn't probed: {:?}", p.argvs.borrow());
-        let l = Lookup { cwd: share, ..lookup(&[&shims], None) };
-        let nf = resolve_with(&Config::default(), &l, &p, &mut ProbeCache::off(), "py").unwrap_err();
-        assert_eq!(nf.status, Status::Broken);
-        assert!(nf.message.starts_with("engine 'py' (Python) was found but doesn't run (see why below)\n"), "{}", nf.message);
-        // The second review of round 21: by its full path (a bare python.exe is looked for on PATH,
-        // which has only the shim), and no install line, as Python is installed.
-        let fix = r"fix: name the program itself by its full path, as in V2_ENGINE_PY=C:\…\python.exe (for pyenv-win, pyenv which python shows it), or run v2 from a folder on a drive";
-        assert!(nf.message.ends_with(&format!("\nskipped: {} ({why})\n{fix}", shim.display())), "{}", nf.message);
-        assert_eq!(batch_fix("js", &nf.skipped).as_deref(), Some(r"name the program itself by its full path, as in V2_ENGINE_JS=C:\…\node.exe, or run v2 from a folder on a drive"));
-        // Another program that doesn't run: its install line stays.
-        let fails = fake(|p| if p.extension().is_some_and(|e| e == "exe") { ProbeOutcome::Exited { code: Some(1), output: String::new() } } else { says("Python 3.12.1") });
-        let l = Lookup { cwd: PathBuf::from(r"\\wsl.localhost\Ubuntu\home\ann\p"), ..lookup(&[&shims, &real], None) };
-        let nf = resolve_with(&Config::default(), &l, &fails, &mut ProbeCache::off(), "py").unwrap_err();
-        assert!(nf.message.contains(&format!("\n{fix}\ninstall: ")), "{}", nf.message);
-        let e = resolve_with(&Config::default(), &lookup(&[&shims], None), &p, &mut ProbeCache::off(), "py").unwrap();
-        assert_eq!(e.argv[0], shim.as_os_str());
-    }
 
-    #[cfg(windows)]
-    #[test]
-    fn a_wsl_link_on_a_drive_is_a_linux_program() {
-        // The review of round 21 (W7, W2): a link WSL makes on a drive (a Linux venv made from
-        // WSL under /mnt/c) can't even be stat'ed from Windows (os error 1920), yet it is there:
-        // a Linux program, never "not found", and a Linux venv's python. Needs a WSL distro
-        // (V2_TEST_WSL_DISTRO), which makes the links in a temp folder.
-        let Some(distro) = std::env::var("V2_TEST_WSL_DISTRO").ok().filter(|d| !d.is_empty()) else {
-            let _ = std::io::Write::write_all(&mut std::io::stderr(), b"SKIP a_wsl_link_on_a_drive_is_a_linux_program (V2_TEST_WSL_DISTRO not set)\n");
-            return;
-        };
-        /// Removes the folder through WSL, which can remove its links.
-        struct Gone(String, PathBuf);
-        impl Drop for Gone {
-            fn drop(&mut self) {
-                let script = "rm -rf \"$(wslpath -u \"$1\")\"";
-                let _ = std::process::Command::new("wsl.exe").args(["-d", &self.0, "-u", "root", "-e", "sh", "-c", script, "sh"]).arg(&self.1).status();
-                let _ = std::fs::remove_dir_all(&self.1);
-            }
-        }
-        let d = crate::syntax::span::strip_verbatim(&std::fs::canonicalize(temp("wsllink")).unwrap());
-        let _gone = Gone(distro.clone(), d.clone());
-        let venv = d.join("lxvenv");
-        std::fs::create_dir_all(venv.join("bin")).unwrap();
-        std::fs::write(venv.join("pyvenv.cfg"), "home = x\n").unwrap();
-        let link = |at: &Path| {
-            let script = "ln -s /usr/bin/python3 \"$(wslpath -u \"$1\")\"";
-            let made = std::process::Command::new("wsl.exe").args(["-d", &distro, "-u", "root", "-e", "sh", "-c", script, "sh"]).arg(at).status().unwrap();
-            assert!(made.success(), "ln -s {}", at.display());
-        };
-        let python = d.join("python3");
-        link(&python);
-        link(&venv.join("bin").join("python"));
-        assert_eq!(std::fs::symlink_metadata(&python).err().and_then(|e| e.raw_os_error()), Some(1920), "Windows stats a WSL link on a drive now");
-        let p = fake(|_| says("Python 3.12.1"));
-        let cfg = with_command("py", &[&python.display().to_string()], ConfigSource::Env("V2_ENGINE_PY".into()));
-        let nf = resolve_with(&cfg, &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
-        assert_eq!(
-            nf.message,
-            format!("engine 'py' command '{}' (set by V2_ENGINE_PY) isn't a Windows program (a Linux one): the Windows v2 runs Windows programs: name a python.exe, or run the Linux v2 inside WSL", python.display())
-        );
-        let at = Config { python_venv: Some(Sourced { value: venv.clone(), from: project_source() }), ..Config::default() };
-        let nf = resolve_with(&at, &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
-        assert!(nf.message.starts_with(&format!("[python] venv '{}' was made on Linux or macOS: keep it, ", venv.display())), "{}", nf.message);
-    }
-
-    #[test]
-    fn a_command_through_wsl_exe_gets_a_note() {
-        // Round 21 (W7), 7.6: wsl.exe, or WSL's bash.exe in System32, runs a Linux interpreter,
-        // which can't read the adapter's Windows path. Git for Windows' bash, another program, and
-        // any program elsewhere than Windows get no note.
-        let note = |id: &str, p: &str| linux_interpreter_note(id, &[OsString::from(p), OsString::from("-e"), OsString::from("python3")]);
-        let py = "runs a Linux python, which the Windows v2 can't use, as its adapter is a Windows path: name a python.exe, or run the Linux v2 inside WSL";
-        if cfg!(windows) {
-            assert_eq!(note("py", r"C:\WINDOWS\system32\wsl.exe").as_deref(), Some(&*format!("wsl.exe {py}")));
-            assert_eq!(note("py", r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\wsl.exe").as_deref(), Some(&*format!("wsl.exe {py}")));
-            assert_eq!(note("py", r"C:\Windows\System32\bash.exe").as_deref(), Some(&*format!("WSL's bash.exe {py}")));
-            assert_eq!(
-                note("js", r"C:\Windows\Sysnative\bash.exe").as_deref(),
-                Some("WSL's bash.exe runs a Linux node, which the Windows v2 can't use, as its adapter is a Windows path: name a node.exe, or run the Linux v2 inside WSL")
-            );
-        } else {
-            assert_eq!(note("py", "/usr/bin/wsl.exe"), None);
-        }
-        assert_eq!(note("py", r"C:\Program Files\Git\bin\bash.exe"), None);
-        assert_eq!(note("py", r"C:\Python311\python.exe"), None);
-        assert_eq!(linux_interpreter_note("py", &[]), None);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn py_launcher_last() {
-        let d = temp("pylauncher");
-        let py = exe(&d, "py");
-        let p = fake(|_| says("Python 3.12.1"));
-        let e = resolve_with(&Config::default(), &lookup(&[&d], None), &p, &mut ProbeCache::off(), "py").unwrap();
-        assert_eq!(e.argv, [py.into_os_string(), OsString::from("-3")]);
-        assert_eq!(e.shown(), format!("{} -3", d.join("py.exe").display()));
-    }
 
     #[test]
     fn ts_follows_js() {
@@ -3416,7 +2903,7 @@ mod tests {
         let alias = exe(&apps, "python3");
         let p = fake(|_| ProbeOutcome::Exited { code: Some(9009), output: String::new() });
         let nf = resolve_with(&Config::default(), &lookup(&[&apps], Some(&apps)), &p, &mut ProbeCache::off(), "py").unwrap_err();
-        let tried = if cfg!(windows) { "python3, python, py -3" } else { "python3, python" };
+        let tried = "python3, python";
         let want = format!(
             "engine 'py' (Python) not found\ntried: {tried} on PATH\nskipped: {} (Microsoft Store placeholder)\ninstall: {}\nor set [engines.py] command in v2.toml, or V2_ENGINE_PY",
             alias.display(),
@@ -3636,27 +3123,7 @@ mod tests {
         assert_eq!(nf.message, format!("engine 'ts' (TypeScript) can't run — @ts blocks run on the js engine, and {}", js.message));
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn a_configured_path_without_extension_gets_one() {
-        let d = temp("knoext");
-        let python = exe(&d, "python");
-        let bare = d.join("python");
-        assert_eq!(find_program(&bare.to_string_lossy(), &lookup(&[], None)), [python]);
-    }
 
-    #[cfg(windows)]
-    #[test]
-    fn windows_apps_is_matched_case_insensitively() {
-        let root = temp("kalias");
-        let apps = root.join("WindowsApps");
-        std::fs::create_dir_all(&apps).unwrap();
-        exe(&apps, "python3");
-        let p = fake(|_| ProbeOutcome::Exited { code: Some(9009), output: String::new() });
-        let upper = root.join("WINDOWSAPPS");
-        let nf = resolve_with(&Config::default(), &lookup(&[&upper], Some(&apps)), &p, &mut ProbeCache::off(), "py").unwrap_err();
-        assert_eq!(nf.skipped[0].1, "Microsoft Store placeholder");
-    }
 
     #[test]
     fn a_folder_listed_twice_is_one_hit() {
@@ -3665,13 +3132,6 @@ mod tests {
         assert_eq!(find_program("node", &lookup(&[&d, &d], None)), [node]);
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn unset_pathext_accepts_cmd() {
-        let d = temp("kpathext");
-        std::fs::write(d.join("tsx.cmd"), b"").unwrap();
-        assert_eq!(find_program("tsx", &lookup(&[&d], None)), [d.join("tsx.cmd")]);
-    }
 
     #[cfg(unix)]
     #[test]
@@ -3723,7 +3183,7 @@ mod tests {
         let d = temp("moved");
         let home = d.join("portable").join("py312nuget").join("tools");
         let (venv, _) = fake_venv(&d, ".venv", &format!("home = {}\nversion = 3.12.10\n", home.display()));
-        let base = home.join(if cfg!(windows) { "python.exe" } else { "python3" });
+        let base = home.join("python3");
         let said = format!("No Python at '\"{}'", base.display());
         let gone = fake(move |_| ProbeOutcome::Exited { code: Some(103), output: format!("{said}\n") });
         let head = format!(
@@ -3731,13 +3191,13 @@ mod tests {
             venv.display(),
             base.display()
         );
-        let exe_name = if cfg!(windows) { "python.exe" } else { "python3" };
+        let exe_name = "python3";
         let nf = resolve_with(&venv_config(&venv), &lookup(&[], None), &gone, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.message, format!("{head}make the venv again with the Python you want, its {exe_name} -m venv --clear {}, and install its packages again", venv.display()));
         assert_eq!((nf.status, nf.from.as_deref()), (Status::Broken, Some("venv")));
         let tools = d.join("tools");
         std::fs::create_dir_all(&tools).unwrap();
-        let launcher = if cfg!(windows) { "py" } else { "python3" };
+        let launcher = "python3";
         exe(&tools, launcher);
         let nf = resolve_with(&venv_config(&venv), &lookup(&[&tools], None), &gone, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.message, format!("{head}make the venv again, {launcher} -m venv --clear {}, and install its packages again", venv.display()));
@@ -3745,10 +3205,10 @@ mod tests {
         // another reason here), pasteable.
         let spaced = d.join("my python");
         std::fs::create_dir_all(&spaced).unwrap();
-        let back = exe(&spaced, if cfg!(windows) { "python" } else { "python3" });
+        let back = exe(&spaced, "python3");
         std::fs::write(venv.join("pyvenv.cfg"), format!("home = {}\nversion = 3.12.10\n", spaced.display())).unwrap();
         let nf = resolve_with(&venv_config(&venv), &lookup(&[&tools], None), &gone, &mut ProbeCache::off(), "py").unwrap_err();
-        let pasted = if cfg!(windows) { format!("& \"{}\"", back.display()) } else { format!("\"{}\"", back.display()) };
+        let pasted = format!("\"{}\"", back.display());
         assert!(nf.message.ends_with(&format!("; make the venv again, {pasted} -m venv --clear {}, and install its packages again", venv.display())), "{}", nf.message);
         // A venv with no home line: the launcher's own words, as before.
         std::fs::write(venv.join("pyvenv.cfg"), "version = 3.12.10\n").unwrap();
@@ -3779,15 +3239,15 @@ mod tests {
         let d = temp("embed venv");
         let p = fake(|_| says("Python 3.13.9"));
         let root = d.join("py313embed");
-        let bin = if cfg!(windows) { root.clone() } else { root.join("bin") };
+        let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let py = exe(&bin, if cfg!(windows) { "python" } else { "python3" });
+        let py = exe(&bin, "python3");
         std::fs::write(bin.join("python313._pth"), "python313.zip\n.\n").unwrap();
-        let command = if cfg!(windows) { format!("[engines.py] command = ['{}']", py.display()) } else { format!("[engines.py] command = [\"{}\"]", py.display()) };
+        let command = format!("[engines.py] command = [\"{}\"]", py.display());
         let head = format!("[python] venv '{}' is a Python installation, not a virtual environment: name its python instead, {command}", root.display());
         let nf = resolve_with(&venv_config(&root), &lookup(&[], None), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.message, head);
-        let pasted = if cfg!(windows) { format!("& \"{}\"", py.display()) } else { format!("\"{}\"", py.display()) };
+        let pasted = format!("\"{}\"", py.display());
         // Round 22 review (2): with virtualenv, which pip put in its Lib\site-packages, that.
         let virtualenv = bin.join("Lib").join("site-packages").join("virtualenv");
         std::fs::create_dir_all(&virtualenv).unwrap();
@@ -3833,10 +3293,10 @@ mod tests {
         let d = temp("virtualenv");
         let base = d.join("py312embed");
         std::fs::create_dir_all(&base).unwrap();
-        let base_py = exe(&base, if cfg!(windows) { "python" } else { "python3" });
+        let base_py = exe(&base, "python3");
         std::fs::write(base.join("python312._pth"), "python312.zip\n.\nimport site\n").unwrap();
         // Where pip puts virtualenv for it: <home>\Lib\site-packages (elsewhere <home>/../lib/python3.X).
-        let site = if cfg!(windows) { base.join("Lib").join("site-packages") } else { d.join("lib").join("python3.12").join("site-packages") };
+        let site = d.join("lib").join("python3.12").join("site-packages");
         std::fs::create_dir_all(site.join("virtualenv")).unwrap();
         let made = format!("home = {}\nversion_info = 3.12.10.final.0\nvirtualenv = 21.15.7\n", base.display());
         let (venv, _) = fake_venv(&d, ".venv", &made);
@@ -3848,12 +3308,12 @@ mod tests {
         assert!(m.ends_with(&tail(&format!(", {} -m virtualenv", base_py.display()))), "{m}");
         // Its base without virtualenv: py (python3) or the Python the user wants.
         std::fs::remove_dir_all(site.join("virtualenv")).unwrap();
-        let exe_name = if cfg!(windows) { "python.exe" } else { "python3" };
+        let exe_name = "python3";
         let m = message(&none);
         assert!(m.ends_with(&tail(&format!(" with the Python you want, its {exe_name} -m venv"))), "{m}");
         let tools = d.join("tools");
         std::fs::create_dir_all(&tools).unwrap();
-        let launcher = if cfg!(windows) { "py" } else { "python3" };
+        let launcher = "python3";
         exe(&tools, launcher);
         let m = message(&lookup(&[&tools], None));
         assert!(m.ends_with(&tail(&format!(", {launcher} -m venv"))), "{m}");
@@ -3872,22 +3332,22 @@ mod tests {
         // Round 22 (5): V2_ENGINE_JS set to the Node zip's npm.cmd, beside its node.exe, prints
         // npm's version: the message says that is npm and names that node.exe.
         let d = temp("npmzip");
-        let npm = exe(&d, if cfg!(windows) { "npm.cmd" } else { "npm" });
+        let npm = exe(&d, "npm");
         let node = exe(&d, "node");
         let p = fake(|_| says("10.9.9"));
         let js = |program: &Path| {
             let cfg = with_command("js", &[program.to_string_lossy().as_ref()], ConfigSource::Env("V2_ENGINE_JS".into()));
             resolve_with(&cfg, &lookup(&[], None), &p, &mut ProbeCache::off(), "js").unwrap_err().message
         };
-        let exe_name = if cfg!(windows) { "node.exe" } else { "node" };
+        let exe_name = "node";
         let head = |program: &Path| format!("engine 'js' command '{}' (set by V2_ENGINE_JS) is not usable: no Node.js version in its --version output (it printed: 10.9.9)", program.display());
         assert_eq!(js(&npm), format!("{}; that is npm, not Node.js: point it at {exe_name} in the same folder ({})", head(&npm), node.display()));
         // Another program beside node.exe (yarn.cmd): named by its own name.
-        let yarn = exe(&d, if cfg!(windows) { "yarn.cmd" } else { "yarn" });
+        let yarn = exe(&d, "yarn");
         assert_eq!(js(&yarn), format!("{}; that is yarn, not Node.js: point it at {exe_name} in the same folder ({})", head(&yarn), node.display()));
         // npx with no node beside it (npm's global folder): Node.js's program, by name.
         let global = temp("npmglobal");
-        let npx = exe(&global, if cfg!(windows) { "npx.cmd" } else { "npx" });
+        let npx = exe(&global, "npx");
         assert_eq!(js(&npx), format!("{}; that is npx, not Node.js: point it at Node.js's {exe_name}", head(&npx)));
         // Another program alone: nothing added.
         let other = exe(&global, "python3");
@@ -3907,7 +3367,7 @@ mod tests {
         };
         let other = Path::new("C:/py/python.exe");
         assert_eq!(unused_venv(&with_command("py", &["C:/py/python.exe"], ConfigSource::Env("V2_ENGINE_PY".into()))), None, "no venv");
-        let unset = if cfg!(windows) { "Remove-Item Env:V2_ENGINE_PY" } else { "unset V2_ENGINE_PY" };
+        let unset = "unset V2_ENGINE_PY";
         let note = format!("V2_ENGINE_PY is set, so [python] venv '{}' (v2.toml) isn't used: to use it, {unset}", venv.display());
         assert_eq!(unused_venv(&at(other, &venv)), Some((venv.clone(), note)));
         // No variable: the venv is used.
@@ -3922,14 +3382,14 @@ mod tests {
         // the other system's venv, as DOCS 14's project used from Windows and WSL names in
         // v2.toml, with this system's (.venv-win, .venv-linux) in V2_ENGINE_PY.
         let foreign = d.join("foreign");
-        let (bin, python, home) = if cfg!(windows) { ("bin", "python3", "/usr/bin") } else { ("Scripts", "python.exe", "C:\\Python312") };
+        let (bin, python, home) = ("Scripts", "python.exe", "C:\\Python312");
         std::fs::create_dir_all(foreign.join(bin)).unwrap();
         std::fs::write(foreign.join(bin).join(python), "").unwrap();
         std::fs::write(foreign.join("pyvenv.cfg"), format!("home = {home}\nversion = 3.12.3\n")).unwrap();
-        let mine = if cfg!(windows) { "Scripts\\python.exe" } else { "bin/python" };
+        let mine = "bin/python";
         std::fs::create_dir_all(foreign.join(mine).parent().unwrap()).unwrap();
         std::fs::write(foreign.join(mine), "").unwrap();
-        let (this, _) = fake_venv(&d, if cfg!(windows) { ".venv-win" } else { ".venv-linux" }, "home = x\n");
+        let (this, _) = fake_venv(&d, ".venv-linux", "home = x\n");
         let this_python = this.join(mine);
         assert_eq!(unused_venv(&at(&this_python, &foreign)), None, "the other system's venv");
     }
