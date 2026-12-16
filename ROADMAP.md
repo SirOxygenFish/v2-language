@@ -9,7 +9,7 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 | | |
 | --- | --- |
 | **Current phase** | Phase 10, finishing V2: 10.1-10.5 done, 10.6 under way |
-| **Next task** | 10.6: the `v2.toml` search (my call), then release prep |
+| **Next task** | 10.6: release prep for v0.2.0 |
 | **Released** | v0.1.0 (2026-12-08, Linux). v0.2.0 is a draft from before `v2 build`: the next release replaces it |
 | **Last update** | 2026-12-16 |
 
@@ -114,7 +114,8 @@ Linux only.
       data could retitle or clear the terminal;
     - under umask 002 the build and run caches were group-writable, and `v2 app.v2` ran the
       program found there.
-  - [ ] `v2.toml` is read from any parent folder, `/tmp` too, where another user can put one.
+  - [x] `v2.toml` was read from any parent folder, `/tmp` too, where another user can put one: one
+        that another user owns is skipped now (my call), and `v2 doctor` names it.
   - Release prep:
   - the version in Cargo.toml and install.sh;
   - release notes with a "Removed" section;

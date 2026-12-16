@@ -784,7 +784,7 @@ Conformance kit: `cargo run --example vep_check -- KIT.json -- COMMAND [ARG …]
 
 ### 18.1 Files, project root and relative paths
 
-The project's `v2.toml` is the only file. `~` is `$HOME` (`config::home_dir()`, absolute); `~/.v2` holds only caches. Root: from the entry file's real folder (doctor: the cwd) up to the first regular `v2.toml`. No ownership checks. Relative paths resolve from `v2.toml`'s folder (`V2_ENGINE_*`: the cwd).
+The project's `v2.toml` is the only file. `~` is `$HOME` (`config::home_dir()`, absolute); `~/.v2` holds only caches. Root: from the entry file's real folder (doctor: the cwd) up to the first regular `v2.toml` that the user (`config::user_id`, debug: `V2_TEST_UID`) or root owns, the file and a link to it both (`find_root`); others' go in `Config.skipped`, a doctor note. Relative paths resolve from `v2.toml`'s folder (`V2_ENGINE_*`: the cwd).
 
 ### 18.2 Schema
 
@@ -832,7 +832,7 @@ Same-user tool, no sandbox. Data never becomes code; nothing runs through the cw
 
 ### 20.2 Threats and mitigations
 
-Temp files are private and created new; adapters come from the binary; programs and libraries are found only where documented.
+Temp files are private and created new (`v2 build`'s staged program too: `put_in_place`); adapters come from the binary; programs and libraries are found only where documented. `~/.v2/cache/*` folders are owner-only (`config::private_dir`) and a cached program runs only if the user owns it; another user's `v2.toml` is skipped (18.1). Text from data is escaped in the error report (2.4), and a missed key's suggestion costs its length (5.9).
 
 ### 20.3 The private run directory
 

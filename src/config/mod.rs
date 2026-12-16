@@ -53,6 +53,8 @@ pub struct Config {
     pub root: PathBuf,
     /// The project's `v2.toml`, when there is one.
     pub file: Option<PathBuf>,
+    /// Other users' `v2.toml`s the search passed over (`find_root`), for doctor.
+    pub skipped: Vec<PathBuf>,
     /// Built-in engines by canonical tag.
     pub engines: IndexMap<String, EngineCfg>,
     /// Custom engines' tables as written, by canonical tag; their relative paths resolve against
@@ -101,6 +103,17 @@ pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os(HOME_VAR).filter(|v| !v.is_empty()).map(|v| crate::syntax::span::absolute_clean(Path::new(&v)))
 }
 
+/// The user V2 runs as (the effective uid), whose files and folders V2 trusts (18.1). A debug build
+/// takes `V2_TEST_UID`, so tests can make their own files another user's.
+pub fn user_id() -> u32 {
+    #[cfg(debug_assertions)]
+    if let Some(uid) = std::env::var("V2_TEST_UID").ok().and_then(|v| v.parse().ok()) {
+        return uid;
+    }
+    // SAFETY: geteuid has no preconditions.
+    unsafe { libc::geteuid() }
+}
+
 /// A folder of V2's under `~/.v2` (caches: 18.1), made with its parents if missing (0700), and
 /// never open to others whatever the umask made it: group and other access is taken away (the
 /// owner's bits stay as they are). A group-writable cache would let another user plant the programs
@@ -110,8 +123,7 @@ pub fn private_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     let m = std::fs::metadata(dir)?;
-    // SAFETY: geteuid has no preconditions.
-    if m.uid() != unsafe { libc::geteuid() } {
+    if m.uid() != user_id() {
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the folder isn't the user's"));
     }
     if m.mode() & 0o077 != 0 {
@@ -120,10 +132,24 @@ pub fn private_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The nearest folder at or above `start` holding a regular file `v2.toml` (18.1).
-pub fn find_root(start: &Path) -> Option<PathBuf> {
-    let start = absolute_clean(start);
-    start.ancestors().find(|d| d.join("v2.toml").is_file()).map(Path::to_path_buf)
+/// The nearest folder at or above `start` holding a regular file `v2.toml` that the user or root
+/// owns, the file and a link to it both (18.1). Another user's, which anyone can put in `/tmp`,
+/// would choose the programs V2 runs: it goes in `skipped`, and the search goes on.
+pub fn find_root(start: &Path, skipped: &mut Vec<PathBuf>) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let me = user_id();
+    let mine = |m: std::io::Result<std::fs::Metadata>| m.is_ok_and(|m| m.uid() == me || m.uid() == 0);
+    for d in absolute_clean(start).ancestors() {
+        let file = d.join("v2.toml");
+        if !file.is_file() {
+            continue;
+        }
+        if mine(std::fs::symlink_metadata(&file)) && mine(std::fs::metadata(&file)) {
+            return Some(d.to_path_buf());
+        }
+        skipped.push(file);
+    }
+    None
 }
 
 /// Load the configuration for a run that starts at `start` (the entry file's folder, or the
@@ -138,11 +164,12 @@ type Overrides = IndexMap<String, (PathBuf, String)>;
 /// `load` with the environment passed in.
 fn load_from(start: &Path, env: impl Iterator<Item = (OsString, OsString)>) -> Result<Config, ConfigError> {
     let start = absolute_clean(start);
-    let root = find_root(&start).unwrap_or(start);
+    let mut skipped = Vec::new();
+    let found = find_root(&start, &mut skipped);
     let overrides = engine_overrides(env)?;
-    let mut cfg = Config { root, ..Config::default() };
-    let file = cfg.root.join("v2.toml");
-    if file.is_file() {
+    let mut cfg = Config { root: found.clone().unwrap_or(start), skipped, ..Config::default() };
+    if found.is_some() {
+        let file = cfg.root.join("v2.toml");
         read_file(&mut cfg, &file, &overrides)?;
         cfg.file = Some(file);
     }

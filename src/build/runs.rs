@@ -128,9 +128,7 @@ impl Cached {
         // Only a program of the user's (the folder is owner-only, but one made under another umask
         // by an older V2 may hold another user's): else the script runs as it is.
         use std::os::unix::fs::MetadataExt;
-        // SAFETY: geteuid has no preconditions.
-        let me = unsafe { libc::geteuid() };
-        if !std::fs::symlink_metadata(&self.exe).is_ok_and(|m| m.is_file() && m.uid() == me) {
+        if !std::fs::symlink_metadata(&self.exe).is_ok_and(|m| m.is_file() && m.uid() == crate::config::user_id()) {
             return;
         }
         // Used now: not one of the old ones a build clears out.

@@ -477,7 +477,7 @@ c.free(p)
 
 ## `v2.toml`
 
-Found in the script's folder or a parent; that folder is the project root. All keys optional:
+Found in the script's folder or a parent (one another user owns is skipped); that folder is the project root. All keys optional:
 
 ```toml
 [python]

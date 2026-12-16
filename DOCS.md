@@ -2504,7 +2504,9 @@ folder is the project root. One project serves the whole run: a `.v2` file impor
 folder, even one with a `v2.toml` of its own, uses the script's `v2.toml`, venv and project root.
 Only a regular file named `v2.toml` counts (or a link to one): a
 broken link, a folder or a pipe of that name is passed over, and the search goes on (`v2 doctor`'s
-`config file:` line shows which file was used). Every key is optional, except that a custom
+`config file:` line shows which file was used). So is one that belongs to another user (not you
+or root, the file or a link to it), which anyone could put in `/tmp`: `v2 doctor` names it in its
+notes. Every key is optional, except that a custom
 engine needs `kind` and `command` (a `run` command, custom or built-in, must contain `{file}`;
 `ext` defaults to the tag; a `py`, `js` or `lua` command names the program and its options, without
 `{file}`, as V2 adds its own file). `command` is always an array of strings; a plain string is a
@@ -2661,11 +2663,11 @@ files.
   project you don't trust.
 - A run trusts some files near the script as much as the script itself: the nearest `v2.toml` in
   the script's folder or a folder above it (it can name the programs that run the blocks;
-  `v2 doctor`'s `config file:` line names it), the modules Python imports from the script's
-  folder, the folders of the `.v2` files it imports and the project root, and the `node_modules`
-  and `package.json` that Node finds in those folders and the ones above. V2 doesn't check who
-  owns them, so don't keep or run scripts under a folder other users can write to, such as `/tmp`:
-  keep projects under your user folder.
+  `v2 doctor`'s `config file:` line names it; another user's is passed over), the modules Python
+  imports from the script's folder, the folders of the `.v2` files it imports and the project
+  root, and the `node_modules` and `package.json` that Node finds in those folders and the ones
+  above. Apart from `v2.toml`, V2 doesn't check who owns them, so don't keep or run scripts under
+  a folder other users can write to, such as `/tmp`: keep projects under your user folder.
 - When V2 searches `PATH` for toolchains or `exec` programs it skips relative entries like `.`,
   so a project folder can't slip in its own fake `python` or `gcc`.
 - Processes started by `exec`, run-engine blocks and compiled programs (and everything they start)

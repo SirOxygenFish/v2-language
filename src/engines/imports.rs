@@ -700,7 +700,7 @@ fn missing_package_hint(message: &str, site: &Site, python: Option<&PipFor>) -> 
         }
         // A .v2 file of another project's that has the module: the entry script's project serves
         // the whole run (18.1).
-        if let Some(own) = crate::config::find_root(dir).filter(|r| r != site.root && project_has(r, &name)) {
+        if let Some(own) = crate::config::find_root(dir, &mut Vec::new()).filter(|r| r != site.root && project_has(r, &name)) {
             return Some(format!(
                 "{} belongs to another project ({}, with its own v2.toml), but a run uses the entry script's project ({}): run it from that project, or put the module where this one finds it",
                 site.file,

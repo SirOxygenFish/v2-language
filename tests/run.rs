@@ -4776,6 +4776,28 @@ fn a_function_with_very_many_trys_counts_right() {
 }
 
 #[test]
+fn another_users_v2_toml_is_skipped() {
+    // 10.6 (security review), 18.1: the search for v2.toml went up to /, so one another user put
+    // in /tmp (or a shared folder) chose the programs that run as engines, the C compiler of a
+    // cached run too. V2 reads only the user's or root's; another's is passed over, the search
+    // goes on, and doctor names it. A debug build takes V2_TEST_UID as the user's id, so these
+    // files are another user's.
+    let home = TempHome::new();
+    std::fs::write(home.0.join("v2.toml"), "[engines.py]\nbogus = 1\n").unwrap();
+    std::fs::write(home.0.join("app.v2"), "print(\"ran\")\n").unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["app.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(2), ""), "the user's own v2.toml is read: {stderr}");
+    let other: &[(&str, &std::ffi::OsStr)] = &[("V2_TEST_UID", std::ffi::OsStr::new("4242"))];
+    let (code, stdout, stderr) = run_in_home(&home.0, &["app.v2"], other);
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "ran\n", ""));
+    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], other);
+    assert_eq!(code, Some(0), "{stderr}");
+    let file = home.0.join("v2.toml");
+    assert!(stdout.contains(&format!("  config: skipped {}: it belongs to another user, and V2 reads only yours or root's\n", file.display())), "{stdout}");
+    assert!(stdout.contains("config file: none\n"), "{stdout}");
+}
+
+#[test]
 fn an_error_report_escapes_the_terminals_control_characters() {
     // 10.6 (security review): text an error quotes from data printed raw in the report, so a key
     // or int()'s argument read from a file could retitle the terminal, clear it or write the

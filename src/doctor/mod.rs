@@ -499,6 +499,10 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
         }
         stdoutln!("{}", line.trim_end());
     }
+    // Another user's v2.toml on the way up (18.1).
+    for f in &cfg.skipped {
+        notes.push(format!("config: skipped {}: it belongs to another user, and V2 reads only yours or root's", f.display()));
+    }
     if !notes.is_empty() {
         stdoutln!("notes:");
         for n in &notes {
