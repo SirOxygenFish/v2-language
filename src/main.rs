@@ -1,5 +1,8 @@
 //! The `v2` binary: argument parsing, threads and exit codes (INTERNALS 1.2, 1.3, 6.5, 19.1).
 
+#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+compile_error!("V2 builds and runs on Linux on 64-bit Intel/AMD (x86-64) only");
+
 /// `print!`/`println!`/`eprint!`/`eprintln!` that never panic: a closed or broken stdout or
 /// stderr must not turn an exit path into a panic (101) or an abort (6.5). Write errors are
 /// ignored; the exit code says what happened. After an interrupt nothing more is printed to
@@ -274,8 +277,7 @@ fn panic_message(info: &std::panic::PanicHookInfo<'_>) -> String {
     }
 }
 
-/// Flush the standard streams, then end the process with `code` (Windows: the consoles get their
-/// modes back, 6.5).
+/// Flush the standard streams, then end the process with `code` (6.5).
 fn exit(code: i32) -> ! {
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();

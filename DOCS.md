@@ -2888,8 +2888,8 @@ Keywords may still be used after a `.` (`h.from`, `result.in`) and, quoted, in i
 
 ### Known limitations
 
-- **Linux only:** a ready-made download exists for 64-bit Intel/AMD Linux; other Linux machines
-  build from source. v0.1.0-alpha.2 was the last build for Windows and macOS.
+- **Linux on 64-bit Intel/AMD (x86-64) only:** a ready-made download exists, and V2 doesn't build
+  for ARM or other CPUs. v0.1.0-alpha.2 was the last build for Windows and macOS.
 - **Values cross between languages as copies** (numbers, strings, lists, dicts) or as handles to
   the foreign object; one value can be at most 64 MiB, and a list or dict nest at most 256 deep
   (deeper parts of a value from Python, JavaScript or Lua arrive as handles). `to_v2` of a DataFrame

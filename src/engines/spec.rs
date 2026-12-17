@@ -1,7 +1,7 @@
 //! EngineSpec and the built-in engine table (INTERNALS 7.1, 7.2).
 //!
 //! Phase 1 registers py, js and ts; c, cpp and rust join with their toolchains in Phase 2
-//! (ROADMAP rule 2): c from 2.3, on Linux until Phase 2's platform step brings Windows and macOS. Scanning profiles are not here: the lexer takes them from the static table
+//! (ROADMAP rule 2): c from 2.3. Scanning profiles are not here: the lexer takes them from the static table
 //! in `syntax::scan` (3.8), which a test keeps in step with this one.
 
 use std::fmt;
@@ -218,8 +218,7 @@ pub fn builtins() -> Vec<EngineSpec> {
     .collect()
 }
 
-/// 7.2's Lua row (roadmap 5.8): a bridged engine with V2's own adapter, on Linux until Phase 5's
-/// platform step; elsewhere `lua` is still a run engine (`run_builtins`). `lua5.5` and `lua5.4`
+/// 7.2's Lua row (roadmap 5.8): a bridged engine with V2's own adapter. `lua5.5` and `lua5.4`
 /// before `lua`, which some systems point at an older Lua. Its adapter has no `dup2`, so the
 /// protocol runs on two pipes of its own (9.9).
 fn lua_builtin() -> Vec<EngineSpec> {
@@ -347,17 +346,11 @@ struct RunRow {
 fn run_builtins() -> Vec<EngineSpec> {
     let generic = |args: &[&str]| Some((strs(args), VersionPattern::Generic));
     let rows = vec![
-        RunRow { id: "lua", language: "Lua", aliases: &[], candidates: vec![strs(&["lua"]), strs(&["lua5.4"])], fixed_args: strs(&["{file}"]), ext: "lua", probe: generic(&["-v"]), min_version: None },
         RunRow { id: "ruby", language: "Ruby", aliases: &[], candidates: vec![strs(&["ruby"])], fixed_args: strs(&["{file}"]), ext: "rb", probe: generic(&["--version"]), min_version: None },
-        RunRow { id: "go", language: "Go", aliases: &[], candidates: vec![strs(&["go"])], fixed_args: strs(&["run", "{file}"]), ext: "go", probe: generic(&["version"]), min_version: None },
         RunRow { id: "java", language: "Java", aliases: &[], candidates: vec![strs(&["java"])], fixed_args: strs(&["{file}"]), ext: "java", probe: Some((strs(&["--version"]), VersionPattern::Java)), min_version: Some(Version(11, 0, 0)) },
-        RunRow { id: "zig", language: "Zig", aliases: &[], candidates: vec![strs(&["zig"])], fixed_args: strs(&["run", "{file}"]), ext: "zig", probe: generic(&["version"]), min_version: None },
         RunRow { id: "cs", language: "C#", aliases: &["csharp"], candidates: vec![strs(&["dotnet"])], fixed_args: strs(&["run", "{file}"]), ext: "cs", probe: generic(&["--version"]), min_version: Some(Version(10, 0, 0)) },
     ];
     rows.into_iter()
-        // Linux has the bridged lua (`lua_builtin`) and the compiled zig and go
-        // (`compiled_builtins`).
-        .filter(|r| !(matches!(r.id, "lua" | "zig" | "go") && cfg!(target_os = "linux")))
         .map(|r| EngineSpec {
             id: r.id.into(),
             kind: EngineKind::Run,
@@ -585,28 +578,27 @@ pub fn node_needs_strip_flag(node: Version) -> bool {
 
 /// The install line of an `EngineNotFound` message, for this system (7.8).
 pub fn install_hint(id: &str) -> String {
-    match (id, std::env::consts::OS) {
-        ("py", _) => {
+    match id {
+        "py" => {
             let (family, sudo) = this_linux();
             format!("{} (or https://www.python.org/downloads/)", package_line(family, sudo, "python3", "python3", None))
         }
-        ("c" | "cpp", _) => {
+        "c" | "cpp" => {
             let (family, sudo) = this_linux();
             package_line(family, sudo, "build-essential", "gcc gcc-c++", None)
         }
-        ("rust", _) => "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh".into(),
+        "rust" => "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh".into(),
         // Debian and Ubuntu have no zig package; Fedora and Arch do (6.2, Linux only).
-        ("zig", _) => match this_linux() {
+        "zig" => match this_linux() {
             (Family::Dnf, sudo) => format!("{sudo}dnf install zig (or https://ziglang.org/download/)"),
             _ => "https://ziglang.org/download/ (unpack it and put its folder on PATH; Arch: pacman -S zig)".into(),
         },
         // Debian's and Ubuntu 22.04's golang-go are older than 1.21; Fedora's is current (6.3).
-        ("go", _) if cfg!(target_os = "linux") => match this_linux() {
+        "go" => match this_linux() {
             (Family::Dnf, sudo) => format!("{sudo}dnf install golang (or https://go.dev/dl/)"),
             _ => "https://go.dev/dl/ (unpack it and put its bin folder on PATH; Arch: pacman -S go)".into(),
         },
-        // Only Linux has the Lua worker until Phase 5's platform step (7.2).
-        ("lua", _) => {
+        "lua" => {
             let (family, sudo) = this_linux();
             format!("{} (or https://www.lua.org/download.html)", package_line(family, sudo, "lua5.4", "lua", None))
         }
@@ -780,7 +772,7 @@ mod tests {
         let py = &specs[0];
         let first: Vec<&str> = py.candidates.iter().map(|c| &*c[0]).collect();
         assert_eq!(&first[..2], ["python3", "python"]);
-        assert_eq!(py.candidates.len(), 2, "py -3 is Windows-only");
+        assert_eq!(py.candidates.len(), 2);
         assert_eq!(py.min_version, Some(Version(3, 10, 0)));
         assert_eq!(specs[1].min_version, Some(Version(22, 13, 0)));
         assert_eq!(specs[2].session_of.as_deref(), Some("js"));
@@ -796,10 +788,6 @@ mod tests {
         let step1 = crate::adapters::PY.split("IN = os.dup(0)").next().unwrap();
         let mut modules: Vec<&str> = Vec::new();
         for line in step1.lines().map(str::trim).filter(|l| l.starts_with("import ")) {
-            let windows_only = matches!(line, "import msvcrt, ctypes");
-            if windows_only {
-                continue;
-            }
             modules.extend(line["import ".len()..].split(", ").filter(|m| *m != "sys"));
         }
         assert!(modules.len() > 20, "{modules:?}");
@@ -892,18 +880,9 @@ mod tests {
 
     #[test]
     fn install_hints_are_7_8s_table() {
-        let (py, node) = match std::env::consts::OS {
-            "windows" => (
-                "winget install -e --id Python.Python.3.13 (or https://www.python.org/downloads/), then open a new terminal",
-                "winget install -e --id OpenJS.NodeJS.LTS (or https://nodejs.org), then open a new terminal",
-            ),
-            "macos" => ("brew install python (or https://www.python.org/downloads/)", "brew install node (or https://nodejs.org)"),
-            _ => (
-                // This system's own line: its tests are below.
-                &*format!("{} (or https://www.python.org/downloads/)", { let (f, s) = this_linux(); package_line(f, s, "python3", "python3", None) }),
-                "https://nodejs.org/en/download (distro packages may be older than 22.13)",
-            ),
-        };
+        // This system's own line: its tests are below.
+        let py = format!("{} (or https://www.python.org/downloads/)", { let (f, s) = this_linux(); package_line(f, s, "python3", "python3", None) });
+        let node = "https://nodejs.org/en/download (distro packages may be older than 22.13)";
         assert_eq!((install_hint("py"), install_hint("js"), install_hint("ts")), (py.to_string(), node.to_string(), node.to_string()));
     }
 

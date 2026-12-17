@@ -49,7 +49,7 @@ Exit codes:
   2    usage or configuration error
   3    a required engine is missing
   130  interrupted (Ctrl+C, or told to stop); finally blocks don't run, engines are stopped
-       (Linux and macOS: v2 ends by the signal, which a shell shows as 128 + its number)
+       (v2 ends by the signal, which a shell shows as 128 + its number)
   141  the output's reader went away (v2 x.v2 | head)
   101  internal error in V2 itself (a bug, please report it)
 ";
@@ -58,8 +58,7 @@ pub fn version_line() -> String {
     format!("v2 {} (VEP/1)", env!("CARGO_PKG_VERSION"))
 }
 
-/// DOCS 2's loop that checks every `.v2` file of a folder: PowerShell's on Windows (cmd and
-/// PowerShell don't expand `*`), the shell's in Git Bash (`MSYSTEM` is set) and elsewhere (19.1).
+/// DOCS 2's loop that checks every `.v2` file of a folder, in the shell (19.1).
 fn check_loop() -> &'static str {
     "loop in the shell: ok=0; for f in *.v2; do v2 check \"$f\" || ok=1; done"
 }

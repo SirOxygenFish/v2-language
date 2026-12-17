@@ -7,7 +7,7 @@
 > language is tiny on purpose. This file is a condensed spec for coding agents; DOCS.md is the full
 > one and wins where they differ.
 
-V2 runs on Linux (v0.1.0-alpha.2 was the last build for Windows and macOS). Built: the host
+V2 runs on Linux on x86-64 (v0.1.0-alpha.2 was the last build for Windows and macOS). Built: the host
 language, `@py`, `@js`, `@ts` and `@lua` blocks, C, C++, Rust, Zig and Go blocks (`@c`, `@cpp`,
 `@rust`, `@zig`, `@go`), `@export`/`@import` across all of them, Python and npm packages, handles,
 callbacks, errors across languages, the run engines (`@ruby`, `@java`, `@cs`), custom engines,

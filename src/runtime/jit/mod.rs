@@ -3,7 +3,6 @@
 //! What each op becomes is `interp/machine.rs`'s; this module only assembles, and checks at start
 //! that V2's values have the layout the stencils read.
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[rustfmt::skip]
 #[allow(clippy::all, dead_code)]
 pub mod stencils;
@@ -403,7 +402,6 @@ impl Machine {
 
 /// The pieces' stencils copied one after another, each slow path's stencil after them, all holes
 /// patched; `None` when there is no executable memory or a value doesn't fit its hole.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 pub fn assemble(pieces: &[Piece], tail: usize, enter: bool) -> Option<Machine> {
     let tags = layout()?;
     let mut at = Vec::with_capacity(pieces.len() + 1);
@@ -509,21 +507,14 @@ pub fn assemble(pieces: &[Piece], tail: usize, enter: bool) -> Option<Machine> {
     Some(Machine { base, at: at.into_boxed_slice(), caches, tail: tail as u32, enter, runs: Default::default(), steps: Default::default(), off: Default::default() })
 }
 
-#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-pub fn assemble(_: &[Piece], _: usize, _: bool) -> Option<Machine> {
-    None
-}
-
 /// Pages for one code's machine code: writable while it is copied in, then executable, never
 /// both. Kept for the run, as the code they belong to is (a function's code lives as long as its
 /// declaration, which the program holds).
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 struct Memory {
     ptr: *mut u8,
     len: usize,
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 impl Memory {
     fn new(size: usize) -> Option<Memory> {
         let len = size.max(1).div_ceil(4096) * 4096;
@@ -545,7 +536,6 @@ impl Memory {
     }
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 impl Drop for Memory {
     // Only a mapping that never got sealed (an error while it was filled) is given back.
     fn drop(&mut self) {
@@ -556,7 +546,6 @@ impl Drop for Memory {
 
 /// The way in from Rust (`jit_enter`, the C calling convention), copied once: it calls a code's
 /// first op with `st` and returns what the last op returns.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 pub fn enter() -> Option<unsafe extern "C" fn(*mut u8, *const u8) -> i64> {
     static ENTER: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     let at = (*ENTER.get_or_init(|| {
@@ -570,11 +559,6 @@ pub fn enter() -> Option<unsafe extern "C" fn(*mut u8, *const u8) -> i64> {
     }))?;
     // SAFETY: the copied `jit_enter`, whose signature this is.
     Some(unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(*mut u8, *const u8) -> i64>(at) })
-}
-
-#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-pub fn enter() -> Option<unsafe extern "C" fn(*mut u8, *const u8) -> i64> {
-    None
 }
 
 /// Debug builds: `V2_TEST_JIT_ALL` makes machine code for every code and enters it from Rust,
@@ -601,7 +585,7 @@ pub fn off() -> bool {
     false
 }
 
-#[cfg(all(test, target_arch = "x86_64", target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use sha2::Digest;
 

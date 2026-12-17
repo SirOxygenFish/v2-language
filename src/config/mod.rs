@@ -75,13 +75,12 @@ pub struct ConfigError(pub String);
 pub const BUILTIN_TAGS: &[&str] = &["py", "js", "ts", "c", "cpp", "rust", "lua", "ruby", "go", "java", "zig", "cs"];
 
 /// The built-in run engines (7.2's Run rows): their `command` is the whole argv, with `{file}`.
-/// On Linux `lua` is a bridged engine (roadmap 5.8), `zig` and `go` compiled ones (6.2, 6.3).
-#[cfg(target_os = "linux")]
+/// `lua` is a bridged engine (roadmap 5.8), `zig` and `go` compiled ones (6.2, 6.3).
 pub const RUN_TAGS: &[&str] = &["ruby", "java", "cs"];
 
 /// The built-in bridged engines with a worker of their own, which `startup_timeout` applies to.
 fn worker_tag(tag: &str) -> bool {
-    matches!(tag, "py" | "js") || (tag == "lua" && cfg!(target_os = "linux"))
+    matches!(tag, "py" | "js" | "lua")
 }
 
 const SECTIONS: &[&str] = &["engines", "python"];
@@ -211,8 +210,8 @@ pub fn rewrite_command(base: &Path, argv: Vec<String>) -> Result<Vec<String>, St
     f.argv("command", argv).map_err(|ConfigError(m)| m.trim_start_matches(": config error: ").to_string())
 }
 
-/// `V2_ENGINE_<TAG>` (18.4): one executable path each, never split; empty means unset. The prefix
-/// is case-insensitive on Windows; the tag must be canonical.
+/// `V2_ENGINE_<TAG>` (18.4): one executable path each, never split; empty means unset. The tag
+/// must be canonical.
 fn engine_overrides(env: impl Iterator<Item = (OsString, OsString)>) -> Result<Overrides, ConfigError> {
     let cwd = std::env::current_dir().unwrap_or_default();
     let prefix_len = "V2_ENGINE_".len();
@@ -227,8 +226,8 @@ fn engine_overrides(env: impl Iterator<Item = (OsString, OsString)>) -> Result<O
             continue;
         }
         // Canonical tags only (`V2_ENGINE_PY`, not `V2_ENGINE_PYTHON`): an alias is ignored like
-        // any other unknown tag. Off Windows the tag is upper case, as the prefix is, so no two
-        // variables can name one engine (18.4).
+        // any other unknown tag. The tag is upper case, as the prefix is, so no two variables can
+        // name one engine (18.4).
         let rest = &k[prefix_len..];
         if rest.bytes().any(|b| b.is_ascii_lowercase()) {
             continue;

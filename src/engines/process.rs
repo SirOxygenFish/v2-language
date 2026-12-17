@@ -1021,23 +1021,13 @@ pub struct SpawnError {
     pub reason: String,
     /// The OS's error code, when the OS refused the start.
     pub code: Option<i32>,
-    /// Windows: the shorter path the program was started by, its own being too long
-    /// (`short_program`).
-    pub short: Option<OsString>,
 }
 
 /// `program` is the path as given.
-fn spawn_error(program: &OsString, e: &std::io::Error, short: Option<OsString>) -> SpawnError {
+fn spawn_error(program: &OsString, e: &std::io::Error) -> SpawnError {
     let reason = crate::syntax::span::os_message(e);
-    SpawnError { message: format!("could not start '{}': {reason}", program.to_string_lossy()), reason, code: e.raw_os_error(), short }
+    SpawnError { message: format!("could not start '{}': {reason}", program.to_string_lossy()), reason, code: e.raw_os_error() }
 }
-
-
-
-fn short_program(_: &std::ffi::OsStr) -> Option<OsString> {
-    None
-}
-
 
 impl ChildProc {
     pub fn spawn(s: &Spawn) -> Result<ChildProc, SpawnError> {
@@ -1049,16 +1039,11 @@ impl ChildProc {
     pub fn spawn_as(s: &Spawn, arg0: Option<&std::ffi::OsStr>) -> Result<ChildProc, SpawnError> {
         stop_if_interrupted();
         let program = &s.argv[0];
-        // V2 starts no program from a path over 259 characters: by a shorter one, when the
-        // volume has 8.3 names that short (5.10). Messages name the path as given.
-        let short = short_program(program);
-        let started = short.as_ref().unwrap_or(program);
-        let mut cmd = Command::new(started);
+        let mut cmd = Command::new(program);
         if let Some(dir) = s.cwd {
             cmd.current_dir(dir);
         }
-        // `ls: cannot access …` as from a shell, not `/usr/bin/ls: …`; Windows's command line
-        // starts with the path either way.
+        // `ls: cannot access …` as from a shell, not `/usr/bin/ls: …`.
         #[cfg(unix)]
         if let Some(name) = arg0 {
             std::os::unix::process::CommandExt::arg0(&mut cmd, name);
@@ -1072,7 +1057,7 @@ impl ChildProc {
         // Under the watchdog's lock: the interrupt path can't run between the spawn and the
         // registration, so it never misses a child (6.5).
         let mut w = lock();
-        let (child, kill) = platform_spawn(&mut cmd, s.keep).map_err(|e| spawn_error(program, &e, short.clone()))?;
+        let (child, kill) = platform_spawn(&mut cmd, s.keep).map_err(|e| spawn_error(program, &e))?;
         let reg = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         w.children.push((reg, kill.clone()));
         drop(w);

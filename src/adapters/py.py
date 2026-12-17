@@ -11,9 +11,6 @@ if __name__ == "__main__":
     import linecache, weakref, threading, signal, base64, codecs, collections, collections.abc, numbers, atexit
     import errno
 
-    if os.name == "nt":
-        import msvcrt, ctypes
-
     VEP = 1
     LIMIT = 64 * 1024 * 1024  # bytes per frame, both directions (9.1)
     MAX_DEPTH = 256  # nested lists, dicts and errors (10.5)
@@ -51,30 +48,19 @@ if __name__ == "__main__":
     # stderr and read end of input (9.9).
     IN = os.dup(0)
     OUT = os.dup(1)
-    if os.name == "nt":
-        msvcrt.setmode(IN, os.O_BINARY)
-        msvcrt.setmode(OUT, os.O_BINARY)
     _null = os.open(os.devnull, os.O_RDONLY)
     os.dup2(_null, 0)
     os.close(_null)
     os.dup2(2, 1)
-    if os.name == "nt":
-        _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        _k32.SetStdHandle.argtypes = (ctypes.c_uint32, ctypes.c_void_p)
-        _k32.SetStdHandle(ctypes.c_uint32(-10 & 0xFFFFFFFF), ctypes.c_void_p(msvcrt.get_osfhandle(0)))
-        _k32.SetStdHandle(ctypes.c_uint32(-11 & 0xFFFFFFFF), ctypes.c_void_p(msvcrt.get_osfhandle(2)))
     # The host owns Ctrl+C (6.5).
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    if hasattr(signal, "SIGBREAK"):
-        signal.signal(signal.SIGBREAK, signal.SIG_IGN)
     # For bye's file flush (9.10). Built into Python, so no folder on sys.path can stand in for
     # them, nor a stale PYTHONPATH break them: not in doctor's check of step 1 (19.2).
     import gc, _io
 
     # 3. The adapter's own folder leaves sys.path; init puts the project root on it (9.3). Python
-    # resolves symlinks in sys.path[0] (macOS's temp folder is one), so both sides are resolved
-    # (`same` is also shadowed()'s test of one file: one reached two ways that resolve apart, a
-    # share of a local folder, \\localhost\C$\..., and its C:\... path, is one file too).
+    # resolves symlinks in sys.path[0], so both sides are resolved (`same` is also shadowed()'s
+    # test of one file).
     def same(a, b):
         if os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b)):
             return True
@@ -533,16 +519,14 @@ if __name__ == "__main__":
         def __iter__(self):
             self._refuse()
 
-    if os.name != "nt":
-        import getpass
+    import getpass
 
-        def no_getpass(prompt="Password: ", stream=None):
-            """The worker has no terminal (8.3): getpass's fallback would warn that the input
-            may be echoed and print the prompt, then fail on stdin (DOCS 4.6). On Windows it
-            reads V2's console, as DOCS says."""
-            raise OSError("getpass can't ask in a block: a block has no terminal, and V2's input() owns standard input: ask in V2 with input(prompt, echo: false) and pass the answer in as a block arg")
+    def no_getpass(prompt="Password: ", stream=None):
+        """The worker has no terminal (8.3): getpass's fallback would warn that the input may be
+        echoed and print the prompt, then fail on stdin (DOCS 4.6)."""
+        raise OSError("getpass can't ask in a block: a block has no terminal, and V2's input() owns standard input: ask in V2 with input(prompt, echo: false) and pass the answer in as a block arg")
 
-        getpass.getpass = no_getpass
+    getpass.getpass = no_getpass
 
     # Which of V2's stdout and stderr are terminals, and their (columns, rows), from init (9.3): a
     # block's sys.stdout and sys.stderr, os.isatty(1) and (2) and the terminal sizes answer for
@@ -587,11 +571,6 @@ if __name__ == "__main__":
     os.isatty = isatty
     os.get_terminal_size = get_terminal_size
     after_import("shutil", lambda m: setattr(m, "get_terminal_size", shutil_terminal_size))
-    if os.name == "nt":
-        # colorama (tqdm, click and others call its init) would turn a block's ANSI codes into
-        # console calls on the worker's console handle, out of order with the text, which goes to
-        # V2 as frames: V2 turned on VT processing for its consoles, so the codes pass through.
-        after_import("colorama.ansitowin32", lambda m: setattr(m, "winapi_test", lambda: False))
 
     _streams = (Output("stdout", 1), Output("stderr", 2))
     _no_input = NoInput()
@@ -1463,28 +1442,21 @@ if __name__ == "__main__":
                 best = best or c
         return best
 
-    # Modules only one platform's Python has (13.5): sys.stdlib_module_names lists every
-    # platform's, so another platform's module isn't one this Python lacks.
-    UNIX_ONLY = ("fcntl", "grp", "posix", "pwd", "readline", "resource", "syslog", "termios")
+    # Modules only Windows' Python has (13.5): sys.stdlib_module_names lists every platform's, so
+    # one of these isn't one this Python lacks.
     WINDOWS_ONLY = ("msvcrt", "nt", "winreg", "winsound", "_winapi", "_overlapped")
 
     def stdlib_hint(name):
         """The hint for a module of Python's standard library this Python doesn't have (13.5): one
-        only another platform's Python has; on Linux, one the distribution packages apart
-        (tkinter: python3-tk on Debian and Ubuntu); else one this Python lacks, as python.org's
-        embeddable package lacks tkinter."""
-        windows = sys.platform == "win32"
-        if name in (UNIX_ONLY if windows else WINDOWS_ONLY):
-            hint = "'%s' is only in Python on %s" % (name, "Linux and macOS" if windows else "Windows")
-            return hint + ("; pyreadline3 is a substitute" if name == "readline" else "")
-        if sys.platform.startswith("linux"):
-            hint = "'%s' is part of Python's standard library, but this Python was installed without it" % name
-            if name != "tkinter":
-                return hint + "; pip can't add it"
-            geteuid = getattr(os, "geteuid", None)
-            apt = "apt update && apt install" if geteuid is not None and geteuid() == 0 else "sudo apt install"
-            return hint + ": on Debian and Ubuntu, %s python3-tk" % apt
-        return "'%s' is part of Python's standard library, which this Python lacks: pip can't add it; use a full Python" % name
+        only Windows' Python has, or one the distribution packages apart (tkinter: python3-tk on
+        Debian and Ubuntu)."""
+        if name in WINDOWS_ONLY:
+            return "'%s' is only in Python on Windows" % name
+        hint = "'%s' is part of Python's standard library, but this Python was installed without it" % name
+        if name != "tkinter":
+            return hint + "; pip can't add it"
+        apt = "apt update && apt install" if os.geteuid() == 0 else "sudo apt install"
+        return hint + ": on Debian and Ubuntu, %s python3-tk" % apt
 
     def package_hint(name, lead):
         """An ImportError's hint for a name Python has no module of (13.5): your own my-helper.py

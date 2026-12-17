@@ -62,7 +62,7 @@ V2_VEP_FDS, fd 0 on the null device and fd 1 on V2's stderr; the adapter opens t
 io.stderr send out frames; io.read, io.lines(), io.stdin and debug.debug raise; os.exit raises
 (e.data.exit_code); os.execute and io.popen children get stdin from the null device, stdout on
 stderr and descriptors 3 to 9 closed (the protocol's, at 3 and 4, and this file's copies of them).
-Without V2_VEP_FDS (Windows, the kit) the protocol is on stdin and stdout, and C modules writing
+Without V2_VEP_FDS (the conformance kit) the protocol is on stdin and stdout, and C modules writing
 fd 1 corrupt it. A coroutine can't yield while a call into V2 it made is still running.
 Releases: V2 function stubs are collected by Lua's GC; their release goes out before the next
 frame, and the adapter runs a full collection after a request once 64 stubs were made. A handle's
@@ -79,13 +79,12 @@ local G = _G
 local LIMIT = 64 * 1024 * 1024
 local MAXSAFE = 9007199254740991
 local SEP = package.config:sub(1, 1)
-local WINDOWS = SEP == "\\"
 
 -- The protocol (9.9): on the two pipes V2_VEP_FDS names, else on stdin and stdout.
 local PROTO_IN, PROTO_OUT, FD_CLOSE = io.stdin, io.stdout, ""
 do
   local a, b = (os.getenv("V2_VEP_FDS") or ""):match("^(%d+),(%d+)$")
-  if a and not WINDOWS and tonumber(a) > 2 and tonumber(b) > 2 then
+  if a and tonumber(a) > 2 and tonumber(b) > 2 then
     local i, ierr = io.open("/dev/fd/" .. a, "rb")
     local o, oerr = io.open("/dev/fd/" .. b, "wb")
     if not i or not o then
@@ -1814,17 +1813,12 @@ end
 io.popen = function(cmd, mode)
   mode = mode or "r"
   if type(cmd) == "string" then
-    if WINDOWS then
-      cmd = "(" .. cmd .. ")" .. (mode:sub(1, 1) == "w" and " 1>&2" or " <NUL")
-    else
-      cmd = (mode:sub(1, 1) == "w" and "exec 1>&2" or "exec 0</dev/null") .. FD_CLOSE .. "\n" .. cmd
-    end
+    cmd = (mode:sub(1, 1) == "w" and "exec 1>&2" or "exec 0</dev/null") .. FD_CLOSE .. "\n" .. cmd
   end
   return REAL.popen(cmd, mode)
 end
 os.execute = function(cmd)
   if type(cmd) ~= "string" then return REAL.execute(cmd) end
-  if WINDOWS then return REAL.execute("(" .. cmd .. ") <NUL 1>&2") end
   return REAL.execute("exec 0</dev/null 1>&2" .. FD_CLOSE .. "\n" .. cmd)
 end
 os.exit = function(...)
@@ -1865,13 +1859,11 @@ local function own_pid()
     f:close()
     if math.type(n) == "integer" then return n end
   end
-  if not WINDOWS then
-    local p = REAL.popen("exec 0</dev/null; echo $PPID", "r")
-    if p then
-      local n = p:read("n")
-      p:close()
-      if math.type(n) == "integer" then return n end
-    end
+  local p = REAL.popen("exec 0</dev/null; echo $PPID", "r")
+  if p then
+    local n = p:read("n")
+    p:close()
+    if math.type(n) == "integer" then return n end
   end
   return 0
 end

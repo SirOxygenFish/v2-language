@@ -12,7 +12,6 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 tmp=$(mktemp -d 2>/dev/null || mktemp -d -t v2-paths)
 trap 'rm -rf "$tmp"' EXIT
 sys=/usr/bin:/bin:/usr/sbin:/sbin
-os=$(uname -s)
 failed=0
 n=0
 line='case ":$PATH:" in *":$HOME/.v2/bin:"*) ;; *) export PATH="$HOME/.v2/bin:$PATH" ;; esac'
@@ -51,10 +50,9 @@ finds() {
     expect "$found" "$h/.v2/bin/v2" "$1 $2 finds"
 }
 
-# bash: .bashrc for new terminals, and the login file: .profile, or .bash_profile when it exists
-# (on macOS, where terminals are login shells, always .bash_profile). Once per folder.
+# bash: .bashrc for new terminals, and the login file: .profile, or .bash_profile when it exists.
+# Once per folder.
 login=.profile
-[ "$os" = Darwin ] && login=.bash_profile
 fresh
 install /bin/bash
 ok=yes
@@ -72,16 +70,14 @@ expect "$(count "$h/.bashrc" 'export PATH="$HOME/other:$PATH"')" 1 "a second fol
 expect "$(count "$h/$login" 'export PATH="$HOME/other:$PATH"')" 1 "a second folder's login line"
 result "bash: .bashrc and $login, once per folder"
 
-if [ "$os" != Darwin ]; then
-    fresh
-    : >"$h/.bash_profile"
-    install /bin/bash
-    ok=yes
-    expect "$(count "$h/.bash_profile" "$line")" 1 ".bash_profile lines"
-    expect "$([ -e "$h/.profile" ] && echo yes || echo no)" no ".profile written"
-    finds bash -lc
-    result "bash: an existing .bash_profile is the login file"
-fi
+fresh
+: >"$h/.bash_profile"
+install /bin/bash
+ok=yes
+expect "$(count "$h/.bash_profile" "$line")" 1 ".bash_profile lines"
+expect "$([ -e "$h/.profile" ] && echo yes || echo no)" no ".profile written"
+finds bash -lc
+result "bash: an existing .bash_profile is the login file"
 
 # A startup file whose last line has no line break keeps that line whole.
 fresh
@@ -308,10 +304,7 @@ expect "$(ls -A "$h/.v2/bin/v2")" "" "the folder's files"
 result "a folder named v2"
 
 # An archive for another computer, or for Windows, names the file this computer needs.
-case "$os" in
-Darwin) mine=v2-aarch64-apple-darwin.tar.gz other=x86_64-unknown-linux-gnu ;;
-*) mine=v2-x86_64-unknown-linux-gnu.tar.gz other=aarch64-apple-darwin ;;
-esac
+mine=v2-x86_64-unknown-linux-gnu.tar.gz other=aarch64-apple-darwin
 fresh
 mkdir -p "$h/stage/v2-$other"
 printf '#!/bin/sh\n' >"$h/stage/v2-$other/v2"

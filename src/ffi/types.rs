@@ -254,8 +254,8 @@ impl CTy {
 /// `long` / `unsigned long`: 4 bytes on Windows (LLP64), 8 on Linux and macOS (LP64).
 pub const LONG_SIZE: u8 = 8;
 
-/// Plain `char` is unsigned on aarch64 Linux and signed on every other supported target.
-pub const CHAR_SIGNED: bool = !(cfg!(target_arch = "aarch64") && cfg!(target_os = "linux"));
+/// Plain `char` is signed on x86-64.
+pub const CHAR_SIGNED: bool = true;
 
 /// The largest type V2 lays out: what one allocation can hold.
 pub const MAX_SIZE: usize = isize::MAX as usize;

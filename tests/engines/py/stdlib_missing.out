@@ -10,11 +10,3 @@ linux 1000 'tkinter' is part of Python's standard library, but this Python was i
 linux 1000 'readline' is part of Python's standard library, but this Python was installed without it; pip can't add it
 linux 1000 'fcntl' is part of Python's standard library, but this Python was installed without it; pip can't add it
 linux 1000 'winreg' is only in Python on Windows
-darwin 501 'tkinter' is part of Python's standard library, which this Python lacks: pip can't add it; use a full Python
-darwin 501 'readline' is part of Python's standard library, which this Python lacks: pip can't add it; use a full Python
-darwin 501 'fcntl' is part of Python's standard library, which this Python lacks: pip can't add it; use a full Python
-darwin 501 'winreg' is only in Python on Windows
-win32 None 'tkinter' is part of Python's standard library, which this Python lacks: pip can't add it; use a full Python
-win32 None 'readline' is only in Python on Linux and macOS; pyreadline3 is a substitute
-win32 None 'fcntl' is only in Python on Linux and macOS
-win32 None 'winreg' is part of Python's standard library, which this Python lacks: pip can't add it; use a full Python

@@ -1,6 +1,6 @@
 # V2
 
-> **V2 runs on Linux.** What's here works and is tested there; v0.1.0-alpha.2 was the last build
+> **V2 runs on Linux on 64-bit Intel/AMD (x86-64).** What's here works and is tested there; v0.1.0-alpha.2 was the last build
 > for Windows and macOS. V2 is young: things can still change
 > ([Known limitations](#known-limitations)). Found a bug? [Tell us](#reporting-bugs).
 
@@ -277,8 +277,8 @@ package prints when it loads, and the error for a misspelled package name, come 
 
 ## Known limitations
 
-- **Linux only:** the ready-made download is for 64-bit Intel/AMD Linux and isn't code-signed;
-  other Linux machines build from source. v0.1.0-alpha.2 was the last build for Windows and macOS.
+- **Linux on 64-bit Intel/AMD (x86-64) only:** the ready-made download isn't code-signed, and V2
+  doesn't build for ARM or other CPUs. v0.1.0-alpha.2 was the last build for Windows and macOS.
 - **Values cross between languages as copies or handles:** numbers, strings, lists and dicts are
   copied; anything else is a handle that works only in its own language (`to_v2(h)` makes plain
   data). Blocks don't see V2's variables (pass them in) and can't read standard input.

@@ -13,7 +13,6 @@ use crate::runtime::jit::{self, Cache, Piece, Stencil, Vals};
 use crate::runtime::value::Value;
 use crate::syntax::ast::BinOp;
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 use crate::runtime::jit::stencils::*;
 
 /// What machine code and Rust share (stencils.c's `St`): the first fields are the C side's.
@@ -109,7 +108,6 @@ pub(super) fn make(code: &Code) -> Option<jit::Machine> {
 /// machine code's calls (a callee without it costs a trip through the VM's loop); a run from Rust
 /// enters it only when it makes calls and its ops weigh in its favour (the ops of all its paths:
 /// a run takes one).
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn make_on(code: &Code) -> Option<jit::Machine> {
     const NATIVE: i64 = 8;
     const VM_OP: i64 = 60;
@@ -162,13 +160,7 @@ fn jump_target(op: &Op) -> Option<usize> {
     }
 }
 
-#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-fn make_on(_: &Code) -> Option<jit::Machine> {
-    None
-}
-
 /// Op `pc`'s stencil and operands: a fast path where there is one, else the VM's step.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
     let reg = |x: u16| i64::from(x) * 24;
     let temp = |x: u16| x >= code.nlocals;
@@ -389,7 +381,6 @@ const CENV_IMM: i64 = 0;
 const CENV_REG: i64 = 1;
 const CENV_NAME: i64 = 2;
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn bin_rr(op: BinOp) -> Option<[&'static Stencil; 4]> {
     Some(match op {
         BinOp::Add => [&OP_ADD_RR, &OP_ADD_RR_TA, &OP_ADD_RR_TB, &OP_ADD_RR_TAB],
@@ -406,7 +397,6 @@ fn bin_rr(op: BinOp) -> Option<[&'static Stencil; 4]> {
     })
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn bin_ri(op: BinOp) -> Option<[&'static Stencil; 2]> {
     Some(match op {
         BinOp::Add => [&OP_ADD_RI, &OP_ADD_RI_TA],
@@ -423,7 +413,6 @@ fn bin_ri(op: BinOp) -> Option<[&'static Stencil; 2]> {
     })
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn jcmp_rr(op: BinOp) -> Option<[&'static Stencil; 4]> {
     Some(match op {
         BinOp::Lt => [&OP_JLT_RR, &OP_JLT_RR_TA, &OP_JLT_RR_TB, &OP_JLT_RR_TAB],
@@ -436,7 +425,6 @@ fn jcmp_rr(op: BinOp) -> Option<[&'static Stencil; 4]> {
     })
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn jcmp_ri(op: BinOp) -> Option<[&'static Stencil; 2]> {
     Some(match op {
         BinOp::Lt => [&OP_JLT_RI, &OP_JLT_RI_TA],
@@ -878,7 +866,7 @@ impl Interp {
     }
 }
 
-#[cfg(all(test, target_arch = "x86_64", target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     #[test]
     fn the_stencils_can_read_the_vms_vectors() {

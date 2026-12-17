@@ -62,13 +62,7 @@ pub(crate) fn bin_ty(op: BinOp, a: Ty, b: Ty) -> Result<Ty, Refuse> {
 pub(crate) const NUMBERS: &str = r#"/* The stack pointer, for the stack guard's line (no frame pointer needed). */
 static inline uintptr_t SP(void) {
     uintptr_t sp;
-#if defined(__x86_64__)
     __asm__ volatile("mov %%rsp, %0" : "=r"(sp));
-#elif defined(__aarch64__)
-    __asm__ volatile("mov %0, sp" : "=r"(sp));
-#else
-    sp = (uintptr_t)__builtin_frame_address(0);
-#endif
     return sp;
 }
 static inline uint64_t BF(double x) { uint64_t u; memcpy(&u, &x, 8); return u; }

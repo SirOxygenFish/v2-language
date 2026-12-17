@@ -20,6 +20,4 @@ libloading = "0.9"
 libffi = "5.2"
 sha2 = "0.11"
 unicode-normalization = "0.1.26"
-
-[target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -18,10 +18,7 @@ mkdir -p "$home" "$work"
 
 # Install as a bash user would, with nothing but the system folders on PATH.
 env -i HOME="$home" SHELL=/bin/bash PATH=/usr/bin:/bin:/usr/sbin:/sbin V2_ARCHIVE="$archive" sh "$root/install.sh"
-case "$(uname -s)" in
-Darwin) rc="$home/.bash_profile" ;;
-*) rc="$home/.bashrc" ;;
-esac
+rc="$home/.bashrc"
 grep -q '.v2/bin' "$rc" || { echo "FAIL: install.sh didn't put ~/.v2/bin on PATH in $rc"; exit 1; }
 
 # README's quickstart: each saved file, and what it must print.

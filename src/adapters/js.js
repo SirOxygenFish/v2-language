@@ -42,7 +42,6 @@ const [IN_FD, OUT_FD] = (() => {
   return named.length === 2 && named.every((fd) => Number.isInteger(fd) && fd > 2) ? named : [0, 1];
 })();
 const rawExit = process.exit.bind(process);
-const rawKill = process.kill.bind(process);
 
 // ---------------------------------------------------------------------------------------------
 // Errors
@@ -81,10 +80,9 @@ function gone() {
 }
 
 function leave() {
-  // Exits; a `process.on('exit')` handler that throws is the user's error, not the adapter's. On
-  // Windows Node's own teardown can fail a libuv assertion while a `fetch` winds down, so the
-  // process ends without it, once everything is written, the exit handlers' output too (9.10).
-  const end = process.platform === 'win32' ? () => rawKill(process.pid, 'SIGKILL') : process.reallyExit.bind(process);
+  // Exits once everything is written, the exit handlers' output too (9.10); a
+  // `process.on('exit')` handler that throws is the user's error, not the adapter's.
+  const end = process.reallyExit.bind(process);
   process.reallyExit = (code) => {
     process.reallyExit = end;
     try {
@@ -124,7 +122,6 @@ const chunk = Buffer.allocUnsafe(1 << 20);
 // freeze the clocks (fake timers).
 const SPIN_ROUNDS = 64;
 const spinFd = (() => {
-  if (process.platform !== 'linux') return -1;
   try {
     return fs.openSync(`/proc/self/fd/${IN_FD}`, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   } catch {
@@ -189,7 +186,7 @@ function recv() {
         n = rawReadSync(IN_FD, chunk, 0, chunk.length, null);
       } catch (e) {
         if (e.code === 'EAGAIN') continue;
-        n = 0; // EOF (Windows reports a closed pipe as an error)
+        n = 0; // EOF
       }
     }
     if (n === 0) gone();
@@ -633,7 +630,6 @@ process.exit = function (code) {
 
 // 4. The host owns Ctrl+C; errors with no call to attach to are printed and the worker goes on.
 process.on('SIGINT', () => {});
-if (process.platform === 'win32') process.on('SIGBREAK', () => {});
 function isAggregate(e) {
   // An AggregateError or a subclass, from any realm.
   try {
@@ -1994,7 +1990,7 @@ function syntaxFrame(e, req, name) {
     return { file: wellFormed(file), line: snippet[0], col: codePointAtWidth(text, snippet[1], 4), func: null };
   }
   if (!/\.(?:m?js|cjs)$/i.test(file)) return null;
-  const r = require('child_process').spawnSync(process.execPath, ['--check', file], { encoding: 'utf8', timeout: 10000, windowsHide: true });
+  const r = require('child_process').spawnSync(process.execPath, ['--check', file], { encoding: 'utf8', timeout: 10000 });
   return r.status ? at(r.stderr) : null;
 }
 

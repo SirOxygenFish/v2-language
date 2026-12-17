@@ -264,9 +264,8 @@ mod tests {
         for tag in ["PY", "perl", "sh", "bash", "pwsh", "cmd"] {
             assert!(reg.canonical(tag).is_none(), "{tag}");
         }
-        // c, cpp and rust: on Linux since 2.3-2.5 (Windows and macOS at Phase 2's platform step).
         for (tag, id) in [("c", "c"), ("cpp", "cpp"), ("cxx", "cpp"), ("rust", "rust"), ("rs", "rust")] {
-            assert_eq!(reg.canonical(tag).map(|s| &*s.id), cfg!(target_os = "linux").then_some(id), "{tag}");
+            assert_eq!(reg.canonical(tag).map(|s| &*s.id), Some(id), "{tag}");
         }
     }
 

@@ -1,6 +1,6 @@
 # V2 Internals — how everything works
 
-> **V2 runs on Linux** (v0.1.0-alpha.2 was the last build for Windows and macOS). [`DOCS.md`](DOCS.md) defines what V2 does and this file how it works: the rules the code keeps, the formats, the limits and where each part lives. Where the two disagree, DOCS.md wins and this file is fixed. Each step's history is in `git log`.
+> **V2 runs on Linux on x86-64** (v0.1.0-alpha.2 was the last build for Windows and macOS; `main.rs` refuses to build for anything else). [`DOCS.md`](DOCS.md) defines what V2 does and this file how it works: the rules the code keeps, the formats, the limits and where each part lives. Where the two disagree, DOCS.md wins and this file is fixed. Each step's history is in `git log`.
 
 ## Contents
 
@@ -696,7 +696,7 @@ Modes: a definition head, an `extern` body, a header. Calling conventions and at
 
 ### 16.4 `CType` and platform sizes
 
-`Void`, `Bool`, `Int{size, signed}`, `F32`, `F64`, `Str` (`const char*`), `OwnedStr`, `Ptr`, `Struct`; `CTy` is the whole C type. LP64; plain `char` unsigned on aarch64. Only `const char*` is text.
+`Void`, `Bool`, `Int{size, signed}`, `F32`, `F64`, `Str` (`const char*`), `OwnedStr`, `Ptr`, `Struct`; `CTy` is the whole C type. LP64; plain `char` signed (x86-64). Only `const char*` is text.
 
 ### 16.5 Argument conversion (V2 → C)
 

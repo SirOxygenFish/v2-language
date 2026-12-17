@@ -327,8 +327,7 @@ fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, I
         "py" => "a Python file next to a .v2 file is imported with @import { name } from py.NAME".to_string(),
         "js" | "mjs" | "cjs" => format!("a JavaScript file is imported with @import {{ name }} from js.\"{spec}\""),
         "ts" | "mts" | "cts" => format!("a TypeScript file is imported with @import {{ name }} from ts.\"{spec}\""),
-        // Lua is a bridged engine on Linux only until the platform step (5.8).
-        "lua" if cfg!(target_os = "linux") && !rel.contains("..") && Path::new(rel).is_relative() => {
+        "lua" if !rel.contains("..") && Path::new(rel).is_relative() => {
             let module = rel.trim_end_matches(".lua").replace(['/', '\\'], ".");
             format!("a Lua file is imported with @import {{ name }} from lua.{module}")
         }

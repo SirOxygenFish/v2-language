@@ -63,7 +63,7 @@ Linux/x86_64 | Linux/amd64) target=x86_64-unknown-linux-gnu ;;
 # V2 is Linux only since 0.1.0; v0.1.0-alpha.2's own install.sh still installs it on a Mac.
 Darwin/arm64 | Darwin/aarch64) fail "V2 runs on Linux only since 0.1.0. v0.1.0-alpha.2 was the last build for macOS; to install it: curl -fsSL https://raw.githubusercontent.com/$repo/v0.1.0-alpha.2/install.sh | sh" ;;
 Darwin/*) fail "V2 runs on Linux only since 0.1.0 (v0.1.0-alpha.2, the last build for macOS, had none for Intel Macs)" ;;
-*) fail "there is no prebuilt V2 for $os on $arch yet: $from_source" ;;
+*) fail "V2 runs on Linux on 64-bit Intel/AMD (x86_64) only; this is $os on $arch" ;;
 esac
 name="v2-$target.tar.gz"
 
@@ -237,10 +237,9 @@ else
     case "$(basename "${SHELL:-sh}")" in
     # Every zsh reads .zshenv: new terminals, `zsh -lc`, ssh commands.
     zsh) set -- "${ZDOTDIR:-$HOME}/.zshenv" ;;
-    # A new terminal reads .bashrc, a login shell .bash_profile or else .profile (macOS
-    # terminals are login shells).
+    # A new terminal reads .bashrc, a login shell .bash_profile or else .profile.
     bash)
-        if [ "$os" = Darwin ] || [ -f "$HOME/.bash_profile" ]; then
+        if [ -f "$HOME/.bash_profile" ]; then
             set -- "$HOME/.bashrc" "$HOME/.bash_profile"
         else
             set -- "$HOME/.bashrc" "$HOME/.profile"

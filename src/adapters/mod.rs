@@ -64,14 +64,14 @@ fn py_code() -> Option<std::ffi::OsString> {
     Some(dir.join(format!("py-{k}")).into_os_string())
 }
 
-/// `<run>/adapters/<file>`, created new (0600 on Unix) with `text` (14.1, 20.3). A session
+/// `<run>/adapters/<file>`, created new (0600) with `text` (14.1, 20.3). A session
 /// starts once per run, so each adapter is written once.
 pub fn materialize(file: &str, text: &str) -> Result<PathBuf, String> {
     let dir = crate::config::rundir::run_dir()?.join("adapters");
     let failed = |e: std::io::Error| {
         let lang = language(file);
         let why = crate::syntax::span::os_message(&e);
-        // ENOSPC (Linux, macOS) and ERROR_DISK_FULL / ERROR_HANDLE_DISK_FULL (Windows).
+        // ENOSPC.
         let full = e.raw_os_error() == Some(28);
         if full {
             let temp = dir.parent().and_then(|d| d.parent()).unwrap_or(&dir);

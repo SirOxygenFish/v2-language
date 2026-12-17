@@ -29,24 +29,18 @@ try {
     print(e.type + ": " + e.message)
     print(e.hint == mine)
 }
-// Round 22 review (4, 5): what each system's Python says. sys.stdlib_module_names is the same on
-// every system, so a module only another system's Python has (fcntl on Windows, winreg elsewhere)
-// is named as such; on Linux, tkinter is a package of its own (python3-tk on Debian and Ubuntu,
-// with sudo unless root); elsewhere, as in python.org's embeddable package, a full Python has it.
+// Round 22 review (4, 5): what this Python says. sys.stdlib_module_names is the same on every
+// system, so a module only Windows' Python has (winreg) is named as such; tkinter is a package of
+// its own (python3-tk on Debian and Ubuntu, with sudo unless root).
 @py {
     import os, sys
     M = sys.modules["__main__"]
-    platform, geteuid = sys.platform, getattr(os, "geteuid", None)
+    geteuid = os.geteuid
     try:
-        for system, uid in [("linux", 0), ("linux", 1000), ("darwin", 501), ("win32", None)]:
-            sys.platform = system
+        for uid in [0, 1000]:
             os.geteuid = lambda: uid
             for name in ["tkinter", "readline", "fcntl", "winreg"]:
-                print(system, uid, M.package_hint(name, []))
+                print("linux", uid, M.package_hint(name, []))
     finally:
-        sys.platform = platform
-        if geteuid is None:
-            del os.geteuid
-        else:
-            os.geteuid = geteuid
+        os.geteuid = geteuid
 }
