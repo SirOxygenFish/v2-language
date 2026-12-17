@@ -1285,13 +1285,14 @@ pub(crate) fn number_error<T>(message: &str, h: &crate::engines::handles::Handle
     Err(Flow::Error(Rc::new(err)))
 }
 
-/// `float(x)` (5.10): strings via `f64::from_str` after trimming (`nan`, `inf`, `infinity`).
+/// `float(x)` (5.10): strings via `f64::from_str` after trimming (`nan`, `inf`, `infinity`), the
+/// exponent read whole (`lexer::parse_float`).
 fn float(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     Ok(Value::Float(match &args[0] {
         Value::Float(x) => *x,
         Value::Int(n) => *n as f64,
         Value::Bool(b) => *b as i64 as f64,
-        Value::Str(s) => match s.trim().parse::<f64>() {
+        Value::Str(s) => match crate::syntax::lexer::parse_float(s.trim()) {
             Ok(x) => x,
             Err(_) => return Err(number_text(format!("invalid float: '{s}'"), s.trim(), false)),
         },

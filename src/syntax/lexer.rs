@@ -219,6 +219,58 @@ enum StrKind {
     Bytes,
 }
 
+/// `text` as a float, as `f64::from_str` reads it, also when its exponent is 655,360 or more and
+/// its digits offset it (`"1" + a million zeros + "e-1000000"` is 1.0): Rust's parser stops
+/// reading an exponent there, where C's strtod, which built programs use, reads it whole
+/// (INTERNALS 5.10). Such a number goes to it with the digits' place folded into the exponent.
+pub fn parse_float(text: &str) -> Result<f64, std::num::ParseFloatError> {
+    match folded(text) {
+        Some(short) => short.parse(),
+        None => text.parse(),
+    }
+}
+
+/// A decimal number whose exponent Rust's parser can't read whole, as `0.DIGITSeN` with a small
+/// N: its significant digits up to 800, then a 1 for any nonzero ones cut (Rust's parser keeps
+/// 768 and rounds by whether more were nonzero). `None` for anything else, which it reads right.
+fn folded(text: &str) -> Option<String> {
+    let (sign, rest) = match text.as_bytes().first() {
+        Some(b'+' | b'-') => text.split_at(1),
+        _ => ("", text),
+    };
+    let (mantissa, exponent) = rest.split_once(['e', 'E'])?;
+    let (negative, written) = match exponent.as_bytes().first() {
+        Some(b'-') => (true, &exponent[1..]),
+        Some(b'+') => (false, &exponent[1..]),
+        _ => (false, exponent),
+    };
+    let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = || int.bytes().chain(frac.bytes());
+    if written.is_empty() || !written.bytes().all(|b| b.is_ascii_digit()) || int.len() + frac.len() == 0 || !digits().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // Held at 2^40, far past any float's.
+    let e = written.bytes().fold(0i64, |e, b| (e * 10 + i64::from(b - b'0')).min(1 << 40));
+    if e < 655_360 {
+        return None;
+    }
+    let zeros = digits().take_while(|&b| b == b'0').count();
+    let count = int.len() + frac.len() - zeros;
+    // The value is 0.DIGITS times 10 to `point`.
+    let point = int.len() as i64 - zeros as i64 + if negative { -e } else { e };
+    if count == 0 || point < -400 {
+        return Some(format!("{sign}0"));
+    }
+    if point > 400 {
+        return Some(format!("{sign}inf"));
+    }
+    let mut kept: String = digits().skip(zeros).take(800).map(char::from).collect();
+    if digits().skip(zeros + 800).any(|b| b != b'0') {
+        kept.push('1');
+    }
+    Some(format!("{sign}0.{kept}e{point}"))
+}
+
 /// A name V2 can write bare: an identifier that is not a keyword (13.4).
 pub fn is_plain_name(s: &str) -> bool {
     let mut cs = s.chars();
@@ -826,7 +878,7 @@ impl<'a> Lexer<'a> {
         }
         let clean = text.replace('_', "");
         if is_float {
-            match clean.parse::<f64>() {
+            match parse_float(&clean) {
                 Ok(x) if x.is_finite() => {
                     self.push(Tok::Float(x), m);
                     Ok(())
@@ -1817,6 +1869,41 @@ fn decode_into_bytes(raw: &str, out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_float_with_a_long_exponent_reads_as_written_short() {
+        // 10.7: Rust's parser stops reading an exponent at 655,360; each number here, written with
+        // as many digits as its exponent offsets, is the same number written short.
+        let zeros = |n: usize| "0".repeat(n);
+        for n in [655_359, 655_360, 655_361, 1_000_000] {
+            assert_eq!(parse_float(&format!("1{}e-{n}", zeros(n))), Ok(1.0), "{n}");
+            assert_eq!(parse_float(&format!("-0.{}25e{}", zeros(n), n + 1)), Ok(-2.5), "{n}");
+            assert_eq!(parse_float(&format!("1{}E-{}", zeros(n), n - 2)), Ok(100.0), "{n}");
+        }
+        // Past the 800 digits kept, a nonzero digit still rounds: 1 + 2^-53 is halfway between
+        // 1.0 and the next float (half to even gives 1.0); a 1 far after it rounds up.
+        let half = "100000000000000011102230246251565404236316680908203125";
+        for (tail, want) in [("", "1.0"), ("1", "1.0000000000000002")] {
+            let digits = format!("{half}{}{tail}{}", zeros(900), zeros(700_000));
+            let e = digits.len() - 1;
+            let short = format!("1.{}{}{tail}", &half[1..], zeros(900));
+            assert_eq!(parse_float(&format!("{digits}e-{e}")), short.parse::<f64>(), "{tail:?}");
+            assert_eq!(format!("{:?}", parse_float(&format!("{digits}e-{e}")).unwrap()), want);
+        }
+        // Past any float, under the least one, zero digits, signs, and what isn't a number.
+        assert_eq!(parse_float(&format!("1e{}", 700_000)), Ok(f64::INFINITY));
+        assert_eq!(parse_float(&format!("-1e{}", 700_000)), Ok(f64::NEG_INFINITY));
+        assert_eq!(parse_float("1e-700000").map(|x| x.to_bits()), Ok(0));
+        assert_eq!(parse_float("-1e-700000").map(|x| x.to_bits()), Ok((-0.0f64).to_bits()));
+        assert_eq!(parse_float("0.000e99999999999999999999"), Ok(0.0));
+        assert_eq!(parse_float("+5e99999999999999999999"), Ok(f64::INFINITY));
+        for bad in ["e700000", ".e700000", "1e", "1e+", "1x5e700000", "1e70000x0", "--1e700000"] {
+            assert!(parse_float(bad).is_err(), "{bad}");
+        }
+        for plain in ["1.5", "inf", "-NaN", "2e10", ".5", "1."] {
+            assert_eq!(parse_float(plain).map(f64::to_bits), plain.parse::<f64>().map(f64::to_bits), "{plain}");
+        }
+    }
     use std::path::PathBuf;
 
     fn lex_str(src: &str) -> Result<Vec<Tok>, String> {

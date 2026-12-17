@@ -4907,6 +4907,27 @@ fn a_growing_strings_len_is_kept_as_it_grows() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_float_reads_its_whole_exponent() {
+    // 10.7: Rust's parser, which float() and the lexer used, stops reading an exponent at
+    // 655,360: "1" + a million zeros + "e-1000000" was inf in v2, and 1.0 built (strtod); such a
+    // literal was "out of range".
+    let home = TempHome::new();
+    let calls = "let zeros = \"0\"\nwhile len(zeros) < 1000000 {\n    zeros = zeros + zeros\n}\nzeros = zeros[0:1000000]\nprint(float(\"1\" + zeros + \"e-1000000\"), float(\"-0.\" + zeros + \"25e1000001\"), float(\" 1\" + zeros[0:655360] + \"e-655360\\n\"))\n";
+    let literal = format!("print(1{}e-700000)\n", "0".repeat(700_000));
+    for (name, src, want) in [("calls", calls.to_string(), "1.0 -2.5 1.0\n"), ("literal", literal, "1.0\n")] {
+        std::fs::write(home.0.join(format!("{name}.v2")), src).unwrap();
+        let mut ran = v2_command(&home.0);
+        ran.arg(format!("{name}.v2"));
+        let built = v2_command(&home.0).args(["build", &format!("{name}.v2")]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
+        for (kind, mut cmd) in [("run", ran), ("built", program_command(&home.0.join(name), &home.0))] {
+            let out = cmd.current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
+            assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned()), (Some(0), want.to_string()), "{name}, {kind}: {}{}", String::from_utf8_lossy(&built.stderr), String::from_utf8_lossy(&out.stderr));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_long_expression_runs_under_a_memory_limit() {
     // Phase 4 review: compiling a body recurses over its AST, and under ulimit -v 200 MB (a
     // 16 MiB interpreter stack) a 6,000-term sum overflowed the stack while compiling, where the
