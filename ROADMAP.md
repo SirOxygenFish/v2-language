@@ -8,10 +8,10 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 10, finishing V2: done 2026-12-16 |
-| **Next task** | What comes next: my call |
+| **Current phase** | Phase 10, finishing V2: done 2026-12-17 (10.7: Linux on x86-64 only) |
+| **Next task** | What comes next: my call ([Plans](#plans)) |
 | **Released** | v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
-| **Last update** | 2026-12-16 |
+| **Last update** | 2026-12-17 |
 
 ## What V2 is made of
 
@@ -31,8 +31,8 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
   - custom engines, `run` and `bridged` (17);
   - `extern` for native libraries (16);
   - `@export`/`@import`, handles and callbacks across all of them (11, 13).
-- **Linux only** (since 2026-12-07; the code since 10.3). v0.1.0-alpha.2 was the last build for
-  Windows and macOS.
+- **Linux on x86-64 only** (since 2026-12-07; the code since 10.3 and 10.7). v0.1.0-alpha.2 was
+  the last build for Windows and macOS.
 
 ## Rules
 
@@ -79,7 +79,7 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
   - `parallel(items, f)` on forked copies;
   - a native tier for hot number code, later removed in 10.2.
 
-## Phase 10: finish V2 (done 2026-12-16)
+## Phase 10: finish V2 (done 2026-12-17)
 
 Planned 2026-12-15: trim what doesn't pull its weight, fix the known bugs, cut the docs to what
 helps, then a release. The plan: three ways to run a program (interpreted, JIT, compiled) and
@@ -121,6 +121,16 @@ Linux only.
         at the fork, with the stop signals held, as v2 does under the watchdog's lock.
   - [x] v0.2.0 published 2026-12-16: the tag is on `7976df1` (CI green), its files were built
         from that commit by release.yml, and its notes have a "Removed" section.
+- [x] **10.7** Only what works now, on Linux on x86-64 (my call, 2026-12-17: plans stay out of
+      the code and DOCS until they are built):
+  - `v2 build --ape` removed: it promised macOS, Windows, the BSDs and ARM, and never ran there;
+  - code that runs only off Linux or x86-64: the adapters' Windows branches, the JIT's fallbacks,
+    ARM's `char` rule, run-engine rows only other systems used, a Windows long-path stub;
+    `main.rs` refuses to build for other targets;
+  - `len()` of a string `+=` grows is the count it keeps, in v2 and built programs (800,000
+    appends: 10.3 s to 69 ms; with "é", 255 s to 81 ms);
+  - `float()` and float literals read an exponent of 655,360 or more whole (`float("1" + a
+    million zeros + "e-1000000")` was `inf` in `v2`, `1.0` built).
 
 ## Speed
 
@@ -161,8 +171,18 @@ Since 10.2:
   - Node is faster on calls, dicts, strings and text;
   - built `fib` is 3 times C's time;
   - 7.4's goal of 1.3x on method-heavy code wasn't met (the runtime's own work).
-- **`len(s)` counts a string's characters each time** (UTF-8), so a loop that tests the length of a
-  growing string is quadratic: 400,000 characters in 0.48 s, twice as many in four times that.
-- **Rust's float parser caps a written exponent near ±65,536**: `float("1" + a million zeros +
-  "e-1000000")` is `inf` in `v2` and `1.0` built. Only digits that long show it.
-- **Undecided:** self-hosting and an APE of V2 itself; folding the walker into the VM.
+- **Undecided:** folding the walker into the VM.
+
+## Plans
+
+Talked over on 2026-12-17. None of this is in the code or DOCS; each starts with a prototype in
+`proto/` and a design I approve.
+
+- **V2 compiles languages that only have an interpreter:** plug a language's interpreter into V2
+  and `v2 build` turns its programs into machine code by specializing the interpreter to them
+  (the first Futamura projection, as PyPy, Truffle and weval do). First for interpreters written
+  in V2.
+- **One compiled program for every system,** other languages inside it (Cosmopolitan's APE was
+  the 8.4 try, removed in 10.7).
+- **Self-hosting:** V2 written in V2.
+- **ARM, and systems other than Linux.**
