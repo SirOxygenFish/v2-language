@@ -21,7 +21,7 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
   - interpreted: a tree walker plus a bytecode VM for functions and loops (INTERNALS 5.12);
   - JIT: copy-and-patch machine code for the VM's code on x86-64 (5.13);
   - compiled: `v2 build` turns a script without blocks into C linked with its own C runtime,
-    `v2rt` (ch. 23), and `--ape` makes one file for several systems with Cosmopolitan.
+    `v2rt` (ch. 23).
   - From its second run, `v2 app.v2` runs a block-free script that took 50 ms or more as its
     built program (23.5).
 - **How other languages get in:**
@@ -70,8 +70,8 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 - **Phase 6, finishing and optimizing on Linux:** Linux only; Zig and Go blocks; interpreter
   speed, cross-language calls and startup. v0.1.0 published 2026-12-08.
 - **Phase 7, machine code:** copy-and-patch stencils for every op, and cheaper compiled calls.
-- **Phase 8, `v2 build`:** a plain V2 program as one native file, or with `--ape` as an Actually
-  Portable Executable.
+- **Phase 8, `v2 build`:** a plain V2 program as one native file (and `--ape`, an Actually Portable
+  Executable, removed in 10.7).
 - **Phase 9, speed** (2026-12-09):
   - JSON straight between values and text;
   - typed C for number code in built programs;
@@ -91,7 +91,7 @@ Linux only.
       than the VM on number code. Hot number code in scripts with blocks, and in first runs, is
       now machine code (fib 9.5 ms with the native tier, about 100 ms now; Python 163).
 - [x] **10.3** Windows and macOS code removed from `src`, with the PowerShell installer and the
-      tests that ran only there: 7,255 lines out. `--ape` stays.
+      tests that ran only there: 7,255 lines out. `--ape` stayed until 10.7.
 - [x] **10.4** Bugs, each with a test that fails without its fix:
   - a relative HOME broke `v2 build`;
   - a built program on the main thread's stack crashed (SIGSEGV) on deep recursion under a tight

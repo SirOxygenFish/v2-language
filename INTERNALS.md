@@ -997,7 +997,7 @@ IDs are in the tests' comments or names (not R28, R68, R69).
 
 ## 23. Built programs (`v2 build`)
 
-The script and its V2 imports compiled to C and built with the C runtime `v2rt` into one executable (`--ape`: an APE by `cosmocc`). It does what `v2 FILE` does; 23.4 compares them.
+The script and its V2 imports compiled to C and built with the C runtime `v2rt` into one executable. It does what `v2 FILE` does; 23.4 compares them.
 
 ### 23.1 What builds
 
@@ -1013,7 +1013,7 @@ C11, libc only, `src/build/v2rt/`, message for message with the Rust runtime (`g
 
 ### 23.4 Conformance
 
-`V2_TEST_BUILD=1` runs each block-free test built (others skip); `=ape` builds with `--ape` and runs it through `/bin/sh`. CI runs both builds and `V2_TEST_BUILT_RUN=now`.
+`V2_TEST_BUILD=1` runs each block-free test built (others skip). CI runs it and `V2_TEST_BUILT_RUN=now`.
 
 ### 23.5 Scripts run as their programs
 

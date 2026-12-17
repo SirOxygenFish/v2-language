@@ -12,9 +12,8 @@ language, `@py`, `@js`, `@ts` and `@lua` blocks, C, C++, Rust, Zig and Go blocks
 `@rust`, `@zig`, `@go`), `@export`/`@import` across all of them, Python and npm packages, handles,
 callbacks, errors across languages, the run engines (`@ruby`, `@java`, `@cs`), custom engines,
 `extern` for native libraries, and `v2 build`, which compiles a plain V2 program (no blocks) into
-one executable, or with `--ape` into one file for Linux, macOS, Windows and the BSDs (DOCS 15.1;
-not in a release yet), scripts without blocks run as their built programs from the second run,
-and `parallel` (both not in a release yet).
+one executable (DOCS 15.1), scripts without blocks run as their built programs from the second
+run, and `parallel`.
 
 ## Running
 
@@ -24,11 +23,9 @@ and `parallel` (both not in a release yet).
 - Exit codes: 0 ok; 1 uncaught error or SyntaxError; 2 usage or `v2.toml` error; 3 a needed engine
   missing; 130 interrupted; 141 the output's reader went away; 101 a bug in V2.
 - `v2 build file.v2` compiles a plain V2 script (no blocks, `extern`, `define_engine` or
-  `engine_available`) and the V2 files it imports into one program next to it (`file`; `--ape`
-  writes `file.com`, which needs `cosmocc` on PATH): same output, errors and exit codes as
-  `v2 file.v2`, faster, with no V2 installed. Needs a C compiler.
-- No flags besides `--version`, `--help` and `v2 build`'s `--ape`; no REPL; scripts aren't read
-  from standard input.
+  `engine_available`) and the V2 files it imports into one program next to it (`file`): same
+  output, errors and exit codes as `v2 file.v2`, faster, with no V2 installed. Needs a C compiler.
+- No flags besides `--version` and `--help`; no REPL; scripts aren't read from standard input.
 - Speed: a script without blocks (what `v2 build` can build) runs as a compiled program from its
   second run: after a run of 50 ms or more, V2 builds it in the background with cc/gcc/clang and
   caches it in ~/.v2/cache/run; `v2 file.v2` then runs that program until a file changes (same

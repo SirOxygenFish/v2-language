@@ -839,9 +839,7 @@ int v2_str_of(V *v, int site, V *out) {
     return 0;
 }
 
-/* The OS's text for errno `e` as V2 prints it: glibc's (Rust's io::Error), whichever C library
- * built the program (Cosmopolitan's differ: "Arg list too long"). */
+/* The OS's text for errno `e`, as V2 (Rust's io::Error) prints it. */
 const char *v2_strerror(int e) {
-#include "errnos.h"
     return strerror(e);
 }

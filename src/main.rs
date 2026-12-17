@@ -221,8 +221,8 @@ fn run(command: Command) -> i32 {
             Ok(_) => doctor::check(&file),
             Err(code) => code,
         },
-        Command::Build { file, ape } => match load_config(&folder_of(&file)) {
-            Ok(cfg) => build::program::build(&file, ape, std::rc::Rc::new(cfg)),
+        Command::Build { file } => match load_config(&folder_of(&file)) {
+            Ok(cfg) => build::program::build(&file, std::rc::Rc::new(cfg)),
             Err(code) => code,
         },
         Command::Doctor => {

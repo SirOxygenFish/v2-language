@@ -1,10 +1,6 @@
 /* Output, the run itself and the builtins (INTERNALS 5.10, 6.5). */
 #include "v2rt.h"
 
-#ifdef __COSMOPOLITAN__
-#include <cosmo.h>
-#endif
-
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -1164,19 +1160,7 @@ int v2b_to_v2(V *a, int site, V *out) {
 Str *v2_script_dir_of(int site) {
     if (!exe_dir) {
         char path[4096];
-#ifdef __COSMOPOLITAN__
-        /* An APE may run through Cosmopolitan's loader, which /proc/self/exe would name. */
-        ssize_t n = -1;
-        const char *exe = GetProgramExecutableName();
-        char *real = exe ? realpath(exe, NULL) : NULL;
-        if (real && strlen(real) < sizeof path) {
-            n = (ssize_t)strlen(real);
-            memcpy(path, real, (size_t)n);
-        }
-        free(real);
-#else
         ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
-#endif
         if (n <= 0) {
             const char *p = g_argv[0];
             n = (ssize_t)strlen(p);

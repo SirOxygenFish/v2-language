@@ -1,5 +1,5 @@
 /* v2rt: the runtime of a built V2 program (INTERNALS ch. 23). The generated C includes this
- * file; the runtime's own files are compiled with it. C11 and libc only, so cosmocc builds it.
+ * file; the runtime's own files are compiled with it. C11 and libc only.
  *
  * Conventions:
  * - A value is a `V`: a tag and a payload. Strings, bytes, lists, dicts, functions, errors (and

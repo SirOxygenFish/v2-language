@@ -140,23 +140,15 @@ static void shell_word(Buf *b, const char *s, size_t n) {
 
 /* -- the OS, as Rust's std::fs calls it --------------------------------------------------------- */
 
-/* A NUL-terminated copy of p, or NUL_ERR when p holds a NUL (Rust refuses such a path). */
-/* p as the OS is given it: a NUL-terminated copy. Cosmopolitan (--ape) reads `/zip` and
- * `/zip/…` as the program's own embedded zip, so there they are written `/./zip…`, the file
- * system's. */
+/* p as the OS is given it: a NUL-terminated copy. */
 char *v2_os_path(const char *p, size_t n) {
-#ifdef __COSMOPOLITAN__
-    int zip = n >= 4 && !memcmp(p, "/zip", 4) && (n == 4 || p[4] == '/');
-#else
-    int zip = 0;
-#endif
-    char *z = v2_alloc(n + 3);
-    if (zip) memcpy(z, "/.", 2);
-    memcpy(z + (zip ? 2 : 0), p, n);
-    z[n + (zip ? 2 : 0)] = 0;
+    char *z = v2_alloc(n + 1);
+    memcpy(z, p, n);
+    z[n] = 0;
     return z;
 }
 
+/* A NUL-terminated copy of p, or NUL_ERR when p holds a NUL (Rust refuses such a path). */
 static int zpath(const char *p, size_t n, char **z) {
     if (memchr(p, 0, n)) return NUL_ERR;
     *z = v2_os_path(p, n);

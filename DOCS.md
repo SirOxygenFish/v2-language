@@ -2575,10 +2575,10 @@ temp directory, and caches live in `~/.v2/`.
 | `v2 check file.v2`             | parse and check the script and every file it `import`s, without running or writing anything; prints the errors, a name used but never declared (a typo) included, which a run reports only when it gets there (a file with a syntax error shows only that one: fix it and check again) |
 | `v2 doctor`                    | show every engine: found or not, command, version, and where the setting came from |
 | `v2 cache clean`               | delete V2's caches (compiled blocks, scripts' programs, Python's compiled adapter, toolchain probe results) |
-| `v2 build [--ape] file.v2`     | compile the script and the V2 files it imports into one program ([15.1](#151-building-a-program)) |
+| `v2 build file.v2`             | compile the script and the V2 files it imports into one program ([15.1](#151-building-a-program)) |
 | `v2 --version`, `v2 --help`    | (`-h` is `--help` too)                                               |
 
-There are no other flags (`--ape` is `v2 build`'s), and V2 doesn't read a script from standard
+There are no other flags, and V2 doesn't read a script from standard
 input. A first word that is exactly `check`, `doctor`, `cache` or `build` is a command; to run a
 script with such a name, write it as a path: `v2 ./doctor`. A script that isn't there, or a folder given as one, is a usage error whose
 message says what to do next: the folder V2 looked in, and the file you probably meant
@@ -2617,19 +2617,7 @@ Hello from V2!
 ```
 
 It needs a C compiler: the one compiled blocks use (`cc`, else `gcc` or `clang`, or the command in
-`[engines.c]` in v2.toml, [11.1](#11-compiled-blocks)). `v2 build --ape app.v2` writes `app.com`
-instead, an Actually Portable Executable: one file that runs on Linux, macOS, Windows and the BSDs,
-on 64-bit Intel/AMD and ARM. It needs Cosmopolitan's `cosmocc` on PATH
-([cosmo.zip](https://cosmo.zip)). I test it on Linux only. A shell runs it (`./app.com`); a
-program that starts it without a shell, as Python's `subprocess` does, gets "Exec format error",
-and needs `sh ./app.com` instead, or the file made a plain program of this system once with
-`./app.com --assimilate` (so that word can't be its first argument). The first run puts
-Cosmopolitan's small loader in `~/.ape-1.10`. Its math comes from Cosmopolitan's C library: a float
-`**` can differ from `v2 app.v2`'s in its last digit, rarely (`10.0 ** 126.0` is
-`1.0000000000000001e126`). Cosmopolitan also decides three small things: `exec` of a file this
-system can't run (a broken or foreign binary) gives code 127 and its `ape error: …` instead of a
-shell's 126, `~name` in a path counts as a user only for the users in `/etc/passwd`, and
-`getenv("_")` is `null`.
+`[engines.c]` in v2.toml, [11.1](#11-compiled-blocks)). The program runs on Linux, like V2.
 
 A built program is plain V2. What needs another language's runtime can't be built: blocks of any
 engine, compiled ones included, `@import` and `@export`, `extern`, `define_engine` and
@@ -2647,7 +2635,7 @@ the first time, when V2 compiles its runtime for your C compiler (kept in `~/.v2
 then a fraction of a second for a small script and a few seconds for 8,000 lines (the C is
 compiled in pieces, one per core: 3 to 5 seconds on my 16 cores). `v2 build` itself exits 0 when it built the program, 1 for a
 syntax error or something it can't build, 2 for a usage or configuration error, 3 when it finds no
-C compiler (or no `cosmocc` for `--ape`), and 101 when the C compiler refuses the code V2 made from
+C compiler, and 101 when the C compiler refuses the code V2 made from
 your program: that is a bug in V2 (the compiler's messages are shown), so please report it. A C
 compiler that runs out of memory on a very big script is no bug (exit 1): split the script into
 files.

@@ -336,9 +336,7 @@ fn run_test(path: &Path, engines: &Engines) -> Outcome {
     });
     if let Some(out) = &built {
         let mut cmd = v2_command(&home.0);
-        // `V2_TEST_BUILD=ape`: built with --ape, an Actually Portable Executable (8.4).
-        let ape = std::env::var_os("V2_TEST_BUILD").is_some_and(|v| v == "ape");
-        cmd.arg("build").args(ape.then_some("--ape")).arg(&name).env("V2_TEST_BUILD_OUT", out).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.arg("build").arg(&name).env("V2_TEST_BUILD_OUT", out).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => return Outcome::Fail(format!("cannot start v2 build: {e}")),
@@ -355,19 +353,13 @@ fn run_test(path: &Path, engines: &Engines) -> Outcome {
             }
             // V2's own problems with the program (a SyntaxError, a bad v2.toml) are the build's
             // to report, as a run reports them; the build's own failures fail the test.
-            if stderr.contains("internal error") || stderr.contains("doesn't build") || stderr.contains("v2 build needs") || stderr.contains("v2 build --ape needs") {
+            if stderr.contains("internal error") || stderr.contains("doesn't build") || stderr.contains("v2 build needs") {
                 return Outcome::Fail(format!("v2 build failed ({:?}):\n{stderr}", output.status.code()));
             }
             return judge(&header, expected_out, output);
         }
     }
     let mut cmd = match &built {
-        // An APE starts as a shell starts it: execve alone refuses it (DOCS 15.1).
-        Some(out) if std::env::var_os("V2_TEST_BUILD").is_some_and(|v| v == "ape") => {
-            let mut cmd = program_command(Path::new("/bin/sh"), &home.0);
-            cmd.arg(out);
-            cmd
-        }
         Some(out) => program_command(out, &home.0),
         None => {
             let mut cmd = v2_command(&home.0);
@@ -8917,25 +8909,15 @@ fn built_programs_take_closed_and_stalled_streams() {
     assert_eq!(text.matches("line 0\n").count(), 1, "{} bytes", got.len());
 }
 
-/// `name`.v2 in `home` built, each kind as the words that run it: the native program, and with
-/// Cosmopolitan's cosmocc on PATH the APE too (8.4), run by a shell; then the run itself (`v2
-/// name.v2`), to compare with.
+/// `name`.v2 in `home` built, each kind as the words that run it: the built program, then the
+/// run itself (`v2 name.v2`), to compare with.
 #[cfg(target_os = "linux")]
 fn built_kinds(home: &TempHome, name: &str) -> Vec<(&'static str, Vec<String>)> {
-    let build = |ape: bool| {
-        let mut cmd = v2_command(&home.0);
-        cmd.arg("build").args(ape.then_some("--ape")).arg(format!("{name}.v2")).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(300)).unwrap();
-        assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
-    };
-    build(false);
-    let mut kinds = vec![("native", vec![home.0.join(name).to_string_lossy().into_owned()])];
-    if std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| d.join("cosmocc").is_file()) {
-        build(true);
-        kinds.push(("ape", vec!["/bin/sh".to_string(), format!("./{name}.com")]));
-    }
-    kinds.push(("run", vec![BIN.to_string(), format!("{name}.v2")]));
-    kinds
+    let mut cmd = v2_command(&home.0);
+    cmd.arg("build").arg(format!("{name}.v2")).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(300)).unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    vec![("native", vec![home.0.join(name).to_string_lossy().into_owned()]), ("run", vec![BIN.to_string(), format!("{name}.v2")])]
 }
 
 /// Ctrl+C during `parallel` (DOCS 3.11, INTERNALS 5.15) ends the run as it ends one without it
@@ -9126,8 +9108,7 @@ fn built_programs_give_exec_the_runs_environment() {
         let mut cmd = Command::new("env");
         cmd.args(["-i", "ZZ=1", &home_var, "AA=2", "PATH=/usr/bin:/bin", "MM=3"]).args(&argv).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
-        // What a shell adds for the APE it starts.
-        let lines: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().filter(|l| !["_=", "PWD=", "OLDPWD=", "SHLVL="].iter().any(|p| l.starts_with(p))).map(str::to_string).collect();
+        let lines: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).collect();
         outs.push((kind, o.status.code(), lines, String::from_utf8_lossy(&o.stderr).into_owned()));
     }
     let want = ["AA=2".to_string(), home_var.clone(), "MM=3".into(), "PATH=/usr/bin:/bin".into(), "PYTHONIOENCODING=utf-8".into(), "ZZ=1".into()];
@@ -9164,54 +9145,33 @@ fn build_writes_next_to_the_name_given() {
     assert!(err.contains("v2: the C compiler ran out of memory on the generated code (1 MB of C): split the script into smaller files"), "{err}");
 }
 
-/// `v2 build --ape` (8.4, DOCS 15.1): with Cosmopolitan's cosmocc on PATH, one file, `app.com`
-/// (`tool.com` for a script named `tool`), that a shell runs and that does what the native build
-/// does, the OS's error texts glibc's (Cosmopolitan has its own: "Arg list too long") and
-/// `script_dir()` the program's folder, not its loader's. Without cosmocc, what to install (exit
-/// 3), which is what CI checks.
+/// A built program prints what the run prints, where 8.4 checked it: floats in JSON,
+/// `script_dir()` (the program's folder), the OS's text for an argument list too long, and a
+/// missing folder.
 #[cfg(target_os = "linux")]
 #[test]
-fn build_ape_makes_one_portable_file() {
-    let src = "print(json_stringify([0.1, 1e21, -0.0]), script_dir() == args()[0])\ntry { exec([\"echo\", \"x\" * 300000]) } catch (e) { print(e.message) }\ntry { read_file(\"nope/x\") } catch (e) { print(e.message) }\nprint(exists(\"/zip\"), exists(\"/zip/\"))\n";
-    let cosmocc = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|d| d.join("cosmocc")).find(|p| p.is_file());
-    let Some(cosmocc) = cosmocc else {
-        let (code, _, err, _home) = run_with_files_env(&[("app.v2", src)], &["build", "--ape", "app.v2"], &[("PATH", "/usr/bin:/bin")]);
-        assert_eq!((code, err.as_str()), (Some(3), "v2: v2 build --ape needs Cosmopolitan's cosmocc on PATH: unzip https://cosmo.zip/pub/cosmocc/cosmocc.zip and put its bin folder on PATH\n"));
-        return;
-    };
+fn a_built_program_prints_the_runs_texts() {
+    let src = "print(json_stringify([0.1, 1e21, -0.0]), script_dir() == args()[0])\ntry { exec([\"echo\", \"x\" * 300000]) } catch (e) { print(e.message) }\ntry { read_file(\"nope/x\") } catch (e) { print(e.message) }\n";
     let home = TempHome::new();
-    // In a folder of its own: Cosmopolitan's loader goes to $HOME/.ape-*, whose folder
-    // /proc/self/exe would name.
     let dir = home.0.join("sub");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("app.v2"), src).unwrap();
-    std::fs::write(dir.join("tool"), "print(1)\n").unwrap();
-    let path = std::env::join_paths(std::iter::once(cosmocc.parent().unwrap().to_path_buf()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
-    let build = |args: &[&str]| {
-        let mut cmd = v2_command(&home.0);
-        cmd.args(args).env("PATH", &path).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let folder = dir.to_string_lossy().into_owned();
+    let run = |mut cmd: Command| {
+        cmd.current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(300)).unwrap();
         (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
     };
-    assert_eq!(build(&["build", "--ape", "app.v2"]).1, "built app.com (1 file)\n");
-    assert_eq!(build(&["build", "app.v2"]).1, "built app (1 file)\n");
-    assert_eq!(build(&["build", "--ape", "tool"]).1, "built tool.com (1 file)\n");
-    let ape = std::fs::read(dir.join("app.com")).unwrap();
-    assert!(ape.starts_with(b"MZqFpD"), "not an APE");
-    let run = |program: &str, first: &str| {
-        let mut cmd = program_command(Path::new(program), &home.0);
-        cmd.arg(first).arg(dir.to_string_lossy().as_ref()).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
-        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
-    };
-    // A shell runs it, as `./app.com` from one does; the native program takes the folder alone.
-    let ape = run("/bin/sh", "./app.com");
-    let mut native = program_command(&dir.join("app"), &home.0);
-    native.arg(dir.to_string_lossy().as_ref()).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let o = wait_with_timeout(native.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
-    let native = (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned());
-    assert_eq!(ape.1, "[0.1,1e+21,-0.0] true\nexec: cannot start 'echo': Argument list too long\ncannot read 'nope/x': there is no folder 'nope'\nfalse false\n", "{ape:?}");
-    assert_eq!(ape, native);
+    let mut build = v2_command(&home.0);
+    build.args(["build", "app.v2"]);
+    assert_eq!(run(build).1, "built app (1 file)\n");
+    let mut built = program_command(&dir.join("app"), &home.0);
+    built.arg(&folder);
+    let built = run(built);
+    let mut ran = v2_command(&home.0);
+    ran.args(["app.v2", &folder]);
+    assert_eq!(built.1, "[0.1,1e+21,-0.0] true\nexec: cannot start 'echo': Argument list too long\ncannot read 'nope/x': there is no folder 'nope'\n", "{built:?}");
+    assert_eq!(built, run(ran));
 }
 
 /// A runtime the C compiler refuses leaves no temp folder in the cache (23.3; a killed build's
@@ -9279,11 +9239,12 @@ fn build_refuses_what_needs_another_language() {
 
 #[test]
 fn build_usage_errors() {
-    // 19.5: one FILE, `--ape` before or after it.
+    // 19.5: one FILE, and no flags (`--ape` was removed after 0.2.0).
     for (args, want) in [
         (&["build"][..], "`v2 build` needs a FILE"),
         (&["build", "a.v2", "b.v2"][..], "unexpected argument `b.v2` after `v2 build FILE`: it builds one script"),
-        (&["build", "--ape"][..], "`v2 build` needs a FILE"),
+        (&["build", "--ape", "a.v2"][..], "unknown flag `--ape` after `v2 build`"),
+        (&["build", "a.v2", "-O"][..], "unknown flag `-O` after `v2 build`"),
     ] {
         let (code, _, err, _) = run_with_files(&[], args);
         assert_eq!(code, Some(2), "{args:?}");

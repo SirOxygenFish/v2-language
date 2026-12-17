@@ -570,10 +570,8 @@ static void listen_copies(Copy *cs, int n, uint64_t *board, Said *said, size_t n
 }
 
 static int64_t cores(void) {
-#ifndef __COSMOPOLITAN__
     cpu_set_t set;
     if (sched_getaffinity(0, sizeof set, &set) == 0) return CPU_COUNT(&set);
-#endif
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     return n > 0 ? n : 1;
 }

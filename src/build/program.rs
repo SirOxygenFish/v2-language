@@ -35,7 +35,6 @@ const RUNTIME: &[(&str, &str)] = &[
     ("methods.c", include_str!("v2rt/methods.c")),
     ("gc.c", include_str!("v2rt/gc.c")),
     ("unicode_tables.h", include_str!("v2rt/unicode_tables.h")),
-    ("errnos.h", include_str!("v2rt/errnos.h")),
     ("unicode.c", include_str!("v2rt/unicode.c")),
     ("io.c", include_str!("v2rt/io.c")),
     ("json.c", include_str!("v2rt/json.c")),
@@ -56,18 +55,18 @@ const SPLIT: usize = 256 << 10;
 /// The builtins a built program doesn't have (23.1).
 const ENGINE_BUILTINS: [&str; 2] = ["define_engine", "engine_available"];
 
-/// `v2 build [--ape] FILE`: the exit code (19.5).
-pub fn build(path: &str, ape: bool, cfg: Rc<crate::config::Config>) -> i32 {
+/// `v2 build FILE`: the exit code (19.5).
+pub fn build(path: &str, cfg: Rc<crate::config::Config>) -> i32 {
     // A build a run started (23.5): its lock goes, and a failure is marked, however it ends.
     let for_run = super::runs::for_run();
-    let code = build_to(path, ape, cfg, for_run.as_deref());
+    let code = build_to(path, cfg, for_run.as_deref());
     if let Some(exe) = &for_run {
         super::runs::finished(exe, code);
     }
     code
 }
 
-fn build_to(path: &str, ape: bool, cfg: Rc<crate::config::Config>, for_run: Option<&Path>) -> i32 {
+fn build_to(path: &str, cfg: Rc<crate::config::Config>, for_run: Option<&Path>) -> i32 {
     if let Some(msg) = crate::cli::entry_error(path, &[], "v2 build") {
         stderrln!("v2: {msg}");
         return 2;
@@ -140,7 +139,7 @@ fn build_to(path: &str, ape: bool, cfg: Rc<crate::config::Config>, for_run: Opti
     let c = gen.program(file, &program);
     let nfiles = gen.files.len();
     // Next to the script as it was named (a link's own folder, not its target's: DOCS 15.1).
-    let mut out = output_path(Path::new(path), ape);
+    let mut out = output_path(Path::new(path));
     // Debug builds: where the test harness wants the program (`V2_TEST_BUILD`, 22.2).
     if cfg!(debug_assertions) {
         if let Some(p) = std::env::var_os("V2_TEST_BUILD_OUT") {
@@ -148,9 +147,9 @@ fn build_to(path: &str, ape: bool, cfg: Rc<crate::config::Config>, for_run: Opti
         }
     }
     if let Some(exe) = for_run {
-        return if compile(&c, exe, cfg, ape).is_ok() { 0 } else { 1 };
+        return if compile(&c, exe, cfg).is_ok() { 0 } else { 1 };
     }
-    match compile(&c, &out, cfg, ape) {
+    match compile(&c, &out, cfg) {
         Ok(()) => {
             let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             stdoutln!("built {name} ({nfiles} file{})", if nfiles == 1 { "" } else { "s" });
@@ -180,15 +179,13 @@ fn build_to(path: &str, ape: bool, cfg: Rc<crate::config::Config>, for_run: Opti
 }
 
 /// `app.v2` → `app` next to it; a name without `.v2` gets `.bin` added, so the script stays.
-/// With `--ape`, `app.com` (`tool.com` for `tool`).
-fn output_path(source: &Path, ape: bool) -> PathBuf {
+fn output_path(source: &Path) -> PathBuf {
     let name = source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let stem = match name.len().checked_sub(3) {
         Some(k) if name.is_char_boundary(k) && name[k..].eq_ignore_ascii_case(".v2") && k > 0 => name[..k].to_string(),
-        _ if ape => name,
         _ => format!("{name}.bin"),
     };
-    source.with_file_name(if ape { format!("{stem}.com") } else { stem })
+    source.with_file_name(stem)
 }
 
 enum Failure {
@@ -200,24 +197,12 @@ enum Failure {
 /// The generated C and the runtime, compiled: the runtime's objects once per compiler and
 /// runtime text (cached in `~/.v2/cache/build/rt-<key>`), then the program, into `out` through a
 /// temp name and a rename.
-fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config>, ape: bool) -> Result<(), Failure> {
-    // `--ape`: Cosmopolitan's cosmocc, which builds for x86-64 and ARM64 at once (15.1, 19.5).
-    let cc: Vec<OsString> = if ape {
-        match crate::engines::resolve::first_program("cosmocc", &crate::engines::resolve::Lookup::from_env()) {
-            Some(p) => vec![p.into_os_string()],
-            None => {
-                return Err(Failure::NoCompiler(
-                    "v2 build --ape needs Cosmopolitan's cosmocc on PATH: unzip https://cosmo.zip/pub/cosmocc/cosmocc.zip and put its bin folder on PATH".into(),
-                ))
-            }
-        }
-    } else {
-        let reg = crate::engines::registry::Registry::real(cfg, crate::engines::resolve::CacheMode::ReadWrite);
-        match reg.resolve_tag("c") {
-            Ok(e) => e.argv.clone(),
-            Err(crate::runtime::error::Flow::Error(e)) => return Err(Failure::NoCompiler(format!("v2 build needs a C compiler: {}", e.message))),
-            Err(_) => return Err(Failure::NoCompiler("v2 build needs a C compiler".into())),
-        }
+fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config>) -> Result<(), Failure> {
+    let reg = crate::engines::registry::Registry::real(cfg, crate::engines::resolve::CacheMode::ReadWrite);
+    let cc: Vec<OsString> = match reg.resolve_tag("c") {
+        Ok(e) => e.argv.clone(),
+        Err(crate::runtime::error::Flow::Error(e)) => return Err(Failure::NoCompiler(format!("v2 build needs a C compiler: {}", e.message))),
+        Err(_) => return Err(Failure::NoCompiler("v2 build needs a C compiler".into())),
     };
     // Debug builds of v2 make programs that take its test switches (V2_TEST_MAX_READ).
     let flags: &[&str] = if cfg!(debug_assertions) { &["-O2", "-std=gnu11", "-w", "-DV2_DEBUG"] } else { &["-O2", "-std=gnu11", "-w"] };

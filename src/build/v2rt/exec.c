@@ -8,15 +8,8 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
-#include <dirent.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
-#ifdef __COSMOPOLITAN__
-#include <cosmo.h>
-#define ON_LINUX IsLinux()
-#else
-#define ON_LINUX 1
-#endif
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -43,7 +36,7 @@ static size_t read_cap(void) {
 
 char *v2_os_path(const char *p, size_t n);
 
-/* stat and access of a path as the OS is given it (v2_os_path: Cosmopolitan's `/zip`). */
+/* stat and access of a path as the OS is given it (v2_os_path). */
 static int os_stat(const char *p, struct stat *st) {
     char *z = v2_os_path(p, strlen(p));
     int r = stat(z, st);
@@ -255,54 +248,6 @@ static int is_space(uint32_t c) {
 
 /* Every process of the session `sid` killed: one that only left the group is still in it. With
  * raw calls only, as the stop path runs it in a signal handler. */
-#ifdef __COSMOPOLITAN__
-/* Cosmopolitan (--ape): no raw getdents, so /proc is read with readdir, only where it is Linux's,
- * and never in a signal handler: the stop path asks the sweeper thread (`v2_kill_session`). */
-static void kill_session_proc(pid_t sid);
-static int sweep_pipe[2] = {-1, -1};
-static volatile sig_atomic_t sweep_done;
-static volatile pid_t sweep_sid;
-
-static void *sweeper(void *arg) {
-    (void)arg;
-    for (;;) {
-        char c;
-        ssize_t n = read(sweep_pipe[0], &c, 1);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return NULL;
-        kill_session_proc(sweep_sid);
-        sweep_done = 1;
-    }
-}
-
-/* From the stop handler: the sweeper kills the session's processes that left the group; at most
- * 300 ms are given to it (it may wait on a lock the stopped thread holds). */
-void v2_kill_session(pid_t sid) {
-    if (sweep_pipe[1] < 0) return;
-    sweep_sid = sid;
-    sweep_done = 0;
-    char c = 1;
-    if (write(sweep_pipe[1], &c, 1) != 1) return;
-    for (int i = 0; i < 30 && !sweep_done; i++) {
-        struct timespec ts = {0, 10 * 1000 * 1000};
-        nanosleep(&ts, NULL);
-    }
-}
-
-static void kill_session_proc(pid_t sid) {
-    if (!IsLinux()) return;
-    DIR *d = opendir("/proc");
-    if (!d) return;
-    struct dirent *e;
-    while ((e = readdir(d))) {
-        char *end;
-        long p = strtol(e->d_name, &end, 10);
-        if (*end || p <= 0) continue;
-        if (getsid((pid_t)p) == sid) kill((pid_t)p, SIGKILL);
-    }
-    closedir(d);
-}
-#else
 void v2_kill_session(pid_t sid) {
     int fd = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return;
@@ -331,12 +276,10 @@ void v2_kill_session(pid_t sid) {
     close(fd);
 }
 
-static void kill_session_proc(pid_t sid) { v2_kill_session(sid); }
-#endif
 
 static void kill_tree(pid_t pid) {
     if (kill(-pid, SIGKILL) == -1 && errno == ESRCH) kill(pid, SIGKILL);
-    kill_session_proc(pid);
+    v2_kill_session(pid);
 }
 
 typedef struct Reader {
@@ -495,17 +438,6 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
      * chose otherwise. */
     char **envp = child_env();
     char *os = v2_os_path(path, strlen(path));
-#ifdef __COSMOPOLITAN__
-    if (sweep_pipe[0] < 0 && pipe2(sweep_pipe, O_CLOEXEC) == 0) {
-        pthread_t t;
-        if (start_thread(&t, sweeper, NULL) == 0) pthread_detach(t);
-        else {
-            close(sweep_pipe[0]);
-            close(sweep_pipe[1]);
-            sweep_pipe[0] = sweep_pipe[1] = -1;
-        }
-    }
-#endif
     int in[2] = {-1, -1}, out[2], err[2], rep[2];
     if (has_input) {
         if (pipe2(in, O_CLOEXEC)) return errno;
@@ -550,12 +482,12 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
             sigset_t none;
             sigemptyset(&none);
             sigprocmask(SIG_SETMASK, &none, NULL);
-            if (setsid() == -1 && ON_LINUX) e = errno;
+            if (setsid() == -1) e = errno;
         }
         if (!e) {
             /* V2 ignores SIGXFSZ; the programs it starts behave as they would anywhere. */
             signal(SIGXFSZ, SIG_DFL);
-            if (ON_LINUX && prctl(PR_SET_PDEATHSIG, SIGKILL) == -1) e = errno;
+            if (prctl(PR_SET_PDEATHSIG, SIGKILL) == -1) e = errno;
             else if (getppid() != host) _exit(1);
         }
         /* The stop signals V2 catches are the default again after exec; those ignored when V2
@@ -619,16 +551,6 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
     int ok_e = start_thread(&te, reader, &re) == 0;
     if (!ok_e) reader(&re);
     int status = 0;
-#ifdef __COSMOPOLITAN__
-    /* No waitid: reaped at once, then the rest of its group and session killed (their numbers
-     * free again only once the last of them is gone). */
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-    }
-    kill_tree(pid);
-    v2_exec_group = 0; /* its group and session gone, the number may be another's */
-    if (ok_o) pthread_join(to, NULL);
-    if (ok_e) pthread_join(te, NULL);
-#else
     /* Waited for unreaped, so its group's number isn't reused while the group is killed. */
     siginfo_t info;
     while (waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT) < 0 && errno == EINTR) {
@@ -640,7 +562,6 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
     v2_exec_group = 0; /* before the reap: a reaped child's number may be another's */
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
-#endif
     r->has_code = 1;
     if (WIFSIGNALED(status)) r->signal = WTERMSIG(status);
     else if (WIFEXITED(status)) r->code = WEXITSTATUS(status);
