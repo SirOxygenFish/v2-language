@@ -153,7 +153,14 @@ Str *v2_str_alloc(size_t n) {
     return s;
 }
 
-/* s += piece (5.1): in place when the slot's string is held by nothing else. */
+static int64_t utf8_chars(const char *p, size_t n) {
+    int64_t c = 0;
+    for (size_t i = 0; i < n; i++) c += ((unsigned char)p[i] & 0xC0) != 0x80;
+    return c;
+}
+
+/* s += piece (5.1): in place when the slot's string is held by nothing else. A counted string
+ * stays counted, so len() of one that grows is never a walk over it (5.4). */
 void v2_str_append(V *slot, const char *p, size_t n) {
     Str *s = (Str *)slot->o;
     if (s->h.rc == 1) {
@@ -173,12 +180,13 @@ void v2_str_append(V *slot, const char *p, size_t n) {
         memcpy(s->p + s->len, p, n);
         s->len += n;
         s->p[s->len] = 0;
-        s->chars = -1;
+        if (s->chars >= 0) s->chars += utf8_chars(p, n);
         return;
     }
     Str *t = v2_str_alloc(s->len + n);
     memcpy(t->p, s->p, s->len);
     memcpy(t->p + s->len, p, n);
+    if (s->chars >= 0) t->chars = s->chars + utf8_chars(p, n);
     uint8_t konst = slot->konst;
     v2_rel(slot);
     *slot = v2_str(t);
@@ -220,11 +228,7 @@ Str *v2_str_fmt(const char *fmt, ...) {
 V v2_str(Str *s) { return v2_obj(T_STR, s); }
 
 int64_t v2_str_chars(Str *s) {
-    if (s->chars < 0) {
-        int64_t c = 0;
-        for (size_t i = 0; i < s->len; i++) c += ((unsigned char)s->p[i] & 0xC0) != 0x80;
-        s->chars = c;
-    }
+    if (s->chars < 0) s->chars = utf8_chars(s->p, s->len);
     return s->chars;
 }
 

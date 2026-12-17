@@ -4882,6 +4882,31 @@ fn a_long_missing_key_costs_its_length() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_growing_strings_len_is_kept_as_it_grows() {
+    // 10.7: a loop that tests the length of a string `+=` grows was quadratic. len() walked the
+    // text, and in v2 its char cache entry made the next append copy the string: 800,000
+    // appends took 10 s, 255 s with "é", and built programs recounted after each append. A grown
+    // string keeps its count (5.4), and `t[len(t) - 1]` of an ASCII one makes no cache entry.
+    let home = TempHome::new();
+    let src = "let s = \"\"\nwhile len(s) < 2000000 {\n    s += \"é\"\n}\nlet t = \"\"\nwhile len(t) < 2000000 {\n    t += \"x\"\n    if t[len(t) - 1] != \"x\" {\n        print(\"wrong\")\n    }\n}\nprint(len(s), s[1999999], len(t))\n";
+    std::fs::write(home.0.join("grow.v2"), src).unwrap();
+    let built = v2_command(&home.0).args(["build", "grow.v2"]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut ran = v2_command(&home.0);
+    ran.arg("grow.v2");
+    for (kind, mut cmd) in [("run", ran), ("built", program_command(&home.0.join("grow"), &home.0))] {
+        cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let start = Instant::now();
+        let out = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60));
+        let took = start.elapsed();
+        let out = out.unwrap_or_else(|e| panic!("{kind}: 2,000,000 appends {e} (len() walks the string)"));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "2000000 é 2000000\n", "{kind}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(took < Duration::from_secs(30), "{kind}: {took:?} for 2,000,000 appends (len() walks the string)");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_long_expression_runs_under_a_memory_limit() {
     // Phase 4 review: compiling a body recurses over its AST, and under ulimit -v 200 MB (a
     // 16 MiB interpreter stack) a 6,000-term sum overflowed the stack while compiling, where the

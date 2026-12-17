@@ -68,14 +68,22 @@ pub struct Str(Repr);
 #[derive(Clone)]
 enum Repr {
     Fixed(Rc<str>),
-    Growing(Rc<String>),
+    Growing(Rc<Grown>),
+}
+
+/// The text of a string `s += piece` grew, and its count of chars, kept as it grows: `len()` of
+/// it never walks the text or makes a char cache entry, whose `Weak` would make the next append
+/// copy the string (5.4).
+pub struct Grown {
+    text: String,
+    chars: usize,
 }
 
 /// What the char cache (5.4) holds of a string: it keeps the allocation, so the address can't be
 /// reused while the entry lives, and it stops `append` from changing the text under the entry.
 pub enum WeakStr {
     Fixed(Weak<str>),
-    Growing(Weak<String>),
+    Growing(Weak<Grown>),
 }
 
 impl WeakStr {
@@ -117,16 +125,27 @@ impl Str {
     /// `self + piece` into `self`: in place when this string grew before and nothing else holds
     /// it, not even the char cache; else into a new one, so other holders keep the old text.
     pub fn append(&mut self, piece: &str) {
-        if let Repr::Growing(s) = &mut self.0 {
-            if let Some(s) = Rc::get_mut(s) {
-                s.push_str(piece);
+        let added = piece.chars().count();
+        if let Repr::Growing(g) = &mut self.0 {
+            if let Some(g) = Rc::get_mut(g) {
+                g.text.push_str(piece);
+                g.chars += added;
                 return;
             }
         }
-        let mut s = String::with_capacity(self.len() + piece.len());
-        s.push_str(self);
-        s.push_str(piece);
-        self.0 = Repr::Growing(Rc::new(s));
+        let chars = self.grown_chars().unwrap_or_else(|| self.chars().count()) + added;
+        let mut text = String::with_capacity(self.len() + piece.len());
+        text.push_str(self);
+        text.push_str(piece);
+        self.0 = Repr::Growing(Rc::new(Grown { text, chars }));
+    }
+
+    /// The count of chars of a string `s += piece` grew, which it keeps; `None` for others.
+    pub fn grown_chars(&self) -> Option<usize> {
+        match &self.0 {
+            Repr::Fixed(_) => None,
+            Repr::Growing(g) => Some(g.chars),
+        }
     }
 }
 
@@ -136,7 +155,7 @@ impl Deref for Str {
     fn deref(&self) -> &str {
         match &self.0 {
             Repr::Fixed(s) => s,
-            Repr::Growing(s) => s,
+            Repr::Growing(g) => &g.text,
         }
     }
 }
@@ -184,7 +203,7 @@ impl From<&Str> for Rc<str> {
     fn from(s: &Str) -> Rc<str> {
         match &s.0 {
             Repr::Fixed(s) => s.clone(),
-            Repr::Growing(s) => Rc::from(s.as_str()),
+            Repr::Growing(g) => Rc::from(g.text.as_str()),
         }
     }
 }

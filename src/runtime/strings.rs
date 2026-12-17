@@ -61,6 +61,9 @@ impl CharCache {
 
     /// The number of chars.
     pub fn len(&mut self, s: &Str) -> usize {
+        if let Some(n) = s.grown_chars() {
+            return n;
+        }
         if s.len() < SHORT {
             return s.chars().count();
         }
@@ -69,6 +72,10 @@ impl CharCache {
 
     /// The byte offset of char `i` (`i >= len` gives `s.len()`).
     pub fn byte_of(&mut self, s: &Str, i: usize) -> usize {
+        // A grown string all ASCII: no entry, so its next append can go in place.
+        if s.grown_chars() == Some(s.len()) {
+            return i.min(s.len());
+        }
         if s.len() < SHORT {
             return s.char_indices().nth(i).map_or(s.len(), |(b, _)| b);
         }
@@ -85,6 +92,9 @@ impl CharCache {
 
     /// The char index at byte offset `b` (a char boundary).
     pub fn char_of(&mut self, s: &Str, b: usize) -> usize {
+        if s.grown_chars() == Some(s.len()) {
+            return b;
+        }
         if s.len() < SHORT {
             return s[..b].chars().count();
         }
@@ -112,6 +122,36 @@ mod tests {
         // Each entry left points at a live string; the dropped one's allocation went with its entry.
         assert!(cache.slots.iter().flatten().all(|ix| ix.s.alive()));
         assert_eq!(cache.slots.iter().flatten().count(), 1);
+    }
+
+    #[test]
+    fn a_grown_strings_kept_count_matches_a_plain_char_walk() {
+        // 10.7: the count a grown string keeps, through in-place appends, appends that copy
+        // (another holder), and a fixed string's first append.
+        let mut cache = CharCache::default();
+        let mut s: Str = "pré".into();
+        let mut plain = String::from("pré");
+        let mut held = Vec::new();
+        for (i, piece) in ["a", "é", "€😀", "", "xyz", "😀"].iter().cycle().take(600).enumerate() {
+            if i % 50 == 0 {
+                held.push((s.clone(), plain.clone()));
+            }
+            s.append(piece);
+            plain.push_str(piece);
+            let n = plain.chars().count();
+            assert_eq!((s.grown_chars(), cache.len(&s)), (Some(n), n), "{i}");
+            let k = n / 2;
+            let b = plain.char_indices().nth(k).map_or(plain.len(), |(b, _)| b);
+            assert_eq!((cache.byte_of(&s, k), cache.char_of(&s, b), cache.byte_of(&s, n + 3)), (b, k, plain.len()), "{i}");
+        }
+        for (h, text) in &held {
+            assert_eq!((&**h, cache.len(h)), (text.as_str(), text.chars().count()));
+        }
+        let mut t: Str = "".into();
+        for _ in 0..300 {
+            t.append("x");
+        }
+        assert_eq!((cache.len(&t), cache.byte_of(&t, 299), cache.byte_of(&t, 400), cache.char_of(&t, 120)), (300, 299, 300, 120));
     }
 
     #[test]

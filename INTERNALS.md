@@ -177,7 +177,7 @@ A tree walker over the AST plus 5.12's register code, on the interpreter thread 
 - A `null` operand's TypeError says where the null came from (`interp.rs` `null_hint`).
 - `x op= y` evaluates the target's container and key once; `s += t` appends in place (`env::grow`) only while the target still holds the string read. Handles take only `==`/`!=` (11.7).
 ### 5.4 Strings and bytes
-Positions are code points. `Interp` keeps an 8-slot round-robin `CharIndex` cache (a `WeakStr`, byte offsets every 64 chars) matched by `Str::addr`; the `Weak` pins the address and blocks in-place growth. `${x:.Nf}`: an int prints exactly, a float rounds its exact binary value. `decode`/`encode` are strict UTF-8.
+Positions are code points. `Interp` keeps an 8-slot round-robin `CharIndex` cache (a `WeakStr`, byte offsets every 64 chars) matched by `Str::addr`; the `Weak` pins the address and blocks in-place growth. A string `+=` grew (`Grown`) keeps its count of chars as it grows, so `len()` of it, and positions in one that is all ASCII, use no entry, and a loop that tests the length of a growing string stays linear; v2rt's `Str.chars` stays counted through appends the same way (10.7). `${x:.Nf}`: an int prints exactly, a float rounds its exact binary value. `decode`/`encode` are strict UTF-8.
 ### 5.5 Members, indexing and optional chains
 - `d.name(args)` calls the key only when it holds a `Func` or callable handle (`HandleRef.callable`), so module namespaces and `extern … as ns` dicts act as objects and JSON data keeps the dict methods.
 - Handles: `op getattr`, `call`, `op getitem`, `op setattr`, `op setitem` (11.3).
