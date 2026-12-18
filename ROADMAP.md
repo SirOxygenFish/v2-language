@@ -8,9 +8,9 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 10, finishing V2: done 2026-12-17 (10.7: Linux on x86-64 only) |
+| **Current phase** | Phase 10, finishing V2: done 2026-12-18 (10.7: Linux on x86-64 only; 10.8: `@py` on PyPy) |
 | **Next task** | What comes next: my call ([Plans](#plans)) |
-| **Released** | v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
+| **Released** | v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
 | **Last update** | 2026-12-18 |
 
 ## What V2 is made of
@@ -135,6 +135,8 @@ Linux only.
       (596 of 628 tests the same; the rest are PyPy freeing objects later or wording its own
       errors); the py adapter's traces, shadow hints and datetime type names now read as on
       CPython. Plain Python code 4-5x faster, calls the same, start-up 0.1 s slower (DOCS 5).
+- [x] v0.3.0-alpha.1 published 2026-12-18 as a pre-release: the tag is on `fecb89e` (CI green),
+      its files were built from that commit by release.yml, and its notes have a "Removed" section.
 
 ## Speed
 
