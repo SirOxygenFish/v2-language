@@ -12,7 +12,7 @@ let m = @js {
     })()
 }
 func holder(h) {
-    return func() => h
+    return () => h
 }
 let fs = []
 for i in 0..1500 {

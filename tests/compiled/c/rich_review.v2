@@ -26,7 +26,7 @@ print(sum({x: 1, y: 2}), make(1))
 let gg = [[1, 2], [3, 4]]
 print(mm(gg, 0), gg)
 print(norm1([1.0, 2.0, 3.0]))
-print(apply(func(n) => n * 3, 2), apply2(func(n) => n + 1, 0))
+print(apply(n => n * 3, 2), apply2(n => n + 1, 0))
 print(big(), twice(3000000000), even(2))
 try {
     @c pk {

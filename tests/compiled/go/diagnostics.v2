@@ -46,6 +46,6 @@ try {
         @export { g }
     }
 } catch (e) {
-    let wrapper = e.data.diagnostics.filter(func(d) => d.message.starts_with("in generated wrapper for 'f': "))
+    let wrapper = e.data.diagnostics.filter(d => d.message.starts_with("in generated wrapper for 'f': "))
     print(e.type, len(wrapper))
 }

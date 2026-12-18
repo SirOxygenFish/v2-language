@@ -8,23 +8,23 @@ func show(f) {
         print(e.type, "|", e.message)
     }
 }
-show(func() {
+show(() => {
     @import { x } from py."os; print(1)"
     return x
 })
-show(func() {
+show(() => {
     @import { x } from py."my-mod"
     return x
 })
-show(func() {
+show(() => {
     @import { x } from py.os."if"
     return x
 })
-show(func() {
+show(() => {
     @import { x } from py.v2_no_such_module
     return x
 })
-show(func() {
+show(() => {
     @import { nope } from py.os
     return nope
 })

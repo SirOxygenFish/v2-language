@@ -6,10 +6,10 @@ func factory(n) {
     for i in 0..n {
         table.push({id: i})
     }
-    return func(i) => table[i].id
+    return i => table[i].id
 }
 func use(get, i) {
-    let local = func() => get(i)
+    let local = () => get(i)
     return local()
 }
 let get = factory(50000)

@@ -57,22 +57,22 @@ func inc(x) {
     return x + 1
 }
 print(twice(inc, 5))
-let step = func(n) { return n + 1 }
+let step = n => { return n + 1 }
 func apply3(x) {
     return step(step(step(x)))
 }
 print(apply3(0))
-step = func(n) { return n * 10 }
+step = n => { return n * 10 }
 print(apply3(1))
 
 // Closures made and freed one after another: each call reaches the closure it was given, even
 // where a new one, of another function, is made where the last one was (a call site remembers
 // its last callee).
 func adder(k) {
-    return func(x) { return x + k }
+    return x => { return x + k }
 }
 func scaler(k) {
-    return func(x) { return x * k }
+    return x => { return x * k }
 }
 let g = null
 func call_g(x) {
@@ -89,22 +89,22 @@ for i in 0..300 {
     ids.push(i)
 }
 let total = 0
-for v in ids.map(func(i) => twice(adder(i), 1000)) {
+for v in ids.map(i => twice(adder(i), 1000)) {
     total += v
 }
 print(total)
-print(ids.map(func(i) {
+print(ids.map(i => {
     g = adder(i)
     return call_g(1)
 })[0:4])
-let mixed = ids.map(func(i) {
+let mixed = ids.map(i => {
     if i % 2 == 0 {
         return twice(adder(i), 1000)
     }
     return twice(scaler(i), 1)
 })
 print(mixed[0:6], mixed[299])
-let alternating = ids.map(func(i) {
+let alternating = ids.map(i => {
     if i % 2 == 0 {
         g = adder(i)
     } else {
@@ -115,7 +115,7 @@ let alternating = ids.map(func(i) {
 print(alternating[0:6], alternating[299])
 
 // A callee whose holder lets go of it while it runs: the call still holds it.
-let once = func(n) {
+let once = n => {
     once = null
     return n * 2
 }

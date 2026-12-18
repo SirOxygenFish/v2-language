@@ -14,13 +14,13 @@
 @import { Held } from tools
 func g() {
     let h = Held("G")
-    return func() => h
+    return () => h
 }
 func f() {
     let h1 = Held("F1")
     let c = g()
     let h2 = Held("F2")
-    let user = func() => [h1, c, h2]
+    let user = () => [h1, c, h2]
     return 1
 }
 print(f())

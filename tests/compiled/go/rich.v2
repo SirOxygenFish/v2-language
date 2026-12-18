@@ -67,7 +67,7 @@ move(p, 0.5)
 print(p, origin())
 print(width({Min: {X: 1.0, Y: 0.0, Tag: [0, 0]}, Max: {X: 4.5, Y: 0.0, Tag: [0, 0]}, N: 2}))
 print(pts(2))
-print(apply(func(n) => n * 10, 4), either(func(a, b, flag) => flag && a < b), flags([true, false, true]))
+print(apply(n => n * 10, 4), either((a, b, flag) => flag && a < b), flags([true, false, true]))
 try {
     norm({X: 1.0})
 } catch (e) {

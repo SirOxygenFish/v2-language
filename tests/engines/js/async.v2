@@ -23,7 +23,7 @@ try {
 }
 // JS -> V2 -> JS: the inner call's Promise can't be awaited while JS waits on V2.
 try {
-    viaV2(func() => answer())
+    viaV2(() => answer())
 } catch (e) {
     print(e.type, "|", e.message)
 }

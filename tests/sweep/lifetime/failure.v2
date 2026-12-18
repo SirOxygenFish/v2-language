@@ -24,6 +24,6 @@ func show(fn) {
         print(e.type, "|", e.message)
     }
 }
-show(func() => f())
-show(func() => f())
-show(func() => g())
+show(() => f())
+show(() => f())
+show(() => g())

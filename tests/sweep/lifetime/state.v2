@@ -30,5 +30,5 @@ print(bump(), b.add(), b.v)
     @export { keep, call }
 }
 @import { keep, call } from @js
-keep(func(x) => x * 2)
+keep(x => x * 2)
 print(call(21))

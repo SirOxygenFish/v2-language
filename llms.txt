@@ -45,8 +45,8 @@ core; `parallel` spreads a list's items over all of them.
 // line comment; /* block comment */; `;` is optional and joins statements on one line
 let names = ["ada", "grace", "linus"]
 let loud = names
-    .filter(func(s) => s != "linus")      // a line starting with `.` continues the last one
-    .map(func(s) => s.upper())
+    .filter(s => s != "linus")            // a line starting with `.` continues the last one
+    .map(s => s.upper())
 print(loud)                               // ["ADA", "GRACE"]
 print(f"${len(names)} names, first ${names[0]}")
 
@@ -86,10 +86,12 @@ print(null ?? "default", 1 == 1.0, [1, [2]] == [1, [2]])
   `for i, x in xs { }` (index and item), `for k, v in d { }`, `for ch in "text" { }`,
   `for i in 0..n { }` (`a..b` only in a `for` head; elsewhere `range(a, b)`). `break`, `continue`.
   Braces are required and `{` stays on the header's line. A loop walks a snapshot of its list.
-- Functions: `func f(a, b = 2, ...rest) { return … }`; anonymous `func(x) => x * 2` or
-  `func(x) { … }`. Named arguments: `f(1, b: 3)`. `...xs` spreads a list into arguments (no dict
-  spread). Named functions are hoisted in their body; closures capture variables, and each loop
-  iteration has its own. Missing, extra or unknown arguments are an `ArityError`.
+- Functions: `func f(a, b = 2, ...rest) { return … }`; anonymous `x => x * 2`,
+  `(a, b = 2) => a + b`, `() => 1` or `(x) => { … }` (statements; a dict body needs parentheses,
+  `x => ({k: x})`). `func(…)` without a name is a `SyntaxError`. Named arguments: `f(1, b: 3)`.
+  `...xs` spreads a list into arguments (no dict spread). Named functions are hoisted in their
+  body; closures capture variables, and each loop iteration has its own. Missing, extra or unknown
+  arguments are an `ArityError`.
 - There are no classes, structs, enums, `match`, destructuring, generators, async/await, type
   annotations, tuples, sets, comprehensions, bitwise operators or `++`. Write that part in a block.
 
@@ -217,9 +219,9 @@ print(avg, up)
 @import { mean } from py.statistics
 
 let people = [{name: "Ada", age: 36}, {name: "Grace", age: 84}, {name: "Linus", age: 21}]
-let ages = people.map(func(p) => p.age)
+let ages = people.map(p => p.age)
 print(spread(ages), mean(ages))
-print(sort_by(people, func(p) => p.age).map(func(p) => p.name))
+print(sort_by(people, p => p.age).map(p => p.name))
 ```
 
 - `@export { a, b }` on its own line inside a block; `@export { * }` exports every function (and
@@ -503,7 +505,7 @@ collection (`__del__` runs later), and packages written in C may be slower or mi
 | Python / JavaScript | V2 |
 | --- | --- |
 | `def f(x):`, `function f(x) {}` | `func f(x) { … }` |
-| `lambda x: x * 2`, `x => x * 2` | `func(x) => x * 2` |
+| `lambda x: x * 2`, `function (x) { … }` | `x => x * 2`, `x => { … }` |
 | `True`, `None`, `undefined` | `true`, `null` |
 | `and`, `or`, `not` | `&&`, `\|\|`, `!` |
 | `f"{x}"`, `` `${x}` `` | `f"${x}"` |
@@ -523,6 +525,6 @@ collection (`__del__` runs later), and packages written in C may be slower or mi
 | `import os`, `import x from "x"` | `@import py.os as os`, `@import { "default" as x } from js.x` |
 | `import util` (a file of yours) | `import "./util.v2" as util` |
 | `x if c else y` | `c ? x : y` |
-| `[x * 2 for x in xs]` | `xs.map(func(x) => x * 2)` |
+| `[x * 2 for x in xs]` | `xs.map(x => x * 2)` |
 | `${x:>8}`, `{x:.3e}` | `:.Nf` only; pad with `" " * n`, other formats in a block |
 | a `#!` first line | `#!/usr/bin/env v2` is skipped: `chmod +x x.v2`, then `./x.v2` |

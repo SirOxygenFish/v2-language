@@ -16,7 +16,7 @@ try {
 }
 // What comes back must be data.
 func gives(x) {
-    return {k: [1, x == 1 ? func() => 1 : 2]}
+    return {k: [1, x == 1 ? () => 1 : 2]}
 }
 try { parallel([0, 1, 2], gives) } catch (e) { print(e.type + ": " + e.message) }
 func deep(x) {

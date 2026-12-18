@@ -37,7 +37,7 @@ print(@js { ({"$v2": 1, k: 2}) }, @js { Object.keys({b: 1, "2": 2}) })
 print(@js { let x = 1; if (x) { "completion of an if" } })
 // In statement position the value is computed but never sent, so it can be anything.
 @js { "\ud800" }
-show(func() => @js { "\ud800" })
+show(() => @js { "\ud800" })
 // Args are copied in: a dict is a plain object, a big int a BigInt, bytes a Buffer.
 let nums = [4, 8, 15]
 @js(nums, label: "lucky", d: {"__proto__": {"x": 1}}, big: 2 ** 60, small: 2 ** 53 - 1, raw: b"\xff", f: 1.0) {
@@ -52,8 +52,8 @@ print(nums)
 }
 print(@js { typeof privateName }, @js { process.v2SharedByBlocks })
 // Bad arg names are refused by the adapter.
-show(func() => @js(undefined: 1) { 1 })
-show(func() => @js(class: 1) { 1 })
+show(() => @js(undefined: 1) { 1 })
+show(() => @js(class: 1) { 1 })
 // A V2 function goes in as a function and comes back as itself.
 print(@js(x: [print]) { x }, (@js(x: print) { x }) == print, @js(x: print) { typeof x })
 // Node's globals are there, read the way the main realm reads them; an arg may reuse a name.

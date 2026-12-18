@@ -33,7 +33,7 @@ print(@py {
 }
 @import { call } from later
 print(call("late"))
-let late = func() => "late"
+let late = () => "late"
 print(call("late"))
 let DATA = [1]
 print(call("DATA"))

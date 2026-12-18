@@ -1,7 +1,7 @@
 // Messages that say what happened and what to write (INTERNALS 5.7, 5.11, 3.7).
 let xs = [3, 1, 2]
 try {
-    xs.sort(key: func(x) {
+    xs.sort(key: x => {
         xs.push(9)
         return x
     })

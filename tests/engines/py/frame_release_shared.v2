@@ -19,13 +19,13 @@ func inc(x) {
 let config = {x: 1}
 func apply(g, i) {
     let t = make()
-    let h = func(x) => g(x)
+    let h = x => g(x)
     return h(i)
 }
 func shared(i) {
     let t = make()
     let c = config
-    let g = func() => c.x + i
+    let g = () => c.x + i
     return g()
 }
 func big(i) {
@@ -49,4 +49,4 @@ func released(f, arg) {
     n()
     return n() - before
 }
-print(released(func(a, i) => apply(inc, i), null), released(func(a, i) => shared(i), null), released(func(a, i) => big(i), null))
+print(released((a, i) => apply(inc, i), null), released((a, i) => shared(i), null), released((a, i) => big(i), null))

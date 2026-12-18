@@ -19,14 +19,14 @@ let saved = []
 // collection.
 func remembered(big) {
     let box = []
-    let k = func() => [box, big]
+    let k = () => [box, big]
     box.push(k)
     box.push(k)
     return k
 }
 let hold = remembered(null)
 func framed() {
-    saved.push(func() => 1)
+    saved.push(() => 1)
     let data = range(300000)
     for i in 0..1 {
     }

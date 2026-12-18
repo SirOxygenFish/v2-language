@@ -3,7 +3,7 @@
 // missing key or index, a dict whose key holds a function, duplicate keys, NaN and cycles.
 let d = {a: 1}
 print(d.get("a"), d.get("b"), d.get("b", 7), d.get("a", 7))
-let fs = {get: func(k) => "own " + k}
+let fs = {get: k => "own " + k}
 print(fs.get("x"))
 try { print(d.get(1)) } catch (e) { print(e.type) }
 let xs = [1]

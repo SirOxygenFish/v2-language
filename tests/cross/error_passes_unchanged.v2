@@ -18,7 +18,7 @@
 @import { pcall, pf } from a
 func through(call, data) {
     try {
-        call(func() { throw error("K", "m", data) })
+        call(() => { throw error("K", "m", data) })
     } catch (e) {
         return e.data
     }
@@ -27,4 +27,4 @@ let d = through(jcall, {x: 1.0, b: 1, "2": 2})
 print(d, type(d.x))
 print(through(jcall, -0.0))
 print(through(jcall, jf) == jf, through(pcall, pf) == pf)
-print(through(func(cb) => pcall(func() => jcall(cb)), {y: 2.0, l: [1.0]}))
+print(through(cb => pcall(() => jcall(cb)), {y: 2.0, l: [1.0]}))

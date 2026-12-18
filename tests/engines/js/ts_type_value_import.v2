@@ -8,19 +8,19 @@ func show(f) {
         print(e.message, "|", e.hint)
     }
 }
-show(func() {
+show(() => {
     @import { Point, dist } from ts."./fixtures/ts_shapes.ts"
     return dist
 })
-show(func() {
+show(() => {
     @import { Shape } from ts."./fixtures/ts_shapes.ts"
     return Shape
 })
-show(func() {
+show(() => {
     @import { Hidden } from js."./fixtures/ts_shapes.ts"
     return Hidden
 })
-show(func() {
+show(() => {
     @import { Shap } from ts."./fixtures/ts_shapes.ts"
     return Shap
 })

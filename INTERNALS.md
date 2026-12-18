@@ -99,7 +99,7 @@ A non-UTF-8 path: exit 2. Invalid UTF-8 text: an error at the first bad byte (`s
 ### 3.2 Tokens
 Keywords: DOCS 18; after `.` or `?.` a keyword is a name. Operators match longest first; `& | ^ ~ << >>` are `V2 has no bitwise operators`. Pasted characters are named by `lexer::shown_char`. Identifiers: `_` or `char::is_alphabetic`, then those or ASCII digits; no normalization. A `#!` first line is skipped. A `//` right after an operand and before a number (`n // 2`) is an error, not a comment.
 ### 3.3 Where statements end
-Bracket stack: `Paren`, `Bracket`, `Dict`, `Body`, `Interp`. A `{` is a Body brace after `)`, `]`, `}`, a name, a literal, `else`, `try`, `catch` or `finally`; else a Dict brace.
+Bracket stack: `Paren`, `Bracket`, `Dict`, `Body`, `Interp`. A `{` is a Body brace after `)`, `]`, `}`, `=>`, a name, a literal, `else`, `try`, `catch` or `finally`; else a Dict brace.
 
 A line break is one `Newline` unless: (1) the top is `Paren`, `Bracket`, `Dict` or `Interp`; (2) the previous token is `,` `=>` `=` `+=` `-=` `*=` `/=` `%=` `+` `-` `*` `/` `%` `**` `==` `!=` `<` `>` `<=` `>=` `&&` `||` `??` `?` `:` `!` `.` `?.` `..` `...` `in` `not` `as` `from`; (3) the next code line starts with `.` (not `..`) or `?.`. `Newline`s before `elif`, `else`, `catch`, `finally` are skipped. A body `{` must be on its header's line.
 ### 3.4 Numbers
@@ -138,10 +138,11 @@ selector = AT_TAG [ "." NAME ] | NAME | NAME "." segment { "." segment } | "v2" 
 block = BLOCK_HEAD [ "(" [ block_arg { "," block_arg } [ "," ] ] ")" ] RAW ;  block_arg = NAME [ ":" expr ]
 postfix = primary { "(" [ arg { "," arg } [ "," ] ] ")" | "[" subscript "]" | ( "." | "?." ) NAME }
 arg = expr | WORD ":" expr | "..." expr ;  subscript = expr | [ expr ] ":" [ expr ]
-func_expr = "func" "(" params ")" ( "=>" expr | body )
+lambda = ( NAME | "(" params ")" ) "=>" ( body | expr )
 entry = ( WORD | STRING | "[" expr "]" ) ":" expr   (* WORD = NAME | KEYWORD *)
 ```
 - A block outside statement position is a whole `expr` and must be an action block; an operator on it needs parentheses.
+- `lambda` is a primary. A `(` holds parameters only when `=>` follows its `)` (`arrow_after`; looked for only when a `)`, `...`, `*`, `**`, or a name and then `,` `)` or `=`, follows the `(`). A body whose first statement starts `NAME:`, `STRING:` or `KEYWORD:` is `` a `{` after `=>` starts a function body, not a dict `` (hint `=> ({a: 1})`). An anonymous `func(` is `an anonymous function is written (x) => ... now`. The tree is a `FuncDecl` with no name, as `func(…)` made before.
 - Assignment is a statement. Limits: 256 nested levels (`nested too deeply`), operator chains 10,000 deep (`expression too long`).
 ### 4.2 Precedence
 DOCS 3.4's table.

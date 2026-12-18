@@ -8,14 +8,14 @@
 func hint_of(f) {
     try { f() } catch (e) { print(e.type, e.hint) }
 }
-hint_of(func() { print(len(19,99)) })
-hint_of(func() { print(len(1, 2)) })
-hint_of(func() { print(len(1,500)) })
-hint_of(func() { print(len(1,500,250)) })
-hint_of(func() { print(len(0,500)) })
-hint_of(func() { print(len(1,234,567.89)) })
-hint_of(func() { sleep(1,234,567.89) })
-hint_of(func() { print(len(19,99.5)) })
+hint_of(() => { print(len(19,99)) })
+hint_of(() => { print(len(1, 2)) })
+hint_of(() => { print(len(1,500)) })
+hint_of(() => { print(len(1,500,250)) })
+hint_of(() => { print(len(0,500)) })
+hint_of(() => { print(len(1,234,567.89)) })
+hint_of(() => { sleep(1,234,567.89) })
+hint_of(() => { print(len(19,99.5)) })
 print(1234567.89, 1_234_567.89, 1000000.50, 1_000_000.50)
 print(round(2,5))
 sleep(0,5)

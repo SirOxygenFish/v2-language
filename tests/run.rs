@@ -714,7 +714,7 @@ fn cross_language_mistakes_say_what_to_do() {
         ("var.v2", "let n = 10\nlet h = @js { n * 2 }\n", "  hint: 'n' is a V2 variable, and blocks don't see V2 variables: pass it in, @js(n) { ... }\n"),
         ("loop.v2", "for i in 0..2 {\n    print(@py { i * 100 })\n}\n", "  hint: 'i' is a V2 variable, and blocks don't see V2 variables: pass it in, @py(i) { ... }\n"),
         // A block in a closure, its outer scope over: the closure keeps the names in reach (5.6).
-        ("closure.v2", "func make() {\n    let n = 5\n    return func() {\n        @py { print(n) }\n    }\n}\nmake()()\n", "  hint: 'n' is a V2 variable, and blocks don't see V2 variables: pass it in, @py(n) { ... }\n"),
+        ("closure.v2", "func make() {\n    let n = 5\n    return () => {\n        @py { print(n) }\n    }\n}\nmake()()\n", "  hint: 'n' is a V2 variable, and blocks don't see V2 variables: pass it in, @py(n) { ... }\n"),
         // Round 16: a V2 func, and a name the file imported, each get the way in that fits.
         ("func.v2", "func helper() {\n    return 1\n}\nprint(@py { helper() })\n", "  hint: 'helper' is a V2 function, and blocks don't see V2's names: import it in the block, @import { helper } from v2, or pass it in, @py(helper) { ... }\n"),
         ("imported.v2", "@import { mean } from py.statistics\nprint(@js { mean([1, 2]) })\n", "  hint: 'mean' is a name V2 imported, and blocks don't see V2's names: import it in the block, as its language does, or pass it in, @js(mean) { ... }\n"),
@@ -1223,8 +1223,8 @@ fn a_long_import_chain_is_a_recursion_error_not_a_crash() {
 #[test]
 fn import_messages_show_paths_per_2_1() {
     let main = "func show(f) { try { f() } catch (e) { print(e.message) } }\n\
-                show(func() { import \"./lib/../lib/nope.v2\" as a })\n\
-                show(func() { import \"./dir\" as b })\n";
+                show(() => { import \"./lib/../lib/nope.v2\" as a })\n\
+                show(() => { import \"./dir\" as b })\n";
     let (code, stdout, stderr) = run_in_project(&[("main.v2", main), ("lib/x.v2", ""), ("dir/keep.v2", "")], ".", &["main.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
     let lines: Vec<&str> = stdout.lines().collect();
@@ -1270,8 +1270,8 @@ fn a_missing_module_names_the_file_it_probably_meant() {
     // INTERNALS 6.4 (round 20): a .v2 file of the import's folder within 5.9's did-you-mean
     // distance (accents and case too), as the path written with its name.
     let main = "func show(f) { try { f() } catch (e) { print(e.message) } }\n\
-                show(func() { import \"./lib/utl.v2\" as a })\n\
-                show(func() { import \"./lib/buyut.v2\" as b })\n\
+                show(() => { import \"./lib/utl.v2\" as a })\n\
+                show(() => { import \"./lib/buyut.v2\" as b })\n\
                 import \"./lib/Util.v2\" as u\n\
                 print(u.x)\n\
                 func lower() {\n    import \"./lib/util.v2\" as c\n    print(c.x)\n}\n\
@@ -1292,9 +1292,9 @@ fn a_missing_module_names_the_file_it_probably_meant() {
     // A separator at the path's end (round 20, fourth pass): the file, not './lib/Util/.v2' or
     // './lib/utl.v2/Util.v2'.
     let slash = "func show(f) { try { f() } catch (e) { print(e.message) } }\n\
-                 show(func() { import \"./lib/Util/\" as a })\n\
-                 show(func() { import \"./lib/utl.v2/\" as b })\n\
-                 show(func() { import \"./lib/Util.v2/\" as c })\n";
+                 show(() => { import \"./lib/Util/\" as a })\n\
+                 show(() => { import \"./lib/utl.v2/\" as b })\n\
+                 show(() => { import \"./lib/Util.v2/\" as c })\n";
     std::fs::write(home.0.join("slash.v2"), slash).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["slash.v2"], &[]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -1319,10 +1319,10 @@ fn a_folder_in_another_unicode_form_says_so() {
     let note = |n: &str| format!("there is a '{n}' whose name looks the same but is written in decomposed Unicode (letters plus combining accents, as macOS writes names): rename it");
     let main = format!(
         "func show(f) {{ try {{ f()\n print(\"ok\") }} catch (e) {{ print(e.message, \"|\", e.hint) }} }}\n\
-         show(func() {{ import \"./{folder}/u.v2\" as u }})\n\
-         show(func() {{ import \"./{file}\" as b }})\n\
-         show(func() => read_file(\"{data}/a.txt\"))\n\
-         show(func() => write_file(\"{data}/new.txt\", \"x\"))\n"
+         show(() => {{ import \"./{folder}/u.v2\" as u }})\n\
+         show(() => {{ import \"./{file}\" as b }})\n\
+         show(() => read_file(\"{data}/a.txt\"))\n\
+         show(() => write_file(\"{data}/new.txt\", \"x\"))\n"
     );
     let (u, b, a) = (format!("{folder_nfd}/u.v2"), format!("{file_nfd}.v2"), format!("{data_nfd}/a.txt"));
     let files = [("main.v2", main.as_str()), (u.as_str(), "let x = 1\n"), (b.as_str(), "let y = 2\n"), (a.as_str(), "a\n")];
@@ -1340,7 +1340,7 @@ fn a_folder_in_another_unicode_form_says_so() {
         )
     );
     // With a separator at its end (fourth pass): the same import, not './büyüt/.v2'.
-    let slash = format!("func show(f) {{ try {{ f() }} catch (e) {{ print(e.message, \"|\", e.hint) }} }}\nshow(func() {{ import \"./{file}/\" as b }})\n");
+    let slash = format!("func show(f) {{ try {{ f() }} catch (e) {{ print(e.message, \"|\", e.hint) }} }}\nshow(() => {{ import \"./{file}/\" as b }})\n");
     std::fs::write(home.0.join("slash.v2"), slash).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["slash.v2"], &[]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -1399,14 +1399,14 @@ func show(f) {
         print(e.type + ": " + e.message.split("': ")[0])
     }
 }
-show(func() => exec([]))
-show(func() => exec("git  status --short"))
+show(() => exec([]))
+show(() => exec("git  status --short"))
 // A program's path stays one item, even with a space in it.
 try { exec(v2) } catch (e) { print(e.message.ends_with("as in exec([" + json_stringify(v2) + "]): exec runs a program, without a shell")) }
-show(func() => exec([v2, 1]))
-show(func() => exec([v2], input: 5))
+show(() => exec([v2, 1]))
+show(() => exec([v2], input: 5))
 try { exec(["v2_no_such_program_here"]) } catch (e) { print(e.type + ": " + e.message) }
-show(func() => exec(["./no_such_dir/prog"]))
+show(() => exec(["./no_such_dir/prog"]))
 // A name with a separator is started as a path, so the reason is the OS's (7.5).
 try { exec(["./no_such_dir/prog"]) } catch (e) { print(e.message.ends_with("not found on PATH"), len(e.message) > 45) }
 "#;
@@ -2423,17 +2423,17 @@ if have {
         import pandas as pd
         pd.to_datetime(pd.Series(["2026-01-01", "2026-01-02"]))
     }
-    show(func() => to_v2(dates))
-    show(func() => @py(h: dates) { h.astype(str).tolist() })
+    show(() => to_v2(dates))
+    show(() => @py(h: dates) { h.astype(str).tolist() })
     let frame = @py(dates) {
         import pandas as pd
         pd.DataFrame({"d": dates, "n": [1.5, 2]})
     }
-    show(func() => to_v2(frame))
-    show(func() => @py(h: frame) { import json; json.loads(h.to_json(date_format="iso")) })
+    show(() => to_v2(frame))
+    show(() => @py(h: frame) { import json; json.loads(h.to_json(date_format="iso")) })
     let days = @py { __import__("numpy").array(["2026-01-01"], dtype="datetime64[D]") }
-    show(func() => to_v2(days))
-    show(func() => @py(h: days) { h.astype(str).tolist() })
+    show(() => to_v2(days))
+    show(() => @py(h: days) { h.astype(str).tolist() })
 } else {
     print("no pandas")
 }
@@ -2480,14 +2480,14 @@ if have {
         import pandas as pd
         pd.Series([1, 2], index=pd.to_datetime(["2026-01-01", "2026-01-02"]))
     }
-    show(func() => to_v2(series))
-    show(func() => @py(h: series) { __import__("json").loads(h.to_json(date_format="iso")) })
+    show(() => to_v2(series))
+    show(() => @py(h: series) { __import__("json").loads(h.to_json(date_format="iso")) })
     let frame = @py(series) {
         import pandas as pd
         pd.DataFrame({"n": series})
     }
-    show(func() => to_v2(frame))
-    show(func() => @py(h: frame) { __import__("json").loads(h.to_json(date_format="iso")) })
+    show(() => to_v2(frame))
+    show(() => @py(h: frame) { __import__("json").loads(h.to_json(date_format="iso")) })
 } else {
     print("no pandas")
 }
@@ -2770,7 +2770,7 @@ print(\"B\", @py { 40 + 2 }, stderr: true)
 @import { go } from @py
 @import { quiet } from @js
 try {
-    go(func() {
+    go(() => {
         print(\"C\", quiet(), stderr: true)
     })
     print(\"not reached\", stderr: true)
@@ -2963,7 +2963,7 @@ fn every_exit_path_removes_the_run_dir() {
         ("exit.v2", "@py { print(1) }\nexit(4)\n", 4),
         ("foreign.v2", "@py { 1 / 0 }\n", 1),
         ("crash.v2", "@py { import os; os._exit(3) }\n", 1),
-        ("callback_exit.v2", "@py(f: func() => exit(5)) { f() }\nprint(\"not reached\")\n", 5),
+        ("callback_exit.v2", "@py(f: () => exit(5)) { f() }\nprint(\"not reached\")\n", 5),
     ];
     for (name, src, code) in scripts {
         std::fs::write(home.0.join(name), src).unwrap();
@@ -3068,7 +3068,7 @@ fn ctrl_z_stops_the_workers_with_v2() {
 #[test]
 #[cfg_attr(not(debug_assertions), ignore = "the V2_TEST_PANIC_COPY trigger exists in debug builds only")]
 fn a_panic_in_a_parallel_copy_exits_101() {
-    let src = "print(\"before\")\nprint(parallel([1, 2, 3], func(x) { return x }))\nprint(\"after\")\n";
+    let src = "print(\"before\")\nprint(parallel([1, 2, 3], x => { return x }))\nprint(\"after\")\n";
     let (code, out, err, _h) = run_with_files_env(&[("p.v2", src)], &["p.v2"], &[("V2_TEST_PANIC_COPY", "1")]);
     assert_eq!((code, out.as_str()), (Some(101), "before\n"), "{err}");
     assert!(err.starts_with("v2: internal error: V2_TEST_PANIC_COPY is set (") && err.lines().count() == 1, "{err:?}");
@@ -5505,7 +5505,7 @@ fn an_imported_files_syntax_error_shows_its_line_and_hint() {
     assert_eq!(code, Some(1), "{err}");
     let shown = "lib/util.v2";
     let want = format!(
-        "main.v2:1:1: ImportError: cannot import './lib/util.v2': {shown}:1:15: SyntaxError: expected {{, found `=>`\n    import \"./lib/util.v2\" as util\n    ^\n  in {shown}:\n    func shout(s) => s.upper()\n                  ^\n  hint: a named function has a {{ }} body: func shout(s) {{ return … }}, or write let shout = func(s) => …\n"
+        "main.v2:1:1: ImportError: cannot import './lib/util.v2': {shown}:1:15: SyntaxError: expected {{, found `=>`\n    import \"./lib/util.v2\" as util\n    ^\n  in {shown}:\n    func shout(s) => s.upper()\n                  ^\n  hint: a named function has a {{ }} body: func shout(s) {{ return … }}, or write let shout = (s) => …\n"
     );
     assert!(err.starts_with(&want), "{err}");
 }
@@ -5578,7 +5578,7 @@ fn home_in_hints_fits_the_os() {
     // 5.10).
     let home = TempHome::new();
     let src = "func hint(f) {\n    try { f() } catch (e) { print(e.hint) }\n}\n\
-     hint(func() => getenv(\"USERPROFILE\") + \"/x.csv\")\nlet u = getenv(\"USERPROFILE\")\nhint(func() => u + \"/x.csv\")\n";
+     hint(() => getenv(\"USERPROFILE\") + \"/x.csv\")\nlet u = getenv(\"USERPROFILE\")\nhint(() => u + \"/x.csv\")\n";
     std::fs::write(home.0.join("h.v2"), src).unwrap();
     let mut cmd = v2_command(&home.0);
     cmd.env_remove("USERPROFILE");
@@ -5608,8 +5608,8 @@ fn a_read_only_file_says_how_to_make_it_writable() {
         std::fs::set_permissions(&p, perms).unwrap();
     }
     let src = "func hint(f) {\n    try {\n        f()\n        print(\"written\")\n    } catch (e) {\n        print(e.message)\n        print(e.hint)\n    }\n}\n\
-               hint(func() => write_file(\"ro.txt\", \"changed\"))\nhint(func() => write_file(\"ro.txt\", \"more\", append: true))\n\
-               hint(func() => write_file(\"sub/my ro.txt\", \"changed\"))\nhint(func() => write_file(\"-ro.txt\", \"changed\"))\n\
+               hint(() => write_file(\"ro.txt\", \"changed\"))\nhint(() => write_file(\"ro.txt\", \"more\", append: true))\n\
+               hint(() => write_file(\"sub/my ro.txt\", \"changed\"))\nhint(() => write_file(\"-ro.txt\", \"changed\"))\n\
                remove_file(\"ro.txt\")\nremove_file(\"sub/my ro.txt\")\nprint(exists(\"ro.txt\"), exists(\"sub/my ro.txt\"))\n";
     std::fs::write(home.0.join("r.v2"), src).unwrap();
     // root may write any file: then there is nothing to say, but remove_file still removes them.
@@ -5731,7 +5731,7 @@ fn make_dir_with_a_nul_gives_the_true_reason() {
     let abs = home.0.to_string_lossy().replace('\\', "/");
     let src = format!(
         "func why(f) {{\n    try {{\n        f()\n        print(\"no error\")\n    }} catch (e) {{\n        print(e.message)\n    }}\n}}\n\
-         why(func() => make_dir(\"a\\0b\"))\nwhy(func() => make_dir(\"{abs}/a\\0b\"))\nwhy(func() => make_dir(\"{abs}/new/a\\0b\"))\nwhy(func() => write_file(\"a\\0b\", \"x\"))\n"
+         why(() => make_dir(\"a\\0b\"))\nwhy(() => make_dir(\"{abs}/a\\0b\"))\nwhy(() => make_dir(\"{abs}/new/a\\0b\"))\nwhy(() => write_file(\"a\\0b\", \"x\"))\n"
     );
     std::fs::write(home.0.join("n.v2"), src).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["n.v2"], &[]);
@@ -6284,7 +6284,7 @@ fn a_parked_worker_keeps_everything() {
 }
 @import { bump, keep, run, when } from box
 print(bump())
-keep(func() => "called")
+keep(() => "called")
 let d = when()
 sleep(0.4)
 print(bump())
@@ -6390,7 +6390,7 @@ fn exit_inside_nested_foreign_calls_runs_no_finally() {
 @import { jgo } from j
 print("start")
 try {
-    jgo(func() => go(func() => exit(5)))
+    jgo(() => go(() => exit(5)))
 } finally {
     write_file("v2_finally.txt", "ran")
 }
@@ -6547,23 +6547,23 @@ fn ts_module_keyword_gets_the_hint_of_its_message() {
         print(e.message, "=>", e.hint)
     }
 }
-show(func() {
+show(() => {
     return @ts {
         module M { export type T = number }
         1
     }
 })
-show(func() {
+show(() => {
     @import { x } from ts."./mk.ts"
     return x
 })
-show(func() {
+show(() => {
     return @ts {
         module V { export const x = 1 }
         V.x
     }
 })
-show(func() {
+show(() => {
     return @ts {
         namespace N { export type T = number }
         2
@@ -7351,7 +7351,7 @@ fn read_file_and_exec_stop_past_what_a_str_holds() {
     #[cfg(unix)]
     {
         let home = TempHome::new();
-        let src = "for f in [func() => read_file(\"/dev/zero\"), func() => read_file(\"/dev/zero\", binary: true), func() => exec([\"yes\"])] {\n    try { f() } catch (e) { print(e.message + \" | \" + str(e.hint)) }\n}\n";
+        let src = "for f in [() => read_file(\"/dev/zero\"), () => read_file(\"/dev/zero\", binary: true), () => exec([\"yes\"])] {\n    try { f() } catch (e) { print(e.message + \" | \" + str(e.hint)) }\n}\n";
         std::fs::write(home.0.join("endless.v2"), src).unwrap();
         let (code, stdout, stderr) = run_capped(&home.0, &["endless.v2"], &[("V2_TEST_MAX_READ", "100000")]);
         assert_eq!(code, Some(0), "{stderr}");
@@ -7544,9 +7544,9 @@ fn remove_file_removes_a_link_not_the_folder_it_points_to() {
     #[cfg(unix)]
     let symlink = false;
     let src = "func show(f) {\n    try { f(); print(\"removed\") } catch (e) { print(e.message + \" | \" + e.hint) }\n}\n\
-               show(func() => remove_file(\"live/\"))\nif exists(\"readonly\") {\n    show(func() => remove_file(\"live\\\\\"))\n    show(func() => remove_file(\"live/.\"))\n    show(func() => remove_file(\"readonly\"))\n}\n\
-               show(func() => remove_file(\"live\"))\nshow(func() => remove_file(\"dead\"))\n\
-               if exists(\"sym\") { show(func() => remove_file(\"sym\")) }\n";
+               show(() => remove_file(\"live/\"))\nif exists(\"readonly\") {\n    show(() => remove_file(\"live\\\\\"))\n    show(() => remove_file(\"live/.\"))\n    show(() => remove_file(\"readonly\"))\n}\n\
+               show(() => remove_file(\"live\"))\nshow(() => remove_file(\"dead\"))\n\
+               if exists(\"sym\") { show(() => remove_file(\"sym\")) }\n";
     std::fs::write(d.join("links.v2"), src).unwrap();
     let (code, stdout, stderr) = run_in_home(d, &["links.v2"], &[]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -7950,7 +7950,7 @@ k.name = "changed"
 k.tags = [4, 5, 6]
 print(sh.name_of(k), k.tags)
 let log = []
-sh.keep(func(i, what) {
+sh.keep((i, what) => {
     log.push(f"${what} ${i}")
     return i * 10
 })
@@ -8108,8 +8108,8 @@ int second(void) { return 2; }
     const USE: &str = r#"extern "tricky" as t {
     #include "tricky.h"
 }
-print(t.run_ops({twice: func(x) => x * 2, base: 10}, 50))
-let fs = [func(x) => x + 1, func(x) => x * 3]
+print(t.run_ops({twice: x => x * 2, base: 10}, 50))
+let fs = [x => x + 1, x => x * 3]
 print(t.run_all(fs, 2, 5), fs[0](1))
 let rows = [[1, 2], [3, 4]]
 print(t.sum_rows(rows, 2, 2), rows)
@@ -8120,7 +8120,7 @@ extern "tricky" as again {
     void add_listener(void (*listener)(int));
 }
 let heard = []
-let on = func(e) { heard.push(e) }
+let on = e => { heard.push(e) }
 again.add_listener(on)
 t.fire(1)
 print(t.remove_listener(on))
@@ -9046,7 +9046,7 @@ fn ctrl_c_stops_the_copies_of_parallel_and_what_they_started() {
 #[test]
 fn a_full_stdout_before_parallel_waits_for_the_end_of_the_run() {
     let home = TempHome::new();
-    std::fs::write(home.0.join("full.v2"), "print(\"before\")\nlet r = parallel([1, 2], func(x) => x * 2)\nwrite_file(\"after.txt\", str(r))\n").unwrap();
+    std::fs::write(home.0.join("full.v2"), "print(\"before\")\nlet r = parallel([1, 2], x => x * 2)\nwrite_file(\"after.txt\", str(r))\n").unwrap();
     for (kind, argv) in built_kinds(&home, "full") {
         let _ = std::fs::remove_file(home.0.join("after.txt"));
         let mut cmd = program_command(Path::new(&argv[0]), &home.0);
@@ -9375,7 +9375,7 @@ fn built_programs_do_what_the_run_does() {
     let programs = [
         // The cycle collector freed one garbage object before another that pointed at it was
         // let go of: heap corruption, an abort.
-        "for i in 0..60000 {\n    let a = []\n    let b = [a]\n    a.push(b)\n    let c = {}\n    let d = {c: c}\n    c.d = d\n    let f = func() => a\n    a.push(f)\n}\nprint(\"done\")\n",
+        "for i in 0..60000 {\n    let a = []\n    let b = [a]\n    a.push(b)\n    let c = {}\n    let d = {c: c}\n    c.d = d\n    let f = () => a\n    a.push(f)\n}\nprint(\"done\")\n",
         // A dict's removed keys filled its index until a lookup of a missing key never ended.
         "let d = {}\nfor i in 0..20 { d[f\"k${i}\"] = i }\nfor i in 0..300 {\n    d[f\"x${i}\"] = i\n    d.remove(f\"x${i}\")\n}\nprint(len(d), \"nope\" in d, d.get(\"k7\"))\n",
         // A NUL in the text of a message ended it.

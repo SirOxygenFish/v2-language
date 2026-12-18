@@ -66,7 +66,7 @@
 @import { current, many, version, get, n, delete as remove, max as bigger, copy, any, one, assert, decode, ff } from pg
 print(version({Version: 2, Count: 5}), current(), many())
 print(get(), n({Pad: [1, 2, 3, 4, 5, 6, 7, 8], N: 5}))
-print(remove(1), bigger(2, 3), copy([1, 2]), any([false, true]), ff(func(x) => x * 10))
+print(remove(1), bigger(2, 3), copy([1, 2]), any([false, true]), ff(x => x * 10))
 for f in [one, assert, decode] {
     try {
         f()

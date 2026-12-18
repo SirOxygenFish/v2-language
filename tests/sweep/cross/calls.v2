@@ -40,9 +40,9 @@ func log_line(msg) {
 }
 @import { sort_by, call_all, keep, use } from sorter
 let people = [{name: "Ada", age: 36}, {name: "Linus", age: 21}]
-print(sort_by(people, func(p) => p.age).map(func(p) => p.name))
-print(call_all([func(x) => x + 1, func(x) => x * 5]))
-keep(func(x) => x + 1)
+print(sort_by(people, p => p.age).map(p => p.name))
+print(call_all([x => x + 1, x => x * 5]))
+keep(x => x + 1)
 print(use(), use())
 // A V2 error crosses foreign code with its own type.
 func boom(x) {

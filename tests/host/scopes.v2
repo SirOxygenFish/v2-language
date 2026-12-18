@@ -41,7 +41,7 @@ print(items)
 let fs = []
 for i in 0..3 {
     let j = i * 10
-    fs.push(func() => [i, j])
+    fs.push(() => [i, j])
 }
 print(fs[0](), fs[2]())
 
@@ -50,7 +50,7 @@ func counter() {
     let c = 0
     let get = null
     if true {
-        get = func() {
+        get = () => {
             c += 1
             return c
         }
@@ -81,7 +81,7 @@ print(uses_late())
 
 // Shadowing a builtin, in a nested body and at function level.
 func own_len() {
-    let len = func(v) => "mine"
+    let len = v => "mine"
     return len([1])
 }
 print(own_len(), len([1]))
@@ -94,10 +94,10 @@ if true {
 func nest(k) {
     let here = k
     if k == 0 {
-        return func() => here
+        return () => here
     }
     let inner = nest(k - 1)
-    return func() => here + inner()
+    return () => here + inner()
 }
 print(nest(3)())
 
@@ -122,9 +122,9 @@ func over(a, op) {
         return e.message
     }
 }
-print(over(9223372036854775807, func(a) => a + 1))
-print(over(-9223372036854775807, func(a) => a - 2))
-print(over(9223372036854775807, func(a) => a * 2))
+print(over(9223372036854775807, a => a + 1))
+print(over(-9223372036854775807, a => a - 2))
+print(over(9223372036854775807, a => a * 2))
 print(9223372036854775807 > 1, 1 == 1, 1 != 1, 2 <= 2, 3 >= 4, 1 < 2.5)
 
 // A constant, a builtin and an undeclared name.

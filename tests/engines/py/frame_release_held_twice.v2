@@ -18,13 +18,13 @@ func twice() {
     let s = "x" * 400000
     let u = s
     let box = {}
-    box.f = func() => len(s) + len(u)
+    box.f = () => len(s) + len(u)
     return box
 }
 func passed(s) {
     let t = track()
     let box = {}
-    box.f = func() => len(s)
+    box.f = () => len(s)
     return box
 }
 func freed(f) {
@@ -37,7 +37,7 @@ func freed(f) {
     n()
     return n() - before >= 25
 }
-print(freed(twice), freed(func() {
+print(freed(twice), freed(() => {
     let s = "y" * 400000
     return passed(s)
 }))

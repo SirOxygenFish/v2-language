@@ -9,15 +9,15 @@ func show(f) {
         print(e.type, "|", e.foreign_type, "|", e.message, "|", e.line, "|", e.data)
     }
 }
-show(func() => @js { new Promise((r) => { process.stdin.once("data", (d) => r(String(d))) }) })
-show(func() => @js { process.stdin.on("data", () => {}) })
-show(func() => @js { process.stdin.addListener("readable", () => {}) })
-show(func() => @js { process.stdin.prependOnceListener("data", () => {}) })
-show(func() => @js { process.stdin.read() })
-show(func() => @js { process.stdin.resume() })
-show(func() => @js { process.stdin.pipe(process.stdout) })
-show(func() => @js { new Promise((r) => { require("readline").createInterface({ input: process.stdin }).once("line", r) }) })
-show(func() => @js { (async () => { for await (const c of process.stdin) return c })() })
+show(() => @js { new Promise((r) => { process.stdin.once("data", (d) => r(String(d))) }) })
+show(() => @js { process.stdin.on("data", () => {}) })
+show(() => @js { process.stdin.addListener("readable", () => {}) })
+show(() => @js { process.stdin.prependOnceListener("data", () => {}) })
+show(() => @js { process.stdin.read() })
+show(() => @js { process.stdin.resume() })
+show(() => @js { process.stdin.pipe(process.stdout) })
+show(() => @js { new Promise((r) => { require("readline").createInterface({ input: process.stdin }).once("line", r) }) })
+show(() => @js { (async () => { for await (const c of process.stdin) return c })() })
 print(@js {
     process.stdin.on("end", () => {});
     process.stdin.once("close", () => {});

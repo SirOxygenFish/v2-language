@@ -23,5 +23,5 @@ func dive(n, f) {
     }
     return py_dive(n - 1, f)
 }
-print(dive(31, func() => j()))
+print(dive(31, () => j()))
 print(j())

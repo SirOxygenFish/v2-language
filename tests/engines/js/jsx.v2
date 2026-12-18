@@ -10,26 +10,26 @@ func show(f) {
         print("  hint:", e.hint)
     }
 }
-show(func() {
+show(() => {
     @import { typed } from ts."./fixtures/typed.tsx"
     return typed(2)
 })
-show(func() {
+show(() => {
     @import js."./fixtures/comp.jsx" as comp
     return comp
 })
-show(func() {
+show(() => {
     return @js { require("./fixtures/comp.jsx") }
 })
-show(func() {
+show(() => {
     @import js."./fixtures/requires_jsx.js" as r
     return r
 })
-show(func() {
+show(() => {
     @import { four } from ts."./fixtures/uses_tsx.ts"
     return four
 })
 // Another file's syntax error gets no such hint.
-show(func() {
+show(() => {
     return @js { require("./fixtures/syntax_bad.cjs") }
 })

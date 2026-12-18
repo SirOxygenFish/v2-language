@@ -13,7 +13,7 @@ func inc(x) {
     return x + 1
 }
 print(mapAll([1, 2, 3], inc))
-each(["a", "b"], func(s) { print(s) })
+each(["a", "b"], s => { print(s) })
 func count(...all) {
     return len(all)
 }

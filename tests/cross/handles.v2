@@ -22,7 +22,7 @@ func show(f) {
         print(e.type, "|", e.message)
     }
 }
-show(func() => @js(d: date) { d })
-show(func() => @js(xs: [1, {when: date}]) { xs })
-show(func() => call(func(x) => x, date))
+show(() => @js(d: date) { d })
+show(() => @js(xs: [1, {when: date}]) { xs })
+show(() => call(x => x, date))
 print(@js { "js still runs" }, date.year)

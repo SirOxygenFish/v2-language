@@ -1,19 +1,19 @@
 // The callee is resolved before the arguments run, for methods too (INTERNALS 5.7).
-let d = {f: func(x) => "old f"}
+let d = {f: x => "old f"}
 func swap() {
-    d.f = func(x) => "new f"
+    d.f = x => "new f"
     return 0
 }
 print(d.f(swap()))
-let g = func(x) => "old g"
+let g = x => "old g"
 func swap_g() {
-    g = func(x) => "new g"
+    g = x => "new g"
     return 0
 }
 print(g(swap_g()))
 let e = {}
 func add() {
-    e.get = func(x) => "key func"
+    e.get = x => "key func"
     return "missing"
 }
 print(e.get(add()))

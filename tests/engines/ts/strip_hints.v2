@@ -12,40 +12,40 @@ func show(f) {
         print(e.foreign_type, "|", e.hint)
     }
 }
-show(func() {
+show(() => {
     @import { Color } from ts."./fixtures/enum.ts"
     return Color
 })
-show(func() {
+show(() => {
     @import { P } from ts."./fixtures/param_prop.mts"
     return P
 })
-show(func() {
+show(() => {
     @import { f } from ts."./fixtures/import_eq.cts"
     return f
 })
-show(func() {
+show(() => {
     @import { f } from ts."./fixtures/import_eq.mts"
     return f
 })
-show(func() {
+show(() => {
     @import { f } from ts."./fixtures/import_eq.ts"
     return f
 })
-show(func() {
+show(() => {
     @import { NS } from ts."./fixtures/namespace.ts"
     return NS
 })
-show(func() {
+show(() => {
     @import { b } from ts."./fixtures/angle.ts"
     return b
 })
 for f in ["./fixtures/enum.ts", "./fixtures/export_eq.cts", "./fixtures/export_eq.mts", "./fixtures/export_eq.ts"] {
-    show(func() {
+    show(() => {
         return @js(f) { require(f) }
     })
 }
-show(func() {
+show(() => {
     return @ts {
         class Q {
             constructor(public x: number) {}
@@ -53,19 +53,19 @@ show(func() {
         1
     }
 })
-show(func() {
+show(() => {
     return @ts {
         namespace N { export const y = 2 }
         1
     }
 })
-show(func() {
+show(() => {
     return @ts {
         import fs = require("fs")
         1
     }
 })
-show(func() {
+show(() => {
     return @ts {
         const v = 1
         export = v

@@ -31,7 +31,7 @@ func listed() {
 print(listed())
 // A missing package is an ImportError with Node's message; a missing dependency of a package
 // that exists is the package's own error.
-show(func() {
+show(() => {
     @import { x } from js."v2-no-such-pkg"
     return x
 })
@@ -40,7 +40,7 @@ try {
 } catch (e) {
     print(e.type, "|", e.foreign_type, "|", e.message.split("\n")[0])
 }
-show(func() {
+show(() => {
     @import { nope } from js."v2-test-pkg"
     return nope
 })
@@ -62,7 +62,7 @@ try {
     print(e.type, "|", e.foreign_type, "|", e.message.split("\n")[0])
 }
 // A module whose export is null has no names.
-show(func() {
+show(() => {
     @import { x } from js."./null_export.js"
     return x
 })

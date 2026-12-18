@@ -24,7 +24,7 @@ func show(f) {
         return 3
     @export { mean }
 }
-show(func() {
+show(() => {
     @import { mean } from @py
     return mean
 })
@@ -36,7 +36,7 @@ show(func() {
         return 1
     @export { solo, spread }
 }
-show(func() {
+show(() => {
     @import { spread } from @py
     return spread
 })

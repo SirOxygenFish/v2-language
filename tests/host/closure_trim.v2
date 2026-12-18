@@ -5,7 +5,7 @@
 func counter() {
     let n = 0
     let unused = [1, 2, 3]
-    return func() {
+    return () => {
         n += 1
         return n
     }
@@ -15,7 +15,7 @@ c()
 print(c())
 func outer() {
     let m = 1
-    return func() {
+    return () => {
         let seen = m
         let m = 2
         return [seen, m]
@@ -31,8 +31,8 @@ func fact_maker() {
 print(fact_maker()(5))
 func two() {
     let shared = 10
-    let a = func() => shared
-    let b = func() { shared += 1 }
+    let a = () => shared
+    let b = () => { shared += 1 }
     return [a, b]
 }
 let ab = two()
@@ -41,7 +41,7 @@ print(ab[0]())
 let total_prices = [1, 2]
 func make() {
     let total_price = 10
-    return func() => totl_price + 1
+    return () => totl_price + 1
 }
 try {
     make()()
@@ -50,7 +50,7 @@ try {
 }
 func setter() {
     let tally = 0
-    return func() {
+    return () => {
         taly = 1
     }
 }

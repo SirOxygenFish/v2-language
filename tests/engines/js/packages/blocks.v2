@@ -10,6 +10,6 @@ func show(f) {
         print(e.type, "|", e.hint == null ? null : e.hint.replace(here, "<here>").replace("\\", "/"))
     }
 }
-show(func() => @js { require("v2-test-pkk") })
-show(func() => @js { import("v2-test-pkk") })
-show(func() => @js { require("v2-test-pkg/nothere") })
+show(() => @js { require("v2-test-pkk") })
+show(() => @js { import("v2-test-pkk") })
+show(() => @js { require("v2-test-pkg/nothere") })

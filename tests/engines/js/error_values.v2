@@ -16,7 +16,7 @@ func thrower(x) {
     throw error("ValueError", "data inside", {cb: cb, h: x})
 }
 let h = @js { new Map() }
-let d = fields(func() => @js(f: thrower, h) { f(h) })
+let d = fields(() => @js(f: thrower, h) { f(h) })
 print(d.data.cb == cb, type(d.data.h), d.data.h == h)
 // Data that can't cross is left out on the way, and the error comes home as it was (INTERNALS 9.6).
 let loop = [1]
@@ -24,9 +24,9 @@ loop.push(loop)
 func cyclic() {
     throw error("ValueError", "cyclic data", loop)
 }
-print(fields(func() => @js(f: cyclic) { f() }).data)
+print(fields(() => @js(f: cyclic) { f() }).data)
 // An error value never raised in V2 is placed where it is raised: at the block.
-let never = fields(func() => @js(e: error("Custom", "never raised")) { throw e })
+let never = fields(() => @js(e: error("Custom", "never raised")) { throw e })
 print(len(never.trace) > 0)
 // A failing V2 call that wraps a foreign error: lang and foreign_type reach JavaScript.
 func risky() {
@@ -42,7 +42,7 @@ print(@js(f: risky) {
     r
 })
 // At most 8 chained causes cross (9.6).
-let chain = fields(func() => @js {
+let chain = fields(() => @js {
     let e = new Error("level 0");
     for (let i = 1; i <= 10; i++) e = new Error("level " + i, { cause: e });
     throw e;

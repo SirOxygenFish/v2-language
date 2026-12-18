@@ -13,7 +13,7 @@ func f() {
     let h = Held()
     let g = null
     if true {
-        g = func() => 1
+        g = () => 1
     }
 }
 f()

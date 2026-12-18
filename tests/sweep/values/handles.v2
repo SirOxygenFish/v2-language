@@ -19,10 +19,10 @@ let d = @py {
     datetime.date(2024, 2, 29)
 }
 print(type(d), d.year, str(d), d.isoformat(), d == d, bool(d))
-print(err(func() => d + 1))
-print(err(func() => d < d))
-print(kind(func() => 1 in d), kind(func() => d[0:1]), kind(func() => -d), kind(func() => {[d]: 1}))
-print(kind(func() => len(d)), kind(func() => d.replace(year: 2025)), kind(func() => d.nope))
+print(err(() => d + 1))
+print(err(() => d < d))
+print(kind(() => 1 in d), kind(() => d[0:1]), kind(() => -d), kind(() => ({[d]: 1})))
+print(kind(() => len(d)), kind(() => d.replace(year: 2025)), kind(() => d.nope))
 let cls = @py {
     class C:
         def __init__(self):
@@ -68,7 +68,7 @@ print(to_v2(jm), to_v2(js), len(jm), type(jm))
 for k, v in jm {
     print(k, v)
 }
-print(err(func() => to_v2(d)))
+print(err(() => to_v2(d)))
 print(to_v2(1), to_v2("s"), to_v2([1]))
 @py take {
     def f(x):
@@ -81,7 +81,7 @@ print(to_v2(1), to_v2("s"), to_v2([1]))
     @export { ident, call }
 }
 @import { ident, call } from hold
-print(err(func() => ident(d)))
+print(err(() => ident(d)))
 print(call(cls, 3))
-print(call(func(v) => v + 1, 1))
+print(call(v => v + 1, 1))
 print(@py(d) { d.year }, @py(h: d) { type(h).__name__ })

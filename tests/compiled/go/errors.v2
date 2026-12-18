@@ -47,9 +47,9 @@ func show(f) {
         print(e.type, e.lang, e.foreign_type, e.message)
     }
 }
-show(func() => div(1, 0))
-show(func() => open("/no/such/file"))
-show(func() => even(3))
-show(func() => boom([1, 2]))
-show(func() => custom())
+show(() => div(1, 0))
+show(() => open("/no/such/file"))
+show(() => even(3))
+show(() => boom([1, 2]))
+show(() => custom())
 print(div(9, 3))

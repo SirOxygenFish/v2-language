@@ -48,7 +48,7 @@ print(ns, total([]), total([1.5, 2.0]))
 let b = {lo: {x: 0.0, y: 0.0}, hi: {x: 2.0, y: 1.0}, tags: [1, 2]}
 grow(b)
 print(b, width(b))
-print(twice(func(n) => n + 10, 1), primes())
+print(twice(n => n + 10, 1), primes())
 try {
     ratio(1, 0)
 } catch (e) {

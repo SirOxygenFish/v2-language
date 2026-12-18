@@ -21,15 +21,15 @@ func show(name, f) {
         print(name, e.type, e.line)
     }
 }
-show("good", func() {
+show("good", () => {
     @import { c } from good
     return c()
 })
-show("badimp", func() {
+show("badimp", () => {
     @import { a } from badimp
     return a()
 })
-show("badtype", func() {
+show("badtype", () => {
     @import { b } from badtype
     return b()
 })

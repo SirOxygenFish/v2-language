@@ -20,12 +20,12 @@ func show(name, f) {
         print(name, "|", e.message)
     }
 }
-show("arrow", func() {
+show("arrow", () => {
     @import { arrow } from tools
 })
-show("notAFunction", func() {
+show("notAFunction", () => {
     @import { notAFunction } from tools
 })
-show("_private", func() {
+show("_private", () => {
     @import { _private } from tools
 })

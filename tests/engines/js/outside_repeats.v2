@@ -12,5 +12,5 @@
     @export { start }
 }
 @import { start } from t
-start(func() => 1)
+start(() => 1)
 print("done")

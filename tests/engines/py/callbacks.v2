@@ -18,11 +18,11 @@ print(@py(twice, greet, log) {
 print(calls)
 // Python sorts with a V2 key function, calling it once per item (DOCS 8.2).
 let people = [{name: "Ada", age: 36}, {name: "Grace", age: 85}, {name: "Linus", age: 21}]
-let by_age = @py(people, key: func(p) => p.age) { sorted(people, key=key) }
-print(by_age.map(func(p) => p.name))
+let by_age = @py(people, key: p => p.age) { sorted(people, key=key) }
+print(by_age.map(p => p.name))
 // Closures keep their variables; builtins work too.
 let n = 10
-print(@py(add: func(x) => x + n, length: len) { [add(5), length("héllo")] })
+print(@py(add: x => x + n, length: len) { [add(5), length("héllo")] })
 // One V2 function is one Python object, also across blocks.
 print(@py(a: twice, b: twice) { a is b })
 // Calls nest: V2 -> Python -> V2 -> Python.
@@ -83,8 +83,8 @@ print(@py { __import__("sys").v2_res })
 @import { sort_by } from sorter
 
 let people2 = [{name: "Ada", age: 36}, {name: "Grace", age: 85}, {name: "Linus", age: 21}]
-let by_age2 = sort_by(people2, func(p) => p.age)
-print(by_age2.map(func(p) => p.name))      // ["Linus", "Ada", "Grace"]
+let by_age2 = sort_by(people2, p => p.age)
+print(by_age2.map(p => p.name))      // ["Linus", "Ada", "Grace"]
 
 func progress(done, total) {
     print(f"${done}/${total}")

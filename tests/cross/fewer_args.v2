@@ -33,11 +33,11 @@ func show(f) {
         print(e.message, "|", e.hint)
     }
 }
-show(func() => emitWith(one))
-show(func() => viaRoute())
-show(func() => emitWith(func(p, q) => p))
-show(func() => @py(two) { two(b=2) })
-show(func() => emitWith(calls_one))
-show(func() => one())
+show(() => emitWith(one))
+show(() => viaRoute())
+show(() => emitWith((p, q) => p))
+show(() => @py(two) { two(b=2) })
+show(() => emitWith(calls_one))
+show(() => one())
 // Given the default, it runs.
-emitWith(func(x = null) { print("called with", x) })
+emitWith((x = null) => { print("called with", x) })

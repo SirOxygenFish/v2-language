@@ -31,4 +31,4 @@ try {
 } catch (e) {
     print(e.type, e.foreign_type, e.message, xs)
 }
-print(twice(func(x) => x + 1, 5))
+print(twice(x => x + 1, 5))

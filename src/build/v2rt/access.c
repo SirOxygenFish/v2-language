@@ -47,8 +47,8 @@ const char *v2_habit(V o, const char *n, Buf *own) {
     if (list && IS("forEach", "each")) return "V2 loops with for item in x { ... }";
     if (list && IS("sorted")) return "did you mean 'sort'?";
     if (list && IS("reversed")) return "did you mean 'reverse'?";
-    if (list && IS("remove", "splice")) return "V2 removes the item at an index with xs.pop(i) (xs.index_of(x) finds it), or keeps the others with xs.filter(func(y) => y != x)";
-    if (list && IS("count")) return "V2 counts with len(xs.filter(func(y) => y == x))";
+    if (list && IS("remove", "splice")) return "V2 removes the item at an index with xs.pop(i) (xs.index_of(x) finds it), or keeps the others with xs.filter(y => y != x)";
+    if (list && IS("count")) return "V2 counts with len(xs.filter(y => y == x))";
     if ((list || dict) && IS("clear")) return "V2 starts over with a new one: xs = [] (or d = {})";
     if (str && IS("ljust", "rjust", "center", "padEnd", "padStart")) return "V2 pads with \" \" * n, as in s + \" \" * (10 - len(s))";
     if (str && IS("isdigit", "isnumeric", "isdecimal")) return "V2 checks for a number by converting it: try { int(s) } catch (e) { ... }";

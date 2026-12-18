@@ -202,7 +202,7 @@ pub enum ExprKind {
     Member { obj: Box<Expr>, name: Name, optional: bool },
     /// A postfix chain containing `?.`: a `null` at any `?.` makes the whole chain `null` (4.1).
     OptChain(Box<Expr>),
-    /// An anonymous function: `func(x) => x * 2` or `func(x) { … }` (4.1).
+    /// An anonymous function: `x => x * 2`, `(a, b) => a + b` or `(x) => { … }` (4.1).
     Func(Rc<FuncDecl>),
     /// An action block used as a value (4.1).
     Block(Rc<EngineBlock>),

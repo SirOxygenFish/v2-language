@@ -16,5 +16,5 @@ try {
     print(e.type, "|", e.foreign_type, "|", "day" in e.message)
 }
 print(d.replace(year: 2028))
-show(func() => d + 1)
-show(func() => len(d))
+show(() => d + 1)
+show(() => len(d))

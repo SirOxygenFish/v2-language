@@ -31,7 +31,7 @@
 let h = mk()
 let m = mkm()
 func fails(x) {
-    return func() {
+    return () => {
         throw error("K", "m", {h: x, n: [1, x]})
     }
 }

@@ -37,7 +37,7 @@ print(@py { x = 1 }, @py { def f(): pass })
 print(type(@py { 2 ** 70 }), type(@py { {1, 2} }), @py { {"$v2": 1, "k": [1.5, float("inf")]} })
 // In statement position the value is computed but never sent, so it can be anything.
 @py { "\ud800" }
-show(func() => @py { "\ud800" })
+show(() => @py { "\ud800" })
 // Args: shorthand and named, every kind of value, copied in.
 let nums = [4, 8, 15]
 let info = {name: "Ada", tags: ["x"], none: null, raw: b"\xff", big: 2 ** 60, f: 1.0}
@@ -55,14 +55,14 @@ print(nums)
 print(@py { "private" in dir() }, @py { __import__("sys").shared_by_blocks })
 print(@py { __name__ != "__main__" and __name__.startswith("__v2_") })
 // Bad arg names are refused by the adapter.
-show(func() => @py(pass: 1) { 1 })
-show(func() => @py(__file__: 1) { 1 })
+show(() => @py(pass: 1) { 1 })
+show(() => @py(__file__: 1) { 1 })
 // A V2 function goes in as a callable and comes back as itself; a value that can't cross is a
 // MarshalError at the arg.
 print(@py(x: [print]) { x }, (@py(x: print) { x }) == print)
 let loop = [1]
 loop.push(loop)
-show(func() => @py(x: loop) { x })
+show(() => @py(x: loop) { x })
 // A failing action block keeps nothing: each reach runs it again (INTERNALS 12.1, 21.2).
 for i in 0..2 {
     try {

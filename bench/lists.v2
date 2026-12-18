@@ -11,6 +11,6 @@ for x in xs {
 for i in 0..len(xs) {
     total += xs[i]
 }
-let ys = xs.map(func(x) => x + 1).filter(func(x) => x % 2 == 0)
+let ys = xs.map(x => x + 1).filter(x => x % 2 == 0)
 xs.sort()
 print(total, len(ys), xs[0], xs[len(xs) - 1])

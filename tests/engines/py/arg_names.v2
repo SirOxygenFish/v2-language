@@ -14,42 +14,42 @@ func show(f) {
 func twice(x) {
     return x * 2
 }
-show(func() => @py(None: 1) { 1 })
-show(func() => @py(__name__: "x") { __name__ })
-show(func() => @py(__builtins__: 1) { 1 })
-show(func() => @py(__: 1) { 1 })
+show(() => @py(None: 1) { 1 })
+show(() => @py(__name__: "x") { __name__ })
+show(() => @py(__builtins__: 1) { 1 })
+show(() => @py(__: 1) { 1 })
 let ﬁle = 5
-show(func() => @py(ﬁle) { ﬁle })
+show(() => @py(ﬁle) { ﬁle })
 let ｘ = 7
-show(func() => @py(ｘ) { ｘ })
+show(() => @py(ｘ) { ｘ })
 let Ⅸ = 9
-show(func() => @py(Ⅸ) { 1 })
+show(() => @py(Ⅸ) { 1 })
 let ⓐ = 1
-show(func() => @py(ⓐ) { 1 })
+show(() => @py(ⓐ) { 1 })
 let µ = 0.5
-show(func() => @py(µ) { µ * 2 })
+show(() => @py(µ) { µ * 2 })
 let K = 1
-show(func() => @py(K) { 1 })
+show(() => @py(K) { 1 })
 let µµ = 2
-show(func() => @py(µµ) { 1 })
+show(() => @py(µµ) { 1 })
 // What the messages name works, and an NFKC-normal name passes, accents and all.
-show(func() => @py(None_: 1, name_: "x", file: ﬁle, x: ｘ, IX: Ⅸ, μ: µ) { [None_, name_, file, x, IX, μ * 2] })
+show(() => @py(None_: 1, name_: "x", file: ﬁle, x: ｘ, IX: Ⅸ, μ: µ) { [None_, name_, file, x, IX, μ * 2] })
 let café = 3
-show(func() => @py(café) { café })
+show(() => @py(café) { café })
 // The same for an alias.
-show(func() => @py {
+show(() => @py {
     @import { twice as pass } from v2
     1
 })
-show(func() => @py {
+show(() => @py {
     @import { twice as __name__ } from v2
     1
 })
-show(func() => @py {
+show(() => @py {
     @import { twice as ﬁle } from v2
     1
 })
-show(func() => @py {
+show(() => @py {
     @import { twice as file } from v2
     file(4)
 })

@@ -14,7 +14,7 @@
 func make() {
     let h = Held()
     let cell = [null]
-    cell[0] = func() => [h, cell]
+    cell[0] = () => [h, cell]
     return cell
 }
 let keep = make()

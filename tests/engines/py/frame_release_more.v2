@@ -16,7 +16,7 @@
 @import { make, n } from pk
 func memoize(g) {
     let c = {}
-    return func(x) => g(x)
+    return x => g(x)
 }
 func wrapped(i) {
     let t = make()
@@ -29,7 +29,7 @@ func wrapped(i) {
 func big(i) {
     let t = make()
     let pad = range(0, 150000)
-    let f = func() => pad[0]
+    let f = () => pad[0]
     return f()
 }
 func released(f) {

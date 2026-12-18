@@ -58,8 +58,8 @@ func show(f) {
     @export { table, floats, array }
 }
 @import { table, floats, array } from tables
-show(func() => to_v2(table()))
-show(func() => to_v2(floats()))
-show(func() => to_v2(array()))
+show(() => to_v2(table()))
+show(() => to_v2(floats()))
+show(() => to_v2(array()))
 // A part of it converts.
-show(func() => len(to_v2(table().head(3))["text"]))
+show(() => len(to_v2(table().head(3))["text"]))

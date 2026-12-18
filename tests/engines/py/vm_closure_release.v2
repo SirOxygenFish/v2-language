@@ -19,7 +19,7 @@ let ticks = 0
 func local() {
     let a = Big("a")
     let b = Big("b")
-    let f = func() => b.name
+    let f = () => b.name
     let c = Big("c")
     for i in 0..2 {
         ticks += i
@@ -34,7 +34,7 @@ say("local done")
 func passing() {
     let a = Big("a1")
     let b = Big("b1")
-    say((func() => b.name)())
+    say((() => b.name)())
     let c = Big("c1")
     for i in 0..2 {
         ticks += i
@@ -52,7 +52,7 @@ func escape() {
     for i in 0..2 {
         ticks += i
     }
-    return func() => kept.name
+    return () => kept.name
 }
 let g = escape()
 say("escaped")
@@ -63,7 +63,7 @@ say("g gone")
 // An error leaves the frame before the catch runs.
 func fails() {
     let a = Big("a3")
-    let f = func() => a.name
+    let f = () => a.name
     let b = Big("b3")
     for i in 0..2 {
         ticks += i
@@ -80,7 +80,7 @@ try {
 func replace() {
     let r = Big("r1")
     let k = Big("k1")
-    let set = func() {
+    let set = () => {
         k = Big("k2")
     }
     r = Big("r2")

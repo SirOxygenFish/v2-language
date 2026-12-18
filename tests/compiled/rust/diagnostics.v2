@@ -18,7 +18,7 @@ try {
         println!("{}", unsafe { v2_no_such_symbol_xyz() });
     }
 } catch (e) {
-    let named = e.data.diagnostics.filter(func(d) => "v2_no_such_symbol_xyz" in d.message)
+    let named = e.data.diagnostics.filter(d => "v2_no_such_symbol_xyz" in d.message)
     print(e.type, "$message_type" in e.message, len(named) > 0)
 }
 try {

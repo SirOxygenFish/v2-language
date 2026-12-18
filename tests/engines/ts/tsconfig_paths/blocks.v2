@@ -10,20 +10,20 @@ func show(f) {
         print(e.type, "|", e.hint == null ? null : e.hint.replace(here, "<here>").replace("\\", "/"))
     }
 }
-show(func() => @ts { require("@lib/math") })
-show(func() => @js { import("@lib/math") })
-show(func() => @ts { require("~/utils") })
+show(() => @ts { require("@lib/math") })
+show(() => @js { import("@lib/math") })
+show(() => @ts { require("~/utils") })
 // The script's own paths.ts, named like a package: by its path, never npm install.
-show(func() => @js { require("paths") })
-show(func() => @js { import("paths") })
-show(func() => @js { require("nothere.js") })
+show(() => @js { require("paths") })
+show(() => @js { import("paths") })
+show(() => @js { require("nothere.js") })
 // Its own lib/math.ts, named with its folder as "baseUrl" allows TypeScript: by that path. lib is
 // a folder of its own, never npm install lib (an import() names only that part).
-show(func() => @ts { require("lib/math") })
-show(func() => @js { import("lib/math") })
-show(func() => @js { require("lib/nothere") })
+show(() => @ts { require("lib/math") })
+show(() => @js { import("lib/math") })
+show(() => @js { require("lib/nothere") })
 // A package no alias matches: the install line.
-show(func() => @js { require("v2-no-such-package") })
-show(func() => @js { import("v2-no-such-package") })
+show(() => @js { require("v2-no-such-package") })
+show(() => @js { import("v2-no-such-package") })
 // A relative path that isn't there: Node's message says it.
-show(func() => @js { require("./nothere.js") })
+show(() => @js { require("./nothere.js") })

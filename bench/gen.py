@@ -203,21 +203,21 @@ class Gen:
         k = r.random()
         g = self.name("g")
         if k < 0.15:
-            return [f"    let {g} = func(y) => y + n", f"    print({g}(1))"]
+            return [f"    let {g} = y => y + n", f"    print({g}(1))"]
         if k < 0.3:
             c = self.name("c")
-            return [f"    let {c} = {self.int_expr(ints)}", f"    let {g} = func() {{", f"        {c} += {r.randint(1, 3)}", f"        return {c}", "    }", f"    print({g}(), {g}(), {c})"]
+            return [f"    let {c} = {self.int_expr(ints)}", f"    let {g} = () => {{", f"        {c} += {r.randint(1, 3)}", f"        return {c}", "    }", f"    print({g}(), {g}(), {c})"]
         if k < 0.45:
             # A func statement, hoisted to the top of the body.
             return [f"    func {g}(x) {{", f"        return x + n", "    }", f"    print({g}({self.int_expr(ints)}))"]
         if k < 0.6:
-            return [f"    let {g} = [func() => {self.int_expr(ints)}, func(z) => z * n]", f"    print({g}[0](), {g}[1](3))"]
+            return [f"    let {g} = [() => {self.int_expr(ints)}, z => z * n]", f"    print({g}[0](), {g}[1](3))"]
         if k < 0.75 or not self.py:
             t = self.name("t")
-            return ["    if n >= 0 {", f"        let {t} = {self.int_expr(ints)}", f"        let {g} = func() => {t} + n", f"        print({g}())", "    }"]
+            return ["    if n >= 0 {", f"        let {t} = {self.int_expr(ints)}", f"        let {g} = () => {t} + n", f"        print({g}())", "    }"]
         # A closure that outlives the call, keeping one object; the other goes when the call ends.
         o, u = self.name("o"), self.name("u")
-        return [f'    let {o} = make("{o}")', f'    let {u} = make("{u}")', f"    let {g} = func() => {o}", f"    kept.push({g})", f"    print({g}(), {u})"]
+        return [f'    let {o} = make("{o}")', f'    let {u} = make("{u}")', f"    let {g} = () => {o}", f"    kept.push({g})", f"    print({g}(), {u})"]
 
     def program(self):
         out = PY_PRELUDE.splitlines() + ["let kept = []"] if self.py else []

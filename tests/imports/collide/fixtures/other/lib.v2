@@ -5,7 +5,7 @@ try {
     @import { who as mine } from py.same
     py_who = mine
 } catch (e) {
-    py_who = func() => e.type
+    py_who = () => e.type
 }
 func both() {
     return [py_who(), js_who()]

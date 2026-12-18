@@ -22,7 +22,7 @@
 
 func keep(h) {
     let box = [h]
-    let f = func() { return box }
+    let f = () => { return box }
     box.push(f)
     return box
 }

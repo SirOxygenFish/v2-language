@@ -15,8 +15,8 @@ func f(x, key = 1) {
 }
 let a = {x: 1}
 let b = {key: 2}
-show(func() => a + b)
-show(func() => f(1, ...b))
+show(() => a + b)
+show(() => f(1, ...b))
 // What the hints show.
 let c = a.copy()
 for k, v in b {

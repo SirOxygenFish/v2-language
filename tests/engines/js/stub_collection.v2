@@ -23,7 +23,7 @@
 @import { add, drop } from reg
 func mk() {
     let t = make()
-    return func(x) => t
+    return x => t
 }
 for step in 0..600 {
     add(step, mk())

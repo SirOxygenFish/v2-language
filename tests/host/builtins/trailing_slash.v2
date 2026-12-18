@@ -12,12 +12,12 @@ func show(g) {
         print(e.message.replace(home, "~"), "|", e.hint.replace(home.replace("\\", "\\\\"), "~"))
     }
 }
-show(func() => read_file(f + "/"))
-show(func() => write_file(f + "/", "new"))
-show(func() => write_file(f + "/", "more", append: true))
-show(func() => remove_file(f + "/"))
-show(func() => remove_file(f + "/."))
-show(func() => write_file(home + "/v2_slash_new.txt/", "x"))
+show(() => read_file(f + "/"))
+show(() => write_file(f + "/", "new"))
+show(() => write_file(f + "/", "more", append: true))
+show(() => remove_file(f + "/"))
+show(() => remove_file(f + "/."))
+show(() => write_file(home + "/v2_slash_new.txt/", "x"))
 print(exists(f + "/"), exists(home + "/v2_slash_new.txt"), read_file(f))
 // A folder with a slash is a folder.
 print(exists(home + "/"), len(list_dir(home + "/")) > 0)

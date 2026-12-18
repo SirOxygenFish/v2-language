@@ -19,9 +19,9 @@ func outer(i) {
     func inner(cb) {
         let pad2 = range(0, 100)
         let back = cb
-        return func() => len(pad2) + back()
+        return () => len(pad2) + back()
     }
-    let me = func() => len(pad)
+    let me = () => len(pad)
     let k = inner(me)
     return k()
 }

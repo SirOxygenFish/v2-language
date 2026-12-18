@@ -42,6 +42,6 @@ try {
 } catch (e) {
     print(e.type, "|", e.message.starts_with("value too large to send to V2"))
 }
-print(calls(func(x) => 1, bytes))
-print(calls(func(x) => 1, holes))
-show(func() => to_v2(big))
+print(calls(x => 1, bytes))
+print(calls(x => 1, holes))
+show(() => to_v2(big))

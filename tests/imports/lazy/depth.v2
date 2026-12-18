@@ -21,7 +21,7 @@ func dive(n, f) {
 @import { py_dive } from rec
 func at_depth(n) {
     try {
-        return dive(n, func() => j())
+        return dive(n, () => j())
     } catch (e) {
         return e.type + " | " + e.message
     }

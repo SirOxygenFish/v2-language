@@ -9,7 +9,7 @@ func show(f) {
     }
 }
 let kept = @py { object() }
-show(func() => @py { import os; os._exit(3) })
+show(() => @py { import os; os._exit(3) })
 try {
     @py { 1 }
 } catch (e) {

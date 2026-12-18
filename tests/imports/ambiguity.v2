@@ -18,7 +18,7 @@ func show(f) {
         return "calc"
     @export { mean }
 }
-show(func() {
+show(() => {
     @import { mean } from @py
     return mean
 })
@@ -37,15 +37,15 @@ print(calc_mean([1]))
 @import { b } from helpers
 print(b())
 // The other 13.3 messages.
-show(func() {
+show(() => {
     @import { mean } from nothing
     return mean
 })
-show(func() {
+show(() => {
     @import { median } from stats
     return median
 })
-show(func() {
+show(() => {
     @import { x } from @pyhton
     return x
 })

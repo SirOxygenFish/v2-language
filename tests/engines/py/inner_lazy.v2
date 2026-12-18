@@ -64,13 +64,13 @@ func show(f) {
         print(e.type, "|", e.message)
     }
 }
-show(func() {
+show(() => {
     @py {
         @import { nothing } from b
         pass
     }
 })
-show(func() {
+show(() => {
     @py {
         @import { x } from no_such_block
         pass

@@ -11,7 +11,7 @@ func add(a, b = 1) {
 func many(...xs) {
     return len(xs)
 }
-let none = func() => 0
+let none = () => 0
 print(@js(on_error, add, many, none) { [on_error.length, add.length, many.length, none.length] })
 print(@py(on_error, add, many, none) {
     import inspect

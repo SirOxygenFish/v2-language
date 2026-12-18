@@ -40,12 +40,12 @@ func show(f) {
         print("hint: " + e.hint)
     }
 }
-show(func() {
+show(() => {
     for region, total in t.items() {
         print(region, total)
     }
 })
-show(func() {
+show(() => {
     for i, row in t.iterrows() {
         print(i, row)
     }

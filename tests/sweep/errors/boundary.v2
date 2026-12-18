@@ -34,7 +34,7 @@ try {
     print(e.type, e.message, e.data, e.lang)
 }
 try {
-    jrelay(func(x) => relay(thrower))
+    jrelay(x => relay(thrower))
 } catch (e) {
     print(e.type, e.message, e.data, e.lang)
 }
@@ -46,5 +46,5 @@ func err(f) {
         return [e.type, e.message]
     }
 }
-print(err(func() => @pyhton { x }))
-print(err(func() => @nosuchthing { x })[0])
+print(err(() => @pyhton { x }))
+print(err(() => @nosuchthing { x })[0])

@@ -18,22 +18,22 @@ func show(f) {
         }
     }
 }
-show(func() => json_parse("{\"a\": 1,}"))
-show(func() => json_parse("[1, 2"))
-show(func() => json_parse("1 2"))
-show(func() => json_parse("[\n  99999999999999999999]"))
-show(func() => json_parse("[" * 1001))
-show(func() => json_stringify([1, b"x"]))
-show(func() => json_stringify({k: print}))
-show(func() => json_stringify(float("nan")))
+show(() => json_parse("{\"a\": 1,}"))
+show(() => json_parse("[1, 2"))
+show(() => json_parse("1 2"))
+show(() => json_parse("[\n  99999999999999999999]"))
+show(() => json_parse("[" * 1001))
+show(() => json_stringify([1, b"x"]))
+show(() => json_stringify({k: print}))
+show(() => json_stringify(float("nan")))
 let cyc = [1]
 cyc.push(cyc)
-show(func() => json_stringify(cyc))
-show(func() => json_stringify(1, indent: -1))
-show(func() => json_parse(5))
+show(() => json_stringify(cyc))
+show(() => json_stringify(1, indent: -1))
+show(() => json_parse(5))
 // One leading byte-order mark is skipped, as read_file skips it: text a block read from a file
 // that Windows tools wrote keeps it. Only one.
 print(json_parse("\u{feff}{\"lr\": 0.01}"))
-show(func() => json_parse("\u{feff}\u{feff}[1]"))
-show(func() => json_stringify([float("-inf")]))
-show(func() => json_stringify({e: error("ValueError", "bad")}))
+show(() => json_parse("\u{feff}\u{feff}[1]"))
+show(() => json_stringify([float("-inf")]))
+show(() => json_stringify({e: error("ValueError", "bad")}))

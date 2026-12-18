@@ -14,33 +14,33 @@ func show(f) {
 func twice(x) {
     return x * 2
 }
-show(func() => @js(this: 1) { this })
-show(func() => @js(yield: 1) { 1 })
-show(func() => @js(var: 1) { 1 })
-show(func() => @ts(static: 1) { 1 })
-show(func() => @js(undefined: 1) { undefined })
-show(func() => @js(__proto__: 1) { 1 })
-show(func() => @ts(NaN: 1) { 1 })
+show(() => @js(this: 1) { this })
+show(() => @js(yield: 1) { 1 })
+show(() => @js(var: 1) { 1 })
+show(() => @ts(static: 1) { 1 })
+show(() => @js(undefined: 1) { undefined })
+show(() => @js(__proto__: 1) { 1 })
+show(() => @ts(NaN: 1) { 1 })
 let ⓐ = 1
-show(func() => @js(ⓐ) { 1 })
+show(() => @js(ⓐ) { 1 })
 // What the messages name works.
-show(func() => @js(this_: 1, undefined_: 2, proto_: 3) { [this_, undefined_, proto_] })
+show(() => @js(this_: 1, undefined_: 2, proto_: 3) { [this_, undefined_, proto_] })
 let ﬁle = 5
-show(func() => @js(ﬁle) { ﬁle })
+show(() => @js(ﬁle) { ﬁle })
 // The same for an alias.
-show(func() => @js {
+show(() => @js {
     @import { twice as this } from v2
     1
 })
-show(func() => @ts {
+show(() => @ts {
     @import { twice as undefined } from v2
     1
 })
-show(func() => @js {
+show(() => @js {
     @import { twice as yield } from v2
     1
 })
-show(func() => @js {
+show(() => @js {
     @import { twice as this_ } from v2
     this_(4)
 })

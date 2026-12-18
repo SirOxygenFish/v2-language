@@ -12,8 +12,8 @@ func show(f) {
         print(e.type + ": " + e.message.replace(home, "~"))
     }
 }
-show(func() => write_file(dir, "x"))
-show(func() => read_file(dir))
-show(func() => remove_file(dir))
-show(func() => list_dir(file))
-show(func() => make_dir(file))
+show(() => write_file(dir, "x"))
+show(() => read_file(dir))
+show(() => remove_file(dir))
+show(() => list_dir(file))
+show(() => make_dir(file))

@@ -15,5 +15,5 @@
 print(inc(1))
 @js { require("vm").runInThisContext("Object.freeze(Error)") }
 print(inc(2))
-print(cb(func(x) => x * 3))
+print(cb(x => x * 3))
 print("end")

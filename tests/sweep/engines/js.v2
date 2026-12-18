@@ -41,9 +41,9 @@ func err(f) {
         return [e.type, e.foreign_type, e.message]
     }
 }
-print(err(func() => @js { import x from "y" }))
-print(err(func() => @js { export const a = 1 }))
-print(err(func() => @js { await 1 }))
+print(err(() => @js { import x from "y" }))
+print(err(() => @js { export const a = 1 }))
+print(err(() => @js { await 1 }))
 @ts typed {
     interface P { x: number }
     function add(a: number, b: number): number { return a + b }

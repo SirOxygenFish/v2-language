@@ -49,7 +49,7 @@ func show(f) {
         print(e.type + ": " + e.message)
     }
 }
-show(func() => neg8(200))
-show(func() => greet(null))
-show(func() => big())
-show(func() => nul())
+show(() => neg8(200))
+show(() => greet(null))
+show(() => big())
+show(() => nul())

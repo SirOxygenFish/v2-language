@@ -13,9 +13,9 @@ func show(f) {
         print("  hint:", e.hint)
     }
 }
-show(func() => int(p))
-show(func() => float(p))
-show(func() => f"${p:.2f}")
-show(func() => json_stringify(p))
-show(func() => json_stringify({a: [p]}))
+show(() => int(p))
+show(() => float(p))
+show(() => f"${p:.2f}")
+show(() => json_stringify(p))
+show(() => json_stringify({a: [p]}))
 free(p)

@@ -38,7 +38,7 @@ try { two(note(7), a: note(8)) } catch (e) { print(e.type, e.message) }
 print(log)
 
 // A callback with a default, through map; a body ending in `return`, and one ending without.
-print([1, 2, 3].map(func(x, k = 10) => x * k))
+print([1, 2, 3].map((x, k = 10) => x * k))
 func tail(n) {
     if n > 1 {
         return "big"

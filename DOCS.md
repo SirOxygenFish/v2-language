@@ -213,8 +213,8 @@ v2 main.v2      # V2 finds the v2.toml in the script's folder or a parent folder
 | Python, JavaScript                        | V2                                              |
 | ----------------------------------------- | ----------------------------------------------- |
 | `def f(x, y=2):`, `function f(x, y = 2) { }` | `func f(x, y = 2) { ... }`                   |
-| `lambda x: x * 2`, `x => x * 2`           | `func(x) => x * 2` (anonymous only: a named func has a `{ }` body) |
-| `function (x) { ... }` (several statements) | `func(x) { ... }`                             |
+| `lambda x: x * 2`, `x => x * 2`           | `x => x * 2`, `(a, b) => a + b` (a named func has a `{ }` body) |
+| `function (x) { ... }` (several statements) | `x => { ... }`                                |
 | `import util`, `import ... from "./util.js"` (a file of yours) | `import "./util.v2" as util`, then `util.f()` |
 | `x = 1`, `var x = 1`, `let x = 1`         | `let x = 1` (and `const` for a constant)        |
 | `True`, `False`, `None`, `null`, `undefined` | `true`, `false`, `null`                      |
@@ -338,8 +338,8 @@ let names = [
     "grace",
 ]
 let loud = names
-    .filter(func(s) => s.starts_with("a"))     // a line starting with `.` continues
-    .map(func(s) => s.upper())
+    .filter(s => s.starts_with("a"))           // a line starting with `.` continues
+    .map(s => s.upper())
 ```
 
 A statement ends at the end of a line **unless** a `(`, `[` or dict `{` is still open, the line
@@ -368,7 +368,7 @@ comments start with `//`.
 | `bytes`  | `b"\x00\xff"`                    | raw binary data, immutable                               |
 | `list`   | `[1, "two", 3.0]`                | ordered, mutable                                         |
 | `dict`   | `{name: "Ada", "age": 36}`       | string keys, keeps insertion order, mutable              |
-| `func`   | `func(x) => x * 2`               | V2 functions, and foreign functions you imported         |
+| `func`   | `x => x * 2`                     | V2 functions, and foreign functions you imported         |
 | `handle` | (from foreign code)              | a live object inside another language — see [9](#9-values-across-the-boundary) |
 | `error`  | `error("ValueError", "bad")`     | structured error value — see [3.9](#39-errors)           |
 
@@ -458,7 +458,7 @@ Rules worth knowing:
   same foreign object.
 - `<`, `>` and friends work on numbers and on strings. Comparing anything else is a `TypeError`.
   Strings compare by Unicode code point, so `"Z" < "a" < "Ä"`: to sort without regard to case,
-  use `xs.sort(key: func(s) => s.lower())`.
+  use `xs.sort(key: s => s.lower())`.
 - Comparisons don't chain: `a < b < c` and `a == b == c` are a `SyntaxError`; write
   `a < b && b < c`.
 - `x in list` checks elements, `k in dict` checks keys (`false` when `k` isn't a string),
@@ -624,15 +624,19 @@ func total(...nums) {                        // collects extra arguments into a 
 print(total(1, 2, 3))                        // 6
 print(total(...[4, 5]))                      // spread a list into arguments: 9
 
-let double = func(x) => x * 2                // an anonymous function
-let shout = func(s) {
+let double = x => x * 2                      // an anonymous function
+let add = (a, b = 1) => a + b                // parameters as in func: defaults, ...rest
+let shout = s => {                           // => { } holds statements
     return s.upper() + "!"
 }
 ```
 
-- `func` followed by a name declares a function; `func` followed by `(` makes an anonymous one.
-  Messages and stack traces name an anonymous function after where it was written:
-  `func@main.v2:12`.
+- `func` followed by a name declares a function. `=>` makes an anonymous one: `x => x * 2` for one
+  parameter, `(a, b = 2, ...rest) => a + b` or `() => 1` for any other list. The expression after
+  `=>` goes as far as an expression goes: a comma or a closing bracket ends it, as in
+  `f(x => x * 2, y)`. A `{` after `=>` always starts statements, so a function that returns a dict
+  puts it in parentheses: `x => ({name: x})`. Messages and stack traces name an anonymous function
+  after where it was written: `func@main.v2:12`.
 - A named `func` can be called before the line where it is declared (declarations are hoisted
   within their block).
 - A function without `return` returns `null`.
@@ -643,7 +647,7 @@ let shout = func(s) {
   `@py(f, opts) { f(**opts) }`.
 - Functions are values: pass them around, store them in lists and dicts, return them.
 - Closures capture variables, not copies. Each loop iteration gets its own variable, so
-  `func() => i` made inside `for i in 0..3` remembers that iteration's `i`.
+  `() => i` made inside `for i in 0..3` remembers that iteration's `i`.
 - Deep recursion stops with a `RecursionError` instead of crashing.
 
 ### 3.9 Errors
@@ -1625,8 +1629,8 @@ languages — including ones you got back as values (callable handles, 9.2):
 @import { sort_by } from sorter
 
 let people = [{name: "Ada", age: 36}, {name: "Grace", age: 85}, {name: "Linus", age: 21}]
-let by_age = sort_by(people, func(p) => p.age)
-print(by_age.map(func(p) => p.name))      // ["Linus", "Ada", "Grace"]
+let by_age = sort_by(people, p => p.age)
+print(by_age.map(p => p.name))            // ["Linus", "Ada", "Grace"]
 ```
 
 Python calls the V2 function once per item; each call crosses back into V2 and returns.
@@ -1637,7 +1641,7 @@ JavaScript does the same, passed in or brought in with `@import { f } from v2`, 
 `xs.forEach(f)` work with `func f(x)`; one with `...rest` gets them all. From Python, extra arguments are an `ArityError`, as they are in Python.
 Fewer arguments than the V2 function declares are an `ArityError` from both, as in V2 itself (Node
 often calls back with fewer, as `emitter.emit("data")` does): give such parameters a default,
-`func(x, y = null)`.
+`(x, y = null) => …`.
 
 A V2 function that foreign code keeps (a listener, a callback stored on an object) keeps the
 variables it uses alive until the foreign side lets go, and so the ones another function made in
@@ -2006,7 +2010,7 @@ print(mid({x: 0.0, y: 0.0}, {x: 4.0, y: 2.0}))    // {"x": 2.0, "y": 1.0}
 let xs = [1.0, 2.0, 3.0]
 scale(xs, len(xs), 10.0)
 print(xs)                                         // [10.0, 20.0, 30.0]
-print(apply(func(n) => n * n, 7))                 // 49
+print(apply(n => n * n, 7))                       // 49
 ```
 
 - A list or a dict is copied in for the call, and the function's changes are copied back after
@@ -2052,7 +2056,7 @@ print(doubled([1, 2, 3]))             // [2, 4, 6]
 let ys = [1, 2]
 bump(ys)
 print(ys)                             // [2, 3]
-print(twice(func(n) => n + 10, 1))    // 21
+print(twice(n => n + 10, 1))          // 21
 ```
 
 ```v2
@@ -2345,7 +2349,7 @@ extern "c" as c {
     void qsort(int* items, size_t count, size_t size, int (*compare)(const int*, const int*));
 }
 let xs = [5, 3, 9, 1]
-c.qsort(xs, len(xs), 4, func(a, b) => a[0] - b[0])
+c.qsort(xs, len(xs), 4, (a, b) => a[0] - b[0])
 print(xs)                         // [1, 3, 5, 9]
 ```
 
@@ -2381,7 +2385,7 @@ extern "sqlite3" as sq {
 }
 let db = [null]
 sq.sqlite3_open(":memory:", db)
-sq.sqlite3_exec(db[0], "select 6 * 7", func(data, n, values, names) {
+sq.sqlite3_exec(db[0], "select 6 * 7", (data, n, values, names) => {
     print(names[0], values[0])    // 6 * 7 42
     return 0
 }, null, null)
@@ -2882,9 +2886,11 @@ block_arg   = NAME [ ":" expr ]
 body        = "{" { statement } "}"           (the "{" on the same line as its header)
 expr        = block | ternary                 (a block used as a value must be an action block)
 ternary     = the operator table in 3.4 over primaries: literals, NAME, "(" expr ")", list,
-              dict, f-string and func_expr — so a block used as an operand, or followed by a
+              dict, f-string and lambda — so a block used as an operand, or followed by a
               postfix, needs parentheses; comparisons and equality don't chain
-func_expr   = "func" "(" params ")" ( "=>" expr | body )
+lambda      = ( NAME | "(" params ")" ) "=>" ( body | expr )
+              (a "(" is a parameter list only when "=>" follows its ")"; "=>" "{" is always a
+              body)
 ```
 
 ### Keywords

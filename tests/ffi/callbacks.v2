@@ -9,7 +9,7 @@ extern "c" as d {
     void qsort(double* items, size_t count, size_t size, int (*compare)(const double*, const double*));
 }
 let xs = [5, 3, 9, 1]
-c.qsort(xs, len(xs), 4, func(a, b) => a[0] - b[0])
+c.qsort(xs, len(xs), 4, (a, b) => a[0] - b[0])
 print(xs)
 let calls = [0]
 func backwards(a, b) {
@@ -20,13 +20,13 @@ c.qsort(xs, len(xs), 4, backwards)
 c.qsort(xs, len(xs), 4, backwards)
 print(xs, calls[0] > 0)
 let ys = [2.5, -1.0, 2.25]
-d.qsort(ys, 3, 8, func(a, b) => a[0] < b[0] ? -1 : 1)
+d.qsort(ys, 3, 8, (a, b) => a[0] < b[0] ? -1 : 1)
 print(ys)
 
 // An error: raised after the call, the callback not called again meanwhile.
 let seen = [0]
 try {
-    c.qsort([4, 3, 2, 1], 4, 4, func(a, b) {
+    c.qsort([4, 3, 2, 1], 4, 4, (a, b) => {
         seen[0] += 1
         throw error("ValueError", "no comparing today")
     })
@@ -34,7 +34,7 @@ try {
     print(e.type, e.message, seen[0])
 }
 try {
-    c.qsort([2, 1], 2, 4, func(a, b) => "less")
+    c.qsort([2, 1], 2, 4, (a, b) => "less")
 } catch (e) {
     print(e.type, e.message)
 }
@@ -43,7 +43,7 @@ try {
 } catch (e) {
     print(e.type, e.message)
 }
-c.qsort([2, 1], 2, 4, func(a, b) {
+c.qsort([2, 1], 2, 4, (a, b) => {
     exit(3)
 })
 print("not reached")

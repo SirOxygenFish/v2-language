@@ -22,7 +22,7 @@ try {
 }
 // py (awaiting) -> V2 -> py: the inner coroutine can't be awaited on the running loop.
 try {
-    via_v2(func() => answer())
+    via_v2(() => answer())
 } catch (e) {
     print(e.type, "|", e.message)
 }

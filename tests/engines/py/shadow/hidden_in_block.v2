@@ -8,8 +8,8 @@ func show(f) {
         print(e.foreign_type, "|", e.hint.split(" hides ")[1])
     }
 }
-show(func() => @py { __import__("statistics").mean([1, 2]) })
-show(func() {
+show(() => @py { __import__("statistics").mean([1, 2]) })
+show(() => {
     @py {
         from statistics import median
     }

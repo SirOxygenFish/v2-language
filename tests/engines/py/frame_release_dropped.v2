@@ -17,7 +17,7 @@
 func make(big) {
     let t = track()
     let box = {}
-    box.f = func() => len(big)
+    box.f = () => len(big)
     return box
 }
 n()

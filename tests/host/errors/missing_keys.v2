@@ -8,10 +8,10 @@ func show(f) {
     }
 }
 let counts = {}
-show(func() { counts["der"] += 1 })
-show(func() => counts["name"])
+show(() => { counts["der"] += 1 })
+show(() => counts["name"])
 let words = ["gehe"]
-show(func() => words[1])
+show(() => words[1])
 // A key one letter off keeps its did-you-mean, without the hint.
 let person = {name: "Ada"}
-show(func() => person["nmae"])
+show(() => person["nmae"])

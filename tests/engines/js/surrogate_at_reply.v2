@@ -7,7 +7,7 @@ print("B")
 @js { process.stdout.write("C\ud83d") }
 print("|v2|")
 @js { process.stdout.write("\ude00D\n") }
-@js(cb: func() { print("v2 in callback") }) {
+@js(cb: () => { print("v2 in callback") }) {
     process.stdout.write("E\ud83d")
     cb()
     process.stdout.write("\ude00F\n")

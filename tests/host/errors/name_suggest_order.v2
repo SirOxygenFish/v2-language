@@ -9,11 +9,11 @@ func show(f) {
     }
 }
 let len = 1
-show(func() { lne = 2 })
-show(func() => mux)
-show(func() => x2)
+show(() => { lne = 2 })
+show(() => mux)
+show(() => x2)
 for i in 0..1 {
-    show(func() => ii)
+    show(() => ii)
 }
 let max = 2
 let x = 1

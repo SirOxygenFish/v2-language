@@ -5,7 +5,7 @@
 
 func make(i) {
     let k = i * 10
-    let ops = {add: func(a) => a + k}
+    let ops = {add: a => a + k}
     let total = 0
     for j in 0..2 {
         total += ops.add(j)
@@ -16,7 +16,7 @@ print(make(3), make(4))
 
 func counter(start) {
     let c = start
-    let step = func() {
+    let step = () => {
         c += 1
         return c
     }
@@ -24,7 +24,7 @@ func counter(start) {
         step()
     }
     c *= 10
-    return [step, func() => c]
+    return [step, () => c]
 }
 let pair = counter(1)
 print(pair[0](), pair[1]())
@@ -47,7 +47,7 @@ print(hoisted(3))
 
 // `...rest` and a default that makes a function bind as the walker binds them.
 func gather(first, ...more) {
-    let count = func() => len(more)
+    let count = () => len(more)
     let sum = first
     for m in more {
         sum += m
@@ -55,18 +55,18 @@ func gather(first, ...more) {
     return f"${first} ${count()} ${sum}"
 }
 print(gather(1), gather(1, 2, 3))
-func apply(x, f = func(v) => v * 2) {
+func apply(x, f = v => v * 2) {
     let out = []
     for i in 0..2 {
         out.push(f(x + i))
     }
     return out
 }
-print(apply(5), apply(5, func(v) => v + 1))
+print(apply(5), apply(5, v => v + 1))
 
 let late = "outer"
 func before() {
-    let f = func() => late
+    let f = () => late
     let a = f()
     for i in 0..1 {
         a += "!"
@@ -79,7 +79,7 @@ print(before())
 func typo() {
     let alpha1 = 1
     let alpha2 = 2
-    let keep = func() => alpha2
+    let keep = () => alpha2
     for i in 0..1 {
         alpha1 += i
     }
@@ -99,7 +99,7 @@ func keep(f) {
     return 1
 }
 func early(k) {
-    x += keep(func() => k)
+    x += keep(() => k)
     for i in 0..1 {
         k += 1
     }
@@ -110,7 +110,7 @@ print(early(3), x, saved[0]())
 
 func consts() {
     const K = 10
-    let get = func() => K
+    let get = () => K
     for i in 0..1 {
         try {
             K = 3
@@ -126,7 +126,7 @@ print(consts())
 func nested(n) {
     let out = []
     for i in 0..n {
-        out.push(func() => i * n)
+        out.push(() => i * n)
     }
     return out
 }
@@ -137,13 +137,13 @@ print(fs[0](), fs[1](), fs[2]())
 let made = []
 let j = 0
 while j < 3 {
-    made.push(func(v) => v + j)
+    made.push(v => v + j)
     j += 1
 }
 print(made[0](1), made[2](1))
 
 func risky(n) {
-    let check = func(v) {
+    let check = v => {
         if v > n {
             throw error("ValueError", f"${v} > ${n}")
         }

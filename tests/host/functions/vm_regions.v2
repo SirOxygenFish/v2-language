@@ -51,7 +51,7 @@ for k, v in {a: 1, b: 2} {
 
 // A loop inside a function the walker runs (it makes a closure): a return in the loop.
 func finder(items, wanted) {
-    let check = func(x) => x == wanted
+    let check = x => x == wanted
     for idx, item in items {
         if check(item) {
             return idx

@@ -9,53 +9,53 @@ func show(f) {
         print("  hint:", e.hint)
     }
 }
-show(func() {
+show(() => {
     @import { fromtimestamp } from py.datetime.datetime
     return fromtimestamp
 })
-show(func() {
+show(() => {
     @import { fromkeys } from py.collections.OrderedDict
     return fromkeys
 })
-show(func() {
+show(() => {
     @import py.json.JSONDecoder as d
     return d
 })
 // Not callable, and not there: the class itself.
-show(func() {
+show(() => {
     @import { min } from py.datetime.datetime
     return min
 })
-show(func() {
+show(() => {
     @import { nothere } from py.datetime.datetime
     return nothere
 })
-show(func() {
+show(() => {
     @import { x } from py.os.getcwd
     return x
 })
-show(func() {
+show(() => {
     @import { x } from py.os.path.join
     return x
 })
-show(func() {
+show(() => {
     @import { x } from py.math.pi
     return x
 })
-show(func() {
+show(() => {
     @import { now } from py.datetime.datetim
     return now
 })
-show(func() {
+show(() => {
     @import { x } from py.json.nothere
     return x
 })
 // Node's built-in modules only: a dot is part of an npm package's name (lodash.chunk).
-show(func() {
+show(() => {
     @import { x } from js.path.join
     return x
 })
-show(func() {
+show(() => {
     @import { x } from js.path.sep
     return x
 })
@@ -69,11 +69,11 @@ func show_npm(f) {
         print("  hint:", e.hint.split(" in ")[0])
     }
 }
-show_npm(func() {
+show_npm(() => {
     @import { x } from js.path.nothere
     return x
 })
-show_npm(func() {
+show_npm(() => {
     @import { x } from js."fs.extra"
     return x
 })

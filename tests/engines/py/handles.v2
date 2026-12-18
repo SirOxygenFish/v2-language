@@ -35,9 +35,9 @@ print(type(sqrt), sqrt(16), m.floor(2.5), m.pi > 3)
 let Box = @py { import collections; collections.Counter }
 print(Box("aab")["a"])
 // Unknown keyword arguments and bad calls are Python's own errors.
-show(func() => obj.add(1, nope: 2))
-show(func() => obj.nope)
-show(func() => obj())
+show(() => obj.add(1, nope: 2))
+show(() => obj.nope)
+show(() => obj())
 // The same object gives equal handles; another object doesn't.
 let s1 = @py { import sys; sys }
 let s2 = @py { import sys; sys }
@@ -53,23 +53,23 @@ let hooked = @py {
     [Rows(), Arr()]
 }
 print(to_v2(hooked[0]), to_v2(hooked[1]))
-show(func() => to_v2(obj))
+show(() => to_v2(obj))
 print(to_v2(5), to_v2([1, obj]) == [1, obj])
 // What V2 refuses to do with a handle (11.7).
-show(func() => obj + 1)
-show(func() => obj < obj)
-show(func() => 1 in obj)
-show(func() => obj[0:1])
-show(func() => {[obj]: 1})
-show(func() => json_stringify([obj]))
+show(() => obj + 1)
+show(() => obj < obj)
+show(() => 1 in obj)
+show(() => obj[0:1])
+show(() => ({[obj]: 1}))
+show(() => json_stringify([obj]))
 print(bool(obj), type(obj) == "handle")
 // Items and len() of a handle that isn't plain data: a Counter changes in its own worker.
 let c = @py { import collections; collections.Counter("aab") }
 c["z"] = 5
 c["a"] += 1
 print(len(c), c["a"], to_v2(c))
-show(func() => -obj)
-show(func() => [obj].sort())
-show(func() => min(obj, obj))
-show(func() => {}[obj])
-show(func() => obj in "abc")
+show(() => -obj)
+show(() => [obj].sort())
+show(() => min(obj, obj))
+show(() => ({}[obj]))
+show(() => obj in "abc")

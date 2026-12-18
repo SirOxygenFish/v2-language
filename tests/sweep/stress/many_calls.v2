@@ -34,4 +34,4 @@ for i in 0..20000 {
     n = t.n
 }
 print(n, live() < 100)
-print(each(func(i) => i * 2, 10000))
+print(each(i => i * 2, 10000))

@@ -11,7 +11,7 @@ func show(f) {
         print(e.type, "|", e.message)
     }
 }
-show(func() {
+show(() => {
     @py {
         @import { LIMIT } from v2
         print(LIMIT)
@@ -24,7 +24,7 @@ show(func() {
 // A let that holds data is data too; one that holds null may get a function before the call.
 let k = 5
 let later = null
-show(func() {
+show(() => {
     @py {
         @import { k } from v2
         print(k)

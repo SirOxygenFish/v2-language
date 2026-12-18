@@ -16,7 +16,7 @@
 @import { make, n } from pk
 func alias(i) {
     let t = make()
-    let f = func() => t
+    let f = () => t
     let box = [f]
     return i
 }
@@ -36,7 +36,7 @@ func in_if(i) {
     let keep = null
     if i >= 0 {
         let y = i
-        keep = func() => t
+        keep = () => t
     }
     return i
 }
@@ -44,7 +44,7 @@ func in_loop(i) {
     let t = make()
     let fs = []
     for k in 0..2 {
-        fs.push(func() => t)
+        fs.push(() => t)
     }
     return i
 }

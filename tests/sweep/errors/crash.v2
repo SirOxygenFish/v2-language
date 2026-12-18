@@ -19,4 +19,4 @@ func kind(f) {
 print(alive())
 print(kind(die))
 print(kind(alive))
-print(kind(func() => @py { 1 }))
+print(kind(() => @py { 1 }))

@@ -39,7 +39,7 @@ pub fn parse_program(sm: &SourceMap, toks: Vec<Token>) -> Result<Vec<Stmt>, Diag
     })
 }
 
-/// Python's `def f(a, **kwargs)`, written as `func f(a, **kw)` or `func(**kw)` (2.4).
+/// Python's `def f(a, **kwargs)`, written as `func f(a, **kw)` or `(**kw) => …` (2.4).
 const KWARGS_PARAM_HINT: &str = "V2 has no **kwargs parameter: take the options as one dict parameter, as in func f(a, opts) { … }";
 
 /// Python's `for root, dirs, files in os.walk(d)` and `for i, (a, b) in …`: V2's loop names one
@@ -47,8 +47,8 @@ const KWARGS_PARAM_HINT: &str = "V2 has no **kwargs parameter: take the options 
 const FOR_NAMES_HINT: &str = "a for loop takes one name, or two (index or key, then item): for e in walk(d) { let root = e[0] … }, or loop in a @py block";
 
 /// What V2 writes for Python or JavaScript written out of habit, from the tokens where a syntax
-/// error stopped (4.3): `def f(`, `var x`, `and`, `x is None`, `x => …`, `i++`, `i--`, `===`,
-/// `if x:`, `function(x) {`, `class P {`, `switch x {`.
+/// error stopped (4.3): `def f(`, `var x`, `and`, `x is None`, `i++`, `i--`, `===`, `if x:`,
+/// `function(x) {`, `class P {`, `switch x {`.
 fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
     let i = toks.iter().position(|t| t.span.file == at.file && t.span.lo == at.lo)?;
     let tok = |back: usize| i.checked_sub(back).map(|j| &toks[j].tok);
@@ -105,7 +105,7 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         Some(Tok::Op(Op::Comma)) if after_let => return Some("V2 declares one name per let: let a = 1, then let b = 2 (or one list, let ab = [1, 2])".into()),
         Some(Tok::Op(Op::Comma)) if after_return => return Some("V2 returns one value: return a list, as in return [a, b]".into()),
         Some(Tok::Kw(Kw::For)) if matches!(opener, Some(Tok::Op(Op::LBracket))) => {
-            return Some("V2 has no comprehensions: write xs.map(func(x) => x * 2), or xs.filter(func(x) => x > 0)".into())
+            return Some("V2 has no comprehensions: write xs.map(x => x * 2), or xs.filter(x => x > 0)".into())
         }
         _ => {}
     }
@@ -144,7 +144,7 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         (Some("await"), Some(name), _) => format!("V2 has no await: when a call returns a Promise or a coroutine, V2 waits for its result, so write {name}(…)"),
         (_, Some("and" | "or"), _) => "V2 writes and, or and not as &&, || and !".into(),
         (_, Some("is"), _) => "V2 compares with == and !=, as in x == null".into(),
-        (Some("lambda"), Some(_), _) => "V2 writes an anonymous function as func(x) => x * 2".into(),
+        (Some("lambda"), Some(_), _) => "V2 writes an anonymous function as x => x * 2".into(),
         (Some("class"), Some(_), _) => "V2 has no classes: keep the data in a dict and write functions for the rest, or write the class in a @py or @js block".into(),
         // `switch x {`, Python's `match x:`; `switch (x) {` parses as a call, then stops at `{`.
         (Some("switch" | "match"), Some(_), _) => "V2 has no switch or match: write if x == 1 { ... } elif x == 2 { ... } else { ... }".into(),
@@ -175,7 +175,8 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
             let name = dashed_name(&sm.file(toks[i - 1].span.file).text, toks[i - 1].span.lo as usize);
             format!("a package name with - goes in quotes: {}.\"{name}\"", word(3).unwrap_or("js"))
         }
-        (_, _, Some(Op::FatArrow)) => "V2 writes an anonymous function as func(x) => x * 2".into(),
+        // `f(x) => …`: something other than parameters before `=>`.
+        (_, _, Some(Op::FatArrow)) => "the parameters come before =>: x => x * 2, or (a, b) => a + b".into(),
         // Python's `xs[::2]`, `xs[1:5:2]`.
         (_, _, Some(Op::Colon)) if slice_step(toks, i) => {
             "V2 slices have no step: xs[a:b] takes the items from a up to b (a @py block has xs[::2])".into()
@@ -186,7 +187,8 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         (_, _, Some(Op::StarStar)) if matches!(op(1), Some(Op::Comma | Op::LParen)) && matches!(opener, Some(Tok::Op(Op::LParen))) => {
             let before = |back: usize| open_at.and_then(|j| j.checked_sub(back)).map(|j| &toks[j].tok);
             match (before(2), before(1)) {
-                (_, Some(Tok::Kw(Kw::Func))) | (Some(Tok::Kw(Kw::Func)), Some(Tok::Ident(_))) => KWARGS_PARAM_HINT.into(),
+                (Some(Tok::Kw(Kw::Func)), Some(Tok::Ident(_))) => KWARGS_PARAM_HINT.into(),
+                _ if open_at.is_some_and(|j| arrow_after(toks, j)) => KWARGS_PARAM_HINT.into(),
                 (_, Some(Tok::Ident(_) | Tok::Op(Op::RParen | Op::RBracket) | Tok::Str(_))) => KWARGS_HINT.into(),
                 _ => return None,
             }
@@ -211,7 +213,7 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
             "V2 puts a block in { }, not after a colon: if x > 1 { ... }".into()
         }
         _ if matches!(tok(0), Some(Tok::LBrace(_))) && anonymous_function_before(toks, i) => {
-            "V2 writes an anonymous function as func(x) { ... }".into()
+            "V2 writes an anonymous function as (x) => { ... }".into()
         }
         _ => return None,
     };
@@ -434,6 +436,25 @@ fn anonymous_function_before(toks: &[Token], i: usize) -> bool {
     false
 }
 
+/// Whether the `(` at `toks[j]` closes with a `)` that `=>` follows: a short function's
+/// parameters (4.1).
+fn arrow_after(toks: &[Token], j: usize) -> bool {
+    let mut depth = 0usize;
+    for (k, t) in toks.iter().enumerate().skip(j) {
+        match t.tok {
+            Tok::Op(Op::LParen) => depth += 1,
+            Tok::Op(Op::RParen) => {
+                depth -= 1;
+                if depth == 0 {
+                    return matches!(toks.get(k + 1).map(|t| &t.tok), Some(Tok::Op(Op::FatArrow)));
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// A parameter list: the parameters with their defaults, and `...rest`.
 type Params = (Vec<(Name, Option<Expr>)>, Option<Name>);
 
@@ -476,7 +497,7 @@ impl<'a> Parser<'a> {
     }
 
     /// At `(` after the name `lambda`: does a parenthesized list follow that ends in `=>` or a
-    /// body `{`, as in another language's `lambda(x) => …`? (16: V2 writes `func(x) => …`.)
+    /// body `{`, as in another language's `lambda(x) => …`? (16: V2 writes `(x) => …`.)
     fn lambda_follows(&self) -> bool {
         if !matches!(self.peek(), Tok::Op(Op::LParen)) {
             return false;
@@ -496,6 +517,17 @@ impl<'a> Parser<'a> {
             }
         }
         false
+    }
+
+    /// After `(`: is it a short function's parameter list, closed by a `)` that `=>` follows
+    /// (4.1)? Only one that starts as a list of names is looked through (`)`, `...`, a name
+    /// before `,`, `)` or `=`, or Python's `*` and `**`); else the `(` groups.
+    fn arrow_params(&self) -> bool {
+        let starts = matches!(
+            (self.peek(), self.peek_at(1)),
+            (Tok::Op(Op::RParen | Op::Ellipsis | Op::Star | Op::StarStar), _) | (Tok::Ident(_), Tok::Op(Op::Comma | Op::RParen | Op::Eq))
+        );
+        starts && arrow_after(&self.toks, self.pos - 1)
     }
 
     fn span(&self) -> Span {
@@ -826,7 +858,7 @@ impl<'a> Parser<'a> {
             Tok::Kw(Kw::Func) if !matches!(self.peek_at(1), Tok::Op(Op::LParen)) => {
                 self.bump();
                 let name = self.expect_name("a function name after `func`")?;
-                let f = self.func_rest(Some(name), start)?;
+                let f = self.func_rest(name, start)?;
                 StmtKind::Func(Rc::new(f))
             }
             Tok::Kw(Kw::Import) => {
@@ -898,8 +930,6 @@ impl<'a> Parser<'a> {
         Ok(StmtKind::For { first, second, iter, body })
     }
 
-    /// `( params ) body` of a `func` statement, or `( params ) ( => expr | body )` of an
-    /// anonymous `func` expression.
     /// The condition of `if`, `elif` or `while`; a `{` right away means there is none.
     fn condition(&mut self, what: &str) -> Result<Expr, Diag> {
         if matches!(self.peek(), Tok::LBrace(_)) {
@@ -908,30 +938,45 @@ impl<'a> Parser<'a> {
         self.expr()
     }
 
-    fn func_rest(&mut self, name: Option<Name>, start: Span) -> Result<FuncDecl, Diag> {
+    /// `( params ) body` of a `func` statement.
+    fn func_rest(&mut self, name: Name, start: Span) -> Result<FuncDecl, Diag> {
         // `func hallo {`: the brackets are needed, empty or not.
-        if let (Tok::LBrace(_), Some(n)) = (self.peek(), &name) {
-            return Err(Diag::new("expected `(`, found `{`", self.span()).hint(format!("a function has brackets for its parameters, even none: func {}() {{ ... }}", n.text)));
+        if matches!(self.peek(), Tok::LBrace(_)) {
+            return Err(Diag::new("expected `(`, found `{`", self.span()).hint(format!("a function has brackets for its parameters, even none: func {}() {{ ... }}", name.text)));
         }
         self.expect_op(Op::LParen)?;
         let (params, rest) = self.params()?;
-        if let (Some(n), true) = (&name, self.at_op(Op::FatArrow)) {
+        if self.at_op(Op::FatArrow) {
             let names: Vec<&str> = params.iter().map(|(p, _)| &*p.text).collect();
-            let (f, args) = (&n.text, names.join(", "));
+            let (f, args) = (&name.text, names.join(", "));
             return Err(Diag::new("expected {, found `=>`", self.span())
-                .hint(format!("a named function has a {{ }} body: func {f}({args}) {{ return … }}, or write let {f} = func({args}) => …")));
+                .hint(format!("a named function has a {{ }} body: func {f}({args}) {{ return … }}, or write let {f} = ({args}) => …")));
         }
-        let body = if name.is_none() && self.at_op(Op::FatArrow) {
-            self.bump();
-            // `=> {` starts a dict: the JS habit of a block after `=>` lands here.
-            let dict = matches!(self.peek(), Tok::LBrace(_));
-            let hint = "`=>` takes one expression, so `{` starts a dict; for statements write func(…) { … }";
-            // Unless the key itself has a hint: `=> {1: "x"}` is a dict, with a number for a key.
-            FuncBody::Expr(self.expr().map_err(|d| if dict && d.message.contains("dict key") && d.hint.is_none() { d.hint(hint) } else { d })?)
+        let body = FuncBody::Block(self.body("func")?);
+        Ok(FuncDecl { name: Some(name), params, rest, body, layout: Layout::default(), span: start.to(self.prev_span()), anon_name: std::cell::OnceCell::new(), code: std::cell::OnceCell::new(), window: std::cell::Cell::new(0) })
+    }
+
+    /// A short function from its `=>` (4.1): `=> expr`, or `=> { stmts }`. `start` is its
+    /// first token, the parameter or the `(`. The tree is the one anonymous `func(…)` made
+    /// before the syntax refresh (ROADMAP 11.1).
+    fn arrow(&mut self, (params, rest): Params, start: Span) -> Result<Expr, Diag> {
+        self.expect_op(Op::FatArrow)?;
+        let body = if matches!(self.peek(), Tok::LBrace(_)) {
+            // `=> {a: 1}`: a body can't start with a dict entry.
+            let mut k = 1;
+            while matches!(self.peek_at(k), Tok::Newline | Tok::Semi) {
+                k += 1;
+            }
+            if matches!(self.peek_at(k), Tok::Ident(_) | Tok::Str(_) | Tok::Kw(_)) && matches!(self.peek_at(k + 1), Tok::Op(Op::Colon)) {
+                return Err(Diag::new("a `{` after `=>` starts a function body, not a dict", self.span()).hint("a dict after => needs parentheses: => ({a: 1})"));
+            }
+            FuncBody::Block(self.body("=>")?)
         } else {
-            FuncBody::Block(self.body("func")?)
+            FuncBody::Expr(self.expr()?)
         };
-        Ok(FuncDecl { name, params, rest, body, layout: Layout::default(), span: start.to(self.prev_span()), anon_name: std::cell::OnceCell::new(), code: std::cell::OnceCell::new(), window: std::cell::Cell::new(0) })
+        let f = FuncDecl { name: None, params, rest, body, layout: Layout::default(), span: start.to(self.prev_span()), anon_name: std::cell::OnceCell::new(), code: std::cell::OnceCell::new(), window: std::cell::Cell::new(0) };
+        let span = f.span;
+        Ok(Expr { kind: ExprKind::Func(Rc::new(f)), span })
     }
 
     /// Parameters through the closing `)` (4.1, 4.5).
@@ -1767,16 +1812,21 @@ impl<'a> Parser<'a> {
                 ExprKind::FStr(self.fstring(parts)?)
             }
             Tok::Ident(n) if &*n == "lambda" && self.lambda_follows() => {
-                return Err(Diag::new("V2 has no lambda keyword", t.span).hint("anonymous functions are written func(x) => …"));
+                return Err(Diag::new("V2 has no lambda keyword", t.span).hint("anonymous functions are written (x) => …"));
             }
+            Tok::Ident(n) if self.at_op(Op::FatArrow) => return self.arrow((vec![(Name::new(n, t.span), None)], None), t.span),
             Tok::Ident(n) => ExprKind::Name(n, Loc::Unresolved),
             Tok::Kw(Kw::True) => ExprKind::Bool(true),
             Tok::Kw(Kw::False) => ExprKind::Bool(false),
             Tok::Kw(Kw::Null) => ExprKind::Null,
+            // Only a `func` statement names a function; anonymous ones are `x => …` (4.1).
             Tok::Kw(Kw::Func) => {
-                let f = self.func_rest(None, t.span)?;
-                let span = f.span;
-                return Ok(Expr { kind: ExprKind::Func(Rc::new(f)), span });
+                self.expect_op(Op::LParen)?;
+                return Err(Diag::new("an anonymous function is written (x) => ... now", t.span).hint("with statements: (x) => { ... }"));
+            }
+            Tok::Op(Op::LParen) if self.arrow_params() => {
+                let params = self.params()?;
+                return self.arrow(params, t.span);
             }
             Tok::Op(Op::LParen) => {
                 let inner = self.expr()?;
@@ -1959,7 +2009,15 @@ mod tests {
             ),
             ExprKind::List(xs) => format!("[{}]", xs.iter().map(show).collect::<Vec<_>>().join(", ")),
             ExprKind::Dict(es) => format!("{{{}}}", es.len()),
-            ExprKind::Func(_) => "func".into(),
+            ExprKind::Func(f) => {
+                let mut ps: Vec<String> = f.params.iter().map(|(p, d)| d.as_ref().map_or_else(|| p.text.to_string(), |d| format!("{}={}", p.text, show(d)))).collect();
+                ps.extend(f.rest.iter().map(|r| format!("...{}", r.text)));
+                let body = match &f.body {
+                    FuncBody::Expr(e) => show(e),
+                    FuncBody::Block(b) => format!("{{stmts {}}}", b.stmts.len()),
+                };
+                format!("(=> [{}] {body})", ps.join(" "))
+            }
             other => format!("{other:?}"),
         }
     }
@@ -1991,8 +2049,8 @@ mod tests {
     fn literals_lambdas_and_calls() {
         assert_eq!(show(&expr_of("[1, 2, 3,]")), "[1, 2, 3]");
         assert_eq!(show(&expr_of("{name: \"Ada\", \"x y\": 1, [k]: 2}")), "{3}");
-        assert_eq!(show(&expr_of("func(x) => x * 2")), "func");
-        assert!(parse_str("let f = func(s) {\n  return s + \"!\"\n}").is_ok());
+        assert_eq!(show(&expr_of("x => x * 2")), "(=> [x] (Mul x 2))");
+        assert!(parse_str("let f = s => {\n  return s + \"!\"\n}").is_ok());
         let e = expr_of("f(1, ...xs, sep: \"-\", end: \"\")");
         let ExprKind::Call { args, .. } = e.kind else { panic!() };
         assert!(matches!(args[1], Arg::Spread(_)) && matches!(args[3], Arg::Named(..)));
@@ -2157,7 +2215,7 @@ extern "m" as m { double cos(double x); }
         assert_eq!(hint("print(a and b)"), "V2 writes and, or and not as &&, || and !");
         assert_eq!(hint("if a or b {\n}"), "V2 writes and, or and not as &&, || and !");
         assert_eq!(hint("if x is null {\n}"), "V2 compares with == and !=, as in x == null");
-        assert_eq!(hint("let f = x => x * 2"), "V2 writes an anonymous function as func(x) => x * 2");
+        assert_eq!(hint("let f = g(x) => x * 2"), "the parameters come before =>: x => x * 2, or (a, b) => a + b");
         assert_eq!(hint("i++"), "V2 has no ++: write x += 1");
         assert_eq!(hint("i--\n"), "V2 has no --: write x -= 1");
         assert_eq!(hint("print(1 === 1)"), "V2 compares with == (there is no ===)");
@@ -2178,11 +2236,11 @@ extern "m" as m { double cos(double x); }
         assert_eq!(hint("for (let i = 0; i < 3; i++) {\n}"), "for x in xs { … }");
         assert_eq!(diag("func f(*args) {\n}").message, "expected a parameter name, found `*`");
         assert_eq!(hint("func f(*args) {\n}"), "V2 collects extra arguments with ...args");
-        assert_eq!(hint("let f = func(a, *rest) => a"), "V2 collects extra arguments with ...rest");
+        assert_eq!(hint("let f = (a, *rest) => a"), "V2 collects extra arguments with ...rest");
         // Python's keyword-only `*` alone isn't a rest parameter (review of round 21).
         assert_eq!(diag("func f(a, *, b) {\n}").hint, None);
         assert_eq!(hint("if x > 1:\n    print(x)"), "V2 puts a block in { }, not after a colon: if x > 1 { ... }");
-        assert_eq!(hint("let f = function(x) {\n    return x\n}"), "V2 writes an anonymous function as func(x) { ... }");
+        assert_eq!(hint("let f = function(x) {\n    return x\n}"), "V2 writes an anonymous function as (x) => { ... }");
         // Python's f-string braces, and the import forms.
         let d = diag("let n = 1\nprint(f\"hello {n}\")");
         assert_eq!((d.message.as_str(), d.hint.as_deref()), ("{n} in an f-string is Python's placeholder, which V2 doesn't use", Some("write ${n} for its value, or ${\"{n}\"} for the text {n}")));
@@ -2194,7 +2252,7 @@ extern "m" as m { double cos(double x); }
             hint("@import slugify from js.\"@sindresorhus/slugify\""),
             "write @import { slugify } from js.\"@sindresorhus/slugify\" (a default export: @import { \"default\" as slugify } from js.\"@sindresorhus/slugify\"), or @import js.\"@sindresorhus/slugify\" as slugify for the whole module"
         );
-        assert_eq!(hint("let f = lambda x: x * 2"), "V2 writes an anonymous function as func(x) => x * 2");
+        assert_eq!(hint("let f = lambda x: x * 2"), "V2 writes an anonymous function as x => x * 2");
         assert_eq!(hint("raise ValueError(\"bad\")"), "V2 throws an error with throw error(\"ValueError\", \"bad\")");
         assert_eq!(hint("throw new Error(\"bad\")"), "V2 has no new: throw error(\"Error\", \"bad\"), or throw \"bad\" for a plain Error");
         assert_eq!(hint("let d = new Date()"), "V2 has no new: call it, as in Date(…)");
@@ -2202,7 +2260,7 @@ extern "m" as m { double cos(double x); }
         assert_eq!(hint("print(\"abcdef\"[::2])"), step);
         assert_eq!(hint("let xs = [1]\nprint(xs[1:5:2])"), step);
         assert_eq!(hint("let a = [1]\nlet b = [0, ...a]"), "... spreads a list into a call's arguments only: join lists with +, as in [0] + a");
-        assert_eq!(hint("let f = func() => {1: \"x\"}"), "dict keys are strings: write \"1\": or [str(1)]:");
+        assert_eq!(hint("let f = () => ({1: \"x\"})"), "dict keys are strings: write \"1\": or [str(1)]:");
         assert_eq!(hint("let a = null\na ??= 5"), "V2 has no ??=: write a = a ?? …");
         assert_eq!(hint("let x = 1\nif x > 2 {\n} elsif x > 0 {\n}"), "V2 writes elif: } elif x > 0 { ... }");
         assert_eq!(hint("x := 1"), "V2 declares a name with let x = …, and assigns to it with x = …");
@@ -2227,12 +2285,10 @@ if x and x {
         let index = "an index takes one key: write x[a][b], or, for a pandas or numpy handle, do it in a block, as in @py(df) { df.loc[r, \"col\"] }";
         assert_eq!(hint("let df = 1\nprint(df.loc[df.idxmax(), \"x\"])"), index);
         assert_eq!(hint("let a = [1]\nprint(a[0, 1])"), index);
-        assert_eq!(hint("let xs = [1]\nlet ys = [x * 2 for x in xs]"), "V2 has no comprehensions: write xs.map(func(x) => x * 2), or xs.filter(func(x) => x > 0)");
+        assert_eq!(hint("let xs = [1]\nlet ys = [x * 2 for x in xs]"), "V2 has no comprehensions: write xs.map(x => x * 2), or xs.filter(x => x > 0)");
         assert_eq!(hint("let a, b = 1, 2"), "V2 declares one name per let: let a = 1, then let b = 2 (or one list, let ab = [1, 2])");
         assert_eq!(hint("func f() {\n    return 1, 2\n}"), "V2 returns one value: return a list, as in return [a, b]");
         assert_eq!(hint("{\n    print(\"x\")\n}"), "write the statements without the braces, or in a function");
-        // One that starts a statement after `=>` is a block body (a keyword before `:` is a key).
-        assert_eq!(hint("let f = func(x) => { return x }"), "`=>` takes one expression, so `{` starts a dict; for statements write func(…) { … }");
         assert_eq!(hint("let x = 1\nif x = 2 {\n    print(x)\n}"), "V2 compares with ==, as in if x == 2 { ... }");
         assert_eq!(hint("let x = 1\nwhile x = 1 {\n}"), "V2 compares with ==, as in if x == 2 { ... }");
         assert_eq!(hint("{\n    let a = 1\n}"), "write the statements without the braces, or in a function");
@@ -2250,7 +2306,7 @@ if x and x {
         assert_eq!(hint("let s = \"big\" if x > 2 else \"small\""), "V2 writes a conditional value as cond ? a : b, as in x > 2 ? \"big\" : \"small\"");
         assert_eq!(hint("try {\n} except (e) {\n}"), "V2 writes except as catch: try { ... } catch (e) { ... }");
         assert_eq!(hint("try {\n}\nexcept (e) {\n}"), "V2 writes except as catch: try { ... } catch (e) { ... }");
-        assert_eq!(hint("func by_len(s) => len(s)"), "a named function has a { } body: func by_len(s) { return … }, or write let by_len = func(s) => …");
+        assert_eq!(hint("func by_len(s) => len(s)"), "a named function has a { } body: func by_len(s) { return … }, or write let by_len = (s) => …");
         assert_eq!(hint("print \"hi\""), "print is a function in V2: print(\"hello\")");
         assert_eq!(hint("import numpy as np"), "a Python module is imported with @import py.numpy as np; another .v2 file with import \"./util.v2\" as util");
         assert_eq!(hint("import os.path"), "a Python module is imported with @import py.os.path as path; another .v2 file with import \"./util.v2\" as util");
@@ -2301,7 +2357,7 @@ if x and x {
             assert_eq!(hint(src), KWARGS_HINT, "{src}");
         }
         // A parameter list's `(` gets the parameter's way; a grouping's, none.
-        for src in ["func f(a, **kw) {\n}", "func f(**kw) {\n}", "let g = func(**kw) => 1", "let g = func(a, **kw) { return a }", "func f(a = g(1), **kw) {\n}"] {
+        for src in ["func f(a, **kw) {\n}", "func f(**kw) {\n}", "let g = (**kw) => 1", "let g = (a, **kw) => { return a }", "func f(a = g(1), **kw) {\n}"] {
             assert_eq!(hint(src), KWARGS_PARAM_HINT, "{src}");
         }
         for src in ["let y = (**x)", "if (**x) {\n}", "print((**x))", "let y = 2 * (**x)"] {
@@ -2356,11 +2412,11 @@ if x and x {
         assert_eq!(err("let r = c ? 0 : 1..3"), "a..b is only allowed in a for head; use range(a, b)");
 
         // A body `{` must be on its header's line, inside brackets too.
-        for src in ["print(func(x)\n{\n    return x\n})", "let xs = [func()\n{ }]", "let d = {f: func()\n{ }}"] {
+        for src in ["print((x) =>\n{\n    return x\n})", "let xs = [() =>\n{ }]", "let d = {f: x =>\n{ }}"] {
             let d = diag(src);
-            assert_eq!((d.message.as_str(), d.hint.as_deref()), ("expected {", Some("put { at the end of the func line")), "{src}");
+            assert_eq!((d.message.as_str(), d.hint.as_deref()), ("expected {", Some("put { at the end of the => line")), "{src}");
         }
-        assert!(parse_str("print(func(x) {\n    return x\n})").is_ok());
+        assert!(parse_str("print((x) => {\n    return x\n})").is_ok());
         assert!(parse_str("if \"a\" == \"\"\"\n    a\n    \"\"\" { }").is_ok(), "a multi-line token ends on the brace's line");
 
         // A compiled function exported twice (15.2); compiled blocks export names only (4.4, 4.5).
@@ -2381,7 +2437,7 @@ if x and x {
         for src in ["let café = true\nif café {\n    print(1)\n}", "if é {\n}", "while 日本 { }", "for x in é { }", "if a { } elif 𝔸 { }"] {
             assert!(parse_str(src).is_ok(), "{src}");
         }
-        assert_eq!(err("print(func(é)\n{ })"), "expected {");
+        assert_eq!(err("print((é) =>\n{ })"), "expected {");
         // `not in` starting a line is a leading operator; elsewhere `not` gets its own message.
         let d = diag("let a = 1\nnot in xs");
         assert_eq!((d.message.as_str(), d.hint.as_deref()), ("expected an expression, found keyword `not`", Some("end the previous line with the operator")));
@@ -2399,11 +2455,63 @@ if x and x {
         let d = diag(src);
         assert_eq!((d.message.as_str(), d.span.line, d.span.col), ("expected an expression, found `}`", 2, 21));
         assert_eq!(err("print(f\"x ${a ? 1} y\")"), "expected `:`, found `}`");
-        assert!(parse_str("print(f\"${ {a: 1} }\", f\"${func() { }}\")").is_ok());
+        assert!(parse_str("print(f\"${ {a: 1} }\", f\"${() => { }}\")").is_ok());
         // Quoted export names stay in py, js and ts blocks (4.4).
         assert!(parse_str("@js words {\n    @export { \"default\" }\n}").is_ok());
         // The whole-module form stays at V2 level (4.1).
         assert!(parse_str("@import py.numpy as np\n@import js.\"date-fns\" as dfns").is_ok());
+    }
+
+    #[test]
+    fn short_functions() {
+        // ROADMAP 11.1: the forms, each the tree anonymous `func(…)` made before.
+        assert_eq!(show(&expr_of("x => x * 2")), "(=> [x] (Mul x 2))");
+        assert_eq!(show(&expr_of("(x) => x * 2")), "(=> [x] (Mul x 2))");
+        assert_eq!(show(&expr_of("(a, b = 2, ...rest) => a")), "(=> [a b=2 ...rest] a)");
+        assert_eq!(show(&expr_of("(...xs) => xs")), "(=> [...xs] xs)");
+        assert_eq!(show(&expr_of("() => 1")), "(=> [] 1)");
+        assert_eq!(show(&expr_of("(x) => {\n    return x\n}")), "(=> [x] {stmts 1})");
+        assert_eq!(show(&expr_of("x => { let y = x; return y }")), "(=> [x] {stmts 2})");
+        assert_eq!(show(&expr_of("() => {}")), "(=> [] {stmts 0})");
+        let e = expr_of("  (a) => a");
+        assert_eq!((e.span.col, e.span.hi), (3, 10), "the span starts at the `(`");
+        // The body goes as far as an expression goes; a comma or a closing bracket ends it.
+        assert_eq!(show(&expr_of("x => a ? x : b ?? c")), "(=> [x] (? a x (?? b c)))");
+        let ExprKind::Call { args, .. } = expr_of("f(x => x * 2, y)").kind else { panic!("a call") };
+        let shown: Vec<String> = args.iter().map(|a| match a {
+            Arg::Pos(e) => show(e),
+            _ => "other".into(),
+        }).collect();
+        assert_eq!(shown, ["(=> [x] (Mul x 2))", "y"]);
+        assert_eq!(show(&expr_of("[x => x, () => 1]")), "[(=> [x] x), (=> [] 1)]");
+        assert_eq!(show(&expr_of("x => y => x + y")), "(=> [x] (=> [y] (Add x y)))");
+        assert_eq!(show(&expr_of("(x => x)(1)")), "(=> [x] x)(1)");
+        assert_eq!(show(&expr_of("(f = x => x, y = (1)) => f(y)")), "(=> [f=(=> [x] x) y=1] f(1))");
+        assert!(parse_str("let f = x =>\n    x * 2").is_ok(), "`=>` continues its line");
+        // `(…)` holds parameters only when `=>` follows its `)`; otherwise it groups.
+        assert_eq!(show(&expr_of("(a) * 2")), "(Mul a 2)");
+        assert_eq!(show(&expr_of("(a + b) * 2")), "(Mul (Add a b) 2)");
+        assert_eq!(show(&expr_of("(a)(b)")), "a(1)");
+        assert_eq!(err("let p = (a, b)"), "expected `)`, found `,`");
+        assert_eq!(err("let f = (a, 1) => a"), "expected a parameter name, found number `1`");
+        assert_eq!(err("let f = (a, a) => a"), "duplicate parameter 'a'");
+        // `=> {` always starts a body; one that starts with a dict entry is an error.
+        let dict = "a dict after => needs parentheses: => ({a: 1})";
+        for src in ["let f = x => {a: 1}", "let f = x => {\"k\": 1}", "let f = () => {\n    a: 1,\n}", "let f = x => {if: 1}", "print(x => {a: x})"] {
+            let d = diag(src);
+            assert_eq!((d.message.as_str(), d.hint.as_deref()), ("a `{` after `=>` starts a function body, not a dict", Some(dict)), "{src}");
+        }
+        assert_eq!(show(&expr_of("x => ({a: x})")), "(=> [x] {1})");
+        assert_eq!(show(&expr_of("x => { a }")), "(=> [x] {stmts 1})");
+        // An anonymous `func(…)` is an error that names the new form; a named `func` stays.
+        for src in ["let f = func(x) => x * 2", "print(func() {\n})", "func(x) => x", "let f = func (x) => x"] {
+            let d = diag(src);
+            assert_eq!((d.message.as_str(), d.hint.as_deref()), ("an anonymous function is written (x) => ... now", Some("with statements: (x) => { ... }")), "{src}");
+        }
+        assert_eq!(err("let f = func g() {}"), "expected `(`, found name `g`");
+        assert!(parse_str("func f(x) {\n    return x\n}").is_ok());
+        let d = diag("func f(x, y) => x * 2");
+        assert_eq!(d.hint.as_deref(), Some("a named function has a { } body: func f(x, y) { return … }, or write let f = (x, y) => …"));
     }
 
     #[test]
@@ -2432,7 +2540,7 @@ if x and x {
                 assert_eq!(err(&format!("let x = (a{}).b{}", ".b".repeat(6_000), ".b".repeat(5_000))), "expression too long");
                 assert_eq!(err(&format!("let x = a{} * a{}", ".b".repeat(6_000), " * a".repeat(5_000))), "expression too long");
                 assert_eq!(err(&format!("let x = f\"${{a{}}}\"{}", " + a".repeat(6_000), " + a".repeat(5_000))), "expression too long");
-                assert_eq!(err(&format!("let f = func() {{ return a{} }}{}", " + a".repeat(6_000), ".b".repeat(5_000))), "expression too long");
+                assert_eq!(err(&format!("let f = () => {{ return a{} }}{}", " + a".repeat(6_000), ".b".repeat(5_000))), "expression too long");
             })
             .unwrap()
             .join()

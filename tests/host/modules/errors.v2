@@ -7,27 +7,27 @@ func show(f) {
         return e
     }
 }
-show(func() {
+show(() => {
     import "./fixtures/nope.v2" as nope
 })
-show(func() {
+show(() => {
     import "./fixtures/cyc_a.v2" as a
 })
-let first = show(func() {
+let first = show(() => {
     import "./fixtures/boom.v2" as boom
 })
 print(first.trace)
-let second = show(func() {
+let second = show(() => {
     import "./fixtures/boom.v2" as boom
 })
 print(first == second)
-show(func() {
+show(() => {
     import "./errors.v2" as me
 })
 // A failed module never runs again: importing a cycle member re-raises its stored error.
-show(func() {
+show(() => {
     import "./fixtures/cyc_a.v2" as a
 })
-show(func() {
+show(() => {
     import "./fixtures/cyc_b.v2" as b
 })

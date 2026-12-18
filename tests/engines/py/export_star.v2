@@ -25,13 +25,13 @@ func show(name, f) {
         print(name, "|", e.message)
     }
 }
-show("sqrt", func() {
+show("sqrt", () => {
     @import { sqrt } from tools
 })
-show("_private", func() {
+show("_private", () => {
     @import { _private } from tools
 })
-show("VALUE", func() {
+show("VALUE", () => {
     @import { VALUE } from tools
 })
 // Listing a name next to * exports it whatever it is.

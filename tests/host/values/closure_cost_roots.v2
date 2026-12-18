@@ -2,7 +2,7 @@
 // Many values in a frame that are also held elsewhere cost a walk in proportion to them (5.1).
 let keep = []
 func mk(i) {
-    return func() => i
+    return () => i
 }
 for i in 0..4000 {
     keep.push(mk(i))

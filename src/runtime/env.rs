@@ -1123,7 +1123,7 @@ mod tests {
 
     /// A closure over `frame`.
     fn closure_over(frame: &Env) -> Value {
-        let prog = parse_str("let f = func() => 1").unwrap();
+        let prog = parse_str("let f = () => 1").unwrap();
         let StmtKind::Let(_, Some(e)) = &prog[0].kind else { panic!("let") };
         let ExprKind::Func(decl) = &e.kind else { panic!("func") };
         frame.closures.set(frame.closures.get() + 1);

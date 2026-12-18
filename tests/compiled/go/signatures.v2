@@ -27,17 +27,17 @@ func why(f) {
         print(e.message)
     }
 }
-why(func() { @import { m } from sig })
-why(func() { @import { v } from sig })
-why(func() { @import { two } from sig })
-why(func() { @import { gen } from sig })
-why(func() { @import { ss } from sig })
-why(func() { @import { ptr } from sig })
-why(func() { @import { cb } from sig })
-why(func() { @import { iface } from sig })
-why(func() { @import { main } from sig })
-why(func() { @import { init } from sig })
-why(func() { @import { Method } from sig })
+why(() => { @import { m } from sig })
+why(() => { @import { v } from sig })
+why(() => { @import { two } from sig })
+why(() => { @import { gen } from sig })
+why(() => { @import { ss } from sig })
+why(() => { @import { ptr } from sig })
+why(() => { @import { cb } from sig })
+why(() => { @import { iface } from sig })
+why(() => { @import { main } from sig })
+why(() => { @import { init } from sig })
+why(() => { @import { Method } from sig })
 try {
     @go ex {
         func m(x map[string]int) int { return len(x) }

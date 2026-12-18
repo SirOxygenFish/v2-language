@@ -16,7 +16,7 @@
 @import { Held, say } from tools
 func cycle(h) {
     let box = []
-    let k = func() => [box, h]
+    let k = () => [box, h]
     box.push(k)
     box.push(k)
     return k
@@ -24,17 +24,17 @@ func cycle(h) {
 // Garbage when left, found so by a walk (`a` holds a list) or without one (`a` holds the string).
 func garbage_walked(s) {
     let a = [s]
-    let c = func() => a
+    let c = () => a
     return 0
 }
 func garbage_alone(s) {
     let a = s
-    let c = func() => a
+    let c = () => a
     return 0
 }
 // Still held when left: the closure it returns holds the string.
 func keep(s) {
-    return func() => s
+    return () => s
 }
 func tick() {
 }

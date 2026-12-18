@@ -10,8 +10,8 @@ func greet(name, greeting = "Hello") {
 print(@js(twice, greet) { [twice(21), greet("Ada"), greet("Ada", "Hi"), typeof twice, twice.name] })
 // JavaScript sorts with a V2 comparator, calling it once per comparison.
 let people = [{name: "Ada", age: 36}, {name: "Grace", age: 85}, {name: "Linus", age: 21}]
-let by_age = @js(people, cmp: func(a, b) => a.age - b.age) { people.sort(cmp) }
-print(by_age.map(func(p) => p.name))
+let by_age = @js(people, cmp: (a, b) => a.age - b.age) { people.sort(cmp) }
+print(by_age.map(p => p.name))
 // One V2 function is one JavaScript function.
 print(@js(a: twice, b: twice) { a === b })
 // Calls nest: V2 -> JavaScript -> V2 -> JavaScript.

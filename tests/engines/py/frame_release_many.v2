@@ -16,7 +16,7 @@ func shape(i) {
     let t = make()
     let fs = []
     for k in 0..3000 {
-        fs.push(func() => k)
+        fs.push(() => k)
     }
     return i
 }

@@ -26,7 +26,7 @@ try {
     @export { divide, boom, custom, quit, readin, nilerr, tostr_err }
 }
 @import { divide, boom, custom, quit, readin, nilerr, tostr_err } from risky
-for f in [func() => divide(1, 0), func() => boom({}), custom, quit, readin, nilerr, tostr_err] {
+for f in [() => divide(1, 0), () => boom({}), custom, quit, readin, nilerr, tostr_err] {
     try { f() } catch (e) {
         print(e.type, "|", e.foreign_type, "|", e.message, "|", e.line, "|", e.lang, "|", e.data)
     }

@@ -63,7 +63,7 @@ try {
 } catch (e) {
     print(e.type + ": " + e.message)
 }
-print(total([1, 2, 3]), apply(func(a, b) => a + b, 41), uses_twice(5), sq_text())
+print(total([1, 2, 3]), apply((a, b) => a + b, 41), uses_twice(5), sq_text())
 try {
     @import { esc } from review
 } catch (e) {

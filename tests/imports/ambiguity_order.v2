@@ -14,7 +14,7 @@ func show(f) {
     @export { mean }
 }
 // `calc` lists mean too, though it hasn't run yet.
-show(func() {
+show(() => {
     @import { mean } from @py
     return mean
 })
@@ -24,7 +24,7 @@ show(func() {
     @export { mean }
 }
 // Only `solo` lists median, and it hasn't run.
-show(func() {
+show(() => {
     @import { median } from @py
     return median
 })
@@ -46,7 +46,7 @@ print(total())
         return "star"
     @export { * }
 }
-show(func() {
+show(() => {
     @import { total } from @py
     return total
 })
@@ -72,7 +72,7 @@ try {
     }
 } catch (e) {
 }
-show(func() {
+show(() => {
     @import { y } from broken
     return y
 })

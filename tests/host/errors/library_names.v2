@@ -3,11 +3,11 @@
 func show(f) {
     try { f() } catch (e) { print(e.message) }
 }
-show(func() => randint(1, 6))
-show(func() => random(1, 10))
-show(func() => math.sqrt(4))
-show(func() => sqrt(4))
-show(func() => datetime.now())
-show(func() => time.time())
-show(func() => nope)
-show(func() => pritn(1))
+show(() => randint(1, 6))
+show(() => random(1, 10))
+show(() => math.sqrt(4))
+show(() => sqrt(4))
+show(() => datetime.now())
+show(() => time.time())
+show(() => nope)
+show(() => pritn(1))

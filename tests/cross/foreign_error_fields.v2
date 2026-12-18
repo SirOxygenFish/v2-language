@@ -9,10 +9,10 @@ func caught(f) {
         return e
     }
 }
-let missing = caught(func() => readFileSync("./no-such-v2-file.txt", "utf8"))
+let missing = caught(() => readFileSync("./no-such-v2-file.txt", "utf8"))
 print(missing.foreign_type, missing.data.code, missing.data.syscall)
 // Strings, numbers V2 holds exactly, booleans and null; nothing else.
-let custom = caught(func() {
+let custom = caught(() => {
     @js {
         const err = new Error("http 404")
         err.status = 404
@@ -23,24 +23,24 @@ let custom = caught(func() {
     }
 })
 print(custom.data)
-print(caught(func() {
+print(caught(() => {
     @js {
         process.exit(3)
     }
 }).data)
-print(caught(func() {
+print(caught(() => {
     @py {
         import sys
         sys.exit(4)
     }
 }).data)
-let gone = caught(func() {
+let gone = caught(() => {
     @py {
         open("./no-such-v2-file.txt")
     }
 })
 print(gone.foreign_type, gone.data.errno, gone.data.filename)
-print(caught(func() {
+print(caught(() => {
     @py {
         raise ValueError("plain")
     }

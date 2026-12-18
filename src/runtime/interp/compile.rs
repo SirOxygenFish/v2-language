@@ -1667,7 +1667,7 @@ mod tests {
             compile(decls[0]).map(|c| c.framed)
         };
         assert_eq!(compiled("func f(k) {\n    nope += @py(k) { k }\n    return k\n}\n"), Err(Why::Ineligible));
-        assert_eq!(compiled("func f(k) {\n    nope += len([func() => k])\n    return k\n}\n"), Ok(true));
+        assert_eq!(compiled("func f(k) {\n    nope += len([() => k])\n    return k\n}\n"), Ok(true));
     }
 
     /// ROADMAP 4.3 and 5.7: every function in the tests and the benchmarks compiles, framed when

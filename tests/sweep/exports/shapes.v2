@@ -52,15 +52,15 @@ print(dollar(), arrow(), Pt(5).get())
 }
 @import { one } from star
 print(one())
-print(err(func() {
+print(err(() => {
     @import { _two } from star
     return _two
 }))
-print(err(func() {
+print(err(() => {
     @import { x } from geometry
     return x
 }))
-print(err(func() {
+print(err(() => {
     @import { x } from nothing_here
     return x
 }))
@@ -73,7 +73,7 @@ try {
 } catch (e) {
     print(e.type, "|", e.message)
 }
-print(err(func() {
+print(err(() => {
     @import { f } from broken
     return f
 }))

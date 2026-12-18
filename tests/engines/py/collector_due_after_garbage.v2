@@ -15,19 +15,19 @@
 // A garbage cycle only a collection frees: the list holds the closure twice.
 func cycle(h) {
     let box = []
-    let k = func() => [box, h]
+    let k = () => [box, h]
     box.push(k)
     box.push(k)
     return k
 }
 func garbage_walked() {
     let a = [1]
-    let c = func() => a
+    let c = () => a
     return 0
 }
 func garbage_alone() {
     let a = 1
-    let c = func() => a
+    let c = () => a
     return 0
 }
 let g = cycle(Held("1"))

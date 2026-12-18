@@ -31,9 +31,9 @@ try {
 
 // A method from compiled code: a dict's own function comes first, a value that isn't one doesn't.
 func methods(d, e) {
-    return [d.get("x"), e.get("a"), e.get("zz", 0), "a,b".split(","), [3, 1].map(func(x) => x + 1)]
+    return [d.get("x"), e.get("a"), e.get("zz", 0), "a,b".split(","), [3, 1].map(x => x + 1)]
 }
-print(methods({get: func(k) => "own " + k}, {get: 5, a: 1}))
+print(methods({get: k => "own " + k}, {get: 5, a: 1}))
 func no_such(xs) {
     return xs.nope()
 }
@@ -45,13 +45,13 @@ try {
 
 // Compiled callbacks of map, filter and sort; an error in one, and the frames it went through.
 func callbacks(xs) {
-    let kept = xs.filter(func(x) => x % 2 == 1)
-    xs.sort(key: func(x) => -x)
-    return [kept, xs.map(func(x) => x * 10), xs]
+    let kept = xs.filter(x => x % 2 == 1)
+    xs.sort(key: x => -x)
+    return [kept, xs.map(x => x * 10), xs]
 }
 print(callbacks([1, 2, 3, 4]))
 func failing(xs) {
-    return xs.map(func(x) => 10 / x)
+    return xs.map(x => 10 / x)
 }
 try {
     failing([1, 0])
@@ -113,22 +113,22 @@ try {
 // holds isn't.
 func make(i) {
     let k = i
-    let ops = {add: func(a) => a + k}
+    let ops = {add: a => a + k}
     return ops.add(1)
 }
 func keep(i) {
     let k = i * 10
-    return func() => k
+    return () => k
 }
 let kept = []
 for i in 0..4 {
     kept.push(keep(i))
     print(make(i))
 }
-print(kept.map(func(f) => f()))
+print(kept.map(f => f()))
 func counter() {
     let c = 0
-    return func() {
+    return () => {
         c = c + 1
         return c
     }

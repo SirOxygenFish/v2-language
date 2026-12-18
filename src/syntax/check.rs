@@ -396,7 +396,7 @@ mod tests {
         assert_eq!(diags("func f() { }\nconst f = 1"), vec!["'f' is already declared in this block"]);
         assert_eq!(diags("import \"./u.v2\" as u\n@import { mean as u } from py.statistics"), vec!["'u' is already declared in this block"]);
         assert_eq!(diags("extern \"m\" { double cos(double x); }\nlet cos = 1"), vec!["'cos' is already declared in this block"]);
-        assert_eq!(diags("let f = func(a) { let a = 1 }"), vec!["'a' is already declared in this block"]);
+        assert_eq!(diags("let f = a => { let a = 1 }"), vec!["'a' is already declared in this block"]);
         // The two loop variables are both declared in the loop body.
         assert_eq!(diags("for i, i in xs { }"), vec!["'i' is already declared in this block"]);
         let prog = parse_str("for i, i in xs { }").unwrap();

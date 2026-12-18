@@ -304,8 +304,9 @@ fn fewer_args_hint(f: &Value, given: &(usize, Vec<Rc<str>>), e: &ErrorValue) {
         .chain(decl.rest.iter().map(|r| format!("...{}", r.text)))
         .collect();
     let which = if rest.is_empty() { format!("{last} a default") } else { format!("{} and {last} defaults", rest.join(", ")) };
-    let head = decl.name.as_ref().map_or_else(|| "func".to_string(), |n| format!("func {}", n.text));
-    let _ = e.hint.set(format!("it was called with fewer arguments (Node's emit and callbacks often do): give {which}, as in {head}({})", params.join(", ")).into());
+    let params = params.join(", ");
+    let example = decl.name.as_ref().map_or_else(|| format!("({params}) => …"), |n| format!("func {}({params})", n.text));
+    let _ = e.hint.set(format!("it was called with fewer arguments (Node's emit and callbacks often do): give {which}, as in {example}").into());
 }
 
 /// An error at no location yet: `raise` places it at the V2 expression.

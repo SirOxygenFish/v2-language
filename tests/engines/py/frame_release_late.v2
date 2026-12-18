@@ -17,9 +17,9 @@
 func make_cache() {
     let t = make()
     let cache = {}
-    return func(k) {
+    return k => {
         if !(k in cache) {
-            cache[k] = func() => k + "!"
+            cache[k] = () => k + "!"
         }
         return cache[k]()
     }
@@ -27,7 +27,7 @@ func make_cache() {
 func make_setter() {
     let t = make()
     let me = null
-    return func(x) {
+    return x => {
         me = x
     }
 }
@@ -43,11 +43,11 @@ func two_names() {
     let t = make()
     let items = []
     let state = {items: items}
-    items.push(func() => len(state))
+    items.push(() => len(state))
     return len(items)
 }
 func wrap(g) {
-    return func() => g()
+    return () => g()
 }
 func nine() {
     let t = make()
@@ -61,7 +61,7 @@ func loop_made() {
     let t = make()
     let fs = []
     for i in 0..2 {
-        fs.push(func() => t)
+        fs.push(() => t)
     }
     return fs[0]
 }

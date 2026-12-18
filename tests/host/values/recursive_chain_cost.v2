@@ -3,10 +3,10 @@
 // checked before with a big group isn't walked again from the next (INTERNALS 5.1).
 func compose(n) {
     if n == 0 {
-        return func(x) => x
+        return x => x
     }
     let rest = compose(n - 1)
-    return func(x) => rest(x) + 1
+    return x => rest(x) + 1
 }
 let f = compose(8000)
 print(f(0))

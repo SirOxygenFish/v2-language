@@ -31,7 +31,7 @@ try {
 }
 
 // The callee is held until its call ends, even when its name lets go of it during the call.
-let again = func(n) {
+let again = n => {
     again = null
     return n + 1
 }

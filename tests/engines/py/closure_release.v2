@@ -16,8 +16,8 @@ func make() {
     let unused = Big("unused")
     let used = Big("used")
     let other = Big("other")
-    let f = func() => used.name
-    let g = func() => other.name
+    let f = () => used.name
+    let g = () => other.name
     return f
 }
 let f = make()
@@ -30,7 +30,7 @@ func outer() {
     let x = Big("x")
     let y = Big("y")
     func mid() {
-        return func() => x.name
+        return () => x.name
     }
     return mid()
 }
@@ -40,7 +40,7 @@ func arm() {
     let k = null
     if true {
         let z = Big("z")
-        k = func() => 1
+        k = () => 1
     }
     return k
 }
@@ -75,7 +75,7 @@ func cycle2() {
     }
     let w = Big("w")
     if true {
-        return func() => w.name
+        return () => w.name
     }
 }
 let hw = cycle2()

@@ -18,7 +18,7 @@
 func two_slots(i) {
     let t = make()
     let pad = range(0, 20000)
-    let f = func() => len(pad)
+    let f = () => len(pad)
     let g = f
     return f
 }

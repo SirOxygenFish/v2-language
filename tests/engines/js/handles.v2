@@ -31,13 +31,13 @@ let greet = holder.greet
 print(greet("ada"), holder.greet("bob"), holder.greet == holder.greet)
 // A missing property is null; a property that isn't a function can't be called.
 print(holder.nothing)
-show(func() => holder.suffix())
+show(() => holder.suffix())
 // JavaScript functions take positional arguments only (10.8).
-show(func() => holder.greet(n: "x"))
-show(func() => greet("a", extra: 1))
-show(func() => len(holder))
-show(func() => to_v2(holder))
-show(func() => to_v2(@js { new Map([[1, "a"], ["1", "b"]]) }))
+show(() => holder.greet(n: "x"))
+show(() => greet("a", extra: 1))
+show(() => len(holder))
+show(() => to_v2(holder))
+show(() => to_v2(@js { new Map([[1, "a"], ["1", "b"]]) }))
 print(to_v2(@js { new Map([[1, "a"], [2.5, "b"], [true, "c"], [null, "d"], [1e21, "e"]]) }))
 // str() shows objects with Node's inspect and everything else with String().
 print(str(@js { new Date(0) }) != "", str(@js { () => 1 }), str(@js { Symbol("s") }), str(@js { 2n ** 70n }))

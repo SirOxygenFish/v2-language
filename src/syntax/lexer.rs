@@ -598,7 +598,7 @@ impl<'a> Lexer<'a> {
         let body = matches!(
             self.toks.last().map(|t| &t.tok),
             Some(
-                Tok::Op(Op::RParen | Op::RBracket)
+                Tok::Op(Op::RParen | Op::RBracket | Op::FatArrow)
                     | Tok::RBrace
                     | Tok::Ident(_)
                     | Tok::Int(_)
@@ -2022,7 +2022,7 @@ let names = [
     "grace",
 ]
 let n = names
-    .filter(func(s) => s.starts_with("a"))   // a line starting with `.` continues
+    .filter(s => s.starts_with("a"))   // a line starting with `.` continues
     .len()
 "#;
         let toks = lex_str(src).unwrap();
@@ -2146,10 +2146,10 @@ let n = names
             let id = sm.add(PathBuf::from("t.v2"), "t.v2".into(), src);
             lex(&sm, id).unwrap_err()
         };
-        let d = diag("t(func() => @js ```\n    \"a{\"\n  ```)\nprint(1)\n```), 2\n");
+        let d = diag("t(() => @js ```\n    \"a{\"\n  ```)\nprint(1)\n```), 2\n");
         assert_eq!(d.message, "@js block is never closed");
         let notes: Vec<(&str, u32, u32)> = d.notes.iter().map(|(t, s)| (t.as_str(), s.line, s.col)).collect();
-        assert_eq!(notes, [("the fence opens here", 1, 17), ("this line starts with the closing ```, but more follows it", 3, 3)]);
+        assert_eq!(notes, [("the fence opens here", 1, 13), ("this line starts with the closing ```, but more follows it", 3, 3)]);
         assert_eq!(d.hint.as_deref(), Some("the closing ``` on line 3 must stand alone on its line: put what follows it (the ')') on the next line"));
         let hint = |src: &str| diag(src).hint;
         assert_eq!(hint("let xs = [@py ```\n    \"a{\"\n```, 2]\n").as_deref(), Some("the closing ``` on line 3 must stand alone on its line: put what follows it (the ', 2]') on the next line"));
@@ -2183,6 +2183,9 @@ let n = names
         assert_eq!(kinds("for k, v in {a: 1} {}"), "FOR k , v IN {D a : 1 } {B } EOF");
         // After a line break a `{` is a dict brace (the parser then asks for the body `{`).
         assert_eq!(kinds("if x\n{}"), "IF x NL {D } EOF");
+        // `=> {` always starts a function body (3.3), so its line breaks end statements.
+        assert_eq!(kinds("x => {\nx\n}"), "x => {B NL x NL } EOF");
+        assert_eq!(kinds("x => ({a: 1})"), "x => ( {D a : 1 } ) EOF");
     }
 
     #[test]

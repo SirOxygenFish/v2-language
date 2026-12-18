@@ -8,7 +8,9 @@ code with the walker, in a debug build). With --build-b, B (a debug build, which
 V2_TEST_BUILD_OUT) builds each program with `v2 build` (23.4), next to it under a hidden name so
 that script_dir() is its folder, and the built program runs in its place; the builds share one
 cache (target/diff/build-home), so the runtime is compiled once. PATHs are .v2 files or folders searched for them
-(default: tests/, without fixtures/ folders). --gen N adds N programs from bench/gen.py.
+(default: tests/, without fixtures/ folders). --gen N adds N programs from bench/gen.py. With --root-a DIR, A
+runs each program's copy at the same place under DIR (another checkout: the old tree when a change
+rewrites the programs), and both trees' paths read $ROOT in the outputs.
 
 Each program runs from its own folder, stdin from NAME.in or nothing, a fresh HOME per run (the
 caches start empty), at most 8 at a time, each under a 3 GB address-space cap and a timeout. A
@@ -63,7 +65,7 @@ def cap():
     os.setsid()
 
 
-def run(binary, path, extra_env, timeout, build_home=None):
+def run(binary, path, extra_env, timeout, build_home=None, root=ROOT):
     home = tempfile.mkdtemp(prefix="v2diff-")
     env = dict(os.environ, HOME=home, USERPROFILE=home)
     for k in [k for k in env if k.startswith("V2_ENGINE_")]:
@@ -103,7 +105,7 @@ def run(binary, path, extra_env, timeout, build_home=None):
             os.remove(built)
     # The temp home's and the run dir's names differ from run to run (20.3: v2-PID-random).
     def norm(b):
-        return RUN_DIR.sub(b"$RUNDIR", b.replace(home.encode(), b"$HOME"))
+        return RUN_DIR.sub(b"$RUNDIR", b.replace(home.encode(), b"$HOME").replace(root.encode(), b"$ROOT"))
     return norm(out), norm(err), code
 
 
@@ -122,6 +124,7 @@ def main():
     ap.add_argument("--only-gen", action="store_true", help="run the generated programs alone")
     ap.add_argument("--py", action="store_true", help="generated programs log Python objects' release")
     ap.add_argument("--build-b", action="store_true", help="B builds each program, which runs in its place (23.4)")
+    ap.add_argument("--root-a", help="A runs each program's copy under this folder")
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--timeout", type=float, default=60)
     ap.add_argument("--out", default=os.path.join(ROOT, "target", "diff"))
@@ -152,8 +155,10 @@ def main():
         build_home = os.path.join(o.out, "build-home")
         os.makedirs(build_home, exist_ok=True)
 
+    root_a = os.path.abspath(o.root_a) if o.root_a else ROOT
+
     def one(path):
-        a = run(o.a, path, env_a, o.timeout)
+        a = run(o.a, os.path.join(root_a, os.path.relpath(path, ROOT)), env_a, o.timeout, root=root_a)
         b = run(o.b, path, env_b, o.timeout, build_home)
         return path, a, b
 

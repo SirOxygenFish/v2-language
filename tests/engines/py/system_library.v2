@@ -9,14 +9,14 @@ func show(f) {
         print(e.type, "|", e.foreign_type, "|", e.message, "|", e.hint)
     }
 }
-show(func() {
+show(() => {
     @import py.needs_libgl as gl
     return gl
 })
-show(func() {
+show(() => {
     @import py.needs_portaudio as sd
     return sd
 })
-show(func() => @py { import needs_portaudio })
+show(() => @py { import needs_portaudio })
 // Not while importing: the program's own error.
-show(func() => @py { raise OSError("ZzAudio library not found") })
+show(() => @py { raise OSError("ZzAudio library not found") })

@@ -7,10 +7,10 @@ func show(f) {
     }
 }
 print(assert(true), assert(1, "never"), assert([0]))
-show(func() => assert(false))
-show(func() => assert(0, "zero is falsy"))
-show(func() => assert("", message: "empty"))
-show(func() => assert(true, 5))
+show(() => assert(false))
+show(() => assert(0, "zero is falsy"))
+show(() => assert("", message: "empty"))
+show(() => assert(true, 5))
 // An AssertionError is raised at the call, like any error.
 try {
     assert(1 > 2, "math broke")
@@ -22,9 +22,9 @@ print(type(t0), t0 > 1700000000.0)
 print(sleep(0.05), sleep(0))
 let waited = time() - t0
 print(waited >= 0.04, waited < 5.0)
-show(func() => sleep(-1))
-show(func() => sleep(-0.5))
-show(func() => sleep(float("nan")))
-show(func() => sleep(1e300))
-show(func() => sleep("1"))
-show(func() => time(1))
+show(() => sleep(-1))
+show(() => sleep(-0.5))
+show(() => sleep(float("nan")))
+show(() => sleep(1e300))
+show(() => sleep("1"))
+show(() => time(1))

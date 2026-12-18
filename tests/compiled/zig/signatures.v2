@@ -27,15 +27,15 @@ func show(f) {
         print(e.type + ": " + e.message)
     }
 }
-show(func() {
+show(() => {
     @import { maybe } from mixed
     return maybe(1)
 })
-show(func() {
+show(() => {
     @import { plain } from mixed
     return plain({x: 1})
 })
-show(func() {
+show(() => {
     @import { generic } from mixed
     return generic(1)
 })

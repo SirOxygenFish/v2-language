@@ -22,7 +22,7 @@ func run(k) {
 print(run(3000))
 twice = thrice
 print(run(3000))
-twice = func(v) { return "x" }
+twice = v => { return "x" }
 try { print(run(3)) } catch (e) { print(e.type) }
 func mixed(v) {
     let x = 0

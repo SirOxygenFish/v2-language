@@ -22,7 +22,7 @@ for i in 0..2 {
     }
     print(before)
 }
-let h = func() {
+let h = () => {
     let kept = "kept"
     try { f() } catch (e) { }
     return kept

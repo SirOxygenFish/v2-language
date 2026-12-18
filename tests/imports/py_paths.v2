@@ -8,11 +8,11 @@ func show(f) {
         print(e.type, "|", e.message)
     }
 }
-show(func() {
+show(() => {
     @import { add } from py."./lib/helper.py"
     return add
 })
-show(func() {
+show(() => {
     @import { add } from py."lib\\helper"
     return add
 })
@@ -24,11 +24,11 @@ try {
     print(e.type, "|", e.message.starts_with("'../engines/py/core.py' is not a valid Python module name: the project folder, "))
     print(e.message.ends_with(", is on Python's path, and from there this is py.engines.py.core"))
 }
-show(func() {
+show(() => {
     @import { add } from py."../../elsewhere/core.py"
     return add
 })
-show(func() {
+show(() => {
     @import { add } from py."/elsewhere/core.py"
     return add
 })

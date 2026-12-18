@@ -43,7 +43,7 @@ for i, o in gen(2) {
 print(take())
 for o in gen(2) {
     let h = make(f"local${o.n}")
-    let f = func() => h
+    let f = () => h
 }
 print(take())
 
@@ -65,7 +65,7 @@ print(take())
 
 func keep(h) {
     let box = [h]
-    return func() { return box }
+    return () => { return box }
 }
 for i in 0..5 {
     let k = keep(make(f"kept${i}"))

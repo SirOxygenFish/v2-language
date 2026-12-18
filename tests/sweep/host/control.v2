@@ -118,9 +118,9 @@ try {
 }
 let fs = []
 for i in 0..3 {
-    fs.push(func() => i)
+    fs.push(() => i)
 }
-print(fs.map(func(f) => f()))
+print(fs.map(f => f()))
 let count = 0
 func bump() {
     count += 1
@@ -137,21 +137,21 @@ func rest(a, ...more) {
     return [a, more]
 }
 print(rest(1), rest(1, 2, 3), rest(...[1, 2]), rest(...[], 1))
-print((func(x) => x + 1)(1), (func() {
+print((x => x + 1)(1), (() => {
     return "block"
 })())
-print(hoisted(), type(hoisted), str(hoisted), str(print), str(func(x) => x) != "")
+print(hoisted(), type(hoisted), str(hoisted), str(print), str(x => x) != "")
 func hoisted() {
 }
 func deep(n) {
     return deep(n + 1)
 }
-print(err(func() => deep(0)))
-print(err(func() => hoisted(1)))
-print(err(func() => rest()))
-print(err(func() => defaults(1, z: 2)))
-print(err(func() => hoisted(...1)))
-print(err(func() => undefined_name))
-print(err(func() => 5()))
-print(err(func() => error("", "x")))
-print(kind(func() => error(1, "x")), kind(func() => assert(false)), err(func() => assert(0, "boom")), err(func() => assert(1)))
+print(err(() => deep(0)))
+print(err(() => hoisted(1)))
+print(err(() => rest()))
+print(err(() => defaults(1, z: 2)))
+print(err(() => hoisted(...1)))
+print(err(() => undefined_name))
+print(err(() => 5()))
+print(err(() => error("", "x")))
+print(kind(() => error(1, "x")), kind(() => assert(false)), err(() => assert(0, "boom")), err(() => assert(1)))

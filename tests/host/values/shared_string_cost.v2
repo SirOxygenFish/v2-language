@@ -4,7 +4,7 @@
 let big = "x" * 1600000
 let keep = []
 func mk(s, i) {
-    return func() => len(s) + i
+    return () => len(s) + i
 }
 for i in 0..20000 {
     keep.push(mk(big, i))

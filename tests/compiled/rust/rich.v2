@@ -36,7 +36,7 @@ print(none())
 print(width(r), r)
 widen(r, 2)
 print(r)
-print(apply(func(p) => p.x * 100 + p.y, {x: 7, y: 8}))
+print(apply(p => p.x * 100 + p.y, {x: 7, y: 8}))
 try {
     total(null)
 } catch (e) {

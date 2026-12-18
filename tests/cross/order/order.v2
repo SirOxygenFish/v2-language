@@ -12,12 +12,12 @@ print("v2 2")
 @js { console.log("js log") }
 @js { process.stdout.write("js write, no newline: ") }
 print("v2 3")
-@py(cb: func() => print("v2 inside py")) {
+@py(cb: () => print("v2 inside py")) {
     print("py before")
     cb()
     print("py after")
 }
-@js(cb: func() => print("v2 inside js")) {
+@js(cb: () => print("v2 inside js")) {
     console.log("js before");
     cb();
     console.log("js after");

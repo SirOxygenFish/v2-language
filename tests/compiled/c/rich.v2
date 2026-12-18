@@ -23,7 +23,7 @@
     @export { * }
 }
 @import { run_ops, area, grow, kept_box, nothing, sum_rows, fill, shade, fold, swap } from shapes
-print(run_ops({op: func(x) => x * 2, base: 1}, 20))
+print(run_ops({op: x => x * 2, base: 1}, 20))
 let b = {s: {w: 2, h: 5}, label: "box", tags: [1, 2]}
 print(area(b), b)
 grow(b, 1)
@@ -38,7 +38,7 @@ let buf = [0, 0, 0]
 fill(buf, 3)
 print(buf)
 print(shade(5))
-print(fold([1, 2, 3], 3, func(acc, x) => acc * 10 + x, 0))
+print(fold([1, 2, 3], 3, (acc, x) => acc * 10 + x, 0))
 print(swap({w: 1, h: 2}))
 try {
     grow({s: {w: 1}, label: "", tags: [0, 0]}, 1)

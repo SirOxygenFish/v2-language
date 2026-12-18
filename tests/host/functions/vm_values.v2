@@ -72,7 +72,7 @@ func calls(n, fs) {
 func dbl(x) {
     return x * 2
 }
-print(calls(4, [dbl, func(x) => x + 100]))
+print(calls(4, [dbl, x => x + 100]))
 func arity() {
     return three(1, d: 2)
 }
