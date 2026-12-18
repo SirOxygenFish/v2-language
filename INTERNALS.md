@@ -559,6 +559,8 @@ ts blocks run in the js session after `module.stripTypeScriptTypes` (positions k
 
 Adapters report `.v2` lines; the host maps frames in a block body to body lines and columns (2.3).
 
+The py adapter's traces leave out its own frames and the import machinery's (CPython names those `<frozen …>`, PyPy `<builtin>/frozen …`). On PyPy it also names datetime's types by `datetime`, not `_pydatetime`, and takes a module's AttributeError's module from the message (PyPy leaves `obj` unset), so errors and hints read as on CPython (DOCS 5).
+
 ### 12.7 The waiting line
 
 A language starts only when needed; once its session exists (`Dead` too) it is running and nothing of it waits.

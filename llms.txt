@@ -492,7 +492,9 @@ ext = "pl"
 ```
 
 `V2_ENGINE_<TAG>` (canonical tag, upper case) replaces an engine's program. Unknown keys are
-configuration errors (exit 2). Packages: install them with pip/uv/npm; V2 finds the venv, the
+configuration errors (exit 2). `[engines.py] command = ["pypy3"]` runs `@py` on PyPy: plain Python
+code 4-5x faster, calls into Python the same, start-up 0.1 s slower; it frees objects at its next
+collection (`__del__` runs later), and packages written in C may be slower or missing. Packages: install them with pip/uv/npm; V2 finds the venv, the
 `node_modules` folders from the script's folder up, and `.py` files next to the script
 (`py.helpers`); a JavaScript file of yours is imported by its path, `js."./helpers.js"`.
 

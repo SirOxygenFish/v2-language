@@ -1177,6 +1177,14 @@ usually in about a millisecond, longer if its memory has to return from disk. A 
   or name its `python` in `[engines.py] command`. A `conda run` command there needs
   `--no-capture-output` after `run`, as V2 talks to Python over its input and output; without it
   doctor shows py `broken`, and its note and the error say so.
+- PyPy, a Python with a JIT compiler, runs `@py` blocks too: `[engines.py] command = ["pypy3"]`,
+  or `V2_ENGINE_PY=pypy3` for one run. On my machine, plain Python code ran 4–5x faster on PyPy
+  8.1 than on CPython 3.14 (loops, dicts, recursion, objects; 1.3x on string work), a call between
+  V2 and Python took the same time (about 11 µs), and starting took about 0.1 s longer. PyPy frees
+  an object at its next garbage collection, not when the last reference to it goes, so a
+  `__del__` runs later, and at exit maybe not at all. Packages written in C, such as numpy, may
+  run slower on PyPy or have no build for it: check yours first. PyPy's own error messages and
+  tracebacks read differently.
 - Where Python modules are found: [chapter 7](#7-importing-foreign-packages).
 - Named arguments become Python keyword arguments: `plot(xs, color: "red")`.
 - If a Python function returns a coroutine, V2 waits for it (see [8.4](#84-rules) for the one

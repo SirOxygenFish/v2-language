@@ -24,6 +24,9 @@ if __name__ == "__main__":
     OWN = (ADAPTER, os.path.normcase(os.path.join(os.path.dirname(ADAPTER), "boot.py")))
     # The import machinery's own frames, between an @import and the module it loads (12.6).
     IMPORTLIB = os.path.normcase(os.path.dirname(os.path.abspath(importlib.__file__)))
+    # Python's frozen modules (the import machinery) name their frames `<frozen importlib._bootstrap>`;
+    # PyPy's, `<builtin>/frozen importlib._bootstrap_external`.
+    FROZEN = ("<frozen ", "<builtin>/frozen ")
     DISPATCH = threading.get_ident()
 
     # A library's warning about a call V2 made (`warnings.warn(..., stacklevel=2)`, matplotlib's
@@ -628,6 +631,9 @@ if __name__ == "__main__":
         mod = getattr(t, "__module__", None)
         mod = mod if isinstance(mod, str) else ""
         qual = getattr(t, "__qualname__", t.__name__)
+        # PyPy's datetime types live in `_pydatetime`: named by the module that exports them.
+        if mod.startswith("_py") and getattr(sys.modules.get(mod[3:]), t.__name__, None) is t:
+            mod = mod[3:]
         # A class a block defines is named as written, not with the block's module (11.6).
         return qual if mod == "builtins" or not mod or mod.startswith("__v2_") else mod + "." + qual
 
@@ -919,7 +925,7 @@ if __name__ == "__main__":
         out = []
         for fs in reversed(traceback.extract_tb(tb)):
             name = fs.filename or ""
-            if name.startswith("<frozen ") or os.path.normcase(os.path.abspath(name)) in OWN:
+            if name.startswith(FROZEN) or os.path.normcase(os.path.abspath(name)) in OWN:
                 continue
             if os.path.normcase(os.path.dirname(os.path.abspath(name))) == IMPORTLIB:
                 continue
@@ -934,7 +940,7 @@ if __name__ == "__main__":
         return out
 
     def internal(fs):
-        return fs.filename.startswith("<frozen ") or os.path.normcase(os.path.abspath(fs.filename)) in OWN
+        return fs.filename.startswith(FROZEN) or os.path.normcase(os.path.abspath(fs.filename)) in OWN
 
     def by_line(fs):
         # A block's frame loses its column: Python would put the caret under the dedented text.
@@ -1070,8 +1076,14 @@ if __name__ == "__main__":
         try:
             if isinstance(e, ImportError):
                 name, path = e.name, e.path
-            elif isinstance(e, AttributeError) and isinstance(getattr(e, "obj", None), types.ModuleType):
-                name, path = e.obj.__name__, getattr(e.obj, "__file__", None)
+            elif isinstance(e, AttributeError):
+                mod = getattr(e, "obj", None)
+                # PyPy leaves `obj` unset: the module is the one its message names.
+                if mod is None and e.args and isinstance(e.args[0], str) and e.args[0].startswith("module '"):
+                    mod = sys.modules.get(e.args[0][8:].split("'", 1)[0])
+                if not isinstance(mod, types.ModuleType):
+                    return None
+                name, path = mod.__name__, getattr(mod, "__file__", None)
             else:
                 return None
             if not isinstance(name, str) or name not in getattr(sys, "stdlib_module_names", ()) or not isinstance(path, str):

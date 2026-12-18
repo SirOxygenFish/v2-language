@@ -260,6 +260,38 @@ fn the_conformance_kit_passes_the_python_adapter() {
     }
 }
 
+#[test]
+fn the_python_adapters_errors_read_the_same_on_pypy() {
+    // DOCS 5's PyPy note: a trace leaves PyPy's import machinery out, the hint names a file that
+    // hides a standard module, and datetime's types keep their names, so these tests' .out files
+    // hold on PyPy too. Skipped where pypy3 isn't on PATH (CI doesn't install it).
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let Some(pypy) = std::env::split_paths(&path).map(|d| d.join("pypy3")).find(|p| p.is_file()) else {
+        let _ = writeln!(std::io::stderr(), "SKIP the_python_adapters_errors_read_the_same_on_pypy (pypy3 not on PATH)");
+        return;
+    };
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut failures = Vec::new();
+    for rel in ["engines/py/syntax_in_module.v2", "engines/py/shadow/hidden_in_block.v2", "engines/py/to_v2_items.v2"] {
+        let file = tests.join(rel);
+        let header = parse_header(&std::fs::read_to_string(&file).expect("test exists")).expect("header parses");
+        let expected = std::fs::read(file.with_extension("out")).expect(".out exists");
+        let home = TempHome::new();
+        let mut cmd = v2_command(&home.0);
+        cmd.arg(file.file_name().expect("has a name"))
+            .env("V2_ENGINE_PY", &pypy)
+            .current_dir(file.parent().expect("has a folder"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = wait_with_timeout(cmd.spawn().expect("v2 starts"), Vec::new(), Duration::from_secs(120)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+        if let Outcome::Fail(why) = judge(&header, Some(expected), output) {
+            failures.push(format!("{rel} on PyPy: {why}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 /// Wait for `child` with a deadline. Stdin is fed and stdout/stderr (those that are piped) are
 /// drained on helper threads, so neither a child that never reads its input nor a chatty child
 /// can block the harness; on the deadline the child is killed.

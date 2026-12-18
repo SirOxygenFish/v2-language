@@ -11,7 +11,7 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 | **Current phase** | Phase 10, finishing V2: done 2026-12-17 (10.7: Linux on x86-64 only) |
 | **Next task** | What comes next: my call ([Plans](#plans)) |
 | **Released** | v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
-| **Last update** | 2026-12-17 |
+| **Last update** | 2026-12-18 |
 
 ## What V2 is made of
 
@@ -131,6 +131,10 @@ Linux only.
     appends: 10.3 s to 69 ms; with "é", 255 s to 81 ms);
   - `float()` and float literals read an exponent of 655,360 or more whole (`float("1" + a
     million zeros + "e-1000000")` was `inf` in `v2`, `1.0` built).
+- [x] **10.8** `@py` on PyPy (2026-12-18): `[engines.py] command = ["pypy3"]` already worked
+      (596 of 628 tests the same; the rest are PyPy freeing objects later or wording its own
+      errors); the py adapter's traces, shadow hints and datetime type names now read as on
+      CPython. Plain Python code 4-5x faster, calls the same, start-up 0.1 s slower (DOCS 5).
 
 ## Speed
 
