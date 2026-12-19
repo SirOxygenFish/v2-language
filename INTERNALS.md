@@ -36,7 +36,7 @@
 ### 0.1 Rules
 - **One semantics.** The walker (`runtime/interp.rs`) defines V2 and can run all of it. Register code (5.12) and machine code (5.13) must match it in output, errors, traces, release order and collector pacing.
 - **Polyglot first.** Crossing quality (exact numbers, handles over lossy copies, mapped lines) beats host convenience.
-- **Fail loudly.** Every unsupported case raises a listed kind (5.9) with a location. Never warn and go on, skip a block, strip a directive, drop named args or make up a value; what can't cross becomes a handle or an error. Only `getenv`, `args` and child output decode UTF-8 leniently.
+- **Fail loudly.** Every unsupported case raises a listed kind (5.9) with a location. Never warn and go on, skip a block, strip a directive, drop named args or make up a value; what can't cross becomes a handle or an error. Only `env`, `args` and child output decode UTF-8 leniently.
 - **One codec**: data leaving the process goes through `codec/` (ch. 10); adapters speak VEP/1 (ch. 9).
 - **Spans everywhere**: a thrown error without a location is a bug. **Explicit tables** (7.2, 3.8, ch. 10, 16.4, error kinds), each walked by a test.
 - **Data, never source**: V2 values never enter foreign code.
@@ -208,7 +208,7 @@ Callee first (`r.name(args)` resolves the method first), then arguments left to 
 - Kinds, all catchable: `Error TypeError ValueError KeyError IndexError NameError ArityError IOError RecursionError ImportError AssertionError EngineUnknown EngineNotFound EngineCrashed EngineTimeout EngineExitError MarshalError BuildError ForeignError ProtocolError FFILoadError`.
 - The first raise sets span and trace; `error()` sets neither. Trace: the raise span, then each active call's name and call site (activations placed by the records below them); a proxy call adds the reply's mapped frames (12.6).
 - Past 10,000 active calls: `RecursionError: maximum call depth (10000) exceeded`. A stack guard compares a local's address (`black_box`) with the thread start's and raises past 7/8 of the stack; on a smaller stack (1.3): `RecursionError: maximum call depth exceeded at N calls deep: a memory limit for this shell (ulimit -v) left V2 a smaller stack`. Cross-language nesting: 64 (9.7).
-- Did-you-mean: OSA distance on lowercased names, `d <= 1` up to 5 chars, else `d <= min(3, (len + 2) / 3)`; an accent-folded match (`error::folded`) counts 0. `osa` computes only the band within the limit of the diagonal (three rows), so a long missed key costs its length. Candidates: names declared so far (innermost first), later top-level names, builtins. Habits come first (`interp.rs` `habit`, `imports.rs` `import_hint`).
+- Did-you-mean: OSA distance on lowercased names, `d <= 1` up to 5 chars, else `d <= min(3, (len + 2) / 3)`; an accent-folded match (`error::folded`) counts 0. `osa` computes only the band within the limit of the diagonal (three rows), so a long missed key costs its length. Candidates: names declared so far (innermost first), later top-level names, builtins. Habits come first (`interp.rs` `name_habit`, the builtins' names before 11.4 too; `imports.rs` `import_hint`).
 ### 5.10 Builtins
 DOCS 3.11 is the behavior. Builtins live in the builtins frame, so user names shadow them.
 - `input(echo: false)` on a terminal clears `ECHO` (`builtins::EchoOff`); Ctrl+C (`restore_terminal`) and Ctrl+Z (`echo_around_stop`) restore it. 1000 `null`s in a row raise an IOError.
@@ -450,7 +450,7 @@ One thread of control spans all processes. The host writes only to reading worke
 
 ### 10.1 One codec
 
-`codec/` is the only JSON code: serde_json in a plain mode (`json_parse`, `json_stringify`, `V2_ARG_*`, compiled reverse calls; no tags) and a VEP mode with `$v2` tags (`Wire`). A byte scan refuses nesting past 1,000; VEP then enforces 256. Decoding is top-down (never `object_hook` or a reviver). A failed encode rolls back its callable counts.
+`codec/` is the only JSON code: serde_json in a plain mode (`from_json`, `to_json`, `V2_ARG_*`, compiled reverse calls; no tags) and a VEP mode with `$v2` tags (`Wire`). A byte scan refuses nesting past 1,000; VEP then enforces 256. Decoding is top-down (never `object_hook` or a reviver). A failed encode rolls back its callable counts.
 
 ### 10.2 Numbers
 
@@ -506,7 +506,7 @@ Attribute, item, `len`, `str`, call and iteration map to 9.5's frames; `h.m(…)
 
 `for x in h` sends `op iter`, then `op next` with `n: 64` until `done`. Only eager built-in containers return several items per `next`.
 
-### 11.5 `to_v2(h)`
+### 11.5 `to_data(h)`
 
 `op value` converts the object in the worker to plain data (depth 256), trying `to_dict` and `tolist`; what can't convert is a `MarshalError` naming a block that would.
 
@@ -516,7 +516,7 @@ Foreign callables returned as values are `callable` handles. Handles are equal i
 
 ### 11.7 Invalid uses
 
-A non-callable handle sent to another session: `MarshalError: this handle belongs to engine 'py' and can't be passed to 'js' — convert it with to_v2(h) first`. To native code, arithmetic, dict keys and `json_stringify` are errors too; after its session died, `EngineCrashed`.
+A non-callable handle sent to another session: `MarshalError: this handle belongs to engine 'py' and can't be passed to 'js' — convert it with to_data(h) first`. To native code, arithmetic, dict keys and `to_json` are errors too; after its session died, `EngineCrashed`.
 
 ### 11.8 V2 callables inside workers
 
@@ -704,7 +704,7 @@ Modes: a definition head, an `extern` body, a header. Calling conventions and at
 
 ### 16.5 Argument conversion (V2 → C)
 
-`ArityError: cos() takes 1 argument (2 given)`; named: `ArityError: cos() takes positional arguments only`. A handle: `MarshalError: cannot pass a py handle (datetime.date) to native code; convert it with to_v2(h) first`. Else `MarshalError: argument 2 ('exponent', double) of 'pow': <reason>`: `300 does not fit in uint8_t (0..255)`, `expected an int, got float`, `string contains a NUL byte at index 5`, `null is not a string`, `got str — declare the parameter const char* to pass a string`. Strings live for the call only.
+`ArityError: cos() takes 1 argument (2 given)`; named: `ArityError: cos() takes positional arguments only`. A handle: `MarshalError: cannot pass a py handle (datetime.date) to native code; convert it with to_data(h) first`. Else `MarshalError: argument 2 ('exponent', double) of 'pow': <reason>`: `300 does not fit in uint8_t (0..255)`, `expected an int, got float`, `string contains a NUL byte at index 5`, `null is not a string`, `got str — declare the parameter const char* to pass a string`. Strings live for the call only.
 
 ### 16.6 Return conversion and native pointers
 
@@ -925,7 +925,7 @@ IDs are in the tests' comments or names (not R28, R68, R69).
 - R01 `cr_args`: `\r`, `\r\n`, U+2028 round-trip; replies stay in step.
 - R02 `float_kind`: py keeps `1.0` a float; js makes it `1`.
 - R03 `nonfinite`: NaN and ±inf round-trip.
-- R04 `nonstr_keys`: non-string py keys → a handle; `to_v2` key rules.
+- R04 `nonstr_keys`: non-string py keys → a handle; `to_data` key rules.
 - R05 `decorators`: `@decorator` lines reach Python; `@@` unescapes.
 - R06 `braces`: braces in strings don't end a block.
 - R07 `unterminated`: `SyntaxError: @py block is never closed`, exit 1.

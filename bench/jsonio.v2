@@ -4,8 +4,8 @@ let records = []
 for i in 0..n {
     records.push({id: i, name: "user${i}", score: i % 97 * 1.5, tags: ["a", "b", str(i % 10)], active: i % 3 == 0})
 }
-let text = json_stringify(records)
-let back = json_parse(text)
+let text = to_json(records)
+let back = from_json(text)
 let total = 0.0
 let active = 0
 for r in back {

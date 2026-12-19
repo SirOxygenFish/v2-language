@@ -1,0 +1,30 @@
+// 11.4: json_parse, json_stringify, to_v2 and getenv are from_json, to_json, to_data and env
+// now; an old name is a NameError that names the new one. A script's own `env` is its own, as
+// any builtin's name is (DOCS 5.10, INTERNALS 5.9).
+func show(f) {
+    try {
+        f()
+    } catch e {
+        print(e.type, e.message)
+    }
+}
+show(() => json_parse("[1]"))
+show(() => json_stringify([1]))
+show(() => to_v2(1))
+show(() => getenv("HOME"))
+print(from_json("[1]"), to_json([1]), to_data(1), env("V2_SURELY_NOT_SET_42", "fallback"))
+// `env` declared by the script: a parameter, a function's own, and the file's.
+func lookup(env, key) {
+    return env[key]
+}
+print(lookup({a: 1}, "a"))
+func local_one() {
+    let env = {b: 2}
+    return env.b
+}
+print(local_one(), type(env))
+let env = {c: 3}
+func g() {
+    return env.c + 1
+}
+print(env.c, g())

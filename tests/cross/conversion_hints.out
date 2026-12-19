@@ -1,8 +1,8 @@
 [1.5, 2.5]
 [3, -4]
-MarshalError: to_v2(): can't convert Date to V2 data: make plain data of it in a block first, as in @js(h) { h.toISOString() }
+MarshalError: to_data(): can't convert Date to V2 data: make plain data of it in a block first, as in @js(h) { h.toISOString() }
   hint: none
-MarshalError: to_v2(): can't convert dict to V2 data (key of type datetime.date)
+MarshalError: to_data(): can't convert dict to V2 data (key of type datetime.date)
   hint: make its keys strings in the block, as in @py(h) { {str(k): v for k, v in h.items()} }
 TypeError: float() can't convert handle
   hint: convert it in its language, as in @py(h) { float(h) }
@@ -10,7 +10,7 @@ TypeError: int() can't convert handle
   hint: convert it in its language, as in @py(h) { int(h) }
 TypeError: the :.2f format needs a number, got handle
   hint: convert it in its language, as in @py(h) { float(h) }
-TypeError: cannot slice a handle — do it inside a block of its language, as in @js(h) { h.slice(1, 3) }, or call a method on it; to_v2(h) converts one that holds plain data (lists, dicts, numbers, text)
+TypeError: cannot slice a handle — do it inside a block of its language, as in @js(h) { h.slice(1, 3) }, or call a method on it; to_data(h) converts one that holds plain data (lists, dicts, numbers, text)
   hint: none
 TypeError: read_file() argument 'path' must be a str, got handle
   hint: pass its text, as in read_file(str(h))
@@ -40,9 +40,9 @@ MarshalError: this handle belongs to engine 'py' and can't be passed to 'js' —
   hint: none
 MarshalError: this handle belongs to engine 'js' and can't be passed to 'py' — a bigint beyond 64 bits isn't V2 data: pass it as text, as in @js(h) { h.toString() } (at jbig)
   hint: none
-MarshalError: to_v2(): can't convert int to V2 data (it needs more than 64 bits): pass it as text, as in @py(h) { str(h) }
+MarshalError: to_data(): can't convert int to V2 data (it needs more than 64 bits): pass it as text, as in @py(h) { str(h) }
   hint: none
-MarshalError: to_v2(): can't convert bigint to V2 data (it needs more than 64 bits): pass it as text, as in @js(h) { h.toString() }
+MarshalError: to_data(): can't convert bigint to V2 data (it needs more than 64 bits): pass it as text, as in @js(h) { h.toString() }
   hint: none
 true
 TypeError: int() can't convert handle

@@ -1,5 +1,5 @@
 // requires: js
-// to_v2 of an object with an item it can't convert names the item, and a block that converts the
+// to_data of an object with an item it can't convert names the item, and a block that converts the
 // whole object as fits it (DOCS 9.2, INTERNALS 11.5): a Set, a Map or an object item by item,
 // what a hook gave, a deeper item.
 func show(f) {
@@ -19,7 +19,7 @@ let hs = @js {
     [new Set([day]), new Map([["a", day]]), new Box(), new Wrap(), new Fields(), new Holder(), new Set([new Event()])]
 }
 for h in hs {
-    show(() => to_v2(h))
+    show(() => to_data(h))
 }
 // What the messages name works.
 show(() => @js(h: hs[0]) { [...h].map((x) => x.toISOString()) })
@@ -29,6 +29,6 @@ show(() => @js(h: hs[3]) { h.to_dict().toISOString() })
 show(() => @js(h: hs[4]) { Object.fromEntries(Object.entries(h.to_dict()).map(([k, v]) => [k, v.toISOString()])) })
 show(() => @js(h: hs[6]) { [...h].map((x) => ({ ...x })) })
 // The object itself is named as before.
-show(() => to_v2(@js { new Date(0) }))
+show(() => to_data(@js { new Date(0) }))
 // The type follows "has the type", with no article to pick ("a URL").
-show(() => to_v2(@js { new Set([new URL("https://example.com/")]) }))
+show(() => to_data(@js { new Set([new URL("https://example.com/")]) }))

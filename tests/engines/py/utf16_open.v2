@@ -2,7 +2,7 @@
 // open() in a block reads UTF-8 (Python's UTF-8 mode): a UTF-16 file, its byte-order mark first
 // (Excel's Unicode Text, PowerShell's Export-Csv -Encoding Unicode), gets encoding="utf-16" in
 // the hint, not a code page, which would read it as garbage (INTERNALS 9.6, round 19).
-let home = getenv("HOME") ?? getenv("USERPROFILE")
+let home = env("HOME") ?? env("USERPROFILE")
 let path = home + "/v2_utf16.csv"
 write_file(path, b"\xff\xfen\x00a\x00m\x00e\x00")
 try {

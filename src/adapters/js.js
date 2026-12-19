@@ -197,7 +197,7 @@ function recv() {
 class TooBig extends Error {}
 
 class OrderedPairs {
-  // A dict whose key order JSON.stringify must not change (to_v2 of a Map, 11.5).
+  // A dict whose key order JSON.stringify must not change (to_data of a Map, 11.5).
   constructor(pairs) {
     this.pairs = pairs;
   }
@@ -239,7 +239,7 @@ class Walk extends Set {
   // The containers open on the way down, and the least the frame can come to: a value too big
   // stops here, before the time and memory of encoding all of it (9.1).
   cost = 0;
-  hooks = 0; // to_v2 hooks open on the way down (11.5)
+  hooks = 0; // to_data hooks open on the way down (11.5)
 
   spend(n) {
     this.cost += n;
@@ -252,7 +252,7 @@ class Walk extends Set {
 }
 
 class ValueWalk extends Walk {
-  // to_v2's walk also keeps what a node that can't convert is an item of: the hooks run on the
+  // to_data's walk also keeps what a node that can't convert is an item of: the hooks run on the
   // object at level 0 (h.to_dict()...) and the container at level 0 (11.5).
   chain = [];
   base = undefined;
@@ -2145,7 +2145,7 @@ function keyText(k, mapping) {
   if (typeof k === 'boolean') return k ? 'true' : 'false';
   if (typeof k === 'number') return Number.isInteger(k) && k >= -(2 ** 63) && k < 2 ** 63 ? BigInt(k).toString() : floatText(k);
   if (typeof k === 'bigint' && k >= I64_MIN && k <= I64_MAX) return k.toString();
-  throw new Fail('MarshalError', `to_v2(): can't convert ${typeName(mapping)} to V2 data (key of type ${typeName(k)})`);
+  throw new Fail('MarshalError', `to_data(): can't convert ${typeName(mapping)} to V2 data (key of type ${typeName(k)})`);
 }
 
 function toV2(x, depth = 0, open = new ValueWalk()) {
@@ -2153,18 +2153,18 @@ function toV2(x, depth = 0, open = new ValueWalk()) {
   // would sit at, so a container at 256 or deeper is too deep, as for the host (10.5).
   if (x === undefined || x === null || typeof x === 'boolean' || typeof x === 'number' || typeof x === 'string') return encode(x, depth, open);
   if (typeof x === 'bigint') {
-    if (x < I64_MIN || x > I64_MAX) throw new Fail('MarshalError', "to_v2(): can't convert bigint to V2 data (it needs more than 64 bits): pass it as text, as in @js(h) { h.toString() }");
+    if (x < I64_MIN || x > I64_MAX) throw new Fail('MarshalError', "to_data(): can't convert bigint to V2 data (it needs more than 64 bits): pass it as text, as in @js(h) { h.toString() }");
     return encode(x);
   }
   if (util.types.isUint8Array(x)) return encode(x, depth, open);
   if (isV2Function(x) || x instanceof V2Error) return encode(x, depth, open); // V2's own values (10.7)
-  if (depth >= MAX_DEPTH) throw new Fail('MarshalError', `to_v2(): value nested deeper than ${MAX_DEPTH} levels`);
+  if (depth >= MAX_DEPTH) throw new Fail('MarshalError', `to_data(): value nested deeper than ${MAX_DEPTH} levels`);
   const isMap = util.types.isMap(x);
   const isSet = util.types.isSet(x);
   // A typed array (Float64Array, ...) is a list of its numbers; Uint8Array is bytes, above.
   const list = Array.isArray(x) || isSet || util.types.isTypedArray(x);
   if (isMap || list || (typeof x === 'object' && isPlainObject(x))) {
-    if (open.has(x)) throw new Fail('MarshalError', `to_v2(): can't convert a ${typeName(x)} that contains itself`);
+    if (open.has(x)) throw new Fail('MarshalError', `to_data(): can't convert a ${typeName(x)} that contains itself`);
     const keys = isMap || list ? null : Object.keys(x);
     open.spend(2 * (keys ? keys.length : isMap || isSet ? x.size : x.length));
     open.add(x);
@@ -2176,7 +2176,7 @@ function toV2(x, depth = 0, open = new ValueWalk()) {
       const entries = isMap ? x.entries() : keys.map((k) => [k, x[k]]);
       for (const [k, v] of entries) {
         const key = keyText(k, x);
-        if (seen.has(key)) throw new Fail('MarshalError', `to_v2(): can't convert ${typeName(x)} to V2 data (two keys become "${key}")`);
+        if (seen.has(key)) throw new Fail('MarshalError', `to_data(): can't convert ${typeName(x)} to V2 data (two keys become "${key}")`);
         seen.add(key);
         pairs.push([key, toV2(v, depth + 1, open)]);
       }
@@ -2191,8 +2191,8 @@ function toV2(x, depth = 0, open = new ValueWalk()) {
     const f = x[hook];
     if (typeof f === 'function') {
       // The object stays on the path, so a hook that returns it (or holds it) is a cycle.
-      if (open.has(x)) throw new Fail('MarshalError', `to_v2(): can't convert a ${typeName(x)} that contains itself`);
-      if (open.hooks >= MAX_DEPTH) throw new Fail('MarshalError', `to_v2(): value nested deeper than ${MAX_DEPTH} levels`);
+      if (open.has(x)) throw new Fail('MarshalError', `to_data(): can't convert a ${typeName(x)} that contains itself`);
+      if (open.hooks >= MAX_DEPTH) throw new Fail('MarshalError', `to_data(): value nested deeper than ${MAX_DEPTH} levels`);
       open.add(x);
       open.hooks += 1;
       if (depth === 0) open.chain.push(hook);
@@ -2210,13 +2210,13 @@ function toV2(x, depth = 0, open = new ValueWalk()) {
   // Blocks make their values in a context of their own (14.1), where instanceof Date fails.
   const form = util.types.isDate(x) ? (v) => `${v}.toISOString()` : (v) => `({ ...${v} })`;
   if (depth === 0 && open.chain.length === 0) {
-    throw new Fail('MarshalError', `to_v2(): can't convert ${typeName(x)} to V2 data: make plain data of it in a block first, as in @js(h) { ${form('h')} }`);
+    throw new Fail('MarshalError', `to_data(): can't convert ${typeName(x)} to V2 data: make plain data of it in a block first, as in @js(h) { ${form('h')} }`);
   }
   throw new Fail('MarshalError', itemMessage(x, form, depth, open));
 }
 
 function itemMessage(x, form, depth, open) {
-  // to_v2's message for a node that can't convert and isn't the object asked for: an item of it,
+  // to_data's message for a node that can't convert and isn't the object asked for: an item of it,
   // or what its to_dict() or tolist() gave. The block it names converts the object item by item.
   // "has the type X": no article to pick for X (a URL, an Event).
   const name = typeName(x);
@@ -2230,9 +2230,9 @@ function itemMessage(x, form, depth, open) {
     else if (Array.isArray(b) || util.types.isSet(b)) how = `[...${src}].map((x) => ${form('x')})`;
     else how = `Object.fromEntries(Object.entries(${src}).map(([k, v]) => [k, ${form('v')}]))`;
   } else {
-    return `to_v2(): an item inside h has the type ${name}: make plain data of h in a block first, with ${form('x')} for each such item x`;
+    return `to_data(): an item inside h has the type ${name}: make plain data of h in a block first, with ${form('x')} for each such item x`;
   }
-  return `to_v2(): ${depth ? 'an item of h' : src} has the type ${name}: make plain data of it in a block first, as in @js(h) { ${how} }`;
+  return `to_data(): ${depth ? 'an item of h' : src} has the type ${name}: make plain data of it in a block first, as in @js(h) { ${how} }`;
 }
 
 function isEager(obj) {

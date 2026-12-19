@@ -1,7 +1,7 @@
 // requires: lua
 // platform: linux
 // Lua handles (INTERNALS 11.1-11.6, Lua's column; DOCS 5 "Lua", 9.2): objects, the self rule,
-// bound methods, members, items, len, str, iteration, to_v2 and identity.
+// bound methods, members, items, len, str, iteration, to_data and identity.
 @lua objs {
     Account = {}
     Account.__index = Account
@@ -35,11 +35,11 @@ print(d(1), a.deposit == d, same(a) == a)
 a.owner = "grace"
 print(str(a), len(a), "${a}")
 // A table of plain data is copied; one with a metatable is a handle, indexed by Lua's keys.
-print(a.history, to_v2(a))
+print(a.history, to_data(a))
 let stack = @lua { setmetatable({10, 20, 30}, {__name = "Stack"}) }
 print(type(stack), stack[1], stack[3], len(stack))
 stack[4] = 40
-print(to_v2(stack))
+print(to_data(stack))
 for x in stack { print("item", x) }
 for i, x in stack { print("index", i, x) }
 let m = @lua { {b = 2, a = 1, f = print} }
@@ -59,9 +59,9 @@ let f = @lua { function(x, y) return x * y, "second" end }
 print(type(f), f(6, 7))
 let mixed = @lua { {1, 2, x = 3} }
 print(type(mixed), mixed.x, mixed[1])
-try { to_v2(mixed) } catch e { print(e.type, e.message) }
-try { to_v2(f) } catch e { print(e.type, e.message) }
-try { to_v2(m) } catch e { print(e.type, e.message) }
+try { to_data(mixed) } catch e { print(e.type, e.message) }
+try { to_data(f) } catch e { print(e.type, e.message) }
+try { to_data(m) } catch e { print(e.type, e.message) }
 try { len(f) } catch e { print(e.type, e.foreign_type, e.message) }
 try { print(f.x) } catch e { print(e.type, e.foreign_type, e.message) }
 try { a.nothing(1) } catch e { print(e.type, e.foreign_type, e.message) }
@@ -75,12 +75,12 @@ for p in [null, false, "locked"] {
     print(p, type(c), c.host)
 }
 try { @lua { error(setmetatable({message = "boom"}, {__metatable = "locked"})) } } catch e { print(e.type, e.message) }
-// to_v2's message names the keys a table really has (11.5).
+// to_data's message names the keys a table really has (11.5).
 let holes = @lua { setmetatable({1, nil, 3}, {}) }
 let odd = @lua { setmetatable({[true] = 1}, {}) }
 let zero = @lua { setmetatable({[0] = "a", [1] = "b"}, {}) }
 for t in [holes, odd, zero] {
-    try { to_v2(t) } catch e { print(e.message) }
+    try { to_data(t) } catch e { print(e.message) }
 }
 // A table with __pairs goes through it whatever its keys (11.4).
 let pr = @lua { setmetatable({10, 20}, {__pairs = function(t) return next, {a = 1}, nil end}) }

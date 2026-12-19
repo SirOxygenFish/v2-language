@@ -1,6 +1,6 @@
 // exists, list_dir, make_dir, remove_file and write_file(append:) (DOCS 3.11, INTERNALS 5.10),
 // in the harness's temporary home.
-let home = getenv("HOME") ?? getenv("USERPROFILE")
+let home = env("HOME") ?? env("USERPROFILE")
 func show(f) {
     try {
         print(f())

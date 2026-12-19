@@ -1,4 +1,4 @@
-// The review of 2.2: where a message about a handle would suggest a block or to_v2, a native
+// The review of 2.2: where a message about a handle would suggest a block or to_data, a native
 // pointer gets what is true for it instead: it goes only to extern functions (16.6).
 extern "c" {
     void* malloc(size_t n);
@@ -16,6 +16,6 @@ func show(f) {
 show(() => int(p))
 show(() => float(p))
 show(() => "${p:.2f}")
-show(() => json_stringify(p))
-show(() => json_stringify({a: [p]}))
+show(() => to_json(p))
+show(() => to_json({a: [p]}))
 free(p)

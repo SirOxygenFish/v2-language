@@ -17,7 +17,7 @@
 print(type(odd()))
 // A chain of hooks ends (11.5).
 try {
-    to_v2(hook())
+    to_data(hook())
 } catch e {
     print(e.type, "|", e.message)
 }

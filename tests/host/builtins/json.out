@@ -25,8 +25,8 @@ TypeError: cannot convert func to JSON at ["k"]
 TypeError: cannot convert the float nan to JSON
   hint: JSON has no NaN or infinity: store null instead (x != x is true for NaN), or write it with Python's json in a block, as in @py(v) { __import__("json").dumps(v) }
 ValueError: cannot convert a cyclic list to JSON
-ValueError: json_stringify() argument 'indent' must be >= 0, got -1
-TypeError: json_parse() argument 'text' must be a str, got int
+ValueError: to_json() argument 'indent' must be >= 0, got -1
+TypeError: from_json() argument 'text' must be a str, got int
 {"lr": 0.01}
 ValueError: invalid JSON at line 1 column 1: expected value
 TypeError: cannot convert the float -inf to JSON at [0]

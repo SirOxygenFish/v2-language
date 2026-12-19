@@ -1,5 +1,5 @@
 // requires: py js
-// to_v2 of typed arrays, and what to do with a date, date keys and a number V2 doesn't have
+// to_data of typed arrays, and what to do with a date, date keys and a number V2 doesn't have
 // (DOCS 9.2, INTERNALS 11.5, 5.10).
 func show(f) {
     try {
@@ -9,10 +9,10 @@ func show(f) {
         print("  hint: " + (e.hint ?? "none"))
     }
 }
-show(() => to_v2(@js { new Float64Array([1.5, 2.5]) }))
-show(() => to_v2(@js { new BigInt64Array([3n, -4n]) }))
+show(() => to_data(@js { new Float64Array([1.5, 2.5]) }))
+show(() => to_data(@js { new BigInt64Array([3n, -4n]) }))
 // A block's Date is its own context's: still a date.
-show(() => to_v2(@js { new Date(0) }))
+show(() => to_data(@js { new Date(0) }))
 @py data {
     import datetime, decimal
     def by_day():
@@ -22,7 +22,7 @@ show(() => to_v2(@js { new Date(0) }))
     @export { by_day, price }
 }
 @import { by_day, price } from data
-show(() => to_v2(by_day()))
+show(() => to_data(by_day()))
 show(() => float(price()))
 show(() => int(price()))
 show(() => "${price():.2f}")
@@ -35,7 +35,7 @@ show(() => read_file(where))
 // A Python keyword as a block arg's name.
 show(() => @py(class: 1) { 1 })
 // open() in a block reads UTF-8: Python runs in its UTF-8 mode.
-let home = getenv("HOME") ?? getenv("USERPROFILE")
+let home = env("HOME") ?? env("USERPROFILE")
 write_file(home + "/v2_cp1252.txt", b"caf\xe9!")
 show(() => @py(p: home + "/v2_cp1252.txt") { open(p).read() })
 // A dict's method read as a key.
@@ -51,9 +51,9 @@ show(() => ({a: 1}.keys))
     @export { frame }
 }
 @import { frame } from huge
-show(() => to_v2(frame()))
-// A date or a Decimal handle passed to another language, or to json_stringify: the block that
-// makes plain data of it, since to_v2 can't (11.5).
+show(() => to_data(frame()))
+// A date or a Decimal handle passed to another language, or to to_json: the block that
+// makes plain data of it, since to_data can't (11.5).
 let when = @py { __import__("datetime").datetime(2024, 3, 10, 7, 0) }
 let cents = @py { __import__("decimal").Decimal("0.00") }
 let stamp = @js { new Date(0) }
@@ -70,16 +70,16 @@ let stamp = @js { new Date(0) }
 @import { pshown } from p
 for v in [when, cents, {"ts": when}] {
     show(() => shown(v))
-    show(() => json_stringify(v))
+    show(() => to_json(v))
 }
 show(() => pshown(stamp))
-// Round 16: an int beyond 64 bits goes as text; to_v2 says so too.
+// Round 16: an int beyond 64 bits goes as text; to_data says so too.
 let pbig = @py { 2 ** 64 }
 let jbig = @js { 2n ** 64n }
 show(() => @js(pbig) { pbig })
 show(() => @py(jbig) { jbig })
-show(() => to_v2(pbig))
-show(() => to_v2(jbig))
+show(() => to_data(pbig))
+show(() => to_data(jbig))
 print(@js(s: @py(pbig) { str(pbig) }) { BigInt(s) + 1n == 2n ** 64n + 1n })
 // Round 17: int() of one can't convert it in its language (that gives the same handle back), so
 // the hint says what can be done; float() can (INTERNALS 5.10).

@@ -248,7 +248,7 @@ fn marshal_hint(message: &str, lang: &str) -> Option<&'static str> {
     }
     // A dict keyed by dates or tuples: V2's keys are strings. (Python's message for a key of what
     // the object's to_dict() gave, a pandas Series indexed by dates, names its own block, 11.5.)
-    if message.starts_with("to_v2(): can't convert") && message.contains("(key of type ") {
+    if message.starts_with("to_data(): can't convert") && message.contains("(key of type ") {
         return Some(match lang {
             "py" => "make its keys strings in the block, as in @py(h) { {str(k): v for k, v in h.items()} }",
             _ => "make its keys strings in the block, as in @js(h) { Object.fromEntries([...h].map(([k, v]) => [String(k), v])) }",

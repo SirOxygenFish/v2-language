@@ -27,12 +27,12 @@
 }
 @import { proxy, overList, revoked, counted, sized, count, chain } from @js
 print(type(proxy()), proxy().hello)
-print(type(overList()), to_v2(overList()))
+print(type(overList()), to_data(overList()))
 print(type(revoked()))
 print(len(counted()), count())
 print(len(sized()), count())
 try {
-    to_v2(chain())
+    to_data(chain())
 } catch e {
     print(e.type, "|", e.message)
 }

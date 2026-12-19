@@ -153,13 +153,14 @@ running: export a function to read state that changes.
 `print(...values, sep: " ", end: "\n", stderr: false)`, `input(prompt = "", echo: true)` (null at
 end of input), `len`, `type`, `str`, `int`, `float`, `bool`, `range(end)` / `range(start, end,
 step = 1)`, `min`, `max`, `sum`, `abs`, `round(x, digits = 0)` (ties to even), `div(a, b)`,
-`json_parse(text)`, `json_stringify(value, indent = null)`, `read_file(path, binary: false)`,
+`from_json(text)`, `to_json(value, indent = null)`, `read_file(path, binary: false)`,
 `write_file(path, data, append: false)`, `exists`, `list_dir`, `make_dir`, `remove_file`,
 `script_dir()`, `exec(argv, input = null)` (no shell; returns `{code, stdout, stderr}`),
 `parallel(items, f, workers: null)` (below),
-`getenv(name, default = null)`, `args()`, `sleep(seconds)`, `time()`, `exit(code = 0)`,
-`error(type, message, data = null)`, `assert(cond, message = "assertion failed")`, `to_v2(h)`,
-`define_engine(tag, kind, command, …)`, `engine_available(tag)`.
+`env(name, default = null)`, `args()`, `sleep(seconds)`, `time()`, `exit(code = 0)`,
+`error(type, message, data = null)`, `assert(cond, message = "assertion failed")`, `to_data(h)`,
+`define_engine(tag, kind, command, …)`, `engine_available(tag)`. The old names `json_parse`,
+`json_stringify`, `to_v2` and `getenv` are a NameError.
 
 `parallel(items, f)` calls `f` on a list's items in forked copies of the program, one per core:
 the results in the items' order, each item's output printed in that order, and the first failing
@@ -171,7 +172,7 @@ data (no functions or handles); a copy reads no stdin and can't run a block or c
 Python/JS/TS/Lua (an `Error`). Starting a copy costs about a millisecond.
 
 File paths are relative to the working directory; for a file next to the script write
-`"${script_dir()}/data.csv"`. `~` and `$HOME` aren't expanded (use `getenv`). Anything else
+`"${script_dir()}/data.csv"`. `~` and `$HOME` aren't expanded (use `env`). Anything else
 (dates, regex, HTTP, random numbers, math) comes from a block or an `@import`.
 
 ## Blocks
@@ -277,7 +278,7 @@ print(summary([1, 2, 3]))
 - Everything else arrives as a **handle**: attributes (`h.x`, `h.x = 1`), method calls with named
   arguments for Python (`h.m(1, key: 2)`), calls `h(3)`, indexing `h[k]`, `len(h)`, `for x in h`,
   `print`/`str(h)` (the foreign text form). No operators on handles (`TypeError`); `==` means the
-  same object. `to_v2(h)` makes plain data (sets become lists, objects use `to_dict()` or
+  same object. `to_data(h)` makes plain data (sets become lists, objects use `to_dict()` or
   `tolist()`), or raises `MarshalError` with a hint naming a block that can.
 - A handle works only in its own language (passing it to another is a `MarshalError`), except a
   callable handle, which the other language gets as a function.
@@ -288,7 +289,7 @@ let d = dt.date(2024, 3, 9)
 print(d.year, d.isoformat(), type(d))
 print(d.replace(day: 30))
 let s = @py { {3, 1, 2} }                  // a set isn't plain data: a handle
-print(len(s), 2 in to_v2(s))
+print(len(s), 2 in to_data(s))
 ```
 
 ## Errors across languages
@@ -324,7 +325,7 @@ with `.v2` line numbers. A V2 error thrown in a callback reaches the foreign cod
 }
 @import { Point } from shapes
 let p = Point.new(3, 4)               // a handle to the Lua object
-print(p.x, p.dist(), to_v2(p))        // 3 5.0 {"x": 3, "y": 4}
+print(p.x, p.dist(), to_data(p))      // 3 5.0 {"x": 3, "y": 4}
 print(@lua(xs: [1, 2, 3]) { #xs })    // 3
 ```
 

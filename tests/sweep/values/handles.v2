@@ -44,10 +44,10 @@ let cls = @py {
             return {"name": self.name}
     C()
 }
-print(len(cls), cls[0], cls.name, str(cls), cls(4), to_v2(cls))
+print(len(cls), cls[0], cls.name, str(cls), cls(4), to_data(cls))
 cls[1] = 9
 cls.name = "z"
-print(cls[1], cls.name, to_v2(cls))
+print(cls[1], cls.name, to_data(cls))
 for x in cls {
     print(x)
 }
@@ -55,7 +55,7 @@ for i, x in cls {
     print(i, x)
 }
 let m = @py { {1: "a"} }
-print(type(m), m[1], to_v2(m))
+print(type(m), m[1], to_data(m))
 for k in m {
     print(k)
 }
@@ -64,12 +64,12 @@ for k, v in m {
 }
 let jm = @js { new Map([["a", 1]]) }
 let js = @js { new Set([7]) }
-print(to_v2(jm), to_v2(js), len(jm), type(jm))
+print(to_data(jm), to_data(js), len(jm), type(jm))
 for k, v in jm {
     print(k, v)
 }
-print(err(() => to_v2(d)))
-print(to_v2(1), to_v2("s"), to_v2([1]))
+print(err(() => to_data(d)))
+print(to_data(1), to_data("s"), to_data([1]))
 @py take {
     def f(x):
         return 1

@@ -60,11 +60,11 @@ pub static BUILTINS: &[BuiltinDef] = &[
     BuiltinDef { name: "float", params: &[ParamSpec::req("x")], f: float },
     BuiltinDef { name: "bool", params: &[ParamSpec::req("x")], f: |_, a, _| Ok(Value::Bool(a[0].truthy())) },
     BuiltinDef { name: "range", params: &[ParamSpec::rest("args")], f: range },
-    BuiltinDef { name: "json_parse", params: &[ParamSpec::req("text")], f: json_parse },
+    BuiltinDef { name: "from_json", params: &[ParamSpec::req("text")], f: from_json },
     BuiltinDef {
-        name: "json_stringify",
+        name: "to_json",
         params: &[ParamSpec::req("value"), ParamSpec::opt("indent", || Value::Null)],
-        f: json_stringify,
+        f: to_json,
     },
     BuiltinDef {
         name: "read_file",
@@ -95,7 +95,7 @@ pub static BUILTINS: &[BuiltinDef] = &[
     BuiltinDef { name: "abs", params: &[ParamSpec::req("x")], f: abs },
     BuiltinDef { name: "round", params: &[ParamSpec::req("x"), ParamSpec::opt("digits", || Value::Int(0))], f: round },
     BuiltinDef { name: "div", params: &[ParamSpec::req("a"), ParamSpec::req("b")], f: div },
-    BuiltinDef { name: "getenv", params: &[ParamSpec::req("name"), ParamSpec::opt("default", || Value::Null)], f: getenv },
+    BuiltinDef { name: "env", params: &[ParamSpec::req("name"), ParamSpec::opt("default", || Value::Null)], f: env },
     BuiltinDef {
         name: "args",
         params: &[],
@@ -107,7 +107,7 @@ pub static BUILTINS: &[BuiltinDef] = &[
         params: &[ParamSpec::req("cond"), ParamSpec::opt("message", || Value::str("assertion failed"))],
         f: assert,
     },
-    BuiltinDef { name: "to_v2", params: &[ParamSpec::req("h")], f: to_v2 },
+    BuiltinDef { name: "to_data", params: &[ParamSpec::req("h")], f: to_data },
     BuiltinDef { name: "engine_available", params: &[ParamSpec::req("tag")], f: engine_available },
     BuiltinDef {
         name: "define_engine",
@@ -431,9 +431,9 @@ fn utf16_text(bytes: &[u8]) -> Option<String> {
 
 
 
-/// `to_v2(h)`: a handle's object as plain data, converted inside its worker; anything else
+/// `to_data(h)`: a handle's object as plain data, converted inside its worker; anything else
 /// unchanged (containers are not walked) (5.10, 11.5).
-fn to_v2(it: &mut Interp, mut args: Vec<Value>, at: Span) -> Exec<Value> {
+fn to_data(it: &mut Interp, mut args: Vec<Value>, at: Span) -> Exec<Value> {
     match args.pop().unwrap_or(Value::Null) {
         Value::Handle(h) => it.handle_value(&h, at),
         other => Ok(other),
@@ -552,11 +552,11 @@ fn file_error_hint<T>(verb: &str, path: &str, e: &std::io::Error, hint: Option<S
         let _ = err.hint.set(h.into());
     } else if tilde && !p.exists() {
         // A shell expands them, V2 doesn't (5.10); `$env:X\…` fails as a bad name, not as missing.
-        let write = if path == "~" { format!("getenv(\"{home}\")") } else { format!("getenv(\"{home}\") + \"{}\"", &path[1..]) };
+        let write = if path == "~" { format!("env(\"{home}\")") } else { format!("env(\"{home}\") + \"{}\"", &path[1..]) };
         let _ = err.hint.set(format!("V2 doesn't expand ~ in paths: write {write}").into());
     } else if let Some(var) = crate::config::unexpanded(path).filter(|_| !p.exists()) {
         let name = var.trim_matches(['%', '$', '{', '}']).trim_start_matches("env:");
-        let _ = err.hint.set(format!("V2 doesn't expand {var} in paths: write getenv(\"{}\") in its place", name).into());
+        let _ = err.hint.set(format!("V2 doesn't expand {var} in paths: write env(\"{}\") in its place", name).into());
     } else if let Some(d) = no_folder.filter(|_| verb == "write") {
         let mut folder = String::new();
         super::value::quoted(&d.to_string_lossy(), &mut folder);
@@ -578,7 +578,7 @@ fn folder_link(path: &str) -> Option<std::path::PathBuf> {
     Some(super::module::link_target(link, &std::fs::read_link(link).ok()?))
 }
 
-/// A path holding U+FFFD, which `args()` and `getenv()` put where bytes weren't UTF-8 (5.10): it
+/// A path holding U+FFFD, which `args()` and `env()` put where bytes weren't UTF-8 (5.10): it
 /// names no file, so what to do when an argument or variable of this run had such bytes.
 fn lossy_hint(path: &str) -> Option<String> {
     if !path.contains('\u{FFFD}') {
@@ -661,15 +661,15 @@ fn shell_shorthand(verb: &str, path: &str) -> Exec<()> {
     let user = other_home(path);
     let write = if first == "~" {
         match &path[1..] {
-            "" => format!("getenv(\"{home}\")"),
-            rest => format!("getenv(\"{home}\") + \"{rest}\""),
+            "" => format!("env(\"{home}\")"),
+            rest => format!("env(\"{home}\") + \"{rest}\""),
         }
     } else if let Some(user) = user {
         first = &path[..=user.len()];
         format!("the path of {user}'s home folder (what {first} is in a shell)")
     } else if crate::config::unexpanded(first) == Some(first) {
         let name = first.trim_matches(['%', '$', '{', '}']).trim_start_matches("env:");
-        format!("getenv(\"{}\") in its place", name)
+        format!("env(\"{}\") in its place", name)
     } else {
         return Ok(());
     };
@@ -1348,18 +1348,18 @@ pub(crate) fn range_bounds(given: &[Value]) -> Exec<(i64, i64, u64)> {
     Ok((start, step, count as u64))
 }
 
-fn json_parse(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
-    let text = str_arg(&args[0], "json_parse", "text")?;
+fn from_json(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
+    let text = str_arg(&args[0], "from_json", "text")?;
     json::parse(&text)
 }
 
-fn json_stringify(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
+fn to_json(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let indent = match &args[1] {
         Value::Null => None,
         Value::Int(n) if *n >= 0 => Some(*n as usize),
-        Value::Int(n) => return value_error(format!("json_stringify() argument 'indent' must be >= 0, got {n}")),
+        Value::Int(n) => return value_error(format!("to_json() argument 'indent' must be >= 0, got {n}")),
         other => {
-            return type_error(format!("json_stringify() argument 'indent' must be an int or null, got {}", other.type_name()))
+            return type_error(format!("to_json() argument 'indent' must be an int or null, got {}", other.type_name()))
         }
     };
     Ok(Value::Str(json::stringify(&args[0], indent)?.into()))
@@ -1460,8 +1460,8 @@ fn write_file(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
         other => {
             let err = ErrorValue::new("TypeError", format!("write_file() argument 'data' must be a str or bytes, got {}", other.type_name()));
             let hint = match other {
-                Value::List(_) => Some(r#"write one item per line with xs.join("\n") (read it back with read_file(f).lines()), or the whole list with json_stringify(xs)"#),
-                Value::Dict(_) => Some("write it as JSON with json_stringify(d) (read it back with json_parse(read_file(f)))"),
+                Value::List(_) => Some(r#"write one item per line with xs.join("\n") (read it back with read_file(f).lines()), or the whole list with to_json(xs)"#),
+                Value::Dict(_) => Some("write it as JSON with to_json(d) (read it back with from_json(read_file(f)))"),
                 Value::Int(_) | Value::Float(_) | Value::Bool(_) => Some("write it as text with str(x)"),
                 _ => None,
             };
@@ -1962,9 +1962,9 @@ fn assert(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     }
 }
 
-/// `getenv(name, default = null)`, decoded lossily (5.10).
-fn getenv(_it: &mut Interp, mut args: Vec<Value>, _at: Span) -> Exec<Value> {
-    let name = str_arg(&args[0], "getenv", "name")?;
+/// `env(name, default = null)`, decoded lossily (5.10).
+fn env(_it: &mut Interp, mut args: Vec<Value>, _at: Span) -> Exec<Value> {
+    let name = str_arg(&args[0], "env", "name")?;
     if name.contains('\0') {
         let mut q = String::new();
         super::value::quoted(&name, &mut q);

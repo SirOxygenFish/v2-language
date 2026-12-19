@@ -1,7 +1,7 @@
 // A path that ends in a slash names a folder: after a file's name it is refused on every OS, as rm
 // and Linux refuse it, where Windows took it for the file (remove_file("f.txt/") deleted f.txt,
 // write_file("new.txt/") made new.txt); exists() is false for it (DOCS 3.11, INTERNALS 5.10).
-let home = getenv("HOME") ?? getenv("USERPROFILE")
+let home = env("HOME") ?? env("USERPROFILE")
 let f = home + "/v2_slash.txt"
 write_file(f, "data")
 func show(g) {

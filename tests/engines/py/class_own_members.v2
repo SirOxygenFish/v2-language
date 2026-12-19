@@ -53,7 +53,7 @@ print(Temp(1).d, Temp.unit)
 @import { Path } from py.pathlib
 print(type(Path.cwd()))
 @import { OrderedDict } from py.collections
-print(to_v2(OrderedDict.fromkeys(["a", "b"])))
+print(to_data(OrderedDict.fromkeys(["a", "b"])))
 
 // The review of 5.4: a callable str subclass is a str here, its methods a str's; an awaitable
 // class isn't awaited to reach its members.

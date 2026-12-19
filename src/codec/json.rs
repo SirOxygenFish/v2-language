@@ -1,5 +1,5 @@
-//! JSON on serde_json (INTERNALS 10.1, 10.2). The plain mode, for `json_parse` and
-//! `json_stringify` (5.10); the VEP mode with `$v2` tags (10.3) arrives with the engines.
+//! JSON on serde_json (INTERNALS 10.1, 10.2). The plain mode, for `from_json` and
+//! `to_json` (5.10); the VEP mode with `$v2` tags (10.3) arrives with the engines.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -20,7 +20,7 @@ fn invalid<T>(line: usize, col: usize, what: &str) -> Exec<T> {
 }
 
 /// The 10.1 byte scan, outside strings: bracket nesting past 1,000 levels, and (for
-/// `json_parse`, `strict_ints`) integer tokens outside i64, which serde_json would already have
+/// `from_json`, `strict_ints`) integer tokens outside i64, which serde_json would already have
 /// made floats, as the compiled path wants (10.2). Columns count chars.
 fn scan(text: &str, strict_ints: bool) -> Exec<()> {
     let b = text.as_bytes();
@@ -82,7 +82,7 @@ fn scan(text: &str, strict_ints: bool) -> Exec<()> {
     Ok(())
 }
 
-/// `json_parse(text)` (5.10): integers that fit i64 → int, anything with `.`/`e`/`E` → float,
+/// `from_json(text)` (5.10): integers that fit i64 → int, anything with `.`/`e`/`E` → float,
 /// duplicate keys → the last value at the first key's position; `$v2` keys are plain data. One
 /// leading byte-order mark is skipped, as RFC 8259 allows (a file a block read with Python's
 /// `open()` keeps the one Windows tools write; `read_file` drops it).
@@ -257,7 +257,7 @@ fn from_json(v: serde_json::Value) -> Value {
     }
 }
 
-/// `json_stringify(value, indent = null)` (5.10): compact, or pretty with `indent` spaces.
+/// `to_json(value, indent = null)` (5.10): compact, or pretty with `indent` spaces.
 pub fn stringify(v: &Value, indent: Option<usize>) -> Exec<String> {
     let Some(n) = indent else {
         // Compact: written straight from the value by serde_json (9.2), its errors `to_json`'s.
@@ -266,7 +266,7 @@ pub fn stringify(v: &Value, indent: Option<usize>) -> Exec<String> {
             Ok(text) => Ok(text),
             Err(_) => match st.into_inner().err {
                 Some(f) => Err(f),
-                None => value_error("json_stringify() failed"),
+                None => value_error("to_json() failed"),
             },
         };
     };
@@ -360,7 +360,7 @@ fn pad(out: &mut String, indent: usize, level: usize) -> Exec<()> {
             out.extend(std::iter::repeat_n(' ', n - 1));
             Ok(())
         }
-        _ => value_error("json_stringify() result too large"),
+        _ => value_error("to_json() result too large"),
     }
 }
 
@@ -427,7 +427,7 @@ fn not_json<T>(v: &Value, path: &[Step]) -> Exec<T> {
     err
 }
 
-/// A handle, which isn't JSON: `to_v2` first, or the block for a type it can't convert. Out of
+/// A handle, which isn't JSON: `to_data` first, or the block for a type it can't convert. Out of
 /// line, so `to_json`'s frame stays small for deep values.
 #[cold]
 #[inline(never)]
@@ -435,7 +435,7 @@ fn handle_not_json<T>(h: &crate::engines::handles::HandleRef, path: &[Step]) -> 
     let how = if h.is_native() {
         format!(" ({}; a native pointer isn't data)", crate::engines::handles::NATIVE_OPS)
     } else {
-        h.plain_way().map_or_else(|| " (use to_v2(h) first)".to_string(), |w| format!(" ({w})"))
+        h.plain_way().map_or_else(|| " (use to_data(h) first)".to_string(), |w| format!(" ({w})"))
     };
     not_json_hint("handle", path, &how)
 }
@@ -566,7 +566,7 @@ mod tests {
         }
         assert_eq!(parsed("[1]\n\t\r "), "<list of 1>");
         let huge = stringify(&Value::list(vec![Value::Int(1)]), Some(usize::MAX / 2));
-        assert!(matches!(huge, Err(Flow::Error(e)) if &*e.message == "json_stringify() result too large"));
+        assert!(matches!(huge, Err(Flow::Error(e)) if &*e.message == "to_json() result too large"));
         // 1,000 levels are allowed; parsing them recurses, so use a stack like the interpreter's.
         let deep = std::thread::Builder::new()
             .stack_size(64 << 20)

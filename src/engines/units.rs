@@ -105,8 +105,9 @@ fn hint_v2_variable(b: &EngineBlock, env: &Env, e: &ErrorValue) {
     }
     let Some(found) = crate::runtime::env::lookup(env, name) else { return };
     let tag = &b.tag.text;
-    // V2's own functions (`print` in a @js block): the block's language has its own way.
-    if crate::runtime::builtins::BUILTINS.iter().any(|f| f.name == name) {
+    // V2's own functions (`print` in a @js block): the block's language has its own way. A name
+    // the script declared over a builtin (`let env = …`) is the script's variable.
+    if matches!(&found, crate::runtime::value::Value::Func(f) if matches!(&**f, crate::runtime::value::Callable::Builtin(d) if d.name == name)) {
         let (own, lang) = match lang {
             "py" => (python_way(name), "Python"),
             "lua" => (lua_way(name), "Lua"),
@@ -146,10 +147,10 @@ fn python_way(name: &str) -> Option<&'static str> {
         "list_dir" => "os.listdir(path)",
         "make_dir" => "os.makedirs(path, exist_ok=True)",
         "remove_file" => "os.remove(path)",
-        "getenv" => "os.environ.get(name)",
+        "env" => "os.environ.get(name)",
         "sleep" => "time.sleep(seconds)",
-        "json_parse" => "json.loads(text)",
-        "json_stringify" => "json.dumps(value)",
+        "from_json" => "json.loads(text)",
+        "to_json" => "json.dumps(value)",
         "div" => "a // b",
         _ => return None,
     })
@@ -167,9 +168,9 @@ fn javascript_way(name: &str) -> Option<&'static str> {
         "read_file" => "require(\"fs\").readFileSync(path, \"utf8\")",
         "write_file" => "require(\"fs\").writeFileSync(path, text)",
         "exists" => "require(\"fs\").existsSync(path)",
-        "getenv" => "process.env[name]",
-        "json_parse" => "JSON.parse(text)",
-        "json_stringify" => "JSON.stringify(value)",
+        "env" => "process.env[name]",
+        "from_json" => "JSON.parse(text)",
+        "to_json" => "JSON.stringify(value)",
         "type" => "typeof x",
         _ => return None,
     })
@@ -197,7 +198,7 @@ fn lua_way(name: &str) -> Option<&'static str> {
         "abs" | "min" | "max" => "math.abs, math.min or math.max",
         "read_file" => "io.open(path):read(\"a\")",
         "write_file" => "io.open(path, \"w\"):write(text)",
-        "getenv" => "os.getenv(name)",
+        "env" => "os.getenv(name)",
         "div" => "a // b",
         _ => return None,
     })

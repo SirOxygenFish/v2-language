@@ -54,9 +54,9 @@ big.k5 = 5
 print(big)
 print(big.keys(), big.values())
 print(big.k500, big["k900"], big.get("k5"), "k1" in big, len(big))
-print(json_stringify(big))
+print(to_json(big))
 let copy = big.copy()
 copy.remove("k0")
 copy.k0 = 0
 print(copy.keys(), len(big), big.keys()[0])
-print(json_parse(json_stringify(copy)).keys())
+print(from_json(to_json(copy)).keys())

@@ -13,7 +13,7 @@ func kind(f) {
         return e.type
     }
 }
-let base = "${getenv("TEMP", getenv("TMPDIR", "/tmp"))}/v2_sweep_io_tmp"
+let base = "${env("TEMP", env("TMPDIR", "/tmp"))}/v2_sweep_io_tmp"
 make_dir("${base}/a/b")
 make_dir("${base}/a/b")
 print(exists(base), exists("${base}/nope"))
@@ -30,21 +30,21 @@ for name in ["f.txt", "b.bin", "new.txt"] {
     remove_file("${base}/${name}")
 }
 print(list_dir(base), kind(() => remove_file(p)))
-print(json_stringify({a: [1, 2.0, null, "x", true], b: {}}), json_stringify([]), json_stringify("a\"b"), json_stringify(1.5))
-print(json_stringify({a: [1], b: []}, indent: 2))
-let v = json_parse("{\"a\": 1.0, \"b\": [1, null], \"a\": 2}")
+print(to_json({a: [1, 2.0, null, "x", true], b: {}}), to_json([]), to_json("a\"b"), to_json(1.5))
+print(to_json({a: [1], b: []}, indent: 2))
+let v = from_json("{\"a\": 1.0, \"b\": [1, null], \"a\": 2}")
 print(v, type(v.a), type(v.b[0]))
-print(err(() => json_stringify(b"x")))
-print(kind(() => json_parse("{")), kind(() => json_parse("123456789012345678901234567890")), kind(() => json_stringify(float("nan"))), kind(() => json_stringify(print)))
+print(err(() => to_json(b"x")))
+print(kind(() => from_json("{")), kind(() => from_json("123456789012345678901234567890")), kind(() => to_json(float("nan"))), kind(() => to_json(print)))
 let cyc = []
 cyc.push(cyc)
-print(err(() => json_stringify(cyc)))
+print(err(() => to_json(cyc)))
 print(1, 2, sep: "-", end: "!\n")
 print()
 print("no newline", end: "")
 print("")
-print(getenv("V2_SURELY_UNSET"), getenv("V2_SURELY_UNSET", "dflt"), type(args()), len(args()), time() > 1000000000.0, type(time()))
-print(kind(() => getenv("A=B")), kind(() => sleep(-1)), kind(() => sleep("1")), sleep(0))
+print(env("V2_SURELY_UNSET"), env("V2_SURELY_UNSET", "dflt"), type(args()), len(args()), time() > 1000000000.0, type(time()))
+print(kind(() => env("A=B")), kind(() => sleep(-1)), kind(() => sleep("1")), sleep(0))
 print(input())
-print(engine_available("nosuch"), to_v2([1]), type(script_dir()))
+print(engine_available("nosuch"), to_data([1]), type(script_dir()))
 print(kind(() => print(1, sep: 2)), kind(() => len(1)), kind(() => exec([])), kind(() => exec("x")), err(() => exec(["v2-no-such-program"])))

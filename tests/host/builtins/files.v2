@@ -1,5 +1,5 @@
 // read_file and write_file (DOCS 3.11, INTERNALS 5.10), in the harness's temporary home.
-let home = getenv("HOME") ?? getenv("USERPROFILE")
+let home = env("HOME") ?? env("USERPROFILE")
 let path = home + "/v2_files_test.txt"
 print(write_file(path, "line 1\r\nline 2é\n"))
 let text = read_file(path)

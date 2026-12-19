@@ -267,8 +267,8 @@ if __name__ == "__main__":
         big stops here, before the time and memory of encoding all of it (9.1)."""
 
         cost = 0
-        hooks = 0  # to_v2 hooks open on the way down (11.5)
-        # to_v2's object, the hooks run on it (h.to_dict()...), and the container at level 0:
+        hooks = 0  # to_data hooks open on the way down (11.5)
+        # to_data's object, the hooks run on it (h.to_dict()...), and the container at level 0:
         # what a node that can't convert is an item of (11.5).
         top = base = None
         chain = ()
@@ -1854,12 +1854,12 @@ if __name__ == "__main__":
         raise Fail("MarshalError", key_message(k, mapping, depth, path))
 
     def key_message(k, mapping, depth, path):
-        """to_v2's message for a key that can't convert. Under the object's own to_dict() (a
+        """to_data's message for a key that can't convert. Under the object's own to_dict() (a
         pandas Series indexed by dates) it names the object, with a block that converts it (11.5);
         a mapping's own key names the mapping, and V2 adds the hint (session.rs)."""
         name = type_name(k)
         if not path.chain:
-            return "to_v2(): can't convert %s to V2 data (key of type %s)" % (type_name(mapping), name)
+            return "to_data(): can't convert %s to V2 data (key of type %s)" % (type_name(mapping), name)
         top = path.top
         mod = getattr(type(top), "__module__", None)
         what = "a key of h" if depth == 0 else "a key inside h"
@@ -1868,10 +1868,10 @@ if __name__ == "__main__":
         elif depth == 0:
             how = "{str(k): v for k, v in %s.items()}" % ("h" + "".join(".%s()" % c for c in path.chain))
         else:
-            return "to_v2(): a key inside h has the type %s: make plain data of h in a block first, with str(k) for each such key k" % name
-        return "to_v2(): %s has the type %s: make plain data of h in a block first, as in @py(h) { %s }" % (what, name, how)
+            return "to_data(): a key inside h has the type %s: make plain data of h in a block first, with str(k) for each such key k" % name
+        return "to_data(): %s has the type %s: make plain data of h in a block first, as in @py(h) { %s }" % (what, name, how)
 
-    SAMPLE = 500  # rows or items of a big table or array that to_v2 converts first, to tell its size (11.5)
+    SAMPLE = 500  # rows or items of a big table or array that to_data converts first, to tell its size (11.5)
 
     def refuse_big(x, hook, size):
         """A pandas or numpy object too big to send is refused before its hook converts it, which
@@ -1902,7 +1902,7 @@ if __name__ == "__main__":
                 return None
             if n <= 0 or got <= 0:
                 return None
-            return sum(len(dumps(to_v2(p))) for p in parts) * n // got
+            return sum(len(dumps(to_data(p))) for p in parts) * n // got
         except Exception:
             return None  # what doesn't convert says why when the object itself converts
 
@@ -1912,12 +1912,12 @@ if __name__ == "__main__":
             if callable(getattr(x, "head", None)):
                 for way in ("to_parquet", "to_csv"):
                     if callable(getattr(x, way, None)):
-                        return "convert part of it, as in to_v2(df.head(1000)), or keep it in Python and write it to a file: df.%s(path)" % way
+                        return "convert part of it, as in to_data(df.head(1000)), or keep it in Python and write it to a file: df.%s(path)" % way
         except Exception:
             pass
         return None
 
-    def to_v2(x, depth=0, path=None):
+    def to_data(x, depth=0, path=None):
         """`op value`: the object as plain data, converted here (11.5). `depth` is the level the
         value would sit at, so a container at 256 or deeper is too deep, as for the host (10.5)."""
         if path is None:
@@ -1931,7 +1931,7 @@ if __name__ == "__main__":
         if isinstance(x, numbers.Integral):
             n = int(x)
             if not I64_MIN <= n <= I64_MAX:
-                raise Fail("MarshalError", "to_v2(): can't convert int to V2 data (it needs more than 64 bits): pass it as text, as in @py(h) { str(h) }")
+                raise Fail("MarshalError", "to_data(): can't convert int to V2 data (it needs more than 64 bits): pass it as text, as in @py(h) { str(h) }")
             return n
         if isinstance(x, float) or (is_numpy(x) and isinstance(x, numbers.Real)):
             return float_json(float(x))
@@ -1942,24 +1942,24 @@ if __name__ == "__main__":
         if isinstance(x, (V2Function, RouteFunction, V2Error)):
             return encode(x, depth, path)  # V2's own values go back as they came (10.6)
         if depth >= MAX_DEPTH:
-            raise Fail("MarshalError", "to_v2(): value nested deeper than %d levels" % MAX_DEPTH)
+            raise Fail("MarshalError", "to_data(): value nested deeper than %d levels" % MAX_DEPTH)
         mapping = isinstance(x, collections.abc.Mapping)
         if mapping or isinstance(x, (list, tuple, set, frozenset)):
             if id(x) in path:
-                raise Fail("MarshalError", "to_v2(): can't convert a %s that contains itself" % type_name(x))
+                raise Fail("MarshalError", "to_data(): can't convert a %s that contains itself" % type_name(x))
             path.spend(2 * len(x))
             path.add(id(x))
             if depth == 0:
                 path.base = x
             try:
                 if not mapping:
-                    return [to_v2(v, depth + 1, path) for v in x]
+                    return [to_data(v, depth + 1, path) for v in x]
                 out = {}
                 for k, v in x.items():
                     key = key_text(k, x, depth, path)
                     if key in out:
-                        raise Fail("MarshalError", 'to_v2(): can\'t convert %s to V2 data (two keys become "%s")' % (type_name(x), key))
-                    out[key] = to_v2(v, depth + 1, path)
+                        raise Fail("MarshalError", 'to_data(): can\'t convert %s to V2 data (two keys become "%s")' % (type_name(x), key))
+                    out[key] = to_data(v, depth + 1, path)
                 return {"$v2": "dict", "v": out} if "$v2" in out else out
             finally:
                 path.discard(id(x))
@@ -1968,9 +1968,9 @@ if __name__ == "__main__":
             if callable(f):
                 # The object stays on the path, so a hook that returns it (or holds it) is a cycle.
                 if id(x) in path:
-                    raise Fail("MarshalError", "to_v2(): can't convert a %s that contains itself" % type_name(x))
+                    raise Fail("MarshalError", "to_data(): can't convert a %s that contains itself" % type_name(x))
                 if path.hooks >= MAX_DEPTH:
-                    raise Fail("MarshalError", "to_v2(): value nested deeper than %d levels" % MAX_DEPTH)
+                    raise Fail("MarshalError", "to_data(): value nested deeper than %d levels" % MAX_DEPTH)
                 size = getattr(x, "size", None)
                 if isinstance(size, numbers.Integral) and not isinstance(size, bool):
                     refuse_big(x, hook, int(size))
@@ -1980,7 +1980,7 @@ if __name__ == "__main__":
                 if depth == 0:
                     path.chain = chain + (hook,)
                 try:
-                    return to_v2(f(), depth, path)
+                    return to_data(f(), depth, path)
                 finally:
                     path.hooks -= 1
                     path.chain = chain
@@ -1995,11 +1995,11 @@ if __name__ == "__main__":
         else:
             form = "str(%s)"
         if depth == 0 and not path.chain:
-            raise Fail("MarshalError", "to_v2(): can't convert %s to V2 data: make plain data of it in a block first, as in @py(h) { %s }" % (type_name(x), form % "h"))
+            raise Fail("MarshalError", "to_data(): can't convert %s to V2 data: make plain data of it in a block first, as in @py(h) { %s }" % (type_name(x), form % "h"))
         raise Fail("MarshalError", item_message(x, form, depth, path))
 
     def item_message(x, form, depth, path):
-        """to_v2's message for a node that can't convert and isn't the object asked for: an item
+        """to_data's message for a node that can't convert and isn't the object asked for: an item
         of it, or what its to_dict() or tolist() gave. The block it names converts the object, as
         fits its kind: a pandas or numpy object as text, a container item by item (11.5)."""
         top, name = path.top, type_name(x)  # "has the type X": no article to pick (a uuid.UUID)
@@ -2025,8 +2025,8 @@ if __name__ == "__main__":
             else:
                 how = "[%s for x in %s]" % (form % "x", src)
         else:
-            return "to_v2(): an item inside h has the type %s: make plain data of h in a block first, with %s for each such item x" % (name, form % "x")
-        return "to_v2(): %s has the type %s: make plain data of it in a block first, as in @py(h) { %s }" % (what, name, how)
+            return "to_data(): an item inside h has the type %s: make plain data of h in a block first, with %s for each such item x" % (name, form % "x")
+        return "to_data(): %s has the type %s: make plain data of it in a block first, as in @py(h) { %s }" % (what, name, how)
 
     def do_op(m):
         op = m.get("op")
@@ -2048,7 +2048,7 @@ if __name__ == "__main__":
             return {"value": well_formed(str(obj))}
         if op == "value":
             try:
-                return {"value": to_v2(obj)}
+                return {"value": to_data(obj)}
             except Fail as f:
                 if f.message.startswith("value too large") and f.hint is None:
                     f.hint = table_hint(obj)

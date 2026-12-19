@@ -196,11 +196,11 @@ pub fn handle_hint(v: &Value, py: &str, js: &str, lua: &str) -> String {
         "lua" => ("lua", lua),
         tag => (tag, py),
     };
-    format!(" — do it inside a block of its language, as in @{tag}(h) {{ {example} }}, or call a method on it; to_v2(h) converts one that holds plain data (lists, dicts, numbers, text)")
+    format!(" — do it inside a block of its language, as in @{tag}(h) {{ {example} }}, or call a method on it; to_data(h) converts one that holds plain data (lists, dicts, numbers, text)")
 }
 
 /// The hint for an operator with a handle operand: for an integer too big for V2's 64-bit int (a
-/// Python `int`, a JavaScript `bigint`), `to_v2` can't help, so the work stays in the block (9.1).
+/// Python `int`, a JavaScript `bigint`), `to_data` can't help, so the work stays in the block (9.1).
 fn operand_hint(a: &Value, b: &Value, example: &str) -> String {
     let big = |v: &Value| matches!(v, Value::Handle(h) if h.big_int());
     if big(a) || big(b) {

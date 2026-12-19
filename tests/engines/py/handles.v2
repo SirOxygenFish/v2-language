@@ -1,5 +1,5 @@
 // requires: py
-// Python handles: attributes, items, calls, methods, str(), identity, to_v2 hooks and the
+// Python handles: attributes, items, calls, methods, str(), identity, to_data hooks and the
 // operations V2 refuses (DOCS 9.2, INTERNALS 10.8, 11.3-11.7).
 func show(f) {
     try {
@@ -42,7 +42,7 @@ show(() => obj())
 let s1 = @py { import sys; sys }
 let s2 = @py { import sys; sys }
 print(s1 == s2, s1 == m, s1 != m)
-// to_v2 uses to_dict, then tolist; other objects can't convert.
+// to_data uses to_dict, then tolist; other objects can't convert.
 let hooked = @py {
     class Rows:
         def to_dict(self):
@@ -52,22 +52,22 @@ let hooked = @py {
             return [1.5, 2.5]
     [Rows(), Arr()]
 }
-print(to_v2(hooked[0]), to_v2(hooked[1]))
-show(() => to_v2(obj))
-print(to_v2(5), to_v2([1, obj]) == [1, obj])
+print(to_data(hooked[0]), to_data(hooked[1]))
+show(() => to_data(obj))
+print(to_data(5), to_data([1, obj]) == [1, obj])
 // What V2 refuses to do with a handle (11.7).
 show(() => obj + 1)
 show(() => obj < obj)
 show(() => 1 in obj)
 show(() => obj[0:1])
 show(() => ({[obj]: 1}))
-show(() => json_stringify([obj]))
+show(() => to_json([obj]))
 print(bool(obj), type(obj) == "handle")
 // Items and len() of a handle that isn't plain data: a Counter changes in its own worker.
 let c = @py { import collections; collections.Counter("aab") }
 c["z"] = 5
 c["a"] += 1
-print(len(c), c["a"], to_v2(c))
+print(len(c), c["a"], to_data(c))
 show(() => -obj)
 show(() => [obj].sort())
 show(() => min(obj, obj))

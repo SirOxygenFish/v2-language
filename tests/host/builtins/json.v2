@@ -1,13 +1,13 @@
-// json_parse and json_stringify (DOCS 3.11, INTERNALS 5.10, 10.1, 10.2).
+// from_json and to_json (DOCS 3.11, INTERNALS 5.10, 10.1, 10.2).
 let text = "{\"name\": \"Ada\", \"n\": 1, \"f\": 1.0, \"big\": -9223372036854775808, \"list\": [true, null, \"é\"], \"$v2\": \"plain\"}"
-let d = json_parse(text)
+let d = from_json(text)
 print(d)
 print(type(d.n), type(d.f), d["$v2"])
-print(json_stringify(d))
-print(json_stringify([1, 2.0, -0.0, "a\"b\n", {}, []]))
-print(json_stringify({a: [1, {b: null}], c: []}, indent: 2))
-print(json_stringify("é😀"), json_stringify(null), json_stringify(1e21))
-print(json_parse("[1, 2] "), json_parse("  \"s\"  "), json_parse("-0"))
+print(to_json(d))
+print(to_json([1, 2.0, -0.0, "a\"b\n", {}, []]))
+print(to_json({a: [1, {b: null}], c: []}, indent: 2))
+print(to_json("é😀"), to_json(null), to_json(1e21))
+print(from_json("[1, 2] "), from_json("  \"s\"  "), from_json("-0"))
 func show(f) {
     try {
         f()
@@ -18,22 +18,22 @@ func show(f) {
         }
     }
 }
-show(() => json_parse("{\"a\": 1,}"))
-show(() => json_parse("[1, 2"))
-show(() => json_parse("1 2"))
-show(() => json_parse("[\n  99999999999999999999]"))
-show(() => json_parse("[" * 1001))
-show(() => json_stringify([1, b"x"]))
-show(() => json_stringify({k: print}))
-show(() => json_stringify(float("nan")))
+show(() => from_json("{\"a\": 1,}"))
+show(() => from_json("[1, 2"))
+show(() => from_json("1 2"))
+show(() => from_json("[\n  99999999999999999999]"))
+show(() => from_json("[" * 1001))
+show(() => to_json([1, b"x"]))
+show(() => to_json({k: print}))
+show(() => to_json(float("nan")))
 let cyc = [1]
 cyc.push(cyc)
-show(() => json_stringify(cyc))
-show(() => json_stringify(1, indent: -1))
-show(() => json_parse(5))
+show(() => to_json(cyc))
+show(() => to_json(1, indent: -1))
+show(() => from_json(5))
 // One leading byte-order mark is skipped, as read_file skips it: text a block read from a file
 // that Windows tools wrote keeps it. Only one.
-print(json_parse("\u{feff}{\"lr\": 0.01}"))
-show(() => json_parse("\u{feff}\u{feff}[1]"))
-show(() => json_stringify([float("-inf")]))
-show(() => json_stringify({e: error("ValueError", "bad")}))
+print(from_json("\u{feff}{\"lr\": 0.01}"))
+show(() => from_json("\u{feff}\u{feff}[1]"))
+show(() => to_json([float("-inf")]))
+show(() => to_json({e: error("ValueError", "bad")}))

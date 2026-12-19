@@ -23,7 +23,7 @@ show(() => {
 show(() => {
     p.size = 1
 })
-show(() => to_v2(p))
+show(() => to_data(p))
 show(() => p + 1)
 print([p][0] == p, {k: p}.k == p, p in [p])
 let text = str([p])

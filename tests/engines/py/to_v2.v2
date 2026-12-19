@@ -1,5 +1,5 @@
 // requires: py
-// to_v2(h) in the Python worker (INTERNALS 11.5): containers converted recursively, the key
+// to_data(h) in the Python worker (INTERNALS 11.5): containers converted recursively, the key
 // rule, hooks, V2's own values, and the limits that are MarshalErrors.
 func show(f) {
     try {
@@ -15,10 +15,10 @@ let mixed = @py {
         pass
     Rows([collections.OrderedDict(b=1, a=2), {3, 1}, frozenset([5]), Point(1, 2), (1, (2,))])
 }
-print(type(mixed), to_v2(mixed))
+print(type(mixed), to_data(mixed))
 // Keys: ints within 64 bits; a bigger int is no V2 int, so it is refused.
-print(to_v2(@py { {2**63 - 1: "max", -2**63: "min"} }))
-show(() => to_v2(@py { {2**63: "too big"} }))
+print(to_data(@py { {2**63 - 1: "max", -2**63: "min"} }))
+show(() => to_data(@py { {2**63: "too big"} }))
 // Hooks: to_dict first, then tolist; their results convert too; a hook that raises is a
 // ForeignError; one that returns the object itself is a cycle.
 let hooked = @py {
@@ -35,9 +35,9 @@ let hooked = @py {
             return self
     [Both(), Raises(), Me()]
 }
-print(to_v2(hooked[0]))
-show(() => to_v2(hooked[1]))
-show(() => to_v2(hooked[2]))
+print(to_data(hooked[0]))
+show(() => to_data(hooked[1]))
+show(() => to_data(hooked[2]))
 // V2's own values inside a foreign object come back as themselves.
 func cb() {
     return 1
@@ -48,7 +48,7 @@ let holder = @py(cb, err: error("Custom", "kept")) {
             return {"cb": cb, "err": err}
     Holder()
 }
-let back = to_v2(holder)
+let back = to_data(holder)
 print(back.cb == cb, back.err.type, back.err.message)
 // 256 nested containers convert; one more is a MarshalError, and the engine goes on.
 let deep = @py {
@@ -64,11 +64,11 @@ let deep = @py {
             return nest(self.n, self.inner)
     Deep
 }
-let ok = to_v2(deep(256, []))
+let ok = to_data(deep(256, []))
 print(type(ok))
-show(() => to_v2(deep(257, [])))
-show(() => to_v2(deep(257, [1])))
-show(() => to_v2(@py {
+show(() => to_data(deep(257, [])))
+show(() => to_data(deep(257, [1])))
+show(() => to_data(@py {
     d = {1: None}
     d[1] = d
     d

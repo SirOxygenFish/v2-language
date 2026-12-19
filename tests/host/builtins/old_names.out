@@ -1,0 +1,8 @@
+NameError 'json_parse' is not declared — V2 reads JSON with from_json(text) now
+NameError 'json_stringify' is not declared — V2 writes JSON with to_json(value) now
+NameError 'to_v2' is not declared — V2 makes plain data of a handle with to_data(h) now
+NameError 'getenv' is not declared — V2 reads an environment variable with env(name) now
+[1] [1] 1 fallback
+1
+2 func
+3 4

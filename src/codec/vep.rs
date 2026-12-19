@@ -1,5 +1,5 @@
 //! The codec's VEP mode (INTERNALS 10.1-10.5): V2 values to and from frame payloads, with the
-//! `$v2` tags. The plain mode of `json_parse`/`json_stringify` is `codec/json`.
+//! `$v2` tags. The plain mode of `from_json`/`to_json` is `codec/json`.
 
 #![allow(dead_code)] // sessions (roadmap 1.3) are the first callers
 
@@ -91,15 +91,15 @@ impl Encoder<'_, '_> {
             _ => "its language",
         };
         let how = h.plain_way().unwrap_or_else(|| {
-            // What a function another language called returned: that code has no to_v2.
+            // What a function another language called returned: that code has no to_data.
             if self.root == "the result" {
                 format!(
-                    "a {} object can't go to {}: have the function return plain data instead (a dict or a list; in V2, to_v2(h)), or the object's methods, which go as functions",
+                    "a {} object can't go to {}: have the function return plain data instead (a dict or a list; in V2, to_data(h)), or the object's methods, which go as functions",
                     lang(&h.tag),
                     lang(&self.wire.tag)
                 )
             } else {
-                "convert it with to_v2(h) first".to_string()
+                "convert it with to_data(h) first".to_string()
             }
         });
         self.fail(format!("this handle belongs to engine '{}' and can't be passed to '{}' — {how}", h.tag, self.wire.tag))
@@ -606,11 +606,11 @@ mod tests {
         let args = Value::list(vec![Value::dict(m)]);
         assert_eq!(fx.wire(ALL).encode(&h, "args[0]").unwrap().to_string(), r#"{"$v2":"h","id":9}"#);
         let e = fx.wire(ALL).encode(&args, "args").err().map(err_text).unwrap();
-        // A Date, which to_v2 can't convert: the block that can (11.5).
+        // A Date, which to_data can't convert: the block that can (11.5).
         assert_eq!(e, "MarshalError: this handle belongs to engine 'js' and can't be passed to 'py' — a Date isn't data: make plain data of it in a block, as in @js(h) { h.toISOString() } (at args[0][\"when\"])");
         let obj = Value::Handle(Rc::new(HandleRef::new(1, "js".into(), 5, "Object".into(), fx.releases.clone())));
         let e = fx.wire(ALL).encode(&obj, "args[0]").err().map(err_text).unwrap();
-        assert_eq!(e, "MarshalError: this handle belongs to engine 'js' and can't be passed to 'py' — convert it with to_v2(h) first (at args[0])");
+        assert_eq!(e, "MarshalError: this handle belongs to engine 'js' and can't be passed to 'py' — convert it with to_data(h) first (at args[0])");
         // Decoding: one HandleRef per tag; without the handles cap a tag is fatal.
         let tag: Json = serde_json::from_str(r#"{"$v2":"h","id":4,"type":"datetime.date"}"#).unwrap();
         let v = fx.wire(ALL).decode(&tag).unwrap();

@@ -18,4 +18,4 @@ from catch: kept
 inner finally
 outer caught a
 KeyError 69 13
-write getenv("NO_SUCH_V2_VAR") in its place, or ./%NO_SUCH_V2_VAR% for a folder that is really named %NO_SUCH_V2_VAR%
+write env("NO_SUCH_V2_VAR") in its place, or ./%NO_SUCH_V2_VAR% for a folder that is really named %NO_SUCH_V2_VAR%

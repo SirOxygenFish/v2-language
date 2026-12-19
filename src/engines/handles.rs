@@ -38,15 +38,15 @@ pub struct HandleRef {
 pub const NATIVE: usize = usize::MAX;
 
 /// What every operation on a native pointer raises (16.6), and the hint wherever a message would
-/// otherwise suggest a block or `to_v2` for a handle.
+/// otherwise suggest a block or `to_data` for a handle.
 pub const NATIVE_OPS: &str = "native pointers support no operations — pass them to extern functions";
 
 impl HandleRef {
-    /// For a value that `to_v2` can't make data of (a date, a Decimal), the block that can, as
+    /// For a value that `to_data` can't make data of (a date, a Decimal), the block that can, as
     /// in `@py(h) { h.isoformat() }` (11.5).
     pub fn plain_way(&self) -> Option<String> {
         let t = &*self.type_name;
-        // An int beyond 64 bits (Python's int, a JavaScript bigint): to_v2 can't take it either.
+        // An int beyond 64 bits (Python's int, a JavaScript bigint): to_data can't take it either.
         match (&*self.tag, t) {
             ("py", "int") => return Some("an int beyond 64 bits isn't V2 data: pass it as text, as in @py(h) { str(h) }".into()),
             ("js" | "ts", "bigint") => return Some("a bigint beyond 64 bits isn't V2 data: pass it as text, as in @js(h) { h.toString() }".into()),
@@ -289,13 +289,13 @@ impl Interp {
         }
     }
 
-    /// `to_v2(h)`: the object as plain data, converted inside the worker (11.5).
+    /// `to_data(h)`: the object as plain data, converted inside the worker (11.5).
     pub fn handle_value(&mut self, h: &HandleRef, at: Span) -> Exec<Value> {
         if h.is_native() {
-            let msg = format!("to_v2() can't convert a native pointer ({}): it isn't data; pass it to extern functions", h.type_name);
+            let msg = format!("to_data() can't convert a native pointer ({}): it isn't data; pass it to extern functions", h.type_name);
             return fail("MarshalError", msg).map_err(|f| self.raise(f, at));
         }
-        let what = format!("to_v2() of {}", h.text());
+        let what = format!("to_data() of {}", h.text());
         self.handle_op(h, "value", Map::new(), &what, at)
     }
 

@@ -1,4 +1,4 @@
-/* json_parse and json_stringify (DOCS 5.10, INTERNALS 10.1, 10.2): what `v2 app.v2` does with
+/* from_json and to_json (DOCS 5.10, INTERNALS 10.1, 10.2): what `v2 app.v2` does with
  * serde_json, written again so built programs give the same values and the same errors. The
  * parser follows serde_json's own steps (de.rs, read.rs), since its error messages and positions
  * are part of what a program sees; the writer follows its compact form, and the pretty form of
@@ -465,10 +465,10 @@ static int value(JP *p, V *out) {
     }
 }
 
-/* json_parse(text) (5.10). */
-int v2b_json_parse(V *a, int site, V *out) {
+/* from_json(text) (5.10). */
+int v2b_from_json(V *a, int site, V *out) {
     (void)site;
-    if (a[0].t != T_STR) return v2_fail("TypeError", "json_parse() argument 'text' must be a str, got %s", v2_type_name(a[0]));
+    if (a[0].t != T_STR) return v2_fail("TypeError", "from_json() argument 'text' must be a str, got %s", v2_type_name(a[0]));
     Str *t = (Str *)a[0].o;
     JP p = {(const unsigned char *)t->p, t->len, 0};
     /* One leading byte-order mark, as RFC 8259 allows. */
@@ -701,23 +701,23 @@ static int write_value(JW *w, V v, size_t level) {
     }
 }
 
-/* json_stringify(value, indent = null) (5.10): compact, or pretty with `indent` spaces. */
-int v2b_json_stringify(V *a, int site, V *out) {
+/* to_json(value, indent = null) (5.10): compact, or pretty with `indent` spaces. */
+int v2b_to_json(V *a, int site, V *out) {
     (void)site;
     size_t indent = SIZE_MAX;
     if (a[1].t == T_INT) {
         if (a[1].i < 0)
-            return v2_fail("ValueError", "json_stringify() argument 'indent' must be >= 0, got %lld", (long long)a[1].i);
+            return v2_fail("ValueError", "to_json() argument 'indent' must be >= 0, got %lld", (long long)a[1].i);
         indent = (size_t)a[1].i;
     } else if (a[1].t != T_NULL)
-        return v2_fail("TypeError", "json_stringify() argument 'indent' must be an int or null, got %s", v2_type_name(a[1]));
+        return v2_fail("TypeError", "to_json() argument 'indent' must be an int or null, got %s", v2_type_name(a[1]));
     JW *w = v2_alloc(sizeof *w);
     memset(w, 0, sizeof *w);
     w->indent = indent;
     v2_buf_add(&w->path, "", 0);
     int r = write_value(w, a[0], 0);
     free(w->path.p);
-    if (!r && w->big) r = v2_fail("ValueError", "json_stringify() result too large");
+    if (!r && w->big) r = v2_fail("ValueError", "to_json() result too large");
     if (r) {
         free(w->b.p);
         free(w);

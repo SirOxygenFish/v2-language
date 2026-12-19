@@ -33,7 +33,7 @@ str(h) is tostring(h); h(...) calls. h.m(...) passes h as self when m is a Lua f
 parameter is self (written with ':') or h is userdata, and h.m read as a value is that bound
 method. for x in h: a table with __pairs is a mapping that goes through it; else a table with keys
 1..n gives its items and another table is a mapping (pairs); a function is called until it returns
-nil, a coroutine is resumed until it ends. to_v2(h) copies a table by the rule above, its metatable
+nil, a coroutine is resumed until it ends. to_data(h) copies a table by the rule above, its metatable
 ignored; anything else in it is a MarshalError. A metatable that __metatable hides still counts.
 
 Blocks:
@@ -547,14 +547,14 @@ local function rollback_to(mark)
   end
 end
 
--- to_v2 (11.5): what isn't data is an error there, not a handle.
+-- to_data (11.5): what isn't data is an error there, not a handle.
 local function plain_fail(B, v, depth, path)
   local name = type_name(v)
   if depth == B.top then
-    mfail("to_v2(): can't convert a Lua " .. name .. " to V2 data: make plain data of it in a block first,"
+    mfail("to_data(): can't convert a Lua " .. name .. " to V2 data: make plain data of it in a block first,"
       .. " as in @lua(h) { tostring(h) }", "")
   end
-  mfail("to_v2(): an item inside h has the type " .. name .. ", which isn't V2 data: make plain data of h in a"
+  mfail("to_data(): an item inside h has the type " .. name .. ", which isn't V2 data: make plain data of h in a"
     .. " block first", path)
 end
 
@@ -562,14 +562,14 @@ local enc, enc_error
 local function enc_table(B, v, mt, depth, path, seen)
   local kind = mt and rawget(mt, "__v2")
   if seen[v] then
-    if B.plain then mfail("to_v2(): can't convert a table that contains itself", path) end
+    if B.plain then mfail("to_data(): can't convert a table that contains itself", path) end
     handle_put(B, v); return
   end
   if depth > 256 then
     if B.plain then mfail("value nested deeper than 256 levels", path) end
     handle_put(B, v); return
   end
-  -- An object: its own metatable. to_v2 copies its fields.
+  -- An object: its own metatable. to_data copies its fields.
   if mt and not kind and not B.plain then handle_put(B, v); return end
   if not kind then mt = nil end
   -- a key of each kind: 1..n's (an integer from 1), a string, and one that is neither
@@ -603,7 +603,7 @@ local function enc_table(B, v, mt, depth, path, seen)
       else
         what = "the key " .. key_text(intkey) .. " and the key " .. key_text(strkey)
       end
-      mfail("to_v2(): a table with " .. what .. " is neither a list (keys 1..n) nor a dict (string keys)", path)
+      mfail("to_data(): a table with " .. what .. " is neither a list (keys 1..n) nor a dict (string keys)", path)
     end
   end
   seen[v] = true
@@ -714,7 +714,7 @@ local function encode(v, root)
   return table.concat(B, "", 1, B.n)
 end
 
--- to_v2(h) (11.5): the object as plain data.
+-- to_data(h) (11.5): the object as plain data.
 local function plain_value(v)
   local B = {n = 0, size = 0, plain = true, top = 1}
   enc(B, v, 1, "", {})

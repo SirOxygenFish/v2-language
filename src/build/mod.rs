@@ -1405,7 +1405,7 @@ fn set_last_error(text: &str) {
 fn result_json(v: &Value) -> Result<String, String> {
     fn bad(v: &Value, open: &mut Vec<usize>) -> Option<String> {
         let (addr, kind) = match v {
-            Value::Handle(_) => return Some("a handle cannot be returned to compiled code — convert it with to_v2(h) first".into()),
+            Value::Handle(_) => return Some("a handle cannot be returned to compiled code — convert it with to_data(h) first".into()),
             Value::Func(_) => return Some("a function cannot be returned to compiled code".into()),
             Value::Bytes(_) => return Some("bytes cannot be returned to compiled code: pass text".into()),
             Value::Error(_) => return Some("an error value cannot be returned to compiled code".into()),

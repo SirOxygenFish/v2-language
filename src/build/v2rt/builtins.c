@@ -970,10 +970,10 @@ int v2b_assert(V *a, int site, V *out) {
     return v2_fail_str("AssertionError", msg);
 }
 
-int v2b_getenv(V *a, int site, V *out) {
+int v2b_env(V *a, int site, V *out) {
     (void)site;
     Str *name;
-    if (str_arg(a[0], "getenv", "name", &name)) return 1;
+    if (str_arg(a[0], "env", "name", &name)) return 1;
     if (memchr(name->p, 0, name->len)) {
         Buf q = {0};
         v2_quoted(&q, name->p, name->len);
@@ -1149,7 +1149,7 @@ int v2b_div(V *a, int site, V *out) {
     return 0;
 }
 
-int v2b_to_v2(V *a, int site, V *out) {
+int v2b_to_data(V *a, int site, V *out) {
     (void)site;
     *out = a[0];
     v2_inc(*out);

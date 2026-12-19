@@ -1,10 +1,10 @@
 // args: one "two words" 3
-// args() and getenv() (DOCS 3.11, INTERNALS 5.10).
+// args() and env() (DOCS 3.11, INTERNALS 5.10).
 print(args(), len(args()))
 let a = args()
 a.push("changed")
 print(len(args()))
-print(getenv("V2_SURELY_NOT_SET_42"), getenv("V2_SURELY_NOT_SET_42", "fallback"))
-print(type(getenv("HOME") ?? getenv("USERPROFILE")))
-try { getenv("A=B") } catch e { print(e.type + ": " + e.message) }
-try { getenv("") } catch e { print(e.type + ": " + e.message) }
+print(env("V2_SURELY_NOT_SET_42"), env("V2_SURELY_NOT_SET_42", "fallback"))
+print(type(env("HOME") ?? env("USERPROFILE")))
+try { env("A=B") } catch e { print(e.type + ": " + e.message) }
+try { env("") } catch e { print(e.type + ": " + e.message) }

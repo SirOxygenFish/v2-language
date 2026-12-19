@@ -509,7 +509,7 @@ fn call_inner(f: &NativeFn, args: &[Value], named: bool) -> Result<Value, Inner>
         Value::Handle(h) if !h.is_native() => Some(h),
         _ => None,
     }) {
-        return fail_i("MarshalError", format!("cannot pass a {} handle ({}) to native code; convert it with to_v2(h) first", h.tag, h.type_name));
+        return fail_i("MarshalError", format!("cannot pass a {} handle ({}) to native code; convert it with to_data(h) first", h.tag, h.type_name));
     }
     if f.rich {
         return call_rich(f, args);

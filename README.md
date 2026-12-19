@@ -280,7 +280,7 @@ package prints when it loads, and the error for a misspelled package name, come 
 - **Linux on 64-bit Intel/AMD (x86-64) only:** the ready-made download isn't code-signed, and V2
   doesn't build for ARM or other CPUs. v0.1.0-alpha.2 was the last build for Windows and macOS.
 - **Values cross between languages as copies or handles:** numbers, strings, lists and dicts are
-  copied; anything else is a handle that works only in its own language (`to_v2(h)` makes plain
+  copied; anything else is a handle that works only in its own language (`to_data(h)` makes plain
   data). Blocks don't see V2's variables (pass them in) and can't read standard input.
 - **A V2 function given to Python or JavaScript** can be called only while V2 is in a call to
   that language, on its main thread: not from a helper thread or a timer.

@@ -726,6 +726,10 @@ fn cross_language_mistakes_say_what_to_do() {
         ("nonpm.v2", "@import { chunk } from js.no_such_package_xyz\nprint(chunk([1], 1))\n", "  hint: if 'no_such_package_xyz' isn't misspelled, install it with npm install no_such_package_xyz in "),
         ("noexport.v2", "@py tools {\n    def a():\n        return 1\n}\n@import { a } from tools\nprint(a())\n", "ImportError: block 'tools' exports nothing: add @export { a } inside it\n"),
         ("big.v2", "let b = @py { 2 ** 100 }\nprint(b + 1)\n", "this integer needs more than 64 bits, which V2's int doesn't have: keep the arithmetic in the block\n"),
+        // V2's builtin in a block gets the block's language's way; a name the script declared
+        // over a builtin (`env`, 11.4) is the script's variable.
+        ("builtin.v2", "print(@py { env(\"HOME\") })\n", "  hint: env is V2's function, which blocks don't see: in Python, write os.environ.get(name)\n"),
+        ("shadowed.v2", "let env = {a: 1}\nprint(@py { env[\"a\"] })\n", "  hint: 'env' is a V2 variable, and blocks don't see V2 variables: pass it in, @py(env) { ... }\n"),
     ];
     for (name, src, needle) in cases {
         let (code, _, stderr, _home) = run_with_files(&[(name, src)], &[name]);
@@ -736,6 +740,26 @@ fn cross_language_mistakes_say_what_to_do() {
     let src = "let n = 10\ntry {\n    @py { n }\n} catch e {\n    print(e.message)\n}\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("caught.v2", src)], &["caught.v2"]);
     assert_eq!((code, stdout.as_str()), (Some(0), "name 'n' is not defined\n"), "{stderr}");
+}
+
+#[test]
+fn the_builtins_old_names_name_the_new_ones() {
+    // 11.4: `v2 check` reports each old name with its new one, as a run does (old_names.v2).
+    let src = "let a = json_parse(\"1\")\nlet b = json_stringify(1)\nlet c = to_v2(1)\nlet d = getenv(\"HOME\")\n";
+    let (code, stdout, stderr, home) = run_with_files(&[("old.v2", src)], &["check", "old.v2"]);
+    assert_eq!((code, stdout.as_str()), (Some(1), "check old.v2: 1 file, 4 errors\n"), "{stderr}");
+    for want in [
+        "old.v2:1:9: NameError: 'json_parse' is not declared — V2 reads JSON with from_json(text) now\n",
+        "old.v2:2:9: NameError: 'json_stringify' is not declared — V2 writes JSON with to_json(value) now\n",
+        "old.v2:3:9: NameError: 'to_v2' is not declared — V2 makes plain data of a handle with to_data(h) now\n",
+        "old.v2:4:9: NameError: 'getenv' is not declared — V2 reads an environment variable with env(name) now\n",
+    ] {
+        assert!(stderr.contains(want), "stderr {stderr:?} lacks {want:?}");
+    }
+    // A script that declares `env` itself checks clean.
+    std::fs::write(home.0.join("own.v2"), "let env = (a, b, c) => a + b + c\nprint(env(1, 2, 3))\n").unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["check", "own.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "check own.v2: 1 file, 0 errors\n"), "{stderr}");
 }
 
 #[test]
@@ -1384,12 +1408,12 @@ fn exec_runs_a_program_without_a_shell() {
     // DOCS 3.11, INTERNALS 5.10: the arguments arrive exactly as given; the code, stdout and
     // stderr come back; `input` is piped and then closed; a non-zero code is not an error. The
     // program is v2 itself, so the test is the same on every OS.
-    let child = "print(json_stringify(args()))\nprint(\"to err\", stderr: true)\nlet line = input()\nwhile line != null {\n    print(\"got \" + line)\n    line = input()\n}\nexit(len(args()))\n";
+    let child = "print(to_json(args()))\nprint(\"to err\", stderr: true)\nlet line = input()\nwhile line != null {\n    print(\"got \" + line)\n    line = input()\n}\nexit(len(args()))\n";
     let main = r#"let v2 = args()[0]
 let r = exec([v2, "child.v2", "a b", "", "c\"d", "%PATH%", "$HOME"])
-print(r.code, json_stringify(r.stdout), json_stringify(r.stderr), r.keys())
+print(r.code, to_json(r.stdout), to_json(r.stderr), r.keys())
 r = exec([v2, "child.v2"], input: "one\r\ntwo")
-print(r.code, json_stringify(r.stdout))
+print(r.code, to_json(r.stdout))
 print(exec([v2, "child.v2"], input: b"three\n").stdout.trim())
 print(exec([v2, "child.v2"], input: "").stdout.trim())
 func show(f) {
@@ -1402,7 +1426,7 @@ func show(f) {
 show(() => exec([]))
 show(() => exec("git  status --short"))
 // A program's path stays one item, even with a space in it.
-try { exec(v2) } catch e { print(e.message.ends_with("as in exec([" + json_stringify(v2) + "]): exec runs a program, without a shell")) }
+try { exec(v2) } catch e { print(e.message.ends_with("as in exec([" + to_json(v2) + "]): exec runs a program, without a shell")) }
 show(() => exec([v2, 1]))
 show(() => exec([v2], input: 5))
 try { exec(["v2_no_such_program_here"]) } catch e { print(e.type + ": " + e.message) }
@@ -1466,7 +1490,7 @@ print(input())
         ("proj/sub/main.v2", main),
         ("proj/sub/data.txt", "script copy\n"),
         ("work/data.txt", "cwd copy\n"),
-        ("work/child.v2", "print(read_file(\"data.txt\").trim(), getenv(\"V2_TEST_MARK\"), input())\n"),
+        ("work/child.v2", "print(read_file(\"data.txt\").trim(), env(\"V2_TEST_MARK\"), input())\n"),
     ];
     for (path, text) in files {
         let p = home.0.join(path);
@@ -2423,16 +2447,16 @@ if have {
         import pandas as pd
         pd.to_datetime(pd.Series(["2026-01-01", "2026-01-02"]))
     }
-    show(() => to_v2(dates))
+    show(() => to_data(dates))
     show(() => @py(h: dates) { h.astype(str).tolist() })
     let frame = @py(dates) {
         import pandas as pd
         pd.DataFrame({"d": dates, "n": [1.5, 2]})
     }
-    show(() => to_v2(frame))
+    show(() => to_data(frame))
     show(() => @py(h: frame) { import json; json.loads(h.to_json(date_format="iso")) })
     let days = @py { __import__("numpy").array(["2026-01-01"], dtype="datetime64[D]") }
-    show(() => to_v2(days))
+    show(() => to_data(days))
     show(() => @py(h: days) { h.astype(str).tolist() })
 } else {
     print("no pandas")
@@ -2448,12 +2472,12 @@ if have {
     assert_eq!(lines.len(), 6, "{stdout}");
     // pandas names its Timestamp pandas.Timestamp from 3.0, pandas._libs.tslibs.timestamps.Timestamp before.
     let series = ": make plain data of it in a block first, as in @py(h) { h.astype(str).tolist() }";
-    assert!(lines[0].starts_with("MarshalError: to_v2(): an item of h has the type pandas.") && lines[0].ends_with(&format!("Timestamp{series}")), "{stdout}");
+    assert!(lines[0].starts_with("MarshalError: to_data(): an item of h has the type pandas.") && lines[0].ends_with(&format!("Timestamp{series}")), "{stdout}");
     assert_eq!(lines[1], r#"["2026-01-01", "2026-01-02"]"#);
     let frame = r#"Timestamp: make plain data of it in a block first, as in @py(h) { import json; json.loads(h.to_json(date_format="iso")) }"#;
-    assert!(lines[2].starts_with("MarshalError: to_v2(): an item of h has the type pandas.") && lines[2].ends_with(frame), "{stdout}");
+    assert!(lines[2].starts_with("MarshalError: to_data(): an item of h has the type pandas.") && lines[2].ends_with(frame), "{stdout}");
     assert!(lines[3].starts_with(r#"{"d": {"0": "2026-01-01T00:00:00"#) && lines[3].ends_with(r#""n": {"0": 1.5, "1": 2.0}}"#), "{stdout}");
-    assert_eq!(lines[4], format!("MarshalError: to_v2(): an item of h has the type datetime.date{series}"));
+    assert_eq!(lines[4], format!("MarshalError: to_data(): an item of h has the type datetime.date{series}"));
     assert_eq!(lines[5], r#"["2026-01-01"]"#);
 }
 
@@ -2480,13 +2504,13 @@ if have {
         import pandas as pd
         pd.Series([1, 2], index=pd.to_datetime(["2026-01-01", "2026-01-02"]))
     }
-    show(() => to_v2(series))
+    show(() => to_data(series))
     show(() => @py(h: series) { __import__("json").loads(h.to_json(date_format="iso")) })
     let frame = @py(series) {
         import pandas as pd
         pd.DataFrame({"n": series})
     }
-    show(() => to_v2(frame))
+    show(() => to_data(frame))
     show(() => @py(h: frame) { __import__("json").loads(h.to_json(date_format="iso")) })
 } else {
     print("no pandas")
@@ -2502,10 +2526,10 @@ if have {
     assert_eq!(lines.len(), 4, "{stdout}");
     // pandas names its Timestamp pandas.Timestamp from 3.0, pandas._libs.tslibs.timestamps.Timestamp before.
     let block = r#"Timestamp: make plain data of h in a block first, as in @py(h) { __import__("json").loads(h.to_json(date_format="iso")) }"#;
-    assert!(lines[0].starts_with("MarshalError: to_v2(): a key of h has the type pandas.") && lines[0].ends_with(block), "{stdout}");
+    assert!(lines[0].starts_with("MarshalError: to_data(): a key of h has the type pandas.") && lines[0].ends_with(block), "{stdout}");
     assert_eq!(lines[1], r#"{"2026-01-01T00:00:00.000": 1, "2026-01-02T00:00:00.000": 2}"#);
     // A DataFrame's to_dict() is {column: {index: value}}: the key sits inside it.
-    assert!(lines[2].starts_with("MarshalError: to_v2(): a key inside h has the type pandas.") && lines[2].ends_with(block), "{stdout}");
+    assert!(lines[2].starts_with("MarshalError: to_data(): a key inside h has the type pandas.") && lines[2].ends_with(block), "{stdout}");
     assert_eq!(lines[3], r#"{"n": {"2026-01-01T00:00:00.000": 1, "2026-01-02T00:00:00.000": 2}}"#);
 }
 
@@ -5227,7 +5251,7 @@ fn a_script_in_a_folder_whose_name_isnt_utf8_is_refused() {
 #[cfg(unix)]
 #[test]
 fn names_that_arent_utf8_say_what_to_do() {
-    // Round 20 (L12): FILE's name ends as a folder's does (19.1); a path that args() or getenv()
+    // Round 20 (L12): FILE's name ends as a folder's does (19.1); a path that args() or env()
     // gave U+FFFD names no file, and the hint says why (5.10).
     use std::os::unix::ffi::OsStrExt;
     let home = TempHome::new();
@@ -5245,7 +5269,7 @@ fn names_that_arent_utf8_say_what_to_do() {
         run(&[latin(b"J\xfcrgen.v2")], &[]),
         (Some(2), "v2: the file name 'J\u{FFFD}rgen.v2' is not valid UTF-8, which V2 needs: the name is in another encoding; rename it\n".to_string())
     );
-    std::fs::write(home.0.join("rf.v2"), "print(read_file(args().get(0) ?? getenv(\"DATA\")))\n").unwrap();
+    std::fs::write(home.0.join("rf.v2"), "print(read_file(args().get(0) ?? env(\"DATA\")))\n").unwrap();
     let hint = |what: &str| format!("  hint: the path holds U+FFFD where {what} wasn't UTF-8: rename the file to a UTF-8 name, or use a UTF-8 locale\n");
     let (code, stderr) = run(&[latin(b"rf.v2"), latin(b"gr\xfc\xdfe.txt")], &[]);
     assert!(code == Some(1) && stderr.contains(&hint("an argument")), "{stderr}");
@@ -5293,8 +5317,8 @@ fn read_file_of_dev_stdin_gives_what_input_left() {
     // buffer, a file started over).
     let home = TempHome::new();
     std::fs::write(home.0.join("data.csv"), "header\nrow1\nrow2\n").unwrap();
-    std::fs::write(home.0.join("rest.v2"), "let h = input()\nprint(h, json_stringify(read_file(\"/dev/stdin\")), input())\n").unwrap();
-    std::fs::write(home.0.join("all.v2"), "print(json_stringify(read_file(\"/dev/fd/0\")))\n").unwrap();
+    std::fs::write(home.0.join("rest.v2"), "let h = input()\nprint(h, to_json(read_file(\"/dev/stdin\")), input())\n").unwrap();
+    std::fs::write(home.0.join("all.v2"), "print(to_json(read_file(\"/dev/fd/0\")))\n").unwrap();
     let file = || std::fs::File::open(home.0.join("data.csv")).unwrap();
     let out = v2_command(&home.0).arg("rest.v2").current_dir(&home.0).stdin(file()).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "header \"row1\\nrow2\\n\" null\n", "{}", String::from_utf8_lossy(&out.stderr));
@@ -5552,12 +5576,12 @@ fn file_and_exec_errors_say_what_to_write() {
     // and a folder given to remove_file get a hint with what to write instead.
     let home = "HOME";
     let mut cases: Vec<(&str, String)> = vec![
-        ("read_file(\"~/no-such-v2-file.txt\")\n", format!("write getenv(\"{home}\") + \"/no-such-v2-file.txt\", or ./~ for a folder that is really named ~")),
-        ("read_file(\"%NO_SUCH_V2_VAR%/x.txt\")\n", "write getenv(\"NO_SUCH_V2_VAR\") in its place, or ./%NO_SUCH_V2_VAR% for a folder that is really named %NO_SUCH_V2_VAR%".into()),
-        ("write_file(\"$env:NO_SUCH_V2_VAR/x.txt\", \"x\")\n", "write getenv(\"NO_SUCH_V2_VAR\") in its place, or ./$env:NO_SUCH_V2_VAR for a folder that is really named $env:NO_SUCH_V2_VAR".into()),
+        ("read_file(\"~/no-such-v2-file.txt\")\n", format!("write env(\"{home}\") + \"/no-such-v2-file.txt\", or ./~ for a folder that is really named ~")),
+        ("read_file(\"%NO_SUCH_V2_VAR%/x.txt\")\n", "write env(\"NO_SUCH_V2_VAR\") in its place, or ./%NO_SUCH_V2_VAR% for a folder that is really named %NO_SUCH_V2_VAR%".into()),
+        ("write_file(\"$env:NO_SUCH_V2_VAR/x.txt\", \"x\")\n", "write env(\"NO_SUCH_V2_VAR\") in its place, or ./$env:NO_SUCH_V2_VAR for a folder that is really named $env:NO_SUCH_V2_VAR".into()),
         // Written as is, these would make a folder named ~ (or $HOME) here (5.10).
-        ("make_dir(\"~/out\")\n", format!("write getenv(\"{home}\") + \"/out\", or ./~ for a folder that is really named ~")),
-        ("write_file(\"$HOME/x.txt\", \"a\")\n", "write getenv(\"HOME\") in its place, or ./$HOME for a folder that is really named $HOME".into()),
+        ("make_dir(\"~/out\")\n", format!("write env(\"{home}\") + \"/out\", or ./~ for a folder that is really named ~")),
+        ("write_file(\"$HOME/x.txt\", \"a\")\n", "write env(\"HOME\") in its place, or ./$HOME for a folder that is really named $HOME".into()),
         ("make_dir(\"fold\")\nremove_file(\"fold\")\n", "a @py block removes a folder with what is in it: @py(path) { import shutil; shutil.rmtree(path) }".into()),
     ];
     // macOS has /usr/bin/cd, a program.
@@ -5573,12 +5597,12 @@ fn file_and_exec_errors_say_what_to_write() {
 #[test]
 fn home_in_hints_fits_the_os() {
     // Round 19: in PowerShell and cmd HOME isn't set (PowerShell's $HOME is its own), so on
-    // Windows $HOME's hint names USERPROFILE, as ~'s does, and getenv("HOME")'s null hint says
-    // so too, with no Linux default; elsewhere getenv("USERPROFILE") names HOME (INTERNALS 5.3,
+    // Windows $HOME's hint names USERPROFILE, as ~'s does, and env("HOME")'s null hint says
+    // so too, with no Linux default; elsewhere env("USERPROFILE") names HOME (INTERNALS 5.3,
     // 5.10).
     let home = TempHome::new();
     let src = "func hint(f) {\n    try { f() } catch e { print(e.hint) }\n}\n\
-     hint(() => getenv(\"USERPROFILE\") + \"/x.csv\")\nlet u = getenv(\"USERPROFILE\")\nhint(() => u + \"/x.csv\")\n";
+     hint(() => env(\"USERPROFILE\") + \"/x.csv\")\nlet u = env(\"USERPROFILE\")\nhint(() => u + \"/x.csv\")\n";
     std::fs::write(home.0.join("h.v2"), src).unwrap();
     let mut cmd = v2_command(&home.0);
     cmd.env_remove("USERPROFILE");
@@ -5587,8 +5611,8 @@ fn home_in_hints_fits_the_os() {
     let stdout = normalize(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     let want = {
-        let unix = "USERPROFILE is Windows' name for the home folder: write getenv(\"HOME\")";
-        format!("getenv(\"USERPROFILE\") gave null: {unix}\n'u' is null: it was set from getenv(\"USERPROFILE\"), and {unix}\n")
+        let unix = "USERPROFILE is Windows' name for the home folder: write env(\"HOME\")";
+        format!("env(\"USERPROFILE\") gave null: {unix}\n'u' is null: it was set from env(\"USERPROFILE\"), and {unix}\n")
     };
     assert_eq!(stdout, want);
 }
@@ -6326,7 +6350,7 @@ fn args_and_getenv_turn_invalid_utf8_into_replacement_characters() {
     // DOCS 3.11: they don't fail on bytes that aren't UTF-8.
     use std::os::unix::ffi::OsStrExt;
     let home = TempHome::new();
-    std::fs::write(home.0.join("a.v2"), "print(args())\nprint(getenv(\"V2_BAD\"))\n").unwrap();
+    std::fs::write(home.0.join("a.v2"), "print(args())\nprint(env(\"V2_BAD\"))\n").unwrap();
     let mut cmd = v2_command(&home.0);
     cmd.arg("a.v2").arg(std::ffi::OsStr::from_bytes(b"x\xfey")).env("V2_BAD", std::ffi::OsStr::from_bytes(b"a\xffb"));
     cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -9229,7 +9253,7 @@ fn build_writes_next_to_the_name_given() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_built_program_prints_the_runs_texts() {
-    let src = "print(json_stringify([0.1, 1e21, -0.0]), script_dir() == args()[0])\ntry { exec([\"echo\", \"x\" * 300000]) } catch e { print(e.message) }\ntry { read_file(\"nope/x\") } catch e { print(e.message) }\n";
+    let src = "print(to_json([0.1, 1e21, -0.0]), script_dir() == args()[0])\ntry { exec([\"echo\", \"x\" * 300000]) } catch e { print(e.message) }\ntry { read_file(\"nope/x\") } catch e { print(e.message) }\n";
     let home = TempHome::new();
     let dir = home.0.join("sub");
     std::fs::create_dir_all(&dir).unwrap();

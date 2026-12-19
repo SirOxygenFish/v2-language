@@ -1,6 +1,6 @@
 // requires: py
 // timeout: 60
-// Round 23: to_v2 of a table or array too big to send is refused before it converts when a
+// Round 23: to_data of a table or array too big to send is refused before it converts when a
 // sample of it puts it clearly over the limit, and a table's hint (pandas' head, to_csv,
 // to_parquet) says how to send part of it; the size reads the same in each refusal, about N MiB
 // when estimated, N MiB when measured (INTERNALS 9.1, 11.5).
@@ -58,8 +58,8 @@ func show(f) {
     @export { table, floats, array }
 }
 @import { table, floats, array } from tables
-show(() => to_v2(table()))
-show(() => to_v2(floats()))
-show(() => to_v2(array()))
+show(() => to_data(table()))
+show(() => to_data(floats()))
+show(() => to_data(array()))
 // A part of it converts.
-show(() => len(to_v2(table().head(3))["text"]))
+show(() => len(to_data(table().head(3))["text"]))

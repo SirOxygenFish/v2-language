@@ -26,7 +26,7 @@ pub fn refused(what: &str) -> Flow {
     Flow::Error(Rc::new(err))
 }
 
-/// A result nested deeper than this doesn't come back, as `json_stringify` stops there (10.1).
+/// A result nested deeper than this doesn't come back, as `to_json` stops there (10.1).
 const MAX_DEPTH: usize = 1000;
 
 pub fn parallel(it: &mut Interp, a: Vec<Value>, at: Span) -> Exec<Value> {

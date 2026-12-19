@@ -227,23 +227,23 @@ fn null_from(name: &str, value: &str) -> Option<String> {
         return Some(format!("'{name}' is null: it was set with .get(), which gives null for a key or index that isn't there: pass a default, as in d.get(k, 0)"));
     }
     let callee: String = value.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-    if callee == "getenv" {
-        // `getenv("HOME")` as written: the name between its quotes.
+    if callee == "env" {
+        // `env("HOME")` as written: the name between its quotes.
         let var = value[callee.len()..].trim_start().strip_prefix('(').and_then(|r| r.trim_start().strip_prefix('"')).and_then(|r| r.split_once('"')).map(|(v, _)| v).filter(|v| !v.contains('\\'));
-        let call = var.map_or("getenv(…)".to_string(), |v| format!("getenv({})", quoted_text(v)));
+        let call = var.map_or("env(…)".to_string(), |v| format!("env({})", quoted_text(v)));
         return Some(format!("'{name}' is null: it was set from {call}, and {}", getenv_advice(var)));
     }
     (!callee.is_empty() && value[callee.len()..].starts_with('('))
         .then(|| format!("'{name}' is null: it was set from {callee}(…), which gave null (a function without return does)"))
 }
 
-/// What to do when `getenv(var)` gave null (5.3), for the variable the call names when it is a
+/// What to do when `env(var)` gave null (5.3), for the variable the call names when it is a
 /// literal: pass a default (and `HOME` for `USERPROFILE`, Windows' name).
 fn getenv_advice(var: Option<&str>) -> String {
     match var {
-        Some("USERPROFILE") => "USERPROFILE is Windows' name for the home folder: write getenv(\"HOME\")".into(),
-        Some(v) => format!("that environment variable isn't set: pass a default, as in getenv({}, \"…\")", quoted_text(v)),
-        None => "that environment variable isn't set: pass a default, as in getenv(name, \"…\")".into(),
+        Some("USERPROFILE") => "USERPROFILE is Windows' name for the home folder: write env(\"HOME\")".into(),
+        Some(v) => format!("that environment variable isn't set: pass a default, as in env({}, \"…\")", quoted_text(v)),
+        None => "that environment variable isn't set: pass a default, as in env(name, \"…\")".into(),
     }
 }
 
@@ -2581,12 +2581,12 @@ pub(crate) fn null_hint(sm: &SourceMap, e: &Expr) -> String {
     }
     match &e.kind {
         ExprKind::Call { callee, args, .. } => match &callee.kind {
-            ExprKind::Name(n, _) if &**n == "getenv" => {
+            ExprKind::Name(n, _) if &**n == "env" => {
                 let var = match args.first() {
                     Some(Arg::Pos(Expr { kind: ExprKind::Str(s), .. })) => Some(&**s),
                     _ => None,
                 };
-                let call = var.map_or("getenv(…)".to_string(), |v| format!("getenv({})", quoted_text(v)));
+                let call = var.map_or("env(…)".to_string(), |v| format!("env({})", quoted_text(v)));
                 format!("{call} gave null: {}", getenv_advice(var))
             }
             // A builtin that gives null (print, write_file, sleep): its value isn't data.
@@ -2626,9 +2626,14 @@ pub(crate) fn name_habit(name: &str) -> Option<String> {
         "process" => Some("V2 gets the script's arguments with args() and prints without a newline with print(x, end: \"\")".to_string()),
         "sys" => Some("V2 gets the script's arguments with args() and stops with exit(n); a Python module is imported with @import py.sys as sys".to_string()),
         "Math" => Some("V2 has min, max, abs, round, sum and div(a, b) built in; JavaScript's Math works in a @js block".to_string()),
-        "json" | "JSON" => Some("V2 reads JSON with json_parse(text) and writes it with json_stringify(value)".to_string()),
-        "os" => Some("V2 has getenv(name), list_dir(path), exists(path) and exec([...]) built in; a Python module is imported with @import py.os as os".to_string()),
-        "env" | "environ" | "ENV" => Some("V2 reads an environment variable with getenv(name)".to_string()),
+        "json" | "JSON" => Some("V2 reads JSON with from_json(text) and writes it with to_json(value)".to_string()),
+        "os" => Some("V2 has env(name), list_dir(path), exists(path) and exec([...]) built in; a Python module is imported with @import py.os as os".to_string()),
+        "environ" | "ENV" => Some("V2 reads an environment variable with env(name)".to_string()),
+        // The builtins' names before 11.4.
+        "json_parse" => Some("V2 reads JSON with from_json(text) now".to_string()),
+        "json_stringify" => Some("V2 writes JSON with to_json(value) now".to_string()),
+        "to_v2" => Some("V2 makes plain data of a handle with to_data(h) now".to_string()),
+        "getenv" => Some("V2 reads an environment variable with env(name) now".to_string()),
         // Python's and JavaScript's functions where V2 has a method or a literal.
         "map" => Some("V2 maps a list with xs.map(f)".to_string()),
         "filter" => Some("V2 filters a list with xs.filter(f)".to_string()),

@@ -1,5 +1,5 @@
 // requires: py
-// to_v2 of an object with an item it can't convert names the item, and a block that converts the
+// to_data of an object with an item it can't convert names the item, and a block that converts the
 // whole object as fits it (DOCS 9.2, INTERNALS 11.5): a set or a mapping item by item, what a hook
 // gave, a deeper item; a pandas or numpy object as text (classes here stand for them, so the test
 // needs neither; run.rs has the real ones). The same for a key of what the object's hook gave.
@@ -27,7 +27,7 @@ let hs = @py {
     [{day}, collections.OrderedDict(a=day), {None: day, 1: day}, Box(), Wrap(), Holder(), {Event()}]
 }
 for h in hs {
-    show(() => to_v2(h))
+    show(() => to_data(h))
 }
 // What the messages name works, as written. A mapping whose keys aren't all text gets str(k):
 // a block's dict with other keys would come back as a handle.
@@ -37,7 +37,7 @@ show(() => @py(h: hs[2]) { {str(k): v.isoformat() for k, v in h.items()} })
 show(() => @py(h: hs[3]) { [x.isoformat() for x in h.tolist()] })
 show(() => @py(h: hs[4]) { h.to_dict().isoformat() })
 // The type follows "has the type", with no article to pick ("a uuid.UUID").
-show(() => to_v2(@py { {__import__("uuid").UUID(int=1)} }))
+show(() => to_data(@py { {__import__("uuid").UUID(int=1)} }))
 // A key of what the object's to_dict() gave names the object, with a block that converts it; a
 // deeper one says what to do with each such key.
 let keyed = @py {
@@ -51,13 +51,13 @@ let keyed = @py {
             return {"a": {day: 1}}
     [Dated(), Nested()]
 }
-show(() => to_v2(keyed[0]))
+show(() => to_data(keyed[0]))
 show(() => @py(h: keyed[0]) { {str(k): v for k, v in h.to_dict().items()} })
-show(() => to_v2(keyed[1]))
+show(() => to_data(keyed[1]))
 // A dict's own key names the dict, as before (V2's hint has the block).
-show(() => to_v2(@py { {__import__("datetime").date(2026, 1, 1): 1} }))
+show(() => to_data(@py { {__import__("datetime").date(2026, 1, 1): 1} }))
 // The object itself is named as before.
-show(() => to_v2(@py { __import__("datetime").date(2026, 1, 1) }))
+show(() => to_data(@py { __import__("datetime").date(2026, 1, 1) }))
 // A pandas Series of dates, and a DataFrame (no tolist), as text.
 let pd = @py {
     import datetime
@@ -92,9 +92,9 @@ let pd = @py {
     DatedFrame.__module__ = "pandas.core.frame"
     [Series([datetime.date(2026, 1, 1), datetime.date(2026, 1, 2)]), DataFrame(), DatedSeries(), DatedFrame()]
 }
-show(() => to_v2(pd[0]))
+show(() => to_data(pd[0]))
 show(() => @py(h: pd[0]) { h.astype(str).tolist() })
-show(() => to_v2(pd[1]))
-show(() => to_v2(pd[2]))
+show(() => to_data(pd[1]))
+show(() => to_data(pd[2]))
 show(() => @py(h: pd[2]) { __import__("json").loads(h.to_json(date_format="iso")) })
-show(() => to_v2(pd[3]))
+show(() => to_data(pd[3]))

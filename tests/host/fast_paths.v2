@@ -1,4 +1,4 @@
-// The VM's own paths for d.get, xs.push, len and indexing, and json_parse/json_stringify written
+// The VM's own paths for d.get, xs.push, len and indexing, and from_json/to_json written
 // straight between values and text (9.2), do what the general ones do: other kinds of values, a
 // missing key or index, a dict whose key holds a function, duplicate keys, NaN and cycles.
 let d = {a: 1}
@@ -24,10 +24,10 @@ func inner() {
     return [ys[1], m.get("k", 0), m.get("q", 0), len(ys)]
 }
 print(inner())
-print(json_parse("{\"a\": 1, \"b\": [1.5, 1e2, -0.0, null], \"a\": 2}"))
-print(json_stringify({a: [1, 2.5, "x\n"], b: null, c: true}))
-try { json_stringify([1, float("nan")]) } catch e { print(e.message) }
+print(from_json("{\"a\": 1, \"b\": [1.5, 1e2, -0.0, null], \"a\": 2}"))
+print(to_json({a: [1, 2.5, "x\n"], b: null, c: true}))
+try { to_json([1, float("nan")]) } catch e { print(e.message) }
 let ring = []
 ring.push(ring)
-try { json_stringify(ring) } catch e { print(e.message) }
-try { json_parse("[1, 2") } catch e { print(e.message) }
+try { to_json(ring) } catch e { print(e.message) }
+try { from_json("[1, 2") } catch e { print(e.message) }

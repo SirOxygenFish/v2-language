@@ -618,9 +618,9 @@ static int shorthand(const char *verb, const char *p, size_t n) {
     }
     size_t at, len;
     if (fl == 1 && p[0] == '~') {
-        if (n == 1) v2_buf_str(&write, "getenv(\"HOME\")");
+        if (n == 1) v2_buf_str(&write, "env(\"HOME\")");
         else {
-            v2_buf_str(&write, "getenv(\"HOME\") + \"");
+            v2_buf_str(&write, "env(\"HOME\") + \"");
             v2_buf_add(&write, p + 1, n - 1);
             v2_buf_str(&write, "\"");
         }
@@ -635,7 +635,7 @@ static int shorthand(const char *verb, const char *p, size_t n) {
         const char *v;
         size_t vn;
         var_name(p, fl, &v, &vn);
-        v2_buf_str(&write, "getenv(\"");
+        v2_buf_str(&write, "env(\"");
         v2_buf_add(&write, v, vn);
         v2_buf_str(&write, "\") in its place");
     } else
@@ -711,7 +711,7 @@ static int read_only_hint(const char *verb, const char *p, size_t n, int e, Buf 
     return 1;
 }
 
-/* A path holding U+FFFD, which args() and getenv() put where bytes weren't UTF-8. */
+/* A path holding U+FFFD, which args() and env() put where bytes weren't UTF-8. */
 static int lossy_hint(const char *p, size_t n, Buf *h) {
     int has = 0;
     for (size_t i = 0; i + 3 <= n && !has; i++) has = !memcmp(p + i, "\xEF\xBF\xBD", 3);
@@ -829,7 +829,7 @@ static int file_error(const char *verb, const char *p, size_t n, int e, Buf *giv
             var_name(p + at, len, &v, &vn);
             v2_buf_str(&h, "V2 doesn't expand ");
             v2_buf_add(&h, p + at, len);
-            v2_buf_str(&h, " in paths: write getenv(\"");
+            v2_buf_str(&h, " in paths: write env(\"");
             v2_buf_add(&h, v, vn);
             v2_buf_str(&h, "\") in its place");
         } else if (no_folder && !strcmp(verb, "write")) {
@@ -1018,8 +1018,8 @@ int v2b_write_file(V *a, int site, V *out) {
         const char *hint = NULL;
         if (a[1].t == T_LIST)
             hint = "write one item per line with xs.join(\"\\n\") (read it back with read_file(f).lines()), or the whole list "
-                   "with json_stringify(xs)";
-        else if (a[1].t == T_DICT) hint = "write it as JSON with json_stringify(d) (read it back with json_parse(read_file(f)))";
+                   "with to_json(xs)";
+        else if (a[1].t == T_DICT) hint = "write it as JSON with to_json(d) (read it back with from_json(read_file(f)))";
         else if (a[1].t == T_INT || a[1].t == T_FLOAT || a[1].t == T_BOOL) hint = "write it as text with str(x)";
         return v2_fail_hint("TypeError", hint, "write_file() argument 'data' must be a str or bytes, got %s", v2_type_name(a[1]));
     }

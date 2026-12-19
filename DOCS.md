@@ -246,12 +246,12 @@ More of V2, in short:
 
 - **Functions:** `int`, `float`, `str`, `round` (ties to even, as in Python: `round(2.5)` is
   `2`), `abs`, `min`, `max`, `sum`, `type`, `len`,
-  `range` (a list, except as what a `for` loop goes over), `json_parse` and
-  `json_stringify(x, indent: 2)`, `sleep(seconds)`, `time()` (seconds, as a float),
+  `range` (a list, except as what a `for` loop goes over), `from_json` and
+  `to_json(x, indent: 2)`, `sleep(seconds)`, `time()` (seconds, as a float),
   `print(a, b, sep: ", ")`.
 - **Files and programs:** `read_file(path)`, or `read_file(path, binary: true)` for bytes;
   `write_file(path, data)`, with `append: true` to add to the end; `exists`, `list_dir`,
-  `make_dir`, `remove_file`, `getenv` (V2's own environment: a variable a block sets, with
+  `make_dir`, `remove_file`, `env` (V2's own environment: a variable a block sets, with
   dotenv's `config()` or `os.environ`, stays in that language). `exec(["git", "status"], input: text)` runs a program
   without a shell and returns `{code, stdout, stderr}`, its output as text and all of it in memory.
   A program that can't start is an `IOError`. To walk folders, or tell a file from a folder, use
@@ -261,7 +261,7 @@ More of V2, in short:
   `@import { getsize, getmtime } from py.os.path` (`getmtime` is seconds since 1970, as `time()`
   is). File paths are relative to the folder you run `v2` from; for a
   file next to the script, `read_file("${script_dir()}/data.csv")`. They are taken as written:
-  `~` and `$HOME` are a shell's, so write `getenv("HOME")` instead; a path whose first part is one
+  `~` and `$HOME` are a shell's, so write `env("HOME")` instead; a path whose first part is one
   (or `~name` for a user that exists) is refused rather than read or made as a folder named `~` (`./~` reaches a folder
   that is really named so).
 - **Strings** have `split`, `lines` (`\r\n` and `\r` endings too), `upper`, `lower`, `replace`, `trim`,
@@ -753,7 +753,9 @@ print(util.slug("Hello World"))    // hello-world
 ### 3.11 Builtins
 
 The host has only these built-in functions. Dates, HTTP, regex, math beyond these and anything
-bigger come from the languages you embed.
+bigger come from the languages you embed. The old names `json_parse`, `json_stringify`, `to_v2`
+and `getenv` are a `NameError` whose message names the new one (`from_json`, `to_json`,
+`to_data`, `env`).
 
 | Function                                | Does                                                        |
 | --------------------------------------- | ----------------------------------------------------------- |
@@ -768,7 +770,7 @@ bigger come from the languages you embed.
 | `abs(x)`                                | absolute value of an int or float                           |
 | `round(x, digits = 0)`                  | `x` rounded to `digits` decimals, ties to even, exactly as `"${x:.Nf}"` prints it: `round(2.5)` is `2`, `round(2.675, 2)` is `2.67`. `digits` 0 gives an int, so NaN, infinity and floats beyond the 64-bit range (about ±9.22e18) are a `ValueError`; more gives a float, for any float (`round(1e300, 1)` is `1e300`); fewer is a `ValueError`; an int `x` comes back unchanged |
 | `div(a, b)`                             | integer division of two ints, rounded down: `div(-7, 2)` is `-4`, and `div(a, b) * b + a % b == a` (V2 has no `//`: it starts a comment) |
-| `json_parse(text)`, `json_stringify(value, indent = null)` | JSON in and out, nested 1,000 levels deep at most (deeper is a `ValueError`); `json_parse` skips one leading byte-order mark, as `read_file` does, and JSON has no NaN or infinity, so `json_stringify` of one is a `TypeError` (its hint: store `null` instead) |
+| `from_json(text)`, `to_json(value, indent = null)` | JSON in and out, nested 1,000 levels deep at most (deeper is a `ValueError`); `from_json` skips one leading byte-order mark, as `read_file` does, and JSON has no NaN or infinity, so `to_json` of one is a `TypeError` (its hint: store `null` instead) |
 | `read_file(path, binary: false)`        | file contents as `str`, without a leading byte-order mark (or `bytes` with `binary: true`); `f.txt/`, a separator after a file's name, is refused; a file that isn't UTF-8 is an `IOError` whose hint says how to read it (one that is UTF-8 up to a character cut at its end, as a log still being written is, says so); one that holds more than 1 GiB (`/dev/zero` too) is an `IOError` that says to read it in pieces in a block, as its hint shows (its first MiB, and for a file its last) |
 | `write_file(path, data, append: false)` | write a `str` or `bytes`, replacing the file; `append: true` adds to its end (creating it if missing); `f.txt/` is refused, as in `read_file` (for a file another program reads, below) |
 | `exists(path)`                          | `true` if a file or folder is there (a path that ends in a separator, `x/`, asks for a folder; `false` on any error; a path that starts with `~` or `$HOME` is refused, below) |
@@ -778,14 +780,14 @@ bigger come from the languages you embed.
 | `script_dir()`                          | absolute path of the folder of the `.v2` file containing the call |
 | `exec(argv, input = null)`              | run a program without a shell (below)                       |
 | `parallel(items, f, workers: null)`     | `f(item)` for each item of a list, on all the computer's cores at once: the list of results, in the items' order (below) |
-| `getenv(name, default = null)`          | environment variable                                        |
+| `env(name, default = null)`             | environment variable                                        |
 | `args()`                                | command-line arguments after the script name                |
 | `sleep(seconds)`                        | wait (an int or float ≥ 0); Ctrl+C still stops the program  |
 | `time()`                                | seconds since 1970-01-01 UTC, as a float                    |
 | `exit(code = 0)`                        | stop the program now; engines are shut down cleanly (their exit handlers run, and Python's open files are flushed; a JavaScript stream's writes still pending in a call from JavaScript are lost, as with `process.exit()`), but `finally` blocks don't run; `code` is a 32-bit signed int (else a `ValueError`); a shell sees only 0-255 (`exit(256)` reads as 0), so use 0-255 for a code a shell checks |
 | `error(type, message, data = null)`     | make an error value                                         |
 | `assert(cond, message = "assertion failed")` | throw `error("AssertionError", message)` if `cond` is falsy |
-| `to_v2(h)`                              | convert a foreign handle to plain V2 data ([9.2](#92-handles-everything-else)) |
+| `to_data(h)`                            | convert a foreign handle to plain V2 data ([9.2](#92-handles-everything-else)) |
 | `define_engine(tag, kind, command, …)`  | declare a custom engine for the rest of the run ([13.3](#133-declaring-an-engine-in-the-script)) |
 | `engine_available(tag)`                 | `true` if that engine's toolchain was found (`false` for unknown tags); never starts the engine |
 
@@ -806,8 +808,8 @@ file says how to make it writable (`chmod u+w`). Paths are taken as written: `~`
 a shell's, so a path whose first part is one is an `IOError` in every file function, `exists` too
 (`cannot read '~/notes.txt': V2 doesn't expand ~ in paths`, `./~` for a folder really named so),
 and so is another user's home folder, `~root/x`, when there is such a user (Word's `~WRL0001.tmp`
-is just a name): build such a path with `getenv` (the error's hint says so). An empty path is an
-`IOError` too (`exists("")` is `false`). `getenv` and `args()` turn invalid UTF-8 into U+FFFD
+is just a name): build such a path with `env` (the error's hint says so). An empty path is an
+`IOError` too (`exists("")` is `false`). `env` and `args()` turn invalid UTF-8 into U+FFFD
 instead of failing.
 
 `exec` runs a program directly, without a shell, so its arguments reach it exactly as given:
@@ -1512,8 +1514,8 @@ print(chunk([1, 2, 3, 4, 5], 2))    // [[1, 2], [3, 4], [5]]
 ```v2
 @import py.numpy as np
 let a = np.array([1, 2, 3])
-print(a.mean())                      // 2.0
-print(to_v2(np.multiply(a, 2)))      // [2, 4, 6] — use functions, not operators, on handles
+print(a.mean())                        // 2.0
+print(to_data(np.multiply(a, 2)))    // [2, 4, 6] — use functions, not operators, on handles
 ```
 
 Names that are V2 keywords can be imported with quotes: `@import { "from" as rx_from } from js.rxjs`.
@@ -1730,8 +1732,8 @@ Plain data is **copied** when it crosses between languages:
 | `float` | `float`             | `number`                           | float                     | `float`, `double`         | `f32`, `f64`    |
 | `str`   | `str`               | `string`                           | string (UTF-8 only)       | `const char*` / `std::string` | `&str` / `String` |
 | `bytes` | `bytes`             | `Buffer`                           | `V2.bytes(s)`             | —                         | —               |
-| `list`  | `list` (tuples come back as lists) | `Array`             | table with keys 1..n (`{}` too) | — (pass `json_stringify(x)` as a `str`, 11.7) | — (pass `json_stringify(x)` as a `str`, 11.7) |
-| `dict`  | `dict` (string keys) | plain object (keys that look like numbers come first, as JavaScript orders them) | table with string keys (`V2.dict()` for an empty one) | — (pass `json_stringify(x)` as a `str`, 11.7) | — (pass `json_stringify(x)` as a `str`, 11.7) |
+| `list`  | `list` (tuples come back as lists) | `Array`             | table with keys 1..n (`{}` too) | — (pass `to_json(x)` as a `str`, 11.7) | — (pass `to_json(x)` as a `str`, 11.7) |
+| `dict`  | `dict` (string keys) | plain object (keys that look like numbers come first, as JavaScript orders them) | table with string keys (`V2.dict()` for an empty one) | — (pass `to_json(x)` as a `str`, 11.7) | — (pass `to_json(x)` as a `str`, 11.7) |
 | `func`  | callable            | function                           | function                  | —                         | —               |
 
 JSON text is used automatically only when compiled code calls other languages through `@import`
@@ -1786,7 +1788,7 @@ What you can do with a handle:
 | length                 | `len(h)`                   |
 | iterate                | `for x in h { }`, `for i, x in h { }` |
 | print / `str(h)`       | the foreign text form      |
-| convert to data        | `to_v2(h)`                 |
+| convert to data        | `to_data(h)`               |
 
 Iterating a Python mapping, a JS `Map` or a Lua table that isn't a list works like a dict:
 `for k in h` gives keys, `for k, v in h` keys and values. With two variables, a Python object with an `items()` method (a
@@ -1795,7 +1797,7 @@ what Python's own `for` gives. Other handles give items, or index and item with 
 V2 never unpacks pairs, so `for k, v in h.items()` is a `TypeError` that says to write
 `for k, v in h` (`h.iterrows()`: loop over `h.itertuples()` instead).
 
-`to_v2(h)` asks the engine to turn the object into plain data. Call it on the object itself:
+`to_data(h)` asks the engine to turn the object into plain data. Call it on the object itself:
 a value that has already arrived keeps the handles inside it as they are. Containers are converted
 recursively; Python sets and JS `Set`s become lists, JS typed arrays (`Float64Array`, …) lists of
 their numbers, JS `Map`s become dicts, and mapping keys that
@@ -1813,7 +1815,7 @@ object's `to_dict()` gave (a pandas Series indexed by dates) gets one in the mes
 `a key of h has the type pandas.Timestamp: … as in @py(h) { __import__("json").loads(h.to_json(date_format="iso")) }`.
 A pandas object or numpy array that a sample of it shows clearly over the 64 MiB limit (9.1) is
 refused before it converts. A DataFrame or Series too big gets a hint, for a DataFrame
-`convert part of it, as in to_v2(df.head(1000)), or keep it in Python and write it to a file: df.to_parquet(path)`
+`convert part of it, as in to_data(df.head(1000)), or keep it in Python and write it to a file: df.to_parquet(path)`
 (a Series: `to_csv`).
 
 **Handle rules:**
@@ -1821,10 +1823,10 @@ refused before it converts. A DataFrame or Series too big gets a hint, for a Dat
 - Arithmetic and comparison operators (`+`, `*`, `<`, …), `in` and slicing don't apply to handles
   (`TypeError`); `==` only checks whether two handles are the same object. Do the work inside a
   block — `@py(df) { df["revenue"] * 1.2 }` — call a function (`np.multiply(a, 2)`), or convert
-  with `to_v2(h)`.
+  with `to_data(h)`.
 - A handle belongs to its engine. Passing a Python handle to a JavaScript function is a
-  `MarshalError` — convert it with `to_v2(h)` first (for a date, a time or a `Decimal`, which
-  `to_v2` can't convert, the message names the block that can: `@py(h) { h.isoformat() }`). A callable handle (a function, method,
+  `MarshalError` — convert it with `to_data(h)` first (for a date, a time or a `Decimal`, which
+  `to_data` can't convert, the message names the block that can: `@py(h) { h.isoformat() }`). A callable handle (a function, method,
   class or callable object) is the exception: the other language gets a function that calls it.
 - A handle stays valid as long as V2 keeps a reference to it. V2 tells the engine when it can let
   the object go.
@@ -2756,7 +2758,7 @@ print(js_combo(5))           // 47
 
 let df = pd.read_csv("sales.csv")
 let by_region = df.groupby("region")["revenue"].sum()
-for region, total in to_v2(by_region) {      // to_dict() -> V2 dict
+for region, total in to_data(by_region) {    // to_dict() -> V2 dict
     print("${region}: ${total:.2f}")
 }
 ```
@@ -2907,14 +2909,14 @@ Keywords may still be used after a `.` (`h.from`, `result.in`) and, quoted, in i
   for ARM or other CPUs. v0.1.0-alpha.2 was the last build for Windows and macOS.
 - **Values cross between languages as copies** (numbers, strings, lists, dicts) or as handles to
   the foreign object; one value can be at most 64 MiB, and a list or dict nest at most 256 deep
-  (deeper parts of a value from Python, JavaScript or Lua arrive as handles). `to_v2` of a DataFrame
+  (deeper parts of a value from Python, JavaScript or Lua arrive as handles). `to_data` of a DataFrame
   or array clearly too big is refused at once, from a sample of it; one just over the limit is
-  converted first, which takes time and memory: convert a slice (`to_v2(df.head(1000))`), or
+  converted first, which takes time and memory: convert a slice (`to_data(df.head(1000))`), or
   keep it in its block and write it to a file (`df.to_parquet(path)`).
   V2's integers are 64-bit: a bigger Python or JavaScript integer arrives as a handle, so do big
   number math inside the block. In JavaScript, a V2 integer from ±2⁵³ on is a `BigInt` (`x + 1`
   fails there: write `x + 1n`), a whole number comes back as an integer (`2.0` as `2`), and dict
-  keys that look like numbers come back first, as JavaScript orders them. A handle works only in its own language: `to_v2(h)` makes plain
+  keys that look like numbers come back first, as JavaScript orders them. A handle works only in its own language: `to_data(h)` makes plain
   data that any language takes. Operators don't work on handles (call a method, or do it in the
   block), a handle is always true, and `==` on two handles means the same object; a handle is
   never equal to a number or a string, so a `Decimal` from a database is never `== 0`: compare

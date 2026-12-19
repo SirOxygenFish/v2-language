@@ -1,6 +1,6 @@
 // A folder where a file goes, or a file where a folder goes, is said so on every system, not in
 // the OS's words (INTERNALS 5.10).
-let home = getenv("HOME") ?? getenv("USERPROFILE")
+let home = env("HOME") ?? env("USERPROFILE")
 let dir = home + "/v2_kinds_dir"
 let file = home + "/v2_kinds_file.txt"
 make_dir(dir)
