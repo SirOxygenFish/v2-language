@@ -5,7 +5,7 @@ func late() {
         function j() { return "js" }
         @export { j }
     }
-    @import { j } from late_block
+    import { j } from late_block
     return j()
 }
 func dive(n, f) {
@@ -20,7 +20,7 @@ func dive(n, f) {
         return dive(n, f)
     @export { py_dive }
 }
-@import { py_dive } from rec
+import { py_dive } from rec
 try {
     print(dive(32, late))
 } catch e {

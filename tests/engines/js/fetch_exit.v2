@@ -14,7 +14,7 @@
     }
     @export { run }
 }
-@import { run } from net
+import { run } from net
 run(2)
 run(1)
 print("done")

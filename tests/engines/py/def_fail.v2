@@ -16,7 +16,7 @@ for i in 0..2 {
 print(errs[0].type, errs[0].foreign_type, errs[0].message, "|", errs[1].type, errs[1].message, errs[1].cause == errs[0])
 // R46: an @import from it says why (INTERNALS 13.3 step 5).
 try {
-    @import { f } from bad
+    import { f } from bad
 } catch e {
     print(e.type, "|", e.message)
 }

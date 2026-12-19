@@ -4,4 +4,4 @@
         return 1
     @export { p }
 }
-@import { p } from b
+import { p } from b

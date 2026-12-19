@@ -11,6 +11,6 @@ for i in 0..3 {
             return n
         @export { bump }
     }
-    @import { bump } from counter
+    import { bump } from counter
     print(bump())
 }

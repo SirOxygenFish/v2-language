@@ -21,7 +21,7 @@ func say(s) {
     }
     @export { go, flushed }
 }
-@import { go, flushed } from lib
+import { go, flushed } from lib
 print("start")
 go()
 print("D")

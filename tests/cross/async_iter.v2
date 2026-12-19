@@ -30,5 +30,5 @@ try {
         return [x async for x in h]
     @export { collect }
 }
-@import { collect } from c
+import { collect } from c
 print(collect(pg))

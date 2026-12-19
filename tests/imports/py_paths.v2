@@ -9,26 +9,26 @@ func show(f) {
     }
 }
 show(() => {
-    @import { add } from py."./lib/helper.py"
+    import { add } from py."./lib/helper.py"
     return add
 })
 show(() => {
-    @import { add } from py."lib\\helper"
+    import { add } from py."lib\\helper"
     return add
 })
 // Under the project root: the message names that folder, so only its end is printed.
 try {
-    @import { add } from py."../engines/py/core.py"
+    import { add } from py."../engines/py/core.py"
     print(add)
 } catch e {
     print(e.type, "|", e.message.starts_with("'../engines/py/core.py' is not a valid Python module name: the project folder, "))
     print(e.message.ends_with(", is on Python's path, and from there this is py.engines.py.core"))
 }
 show(() => {
-    @import { add } from py."../../elsewhere/core.py"
+    import { add } from py."../../elsewhere/core.py"
     return add
 })
 show(() => {
-    @import { add } from py."/elsewhere/core.py"
+    import { add } from py."/elsewhere/core.py"
     return add
 })

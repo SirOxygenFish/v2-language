@@ -32,7 +32,7 @@ func twice(x) {
         return from_thread(jsfn)
     @export { from_thread, imported }
 }
-@import { from_thread, imported } from threads
+import { from_thread, imported } from threads
 print(imported())
 print(from_thread(twice))
 @js later {
@@ -50,7 +50,7 @@ print(from_thread(twice))
     }
     @export { schedule }
 }
-@import { schedule } from later
+import { schedule } from later
 print(schedule())
 // The turn after schedule()'s own reply ran the callback, before this block's load.
 print(@js { process.v2Late })

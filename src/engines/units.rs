@@ -37,7 +37,7 @@ pub enum UnitState {
     Failed(Rc<ErrorValue>),
 }
 
-/// What waits for its language: a definition block, or an `@import` with the blocks its statement
+/// What waits for its language: a definition block, or an `import` with the blocks its statement
 /// saw (12.7).
 pub enum Waiting {
     Block(Rc<EngineBlock>),
@@ -513,7 +513,7 @@ impl Interp {
         };
         // A block without a label is reached as `from @py` (DOCS 6.2).
         let from = b.label.as_ref().map_or_else(|| format!("@{lang}"), |l| l.text.to_string());
-        format!("@export lists '{missing}' ({points}), which Python reads as '{read}': export {read}, and import it as @import {{ {read} as {missing} }} from {from}")
+        format!("@export lists '{missing}' ({points}), which Python reads as '{read}': export {read}, and import it with import {{ {read} as {missing} }} from {from}")
     }
 
     /// The session of `e`'s engine, started at its first use (8.2, 8.3); a ts block starts the

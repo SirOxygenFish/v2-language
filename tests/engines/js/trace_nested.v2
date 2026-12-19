@@ -6,7 +6,7 @@
     function inner() { throw new Error("boom") }
     @export { outer, inner }
 }
-@import { outer, inner } from j
+import { outer, inner } from j
 func mid() {
     return inner()
 }

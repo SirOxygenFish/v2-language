@@ -19,7 +19,7 @@
     const base = require("path").posix.basename;
     @export { Point, Old, plain, sum, wait, leave, isList, EventEmitter, base }
 }
-@import { Point, Old, plain, sum, wait, leave, isList, EventEmitter, base } from @js
+import { Point, Old, plain, sum, wait, leave, isList, EventEmitter, base } from @js
 print(Point(3).twice(), Old(4).get(), plain(), sum(1, 2), wait(1), isList([1]))
 try {
     sum(1, b: 2)
@@ -61,9 +61,9 @@ print(err(() => @js { await 1 }))
     function viaTs(x: number): number { return viaJs(x) * 2 }
     @export { viaTs }
 }
-@import { add, p, wrong } from typed
-@import { viaJs } from @js
-@import { viaTs } from @ts
+import { add, p, wrong } from typed
+import { viaJs } from @js
+import { viaTs } from @ts
 print(add(1, 2), p, wrong, viaJs(2), viaTs(2))
 try {
     @ts {

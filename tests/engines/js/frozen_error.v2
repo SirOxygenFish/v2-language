@@ -11,7 +11,7 @@
     }
     @export { inc, cb }
 }
-@import { inc, cb } from @js
+import { inc, cb } from @js
 print(inc(1))
 @js { require("vm").runInThisContext("Object.freeze(Error)") }
 print(inc(2))

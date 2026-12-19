@@ -56,7 +56,7 @@ try {
     }
     @export { dbl }
 }
-@import { dbl } from t
+import { dbl } from t
 print(dbl(21) == 42, @js {
     @import { dbl } from t
     dbl(5)

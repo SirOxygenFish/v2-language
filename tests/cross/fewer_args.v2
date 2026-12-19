@@ -16,7 +16,7 @@
     }
     @export { emitWith, viaRoute }
 }
-@import { emitWith, viaRoute } from events
+import { emitWith, viaRoute } from events
 func one(x) {
     print(x)
 }

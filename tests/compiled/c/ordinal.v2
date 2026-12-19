@@ -11,8 +11,8 @@
     int next(void) { return ++n; }
     @export { next }
 }
-@import { next as a } from one
-@import { next as b } from two
+import { next as a } from one
+import { next as b } from two
 a()
 a()
 print(a(), b(), a == b)

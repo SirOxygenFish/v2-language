@@ -108,14 +108,14 @@ Hello, world!
 
 ```v2
 // A function from Python's standard library, and one written in Python right here.
-@import { mean, median } from py.statistics
+import { mean, median } from py.statistics
 
 @py tools {
     def spread(xs):
         return max(xs) - min(xs)
     @export { spread }
 }
-@import { spread } from tools
+import { spread } from tools
 
 let data = [3, 8, 1, 9, 4]
 print("mean ${mean(data)}, median ${median(data)}, spread ${spread(data)}")
@@ -135,7 +135,7 @@ mean 5, median 4, spread 8
     function shout(s) { return s.toUpperCase() + "!" }
     @export { shout }
 }
-@import { shout } from text
+import { shout } from text
 
 print(shout("hello from javascript"))
 
@@ -211,8 +211,8 @@ and a [cookbook](https://github.com/SirOxygenFish/v2-language/blob/main/DOCS.md#
 ## Python and npm packages
 
 V2 doesn't install packages: it uses the Python and Node.js that `v2 doctor` shows, with the
-packages installed for them. A Python package is imported with `@import py.numpy as np` (or
-`@import { mean } from py.statistics`), and a `helpers.py` next to the `.v2` file that imports it,
+packages installed for them. A Python package is imported with `import py.numpy as np` (or
+`import { mean } from py.statistics`), and a `helpers.py` next to the `.v2` file that imports it,
 or in the project folder (where the `v2.toml` of the script you run is), is `py.helpers`, and a
 `stages/clean.py` there is `py.stages.clean` (name yours unlike Python's own
 modules, such as `json` or `numbers`: one Python serves the whole run, with one module per name,
@@ -224,15 +224,15 @@ folder upward, as Node does). The name you `pip install` isn't always the one yo
 
 - **npm:** in your project folder, `npm install lodash` (in WSL, check that `type -P npm` names
   Linux's npm, as the Windows PATH that WSL adds can bring Windows' npm), then
-  `@import { chunk } from js.lodash`. Names with other characters are quoted (`js."date-fns"`,
-  `js."@scope/pkg"`), a default export is `@import { "default" as dayjs } from js.dayjs`, Node's
+  `import { chunk } from js.lodash`. Names with other characters are quoted (`js."date-fns"`,
+  `js."@scope/pkg"`), a default export is `import { "default" as dayjs } from js.dayjs`, Node's
   own modules are `js.fs`, `js.path` and so on, and a file of your own next to the script is
-  `@import { f } from js."./helpers.js"` (a TypeScript one, `ts."./helpers.ts"`; `js.helpers`,
+  `import { f } from js."./helpers.js"` (a TypeScript one, `ts."./helpers.ts"`; `js.helpers`,
   without `./`, means an npm package named helpers). If that file uses `import` or `export`
   and the folder has a `package.json` that says `"type": "commonjs"` (what `npm init` writes since
   npm 11), it needs `"type": "module"` there, or the extension `.mjs` (`.mts`). A function
   imported by name brings none of its own properties: for `dayjs.extend` or lodash's `_.chunk`,
-  import the module itself, `@import js.dayjs as dayjs`. For an ES module imported whole, what
+  import the module itself, `import js.dayjs as dayjs`. For an ES module imported whole, what
   its default export holds is under `.default`: `chalk.default.red("x")`. `js.lodash` loads a
   package the way `require()` does (a package with separate `import` and `require` builds gives
   its `require` one), and once per run, like a Python module: a script in another folder with its
@@ -270,9 +270,9 @@ folder upward, as Node does). The name you `pip install` isn't always the one yo
 
 Python and Node.js start when the script first needs them, and then every package a file imports
 from that language loads, in order: at the first call of an imported name (for
-`@import py.numpy as np`, the first use of `np.something`), not at the `@import` lines. Once that
-language runs, a later `@import` loads its package at its own line. A name used
-as a value (`let f = mean`, `print(mean)`) loads its package at its `@import` line instead. What a
+`import py.numpy as np`, the first use of `np.something`), not at the `import` lines. Once that
+language runs, a later `import` loads its package at its own line. A name used
+as a value (`let f = mean`, `print(mean)`) loads its package at its `import` line instead. What a
 package prints when it loads, and the error for a misspelled package name, come at that point.
 
 ## Known limitations

@@ -7,5 +7,5 @@
     function thrower() { throw new RangeError("nope") }
     @export { thrower }
 }
-@import { thrower } from @js
+import { thrower } from @js
 thrower()

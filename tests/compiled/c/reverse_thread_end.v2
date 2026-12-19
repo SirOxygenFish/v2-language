@@ -33,7 +33,7 @@ func sq(x) {
     }
     @export { from_thread }
 }
-@import { from_thread } from t
+import { from_thread } from t
 print(from_thread(0))
 print(from_thread(1))
 print("still running")

@@ -11,22 +11,22 @@ func show(f) {
     }
 }
 show(() => {
-    @import { typed } from ts."./fixtures/typed.tsx"
+    import { typed } from ts."./fixtures/typed.tsx"
     return typed(2)
 })
 show(() => {
-    @import js."./fixtures/comp.jsx" as comp
+    import js."./fixtures/comp.jsx" as comp
     return comp
 })
 show(() => {
     return @js { require("./fixtures/comp.jsx") }
 })
 show(() => {
-    @import js."./fixtures/requires_jsx.js" as r
+    import js."./fixtures/requires_jsx.js" as r
     return r
 })
 show(() => {
-    @import { four } from ts."./fixtures/uses_tsx.ts"
+    import { four } from ts."./fixtures/uses_tsx.ts"
     return four
 })
 // Another file's syntax error gets no such hint.

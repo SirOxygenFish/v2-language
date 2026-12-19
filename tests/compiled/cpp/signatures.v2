@@ -7,5 +7,5 @@
     extern "C" int plain(int x) { return x + 1; }
     @export { thrice, twice, plain }
 }
-@import { thrice, twice, plain } from attrs
+import { thrice, twice, plain } from attrs
 print(thrice(5), twice(21), plain(1))

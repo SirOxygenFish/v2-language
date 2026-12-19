@@ -12,7 +12,7 @@
         return freed[0]
     @export { make, n }
 }
-@import { make, n } from pk
+import { make, n } from pk
 func make_local(i) {
     let t = make()
     let get = () => t

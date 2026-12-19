@@ -29,7 +29,7 @@ func fails() {
     }
     @export { run }
 }
-@import { run } from calls
+import { run } from calls
 for which in ["add", "pair", "handle", "fails"] {
     print(run(which))
 }

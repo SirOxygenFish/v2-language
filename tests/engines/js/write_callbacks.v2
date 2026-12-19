@@ -37,5 +37,5 @@
     }
     @export { grew, order }
 }
-@import { grew, order } from J
+import { grew, order } from J
 print(grew(300000) < 20, order())

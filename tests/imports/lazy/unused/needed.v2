@@ -5,7 +5,7 @@
     function shout(s) { return s.toUpperCase() }
     @export { shout }
 }
-@import { shout } from report
+import { shout } from report
 print("not needed yet")
 print(shout("hi"))
 print("never")

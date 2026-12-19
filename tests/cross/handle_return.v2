@@ -34,5 +34,5 @@ func fails(x) {
         return datetime.date(2006, 1, 1)
     @export { date }
 }
-@import { date } from mk
+import { date } from mk
 @py(d: date()) { print(d) }

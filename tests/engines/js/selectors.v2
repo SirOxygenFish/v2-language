@@ -9,11 +9,11 @@
     function tri(x) { return x * 3; }
     @export { tri }
 }
-@import { dbl } from @js
-@import { tri } from @ts
-@import { dbl as d2 } from @js.t
-@import { tri as t2 } from @ts.j
-@import { tri as t3 } from @javascript.j
+import { dbl } from @js
+import { tri } from @ts
+import { dbl as d2 } from @js.t
+import { tri as t2 } from @ts.j
+import { tri as t3 } from @javascript.j
 print(dbl(1), tri(1), d2(2), t2(2), t3(3))
 print(@ts {
     @import { tri } from @js.j
@@ -21,7 +21,7 @@ print(@ts {
     tri(dbl(1))
 })
 try {
-    @import { tri } from @py.j
+    import { tri } from @py.j
 } catch e {
     print(e.type, "|", e.message)
 }

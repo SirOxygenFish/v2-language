@@ -422,7 +422,8 @@ fn import_outcomes(sm: &mut SourceMap, entry: FileId, program: &[Stmt], parsed: 
 
 // -- what a built program can't hold (23.1) ------------------------------------------------------
 
-/// The first block, `@import`, `extern` or call of an engine builtin by name, with what it is.
+/// The first block, `import` from a block or package, `extern` or call of an engine builtin by
+/// name, with what it is.
 pub(super) fn refused(program: &[Stmt]) -> Option<(Span, String)> {
     let found: std::cell::RefCell<Option<(Span, String)>> = std::cell::RefCell::new(None);
     let note = |span: Span, what: String| {
@@ -433,7 +434,7 @@ pub(super) fn refused(program: &[Stmt]) -> Option<(Span, String)> {
     };
     walk_stmts(program, &mut |s| match &s.kind {
         StmtKind::Block(b) => note(b.span, format!("a @{} block", b.tag.text)),
-        StmtKind::EngineImport(i) => note(i.span, "an @import".into()),
+        StmtKind::EngineImport(i) => note(i.span, "an import from a block or package".into()),
         StmtKind::Extern(_) => note(s.span, "an extern".into()),
         StmtKind::Lang { .. } => note(s.span, "a lang statement".into()),
         _ => {}

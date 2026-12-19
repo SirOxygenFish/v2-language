@@ -4,7 +4,7 @@
     function echo(x) { return x; }
     @export { echo }
 }
-@import { echo } from rt
+import { echo } from rt
 let n = @js { NaN }
 print(n != n, type(n))
 let inf = 1e308 * 10

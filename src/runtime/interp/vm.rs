@@ -313,7 +313,7 @@ pub(super) enum PrepKind {
     Generic,
 }
 
-/// A prepared call: its kind, then the target of a waiting `@import` the walker holds while
+/// A prepared call: its kind, then the target of a waiting `import` the walker holds while
 /// calling it (dropped after the frame, as the walker drops them).
 pub(super) struct Prep {
     kind: PrepKind,

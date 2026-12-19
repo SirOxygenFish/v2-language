@@ -2,19 +2,18 @@
 
 > V2 is a small glue language: you write the orchestration in V2 and the heavy lifting in Python,
 > JavaScript, TypeScript, Lua or compiled (C, C++, Rust, Zig, Go) blocks written in the same `.v2`
-> file. Blocks share functions with
-> `@export`/`@import`, call each other and V2 back, and hand objects around as handles. The host
-> language is tiny on purpose. This file is a condensed spec for coding agents; DOCS.md is the full
-> one and wins where they differ.
+> file. Blocks share functions with `@export` and `import` (`@import` inside a block), call each
+> other and V2 back, and hand objects around as handles. The host language is tiny on purpose. This
+> file is a condensed spec for coding agents; DOCS.md is the full one and wins where they differ.
 
-V2 runs on Linux on x86-64 (v0.1.0-alpha.2 was the last build for Windows and macOS). Built: the host
-language, `@py`, `@js`, `@ts` and `@lua` blocks, C, C++, Rust, Zig and Go blocks (`@c`, `@cpp`,
-`@rust`, `@zig`, `@go`), `@export`/`@import` across all of them, Python and npm packages, handles,
-callbacks, errors across languages, the run languages (`@ruby`, `@java`, `@cs`), custom languages
-(a `lang` statement or `[lang.<tag>]`; `run`, `build` or `adapter`),
+V2 runs on Linux on x86-64 (v0.1.0-alpha.2 was the last build for Windows and macOS). Built: the
+host language, `@py`, `@js`, `@ts` and `@lua` blocks, C, C++, Rust, Zig and Go blocks (`@c`, `@cpp`,
+`@rust`, `@zig`, `@go`), `@export` and `import` (`@import` in blocks) across all of them, Python and
+npm packages, handles, callbacks, errors across languages, the run languages (`@ruby`, `@java`,
+`@cs`), custom languages (a `lang` statement or `[lang.<tag>]`; `run`, `build` or `adapter`),
 `extern` for native libraries, and `v2 build`, which compiles a plain V2 program (no blocks) into
-one executable (DOCS 15.1), scripts without blocks run as their built programs from the second
-run, and `parallel`.
+one executable (DOCS 15.1), scripts without blocks run as their built programs from the second run,
+and `parallel`.
 
 ## Running
 
@@ -175,7 +174,7 @@ Python/JS/TS/Lua (an `Error`). Starting a copy costs about a millisecond.
 
 File paths are relative to the working directory; for a file next to the script write
 `"${script_dir()}/data.csv"`. `~` and `$HOME` aren't expanded (use `env`). Anything else
-(dates, regex, HTTP, random numbers, math) comes from a block or an `@import`.
+(dates, regex, HTTP, random numbers, math) comes from a block or an `import`.
 
 ## Blocks
 
@@ -210,7 +209,7 @@ print(avg, up)
   Blocks can't read standard input (read it in V2 and pass it in). In JS use `require(...)`, not
   `import` statements; `process.exit()` and Python's `sys.exit()` raise instead of exiting.
 
-## Sharing functions: `@export` and `@import`
+## Sharing functions: `@export` and `import`
 
 ```v2
 @py stats {
@@ -220,8 +219,8 @@ print(avg, up)
         return sorted(items, key=key)
     @export { spread, sort_by }
 }
-@import { spread, sort_by } from stats
-@import { mean } from py.statistics
+import { spread, sort_by } from stats
+import { mean } from py.statistics
 
 let people = [{name: "Ada", age: 36}, {name: "Grace", age: 84}, {name: "Linus", age: 21}]
 let ages = people.map(p => p.age)
@@ -232,15 +231,17 @@ print(sort_by(people, p => p.age).map(p => p.name))
 - `@export { a, b }` on its own line inside a block; `@export { * }` exports every function (and
   Python class) the block defines, not names starting with `_` or imported names. Constants can be
   exported from py/js/ts blocks (copied when the block loads).
-- `@import { name [as alias], … } from SELECTOR`, where SELECTOR is `stats` (a label), `@py` (all
+- `import { name [as alias], … } from SELECTOR`, where SELECTOR is `stats` (a label), `@py` (all
   py blocks), `@py.stats`, `py.statistics` (a Python module, dotted names work), `js.lodash` (an npm
   package or Node built-in; quote odd names: `js."date-fns"`, `js."./helpers.js"`), or `v2` (this
-  file's V2 functions; only inside blocks). A JS default export: `@import { "default" as dayjs }
-  from js.dayjs`. There is no `@import { * }`: list every name.
-- `@import py.numpy as np` (V2 code only) gives the whole module as a handle.
+  file's V2 functions; only inside blocks). A JS default export: `import { "default" as dayjs }
+  from js.dayjs`. There is no `import { * }`: list every name.
+- `import py.numpy as np` (V2 code only) gives the whole module as a handle; `import "./util.v2"
+  as util` loads a V2 file. Inside a block the list form is `@import { … } from …` on its own
+  line; `@import` in V2 code is a SyntaxError that names `import`.
 - An imported class or function is a V2 function that also has its own members: `Temp(5)` makes a
   handle, `Temp.parse("3")`, `Temp.unit` and `Path.cwd()` reach the class (py, js, ts).
-- In V2 code an `@import` must come after the block it names. Imported names are constants.
+- In V2 code an `import` must come after the block it names. Imported names are constants.
 - Inside a block, `@import` brings in functions of other blocks, packages or V2 itself; they are
   looked up when called. Calls are synchronous, nest up to 64 deep, cost about 0.1 ms a hop.
 
@@ -262,7 +263,7 @@ func log_line(msg) {
     }
     @export { summary }
 }
-@import { summary } from report
+import { summary } from report
 print(summary([1, 2, 3]))
 ```
 
@@ -286,7 +287,7 @@ print(summary([1, 2, 3]))
   callable handle, which the other language gets as a function.
 
 ```v2
-@import py.datetime as dt
+import py.datetime as dt
 let d = dt.date(2024, 3, 9)
 print(d.year, d.isoformat(), type(d))
 print(d.replace(day: 30))
@@ -302,7 +303,7 @@ print(len(s), 2 in to_data(s))
         return a / b
     @export { ratio }
 }
-@import { ratio } from risky
+import { ratio } from risky
 try {
     ratio(1, 0)
 } catch e {
@@ -325,7 +326,7 @@ with `.v2` line numbers. A V2 error thrown in a callback reaches the foreign cod
     function Point:dist() return math.sqrt(self.x ^ 2 + self.y ^ 2) end
     @export { Point }
 }
-@import { Point } from shapes
+import { Point } from shapes
 let p = Point.new(3, 4)               // a handle to the Lua object
 print(p.x, p.dist(), to_data(p))      // 3 5.0 {"x": 3, "y": 4}
 print(@lua(xs: [1, 2, 3]) { #xs })    // 3
@@ -341,8 +342,8 @@ print(@lua(xs: [1, 2, 3]) { #xs })    // 3
   `h.m(a)` is `h:m(a)` when `m` was written with `:` (first parameter `self`) or `h` is userdata,
   else `h.m(a)`. `for x in h`: a list's items, a table's keys (`for k, v`: pairs), an iterator
   function's values (`string.gmatch`), a coroutine's yields.
-- `@import { f } from lua.mod` is `require("mod")` (the `.v2` file's folder and the project root
-  first); `@import lua.mod as m` gives the module as a handle. No named arguments into Lua.
+- `import { f } from lua.mod` is `require("mod")` (the `.v2` file's folder and the project root
+  first); `import lua.mod as m` gives the module as a handle. No named arguments into Lua.
 - `error("x")` is a `ForeignError` with `foreign_type` `"error"`; `error({type = "Bad", message =
   "x"})` names the type. `os.exit()` raises; `os.execute` output goes to stderr.
 
@@ -382,8 +383,8 @@ print(@lua(xs: [1, 2, 3]) { #xs })    // 3
     }
     @export { count_primes }
 }
-@import { hypot3 } from fastmath
-@import { count_primes } from primes
+import { hypot3 } from fastmath
+import { count_primes } from primes
 print(hypot3(1, 2, 2), count_primes(100))   // 3.0 25
 let answer = @c { printf("%d", 6 * 7); }
 print(answer)                                // 42
@@ -435,7 +436,7 @@ print(answer)                                // 42
   dicts, pointers to numbers or structs as lists or dicts (copied back unless `const`), function
   pointers as callbacks, other pointers as native pointers, using the block's own typedefs and
   structs. Anything else (a union, a list of strings): pass JSON text.
-  `@export { * }` takes every function it can and an `@import` of one it left out says why.
+  `@export { * }` takes every function it can and an import of one it left out says why.
 - `static` variables keep their values between calls. Compile errors are a `BuildError` at the `.v2`
   line (`e.data.diagnostics`); a program's non-zero exit is `ExitError`.
 - `[lang.c] flags` add compiler flags (`./` paths are relative to the `v2.toml`); the `.v2` file's
@@ -534,7 +535,7 @@ collection (`__del__` runs later), and packages written in C may be slower or mi
 | `", ".join(xs)` | `xs.join(", ")` |
 | `print(x, file=sys.stderr)` | `print(x, stderr: true)` |
 | `sys.argv`, `process.argv` | `args()` |
-| `import os`, `import x from "x"` | `@import py.os as os`, `@import { "default" as x } from js.x` |
+| `import os`, `import x from "x"` | `import py.os as os`, `import { "default" as x } from js.x` |
 | `import util` (a file of yours) | `import "./util.v2" as util` |
 | `x if c else y` | `c ? x : y` |
 | `[x * 2 for x in xs]` | `xs.map(x => x * 2)` |

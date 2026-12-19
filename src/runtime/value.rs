@@ -39,7 +39,7 @@ pub enum Callable {
     Proxy { session: usize, unit: Rc<str>, name: Rc<str> },
     /// An inner `@import`'s route stub passed back before its route resolved (11.8, 13.6).
     Route { route: usize, name: Rc<str> },
-    /// A name bound by an `@import` that waited: `local` in `import`, the blocks reached by that
+    /// A name bound by an `import` that waited: `local` in `import`, the blocks reached by that
     /// statement, and what it turned out to be once its language started (12.7).
     Waiting { import: Rc<EngineImport>, local: Rc<str>, seen: Rc<[UnitId]>, resolved: OnceCell<Value> },
     /// An `extern` function (16.1), or from 2.3 a compiled block's export (15.8).

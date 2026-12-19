@@ -107,7 +107,7 @@ DOCS 3.1. Above 2^63: `integer literal does not fit in 64 bits`; 2^63 only under
 ### 3.5 Strings and bytes
 DOCS 3.5. Triple-quoted escapes decode after dedent. In a `"…"` or `"""…"""` string (not `'…'`, `r`, `b`), `${` lexes recursively on a fresh stack; a string with one is an `FStr` token, else a `Str`. The only format is `:.Nf` (N ≤ 99). An `f` prefix: `strings fill in ${...} by themselves now: drop the f`.
 ### 3.6 The `@` sigil
-`@TAG` after `from` or `@import` is a selector (`AtTag`); elsewhere a `BlockHead`. Tags aren't checked here: unknown ones raise `UnknownLangError` when reached.
+`@TAG` after `from`, `import` or `@import` is a selector (`AtTag`); elsewhere a `BlockHead`. A `{` after `import` is a dict brace, as after `@import`. Tags aren't checked here: unknown ones raise `UnknownLangError` when reached.
 ### 3.7 Block heads and raw bodies
 The `{` or fence (N ≥ 3 backticks) ends the header's last line. The profile scanner (3.8) finds the `}`. **C1**: a multi-line body's `}` starts its line (`@py block closes at a } that does not start its line`). **C2**: after it, only blank, a comment, or `)`, `]`, `}`, `,`, `;` (`unexpected text after the } that closes the @py block`). A fence ends at a line of exactly N backticks; its body is never scanned for its end. EOF first: `@py block is never closed`. These errors hint at the fence form.
 ### 3.8 Scanning profiles
@@ -123,7 +123,7 @@ Scanned as C under C1 and C2, no fence; parsed by `ffi::cdecl` at parse time (16
 ```ebnf
 program = stmts EOF ;  body = "{" stmts "}" ;  stmts = { SEP } { statement ( SEP { SEP } | &"}" | &EOF ) }
 statement = let | const | if | while | for | "break" | "continue" | return | throw | try | func
-  | import | engine_import | extern | lang | block | expr [ assign_op expr ]
+  | import | extern | lang | block | expr [ assign_op expr ]
 let = "let" NAME [ "=" expr ] ;  const = "const" NAME "=" expr ;  throw = "throw" expr
 if = "if" expr body { "elif" expr body } [ "else" body ] ;  while = "while" expr body
 for = "for" ( for_head | "(" for_head ")" ) body ;  for_head = NAME [ "," NAME ] "in" expr [ ".." expr ]
@@ -131,9 +131,9 @@ func = "func" NAME "(" params ")" body ;  params = [ param { "," param } [ "," ]
 param = NAME [ "=" expr ] | "..." NAME ;  return = "return" [ expr ]
 assign_op = "=" | "+=" | "-=" | "*=" | "/=" | "%="
 try = "try" body [ "catch" [ NAME | "(" NAME ")" ] body ] [ "finally" body ]
-import = "import" STRING "as" NAME ;  extern = "extern" STRING [ "as" NAME ] RAW
+import = "import" ( STRING "as" NAME | "{" items "}" "from" selector | selector "as" NAME )
+extern = "extern" STRING [ "as" NAME ] RAW
 lang = "lang" NAME "{" [ entry { "," entry } [ "," ] ] "}"   (* "lang" is a NAME token *)
-engine_import = "@import" ( "{" items "}" "from" selector | selector "as" NAME )
 items = item { "," item } [ "," ] ;  item = ( NAME | STRING ) [ "as" NAME ]
 selector = AT_TAG [ "." NAME ] | NAME | NAME "." segment { "." segment } | "v2" ;  segment = NAME | STRING
 block = BLOCK_HEAD [ "(" [ block_arg { "," block_arg } [ "," ] ] ")" ] RAW ;  block_arg = NAME [ ":" expr ]
@@ -145,6 +145,7 @@ entry = ( WORD | STRING | "[" expr "]" ) ":" expr   (* WORD = NAME | KEYWORD *)
 - A block outside statement position is a whole `expr` and must be an action block; an operator on it needs parentheses.
 - `lambda` is a primary. A `(` holds parameters only when `=>` follows its `)` (`arrow_after`; looked for only when a `)`, `...`, `*`, `**`, or a name and then `,` `)` or `=`, follows the `(`). A body whose first statement starts `NAME:`, `STRING:` or `KEYWORD:` is `` a `{` after `=>` starts a function body, not a dict `` (hint `=> ({a: 1})`). An anonymous `func(` is `an anonymous function is written (x) => ... now`. The tree is a `FuncDecl` with no name, as `func(…)` made before.
 - `lang` is a name, not a keyword: a statement is `lang` only when it starts with the names `lang` and NAME and a `{` follows (`Parser::lang_stmt`); `let lang = 1`, `f(lang)`, `e.lang` are names. Its entries are a dict's (`dict_entries`); the keys must be `run`, `adapter`, `ext`, `startup_timeout`, `call_timeout` (17.1), once each, `run` or `adapter` and not both. The tree is `StmtKind::Lang { name, entries }` (17.2).
+- `import` then a string is a V2 module (`StmtKind::Import`, 6.4); then `{`, a name, `@TAG` or `*`, an import from blocks or packages (`StmtKind::EngineImport`, the tree `@import` made before 11.8; `Parser::engine_import`); then anything else, `expected a path string after import`. `@import` in V2 code is `in V2 code, @import is written import now`, with the statement rewritten as its hint when it is on one line (`rewritten_import`). Other languages' forms get V2's in their hints: `import numpy as np` (the label `numpy`, then `as`) names `import py.numpy as np`, JavaScript's `from "x"` names `js.x`, a `.v2` path after `from` names `import "./x.v2" as x`.
 - Assignment is a statement. Limits: 256 nested levels (`nested too deeply`), operator chains 10,000 deep (`expression too long`).
 ### 4.2 Precedence
 DOCS 3.4's table.
@@ -169,7 +170,7 @@ A tree walker over the AST plus 5.12's register code, on the interpreter thread 
 - `DictMap`: insertion-ordered slots (`None` = removed, nothing shifts) plus a hash index past 8 slots; compacted when slots exceed twice the entries plus 8.
 - **Frame cycles** (`env.rs` `Gc`). Leaving a frame with closures made at or below it walks what its slots reach; what has more holders than the walk found is held from outside and lives; unreached frames are cleared. A missed reference may keep memory, never free what is in use. Frames still held when left are remembered; a collection walks them all at a scope exit once the program has made as many list items, dict entries and frame slots as the last one found alive (at least 100,000). Container-only cycles and cycles through another language are never collected.
 - Freeing is iterative (drops queue their contents), so deep nesting can't overflow the stack.
-- Blocks and `@import`s in a function resolve against its declaring file.
+- Blocks and `import`s from blocks and packages in a function resolve against its declaring file.
 ### 5.2 Equality, ordering, truthiness
 - `eq`: IEEE floats; `Int` vs `Float` exact (`f.fract() == 0.0 && -2^63 <= f < 2^63 && f as i64 == i`, never `i as f64 == f`); lists and dicts pairwise (dict order ignored); handles by session and id; functions and errors by identity (`Proxy`: session, unit, name); different types `false`, never an error.
 - `eq` and `str()` past 1,000 levels: `RecursionError: value nested too deeply (or cyclic)`.
@@ -189,7 +190,7 @@ Positions are code points. `Interp` keeps an 8-slot round-robin `CharIndex` cach
 `Env = Rc<Frame>`: a layout, `slots` (`Option<Slot { value, is_const }>`), `parent`, `closures`, collector fields.
 - `syntax/resolve` gives each scope a layout (parameters, rest, loop variables, catch name, hoisted `func`s, then statements) and each use a position. An empty slot = not declared yet: access walks `parent` by name. A `RefCell` borrow lasts one slot access.
 - Each `if` arm, `try` part and loop iteration gets a frame; a body that declares nothing and makes no function gets none. `Body.reusable` loops share one frame (`env::shared_frame`, `env::end_iteration`) with the same pacing; `for` keeps its own copies of non-scalar loop variables (`item_iteration`). Unheld frames go to `env::POOL` (256).
-- `const`, `@import`, `extern` names are const. `NameError`: `'x' is not declared`, `'total' is used before its let on line 12` (`FileScope.top`), `'summe' is not declared here: …` (`FileScope.inner`).
+- `const` names, the names an `import` from blocks or packages binds, and `extern` names are const. `NameError`: `'x' is not declared`, `'total' is used before its let on line 12` (`FileScope.top`), `'summe' is not declared here: …` (`FileScope.inner`).
 - `func`s hoist on body entry. When a scope ends, a frame a closure holds keeps only the slots inner functions use (`Names.kept`, `env::trim`); a function holding a block keeps all (`keep_reach`).
 ### 5.7 Calls
 Callee first (`r.name(args)` resolves the method first), then arguments left to right. One binder for `Closure` and `Builtin`:
@@ -226,7 +227,7 @@ Messages name the type (`list.get()`). `sort`'s comparator is total and runs no 
 
 ### 5.12 Compiled code
 A function body compiles at its first call (`interp/compile`, `interp/vm`). The walker stays the definition: output, errors, evaluation order, **release order**, and 5.1's frame counting.
-- **Eligible**: no engine block, `import`, `@import` or `extern`, and no function made in a nested framed scope. Bodies that make functions over their own scope, or have a rest parameter or a function-making default, run as **framed code** in the walker's call frame (`run_framed_body`). `Err(Ineligible)`, `Err(Unsupported)`, a body too deep at the stack guard, or one over 65,536 ops stays walked. Debug `V2_TEST_NO_VM` compiles nothing.
+- **Eligible**: no engine block, `import` (of a V2 module, a block or a package) or `extern`, and no function made in a nested framed scope. Bodies that make functions over their own scope, or have a rest parameter or a function-making default, run as **framed code** in the walker's call frame (`run_framed_body`). `Err(Ineligible)`, `Err(Unsupported)`, a body too deep at the stack guard, or one over 65,536 ops stays walked. Debug `V2_TEST_NO_VM` compiles nothing.
 - **Loop regions** (`Body.region`): a walker loop needing no heap frame compiles once.
 - **Registers** live in one `Vm.regs`; every op indexes it afresh, so no reference outlives an op. Locals are cloned where the walker clones; temporaries are moved. Scopes count as made frames (`env::made`, `env::leave_registers`).
 - **Unwinding**: each op that can fail has a plan (`Undo`, latest first) releasing temporaries, calls in progress, scopes, iterators and `try` state in the walker's order.
@@ -567,9 +568,9 @@ The py adapter's traces leave out its own frames and the import machinery's (CPy
 ### 12.7 The waiting line
 
 A language starts only when needed; once its session exists (`Dead` too) it is running and nothing of it waits.
-- `Interp.line` holds, in program order, what waits: top-level definition blocks with no args and no inner `@import … from v2`, and eligible `@import`s (13.4) whose names are all in `Waiting` blocks. At reach, step 3 of 12.1 runs first.
+- `Interp.line` holds, in program order, what waits: top-level definition blocks with no args and no inner `@import … from v2`, and eligible `import`s (13.4) whose names are all in `Waiting` blocks. At reach, step 3 of 12.1 runs first.
 - The first need (a block that can't wait, a waiting name used, a route resolved) starts the session (`session_for`) and runs the line, repeatedly taking the first place whose language runs. `xdepth` is saved, zeroed and restored around each place. A failure doesn't stop the line; the first error goes to the need; `exit()` stops it.
-- A waiting `@import` binds `Callable::Waiting`, settled at first use (`Interp::run_for`), its errors raised at the `@import`.
+- A waiting `import` binds `Callable::Waiting`, settled at first use (`Interp::run_for`), its errors raised at the `import`.
 
 ## 13. Import resolution and routing
 
@@ -589,12 +590,12 @@ A use that can't wait first starts the languages of the `Waiting` blocks `sel` m
 1. No candidate: `ImportError: no block in this file is labeled 'stat'` (or `… exports nothing …`), with a did-you-mean.
 2. `hits` = the candidates that provide `name`. 3. One `Loaded` hit: its entry.
 4. Several: `ImportError: Import of 'mean' from '@py' is ambiguous (exported by blocks 'stats' and 'calc') — use @py.stats or @py.calc`.
-5. One not `Loaded`: `ImportError: block 'stats' has not run yet — move this @import below it`, `… is still loading — …` or `… failed to load: <message>`.
+5. One not `Loaded`: `ImportError: block 'stats' has not run yet — move this import below it`, `… is still loading — …` or `… failed to load: <message>`.
 6. Else `ImportError: 'x' is not exported by 'stats'`, with a did-you-mean.
 
 ### 13.4 Binding into the V2 scope
 
-`@import` binds like `const` and re-resolves each run unless it waits. It may wait only as a direct file statement whose names are only called (`n(…)`, or `n.y`/`n.y(…)` for `sel as n`), not named by a block's `@import … from v2`, and outside the entry file starting with `_`; so nothing else meets a `Callable::Waiting`. Foreign functions become `Callable::Proxy`; member use of a py, js or lua one reaches the object (`Interp::members_of`).
+An `import` from blocks or packages binds like `const` and re-resolves each run unless it waits. It may wait only as a direct file statement whose names are only called (`n(…)`, or `n.y`/`n.y(…)` for `sel as n`), not named by a block's `@import … from v2`, and outside the entry file starting with `_`; so nothing else meets a `Callable::Waiting`. Foreign functions become `Callable::Proxy`; member use of a py, js or lua one reaches the object (`Interp::members_of`).
 
 ### 13.5 Module units
 
@@ -868,7 +869,7 @@ Rows: failures with effects past the error raised; static SyntaxErrors aren't li
 | Exception in a block | ForeignError | 9.6 | definition `Failed`; action kept nothing |
 | `@export` names an undefined name | ImportError | 12.2, 15.2 | `Failed` |
 | Module selector without `modules` | ImportError | 13.5 | nothing sent |
-| Waiting block or `@import` fails | its error | 12.7 | block `Failed`; `@import` retries |
+| Waiting block or `import` fails | its error | 12.7 | block `Failed`; `import` retries |
 | Inner `@import` before its block loads | ImportError | 13.7 | next call looks again |
 | **Calls and values** |
 | Foreign exception, `sys.exit()`, `process.exit()` | ForeignError | 9.6 | worker runs on |
@@ -1010,7 +1011,7 @@ The script and its V2 imports compiled to C and built with the C runtime `v2rt` 
 
 ### 23.1 What builds
 
-All but engine blocks, `@import`/`@export`, `extern`, a `lang` statement, and `has_lang` called by name: `FILE:LINE:COL: v2 build can't build <what>: run the script with v2 FILE`, exit 1. No `v2.toml`, no workers; `script_dir()` is the executable's folder.
+All but engine blocks, an `import` from blocks or packages, `extern`, a `lang` statement, and `has_lang` called by name: `FILE:LINE:COL: v2 build can't build <what>: run the script with v2 FILE`, exit 1. No `v2.toml`, no workers; `script_dir()` is the executable's folder.
 
 ### 23.2 The compiler
 

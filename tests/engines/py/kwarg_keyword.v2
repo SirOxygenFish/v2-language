@@ -5,5 +5,5 @@
         return [func, sorted(kw)]
     @export { agg }
 }
-@import { agg } from tools
+import { agg } from tools
 print(agg(func: "sum", from: 1, if: 2))

@@ -12,7 +12,7 @@
         return 2
     @export { of }
 }
-@import { of } from other
+import { of } from other
 func need() {
     return of()
 }

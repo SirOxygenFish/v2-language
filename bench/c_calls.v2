@@ -4,7 +4,7 @@ let n = int(args().get(0, "1000000"))
     long add(long a, long b) { return a + b; }
     @export { add }
 }
-@import { add } from m
+import { add } from m
 let s = 0
 for i in 0..n {
     s = add(s, i % 7)

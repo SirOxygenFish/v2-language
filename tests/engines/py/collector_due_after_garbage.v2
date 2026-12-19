@@ -11,7 +11,7 @@
         print(text)
     @export { Held, say }
 }
-@import { Held, say } from tools
+import { Held, say } from tools
 // A garbage cycle only a collection frees: the list holds the closure twice.
 func cycle(h) {
     let box = []

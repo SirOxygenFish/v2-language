@@ -22,6 +22,6 @@
         return "a.g"
     @export { f, g }
 }
-@import { go } from b
-@import { go2 } from c
+import { go } from b
+import { go2 } from c
 print(go(), go2())

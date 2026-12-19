@@ -14,7 +14,7 @@ func tick() {
     end
     @export { nest }
 }
-@import { nest } from @lua
+import { nest } from @lua
 let crashed = 0
 for k in 185..200 {
     try {

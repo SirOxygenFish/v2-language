@@ -11,7 +11,7 @@
     }
     @export { chars, bytes }
 }
-@import { chars, bytes } from text
+import { chars, bytes } from text
 print(chars("héllo"), bytes("héllo"))
 try {
     @rust edit {

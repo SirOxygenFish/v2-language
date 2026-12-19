@@ -11,7 +11,7 @@
     @export { * }
 }
 try {
-    @import { two } from @py
+    import { two } from @py
     print(two())
 } catch e {
     print(e.message)

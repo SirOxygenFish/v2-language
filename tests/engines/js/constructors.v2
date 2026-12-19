@@ -11,11 +11,11 @@
     function plain() { return new.target === undefined; }
     @export { Point, P, plain }
 }
-@import { Point, P, plain } from shapes
+import { Point, P, plain } from shapes
 print(Point(21).twice(), P().get() == 1, plain())
-@import { EventEmitter } from js.events
+import { EventEmitter } from js.events
 let em = EventEmitter()
 print(type(em), em.listenerCount("x"))
 // A whole module that is a class: the handle is callable and constructs.
-@import js.events as Events
+import js.events as Events
 print(Events().listenerCount("y"))

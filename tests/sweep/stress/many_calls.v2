@@ -21,8 +21,8 @@
     function jinc(x) { return x + 1 }
     @export { jinc }
 }
-@import { inc, thing, live, each } from @py
-@import { jinc } from @js
+import { inc, thing, live, each } from @py
+import { jinc } from @js
 let n = 0
 for i in 0..20000 {
     n = inc(n)

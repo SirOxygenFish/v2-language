@@ -8,7 +8,7 @@
     end
     @export { make }
 }
-@import { make } from defs
+import { make } from defs
 let a = make("a")
 let b = make("b")
 @lua { collectgarbage() collectgarbage() }

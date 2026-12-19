@@ -19,8 +19,8 @@
     function drop(id) { handlers.delete(id) }
     @export { add, drop }
 }
-@import { make, n } from pk
-@import { add, drop } from reg
+import { make, n } from pk
+import { add, drop } from reg
 func mk() {
     let t = make()
     return x => t

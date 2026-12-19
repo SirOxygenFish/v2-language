@@ -27,7 +27,7 @@ func note() {
     }
     @export { schedule, now }
 }
-@import { schedule, now } from timers
+import { schedule, now } from timers
 print(schedule())
 // The turn after schedule()'s own reply ran the callback, before this block's load.
 print(@js { process.v2Late }, runs)

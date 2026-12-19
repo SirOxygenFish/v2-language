@@ -14,8 +14,8 @@
         return 1
     @export { pcall, pf }
 }
-@import { jcall, jf } from b
-@import { pcall, pf } from a
+import { jcall, jf } from b
+import { pcall, pf } from a
 func through(call, data) {
     try {
         call(() => { throw error("K", "m", data) })

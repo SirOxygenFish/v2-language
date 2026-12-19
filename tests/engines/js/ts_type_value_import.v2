@@ -9,20 +9,20 @@ func show(f) {
     }
 }
 show(() => {
-    @import { Point, dist } from ts."./fixtures/ts_shapes.ts"
+    import { Point, dist } from ts."./fixtures/ts_shapes.ts"
     return dist
 })
 show(() => {
-    @import { Shape } from ts."./fixtures/ts_shapes.ts"
+    import { Shape } from ts."./fixtures/ts_shapes.ts"
     return Shape
 })
 show(() => {
-    @import { Hidden } from js."./fixtures/ts_shapes.ts"
+    import { Hidden } from js."./fixtures/ts_shapes.ts"
     return Hidden
 })
 show(() => {
-    @import { Shap } from ts."./fixtures/ts_shapes.ts"
+    import { Shap } from ts."./fixtures/ts_shapes.ts"
     return Shap
 })
-@import { dist } from ts."./fixtures/ts_shapes.ts"
+import { dist } from ts."./fixtures/ts_shapes.ts"
 print(dist({"x": 3, "y": 4}))

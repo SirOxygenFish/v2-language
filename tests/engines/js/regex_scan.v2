@@ -13,5 +13,5 @@ print("before")
 }
 print("between")
 @js { console.log("`"); }
-@import { inlineCode } from md
+import { inlineCode } from md
 print(inlineCode("use `v2 check` first"))

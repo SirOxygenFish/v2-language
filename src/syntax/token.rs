@@ -27,7 +27,7 @@ pub enum Tok {
     /// `@import` / `@export` (3.6).
     DirImport,
     DirExport,
-    /// `@py` in a selector, after `from` or `@import` (3.6).
+    /// `@py` in a selector, after `from` or `import` (3.6).
     AtTag(Rc<str>),
     /// `@tag [label]`, followed by arg tokens (if any) and a `BlockBody` (3.7).
     BlockHead { tag: Rc<str>, label: Option<(Rc<str>, Span)> },

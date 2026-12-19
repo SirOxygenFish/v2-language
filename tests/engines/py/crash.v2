@@ -16,7 +16,7 @@ func show(f) {
         return 1
     @export { die, fine }
 }
-@import { die, fine } from dies
+import { die, fine } from dies
 show(die)
 try {
     fine()

@@ -18,7 +18,7 @@
     }
     @export { * }
 }
-@import { add } from mixed
+import { add } from mixed
 print(add(2, 3))
 func show(f) {
     try {
@@ -28,15 +28,15 @@ func show(f) {
     }
 }
 show(() => {
-    @import { maybe } from mixed
+    import { maybe } from mixed
     return maybe(1)
 })
 show(() => {
-    @import { plain } from mixed
+    import { plain } from mixed
     return plain({x: 1})
 })
 show(() => {
-    @import { generic } from mixed
+    import { generic } from mixed
     return generic(1)
 })
 try {

@@ -5,7 +5,7 @@
     function echo(x) { return x; }
     @export { echo }
 }
-@import { echo } from rt
+import { echo } from rt
 print(type(echo(1.0)), echo(1.0))
 print(type(@js { 1.5 }), @js { 1.5 })
 print(@js(x: 1.0) { typeof x }, type(@js { -0 }))

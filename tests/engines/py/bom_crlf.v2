@@ -6,7 +6,7 @@
         raise ValueError('on line 6')
     @export { f }
 }
-@import { f } from risky
+import { f } from risky
 try {
     f()
 } catch e {

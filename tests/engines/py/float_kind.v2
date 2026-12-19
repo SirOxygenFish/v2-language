@@ -5,7 +5,7 @@
         return x
     @export { echo }
 }
-@import { echo } from rt
+import { echo } from rt
 print(type(echo(1.0)), echo(1.0), type(echo(1)))
 print(@py(x: 1.0) { type(x).__name__ }, @py(x: 1) { type(x).__name__ })
 print(type(@py { 2.0 }), type(@py { -0.0 }), @py { -0.0 })

@@ -7,5 +7,5 @@
     function f() return 1 end
     @export { f }
 }
-@import { f } from keep
+import { f } from keep
 print(f())

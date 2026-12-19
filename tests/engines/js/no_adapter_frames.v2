@@ -5,7 +5,7 @@
     const parse = JSON.parse
     @export { parse }
 }
-@import { parse } from @js
+import { parse } from @js
 try {
     parse("{")
 } catch e {

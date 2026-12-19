@@ -7,5 +7,5 @@
     __attribute__((noinline, unused)) static int thrice(int x) { return 3 * x; }
     @export { twice, thrice }
 }
-@import { twice, thrice } from attrs
+import { twice, thrice } from attrs
 print(twice(21), thrice(5))

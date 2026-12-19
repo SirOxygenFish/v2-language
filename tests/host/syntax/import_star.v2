@@ -1,5 +1,5 @@
 // exit: 1
-// stderr: import_star.v2:5:11: SyntaxError: @import needs a list of names
-// stderr: list the names: @import { mean } from
+// stderr: import_star.v2:5:10: SyntaxError: import needs a list of names
+// stderr: list the names: import { mean } from
 print("never")
-@import { * } from py.statistics
+import { * } from py.statistics

@@ -25,7 +25,7 @@
     function chain() { return new Chain() }
     @export { proxy, overList, revoked, counted, sized, count, chain }
 }
-@import { proxy, overList, revoked, counted, sized, count, chain } from @js
+import { proxy, overList, revoked, counted, sized, count, chain } from @js
 print(type(proxy()), proxy().hello)
 print(type(overList()), to_data(overList()))
 print(type(revoked()))
@@ -41,7 +41,7 @@ try {
     function hang() { return new Promise(() => {}) }
     @export { hang }
 }
-@import { hang } from @js
+import { hang } from @js
 try {
     hang()
 } catch e {

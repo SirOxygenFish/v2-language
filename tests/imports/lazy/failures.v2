@@ -13,8 +13,8 @@
         return "s"
     @export { s }
 }
-@import { f } from bad
-@import { s } from seed
+import { f } from bad
+import { s } from seed
 print("waiting")
 try {
     @py { print("never") }

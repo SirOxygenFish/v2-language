@@ -13,7 +13,7 @@
         print(text)
     @export { Held, say }
 }
-@import { Held, say } from tools
+import { Held, say } from tools
 func cycle(h) {
     let box = []
     let k = () => [box, h]

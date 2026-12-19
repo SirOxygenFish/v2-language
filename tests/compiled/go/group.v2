@@ -19,10 +19,10 @@ import "./fixtures/group_lib.v2" as lib
     }
     @export { broken }
 }
-@import { hello, same } from good
+import { hello, same } from good
 print(hello("go"), lib.triple(14), same(), lib.same())
 try {
-    @import { broken } from bad
+    import { broken } from bad
     print(broken())
 } catch e {
     print(e.type, e.message, e.line)

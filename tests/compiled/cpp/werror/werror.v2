@@ -15,11 +15,11 @@
     static inline int hidden(int x) { return x; }
     @export { * }
 }
-@import { thrice } from plain
-@import { twice } from text
+import { thrice } from plain
+import { twice } from text
 print(thrice(14), twice("ab"))
 try {
-    @import { hidden } from none
+    import { hidden } from none
 } catch e {
     print(e.message)
 }

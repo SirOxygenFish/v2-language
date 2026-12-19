@@ -14,8 +14,8 @@
 extern "c" {
     int puts(const char* s);
 }
-@import { c_say } from cc
-@import { r_say } from rr
+import { c_say } from cc
+import { r_say } from rr
 c_say("1\n")
 r_say("2\n")
 print("3")

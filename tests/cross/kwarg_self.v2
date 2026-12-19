@@ -5,7 +5,7 @@
         return f(**k)
     @export { kw }
 }
-@import { kw } from a
+import { kw } from a
 func vself(self) {
     return self
 }
@@ -16,5 +16,5 @@ print(kw(vself, self: 5))
         return vself(self=6)
     @export { viaroute }
 }
-@import { viaroute } from b
+import { viaroute } from b
 print(viaroute())

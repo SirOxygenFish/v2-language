@@ -12,7 +12,7 @@
         return freed[0]
     @export { track, n }
 }
-@import { track, n } from pk
+import { track, n } from pk
 func make(n) {
     let t = track()
     let s = "x" * n

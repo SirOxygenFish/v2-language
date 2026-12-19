@@ -13,7 +13,7 @@
 3. [The host language](#3-the-host-language)
 4. [Embedded blocks](#4-embedded-blocks)
 5. [Languages](#5-languages)
-6. [Sharing functions: `@export` and `@import`](#6-sharing-functions-export-and-import)
+6. [Sharing functions: `@export` and `import`](#6-sharing-functions-export-and-import)
 7. [Importing foreign packages](#7-importing-foreign-packages)
 8. [Cross-language calls and callbacks](#8-cross-language-calls-and-callbacks)
 9. [Values across the boundary](#9-values-across-the-boundary)
@@ -39,14 +39,14 @@ whatever language already has the best library for the job:
 - **C, C++, Rust, Zig and Go** for speed and native libraries.
 
 V2 lets those languages live in **one file**, call each other, and share functions with
-`@export` / `@import`. The host language itself is deliberately tiny: if Python or npm already
+`@export` / `import`. The host language itself is deliberately tiny: if Python or npm already
 does something well, V2 borrows it instead of reinventing it.
 
 ### A taste
 
 ```v2
 // Pull a function straight out of Python's standard library.
-@import { mean } from py.statistics
+import { mean } from py.statistics
 
 // A Python block that defines functions for the rest of the file.
 @py stats {
@@ -65,8 +65,8 @@ does something well, V2 borrows it instead of reinventing it.
     @export { sumSquares }
 }
 
-@import { spread } from stats
-@import { sumSquares } from fast
+import { spread } from stats
+import { sumSquares } from fast
 
 let data = [3, 8, 1, 9, 4]
 print("mean ${mean(data)}, spread ${spread(data)}")
@@ -258,7 +258,7 @@ More of V2, in short:
   Python's `os.walk` in a block, whose loop unpacks:
   `@py(d) { import os; [os.path.join(r, f) for r, _, fs in os.walk(d) for f in fs] }` lists the
   files below `d`. A file's size and modification time come from Python too:
-  `@import { getsize, getmtime } from py.os.path` (`getmtime` is seconds since 1970, as `time()`
+  `import { getsize, getmtime } from py.os.path` (`getmtime` is seconds since 1970, as `time()`
   is). File paths are relative to the folder you run `v2` from; for a
   file next to the script, `read_file("${script_dir()}/data.csv")`. They are taken as written:
   `~` and `$HOME` are a shell's, so write `env("HOME")` instead; a path whose first part is one
@@ -279,7 +279,7 @@ More of V2, in short:
   `r"C:\new"` keeps its backslashes; a `"""` at the end of a line starts a string of several lines;
   a caught error has `e.type` and `e.message`.
 - **What V2 doesn't have built in** comes from the languages: random numbers with
-  `@import { randint, choice } from py.random`; a program with a time limit with
+  `import { randint, choice } from py.random`; a program with a time limit with
   `@py(cmd) { __import__("subprocess").run(cmd, capture_output=True, text=True, timeout=5).stdout }`
   (exec has none: a program that never ends holds the script). To check a folder of scripts, loop
   in the shell: `ok=0; for f in *.v2; do v2 check "$f" || ok=1; done`; a CI job then ends with
@@ -294,8 +294,9 @@ More of V2, in short:
   parentheses, `(@py { 1 }) + 2`. A `@js` block whose value is an object literal needs them too,
   `@js { ({a: 1}) }`, or JavaScript reads the braces as code; and in a `@js` block of several
   lines, end a line with `;` when the next one starts with `(`, `[` or a backtick, or JavaScript
-  joins the two. What a block exports, another block imports with the same `@import` line, written
-  inside it. A block with `@export` runs when its language is first needed, so what its top level
+  joins the two. What a block exports, another block imports with an `@import` line written inside
+  it, as V2 code does with `import`. A block with `@export` runs when its language is first
+  needed, so what its top level
   prints comes then, or never: do such work in a block without `@export`. `sys.argv` and
   `process.argv` in a block are V2's worker's: pass the script's in, `@py(a: args()) { ... }`.
   For code whose braces V2 can't match, a block can use a fence instead: three backticks after
@@ -502,7 +503,7 @@ alignment (`${x:>8}`), else the format in a block (`${x:.3e}`: `@py(x) { f"{x:.3
 Strings are indexed by character: `"héllo"[1]` is `"é"`, `"hello"[-1]` is `"o"`,
 `"hello"[1:3]` is `"el"`, and `len("héllo")` is `5`. A character is a Unicode code point, as in
 Python: an emoji with a skin tone is 2, a family emoji 7, and an `é` written as `e` plus an accent
-is 2. Strings are compared as written, not normalized (`@import { normalize } from
+is 2. Strings are compared as written, not normalized (`import { normalize } from
 py.unicodedata`, then `normalize("NFC", s)`, makes one form). JavaScript counts differently:
 its `.length` and `indexOf` count UTF-16 units, so an index from JavaScript isn't one in V2.
 Case and order are the same in every language (`"İ".lower()` is `"i̇"`, and `sort` puts `Ç` after
@@ -976,14 +977,14 @@ for i in 0..3 {
         return count
     @export { bump }
 }
-@import { bump } from counter
+import { bump } from counter
 bump()
 print(bump())    // 2 — the definition block's state persists
 ```
 
 Blocks run **in program order**, like any other statement, with one exception: a language nothing
 needs yet doesn't start just because V2 passed one of its definition blocks (see
-[When a language starts](#when-a-language-starts)). In V2 code, an `@import` must come after the
+[When a language starts](#when-a-language-starts)). In V2 code, an `import` must come after the
 block it imports from; otherwise V2 reports which block is missing. (`@import` *inside* a block
 looks the function up when it is called, so blocks can import from each other in any order — see
 chapter 8.)
@@ -1111,7 +1112,7 @@ mean the same thing: `@python stats` and `@py stats` are the same block kind.
 ## 5. Languages
 
 Each block's tag names a **language**. V2 ships nine built-in languages that share functions
-with `@export` / `@import`, plus the [built-in run languages](#built-in-run-languages) below;
+with `@export` / `import`, plus the [built-in run languages](#built-in-run-languages) below;
 [chapter 13](#13-custom-languages) adds your own.
 
 | Tag (aliases)          | Language   | Needs                                  | Kind        |
@@ -1137,18 +1138,18 @@ A language costs nothing until your program needs it: when an action block runs,
 imported from it is called. A script with Python, JavaScript and Rust blocks that only calls the
 Python ones never starts Node or a compiler.
 
-While a language isn't running, its definition blocks and `@import`s at the top level of a file wait
+While a language isn't running, its definition blocks and `import`s at the top level of a file wait
 in line. When the language starts, the line runs first, in order, and from then on everything runs
 in program order as usual.
 
 ```v2
-// Python has not started, so this block waits, and so does the @import.
+// Python has not started, so this block waits, and so does the import.
 @py stats {
     def spread(xs):
         return max(xs) - min(xs)
     @export { spread }
 }
-@import { spread } from stats
+import { spread } from stats
 
 print("hello")                   // still no Python
 print(spread([1, 2]))            // Python starts, the line runs, then the call
@@ -1156,9 +1157,9 @@ print(spread([1, 2]))            // Python starts, the line runs, then the call
 
 Only what can't show the difference waits. These run when reached, as usual: a definition block
 with args, one that imports from `v2`, and blocks and imports inside `if`, `try`, loops or functions.
-An `@import` waits only if the file just calls the name (for a whole-module import, just uses
+An `import` waits only if the file just calls the name (for a whole-module import, just uses
 `m.name`). Read the name as a value (a constant, `print(x)`, passing it to a function) and the
-`@import` runs at its own line, starting the language. In a V2 module, public names don't wait
+`import` runs at its own line, starting the language. In a V2 module, public names don't wait
 either, because other files can use them.
 
 What this means for you:
@@ -1249,7 +1250,7 @@ usually in about a millisecond, longer if its memory has to return from disk. A 
   and in a `.ts` file alike; or use `@js`. Node 24 refuses `module M { … }` for its keyword: write
   `namespace M`, which takes types only (one with values is code, as above).
 - Node doesn't read `tsconfig.json`: to it a `"paths"` alias (`@/lib`, `~/utils`) is a package
-  that isn't installed, and the error's hint says so, for an `@import`, a `.ts` file's import and
+  that isn't installed, and the error's hint says so, for an `import`, a `.ts` file's import and
   a block's `require()` or `import()` alike. Import by a relative path, or name the alias in
   `package.json` `"imports"` (`"#lib/*": "./lib/*"`).
 - `@js` and `@ts` blocks can import from each other directly.
@@ -1265,7 +1266,7 @@ usually in about a millisecond, longer if its memory has to return from disk. A 
     function words(s) return s:gmatch("%a+") end
     @export { Point, words }
 }
-@import { Point, words } from shapes
+import { Point, words } from shapes
 
 let p = Point.new(3, 4)                  // a handle to the Lua object
 print(p.x, p.dist())                     // 3 5.0: dist is written with :, so p is its self
@@ -1301,8 +1302,8 @@ print(@lua(xs: [1, 2, 3]) { #xs })       // 3
 - A coroutine can't yield while a V2 function it called is still running: that `coroutine.yield`
   raises an error (`attempt to yield across a call into V2`), as Lua's own yields across a C
   call do. Yield before the call or after it returns.
-- `@import { f } from lua.mod` is `require("mod")`, which looks in the `.v2` file's folder and the
-  project root first, so a `mod.lua` next to the script is found. `@import lua.mod as m` gives the
+- `import { f } from lua.mod` is `require("mod")`, which looks in the `.v2` file's folder and the
+  project root first, so a `mod.lua` next to the script is found. `import lua.mod as m` gives the
   whole module as a handle.
 - `os.exit()` raises a `ForeignError` (`e.data.exit_code`) instead of ending your program; V2's
   own `exit(3)` ends it.
@@ -1355,10 +1356,10 @@ print("total ${total}")
 
 ---
 
-## 6. Sharing functions: `@export` and `@import`
+## 6. Sharing functions: `@export` and `import`
 
-`@export` makes names from a block available. `@import` brings them into V2 — or into another
-block.
+`@export` makes names from a block available. `import` brings them into V2 code, and `@import`
+into another block.
 
 ```v2
 @py geometry {
@@ -1370,7 +1371,7 @@ block.
     @export { area, circumference }
 }
 
-@import { area, circumference as circ } from geometry
+import { area, circumference as circ } from geometry
 print(area(2), circ(2))
 ```
 
@@ -1392,30 +1393,35 @@ Inside a block, on its own line:
   `lua` blocks it exports the block's global functions, not its args or imported names; list a
   table (an object, a module) explicitly. In
   compiled blocks it exports every non-`static`, non-`inline` function except `main` whose
-  signature V2 can convert; the others are left out, and an `@import` of one says why.
+  signature V2 can convert; the others are left out, and an import of one says why.
 - In `py`, `js`, `ts` and `lua` blocks you may also export a constant, e.g. `@export { VERSION }`; V2
   copies its value when the block loads (a Lua table holding functions, like `Point` in
   [Lua](#lua--lua), comes as a handle). Compiled blocks export functions only.
 - Exporting a class (Python) or constructor (JS) gives you a function that returns handles, and its
   own members work too, from a block or a package: `Temp.unit`, `Temp.parse("3")`, `Temp.unit = "F"`,
-  `Path.cwd()` after `@import { Path } from py.pathlib`. So do a function's own properties
-  (`dayjs.extend` after `@import { "default" as dayjs } from js.dayjs`). They belong to the object
+  `Path.cwd()` after `import { Path } from py.pathlib`. So do a function's own properties
+  (`dayjs.extend` after `import { "default" as dayjs } from js.dayjs`). They belong to the object
   the name had when its first member was used: a block that binds the name to something else later
   changes what a call reaches, not what its members are.
 - Every exported name is checked when the block loads; a missing name is an `ImportError`.
 - A name that isn't a valid V2 name (JavaScript's `$x`) can be written in quotes: `@export { "$x" }`,
-  and V2 code imports it in quotes too, with a V2 name after `as`: `@import { "$x" as dx } from …`.
+  and V2 code imports it in quotes too, with a V2 name after `as`: `import { "$x" as dx } from …`.
   Compiled blocks export functions by plain name; a quoted item there is a `SyntaxError`.
 - If your foreign code has a line that really starts with `@export` or `@import` (for example a
   Python decorator with that name, or a CSS `@import` line in a template literal or a docstring),
   write `@@export` / `@@import` and V2 passes it through with a single `@`.
 
-### 6.2 `@import`
+### 6.2 `import`
 
 ```text
-@import { name [as alias], ... } from SELECTOR
-@import MODULE_SELECTOR as alias
+import { name [as alias], ... } from SELECTOR       // V2 code
+import MODULE_SELECTOR as alias                     // V2 code
+@import { name [as alias], ... } from SELECTOR      // inside a block, on its own line
 ```
+
+V2 code has one `import`: with a path it loads another V2 file ([3.10](#310-modules)), with a
+list or a package selector it imports from blocks and packages. `@import` in V2 code is a
+`SyntaxError` that names `import` (`in V2 code, @import is written import now`).
 
 The **selector** says where to look:
 
@@ -1430,14 +1436,14 @@ The **selector** says where to look:
 
 Aliases of a tag work in selectors: `@python.stats` is `@py.stats`, `python.os` is `py.os`. `@js`
 and `@ts` blocks run in one worker, so `@js`, `@ts`, `@js.x` and `@ts.x` match blocks of either
-tag. The whole-module form `@import MODULE_SELECTOR as alias` only works with package selectors
+tag. The whole-module form `import MODULE_SELECTOR as alias` only works with package selectors
 like `py.numpy`, and only in V2 code. Inside a block it is a `SyntaxError`: use the language's own
 import there (`import numpy as np` in a `@py` block).
 
-An imported name is an ordinary V2 function in the scope where the `@import` appears, and a
+An imported name is an ordinary V2 function in the scope where the `import` appears, and a
 constant there (it can't be reassigned). Call it, pass it around, store it, or re-export it from a
 V2 module. List every name you import: there is
-no `@import { * }`.
+no `import { * }`.
 
 Inside a block, `@import` brings in functions only: naming a constant that a block or package
 exports is an `ImportError` (`'VERSION' is a constant — pass it in as a block arg`), at the `@import`
@@ -1468,7 +1474,7 @@ ImportError: Import of 'mean' from '@py' is ambiguous (exported by blocks 'stats
 | no block has that label                | `no block in this file is labeled 'stat' — did you mean 'stats'?`, or, with no close label, `…: a Python module is imported with py.stat, an npm package with js.stat` |
 | the selector starts with a V2 module's name (`import "./lib.v2" as lib`) | the hint says so: `lib is a V2 module (import "./lib.v2" as lib): use lib.total directly; …`, or in a block, `…: a block gets its names through V2, as in let total = lib.total at the file's top level, then @import { total } from v2 in the block` |
 | the block has no `@export`             | `block 'stats' exports nothing: add @export { mean } inside it` |
-| block not loaded yet (V2 code)         | `block 'stats' has not run yet — move this @import below it` |
+| block not loaded yet (V2 code)         | `block 'stats' has not run yet — move this import below it` |
 | block not loaded yet when a block calls `x` | `block 'stats' has not run yet — 'x' can't be called before it loads` |
 | block failed to load                   | `block 'stats' failed to load: <the original error>`        |
 | ambiguous name                         | see 6.3                                                     |
@@ -1482,44 +1488,44 @@ Blocks without a label appear in messages as `@py block at main.v2:12`.
 You don't need a block to use a library. Import it directly:
 
 ```v2
-@import { mean, median } from py.statistics
-@import { chunk } from js.lodash
+import { mean, median } from py.statistics
+import { chunk } from js.lodash
 
 print(mean([1, 2, 3, 4]))           // 2.5
 print(chunk([1, 2, 3, 4, 5], 2))    // [[1, 2], [3, 4], [5]]
 ```
 
-- `py.name` imports a Python module; dotted names work: `@import { join } from py.os.path`.
+- `py.name` imports a Python module; dotted names work: `import { join } from py.os.path`.
 - `js.name` imports an npm package (or Node built-in, e.g. `js.fs`, `js.path`). Package names with
-  unusual characters are quoted: `@import { format } from js."date-fns"`,
-  `@import { z } from js."@scope/pkg"`. A local JavaScript file is a quoted relative path, from
-  the `.v2` file's folder: `@import { render } from js."./helpers.js"` (TypeScript:
+  unusual characters are quoted: `import { format } from js."date-fns"`,
+  `import { z } from js."@scope/pkg"`. A local JavaScript file is a quoted relative path, from
+  the `.v2` file's folder: `import { render } from js."./helpers.js"` (TypeScript:
   `ts."./helpers.ts"`). Node runs a TypeScript file as it is written, so its imports of other
   `.ts` files name them with `.ts` (`./math.ts`, not tsc's `./math.js` or `./math`), and a type
   or interface is imported with `import type`; the hint of either error says so. A type is gone
   when the file runs, so V2 can't import one either. Node has no JSX: a `.jsx` or `.tsx` file is
   compiled first, and you import the `.js` your build writes, unless a loader set through
   `NODE_OPTIONS` runs it (`NODE_OPTIONS="--require @babel/register"`).
-- A JavaScript default export is imported by name: `@import { "default" as dayjs } from js.dayjs`.
+- A JavaScript default export is imported by name: `import { "default" as dayjs } from js.dayjs`.
 - `lua.name` is Lua's `require("name")`, dots included (`lua.socket.http`). A
   `name.lua` (or `name/init.lua`) in the `.v2` file's folder or the project root comes first,
   then Lua's own `package.path` and `package.cpath` (your `LUA_PATH`, `LUA_CPATH`, a LuaRocks
   tree). A module that isn't there is an `ImportError` whose hint says where Lua looked. As with
   `require`, a name is loaded once per run: a `.v2` file in another folder that imports the same
   name gets the module already loaded.
-- **Whole module as a handle:** `@import py.numpy as np` (or `lua.string as s`) gives you the module itself. If a
+- **Whole module as a handle:** `import py.numpy as np` (or `lua.string as s`) gives you the module itself. If a
   JavaScript package *is* a function (`module.exports = function …`), the handle can be called
   directly. A function imported by name is a V2 `func` and brings none of its own properties: for
-  `dayjs.extend` or `_.chunk`, import the whole module, `@import js.dayjs as dayjs`.
+  `dayjs.extend` or `_.chunk`, import the whole module, `import js.dayjs as dayjs`.
 
 ```v2
-@import py.numpy as np
+import py.numpy as np
 let a = np.array([1, 2, 3])
 print(a.mean())                        // 2.0
 print(to_data(np.multiply(a, 2)))    // [2, 4, 6] — use functions, not operators, on handles
 ```
 
-Names that are V2 keywords can be imported with quotes: `@import { "from" as rx_from } from js.rxjs`.
+Names that are V2 keywords can be imported with quotes: `import { "from" as rx_from } from js.rxjs`.
 
 **Where packages come from.** V2 does not install packages for you. Install them with the
 language's own tools and tell V2 where they are:
@@ -1566,8 +1572,8 @@ and V2 says so once on stderr, `note: js.legacy from … resolves to …, but th
 …`. A block's `require()` still looks from its own file's folder.
 
 A module that doesn't exist is an `ImportError` carrying the foreign message
-(`No module named 'pandas'`), raised at the `@import`, or when the language starts or at the first
-call if the `@import` [waited](#when-a-language-starts). Its hint says what to check or install. A
+(`No module named 'pandas'`), raised at the `import`, or when the language starts or at the first
+call if the `import` [waited](#when-a-language-starts). Its hint says what to check or install. A
 `require()` or `import()` in a `@js` or `@ts` block of a package Node can't find is a
 `ForeignError` from the block, with the same hint.
 
@@ -1575,7 +1581,8 @@ call if the `@import` [waited](#when-a-language-starts). Its hint says what to c
 
 ## 8. Cross-language calls and callbacks
 
-`@import` also works **inside** blocks, so every language can call every other — and V2 itself.
+Blocks import too, with `@import` **inside** them, so every language can call every other — and V2
+itself.
 
 ```v2
 @py calc {
@@ -1593,7 +1600,7 @@ call if the `@import` [waited](#when-a-language-starts). Its hint says what to c
     @export { summary }
 }
 
-@import { summary } from report
+import { summary } from report
 print(summary([1, 2, 3]))
 ```
 
@@ -1629,7 +1636,7 @@ languages — including ones you got back as values (callable handles, 9.2):
         return sorted(items, key=key)
     @export { sort_by }
 }
-@import { sort_by } from sorter
+import { sort_by } from sorter
 
 let people = [{name: "Ada", age: 36}, {name: "Grace", age: 85}, {name: "Linus", age: 21}]
 let by_age = sort_by(people, p => p.age)
@@ -1669,7 +1676,7 @@ imported functions there take and return **JSON text** (see [11.6](#116-calling-
     }
     @export { average }
 }
-@import { average } from stats
+import { average } from stats
 print(average(3.0, 4.0))   // 3.5 — Rust called a Python library
 ```
 
@@ -1745,7 +1752,7 @@ Only plain `list`, `tuple` and `dict` values convert; subclasses such as `namedt
 of its own, which would lose `this` as a copy, or a Lua table with a metatable or functions in it. Subclasses of `int`, `float` and `str`
 arrive as the plain value, so an `IntEnum` member is just its number. Functions go *into* foreign
 code as callables. Foreign functions, methods and classes that come *back* as values are callable
-handles (`type()` says `"handle"`); names you bring in with `@import` are ordinary `func` values,
+handles (`type()` says `"handle"`); names you bring in with `import` are ordinary `func` values,
 and passed back to their own language they arrive as the original function or class.
 
 Because data is copied, a Python function that changes a list you passed in does **not** change
@@ -1766,7 +1773,7 @@ Python int too big for 64 bits, a JS `Map` — comes back as a **handle**: a ref
 object inside the other language.
 
 ```v2
-@import py.pandas as pd
+import py.pandas as pd
 
 let df = pd.read_csv("sales.csv")
 print(len(df))                       // number of rows
@@ -1845,7 +1852,7 @@ A foreign exception becomes a normal V2 error you can catch:
         return a / b
     @export { ratio }
 }
-@import { ratio } from risky
+import { ratio } from risky
 
 try {
     ratio(1, 0)
@@ -1900,7 +1907,7 @@ if has_lang("rust") {
 ```
 
 Call the optional language's functions only inside the `if`: naming one as a value
-(`let f = has_lang("js") ? fast : slow`) loads its `@import` at its own line, where a
+(`let f = has_lang("js") ? fast : slow`) loads its `import` at its own line, where a
 missing language is an error.
 
 ---
@@ -1956,11 +1963,11 @@ arguments.
     @export { shout }
 }
 
-@import { hypot3 } from fastmath
-@import { reversed } from words
-@import { count_primes } from primes
-@import { mean } from stats
-@import { shout } from loud
+import { hypot3 } from fastmath
+import { reversed } from words
+import { count_primes } from primes
+import { mean } from stats
+import { shout } from loud
 
 print(hypot3(1, 2, 2))          // 3.0
 print(reversed("stressed"))     // desserts
@@ -2012,7 +2019,7 @@ Lists, dicts and callbacks work as they do for `extern` ([12.1](#121-structs)-[1
     int apply(int (*f)(int), int x) { return f(x); }
     @export { mid, scale, apply }
 }
-@import { mid, scale, apply } from geo
+import { mid, scale, apply } from geo
 print(mid({x: 0.0, y: 0.0}, {x: 4.0, y: 2.0}))    // {"x": 2.0, "y": 1.0}
 let xs = [1.0, 2.0, 3.0]
 scale(xs, len(xs), 10.0)
@@ -2057,7 +2064,7 @@ print(apply(n => n * n, 7))                       // 49
     fn twice(f: extern "C" fn(i64) -> i64, x: i64) -> i64 { f(f(x)) }
     @export { span, doubled, bump, twice }
 }
-@import { span, doubled, bump, twice } from stats
+import { span, doubled, bump, twice } from stats
 print(span([3.0, 1.0, 2.0]))          // {"lo": 1.0, "hi": 3.0}
 print(doubled([1, 2, 3]))             // [2, 4, 6]
 let ys = [1, 2]
@@ -2085,7 +2092,7 @@ print(twice(n => n + 10, 1))          // 21
     }
     @export { farthest, double, ratio }
 }
-@import { farthest, double, ratio } from shapes
+import { farthest, double, ratio } from shapes
 print(farthest([{x: 1.0, y: 0.0}, {x: 3.0, y: 4.0}]))    // {"x": 3.0, "y": 4.0}
 let ns = [1, 2, 3]
 double(ns)
@@ -2187,7 +2194,7 @@ unless Go has them already).
     }
     @export { roll }
 }
-@import { roll } from dice
+import { roll } from dice
 print(roll() <= 6)    // true
 ```
 
@@ -2679,8 +2686,8 @@ It needs a C compiler: the one compiled blocks use (`cc`, else `gcc` or `clang`,
 `[lang.c]` in v2.toml, [11.1](#11-compiled-blocks)). The program runs on Linux, like V2.
 
 A built program is plain V2. What needs another language's runtime can't be built: blocks of any
-language, compiled ones included, `@import` and `@export`, `extern`, a `lang` statement and
-`has_lang`. `v2 build` stops at the first, and says where:
+language, compiled ones included, an `import` from a block or package, `extern`, a `lang`
+statement and `has_lang`. `v2 build` stops at the first, and says where:
 
 ```text
 app.v2:4:1: v2 build can't build a @py block: run the script with v2 app.v2
@@ -2749,8 +2756,8 @@ def bonus(x):
 `main.v2`:
 
 ```v2
-@import { bonus } from py.math_ops           // a local Python file
-@import { mean } from py.statistics          // Python's standard library
+import { bonus } from py.math_ops            // a local Python file
+import { mean } from py.statistics           // Python's standard library
 
 print(bonus(5))                              // 22
 print(mean([10, 20, 30]))                    // 20
@@ -2768,9 +2775,9 @@ print(mean([10, 20, 30]))                    // 20
     @export { py_square }
 }
 
-@import { py_bonus } from @py                // all @py blocks
-@import { py_square } from calculations      // by label
-@import { py_square as square } from @py.calculations   // exact
+import { py_bonus } from @py                 // all @py blocks
+import { py_square } from calculations       // by label
+import { py_square as square } from @py.calculations    // exact
 
 @js {
     @import { py_bonus } from @py
@@ -2789,8 +2796,8 @@ print(mean([10, 20, 30]))                    // 20
     @export { js_combo }
 }
 
-@import { js_bonus_twice } from @js
-@import { js_combo } from reports
+import { js_bonus_twice } from @js
+import { js_combo } from reports
 
 print(js_bonus_twice(5))     // 44
 print(js_combo(5))           // 47
@@ -2799,7 +2806,7 @@ print(js_combo(5))           // 47
 ### 17.2 A spreadsheet through a pandas handle
 
 ```v2
-@import py.pandas as pd
+import py.pandas as pd
 
 let df = pd.read_csv("sales.csv")
 let by_region = df.groupby("region")["revenue"].sum()
@@ -2826,17 +2833,17 @@ for region, total in to_data(by_region) {    // to_dict() -> V2 dict
     }
     @export { monte_carlo_pi }
 }
-@import { monte_carlo_pi } from sim
+import { monte_carlo_pi } from sim
 print(monte_carlo_pi(10_000_000))
 ```
 
 ### 17.4 An npm package
 
 ```v2
-@import js.slugify as slugify                // after `npm install slugify`; the package is a function
+import js.slugify as slugify                 // after `npm install slugify`; the package is a function
 print(slugify("Hello World from V2"))        // Hello-World-from-V2
 
-@import { kebabCase } from js.lodash         // after `npm install lodash`
+import { kebabCase } from js.lodash          // after `npm install lodash`
 print(kebabCase("Hello World"))              // hello-world
 ```
 
@@ -2855,7 +2862,7 @@ func progress(done, total) {
         return len(items)
     @export { process }
 }
-@import { process } from worker
+import { process } from worker
 process(["a", "b", "c"])
 ```
 
@@ -2890,7 +2897,7 @@ func greet(name) {
     }
     @export { serve }
 }
-@import { serve } from web
+import { serve } from web
 print(serve(8181))                           // after /stop: stopped
 ```
 
@@ -2903,7 +2910,7 @@ print(serve(8181))                           // after /stop: stopped
 ```text
 program     = { statement }                   (a statement ends at a line end or ";", 3.1)
 statement   = let | const | assign | if | while | for | "break" | "continue"
-            | return | throw | try | func | import | engine_import | extern
+            | return | throw | try | func | import | extern
             | lang | block | call
 call        = an expr whose last step is a call: f(), a.b(), x?.y()
               (parentheses may surround a call or a block; any other expression is not a
@@ -2921,9 +2928,9 @@ params      = [ param { "," param } [ "," ] ]      param = NAME [ "=" expr ] | "
 return      = "return" [ expr ]
 throw       = "throw" expr
 try         = "try" body [ "catch" [ NAME | "(" NAME ")" ] body ] [ "finally" body ]
-import      = "import" STRING "as" NAME
-engine_import = "@import" ( "{" items "}" "from" selector | selector "as" NAME )
-              (the "as" form takes a package selector and is not allowed inside blocks)
+import      = "import" ( STRING "as" NAME | "{" items "}" "from" selector | package "as" NAME )
+              (inside a block, its own line "@import" "{" items "}" "from" selector imports;
+              "@import" in V2 code is a SyntaxError)
 items       = item { "," item } [ "," ]           item = ( NAME | STRING ) [ "as" NAME ]
 selector    = "@" TAG [ "." NAME ] | NAME | package | "v2"
 package     = LANG "." segment { "." segment }     segment = NAME | STRING
@@ -3165,8 +3172,8 @@ there and in the folders above. So don't keep or run scripts under a folder that
 write to, such as `/tmp`: keep projects under your user folder.
 
 **Is it fast?** Yes: faster than Python on most code, and near C on number code. A script
-without blocks (what `v2 build` can build, [15.1](#151-building-a-program): no block, `@import`,
-`extern`, `lang` statement or `has_lang` in it or the files it imports) runs as a compiled program from its
+without blocks (what `v2 build` can build, [15.1](#151-building-a-program): no block, `import`
+from a block or package, `extern`, `lang` statement or `has_lang` in it or the files it imports) runs as a compiled program from its
 second run on. After a run that took more than about 50 ms, V2 builds it in the background with
 your system's C compiler (`cc`, `gcc` or `clang`), as `v2 build` would, and keeps the program in
 `~/.v2/cache/run`; from then on `v2 app.v2` starts that program instead, while the script and the

@@ -11,5 +11,5 @@
     func n() int64 { return int64(len(raw) + len(str)) + int64(r) }
     @export { n }
 }
-@import { n } from s
+import { n } from s
 print(n())

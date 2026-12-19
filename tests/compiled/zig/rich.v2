@@ -40,7 +40,7 @@
     }
     @export { farthest, double, total, grow, width, twice, primes, ratio }
 }
-@import { farthest, double, total, grow, width, twice, primes, ratio } from shapes
+import { farthest, double, total, grow, width, twice, primes, ratio } from shapes
 print(farthest([{x: 1.0, y: 0.0}, {x: 3.0, y: 4.0}]))
 let ns = [1, 2, 3]
 double(ns)

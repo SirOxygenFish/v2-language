@@ -5,6 +5,6 @@
     function ping() { return 1 }
     @export { ping }
 }
-@import { ping } from H
+import { ping } from H
 ping()
 print("v2 done")

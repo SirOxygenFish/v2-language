@@ -15,7 +15,7 @@ func down(n) {
         return down(n - 1) + 1
     @export { py_down }
 }
-@import { py_down } from rec
+import { py_down } from rec
 print(py_down(63))
 try {
     py_down(64)

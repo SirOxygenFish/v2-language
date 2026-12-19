@@ -9,14 +9,14 @@
     function twice(x: number): number { return x * 2 }
     @export { twice }
 }
-@import { shout } from report
-@import { twice } from typed
-@import { join } from js.path
-@import js.path as jpath
+import { shout } from report
+import { twice } from typed
+import { join } from js.path
+import js.path as jpath
 @py calc {
     def square(x):
         return x * x
     @export { square }
 }
-@import { square } from calc
+import { square } from calc
 print(square(4))

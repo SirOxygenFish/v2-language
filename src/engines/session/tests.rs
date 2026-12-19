@@ -1271,7 +1271,7 @@ fn a_worker_without_modules_is_sent_no_module_frame() {
         w.recv_t("bye");
     });
     it.handshake(s, at()).unwrap();
-    let file = it.sm.add(PathBuf::from("C:/proj/mods.v2"), "mods.v2".into(), "@import { mean } from py.statistics\n");
+    let file = it.sm.add(PathBuf::from("C:/proj/mods.v2"), "mods.v2".into(), "import { mean } from py.statistics\n");
     let toks = crate::syntax::lexer::lex(&it.sm, file).unwrap();
     let program = crate::syntax::parser::parse_program(&it.sm, toks).unwrap();
     let e = err_of(it.run(file, &program));
@@ -1290,7 +1290,7 @@ fn a_session_that_failed_to_start_reports_its_own_error_first() {
     });
     assert_eq!(&*err_of(it.handshake(s, at())).kind, "LangNotFoundError");
     t.join().unwrap();
-    let file = it.sm.add(PathBuf::from("C:/proj/mods.v2"), "mods.v2".into(), "@import { mean } from py.statistics\n");
+    let file = it.sm.add(PathBuf::from("C:/proj/mods.v2"), "mods.v2".into(), "import { mean } from py.statistics\n");
     let toks = crate::syntax::lexer::lex(&it.sm, file).unwrap();
     let program = crate::syntax::parser::parse_program(&it.sm, toks).unwrap();
     let e = err_of(it.run(file, &program));

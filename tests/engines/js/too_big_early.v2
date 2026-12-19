@@ -23,7 +23,7 @@
     const big = new Map([["a", new Array(200000000)]]);
     @export { bytes, holes, fewer, shared, keys, floats, calls, big }
 }
-@import { bytes, holes, fewer, shared, keys, floats, calls, big } from @js
+import { bytes, holes, fewer, shared, keys, floats, calls, big } from @js
 func show(f) {
     try {
         f()

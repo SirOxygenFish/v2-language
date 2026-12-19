@@ -14,24 +14,24 @@ func show(f) {
     }
 }
 show(() => {
-    @import { square, flavor, Vec } from js."v2-test-dual"
+    import { square, flavor, Vec } from js."v2-test-dual"
     return [square(3), flavor, Vec]
 })
 // A subpath through an `exports` pattern.
 show(() => {
-    @import { only } from js."v2-test-dual/extra"
+    import { only } from js."v2-test-dual/extra"
     return only()
 })
 // What both builds have loads, from the require build.
-@import { square, flavor } from js."v2-test-dual"
+import { square, flavor } from js."v2-test-dual"
 print(square(4), flavor)
 // A name close to one it has: the did-you-mean is the likely fix, so no hint.
 show(() => {
-    @import { sqare } from js."v2-test-dual"
+    import { sqare } from js."v2-test-dual"
     return sqare
 })
 // A package with one build: no hint.
 show(() => {
-    @import { nope } from js."v2-test-pkg"
+    import { nope } from js."v2-test-pkg"
     return nope
 })

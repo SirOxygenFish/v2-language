@@ -15,7 +15,7 @@
         sys.exit(3)
     @export { plot, later, twice, name, leave }
 }
-@import { plot, later, twice, name, leave } from @py
+import { plot, later, twice, name, leave } from @py
 print(plot([1, 2], color: "red"), plot([1], width: 2), plot([]))
 print(later(1), twice(1))
 print(name() == "__main__", type(name()))
@@ -51,7 +51,7 @@ for i in 0..3 {
         return count
     @export { bump }
 }
-@import { bump } from counter
+import { bump } from counter
 bump()
 print(bump())
 @py {

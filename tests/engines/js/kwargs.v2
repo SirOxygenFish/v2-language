@@ -7,14 +7,14 @@
     }
     @export { join }
 }
-@import { join } from text
+import { join } from text
 print(join(1, 2))
 try {
     join(1, sep: "-")
 } catch e {
     print(e.type, "|", e.message)
 }
-@import { basename } from js.path
+import { basename } from js.path
 try {
     basename("a/b.txt", ext: ".txt")
 } catch e {

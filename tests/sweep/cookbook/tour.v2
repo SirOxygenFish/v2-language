@@ -1,7 +1,7 @@
 // requires: py js
 // DOCS 17.1.
-@import { bonus } from py.math_ops           // a local Python file
-@import { mean } from py.statistics          // Python's standard library
+import { bonus } from py.math_ops           // a local Python file
+import { mean } from py.statistics          // Python's standard library
 
 print(bonus(5))                              // 22
 print(mean([10, 20, 30]))                    // 20
@@ -19,9 +19,9 @@ print(mean([10, 20, 30]))                    // 20
     @export { py_square }
 }
 
-@import { py_bonus } from @py                // all @py blocks
-@import { py_square } from calculations      // by label
-@import { py_square as square } from @py.calculations   // exact
+import { py_bonus } from @py                // all @py blocks
+import { py_square } from calculations      // by label
+import { py_square as square } from @py.calculations   // exact
 
 @js {
     @import { py_bonus } from @py
@@ -40,8 +40,8 @@ print(mean([10, 20, 30]))                    // 20
     @export { js_combo }
 }
 
-@import { js_bonus_twice } from @js
-@import { js_combo } from reports
+import { js_bonus_twice } from @js
+import { js_combo } from reports
 
 print(js_bonus_twice(5))     // 44
 print(js_combo(5))           // 47

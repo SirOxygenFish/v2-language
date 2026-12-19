@@ -12,7 +12,7 @@
         print(text)
     @export { Big, say }
 }
-@import { Big, say } from @py
+import { Big, say } from @py
 let ticks = 0
 
 // A closure in the frame: a cycle, so what it doesn't use goes first, then the frame.

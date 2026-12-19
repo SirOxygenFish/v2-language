@@ -14,7 +14,7 @@ func quit() {
     }
     @export { go }
 }
-@import { go } from calls
+import { go } from calls
 try {
     go()
 } finally {

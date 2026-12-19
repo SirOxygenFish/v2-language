@@ -322,14 +322,14 @@ fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, I
     let next = match ext.as_str() {
         "py" if !rel.contains("..") && Path::new(rel).is_relative() => {
             let module = rel.trim_end_matches(".py").replace(['/', '\\'], ".");
-            format!("a Python file is imported with @import {{ name }} from py.{module}")
+            format!("a Python file is imported with import {{ name }} from py.{module}")
         }
-        "py" => "a Python file next to a .v2 file is imported with @import { name } from py.NAME".to_string(),
-        "js" | "mjs" | "cjs" => format!("a JavaScript file is imported with @import {{ name }} from js.\"{spec}\""),
-        "ts" | "mts" | "cts" => format!("a TypeScript file is imported with @import {{ name }} from ts.\"{spec}\""),
+        "py" => "a Python file next to a .v2 file is imported with import { name } from py.NAME".to_string(),
+        "js" | "mjs" | "cjs" => format!("a JavaScript file is imported with import {{ name }} from js.\"{spec}\""),
+        "ts" | "mts" | "cts" => format!("a TypeScript file is imported with import {{ name }} from ts.\"{spec}\""),
         "lua" if !rel.contains("..") && Path::new(rel).is_relative() => {
             let module = rel.trim_end_matches(".lua").replace(['/', '\\'], ".");
-            format!("a Lua file is imported with @import {{ name }} from lua.{module}")
+            format!("a Lua file is imported with import {{ name }} from lua.{module}")
         }
         // An absolute path is read as it is: script_dir() would come before it (round 17).
         _ if Path::new(rel).is_absolute() || Path::new(rel).has_root() => {

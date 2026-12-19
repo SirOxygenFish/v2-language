@@ -16,7 +16,7 @@ func mid() {
     }
     @export { inner, outer }
 }
-@import { inner, outer } from r
+import { inner, outer } from r
 try {
     outer()
 } catch e {

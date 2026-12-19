@@ -24,7 +24,7 @@
     function same(x) return x end
     @export { Account, counter, gen, same }
 }
-@import { Account, counter, gen, same } from objs
+import { Account, counter, gen, same } from objs
 let a = Account.new("ada")
 print(type(a), a)
 print(a.deposit(5), a.deposit(7))

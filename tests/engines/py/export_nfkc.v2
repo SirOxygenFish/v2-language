@@ -19,7 +19,7 @@ try {
     }
 } catch e {
     print(e.message.split(" (")[1])
-    print(e.message.split(" import it as ")[1])
+    print(e.message.split(" import it with ")[1])
 }
 // What the message says works.
 @py q {
@@ -27,13 +27,13 @@ try {
         return "hi"
     @export { hello }
 }
-@import { hello as ｈｅｌｌｏ } from q
+import { hello as ｈｅｌｌｏ } from q
 print(ｈｅｌｌｏ())
 @py {
     ﬁle = 1
     @export { file }
 }
-@import { file as ﬁle } from @py
+import { file as ﬁle } from @py
 print(ﬁle)
 // Only a block whose top level, read as Python reads names, defines that name (an assignment
 // too) gets that wording; else the plain message (round 20's review).
@@ -114,13 +114,13 @@ try {
         pass
     @export { count }
 }
-@import { count as ｃｏｕｎｔ } from loop2
+import { count as ｃｏｕｎｔ } from loop2
 print(ｃｏｕｎｔ)
 @py imp2 {
     from string import digits as ｄｉｇｉｔｓ
     @export { digits }
 }
-@import { digits as ｄｉｇｉｔｓ } from imp2
+import { digits as ｄｉｇｉｔｓ } from imp2
 print(ｄｉｇｉｔｓ)
 // An export one accent away gets its did-you-mean (5.9).
 @py r {
@@ -129,7 +129,7 @@ print(ｄｉｇｉｔｓ)
     @export { büyüt }
 }
 try {
-    @import { buyut } from r
+    import { buyut } from r
 } catch e {
     print(e.type, "|", e.message)
 }

@@ -23,7 +23,7 @@
     pub struct Pt { pub x: i32, pub y: i32 }
     @export { * }
 }
-@import { total, shift, owned, corners, none, width, widen, apply, panics } from geo
+import { total, shift, owned, corners, none, width, widen, apply, panics } from geo
 print(total([1, 2, 3]), total([]))
 let pts = [{x: 1, y: 1}, {x: 2, y: 2}]
 shift(pts, 10)

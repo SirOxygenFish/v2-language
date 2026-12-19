@@ -17,6 +17,6 @@
     function get() { return result }
     @export { get }
 }
-@import { get } from consumer
+import { get } from consumer
 @py { print("py") }
 print(get())

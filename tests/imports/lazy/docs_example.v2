@@ -6,7 +6,7 @@
         return max(xs) - min(xs)
     @export { spread }
 }
-@import { spread } from stats
+import { spread } from stats
 
 print("hello")                   // still no Python
 print(spread([1, 2]))            // Python starts, the line runs, then the call

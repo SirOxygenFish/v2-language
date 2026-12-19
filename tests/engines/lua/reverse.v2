@@ -15,7 +15,7 @@ func double(x) {
     function bounce(f, n) return f(n) end
     @export { apply, apply_all, bounce }
 }
-@import { apply, apply_all, bounce } from cb
+import { apply, apply_all, bounce } from cb
 print(apply(double, 21), apply_all(double, [1, 2, 3]))
 print(@lua(f: double) { f(5) })
 func failing(x) {
@@ -48,5 +48,5 @@ func hello(n) {
     def py_up(s): return s.upper()
     @export { py_up }
 }
-@import { greet } from r
+import { greet } from r
 print(greet("ada"))

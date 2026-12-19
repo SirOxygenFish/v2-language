@@ -6,7 +6,7 @@
         return 1
     @export { mean }
 }
-@import { mean } from @py
+import { mean } from @py
 @py b {
     def mean():
         return 2

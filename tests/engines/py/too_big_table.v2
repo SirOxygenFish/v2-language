@@ -57,7 +57,7 @@ func show(f) {
         return Array()
     @export { table, floats, array }
 }
-@import { table, floats, array } from tables
+import { table, floats, array } from tables
 show(() => to_data(table()))
 show(() => to_data(floats()))
 show(() => to_data(array()))

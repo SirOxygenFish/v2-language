@@ -1,9 +1,10 @@
 //! Scripts that run as their built programs (INTERNALS 23.5): `v2 app.v2` for a script that
-//! `v2 build` can build (no block, `@import`, `extern` or engine builtin, in it or a file it
-//! imports) runs the program built from it when there is one for its files as they are now, and
-//! otherwise runs the script and, when that took a while, builds the program in the background
-//! for the next start. The program is built from the same files, from the same folder, so its
-//! messages name them as the run does; `script_dir()` is each file's folder, as in the run.
+//! `v2 build` can build (no block, `import` from a block or package, `extern` or engine builtin,
+//! in it or a file it imports) runs the program built from it when there is one for its files as
+//! they are now, and otherwise runs the script and, when that took a while, builds the program in
+//! the background for the next start. The program is built from the same files, from the same
+//! folder, so its messages name them as the run does; `script_dir()` is each file's folder, as in
+//! the run.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -10,8 +10,8 @@
         return 2
     @export { fp }
 }
-@import { f } from J
-@import { fp } from P
+import { f } from J
+import { fp } from P
 try {
     f()
 } catch e {

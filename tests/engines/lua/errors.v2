@@ -25,7 +25,7 @@ try {
     function tostr_err() error(setmetatable({}, {__tostring = function() return "custom text" end, __name = "MyErr"})) end
     @export { divide, boom, custom, quit, readin, nilerr, tostr_err }
 }
-@import { divide, boom, custom, quit, readin, nilerr, tostr_err } from risky
+import { divide, boom, custom, quit, readin, nilerr, tostr_err } from risky
 for f in [() => divide(1, 0), () => boom({}), custom, quit, readin, nilerr, tostr_err] {
     try { f() } catch e {
         print(e.type, "|", e.foreign_type, "|", e.message, "|", e.line, "|", e.lang, "|", e.data)

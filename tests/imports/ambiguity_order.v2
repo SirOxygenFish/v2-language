@@ -15,7 +15,7 @@ func show(f) {
 }
 // `calc` lists mean too, though it hasn't run yet.
 show(() => {
-    @import { mean } from @py
+    import { mean } from @py
     return mean
 })
 @py calc {
@@ -25,7 +25,7 @@ show(() => {
 }
 // Only `solo` lists median, and it hasn't run.
 show(() => {
-    @import { median } from @py
+    import { median } from @py
     return median
 })
 @py solo {
@@ -39,7 +39,7 @@ show(() => {
     @export { total }
 }
 // `star` hasn't run, so only `one` provides total.
-@import { total } from @py
+import { total } from @py
 print(total())
 @py star {
     def total():
@@ -47,12 +47,12 @@ print(total())
     @export { * }
 }
 show(() => {
-    @import { total } from @py
+    import { total } from @py
     return total
 })
 // A block reached while it is still loading.
 func early() {
-    @import { x } from loading
+    import { x } from loading
     return x
 }
 @py loading(early) {
@@ -73,6 +73,6 @@ try {
 } catch e {
 }
 show(() => {
-    @import { y } from broken
+    import { y } from broken
     return y
 })

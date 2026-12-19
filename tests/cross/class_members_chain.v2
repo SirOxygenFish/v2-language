@@ -11,7 +11,7 @@
     @import { K } from a
     @export { K }
 }
-@import { K } from b
+import { K } from b
 print(K.n, K.hi())
 
 @py k {
@@ -27,8 +27,8 @@ print(K.n, K.hi())
     function setg(f) { g = f }
     @export { g, setg }
 }
-@import { C } from k
-@import { g, setg } from j
+import { C } from k
+import { g, setg } from j
 setg(C)
 print(g.x, g.m())
 g.x = 5
@@ -47,8 +47,8 @@ print(C.x, g.x)
     function setf(x) { f = x }
     @export { f, setf }
 }
-@import { h, seth } from p
-@import { f, setf } from q
+import { h, seth } from p
+import { f, setf } from q
 seth(f)
 setf(h)
 try {

@@ -10,7 +10,7 @@
     }
     @export { summary }
 }
-@import { summary } from report
+import { summary } from report
 print(summary([1, 2, 3]))
 // Another engine's module is imported when its function is first called.
 @js {

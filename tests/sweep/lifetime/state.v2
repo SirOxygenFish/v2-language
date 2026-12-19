@@ -15,7 +15,7 @@
         return Box()
     @export { bump, box }
 }
-@import { bump, box } from @py
+import { bump, box } from @py
 let b = box()
 for i in 0..5 {
     bump()
@@ -29,6 +29,6 @@ print(bump(), b.add(), b.v)
     function call(x) { return saved(x) }
     @export { keep, call }
 }
-@import { keep, call } from @js
+import { keep, call } from @js
 keep(x => x * 2)
 print(call(21))

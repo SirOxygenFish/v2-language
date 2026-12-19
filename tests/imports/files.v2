@@ -9,5 +9,5 @@
 import "fixtures/util.v2" as util
 print(util.mean([1, 2, 3]), util.local())
 print(util.from_main_py())
-@import { mean } from @py
+import { mean } from @py
 print(mean([1]))

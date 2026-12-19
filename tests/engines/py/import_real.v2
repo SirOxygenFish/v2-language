@@ -45,8 +45,8 @@
                 copy.deepcopy({"cb": fn1})["cb"] is fn1]
     @export { go2 }
 }
-@import { go } from early
-@import { go2 } from late
+import { go } from early
+import { go2 } from late
 print(go())
 print(go2())
 // A module's names are real too.

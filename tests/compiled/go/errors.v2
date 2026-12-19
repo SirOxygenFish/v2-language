@@ -38,7 +38,7 @@
     }
     @export { div, open, even, boom, custom }
 }
-@import { div, open, even, boom, custom } from errs
+import { div, open, even, boom, custom } from errs
 print(div(7, 2), even(4), open("errors.v2"))
 func show(f) {
     try {

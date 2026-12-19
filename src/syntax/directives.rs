@@ -585,7 +585,7 @@ impl<'a> DirParser<'a> {
         } else {
             // Inside a block a whole module comes from the language's own import (13.7).
             let hint = self.whole_module_hint(tag);
-            Err(Diag::new("the whole-module form of @import is only valid in V2 code", start).hint(hint))
+            Err(Diag::new("the whole-module form, import PACKAGE as NAME, is only valid in V2 code", start).hint(hint))
         }
     }
 
@@ -699,7 +699,7 @@ fn fits(ascii: char, toks: &[DTok], depth: i32, after: &str) -> bool {
 }
 
 /// JavaScript's `export { show as pyshow }`: the hint, with the item as each list writes it: a
-/// quoted name keeps its quotes (`"$x"`), and a V2 keyword, bare in @export, is quoted in @import
+/// quoted name keeps its quotes (`"$x"`), and a V2 keyword, bare in @export, is quoted in import
 /// (DOCS 6.1, 6.2).
 fn rename_hint(item: Option<&DK>) -> String {
     let (exported, imported) = match item {
@@ -708,7 +708,7 @@ fn rename_hint(item: Option<&DK>) -> String {
         Some(DK::Str(n)) => (format!("{:?}", &**n), format!("{:?}", &**n)),
         _ => ("name".to_string(), "name".to_string()),
     };
-    format!("@export can't rename: export {exported} and rename it where it is imported, as in @import {{ {imported} as other }} from …")
+    format!("@export can't rename: export {exported} and rename it where it is imported, as in import {{ {imported} as other }} from …")
 }
 
 fn push_export(exports: &mut Exports, text: Rc<str>, span: Span) -> Result<(), Diag> {
@@ -1012,7 +1012,7 @@ mod tests {
         assert_eq!(err("@py {\n @export { f\n}"), "@py block is never closed");
         assert_eq!(err("@py ```\n @export { f\n```\n"), "unterminated @export list");
         assert_eq!(err("@py {\n @export { f } g\n}"), "unexpected text after the directive");
-        assert_eq!(err("@py {\n @import calc as c\n}"), "the whole-module form of @import is only valid in V2 code");
+        assert_eq!(err("@py {\n @import calc as c\n}"), "the whole-module form, import PACKAGE as NAME, is only valid in V2 code");
         assert_eq!(err("@py {\n @import { a }\n}"), "expected `from` after the @import list");
     }
 
@@ -1084,7 +1084,7 @@ mod tests {
             ("@py {\n  @import py.numpy\n}", "import names instead: @import { … } from …"),
         ] {
             let d = diag(src);
-            assert_eq!((d.message.as_str(), d.hint.as_deref()), ("the whole-module form of @import is only valid in V2 code", Some(hint)), "{src}");
+            assert_eq!((d.message.as_str(), d.hint.as_deref()), ("the whole-module form, import PACKAGE as NAME, is only valid in V2 code", Some(hint)), "{src}");
             assert_eq!((d.span.line, d.span.col), (2, 3), "at the @import: {src}");
         }
     }
@@ -1099,7 +1099,7 @@ mod tests {
         }
         assert_eq!(
             diag("@py {\n  def show(): pass\n  @export { show as pyshow }\n}").hint.as_deref(),
-            Some("@export can't rename: export show and rename it where it is imported, as in @import { show as other } from …")
+            Some("@export can't rename: export show and rename it where it is imported, as in import { show as other } from …")
         );
         // The line escaped is the block's own.
         let (p, _) = run("@js {\n  const css = `\n@@import url(\"theme.css\");\n`\n}").unwrap();
@@ -1191,10 +1191,10 @@ mod tests {
 
     #[test]
     fn names_that_arent_v2_names_are_quoted_in_hints() {
-        // 4.4, round 17: the rename hint keeps the item as each list writes it, so its @import
+        // 4.4, round 17: the rename hint keeps the item as each list writes it, so its import
         // works when copied, and a bare `$x` in a list gets the list's quoted form.
         let hint = |src: &str| diag(src).hint.unwrap_or_else(|| panic!("no hint for {src:?}"));
-        let rename = |exported: &str, imported: &str| format!("@export can't rename: export {exported} and rename it where it is imported, as in @import {{ {imported} as other }} from …");
+        let rename = |exported: &str, imported: &str| format!("@export can't rename: export {exported} and rename it where it is imported, as in import {{ {imported} as other }} from …");
         assert_eq!(hint("@js d {\n  const $x = 1\n  @export { \"$x\" as dx }\n}"), rename("\"$x\"", "\"$x\""));
         assert_eq!(hint("@js d {\n  @export { from as f }\n}"), rename("from", "\"from\""));
         assert_eq!(hint("@js d {\n  @export { show as $s }\n}"), rename("show", "show"));

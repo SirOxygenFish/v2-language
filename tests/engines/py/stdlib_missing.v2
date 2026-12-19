@@ -16,14 +16,14 @@
 // The hint the adapter gives for this system (below for each), on the module and a submodule.
 let mine = @py { __import__("sys").modules["__main__"].stdlib_hint("tkinter") }
 try {
-    @import { Tk } from py.tkinter
+    import { Tk } from py.tkinter
     print(Tk)
 } catch e {
     print(e.type + ": " + e.message)
     print(e.hint == mine)
 }
 try {
-    @import { Button } from py.tkinter.ttk
+    import { Button } from py.tkinter.ttk
     print(Button)
 } catch e {
     print(e.type + ": " + e.message)

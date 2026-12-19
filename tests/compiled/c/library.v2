@@ -25,7 +25,7 @@
     void nothing(void) { }
     @export { bump, half, third, is_even, low_byte, negate8, big, length, greeting, shout, nothing }
 }
-@import { bump, half, third, is_even, low_byte, negate8, big, length, greeting, shout, nothing } from lib
+import { bump, half, third, is_even, low_byte, negate8, big, length, greeting, shout, nothing } from lib
 bump(); bump()
 print(bump())
 print(half(5), half(4), third(1.5))

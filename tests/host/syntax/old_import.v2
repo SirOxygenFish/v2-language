@@ -1,0 +1,9 @@
+// exit: 1
+// stderr: old_import.v2:8:5: SyntaxError: in V2 code, @import is written import now
+// stderr: hint: import { mean, median as mid } from py.statistics
+// ROADMAP 11.8: V2 code imports from blocks and packages with `import`; `@import` stays inside
+// blocks (DOCS 6.2). The hint is the statement rewritten.
+print("never")
+if true {
+    @import { mean, median as mid } from py.statistics   // the old spelling
+}

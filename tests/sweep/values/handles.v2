@@ -80,7 +80,7 @@ print(to_data(1), to_data("s"), to_data([1]))
     function call(f, v) { return f(v); }
     @export { ident, call }
 }
-@import { ident, call } from hold
+import { ident, call } from hold
 print(err(() => ident(d)))
 print(call(cls, 3))
 print(call(v => v + 1, 1))

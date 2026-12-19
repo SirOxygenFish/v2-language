@@ -3,7 +3,7 @@
     @export { f }
     {"f": 1}
 }
-@import { f } from lib
+import { f } from lib
 try {
     f()
 } catch e {

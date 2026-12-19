@@ -82,9 +82,9 @@ pub fn format_hint(spec: &str, expr: &str) -> String {
     format!("format it in a block, as in @py({arg}) {{ f\"{{{x}:{spec}}}\" }}")
 }
 
-/// For a name that isn't a V2 name (`$x`, JavaScript's) at the start of `rest`, in an `@import`
-/// list: the list's quoted form with a name after `as` (DOCS 6.2): the one written, else the name
-/// without its `$`, else `other`. V2 code (`v2`) binds a quoted name only with a V2 name after
+/// For a name that isn't a V2 name (`$x`, JavaScript's) at the start of `rest`, in an `import`
+/// list (V2's) or a block's `@import` list: the list's quoted form with a name after `as` (DOCS
+/// 6.2): the one written, else the name without its `$`, else `other`. V2 code (`v2`) binds a quoted name only with a V2 name after
 /// `as`; a block's own list needs the alias in Python, which binds an imported name only as a
 /// Python name (12.2), so there the name without its `$` must be a Python name too. After `as`
 /// goes the importer's own name, a plain one.
@@ -108,7 +108,7 @@ pub fn quote_import_hint(rest: &str, after_as: bool, v2: bool) -> String {
     let written = after.strip_prefix("as").filter(|r| r.starts_with([' ', '\t'])).map(|r| word(r.trim_start_matches([' ', '\t'])));
     let alias = written.filter(|a| is_plain_name(a)).or(bare).unwrap_or_else(|| "other".into());
     if v2 {
-        format!("write a name that isn't a V2 name in quotes, with a V2 name after as: @import {{ {name:?} as {alias} }} from …")
+        format!("write a name that isn't a V2 name in quotes, with a V2 name after as: import {{ {name:?} as {alias} }} from …")
     } else {
         format!("write a name that isn't a V2 name in quotes, with a plain name after as: @import {{ {name:?} as {alias} }} from …")
     }
@@ -743,7 +743,7 @@ impl<'a> Lexer<'a> {
             return Err(self.format_error(self.span_here(1), self.pos));
         }
         let d = Diag::new(format!("unexpected character {shown}"), self.span_here(1));
-        // `@import { $x as dx } from …`: JavaScript's `$x` goes in quotes there.
+        // `import { $x as dx } from …`: JavaScript's `$x` goes in quotes there.
         if c == '$' && self.in_import_list() {
             let after_as = matches!(self.toks.last().map(|t| &t.tok), Some(Tok::Kw(Kw::As)));
             return Err(d.hint(quote_import_hint(self.rest(), after_as, true)));
@@ -754,11 +754,11 @@ impl<'a> Lexer<'a> {
         })
     }
 
-    /// Inside the `{ }` of a V2-level `@import { … }`.
+    /// Inside the `{ }` of a V2-level `import { … }` (or `@import { … }`, refused by the parser).
     fn in_import_list(&self) -> bool {
         let Some(&(Open::Dict, open)) = self.stack.last() else { return false };
         let brace = self.toks.iter().rposition(|t| t.span.lo == open.lo && matches!(t.tok, Tok::LBrace(_)));
-        brace.and_then(|j| j.checked_sub(1)).is_some_and(|j| matches!(self.toks[j].tok, Tok::DirImport))
+        brace.and_then(|j| j.checked_sub(1)).is_some_and(|j| matches!(self.toks[j].tok, Tok::Kw(Kw::Import) | Tok::DirImport))
     }
 
     // -- words: identifiers, keywords, string prefixes ----------------------------------------
@@ -1331,7 +1331,8 @@ impl<'a> Lexer<'a> {
             return Err(Diag::new("expected a language tag after @", self.span_here(1)));
         }
         let tag: Rc<str> = after[..tag_len].into();
-        if matches!(self.toks.last().map(|t| &t.tok), Some(Tok::Kw(Kw::From) | Tok::DirImport)) {
+        // A selector: `from @py.stats`, `import @py…` (and `@import @py…`, refused by the parser).
+        if matches!(self.toks.last().map(|t| &t.tok), Some(Tok::Kw(Kw::From | Kw::Import) | Tok::DirImport)) {
             self.bump_n(1 + tag_len);
             self.push(Tok::AtTag(tag), m);
             return Ok(());
@@ -2063,9 +2064,14 @@ let n = names
         // Selectors and directives.
         assert_eq!(kinds("@import { a } from @py.stats"), "@import {D a } FROM @py . stats EOF");
         assert_eq!(kinds("@import py.numpy as np"), "@import py . numpy AS np EOF");
+        // V2's `import` lexes its list and selector as `@import` did (11.8).
+        assert_eq!(kinds("import { a } from @py.stats"), "IMPORT {D a } FROM @py . stats EOF");
+        assert_eq!(kinds("import @py.stats as s"), "IMPORT @py . stats AS s EOF");
+        assert_eq!(kinds("import py.numpy as np"), "IMPORT py . numpy AS np EOF");
         // `@exporter` is not the `@export` directive: it is a block head (with no body here).
         assert_eq!(err("@exporter"), "expected { or a ``` fence after @exporter");
         assert_eq!(err("@import { x } from js.@scope/pkg"), "a package name that starts with @ goes in quotes: js.\"@scope/pkg\"");
+        assert_eq!(err("import { x } from js.@scope/pkg"), "a package name that starts with @ goes in quotes: js.\"@scope/pkg\"");
     }
 
     #[test]
@@ -2348,15 +2354,15 @@ let n = names
 
     #[test]
     fn dict_merges_and_dollar_names_get_v2s_ways() {
-        // 3.2, round 17: Python's `a | b` of two dicts, and JavaScript's `$x` in an @import list.
+        // 3.2, round 17: Python's `a | b` of two dicts, and JavaScript's `$x` in an import list.
         assert_eq!(diag("let c = a | b").hint.as_deref(), Some("to merge two dicts, copy and set keys: let c = a.copy(), then for k, v in b { c[k] = v }"));
         assert_eq!(diag("a |= b").hint.as_deref(), Some("to add one dict's keys to another, set them: for k, v in b { a[k] = v }"));
-        let quote = "write a name that isn't a V2 name in quotes, with a V2 name after as: @import";
+        let quote = "write a name that isn't a V2 name in quotes, with a V2 name after as: import";
         for (src, hint) in [
-            ("@import { $x as dx } from d", format!("{quote} {{ \"$x\" as dx }} from …")),
-            ("@import { $x } from d", format!("{quote} {{ \"$x\" as x }} from …")),
-            ("@import { a,\n    $ } from d", format!("{quote} {{ \"$\" as other }} from …")),
-            ("@import { show as $s } from d", "after as goes a plain name, without $: as s".to_string()),
+            ("import { $x as dx } from d", format!("{quote} {{ \"$x\" as dx }} from …")),
+            ("import { $x } from d", format!("{quote} {{ \"$x\" as x }} from …")),
+            ("import { a,\n    $ } from d", format!("{quote} {{ \"$\" as other }} from …")),
+            ("import { show as $s } from d", "after as goes a plain name, without $: as s".to_string()),
         ] {
             let d = diag(src);
             assert_eq!((d.message.as_str(), d.hint.as_deref()), ("unexpected character '$'", Some(hint.as_str())), "{src}");

@@ -4,7 +4,7 @@
         return "e"
     @export { e }
 }
-@import { e as _e } from early
+import { e as _e } from early
 func run() {
     return _e()
 }

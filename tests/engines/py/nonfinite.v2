@@ -5,7 +5,7 @@
         return x
     @export { echo }
 }
-@import { echo } from rt
+import { echo } from rt
 let n = @py { float("nan") }
 print(n != n, type(n))
 let inf = 1e308 * 10

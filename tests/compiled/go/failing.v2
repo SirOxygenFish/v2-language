@@ -22,14 +22,14 @@ func show(name, f) {
     }
 }
 show("good", () => {
-    @import { c } from good
+    import { c } from good
     return c()
 })
 show("badimp", () => {
-    @import { a } from badimp
+    import { a } from badimp
     return a()
 })
 show("badtype", () => {
-    @import { b } from badtype
+    import { b } from badtype
     return b()
 })

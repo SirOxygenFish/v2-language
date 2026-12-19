@@ -10,7 +10,7 @@
             return [type(e).__name__, e.type, e.message]
     @export { call_f }
 }
-@import { call_f } from a
+import { call_f } from a
 print(call_f(1))
 @js b {
     function f(x) {
@@ -29,8 +29,8 @@ print(call_f(-1)[0:2])
         return f
     @export { give }
 }
-@import { give } from a2
-@import { f as bf } from b
+import { give } from a2
+import { f as bf } from b
 let g = give()
 print(type(g), g(3))
 print(give() == bf)

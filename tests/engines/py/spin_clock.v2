@@ -19,7 +19,7 @@
         return 1
     @export { mock_clock, freeze_clocks, cpu, ok }
 }
-@import { mock_clock, freeze_clocks, cpu, ok } from w
+import { mock_clock, freeze_clocks, cpu, ok } from w
 print(mock_clock())
 sleep(0.05)
 print(ok())

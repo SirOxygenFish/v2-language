@@ -30,5 +30,5 @@ func greet(name) {
     }
     @export { serve }
 }
-@import { serve } from web
+import { serve } from web
 print(serve())

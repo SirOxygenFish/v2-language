@@ -15,8 +15,8 @@
     function j() { return v }
     @export { j }
 }
-@import { py_dive } from rec
-@import { j } from late
+import { py_dive } from rec
+import { j } from late
 func dive(n, f) {
     if n == 0 {
         return f()

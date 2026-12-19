@@ -17,7 +17,7 @@
     int getb(Pk* p) { return p->b + (HELP[0] == 'u' ? 0 : 1); }
     @export { code, code2, make, gety, getb }
 }
-@import { code, code2, make, gety, getb } from cx
+import { code, code2, make, gety, getb } from cx
 print(code(2))
 let o = [0]
 print(code2(2, o), o)

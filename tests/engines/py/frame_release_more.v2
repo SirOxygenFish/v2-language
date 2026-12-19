@@ -13,7 +13,7 @@
         return freed[0]
     @export { make, n }
 }
-@import { make, n } from pk
+import { make, n } from pk
 func memoize(g) {
     let c = {}
     return x => g(x)

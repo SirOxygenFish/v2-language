@@ -8,8 +8,8 @@
     function shout(s) { return s.toUpperCase() }
     @export { shout }
 }
-@import { spread } from stats
-@import { shout } from report
-@import { mean } from py.statistics
-@import py.numpy as np
+import { spread } from stats
+import { shout } from report
+import { mean } from py.statistics
+import py.numpy as np
 print("no language started")

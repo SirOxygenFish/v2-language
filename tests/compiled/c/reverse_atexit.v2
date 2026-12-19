@@ -23,6 +23,6 @@ func sq(x) {
     }
     @export { quit }
 }
-@import { quit } from t
+import { quit } from t
 quit()
 print("not reached")

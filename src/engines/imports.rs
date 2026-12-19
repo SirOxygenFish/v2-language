@@ -41,7 +41,7 @@ pub struct FileScope {
     /// (`for loop`, `function show`), for a use outside it (5.9).
     inner: HashMap<Rc<str>, Vec<Inner>>,
     /// The V2 modules the file imports at its top level, by alias: `lib` for `import "./lib.v2"
-    /// as lib`, whose names an `@import … from lib.x` can't reach (13.1).
+    /// as lib`, whose names an `import … from lib.x` can't reach (13.1).
     modules: HashMap<Rc<str>, Rc<str>>,
 }
 
@@ -88,7 +88,7 @@ impl FileScope {
                 StmtKind::Const(..) => "const",
                 StmtKind::Func(_) => "func",
                 StmtKind::Import { .. } => "import",
-                StmtKind::EngineImport(_) => "@import",
+                StmtKind::EngineImport(_) => "import",
                 _ => "extern",
             };
             top.extend(crate::syntax::check::declarations(s).into_iter().map(|(n, at)| (n, (at, how))));
@@ -128,10 +128,10 @@ impl FileScope {
                 Some(l) => l.text.to_string(),
                 None => format!("@{}", canonical_tag(&b.tag.text)),
             };
-            return Some(format!("{} exports it: add @import {{ {name} }} from {from}", block_name(b)));
+            return Some(format!("{} exports it: add import {{ {name} }} from {from}", block_name(b)));
         }
         if bodies.iter().any(|b| b.label.as_ref().is_some_and(|l| &*l.text == name)) {
-            return Some(format!("it is a block's label: bring the block's names in with @import {{ … }} from {name}"));
+            return Some(format!("it is a block's label: bring the block's names in with import {{ … }} from {name}"));
         }
         // `@py { def double(x): ... }`, then `double(4)`: defined at a block's top level, so V2
         // can have it once the block exports it.
@@ -141,8 +141,8 @@ impl FileScope {
             None => format!("@{}", canonical_tag(&b.tag.text)),
         };
         Some(match b.directives.exports.as_ref().filter(|x| x.star.is_some() && !name.starts_with('_')) {
-            Some(_) => format!("{} exports it: add @import {{ {name} }} from {from}", block_name(b)),
-            None => format!("{} defines it without exporting it: add @export {{ {name} }} inside it, then @import {{ {name} }} from {from}", block_name(b)),
+            Some(_) => format!("{} exports it: add import {{ {name} }} from {from}", block_name(b)),
+            None => format!("{} defines it without exporting it: add @export {{ {name} }} inside it, then import {{ {name} }} from {from}", block_name(b)),
         })
     }
 
@@ -462,7 +462,7 @@ fn not_exported(name: &str, text: &str, names: &[Rc<str>]) -> String {
     let package = text.strip_prefix("js.").or_else(|| text.strip_prefix("ts.")).map(|p| p.trim_matches('"'));
     let stem = |last: &str| [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"].iter().find_map(|e| last.strip_suffix(e)).unwrap_or(last).to_string();
     match package.and_then(|p| p.rsplit('/').next()).map(stem) {
-        Some(last) if last == name => format!("{base}; a module that is one function is imported with @import {{ \"default\" as {name} }} from {text}"),
+        Some(last) if last == name => format!("{base}; a module that is one function is imported with import {{ \"default\" as {name} }} from {text}"),
         _ => base,
     }
 }
@@ -802,12 +802,12 @@ fn npm_hint(name: &str, dir: &Path, call: Option<&str>) -> String {
         return hint;
     }
     // A file of the script's own by its path, as the hint writes it: `require("./x.js")` in a
-    // block, `js."./x.js"` for an @import; and the specifier as it was given.
+    // block, `js."./x.js"` for an import; and the specifier as it was given.
     let by_path = |path: &str| match call {
         Some(call) => format!("{call}(\"{path}\")"),
         None => format!("{}.\"{path}\"", file_lang(path)),
     };
-    let (loaded, statement) = if call.is_some() { ("loaded", "") } else { ("imported", "@import { … } from ") };
+    let (loaded, statement) = if call.is_some() { ("loaded", "") } else { ("imported", "import { … } from ") };
     let unnamed = format!("{}, without ./, names an npm package", if call.is_some() { format!("\"{name}\"") } else { written(name) });
     // `js.helpers` for the script's own helpers.js, `lib/math` for lib/math.ts: a file is imported
     // by its path (its folders kept), and `npm install helpers` would fetch whatever package has
@@ -1053,7 +1053,7 @@ fn ts_file(p: &Path) -> bool {
     p.extension().is_some_and(|e| matches!(e.to_string_lossy().to_ascii_lowercase().as_str(), "ts" | "mts" | "cts"))
 }
 
-/// `@import { Shape } from ts."./types.ts"` where types.ts declares Shape as a type or an
+/// `import { Shape } from ts."./types.ts"` where types.ts declares Shape as a type or an
 /// interface (`export type Shape`, `export interface Shape`, read from its lines), which
 /// TypeScript removes before the file runs (13.5).
 fn ts_type_hint(name: &str, module: &str, dir: &Path) -> Option<String> {
@@ -1369,7 +1369,7 @@ impl Interp {
         self.engine_key(&tag.text).map_or_else(|| fail("UnknownLangError", self.registry.unknown_message(&tag.text)), Ok)
     }
 
-    /// `@import { total } from lib.wrap` (or `from lib`) where the file has `import "./lib.v2" as
+    /// `import { total } from lib.wrap` (or `from lib`) where the file has `import "./lib.v2" as
     /// lib`: its first word reads as an engine's tag or a block's label, so the error's hint says
     /// what `lib` is (13.1). `block`: the `@import` is a block's, whose code can't name `lib`.
     fn alias_hint(&self, imp: &EngineImport, f: Flow, block: bool) -> Flow {
@@ -1386,7 +1386,7 @@ impl Interp {
             _ => false,
         };
         if let Some(path) = self.files.get(&imp.span.file).and_then(|s| s.modules.get(a)).filter(|_| about) {
-            // The first name asked for; the whole module for `@import lib.x as y`.
+            // The first name asked for; the whole module for `import lib.x as y`.
             let first = match &imp.items {
                 ImportItems::Names(list) => list.first().map(|i| i.name.clone()),
                 ImportItems::Module(_) => None,
@@ -1401,9 +1401,17 @@ impl Interp {
                 format!("{module}: a block gets its names through V2, as in let {name} = {a}.{name} at the file's top level, then @import {{ {name} }} from v2 in the block")
             } else {
                 let what = first.map_or_else(|| a.to_string(), |n| format!("{a}.{n}"));
-                format!("{module}: use {what} directly; @import brings in names from other languages' blocks and packages")
+                format!("{module}: use {what} directly; import {{ … }} from … brings in names from other languages' blocks and packages")
             };
             let _ = e.hint.set(hint.into());
+        }
+        // Python's `import os.path as p` (11.8): `os` is no language. Not for a near tag (`pyy`)
+        // or a tool's name (`npm`), whose message says what to write.
+        if let (false, true, Selector::Module { path, .. }, ImportItems::Module(alias)) = (block, about && &*e.kind == "UnknownLangError", &imp.selector, &imp.items) {
+            if !e.message.contains("did you mean '@py'") && !e.message.contains(" imported with ") {
+                let dotted: Vec<&str> = path.iter().map(|n| &*n.text).collect();
+                let _ = e.hint.set(format!("a Python module is imported with import py.{a}.{} as {}", dotted.join("."), alias.text).into());
+            }
         }
         f
     }
@@ -1500,9 +1508,9 @@ impl Interp {
                 // `if use_py { @py helpers {…} }`: below it already, but that code didn't run.
                 None if self.files.get(&b.unit_id.file).is_some_and(|f| !f.top_blocks.contains(&b.unit_id)) => {
                     let line = self.sm.line_col(b.unit_id.file, b.unit_id.offset).0;
-                    format!("{who} (line {line}) is inside an `if`, a loop or a function, which hasn't run it: a block runs when the code it is in reaches it — move it to the top level, or this @import into that code")
+                    format!("{who} (line {line}) is inside an `if`, a loop or a function, which hasn't run it: a block runs when the code it is in reaches it — move it to the top level, or this import into that code")
                 }
-                None => format!("{who} has not run yet — move this @import below it"),
+                None => format!("{who} has not run yet — move this import below it"),
             },
         })
     }
@@ -1548,7 +1556,7 @@ impl Interp {
         Ok(())
     }
 
-    /// `@import … from sel` at V2 level (13.4): each name a `const` of `env`, resolved again every
+    /// `import … from sel` at V2 level (13.4): each name a `const` of `env`, resolved again every
     /// time the statement runs, unless it waits (12.7).
     pub fn exec_import(&mut self, imp: &Rc<EngineImport>, env: &Env) -> Exec<()> {
         let bound = match self.import_waits(imp) {
@@ -1738,7 +1746,7 @@ impl Interp {
         if let Some(module) = dotted(&root) {
             return format!(": the project folder, {}, is on Python's path, and from there this is py.{module}", root.display());
         }
-        ": Python finds a module by its dotted name in the .v2 file's folder, the project folder or its own path (a venv's packages): write that name, or put the file's folder on sys.path in a @py block before this @import".into()
+        ": Python finds a module by its dotted name in the .v2 file's folder, the project folder or its own path (a venv's packages): write that name, or put the file's folder on sys.path in a @py block before this import".into()
     }
 
     /// One `module` frame (13.5): the module handle (or null), the exports of the requested
@@ -1755,7 +1763,7 @@ impl Interp {
         }
         let from = self.sm.file(file).path.to_string_lossy().into_owned();
         let frame = json!({"t": "module", "unit": unit, "name": joined, "from": from, "names": names});
-        let what = format!("@import from '{}'", self.selector_text(sel));
+        let what = format!("import from '{}'", self.selector_text(sel));
         let dir = self.sm.file(file).path.parent().map(Path::to_path_buf).unwrap_or_default();
         let engine = &self.sessions[s].engine;
         let python = pip_for(engine, std::env::var_os("VIRTUAL_ENV").filter(|v| !v.is_empty()).map(PathBuf::from));
@@ -2088,13 +2096,13 @@ mod tests {
         assert_eq!(hint("Cannot find module './nope.js'", &d), "a local file is found from the .v2 file's folder: check the path");
         // The script's own file, named like a package: never npm install it.
         std::fs::write(js.join("helpers.js"), "").unwrap();
-        let own = "your own helpers.js is imported by its path from the .v2 file's folder: @import { … } from js.\"./helpers.js\" (js.helpers, without ./, names an npm package)";
+        let own = "your own helpers.js is imported by its path from the .v2 file's folder: import { … } from js.\"./helpers.js\" (js.helpers, without ./, names an npm package)";
         // Round 18: a .jsx or .tsx file of the script's own, named bare, is no npm package either.
         std::fs::write(d.join("comp.jsx"), "").unwrap();
         std::fs::write(d.join("view.tsx"), "").unwrap();
         assert_eq!(
             missing_package_hint("Cannot find module 'comp.jsx'", &site_at(&d), None).as_deref(),
-            Some("your own comp.jsx is imported by its path from the .v2 file's folder: @import { … } from js.\"./comp.jsx\" (js.\"comp.jsx\", without ./, names an npm package)")
+            Some("your own comp.jsx is imported by its path from the .v2 file's folder: import { … } from js.\"./comp.jsx\" (js.\"comp.jsx\", without ./, names an npm package)")
         );
         assert!(missing_package_hint("Cannot find module 'view.tsx'", &site_at(&d), None).unwrap().contains("from ts.\"./view.tsx\""));
         assert_eq!(hint("Cannot find module 'helpers'", &js), own);
@@ -2551,8 +2559,8 @@ mod tests {
         std::fs::create_dir_all(d.join("lib")).unwrap();
         std::fs::write(d.join("lib").join("math.ts"), "").unwrap();
         let import = |spec: &str| missing_package_hint(&format!("Cannot find module '{spec}'"), &site_at(&d), None).unwrap();
-        assert_eq!(import("lib/math"), "your own lib/math.ts is imported by its path from the .v2 file's folder: @import { … } from ts.\"./lib/math.ts\" (js.\"lib/math\", without ./, names an npm package)");
-        assert_eq!(import("lib/math.ts"), "your own lib/math.ts is imported by its path from the .v2 file's folder: @import { … } from ts.\"./lib/math.ts\" (js.\"lib/math.ts\", without ./, names an npm package)");
+        assert_eq!(import("lib/math"), "your own lib/math.ts is imported by its path from the .v2 file's folder: import { … } from ts.\"./lib/math.ts\" (js.\"lib/math\", without ./, names an npm package)");
+        assert_eq!(import("lib/math.ts"), "your own lib/math.ts is imported by its path from the .v2 file's folder: import { … } from ts.\"./lib/math.ts\" (js.\"lib/math.ts\", without ./, names an npm package)");
         assert_eq!(import("lib/mathh"), "lib is a folder of your own, whose files are imported by their paths from the .v2 file's folder, as in js.\"./lib/mathh\" (js.\"lib/mathh\", without ./, names an npm package)");
         assert_eq!(import("lib"), "lib is a folder of your own, whose files are imported by their paths from the .v2 file's folder, as in js.\"./lib/…\" (js.lib, without ./, names an npm package)");
         assert_eq!(import("lib/x.js"), "a file of your own is imported by its path from the .v2 file's folder, as in js.\"./lib/x.js\": check its name (js.\"lib/x.js\", without ./, names an npm package)");

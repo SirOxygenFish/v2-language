@@ -21,7 +21,7 @@ try {
 } catch e {
     print(e.type)
 }
-@import { callf } from user
+import { callf } from user
 print(callf())
 print(callf())
 @js juser {
@@ -45,6 +45,6 @@ try {
 } catch e {
     print(e.type)
 }
-@import { callg } from juser
+import { callg } from juser
 print(callg())
 print(callg())

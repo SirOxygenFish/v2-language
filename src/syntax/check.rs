@@ -395,7 +395,7 @@ mod tests {
         assert_eq!(diags("for i in xs { let i = 2 }"), vec!["'i' is already declared in this block"]);
         assert_eq!(diags("try { } catch e { let e = 1 }"), vec!["'e' is already declared in this block"]);
         assert_eq!(diags("func f() { }\nconst f = 1"), vec!["'f' is already declared in this block"]);
-        assert_eq!(diags("import \"./u.v2\" as u\n@import { mean as u } from py.statistics"), vec!["'u' is already declared in this block"]);
+        assert_eq!(diags("import \"./u.v2\" as u\nimport { mean as u } from py.statistics"), vec!["'u' is already declared in this block"]);
         assert_eq!(diags("extern \"m\" { double cos(double x); }\nlet cos = 1"), vec!["'cos' is already declared in this block"]);
         assert_eq!(diags("let f = a => { let a = 1 }"), vec!["'a' is already declared in this block"]);
         // The two loop variables are both declared in the loop body.
@@ -410,8 +410,8 @@ mod tests {
         assert_eq!(diags("break\ncontinue\nreturn 1"), vec!["break outside a loop", "continue outside a loop", "return outside a function"]);
         assert_eq!(diags("while true { func f() { break } }"), vec!["break outside a loop"]);
         assert!(diags("func f() { while true { return 1 } }").is_empty());
-        assert_eq!(diags("@import { log } from v2"), vec!["the v2 selector is only valid inside a block"]);
-        assert_eq!(diags("@import { x } from v2.thing"), vec!["'v2' is reserved for this file's V2 functions"]);
+        assert_eq!(diags("import { log } from v2"), vec!["the v2 selector is only valid inside a block"]);
+        assert_eq!(diags("import { x } from v2.thing"), vec!["'v2' is reserved for this file's V2 functions"]);
         assert_eq!(diags("@py v2 { x }"), vec!["'v2' is reserved for this file's V2 functions"]);
         assert!(diags("@py {\n  @import { log } from v2\n}").is_empty());
     }

@@ -9,7 +9,7 @@
             print("freed")
     @export { Held }
 }
-@import { Held } from tools
+import { Held } from tools
 // Garbage only a collection frees: make's frame, the list, the closure, the frame.
 func make() {
     let h = Held()

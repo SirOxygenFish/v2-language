@@ -3,7 +3,7 @@
     @export { echo }
     {"echo": "$0"}
 }
-@import { echo } from lib
+import { echo } from lib
 print(echo(1))
 try {
     echo(x: 1)
@@ -11,7 +11,7 @@ try {
     print(e.type, e.message)
 }
 try {
-    @import { pkgfn } from fake.pkg
+    import { pkgfn } from fake.pkg
 } catch e {
     print(e.type, e.message)
 }

@@ -80,7 +80,7 @@ print(@py { __import__("sys").v2_res })
         return sorted(items, key=key)
     @export { sort_by }
 }
-@import { sort_by } from sorter
+import { sort_by } from sorter
 
 let people2 = [{name: "Ada", age: 36}, {name: "Grace", age: 85}, {name: "Linus", age: 21}]
 let by_age2 = sort_by(people2, p => p.age)
@@ -98,7 +98,7 @@ func progress(done, total) {
         return len(items)
     @export { process }
 }
-@import { process } from worker
+import { process } from worker
 print(process(["a", "b", "c"]))
 // R14: a V2 error thrown in a callback crosses the Python frame and comes back with its kind;
 // the catching function's locals are intact, and the trace runs through Python (9.6).
@@ -116,7 +116,7 @@ func check(x) {
         return out
     @export { each }
 }
-@import { each } from apply
+import { each } from apply
 func run() {
     let local = "kept"
     try {

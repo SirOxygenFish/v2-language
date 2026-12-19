@@ -26,7 +26,7 @@ try {
         return x
     @export { keep }
 }
-@import { keep } from stash
+import { keep } from stash
 try {
     keep(p)
 } catch e {

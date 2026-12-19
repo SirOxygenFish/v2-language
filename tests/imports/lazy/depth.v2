@@ -5,7 +5,7 @@
     function j() { return "js" }
     @export { j }
 }
-@import { j } from late
+import { j } from late
 func dive(n, f) {
     if n == 0 {
         return f()
@@ -18,7 +18,7 @@ func dive(n, f) {
         return dive(n, f)
     @export { py_dive }
 }
-@import { py_dive } from rec
+import { py_dive } from rec
 func at_depth(n) {
     try {
         return dive(n, () => j())

@@ -6,7 +6,7 @@
         return a
     @export { f }
 }
-@import { f } from @py
+import { f } from @py
 try {
     f(1, 2)
 } catch e {

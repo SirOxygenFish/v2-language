@@ -19,5 +19,5 @@ func square(x) {
     }
     @export { run }
 }
-@import { run } from calls
+import { run } from calls
 print(run())

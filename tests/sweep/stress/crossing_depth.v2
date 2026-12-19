@@ -9,8 +9,8 @@
     function jdown(f, n) { return f(n) }
     @export { jdown }
 }
-@import { down } from @py
-@import { jdown } from @js
+import { down } from @py
+import { jdown } from @js
 func bounce(n) {
     if n == 0 {
         return "bottom"

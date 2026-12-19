@@ -22,6 +22,6 @@ func sq(x) {
     }
     @export { sq_of_7, mean_text, why }
 }
-@import { sq_of_7, mean_text, why } from calls
+import { sq_of_7, mean_text, why } from calls
 print(sq_of_7(), mean_text())
 print(why())

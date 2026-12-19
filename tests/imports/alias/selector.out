@@ -1,11 +1,11 @@
 UnknownLangError | unknown language '@lib' — known languages: …; declare it in [lang.lib] in v2.toml, or with a lang statement
-  hint: lib is a V2 module (import "./fixtures/lib.v2" as lib): use lib.total directly; @import brings in names from other languages' blocks and packages
+  hint: lib is a V2 module (import "./fixtures/lib.v2" as lib): use lib.total directly; import { … } from … brings in names from other languages' blocks and packages
 ImportError | no block in this file is labeled 'lib'
-  hint: lib is a V2 module (import "./fixtures/lib.v2" as lib): use lib.total directly; @import brings in names from other languages' blocks and packages
+  hint: lib is a V2 module (import "./fixtures/lib.v2" as lib): use lib.total directly; import { … } from … brings in names from other languages' blocks and packages
 UnknownLangError | unknown language '@lib' — known languages: …; declare it in [lang.lib] in v2.toml, or with a lang statement
-  hint: lib is a V2 module (import "./fixtures/lib.v2" as lib): use lib.total directly; @import brings in names from other languages' blocks and packages
+  hint: lib is a V2 module (import "./fixtures/lib.v2" as lib): use lib.total directly; import { … } from … brings in names from other languages' blocks and packages
 UnknownLangError | unknown language '@lib' — known languages: …; declare it in [lang.lib] in v2.toml, or with a lang statement
-  hint: lib is a V2 module (import "./fixtures/lib.v2" as lib): use lib directly; @import brings in names from other languages' blocks and packages
+  hint: lib is a V2 module (import "./fixtures/lib.v2" as lib): use lib directly; import { … } from … brings in names from other languages' blocks and packages
 UnknownLangError | unknown language '@lib' — known languages: …; declare it in [lang.lib] in v2.toml, or with a lang statement
   hint: lib is a V2 module (import "./fixtures/lib.v2" as lib): a block gets its names through V2, as in let total = lib.total at the file's top level, then @import { total } from v2 in the block
 ImportError | no block in this file is labeled 'lib'

@@ -13,7 +13,7 @@
     fn big() -> u64 { u64::MAX }
     @export { bump, neg8, wide, halve, flip, greet, nothing, big }
 }
-@import { bump, neg8, wide, halve, flip, greet, nothing, big } from kinds
+import { bump, neg8, wide, halve, flip, greet, nothing, big } from kinds
 bump()
 print(bump(), neg8(5), wide(1, -2, 3), halve(3), flip(false))
 print(greet("Ada"), nothing(), str(greet))

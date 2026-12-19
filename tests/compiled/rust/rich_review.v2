@@ -22,7 +22,7 @@
     fn second(s: &S) -> i64 { s.b as i64 }
     @export { * }
 }
-@import { last } from rv
+import { last } from rv
 for bad in [[], [{a: []}], "text", null] {
     try {
         last(bad)
@@ -33,13 +33,13 @@ for bad in [[], [{a: []}], "text", null] {
 for name in ["get_b", "sum", "hold", "second"] {
     try {
         if name == "get_b" {
-            @import { get_b } from rv
+            import { get_b } from rv
         } elif name == "sum" {
-            @import { sum } from rv
+            import { sum } from rv
         } elif name == "hold" {
-            @import { hold } from rv
+            import { hold } from rv
         } else {
-            @import { second } from rv
+            import { second } from rv
         }
     } catch e {
         print(e.type + ": " + e.message)

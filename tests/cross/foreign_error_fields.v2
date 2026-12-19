@@ -1,7 +1,7 @@
 // requires: py js
 // A foreign exception's own simple fields are its e.data: Node's code, the n of process.exit(n)
 // and sys.exit(n) as exit_code, an OSError's errno and filename (DOCS 10.1, INTERNALS 9.6).
-@import { readFileSync } from js.fs
+import { readFileSync } from js.fs
 func caught(f) {
     try {
         f()

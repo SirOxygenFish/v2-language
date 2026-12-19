@@ -8,7 +8,7 @@
             print("freed")
     @export { Held }
 }
-@import { Held } from tools
+import { Held } from tools
 func f() {
     let h = Held()
     let g = null

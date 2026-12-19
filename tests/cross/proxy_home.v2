@@ -1,7 +1,7 @@
 // requires: py js
 // An imported function or class is the real thing back in its own language (DOCS 9.1, 11.8).
-@import { Row } from py.sqlite3
-@import py.sqlite3 as sq
+import { Row } from py.sqlite3
+import py.sqlite3 as sq
 @py chk {
     def shout(s):
         return s.upper()
@@ -18,8 +18,8 @@
     function isBox(c) { return c === Box && new c() instanceof Box }
     @export { twice, isTwice, Box, isBox }
 }
-@import { shout, is_shout, apply } from chk
-@import { twice, isTwice, Box, isBox } from jchk
+import { shout, is_shout, apply } from chk
+import { twice, isTwice, Box, isBox } from jchk
 print(is_shout(shout), isTwice(twice), isBox(Box))
 let db = sq.connect(":memory:")
 db.execute("create table t (a int)")

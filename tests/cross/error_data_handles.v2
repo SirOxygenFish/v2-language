@@ -26,8 +26,8 @@
     function mkm() { return new Map([[1, 2]]) }
     @export { jcall, jcatch, mkm }
 }
-@import { mk, pcall, pcatch } from a
-@import { jcall, jcatch, mkm } from b
+import { mk, pcall, pcatch } from a
+import { jcall, jcatch, mkm } from b
 let h = mk()
 let m = mkm()
 func fails(x) {

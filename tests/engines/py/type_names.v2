@@ -13,7 +13,7 @@
         return Hook()
     @export { odd, hook }
 }
-@import { odd, hook } from @py
+import { odd, hook } from @py
 print(type(odd()))
 // A chain of hooks ends (11.5).
 try {

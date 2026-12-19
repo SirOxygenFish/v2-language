@@ -14,7 +14,7 @@
     fn v2_s1(s: String) -> String { let _ = Shadow; s + "!" }
     @export { v2_a1, v2_err, v2_s1 }
 }
-@import { v2_a1, v2_err, v2_s1 } from names
+import { v2_a1, v2_err, v2_s1 } from names
 print(v2_a1(1), v2_err("abc"), v2_s1("hi"))
 @rust panics {
     fn quiet(s: &str) -> i32 {
@@ -35,7 +35,7 @@ print(v2_a1(1), v2_err("abc"), v2_s1("hi"))
     }
     @export { quiet, reserve, bomb }
 }
-@import { quiet, reserve, bomb } from panics
+import { quiet, reserve, bomb } from panics
 print(quiet("x"))
 try {
     reserve(9223372036854775807)

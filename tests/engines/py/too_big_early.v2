@@ -28,7 +28,7 @@
         return len([0] * 1000000)
     @export { huge, shared, tuple_of_bytes, as_data, huge_dict, calls, big, fits }
 }
-@import { huge, shared, tuple_of_bytes, as_data, huge_dict, calls, big, fits } from @py
+import { huge, shared, tuple_of_bytes, as_data, huge_dict, calls, big, fits } from @py
 func show(f) {
     try {
         f()

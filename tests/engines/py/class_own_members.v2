@@ -27,7 +27,7 @@
         Temp = Other
     @export { Temp, helper, rebind }
 }
-@import { Temp, helper, rebind } from temps
+import { Temp, helper, rebind } from temps
 print(Temp.unit)
 print(Temp.parse("3").d, Temp.zero().d)
 let t = Temp(5)
@@ -50,9 +50,9 @@ rebind()
 print(Temp(1).d, Temp.unit)
 
 // From a package, without importing the module whole.
-@import { Path } from py.pathlib
+import { Path } from py.pathlib
 print(type(Path.cwd()))
-@import { OrderedDict } from py.collections
+import { OrderedDict } from py.collections
 print(to_data(OrderedDict.fromkeys(["a", "b"])))
 
 // The review of 5.4: a callable str subclass is a str here, its methods a str's; an awaitable
@@ -68,7 +68,7 @@ print(to_data(OrderedDict.fromkeys(["a", "b"])))
             yield
     @export { w, Lazy }
 }
-@import { w, Lazy } from more
+import { w, Lazy } from more
 print(w(), w.upper())
 func shout() {
     return w.upper()

@@ -13,7 +13,7 @@
         return freed[0]
     @export { track, n }
 }
-@import { track, n } from pk
+import { track, n } from pk
 func make(big) {
     let t = track()
     let box = {}

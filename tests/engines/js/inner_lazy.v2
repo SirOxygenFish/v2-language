@@ -13,7 +13,7 @@
     }
     @export { callF }
 }
-@import { callF } from a
+import { callF } from a
 print(callF(1))
 @ts b {
     const VERSION: string = "1.0";
@@ -28,7 +28,7 @@ print(callF(1))
 }
 print(callF(2))
 print(callF(-1))
-@import { rebind } from b
+import { rebind } from b
 rebind()
 print(callF(3))
 try {
@@ -54,7 +54,7 @@ try {
     const LATER: number = 5;
     @export { LATER }
 }
-@import { get } from c
+import { get } from c
 print(get())
 // A name only a not yet loaded `*` block could provide goes through V2 (a route), even on this
 // engine, so after the load its exceptions arrive as V2Error.
@@ -69,7 +69,7 @@ print(get())
     }
     @export { callG }
 }
-@import { callG } from e
+import { callG } from e
 print(callG(1))
 @js f {
     function g(x) {

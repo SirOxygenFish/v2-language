@@ -10,7 +10,7 @@
     }
     @export { go }
 }
-@import { go } from a
+import { go } from a
 try {
     go()
 } catch e {
@@ -22,7 +22,7 @@ try {
         return foo()
     @export { call }
 }
-@import { call } from p
+import { call } from p
 try {
     call()
 } catch e {

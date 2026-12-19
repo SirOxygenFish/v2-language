@@ -5,10 +5,10 @@
 import "./fixtures/other/lib.v2" as lib
 print(lib.both())
 try {
-    @import { who as py_who } from py.same
+    import { who as py_who } from py.same
     print(py_who())
 } catch e {
     print(e.type, ", which was loaded first, not your " in e.message, e.message.ends_with("same.py: give your file another name (one Python serves the whole run, with one module per name)"))
 }
-@import { who as js_who } from js.jpkg
+import { who as js_who } from js.jpkg
 print(js_who())

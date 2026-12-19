@@ -14,7 +14,7 @@
         return [ask(failed), ask(partial), ask(busy)]
     @export { asks }
 }
-@import { asks } from caller
+import { asks } from caller
 print(asks())
 try {
     @py boom {
@@ -58,7 +58,7 @@ print(asks())
     }
     @export { asks }
 }
-@import { asks as jasks } from jcaller
+import { asks as jasks } from jcaller
 print(jasks())
 try {
     @js jboom {

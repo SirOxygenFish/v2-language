@@ -7,7 +7,7 @@
         return 1
     @export { * }
 }
-@import { f } from @py
+import { f } from @py
 @py c {
     def f():
         return 2

@@ -13,11 +13,11 @@ func probe(f) {
         return sum(xs) / len(xs)
     @export { mean }
 }
-probe(() => { @import { x } from nolabel })
-probe(() => { @import { x } from py.no_such_mod })
-probe(() => { @import { x } from py."a-b" })
-probe(() => { @import { x } from js."no-such-pkg" })
-probe(() => { @import { zz } from stats })
+probe(() => { import { x } from nolabel })
+probe(() => { import { x } from py.no_such_mod })
+probe(() => { import { x } from py."a-b" })
+probe(() => { import { x } from js."no-such-pkg" })
+probe(() => { import { zz } from stats })
 probe(() => {
     @py {
         @import { x } from nolabel

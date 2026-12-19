@@ -41,7 +41,7 @@
     void say(int n) { std::cout << "cout " << n; }
     @export { greet, with_nul, checked, is_null, next_count, scaled, million, doc_length, say }
 }
-@import { greet, with_nul, checked, is_null, next_count, scaled, million, doc_length, say } from text
+import { greet, with_nul, checked, is_null, next_count, scaled, million, doc_length, say } from text
 print(greet("Ada"), greet("Zoë"))
 print(with_nul(2))
 try {

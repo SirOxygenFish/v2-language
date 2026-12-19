@@ -7,6 +7,6 @@
         return 1
     @export { * }
 }
-@import { nope } from a
+import { nope } from a
 print("waiting")
 @py { print("never") }

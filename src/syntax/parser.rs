@@ -168,7 +168,7 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
             "print is a function in V2: print(\"hello\")".into()
         }
         _ if matches!(tok(0), Some(Tok::Kw(Kw::From))) && matches!(tok(1), None | Some(Tok::Newline | Tok::Semi)) => {
-            from_import_hint(&toks[i + 1..]).unwrap_or_else(|| "V2 imports names with @import { mean } from py.statistics".into())
+            from_import_hint(&toks[i + 1..]).unwrap_or_else(|| "V2 imports names with import { mean } from py.statistics".into())
         }
         // `js.date-fns`: a package name with `-` goes in quotes, the whole name as written.
         (_, _, Some(Op::Minus)) if word(1).is_some() && op(2) == Some(Op::Dot) && matches!(word(3), Some("js" | "py" | "ts")) => {
@@ -250,7 +250,7 @@ fn decimal_comma(toks: &[Token], i: usize, sm: &SourceMap) -> Option<String> {
 }
 
 /// Python's `from os.path import join, exists as e` as V2 writes it:
-/// `V2 imports names with @import { join, exists as e } from py.os.path`; `None` for another shape.
+/// `V2 imports names with import { join, exists as e } from py.os.path`; `None` for another shape.
 fn from_import_hint(toks: &[Token]) -> Option<String> {
     let mut it = toks.iter().map(|t| &t.tok).peekable();
     let Some(Tok::Ident(first)) = it.next() else { return None };
@@ -281,7 +281,7 @@ fn from_import_hint(toks: &[Token]) -> Option<String> {
     if names.is_empty() {
         return None;
     }
-    Some(format!("V2 imports names with @import {{ {} }} from py.{module}", names.join(", ")))
+    Some(format!("V2 imports names with import {{ {} }} from py.{module}", names.join(", ")))
 }
 
 /// The message of `raise ValueError("bad")` as written (the string after `(`), else `"text"`.
@@ -337,16 +337,21 @@ fn package_selector(text: &str) -> Option<String> {
     Some(format!("py.{}", segments.join(".")))
 }
 
-/// Another .v2 file, named where a package goes: V2's own import of it, with `alias` or the file's
-/// name, and how a name from it is reached (2.4).
+/// Another .v2 file, named where a package goes: V2's own import of it, the whole file, with
+/// `alias` or the file's name, and how a name from it is reached (2.4).
 fn v2_file_hint(path: &str, alias: Option<&str>, name: Option<&str>) -> String {
     let stem = path.rsplit(['/', '\\']).next().unwrap_or(path).trim_end_matches(".v2");
     let alias = alias.map_or_else(|| alias_for(stem), str::to_string);
     let then = name.map(|n| format!(", then {alias}.{n}(…)")).unwrap_or_default();
-    format!("another .v2 file is imported with import \"{path}\" as {alias}{then}")
+    format!("another .v2 file is imported whole: import \"{path}\" as {alias}{then}")
 }
 
-/// A name for `@import js."date-fns" as …`: the package's last part, with other characters as `_`.
+/// Python's `import numpy as np` (or `import os.path`) as V2 writes it.
+fn python_module_hint(module: &str, alias: &str) -> String {
+    format!("a Python module is imported with import py.{module} as {alias}; another .v2 file with import \"./util.v2\" as util")
+}
+
+/// A name for `import js."date-fns" as …`: the package's last part, with other characters as `_`.
 fn alias_for(package: &str) -> String {
     let last = package.rsplit('/').next().unwrap_or(package);
     let alias: String = last.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
@@ -841,12 +846,15 @@ impl<'a> Parser<'a> {
                 let f = self.func_rest(name, start)?;
                 StmtKind::Func(Rc::new(f))
             }
+            // `import { names } from SELECTOR` and `import py.numpy as np` (4.1).
+            Tok::Kw(Kw::Import) if matches!(self.peek_at(1), Tok::LBrace(_) | Tok::Ident(_) | Tok::AtTag(_) | Tok::Op(Op::Star)) => {
+                StmtKind::EngineImport(Rc::new(self.engine_import()?))
+            }
             Tok::Kw(Kw::Import) => {
                 self.bump();
                 let t = self.bump();
                 let Tok::Str(path) = t.tok else {
-                    let hint = self.import_habit(&t.tok);
-                    return Err(Diag::new(format!("expected a path string after import, found {}", t.tok), t.span).hint(hint));
+                    return Err(Diag::new(format!("expected a path string after import, found {}", t.tok), t.span).hint("import \"./util.v2\" as util"));
                 };
                 if !self.at_kw(Kw::As) {
                     return Err(Diag::new("expected `as NAME` after the import path", self.span()).hint("import \"./util.v2\" as util"));
@@ -854,7 +862,14 @@ impl<'a> Parser<'a> {
                 self.bump();
                 StmtKind::Import { path, alias: self.expect_name("a name after `as`")? }
             }
-            Tok::DirImport => StmtKind::EngineImport(Rc::new(self.engine_import()?)),
+            // Before 11.8 V2 code imported from blocks and packages with `@import`.
+            Tok::DirImport => {
+                let d = Diag::new("in V2 code, @import is written import now", self.span());
+                return Err(match self.rewritten_import() {
+                    Some(stmt) => d.hint(stmt),
+                    None => d,
+                });
+            }
             Tok::DirExport => {
                 return Err(Diag::new("@export is only valid inside an embedded block", self.span())
                     .hint("modules export every top-level name not starting with _"))
@@ -1094,87 +1109,146 @@ impl<'a> Parser<'a> {
         Ok(StmtKind::Assign { target, op, value })
     }
 
-    // -- @import, extern ----------------------------------------------------------------------
+    // -- import, extern -----------------------------------------------------------------------
 
-    /// `@import { items } from SELECTOR` or `@import PACKAGE as NAME` at V2 level (4.1).
+    /// `import { items } from SELECTOR` or `import PACKAGE as NAME` (4.1). The parser stands at
+    /// `import`.
     fn engine_import(&mut self) -> Result<EngineImport, Diag> {
         let start = self.bump().span;
-        // Python's `from math import *`, written as `@import * from py.math`.
+        // Python's `from math import *`, written as `import * from py.math`, and JavaScript's
+        // `import * as m from "x"`.
         if self.at_op(Op::Star) {
-            return Err(Diag::new("@import needs a list of names, or a module and a name for it", self.span())
-                .hint("V2 has no import *: list the names, @import { sqrt, pi } from py.math, or import the module, @import py.math as math"));
+            let d = Diag::new("import needs a list of names, or a module and a name for it", self.span());
+            self.bump();
+            let alias = match (self.peek(), self.peek_at(1)) {
+                (Tok::Kw(Kw::As), Tok::Ident(a)) => a.to_string(),
+                _ => return Err(d.hint("V2 has no import *: list the names, import { sqrt, pi } from py.math, or import the module, import py.math as math")),
+            };
+            self.bump();
+            self.bump();
+            let whole = |sel: Option<String>| match sel {
+                Some(sel) => format!("V2 imports a whole package with import {sel} as {alias}"),
+                None => "V2 imports a whole package with import js.package as name".into(),
+            };
+            let hint = match self.at_kw(Kw::From).then(|| self.peek_at(1)) {
+                Some(Tok::Str(p)) if p.ends_with(".v2") => v2_file_hint(p, Some(&alias), None),
+                Some(Tok::Str(p)) => whole(package_selector(&format!("\"{p}\""))),
+                Some(_) => {
+                    self.bump();
+                    whole(package_selector(&self.written_selector()))
+                }
+                None => whole(None),
+            };
+            return Err(d.hint(hint));
         }
         if matches!(self.peek(), Tok::LBrace(_)) {
             let open = self.bump().span;
             if self.at_op(Op::Star) {
-                return Err(Diag::new("@import needs a list of names", self.span()).hint("list the names: @import { mean } from …"));
+                return Err(Diag::new("import needs a list of names", self.span()).hint("list the names: import { mean } from …"));
             }
-            let items = {
-                let mut items = Vec::new();
-                loop {
-                    let t = self.bump();
-                    let (name, quoted) = match &t.tok {
-                        Tok::Ident(n) => (n.clone(), false),
-                        Tok::Str(s) => (s.clone(), true),
-                        Tok::Kw(k) => {
-                            return Err(Diag::new(format!("expected a name in the @import list, found keyword `{}`", k.as_str()), t.span)
-                                .hint(format!("quote it and give it a name: \"{}\" as NAME", k.as_str())))
-                        }
-                        Tok::RBrace if items.is_empty() => return Err(Diag::new("an @import list can't be empty", open)),
-                        other => return Err(Diag::new(format!("expected a name in the @import list, found {other}"), t.span)),
-                    };
-                    let alias = if self.at_kw(Kw::As) {
-                        self.bump();
-                        Some(self.expect_name("a name after `as`")?)
-                    } else {
-                        None
-                    };
-                    if quoted && alias.is_none() && !super::lexer::is_plain_name(&name) {
-                        return Err(Diag::new(format!("quoted name '{name}' needs an alias: \"{name}\" as NAME"), t.span));
+            let mut items = Vec::new();
+            loop {
+                let t = self.bump();
+                let (name, quoted) = match &t.tok {
+                    Tok::Ident(n) => (n.clone(), false),
+                    Tok::Str(s) => (s.clone(), true),
+                    Tok::Kw(k) => {
+                        return Err(Diag::new(format!("expected a name in the import list, found keyword `{}`", k.as_str()), t.span)
+                            .hint(format!("quote it and give it a name: \"{}\" as NAME", k.as_str())))
                     }
-                    items.push(ImportItem { name, alias, span: t.span });
-                    if self.at_op(Op::Comma) {
-                        self.bump();
-                        if matches!(self.peek(), Tok::RBrace) {
-                            break;
-                        }
-                    } else {
+                    Tok::RBrace if items.is_empty() => return Err(Diag::new("an import list can't be empty", open)),
+                    other => return Err(Diag::new(format!("expected a name in the import list, found {other}"), t.span)),
+                };
+                let alias = if self.at_kw(Kw::As) {
+                    self.bump();
+                    Some(self.expect_name("a name after `as`")?)
+                } else {
+                    None
+                };
+                if quoted && alias.is_none() && !super::lexer::is_plain_name(&name) {
+                    return Err(Diag::new(format!("quoted name '{name}' needs an alias: \"{name}\" as NAME"), t.span));
+                }
+                items.push(ImportItem { name, alias, span: t.span });
+                if self.at_op(Op::Comma) {
+                    self.bump();
+                    if matches!(self.peek(), Tok::RBrace) {
                         break;
                     }
+                } else {
+                    break;
                 }
-                ImportItems::Names(items)
-            };
+            }
             if !matches!(self.peek(), Tok::RBrace) {
-                return Err(Diag::new(format!("expected `,` or `}}` in the @import list, found {}", self.peek()), self.span()));
+                return Err(Diag::new(format!("expected `,` or `}}` in the import list, found {}", self.peek()), self.span()));
             }
             self.bump();
             if !self.at_kw(Kw::From) {
-                return Err(Diag::new(format!("expected `from` after the @import list, found {}", self.peek()), self.span()));
+                return Err(Diag::new(format!("expected `from` after the import list, found {}", self.peek()), self.span()));
             }
             self.bump();
+            // JavaScript's `import { a } from "x"`, and another .v2 file named where a package goes.
+            if let Tok::Str(p) = self.peek() {
+                let d = Diag::new("a block label can't be a string", self.span());
+                if p.ends_with(".v2") {
+                    return Err(d.hint(v2_file_hint(p, None, items.first().map(|i| &*i.name))));
+                }
+                let package = !["py.", "js.", "ts."].iter().any(|l| p.starts_with(l)) && !p.contains(char::is_whitespace);
+                if let Some(sel) = package_selector(&format!("\"{p}\"")).filter(|_| package) {
+                    let names: Vec<String> = items
+                        .iter()
+                        .map(|i| {
+                            let name = if super::lexer::is_plain_name(&i.name) { i.name.to_string() } else { format!("{:?}", &*i.name) };
+                            match &i.alias {
+                                Some(a) => format!("{name} as {}", a.text),
+                                None => name,
+                            }
+                        })
+                        .collect();
+                    return Err(d.hint(format!("V2 imports names with import {{ {} }} from {sel}", names.join(", "))));
+                }
+            }
             let selector = self.selector()?;
-            Ok(EngineImport { items, selector, span: start.to(self.prev_span()) })
+            Ok(EngineImport { items: ImportItems::Names(items), selector, span: start.to(self.prev_span()) })
         } else {
             let selector = self.selector()?;
-            // `@import math from py.math`: names go in braces (Python's `from m import x` habit).
+            // `import math from py.math`: names go in braces (Python's `from m import x` habit).
             if let (Selector::Label { label }, true) = (&selector, self.at_kw(Kw::From)) {
-                let name = label.text.clone();
+                let (name, at) = (label.text.clone(), label.span);
                 self.bump();
                 // The selector after `from` as written: a package also has the whole-module form.
                 let written = self.written_selector();
-                let hint = match package_selector(&written) {
-                    Some(sel) => {
-                        let js = sel.starts_with("js.") || sel.starts_with("ts.");
-                        let default = if js { format!(" (a default export: @import {{ \"default\" as {name} }} from {sel})") } else { String::new() };
-                        format!("write @import {{ {name} }} from {sel}{default}, or @import {sel} as {name} for the whole module")
-                    }
-                    None if written.is_empty() => format!("write @import {{ {name} }} from a block's label or a package (py.module, js.package)"),
-                    None => format!("write @import {{ {name} }} from {written}"),
+                // JavaScript's `import dayjs from "dayjs"`: the package of the quoted name.
+                let js = match self.peek() {
+                    Tok::Str(p) => package_selector(&format!("\"{p}\"")).filter(|sel| !sel.starts_with("py.")),
+                    _ => None,
                 };
-                return Err(Diag::new("expected `{` before the names to import", label.span).hint(hint));
+                let hint = match (self.peek(), js, package_selector(&written)) {
+                    // `import util from "./util.v2"`.
+                    (Tok::Str(p), _, _) if p.ends_with(".v2") => v2_file_hint(p, Some(&name), None),
+                    (_, Some(sel), _) => format!("V2 imports a JavaScript default export with import {{ \"default\" as {name} }} from {sel}"),
+                    (_, None, Some(sel)) => {
+                        let js = sel.starts_with("js.") || sel.starts_with("ts.");
+                        let default = if js { format!(" (a default export: import {{ \"default\" as {name} }} from {sel})") } else { String::new() };
+                        format!("write import {{ {name} }} from {sel}{default}, or import {sel} as {name} for the whole module")
+                    }
+                    (_, None, None) if written.is_empty() => format!("write import {{ {name} }} from a block's label or a package (py.module, js.package)"),
+                    (_, None, None) => format!("write import {{ {name} }} from {written}"),
+                };
+                return Err(Diag::new("expected `{` before the names to import", at).hint(hint));
             }
             if !matches!(selector, Selector::Module { .. }) {
-                return Err(Diag::new("only a package selector (py.name, js.name) can be imported as a whole module", self.prev_span()));
+                let d = Diag::new("only a package selector (py.name, js.name) can be imported as a whole module", self.prev_span());
+                // Python's `import numpy as np`.
+                return Err(match &selector {
+                    Selector::Label { label } => {
+                        let alias = match (self.peek(), self.peek_at(1)) {
+                            (Tok::Kw(Kw::As), Tok::Ident(a)) => a.to_string(),
+                            _ => label.text.to_string(),
+                        };
+                        d.hint(python_module_hint(&label.text, &alias))
+                    }
+                    _ => d,
+                });
             }
             if !self.at_kw(Kw::As) {
                 let d = Diag::new("expected `as NAME` after the package selector", self.span());
@@ -1192,12 +1266,17 @@ impl<'a> Parser<'a> {
                                 _ => None,
                             })
                             .unwrap_or_else(|| alias_for(&name));
-                        d.hint(format!("a package name with - goes in quotes: @import {}.\"{name}\" as {alias}", lang.text))
+                        d.hint(format!("a package name with - goes in quotes: import {}.\"{name}\" as {alias}", lang.text))
                     }
                     Selector::Module { lang, path } => {
                         let alias = path.last().map(|n| n.text.to_string()).filter(|n| super::lexer::is_plain_name(n)).unwrap_or_else(|| "m".into());
                         let dotted: Vec<&str> = path.iter().map(|n| &*n.text).collect();
-                        d.hint(format!("@import {}.{} as {alias}", lang.text, dotted.join(".")))
+                        // Python's `import os.path`: `os` names no language V2 knows.
+                        if super::scan::profile_for(&lang.text) == super::scan::Profile::Plain {
+                            d.hint(python_module_hint(&format!("{}.{}", lang.text, dotted.join(".")), &alias))
+                        } else {
+                            d.hint(format!("import {}.{} as {alias}", lang.text, dotted.join(".")))
+                        }
                     }
                     _ => d,
                 });
@@ -1208,75 +1287,25 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The hint for `import` followed by `t`, something other than a path (2.4): Python's
-    /// `import numpy as np`, JavaScript's `import dayjs from "dayjs"`, `import { a } from "x"` and
-    /// `import * as m from "x"`, as V2 writes them. The parser stands after `t`.
-    fn import_habit(&self, t: &Tok) -> String {
-        // The package of a JavaScript `from "x"` at `k` tokens ahead.
-        let from_at = |k: usize| match (self.peek_at(k), self.peek_at(k + 1)) {
-            (Tok::Kw(Kw::From), Tok::Str(p)) => package_selector(&format!("\"{p}\"")),
-            _ => None,
-        };
-        // A `from "./x.v2"`: another V2 file, not a package.
-        let v2_file = |k: usize| match (self.peek_at(k), self.peek_at(k + 1)) {
-            (Tok::Kw(Kw::From), Tok::Str(p)) if p.ends_with(".v2") => Some(p.to_string()),
-            _ => None,
-        };
-        match t {
-            Tok::Ident(m) if self.at_kw(Kw::From) && v2_file(0).is_some() => v2_file_hint(&v2_file(0).unwrap_or_default(), Some(&**m), None),
-            Tok::Ident(m) if self.at_kw(Kw::From) => {
-                let sel = from_at(0).unwrap_or_else(|| "js.package".into());
-                format!("V2 imports a JavaScript default export with @import {{ \"default\" as {m} }} from {sel}")
+    /// At a V2-level `@import` (before 11.8): its statement as V2 writes it now, `import …`, when
+    /// the statement is on one line.
+    fn rewritten_import(&self) -> Option<String> {
+        let at = self.span();
+        let mut depth = 0usize;
+        let mut end = at;
+        for t in &self.toks[self.pos + 1..] {
+            match t.tok {
+                Tok::LBrace(_) => depth += 1,
+                Tok::RBrace => depth = depth.saturating_sub(1),
+                Tok::Newline | Tok::Semi | Tok::Eof if depth == 0 => break,
+                _ => {}
             }
-            Tok::Ident(m) => {
-                let mut module = m.to_string();
-                let mut k = 0;
-                while let (Tok::Op(Op::Dot), Tok::Ident(seg)) = (self.peek_at(k), self.peek_at(k + 1)) {
-                    module.push('.');
-                    module.push_str(seg);
-                    k += 2;
-                }
-                let alias = match (self.peek_at(k), self.peek_at(k + 1)) {
-                    (Tok::Kw(Kw::As), Tok::Ident(a)) => a.to_string(),
-                    _ => module.rsplit('.').next().unwrap_or_default().to_string(),
-                };
-                format!("a Python module is imported with @import py.{module} as {alias}; another .v2 file with import \"./util.v2\" as util")
+            if t.span.line != at.line {
+                return None;
             }
-            Tok::LBrace(_) => {
-                let mut names = Vec::new();
-                let mut k = 0;
-                while let Tok::Ident(n) = self.peek_at(k) {
-                    let mut item = n.to_string();
-                    k += 1;
-                    if let (Tok::Kw(Kw::As), Tok::Ident(a)) = (self.peek_at(k), self.peek_at(k + 1)) {
-                        item = format!("{item} as {a}");
-                        k += 2;
-                    }
-                    names.push(item);
-                    if !matches!(self.peek_at(k), Tok::Op(Op::Comma)) {
-                        break;
-                    }
-                    k += 1;
-                }
-                if let Some(path) = matches!(self.peek_at(k), Tok::RBrace).then(|| v2_file(k + 1)).flatten() {
-                    return v2_file_hint(&path, None, names.first().and_then(|n| n.split(" as ").next()));
-                }
-                let sel = matches!(self.peek_at(k), Tok::RBrace).then(|| from_at(k + 1)).flatten();
-                match (names.is_empty(), sel) {
-                    (false, Some(sel)) => format!("V2 imports names with @import {{ {} }} from {sel}", names.join(", ")),
-                    _ => "V2 imports names with @import { a, b } from js.package (or py.module, or a block's label)".into(),
-                }
-            }
-            Tok::Op(Op::Star) if matches!((self.peek_at(0), self.peek_at(1)), (Tok::Kw(Kw::As), Tok::Ident(_))) && v2_file(2).is_some() => {
-                let alias = if let Tok::Ident(a) = self.peek_at(1) { a.to_string() } else { String::new() };
-                v2_file_hint(&v2_file(2).unwrap_or_default(), Some(&alias), None)
-            }
-            Tok::Op(Op::Star) => match (self.peek_at(0), self.peek_at(1), from_at(2)) {
-                (Tok::Kw(Kw::As), Tok::Ident(a), Some(sel)) => format!("V2 imports a whole package with @import {sel} as {a}"),
-                _ => "V2 imports a whole package with @import js.package as name".into(),
-            },
-            _ => "import \"./util.v2\" as util".into(),
+            end = t.span;
         }
+        (end.hi > at.hi).then(|| self.sm.file(at.file).text[at.lo as usize + 1..end.hi as usize].to_string())
     }
 
     /// What was written from the next token to the first space outside quotes (or a `//`
@@ -1330,7 +1359,7 @@ impl<'a> Parser<'a> {
                     if let [seg] = &path[..] {
                         if seg.text.ends_with(".v2") {
                             return Err(Diag::new(format!("a .v2 file isn't a {} module", if &*lang.text == "py" { "Python" } else { "JavaScript" }), seg.span)
-                                .hint(v2_file_hint(&seg.text, None, None) + " (a statement of its own, not @import)"));
+                                .hint(v2_file_hint(&seg.text, None, None)));
                         }
                     }
                     Ok(Selector::Module { lang, path })
@@ -1340,9 +1369,8 @@ impl<'a> Parser<'a> {
                     Ok(Selector::Label { label: Name::new(n, t.span) })
                 }
             }
-            // `from "py.statistics"`: the package selector, quoted whole by mistake.
-            // `@import { f } from "./util.v2"`: V2 files have their own import.
-            Tok::Str(s) if s.ends_with(".v2") => Err(Diag::new("a block label can't be a string", t.span).hint(v2_file_hint(&s, None, None) + " (a statement of its own, not @import)")),
+            // `from "py.statistics"`: the package selector, quoted whole by mistake. (`engine_import`
+            // answers a `.v2` path and JavaScript's `from "x"`.)
             Tok::Str(s) if ["py.", "js.", "ts."].iter().any(|p| s.starts_with(p)) => {
                 let sel = package_selector(&format!("\"{s}\"")).unwrap_or_else(|| s.to_string());
                 let hint = if sel.contains('"') {
@@ -2112,9 +2140,9 @@ catch e {
 } finally {
 }
 import "./util.v2" as util
-@import { mean, "odd-name" as odd } from py.statistics
-@import py.numpy as np
-@import { mean as m2 } from @py.stats
+import { mean, "odd-name" as odd } from py.statistics
+import py.numpy as np
+import { mean as m2 } from @py.stats
 extern "m" as m { double cos(double x); }
 "#;
         let prog = parse_str(src).unwrap();
@@ -2145,17 +2173,17 @@ extern "m" as m { double cos(double x); }
         assert_eq!(err("f(a: 1, a: 2)"), "argument 'a' is given twice");
         assert_eq!(err("if x\n{\n}"), "expected {");
         assert_eq!(err("@export { f }"), "@export is only valid inside an embedded block");
-        assert_eq!(err("@import { \"from\" } from py.x"), "quoted name 'from' needs an alias: \"from\" as NAME");
-        assert_eq!(err("@import { from } from py.x"), "expected a name in the @import list, found keyword `from`");
-        assert_eq!(err("@import stats as s"), "only a package selector (py.name, js.name) can be imported as a whole module");
+        assert_eq!(err("import { \"from\" } from py.x"), "quoted name 'from' needs an alias: \"from\" as NAME");
+        assert_eq!(err("import { from } from py.x"), "expected a name in the import list, found keyword `from`");
+        assert_eq!(err("import stats as s"), "only a package selector (py.name, js.name) can be imported as a whole module");
         assert_eq!(err("extern \"c\" { union u f(void); }"), "unions are not supported in extern: pass a pointer to one, or wrap the function in a @c block");
         // A header's names go under `as` (16.11): neither the parser nor `v2 check` sees them.
         assert_eq!(err("extern \"c\" {\n    #include <time.h>\n}"), "an extern with #include needs a name for the header's functions");
         assert!(parse_str("extern \"c\" as c {\n    #include <time.h>\n}").is_ok());
         assert_eq!(err("@c fast {\n  @export { \"int f(...)\" }\n}"), "compiled blocks export functions by name");
-        assert_eq!(err("@import { f } from \"odd name\""), "a block label can't be a string");
-        assert_eq!(err("@import { f } from @py.\"odd name\""), "a block label can't be a string");
-        assert_eq!(diag("@import { f } from \"odd name\"").hint.as_deref(), Some(LABEL_HINT));
+        assert_eq!(err("import { f } from \"odd name\""), "a block label can't be a string");
+        assert_eq!(err("import { f } from @py.\"odd name\""), "a block label can't be a string");
+        assert_eq!(diag("import { f } from \"odd name\"").hint.as_deref(), Some(LABEL_HINT));
         assert_eq!(err("let x = -9223372036854775808 ** 1"), "integer literal does not fit in 64 bits");
         assert_eq!(err("} else if x {"), "unmatched `}`");
         assert_eq!(err("if a {\n} else if b {\n}"), "V2 writes `else if` as `elif`");
@@ -2185,7 +2213,7 @@ extern "m" as m { double cos(double x); }
         assert_eq!(err("@zig(x) { _ = 1; }"), "compiled blocks take no args — @export a function and call it with arguments");
         assert_eq!(err("@py(a, a: 1) { a }"), "block arg 'a' is given twice");
         assert_eq!(err("@py(m) {\n  @import { mean as m } from py.statistics\n}"), "'m' is already declared in this block");
-        assert_eq!(err("@py(np) {\n  @import py.numpy as np\n}"), "the whole-module form of @import is only valid in V2 code");
+        assert_eq!(err("@py(np) {\n  @import py.numpy as np\n}"), "the whole-module form, import PACKAGE as NAME, is only valid in V2 code");
         assert_eq!(err("@py { 1 }\n.x"), "a block value must be in parentheses here: (@py { … }).m()");
     }
 
@@ -2268,12 +2296,12 @@ extern "m" as m { double cos(double x); }
         assert_eq!(hint("let f = function(x) {\n    return x\n}"), "V2 writes an anonymous function as (x) => { ... }");
         // The import forms; Python's `{n}` is text since strings fill in `${…}` (11.3).
         assert!(parse_str("print(\"hello {n} {{n}} and \\${n} and ${1}\")").is_ok(), "braces and an escaped ${{ are text");
-        let d = diag("@import math from py.math");
+        let d = diag("import math from py.math");
         assert_eq!(d.message, "expected `{` before the names to import");
-        assert_eq!(d.hint.as_deref(), Some("write @import { math } from py.math, or @import py.math as math for the whole module"));
+        assert_eq!(d.hint.as_deref(), Some("write import { math } from py.math, or import py.math as math for the whole module"));
         assert_eq!(
-            hint("@import slugify from js.\"@sindresorhus/slugify\""),
-            "write @import { slugify } from js.\"@sindresorhus/slugify\" (a default export: @import { \"default\" as slugify } from js.\"@sindresorhus/slugify\"), or @import js.\"@sindresorhus/slugify\" as slugify for the whole module"
+            hint("import slugify from js.\"@sindresorhus/slugify\""),
+            "write import { slugify } from js.\"@sindresorhus/slugify\" (a default export: import { \"default\" as slugify } from js.\"@sindresorhus/slugify\"), or import js.\"@sindresorhus/slugify\" as slugify for the whole module"
         );
         assert_eq!(hint("let f = lambda x: x * 2"), "V2 writes an anonymous function as x => x * 2");
         assert_eq!(hint("raise ValueError(\"bad\")"), "V2 throws an error with throw error(\"ValueError\", \"bad\")");
@@ -2287,7 +2315,7 @@ extern "m" as m { double cos(double x); }
         assert_eq!(hint("let a = null\na ??= 5"), "V2 has no ??=: write a = a ?? …");
         assert_eq!(hint("let x = 1\nif x > 2 {\n} elsif x > 0 {\n}"), "V2 writes elif: } elif x > 0 { ... }");
         assert_eq!(hint("x := 1"), "V2 declares a name with let x = …, and assigns to it with x = …");
-        assert_eq!(hint("@import * from py.math"), "V2 has no import *: list the names, @import { sqrt, pi } from py.math, or import the module, @import py.math as math");
+        assert_eq!(hint("import * from py.math"), "V2 has no import *: list the names, import { sqrt, pi } from py.math, or import the module, import py.math as math");
         assert_eq!(hint("let y = await foo()"), "V2 has no await: when a call returns a Promise or a coroutine, V2 waits for its result, so write foo(…)");
         // A body on the header's line, without braces; `and` keeps its own hint.
         assert_eq!(hint("let x = 1
@@ -2330,40 +2358,43 @@ if x and x {
         assert_eq!(hint("try {\n}\nexcept (e) {\n}"), "V2 writes except as catch: try { ... } catch e { ... }");
         assert_eq!(hint("func by_len(s) => len(s)"), "a named function has a { } body: func by_len(s) { return … }, or write let by_len = (s) => …");
         assert_eq!(hint("print \"hi\""), "print is a function in V2: print(\"hello\")");
-        assert_eq!(hint("import numpy as np"), "a Python module is imported with @import py.numpy as np; another .v2 file with import \"./util.v2\" as util");
-        assert_eq!(hint("import os.path"), "a Python module is imported with @import py.os.path as path; another .v2 file with import \"./util.v2\" as util");
+        // Python's import forms (11.8: `import numpy as np` reads as the label numpy, then `as`).
+        let numpy = "a Python module is imported with import py.numpy as np; another .v2 file with import \"./util.v2\" as util";
+        assert_eq!(diag("import numpy as np").message, "only a package selector (py.name, js.name) can be imported as a whole module");
+        assert_eq!(hint("import numpy as np"), numpy);
+        assert_eq!(hint("import numpy"), numpy.replace(" as np;", " as numpy;"));
+        assert_eq!(hint("import os.path"), "a Python module is imported with import py.os.path as path; another .v2 file with import \"./util.v2\" as util");
         // JavaScript's import forms.
-        assert_eq!(hint("import dayjs from \"dayjs\""), "V2 imports a JavaScript default export with @import { \"default\" as dayjs } from js.dayjs");
-        assert_eq!(hint("import x from \"./x.js\""), "V2 imports a JavaScript default export with @import { \"default\" as x } from js.\"./x.js\"");
-        assert_eq!(hint("import { chunk, zip as z } from \"lodash\""), "V2 imports names with @import { chunk, zip as z } from js.lodash");
-        assert_eq!(hint("import * as fs from \"node:fs\""), "V2 imports a whole package with @import js.\"node:fs\" as fs");
-        // Another .v2 file, in each form.
-        assert_eq!(hint("import { bump } from \"./lib/side.v2\""), "another .v2 file is imported with import \"./lib/side.v2\" as side, then side.bump(…)");
-        assert_eq!(hint("import util from \"./util.v2\""), "another .v2 file is imported with import \"./util.v2\" as util");
-        assert_eq!(hint("import * as u from \"./util.v2\""), "another .v2 file is imported with import \"./util.v2\" as u");
-        assert_eq!(hint("@import { bump } from \"./lib/side.v2\""), "another .v2 file is imported with import \"./lib/side.v2\" as side (a statement of its own, not @import)");
-        assert_eq!(hint("@import { f } from js.\"./util.v2\""), "another .v2 file is imported with import \"./util.v2\" as util (a statement of its own, not @import)");
-        assert_eq!(hint("from statistics import mean"), "V2 imports names with @import { mean } from py.statistics");
-        assert_eq!(hint("from os.path import join, exists as e"), "V2 imports names with @import { join, exists as e } from py.os.path");
+        assert_eq!(hint("import dayjs from \"dayjs\""), "V2 imports a JavaScript default export with import { \"default\" as dayjs } from js.dayjs");
+        assert_eq!(hint("import x from \"./x.js\""), "V2 imports a JavaScript default export with import { \"default\" as x } from js.\"./x.js\"");
+        assert_eq!(hint("import mean from \"py.statistics\""), "write import { mean } from py.statistics, or import py.statistics as mean for the whole module");
+        assert_eq!(hint("import { chunk, zip as z } from \"lodash\""), "V2 imports names with import { chunk, zip as z } from js.lodash");
+        assert_eq!(hint("import { \"default\" as d, \"$x\" as x } from \"lodash\""), "V2 imports names with import { default as d, \"$x\" as x } from js.lodash");
+        assert_eq!(hint("import * as fs from \"node:fs\""), "V2 imports a whole package with import js.\"node:fs\" as fs");
+        assert_eq!(hint("import * as m from py.math"), "V2 imports a whole package with import py.math as m");
+        // Another .v2 file, in each form: it is imported whole.
+        assert_eq!(hint("import { bump } from \"./lib/side.v2\""), "another .v2 file is imported whole: import \"./lib/side.v2\" as side, then side.bump(…)");
+        assert_eq!(hint("import util from \"./util.v2\""), "another .v2 file is imported whole: import \"./util.v2\" as util");
+        assert_eq!(hint("import * as u from \"./util.v2\""), "another .v2 file is imported whole: import \"./util.v2\" as u");
+        assert_eq!(hint("import { f } from js.\"./util.v2\""), "another .v2 file is imported whole: import \"./util.v2\" as util");
+        assert_eq!(hint("from statistics import mean"), "V2 imports names with import { mean } from py.statistics");
+        assert_eq!(hint("from os.path import join, exists as e"), "V2 imports names with import { join, exists as e } from py.os.path");
         // The selector as written: a label, a tag, JavaScript's quoted package, a dashed name.
-        assert_eq!(hint("@import mean from stats"), "write @import { mean } from stats");
-        assert_eq!(hint("@import mean from @py.stats // the block"), "write @import { mean } from @py.stats");
-        assert_eq!(
-            hint("@import dayjs from \"dayjs\""),
-            "write @import { dayjs } from js.dayjs (a default export: @import { \"default\" as dayjs } from js.dayjs), or @import js.dayjs as dayjs for the whole module"
-        );
-        assert!(hint("@import format from js.date-fns").starts_with("write @import { format } from js.\"date-fns\" (a default export"));
-        assert_eq!(hint("@import { f } from \"py.statistics\""), "a package is written py.statistics, without quotes");
-        assert_eq!(hint("@import { f } from \"js.date-fns\""), "a package is written js.\"date-fns\": the quotes go around the name only");
-        assert_eq!(hint("@import { format } from js.date-fns"), "a package name with - goes in quotes: js.\"date-fns\"");
-        assert_eq!(hint("@import { x } from js.left-pad-x\n"), "a package name with - goes in quotes: js.\"left-pad-x\"");
+        assert_eq!(hint("import mean from stats"), "write import { mean } from stats");
+        assert_eq!(hint("import mean from @py.stats // the block"), "write import { mean } from @py.stats");
+        assert_eq!(hint("import mean from"), "write import { mean } from a block's label or a package (py.module, js.package)");
+        assert!(hint("import format from js.date-fns").starts_with("write import { format } from js.\"date-fns\" (a default export"));
+        assert_eq!(hint("import { f } from \"py.statistics\""), "a package is written py.statistics, without quotes");
+        assert_eq!(hint("import { f } from \"js.date-fns\""), "a package is written js.\"date-fns\": the quotes go around the name only");
+        assert_eq!(hint("import { format } from js.date-fns"), "a package name with - goes in quotes: js.\"date-fns\"");
+        assert_eq!(hint("import { x } from js.left-pad-x\n"), "a package name with - goes in quotes: js.\"left-pad-x\"");
         for (src, name) in [("js.utf-8-validate", "utf-8-validate"), ("js.is-in-browser", "is-in-browser"), ("js.deep-for-each", "deep-for-each"), ("js.lodash-4", "lodash-4")] {
-            assert_eq!(hint(&format!("@import {{ f }} from {src}")), format!("a package name with - goes in quotes: js.\"{name}\""), "{src}");
+            assert_eq!(hint(&format!("import {{ f }} from {src}")), format!("a package name with - goes in quotes: js.\"{name}\""), "{src}");
         }
-        assert_eq!(hint("@import js.date-fns as dfns"), "a package name with - goes in quotes: @import js.\"date-fns\" as dfns");
-        assert_eq!(hint("@import js.date-fns"), "a package name with - goes in quotes: @import js.\"date-fns\" as date_fns");
+        assert_eq!(hint("import js.date-fns as dfns"), "a package name with - goes in quotes: import js.\"date-fns\" as dfns");
+        assert_eq!(hint("import js.date-fns"), "a package name with - goes in quotes: import js.\"date-fns\" as date_fns");
         assert_eq!(hint("func greet(name, greeting: \"hello\") {\n}"), "V2 has no type annotations; a default is written with =, as in func f(x, key = 1)");
-        assert_eq!(diag("@import py.os.path").hint.as_deref(), Some("@import py.os.path as path"));
+        assert_eq!(diag("import py.os.path").hint.as_deref(), Some("import py.os.path as path"));
         // An error with nothing of the kind keeps no hint.
         assert_eq!(diag("let = 1").hint, None);
     }
@@ -2481,7 +2512,68 @@ if x and x {
         // Quoted export names stay in py, js and ts blocks (4.4).
         assert!(parse_str("@js words {\n    @export { \"default\" }\n}").is_ok());
         // The whole-module form stays at V2 level (4.1).
-        assert!(parse_str("@import py.numpy as np\n@import js.\"date-fns\" as dfns").is_ok());
+        assert!(parse_str("import py.numpy as np\nimport js.\"date-fns\" as dfns").is_ok());
+    }
+
+    #[test]
+    fn one_import() {
+        // ROADMAP 11.8: V2 code imports blocks' and packages' names with `import`, into the tree
+        // `@import` made: its items, its selector as written, and a span over the statement.
+        let shape = |src: &str| -> (String, String, String) {
+            let prog = parse_str(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+            let StmtKind::EngineImport(i) = &prog[0].kind else { panic!("{src}: not an import from a block or package") };
+            let items = match &i.items {
+                ImportItems::Names(list) => {
+                    list.iter().map(|it| format!("{}{}", it.name, it.alias.as_ref().map(|a| format!(" as {}", a.text)).unwrap_or_default())).collect::<Vec<_>>().join(", ")
+                }
+                ImportItems::Module(alias) => format!("module as {}", alias.text),
+            };
+            let selector = match &i.selector {
+                Selector::Union { tag } => format!("@{}", tag.text),
+                Selector::Exact { tag, label } => format!("@{}.{}", tag.text, label.text),
+                Selector::Label { label } => format!("label {}", label.text),
+                Selector::Module { lang, path } => format!("{}.{}", lang.text, path.iter().map(|p| &*p.text).collect::<Vec<_>>().join("|")),
+                Selector::V2 { .. } => "v2".into(),
+            };
+            (items, selector, src[i.span.lo as usize..i.span.hi as usize].to_string())
+        };
+        let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        for (src, want) in [
+            ("import { mean, \"odd-name\" as odd } from py.statistics", s("mean, odd-name as odd", "py.statistics", "import { mean, \"odd-name\" as odd } from py.statistics")),
+            ("import { f } from stats // a label", s("f", "label stats", "import { f } from stats")),
+            ("import { f as g } from @py", s("f as g", "@py", "import { f as g } from @py")),
+            ("import { f, } from @py.stats", s("f", "@py.stats", "import { f, } from @py.stats")),
+            ("import {\n    a,\n    b as c\n} from js.\"date-fns\"", s("a, b as c", "js.date-fns", "import {\n    a,\n    b as c\n} from js.\"date-fns\"")),
+            ("import { join } from py.os.path", s("join", "py.os|path", "import { join } from py.os.path")),
+            ("import py.numpy as np", s("module as np", "py.numpy", "import py.numpy as np")),
+            ("import js.\"@scope/pkg\" as pkg; print(1)", s("module as pkg", "js.@scope/pkg", "import js.\"@scope/pkg\" as pkg")),
+        ] {
+            assert_eq!(shape(src), want, "{src}");
+        }
+        // A path is still a V2 module, and a block's own `@import` stays.
+        assert!(matches!(&parse_str("import \"./util.v2\" as util").unwrap()[0].kind, StmtKind::Import { alias, .. } if &*alias.text == "util"));
+        let prog = parse_str("@py stats {\n    @import { log } from v2\n    @export { f }\n}\nimport { f } from stats").unwrap();
+        let StmtKind::Block(b) = &prog[0].kind else { panic!("a block") };
+        assert_eq!(b.directives.imports.len(), 1);
+        // `@import` in V2 code names the new spelling, with the statement rewritten when it is on
+        // one line.
+        let old = "in V2 code, @import is written import now";
+        for (src, hint) in [
+            ("@import { mean } from py.statistics", Some("import { mean } from py.statistics")),
+            ("let x = 1\n  @import { a, b as c } from @py.stats // the stats\n", Some("import { a, b as c } from @py.stats")),
+            ("@import py.numpy as np; print(np)", Some("import py.numpy as np")),
+            ("@import js.\"date-fns\" as dfns", Some("import js.\"date-fns\" as dfns")),
+            ("@import {\n    a\n} from stats", None),
+            ("@import", None),
+        ] {
+            let d = diag(src);
+            assert_eq!((d.message.as_str(), d.hint.as_deref()), (old, hint), "{src}");
+            assert_eq!(&src[d.span.lo as usize..d.span.hi as usize], "@import", "{src}");
+        }
+        // The lexer reads a selector after `import` as after `@import`.
+        assert_eq!(err("import @py.stats as s"), "only a package selector (py.name, js.name) can be imported as a whole module");
+        assert_eq!(err("import { a } from 5"), "expected a selector (@py, a block label, or py.module), found number `5`");
+        assert_eq!(err("import"), "expected a path string after import, found end of file");
     }
 
     #[test]

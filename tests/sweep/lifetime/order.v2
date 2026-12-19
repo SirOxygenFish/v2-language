@@ -17,9 +17,9 @@
         return "h"
     @export { h }
 }
-@import { f } from a
-@import { g } from b
-@import { h } from c
+import { f } from a
+import { g } from b
+import { h } from c
 print(g())
 print(f())
 print(h())

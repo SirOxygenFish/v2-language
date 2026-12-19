@@ -10,7 +10,7 @@ lang echoer { run: "python3 {file}", ext: "py" }
     void part(void) { printf("c, no newline: "); }
     @export { say, part }
 }
-@import { say, part } from lib
+import { say, part } from lib
 print("v2 1")
 say("1")
 @py { print("py print") }

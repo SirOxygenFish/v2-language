@@ -29,7 +29,7 @@ if true {
     }
 }
 print("after if")
-@import { f } from first
-@import { g } from second
-@import { h } from third
+import { f } from first
+import { g } from second
+import { h } from third
 print(f(), g(), h())

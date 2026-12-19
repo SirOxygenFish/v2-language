@@ -9,29 +9,29 @@ func show(f) {
     }
 }
 show(() => {
-    @import { x } from py."os; print(1)"
+    import { x } from py."os; print(1)"
     return x
 })
 show(() => {
-    @import { x } from py."my-mod"
+    import { x } from py."my-mod"
     return x
 })
 show(() => {
-    @import { x } from py.os."if"
+    import { x } from py.os."if"
     return x
 })
 show(() => {
-    @import { x } from py.v2_no_such_module
+    import { x } from py.v2_no_such_module
     return x
 })
 show(() => {
-    @import { nope } from py.os
+    import { nope } from py.os
     return nope
 })
 // A dotted name, a submodule by name, and a whole module.
-@import { join } from py.os.path
-@import { path } from py.os
-@import py.os.path as osp
+import { join } from py.os.path
+import { path } from py.os
+import py.os.path as osp
 print(type(join), type(path), type(osp), osp.basename("a/b.txt"))
-@import { "dumps" as to_json } from py.json
+import { "dumps" as to_json } from py.json
 print(to_json([1]))

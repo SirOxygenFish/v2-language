@@ -39,6 +39,6 @@ func kind(f) {
     function i() { throw new MyAbort("x", "AbortError") }
     @export { a, b, c, d, e, f, g, h, i }
 }
-@import { a, b, c, d, e, f, g, h, i } from @js
+import { a, b, c, d, e, f, g, h, i } from @js
 print(kind(a), kind(b), kind(c), kind(d))
 print(kind(e), kind(f), kind(g), kind(h), kind(i))

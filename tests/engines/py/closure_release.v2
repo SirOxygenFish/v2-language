@@ -11,7 +11,7 @@
         print(text)
     @export { Big, say }
 }
-@import { Big, say } from @py
+import { Big, say } from @py
 func make() {
     let unused = Big("unused")
     let used = Big("used")

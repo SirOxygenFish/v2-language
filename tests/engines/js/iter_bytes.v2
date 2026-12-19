@@ -7,7 +7,7 @@
     }
     @export { letters }
 }
-@import { letters } from @js
+import { letters } from @js
 for x in letters() {
     print(x[0], len(x))
 }

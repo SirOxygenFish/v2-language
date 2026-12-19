@@ -15,6 +15,6 @@
     function call() { return greet() }
     @export { show, call }
 }
-@import { show, call } from j
+import { show, call } from j
 print(show())
 print(call())

@@ -11,5 +11,5 @@
     warnings.warn("from the block itself")
     @export { risky }
 }
-@import { risky } from lib
+import { risky } from lib
 print(risky())

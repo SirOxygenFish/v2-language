@@ -587,7 +587,7 @@ pub fn node_supported(node: Version) -> bool {
     }
 }
 
-/// Whether a Node version loads `.ts`, `.mts` and `.cts` files (`@import … from ts."./x.ts"`) only
+/// Whether a Node version loads `.ts`, `.mts` and `.cts` files (`import … from ts."./x.ts"`) only
 /// with `--experimental-strip-types`: before 22.18 on the 22 line, 23.6 on the 23 line (7.2).
 pub fn node_needs_strip_flag(node: Version) -> bool {
     match node.0 {

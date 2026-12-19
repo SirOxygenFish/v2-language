@@ -21,7 +21,7 @@ show(() => to_data(@js { new Date(0) }))
         return decimal.Decimal("1.10")
     @export { by_day, price }
 }
-@import { by_day, price } from data
+import { by_day, price } from data
 show(() => to_data(by_day()))
 show(() => float(price()))
 show(() => int(price()))
@@ -50,7 +50,7 @@ show(() => ({a: 1}.keys))
         return Frame()
     @export { frame }
 }
-@import { frame } from huge
+import { frame } from huge
 show(() => to_data(frame()))
 // A date or a Decimal handle passed to another language, or to to_json: the block that
 // makes plain data of it, since to_data can't (11.5).
@@ -66,8 +66,8 @@ let stamp = @js { new Date(0) }
         return str(x)
     @export { pshown }
 }
-@import { shown } from j
-@import { pshown } from p
+import { shown } from j
+import { pshown } from p
 for v in [when, cents, {"ts": when}] {
     show(() => shown(v))
     show(() => to_json(v))

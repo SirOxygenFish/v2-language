@@ -14,7 +14,7 @@
     }
     @export { answer, fail, viaV2 }
 }
-@import { answer, fail, viaV2 } from work
+import { answer, fail, viaV2 } from work
 print(answer())
 try {
     fail()

@@ -13,8 +13,8 @@
     function jlength(x) { return x.length }
     @export { jecho, jlength }
 }
-@import { echo, length } from @py
-@import { jecho, jlength } from @js
+import { echo, length } from @py
+import { jecho, jlength } from @js
 let s = "é" * 5000000
 print(len(s), length(s), jlength(s))
 print(echo(s) == s, jecho(s) == s)

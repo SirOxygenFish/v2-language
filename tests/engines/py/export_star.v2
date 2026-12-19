@@ -16,7 +16,7 @@
     VALUE = 3
     @export { * }
 }
-@import { double, cached, Box } from tools
+import { double, cached, Box } from tools
 print(double(2), cached(1), type(Box()))
 func show(name, f) {
     try {
@@ -26,13 +26,13 @@ func show(name, f) {
     }
 }
 show("sqrt", () => {
-    @import { sqrt } from tools
+    import { sqrt } from tools
 })
 show("_private", () => {
-    @import { _private } from tools
+    import { _private } from tools
 })
 show("VALUE", () => {
-    @import { VALUE } from tools
+    import { VALUE } from tools
 })
 // Listing a name next to * exports it whatever it is.
 @py more {
@@ -40,5 +40,5 @@ show("VALUE", () => {
     LIMIT = 10
     @export { *, sqrt, LIMIT }
 }
-@import { sqrt, LIMIT } from more
+import { sqrt, LIMIT } from more
 print(sqrt(16), LIMIT)

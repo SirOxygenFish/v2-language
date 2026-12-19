@@ -13,7 +13,7 @@
         print(text)
     @export { Big, say }
 }
-@import { Big, say } from @py
+import { Big, say } from @py
 let saved = []
 // A frame in a cycle (its box holds the closure twice): remembered, and freed only by a
 // collection.

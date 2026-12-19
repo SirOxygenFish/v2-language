@@ -11,7 +11,7 @@
     }
     @export { call_it }
 }
-@import { call_it } from caller
+import { call_it } from caller
 print(call_it())
 @py later {
     def later_fn(x):

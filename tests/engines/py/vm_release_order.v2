@@ -29,7 +29,7 @@
             return 2
     @export { make, take, gen, Fresh }
 }
-@import { make, take, gen, Fresh } from tr
+import { make, take, gen, Fresh } from tr
 
 func reassigned() {
     let x = make("first")

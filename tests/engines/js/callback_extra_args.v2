@@ -8,7 +8,7 @@
     function callOne(f) { return f(1, 2, 3) }
     @export { mapAll, each, callOne }
 }
-@import { mapAll, each, callOne } from util
+import { mapAll, each, callOne } from util
 func inc(x) {
     return x + 1
 }
@@ -27,7 +27,7 @@ print(callOne(two))
         return f(1, 2)
     @export { call_two }
 }
-@import { call_two } from p
+import { call_two } from p
 try {
     call_two(inc)
 } catch e {

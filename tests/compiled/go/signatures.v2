@@ -18,7 +18,7 @@
     func main() {}
     @export { * }
 }
-@import { ok } from sig
+import { ok } from sig
 print(ok(1))
 func why(f) {
     try {
@@ -27,17 +27,17 @@ func why(f) {
         print(e.message)
     }
 }
-why(() => { @import { m } from sig })
-why(() => { @import { v } from sig })
-why(() => { @import { two } from sig })
-why(() => { @import { gen } from sig })
-why(() => { @import { ss } from sig })
-why(() => { @import { ptr } from sig })
-why(() => { @import { cb } from sig })
-why(() => { @import { iface } from sig })
-why(() => { @import { main } from sig })
-why(() => { @import { init } from sig })
-why(() => { @import { Method } from sig })
+why(() => { import { m } from sig })
+why(() => { import { v } from sig })
+why(() => { import { two } from sig })
+why(() => { import { gen } from sig })
+why(() => { import { ss } from sig })
+why(() => { import { ptr } from sig })
+why(() => { import { cb } from sig })
+why(() => { import { iface } from sig })
+why(() => { import { main } from sig })
+why(() => { import { init } from sig })
+why(() => { import { Method } from sig })
 try {
     @go ex {
         func m(x map[string]int) int { return len(x) }

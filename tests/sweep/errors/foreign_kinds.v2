@@ -23,7 +23,7 @@ func show(f) {
         raise V2Error("ValueError", "made here", {"a": 1})
     @export { custom, chained, noargs, v2error }
 }
-@import { custom, chained, noargs, v2error } from @py
+import { custom, chained, noargs, v2error } from @py
 show(custom)
 show(chained)
 show(noargs)
@@ -46,8 +46,8 @@ try {
     function chained() { throw new Error("outer", { cause: new TypeError("inner") }) }
     @export { jcustom, nul, obj, chained }
 }
-@import { jcustom, nul, obj } from @js
-@import { chained as jchained } from @js
+import { jcustom, nul, obj } from @js
+import { chained as jchained } from @js
 show(jcustom)
 show(nul)
 show(obj)

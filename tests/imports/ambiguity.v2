@@ -19,12 +19,12 @@ func show(f) {
     @export { mean }
 }
 show(() => {
-    @import { mean } from @py
+    import { mean } from @py
     return mean
 })
-@import { mean } from @py.stats
+import { mean } from @py.stats
 print(mean([1, 2, 3]))
-@import { mean as calc_mean } from calc
+import { mean as calc_mean } from calc
 print(calc_mean([1]))
 // A block with @export { * } can still be imported selectively.
 @py helpers {
@@ -34,18 +34,18 @@ print(calc_mean([1]))
         return "b"
     @export { * }
 }
-@import { b } from helpers
+import { b } from helpers
 print(b())
 // The other 13.3 messages.
 show(() => {
-    @import { mean } from nothing
+    import { mean } from nothing
     return mean
 })
 show(() => {
-    @import { median } from stats
+    import { median } from stats
     return median
 })
 show(() => {
-    @import { x } from @pyhton
+    import { x } from @pyhton
     return x
 })

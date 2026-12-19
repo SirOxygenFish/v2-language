@@ -16,7 +16,7 @@
     function down_js(n) { return n === 0 ? "bottom" : down_py(n - 1) }
     @export { g, down_js }
 }
-@import { f, down_py } from a
+import { f, down_py } from a
 try {
     f(0)
 } catch e {

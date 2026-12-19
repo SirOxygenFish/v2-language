@@ -36,6 +36,6 @@ show(() => {
         return later(2)
     @export { go }
 }
-@import { go } from @py
+import { go } from @py
 later = twice
 print(go())

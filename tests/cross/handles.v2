@@ -11,7 +11,7 @@ print(@py(g: inc) { g(41) })
     function same(f) { return f; }
     @export { call, same }
 }
-@import { call, same } from keep
+import { call, same } from keep
 print(call(upper, "def"), same(upper) == upper)
 // Other handles are a ConvertError naming where they were, and nothing is sent.
 let date = @py { import datetime; datetime.date(2024, 1, 2) }

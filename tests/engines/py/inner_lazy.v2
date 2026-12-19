@@ -13,7 +13,7 @@
             return [type(e).__name__, e.type, e.message]
     @export { call_f }
 }
-@import { call_f } from a
+import { call_f } from a
 print(call_f(1))
 @py b {
     VERSION = "1.0"
@@ -28,7 +28,7 @@ print(call_f(1))
 }
 print(call_f(2))
 print(call_f(-1))
-@import { rebind } from b
+import { rebind } from b
 rebind()
 print(call_f(3))
 // A constant: refused at load when its block has run...
@@ -54,7 +54,7 @@ try {
     LATER = 5
     @export { LATER }
 }
-@import { get } from c
+import { get } from c
 print(get())
 // Errors no later load can fix are raised at load.
 func show(f) {
@@ -87,7 +87,7 @@ show(() => {
             return [type(err).__name__, err.type, err.message]
     @export { call_g }
 }
-@import { call_g } from e
+import { call_g } from e
 print(call_g(1))
 @py f {
     def g(x):

@@ -20,7 +20,7 @@
         yield (3, 4)
     @export { totals, pairs }
 }
-@import { totals, pairs } from data
+import { totals, pairs } from data
 let t = totals()
 for k, v in t {
     print(k, v)

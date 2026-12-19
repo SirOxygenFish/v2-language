@@ -10,53 +10,53 @@ func show(f) {
     }
 }
 show(() => {
-    @import { fromtimestamp } from py.datetime.datetime
+    import { fromtimestamp } from py.datetime.datetime
     return fromtimestamp
 })
 show(() => {
-    @import { fromkeys } from py.collections.OrderedDict
+    import { fromkeys } from py.collections.OrderedDict
     return fromkeys
 })
 show(() => {
-    @import py.json.JSONDecoder as d
+    import py.json.JSONDecoder as d
     return d
 })
 // Not callable, and not there: the class itself.
 show(() => {
-    @import { min } from py.datetime.datetime
+    import { min } from py.datetime.datetime
     return min
 })
 show(() => {
-    @import { nothere } from py.datetime.datetime
+    import { nothere } from py.datetime.datetime
     return nothere
 })
 show(() => {
-    @import { x } from py.os.getcwd
+    import { x } from py.os.getcwd
     return x
 })
 show(() => {
-    @import { x } from py.os.path.join
+    import { x } from py.os.path.join
     return x
 })
 show(() => {
-    @import { x } from py.math.pi
+    import { x } from py.math.pi
     return x
 })
 show(() => {
-    @import { now } from py.datetime.datetim
+    import { now } from py.datetime.datetim
     return now
 })
 show(() => {
-    @import { x } from py.json.nothere
+    import { x } from py.json.nothere
     return x
 })
 // Node's built-in modules only: a dot is part of an npm package's name (lodash.chunk).
 show(() => {
-    @import { x } from js.path.join
+    import { x } from js.path.join
     return x
 })
 show(() => {
-    @import { x } from js.path.sep
+    import { x } from js.path.sep
     return x
 })
 // A built-in without that member says so (review of round 23), and the hint keeps the npm
@@ -70,15 +70,15 @@ func show_npm(f) {
     }
 }
 show_npm(() => {
-    @import { x } from js.path.nothere
+    import { x } from js.path.nothere
     return x
 })
 show_npm(() => {
-    @import { x } from js."fs.extra"
+    import { x } from js."fs.extra"
     return x
 })
 // The way the hints show.
-@import py.datetime as m
-@import { getcwd } from py.os
-@import { join } from js.path
+import py.datetime as m
+import { getcwd } from py.os
+import { join } from js.path
 print(m.datetime.fromtimestamp(0).year > 1960, type(getcwd), type(join))

@@ -5,7 +5,7 @@
     function mk(n) { return "a".repeat(n) }
     @export { mk }
 }
-@import { mk } from @js
+import { mk } from @js
 let frame = len("{\"t\":\"ret\",\"id\":3,\"value\":\"\"}")
 print(len(mk(64 * 1024 * 1024 - frame)))
 try {

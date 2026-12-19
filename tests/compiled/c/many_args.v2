@@ -13,8 +13,8 @@
     }
     @export { sum10 }
 }
-@import { sum10 } from m
-@import { sum10 as rsum } from r
+import { sum10 } from m
+import { sum10 as rsum } from r
 print(sum10(1, 2, 3.5, 4.25, 5, 6, 7, "x", 9, 10.5))
 print(rsum(1, 2, 3.5, 4.25, 5, 6, 7, "x", 9, 10.5))
 for i in 0..3 {

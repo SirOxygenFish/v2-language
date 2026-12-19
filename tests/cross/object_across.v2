@@ -25,7 +25,7 @@
     }
     @export { useObject, useMethod }
 }
-@import { useObject, useMethod } from jsmod
+import { useObject, useMethod } from jsmod
 try {
     print(useObject(1))
 } catch e {

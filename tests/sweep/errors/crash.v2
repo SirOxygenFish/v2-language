@@ -8,7 +8,7 @@
         return "alive"
     @export { die, alive }
 }
-@import { die, alive } from @py
+import { die, alive } from @py
 func kind(f) {
     try {
         return f()

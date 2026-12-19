@@ -10,7 +10,7 @@ print("two")
         return "h"
     @export { h }
 }
-@import { h } from here
+import { h } from here
 print("three")
 print(h())
 import "fixtures/late.v2" as late

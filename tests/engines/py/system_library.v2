@@ -10,11 +10,11 @@ func show(f) {
     }
 }
 show(() => {
-    @import py.needs_libgl as gl
+    import py.needs_libgl as gl
     return gl
 })
 show(() => {
-    @import py.needs_portaudio as sd
+    import py.needs_portaudio as sd
     return sd
 })
 show(() => @py { import needs_portaudio })

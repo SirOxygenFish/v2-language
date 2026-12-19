@@ -18,7 +18,7 @@ func check(name, actual, expected) {
         return 1
     @export { v2_probe }
 }
-@import { v2_probe } from probe
+import { v2_probe } from probe
 check("probe call", v2_probe(), 1)
 
 // Exports + selectors
@@ -31,7 +31,7 @@ check("probe call", v2_probe(), 1)
 
     @export { square, add3 }
 }
-@import { square, add3 as sum3 } from @py
+import { square, add3 as sum3 } from @py
 check("py square", square(12), 144)
 check("py alias + multi-arg", sum3(1, 2, 3), 6)
 
@@ -41,8 +41,8 @@ check("py alias + multi-arg", sum3(1, 2, 3), 6)
         return x ** 3
     @export { cube }
 }
-@import { cube } from calc
-@import { cube as cube2 } from @py.calc
+import { cube } from calc
+import { cube as cube2 } from @py.calc
 check("named block", cube(3), 27)
 check("lang.block selector", cube2(4), 64)
 
@@ -56,7 +56,7 @@ check("lang.block selector", cube2(4), 64)
 
     @export { echo, stats }
 }
-@import { echo, stats } from rt
+import { echo, stats } from rt
 check("roundtrip list", echo([1, 2, 3]), [1, 2, 3])
 check("roundtrip dict", echo({"a": 1}), {"a": 1})
 check("roundtrip str", echo("héllo"), "héllo")
@@ -64,7 +64,7 @@ check("roundtrip bool/null", echo([true, null]), [true, null])
 check("py dict result", stats([1, 2, 3, 4]), {"total": 10, "n": 4})
 
 // Python stdlib module import
-@import { mean } from py.statistics
+import { mean } from py.statistics
 check("py.module import", mean([10, 20, 30]), 20)
 
 // Python state persists between calls (worker model)
@@ -76,7 +76,7 @@ check("py.module import", mean([10, 20, 30]), 20)
         return _count
     @export { bump }
 }
-@import { bump } from counter_block
+import { bump } from counter_block
 bump()
 bump()
 check("py state persists", bump(), 3)
@@ -87,7 +87,7 @@ check("py state persists", bump(), 3)
         raise ValueError("boom from python")
     @export { explode }
 }
-@import { explode } from errs
+import { explode } from errs
 let caught = ""
 try {
     explode()
@@ -99,7 +99,7 @@ check("py error catchable", "boom from python" in caught, true)
 // Missing export gives a clear error (INTERNALS 13.3 step 6)
 let import_err = null
 try {
-    @import { nonexistent } from @py
+    import { nonexistent } from @py
 } catch e {
     import_err = e
 }

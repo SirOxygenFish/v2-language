@@ -6,7 +6,7 @@
         time.sleep(30)
     @export { nap }
 }
-@import { nap } from @py
+import { nap } from @py
 func kind(f) {
     try {
         return f()

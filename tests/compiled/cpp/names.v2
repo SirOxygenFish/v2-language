@@ -8,5 +8,5 @@
     std::string which(int x) { return std::string(abi) + std::to_string(x); }
     @export { which }
 }
-@import { which } from p
+import { which } from p
 print(which(1))

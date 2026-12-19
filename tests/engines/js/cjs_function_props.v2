@@ -1,7 +1,7 @@
 // requires: js
 // A CommonJS module that is one function (lodash, dayjs): imported as "default", its own
 // properties come with it (DOCS 6, INTERNALS 13.4), as they do through the module (13.5).
-@import { "default" as f } from js."./fixtures/cjs_fn.js"
+import { "default" as f } from js."./fixtures/cjs_fn.js"
 print(f.extra, f([3]))
-@import js."./fixtures/cjs_fn.js" as m
+import js."./fixtures/cjs_fn.js" as m
 print(m.extra, m([1, 2]))

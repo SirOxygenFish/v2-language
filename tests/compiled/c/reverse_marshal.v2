@@ -63,7 +63,7 @@ func echo(s) {
     const char* not_utf8(void) { return show(echo("[\"caf\xe9\"]")); }
     @export { list_cycle, dict_cycle, res, args, big, not_utf8 }
 }
-@import { list_cycle, dict_cycle, res, args, big, not_utf8 } from c
+import { list_cycle, dict_cycle, res, args, big, not_utf8 } from c
 print(list_cycle())
 print(dict_cycle())
 print(res(256)[0:4])

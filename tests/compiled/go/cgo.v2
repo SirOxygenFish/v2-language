@@ -27,11 +27,11 @@
     }
     @export { b }
 }
-@import { g } from good
-@import { hyp, tw } from withc
+import { g } from good
+import { hyp, tw } from withc
 print(g(34), hyp(3.0, 4.0), tw(2.5))
 try {
-    @import { b } from cgobad
+    import { b } from cgobad
     print(b())
 } catch e {
     print(e.type, e.line, "nosuch_header_v2test.h" in e.message, "u2/" in e.message)

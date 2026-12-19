@@ -10,6 +10,6 @@
     function g() { return 1 }
     @export { g }
 }
-@import { f } from unused
-@import { g } from too
+import { f } from unused
+import { g } from too
 print("done")

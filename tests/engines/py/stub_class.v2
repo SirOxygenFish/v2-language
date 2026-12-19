@@ -24,5 +24,5 @@
                 Foo.KIND, Foo.make().x, sub.twice(), plain(1), plain.__name__]
     @export { check }
 }
-@import { check } from user
+import { check } from user
 print(check())

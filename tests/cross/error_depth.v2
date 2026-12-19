@@ -10,8 +10,8 @@
         return x
     @export { pecho }
 }
-@import { echo } from b
-@import { pecho } from a
+import { echo } from b
+import { pecho } from a
 func chain(n) {
     let e = null
     for i in 0..n {

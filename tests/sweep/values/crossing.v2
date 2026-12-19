@@ -38,8 +38,8 @@ func kind(f) {
     }
     @export { echo, kind }
 }
-@import { echo as pe, kind as pk, grow, pair, nested } from pv
-@import { echo as je, kind as jk } from jv
+import { echo as pe, kind as pk, grow, pair, nested } from pv
+import { echo as je, kind as jk } from jv
 let samples = [null, true, 1, 1.5, "sé", [1, [2]], {a: {b: 1}}, b"\x01\xff"]
 print(samples.map(pk))
 print(samples.map(jk))

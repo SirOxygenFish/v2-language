@@ -56,7 +56,7 @@
     }
     @export { total, double, evens, norm, move, origin, width, pts, apply, either, flags }
 }
-@import { total, double, evens, norm, move, origin, width, pts, apply, either, flags } from rich
+import { total, double, evens, norm, move, origin, width, pts, apply, either, flags } from rich
 print(total([1, 2, 3]), total([]))
 let xs = [1.0, 2.5]
 double(xs)

@@ -37,20 +37,20 @@ try {
     int ok(int x) { return x + 1; }
     @export { * }
 }
-@import { ok } from star
+import { ok } from star
 print(ok(1))
 try {
-    @import { f } from star
+    import { f } from star
 } catch e {
     print(e.type, e.message)
 }
 try {
-    @import { twice } from star
+    import { twice } from star
 } catch e {
     print(e.message)
 }
 try {
-    @import { hidden } from star
+    import { hidden } from star
 } catch e {
     print(e.message)
 }

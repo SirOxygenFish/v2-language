@@ -1,0 +1,18 @@
+// ROADMAP 11.8: Python's `import os.path as p` parses in V2 (the selector os.path), so the
+// UnknownLangError for `os` says how V2 imports Python's module. A near tag (`pyy`) and a tool's
+// name (`npm`) keep their own message without it.
+for src in ["os.path as p", "numpy.linalg as la", "pyy.numpy as np", "npm.lodash as l"] {
+    try {
+        if src == "os.path as p" {
+            import os.path as p
+        } elif src == "numpy.linalg as la" {
+            import numpy.linalg as la
+        } elif src == "pyy.numpy as np" {
+            import pyy.numpy as np
+        } else {
+            import npm.lodash as l
+        }
+    } catch e {
+        print(e.type, "|", e.hint)
+    }
+}

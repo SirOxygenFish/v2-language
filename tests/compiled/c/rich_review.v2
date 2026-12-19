@@ -21,7 +21,7 @@
     BOOL even(int n) { return n % 2 == 0; }
     @export { sum, make, mm, norm1, apply, apply2, big, twice, even }
 }
-@import { sum, make, mm, norm1, apply, apply2, big, twice, even } from fw
+import { sum, make, mm, norm1, apply, apply2, big, twice, even } from fw
 print(sum({x: 1, y: 2}), make(1))
 let gg = [[1, 2], [3, 4]]
 print(mm(gg, 0), gg)

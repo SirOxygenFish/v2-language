@@ -1960,7 +1960,7 @@ function builtinMember(name) {
   if (v === undefined) return new Fail('ImportError', `'${head}' is Node's built-in module, and has no '${last}'`);
   const fail = new Fail('ImportError', `'${name}' is ${typeof v === 'function' ? 'a function' : 'a value'} in Node's module ${head}, not a module`);
   const ident = /^[A-Za-z_]\w*$/;
-  if (ident.test(last)) errorHints.set(fail, `@import { ${last} } from js.${ident.test(head) ? head : JSON.stringify(head)}`);
+  if (ident.test(last)) errorHints.set(fail, `import { ${last} } from js.${ident.test(head) ? head : JSON.stringify(head)}`);
   return fail;
 }
 
@@ -2058,17 +2058,17 @@ function invoke(f, self, args) {
   return isConstructor(f) ? Reflect.construct(f, args) : Reflect.apply(f, self, args);
 }
 
-// `@import js.chalk as chalk`: an ES module's namespace, whose default export has what was called
+// `import js.chalk as chalk`: an ES module's namespace, whose default export has what was called
 // (`chalk.red`), or is the function (`slugify(...)`), says how to reach it (13.5).
 const isNamespace = (o) => o !== null && typeof o === 'object' && Object.prototype.toString.call(o) === '[object Module]';
 
 function notAFunction(obj, name) {
   const d = isNamespace(obj) ? obj.default : undefined;
   if (name === undefined && typeof d === 'function') {
-    return new TypeError("the module is not a function, but its default export is: call it through .default, as in m.default(…), or import it with @import { \"default\" as f }");
+    return new TypeError("the module is not a function, but its default export is: call it through .default, as in m.default(…), or import it with import { \"default\" as f }");
   }
   if (name !== undefined && d !== null && (typeof d === 'object' || typeof d === 'function') && typeof d[name] === 'function') {
-    return new TypeError(`${name} is not a function of the module itself, but of its default export: write m.default.${name}(…), or import the default export with @import { "default" as m }`);
+    return new TypeError(`${name} is not a function of the module itself, but of its default export: write m.default.${name}(…), or import the default export with import { "default" as m }`);
   }
   return new TypeError(`${name === undefined ? typeName(obj) : name} is not a function`);
 }

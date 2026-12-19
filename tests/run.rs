@@ -719,14 +719,14 @@ fn cross_language_mistakes_say_what_to_do() {
         ("closure.v2", "func make() {\n    let n = 5\n    return () => {\n        @py { print(n) }\n    }\n}\nmake()()\n", "  hint: 'n' is a V2 variable, and blocks don't see V2 variables: pass it in, @py(n) { ... }\n"),
         // Round 16: a V2 func, and a name the file imported, each get the way in that fits.
         ("func.v2", "func helper() {\n    return 1\n}\nprint(@py { helper() })\n", "  hint: 'helper' is a V2 function, and blocks don't see V2's names: import it in the block, @import { helper } from v2, or pass it in, @py(helper) { ... }\n"),
-        ("imported.v2", "@import { mean } from py.statistics\nprint(@js { mean([1, 2]) })\n", "  hint: 'mean' is a name V2 imported, and blocks don't see V2's names: import it in the block, as its language does, or pass it in, @js(mean) { ... }\n"),
+        ("imported.v2", "import { mean } from py.statistics\nprint(@js { mean([1, 2]) })\n", "  hint: 'mean' is a name V2 imported, and blocks don't see V2's names: import it in the block, as its language does, or pass it in, @js(mean) { ... }\n"),
         (
             "nomod.v2",
-            "@import { thing } from py.no_such_module_xyz\nprint(thing())\n",
+            "import { thing } from py.no_such_module_xyz\nprint(thing())\n",
             "  hint: if 'no_such_module_xyz' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps\n",
         ),
-        ("nonpm.v2", "@import { chunk } from js.no_such_package_xyz\nprint(chunk([1], 1))\n", "  hint: if 'no_such_package_xyz' isn't misspelled, install it with npm install no_such_package_xyz in "),
-        ("noexport.v2", "@py tools {\n    def a():\n        return 1\n}\n@import { a } from tools\nprint(a())\n", "ImportError: block 'tools' exports nothing: add @export { a } inside it\n"),
+        ("nonpm.v2", "import { chunk } from js.no_such_package_xyz\nprint(chunk([1], 1))\n", "  hint: if 'no_such_package_xyz' isn't misspelled, install it with npm install no_such_package_xyz in "),
+        ("noexport.v2", "@py tools {\n    def a():\n        return 1\n}\nimport { a } from tools\nprint(a())\n", "ImportError: block 'tools' exports nothing: add @export { a } inside it\n"),
         ("big.v2", "let b = @py { 2 ** 100 }\nprint(b + 1)\n", "this integer needs more than 64 bits, which V2's int doesn't have: keep the arithmetic in the block\n"),
         // V2's builtin in a block gets the block's language's way; a name the script declared
         // over a builtin (`env`, 11.4) is the script's variable.
@@ -1785,8 +1785,8 @@ fn a_real_embeddable_python_gets_what_works_there() {
     };
     let home = TempHome::new();
     std::fs::write(home.0.join("ok.v2"), "print(@py { 6 * 7 })\n").unwrap();
-    std::fs::write(home.0.join("pkg.v2"), "@import { naturalsize } from py.zz_humanize_v2\nprint(naturalsize(1))\n").unwrap();
-    std::fs::write(home.0.join("tk.v2"), "@import { Tk } from py.tkinter\nprint(Tk)\n").unwrap();
+    std::fs::write(home.0.join("pkg.v2"), "import { naturalsize } from py.zz_humanize_v2\nprint(naturalsize(1))\n").unwrap();
+    std::fs::write(home.0.join("tk.v2"), "import { Tk } from py.tkinter\nprint(Tk)\n").unwrap();
     let env = [("V2_LANG_PY", python.as_os_str()), ("PYTHONPATH", std::ffi::OsStr::new("nowhere"))];
     let (code, stdout, stderr) = run_in_home(&home.0, &["ok.v2"], &env);
     assert_eq!((code, stdout.as_str()), (Some(0), "42\n"), "{stderr}");
@@ -1852,7 +1852,7 @@ fn zig_diagnostics_are_read_under_clicolor_force() {
     if !needs("zig", "zig_diagnostics_are_read_under_clicolor_force") {
         return;
     }
-    let src = "@zig colored {\n    fn f() i64 {\n        return 1 + not_declared_here;\n    }\n    @export { f }\n}\n@import { f } from colored\nprint(f())\n";
+    let src = "@zig colored {\n    fn f() i64 {\n        return 1 + not_declared_here;\n    }\n    @export { f }\n}\nimport { f } from colored\nprint(f())\n";
     let (code, out, err, _home) = run_with_files_env(&[("c.v2", src)], &["c.v2"], &[("CLICOLOR_FORCE", "1")]);
     assert_eq!(code, Some(1), "{out}{err}");
     assert!(err.starts_with("c.v2:3:20: BuildError: block 'colored' failed to compile: use of undeclared identifier 'not_declared_here'\n"), "{err:?}");
@@ -1873,7 +1873,7 @@ fn an_old_or_missing_zig_is_named() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    std::fs::write(home.0.join("z.v2"), "@zig z {\n    fn one() i64 {\n        return 1;\n    }\n    @export { one }\n}\n@import { one } from z\nprint(one())\n").unwrap();
+    std::fs::write(home.0.join("z.v2"), "@zig z {\n    fn one() i64 {\n        return 1;\n    }\n    @export { one }\n}\nimport { one } from z\nprint(one())\n").unwrap();
     let only_old = [("PATH", bin.as_os_str())];
     let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &only_old);
     assert_eq!(code, Some(0), "{stderr}");
@@ -1904,7 +1904,7 @@ fn an_old_or_missing_go_is_named() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    std::fs::write(home.0.join("g.v2"), "@go g {\n    func one() int64 { return 1 }\n    @export { one }\n}\n@import { one } from g\nprint(one())\n").unwrap();
+    std::fs::write(home.0.join("g.v2"), "@go g {\n    func one() int64 { return 1 }\n    @export { one }\n}\nimport { one } from g\nprint(one())\n").unwrap();
     let only_old = [("PATH", bin.as_os_str())];
     let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &only_old);
     assert_eq!(code, Some(0), "{stderr}");
@@ -1932,7 +1932,7 @@ fn a_go_write_to_a_closed_stdout_ends_the_run_as_v2s_own_does() {
     }
     let home = TempHome::new();
     // The shell block makes the run dir, and its line is what the reader waits for.
-    let src = "lang sh { run: [\"sh\", \"{file}\"] }\n@sh {\n    echo 0\n}\n@go chatty {\n    import \"fmt\"\n    func lines(n int) {\n        for i := 1; i <= n; i++ {\n            fmt.Println(i)\n        }\n    }\n    @export { lines }\n}\n@import { lines } from chatty\nlines(1000000)\nprint(\"not reached\")\n";
+    let src = "lang sh { run: [\"sh\", \"{file}\"] }\n@sh {\n    echo 0\n}\n@go chatty {\n    import \"fmt\"\n    func lines(n int) {\n        for i := 1; i <= n; i++ {\n            fmt.Println(i)\n        }\n    }\n    @export { lines }\n}\nimport { lines } from chatty\nlines(1000000)\nprint(\"not reached\")\n";
     std::fs::write(home.0.join("chatty.v2"), src).unwrap();
     let tmp = home.0.join("tmp");
     let mut cmd = v2_command(&home.0);
@@ -1956,7 +1956,7 @@ fn a_loop_that_prints_only_from_go_stops_when_stdouts_reader_goes_away() {
         return;
     }
     let home = TempHome::new();
-    let src = "@go loud {\n    import \"fmt\"\n    func line(i int) {\n        fmt.Println(\"go line\", i)\n    }\n    @export { line }\n}\n@import { line } from loud\nlet i = 0\nwhile true {\n    line(i)\n    i += 1\n}\n";
+    let src = "@go loud {\n    import \"fmt\"\n    func line(i int) {\n        fmt.Println(\"go line\", i)\n    }\n    @export { line }\n}\nimport { line } from loud\nlet i = 0\nwhile true {\n    line(i)\n    i += 1\n}\n";
     std::fs::write(home.0.join("loud.v2"), src).unwrap();
     let mut child = v2_command(&home.0).arg("loud.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut first = String::new();
@@ -1977,7 +1977,7 @@ fn a_go_block_read_after_the_go_library_is_built_says_so() {
     if !needs("go", "a_go_block_read_after_the_go_library_is_built_says_so") {
         return;
     }
-    let src = "@go first {\n    func one() int64 { return 1 }\n    @export { one }\n}\n@import { one } from first\nprint(one())\nwrite_file(\"later.v2\", \"@go second {\\n    func two() int64 { return 2 }\\n    @export { two }\\n}\\n@import { two } from second\\n\")\ntry {\n    import \"./later.v2\" as later\n    print(later.two())\n} catch e {\n    print(e.type, e.message)\n}\n";
+    let src = "@go first {\n    func one() int64 { return 1 }\n    @export { one }\n}\nimport { one } from first\nprint(one())\nwrite_file(\"later.v2\", \"@go second {\\n    func two() int64 { return 2 }\\n    @export { two }\\n}\\nimport { two } from second\\n\")\ntry {\n    import \"./later.v2\" as later\n    print(later.two())\n} catch e {\n    print(e.type, e.message)\n}\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("late.v2", src)], &["late.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(stdout, "1\nBuildError block 'second' was read after this program's Go library was built, and Go loads once per process: import its file before the first Go block runs\n");
@@ -2067,16 +2067,16 @@ fn a_v2_module_of_another_project_is_told_which_project_the_run_uses() {
     let files = [
         ("mono/v2.toml", ""),
         ("mono/zzroot_helper.py", "def root_help():\n    return 'mono root helper'\n"),
-        ("mono/scripts/sub/rootlib.v2", "@import { root_help } from py.zzroot_helper\nfunc call_root() {\n    return root_help()\n}\n"),
+        ("mono/scripts/sub/rootlib.v2", "import { root_help } from py.zzroot_helper\nfunc call_root() {\n    return root_help()\n}\n"),
         ("mono/scripts/rootuse.v2", "import \"./sub/rootlib.v2\" as r\nprint(r.call_root())\n"),
         ("glue/v2.toml", ""),
         ("glue/cross.v2", "import \"../mono/scripts/sub/rootlib.v2\" as r\nprint(r.call_root())\n"),
         // The review of round 18: a module that project lacks too, and a NAME.py above that no
         // project puts on Python's path.
-        ("mono/lib/third.v2", "@import { get } from py.zz_not_installed_anywhere\nfunc call() {\n    return get()\n}\n"),
+        ("mono/lib/third.v2", "import { get } from py.zz_not_installed_anywhere\nfunc call() {\n    return get()\n}\n"),
         ("glue/third.v2", "import \"../mono/lib/third.v2\" as t\nprint(t.call())\n"),
         ("mono/scripts/zzabove.py", "def up():\n    return 1\n"),
-        ("mono/scripts/sub/above.v2", "@import { up } from py.zzabove\nfunc call() {\n    return up()\n}\n"),
+        ("mono/scripts/sub/above.v2", "import { up } from py.zzabove\nfunc call() {\n    return up()\n}\n"),
         ("glue/above.v2", "import \"../mono/scripts/sub/above.v2\" as a\nprint(a.call())\n"),
     ];
     let (code, stdout, stderr, home) = run_with_files(&files, &["mono/scripts/rootuse.v2"]);
@@ -2118,9 +2118,9 @@ fn a_python_module_linked_into_another_folder_is_the_module_python_has() {
     let home = TempHome::new();
     let files = [
         ("real/helpers.py", "def helper_name():\n    return 'real helper'\n"),
-        ("real/once.v2", "@import { helper_name } from py.helpers\nfunc who() {\n    return helper_name()\n}\n"),
-        ("app/l.v2", "import \"../real/once.v2\" as a\n@import { helper_name } from py.helpers\nprint(a.who(), helper_name())\n"),
-        ("app/r.v2", "@import { helper_name } from py.helpers\nprint(helper_name())\nimport \"../real/once.v2\" as a\nprint(a.who())\n"),
+        ("real/once.v2", "import { helper_name } from py.helpers\nfunc who() {\n    return helper_name()\n}\n"),
+        ("app/l.v2", "import \"../real/once.v2\" as a\nimport { helper_name } from py.helpers\nprint(a.who(), helper_name())\n"),
+        ("app/r.v2", "import { helper_name } from py.helpers\nprint(helper_name())\nimport \"../real/once.v2\" as a\nprint(a.who())\n"),
     ];
     for (path, text) in files {
         let p = home.0.join(path);
@@ -2386,7 +2386,7 @@ func boom() {
     }
     @export { wait_on_timer, with_cause }
 }
-@import { wait_on_timer, with_cause } from J
+import { wait_on_timer, with_cause } from J
 try {
     wait_on_timer()
 } catch e {
@@ -2440,7 +2440,7 @@ func bad() {
         return 2
     @export { go }
 }
-@import { go } from P
+import { go } from P
 print(go())
 ";
     let (code, stdout, stderr, _home) = run_with_files(&[("thread.v2", src)], &["thread.v2"]);
@@ -2658,7 +2658,7 @@ fn a_blocks_failed_output_goes_with_its_io_error() {
     if !needs("py", "a_blocks_failed_output_goes_with_its_io_error") {
         return;
     }
-    let block = "@py P {\n    def blk():\n        for i in range(1000):\n            print(\"p\" * 99)\n    @export { blk }\n}\n@import { blk } from P\n";
+    let block = "@py P {\n    def blk():\n        for i in range(1000):\n            print(\"p\" * 99)\n    @export { blk }\n}\nimport { blk } from P\n";
     for (end, want_code) in [("try {\n    blk()\n} catch e {\n    print(\"caught\", e.type, stderr: true)\n}\n", 0), ("blk()\n", 1)] {
         let home = TempHome::new();
         let Some(stdout) = failing_stdout(&home.0) else { return };
@@ -2828,8 +2828,8 @@ print(\"B\", @py { 40 + 2 }, stderr: true)
     function quiet() { return 5 }
     @export { quiet }
 }
-@import { go } from @py
-@import { quiet } from @js
+import { go } from @py
+import { quiet } from @js
 try {
     go(() => {
         print(\"C\", quiet(), stderr: true)
@@ -3191,7 +3191,7 @@ fn time_stopped_doesnt_count_toward_call_timeout() {
     }
     let home = TempHome::new();
     std::fs::write(home.0.join("v2.toml"), "[lang.py]\ncall_timeout = 2\n").unwrap();
-    let src = "@py t {\n    import time\n    def one():\n        time.sleep(1)\n        return \"ok\"\n    @export { one }\n}\n@import { one } from t\nfor i in 0..3 {\n    print(i, one())\n}\n";
+    let src = "@py t {\n    import time\n    def one():\n        time.sleep(1)\n        return \"ok\"\n    @export { one }\n}\nimport { one } from t\nfor i in 0..3 {\n    print(i, one())\n}\n";
     std::fs::write(home.0.join("tick.v2"), src).unwrap();
     let child = v2_command(&home.0).arg("tick.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let v2 = child.id() as libc::pid_t;
@@ -4101,7 +4101,7 @@ let later_name = 5
         "main.v2:15:11: NameError: 'True' is not declared — V2 writes true",
         "main.v2:19:11: NameError: 'summe' is not declared here: its let on line 17 is inside the for loop, so it exists only there — declare it with let before the for loop, and change it inside with summe = …",
         "main.v2:20:5: NameError: 'totl' is not declared — did you mean 'total'? (or declare it with let)",
-        "main.v2:21:11: NameError: 'first' is not declared — block 'tools' exports it: add @import { first } from tools",
+        "main.v2:21:11: NameError: 'first' is not declared — block 'tools' exports it: add import { first } from tools",
         // At the top level, a name declared after the use is further on.
         "main.v2:22:11: NameError: 'later_nam' is not declared — did you mean 'later_name'? (its let is on line 25, further on)",
     ];
@@ -4421,7 +4421,7 @@ fn a_local_es_module_under_commonjs_shows_v2s_hint_without_nodes_warning() {
     let files = [
         ("package.json", "{\"type\": \"commonjs\"}\n"),
         ("math.ts", "export function add(a: number, b: number): number {\n  return a + b\n}\n"),
-        ("m.v2", "@import { add } from ts.\"./math.ts\"\nprint(add(1, 2))\n"),
+        ("m.v2", "import { add } from ts.\"./math.ts\"\nprint(add(1, 2))\n"),
     ];
     let (code, _, stderr, _home) = run_with_files(&files, &["m.v2"]);
     let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default().split([',', ' ']).any(|t| t == "ts");
@@ -4442,13 +4442,13 @@ fn a_package_another_folder_has_its_own_copy_of_is_noted_once() {
     let files = [
         ("node_modules/legacy/index.js", old.as_str()),
         ("tools/deep/node_modules/legacy/index.js", new.as_str()),
-        ("scripts/lib2.v2", "@import js.legacy as legacy\nfunc lib_version() {\n    return legacy.version\n}\n"),
+        ("scripts/lib2.v2", "import js.legacy as legacy\nfunc lib_version() {\n    return legacy.version\n}\n"),
         // Same folder as two.v2: no second note. Its own folder resolves to the first copy: none.
-        ("tools/deep/other.v2", "@import { v } from js.legacy\nfunc other() {\n    return v()\n}\n"),
-        ("scripts/sub/same.v2", "@import { v } from js.legacy\nfunc same() {\n    return v()\n}\n"),
+        ("tools/deep/other.v2", "import { v } from js.legacy\nfunc other() {\n    return v()\n}\n"),
+        ("scripts/sub/same.v2", "import { v } from js.legacy\nfunc same() {\n    return v()\n}\n"),
         (
             "tools/deep/two.v2",
-            "import \"../../scripts/lib2.v2\" as lib\nimport \"./other.v2\" as other\nimport \"../../scripts/sub/same.v2\" as same\nprint(lib.lib_version())\n@import js.legacy as legacy\nprint(legacy.version)\nfunc again() {\n    @import { v } from js.legacy\n    return v()\n}\nprint(again(), again(), other.other(), same.same())\nprint(@js { require(\"legacy\").version })\n",
+            "import \"../../scripts/lib2.v2\" as lib\nimport \"./other.v2\" as other\nimport \"../../scripts/sub/same.v2\" as same\nprint(lib.lib_version())\nimport js.legacy as legacy\nprint(legacy.version)\nfunc again() {\n    import { v } from js.legacy\n    return v()\n}\nprint(again(), again(), other.other(), same.same())\nprint(@js { require(\"legacy\").version })\n",
         ),
     ];
     let (code, stdout, stderr, _home) = run_with_files(&files, &["tools/deep/two.v2"]);
@@ -5241,7 +5241,7 @@ fn exit_inside_a_call_from_python_writes_its_open_files() {
     // Round 23: exit(n) in a V2 function Python called ends the worker without unwinding (9.10),
     // yet what its open files still buffer is written, as at the end of a Python script: a file
     // a definition block opened, and text and binary files opened in the call.
-    let src = "func bye() {\n    exit(3)\n}\n@py keeper {\n    @import { bye } from v2\n    import atexit\n    f = open(\"top.txt\", \"w\")\n    f.write(\"written at the top level\")\n    atexit.register(lambda: open(\"atexit.txt\", \"w\").write(\"atexit ran\"))\n    def deep():\n        g = open(\"call.txt\", \"w\", encoding=\"utf-8\")\n        g.write(\"written in the call é\")\n        b = open(\"call.bin\", \"wb\")\n        b.write(b\"bytes\")\n        bye()\n    @export { deep }\n}\n@import { deep } from keeper\nprint(\"before\")\ndeep()\nprint(\"not reached\")\n";
+    let src = "func bye() {\n    exit(3)\n}\n@py keeper {\n    @import { bye } from v2\n    import atexit\n    f = open(\"top.txt\", \"w\")\n    f.write(\"written at the top level\")\n    atexit.register(lambda: open(\"atexit.txt\", \"w\").write(\"atexit ran\"))\n    def deep():\n        g = open(\"call.txt\", \"w\", encoding=\"utf-8\")\n        g.write(\"written in the call é\")\n        b = open(\"call.bin\", \"wb\")\n        b.write(b\"bytes\")\n        bye()\n    @export { deep }\n}\nimport { deep } from keeper\nprint(\"before\")\ndeep()\nprint(\"not reached\")\n";
     let (code, stdout, stderr, home) = run_with_files(&[("flush.v2", src)], &["flush.v2"]);
     let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default().split([',', ' ']).any(|t| t == "py");
     if stderr.contains("LangNotFoundError") && !required {
@@ -5756,9 +5756,9 @@ fn a_member_of_a_deprecated_builtin_named_as_a_module_prints_no_warning() {
     if !needs("js", "a_member_of_a_deprecated_builtin_named_as_a_module_prints_no_warning") {
         return;
     }
-    let src = "try {\n    @import { x } from js.punycode.encode\n} catch e {\n    print(e.message, \"|\", e.hint)\n}\n";
+    let src = "try {\n    import { x } from js.punycode.encode\n} catch e {\n    print(e.message, \"|\", e.hint)\n}\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("p.v2", src)], &["p.v2"]);
-    assert_eq!((code, stdout.as_str()), (Some(0), "'punycode.encode' is a function in Node's module punycode, not a module | @import { encode } from js.punycode\n"), "{stderr}");
+    assert_eq!((code, stdout.as_str()), (Some(0), "'punycode.encode' is a function in Node's module punycode, not a module | import { encode } from js.punycode\n"), "{stderr}");
     assert!(!stderr.contains("Warning"), "{stderr}");
 }
 
@@ -6296,8 +6296,8 @@ fn an_uncaught_foreign_error_prints_like_docs_10() {
     // R16 (uncaught): the header at the foreign frame's .v2 position, the excerpt and caret, then
     // the foreign frames before V2's (DOCS 10, INTERNALS 2.4, 2.5, 12.6). Python 3.11+ reports
     // columns; 3.10 would put the caret at the line's first character.
-    let py = "@py risky {\n    def ratio(a, b):\n        return a / b\n    @export { ratio }\n}\n@import { ratio } from risky\n\n\nratio(1, 0)\n";
-    let js = "@js calc {\n    function ratio(a, b) {\n        if (b === 0) throw new RangeError(\"division by zero\");\n        return a / b;\n    }\n    @export { ratio }\n}\n@import { ratio } from calc\nfunc go() {\n    return ratio(1, 0)\n}\ngo()\n";
+    let py = "@py risky {\n    def ratio(a, b):\n        return a / b\n    @export { ratio }\n}\nimport { ratio } from risky\n\n\nratio(1, 0)\n";
+    let js = "@js calc {\n    function ratio(a, b) {\n        if (b === 0) throw new RangeError(\"division by zero\");\n        return a / b;\n    }\n    @export { ratio }\n}\nimport { ratio } from calc\nfunc go() {\n    return ratio(1, 0)\n}\ngo()\n";
     let has_cols = needs("py", "an_uncaught_foreign_error_prints_like_docs_10") && {
         let (code, out, err) = run_generated("cols.v2", "print(@py { import sys; sys.version_info >= (3, 11) })\n");
         assert_eq!(code, Some(0), "{err}");
@@ -6343,7 +6343,7 @@ fn a_parked_worker_keeps_everything() {
         return datetime.date(2024, 2, 29)
     @export { bump, keep, run, when }
 }
-@import { bump, keep, run, when } from box
+import { bump, keep, run, when } from box
 print(bump())
 keep(() => "called")
 let d = when()
@@ -6400,7 +6400,7 @@ fn args_and_getenv_turn_invalid_utf8_into_replacement_characters() {
 fn check_starts_no_engine_and_writes_nothing() {
     // DOCS 15, 16: `v2 check` only parses and checks. Blocks, package imports and imports from
     // blocks start nothing, run nothing and write nothing, not even the probe cache.
-    let src = "@import { mean } from py.statistics\n@py stats {\n    def f():\n        return 1\n    @export { f }\n}\n@import { f } from stats\n@py { open(\"ran_py.txt\", \"w\").write(\"x\") }\n@js { require(\"fs\").writeFileSync(\"ran_js.txt\", \"x\") }\nprint(f(), mean([1]))\n";
+    let src = "import { mean } from py.statistics\n@py stats {\n    def f():\n        return 1\n    @export { f }\n}\nimport { f } from stats\n@py { open(\"ran_py.txt\", \"w\").write(\"x\") }\n@js { require(\"fs\").writeFileSync(\"ran_js.txt\", \"x\") }\nprint(f(), mean([1]))\n";
     let (code, stdout, stderr, home) = run_with_files(&[("c.v2", src), ("v2.toml", "# root\n")], &["check", "c.v2"]);
     assert_eq!((code, stdout.as_str()), (Some(0), "check c.v2: 1 file, 0 errors\n"), "{stderr}");
     let mut left = names_in(&home.0);
@@ -6415,7 +6415,7 @@ fn a_waiting_import_that_failed_is_tried_again_at_its_next_use() {
     if !needs("py", "a_waiting_import_that_failed_is_tried_again_at_its_next_use") {
         return;
     }
-    let src = "@import { hi } from py.late_mod\nprint(\"waiting\")\ntry {\n    @py { print(\"not printed\") }\n} catch e {\n    print(\"first:\", e.type, e.message)\n}\ntry {\n    print(hi())\n} catch e {\n    print(\"second:\", e.type, e.message)\n}\nwrite_file(\"late_mod.py\", \"def hi():\\n    return 'hi'\\n\")\n@py {\n    import importlib\n    importlib.invalidate_caches()\n}\nprint(hi())\n";
+    let src = "import { hi } from py.late_mod\nprint(\"waiting\")\ntry {\n    @py { print(\"not printed\") }\n} catch e {\n    print(\"first:\", e.type, e.message)\n}\ntry {\n    print(hi())\n} catch e {\n    print(\"second:\", e.type, e.message)\n}\nwrite_file(\"late_mod.py\", \"def hi():\\n    return 'hi'\\n\")\n@py {\n    import importlib\n    importlib.invalidate_caches()\n}\nprint(hi())\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("retry.v2", src), ("v2.toml", "# root\n")], &["retry.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
     let missing = "ImportError No module named 'late_mod'";
@@ -6447,8 +6447,8 @@ fn exit_inside_nested_foreign_calls_runs_no_finally() {
     }
     @export { jgo }
 }
-@import { go } from w
-@import { jgo } from j
+import { go } from w
+import { jgo } from j
 print("start")
 try {
     jgo(() => go(() => exit(5)))
@@ -6494,7 +6494,7 @@ fn js_packages_are_found_through_node_path() {
         return;
     }
     let home = TempHome::new();
-    let main = "@import { hi } from js.npmod\nprint(hi())\nprint(@js { require(\"npmod\").hi() })\n";
+    let main = "import { hi } from js.npmod\nprint(hi())\nprint(@js { require(\"npmod\").hi() })\n";
     for (path, text) in [("np/npmod/index.js", "exports.hi = () => \"from NODE_PATH\";\n"), ("proj/v2.toml", "# root\n"), ("proj/main.v2", main)] {
         let p = home.0.join(path);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -6530,9 +6530,9 @@ for (const ext of ['.jsx', '.tsx']) {
 }
 "#;
     let main = r#"print(@js { require("./comp.jsx")() })
-@import js."./comp.jsx" as comp
+import js."./comp.jsx" as comp
 print(comp())
-@import { typed } from ts."./typed.tsx"
+import { typed } from ts."./typed.tsx"
 print(typed(2))
 try {
     print(@js { require("./bad.jsx") })
@@ -6581,7 +6581,7 @@ fn a_nested_typescript_file_gets_its_own_module_form() {
         ("outer_c.ts", "import inner from \"./inner.cts\";\nexport const f = inner.g;\n", "inner.cts", "const g = 2;\nexport = { g };\n", "export = is code: write module.exports = x"),
     ];
     for (outer, outer_src, inner, inner_src, form) in cases {
-        let main = format!("@import {{ f }} from ts.\"./{outer}\"\nprint(f)\n");
+        let main = format!("import {{ f }} from ts.\"./{outer}\"\nprint(f)\n");
         let (code, stdout, stderr, _home) = run_with_files(&[("main.v2", &*main), (outer, outer_src), (inner, inner_src)], &["main.v2"]);
         assert_eq!(code, Some(1), "{stdout}{stderr}");
         let hint = stderr.lines().find_map(|l| l.trim().strip_prefix("hint: ")).unwrap_or_else(|| panic!("{stderr}"));
@@ -6615,7 +6615,7 @@ show(() => {
     }
 })
 show(() => {
-    @import { x } from ts."./mk.ts"
+    import { x } from ts."./mk.ts"
     return x
 })
 show(() => {
@@ -6691,7 +6691,7 @@ fn a_python_venv_from_v2_toml_is_used_unless_v2_engine_py_is_set() {
     let site = find_dir(&home.0.join(".venv"), "site-packages").expect("the venv's site-packages");
     std::fs::write(site.join("venvonly.py"), "def where():\n    return \"venv package\"\n").unwrap();
     std::fs::create_dir_all(home.0.join("sub")).unwrap();
-    let main = "@import { where } from py.venvonly\nprint(where())\nprint(@py { import os, sys; os.path.basename(sys.prefix) })\n";
+    let main = "import { where } from py.venvonly\nprint(where())\nprint(@py { import os, sys; os.path.basename(sys.prefix) })\n";
     std::fs::write(home.0.join("sub/main.v2"), main).unwrap();
     std::fs::write(home.0.join("v2.toml"), "[python]\nvenv = \".venv\"\n").unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["sub/main.v2"], &[]);
@@ -6707,7 +6707,7 @@ fn a_python_venv_from_v2_toml_is_used_unless_v2_engine_py_is_set() {
     assert_ne!(stdout, ".venv\n", "V2_LANG_PY lost to the venv");
     // Round 22 (4) and its review (6): the venv's own module, missing from the Python
     // V2_LANG_PY names: the hint says why, before the install line (INTERNALS 13.5).
-    std::fs::write(home.0.join("sub/main.v2"), "@import { where } from py.venvonly\nprint(where())\n").unwrap();
+    std::fs::write(home.0.join("sub/main.v2"), "import { where } from py.venvonly\nprint(where())\n").unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["sub/main.v2"], &[("V2_LANG_PY", std::ffi::OsStr::new(&python))]);
     assert_eq!(code, Some(1), "{stderr}");
     let unset = "unset V2_LANG_PY";
@@ -6776,7 +6776,7 @@ fn an_activated_venv_whose_python_is_gone_is_named_by_doctor_and_the_hint() {
     if !needs("py", "an_activated_venv_whose_python_is_gone_is_named_by_doctor_and_the_hint") {
         return;
     }
-    std::fs::write(home.0.join("proj").join("m.v2"), "@import py.nosuch_r19_pkg as p\nprint(p.x)\n").unwrap();
+    std::fs::write(home.0.join("proj").join("m.v2"), "import py.nosuch_r19_pkg as p\nprint(p.x)\n").unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["proj/m.v2"], &env);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains(&format!("hint: {problem}")), "{stderr}");
@@ -6803,7 +6803,7 @@ fn an_activated_venv_gets_its_own_install_line_until_its_python_stops_running() 
     let bin = venv.join("bin");
     let path = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
     let env = [("VIRTUAL_ENV", venv.as_os_str()), ("PATH", path.as_os_str())];
-    std::fs::write(proj.join("m.v2"), "@import py.nosuch_r19_pkg as p\nprint(p.x)\n").unwrap();
+    std::fs::write(proj.join("m.v2"), "import py.nosuch_r19_pkg as p\nprint(p.x)\n").unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["proj/m.v2"], &env);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("hint: if 'nosuch_r19_pkg' isn't misspelled, install it for the Python V2 uses") && stderr.contains(&bin.display().to_string()), "{stderr}");
@@ -6936,11 +6936,11 @@ fn a_package_imported_by_its_pip_name_gets_the_module_it_provides() {
     let imports = ["py.pyzzyaml as m", "py.PyZzYAML as m", "py.\"zz-opencv-python\" as m", "py.zz_opencv_python as m", "{ f } from py.\"my-helper\"", "{ f } from py.my_helper",
         "py.zzprotobuf as m", "py.zz_llama_python as m", "py.\"zz-python-multipart\" as m",
         "py.zz_edit_helper as m", "py.zz_other_dist as m", "py.zz_egg as m", "py.zz_data_only as m", "py.zz_edit_bare as m", "{ f } from py.myhelper"];
-    let tries: String = imports.iter().map(|i| format!("try {{\n    @import {i}\n}} catch e {{\n    print(e.message, \"|\", e.hint)\n}}\n")).collect();
+    let tries: String = imports.iter().map(|i| format!("try {{\n    import {i}\n}} catch e {{\n    print(e.message, \"|\", e.hint)\n}}\n")).collect();
     std::fs::write(home.0.join("m.v2"), tries).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["m.v2"], &[]);
-    let yaml = "PyZzYAML is installed, and its module is named zzyaml: @import py.zzyaml as zzyaml";
-    let cv = "zz-opencv-python is installed, and its module is named zzcv2: @import py.zzcv2 as zzcv2";
+    let yaml = "PyZzYAML is installed, and its module is named zzyaml: import py.zzyaml as zzyaml";
+    let cv = "zz-opencv-python is installed, and its module is named zzcv2: import py.zzcv2 as zzcv2";
     let rename = "Python module names use _: rename my-helper.py to my_helper.py and import py.my_helper";
     let want = [
         format!("No module named 'pyzzyaml' | {yaml}"),
@@ -6949,12 +6949,12 @@ fn a_package_imported_by_its_pip_name_gets_the_module_it_provides() {
         format!("No module named 'zz_opencv_python' | {cv}"),
         format!("'my-helper' is not a valid Python module name | {rename}"),
         format!("No module named 'my_helper' | {rename}"),
-        "No module named 'zzprotobuf' | zzprotobuf is installed, and its module is named zzgoogle.zzproto: @import py.zzgoogle.zzproto as zzproto".into(),
-        "No module named 'zz_llama_python' | zz-llama-python is installed, and its module is named zz_llama: @import py.zz_llama as zz_llama".into(),
-        "'zz-python-multipart' is not a valid Python module name | zz-python-multipart is installed, and its modules are named zz_python_multipart and multizz: @import py.zz_python_multipart as zz_python_multipart".into(),
-        "No module named 'zz_edit_helper' | zz-edit-helper is installed, and its module is named zzedithelper: @import py.zzedithelper as zzedithelper".into(),
-        "No module named 'zz_other_dist' | zz-other-dist is installed, and its module is named zzother_pkg: @import py.zzother_pkg as zzother_pkg".into(),
-        "No module named 'zz_egg' | zz-egg is installed, and its module is named zzeggmod: @import py.zzeggmod as zzeggmod".into(),
+        "No module named 'zzprotobuf' | zzprotobuf is installed, and its module is named zzgoogle.zzproto: import py.zzgoogle.zzproto as zzproto".into(),
+        "No module named 'zz_llama_python' | zz-llama-python is installed, and its module is named zz_llama: import py.zz_llama as zz_llama".into(),
+        "'zz-python-multipart' is not a valid Python module name | zz-python-multipart is installed, and its modules are named zz_python_multipart and multizz: import py.zz_python_multipart as zz_python_multipart".into(),
+        "No module named 'zz_edit_helper' | zz-edit-helper is installed, and its module is named zzedithelper: import py.zzedithelper as zzedithelper".into(),
+        "No module named 'zz_other_dist' | zz-other-dist is installed, and its module is named zzother_pkg: import py.zzother_pkg as zzother_pkg".into(),
+        "No module named 'zz_egg' | zz-egg is installed, and its module is named zzeggmod: import py.zzeggmod as zzeggmod".into(),
     ];
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!((code, &lines[..lines.len().min(want.len())]), (Some(0), &want.iter().map(String::as_str).collect::<Vec<_>>()[..]), "{stderr}");
@@ -6965,15 +6965,15 @@ fn a_package_imported_by_its_pip_name_gets_the_module_it_provides() {
         assert!(line.starts_with(&format!("No module named '{name}' | if '{name}' isn't misspelled, install it for the Python V2 uses")) && !line.contains("is installed"), "{line}");
     }
     // Uncaught: the hint, and no install line.
-    std::fs::write(home.0.join("m.v2"), "@import py.pyzzyaml as m\nprint(m.x)\n").unwrap();
+    std::fs::write(home.0.join("m.v2"), "import py.pyzzyaml as m\nprint(m.x)\n").unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["m.v2"], &[]);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("ImportError: No module named 'pyzzyaml'") && stderr.contains(&format!("\n  hint: {yaml}\n")) && !stderr.contains("pip"), "{stderr}");
     // Followed.
     std::fs::rename(home.0.join("my-helper.py"), home.0.join("my_helper.py")).unwrap();
-    let follow = "@import py.zzyaml as zzyaml\n@import py.zzcv2 as zzcv2\n@import { f } from py.my_helper\n@import py.zzgoogle.zzproto as zzproto\n\
-        @import py.zz_llama as zz_llama\n@import py.zz_python_multipart as zz_python_multipart\n\
-        @import py.zzedithelper as zzedithelper\n@import py.zzother_pkg as zzother_pkg\n@import py.zzeggmod as zzeggmod\n\
+    let follow = "import py.zzyaml as zzyaml\nimport py.zzcv2 as zzcv2\nimport { f } from py.my_helper\nimport py.zzgoogle.zzproto as zzproto\n\
+        import py.zz_llama as zz_llama\nimport py.zz_python_multipart as zz_python_multipart\n\
+        import py.zzedithelper as zzedithelper\nimport py.zzother_pkg as zzother_pkg\nimport py.zzeggmod as zzeggmod\n\
         print(zzyaml.x, zzcv2.y, f(), zzproto.z, zz_llama.w, zz_python_multipart.v, zzedithelper.e, zzother_pkg.o, zzeggmod.g)\n";
     std::fs::write(home.0.join("m.v2"), follow).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["m.v2"], &[]);
@@ -7479,7 +7479,7 @@ fn an_uncaught_error_starts_on_a_line_of_its_own() {
     let has_cc = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("cc").is_file()));
     if has_cc || std::env::var("V2_TEST_REQUIRE").is_ok_and(|r| r.split(',').any(|e| e == "c")) {
         for (name, said) in [("c_open.v2", "partial"), ("c_ended.v2", "line\\n")] {
-            let src = format!("@c out {{\n    #include <stdio.h>\n    void say(void) {{ printf(\"{said}\"); }}\n    @export {{ say }}\n}}\n@import {{ say }} from out\nsay()\nthrow \"e\"\n");
+            let src = format!("@c out {{\n    #include <stdio.h>\n    void say(void) {{ printf(\"{said}\"); }}\n    @export {{ say }}\n}}\nimport {{ say }} from out\nsay()\nthrow \"e\"\n");
             std::fs::write(home.0.join(name), src).unwrap();
         }
         for joined in joiners {
@@ -7816,7 +7816,7 @@ fn custom_bridged_engines_run_through_their_adapter() {
         return;
     }
     let toml = "[lang.pyfake]\nadapter = [\"python3\", \"adapters/fake.py\"]\n";
-    let src = "@pyfake {\n  @export { add }\n}\n@import { add } from @pyfake\nprint(add(2, 3))\nprint(@pyfake { x })\n\
+    let src = "@pyfake {\n  @export { add }\n}\nimport { add } from @pyfake\nprint(add(2, 3))\nprint(@pyfake { x })\n\
                lang other { adapter: \"python3 ./adapters/fake.py\" }\nprint(@other { y })\n\
                try { lang pyfake { adapter: [\"x\"] } } catch e { print(e.message) }\n\
                func hi() { return 1 }\ntry { @pyfake {\n  @import { hi } from v2\n} } catch e { print(e.type) }\n";
@@ -8072,7 +8072,7 @@ fn rust_blocks_build_with_crates_through_cargo() {
     std::fs::write(proj.join("mylib").join("Cargo.toml"), "[package]\nname = \"mylib\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
     let lib_rs = proj.join("mylib").join("src").join("lib.rs");
     std::fs::write(&lib_rs, "pub fn triple(x: i64) -> i64 { x * 3 }\n").unwrap();
-    let script = "@rust t {\n    // crate: mylib = { path = \"./mylib\" }\n    fn nine(x: i64) -> i64 { mylib::triple(mylib::triple(x)) }\n    @export { nine }\n}\n@import { nine } from t\nprint(nine(2))\n@rust {\n    // crate: mylib = { path = \"./mylib\" }\n    fn main() { println!(\"prog {}\", mylib::triple(5)); }\n}\n";
+    let script = "@rust t {\n    // crate: mylib = { path = \"./mylib\" }\n    fn nine(x: i64) -> i64 { mylib::triple(mylib::triple(x)) }\n    @export { nine }\n}\nimport { nine } from t\nprint(nine(2))\n@rust {\n    // crate: mylib = { path = \"./mylib\" }\n    fn main() { println!(\"prog {}\", mylib::triple(5)); }\n}\n";
     std::fs::write(proj.join("main.v2"), script).unwrap();
     for (run, want) in [("first", "18\nprog 15\n"), ("cached", "18\nprog 15\n")] {
         let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
@@ -8101,12 +8101,12 @@ fn rust_blocks_build_with_crates_through_cargo() {
     std::os::unix::fs::symlink(".", proj.join("mylib").join("src").join("again")).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
     assert_eq!((code, stdout.as_str()), (Some(0), "50\nprog 25\n"), "{stderr}");
-    std::fs::write(proj.join("bad.v2"), "@rust t {\n    // crate: mylib 0.1\n    fn f() -> i64 { 1 }\n    @export { f }\n}\n@import { f } from t\nprint(f())\n").unwrap();
+    std::fs::write(proj.join("bad.v2"), "@rust t {\n    // crate: mylib 0.1\n    fn f() -> i64 { 1 }\n    @export { f }\n}\nimport { f } from t\nprint(f())\n").unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["proj/bad.v2"], &[]);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.starts_with("proj/bad.v2:2:5: BuildError: cannot read this crate line: "), "{stderr}");
     assert!(stderr.contains("— write it as in Cargo.toml's [dependencies], as in // crate: rand = \"0.8\""), "{stderr}");
-    std::fs::write(proj.join("missing.v2"), "@rust t {\n    // crate: nosuch_v2 = { path = \"./nosuch\" }\n    fn f() -> i64 { 1 }\n    @export { f }\n}\n@import { f } from t\nprint(f())\n").unwrap();
+    std::fs::write(proj.join("missing.v2"), "@rust t {\n    // crate: nosuch_v2 = { path = \"./nosuch\" }\n    fn f() -> i64 { 1 }\n    @export { f }\n}\nimport { f } from t\nprint(f())\n").unwrap();
     // cargo's `error:` lines are read in any terminal setting (CI sets CARGO_TERM_COLOR=always).
     let (code, _, stderr) = run_in_home(&home.0, &["proj/missing.v2"], &[("CARGO_TERM_COLOR", std::ffi::OsStr::new("always"))]);
     assert_eq!(code, Some(1), "{stderr}");
@@ -8350,7 +8350,7 @@ fn files_under(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
     out
 }
 
-const HYPOT3: &str = "@c fastmath {\n    #include <math.h>\n    double hypot3(double x, double y, double z) {\n        return sqrt(x * x + y * y + z * z);\n    }\n    @export { hypot3 }\n}\n@import { hypot3 } from fastmath\nprint(hypot3(1, 2, 2))\n";
+const HYPOT3: &str = "@c fastmath {\n    #include <math.h>\n    double hypot3(double x, double y, double z) {\n        return sqrt(x * x + y * y + z * z);\n    }\n    @export { hypot3 }\n}\nimport { hypot3 } from fastmath\nprint(hypot3(1, 2, 2))\n";
 
 #[test]
 fn a_cached_c_block_needs_no_compiler_and_a_damaged_one_is_rebuilt() {
@@ -8441,7 +8441,7 @@ fn c_blocks_find_files_next_to_the_script_and_the_v2_toml() {
     std::fs::write(proj.join("dep.c"), "int dep_value(void) { return 100; }\n").unwrap();
     let built = Command::new("cc").args(["-shared", "-fPIC", "-o", "libv2dep.so", "dep.c"]).current_dir(&proj).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    let script = "@c local {\n    #include \"helper.h\"\n    #include \"extra.h\"\n    int dep_value(void);\n    int value(void) { return HELPER_VALUE + EXTRA + dep_value(); }\n    @export { value }\n}\n@import { value } from local\nprint(value())\n";
+    let script = "@c local {\n    #include \"helper.h\"\n    #include \"extra.h\"\n    int dep_value(void);\n    int value(void) { return HELPER_VALUE + EXTRA + dep_value(); }\n    @export { value }\n}\nimport { value } from local\nprint(value())\n";
     std::fs::write(proj.join("main.v2"), script).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
     assert_eq!((code, stdout.as_str()), (Some(0), "142\n"), "{stderr}");
@@ -8465,7 +8465,7 @@ fn the_python_adapter_runs_its_code_from_the_cache() {
     if !needs("py", "the_python_adapter_runs_its_code_from_the_cache") {
         return;
     }
-    let src = "@py w {\n    def boom():\n        raise ValueError('x')\n    @export { boom }\n}\n@import { boom } from w\nprint(@py { 1 + 1 })\ntry {\n    boom()\n} catch e {\n    print(e.trace)\n}\n";
+    let src = "@py w {\n    def boom():\n        raise ValueError('x')\n    @export { boom }\n}\nimport { boom } from w\nprint(@py { 1 + 1 })\ntry {\n    boom()\n} catch e {\n    print(e.trace)\n}\n";
     let want = "2\n[\"boom (a.v2:3, in @py w)\", \"a.v2:9\"]\n";
     let (code, stdout, stderr, home) = run_with_files(&[("a.v2", src)], &["a.v2"]);
     assert_eq!((code, stdout.as_str()), (Some(0), want), "{stderr}");
@@ -8600,7 +8600,7 @@ fn cache_clean_empties_the_cache() {
 // ---------------------------------------------------------------------------------------------
 // Rust blocks (INTERNALS ch. 15; ROADMAP 2.5)
 
-const RUST_ONE: &str = "@rust one {\n    fn one() -> i32 { 1 }\n    @export { one }\n}\n@import { one } from one\nprint(one())\n";
+const RUST_ONE: &str = "@rust one {\n    fn one() -> i32 { 1 }\n    @export { one }\n}\nimport { one } from one\nprint(one())\n";
 
 #[test]
 fn a_rust_command_with_more_words_builds_with_the_rustc_it_picks() {
@@ -8662,9 +8662,9 @@ fn compiled_output_to_a_reader_that_went_away_stops_the_run() {
     // std::cout unsynced from C's stdout, whose failure only its badbit shows (15.4's
     // `int __v2_flush`).
     for (tag, src) in [
-        ("cpp", "@cpp out {\n    #include <iostream>\n    void unsync() { std::ios::sync_with_stdio(false); }\n    void line(long long i) { std::cout << \"compiled line \" << i << \"\\n\"; }\n    @export { unsync, line }\n}\n@import { unsync, line } from out\nunsync()\nfor i in range(2000000) {\n    line(i)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
-        ("rust", "@rust out {\n    fn line(i: i64) { println!(\"compiled line {}\", i); }\n    @export { line }\n}\n@import { line } from out\nfor i in range(200000) {\n    line(i)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
-        ("c", "@c out {\n    void line(long long i) { printf(\"compiled line %lld\\n\", i); }\n    @export { line }\n}\n@import { line } from out\nfor i in range(200000) {\n    line(i)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
+        ("cpp", "@cpp out {\n    #include <iostream>\n    void unsync() { std::ios::sync_with_stdio(false); }\n    void line(long long i) { std::cout << \"compiled line \" << i << \"\\n\"; }\n    @export { unsync, line }\n}\nimport { unsync, line } from out\nunsync()\nfor i in range(2000000) {\n    line(i)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
+        ("rust", "@rust out {\n    fn line(i: i64) { println!(\"compiled line {}\", i); }\n    @export { line }\n}\nimport { line } from out\nfor i in range(200000) {\n    line(i)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
+        ("c", "@c out {\n    void line(long long i) { printf(\"compiled line %lld\\n\", i); }\n    @export { line }\n}\nimport { line } from out\nfor i in range(200000) {\n    line(i)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
     ] {
         if !needs(tag, "compiled_output_to_a_reader_that_went_away_stops_the_run") {
             continue;
@@ -8733,7 +8733,7 @@ fn native_code_calling_exit_ends_v2_and_its_workers() {
         return;
     }
     let home = TempHome::new();
-    let src = "@py {\n    import os\n    print(os.getpid(), flush=True)\n}\n@c k {\n    #include <stdlib.h>\n    void quit(void) { exit(7); }\n    @export { quit }\n}\n@import { quit } from k\ntry {\n    quit()\n} finally {\n    print(\"finally ran\")\n}\n";
+    let src = "@py {\n    import os\n    print(os.getpid(), flush=True)\n}\n@c k {\n    #include <stdlib.h>\n    void quit(void) { exit(7); }\n    @export { quit }\n}\nimport { quit } from k\ntry {\n    quit()\n} finally {\n    print(\"finally ran\")\n}\n";
     std::fs::write(home.0.join("main.v2"), src).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
     assert_eq!(code, Some(7), "{stdout}{stderr}");
@@ -8784,7 +8784,7 @@ fn a_cached_library_missing_a_dependency_fails_at_once_without_a_rebuild() {
     let built = Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(&dep).arg(home.0.join("dep.c")).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     std::fs::write(home.0.join("v2.toml"), "[lang.c]\nflags = [\"-L./\", \"-lv2dep\"]\n").unwrap();
-    std::fs::write(home.0.join("main.v2"), "@c k {\n    int dep_value(void);\n    int next(void) { return dep_value() + 1; }\n    @export { next }\n}\n@import { next } from k\nprint(next())\n").unwrap();
+    std::fs::write(home.0.join("main.v2"), "@c k {\n    int dep_value(void);\n    int next(void) { return dep_value() + 1; }\n    @export { next }\n}\nimport { next } from k\nprint(next())\n").unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
     assert_eq!((code, stdout.as_str()), (Some(0), "42\n"), "{stderr}");
     let build = home.0.join(".v2").join("cache").join("build");
@@ -8807,7 +8807,7 @@ fn an_uncaught_build_error_lists_its_other_diagnostics_once() {
     if !needs("c", "an_uncaught_build_error_lists_its_other_diagnostics_once") {
         return;
     }
-    let src = "@c fast {\n    double hyp(double x, double y) {\n        return x * x + y * yy;\n    }\n    @export { hyp }\n}\n@import { hyp } from fast\nprint(hyp(3, 4))\n";
+    let src = "@c fast {\n    double hyp(double x, double y) {\n        return x * x + y * yy;\n    }\n    @export { hyp }\n}\nimport { hyp } from fast\nprint(hyp(3, 4))\n";
     let (code, _, stderr, _home) = run_with_files(&[("main.v2", src)], &["main.v2"]);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.starts_with("main.v2:3:28: BuildError: block 'fast' failed to compile: 'yy' undeclared"), "{stderr}");

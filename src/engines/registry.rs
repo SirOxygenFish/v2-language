@@ -202,8 +202,8 @@ impl Registry {
         let ids: Vec<&str> = self.specs.iter().map(|s| &*s.id).collect();
         // Names of the tools rather than the languages (`@node`, `npm.lodash`, `pip.numpy`).
         let tool = match tag {
-            "node" | "nodejs" | "npm" | "deno" | "bun" => Some(("js", "npm packages are imported with js.NAME, as in @import { chunk } from js.lodash")),
-            "python3" | "py3" | "pip" | "pypi" => Some(("py", "Python modules are imported with py.NAME, as in @import { mean } from py.statistics")),
+            "node" | "nodejs" | "npm" | "deno" | "bun" => Some(("js", "npm packages are imported with js.NAME, as in import { chunk } from js.lodash")),
+            "python3" | "py3" | "pip" | "pypi" => Some(("py", "Python modules are imported with py.NAME, as in import { mean } from py.statistics")),
             _ => None,
         };
         if let Some((id, how)) = tool {

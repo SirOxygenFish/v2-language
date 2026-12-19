@@ -31,7 +31,7 @@ print(@py {
             return [e.type, e.message]
     @export { call }
 }
-@import { call } from later
+import { call } from later
 print(call("late"))
 let late = () => "late"
 print(call("late"))

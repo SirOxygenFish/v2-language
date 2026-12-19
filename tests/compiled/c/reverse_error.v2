@@ -14,7 +14,7 @@
     }
     @export { try_ratio }
 }
-@import { try_ratio } from calls
+import { try_ratio } from calls
 print(try_ratio("[6, 4]"))
 print(try_ratio("[1, 0]"))
 print(try_ratio("not json").starts_with("ConvertError: args_json is not valid JSON: invalid JSON at line 1 column "))

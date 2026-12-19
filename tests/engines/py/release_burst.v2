@@ -12,7 +12,7 @@
         return "x" * n
     @export { make, big }
 }
-@import { make, big } from p
+import { make, big } from p
 let objs = []
 for i in 0..20000 {
     objs.push(make(i))

@@ -11,7 +11,7 @@
     function _private() {}
     @export { *, listed }
 }
-@import { double, viaVar, base, listed } from tools
+import { double, viaVar, base, listed } from tools
 print(double(2), viaVar(), base("a/b.txt"), listed())
 func show(name, f) {
     try {
@@ -21,11 +21,11 @@ func show(name, f) {
     }
 }
 show("arrow", () => {
-    @import { arrow } from tools
+    import { arrow } from tools
 })
 show("notAFunction", () => {
-    @import { notAFunction } from tools
+    import { notAFunction } from tools
 })
 show("_private", () => {
-    @import { _private } from tools
+    import { _private } from tools
 })

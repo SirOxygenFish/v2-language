@@ -264,7 +264,7 @@ PY_PRELUDE = """@py tr {
         return out
     @export { make, take }
 }
-@import { make, take } from tr"""
+import { make, take } from tr"""
 
 
 def program(seed, py=False):

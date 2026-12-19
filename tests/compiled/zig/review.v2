@@ -55,7 +55,7 @@ func sq(x) {
     }
     @export { * }
 }
-@import { make, score, total, apply, uses_twice, sq_text } from review
+import { make, score, total, apply, uses_twice, sq_text } from review
 print(make())
 print(score({id: 1, "error": 3, score: 2.5}))
 try {
@@ -65,27 +65,27 @@ try {
 }
 print(total([1, 2, 3]), apply((a, b) => a + b, 41), uses_twice(5), sq_text())
 try {
-    @import { esc } from review
+    import { esc } from review
 } catch e {
     print(e.message)
 }
 try {
-    @import { cb_empty } from review
+    import { cb_empty } from review
 } catch e {
     print(e.message)
 }
 try {
-    @import { cb_holds } from review
+    import { cb_holds } from review
 } catch e {
     print(e.message)
 }
 try {
-    @import { by_value } from review
+    import { by_value } from review
 } catch e {
     print(e.message)
 }
 try {
-    @import { twice } from review
+    import { twice } from review
 } catch e {
     print(e.message)
 }

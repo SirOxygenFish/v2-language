@@ -5,4 +5,4 @@ print("late file runs")
         return "l"
     @export { l }
 }
-@import { l } from late
+import { l } from late

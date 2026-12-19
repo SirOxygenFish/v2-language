@@ -11,7 +11,7 @@
     greet.version = 2
     @export { Circle, greet }
 }
-@import { Circle, greet } from shapes
+import { Circle, greet } from shapes
 let c = Circle(2)
 print(c.r, Circle.count, Circle.unit())
 Circle.count = 10
@@ -25,7 +25,7 @@ print(greet.version, greet("ada"))
     }
     @export { Counter }
 }
-@import { Counter } from tools
+import { Counter } from tools
 print(Counter.start, Counter.next(Counter.start))
 
 // The review of 5.4: a class with a static `then` isn't awaited to reach its members.
@@ -36,5 +36,5 @@ print(Counter.start, Counter.next(Counter.start))
     }
     @export { Q }
 }
-@import { Q } from later
+import { Q } from later
 print(Q.n)

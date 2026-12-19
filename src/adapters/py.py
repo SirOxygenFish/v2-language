@@ -1497,7 +1497,7 @@ if __name__ == "__main__":
         return installed_as(name)
 
     def installed_as(name):
-        """`PyYAML is installed, and its module is named yaml: @import py.yaml as yaml`, for
+        """`PyYAML is installed, and its module is named yaml: import py.yaml as yaml`, for
         py.pyyaml, py.PyYAML or py."opencv-python": a distribution this Python has, found by pip's
         normalized name, whose modules are named otherwise (13.5)."""
         try:
@@ -1515,7 +1515,7 @@ if __name__ == "__main__":
             if not mods or name in mods:
                 return None
             listed = mods[0] if len(mods) == 1 else ", ".join(mods[:-1]) + " and " + mods[-1]
-            return "%s is installed, and its module%s named %s: @import py.%s as %s" % (
+            return "%s is installed, and its module%s named %s: import py.%s as %s" % (
                 shown, " is" if len(mods) == 1 else "s are", listed, mods[0], mods[0].rsplit(".", 1)[-1])
         except Exception:
             return None
@@ -1749,9 +1749,9 @@ if __name__ == "__main__":
             if attr is not _absent:
                 reach += "." + first + ("(…)" if callable(attr) else "")
             return ("'%s' is a class in the module %s, not a module" % (name, parent),
-                    "import the module and reach it there: @import py.%s as m, then %s" % (parent, reach))
+                    "import the module and reach it there: import py.%s as m, then %s" % (parent, reach))
         kind = "a function" if callable(v) else "a value"
-        return ("'%s' is %s in the module %s, not a module" % (name, kind, parent), "@import { %s } from py.%s" % (last, parent))
+        return ("'%s' is %s in the module %s, not a module" % (name, kind, parent), "import { %s } from py.%s" % (last, parent))
 
     def do_module(m):
         """A module unit (13.5): imported once per unit, then the names asked for."""

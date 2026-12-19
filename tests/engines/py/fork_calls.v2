@@ -33,7 +33,7 @@ func twice(x) {
         return [in_child(v2fn), in_child(jsfn)]
     @export { in_child, imported }
 }
-@import { in_child, imported } from forker
+import { in_child, imported } from forker
 for r in imported() {
     print(r)
 }

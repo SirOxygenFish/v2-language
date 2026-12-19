@@ -34,7 +34,7 @@
     }
     @export { bump, neg8, wide, halve, flip, greet, count, nothing, big, nul }
 }
-@import { bump, neg8, wide, halve, flip, greet, count, nothing, big, nul } from kinds
+import { bump, neg8, wide, halve, flip, greet, count, nothing, big, nul } from kinds
 bump()
 print(bump(), neg8(5), wide(1, -2, 3, 4), halve(3), flip(false))
 print(greet("Ada"), greet("Grace"), count("żółw"), nothing(), str(greet))

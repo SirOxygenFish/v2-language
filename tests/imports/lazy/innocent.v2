@@ -13,7 +13,7 @@ func load() {
             return "g"
         @export { g }
     }
-    @import { g } from good
+    import { g } from good
     return g()
 }
 for i in 0..2 {

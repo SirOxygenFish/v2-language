@@ -16,7 +16,7 @@
     }
     @export { Counter }
 }
-@import { go } from early
+import { go } from early
 print(go())
 @js late {
     @import { getN } from js."./fixtures/this_mod.js"
@@ -26,8 +26,8 @@ print(go())
     function loaded() { return [Object.keys(Counter), "bump" in Counter] }
     @export { viaImport, call, loaded }
 }
-@import { viaImport, call, loaded } from late
+import { viaImport, call, loaded } from late
 print(loaded())
-@import { getN } from js."./fixtures/this_mod.js"
+import { getN } from js."./fixtures/this_mod.js"
 print(viaImport(), call(getN), getN())
 print(@js(f: getN) { f() })

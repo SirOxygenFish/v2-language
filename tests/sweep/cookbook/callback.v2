@@ -12,5 +12,5 @@ func progress(done, total) {
         return len(items)
     @export { process }
 }
-@import { process } from worker
+import { process } from worker
 print(process(["a", "b", "c"]))

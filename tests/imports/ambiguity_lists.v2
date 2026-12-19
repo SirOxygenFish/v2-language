@@ -25,7 +25,7 @@ func show(f) {
     @export { mean }
 }
 show(() => {
-    @import { mean } from @py
+    import { mean } from @py
     return mean
 })
 // An unlabeled block: the advice changes.
@@ -37,8 +37,8 @@ show(() => {
     @export { solo, spread }
 }
 show(() => {
-    @import { spread } from @py
+    import { spread } from @py
     return spread
 })
-@import { solo } from @python
+import { solo } from @python
 print(solo())

@@ -10,24 +10,24 @@ func show(f) {
     }
 }
 show(() => {
-    @import { tau } from ts."./paths.ts"
+    import { tau } from ts."./paths.ts"
     return tau
 })
 show(() => {
-    @import { y } from ts."./tilde.ts"
+    import { y } from ts."./tilde.ts"
     return y
 })
 show(() => {
-    @import { PI2 } from ts."@lib/math"
+    import { PI2 } from ts."@lib/math"
     return PI2
 })
 // A package no alias matches: the install hint.
 show(() => {
-    @import { chunk } from js."v2-no-such-package"
+    import { chunk } from js."v2-no-such-package"
     return chunk
 })
 // Its own lib/math.ts, named with its folder as "baseUrl" allows TypeScript: by that path.
 show(() => {
-    @import { PI2 } from js."lib/math"
+    import { PI2 } from js."lib/math"
     return PI2
 })

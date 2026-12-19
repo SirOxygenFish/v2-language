@@ -29,7 +29,7 @@ func kind(f) {
             return self.v * 2
     @export { area, circumference, VERSION, LIMITS, Box }
 }
-@import { area, circumference as circ, VERSION, LIMITS, Box } from geometry
+import { area, circumference as circ, VERSION, LIMITS, Box } from geometry
 print(area(2), circ(2), VERSION, LIMITS, type(area), type(Box), type(VERSION))
 let box = Box(21)
 print(type(box), box.v, box.double())
@@ -40,7 +40,7 @@ print(type(box), box.v, box.double())
     function from_kw() { return "kw"; }
     @export { "$x", arrow, Pt, from_kw }
 }
-@import { "$x" as dollar, arrow, Pt } from j
+import { "$x" as dollar, arrow, Pt } from j
 print(dollar(), arrow(), Pt(5).get())
 @py star {
     def one():
@@ -50,18 +50,18 @@ print(dollar(), arrow(), Pt(5).get())
     VALUE = 3
     @export { * }
 }
-@import { one } from star
+import { one } from star
 print(one())
 print(err(() => {
-    @import { _two } from star
+    import { _two } from star
     return _two
 }))
 print(err(() => {
-    @import { x } from geometry
+    import { x } from geometry
     return x
 }))
 print(err(() => {
-    @import { x } from nothing_here
+    import { x } from nothing_here
     return x
 }))
 try {
@@ -74,7 +74,7 @@ try {
     print(e.type, "|", e.message)
 }
 print(err(() => {
-    @import { f } from broken
+    import { f } from broken
     return f
 }))
 @py twice {
@@ -82,6 +82,6 @@ print(err(() => {
         return "t"
     @export { t }
 }
-@import { t as t1 } from twice
-@import { t as t2 } from @py.twice
+import { t as t1 } from twice
+import { t as t2 } from @py.twice
 print(t1 == t2, t1(), t2())

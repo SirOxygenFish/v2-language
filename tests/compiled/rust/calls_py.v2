@@ -8,5 +8,5 @@
     }
     @export { average }
 }
-@import { average } from stats
+import { average } from stats
 print(average(3.0, 4.0))   // 3.5 — Rust called a Python library

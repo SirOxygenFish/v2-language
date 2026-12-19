@@ -10,6 +10,6 @@
     }
     @export { boom }
 }
-@import { boom } from p
+import { boom } from p
 print("before")
 print(boom([1]))

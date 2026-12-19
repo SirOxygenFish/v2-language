@@ -11,5 +11,5 @@ func all(...xs) { return len(xs) }
     function counted() { return [1].map(all) }
     @export { viaMap, direct, counted }
 }
-@import { viaMap, direct, counted } from j
+import { viaMap, direct, counted } from j
 print(viaMap([1, 2]), direct(), counted())

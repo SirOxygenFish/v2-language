@@ -6,7 +6,7 @@
         return x
     @export { echo }
 }
-@import { echo } from rt
+import { echo } from rt
 let s = "a\rb\r\nc\u{2028}d"
 let back = echo(s)
 print(back == s, len(back))

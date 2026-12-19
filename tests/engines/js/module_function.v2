@@ -14,7 +14,7 @@
     function same(x, y) { return x === y }
     @export { t, same }
 }
-@import { t, same } from a
-@import { whoami } from js."./fixtures/fn_lib.js"
+import { t, same } from a
+import { whoami } from js."./fixtures/fn_lib.js"
 print(t())
 print(same(whoami, whoami))

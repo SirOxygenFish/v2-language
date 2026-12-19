@@ -5,7 +5,7 @@
     function echo(x) { return x; }
     @export { echo }
 }
-@import { echo } from rt
+import { echo } from rt
 print(echo(2 ** 60) == 2 ** 60, type(echo(2 ** 60)))
 print(@js(x: 2 ** 60) { typeof x }, @js(x: 2 ** 53 - 1) { typeof x })
 print(type(@js { 1e20 }), @js { 1e20 })

@@ -3,7 +3,7 @@
         return x + 1
     @export { inc }
 }
-@import { inc } from @py
+import { inc } from @py
 let n = 0
 for i in 0..20000 {
     n = inc(n)

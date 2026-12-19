@@ -8,7 +8,7 @@
         return s
     @export { nap }
 }
-@import { nap } from slow
+import { nap } from slow
 let t0 = time()
 try {
     nap(30)

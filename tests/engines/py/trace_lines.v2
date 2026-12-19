@@ -12,7 +12,7 @@ func col(e, full, start) { return cols || e.col != start ? e.col : full }
         raise ValueError(f"bad {x}")
     @export { boom }
 }
-@import { boom } from risky
+import { boom } from risky
 try {
     boom(1)
 } catch e {
@@ -30,14 +30,14 @@ try {
         y = "üü"; return y + x
     @export { plus }
 }
-@import { plus } from wide
+import { plus } from wide
 try {
     plus(1)
 } catch e {
     print(e.foreign_type, e.line, col(e, 26, 9))
 }
 // An error inside a library: no frame maps into a block, so it points at the V2 call.
-@import { mean } from py.statistics
+import { mean } from py.statistics
 try {
     mean([])
 } catch e {
@@ -52,7 +52,7 @@ try {
             raise ValueError("outer") from k
     @export { outer }
 }
-@import { outer } from chain
+import { outer } from chain
 try {
     outer()
 } catch e {
@@ -81,7 +81,7 @@ try {
         raise e
     @export { t }
 }
-@import { t } from thrower
+import { t } from thrower
 func go() {
     return t(error("ValueError", "made in v2"))
 }
@@ -92,7 +92,7 @@ try {
 }
 // A module's top level keeps Python's name for it, `<module>`.
 try {
-    @import { x } from py.raise_at_import
+    import { x } from py.raise_at_import
 } catch e {
     print(e.foreign_type, e.trace[0].starts_with("<module> ("), e.trace[0].ends_with("raise_at_import.py:2, in py)"))
 }

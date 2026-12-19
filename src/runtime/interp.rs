@@ -190,11 +190,11 @@ fn no_member(o: &Value, what: &str, n: &str) -> String {
             let (lang, pkg) = unit.split_once(':').unwrap_or(("py", unit));
             let name = f.name();
             let module = if std::path::Path::new(pkg).is_absolute() {
-                "@import its file as a module, as in @import js.\"./file.js\" as m".to_string()
+                "import its file as a module, as in import js.\"./file.js\" as m".to_string()
             } else if lang == "py" || crate::syntax::lexer::is_plain_name(pkg) {
-                format!("@import {lang}.{pkg} as m")
+                format!("import {lang}.{pkg} as m")
             } else {
-                format!("@import {lang}.\"{pkg}\" as m")
+                format!("import {lang}.\"{pkg}\" as m")
             };
             let reach = if name == "default" { format!("m.{n} (for an ES module's default export, m.default.{n})") } else { format!("m.{name}.{n}") };
             format!("{msg} — an imported function or class brings none of its own properties; reach them through the module: {module}, then {reach}")
@@ -2629,14 +2629,14 @@ pub(crate) fn name_habit(name: &str) -> Option<String> {
         "True" | "False" => Some(format!("V2 writes {}", name.to_lowercase())),
         "None" | "undefined" | "nil" | "NULL" => Some("V2 writes null".to_string()),
         "console" | "System" => Some("V2 prints with print(...)".to_string()),
-        "require" => Some("V2 imports a package with @import { name } from js.package".to_string()),
+        "require" => Some("V2 imports a package with import { name } from js.package".to_string()),
         "open" | "readFile" | "readFileSync" => Some("V2 reads a file with read_file(path) and writes one with write_file(path, text)".to_string()),
         "sorted" => Some("V2 sorts a list with xs.sort()".to_string()),
         "process" => Some("V2 gets the script's arguments with args() and prints without a newline with print(x, end: \"\")".to_string()),
-        "sys" => Some("V2 gets the script's arguments with args() and stops with exit(n); a Python module is imported with @import py.sys as sys".to_string()),
+        "sys" => Some("V2 gets the script's arguments with args() and stops with exit(n); a Python module is imported with import py.sys as sys".to_string()),
         "Math" => Some("V2 has min, max, abs, round, sum and div(a, b) built in; JavaScript's Math works in a @js block".to_string()),
         "json" | "JSON" => Some("V2 reads JSON with from_json(text) and writes it with to_json(value)".to_string()),
-        "os" => Some("V2 has env(name), list_dir(path), exists(path) and exec([...]) built in; a Python module is imported with @import py.os as os".to_string()),
+        "os" => Some("V2 has env(name), list_dir(path), exists(path) and exec([...]) built in; a Python module is imported with import py.os as os".to_string()),
         "environ" | "ENV" => Some("V2 reads an environment variable with env(name)".to_string()),
         // The builtins' names before 11.4.
         "json_parse" => Some("V2 reads JSON with from_json(text) now".to_string()),
@@ -2659,14 +2659,14 @@ pub(crate) fn name_habit(name: &str) -> Option<String> {
         "isinstance" => Some("V2 checks a type with type(x) == \"int\"".to_string()),
         // What a beginner's game or math exercise reaches for, from Python's library.
         "random" | "randint" | "randrange" | "choice" | "shuffle" | "uniform" => {
-            Some("V2 gets random numbers from Python: @import { randint, choice } from py.random".to_string())
+            Some("V2 gets random numbers from Python: import { randint, choice } from py.random".to_string())
         }
-        "math" => Some("V2 has min, max, abs, round, sum and div(a, b) built in; for more, @import py.math as math".to_string()),
+        "math" => Some("V2 has min, max, abs, round, sum and div(a, b) built in; for more, import py.math as math".to_string()),
         "sqrt" | "pi" | "pow" | "log" | "sin" | "cos" | "tan" | "exp" | "factorial" | "gcd" => {
-            Some(format!("Python's math has it: @import {{ {name} }} from py.math"))
+            Some(format!("Python's math has it: import {{ {name} }} from py.math"))
         }
         "datetime" | "date" | "Date" | "now" | "today" => {
-            Some("V2's time() gives the seconds since 1970; dates come from Python: @import py.datetime as dt, then dt.datetime.now()".to_string())
+            Some("V2's time() gives the seconds since 1970; dates come from Python: import py.datetime as dt, then dt.datetime.now()".to_string())
         }
         _ => None,
     }
@@ -2674,7 +2674,7 @@ pub(crate) fn name_habit(name: &str) -> Option<String> {
 
 /// The message of the NameError for `name`, which no scope declares (5.9), after the cases that
 /// know where it is declared: Python's and JavaScript's names, a block's export without its
-/// `@import`, then the did-you-mean. `own` are the names in scope, innermost first, `later` the
+/// `import`, then the did-you-mean. `own` are the names in scope, innermost first, `later` the
 /// file's top-level names declared further on (with line and how), `builtins` the builtins (none
 /// for an assignment). Shared by a run and `v2 check` (19.3).
 pub(crate) fn undeclared_text(
@@ -2690,7 +2690,7 @@ pub(crate) fn undeclared_text(
     if let Some(h) = habit {
         return format!("{base} — {h}");
     }
-    // A block's export used without its @import, or a block's label used as a name.
+    // A block's export used without its import, or a block's label used as a name.
     if let Some(h) = (!assigning).then(import_hint).flatten() {
         return format!("{base} — {h}");
     }

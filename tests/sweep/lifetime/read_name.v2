@@ -7,7 +7,7 @@
         return 1
     @export { VERSION, f }
 }
-@import { VERSION } from a
+import { VERSION } from a
 print("after a")
 print(VERSION)
 @js b {
@@ -15,7 +15,7 @@ print(VERSION)
     function g() { return 2 }
     @export { g }
 }
-@import { g } from b
+import { g } from b
 print("after b")
 func call(fn) {
     return fn()

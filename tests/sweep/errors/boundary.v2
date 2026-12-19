@@ -5,7 +5,7 @@
         return a / b
     @export { ratio }
 }
-@import { ratio } from risky
+import { ratio } from risky
 try {
     ratio(1, 0)
 } catch e {
@@ -26,8 +26,8 @@ func thrower(x) {
     function jrelay(f) { return f(2) }
     @export { jrelay }
 }
-@import { relay } from @py
-@import { jrelay } from @js
+import { relay } from @py
+import { jrelay } from @js
 try {
     relay(thrower)
 } catch e {

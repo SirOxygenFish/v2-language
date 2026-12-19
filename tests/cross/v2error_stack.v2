@@ -23,8 +23,8 @@ func flaky(n) {
             return [text.count("adapters"), text.rstrip().splitlines()[-2 if note else -1], note or sys.version_info < (3, 11)]
     @export { logged }
 }
-@import { check_user } from j
-@import { logged } from p
+import { check_user } from j
+import { logged } from p
 let lines = check_user()
 print(lines[0])
 print(lines[1].trim().starts_with("at flaky (") && lines[1].ends_with("v2error_stack.v2:5)"))

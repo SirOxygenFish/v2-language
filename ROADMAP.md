@@ -8,8 +8,8 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 11, the syntax refresh: 11.1 (short functions), 11.2 (optional parentheses, `catch e`), 11.3 (`${…}` without `f`), 11.4 (builtin names), 11.5 (error type names), 11.6 ("language", `lang NAME { … }`) and 11.7 (`build:`) done 2026-12-19 |
-| **Next task** | 11.8 (one `import`), if I say yes; then the end of Phase 11 |
+| **Current phase** | Phase 11, the syntax refresh: 11.1 (short functions), 11.2 (optional parentheses, `catch e`), 11.3 (`${…}` without `f`), 11.4 (builtin names), 11.5 (error type names), 11.6 ("language", `lang NAME { … }`), 11.7 (`build:`) and 11.8 (one `import`) done 2026-12-19 |
+| **Next task** | Push Phase 11; then the next phase: built programs carry their languages (Plans) |
 | **Released** | v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
 | **Last update** | 2026-12-19 |
 
@@ -30,7 +30,8 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
   - `@ruby`, `@java` and `@cs` are run languages (17);
   - custom languages, `run` and `adapter` (17);
   - `extern` for native libraries (16);
-  - `@export`/`@import`, handles and callbacks across all of them (11, 13).
+  - `@export` and `import` (`@import` in blocks), handles and callbacks across all of them (11,
+    13).
 - **Linux on x86-64 only** (since 2026-12-07; the code since 10.3 and 10.7). v0.1.0-alpha.2 was
   the last build for Windows and macOS.
 
@@ -162,7 +163,8 @@ rewritten ones, and explains each difference.
       as a `run:` block; a failed build is a `BuildError` on the `.v2` line. With both `run:` and
       `build:`, `v2 FILE` uses `run:` (my call: blocks are interpreted when the program is, and
       compiled when it is: `v2 build` uses `build:` once it takes blocks, in Plans).
-- [ ] **11.8** One `import` in V2 code for files, blocks and packages, only if I say yes.
+- [x] **11.8** One `import` in V2 code for files, blocks and packages: `import { a } from stats`,
+      `import py.numpy as np`; `@import` stays inside blocks and is a `SyntaxError` in V2 code.
 
 ## Speed
 

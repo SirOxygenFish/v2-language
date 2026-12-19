@@ -43,8 +43,8 @@ Blocks:
   its first return value is the value (`local x = 2  return x * 2`). Statement blocks use the
   same rule, so `@lua { f() }` and `@lua { 1 + 2 }` both run.
 - Block args and import aliases must be Lua names (not keywords); V2 and _ENV are reserved.
-- @import { f } from lua.mod is require("mod"), with the .v2 file's folder and the project root
-  first on package.path; @import lua.mod as m gives the module's table as a handle.
+- import { f } from lua.mod is require("mod"), with the .v2 file's folder and the project root
+  first on package.path; import lua.mod as m gives the module's table as a handle.
 
 Errors (err frames, INTERNALS 9.6):
 - error("text") -> ForeignError, foreign_type "error", message without the "file:line:" prefix.
@@ -1384,12 +1384,12 @@ HANDLERS.module = function(m)
     UNITS[unit] = u
   end
   if getmetatable(names) ~= RAWARR then
-    -- @import lua.mod as m: the module itself, as a handle (13.5)
+    -- import lua.mod as m: the module itself, as a handle (13.5)
     local mod, t = u.mod, type(u.mod)
     if t ~= "table" and t ~= "userdata" and t ~= "function" then
       error(v2err("ImportError", "module '" .. tostring(name) .. "' gave require a " .. t .. ", not a table of its functions",
         "a module imported whole returns a table: end it with return M (M holding its functions), or import its"
-        .. " functions by name: @import { f } from " .. TAG .. "." .. tostring(name)), 0)
+        .. " functions by name: import { f } from " .. TAG .. "." .. tostring(name)), 0)
     end
     local B = {n = 0, size = 0}
     handle_put(B, mod)

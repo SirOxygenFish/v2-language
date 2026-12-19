@@ -13,7 +13,7 @@ func show(e) {
     }
     @export { boom }
 }
-@import { boom } from risky
+import { boom } from risky
 try {
     boom(1)
 } catch e {
@@ -30,7 +30,7 @@ try {
     function f() { const s = "😀😀"; throw new Error(s); }
     @export { f }
 }
-@import { f } from wide
+import { f } from wide
 try {
     f()
 } catch e {
@@ -47,7 +47,7 @@ try {
     }
     @export { outer }
 }
-@import { outer } from chain
+import { outer } from chain
 try {
     outer()
 } catch e {
@@ -76,7 +76,7 @@ try {
     }
     @export { boom }
 }
-@import { boom as sep_boom } from sep
+import { boom as sep_boom } from sep
 try {
     sep_boom()
 } catch e {

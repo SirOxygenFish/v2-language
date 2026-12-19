@@ -13,7 +13,7 @@
         return f()
     @export { answer, fail, via_v2 }
 }
-@import { answer, fail, via_v2 } from work
+import { answer, fail, via_v2 } from work
 print(answer())
 try {
     fail()

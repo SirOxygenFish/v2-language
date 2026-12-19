@@ -24,8 +24,8 @@ func bad() {
     }
     @export { jwrap }
 }
-@import { pwrap } from p
-@import { jwrap } from j
+import { pwrap } from p
+import { jwrap } from j
 for w in [pwrap, jwrap] {
     try {
         w()

@@ -12,7 +12,7 @@ print("before")
     int one(int x) { return x; }
     @export { one }
 }
-@import { one } from boot
+import { one } from boot
 let held = one
 print("after the import")
 @cpp attrs {
@@ -29,7 +29,7 @@ print("after the import")
     #endif
     @export { legacy, plain, length, shout }
 }
-@import { legacy, plain, length, shout } from attrs
+import { legacy, plain, length, shout } from attrs
 print(legacy(1), plain(1), length("hello"), shout("hey"))
 // An #ifdef pair where one side takes std::string refuses null, whichever side is compiled.
 try {
@@ -42,7 +42,7 @@ try {
     int other(int x) { return x; }
     @export { * }
 }
-@import { old_one } from star
+import { old_one } from star
 print(old_one(5))
 @cpp unsynced {
     #include <iostream>
@@ -50,7 +50,7 @@ print(old_one(5))
     void w(int n) { std::cout << "W" << n << " "; }
     @export { off, w }
 }
-@import { off, w } from unsynced
+import { off, w } from unsynced
 off()
 w(1)
 print("v2-a")

@@ -5,5 +5,5 @@
     function dbl(x: number): number { return x * 2 }
     @export { dbl }
 }
-@import { dbl } from t
+import { dbl } from t
 print(dbl(2))

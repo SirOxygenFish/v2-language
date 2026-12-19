@@ -32,6 +32,6 @@ func sq(x) {
     }
     @export { sqOf, meanText, why }
 }
-@import { sqOf, meanText, why } from calls
+import { sqOf, meanText, why } from calls
 print(sqOf(7), meanText())
 print(why())

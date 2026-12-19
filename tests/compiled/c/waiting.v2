@@ -6,12 +6,12 @@
     int f(void) { return undefined_name; }
     @export { f }
 }
-@import { f } from never
+import { f } from never
 @c broken {
     int g(void) { return nope; }
     @export { g }
 }
-@import { g } from broken
+import { g } from broken
 print("not called, not built")
 try {
     g()
@@ -27,5 +27,5 @@ try {
     int h(void) { return 7; }
     @export { h }
 }
-@import { h } from works
+import { h } from works
 print(h())

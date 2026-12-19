@@ -14,30 +14,30 @@ func kind(f) {
         return e.type
     }
 }
-@import { mean, median } from py.statistics
-@import { join } from py.os.path
-@import { basename } from js.path
-@import py.json as pyjson
+import { mean, median } from py.statistics
+import { join } from py.os.path
+import { basename } from js.path
+import py.json as pyjson
 print(mean([1, 2, 3, 4]), median([1, 3, 2]), basename("a/b.txt"), pyjson.dumps({"a": 1}))
 print(join("a", "b") in ["a/b", "a\\b"])
 print(err(() => {
-    @import { x } from py.v2_no_such_module
+    import { x } from py.v2_no_such_module
     return x
 }))
 print(err(() => {
-    @import { nope } from py.statistics
+    import { nope } from py.statistics
     return nope
 }))
 print(kind(() => {
-    @import { x } from js."v2-no-such-pkg"
+    import { x } from js."v2-no-such-pkg"
     return x
 }))
 print(err(() => {
-    @import { x } from py."os; print(1)"
+    import { x } from py."os; print(1)"
     return x
 }))
-@import py.math as m
+import py.math as m
 print(m.pi > 3, m.floor(2.5), type(m), type(m.floor))
 print(err(() => m.nope))
-@import { sep } from js.path
+import { sep } from js.path
 print(sep == "/" || sep == "\\")

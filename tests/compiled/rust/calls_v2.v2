@@ -14,6 +14,6 @@ func square(x) {
     }
     @export { sum_squares, from_a_thread }
 }
-@import { sum_squares, from_a_thread } from calls
+import { sum_squares, from_a_thread } from calls
 print(sum_squares(4))
 print(from_a_thread())

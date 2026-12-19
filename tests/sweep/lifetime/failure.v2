@@ -14,8 +14,8 @@
         return 2
     @export { g }
 }
-@import { f } from bad
-@import { g } from good
+import { f } from bad
+import { g } from good
 print("no language yet")
 func show(fn) {
     try {

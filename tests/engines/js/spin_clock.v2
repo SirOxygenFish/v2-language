@@ -22,7 +22,7 @@
     }
     @export { mockClock, freezeClock, cpu, ok }
 }
-@import { mockClock, freezeClock, cpu, ok } from @js
+import { mockClock, freezeClock, cpu, ok } from @js
 print(mockClock())
 print(ok())
 print(freezeClock())

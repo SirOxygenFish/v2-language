@@ -23,7 +23,7 @@ for i in [1, 2] {
     function bump() count = count + 1 return count end
     @export { bump }
 }
-@import { bump } from state
+import { bump } from state
 bump()
 print(bump(), @lua { count }, @lua { type(string.format) })
 try { @lua(V2: 1) { 1 } } catch e { print(e.type, e.message) }

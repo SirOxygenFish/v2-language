@@ -8,4 +8,4 @@
     }
     @export { triple, same, count }
 }
-@import { triple, same, count } from other
+import { triple, same, count } from other

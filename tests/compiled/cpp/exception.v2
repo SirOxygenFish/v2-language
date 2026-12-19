@@ -22,7 +22,7 @@
     }
     @export { reversed, fails }
 }
-@import { reversed, fails } from words
+import { reversed, fails } from words
 print(reversed("stressed") == "desserts")
 try {
     reversed(null)

@@ -18,11 +18,11 @@
         return max(xs)
     @export { fc }
 }
-@import { fc } from c
+import { fc } from c
 print("after c")
-@import { fa } from a
+import { fa } from a
 print("after a")
-@import { fb } from b
+import { fb } from b
 print("after b")
 print("${type(fa)}")
 func g(f = fb) {

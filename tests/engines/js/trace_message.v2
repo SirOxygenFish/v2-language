@@ -14,7 +14,7 @@
     }
     @export { outer }
 }
-@import { outer } from j
+import { outer } from j
 try {
     outer()
 } catch e {

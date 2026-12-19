@@ -12,7 +12,7 @@
     }
     @export { pick }
 }
-@import { pick } from risky
+import { pick } from risky
 print("before", end: "")
 print(pick([1, 2, 3], 1))
 @py { print("from python") }

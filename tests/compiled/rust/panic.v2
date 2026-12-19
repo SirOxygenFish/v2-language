@@ -13,7 +13,7 @@
     }
     @export { count_primes, risky }
 }
-@import { count_primes, risky } from primes
+import { count_primes, risky } from primes
 print(count_primes(100000))
 try {
     risky(3)
