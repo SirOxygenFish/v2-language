@@ -819,6 +819,15 @@ impl Interp {
             StmtKind::Block(b) => {
                 self.exec_block(b, env, false)?;
             }
+            // Its values in source order, then the language is declared (17.2).
+            StmtKind::Lang { name, entries } => {
+                let mut values = Vec::with_capacity(entries.len());
+                for (key, e) in entries {
+                    values.push((&*key.text, self.eval(e, env)?));
+                }
+                let r = super::builtins::declare_lang(self, &name.text, values, s.span);
+                self.at(r, s.span)?;
+            }
             StmtKind::Expr(_) | StmtKind::Assign { .. } | StmtKind::If { .. } => unreachable!("handled by exec"),
         }
         Ok(())
@@ -1280,7 +1289,7 @@ impl Interp {
                             let pair = pair.borrow();
                             (pair[0].clone(), pair[1].clone())
                         }
-                        _ => return self.fail_at("ProtocolError", format!("engine '{}' sent a mapping item that is not a pair", h.tag), at),
+                        _ => return self.fail_at("ProtocolError", format!("language '{}' sent a mapping item that is not a pair", h.tag), at),
                     };
                     match second {
                         Some(s) => ((first, k), Some((s, v))),
@@ -2634,6 +2643,9 @@ pub(crate) fn name_habit(name: &str) -> Option<String> {
         "json_stringify" => Some("V2 writes JSON with to_json(value) now".to_string()),
         "to_v2" => Some("V2 makes plain data of a handle with to_data(h) now".to_string()),
         "getenv" => Some("V2 reads an environment variable with env(name) now".to_string()),
+        // Before 11.6.
+        "define_engine" => Some("V2 declares a language with a lang statement now: lang r { run: \"Rscript {file}\", ext: \"R\" }".to_string()),
+        "engine_available" => Some("V2 checks for a language with has_lang(name) now".to_string()),
         // Python's and JavaScript's functions where V2 has a method or a literal.
         "map" => Some("V2 maps a list with xs.map(f)".to_string()),
         "filter" => Some("V2 filters a list with xs.filter(f)".to_string()),

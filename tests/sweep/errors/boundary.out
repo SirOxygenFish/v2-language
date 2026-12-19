@@ -5,5 +5,5 @@ py
 ValueError from callback {"x": 1} null
 ValueError from callback {"x": 1} null
 true true true true false
-["UnknownLangError", "unknown engine '@pyhton' (did you mean '@py'?)"]
+["UnknownLangError", "unknown language '@pyhton' (did you mean '@py'?)"]
 UnknownLangError

@@ -1,4 +1,3 @@
-[engines.fake]
-kind = "bridged"
-command = ["fake_adapter", "slow"]
+[lang.fake]
+adapter = ["fake_adapter", "slow"]
 call_timeout = 1

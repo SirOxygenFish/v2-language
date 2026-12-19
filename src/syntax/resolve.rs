@@ -329,6 +329,7 @@ impl Resolver {
                 self.bind(alias);
             }
             StmtKind::Block(b) => self.block(b),
+            StmtKind::Lang { entries, .. } => entries.iter_mut().for_each(|(_, e)| self.expr(e)),
         }
     }
 
@@ -409,6 +410,7 @@ fn creates_function(s: &Stmt) -> bool {
         StmtKind::For { iter: ForIter::Range(a, b), .. } => has_function(a) || has_function(b),
         StmtKind::Func(_) => true,
         StmtKind::Block(b) => block(b),
+        StmtKind::Lang { entries, .. } => entries.iter().any(|(_, e)| has_function(e)),
         _ => false,
     }
 }

@@ -27,7 +27,7 @@ print("v2 3")
     js_say("hi")
     print("py last")
 }
-define_engine("nd", kind: "run", command: ["node", "{file}"], ext: "js")
+lang nd { run: "node {file}", ext: "js" }
 @nd { console.log("run engine log") }
 @nd { process.stdout.write("run engine, no newline: ") }
 print("v2 after run")

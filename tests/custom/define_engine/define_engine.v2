@@ -1,22 +1,26 @@
 // requires: js
-// R59 (INTERNALS 17.2): a custom engine declared in the script, with no v2.toml beside it.
+// R59 (INTERNALS 17.2): a custom language declared in the script, with no v2.toml beside it.
 try {
     @nq { x }
 } catch e {
-    print(e.type, e.message.ends_with("or with define_engine"))
+    print(e.type, e.message.ends_with("or with a lang statement"))
 }
-define_engine("nd", kind: "run", command: ["node", "{file}"], ext: "js")
+lang nd { run: "node {file}", ext: "js" }
 @nd { console.log(1 + 2) }
-for args in [["nd", ["node", "{file}"]], ["py", ["node", "{file}"]], ["rs", ["node", "{file}"]], ["nx", ["node"]], ["Bad", ["node", "{file}"]]] {
+func refused(f) {
     try {
-        define_engine(args[0], kind: "run", command: args[1])
+        f()
     } catch e {
         print(e.type, e.message)
     }
 }
-try {
-    define_engine("nb", kind: "run", command: ["node", "{file}"], colour: "red")
-} catch e {
-    print(e.type)
-}
+refused(() => { lang nd { run: ["node", "{file}"] } })
+refused(() => { lang py { run: ["node", "{file}"] } })
+refused(() => { lang rs { run: ["node", "{file}"] } })
+refused(() => { lang nx { run: ["node"] } })
+refused(() => { lang Bad { run: ["node", "{file}"] } })
+// A value of the wrong type, or null (an unset variable): a ValueError too.
+refused(() => { lang ny { run: "node {file}", ext: 3 } })
+refused(() => { lang nz { run: env("V2_TEST_NO_SUCH_VARIABLE") } })
+refused(() => { lang nw { run: "node '{file}" } })
 import "./fixtures/lib.v2" as lib

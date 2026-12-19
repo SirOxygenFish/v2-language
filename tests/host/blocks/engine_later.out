@@ -1,3 +1,3 @@
-unknown engine '@octave' — known engines: …; declare it in [engines.octave] in v2.toml, or with define_engine
-LangNotFoundError 'v2-no-such-rscript' not found on PATH (engine declared at engine_later.v2:20)
+unknown language '@octave' — known languages: …; declare it in [lang.octave] in v2.toml, or with a lang statement
+LangNotFoundError 'v2-no-such-rscript' not found on PATH (language declared at engine_later.v2:20)
 false false

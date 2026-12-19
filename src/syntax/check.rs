@@ -142,6 +142,7 @@ impl Checker {
                 }
             }
             StmtKind::Const(_, e) | StmtKind::Throw(e) => self.expr(e, ctx),
+            StmtKind::Lang { entries, .. } => entries.iter().for_each(|(_, e)| self.expr(e, ctx)),
             StmtKind::Expr(e) => {
                 self.unused_value(e);
                 self.expr(e, ctx);

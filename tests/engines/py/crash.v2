@@ -5,7 +5,7 @@ func show(f) {
     try {
         f()
     } catch e {
-        print(e.type, "|", e.message.starts_with("engine 'py' (pid "), "|", e.message.split(") exited")[-1])
+        print(e.type, "|", e.message.starts_with("language 'py' (pid "), "|", e.message.split(") exited")[-1])
     }
 }
 @py dies {

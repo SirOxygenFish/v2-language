@@ -155,14 +155,14 @@ fn handshake_and_init() {
 #[test]
 fn handshake_failures() {
     let cases: Vec<Case> = vec![
-        (|w| w.send(json!({"t":"ret","id":1,"value":null})), "ProtocolError", "engine 'py' sent 'ret' before hello"),
+        (|w| w.send(json!({"t":"ret","id":1,"value":null})), "ProtocolError", "language 'py' sent 'ret' before hello"),
         // ch. 21: `out` too, the frame a worker might plausibly send early.
-        (|w| w.send(json!({"t":"out","stream":"stdout","text":"x"})), "ProtocolError", "engine 'py' sent 'out' before hello"),
-        (|w| w.send(json!({"t":"hello","vep":1})), "ProtocolError", "engine 'py' broke the protocol: 'hello' frame without 'caps'"),
+        (|w| w.send(json!({"t":"out","stream":"stdout","text":"x"})), "ProtocolError", "language 'py' sent 'out' before hello"),
+        (|w| w.send(json!({"t":"hello","vep":1})), "ProtocolError", "language 'py' broke the protocol: 'hello' frame without 'caps'"),
         (
             |w| w.send(json!({"t":"hello","vep":2,"version":"1","pid":1,"caps":[]})),
             "ProtocolError",
-            "engine 'py' speaks VEP/2; this V2 speaks VEP/1",
+            "language 'py' speaks VEP/2; this V2 speaks VEP/1",
         ),
         (|w| w.hello("3.6.8"), "LangNotFoundError", "Python 3.6.8 at python is too old (needs 3.10+)"),
         (
@@ -172,9 +172,9 @@ fn handshake_failures() {
                 w.send(json!({"t":"err","id":init["id"],"error":{"type":"ImportError","message":"boom","trace":[]}}));
             },
             "LangCrashError",
-            "engine 'py' failed to start: boom",
+            "language 'py' failed to start: boom",
         ),
-        (|_| {}, "LangCrashError", "engine 'py' exited during startup (an unknown exit status); see its error output above, if any"),
+        (|_| {}, "LangCrashError", "language 'py' exited during startup (an unknown exit status); see its error output above, if any"),
     ];
     for (script, kind, message) in cases {
         let (mut it, _) = interp();
@@ -188,7 +188,7 @@ fn handshake_failures() {
         if kind == "LangNotFoundError" {
             assert_eq!(&*again.message, message);
         } else {
-            assert!(again.message.starts_with("engine 'py' is not running (stopped earlier: "), "{}", again.message);
+            assert!(again.message.starts_with("language 'py' is not running (stopped earlier: "), "{}", again.message);
         }
     }
 }
@@ -241,9 +241,9 @@ fn protocol_violations_are_fatal_then_not_running() {
         it.handshake(s, at()).unwrap();
         let e = err_of(it.request(s, call("f"), "a call to 'f'", at()));
         assert_eq!(&*e.kind, "ProtocolError");
-        assert!(e.message.starts_with(&format!("engine 'py' broke the protocol: {what} (got: ")), "{}", e.message);
+        assert!(e.message.starts_with(&format!("language 'py' broke the protocol: {what} (got: ")), "{}", e.message);
         let again = err_of(it.request(s, call("f"), "a call to 'f'", at()));
-        assert_eq!(&*again.message, "engine 'py' is not running (stopped earlier: broke the protocol); engines are not restarted");
+        assert_eq!(&*again.message, "language 'py' is not running (stopped earlier: broke the protocol); languages are not restarted");
         t.join().unwrap();
     }
 }
@@ -258,9 +258,9 @@ fn eof_is_engine_crashed() {
     it.handshake(s, at()).unwrap();
     let e = err_of(it.request(s, call("ratio"), "a call to 'ratio'", at()));
     assert_eq!(&*e.kind, "LangCrashError");
-    assert_eq!(&*e.message, "engine 'py' (pid 4242) exited during a call to 'ratio' (an unknown exit status); see its error output above, if any");
+    assert_eq!(&*e.message, "language 'py' (pid 4242) exited during a call to 'ratio' (an unknown exit status); see its error output above, if any");
     let again = err_of(it.request(s, call("f"), "a call to 'f'", at()));
-    assert_eq!(&*again.message, "engine 'py' is not running (stopped earlier: exited during a call to 'ratio' at main.v2:1); engines are not restarted");
+    assert_eq!(&*again.message, "language 'py' is not running (stopped earlier: exited during a call to 'ratio' at main.v2:1); languages are not restarted");
     t.join().unwrap();
 }
 
@@ -583,9 +583,9 @@ fn a_crash_during_a_call_names_the_exit_code() {
     let (mut it, _) = interp();
     let s = start(&mut it, "crash", no_timeouts()).expect("started");
     let e = err_of(it.request(s, call("ratio"), "a call to 'ratio'", at()));
-    assert_eq!(&*e.message, "engine 'py' (pid 4242) exited during a call to 'ratio' (exit code 3); see its error output above, if any");
+    assert_eq!(&*e.message, "language 'py' (pid 4242) exited during a call to 'ratio' (exit code 3); see its error output above, if any");
     let again = err_of(it.request(s, call("f"), "a call to 'f'", at()));
-    assert_eq!(&*again.message, "engine 'py' is not running (stopped earlier: exited with code 3 during a call to 'ratio' at main.v2:1); engines are not restarted");
+    assert_eq!(&*again.message, "language 'py' is not running (stopped earlier: exited with code 3 during a call to 'ratio' at main.v2:1); languages are not restarted");
 }
 
 static SLEEPY: BuiltinDef = BuiltinDef { name: "sleepy", params: &[], f: sleepy };
@@ -608,7 +608,7 @@ fn call_timeout_counts_only_the_workers_time() {
     assert!(matches!(r.value, Value::Str(v) if &*v == "done"));
     let started = Instant::now();
     let e = err_of(it.request(s, call("slow"), "a call to 'slow'", at()));
-    assert_eq!((&*e.kind, &*e.message), ("TimeoutError", "a call to 'slow' in engine 'py' exceeded call_timeout (0.3 s); the engine was stopped"));
+    assert_eq!((&*e.kind, &*e.message), ("TimeoutError", "a call to 'slow' in language 'py' exceeded call_timeout (0.3 s); the language was stopped"));
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     let again = err_of(it.request(s, call("f"), "a call to 'f'", at()));
     assert!(again.message.contains("stopped earlier: exceeded call_timeout (0.3 s)"), "{}", again.message);
@@ -621,15 +621,15 @@ fn startup_timeout() {
     let started = Instant::now();
     let e = err_of(start(&mut it, "late", Timeouts { startup: Some(Duration::from_millis(300)), call: None }));
     assert_eq!(&*e.kind, "TimeoutError");
-    assert!(e.message.starts_with("engine 'py' did not start within 0.3 s ("), "{}", e.message);
-    assert!(e.message.ends_with("); raise [engines.py] startup_timeout if it is only slow"), "{}", e.message);
+    assert!(e.message.starts_with("language 'py' did not start within 0.3 s ("), "{}", e.message);
+    assert!(e.message.ends_with("); raise [lang.py] startup_timeout if it is only slow"), "{}", e.message);
     assert!(started.elapsed() < Duration::from_secs(5));
     // 21.2: killed and Dead; a later use says why (8.2).
     let s = it.sessions.len() - 1;
     let later = err_of(it.request(s, call("f"), "a call to 'f'", at()));
     assert_eq!(
         (&*later.kind, &*later.message),
-        ("LangCrashError", "engine 'py' is not running (stopped earlier: did not start within 0.3 s); engines are not restarted")
+        ("LangCrashError", "language 'py' is not running (stopped earlier: did not start within 0.3 s); languages are not restarted")
     );
 }
 
@@ -659,7 +659,7 @@ fn a_clean_exit_before_hello_says_the_command_must_pass_input_and_output_through
     let (mut it, _) = interp();
     let e = err_of(start(&mut it, "quiet_exit", no_timeouts()));
     assert_eq!(&*e.kind, "LangCrashError");
-    assert!(e.message.starts_with("engine 'py' exited during startup (exit code 0); see its error output above, if any; it ended without a word to V2, which talks to the program over its standard input and output: a command that runs it through another program must pass them through"), "{}", e.message);
+    assert!(e.message.starts_with("language 'py' exited during startup (exit code 0); see its error output above, if any; it ended without a word to V2, which talks to the program over its standard input and output: a command that runs it through another program must pass them through"), "{}", e.message);
     assert!(!e.message.contains("conda"), "{}", e.message);
 }
 
@@ -671,7 +671,7 @@ fn a_clean_exit_after_hello_says_it_ended_before_v2_could_talk_to_it() {
     let (mut it, _) = interp();
     let e = err_of(start(&mut it, "hello_exit", no_timeouts()));
     assert_eq!(&*e.kind, "LangCrashError");
-    assert!(e.message.starts_with("engine 'py' exited during startup (exit code 0); see its error output above, if any; it ended before V2 could talk to it over its standard input and output: a command that runs it through another program must pass them through"), "{}", e.message);
+    assert!(e.message.starts_with("language 'py' exited during startup (exit code 0); see its error output above, if any; it ended before V2 could talk to it over its standard input and output: a command that runs it through another program must pass them through"), "{}", e.message);
     assert!(!e.message.contains("without a word"), "{}", e.message);
 }
 
@@ -680,7 +680,7 @@ fn conda_run_without_no_capture_output_is_named() {
     let argv = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
     let general = "; it ended without a word to V2, which talks to the program over its standard input and output: a command that runs it through another program must pass them through";
     let python = "envs/sales/bin/python";
-    let conda = format!("{general}; conda run passes them through only with --no-capture-output: add it after run, or name the environment's python ({python} in conda's folder) in [engines.py] command");
+    let conda = format!("{general}; conda run passes them through only with --no-capture-output: add it after run, or name the environment's python ({python} in conda's folder) in [lang.py] program");
     let conda_bin = "/root/miniforge3/bin/conda";
     assert_eq!(wrapper_note("py", &argv(&[conda_bin, "run", "-n", "sales", "python"]), false, false), conda);
     assert_eq!(wrapper_note("py", &argv(&[conda_bin, "run", "--name=sales", "python"]), false, false), conda);
@@ -696,11 +696,11 @@ fn conda_run_without_no_capture_output_is_named() {
     let x = "envs/x/bin/python";
     assert_eq!(
         wrapper_note("py", &argv(&["/opt/mamba", "run", "-n", "x", "python"]), false, false),
-        format!("{general}; if this is mamba 1, whose run is conda's, it passes them through only with --no-capture-output: add it after run, or name the environment's python ({x} in mamba's folder) in [engines.py] command")
+        format!("{general}; if this is mamba 1, whose run is conda's, it passes them through only with --no-capture-output: add it after run, or name the environment's python ({x} in mamba's folder) in [lang.py] program")
     );
     assert_eq!(wrapper_note("py", &argv(&["/opt/mamba", "run", "--no-capture-output", "-n", "x", "python"]), false, false), general);
     assert_eq!(wrapper_note("py", &argv(&["micromamba", "run", "-p", "/envs/x", "python"]), false, false), general);
-    assert!(wrapper_note("js", &argv(&["conda", "run", "-n", "web", "node"]), false, false).ends_with("; conda run passes them through only with --no-capture-output: add it after run, or name the environment's node in [engines.js] command"));
+    assert!(wrapper_note("js", &argv(&["conda", "run", "-n", "web", "node"]), false, false).ends_with("; conda run passes them through only with --no-capture-output: add it after run, or name the environment's node in [lang.js] program"));
     // Its hello came (capture mode writes it when the program has ended): not "without a word".
     let held = "; it ended before V2 could talk to it over its standard input and output: a command that runs it through another program must pass them through";
     assert_eq!(wrapper_note("py", &argv(&["/usr/bin/env", "python3"]), false, true), held);
@@ -708,13 +708,13 @@ fn conda_run_without_no_capture_output_is_named() {
     // Review of round 19: js on Unix talks over two pipes of its own (V2_VEP_FDS), which conda
     // run closes even with --no-capture-output: only naming the environment's node works.
     let pipes = "; it ended without a word to V2, which talks to the program over two pipes it inherits (named in V2_VEP_FDS): a command that runs it through another program must leave them open";
-    let node = format!("{pipes}; conda run closes them, even with --no-capture-output: name the environment's node (envs/web/bin/node in conda's folder) in [engines.js] command");
+    let node = format!("{pipes}; conda run closes them, even with --no-capture-output: name the environment's node (envs/web/bin/node in conda's folder) in [lang.js] program");
     for words in [&["/root/miniforge3/bin/conda", "run", "-n", "web", "node"][..], &["/root/miniforge3/bin/conda", "run", "--no-capture-output", "-n", "web", "node"]] {
         assert_eq!(wrapper_note("js", &argv(words), true, false), node, "{words:?}");
     }
     assert_eq!(
         wrapper_note("js", &argv(&["micromamba", "run", "-p", "/envs/web", "node"]), true, false),
-        format!("{pipes}; micromamba run closes them: name the environment's node in [engines.js] command")
+        format!("{pipes}; micromamba run closes them: name the environment's node in [lang.js] program")
     );
     assert_eq!(wrapper_note("js", &argv(&["/usr/local/bin/wrap", "node"]), true, false), pipes);
     assert_eq!(
@@ -735,7 +735,7 @@ fn doctor_names_a_conda_run_that_cant_work() {
     let python = "envs/sales/bin/python";
     assert_eq!(
         conda_run_note(&engine(0, &["conda", "run", "-n", "sales", "python"])).as_deref(),
-        Some(&*format!("V2 talks to the program over its standard input and output, and conda run passes them through only with --no-capture-output: add it after run, or name the environment's python ({python} in conda's folder) in [engines.py] command"))
+        Some(&*format!("V2 talks to the program over its standard input and output, and conda run passes them through only with --no-capture-output: add it after run, or name the environment's python ({python} in conda's folder) in [lang.py] program"))
     );
     // micromamba run (and mamba 2's) passes standard input and output through: a working setup,
     // no note (the second review of round 19).
@@ -744,11 +744,11 @@ fn doctor_names_a_conda_run_that_cant_work() {
     }
     assert_eq!(
         conda_run_note(&engine(1, &["micromamba", "run", "-n", "web", "node"])).as_deref(),
-        Some("V2 talks to the program over two pipes it inherits (named in V2_VEP_FDS), and micromamba run closes them: name the environment's node (envs/web/bin/node in micromamba's folder) in [engines.js] command")
+        Some("V2 talks to the program over two pipes it inherits (named in V2_VEP_FDS), and micromamba run closes them: name the environment's node (envs/web/bin/node in micromamba's folder) in [lang.js] program")
     );
     let node = engine(1, &["conda", "run", "--no-capture-output", "-n", "web", "node"]);
     let js = conda_run_note(&node);
-    assert_eq!(js.as_deref(), Some("V2 talks to the program over two pipes it inherits (named in V2_VEP_FDS), and conda run closes them, even with --no-capture-output: name the environment's node (envs/web/bin/node in conda's folder) in [engines.js] command"));
+    assert_eq!(js.as_deref(), Some("V2 talks to the program over two pipes it inherits (named in V2_VEP_FDS), and conda run closes them, even with --no-capture-output: name the environment's node (envs/web/bin/node in conda's folder) in [lang.js] program"));
     // ts runs on js's session: js's row has the note.
     assert_eq!(conda_run_note(&engine(2, &["conda", "run", "-n", "web", "node"])), None);
 }
@@ -917,8 +917,8 @@ fn a_failure_inside_a_callback_reaches_the_outer_call() {
     // The nested request to the same worker breaks the protocol and kills the session; the
     // outer call gets that error, or 8.2's "not running" when V2 code caught it (8.6).
     for (f, kind, message) in [
-        (&REENTER, "ProtocolError", "engine 'py' broke the protocol: not valid JSON"),
-        (&SWALLOW, "LangCrashError", "engine 'py' is not running (stopped earlier: broke the protocol); engines are not restarted"),
+        (&REENTER, "ProtocolError", "language 'py' broke the protocol: not valid JSON"),
+        (&SWALLOW, "LangCrashError", "language 'py' is not running (stopped earlier: broke the protocol); languages are not restarted"),
     ] {
         let (mut it, _) = interp();
         let (s, t) = scripted(&mut it, |mut w| {
@@ -1042,9 +1042,9 @@ fn a_line_over_64_mib_after_hello() {
     });
     it.handshake(s, at()).unwrap();
     let e = err_of(it.request(s, call("f"), "a call to 'f'", at()));
-    assert_eq!((&*e.kind, &*e.message), ("ProtocolError", "frame from engine 'py' exceeds 64 MiB"));
+    assert_eq!((&*e.kind, &*e.message), ("ProtocolError", "frame from language 'py' exceeds 64 MiB"));
     let again = err_of(it.request(s, call("f"), "a call to 'f'", at()));
-    assert_eq!(&*again.message, "engine 'py' is not running (stopped earlier: broke the protocol); engines are not restarted");
+    assert_eq!(&*again.message, "language 'py' is not running (stopped earlier: broke the protocol); languages are not restarted");
     t.join().unwrap();
 }
 
@@ -1063,7 +1063,7 @@ fn a_callback_result_too_big_is_an_err_to_the_worker() {
         w.send(json!({"t":"call","id":1,"target":{"fn":c["args"][0]["id"]},"args":[],"kwargs":{}}));
         let r = w.recv_t("err");
         assert_eq!(r["error"]["type"], "MarshalError");
-        assert_eq!(r["error"]["message"], "value too large to send to engine 'py' (65 MiB, limit 64 MiB)");
+        assert_eq!(r["error"]["message"], "value too large to send to language 'py' (65 MiB, limit 64 MiB)");
         w.ret(&c, json!("still usable"));
         w.recv_t("bye");
     });
@@ -1120,7 +1120,7 @@ fn an_init_err_of_any_type_kills_the_worker() {
     });
     let e = err_of(it.handshake(s, at()));
     let state = format!("{:?}", it.sessions[s].state);
-    assert_eq!((&*e.kind, &*e.message, state.starts_with("Dead")), ("LangCrashError", "engine 'py' failed to start: no init here", true), "{state}");
+    assert_eq!((&*e.kind, &*e.message, state.starts_with("Dead")), ("LangCrashError", "language 'py' failed to start: no init here", true), "{state}");
     t.join().unwrap();
 }
 
@@ -1135,9 +1135,9 @@ fn a_death_while_idle_is_noticed_at_the_next_use() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let e = err_of(it.request(s, call("f"), "a call to 'f'", at()));
-    assert_eq!((&*e.kind, &*e.message), ("LangCrashError", "engine 'py' exited while idle (exit code 5)"));
+    assert_eq!((&*e.kind, &*e.message), ("LangCrashError", "language 'py' exited while idle (exit code 5)"));
     let again = err_of(it.request(s, call("f"), "a call to 'f'", at()));
-    assert_eq!(&*again.message, "engine 'py' is not running (stopped earlier: exited with code 5 at main.v2:1); engines are not restarted");
+    assert_eq!(&*again.message, "language 'py' is not running (stopped earlier: exited with code 5 at main.v2:1); languages are not restarted");
 }
 
 #[test]
@@ -1149,7 +1149,7 @@ fn the_timer_runs_again_after_a_reverse_call() {
     let frame = call_with(&mut it, s, &func(&SLEEPY));
     let started = Instant::now();
     let e = err_of(it.request(s, frame, "a call to 'reverse'", at()));
-    assert_eq!((&*e.kind, &*e.message), ("TimeoutError", "a call to 'reverse' in engine 'py' exceeded call_timeout (0.3 s); the engine was stopped"));
+    assert_eq!((&*e.kind, &*e.message), ("TimeoutError", "a call to 'reverse' in language 'py' exceeded call_timeout (0.3 s); the language was stopped"));
     assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
 }
 
@@ -1275,7 +1275,7 @@ fn a_worker_without_modules_is_sent_no_module_frame() {
     let toks = crate::syntax::lexer::lex(&it.sm, file).unwrap();
     let program = crate::syntax::parser::parse_program(&it.sm, toks).unwrap();
     let e = err_of(it.run(file, &program));
-    assert_eq!((&*e.kind, &*e.message), ("ImportError", "engine 'py' cannot import packages"));
+    assert_eq!((&*e.kind, &*e.message), ("ImportError", "language 'py' cannot import packages"));
     it.shutdown_sessions();
     t.join().unwrap();
 }

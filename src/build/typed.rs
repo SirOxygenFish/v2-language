@@ -184,6 +184,7 @@ impl<'a> Index<'a> {
                 self.declare(n, Decl::Const(e));
             }
             StmtKind::Expr(e) | StmtKind::Throw(e) | StmtKind::Return(Some(e)) => self.expr(e),
+            StmtKind::Lang { entries, .. } => entries.iter().for_each(|(_, e)| self.expr(e)),
             StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
             StmtKind::Assign { target, value, .. } => {
                 self.expr(value);

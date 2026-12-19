@@ -36,7 +36,7 @@ Usage:
   v2 FILE [ARGS...]   run a script; ARGS become args()
   v2 check FILE       check a script's V2 syntax without running anything
   v2 build FILE       compile a script into one program
-  v2 doctor           show every engine: found or not, its version, and where
+  v2 doctor           show every language: found or not, its version, and where
   v2 cache clean      delete V2's caches (~/.v2/cache)
   v2 --version        print the version
   v2 --help           print this help
@@ -47,8 +47,8 @@ Exit codes:
   0    success
   1    uncaught error or SyntaxError; v2 check found an error
   2    usage or configuration error
-  3    a required engine is missing
-  130  interrupted (Ctrl+C, or told to stop); finally blocks don't run, engines are stopped
+  3    a required language is missing
+  130  interrupted (Ctrl+C, or told to stop); finally blocks don't run, languages are stopped
        (v2 ends by the signal, which a shell shows as 128 + its number)
   141  the output's reader went away (v2 x.v2 | head)
   101  internal error in V2 itself (a bug, please report it)

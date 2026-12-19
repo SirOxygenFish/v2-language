@@ -12,7 +12,7 @@
 2. [Getting started](#2-getting-started)
 3. [The host language](#3-the-host-language)
 4. [Embedded blocks](#4-embedded-blocks)
-5. [Engines](#5-engines)
+5. [Languages](#5-languages)
 6. [Sharing functions: `@export` and `@import`](#6-sharing-functions-export-and-import)
 7. [Importing foreign packages](#7-importing-foreign-packages)
 8. [Cross-language calls and callbacks](#8-cross-language-calls-and-callbacks)
@@ -20,7 +20,7 @@
 10. [Errors across the boundary](#10-errors-across-the-boundary)
 11. [Compiled blocks](#11-compiled-blocks)
 12. [Native libraries: `extern`](#12-native-libraries-extern)
-13. [Custom engines](#13-custom-engines)
+13. [Custom languages](#13-custom-languages)
 14. [Project file: `v2.toml`](#14-project-file-v2toml)
 15. [Command line](#15-command-line)
 16. [Security and trust](#16-security-and-trust)
@@ -95,7 +95,7 @@ macros, decorators, type annotations, tuples, sets, comprehensions, pipes, bitwi
 (`cargo install --path .` in a clone of the repository, which needs Rust and a C compiler: V2
 bundles libffi, which is written in C). The binary is called `v2` and has no other dependencies.
 Each language you embed needs its own toolchain (`python`, `node`, `gcc` or `clang`, `rustc`,
-`zig`, `go`, `lua`; see [chapter 5](#5-engines)). `v2 doctor` shows what V2 can find.
+`zig`, `go`, `lua`; see [chapter 5](#5-languages)). `v2 doctor` shows what V2 can find.
 
 #### What the install script does, and its settings
 
@@ -159,26 +159,26 @@ print("Hello, ${who}!")
 
 ```text
 $ v2 doctor
-ENGINE  STATUS   VERSION  FROM  COMMAND
-py      ok       3.12.3   PATH  /usr/bin/python3
-js      ok       22.14.0  PATH  /usr/bin/node
-ts      ok       22.14.0  PATH  (js engine, built-in type stripping)
-c       ok       13.3.0   PATH  /usr/bin/cc
-cpp     ok       13.3.0   PATH  /usr/bin/c++
-rust    ok       1.91.1   PATH  /home/me/.cargo/bin/rustc
+LANGUAGE  STATUS   VERSION  FROM  COMMAND
+py        ok       3.12.3   PATH  /usr/bin/python3
+js        ok       22.14.0  PATH  /usr/bin/node
+ts        ok       22.14.0  PATH  (js language, built-in type stripping)
+c         ok       13.3.0   PATH  /usr/bin/cc
+cpp       ok       13.3.0   PATH  /usr/bin/c++
+rust      ok       1.91.1   PATH  /home/me/.cargo/bin/rustc
 ...
 config file: none
 v2 0.3.0-alpha.1 (VEP/1), linux x86_64
 ready: py, js, ts, c, cpp, rust, ...
 ```
 
-An engine that isn't found, or is too old, gets a note with what installs it, and the last lines
+A language that isn't found, or is too old, gets a note with what installs it, and the last lines
 say what that means for your scripts:
 
 ```text
 notes:
-  js: not found; install: https://nodejs.org/en/download (distro packages may be older than 22.13); installed where PATH doesn't look: [engines.js] command in v2.toml, or V2_ENGINE_JS
-  ts: not found; install: https://nodejs.org/en/download (distro packages may be older than 22.13); installed where PATH doesn't look: [engines.js] command in v2.toml, or V2_ENGINE_JS
+  js: not found; install: https://nodejs.org/en/download (distro packages may be older than 22.13); installed where PATH doesn't look: [lang.js] program in v2.toml, or V2_LANG_JS
+  ts: not found; install: https://nodejs.org/en/download (distro packages may be older than 22.13); installed where PATH doesn't look: [lang.js] program in v2.toml, or V2_LANG_JS
 config file: none
 v2 0.3.0-alpha.1 (VEP/1), linux x86_64
 ready: py
@@ -683,13 +683,13 @@ try {
 | `e.file`, `e.line`, `e.col` | where it was raised                                  |
 | `e.trace`      | list of stack frames as strings, innermost first                  |
 | `e.data`       | optional extra value; for a foreign exception, a dict of its own simple fields (Node's `code`, as `"ENOENT"`; an `OSError`'s `errno` and `filename`; the `n` of `sys.exit(n)` or `process.exit(n)` in a block, as `exit_code`), or `null` |
-| `e.lang`       | `null` for V2 errors, or the engine tag (`"py"`, `"js"`, …)       |
+| `e.lang`       | `null` for V2 errors, or the language tag (`"py"`, `"js"`, …)     |
 | `e.foreign_type` | the foreign exception class, e.g. `"ZeroDivisionError"`         |
 | `e.cause`      | the error this one was raised from (a foreign exception's cause, e.g. Python `raise … from …`, JS `cause`), or `null`; `error()` can't set it |
 | `e.hint`       | what to do about it, when V2 knows (what an uncaught one prints after `hint:`), or `null` |
 
 Built-in error types: `Error`, `TypeError`, `ValueError`, `KeyError`, `IndexError`, `NameError`,
-`ArityError`, `IOError`, `RecursionError`, `ImportError`, `AssertionError`, plus the engine
+`ArityError`, `IOError`, `RecursionError`, `ImportError`, `AssertionError`, plus the language
 errors in [chapter 10](#10-errors-across-the-boundary).
 
 A mistake in the code itself (a missing `}`, a misspelled keyword, declaring a name twice) is a
@@ -753,9 +753,10 @@ print(util.slug("Hello World"))    // hello-world
 ### 3.11 Builtins
 
 The host has only these built-in functions. Dates, HTTP, regex, math beyond these and anything
-bigger come from the languages you embed. The old names `json_parse`, `json_stringify`, `to_v2`
-and `getenv` are a `NameError` whose message names the new one (`from_json`, `to_json`,
-`to_data`, `env`).
+bigger come from the languages you embed. The old names `json_parse`, `json_stringify`, `to_v2`,
+`getenv`, `engine_available` and `define_engine` are a `NameError` whose message names the new
+one (`from_json`, `to_json`, `to_data`, `env`, `has_lang`, the `lang` statement of
+[13.3](#133-declaring-a-language-in-the-script)).
 
 | Function                                | Does                                                        |
 | --------------------------------------- | ----------------------------------------------------------- |
@@ -784,12 +785,11 @@ and `getenv` are a `NameError` whose message names the new one (`from_json`, `to
 | `args()`                                | command-line arguments after the script name                |
 | `sleep(seconds)`                        | wait (an int or float ≥ 0); Ctrl+C still stops the program  |
 | `time()`                                | seconds since 1970-01-01 UTC, as a float                    |
-| `exit(code = 0)`                        | stop the program now; engines are shut down cleanly (their exit handlers run, and Python's open files are flushed; a JavaScript stream's writes still pending in a call from JavaScript are lost, as with `process.exit()`), but `finally` blocks don't run; `code` is a 32-bit signed int (else a `ValueError`); a shell sees only 0-255 (`exit(256)` reads as 0), so use 0-255 for a code a shell checks |
+| `exit(code = 0)`                        | stop the program now; workers are shut down cleanly (their exit handlers run, and Python's open files are flushed; a JavaScript stream's writes still pending in a call from JavaScript are lost, as with `process.exit()`), but `finally` blocks don't run; `code` is a 32-bit signed int (else a `ValueError`); a shell sees only 0-255 (`exit(256)` reads as 0), so use 0-255 for a code a shell checks |
 | `error(type, message, data = null)`     | make an error value                                         |
 | `assert(cond, message = "assertion failed")` | throw `error("AssertionError", message)` if `cond` is falsy |
 | `to_data(h)`                            | convert a foreign handle to plain V2 data ([9.2](#92-handles-everything-else)) |
-| `define_engine(tag, kind, command, …)`  | declare a custom engine for the rest of the run ([13.3](#133-declaring-an-engine-in-the-script)) |
-| `engine_available(tag)`                 | `true` if that engine's toolchain was found (`false` for unknown tags); never starts the engine |
+| `has_lang(name)`                        | `true` if that language's toolchain was found (`false` for unknown tags); never starts it |
 
 Relative paths in the file functions and in `exec` are relative to the folder you run `v2` from
 (the working directory), like in Python and Node. For a file next to your script, use
@@ -820,7 +820,7 @@ if r.code == 0 { print(r.stdout.trim()) } else { print(r.stderr, stderr: true) }
 ```
 
 `argv` is a non-empty list of strings, each one argument as written; a program name without a
-path separator is searched on `PATH` like engine commands, never in the current folder: a program
+path separator is searched on `PATH` like language commands, never in the current folder: a program
 there is run by its path, `exec(["./build.sh"])`. A script runs through its program:
 `exec(["python3", "tool.py"])`. A `str` or `bytes` `input` becomes the program's standard input
 (with `null` it is empty). The program runs in V2's working directory and environment (plus
@@ -903,8 +903,8 @@ An **embedded block** is a piece of another language written directly in a `.v2`
 @tag [label] [(args)] { foreign code }
 ```
 
-- `tag` picks the language: `py`, `js`, `ts`, `c`, `cpp`, `rust`, a run engine such as `bash` or
-  `go` (see [chapter 5](#5-engines)), or a custom engine ([chapter 13](#13-custom-engines)).
+- `tag` picks the language: `py`, `js`, `ts`, `c`, `cpp`, `rust`, a run language such as `bash` or
+  `go` (see [chapter 5](#5-languages)), or a custom language ([chapter 13](#13-custom-languages)).
 - `label` is an optional name, so other code can import from this block: `@py stats { ... }`.
 - `(args)` passes V2 values into the block (see 4.4).
 - The opening `{` must be on the **same line** as the end of the header (a long args list may wrap
@@ -922,7 +922,7 @@ wrappers it generates around compiled blocks (chapter 11).
 
 For `py`, `js`, `ts`, `c`, `cpp` and `rust` blocks, V2 finds the closing `}` while understanding
 that language's strings and comments, so code like `print("}")` or `char c = '{';` is fine. For
-run engines and custom engines (chapter 13) V2 simply counts braces.
+run languages and custom languages (chapter 13) V2 simply counts braces.
 
 Two rules catch mismatched braces early:
 
@@ -995,7 +995,7 @@ second time.
 Block args of a definition block are evaluated once, when it loads.
 
 Each block has its **own namespace**: a variable defined in one `@py` block is not visible in
-another. Blocks of the same language do share one engine process, so a library imported in one
+another. Blocks of the same language do share one worker process, so a library imported in one
 block loads fast in the next. To use one block's functions in another block, `@export` and
 `@import` them (see [chapter 8](#8-cross-language-calls-and-callbacks)).
 
@@ -1015,7 +1015,7 @@ let nums = [4, 8, 15, 16, 23, 42]
   one that works (`@py(class_: …)`); so is a name Python reads as another (`ﬁle`, with the
   ligature, is `file` to Python: `@py(file: ﬁle)`), with the code points of the first character
   that changes, since the micro sign `µ` (U+00B5) and Python's `μ` (U+03BC) look the same.
-- Args work for `py`, `js` and `ts` blocks, run engines and custom engines. Compiled blocks take
+- Args work for `py`, `js` and `ts` blocks, run languages and custom languages. Compiled blocks take
   their inputs through exported functions instead (chapter 11); `@c(x) { }` is a `SyntaxError`.
 
 Values are **passed as data, never pasted into source code**, so there is no quoting or
@@ -1029,7 +1029,7 @@ An action block can be used as an expression. Its value is:
 - for `js`, `ts`: JavaScript's **completion value** — what `eval` of the block would return
   (`undefined` becomes `null`),
 - for `lua`: the block read as an **expression**, else what it **returns** ([Lua](#lua--lua)),
-- for compiled languages and `run` engines (built-in or custom): the program's **standard
+- for compiled languages and `run` languages (built-in or custom): the program's **standard
   output** as a `str` (invalid UTF-8 becomes U+FFFD), with one trailing newline removed.
 
 When a compiled or `run` block is used as a plain statement instead, its output is printed
@@ -1068,7 +1068,7 @@ same place as V2's `print`, **in program order** — even when output is redirec
 
 One exception: output written *below* the language level — by a Python C extension or a Lua C
 module, `os.write(1, …)`, `os.system` (Lua's `os.execute`), or a child process a block starts —
-goes to standard error instead, so it can't mix into V2's internal communication with the engine. It isn't ordered
+goes to standard error instead, so it can't mix into V2's internal communication with the worker. It isn't ordered
 with the block's own prints: it can come before them. In JavaScript, `fs.writeSync(1, …)` is the
 block's standard output, as `process.stdout.write` is.
 
@@ -1101,17 +1101,18 @@ mean the same thing: `@python stats` and `@py stats` are the same block kind.
 | args on a compiled block (`@c(x) { }`)            | `SyntaxError`                           |
 | two blocks with the same label                    | `SyntaxError`                           |
 | unknown tag, e.g. `@pyhton`                       | `UnknownLangError` (did you mean `py`?) |
-| engine not installed or too old                   | `LangNotFoundError`, saying how to fix it |
+| language not installed or too old                 | `LangNotFoundError`, saying how to fix it |
 | foreign syntax error in a py/js/ts block          | `ForeignError` pointing at the `.v2` line |
 | compile error in a c/cpp/rust block               | `BuildError` pointing at the `.v2` line |
 | reaching a definition block that failed to load   | `ImportError: block 'stats' failed to load: <the original error>` |
 
 ---
 
-## 5. Engines
+## 5. Languages
 
-An **engine** is what runs one language. V2 ships nine built-in engines that share functions with
-`@export` / `@import`, plus the [built-in run engines](#built-in-run-engines) below.
+Each block's tag names a **language**. V2 ships nine built-in languages that share functions
+with `@export` / `@import`, plus the [built-in run languages](#built-in-run-languages) below;
+[chapter 13](#13-custom-languages) adds your own.
 
 | Tag (aliases)          | Language   | Needs                                  | Kind        |
 | ---------------------- | ---------- | -------------------------------------- | ----------- |
@@ -1125,8 +1126,8 @@ An **engine** is what runs one language. V2 ships nine built-in engines that sha
 | `zig`                  | Zig        | Zig 0.14+                              | compiled    |
 | `go`                   | Go         | Go 1.21+                               | compiled    |
 
-Interpreted engines run in a **worker process** that starts the first time your program needs
-that language and stays until your program ends, so everything in it survives. Compiled engines
+Interpreted languages run in a **worker process** that starts the first time your program needs
+that language and stays until your program ends, so everything in it survives. Compiled languages
 build a native library the first time a block is needed, cache it, and call it directly inside the
 V2 process.
 
@@ -1177,14 +1178,14 @@ usually in about a millisecond, longer if its memory has to return from disk. A 
 ### Python — `@py`
 
 - Found as `python3` or `python`, whichever comes first on `PATH` (so an activated virtual
-  environment wins). Override with `[engines.py] command`.
+  environment wins). Override with `[lang.py] program`.
 - If `[python] venv` is set, that virtual environment's Python and packages are used
   ([14](#14-project-file-v2toml)). A conda environment isn't one: run `v2` where it is activated,
-  or name its `python` in `[engines.py] command`. A `conda run` command there needs
+  or name its `python` in `[lang.py] program`. A `conda run` command there needs
   `--no-capture-output` after `run`, as V2 talks to Python over its input and output; without it
   doctor shows py `broken`, and its note and the error say so.
-- PyPy, a Python with a JIT compiler, runs `@py` blocks too: `[engines.py] command = ["pypy3"]`,
-  or `V2_ENGINE_PY=pypy3` for one run. On my machine, plain Python code ran 4–5x faster on PyPy
+- PyPy, a Python with a JIT compiler, runs `@py` blocks too: `[lang.py] program = "pypy3"`,
+  or `V2_LANG_PY=pypy3` for one run. On my machine, plain Python code ran 4–5x faster on PyPy
   8.1 than on CPython 3.14 (loops, dicts, recursion, objects; 1.3x on string work), a call between
   V2 and Python took the same time (about 11 µs), and starting took about 0.1 s longer. PyPy frees
   an object at its next garbage collection, not when the last reference to it goes, so a
@@ -1205,7 +1206,7 @@ usually in about a millisecond, longer if its memory has to return from disk. A 
 - On Python 3.10 an error's column (`e.col`, the caret) is the start of its line: 3.10 doesn't
   report columns, 3.11 and later do.
 - `sys.exit()` inside Python raises a `ForeignError` (with `foreign_type` `"SystemExit"` and the
-  message `sys.exit(3) can't end V2's Python engine; raise an error instead, or end the program
+  message `sys.exit(3) can't end V2's Python worker; raise an error instead, or end the program
   with V2's exit(3)`) instead of ending
   your program; V2's own `exit(3)` ends it. In blocks, `__name__` is not `"__main__"`, so a
   block whose top level has `if __name__ == "__main__":` is an error at that line: call `main()`
@@ -1218,7 +1219,7 @@ usually in about a millisecond, longer if its memory has to return from disk. A 
 
 ### JavaScript — `@js`
 
-- Found as `node`. Override with `[engines.js] command`.
+- Found as `node`. Override with `[lang.js] program`.
 - Blocks run as scripts with `require` available; `import` *statements* are not allowed inside
   blocks — use `require(...)`, `await import(...)` in an exported async function, or
   `@import { x } from js.package` ([chapter 7](#7-importing-foreign-packages)).
@@ -1229,7 +1230,7 @@ usually in about a millisecond, longer if its memory has to return from disk. A 
 - A JS function is called with `new` when it is a `class`, or an old-style constructor whose
   `prototype` has its own properties besides `constructor` (like Node's `EventEmitter`); other
   functions are called plainly.
-- `process.exit()` inside a block throws an error instead of stopping the engine.
+- `process.exit()` inside a block throws an error instead of stopping its worker.
 - Each block runs in its own JavaScript realm, so values that come from packages or from V2 may
   fail `instanceof Array` / `instanceof Error`; use `Array.isArray(x)` and check `e.name` /
   `e.message`.
@@ -1237,7 +1238,7 @@ usually in about a millisecond, longer if its memory has to return from disk. A 
 ### TypeScript — `@ts`
 
 - Runs on the same Node worker as `@js`, with the types stripped first by Node's built-in type
-  stripping. Settings go in `[engines.js]`; `ts` has none of its own.
+  stripping. Settings go in `[lang.js]`; `ts` has none of its own.
 - Types are **not checked** — run `tsc` yourself if you want checking.
 - Stripping only removes type syntax. `enum`, a `namespace` with values (on an older Node, such
   as 22.13, any `namespace`), constructor parameter properties (`constructor(private x: T)`),
@@ -1276,7 +1277,7 @@ print(@lua(xs: [1, 2, 3]) { #xs })       // 3
 
 - Found as `lua5.5`, `lua5.4` or `lua`, whichever comes first on `PATH` (Debian and Ubuntu name
   it `lua5.4`); it needs Lua 5.4 or later, and an older one is passed over (`v2 doctor` says
-  why). Override with `[engines.lua] command`: the program and its options (`["lua", "-W"]`),
+  why). Override with `[lang.lua] program`: the program and its options (`["lua", "-W"]`),
   as V2 adds its own adapter file.
 - A block's value is its code read as an expression, as Lua's own prompt reads it
   (`@lua { 1 + 2 }`), else what the block returns (`@lua { local t = {} … return t }`).
@@ -1313,15 +1314,15 @@ print(@lua(xs: [1, 2, 3]) { #xs })       // 3
 
 - Found as `cc`/`gcc`/`clang` (C) and `c++`/`g++`/`clang++` (C++). Rust is `rustc`, Zig is `zig`,
   Go is `go` (with cgo, so it needs a C compiler too). Override with
-  `[engines.c] command`, add flags with `[engines.c] flags`.
+  `[lang.c] program`, add flags with `[lang.c] flags`.
 - Standards: C11, C++17, Rust edition 2021. Zig changes its language and standard library
   between versions: write a Zig block for the `zig` you have.
 - See [chapter 11](#11-compiled-blocks) for how compiled blocks work.
 
-### Built-in run engines
+### Built-in run languages
 
 
-These work exactly like a custom `run` engine ([13.1](#131-run-engines-execute-a-file): output
+These work exactly like a custom `run` language ([13.1](#131-run-execute-a-file): output
 printed, or the block's value as a `str`; args as `V2_ARG_<name>` variables; no `@export` or
 `@import`), but need no `v2.toml`.
 
@@ -1337,20 +1338,20 @@ print("total ${total}")
 ```
 
 - **Shells aren't built in.** V2 itself is the script, and `exec([...])` runs programs
-  ([3.11](#311-builtins)). For shell syntax (pipes, globs), declare a shell as a run engine in
+  ([3.11](#311-builtins)). For shell syntax (pipes, globs), declare a shell as a run language in
   one line; `@sh`, `@bash` and `@pwsh` without one raise `UnknownLangError` with the line to write:
 
   ```v2
-  define_engine("sh", kind: "run", command: ["bash", "{file}"])
+  lang sh { run: "bash {file}" }
   let branch = @sh { git branch --show-current }
   print("on branch ${branch}")
   ```
 
 - A `java` block is one source file run directly; a `cs` block is a .NET file-based app.
-- Configure them in `[engines.<tag>]` (`command`, `call_timeout`) or with `V2_ENGINE_<TAG>`
+- Configure them in `[lang.<tag>]` (`program`, `call_timeout`) or with `V2_LANG_<TAG>`
   ([14](#14-project-file-v2toml)); `v2 doctor` lists them.
-- For `@export` / `@import` in one of these languages, declare a bridged engine under another tag
-  ([13.2](#132-bridged-engines-full-importexport)). `@lua` is one built in ([Lua](#lua--lua)).
+- For `@export` / `@import` in one of these languages, declare a language with an adapter under
+  another tag ([13.2](#132-adapter-full-importexport)). `@lua` is one built in ([Lua](#lua--lua)).
 
 ---
 
@@ -1428,7 +1429,7 @@ The **selector** says where to look:
 | `v2`               | this file's V2 functions — only inside blocks ([chapter 8](#8-cross-language-calls-and-callbacks)) |
 
 Aliases of a tag work in selectors: `@python.stats` is `@py.stats`, `python.os` is `py.os`. `@js`
-and `@ts` blocks run on one engine, so `@js`, `@ts`, `@js.x` and `@ts.x` match blocks of either
+and `@ts` blocks run in one worker, so `@js`, `@ts`, `@js.x` and `@ts.x` match blocks of either
 tag. The whole-module form `@import MODULE_SELECTOR as alias` only works with package selectors
 like `py.numpy`, and only in V2 code. Inside a block it is a `SyntaxError`: use the language's own
 import there (`import numpy as np` in a `@py` block).
@@ -1555,7 +1556,7 @@ build gives V2 its `require` one: a name only the `import` build has is an `Impo
 hint names both files and shows that `import()` way (a `.mjs` or `.ts` file of yours that imports
 the package gets the `import` build). A local `helpers.py` next to your `.v2` file is importable as `py.helpers`.
 
-One Python engine serves every `.v2` file in a run, so two local modules with the same name in
+One Python worker serves every `.v2` file in a run, so two local modules with the same name in
 different folders collide: importing the second is an `ImportError` that names both files, and so
 is a local module named like one Python has already loaded (`json`, `numbers`). Give yours another
 name. Likewise a JavaScript package imported by
@@ -1696,8 +1697,8 @@ print(average(3.0, 4.0))   // 3.5 — Rust called a Python library
   an awaitable is required`) once it has made them, one after another: keep the concurrent part
   in one language.
 - Foreign code can call into V2 (an imported function or a V2 callback) only while V2 is waiting
-  on that engine — during a call or block V2 started. A call from a timer, background thread or
-  event handler that fires while the engine is idle fails with an error inside the foreign
+  on that language — during a call or block V2 started. A call from a timer, background thread or
+  event handler that fires while its worker is idle fails with an error inside the foreign
   language. A callback can be stored and used again during a later call.
 - JavaScript timers, sockets and other async work run only while V2 is waiting on a JS Promise
   (and for a moment right after each call returns): to let them finish, export an async function
@@ -1797,7 +1798,7 @@ what Python's own `for` gives. Other handles give items, or index and item with 
 V2 never unpacks pairs, so `for k, v in h.items()` is a `TypeError` that says to write
 `for k, v in h` (`h.iterrows()`: loop over `h.itertuples()` instead).
 
-`to_data(h)` asks the engine to turn the object into plain data. Call it on the object itself:
+`to_data(h)` asks the handle's language to turn the object into plain data. Call it on the object itself:
 a value that has already arrived keeps the handles inside it as they are. Containers are converted
 recursively; Python sets and JS `Set`s become lists, JS typed arrays (`Float64Array`, …) lists of
 their numbers, JS `Map`s become dicts, and mapping keys that
@@ -1824,11 +1825,11 @@ refused before it converts. A DataFrame or Series too big gets a hint, for a Dat
   (`TypeError`); `==` only checks whether two handles are the same object. Do the work inside a
   block — `@py(df) { df["revenue"] * 1.2 }` — call a function (`np.multiply(a, 2)`), or convert
   with `to_data(h)`.
-- A handle belongs to its engine. Passing a Python handle to a JavaScript function is a
+- A handle belongs to its language. Passing a Python handle to a JavaScript function is a
   `ConvertError` — convert it with `to_data(h)` first (for a date, a time or a `Decimal`, which
   `to_data` can't convert, the message names the block that can: `@py(h) { h.isoformat() }`). A callable handle (a function, method,
   class or callable object) is the exception: the other language gets a function that calls it.
-- A handle stays valid as long as V2 keeps a reference to it. V2 tells the engine when it can let
+- A handle stays valid as long as V2 keeps a reference to it. V2 tells the worker when it can let
   the object go.
 - Handles are always truthy and cannot be dict keys.
 
@@ -1869,19 +1870,19 @@ main.v2:3:16: ForeignError: ZeroDivisionError: division by zero
 A V2 error thrown inside a callback travels through the foreign code and comes back to V2 with
 its original type.
 
-### Engine errors
+### Language errors
 
 | Error               | When                                                                  |
 | ------------------- | --------------------------------------------------------------------- |
-| `UnknownLangError`  | a block or selector uses a tag that is neither built in nor declared (in `v2.toml` or with `define_engine`) |
-| `LangNotFoundError` | the engine's toolchain isn't installed, is too old, or can't start — including a configured command or venv that doesn't exist (message includes how to fix it) |
-| `LangCrashError`    | the engine process died; every later use of that engine fails too     |
-| `TimeoutError`      | an engine took longer than `startup_timeout` to start, or a call ran longer than `call_timeout`; a worker engine (py, js, bridged) is stopped for the rest of the run, so later uses of it raise `LangCrashError` |
-| `ExitError`         | a compiled program or `run` engine block exited with a non-zero status |
-| `ConvertError`      | a value couldn't cross (e.g. a non-callable handle sent to another engine, or a value over 64 MiB), or doesn't fit a C type (range, NUL inside a string, `null` for a `std::string`/`&str`, …), or a native result doesn't fit V2 (an unsigned value above the `int` range, a returned string that isn't valid UTF-8) |
+| `UnknownLangError`  | a block or selector uses a tag that is neither built in nor declared (in `v2.toml` or with a `lang` statement) |
+| `LangNotFoundError` | the language's toolchain isn't installed, is too old, or can't start — including a configured command or venv that doesn't exist (message includes how to fix it) |
+| `LangCrashError`    | the language's worker process died; every later use of that language fails too |
+| `TimeoutError`      | a language took longer than `startup_timeout` to start, or a call ran longer than `call_timeout`; a language with a worker (py, js, lua, a custom one with an adapter) is stopped for the rest of the run, so later uses of it raise `LangCrashError` |
+| `ExitError`         | a compiled program or `run` language block exited with a non-zero status |
+| `ConvertError`      | a value couldn't cross (e.g. a non-callable handle sent to another language, or a value over 64 MiB), or doesn't fit a C type (range, NUL inside a string, `null` for a `std::string`/`&str`, …), or a native result doesn't fit V2 (an unsigned value above the `int` range, a returned string that isn't valid UTF-8) |
 | `BuildError`        | a compiled block failed to compile (compiler output, `.v2` line numbers) |
 | `ForeignError`      | the foreign code threw an exception                                   |
-| `ProtocolError`     | an engine adapter broke the protocol (custom engines)                 |
+| `ProtocolError`     | a language's adapter broke the protocol (custom languages)            |
 | `LibraryError`      | a native library couldn't be loaded, or a declared function isn't in it |
 
 The old names `EngineUnknown`, `EngineNotFound`, `EngineCrashed`, `EngineTimeout`,
@@ -1891,7 +1892,7 @@ the names above.
 ### Skip if missing
 
 ```v2
-if engine_available("rust") {
+if has_lang("rust") {
     // use the Rust block
 } else {
     print("Rust not installed; using the slow path")
@@ -1899,8 +1900,8 @@ if engine_available("rust") {
 ```
 
 Call the optional language's functions only inside the `if`: naming one as a value
-(`let f = engine_available("js") ? fast : slow`) loads its `@import` at its own line, where a
-missing engine is an error.
+(`let f = has_lang("js") ? fast : slow`) loads its `@import` at its own line, where a
+missing language is an error.
 
 ---
 
@@ -2227,7 +2228,7 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
 - A Zig panic (an integer overflow, an index out of bounds, `unreachable`, `@panic`) ends the
   program: Zig can't unwind, so V2 prints it as an uncaught `ForeignError` (`foreign_type`
   `"panic"`) at the call and exits with status 1, and `try` can't catch it. Zig blocks build with
-  `-O ReleaseSafe`, which keeps those checks; `flags = ["-O", "ReleaseFast"]` in `[engines.zig]`
+  `-O ReleaseSafe`, which keeps those checks; `flags = ["-O", "ReleaseFast"]` in `[lang.zig]`
   drops them.
 - A Go panic in a goroutine of your own that nothing recovers ends the program (Go's rule), and
   so does one in a Go block's package initialization (`var re = regexp.MustCompile(…)` with a
@@ -2415,33 +2416,36 @@ result doesn't fit), and a `SyntaxError` for a declaration V2 can't read.
 
 ---
 
-## 13. Custom engines
+## 13. Custom languages
 
-Any language can be added as a custom engine, declared in an `[engines.<tag>]` table in
-`v2.toml` ([chapter 14](#14-project-file-v2toml)) or with `define_engine` in the script
-([13.3](#133-declaring-an-engine-in-the-script)). Tags are lowercase letters, digits and `_`,
+Any language can be added as a custom language, declared in a `[lang.<tag>]` table in
+`v2.toml` ([chapter 14](#14-project-file-v2toml)) or with a `lang` statement in the script
+([13.3](#133-declaring-a-language-in-the-script)). Tags are lowercase letters, digits and `_`,
 starting with a letter; `v2`, `export` and `import` are reserved. Built-in tags and their aliases
-can't be redefined: a table named after one configures that built-in engine, except `ts`
-(and `typescript`), which runs on the js engine and is configured in `[engines.js]`
-([chapter 14](#14-project-file-v2toml)). There are two kinds.
+can't be redefined: a table named after one configures that built-in language, except `ts`
+(and `typescript`), which runs on the js language and is configured in `[lang.js]`
+([chapter 14](#14-project-file-v2toml)). A custom language has one of two keys: `run`, a command
+that runs a file, or `adapter`, a program that speaks V2's protocol.
 
-### 13.1 `run` engines: execute a file
+A command is a string or a list of strings. A string is split into words at spaces; `"…"` or
+`'…'` keeps what it holds as one word (`run = "'/opt/R 4.4/bin/Rscript' --vanilla {file}"`).
+Nothing in it is expanded, and no shell runs it.
 
-A `run` engine writes the block to a temporary file and runs a command; its output is printed, or
+### 13.1 `run`: execute a file
+
+A `run` language writes the block to a temporary file and runs a command; its output is printed, or
 is the block's value when the block is used as an expression
 ([4.5](#45-getting-values-out-blocks-as-expressions)).
 
 ```toml
 # v2.toml
-[engines.r]
-kind    = "run"
-command = ["Rscript", "{file}"]
-ext     = "R"
+[lang.r]
+run = "Rscript {file}"
+ext = "R"
 
-[engines.perl]
-kind    = "run"
-command = ["perl", "{file}"]
-ext     = "pl"
+[lang.perl]
+run = "perl {file}"
+ext = "pl"
 ```
 
 ```v2
@@ -2456,60 +2460,63 @@ print("perl ${version}")
 - `{file}` is replaced with the temporary file's path. That file lives in V2's private temp folder, so a script that looks for
   files next to itself sees that folder: use paths relative to the working directory, or pass
   them in as block args.
+- `ext` is the file's extension (default: the tag).
 - Block args arrive as environment variables named `V2_ARG_<name>` (lists and dicts as JSON).
   They are never pasted into the code.
 - Error output is shown live. A non-zero exit status raises `ExitError`, with the last part
   of the error output in `e.data.stderr`.
 - Processes the block starts in the background are stopped when the block finishes.
-- `run` engines can't `@export` or `@import` — they run and return output.
+- `run` languages can't `@export` or `@import` — they run and return output.
 
-### 13.2 `bridged` engines: full import/export
+### 13.2 `adapter`: full import/export
 
-A `bridged` engine is a small **adapter** program that speaks V2's engine protocol (VEP) — the
-same protocol the built-in Python and JavaScript engines use. A bridged engine supports
-`@export`, `@import`, block values and errors, plus whichever extras its adapter declares (module
-imports, handles, named arguments, calls back into V2); using an extra it doesn't declare is a
-clear error.
+An `adapter` is a small program that speaks V2's protocol (VEP) — the same protocol the built-in
+Python and JavaScript languages use. A language with an adapter supports `@export`, `@import`,
+block values and errors, plus whichever extras its adapter declares (module imports, handles,
+named arguments, calls back into V2); using an extra it doesn't declare is a clear error.
 
 ```toml
-[engines.rb]
-kind    = "bridged"
-command = ["ruby", "adapters/v2_adapter.rb"]   # relative to this v2.toml's folder
+[lang.rb]
+adapter = "ruby adapters/v2_adapter.rb"   # relative to this v2.toml's folder
 ```
 
-Relative paths in `command` are resolved against the folder of the `v2.toml` that declares them:
-the program when it contains a path separator, and a later element when it starts with `./` or
+Relative paths in the command are resolved against the folder of the `v2.toml` that declares them:
+the program when it contains a path separator, and a later word when it starts with `./` or
 `../` (or `.\`, `..\`), or when it names a file that exists there (`adapters/v2_adapter.rb`).
-Options (`-c`) and elements containing `{` are left alone. Custom blocks are scanned by counting
+Options (`-c`) and words containing `{` are left alone. Custom blocks are scanned by counting
 braces (4.2), so use the fence form when the code has unbalanced braces. The protocol is specified
 in [INTERNALS.md](https://github.com/SirOxygenFish/v2-language/blob/main/INTERNALS.md), with a checklist of messages an adapter must handle. V2's own Lua
-engine is such an adapter, in one file of Lua's standard library alone: `src/adapters/lua.lua` in
+language is such an adapter, in one file of Lua's standard library alone: `src/adapters/lua.lua` in
 V2's repository is a complete example to start from. To test an
 adapter, run a two-line `.v2` file that uses it, then the conformance kit, which checks it message by
 message against the protocol: `cargo run --example vep_check -- kit.json -- ruby adapters/v2_adapter.rb`
 in a clone of V2's repository (`examples/vep_check.rs` says what `kit.json` holds).
 
-### 13.3 Declaring an engine in the script
+### 13.3 Declaring a language in the script
 
-`define_engine` declares a custom engine from V2 code, so a single `.v2` file can bring its own
-languages without a `v2.toml`:
+A `lang` statement declares a custom language from V2 code, so a single `.v2` file can bring its
+own languages without a `v2.toml`:
 
 ```v2
-define_engine("r", kind: "run", command: ["Rscript", "{file}"], ext: "R")
-define_engine("rb", kind: "bridged", command: ["ruby", "adapters/v2_adapter.rb"])
+lang r { run: "Rscript {file}", ext: "R" }
+lang rb { adapter: "ruby adapters/v2_adapter.rb" }
 
 @r { cat("hello from R\n") }
 ```
 
-- It takes the keys of an `[engines.<tag>]` table, with the same rules. A mistake is a
-  `ValueError` (an unknown key is an `ArityError`).
-- The engine exists from the call on, so declare engines at the top of the file: a block that
-  uses the tag must be reached after the call.
-- Relative paths in `command` are relative to the `.v2` file that makes the call.
-- Each tag can be declared once per run (in `v2.toml` or with one call), and built-in tags can't
-  be declared: configure those in `v2.toml`. `V2_ENGINE_<TAG>` replaces the program as it does
-  for a `v2.toml` engine.
-- `v2 doctor` doesn't run your script, so it doesn't list these engines.
+- It takes the keys of a `[lang.<tag>]` table (`run` or `adapter`, `ext`, `startup_timeout`,
+  `call_timeout`), written as a dict's entries, with the same rules. The values are expressions,
+  evaluated when the statement runs: `lang r { run: [env("R_HOME") + "/bin/Rscript", "{file}"] }`.
+  An unknown key, or both `run` and `adapter`, or neither, is a `SyntaxError`; a bad value is a
+  `ValueError`.
+- The language exists from the statement on, so declare languages at the top of the file: a block
+  that uses the tag must be reached after it.
+- Relative paths in the command are relative to the `.v2` file that holds the statement.
+- Each tag can be declared once per run (in `v2.toml` or with one statement), and built-in tags
+  can't be declared: configure those in `v2.toml`. `V2_LANG_<TAG>` replaces the program as it does
+  for a `v2.toml` language.
+- `lang` starts this statement only as `lang NAME {`; anywhere else it is an ordinary name.
+- `v2 doctor` doesn't run your script, so it doesn't list these languages.
 
 ---
 
@@ -2525,60 +2532,65 @@ broken link, a folder or a pipe of that name is passed over, and the search goes
 `config file:` line shows which file was used). So is one that belongs to another user (not you
 or root, the file or a link to it), which anyone could put in `/tmp`: `v2 doctor` names it in its
 notes. Every key is optional, except that a custom
-engine needs `kind` and `command` (a `run` command, custom or built-in, must contain `{file}`;
-`ext` defaults to the tag; a `py`, `js` or `lua` command names the program and its options, without
-`{file}`, as V2 adds its own file). `command` is always an array of strings; a plain string is a
-configuration error (`[engines.ruby] command must be an array: write ["ruby", "{file}"]`).
-Relative paths are relative to the folder of the `v2.toml`, and a path that starts with `~` is
+language needs `run` or `adapter` ([chapter 13](#13-custom-languages)). A built-in language's
+`program` replaces the one V2 finds: a `run` language's (`ruby`, `java`, `cs`) is the whole
+command and must contain `{file}`; a `py`, `js` or `lua` program is the program and its options,
+without `{file}`, as V2 adds its own file. A command is a string split into words (`"…"` and
+`'…'` group) or an array of strings; `flags` is always an array. Relative paths are relative to the folder of the `v2.toml`, and a path that starts with `~` is
 in your home folder; nothing else is expanded (`$HOME`: the message says so). In `"…"` a
 backslash starts an escape (`"a\new"` holds a line break): write such a path in single quotes,
 `'a\new'`; a path that holds such a character says so.
 
 ```toml
-[engines.py]
-# command = ["/usr/bin/python3.12"]     # skips auto-detection
-startup_timeout = 30              # seconds to wait for the engine to start (default 30; 0 = no limit)
-call_timeout    = 0               # seconds per call; 0 = no limit (default). Applies to worker
-                                  # engines, run engines and compiled programs — not to in-process
+[lang.py]
+# program = "/usr/bin/python3.12"  # skips auto-detection
+startup_timeout = 30              # seconds to wait for its worker to start (default 30; 0 = no limit)
+call_timeout    = 0               # seconds per call; 0 = no limit (default). Applies to workers,
+                                  # run languages and compiled programs — not to in-process
                                   # compiled functions or extern calls, which can't be interrupted
 
-[engines.rust]
+[lang.rust]
 flags = ["-C", "opt-level=3"]
 
 [python]
 venv = ".venv"                    # use this virtual environment
 ```
 
-A call that runs past `call_timeout` raises `TimeoutError`. Only time spent in that engine
+A call that runs past `call_timeout` raises `TimeoutError`. Only time spent in that language
 counts: while it waits on a V2 function or another language it called, its clock stops. For a
-worker engine that stops the whole engine for the rest of the run, so later uses of it raise
-`LangCrashError`; stopping the engine also stops the processes it started (a multiprocessing
-pool). For a request that may hang, use the language's own timeout, which you can retry:
+language with a worker that stops the worker for the rest of the run, so later uses of the
+language raise `LangCrashError`; stopping the worker also stops the processes it started (a
+multiprocessing pool). For a request that may hang, use the language's own timeout, which you can retry:
 `urlopen(url, timeout=5)`, `fetch(url, { signal: AbortSignal.timeout(5000) })`.
 
-`V2_ENGINE_PY` wins over `[python] venv` (`v2 doctor` names a venv it leaves unused). Setting both
-`[python] venv` and `[engines.py] command` in `v2.toml` is a configuration error: keep one.
+`V2_LANG_PY` wins over `[python] venv` (`v2 doctor` names a venv it leaves unused). Setting both
+`[python] venv` and `[lang.py] program` in `v2.toml` is a configuration error: keep one.
 
 `venv` names a virtual environment, a folder with a `pyvenv.cfg` (as `python -m venv` and `uv venv`
-make); name another Python's program in `[engines.py] command` instead ([chapter 5](#5-engines)
+make); name another Python's program in `[lang.py] program` instead ([chapter 5](#5-languages)
 has conda's way). A venv whose python now runs another Python than the one it was made with
 (after an upgrade) can't find its packages, so V2 stops with what to do: make it again. So does
 a venv whose Python was moved or removed, naming that Python: put it back, or make the venv again.
 
-`@ts` blocks run on the js engine, so they are configured in `[engines.js]`: an `[engines.ts]`
-table, or `V2_ENGINE_TS`, is a configuration error. So is an unknown section or key, or a key that
-doesn't apply to that engine (such as `flags` in `[engines.py]`). A configuration error stops V2
+`@ts` blocks run on the js language, so they are configured in `[lang.js]`: an `[lang.ts]`
+table, or `V2_LANG_TS`, is a configuration error. So is an unknown section or key, or a key that
+doesn't apply to that language (such as `flags` in `[lang.py]`). A configuration error stops V2
 before anything runs, with exit code 2:
 
 ```text
-C:\proj\v2.toml: config error: unknown key [engines.py] comand (did you mean 'command'?)
+/home/me/proj/v2.toml: config error: unknown key [lang.py] progam (did you mean 'program'?)
 ```
 
 Settings are applied in this order, later ones winning: built-in defaults → the project's
-`v2.toml` → `V2_ENGINE_<TAG>` environment variables, which set one engine's program
-(`V2_ENGINE_PY=/usr/bin/python3.12`). `<TAG>` is the canonical tag in upper case
-(`V2_ENGINE_PY`, not `V2_ENGINE_PYTHON`); a variable naming an alias, or a tag
-that is neither built in nor declared (in `v2.toml` or with `define_engine`), is ignored.
+`v2.toml` → `V2_LANG_<TAG>` environment variables, which set one language's program
+(`V2_LANG_PY=/usr/bin/python3.12`). `<TAG>` is the canonical tag in upper case
+(`V2_LANG_PY`, not `V2_LANG_PYTHON`); a variable naming an alias, or a tag
+that is neither built in nor declared (in `v2.toml` or with a `lang` statement), is ignored.
+
+The old names are configuration errors that name the new ones: an `[engines.<tag>]`
+section (now `[lang.<tag>]`), a built-in language's `command` (now `program`), a custom one's
+`kind` and `command` (now `run` or `adapter`), and a `V2_ENGINE_<TAG>` variable with a value
+(now `V2_LANG_<TAG>`).
 
 V2 writes nothing into your project: temporary files go to a private folder in your system's
 temp directory, and caches live in `~/.v2/`.
@@ -2591,7 +2603,7 @@ temp directory, and caches live in `~/.v2/`.
 | ------------------------------ | -------------------------------------------------------------------- |
 | `v2 file.v2 [args...]`         | run a script                                                         |
 | `v2 check file.v2`             | parse and check the script and every file it `import`s, without running or writing anything; prints the errors, a name used but never declared (a typo) included, which a run reports only when it gets there (a file with a syntax error shows only that one: fix it and check again) |
-| `v2 doctor`                    | show every engine: found or not, command, version, and where the setting came from |
+| `v2 doctor`                    | show every language: found or not, command, version, and where the setting came from |
 | `v2 cache clean`               | delete V2's caches (compiled blocks, scripts' programs, Python's compiled adapter, toolchain probe results) |
 | `v2 build file.v2`             | compile the script and the V2 files it imports into one program ([15.1](#151-building-a-program)) |
 | `v2 --version`, `v2 --help`    | (`-h` is `--help` too)                                               |
@@ -2608,10 +2620,10 @@ that isn't there.
 | `0`       | success                                                                  |
 | `1`       | uncaught error, or a `SyntaxError`; `v2 check` found an error; a run in which Python or JavaScript printed an error V2 couldn't raise (from a timer, a thread, a Promise nobody waits for) |
 | `2`       | usage or configuration error                                             |
-| `3`       | a required engine is missing (uncaught `LangNotFoundError`)                 |
-| `130`     | interrupted (Ctrl+C or the process was told to stop); `finally` blocks don't run, engines are stopped at once (what their open files still buffer is lost, and `atexit` doesn't run), what was printed is still written. When v2's standard output is the terminal (not a pipe to a pager such as `less`, which looks after the terminal itself), the terminal gets its cursor back and the settings it had when v2 started (a block stopped there may have hidden the cursor or turned echo off). v2 then ends by that signal, as a program without a handler does, so a shell shows 128 + its number (130 for Ctrl+C, 143 for SIGTERM, 129 for SIGHUP) and stops a loop of `v2` runs |
+| `3`       | a required language is missing (uncaught `LangNotFoundError`)                 |
+| `130`     | interrupted (Ctrl+C or the process was told to stop); `finally` blocks don't run, languages are stopped at once (what their open files still buffer is lost, and `atexit` doesn't run), what was printed is still written. When v2's standard output is the terminal (not a pipe to a pager such as `less`, which looks after the terminal itself), the terminal gets its cursor back and the settings it had when v2 started (a block stopped there may have hidden the cursor or turned echo off). v2 then ends by that signal, as a program without a handler does, so a shell shows 128 + its number (130 for Ctrl+C, 143 for SIGTERM, 129 for SIGHUP) and stops a loop of `v2` runs |
 | `141`     | the output's reader (standard output or error) went away (`v2 x.v2 \| head`): the run stops quietly, like Ctrl+C but with nothing more to show |
-| `0` for `v2 doctor` | it ran, even when an engine isn't ready (`2` for a configuration error): to fail a CI step without Python, test its summary, `v2 doctor \| grep -q '^ready:.* py'` |
+| `0` for `v2 doctor` | it ran, even when a language isn't ready (`2` for a configuration error): to fail a CI step without Python, test its summary, `v2 doctor \| grep -q '^ready:.* py'` |
 | `101`     | internal error in V2 itself (a bug — please report it)                   |
 
 ### 15.1 Building a program
@@ -2634,12 +2646,12 @@ $ ./hello
 Hello from V2!
 ```
 
-It needs a C compiler: the one compiled blocks use (`cc`, else `gcc` or `clang`, or the command in
-`[engines.c]` in v2.toml, [11.1](#11-compiled-blocks)). The program runs on Linux, like V2.
+It needs a C compiler: the one compiled blocks use (`cc`, else `gcc` or `clang`, or the program in
+`[lang.c]` in v2.toml, [11.1](#11-compiled-blocks)). The program runs on Linux, like V2.
 
 A built program is plain V2. What needs another language's runtime can't be built: blocks of any
-engine, compiled ones included, `@import` and `@export`, `extern`, `define_engine` and
-`engine_available`. `v2 build` stops at the first, and says where:
+language, compiled ones included, `@import` and `@export`, `extern`, a `lang` statement and
+`has_lang`. `v2 build` stops at the first, and says where:
 
 ```text
 app.v2:4:1: v2 build can't build a @py block: run the script with v2 app.v2
@@ -2676,7 +2688,7 @@ files.
   a folder other users can write to, such as `/tmp`: keep projects under your user folder.
 - When V2 searches `PATH` for toolchains or `exec` programs it skips relative entries like `.`,
   so a project folder can't slip in its own fake `python` or `gcc`.
-- Processes started by `exec`, run-engine blocks and compiled programs (and everything they start)
+- Processes started by `exec`, run-language blocks and compiled programs (and everything they start)
   are stopped when the call or block finishes or times out; processes started from Python or
   JavaScript code are stopped when V2 exits. One that detaches itself (`start_new_session`,
   `detached: true`, a daemon) lives on. If V2 itself is killed with SIGKILL (`kill -9`, the
@@ -2688,7 +2700,7 @@ files.
   code does.
 - Compiled-block caches live in your user folder, not in the project, so a downloaded project
   cannot ship a pre-built library that V2 would load.
-- Engines inherit your environment variables and working directory.
+- Languages inherit your environment variables and working directory.
 - V2 never pastes V2 values into foreign source code; block args and call arguments are always
   passed as data.
 
@@ -2863,7 +2875,7 @@ print(serve(8181))                           // after /stop: stopped
 program     = { statement }                   (a statement ends at a line end or ";", 3.1)
 statement   = let | const | assign | if | while | for | "break" | "continue"
             | return | throw | try | func | import | engine_import | extern
-            | block | call
+            | lang | block | call
 call        = an expr whose last step is a call: f(), a.b(), x?.y()
               (parentheses may surround a call or a block; any other expression is not a
               statement, 3.1)
@@ -2887,6 +2899,9 @@ items       = item { "," item } [ "," ]           item = ( NAME | STRING ) [ "as
 selector    = "@" TAG [ "." NAME ] | NAME | package | "v2"
 package     = LANG "." segment { "." segment }     segment = NAME | STRING
 extern      = "extern" STRING [ "as" NAME ] "{" C-declarations "}"
+lang        = "lang" NAME "{" [ entry { "," entry } [ "," ] ] "}"     entry = NAME ":" expr
+              (NAME: run, adapter, ext, startup_timeout, call_timeout; run or adapter, not
+              both; "lang" starts it only as "lang" NAME "{", elsewhere it is a name)
 block       = "@" TAG [ NAME ] [ "(" [ block_arg { "," block_arg } [ "," ] ] ")" ]
               ( "{" raw "}" | fence raw fence )
 block_arg   = NAME [ ":" expr ]
@@ -2906,6 +2921,8 @@ lambda      = ( NAME | "(" params ")" ) "=>" ( body | expr )
 `continue` `try` `catch` `finally` `throw` `import` `as` `from` `extern` `true` `false` `null`
 
 Keywords may still be used after a `.` (`h.from`, `result.in`) and, quoted, in import lists.
+`lang` is no keyword: it starts a statement only as `lang NAME {` (13.3), and is a name anywhere
+else.
 
 ### Known limitations
 
@@ -2953,7 +2970,7 @@ Keywords may still be used after a `.` (`h.from`, `result.in`) and, quoted, in i
 - **Output from blocks is text:** bytes that aren't UTF-8 come out as U+FFFD, so write binary data
   to a file.
 - **Calls between languages nest at most 64 deep.**
-- **`v2 check` runs nothing:** engine tags, packages and the code inside blocks are checked when
+- **`v2 check` runs nothing:** language tags, packages and the code inside blocks are checked when
   the script runs.
 - **Ctrl+C and `exit(n)` stop at once:** `finally` blocks don't run, in any language. After
   `exit(n)` Python and Node.js run their exit handlers (`atexit`, `process.on("exit")`) and
@@ -2980,7 +2997,7 @@ or fish) after installing? Run the install command again in a new terminal of th
 it is your login shell (after `chsh`, log out and in first): it sets up the shell that `$SHELL`
 names.
 
-**`LangNotFoundError: engine 'py' (Python) not found`** (or `'js'`, Node.js). Install it with the
+**`LangNotFoundError: language 'py' (Python) not found`** (or `'js'`, Node.js). Install it with the
 command the message shows, open a new terminal, and run `v2 doctor`. For Node.js, the steps are
 in the next entry: distributions' own packages are often too old.
 
@@ -3008,8 +3025,8 @@ tee -a ~/.bashrc ~/.profile`, with the version you unpacked; zsh: `~/.zshenv`; f
 name it in a `v2.toml` next to your script (a section's name on a line of its own, its keys below):
 
 ```toml
-[engines.js]
-command = ["/opt/node-v22.21.0-linux-x64/bin/node"]
+[lang.js]
+program = "/opt/node-v22.21.0-linux-x64/bin/node"
 ```
 
 nvm, which the site also offers, sets up interactive shells only. `v2 doctor` shows which version
@@ -3049,7 +3066,7 @@ WSL distro) you may be root without `sudo`: leave it out; unpacking Node.js's `.
 **`v2` works in a terminal but not in cron or `ssh host v2 ...`.** Those may not read your shell's
 startup files: use the full path, `~/.v2/bin/v2`. A Python or Node.js that your startup files put
 on PATH isn't found there either: name it in a `v2.toml` as in the entry on Node.js above
-(`command = ["/opt/node/bin/node"]` on the line under `[engines.js]`), or with `V2_ENGINE_JS`.
+(`program = "/opt/node/bin/node"` on the line under `[lang.js]`), or with `V2_LANG_JS`.
 
 **`v2: Permission denied`, or the installer says a folder "doesn't let programs run".** That
 folder's file system is mounted `noexec`, as servers often have it: install into another folder
@@ -3080,14 +3097,14 @@ each section's name on a line of its own, its keys on the lines below it:
 [python]
 venv = ".venv"                              # a virtual environment, or else:
 
-[engines.py]
-command = ["/usr/bin/python3.12"]
+[lang.py]
+program = "/usr/bin/python3.12"
 ```
 
-(one of the two: a venv and a command for Python together are an error).
-The variable `V2_ENGINE_PY` (or `V2_ENGINE_JS`) set to a
-program's path does the same while it is set: `export V2_ENGINE_PY=/usr/bin/python3.12`
-(`unset V2_ENGINE_PY` ends it). A portable Python works the same way.
+(one of the two: a venv and a program for Python together are an error).
+The variable `V2_LANG_PY` (or `V2_LANG_JS`) set to a
+program's path does the same while it is set: `export V2_LANG_PY=/usr/bin/python3.12`
+(`unset V2_LANG_PY` ends it). A portable Python works the same way.
 
 V2 doesn't read `.python-version`, `.nvmrc` or `.tool-versions`. A version manager's shim on PATH
 (pyenv, asdf, fnm) picks the version for the folder you run `v2` from, not the script's folder:
@@ -3120,7 +3137,7 @@ write to, such as `/tmp`: keep projects under your user folder.
 
 **Is it fast?** Yes: faster than Python on most code, and near C on number code. A script
 without blocks (what `v2 build` can build, [15.1](#151-building-a-program): no block, `@import`,
-`extern` or engine builtin in it or the files it imports) runs as a compiled program from its
+`extern`, `lang` statement or `has_lang` in it or the files it imports) runs as a compiled program from its
 second run on. After a run that took more than about 50 ms, V2 builds it in the background with
 your system's C compiler (`cc`, `gcc` or `clang`), as `v2 build` would, and keeps the program in
 `~/.v2/cache/run`; from then on `v2 app.v2` starts that program instead, while the script and the
@@ -3167,17 +3184,17 @@ text. Uncaught, it goes back to V2 as it was.
 **What is `VEP/1` in `v2 --version`?** The version of the protocol V2 speaks with its Python and
 Node.js workers, and with the adapters of other languages (13.2).
 
-**Can I use another language, like Lua, R or the shell?** `@lua` is a full engine, like `@py`
+**Can I use another language, like Lua, R or the shell?** `@lua` is a full language, like `@py`
 ([Lua](#lua--lua)). `@ruby`, `@java` and `@cs` work when that language is installed: the block runs as a script, and what it
 prints is its value. Any other language, a shell included, is one line at the top of the script (or a table
 in `v2.toml`):
 
 ```
-define_engine("sh", kind: "run", command: ["bash", "{file}"])
+lang sh { run: "bash {file}" }
 let n = @sh { ls | wc -l }
 ```
 
 Its block args arrive as `V2_ARG_<name>` environment variables. To `@export` and `@import` with
-another language, it needs a small adapter program: [chapter 13](#13-custom-engines).
+another language, it needs a small adapter program: [chapter 13](#13-custom-languages).
 
 **Is there editor support?** Not yet: `.v2` files are plain text in any editor.

@@ -1,3 +1,3 @@
-UnknownLangError: unknown engine '@sh': V2 has no built-in shell blocks: run a program with exec(["git", "status"]), or declare the shell first: define_engine("sh", kind: "run", command: ["bash", "{file}"], ext: "sh")
-UnknownLangError: unknown engine '@cmd': V2 has no built-in shell blocks: run a program with exec(["git", "status"]), or declare the shell first: define_engine("cmd", kind: "run", command: ["cmd", "/d", "/q", "/c", "{file}"], ext: "bat")
-UnknownLangError: unknown engine '@powershell': V2 has no built-in shell blocks: run a program with exec(["git", "status"]), or declare the shell first: define_engine("powershell", kind: "run", command: ["pwsh", "-NoProfile", "-File", "{file}"], ext: "ps1")
+UnknownLangError: unknown language '@sh': V2 has no built-in shell blocks: run a program with exec(["git", "status"]), or declare the shell first: lang sh { run: "bash {file}", ext: "sh" }
+UnknownLangError: unknown language '@cmd': V2 has no built-in shell blocks: run a program with exec(["git", "status"]), or declare the shell first: lang cmd { run: "cmd /d /q /c {file}", ext: "bat" }
+UnknownLangError: unknown language '@powershell': V2 has no built-in shell blocks: run a program with exec(["git", "status"]), or declare the shell first: lang powershell { run: "pwsh -NoProfile -File {file}", ext: "ps1" }

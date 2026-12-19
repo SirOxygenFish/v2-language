@@ -10,7 +10,7 @@ true true
 inf -inf true
 null true null false [1, null] {"a": null}
 100000 100000 99999
-ConvertError: value too large to send to engine 'py' (67 MiB, limit 64 MiB)
+ConvertError: value too large to send to language 'py' (67 MiB, limit 64 MiB)
 still running
 handle handle func handle handle
 2

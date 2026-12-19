@@ -4,10 +4,10 @@ three
 x y[1,2] 8
 {"k":true} 1.5 null
 ExitError @nd block exited with status 3 3 null bad nd
-ImportError @nd blocks cannot @export or @import — 'nd' is a run engine
-ConvertError block arg 'x': a bytes can't be passed to a run engine
-ConvertError block arg 'x': a func can't be passed to a run engine
+ImportError @nd blocks cannot @export or @import — 'nd' is a run language
+ConvertError block arg 'x': a bytes can't be passed to a run language
+ConvertError block arg 'x': a func can't be passed to a run language
 ConvertError block arg 'x': NaN and infinity have no JSON form
 ConvertError block arg 'nul' contains a NUL character
-ImportError module imports need a bridged engine — 'nd' is a run engine
+ImportError module imports need a language with an adapter — 'nd' is a run language
 ["--","x y"]

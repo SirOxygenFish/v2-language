@@ -1,3 +1,2 @@
-[engines.fake]
-kind = "bridged"
-command = ["fake_adapter", "crash"]
+[lang.fake]
+adapter = ["fake_adapter", "crash"]

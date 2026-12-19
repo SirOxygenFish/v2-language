@@ -11,15 +11,15 @@ use crate::runtime::error::{did_you_mean, fail, Exec};
 
 type Resolution = Result<Rc<ResolvedEngine>, Rc<NotFound>>;
 
-/// The `define_engine` call that makes a shell's tag a run engine (DOCS 5): shells aren't built in.
+/// The `lang` statement that makes a shell's tag a run language (DOCS 5): shells aren't built in.
 pub(crate) fn shell_engine(tag: &str) -> Option<String> {
     let (command, ext) = match tag {
-        "sh" | "bash" | "zsh" | "shell" => (format!("[\"{}\", \"{{file}}\"]", if tag == "zsh" { "zsh" } else { "bash" }), "sh"),
-        "pwsh" | "powershell" | "ps1" => ("[\"pwsh\", \"-NoProfile\", \"-File\", \"{file}\"]".to_string(), "ps1"),
-        "cmd" | "bat" | "batch" => ("[\"cmd\", \"/d\", \"/q\", \"/c\", \"{file}\"]".to_string(), "bat"),
+        "sh" | "bash" | "zsh" | "shell" => (format!("{} {{file}}", if tag == "zsh" { "zsh" } else { "bash" }), "sh"),
+        "pwsh" | "powershell" | "ps1" => ("pwsh -NoProfile -File {file}".to_string(), "ps1"),
+        "cmd" | "bat" | "batch" => ("cmd /d /q /c {file}".to_string(), "bat"),
         _ => return None,
     };
-    Some(format!("define_engine(\"{tag}\", kind: \"run\", command: {command}, ext: \"{ext}\")"))
+    Some(format!("lang {tag} {{ run: \"{command}\", ext: \"{ext}\" }}"))
 }
 
 /// The engines of this run. Resolution is lazy and memoized per id, failures included (7.1).
@@ -35,7 +35,7 @@ pub struct Registry {
 impl Registry {
     pub fn new(cfg: Rc<Config>, prober: Box<dyn Prober>, lookup: Lookup, cache: ProbeCache) -> Registry {
         let mut specs: Vec<Rc<EngineSpec>> = builtins().into_iter().map(Rc::new).collect();
-        // Custom engines (17.2): every validated `[engines.<tag>]` table with a `kind`.
+        // Custom engines (17.2): every validated `[lang.<tag>]` table with `run` or `adapter`.
         specs.extend(cfg.custom_engines.iter().map(|(tag, c)| Rc::new(custom_spec(tag, c.clone()))));
         Registry { specs, cfg, lookup, prober, cache: RefCell::new(cache), resolved: RefCell::new(HashMap::new()) }
     }
@@ -135,7 +135,7 @@ impl Registry {
             }
             let set_by = c.program_from.as_ref().map(|v| format!("set by {v}, ")).unwrap_or_default();
             let declared = format!("{} {}", if in_toml { "in" } else { "at" }, c.origin);
-            let message = format!("'{}' not found{} ({set_by}engine declared {declared}){hint}", super::resolve::shown_program(program), if path_like { "" } else { " on PATH" });
+            let message = format!("'{}' not found{} ({set_by}language declared {declared}){hint}", super::resolve::shown_program(program), if path_like { "" } else { " on PATH" });
             // Doctor's missing row: `-` in the other columns, the message in its note (19.2).
             return Err(NotFound { status: Status::Missing, message, command: None, from: None, skipped: Vec::new() });
         };
@@ -158,8 +158,8 @@ impl Registry {
         e.argv.iter().cloned().chain(rest).collect()
     }
 
-    /// `define_engine` (17.2): a custom engine registered at run time. `Err` is the reason it
-    /// is refused, after `define_engine: `.
+    /// A `lang` statement (17.2): a custom engine registered at run time. `Err` is the reason it
+    /// is refused, after `lang: `.
     pub fn declare(&mut self, tag: &str, cfg: CustomCfg) -> Result<(), String> {
         if let Some(why) = self.taken(tag) {
             return Err(why);
@@ -168,13 +168,13 @@ impl Registry {
         Ok(())
     }
 
-    /// Why `define_engine` can't declare `tag` (17.2): a built-in tag or alias, or a tag already
-    /// declared. Checked before the other keys, so `define_engine("py")` says what is wrong.
+    /// Why a `lang` statement can't declare `tag` (17.2): a built-in tag or alias, or a tag
+    /// already declared. Checked before the other keys, so `lang py { … }` says what is wrong.
     pub fn taken(&self, tag: &str) -> Option<String> {
         let existing = self.canonical(tag)?;
         Some(match &existing.custom {
-            Some(c) => format!("engine '{tag}' is already declared ({})", c.origin),
-            None => format!("'{tag}' is a built-in engine — configure it in [engines.{}] in v2.toml", existing.session_of.as_deref().unwrap_or(&existing.id)),
+            Some(c) => format!("language '{tag}' is already declared ({})", c.origin),
+            None => format!("'{tag}' is a built-in language — configure it in [lang.{}] in v2.toml", existing.session_of.as_deref().unwrap_or(&existing.id)),
         })
     }
 
@@ -196,7 +196,7 @@ impl Registry {
         }
     }
 
-    /// `unknown engine '@pyhton' (did you mean '@py'?)`, or the list of known engines (7.3). A tag
+    /// `unknown language '@pyhton' (did you mean '@py'?)`, or the list of known languages (7.3). A tag
     /// of a later roadmap phase says so first, so `@rs` is not taken for a typo of `@ts`.
     pub fn unknown_message(&self, tag: &str) -> String {
         let ids: Vec<&str> = self.specs.iter().map(|s| &*s.id).collect();
@@ -207,22 +207,22 @@ impl Registry {
             _ => None,
         };
         if let Some((id, how)) = tool {
-            return format!("unknown engine '@{tag}' (did you mean '@{id}'? {how})");
+            return format!("unknown language '@{tag}' (did you mean '@{id}'? {how})");
         }
         // A shell isn't a built-in engine (7.2): V2 runs programs itself, and a shell is one
-        // define_engine away.
+        // `lang` statement away.
         if let Some(declare) = shell_engine(tag) {
-            return format!("unknown engine '@{tag}': V2 has no built-in shell blocks: run a program with exec([\"git\", \"status\"]), or declare the shell first: {declare}");
+            return format!("unknown language '@{tag}': V2 has no built-in shell blocks: run a program with exec([\"git\", \"status\"]), or declare the shell first: {declare}");
         }
         let names = self.specs.iter().flat_map(|s| std::iter::once(&s.id).chain(&s.aliases)).map(|n| &**n);
         match did_you_mean(tag, names).and_then(|n| self.canonical(n)) {
-            Some(spec) => format!("unknown engine '@{tag}' (did you mean '@{}'?)", spec.id),
+            Some(spec) => format!("unknown language '@{tag}' (did you mean '@{}'?)", spec.id),
             // A custom engine's tag (`@r`, DOCS 13): those come in a later version (7.3).
-            None => format!("unknown engine '@{tag}' — known engines: {}; declare it in [engines.{tag}] in v2.toml, or with define_engine", ids.join(", ")),
+            None => format!("unknown language '@{tag}' — known languages: {}; declare it in [lang.{tag}] in v2.toml, or with a lang statement", ids.join(", ")),
         }
     }
 
-    /// `engine_available(tag)`: false for an unknown tag, else whether resolution succeeds;
+    /// `has_lang(name)`: false for an unknown tag, else whether resolution succeeds;
     /// it may probe but never starts a session (7.3).
     pub fn engine_available(&self, tag: &str) -> bool {
         self.canonical(tag).cloned().is_some_and(|spec| self.resolve(&spec).is_ok())
@@ -272,16 +272,16 @@ mod tests {
     #[test]
     fn unknown_tag_messages() {
         let (reg, _) = registry(None);
-        assert_eq!(reg.unknown_message("pyhton"), "unknown engine '@pyhton' (did you mean '@py'?)");
-        assert_eq!(reg.unknown_message("javscript"), "unknown engine '@javscript' (did you mean '@js'?)");
-        assert_eq!(reg.unknown_message("PY"), "unknown engine '@PY' (did you mean '@py'?)");
+        assert_eq!(reg.unknown_message("pyhton"), "unknown language '@pyhton' (did you mean '@py'?)");
+        assert_eq!(reg.unknown_message("javscript"), "unknown language '@javscript' (did you mean '@js'?)");
+        assert_eq!(reg.unknown_message("PY"), "unknown language '@PY' (did you mean '@py'?)");
         let known = "py, js, ts, c, cpp, rust, zig, go, lua, ruby, java, cs";
-        assert_eq!(reg.unknown_message("perl"), format!("unknown engine '@perl' — known engines: {known}; declare it in [engines.perl] in v2.toml, or with define_engine"));
+        assert_eq!(reg.unknown_message("perl"), format!("unknown language '@perl' — known languages: {known}; declare it in [lang.perl] in v2.toml, or with a lang statement"));
         // A later tag one edit away from a known one is not a typo of it.
-        assert_eq!(reg.unknown_message("rubby"), "unknown engine '@rubby' (did you mean '@ruby'?)");
+        assert_eq!(reg.unknown_message("rubby"), "unknown language '@rubby' (did you mean '@ruby'?)");
         // A shell says how to declare one (DOCS 5).
-        assert_eq!(reg.unknown_message("sh"), "unknown engine '@sh': V2 has no built-in shell blocks: run a program with exec([\"git\", \"status\"]), or declare the shell first: define_engine(\"sh\", kind: \"run\", command: [\"bash\", \"{file}\"], ext: \"sh\")");
-        assert!(reg.unknown_message("cmd").ends_with("define_engine(\"cmd\", kind: \"run\", command: [\"cmd\", \"/d\", \"/q\", \"/c\", \"{file}\"], ext: \"bat\")"));
+        assert_eq!(reg.unknown_message("sh"), "unknown language '@sh': V2 has no built-in shell blocks: run a program with exec([\"git\", \"status\"]), or declare the shell first: lang sh { run: \"bash {file}\", ext: \"sh\" }");
+        assert!(reg.unknown_message("cmd").ends_with("lang cmd { run: \"cmd /d /q /c {file}\", ext: \"bat\" }"));
         let Err(crate::runtime::error::Flow::Error(e)) = reg.resolve_tag("nosuch") else { panic!("an error") };
         assert_eq!(&*e.kind, "UnknownLangError");
     }
@@ -293,7 +293,7 @@ mod tests {
         for _ in 0..3 {
             let Err(crate::runtime::error::Flow::Error(e)) = reg.resolve_tag("python") else { panic!("not found") };
             assert_eq!(&*e.kind, "LangNotFoundError");
-            assert!(e.message.starts_with("engine 'py' (Python) not found\ntried: python3, python"), "{}", e.message);
+            assert!(e.message.starts_with("language 'py' (Python) not found\ntried: python3, python"), "{}", e.message);
         }
         assert_eq!(reg.resolved.borrow().len(), 1);
         assert!(!reg.engine_available("nosuch"));
@@ -330,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn engine_available_never_errors() {
+    fn has_lang_never_errors() {
         let (reg, _) = registry(Some(OsString::new()));
         for tag in ["py", "js", "ts", "lua", "", "@py", "PY"] {
             assert!(!reg.engine_available(tag), "{tag}");

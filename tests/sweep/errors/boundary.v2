@@ -38,7 +38,7 @@ try {
 } catch e {
     print(e.type, e.message, e.data, e.lang)
 }
-print(engine_available("py"), engine_available("python"), engine_available("js"), engine_available("ts"), engine_available("nope"))
+print(has_lang("py"), has_lang("python"), has_lang("js"), has_lang("ts"), has_lang("nope"))
 func err(f) {
     try {
         return f()

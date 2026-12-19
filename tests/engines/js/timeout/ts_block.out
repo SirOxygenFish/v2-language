@@ -1,2 +1,2 @@
-TimeoutError | a @ts block in engine 'js' exceeded call_timeout (1 s); the engine was stopped | true
-LangCrashError | engine 'js' is not running (stopped earlier: exceeded call_timeout (1 s)); engines are not restarted
+TimeoutError | a @ts block in language 'js' exceeded call_timeout (1 s); the language was stopped | true
+LangCrashError | language 'js' is not running (stopped earlier: exceeded call_timeout (1 s)); languages are not restarted

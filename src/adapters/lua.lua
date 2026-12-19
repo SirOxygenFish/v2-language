@@ -1640,7 +1640,7 @@ HANDLERS.call = function(m)
   local unit, name = target.unit, target.name
   CALL_NAMES[#STACK] = type(name) == "string" and name or nil
   local u = UNITS[unit]
-  if not u then error(v2err("NameError", "unit " .. tostring(unit) .. " is not loaded in the Lua engine"), 0) end
+  if not u then error(v2err("NameError", "unit " .. tostring(unit) .. " is not loaded in the Lua worker"), 0) end
   local f
   if u.mod then f = mod_get(u.mod, name) else f = rawget(u.env, name) end
   if f == nil then error(v2err("NameError", "'" .. tostring(name) .. "' is not defined in its block anymore"), 0) end
@@ -1828,7 +1828,7 @@ os.exit = function(...)
   local code = ...
   local shown = select("#", ...) == 0 and "" or tostring(code)
   local n = (code == nil or code == true) and 0 or (code == false and 1) or math.tointeger(code) or 1
-  error({message = "os.exit(" .. shown .. ") can't end V2's Lua engine; raise an error instead, or end the program"
+  error({message = "os.exit(" .. shown .. ") can't end V2's Lua worker; raise an error instead, or end the program"
     .. " with V2's exit(" .. n .. ")", exit_code = n}, 2)
 end
 debug.debug = function() error(STDIN_MSG, 2) end

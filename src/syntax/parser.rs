@@ -865,9 +865,57 @@ impl<'a> Parser<'a> {
                 self.no_postfix_after_block()?;
                 StmtKind::Block(b)
             }
+            // `lang NAME { … }`; anywhere else `lang` is a name (4.1).
+            Tok::Ident(w) if &**w == "lang" && matches!(self.peek_at(1), Tok::Ident(_)) => self.lang_stmt()?,
             _ => self.expr_or_assign()?,
         };
         Ok(Stmt { kind, span: start.to(self.prev_span()) })
+    }
+
+    /// `lang NAME { key: value, … }` (4.1, 17.2): the entries are a dict's, their keys checked
+    /// here; the values are expressions, evaluated when the statement runs.
+    fn lang_stmt(&mut self) -> Result<StmtKind, Diag> {
+        use crate::engines::spec::CUSTOM_KEYS;
+        self.bump();
+        let name = self.expect_name("a language tag after `lang`")?;
+        let tag = name.text.clone();
+        if !matches!(self.peek(), Tok::LBrace(BraceKind::Dict)) {
+            let d = Diag::new(format!("expected {{ after lang {tag}, found {}", self.peek()), self.span());
+            return Err(d.hint(format!("lang {tag} {{ run: \"{tag} {{file}}\" }}")));
+        }
+        self.bump();
+        let mut entries: Vec<(Name, Expr)> = Vec::new();
+        for (key, value) in self.dict_entries()? {
+            let (key, span) = match key {
+                DictKey::Str(k, span) => (k, span),
+                DictKey::Computed(e) => return Err(Diag::new(format!("a lang entry's key is one of {}", CUSTOM_KEYS.join(", ")), e.span)),
+            };
+            if !CUSTOM_KEYS.contains(&&*key) {
+                let d = Diag::new(format!("unknown key '{key}' in lang {tag}"), span);
+                // define_engine's keys (before 11.6).
+                return Err(match &*key {
+                    "kind" | "command" => d.hint(format!("the command is the value of run: (a command with {{file}}) or adapter: (the command that starts an adapter), as in lang {tag} {{ run: \"{tag} {{file}}\" }}")),
+                    _ => match crate::runtime::error::did_you_mean(&key, CUSTOM_KEYS.iter().copied()) {
+                        Some(near) => d.hint(format!("did you mean '{near}'?")),
+                        None => d.hint(format!("lang takes {}", CUSTOM_KEYS.join(", "))),
+                    },
+                });
+            }
+            if entries.iter().any(|(k, _)| k.text == key) {
+                return Err(Diag::new(format!("'{key}' is given twice in lang {tag}"), span));
+            }
+            entries.push((Name::new(key, span), value));
+        }
+        let has = |k: &str| entries.iter().any(|(n, _)| &*n.text == k);
+        match (has("run"), has("adapter")) {
+            (true, true) => {
+                let at = entries.iter().find(|(n, _)| &*n.text == "adapter").map_or(name.span, |(n, _)| n.span);
+                Err(Diag::new(format!("lang {tag} takes run: or adapter:, not both"), at))
+            }
+            (false, false) => Err(Diag::new(format!("lang {tag} needs run: (a command with {{file}}) or adapter: (the command that starts an adapter)"), name.span)
+                .hint(format!("lang {tag} {{ run: \"{tag} {{file}}\" }}"))),
+            _ => Ok(StmtKind::Lang { name, entries }),
+        }
     }
 
     fn for_stmt(&mut self) -> Result<StmtKind, Diag> {
@@ -2543,6 +2591,57 @@ if x and x {
             assert_eq!((d.message.as_str(), d.hint.as_deref()), (message, Some(any)), "{src}");
         }
         assert_eq!(err("try { } catch (e { }"), "`(` is never closed");
+    }
+
+    #[test]
+    fn a_lang_statement_holds_its_keys_and_values() {
+        // 4.1, 17.2: `lang NAME { key: value, … }`, entries as a dict's: on one line or several,
+        // a trailing comma, values any expression.
+        let keys = |src: &str| match parse_str(src).unwrap().remove(0).kind {
+            StmtKind::Lang { name, entries } => (name.text.to_string(), entries.iter().map(|(k, e)| format!("{}={}", k.text, show(e))).collect::<Vec<_>>()),
+            other => panic!("not a lang statement: {other:?}"),
+        };
+        assert_eq!(keys("lang r { run: \"Rscript {file}\", ext: \"R\" }"), ("r".into(), vec!["run=\"Rscript {file}\"".into(), "ext=\"R\"".into()]));
+        assert_eq!(keys("lang rb {\n    adapter: [\"ruby\", dir + \"/a.rb\"],\n    call_timeout: 5,\n}"), ("rb".into(), vec!["adapter=[\"ruby\", (Add dir \"/a.rb\")]".into(), "call_timeout=5".into()]));
+        let nested = parse_str("if x {\n  lang sh { run: cmd }\n}").unwrap();
+        let StmtKind::If { arms, .. } = &nested[0].kind else { panic!("an if") };
+        assert!(matches!(arms[0].1.stmts[0].kind, StmtKind::Lang { .. }), "inside a body");
+    }
+
+    #[test]
+    fn lang_is_a_name_anywhere_else() {
+        // Only `lang NAME {` at a statement's start is the statement: `lang` stays a variable,
+        // a parameter and a field (tests/engines/js/syntax_in_module.v2, `e.lang`).
+        let src = "let lang = \"py\"\nlang = lang + \"3\"\nprint(lang)\nfunc f(lang) { return lang }\nlet d = {lang: 1}\nprint(d.lang, e.lang)\nlang(1)\nlang\n";
+        let prog = parse_str(src).unwrap();
+        assert!(prog.iter().all(|s| !matches!(s.kind, StmtKind::Lang { .. })), "{prog:?}");
+        assert_eq!(show(&expr_of("lang.x")), "lang.x");
+        assert_eq!(show(&expr_of("lang ?? x")), "(?? lang x)");
+    }
+
+    #[test]
+    fn a_lang_statement_s_keys_are_checked() {
+        // 17.2: run or adapter (one of them), ext, startup_timeout, call_timeout; each once.
+        for (src, message, hint) in [
+            ("lang r { comand: \"x\" }", "unknown key 'comand' in lang r", Some("lang takes run, adapter, ext, startup_timeout, call_timeout")),
+            ("lang r { rnu: \"x {file}\" }", "unknown key 'rnu' in lang r", Some("did you mean 'run'?")),
+            // define_engine's keys (before 11.6).
+            ("lang r { kind: \"run\", command: [\"Rscript\", \"{file}\"] }", "unknown key 'kind' in lang r", Some("the command is the value of run: (a command with {file}) or adapter: (the command that starts an adapter), as in lang r { run: \"r {file}\" }")),
+            ("lang r { command: \"Rscript {file}\" }", "unknown key 'command' in lang r", Some("the command is the value of run: (a command with {file}) or adapter: (the command that starts an adapter), as in lang r { run: \"r {file}\" }")),
+            ("lang r { run: \"a {file}\", adapter: \"b\" }", "lang r takes run: or adapter:, not both", None),
+            ("lang r { ext: \"R\" }", "lang r needs run: (a command with {file}) or adapter: (the command that starts an adapter)", Some("lang r { run: \"r {file}\" }")),
+            ("lang r {}", "lang r needs run: (a command with {file}) or adapter: (the command that starts an adapter)", Some("lang r { run: \"r {file}\" }")),
+            ("lang r { run: \"a {file}\", run: \"b {file}\" }", "'run' is given twice in lang r", None),
+            ("lang r { [k]: \"a {file}\" }", "a lang entry's key is one of run, adapter, ext, startup_timeout, call_timeout", None),
+            ("lang r run: \"a\"", "expected { after lang r, found name `run`", Some("lang r { run: \"r {file}\" }")),
+        ] {
+            let d = diag(src);
+            assert_eq!((d.message.as_str(), d.hint.as_deref()), (message, hint), "{src}");
+        }
+        // A key's mistake points at the key.
+        let d = diag("lang r {\n  run: \"a {file}\",\n  ext: \"R\",\n  adapter: \"b\"\n}");
+        assert_eq!((d.span.line, d.span.col), (4, 3));
+        assert_eq!(err("lang r { run: \"x {file}\" ext: \"R\" }"), "expected `,` or `}`, found name `ext`");
     }
 
     #[test]

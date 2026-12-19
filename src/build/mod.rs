@@ -699,7 +699,7 @@ impl Interp {
         // The toolchain the folder picked is judged as a candidate is: its target and version.
         if lang == Lang::Rust && program != engine.argv {
             if let Err(why) = self.registry.check_program(tag, &program) {
-                let msg = format!("engine 'rust' (Rust) can't build here: rustup picks {} in this folder, which is not usable: {why}", Path::new(&program[0]).display());
+                let msg = format!("language 'rust' (Rust) can't build here: rustup picks {} in this folder, which is not usable: {why}", Path::new(&program[0]).display());
                 return Err(self.raise(raise_new("LangNotFoundError", msg), at));
             }
         }

@@ -59,7 +59,7 @@ fn arg_vars(args: &[(Rc<str>, Value, Span)]) -> Result<Vec<(OsString, OsString)>
             return Err((error("ValueError", format!("block arg '{name}' can't be used as an environment variable name")), *span));
         }
         if let Some(kind) = unsendable(value) {
-            return Err((error("ConvertError", format!("block arg '{name}': a {kind} can't be passed to a run engine")), *span));
+            return Err((error("ConvertError", format!("block arg '{name}': a {kind} can't be passed to a run language")), *span));
         }
         if non_finite(value) {
             return Err((error("ConvertError", format!("block arg '{name}': NaN and infinity have no JSON form")), *span));

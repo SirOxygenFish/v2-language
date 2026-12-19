@@ -1,2 +1,2 @@
-ImportError 6 module imports need a bridged engine — 'c' is compiled
-ImportError module imports need a bridged engine — 'rust' is compiled
+ImportError 6 module imports need a language with an adapter — 'c' is compiled
+ImportError module imports need a language with an adapter — 'rust' is compiled

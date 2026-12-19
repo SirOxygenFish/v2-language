@@ -108,19 +108,7 @@ pub static BUILTINS: &[BuiltinDef] = &[
         f: assert,
     },
     BuiltinDef { name: "to_data", params: &[ParamSpec::req("h")], f: to_data },
-    BuiltinDef { name: "engine_available", params: &[ParamSpec::req("tag")], f: engine_available },
-    BuiltinDef {
-        name: "define_engine",
-        params: &[
-            ParamSpec::req("tag"),
-            ParamSpec::opt("kind", || Value::Null),
-            ParamSpec::opt("command", || Value::Null),
-            ParamSpec::opt("ext", || Value::Null),
-            ParamSpec::opt("startup_timeout", || Value::Null),
-            ParamSpec::opt("call_timeout", || Value::Null),
-        ],
-        f: define_engine,
-    },
+    BuiltinDef { name: "has_lang", params: &[ParamSpec::req("name")], f: has_lang },
 ];
 
 /// What the program printed and stdout hasn't taken yet. Outside `Out`, so the interrupt path
@@ -440,14 +428,14 @@ fn to_data(it: &mut Interp, mut args: Vec<Value>, at: Span) -> Exec<Value> {
     }
 }
 
-/// `engine_available(tag)`: false for an unknown tag, else whether the engine resolves; it may
+/// `has_lang(name)`: false for an unknown tag, else whether the language resolves; it may
 /// probe (cached) but never starts a session (7.3).
-fn engine_available(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
-    let tag = str_arg(&args[0], "engine_available", "tag")?;
+fn has_lang(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
+    let tag = str_arg(&args[0], "has_lang", "name")?;
     Ok(Value::Bool(it.registry.engine_available(&tag)))
 }
 
-/// A `define_engine` argument as the TOML value a `v2.toml` would hold, for 17.1's validator;
+/// A `lang` statement's value as the TOML value a `v2.toml` would hold, for 17.1's validator;
 /// `None` for a value no table can hold.
 fn toml_of(v: &Value) -> Option<toml::Value> {
     Some(match v {
@@ -460,21 +448,18 @@ fn toml_of(v: &Value) -> Option<toml::Value> {
     })
 }
 
-/// `define_engine(tag, kind:, command:, …)` (DOCS 13.3, INTERNALS 17.2): a custom engine declared
-/// from a script, through `v2.toml`'s validator, with the calling file's folder as `base_dir`.
-fn define_engine(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
-    let tag = str_arg(&args[0], "define_engine", "tag")?.to_string();
+/// `lang NAME { key: value, … }` (DOCS 13.3, INTERNALS 17.2): a custom language declared when
+/// the statement runs, its keys and values (the parser checked the keys) through `v2.toml`'s
+/// validator, with the statement's file's folder as `base_dir`.
+pub(crate) fn declare_lang(it: &mut Interp, tag: &str, entries: Vec<(&str, Value)>, at: Span) -> Exec<Value> {
     fn refuse<T>(m: String) -> Exec<T> {
-        value_error(format!("define_engine: {m}"))
+        value_error(format!("lang: {m}"))
     }
-    if let Some(why) = it.registry.taken(&tag) {
+    if let Some(why) = it.registry.taken(tag) {
         return refuse(why);
     }
     let mut table = toml::Table::new();
-    for (key, v) in ["kind", "command", "ext", "startup_timeout", "call_timeout"].iter().zip(&args[1..]) {
-        if matches!(v, Value::Null) {
-            continue;
-        }
+    for (key, v) in &entries {
         let Some(t) = toml_of(v) else {
             return refuse(format!("'{key}' can't be {}", v.a_type_name()));
         };
@@ -483,14 +468,15 @@ fn define_engine(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
     let file = it.sm.file(at.file);
     let origin = format!("{}:{}", file.display, at.line);
     let base = file.path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-    let mut cfg = crate::engines::spec::validate(&tag, &table, origin).or_else(refuse)?;
-    cfg.command = crate::config::rewrite_command(&base, cfg.command).or_else(refuse)?;
-    // A V2_ENGINE_<TAG> read at startup replaces the program now (17.2, 18.4).
-    if let Some((program, var)) = it.registry.config().unclaimed.get(&tag).cloned() {
+    let key = if table.contains_key("run") { "run" } else { "adapter" };
+    let mut cfg = crate::engines::spec::validate(tag, &table, origin).or_else(refuse)?;
+    cfg.command = crate::config::rewrite_command(&base, key, cfg.command).or_else(refuse)?;
+    // A V2_LANG_<TAG> read at startup replaces the program now (17.2, 18.4).
+    if let Some((program, var)) = it.registry.config().unclaimed.get(tag).cloned() {
         cfg.command[0] = program;
         cfg.program_from = Some(var);
     }
-    it.registry.declare(&tag, cfg).or_else(refuse)?;
+    it.registry.declare(tag, cfg).or_else(refuse)?;
     Ok(Value::Null)
 }
 

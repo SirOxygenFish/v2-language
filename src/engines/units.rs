@@ -308,7 +308,7 @@ impl Interp {
             return None;
         }
         let span = b.directives.exports.as_ref().and_then(|e| e.at).or_else(|| b.directives.imports.first().map(|i| self.selector_span(&i.selector))).unwrap_or(b.tag.span);
-        Some(self.raise(error("ImportError", format!("@{tag} blocks cannot @export or @import — '{tag}' is a run engine")), span))
+        Some(self.raise(error("ImportError", format!("@{tag} blocks cannot @export or @import — '{tag}' is a run language")), span))
     }
 
     /// A compiled engine's tag (ch. 15): its blocks have no session and no line.
@@ -408,7 +408,7 @@ impl Interp {
                 "rust" => "rust",
                 "zig" => "zig",
                 "go" => "go",
-                other => unreachable!("no compiled engine '{other}' in this version"),
+                other => unreachable!("no compiled language '{other}' in this version"),
             };
             let _ = need;
             return self.run_compiled(b, tag, want_value);
@@ -524,7 +524,7 @@ impl Interp {
         // A run engine has no session: a block of one runs a program (17.3), and nothing can be
         // imported from it.
         if e.spec.kind == crate::engines::spec::EngineKind::Run {
-            return Err(self.raise(error("ImportError", format!("@{key} blocks cannot @export or @import — '{key}' is a run engine")), at));
+            return Err(self.raise(error("ImportError", format!("@{key} blocks cannot @export or @import — '{key}' is a run language")), at));
         }
         let s = match self.sessions.iter().position(|s| s.key == key) {
             Some(s) => s,
@@ -540,7 +540,7 @@ impl Interp {
                 let (argv, env) = if engine.spec.is_bridged_custom() {
                     (self.registry.run_command(&engine), Vec::new())
                 } else {
-                    let (file, text) = crate::adapters::for_session(&key).expect("a built-in bridged engine");
+                    let (file, text) = crate::adapters::for_session(&key).expect("a built-in language with an adapter");
                     let mut adapter = match crate::adapters::materialize(file, text) {
                         Ok(path) => path,
                         Err(msg) => return Err(self.raise(error("IOError", msg), at)),
@@ -580,11 +580,11 @@ impl Interp {
         self.session_for(&engine, at)
     }
 
-    /// `[engines.<key>] startup_timeout` (default 30 s) and `call_timeout` (default none); 0 is
+    /// `[lang.<key>] startup_timeout` (default 30 s) and `call_timeout` (default none); 0 is
     /// none (18.2).
     fn timeouts(&self, key: &str) -> Timeouts {
         let limit = |secs: f64| Duration::try_from_secs_f64(secs).ok().filter(|d| !d.is_zero());
-        // A custom engine's timeouts live in its spec (17.1): a define_engine one has no table.
+        // A custom engine's timeouts live in its spec (17.1): a `lang` statement's has no table.
         if let Some(c) = self.registry.canonical(key).and_then(|spec| spec.custom.clone()) {
             return Timeouts { startup: limit(c.startup_timeout.unwrap_or(STARTUP_DEFAULT)), call: c.call_timeout.and_then(limit) };
         }

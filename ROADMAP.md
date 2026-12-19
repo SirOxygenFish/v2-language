@@ -8,8 +8,8 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 11, the syntax refresh: 11.1 (short functions), 11.2 (optional parentheses, `catch e`), 11.3 (`${…}` without `f`), 11.4 (builtin names) and 11.5 (error type names) done 2026-12-19 |
-| **Next task** | 11.6: "engine" becomes "language" (`lang NAME { … }`, `has_lang`, `[lang.NAME]`, `V2_LANG_<TAG>`) |
+| **Current phase** | Phase 11, the syntax refresh: 11.1 (short functions), 11.2 (optional parentheses, `catch e`), 11.3 (`${…}` without `f`), 11.4 (builtin names), 11.5 (error type names) and 11.6 ("language", `lang NAME { … }`) done 2026-12-19 |
+| **Next task** | 11.7: `build:` for compiled custom languages (its design first) |
 | **Released** | v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
 | **Last update** | 2026-12-19 |
 
@@ -27,8 +27,8 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 - **How other languages get in:**
   - `@py`, `@js`, `@ts` and `@lua` blocks run in worker processes over VEP/1 (ch. 8, 9);
   - `@c`, `@cpp`, `@rust`, `@zig` and `@go` blocks are compiled and loaded into the process (ch. 15);
-  - `@ruby`, `@java` and `@cs` are run engines (17);
-  - custom engines, `run` and `bridged` (17);
+  - `@ruby`, `@java` and `@cs` are run languages (17);
+  - custom languages, `run` and `adapter` (17);
   - `extern` for native libraries (16);
   - `@export`/`@import`, handles and callbacks across all of them (11, 13).
 - **Linux on x86-64 only** (since 2026-12-07; the code since 10.3 and 10.7). v0.1.0-alpha.2 was
@@ -154,9 +154,9 @@ rewritten ones, and explains each difference.
 - [x] **11.4** Builtin names: `from_json`, `to_json`, `to_data` and `env`.
 - [x] **11.5** Error type names: `UnknownLangError`, `LangNotFoundError`, `LangCrashError`,
       `TimeoutError`, `ExitError`, `ConvertError` and `LibraryError`.
-- [ ] **11.6** "engine" becomes "language": `lang NAME { run: …, adapter: … }` replaces
-      `define_engine`, `has_lang` replaces `engine_available`, `[lang.NAME]` in `v2.toml`,
-      `V2_LANG_<TAG>`.
+- [x] **11.6** "engine" becomes "language": `lang NAME { run: …, adapter: … }` replaces
+      `define_engine`, `has_lang` replaces `engine_available`, `[lang.NAME]` in `v2.toml`
+      (`program` for a built-in), `V2_LANG_<TAG>`; a command may be a string split into words.
 - [ ] **11.7** `build:` for compiled custom languages.
 - [ ] **11.8** One `import` in V2 code for files, blocks and packages, only if I say yes.
 

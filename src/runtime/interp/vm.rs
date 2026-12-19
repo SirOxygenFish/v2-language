@@ -2632,7 +2632,7 @@ impl Interp {
                         (p[0].clone(), p[1].clone())
                     }
                     _ => {
-                        let msg = format!("engine '{}' sent a mapping item that is not a pair", h.tag);
+                        let msg = format!("language '{}' sent a mapping item that is not a pair", h.tag);
                         drop(item);
                         return self.fail_at("ProtocolError", msg, at);
                     }

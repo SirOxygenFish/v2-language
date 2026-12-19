@@ -501,6 +501,7 @@ fn stmt_imports(s: &Stmt, out: &mut Vec<(Rc<str>, Span)>) {
         StmtKind::Import { path, .. } => out.push((path.clone(), s.span)),
         StmtKind::Let(_, e) => e.iter().for_each(|e| expr_imports(e, out)),
         StmtKind::Const(_, e) | StmtKind::Expr(e) | StmtKind::Throw(e) => expr_imports(e, out),
+        StmtKind::Lang { entries, .. } => entries.iter().for_each(|(_, e)| expr_imports(e, out)),
         StmtKind::Return(e) => e.iter().for_each(|e| expr_imports(e, out)),
         StmtKind::Assign { target, value, .. } => {
             match target {

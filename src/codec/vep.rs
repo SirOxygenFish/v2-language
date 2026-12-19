@@ -102,7 +102,7 @@ impl Encoder<'_, '_> {
                 "convert it with to_data(h) first".to_string()
             }
         });
-        self.fail(format!("this handle belongs to engine '{}' and can't be passed to '{}' — {how}", h.tag, self.wire.tag))
+        self.fail(format!("this handle belongs to language '{}' and can't be passed to '{}' — {how}", h.tag, self.wire.tag))
     }
 
     fn enter(&mut self, addr: usize, kind: &str) -> Exec<()> {
@@ -185,7 +185,7 @@ impl Encoder<'_, '_> {
     /// A `Func` or another session's callable handle, registered in the callable table (11.8).
     fn callable(&mut self, v: &Value, name: &str) -> Exec<Json> {
         if !self.wire.caps.reverse {
-            return self.fail(format!("engine '{}' can't receive V2 functions (no 'reverse' capability)", self.wire.tag));
+            return self.fail(format!("language '{}' can't receive V2 functions (no 'reverse' capability)", self.wire.tag));
         }
         let id = self.wire.callables.register(v);
         self.added.push(id);
@@ -607,10 +607,10 @@ mod tests {
         assert_eq!(fx.wire(ALL).encode(&h, "args[0]").unwrap().to_string(), r#"{"$v2":"h","id":9}"#);
         let e = fx.wire(ALL).encode(&args, "args").err().map(err_text).unwrap();
         // A Date, which to_data can't convert: the block that can (11.5).
-        assert_eq!(e, "ConvertError: this handle belongs to engine 'js' and can't be passed to 'py' — a Date isn't data: make plain data of it in a block, as in @js(h) { h.toISOString() } (at args[0][\"when\"])");
+        assert_eq!(e, "ConvertError: this handle belongs to language 'js' and can't be passed to 'py' — a Date isn't data: make plain data of it in a block, as in @js(h) { h.toISOString() } (at args[0][\"when\"])");
         let obj = Value::Handle(Rc::new(HandleRef::new(1, "js".into(), 5, "Object".into(), fx.releases.clone())));
         let e = fx.wire(ALL).encode(&obj, "args[0]").err().map(err_text).unwrap();
-        assert_eq!(e, "ConvertError: this handle belongs to engine 'js' and can't be passed to 'py' — convert it with to_data(h) first (at args[0])");
+        assert_eq!(e, "ConvertError: this handle belongs to language 'js' and can't be passed to 'py' — convert it with to_data(h) first (at args[0])");
         // Decoding: one HandleRef per tag; without the handles cap a tag is fatal.
         let tag: Json = serde_json::from_str(r#"{"$v2":"h","id":4,"type":"datetime.date"}"#).unwrap();
         let v = fx.wire(ALL).decode(&tag).unwrap();
@@ -651,7 +651,7 @@ mod tests {
         assert_eq!(fx.callables.count(1), 2);
         let no_reverse = Caps { reverse: false, ..ALL };
         let e = fx.wire(no_reverse).encode(&print, "args[0]").err().map(err_text).unwrap();
-        assert_eq!(e, "ConvertError: engine 'py' can't receive V2 functions (no 'reverse' capability) (at args[0])");
+        assert_eq!(e, "ConvertError: language 'py' can't receive V2 functions (no 'reverse' capability) (at args[0])");
     }
 
     #[test]

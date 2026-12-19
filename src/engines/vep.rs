@@ -101,12 +101,12 @@ pub fn kind_to_wire(kind: &str) -> &str {
     if kind == "ConvertError" { WIRE_CONVERT } else { kind }
 }
 
-/// `ConvertError: value too large to send to engine 'py' (70 MiB, limit 64 MiB)` (9.1).
+/// `ConvertError: value too large to send to language 'py' (70 MiB, limit 64 MiB)` (9.1).
 pub fn too_big_message(tag: &str, size: usize) -> String {
-    format!("value too large to send to engine '{tag}' ({} MiB, limit 64 MiB)", size.div_ceil(1 << 20))
+    format!("value too large to send to language '{tag}' ({} MiB, limit 64 MiB)", size.div_ceil(1 << 20))
 }
 
-/// `engine 'py' broke the protocol: <what> (got: <first 80 bytes, escaped>)` (9.11).
+/// `language 'py' broke the protocol: <what> (got: <first 80 bytes, escaped>)` (9.11).
 pub fn protocol_error(tag: &str, what: &str, got: &[u8]) -> String {
     let head = &got[..got.len().min(80)];
     let mut shown = String::new();
@@ -123,7 +123,7 @@ pub fn protocol_error(tag: &str, what: &str, got: &[u8]) -> String {
     if got.len() > 80 {
         shown.push('…');
     }
-    format!("engine '{tag}' broke the protocol: {what} (got: {shown})")
+    format!("language '{tag}' broke the protocol: {what} (got: {shown})")
 }
 
 /// The capabilities a worker announced in `hello` (9.3, 17.5).
@@ -441,7 +441,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(sink.is_empty(), "nothing is sent");
-        assert_eq!(too_big_message("py", 70 << 20), "value too large to send to engine 'py' (70 MiB, limit 64 MiB)");
+        assert_eq!(too_big_message("py", 70 << 20), "value too large to send to language 'py' (70 MiB, limit 64 MiB)");
         write_frame(&mut sink, &bye()).unwrap();
         assert_eq!(sink, b"{\"t\":\"bye\"}\n");
     }
@@ -519,7 +519,7 @@ mod tests {
     fn protocol_error_text() {
         assert_eq!(
             protocol_error("py", "an unknown frame type 'x'", b"{\"t\":\"x\"}\r\n\x01"),
-            "engine 'py' broke the protocol: an unknown frame type 'x' (got: {\"t\":\"x\"}\\r\\n\\u{1})"
+            "language 'py' broke the protocol: an unknown frame type 'x' (got: {\"t\":\"x\"}\\r\\n\\u{1})"
         );
         let long = protocol_error("js", "w", &[b'a'; 200]);
         assert!(long.ends_with(&format!("(got: {}…)", "a".repeat(80))), "{long}");
@@ -549,6 +549,6 @@ mod tests {
         let mut sink = Vec::new();
         write_frame(&mut sink, &json!({"t": "ret", "id": 1, "value": "z".repeat(MAX_FRAME - overhead)})).expect("exactly the limit is sent");
         assert_eq!(sink.len(), MAX_FRAME + 1);
-        assert_eq!(too_big_message("py", MAX_FRAME + 1), "value too large to send to engine 'py' (65 MiB, limit 64 MiB)");
+        assert_eq!(too_big_message("py", MAX_FRAME + 1), "value too large to send to language 'py' (65 MiB, limit 64 MiB)");
     }
 }

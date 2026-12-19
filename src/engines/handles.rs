@@ -273,7 +273,7 @@ impl Interp {
         let what = format!("len() of {}", h.text());
         match self.handle_op(h, "len", Map::new(), &what, at)? {
             Value::Int(n) => Ok(n),
-            other => fail("ProtocolError", format!("engine '{}' answered len() with {}", h.tag, other.type_name())),
+            other => fail("ProtocolError", format!("language '{}' answered len() with {}", h.tag, other.type_name())),
         }
     }
 
@@ -285,7 +285,7 @@ impl Interp {
         let what = format!("str() of {}", h.text());
         match self.handle_op(h, "str", Map::new(), &what, at)? {
             Value::Str(s) => Ok(s.to_string()),
-            other => fail("ProtocolError", format!("engine '{}' answered str() with {}", h.tag, other.type_name())),
+            other => fail("ProtocolError", format!("language '{}' answered str() with {}", h.tag, other.type_name())),
         }
     }
 
@@ -376,7 +376,7 @@ impl Interp {
         };
         match parts {
             (Some(Value::Handle(it)), Some(Value::Bool(mapping))) => Ok((it, mapping)),
-            _ => fail("ProtocolError", format!("engine '{}' answered iter without an iterator handle", h.tag)).map_err(|f| self.raise(f, at)),
+            _ => fail("ProtocolError", format!("language '{}' answered iter without an iterator handle", h.tag)).map_err(|f| self.raise(f, at)),
         }
     }
 
@@ -393,7 +393,7 @@ impl Interp {
         };
         match parts {
             (Some(Value::List(items)), Some(Value::Bool(done))) => Ok((items.borrow().clone(), done)),
-            _ => fail("ProtocolError", format!("engine '{}' answered next without items", it.tag)).map_err(|f| self.raise(f, at)),
+            _ => fail("ProtocolError", format!("language '{}' answered next without items", it.tag)).map_err(|f| self.raise(f, at)),
         }
     }
 }

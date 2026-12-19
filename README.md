@@ -66,7 +66,7 @@ v2 --version
 v2 doctor
 ```
 
-`v2 doctor` shows every engine (Python, Node.js, Lua, the compilers and the rest): found or not,
+`v2 doctor` shows every language (Python, Node.js, Lua, the compilers and the rest): found or not,
 its version and where it came from, with the command or the link that installs what is missing
 (for Node.js it is a link, as distributions' own packages are often too old:
 [DOCS, Troubleshooting](DOCS.md#troubleshooting) has the steps). Its last lines sum it up, for
@@ -262,11 +262,11 @@ folder upward, as Node does). The name you `pip install` isn't always the one yo
 - **conda (Anaconda, Miniconda):** run `v2` where the environment is activated
   (`conda activate sales`): V2 finds its `python` first on `PATH`, as for an activated virtual
   environment. Or name that Python in `v2.toml`, without `venv`, which is for virtual
-  environments only: `[engines.py]` and
-  `command = ["/home/you/miniconda3/envs/sales/bin/python"]`. Activated is the safer way: some
+  environments only: `[lang.py]` and
+  `program = "/home/you/miniconda3/envs/sales/bin/python"`. Activated is the safer way: some
   conda packages rely on what activation sets up. A `conda run` command needs
   `--no-capture-output` after `run`, as V2 talks to Python over its input and output:
-  `command = ["conda", "run", "--no-capture-output", "-n", "sales", "python"]`.
+  `program = "conda run --no-capture-output -n sales python"`.
 
 Python and Node.js start when the script first needs them, and then every package a file imports
 from that language loads, in order: at the first call of an imported name (for

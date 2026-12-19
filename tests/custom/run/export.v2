@@ -1,6 +1,6 @@
 // requires: js
 // exit: 1
-// stderr: export.v2:20:5: ImportError: @nd blocks cannot @export or @import — 'nd' is a run engine
+// stderr: export.v2:20:5: ImportError: @nd blocks cannot @export or @import — 'nd' is a run language
 // A run engine's definition block fails where it stands (12.1 step 3), stays failed, and leaves
 // other blocks alone; at the top of a file it doesn't wait for a language that never starts (12.7).
 func g() {

@@ -1,7 +1,7 @@
-// engine_available(tag): false for an unknown tag (perl is no engine unless declared), never an error (INTERNALS 7.3).
-print(engine_available("perl"), engine_available("PY"), engine_available(""), engine_available("cobol"))
+// has_lang(name): false for an unknown tag (perl is no language unless declared), never an error (INTERNALS 7.3).
+print(has_lang("perl"), has_lang("PY"), has_lang(""), has_lang("cobol"))
 try {
-    engine_available(1)
+    has_lang(1)
 } catch e {
     print(e.type + ": " + e.message)
 }

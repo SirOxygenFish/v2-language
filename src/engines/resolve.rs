@@ -202,7 +202,7 @@ fn judge(spec: &EngineSpec, outcome: &ProbeOutcome, limit: Option<Duration>) -> 
             }
             let Some((args, pattern)) = &spec.probe else { return Judged::Skipped("no version probe".into()) };
             let Some(version) = pattern.find(output) else {
-                // `V2_ENGINE_JS` naming Python: what it printed says so, and whose version it isn't.
+                // `V2_LANG_JS` naming Python: what it printed says so, and whose version it isn't.
                 let said = output.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| format!(" (it printed: {})", clip_middle(l, 80)));
                 let program = if &*spec.id == "js" { "Node.js" } else { &*spec.language };
                 return Judged::Skipped(format!("no {program} version in its {} output{}", args.join(" "), said.unwrap_or_default()));
@@ -466,7 +466,7 @@ impl Origin {
     }
 }
 
-/// `v2.toml` or `V2_ENGINE_PY` (19.2's FROM column).
+/// `v2.toml` or `V2_LANG_PY` (19.2's FROM column).
 pub fn source_label(from: &ConfigSource) -> String {
     match from {
         ConfigSource::Project(_) => "v2.toml".into(),
@@ -474,10 +474,10 @@ pub fn source_label(from: &ConfigSource) -> String {
     }
 }
 
-/// A `V2_ENGINE_<TAG>` value that is `~` or starts with `~/` (`~\`), which config joined to the
+/// A `V2_LANG_<TAG>` value that is `~` or starts with `~/` (`~\`), which config joined to the
 /// cwd as any relative path (18.4): what to do (7.6). After `~/`, the variable set with the path
-/// written out, as a shell expands it in double quotes: `V2_ENGINE_PY="$HOME/bin/python3"`, on
-/// Windows PowerShell's `$env:V2_ENGINE_PY = "$env:USERPROFILE\py\python.exe"`; a bare `~` (or
+/// written out, as a shell expands it in double quotes: `V2_LANG_PY="$HOME/bin/python3"`, on
+/// Windows PowerShell's `$env:V2_LANG_PY = "$env:USERPROFILE\py\python.exe"`; a bare `~` (or
 /// `~/`, `~\`), the home folder and no program, gets no example.
 fn env_tilde(var: &str, name: &str) -> Option<String> {
     let p = Path::new(name);
@@ -525,7 +525,7 @@ impl ResolvedEngine {
     /// Doctor's COMMAND column: the argv, space-joined, unquoted (19.2).
     pub fn shown(&self) -> String {
         if self.spec.session_of.is_some() {
-            "(js engine, built-in type stripping)".into()
+            "(js language, built-in type stripping)".into()
         } else {
             join(&self.argv)
         }
@@ -765,12 +765,12 @@ pub fn read_at_start(e: &ResolvedEngine) -> Vec<(&'static str, String)> {
     crate::engines::spec::startup_variables(&e.spec.id)
 }
 
-/// When `V2_ENGINE_PY` wins over the `[python] venv` of the project's `v2.toml` (18.3): that venv,
-/// and what doctor's note (19.2) and an ImportError's hint (13.5) say, `V2_ENGINE_PY is set, so
-/// [python] venv 'C:\p\.venv' (v2.toml) isn't used: to use it, Remove-Item Env:V2_ENGINE_PY`.
+/// When `V2_LANG_PY` wins over the `[python] venv` of the project's `v2.toml` (18.3): that venv,
+/// and what doctor's note (19.2) and an ImportError's hint (13.5) say, `V2_LANG_PY is set, so
+/// [python] venv 'C:\p\.venv' (v2.toml) isn't used: to use it, Remove-Item Env:V2_LANG_PY`.
 /// None when unsetting it wouldn't help: a venv the other system made (DOCS 14's project used from
-/// Windows and WSL names that in v2.toml, this system's in V2_ENGINE_PY), one without a python
-/// for this system, or V2_ENGINE_PY naming that venv's own python.
+/// Windows and WSL names that in v2.toml, this system's in V2_LANG_PY), one without a python
+/// for this system, or V2_LANG_PY naming that venv's own python.
 pub fn unused_venv(cfg: &Config) -> Option<(PathBuf, String)> {
     let command = cfg.engines.get("py")?.command.as_ref()?;
     let ConfigSource::Env(var) = &command.from else { return None };
@@ -810,15 +810,15 @@ fn npm_fix(path: &Path) -> Option<String> {
 /// `python3`) and no `bin/python.exe` (MSYS2's has one), or whose `pyvenv.cfg`'s `home` is a POSIX
 /// path; elsewhere, one with a `Scripts/python.exe`, or a `home` with a drive letter or `\\`.
 /// The rest of the message after the venv's name: where it was made, and a venv for this system
-/// beside it (made with `venv_maker`'s Python), named in `V2_ENGINE_PY`.
+/// beside it (made with `venv_maker`'s Python), named in `V2_LANG_PY`.
 pub fn foreign_venv(venv: &Path, l: &Lookup) -> Option<String> {
     let made_on = made_elsewhere(venv)?;
     let this = "linux";
     let new = venv.parent().unwrap_or(venv).join(format!(".venv-{this}"));
     let word = |p: &Path| crate::cli::shell_word(&p.display().to_string());
-    let set = format!("export V2_ENGINE_PY={}", word(&new.join("bin").join("python")));
+    let set = format!("export V2_LANG_PY={}", word(&new.join("bin").join("python")));
     Some(format!(
-        "was made on {made_on}: keep it, make one for this system beside it{}, and name its python in V2_ENGINE_PY, which wins over [python] venv ({set}), or run V2 on that system",
+        "was made on {made_on}: keep it, make one for this system beside it{}, and name its python in V2_LANG_PY, which wins over [python] venv ({set}), or run V2 on that system",
         with_maker(venv_maker(None, l), ", ", &word(&new))
     ))
 }
@@ -998,9 +998,9 @@ impl Resolver<'_> {
                 let reason = other.reason().unwrap_or_default();
                 let hint = if reason.starts_with("version probe timed out") && start > 0.0 && start < PROBE_LIMIT.as_secs_f64() {
                     // `startup_timeout = 2` and a message saying 10 s: probes never wait less.
-                    format!("; a probe waits at least {} s: raise [engines.{}] startup_timeout above that if the program is only slow", PROBE_LIMIT.as_secs(), spec.id)
+                    format!("; a probe waits at least {} s: raise [lang.{}] startup_timeout above that if the program is only slow", PROBE_LIMIT.as_secs(), spec.id)
                 } else if reason.starts_with("version probe timed out") {
-                    format!("; raise [engines.{}] startup_timeout if it is only slow", spec.id)
+                    format!("; raise [lang.{}] startup_timeout if it is only slow", spec.id)
                 } else if let Some(fix) = library_fix(&spec.id, &path, reason) {
                     format!("\nfix: {fix}")
                 } else if let Some(fix) = probe_fix(&spec.id, &[(path.clone(), reason.to_string())], &self.lookup.startup) {
@@ -1010,7 +1010,7 @@ impl Resolver<'_> {
                     // upgrade that removed it: Windows says "No Python at …").
                     format!("; {}", remake_venv(path.parent().and_then(Path::parent).unwrap_or(&path), self.lookup))
                 } else if let Some(fix) = (&*spec.id == "js" && reason.starts_with("no Node.js version")).then(|| npm_fix(&path)).flatten() {
-                    // `V2_ENGINE_JS` naming the zip's npm.cmd, beside its node.exe.
+                    // `V2_LANG_JS` naming the zip's npm.cmd, beside its node.exe.
                     format!("; {fix}")
                 } else {
                     String::new()
@@ -1020,8 +1020,8 @@ impl Resolver<'_> {
                 let venv = path.parent().and_then(Path::parent).unwrap_or(&path);
                 let gone = (origin == Origin::Venv && reason.starts_with("version probe failed (")).then(|| base_gone(venv, self.lookup)).flatten();
                 let mut message = match gone {
-                    Some(gone) => format!("engine '{}' {what} (set by {}) is not usable: {gone}", spec.id, set_by(from)),
-                    None => format!("engine '{}' {what} (set by {}) is not usable: {reason}{hint}", spec.id, set_by(from)),
+                    Some(gone) => format!("language '{}' {what} (set by {}) is not usable: {gone}", spec.id, set_by(from)),
+                    None => format!("language '{}' {what} (set by {}) is not usable: {reason}{hint}", spec.id, set_by(from)),
                 };
                 if let (Judged::TooOld(v, _), Some(min)) = (&other, spec.min_version) {
                     // Worded as for one found on PATH (7.8), with what to do.
@@ -1033,7 +1033,7 @@ impl Resolver<'_> {
                     // The program, not the language: a newer Node.js.
                     let program = if &*spec.id == "js" { "Node.js" } else { &*spec.language };
                     let next = format!("point it at a newer {program}, or install one: {}", install_hint(&spec.id));
-                    message = format!("engine '{}' {what} (set by {}) {found}; {next}", spec.id, set_by(from));
+                    message = format!("language '{}' {what} (set by {}) {found}; {next}", spec.id, set_by(from));
                 }
                 let mut nf = NotFound::broken(message, join(&argv), from);
                 if let Judged::TooOld(v, _) = other {
@@ -1047,7 +1047,7 @@ impl Resolver<'_> {
         }
     }
 
-    /// A built-in run engine (7.6): `V2_ENGINE_<TAG>`, else the configured command's `command[0]`,
+    /// A built-in run engine (7.6): `V2_LANG_<TAG>`, else the configured command's `command[0]`,
     /// found and probed with no fallback; else the candidates. `argv` is the program alone: the
     /// rest of the command is the configured one's, or 7.2's fixed args (`Registry::run_command`).
     fn resolve_run(&mut self, spec: &Rc<EngineSpec>) -> Result<ResolvedEngine, NotFound> {
@@ -1064,7 +1064,7 @@ impl Resolver<'_> {
         let name = &command[0];
         let Some(path) = first_program(name, self.lookup) else {
             let command_words = join(&std::iter::once(OsString::from(name)).chain(command[1..].iter().map(OsString::from)).collect::<Vec<_>>());
-            // `V2_ENGINE_PY="C:\Python311"`: a folder; `V2_ENGINE_PY="py -3"`: the variable holds
+            // `V2_LANG_PY="C:\Python311"`: a folder; `V2_LANG_PY="py -3"`: the variable holds
             // one program, never split (18.4).
             // The shortest run of words that is a program, then its arguments: a path with spaces
             // (`C:\Program Files\…\python.exe -X utf8`) is one program.
@@ -1076,7 +1076,7 @@ impl Resolver<'_> {
                 _ if Path::new(name).is_dir() => {
                     let who = match from {
                         ConfigSource::Env(var) => var.clone(),
-                        ConfigSource::Project(_) => format!("[engines.{}] command", spec.id),
+                        ConfigSource::Project(_) => format!("[lang.{}] program", spec.id),
                     };
                     folder_hint(&who, &spec.id, Path::new(name))
                 }
@@ -1084,12 +1084,12 @@ impl Resolver<'_> {
                     let k = split.unwrap_or(1);
                     let array: Vec<String> = std::iter::once(words[..k].join(" ")).chain(words[k..].iter().map(|w| w.to_string())).map(|w| crate::config::toml_string(&w)).collect();
                     format!(
-                        "; {var} names one program, without arguments: for a command with arguments, write [engines.{}] command = [{}] in v2.toml",
+                        "; {var} names one program, without arguments: for a command with arguments, write [lang.{}] program = [{}] in v2.toml",
                         spec.id,
                         array.join(", ")
                     )
                 }
-                // `V2_ENGINE_PY="~/bin/python3"`: in quotes a shell keeps the ~.
+                // `V2_LANG_PY="~/bin/python3"`: in quotes a shell keeps the ~.
                 ConfigSource::Env(var) if env_tilde(var, name).is_some() => format!("; {}", env_tilde(var, name).unwrap_or_default()),
                 // `%ProgramFiles%\…` from PowerShell's single quotes, or a REG_SZ variable.
                 _ if crate::config::unexpanded(name).is_some() => {
@@ -1099,11 +1099,11 @@ impl Resolver<'_> {
             };
             // `"C:/Program Files/nodejs\node.exe"`: `\n` became a line break (18.5).
             let hint = crate::config::configured_escape_hint(Path::new(name), from, &spec.id).map_or(hint, |h| format!("; {h}"));
-            return Err(NotFound::broken(format!("engine '{}' command '{}' not found (set by {}){hint}", spec.id, shown_program(name), set_by(from)), command_words, from));
+            return Err(NotFound::broken(format!("language '{}' program '{}' not found (set by {}){hint}", spec.id, shown_program(name), set_by(from)), command_words, from));
         };
         let mut argv = vec![path.into_os_string()];
         argv.extend(command[1..].iter().map(OsString::from));
-        self.usable(spec, argv, Origin::Config(from.clone()), &format!("command '{}'", shown_program(name)), from)
+        self.usable(spec, argv, Origin::Config(from.clone()), &format!("program '{}'", shown_program(name)), from)
     }
 
     fn venv(&mut self, spec: &Rc<EngineSpec>, venv: &Path, from: &ConfigSource) -> Result<ResolvedEngine, NotFound> {
@@ -1163,7 +1163,7 @@ impl Resolver<'_> {
             let free = |dir: &Path| std::fs::read_dir(dir).map_or(true, |mut d| d.next().is_none());
             let command = |p: &Path| {
                 let p = p.display().to_string();
-                if p.contains('\\') { format!("[engines.py] command = ['{p}']") } else { format!("[engines.py] command = [\"{p}\"]") }
+                if p.contains('\\') { format!("[lang.py] program = ['{p}']") } else { format!("[lang.py] program = [\"{p}\"]") }
             };
             // Python's embeddable package has no venv module: virtualenv, when pip put it there,
             // else only its python, as the command.
@@ -1344,10 +1344,10 @@ impl Resolver<'_> {
             message = message.replacen(" on PATH", " on PATH, which isn't set", 1);
             // It may well be installed (cron, `env -i`): what fixes it is a PATH or a name (round 16).
             let key = if &*spec.id == "ts" { "js" } else { &*spec.id };
-            let fix = format!("fix: set PATH, or name the program with V2_ENGINE_{} or in v2.toml, [engines.{key}] command", key.to_ascii_uppercase());
+            let fix = format!("fix: set PATH, or name the program with V2_LANG_{} or in v2.toml, [lang.{key}] program", key.to_ascii_uppercase());
             message = message
                 .lines()
-                .filter(|l| !l.starts_with("or set [engines."))
+                .filter(|l| !l.starts_with("or set [lang."))
                 .map(|l| if l.starts_with("install:") { fix.as_str() } else { l })
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -1361,9 +1361,9 @@ impl Resolver<'_> {
             let rest: Vec<&str> = nf.message.lines().skip(1).collect();
             // A configured js that can't run is named for what is wrong with it.
             let mut message = match nf.status {
-                Status::Missing => "engine 'ts' (TypeScript) not found — @ts blocks run on the js engine".to_string(),
+                Status::Missing => "language 'ts' (TypeScript) not found — @ts blocks run on the js language".to_string(),
                 Status::Old(_) | Status::Broken => {
-                    format!("engine 'ts' (TypeScript) can't run — @ts blocks run on the js engine, and {}", nf.message.lines().next().unwrap_or_default())
+                    format!("language 'ts' (TypeScript) can't run — @ts blocks run on the js language, and {}", nf.message.lines().next().unwrap_or_default())
                 }
             };
             if rest.is_empty() && nf.status == Status::Missing {
@@ -1534,15 +1534,15 @@ fn not_found_message(spec: &EngineSpec, skipped: &[(PathBuf, String)], newest_ol
     let head = match (newest_old, spec.min_version) {
         // Node 23.0 and 23.1: newer than the minimum, but without type stripping (7.6).
         (Some(v), Some(min)) if v >= min => {
-            format!("engine '{}' ({}) is not supported: found {v}, which has no type stripping; V2 needs {}", spec.id, spec.language, spec.needs(min))
+            format!("language '{}' ({}) is not supported: found {v}, which has no type stripping; V2 needs {}", spec.id, spec.language, spec.needs(min))
         }
         (Some(v), Some(min)) => {
             // Another one, perhaps the newer one just installed, doesn't run: say so up front.
             let also = if failed { "; another doesn't run (see why below)" } else { "" };
-            format!("engine '{}' ({}) is too old: found {v}, V2 needs {}{also}", spec.id, spec.language, spec.needs(min))
+            format!("language '{}' ({}) is too old: found {v}, V2 needs {}{also}", spec.id, spec.language, spec.needs(min))
         }
-        (None, _) if failed => format!("engine '{}' ({}) was found but doesn't run (see why below)", spec.id, spec.language),
-        _ => format!("engine '{}' ({}) not found", spec.id, spec.language),
+        (None, _) if failed => format!("language '{}' ({}) was found but doesn't run (see why below)", spec.id, spec.language),
+        _ => format!("language '{}' ({}) not found", spec.id, spec.language),
     };
     let mut m = format!("{head}\ntried: {} on PATH", tried.join(", "));
     for (path, reason) in skipped {
@@ -1557,10 +1557,10 @@ fn not_found_message(spec: &EngineSpec, skipped: &[(PathBuf, String)], newest_ol
     }
     let id = &spec.id;
     if spec.kind == super::spec::EngineKind::Run {
-        m.push_str(&format!("\nor set [engines.{id}] command in v2.toml, or V2_ENGINE_{}", id.to_uppercase()));
+        m.push_str(&format!("\nor set [lang.{id}] program in v2.toml, or V2_LANG_{}", id.to_uppercase()));
         return m;
     }
-    m.push_str(&format!("\ninstall: {}\nor set [engines.{id}] command in v2.toml, or V2_ENGINE_{}", install_hint(id), id.to_uppercase()));
+    m.push_str(&format!("\ninstall: {}\nor set [lang.{id}] program in v2.toml, or V2_LANG_{}", install_hint(id), id.to_uppercase()));
     m
 }
 
@@ -1872,7 +1872,7 @@ mod tests {
         assert!(nf.message.contains(" on PATH, which isn't set\n"), "{}", nf.message);
         // Round 16: no install line for what may be installed, but how to point V2 at it.
         assert!(!nf.message.contains("install:"), "{}", nf.message);
-        assert!(nf.message.ends_with("fix: set PATH, or name the program with V2_ENGINE_PY or in v2.toml, [engines.py] command"), "{}", nf.message);
+        assert!(nf.message.ends_with("fix: set PATH, or name the program with V2_LANG_PY or in v2.toml, [lang.py] program"), "{}", nf.message);
     }
 
     #[test]
@@ -1974,7 +1974,7 @@ mod tests {
         let nf = resolve_with(&Config::default(), &lookup(&[&a]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.status, Status::Old(Version(3, 7, 9)));
         // The first line says what was found and what V2 needs, not "not found" (7.8).
-        assert!(nf.message.starts_with("engine 'py' (Python) is too old: found 3.7.9, V2 needs 3.10+\ntried: "), "{}", nf.message);
+        assert!(nf.message.starts_with("language 'py' (Python) is too old: found 3.7.9, V2 needs 3.10+\ntried: "), "{}", nf.message);
         assert!(nf.message.contains("too old: 3.7.9 < 3.10") && nf.message.contains("too old: 3.6.8 < 3.10"), "{}", nf.message);
     }
 
@@ -1997,7 +1997,7 @@ mod tests {
             let nf = resolve_with(&Config::default(), &lookup(&[&d]), &p, &mut ProbeCache::off(), "js").unwrap_err();
             // Installed but not running is broken, not missing (7.8).
             assert_eq!(nf.status, Status::Broken);
-            assert!(nf.message.starts_with("engine 'js' (JavaScript) was found but doesn't run (see why below)\n"), "{}", nf.message);
+            assert!(nf.message.starts_with("language 'js' (JavaScript) was found but doesn't run (see why below)\n"), "{}", nf.message);
             assert_eq!(nf.skipped[0].1, reason);
         }
     }
@@ -2024,7 +2024,7 @@ mod tests {
         let nf = resolve_with(&Config::default(), &l, &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(!nf.message.contains("fix:"), "PYTHONHOME isn't read by --version: {}", nf.message);
         // A configured node: the same, on the message's first line, which doctor shows.
-        let cfg = with_command("js", &[&node.to_string_lossy()], ConfigSource::Env("V2_ENGINE_JS".into()));
+        let cfg = with_command("js", &[&node.to_string_lossy()], ConfigSource::Env("V2_LANG_JS".into()));
         let nf = resolve_with(&cfg, &l, &p, &mut ProbeCache::off(), "js").unwrap_err();
         assert!(nf.message.ends_with("NODE_OPTIONS; node didn't start: NODE_OPTIONS is set (--bogus-flag), which it reads as it starts: unset it or fix it"), "{}", nf.message);
         // Doctor's fix line for one found on PATH comes from the same rule.
@@ -2155,10 +2155,10 @@ mod tests {
         let slow = fake(|_| ProbeOutcome::TimedOut);
         cfg.engines.get_mut("js").unwrap().startup_timeout = Some(Sourced { value: 2.0, from: project_source() });
         let nf = resolve_with(&cfg, &l, &slow, &mut ProbeCache::off(), "js").unwrap_err();
-        assert!(nf.message.ends_with("version probe timed out (10 s); a probe waits at least 10 s: raise [engines.js] startup_timeout above that if the program is only slow"), "{}", nf.message);
+        assert!(nf.message.ends_with("version probe timed out (10 s); a probe waits at least 10 s: raise [lang.js] startup_timeout above that if the program is only slow"), "{}", nf.message);
         cfg.engines.get_mut("js").unwrap().startup_timeout = Some(Sourced { value: 20.0, from: project_source() });
         let nf = resolve_with(&cfg, &l, &slow, &mut ProbeCache::off(), "js").unwrap_err();
-        assert!(nf.message.ends_with("version probe timed out (20 s); raise [engines.js] startup_timeout if it is only slow"), "{}", nf.message);
+        assert!(nf.message.ends_with("version probe timed out (20 s); raise [lang.js] startup_timeout if it is only slow"), "{}", nf.message);
     }
 
     #[test]
@@ -2202,7 +2202,7 @@ mod tests {
         assert_eq!(nf.status, Status::Broken);
         // Missing on PATH: no install line for a run engine (7.8's rows are the others').
         let nf = resolve_with(&Config::default(), &lookup(&[&d]), &p, &mut ProbeCache::off(), "java").unwrap_err();
-        assert_eq!(nf.message, "engine 'java' (Java) not found\ntried: java on PATH\nor set [engines.java] command in v2.toml, or V2_ENGINE_JAVA");
+        assert_eq!(nf.message, "language 'java' (Java) not found\ntried: java on PATH\nor set [lang.java] program in v2.toml, or V2_LANG_JAVA");
     }
 
     #[test]
@@ -2214,14 +2214,14 @@ mod tests {
         let p = fake(|_| says("Python 3.12.1"));
         let nf = resolve_with(&cfg, &lookup(&[&d]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.status, Status::Broken);
-        assert_eq!(nf.message, format!("engine 'py' command '{}' not found (set by C:/proj/v2.toml)", missing.display()));
+        assert_eq!(nf.message, format!("language 'py' program '{}' not found (set by C:/proj/v2.toml)", missing.display()));
         assert_eq!(nf.from.as_deref(), Some("v2.toml"));
         assert_eq!(p.calls.get(), 0, "no fallback to the PATH python");
         // A bare configured name is looked up on PATH; prefix arguments are kept.
-        let cfg = with_command("py", &["python3", "-X", "utf8"], ConfigSource::Env("V2_ENGINE_PY".into()));
+        let cfg = with_command("py", &["python3", "-X", "utf8"], ConfigSource::Env("V2_LANG_PY".into()));
         let e = resolve_with(&cfg, &lookup(&[&d]), &p, &mut ProbeCache::off(), "py").unwrap();
         assert_eq!(e.argv[1..], [OsString::from("-X"), OsString::from("utf8")]);
-        assert_eq!(e.origin.label(), "V2_ENGINE_PY");
+        assert_eq!(e.origin.label(), "V2_LANG_PY");
         assert_eq!(p.argvs.borrow()[0][1..], [OsString::from("-X"), OsString::from("utf8"), OsString::from("--version")]);
     }
 
@@ -2229,13 +2229,13 @@ mod tests {
     fn configured_probe_failure_is_error() {
         let d = temp("cfgfail");
         let node = exe(&d, "node");
-        let cfg = with_command("js", &[&node.to_string_lossy()], ConfigSource::Env("V2_ENGINE_JS".into()));
+        let cfg = with_command("js", &[&node.to_string_lossy()], ConfigSource::Env("V2_LANG_JS".into()));
         let p = fake(|_| ProbeOutcome::Exited { code: Some(1), output: String::new() });
         let nf = resolve_with(&cfg, &lookup(&[]), &p, &mut ProbeCache::off(), "js").unwrap_err();
         assert_eq!(nf.status, Status::Broken);
         assert_eq!(
             nf.message,
-            format!("engine 'js' command '{}' (set by V2_ENGINE_JS) is not usable: version probe failed (exit code 1)", node.display())
+            format!("language 'js' program '{}' (set by V2_LANG_JS) is not usable: version probe failed (exit code 1)", node.display())
         );
         let p = fake(|_| says("v16.20.0"));
         let nf = resolve_with(&cfg, &lookup(&[]), &p, &mut ProbeCache::off(), "js").unwrap_err();
@@ -2278,13 +2278,13 @@ mod tests {
         // Each line once.
         let skipped = [(node.to_path_buf(), missing.to_string()), (PathBuf::from("/opt/node"), elf.to_string()), (node.to_path_buf(), missing.to_string())];
         assert_eq!(library_fixes("js", &skipped), ["/usr/local/bin/node needs libfoo.so.2, which isn't installed: install it with your system's package manager"]);
-        // V2_ENGINE_PY holds one program (18.4): a command with arguments when its program is
+        // V2_LANG_PY holds one program (18.4): a command with arguments when its program is
         // on PATH, a folder as a folder, anything else as not found.
         let d = temp("onecmd");
         exe(&d, "py");
-        let cfg = with_command("py", &["py -3"], ConfigSource::Env("V2_ENGINE_PY".into()));
+        let cfg = with_command("py", &["py -3"], ConfigSource::Env("V2_LANG_PY".into()));
         let nf = resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
-        assert!(nf.message.ends_with("; V2_ENGINE_PY names one program, without arguments: for a command with arguments, write [engines.py] command = [\"py\", \"-3\"] in v2.toml"), "{}", nf.message);
+        assert!(nf.message.ends_with("; V2_LANG_PY names one program, without arguments: for a command with arguments, write [lang.py] program = [\"py\", \"-3\"] in v2.toml"), "{}", nf.message);
         // A folder: the program in it, if there is one, or a virtual environment's [python] venv
         // (7.8), from a variable or from v2.toml.
         // A program whose path has a space, then arguments.
@@ -2292,24 +2292,24 @@ mod tests {
         std::fs::create_dir_all(&spaced).unwrap();
         exe(&spaced, "python");
         let program = first_program(&spaced.join("python").to_string_lossy(), &lookup(&[])).unwrap();
-        let cfg = with_command("py", &[&format!("{} -X utf8", program.display())], ConfigSource::Env("V2_ENGINE_PY".into()));
+        let cfg = with_command("py", &[&format!("{} -X utf8", program.display())], ConfigSource::Env("V2_LANG_PY".into()));
         let nf = resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
         let shown = if program.display().to_string().contains('\\') { format!("'{}'", program.display()) } else { format!("\"{}\"", program.display()) };
-        assert!(nf.message.ends_with(&format!("for a command with arguments, write [engines.py] command = [{shown}, \"-X\", \"utf8\"] in v2.toml")), "{}", nf.message);
+        assert!(nf.message.ends_with(&format!("for a command with arguments, write [lang.py] program = [{shown}, \"-X\", \"utf8\"] in v2.toml")), "{}", nf.message);
         let folder = d.join("Python Folder");
         std::fs::create_dir_all(&folder).unwrap();
-        let env = ConfigSource::Env("V2_ENGINE_PY".into());
+        let env = ConfigSource::Env("V2_LANG_PY".into());
         let says_for = |source: &ConfigSource, dir: &Path| {
             let cfg = with_command("py", &[&dir.to_string_lossy()], source.clone());
             resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err().message
         };
         let m = says_for(&env, &folder);
-        assert!(m.ends_with("; V2_ENGINE_PY names a folder: point it at the program, not at its folder"), "{m}");
+        assert!(m.ends_with("; V2_LANG_PY names a folder: point it at the program, not at its folder"), "{m}");
         let inside = folder.join("python3");
         std::fs::write(&inside, "").unwrap();
         let m = says_for(&env, &folder);
         let slashed = |p: &Path| p.display().to_string();
-        assert!(m.ends_with(&format!("; V2_ENGINE_PY names a folder: point it at the program in it, {}", slashed(&inside))), "{m}");
+        assert!(m.ends_with(&format!("; V2_LANG_PY names a folder: point it at the program in it, {}", slashed(&inside))), "{m}");
         let venv = d.join(".venv");
         let python = venv.join("bin/python3");
         std::fs::create_dir_all(python.parent().unwrap()).unwrap();
@@ -2317,30 +2317,30 @@ mod tests {
         std::fs::write(&python, "").unwrap();
         let shown = crate::config::toml_string(&venv.display().to_string());
         let m = says_for(&env, &venv);
-        assert!(m.ends_with(&format!("; V2_ENGINE_PY names a virtual environment: write [python] venv = {shown} in v2.toml, or point V2_ENGINE_PY at its python, {}", slashed(&python))), "{m}");
+        assert!(m.ends_with(&format!("; V2_LANG_PY names a virtual environment: write [python] venv = {shown} in v2.toml, or point V2_LANG_PY at its python, {}", slashed(&python))), "{m}");
         let m = says_for(&ConfigSource::Project(d.join("v2.toml")), &venv);
-        assert!(m.ends_with(&format!("; [engines.py] command names a virtual environment: write [python] venv = {shown} in v2.toml, or point [engines.py] command at its python, {}", slashed(&python))), "{m}");
-        let cfg = with_command("py", &["no such python"], ConfigSource::Env("V2_ENGINE_PY".into()));
+        assert!(m.ends_with(&format!("; [lang.py] program names a virtual environment: write [python] venv = {shown} in v2.toml, or point [lang.py] program at its python, {}", slashed(&python))), "{m}");
+        let cfg = with_command("py", &["no such python"], ConfigSource::Env("V2_LANG_PY".into()));
         let nf = resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
-        assert!(nf.message.ends_with("not found (set by V2_ENGINE_PY)"), "{}", nf.message);
+        assert!(nf.message.ends_with("not found (set by V2_LANG_PY)"), "{}", nf.message);
         // A variable V2 doesn't expand, as PowerShell's single quotes keep it (18.4).
         let unexpanded = d.join("%ProgramFiles%").join("Python311").join("python.exe");
-        let cfg = with_command("py", &[&unexpanded.to_string_lossy()], ConfigSource::Env("V2_ENGINE_PY".into()));
+        let cfg = with_command("py", &[&unexpanded.to_string_lossy()], ConfigSource::Env("V2_LANG_PY".into()));
         let nf = resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
-        assert!(nf.message.ends_with("not found (set by V2_ENGINE_PY); V2 doesn't expand %ProgramFiles%: write the path out"), "{}", nf.message);
+        assert!(nf.message.ends_with("not found (set by V2_LANG_PY); V2 doesn't expand %ProgramFiles%: write the path out"), "{}", nf.message);
         // A ~ that quotes kept, joined to the cwd as config does (18.4, round 20). A bare ~ is the
         // home folder, no program: the hint gives no example (the second review of round 20).
         let cwd = std::env::current_dir().unwrap();
         for (value, path) in [("~/tools 1/bin/python3", "tools 1/bin/python3"), ("~", ""), ("~/", ""), ("~\\", "")] {
             let joined = if value == "~" { value.into() } else { cwd.join(value).to_string_lossy().into_owned() };
-            let cfg = with_command("py", &[&joined], ConfigSource::Env("V2_ENGINE_PY".into()));
+            let cfg = with_command("py", &[&joined], ConfigSource::Env("V2_LANG_PY".into()));
             let nf = resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
             let want = if path.is_empty() {
                 String::new()
             } else {
-                format!(", as in V2_ENGINE_PY=\"$HOME/{path}\"")
+                format!(", as in V2_LANG_PY=\"$HOME/{path}\"")
             };
-            assert!(nf.message.ends_with(&format!("not found (set by V2_ENGINE_PY); V2 doesn't expand ~ in V2_ENGINE_PY: write the path out{want}")), "{value}: {}", nf.message);
+            assert!(nf.message.ends_with(&format!("not found (set by V2_LANG_PY); V2 doesn't expand ~ in V2_LANG_PY: write the path out{want}")), "{value}: {}", nf.message);
         }
         // A py launcher with no Python behind it: Python is missing, not broken (7.8).
         let launcher = temp("noruntime");
@@ -2350,10 +2350,10 @@ mod tests {
         assert_eq!(nf.status, Status::Missing, "{}", nf.message);
         assert!(nf.message.contains("(a py launcher with no Python installed)"), "{}", nf.message);
         // A configured one that is too old is worded as one found on PATH, with what to do (7.8).
-        let cfg = with_command("py", &["py"], ConfigSource::Env("V2_ENGINE_PY".into()));
+        let cfg = with_command("py", &["py"], ConfigSource::Env("V2_LANG_PY".into()));
         let nf = resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.9.6")), &mut ProbeCache::off(), "py").unwrap_err();
         let next = format!("; point it at a newer Python, or install one: {}", install_hint("py"));
-        assert!(nf.message.contains(&format!("(set by V2_ENGINE_PY) is too old: found 3.9.6, V2 needs 3.10+{next}")), "{}", nf.message);
+        assert!(nf.message.contains(&format!("(set by V2_LANG_PY) is too old: found 3.9.6, V2 needs 3.10+{next}")), "{}", nf.message);
         assert_eq!(nf.status, Status::Old(Version(3, 9, 6)), "{}", nf.message);
     }
 
@@ -2361,7 +2361,7 @@ mod tests {
     fn a_configured_path_holding_an_escape_says_so() {
         // 18.5, 7.6 (round 19): "C:/Program Files/nodejs\node.exe" in a TOML "…" holds a line
         // break, so the program isn't found: the message says why, for a command and a venv (whose
-        // command to make it would make that name). Not for V2_ENGINE_*, which has no escapes, nor
+        // command to make it would make that name). Not for V2_LANG_*, which has no escapes, nor
         // for the name of v2.toml's own folder, which the user didn't write.
         let d = temp("escape");
         let toml = ConfigSource::Project(d.join("v2.toml"));
@@ -2373,12 +2373,12 @@ mod tests {
         let program = d.join("nodejs\node.exe");
         let m = js(&program, toml.clone());
         let shown = crate::syntax::span::shown_path(&program.display().to_string());
-        assert!(m.starts_with(&format!("engine 'js' command '{shown}' not found")), "{m}");
-        assert!(m.ends_with(&format!("; {}", hint(r"command = ['C:\Program Files\nodejs\node.exe']"))), "{m}");
-        assert!(!js(&program, ConfigSource::Env("V2_ENGINE_JS".into())).contains("backslash"));
+        assert!(m.starts_with(&format!("language 'js' program '{shown}' not found")), "{m}");
+        assert!(m.ends_with(&format!("; {}", hint(r"program = ['C:\Program Files\nodejs\node.exe']"))), "{m}");
+        assert!(!js(&program, ConfigSource::Env("V2_LANG_JS".into())).contains("backslash"));
         let cfg = with_command("py", &[&d.join("Python311\tpython.exe").to_string_lossy()], toml.clone());
         let nf = resolve_with(&cfg, &lookup(&[]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
-        assert!(nf.message.ends_with(&format!("; {}", hint(r"command = ['C:\Program Files\Python311\python.exe']"))), "{}", nf.message);
+        assert!(nf.message.ends_with(&format!("; {}", hint(r"program = ['C:\Program Files\Python311\python.exe']"))), "{}", nf.message);
         let want = "bin/python";
         let venv_says = |venv: &Path, from: ConfigSource| {
             let cfg = Config { python_venv: Some(Sourced { value: venv.to_path_buf(), from }), ..Config::default() };
@@ -2443,9 +2443,9 @@ mod tests {
         let var = d.join("%USERPROFILE%").join(".venv");
         let nf = resolve_with(&at(&var), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with("V2 doesn't expand %USERPROFILE%: write the path out (a ~ at its start is your home folder)") && !nf.message.contains("-m venv"), "{}", nf.message);
-        // A configured command wins over the venv, from v2.toml or V2_ENGINE_PY (7.6).
+        // A configured command wins over the venv, from v2.toml or V2_LANG_PY (7.6).
         let other = exe(&d, "python3");
-        for command_from in [project_source(), ConfigSource::Env("V2_ENGINE_PY".into())] {
+        for command_from in [project_source(), ConfigSource::Env("V2_LANG_PY".into())] {
             let mut cfg = with_command("py", &[&other.to_string_lossy()], command_from);
             cfg.python_venv = Some(Sourced { value: venv.clone(), from: project_source() });
             let e = resolve_with(&cfg, &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap();
@@ -2481,7 +2481,7 @@ mod tests {
     
         for (v, what, py) in named {
             let nf = resolve_with(&at(&v), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
-            let head = format!("[python] venv '{}' is {what}, not a virtual environment: name its python instead, [engines.py] command = ", v.display());
+            let head = format!("[python] venv '{}' is {what}, not a virtual environment: name its python instead, [lang.py] program = ", v.display());
             assert!(nf.message.starts_with(&head) && nf.message.ends_with(" -m venv .venv"), "{}", nf.message);
             assert!(nf.message.contains(&py.display().to_string()) && !nf.message.contains(&format!("-m venv {created}")), "{}", nf.message);
             assert_eq!(nf.from.as_deref(), Some("venv"));
@@ -2499,7 +2499,7 @@ mod tests {
         for (v, what) in [(bare_py.parent().unwrap().to_path_buf(), "inside"), (bare_py.clone(), "a file in")] {
             let nf = resolve_with(&at(&v), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
             let want = format!("[python] venv '{}' is {what} a virtual environment that has no pyvenv.cfg, so it is damaged: make it again {python} -m venv --clear {}, and write venv = ", v.display(), bare.display());
-            assert!(nf.message.starts_with(&want) && !nf.message.contains("[engines.py]"), "{}", nf.message);
+            assert!(nf.message.starts_with(&want) && !nf.message.contains("[lang.py]"), "{}", nf.message);
         }
         // A conda environment (conda-meta), its python at its root on Windows, in bin elsewhere;
         // the base environment (with condabin) is activated as base.
@@ -2518,7 +2518,7 @@ mod tests {
             }
             let nf = resolve_with(&at(&env), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
             let want = format!(
-                "[python] venv '{}' is a conda environment, not a virtual environment: run v2 where it is activated (conda activate {name}) and leave venv out, or name its python instead: [engines.py] command = {}",
+                "[python] venv '{}' is a conda environment, not a virtual environment: run v2 where it is activated (conda activate {name}) and leave venv out, or name its python instead: [lang.py] program = {}",
                 env.display(),
                 quoted(&conda_py)
             );
@@ -2526,7 +2526,7 @@ mod tests {
         }
         // The python itself, not in a venv: name it as the command.
         let nf = resolve_with(&at(&py), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
-        assert!(nf.message.contains("is a file: venv names a virtual environment's folder; for a Python that isn't in one, write [engines.py] command = "), "{}", nf.message);
+        assert!(nf.message.contains("is a file: venv names a virtual environment's folder; for a Python that isn't in one, write [lang.py] program = "), "{}", nf.message);
         // Another file (round 16: `venv = "v2.toml"`): not offered as a Python.
         let toml_file = d.join("v2.toml");
         std::fs::write(&toml_file, "").unwrap();
@@ -2566,7 +2566,7 @@ mod tests {
         // system's venv (on Windows a bin/python, or a POSIX home; elsewhere a Scripts\python.exe,
         // or a home with a drive letter) is never made again here with --clear, which on a
         // \\wsl.localhost path failed halfway and left neither system a venv: a venv for this
-        // system beside it, named in V2_ENGINE_PY, which wins over [python] venv.
+        // system beside it, named in V2_LANG_PY, which wins over [python] venv.
         let d = temp("othersystem");
         let p = fake(|_| says("Python 3.12.1"));
         let at = |v: &Path| Config { python_venv: Some(Sourced { value: v.to_path_buf(), from: project_source() }), ..Config::default() };
@@ -2586,7 +2586,7 @@ mod tests {
             let want = {
                 let new = d.join(".venv-linux");
                 format!(
-                    "[python] venv '{}' was made on {other}: keep it, make one for this system beside it with the Python you want, its python3 -m venv {}, and name its python in V2_ENGINE_PY, which wins over [python] venv (export V2_ENGINE_PY={}), or run V2 on that system",
+                    "[python] venv '{}' was made on {other}: keep it, make one for this system beside it with the Python you want, its python3 -m venv {}, and name its python in V2_LANG_PY, which wins over [python] venv (export V2_LANG_PY={}), or run V2 on that system",
                     v.display(),
                     crate::cli::shell_word(&new.display().to_string()),
                     crate::cli::shell_word(&new.join("bin").join("python").display().to_string())
@@ -2617,20 +2617,20 @@ mod tests {
         let js = r.resolve(&spec("js"));
         assert_eq!(js.as_ref().unwrap_err().status, Status::Old(Version(22, 6, 0)));
         let nf = r.resolve_ts(&spec("ts"), js.as_ref()).unwrap_err();
-        let head = "engine 'ts' (TypeScript) can't run — @ts blocks run on the js engine, and engine 'js' (JavaScript) is too old: found 22.6.0, V2 needs 22.13+, not 23.0 or 23.1\n";
+        let head = "language 'ts' (TypeScript) can't run — @ts blocks run on the js language, and language 'js' (JavaScript) is too old: found 22.6.0, V2 needs 22.13+, not 23.0 or 23.1\n";
         assert!(nf.message.starts_with(head), "{}", nf.message);
         assert!(nf.message.contains("too old: 22.6.0 < 22.13"), "{}", nf.message);
         let p = fake(|_| says("v24.11.1"));
         let mut r = Resolver { cfg: &cfg, lookup: &l, prober: &p, cache: &mut cache };
         let js = r.resolve(&spec("js")).unwrap();
         let ts = r.resolve_ts(&spec("ts"), Ok(&js)).unwrap();
-        assert_eq!((ts.shown(), ts.version, &ts.argv), ("(js engine, built-in type stripping)".to_string(), js.version, &js.argv));
+        assert_eq!((ts.shown(), ts.version, &ts.argv), ("(js language, built-in type stripping)".to_string(), js.version, &js.argv));
         assert_eq!(js.shown(), join(&js.argv));
         // Without js there is no ts.
         let js_missing = resolve_with(&cfg, &lookup(&[]), &p, &mut ProbeCache::off(), "js").unwrap_err();
         let mut r = Resolver { cfg: &cfg, lookup: &l, prober: &p, cache: &mut cache };
         let nf = r.resolve_ts(&spec("ts"), Err(&js_missing)).unwrap_err();
-        assert!(nf.message.starts_with("engine 'ts' (TypeScript) not found — @ts blocks run on the js engine\ntried: node on PATH"), "{}", nf.message);
+        assert!(nf.message.starts_with("language 'ts' (TypeScript) not found — @ts blocks run on the js language\ntried: node on PATH"), "{}", nf.message);
     }
 
     #[test]
@@ -2643,7 +2643,7 @@ mod tests {
         let nf = resolve_with(&Config::default(), &lookup(&[&bin]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         let tried = "python3, python";
         let want = format!(
-            "engine 'py' (Python) was found but doesn't run (see why below)\ntried: {tried} on PATH\nskipped: {} (version probe failed (exit code 9009))\ninstall: {}\nor set [engines.py] command in v2.toml, or V2_ENGINE_PY",
+            "language 'py' (Python) was found but doesn't run (see why below)\ntried: {tried} on PATH\nskipped: {} (version probe failed (exit code 9009))\ninstall: {}\nor set [lang.py] program in v2.toml, or V2_LANG_PY",
             broken.display(),
             install_hint("py")
         );
@@ -2814,24 +2814,24 @@ mod tests {
         let l = lookup(&[&d]);
         let mut cache = ProbeCache::off();
         let p = fake(|_| says("v24.11.1"));
-        // js set by V2_ENGINE_JS: ts shows js's FROM (19.2).
-        let cfg = with_command("js", &[&node.to_string_lossy()], ConfigSource::Env("V2_ENGINE_JS".into()));
+        // js set by V2_LANG_JS: ts shows js's FROM (19.2).
+        let cfg = with_command("js", &[&node.to_string_lossy()], ConfigSource::Env("V2_LANG_JS".into()));
         let mut r = Resolver { cfg: &cfg, lookup: &l, prober: &p, cache: &mut cache };
         let js = r.resolve(&spec("js")).unwrap();
         let ts = r.resolve_ts(&spec("ts"), Ok(&js)).unwrap();
-        assert_eq!(ts.origin.label(), "V2_ENGINE_JS");
+        assert_eq!(ts.origin.label(), "V2_LANG_JS");
     }
 
     #[test]
     fn ts_names_a_one_line_js_failure() {
-        let cfg = with_command("js", &["missing/node.exe"], ConfigSource::Env("V2_ENGINE_JS".into()));
+        let cfg = with_command("js", &["missing/node.exe"], ConfigSource::Env("V2_LANG_JS".into()));
         let p = fake(|_| says("v24.11.1"));
         let l = lookup(&[]);
         let mut cache = ProbeCache::off();
         let mut r = Resolver { cfg: &cfg, lookup: &l, prober: &p, cache: &mut cache };
         let js = r.resolve(&spec("js")).unwrap_err();
         let nf = r.resolve_ts(&spec("ts"), Err(&js)).unwrap_err();
-        assert_eq!(nf.message, format!("engine 'ts' (TypeScript) can't run — @ts blocks run on the js engine, and {}", js.message));
+        assert_eq!(nf.message, format!("language 'ts' (TypeScript) can't run — @ts blocks run on the js language, and {}", js.message));
     }
 
 
@@ -2898,7 +2898,7 @@ mod tests {
         let said = format!("No Python at '\"{}'", base.display());
         let gone = fake(move |_| ProbeOutcome::Exited { code: Some(103), output: format!("{said}\n") });
         let head = format!(
-            "engine 'py' [python] venv '{}' (set by C:/proj/v2.toml) is not usable: the Python this venv was made from, {}, isn't there any more: put it back, or ",
+            "language 'py' [python] venv '{}' (set by C:/proj/v2.toml) is not usable: the Python this venv was made from, {}, isn't there any more: put it back, or ",
             venv.display(),
             base.display()
         );
@@ -2954,7 +2954,7 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         let py = exe(&bin, "python3");
         std::fs::write(bin.join("python313._pth"), "python313.zip\n.\n").unwrap();
-        let command = format!("[engines.py] command = [\"{}\"]", py.display());
+        let command = format!("[lang.py] program = [\"{}\"]", py.display());
         let head = format!("[python] venv '{}' is a Python installation, not a virtual environment: name its python instead, {command}", root.display());
         let nf = resolve_with(&venv_config(&root), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.message, head);
@@ -3040,18 +3040,18 @@ mod tests {
 
     #[test]
     fn npm_named_where_node_belongs_says_so() {
-        // Round 22 (5): V2_ENGINE_JS set to the Node zip's npm.cmd, beside its node.exe, prints
+        // Round 22 (5): V2_LANG_JS set to the Node zip's npm.cmd, beside its node.exe, prints
         // npm's version: the message says that is npm and names that node.exe.
         let d = temp("npmzip");
         let npm = exe(&d, "npm");
         let node = exe(&d, "node");
         let p = fake(|_| says("10.9.9"));
         let js = |program: &Path| {
-            let cfg = with_command("js", &[program.to_string_lossy().as_ref()], ConfigSource::Env("V2_ENGINE_JS".into()));
+            let cfg = with_command("js", &[program.to_string_lossy().as_ref()], ConfigSource::Env("V2_LANG_JS".into()));
             resolve_with(&cfg, &lookup(&[]), &p, &mut ProbeCache::off(), "js").unwrap_err().message
         };
         let exe_name = "node";
-        let head = |program: &Path| format!("engine 'js' command '{}' (set by V2_ENGINE_JS) is not usable: no Node.js version in its --version output (it printed: 10.9.9)", program.display());
+        let head = |program: &Path| format!("language 'js' program '{}' (set by V2_LANG_JS) is not usable: no Node.js version in its --version output (it printed: 10.9.9)", program.display());
         assert_eq!(js(&npm), format!("{}; that is npm, not Node.js: point it at {exe_name} in the same folder ({})", head(&npm), node.display()));
         // Another program beside node.exe (yarn.cmd): named by its own name.
         let yarn = exe(&d, "yarn");
@@ -3067,31 +3067,31 @@ mod tests {
 
     #[test]
     fn v2_engine_py_over_a_projects_venv_is_named() {
-        // Round 22 (4): V2_ENGINE_PY, left set, wins over the project's [python] venv (18.3):
+        // Round 22 (4): V2_LANG_PY, left set, wins over the project's [python] venv (18.3):
         // doctor and the ImportError's hint say so, with how to unset it.
         let d = temp("unusedvenv");
         let (venv, own) = fake_venv(&d, ".venv", "home = x\nversion = 3.12.3\n");
         let at = |command: &Path, venv: &Path| {
-            let mut cfg = with_command("py", &[command.to_string_lossy().as_ref()], ConfigSource::Env("V2_ENGINE_PY".into()));
+            let mut cfg = with_command("py", &[command.to_string_lossy().as_ref()], ConfigSource::Env("V2_LANG_PY".into()));
             cfg.python_venv = Some(Sourced { value: venv.to_path_buf(), from: project_source() });
             cfg
         };
         let other = Path::new("C:/py/python.exe");
-        assert_eq!(unused_venv(&with_command("py", &["C:/py/python.exe"], ConfigSource::Env("V2_ENGINE_PY".into()))), None, "no venv");
-        let unset = "unset V2_ENGINE_PY";
-        let note = format!("V2_ENGINE_PY is set, so [python] venv '{}' (v2.toml) isn't used: to use it, {unset}", venv.display());
+        assert_eq!(unused_venv(&with_command("py", &["C:/py/python.exe"], ConfigSource::Env("V2_LANG_PY".into()))), None, "no venv");
+        let unset = "unset V2_LANG_PY";
+        let note = format!("V2_LANG_PY is set, so [python] venv '{}' (v2.toml) isn't used: to use it, {unset}", venv.display());
         assert_eq!(unused_venv(&at(other, &venv)), Some((venv.clone(), note)));
         // No variable: the venv is used.
         let cfg = Config { python_venv: Some(Sourced { value: venv.clone(), from: project_source() }), ..Config::default() };
         assert_eq!(unused_venv(&cfg), None);
-        // Round 22 review (3): nothing to unset when that wouldn't help. V2_ENGINE_PY naming the
+        // Round 22 review (3): nothing to unset when that wouldn't help. V2_LANG_PY naming the
         // venv's own python;
         assert_eq!(unused_venv(&at(&own, &venv)), None, "the venv's own python");
         // a venv with no python for this system;
         std::fs::remove_file(&own).unwrap();
         assert_eq!(unused_venv(&at(other, &venv)), None, "no python here");
         // the other system's venv, as DOCS 14's project used from Windows and WSL names in
-        // v2.toml, with this system's (.venv-win, .venv-linux) in V2_ENGINE_PY.
+        // v2.toml, with this system's (.venv-win, .venv-linux) in V2_LANG_PY.
         let foreign = d.join("foreign");
         let (bin, python, home) = ("Scripts", "python.exe", "C:\\Python312");
         std::fs::create_dir_all(foreign.join(bin)).unwrap();

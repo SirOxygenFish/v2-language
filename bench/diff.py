@@ -68,7 +68,7 @@ def cap():
 def run(binary, path, extra_env, timeout, build_home=None, root=ROOT):
     home = tempfile.mkdtemp(prefix="v2diff-")
     env = dict(os.environ, HOME=home, USERPROFILE=home)
-    for k in [k for k in env if k.startswith("V2_ENGINE_")]:
+    for k in [k for k in env if k.startswith(("V2_ENGINE_", "V2_LANG_"))]:
         del env[k]
     env.update(extra_env)
     args = (header(path, "args") or "").split()

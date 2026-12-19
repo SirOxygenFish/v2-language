@@ -53,7 +53,7 @@ const PIECE: usize = 16_000;
 const SPLIT: usize = 256 << 10;
 
 /// The builtins a built program doesn't have (23.1).
-const ENGINE_BUILTINS: [&str; 2] = ["define_engine", "engine_available"];
+const ENGINE_BUILTINS: [&str; 1] = ["has_lang"];
 
 /// `v2 build FILE`: the exit code (19.5).
 pub fn build(path: &str, cfg: Rc<crate::config::Config>) -> i32 {
@@ -435,6 +435,7 @@ pub(super) fn refused(program: &[Stmt]) -> Option<(Span, String)> {
         StmtKind::Block(b) => note(b.span, format!("a @{} block", b.tag.text)),
         StmtKind::EngineImport(i) => note(i.span, "an @import".into()),
         StmtKind::Extern(_) => note(s.span, "an extern".into()),
+        StmtKind::Lang { .. } => note(s.span, "a lang statement".into()),
         _ => {}
     }, &mut |e| match &e.kind {
         ExprKind::Block(b) => note(b.span, format!("a @{} block", b.tag.text)),
@@ -472,6 +473,7 @@ fn walk_stmt(s: &Stmt, fs: &mut dyn FnMut(&Stmt), fe: &mut dyn FnMut(&Expr)) {
     fs(s);
     match &s.kind {
         StmtKind::Let(_, Some(e)) | StmtKind::Const(_, e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) | StmtKind::Throw(e) => walk_expr(e, fs, fe),
+        StmtKind::Lang { entries, .. } => entries.iter().for_each(|(_, e)| walk_expr(e, fs, fe)),
         StmtKind::Assign { target, value, .. } => {
             match target {
                 Target::Name(..) => {}
@@ -1734,7 +1736,7 @@ impl<'a> Gen<'a> {
                     }
                 }
             }
-            StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Block(_) => {
+            StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Block(_) | StmtKind::Lang { .. } => {
                 unreachable!("refused before code is made (23.1)")
             }
         }

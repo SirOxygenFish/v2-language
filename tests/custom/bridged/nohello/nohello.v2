@@ -2,5 +2,5 @@
 try {
     @fake { {} }
 } catch e {
-    print(e.type, e.message.starts_with("engine 'fake' did not start within 1 s"))
+    print(e.type, e.message.starts_with("language 'fake' did not start within 1 s"))
 }

@@ -280,7 +280,7 @@ pub fn check(file: &str) -> i32 {
 /// notes and the config file read. Missing engines are information, not failure: exit 0.
 pub fn doctor(cfg: Rc<Config>) -> i32 {
     let reg = Registry::real(cfg.clone(), CacheMode::Refresh);
-    let mut rows: Vec<[String; 5]> = vec![["ENGINE", "STATUS", "COMMAND", "VERSION", "FROM"].map(String::from)];
+    let mut rows: Vec<[String; 5]> = vec![["LANGUAGE", "STATUS", "COMMAND", "VERSION", "FROM"].map(String::from)];
     let mut notes: Vec<String> = Vec::new();
     let (mut ready, mut not_ready) = (Vec::new(), Vec::new());
     // The engines whose program answered --version but didn't start.
@@ -290,7 +290,7 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
         let skipped = |list: &[(std::path::PathBuf, String)], notes: &mut Vec<String>| {
             notes.extend(list.iter().map(|(p, why)| format!("{id}: skipped {} ({why})", p.display())));
         };
-        // V2_ENGINE_PY, left set, wins over the project's venv (18.3): said first.
+        // V2_LANG_PY, left set, wins over the project's venv (18.3): said first.
         notes.extend(crate::engines::resolve::unused_venv(&cfg).filter(|_| id == "py").map(|(_, note)| format!("py: {note}")));
         // A run engine (built-in or custom) or a custom bridged one (19.2): COMMAND is its template,
         // `{file}` included; a custom engine has no probe, so no VERSION.
@@ -340,7 +340,7 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
                 if host_failed || failure.is_some() {
                     rows.push([id.clone(), "broken".into(), e.shown(), version, e.origin.label()]);
                     match (&spec.session_of, failure) {
-                        (Some(host), _) => notes.push(format!("{id}: @{id} blocks run on the {host} engine: see {host} above")),
+                        (Some(host), _) => notes.push(format!("{id}: @{id} blocks run on the {host} language: see {host} above")),
                         (None, why) => {
                             skipped(&e.skipped, &mut notes);
                             notes.push(format!("{id}: {} {}", e.shown(), why.unwrap_or_default()));
@@ -413,12 +413,12 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
                     // `env -i v2 doctor`: nothing was searched, so installing wouldn't help.
                     (Status::Missing, _, _) if std::env::var_os("PATH").is_none_or(|p| p.is_empty()) => {
                         let key = spec.session_of.as_deref().unwrap_or(&id);
-                        format!("not found: PATH isn't set, so nothing was searched; set it, or name the program in v2.toml, [engines.{key}] command")
+                        format!("not found: PATH isn't set, so nothing was searched; set it, or name the program in v2.toml, [lang.{key}] program")
                     }
                     // Installed where PATH doesn't look (cron's PATH, /opt): name it instead.
                     (Status::Missing, _, _) => {
                         let key = spec.session_of.as_deref().unwrap_or(&id);
-                        format!("not found; install: {}; installed where PATH doesn't look: [engines.{key}] command in v2.toml, or V2_ENGINE_{}", install_hint(&id), key.to_uppercase())
+                        format!("not found; install: {}; installed where PATH doesn't look: [lang.{key}] program in v2.toml, or V2_LANG_{}", install_hint(&id), key.to_uppercase())
                     }
                     (Status::Old(v), Some(min), None) if v >= min => {
                         format!("not supported: found {v}, which has no type stripping; V2 needs {}; install: {}", rule.needs(min), install_hint(&id))
@@ -431,7 +431,7 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
                 // to do (a missing js has the install line for both).
                 let host_found = spec.session_of.as_ref().and_then(|h| rows.iter().find(|r| *r[0] == **h)).is_some_and(|r| r[1] != "ok" && r[1] != "missing");
                 if let (Some(host), true) = (&spec.session_of, host_found) {
-                    notes.push(format!("{id}: @{id} blocks run on the {host} engine: see {host} above"));
+                    notes.push(format!("{id}: @{id} blocks run on the {host} language: see {host} above"));
                     not_ready.push(id);
                     continue;
                 }

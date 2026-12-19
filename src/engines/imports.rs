@@ -224,6 +224,7 @@ fn nested(body: &Body, what: &str, out: &mut Walk) {
 fn stmt(s: &Stmt, out: &mut Walk) {
     match &s.kind {
         StmtKind::Let(_, Some(e)) | StmtKind::Const(_, e) | StmtKind::Expr(e) | StmtKind::Throw(e) | StmtKind::Return(Some(e)) => expr(e, out),
+        StmtKind::Lang { entries, .. } => entries.iter().for_each(|(_, e)| expr(e, out)),
         StmtKind::Let(_, None)
         | StmtKind::Import { .. }
         | StmtKind::Return(None)
@@ -553,7 +554,7 @@ struct Site<'a> {
 
 /// Whom an `ImportError`'s install line is for (13.5).
 enum PipFor {
-    /// The Python V2 was told to use (a venv, a command, V2_ENGINE_PY): its argv.
+    /// The Python V2 was told to use (a venv, a command, V2_LANG_PY): its argv.
     Told(Vec<std::ffi::OsString>),
     /// One found on PATH while the activated venv (VIRTUAL_ENV) has no python that runs: that
     /// venv, and what is wrong with it (`resolve::activated_venv_problem`).
@@ -562,7 +563,7 @@ enum PipFor {
     /// venv or environment, which V2 uses.
     OnPath(Vec<std::ffi::OsString>, PathBuf),
     /// Python's embeddable package without pip (`resolve::pth_python`): whether V2 was told
-    /// to use it (a command, V2_ENGINE_PY), else it was found on PATH.
+    /// to use it (a command, V2_LANG_PY), else it was found on PATH.
     Embeddable(bool),
 }
 
@@ -664,7 +665,7 @@ fn no_ensurepip_line(venv: &Path, run: &str, name: &str) -> String {
 
 /// The hint of a module that wasn't found (13.5), from the engine's own message: what to check,
 /// or what to install, from the folder of the importing .v2 file.
-/// `python`: the Python V2 was told to use (a venv, a command, V2_ENGINE_PY), for the exact
+/// `python`: the Python V2 was told to use (a venv, a command, V2_LANG_PY), for the exact
 /// install command, the activated venv V2 couldn't use, or the venv of one found on PATH; `None`
 /// for another found on PATH.
 fn missing_package_hint(message: &str, site: &Site, python: Option<&PipFor>) -> Option<String> {
@@ -912,7 +913,7 @@ fn venv_has_module(venv: &Path, name: &str) -> bool {
     std::iter::once(venv.join("Lib").join("site-packages")).chain(unix).any(|sp| std::fs::read_dir(sp).into_iter().flatten().flatten().any(entry))
 }
 
-/// 13.5: when `V2_ENGINE_PY` wins over the project's `[python] venv` (`unused`, from
+/// 13.5: when `V2_LANG_PY` wins over the project's `[python] venv` (`unused`, from
 /// `resolve::unused_venv`) and that venv has the module Python didn't find, that comes first in
 /// the hint, then `hint`, joined by `; or ` (`; and ` for what is true either way: `and`).
 fn unused_venv_hint(message: &str, unused: &(PathBuf, String), hint: Option<String>, and: bool) -> Option<String> {
@@ -1380,7 +1381,7 @@ impl Interp {
         };
         let a = &first.text;
         let about = match &*e.kind {
-            "UnknownLangError" => e.message.starts_with(&format!("unknown engine '@{a}'")),
+            "UnknownLangError" => e.message.starts_with(&format!("unknown language '@{a}'")),
             "ImportError" => e.message.starts_with(&format!("no block in this file is labeled '{a}'")),
             _ => false,
         };
@@ -1700,8 +1701,8 @@ impl Interp {
     fn module_unit(&self, file: FileId, key: &str, name: &str) -> Exec<String> {
         // Only bridged engines take module selectors (13.5): nothing is run or sent.
         match self.registry.canonical(key).map(|s| s.kind) {
-            Some(crate::engines::spec::EngineKind::Run) => return Err(import_error(format!("module imports need a bridged engine — '{key}' is a run engine"))),
-            Some(crate::engines::spec::EngineKind::Compiled) => return Err(import_error(format!("module imports need a bridged engine — '{key}' is compiled"))),
+            Some(crate::engines::spec::EngineKind::Run) => return Err(import_error(format!("module imports need a language with an adapter — '{key}' is a run language"))),
+            Some(crate::engines::spec::EngineKind::Compiled) => return Err(import_error(format!("module imports need a language with an adapter — '{key}' is compiled"))),
             _ => {}
         }
         if key == "py" {
@@ -1750,7 +1751,7 @@ impl Interp {
         let s = self.start_engine(&key, at)?;
         self.check_alive(s, at)?;
         if !self.sessions[s].caps.modules {
-            return Err(self.raise(import_error(format!("engine '{key}' cannot import packages")), at));
+            return Err(self.raise(import_error(format!("language '{key}' cannot import packages")), at));
         }
         let from = self.sm.file(file).path.to_string_lossy().into_owned();
         let frame = json!({"t": "module", "unit": unit, "name": joined, "from": from, "names": names});
@@ -1758,7 +1759,7 @@ impl Interp {
         let dir = self.sm.file(file).path.parent().map(Path::to_path_buf).unwrap_or_default();
         let engine = &self.sessions[s].engine;
         let python = pip_for(engine, std::env::var_os("VIRTUAL_ENV").filter(|v| !v.is_empty()).map(PathBuf::from));
-        // V2_ENGINE_PY, left set, wins over the project's venv (18.3).
+        // V2_LANG_PY, left set, wins over the project's venv (18.3).
         let unused = (&*engine.spec.id == "py").then(|| crate::engines::resolve::unused_venv(self.registry.config())).flatten();
         let (root, toml) = (self.registry.config().root.clone(), self.registry.config().file.is_some());
         let shown = self.sm.file(file).display.clone();
@@ -2248,7 +2249,7 @@ mod tests {
         // 13.5: the Python V2 was told to use; for one found on PATH, the activated venv it
         // couldn't use (P1: its python is among the skipped hits, its probe failed), else the
         // venv that python is in (P2), else nobody.
-        let d = temp("pipfor-engine");
+        let d = temp("pipfor-language");
         let (venv, python) = venv_at(&d, ".venv", "home = x\n");
         std::fs::write(&python, "").unwrap();
         let spec = Rc::new(crate::engines::spec::builtins().into_iter().find(|s| &*s.id == "py").unwrap());
@@ -2345,7 +2346,7 @@ mod tests {
         use crate::engines::resolve::{Origin, ResolvedEngine};
         use crate::engines::spec::Version;
         let engine = |origin: Origin, version: Version| ResolvedEngine { spec: spec.clone(), origin, argv: vec![python.clone().into_os_string()], version: Some(version), skipped: Vec::new() };
-        let told = engine(Origin::Config(crate::config::ConfigSource::Env("V2_ENGINE_PY".into())), Version(3, 13, 9));
+        let told = engine(Origin::Config(crate::config::ConfigSource::Env("V2_LANG_PY".into())), Version(3, 13, 9));
         assert!(matches!(pip_for(&told, None), Some(PipFor::Embeddable(true))));
         assert!(matches!(pip_for(&engine(Origin::Path, Version(3, 13, 9)), None), Some(PipFor::Embeddable(false))));
         // Another version's python beside that file isn't the package.
@@ -2360,7 +2361,7 @@ mod tests {
         std::fs::write(proj.join(".venv").join("pyvenv.cfg"), "home = x\n").unwrap();
         let venv_line = format!("there is a virtual environment in {}, which V2 isn't using: name it in a v2.toml next to it, [python] venv = \".venv\"; and {none}", proj.join(".venv").display());
         assert_eq!(hint(&proj, PipFor::Embeddable(false)), venv_line);
-        assert_eq!(hint(&proj, PipFor::Embeddable(true)), none, "V2_ENGINE_PY wins over a venv");
+        assert_eq!(hint(&proj, PipFor::Embeddable(true)), none, "V2_LANG_PY wins over a venv");
         // Round 22 review (1): with pip (import site uncommented in its ._pth, get-pip.py run),
         // its own pip line, which works there.
         let pip = portable.join("Lib").join("site-packages").join("pip");
@@ -2375,15 +2376,15 @@ mod tests {
 
     #[test]
     fn v2_engine_py_over_a_venv_that_has_the_module_is_named_first() {
-        // Round 22 (4): V2_ENGINE_PY, left set, wins over the project's [python] venv; when that
+        // Round 22 (4): V2_LANG_PY, left set, wins over the project's [python] venv; when that
         // venv's site-packages has the module, the hint says so first.
         let d = temp("unused-venv");
         let venv = d.join(".venv");
         let sp = venv.join("lib").join("python3.12").join("site-packages");
         std::fs::create_dir_all(sp.join("tabulate-0.9.0.dist-info")).unwrap();
         std::fs::write(sp.join("tabulate.py"), "").unwrap();
-        let unset = "unset V2_ENGINE_PY";
-        let note = format!("V2_ENGINE_PY is set, so [python] venv '{}' (v2.toml) isn't used: to use it, {unset}", venv.display());
+        let unset = "unset V2_LANG_PY";
+        let note = format!("V2_LANG_PY is set, so [python] venv '{}' (v2.toml) isn't used: to use it, {unset}", venv.display());
         let unused = (venv.clone(), note.clone());
         let pip = "if 'tabulate' isn't misspelled, install it for the Python V2 uses: C:\\py\\python.exe -m pip install tabulate".to_string();
         let message = "No module named 'tabulate'";

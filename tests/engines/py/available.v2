@@ -1,6 +1,6 @@
 // requires: py
 // Aliases name the same engine, and blocks of either share one process (INTERNALS 7.3, 8.1).
-print(engine_available("py"), engine_available("python"))
+print(has_lang("py"), has_lang("python"))
 @python {
     import sys
     sys.v2_marker = "set by @python"

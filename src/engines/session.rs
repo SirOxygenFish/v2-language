@@ -202,11 +202,11 @@ fn conda_run_advice(id: &str, argv: &[OsString], fds: bool, failed: bool) -> Opt
     };
     Some(if fds {
         let even = if tool == "conda" { ", even with --no-capture-output" } else { "" };
-        format!("{tool} run closes them{even}: name the environment's {program}{place} in [engines.{id}] command")
+        format!("{tool} run closes them{even}: name the environment's {program}{place} in [lang.{id}] program")
     } else if tool == "mamba" {
-        format!("if this is mamba 1, whose run is conda's, it passes them through only with --no-capture-output: add it after run, or name the environment's {program}{place} in [engines.{id}] command")
+        format!("if this is mamba 1, whose run is conda's, it passes them through only with --no-capture-output: add it after run, or name the environment's {program}{place} in [lang.{id}] program")
     } else {
-        format!("{tool} run passes them through only with --no-capture-output: add it after run, or name the environment's {program}{place} in [engines.{id}] command")
+        format!("{tool} run passes them through only with --no-capture-output: add it after run, or name the environment's {program}{place} in [lang.{id}] program")
     })
 }
 
@@ -487,13 +487,13 @@ impl Interp {
                 self.kill_session(s, DeadReason::StartupTimeout(limit));
                 return error(
                     "TimeoutError",
-                    format!("engine '{tag}' did not start within {} ({path}); raise [engines.{tag}] startup_timeout if it is only slow", secs(limit)),
+                    format!("language '{tag}' did not start within {} ({path}); raise [lang.{tag}] startup_timeout if it is only slow", secs(limit)),
                 );
             }
             self.kill_session(s, DeadReason::CallTimeout(limit));
             return error(
                 "TimeoutError",
-                format!("{} in engine '{tag}' exceeded call_timeout ({}); the engine was stopped", pending.name, secs(limit)),
+                format!("{} in language '{tag}' exceeded call_timeout ({}); the language was stopped", pending.name, secs(limit)),
             );
         }
         let pid = self.sessions[s].hello.as_ref().map(|h| h.pid);
@@ -514,11 +514,11 @@ impl Interp {
             let vars = if set.is_empty() { String::new() } else { format!("; {}", super::spec::startup_vars_fix(&set)) };
             // Node.js reserves about 1 GB of address space as it starts (round 16).
             let limit = super::spec::limit_fix(&tag).map(|f| format!("; {f}")).unwrap_or_default();
-            return error("LangCrashError", format!("engine '{tag}' exited during startup ({how}); see its error output above, if any{wrapper}{vars}{limit}"));
+            return error("LangCrashError", format!("language '{tag}' exited during startup ({how}); see its error output above, if any{wrapper}{vars}{limit}"));
         }
         let pid = pid.map_or_else(String::new, |p| format!(" (pid {p})"));
         let node = node_options_note(&tag);
-        error("LangCrashError", format!("engine '{tag}'{pid} exited during {} ({how}); see its error output above, if any{node}", pending.name))
+        error("LangCrashError", format!("language '{tag}'{pid} exited during {} ({how}); see its error output above, if any{node}", pending.name))
     }
 
     /// 8.4: preload noise to stderr, `hello` (VEP/1, caps, version), then `init`, all within
@@ -532,7 +532,7 @@ impl Interp {
                 Some(Ok(Some(line))) => line,
                 Some(Err(ReadErr::TooLong)) => {
                     self.kill_session(s, DeadReason::Protocol);
-                    return Err(self.raise(error("ProtocolError", format!("frame from engine '{tag}' exceeds 64 MiB")), at));
+                    return Err(self.raise(error("ProtocolError", format!("frame from language '{tag}' exceeds 64 MiB")), at));
                 }
                 _ => {
                     let flow = self.worker_gone(s, &startup, at);
@@ -554,12 +554,12 @@ impl Interp {
                     let flow = match t {
                         Some(t) if t != "hello" => {
                             self.kill_session(s, DeadReason::Protocol);
-                            error("ProtocolError", format!("engine '{tag}' sent '{t}' before hello"))
+                            error("ProtocolError", format!("language '{tag}' sent '{t}' before hello"))
                         }
-                        // 9.3: `engine 'py' speaks VEP/2; this V2 speaks VEP/1`.
+                        // 9.3: `language 'py' speaks VEP/2; this V2 speaks VEP/1`.
                         _ if what.starts_with("speaks VEP/") => {
                             self.kill_session(s, DeadReason::Protocol);
-                            error("ProtocolError", format!("engine '{tag}' {what}"))
+                            error("ProtocolError", format!("language '{tag}' {what}"))
                         }
                         _ => self.protocol_violation(s, &what, frame),
                     };
@@ -611,7 +611,7 @@ impl Interp {
             // `init` answered with `err`, whatever its type (8.4).
             Err(Flow::Error(e)) => {
                 self.kill_session(s, DeadReason::Exited { exit: None, during: None, at: Some(at) });
-                let flow = error("LangCrashError", format!("engine '{tag}' failed to start: {}", e.message));
+                let flow = error("LangCrashError", format!("language '{tag}' failed to start: {}", e.message));
                 Err(self.raise(flow, at))
             }
             Err(f) => {
@@ -642,7 +642,7 @@ impl Interp {
             State::Dead(DeadReason::Protocol) => Some("broke the protocol".into()),
             State::Handshaking | State::Closing | State::Closed => Some("shut down".into()),
         };
-        why.map(|why| error("LangCrashError", format!("engine '{tag}' is not running (stopped earlier: {why}); engines are not restarted")))
+        why.map(|why| error("LangCrashError", format!("language '{tag}' is not running (stopped earlier: {why}); languages are not restarted")))
     }
 
     /// The use of a session that is not running (8.2, 8.6).
@@ -656,7 +656,7 @@ impl Interp {
         if let Some(exit) = idle_exit {
             process::stop_if_interrupted();
             self.kill_session(s, DeadReason::Exited { exit: Some(exit), during: None, at: Some(at) });
-            let msg = format!("engine '{tag}' exited while idle ({}){}", exit.describe(), node_options_note(&tag));
+            let msg = format!("language '{tag}' exited while idle ({}){}", exit.describe(), node_options_note(&tag));
             return Err(self.raise(error("LangCrashError", msg), at));
         }
         Ok(())
@@ -789,7 +789,7 @@ impl Interp {
             let line = match read {
                 Ok(Some(line)) => line,
                 Err(ReadErr::TooLong) => {
-                    let msg = format!("frame from engine '{}' exceeds 64 MiB", self.tag(s));
+                    let msg = format!("frame from language '{}' exceeds 64 MiB", self.tag(s));
                     self.kill_session(s, DeadReason::Protocol);
                     return Err(self.raise(error("ProtocolError", msg), at));
                 }
@@ -988,7 +988,7 @@ impl Interp {
     fn gone_now(&mut self, s: SessionId, at: Span) -> Flow {
         match self.sessions[s].pending.pop() {
             Some(pending) => self.worker_gone(s, &pending, at),
-            None => self.not_running(s).unwrap_or_else(|| error("LangCrashError", format!("engine '{}' exited", self.tag(s)))),
+            None => self.not_running(s).unwrap_or_else(|| error("LangCrashError", format!("language '{}' exited", self.tag(s)))),
         }
     }
 

@@ -105,6 +105,9 @@ pub enum StmtKind {
     Extern(Rc<Extern>),
     /// A block in statement position: an action or definition block.
     Block(Rc<EngineBlock>),
+    /// `lang NAME { run: …, ext: … }` (4.1, 17.2): a custom language, declared when it runs.
+    /// The keys are checked by the parser and in source order; their values are expressions.
+    Lang { name: Name, entries: Vec<(Name, Expr)> },
 }
 
 #[allow(dead_code)]

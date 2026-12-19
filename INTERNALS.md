@@ -99,7 +99,7 @@ A non-UTF-8 path: exit 2. Invalid UTF-8 text: an error at the first bad byte (`s
 ### 3.2 Tokens
 Keywords: DOCS 18; after `.` or `?.` a keyword is a name. Operators match longest first; `& | ^ ~ << >>` are `V2 has no bitwise operators`. Pasted characters are named by `lexer::shown_char`. Identifiers: `_` or `char::is_alphabetic`, then those or ASCII digits; no normalization. A `#!` first line is skipped. A `//` right after an operand and before a number (`n // 2`) is an error, not a comment.
 ### 3.3 Where statements end
-Bracket stack: `Paren`, `Bracket`, `Dict`, `Body`, `Interp`. A `{` is a Body brace after `)`, `]`, `}`, `=>`, a name, a literal, `else`, `try`, `catch` or `finally`; else a Dict brace.
+Bracket stack: `Paren`, `Bracket`, `Dict`, `Body`, `Interp`. A `{` is a Body brace after `)`, `]`, `}`, `=>`, a name, a literal, `else`, `try`, `catch` or `finally`, except after the names `lang NAME` (4.1's `lang`, whose entries are a dict's); else a Dict brace.
 
 A line break is one `Newline` unless: (1) the top is `Paren`, `Bracket`, `Dict` or `Interp`; (2) the previous token is `,` `=>` `=` `+=` `-=` `*=` `/=` `%=` `+` `-` `*` `/` `%` `**` `==` `!=` `<` `>` `<=` `>=` `&&` `||` `??` `?` `:` `!` `.` `?.` `..` `...` `in` `not` `as` `from`; (3) the next code line starts with `.` (not `..`) or `?.`. `Newline`s before `elif`, `else`, `catch`, `finally` are skipped. A body `{` must be on its header's line.
 ### 3.4 Numbers
@@ -123,7 +123,7 @@ Scanned as C under C1 and C2, no fence; parsed by `ffi::cdecl` at parse time (16
 ```ebnf
 program = stmts EOF ;  body = "{" stmts "}" ;  stmts = { SEP } { statement ( SEP { SEP } | &"}" | &EOF ) }
 statement = let | const | if | while | for | "break" | "continue" | return | throw | try | func
-  | import | engine_import | extern | block | expr [ assign_op expr ]
+  | import | engine_import | extern | lang | block | expr [ assign_op expr ]
 let = "let" NAME [ "=" expr ] ;  const = "const" NAME "=" expr ;  throw = "throw" expr
 if = "if" expr body { "elif" expr body } [ "else" body ] ;  while = "while" expr body
 for = "for" ( for_head | "(" for_head ")" ) body ;  for_head = NAME [ "," NAME ] "in" expr [ ".." expr ]
@@ -132,6 +132,7 @@ param = NAME [ "=" expr ] | "..." NAME ;  return = "return" [ expr ]
 assign_op = "=" | "+=" | "-=" | "*=" | "/=" | "%="
 try = "try" body [ "catch" [ NAME | "(" NAME ")" ] body ] [ "finally" body ]
 import = "import" STRING "as" NAME ;  extern = "extern" STRING [ "as" NAME ] RAW
+lang = "lang" NAME "{" [ entry { "," entry } [ "," ] ] "}"   (* "lang" is a NAME token *)
 engine_import = "@import" ( "{" items "}" "from" selector | selector "as" NAME )
 items = item { "," item } [ "," ] ;  item = ( NAME | STRING ) [ "as" NAME ]
 selector = AT_TAG [ "." NAME ] | NAME | NAME "." segment { "." segment } | "v2" ;  segment = NAME | STRING
@@ -143,6 +144,7 @@ entry = ( WORD | STRING | "[" expr "]" ) ":" expr   (* WORD = NAME | KEYWORD *)
 ```
 - A block outside statement position is a whole `expr` and must be an action block; an operator on it needs parentheses.
 - `lambda` is a primary. A `(` holds parameters only when `=>` follows its `)` (`arrow_after`; looked for only when a `)`, `...`, `*`, `**`, or a name and then `,` `)` or `=`, follows the `(`). A body whose first statement starts `NAME:`, `STRING:` or `KEYWORD:` is `` a `{` after `=>` starts a function body, not a dict `` (hint `=> ({a: 1})`). An anonymous `func(` is `an anonymous function is written (x) => ... now`. The tree is a `FuncDecl` with no name, as `func(…)` made before.
+- `lang` is a name, not a keyword: a statement is `lang` only when it starts with the names `lang` and NAME and a `{` follows (`Parser::lang_stmt`); `let lang = 1`, `f(lang)`, `e.lang` are names. Its entries are a dict's (`dict_entries`); the keys must be `run`, `adapter`, `ext`, `startup_timeout`, `call_timeout` (17.1), once each, `run` or `adapter` and not both. The tree is `StmtKind::Lang { name, entries }` (17.2).
 - Assignment is a statement. Limits: 256 nested levels (`nested too deeply`), operator chains 10,000 deep (`expression too long`).
 ### 4.2 Precedence
 DOCS 3.4's table.
@@ -292,13 +294,13 @@ An `EngineSpec` (`kind` `Bridged | Compiled | Run`; `session_of` `js` for ts) re
 
 `spec::builtins`: py (`python3`, `python`; ≥ 3.10), js (`node`; ≥ 22.13, not 23.0 or 23.1), ts (js's session), c and cpp (`cc`/`c++`, `gcc`/`g++`, `clang`/`clang++`; gcc ≥ 7, clang ≥ 5), rust (≥ 1.56), zig (≥ 0.14), go (≥ 1.21), lua (`lua5.5`, `lua5.4`, `lua`; ≥ 5.4), and the run engines ruby, java (≥ 11) and cs (`dotnet run`). Shells aren't built in.
 
-### 7.3 Tags, UnknownLangError and `engine_available`
+### 7.3 Tags, UnknownLangError and `has_lang`
 
-`canonical(tag)` maps aliases everywhere. `resolve_tag` raises `UnknownLangError: unknown engine '@pyhton' (did you mean '@py'?)`, or `… — known engines: …; declare it in [engines.perl] in v2.toml, or with define_engine` (shell tags: `registry::shell_engine`). `engine_available` is `false` for an unknown tag, else whether resolution succeeds; it never starts a session.
+`canonical(tag)` maps aliases everywhere. `resolve_tag` raises `UnknownLangError: unknown language '@pyhton' (did you mean '@py'?)`, or `… — known languages: …; declare it in [lang.perl] in v2.toml, or with a lang statement` (shell tags: `registry::shell_engine`, whose hint is `lang sh { run: "bash {file}", ext: "sh" }`). `has_lang(name)` (`Registry::engine_available`) is `false` for an unknown tag, else whether resolution succeeds; it never starts a session.
 
 ### 7.4 Custom engines in the registry
 
-A custom engine resolves by finding `command[0]` only: `LangNotFoundError: 'perl' not found on PATH (engine declared in /p/v2.toml)`.
+A custom engine resolves by finding `command[0]` only: `LangNotFoundError: 'perl' not found on PATH (language declared in /p/v2.toml)`.
 
 ### 7.5 Finding an executable
 
@@ -306,7 +308,7 @@ A custom engine resolves by finding `command[0]` only: `LangNotFoundError: 'perl
 
 ### 7.6 Per-engine rules
 
-- A configured command or venv (18.3) never falls back: `LangNotFoundError: engine 'py' command '…' not found (set by /p/v2.toml)` or `… is not usable: <reason>`.
+- A configured command or venv (18.3) never falls back: `LangNotFoundError: language 'py' program '…' not found (set by /p/v2.toml)` or `… is not usable: <reason>`.
 - Else the candidates, folder by folder, stop at the first usable hit; others go to `skipped` with a reason (`too old: 3.9.6 < 3.10`, `version probe timed out (10 s)`).
 - py uses a venv's `bin/python` or `bin/python3` only with `pyvenv.cfg`; broken venvs have their own messages (`venv_maker`, `foreign_venv`, `activated_venv_problem`).
 - ts resolves as js. rust's `host` must be V2's triple; builds use the `<sysroot>/bin/rustc` rustup picks. go builds with `GOTOOLCHAIN=local`.
@@ -317,7 +319,7 @@ A probe runs `argv + probe args` (stdin null, the user's cwd, 8.3's rules) for 1
 
 ### 7.8 LangNotFoundError messages
 
-`LangNotFoundError` (exit 3), from `resolve::not_found_message`: a head (`engine 'py' (Python) not found`, `… is too old: found 3.9.6, V2 needs 3.10+`, `… was found but doesn't run (see why below)`), then `tried:`, `skipped:`, `fix:` (`library_fix`, `limit_fix`, `probe_fix`), `install:` (`spec::install_hint`: apt or dnf per `/etc/os-release`; none for run engines) and `or set [engines.py] command in v2.toml, or V2_ENGINE_PY`.
+`LangNotFoundError` (exit 3), from `resolve::not_found_message`: a head (`language 'py' (Python) not found`, `… is too old: found 3.9.6, V2 needs 3.10+`, `… was found but doesn't run (see why below)`), then `tried:`, `skipped:`, `fix:` (`library_fix`, `limit_fix`, `probe_fix`), `install:` (`spec::install_hint`: apt or dnf per `/etc/os-release`; none for run engines) and `or set [lang.py] program in v2.toml, or V2_LANG_PY`.
 
 ---
 
@@ -331,7 +333,7 @@ A probe runs `argv + probe args` (stdin null, the user's cwd, 8.3's rules) for 1
 
 ### 8.2 State machine
 
-First need spawns (never `engine_available`); the `init` reply makes it Ready; requests nest as Busy(n); EOF, exit, timeout or a protocol error make it Dead; program exit, Closing then Closed. Dead is final: every use raises `LangCrashError: engine 'py' is not running (stopped earlier: <why>); engines are not restarted`, and SpawnFailed re-raises its `LangNotFoundError`. Its releases are dropped; its blocks stay `Loaded`.
+First need spawns (never `has_lang`); the `init` reply makes it Ready; requests nest as Busy(n); EOF, exit, timeout or a protocol error make it Dead; program exit, Closing then Closed. Dead is final: every use raises `LangCrashError: language 'py' is not running (stopped earlier: <why>); languages are not restarted`, and SpawnFailed re-raises its `LangNotFoundError`. Its releases are dropped; its blocks stay `Loaded`.
 
 ### 8.3 Spawning and child processes
 
@@ -339,15 +341,15 @@ A worker gets the host's cwd and env plus `spec.env`, piped stdin and stdout (or
 
 ### 8.4 Handshake
 
-One deadline, `startup_timeout` (default 30 s; 0 = none), covers spawn, `hello` and the `init` reply. A `hello` version below 7.2's minimum: `LangNotFoundError: Python 3.9.6 at <path> is too old (needs 3.10+)`. An `init` `err`: `LangCrashError: engine 'py' failed to start: <message>`. Early EOF: `LangCrashError: engine 'py' exited during startup (exit code 1); see its error output above, if any`, plus clauses (`wrapper_note`, `read_at_start`, `limit_fix`). Deadline: `TimeoutError: engine 'py' did not start within 30 s (<path>); raise [engines.py] startup_timeout if it is only slow`.
+One deadline, `startup_timeout` (default 30 s; 0 = none), covers spawn, `hello` and the `init` reply. A `hello` version below 7.2's minimum: `LangNotFoundError: Python 3.9.6 at <path> is too old (needs 3.10+)`. An `init` `err`: `LangCrashError: language 'py' failed to start: <message>`. Early EOF: `LangCrashError: language 'py' exited during startup (exit code 1); see its error output above, if any`, plus clauses (`wrapper_note`, `read_at_start`, `limit_fix`). Deadline: `TimeoutError: language 'py' did not start within 30 s (<path>); raise [lang.py] startup_timeout if it is only slow`.
 
 ### 8.5 Requests and call_timeout
 
-Before a request the host checks the child and the depth limit and sends queued releases (not those it names). The watchdog keeps a stack of timers; only the top one runs. Each request pushes one with `call_timeout`; an inbound `call` pauses it until its reply, so only the innermost pending host→worker request is timed; in-process calls never are. Stopped time (Ctrl+Z, sleep) is skipped. Expiry kills the tree: `TimeoutError: a call to 'slow' in engine 'py' exceeded call_timeout (5 s); the engine was stopped`.
+Before a request the host checks the child and the depth limit and sends queued releases (not those it names). The watchdog keeps a stack of timers; only the top one runs. Each request pushes one with `call_timeout`; an inbound `call` pauses it until its reply, so only the innermost pending host→worker request is timed; in-process calls never are. Stopped time (Ctrl+Z, sleep) is skipped. Expiry kills the tree: `TimeoutError: a call to 'slow' in language 'py' exceeded call_timeout (5 s); the language was stopped`.
 
 ### 8.6 Crash detection
 
-EOF, a pipe error, exit or a fatal protocol error kill and reap the worker. The pending request gets `LangCrashError: engine 'py' (pid 4242) exited during a call to 'ratio' (exit code 3); see its error output above, if any`; an idle death shows at the next use as `… exited while idle (exit code 1)`. EOFs from an interrupt aren't reported.
+EOF, a pipe error, exit or a fatal protocol error kill and reap the worker. The pending request gets `LangCrashError: language 'py' (pid 4242) exited during a call to 'ratio' (exit code 3); see its error output above, if any`; an idle death shows at the next use as `… exited while idle (exit code 1)`. EOFs from an interrupt aren't reported.
 
 ### 8.7 Shutdown and interrupts
 
@@ -367,7 +369,7 @@ VEP/1 is frozen: any change is a VEP/2, announced by `hello`'s `vep`. Host side:
 
 - Host→worker frames go on the worker's stdin, worker→host on its stdout (or 9.9's fds). Worker stderr is never parsed.
 - A frame is one compact UTF-8 JSON object, `t` first, ended by a single `\n` (control characters in strings escaped). Readers split raw bytes on `\n` only; one `\r` before it is tolerated.
-- **64 MiB per frame, both ways.** The host won't send more (`ConvertError: value too large to send to engine 'py' (70 MiB, limit 64 MiB)`); a longer incoming line is fatal (`ProtocolError: frame from engine 'py' exceeds 64 MiB`). Adapters never send more: a reply becomes `err` `ConvertError`, a stub call raises it, `out` text is chunked.
+- **64 MiB per frame, both ways.** The host won't send more (`ConvertError: value too large to send to language 'py' (70 MiB, limit 64 MiB)`); a longer incoming line is fatal (`ProtocolError: frame from language 'py' exceeds 64 MiB`). Adapters never send more: a reply becomes `err` `ConvertError`, a stub call raises it, `out` text is chunked.
 - An adapter exits 0 on stdin EOF or broken stdout, 2 on an unparseable line or unexpected reply.
 - Unknown members are ignored; an unknown `t` is fatal from a worker, and an adapter answers one carrying an `id` with `err` `ProtocolError`.
 
@@ -391,9 +393,9 @@ VEP/1 is frozen: any change is a VEP/2, announced by `hello`'s `vep`. Host side:
 
 ### 9.3 Handshake: `hello` and `init`
 
-- `hello` comes before any user code. `vep` must be `1`, else fatal (`ProtocolError: engine 'py' speaks VEP/2; this V2 speaks VEP/1`). `version` is the interpreter's (8.4 checks it); `pid` its own pid, or `0`.
+- `hello` comes before any user code. `vep` must be `1`, else fatal (`ProtocolError: language 'py' speaks VEP/2; this V2 speaks VEP/1`). `version` is the interpreter's (8.4 checks it); `pid` its own pid, or `0`.
 - `caps` are strings: `modules`, `handles`, `kwargs`, `reverse` (17.5); others are ignored. py sends all four, js and lua all but `kwargs`.
-- Before `hello`, non-JSON stdout lines, and text before `{"t":"hello"`, go to the host's stderr. Any other first frame is fatal: `ProtocolError: engine 'py' sent 'ret' before hello`.
+- Before `hello`, non-JSON stdout lines, and text before `{"t":"hello"`, go to the host's stderr. Any other first frame is fatal: `ProtocolError: language 'py' sent 'ret' before hello`.
 - `init` is always the first request, answered with `ret` `null` (an `err` kills the worker). Its `caps` are the host's extras (`[]`; `buffer` is reserved). `project_root` is the canonical folder holding `v2.toml`, else the entry script's. `terminals` is `{"stdout": [columns, rows], "stderr": null}` (`null`: not a terminal).
 
 ### 9.4 Units: `load` and `module`
@@ -438,7 +440,7 @@ Only while the innermost entry on the adapter's stack is an executing host reque
 
 ### 9.11 Malformed input and `ProtocolError`
 
-A fatal error kills the worker and raises `ProtocolError: engine 'py' broke the protocol: <what> (got: <first 80 bytes, escaped>)`. Fatal: a line that isn't a JSON object, invalid UTF-8, a lone-surrogate escape, over 64 MiB or nested past 1,000; a bad first frame or `vep`; an unknown `t` or a missing or mistyped member; a reply out of order; a frame a worker may not send (`init`, `load`, `module`, `op`, `bye`, a `call` to `unit`/`h` or without `reverse`, an `h` tag without `handles`); a bad `$v2` tag, an `int` tag outside i64, nesting past 256. Not fatal: an unknown `route`/`fn` id; an adapter's `err` `ProtocolError`.
+A fatal error kills the worker and raises `ProtocolError: language 'py' broke the protocol: <what> (got: <first 80 bytes, escaped>)`. Fatal: a line that isn't a JSON object, invalid UTF-8, a lone-surrogate escape, over 64 MiB or nested past 1,000; a bad first frame or `vep`; an unknown `t` or a missing or mistyped member; a reply out of order; a frame a worker may not send (`init`, `load`, `module`, `op`, `bye`, a `call` to `unit`/`h` or without `reverse`, an `h` tag without `handles`); a bad `$v2` tag, an `int` tag outside i64, nesting past 256. Not fatal: an unknown `route`/`fn` id; an adapter's `err` `ProtocolError`.
 
 ### 9.12 Why it cannot deadlock
 
@@ -516,7 +518,7 @@ Foreign callables returned as values are `callable` handles. Handles are equal i
 
 ### 11.7 Invalid uses
 
-A non-callable handle sent to another session: `ConvertError: this handle belongs to engine 'py' and can't be passed to 'js' — convert it with to_data(h) first`. To native code, arithmetic, dict keys and `to_json` are errors too; after its session died, `LangCrashError`.
+A non-callable handle sent to another session: `ConvertError: this handle belongs to language 'py' and can't be passed to 'js' — convert it with to_data(h) first`. To native code, arithmetic, dict keys and `to_json` are errors too; after its session died, `LangCrashError`.
 
 ### 11.8 V2 callables inside workers
 
@@ -536,7 +538,7 @@ Host: `engines/units.rs`.
 
 Definition blocks keep a state in `Interp.units` and load once, never retried; action blocks run on every reach, fresh. `exec_block`:
 1. State: `Loaded`/`Waiting` → `null`, args unevaluated; `Failed(e)` → `ImportError: block 'stats' failed to load: <message>`; `Loading` → `ImportError: block 'stats' is still loading (reached again during its own load)`; else `Loading`.
-2. Resolve the engine. 3. A run engine with `@export` or `@import`: `ImportError: @{tag} blocks cannot @export or @import — '{tag}' is a run engine`.
+2. Resolve the engine. 3. A run engine with `@export` or `@import`: `ImportError: @{tag} blocks cannot @export or @import — '{tag}' is a run language`.
 4. Args, left to right. 5. Inner imports → `imports` entries (13.7). 6. Dispatch: `load`, ch. 15 or 17.3.
 7. Register exports, `Loaded`; an error in steps 2–7 is stored as `Failed`, then thrown. 8. Value: `ret.value` with `want_value`, compiled or run stdout (6.3), else `null`.
 
@@ -596,7 +598,7 @@ A use that can't wait first starts the languages of the `Waiting` blocks `sel` m
 
 ### 13.5 Module units
 
-One unit per module per session, imported once (a bare name's first import wins). Only bridged engines with `modules` take them (`ImportError: module imports need a bridged engine — 'c' is compiled`). Missing modules get hints (`missing_package_hint`, `npm_hint`).
+One unit per module per session, imported once (a bare name's first import wins). Only bridged engines with `modules` take them (`ImportError: module imports need a language with an adapter — 'c' is compiled`). Missing modules get hints (`missing_package_hint`, `npm_hint`).
 
 ### 13.6 Routes
 
@@ -640,7 +642,7 @@ May port either file (17.6); map lines with a `line - 1` offset; `col: null` whe
 
 ### 14.6 lua.lua
 
-Lua 5.4, 5.5. Protocol on `V2_VEP_FDS`, else stdin/stdout. `os.exit(n)` raises `ForeignError: os.exit(3) can't end V2's Lua engine; …`. Value: `return (<source>)` first. `attempt to yield across a call into V2 (the coroutine is still in a V2 function it called)`.
+Lua 5.4, 5.5. Protocol on `V2_VEP_FDS`, else stdin/stdout. `os.exit(n)` raises `ForeignError: os.exit(3) can't end V2's Lua worker; …`. Value: `return (<source>)` first. `attempt to yield across a call into V2 (the coroutine is still in a V2 function it called)`.
 
 ## 15. Compiled blocks: the build bridge
 
@@ -732,25 +734,25 @@ One leaked closure per function and signature (`MADE`). Off-thread: `v2: a C lib
 
 ## 17. Custom engines
 
-From an `[engines.<tag>]` table (18.2) or `define_engine` (17.2). `run` (`engines/runonly.rs`, DOCS 13.1) runs a command on a temp file; `bridged` speaks VEP/1 through `engines/session`, as `py` does (DOCS 13.2). Custom tags use the Plain scan profile (3.8).
+Users call engines languages (DOCS 5, 13): a custom engine is a "custom language", declared by a `[lang.<tag>]` table (18.2) or a `lang` statement (17.2). Its kind is the key that holds its command: `run` (`CustomKind::Run`, `engines/runonly.rs`, DOCS 13.1) runs a command on a temp file; `adapter` (`CustomKind::Bridged`) speaks VEP/1 through `engines/session`, as `py` does (DOCS 13.2). Custom tags use the Plain scan profile (3.8).
 
 ### 17.1 Specs and validation
 
-One validator, `engines/spec::validate`; `base_dir` is the project root, or the `define_engine` caller's folder.
+One validator, `engines/spec::validate`, for a table and a statement's values (as TOML values: a V2 str, int, float, bool or list of them); `base_dir` is the project root, or the folder of the statement's file.
 
 | Key | Kinds | Rule | Default |
 |---|---|---|---|
-| `kind` | both | `"run"` or `"bridged"` | required |
-| `command` | both | non-empty strings; run: one contains `{file}`; bridged: none | required |
+| `run` | run | a command; one word contains `{file}` | `run` or `adapter` |
+| `adapter` | adapter | a command; no word contains `{file}` | |
 | `ext` | run | `[A-Za-z0-9_]+`, one leading `.` dropped | the tag |
-| `startup_timeout` | bridged | seconds ≥ 0; 0 = none | 30 |
+| `startup_timeout` | adapter | seconds ≥ 0; 0 = none | 30 |
 | `call_timeout` | both | the same | 0 |
 
-Tags match `[a-z][a-z0-9_]{0,31}`; `v2`, `export`, `import` are reserved. Messages: `invalid engine tag '{t}': a tag is a lowercase letter, then up to 31 lowercase letters, digits and _`; `'{t}' is reserved`; `'kind' is required: "run" or "bridged"`; `'kind' must be "run" or "bridged", got "walk"`; `'command' is required`; `'command' must be a non-empty array of non-empty strings`; `command must contain {file}`; `a bridged engine's command can't contain {file}: the adapter gets the code over the protocol`; `'ext' must be letters, digits and _, got "p.l"`; `'{k}' does not apply to {kind} engines`; `'{k}' must be a non-negative number of seconds, got -1`.
+A command is a list of non-empty strings, or a string `config::split_command` splits: whitespace separates words, `"…"` and `'…'` group what they hold as written (inside a word too: `--a="x y"` is `--a=x y`); no escapes, no expansion, no shell. Tags match `[a-z][a-z0-9_]{0,31}`; `v2`, `export`, `import` are reserved. Messages: `invalid language tag '{t}': a tag is a lowercase letter, then up to 31 lowercase letters, digits and _`; `'{t}' is reserved`; `'run' (a command with {file}) or 'adapter' (the command that starts an adapter) is required`; `give run or adapter, not both`; `'run' must be a string or a list of strings, got integer`; `'run' must be a non-empty command, without empty words`; `'run': a ' isn't closed`; `run must contain {file}`; `adapter can't contain {file}: the adapter gets the code over the protocol`; `'ext' must be letters, digits and _, got "p.l"`; `'ext' only applies to a run command`; `'startup_timeout' only applies to an adapter`; `'{k}' must be a non-negative number of seconds, got -1`.
 
 ### 17.2 Registration
 
-A table named after a built-in tag configures it (`built-in engine '{tag}' can't change 'kind'`). `define_engine(tag, kind, command, ext, startup_timeout, call_timeout)` validates the same way, its errors `ValueError`s prefixed `define_engine: `; also `define_engine: 'py' is a built-in engine — configure it in [engines.py] in v2.toml` and `define_engine: engine 'r' is already declared (main.v2:3)`. It returns `null` and starts nothing. `engine_available(tag)` only checks that `command[0]` resolves.
+A table named after a built-in tag configures it (18.2). `lang NAME { key: value, … }` (4.1, `StmtKind::Lang`) is a statement: the parser checks its keys (SyntaxErrors: `unknown key 'comand' in lang r` with a did-you-mean, or for `kind`/`command` a hint naming `run:`/`adapter:`; `'run' is given twice in lang r`; `lang r takes run: or adapter:, not both`; `lang r needs run: (a command with {file}) or adapter: (the command that starts an adapter)`). When it runs, the walker evaluates the values in source order (the VM leaves a body holding one to the walker) and `builtins::declare_lang` validates them as a table, its errors `ValueError`s prefixed `lang: ` at the statement: a value no table holds (`'run' can't be null`), 17.1's, `lang: 'py' is a built-in language — configure it in [lang.py] in v2.toml` and `lang: language 'r' is already declared (main.v2:3)`. It starts nothing. `has_lang(name)` only checks that `command[0]` resolves. `define_engine` and `engine_available` (before 11.6) are NameErrors whose message names `lang` and `has_lang` (`interp::name_habit`).
 
 ### 17.3 Run engines
 
@@ -763,7 +765,7 @@ A table named after a built-in tag configures it (`built-in engine '{tag}' can't
 
 ### 17.4 Block args as environment variables
 
-Inherited environment minus every `V2_ARG_*`, plus `V2_ARG_<name>` per arg: a `str` as is, others as compact JSON. Errors: ValueError `block arg '{name}' can't be used as an environment variable name`; ConvertError `block arg '{name}': a {type} can't be passed to a run engine`, `block arg '{name}': NaN and infinity have no JSON form`, `block arg '{name}' contains a NUL character`.
+Inherited environment minus every `V2_ARG_*`, plus `V2_ARG_<name>` per arg: a `str` as is, others as compact JSON. Errors: ValueError `block arg '{name}' can't be used as an environment variable name`; ConvertError `block arg '{name}': a {type} can't be passed to a run language`, `block arg '{name}': NaN and infinity have no JSON form`, `block arg '{name}' contains a NUL character`.
 
 ### 17.5 Bridged engines
 
@@ -771,10 +773,10 @@ One worker per tag per run, started lazily, VEP on stdin/stdout, cwd and environ
 
 | Cap | Without it, the host raises |
 |---|---|
-| `modules` | ImportError `engine '{tag}' cannot import packages` |
+| `modules` | ImportError `language '{tag}' cannot import packages` |
 | `handles` | nothing sent; an `h` tag is a ProtocolError |
 | `kwargs` | ArityError `{tag} functions take positional arguments only (got '{kw}')` |
-| `reverse` | ImportError `@import inside @{tag} blocks needs the 'reverse' capability`; ConvertError `engine '{tag}' can't receive V2 functions (no 'reverse' capability)` |
+| `reverse` | ImportError `@import inside @{tag} blocks needs the 'reverse' capability`; ConvertError `language '{tag}' can't receive V2 functions (no 'reverse' capability)` |
 
 ### 17.6 Adapter checklist
 
@@ -788,23 +790,23 @@ Conformance kit: `cargo run --example vep_check -- KIT.json -- COMMAND [ARG …]
 
 ### 18.1 Files, project root and relative paths
 
-The project's `v2.toml` is the only file. `~` is `$HOME` (`config::home_dir()`, absolute); `~/.v2` holds only caches. Root: from the entry file's real folder (doctor: the cwd) up to the first regular `v2.toml` that the user (`config::user_id`, debug: `V2_TEST_UID`) or root owns, the file and a link to it both (`find_root`); others' go in `Config.skipped`, a doctor note. Relative paths resolve from `v2.toml`'s folder (`V2_ENGINE_*`: the cwd).
+The project's `v2.toml` is the only file. `~` is `$HOME` (`config::home_dir()`, absolute); `~/.v2` holds only caches. Root: from the entry file's real folder (doctor: the cwd) up to the first regular `v2.toml` that the user (`config::user_id`, debug: `V2_TEST_UID`) or root owns, the file and a link to it both (`find_root`); others' go in `Config.skipped`, a doctor note. Relative paths resolve from `v2.toml`'s folder (`V2_LANG_*`: the cwd).
 
 ### 18.2 Schema
 
-`[engines.T] command` (no `{file}` for a worker), `flags` (c, cpp, rust, zig, go), `startup_timeout` (30; py, js, lua, bridged), `call_timeout` (0); `kind`, `ext` (custom); `[python] venv`. Errors: `[engines.ruby] command must be an array: write ["ruby", "{file}"]`; `[engines.ts]: ts runs on the js engine; configure [engines.js]`; `[engines.node] names a program, not an engine: …`.
+`[lang.T] program` (a command, 17.1: the whole argv with `{file}` for ruby, java, cs; no `{file}` for a worker), `flags` (c, cpp, rust, zig, go; an array), `startup_timeout` (30; py, js, lua, adapter), `call_timeout` (0); `run` or `adapter`, `ext` (custom); `[python] venv`. Errors: `[lang.ruby]: program must contain {file}`; `[lang.ts]: ts runs on the js language; configure [lang.js]`; `[lang.node] names a program, not a language: …`; `built-in language 'py' can't take 'run': name its program with program = …`. The names before 11.6: `[engines.py] is [lang.py] now: rename the section`; `[lang.py] command is program now: rename the key`; a custom table with `kind` or `command`: `[lang.r]: a custom language's command is run = "…" (with {file}) or adapter = "…" now, in place of kind and command`.
 
 ### 18.3 Layers and merging
 
-Defaults < `v2.toml` < `V2_ENGINE_<TAG>`. Both `[python] venv` and `[engines.py] command`: `[python] venv and [engines.py] command both choose the Python: …`.
+Defaults < `v2.toml` < `V2_LANG_<TAG>`. Both `[python] venv` and `[lang.py] program`: `[python] venv and [lang.py] program both choose the Python: …`.
 
 ### 18.4 Environment overrides
 
-`V2_ENGINE_<X>`: one path, upper-case name. It replaces a built-in bridged or compiled engine's whole `command`, else `command[0]`.
+`V2_LANG_<X>`: one path, upper-case name. It replaces a built-in bridged or compiled engine's whole `program`, else its first word. A `V2_ENGINE_<X>` (the name before 11.6) with a value is a config error, `V2_ENGINE_PY is V2_LANG_PY now: rename the variable`: ignored, it would run another program than the one it names.
 
 ### 18.5 Parsing and validation
 
-Errors exit 2: `<path>:12:5: config error: <toml message>`; `<path>: config error: [engines.py] startup_timeout: expected a non-negative number, got string "30s"`; `unknown key [engines.py] comand (did you mean 'command'?)`.
+Errors exit 2: `<path>:12:5: config error: <toml message>`; `<path>: config error: [lang.py] startup_timeout: expected a non-negative number, got string "30s"`; `unknown key [lang.py] progam (did you mean 'program'?)`.
 
 ## 19. CLI, doctor and check
 
@@ -814,7 +816,7 @@ Errors exit 2: `<path>:12:5: config error: <toml message>`; `<path>: config erro
 
 ### 19.2 v2 doctor
 
-Probes engines anew; prints `ENGINE STATUS VERSION FROM COMMAND`, `notes:`, `config file:`, the version, `ready:`, `not ready:`. Exit 0.
+Probes engines anew; prints `LANGUAGE STATUS VERSION FROM COMMAND`, `notes:`, `config file:`, the version, `ready:`, `not ready:`. Exit 0.
 
 ### 19.3 v2 check
 
@@ -979,7 +981,7 @@ IDs are in the tests' comments or names (not R28, R68, R69).
 - R56 run.rs: C blocks find files beside the script and `v2.toml`.
 - R57 `signatures`: exports behind attributes.
 - R58 `shells`, run.rs doctor: `@sh` is UnknownLangError; doctor lists run engines.
-- R59 `define_engine`: run-time engines.
+- R59 `define_engine`: run-time engines (the `lang` statement).
 - R60 `lazy/unused`: a missing Node fails only at a js call.
 - R61 `line_order`: waiting blocks keep source order.
 - R62 `as_today`: a waiting import acts at its statement.
@@ -1005,7 +1007,7 @@ The script and its V2 imports compiled to C and built with the C runtime `v2rt` 
 
 ### 23.1 What builds
 
-All but engine blocks, `@import`/`@export`, `extern`, and `define_engine`/`engine_available` called by name: `FILE:LINE:COL: v2 build can't build <what>: run the script with v2 FILE`, exit 1. No `v2.toml`, no workers; `script_dir()` is the executable's folder.
+All but engine blocks, `@import`/`@export`, `extern`, a `lang` statement, and `has_lang` called by name: `FILE:LINE:COL: v2 build can't build <what>: run the script with v2 FILE`, exit 1. No `v2.toml`, no workers; `script_dir()` is the executable's folder.
 
 ### 23.2 The compiler
 

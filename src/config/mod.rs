@@ -1,8 +1,8 @@
-//! Configuration: the project root, its `v2.toml` and `V2_ENGINE_<TAG>` (INTERNALS ch. 18).
+//! Configuration: the project root, its `v2.toml` and `V2_LANG_<TAG>` (INTERNALS ch. 18).
 //!
-//! Layers, lowest first: built-in defaults, the project's `v2.toml`, `V2_ENGINE_<TAG>`. The file
+//! Layers, lowest first: built-in defaults, the project's `v2.toml`, `V2_LANG_<TAG>`. The file
 //! is checked in its own order; an unknown section or key, a key that does not apply and a bad
-//! value are configuration errors (18.5). A `V2_ENGINE_<TAG>` replaces the file's `command`, which
+//! value are configuration errors (18.5). A `V2_LANG_<TAG>` replaces the file's `program`, which
 //! is then not validated (18.3). A custom engine's table is kept as written and is validated by
 //! `engines/spec` (17.1) when custom engines arrive (roadmap Phase 3).
 
@@ -25,7 +25,7 @@ use crate::syntax::span::absolute_clean;
 pub enum ConfigSource {
     /// The project's `v2.toml`.
     Project(PathBuf),
-    /// A `V2_ENGINE_<TAG>` variable, by name.
+    /// A `V2_LANG_<TAG>` variable, by name.
     Env(String),
 }
 
@@ -35,11 +35,11 @@ pub struct Sourced<T> {
     pub from: ConfigSource,
 }
 
-/// Settings of a built-in engine (18.2).
+/// Settings of a built-in engine (18.2). `command` is `[lang.T] program`.
 #[derive(Clone, Debug, Default)]
 pub struct EngineCfg {
     pub command: Option<Sourced<Vec<String>>>,
-    /// A built-in run engine's `V2_ENGINE_<TAG>`: it replaces only the program, `command[0]` or
+    /// A built-in run engine's `V2_LANG_<TAG>`: it replaces only the program, `command[0]` or
     /// the found one, keeping the rest (18.4).
     pub program: Option<Sourced<String>>,
     pub flags: Option<Sourced<Vec<String>>>,
@@ -60,10 +60,10 @@ pub struct Config {
     /// Custom engines' tables as written, by canonical tag; their relative paths resolve against
     /// `root` (17.1).
     pub custom: IndexMap<String, toml::Table>,
-    /// The custom engines declared with a `kind`, validated (17.1), by tag.
+    /// The custom engines declared with `run` or `adapter`, validated (17.1), by tag.
     pub custom_engines: IndexMap<String, crate::engines::spec::CustomCfg>,
-    /// `V2_ENGINE_<TAG>` values read at startup for tags no engine had then, as (program, the
-    /// variable's name): `define_engine` uses one when it declares that tag (17.2, 18.4).
+    /// `V2_LANG_<TAG>` values read at startup for tags no engine had then, as (program, the
+    /// variable's name): a `lang` statement uses one when it declares that tag (17.2, 18.4).
     pub unclaimed: IndexMap<String, (String, String)>,
     pub python_venv: Option<Sourced<PathBuf>>,
 }
@@ -83,13 +83,13 @@ fn worker_tag(tag: &str) -> bool {
     matches!(tag, "py" | "js" | "lua")
 }
 
-const SECTIONS: &[&str] = &["engines", "python"];
-const ENGINE_KEYS: &[&str] = &["command", "flags", "startup_timeout", "call_timeout"];
+const SECTIONS: &[&str] = &["lang", "python"];
+const ENGINE_KEYS: &[&str] = &["program", "flags", "startup_timeout", "call_timeout"];
 const PYTHON_KEYS: &[&str] = &["venv"];
-/// The names `[engines.…]` takes for the built-in engines a did-you-mean offers (18.2).
+/// The names `[lang.…]` takes for the built-in engines a did-you-mean offers (18.2).
 const ENGINE_NAMES: &[&str] = &["py", "python", "js", "javascript", "c", "cpp", "cxx", "rust", "rs", "lua", "ruby", "go", "java", "zig", "cs", "csharp"];
-/// The engine names a bare key with another keyboard's letter may have meant (`[engines.tş]`):
-/// ts's too, which `bare_key_hint` sends to `[engines.js]` (18.5).
+/// The engine names a bare key with another keyboard's letter may have meant (`[lang.tş]`):
+/// ts's too, which `bare_key_hint` sends to `[lang.js]` (18.5).
 const KEY_ENGINE_NAMES: &[&str] = &["py", "python", "js", "javascript", "ts", "typescript", "c", "cpp", "cxx", "rust", "rs"];
 
 /// The variable `~` is read from (18.1).
@@ -157,7 +157,7 @@ pub fn load(start: &Path) -> Result<Config, ConfigError> {
     load_from(start, std::env::vars_os())
 }
 
-/// A `V2_ENGINE_<TAG>` override: the executable and the variable's name.
+/// A `V2_LANG_<TAG>` override: the executable and the variable's name.
 type Overrides = IndexMap<String, (PathBuf, String)>;
 
 /// `load` with the environment passed in.
@@ -184,48 +184,45 @@ fn load_from(start: &Path, env: impl Iterator<Item = (OsString, OsString)>) -> R
             e.program = Some(Sourced { value: path_text, from: ConfigSource::Env(var) });
         } else if BUILTIN_TAGS.contains(&tag.as_str()) {
             cfg.engines.entry(tag).or_default().command = Some(Sourced { value: vec![path_text], from: ConfigSource::Env(var) });
-        } else if let Some(table) = cfg.custom.get_mut(&tag) {
-            match table.get_mut("command") {
-                Some(toml::Value::Array(items)) if !items.is_empty() => items[0] = toml::Value::String(path_text.clone()),
-                _ => {
-                    table.insert("command".into(), toml::Value::Array(vec![toml::Value::String(path_text.clone())]));
-                }
-            }
-            if let Some(e) = cfg.custom_engines.get_mut(&tag) {
-                e.command[0] = path_text;
-                e.program_from = Some(var);
-            }
+        } else if let Some(e) = cfg.custom_engines.get_mut(&tag) {
+            e.command[0] = path_text;
+            e.program_from = Some(var);
         } else {
-            // No engine has it yet: a later define_engine may declare it (17.2).
+            // No engine has it yet: a later `lang` statement may declare it (17.2).
             cfg.unclaimed.insert(tag, (path_text, var));
         }
     }
     Ok(cfg)
 }
 
-/// A `define_engine` command's paths rewritten against `base`, the calling file's folder, as
-/// 18.1 rewrites a `v2.toml`'s (17.2). `Err` is the problem's text.
-pub fn rewrite_command(base: &Path, argv: Vec<String>) -> Result<Vec<String>, String> {
+/// A `lang` statement's command's paths rewritten against `base`, the statement's file's
+/// folder, as 18.1 rewrites a `v2.toml`'s (17.2). `Err` is the problem's text.
+pub fn rewrite_command(base: &Path, key: &str, argv: Vec<String>) -> Result<Vec<String>, String> {
     let f = File { shown: String::new(), base: base.to_path_buf(), from: ConfigSource::Env(String::new()) };
-    f.argv("command", argv).map_err(|ConfigError(m)| m.trim_start_matches(": config error: ").to_string())
+    f.argv(key, argv).map_err(|ConfigError(m)| m.trim_start_matches(": config error: ").to_string())
 }
 
-/// `V2_ENGINE_<TAG>` (18.4): one executable path each, never split; empty means unset. The tag
-/// must be canonical.
+/// `V2_LANG_<TAG>` (18.4): one executable path each, never split; empty means unset. The tag
+/// must be canonical. A `V2_ENGINE_<X>` (its name before 11.6) with a value is an error that
+/// names the new variable: ignored, it would run another program than the one it names.
 fn engine_overrides(env: impl Iterator<Item = (OsString, OsString)>) -> Result<Overrides, ConfigError> {
     let cwd = std::env::current_dir().unwrap_or_default();
-    let prefix_len = "V2_ENGINE_".len();
+    const PREFIX: &str = "V2_LANG_";
+    let prefix_len = PREFIX.len();
     let mut found = Overrides::new();
     for (k, v) in env {
         let k = k.to_string_lossy().into_owned();
+        if let Some(rest) = k.strip_prefix("V2_ENGINE_").filter(|r| !r.is_empty() && !v.is_empty()) {
+            return Err(ConfigError(format!("config error: {k} is V2_LANG_{rest} now: rename the variable")));
+        }
         // Compare bytes: a name may have a multibyte char across the prefix's end.
         let head = k.as_bytes().get(..prefix_len);
         let has_prefix = k.len() > prefix_len
-            && head == Some(&b"V2_ENGINE_"[..]);
+            && head == Some(PREFIX.as_bytes());
         if !has_prefix || v.is_empty() || !k.is_char_boundary(prefix_len) {
             continue;
         }
-        // Canonical tags only (`V2_ENGINE_PY`, not `V2_ENGINE_PYTHON`): an alias is ignored like
+        // Canonical tags only (`V2_LANG_PY`, not `V2_LANG_PYTHON`): an alias is ignored like
         // any other unknown tag. The tag is upper case, as the prefix is, so no two variables can
         // name one engine (18.4).
         let rest = &k[prefix_len..];
@@ -234,13 +231,13 @@ fn engine_overrides(env: impl Iterator<Item = (OsString, OsString)>) -> Result<O
         }
         let tag = rest.to_lowercase();
         if tag == "ts" {
-            return Err(ConfigError(format!("config error: {k}: ts runs on the js engine; set V2_ENGINE_JS")));
+            return Err(ConfigError(format!("config error: {k}: ts runs on the js language; set V2_LANG_JS")));
         }
         if canonical_tag(&tag) != tag {
             continue;
         }
-        // cmd's `set V2_ENGINE_PY="C:\Program Files\…\python.exe"` keeps the quotes: one pair
-        // around the whole value is taken off; `set V2_ENGINE_PY=C:\…\python.exe && v2 x.v2`
+        // cmd's `set V2_LANG_PY="C:\Program Files\…\python.exe"` keeps the quotes: one pair
+        // around the whole value is taken off; `set V2_LANG_PY=C:\…\python.exe && v2 x.v2`
         // keeps the space before `&&`: spaces around it are too (18.4).
         let v = v.to_string_lossy();
         found.insert(tag, (from_cwd(&cwd, Path::new(unquoted(v.trim()))), k));
@@ -254,7 +251,7 @@ fn unquoted(s: &str) -> &str {
     s.strip_prefix('"').and_then(|x| x.strip_suffix('"')).filter(|x| !x.is_empty()).unwrap_or(s)
 }
 
-/// An executable named in `V2_ENGINE_*`: with a separator it is a path against the cwd; a bare
+/// An executable named in `V2_LANG_*`: with a separator it is a path against the cwd; a bare
 /// name is left for the PATH walk (18.1, 18.4).
 fn from_cwd(cwd: &Path, v: &Path) -> PathBuf {
     let text = v.to_string_lossy();
@@ -277,44 +274,31 @@ fn home_relative(text: &str) -> Option<PathBuf> {
     Some(home_dir()?.join(rest))
 }
 
-/// A `command` written as one string, as the array it means (18.2): the string's words, except
-/// that a program path with spaces stays one element: in quotes (`"C:\Program Files\…\python.exe"
-/// -X utf8`, without them), the shortest run of words that is a path to an existing file (`exists`),
-/// a path with spaces up to `.exe`, `.cmd` or `.bat`, or a path and the words that continue it.
-pub(crate) fn command_words(s: &str, exists: impl Fn(&str) -> bool) -> Vec<String> {
-    let s = s.trim();
-    let split = |program: &str, rest: &str| std::iter::once(program.to_string()).chain(rest.split_whitespace().map(str::to_string)).collect();
-    for q in ['"', '\''] {
-        if let Some(end) = s.strip_prefix(q).and_then(|inner| inner.find(q)) {
-            return split(&s[1..=end], &s[end + 2..]);
+/// A command written as one string (17.1, 18.2), as its words: spaces and tabs separate them,
+/// and `"…"` or `'…'` groups what it holds as written, inside a word or as one. Nothing is
+/// expanded, and no shell runs it. `Err` names a quote that isn't closed.
+pub(crate) fn split_command(s: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' | '\'' => {
+                let w = word.get_or_insert_with(String::new);
+                loop {
+                    match chars.next() {
+                        Some(q) if q == c => break,
+                        Some(x) => w.push(x),
+                        None => return Err(format!("a {c} isn't closed")),
+                    }
+                }
+            }
+            c if c.is_whitespace() => words.extend(word.take()),
+            c => word.get_or_insert_with(String::new).push(c),
         }
     }
-    // Where each word ends, so a candidate program keeps the spaces as written.
-    let ends: Vec<usize> = s
-        .char_indices()
-        .filter(|&(i, c)| !c.is_whitespace() && s[i + c.len_utf8()..].chars().next().is_none_or(char::is_whitespace))
-        .map(|(i, c)| i + c.len_utf8())
-        .collect();
-    let path = |program: &str| program.contains(['/', '\\']);
-    if let Some(&end) = ends.iter().find(|&&end| path(&s[..end]) && exists(&s[..end])) {
-        return split(&s[..end], &s[end..]);
-    }
-    let windows_program = |program: &str| {
-        let lower = program.to_ascii_lowercase();
-        program.contains(char::is_whitespace) && path(program) && [".exe", ".cmd", ".bat"].iter().any(|e| lower.ends_with(e))
-    };
-    if let Some(&end) = ends.iter().find(|&&end| windows_program(&s[..end])) {
-        return split(&s[..end], &s[end..]);
-    }
-    // A path that goes on after a space (`/opt/my tools/python3`): the next words that continue
-    // it, with a separator but starting as no item does (`-`, `{`, `/`, `.`, `~`, a drive).
-    let words: Vec<&str> = s.split_whitespace().collect();
-    let continues = |w: &str| path(w) && !w.starts_with(['-', '{', '/', '\\', '.', '~']) && w.get(1..2).is_none_or(|c| c != ":");
-    if words.first().is_some_and(|w| path(w)) {
-        let n = 1 + words[1..].iter().take_while(|w| continues(w)).count();
-        return std::iter::once(words[..n].join(" ")).chain(words[n..].iter().map(|w| w.to_string())).collect();
-    }
-    words.into_iter().map(str::to_string).collect()
+    words.extend(word);
+    Ok(words)
 }
 
 /// A word as a TOML string the user can paste (18.2, 18.5): in double quotes, in literal quotes
@@ -369,22 +353,22 @@ pub(crate) fn unexpanded(text: &str) -> Option<&str> {
 
 /// A path from a `"…"` TOML string holding what its backslash escapes made (`\n` a line break,
 /// `\t` a tab, `\b`, `\f`, `\r`, `\e`): the hint that says so and what to write (18.5), with an
-/// example for `key` (`venv`, `py`, or any other engine's `command`).
+/// example for `key` (`venv`, `py`, or any other engine's `program`).
 pub(crate) fn escape_hint(written: &str, key: &str) -> Option<String> {
     if !written.contains(char::is_control) {
         return None;
     }
     let example = match key {
         "venv" => r"venv = 'C:\proj\.venv'",
-        "py" => r"command = ['C:\Program Files\Python311\python.exe']",
-        _ => r"command = ['C:\Program Files\nodejs\node.exe']",
+        "py" => r"program = ['C:\Program Files\Python311\python.exe']",
+        _ => r"program = ['C:\Program Files\nodejs\node.exe']",
     };
     Some(format!(r#"in "…", a backslash starts an escape (\n is a line break, \t a tab): write the path with / or in single quotes, as in {example}"#))
 }
 
 /// `escape_hint` for a configured path, by the part its `v2.toml` wrote: a relative one is
 /// joined to the file's folder (18.1), whose own name isn't the user's escape. A
-/// `V2_ENGINE_<TAG>` path has no escapes.
+/// `V2_LANG_<TAG>` path has no escapes.
 pub(crate) fn configured_escape_hint(path: &Path, from: &ConfigSource, key: &str) -> Option<String> {
     let ConfigSource::Project(file) = from else { return None };
     let written = file.parent().and_then(|base| path.strip_prefix(base).ok()).unwrap_or(path);
@@ -427,7 +411,7 @@ impl File {
         ConfigError(format!("{}: config error: {text}", self.shown))
     }
 
-    /// `[engines.py] startup_timeout: expected a non-negative number, got string "30s"`.
+    /// `[lang.py] startup_timeout: expected a non-negative number, got string "30s"`.
     fn expected<T>(&self, what: &str, expected: &str, v: &toml::Value) -> Result<T, ConfigError> {
         Err(self.error(format!("{what}: expected {expected}, got {}", describe(v))))
     }
@@ -466,21 +450,16 @@ impl File {
         Ok(absolute_clean(&self.base.join(text)))
     }
 
-    /// An array of strings. For a `command`, a string gets the array to write instead (18.2):
-    /// `[engines.ruby] command must be an array: write ["ruby", "{file}"]`.
+    /// An array of strings. A `program` may be a string too, split into words (18.2,
+    /// `split_command`).
     fn strings(&self, what: &str, v: &toml::Value, command: bool, non_empty: bool) -> Result<Vec<String>, ConfigError> {
         let list: Vec<String> = match v {
-            toml::Value::String(s) if command && !s.trim().is_empty() => {
-                // A program path is looked up as 18.1 will: in the home folder, or from this file.
-                let exists = |p: &str| home_relative(p).unwrap_or_else(|| self.base.join(p)).is_file();
-                let words: Vec<String> = command_words(s, exists).iter().map(|w| toml_string(w)).collect();
-                return Err(self.error(format!("{what} must be an array: write [{}]", words.join(", "))));
-            }
+            toml::Value::String(s) if command => split_command(s).map_err(|why| self.error(format!("{what}: {why}")))?,
             toml::Value::Array(items) => items.iter().map(|i| self.string_of(what, i)).collect::<Result<_, _>>()?,
-            other => return self.expected(what, "an array of strings", other),
+            other => return self.expected(what, if command { "a string or an array of strings" } else { "an array of strings" }, other),
         };
         if non_empty && (list.is_empty() || list.iter().any(String::is_empty)) {
-            return Err(self.error(format!("{what}: expected a non-empty array of non-empty strings")));
+            return Err(self.error(format!("{what}: expected a non-empty command, without empty words")));
         }
         Ok(list)
     }
@@ -557,7 +536,7 @@ fn iconv_files(path: &Path) -> String {
 }
 
 /// The project's `v2.toml`, in the file's order: its structure, known sections and keys, keys
-/// that apply, and each value's type (18.2, 18.5). A built-in `command` that `V2_ENGINE_<TAG>`
+/// that apply, and each value's type (18.2, 18.5). A built-in `program` that `V2_LANG_<TAG>`
 /// replaces is not validated (18.3).
 fn read_file(cfg: &mut Config, path: &Path, overrides: &Overrides) -> Result<(), ConfigError> {
     // A folder's name can't act on the terminal (2.1).
@@ -613,13 +592,20 @@ fn read_file(cfg: &mut Config, path: &Path, overrides: &Overrides) -> Result<(),
     })?;
     let f = File { shown, base: cfg.root.clone(), from: ConfigSource::Project(path.to_path_buf()) };
     for (section, value) in &table {
+        // The section's name before 11.6.
+        if section == "engines" {
+            return Err(f.error(match value.as_table().and_then(|t| t.keys().next()) {
+                Some(name) => format!("[engines.{name}] is [lang.{name}] now: rename the section"),
+                None => "[engines] is [lang] now: rename the section".into(),
+            }));
+        }
         let body = match value {
             toml::Value::Table(body) => body,
             v if SECTIONS.contains(&section.as_str()) => return Err(f.error(format!("[{section}]: expected a table, got {}", describe(v)))),
             // A key without its section: name the section it belongs in.
             _ if PYTHON_KEYS.contains(&section.as_str()) => return Err(f.error(format!("{section} goes in the [python] section: put a line [python] above it"))),
             _ if ENGINE_KEYS.contains(&section.as_str()) => {
-                return Err(f.error(format!("{section} goes in an engine's section: put a line such as [engines.py] or [engines.js] above it")))
+                return Err(f.error(format!("{section} goes in a language's section: put a line such as [lang.py] or [lang.js] above it")))
             }
             // A top-level key that is not a section is an unknown key (18.5).
             _ => return Err(f.error(unknown(&format!("key {section}"), section, SECTIONS))),
@@ -637,13 +623,13 @@ fn read_file(cfg: &mut Config, path: &Path, overrides: &Overrides) -> Result<(),
                     cfg.python_venv = Some(f.sourced(f.path("[python] venv", v)?));
                 }
             }
-            "engines" => read_engines(cfg, &f, body, overrides)?,
+            "lang" => read_engines(cfg, &f, body, overrides)?,
             other => return Err(f.error(unknown(&format!("section [{other}]"), other, SECTIONS))),
         }
     }
     // Both choose the Python, and the command would win without a word (18.3).
     if cfg.python_venv.is_some() && cfg.engines.get("py").is_some_and(|e| e.command.is_some()) {
-        return Err(f.error("[python] venv and [engines.py] command both choose the Python: keep one (venv for a virtual environment, command for any other Python)".into()));
+        return Err(f.error("[python] venv and [lang.py] program both choose the Python: keep one (venv for a virtual environment, program for any other Python)".into()));
     }
     Ok(())
 }
@@ -677,7 +663,7 @@ fn bare_key_hint(text: &str, at: usize, message: &str) -> Option<String> {
         let line = text[..start].lines().rev().map(str::trim).find(|l| l.starts_with('['))?;
         Some(line.trim_start_matches('[').split(']').next()?.split_whitespace().collect::<String>())
     };
-    // What follows the key in its `[…]` (`[ëngines.py]`: `.py`) stays in the suggestion, folded
+    // What follows the key in its `[…]` (`[lëng.py]`: `.py`) stays in the suggestion, folded
     // too (`.pÿ`, `.PY`: `.py`); one still not ASCII then gets none.
     let written: String = text[hi..].lines().next().unwrap_or_default().split(']').next().unwrap_or_default().split_whitespace().collect();
     let rest = folded_key(&written);
@@ -686,16 +672,16 @@ fn bare_key_hint(text: &str, at: usize, message: &str) -> Option<String> {
     let (known, near): (&[&str], Near) = match head.as_str() {
         "[" if !rest.is_ascii() => return Some(hint),
         "[" => (SECTIONS, |s, rest| match rest.strip_prefix('.').map(canonical_tag) {
-            Some("ts") if s == "engines" => "ts runs on the js engine: configure [engines.js]".into(),
+            Some("ts") if s == "lang" => "ts runs on the js language: configure [lang.js]".into(),
             _ => format!("did you mean [{s}{rest}]?"),
         }),
-        "[engines." => (KEY_ENGINE_NAMES, |s, _| match canonical_tag(s) {
-            "ts" => "ts runs on the js engine: configure [engines.js]".into(),
-            _ => format!("did you mean [engines.{s}]?"),
+        "[lang." => (KEY_ENGINE_NAMES, |s, _| match canonical_tag(s) {
+            "ts" => "ts runs on the js language: configure [lang.js]".into(),
+            _ => format!("did you mean [lang.{s}]?"),
         }),
         "" => match section() {
             Some(s) if s == "python" => (PYTHON_KEYS, |s, _| format!("did you mean '{s}'?")),
-            Some(s) if s.starts_with("engines.") => (ENGINE_KEYS, |s, _| format!("did you mean '{s}'?")),
+            Some(s) if s.starts_with("lang.") => (ENGINE_KEYS, |s, _| format!("did you mean '{s}'?")),
             _ => return Some(hint),
         },
         _ => return Some(hint),
@@ -703,7 +689,7 @@ fn bare_key_hint(text: &str, at: usize, message: &str) -> Option<String> {
     let folded = folded_key(&text[lo..hi]);
     // `venv\u{200b}`: a did-you-mean of the key read without the character names what the user
     // sees already; the character's own hint (`delete it`) says what to do. `Venv\u{200b}` keeps
-    // the did-you-mean: deleting it leaves the capital, and so does `[engines\u{200b}.PY]`, whose
+    // the did-you-mean: deleting it leaves the capital, and so does `[lang\u{200b}.PY]`, whose
     // rest the suggestion folds.
     let without = format!("{}{}", &text[lo..at], &text[at + c.len_utf8()..hi]);
     match known.iter().copied().find(|k| *k == folded).or_else(|| did_you_mean(&folded, known.iter().copied())) {
@@ -749,23 +735,23 @@ fn folded_key(key: &str) -> String {
     out
 }
 
-/// `[engines.<tag>]` tables: names canonicalized, built-in keys checked and typed, custom tables
-/// kept as written (18.2).
+/// `[lang.<tag>]` tables: names canonicalized, built-in keys checked and typed, custom tables
+/// validated (17.1, 18.2).
 fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Overrides) -> Result<(), ConfigError> {
     let mut claimed: IndexMap<String, String> = IndexMap::new();
     for (name, v) in body {
         let tag = canonical_tag(name).to_string();
         if let Some(first) = claimed.get(&tag) {
-            return Err(f.error(format!("[engines.{first}] and [engines.{name}] name the same engine")));
+            return Err(f.error(format!("[lang.{first}] and [lang.{name}] name the same language")));
         }
         claimed.insert(tag.clone(), name.clone());
         let toml::Value::Table(t) = v else {
-            return Err(f.error(format!("[engines.{name}]: expected a table, got {}", describe(v))));
+            return Err(f.error(format!("[lang.{name}]: expected a table, got {}", describe(v))));
         };
         if tag == "ts" {
-            return Err(f.error(format!("[engines.{name}]: ts runs on the js engine; configure [engines.js]")));
+            return Err(f.error(format!("[lang.{name}]: ts runs on the js language; configure [lang.js]")));
         }
-        // `[engines.node]`, `[engines.python3]`: a program's name where the engine's goes (18.2).
+        // `[lang.node]`, `[lang.python3]`: a program's name where the language's goes (18.2).
         let engine = match tag.as_str() {
             "node" | "nodejs" => Some("js"),
             "python3" | "py3" | "pypy" | "pypy3" | "cpython" => Some("py"),
@@ -774,31 +760,31 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
             _ => None,
         };
         if let Some(engine) = engine {
-            return Err(f.error(format!("[engines.{name}] names a program, not an engine: it runs the {engine} engine, so write [engines.{engine}] command = [\"{name}\"]")));
+            return Err(f.error(format!("[lang.{name}] names a program, not a language: it runs the {engine} language, so write [lang.{engine}] program = [\"{name}\"]")));
         }
-        // A misspelled engine (`[engines.pyy]`, `[engines.Python]`) would configure nothing, with
-        // no word (18.2); a later engine's name isn't a misspelling, nor is a table with a `kind`,
-        // which only a custom engine has (`[engines.r]`, DOCS 13).
-        let custom = t.contains_key("kind");
+        // A misspelled language (`[lang.pyy]`, `[lang.Python]`) would configure nothing, with
+        // no word (18.2); a later language's name isn't a misspelling, nor is a table with `run`
+        // or `adapter`, which only a custom language has (`[lang.r]`, DOCS 13).
+        let custom = t.contains_key("run") || t.contains_key("adapter");
         if !BUILTIN_TAGS.contains(&tag.as_str()) && !custom {
+            // The keys of a custom table before 11.6.
+            if t.contains_key("kind") || t.contains_key("command") {
+                return Err(f.error(format!("[lang.{name}]: a custom language's command is run = \"…\" (with {{file}}) or adapter = \"…\" now, in place of kind and command")));
+            }
             if let Some(near) = crate::runtime::error::did_you_mean(name, ENGINE_NAMES.iter().copied()) {
-                return Err(f.error(format!("[engines.{name}] isn't an engine of this version: did you mean [engines.{near}]? (a custom engine's table needs a kind: \"bridged\" or \"run\")")));
+                return Err(f.error(format!("[lang.{name}] isn't a language of this version: did you mean [lang.{near}]? (a custom language's table needs run or adapter)")));
             }
         }
         if !BUILTIN_TAGS.contains(&tag.as_str()) {
-            // A custom engine (17.1): every other tag's table declares one, so 17.1's rules, `kind`
-            // included, apply to it.
+            // A custom engine (17.1): every other tag's table declares one, so 17.1's rules, `run`
+            // or `adapter` included, apply to it.
             {
-                let what = format!("[engines.{name}] command");
                 // Unknown keys in 18.5's words, as for a built-in engine's table.
                 if let Some(k) = t.keys().find(|k| !crate::engines::spec::CUSTOM_KEYS.contains(&k.as_str())) {
-                    return Err(f.error(unknown(&format!("key [engines.{name}] {k}"), k, crate::engines::spec::CUSTOM_KEYS)));
+                    return Err(f.error(unknown(&format!("key [lang.{name}] {k}"), k, crate::engines::spec::CUSTOM_KEYS)));
                 }
-                // A command written as one string gets the array to write instead (18.2).
-                if let Some(kv @ toml::Value::String(_)) = t.get("command") {
-                    f.strings(&what, kv, true, true)?;
-                }
-                let mut e = crate::engines::spec::validate(&tag, t, f.shown.clone()).map_err(|m| f.error(format!("[engines.{name}]: {m}")))?;
+                let mut e = crate::engines::spec::validate(&tag, t, f.shown.clone()).map_err(|m| f.error(format!("[lang.{name}]: {m}")))?;
+                let what = format!("[lang.{name}] {}", if t.contains_key("run") { "run" } else { "adapter" });
                 e.command = f.argv(&what, e.command)?;
                 cfg.custom_engines.insert(tag.clone(), e);
             }
@@ -807,21 +793,23 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
         }
         let mut e = EngineCfg::default();
         for (k, kv) in t {
-            let what = format!("[engines.{name}] {k}");
+            let what = format!("[lang.{name}] {k}");
             match k.as_str() {
-                "kind" => return Err(f.error(format!("built-in engine '{tag}' can't change 'kind'"))),
-                "command" if overrides.contains_key(&tag) && !RUN_TAGS.contains(&tag.as_str()) => {}
-                "command" => {
+                "run" | "adapter" => return Err(f.error(format!("built-in language '{tag}' can't take '{k}': name its program with program = …"))),
+                // Its name before 11.6.
+                "command" => return Err(f.error(format!("[lang.{name}] command is program now: rename the key"))),
+                "program" if overrides.contains_key(&tag) && !RUN_TAGS.contains(&tag.as_str()) => {}
+                "program" => {
                     let argv = f.argv(&what, f.strings(&what, kv, true, true)?)?;
-                    // A built-in run engine's command is the whole argv (18.2, 17.1).
+                    // A built-in run engine's program is the whole argv (18.2, 17.1).
                     if RUN_TAGS.contains(&tag.as_str()) && !argv.iter().any(|a| a.contains("{file}")) {
-                        return Err(f.error(format!("[engines.{name}]: command must contain {{file}}")));
+                        return Err(f.error(format!("[lang.{name}]: program must contain {{file}}")));
                     }
-                    // A worker's command names its program (and options): V2 adds its adapter.
+                    // A worker's program names its program (and options): V2 adds its adapter.
                     if worker_tag(&tag) && argv.iter().any(|a| a.contains("{file}")) {
                         // Its words without the {file} ones (the program itself is never one).
                         let kept: Vec<String> = argv.iter().enumerate().filter(|(i, a)| *i == 0 || !a.contains("{file}")).map(|(_, a)| toml_string(a)).collect();
-                        return Err(f.error(format!("[engines.{name}]: command names the program that runs V2's worker, so it has no {{file}}: write [{}]", kept.join(", "))));
+                        return Err(f.error(format!("[lang.{name}]: program names the program that runs V2's worker, so it has no {{file}}: write [{}]", kept.join(", "))));
                     }
                     e.command = Some(f.sourced(argv));
                 }
@@ -835,7 +823,7 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
                 "startup_timeout" => {
                     if !worker_tag(&tag) {
                         if RUN_TAGS.contains(&tag.as_str()) {
-                            return Err(f.error(format!("{what} doesn't apply to run engines, which have no startup: use call_timeout")));
+                            return Err(f.error(format!("{what} doesn't apply to run languages, which have no startup: use call_timeout")));
                         }
                         let which = "py, js and lua";
                         return Err(f.error(format!("{what} only applies to {which}")));
@@ -843,7 +831,7 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
                     e.startup_timeout = Some(f.sourced(f.seconds(&what, kv)?));
                 }
                 "call_timeout" => e.call_timeout = Some(f.sourced(f.seconds(&what, kv)?)),
-                other => return Err(f.error(unknown(&format!("key [engines.{name}] {other}"), other, ENGINE_KEYS))),
+                other => return Err(f.error(unknown(&format!("key [lang.{name}] {other}"), other, ENGINE_KEYS))),
             }
         }
         cfg.engines.insert(tag, e);
@@ -896,15 +884,15 @@ mod tests {
             ("[pyth\u{131}n]\nvenv = \".venv\"\n", "1:6", format!("'\u{131}' (U+0131) {rule} — did you mean [python]?")),
             ("[PYTH\u{130}N]\n", "1:6", format!("'\u{130}' (U+0130) {rule} — did you mean [python]?")),
             ("[python]\nv\u{eb}nv = \".venv\"\n", "2:2", format!("'\u{eb}' (U+00EB) {rule} — did you mean 'venv'?")),
-            ("[engines.p\u{131}]\ncommand = [\"python3\"]\n", "1:11", format!("'\u{131}' (U+0131) {rule} — did you mean [engines.py]?")),
-            ("[engines.js]\nst\u{e4}rt\u{fc}p_timeout = 5\n", "2:3", format!("'\u{e4}' (U+00E4) {rule} — did you mean 'startup_timeout'?")),
+            ("[lang.p\u{131}]\nprogram = [\"python3\"]\n", "1:8", format!("'\u{131}' (U+0131) {rule} — did you mean [lang.py]?")),
+            ("[lang.js]\nst\u{e4}rt\u{fc}p_timeout = 5\n", "2:3", format!("'\u{e4}' (U+00E4) {rule} — did you mean 'startup_timeout'?")),
             ("[gr\u{f6}\u{df}e]\n", "1:4", format!("'\u{f6}' (U+00F6) {rule}")),
             ("\u{e7}ay = 1\n", "1:1", format!("'\u{e7}' (U+00E7) {rule}")),
-            // Round 20: ts's names, which configure [engines.js]; the rest of a header kept.
-            ("[engines.t\u{15f}]\ncommand = [\"x\"]\n", "1:11", format!("'\u{15f}' (U+015F) {rule} — ts runs on the js engine: configure [engines.js]")),
-            ("[engines.typescr\u{131}pt]\n", "1:17", format!("'\u{131}' (U+0131) {rule} — ts runs on the js engine: configure [engines.js]")),
-            ("[\u{eb}ngines.py]\ncommand = [\"python3\"]\n", "1:2", format!("'\u{eb}' (U+00EB) {rule} — did you mean [engines.py]?")),
-            ("[eng\u{ef}nes . js ]\n", "1:5", format!("'\u{ef}' (U+00EF) {rule} — did you mean [engines.js]?")),
+            // Round 20: ts's names, which configure [lang.js]; the rest of a header kept.
+            ("[lang.t\u{15f}]\nprogram = [\"x\"]\n", "1:8", format!("'\u{15f}' (U+015F) {rule} — ts runs on the js language: configure [lang.js]")),
+            ("[lang.typescr\u{131}pt]\n", "1:14", format!("'\u{131}' (U+0131) {rule} — ts runs on the js language: configure [lang.js]")),
+            ("[l\u{e4}ng.py]\nprogram = [\"python3\"]\n", "1:3", format!("'\u{e4}' (U+00E4) {rule} — did you mean [lang.py]?")),
+            ("[la\u{f1}g . js ]\n", "1:4", format!("'\u{f1}' (U+00F1) {rule} — did you mean [lang.js]?")),
             // Named as the lexer names it: a bidi or control character by code point, so it can't
             // act on the terminal; one after the key gets what to type instead.
             ("[py\u{202e}thon]\n", "1:4", format!("U+202E {rule} — did you mean [python]?")),
@@ -913,31 +901,31 @@ mod tests {
             ("[python]\n\u{ff56}env = \".venv\"\n", "2:1", format!("'\u{ff56}' (a full-width 'v' from an input method) {rule} — did you mean 'venv'?")),
             // A section's rest is folded too, ts's names in it get ts's line, and a rest still
             // not ASCII no suggestion.
-            ("[\u{eb}ngines.ts]\n", "1:2", format!("'\u{eb}' (U+00EB) {rule} — ts runs on the js engine: configure [engines.js]")),
-            ("[\u{eb}ngines.typescript]\n", "1:2", format!("'\u{eb}' (U+00EB) {rule} — ts runs on the js engine: configure [engines.js]")),
-            ("[\u{eb}ngines.p\u{ff}]\ncommand = [\"python3\"]\n", "1:2", format!("'\u{eb}' (U+00EB) {rule} — did you mean [engines.py]?")),
-            ("[\u{eb}ngines.p\u{3b1}]\n", "1:2", format!("'\u{eb}' (U+00EB) {rule}")),
+            ("[l\u{e4}ng.ts]\n", "1:3", format!("'\u{e4}' (U+00E4) {rule} — ts runs on the js language: configure [lang.js]")),
+            ("[l\u{e4}ng.typescript]\n", "1:3", format!("'\u{e4}' (U+00E4) {rule} — ts runs on the js language: configure [lang.js]")),
+            ("[l\u{e4}ng.p\u{ff}]\nprogram = [\"python3\"]\n", "1:3", format!("'\u{e4}' (U+00E4) {rule} — did you mean [lang.py]?")),
+            ("[l\u{e4}ng.p\u{3b1}]\n", "1:3", format!("'\u{e4}' (U+00E4) {rule}")),
             // A key that reads as the name meant without its character: the character's hint.
             ("[python]\nvenv\u{200b} = \".venv\"\n", "2:5", format!("U+200B (an invisible zero-width character) {rule} — delete it")),
             ("[python]\nve\u{200b}nv = \".venv\"\n", "2:3", format!("U+200B (an invisible zero-width character) {rule} — delete it")),
-            ("[engines\u{feff}.py]\n", "1:9", format!("U+FEFF (an invisible zero-width character) {rule} — delete it")),
-            ("[engines.ts\u{200b}]\n", "1:12", format!("U+200B (an invisible zero-width character) {rule} — ts runs on the js engine: configure [engines.js]")),
+            ("[lang\u{feff}.py]\n", "1:6", format!("U+FEFF (an invisible zero-width character) {rule} — delete it")),
+            ("[lang.ts\u{200b}]\n", "1:9", format!("U+200B (an invisible zero-width character) {rule} — ts runs on the js language: configure [lang.js]")),
             // Round 20d: deleting it would leave the capital, so the name meant; an upper-case
             // rest is folded as well.
             ("[python]\nVenv\u{200b} = \".venv\"\n", "2:5", format!("U+200B (an invisible zero-width character) {rule} — did you mean 'venv'?")),
-            ("[Engines\u{200b}.py]\n", "1:9", format!("U+200B (an invisible zero-width character) {rule} — did you mean [engines.py]?")),
+            ("[Lang\u{200b}.py]\n", "1:6", format!("U+200B (an invisible zero-width character) {rule} — did you mean [lang.py]?")),
             // Deleting the character leaves `.PY`, which the suggestion folds: the did-you-mean
             // (the fourth review of round 20).
-            ("[engines\u{200b}.PY]\n", "1:9", format!("U+200B (an invisible zero-width character) {rule} — did you mean [engines.py]?")),
-            ("[ENG\u{130}NES.PY]\n", "1:5", format!("'\u{130}' (U+0130) {rule} — did you mean [engines.py]?")),
-            ("[ENG\u{130}NES.TS]\n", "1:5", format!("'\u{130}' (U+0130) {rule} — ts runs on the js engine: configure [engines.js]")),
+            ("[lang\u{200b}.PY]\n", "1:6", format!("U+200B (an invisible zero-width character) {rule} — did you mean [lang.py]?")),
+            ("[L\u{c2}NG.PY]\n", "1:3", format!("'\u{c2}' (U+00C2) {rule} — did you mean [lang.py]?")),
+            ("[L\u{c2}NG.TS]\n", "1:3", format!("'\u{c2}' (U+00C2) {rule} — ts runs on the js language: configure [lang.js]")),
         ];
         for (toml_text, at, hint) in cases {
             let e = project("bareascii", toml_text).unwrap_err().0;
             assert!(e.contains(&format!("v2.toml:{at}: config error: ")) && e.ends_with(&format!("\n  hint: {hint}")), "{toml_text:?}: {e}");
         }
         // What those hints name loads.
-        for followed in ["[python]\nvenv = \".venv\"\n", "[engines.py]\ncommand = [\"python3\"]\n", "[engines.js]\ncommand = [\"node\"]\n"] {
+        for followed in ["[python]\nvenv = \".venv\"\n", "[lang.py]\nprogram = [\"python3\"]\n", "[lang.js]\nprogram = [\"node\"]\n"] {
             assert!(project("bareascii", followed).is_ok(), "{followed:?}");
         }
         assert_eq!(folded_key("\u{130}stanbul-\u{15f}\u{131}\u{11f}-\u{142}\u{f8}d\u{17a}-stra\u{df}e-e\u{301}"), "istanbul-sig-lodz-strasse-e");
@@ -959,7 +947,7 @@ mod tests {
 
     #[test]
     fn finds_the_root_and_reads_values() {
-        let cfg = project("ok", "[engines.python]\ncommand = [\"py.exe\"]\ncall_timeout = 5\n[engines.c]\nflags = [\"-O2\"]\n[engines.perl]\nkind = \"run\"\ncommand = [\"perl\", \"{file}\"]\n").unwrap();
+        let cfg = project("ok", "[lang.python]\nprogram = [\"py.exe\"]\ncall_timeout = 5\n[lang.c]\nflags = [\"-O2\"]\n[lang.perl]\nrun = [\"perl\", \"{file}\"]\n").unwrap();
         assert!(cfg.root.join("v2.toml").is_file());
         assert_eq!(cfg.file, Some(cfg.root.join("v2.toml")));
         let venv = project("venv", "[python]\nvenv = \".venv\"\n").unwrap();
@@ -982,7 +970,7 @@ mod tests {
         // pipe or a link to a device) is passed over, and the search goes on to the parent's
         // file; a link to a regular file counts.
         let d = temp("notafile");
-        std::fs::write(d.join("v2.toml"), "[engines.py]\ncall_timeout = 7\n").unwrap();
+        std::fs::write(d.join("v2.toml"), "[lang.py]\ncall_timeout = 7\n").unwrap();
         let used = |start: &Path| {
             let cfg = load_from(start, vars(&[])).unwrap();
             let timeout = cfg.engines.get("py").and_then(|e| e.call_timeout.as_ref()).map(|t| t.value);
@@ -1020,115 +1008,127 @@ mod tests {
 
     #[test]
     fn errors_name_the_file_and_the_problem() {
-        let e = project("syntax", "[engines.py\ncommand = 1\n").unwrap_err().0;
+        let e = project("syntax", "[lang.py\nprogram = 1\n").unwrap_err().0;
         assert!(e.contains("v2.toml:1:") && e.contains(": config error: "), "{e}");
-        let e = project("type", "[engines.py]\nstartup_timeout = \"30s\"\n").unwrap_err().0;
-        assert!(e.ends_with("v2.toml: config error: [engines.py] startup_timeout: expected a non-negative number, got string \"30s\""), "{e}");
-        let e = project("neg", "[engines.js]\ncall_timeout = -1\n").unwrap_err().0;
+        let e = project("type", "[lang.py]\nstartup_timeout = \"30s\"\n").unwrap_err().0;
+        assert!(e.ends_with("v2.toml: config error: [lang.py] startup_timeout: expected a non-negative number, got string \"30s\""), "{e}");
+        let e = project("neg", "[lang.js]\ncall_timeout = -1\n").unwrap_err().0;
         assert!(e.ends_with("expected a non-negative number, got integer -1"), "{e}");
-        let e = project("negf", "[engines.js]\ncall_timeout = -1e300\n").unwrap_err().0;
+        let e = project("negf", "[lang.js]\ncall_timeout = -1e300\n").unwrap_err().0;
         assert!(e.ends_with("expected a non-negative number, got float -1e300"), "{e}");
-        let e = project("nan", "[engines.js]\ncall_timeout = nan\n").unwrap_err().0;
+        let e = project("nan", "[lang.js]\ncall_timeout = nan\n").unwrap_err().0;
         assert!(e.ends_with("expected a non-negative number, got float nan"), "{e}");
-        let e = project("dup", "[engines.python]\n[engines.py]\n").unwrap_err().0;
-        assert!(e.ends_with("[engines.python] and [engines.py] name the same engine"), "{e}");
+        let e = project("dup", "[lang.python]\n[lang.py]\n").unwrap_err().0;
+        assert!(e.ends_with("[lang.python] and [lang.py] name the same language"), "{e}");
         // Errors follow the file's order, not the keys' alphabetical order.
-        let e = project("order", "[python]\nvenv = 5\n[engines.py]\ncall_timeout = \"x\"\n").unwrap_err().0;
+        let e = project("order", "[python]\nvenv = 5\n[lang.py]\ncall_timeout = \"x\"\n").unwrap_err().0;
         assert!(e.ends_with("[python] venv: expected a string, got integer 5"), "{e}");
-        let e = project("order2", "[engines.py]\ncomand = \"x\"\n[python]\nvenv = 5\n").unwrap_err().0;
-        assert!(e.ends_with("unknown key [engines.py] comand (did you mean 'command'?)"), "{e}");
-        let e = project("kind", "[engines.py]\nkind = \"run\"\n").unwrap_err().0;
-        assert!(e.ends_with("built-in engine 'py' can't change 'kind'"), "{e}");
-        let e = project("empty", "[engines.py]\ncommand = []\n").unwrap_err().0;
-        assert!(e.ends_with("[engines.py] command: expected a non-empty array of non-empty strings"), "{e}");
-        let e = project("section", "engines = 1\n").unwrap_err().0;
-        assert!(e.ends_with("v2.toml: config error: [engines]: expected a table, got integer 1"), "{e}");
+        let e = project("order2", "[lang.py]\nprogam = \"x\"\n[python]\nvenv = 5\n").unwrap_err().0;
+        assert!(e.ends_with("unknown key [lang.py] progam (did you mean 'program'?)"), "{e}");
+        let e = project("kind", "[lang.py]\nrun = \"python3 {file}\"\n").unwrap_err().0;
+        assert!(e.ends_with("built-in language 'py' can't take 'run': name its program with program = …"), "{e}");
+        let e = project("empty", "[lang.py]\nprogram = []\n").unwrap_err().0;
+        assert!(e.ends_with("[lang.py] program: expected a non-empty command, without empty words"), "{e}");
+        let e = project("section", "lang = 1\n").unwrap_err().0;
+        assert!(e.ends_with("v2.toml: config error: [lang]: expected a table, got integer 1"), "{e}");
     }
 
     #[test]
-    fn commands_and_flags_take_only_an_array() {
-        // 18.2: a string is never split; for a command the error shows the array to write.
-        let e = project("flagstr", "[engines.c]\nflags = \"-O2 -Wall\"\n").unwrap_err().0;
-        assert!(e.ends_with("[engines.c] flags: expected an array of strings, got string \"-O2 -Wall\""), "{e}");
-        let e = project("cmdstr", "[engines.py]\ncommand = \"py -3\"\n").unwrap_err().0;
-        assert!(e.ends_with("v2.toml: config error: [engines.py] command must be an array: write [\"py\", \"-3\"]"), "{e}");
-        let e = project("cmdpath", "[engines.py]\ncommand = 'C:\\Py\\python.exe -X utf8'\n").unwrap_err().0;
-        assert!(e.ends_with("[engines.py] command must be an array: write ['C:\\Py\\python.exe', \"-X\", \"utf8\"]"), "{e}");
-        // A program path with spaces stays one item.
-        let e = project("cmdspace", "[engines.py]\ncommand = \"C:/Program Files/Python311/python.exe\"\n").unwrap_err().0;
-        assert!(e.ends_with("command must be an array: write [\"C:/Program Files/Python311/python.exe\"]"), "{e}");
-        let e = project("cmdspace2", "[engines.py]\ncommand = \"/opt/my tools/python3 -X utf8\"\n").unwrap_err().0;
-        assert!(e.ends_with("command must be an array: write [\"/opt/my tools/python3\", \"-X\", \"utf8\"]"), "{e}");
-        let e = project("cmdnode", "[engines.js]\ncommand = \"node --no-warnings\"\n").unwrap_err().0;
-        assert!(e.ends_with("command must be an array: write [\"node\", \"--no-warnings\"]"), "{e}");
-        // A program without spaces, then words: each its own item (`env` exists or not).
-        let e = project("cmdenv", "[engines.py]\ncommand = \"/usr/bin/env python3\"\n").unwrap_err().0;
-        assert!(e.ends_with("command must be an array: write [\"/usr/bin/env\", \"python3\"]"), "{e}");
-        let e = project("cmduv", "[engines.py]\ncommand = \"~/.local/bin/uv run python\"\n").unwrap_err().0;
-        assert!(e.ends_with("command must be an array: write [\"~/.local/bin/uv\", \"run\", \"python\"]"), "{e}");
-        let e = project("cmdscript", "[engines.py]\ncommand = \"python3 ./wrap.py\"\n").unwrap_err().0;
-        assert!(e.ends_with("command must be an array: write [\"python3\", \"./wrap.py\"]"), "{e}");
-        // A quoted program loses its quotes, with either slash.
-        let e = project("cmdquoted", "[engines.py]\ncommand = '\"C:\\Program Files\\Python311\\python.exe\" -X utf8'\n").unwrap_err().0;
-        assert!(e.ends_with("command must be an array: write ['C:\\Program Files\\Python311\\python.exe', \"-X\", \"utf8\"]"), "{e}");
-        let e = project("cmdquoted2", "[engines.py]\ncommand = '\"C:/Program Files/Python311/python.exe\" -X utf8'\n").unwrap_err().0;
-        assert!(e.ends_with("command must be an array: write [\"C:/Program Files/Python311/python.exe\", \"-X\", \"utf8\"]"), "{e}");
-        // An existing program with spaces in a relative path, found from the file's folder.
-        let d = temp("cmdexists");
-        std::fs::create_dir_all(d.join("my tools")).unwrap();
-        std::fs::write(d.join("my tools").join("py"), "").unwrap();
-        std::fs::write(d.join("v2.toml"), "[engines.py]\ncommand = \"my tools/py -X utf8\"\n").unwrap();
-        let e = load_from(&d, vars(&[])).unwrap_err().0;
-        assert!(e.ends_with("command must be an array: write [\"my tools/py\", \"-X\", \"utf8\"]"), "{e}");
+    fn programs_are_a_string_or_an_array() {
+        // 18.2: a program is a string split into words (quotes group, nothing is expanded) or
+        // an array; flags are an array.
+        let e = project("flagstr", "[lang.c]\nflags = \"-O2 -Wall\"\n").unwrap_err().0;
+        assert!(e.ends_with("[lang.c] flags: expected an array of strings, got string \"-O2 -Wall\""), "{e}");
+        let program = |name: &str, text: &str| project(name, &format!("[lang.py]\nprogram = {text}\n")).map(|c| c.engines["py"].command.as_ref().unwrap().value.clone());
+        assert_eq!(program("cmdstr", "\"py -3\"").unwrap(), ["py", "-3"]);
+        assert_eq!(program("cmdtabs", "\"  pypy3\\t-X   utf8 \"").unwrap(), ["pypy3", "-X", "utf8"]);
+        // Quotes group, inside a word too; a backslash and a $ are as written.
+        assert_eq!(program("cmdquoted", "\"'/opt/my tools/python3' -X utf8\"").unwrap(), ["/opt/my tools/python3", "-X", "utf8"]);
+        assert_eq!(program("cmdquoted2", r#"'"/opt/my python/bin/python3" -X'"#).unwrap(), ["/opt/my python/bin/python3", "-X"]);
+        assert_eq!(program("cmdinner", r#"'python3 --opt="a b"c'"#).unwrap(), ["python3", "--opt=a bc"]);
+        assert_eq!(program("cmdraw", r#"'python3 a\tb $HOME'"#).unwrap(), ["python3", r"a\tb", "$HOME"]);
+        let e = project("cmdopen", "[lang.py]\nprogram = \"'/opt/my tools/python3\"\n").unwrap_err().0;
+        assert!(e.ends_with("v2.toml: config error: [lang.py] program: a ' isn't closed"), "{e}");
+        let e = project("cmdempty", "[lang.py]\nprogram = \" \"\n").unwrap_err().0;
+        assert!(e.ends_with("[lang.py] program: expected a non-empty command, without empty words"), "{e}");
+        let e = project("cmdemptyword", "[lang.py]\nprogram = \"python3 ''\"\n").unwrap_err().0;
+        assert!(e.ends_with("[lang.py] program: expected a non-empty command, without empty words"), "{e}");
+        let e = project("cmdint", "[lang.py]\nprogram = 3\n").unwrap_err().0;
+        assert!(e.ends_with("[lang.py] program: expected a string or an array of strings, got integer 3"), "{e}");
+        // Before 11.6 the key was command.
+        let e = project("cmdold", "[lang.py]\ncommand = [\"python3\"]\n").unwrap_err().0;
+        assert!(e.ends_with("v2.toml: config error: [lang.py] command is program now: rename the key"), "{e}");
         assert_eq!(toml_string("it's \"x\"\\y"), "\"it's \\\"x\\\"\\\\y\"");
         // Explorer's "Copy as path" in a TOML string: the quotes are taken off (18.1).
         let exe = "/opt/my python/bin/python3";
-        let cfg = project("cmdpasted", &format!("[engines.py]\ncommand = ['\"{exe}\"', \"-X\"]\n")).unwrap();
+        let cfg = project("cmdpasted", &format!("[lang.py]\nprogram = ['\"{exe}\"', \"-X\"]\n")).unwrap();
         assert_eq!(cfg.engines["py"].command.as_ref().unwrap().value, [exe, "-X"]);
         let cfg = project("venvpasted", "[python]\nvenv = '\".venv\"'\n").unwrap();
         assert_eq!(cfg.python_venv.unwrap().value, cfg.root.join(".venv"));
-        // A program's name where the engine's goes (18.2).
+        // A program's name where the language's goes (18.2).
         for (table, engine) in [("node", "js"), ("nodejs", "js"), ("python3", "py"), ("pypy3", "py"), ("gcc", "c"), ("rustc", "rust")] {
-            let e = project(&format!("prog{table}"), &format!("[engines.{table}]\ncommand = [\"x\"]\n")).unwrap_err().0;
-            assert!(e.ends_with(&format!("[engines.{table}] names a program, not an engine: it runs the {engine} engine, so write [engines.{engine}] command = [\"{table}\"]")), "{e}");
+            let e = project(&format!("prog{table}"), &format!("[lang.{table}]\nprogram = [\"x\"]\n")).unwrap_err().0;
+            assert!(e.ends_with(&format!("[lang.{table}] names a program, not a language: it runs the {engine} language, so write [lang.{engine}] program = [\"{table}\"]")), "{e}");
         }
-        // A misspelled engine configures nothing: an error, not silence (18.2). A later engine's
-        // name (ruby, close to rust) and any other name are kept for custom engines.
+        // A misspelled language configures nothing: an error, not silence (18.2). A later
+        // language's name (ruby, close to rust) and any other name are kept for custom languages.
         for (table, near) in [("pyy", "py"), ("Python", "python"), ("PY", "py"), ("jss", "js")] {
-            let e = project(&format!("typo{table}"), &format!("[engines.{table}]\ncommand = [\"x\"]\n")).unwrap_err().0;
-            assert!(e.ends_with(&format!("[engines.{table}] isn't an engine of this version: did you mean [engines.{near}]? (a custom engine's table needs a kind: \"bridged\" or \"run\")")), "{e}");
+            let e = project(&format!("typo{table}"), &format!("[lang.{table}]\nprogram = [\"x\"]\n")).unwrap_err().0;
+            assert!(e.ends_with(&format!("[lang.{table}] isn't a language of this version: did you mean [lang.{near}]? (a custom language's table needs run or adapter)")), "{e}");
         }
-        // A built-in run engine's command is the whole argv, with {file}; another tag's table
-        // declares a custom engine, which needs a kind (17.1).
-        assert!(project("later", "[engines.ruby]\ncommand = [\"ruby\", \"{file}\"]\n[engines.perl]\nkind = \"run\"\ncommand = [\"perl\", \"{file}\"]\n").is_ok());
-        let e = project("runfile", "[engines.ruby]\ncommand = [\"ruby\"]\n").unwrap_err().0;
-        assert!(e.ends_with("[engines.ruby]: command must contain {file}"), "{e}");
-        let e = project("nokind", "[engines.perl]\ncommand = [\"perl\", \"{file}\"]\n").unwrap_err().0;
-        assert!(e.ends_with("[engines.perl]: 'kind' is required: \"run\" or \"bridged\""), "{e}");
-        let e = project("runkind", "[engines.lua]\nkind = \"run\"\ncommand = [\"lua\", \"{file}\"]\n").unwrap_err().0;
-        assert!(e.ends_with("built-in engine 'lua' can't change 'kind'"), "{e}");
-        // A worker's command names its program: V2 adds the adapter (roadmap 5.8 made lua one, on
+        // A built-in run language's program is the whole argv, with {file}; another tag's table
+        // declares a custom language, which needs run or adapter (17.1).
+        assert!(project("later", "[lang.ruby]\nprogram = [\"ruby\", \"{file}\"]\n[lang.perl]\nrun = [\"perl\", \"{file}\"]\n").is_ok());
+        let e = project("runfile", "[lang.ruby]\nprogram = [\"ruby\"]\n").unwrap_err().0;
+        assert!(e.ends_with("[lang.ruby]: program must contain {file}"), "{e}");
+        // A custom table's keys before 11.6.
+        for old in ["command = [\"perl\", \"{file}\"]", "kind = \"run\"\ncommand = [\"perl\", \"{file}\"]"] {
+            let e = project("oldkind", &format!("[lang.perl]\n{old}\n")).unwrap_err().0;
+            assert!(e.ends_with("[lang.perl]: a custom language's command is run = \"…\" (with {file}) or adapter = \"…\" now, in place of kind and command"), "{e}");
+        }
+        let e = project("runkind", "[lang.lua]\nrun = [\"lua\", \"{file}\"]\n").unwrap_err().0;
+        assert!(e.ends_with("built-in language 'lua' can't take 'run': name its program with program = …"), "{e}");
+        // A worker's program names its program: V2 adds the adapter (roadmap 5.8 made lua one, on
         // Linux, where it takes a startup_timeout too).
-        let e = project("workerfile", "[engines.py]\ncommand = [\"python3\", \"{file}\"]\n").unwrap_err().0;
-        assert!(e.ends_with("[engines.py]: command names the program that runs V2's worker, so it has no {file}: write [\"python3\"]"), "{e}");
+        let e = project("workerfile", "[lang.py]\nprogram = [\"python3\", \"{file}\"]\n").unwrap_err().0;
+        assert!(e.ends_with("[lang.py]: program names the program that runs V2's worker, so it has no {file}: write [\"python3\"]"), "{e}");
         {
-            let e = project("luafile", "[engines.lua]\ncommand = [\"lua5.4\", \"-W\", \"{file}\"]\n").unwrap_err().0;
-            assert!(e.ends_with("[engines.lua]: command names the program that runs V2's worker, so it has no {file}: write [\"lua5.4\", \"-W\"]"), "{e}");
-            let cfg = project("luastart", "[engines.lua]\ncommand = [\"lua5.4\"]\nstartup_timeout = 5\n").unwrap();
+            let e = project("luafile", "[lang.lua]\nprogram = \"lua5.4 -W {file}\"\n").unwrap_err().0;
+            assert!(e.ends_with("[lang.lua]: program names the program that runs V2's worker, so it has no {file}: write [\"lua5.4\", \"-W\"]"), "{e}");
+            let cfg = project("luastart", "[lang.lua]\nprogram = [\"lua5.4\"]\nstartup_timeout = 5\n").unwrap();
             assert_eq!(cfg.engines["lua"].startup_timeout.as_ref().map(|t| t.value), Some(5.0));
-            let e = project("rubystart", "[engines.ruby]\nstartup_timeout = 5\n").unwrap_err().0;
-            assert!(e.ends_with("[engines.ruby] startup_timeout doesn't apply to run engines, which have no startup: use call_timeout"), "{e}");
+            let e = project("rubystart", "[lang.ruby]\nstartup_timeout = 5\n").unwrap_err().0;
+            assert!(e.ends_with("[lang.ruby] startup_timeout doesn't apply to run languages, which have no startup: use call_timeout"), "{e}");
         }
-        // A shell is no built-in engine (7.2): its table declares a custom one.
-        assert!(project("shell", "[engines.sh]\nkind = \"run\"\ncommand = [\"bash\", \"{file}\"]\n").is_ok());
-        // A table with `kind` is a custom engine's (DOCS 13.1), not a misspelling: `r` isn't `rs`.
-        let cfg = project("custom", "[engines.r]\nkind = \"run\"\ncommand = [\"Rscript\", \"{file}\"]\next = \"R\"\n").unwrap();
+        // A shell is no built-in language (7.2): its table declares a custom one.
+        assert!(project("shell", "[lang.sh]\nrun = \"bash {file}\"\n").is_ok());
+        // A table with run or adapter is a custom language's (DOCS 13.1), not a misspelling: `r`
+        // isn't `rs`. A string is split as a built-in's program is.
+        let cfg = project("custom", "[lang.r]\nrun = \"'/opt/R tools/Rscript' --vanilla {file}\"\next = \"R\"\n").unwrap();
         assert!(cfg.custom.contains_key("r"));
-        // [python] venv and [engines.py] command both choose the Python (18.3).
-        let e = project("venvcmd", "[python]\nvenv = \".venv\"\n[engines.py]\ncommand = [\"python3\"]\n").unwrap_err().0;
-        assert!(e.ends_with("v2.toml: config error: [python] venv and [engines.py] command both choose the Python: keep one (venv for a virtual environment, command for any other Python)"), "{e}");
-        let e = project("cmdempty", "[engines.py]\ncommand = \" \"\n").unwrap_err().0;
-        assert!(e.ends_with("[engines.py] command: expected an array of strings, got string \" \""), "{e}");
+        assert_eq!(cfg.custom_engines["r"].command, ["/opt/R tools/Rscript", "--vanilla", "{file}"]);
+        let e = project("customopen", "[lang.r]\nrun = \"Rscript {file} '\"\n").unwrap_err().0;
+        assert!(e.ends_with("[lang.r]: 'run': a ' isn't closed"), "{e}");
+        // [python] venv and [lang.py] program both choose the Python (18.3).
+        let e = project("venvcmd", "[python]\nvenv = \".venv\"\n[lang.py]\nprogram = [\"python3\"]\n").unwrap_err().0;
+        assert!(e.ends_with("v2.toml: config error: [python] venv and [lang.py] program both choose the Python: keep one (venv for a virtual environment, program for any other Python)"), "{e}");
+    }
+
+    #[test]
+    fn a_command_string_splits_into_words() {
+        // 17.1, 18.2: spaces, tabs and line breaks separate; "…" and '…' group as written,
+        // inside a word too; no escapes, no expansion.
+        let ok = |s: &str| split_command(s).unwrap();
+        assert_eq!(ok("Rscript {file}"), ["Rscript", "{file}"]);
+        assert_eq!(ok(" \t a\n b  "), ["a", "b"]);
+        assert_eq!(ok(""), Vec::<String>::new());
+        assert_eq!(ok("'/opt/my tools/x' \"it's\" 'say \"hi\"'"), ["/opt/my tools/x", "it's", "say \"hi\""]);
+        assert_eq!(ok("--a='1 2'3 'b'\"c\""), ["--a=1 23", "bc"]);
+        assert_eq!(ok("x '' \"\""), ["x", "", ""]);
+        assert_eq!(ok(r"a\ b $HOME ~/x *.v2 a|b"), [r"a\", "b", "$HOME", "~/x", "*.v2", "a|b"]);
+        assert_eq!(ok("żółw 'ö ü'"), ["żółw", "ö ü"]);
+        assert_eq!(split_command("x 'a b").unwrap_err(), "a ' isn't closed");
+        assert_eq!(split_command("x \"").unwrap_err(), "a \" isn't closed");
     }
 
     #[test]
@@ -1139,11 +1139,14 @@ mod tests {
             ("pythn = 1\n", "unknown key pythn (did you mean 'python'?)"),
             // A key without its section line.
             ("venv = \".venv\"\n", "venv goes in the [python] section: put a line [python] above it"),
-            ("command = [\"node\"]\n", "command goes in an engine's section: put a line such as [engines.py] or [engines.js] above it"),
-            ("[engines.py]\ncomand = \"x\"\n", "unknown key [engines.py] comand (did you mean 'command'?)"),
-            ("[engines.py]\naliases = [\"p\"]\n", "unknown key [engines.py] aliases"),
+            ("program = [\"node\"]\n", "program goes in a language's section: put a line such as [lang.py] or [lang.js] above it"),
+            ("[lang.py]\nprogramm = \"x\"\n", "unknown key [lang.py] programm (did you mean 'program'?)"),
+            ("[lang.py]\naliases = [\"p\"]\n", "unknown key [lang.py] aliases"),
             // A custom engine's table too (17.1).
-            ("[engines.perl]\nkind = \"run\"\ncomand = [\"perl\", \"{file}\"]\n", "unknown key [engines.perl] comand (did you mean 'command'?)"),
+            ("[lang.perl]\nrun = [\"perl\", \"{file}\"]\nextt = \"pl\"\n", "unknown key [lang.perl] extt (did you mean 'ext'?)"),
+            // The section's name before 11.6.
+            ("[engines.py]\ncommand = [\"python3\"]\n", "[engines.py] is [lang.py] now: rename the section"),
+            ("engines = 1\n", "[engines] is [lang] now: rename the section"),
             ("[pyton]\n", "unknown section [pyton] (did you mean 'python'?)"),
             ("[project]\nname = \"x\"\n", "unknown section [project]"),
             ("[node]\nmodules = \"m\"\n", "unknown section [node]"),
@@ -1152,8 +1155,8 @@ mod tests {
             ("[python]\nvenvv = \".venv\"\n", "unknown key [python] venvv (did you mean 'venv'?)"),
             // A known key with more after it.
             ("[python]\nvenv_dir = \".venv\"\n", "unknown key [python] venv_dir (did you mean 'venv'?)"),
-            ("[engines.py]\nflags = []\n", "[engines.py] flags only applies to c, cpp, rust, zig and go"),
-            ("[engines.rust]\nstartup_timeout = 5\n", "[engines.rust] startup_timeout only applies to py, js and lua"),
+            ("[lang.py]\nflags = []\n", "[lang.py] flags only applies to c, cpp, rust, zig and go"),
+            ("[lang.rust]\nstartup_timeout = 5\n", "[lang.rust] startup_timeout only applies to py, js and lua"),
         ] {
             let e = project("unknown", toml_text).unwrap_err().0;
             assert!(e.ends_with(&format!("v2.toml: config error: {message}")), "{toml_text:?}: {e}");
@@ -1172,10 +1175,10 @@ mod tests {
         // `~/` is the home folder, as in a shell.
         let home = home_dir().expect("a home folder in tests");
         assert_eq!(project("tilde", "[python]\nvenv = \"~/venvs/x\"\n").unwrap().python_venv.unwrap().value, home.join("venvs/x"));
-        assert_eq!(project("tilde2", "[engines.py]\ncommand = [\"~/py/bin/python3\", \"-X\"]\n").unwrap().engines["py"].command.as_ref().unwrap().value[0], home.join("py/bin/python3").to_string_lossy());
+        assert_eq!(project("tilde2", "[lang.py]\nprogram = [\"~/py/bin/python3\", \"-X\"]\n").unwrap().engines["py"].command.as_ref().unwrap().value[0], home.join("py/bin/python3").to_string_lossy());
         // A section and its key on one line, as a sentence shows them.
-        let e = project("oneline", "[engines.js] command = [\"node\"]\n").unwrap_err().0;
-        assert!(e.ends_with("\n  hint: a section's name goes on a line of its own, its keys on the lines below it:\n    [engines.js]\n    command = [\"node\"]"), "{e}");
+        let e = project("oneline", "[lang.js] program = [\"node\"]\n").unwrap_err().0;
+        assert!(e.ends_with("\n  hint: a section's name goes on a line of its own, its keys on the lines below it:\n    [lang.js]\n    program = [\"node\"]"), "{e}");
         // Text without quotes.
         let e = project("bare", "[python]\nvenv = .venv\n").unwrap_err().0;
         assert!(e.ends_with("\n  hint: text goes in quotes: venv = \".venv\""), "{e}");
@@ -1204,38 +1207,38 @@ mod tests {
         assert_eq!(iconv_files(&std::env::current_dir().unwrap().join("v2.toml")), "v2.toml > new.toml && mv new.toml v2.toml");
         assert_eq!(iconv_files(Path::new("/my proj/v2.toml")), "\"/my proj/v2.toml\" > \"/my proj/new.toml\" && mv \"/my proj/new.toml\" \"/my proj/v2.toml\"");
     
-        // cmd's `set V2_ENGINE_PY="C:\…\python.exe"` keeps its quotes; one pair is taken off (18.4).
+        // cmd's `set V2_LANG_PY="C:\…\python.exe"` keeps its quotes; one pair is taken off (18.4).
         let exe = "/opt/python 3/bin/python3";
-        let cfg = project_env("quoted", "", &[("V2_ENGINE_PY", &format!("\"{exe}\""))]).unwrap();
+        let cfg = project_env("quoted", "", &[("V2_LANG_PY", &format!("\"{exe}\""))]).unwrap();
         assert_eq!(cfg.engines["py"].command.as_ref().unwrap().value, vec![exe]);
     }
 
     #[test]
     fn any_engines_ts_table_is_an_error() {
-        // ts runs on the js engine, so any [engines.ts] (or [engines.typescript]) table is an error (18.2).
+        // ts runs on the js language, so any [lang.ts] (or [lang.typescript]) table is an error (18.2).
         for (toml_text, name) in [
-            ("[engines.ts]\n", "ts"),
-            ("[engines.ts]\ncall_timeout = 1\n", "ts"),
-            ("[engines.ts]\ntranspiler = \"tsx\"\n", "ts"),
-            ("[engines.typescript]\ncommand = \"tsc\"\n", "typescript"),
+            ("[lang.ts]\n", "ts"),
+            ("[lang.ts]\ncall_timeout = 1\n", "ts"),
+            ("[lang.ts]\ntranspiler = \"tsx\"\n", "ts"),
+            ("[lang.typescript]\nprogram = \"tsc\"\n", "typescript"),
         ] {
             let e = project("enginests", toml_text).unwrap_err().0;
-            assert!(e.ends_with(&format!("v2.toml: config error: [engines.{name}]: ts runs on the js engine; configure [engines.js]")), "{toml_text:?}: {e}");
+            assert!(e.ends_with(&format!("v2.toml: config error: [lang.{name}]: ts runs on the js language; configure [lang.js]")), "{toml_text:?}: {e}");
         }
     }
 
     #[test]
     fn an_override_replaces_the_files_command_unvalidated() {
-        // 18.3: a command that V2_ENGINE_<TAG> replaces is never validated.
-        let cfg = project_env("overbad", "[engines.py]\ncommand = []\ncall_timeout = 2\n", &[("V2_ENGINE_PY", "python")]).unwrap();
+        // 18.3: a program that V2_LANG_<TAG> replaces is never validated.
+        let cfg = project_env("overbad", "[lang.py]\nprogram = []\ncall_timeout = 2\n", &[("V2_LANG_PY", "python")]).unwrap();
         let py = &cfg.engines["py"];
         assert_eq!(py.command.as_ref().unwrap().value, vec!["python"]);
-        assert_eq!(py.command.as_ref().unwrap().from, ConfigSource::Env("V2_ENGINE_PY".into()));
+        assert_eq!(py.command.as_ref().unwrap().from, ConfigSource::Env("V2_LANG_PY".into()));
         assert_eq!(py.call_timeout.as_ref().unwrap().value, 2.0, "the file's other keys stay");
         assert!(matches!(py.call_timeout.as_ref().unwrap().from, ConfigSource::Project(_)));
         // Without the override the bad command is an error.
-        let e = project("overbad2", "[engines.py]\ncommand = []\n").unwrap_err().0;
-        assert!(e.ends_with("[engines.py] command: expected a non-empty array of non-empty strings"), "{e}");
+        let e = project("overbad2", "[lang.py]\nprogram = []\n").unwrap_err().0;
+        assert!(e.ends_with("[lang.py] program: expected a non-empty command, without empty words"), "{e}");
     }
 
     #[test]
@@ -1245,7 +1248,7 @@ mod tests {
         let d = temp("argv");
         std::fs::create_dir_all(d.join("adapters")).unwrap();
         std::fs::write(d.join("adapters/x.py"), "").unwrap();
-        let toml_text = "[engines.py]\ncommand = [\"tools/python\", \"adapters/x.py\", \"./run.sh\", \"-X\", \"-a/b\", \"{x}/y\", \"utf8\", \"cd src/x && make\", \"lib/missing.py\"]\n[engines.js]\ncommand = [\"node\"]\n";
+        let toml_text = "[lang.py]\nprogram = [\"tools/python\", \"adapters/x.py\", \"./run.sh\", \"-X\", \"-a/b\", \"{x}/y\", \"utf8\", \"cd src/x && make\", \"lib/missing.py\"]\n[lang.js]\nprogram = [\"node\"]\n";
         std::fs::write(d.join("v2.toml"), toml_text).unwrap();
         let cfg = load_from(&d, vars(&[])).unwrap();
         let py = &cfg.engines["py"].command.as_ref().unwrap().value;
@@ -1255,23 +1258,23 @@ mod tests {
         assert_eq!(&py[3..], ["-X", "-a/b", "{x}/y", "utf8", "cd src/x && make", "lib/missing.py"]);
         assert_eq!(cfg.engines["js"].command.as_ref().unwrap().value, vec!["node"]);
         // Later elements with a root (Windows switches such as /c) are not paths to rewrite.
-        let switches = project("argvroot", "[engines.py]\ncommand = [\"cmd\", \"/c\", \"python\", \"/tools/x.py\"]\n").unwrap();
+        let switches = project("argvroot", "[lang.py]\nprogram = [\"cmd\", \"/c\", \"python\", \"/tools/x.py\"]\n").unwrap();
         assert_eq!(switches.engines["py"].command.as_ref().unwrap().value, vec!["cmd", "/c", "python", "/tools/x.py"]);
     }
 
 
     #[test]
     fn environment_overrides() {
-        // 18.4: the prefix test compares bytes, so a multibyte char across byte 10 is skipped.
+        // 18.4: the prefix test compares bytes, so a multibyte char across byte 8 is skipped.
         let d = temp("env");
-        let env = vars(&[("我的环境变量", "x"), ("AБВГДЕЖЗИ", "x"), ("V2_ENGINEé", "x"), ("V2_ENGINE_PY", "bin/py"), ("V2_ENGINE_JS", "")]);
+        let env = vars(&[("我的环境变量", "x"), ("AБВГДЕЖЗИ", "x"), ("V2_LANGé", "x"), ("V2_ENGINEé", "x"), ("V2_LANG_PY", "bin/py"), ("V2_LANG_JS", "")]);
         let cfg = load_from(&d, env).unwrap();
         let py = cfg.engines["py"].command.as_ref().unwrap();
         assert_eq!(py.value, vec![std::env::current_dir().unwrap().join("bin/py").to_string_lossy().into_owned()]);
-        assert_eq!(py.from, ConfigSource::Env("V2_ENGINE_PY".into()));
+        assert_eq!(py.from, ConfigSource::Env("V2_LANG_PY".into()));
         assert!(!cfg.engines.contains_key("js"), "an empty variable is unset");
         // Only canonical tags count: an alias is ignored like an unknown tag.
-        let cfg = load_from(&d, vars(&[("V2_ENGINE_PYTHON", "b"), ("V2_ENGINE_JAVASCRIPT", "n")])).unwrap();
+        let cfg = load_from(&d, vars(&[("V2_LANG_PYTHON", "b"), ("V2_LANG_JAVASCRIPT", "n")])).unwrap();
         assert!(cfg.engines.is_empty(), "aliases are not tags here");
     }
 
@@ -1280,7 +1283,7 @@ mod tests {
         // 18.4: off Windows the tag is upper case like the prefix, so no two variables name one
         // engine.
         let d = temp("envcase");
-        let cfg = load_from(&d, vars(&[("V2_ENGINE_Py", "a"), ("V2_ENGINE_py", "b")])).unwrap();
+        let cfg = load_from(&d, vars(&[("V2_LANG_Py", "a"), ("V2_LANG_py", "b")])).unwrap();
         assert!(cfg.engines.is_empty(), "{:?}", cfg.engines.keys().collect::<Vec<_>>());
     }
 
@@ -1288,10 +1291,10 @@ mod tests {
     fn overrides_of_custom_and_undeclared_tags() {
         // A custom engine and a built-in run engine get command[0]; a tag nobody declares is
         // ignored (18.4).
-        let env = [("V2_ENGINE_PERL", "p5"), ("V2_ENGINE_RUBY", "ruby3"), ("V2_ENGINE_LUA", "lua5"), ("V2_ENGINE_NOSUCH", "x")];
-        let cfg = project_env("custom-env", "[engines.perl]\nkind = \"run\"\ncommand = [\"perl\", \"{file}\"]\n", &env).unwrap();
+        let env = [("V2_LANG_PERL", "p5"), ("V2_LANG_RUBY", "ruby3"), ("V2_LANG_LUA", "lua5"), ("V2_LANG_NOSUCH", "x")];
+        let cfg = project_env("custom-env", "[lang.perl]\nrun = [\"perl\", \"{file}\"]\n", &env).unwrap();
         let perl = &cfg.custom_engines["perl"];
-        assert_eq!((perl.command.as_slice(), perl.program_from.as_deref()), (&["p5".to_string(), "{file}".to_string()][..], Some("V2_ENGINE_PERL")));
+        assert_eq!((perl.command.as_slice(), perl.program_from.as_deref()), (&["p5".to_string(), "{file}".to_string()][..], Some("V2_LANG_PERL")));
         // It was still declared in the v2.toml (17.2's "already declared" names that).
         assert!(perl.origin.ends_with("v2.toml"), "{}", perl.origin);
         assert_eq!(cfg.engines["ruby"].program.as_ref().map(|p| p.value.as_str()), Some("ruby3"));
@@ -1301,17 +1304,30 @@ mod tests {
         assert_eq!((lua.command.as_ref().map(|c| c.value.clone()), lua.program.is_none()), (Some(vec!["lua5".to_string()]), true));
     
         assert!(!cfg.custom.contains_key("nosuch") && !cfg.engines.contains_key("nosuch"));
-        // Kept for a later define_engine of that tag (17.2).
-        assert_eq!(cfg.unclaimed.get("nosuch").map(|(_, var)| var.as_str()), Some("V2_ENGINE_NOSUCH"));
+        // Kept for a later lang statement of that tag (17.2).
+        assert_eq!(cfg.unclaimed.get("nosuch").map(|(_, var)| var.as_str()), Some("V2_LANG_NOSUCH"));
     }
 
     #[test]
-    fn v2_engine_ts_names_v2_engine_js() {
+    fn v2_lang_ts_names_v2_lang_js() {
         // ts has no executable of its own (18.4).
         let d = temp("envts");
-        let e = load_from(&d, vars(&[("V2_ENGINE_TS", "x")])).unwrap_err().0;
-        assert_eq!(e, "config error: V2_ENGINE_TS: ts runs on the js engine; set V2_ENGINE_JS");
-        assert!(load_from(&d, vars(&[("V2_ENGINE_TYPESCRIPT", "x")])).is_ok(), "an alias is ignored");
-        assert!(load_from(&d, vars(&[("V2_ENGINE_TS", "")])).is_ok(), "an empty variable is unset");
+        let e = load_from(&d, vars(&[("V2_LANG_TS", "x")])).unwrap_err().0;
+        assert_eq!(e, "config error: V2_LANG_TS: ts runs on the js language; set V2_LANG_JS");
+        assert!(load_from(&d, vars(&[("V2_LANG_TYPESCRIPT", "x")])).is_ok(), "an alias is ignored");
+        assert!(load_from(&d, vars(&[("V2_LANG_TS", "")])).is_ok(), "an empty variable is unset");
+    }
+
+    #[test]
+    fn a_v2_engine_variable_names_v2_lang() {
+        // 18.4: V2_ENGINE_<TAG> is V2_LANG_<TAG> since 11.6. Ignored, it would leave V2 running
+        // another program than the one it names.
+        let d = temp("envold");
+        let e = load_from(&d, vars(&[("V2_ENGINE_PY", "/usr/bin/pypy3")])).unwrap_err().0;
+        assert_eq!(e, "config error: V2_ENGINE_PY is V2_LANG_PY now: rename the variable");
+        let e = load_from(&d, vars(&[("V2_LANG_PY", "python3"), ("V2_ENGINE_PERL", "p5")])).unwrap_err().0;
+        assert_eq!(e, "config error: V2_ENGINE_PERL is V2_LANG_PERL now: rename the variable");
+        assert!(load_from(&d, vars(&[("V2_ENGINE_PY", "")])).is_ok(), "an empty variable is unset");
+        assert!(load_from(&d, vars(&[("V2_ENGINE_", "x"), ("V2_ENGINES", "x")])).is_ok(), "no tag");
     }
 }

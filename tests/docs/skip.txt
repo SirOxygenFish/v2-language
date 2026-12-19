@@ -12,7 +12,7 @@
 12.4-1   Windows' C runtime (ucrtbase) exports no printf; tests/ffi/variadic.v2 runs printf on Linux and macOS
 12.5-1   needs SQLite's header (libsqlite3-dev), which the CI matrix doesn't install; tests/run.rs reads a header of its own
 13.1-1   needs R (Rscript) and Perl, which the CI matrix doesn't install; tests/custom/run covers run engines
-13.3-1   needs R and a Ruby adapter; tests/custom/define_engine covers define_engine
+13.3-1   needs R and a Ruby adapter; tests/custom/define_engine covers the lang statement
 17.2-1   needs pandas, which the CI matrix doesn't install
 17.3-1   prints an estimate of pi that DOCS doesn't give; tests/compiled/rust runs Rust blocks
 17.4-1   needs the npm package slugify, which the CI matrix doesn't install

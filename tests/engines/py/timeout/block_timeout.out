@@ -1,2 +1,2 @@
-TimeoutError | a @py block in engine 'py' exceeded call_timeout (1 s); the engine was stopped | true
-LangCrashError | engine 'py' is not running (stopped earlier: exceeded call_timeout (1 s)); engines are not restarted
+TimeoutError | a @py block in language 'py' exceeded call_timeout (1 s); the language was stopped | true
+LangCrashError | language 'py' is not running (stopped earlier: exceeded call_timeout (1 s)); languages are not restarted

@@ -594,7 +594,10 @@ impl<'a> Lexer<'a> {
     // -- brackets -----------------------------------------------------------------------------
 
     fn open_brace(&mut self, m: Mark) {
-        let body = matches!(
+        // `lang NAME {`: its entries are written as a dict's (4.1, 17.2).
+        let n = self.toks.len();
+        let lang = n >= 2 && matches!(&self.toks[n - 2].tok, Tok::Ident(w) if &**w == "lang") && matches!(self.toks[n - 1].tok, Tok::Ident(_));
+        let body = !lang && matches!(
             self.toks.last().map(|t| &t.tok),
             Some(
                 Tok::Op(Op::RParen | Op::RBracket | Op::FatArrow)
@@ -1325,7 +1328,7 @@ impl<'a> Lexer<'a> {
             .take_while(|&(i, c)| c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit()))
             .count();
         if tag_len == 0 {
-            return Err(Diag::new("expected an engine tag after @", self.span_here(1)));
+            return Err(Diag::new("expected a language tag after @", self.span_here(1)));
         }
         let tag: Rc<str> = after[..tag_len].into();
         if matches!(self.toks.last().map(|t| &t.tok), Some(Tok::Kw(Kw::From) | Tok::DirImport)) {
@@ -2083,7 +2086,7 @@ let n = names
         assert_eq!(err("@py\n{ x }"), "the { that opens a block must be on the same line as @py");
         assert_eq!(err("@py stats"), "expected { or a ``` fence after @py stats");
         assert_eq!(err("@memo\nfunc f() {}"), "expected { or a ``` fence after @memo");
-        assert_eq!(err("@ {"), "expected an engine tag after @");
+        assert_eq!(err("@ {"), "expected a language tag after @");
         assert_eq!(err("@py for { }"), "a block label can't be the keyword `for`");
         // Labels are names, never strings (3.7).
         let diag = |src: &str| {

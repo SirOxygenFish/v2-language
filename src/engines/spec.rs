@@ -369,16 +369,17 @@ fn run_builtins() -> Vec<EngineSpec> {
         .collect()
 }
 
-/// A custom engine's kind (17.1).
+/// A custom engine's kind (17.1): `run:` or `adapter:`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CustomKind {
     Run,
     Bridged,
 }
 
-/// A custom engine's validated settings (17.1): from an `[engines.<tag>]` table in `v2.toml` or
-/// a `define_engine` call. `command`'s paths are already rewritten against the declaring file's
-/// folder (18.1), and `V2_ENGINE_<TAG>` has replaced `command[0]` (18.4).
+/// A custom engine's validated settings (17.1): from a `[lang.<tag>]` table in `v2.toml` or a
+/// `lang` statement. `command` (the `run` or `adapter` value) has its paths already rewritten
+/// against the declaring file's folder (18.1), and `V2_LANG_<TAG>` has replaced `command[0]`
+/// (18.4).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CustomCfg {
     pub kind: CustomKind,
@@ -386,15 +387,15 @@ pub struct CustomCfg {
     pub ext: String,
     pub startup_timeout: Option<f64>,
     pub call_timeout: Option<f64>,
-    /// Where it was declared, as messages and doctor name it: the `v2.toml`'s path or a call
-    /// site (`main.v2:3`).
+    /// Where it was declared, as messages and doctor name it: the `v2.toml`'s path or a
+    /// statement's place (`main.v2:3`).
     pub origin: String,
-    /// The `V2_ENGINE_<TAG>` variable that replaced `command[0]`, if one did (18.4).
+    /// The `V2_LANG_<TAG>` variable that replaced `command[0]`, if one did (18.4).
     pub program_from: Option<String>,
 }
 
-/// The keys a custom engine's table takes (17.1).
-pub const CUSTOM_KEYS: &[&str] = &["kind", "command", "ext", "startup_timeout", "call_timeout"];
+/// The keys a custom engine's table and a `lang` statement take (17.1).
+pub const CUSTOM_KEYS: &[&str] = &["run", "adapter", "ext", "startup_timeout", "call_timeout"];
 
 /// `[a-z][a-z0-9_]{0,31}`, and not one of V2's own words (17.1).
 pub fn check_custom_tag(tag: &str) -> Result<(), String> {
@@ -403,7 +404,7 @@ pub fn check_custom_tag(tag: &str) -> Result<(), String> {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
         && tag.len() <= 32;
     if !ok {
-        return Err(format!("invalid engine tag '{tag}': a tag is a lowercase letter, then up to 31 lowercase letters, digits and _"));
+        return Err(format!("invalid language tag '{tag}': a tag is a lowercase letter, then up to 31 lowercase letters, digits and _"));
     }
     if matches!(tag, "v2" | "export" | "import") {
         return Err(format!("'{tag}' is reserved"));
@@ -423,9 +424,10 @@ fn toml_type(v: &toml::Value) -> &'static str {
     }
 }
 
-/// 17.1's validator, shared by `v2.toml` and `define_engine`: the table's keys checked and typed.
-/// `command` comes back as written: the caller rewrites its paths (18.1). Errors are 17.1's texts,
-/// which the caller places (a config error, or `define_engine: …`).
+/// 17.1's validator, shared by `v2.toml` and the `lang` statement: the table's keys checked and
+/// typed. The command (`run` or `adapter`, a string split by `config::split_command` or a list)
+/// comes back as written: the caller rewrites its paths (18.1). Errors are 17.1's texts, which
+/// the caller places (a config error, or `lang: …`).
 pub fn validate(tag: &str, table: &toml::Table, origin: String) -> Result<CustomCfg, String> {
     check_custom_tag(tag)?;
     for k in table.keys() {
@@ -436,38 +438,31 @@ pub fn validate(tag: &str, table: &toml::Table, origin: String) -> Result<Custom
             });
         }
     }
-    let kind = match table.get("kind") {
-        Some(toml::Value::String(s)) if s == "run" => CustomKind::Run,
-        Some(toml::Value::String(s)) if s == "bridged" => CustomKind::Bridged,
-        Some(toml::Value::String(s)) => return Err(format!("'kind' must be \"run\" or \"bridged\", got \"{s}\"")),
-        Some(other) => return Err(format!("'kind' must be \"run\" or \"bridged\", got {}", toml_type(other))),
-        None => return Err("'kind' is required: \"run\" or \"bridged\"".into()),
+    let (kind, key) = match (table.contains_key("run"), table.contains_key("adapter")) {
+        (true, true) => return Err("give run or adapter, not both".into()),
+        (true, false) => (CustomKind::Run, "run"),
+        (false, true) => (CustomKind::Bridged, "adapter"),
+        (false, false) => return Err("'run' (a command with {file}) or 'adapter' (the command that starts an adapter) is required".into()),
     };
-    let command: Vec<String> = match table.get("command") {
-        Some(toml::Value::Array(items)) => {
-            let list: Option<Vec<String>> = items.iter().map(|i| i.as_str().map(str::to_string)).collect();
-            match list {
-                Some(l) if !l.is_empty() && l.iter().all(|w| !w.is_empty()) => l,
-                _ => return Err("'command' must be a non-empty array of non-empty strings".into()),
-            }
-        }
-        // define_engine's (a v2.toml says 18.2's first): the words as a V2 list.
-        Some(toml::Value::String(s)) => {
-            let words: Vec<String> = crate::config::command_words(s, |p| std::path::Path::new(p).is_file()).iter().map(|w| serde_json::to_string(w).unwrap_or_default()).collect();
-            return Err(format!("'command' must be a list: write [{}]", words.join(", ")));
-        }
-        Some(other) => return Err(format!("'command' must be an array of strings, got {}", toml_type(other))),
-        None => return Err("'command' is required".into()),
+    let words = match &table[key] {
+        toml::Value::Array(items) => items.iter().map(|i| i.as_str().map(str::to_string)).collect::<Option<Vec<String>>>(),
+        toml::Value::String(s) => Some(crate::config::split_command(s).map_err(|why| format!("'{key}': {why}"))?),
+        _ => None,
+    };
+    let command = match words {
+        Some(w) if !w.is_empty() && w.iter().all(|w| !w.is_empty()) => w,
+        Some(_) => return Err(format!("'{key}' must be a non-empty command, without empty words")),
+        None => return Err(format!("'{key}' must be a string or a list of strings, got {}", toml_type(&table[key]))),
     };
     let has_file = command.iter().any(|w| w.contains("{file}"));
     match kind {
-        CustomKind::Run if !has_file => return Err("command must contain {file}".into()),
-        CustomKind::Bridged if has_file => return Err("a bridged engine's command can't contain {file}: the adapter gets the code over the protocol".into()),
+        CustomKind::Run if !has_file => return Err("run must contain {file}".into()),
+        CustomKind::Bridged if has_file => return Err("adapter can't contain {file}: the adapter gets the code over the protocol".into()),
         _ => {}
     }
     let ext = match (table.get("ext"), kind) {
         (None, _) => tag.to_string(),
-        (Some(_), CustomKind::Bridged) => return Err("'ext' does not apply to bridged engines".into()),
+        (Some(_), CustomKind::Bridged) => return Err("'ext' only applies to a run command".into()),
         (Some(toml::Value::String(s)), CustomKind::Run) => {
             let e = s.strip_prefix('.').unwrap_or(s);
             if e.is_empty() || !e.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
@@ -491,7 +486,7 @@ pub fn validate(tag: &str, table: &toml::Table, origin: String) -> Result<Custom
     };
     let startup_timeout = seconds("startup_timeout")?;
     if startup_timeout.is_some() && kind == CustomKind::Run {
-        return Err("'startup_timeout' does not apply to run engines".into());
+        return Err("'startup_timeout' only applies to an adapter".into());
     }
     let call_timeout = seconds("call_timeout")?;
     Ok(CustomCfg { kind, command, ext, startup_timeout, call_timeout, origin, program_from: None })
@@ -700,7 +695,7 @@ pub fn limit_fix_at(id: &str, bytes: Option<u64>) -> Option<String> {
     // ts runs on Node.js too (7.6).
     let node = matches!(id, "js" | "ts");
     let enough: u64 = if node { 2 << 30 } else { 256 << 20 };
-    let needs = if node { "Node.js reserves about 1 GB" } else { "the engine may need more" };
+    let needs = if node { "Node.js reserves about 1 GB" } else { "the language may need more" };
     bytes.filter(|&b| b < enough).map(|b| format!("a memory limit (ulimit -v) of {} MB is set for this shell, and {needs} as it starts: raise it", b >> 20))
 }
 
@@ -916,28 +911,39 @@ mod tests {
         assert_eq!(limit_fix_at("js", Some(2 << 30)), None);
         assert_eq!(limit_fix_at("js", Some(8_000_000 << 10)), None);
         assert_eq!(limit_fix_at("js", None), None);
-        assert_eq!(limit_fix_at("py", Some(100 << 20)).as_deref(), Some("a memory limit (ulimit -v) of 100 MB is set for this shell, and the engine may need more as it starts: raise it"));
+        assert_eq!(limit_fix_at("py", Some(100 << 20)).as_deref(), Some("a memory limit (ulimit -v) of 100 MB is set for this shell, and the language may need more as it starts: raise it"));
         assert_eq!(limit_fix_at("py", Some(1 << 30)), None);
     }
 
     #[test]
     fn custom_tables_are_validated() {
-        // INTERNALS 17.1: kinds, commands, keys and tags.
+        // INTERNALS 17.1: run or adapter, commands, keys and tags.
         let t = |text: &str| -> toml::Table { text.parse().unwrap() };
-        let ok = validate("lua", &t("kind = \"bridged\"\ncommand = [\"lua\", \"a.lua\"]\nstartup_timeout = 5"), "v2.toml".into()).unwrap();
+        let ok = validate("lua", &t("adapter = [\"lua\", \"a.lua\"]\nstartup_timeout = 5"), "v2.toml".into()).unwrap();
         assert_eq!((ok.kind, ok.command.len(), ok.startup_timeout, ok.ext.as_str()), (CustomKind::Bridged, 2, Some(5.0), "lua"));
-        let run = validate("r", &t("kind = \"run\"\ncommand = [\"Rscript\", \"{file}\"]\next = \".R\""), "v2.toml".into()).unwrap();
-        assert_eq!(run.ext, "R");
+        let run = validate("r", &t("run = [\"Rscript\", \"{file}\"]\next = \".R\""), "v2.toml".into()).unwrap();
+        assert_eq!((run.kind, run.ext.as_str()), (CustomKind::Run, "R"));
+        // A string is split into words: quotes group, nothing is expanded (config::split_command).
+        let words = validate("r", &t("run = \"'/opt/R 4/Rscript' --vanilla {file} $HOME\""), String::new()).unwrap();
+        assert_eq!(words.command, ["/opt/R 4/Rscript", "--vanilla", "{file}", "$HOME"]);
         let err = |tag: &str, text: &str| validate(tag, &t(text), String::new()).unwrap_err();
-        assert_eq!(err("r", "kind = \"run\"\ncommand = [\"Rscript\"]"), "command must contain {file}");
-        assert!(err("x", "kind = \"bridged\"\ncommand = [\"x\", \"{file}\"]").starts_with("a bridged engine's command can't contain {file}"));
-        assert_eq!(err("x", "command = [\"x\"]"), "'kind' is required: \"run\" or \"bridged\"");
-        assert_eq!(err("x", "kind = \"bridged\"\ncommand = []"), "'command' must be a non-empty array of non-empty strings");
-        assert_eq!(err("x", "kind = \"bridged\"\ncommand = [\"x\"]\next = \"y\""), "'ext' does not apply to bridged engines");
-        assert_eq!(err("x", "kind = \"bridged\"\ncommand = [\"x\"]\ncall_timeout = -1"), "'call_timeout' must be a non-negative number of seconds, got -1");
-        assert_eq!(err("x", "kind = \"bridged\"\ncomand = [\"x\"]"), "unknown key 'comand' (did you mean 'command'?)");
-        assert_eq!(err("import", "kind = \"bridged\"\ncommand = [\"x\"]"), "'import' is reserved");
-        assert!(err("9x", "kind = \"bridged\"\ncommand = [\"x\"]").starts_with("invalid engine tag '9x'"));
+        assert_eq!(err("r", "run = [\"Rscript\"]"), "run must contain {file}");
+        assert_eq!(err("r", "run = \"Rscript\""), "run must contain {file}");
+        assert!(err("x", "adapter = [\"x\", \"{file}\"]").starts_with("adapter can't contain {file}: the adapter gets the code"));
+        assert_eq!(err("x", "ext = \"x\""), "'run' (a command with {file}) or 'adapter' (the command that starts an adapter) is required");
+        assert_eq!(err("x", "run = \"x {file}\"\nadapter = \"x\""), "give run or adapter, not both");
+        assert_eq!(err("x", "adapter = []"), "'adapter' must be a non-empty command, without empty words");
+        assert_eq!(err("x", "adapter = \"  \""), "'adapter' must be a non-empty command, without empty words");
+        assert_eq!(err("x", "adapter = \"x ''\""), "'adapter' must be a non-empty command, without empty words");
+        assert_eq!(err("x", "adapter = \"x 'a\""), "'adapter': a ' isn't closed");
+        assert_eq!(err("x", "adapter = 5"), "'adapter' must be a string or a list of strings, got integer");
+        assert_eq!(err("x", "adapter = [\"x\", 5]"), "'adapter' must be a string or a list of strings, got array");
+        assert_eq!(err("x", "adapter = [\"x\"]\next = \"y\""), "'ext' only applies to a run command");
+        assert_eq!(err("x", "run = [\"x\", \"{file}\"]\nstartup_timeout = 1"), "'startup_timeout' only applies to an adapter");
+        assert_eq!(err("x", "adapter = [\"x\"]\ncall_timeout = -1"), "'call_timeout' must be a non-negative number of seconds, got -1");
+        assert_eq!(err("x", "adapter = [\"x\"]\nadaptr = [\"x\"]"), "unknown key 'adaptr' (did you mean 'adapter'?)");
+        assert_eq!(err("import", "adapter = [\"x\"]"), "'import' is reserved");
+        assert!(err("9x", "adapter = [\"x\"]").starts_with("invalid language tag '9x'"));
     }
 
     #[test]

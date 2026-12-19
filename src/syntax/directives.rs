@@ -345,7 +345,7 @@ impl<'a> DirParser<'a> {
                             "export" => (DK::Export, 7),
                             "import" => (DK::Import, 7),
                             "" => {
-                                lex_error.get_or_insert(Diag::new("expected an engine tag after @", span(col, col + 1)));
+                                lex_error.get_or_insert(Diag::new("expected a language tag after @", span(col, col + 1)));
                                 break 'lines;
                             }
                             w => (DK::At(w.into()), 1 + w.len()),
@@ -1032,7 +1032,7 @@ mod tests {
         assert_eq!(exported("@js {\n  @export { r\"a\\b\" }\n}"), vec!["a\\b"]);
         assert_eq!(err("@js {\n  @export { b\"x\" }\n}"), "unknown string prefix `b` in a directive");
         // Tags start with a letter or `_`.
-        assert_eq!(err("@js {\n  @import { a } from @1py\n}"), "expected an engine tag after @");
+        assert_eq!(err("@js {\n  @import { a } from @1py\n}"), "expected a language tag after @");
         // Keywords: bare in @export lists only; quoted elsewhere; after `.` they are names.
         assert_eq!(exported("@py {\n  @export { for }\n}"), vec!["for"]);
         assert_eq!(err("@js {\n  @import { from } from @py\n}"), "expected a name in the @import list, found keyword `from`");

@@ -3,7 +3,7 @@
 // print, @py's print and a write with no newline, @js's console.log, a @c action block, an
 // exported @c function that calls printf (with and without a newline), and a run-engine block
 // (DOCS 4.6, INTERNALS 9.9, 16.7).
-define_engine("echoer", kind: "run", command: ["python3", "{file}"], ext: "py")
+lang echoer { run: "python3 {file}", ext: "py" }
 @c lib {
     #include <stdio.h>
     void say(const char* s) { printf("c export %s\n", s); }

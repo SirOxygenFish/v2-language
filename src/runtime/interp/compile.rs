@@ -1407,7 +1407,7 @@ impl Compiler {
                     return Err(Why::Frame);
                 }
             }
-            StmtKind::Func(_) | StmtKind::Import { .. } | StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Block(_) => return Err(Why::Ineligible),
+            StmtKind::Func(_) | StmtKind::Import { .. } | StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Block(_) | StmtKind::Lang { .. } => return Err(Why::Ineligible),
             StmtKind::Try { body, catch, finally } => {
                 // `exec_try` (5.8): the error, kept while a catch or finally runs, in `perr`.
                 let perr = self.alloc()?;
@@ -1569,6 +1569,7 @@ mod tests {
         match &s.kind {
             StmtKind::Let(_, e) | StmtKind::Return(e) => e.iter().for_each(|e| funcs_in_expr(e, out)),
             StmtKind::Const(_, e) | StmtKind::Expr(e) | StmtKind::Throw(e) => funcs_in_expr(e, out),
+            StmtKind::Lang { entries, .. } => entries.iter().for_each(|(_, e)| funcs_in_expr(e, out)),
             StmtKind::Assign { target, value, .. } => {
                 match target {
                     Target::Name(..) => {}
