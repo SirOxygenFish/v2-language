@@ -425,7 +425,7 @@ impl Interp {
                 args.push((name.text.clone(), self.eval(expr, env)?, expr.span));
             }
             let _ = need;
-            let value = self.run_engine_block(&engine, &b.body, &args, want_value, at)?;
+            let value = self.run_engine_block(&engine, b, &args, want_value, at)?;
             return Ok((value, Vec::new()));
         }
         let mut args = Vec::with_capacity(b.args.len());

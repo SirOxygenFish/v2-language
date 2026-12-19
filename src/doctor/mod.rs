@@ -298,8 +298,9 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
         if run || spec.custom.is_some() {
             match reg.resolve(spec) {
                 Ok(e) => {
-                    // The program found, then the rest of its command (a run engine's with `{file}`).
-                    let command = crate::engines::resolve::join_words(&reg.run_command(&e)).replace("\"{file}\"", "{file}");
+                    // The program found, then the rest of its command (a run engine's with `{file}`,
+                    // a build language's with `{out}` too).
+                    let command = crate::engines::resolve::join_words(&reg.run_command(&e)).replace("\"{file}\"", "{file}").replace("\"{out}\"", "{out}");
                     let version = e.version.map_or_else(|| "-".to_string(), |v| v.to_string());
                     rows.push([id.clone(), "ok".into(), command, version, e.origin.label()]);
                     skipped(&e.skipped, &mut notes);

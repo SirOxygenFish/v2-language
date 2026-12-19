@@ -510,6 +510,22 @@ fn cargo_output(stdout: &str, stderr: &str) -> String {
     out
 }
 
+/// Only `name` and `build.log` stay in a finished build folder (15.6).
+fn keep_only(tmp: &Path, name: &str) {
+    if let Ok(files) = std::fs::read_dir(tmp) {
+        for f in files.flatten() {
+            let n = f.file_name();
+            if n != name && n != "build.log" {
+                if f.file_type().is_ok_and(|t| t.is_dir()) {
+                    let _ = std::fs::remove_dir_all(f.path());
+                } else {
+                    let _ = std::fs::remove_file(f.path());
+                }
+            }
+        }
+    }
+}
+
 /// 15.7: `__v2_body:12:5: error: …` and `__v2_gen:3: warning: …`, as (generated part, line,
 /// column, severity, message).
 fn parse_gcc_line(line: &str) -> Option<(bool, u32, Option<u32>, &str, &str)> {
@@ -861,18 +877,7 @@ impl Interp {
             return Ok(Err((output, done.status.describe())));
         }
         // Only the artifact and build.log stay (15.6): not cargo's copies of path crates either.
-        if let Ok(files) = std::fs::read_dir(&tmp) {
-            for f in files.flatten() {
-                let n = f.file_name();
-                if n != name && n != "build.log" {
-                    if f.file_type().is_ok_and(|t| t.is_dir()) {
-                        let _ = std::fs::remove_dir_all(f.path());
-                    } else {
-                        let _ = std::fs::remove_file(f.path());
-                    }
-                }
-            }
-        }
+        keep_only(&tmp, name);
         if let Err(e) = cache::commit(root, &tmp, k, name) {
             cleanup(&tmp);
             return Err(self.raise(io("cannot store it in the build cache", e), at));
@@ -978,6 +983,188 @@ impl Interp {
         }
         let span = first.and_then(|d| d.span).unwrap_or(b.tag.span);
         self.raise(Flow::Error(Rc::new(e)), span)
+    }
+
+    /// A `build:` language's block (17.3): compiled by the command once, `{file}` its source
+    /// (`block.<ext>`) and `{out}` the program (`prog`), in a build folder as the cwd; cached by
+    /// the block's text, the command and `ext` (15.6), memoized for the run as a compiled
+    /// block's build is. The program's path.
+    pub(crate) fn built_custom(&mut self, b: &EngineBlock, engine: &crate::engines::resolve::ResolvedEngine) -> Exec<PathBuf> {
+        if let Some(done) = self.compiled.memo.get(&b.unit_id) {
+            return done.clone().map(|a| a.path.clone()).map_err(Flow::Error);
+        }
+        let r = self.build_custom(b, engine);
+        match &r {
+            Ok(path) => {
+                let art = Artifact { path: path.clone(), entry: PathBuf::new(), cached: false, fresh: false, library: false, exports: Vec::new() };
+                self.compiled.memo.insert(b.unit_id, Ok(Rc::new(art)));
+            }
+            Err(Flow::Error(e)) => {
+                self.compiled.memo.insert(b.unit_id, Err(e.clone()));
+            }
+            Err(_) => {}
+        }
+        r
+    }
+
+    fn build_custom(&mut self, b: &EngineBlock, engine: &crate::engines::resolve::ResolvedEngine) -> Exec<PathBuf> {
+        let at = b.tag.span;
+        let tag = &*engine.spec.id;
+        let cfg = engine.spec.custom.clone().expect("a custom language");
+        let ext = cfg.ext.as_str();
+        let source = format!("block.{ext}");
+        let flags = [ext.to_string()];
+        let parts = cache::KeyParts { engine: tag, mode: "build", command: Some(&cfg.command), flags: &flags, prelude: "", source: &b.body, ordinal: 0, headers: &[], crates: &[] };
+        let k = cache::key(&parts);
+        let io = |what: &str, e: std::io::Error| raise_new("IOError", format!("cannot build the block: {what}: {}", crate::syntax::span::os_message(&e)));
+        let root = match cache::root() {
+            Some(r) => r,
+            None => {
+                let run = crate::config::rundir::run_dir().map_err(|m| self.raise(raise_new("IOError", m), at))?.join("build");
+                std::fs::create_dir_all(&run).map_err(|e| self.raise(io(&format!("cannot make {}", run.display()), e), at))?;
+                run
+            }
+        };
+        let name = cache::artifact_name(&k, false);
+        if root.join(&k).join(&name).is_file() {
+            return Ok(root.join(&k).join(&name));
+        }
+        cache::sweep(&root);
+        let tmp = cache::temp_dir(&root, &k).map_err(|e| self.raise(io("cannot make a build folder", e), at))?;
+        if let Err(e) = std::fs::write(tmp.join(&source), b.body.replace("\r\n", "\n")) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(self.raise(io("cannot write its source", e), at));
+        }
+        let argv: Vec<OsString> = self
+            .registry
+            .run_command(engine)
+            .into_iter()
+            .map(|a| match a.to_str() {
+                Some(w) if w.contains("{file}") || w.contains("{out}") => OsString::from(w.replace("{file}", &source).replace("{out}", &name)),
+                _ => a,
+            })
+            .collect();
+        let ran = crate::engines::process::run_captured_in(&argv, &tmp, &[], None, None);
+        crate::engines::process::stop_if_interrupted();
+        let done = match ran {
+            Ok(d) => d,
+            Err(spawn) => {
+                let _ = std::fs::remove_dir_all(&tmp);
+                return Err(self.raise(raise_new("LangNotFoundError", spawn.message), at));
+            }
+        };
+        let output = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+        let shown: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let _ = std::fs::write(tmp.join("build.log"), format!("{}\n\n{output}", shown.join(" ")));
+        let made = tmp.join(&name).is_file();
+        let program = made && crate::engines::resolve::executable(&tmp.join(&name));
+        if !done.status.success() || !program {
+            // The build folder's path, as given and as the compiler may resolve it, goes from
+            // the output: `block.<ext>` is what its messages name.
+            let mut folders = vec![format!("{}/", tmp.display())];
+            if let Ok(real) = tmp.canonicalize() {
+                folders.push(format!("{}/", real.display()));
+            }
+            let _ = std::fs::remove_dir_all(&tmp);
+            let output = folders.iter().fold(output, |o, f| o.replace(f.as_str(), ""));
+            let fixed = match (done.status.success(), made) {
+                (false, _) => None,
+                (true, false) => Some(format!("the command ended without making {{out}} ({name})")),
+                (true, true) => Some(format!("{{out}} ({name}) isn't an executable file")),
+            };
+            return Err(self.custom_build_error(b, &source, &output, fixed, &done.status.describe()));
+        }
+        keep_only(&tmp, &name);
+        let entry = cache::commit(&root, &tmp, &k, &name).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&tmp);
+            self.raise(io("cannot store it in the build cache", e), at)
+        })?;
+        Ok(entry.join(&name))
+    }
+
+    /// A `build:` command that failed (17.3): `BuildError`, its message `fixed` (a command that
+    /// succeeded without a program), else the output's first line that says `error:`, else its
+    /// last line, with `block.<ext>:LINE` (and `:COL`) shown as the `.v2` file's place; at that
+    /// line's place, else the output's first, else at the tag. `data.output` holds the output,
+    /// so shown (the caller took the build folder's path out of it).
+    fn custom_build_error(&self, b: &EngineBlock, source: &str, output: &str, fixed: Option<String>, status: &str) -> Flow {
+        let file = b.unit_id.file;
+        let display = self.sm.file(file).display.clone();
+        // `block.ml:3:7` → `main.v2:12:11`, and the span of that place.
+        let mut first_place: Option<Span> = None;
+        let mut place = |line: &str| -> String {
+            let mut out = String::new();
+            let mut rest = line;
+            while let Some(i) = rest.find(source) {
+                out.push_str(&rest[..i]);
+                let after = &rest[i + source.len()..];
+                let num = |t: &str| -> Option<(u32, usize)> {
+                    let t = t.strip_prefix(':')?;
+                    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+                    Some((t[..digits].parse().ok()?, digits + 1))
+                };
+                match num(after).filter(|&(n, _)| n >= 1 && n <= b.loc.line_count) {
+                    Some((n, used)) => {
+                        let v2_line = b.loc.body_first_line + n - 1;
+                        let col = num(&after[used..]).and_then(|(c, more)| Some((b.loc.col(n, c)?, more)));
+                        out.push_str(&format!("{display}:{v2_line}"));
+                        let mut skip = used;
+                        if let Some((c, more)) = col {
+                            out.push_str(&format!(":{c}"));
+                            skip += more;
+                        }
+                        if first_place.is_none() {
+                            let c = col.map(|(c, _)| c).unwrap_or_else(|| self.sm.line_text(file, v2_line).chars().take_while(|c| c.is_whitespace()).count() as u32 + 1);
+                            first_place = self.sm.span_at(file, v2_line, c);
+                        }
+                        rest = &after[skip..];
+                    }
+                    None => {
+                        out.push_str(source);
+                        rest = after;
+                    }
+                }
+            }
+            out.push_str(rest);
+            out
+        };
+        let lines: Vec<&str> = output.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
+        let headline = match fixed {
+            Some(_) => None,
+            None => lines.iter().position(|l| l.to_ascii_lowercase().contains("error:")).or_else(|| lines.len().checked_sub(1)),
+        };
+        let reason = match (fixed, headline) {
+            (Some(r), _) => r,
+            (None, Some(i)) => place(lines[i].trim_start()),
+            (None, None) => format!("the compiler failed ({status})"),
+        };
+        // The place it starts with is the error's own: not said twice.
+        let lead = reason.strip_prefix(&*display).and_then(|r| r.strip_prefix(':')).filter(|r| r.starts_with(|c: char| c.is_ascii_digit())).map(|r| r.trim_start_matches(|c: char| c.is_ascii_digit() || c == ':'));
+        let reason = match lead.and_then(|r| r.strip_prefix(' ')) {
+            Some(r) => r.to_string(),
+            _ => reason,
+        };
+        let mut shown = String::new();
+        for line in output.lines() {
+            shown.push_str(&place(line));
+            shown.push('\n');
+        }
+        let span = first_place;
+        let mut e = ErrorValue::new("BuildError", format!("{} failed to compile: {reason}", self.block_name(b)));
+        let mut cut = shown.len().min(MAX_OUTPUT);
+        while !shown.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let mut data = DictMap::new();
+        data.insert("output".into(), Value::str(&shown[..cut]));
+        e.data = Value::dict(data);
+        // Uncaught, it prints the output's other lines after the excerpt, as many as a compiled
+        // block's diagnostics (2.4).
+        let printed: Vec<String> = shown.lines().filter(|l| !l.trim().is_empty()).enumerate().filter(|&(i, _)| Some(i) != headline).take(MAX_PRINTED).map(|(_, l)| format!("  {l}\n")).collect();
+        if !printed.is_empty() {
+            let _ = e.detail.set(printed.concat().into());
+        }
+        self.raise(Flow::Error(Rc::new(e)), span.unwrap_or(b.tag.span))
     }
 
     /// 15.8: load and bind; a library from the cache whose image is damaged, or that lacks a

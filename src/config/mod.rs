@@ -763,16 +763,16 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
             return Err(f.error(format!("[lang.{name}] names a program, not a language: it runs the {engine} language, so write [lang.{engine}] program = [\"{name}\"]")));
         }
         // A misspelled language (`[lang.pyy]`, `[lang.Python]`) would configure nothing, with
-        // no word (18.2); a later language's name isn't a misspelling, nor is a table with `run`
-        // or `adapter`, which only a custom language has (`[lang.r]`, DOCS 13).
-        let custom = t.contains_key("run") || t.contains_key("adapter");
+        // no word (18.2); a later language's name isn't a misspelling, nor is a table with `run`,
+        // `build` or `adapter`, which only a custom language has (`[lang.r]`, DOCS 13).
+        let custom = t.contains_key("run") || t.contains_key("build") || t.contains_key("adapter");
         if !BUILTIN_TAGS.contains(&tag.as_str()) && !custom {
             // The keys of a custom table before 11.6.
             if t.contains_key("kind") || t.contains_key("command") {
                 return Err(f.error(format!("[lang.{name}]: a custom language's command is run = \"…\" (with {{file}}) or adapter = \"…\" now, in place of kind and command")));
             }
             if let Some(near) = crate::runtime::error::did_you_mean(name, ENGINE_NAMES.iter().copied()) {
-                return Err(f.error(format!("[lang.{name}] isn't a language of this version: did you mean [lang.{near}]? (a custom language's table needs run or adapter)")));
+                return Err(f.error(format!("[lang.{name}] isn't a language of this version: did you mean [lang.{near}]? (a custom language's table needs run, build or adapter)")));
             }
         }
         if !BUILTIN_TAGS.contains(&tag.as_str()) {
@@ -784,7 +784,7 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
                     return Err(f.error(unknown(&format!("key [lang.{name}] {k}"), k, crate::engines::spec::CUSTOM_KEYS)));
                 }
                 let mut e = crate::engines::spec::validate(&tag, t, f.shown.clone()).map_err(|m| f.error(format!("[lang.{name}]: {m}")))?;
-                let what = format!("[lang.{name}] {}", if t.contains_key("run") { "run" } else { "adapter" });
+                let what = format!("[lang.{name}] {}", e.kind.key());
                 e.command = f.argv(&what, e.command)?;
                 cfg.custom_engines.insert(tag.clone(), e);
             }
@@ -795,7 +795,7 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
         for (k, kv) in t {
             let what = format!("[lang.{name}] {k}");
             match k.as_str() {
-                "run" | "adapter" => return Err(f.error(format!("built-in language '{tag}' can't take '{k}': name its program with program = …"))),
+                "run" | "build" | "adapter" => return Err(f.error(format!("built-in language '{tag}' can't take '{k}': name its program with program = …"))),
                 // Its name before 11.6.
                 "command" => return Err(f.error(format!("[lang.{name}] command is program now: rename the key"))),
                 "program" if overrides.contains_key(&tag) && !RUN_TAGS.contains(&tag.as_str()) => {}
@@ -1074,10 +1074,10 @@ mod tests {
         // language's name (ruby, close to rust) and any other name are kept for custom languages.
         for (table, near) in [("pyy", "py"), ("Python", "python"), ("PY", "py"), ("jss", "js")] {
             let e = project(&format!("typo{table}"), &format!("[lang.{table}]\nprogram = [\"x\"]\n")).unwrap_err().0;
-            assert!(e.ends_with(&format!("[lang.{table}] isn't a language of this version: did you mean [lang.{near}]? (a custom language's table needs run or adapter)")), "{e}");
+            assert!(e.ends_with(&format!("[lang.{table}] isn't a language of this version: did you mean [lang.{near}]? (a custom language's table needs run, build or adapter)")), "{e}");
         }
         // A built-in run language's program is the whole argv, with {file}; another tag's table
-        // declares a custom language, which needs run or adapter (17.1).
+        // declares a custom language, which needs run, build or adapter (17.1).
         assert!(project("later", "[lang.ruby]\nprogram = [\"ruby\", \"{file}\"]\n[lang.perl]\nrun = [\"perl\", \"{file}\"]\n").is_ok());
         let e = project("runfile", "[lang.ruby]\nprogram = [\"ruby\"]\n").unwrap_err().0;
         assert!(e.ends_with("[lang.ruby]: program must contain {file}"), "{e}");

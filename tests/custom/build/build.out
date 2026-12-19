@@ -1,0 +1,27 @@
+one
+hi Ada
+three
+42 str 2
+loop 1
+loop 2
+loop 3
+3
+loop 4
+3
+ran with run:
+3
+BuildError 49 true true
+ExitError @cx block exited with status 3 3 cx
+BuildError @noout block at build.v2:64 failed to compile: the command ended without making {out} (prog)
+from v2.toml
+ValueError lang: build must contain {file} (the block's source) and {out} (the program it makes)
+ValueError lang: build must contain {file} (the block's source) and {out} (the program it makes)
+ValueError lang: build must contain {file} (the block's source) and {out} (the program it makes)
+ValueError lang: 'startup_timeout' only applies to an adapter
+BuildError 89 false true
+BuildError 99 true false
+BuildError @said block at build.v2:108 failed to compile: the command ended without making {out} (prog)
+BuildError @copied block at build.v2:109 failed to compile: {out} (prog) isn't an executable file
+BuildError @copied block at build.v2:110 failed to compile: {out} (prog) isn't an executable file
+BuildError @quiet block at build.v2:111 failed to compile: the compiler failed (exit code 3)
+true false

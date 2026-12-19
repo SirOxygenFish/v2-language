@@ -2,7 +2,8 @@
 //!
 //! A run-engine block is written to a temp file in the run dir and run by its engine's command,
 //! once per reach: block args arrive as `V2_ARG_*` variables (17.4), output streams live, and in
-//! expression position the block's value is what it printed.
+//! expression position the block's value is what it printed. A `build:` language's block runs
+//! the program its build made (`build::built_custom`) the same way.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -13,9 +14,11 @@ use std::time::Duration;
 
 use super::process::{self, ChildProc, Pipe, Spawn};
 use super::resolve::ResolvedEngine;
+use super::spec::CustomKind;
 use crate::runtime::error::{ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::value::{DictMap, Value};
+use crate::syntax::ast::EngineBlock;
 use crate::syntax::span::Span;
 
 /// The last bytes of a run's stderr that `ExitError` keeps (17.3).
@@ -252,10 +255,17 @@ fn finish(tag: &str, done: Finished, want_value: bool, limit: Option<Duration>) 
 }
 
 impl Interp {
-    /// A run-engine block (17.3), reached: `args` already evaluated, the directive check done.
-    pub(crate) fn run_engine_block(&mut self, engine: &Rc<ResolvedEngine>, body: &str, args: &[(Rc<str>, Value, Span)], want_value: bool, at: Span) -> Exec<Value> {
+    /// A run-engine block (17.3), reached: `args` already evaluated, the directive check done. A
+    /// `build:` language's block runs the program its build made.
+    pub(crate) fn run_engine_block(&mut self, engine: &Rc<ResolvedEngine>, b: &EngineBlock, args: &[(Rc<str>, Value, Span)], want_value: bool, at: Span) -> Exec<Value> {
         let tag = engine.spec.id.clone();
         let env = arg_vars(args).map_err(|(f, span)| self.raise(f, span))?;
+        if engine.spec.custom.as_ref().is_some_and(|c| c.kind == CustomKind::Build) {
+            let program = self.built_custom(b, engine)?;
+            let limit = self.call_limit(&tag);
+            return self.run_program(&tag, &[program.into_os_string()], &env, want_value, limit, at);
+        }
+        let body = &*b.body;
         let ext = engine.spec.ext.as_deref().unwrap_or(&tag).to_string();
         let path = write_source(&tag, &ext, body).map_err(|m| self.raise(error("IOError", m), at))?;
         let file = TempFile(path);

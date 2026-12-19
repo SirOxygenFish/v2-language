@@ -907,12 +907,11 @@ impl<'a> Parser<'a> {
             entries.push((Name::new(key, span), value));
         }
         let has = |k: &str| entries.iter().any(|(n, _)| &*n.text == k);
-        match (has("run"), has("adapter")) {
-            (true, true) => {
-                let at = entries.iter().find(|(n, _)| &*n.text == "adapter").map_or(name.span, |(n, _)| n.span);
-                Err(Diag::new(format!("lang {tag} takes run: or adapter:, not both"), at))
-            }
-            (false, false) => Err(Diag::new(format!("lang {tag} needs run: (a command with {{file}}) or adapter: (the command that starts an adapter)"), name.span)
+        let adapter_at = || entries.iter().find(|(n, _)| &*n.text == "adapter").map_or(name.span, |(n, _)| n.span);
+        match (has("run"), has("build"), has("adapter")) {
+            (true, _, true) => Err(Diag::new(format!("lang {tag} takes run: or adapter:, not both"), adapter_at())),
+            (false, true, true) => Err(Diag::new(format!("lang {tag} takes build: with run: or alone, not with adapter: (an adapter runs the code itself)"), adapter_at())),
+            (false, false, false) => Err(Diag::new(format!("lang {tag} needs run: (a command with {{file}}), build: (a command with {{file}} and {{out}}) or adapter: (the command that starts an adapter)"), name.span)
                 .hint(format!("lang {tag} {{ run: \"{tag} {{file}}\" }}"))),
             _ => Ok(StmtKind::Lang { name, entries }),
         }
@@ -2621,18 +2620,21 @@ if x and x {
 
     #[test]
     fn a_lang_statement_s_keys_are_checked() {
-        // 17.2: run or adapter (one of them), ext, startup_timeout, call_timeout; each once.
+        // 17.2: run or adapter (one of them; build with run or alone), ext, startup_timeout,
+        // call_timeout; each once.
         for (src, message, hint) in [
-            ("lang r { comand: \"x\" }", "unknown key 'comand' in lang r", Some("lang takes run, adapter, ext, startup_timeout, call_timeout")),
+            ("lang r { comand: \"x\" }", "unknown key 'comand' in lang r", Some("lang takes run, build, adapter, ext, startup_timeout, call_timeout")),
             ("lang r { rnu: \"x {file}\" }", "unknown key 'rnu' in lang r", Some("did you mean 'run'?")),
             // define_engine's keys (before 11.6).
             ("lang r { kind: \"run\", command: [\"Rscript\", \"{file}\"] }", "unknown key 'kind' in lang r", Some("the command is the value of run: (a command with {file}) or adapter: (the command that starts an adapter), as in lang r { run: \"r {file}\" }")),
             ("lang r { command: \"Rscript {file}\" }", "unknown key 'command' in lang r", Some("the command is the value of run: (a command with {file}) or adapter: (the command that starts an adapter), as in lang r { run: \"r {file}\" }")),
             ("lang r { run: \"a {file}\", adapter: \"b\" }", "lang r takes run: or adapter:, not both", None),
-            ("lang r { ext: \"R\" }", "lang r needs run: (a command with {file}) or adapter: (the command that starts an adapter)", Some("lang r { run: \"r {file}\" }")),
-            ("lang r {}", "lang r needs run: (a command with {file}) or adapter: (the command that starts an adapter)", Some("lang r { run: \"r {file}\" }")),
+            ("lang r { run: \"a {file}\", build: \"c {file} {out}\", adapter: \"b\" }", "lang r takes run: or adapter:, not both", None),
+            ("lang r { build: \"c {file} {out}\", adapter: \"b\" }", "lang r takes build: with run: or alone, not with adapter: (an adapter runs the code itself)", None),
+            ("lang r { ext: \"R\" }", "lang r needs run: (a command with {file}), build: (a command with {file} and {out}) or adapter: (the command that starts an adapter)", Some("lang r { run: \"r {file}\" }")),
+            ("lang r {}", "lang r needs run: (a command with {file}), build: (a command with {file} and {out}) or adapter: (the command that starts an adapter)", Some("lang r { run: \"r {file}\" }")),
             ("lang r { run: \"a {file}\", run: \"b {file}\" }", "'run' is given twice in lang r", None),
-            ("lang r { [k]: \"a {file}\" }", "a lang entry's key is one of run, adapter, ext, startup_timeout, call_timeout", None),
+            ("lang r { [k]: \"a {file}\" }", "a lang entry's key is one of run, build, adapter, ext, startup_timeout, call_timeout", None),
             ("lang r run: \"a\"", "expected { after lang r, found name `run`", Some("lang r { run: \"r {file}\" }")),
         ] {
             let d = diag(src);
@@ -2641,6 +2643,12 @@ if x and x {
         // A key's mistake points at the key.
         let d = diag("lang r {\n  run: \"a {file}\",\n  ext: \"R\",\n  adapter: \"b\"\n}");
         assert_eq!((d.span.line, d.span.col), (4, 3));
+        let d = diag("lang r {\n  build: \"a {file} {out}\",\n  adapter: \"b\"\n}");
+        assert_eq!((d.span.line, d.span.col), (3, 3));
+        // build alone, and with run, parse.
+        for src in ["lang r { build: \"c {file} -o {out}\" }", "lang r { run: \"r {file}\", build: \"c {file} -o {out}\" }"] {
+            assert!(matches!(parse_str(src).unwrap()[0].kind, StmtKind::Lang { .. }), "{src}");
+        }
         assert_eq!(err("lang r { run: \"x {file}\" ext: \"R\" }"), "expected `,` or `}`, found name `ext`");
     }
 

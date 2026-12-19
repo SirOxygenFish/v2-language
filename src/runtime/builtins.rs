@@ -468,9 +468,8 @@ pub(crate) fn declare_lang(it: &mut Interp, tag: &str, entries: Vec<(&str, Value
     let file = it.sm.file(at.file);
     let origin = format!("{}:{}", file.display, at.line);
     let base = file.path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-    let key = if table.contains_key("run") { "run" } else { "adapter" };
     let mut cfg = crate::engines::spec::validate(tag, &table, origin).or_else(refuse)?;
-    cfg.command = crate::config::rewrite_command(&base, key, cfg.command).or_else(refuse)?;
+    cfg.command = crate::config::rewrite_command(&base, cfg.kind.key(), cfg.command).or_else(refuse)?;
     // A V2_LANG_<TAG> read at startup replaces the program now (17.2, 18.4).
     if let Some((program, var)) = it.registry.config().unclaimed.get(tag).cloned() {
         cfg.command[0] = program;

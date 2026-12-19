@@ -2424,8 +2424,9 @@ Any language can be added as a custom language, declared in a `[lang.<tag>]` tab
 starting with a letter; `v2`, `export` and `import` are reserved. Built-in tags and their aliases
 can't be redefined: a table named after one configures that built-in language, except `ts`
 (and `typescript`), which runs on the js language and is configured in `[lang.js]`
-([chapter 14](#14-project-file-v2toml)). A custom language has one of two keys: `run`, a command
-that runs a file, or `adapter`, a program that speaks V2's protocol.
+([chapter 14](#14-project-file-v2toml)). A custom language has `run`, a command that runs a file;
+`build`, a command that compiles a file into a program ([13.4](#134-build-compile-then-run)); both;
+or `adapter`, a program that speaks V2's protocol.
 
 A command is a string or a list of strings. A string is split into words at spaces; `"…"` or
 `'…'` keeps what it holds as one word (`run = "'/opt/R 4.4/bin/Rscript' --vanilla {file}"`).
@@ -2504,11 +2505,11 @@ lang rb { adapter: "ruby adapters/v2_adapter.rb" }
 @r { cat("hello from R\n") }
 ```
 
-- It takes the keys of a `[lang.<tag>]` table (`run` or `adapter`, `ext`, `startup_timeout`,
-  `call_timeout`), written as a dict's entries, with the same rules. The values are expressions,
+- It takes the keys of a `[lang.<tag>]` table (`run`, `build`, `adapter`, `ext`,
+  `startup_timeout`, `call_timeout`), written as a dict's entries, with the same rules. The values are expressions,
   evaluated when the statement runs: `lang r { run: [env("R_HOME") + "/bin/Rscript", "{file}"] }`.
-  An unknown key, or both `run` and `adapter`, or neither, is a `SyntaxError`; a bad value is a
-  `ValueError`.
+  An unknown key, `adapter` with `run` or `build`, or none of the three, is a `SyntaxError`; a
+  bad value is a `ValueError`.
 - The language exists from the statement on, so declare languages at the top of the file: a block
   that uses the tag must be reached after it.
 - Relative paths in the command are relative to the `.v2` file that holds the statement.
@@ -2517,6 +2518,34 @@ lang rb { adapter: "ruby adapters/v2_adapter.rb" }
   for a `v2.toml` language.
 - `lang` starts this statement only as `lang NAME {`; anywhere else it is an ordinary name.
 - `v2 doctor` doesn't run your script, so it doesn't list these languages.
+
+### 13.4 `build`: compile, then run
+
+A `build` language compiles each block into a program, then runs the program as a `run` language
+runs its command ([13.1](#131-run-execute-a-file)): output, block args as `V2_ARG_<name>`,
+`ExitError` and `call_timeout` work the same.
+
+```v2
+lang cx { build: "cc -x c {file} -o {out}", ext: "c" }
+
+@cx(name: "Ada") {
+    #include <stdio.h>
+    #include <stdlib.h>
+    int main(void) { printf("hi %s\n", getenv("V2_ARG_name")); return 0; }
+}
+```
+
+- `{file}` is the block's source (`block.<ext>`) and `{out}` the program to make (`prog`), both
+  in a fresh build folder that is the command's working directory.
+- A block is compiled once, and the program is kept in the build cache
+  ([11.5](#115-the-build-cache)) until the block's text, the command or `ext` changes. The
+  compiler must be found even when the program is in the cache.
+- A failed build raises `BuildError`. Its message is the compiler's first line that says
+  `error:` (else its last line), and `block.<ext>:LINE` in the compiler's output is shown as the
+  `.v2` file's line; the whole output is in `e.data.output`. A command that ends without making
+  an executable `{out}` fails too.
+- With both `run` and `build`, a run of the script (`v2 FILE`) uses `run`.
+- `V2_LANG_<TAG>` replaces the program of the command V2 uses: `build`'s when there is no `run`.
 
 ---
 
@@ -2900,8 +2929,8 @@ selector    = "@" TAG [ "." NAME ] | NAME | package | "v2"
 package     = LANG "." segment { "." segment }     segment = NAME | STRING
 extern      = "extern" STRING [ "as" NAME ] "{" C-declarations "}"
 lang        = "lang" NAME "{" [ entry { "," entry } [ "," ] ] "}"     entry = NAME ":" expr
-              (NAME: run, adapter, ext, startup_timeout, call_timeout; run or adapter, not
-              both; "lang" starts it only as "lang" NAME "{", elsewhere it is a name)
+              (NAME: run, build, adapter, ext, startup_timeout, call_timeout; run, build, or
+              both, or adapter alone; "lang" starts it only as "lang" NAME "{", elsewhere it is a name)
 block       = "@" TAG [ NAME ] [ "(" [ block_arg { "," block_arg } [ "," ] ] ")" ]
               ( "{" raw "}" | fence raw fence )
 block_arg   = NAME [ ":" expr ]

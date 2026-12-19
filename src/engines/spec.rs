@@ -369,17 +369,30 @@ fn run_builtins() -> Vec<EngineSpec> {
         .collect()
 }
 
-/// A custom engine's kind (17.1): `run:` or `adapter:`.
+/// A custom engine's kind (17.1): `run:`, `build:` alone, or `adapter:`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CustomKind {
     Run,
+    /// `build:` without `run:`: each block is compiled (cached), then its program runs (17.3).
+    Build,
     Bridged,
 }
 
+impl CustomKind {
+    /// The key whose command is `CustomCfg.command`.
+    pub fn key(self) -> &'static str {
+        match self {
+            CustomKind::Run => "run",
+            CustomKind::Build => "build",
+            CustomKind::Bridged => "adapter",
+        }
+    }
+}
+
 /// A custom engine's validated settings (17.1): from a `[lang.<tag>]` table in `v2.toml` or a
-/// `lang` statement. `command` (the `run` or `adapter` value) has its paths already rewritten
-/// against the declaring file's folder (18.1), and `V2_LANG_<TAG>` has replaced `command[0]`
-/// (18.4).
+/// `lang` statement. `command` (the `run`, `build` or `adapter` value, by `kind`) has its paths
+/// already rewritten against the declaring file's folder (18.1), and `V2_LANG_<TAG>` has
+/// replaced `command[0]` (18.4).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CustomCfg {
     pub kind: CustomKind,
@@ -395,7 +408,7 @@ pub struct CustomCfg {
 }
 
 /// The keys a custom engine's table and a `lang` statement take (17.1).
-pub const CUSTOM_KEYS: &[&str] = &["run", "adapter", "ext", "startup_timeout", "call_timeout"];
+pub const CUSTOM_KEYS: &[&str] = &["run", "build", "adapter", "ext", "startup_timeout", "call_timeout"];
 
 /// `[a-z][a-z0-9_]{0,31}`, and not one of V2's own words (17.1).
 pub fn check_custom_tag(tag: &str) -> Result<(), String> {
@@ -425,9 +438,10 @@ fn toml_type(v: &toml::Value) -> &'static str {
 }
 
 /// 17.1's validator, shared by `v2.toml` and the `lang` statement: the table's keys checked and
-/// typed. The command (`run` or `adapter`, a string split by `config::split_command` or a list)
-/// comes back as written: the caller rewrites its paths (18.1). Errors are 17.1's texts, which
-/// the caller places (a config error, or `lang: …`).
+/// typed. The command V2 runs (`run`, else `build`, else `adapter`; a string split by
+/// `config::split_command` or a list) comes back as written: the caller rewrites its paths
+/// (18.1). A `build` beside `run` is checked and not kept: `v2 FILE` runs `run` (17.1). Errors
+/// are 17.1's texts, which the caller places (a config error, or `lang: …`).
 pub fn validate(tag: &str, table: &toml::Table, origin: String) -> Result<CustomCfg, String> {
     check_custom_tag(tag)?;
     for k in table.keys() {
@@ -438,39 +452,51 @@ pub fn validate(tag: &str, table: &toml::Table, origin: String) -> Result<Custom
             });
         }
     }
-    let (kind, key) = match (table.contains_key("run"), table.contains_key("adapter")) {
-        (true, true) => return Err("give run or adapter, not both".into()),
-        (true, false) => (CustomKind::Run, "run"),
-        (false, true) => (CustomKind::Bridged, "adapter"),
-        (false, false) => return Err("'run' (a command with {file}) or 'adapter' (the command that starts an adapter) is required".into()),
+    let (run, build, adapter) = (table.contains_key("run"), table.contains_key("build"), table.contains_key("adapter"));
+    let kind = match (run, build, adapter) {
+        (true, _, true) => return Err("give run or adapter, not both".into()),
+        (false, true, true) => return Err("give build with run or alone, not with adapter: an adapter runs the code itself".into()),
+        (true, _, false) => CustomKind::Run,
+        (false, true, false) => CustomKind::Build,
+        (false, false, true) => CustomKind::Bridged,
+        (false, false, false) => return Err("'run' (a command with {file}), 'build' (a command with {file} and {out}) or 'adapter' (the command that starts an adapter) is required".into()),
     };
-    let words = match &table[key] {
-        toml::Value::Array(items) => items.iter().map(|i| i.as_str().map(str::to_string)).collect::<Option<Vec<String>>>(),
-        toml::Value::String(s) => Some(crate::config::split_command(s).map_err(|why| format!("'{key}': {why}"))?),
-        _ => None,
+    let words = |key: &str| -> Result<Vec<String>, String> {
+        let words = match &table[key] {
+            toml::Value::Array(items) => items.iter().map(|i| i.as_str().map(str::to_string)).collect::<Option<Vec<String>>>(),
+            toml::Value::String(s) => Some(crate::config::split_command(s).map_err(|why| format!("'{key}': {why}"))?),
+            _ => None,
+        };
+        match words {
+            Some(w) if !w.is_empty() && w.iter().all(|w| !w.is_empty()) => Ok(w),
+            Some(_) => Err(format!("'{key}' must be a non-empty command, without empty words")),
+            None => Err(format!("'{key}' must be a string or a list of strings, got {}", toml_type(&table[key]))),
+        }
     };
-    let command = match words {
-        Some(w) if !w.is_empty() && w.iter().all(|w| !w.is_empty()) => w,
-        Some(_) => return Err(format!("'{key}' must be a non-empty command, without empty words")),
-        None => return Err(format!("'{key}' must be a string or a list of strings, got {}", toml_type(&table[key]))),
-    };
-    let has_file = command.iter().any(|w| w.contains("{file}"));
+    let command = words(kind.key())?;
+    let has = |w: &[String], p: &str| w.iter().any(|w| w.contains(p));
     match kind {
-        CustomKind::Run if !has_file => return Err("run must contain {file}".into()),
-        CustomKind::Bridged if has_file => return Err("adapter can't contain {file}: the adapter gets the code over the protocol".into()),
+        CustomKind::Run if !has(&command, "{file}") => return Err("run must contain {file}".into()),
+        CustomKind::Bridged if has(&command, "{file}") => return Err("adapter can't contain {file}: the adapter gets the code over the protocol".into()),
         _ => {}
+    }
+    if build {
+        let b = words("build")?;
+        if !has(&b, "{file}") || !has(&b, "{out}") {
+            return Err("build must contain {file} (the block's source) and {out} (the program it makes)".into());
+        }
     }
     let ext = match (table.get("ext"), kind) {
         (None, _) => tag.to_string(),
-        (Some(_), CustomKind::Bridged) => return Err("'ext' only applies to a run command".into()),
-        (Some(toml::Value::String(s)), CustomKind::Run) => {
+        (Some(_), CustomKind::Bridged) => return Err("'ext' only applies to a run or build command".into()),
+        (Some(toml::Value::String(s)), _) => {
             let e = s.strip_prefix('.').unwrap_or(s);
             if e.is_empty() || !e.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                 return Err(format!("'ext' must be letters, digits and _, got \"{s}\""));
             }
             e.to_string()
         }
-        (Some(other), CustomKind::Run) => return Err(format!("'ext' must be a string, got {}", toml_type(other))),
+        (Some(other), _) => return Err(format!("'ext' must be a string, got {}", toml_type(other))),
     };
     let seconds = |key: &str| -> Result<Option<f64>, String> {
         let x = match table.get(key) {
@@ -485,7 +511,7 @@ pub fn validate(tag: &str, table: &toml::Table, origin: String) -> Result<Custom
         Ok(Some(x))
     };
     let startup_timeout = seconds("startup_timeout")?;
-    if startup_timeout.is_some() && kind == CustomKind::Run {
+    if startup_timeout.is_some() && kind != CustomKind::Bridged {
         return Err("'startup_timeout' only applies to an adapter".into());
     }
     let call_timeout = seconds("call_timeout")?;
@@ -496,8 +522,8 @@ pub fn validate(tag: &str, table: &toml::Table, origin: String) -> Result<Custom
 pub fn custom_spec(tag: &str, cfg: CustomCfg) -> EngineSpec {
     EngineSpec {
         id: tag.into(),
-        kind: if cfg.kind == CustomKind::Run { EngineKind::Run } else { EngineKind::Bridged },
-        ext: (cfg.kind == CustomKind::Run).then(|| cfg.ext.as_str().into()),
+        kind: if cfg.kind == CustomKind::Bridged { EngineKind::Bridged } else { EngineKind::Run },
+        ext: (cfg.kind != CustomKind::Bridged).then(|| cfg.ext.as_str().into()),
         language: tag.into(),
         aliases: Vec::new(),
         session_of: None,
@@ -917,7 +943,7 @@ mod tests {
 
     #[test]
     fn custom_tables_are_validated() {
-        // INTERNALS 17.1: run or adapter, commands, keys and tags.
+        // INTERNALS 17.1: run, build or adapter, commands, keys and tags.
         let t = |text: &str| -> toml::Table { text.parse().unwrap() };
         let ok = validate("lua", &t("adapter = [\"lua\", \"a.lua\"]\nstartup_timeout = 5"), "v2.toml".into()).unwrap();
         assert_eq!((ok.kind, ok.command.len(), ok.startup_timeout, ok.ext.as_str()), (CustomKind::Bridged, 2, Some(5.0), "lua"));
@@ -930,7 +956,7 @@ mod tests {
         assert_eq!(err("r", "run = [\"Rscript\"]"), "run must contain {file}");
         assert_eq!(err("r", "run = \"Rscript\""), "run must contain {file}");
         assert!(err("x", "adapter = [\"x\", \"{file}\"]").starts_with("adapter can't contain {file}: the adapter gets the code"));
-        assert_eq!(err("x", "ext = \"x\""), "'run' (a command with {file}) or 'adapter' (the command that starts an adapter) is required");
+        assert_eq!(err("x", "ext = \"x\""), "'run' (a command with {file}), 'build' (a command with {file} and {out}) or 'adapter' (the command that starts an adapter) is required");
         assert_eq!(err("x", "run = \"x {file}\"\nadapter = \"x\""), "give run or adapter, not both");
         assert_eq!(err("x", "adapter = []"), "'adapter' must be a non-empty command, without empty words");
         assert_eq!(err("x", "adapter = \"  \""), "'adapter' must be a non-empty command, without empty words");
@@ -938,7 +964,20 @@ mod tests {
         assert_eq!(err("x", "adapter = \"x 'a\""), "'adapter': a ' isn't closed");
         assert_eq!(err("x", "adapter = 5"), "'adapter' must be a string or a list of strings, got integer");
         assert_eq!(err("x", "adapter = [\"x\", 5]"), "'adapter' must be a string or a list of strings, got array");
-        assert_eq!(err("x", "adapter = [\"x\"]\next = \"y\""), "'ext' only applies to a run command");
+        assert_eq!(err("x", "adapter = [\"x\"]\next = \"y\""), "'ext' only applies to a run or build command");
+        // 11.7: build alone is its own kind, its command the one V2 runs; beside run it is
+        // checked and run stays the command.
+        let built = validate("ml", &t("build = \"ocamlfind ocamlopt {file} -o {out}\"\next = \"ml\""), String::new()).unwrap();
+        assert_eq!((built.kind, built.command[0].as_str(), built.ext.as_str()), (CustomKind::Build, "ocamlfind", "ml"));
+        let both = validate("ml", &t("run = \"ocaml {file}\"\nbuild = \"ocamlopt {file} -o {out}\""), String::new()).unwrap();
+        assert_eq!((both.kind, both.command.as_slice()), (CustomKind::Run, ["ocaml", "{file}"].map(String::from).as_slice()));
+        let need = "build must contain {file} (the block's source) and {out} (the program it makes)";
+        assert_eq!(err("x", "build = \"cc {file}\""), need);
+        assert_eq!(err("x", "build = \"cc -o {out}\""), need);
+        assert_eq!(err("x", "run = \"x {file}\"\nbuild = \"cc {file}\""), need);
+        assert_eq!(err("x", "run = \"x {file}\"\nbuild = 5"), "'build' must be a string or a list of strings, got integer");
+        assert_eq!(err("x", "build = \"cc {file} -o {out}\"\nadapter = \"x\""), "give build with run or alone, not with adapter: an adapter runs the code itself");
+        assert_eq!(err("x", "build = \"cc {file} -o {out}\"\nstartup_timeout = 1"), "'startup_timeout' only applies to an adapter");
         assert_eq!(err("x", "run = [\"x\", \"{file}\"]\nstartup_timeout = 1"), "'startup_timeout' only applies to an adapter");
         assert_eq!(err("x", "adapter = [\"x\"]\ncall_timeout = -1"), "'call_timeout' must be a non-negative number of seconds, got -1");
         assert_eq!(err("x", "adapter = [\"x\"]\nadaptr = [\"x\"]"), "unknown key 'adaptr' (did you mean 'adapter'?)");

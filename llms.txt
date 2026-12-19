@@ -11,7 +11,7 @@ V2 runs on Linux on x86-64 (v0.1.0-alpha.2 was the last build for Windows and ma
 language, `@py`, `@js`, `@ts` and `@lua` blocks, C, C++, Rust, Zig and Go blocks (`@c`, `@cpp`,
 `@rust`, `@zig`, `@go`), `@export`/`@import` across all of them, Python and npm packages, handles,
 callbacks, errors across languages, the run languages (`@ruby`, `@java`, `@cs`), custom languages
-(a `lang` statement or `[lang.<tag>]`),
+(a `lang` statement or `[lang.<tag>]`; `run`, `build` or `adapter`),
 `extern` for native libraries, and `v2 build`, which compiles a plain V2 program (no blocks) into
 one executable (DOCS 15.1), scripts without blocks run as their built programs from the second
 run, and `parallel`.
@@ -356,9 +356,13 @@ print(@lua(xs: [1, 2, 3]) { #xs })    // 3
   `@sh { git status }`.
 - Custom languages: `[lang.<tag>]` in `v2.toml`, or a statement at the top of the script:
   `lang r { run: "Rscript {file}", ext: "R" }`, `lang rb { adapter: "ruby adapter.rb" }`. Keys:
-  `run` or `adapter` (one of them), `ext`, `startup_timeout`, `call_timeout`; the values are
-  expressions. A command is a string split at spaces (`"…"`/`'…'` group, nothing expanded, no
-  shell) or a list. A `run` command contains `{file}`. An `adapter` is a program that speaks VEP/1
+  `run`, `build` (alone or with `run`) or `adapter` (alone), `ext`, `startup_timeout`,
+  `call_timeout`; the values are expressions. A command is a string split at spaces (`"…"`/`'…'`
+  group, nothing expanded, no shell) or a list. A `run` command contains `{file}`. A `build`
+  command contains `{file}` and `{out}`: `lang cx { build: "cc -x c {file} -o {out}", ext: "c" }`
+  compiles each block once (cached until its text or the command changes; a failure is
+  `BuildError` with `.v2` lines) and runs the program as a run block; with `run` too, `v2 FILE`
+  uses `run`. An `adapter` is a program that speaks VEP/1
   (INTERNALS.md ch. 9-10, 17; checked with `examples/vep_check.rs`) and supports
   `@export`/`@import`. `lang` is a statement only as `lang NAME {`; elsewhere it is a name.
 

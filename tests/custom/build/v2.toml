@@ -1,0 +1,3 @@
+[lang.tc]
+build = "cc -x c {file} -o {out}"
+ext = "c"

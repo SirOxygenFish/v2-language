@@ -1,0 +1,120 @@
+// requires: c
+// 11.7 (INTERNALS 17.1, 17.3): a build: language. A run compiles each block once with the
+// command ({file} its source, {out} the program), cached by the block's text and the command,
+// and runs the program as a run language runs its command; with run: too, run: runs.
+let log = env("HOME") + "/builds.log"
+func builds() {
+    if !exists(log) {
+        return 0
+    }
+    return len(read_file(log).split("\n")) - 1
+}
+let counted = ["sh", "-c", "echo built >> \"$HOME/builds.log\" && cc -x c \"$1\" -o \"$2\"", "sh", "{file}", "{out}"]
+lang cx { build: counted, ext: "c" }
+print("one")
+@cx(name: "Ada") {
+    #include <stdio.h>
+    #include <stdlib.h>
+    int main(void) { printf("hi %s\n", getenv("V2_ARG_name")); return 0; }
+}
+print("three")
+let v = @cx {
+    #include <stdio.h>
+    int main(void) { printf("%d\n", 6 * 7); return 0; }
+}
+print(v, type(v), builds())
+// A block reached three times builds once; the same text in another block is in the cache.
+for i in [1, 2, 3] {
+    @cx(i) {
+        #include <stdio.h>
+        #include <stdlib.h>
+        int main(void) { printf("loop %s\n", getenv("V2_ARG_i")); return 0; }
+    }
+}
+print(builds())
+@cx(i: 4) {
+    #include <stdio.h>
+    #include <stdlib.h>
+    int main(void) { printf("loop %s\n", getenv("V2_ARG_i")); return 0; }
+}
+print(builds())
+// With run: too, a run uses run:, and nothing is built.
+lang both { run: "sh {file}", build: counted, ext: "sh" }
+@both { echo "ran with run:" }
+print(builds())
+// A failing build: BuildError at the block's line its output names, in the .v2 file's lines.
+try {
+    @cx {
+        int main(void) {
+            return nope;
+        }
+    }
+} catch e {
+    print(e.type, e.line, e.message.starts_with("@cx block at build.v2:47 failed to compile: "), "build.v2:49:" in e.data.output)
+}
+// The program's own failure: ExitError, as for a run language.
+try {
+    @cx { int main(void) { return 3; } }
+} catch e {
+    print(e.type, e.message, e.data.status, e.lang)
+}
+// A build that makes no {out}.
+lang noout { build: "true {file} {out}" }
+try {
+    @noout { x }
+} catch e {
+    print(e.type, e.message)
+}
+// From v2.toml.
+print(@tc {
+    #include <stdio.h>
+    int main(void) { puts("from v2.toml"); return 0; }
+})
+func refused(f) {
+    try {
+        f()
+    } catch e {
+        print(e.type, e.message)
+    }
+}
+refused(() => { lang b1 { build: "cc {file}" } })
+refused(() => { lang b2 { build: "cc -o {out}" } })
+refused(() => { lang b3 { run: "sh {file}", build: "cc {file}" } })
+refused(() => { lang b4 { build: "cc {file} -o {out}", startup_timeout: 1 } })
+// A compiler that prints the source's whole path: the same places, without the build folder.
+lang cabs { build: ["sh", "-c", "cc -x c \"$PWD/$1\" -o \"$2\"", "sh", "{file}", "{out}"], ext: "c" }
+try {
+    @cabs {
+        int main(void) {
+            return nope;
+        }
+    }
+} catch e {
+    print(e.type, e.line, ".tmp-" in e.data.output, "build.v2:89:" in e.data.output)
+}
+// A non-ASCII space before the folder's path (once a panic), and one in the folder's path: the
+// place is mapped all the same.
+lang nb { build: ["sh", "-c", "printf 'oops\\302\\240%s/%s:1: error: bad\\n' \"$PWD\" \"$1\" >&2; exit 1", "sh", "{file}", "{out}"] }
+try {
+    @nb { x }
+} catch e {
+    print(e.type, e.line, e.message.ends_with(" block at build.v2:99 failed to compile: oops\u{a0}build.v2:99: error: bad"), ".tmp-" in e.data.output)
+}
+// A command that ends well without a program, says so whatever it printed; an {out} that can't
+// run isn't kept; a command that fails without a word gives its status.
+lang said { build: ["sh", "-c", "echo done", "sh", "{file}", "{out}"] }
+lang copied { build: ["cp", "{file}", "{out}"] }
+lang quiet { build: ["sh", "-c", "exit 3", "sh", "{file}", "{out}"] }
+refused(() => { @said { x } })
+refused(() => { @copied { x } })
+refused(() => { @copied { x } })
+refused(() => { @quiet { x } })
+// The message is the first line that says `error:`, not one naming a function report_error.
+try {
+    @cx {
+        int report_error(void) { return undeclared_thing; }
+        int main(void) { return report_error(); }
+    }
+} catch e {
+    print("undeclared_thing" in e.message, "report_error" in e.message)
+}

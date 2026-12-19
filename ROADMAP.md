@@ -8,8 +8,8 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 11, the syntax refresh: 11.1 (short functions), 11.2 (optional parentheses, `catch e`), 11.3 (`${…}` without `f`), 11.4 (builtin names), 11.5 (error type names) and 11.6 ("language", `lang NAME { … }`) done 2026-12-19 |
-| **Next task** | 11.7: `build:` for compiled custom languages (its design first) |
+| **Current phase** | Phase 11, the syntax refresh: 11.1 (short functions), 11.2 (optional parentheses, `catch e`), 11.3 (`${…}` without `f`), 11.4 (builtin names), 11.5 (error type names), 11.6 ("language", `lang NAME { … }`) and 11.7 (`build:`) done 2026-12-19 |
+| **Next task** | 11.8 (one `import`), if I say yes; then the end of Phase 11 |
 | **Released** | v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
 | **Last update** | 2026-12-19 |
 
@@ -157,7 +157,11 @@ rewritten ones, and explains each difference.
 - [x] **11.6** "engine" becomes "language": `lang NAME { run: …, adapter: … }` replaces
       `define_engine`, `has_lang` replaces `engine_available`, `[lang.NAME]` in `v2.toml`
       (`program` for a built-in), `V2_LANG_<TAG>`; a command may be a string split into words.
-- [ ] **11.7** `build:` for compiled custom languages.
+- [x] **11.7** `build:` for compiled custom languages: `lang cx { build: "cc -x c {file} -o {out}" }`
+      compiles each block once (cached by its text, the command and `ext`) and runs the program
+      as a `run:` block; a failed build is a `BuildError` on the `.v2` line. With both `run:` and
+      `build:`, `v2 FILE` uses `run:` (my call: blocks are interpreted when the program is, and
+      compiled when it is: `v2 build` uses `build:` once it takes blocks, in Plans).
 - [ ] **11.8** One `import` in V2 code for files, blocks and packages, only if I say yes.
 
 ## Speed
@@ -210,6 +214,10 @@ Talked over on 2026-12-17. None of this is in the code or DOCS; each starts with
   and `v2 build` turns its programs into machine code by specializing the interpreter to them
   (the first Futamura projection, as PyPy, Truffle and weval do). First for interpreters written
   in V2.
+- **Built programs carry their languages** (my call 2026-12-19, the step after Phase 11): `v2 build`
+  takes blocks. A `build:` language's blocks are compiled into the program; a language with only
+  an interpreter has the interpreter packed into the program, with only the files and libraries
+  the program uses, if that can be found reliably.
 - **One compiled program for every system,** other languages inside it (Cosmopolitan's APE was
   the 8.4 try, removed in 10.7).
 - **Self-hosting:** V2 written in V2.
