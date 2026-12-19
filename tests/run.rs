@@ -3080,7 +3080,7 @@ fn a_panic_in_a_parallel_copy_exits_101() {
 #[test]
 fn ctrl_z_stops_parallels_copies_with_v2() {
     let home = TempHome::new();
-    let src = "func work(i) {\n    for k in 0..30 {\n        write_file(f\"progress-${i}.txt\", \"x\\n\", append: true)\n        sleep(0.05)\n    }\n    return i * 2\n}\nprint(parallel([0, 1, 2, 3], work, workers: 4))\n";
+    let src = "func work(i) {\n    for k in 0..30 {\n        write_file(\"progress-${i}.txt\", \"x\\n\", append: true)\n        sleep(0.05)\n    }\n    return i * 2\n}\nprint(parallel([0, 1, 2, 3], work, workers: 4))\n";
     std::fs::write(home.0.join("busy.v2"), src).unwrap();
     // The run, then the program `v2 build` makes of it (v2rt's own Ctrl+Z).
     let built = v2_command(&home.0).args(["build", "busy.v2"]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
@@ -3513,7 +3513,7 @@ fn input_without_echo_hides_what_is_typed() {
     // input() shows what is typed) and after Ctrl+C.
     let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
     let home = TempHome::new();
-    std::fs::write(home.0.join("ask.v2"), "let pw = input(\"Password: \", echo: false)\nprint(f\"got [${pw}]\")\nprint(f\"name [${input(\"Name: \")}]\")\n").unwrap();
+    std::fs::write(home.0.join("ask.v2"), "let pw = input(\"Password: \", echo: false)\nprint(\"got [${pw}]\")\nprint(\"name [${input(\"Name: \")}]\")\n").unwrap();
     std::fs::write(home.0.join("stop.v2"), "input(\"Password: \", echo: false)\nprint(\"not reached\")\n").unwrap();
     for (file, typed) in [("ask.v2", "s3cret\n"), ("stop.v2", "\x03")] {
         let mut pty = Pty::open(80, 24);
@@ -3631,7 +3631,7 @@ fn input_without_echo_and_job_control() {
     }
     let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
     let home = TempHome::new();
-    std::fs::write(home.0.join("ask.v2"), "let pw = input(\"Password: \", echo: false)\nprint(f\"got [${pw}]\")\nprint(f\"name [${input(\"Name: \")}]\")\n").unwrap();
+    std::fs::write(home.0.join("ask.v2"), "let pw = input(\"Password: \", echo: false)\nprint(\"got [${pw}]\")\nprint(\"name [${input(\"Name: \")}]\")\n").unwrap();
     let shell = r#"import os, signal, sys, termios
 case, argv = sys.argv[1], sys.argv[2:]
 shell = termios.tcgetattr(0)
@@ -5679,7 +5679,7 @@ fn exec_with_too_long_a_command_line_says_how_to_pass_it() {
     // long, and Unix's E2BIG names no fix. Windows: 5,000 names past its 32,766 units; Unix:
     // 60,000 of 100 characters past ARG_MAX (2 MiB on Linux, 1 MiB on macOS).
     let (program, count, size) = ("true", 60_000, 100);
-    let src = format!("let names = []\nfor i in 0..{count} {{ names.push(f\"${{i}}\" + \"n\" * {size}) }}\ntry {{\n    exec([\"{program}\"] + names)\n}} catch e {{\n    print(e.message)\n    print(e.hint)\n}}\n");
+    let src = format!("let names = []\nfor i in 0..{count} {{ names.push(\"${{i}}\" + \"n\" * {size}) }}\ntry {{\n    exec([\"{program}\"] + names)\n}} catch e {{\n    print(e.message)\n    print(e.hint)\n}}\n");
     let (code, stdout, stderr, _home) = run_with_files(&[("long.v2", &src)], &["long.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
     let (message, hint) = stdout.split_once('\n').unwrap();
@@ -5827,7 +5827,7 @@ fn a_relative_path_next_to_the_script_gets_a_hint() {
     std::fs::write(home.0.join("proj/rel.v2"), "print(read_file(\"data.csv\"))\n").unwrap();
     let (code, _out, err) = run_in_home(&home.0, &["proj/rel.v2"], &[]);
     assert_eq!(code, Some(1), "{err}");
-    let hint = "\n  hint: relative paths start in the folder you ran v2 from; for the file next to the script: read_file(f\"${script_dir()}/data.csv\")\n";
+    let hint = "\n  hint: relative paths start in the folder you ran v2 from; for the file next to the script: read_file(\"${script_dir()}/data.csv\")\n";
     assert!(err.contains("IOError: cannot read 'data.csv': ") && err.contains(hint), "{err}");
 }
 
@@ -7951,7 +7951,7 @@ k.tags = [4, 5, 6]
 print(sh.name_of(k), k.tags)
 let log = []
 sh.keep((i, what) => {
-    log.push(f"${what} ${i}")
+    log.push("${what} ${i}")
     return i * 10
 })
 print(sh.run_kept(3), log)
@@ -8232,7 +8232,7 @@ fn extern_output_to_a_reader_that_went_away_stops_the_run() {
     // with the reader gone, a flush on the way (here, sleep) stops the run with 141, and a loop
     // that prints only from C finds out too (a flush every 256 native calls).
     for (name, src) in [
-        ("sleeps.v2", "extern \"c\" {\n    int puts(const char* s);\n}\nfor i in 0..300 {\n    puts(f\"c line ${i}\")\n    sleep(0.01)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
+        ("sleeps.v2", "extern \"c\" {\n    int puts(const char* s);\n}\nfor i in 0..300 {\n    puts(\"c line ${i}\")\n    sleep(0.01)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
         ("loops.v2", "extern \"c\" {\n    int puts(const char* s);\n}\nlet n = 0\nwhile n < 100000000 {\n    puts(\"c line\")\n    n += 1\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
     ] {
         let home = TempHome::new();
@@ -8760,7 +8760,7 @@ fn loops_of_ints_run_as_machine_code() {
     // debug dump says so), calls (7.3), strings and builtins (7.4) included, and so does every
     // short function without a loop; a loop whose ops are mostly the VM's (methods, f-strings)
     // doesn't, and V2_TEST_NO_JIT makes none; the results are the same.
-    let src = "func sq(x) {\n    return x * x\n}\nfunc sum(n) {\n    let s = 0\n    for i in 0..n {\n        s += sq(i) % 7\n    }\n    return s\n}\nfunc words(n) {\n    let s = 0\n    for i in 0..n {\n        s += len(\"ab\")\n    }\n    return s\n}\nfunc shout(n) {\n    let out = \"\"\n    for i in 0..n {\n        out = f\"${out.trim()}${\"ab\".upper()}\".lower()\n    }\n    return out\n}\nprint(sum(10), words(3), shout(2))\n";
+    let src = "func sq(x) {\n    return x * x\n}\nfunc sum(n) {\n    let s = 0\n    for i in 0..n {\n        s += sq(i) % 7\n    }\n    return s\n}\nfunc words(n) {\n    let s = 0\n    for i in 0..n {\n        s += len(\"ab\")\n    }\n    return s\n}\nfunc shout(n) {\n    let out = \"\"\n    for i in 0..n {\n        out = \"${out.trim()}${\"ab\".upper()}\".lower()\n    }\n    return out\n}\nprint(sum(10), words(3), shout(2))\n";
     let heads = |err: &str| -> Vec<(String, bool)> {
         err.lines().filter_map(|l| l.strip_prefix("vm: ")).map(|l| (l.split(' ').next().unwrap().to_string(), l.ends_with(", machine code"))).collect()
     };
@@ -9278,7 +9278,7 @@ fn build_leaves_no_temp_folder_when_the_compiler_fails() {
 fn build_makes_a_program_that_does_what_the_script_does() {
     // 15.1: next to the script, named without .v2; its output, errors, traces and exit codes are
     // the run's.
-    let src = "func check(n) {\n    if n > 2 { throw error(\"ValueError\", f\"too big: ${n}\") }\n    return n\n}\nprint(\"args\", args())\nprint(check(int(args().get(0, \"1\"))))\n";
+    let src = "func check(n) {\n    if n > 2 { throw error(\"ValueError\", \"too big: ${n}\") }\n    return n\n}\nprint(\"args\", args())\nprint(check(int(args().get(0, \"1\"))))\n";
     let (code, out, err, home) = run_with_files(&[("app.v2", src)], &["build", "app.v2"]);
     assert_eq!((code, out.as_str()), (Some(0), "built app (1 file)\n"), "{err}");
     let ran = |args: &[&str]| {
@@ -9377,11 +9377,11 @@ fn built_programs_do_what_the_run_does() {
         // let go of: heap corruption, an abort.
         "for i in 0..60000 {\n    let a = []\n    let b = [a]\n    a.push(b)\n    let c = {}\n    let d = {c: c}\n    c.d = d\n    let f = () => a\n    a.push(f)\n}\nprint(\"done\")\n",
         // A dict's removed keys filled its index until a lookup of a missing key never ended.
-        "let d = {}\nfor i in 0..20 { d[f\"k${i}\"] = i }\nfor i in 0..300 {\n    d[f\"x${i}\"] = i\n    d.remove(f\"x${i}\")\n}\nprint(len(d), \"nope\" in d, d.get(\"k7\"))\n",
+        "let d = {}\nfor i in 0..20 { d[\"k${i}\"] = i }\nfor i in 0..300 {\n    d[\"x${i}\"] = i\n    d.remove(\"x${i}\")\n}\nprint(len(d), \"nope\" in d, d.get(\"k7\"))\n",
         // A NUL in the text of a message ended it.
         "try { assert(false, \"x\\0y\") } catch x { print([x.message]) }\ntry { print({}[\"k\\0z\"]) } catch x { print([x.message]) }\nlet d = {\"k\\0a\": 1}\ntry { print(d[\"k\\0b\"]) } catch x { print([x.message]) }\ntry { print(int(\"1\\0\")) } catch x { print([x.message]) }\ntry { print(float(\"2\\0\")) } catch x { print([x.message]) }\n",
         // A float halfway between two shortest forms takes the one away from zero, as Rust does.
-        "print(1650000000000000.25, -1.48056793212890625, [2151485498588627.25], str(0.125), f\"${2.5e-7}\")\n",
+        "print(1650000000000000.25, -1.48056793212890625, [2151485498588627.25], str(0.125), \"${2.5e-7}\")\n",
         // Σ is final after a cased letter, case-ignorable ones skipped, and before none.
         "print(\"ΑΣ'Α\".lower(), \"Α'Σ\".lower(), \"Α\\u{301}Σ\".lower(), \"Α:Σ\".lower(), \"ΑΣ\\u{1D400}\".lower(), \"ΟΔΟΣ ΟΔΟΣ.\".lower())\n",
         // range()'s count is unsigned: 2^64 - 1 items.

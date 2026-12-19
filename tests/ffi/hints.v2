@@ -15,7 +15,7 @@ func show(f) {
 }
 show(() => int(p))
 show(() => float(p))
-show(() => f"${p:.2f}")
+show(() => "${p:.2f}")
 show(() => json_stringify(p))
 show(() => json_stringify({a: [p]}))
 free(p)

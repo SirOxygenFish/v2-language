@@ -1,7 +1,7 @@
 // Functions (DOCS 3.8, INTERNALS 5.6, 5.7).
 print(greet("Ada"))                          // hoisted: callable before its line
 func greet(name, greeting = "Hello") {
-    return f"${greeting}, ${name}!"
+    return "${greeting}, ${name}!"
 }
 print(greet("Ada", greeting: "Welcome"))
 print(greet(greeting: "Hi", name: "Bob"))
@@ -60,7 +60,7 @@ func make_adders() {
     }
     return adders
 }
-func str_of(k) { return f"${k}" }
+func str_of(k) { return "${k}" }
 let adders = make_adders()
 print(adders["1"](5), adders["10"](5))
 print(greet, double, print)

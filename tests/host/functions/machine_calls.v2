@@ -126,7 +126,7 @@ print(call_once(21), once)
 
 // Builtins and functions without machine code, called from machine code.
 func describe(n) {
-    return f"n=${n}"
+    return "n=${n}"
 }
 func count_up(n) {
     let total = 0

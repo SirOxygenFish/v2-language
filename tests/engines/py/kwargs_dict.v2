@@ -8,7 +8,7 @@ let opts = {indent: 2, sort_keys: true}
 print(@py(f, opts) { f({"b": 1, "a": 2}, **opts) })
 
 func greet(name, greeting = "Hello", end = "!") {
-    return f"${greeting}, ${name}${end}"
+    return "${greeting}, ${name}${end}"
 }
 let g = greet
 let named = {greeting: "Welcome", end: "."}

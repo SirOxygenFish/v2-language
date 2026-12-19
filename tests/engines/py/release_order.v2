@@ -34,15 +34,15 @@
 @import { make, gen, take, count } from tr
 
 for o in gen(3) {
-    let h = make(f"local${o.n}")
+    let h = make("local${o.n}")
 }
 print(take())
 for i, o in gen(2) {
-    let h = make(f"local${i}")
+    let h = make("local${i}")
 }
 print(take())
 for o in gen(2) {
-    let h = make(f"local${o.n}")
+    let h = make("local${o.n}")
     let f = () => h
 }
 print(take())
@@ -68,7 +68,7 @@ func keep(h) {
     return () => { return box }
 }
 for i in 0..5 {
-    let k = keep(make(f"kept${i}"))
+    let k = keep(make("kept${i}"))
     let box = k()
     box.push(k)
     k = null

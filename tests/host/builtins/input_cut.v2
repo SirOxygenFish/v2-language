@@ -8,7 +8,7 @@ while true {
         if line == null {
             break
         }
-        print(f"[${line}]")
+        print("[${line}]")
     } catch e {
         print(e.type, e.message)
     }

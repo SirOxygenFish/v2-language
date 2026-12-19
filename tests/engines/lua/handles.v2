@@ -33,7 +33,7 @@ print(Account.describe("plain"))
 let d = a.deposit
 print(d(1), a.deposit == d, same(a) == a)
 a.owner = "grace"
-print(str(a), len(a), f"${a}")
+print(str(a), len(a), "${a}")
 // A table of plain data is copied; one with a metatable is a handle, indexed by Lua's keys.
 print(a.history, to_v2(a))
 let stack = @lua { setmetatable({10, 20, 30}, {__name = "Stack"}) }
@@ -47,7 +47,7 @@ let m = @lua { {b = 2, a = 1, f = print} }
 let keys = []
 for k in m { keys.push(k) }
 let kinds = []
-for k, v in m { kinds.push(f"${k}=${type(v)}") }
+for k, v in m { kinds.push("${k}=${type(v)}") }
 keys.sort()
 kinds.sort()
 print(keys, kinds)

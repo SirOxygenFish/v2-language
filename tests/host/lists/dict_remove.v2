@@ -43,11 +43,11 @@ print(m)
 // After many removals printing, keys(), values(), lookups, JSON and copy() see the rest in order.
 let big = {}
 for i in 0..1000 {
-    big[f"k${i}"] = i
+    big["k${i}"] = i
 }
 for i in 0..1000 {
     if i % 100 != 0 {
-        big.remove(f"k${i}")
+        big.remove("k${i}")
     }
 }
 big.k5 = 5

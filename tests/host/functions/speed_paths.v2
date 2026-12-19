@@ -143,7 +143,7 @@ func ok(n) {
 }
 func bad(n) {
     let a = ok(n) + ok(n + 1)
-    throw error("ValueError", f"bad ${a}")
+    throw error("ValueError", "bad ${a}")
 }
 func outer() {
     let r = bad(1)

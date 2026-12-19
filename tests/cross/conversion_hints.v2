@@ -25,7 +25,7 @@ show(() => to_v2(@js { new Date(0) }))
 show(() => to_v2(by_day()))
 show(() => float(price()))
 show(() => int(price()))
-show(() => f"${price():.2f}")
+show(() => "${price():.2f}")
 // An operation on a handle: the example is in its own language.
 let point = @js { new (class Point { constructor() { this.x = 1 } })() }
 show(() => point[1:3])

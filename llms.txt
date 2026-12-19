@@ -48,7 +48,7 @@ let loud = names
     .filter(s => s != "linus")            // a line starting with `.` continues the last one
     .map(s => s.upper())
 print(loud)                               // ["ADA", "GRACE"]
-print(f"${len(names)} names, first ${names[0]}")
+print("${len(names)} names, first ${names[0]}")
 
 const LIMIT = 3
 let total = 0
@@ -70,8 +70,9 @@ print(null ?? "default", 1 == 1.0, [1, [2]] == [1, [2]])
   `x.y`, `x?.y`. `/` is always a float; `div(a, b)` is integer division (`//` starts a comment).
   `%` follows the divisor's sign. `==` is deep; ints equal floats of the same value; other types
   are never equal. Comparisons don't chain. `+` joins strs, lists or bytes, never str + number.
-- Strings: `"…"`, `'…'`, `r"C:\raw"`, `f"${expr}"` (`{x}` without `$` is a SyntaxError), `${x:.2f}`
-  is the only format. `"""` starts a multi-line string; its closing indentation is removed.
+- Strings: `"…"`, `'…'`, `r"C:\raw"`. A `"…"` or `"""…"""` string fills in `${expr}` (`f"…"` is a
+  SyntaxError; `'…'`, raw and `b"…"` strings never fill in); `${x:.2f}` is the only format; `\${`
+  is the text `${`. `"""` starts a multi-line string; its closing indentation is removed.
   Escapes: `\n \t \r \\ \" \' \0 \$ \xNN \u{1F600}`; any other is a SyntaxError.
 - String methods: `upper lower trim split(sep = null) lines replace(old, new) starts_with
   ends_with index_of encode`. bytes: `len`, index, slice, `decode()`, `hex()`.
@@ -98,7 +99,7 @@ print(null ?? "default", 1 == 1.0, [1, [2]] == [1, [2]])
 
 ```v2
 func greet(name, greeting = "Hello") {
-    return f"${greeting}, ${name}!"
+    return "${greeting}, ${name}!"
 }
 print(greet("Ada"), greet("Grace", greeting: "Hi"))
 
@@ -110,7 +111,7 @@ for k, v in user { print(k, v) }
 func parse_port(text) {
     let port = int(text)                  // a ValueError when text isn't a number
     if port < 1 || port > 65535 {
-        throw error("ValueError", f"port out of range: ${port}")
+        throw error("ValueError", "port out of range: ${port}")
     }
     return port
 }
@@ -170,7 +171,7 @@ data (no functions or handles); a copy reads no stdin and can't run a block or c
 Python/JS/TS/Lua (an `Error`). Starting a copy costs about a millisecond.
 
 File paths are relative to the working directory; for a file next to the script write
-`f"${script_dir()}/data.csv"`. `~` and `$HOME` aren't expanded (use `getenv`). Anything else
+`"${script_dir()}/data.csv"`. `~` and `$HOME` aren't expanded (use `getenv`). Anything else
 (dates, regex, HTTP, random numbers, math) comes from a block or an `@import`.
 
 ## Blocks
@@ -242,7 +243,7 @@ print(sort_by(people, p => p.age).map(p => p.name))
 
 ```v2
 func log_line(msg) {
-    print(f"[log] ${msg}")
+    print("[log] ${msg}")
 }
 @py calc {
     def square(x):
@@ -509,7 +510,7 @@ collection (`__del__` runs later), and packages written in C may be slower or mi
 | `lambda x: x * 2`, `function (x) { … }` | `x => x * 2`, `x => { … }` |
 | `True`, `None`, `undefined` | `true`, `null` |
 | `and`, `or`, `not` | `&&`, `\|\|`, `!` |
-| `f"{x}"`, `` `${x}` `` | `f"${x}"` |
+| `f"{x}"`, `` `${x}` `` | `"${x}"` |
 | `else if` | `elif` |
 | `i++` | `i += 1` |
 | `a // b` | `div(a, b)` |

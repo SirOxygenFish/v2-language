@@ -2,7 +2,7 @@
 let n = int(args().get(0, "3000000"))
 func check(i) {
     if i % 100 == 0 {
-        throw error("ValueError", f"bad ${i}")
+        throw error("ValueError", "bad ${i}")
     }
     return i
 }

@@ -13,5 +13,5 @@ TypeError 'int' is not callable 84
 3 7
 16 1.0
 ValueError integer overflow in '+' 115
-TypeError unsupported operand types for +: 'str' and 'int' — to join text, use f"...${x}" or str(x); to count with text such as input() gives, convert it: int(x) or float(x) 115
+TypeError unsupported operand types for +: 'str' and 'int' — to join text, use "...${x}" or str(x); to count with text such as input() gives, convert it: int(x) or float(x) 115
 [50, false, 104] [3, true, 104]

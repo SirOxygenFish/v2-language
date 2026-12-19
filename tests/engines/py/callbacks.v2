@@ -5,7 +5,7 @@ func twice(x) {
     return x * 2
 }
 func greet(name, greeting = "Hello") {
-    return f"${greeting}, ${name}"
+    return "${greeting}, ${name}"
 }
 let calls = []
 func log(msg) {
@@ -87,7 +87,7 @@ let by_age2 = sort_by(people2, p => p.age)
 print(by_age2.map(p => p.name))      // ["Linus", "Ada", "Grace"]
 
 func progress(done, total) {
-    print(f"${done}/${total}")
+    print("${done}/${total}")
 }
 
 @py worker {

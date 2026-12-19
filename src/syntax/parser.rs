@@ -357,32 +357,6 @@ fn alias_for(package: &str) -> String {
     }
 }
 
-/// `{name}` (or `{a.b}`, `{x:.2f}`) in an f-string's text, Python's placeholder for V2's
-/// `${name}`: what is inside, unless the braces are doubled (`{{name}}`, a template for something
-/// else).
-fn python_placeholder(parts: &[FPartTok]) -> Option<String> {
-    for part in parts {
-        let FPartTok::Lit(s) = part else { continue };
-        let b = s.as_bytes();
-        let mut i = 0;
-        while let Some(off) = s[i..].find('{') {
-            let open = i + off;
-            let Some(len) = s[open + 1..].find('}') else { break };
-            let inner = &s[open + 1..open + 1 + len];
-            // `{{x}}` is a template for something else, and `${x}` here was written `\${x}`.
-            let doubled = (open > 0 && matches!(b[open - 1], b'{' | b'$')) || b.get(open + 2 + len) == Some(&b'}');
-            // A format after the name, as Python writes one: `.2f`, `>10`, `,`.
-            let (name, spec) = inner.split_once(':').unwrap_or((inner, ""));
-            let spec_ok = spec.chars().all(|c| c.is_ascii_alphanumeric() || ".,<>^=+-#_%".contains(c)) && (spec.is_empty() || !inner.ends_with(':'));
-            if !doubled && !name.is_empty() && name.split('.').all(super::lexer::is_plain_name) && spec_ok {
-                return Some(inner.to_string());
-            }
-            i = open + 1;
-        }
-    }
-    None
-}
-
 /// Whether `toks[i]`, a `:`, is a second one inside `[ ]` on its line: a slice with a step.
 fn slice_step(toks: &[Token], i: usize) -> bool {
     let (mut depth, mut colons) = (0usize, 0usize);
@@ -1816,13 +1790,7 @@ impl<'a> Parser<'a> {
             Tok::Float(x) => ExprKind::Float(x),
             Tok::Str(s) => ExprKind::Str(s),
             Tok::Bytes(b) => ExprKind::Bytes(b),
-            Tok::FStr(parts) => {
-                if let Some(name) = python_placeholder(&parts) {
-                    return Err(Diag::new(format!("{{{name}}} in an f-string is Python's placeholder, which V2 doesn't use"), t.span)
-                        .hint(format!("write ${{{name}}} for its value, or ${{\"{{{name}}}\"}} for the text {{{name}}}")));
-                }
-                ExprKind::FStr(self.fstring(parts)?)
-            }
+            Tok::FStr(parts) => ExprKind::FStr(self.fstring(parts)?),
             Tok::Ident(n) if &*n == "lambda" && self.lambda_follows() => {
                 return Err(Diag::new("V2 has no lambda keyword", t.span).hint("anonymous functions are written (x) => …"));
             }
@@ -2190,15 +2158,15 @@ extern "m" as m { double cos(double x); }
         assert_eq!(hint("let preis = 19,99"), point("19,99"));
         assert_eq!(hint("let x = 1\nx = 2,5"), point("2,5"));
         assert_eq!(hint("let x = 1\nif x > 2,5 { print(1) }"), point("2,5"));
-        assert_eq!(hint("print(f\"${3,5:.2f}\")"), point("3,5"));
-        assert_eq!(hint("print(f\"${1_000,5}\")"), point("1_000,5"));
+        assert_eq!(hint("print(\"${3,5:.2f}\")"), point("3,5"));
+        assert_eq!(hint("print(\"${1_000,5}\")"), point("1_000,5"));
         assert_eq!(hint("func f() {\n    return 2,5\n}"), point("2,5"));
         // Round 20: three digits after the `,` may be thousands, so both readings; more groups of
         // three are (`1,000` and `1,000,000` stop at the lexer's leading zeros first).
         let thousands = |n: &str, rest: &str| Some(format!("numbers are written without thousands commas: {} or {}{rest}", n.replace(',', ""), n.replace(',', "_")));
         assert_eq!(hint("let x = 1,500"), thousands("1,500", " (a decimal one has a point: 1.5)"));
         assert_eq!(hint("let x = 12,345"), thousands("12,345", " (a decimal one has a point: 12.345)"));
-        assert_eq!(hint("print(f\"${1,500}\")"), thousands("1,500", " (a decimal one has a point: 1.5)"));
+        assert_eq!(hint("print(\"${1,500}\")"), thousands("1,500", " (a decimal one has a point: 1.5)"));
         assert_eq!(hint("let n = 1,500,250"), thousands("1,500,250", ""));
         assert_eq!(hint("let x = 1234,567"), point("1234,567"));
         assert_eq!(hint("let x = 0,500"), point("0,500"));
@@ -2251,10 +2219,8 @@ extern "m" as m { double cos(double x); }
         assert_eq!(diag("func f(a, *, b) {\n}").hint, None);
         assert_eq!(hint("if x > 1:\n    print(x)"), "V2 puts a block in { }, not after a colon: if x > 1 { ... }");
         assert_eq!(hint("let f = function(x) {\n    return x\n}"), "V2 writes an anonymous function as (x) => { ... }");
-        // Python's f-string braces, and the import forms.
-        let d = diag("let n = 1\nprint(f\"hello {n}\")");
-        assert_eq!((d.message.as_str(), d.hint.as_deref()), ("{n} in an f-string is Python's placeholder, which V2 doesn't use", Some("write ${n} for its value, or ${\"{n}\"} for the text {n}")));
-        assert!(parse_str("print(f\"{{n}} and \\${n} and ${1}\")").is_ok(), "doubled and escaped braces are text");
+        // The import forms; Python's `{n}` is text since strings fill in `${…}` (11.3).
+        assert!(parse_str("print(\"hello {n} {{n}} and \\${n} and ${1}\")").is_ok(), "braces and an escaped ${{ are text");
         let d = diag("@import math from py.math");
         assert_eq!(d.message, "expected `{` before the names to import");
         assert_eq!(d.hint.as_deref(), Some("write @import { math } from py.math, or @import py.math as math for the whole module"));
@@ -2312,7 +2278,6 @@ if x and x {
         let args = "block args are `name` or `name: expr`, as in @py(n: len(xs))";
         assert_eq!(hint("let data = [1]\n@py(data.copy()) { 1 }"), args);
         assert_eq!(hint("@py(1 + 2) { 1 }"), args);
-        assert_eq!(hint("let x = 2\nprint(f\"{x:.2f}\")"), "write ${x:.2f} for its value, or ${\"{x:.2f}\"} for the text {x:.2f}");
         assert_eq!(hint("let s = \"big\" if x > 2 else \"small\""), "V2 writes a conditional value as cond ? a : b, as in x > 2 ? \"big\" : \"small\"");
         assert_eq!(hint("try {\n} except (e) {\n}"), "V2 writes except as catch: try { ... } catch e { ... }");
         assert_eq!(hint("try {\n}\nexcept (e) {\n}"), "V2 writes except as catch: try { ... } catch e { ... }");
@@ -2381,10 +2346,10 @@ if x and x {
         assert_eq!(diag("let r = [**o]").hint, None);
         // A format left after the expression (3.5): the hint fits the format, and passes the
         // expression in.
-        let d = diag("print(f\"${d.rate:%}\")");
+        let d = diag("print(\"${d.rate:%}\")");
         assert_eq!((d.message.as_str(), d.hint.as_deref()), (ONLY_FIXED, Some("format it in a block, as in @py(x: d.rate) { f\"{x:%}\" }")));
-        assert_eq!(hint("print(f\"${n:,}\")"), "format it in a block, as in @py(n) { f\"{n:,}\" }");
-        assert_eq!(hint("print(f\"${name:>8}\")"), super::super::lexer::PAD_HINT);
+        assert_eq!(hint("print(\"${n:,}\")"), "format it in a block, as in @py(n) { f\"{n:,}\" }");
+        assert_eq!(hint("print(\"${name:>8}\")"), super::super::lexer::PAD_HINT);
     }
 
     #[test]
@@ -2397,7 +2362,7 @@ if x and x {
             "let y = x == @py { 2 }",
             "print(2 ** @py { 1 })",
             "let x = a ?? @py { 1 }",
-            "let s = f\"${1 + @py { 1 }}\"",
+            "let s = \"${1 + @py { 1 }}\"",
             "func f(a = 1 + @py { 1 }) { }",
             "for x in @py ```\n[1]\n```\n{\n}",
         ] {
@@ -2461,11 +2426,11 @@ if x and x {
             assert_eq!(d.span.line, 2, "{src}");
         }
         // An unfinished `${…}` is reported at its `}`.
-        let src = "let a = 1\nprint(f\"total: ${a +}\")";
+        let src = "let a = 1\nprint(\"total: ${a +}\")";
         let d = diag(src);
-        assert_eq!((d.message.as_str(), d.span.line, d.span.col), ("expected an expression, found `}`", 2, 21));
-        assert_eq!(err("print(f\"x ${a ? 1} y\")"), "expected `:`, found `}`");
-        assert!(parse_str("print(f\"${ {a: 1} }\", f\"${() => { }}\")").is_ok());
+        assert_eq!((d.message.as_str(), d.span.line, d.span.col), ("expected an expression, found `}`", 2, 20));
+        assert_eq!(err("print(\"x ${a ? 1} y\")"), "expected `:`, found `}`");
+        assert!(parse_str("print(\"${ {a: 1} }\", \"${() => { }}\")").is_ok());
         // Quoted export names stay in py, js and ts blocks (4.4).
         assert!(parse_str("@js words {\n    @export { \"default\" }\n}").is_ok());
         // The whole-module form stays at V2 level (4.1).
@@ -2605,7 +2570,7 @@ if x and x {
                 assert_eq!(err(&format!("let x = {nested}")), "expression too long");
                 assert_eq!(err(&format!("let x = (a{}).b{}", ".b".repeat(6_000), ".b".repeat(5_000))), "expression too long");
                 assert_eq!(err(&format!("let x = a{} * a{}", ".b".repeat(6_000), " * a".repeat(5_000))), "expression too long");
-                assert_eq!(err(&format!("let x = f\"${{a{}}}\"{}", " + a".repeat(6_000), " + a".repeat(5_000))), "expression too long");
+                assert_eq!(err(&format!("let x = \"${{a{}}}\"{}", " + a".repeat(6_000), " + a".repeat(5_000))), "expression too long");
                 assert_eq!(err(&format!("let f = () => {{ return a{} }}{}", " + a".repeat(6_000), ".b".repeat(5_000))), "expression too long");
             })
             .unwrap()

@@ -69,8 +69,8 @@ does something well, V2 borrows it instead of reinventing it.
 @import { sumSquares } from fast
 
 let data = [3, 8, 1, 9, 4]
-print(f"mean ${mean(data)}, spread ${spread(data)}")
-print(f"sum of squares to 1000: ${sumSquares(1000)}")
+print("mean ${mean(data)}, spread ${spread(data)}")
+print("sum of squares to 1000: ${sumSquares(1000)}")
 
 // Blocks are expressions too: the last expression is the value.
 let top = @py(data) { sorted(data, reverse=True)[:2] }
@@ -152,7 +152,7 @@ v2 greet.v2 Ada
 
 ```v2
 let who = args().get(0, "stranger")
-print(f"Hello, ${who}!")
+print("Hello, ${who}!")
 ```
 
 ### Check your toolchains
@@ -219,7 +219,7 @@ v2 main.v2      # V2 finds the v2.toml in the script's folder or a parent folder
 | `x = 1`, `var x = 1`, `let x = 1`         | `let x = 1` (and `const` for a constant)        |
 | `True`, `False`, `None`, `null`, `undefined` | `true`, `false`, `null`                      |
 | `and`, `or`, `not`                        | `&&`, `\|\|`, `!`                                |
-| `f"{x}"`, `` `${x}` ``                    | `f"${x}"` (without the `f`, `${x}` is plain text) |
+| `f"{x}"`, `` `${x}` ``                    | `"${x}"` (a `'…'` string keeps `${x}` as text)   |
 | `elif`, `else if`                         | `elif`                                          |
 | `i += 1`, `i++`                           | `i += 1`                                        |
 | `while x < 3:`, `while (x < 3) { }`       | `while x < 3 { ... }`                           |
@@ -260,7 +260,7 @@ More of V2, in short:
   files below `d`. A file's size and modification time come from Python too:
   `@import { getsize, getmtime } from py.os.path` (`getmtime` is seconds since 1970, as `time()`
   is). File paths are relative to the folder you run `v2` from; for a
-  file next to the script, `read_file(f"${script_dir()}/data.csv")`. They are taken as written:
+  file next to the script, `read_file("${script_dir()}/data.csv")`. They are taken as written:
   `~` and `$HOME` are a shell's, so write `getenv("HOME")` instead; a path whose first part is one
   (or `~name` for a user that exists) is refused rather than read or made as a folder named `~` (`./~` reaches a folder
   that is really named so).
@@ -273,7 +273,7 @@ More of V2, in short:
   **dicts**, whose keys are strings, `keys`, `values`, `get`, `remove` and `copy`. Lists and
   strings slice as `xs[1:3]`, and `x in xs`, `key in d` and `"lo" in "hello"` test membership.
 - **Syntax:** `cond ? a : b` picks a value, `a ?? b` is `b` when `a` is `null`, `x?.y` is `null`
-  when `x` is, `**` is a power; `f"${x:.2f}"` formats a number (`:.Nf` is the only format: pad with
+  when `x` is, `**` is a power; `"${x:.2f}"` formats a number (`:.Nf` is the only format: pad with
   `" " * n`, and for another, such as `:.3e` or `:,`, format it in a block:
   `@py(x) { f"{x:.3e}" }`); in `"…"`, `\n`, `\t`, `\\`, `\"` and `\u{e9}` are escapes, and
   `r"C:\new"` keeps its backslashes; a `"""` at the end of a line starts a string of several lines;
@@ -364,7 +364,7 @@ comments start with `//`.
 | `bool`   | `true`, `false`                  |                                                          |
 | `int`    | `42`, `-7`, `1_000_000`, `0xff`  | 64-bit; overflow is a `ValueError`, never silent wrap-around. Decimal and hex (`0x`) literals only |
 | `float`  | `3.14`, `1e-3`, `2.0`            | 64-bit IEEE                                              |
-| `str`    | `"hi"`, `'hi'`, `f"${x}"`        | Unicode text, immutable                                  |
+| `str`    | `"hi"`, `'hi'`, `"${x}"`         | Unicode text, immutable                                  |
 | `bytes`  | `b"\x00\xff"`                    | raw binary data, immutable                               |
 | `list`   | `[1, "two", 3.0]`                | ordered, mutable                                         |
 | `dict`   | `{name: "Ada", "age": 36}`       | string keys, keeps insertion order, mutable              |
@@ -451,7 +451,7 @@ Rules worth knowing:
   `-7 % 3` is `2`. Dividing by zero (with `/` or `%`) is a `ValueError`, and so is an `int` result
   that doesn't fit in 64 bits.
 - `+` joins two strings, two lists or two bytes values. `"a" + 1` is a `TypeError` — use
-  `f"a${1}"` or `"a" + str(1)`.
+  `"a${1}"` or `"a" + str(1)`.
 - `"ab" * 3` is `"ababab"`; `[0] * 3` is `[0, 0, 0]`.
 - `==` compares values deeply (`[1, [2]] == [1, [2]]` is `true`). `1 == 1.0` is `true`.
   Values of different types are simply not equal. Two handles are equal when they point at the
@@ -475,8 +475,9 @@ let s1 = "double quotes"
 let s2 = 'single quotes'
 let path = r"C:\Users\ada\data.csv"      // raw: backslashes are kept as-is
 let name = "Ada"
-let hello = f"Hello, ${name}! 2 + 2 = ${2 + 2}"
-let price = f"${19.999:.2f}"              // "20.00" — `:.Nf` rounds a number to N decimals (up to 99)
+let hello = "Hello, ${name}! 2 + 2 = ${2 + 2}"
+let price = "${19.999:.2f}"               // "20.00" — `:.Nf` rounds a number to N decimals (up to 99)
+let shown = 'costs ${price}'              // '…' keeps ${…} as text
 
 let poem = """
     Roses are red,
@@ -486,16 +487,15 @@ let poem = """
 
 In a triple-quoted string the text starts on the line after the opening `"""`, the closing `"""`
 sits on its own line, and its indentation is removed from every line. The result above is
-`"Roses are red,\nV2 glues them all."` (no trailing newline). `f"""…"""` and `r"""…"""` work too.
+`"Roses are red,\nV2 glues them all."` (no trailing newline). `r"""…"""` works too.
 
 Escapes: `\n` `\t` `\r` `\\` `\"` `\'` `\0` `\$` `\xNN` `\u{1F600}`. Any other escape is a syntax
 error (so a typo like `"\d"` is caught instead of silently kept).
 
-In an f-string, `{name}` without the `$` is Python's spelling, and a `SyntaxError`
-(`{name} in an f-string is Python's placeholder, which V2 doesn't use`, hint
-`write ${name} for its value, or ${"{name}"} for the text {name}`), so it can't print its braces by
-mistake. Doubled braces are text as written: `f"{{name}}"` prints `{{name}}` (Python would print
-`{name}`), and an escaped `\${name}` prints `${name}`. `:.Nf` is the only format: any other is a
+A `"…"` or `"""…"""` string fills in each `${expr}` with the value's text; `'…'`, `r"…"` and
+`b"…"` strings never do. `\${` writes the text `${`, and a `$` without a `{` is text, as are braces
+without a `$` (`"{name}"`, JSON's `"{\"a\": 1}"`). An `f` before the quote is a `SyntaxError`:
+`strings fill in ${...} by themselves now: drop the f`. `:.Nf` is the only format: any other is a
 `SyntaxError` whose hint says what to write instead, padding with `" " * n` for a width or an
 alignment (`${x:>8}`), else the format in a block (`${x:.3e}`: `@py(x) { f"{x:.3e}" }`).
 
@@ -610,7 +610,7 @@ the loop visits. Iterating a handle iterates the foreign object (see
 
 ```v2
 func greet(name, greeting = "Hello") {
-    return f"${greeting}, ${name}!"
+    return "${greeting}, ${name}!"
 }
 
 print(greet("Ada"))                          // Hello, Ada!
@@ -656,7 +656,7 @@ let shout = s => {                           // => { } holds statements
 func parse_port(text) {
     let port = int(text)                     // throws ValueError if text is not a number
     if port < 1 || port > 65535 {
-        throw error("ValueError", f"port out of range: ${port}")
+        throw error("ValueError", "port out of range: ${port}")
     }
     return port
 }
@@ -665,7 +665,7 @@ try {
     parse_port("99999")
 } catch e {
     print(e.type, "-", e.message)            // ValueError - port out of range: 99999
-    print(f"at ${e.file}:${e.line}")
+    print("at ${e.file}:${e.line}")
 } finally {
     print("done")
 }
@@ -700,7 +700,7 @@ An uncaught error prints like this and exits with code 1:
 
 ```text
 main.v2:4:9: ValueError: port out of range: 99999
-    throw error("ValueError", f"port out of range: ${port}")
+    throw error("ValueError", "port out of range: ${port}")
     ^
   at parse_port (main.v2:4)
   at main.v2:10
@@ -766,7 +766,7 @@ bigger come from the languages you embed.
 | `min(...values)`, `max(...values)`      | smallest / largest of the arguments, or of a list's items when the only argument is a list (`max(xs)`); all numbers or all strings; on a tie the first wins; no values is a `ValueError` |
 | `sum(xs)`                               | sum of a list of numbers: a float if any item is one; `sum([])` is `0` |
 | `abs(x)`                                | absolute value of an int or float                           |
-| `round(x, digits = 0)`                  | `x` rounded to `digits` decimals, ties to even, exactly as `f"${x:.Nf}"` prints it: `round(2.5)` is `2`, `round(2.675, 2)` is `2.67`. `digits` 0 gives an int, so NaN, infinity and floats beyond the 64-bit range (about ±9.22e18) are a `ValueError`; more gives a float, for any float (`round(1e300, 1)` is `1e300`); fewer is a `ValueError`; an int `x` comes back unchanged |
+| `round(x, digits = 0)`                  | `x` rounded to `digits` decimals, ties to even, exactly as `"${x:.Nf}"` prints it: `round(2.5)` is `2`, `round(2.675, 2)` is `2.67`. `digits` 0 gives an int, so NaN, infinity and floats beyond the 64-bit range (about ±9.22e18) are a `ValueError`; more gives a float, for any float (`round(1e300, 1)` is `1e300`); fewer is a `ValueError`; an int `x` comes back unchanged |
 | `div(a, b)`                             | integer division of two ints, rounded down: `div(-7, 2)` is `-4`, and `div(a, b) * b + a % b == a` (V2 has no `//`: it starts a comment) |
 | `json_parse(text)`, `json_stringify(value, indent = null)` | JSON in and out, nested 1,000 levels deep at most (deeper is a `ValueError`); `json_parse` skips one leading byte-order mark, as `read_file` does, and JSON has no NaN or infinity, so `json_stringify` of one is a `TypeError` (its hint: store `null` instead) |
 | `read_file(path, binary: false)`        | file contents as `str`, without a leading byte-order mark (or `bytes` with `binary: true`); `f.txt/`, a separator after a file's name, is refused; a file that isn't UTF-8 is an `IOError` whose hint says how to read it (one that is UTF-8 up to a character cut at its end, as a log still being written is, says so); one that holds more than 1 GiB (`/dev/zero` too) is an `IOError` that says to read it in pieces in a block, as its hint shows (its first MiB, and for a file its last) |
@@ -791,7 +791,7 @@ bigger come from the languages you embed.
 
 Relative paths in the file functions and in `exec` are relative to the folder you run `v2` from
 (the working directory), like in Python and Node. For a file next to your script, use
-`script_dir()`: `read_file(f"${script_dir()}/data.csv")`. `import` paths and `extern` library
+`script_dir()`: `read_file("${script_dir()}/data.csv")`. `import` paths and `extern` library
 paths are relative to the `.v2` file instead. A block that changes its working directory
 (`os.chdir`, `process.chdir`) changes it for its own language only: V2's file functions and
 `exec` keep V2's. Paths go through symbolic links: `script_dir()` is the real folder of the
@@ -1331,7 +1331,7 @@ printed, or the block's value as a `str`; args as `V2_ARG_<name>` variables; no 
 
 ```v2
 let total = @ruby(n: 10) { puts (1..ENV["V2_ARG_n"].to_i).sum }
-print(f"total ${total}")
+print("total ${total}")
 ```
 
 - **Shells aren't built in.** V2 itself is the script, and `exec([...])` runs programs
@@ -1341,7 +1341,7 @@ print(f"total ${total}")
   ```v2
   define_engine("sh", kind: "run", command: ["bash", "{file}"])
   let branch = @sh { git branch --show-current }
-  print(f"on branch ${branch}")
+  print("on branch ${branch}")
   ```
 
 - A `java` block is one source file run directly; a `cs` block is a .NET file-based app.
@@ -1606,7 +1606,7 @@ The selector `v2` imports this file's top-level V2 functions into a block:
 
 ```v2
 func log_line(msg) {
-    print(f"[log] ${msg}")
+    print("[log] ${msg}")
 }
 
 @py {
@@ -2442,7 +2442,7 @@ ext     = "pl"
 @r { cat("hello from R\n") }
 
 let version = @perl { print $^V }
-print(f"perl ${version}")
+print("perl ${version}")
 
 @perl(name: "Ada") { print "hi $ENV{V2_ARG_name}\n" }
 ```
@@ -2757,7 +2757,7 @@ print(js_combo(5))           // 47
 let df = pd.read_csv("sales.csv")
 let by_region = df.groupby("region")["revenue"].sum()
 for region, total in to_v2(by_region) {      // to_dict() -> V2 dict
-    print(f"${region}: ${total:.2f}")
+    print("${region}: ${total:.2f}")
 }
 ```
 
@@ -2797,7 +2797,7 @@ print(kebabCase("Hello World"))              // hello-world
 
 ```v2
 func progress(done, total) {
-    print(f"${done}/${total}")
+    print("${done}/${total}")
 }
 
 @py worker {
@@ -2821,7 +2821,7 @@ script runs meanwhile, so a client in the same script can't reach it: try it wit
 
 ```v2
 func greet(name) {
-    return f"hello, ${name}"
+    return "hello, ${name}"
 }
 
 @js web {
@@ -2886,9 +2886,9 @@ block       = "@" TAG [ NAME ] [ "(" [ block_arg { "," block_arg } [ "," ] ] ")"
 block_arg   = NAME [ ":" expr ]
 body        = "{" { statement } "}"           (the "{" on the same line as its header)
 expr        = block | ternary                 (a block used as a value must be an action block)
-ternary     = the operator table in 3.4 over primaries: literals, NAME, "(" expr ")", list,
-              dict, f-string and lambda — so a block used as an operand, or followed by a
-              postfix, needs parentheses; comparisons and equality don't chain
+ternary     = the operator table in 3.4 over primaries: literals (a string with ${…} too), NAME,
+              "(" expr ")", list, dict and lambda — so a block used as an operand, or followed by
+              a postfix, needs parentheses; comparisons and equality don't chain
 lambda      = ( NAME | "(" params ")" ) "=>" ( body | expr )
               (a "(" is a parameter list only when "=>" follows its ")"; "=>" "{" is always a
               body)

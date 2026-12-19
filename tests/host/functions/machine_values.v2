@@ -1,5 +1,5 @@
 // Milestone 7.4: the other values in machine code do what the VM does (INTERNALS 5.13; DOCS
-// 3.3): floats and ints mixed, strings, lists and dicts copied, f-strings, methods, members,
+// 3.3): floats and ints mixed, strings, lists and dicts copied, ${…} in strings, methods, members,
 // indexing, iteration, and errors from the VM's code for an op, taken by a try in machine code.
 
 // Floats, and ints mixed with them: arithmetic, comparisons and jumps on them.
@@ -44,7 +44,7 @@ func shapes(n) {
     let xs = []
     let names = {}
     for i in 0..n {
-        let s = f"item-${i}"
+        let s = "item-${i}"
         let copy = s
         xs.push(copy)
         names[s] = len(copy)
@@ -97,7 +97,7 @@ func first_long(xs, n) {
             return x
         }
     }
-    throw error("ValueError", f"none longer than ${n}")
+    throw error("ValueError", "none longer than ${n}")
 }
 print(first_long(["ab", "abcd", "abcdef"], 3))
 try {

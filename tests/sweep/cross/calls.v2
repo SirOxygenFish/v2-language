@@ -4,7 +4,7 @@ func err(f) {
     try {
         return str(f())
     } catch e {
-        return f"${e.type}: ${e.message}"
+        return "${e.type}: ${e.message}"
     }
 }
 func kind(f) {
@@ -15,7 +15,7 @@ func kind(f) {
     }
 }
 func log_line(msg) {
-    print(f"[log] ${msg}")
+    print("[log] ${msg}")
     return msg.upper()
 }
 @py {

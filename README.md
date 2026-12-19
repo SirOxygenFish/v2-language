@@ -89,9 +89,9 @@ Paste, then Ctrl+O and Enter to save, Ctrl+X to quit (a bare system may have no 
 
 ```v2
 let name = "world"
-print(f"Hello, ${name}!")
+print("Hello, ${name}!")
 for i in 1..4 {
-    print(f"${i} squared is ${i * i}")
+    print("${i} squared is ${i * i}")
 }
 ```
 
@@ -118,7 +118,7 @@ Hello, world!
 @import { spread } from tools
 
 let data = [3, 8, 1, 9, 4]
-print(f"mean ${mean(data)}, median ${median(data)}, spread ${spread(data)}")
+print("mean ${mean(data)}, median ${median(data)}, spread ${spread(data)}")
 ```
 
 Run it with `v2 stats.v2`. It prints:
@@ -167,7 +167,7 @@ func grade(score) {
 let scores = {ada: 95, grace: 82, linus: 60}
 let passed = []
 for name, score in scores {
-    print(f"${name}: ${grade(score)}")
+    print("${name}: ${grade(score)}")
     if score >= 75 && name != "nobody" {
         passed.push(name)
     }
@@ -176,7 +176,7 @@ print(passed, len(passed), scores.get("bob") == null)
 
 // A block sees only what you pass in: @py(name) { ... } or @js(name: value) { ... }.
 let best = @py(scores) { max(scores, key=scores.get) }
-print(f"best: ${best}")
+print("best: ${best}")
 
 // Errors from every language are caught the same way.
 try {

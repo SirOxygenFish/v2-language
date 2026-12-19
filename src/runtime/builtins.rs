@@ -1393,7 +1393,7 @@ fn read_file(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
             let p = std::path::Path::new(&*path);
             let beside = it.sm.file(at.file).path.parent().filter(|dir| e.kind() == std::io::ErrorKind::NotFound && p.is_relative() && dir.join(p).is_file());
             let hint = beside.map(|_| {
-                format!("relative paths start in the folder you ran v2 from; for the file next to the script: read_file(f\"${{script_dir()}}/{}\")", path.replace('\\', "/"))
+                format!("relative paths start in the folder you ran v2 from; for the file next to the script: read_file(\"${{script_dir()}}/{}\")", path.replace('\\', "/"))
             });
             return file_error_hint("read", &path, &e, hint);
         }

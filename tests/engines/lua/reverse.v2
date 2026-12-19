@@ -19,7 +19,7 @@ func double(x) {
 print(apply(double, 21), apply_all(double, [1, 2, 3]))
 print(@lua(f: double) { f(5) })
 func failing(x) {
-    throw error("ValueError", f"bad ${x}")
+    throw error("ValueError", "bad ${x}")
 }
 try {
     apply(failing, 7)
@@ -36,7 +36,7 @@ try {
     print(e.type, e.message)
 }
 func hello(n) {
-    return f"hello ${n}"
+    return "hello ${n}"
 }
 @lua r {
     @import { hello } from v2

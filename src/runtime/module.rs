@@ -337,7 +337,7 @@ fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, I
             crate::runtime::value::quoted(&rel.replace('\\', "/"), &mut path);
             format!("read a data file with read_file({path})")
         }
-        _ => format!("read a data file with read_file(f\"${{script_dir()}}/{}\")", rel.replace('\\', "/")),
+        _ => format!("read a data file with read_file(\"${{script_dir()}}/{}\")", rel.replace('\\', "/")),
     };
     Err((format!("cannot import '{spec}': import loads .v2 files; {next}"), None))
 }

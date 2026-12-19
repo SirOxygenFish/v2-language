@@ -4,7 +4,7 @@ func err(f) {
     try {
         return str(f())
     } catch e {
-        return f"${e.type}: ${e.message}"
+        return "${e.type}: ${e.message}"
     }
 }
 func kind(f) {

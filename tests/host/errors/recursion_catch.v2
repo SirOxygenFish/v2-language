@@ -4,7 +4,7 @@ func down(n) {
         try {
             return down(n + 1)
         } catch e {
-            return f"caught at ${n}: ${e.type}"
+            return "caught at ${n}: ${e.type}"
         }
     }
     return down(n + 1)

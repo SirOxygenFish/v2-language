@@ -177,7 +177,7 @@ fn unsupported<T>(op: &str, a: &Value, b: &Value) -> Exec<T> {
         msg.push_str(" — to merge two dicts, ");
         msg.push_str(crate::syntax::lexer::MERGE_HINT);
     } else if op == "+" && (matches!(a, Value::Str(_)) || matches!(b, Value::Str(_))) {
-        msg.push_str(" — to join text, use f\"...${x}\" or str(x); to count with text such as input() gives, convert it: int(x) or float(x)");
+        msg.push_str(" — to join text, use \"...${x}\" or str(x); to count with text such as input() gives, convert it: int(x) or float(x)");
     } else if text_and_number(a, b) {
         msg.push_str(" — to count with text such as input() gives, convert it: int(x) or float(x)");
     }
@@ -458,7 +458,7 @@ mod tests {
         assert_eq!(err(BinOp::Div, Int(1), Float(0.0)), "ValueError: division by zero");
         assert_eq!(err(BinOp::Rem, Int(1), Int(0)), "ValueError: division by zero");
         let count = "to count with text such as input() gives, convert it: int(x) or float(x)";
-        assert_eq!(err(BinOp::Add, Value::str("a"), Int(1)), format!("TypeError: unsupported operand types for +: 'str' and 'int' — to join text, use f\"...${{x}}\" or str(x); {count}"));
+        assert_eq!(err(BinOp::Add, Value::str("a"), Int(1)), format!("TypeError: unsupported operand types for +: 'str' and 'int' — to join text, use \"...${{x}}\" or str(x); {count}"));
         assert_eq!(err(BinOp::Sub, Value::str("a"), Int(1)), format!("TypeError: unsupported operand types for -: 'str' and 'int' — {count}"));
         assert_eq!(ok(BinOp::Mul, Value::str("ab"), Int(3)), "\"ababab\"");
         assert_eq!(ok(BinOp::Mul, Int(-1), Value::str("ab")), "\"\"");

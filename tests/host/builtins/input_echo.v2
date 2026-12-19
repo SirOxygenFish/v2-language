@@ -2,7 +2,7 @@
 // line break after it (that one is for a terminal, which doesn't show the Enter); echo is a bool,
 // else a TypeError before the prompt shows (DOCS 3.11, INTERNALS 5.10).
 let secret = input("Password: ", echo: false)
-print(f"[${secret}]")
+print("[${secret}]")
 print(input("again: ", false))
 try {
     input("never shown: ", echo: "no")

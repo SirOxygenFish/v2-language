@@ -250,7 +250,7 @@ impl fmt::Display for Tok {
             Tok::Float(x) => write!(f, "number `{x:?}`"),
             Tok::Str(_) => write!(f, "string"),
             Tok::Bytes(_) => write!(f, "bytes literal"),
-            Tok::FStr(_) => write!(f, "f-string"),
+            Tok::FStr(_) => write!(f, "string with ${{…}}"),
             Tok::Ident(n) => write!(f, "name `{n}`"),
             Tok::Kw(k) => write!(f, "keyword `{}`", k.as_str()),
             Tok::Op(o) => write!(f, "`{}`", o.as_str()),

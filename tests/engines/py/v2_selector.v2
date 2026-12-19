@@ -2,7 +2,7 @@
 // The v2 selector: a block imports this file's top-level V2 functions, looked up at every call
 // (DOCS 8.1, INTERNALS 13.6, 13.7).
 func log_line(msg) {
-    print(f"[log] ${msg}")
+    print("[log] ${msg}")
 }
 
 @py {

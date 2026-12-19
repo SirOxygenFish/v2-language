@@ -1,7 +1,7 @@
 // Error values, throw, try/catch/finally (DOCS 3.9, INTERNALS 5.8, 5.9).
 func parse_port(port) {
     if port < 1 || port > 65535 {
-        throw error("ValueError", f"port out of range: ${port}")
+        throw error("ValueError", "port out of range: ${port}")
     }
     return port
 }
@@ -10,7 +10,7 @@ try {
     parse_port(99999)
 } catch e {
     print(e.type, "-", e.message)
-    print(f"at ${e.file}:${e.line}:${e.col}")
+    print("at ${e.file}:${e.line}:${e.col}")
     print(e.trace)
     print(e.data, e.lang, e.foreign_type, e.cause, e.hint)
 } finally {

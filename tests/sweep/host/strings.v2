@@ -3,7 +3,7 @@ func err(f) {
     try {
         return str(f())
     } catch e {
-        return f"${e.type}: ${e.message}"
+        return "${e.type}: ${e.message}"
     }
 }
 func kind(f) {
@@ -14,8 +14,8 @@ func kind(f) {
     }
 }
 let name = "Ada"
-print(f"Hello, ${name}! 2 + 2 = ${2 + 2}")
-print(f"${19.999:.2f}", f"${3:.1f}", f"${float("nan"):.2f}", f"${[1, "a"]}", f"\${x}", f"${{a: 1}.a}")
+print("Hello, ${name}! 2 + 2 = ${2 + 2}")
+print("${19.999:.2f}", "${3:.1f}", "${float("nan"):.2f}", "${[1, "a"]}", "\${x}", "${{a: 1}.a}")
 print(r"C:\Users\ada\data.csv", 'single "double" inside', "it's")
 let poem = """
     Roses are red,
@@ -23,7 +23,7 @@ let poem = """
     """
 print(poem == "Roses are red,\nV2 glues them all.")
 let who = "you"
-let shaped = f"""
+let shaped = """
     ${who}
       indented
     """
@@ -47,5 +47,5 @@ print(err(() => "a".replace("", "x")))
 print(err(() => b"\xff".decode()))
 print(err(() => "abc".nope()))
 print(err(() => "abc".x))
-print(err(() => f"${"a":.2f}"))
+print(err(() => "${"a":.2f}"))
 print(kind(() => "abc"[1.0]), kind(() => b"a" < b"b"))

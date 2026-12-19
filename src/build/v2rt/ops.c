@@ -133,7 +133,7 @@ static int unsupported(const char *op, V a, V b) {
     } else if (!strcmp(op, "+") && a.t == T_DICT && b.t == T_DICT) {
         extra = " — to merge two dicts, copy and set keys: let c = a.copy(), then for k, v in b { c[k] = v }";
     } else if (!strcmp(op, "+") && (a.t == T_STR || b.t == T_STR)) {
-        extra = " — to join text, use f\"...${x}\" or str(x); to count with text such as input() gives, convert it: int(x) or float(x)";
+        extra = " — to join text, use \"...${x}\" or str(x); to count with text such as input() gives, convert it: int(x) or float(x)";
     } else if (text_and_number(a, b)) {
         extra = " — to count with text such as input() gives, convert it: int(x) or float(x)";
     }

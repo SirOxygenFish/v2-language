@@ -22,7 +22,7 @@ show(() => b"\xff".decode())
 show(() => b"ab"[2])
 show(() => b"ab".len())
 show(() => "abc"[1:"x"])
-show(() => f"${"x":.2f}")
+show(() => "${"x":.2f}")
 let s = "abc"
 try {
     s[0] = "z"

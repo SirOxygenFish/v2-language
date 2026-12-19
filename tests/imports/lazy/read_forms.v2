@@ -1,5 +1,5 @@
 // requires: py js
-// An @import whose name is read as a value, in an f-string or as a default parameter, runs at its
+// An @import whose name is read as a value, in a ${…} or as a default parameter, runs at its
 // own line and starts its language there; one that is only called waits (DOCS 5, INTERNALS 13.4).
 @py a {
     print("a loads")
@@ -24,7 +24,7 @@ print("after c")
 print("after a")
 @import { fb } from b
 print("after b")
-print(f"${type(fa)}")
+print("${type(fa)}")
 func g(f = fb) {
     return f([1, 5])
 }

@@ -12,7 +12,7 @@ print(fib(20))
 // An error three compiled calls deep: its line and the calls it went through.
 func inner(n) {
     if n > 2 {
-        throw error("ValueError", f"too big: ${n}")
+        throw error("ValueError", "too big: ${n}")
     }
     return n
 }

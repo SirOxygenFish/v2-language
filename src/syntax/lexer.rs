@@ -23,7 +23,7 @@ const COMMENT_HINT: &str = "comments start with //";
 
 /// The hint for a format V2 doesn't have (`spec` is what follows the `:`, `expr` the expression
 /// before it as written): a width or an alignment, with `.Nf` or nothing more, can be padded
-/// (with `.Nf`, the text padded is `f"${x:.Nf}"`);
+/// (with `.Nf`, the text padded is `"${x:.Nf}"`);
 /// `.Nf` with spaces around it is written without them; anything else (`.3e`, `,`, `%`, `+`) is
 /// formatted in a block with the format as written, the expression passed in (3.5).
 pub fn format_hint(spec: &str, expr: &str) -> String {
@@ -62,7 +62,7 @@ pub fn format_hint(spec: &str, expr: &str) -> String {
         // `8.3f`: what is padded is the number with its places, as `:.Nf` writes it.
         if fixed_type && (1..=2).contains(&places.len()) {
             let x = if !expr.is_empty() && expr.chars().count() <= 40 && !expr.contains('\n') { expr } else { "x" };
-            return PAD_HINT.replacen("str(x)", &format!("f\"${{{x}:.{places}f}}\""), 1);
+            return PAD_HINT.replacen("str(x)", &format!("\"${{{x}:.{places}f}}\""), 1);
         }
         return PAD_HINT.into();
     }
@@ -166,7 +166,7 @@ struct Lexer<'a> {
     col: u32,
     toks: Vec<Token>,
     stack: Vec<(Open, Span)>,
-    /// May a line break appear inside the current `${…}`? Only in triple-quoted f-strings.
+    /// May a line break appear inside the current `${…}`? Only in a `"""` string.
     interp_newlines: bool,
     /// Nesting of `${…}`, limited like the parser's depth (4.1) to protect the host stack.
     interp_depth: u32,
@@ -215,7 +215,6 @@ enum RawPart {
 enum StrKind {
     Plain,
     Raw,
-    Format,
     Bytes,
 }
 
@@ -517,8 +516,8 @@ impl<'a> Lexer<'a> {
         let colon = self.src[open..pos].rfind(':').map_or(pos, |c| open + c);
         let rest = &self.src[colon + 1..];
         let spec = &rest[..rest.find(['}', '\n', '"', '\'']).unwrap_or(rest.len())];
-        // Found by the last `${`, the text may be only part of the expression (a nested f-string
-        // or a "${" in a string inside it): then the hint names `x` instead.
+        // Found by the last `${`, the text may be only part of the expression (a nested string
+        // that fills in `${…}`, or a '${' in a string inside it): then the hint names `x` instead.
         let expr = &self.src[open..colon];
         let depth = |o: char, c: char| expr.matches(o).count() == expr.matches(c).count();
         let whole = !expr.contains(['"', '\'']) && depth('(', ')') && depth('[', ']') && depth('{', '}');
@@ -547,7 +546,7 @@ impl<'a> Lexer<'a> {
         let in_interp = self.stack.iter().any(|(o, _)| *o == Open::Interp);
         if in_interp && !self.interp_newlines {
             return Err(Diag::new(
-                "a line break inside ${…} is only allowed in a triple-quoted f-string",
+                "a line break inside ${…} is only allowed in a \"\"\" string",
                 Span { hi: m.pos as u32 + 1, ..self.span_from(m) },
             ));
         }
@@ -770,14 +769,18 @@ impl<'a> Lexer<'a> {
         if matches!(self.peek(), Some('"' | '\'')) {
             let kind = match w {
                 "r" => Some(StrKind::Raw),
-                "f" => Some(StrKind::Format),
                 "b" => Some(StrKind::Bytes),
+                // Before 11.3 an `f` made a string fill in `${…}`.
+                "f" => {
+                    let d = Diag::new("strings fill in ${...} by themselves now: drop the f", self.span_from(m));
+                    return Err(if self.peek() == Some('\'') { d.hint("a '…' string keeps ${…} as text: write \"…\"") } else { d });
+                }
                 _ if w.len() <= 3 && w.chars().all(|c| "rRfFbBuU".contains(c)) => {
                     return Err(Diag::new(
                         format!("unknown string prefix `{w}`"),
                         self.span_from(m),
                     )
-                    .hint("a string takes at most one prefix: r, f or b (lower-case)"));
+                    .hint("a string takes at most one prefix: r or b (lower-case)"));
                 }
                 _ => None,
             };
@@ -939,10 +942,12 @@ impl<'a> Lexer<'a> {
 
     // -- strings (3.5) ------------------------------------------------------------------------
 
+    /// A `"…"` or `"""…"""` string fills in `${…}`; `'…'`, raw and bytes strings never do (3.5).
     fn string(&mut self, kind: StrKind, m: Mark) -> Result<(), Diag> {
         let quote = self.peek().unwrap_or('"');
         let triple = quote == '"' && self.rest().starts_with("\"\"\"");
         let parts = if triple { self.triple_body(kind, m)? } else { self.one_line_body(kind, quote)? };
+        let filled = parts.iter().any(|p| matches!(p, RawPart::Interp { .. }));
         let tok = match kind {
             StrKind::Bytes => {
                 let mut out = Vec::new();
@@ -953,7 +958,7 @@ impl<'a> Lexer<'a> {
                 }
                 Tok::Bytes(out.into())
             }
-            StrKind::Format => {
+            StrKind::Plain if filled => {
                 let mut fparts = Vec::new();
                 for p in parts {
                     match p {
@@ -1023,7 +1028,7 @@ impl<'a> Lexer<'a> {
                     break;
                 }
                 Some('\\') if kind != StrKind::Raw => self.escape(kind, &mut lit)?,
-                Some('$') if kind == StrKind::Format && self.peek_at(1) == Some('{') => {
+                Some('$') if kind == StrKind::Plain && quote == '"' && self.peek_at(1) == Some('{') => {
                     parts.push(RawPart::Lit(std::mem::take(&mut lit)));
                     parts.push(self.interpolation(false)?);
                 }
@@ -1079,7 +1084,7 @@ impl<'a> Lexer<'a> {
                     line_ws_only = false;
                     self.escape(kind, &mut lit)?;
                 }
-                Some('$') if kind == StrKind::Format && self.peek_at(1) == Some('{') => {
+                Some('$') if kind == StrKind::Plain && self.peek_at(1) == Some('{') => {
                     line_ws_only = false;
                     parts.push(RawPart::Lit(std::mem::take(&mut lit)));
                     parts.push(self.interpolation(true)?);
@@ -1259,7 +1264,7 @@ impl<'a> Lexer<'a> {
         let fixed = result?;
         let span = self.span_from(m);
         if toks.is_empty() {
-            return Err(Diag::new("empty ${} in an f-string", span));
+            return Err(Diag::new("empty ${} in a string", span));
         }
         Ok(RawPart::Interp { toks, fixed, span })
     }
@@ -1753,7 +1758,7 @@ pub fn shown_char(c: char) -> (String, Option<String>) {
         '\u{2010}'..='\u{2015}' | '\u{2212}' => (format!("'{c}' (a dash)"), hint("use a plain minus sign: -")),
         '\u{00D7}' | '\u{22C5}' | '\u{00B7}' => (format!("'{c}' (a multiplication sign)"), hint("multiply with *: 5 * 3")),
         '\u{00F7}' | '\u{2236}' => (format!("'{c}' (a division sign)"), hint("divide with /: 6 / 3")),
-        '`' => ("'`'".to_string(), hint("V2 writes a template string as f\"text ${x}\"")),
+        '`' => ("'`'".to_string(), hint("V2 writes a template string as \"text ${x}\"")),
         // `copy con file` and old editors end a file with Ctrl+Z.
         '\u{001A}' => (format!("{code} (Ctrl+Z, an old end-of-file mark)"), hint("delete it: V2 files end where their text ends")),
         c if c.is_control() || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') => (code, None),
@@ -1960,23 +1965,23 @@ mod tests {
     fn review_regressions() {
         let dedent = "indented less than the closing \"\"\", or with different tabs/spaces".to_string();
         // Line breaks inside a multi-line ${…} count toward the reported line.
-        assert_eq!(err_at("print(f\"\"\"\n  ${1 +\n  2}\n  ok\n bad\n  \"\"\")"), (dedent.clone(), 5, 1));
+        assert_eq!(err_at("print(\"\"\"\n  ${1 +\n  2}\n  ok\n bad\n  \"\"\")"), (dedent.clone(), 5, 1));
         // A line that starts with ${ at column 1 is still checked against the closing indentation.
-        assert_eq!(err_at("print(f\"\"\"\n  a\n${1}\n  \"\"\")"), (dedent.clone(), 3, 1));
-        assert_eq!(err_at("print(f\"\"\"\n  ${1}\n${2}\n  \"\"\")"), (dedent, 3, 1));
+        assert_eq!(err_at("print(\"\"\"\n  a\n${1}\n  \"\"\")"), (dedent.clone(), 3, 1));
+        assert_eq!(err_at("print(\"\"\"\n  ${1}\n${2}\n  \"\"\")"), (dedent, 3, 1));
         // ...and passes when the closing quotes aren't indented.
-        assert!(lex_str("print(f\"\"\"\n${1}\n${2}\n\"\"\")").is_ok());
+        assert!(lex_str("print(\"\"\"\n${1}\n${2}\n\"\"\")").is_ok());
         // "unterminated string" points at the quote, not the prefix.
-        assert_eq!(err_at("print(f\"abc\n"), ("unterminated string".into(), 1, 8));
+        assert_eq!(err_at("print(\"abc\n"), ("unterminated string".into(), 1, 7));
         assert_eq!(err_at("print(r'abc"), ("unterminated string".into(), 1, 8));
         // Deeply nested f-strings stop with an error instead of overflowing the stack. V2 lexes
         // on its 256 MiB interpreter thread; test threads are small, so give this one room too.
         std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
             .spawn(|| {
-                let deep = format!("print({}1{})", "f\"${".repeat(300), "}\"".repeat(300));
+                let deep = format!("print({}1{})", "\"${".repeat(300), "}\"".repeat(300));
                 assert_eq!(err(&deep), "nested too deeply");
-                let ok = format!("print({}1{})", "f\"${".repeat(200), "}\"".repeat(200));
+                let ok = format!("print({}1{})", "\"${".repeat(200), "}\"".repeat(200));
                 assert!(lex_str(&ok).is_ok());
             })
             .unwrap()
@@ -2254,7 +2259,7 @@ let n = names
         let fw = |c: char| format!("unexpected character '{c}' (a full-width '{}' from an input method)", char::from_u32(c as u32 - 0xFEE0).unwrap());
         assert_eq!(both("\u{FF03} comment"), (fw('\u{FF03}'), "comments start with //".into()));
         assert_eq!(both("\u{FF03}\u{FF03} comment"), (fw('\u{FF03}'), "comments start with //".into()));
-        assert_eq!(both("print(\u{FF40}\u{FF41}\u{FF40})"), (fw('\u{FF40}'), "V2 writes a template string as f\"text ${x}\"".into()));
+        assert_eq!(both("print(\u{FF40}\u{FF41}\u{FF40})"), (fw('\u{FF40}'), "V2 writes a template string as \"text ${x}\"".into()));
         assert_eq!(both("print(1 \u{FF5E} 2)"), (fw('\u{FF5E}'), "V2 has no bitwise operators".into()));
         assert_eq!(both("let x = \u{FF11}\u{FF12}\u{FF03}").1, "type 12 with the input method off");
         assert_eq!(both("print(\u{FF07}a\u{FF07})"), pair("unexpected character '\u{FF07}' (a full-width apostrophe from an input method)", "type ' with the input method off"));
@@ -2289,16 +2294,16 @@ let n = names
         // A width with places pads the number as `:.Nf` writes it, the expression as written.
         let pad = |text: &str| PAD_HINT.replacen("str(x)", text, 1);
         for (spec, expr, text) in [
-            ("8.3f", "x", "f\"${x:.3f}\""),
-            ("8.2f", " price ", "f\"${price:.2f}\""),
-            (">10.1f", "d.rate * 100", "f\"${d.rate * 100:.1f}\""),
-            ("05.2f", "x", "f\"${x:.2f}\""),
-            ("*^12.10f", "x", "f\"${x:.10f}\""),
-            ("8.2f", "xs[0] + xs[1] + xs[2] + xs[3] + xs[4] + xs[5]", "f\"${x:.2f}\""),
+            ("8.3f", "x", "\"${x:.3f}\""),
+            ("8.2f", " price ", "\"${price:.2f}\""),
+            (">10.1f", "d.rate * 100", "\"${d.rate * 100:.1f}\""),
+            ("05.2f", "x", "\"${x:.2f}\""),
+            ("*^12.10f", "x", "\"${x:.10f}\""),
+            ("8.2f", "xs[0] + xs[1] + xs[2] + xs[3] + xs[4] + xs[5]", "\"${x:.2f}\""),
         ] {
             assert_eq!(format_hint(spec, expr), pad(text), "{spec}");
         }
-        assert_eq!(format_hint("8.3f", "x"), "pad with \" \" * n, as in let s = f\"${x:.3f}\", then \" \" * (5 - len(s)) + s for 5 wide");
+        assert_eq!(format_hint("8.3f", "x"), "pad with \" \" * n, as in let s = \"${x:.3f}\", then \" \" * (5 - len(s)) + s for 5 wide");
         let long = "xs[0] + xs[1] + xs[2] + xs[3] + xs[4] + xs[5]";
         for (spec, expr, hint) in [
             (".3e", "loss", "format it in a block, as in @py(loss) { f\"{loss:.3e}\" }"),
@@ -2314,28 +2319,28 @@ let n = names
         }
         // The lexer's own: a letter after a number, an alignment, a fill or `#` in a format.
         for (src, hint) in [
-            ("print(f\"${x:.3e}\")", "format it in a block, as in @py(x) { f\"{x:.3e}\" }"),
-            ("print(f\"${x:^10}\")", PAD_HINT),
-            ("print(f\"${x:*^10}\")", PAD_HINT),
-            ("print(f\"${x:~^10}\")", PAD_HINT),
-            ("print(f\"${x:#x}\")", "format it in a block, as in @py(x) { f\"{x:#x}\" }"),
-            ("print(f\"${x: .2f}\")", "write the format without spaces: ${x:.2f}"),
-            // Round 17's second review: a nested f-string or a "${" in a string inside the
-            // expression isn't taken for its start.
-            ("print(f\"${float(f\"${a}\") * 2:8.2f}\")", &PAD_HINT.replacen("str(x)", "f\"${x:.2f}\"", 1)),
-            ("print(f\"${d[\"${\"]:8.2f}\")", &PAD_HINT.replacen("str(x)", "f\"${x:.2f}\"", 1)),
+            ("print(\"${x:.3e}\")", "format it in a block, as in @py(x) { f\"{x:.3e}\" }"),
+            ("print(\"${x:^10}\")", PAD_HINT),
+            ("print(\"${x:*^10}\")", PAD_HINT),
+            ("print(\"${x:~^10}\")", PAD_HINT),
+            ("print(\"${x:#x}\")", "format it in a block, as in @py(x) { f\"{x:#x}\" }"),
+            ("print(\"${x: .2f}\")", "write the format without spaces: ${x:.2f}"),
+            // Round 17's second review: a nested string with `${…}` or a "\${" in a string inside
+            // the expression isn't taken for its start.
+            ("print(\"${float(\"${a}\") * 2:8.2f}\")", &PAD_HINT.replacen("str(x)", "\"${x:.2f}\"", 1)),
+            ("print(\"${d[\"\\${\"]:8.2f}\")", &PAD_HINT.replacen("str(x)", "\"${x:.2f}\"", 1)),
         ] {
             let d = diag(src);
             assert_eq!((d.message.as_str(), d.hint.as_deref()), (ONLY_FIXED, Some(hint)), "{src}");
         }
-        for (src, text) in [("print(f\"${x:8.3f}\")", "f\"${x:.3f}\""), ("print(f\"${ price :>8.2f}\")", "f\"${price:.2f}\"")] {
+        for (src, text) in [("print(\"${x:8.3f}\")", "\"${x:.3f}\""), ("print(\"${ price :>8.2f}\")", "\"${price:.2f}\"")] {
             let d = diag(src);
             assert_eq!((d.message.as_str(), d.hint), (ONLY_FIXED, Some(pad(text))), "{src}");
         }
         // Outside a format, they are what they are elsewhere.
-        assert_eq!(diag("print(f\"${x ^ 2}\")").message, "V2 has no bitwise operators");
-        assert_eq!(diag("print(f\"${a ? b : ^c}\")").message, "V2 has no bitwise operators");
-        assert_eq!(diag("print(f\"${x # y}\")").message, "unexpected character '#'");
+        assert_eq!(diag("print(\"${x ^ 2}\")").message, "V2 has no bitwise operators");
+        assert_eq!(diag("print(\"${a ? b : ^c}\")").message, "V2 has no bitwise operators");
+        assert_eq!(diag("print(\"${x # y}\")").message, "unexpected character '#'");
     }
 
     #[test]
@@ -2366,7 +2371,7 @@ let n = names
             lex(&sm, id).unwrap_err()
         };
         assert_eq!(diag("```v2\nprint(1)\n```\n").hint.as_deref(), Some("```v2 and ``` mark an example in a Markdown file: copy only the lines between them"));
-        assert_eq!(diag("print(`x`)").hint.as_deref(), Some("V2 writes a template string as f\"text ${x}\""));
+        assert_eq!(diag("print(`x`)").hint.as_deref(), Some("V2 writes a template string as \"text ${x}\""));
         let z = diag("print(1)\n\u{1A}");
         assert_eq!((z.message.as_str(), z.hint.as_deref()), ("unexpected character U+001A (Ctrl+Z, an old end-of-file mark)", Some("delete it: V2 files end where their text ends")));
     }
@@ -2501,29 +2506,50 @@ let n = names
     }
 
     #[test]
-    fn f_strings() {
-        let toks = lex_str(r#"f"Hello, ${name}! 2 + 2 = ${2 + 2}""#).unwrap();
+    fn interpolation() {
+        let toks = lex_str(r#""Hello, ${name}! 2 + 2 = ${2 + 2}""#).unwrap();
         let Tok::FStr(parts) = &toks[0] else { panic!("{:?}", toks[0]) };
         assert_eq!(parts.len(), 4);
         assert!(matches!(&parts[0], FPartTok::Lit(s) if &**s == "Hello, "));
         assert!(matches!(&parts[1], FPartTok::Expr { toks, fixed: None, .. } if toks.len() == 1));
         // :.Nf format spec
-        let toks = lex_str(r#"f"${19.999:.2f}""#).unwrap();
+        let toks = lex_str(r#""${19.999:.2f}""#).unwrap();
         let Tok::FStr(parts) = &toks[0] else { panic!() };
         assert!(matches!(&parts[0], FPartTok::Expr { fixed: Some(2), .. }));
         // A ternary's `:` is an ordinary token.
-        let toks = lex_str(r#"f"${a ? b : c}""#).unwrap();
+        let toks = lex_str(r#""${a ? b : c}""#).unwrap();
         let Tok::FStr(parts) = &toks[0] else { panic!() };
         assert!(matches!(&parts[0], FPartTok::Expr { fixed: None, toks, .. } if toks.len() == 5));
         // Nested strings with the same quote work.
-        assert!(lex_str(r#"f"${d["k"]}""#).is_ok());
-        assert!(lex_str(r#"f"a ${f"b ${c}"} d""#).is_ok());
+        assert!(lex_str(r#""${d["k"]}""#).is_ok());
+        assert!(lex_str(r#""a ${"b ${c}"} d""#).is_ok());
         // `$` without `{` and `\$` are literal.
-        let toks = lex_str(r#"f"cost: $5 \${x}""#).unwrap();
-        let Tok::FStr(parts) = &toks[0] else { panic!() };
-        assert!(matches!(&parts[0], FPartTok::Lit(s) if &**s == "cost: $5 ${x}"));
-        assert_eq!(err(r#"f"${}""#), "empty ${} in an f-string");
-        assert_eq!(err("f\"${a\n}\""), "a line break inside ${…} is only allowed in a triple-quoted f-string");
-        assert!(lex_str("f\"\"\"\n  ${a +\n  b}\n  \"\"\"").is_ok());
+        let toks = lex_str(r#""cost: $5 \${x}""#).unwrap();
+        assert!(matches!(&toks[0], Tok::Str(s) if &**s == "cost: $5 ${x}"), "{:?}", toks[0]);
+        assert_eq!(err(r#""${}""#), "empty ${} in a string");
+        assert_eq!(err("\"${a\n}\""), "a line break inside ${…} is only allowed in a \"\"\" string");
+        assert!(lex_str("\"\"\"\n  ${a +\n  b}\n  \"\"\"").is_ok());
+        // ROADMAP 11.3: "…" and """…""" fill in ${…} without an f; '…', raw and bytes strings never.
+        let filled = |src: &str| matches!(&lex_str(src).unwrap()[0], Tok::FStr(_));
+        assert!(filled(r#""a ${b}""#) && filled("\"\"\"\n  a ${b}\n  \"\"\""));
+        for (src, text) in [(r#"'a ${b}'"#, "a ${b}"), (r#"r"a ${b}""#, "a ${b}"), ("r\"\"\"\n  ${b}\n  \"\"\"", "${b}"), (r#""{n} {{n}} {\"a\": 1}""#, "{n} {{n}} {\"a\": 1}"), (r#""$x $ {y}""#, "$x $ {y}"), (r#""""#, "")] {
+            assert!(matches!(&lex_str(src).unwrap()[0], Tok::Str(s) if &**s == text), "{src}");
+        }
+        assert!(matches!(&lex_str(r#"b"${b}""#).unwrap()[0], Tok::Bytes(b) if &**b == b"${b}"));
+        // An `f` prefix is an error that says what changed; other prefixes are unknown.
+        let diag = |src: &str| {
+            let mut sm = SourceMap::new();
+            let id = sm.add(PathBuf::from("t.v2"), "t.v2".into(), src);
+            let d = lex(&sm, id).unwrap_err();
+            (d.message, d.span.col, d.span.hi - d.span.lo, d.hint)
+        };
+        let drop = "strings fill in ${...} by themselves now: drop the f".to_string();
+        assert_eq!(diag(r#"print(f"x ${y}")"#), (drop.clone(), 7, 1, None));
+        assert_eq!(diag("print(f\"\"\"\n  x\n  \"\"\")"), (drop.clone(), 7, 1, None));
+        assert_eq!(diag(r#"print(f'x')"#), (drop, 7, 1, Some("a '…' string keeps ${…} as text: write \"…\"".into())));
+        for src in [r#"F"x""#, r#"rf"x""#, r#"fr"x""#] {
+            assert_eq!(diag(src).3.as_deref(), Some("a string takes at most one prefix: r or b (lower-case)"), "{src}");
+        }
+        assert!(lex_str("let f = 1\nprint(f, \"x\")").is_ok(), "a name f stays a name");
     }
 }

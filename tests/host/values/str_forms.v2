@@ -16,4 +16,4 @@ print(d)
 let shared = [0]
 print([shared, shared])
 print([], {}, [[]], [{}])
-print(f"${[1, 2]} and ${{a: "b"}}")
+print("${[1, 2]} and ${{a: "b"}}")

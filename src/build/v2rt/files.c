@@ -951,7 +951,7 @@ int v2b_read_file(V *a, int site, V *out) {
             push(&beside, s->p, s->len);
             if (is_file_(beside.p, beside.len)) {
                 v2_buf_str(&hint, "relative paths start in the folder you ran v2 from; for the file next to the script: "
-                                  "read_file(f\"${script_dir()}/");
+                                  "read_file(\"${script_dir()}/");
                 for (size_t i = 0; i < s->len; i++) v2_buf_add(&hint, s->p[i] == '\\' ? "/" : s->p + i, 1);
                 v2_buf_str(&hint, "\")");
             }

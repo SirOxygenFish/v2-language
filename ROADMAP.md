@@ -8,8 +8,8 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 11, the syntax refresh: 11.1 (short functions) and 11.2 (optional parentheses, `catch e`) done 2026-12-19 |
-| **Next task** | 11.3: strings fill in `${…}` without an `f` |
+| **Current phase** | Phase 11, the syntax refresh: 11.1 (short functions), 11.2 (optional parentheses, `catch e`) and 11.3 (`${…}` without `f`) done 2026-12-19 |
+| **Next task** | 11.4: builtin names `from_json`, `to_json`, `to_data` and `env` |
 | **Released** | v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
 | **Last update** | 2026-12-19 |
 
@@ -150,7 +150,7 @@ rewritten ones, and explains each difference.
       `func f() { }` stays. `=> {` always starts a body, so a dict after `=>` goes in parentheses.
 - [x] **11.2** Every statement header may be wrapped in parentheses (`for (x in xs) { }`), never
       must be; `catch e { }`, `catch (e) { }` and `catch { }`.
-- [ ] **11.3** Strings fill in `${…}` without an `f`; `f"…"` is a `SyntaxError`.
+- [x] **11.3** Strings fill in `${…}` without an `f`; `f"…"` is a `SyntaxError`.
 - [ ] **11.4** Builtin names: `from_json`, `to_json`, `to_data` and `env`.
 - [ ] **11.5** Error type names: `UnknownLangError`, `LangNotFoundError`, `LangCrashError`,
       `TimeoutError`, `ExitError`, `ConvertError` and `LibraryError`.

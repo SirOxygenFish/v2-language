@@ -2,7 +2,7 @@
 // A V2 error caught in JavaScript or Python reads as a log shows it: its V2 type and where V2
 // raised it, then the caller's frames, without the adapter's own (INTERNALS 14.2).
 func flaky(n) {
-    throw error("IOError", f"disk hiccup ${n}")
+    throw error("IOError", "disk hiccup ${n}")
 }
 @js j {
     @import { flaky } from v2

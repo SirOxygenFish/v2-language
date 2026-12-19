@@ -1,7 +1,7 @@
 // requires: py
 // DOCS 17.5.
 func progress(done, total) {
-    print(f"${done}/${total}")
+    print("${done}/${total}")
 }
 
 @py worker {

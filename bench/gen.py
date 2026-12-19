@@ -75,7 +75,7 @@ class Gen:
         if k < 0.55:
             return self.bool_expr(ints, d)
         if k < 0.65:
-            return f'f"v=${{{self.int_expr(ints, d + 1)}}}"'
+            return f'"v=${{{self.int_expr(ints, d + 1)}}}"'
         if k < 0.72:
             return f"[{self.int_expr(ints, d + 1)}, {self.int_expr(ints, d + 1)}]"
         if k < 0.78:
@@ -159,7 +159,7 @@ class Gen:
                 out += [f"{pad}}} finally {{", f'{pad}    print("finally")']
             return out + [f"{pad}}}"]
         if k < 0.82:
-            return [f"{pad}if {self.bool_expr(ints)} {{", f'{pad}    throw error("ValueError", f"bad ${{{self.int_expr(ints)}}}")', f"{pad}}}"]
+            return [f"{pad}if {self.bool_expr(ints)} {{", f'{pad}    throw error("ValueError", "bad ${{{self.int_expr(ints)}}}")', f"{pad}}}"]
         if k < 0.86 and in_func:
             return [f"{pad}if {self.bool_expr(ints)} {{", f"{pad}    return {self.any_expr(ints)}", f"{pad}}}"]
         if k < 0.9:

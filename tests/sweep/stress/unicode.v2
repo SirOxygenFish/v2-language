@@ -16,7 +16,7 @@
 @import { jecho, points } from @js
 let samples = [
     "", "a", "é", "日本語", "😀", "👩‍💻", "e\u{0301}", "\u{1F1FA}\u{1F1F8}", "\t\n\r\"\\", "\u{0}", "\u{7F}\u{80}\u{FF}", "\u{FFFD}",
-    "\u{10FFFF}", "\u{2028}\u{2029}", "\u{FEFF}", "مرحبا", "שלום", "${notInterp}", "{\"t\":\"ret\"}", "\u{AD}", "a\u{0}b",
+    "\u{10FFFF}", "\u{2028}\u{2029}", "\u{FEFF}", "مرحبا", "שלום", "\${notInterp}", "{\"t\":\"ret\"}", "\u{AD}", "a\u{0}b",
 ]
 let ok = 0
 for s in samples {

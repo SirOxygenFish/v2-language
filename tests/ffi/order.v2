@@ -10,7 +10,7 @@ print("3 from V2, ", end: "")
 putchar(52)
 putchar(10)
 for i in 0..3 {
-    puts(f"loop ${i}")
-    print(f"v2 ${i}")
+    puts("loop ${i}")
+    print("v2 ${i}")
 }
 puts("last, from C")

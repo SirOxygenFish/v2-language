@@ -2,7 +2,7 @@
 let n = int(args().get(0, "30000"))
 let records = []
 for i in 0..n {
-    records.push({id: i, name: f"user${i}", score: i % 97 * 1.5, tags: ["a", "b", str(i % 10)], active: i % 3 == 0})
+    records.push({id: i, name: "user${i}", score: i % 97 * 1.5, tags: ["a", "b", str(i % 10)], active: i % 3 == 0})
 }
 let text = json_stringify(records)
 let back = json_parse(text)

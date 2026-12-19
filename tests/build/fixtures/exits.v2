@@ -9,7 +9,7 @@ func f(n) {
             let b = a * 2
             out.push(b)
         } finally {
-            out.push(f"f${a}")
+            out.push("f${a}")
         }
     }
     while true {
@@ -25,7 +25,7 @@ print(f(5))
 func g(x) {
     try {
         let y = x + 1
-        throw error("E", f"bad ${y}")
+        throw error("E", "bad ${y}")
     } catch e {
         let z = e.message
         return z

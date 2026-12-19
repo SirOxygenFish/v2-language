@@ -41,7 +41,7 @@ func hoisted(n) {
         }
         return down(m - 1)
     }
-    return f"${first} ${laps}"
+    return "${first} ${laps}"
 }
 print(hoisted(3))
 
@@ -52,7 +52,7 @@ func gather(first, ...more) {
     for m in more {
         sum += m
     }
-    return f"${first} ${count()} ${sum}"
+    return "${first} ${count()} ${sum}"
 }
 print(gather(1), gather(1, 2, 3))
 func apply(x, f = v => v * 2) {
@@ -72,7 +72,7 @@ func before() {
         a += "!"
     }
     let late = "inner"
-    return f"${a} ${f()} ${late}"
+    return "${a} ${f()} ${late}"
 }
 print(before())
 
@@ -145,7 +145,7 @@ print(made[0](1), made[2](1))
 func risky(n) {
     let check = v => {
         if v > n {
-            throw error("ValueError", f"${v} > ${n}")
+            throw error("ValueError", "${v} > ${n}")
         }
         return v
     }

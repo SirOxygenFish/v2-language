@@ -3,7 +3,7 @@ func err(f) {
     try {
         return str(f())
     } catch e {
-        return f"${e.type}: ${e.message}"
+        return "${e.type}: ${e.message}"
     }
 }
 func kind(f) {
@@ -13,21 +13,21 @@ func kind(f) {
         return e.type
     }
 }
-let base = f"${getenv("TEMP", getenv("TMPDIR", "/tmp"))}/v2_sweep_io_tmp"
-make_dir(f"${base}/a/b")
-make_dir(f"${base}/a/b")
-print(exists(base), exists(f"${base}/nope"))
-let p = f"${base}/f.txt"
+let base = "${getenv("TEMP", getenv("TMPDIR", "/tmp"))}/v2_sweep_io_tmp"
+make_dir("${base}/a/b")
+make_dir("${base}/a/b")
+print(exists(base), exists("${base}/nope"))
+let p = "${base}/f.txt"
 write_file(p, "héllo\n")
 write_file(p, "more", append: true)
 print(read_file(p), len(read_file(p, binary: true)), type(read_file(p, binary: true)))
-write_file(f"${base}/b.bin", b"\x00\xff")
-print(read_file(f"${base}/b.bin", binary: true))
-write_file(f"${base}/new.txt", "x", append: true)
+write_file("${base}/b.bin", b"\x00\xff")
+print(read_file("${base}/b.bin", binary: true))
+write_file("${base}/new.txt", "x", append: true)
 print(list_dir(base))
-print(kind(() => read_file(f"${base}/b.bin")), kind(() => read_file(f"${base}/nope")), kind(() => remove_file(base)), kind(() => list_dir(p)), kind(() => write_file(p, 1)))
+print(kind(() => read_file("${base}/b.bin")), kind(() => read_file("${base}/nope")), kind(() => remove_file(base)), kind(() => list_dir(p)), kind(() => write_file(p, 1)))
 for name in ["f.txt", "b.bin", "new.txt"] {
-    remove_file(f"${base}/${name}")
+    remove_file("${base}/${name}")
 }
 print(list_dir(base), kind(() => remove_file(p)))
 print(json_stringify({a: [1, 2.0, null, "x", true], b: {}}), json_stringify([]), json_stringify("a\"b"), json_stringify(1.5))

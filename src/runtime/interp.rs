@@ -303,7 +303,7 @@ fn habit(o: &Value, n: &str) -> Option<String> {
         "startsWith" | "startswith" if matches!(o, Value::Str(_)) => "did you mean 'starts_with'?",
         "endsWith" | "endswith" if matches!(o, Value::Str(_)) => "did you mean 'ends_with'?",
         "splitlines" if matches!(o, Value::Str(_)) => "did you mean 'lines'?",
-        "format" if matches!(o, Value::Str(_)) => "V2 formats with f-strings: f\"${x}\"",
+        "format" if matches!(o, Value::Str(_)) => "V2 strings fill in ${…}: \"${x}\"",
         "join" if matches!(o, Value::Str(_)) => "V2 joins a list with xs.join(sep)",
         "slice" | "substring" | "substr" | "subList" if seq => "V2 slices with x[a:b], as in xs[0:3]",
         "items" | "entries" if matches!(o, Value::Dict(_)) => "V2 loops over a dict with for key, value in d { ... }",

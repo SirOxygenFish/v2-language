@@ -2,7 +2,7 @@
 // DOCS 17.6: a server in a block serves while V2 waits on its Promise, and its handlers call V2.
 // The client here is JavaScript's own fetch, on the same event loop.
 func greet(name) {
-    return f"hello, ${name}"
+    return "hello, ${name}"
 }
 
 @js web {

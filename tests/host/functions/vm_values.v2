@@ -1,11 +1,11 @@
 // Compiled functions (INTERNALS 5.12) make values as the walker does: list and dict literals,
-// f-strings, members, indexing, slices, `?.`, method calls, and calls with named, default and
+// ${…} in strings, members, indexing, slices, `?.`, method calls, and calls with named, default and
 // spread arguments, errors and hints included.
 
 func values(n) {
     let xs = [n, n + 1, [n * 2]]
     let d = {a: n, b: "x", [str(n)]: xs, a: n + 100}
-    let s = f"n=${n} xs=${xs} d=${d} f=${1.5:.2f} i=${n:.1f}"
+    let s = "n=${n} xs=${xs} d=${d} f=${1.5:.2f} i=${n:.1f}"
     return [xs[0], xs[2][0], xs[1:], xs[:1], xs[-1:], d.a, d["b"], d[str(n)], s, len(xs), xs.get(5, "none")]
 }
 print(values(3))
@@ -29,7 +29,7 @@ func errors(k) {
         return {[1]: 2}
     }
     if k == 3 {
-        return f"${xs:.2f}"
+        return "${xs:.2f}"
     }
     if k == 4 {
         return xs.nope()

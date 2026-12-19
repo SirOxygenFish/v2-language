@@ -104,8 +104,8 @@ Bracket stack: `Paren`, `Bracket`, `Dict`, `Body`, `Interp`. A `{` is a Body bra
 A line break is one `Newline` unless: (1) the top is `Paren`, `Bracket`, `Dict` or `Interp`; (2) the previous token is `,` `=>` `=` `+=` `-=` `*=` `/=` `%=` `+` `-` `*` `/` `%` `**` `==` `!=` `<` `>` `<=` `>=` `&&` `||` `??` `?` `:` `!` `.` `?.` `..` `...` `in` `not` `as` `from`; (3) the next code line starts with `.` (not `..`) or `?.`. `Newline`s before `elif`, `else`, `catch`, `finally` are skipped. A body `{` must be on its header's line.
 ### 3.4 Numbers
 DOCS 3.1. Above 2^63: `integer literal does not fit in 64 bits`; 2^63 only under unary minus. Floats: `str::parse::<f64>`; ±inf is an error.
-### 3.5 Strings, bytes, f-strings
-DOCS 3.5. Triple-quoted escapes decode after dedent. `${` lexes recursively on a fresh stack; the only format is `:.Nf` (N ≤ 99).
+### 3.5 Strings and bytes
+DOCS 3.5. Triple-quoted escapes decode after dedent. In a `"…"` or `"""…"""` string (not `'…'`, `r`, `b`), `${` lexes recursively on a fresh stack; a string with one is an `FStr` token, else a `Str`. The only format is `:.Nf` (N ≤ 99). An `f` prefix: `strings fill in ${...} by themselves now: drop the f`.
 ### 3.6 The `@` sigil
 `@TAG` after `from` or `@import` is a selector (`AtTag`); elsewhere a `BlockHead`. Tags aren't checked here: unknown ones raise `EngineUnknown` when reached.
 ### 3.7 Block heads and raw bodies

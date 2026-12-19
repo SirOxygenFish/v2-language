@@ -13,7 +13,7 @@ print(f(16))
 }
 @import { hello } from shown
 print(type(hello), hello == hello)
-print(f"${hello()}")
+print("${hello()}")
 @py passed {
     def inc(x):
         return x + 1

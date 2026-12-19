@@ -27,7 +27,7 @@ show(() => sum([9223372036854775807, 1]))
 print(abs(-3), abs(3), abs(-2.5), abs(0), abs(-0.0))
 show(() => abs(-9223372036854775807 - 1))
 show(() => abs("1"))
-// round: as f"${x:.Nf}" prints it, ties to even; digits 0 gives an int.
+// round: as "${x:.Nf}" prints it, ties to even; digits 0 gives an int.
 print(round(2.5), round(3.5), round(-2.5), round(0.5), round(2.675, 2), round(1.005, 2))
 print(round(7), round(7, 3), round(2.0), type(round(2.0)), round(1.25, 1), type(round(1.25, 1)))
 print(round(-0.4), round(123.456, 1), round(1e20, 1), round(0.1, 400))

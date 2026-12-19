@@ -30,4 +30,4 @@ let before = cpu()
 sleep(0.5)
 let used = cpu() - before
 print(ok())
-print(used < 0.2 ? "idle" : f"busy: ${used} s of CPU in 0.5 s")
+print(used < 0.2 ? "idle" : "busy: ${used} s of CPU in 0.5 s")

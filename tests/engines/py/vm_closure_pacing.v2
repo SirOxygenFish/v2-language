@@ -32,10 +32,10 @@ func framed() {
     }
     return len(data)
 }
-say(f"${framed()}")
+say("${framed()}")
 let g = remembered(Big("cycle"))
 g = null
 for step in 0..10 {
     let x = range(40000)
-    say(f"step ${step}")
+    say("step ${step}")
 }

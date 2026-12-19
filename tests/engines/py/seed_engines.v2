@@ -9,7 +9,7 @@ func check(name, actual, expected) {
         passed = passed + 1
     } else {
         failed = failed + 1
-        print(f"FAIL: ${name} — got ${actual}, expected ${expected}")
+        print("FAIL: ${name} — got ${actual}, expected ${expected}")
     }
 }
 
@@ -106,4 +106,4 @@ try {
 check("missing export type", import_err.type, "ImportError")
 check("missing export message", import_err.message, "'nonexistent' is not exported by '@py' (did the block @export it?)")
 
-print(f"engines: ${passed} passed, ${failed} failed")
+print("engines: ${passed} passed, ${failed} failed")

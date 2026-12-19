@@ -5,7 +5,7 @@ func twice(x) {
     return x * 2
 }
 func greet(name, greeting = "Hello") {
-    return f"${greeting}, ${name}"
+    return "${greeting}, ${name}"
 }
 print(@js(twice, greet) { [twice(21), greet("Ada"), greet("Ada", "Hi"), typeof twice, twice.name] })
 // JavaScript sorts with a V2 comparator, calling it once per comparison.

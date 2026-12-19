@@ -61,7 +61,7 @@ const char *v2_habit(V o, const char *n, Buf *own) {
     if (str && IS("startsWith", "startswith")) return "did you mean 'starts_with'?";
     if (str && IS("endsWith", "endswith")) return "did you mean 'ends_with'?";
     if (str && IS("splitlines")) return "did you mean 'lines'?";
-    if (str && IS("format")) return "V2 formats with f-strings: f\"${x}\"";
+    if (str && IS("format")) return "V2 strings fill in ${…}: \"${x}\"";
     if (str && IS("join")) return "V2 joins a list with xs.join(sep)";
     if (seq && IS("slice", "substring", "substr", "subList")) return "V2 slices with x[a:b], as in xs[0:3]";
     if (dict && IS("items", "entries")) return "V2 loops over a dict with for key, value in d { ... }";
