@@ -118,7 +118,7 @@ print(keeps())
 func over(a, op) {
     try {
         return op(a)
-    } catch (e) {
+    } catch e {
         return e.message
     }
 }
@@ -141,7 +141,7 @@ func set_nothing() {
 for f in [set_limit, set_print, set_nothing] {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type, "|", e.message)
     }
 }
@@ -150,7 +150,7 @@ for f in [set_limit, set_print, set_nothing] {
 func misspelled() {
     try {
         return alpha_valu
-    } catch (e) {
+    } catch e {
         print(e.message)
     }
     let alpha_value = 1

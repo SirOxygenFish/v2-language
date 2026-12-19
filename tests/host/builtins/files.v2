@@ -11,7 +11,7 @@ print(raw.hex())
 func show(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message.replace(home, "~"))
         if e.hint {
             print("  hint: " + e.hint)
@@ -20,7 +20,7 @@ func show(f) {
 }
 show(() => read_file(path))
 // The OS's own text follows the path; it differs between systems.
-try { read_file(home + "/missing_v2_file.txt") } catch (e) { print(e.type, e.message.replace(home, "~").split("': ")[0]) }
+try { read_file(home + "/missing_v2_file.txt") } catch e { print(e.type, e.message.replace(home, "~").split("': ")[0]) }
 show(() => write_file(path, 5))
 show(() => read_file(path, binary: "yes"))
 // One leading byte-order mark is dropped from text (Windows tools write one); binary keeps it.
@@ -35,7 +35,7 @@ show(() => read_file(path))
 write_file(path, b"\x00\x00\xfe\xff\x00\x00\x00h")
 show(() => read_file(path))
 show(() => read_file(home))
-try { read_file(home + "\new.txt") } catch (e) { print(e.type, e.message.replace(home, "~").split("': ")[0]) }
+try { read_file(home + "\new.txt") } catch e { print(e.type, e.message.replace(home, "~").split("': ")[0]) }
 // Invisible characters show inside containers.
 print(["\u{feff}name", "a\u{200b}b"])
 // UTF-8 whose last character is cut (a log another program is still writing) says so, with no
@@ -45,7 +45,7 @@ print(["\u{feff}name", "a\u{200b}b"])
 // cut (cp1251's Пёс, cp932's ﾃｽﾄ) keeps the code page's advice (round 23).
 for data in [b"started in \xc5\x81\xc3\xb3d\xc5\xba\nuser \xc5", b"\xe2\x82\xac\xe2\x82\xac and \xe2\x82", b"\xf0\x9f\x98\x80 \xf0\x9f\x98\x81 then \xf0\x9f\x98", b"\xef\xbb\xbfplain \xc5", b"caf\xe9", b"caf\xe9 au lait", b"\xc5", b"\xcf\xb8\xf1", b"\xc3\xbd\xc4"] {
     write_file(path, data)
-    try { read_file(path) } catch (e) { print(e.message.replace(home, "~")) }
+    try { read_file(path) } catch e { print(e.message.replace(home, "~")) }
 }
 write_file(path, b"user \xc5\x81\xc3\xb3d\xc5")
 show(() => read_file(path))

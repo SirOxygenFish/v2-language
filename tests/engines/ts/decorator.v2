@@ -7,7 +7,7 @@ try {
         @dec class D {}
         1
     }
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.message)
 }
 // One in the middle of a line, on a method: the same.
@@ -17,6 +17,6 @@ try {
         class B { @d m() {} }
         1
     }
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.message)
 }

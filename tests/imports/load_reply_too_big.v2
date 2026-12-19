@@ -18,7 +18,7 @@ try {
             return "works"
         @export { A, B, f }
     }
-} catch (e) {
+} catch e {
     print(e.type)
 }
 @import { callf } from user
@@ -42,7 +42,7 @@ try {
         function g() { return "works" }
         @export { A, B, g }
     }
-} catch (e) {
+} catch e {
     print(e.type)
 }
 @import { callg } from juser

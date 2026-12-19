@@ -11,7 +11,7 @@ print(json_parse("[1, 2] "), json_parse("  \"s\"  "), json_parse("-0"))
 func show(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
         if e.hint != null {
             print("  hint: " + e.hint)

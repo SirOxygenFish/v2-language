@@ -8,7 +8,7 @@ let p = malloc(8)
 func show(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
     }
 }

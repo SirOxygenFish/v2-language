@@ -15,13 +15,13 @@ func col(e, full, start) { return cols || e.col != start ? e.col : full }
 @import { boom } from risky
 try {
     boom(1)
-} catch (e) {
+} catch e {
     show(e, 9, 9)
 }
 // At a block's top level, in an unlabeled block: no function name.
 try {
     @py { raise KeyError("k") }
-} catch (e) {
+} catch e {
     show(e, 11, 5)
 }
 // Columns count characters, not UTF-8 bytes.
@@ -33,14 +33,14 @@ try {
 @import { plus } from wide
 try {
     plus(1)
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.line, col(e, 26, 9))
 }
 // An error inside a library: no frame maps into a block, so it points at the V2 call.
 @import { mean } from py.statistics
 try {
     mean([])
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.line, e.trace[0].ends_with(", in py)"), e.trace[-1])
 }
 // A chained cause keeps its own frames.
@@ -55,7 +55,7 @@ try {
 @import { outer } from chain
 try {
     outer()
-} catch (e) {
+} catch e {
     print(e.message, "|", e.cause.foreign_type, e.cause.line, e.cause.trace)
 }
 // A syntax error in a block points at its line.
@@ -64,7 +64,7 @@ try {
         x = 1
         y = (2
     }
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.line)
 }
 // A SyntaxError from the compiler counts columns in characters too.
@@ -72,7 +72,7 @@ try {
     @py {
         print("été à côté"); break
     }
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.line, e.col)
 }
 // A V2 error first raised by Python keeps V2's frames after Python's.
@@ -87,19 +87,19 @@ func go() {
 }
 try {
     go()
-} catch (e) {
+} catch e {
     print(e.type, e.line, e.trace)
 }
 // A module's top level keeps Python's name for it, `<module>`.
 try {
     @import { x } from py.raise_at_import
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.trace[0].starts_with("<module> ("), e.trace[0].ends_with("raise_at_import.py:2, in py)"))
 }
 // A column from the worker past the line is no column, not a crash.
 try {
     @py { raise SyntaxError("fake", (__file__, 101, 4294967295, "x")) }
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.line, e.col)
 }
 // Two engines' one-line blocks sharing a line need js, so that case is in
@@ -115,6 +115,6 @@ try {
         def f():
             pass
     }
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.line, col(e, 11, 9))
 }

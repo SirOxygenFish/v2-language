@@ -18,7 +18,7 @@ print(pick([1, 2, 3], 1))
 @py { print("from python") }
 try {
     print(pick([1, 2, 3], 5))
-} catch (e) {
+} catch e {
     print("never caught", e)
 }
 print("never reached")

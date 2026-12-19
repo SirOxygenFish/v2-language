@@ -15,11 +15,11 @@ snprintf(buf, 6, "%lld", 12345)
 print(buf)
 try {
     printf("%s\n", [1])
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
     printf()
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }

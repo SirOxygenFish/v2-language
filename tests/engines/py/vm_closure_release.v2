@@ -72,7 +72,7 @@ func fails() {
 }
 try {
     fails()
-} catch (e) {
+} catch e {
     say(e.message)
 }
 

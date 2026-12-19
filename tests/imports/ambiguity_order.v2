@@ -4,7 +4,7 @@
 func show(f) {
     try {
         print(f())
-    } catch (e) {
+    } catch e {
         print(e.type, "|", e.message)
     }
 }
@@ -70,7 +70,7 @@ try {
         raise RuntimeError("no")
         @export { y }
     }
-} catch (e) {
+} catch e {
 }
 show(() => {
     @import { y } from broken

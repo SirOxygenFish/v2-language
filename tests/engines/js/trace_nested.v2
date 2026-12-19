@@ -12,7 +12,7 @@ func mid() {
 }
 try {
     outer(mid)
-} catch (e) {
+} catch e {
     for f in e.trace {
         print(f)
     }

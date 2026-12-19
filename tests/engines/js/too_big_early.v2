@@ -28,7 +28,7 @@ func show(f) {
     try {
         f()
         print("sent")
-    } catch (e) {
+    } catch e {
         print(e.type, "|", e.message)
     }
 }
@@ -39,7 +39,7 @@ show(shared)
 show(keys)
 try {
     floats()
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message.starts_with("value too large to send to V2"))
 }
 print(calls(x => 1, bytes))

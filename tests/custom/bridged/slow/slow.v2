@@ -6,6 +6,6 @@
 @import { f } from lib
 try {
     f()
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }

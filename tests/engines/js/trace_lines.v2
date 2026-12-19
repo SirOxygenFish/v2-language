@@ -16,13 +16,13 @@ func show(e) {
 @import { boom } from risky
 try {
     boom(1)
-} catch (e) {
+} catch e {
     show(e)
 }
 // A ts block's top level, unlabeled: the lang is ts.
 try {
     @ts { throw new TypeError("ts top"); }
-} catch (e) {
+} catch e {
     show(e)
 }
 // Columns count characters: the emoji is two UTF-16 units.
@@ -33,7 +33,7 @@ try {
 @import { f } from wide
 try {
     f()
-} catch (e) {
+} catch e {
     print(e.line, e.col)
 }
 // Error.cause becomes e.cause, with its own frames.
@@ -50,7 +50,7 @@ try {
 @import { outer } from chain
 try {
     outer()
-} catch (e) {
+} catch e {
     print(e.message, "|", e.cause.foreign_type, e.cause.line, e.cause.trace)
 }
 // A syntax error's column is V8's caret, in multi-line and one-line blocks.
@@ -59,13 +59,13 @@ try {
         let x = 1;
         let y = (x +* 2);
     }
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.line, e.col)
 }
 let n = 1
 try {
     let v = n + (@js { let q = (1 +* 2); })
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.line, e.col)
 }
 // V8 counts a raw U+2028 or U+2029 as a line break, even in a string; lines stay .v2 lines.
@@ -79,6 +79,6 @@ try {
 @import { boom as sep_boom } from sep
 try {
     sep_boom()
-} catch (e) {
+} catch e {
     print(e.message, e.line, e.col, e.trace[0])
 }

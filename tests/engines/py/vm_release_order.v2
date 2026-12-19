@@ -67,7 +67,7 @@ func negated() {
 }
 try {
     negated()
-} catch (e) {
+} catch e {
     print(e.type)
 }
 print(take())
@@ -82,7 +82,7 @@ func middle() {
 }
 try {
     middle()
-} catch (e) {
+} catch e {
     print(e.type)
 }
 print(take())
@@ -111,7 +111,7 @@ func gathered(k) {
 for k in 0..4 {
     try {
         gathered(k)
-    } catch (e) {
+    } catch e {
         print(e.type, e.line)
     }
     print(take())
@@ -138,7 +138,7 @@ func early(k) {
 for k in 0..4 {
     try {
         early(k)
-    } catch (e) {
+    } catch e {
         print(e.type, e.line)
     }
     print(take())
@@ -167,7 +167,7 @@ func tried(k) {
         if k == 1 {
             return make("ret")
         }
-    } catch (e) {
+    } catch e {
         let c = make("catch")
         if k == 0 {
             throw error("Y", "y")
@@ -180,7 +180,7 @@ func tried(k) {
 for k in 0..3 {
     try {
         tried(k)
-    } catch (e) {
+    } catch e {
         print(e.type)
     }
     print(take())
@@ -205,7 +205,7 @@ func unnamed(k) {
 for k in 0..3 {
     try {
         unnamed(k)
-    } catch (e) {
+    } catch e {
         print(e.type)
     }
     print(take())

@@ -23,7 +23,7 @@ func dive(n, f) {
 @import { py_dive } from rec
 try {
     print(dive(32, late))
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 print(late())

@@ -3,11 +3,11 @@
 // (INTERNALS 11.3, 14.4); a thrown string stays the string.
 try {
     @js { throw { code: 42, why: "object" } }
-} catch (e) {
+} catch e {
     print(e.type, e.foreign_type, e.message)
 }
 try {
     @js { throw "plain" }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }

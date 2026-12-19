@@ -37,7 +37,7 @@ try {
         @import { VERSION } from b
         pass
     }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 // ...else at the first call.
@@ -60,7 +60,7 @@ print(get())
 func show(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type, "|", e.message)
     }
 }

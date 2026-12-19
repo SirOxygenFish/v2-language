@@ -28,7 +28,7 @@
 @import { useObject, useMethod } from jsmod
 try {
     print(useObject(1))
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 print(useMethod(1))

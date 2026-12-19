@@ -26,7 +26,7 @@ func outer(n) {
 print(outer(0))
 try {
     outer(5)
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line, e.trace)
 }
 
@@ -49,7 +49,7 @@ func wrong() {
 }
 try {
     wrong()
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line)
 }
 func not_a_function() {
@@ -58,7 +58,7 @@ func not_a_function() {
 }
 try {
     not_a_function()
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line)
 }
 
@@ -74,7 +74,7 @@ func a(n) {
 }
 try {
     a(1)
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line, e.trace)
 }
 let not_fn = 7
@@ -88,7 +88,7 @@ func d2() {
 }
 try {
     d2()
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line)
 }
 
@@ -117,12 +117,12 @@ func past(x) {
 }
 try {
     past(9223372036854775807)
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line)
 }
 try {
     past("a")
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line)
 }
 

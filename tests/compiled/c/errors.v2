@@ -8,7 +8,7 @@ try {
         }
         @export { twice }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.line, e.message.starts_with("block 'bad' failed to compile: "))
     let d = e.data.diagnostics[0]
     print(d.line, d.severity, d.file, type(e.data.output))
@@ -20,7 +20,7 @@ for i in 0..2 {
             int f(void) { return nope; }
             @export { f }
         }
-    } catch (e) {
+    } catch e {
         print(e.type, e.message.starts_with("block 'again' failed"))
     }
 }
@@ -29,7 +29,7 @@ try {
         union u { int a; }; int f(union u x) { return 0; }
         @export { f }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.line, e.message)
 }
 try {
@@ -37,7 +37,7 @@ try {
         int f(void) { return 0; }
         @export { g }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.line, e.message)
 }
 try {
@@ -45,7 +45,7 @@ try {
         int helper(void) { return 1; }
         printf("%d", helper());
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
@@ -54,7 +54,7 @@ try {
         double f(double x) { return x; }
         @export { f }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.line, e.message)
 }
 // The review of 2.3: a linker's lines are kept verbatim, with no position (15.7).
@@ -64,7 +64,7 @@ try {
         int f(int x) { return missing_fn(x); }
         @export { f }
     }
-} catch (e) {
+} catch e {
     let named = e.data.diagnostics.filter(d => "missing_fn" in d.message)
     print(e.type, len(named) > 0, named[0].file, named[0].line)
 }
@@ -74,6 +74,6 @@ try {
         int f(void) { const char* s = "żółć"; return undefined_u; }
         @export { f }
     }
-} catch (e) {
+} catch e {
     print(e.line, e.col)
 }

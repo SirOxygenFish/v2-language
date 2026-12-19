@@ -4,7 +4,7 @@
 func show(f) {
     try {
         print(f())
-    } catch (e) {
+    } catch e {
         print(e.type, "|", e.foreign_type, "|", e.message)
     }
 }
@@ -40,7 +40,7 @@ try {
     for x in odd {
         print("got", x)
     }
-} catch (e) {
+} catch e {
     print(e.type, e.foreign_type, e.message)
 }
 print(@js { "still running" })

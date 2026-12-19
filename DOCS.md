@@ -233,7 +233,7 @@ v2 main.v2      # V2 finds the v2.toml in the script's folder or a parent folder
 | `f(**opts)`, `f(...opts)` with a dict     | named arguments come by name; for a dict of them, call it in a block: `@py(f, opts) { f(**opts) }` (`...xs` spreads a list only) |
 | `{**a, **b}`, `{...a, ...b}`              | `let c = a.copy()`, then `for k, v in b { c[k] = v }` |
 | `for k, v in d.items():`                  | `for k, v in d`, for a dict or a handle with `items()` such as a pandas Series (V2 never unpacks pairs: over a list, two variables are the index and the item) |
-| `try: … except E as e:`, `catch (e) { }`  | `try { ... } catch (e) { ... }`                 |
+| `try: … except E as e:`, `catch (e) { }`  | `try { ... } catch e { ... }`                   |
 | `raise ValueError("bad")`, `throw new Error("bad")` | `throw error("ValueError", "bad")`, or `throw "bad"` |
 | `print(x, end="")`, `process.stdout.write(x)` | `print(x, end: "")`                         |
 | `print(x, file=sys.stderr)`, `console.error(x)` | `print(x, stderr: true)`                  |
@@ -597,10 +597,10 @@ for key, value in {a: 1, b: 2} { print(key, value) }
 for ch in "héllo" { print(ch) }            // characters
 ```
 
-Parentheses around `if` and `while` conditions are optional: `if (x > 0) { }` is fine too; a
-`for` head takes none. Braces are always required, and the opening `{` goes on the same line as
-`if`, `while`, `for`, `func`, `try` and so on. `elif`, `else`, `catch` and `finally` may start a
-new line. `break` and `continue` work in `while` and `for`. `a..b` is only allowed in a `for`
+A statement's head may be wrapped in parentheses and never needs them: `if (x > 0) { }`,
+`while (x > 0) { }`, `for (i, name in names) { }` and `catch (e) { }` are fine too. Braces are
+always required, and the opening `{` goes on the same line as `if`, `while`, `for`, `func`, `try`
+and so on. `elif`, `else`, `catch` and `finally` may start a new line. `break` and `continue` work in `while` and `for`. `a..b` is only allowed in a `for`
 head; elsewhere use `range(a, b)`, which returns a list. A `for` loop walks over a snapshot of the
 list or dict taken when the loop starts, so changing it inside the loop doesn't affect which items
 the loop visits. Iterating a handle iterates the foreign object (see
@@ -663,7 +663,7 @@ func parse_port(text) {
 
 try {
     parse_port("99999")
-} catch (e) {
+} catch e {
     print(e.type, "-", e.message)            // ValueError - port out of range: 99999
     print(f"at ${e.file}:${e.line}")
 } finally {
@@ -673,7 +673,7 @@ try {
 
 - `error(type, message, data = null)` makes an error value; `throw` raises it. `throw "text"` is
   shorthand for `throw error("Error", "text")`.
-- `catch (e)` binds the error; `catch { }` without a name is allowed. Rethrow with `throw e`.
+- `catch e` binds the error; `catch { }` without a name is allowed. Rethrow with `throw e`.
 - Every error carries its location and a stack, so you always know **where** it happened.
 
 | Field          | Meaning                                                           |
@@ -1846,7 +1846,7 @@ A foreign exception becomes a normal V2 error you can catch:
 
 try {
     ratio(1, 0)
-} catch (e) {
+} catch e {
     print(e.type)          // ForeignError
     print(e.foreign_type)  // ZeroDivisionError
     print(e.message)       // division by zero
@@ -2085,7 +2085,7 @@ double(ns)
 print(ns)                                                 // [2, 4, 6]
 try {
     ratio(1, 0)
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.message)                      // error DivisionByZero
 }
 ```
@@ -2867,12 +2867,13 @@ assign      = target ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expr
 target      = NAME | expr "." NAME | expr "[" expr "]"     (never through "?.")
 if          = "if" expr body { "elif" expr body } [ "else" body ]
 while       = "while" expr body
-for         = "for" NAME [ "," NAME ] "in" expr [ ".." expr ] body
+for         = "for" ( for_head | "(" for_head ")" ) body
+for_head    = NAME [ "," NAME ] "in" expr [ ".." expr ]
 func        = "func" NAME "(" params ")" body
 params      = [ param { "," param } [ "," ] ]      param = NAME [ "=" expr ] | "..." NAME
 return      = "return" [ expr ]
 throw       = "throw" expr
-try         = "try" body [ "catch" [ "(" NAME ")" ] body ] [ "finally" body ]
+try         = "try" body [ "catch" [ NAME | "(" NAME ")" ] body ] [ "finally" body ]
 import      = "import" STRING "as" NAME
 engine_import = "@import" ( "{" items "}" "from" selector | selector "as" NAME )
               (the "as" form takes a package selector and is not allowed inside blocks)

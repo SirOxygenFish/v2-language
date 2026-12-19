@@ -2,7 +2,7 @@
 // Where a null came from, by what gave it: getenv, .get(), a block, a builtin that has no value
 // (INTERNALS 5.3).
 func try_it(f) {
-    try { f() } catch (e) { print(e.message); print("  hint:", e.hint) }
+    try { f() } catch e { print(e.message); print("  hint:", e.hint) }
 }
 try_it(() => getenv("NO_SUCH_V2_VAR_X") + "/notes.txt")
 let cfg = {port: 80}

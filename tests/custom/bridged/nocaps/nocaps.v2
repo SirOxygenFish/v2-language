@@ -7,12 +7,12 @@
 print(echo(1))
 try {
     echo(x: 1)
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
     @import { pkgfn } from fake.pkg
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 func hi() {
@@ -23,6 +23,6 @@ try {
         @import { hi } from v2
         {}
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }

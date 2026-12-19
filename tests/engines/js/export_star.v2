@@ -16,7 +16,7 @@ print(double(2), viaVar(), base("a/b.txt"), listed())
 func show(name, f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(name, "|", e.message)
     }
 }

@@ -22,7 +22,7 @@ for name in ["by_union", "hidden", "main", "nope"] {
         } else {
             @import { nope } from fast
         }
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
     }
 }

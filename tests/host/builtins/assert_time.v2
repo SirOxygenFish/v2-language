@@ -2,7 +2,7 @@
 func show(f) {
     try {
         print(f())
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
     }
 }
@@ -14,7 +14,7 @@ show(() => assert(true, 5))
 // An AssertionError is raised at the call, like any error.
 try {
     assert(1 > 2, "math broke")
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line, e.col)
 }
 let t0 = time()

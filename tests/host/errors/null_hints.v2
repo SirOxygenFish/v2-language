@@ -4,7 +4,7 @@ func doppelt(x) {
     let d = x * 2
 }
 func try_it(f) {
-    try { f() } catch (e) { print(e.type, "|", e.message); print("  hint:", e.hint) }
+    try { f() } catch e { print(e.type, "|", e.message); print("  hint:", e.hint) }
 }
 try_it(() => doppelt(4) + 1)
 let xs = [3, 1, 2]

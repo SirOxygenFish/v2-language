@@ -34,7 +34,7 @@ print(legacy(1), plain(1), length("hello"), shout("hey"))
 // An #ifdef pair where one side takes std::string refuses null, whichever side is compiled.
 try {
     length(null)
-} catch (e) {
+} catch e {
     print(e.type)
 }
 @cpp star {

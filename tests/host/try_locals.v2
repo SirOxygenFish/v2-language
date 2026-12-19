@@ -7,7 +7,7 @@ func g() {
     let local = 7
     try {
         f()
-    } catch (e) {
+    } catch e {
     }
     return local
 }
@@ -24,7 +24,7 @@ for i in 0..2 {
 }
 let h = () => {
     let kept = "kept"
-    try { f() } catch (e) { }
+    try { f() } catch e { }
     return kept
 }
 print(h())
@@ -34,11 +34,11 @@ func scoped() {
     try {
         let inner = 1
         f()
-    } catch (e) {
+    } catch e {
     }
     try {
         return inner
-    } catch (e) {
+    } catch e {
         return e.type
     }
 }
@@ -68,7 +68,7 @@ func many() {
     for i in 0..1000 {
         try {
             f()
-        } catch (e) {
+        } catch e {
             count += 1
         }
     }

@@ -1,7 +1,7 @@
 // int() and float() of the text a student types, with what the text needs to be (DOCS 3.11,
 // INTERNALS 5.10).
 func try_it(f) {
-    try { f() } catch (e) { print(e.type, "|", e.message); print("  hint:", e.hint) }
+    try { f() } catch e { print(e.type, "|", e.message); print("  hint:", e.hint) }
 }
 for t in ["13.5", "13.5 kg", "13 Jahre", "dreizehn", " 7 ", "", "0x1F"] {
     try_it(() => int(t))
@@ -45,7 +45,7 @@ print(float("1\u{2019}234.5".replace("’", "")), float("1\u{66c}234\u{66b}5".re
 // thousands (bn-BD, the Indian grouping, mr-IN), taken out in the block (locale_numbers.v2 runs
 // them); a decimal comma, or a comma after the point, stays.
 func hint_of(f) {
-    try { f() } catch (e) { print(e.hint) }
+    try { f() } catch e { print(e.hint) }
 }
 for t in ["\u{61c}-\u{661}\u{66c}\u{662}\u{663}\u{664}\u{66b}\u{665}", "\u{200e}\u{2212}\u{6f1}\u{66c}\u{6f2}\u{6f3}\u{6f4}\u{66b}\u{6f5}", "\u{200e}-\u{200e}\u{6f1}\u{66c}\u{6f2}\u{6f3}\u{6f4}\u{66b}\u{6f5}", "\u{200f}-\u{661}\u{66c}\u{662}\u{663}\u{664}\u{66b}\u{665}"] {
     hint_of(() => float(t))

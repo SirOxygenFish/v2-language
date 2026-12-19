@@ -10,7 +10,7 @@ for i in 0..2 {
             throw new RangeError("nope");
             @export { f }
         }
-    } catch (e) {
+    } catch e {
         errs.push(e)
     }
 }
@@ -28,7 +28,7 @@ for name in ["plain", "quoted"] {
                 @export { "my-func", "other-func" }
             }
         }
-    } catch (e) {
+    } catch e {
         print(e.type, "|", e.message)
     }
 }

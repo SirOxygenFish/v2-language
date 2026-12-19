@@ -154,7 +154,7 @@ class Gen:
             caught = r.random() < 0.8
             if caught:
                 e = self.name("e")
-                out += [f"{pad}}} catch ({e}) {{", f"{pad}    print({e}.type, {e}.message, {e}.line)"] + self.block(ints, indent + 1, budget - 2, in_loop, in_func)
+                out += [f"{pad}}} catch {e} {{", f"{pad}    print({e}.type, {e}.message, {e}.line)"] + self.block(ints, indent + 1, budget - 2, in_loop, in_func)
             if r.random() < 0.4 or not caught:
                 out += [f"{pad}}} finally {{", f'{pad}    print("finally")']
             return out + [f"{pad}}}"]
@@ -228,7 +228,7 @@ class Gen:
             lines = self.stmt(ints, 0, 3, False, False)
             # Most top-level statements are caught, so one error doesn't end the program early.
             if self.chance(0.7) and not lines[0].startswith("let "):
-                lines = ["try {"] + ["    " + l for l in lines] + ["} catch (e) {", "    print(e.type, e.message, e.line)", "}"]
+                lines = ["try {"] + ["    " + l for l in lines] + ["} catch e {", "    print(e.type, e.message, e.line)", "}"]
             out += lines
             if self.py:
                 out.append("print(take())")
@@ -237,7 +237,7 @@ class Gen:
         for _ in range(self.r.randint(2, 6)):
             call = self.call(ints, 0)
             if self.chance(0.85):
-                out += ["try {", f"    print({call})", "} catch (e) {", "    print(e.type, e.message, e.line, len(e.trace))", "}"]
+                out += ["try {", f"    print({call})", "} catch e {", "    print(e.type, e.message, e.line, len(e.trace))", "}"]
             else:
                 out += [f"print({call})"]
             if self.py:

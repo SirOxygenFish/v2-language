@@ -11,12 +11,12 @@
 print(join(1, 2))
 try {
     join(1, sep: "-")
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 @import { basename } from js.path
 try {
     basename("a/b.txt", ext: ".txt")
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }

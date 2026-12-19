@@ -5,7 +5,7 @@ func early() {
 }
 try {
     early()
-} catch (e) {
+} catch e {
     print(e.type)
 }
 extern "c" {
@@ -35,7 +35,7 @@ func local() {
 print(local())
 try {
     print(atoll("1"))
-} catch (e) {
+} catch e {
     print(e.type)
 }
 

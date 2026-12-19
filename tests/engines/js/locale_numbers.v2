@@ -10,14 +10,14 @@ if "’" in x {
 }
 try {
     float(x)
-} catch (e) {
+} catch e {
     print("float(x.replace(\"" + mark + "\", \"\"))" in e.hint)
 }
 print(float(x.replace(mark, "")))
 x = @js { (1234.5).toLocaleString("ar-EG") }
 try {
     float(x)
-} catch (e) {
+} catch e {
     print(e.hint)
 }
 print(@py(x) { float(x.replace("٬", "").replace("٫", ".")) })
@@ -25,7 +25,7 @@ print(@py(x) { float(x.replace("٬", "").replace("٫", ".")) })
 // U+061C; fa-IR U+200E and the minus sign U+2212), and the ASCII commas between thousands that
 // bn-BD and mr-IN write with their digits, the Indian grouping too: each hint's block reads them.
 func hint_of(f) {
-    try { f() } catch (e) { print(e.hint) }
+    try { f() } catch e { print(e.hint) }
 }
 x = @js { (-1234.5).toLocaleString("ar-EG") }
 hint_of(() => float(x))
@@ -51,7 +51,7 @@ print(@py(x) { int(x.replace(",", "")) })
 // opt-in digits), and so does a point int() can't tell from one between thousands (1234 in
 // de-DE-u-nu-deva, lo-LA-u-nu-laoo, km-KH-u-nu-khmr); a point that can't be one reads as float.
 func follow(f) {
-    try { print(f()) } catch (e) { print(e.foreign_type, e.message) }
+    try { print(f()) } catch e { print(e.foreign_type, e.message) }
 }
 for c in [["de-DE-u-nu-deva", 0.123], ["fr-u-nu-beng", 0.123], ["lo-LA-u-nu-laoo", 0.123], ["km-KH-u-nu-khmr", 0.123], ["es-u-nu-deva", 1234.567], ["pt-PT-u-nu-beng", 1234.567]] {
     x = @js(c) { c[1].toLocaleString(c[0]) }

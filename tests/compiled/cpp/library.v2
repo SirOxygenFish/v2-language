@@ -46,12 +46,12 @@ print(greet("Ada"), greet("Zoë"))
 print(with_nul(2))
 try {
     with_nul(4)
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
     checked("")
-} catch (e) {
+} catch e {
     print(e.type, e.message, "invalid_argument" in e.foreign_type)
 }
 print(checked("x"), is_null(null), is_null("a"))

@@ -4,7 +4,7 @@ func down(n) {
 }
 try {
     down(0)
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
 }
 func deep(n) {
@@ -17,6 +17,6 @@ func nested(n) {
 let v = nested(1500)
 try {
     print(v == nested(1500))
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
 }

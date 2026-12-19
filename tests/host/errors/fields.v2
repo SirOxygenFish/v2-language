@@ -8,7 +8,7 @@ func parse_port(port) {
 
 try {
     parse_port(99999)
-} catch (e) {
+} catch e {
     print(e.type, "-", e.message)
     print(f"at ${e.file}:${e.line}:${e.col}")
     print(e.trace)
@@ -19,25 +19,25 @@ try {
 let made = error("KeyError", "k", {extra: 1})
 print(made.type, made.message, made.file, made.line, made.col, made.trace, made.data)
 print(made)
-try { throw "text" } catch (err) { print(err.type, err.message, err.line, err.col) }
-try { throw 5 } catch (err) { print(err.type + ": " + err.message) }
-try { print(made.frob) } catch (err) { print(err.message) }
-try { print(made.mesage) } catch (err) { print(err.message) }
-try { made.type = "x" } catch (err) { print(err.message) }
+try { throw "text" } catch err { print(err.type, err.message, err.line, err.col) }
+try { throw 5 } catch err { print(err.type + ": " + err.message) }
+try { print(made.frob) } catch err { print(err.message) }
+try { print(made.mesage) } catch err { print(err.message) }
+try { made.type = "x" } catch err { print(err.message) }
 // A rethrow keeps the first location and trace.
 func inner() {
     throw error("Error", "deep")
 }
 try {
-    try { inner() } catch (x) { throw x }
-} catch (y) {
+    try { inner() } catch x { throw x }
+} catch y {
     print(y.line, y.trace)
 }
 // The same error value is caught each time it is thrown.
 let caught = null
-try { [].pop() } catch (x) { caught = x }
+try { [].pop() } catch x { caught = x }
 let again = null
-try { throw caught } catch (x) { again = x }
+try { throw caught } catch x { again = x }
 print(caught == again, again.line)
 // finally replaces the outcome only when it doesn't complete normally.
 func f() {
@@ -51,24 +51,24 @@ print(f())
 func g() {
     try {
         throw "kept"
-    } catch (e) {
+    } catch e {
         throw error("Error", "from catch: " + e.message)
     } finally {
         print("cleanup")
     }
 }
-try { g() } catch (e) { print(e.message) }
+try { g() } catch e { print(e.message) }
 try {
     try { throw "a" } finally { print("inner finally") }
-} catch (e) {
+} catch e {
     print("outer caught", e.message)
 }
 // Runtime errors carry where they happened.
 try {
     let d = {}
     print(d.missing)
-} catch (e) {
+} catch e {
     print(e.type, e.line, e.col)
 }
 // What an uncaught error prints after `hint:`, a caught one has in e.hint.
-try { read_file("%NO_SUCH_V2_VAR%/x.txt") } catch (e) { print(e.hint) }
+try { read_file("%NO_SUCH_V2_VAR%/x.txt") } catch e { print(e.hint) }

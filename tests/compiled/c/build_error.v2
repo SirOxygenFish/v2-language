@@ -8,6 +8,6 @@ try {
         }
         @export { f }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message.starts_with("block 'bad' failed to compile: "), e.line, e.data.diagnostics[0].line)
 }

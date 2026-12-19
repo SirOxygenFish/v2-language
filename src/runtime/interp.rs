@@ -293,7 +293,7 @@ fn habit(o: &Value, n: &str) -> Option<String> {
         "count" if matches!(o, Value::List(_)) => "V2 counts with len(xs.filter(y => y == x))",
         "clear" if matches!(o, Value::List(_) | Value::Dict(_)) => "V2 starts over with a new one: xs = [] (or d = {})",
         "ljust" | "rjust" | "center" | "padEnd" | "padStart" if matches!(o, Value::Str(_)) => "V2 pads with \" \" * n, as in s + \" \" * (10 - len(s))",
-        "isdigit" | "isnumeric" | "isdecimal" if matches!(o, Value::Str(_)) => "V2 checks for a number by converting it: try { int(s) } catch (e) { ... }",
+        "isdigit" | "isnumeric" | "isdecimal" if matches!(o, Value::Str(_)) => "V2 checks for a number by converting it: try { int(s) } catch e { ... }",
         "count" if matches!(o, Value::Str(_)) => "V2 counts a piece of text with len(s.split(piece)) - 1",
         "chars" | "toCharArray" if matches!(o, Value::Str(_)) => "V2 loops over a string's characters with for ch in s",
         "charAt" if matches!(o, Value::Str(_)) => "V2 reads a character with s[i]",

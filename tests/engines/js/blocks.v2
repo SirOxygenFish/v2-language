@@ -4,7 +4,7 @@
 func show(f) {
     try {
         print(f())
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
     }
 }
@@ -69,7 +69,7 @@ for i in 0..2 {
             console.log("js action runs", i);
             throw new RangeError("fail " + i);
         }
-    } catch (e) {
+    } catch e {
         print(e.type, e.foreign_type, e.message)
     }
 }

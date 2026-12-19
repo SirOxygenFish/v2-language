@@ -6,7 +6,7 @@ try {
         const a: unknown = 5
         <number>a
     })
-} catch (e) {
+} catch e {
     print(e.foreign_type, "|", e.message, "|", e.hint)
 }
 print(@ts {
@@ -16,6 +16,6 @@ print(@ts {
 // Another ReferenceError gets no such hint.
 try {
     @ts { missing_name + 1 }
-} catch (e) {
+} catch e {
     print(e.foreign_type, "|", e.hint)
 }

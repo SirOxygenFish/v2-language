@@ -15,6 +15,6 @@ try {
         time.sleep(0.3)
         os._exit(2)
     }
-} catch (e) {
+} catch e {
     print(e.type)
 }

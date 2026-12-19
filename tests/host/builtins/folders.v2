@@ -4,7 +4,7 @@ let home = getenv("HOME") ?? getenv("USERPROFILE")
 func show(f) {
     try {
         print(f())
-    } catch (e) {
+    } catch e {
         // The OS's own text follows the path; it differs between systems.
         print(e.type + ": " + e.message.replace(home, "~").split("': ")[0])
     }

@@ -3,7 +3,7 @@ func down(n) {
     if n == 3000 {
         try {
             return down(n + 1)
-        } catch (e) {
+        } catch e {
             return f"caught at ${n}: ${e.type}"
         }
     }
@@ -11,6 +11,6 @@ func down(n) {
 }
 try {
     print(down(0))
-} catch (e) {
+} catch e {
     print("outer catch ran")
 }

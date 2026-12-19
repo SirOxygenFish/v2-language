@@ -733,7 +733,7 @@ fn cross_language_mistakes_say_what_to_do() {
         assert!(stderr.contains(needle), "{name}: stderr {stderr:?} lacks {needle:?}");
     }
     // A caught error has no hint in its message.
-    let src = "let n = 10\ntry {\n    @py { n }\n} catch (e) {\n    print(e.message)\n}\n";
+    let src = "let n = 10\ntry {\n    @py { n }\n} catch e {\n    print(e.message)\n}\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("caught.v2", src)], &["caught.v2"]);
     assert_eq!((code, stdout.as_str()), (Some(0), "name 'n' is not defined\n"), "{stderr}");
 }
@@ -1212,7 +1212,7 @@ fn a_long_import_chain_is_a_recursion_error_not_a_crash() {
     // startup parse and `v2 check` walk the chain without recursing on the host stack.
     let mut files: Vec<(String, String)> = (0..12_000).map(|i| (format!("m{i}.v2"), format!("import \"./m{}.v2\" as n\n", i + 1))).collect();
     files.push(("m12000.v2".into(), "let done = 1\n".into()));
-    files.push(("main.v2".into(), "try { import \"./m0.v2\" as m } catch (e) { print(e.type, e.message) }\n".into()));
+    files.push(("main.v2".into(), "try { import \"./m0.v2\" as m } catch e { print(e.type, e.message) }\n".into()));
     let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     let (code, stdout, stderr) = run_in_project(&refs, ".", &["main.v2"]);
     assert_eq!((code, stdout.as_str()), (Some(0), "RecursionError maximum call depth (10000) exceeded\n"), "{stderr}");
@@ -1222,7 +1222,7 @@ fn a_long_import_chain_is_a_recursion_error_not_a_crash() {
 
 #[test]
 fn import_messages_show_paths_per_2_1() {
-    let main = "func show(f) { try { f() } catch (e) { print(e.message) } }\n\
+    let main = "func show(f) { try { f() } catch e { print(e.message) } }\n\
                 show(() => { import \"./lib/../lib/nope.v2\" as a })\n\
                 show(() => { import \"./dir\" as b })\n";
     let (code, stdout, stderr) = run_in_project(&[("main.v2", main), ("lib/x.v2", ""), ("dir/keep.v2", "")], ".", &["main.v2"]);
@@ -1232,7 +1232,7 @@ fn import_messages_show_paths_per_2_1() {
     // A folder: one of its .v2 files is what to write (6.4).
     assert_eq!(lines[1], "cannot import './dir': it is a folder, and import loads a .v2 file, as in import \"./dir/keep.v2\" as keep");
     // A missing file outside the cwd shows its absolute path.
-    let (_, stdout, _) = run_in_project(&[("app/main.v2", "try { import \"../../gone.v2\" as g } catch (e) { print(e.message) }\n")], "app", &["main.v2"]);
+    let (_, stdout, _) = run_in_project(&[("app/main.v2", "try { import \"../../gone.v2\" as g } catch e { print(e.message) }\n")], "app", &["main.v2"]);
     let shown = stdout.trim_end().rsplit("(looked for ").next().unwrap().trim_end_matches(')');
     assert!(std::path::Path::new(shown).is_absolute() && !shown.contains(".."), "{stdout}");
 }
@@ -1269,7 +1269,7 @@ fn a_file_name_in_another_unicode_form_says_so() {
 fn a_missing_module_names_the_file_it_probably_meant() {
     // INTERNALS 6.4 (round 20): a .v2 file of the import's folder within 5.9's did-you-mean
     // distance (accents and case too), as the path written with its name.
-    let main = "func show(f) { try { f() } catch (e) { print(e.message) } }\n\
+    let main = "func show(f) { try { f() } catch e { print(e.message) } }\n\
                 show(() => { import \"./lib/utl.v2\" as a })\n\
                 show(() => { import \"./lib/buyut.v2\" as b })\n\
                 import \"./lib/Util.v2\" as u\n\
@@ -1291,7 +1291,7 @@ fn a_missing_module_names_the_file_it_probably_meant() {
     assert!(stderr.contains("ImportError: cannot find module './lib/utl.v2' (looked for lib/utl.v2) — did you mean './lib/Util.v2'?\n"), "{stderr}");
     // A separator at the path's end (round 20, fourth pass): the file, not './lib/Util/.v2' or
     // './lib/utl.v2/Util.v2'.
-    let slash = "func show(f) { try { f() } catch (e) { print(e.message) } }\n\
+    let slash = "func show(f) { try { f() } catch e { print(e.message) } }\n\
                  show(() => { import \"./lib/Util/\" as a })\n\
                  show(() => { import \"./lib/utl.v2/\" as b })\n\
                  show(() => { import \"./lib/Util.v2/\" as c })\n";
@@ -1318,7 +1318,7 @@ fn a_folder_in_another_unicode_form_says_so() {
     let (data, data_nfd) = ("\u{f6}rdner", "o\u{308}rdner");
     let note = |n: &str| format!("there is a '{n}' whose name looks the same but is written in decomposed Unicode (letters plus combining accents, as macOS writes names): rename it");
     let main = format!(
-        "func show(f) {{ try {{ f()\n print(\"ok\") }} catch (e) {{ print(e.message, \"|\", e.hint) }} }}\n\
+        "func show(f) {{ try {{ f()\n print(\"ok\") }} catch e {{ print(e.message, \"|\", e.hint) }} }}\n\
          show(() => {{ import \"./{folder}/u.v2\" as u }})\n\
          show(() => {{ import \"./{file}\" as b }})\n\
          show(() => read_file(\"{data}/a.txt\"))\n\
@@ -1340,7 +1340,7 @@ fn a_folder_in_another_unicode_form_says_so() {
         )
     );
     // With a separator at its end (fourth pass): the same import, not './büyüt/.v2'.
-    let slash = format!("func show(f) {{ try {{ f() }} catch (e) {{ print(e.message, \"|\", e.hint) }} }}\nshow(() => {{ import \"./{file}/\" as b }})\n");
+    let slash = format!("func show(f) {{ try {{ f() }} catch e {{ print(e.message, \"|\", e.hint) }} }}\nshow(() => {{ import \"./{file}/\" as b }})\n");
     std::fs::write(home.0.join("slash.v2"), slash).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["slash.v2"], &[]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -1395,20 +1395,20 @@ print(exec([v2, "child.v2"], input: "").stdout.trim())
 func show(f) {
     try {
         print(f())
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message.split("': ")[0])
     }
 }
 show(() => exec([]))
 show(() => exec("git  status --short"))
 // A program's path stays one item, even with a space in it.
-try { exec(v2) } catch (e) { print(e.message.ends_with("as in exec([" + json_stringify(v2) + "]): exec runs a program, without a shell")) }
+try { exec(v2) } catch e { print(e.message.ends_with("as in exec([" + json_stringify(v2) + "]): exec runs a program, without a shell")) }
 show(() => exec([v2, 1]))
 show(() => exec([v2], input: 5))
-try { exec(["v2_no_such_program_here"]) } catch (e) { print(e.type + ": " + e.message) }
+try { exec(["v2_no_such_program_here"]) } catch e { print(e.type + ": " + e.message) }
 show(() => exec(["./no_such_dir/prog"]))
 // A name with a separator is started as a path, so the reason is the OS's (7.5).
-try { exec(["./no_such_dir/prog"]) } catch (e) { print(e.message.ends_with("not found on PATH"), len(e.message) > 45) }
+try { exec(["./no_such_dir/prog"]) } catch e { print(e.message.ends_with("not found on PATH"), len(e.message) > 45) }
 "#;
     let (code, stdout, stderr, _home) = run_with_files(&[("child.v2", child), ("main.v2", main)], &["main.v2", BIN]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -1498,7 +1498,7 @@ fn list_dir_refuses_names_that_are_not_utf8_and_exists_follows_symlinks() {
     std::fs::write(d.join("data.txt"), "").unwrap();
     std::os::unix::fs::symlink("data.txt", d.join("link")).unwrap();
     std::os::unix::fs::symlink("missing", d.join("dangling")).unwrap();
-    let main = "try { list_dir(\"names\") } catch (e) { print(e.type + \": \" + e.message) }\nprint(exists(\"names/link\"), exists(\"names/dangling\"), exists(\"names/data.txt\"))\n";
+    let main = "try { list_dir(\"names\") } catch e { print(e.type + \": \" + e.message) }\nprint(exists(\"names/link\"), exists(\"names/dangling\"), exists(\"names/data.txt\"))\n";
     std::fs::write(home.0.join("main.v2"), main).unwrap();
     let mut cmd = v2_command(&home.0);
     cmd.arg("main.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -1528,7 +1528,7 @@ fn print_to_stderr_flushes_stdout_first() {
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).unwrap();
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(text, "a\nb\nc\nd-e!\n");
-    std::fs::write(home.0.join("closed.v2"), "try {\n    print(\"x\", stderr: true)\n} catch (e) {\n    print(e.type, e.message.split(\":\")[0], e.line)\n}\n").unwrap();
+    std::fs::write(home.0.join("closed.v2"), "try {\n    print(\"x\", stderr: true)\n} catch e {\n    print(e.type, e.message.split(\":\")[0], e.line)\n}\n").unwrap();
     let (code, stdout) = run_with_a_closed_stream(&home.0, &["closed.v2"], false);
     assert_eq!((code, stdout.as_str()), (Some(141), ""));
     let Some(stderr) = failing_stdout(&home.0) else { return };
@@ -1916,7 +1916,7 @@ fn a_go_block_read_after_the_go_library_is_built_says_so() {
     if !needs("go", "a_go_block_read_after_the_go_library_is_built_says_so") {
         return;
     }
-    let src = "@go first {\n    func one() int64 { return 1 }\n    @export { one }\n}\n@import { one } from first\nprint(one())\nwrite_file(\"later.v2\", \"@go second {\\n    func two() int64 { return 2 }\\n    @export { two }\\n}\\n@import { two } from second\\n\")\ntry {\n    import \"./later.v2\" as later\n    print(later.two())\n} catch (e) {\n    print(e.type, e.message)\n}\n";
+    let src = "@go first {\n    func one() int64 { return 1 }\n    @export { one }\n}\n@import { one } from first\nprint(one())\nwrite_file(\"later.v2\", \"@go second {\\n    func two() int64 { return 2 }\\n    @export { two }\\n}\\n@import { two } from second\\n\")\ntry {\n    import \"./later.v2\" as later\n    print(later.two())\n} catch e {\n    print(e.type, e.message)\n}\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("late.v2", src)], &["late.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(stdout, "1\nBuildError block 'second' was read after this program's Go library was built, and Go loads once per process: import its file before the first Go block runs\n");
@@ -1975,10 +1975,10 @@ fn a_js_crash_after_startup_names_node_options() {
     if !needs("js", "a_js_crash_after_startup_names_node_options") {
         return;
     }
-    let during = "print(@js { 1 })\ntry {\n    @js { process.kill(process.pid, \"SIGKILL\") }\n} catch (e) {\n    print(e.type, e.message)\n}\n";
+    let during = "print(@js { 1 })\ntry {\n    @js { process.kill(process.pid, \"SIGKILL\") }\n} catch e {\n    print(e.type, e.message)\n}\n";
     // The worker's event loop waits while it is idle: the run kills it.
     let kill = "[\"kill\", \"-9\", str(pid)]";
-    let idle = format!("let pid = @js {{ process.pid }}\nlet r = exec({kill})\nsleep(1)\ntry {{\n    @js {{ 2 }}\n}} catch (e) {{\n    print(e.type, e.message)\n}}\n");
+    let idle = format!("let pid = @js {{ process.pid }}\nlet r = exec({kill})\nsleep(1)\ntry {{\n    @js {{ 2 }}\n}} catch e {{\n    print(e.type, e.message)\n}}\n");
     let fix = "; NODE_OPTIONS is set (--max-old-space-size=4096), which it reads as it starts: unset it or fix it\n";
     let files = [("during.v2", during), ("idle.v2", idle.as_str())];
     let env = [("NODE_OPTIONS", "--max-old-space-size=4096")];
@@ -2328,7 +2328,7 @@ func boom() {
 @import { wait_on_timer, with_cause } from J
 try {
     wait_on_timer()
-} catch (e) {
+} catch e {
     print(\"caught\", e.type)
 }
 print(with_cause())
@@ -2410,7 +2410,7 @@ fn to_v2_of_pandas_and_numpy_dates_names_a_block_that_converts_them() {
     let src = r#"func show(f) {
     try {
         print(f())
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
     }
 }
@@ -2470,7 +2470,7 @@ fn to_v2_of_pandas_indexed_by_dates_names_a_block_that_converts_them() {
     let src = r#"func show(f) {
     try {
         print(f())
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
     }
 }
@@ -2515,7 +2515,7 @@ fn a_program_that_catches_a_failing_stdout_ends_well() {
     // catches it has handled that output: exit 0, nothing said at the end.
     let home = TempHome::new();
     let Some(stdout) = failing_stdout(&home.0) else { return };
-    let src = "try {\n    while true {\n        print(\"x\")\n    }\n} catch (e) {\n    print(\"caught\", e.type, stderr: true)\n}\n";
+    let src = "try {\n    while true {\n        print(\"x\")\n    }\n} catch e {\n    print(\"caught\", e.type, stderr: true)\n}\n";
     std::fs::write(home.0.join("caught.v2"), src).unwrap();
     let child = v2_command(&home.0)
         .arg("caught.v2")
@@ -2598,7 +2598,7 @@ fn a_blocks_failed_output_goes_with_its_io_error() {
         return;
     }
     let block = "@py P {\n    def blk():\n        for i in range(1000):\n            print(\"p\" * 99)\n    @export { blk }\n}\n@import { blk } from P\n";
-    for (end, want_code) in [("try {\n    blk()\n} catch (e) {\n    print(\"caught\", e.type, stderr: true)\n}\n", 0), ("blk()\n", 1)] {
+    for (end, want_code) in [("try {\n    blk()\n} catch e {\n    print(\"caught\", e.type, stderr: true)\n}\n", 0), ("blk()\n", 1)] {
         let home = TempHome::new();
         let Some(stdout) = failing_stdout(&home.0) else { return };
         std::fs::write(home.0.join("lines.v2"), format!("{block}{end}")).unwrap();
@@ -2717,7 +2717,7 @@ func flood() {
 try {
     flood()
     print(\"not reached: nothing failed\", stderr: true)
-} catch (e) {
+} catch e {
     print(\"caught\", e.type, e.message.index_of(\"cannot write to stdout\") >= 0, stderr: true)
 }
 print(@py { 1 + 1 }, stderr: true)
@@ -2753,7 +2753,7 @@ func first() {
 }
 try {
     first()
-} catch (e) {
+} catch e {
     print(\"A\", e.type, stderr: true)
 }
 print(\"B\", @py { 40 + 2 }, stderr: true)
@@ -2774,7 +2774,7 @@ try {
         print(\"C\", quiet(), stderr: true)
     })
     print(\"not reached\", stderr: true)
-} catch (e) {
+} catch e {
     print(\"D\", e.type, stderr: true)
 }
 ";
@@ -3863,7 +3863,7 @@ fn an_interrupt_exits_130_without_running_finally() {
     let home = TempHome::new();
     std::fs::write(
         home.0.join("busy.v2"),
-        "let n = 0\ntry {\n    while true { n += 1 }\n} catch (e) {\n    print(\"catch ran\")\n} finally {\n    print(\"finally ran\")\n}\n",
+        "let n = 0\ntry {\n    while true { n += 1 }\n} catch e {\n    print(\"catch ran\")\n} finally {\n    print(\"finally ran\")\n}\n",
     )
     .unwrap();
     let mut cmd = v2_command(&home.0);
@@ -3889,7 +3889,7 @@ fn an_interrupt_as_the_run_ends_still_exits_130() {
     let home = TempHome::new();
     let scripts = [
         // reaches catch and finally (exec_try)
-        ("late_try.v2", "try {\n    let x = input(\"> \")\n    print(x.trim())\n} catch (e) {\n    print(\"catch ran\")\n} finally {\n    print(\"finally ran\")\n}\n"),
+        ("late_try.v2", "try {\n    let x = input(\"> \")\n    print(x.trim())\n} catch e {\n    print(\"catch ran\")\n} finally {\n    print(\"finally ran\")\n}\n"),
         // ends normally (main's check after the interpreter thread returns)
         ("late_end.v2", "let x = input(\"> \")\n"),
         // ends with an uncaught error (no diagnostic)
@@ -4242,7 +4242,7 @@ fn every_interrupt_signal_ends_the_run_by_it_and_ignored_ones_stay_ignored() {
     // (nohup) stays ignored.
     use std::os::unix::process::CommandExt;
     let home = TempHome::new();
-    let src = "try {\n    while true { }\n} catch (e) {\n    print(\"catch ran\")\n} finally {\n    print(\"finally ran\")\n}\n";
+    let src = "try {\n    while true { }\n} catch e {\n    print(\"catch ran\")\n} finally {\n    print(\"finally ran\")\n}\n";
     std::fs::write(home.0.join("busy.v2"), src).unwrap();
     let start = |ignore_hup: bool| {
         let mut cmd = v2_command(&home.0);
@@ -4790,7 +4790,7 @@ fn a_function_with_very_many_trys_counts_right() {
     let home = TempHome::new();
     let mut src = String::from("func f() {\n    let count = 0\n");
     for i in 0..33_000 {
-        src.push_str(&format!("    try {{\n        if count == {i} {{ throw \"t\" }}\n    }} catch (e) {{\n        count += 1\n    }}\n"));
+        src.push_str(&format!("    try {{\n        if count == {i} {{ throw \"t\" }}\n    }} catch e {{\n        count += 1\n    }}\n"));
     }
     src.push_str("    return count\n}\nprint(f())\n");
     std::fs::write(home.0.join("t.v2"), src).unwrap();
@@ -4828,7 +4828,7 @@ fn an_error_report_escapes_the_terminals_control_characters() {
     // clipboard (OSC 52). The report shows control and bidi characters escaped, as it shows a
     // file's name (2.4); its line breaks and tabs stay, and e.message keeps the text.
     let home = TempHome::new();
-    let src = "let bad = \"x\\u{1b}]0;owned\\u{7}\\u{1b}[2J\\u{202e}y\"\ntry {\n    print({\"a\": 1}[bad])\n} catch (e) {\n    print(len(e.message) > len(\"key '' not found\"), \"\\u{1b}\" in e.message)\n}\nprint(int(bad))\n";
+    let src = "let bad = \"x\\u{1b}]0;owned\\u{7}\\u{1b}[2J\\u{202e}y\"\ntry {\n    print({\"a\": 1}[bad])\n} catch e {\n    print(len(e.message) > len(\"key '' not found\"), \"\\u{1b}\" in e.message)\n}\nprint(int(bad))\n";
     std::fs::write(home.0.join("ctl.v2"), src).unwrap();
     let built = v2_command(&home.0).args(["build", "ctl.v2"]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
     assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
@@ -4889,7 +4889,7 @@ fn a_long_missing_key_costs_its_length() {
     // diagonal count (5.9).
     use std::os::unix::process::CommandExt;
     let home = TempHome::new();
-    let src = "func long(c) {\n    let s = c\n    while len(s) < 20000 {\n        s = s + s\n    }\n    return s\n}\nlet table = {[long(\"b\")]: 1, [long(\"a\") + \"x\"]: 2}\ntry {\n    print(table[long(\"a\")])\n} catch (e) {\n    print(e.type, \"did you mean\" in e.message)\n}\n";
+    let src = "func long(c) {\n    let s = c\n    while len(s) < 20000 {\n        s = s + s\n    }\n    return s\n}\nlet table = {[long(\"b\")]: 1, [long(\"a\") + \"x\"]: 2}\ntry {\n    print(table[long(\"a\")])\n} catch e {\n    print(e.type, \"did you mean\" in e.message)\n}\n";
     std::fs::write(home.0.join("miss.v2"), src).unwrap();
     let built = v2_command(&home.0).args(["build", "miss.v2"]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
     assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
@@ -5119,7 +5119,7 @@ fn a_write_past_the_file_size_limit_is_an_ioerror() {
     // the script can catch, instead of killing v2.
     use std::os::unix::process::CommandExt;
     let home = TempHome::new();
-    let src = "try {\n    write_file(\"big.out\", \"x\" * 1048576)\n} catch (e) {\n    print(e.type, \"|\", e.hint)\n}\n";
+    let src = "try {\n    write_file(\"big.out\", \"x\" * 1048576)\n} catch e {\n    print(e.type, \"|\", e.hint)\n}\n";
     std::fs::write(home.0.join("f.v2"), src).unwrap();
     let mut cmd = v2_command(&home.0);
     cmd.arg("f.v2").current_dir(&home.0).stdin(Stdio::null());
@@ -5267,7 +5267,7 @@ fn exec_says_when_path_is_unset_or_python_is_python3() {
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(bin.join("python3"), "#!/bin/sh\necho 3\n").unwrap();
     std::fs::set_permissions(bin.join("python3"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let src = "for argv in [[\"ls\"], [\"python\", \"-V\"]] {\n    try { exec(argv) } catch (e) { print(e.message, \"|\", e.hint) }\n}\n";
+    let src = "for argv in [[\"ls\"], [\"python\", \"-V\"]] {\n    try { exec(argv) } catch e { print(e.message, \"|\", e.hint) }\n}\n";
     std::fs::write(home.0.join("t.v2"), src).unwrap();
     let out = v2_command(&home.0).arg("t.v2").current_dir(&home.0).env_remove("PATH").stdin(Stdio::null()).output().unwrap();
     assert_eq!(
@@ -5324,7 +5324,7 @@ fn exec_of_a_file_not_marked_as_a_program_says_what_works() {
         std::fs::write(home.0.join(f), "#!/bin/sh\necho hi\n").unwrap();
         std::fs::set_permissions(home.0.join(f), std::fs::Permissions::from_mode(0o644)).unwrap();
     }
-    let src = "for argv in [[\"job.sh\"], [\"./job.sh\"], [\"tool\"], [\"./tool\"]] {\n    try { exec(argv) } catch (e) { print(e.hint) }\n}\nprint(exec([\"sh\", \"./job.sh\"]).stdout.trim())\n";
+    let src = "for argv in [[\"job.sh\"], [\"./job.sh\"], [\"tool\"], [\"./tool\"]] {\n    try { exec(argv) } catch e { print(e.hint) }\n}\nprint(exec([\"sh\", \"./job.sh\"]).stdout.trim())\n";
     std::fs::write(home.0.join("t.v2"), src).unwrap();
     let out = v2_command(&home.0).arg("t.v2").current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
@@ -5577,7 +5577,7 @@ fn home_in_hints_fits_the_os() {
     // so too, with no Linux default; elsewhere getenv("USERPROFILE") names HOME (INTERNALS 5.3,
     // 5.10).
     let home = TempHome::new();
-    let src = "func hint(f) {\n    try { f() } catch (e) { print(e.hint) }\n}\n\
+    let src = "func hint(f) {\n    try { f() } catch e { print(e.hint) }\n}\n\
      hint(() => getenv(\"USERPROFILE\") + \"/x.csv\")\nlet u = getenv(\"USERPROFILE\")\nhint(() => u + \"/x.csv\")\n";
     std::fs::write(home.0.join("h.v2"), src).unwrap();
     let mut cmd = v2_command(&home.0);
@@ -5607,7 +5607,7 @@ fn a_read_only_file_says_how_to_make_it_writable() {
         perms.set_readonly(true);
         std::fs::set_permissions(&p, perms).unwrap();
     }
-    let src = "func hint(f) {\n    try {\n        f()\n        print(\"written\")\n    } catch (e) {\n        print(e.message)\n        print(e.hint)\n    }\n}\n\
+    let src = "func hint(f) {\n    try {\n        f()\n        print(\"written\")\n    } catch e {\n        print(e.message)\n        print(e.hint)\n    }\n}\n\
                hint(() => write_file(\"ro.txt\", \"changed\"))\nhint(() => write_file(\"ro.txt\", \"more\", append: true))\n\
                hint(() => write_file(\"sub/my ro.txt\", \"changed\"))\nhint(() => write_file(\"-ro.txt\", \"changed\"))\n\
                remove_file(\"ro.txt\")\nremove_file(\"sub/my ro.txt\")\nprint(exists(\"ro.txt\"), exists(\"sub/my ro.txt\"))\n";
@@ -5679,7 +5679,7 @@ fn exec_with_too_long_a_command_line_says_how_to_pass_it() {
     // long, and Unix's E2BIG names no fix. Windows: 5,000 names past its 32,766 units; Unix:
     // 60,000 of 100 characters past ARG_MAX (2 MiB on Linux, 1 MiB on macOS).
     let (program, count, size) = ("true", 60_000, 100);
-    let src = format!("let names = []\nfor i in 0..{count} {{ names.push(f\"${{i}}\" + \"n\" * {size}) }}\ntry {{\n    exec([\"{program}\"] + names)\n}} catch (e) {{\n    print(e.message)\n    print(e.hint)\n}}\n");
+    let src = format!("let names = []\nfor i in 0..{count} {{ names.push(f\"${{i}}\" + \"n\" * {size}) }}\ntry {{\n    exec([\"{program}\"] + names)\n}} catch e {{\n    print(e.message)\n    print(e.hint)\n}}\n");
     let (code, stdout, stderr, _home) = run_with_files(&[("long.v2", &src)], &["long.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
     let (message, hint) = stdout.split_once('\n').unwrap();
@@ -5695,7 +5695,7 @@ fn a_member_of_a_deprecated_builtin_named_as_a_module_prints_no_warning() {
     if !needs("js", "a_member_of_a_deprecated_builtin_named_as_a_module_prints_no_warning") {
         return;
     }
-    let src = "try {\n    @import { x } from js.punycode.encode\n} catch (e) {\n    print(e.message, \"|\", e.hint)\n}\n";
+    let src = "try {\n    @import { x } from js.punycode.encode\n} catch e {\n    print(e.message, \"|\", e.hint)\n}\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("p.v2", src)], &["p.v2"]);
     assert_eq!((code, stdout.as_str()), (Some(0), "'punycode.encode' is a function in Node's module punycode, not a module | @import { encode } from js.punycode\n"), "{stderr}");
     assert!(!stderr.contains("Warning"), "{stderr}");
@@ -5730,7 +5730,7 @@ fn make_dir_with_a_nul_gives_the_true_reason() {
     let reason = rust.to_string().trim_end_matches('.').to_string();
     let abs = home.0.to_string_lossy().replace('\\', "/");
     let src = format!(
-        "func why(f) {{\n    try {{\n        f()\n        print(\"no error\")\n    }} catch (e) {{\n        print(e.message)\n    }}\n}}\n\
+        "func why(f) {{\n    try {{\n        f()\n        print(\"no error\")\n    }} catch e {{\n        print(e.message)\n    }}\n}}\n\
          why(() => make_dir(\"a\\0b\"))\nwhy(() => make_dir(\"{abs}/a\\0b\"))\nwhy(() => make_dir(\"{abs}/new/a\\0b\"))\nwhy(() => write_file(\"a\\0b\", \"x\"))\n"
     );
     std::fs::write(home.0.join("n.v2"), src).unwrap();
@@ -6015,7 +6015,7 @@ fn an_uncaught_engine_not_found_exits_3() {
     let files = [("v2.toml", "[engines.py]\ncommand = [\"missing/python.exe\"]\n"), ("main.v2", script)];
     let (code, _, stderr, _) = run_with_files(&files, &["main.v2"]);
     assert_eq!(code, Some(3), "{stderr}");
-    let caught = "try {\n    @py {\n        x = 1\n    }\n} catch (e) {\n    print(e.type)\n}\n";
+    let caught = "try {\n    @py {\n        x = 1\n    }\n} catch e {\n    print(e.type)\n}\n";
     let (code, stdout, stderr, _) = run_with_files_env(&[("main.v2", caught)], &["main.v2"], &missing);
     assert_eq!((code, stdout.as_str()), (Some(0), "EngineNotFound\n"), "{stderr}");
 }
@@ -6030,8 +6030,8 @@ fn a_module_written_during_the_run_is_parsed_when_imported() {
                import \"./late.v2\" as late\n\
                print(late.answer)\n\
                write_file(\"broken.v2\", \"let = 1\\n\")\n\
-               try { import \"./broken.v2\" as b } catch (e) { print(e.message) }\n\
-               try { import \"./later.v2\" as l } catch (e) { print(e.type) }\n\
+               try { import \"./broken.v2\" as b } catch e { print(e.message) }\n\
+               try { import \"./later.v2\" as l } catch e { print(e.type) }\n\
                write_file(\"later.v2\", \"let n = 5\\n\")\n\
                import \"./later.v2\" as later\n\
                print(later.n)\n";
@@ -6049,7 +6049,7 @@ fn deep_recursion_then_a_long_chain_is_a_recursion_error() {
         let src = format!(
             "func plain(m) {{ if m == 0 {{ return deep(100) }}; return plain(m - 1) }}\n\
              func deep(n) {{\n    if n == 0 {{ return 0 }}\n    return deep(n - 1){chain}\n}}\n\
-             try {{ print(plain({depth})) }} catch (e) {{ print(e.type + \": \" + e.message) }}\n"
+             try {{ print(plain({depth})) }} catch e {{ print(e.type + \": \" + e.message) }}\n"
         );
         let (code, stdout, stderr) = run_generated("chain.v2", &src);
         assert_eq!(code, Some(0), "depth {depth}: {stderr}");
@@ -6218,7 +6218,7 @@ fn an_inner_import_that_fails_at_load_starts_no_worker() {
         return;
     }
     let mark = "import os\nopen(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'started'), 'a').write('x')\n";
-    let failing = "try {\n    @py {\n        @import { nope } from v2\n        pass\n    }\n} catch (e) {\n    print(e.type, e.message)\n}\n";
+    let failing = "try {\n    @py {\n        @import { nope } from v2\n        pass\n    }\n} catch e {\n    print(e.type, e.message)\n}\n";
     let files = [("site/sitecustomize.py", mark), ("main.v2", failing), ("v2.toml", "")];
     let (code, out, err, home) = run_with_files_env(&files, &["main.v2"], &[("PYTHONPATH", "site")]);
     assert_eq!((code, out.as_str()), (Some(0), "ImportError 'nope' is not a top-level name in main.v2\n"), "{err}");
@@ -6354,7 +6354,7 @@ fn a_waiting_import_that_failed_is_tried_again_at_its_next_use() {
     if !needs("py", "a_waiting_import_that_failed_is_tried_again_at_its_next_use") {
         return;
     }
-    let src = "@import { hi } from py.late_mod\nprint(\"waiting\")\ntry {\n    @py { print(\"not printed\") }\n} catch (e) {\n    print(\"first:\", e.type, e.message)\n}\ntry {\n    print(hi())\n} catch (e) {\n    print(\"second:\", e.type, e.message)\n}\nwrite_file(\"late_mod.py\", \"def hi():\\n    return 'hi'\\n\")\n@py {\n    import importlib\n    importlib.invalidate_caches()\n}\nprint(hi())\n";
+    let src = "@import { hi } from py.late_mod\nprint(\"waiting\")\ntry {\n    @py { print(\"not printed\") }\n} catch e {\n    print(\"first:\", e.type, e.message)\n}\ntry {\n    print(hi())\n} catch e {\n    print(\"second:\", e.type, e.message)\n}\nwrite_file(\"late_mod.py\", \"def hi():\\n    return 'hi'\\n\")\n@py {\n    import importlib\n    importlib.invalidate_caches()\n}\nprint(hi())\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("retry.v2", src), ("v2.toml", "# root\n")], &["retry.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
     let missing = "ImportError No module named 'late_mod'";
@@ -6475,7 +6475,7 @@ print(comp())
 print(typed(2))
 try {
     print(@js { require("./bad.jsx") })
-} catch (e) {
+} catch e {
     print(e.type, "|", e.hint)
 }
 "#;
@@ -6543,7 +6543,7 @@ fn ts_module_keyword_gets_the_hint_of_its_message() {
     let main = r#"func show(f) {
     try {
         print(f())
-    } catch (e) {
+    } catch e {
         print(e.message, "=>", e.hint)
     }
 }
@@ -6875,7 +6875,7 @@ fn a_package_imported_by_its_pip_name_gets_the_module_it_provides() {
     let imports = ["py.pyzzyaml as m", "py.PyZzYAML as m", "py.\"zz-opencv-python\" as m", "py.zz_opencv_python as m", "{ f } from py.\"my-helper\"", "{ f } from py.my_helper",
         "py.zzprotobuf as m", "py.zz_llama_python as m", "py.\"zz-python-multipart\" as m",
         "py.zz_edit_helper as m", "py.zz_other_dist as m", "py.zz_egg as m", "py.zz_data_only as m", "py.zz_edit_bare as m", "{ f } from py.myhelper"];
-    let tries: String = imports.iter().map(|i| format!("try {{\n    @import {i}\n}} catch (e) {{\n    print(e.message, \"|\", e.hint)\n}}\n")).collect();
+    let tries: String = imports.iter().map(|i| format!("try {{\n    @import {i}\n}} catch e {{\n    print(e.message, \"|\", e.hint)\n}}\n")).collect();
     std::fs::write(home.0.join("m.v2"), tries).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["m.v2"], &[]);
     let yaml = "PyZzYAML is installed, and its module is named zzyaml: @import py.zzyaml as zzyaml";
@@ -6929,7 +6929,7 @@ fn startup_timeout_from_v2_toml_reaches_the_worker() {
     let python = block_python();
     let slow = "import sys, time\nif sys.argv[1:] == [\"--version\"]:\n    print(\"Python %d.%d.%d\" % sys.version_info[:3])\n    sys.exit(0)\ntime.sleep(60)\n";
     let toml = format!("[engines.py]\ncommand = ['{python}', 'slow.py']\nstartup_timeout = 1\n");
-    let main = "let t0 = time()\ntry {\n    @py { 1 }\n} catch (e) {\n    print(e.type, time() - t0 < 10)\n    print(e.message)\n}\ntry {\n    @py { 1 }\n} catch (e) {\n    print(e.type, e.message)\n}\n";
+    let main = "let t0 = time()\ntry {\n    @py { 1 }\n} catch e {\n    print(e.type, time() - t0 < 10)\n    print(e.message)\n}\ntry {\n    @py { 1 }\n} catch e {\n    print(e.type, e.message)\n}\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("slow.py", slow), ("v2.toml", &toml), ("main.v2", main)], &["main.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
     let lines: Vec<&str> = stdout.lines().collect();
@@ -7169,7 +7169,7 @@ fn imports_of_pipes_devices_and_broken_links_are_import_errors() {
     std::os::unix::fs::symlink("loop.v2", home.0.join("loop.v2")).unwrap();
     std::os::unix::fs::symlink("gone.v2", home.0.join("dangling.v2")).unwrap();
     let names = ["fifo", "zero", "loop", "dangling", "nope"];
-    let main: String = names.iter().map(|n| format!("try {{ import \"./{n}.v2\" as m }} catch (e) {{ print(e.type + \": \" + e.message + \" | \" + str(e.hint)) }}\n")).collect();
+    let main: String = names.iter().map(|n| format!("try {{ import \"./{n}.v2\" as m }} catch e {{ print(e.type + \": \" + e.message + \" | \" + str(e.hint)) }}\n")).collect();
     std::fs::write(home.0.join("main.v2"), main).unwrap();
     std::fs::write(home.0.join("uncaught.v2"), "import \"./zero.v2\" as z\n").unwrap();
     // A link that leads nowhere or in a loop gets what fixes it, as one on the way does; where a
@@ -7208,7 +7208,7 @@ fn an_import_of_standard_input_from_a_pipe_is_a_pipe() {
     let home = TempHome::new();
     let mut names = vec!["/dev/stdin"];
     names.push("/proc/self/fd/0");
-    let main: String = names.iter().map(|n| format!("try {{ import \"{n}\" as m }} catch (e) {{ print(e.type + \": \" + e.message) }}\n")).collect();
+    let main: String = names.iter().map(|n| format!("try {{ import \"{n}\" as m }} catch e {{ print(e.type + \": \" + e.message) }}\n")).collect();
     std::fs::write(home.0.join("main.v2"), main).unwrap();
     let mut cmd = v2_command(&home.0);
     cmd.arg("main.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -7259,7 +7259,7 @@ fn an_absolute_import_of_a_data_file_hints_read_file_with_that_path() {
     let home = TempHome::new();
     std::fs::write(home.0.join("data.csv"), "a,b\n").unwrap();
     let abs = home.0.join("data.csv").display().to_string().replace('\\', "/");
-    std::fs::write(home.0.join("t.v2"), format!("try {{ import \"{abs}\" as m }} catch (e) {{ print(e.message) }}\n")).unwrap();
+    std::fs::write(home.0.join("t.v2"), format!("try {{ import \"{abs}\" as m }} catch e {{ print(e.message) }}\n")).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["t.v2"], &[]);
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stdout.trim_end().ends_with(&format!("import loads .v2 files; read a data file with read_file(\"{abs}\")")), "{stdout}");
@@ -7304,7 +7304,7 @@ fn bidi_characters_in_file_names_are_shown_escaped() {
     let home = TempHome::new();
     let name = "rapor\u{202e}lmth.v2";
     std::fs::write(home.0.join(name), "import \"./m\u{2066}x.v2\" as m\nlet x = nope // \u{202e} note\n").unwrap();
-    std::fs::write(home.0.join("m\u{2066}x.v2"), "try { throw \"boom\" } catch (e) { print(e.file) }\n").unwrap();
+    std::fs::write(home.0.join("m\u{2066}x.v2"), "try { throw \"boom\" } catch e { print(e.file) }\n").unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &[name], &[]);
     assert_eq!((code, stdout.as_str()), (Some(1), "m\\u{2066}x.v2\n"), "{stderr:?}");
     assert!(stderr.starts_with("rapor\\u{202e}lmth.v2:2:9: NameError: 'nope' is not declared\n    let x = nope // \\u{202e} note\n            ^\n"), "{stderr:?}");
@@ -7325,11 +7325,11 @@ fn read_file_and_exec_stop_past_what_a_str_holds() {
     // a piece (round 23; tests/host/builtins/read_hints.v2 runs them).
     let main = "let v2 = args()[0]\n\
                 for f in [\"fits.txt\", \"big.txt\"] {\n\
-                \x20   try { print(len(read_file(f)), len(read_file(f, binary: true))) } catch (e) { print(e.type + \": \" + e.message); print(e.hint) }\n\
+                \x20   try { print(len(read_file(f)), len(read_file(f, binary: true))) } catch e { print(e.type + \": \" + e.message); print(e.hint) }\n\
                 }\n\
                 print(len(exec([v2, \"fits.v2\"]).stdout))\n\
                 for f in [\"more.v2\", \"more_err.v2\"] {\n\
-                \x20   try { exec([v2, f]) } catch (e) { print(e.type + \": \" + e.message.replace(v2, \"v2\")) }\n\
+                \x20   try { exec([v2, f]) } catch e { print(e.type + \": \" + e.message.replace(v2, \"v2\")) }\n\
                 }\n";
     let fits = "a".repeat(1000);
     let big = "a".repeat(1001);
@@ -7351,7 +7351,7 @@ fn read_file_and_exec_stop_past_what_a_str_holds() {
     #[cfg(unix)]
     {
         let home = TempHome::new();
-        let src = "for f in [() => read_file(\"/dev/zero\"), () => read_file(\"/dev/zero\", binary: true), () => exec([\"yes\"])] {\n    try { f() } catch (e) { print(e.message + \" | \" + str(e.hint)) }\n}\n";
+        let src = "for f in [() => read_file(\"/dev/zero\"), () => read_file(\"/dev/zero\", binary: true), () => exec([\"yes\"])] {\n    try { f() } catch e { print(e.message + \" | \" + str(e.hint)) }\n}\n";
         std::fs::write(home.0.join("endless.v2"), src).unwrap();
         let (code, stdout, stderr) = run_capped(&home.0, &["endless.v2"], &[("V2_TEST_MAX_READ", "100000")]);
         assert_eq!(code, Some(0), "{stderr}");
@@ -7460,10 +7460,10 @@ fn links_on_the_way_that_lead_nowhere_or_in_a_loop_say_so() {
     std::fs::remove_dir(d.join("sub").join("gone")).unwrap();
     dir_link(&d.join("loop1"), &d.join("loop2"));
     dir_link(&d.join("loop2"), &d.join("loop1"));
-    let main = "try { import \"./sub/broken/lib.v2\" as a } catch (e) { print(e.message + \" | \" + e.hint) }\n\
-                try { import \"./loop1/lib.v2\" as b } catch (e) { print(e.message + \" | \" + e.hint) }\n\
-                for p in [\"sub/broken/new.txt\", \"loop1/x.txt\"] {\n    try { write_file(p, \"x\") } catch (e) { print(e.message + \" | \" + e.hint) }\n}\n\
-                try { make_dir(\"sub/broken\") } catch (e) { print(e.message + \" | \" + e.hint) }\n";
+    let main = "try { import \"./sub/broken/lib.v2\" as a } catch e { print(e.message + \" | \" + e.hint) }\n\
+                try { import \"./loop1/lib.v2\" as b } catch e { print(e.message + \" | \" + e.hint) }\n\
+                for p in [\"sub/broken/new.txt\", \"loop1/x.txt\"] {\n    try { write_file(p, \"x\") } catch e { print(e.message + \" | \" + e.hint) }\n}\n\
+                try { make_dir(\"sub/broken\") } catch e { print(e.message + \" | \" + e.hint) }\n";
     std::fs::write(d.join("main.v2"), main).unwrap();
     // With MSYSTEM set or not, whatever shell runs the tests: (code, stdout, stderr).
     let run = |args: &[&str], msystem: Option<&str>| {
@@ -7510,8 +7510,8 @@ fn links_on_the_way_that_lead_nowhere_or_in_a_loop_say_so() {
     {
         std::fs::create_dir_all(d.join("rel")).unwrap();
         std::os::unix::fs::symlink("gone", d.join("rel").join("broken")).unwrap();
-        let rel = "try { import \"./rel/broken/lib.v2\" as a } catch (e) { print(e.message + \" | \" + e.hint) }\n\
-                   try { write_file(\"rel/broken/x.txt\", \"x\") } catch (e) { print(e.message + \" | \" + e.hint) }\n";
+        let rel = "try { import \"./rel/broken/lib.v2\" as a } catch e { print(e.message + \" | \" + e.hint) }\n\
+                   try { write_file(\"rel/broken/x.txt\", \"x\") } catch e { print(e.message + \" | \" + e.hint) }\n";
         std::fs::write(d.join("rel.v2"), rel).unwrap();
         let gone = format!("{}/gone", real_path(&d.join("rel")));
         let problem = format!("'rel/broken' is a link to {gone}, which isn't there");
@@ -7543,7 +7543,7 @@ fn remove_file_removes_a_link_not_the_folder_it_points_to() {
     std::fs::remove_dir(d.join("gone")).unwrap();
     #[cfg(unix)]
     let symlink = false;
-    let src = "func show(f) {\n    try { f(); print(\"removed\") } catch (e) { print(e.message + \" | \" + e.hint) }\n}\n\
+    let src = "func show(f) {\n    try { f(); print(\"removed\") } catch e { print(e.message + \" | \" + e.hint) }\n}\n\
                show(() => remove_file(\"live/\"))\nif exists(\"readonly\") {\n    show(() => remove_file(\"live\\\\\"))\n    show(() => remove_file(\"live/.\"))\n    show(() => remove_file(\"readonly\"))\n}\n\
                show(() => remove_file(\"live\"))\nshow(() => remove_file(\"dead\"))\n\
                if exists(\"sym\") { show(() => remove_file(\"sym\")) }\n";
@@ -7756,8 +7756,8 @@ fn custom_bridged_engines_run_through_their_adapter() {
     let toml = "[engines.pyfake]\nkind = \"bridged\"\ncommand = [\"python3\", \"adapters/fake.py\"]\n";
     let src = "@pyfake {\n  @export { add }\n}\n@import { add } from @pyfake\nprint(add(2, 3))\nprint(@pyfake { x })\n\
                define_engine(\"other\", kind: \"bridged\", command: [\"python3\", \"./adapters/fake.py\"])\nprint(@other { y })\n\
-               try { define_engine(\"pyfake\", kind: \"bridged\", command: [\"x\"]) } catch (e) { print(e.message) }\n\
-               func hi() { return 1 }\ntry { @pyfake {\n  @import { hi } from v2\n} } catch (e) { print(e.type) }\n";
+               try { define_engine(\"pyfake\", kind: \"bridged\", command: [\"x\"]) } catch e { print(e.message) }\n\
+               func hi() { return 1 }\ntry { @pyfake {\n  @import { hi } from v2\n} } catch e { print(e.type) }\n";
     let files = [("v2.toml", toml), ("adapters/fake.py", FAKE_ADAPTER), ("t.v2", src)];
     let (code, stdout, stderr, _home) = run_with_files(&files, &["t.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -7783,7 +7783,7 @@ fn custom_bridged_engines_run_through_their_adapter() {
 fn a_run_engine_value_past_what_a_str_holds_is_an_io_error() {
     // 17.3 with 5.10's cap (the review of Phase 3): a block whose value would pass it is stopped,
     // and the error says V2 stopped it, not that the block failed; one that fits is whole.
-    let src = "define_engine(\"sh\", kind: \"run\", command: [\"sh\", \"{file}\"])\nprint(len(@sh { head -c 900 /dev/zero }))\ntry {\n    let v = @sh { head -c 5000 /dev/zero }\n} catch (e) {\n    print(e.type, e.message)\n}\n";
+    let src = "define_engine(\"sh\", kind: \"run\", command: [\"sh\", \"{file}\"])\nprint(len(@sh { head -c 900 /dev/zero }))\ntry {\n    let v = @sh { head -c 5000 /dev/zero }\n} catch e {\n    print(e.type, e.message)\n}\n";
     let (code, stdout, stderr, _home) = run_with_files_env(&[("big.v2", src)], &["big.v2"], &[("V2_TEST_MAX_READ", "1000")]);
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(stdout, "900\nIOError @sh block wrote more than 1 GiB of output: send it to a file in the block, or read it in pieces\n");
@@ -7800,10 +7800,10 @@ fn custom_engine_programs_their_overrides_and_messages() {
     use std::os::unix::fs::PermissionsExt;
     let toml = "[engines.perl]\nkind = \"run\"\ncommand = [\"perl\", \"{file}\"]\n";
     let src = "define_engine(\"mine\", kind: \"run\", command: [\"sh\", \"{file}\"])\n@mine { echo mine ran }\n\
-               try { define_engine(\"perl\", kind: \"run\", command: [\"perl\", \"{file}\"]) } catch (e) { print(e.message) }\n\
-               try { @perl { 1 } } catch (e) { print(e.message) }\n\
+               try { define_engine(\"perl\", kind: \"run\", command: [\"perl\", \"{file}\"]) } catch e { print(e.message) }\n\
+               try { @perl { 1 } } catch e { print(e.message) }\n\
                define_engine(\"q\", kind: \"run\", command: [\"./noexec\", \"{file}\"])\nprint(engine_available(\"q\"))\n\
-               define_engine(\"h\", kind: \"run\", command: [\"$HOME/nope/perl\", \"{file}\"])\ntry { @h { 1 } } catch (e) { print(e.message.ends_with(\"V2 doesn't expand $HOME: write the path out\")) }\n";
+               define_engine(\"h\", kind: \"run\", command: [\"$HOME/nope/perl\", \"{file}\"])\ntry { @h { 1 } } catch e { print(e.message.ends_with(\"V2 doesn't expand $HOME: write the path out\")) }\n";
     let files = [("v2.toml", toml), ("t.v2", src), ("noexec", "#!/bin/sh\necho no\n"), ("bin/fake", "#!/bin/sh\necho fake ran\n")];
     let home = TempHome::new();
     for (path, text) in files {
@@ -7844,7 +7844,7 @@ fn shown_dir(p: &Path) -> String {
 fn extern_lists_the_search_order_when_a_library_is_missing() {
     // R25: the `.v2` file's folder, then the system's search, each candidate of this platform in
     // 16.2's order, with the hint.
-    let script = "try {\n    extern \"v2_no_such_lib\" { int f(void); }\n} catch (e) {\n    print(e.message)\n    print(e.hint)\n}\n";
+    let script = "try {\n    extern \"v2_no_such_lib\" { int f(void); }\n} catch e {\n    print(e.message)\n    print(e.hint)\n}\n";
     let (code, stdout, stderr, home) = run_with_files(&[("proj/main.v2", script)], &["proj/main.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
     let dir = shown_dir(&home.0.join("proj"));
@@ -7870,7 +7870,7 @@ fn extern_keeps_a_broken_library_next_to_the_script_as_the_error() {
     // 16.2 step 1: the first candidate in the script's folder is loaded and the search stops, so a
     // file there that isn't a library is the error, never silently replaced by another.
     let name = "libv2bad.so";
-    let script = "try {\n    extern \"v2bad\" { int f(void); }\n} catch (e) {\n    print(e.message)\n    print(e.hint)\n}\n";
+    let script = "try {\n    extern \"v2bad\" { int f(void); }\n} catch e {\n    print(e.message)\n    print(e.hint)\n}\n";
     let home = TempHome::new();
     std::fs::create_dir_all(home.0.join("proj")).unwrap();
     std::fs::write(home.0.join("proj").join("main.v2"), script).unwrap();
@@ -8403,7 +8403,7 @@ fn the_python_adapter_runs_its_code_from_the_cache() {
     if !needs("py", "the_python_adapter_runs_its_code_from_the_cache") {
         return;
     }
-    let src = "@py w {\n    def boom():\n        raise ValueError('x')\n    @export { boom }\n}\n@import { boom } from w\nprint(@py { 1 + 1 })\ntry {\n    boom()\n} catch (e) {\n    print(e.trace)\n}\n";
+    let src = "@py w {\n    def boom():\n        raise ValueError('x')\n    @export { boom }\n}\n@import { boom } from w\nprint(@py { 1 + 1 })\ntry {\n    boom()\n} catch e {\n    print(e.trace)\n}\n";
     let want = "2\n[\"boom (a.v2:3, in @py w)\", \"a.v2:9\"]\n";
     let (code, stdout, stderr, home) = run_with_files(&[("a.v2", src)], &["a.v2"]);
     assert_eq!((code, stdout.as_str()), (Some(0), want), "{stderr}");
@@ -8652,7 +8652,7 @@ fn a_c_block_with_no_compiler_on_a_cache_miss_is_engine_not_found() {
     let home = TempHome::new();
     let empty = home.0.join("empty-path");
     std::fs::create_dir_all(&empty).unwrap();
-    std::fs::write(home.0.join("caught.v2"), "try {\n    @c k {\n        int one(void) { return 1; }\n        @export { one }\n    }\n} catch (e) {\n    print(e.type)\n}\n").unwrap();
+    std::fs::write(home.0.join("caught.v2"), "try {\n    @c k {\n        int one(void) { return 1; }\n        @export { one }\n    }\n} catch e {\n    print(e.type)\n}\n").unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["caught.v2"], &[("PATH", empty.as_os_str())]);
     assert_eq!((code, stdout.as_str()), (Some(0), "EngineNotFound\n"), "{stderr}");
     std::fs::write(home.0.join("main.v2"), HYPOT3).unwrap();
@@ -8693,7 +8693,7 @@ fn a_compiled_program_past_its_call_timeout_is_stopped_with_its_tree() {
     if !needs("c", "a_compiled_program_past_its_call_timeout_is_stopped_with_its_tree") {
         return;
     }
-    let src = "try {\n    @c {\n        #include <unistd.h>\n        if (fork() == 0) {\n            FILE* f = fopen(\"child.pid\", \"w\");\n            fprintf(f, \"%d\", getpid());\n            fclose(f);\n            sleep(60);\n            return 0;\n        }\n        sleep(60);\n    }\n} catch (e) {\n    print(e.type)\n}\n";
+    let src = "try {\n    @c {\n        #include <unistd.h>\n        if (fork() == 0) {\n            FILE* f = fopen(\"child.pid\", \"w\");\n            fprintf(f, \"%d\", getpid());\n            fclose(f);\n            sleep(60);\n            return 0;\n        }\n        sleep(60);\n    }\n} catch e {\n    print(e.type)\n}\n";
     let start = Instant::now();
     let (code, stdout, stderr, home) = run_with_files(&[("v2.toml", "[engines.c]\ncall_timeout = 2\n"), ("main.v2", src)], &["main.v2"]);
     assert_eq!((code, stdout.as_str()), (Some(0), "EngineTimeout\n"), "{stderr}");
@@ -8838,7 +8838,7 @@ fn a_relative_home_is_read_from_the_current_folder() {
 #[test]
 fn built_programs_keep_the_runs_streams() {
     let full = || std::fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full");
-    let src = "try {\n    for i in 0..20000 { print(\"line\", i) }\n} catch (e) { print(e.message, stderr: true) }\ntry { print(\"x\", stderr: true) } catch (e) { print(e.type, e.message) }\nprint(\"after\", stderr: true)\n";
+    let src = "try {\n    for i in 0..20000 { print(\"line\", i) }\n} catch e { print(e.message, stderr: true) }\ntry { print(\"x\", stderr: true) } catch e { print(e.type, e.message) }\nprint(\"after\", stderr: true)\n";
     let (code, _, err, home) = run_with_files(&[("p.v2", src)], &["build", "p.v2"]);
     assert_eq!(code, Some(0), "{err}");
     let run = |mut cmd: Command, out: std::fs::File, err: std::fs::File| {
@@ -9229,7 +9229,7 @@ fn build_writes_next_to_the_name_given() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_built_program_prints_the_runs_texts() {
-    let src = "print(json_stringify([0.1, 1e21, -0.0]), script_dir() == args()[0])\ntry { exec([\"echo\", \"x\" * 300000]) } catch (e) { print(e.message) }\ntry { read_file(\"nope/x\") } catch (e) { print(e.message) }\n";
+    let src = "print(json_stringify([0.1, 1e21, -0.0]), script_dir() == args()[0])\ntry { exec([\"echo\", \"x\" * 300000]) } catch e { print(e.message) }\ntry { read_file(\"nope/x\") } catch e { print(e.message) }\n";
     let home = TempHome::new();
     let dir = home.0.join("sub");
     std::fs::create_dir_all(&dir).unwrap();
@@ -9379,19 +9379,19 @@ fn built_programs_do_what_the_run_does() {
         // A dict's removed keys filled its index until a lookup of a missing key never ended.
         "let d = {}\nfor i in 0..20 { d[f\"k${i}\"] = i }\nfor i in 0..300 {\n    d[f\"x${i}\"] = i\n    d.remove(f\"x${i}\")\n}\nprint(len(d), \"nope\" in d, d.get(\"k7\"))\n",
         // A NUL in the text of a message ended it.
-        "try { assert(false, \"x\\0y\") } catch (x) { print([x.message]) }\ntry { print({}[\"k\\0z\"]) } catch (x) { print([x.message]) }\nlet d = {\"k\\0a\": 1}\ntry { print(d[\"k\\0b\"]) } catch (x) { print([x.message]) }\ntry { print(int(\"1\\0\")) } catch (x) { print([x.message]) }\ntry { print(float(\"2\\0\")) } catch (x) { print([x.message]) }\n",
+        "try { assert(false, \"x\\0y\") } catch x { print([x.message]) }\ntry { print({}[\"k\\0z\"]) } catch x { print([x.message]) }\nlet d = {\"k\\0a\": 1}\ntry { print(d[\"k\\0b\"]) } catch x { print([x.message]) }\ntry { print(int(\"1\\0\")) } catch x { print([x.message]) }\ntry { print(float(\"2\\0\")) } catch x { print([x.message]) }\n",
         // A float halfway between two shortest forms takes the one away from zero, as Rust does.
         "print(1650000000000000.25, -1.48056793212890625, [2151485498588627.25], str(0.125), f\"${2.5e-7}\")\n",
         // Σ is final after a cased letter, case-ignorable ones skipped, and before none.
         "print(\"ΑΣ'Α\".lower(), \"Α'Σ\".lower(), \"Α\\u{301}Σ\".lower(), \"Α:Σ\".lower(), \"ΑΣ\\u{1D400}\".lower(), \"ΟΔΟΣ ΟΔΟΣ.\".lower())\n",
         // range()'s count is unsigned: 2^64 - 1 items.
-        "try { print(range(-9223372036854775807 - 1, 9223372036854775807)) } catch (e) { print(e.message) }\nlet n = 0\nfor i in range(-1, 9223372036854775807, 9223372036854775807) { n += 1 }\nprint(n)\n",
+        "try { print(range(-9223372036854775807 - 1, 9223372036854775807)) } catch e { print(e.message) }\nlet n = 0\nfor i in range(-1, 9223372036854775807, 9223372036854775807) { n += 1 }\nprint(n)\n",
         // A return abandoned by a finally (its value is kept until another return replaces it).
         "func f() {\n    for i in 0..3 {\n        try { return [i] } finally { continue }\n    }\n    return null\n}\nfunc g() {\n    try {\n        try { return [1, 2, 3] } finally { return [4] }\n    } finally { }\n}\nprint(f(), g())\n",
         // A NUL in a key, an error's type or error()'s one argument ends no message (the review of 8.3).
-        "let d = {\"a\\0b\": 1}\ntry { let v = d[\"a\\0c\"] } catch (e) { print([e.message, e.hint]) }\ntry { print({\"xy\": 1}[\"x\\0y\"]) } catch (e) { print([e.message, e.hint]) }\ntry { error(\"a\\0b\") } catch (e) { print([e.message]) }\nthrow error(\"Bad\\0Type\", \"m\")\n",
+        "let d = {\"a\\0b\": 1}\ntry { let v = d[\"a\\0c\"] } catch e { print([e.message, e.hint]) }\ntry { print({\"xy\": 1}[\"x\\0y\"]) } catch e { print([e.message, e.hint]) }\ntry { error(\"a\\0b\") } catch e { print([e.message]) }\nthrow error(\"Bad\\0Type\", \"m\")\n",
         // str::trim's whitespace includes U+1680 and U+205F; a NUL ends no number's text.
-        "print(int(\"\\u{1680}7\\u{205f}\"), float(\"\\u{205f}2.5\\u{1680}\"))\ntry { print(float(\"inf\\0x\")) } catch (e) { print([e.message]) }\n",
+        "print(int(\"\\u{1680}7\\u{205f}\"), float(\"\\u{205f}2.5\\u{1680}\"))\ntry { print(float(\"inf\\0x\")) } catch e { print([e.message]) }\n",
     ];
     for src in programs {
         let (code, out, err, home) = run_with_files(&[("p.v2", src)], &["build", "p.v2"]);
@@ -9418,7 +9418,7 @@ fn built_programs_do_what_the_run_does() {
     assert_eq!(String::from_utf8_lossy(&built.stdout), "[\"x\u{FFFD}\u{FFFD}y\u{FFFD}z\u{FFFD}\"]\n");
     assert_eq!(built.stdout, ran.stdout);
     let args = vec!["0"; 1600].join(", ");
-    let src = format!("func h(...xs) {{ return len(xs) }}\nfunc f(n) {{\n    if n == 0 {{ return 0 }}\n    if n < 0 {{ return h({args}) }}\n    return f(n - 1) + 1\n}}\nprint(f(9990))\ntry {{ print(f(20000)) }} catch (e) {{ print(e.type, e.message) }}\n");
+    let src = format!("func h(...xs) {{ return len(xs) }}\nfunc f(n) {{\n    if n == 0 {{ return 0 }}\n    if n < 0 {{ return h({args}) }}\n    return f(n - 1) + 1\n}}\nprint(f(9990))\ntry {{ print(f(20000)) }} catch e {{ print(e.type, e.message) }}\n");
     let (code, _, err, home) = run_with_files(&[("deep.v2", &src)], &["build", "deep.v2"]);
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(run_built(&home, "deep", &[]), (Some(0), "9990\nRecursionError maximum call depth (10000) exceeded\n".into(), String::new()));

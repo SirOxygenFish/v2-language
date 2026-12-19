@@ -82,13 +82,13 @@ print(len(doc.text), doc.text[0:6], len(rows[1]), rows[1][0:3], rows[0] == "")
 try {
     let n = "a"
     n += 1
-} catch (err) {
+} catch err {
     print(err.type + ": " + err.message)
 }
 const NAME = "v"
 try {
     NAME += "2"
-} catch (err) {
+} catch err {
     print(err.type + ": " + err.message)
 }
 print(NAME)

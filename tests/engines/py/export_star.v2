@@ -21,7 +21,7 @@ print(double(2), cached(1), type(Box()))
 func show(name, f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(name, "|", e.message)
     }
 }

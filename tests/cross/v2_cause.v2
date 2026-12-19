@@ -29,7 +29,7 @@ func bad() {
 for w in [pwrap, jwrap] {
     try {
         w()
-    } catch (e) {
+    } catch e {
         print(e.type, e.foreign_type, e.message)
         print(e.cause.type, e.cause.message, e.cause.data, e.cause.lang)
     }

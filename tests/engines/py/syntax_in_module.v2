@@ -4,6 +4,6 @@
 try {
     @import { ok } from py.syntax_bad_module
     print(ok(1))
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.message, "importlib" in str(e.trace), e.trace[0].ends_with("syntax_bad_module.py:2, in py"))
 }

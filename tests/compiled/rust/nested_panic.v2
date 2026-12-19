@@ -19,6 +19,6 @@ func mid() {
 @import { inner, outer } from r
 try {
     outer()
-} catch (e) {
+} catch e {
     print(e.type, e.foreign_type, e.message, e.line)
 }

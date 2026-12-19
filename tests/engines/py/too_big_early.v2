@@ -33,7 +33,7 @@ func show(f) {
     try {
         f()
         print("sent")
-    } catch (e) {
+    } catch e {
         print(e.type, "|", e.message)
     }
 }

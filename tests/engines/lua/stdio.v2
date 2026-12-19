@@ -11,9 +11,9 @@ print("v2 first")
 @py { print("py between") }
 @lua { io.stdout:write("io.stdout", "\n") }
 print("v2 last")
-try { @lua { io.read("l") } } catch (e) { print(e.type, e.message) }
-try { @lua { for l in io.lines() do end } } catch (e) { print(e.type, e.message) }
-try { @lua { os.exit(4) } } catch (e) { print(e.type, e.message, e.data) }
+try { @lua { io.read("l") } } catch e { print(e.type, e.message) }
+try { @lua { for l in io.lines() do end } } catch e { print(e.type, e.message) }
+try { @lua { os.exit(4) } } catch e { print(e.type, e.message, e.data) }
 @lua { os.execute("echo from os.execute") }
 print(@lua { local p = io.popen("echo popen read") local s = p:read("l") p:close() return s })
 @lua { local f = io.open("/dev/stdout", "a") f:write("to fd 1\n") f:close() }

@@ -6,7 +6,7 @@ print(f"[${secret}]")
 print(input("again: ", false))
 try {
     input("never shown: ", echo: "no")
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 print(input(echo: true))

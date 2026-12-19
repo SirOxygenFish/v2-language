@@ -2,7 +2,7 @@
 func show(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
     }
 }
@@ -39,17 +39,17 @@ show(() => n[0:1])
 let xs = [1, 2]
 try {
     xs[2] = 3
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message, xs)
 }
 try {
     n.field = 1
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
 }
 let nothing = null
 try {
     nothing.field = 1
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
 }

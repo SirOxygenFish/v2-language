@@ -7,7 +7,7 @@ try {
         let a = 1
         [a, 2]
     }
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.message)
     // The message says it already: no hint repeats it.
     print(e.hint)
@@ -30,7 +30,7 @@ try {
         [3, 4].forEach(x => a.push(x))
         a
     }
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.message)
     print(e.hint)
 }
@@ -40,6 +40,6 @@ try {
         const a = null
         a.length
     }
-} catch (e) {
+} catch e {
     print(e.hint)
 }

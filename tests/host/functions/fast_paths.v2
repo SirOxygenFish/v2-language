@@ -31,10 +31,10 @@ func two(a, b) {
     return a + b
 }
 log = []
-try { two(note(1), note(2), note(3)) } catch (e) { print(e.type, e.message) }
-try { two(note(4), zzz: note(5)) } catch (e) { print(e.type, e.message) }
-try { two(note(6)) } catch (e) { print(e.type, e.message) }
-try { two(note(7), a: note(8)) } catch (e) { print(e.type, e.message) }
+try { two(note(1), note(2), note(3)) } catch e { print(e.type, e.message) }
+try { two(note(4), zzz: note(5)) } catch e { print(e.type, e.message) }
+try { two(note(6)) } catch e { print(e.type, e.message) }
+try { two(note(7), a: note(8)) } catch e { print(e.type, e.message) }
 print(log)
 
 // A callback with a default, through map; a body ending in `return`, and one ending without.
@@ -83,14 +83,14 @@ try {
         let v = 10 % (2 - i)
         print(v)
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 
 // Ints read in place: overflow and `%` as before.
 let big = 9223372036854775807
-try { big += 1 } catch (e) { print(e.type, e.message) }
-try { print(big + 1) } catch (e) { print(e.type, e.message) }
+try { big += 1 } catch e { print(e.type, e.message) }
+try { print(big + 1) } catch e { print(e.type, e.message) }
 print(big, -7 % 3, 7 % -3, 7 % 7)
 let n = 5
 n -= 7

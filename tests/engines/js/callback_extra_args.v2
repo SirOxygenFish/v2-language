@@ -30,6 +30,6 @@ print(callOne(two))
 @import { call_two } from p
 try {
     call_two(inc)
-} catch (e) {
+} catch e {
     print(e.type)
 }

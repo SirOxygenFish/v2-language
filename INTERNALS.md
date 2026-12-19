@@ -126,11 +126,11 @@ statement = let | const | if | while | for | "break" | "continue" | return | thr
   | import | engine_import | extern | block | expr [ assign_op expr ]
 let = "let" NAME [ "=" expr ] ;  const = "const" NAME "=" expr ;  throw = "throw" expr
 if = "if" expr body { "elif" expr body } [ "else" body ] ;  while = "while" expr body
-for = "for" NAME [ "," NAME ] "in" expr [ ".." expr ] body
+for = "for" ( for_head | "(" for_head ")" ) body ;  for_head = NAME [ "," NAME ] "in" expr [ ".." expr ]
 func = "func" NAME "(" params ")" body ;  params = [ param { "," param } [ "," ] ]
 param = NAME [ "=" expr ] | "..." NAME ;  return = "return" [ expr ]
 assign_op = "=" | "+=" | "-=" | "*=" | "/=" | "%="
-try = "try" body [ "catch" [ "(" NAME ")" ] body ] [ "finally" body ]
+try = "try" body [ "catch" [ NAME | "(" NAME ")" ] body ] [ "finally" body ]
 import = "import" STRING "as" NAME ;  extern = "extern" STRING [ "as" NAME ] RAW
 engine_import = "@import" ( "{" items "}" "from" selector | selector "as" NAME )
 items = item { "," item } [ "," ] ;  item = ( NAME | STRING ) [ "as" NAME ]

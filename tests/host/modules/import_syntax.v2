@@ -3,7 +3,7 @@
 print("main runs")
 try {
     import "./fixtures/two_errors.v2" as bad
-} catch (e) {
+} catch e {
     print(e.type)
     print(e.message)
     print(e.line, len(e.data))

@@ -9,7 +9,7 @@ print(@py(s) { s.encode("cp1254") })
 let x = "١٢٫٥"
 try {
     float(x)
-} catch (e) {
+} catch e {
     print(e.hint)
 }
 print(@py(x) { float(x.replace("٫", ".")) })
@@ -19,7 +19,7 @@ for t in ["١٬٢٣٤٫٥", "۱٬۲۳۴٫۵"] {
     x = t
     try {
         float(x)
-    } catch (e) {
+    } catch e {
         print(e.hint)
     }
     print(@py(x) { float(x.replace("٬", "").replace("٫", ".")) })
@@ -27,7 +27,7 @@ for t in ["١٬٢٣٤٫٥", "۱٬۲۳۴٫۵"] {
 x = "١٬٢٣٤"
 try {
     int(x)
-} catch (e) {
+} catch e {
     print(e.hint)
 }
 print(@py(x) { int(x.replace("٬", "")) })

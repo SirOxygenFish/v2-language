@@ -11,7 +11,7 @@
 print("before")
 try {
     @import { f_P9 } from @py
-} catch (e) {
+} catch e {
     print(e.message)
 }
 @js {

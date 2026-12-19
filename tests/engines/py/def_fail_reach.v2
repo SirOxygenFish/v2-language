@@ -10,5 +10,5 @@ func load() {
         @export { f }
     }
 }
-try { load() } catch (e) { print("first:", e.type, e.message) }
-try { load() } catch (e) { print("second:", e.type, e.message, "| cause:", e.cause.foreign_type) }
+try { load() } catch e { print("first:", e.type, e.message) }
+try { load() } catch e { print("second:", e.type, e.message, "| cause:", e.cause.foreign_type) }

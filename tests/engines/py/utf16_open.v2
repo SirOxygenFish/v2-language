@@ -7,7 +7,7 @@ let path = home + "/v2_utf16.csv"
 write_file(path, b"\xff\xfen\x00a\x00m\x00e\x00")
 try {
     @py(path) { open(path).read() }
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
     print("  hint: " + e.hint)
 }
@@ -15,7 +15,7 @@ try {
 write_file(path, b"\xfe\xff\x00n\x00a")
 try {
     @py(path) { open(path).read() }
-} catch (e) {
+} catch e {
     print(e.message)
     print("  hint: " + e.hint)
 }
@@ -27,7 +27,7 @@ print(@py(path) { open(path, encoding="utf-16").read() })
 write_file(path, b"\xff\xd8\xff\xe0")
 try {
     @py(path) { open(path).read() }
-} catch (e) {
+} catch e {
     print(e.message)
     print("  hint: " + e.hint)
 }
@@ -36,7 +36,7 @@ print(@py(path) { open(path, "rb").read()[:2] })
 write_file(path, b"\xfeehir")
 try {
     @py(path) { open(path).read() }
-} catch (e) {
+} catch e {
     print(e.message)
     print("  hint: " + e.hint)
 }
@@ -45,7 +45,7 @@ print(@py(path) { open(path, encoding="cp1254").read() })
 write_file(path, b"caf\xe9")
 try {
     @py(path) { open(path).read() }
-} catch (e) {
+} catch e {
     print(e.message)
     print("  hint: " + e.hint)
 }

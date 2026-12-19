@@ -181,7 +181,7 @@ print(f"best: ${best}")
 // Errors from every language are caught the same way.
 try {
     @py { 1 / 0 }
-} catch (e) {
+} catch e {
     print(e.type, e.foreign_type, e.message)
 }
 ```

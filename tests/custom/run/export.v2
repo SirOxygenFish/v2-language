@@ -11,7 +11,7 @@ func g() {
 for i in 0..2 {
     try {
         g()
-    } catch (e) {
+    } catch e {
         print(e.message)
     }
 }

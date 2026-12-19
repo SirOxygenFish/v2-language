@@ -5,7 +5,7 @@ try {
     @js {
         [1].map(() => { throw new Error("arrow") })
     }
-} catch (e) {
+} catch e {
     print(e.line, e.col)
     print(e.trace[0])
 }
@@ -13,7 +13,7 @@ try {
     @js {
         throw new Error("top")
     }
-} catch (e) {
+} catch e {
     print(e.line, e.col)
     print(e.trace[0])
 }

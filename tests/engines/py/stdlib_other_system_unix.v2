@@ -5,14 +5,14 @@
 try {
     @import py.winreg as winreg
     print(winreg)
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
     print(e.hint)
 }
 try {
     @import { getch } from py.msvcrt
     print(getch)
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
     print(e.hint)
 }

@@ -27,7 +27,7 @@ print(one() + two())
 // What `*` takes is the adapter's choice (17.5); the message doesn't claim py's or js's rule.
 try {
     @import { _hidden } from stars
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
@@ -35,7 +35,7 @@ try {
         function f() end
         @export { f, typo }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 @import { greet as g2 } from @lua
@@ -49,6 +49,6 @@ try {
         local function helper(x) return x end
         @export { helper }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }

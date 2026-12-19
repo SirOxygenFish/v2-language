@@ -22,6 +22,6 @@ print(@ts {
 })
 try {
     @import { tri } from @py.j
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }

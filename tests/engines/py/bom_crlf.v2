@@ -9,6 +9,6 @@
 @import { f } from risky
 try {
     f()
-} catch (e) {
+} catch e {
     print(e.message, e.line, e.col)
 }

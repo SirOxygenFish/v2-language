@@ -10,7 +10,7 @@ func down(n) {
     return 1 + down(n - 1)
 }
 print(down(5000))
-try { down(20000) } catch (e) { print(e.type, e.message) }
+try { down(20000) } catch e { print(e.type, e.message) }
 func g() {
     g = null
     return 2

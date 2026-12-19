@@ -87,7 +87,7 @@ func typo() {
 }
 try {
     typo()
-} catch (e) {
+} catch e {
     print(e.message)
 }
 
@@ -114,7 +114,7 @@ func consts() {
     for i in 0..1 {
         try {
             K = 3
-        } catch (e) {
+        } catch e {
             print(e.message)
         }
     }
@@ -157,6 +157,6 @@ func risky(n) {
 }
 try {
     risky(2)
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line, e.trace)
 }

@@ -6,6 +6,6 @@ try {
         Object.defineProperty(e, "message", { get() { throw new Error("g") } });
         throw e;
     }
-} catch (e) {
+} catch e {
     print(e.type, e.foreign_type)
 }

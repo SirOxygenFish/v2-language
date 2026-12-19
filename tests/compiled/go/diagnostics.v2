@@ -10,7 +10,7 @@ try {
         }
         @export { f }
     }
-} catch (e) {
+} catch e {
     let d = e.data.diagnostics[0]
     print(e.type, e.message, e.line, d.line, d.col, d.severity)
 }
@@ -19,7 +19,7 @@ try {
         import "fmt"
         fmt.Println(undefined_name)
     }
-} catch (e) {
+} catch e {
     print(e.type, e.line, e.data.diagnostics[0].col)
 }
 try {
@@ -28,7 +28,7 @@ try {
         func f() int64 { return 1 }
         @export { f }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line)
 }
 func f() {
@@ -45,7 +45,7 @@ try {
         }
         @export { g }
     }
-} catch (e) {
+} catch e {
     let wrapper = e.data.diagnostics.filter(d => d.message.starts_with("in generated wrapper for 'f': "))
     print(e.type, len(wrapper))
 }

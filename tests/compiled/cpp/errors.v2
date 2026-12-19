@@ -8,7 +8,7 @@ try {
         double f(double x) { return x; }
         @export { f }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.line, e.message)
 }
 try {
@@ -16,7 +16,7 @@ try {
         template <typename T> T twice(T x) { return x + x; }
         @export { twice }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.line, e.message)
 }
 try {
@@ -25,7 +25,7 @@ try {
         int S::get() { return 1; }
         @export { get }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.line, e.message)
 }
 @cpp star {
@@ -41,16 +41,16 @@ try {
 print(ok(1))
 try {
     @import { f } from star
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
     @import { twice } from star
-} catch (e) {
+} catch e {
     print(e.message)
 }
 try {
     @import { hidden } from star
-} catch (e) {
+} catch e {
     print(e.message)
 }

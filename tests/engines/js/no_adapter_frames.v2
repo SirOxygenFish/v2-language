@@ -8,6 +8,6 @@
 @import { parse } from @js
 try {
     parse("{")
-} catch (e) {
+} catch e {
     print(e.foreign_type, "|", e.trace)
 }

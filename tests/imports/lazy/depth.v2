@@ -22,7 +22,7 @@ func dive(n, f) {
 func at_depth(n) {
     try {
         return dive(n, () => j())
-    } catch (e) {
+    } catch e {
         return e.type + " | " + e.message
     }
 }

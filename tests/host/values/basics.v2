@@ -30,12 +30,12 @@ ITEMS.push(1)
 print(LIMIT, ITEMS)
 try {
     LIMIT = 11
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
 }
 try {
     LIMIT += 1
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
 }
 let nothing

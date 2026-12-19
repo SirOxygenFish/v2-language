@@ -6,13 +6,13 @@ try {
         double v2_no_such_one(double x);
         int v2_no_such_two(void);
     }
-} catch (e) {
+} catch e {
     print(e.type, e.line)
     print(e.message.starts_with("not found in library 'm' ("), e.message.ends_with("): v2_no_such_one, v2_no_such_two"))
 }
 try {
     print(cos(0))
-} catch (e) {
+} catch e {
     print(e.type)
 }
 // A failure keeps nothing: the same statement tries again when reached again.
@@ -21,7 +21,7 @@ for i in 0..2 {
         extern "v2_no_such_library" as nope {
             int f(void);
         }
-    } catch (e) {
+    } catch e {
         print(e.type, e.message.starts_with("cannot load library 'v2_no_such_library'\n  "), e.hint)
     }
 }

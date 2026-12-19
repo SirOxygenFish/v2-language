@@ -23,7 +23,7 @@ print(ok(1))
 func why(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.message)
     }
 }
@@ -43,6 +43,6 @@ try {
         func m(x map[string]int) int { return len(x) }
         @export { m }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }

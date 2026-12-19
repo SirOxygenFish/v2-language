@@ -43,6 +43,6 @@ try {
         @import { nowhere } from v2
         pass
     }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }

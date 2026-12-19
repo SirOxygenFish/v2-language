@@ -39,12 +39,12 @@ print(v2_a1(1), v2_err("abc"), v2_s1("hi"))
 print(quiet("x"))
 try {
     reserve(9223372036854775807)
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.line)
 }
 try {
     bomb()
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 print(quiet("7"))

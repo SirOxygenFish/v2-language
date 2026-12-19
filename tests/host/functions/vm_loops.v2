@@ -91,7 +91,7 @@ func bad(k) {
 for k in 0..4 {
     try {
         bad(k)
-    } catch (e) {
+    } catch e {
         print(e.type, e.message, e.line, e.hint)
     }
 }

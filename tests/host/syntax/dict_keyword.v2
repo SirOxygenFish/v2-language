@@ -7,6 +7,6 @@ func f(x) {
 }
 try {
     f(func: 1)
-} catch (e) {
+} catch e {
     print(e.message)
 }

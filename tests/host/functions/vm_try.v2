@@ -15,7 +15,7 @@ func basic(k) {
             let x = null.y
         }
         out.push("after")
-    } catch (e) {
+    } catch e {
         out.push(e.type + ":" + e.message)
     } finally {
         out.push("fin")
@@ -64,7 +64,7 @@ func replace(k) {
 print(replace(0), replace(1))
 try {
     replace(2)
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line, e.trace)
 }
 
@@ -73,13 +73,13 @@ func nested() {
     try {
         try {
             throw error("A", "inner")
-        } catch (e) {
+        } catch e {
             out.push("c1 " + e.message)
             throw error("B", "again")
         } finally {
             out.push("f1")
         }
-    } catch (e) {
+    } catch e {
         out.push("c2 " + e.message + " " + str(e.line))
     } finally {
         out.push("f2")
@@ -98,7 +98,7 @@ func deep(n) {
 func catcher() {
     try {
         return deep(3)
-    } catch (e) {
+    } catch e {
         return [e.type, len(e.trace)]
     }
 }
@@ -127,7 +127,7 @@ func exits() {
     try {
         print("before exit")
         exit(3)
-    } catch (e) {
+    } catch e {
         print("not caught")
     } finally {
         print("no finally")

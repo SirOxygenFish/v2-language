@@ -5,16 +5,16 @@ let d = {a: 1}
 print(d.get("a"), d.get("b"), d.get("b", 7), d.get("a", 7))
 let fs = {get: k => "own " + k}
 print(fs.get("x"))
-try { print(d.get(1)) } catch (e) { print(e.type) }
+try { print(d.get(1)) } catch e { print(e.type) }
 let xs = [1]
 xs.push(2)
 xs.push(3, 4)
 print(xs, len(xs), len("héllo"), len(b"ab"), len(d))
-try { print(len(5)) } catch (e) { print(e.message) }
+try { print(len(5)) } catch e { print(e.message) }
 print(xs[0], xs[-1], d["a"])
-try { print(xs[9]) } catch (e) { print(e.message) }
-try { print(d["zz"]) } catch (e) { print(e.message) }
-try { print(xs["a"]) } catch (e) { print(e.type) }
+try { print(xs[9]) } catch e { print(e.message) }
+try { print(d["zz"]) } catch e { print(e.message) }
+try { print(xs["a"]) } catch e { print(e.type) }
 func inner() {
     let ys = []
     for i in 0..3 {
@@ -26,8 +26,8 @@ func inner() {
 print(inner())
 print(json_parse("{\"a\": 1, \"b\": [1.5, 1e2, -0.0, null], \"a\": 2}"))
 print(json_stringify({a: [1, 2.5, "x\n"], b: null, c: true}))
-try { json_stringify([1, float("nan")]) } catch (e) { print(e.message) }
+try { json_stringify([1, float("nan")]) } catch e { print(e.message) }
 let ring = []
 ring.push(ring)
-try { json_stringify(ring) } catch (e) { print(e.message) }
-try { json_parse("[1, 2") } catch (e) { print(e.message) }
+try { json_stringify(ring) } catch e { print(e.message) }
+try { json_parse("[1, 2") } catch e { print(e.message) }

@@ -9,11 +9,11 @@
 @import { f } from @py
 try {
     f(1, 2)
-} catch (e) {
+} catch e {
     print(e.foreign_type, "|", e.message, "|", e.trace)
 }
 try {
     f(zz: 1)
-} catch (e) {
+} catch e {
     print(e.foreign_type, "|", e.message, "|", e.trace)
 }

@@ -19,7 +19,7 @@ func load() {
 for i in 0..2 {
     try {
         print(load())
-    } catch (e) {
+    } catch e {
         print(e.type, "|", e.message)
     }
 }

@@ -20,12 +20,12 @@ for i in 0..1 {
 
 // No outer name: a NameError, in a function and at the file's top level.
 func g() {
-    try { print(step) } catch (e) { print(e.type, e.message) }
+    try { print(step) } catch e { print(e.type, e.message) }
     let step = 2
 }
 g()
 func reads_total() { return total }
-try { print(reads_total()) } catch (e) { print(e.type, e.message) }
-try { print(total) } catch (e) { print(e.type, e.message) }
+try { print(reads_total()) } catch e { print(e.type, e.message) }
+try { print(total) } catch e { print(e.type, e.message) }
 let total = 1
 print(reads_total())

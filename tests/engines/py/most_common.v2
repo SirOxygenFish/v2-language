@@ -7,7 +7,7 @@ try {
     for name, count in c.most_common(2) {
         print(name, count)
     }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
     print(e.hint)
 }

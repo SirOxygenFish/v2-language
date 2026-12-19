@@ -35,7 +35,7 @@ for i, p in pairs() {
 func show(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
         print("hint: " + e.hint)
     }

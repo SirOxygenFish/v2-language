@@ -53,6 +53,6 @@ seth(f)
 setf(h)
 try {
     print(h.x)
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }

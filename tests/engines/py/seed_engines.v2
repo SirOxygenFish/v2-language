@@ -91,7 +91,7 @@ check("py state persists", bump(), 3)
 let caught = ""
 try {
     explode()
-} catch (e) {
+} catch e {
     caught = e.message
 }
 check("py error catchable", "boom from python" in caught, true)
@@ -100,7 +100,7 @@ check("py error catchable", "boom from python" in caught, true)
 let import_err = null
 try {
     @import { nonexistent } from @py
-} catch (e) {
+} catch e {
     import_err = e
 }
 check("missing export type", import_err.type, "ImportError")

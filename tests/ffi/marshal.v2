@@ -18,7 +18,7 @@ extern "m" {
 func show(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
     }
 }

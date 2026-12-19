@@ -4,7 +4,7 @@ let py_who = null
 try {
     @import { who as mine } from py.same
     py_who = mine
-} catch (e) {
+} catch e {
     py_who = () => e.type
 }
 func both() {

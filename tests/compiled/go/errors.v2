@@ -43,7 +43,7 @@ print(div(7, 2), even(4), open("errors.v2"))
 func show(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type, e.lang, e.foreign_type, e.message)
     }
 }

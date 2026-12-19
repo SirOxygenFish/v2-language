@@ -2,6 +2,6 @@
 print(engine_available("perl"), engine_available("PY"), engine_available(""), engine_available("cobol"))
 try {
     engine_available(1)
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
 }

@@ -14,7 +14,7 @@ func from_main_py() {
     try {
         @import { mean } from @py
         return mean([1])
-    } catch (e) {
+    } catch e {
         return e.message
     }
 }

@@ -11,7 +11,7 @@ try {
         s += 1
         i += 1
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message, i, s)
 }
 func harmonic(n) {
@@ -22,13 +22,13 @@ func harmonic(n) {
     return t
 }
 print(harmonic(4000))
-try { print(harmonic(6000)) } catch (e) { print(e.message) }
+try { print(harmonic(6000)) } catch e { print(e.message) }
 let r = 0
 try {
     for k in 0..5000 {
         r = 2 ** (62 + k)
     }
-} catch (e) {
+} catch e {
     print(e.message, r)
 }
 let lo = -9223372036854775807 + 1000
@@ -36,7 +36,7 @@ try {
     for k in 0..5000 {
         r = -(lo - k)
     }
-} catch (e) {
+} catch e {
     print(e.message, r)
 }
 func depth(n) {
@@ -46,7 +46,7 @@ func depth(n) {
     return 1 + depth(n - 1)
 }
 print(depth(5000))
-try { print(depth(20000)) } catch (e) { print(e.type, e.message) }
+try { print(depth(20000)) } catch e { print(e.type, e.message) }
 func f(n) {
     if n == 0 {
         return 9223372036854775800

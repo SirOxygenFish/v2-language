@@ -3,7 +3,7 @@
 try {
     @import { cjs_fn } from js."./fixtures/cjs_fn.js"
     print(cjs_fn([1]))
-} catch (e) {
+} catch e {
     print(e.message)
 }
 @import { "default" as cjs_fn } from js."./fixtures/cjs_fn.js"

@@ -51,7 +51,7 @@ try {
     for k, v in bad {
         print("item", k, v)
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 // Items as deep as a block value may be still arrive inside a loop's batches (10.5).

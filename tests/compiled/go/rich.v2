@@ -70,6 +70,6 @@ print(pts(2))
 print(apply(n => n * 10, 4), either((a, b, flag) => flag && a < b), flags([true, false, true]))
 try {
     norm({X: 1.0})
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
 }

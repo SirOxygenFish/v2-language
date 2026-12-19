@@ -9,7 +9,7 @@ print(@js { new Promise((resolve) => setTimeout(() => resolve(42), 10)) })
 print(@js { (async () => "async value")() })
 try {
     @js { Promise.reject(new TypeError("rejected")) }
-} catch (e) {
+} catch e {
     print(e.type, e.foreign_type, e.message)
 }
 // A Promise in statement position is still awaited.
@@ -19,7 +19,7 @@ func inner() {
 }
 try {
     @js(inner) { inner() }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 // A rejection nobody handles is printed to stderr and the worker goes on.
@@ -29,12 +29,12 @@ print(@js { "still running" })
 // the worker, also when a timer that would have settled it throws.
 try {
     @js { new Promise(() => {}) }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 try {
     @js { new Promise((resolve) => setTimeout(() => { throw new Error("timer boom"); }, 5)) }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 print(@js { "still serving" })

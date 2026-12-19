@@ -12,7 +12,7 @@
 func kind(f) {
     try {
         return f()
-    } catch (e) {
+    } catch e {
         return e.type
     }
 }

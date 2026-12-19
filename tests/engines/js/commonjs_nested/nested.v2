@@ -5,7 +5,7 @@
 try {
     @import { twice } from js."./a.mjs"
     print(twice(2))
-} catch (e) {
+} catch e {
     print(e.foreign_type, "|", e.message.split("\n")[0])
     print("  hint:", e.hint.split(" says ")[1])
 }

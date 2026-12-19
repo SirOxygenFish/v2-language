@@ -23,7 +23,7 @@ try {
         fprintf(stderr, "going wrong\n");
         return 3;
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.data.status, e.data.stderr.trim())
 }
 for i in 0..3 {

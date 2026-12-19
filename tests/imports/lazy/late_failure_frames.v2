@@ -18,7 +18,7 @@ func need() {
 }
 try {
     need()
-} catch (e) {
+} catch e {
     for f in e.trace {
         print(f)
     }

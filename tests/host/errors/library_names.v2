@@ -1,7 +1,7 @@
 // What a beginner reaches for from Python's library, and V2's own time(), with what to write;
 // a short name two edits from another gets no did-you-mean (INTERNALS 5.9).
 func show(f) {
-    try { f() } catch (e) { print(e.message) }
+    try { f() } catch e { print(e.message) }
 }
 show(() => randint(1, 6))
 show(() => random(1, 10))

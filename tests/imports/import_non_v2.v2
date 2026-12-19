@@ -2,21 +2,21 @@
 // use them instead of being parsed as V2, and a folder one of its .v2 files (INTERNALS 6.4).
 try {
     import "./fixtures/data.csv" as data
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
     import "./fixtures/helper.py" as h
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
     import "./fixtures/helper.js" as h
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
     import "./fixtures" as f
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }

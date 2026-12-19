@@ -60,7 +60,7 @@ func errors(j) {
 for j in 0..9 {
     try {
         errors(j)
-    } catch (e) {
+    } catch e {
         print(e.type, e.message, e.line, e.hint)
     }
 }

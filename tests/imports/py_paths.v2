@@ -4,7 +4,7 @@
 func show(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type, "|", e.message)
     }
 }
@@ -20,7 +20,7 @@ show(() => {
 try {
     @import { add } from py."../engines/py/core.py"
     print(add)
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message.starts_with("'../engines/py/core.py' is not a valid Python module name: the project folder, "))
     print(e.message.ends_with(", is on Python's path, and from there this is py.engines.py.core"))
 }

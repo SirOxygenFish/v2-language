@@ -7,6 +7,6 @@ func run() {
 }
 try {
     run()
-} catch (e) {
+} catch e {
     print(e.type, e.trace)
 }

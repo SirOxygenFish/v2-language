@@ -29,7 +29,7 @@ func calls_one(x = 1) {
 func show(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.message, "|", e.hint)
     }
 }

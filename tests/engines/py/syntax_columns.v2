@@ -4,34 +4,34 @@
 // stripper an emoji, a tab and CJK (INTERNALS 2.2, 2.3, 12.6).
 try {
     let v = @py { s = "é"; t = (1, }
-} catch (e) {
+} catch e {
     print(e.line, e.col)
 }
 try {
     @py {
             s = "日本語"; t = (1,
     }
-} catch (e) {
+} catch e {
     print(e.line, e.col)
 }
 try {
     @ts {
         const s = "😀"; enum E { A }
     }
-} catch (e) {
+} catch e {
     print(e.line, e.col)
 }
 try {
     @ts {
         let x = 1;	enum F { A }
     }
-} catch (e) {
+} catch e {
     print(e.line, e.col)
 }
 try {
     @ts {
         const s = "日本"; enum G { A }
     }
-} catch (e) {
+} catch e {
     print(e.line, e.col)
 }

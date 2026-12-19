@@ -45,7 +45,7 @@ func make() {
 }
 try {
     make()()
-} catch (e) {
+} catch e {
     print(e.message)
 }
 func setter() {
@@ -56,6 +56,6 @@ func setter() {
 }
 try {
     setter()()
-} catch (e) {
+} catch e {
     print(e.message)
 }

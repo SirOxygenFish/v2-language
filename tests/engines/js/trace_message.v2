@@ -17,7 +17,7 @@
 @import { outer } from j
 try {
     outer()
-} catch (e) {
+} catch e {
     print(e.line, e.col)
     print(e.trace)
 }

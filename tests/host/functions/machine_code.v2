@@ -51,7 +51,7 @@ func grow(start) {
 print(grow(5))
 try {
     grow(9223372036854775800)
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line)
 }
 
@@ -66,7 +66,7 @@ func rem_by(n, d) {
 print(rem_by(10, 4))
 try {
     rem_by(3, 0)
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line)
 }
 
@@ -106,14 +106,14 @@ try {
     for i in 0..2 {
         LIMIT += 1
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
     for i in 0..1 {
         later += 1
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 let later = 0

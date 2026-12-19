@@ -51,7 +51,7 @@ print(b, width(b))
 print(twice(n => n + 10, 1), primes())
 try {
     ratio(1, 0)
-} catch (e) {
+} catch e {
     print(e.type, e.lang, e.foreign_type, e.message, e.line)
 }
 print(ratio(7, 2))

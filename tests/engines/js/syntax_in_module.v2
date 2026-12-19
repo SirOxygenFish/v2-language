@@ -7,18 +7,18 @@ func show(e, file, lang) {
 try {
     @import { ok } from js."./fixtures/syntax_bad.mjs"
     print(ok(1))
-} catch (e) {
+} catch e {
     show(e, "syntax_bad.mjs", "js")
 }
 try {
     @import { ok } from js."./fixtures/syntax_bad.cjs"
     print(ok(1))
-} catch (e) {
+} catch e {
     show(e, "syntax_bad.cjs", "js")
 }
 try {
     @import { ok } from ts."./fixtures/syntax_bad.ts"
     print(ok(1))
-} catch (e) {
+} catch e {
     show(e, "syntax_bad.ts", "ts")
 }

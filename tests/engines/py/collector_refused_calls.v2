@@ -53,13 +53,13 @@ func deep(n) {
     for i in 0..1000 {
         try {
             [1].map(cb)
-        } catch (e) {
+        } catch e {
         }
     }
     for i in 0..1000 {
         try {
             with_default(1)
-        } catch (e) {
+        } catch e {
         }
     }
 }

@@ -4,7 +4,7 @@
 // 4.6): the worker has no terminal and V2's input() owns stdin.
 try {
     @py { import getpass; getpass.getpass("pw: ") }
-} catch (e) {
+} catch e {
     print(e.foreign_type, "|", e.message)
 }
 print(@py { from getpass import getpass; getpass.__name__ })

@@ -6,11 +6,11 @@
 @import { f } from lib
 try {
     f()
-} catch (e) {
+} catch e {
     print(e.type)
 }
 try {
     f()
-} catch (e) {
+} catch e {
     print(e.type)
 }

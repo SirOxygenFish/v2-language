@@ -12,7 +12,7 @@ h = null
 print(@js { require("vm").runInNewContext("gc")(); process.v2Refs[0].deref() === undefined })
 try {
     let value = @js { [process.v2Things.shift(), "\ud800"] }
-} catch (e) {
+} catch e {
     print(e.type)
 }
 @js { }

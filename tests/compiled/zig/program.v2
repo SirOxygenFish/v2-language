@@ -22,7 +22,7 @@ try {
         const std = @import("std");
         std.process.exit(3);
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
@@ -30,7 +30,7 @@ try {
         fn helper() void {}
         helper();
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
@@ -40,6 +40,6 @@ try {
         _ = &i;
         xs[i] = 0;
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message.starts_with("@zig block"), "index out of bounds" in e.data.stderr)
 }

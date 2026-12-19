@@ -2,7 +2,7 @@
 func show(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
     }
 }
@@ -26,7 +26,7 @@ show(() => f"${"x":.2f}")
 let s = "abc"
 try {
     s[0] = "z"
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
 }
 // decode() and encode() are UTF-8 only: the hint says how a block does another encoding, for
@@ -34,7 +34,7 @@ try {
 func hint(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
         print("  hint: " + e.hint)
     }

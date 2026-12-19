@@ -4,7 +4,7 @@
 // of 5.8): the yield is an error in the callback, and the engine keeps running (9.7).
 func call(f) { return f() }
 let gen = @lua(call) { coroutine.wrap(function() call(function() coroutine.yield("a") end) end) }
-try { print(gen()) } catch (e) { print(e.type, e.message) }
+try { print(gen()) } catch e { print(e.type, e.message) }
 // The same through a for loop over a coroutine handle (11.4).
 func each(f) {
     f(1)
@@ -13,7 +13,7 @@ func each(f) {
 let co = @lua(each) { coroutine.create(function() each(function(x) coroutine.yield(x) end) end) }
 try {
     for x in co { print(x) }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 // A coroutine that a callback runs to its end yields as it likes; so does one that called V2

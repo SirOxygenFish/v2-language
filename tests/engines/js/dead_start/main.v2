@@ -14,7 +14,7 @@
 @import { fp } from P
 try {
     f()
-} catch (e) {
+} catch e {
     print("caught", e.type)
 }
 @py { print("py runs") }

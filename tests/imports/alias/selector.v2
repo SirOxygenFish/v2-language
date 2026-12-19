@@ -15,7 +15,7 @@ func known(m) {
 func show(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type, "|", known(e.message))
         print("  hint:", e.hint)
     }

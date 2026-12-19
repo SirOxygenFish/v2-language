@@ -6,5 +6,5 @@ a.push("changed")
 print(len(args()))
 print(getenv("V2_SURELY_NOT_SET_42"), getenv("V2_SURELY_NOT_SET_42", "fallback"))
 print(type(getenv("HOME") ?? getenv("USERPROFILE")))
-try { getenv("A=B") } catch (e) { print(e.type + ": " + e.message) }
-try { getenv("") } catch (e) { print(e.type + ": " + e.message) }
+try { getenv("A=B") } catch e { print(e.type + ": " + e.message) }
+try { getenv("") } catch e { print(e.type + ": " + e.message) }

@@ -11,7 +11,7 @@ print(v, len(v))
 print(@nd(d: {"k": true}, f: 1.5, z: null) { console.log(process.env.V2_ARG_d, process.env.V2_ARG_f, process.env.V2_ARG_z) })
 try {
     @nd { console.error("bad"); process.exit(3) }
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.data.status, e.data.signal, e.data.stderr.trim(), e.lang)
 }
 try {
@@ -19,25 +19,25 @@ try {
         @export { f }
         function f() {}
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 for bad in [b"x", print, float("nan")] {
     try {
         @nd(x: bad) { }
-    } catch (e) {
+    } catch e {
         print(e.type, e.message)
     }
 }
 try {
     @nd(nul: "a\u{0}b") { }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 // 13.5: only bridged engines take module selectors.
 try {
     @import { x } from nd.pkg
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 // The command's other words reach the program once, in order, after {file} (17.3).

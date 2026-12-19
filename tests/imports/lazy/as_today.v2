@@ -34,7 +34,7 @@ let have = false
 try {
     @import { x } from py.v2_no_such_module
     have = true
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 print(have)
@@ -45,7 +45,7 @@ try {
             return 1
         @export { g }
     }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.foreign_type)
 }
 // Nested in a function: runs when the function does.

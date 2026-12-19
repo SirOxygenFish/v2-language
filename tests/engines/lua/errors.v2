@@ -8,7 +8,7 @@ try {
         function f() end
         @export { f, typo }
     }
-} catch (e) { print("E1", e.type, e.message) }
+} catch e { print("E1", e.type, e.message) }
 
 @lua risky {
     function divide(a, b)
@@ -27,7 +27,7 @@ try {
 }
 @import { divide, boom, custom, quit, readin, nilerr, tostr_err } from risky
 for f in [() => divide(1, 0), () => boom({}), custom, quit, readin, nilerr, tostr_err] {
-    try { f() } catch (e) {
+    try { f() } catch e {
         print(e.type, "|", e.foreign_type, "|", e.message, "|", e.line, "|", e.lang, "|", e.data)
     }
 }
@@ -36,15 +36,15 @@ try {
         local x = 1
         x = = 2
     }
-} catch (e) { print("SYN", e.type, e.foreign_type, e.message, e.line) }
+} catch e { print("SYN", e.type, e.foreign_type, e.message, e.line) }
 try {
     let v = @lua {
         local t = nil
         return t[1]
     }
-} catch (e) { print("RT", e.type, e.foreign_type, e.message, e.line, e.trace) }
+} catch e { print("RT", e.type, e.foreign_type, e.message, e.line, e.trace) }
 // A member of an imported function reaches the Lua function itself (INTERNALS 13.4, 11.3),
 // which has no fields.
-try { print(divide.x) } catch (e) { print("MEM", e.type, e.message) }
+try { print(divide.x) } catch e { print("MEM", e.type, e.message) }
 // Uncaught: the report points into the block (12.6).
 divide(5, 0)

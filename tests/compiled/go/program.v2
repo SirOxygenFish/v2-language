@@ -26,7 +26,7 @@ try {
         import "os"
         os.Exit(3)
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
@@ -34,6 +34,6 @@ try {
         func helper() int { return 1 }
         _ = helper()
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }

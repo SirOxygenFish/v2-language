@@ -12,23 +12,23 @@ print(deep.name, deep.where())
 func kind(f) {
     try {
         return f()
-    } catch (e) {
+    } catch e {
         return [e.type, e.message]
     }
 }
 try {
     import "./fixtures/nope.v2" as nope
-} catch (e) {
+} catch e {
     print(e.type)
 }
 try {
     import "./fixtures/cycle_a.v2" as a
-} catch (e) {
+} catch e {
     print(e.type, e.message.index_of("cycle_a.v2") >= 0, e.message.index_of("cycle_b.v2") >= 0)
 }
 try {
     import "./fixtures/boom.v2" as boom
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 import "./fixtures/wrap.v2" as wrap

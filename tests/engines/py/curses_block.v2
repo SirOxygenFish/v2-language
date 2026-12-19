@@ -9,6 +9,6 @@ try {
             stdscr.addstr(0, 0, "hello from curses")
         curses.wrapper(main)
     }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.foreign_type, "|", e.message)
 }

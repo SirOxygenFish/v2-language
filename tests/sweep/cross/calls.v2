@@ -3,14 +3,14 @@
 func err(f) {
     try {
         return str(f())
-    } catch (e) {
+    } catch e {
         return f"${e.type}: ${e.message}"
     }
 }
 func kind(f) {
     try {
         return str(f())
-    } catch (e) {
+    } catch e {
         return e.type
     }
 }
@@ -50,7 +50,7 @@ func boom(x) {
 }
 try {
     sort_by([1, 2], boom)
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.data, e.lang)
 }
 // Foreign code can catch it, with its fields.
@@ -104,12 +104,12 @@ print(run([1, 2, 3]))
 @import { ratio, chained } from risky
 try {
     ratio(1, 0)
-} catch (e) {
+} catch e {
     print(e.type, e.foreign_type, e.message, e.lang, e.line)
 }
 try {
     chained()
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.message, e.cause.foreign_type, e.cause.message, e.cause.cause)
 }
 @js jerr {

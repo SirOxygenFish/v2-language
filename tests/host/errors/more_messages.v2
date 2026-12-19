@@ -5,22 +5,22 @@ try {
         xs.push(9)
         return x
     })
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 // An int formats exactly, not through a float.
 print(f"${9223372036854775807:.2f}", f"${-3:.1f}", f"${7:.0f}")
 // A suggestion among the arguments not given yet, and none for a one-letter name.
 func area(width, height = 2) { return width * height }
-try { area(1, widht: 2) } catch (e) { print(e.message) }
-try { area(1, hieght: 2) } catch (e) { print(e.message) }
-try { area(1, h: 2) } catch (e) { print(e.message) }
+try { area(1, widht: 2) } catch e { print(e.message) }
+try { area(1, hieght: 2) } catch e { print(e.message) }
+try { area(1, h: 2) } catch e { print(e.message) }
 // A name used before the line that declares it.
 func later() { return total }
-try { later() } catch (e) { print(e.message) }
-try { print(count) } catch (e) { print(e.message) }
+try { later() } catch e { print(e.message) }
+try { print(count) } catch e { print(e.message) }
 func inner() {
-    try { print(step) } catch (e) { print(e.message) }
+    try { print(step) } catch e { print(e.message) }
     let step = 1
 }
 inner()
@@ -30,14 +30,14 @@ const count = 2
 func assign() {
     rnge = 1
 }
-try { assign() } catch (e) { print(e.message) }
+try { assign() } catch e { print(e.message) }
 // A method read as a field.
-try { print("abc".upper) } catch (e) { print(e.message) }
+try { print("abc".upper) } catch e { print(e.message) }
 // A beginner's runtime mistakes: no argument given, a float index, input() at its end.
-try { print(args()[0]) } catch (e) { print(e.hint) }
+try { print(args()[0]) } catch e { print(e.hint) }
 let nums = [1, 2, 3]
-try { print(nums[len(nums) / 2]) } catch (e) { print(e.hint) }
-try { print(input().trim()) } catch (e) { print(e.hint) }
+try { print(nums[len(nums) / 2]) } catch e { print(e.hint) }
+try { print(input().trim()) } catch e { print(e.hint) }
 // Text from input() used as a number.
-try { print("5" + 1) } catch (e) { print(e.message) }
-try { print("5" < 3) } catch (e) { print(e.message) }
+try { print("5" + 1) } catch e { print(e.message) }
+try { print("5" < 3) } catch e { print(e.message) }

@@ -2,14 +2,14 @@
 func err(f) {
     try {
         return str(f())
-    } catch (e) {
+    } catch e {
         return f"${e.type}: ${e.message}"
     }
 }
 func kind(f) {
     try {
         return str(f())
-    } catch (e) {
+    } catch e {
         return e.type
     }
 }
@@ -93,12 +93,12 @@ func swallowed() {
 print(swallowed())
 try {
     throw "text"
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.data, e.lang, e.foreign_type, e.cause, e.line, e.file, e.col > 0, len(e.trace) > 0)
 }
 try {
     throw error("Custom", "m", {x: 1})
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.data, type(e), str(e))
 }
 func thrower() {
@@ -107,13 +107,13 @@ func thrower() {
 func rethrower() {
     try {
         thrower()
-    } catch (e) {
+    } catch e {
         throw e
     }
 }
 try {
     rethrower()
-} catch (e) {
+} catch e {
     print(e.line, e.trace)
 }
 let fs = []

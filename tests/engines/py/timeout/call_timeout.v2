@@ -12,11 +12,11 @@
 let t0 = time()
 try {
     nap(30)
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message, "|", time() - t0 < 5)
 }
 try {
     nap(0)
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }

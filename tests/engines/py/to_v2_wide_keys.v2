@@ -10,7 +10,7 @@ let keys = @py {
 for i in 0..3 {
     try {
         print(to_v2(keys[i]))
-    } catch (e) {
+    } catch e {
         print(e.type, e.message)
     }
 }

@@ -22,8 +22,8 @@ func noisy() {
     return 0
 }
 let n = null
-try { n.x(noisy()) } catch (err) { print(err.message) }
-try { [].frobnicate(noisy()) } catch (err) { print(err.message) }
+try { n.x(noisy()) } catch err { print(err.message) }
+try { [].frobnicate(noisy()) } catch err { print(err.message) }
 // Documented parameter names bind by name (DOCS 3.5, 3.6).
 let xs = [1, 2]
 xs.push(3)

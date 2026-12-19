@@ -26,7 +26,7 @@ func g(x) {
     try {
         let y = x + 1
         throw error("E", f"bad ${y}")
-    } catch (e) {
+    } catch e {
         let z = e.message
         return z
     }

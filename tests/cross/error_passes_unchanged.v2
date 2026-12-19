@@ -19,7 +19,7 @@
 func through(call, data) {
     try {
         call(() => { throw error("K", "m", data) })
-    } catch (e) {
+    } catch e {
         return e.data
     }
 }

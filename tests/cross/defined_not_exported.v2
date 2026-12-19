@@ -8,7 +8,7 @@
     function triple(x) { return x * 3 }
     const quad = (x) => x * 4
 }
-try { print(double(4)) } catch (e) { print(e.message) }
-try { print(triple(4)) } catch (e) { print(e.message) }
-try { print(quad(4)) } catch (e) { print(e.message) }
-try { print(doubles(4)) } catch (e) { print(e.message) }
+try { print(double(4)) } catch e { print(e.message) }
+try { print(triple(4)) } catch e { print(e.message) }
+try { print(quad(4)) } catch e { print(e.message) }
+try { print(doubles(4)) } catch e { print(e.message) }

@@ -10,7 +10,7 @@ let frame = len("{\"t\":\"ret\",\"id\":3,\"value\":\"\"}")
 print(len(mk(64 * 1024 * 1024 - frame)))
 try {
     mk(64 * 1024 * 1024 - frame + 1)
-} catch (e) {
+} catch e {
     print(e.type)
 }
 print(mk(3))

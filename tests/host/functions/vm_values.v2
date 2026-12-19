@@ -54,7 +54,7 @@ func errors(k) {
 for k in 0..11 {
     try {
         print(errors(k))
-    } catch (e) {
+    } catch e {
         print(e.type, e.message, e.line, e.hint)
     }
 }
@@ -78,6 +78,6 @@ func arity() {
 }
 try {
     arity()
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line)
 }

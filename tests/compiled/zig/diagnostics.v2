@@ -11,7 +11,7 @@ try {
         }
         @export { f }
     }
-} catch (e) {
+} catch e {
     let d = e.data.diagnostics[0]
     print(e.type, e.message, e.line, d.line, d.col, d.severity)
 }
@@ -21,7 +21,7 @@ try {
         std.debug.print("{d}\n", .{1});
         const y = @as(u8, 1
     }
-} catch (e) {
+} catch e {
     print(e.type, e.line)
 }
 try {
@@ -31,7 +31,7 @@ try {
             _ = v2_no_such_symbol_xyz();
         }
     }
-} catch (e) {
+} catch e {
     let named = e.data.diagnostics.filter(d => "v2_no_such_symbol_xyz" in d.message)
     print(e.type, len(named) > 0, e.data.diagnostics[0].line)
 }
@@ -49,7 +49,7 @@ try {
         }
         @export { g }
     }
-} catch (e) {
+} catch e {
     let wrapper = e.data.diagnostics.filter(d => d.message.starts_with("in generated wrapper for 'f': "))
     print(e.line, e.message, wrapper[0].line)
 }

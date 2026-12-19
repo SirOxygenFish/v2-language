@@ -3,12 +3,12 @@
 // statement, JavaScript reads { as a block of code (DOCS 4).
 try {
     let v = @js { {a: 1} }
-} catch (e) {
+} catch e {
     print(e.type, e.foreign_type, e.message)
 }
 try {
     let v = @js { {"a": 1, "b": 2} }
-} catch (e) {
+} catch e {
     print(e.message)
 }
 let t = 5
@@ -17,7 +17,7 @@ try {
         const u = t * 2
         {"k": u}
     }
-} catch (e) {
+} catch e {
     print(e.message)
 }
 print(@js { ({a: 1}) })
@@ -27,12 +27,12 @@ print("done")
 // A key in any script is an identifier too: the same error, not the value of a label.
 try {
     let v = @js { {şehir: "İzmir"} }
-} catch (e) {
+} catch e {
     print(e.message)
 }
 try {
     let v = @js { {城市: "北京"} }
-} catch (e) {
+} catch e {
     print(e.message)
 }
 // One key on the last line of a block of several: a block with a label there too.
@@ -41,6 +41,6 @@ try {
         const city = "Izmir"
         {city: city}
     }
-} catch (e) {
+} catch e {
     print(e.message)
 }

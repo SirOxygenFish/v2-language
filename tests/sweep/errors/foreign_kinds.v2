@@ -3,7 +3,7 @@
 func show(f) {
     try {
         print(f())
-    } catch (e) {
+    } catch e {
         print(e.type, "|", e.foreign_type, "|", e.message, "|", e.lang)
     }
 }
@@ -30,7 +30,7 @@ show(noargs)
 show(v2error)
 try {
     chained()
-} catch (e) {
+} catch e {
     print(e.cause.foreign_type, e.cause.message)
 }
 @js {
@@ -54,6 +54,6 @@ show(obj)
 show(jchained)
 try {
     jchained()
-} catch (e) {
+} catch e {
     print(e.cause.foreign_type, e.cause.message)
 }

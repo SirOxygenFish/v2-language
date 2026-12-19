@@ -20,6 +20,6 @@
 print(thrice(14), twice("ab"))
 try {
     @import { hidden } from none
-} catch (e) {
+} catch e {
     print(e.message)
 }

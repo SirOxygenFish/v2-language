@@ -3,6 +3,6 @@
 try {
     @import { mean } from py.statistics
     print(mean([1, 2, 3]))
-} catch (e) {
+} catch e {
     print(e.type, e.message.split(" is your ")[0], "|", e.message.split(".py, ")[1])
 }

@@ -18,14 +18,14 @@
 print("waiting")
 try {
     @py { print("never") }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.foreign_type, "|", e.message)
 }
 @py { print("action") }
 func call() {
     try {
         return f()
-    } catch (e) {
+    } catch e {
         return e.message
     }
 }

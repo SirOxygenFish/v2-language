@@ -30,17 +30,17 @@ try {
         seen[0] += 1
         throw error("ValueError", "no comparing today")
     })
-} catch (e) {
+} catch e {
     print(e.type, e.message, seen[0])
 }
 try {
     c.qsort([2, 1], 2, 4, (a, b) => "less")
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
     c.qsort([2, 1], 2, 4, 42)
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 c.qsort([2, 1], 2, 4, (a, b) => {

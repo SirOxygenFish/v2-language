@@ -4,7 +4,7 @@ func stop() {
     try {
         print("stopping")
         exit(7)
-    } catch (e) {
+    } catch e {
         print("never caught")
     } finally {
         print("never runs")

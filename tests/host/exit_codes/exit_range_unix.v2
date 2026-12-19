@@ -4,7 +4,7 @@
 for code in [2147483648, -2147483649] {
     try {
         exit(code)
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
         print(e.hint)
     }

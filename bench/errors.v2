@@ -11,7 +11,7 @@ let bad = 0
 for i in 0..n {
     try {
         ok += check(i)
-    } catch (e) {
+    } catch e {
         bad += 1
     }
 }

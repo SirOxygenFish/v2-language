@@ -121,7 +121,7 @@ func run() {
     let local = "kept"
     try {
         each(check, [1, -2])
-    } catch (e) {
+    } catch e {
         print(e.type, e.message, local, e.line)
         print(e.trace)
     }
@@ -138,6 +138,6 @@ try {
         with ThreadPoolExecutor(2) as pool:
             list(pool.map(score, [1, 2]))
     }
-} catch (e) {
+} catch e {
     print(e.type, e.lang, e.message)
 }

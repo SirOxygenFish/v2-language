@@ -34,7 +34,7 @@ try {
         int getb(struct pk v) { return v.b; }
         @export { getb }
     }
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
 }
 try {
@@ -47,6 +47,6 @@ try {
         int getb(pt* p) { return p->b; }
         @export { getb }
     }
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
 }

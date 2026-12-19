@@ -5,7 +5,7 @@
 func show(f) {
     try {
         print(f())
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
     }
 }

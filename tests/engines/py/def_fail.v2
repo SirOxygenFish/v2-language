@@ -9,7 +9,7 @@ for i in 0..2 {
             raise ValueError("nope")
             @export { f }
         }
-    } catch (e) {
+    } catch e {
         errs.push(e)
     }
 }
@@ -17,7 +17,7 @@ print(errs[0].type, errs[0].foreign_type, errs[0].message, "|", errs[1].type, er
 // R46: an @import from it says why (INTERNALS 13.3 step 5).
 try {
     @import { f } from bad
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 // An @export name the block doesn't define fails the load, at that item.
@@ -29,7 +29,7 @@ for i in 0..2 {
                 pass
             @export { a, b }
         }
-    } catch (e) {
+    } catch e {
         print(e.type, "|", e.message, "|", e.line, e.col)
     }
 }
@@ -43,7 +43,7 @@ func load_again() {
 for i in 0..2 {
     try {
         load_again()
-    } catch (e) {
+    } catch e {
         print(e.type, "|", e.message)
     }
 }

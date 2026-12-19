@@ -26,5 +26,5 @@ for i in [1, 2] {
 @import { bump } from state
 bump()
 print(bump(), @lua { count }, @lua { type(string.format) })
-try { @lua(V2: 1) { 1 } } catch (e) { print(e.type, e.message) }
-try { @lua(end: 1) { 1 } } catch (e) { print(e.type, e.message) }
+try { @lua(V2: 1) { 1 } } catch e { print(e.type, e.message) }
+try { @lua(end: 1) { 1 } } catch e { print(e.type, e.message) }

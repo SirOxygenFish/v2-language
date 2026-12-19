@@ -23,12 +23,12 @@
 print(Point(3).twice(), Old(4).get(), plain(), sum(1, 2), wait(1), isList([1]))
 try {
     sum(1, b: 2)
-} catch (e) {
+} catch e {
     print(e.type)
 }
 try {
     leave()
-} catch (e) {
+} catch e {
     print(e.type, e.foreign_type, e.message)
 }
 let em = EventEmitter()
@@ -37,7 +37,7 @@ print(@js(name: "ada") { name.toUpperCase() }, @js { undefined }, @js { let a = 
 func err(f) {
     try {
         return f()
-    } catch (e) {
+    } catch e {
         return [e.type, e.foreign_type, e.message]
     }
 }
@@ -69,7 +69,7 @@ try {
     @ts {
         enum E { A }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message.index_of("ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX") >= 0 || e.message.index_of("ERR_INVALID_TYPESCRIPT_SYNTAX") >= 0)
 }
 print(@ts { const x: number = 2; x * 2 })

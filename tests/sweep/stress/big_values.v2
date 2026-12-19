@@ -30,7 +30,7 @@ print(len(echo(b)), echo(b) == b, jlength(b))
 let over = "x" * 70000000
 try {
     echo(over)
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 print(echo("still works"))

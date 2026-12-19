@@ -20,7 +20,7 @@ try {
         }
         @export { upper }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
@@ -30,7 +30,7 @@ try {
         }
         @export { keep }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
@@ -40,6 +40,6 @@ try {
         }
         @export { first }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }

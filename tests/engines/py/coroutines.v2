@@ -35,7 +35,7 @@ try {
             return inner()
         outer()
     }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 print(@py {

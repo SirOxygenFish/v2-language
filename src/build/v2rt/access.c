@@ -51,7 +51,7 @@ const char *v2_habit(V o, const char *n, Buf *own) {
     if (list && IS("count")) return "V2 counts with len(xs.filter(y => y == x))";
     if ((list || dict) && IS("clear")) return "V2 starts over with a new one: xs = [] (or d = {})";
     if (str && IS("ljust", "rjust", "center", "padEnd", "padStart")) return "V2 pads with \" \" * n, as in s + \" \" * (10 - len(s))";
-    if (str && IS("isdigit", "isnumeric", "isdecimal")) return "V2 checks for a number by converting it: try { int(s) } catch (e) { ... }";
+    if (str && IS("isdigit", "isnumeric", "isdecimal")) return "V2 checks for a number by converting it: try { int(s) } catch e { ... }";
     if (str && IS("count")) return "V2 counts a piece of text with len(s.split(piece)) - 1";
     if (str && IS("chars", "toCharArray")) return "V2 loops over a string's characters with for ch in s";
     if (str && IS("charAt")) return "V2 reads a character with s[i]";

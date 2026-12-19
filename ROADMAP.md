@@ -8,8 +8,8 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 11, the syntax refresh: 11.1 (short functions) done 2026-12-19 |
-| **Next task** | 11.2: optional parentheses around statement headers, and `catch e { }` |
+| **Current phase** | Phase 11, the syntax refresh: 11.1 (short functions) and 11.2 (optional parentheses, `catch e`) done 2026-12-19 |
+| **Next task** | 11.3: strings fill in `${…}` without an `f` |
 | **Released** | v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
 | **Last update** | 2026-12-19 |
 
@@ -148,7 +148,7 @@ rewritten ones, and explains each difference.
 - [x] **11.1** Short functions: `x => x * 2`, `(a, b = 2, ...rest) => a + b`, `() => 1` and
       `(x) => { … }`; an anonymous `func(…)` is a `SyntaxError` that names them, and the named
       `func f() { }` stays. `=> {` always starts a body, so a dict after `=>` goes in parentheses.
-- [ ] **11.2** Every statement header may be wrapped in parentheses (`for (x in xs) { }`), never
+- [x] **11.2** Every statement header may be wrapped in parentheses (`for (x in xs) { }`), never
       must be; `catch e { }`, `catch (e) { }` and `catch { }`.
 - [ ] **11.3** Strings fill in `${…}` without an `f`; `f"…"` is a `SyntaxError`.
 - [ ] **11.4** Builtin names: `from_json`, `to_json`, `to_data` and `env`.

@@ -4,7 +4,7 @@
 func probe(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type, e.line, e.col)
     }
 }

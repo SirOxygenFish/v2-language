@@ -7,7 +7,7 @@ let ag = @js {
 }
 try {
     for x in ag { print(x) }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
     print(e.hint)
 }
@@ -21,7 +21,7 @@ let pg = @py {
 }
 try {
     for x in pg { print(x) }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
     print(e.hint)
 }

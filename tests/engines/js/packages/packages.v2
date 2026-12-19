@@ -4,7 +4,7 @@
 func show(f) {
     try {
         print(f())
-    } catch (e) {
+    } catch e {
         print(e.type, "|", e.foreign_type, "|", e.message)
     }
 }
@@ -37,7 +37,7 @@ show(() => {
 })
 try {
     @import { x } from js."v2-test-broken"
-} catch (e) {
+} catch e {
     print(e.type, "|", e.foreign_type, "|", e.message.split("\n")[0])
 }
 show(() => {
@@ -49,7 +49,7 @@ show(() => {
 print(a())
 try {
     @import { b } from js."v2-test-exports/b"
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message.split(" in ")[0])
 }
 // A module with top-level await goes through import(); a CommonJS module that requires one
@@ -58,7 +58,7 @@ try {
 print(N)
 try {
     @import { val } from js."./wraptla.js"
-} catch (e) {
+} catch e {
     print(e.type, "|", e.foreign_type, "|", e.message.split("\n")[0])
 }
 // A module whose export is null has no names.

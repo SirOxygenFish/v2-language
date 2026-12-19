@@ -35,7 +35,7 @@ try {
     @js {
         @import { VERSION } from b
     }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 // A constant of a block that hasn't run when the importer loads is refused at the first call.

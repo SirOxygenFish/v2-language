@@ -15,16 +15,16 @@ func g() {
     for i in 0..3 {
         total += i
     }
-    try { print(totl) } catch (e) { print(e.type, e.message, e.hint) }
-    try { totl = 1 } catch (e) { print(e.type, e.message, e.hint) }
-    try { totl += 1 } catch (e) { print(e.type, e.message, e.hint) }
+    try { print(totl) } catch e { print(e.type, e.message, e.hint) }
+    try { totl = 1 } catch e { print(e.type, e.message, e.hint) }
+    try { totl += 1 } catch e { print(e.type, e.message, e.hint) }
     return total
 }
 print(g())
 func h() {
     const k = 5
-    try { k = 6 } catch (e) { print(e.type, e.message) }
-    try { k += 1 } catch (e) { print(e.type, e.message) }
+    try { k = 6 } catch e { print(e.type, e.message) }
+    try { k += 1 } catch e { print(e.type, e.message) }
     let s = ""
     for i in 0..5 { s += str(i) }
     return [k, s]

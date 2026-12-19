@@ -13,17 +13,17 @@ print(s.upper("abc"), s.rep("-", 3))
 print(concat(["a", "b"], "+"))
 // A block's require gets the same module: one per run.
 print(@lua { require("fixtures.geo").NAME }, @lua { package.loaded["fixtures.geo"] == require("fixtures.geo") })
-try { @import { nothing } from lua.fixtures.geo } catch (e) { print(e.type, e.message) }
-try { @import lua.fixtures.empty as em } catch (e) { print(e.type, e.message); print(e.hint) }
-try { @import { f } from lua.fixtures.broken } catch (e) { print(e.type, e.foreign_type, e.message, e.line) }
-try { @import { x } from lua.no_such_module } catch (e) { print(e.type, e.message); print(e.hint) }
+try { @import { nothing } from lua.fixtures.geo } catch e { print(e.type, e.message) }
+try { @import lua.fixtures.empty as em } catch e { print(e.type, e.message); print(e.hint) }
+try { @import { f } from lua.fixtures.broken } catch e { print(e.type, e.foreign_type, e.message, e.line) }
+try { @import { x } from lua.no_such_module } catch e { print(e.type, e.message); print(e.hint) }
 // A block imports only functions: a constant gets Lua's own way to import it (13.7).
 try {
     print(@lua {
         @import { NAME } from lua.fixtures.geo
         return NAME
     })
-} catch (e) {
+} catch e {
     print(e.type, e.message)
     print(e.hint)
 }

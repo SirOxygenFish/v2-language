@@ -15,6 +15,6 @@
 }
 @import { bump, count } from j
 @import { tbump, tcount } from t
-try { bump(1, by: 2) } catch (e) { print(e.type, "|", e.message) }
-try { tbump(1, by: 2) } catch (e) { print(e.type, "|", e.message) }
+try { bump(1, by: 2) } catch e { print(e.type, "|", e.message) }
+try { tbump(1, by: 2) } catch e { print(e.type, "|", e.message) }
 print(count(), tcount())

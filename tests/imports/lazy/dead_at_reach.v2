@@ -7,7 +7,7 @@ try {
         import os
         os._exit(3)
     }
-} catch (e) {
+} catch e {
     print(e.type)
 }
 @py after {

@@ -17,7 +17,7 @@
 print(count_primes(100000))
 try {
     risky(3)
-} catch (e) {
+} catch e {
     print(e.type, e.lang, e.foreign_type, "boom" in e.message, e.message)
     print(e.line, e.trace[0])
 }

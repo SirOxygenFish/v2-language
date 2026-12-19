@@ -205,7 +205,6 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
         (_, _, Some(Op::Eq)) if word(1).is_some() && matches!(op(2), Some(Op::Comma | Op::LParen)) => {
             format!("V2 writes a named argument as name: value, as in f(x, {}: 2)", word(1).unwrap_or("name"))
         }
-        (_, Some(_), _) if matches!(tok(1), Some(Tok::Kw(Kw::Catch))) => "V2 writes catch (e) { ... }".into(),
         (_, _, Some(Op::Eq)) if op(1) == Some(Op::EqEq) => "V2 compares with == (there is no ===)".into(),
         (_, _, Some(Op::Eq)) if op(1) == Some(Op::Ne) => "V2 compares with != (there is no !==)".into(),
         // `:` continues its line (3.3), so the next token is on a later line.
@@ -824,15 +823,22 @@ impl<'a> Parser<'a> {
                 let mut finally = None;
                 if self.newlines_before(Kw::Catch) {
                     self.bump();
-                    let name = if self.at_op(Op::LParen) {
-                        self.bump();
-                        let n = self.expect_name("a name for the error")?;
-                        // TypeScript's `catch (e: Error)`, Java's `catch (Exception e)`.
-                        if matches!(self.peek(), Tok::Op(Op::Colon) | Tok::Ident(_)) {
-                            let d = Diag::new(format!("expected `)`, found {}", self.peek()), self.span());
-                            return Err(d.hint("V2 catches every error: catch (e) { … }, then test e.type"));
+                    // `catch e { }`, `catch (e) { }` or `catch { }` (3.9).
+                    let paren = self.at_op(Op::LParen);
+                    let name = if paren || matches!(self.peek(), Tok::Ident(_)) {
+                        if paren {
+                            self.bump();
                         }
-                        self.expect_op(Op::RParen)?;
+                        let n = self.expect_name("a name for the error")?;
+                        // TypeScript's `catch (e: Error)`, Java's `catch (Exception e)`, Python's
+                        // `Exception as e`.
+                        if matches!(self.peek(), Tok::Op(Op::Colon) | Tok::Ident(_) | Tok::Kw(Kw::As)) {
+                            let d = Diag::new(format!("expected {}, found {}", if paren { "`)`" } else { "`{`" }, self.peek()), self.span());
+                            return Err(d.hint("V2 catches every error: catch e { … }, then test e.type"));
+                        }
+                        if paren {
+                            self.expect_op(Op::RParen)?;
+                        }
                         Some(n)
                     } else {
                         None
@@ -851,7 +857,7 @@ impl<'a> Parser<'a> {
                         k += 1;
                     }
                     let except = matches!(self.peek_at(k), Tok::Ident(w) if &**w == "except");
-                    return Err(if except { d.hint("V2 writes except as catch: try { ... } catch (e) { ... }") } else { d });
+                    return Err(if except { d.hint("V2 writes except as catch: try { ... } catch e { ... }") } else { d });
                 }
                 StmtKind::Try { body, catch, finally }
             }
@@ -892,15 +898,16 @@ impl<'a> Parser<'a> {
 
     fn for_stmt(&mut self) -> Result<StmtKind, Diag> {
         self.bump();
-        if self.at_op(Op::LParen) {
-            // Python's `for (a, b) in pairs`: no unpacking (2.4).
-            let names = matches!(self.peek_at(1), Tok::Ident(_)) && matches!(self.peek_at(2), Tok::Op(Op::Comma));
-            return Err(Diag::new("a for head takes no parentheses", self.span()).hint(if names { FOR_NAMES_HINT } else { "for x in xs { … }" }));
+        // `for (x in xs) { }`: a head may be wrapped in parentheses (3.7).
+        let paren = self.at_op(Op::LParen);
+        if paren {
+            self.bump();
         }
         // `for [a, b] in …`, `for i, (a, b) in …`: a loop variable that would unpack.
         let unpacks = |at: bool| move |d: Diag| if at { d.hint(FOR_NAMES_HINT) } else { d };
         let at = self.at_op(Op::LBracket);
-        let first = self.expect_name("a loop variable after `for`").map_err(unpacks(at))?;
+        // C's `for (let i = 0; i < n; i++)`.
+        let first = self.expect_name("a loop variable after `for`").map_err(|d| if paren && !at { d.hint("for x in xs { … }") } else { unpacks(at)(d) })?;
         let second = if self.at_op(Op::Comma) {
             self.bump();
             let at = self.at_op(Op::LParen) || self.at_op(Op::LBracket);
@@ -910,8 +917,10 @@ impl<'a> Parser<'a> {
         };
         if !self.at_kw(Kw::In) {
             let d = Diag::new(format!("expected `in`, found {}", self.peek()), self.span());
-            // Python's `for root, dirs, files in os.walk(d)`: a third name.
-            return Err(if second.is_some() && self.at_op(Op::Comma) { d.hint(FOR_NAMES_HINT) } else { d });
+            // Python's `for root, dirs, files in os.walk(d)`: a third name; `for (a, b) in pairs`:
+            // no unpacking (2.4).
+            let names = second.is_some() && (self.at_op(Op::Comma) || (paren && self.at_op(Op::RParen)));
+            return Err(if names { d.hint(FOR_NAMES_HINT) } else { d });
         }
         self.bump();
         self.deeper()?;
@@ -926,6 +935,9 @@ impl<'a> Parser<'a> {
         } else {
             ForIter::Value(start)
         };
+        if paren {
+            self.expect_op(Op::RParen)?;
+        }
         let body = self.body("for")?;
         Ok(StmtKind::For { first, second, iter, body })
     }
@@ -2081,7 +2093,7 @@ func f(x, y = 2, ...rest) {
 try {
     throw "e"
 }
-catch (e) {
+catch e {
 } finally {
 }
 import "./util.v2" as util
@@ -2111,7 +2123,6 @@ extern "m" as m { double cos(double x); }
         assert_eq!(err("try { }"), "try needs a catch or a finally");
         assert_eq!(err("let r = 0..3"), "a..b is only allowed in a for head; use range(a, b)");
         assert_eq!(err("for i, x in 0..3 { }"), "a range loop takes one variable");
-        assert_eq!(err("for (x in xs) { }"), "a for head takes no parentheses");
         assert_eq!(err("func f(a, a) { }"), "duplicate parameter 'a'");
         assert_eq!(err("func f(a = 1, b) { }"), "a parameter without a default can't follow one with a default");
         assert_eq!(err("func f(...r, b) { }"), "...rest must be the last parameter");
@@ -2222,9 +2233,8 @@ extern "m" as m { double cos(double x); }
         assert_eq!(hint("print(1 !== 2)"), "V2 compares with != (there is no !==)");
         assert_eq!(hint("for i in 1..=3 {\n}"), "a..b leaves out b: for 1, 2 and 3 write 1..4");
         assert_eq!(hint("dumps(d, indent=2)"), "V2 writes a named argument as name: value, as in f(x, indent: 2)");
-        assert_eq!(hint("try {\n} catch e {\n}"), "V2 writes catch (e) { ... }");
         // Round 21 (L2): a typed catch, Python's unpacking loops and *args.
-        let any = "V2 catches every error: catch (e) { … }, then test e.type";
+        let any = "V2 catches every error: catch e { … }, then test e.type";
         assert_eq!(diag("try {\n} catch (e: Error) {\n}").message, "expected `)`, found `:`");
         assert_eq!(hint("try {\n} catch (e: Error) {\n}"), any);
         assert_eq!(hint("try {\n} catch (Exception e) {\n}"), any);
@@ -2304,8 +2314,8 @@ if x and x {
         assert_eq!(hint("@py(1 + 2) { 1 }"), args);
         assert_eq!(hint("let x = 2\nprint(f\"{x:.2f}\")"), "write ${x:.2f} for its value, or ${\"{x:.2f}\"} for the text {x:.2f}");
         assert_eq!(hint("let s = \"big\" if x > 2 else \"small\""), "V2 writes a conditional value as cond ? a : b, as in x > 2 ? \"big\" : \"small\"");
-        assert_eq!(hint("try {\n} except (e) {\n}"), "V2 writes except as catch: try { ... } catch (e) { ... }");
-        assert_eq!(hint("try {\n}\nexcept (e) {\n}"), "V2 writes except as catch: try { ... } catch (e) { ... }");
+        assert_eq!(hint("try {\n} except (e) {\n}"), "V2 writes except as catch: try { ... } catch e { ... }");
+        assert_eq!(hint("try {\n}\nexcept (e) {\n}"), "V2 writes except as catch: try { ... } catch e { ... }");
         assert_eq!(hint("func by_len(s) => len(s)"), "a named function has a { } body: func by_len(s) { return … }, or write let by_len = (s) => …");
         assert_eq!(hint("print \"hi\""), "print is a function in V2: print(\"hello\")");
         assert_eq!(hint("import numpy as np"), "a Python module is imported with @import py.numpy as np; another .v2 file with import \"./util.v2\" as util");
@@ -2512,6 +2522,62 @@ if x and x {
         assert!(parse_str("func f(x) {\n    return x\n}").is_ok());
         let d = diag("func f(x, y) => x * 2");
         assert_eq!(d.hint.as_deref(), Some("a named function has a { } body: func f(x, y) { return … }, or write let f = (x, y) => …"));
+    }
+
+    #[test]
+    fn optional_parentheses() {
+        // ROADMAP 11.2: a statement's head may be wrapped in parentheses, the same tree either way.
+        let head = |src: &str| match parse_str(src).unwrap_or_else(|e| panic!("{src}: {e}")).remove(0).kind {
+            StmtKind::For { first, second, iter, body } => {
+                let iter = match iter {
+                    ForIter::Range(a, b) => format!("{}..{}", show(&a), show(&b)),
+                    ForIter::Value(v) => show(&v),
+                };
+                format!("{} {:?} {iter} {}", first.text, second.map(|s| s.text), body.stmts.len())
+            }
+            StmtKind::Try { catch, .. } => format!("{:?}", catch.map(|(n, b)| (n.map(|n| n.text), b.stmts.len()))),
+            StmtKind::If { arms, .. } => show(&arms[0].0),
+            StmtKind::While { cond, .. } => show(&cond),
+            other => panic!("{src}: {other:?}"),
+        };
+        for (bare, wrapped) in [
+            ("for x in xs { f(x) }", "for (x in xs) { f(x) }"),
+            ("for i, x in xs { }", "for (i, x in xs) { }"),
+            ("for k, v in {a: 1} { }", "for (k, v in {a: 1}) { }"),
+            ("for i in 0..n { }", "for (i in 0..n) { }"),
+            ("for i in a + 1..f(n) { }", "for (\n    i in a + 1..f(n)\n) { }"),
+            ("try { } catch e { g(e) }", "try { } catch (e) { g(e) }"),
+            ("try {\n}\ncatch e {\n}", "try {\n}\ncatch (e) {\n}"),
+            ("if x > 0 { }", "if (x > 0) { }"),
+            ("while x > 0 { }", "while (x > 0) { }"),
+        ] {
+            assert_eq!(head(bare), head(wrapped), "{wrapped}");
+        }
+        assert_eq!(head("for (i, x in xs) { }"), "i Some(\"x\") xs 0");
+        assert_eq!(head("try { } catch e { g(e) }"), "Some((Some(\"e\"), 1))");
+        assert_eq!(head("try { } catch { }"), "Some((None, 0))");
+        assert!(parse_str("try { } catch e { } finally { }").is_ok());
+        // The parentheses close after the iterable, not after the names.
+        let names = "a for loop takes one name, or two (index or key, then item): for e in walk(d) { let root = e[0] … }, or loop in a @py block";
+        let d = diag("for (a, b) in xs {\n}");
+        assert_eq!((d.message.as_str(), d.hint.as_deref()), ("expected `in`, found `)`", Some(names)));
+        assert_eq!(err("for (x) in xs { }"), "expected `in`, found `)`");
+        assert_eq!(err("for (x in xs { }"), "`(` is never closed");
+        let d = diag("for (let i = 0; i < 3; i++) {\n}");
+        assert_eq!((d.message.as_str(), d.hint.as_deref()), ("expected a loop variable after `for`, found keyword `let`", Some("for x in xs { … }")));
+        // A typed catch, with or without the parentheses.
+        let any = "V2 catches every error: catch e { … }, then test e.type";
+        for (src, message) in [
+            ("try {\n} catch e: Error {\n}", "expected `{`, found `:`"),
+            ("try {\n} catch Exception e {\n}", "expected `{`, found name `e`"),
+            ("try {\n} catch Exception as e {\n}", "expected `{`, found keyword `as`"),
+            ("try {\n} catch (e: Error) {\n}", "expected `)`, found `:`"),
+            ("try {\n} catch (Exception as e) {\n}", "expected `)`, found keyword `as`"),
+        ] {
+            let d = diag(src);
+            assert_eq!((d.message.as_str(), d.hint.as_deref()), (message, Some(any)), "{src}");
+        }
+        assert_eq!(err("try { } catch (e { }"), "`(` is never closed");
     }
 
     #[test]

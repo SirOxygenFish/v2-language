@@ -4,6 +4,6 @@
 print("ran", args())
 try {
     throw error("ValueError", "x")
-} catch (e) {
+} catch e {
     print(e.line)
 }

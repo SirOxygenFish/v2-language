@@ -24,6 +24,6 @@ print(code2(2, o), o)
 print(make(), gety({x: 1, y: 2}))
 try {
     getb({a: 1, b: 2})
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
 }

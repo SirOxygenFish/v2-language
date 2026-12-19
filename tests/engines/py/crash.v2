@@ -4,7 +4,7 @@
 func show(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type, "|", e.message.starts_with("engine 'py' (pid "), "|", e.message.split(") exited")[-1])
     }
 }
@@ -20,7 +20,7 @@ func show(f) {
 show(die)
 try {
     fine()
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 print("the script continues")

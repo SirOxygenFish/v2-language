@@ -12,12 +12,12 @@ print(json_stringify(exec(["sh", "-c", r"printf 'a\377b'"]).stdout))
 // exec has no env: or cwd: (DOCS 3.11): the hint shows the shell way.
 try {
     exec(["npm", "run", "build"], env: {NODE_ENV: "production"})
-} catch (e) {
+} catch e {
     print(e.type, "|", e.hint)
 }
 // A command line given as one string whose program is the shell's own: the shell form at once.
 try {
     exec("export X=1")
-} catch (e) {
+} catch e {
     print(e.message, "|", e.hint)
 }

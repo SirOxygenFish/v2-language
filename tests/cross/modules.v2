@@ -23,7 +23,7 @@ try {
         @import { pi } from py.math
         pass
     }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 print(@js {
@@ -42,7 +42,7 @@ try {
         @import { x } from py.v2_no_such_module
         pass
     }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 print(@js {

@@ -5,7 +5,7 @@ let here = @js { __dirname }
 func show(f) {
     try {
         print(f())
-    } catch (e) {
+    } catch e {
         print(e.type, "|", e.hint == null ? null : e.hint.replace(here, "<here>").replace("\\", "/"))
     }
 }

@@ -30,13 +30,13 @@ print(m)
 // Did-you-mean takes the first of equally close keys, in order.
 try {
     m.remove("x")
-} catch (err) {
+} catch err {
     print(err.type + ": " + err.message)
 }
 try {
     m.remove("y")
     m.remove("y")
-} catch (err) {
+} catch err {
     print(err.type + ": " + err.message)
 }
 print(m)

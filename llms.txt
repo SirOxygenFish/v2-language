@@ -85,7 +85,8 @@ print(null ?? "default", 1 == 1.0, [1, [2]] == [1, [2]])
 - Control flow: `if c { } elif c { } else { }`, `while c { }`, `for x in xs { }`,
   `for i, x in xs { }` (index and item), `for k, v in d { }`, `for ch in "text" { }`,
   `for i in 0..n { }` (`a..b` only in a `for` head; elsewhere `range(a, b)`). `break`, `continue`.
-  Braces are required and `{` stays on the header's line. A loop walks a snapshot of its list.
+  Braces are required and `{` stays on the header's line; parentheses around a head are optional
+  (`for (x in xs) { }`, `catch (e) { }`). A loop walks a snapshot of its list.
 - Functions: `func f(a, b = 2, ...rest) { return … }`; anonymous `x => x * 2`,
   `(a, b = 2) => a + b`, `() => 1` or `(x) => { … }` (statements; a dict body needs parentheses,
   `x => ({k: x})`). `func(…)` without a name is a `SyntaxError`. Named arguments: `f(1, b: 3)`.
@@ -115,7 +116,7 @@ func parse_port(text) {
 }
 try {
     parse_port("99999")
-} catch (e) {
+} catch e {
     print(e.type, "-", e.message)
 } finally {
     print("done")
@@ -125,7 +126,7 @@ try {
 ### Errors
 
 - `error(type, message, data = null)` makes an error value; `throw e` raises it; `throw "text"` is
-  `throw error("Error", "text")`. `catch (e) { }` catches every error (test `e.type`); `catch { }`
+  `throw error("Error", "text")`. `catch e { }` catches every error (test `e.type`); `catch { }`
   without a name is fine; `finally` runs after both.
 - Fields: `e.type`, `e.message`, `e.file`, `e.line`, `e.col`, `e.trace` (innermost first),
   `e.data`, `e.lang` (null, or the engine tag), `e.foreign_type`, `e.cause`, `e.hint`.
@@ -300,7 +301,7 @@ print(len(s), 2 in to_v2(s))
 @import { ratio } from risky
 try {
     ratio(1, 0)
-} catch (e) {
+} catch e {
     print(e.type, e.foreign_type, e.lang)
     print(e.message)
 }
@@ -517,7 +518,7 @@ collection (`__del__` runs later), and packages written in C may be slower or mi
 | `{**a, **b}`, `{...a, ...b}` | `let c = a.copy()`, then `for k, v in b { c[k] = v }` |
 | `for k, v in d.items()` | `for k, v in d` |
 | `raise ValueError("x")`, `throw new Error("x")` | `throw error("ValueError", "x")` |
-| `except E as e`, `catch (e: Error)` | `catch (e) { … }`, then test `e.type` |
+| `except E as e`, `catch (e: Error)` | `catch e { … }`, then test `e.type` |
 | `xs.append(x)`, `xs.length` | `xs.push(x)`, `len(xs)` |
 | `", ".join(xs)` | `xs.join(", ")` |
 | `print(x, file=sys.stderr)` | `print(x, stderr: true)` |

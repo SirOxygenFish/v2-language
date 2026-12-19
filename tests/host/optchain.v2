@@ -9,17 +9,17 @@ print(a?.b.c(f()))
 print(calls)
 try {
     print((a?.b).c)
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
     print({"b": null}?.b.c)
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
     print({}?.x)
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 let user = {name: "Ada", address: null}

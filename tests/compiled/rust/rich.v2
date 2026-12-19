@@ -39,12 +39,12 @@ print(r)
 print(apply(p => p.x * 100 + p.y, {x: 7, y: 8}))
 try {
     total(null)
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
 }
 let ys = [1, 2]
 try {
     panics(ys)
-} catch (e) {
+} catch e {
     print(e.type, e.foreign_type, e.message, ys)
 }

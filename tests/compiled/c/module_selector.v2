@@ -13,7 +13,7 @@
 @import { go } from a
 try {
     go()
-} catch (e) {
+} catch e {
     print(e.type, e.line, e.message)
 }
 @py p {
@@ -25,6 +25,6 @@ try {
 @import { call } from p
 try {
     call()
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }

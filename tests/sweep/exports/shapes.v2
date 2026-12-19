@@ -3,14 +3,14 @@
 func err(f) {
     try {
         return str(f())
-    } catch (e) {
+    } catch e {
         return f"${e.type}: ${e.message}"
     }
 }
 func kind(f) {
     try {
         return str(f())
-    } catch (e) {
+    } catch e {
         return e.type
     }
 }
@@ -70,7 +70,7 @@ try {
             return 1
         @export { f, g }
     }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 print(err(() => {

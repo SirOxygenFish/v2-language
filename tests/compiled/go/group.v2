@@ -24,7 +24,7 @@ print(hello("go"), lib.triple(14), same(), lib.same())
 try {
     @import { broken } from bad
     print(broken())
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line)
 }
 print(hello("again"), lib.count(), lib.count())

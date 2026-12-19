@@ -19,13 +19,13 @@
 @import { f, down_py } from a
 try {
     f(0)
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 print(down_py(31))
 try {
     down_py(32)
-} catch (e) {
+} catch e {
     print(e.type)
 }
 print("survived")

@@ -9,7 +9,7 @@ while true {
             break
         }
         print(f"[${line}]")
-    } catch (e) {
+    } catch e {
         print(e.type, e.message)
     }
 }

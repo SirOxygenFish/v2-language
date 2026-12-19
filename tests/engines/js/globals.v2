@@ -33,6 +33,6 @@ print(fetch(), helper())
 try {
     @import { atob } from own
     print(atob)
-} catch (e) {
+} catch e {
     print(e.message)
 }

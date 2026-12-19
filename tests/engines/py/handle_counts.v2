@@ -19,7 +19,7 @@ print(@py {
 })
 try {
     let value = @py { [__import__("sys").v2_things.pop(0), "\ud800"] }
-} catch (e) {
+} catch e {
     print(e.type)
 }
 print(@py {

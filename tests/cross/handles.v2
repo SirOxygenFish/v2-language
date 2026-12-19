@@ -18,7 +18,7 @@ let date = @py { import datetime; datetime.date(2024, 1, 2) }
 func show(f) {
     try {
         print(f())
-    } catch (e) {
+    } catch e {
         print(e.type, "|", e.message)
     }
 }

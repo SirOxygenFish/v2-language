@@ -33,7 +33,7 @@ print(len(counted()), count())
 print(len(sized()), count())
 try {
     to_v2(chain())
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }
 // A function's Promise that can't settle isn't a block's value.
@@ -44,6 +44,6 @@ try {
 @import { hang } from @js
 try {
     hang()
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }

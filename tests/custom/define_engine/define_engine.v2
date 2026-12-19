@@ -2,7 +2,7 @@
 // R59 (INTERNALS 17.2): a custom engine declared in the script, with no v2.toml beside it.
 try {
     @nq { x }
-} catch (e) {
+} catch e {
     print(e.type, e.message.ends_with("or with define_engine"))
 }
 define_engine("nd", kind: "run", command: ["node", "{file}"], ext: "js")
@@ -10,13 +10,13 @@ define_engine("nd", kind: "run", command: ["node", "{file}"], ext: "js")
 for args in [["nd", ["node", "{file}"]], ["py", ["node", "{file}"]], ["rs", ["node", "{file}"]], ["nx", ["node"]], ["Bad", ["node", "{file}"]]] {
     try {
         define_engine(args[0], kind: "run", command: args[1])
-    } catch (e) {
+    } catch e {
         print(e.type, e.message)
     }
 }
 try {
     define_engine("nb", kind: "run", command: ["node", "{file}"], colour: "red")
-} catch (e) {
+} catch e {
     print(e.type)
 }
 import "./fixtures/lib.v2" as lib

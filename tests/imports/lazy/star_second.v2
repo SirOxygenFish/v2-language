@@ -13,6 +13,6 @@
 try {
     @import { two } from @py
     print(two())
-} catch (e) {
+} catch e {
     print(e.message)
 }

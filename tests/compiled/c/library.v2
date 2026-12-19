@@ -38,11 +38,11 @@ print(nothing())
 print(type(half), str(half))
 try {
     low_byte(1.5)
-} catch (e) {
+} catch e {
     print(e.type)
 }
 try {
     half(x: 1)
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }

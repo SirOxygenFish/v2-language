@@ -26,18 +26,18 @@
 print(reversed("stressed") == "desserts")
 try {
     reversed(null)
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
     fails(1)
-} catch (e) {
+} catch e {
     print(e.type, e.lang, "runtime_error" in e.foreign_type, e.message, e.line)
     print(e.foreign_type)
 }
 try {
     fails(2)
-} catch (e) {
+} catch e {
     print(e.type, e.lang, e.foreign_type, e.message)
 }
 // The library stays loaded and usable.

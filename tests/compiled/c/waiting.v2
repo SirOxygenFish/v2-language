@@ -15,12 +15,12 @@
 print("not called, not built")
 try {
     g()
-} catch (e) {
+} catch e {
     print(e.type)
 }
 try {
     g()
-} catch (e) {
+} catch e {
     print(e.type, e.message.starts_with("block 'broken' failed to load: "))
 }
 @c works {

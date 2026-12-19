@@ -4,11 +4,11 @@
 let t0 = time()
 try {
     @ts { const end: number = Date.now() + 30000; while (Date.now() < end) {} }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message, "|", time() - t0 < 5)
 }
 try {
     @js { 1 }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }

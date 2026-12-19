@@ -23,7 +23,7 @@ print(add(2, 3))
 func show(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
     }
 }
@@ -46,7 +46,7 @@ try {
         }
         @export { upper }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 try {
@@ -56,6 +56,6 @@ try {
         }
         @export { first }
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }

@@ -36,7 +36,7 @@ print(p.x, p.y, p[0], type(p))
 func show(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
     }
 }

@@ -33,7 +33,7 @@ func divide(a, b) {
 print(divide(1.0, 4), divide(7, 2.0))
 try {
     divide(1.0, 0)
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line)
 }
 print(float("inf") > 1e308, float("nan") == float("nan"), 2 ** -1.0, 7.5 % -2)
@@ -82,7 +82,7 @@ func lookups(keys) {
     for k in keys {
         try {
             found += d[k]
-        } catch (e) {
+        } catch e {
             missing.push(e.type)
         }
     }
@@ -102,7 +102,7 @@ func first_long(xs, n) {
 print(first_long(["ab", "abcd", "abcdef"], 3))
 try {
     first_long(["ab"], 3)
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 

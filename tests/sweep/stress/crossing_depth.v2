@@ -23,7 +23,7 @@ func bounce(n) {
 print(bounce(20))
 try {
     print(bounce(100))
-} catch (e) {
+} catch e {
     print(e.type)
 }
 print(bounce(20))

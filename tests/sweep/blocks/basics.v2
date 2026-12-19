@@ -67,21 +67,21 @@ try {
         import sys
         sys.exit(3)
     }
-} catch (e) {
+} catch e {
     print(e.type, e.foreign_type)
 }
 try {
     @js { process.exit(1) }
-} catch (e) {
+} catch e {
     print(e.type)
 }
 try {
     @py { def( }
-} catch (e) {
+} catch e {
     print(e.type, e.foreign_type, e.line)
 }
 try {
     @js { let = }
-} catch (e) {
+} catch e {
     print(e.type, e.foreign_type, e.line)
 }

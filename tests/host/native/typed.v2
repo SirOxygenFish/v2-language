@@ -19,7 +19,7 @@ try {
     for i in 0..3 {
         x = x + 1
     }
-} catch (e) {
+} catch e {
     print(e.type)
 }
 
@@ -50,7 +50,7 @@ try {
         K += 1
         k += 1
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message, k)
 }
 
@@ -64,7 +64,7 @@ func depth(n) {
 print(depth(9999))
 try {
     depth(10000)
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 
@@ -76,7 +76,7 @@ let caught = 0
 for i in 0..6 {
     try {
         total = sq(3037000500 + i)
-    } catch (e) {
+    } catch e {
         caught += 1
     }
 }
@@ -180,6 +180,6 @@ try {
         let later = 5
         m += 1
     }
-} catch (e) {
+} catch e {
     print(e.type)
 }

@@ -20,7 +20,7 @@ print("no language yet")
 func show(fn) {
     try {
         print(fn())
-    } catch (e) {
+    } catch e {
         print(e.type, "|", e.message)
     }
 }

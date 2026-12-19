@@ -30,7 +30,7 @@ try {
         int helper() { return 1; }
         printf("%d", helper());
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 // The review of 2.4: only top-level #include lines move to the top (15.5): one in a raw string,

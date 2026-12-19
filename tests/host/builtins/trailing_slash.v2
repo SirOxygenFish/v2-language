@@ -7,7 +7,7 @@ write_file(f, "data")
 func show(g) {
     try {
         print(g())
-    } catch (e) {
+    } catch e {
         // The hint's path is in quotes, a Windows one's backslashes doubled.
         print(e.message.replace(home, "~"), "|", e.hint.replace(home.replace("\\", "\\\\"), "~"))
     }

@@ -3,11 +3,11 @@
 let t0 = time()
 try {
     @py { import time; time.sleep(30) }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message, "|", time() - t0 < 5)
 }
 try {
     @py { 1 }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }

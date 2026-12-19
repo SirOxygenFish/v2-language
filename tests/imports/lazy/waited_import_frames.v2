@@ -12,11 +12,11 @@ func use() {
 print("not started yet")
 try {
     use()
-} catch (e) {
+} catch e {
     show(e)
 }
 try {
     thing()
-} catch (e) {
+} catch e {
     show(e)
 }

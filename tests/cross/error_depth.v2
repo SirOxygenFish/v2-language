@@ -36,7 +36,7 @@ for f in [echo, pecho] {
     for deep in [chain(257), chain(1000), [mixed]] {
         try {
             f(deep)
-        } catch (e) {
+        } catch e {
             print(e.type, e.message.starts_with("value nested deeper than 256 levels"))
         }
     }

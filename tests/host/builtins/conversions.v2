@@ -10,7 +10,7 @@ show(() => range(end: 3))           // positional only (5.10)
 func show(f) {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
     }
 }

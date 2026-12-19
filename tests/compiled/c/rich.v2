@@ -42,6 +42,6 @@ print(fold([1, 2, 3], 3, (acc, x) => acc * 10 + x, 0))
 print(swap({w: 1, h: 2}))
 try {
     grow({s: {w: 1}, label: "", tags: [0, 0]}, 1)
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
 }

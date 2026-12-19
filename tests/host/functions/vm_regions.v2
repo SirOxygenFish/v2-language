@@ -42,7 +42,7 @@ for k, v in {a: 1, b: 2} {
             throw error("E", k)
         }
         print(k)
-    } catch (e) {
+    } catch e {
         print("caught", e.message, e.line)
     } finally {
         print("fin", k)
@@ -81,14 +81,14 @@ try {
     for n in 0..2 {
         limit += 1
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line)
 }
 try {
     for n in 0..2 {
         later += n
     }
-} catch (e) {
+} catch e {
     print(e.type, e.message, e.line)
 }
 let later = 0

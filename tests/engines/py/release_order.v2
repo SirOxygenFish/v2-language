@@ -53,14 +53,14 @@ func boom() {
 func f(a, b = boom(), c = 0) {
     return 1
 }
-try { f(make("a"), c: make("c")) } catch (e) { print(e.message) }
+try { f(make("a"), c: make("c")) } catch e { print(e.message) }
 print(take())
 func g(a, b = 0, c = 0, d = 0) {
     return 1
 }
-try { g(make("a"), d: make("d"), c: make("c"), b: boom()) } catch (e) { print(e.message) }
+try { g(make("a"), d: make("d"), c: make("c"), b: boom()) } catch e { print(e.message) }
 print(take())
-try { g(make("a"), make("b"), d: boom()) } catch (e) { print(e.message) }
+try { g(make("a"), make("b"), d: boom()) } catch e { print(e.message) }
 print(take())
 
 func keep(h) {

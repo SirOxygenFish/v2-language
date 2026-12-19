@@ -3,7 +3,7 @@
 for f in [() => @sh { echo hi }, () => @cmd { echo hi }, () => @powershell { Write-Output 1 }] {
     try {
         f()
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
     }
 }

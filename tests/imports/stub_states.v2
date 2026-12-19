@@ -23,14 +23,14 @@ try {
         @export { failed }
         raise ValueError("no")
     }
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.message)
 }
 try {
     @py part {
         @export { partial }
     }
-} catch (e) {
+} catch e {
     print(e.message)
 }
 @py loading {
@@ -66,14 +66,14 @@ try {
         @export { failed }
         throw new RangeError("no");
     }
-} catch (e) {
+} catch e {
     print(e.foreign_type, e.message)
 }
 try {
     @js jpart {
         @export { partial }
     }
-} catch (e) {
+} catch e {
     print(e.message)
 }
 @js jloading {

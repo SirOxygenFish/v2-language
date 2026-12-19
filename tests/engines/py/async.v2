@@ -17,12 +17,12 @@
 print(answer())
 try {
     fail()
-} catch (e) {
+} catch e {
     print(e.type, e.foreign_type, e.message)
 }
 // py (awaiting) -> V2 -> py: the inner coroutine can't be awaited on the running loop.
 try {
     via_v2(() => answer())
-} catch (e) {
+} catch e {
     print(e.type, "|", e.message)
 }

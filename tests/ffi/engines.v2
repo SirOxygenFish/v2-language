@@ -13,12 +13,12 @@ let d = @py {
 }
 try {
     abs(d)
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
 }
 try {
     @py(p) { print(p) }
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
 }
 @py stash {
@@ -29,20 +29,20 @@ try {
 @import { keep } from stash
 try {
     keep(p)
-} catch (e) {
+} catch e {
     print(e.type)
 }
 // The review of 2.2: a block's errors don't suggest passing a native pointer in.
 try {
     @py { print(p) }
-} catch (e) {
+} catch e {
     print(e.type, "|", e.hint)
 }
 try {
     @py {
         @import { p } from v2
     }
-} catch (e) {
+} catch e {
     print(e.type + ": " + e.message)
 }
 // A native function is a V2 function like any other: Python gets one it can call.

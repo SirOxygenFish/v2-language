@@ -13,14 +13,14 @@
         return 1
     @export { f }
 }
-try { print(first([1, 5])) } catch (e) { print(e.message) }
-try { print(spread([1, 5])) } catch (e) { print(e.message) }
-try { print(tools.spread([1, 5])) } catch (e) { print(e.message) }
-try { print(f()) } catch (e) { print(e.message) }
+try { print(first([1, 5])) } catch e { print(e.message) }
+try { print(spread([1, 5])) } catch e { print(e.message) }
+try { print(tools.spread([1, 5])) } catch e { print(e.message) }
+try { print(f()) } catch e { print(e.message) }
 try {
     @import { f } from py
     print(f())
-} catch (e) {
+} catch e {
     print(e.message)
 }
 @import { spread } from tools

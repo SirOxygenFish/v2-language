@@ -9,11 +9,11 @@ func f(x) {
 for i in 0..2 {
     try {
         print(parallel([i], f))
-    } catch (e) {
+    } catch e {
         print(e.type + ": " + e.message)
         print(e.hint)
     }
 }
 print(sqrt(9.0), @py { 6 * 7 })
 // Python is running now: a copy can't reach it either.
-try { print(parallel([0], f)) } catch (e) { print(e.message) }
+try { print(parallel([0], f)) } catch e { print(e.message) }

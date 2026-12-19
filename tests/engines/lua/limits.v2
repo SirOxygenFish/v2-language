@@ -8,8 +8,8 @@ try {
         local function f(n) return 1 + f(n + 1) end
         return f(1)
     }
-} catch (e) {
+} catch e {
     print(e.type, e.foreign_type, "stack overflow" in e.message, len(e.trace) <= 200, e.line)
 }
-try { @lua { error(string.rep("x", 65 * 1024 * 1024)) } } catch (e) { print(e.type, e.message) }
+try { @lua { error(string.rep("x", 65 * 1024 * 1024)) } } catch e { print(e.type, e.message) }
 print(@lua { 1 + 1 })

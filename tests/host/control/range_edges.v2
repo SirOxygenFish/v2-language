@@ -12,11 +12,11 @@ for i in range(-1, 9223372036854775807) {
 }
 try {
     for x in -9223372036854775807 - 1 { }
-} catch (e) {
+} catch e {
     print(e.message, "|", e.hint)
 }
 try {
     print(range(-9223372036854775807 - 1, 9223372036854775807))
-} catch (e) {
+} catch e {
     print(e.message)
 }

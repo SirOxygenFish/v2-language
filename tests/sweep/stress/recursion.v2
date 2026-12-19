@@ -11,7 +11,7 @@ func forever(n) {
 }
 try {
     forever(0)
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 print(depth(100))
@@ -21,7 +21,7 @@ for i in 0..1000000 {
 }
 try {
     print(len(str(v)))
-} catch (e) {
+} catch e {
     print(e.type, e.message)
 }
 let w = v
