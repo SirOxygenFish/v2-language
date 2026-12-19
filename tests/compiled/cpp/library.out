@@ -1,6 +1,6 @@
 hello Ada hello Zoë
 ab
-MarshalError the returned string has a NUL byte at index 2
+ConvertError the returned string has a NUL byte at index 2
 ForeignError empty name true
 x true false
 1 2 3

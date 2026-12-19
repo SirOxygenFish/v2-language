@@ -20,7 +20,7 @@ for k in 185..200 {
     try {
         nest(k, tick)
     } catch e {
-        if e.type == "EngineCrashed" {
+        if e.type == "LangCrashError" {
             crashed += 1
         }
     }

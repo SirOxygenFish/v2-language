@@ -49,7 +49,7 @@ impl Interp {
         let lib = match super::lib::load(&x.lib.text, &dir) {
             Ok(lib) => lib,
             Err(e) => {
-                let err = ErrorValue::new("FFILoadError", e.message);
+                let err = ErrorValue::new("LibraryError", e.message);
                 if let Some(h) = e.hint {
                     let _ = err.hint.set(h.into());
                 }
@@ -81,7 +81,7 @@ impl Interp {
         if let Some((_, at)) = missing.first() {
             let names: Vec<&str> = missing.iter().map(|(n, _)| *n).collect();
             let msg = format!("not found in library '{}' ({}): {}", x.lib.text, lib.shown, names.join(", "));
-            return Err(self.raise(Flow::Error(Rc::new(ErrorValue::new("FFILoadError", msg))), *at));
+            return Err(self.raise(Flow::Error(Rc::new(ErrorValue::new("LibraryError", msg))), *at));
         }
         Ok(found)
     }
@@ -95,7 +95,7 @@ impl Interp {
         let first = x.body.find(&*x.preproc[0]).unwrap_or(0);
         let include_at = at(&self.sm, first, first + x.preproc[0].len());
         let fail_at = |it: &Self, message: String, hint: Option<String>, span: Span| {
-            let err = ErrorValue::new("FFILoadError", message);
+            let err = ErrorValue::new("LibraryError", message);
             if let Some(h) = hint {
                 let _ = err.hint.set(h.into());
             }

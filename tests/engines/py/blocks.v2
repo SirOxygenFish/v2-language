@@ -58,7 +58,7 @@ print(@py { __name__ != "__main__" and __name__.startswith("__v2_") })
 show(() => @py(pass: 1) { 1 })
 show(() => @py(__file__: 1) { 1 })
 // A V2 function goes in as a callable and comes back as itself; a value that can't cross is a
-// MarshalError at the arg.
+// ConvertError at the arg.
 print(@py(x: [print]) { x }, (@py(x: print) { x }) == print)
 let loop = [1]
 loop.push(loop)

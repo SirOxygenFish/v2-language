@@ -844,7 +844,7 @@ fn shim(name: &str, sig: &Sig) -> String {
         match p.ty {
             CType::Str => {
                 setup.push_str(&format!(
-                    "        let __v2_p{n} = {} as *const ::std::os::raw::c_char;\n        let __v2_s{n} = match unsafe {{ ::std::ffi::CStr::from_ptr(__v2_p{n}) }}.to_str() {{ ::std::result::Result::Ok(__v2_x) => __v2_x, ::std::result::Result::Err(_) => return ::std::result::Result::Err((\"V2:MarshalError\", ::std::string::String::from(\"argument {n} is not valid UTF-8\"))) }};\n",
+                    "        let __v2_p{n} = {} as *const ::std::os::raw::c_char;\n        let __v2_s{n} = match unsafe {{ ::std::ffi::CStr::from_ptr(__v2_p{n}) }}.to_str() {{ ::std::result::Result::Ok(__v2_x) => __v2_x, ::std::result::Result::Err(_) => return ::std::result::Result::Err((\"V2:ConvertError\", ::std::string::String::from(\"argument {n} is not valid UTF-8\"))) }};\n",
                     read("p")
                 ));
                 args.push(if &*p.spelling == "String" { format!("::std::borrow::ToOwned::to_owned(__v2_s{n})") } else { format!("__v2_s{n}") });
@@ -871,7 +871,7 @@ fn shim(name: &str, sig: &Sig) -> String {
         CType::Struct => format!("        let __v2_v = {call};\n        unsafe {{ ::std::ptr::write_unaligned((*__v2_ret).p as *mut {}, __v2_v); }}\n        ::std::result::Result::Ok(())\n", sig.ret_spelling),
         CType::Void => format!("        {call};\n        ::std::result::Result::Ok(())\n"),
         CType::OwnedStr => format!(
-            "        match ::std::ffi::CString::new({call}) {{ ::std::result::Result::Ok(__v2_c) => {{ unsafe {{ (*__v2_ret).p = __v2_c.into_raw() as *const ::std::ffi::c_void; }} ::std::result::Result::Ok(()) }} ::std::result::Result::Err(__v2_e) => ::std::result::Result::Err((\"V2:MarshalError\", ::std::format!(\"the returned string has a NUL byte at index {{}}\", __v2_e.nul_position()))) }}\n"
+            "        match ::std::ffi::CString::new({call}) {{ ::std::result::Result::Ok(__v2_c) => {{ unsafe {{ (*__v2_ret).p = __v2_c.into_raw() as *const ::std::ffi::c_void; }} ::std::result::Result::Ok(()) }} ::std::result::Result::Err(__v2_e) => ::std::result::Result::Err((\"V2:ConvertError\", ::std::format!(\"the returned string has a NUL byte at index {{}}\", __v2_e.nul_position()))) }}\n"
         ),
         CType::Int { signed: true, .. } | CType::Bool => store("i", " as i64"),
         CType::Int { signed: false, .. } => store("u", " as u64"),

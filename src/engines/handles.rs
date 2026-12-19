@@ -188,7 +188,7 @@ impl Interp {
         Ok(self.request(h.session, frame, what, at)?.value)
     }
 
-    /// `v` for `h`'s session, or the MarshalError naming `root` (10.5).
+    /// `v` for `h`'s session, or the ConvertError naming `root` (10.5).
     fn encode_for(&mut self, h: &HandleRef, v: &Value, root: &str, at: Span) -> Exec<Json> {
         // A dead session's caps say nothing; its own error comes first (8.2).
         self.check_alive(h.session, at)?;
@@ -293,7 +293,7 @@ impl Interp {
     pub fn handle_value(&mut self, h: &HandleRef, at: Span) -> Exec<Value> {
         if h.is_native() {
             let msg = format!("to_data() can't convert a native pointer ({}): it isn't data; pass it to extern functions", h.type_name);
-            return fail("MarshalError", msg).map_err(|f| self.raise(f, at));
+            return fail("ConvertError", msg).map_err(|f| self.raise(f, at));
         }
         let what = format!("to_data() of {}", h.text());
         self.handle_op(h, "value", Map::new(), &what, at)
@@ -327,7 +327,7 @@ impl Interp {
         }
         let mut args = Vec::with_capacity(pos.len());
         let mut kwargs = Map::new();
-        // Where a value is, for a MarshalError's message (10.5): the first few made once.
+        // Where a value is, for a ConvertError's message (10.5): the first few made once.
         const ROOTS: [&str; 8] = ["args[0]", "args[1]", "args[2]", "args[3]", "args[4]", "args[5]", "args[6]", "args[7]"];
         let arg_root = |i: usize| ROOTS.get(i).map_or_else(|| std::borrow::Cow::Owned(format!("args[{i}]")), |r| std::borrow::Cow::Borrowed(*r));
         let encoded = pos.iter().enumerate().map(|(i, v)| (arg_root(i), None, v)).chain(named.iter().map(|(k, v)| (std::borrow::Cow::Owned(format!("kwargs[\"{k}\"]")), Some(k), v)));

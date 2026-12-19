@@ -1,4 +1,4 @@
-// R37, chapter 21: no hello within startup_timeout is an EngineTimeout.
+// R37, chapter 21: no hello within startup_timeout is an TimeoutError.
 try {
     @fake { {} }
 } catch e {

@@ -558,7 +558,7 @@ pub enum Status {
     Broken,
 }
 
-/// Why an engine has no usable toolchain: the `EngineNotFound` message and doctor's row.
+/// Why an engine has no usable toolchain: the `LangNotFoundError` message and doctor's row.
 #[derive(Clone, Debug)]
 pub struct NotFound {
     pub status: Status,
@@ -1439,7 +1439,7 @@ fn home_of(name: &str) -> Option<PathBuf> {
 
 
 /// What to do when `path`'s version probe of engine `id` failed at loading the program (7.8): its
-/// fix line in a run's EngineNotFound, in doctor's notes and after a configured command, all
+/// fix line in a run's LangNotFoundError, in doctor's notes and after a configured command, all
 /// three from here. `None` when the reason names no such cause.
 pub fn library_fix(id: &str, path: &Path, reason: &str) -> Option<String> {
     library_fix_under(path, reason, crate::engines::spec::limit_fix(id))
@@ -1829,7 +1829,7 @@ mod tests {
         // Round 19 review (P1): a Windows venv's python is a copied launcher whose file doesn't
         // change when the Python its pyvenv.cfg's home names is uninstalled or home is edited, so
         // those key its cache entry too (7.7): a stale "usable" entry made the run's worker exit
-        // with 103 (EngineCrashed) instead of a probe that says what is wrong.
+        // with 103 (LangCrashError) instead of a probe that says what is wrong.
         let home = temp("venvcache-home");
         let d = temp("venvcache");
         let base = d.join("Python311");

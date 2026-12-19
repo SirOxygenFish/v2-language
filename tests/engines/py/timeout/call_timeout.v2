@@ -1,5 +1,5 @@
 // requires: py
-// R19: a call that runs past call_timeout raises EngineTimeout quickly, and the engine is gone
+// R19: a call that runs past call_timeout raises TimeoutError quickly, and the engine is gone
 // for the rest of the run (INTERNALS 8.5).
 @py slow {
     import time

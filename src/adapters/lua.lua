@@ -11,7 +11,7 @@ How V2 values look in Lua (DOCS 9.1, INTERNALS 10.9):
   nil and V2.null both go out as null. (V2.null is truthy in Lua: compare with V2.null.)
 - int <-> Lua integer, float <-> Lua float (math.type keeps the kind: 1.0 stays a float; -0.0,
   nan and inf survive). Ints beyond 2^53 use the int tag both ways.
-- str <-> Lua string. A Lua string that is not valid UTF-8 is a MarshalError when sent as a value
+- str <-> Lua string. A Lua string that is not valid UTF-8 is a ConvertError when sent as a value
   (Lua strings are bytes; guessing "bytes" from the content would change a value's type by its
   data): wrap binary data in V2.bytes(s). In text (output, error messages, traces) bad bytes
   become U+FFFD instead.
@@ -34,7 +34,7 @@ parameter is self (written with ':') or h is userdata, and h.m read as a value i
 method. for x in h: a table with __pairs is a mapping that goes through it; else a table with keys
 1..n gives its items and another table is a mapping (pairs); a function is called until it returns
 nil, a coroutine is resumed until it ends. to_data(h) copies a table by the rule above, its metatable
-ignored; anything else in it is a MarshalError. A metatable that __metatable hides still counts.
+ignored; anything else in it is a ConvertError. A metatable that __metatable hides still counts.
 
 Blocks:
 - Each unit runs in its own environment table whose __index is the real globals (fresh for an
@@ -54,7 +54,7 @@ Errors (err frames, INTERNALS 9.6):
 - A syntax error -> ForeignError, foreign_type "SyntaxError", at the .v2 line.
 - Trace frames: the .v2 path is the chunk name and line - 1 newlines go in front of the source
   (Lua has no line offset), so Lua's own line numbers are .v2 lines; col is always null. A trace
-  looks at the innermost 200 levels only. An error too large to send is a MarshalError.
+  looks at the innermost 200 levels only. An error too large to send is a ConvertError.
 
 Stdio (INTERNALS 9.9): on Unix V2 starts Lua with the protocol on two pipes of its own, named in
 V2_VEP_FDS, fd 0 on the null device and fd 1 on V2's stderr; the adapter opens the pipes as
@@ -152,6 +152,9 @@ local RAWOBJ, RAWARR, RAW_NULL = {}, {}, {}
 local function v2err(kind, message, hint)
   return setmetatable({type = kind, message = message, hint = hint}, V2ERR_MT)
 end
+-- An `err` frame's kind as V2 names it, and back: VEP/1 keeps MarshalError for ConvertError (9.6).
+local function v2_type(kind) if kind == "MarshalError" then return "ConvertError" end return kind end
+local function wire_type(kind) if kind == "ConvertError" then return "MarshalError" end return kind end
 local function pfail(msg) error(v2err("ProtocolError", msg), 0) end
 
 local STUB_INFO = setmetatable({}, {__mode = "k"})   -- stub function -> {kind, cell|route, name}
@@ -461,14 +464,14 @@ local function rstr(x) if type(x) == "string" then return x end return nil end
 
 local function mfail(msg, path, hint)
   if path ~= "" then msg = msg .. " (at " .. path .. ")" end
-  error(v2err("MarshalError", msg, hint), 0)
+  error(v2err("ConvertError", msg, hint), 0)
 end
 local function put(B, s)
   local n = B.n + 1
   B[n] = s; B.n = n
   B.size = B.size + #s
   if B.size > LIMIT then
-    error(v2err("MarshalError", too_big(B.size, true), HINT_BIG), 0)
+    error(v2err("ConvertError", too_big(B.size, true), HINT_BIG), 0)
   end
 end
 local function key_text(k)
@@ -1011,9 +1014,9 @@ local function error_json(rep)
   elseif mt == V2ERR_MT then
     msg = tostring(rawget(e, "message"))
     if rawget(e, "_raw") then
-      etype, ftype, v2 = tostring(e.type), rstr(e.foreign_type), encode(e)
+      etype, ftype, v2 = wire_type(tostring(e.type)), rstr(e.foreign_type), encode(e)
     else
-      etype, ftype, hint = tostring(e.type), nil, rstr(e.hint)
+      etype, ftype, hint = wire_type(tostring(e.type)), nil, rstr(e.hint)
     end
   elseif te == "string" then
     msg = strip_where(e, rep.srcs or {}, frames)
@@ -1060,7 +1063,7 @@ local function error_from_err(r)
     local ok, e = pcall(dec, tag, 0)
     if ok and getmetatable(e) == V2ERR_MT then return e end
   end
-  return v2err(rstr(m.type) or "Error", rstr(m.message) or "", rstr(m.hint))
+  return v2err(v2_type(rstr(m.type) or "Error"), rstr(m.message) or "", rstr(m.hint))
 end
 
 host_call = function(target, name, is_route, ...)
@@ -1083,7 +1086,7 @@ host_call = function(target, name, is_route, ...)
     .. '],"kwargs":{}}'
   if #f > LIMIT then
     rollback_to(mark)
-    error(v2err("MarshalError", too_big(#f), HINT_BIG), 0)
+    error(v2err("ConvertError", too_big(#f), HINT_BIG), 0)
   end
   OUT_ID = id
   send(f)

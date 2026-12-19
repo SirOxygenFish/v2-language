@@ -1,6 +1,6 @@
 // requires: c
 // INTERNALS 15.9: compiled code calls V2 functions with JSON arguments and gets JSON back; what
-// can't be returned is a MarshalError, and V2's errors arrive as "Type: message".
+// can't be returned is a ConvertError, and V2's errors arrive as "Type: message".
 func add(a, b) {
     return a + b
 }

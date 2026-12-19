@@ -1,4 +1,4 @@
-// R37, chapter 21: a call past call_timeout is an EngineTimeout; the engine is stopped.
+// R37, chapter 21: a call past call_timeout is an TimeoutError; the engine is stopped.
 @fake lib {
     @export { f }
     {"f": 1}

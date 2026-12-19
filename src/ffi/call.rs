@@ -509,7 +509,7 @@ fn call_inner(f: &NativeFn, args: &[Value], named: bool) -> Result<Value, Inner>
         Value::Handle(h) if !h.is_native() => Some(h),
         _ => None,
     }) {
-        return fail_i("MarshalError", format!("cannot pass a {} handle ({}) to native code; convert it with to_data(h) first", h.tag, h.type_name));
+        return fail_i("ConvertError", format!("cannot pass a {} handle ({}) to native code; convert it with to_data(h) first", h.tag, h.type_name));
     }
     if f.rich {
         return call_rich(f, args);
@@ -533,7 +533,7 @@ fn call_inner(f: &NativeFn, args: &[Value], named: bool) -> Result<Value, Inner>
                     Some(n) => format!("'{n}', {}", p.spelling),
                     None => p.spelling.to_string(),
                 };
-                return fail_i("MarshalError", format!("argument {} ({which}) of '{}': {why}", i + 1, sig.name, why = why));
+                return fail_i("ConvertError", format!("argument {} ({which}) of '{}': {why}", i + 1, sig.name, why = why));
             }
         }
     }
@@ -711,7 +711,7 @@ fn call_rich(f: &NativeFn, args: &[Value]) -> Result<Value, Inner> {
         };
         match slot {
             Ok(s) => slots.push(s),
-            Err(why) => return fail_i("MarshalError", format!("{which}: {why}")),
+            Err(why) => return fail_i("ConvertError", format!("{which}: {why}")),
         }
     }
     let owned;
@@ -743,12 +743,12 @@ fn call_rich(f: &NativeFn, args: &[Value]) -> Result<Value, Inner> {
     };
     let result = match result {
         Ok(v) => v,
-        Err(why) => return fail_i("MarshalError", why),
+        Err(why) => return fail_i("ConvertError", why),
     };
     let mut done = std::collections::HashSet::new();
     for w in &keep.writeback {
         if let Err(why) = super::mem::write_back(w, &keep, &mut done) {
-            return fail_i("MarshalError", format!("{}: after the call, {why}", w.which));
+            return fail_i("ConvertError", format!("{}: after the call, {why}", w.which));
         }
     }
     drop(keep);
@@ -793,7 +793,7 @@ fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Valu
         };
         match slot {
             Ok(s) => words.push(word(&s)),
-            Err(why) => return fail_i("MarshalError", format!("{which}: {why}")),
+            Err(why) => return fail_i("ConvertError", format!("{which}: {why}")),
         }
     }
     // A struct result goes into V2's buffer, a `Vec` result's pointer and length into two words.
@@ -862,12 +862,12 @@ fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Valu
     };
     let result = match result {
         Ok(v) => v,
-        Err(why) => return fail_i("MarshalError", why),
+        Err(why) => return fail_i("ConvertError", why),
     };
     let mut done = std::collections::HashSet::new();
     for w in &keep.writeback {
         if let Err(why) = super::mem::write_back(w, &keep, &mut done) {
-            return fail_i("MarshalError", format!("{}: after the call, {why}", w.which));
+            return fail_i("ConvertError", format!("{}: after the call, {why}", w.which));
         }
     }
     drop(keep);
@@ -948,7 +948,7 @@ fn int_result(raw: u64, size: u8, signed: bool, name: &str) -> Exec<Value> {
         (_, true) => raw as i64,
         (_, false) => match i64::try_from(raw) {
             Ok(n) => n,
-            Err(_) => return fail("MarshalError", format!("return value {raw} of '{name}' does not fit in a V2 int")),
+            Err(_) => return fail("ConvertError", format!("return value {raw} of '{name}' does not fit in a V2 int")),
         },
     }))
 }
@@ -964,7 +964,7 @@ unsafe fn str_result(p: *mut c_void, name: &str) -> Exec<Value> {
     let bytes = CStr::from_ptr(p.cast()).to_bytes();
     match std::str::from_utf8(bytes) {
         Ok(s) => Ok(Value::str(s)),
-        Err(e) => fail("MarshalError", format!("the string '{name}' returned is not valid UTF-8 (at byte {})", e.valid_up_to())),
+        Err(e) => fail("ConvertError", format!("the string '{name}' returned is not valid UTF-8 (at byte {})", e.valid_up_to())),
     }
 }
 

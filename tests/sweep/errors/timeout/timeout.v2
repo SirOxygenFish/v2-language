@@ -1,5 +1,5 @@
 // requires: py
-// DOCS 14: past call_timeout the engine stops, and later uses raise EngineCrashed.
+// DOCS 14: past call_timeout the engine stops, and later uses raise LangCrashError.
 @py {
     import time
     def nap():

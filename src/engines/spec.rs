@@ -576,7 +576,7 @@ pub fn node_needs_strip_flag(node: Version) -> bool {
     }
 }
 
-/// The install line of an `EngineNotFound` message, for this system (7.8).
+/// The install line of an `LangNotFoundError` message, for this system (7.8).
 pub fn install_hint(id: &str) -> String {
     match id {
         "py" => {

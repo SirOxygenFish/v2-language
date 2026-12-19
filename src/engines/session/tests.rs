@@ -164,17 +164,17 @@ fn handshake_failures() {
             "ProtocolError",
             "engine 'py' speaks VEP/2; this V2 speaks VEP/1",
         ),
-        (|w| w.hello("3.6.8"), "EngineNotFound", "Python 3.6.8 at python is too old (needs 3.10+)"),
+        (|w| w.hello("3.6.8"), "LangNotFoundError", "Python 3.6.8 at python is too old (needs 3.10+)"),
         (
             |w| {
                 w.hello("3.12.1");
                 let init = w.recv_t("init");
                 w.send(json!({"t":"err","id":init["id"],"error":{"type":"ImportError","message":"boom","trace":[]}}));
             },
-            "EngineCrashed",
+            "LangCrashError",
             "engine 'py' failed to start: boom",
         ),
-        (|_| {}, "EngineCrashed", "engine 'py' exited during startup (an unknown exit status); see its error output above, if any"),
+        (|_| {}, "LangCrashError", "engine 'py' exited during startup (an unknown exit status); see its error output above, if any"),
     ];
     for (script, kind, message) in cases {
         let (mut it, _) = interp();
@@ -185,7 +185,7 @@ fn handshake_failures() {
         t.join().unwrap();
         // Every later use fails without contacting the worker; a failed start re-raises.
         let again = err_of(it.request(s, call("f"), "a call to 'f'", at()));
-        if kind == "EngineNotFound" {
+        if kind == "LangNotFoundError" {
             assert_eq!(&*again.message, message);
         } else {
             assert!(again.message.starts_with("engine 'py' is not running (stopped earlier: "), "{}", again.message);
@@ -257,7 +257,7 @@ fn eof_is_engine_crashed() {
     });
     it.handshake(s, at()).unwrap();
     let e = err_of(it.request(s, call("ratio"), "a call to 'ratio'", at()));
-    assert_eq!(&*e.kind, "EngineCrashed");
+    assert_eq!(&*e.kind, "LangCrashError");
     assert_eq!(&*e.message, "engine 'py' (pid 4242) exited during a call to 'ratio' (an unknown exit status); see its error output above, if any");
     let again = err_of(it.request(s, call("f"), "a call to 'f'", at()));
     assert_eq!(&*again.message, "engine 'py' is not running (stopped earlier: exited during a call to 'ratio' at main.v2:1); engines are not restarted");
@@ -320,6 +320,35 @@ fn callbacks_into_v2() {
     let frame = call_with(&mut it, s, &func(&ADD));
     let e = err_of(it.request(s, frame, "a call to 'apply'", at()));
     assert_eq!((&*e.kind, &*e.message), ("ValueError", "add() wants two ints"));
+    it.shutdown_sessions();
+    t.join().unwrap();
+}
+
+fn unconvertible(_: &mut Interp, _: Vec<Value>, _: Span) -> Exec<Value> {
+    fail("ConvertError", "can't convert it")
+}
+
+static UNCONVERTIBLE: BuiltinDef = BuiltinDef { name: "unconvertible", params: &[], f: unconvertible };
+
+#[test]
+fn a_convert_error_is_a_marshal_error_on_the_wire() {
+    // 11.5: VEP/1 is frozen. A callback's ConvertError reaches the worker as `type` MarshalError
+    // (its tag holds the V2 error as it is), and an adapter's MarshalError without a tag, as one
+    // written before 11.5 sends it, is a ConvertError in V2.
+    let (mut it, _) = interp();
+    let (s, t) = scripted(&mut it, |mut w| {
+        w.start();
+        let c = w.recv_t("call");
+        w.send(json!({"t":"call","id":1,"target":{"fn":c["args"][0]["id"]},"args":[],"kwargs":{}}));
+        let r = w.recv_t("err");
+        assert_eq!((r["error"]["type"].as_str(), r["error"]["v2"]["type"].as_str()), (Some("MarshalError"), Some("ConvertError")));
+        w.send(json!({"t":"err","id":c["id"],"error":{"type":"MarshalError","message":"can't convert it","foreign_type":null,"trace":[]}}));
+        w.recv_t("bye");
+    });
+    it.handshake(s, at()).unwrap();
+    let frame = call_with(&mut it, s, &func(&UNCONVERTIBLE));
+    let e = err_of(it.request(s, frame, "a call to 'apply'", at()));
+    assert_eq!((&*e.kind, &*e.message, e.foreign_type.as_deref()), ("ConvertError", "can't convert it", None));
     it.shutdown_sessions();
     t.join().unwrap();
 }
@@ -579,7 +608,7 @@ fn call_timeout_counts_only_the_workers_time() {
     assert!(matches!(r.value, Value::Str(v) if &*v == "done"));
     let started = Instant::now();
     let e = err_of(it.request(s, call("slow"), "a call to 'slow'", at()));
-    assert_eq!((&*e.kind, &*e.message), ("EngineTimeout", "a call to 'slow' in engine 'py' exceeded call_timeout (0.3 s); the engine was stopped"));
+    assert_eq!((&*e.kind, &*e.message), ("TimeoutError", "a call to 'slow' in engine 'py' exceeded call_timeout (0.3 s); the engine was stopped"));
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     let again = err_of(it.request(s, call("f"), "a call to 'f'", at()));
     assert!(again.message.contains("stopped earlier: exceeded call_timeout (0.3 s)"), "{}", again.message);
@@ -591,7 +620,7 @@ fn startup_timeout() {
     let (mut it, _) = interp();
     let started = Instant::now();
     let e = err_of(start(&mut it, "late", Timeouts { startup: Some(Duration::from_millis(300)), call: None }));
-    assert_eq!(&*e.kind, "EngineTimeout");
+    assert_eq!(&*e.kind, "TimeoutError");
     assert!(e.message.starts_with("engine 'py' did not start within 0.3 s ("), "{}", e.message);
     assert!(e.message.ends_with("); raise [engines.py] startup_timeout if it is only slow"), "{}", e.message);
     assert!(started.elapsed() < Duration::from_secs(5));
@@ -600,7 +629,7 @@ fn startup_timeout() {
     let later = err_of(it.request(s, call("f"), "a call to 'f'", at()));
     assert_eq!(
         (&*later.kind, &*later.message),
-        ("EngineCrashed", "engine 'py' is not running (stopped earlier: did not start within 0.3 s); engines are not restarted")
+        ("LangCrashError", "engine 'py' is not running (stopped earlier: did not start within 0.3 s); engines are not restarted")
     );
 }
 
@@ -629,7 +658,7 @@ fn a_clean_exit_before_hello_says_the_command_must_pass_input_and_output_through
     let _serial = crate::engines::process::tests::serial();
     let (mut it, _) = interp();
     let e = err_of(start(&mut it, "quiet_exit", no_timeouts()));
-    assert_eq!(&*e.kind, "EngineCrashed");
+    assert_eq!(&*e.kind, "LangCrashError");
     assert!(e.message.starts_with("engine 'py' exited during startup (exit code 0); see its error output above, if any; it ended without a word to V2, which talks to the program over its standard input and output: a command that runs it through another program must pass them through"), "{}", e.message);
     assert!(!e.message.contains("conda"), "{}", e.message);
 }
@@ -641,7 +670,7 @@ fn a_clean_exit_after_hello_says_it_ended_before_v2_could_talk_to_it() {
     let _serial = crate::engines::process::tests::serial();
     let (mut it, _) = interp();
     let e = err_of(start(&mut it, "hello_exit", no_timeouts()));
-    assert_eq!(&*e.kind, "EngineCrashed");
+    assert_eq!(&*e.kind, "LangCrashError");
     assert!(e.message.starts_with("engine 'py' exited during startup (exit code 0); see its error output above, if any; it ended before V2 could talk to it over its standard input and output: a command that runs it through another program must pass them through"), "{}", e.message);
     assert!(!e.message.contains("without a word"), "{}", e.message);
 }
@@ -730,7 +759,7 @@ fn a_spawn_failure_is_engine_not_found_every_time() {
     let missing = std::env::temp_dir().join("v2-no-such-dir").join("python.exe");
     let argv = [missing.into_os_string()];
     let e = err_of(it.start_session(py(), &argv, &[], no_timeouts(), at()));
-    assert_eq!(&*e.kind, "EngineNotFound");
+    assert_eq!(&*e.kind, "LangNotFoundError");
     assert!(e.message.starts_with("could not start '"), "{}", e.message);
     let s = it.sessions.len() - 1;
     let again = err_of(it.request(s, call("f"), "a call to 'f'", at()));
@@ -764,7 +793,7 @@ fn a_session_a_ts_block_starts_is_held_to_js_minimum() {
         w.send(json!({"t":"hello","vep":1,"version":"23.1.0","pid":7,"caps":[]}));
     });
     let e = err_of(it.handshake(s, at()));
-    assert_eq!((&*e.kind, &*e.message), ("EngineNotFound", "JavaScript 23.1.0 at node is too old (needs 22.13+, not 23.0 or 23.1)"));
+    assert_eq!((&*e.kind, &*e.message), ("LangNotFoundError", "JavaScript 23.1.0 at node is too old (needs 22.13+, not 23.0 or 23.1)"));
     assert!(format!("{:?}", it.sessions[s].state).starts_with("Dead"));
     t.join().unwrap();
 }
@@ -889,7 +918,7 @@ fn a_failure_inside_a_callback_reaches_the_outer_call() {
     // outer call gets that error, or 8.2's "not running" when V2 code caught it (8.6).
     for (f, kind, message) in [
         (&REENTER, "ProtocolError", "engine 'py' broke the protocol: not valid JSON"),
-        (&SWALLOW, "EngineCrashed", "engine 'py' is not running (stopped earlier: broke the protocol); engines are not restarted"),
+        (&SWALLOW, "LangCrashError", "engine 'py' is not running (stopped earlier: broke the protocol); engines are not restarted"),
     ] {
         let (mut it, _) = interp();
         let (s, t) = scripted(&mut it, |mut w| {
@@ -958,23 +987,26 @@ fn foreign_errors_keep_their_type_as_foreign_type() {
 #[test]
 fn a_worker_reports_only_9_6s_kinds() {
     // 9.6: an adapter's own kinds keep their type; a host-only kind is a foreign exception's
-    // name, so a worker can't make V2 exit 3 or claim a build or FFI failure.
+    // name, so a worker can't make V2 exit 3 or claim a build or FFI failure. VEP/1 is frozen:
+    // the wire's MarshalError is V2's ConvertError, and ConvertError on the wire is no kind (11.5).
     let kinds = [
         ("ForeignError", "ForeignError"),
         ("ImportError", "ImportError"),
         ("NameError", "NameError"),
         ("ArityError", "ForeignError"),
         ("ValueError", "ValueError"),
-        ("MarshalError", "MarshalError"),
+        ("MarshalError", "ConvertError"),
+        ("ConvertError", "ForeignError"),
         ("ProtocolError", "ProtocolError"),
         ("Error", "Error"),
-        ("EngineNotFound", "ForeignError"),
-        ("EngineCrashed", "ForeignError"),
-        ("EngineTimeout", "ForeignError"),
-        ("EngineUnknown", "ForeignError"),
+        ("LangNotFoundError", "ForeignError"),
+        ("LangCrashError", "ForeignError"),
+        ("TimeoutError", "ForeignError"),
+        ("UnknownLangError", "ForeignError"),
         ("EngineNameConflict", "ForeignError"),
         ("BuildError", "ForeignError"),
-        ("FFILoadError", "ForeignError"),
+        ("LibraryError", "ForeignError"),
+        ("ExitError", "ForeignError"),
         ("FFISymbolError", "ForeignError"),
         ("FFIValueError", "ForeignError"),
         ("TypeError", "ForeignError"),
@@ -1078,7 +1110,7 @@ fn a_served_call_counts_as_a_crossing() {
 
 #[test]
 fn an_init_err_of_any_type_kills_the_worker() {
-    // 8.4: `init` answered with `err` -> kill, EngineCrashed "failed to start", whatever its type.
+    // 8.4: `init` answered with `err` -> kill, LangCrashError "failed to start", whatever its type.
     let (mut it, _) = interp();
     let (s, t) = scripted(&mut it, |mut w| {
         w.hello("3.12.1");
@@ -1088,7 +1120,7 @@ fn an_init_err_of_any_type_kills_the_worker() {
     });
     let e = err_of(it.handshake(s, at()));
     let state = format!("{:?}", it.sessions[s].state);
-    assert_eq!((&*e.kind, &*e.message, state.starts_with("Dead")), ("EngineCrashed", "engine 'py' failed to start: no init here", true), "{state}");
+    assert_eq!((&*e.kind, &*e.message, state.starts_with("Dead")), ("LangCrashError", "engine 'py' failed to start: no init here", true), "{state}");
     t.join().unwrap();
 }
 
@@ -1103,7 +1135,7 @@ fn a_death_while_idle_is_noticed_at_the_next_use() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let e = err_of(it.request(s, call("f"), "a call to 'f'", at()));
-    assert_eq!((&*e.kind, &*e.message), ("EngineCrashed", "engine 'py' exited while idle (exit code 5)"));
+    assert_eq!((&*e.kind, &*e.message), ("LangCrashError", "engine 'py' exited while idle (exit code 5)"));
     let again = err_of(it.request(s, call("f"), "a call to 'f'", at()));
     assert_eq!(&*again.message, "engine 'py' is not running (stopped earlier: exited with code 5 at main.v2:1); engines are not restarted");
 }
@@ -1117,7 +1149,7 @@ fn the_timer_runs_again_after_a_reverse_call() {
     let frame = call_with(&mut it, s, &func(&SLEEPY));
     let started = Instant::now();
     let e = err_of(it.request(s, frame, "a call to 'reverse'", at()));
-    assert_eq!((&*e.kind, &*e.message), ("EngineTimeout", "a call to 'reverse' in engine 'py' exceeded call_timeout (0.3 s); the engine was stopped"));
+    assert_eq!((&*e.kind, &*e.message), ("TimeoutError", "a call to 'reverse' in engine 'py' exceeded call_timeout (0.3 s); the engine was stopped"));
     assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
 }
 
@@ -1251,19 +1283,19 @@ fn a_worker_without_modules_is_sent_no_module_frame() {
 #[test]
 fn a_session_that_failed_to_start_reports_its_own_error_first() {
     // 8.2: a dead session's caps say nothing; a module import or a call with a function arg
-    // raises its stored EngineNotFound, not 'cannot import packages' or a reverse-cap MarshalError.
+    // raises its stored LangNotFoundError, not 'cannot import packages' or a reverse-cap ConvertError.
     let (mut it, _) = interp();
     let (s, t) = scripted(&mut it, |mut w| {
         w.send(json!({"t":"hello","vep":1,"version":"3.9.0","pid":7,"caps":ALL_CAPS}));
     });
-    assert_eq!(&*err_of(it.handshake(s, at())).kind, "EngineNotFound");
+    assert_eq!(&*err_of(it.handshake(s, at())).kind, "LangNotFoundError");
     t.join().unwrap();
     let file = it.sm.add(PathBuf::from("C:/proj/mods.v2"), "mods.v2".into(), "@import { mean } from py.statistics\n");
     let toks = crate::syntax::lexer::lex(&it.sm, file).unwrap();
     let program = crate::syntax::parser::parse_program(&it.sm, toks).unwrap();
     let e = err_of(it.run(file, &program));
-    assert_eq!((&*e.kind, e.message.contains("too old")), ("EngineNotFound", true), "{}", e.message);
+    assert_eq!((&*e.kind, e.message.contains("too old")), ("LangNotFoundError", true), "{}", e.message);
     let proxy = Value::func(Callable::Proxy { session: s, unit: "0:0".into(), name: "f".into() });
     let e = err_of(it.call_value(&proxy, vec![func(&ADD)], Vec::new(), at()));
-    assert_eq!(&*e.kind, "EngineNotFound", "{}", e.message);
+    assert_eq!(&*e.kind, "LangNotFoundError", "{}", e.message);
 }

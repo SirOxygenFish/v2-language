@@ -33,5 +33,5 @@ level 4
 level 3
 level 2
 causes: 8
-MarshalError | null | string contains an unpaired surrogate (U+DC80) at index 1 (at value[1]["k"][0]) | py | 108
+ConvertError | null | string contains an unpaired surrogate (U+DC80) at index 1 (at value[1]["k"][0]) | py | 108
 [True, True]

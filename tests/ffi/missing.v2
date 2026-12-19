@@ -1,4 +1,4 @@
-// A library without some declared functions (16.1 step 2): one FFILoadError names them all,
+// A library without some declared functions (16.1 step 2): one LibraryError names them all,
 // at the first one, and nothing is bound.
 try {
     extern "m" {

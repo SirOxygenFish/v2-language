@@ -132,9 +132,10 @@ try {
 - Fields: `e.type`, `e.message`, `e.file`, `e.line`, `e.col`, `e.trace` (innermost first),
   `e.data`, `e.lang` (null, or the engine tag), `e.foreign_type`, `e.cause`, `e.hint`.
 - Types: `Error TypeError ValueError KeyError IndexError NameError ArityError IOError
-  RecursionError ImportError AssertionError`, and the engine ones: `EngineUnknown EngineNotFound
-  EngineCrashed EngineTimeout EngineExitError MarshalError BuildError ForeignError ProtocolError
-  FFILoadError`.
+  RecursionError ImportError AssertionError`, and the engine ones: `UnknownLangError
+  LangNotFoundError LangCrashError TimeoutError ExitError ConvertError BuildError ForeignError
+  ProtocolError LibraryError` (`EngineCrashed`, `MarshalError` and the other old names are no
+  longer raised).
 - A SyntaxError is reported before anything runs and can't be caught in the same file. An uncaught
   error prints `file:line:col: Type: message`, the source line, a caret and the stack, and exits 1.
 
@@ -279,8 +280,8 @@ print(summary([1, 2, 3]))
   arguments for Python (`h.m(1, key: 2)`), calls `h(3)`, indexing `h[k]`, `len(h)`, `for x in h`,
   `print`/`str(h)` (the foreign text form). No operators on handles (`TypeError`); `==` means the
   same object. `to_data(h)` makes plain data (sets become lists, objects use `to_dict()` or
-  `tolist()`), or raises `MarshalError` with a hint naming a block that can.
-- A handle works only in its own language (passing it to another is a `MarshalError`), except a
+  `tolist()`), or raises `ConvertError` with a hint naming a block that can.
+- A handle works only in its own language (passing it to another is a `ConvertError`), except a
   callable handle, which the other language gets as a function.
 
 ```v2
@@ -332,7 +333,7 @@ print(@lua(xs: [1, 2, 3]) { #xs })    // 3
 - Lua 5.4+, found as `lua5.5`, `lua5.4` or `lua`.
 - Each block has its own globals over Lua's; `@export` names globals, not `local`s. `nil` is null
   (`V2.null` inside lists and dicts); a table with keys 1..n is a list, one with string keys a dict,
-  `{}` an empty list (`V2.dict()` an empty dict); a string that isn't UTF-8 is a `MarshalError`
+  `{}` an empty list (`V2.dict()` an empty dict); a string that isn't UTF-8 is a `ConvertError`
   (`V2.bytes(s)` sends bytes).
 - Functions, coroutines, userdata, tables with a metatable and tables holding functions come back
   as handles: `h.x`, `h[k]` (Lua's keys: a list's first item is `h[1]`), `len(h)` (`#`), `str(h)`.
@@ -349,7 +350,7 @@ print(@lua(xs: [1, 2, 3]) { #xs })    // 3
 - Built-in run engines: `ruby`, `java`, `cs` (`dotnet run`), and
   `lua` off Linux. A run block is written to a temp file and run; its output prints, or is the block's value;
   args arrive as environment variables `V2_ARG_<name>` (lists and dicts as JSON); a non-zero exit
-  is `EngineExitError` with `e.data.stderr`. No `@export`/`@import` in run blocks.
+  is `ExitError` with `e.data.stderr`. No `@export`/`@import` in run blocks.
 - Shells aren't built in: declare one, `define_engine("sh", kind: "run", command: ["bash",
   "{file}"])`, then `@sh { git status }`.
 - Custom engines: `[engines.<tag>]` in `v2.toml`, or `define_engine(tag, kind: "run" | "bridged",
@@ -428,7 +429,7 @@ print(answer)                                // 42
   structs. Anything else (a union, a list of strings): pass JSON text.
   `@export { * }` takes every function it can and an `@import` of one it left out says why.
 - `static` variables keep their values between calls. Compile errors are a `BuildError` at the `.v2`
-  line (`e.data.diagnostics`); a program's non-zero exit is `EngineExitError`.
+  line (`e.data.diagnostics`); a program's non-zero exit is `ExitError`.
 - `[engines.c] flags` add compiler flags (`./` paths are relative to the `v2.toml`); the `.v2` file's
   folder is an include directory and where linked libraries load from. `v2 cache clean` empties the
   cache.
@@ -456,7 +457,7 @@ c.free(p)
 - Libraries: `"c"` (the C runtime) and `"m"` (math); a bare name (`"sqlite3"` → `libsqlite3.so`,
   or its highest version) searched in the `.v2` file's folder, then the system's; a path
   (`"./lib/libfoo.so"`) relative to the file.
-- Types: ints (range-checked: `MarshalError` when a value doesn't fit), `float`/`double`, `bool`,
+- Types: ints (range-checked: `ConvertError` when a value doesn't fit), `float`/`double`, `bool`,
   `const char*` (a `str` in, copied for the call; `null` is NULL; a returned one is copied into a
   `str`), and any other pointer as a native pointer (never freed by V2). Positional arguments only.
 - Structs: declare them in the body (`struct div_t { int quot; int rem; };`, `typedef` too); by
@@ -473,8 +474,8 @@ c.free(p)
   `double`, strs as `const char*`. `#include <sqlite3.h>` in the body (which then needs
   `as name`) reads a header through the C compiler of `@c` blocks and binds every function the
   library has.
-- Errors: `FFILoadError` (the library or a function isn't there; the message lists every place
-  tried), `MarshalError`, and a `SyntaxError` for a declaration V2 can't read. A wrong declaration
+- Errors: `LibraryError` (the library or a function isn't there; the message lists every place
+  tried), `ConvertError`, and a `SyntaxError` for a declaration V2 can't read. A wrong declaration
   can crash the program: `extern` is trusted code, with no timeout.
 
 ## `v2.toml`

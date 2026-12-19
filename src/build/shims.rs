@@ -99,7 +99,7 @@ fn c_type(t: CType) -> &'static str {
 }
 
 /// C++'s headers and helpers before the shims (15.4): the error slot's text, and a
-/// `std::string` result as a `malloc` copy (one holding a NUL byte is a MarshalError).
+/// `std::string` result as a `malloc` copy (one holding a NUL byte is a ConvertError).
 const CPP_HELPERS: &str = r#"#include <exception>
 #include <typeinfo>
 #include <cstdlib>
@@ -145,7 +145,7 @@ static inline char* __v2_owned(const std::string& s, char** v2_err) {
     size_t nul = s.find('\0');
     if (nul != std::string::npos) {
         std::string m = "the returned string has a NUL byte at index " + std::to_string(nul);
-        *v2_err = __v2_error("V2:MarshalError", m.c_str());
+        *v2_err = __v2_error("V2:ConvertError", m.c_str());
         return nullptr;
     }
     char* p = static_cast<char*>(std::malloc(s.size() + 1));

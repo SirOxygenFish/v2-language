@@ -18,7 +18,7 @@ use crate::runtime::interp::Interp;
 use crate::runtime::value::{DictMap, Value};
 use crate::syntax::span::Span;
 
-/// The last bytes of a run's stderr that `EngineExitError` keeps (17.3).
+/// The last bytes of a run's stderr that `ExitError` keeps (17.3).
 const STDERR_TAIL: usize = 4096;
 
 /// Numbers the temp files of a run (`<run>/run/{tag}-{n}.{ext}`).
@@ -59,17 +59,17 @@ fn arg_vars(args: &[(Rc<str>, Value, Span)]) -> Result<Vec<(OsString, OsString)>
             return Err((error("ValueError", format!("block arg '{name}' can't be used as an environment variable name")), *span));
         }
         if let Some(kind) = unsendable(value) {
-            return Err((error("MarshalError", format!("block arg '{name}': a {kind} can't be passed to a run engine")), *span));
+            return Err((error("ConvertError", format!("block arg '{name}': a {kind} can't be passed to a run engine")), *span));
         }
         if non_finite(value) {
-            return Err((error("MarshalError", format!("block arg '{name}': NaN and infinity have no JSON form")), *span));
+            return Err((error("ConvertError", format!("block arg '{name}': NaN and infinity have no JSON form")), *span));
         }
         let text = match value {
             Value::Str(s) => s.to_string(),
             other => crate::codec::json::stringify(other, None).map_err(|f| (f, *span))?,
         };
         if text.contains('\0') {
-            return Err((error("MarshalError", format!("block arg '{name}' contains a NUL character")), *span));
+            return Err((error("ConvertError", format!("block arg '{name}' contains a NUL character")), *span));
         }
         vars.push((OsString::from(format!("V2_ARG_{name}")), OsString::from(text)));
     }
@@ -215,7 +215,7 @@ fn finish(tag: &str, done: Finished, want_value: bool, limit: Option<Duration>) 
     }
     if done.timed_out {
         let secs = limit.map_or(0.0, |l| l.as_secs_f64());
-        return Err(error("EngineTimeout", format!("@{tag} block ran longer than call_timeout ({secs}s) and was stopped")));
+        return Err(error("TimeoutError", format!("@{tag} block ran longer than call_timeout ({secs}s) and was stopped")));
     }
     if !done.status.success() {
         let message = match (done.status.code, done.status.signal) {
@@ -234,7 +234,7 @@ fn finish(tag: &str, done: Finished, want_value: bool, limit: Option<Duration>) 
         data.insert(Rc::from("status"), done.status.code.map_or(Value::Null, |c| Value::Int(c as i64)));
         data.insert(Rc::from("signal"), done.status.signal.map_or(Value::Null, |s| Value::Int(s as i64)));
         data.insert(Rc::from("stderr"), Value::str(&lossy(tail)));
-        let mut e = ErrorValue::new("EngineExitError", message);
+        let mut e = ErrorValue::new("ExitError", message);
         e.data = Value::dict(data);
         e.lang = Some(tag.into());
         return Err(Flow::Error(Rc::new(e)));
@@ -277,7 +277,7 @@ impl Interp {
 
     /// 17.3 steps 3-5 and 7 (2.1): a run engine's command or a compiled block's program (15.5),
     /// with stdout streamed (statement position) or captured as the value, stderr shown live and
-    /// its tail kept, `limit` as `call_timeout`, the tree killed at the end, `EngineExitError`.
+    /// its tail kept, `limit` as `call_timeout`, the tree killed at the end, `ExitError`.
     pub(crate) fn run_program(&mut self, tag: &str, argv: &[OsString], env: &[(OsString, OsString)], want_value: bool, limit: Option<Duration>, at: Span) -> Exec<Value> {
         // Program order: what V2 printed goes out before the block's own output (17.3 step 3).
         self.out.flush_or_stop();
@@ -285,7 +285,7 @@ impl Interp {
         process::stop_if_interrupted();
         let done = match ran {
             Ok(d) => d,
-            Err(spawn) => return Err(self.raise(error("EngineNotFound", spawn.message), at)),
+            Err(spawn) => return Err(self.raise(error("LangNotFoundError", spawn.message), at)),
         };
         // A block in statement position writes V2's stdout itself: when its reader has gone
         // (`v2 x.v2 | head`), the block died of SIGPIPE, and the run ends as for V2's own print,
@@ -351,7 +351,7 @@ mod tests {
         let done = ran("fail:3", true, None);
         assert!(done.stderr_cut, "200 lines are more than the 4 KiB tail");
         let e = error_of(finish("c", done, true, None));
-        assert_eq!((&*e.kind, &*e.message, e.lang.as_deref()), ("EngineExitError", "@c block exited with status 3", Some("c")));
+        assert_eq!((&*e.kind, &*e.message, e.lang.as_deref()), ("ExitError", "@c block exited with status 3", Some("c")));
         let Value::Dict(data) = &e.data else { panic!("data is a dict") };
         let data = data.borrow();
         assert!(matches!(data.get("status"), Some(Value::Int(3))));
@@ -363,7 +363,7 @@ mod tests {
     #[test]
     fn a_program_past_its_timeout_is_stopped_with_its_tree() {
         // 2.1, 17.3: past `call_timeout` the program and what it started are killed, and the
-        // block raises EngineTimeout.
+        // block raises TimeoutError.
         let _serial = serial();
         let marker = std::env::temp_dir().join(format!("v2-runonly-tree-{}", std::process::id()));
         let _ = std::fs::remove_file(&marker);
@@ -371,7 +371,7 @@ mod tests {
         let done = ran(&format!("grandchild:{}", marker.display()), true, Some(Duration::from_millis(500)));
         assert!(done.timed_out && start.elapsed() < Duration::from_secs(10));
         let e = error_of(finish("c", done, true, Some(Duration::from_millis(500))));
-        assert_eq!((&*e.kind, &*e.message), ("EngineTimeout", "@c block ran longer than call_timeout (0.5s) and was stopped"));
+        assert_eq!((&*e.kind, &*e.message), ("TimeoutError", "@c block ran longer than call_timeout (0.5s) and was stopped"));
         // The grandchild would write the marker 1.5 s after it started, had it lived.
         std::thread::sleep(Duration::from_millis(2000));
         assert!(!marker.exists(), "the grandchild outlived the timeout");

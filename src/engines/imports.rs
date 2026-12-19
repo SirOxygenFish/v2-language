@@ -1363,9 +1363,9 @@ impl Interp {
         self.registry.canonical(tag).map(|s| s.session_of.clone().unwrap_or_else(|| s.id.clone()))
     }
 
-    /// A selector's engine; an unknown tag is 7.3's `EngineUnknown`.
+    /// A selector's engine; an unknown tag is 7.3's `UnknownLangError`.
     fn selector_key(&self, tag: &Name) -> Exec<Rc<str>> {
-        self.engine_key(&tag.text).map_or_else(|| fail("EngineUnknown", self.registry.unknown_message(&tag.text)), Ok)
+        self.engine_key(&tag.text).map_or_else(|| fail("UnknownLangError", self.registry.unknown_message(&tag.text)), Ok)
     }
 
     /// `@import { total } from lib.wrap` (or `from lib`) where the file has `import "./lib.v2" as
@@ -1380,7 +1380,7 @@ impl Interp {
         };
         let a = &first.text;
         let about = match &*e.kind {
-            "EngineUnknown" => e.message.starts_with(&format!("unknown engine '@{a}'")),
+            "UnknownLangError" => e.message.starts_with(&format!("unknown engine '@{a}'")),
             "ImportError" => e.message.starts_with(&format!("no block in this file is labeled '{a}'")),
             _ => false,
         };

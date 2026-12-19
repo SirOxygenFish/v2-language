@@ -4,4 +4,4 @@ calc
 b
 ImportError | no block in this file is labeled 'nothing': a Python module is imported with py.nothing, an npm package with js.nothing
 ImportError | 'median' is not exported by 'stats' — did you mean 'mean'? (or should its @export say 'median'?)
-EngineUnknown | unknown engine '@pyhton' (did you mean '@py'?)
+UnknownLangError | unknown engine '@pyhton' (did you mean '@py'?)

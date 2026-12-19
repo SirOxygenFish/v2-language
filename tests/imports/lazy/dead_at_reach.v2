@@ -1,6 +1,6 @@
 // requires: py
 // exit: 1
-// stderr: EngineCrashed: engine 'py' is not running
+// stderr: LangCrashError: engine 'py' is not running
 // R64: "running" includes dead: a block reached after a crash raises, it doesn't wait.
 try {
     @py {

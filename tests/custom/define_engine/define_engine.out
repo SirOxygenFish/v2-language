@@ -1,4 +1,4 @@
-EngineUnknown true
+UnknownLangError true
 3
 ValueError define_engine: engine 'nd' is already declared (define_engine.v2:8)
 ValueError define_engine: 'py' is a built-in engine — configure it in [engines.py] in v2.toml

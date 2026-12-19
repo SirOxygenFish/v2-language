@@ -700,7 +700,7 @@ impl Interp {
         if lang == Lang::Rust && program != engine.argv {
             if let Err(why) = self.registry.check_program(tag, &program) {
                 let msg = format!("engine 'rust' (Rust) can't build here: rustup picks {} in this folder, which is not usable: {why}", Path::new(&program[0]).display());
-                return Err(self.raise(raise_new("EngineNotFound", msg), at));
+                return Err(self.raise(raise_new("LangNotFoundError", msg), at));
             }
         }
         // With crates, cargo builds, with that rustc (15.7).
@@ -708,7 +708,7 @@ impl Interp {
             Some(manifest) => {
                 let beside = Path::new(&program[0]).parent().map(|d| d.join("cargo")).filter(|p| p.is_file());
                 let Some(path) = beside.or_else(|| crate::engines::resolve::first_program("cargo", &crate::engines::resolve::Lookup::from_env())) else {
-                    return Err(self.raise(raise_new("EngineNotFound", "a @rust block with crates needs cargo, which V2 didn't find beside rustc or on PATH"), at));
+                    return Err(self.raise(raise_new("LangNotFoundError", "a @rust block with crates needs cargo, which V2 didn't find beside rustc or on PATH"), at));
                 };
                 let copies = crates.iter().filter_map(|c| c.path.clone()).collect();
                 Some(Cargo { program: path.into_os_string(), rustc: program[0].clone(), manifest, copies })
@@ -839,7 +839,7 @@ impl Interp {
             Ok(d) => d,
             Err(spawn) => {
                 cleanup(&tmp);
-                return Err(self.raise(raise_new("EngineNotFound", spawn.message), at));
+                return Err(self.raise(raise_new("LangNotFoundError", spawn.message), at));
             }
         };
         let shown: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -1000,9 +1000,9 @@ impl Interp {
                 // The old image may still be loaded at that path (it loaded, but lacked a
                 // symbol), and dlopen would hand it back: the new one loads from a copy.
                 let path = if crate::ffi::lib::is_loaded(&fresh.path) { self.fresh_copy(&fresh.path, b.tag.span)? } else { fresh.path.clone() };
-                self.bind_library(b, tag, &fresh, &path, routes, None).map_err(|(why, _)| self.raise(raise_new("FFILoadError", why), b.tag.span))
+                self.bind_library(b, tag, &fresh, &path, routes, None).map_err(|(why, _)| self.raise(raise_new("LibraryError", why), b.tag.span))
             }
-            Err((why, _)) => Err(self.raise(raise_new("FFILoadError", why), b.tag.span)),
+            Err((why, _)) => Err(self.raise(raise_new("LibraryError", why), b.tag.span)),
         }
     }
 
@@ -1160,9 +1160,9 @@ impl Interp {
                 self.compiled.go = None;
                 let group = self.go_group(b)?;
                 let (i, art) = self.go_unit(&group, b)?;
-                self.bind_library(b, tag, &art, &art.path, routes, Some(i)).map_err(|(why, _)| self.raise(raise_new("FFILoadError", why), b.tag.span))
+                self.bind_library(b, tag, &art, &art.path, routes, Some(i)).map_err(|(why, _)| self.raise(raise_new("LibraryError", why), b.tag.span))
             }
-            Err((why, _)) => Err(self.raise(raise_new("FFILoadError", why), b.tag.span)),
+            Err((why, _)) => Err(self.raise(raise_new("LibraryError", why), b.tag.span)),
         }
     }
 
@@ -1400,7 +1400,7 @@ fn set_last_error(text: &str) {
     let _ = LAST_ERROR.try_with(|e| *e.borrow_mut() = c);
 }
 
-/// A value as JSON for compiled code (15.9 step 5): what can't go is a MarshalError (10.1),
+/// A value as JSON for compiled code (15.9 step 5): what can't go is a ConvertError (10.1),
 /// a cycle (10.5) and nesting past 256 levels (10.1) included.
 fn result_json(v: &Value) -> Result<String, String> {
     fn bad(v: &Value, open: &mut Vec<usize>) -> Option<String> {
@@ -1432,11 +1432,11 @@ fn result_json(v: &Value) -> Result<String, String> {
         found
     }
     if let Some(why) = bad(v, &mut Vec::new()) {
-        return Err(format!("MarshalError: {why}"));
+        return Err(format!("ConvertError: {why}"));
     }
     crate::codec::json::stringify(v, None).map_err(|f| match f {
         Flow::Error(e) => format!("{}: {}", crate::runtime::error::kind_text(&e), e.message),
-        _ => "MarshalError: the value can't be returned to compiled code".to_string(),
+        _ => "ConvertError: the value can't be returned to compiled code".to_string(),
     })
 }
 
@@ -1494,12 +1494,12 @@ fn host_call_inner(unit: u64, route: *const c_char, args: *const c_char) -> Resu
     let pos = if args.is_null() {
         Vec::new()
     } else {
-        // Bytes that aren't UTF-8 are a MarshalError, never replaced (0.1, 15.4).
-        let text = unsafe { std::ffi::CStr::from_ptr(args) }.to_str().map_err(|e| format!("MarshalError: args_json is not valid UTF-8 (at byte {})", e.valid_up_to()))?;
+        // Bytes that aren't UTF-8 are a ConvertError, never replaced (0.1, 15.4).
+        let text = unsafe { std::ffi::CStr::from_ptr(args) }.to_str().map_err(|e| format!("ConvertError: args_json is not valid UTF-8 (at byte {})", e.valid_up_to()))?;
         match crate::codec::json::parse_compiled(text) {
             Ok(Value::List(l)) => l.borrow().clone(),
-            Ok(_) => return Err("MarshalError: args_json must be a JSON array".into()),
-            Err(why) => return Err(format!("MarshalError: args_json {why}")),
+            Ok(_) => return Err("ConvertError: args_json must be a JSON array".into()),
+            Err(why) => return Err(format!("ConvertError: args_json {why}")),
         }
     };
     let at = at.expect("a native call's place");
@@ -1517,7 +1517,7 @@ fn host_call_inner(unit: u64, route: *const c_char, args: *const c_char) -> Resu
     match r {
         Ok(v) => {
             let text = result_json(&v)?;
-            let c = std::ffi::CString::new(text).map_err(|_| "MarshalError: the result holds a NUL character".to_string())?;
+            let c = std::ffi::CString::new(text).map_err(|_| "ConvertError: the result holds a NUL character".to_string())?;
             Ok(LAST_RESULT.with(|r| r.borrow_mut().insert(c).as_ptr()))
         }
         Err(Flow::Exit(code)) => {

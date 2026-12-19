@@ -1,0 +1,37 @@
+// requires: py js lua
+// 11.5: VEP/1 still calls V2's ConvertError MarshalError (INTERNALS 9.6). Python, JavaScript and
+// Lua see it as ConvertError when a call to V2 can't send its argument, and a V2Error that Python
+// or JavaScript raises as ConvertError reaches V2 as one.
+func echo(x) {
+    return x
+}
+print(@py(echo) {
+    try:
+        echo("\ud800")
+    except V2Error as e:
+        seen = e.type
+    seen
+})
+print(@js(echo) {
+    let seen;
+    try {
+        echo("\ud800");
+    } catch (e) {
+        seen = e.type;
+    }
+    seen
+})
+print(@lua(echo) {
+    local ok, e = pcall(echo, "\xff")
+    return e.type
+})
+try {
+    @py { raise V2Error("ConvertError", "made in Python") }
+} catch e {
+    print(e.type, e.foreign_type, e.message)
+}
+try {
+    @js { throw new V2Error("ConvertError", "made in JavaScript") }
+} catch e {
+    print(e.type, e.foreign_type, e.message)
+}

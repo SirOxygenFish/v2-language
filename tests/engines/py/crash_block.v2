@@ -1,5 +1,5 @@
 // requires: py
-// A worker that dies during a block: EngineCrashed now and at every later use (INTERNALS 8.2, 8.6).
+// A worker that dies during a block: LangCrashError now and at every later use (INTERNALS 8.2, 8.6).
 func show(f) {
     try {
         f()

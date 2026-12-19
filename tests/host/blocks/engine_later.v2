@@ -1,5 +1,5 @@
 // A tag no engine has says how to declare a custom engine, and a declared engine whose program
-// isn't there is EngineNotFound, naming where it was declared (INTERNALS 7.3, 7.4, 17.2, DOCS 5,
+// isn't there is LangNotFoundError, naming where it was declared (INTERNALS 7.3, 7.4, 17.2, DOCS 5,
 // 13). The tags of compiled engines this build doesn't have yet (C, C++ and Rust off Linux
 // until Phase 2's platform step) are registry.rs's unit tests.
 // The list of known engines differs by OS (c, cpp and rust are on Linux): it is shown as "…".

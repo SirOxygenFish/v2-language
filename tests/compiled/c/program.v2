@@ -1,7 +1,7 @@
 // requires: c
 // DOCS 11.4, INTERNALS 15.5: a block without @export is a program: its output printed as a
 // statement or its value as an expression; without main it is wrapped in one; a non-zero exit is
-// EngineExitError with the end of its error output.
+// ExitError with the end of its error output.
 @c {
     printf("from a program\n");
 }

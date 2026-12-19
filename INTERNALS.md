@@ -107,7 +107,7 @@ DOCS 3.1. Above 2^63: `integer literal does not fit in 64 bits`; 2^63 only under
 ### 3.5 Strings and bytes
 DOCS 3.5. Triple-quoted escapes decode after dedent. In a `"…"` or `"""…"""` string (not `'…'`, `r`, `b`), `${` lexes recursively on a fresh stack; a string with one is an `FStr` token, else a `Str`. The only format is `:.Nf` (N ≤ 99). An `f` prefix: `strings fill in ${...} by themselves now: drop the f`.
 ### 3.6 The `@` sigil
-`@TAG` after `from` or `@import` is a selector (`AtTag`); elsewhere a `BlockHead`. Tags aren't checked here: unknown ones raise `EngineUnknown` when reached.
+`@TAG` after `from` or `@import` is a selector (`AtTag`); elsewhere a `BlockHead`. Tags aren't checked here: unknown ones raise `UnknownLangError` when reached.
 ### 3.7 Block heads and raw bodies
 The `{` or fence (N ≥ 3 backticks) ends the header's last line. The profile scanner (3.8) finds the `}`. **C1**: a multi-line body's `}` starts its line (`@py block closes at a } that does not start its line`). **C2**: after it, only blank, a comment, or `)`, `]`, `}`, `,`, `;` (`unexpected text after the } that closes the @py block`). A fence ends at a line of exactly N backticks; its body is never scanned for its end. EOF first: `@py block is never closed`. These errors hint at the fence form.
 ### 3.8 Scanning profiles
@@ -205,7 +205,7 @@ Callee first (`r.name(args)` resolves the method first), then arguments left to 
 - Iterables are evaluated once: lists and dicts are snapshotted; `a..b` and the builtin `range(…)` are lazy counters.
 ### 5.9 Errors, traces and limits
 - Fields: `type message file line col trace data lang foreign_type cause hint`.
-- Kinds, all catchable: `Error TypeError ValueError KeyError IndexError NameError ArityError IOError RecursionError ImportError AssertionError EngineUnknown EngineNotFound EngineCrashed EngineTimeout EngineExitError MarshalError BuildError ForeignError ProtocolError FFILoadError`.
+- Kinds, all catchable: `Error TypeError ValueError KeyError IndexError NameError ArityError IOError RecursionError ImportError AssertionError UnknownLangError LangNotFoundError LangCrashError TimeoutError ExitError ConvertError BuildError ForeignError ProtocolError LibraryError`.
 - The first raise sets span and trace; `error()` sets neither. Trace: the raise span, then each active call's name and call site (activations placed by the records below them); a proxy call adds the reply's mapped frames (12.6).
 - Past 10,000 active calls: `RecursionError: maximum call depth (10000) exceeded`. A stack guard compares a local's address (`black_box`) with the thread start's and raises past 7/8 of the stack; on a smaller stack (1.3): `RecursionError: maximum call depth exceeded at N calls deep: a memory limit for this shell (ulimit -v) left V2 a smaller stack`. Cross-language nesting: 64 (9.7).
 - Did-you-mean: OSA distance on lowercased names, `d <= 1` up to 5 chars, else `d <= min(3, (len + 2) / 3)`; an accent-folded match (`error::folded`) counts 0. `osa` computes only the band within the limit of the diagonal (three rows), so a long missed key costs its length. Candidates: names declared so far (innermost first), later top-level names, builtins. Habits come first (`interp.rs` `name_habit`, the builtins' names before 11.4 too; `imports.rs` `import_hint`).
@@ -261,7 +261,7 @@ One per file (`engines/imports.rs`), kept for the run: module frame, definition 
 
 ### 6.3 Blocks as statements and expressions
 
-Action blocks are expressions; as statements the value is discarded (`want_value: false`: awaited, never encoded). Definition blocks are statements (4.5). Compiled and `run` programs: as expressions, stdout is collected (one trailing newline stripped); as statements, `Out` is flushed and stdout inherited. Stdin is null; a non-zero exit raises `EngineExitError` with stderr's last 4 KiB (17.3); the process tree dies with the block or V2.
+Action blocks are expressions; as statements the value is discarded (`want_value: false`: awaited, never encoded). Definition blocks are statements (4.5). Compiled and `run` programs: as expressions, stdout is collected (one trailing newline stripped); as statements, `Out` is flushed and stdout inherited. Stdin is null; a non-zero exit raises `ExitError` with stderr's last 4 KiB (17.3); the process tree dies with the block or V2.
 
 ### 6.4 V2 modules
 
@@ -292,13 +292,13 @@ An `EngineSpec` (`kind` `Bridged | Compiled | Run`; `session_of` `js` for ts) re
 
 `spec::builtins`: py (`python3`, `python`; ≥ 3.10), js (`node`; ≥ 22.13, not 23.0 or 23.1), ts (js's session), c and cpp (`cc`/`c++`, `gcc`/`g++`, `clang`/`clang++`; gcc ≥ 7, clang ≥ 5), rust (≥ 1.56), zig (≥ 0.14), go (≥ 1.21), lua (`lua5.5`, `lua5.4`, `lua`; ≥ 5.4), and the run engines ruby, java (≥ 11) and cs (`dotnet run`). Shells aren't built in.
 
-### 7.3 Tags, EngineUnknown and `engine_available`
+### 7.3 Tags, UnknownLangError and `engine_available`
 
-`canonical(tag)` maps aliases everywhere. `resolve_tag` raises `EngineUnknown: unknown engine '@pyhton' (did you mean '@py'?)`, or `… — known engines: …; declare it in [engines.perl] in v2.toml, or with define_engine` (shell tags: `registry::shell_engine`). `engine_available` is `false` for an unknown tag, else whether resolution succeeds; it never starts a session.
+`canonical(tag)` maps aliases everywhere. `resolve_tag` raises `UnknownLangError: unknown engine '@pyhton' (did you mean '@py'?)`, or `… — known engines: …; declare it in [engines.perl] in v2.toml, or with define_engine` (shell tags: `registry::shell_engine`). `engine_available` is `false` for an unknown tag, else whether resolution succeeds; it never starts a session.
 
 ### 7.4 Custom engines in the registry
 
-A custom engine resolves by finding `command[0]` only: `EngineNotFound: 'perl' not found on PATH (engine declared in /p/v2.toml)`.
+A custom engine resolves by finding `command[0]` only: `LangNotFoundError: 'perl' not found on PATH (engine declared in /p/v2.toml)`.
 
 ### 7.5 Finding an executable
 
@@ -306,7 +306,7 @@ A custom engine resolves by finding `command[0]` only: `EngineNotFound: 'perl' n
 
 ### 7.6 Per-engine rules
 
-- A configured command or venv (18.3) never falls back: `EngineNotFound: engine 'py' command '…' not found (set by /p/v2.toml)` or `… is not usable: <reason>`.
+- A configured command or venv (18.3) never falls back: `LangNotFoundError: engine 'py' command '…' not found (set by /p/v2.toml)` or `… is not usable: <reason>`.
 - Else the candidates, folder by folder, stop at the first usable hit; others go to `skipped` with a reason (`too old: 3.9.6 < 3.10`, `version probe timed out (10 s)`).
 - py uses a venv's `bin/python` or `bin/python3` only with `pyvenv.cfg`; broken venvs have their own messages (`venv_maker`, `foreign_venv`, `activated_venv_problem`).
 - ts resolves as js. rust's `host` must be V2's triple; builds use the `<sysroot>/bin/rustc` rustup picks. go builds with `GOTOOLCHAIN=local`.
@@ -315,9 +315,9 @@ A custom engine resolves by finding `command[0]` only: `EngineNotFound: 'perl' n
 
 A probe runs `argv + probe args` (stdin null, the user's cwd, 8.3's rules) for 10 s, or a longer `startup_timeout`. Only usable results are cached, in `~/.v2/cache/toolchains.json` (`{"format": 1, "entries"}`), keyed by sha256 of argv, path, size, mtime and a spec hash; doctor re-probes.
 
-### 7.8 EngineNotFound messages
+### 7.8 LangNotFoundError messages
 
-`EngineNotFound` (exit 3), from `resolve::not_found_message`: a head (`engine 'py' (Python) not found`, `… is too old: found 3.9.6, V2 needs 3.10+`, `… was found but doesn't run (see why below)`), then `tried:`, `skipped:`, `fix:` (`library_fix`, `limit_fix`, `probe_fix`), `install:` (`spec::install_hint`: apt or dnf per `/etc/os-release`; none for run engines) and `or set [engines.py] command in v2.toml, or V2_ENGINE_PY`.
+`LangNotFoundError` (exit 3), from `resolve::not_found_message`: a head (`engine 'py' (Python) not found`, `… is too old: found 3.9.6, V2 needs 3.10+`, `… was found but doesn't run (see why below)`), then `tried:`, `skipped:`, `fix:` (`library_fix`, `limit_fix`, `probe_fix`), `install:` (`spec::install_hint`: apt or dnf per `/etc/os-release`; none for run engines) and `or set [engines.py] command in v2.toml, or V2_ENGINE_PY`.
 
 ---
 
@@ -331,23 +331,23 @@ A probe runs `argv + probe args` (stdin null, the user's cwd, 8.3's rules) for 1
 
 ### 8.2 State machine
 
-First need spawns (never `engine_available`); the `init` reply makes it Ready; requests nest as Busy(n); EOF, exit, timeout or a protocol error make it Dead; program exit, Closing then Closed. Dead is final: every use raises `EngineCrashed: engine 'py' is not running (stopped earlier: <why>); engines are not restarted`, and SpawnFailed re-raises its `EngineNotFound`. Its releases are dropped; its blocks stay `Loaded`.
+First need spawns (never `engine_available`); the `init` reply makes it Ready; requests nest as Busy(n); EOF, exit, timeout or a protocol error make it Dead; program exit, Closing then Closed. Dead is final: every use raises `LangCrashError: engine 'py' is not running (stopped earlier: <why>); engines are not restarted`, and SpawnFailed re-raises its `LangNotFoundError`. Its releases are dropped; its blocks stay `Loaded`.
 
 ### 8.3 Spawning and child processes
 
-A worker gets the host's cwd and env plus `spec.env`, piped stdin and stdout (or 9.9's fds), inherited stderr. A spawn error is `EngineNotFound: could not start '<path>': <OS message>`. Every child gets `setsid()` and `PR_SET_PDEATHSIG` SIGKILL (bound to the spawning thread, so spawns run on the interpreter thread). `kill_tree`, every kill: `kill(-pgid, SIGKILL)`, then each process of the child's session (`getsid` over `/proc`). Exit is seen with `WNOWAIT`, then `kill_tree`, then `wait()`.
+A worker gets the host's cwd and env plus `spec.env`, piped stdin and stdout (or 9.9's fds), inherited stderr. A spawn error is `LangNotFoundError: could not start '<path>': <OS message>`. Every child gets `setsid()` and `PR_SET_PDEATHSIG` SIGKILL (bound to the spawning thread, so spawns run on the interpreter thread). `kill_tree`, every kill: `kill(-pgid, SIGKILL)`, then each process of the child's session (`getsid` over `/proc`). Exit is seen with `WNOWAIT`, then `kill_tree`, then `wait()`.
 
 ### 8.4 Handshake
 
-One deadline, `startup_timeout` (default 30 s; 0 = none), covers spawn, `hello` and the `init` reply. A `hello` version below 7.2's minimum: `EngineNotFound: Python 3.9.6 at <path> is too old (needs 3.10+)`. An `init` `err`: `EngineCrashed: engine 'py' failed to start: <message>`. Early EOF: `EngineCrashed: engine 'py' exited during startup (exit code 1); see its error output above, if any`, plus clauses (`wrapper_note`, `read_at_start`, `limit_fix`). Deadline: `EngineTimeout: engine 'py' did not start within 30 s (<path>); raise [engines.py] startup_timeout if it is only slow`.
+One deadline, `startup_timeout` (default 30 s; 0 = none), covers spawn, `hello` and the `init` reply. A `hello` version below 7.2's minimum: `LangNotFoundError: Python 3.9.6 at <path> is too old (needs 3.10+)`. An `init` `err`: `LangCrashError: engine 'py' failed to start: <message>`. Early EOF: `LangCrashError: engine 'py' exited during startup (exit code 1); see its error output above, if any`, plus clauses (`wrapper_note`, `read_at_start`, `limit_fix`). Deadline: `TimeoutError: engine 'py' did not start within 30 s (<path>); raise [engines.py] startup_timeout if it is only slow`.
 
 ### 8.5 Requests and call_timeout
 
-Before a request the host checks the child and the depth limit and sends queued releases (not those it names). The watchdog keeps a stack of timers; only the top one runs. Each request pushes one with `call_timeout`; an inbound `call` pauses it until its reply, so only the innermost pending host→worker request is timed; in-process calls never are. Stopped time (Ctrl+Z, sleep) is skipped. Expiry kills the tree: `EngineTimeout: a call to 'slow' in engine 'py' exceeded call_timeout (5 s); the engine was stopped`.
+Before a request the host checks the child and the depth limit and sends queued releases (not those it names). The watchdog keeps a stack of timers; only the top one runs. Each request pushes one with `call_timeout`; an inbound `call` pauses it until its reply, so only the innermost pending host→worker request is timed; in-process calls never are. Stopped time (Ctrl+Z, sleep) is skipped. Expiry kills the tree: `TimeoutError: a call to 'slow' in engine 'py' exceeded call_timeout (5 s); the engine was stopped`.
 
 ### 8.6 Crash detection
 
-EOF, a pipe error, exit or a fatal protocol error kill and reap the worker. The pending request gets `EngineCrashed: engine 'py' (pid 4242) exited during a call to 'ratio' (exit code 3); see its error output above, if any`; an idle death shows at the next use as `… exited while idle (exit code 1)`. EOFs from an interrupt aren't reported.
+EOF, a pipe error, exit or a fatal protocol error kill and reap the worker. The pending request gets `LangCrashError: engine 'py' (pid 4242) exited during a call to 'ratio' (exit code 3); see its error output above, if any`; an idle death shows at the next use as `… exited while idle (exit code 1)`. EOFs from an interrupt aren't reported.
 
 ### 8.7 Shutdown and interrupts
 
@@ -367,7 +367,7 @@ VEP/1 is frozen: any change is a VEP/2, announced by `hello`'s `vep`. Host side:
 
 - Host→worker frames go on the worker's stdin, worker→host on its stdout (or 9.9's fds). Worker stderr is never parsed.
 - A frame is one compact UTF-8 JSON object, `t` first, ended by a single `\n` (control characters in strings escaped). Readers split raw bytes on `\n` only; one `\r` before it is tolerated.
-- **64 MiB per frame, both ways.** The host won't send more (`MarshalError: value too large to send to engine 'py' (70 MiB, limit 64 MiB)`); a longer incoming line is fatal (`ProtocolError: frame from engine 'py' exceeds 64 MiB`). Adapters never send more: a reply becomes `err` `MarshalError`, a stub call raises it, `out` text is chunked.
+- **64 MiB per frame, both ways.** The host won't send more (`ConvertError: value too large to send to engine 'py' (70 MiB, limit 64 MiB)`); a longer incoming line is fatal (`ProtocolError: frame from engine 'py' exceeds 64 MiB`). Adapters never send more: a reply becomes `err` `ConvertError`, a stub call raises it, `out` text is chunked.
 - An adapter exits 0 on stdin EOF or broken stdout, 2 on an unparseable line or unexpected reply.
 - Unknown members are ignored; an unknown `t` is fatal from a worker, and an adapter answers one carrying an `id` with `err` `ProtocolError`.
 
@@ -411,7 +411,7 @@ VEP/1 is frozen: any change is a VEP/2, announced by `hello`'s `vep`. Host side:
 
 ### 9.6 `ret` and `err`
 
-`err.error` has `type` (only `ForeignError`, `ImportError`, `NameError`, `ValueError`, `MarshalError`, `ProtocolError` or `Error`), `message`, `foreign_type` (class or `null`), `trace` (`{"file","line","col","func"}`, innermost first, `col` in code points or `null`), and optionally `cause` (≤ 8 deep), `text`, `v2` (a passing V2 error's `error` tag), `data` (≤ 32 simple fields) and `hint`. Any other `type` becomes `ForeignError` with `foreign_type` set to it. With `v2` the host restores that error. The adapter's `hint` wins for `ImportError` and `MarshalError`. When a worker's `call` fails, the host's `err` carries `v2` with a per-session `ref`; adapters raise it as `V2Error`, so uncaught it comes back unchanged.
+`err.error` has `type` (only `ForeignError`, `ImportError`, `NameError`, `ValueError`, `MarshalError`, `ProtocolError` or `Error`; VEP/1 is frozen, so `MarshalError` stays the wire's name for V2's `ConvertError` both ways, `engines/vep.rs` `kind_from_wire`/`kind_to_wire`, and the adapters' `V2Error` says `ConvertError`), `message`, `foreign_type` (class or `null`), `trace` (`{"file","line","col","func"}`, innermost first, `col` in code points or `null`), and optionally `cause` (≤ 8 deep), `text`, `v2` (a passing V2 error's `error` tag), `data` (≤ 32 simple fields) and `hint`. Any other `type` becomes `ForeignError` with `foreign_type` set to it. With `v2` the host restores that error. The adapter's `hint` wins for `ImportError` and `ConvertError`. When a worker's `call` fails, the host's `err` carries `v2` with a per-session `ref`; adapters raise it as `V2Error`, so uncaught it comes back unchanged.
 
 ### 9.7 Ids, depth and the re-entrant loop
 
@@ -462,11 +462,11 @@ A `"$v2"` member in a value position makes a tag: `h` (`id`, `type`, `callable`)
 
 ### 10.4 Strings
 
-A lone surrogate in a value is `MarshalError: string contains an unpaired surrogate (U+DC80) at index 12`; in text it becomes U+FFFD. Lua strings that aren't UTF-8 are treated the same way.
+A lone surrogate in a value is `ConvertError: string contains an unpaired surrogate (U+DC80) at index 12`; in text it becomes U+FFFD. Lua strings that aren't UTF-8 are treated the same way.
 
 ### 10.5 Containers
 
-Lists and dicts are copied both ways. Nesting past 256 is `MarshalError: value nested deeper than 256 levels` (adapters send level 257 as a handle). A cycle is `MarshalError: cannot send a list that contains itself` (adapters send the repeat as a handle). Errors name the path, `(at args[0]["when"])`.
+Lists and dicts are copied both ways. Nesting past 256 is `ConvertError: value nested deeper than 256 levels` (adapters send level 257 as a handle). A cycle is `ConvertError: cannot send a list that contains itself` (adapters send the repeat as a handle). Errors name the path, `(at args[0]["when"])`.
 
 ### 10.6 Python
 
@@ -508,7 +508,7 @@ Attribute, item, `len`, `str`, call and iteration map to 9.5's frames; `h.m(…)
 
 ### 11.5 `to_data(h)`
 
-`op value` converts the object in the worker to plain data (depth 256), trying `to_dict` and `tolist`; what can't convert is a `MarshalError` naming a block that would.
+`op value` converts the object in the worker to plain data (depth 256), trying `to_dict` and `tolist`; what can't convert is a `ConvertError` naming a block that would.
 
 ### 11.6 Callable handles, identity, diagnostics
 
@@ -516,7 +516,7 @@ Foreign callables returned as values are `callable` handles. Handles are equal i
 
 ### 11.7 Invalid uses
 
-A non-callable handle sent to another session: `MarshalError: this handle belongs to engine 'py' and can't be passed to 'js' — convert it with to_data(h) first`. To native code, arithmetic, dict keys and `to_json` are errors too; after its session died, `EngineCrashed`.
+A non-callable handle sent to another session: `ConvertError: this handle belongs to engine 'py' and can't be passed to 'js' — convert it with to_data(h) first`. To native code, arithmetic, dict keys and `to_json` are errors too; after its session died, `LangCrashError`.
 
 ### 11.8 V2 callables inside workers
 
@@ -623,7 +623,7 @@ Embedded (`include_str!`, `src/adapters/mod.rs`), written create-new, 0600, to `
 - Caps: py `modules`, `handles`, `kwargs`, `reverse`; js and lua all but `kwargs`.
 - One `ret`/`err` per request, innermost first. `bye`: flush, exit 0. Unknown `t`: `err` ProtocolError. Unparseable frame: exit 2. EOF: exit 0.
 - A stub calls V2 only while a host request is on top: else `V2 function 'progress' called outside an active V2 call`.
-- `send` holds the send lock; a reply over 64 MiB becomes `err` MarshalError. Finalizers only queue releases.
+- `send` holds the send lock; a reply over 64 MiB becomes `err` MarshalError (V2's ConvertError). Finalizers only queue releases.
 - `err.error`: `type`, `foreign_type`, `trace` (12.6), no `text`.
 
 ### 14.3 py.py
@@ -648,7 +648,7 @@ Lua 5.4, 5.5. Protocol on `V2_VEP_FDS`, else stdin/stdout. `os.exit(n)` raises `
 
 ### 15.1 Pipeline
 
-Body → signatures (text only) → generation → cache (a hit needs no compiler) → toolchain (none: `EngineNotFound`) → build → load and bind, or run. Memoized per run (`Memo`), failures included.
+Body → signatures (text only) → generation → cache (a hit needs no compiler) → toolchain (none: `LangNotFoundError`) → build → load and bind, or run. Memoized per run (`Memo`), failures included.
 
 ### 15.2 Exports and inner imports
 
@@ -656,11 +656,11 @@ Functions only: `BuildError: 'f' can't be exported: parameter 1 has unsupported 
 
 ### 15.3 Signature extraction
 
-A depth-0 text scan per language (`build/c.rs`, `rust.rs`, `zig.rs`, `go.rs`). Integers → `Int`, floats → `F32`/`F64`, `bool`; `const char*` → `Str` (`null` allowed); `char*` result → `OwnedStr`; `std::string`, `String`, `[]const u8`, Go `string` → non-null `Str` (`MarshalError: argument 1 ('s', std::string) of 'reversed': null is not a string`). Rich heads go through `cdecl::parse_rich_head`, laid out as 16.8.
+A depth-0 text scan per language (`build/c.rs`, `rust.rs`, `zig.rs`, `go.rs`). Integers → `Int`, floats → `F32`/`F64`, `bool`; `const char*` → `Str` (`null` allowed); `char*` result → `OwnedStr`; `std::string`, `String`, `[]const u8`, Go `string` → non-null `Str` (`ConvertError: argument 1 ('s', std::string) of 'reversed': null is not a string`). Rich heads go through `cdecl::parse_rich_head`, laid out as 16.8.
 
 ### 15.4 Library mode: generated sources and shims
 
-Generated text holds no `.v2` path or line. Shim: `void __v2x_f(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err)`, called without libffi; `v2_slot` is a union of `int64_t i`, `uint64_t u`, `double d`, `const void* p`. Error slot: `TYPE "\n" LINE "\n" MESSAGE` (a C++ exception's demangled type and `what()`; `unknown`; Rust and Go `panic`; Zig `error`; `V2:MarshalError`), raised as `ForeignError{lang, foreign_type, message}`; the library stays usable. Zig panics call the host's `fatal`. A run's Go blocks share one library. `v2.h` holds `v2_host_api { unit, call, last_error }` (Zig adds `fatal`), `v2_call`, `v2_last_error` and one function per inner import; the tail defines `__v2_init`, `__v2_free`, `__v2_flush` (non-zero: its stdout failed). No handshake: `v2.h` changes the prelude hash; other contract changes bump `v2abi`.
+Generated text holds no `.v2` path or line. Shim: `void __v2x_f(const v2_slot* v2_a, v2_slot* v2_r, char** v2_err)`, called without libffi; `v2_slot` is a union of `int64_t i`, `uint64_t u`, `double d`, `const void* p`. Error slot: `TYPE "\n" LINE "\n" MESSAGE` (a C++ exception's demangled type and `what()`; `unknown`; Rust and Go `panic`; Zig `error`; `V2:ConvertError`), raised as `ForeignError{lang, foreign_type, message}`; the library stays usable. Zig panics call the host's `fatal`. A run's Go blocks share one library. `v2.h` holds `v2_host_api { unit, call, last_error }` (Zig adds `fatal`), `v2_call`, `v2_last_error` and one function per inner import; the tail defines `__v2_init`, `__v2_free`, `__v2_flush` (non-zero: its stdout failed). No handshake: `v2.h` changes the prelude hash; other contract changes bump `v2abi`.
 
 ### 15.5 Program mode (no `@export`)
 
@@ -676,11 +676,11 @@ c: `-std=gnu11 -O2 -shared -fPIC -fvisibility=hidden -Wl,--no-undefined -IDIR -X
 
 ### 15.8 Loading, binding and calling
 
-A damaged cached image or a missing `__v2*` symbol: evict, rebuild once; then `FFILoadError: not found in the library of block 'fast' (path): __v2x_f`. Never unloaded. The Go library loads with SIGINT, SIGTERM, SIGHUP, SIGQUIT blocked.
+A damaged cached image or a missing `__v2*` symbol: evict, rebuild once; then `LibraryError: not found in the library of block 'fast' (path): __v2x_f`. Never unloaded. The Go library loads with SIGINT, SIGTERM, SIGHUP, SIGQUIT blocked.
 
 ### 15.9 Reverse calls (`host_call`)
 
-Only from the calling thread during the call: `V2 can only be called from the thread that called into this library, while that call is running`. Unknown route: `'x' is not imported by this block`. `MarshalError: args_json must be a JSON array`. The result stays valid until the thread's next call; failure: NULL, `LAST_ERROR` = `Type: message`. One depth level. `fatal` prints the panic and ends the run with 1.
+Only from the calling thread during the call: `V2 can only be called from the thread that called into this library, while that call is running`. Unknown route: `'x' is not imported by this block`. `ConvertError: args_json must be a JSON array`. The result stays valid until the thread's next call; failure: NULL, `LAST_ERROR` = `Type: message`. One depth level. `fatal` prints the panic and ends the run with 1.
 
 ## 16. Native FFI layer
 
@@ -688,11 +688,11 @@ Only from the calling thread during the call: `V2 can only be called from the th
 
 ### 16.1 The `extern` statement
 
-Bodies parse at once: errors are `SyntaxError`s (a body with `#include`: at first reach, `FFILoadError`s). First reach loads the library and every symbol (`FFILoadError: not found in library 'm' (libm.so.6): cosf128, foo`; nothing bound), one `NativeFn` each, cached on the node. Binds names as `const`s, or `as ns` as a dict. Not hoisted.
+Bodies parse at once: errors are `SyntaxError`s (a body with `#include`: at first reach, `LibraryError`s). First reach loads the library and every symbol (`LibraryError: not found in library 'm' (libm.so.6): cosf128, foo`; nothing bound), one `NativeFn` each, cached on the node. Binds names as `const`s, or `as ns` as a dict. Not hoisted.
 
 ### 16.2 Library resolution
 
-`"c"`: `libc.so.6`, `libc.so`. `"m"`: `libm.so.6`, `libm.so`, then `"c"`. With `/`: a path from the `.v2` folder. `*.so[.N]`: itself. Bare `N`: `libN.so`, `N.so`. The `.v2` folder first (a hit stops the search even if its load fails), then `dlopen`, then the newest `libN.so.<digits>` in the system lib folders. `RTLD_NOW | RTLD_LOCAL`. Failure: `FFILoadError: cannot load library 'sqlite3'`, one line per attempt, `hint: put the library next to the script or give its path`. Never unloaded.
+`"c"`: `libc.so.6`, `libc.so`. `"m"`: `libm.so.6`, `libm.so`, then `"c"`. With `/`: a path from the `.v2` folder. `*.so[.N]`: itself. Bare `N`: `libN.so`, `N.so`. The `.v2` folder first (a hit stops the search even if its load fails), then `dlopen`, then the newest `libN.so.<digits>` in the system lib folders. `RTLD_NOW | RTLD_LOCAL`. Failure: `LibraryError: cannot load library 'sqlite3'`, one line per attempt, `hint: put the library next to the script or give its path`. Never unloaded.
 
 ### 16.3 The C declaration parser (`ffi/cdecl`)
 
@@ -704,11 +704,11 @@ Modes: a definition head, an `extern` body, a header. Calling conventions and at
 
 ### 16.5 Argument conversion (V2 → C)
 
-`ArityError: cos() takes 1 argument (2 given)`; named: `ArityError: cos() takes positional arguments only`. A handle: `MarshalError: cannot pass a py handle (datetime.date) to native code; convert it with to_data(h) first`. Else `MarshalError: argument 2 ('exponent', double) of 'pow': <reason>`: `300 does not fit in uint8_t (0..255)`, `expected an int, got float`, `string contains a NUL byte at index 5`, `null is not a string`, `got str — declare the parameter const char* to pass a string`. Strings live for the call only.
+`ArityError: cos() takes 1 argument (2 given)`; named: `ArityError: cos() takes positional arguments only`. A handle: `ConvertError: cannot pass a py handle (datetime.date) to native code; convert it with to_data(h) first`. Else `ConvertError: argument 2 ('exponent', double) of 'pow': <reason>`: `300 does not fit in uint8_t (0..255)`, `expected an int, got float`, `string contains a NUL byte at index 5`, `null is not a string`, `got str — declare the parameter const char* to pass a string`. Strings live for the call only.
 
 ### 16.6 Return conversion and native pointers
 
-`MarshalError: return value 18446744073709551615 of 'f' does not fit in a V2 int`; `MarshalError: the string 'f' returned is not valid UTF-8 (at byte 0)`. `Str` is never freed, `OwnedStr` freed by `__v2_free`; NULL → `null`. A native pointer is a handle in `handles::NATIVE`, shown `<native sqlite3* 0x000001d2c3e4f5a0>`, equal by address, never freed; operations raise `TypeError: native pointers support no operations — pass them to extern functions`.
+`ConvertError: return value 18446744073709551615 of 'f' does not fit in a V2 int`; `ConvertError: the string 'f' returned is not valid UTF-8 (at byte 0)`. `Str` is never freed, `OwnedStr` freed by `__v2_free`; NULL → `null`. A native pointer is a handle in `handles::NATIVE`, shown `<native sqlite3* 0x000001d2c3e4f5a0>`, equal by address, never freed; operations raise `TypeError: native pointers support no operations — pass them to extern functions`.
 
 ### 16.7 The call path (`ffi/call.rs`)
 
@@ -724,11 +724,11 @@ One leaked closure per function and signature (`MADE`). Off-thread: `v2: a C lib
 
 ### 16.10 Variadic functions
 
-`ArityError: printf() takes at least 1 argument (0 given)`. Extras convert by V2 type; else `MarshalError: argument 2 (...) of 'printf': expected an int, a float, a bool, a str, null or a native pointer, got list`.
+`ArityError: printf() takes at least 1 argument (0 given)`. Extras convert by V2 type; else `ConvertError: argument 2 (...) of 'printf': expected an int, a float, a bool, a str, null or a native pointer, got list`.
 
 ### 16.11 Headers (`ffi/header.rs`)
 
-`SyntaxError: an extern with #include needs a name for the header's functions`. `<cc> -E -x c -I <.v2 folder> -` with `LC_ALL=C`, cached in `<cache root>/headers/<sha256>.i` while its files are unchanged. No compiler: `FFILoadError: cannot read the headers without a C compiler: …`.
+`SyntaxError: an extern with #include needs a name for the header's functions`. `<cc> -E -x c -I <.v2 folder> -` with `LC_ALL=C`, cached in `<cache root>/headers/<sha256>.i` while its files are unchanged. No compiler: `LibraryError: cannot read the headers without a C compiler: …`.
 
 ## 17. Custom engines
 
@@ -756,14 +756,14 @@ A table named after a built-in tag configures it (`built-in engine '{tag}' can't
 
 1. Source: the processed body, `\n` endings, UTF-8 (`bat`/`cmd`: `\r\n`; `ps1`: a BOM).
 2. Written create-new, 0600, to `<run>/run/{tag}-{n}.{ext}`; `{file}` becomes its absolute path.
-3. Spawned under 8.3 after flushing output: stdin null; stdout inherited (statement) or piped (expression); stderr streamed, last 4096 bytes kept. Spawn failure: EngineNotFound `could not start '{path}': {os error}`.
-4. `call_timeout` kills the tree: EngineTimeout `@{tag} block ran longer than call_timeout ({n}s) and was stopped`.
+3. Spawned under 8.3 after flushing output: stdin null; stdout inherited (statement) or piped (expression); stderr streamed, last 4096 bytes kept. Spawn failure: LangNotFoundError `could not start '{path}': {os error}`.
+4. `call_timeout` kills the tree: TimeoutError `@{tag} block ran longer than call_timeout ({n}s) and was stopped`.
 5. Wait, kill the tree, reap; delete the file.
-6. Non-zero: EngineExitError `@{tag} block exited with status {code}` or `@{tag} block was killed by signal {n} ({SIGNAME})`, `data = {status, signal, stderr}`. Else a statement gives `null`, an expression its output minus one trailing newline.
+6. Non-zero: ExitError `@{tag} block exited with status {code}` or `@{tag} block was killed by signal {n} ({SIGNAME})`, `data = {status, signal, stderr}`. Else a statement gives `null`, an expression its output minus one trailing newline.
 
 ### 17.4 Block args as environment variables
 
-Inherited environment minus every `V2_ARG_*`, plus `V2_ARG_<name>` per arg: a `str` as is, others as compact JSON. Errors: ValueError `block arg '{name}' can't be used as an environment variable name`; MarshalError `block arg '{name}': a {type} can't be passed to a run engine`, `block arg '{name}': NaN and infinity have no JSON form`, `block arg '{name}' contains a NUL character`.
+Inherited environment minus every `V2_ARG_*`, plus `V2_ARG_<name>` per arg: a `str` as is, others as compact JSON. Errors: ValueError `block arg '{name}' can't be used as an environment variable name`; ConvertError `block arg '{name}': a {type} can't be passed to a run engine`, `block arg '{name}': NaN and infinity have no JSON form`, `block arg '{name}' contains a NUL character`.
 
 ### 17.5 Bridged engines
 
@@ -774,7 +774,7 @@ One worker per tag per run, started lazily, VEP on stdin/stdout, cwd and environ
 | `modules` | ImportError `engine '{tag}' cannot import packages` |
 | `handles` | nothing sent; an `h` tag is a ProtocolError |
 | `kwargs` | ArityError `{tag} functions take positional arguments only (got '{kw}')` |
-| `reverse` | ImportError `@import inside @{tag} blocks needs the 'reverse' capability`; MarshalError `engine '{tag}' can't receive V2 functions (no 'reverse' capability)` |
+| `reverse` | ImportError `@import inside @{tag} blocks needs the 'reverse' capability`; ConvertError `engine '{tag}' can't receive V2 functions (no 'reverse' capability)` |
 
 ### 17.6 Adapter checklist
 
@@ -810,7 +810,7 @@ Errors exit 2: `<path>:12:5: config error: <toml message>`; `<path>: config erro
 
 ### 19.1 Commands and exit codes
 
-`v2 FILE [ARGS...]`, `check`, `doctor`, `cache clean`, `build`, `--version`, `--help`. Exits: 0 success; n `exit(n)`; 1 uncaught error; 2 usage or config error; 3 uncaught EngineNotFound; 130 interrupt; 141 closed stdout; 101 internal panic.
+`v2 FILE [ARGS...]`, `check`, `doctor`, `cache clean`, `build`, `--version`, `--help`. Exits: 0 success; n `exit(n)`; 1 uncaught error; 2 usage or config error; 3 uncaught LangNotFoundError; 130 interrupt; 141 closed stdout; 101 internal panic.
 
 ### 19.2 v2 doctor
 
@@ -853,10 +853,10 @@ Rows: failures with effects past the error raised; static SyntaxErrors aren't li
 | Trigger | Kind | § | State after |
 |---|---|---|---|
 | **Setup** |
-| No usable toolchain or configured command | EngineNotFound | 7.6 | memoized; no fallback; exit 3 |
-| Worker can't start or is too old | EngineNotFound | 8.4 | Dead (SpawnFailed) |
-| No `hello` in `startup_timeout` | EngineTimeout | 8.4 | killed; Dead |
-| Exit before `hello`; `init` answered `err` | EngineCrashed | 8.4 | Dead |
+| No usable toolchain or configured command | LangNotFoundError | 7.6 | memoized; no fallback; exit 3 |
+| Worker can't start or is too old | LangNotFoundError | 8.4 | Dead (SpawnFailed) |
+| No `hello` in `startup_timeout` | TimeoutError | 8.4 | killed; Dead |
+| Exit before `hello`; `init` answered `err` | LangCrashError | 8.4 | Dead |
 | Not `hello` first; `vep` ≠ 1 | ProtocolError | 9.3 | killed; Dead |
 | Invalid config | config error | 18.5 | exit 2 |
 | **Blocks and imports** |
@@ -869,24 +869,24 @@ Rows: failures with effects past the error raised; static SyntaxErrors aren't li
 | Foreign exception, `sys.exit()`, `process.exit()` | ForeignError | 9.6 | worker runs on |
 | Named args where none are taken | ArityError | 5.7, 17.5 | nothing sent |
 | Callback into V2 while idle or off-thread | Error | 9.8 | not run; stays valid |
-| Worker dies | EngineCrashed | 8.6 | Dead |
-| Use of a Dead session | EngineCrashed | 8.2 | Dead |
-| Bridged call over `call_timeout` | EngineTimeout | 8.5 | killed; Dead |
+| Worker dies | LangCrashError | 8.6 | Dead |
+| Use of a Dead session | LangCrashError | 8.2 | Dead |
+| Bridged call over `call_timeout` | TimeoutError | 8.5 | killed; Dead |
 | Bad or oversize frame, out-of-order reply | ProtocolError | 9.11 | killed; Dead |
 | Output below the language level | none | 9.9 | on stderr |
 | Panic or exception in an export | ForeignError | 15.4 | library stays |
 | Native crash, `exit()`, `abort()` | none | 16.7 | process gone; run dir left |
-| Run engine or program exits non-zero | EngineExitError | 17.3 | `data.stderr` tail |
-| Run engine or program over `call_timeout` | EngineTimeout | 17.3 | tree killed |
+| Run engine or program exits non-zero | ExitError | 17.3 | `data.stderr` tail |
+| Run engine or program over `call_timeout` | TimeoutError | 17.3 | tree killed |
 | **Build** |
 | Compiler error; unexportable function | BuildError | 15.7 | not cached; memoized |
-| Library fails to load or lacks symbols | FFILoadError | 15.8 | cached: rebuilt once |
+| Library fails to load or lacks symbols | LibraryError | 15.8 | cached: rebuilt once |
 | A script's program fails to build | none | 23.5 | `.failed`; the script runs |
 | A script's file changes before its build | none | 23.5 | nothing built (exit 4) |
 | A script's program can't be `exec`ed | none | 23.5 | the script runs |
 | **FFI** |
-| `extern` library or symbol missing | FFILoadError | 16.2 | nothing bound |
-| Result > `i64::MAX`; bad UTF-8 | MarshalError | 16.6 | owned string freed |
+| `extern` library or symbol missing | LibraryError | 16.2 | nothing bound |
+| Result > `i64::MAX`; bad UTF-8 | ConvertError | 16.6 | owned string freed |
 | **Host** |
 | Circular `import` | ImportError | 6.4 | no module runs twice |
 | Missing module file | ImportError | 6.4 | retried later |
@@ -939,13 +939,13 @@ IDs are in the tests' comments or names (not R28, R68, R69).
 - R15 `datetime`: a py handle's attributes, methods, errors.
 - R16 `trace_lines`: `e.line` and frames point at `.v2` lines.
 - R17 `cross/order`: output keeps program order across languages.
-- R18 `crash`: `os._exit(3)` → EngineCrashed.
+- R18 `crash`: `os._exit(3)` → LangCrashError.
 - R19 `timeout`: `call_timeout` stops a call in under 5 s.
 - R20 run.rs: a cached C block needs no compiler; a damaged one is rebuilt.
 - R21 `rust/panic`: a panic is ForeignError `panic`.
 - R22 `cpp/exception`: C++ exceptions map to ForeignError.
 - R23 `libc_libm`: `cos`, `pow`, `strlen` through `extern`.
-- R24 `ffi/marshal`: range, NUL and `UINT64_MAX` MarshalErrors.
+- R24 `ffi/marshal`: range, NUL and `UINT64_MAX` ConvertErrors.
 - R25 run.rs: a missing library lists 16.2's attempts.
 - R26 `ambiguity`: two `mean` exports → DOCS 6.3's error.
 - R27 `aliases`: `@python` and `@py` share a process.
@@ -956,7 +956,7 @@ IDs are in the tests' comments or names (not R28, R68, R69).
 - R32 `stdin_owner`: blocks can't read stdin; `input()` can.
 - R33 `idle_timer`: a timer calling V2 gets 9.8's Error.
 - R34 `subprocess`: a child's stdout goes to stderr.
-- R35 `custom/run`: run engine output, `V2_ARG_*`, EngineExitError.
+- R35 `custom/run`: run engine output, `V2_ARG_*`, ExitError.
 - R37 `custom/bridged`: each fake-adapter mode gives its ch. 21 row.
 - R38 `depth`: depth 64 works; 65 is RecursionError.
 - R39 `bom_crlf`: BOM and CRLF files run.
@@ -978,7 +978,7 @@ IDs are in the tests' comments or names (not R28, R68, R69).
 - R55 `ambiguity_order`: ambiguity counts blocks that ran.
 - R56 run.rs: C blocks find files beside the script and `v2.toml`.
 - R57 `signatures`: exports behind attributes.
-- R58 `shells`, run.rs doctor: `@sh` is EngineUnknown; doctor lists run engines.
+- R58 `shells`, run.rs doctor: `@sh` is UnknownLangError; doctor lists run engines.
 - R59 `define_engine`: run-time engines.
 - R60 `lazy/unused`: a missing Node fails only at a js call.
 - R61 `line_order`: waiting blocks keep source order.

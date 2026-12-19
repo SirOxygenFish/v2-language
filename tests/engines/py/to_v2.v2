@@ -1,6 +1,6 @@
 // requires: py
 // to_data(h) in the Python worker (INTERNALS 11.5): containers converted recursively, the key
-// rule, hooks, V2's own values, and the limits that are MarshalErrors.
+// rule, hooks, V2's own values, and the limits that are ConvertErrors.
 func show(f) {
     try {
         print(f())
@@ -50,7 +50,7 @@ let holder = @py(cb, err: error("Custom", "kept")) {
 }
 let back = to_data(holder)
 print(back.cb == cb, back.err.type, back.err.message)
-// 256 nested containers convert; one more is a MarshalError, and the engine goes on.
+// 256 nested containers convert; one more is a ConvertError, and the engine goes on.
 let deep = @py {
     def nest(n, inner):
         x = inner

@@ -61,7 +61,7 @@ fn pend(flow: Flow) {
 }
 
 fn marshal(message: String) -> Flow {
-    Flow::Error(Rc::new(ErrorValue::new("MarshalError", message)))
+    Flow::Error(Rc::new(ErrorValue::new("ConvertError", message)))
 }
 
 /// The C function pointer for `v` with signature `f`: made at the first use, then the same.

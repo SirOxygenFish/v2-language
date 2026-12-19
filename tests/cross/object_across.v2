@@ -1,5 +1,5 @@
 // requires: py js
-// A Python object that a Python function returns to JavaScript can't go there: the MarshalError
+// A Python object that a Python function returns to JavaScript can't go there: the ConvertError
 // says what that code can do, and the object's method, which goes as a function, works (11.5).
 @py pymod {
     class Counter:

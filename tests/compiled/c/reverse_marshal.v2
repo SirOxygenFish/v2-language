@@ -1,8 +1,8 @@
 // requires: c
 // INTERNALS 15.9 steps 3 and 5 with 10.1/10.5 (2.6 review): args_json and results follow the
-// compiled path's rules. A value that contains itself is a MarshalError, not a crash; nesting is
+// compiled path's rules. A value that contains itself is a ConvertError, not a crash; nesting is
 // held to 256 levels both ways; an integer token past 64 bits arrives as a float; bytes that
-// aren't UTF-8 are a MarshalError, never replaced.
+// aren't UTF-8 are a ConvertError, never replaced.
 func cyc_list() {
     let a = [1]
     a.push(a)

@@ -2,7 +2,7 @@
 // stderr: to stderr
 // DOCS 11.4 for Zig: a block without @export is a program; without main its statements are
 // wrapped in `pub fn main() !void`, and helper functions need main of your own (15.5); libc is
-// linked; a non-zero exit, or a panic, is EngineExitError.
+// linked; a non-zero exit, or a panic, is ExitError.
 @zig {
     const std = @import("std");
     std.debug.print("to stderr\n", .{});

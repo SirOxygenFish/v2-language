@@ -2,7 +2,7 @@
 // stderr: bad
 // R35 (INTERNALS 17.3, 17.4): a custom run engine. Statement output keeps program order, args
 // arrive as V2_ARG_*, an expression's value is its stdout without the last line break, a failing
-// run is an EngineExitError with its status and stderr tail, and @export is refused.
+// run is an ExitError with its status and stderr tail, and @export is refused.
 print("one")
 @nd { console.log("two") }
 print("three")

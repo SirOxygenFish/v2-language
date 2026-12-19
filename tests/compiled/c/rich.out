@@ -9,4 +9,4 @@ null
 6
 123
 {"w": 2, "h": 1}
-MarshalError: argument 1 ('b', struct box*) of 'grow': field 's': the dict has no 'h', a field of size2
+ConvertError: argument 1 ('b', struct box*) of 'grow': field 's': the dict has no 'h', a field of size2

@@ -6,7 +6,7 @@ loading with 0
 2 2.0 s null true [1, [2, 3], {"a": b"\x00"}]
 null null
 handle handle {"$v2": 1, "k": [1.5, inf]}
-MarshalError: string contains an unpaired surrogate (U+D800) at index 0
+ConvertError: string contains an unpaired surrogate (U+D800) at index 0
 lucky 126 float b'\xff' 1152921504606846976 None
 [4, 8, 15]
 false yes
@@ -14,7 +14,7 @@ true
 ValueError: block arg 'pass' is not a valid Python name: pass it under another name, as in @py(pass_: …)
 ValueError: block arg '__file__' is reserved in @py blocks: pass it under another name, as in @py(file_: …)
 [<builtin print>] true
-MarshalError: cannot send a list that contains itself (at x[1])
+ConvertError: cannot send a list that contains itself (at x[1])
 py action runs 0
 ForeignError ValueError fail 0
 py action runs 1

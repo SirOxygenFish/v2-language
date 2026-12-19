@@ -386,13 +386,13 @@ fn back(p: *const u8, ty: &CTy, keep: &Keep, done: &mut HashSet<usize>) -> Resul
 /// `p.name` on a typed pointer to a struct (16.8).
 pub(crate) fn get_field(h: &HandleRef, to: &CTy, name: &str) -> Result<Value, (&'static str, String)> {
     let f = field(h, to, name)?;
-    read((h.id as usize + f.0) as *const u8, &f.1).map_err(|why| ("MarshalError", format!("{}.{name}: {why}", h.type_name)))
+    read((h.id as usize + f.0) as *const u8, &f.1).map_err(|why| ("ConvertError", format!("{}.{name}: {why}", h.type_name)))
 }
 
 /// `p.name = v` on a typed pointer to a struct.
 pub(crate) fn set_field(h: &HandleRef, to: &CTy, name: &str, v: &Value) -> Result<(), (&'static str, String)> {
     let f = field(h, to, name)?;
-    write((h.id as usize + f.0) as *mut u8, &f.1, v, None).map_err(|why| ("MarshalError", format!("{}.{name}: {why}", h.type_name)))
+    write((h.id as usize + f.0) as *mut u8, &f.1, v, None).map_err(|why| ("ConvertError", format!("{}.{name}: {why}", h.type_name)))
 }
 
 /// A field's offset and type, or the TypeError.
@@ -423,13 +423,13 @@ fn item(h: &HandleRef, to: &CTy, k: &Value) -> Result<usize, (&'static str, Stri
 /// `p[i]` on a typed pointer: the item `i` places past what it points at.
 pub(crate) fn get_item(h: &HandleRef, to: &CTy, k: &Value) -> Result<Value, (&'static str, String)> {
     let at = item(h, to, k)?;
-    read(at as *const u8, to).map_err(|why| ("MarshalError", format!("{}[{}]: {why}", h.type_name, index_text(k))))
+    read(at as *const u8, to).map_err(|why| ("ConvertError", format!("{}[{}]: {why}", h.type_name, index_text(k))))
 }
 
 /// `p[i] = v` on a typed pointer.
 pub(crate) fn set_item(h: &HandleRef, to: &CTy, k: &Value, v: &Value) -> Result<(), (&'static str, String)> {
     let at = item(h, to, k)?;
-    write(at as *mut u8, to, v, None).map_err(|why| ("MarshalError", format!("{}[{}]: {why}", h.type_name, index_text(k))))
+    write(at as *mut u8, to, v, None).map_err(|why| ("ConvertError", format!("{}[{}]: {why}", h.type_name, index_text(k))))
 }
 
 fn index_text(k: &Value) -> String {

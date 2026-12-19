@@ -2,7 +2,7 @@
 // stderr: to stderr
 // DOCS 11.4 for Go: a block without @export is a program: as written when it has `func main`,
 // else its imports stay at the top and the rest goes inside main (15.5); helper functions need a
-// main of their own; a non-zero exit is EngineExitError.
+// main of their own; a non-zero exit is ExitError.
 @go {
     import (
         "fmt"

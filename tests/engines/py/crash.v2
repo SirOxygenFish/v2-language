@@ -1,5 +1,5 @@
 // requires: py
-// R18: a worker that dies during a call: EngineCrashed naming its exit status, then "is not
+// R18: a worker that dies during a call: LangCrashError naming its exit status, then "is not
 // running" at the next call; the script goes on (INTERNALS 8.2, 8.6).
 func show(f) {
     try {

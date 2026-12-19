@@ -87,7 +87,21 @@ pub fn write_frame(w: &mut dyn Write, frame: &Json) -> Result<(), WriteErr> {
     w.write_all(&bytes).and_then(|_| w.flush()).map_err(WriteErr::Io)
 }
 
-/// `MarshalError: value too large to send to engine 'py' (70 MiB, limit 64 MiB)` (9.1).
+/// What an `err` frame's `type` calls V2's `ConvertError`, both ways: VEP/1 is frozen, so the
+/// name from before 11.5 stays on the wire (9.6).
+pub const WIRE_CONVERT: &str = "MarshalError";
+
+/// The V2 kind of an `err`'s wire `type` (9.6).
+pub fn kind_from_wire(kind: &str) -> &str {
+    if kind == WIRE_CONVERT { "ConvertError" } else { kind }
+}
+
+/// The wire `type` of a V2 kind (9.6).
+pub fn kind_to_wire(kind: &str) -> &str {
+    if kind == "ConvertError" { WIRE_CONVERT } else { kind }
+}
+
+/// `ConvertError: value too large to send to engine 'py' (70 MiB, limit 64 MiB)` (9.1).
 pub fn too_big_message(tag: &str, size: usize) -> String {
     format!("value too large to send to engine '{tag}' ({} MiB, limit 64 MiB)", size.div_ceil(1 << 20))
 }

@@ -157,6 +157,10 @@ if __name__ == "__main__":
     # A builtin, so `except V2Error` works in blocks and in the modules they use (DOCS 8.4).
     builtins.V2Error = V2Error
 
+    def v2_type(kind):
+        """An `err` frame's kind as V2 names it: VEP/1 keeps MarshalError for ConvertError (9.6)."""
+        return "ConvertError" if kind == "MarshalError" else kind
+
     class Fail(Exception):
         """A failure the adapter detects itself, sent with its own kind (9.6)."""
 
@@ -800,7 +804,7 @@ if __name__ == "__main__":
 
     def encode_value(x, root, depth=0):
         """encode(x) for the frame member `root` (`value`, `args[0]`), `depth` levels down in the
-        value V2 decodes; a MarshalError says where (10.5)."""
+        value V2 decodes; a ConvertError says where (10.5)."""
         try:
             return encode(x, depth)
         except Fail as f:
@@ -1010,9 +1014,10 @@ if __name__ == "__main__":
         if isinstance(e, SyntaxError) and isinstance(e.filename, str) and e.lineno and not e.filename.startswith("<"):
             trace.insert(0, {"file": well_formed(e.filename), "line": e.lineno, "col": e.offset or None, "func": None})
         if isinstance(e, V2Error):
-            kind = e.type if e.type in KINDS else "ForeignError"
+            wire = "MarshalError" if e.type == "ConvertError" else e.type
+            kind = wire if wire in KINDS else "ForeignError"
             out = {"type": kind, "message": well_formed(str(e.message)), "trace": trace,
-                   "foreign_type": "V2Error" if kind != e.type else e.foreign_type}
+                   "foreign_type": "V2Error" if kind != wire else e.foreign_type}
             if e._v2 is not None:
                 # An error from V2 goes back as it was (9.6). One made in Python is reported like
                 # any exception, so its kind is filtered and it can't make V2 exit 3.
@@ -1213,13 +1218,13 @@ if __name__ == "__main__":
                      "kwargs": {surrogate_check(k): encode_value(v, 'kwargs["%s"]' % k) for k, v in kwargs.items()}}
         except Fail as f:
             rollback_counts()
-            raise V2Error(f.kind, f.message)
+            raise V2Error(v2_type(f.kind), f.message)
         _next_out_id[0] += 1
         frame["id"] = cid = _next_out_id[0]
         try:
             send(frame)
         except TooBig as t:
-            raise V2Error("MarshalError", too_big_message(t.args[0]))
+            raise V2Error("ConvertError", too_big_message(t.args[0]))
         stack.append(("waiting", cid))
         try:
             return serve(cid)
@@ -1846,7 +1851,7 @@ if __name__ == "__main__":
         if isinstance(k, bool) or is_numpy(k, "bool_", "bool"):
             return "true" if k else "false"
         if isinstance(k, numbers.Integral):
-            # Outside i64 it is a MarshalError, never a rounded float (numpy ints are Real too).
+            # Outside i64 it is a ConvertError, never a rounded float (numpy ints are Real too).
             if I64_MIN <= int(k) <= I64_MAX:
                 return str(int(k))
         elif isinstance(k, float) or (is_numpy(k) and isinstance(k, numbers.Real)):
@@ -2193,12 +2198,12 @@ if __name__ == "__main__":
                     try:
                         return decode(m.get("value"))
                     except Fail as f:
-                        raise V2Error(f.kind, f.message)
+                        raise V2Error(v2_type(f.kind), f.message)
                 error = m.get("error") or {}
                 tag = error.get("v2")
                 if isinstance(tag, dict):
                     raise decode_tag(tag)
-                raise V2Error(error.get("type", "Error"), error.get("message", ""))
+                raise V2Error(v2_type(error.get("type", "Error")), error.get("message", ""))
             elif t == "release":
                 release_handles(m.get("h") or [])
             elif t == "bye":

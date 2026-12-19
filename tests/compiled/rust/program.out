@@ -1,4 +1,4 @@
 Hello from Rust!
 42
-EngineExitError @rust block exited with status 3 leaving
-EngineExitError @rust block exited with status 101
+ExitError @rust block exited with status 3 leaving
+ExitError @rust block exited with status 101

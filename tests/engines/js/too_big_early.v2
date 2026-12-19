@@ -1,5 +1,5 @@
 // requires: js
-// A value too big for a frame stops while it is encoded, as a MarshalError, whatever it would
+// A value too big for a frame stops while it is encoded, as a ConvertError, whatever it would
 // have run into next: Buffer's own limit, the heap, an array's length (9.1).
 @js {
     function bytes() { return Buffer.alloc(450000000) }

@@ -62,6 +62,9 @@ class V2Error extends Error {
 // A global, so `e instanceof V2Error` works in blocks and in what they require (DOCS 8.4).
 Object.defineProperty(globalThis, 'V2Error', { value: V2Error, writable: true, configurable: true, enumerable: false });
 
+// An `err` frame's kind as V2 names it: VEP/1 keeps MarshalError for ConvertError (9.6).
+const v2Type = (kind) => (kind === 'MarshalError' ? 'ConvertError' : kind);
+
 class Fail extends Error {
   // A failure the adapter detects itself, sent with its own kind (9.6).
   constructor(kind, message) {
@@ -917,7 +920,7 @@ function encode(x, depth = 0, open = new Walk()) {
 
 function encodeValue(x, root, depth = 0) {
   // encode(x) for the frame member `root` (`value`, `args[0]`), `depth` levels down in the value
-  // V2 decodes; a MarshalError says where (10.5).
+  // V2 decodes; a ConvertError says where (10.5).
   try {
     return encode(x, depth);
   } catch (e) {
@@ -1152,8 +1155,9 @@ function serialize(e, depth = 0) {
   const trace = e && e.v2Frame ? [e.v2Frame, ...frames(e)] : frames(e);
   if (e !== null && typeof e === 'object' && errorCallers.has(e)) trace.push(errorCallers.get(e));
   if (e instanceof V2Error) {
-    const kind = KINDS.includes(e.type) ? e.type : 'ForeignError';
-    const out = { type: kind, message: wellFormed(String(e.message)), foreign_type: kind !== e.type ? 'V2Error' : textOrNull(e.foreign_type), trace };
+    const wire = e.type === 'ConvertError' ? 'MarshalError' : e.type;
+    const kind = KINDS.includes(wire) ? wire : 'ForeignError';
+    const out = { type: kind, message: wellFormed(String(e.message)), foreign_type: kind !== wire ? 'V2Error' : textOrNull(e.foreign_type), trace };
     // An error from V2 goes back as it was; one made in JS is reported like any exception, so
     // its kind is filtered and it can't make V2 exit 3.
     if (e._v2) {
@@ -1220,14 +1224,14 @@ function hostCall(target, args, name) {
     frame = { t: 'call', id: 0, target, args: args.map((a, i) => encodeValue(a, `args[${i}]`)), kwargs: {} };
   } catch (e) {
     rollbackCounts();
-    if (e instanceof Fail) throw new V2Error(e.kind, e.message);
+    if (e instanceof Fail) throw new V2Error(v2Type(e.kind), e.message);
     throw e;
   }
   frame.id = ++nextOutId;
   try {
     send(frame);
   } catch (e) {
-    if (e instanceof TooBig) throw new V2Error('MarshalError', tooBigMessage(Number(e.message)));
+    if (e instanceof TooBig) throw new V2Error('ConvertError', tooBigMessage(Number(e.message)));
     throw e;
   }
   stack.push({ kind: 'waiting', id: frame.id });
@@ -2442,13 +2446,13 @@ function serveSync(waitId) {
         try {
           return decode(m.value ?? null);
         } catch (e) {
-          if (e instanceof Fail) throw new V2Error(e.kind, e.message);
+          if (e instanceof Fail) throw new V2Error(v2Type(e.kind), e.message);
           throw e;
         }
       }
       const error = m.error || {};
       if (error.v2 && typeof error.v2 === 'object') throw decodeTag(error.v2);
-      throw new V2Error(error.type || 'Error', error.message || '');
+      throw new V2Error(v2Type(error.type || 'Error'), error.message || '');
     } else if (Object.prototype.hasOwnProperty.call(HANDLERS, m.t)) {
       handleSync(m);
     } else {

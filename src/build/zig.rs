@@ -740,11 +740,11 @@ fn __v2_set_err(__v2_e: *?[*:0]u8, __v2_t: []const u8, __v2_m: []const u8) void 
 fn __v2_text(__v2_v: []const u8, __v2_r: *__v2_slot, __v2_e: *?[*:0]u8) void {
     if (__v2_std.mem.indexOfScalar(u8, __v2_v, 0)) |__v2_z| {
         var __v2_buf: [64]u8 = undefined;
-        __v2_set_err(__v2_e, "V2:MarshalError", __v2_std.fmt.bufPrint(&__v2_buf, "the returned string has a NUL byte at index {d}", .{__v2_z}) catch "the returned string has a NUL byte");
+        __v2_set_err(__v2_e, "V2:ConvertError", __v2_std.fmt.bufPrint(&__v2_buf, "the returned string has a NUL byte at index {d}", .{__v2_z}) catch "the returned string has a NUL byte");
         return;
     }
     const __v2_raw = __v2_std.c.malloc(__v2_v.len + 1) orelse {
-        __v2_set_err(__v2_e, "V2:MarshalError", "out of memory");
+        __v2_set_err(__v2_e, "V2:ConvertError", "out of memory");
         return;
     };
     const __v2_m: [*]u8 = @ptrCast(__v2_raw);

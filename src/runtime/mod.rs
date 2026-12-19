@@ -112,7 +112,7 @@ pub fn run_script(path: &str, args: Vec<String>, cfg: Rc<crate::config::Config>)
             stderr!("{}", render_error(&interp.sm, &e));
             note();
             // No usable toolchain is exit 3 (6.5, 19.1).
-            if &*e.kind == "EngineNotFound" {
+            if &*e.kind == "LangNotFoundError" {
                 3
             } else {
                 1

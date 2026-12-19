@@ -184,15 +184,15 @@ impl Registry {
         super::resolve::start_failure(&*self.prober, &e.spec, &e.argv)
     }
 
-    /// A block's tag or a selector's engine: `EngineUnknown` or `EngineNotFound`, a fresh error
+    /// A block's tag or a selector's engine: `UnknownLangError` or `LangNotFoundError`, a fresh error
     /// each time so every use gets its own location (7.3, 7.8).
     pub fn resolve_tag(&self, tag: &str) -> Exec<Rc<ResolvedEngine>> {
         let Some(spec) = self.canonical(tag).cloned() else {
-            return fail("EngineUnknown", self.unknown_message(tag));
+            return fail("UnknownLangError", self.unknown_message(tag));
         };
         match self.resolve(&spec) {
             Ok(e) => Ok(e),
-            Err(nf) => fail("EngineNotFound", nf.message.clone()),
+            Err(nf) => fail("LangNotFoundError", nf.message.clone()),
         }
     }
 
@@ -283,7 +283,7 @@ mod tests {
         assert_eq!(reg.unknown_message("sh"), "unknown engine '@sh': V2 has no built-in shell blocks: run a program with exec([\"git\", \"status\"]), or declare the shell first: define_engine(\"sh\", kind: \"run\", command: [\"bash\", \"{file}\"], ext: \"sh\")");
         assert!(reg.unknown_message("cmd").ends_with("define_engine(\"cmd\", kind: \"run\", command: [\"cmd\", \"/d\", \"/q\", \"/c\", \"{file}\"], ext: \"bat\")"));
         let Err(crate::runtime::error::Flow::Error(e)) = reg.resolve_tag("nosuch") else { panic!("an error") };
-        assert_eq!(&*e.kind, "EngineUnknown");
+        assert_eq!(&*e.kind, "UnknownLangError");
     }
 
     #[test]
@@ -292,7 +292,7 @@ mod tests {
         let (reg, calls) = registry(Some(OsString::new()));
         for _ in 0..3 {
             let Err(crate::runtime::error::Flow::Error(e)) = reg.resolve_tag("python") else { panic!("not found") };
-            assert_eq!(&*e.kind, "EngineNotFound");
+            assert_eq!(&*e.kind, "LangNotFoundError");
             assert!(e.message.starts_with("engine 'py' (Python) not found\ntried: python3, python"), "{}", e.message);
         }
         assert_eq!(reg.resolved.borrow().len(), 1);
@@ -323,7 +323,7 @@ mod tests {
         let reg = Registry::new(Rc::new(Config::default()), Box::new(Old(calls.clone())), lookup, ProbeCache::off());
         for _ in 0..3 {
             let Err(crate::runtime::error::Flow::Error(e)) = reg.resolve_tag("py") else { panic!("too old") };
-            assert_eq!(&*e.kind, "EngineNotFound");
+            assert_eq!(&*e.kind, "LangNotFoundError");
         }
         assert!(!reg.engine_available("python"));
         assert_eq!(calls.get(), 1);

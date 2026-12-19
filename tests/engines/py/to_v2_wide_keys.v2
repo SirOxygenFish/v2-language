@@ -1,5 +1,5 @@
 // requires: py
-// to_data of a mapping whose key is an integer outside i64 is a MarshalError, numpy's integers
+// to_data of a mapping whose key is an integer outside i64 is a ConvertError, numpy's integers
 // included (they are numbers.Real too), never a rounded float key (DOCS 9.2, INTERNALS 11.5).
 let keys = @py {
     class uint64(int):

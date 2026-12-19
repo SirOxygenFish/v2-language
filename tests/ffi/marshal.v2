@@ -1,4 +1,4 @@
-// What doesn't fit (16.5, 16.6): MarshalError with the argument, its name and C type; R24's
+// What doesn't fit (16.5, 16.6): ConvertError with the argument, its name and C type; R24's
 // extern cases.
 extern "c" as c {
     int abs(int x);

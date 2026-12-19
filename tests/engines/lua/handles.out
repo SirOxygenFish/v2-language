@@ -27,9 +27,9 @@ captures ["k", "v"]
 captures ["x", "y"]
 handle 42
 handle 3 1
-MarshalError to_data(): a table with the key 1 (an integer) and the key "x" is neither a list (keys 1..n) nor a dict (string keys)
-MarshalError to_data(): can't convert a Lua function to V2 data: make plain data of it in a block first, as in @lua(h) { tostring(h) }
-MarshalError to_data(): an item inside h has the type function, which isn't V2 data: make plain data of h in a block first (at ["f"])
+ConvertError to_data(): a table with the key 1 (an integer) and the key "x" is neither a list (keys 1..n) nor a dict (string keys)
+ConvertError to_data(): can't convert a Lua function to V2 data: make plain data of it in a block first, as in @lua(h) { tostring(h) }
+ConvertError to_data(): an item inside h has the type function, which isn't V2 data: make plain data of h in a block first (at ["f"])
 ForeignError TypeError a Lua function has no length
 ForeignError TypeError a Lua function has no fields
 ForeignError TypeError the Lua table has no method 'nothing'

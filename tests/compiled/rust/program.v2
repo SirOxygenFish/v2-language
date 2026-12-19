@@ -1,6 +1,6 @@
 // requires: rust
 // DOCS 11.4 for Rust: a block without @export is a program; without main it is wrapped, and may
-// define helpers (15.5); a non-zero exit, or a panic, is EngineExitError.
+// define helpers (15.5); a non-zero exit, or a panic, is ExitError.
 @rust {
     fn main() {
         println!("Hello from Rust!");

@@ -1,5 +1,5 @@
-FFILoadError 6
+LibraryError 6
 true true
 NameError
-FFILoadError true put the library next to the script or give its path
-FFILoadError true put the library next to the script or give its path
+LibraryError true put the library next to the script or give its path
+LibraryError true put the library next to the script or give its path

@@ -989,10 +989,10 @@ func SetBool(r unsafe.Pointer, v bool) {
 // Out is the buffer V2 gave for a struct result.
 func Out(r unsafe.Pointer) unsafe.Pointer { return *(*unsafe.Pointer)(r) }
 
-// SetStr: a copy in C memory, which V2 frees with __v2_free; a NUL byte is V2's MarshalError.
+// SetStr: a copy in C memory, which V2 frees with __v2_free; a NUL byte is V2's ConvertError.
 func SetStr(r, e unsafe.Pointer, v string) {
 	if i := strings.IndexByte(v, 0); i >= 0 {
-		set(e, "V2:MarshalError", 0, fmt.Sprintf("the returned string has a NUL byte at index %d", i))
+		set(e, "V2:ConvertError", 0, fmt.Sprintf("the returned string has a NUL byte at index %d", i))
 		return
 	}
 	*(**C.char)(r) = C.CString(v)

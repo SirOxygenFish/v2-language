@@ -1,6 +1,6 @@
 // requires: py js
 // An error is a nesting level, like a list or a dict: 256 levels cross both ways, one more is a
-// MarshalError at the host, and the engine goes on (DOCS 9.1, INTERNALS 10.5).
+// ConvertError at the host, and the engine goes on (DOCS 9.1, INTERNALS 10.5).
 @js b {
     function echo(x) { return x }
     @export { echo }

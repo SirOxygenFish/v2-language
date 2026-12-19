@@ -1100,8 +1100,8 @@ mean the same thing: `@python stats` and `@py stats` are the same block kind.
 | block never closed, or closing `}` mid-line       | `SyntaxError` at the opening line, suggesting the fence form |
 | args on a compiled block (`@c(x) { }`)            | `SyntaxError`                           |
 | two blocks with the same label                    | `SyntaxError`                           |
-| unknown tag, e.g. `@pyhton`                       | `EngineUnknown` (did you mean `py`?)    |
-| engine not installed or too old                   | `EngineNotFound`, saying how to fix it  |
+| unknown tag, e.g. `@pyhton`                       | `UnknownLangError` (did you mean `py`?) |
+| engine not installed or too old                   | `LangNotFoundError`, saying how to fix it |
 | foreign syntax error in a py/js/ts block          | `ForeignError` pointing at the `.v2` line |
 | compile error in a c/cpp/rust block               | `BuildError` pointing at the `.v2` line |
 | reaching a definition block that failed to load   | `ImportError: block 'stats' failed to load: <the original error>` |
@@ -1285,7 +1285,7 @@ print(@lua(xs: [1, 2, 3]) { #xs })       // 3
   action block starts afresh each time it runs. `@export` names globals of the block, not `local`s.
 - `nil` is `null`; inside lists and dicts it is `V2.null`, as a Lua table can't hold `nil`.
   Integers and floats keep their kind (`1.0` stays a float). A string that isn't UTF-8 is a
-  `MarshalError`: for bytes, wrap it, `V2.bytes(s)`. A table whose keys are 1..n is a list, one
+  `ConvertError`: for bytes, wrap it, `V2.bytes(s)`. A table whose keys are 1..n is a list, one
   whose keys are strings a dict (its keys sorted: a Lua table has no order), `{}` an empty list
   (`V2.dict()` is an empty dict).
 - Functions, coroutines, userdata, tables with a metatable (objects) and tables holding
@@ -1338,7 +1338,7 @@ print("total ${total}")
 
 - **Shells aren't built in.** V2 itself is the script, and `exec([...])` runs programs
   ([3.11](#311-builtins)). For shell syntax (pipes, globs), declare a shell as a run engine in
-  one line; `@sh`, `@bash` and `@pwsh` without one raise `EngineUnknown` with the line to write:
+  one line; `@sh`, `@bash` and `@pwsh` without one raise `UnknownLangError` with the line to write:
 
   ```v2
   define_engine("sh", kind: "run", command: ["bash", "{file}"])
@@ -1749,14 +1749,14 @@ and passed back to their own language they arrive as the original function or cl
 
 Because data is copied, a Python function that changes a list you passed in does **not** change
 your V2 list. Return the new value instead. One value crossing between processes can't exceed
-64 MiB as sent (its JSON text, a little longer than the data), and V2 data sent out can't be nested more than 256 lists, dicts or errors deep (`MarshalError`); data
+64 MiB as sent (its JSON text, a little longer than the data), and V2 data sent out can't be nested more than 256 lists, dicts or errors deep (`ConvertError`); data
 coming back that deep stays a handle from the 257th level on (in the items a `for` loop gets from
 a handle, two levels sooner, three in a mapping's values).
 
 Numbers keep their kind: `1.0` stays a float in Python. JavaScript cannot tell `1.0` from `1`, so
 a whole-number JS `number` arrives in V2 as an `int` (beyond the 64-bit range, as a `float`).
 Integers are range-checked when they go into
-compiled code (`MarshalError` if 300 is passed as a `uint8_t`).
+compiled code (`ConvertError` if 300 is passed as a `uint8_t`).
 
 ### 9.2 Handles: everything else
 
@@ -1806,7 +1806,7 @@ pandas Series with the default index gives `{"0": …, "1": …}`). Other object
 `to_dict()` method if they have one, otherwise `tolist()`. A Lua table converts by 9.1's rule,
 its metatable ignored, so an object gives its fields. Anything else — a `datetime`, a class
 instance without those methods, an int beyond 64 bits, other key types, two keys that become the
-same string (`1` and `"1"`) — is a `MarshalError`. For a value it can't convert, the message names
+same string (`1` and `"1"`) — is a `ConvertError`. For a value it can't convert, the message names
 a block that makes plain data of it, for an item of the object (a pandas Series of dates) one that
 converts the whole object, and for an item deeper inside what to do with each such item:
 `an item of h has the type pandas.Timestamp: … as in @py(h) { h.astype(str).tolist() }`. For a key
@@ -1825,7 +1825,7 @@ refused before it converts. A DataFrame or Series too big gets a hint, for a Dat
   block — `@py(df) { df["revenue"] * 1.2 }` — call a function (`np.multiply(a, 2)`), or convert
   with `to_data(h)`.
 - A handle belongs to its engine. Passing a Python handle to a JavaScript function is a
-  `MarshalError` — convert it with `to_data(h)` first (for a date, a time or a `Decimal`, which
+  `ConvertError` — convert it with `to_data(h)` first (for a date, a time or a `Decimal`, which
   `to_data` can't convert, the message names the block that can: `@py(h) { h.isoformat() }`). A callable handle (a function, method,
   class or callable object) is the exception: the other language gets a function that calls it.
 - A handle stays valid as long as V2 keeps a reference to it. V2 tells the engine when it can let
@@ -1871,18 +1871,22 @@ its original type.
 
 ### Engine errors
 
-| Error              | When                                                                  |
-| ------------------ | --------------------------------------------------------------------- |
-| `EngineUnknown`    | a block or selector uses a tag that is neither built in nor declared (in `v2.toml` or with `define_engine`) |
-| `EngineNotFound`   | the engine's toolchain isn't installed, is too old, or can't start — including a configured command or venv that doesn't exist (message includes how to fix it) |
-| `EngineCrashed`    | the engine process died; every later use of that engine fails too     |
-| `EngineTimeout`    | an engine took longer than `startup_timeout` to start, or a call ran longer than `call_timeout`; a worker engine (py, js, bridged) is stopped for the rest of the run, so later uses of it raise `EngineCrashed` |
-| `EngineExitError`  | a compiled program or `run` engine block exited with a non-zero status |
-| `MarshalError`     | a value couldn't cross (e.g. a non-callable handle sent to another engine, or a value over 64 MiB), or doesn't fit a C type (range, NUL inside a string, `null` for a `std::string`/`&str`, …), or a native result doesn't fit V2 (an unsigned value above the `int` range, a returned string that isn't valid UTF-8) |
-| `BuildError`       | a compiled block failed to compile (compiler output, `.v2` line numbers) |
-| `ForeignError`     | the foreign code threw an exception                                   |
-| `ProtocolError`    | an engine adapter broke the protocol (custom engines)                 |
-| `FFILoadError`     | a native library couldn't be loaded, or a declared function isn't in it |
+| Error               | When                                                                  |
+| ------------------- | --------------------------------------------------------------------- |
+| `UnknownLangError`  | a block or selector uses a tag that is neither built in nor declared (in `v2.toml` or with `define_engine`) |
+| `LangNotFoundError` | the engine's toolchain isn't installed, is too old, or can't start — including a configured command or venv that doesn't exist (message includes how to fix it) |
+| `LangCrashError`    | the engine process died; every later use of that engine fails too     |
+| `TimeoutError`      | an engine took longer than `startup_timeout` to start, or a call ran longer than `call_timeout`; a worker engine (py, js, bridged) is stopped for the rest of the run, so later uses of it raise `LangCrashError` |
+| `ExitError`         | a compiled program or `run` engine block exited with a non-zero status |
+| `ConvertError`      | a value couldn't cross (e.g. a non-callable handle sent to another engine, or a value over 64 MiB), or doesn't fit a C type (range, NUL inside a string, `null` for a `std::string`/`&str`, …), or a native result doesn't fit V2 (an unsigned value above the `int` range, a returned string that isn't valid UTF-8) |
+| `BuildError`        | a compiled block failed to compile (compiler output, `.v2` line numbers) |
+| `ForeignError`      | the foreign code threw an exception                                   |
+| `ProtocolError`     | an engine adapter broke the protocol (custom engines)                 |
+| `LibraryError`      | a native library couldn't be loaded, or a declared function isn't in it |
+
+The old names `EngineUnknown`, `EngineNotFound`, `EngineCrashed`, `EngineTimeout`,
+`EngineExitError`, `MarshalError` and `FFILoadError` are no longer raised: compare `e.type` with
+the names above.
 
 ### Skip if missing
 
@@ -2105,7 +2109,7 @@ data or memory you keep.
 
 **`null` and named arguments:** a `const char*` parameter accepts `null` (passed as `NULL`), and
 so does a C pointer; `std::string`, `&str`, `String`, Rust slices, `Vec` and references don't,
-nor do Zig's and Go's (`MarshalError`). Native functions take
+nor do Zig's and Go's (`ConvertError`). Native functions take
 positional arguments only — named arguments are an `ArityError`.
 
 ### 11.3 State
@@ -2144,13 +2148,13 @@ allows functions inside `fn main`, so a wrapped Rust block may define them). A Z
 statements go inside `pub fn main() !void`, so, as in C, a Zig block with helper functions writes
 `pub fn main` itself. Zig programs and libraries link the C library, so `extern "c"` functions
 such as `printf` work. A Zig program's panic prints `panic: <message>` and ends it
-(`EngineExitError`); V2 gives Zig programs that light panic handler, and no segfault handler,
+(`ExitError`); V2 gives Zig programs that light panic handler, and no segfault handler,
 so they build in a fraction of a second instead of compiling Zig's stack-trace printer. A
 program that declares its own `panic` or `std_options` keeps them. A Go block gets
 `package main`; without `func main`, its `import` lines stay at the top and its statements go
 inside `func main() { … }` (helper functions need `func main` of your own).
 
-The program's error output is shown live. A non-zero exit status raises `EngineExitError`; the
+The program's error output is shown live. A non-zero exit status raises `ExitError`; the
 last part of the error output is in `e.data.stderr`.
 
 ### 11.5 The build cache
@@ -2189,7 +2193,7 @@ print(roll() <= 6)    // true
 - A version (`"2"`), or a table: `{ version = "1", features = ["derive"] }`, or a crate of your
   own, `{ path = "./mylib" }` (relative to the `.v2` file's folder).
 - A block with crates is built with `cargo` (the one beside the `rustc` V2 uses, else the one on
-  `PATH`; without it, `EngineNotFound`). The first build downloads and compiles the crates (a
+  `PATH`; without it, `LangNotFoundError`). The first build downloads and compiles the crates (a
   version needs the network, unless cargo has it already); later builds reuse them. The result
   is cached as any block is: changing a crate line, or a file of a `path` crate, rebuilds (a
   crate that one depends on in turn isn't watched: `v2 cache clean` rebuilds).
@@ -2299,7 +2303,7 @@ print(c.div(17, 5))               // {"quot": 3, "rem": 2}
 ```
 
 - A dict passed for a struct must have exactly its fields: a missing or extra key is a
-  `MarshalError` that names it. Field types are the parameter types above, structs included.
+  `ConvertError` that names it. Field types are the parameter types above, structs included.
 - A `char name[32]` field is a `str` (at most 31 bytes); any other array field, `int xs[4]`, a
   list of exactly that many items.
 - `typedef` works as in C: `typedef struct { int x; int y; } point;`, then `point`. An enum is
@@ -2401,12 +2405,12 @@ sq.sqlite3_exec(db[0], "select 6 * 7", (data, n, values, names) => {
 - Every function the headers declare that the library has is bound; one it doesn't have is left
   out. Structs and typedefs come too. A declaration V2 can't read (a macro that only C can
   expand, a union) is skipped; write it out in the body if you need it, where it wins.
-- Without a C compiler, the `extern` raises `FFILoadError`, which says so.
+- Without a C compiler, the `extern` raises `LibraryError`, which says so.
 
 ### Errors
 
-`FFILoadError` (library not found — the message lists every place V2 looked — a declared
-function not in the library, or a header that can't be read), `MarshalError` (an argument or
+`LibraryError` (library not found — the message lists every place V2 looked — a declared
+function not in the library, or a header that can't be read), `ConvertError` (an argument or
 result doesn't fit), and a `SyntaxError` for a declaration V2 can't read.
 
 ---
@@ -2454,7 +2458,7 @@ print("perl ${version}")
   them in as block args.
 - Block args arrive as environment variables named `V2_ARG_<name>` (lists and dicts as JSON).
   They are never pasted into the code.
-- Error output is shown live. A non-zero exit status raises `EngineExitError`, with the last part
+- Error output is shown live. A non-zero exit status raises `ExitError`, with the last part
   of the error output in `e.data.stderr`.
 - Processes the block starts in the background are stopped when the block finishes.
 - `run` engines can't `@export` or `@import` — they run and return output.
@@ -2545,10 +2549,10 @@ flags = ["-C", "opt-level=3"]
 venv = ".venv"                    # use this virtual environment
 ```
 
-A call that runs past `call_timeout` raises `EngineTimeout`. Only time spent in that engine
+A call that runs past `call_timeout` raises `TimeoutError`. Only time spent in that engine
 counts: while it waits on a V2 function or another language it called, its clock stops. For a
 worker engine that stops the whole engine for the rest of the run, so later uses of it raise
-`EngineCrashed`; stopping the engine also stops the processes it started (a multiprocessing
+`LangCrashError`; stopping the engine also stops the processes it started (a multiprocessing
 pool). For a request that may hang, use the language's own timeout, which you can retry:
 `urlopen(url, timeout=5)`, `fetch(url, { signal: AbortSignal.timeout(5000) })`.
 
@@ -2604,7 +2608,7 @@ that isn't there.
 | `0`       | success                                                                  |
 | `1`       | uncaught error, or a `SyntaxError`; `v2 check` found an error; a run in which Python or JavaScript printed an error V2 couldn't raise (from a timer, a thread, a Promise nobody waits for) |
 | `2`       | usage or configuration error                                             |
-| `3`       | a required engine is missing (uncaught `EngineNotFound`)                 |
+| `3`       | a required engine is missing (uncaught `LangNotFoundError`)                 |
 | `130`     | interrupted (Ctrl+C or the process was told to stop); `finally` blocks don't run, engines are stopped at once (what their open files still buffer is lost, and `atexit` doesn't run), what was printed is still written. When v2's standard output is the terminal (not a pipe to a pager such as `less`, which looks after the terminal itself), the terminal gets its cursor back and the settings it had when v2 started (a block stopped there may have hidden the cursor or turned echo off). v2 then ends by that signal, as a program without a handler does, so a shell shows 128 + its number (130 for Ctrl+C, 143 for SIGTERM, 129 for SIGHUP) and stops a loop of `v2` runs |
 | `141`     | the output's reader (standard output or error) went away (`v2 x.v2 \| head`): the run stops quietly, like Ctrl+C but with nothing more to show |
 | `0` for `v2 doctor` | it ran, even when an engine isn't ready (`2` for a configuration error): to fail a CI step without Python, test its summary, `v2 doctor \| grep -q '^ready:.* py'` |
@@ -2976,7 +2980,7 @@ or fish) after installing? Run the install command again in a new terminal of th
 it is your login shell (after `chsh`, log out and in first): it sets up the shell that `$SHELL`
 names.
 
-**`EngineNotFound: engine 'py' (Python) not found`** (or `'js'`, Node.js). Install it with the
+**`LangNotFoundError: engine 'py' (Python) not found`** (or `'js'`, Node.js). Install it with the
 command the message shows, open a new terminal, and run `v2 doctor`. For Node.js, the steps are
 in the next entry: distributions' own packages are often too old.
 

@@ -771,7 +771,7 @@ fn a_closed_stdout_stops_the_run_quietly() {
         programs.push(("pyloop.v2", "@py {\n    i = 0\n    while True:\n        print(i)\n        i += 1\n}\n"));
     }
     // A run engine's block writes V2's stdout itself, so it dies of SIGPIPE, and V2 stops as for
-    // its own print (17.3), not with an EngineExitError (the review of Phase 3).
+    // its own print (17.3), not with an ExitError (the review of Phase 3).
     programs.push(("shloop.v2", "define_engine(\"sh\", kind: \"run\", command: [\"sh\", \"{file}\"])\n@sh {\n    i=0\n    while true; do echo $i; i=$((i+1)); done\n}\nprint(\"not reached\")\n"));
     for (name, src) in programs {
         let home = TempHome::new();
@@ -1641,7 +1641,7 @@ fn a_python_that_cant_start_names_pythonhome() {
     assert_eq!(code, Some(1), "{stderr}");
     // Round 19: what to do, as doctor's fix line says.
     let named = "; PYTHONHOME is set (no-python-home), which it reads as it starts: unset it or fix it\n";
-    assert!(stderr.contains("EngineCrashed: engine 'py' exited during startup") && stderr.contains(named), "{stderr}");
+    assert!(stderr.contains("LangCrashError: engine 'py' exited during startup") && stderr.contains(named), "{stderr}");
     let (code, stdout, _) = run_in_home(&home.0, &["doctor"], &env);
     assert_eq!((code, doctor_rows(&stdout)["py"][0].as_str()), (Some(0), "broken"), "{stdout}");
     assert!(stdout.contains(" can't import the standard modules V2's worker uses (exit code ") && stdout.contains("): Fatal Python error: "), "{stdout}");
@@ -1788,7 +1788,7 @@ fn a_node_options_that_stops_node_is_named() {
     assert_eq!((code, rows["js"][0].as_str(), rows["ts"][0].as_str()), (Some(0), "broken", "broken"), "{stdout}");
     assert!(stdout.contains(&format!("\n  js: {fix}\n")) && !stdout.contains("repair that Node.js"), "{stdout}");
     assert!(stdout.contains("\n  ts: @ts blocks run on the js engine: see js above\n"), "{stdout}");
-    // The run, with no probe cached: EngineNotFound, the fix before the install line.
+    // The run, with no probe cached: LangNotFoundError, the fix before the install line.
     let (code, _, stderr) = run_in_home(&home.0, &["j.v2"], &bogus);
     assert_eq!(code, Some(3), "{stderr}");
     let at = stderr.find(&format!("\n    {fix}\n")).unwrap_or_else(|| panic!("{stderr}"));
@@ -1845,7 +1845,7 @@ fn an_old_or_missing_zig_is_named() {
     assert!(stdout.contains("\n  zig: too old: found 0.13.0, V2 needs 0.14+; install: "), "{stdout}");
     let (code, _, stderr) = run_in_home(&home.0, &["z.v2"], &only_old);
     assert_eq!(code, Some(3), "{stderr}");
-    assert!(stderr.contains("EngineNotFound: engine 'zig' (Zig) is too old: found 0.13.0, V2 needs 0.14+"), "{stderr}");
+    assert!(stderr.contains("LangNotFoundError: engine 'zig' (Zig) is too old: found 0.13.0, V2 needs 0.14+"), "{stderr}");
     let empty = home.0.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["z.v2"], &[("PATH", empty.as_os_str())]);
@@ -1876,7 +1876,7 @@ fn an_old_or_missing_go_is_named() {
     assert!(stdout.contains("\n  go: too old: found 1.20.14, V2 needs 1.21+; install: "), "{stdout}");
     let (code, _, stderr) = run_in_home(&home.0, &["g.v2"], &only_old);
     assert_eq!(code, Some(3), "{stderr}");
-    assert!(stderr.contains("EngineNotFound: engine 'go' (Go) is too old: found 1.20.14, V2 needs 1.21+"), "{stderr}");
+    assert!(stderr.contains("LangNotFoundError: engine 'go' (Go) is too old: found 1.20.14, V2 needs 1.21+"), "{stderr}");
     let empty = home.0.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["g.v2"], &[("PATH", empty.as_os_str())]);
@@ -1969,7 +1969,7 @@ fn an_old_lua_and_lua_init_are_named() {
     assert!(stdout.contains("\n  lua: too old: found 5.3.6, V2 needs 5.4+; install: "), "{stdout}");
     let (code, _, stderr) = run_in_home(&home.0, &["l.v2"], &only_old);
     assert_eq!(code, Some(3), "{stderr}");
-    assert!(stderr.contains("EngineNotFound: engine 'lua' (Lua) is too old: found 5.3.6, V2 needs 5.4+"), "{stderr}");
+    assert!(stderr.contains("LangNotFoundError: engine 'lua' (Lua) is too old: found 5.3.6, V2 needs 5.4+"), "{stderr}");
     if !needs("lua", "an_old_lua_and_lua_init_are_named") {
         return;
     }
@@ -1989,7 +1989,7 @@ fn an_old_lua_and_lua_init_are_named() {
     assert!(stderr.contains("\n    fix: lua didn't start: LUA_INIT is set (error('bad init')), which it reads as it starts: unset it or fix it\n"), "{stderr}");
     let (code, _, stderr) = run_in_home(&home.0, &["l.v2"], &bad);
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("EngineCrashed: engine 'lua' exited during startup (exit code 1); see its error output above, if any; LUA_INIT is set (error('bad init')), which it reads as it starts: unset it or fix it\n"), "{stderr}");
+    assert!(stderr.contains("LangCrashError: engine 'lua' exited during startup (exit code 1); see its error output above, if any; LUA_INIT is set (error('bad init')), which it reads as it starts: unset it or fix it\n"), "{stderr}");
 }
 
 #[test]
@@ -2008,10 +2008,10 @@ fn a_js_crash_after_startup_names_node_options() {
     let env = [("NODE_OPTIONS", "--max-old-space-size=4096")];
     let (code, stdout, stderr, _home) = run_with_files_env(&files, &["during.v2"], &env);
     assert_eq!(code, Some(0), "{stderr}");
-    assert!(stdout.starts_with("1\nEngineCrashed engine 'js' (pid ") && stdout.ends_with(&format!("; see its error output above, if any{fix}")), "{stdout}");
+    assert!(stdout.starts_with("1\nLangCrashError engine 'js' (pid ") && stdout.ends_with(&format!("; see its error output above, if any{fix}")), "{stdout}");
     let (code, stdout, stderr, _home) = run_with_files_env(&files, &["idle.v2"], &env);
     assert_eq!(code, Some(0), "{stderr}");
-    assert!(stdout.starts_with("EngineCrashed engine 'js' exited while idle (") && stdout.ends_with(fix), "{stdout}");
+    assert!(stdout.starts_with("LangCrashError engine 'js' exited while idle (") && stdout.ends_with(fix), "{stdout}");
     // Not set: no such clause.
     if std::env::var_os("NODE_OPTIONS").is_none() {
         let (_, stdout, _, _home) = run_with_files_env(&files, &["during.v2"], &[]);
@@ -2472,12 +2472,12 @@ if have {
     assert_eq!(lines.len(), 6, "{stdout}");
     // pandas names its Timestamp pandas.Timestamp from 3.0, pandas._libs.tslibs.timestamps.Timestamp before.
     let series = ": make plain data of it in a block first, as in @py(h) { h.astype(str).tolist() }";
-    assert!(lines[0].starts_with("MarshalError: to_data(): an item of h has the type pandas.") && lines[0].ends_with(&format!("Timestamp{series}")), "{stdout}");
+    assert!(lines[0].starts_with("ConvertError: to_data(): an item of h has the type pandas.") && lines[0].ends_with(&format!("Timestamp{series}")), "{stdout}");
     assert_eq!(lines[1], r#"["2026-01-01", "2026-01-02"]"#);
     let frame = r#"Timestamp: make plain data of it in a block first, as in @py(h) { import json; json.loads(h.to_json(date_format="iso")) }"#;
-    assert!(lines[2].starts_with("MarshalError: to_data(): an item of h has the type pandas.") && lines[2].ends_with(frame), "{stdout}");
+    assert!(lines[2].starts_with("ConvertError: to_data(): an item of h has the type pandas.") && lines[2].ends_with(frame), "{stdout}");
     assert!(lines[3].starts_with(r#"{"d": {"0": "2026-01-01T00:00:00"#) && lines[3].ends_with(r#""n": {"0": 1.5, "1": 2.0}}"#), "{stdout}");
-    assert_eq!(lines[4], format!("MarshalError: to_data(): an item of h has the type datetime.date{series}"));
+    assert_eq!(lines[4], format!("ConvertError: to_data(): an item of h has the type datetime.date{series}"));
     assert_eq!(lines[5], r#"["2026-01-01"]"#);
 }
 
@@ -2526,10 +2526,10 @@ if have {
     assert_eq!(lines.len(), 4, "{stdout}");
     // pandas names its Timestamp pandas.Timestamp from 3.0, pandas._libs.tslibs.timestamps.Timestamp before.
     let block = r#"Timestamp: make plain data of h in a block first, as in @py(h) { __import__("json").loads(h.to_json(date_format="iso")) }"#;
-    assert!(lines[0].starts_with("MarshalError: to_data(): a key of h has the type pandas.") && lines[0].ends_with(block), "{stdout}");
+    assert!(lines[0].starts_with("ConvertError: to_data(): a key of h has the type pandas.") && lines[0].ends_with(block), "{stdout}");
     assert_eq!(lines[1], r#"{"2026-01-01T00:00:00.000": 1, "2026-01-02T00:00:00.000": 2}"#);
     // A DataFrame's to_dict() is {column: {index: value}}: the key sits inside it.
-    assert!(lines[2].starts_with("MarshalError: to_data(): a key inside h has the type pandas.") && lines[2].ends_with(block), "{stdout}");
+    assert!(lines[2].starts_with("ConvertError: to_data(): a key inside h has the type pandas.") && lines[2].ends_with(block), "{stdout}");
     assert_eq!(lines[3], r#"{"n": {"2026-01-01T00:00:00.000": 1, "2026-01-02T00:00:00.000": 2}}"#);
 }
 
@@ -4388,7 +4388,7 @@ fn a_local_es_module_under_commonjs_shows_v2s_hint_without_nodes_warning() {
     ];
     let (code, _, stderr, _home) = run_with_files(&files, &["m.v2"]);
     let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default().split([',', ' ']).any(|t| t == "ts");
-    if stderr.contains("EngineNotFound") && !required {
+    if stderr.contains("LangNotFoundError") && !required {
         return;
     }
     assert_eq!(code, Some(1), "{stderr}");
@@ -4416,7 +4416,7 @@ fn a_package_another_folder_has_its_own_copy_of_is_noted_once() {
     ];
     let (code, stdout, stderr, _home) = run_with_files(&files, &["tools/deep/two.v2"]);
     let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default().split([',', ' ']).any(|t| t == "js");
-    if stderr.contains("EngineNotFound") && !required {
+    if stderr.contains("LangNotFoundError") && !required {
         return;
     }
     assert_eq!(code, Some(0), "{stderr}");
@@ -5177,7 +5177,7 @@ fn a_python_that_never_answers_is_noted_in_the_run() {
     let path = format!("{}:{}", slow.display(), std::env::var("PATH").unwrap_or_default());
     let (code, stdout, stderr) = run_in_home(&home.0, &["p.v2"], &[("PATH", std::ffi::OsStr::new(&path))]);
     let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default().split([',', ' ']).any(|t| t == "py");
-    if stderr.contains("EngineNotFound") && !required {
+    if stderr.contains("LangNotFoundError") && !required {
         return;
     }
     assert_eq!((code, stdout.as_str()), (Some(0), "2\n"), "{stderr}");
@@ -5207,7 +5207,7 @@ fn exit_inside_a_call_from_python_writes_its_open_files() {
     let src = "func bye() {\n    exit(3)\n}\n@py keeper {\n    @import { bye } from v2\n    import atexit\n    f = open(\"top.txt\", \"w\")\n    f.write(\"written at the top level\")\n    atexit.register(lambda: open(\"atexit.txt\", \"w\").write(\"atexit ran\"))\n    def deep():\n        g = open(\"call.txt\", \"w\", encoding=\"utf-8\")\n        g.write(\"written in the call é\")\n        b = open(\"call.bin\", \"wb\")\n        b.write(b\"bytes\")\n        bye()\n    @export { deep }\n}\n@import { deep } from keeper\nprint(\"before\")\ndeep()\nprint(\"not reached\")\n";
     let (code, stdout, stderr, home) = run_with_files(&[("flush.v2", src)], &["flush.v2"]);
     let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default().split([',', ' ']).any(|t| t == "py");
-    if stderr.contains("EngineNotFound") && !required {
+    if stderr.contains("LangNotFoundError") && !required {
         return;
     }
     assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(3), "before\n", ""));
@@ -5225,7 +5225,7 @@ fn pythoninspect_doesnt_hold_the_python_worker() {
     let src = "print(@py { 1 + 1 })\n@py {\n    import atexit\n    atexit.register(lambda: print(\"atexit ran\"))\n}\n";
     let (code, stdout, stderr, _home) = run_with_files_env(&[("p.v2", src)], &["p.v2"], &[("PYTHONINSPECT", "1")]);
     let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default().split([',', ' ']).any(|t| t == "py");
-    if stderr.contains("EngineNotFound") && !required {
+    if stderr.contains("LangNotFoundError") && !required {
         return;
     }
     assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "2\natexit ran\n", ""));
@@ -5911,11 +5911,11 @@ fn a_tilde_path_entry_is_named_by_doctor_and_engine_not_found() {
     let after = format!("{}:~/.nvm/v24/bin", system.display());
     let (_, stdout, _) = run_in_home(&home.0, &["doctor"], &[("PATH", std::ffi::OsStr::new(&after))]);
     assert!(!stdout.contains("~/.nvm"), "{stdout}");
-    // Nothing else on PATH: EngineNotFound's skipped line.
+    // Nothing else on PATH: LangNotFoundError's skipped line.
     std::fs::write(home.0.join("j.v2"), "@js { 1 }\n").unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["j.v2"], &[("PATH", std::ffi::OsStr::new("~/.nvm/v24/bin"))]);
     assert_eq!(code, Some(3), "{stderr}");
-    assert!(stderr.contains("EngineNotFound: engine 'js' (JavaScript) not found\n"), "{stderr}");
+    assert!(stderr.contains("LangNotFoundError: engine 'js' (JavaScript) not found\n"), "{stderr}");
     assert!(stderr.contains(&format!("\n    tried: node on PATH\n    skipped: ~/.nvm/v24/bin/node {why}\n    install: ")), "{stderr}");
 }
 
@@ -5935,7 +5935,7 @@ fn a_conda_run_command_is_told_to_pass_input_and_output_through() {
         std::fs::set_permissions(&conda, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     std::fs::write(home.0.join("s.v2"), "@py { 1 }\n").unwrap();
-    let general = "EngineCrashed: engine 'py' exited during startup (exit code 0); see its error output above, if any; it ended without a word to V2, which talks to the program over its standard input and output: a command that runs it through another program must pass them through";
+    let general = "LangCrashError: engine 'py' exited during startup (exit code 0); see its error output above, if any; it ended without a word to V2, which talks to the program over its standard input and output: a command that runs it through another program must pass them through";
     let python = "envs/sales/bin/python";
     let conda_line = format!("; conda run passes them through only with --no-capture-output: add it after run, or name the environment's python ({python} in conda's folder) in [engines.py] command\n");
     for (words, named) in [("'run', '-n', 'sales', 'python'", true), ("'run', '--no-capture-output', '-n', 'sales', 'python'", false)] {
@@ -6008,7 +6008,7 @@ fn doctor_and_a_js_run_name_a_conda_run_that_cant_work() {
     std::fs::write(home.0.join("j.v2"), "@js { 1 }\n").unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["j.v2"], &[]);
     assert_eq!(code, Some(1), "{stderr}");
-    let want = "EngineCrashed: engine 'js' exited during startup (exit code 0); see its error output above, if any; it ended without a word to V2, which talks to the program over two pipes it inherits (named in V2_VEP_FDS): a command that runs it through another program must leave them open; conda run closes them, even with --no-capture-output: name the environment's node (envs/web/bin/node in conda's folder) in [engines.js] command";
+    let want = "LangCrashError: engine 'js' exited during startup (exit code 0); see its error output above, if any; it ended without a word to V2, which talks to the program over two pipes it inherits (named in V2_VEP_FDS): a command that runs it through another program must leave them open; conda run closes them, even with --no-capture-output: name the environment's node (envs/web/bin/node in conda's folder) in [engines.js] command";
     assert!(stderr.starts_with("j.v2:1:1: ") && stderr.contains(want), "{stderr}");
 }
 
@@ -6029,19 +6029,19 @@ fn doctor_quotes_a_configured_command_with_a_space() {
 
 #[test]
 fn an_uncaught_engine_not_found_exits_3() {
-    // R48 (EngineNotFound part) and INTERNALS 19.1: no usable toolchain is exit 3; it is catchable.
+    // R48 (LangNotFoundError part) and INTERNALS 19.1: no usable toolchain is exit 3; it is catchable.
     let script = "print(\"before\")\n@py {\n    x = 1\n}\n";
     let missing = [("V2_ENGINE_PY", "missing/python.exe")];
     let (code, stdout, stderr, _) = run_with_files_env(&[("main.v2", script)], &["main.v2"], &missing);
     assert_eq!(code, Some(3), "{stderr}");
     assert_eq!(stdout, "before\n");
-    assert!(stderr.starts_with("main.v2:2:1: EngineNotFound: engine 'py' command '") && stderr.contains("not found (set by V2_ENGINE_PY)"), "{stderr}");
+    assert!(stderr.starts_with("main.v2:2:1: LangNotFoundError: engine 'py' command '") && stderr.contains("not found (set by V2_ENGINE_PY)"), "{stderr}");
     let files = [("v2.toml", "[engines.py]\ncommand = [\"missing/python.exe\"]\n"), ("main.v2", script)];
     let (code, _, stderr, _) = run_with_files(&files, &["main.v2"]);
     assert_eq!(code, Some(3), "{stderr}");
     let caught = "try {\n    @py {\n        x = 1\n    }\n} catch e {\n    print(e.type)\n}\n";
     let (code, stdout, stderr, _) = run_with_files_env(&[("main.v2", caught)], &["main.v2"], &missing);
-    assert_eq!((code, stdout.as_str()), (Some(0), "EngineNotFound\n"), "{stderr}");
+    assert_eq!((code, stdout.as_str()), (Some(0), "LangNotFoundError\n"), "{stderr}");
 }
 
 #[test]
@@ -6681,7 +6681,7 @@ fn a_python_venv_from_v2_toml_is_used_unless_v2_engine_py_is_set() {
 #[test]
 fn a_venv_made_with_another_python_is_broken_and_doctor_says_venv() {
     // Round 19 (L0, L9): a venv whose pyvenv.cfg names another Python than its python now runs
-    // (an unversioned python3 an upgrade repointed) is EngineNotFound, exit 3, and doctor's row
+    // (an unversioned python3 an upgrade repointed) is LangNotFoundError, exit 3, and doctor's row
     // is broken, FROM venv, as it is for a venv that isn't there (INTERNALS 7.6, 19.2).
     let home = TempHome::new();
     std::fs::write(home.0.join("v2.toml"), "[python]\nvenv = \".nope\"\n").unwrap();
@@ -6711,7 +6711,7 @@ fn a_venv_made_with_another_python_is_broken_and_doctor_says_venv() {
     std::fs::write(home.0.join("m.v2"), "print(@py { 1 + 1 })\n").unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["m.v2"], &[]);
     assert_eq!((code, stdout.as_str()), (Some(3), ""), "{stderr}");
-    assert!(stderr.contains("EngineNotFound: [python] venv '") && stderr.contains("' was made with Python 3.1 (its pyvenv.cfg says so), but its python now runs 3."), "{stderr}");
+    assert!(stderr.contains("LangNotFoundError: [python] venv '") && stderr.contains("' was made with Python 3.1 (its pyvenv.cfg says so), but its python now runs 3."), "{stderr}");
     assert!(stderr.contains(" (was Python upgraded?): make the venv again, ") && stderr.contains(" -m venv --clear "), "{stderr}");
     let (_, stdout, _) = run_in_home(&home.0, &["doctor"], &[]);
     let py = &doctor_rows(&stdout)["py"];
@@ -6957,9 +6957,9 @@ fn startup_timeout_from_v2_toml_reaches_the_worker() {
     let (code, stdout, stderr, _home) = run_with_files(&[("slow.py", slow), ("v2.toml", &toml), ("main.v2", main)], &["main.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.first(), Some(&"EngineTimeout true"), "{stdout}");
+    assert_eq!(lines.first(), Some(&"TimeoutError true"), "{stdout}");
     assert!(lines[1].starts_with("engine 'py' did not start within 1 s"), "{stdout}");
-    assert!(lines[2].starts_with("EngineCrashed engine 'py' is not running (stopped earlier: did not start within 1 s)"), "{stdout}");
+    assert!(lines[2].starts_with("LangCrashError engine 'py' is not running (stopped earlier: did not start within 1 s)"), "{stdout}");
 }
 
 /// Kills, by pid, the processes a test left running on purpose, however the test ends.
@@ -8010,7 +8010,7 @@ changed [4, 5, 6]
     std::fs::write(home.0.join("missing.v2"), "extern \"shapes\" as sh {\n    #include <no_such_header_v2.h>\n}\n").unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["missing.v2"], &[]);
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("missing.v2:2:5: FFILoadError: cannot read the headers: no_such_header_v2.h: No such file or directory"), "{stderr}");
+    assert!(stderr.contains("missing.v2:2:5: LibraryError: cannot read the headers: no_such_header_v2.h: No such file or directory"), "{stderr}");
     assert!(stderr.contains("hint: install the library's development files"), "{stderr}");
 }
 
@@ -8410,11 +8410,11 @@ fn c_blocks_find_files_next_to_the_script_and_the_v2_toml() {
     std::fs::write(proj.join("helper.h"), "#define HELPER_VALUE 51\n").unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
     assert_eq!((code, stdout.as_str()), (Some(0), "152\n"), "a changed local header rebuilds: {stderr}");
-    // 15.8: a dependency that's gone is FFILoadError with the system's text, not a rebuild.
+    // 15.8: a dependency that's gone is LibraryError with the system's text, not a rebuild.
     std::fs::remove_file(proj.join("libv2dep.so")).unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("FFILoadError: cannot load the library of block 'local': ") && stderr.contains("libv2dep.so"), "{stderr}");
+    assert!(stderr.contains("LibraryError: cannot load the library of block 'local': ") && stderr.contains("libv2dep.so"), "{stderr}");
 }
 
 #[test]
@@ -8582,7 +8582,7 @@ fn a_rust_command_with_more_words_builds_with_the_rustc_it_picks() {
 fn a_rust_toolchain_the_folder_picks_is_judged_by_its_own_target() {
     // The review of 2.5 (7.6): rustup's proxy answers for whatever toolchain a folder picks, so
     // it isn't probe-cached; a folder whose rust-toolchain.toml picks a toolchain for another
-    // target is EngineNotFound, also after a run elsewhere found rustc usable.
+    // target is LangNotFoundError, also after a run elsewhere found rustc usable.
     if !needs("rust", "a_rust_toolchain_the_folder_picks_is_judged_by_its_own_target") {
         return;
     }
@@ -8668,7 +8668,7 @@ fn doctor_names_rust_when_rustc_is_broken() {
 
 #[test]
 fn a_c_block_with_no_compiler_on_a_cache_miss_is_engine_not_found() {
-    // ch. 21, Setup: no usable toolchain when the cache has no entry is EngineNotFound, exit 3
+    // ch. 21, Setup: no usable toolchain when the cache has no entry is LangNotFoundError, exit 3
     // when uncaught (7.4, 7.8, 15.1).
     if !needs("c", "a_c_block_with_no_compiler_on_a_cache_miss_is_engine_not_found") {
         return;
@@ -8678,11 +8678,11 @@ fn a_c_block_with_no_compiler_on_a_cache_miss_is_engine_not_found() {
     std::fs::create_dir_all(&empty).unwrap();
     std::fs::write(home.0.join("caught.v2"), "try {\n    @c k {\n        int one(void) { return 1; }\n        @export { one }\n    }\n} catch e {\n    print(e.type)\n}\n").unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["caught.v2"], &[("PATH", empty.as_os_str())]);
-    assert_eq!((code, stdout.as_str()), (Some(0), "EngineNotFound\n"), "{stderr}");
+    assert_eq!((code, stdout.as_str()), (Some(0), "LangNotFoundError\n"), "{stderr}");
     std::fs::write(home.0.join("main.v2"), HYPOT3).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[("PATH", empty.as_os_str())]);
     assert_eq!((code, stdout.as_str()), (Some(3), ""), "{stderr}");
-    assert!(stderr.contains("EngineNotFound: engine 'c' (C)"), "{stderr}");
+    assert!(stderr.contains("LangNotFoundError: engine 'c' (C)"), "{stderr}");
     assert!(!home.0.join(".v2").join("cache").join("build").exists() || files_under(&home.0.join(".v2").join("cache").join("build")).is_empty(), "nothing cached");
 }
 
@@ -8713,14 +8713,14 @@ fn native_code_calling_exit_ends_v2_and_its_workers() {
 #[test]
 fn a_compiled_program_past_its_call_timeout_is_stopped_with_its_tree() {
     // ch. 21, Calls and values: a compiled program past [engines.c] call_timeout is
-    // EngineTimeout, and its process tree is killed (8.5, 17.3).
+    // TimeoutError, and its process tree is killed (8.5, 17.3).
     if !needs("c", "a_compiled_program_past_its_call_timeout_is_stopped_with_its_tree") {
         return;
     }
     let src = "try {\n    @c {\n        #include <unistd.h>\n        if (fork() == 0) {\n            FILE* f = fopen(\"child.pid\", \"w\");\n            fprintf(f, \"%d\", getpid());\n            fclose(f);\n            sleep(60);\n            return 0;\n        }\n        sleep(60);\n    }\n} catch e {\n    print(e.type)\n}\n";
     let start = Instant::now();
     let (code, stdout, stderr, home) = run_with_files(&[("v2.toml", "[engines.c]\ncall_timeout = 2\n"), ("main.v2", src)], &["main.v2"]);
-    assert_eq!((code, stdout.as_str()), (Some(0), "EngineTimeout\n"), "{stderr}");
+    assert_eq!((code, stdout.as_str()), (Some(0), "TimeoutError\n"), "{stderr}");
     assert!(start.elapsed() < Duration::from_secs(40), "stopped at its timeout, not after the sleep");
     let pid = std::fs::read_to_string(home.0.join("child.pid")).expect("the program's child wrote its pid");
     let gone = || !Path::new(&format!("/proc/{pid}")).exists() || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.contains(") Z "));
@@ -8735,7 +8735,7 @@ fn a_compiled_program_past_its_call_timeout_is_stopped_with_its_tree() {
 #[test]
 fn a_cached_library_missing_a_dependency_fails_at_once_without_a_rebuild() {
     // ch. 21, Build: a cached library that can't load for another cause than damage (a library
-    // it links to is gone) is FFILoadError at once; the entry stays, and works again once the
+    // it links to is gone) is LibraryError at once; the entry stays, and works again once the
     // dependency is back (15.8).
     if !needs("c", "a_cached_library_missing_a_dependency_fails_at_once_without_a_rebuild") {
         return;
@@ -8755,7 +8755,7 @@ fn a_cached_library_missing_a_dependency_fails_at_once_without_a_rebuild() {
     std::fs::rename(&dep, &kept).unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("FFILoadError: cannot load the library of block 'k'") && stderr.contains("libv2dep.so"), "{stderr}");
+    assert!(stderr.contains("LibraryError: cannot load the library of block 'k'") && stderr.contains("libv2dep.so"), "{stderr}");
     assert_eq!(files_under(&build), before, "not evicted, not rebuilt");
     std::fs::rename(&kept, &dep).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);

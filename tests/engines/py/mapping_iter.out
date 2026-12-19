@@ -16,7 +16,7 @@ batched 2 b
 4
 item 1 one
 item 2 two
-MarshalError string contains an unpaired surrogate (U+D800) at index 0 (at item[1])
+ConvertError string contains an unpaired surrogate (U+D800) at index 0 (at item[1])
 list
 dict
 true

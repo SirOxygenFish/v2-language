@@ -73,9 +73,9 @@ impl Encoder<'_, '_> {
     fn fail<T>(&self, message: String) -> Exec<T> {
         let at = path_text(self.root, &self.path);
         if at.is_empty() {
-            fail("MarshalError", message)
+            fail("ConvertError", message)
         } else {
-            fail("MarshalError", format!("{message} (at {at})"))
+            fail("ConvertError", format!("{message} (at {at})"))
         }
     }
 
@@ -226,7 +226,7 @@ impl Encoder<'_, '_> {
 }
 
 impl Wire<'_> {
-    /// `value` for this session (10.1). A failure is a `MarshalError` naming `root` (`args[0]`)
+    /// `value` for this session (10.1). A failure is a `ConvertError` naming `root` (`args[0]`)
     /// and the path inside it; the callable counts it added are rolled back.
     pub fn encode(&mut self, value: &Value, root: &str) -> Exec<Json> {
         self.encode_as(value, root, false)
@@ -566,7 +566,7 @@ mod tests {
         };
         assert!(Fixture::new().wire(ALL).encode(&nested(256), "x").is_ok());
         // The path is shortened to its first and last 4 steps (10.5).
-        assert_eq!(enc(&nested(257)), format!("MarshalError: value nested deeper than 256 levels (at value{}…(248 more)…{})", "[0]".repeat(4), "[0]".repeat(4)));
+        assert_eq!(enc(&nested(257)), format!("ConvertError: value nested deeper than 256 levels (at value{}…(248 more)…{})", "[0]".repeat(4), "[0]".repeat(4)));
         let text = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
         assert!(dec(&text(256)).is_ok());
         assert_eq!(dec(&text(257)).err().unwrap(), "value nested deeper than 256 levels");
@@ -587,7 +587,7 @@ mod tests {
         if let Value::List(inner) = &l {
             inner.borrow_mut().push(l.clone());
         }
-        assert_eq!(enc(&l), "MarshalError: cannot send a list that contains itself (at value[1])");
+        assert_eq!(enc(&l), "ConvertError: cannot send a list that contains itself (at value[1])");
         if let Value::List(inner) = &l {
             inner.borrow_mut().clear(); // break the cycle for the drop
         }
@@ -607,10 +607,10 @@ mod tests {
         assert_eq!(fx.wire(ALL).encode(&h, "args[0]").unwrap().to_string(), r#"{"$v2":"h","id":9}"#);
         let e = fx.wire(ALL).encode(&args, "args").err().map(err_text).unwrap();
         // A Date, which to_data can't convert: the block that can (11.5).
-        assert_eq!(e, "MarshalError: this handle belongs to engine 'js' and can't be passed to 'py' — a Date isn't data: make plain data of it in a block, as in @js(h) { h.toISOString() } (at args[0][\"when\"])");
+        assert_eq!(e, "ConvertError: this handle belongs to engine 'js' and can't be passed to 'py' — a Date isn't data: make plain data of it in a block, as in @js(h) { h.toISOString() } (at args[0][\"when\"])");
         let obj = Value::Handle(Rc::new(HandleRef::new(1, "js".into(), 5, "Object".into(), fx.releases.clone())));
         let e = fx.wire(ALL).encode(&obj, "args[0]").err().map(err_text).unwrap();
-        assert_eq!(e, "MarshalError: this handle belongs to engine 'js' and can't be passed to 'py' — convert it with to_data(h) first (at args[0])");
+        assert_eq!(e, "ConvertError: this handle belongs to engine 'js' and can't be passed to 'py' — convert it with to_data(h) first (at args[0])");
         // Decoding: one HandleRef per tag; without the handles cap a tag is fatal.
         let tag: Json = serde_json::from_str(r#"{"$v2":"h","id":4,"type":"datetime.date"}"#).unwrap();
         let v = fx.wire(ALL).decode(&tag).unwrap();
@@ -651,7 +651,7 @@ mod tests {
         assert_eq!(fx.callables.count(1), 2);
         let no_reverse = Caps { reverse: false, ..ALL };
         let e = fx.wire(no_reverse).encode(&print, "args[0]").err().map(err_text).unwrap();
-        assert_eq!(e, "MarshalError: engine 'py' can't receive V2 functions (no 'reverse' capability) (at args[0])");
+        assert_eq!(e, "ConvertError: engine 'py' can't receive V2 functions (no 'reverse' capability) (at args[0])");
     }
 
     #[test]
@@ -711,7 +711,7 @@ mod tests {
         let mut f = Fixture::new();
         let j = f.wire(ALL).encode(&deep(255), "value").expect("256 levels go out");
         assert!(f.wire(ALL).decode(&j).is_ok(), "and come back");
-        assert_eq!(enc(&deep(256)).split(" (").next(), Some("MarshalError: value nested deeper than 256 levels"));
+        assert_eq!(enc(&deep(256)).split(" (").next(), Some("ConvertError: value nested deeper than 256 levels"));
         let tag = json!({"$v2": "error", "type": "K", "message": "m", "data": j});
         assert_eq!(f.wire(ALL).decode(&tag).err().as_deref(), Some("value nested deeper than 256 levels"));
     }

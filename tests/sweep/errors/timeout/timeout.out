@@ -1,2 +1,2 @@
-EngineTimeout
-EngineCrashed
+TimeoutError
+LangCrashError

@@ -2,4 +2,4 @@
 1 true
 ["K", "m", "function"]
 ["dict", true]
-MarshalError
+ConvertError

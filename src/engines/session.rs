@@ -240,7 +240,7 @@ fn exit_phrase(exit: Option<&ExitInfo>) -> String {
     }
 }
 
-/// What to do about a value that can't cross (10.1, 10.4): a MarshalError's hint, from its
+/// What to do about a value that can't cross (10.1, 10.4): a ConvertError's hint, from its
 /// message and the language it was in.
 fn marshal_hint(message: &str, lang: &str) -> Option<&'static str> {
     if message.starts_with("value too large to send") {
@@ -365,7 +365,7 @@ impl Interp {
         let mut child = match spawned {
             Ok(c) => c,
             Err(spawn) => {
-                let e = ErrorValue::new("EngineNotFound", spawn.message);
+                let e = ErrorValue::new("LangNotFoundError", spawn.message);
                 // EMFILE: the program is there; the open-files limit stops V2 from starting it.
                 if spawn.reason.contains("Too many open files") {
                     let _ = e.hint.set("the open-files limit (ulimit -n) is too low for V2 and its workers: raise it, as in ulimit -n 1024".into());
@@ -486,13 +486,13 @@ impl Interp {
                 let path = self.sessions[s].engine.argv[0].to_string_lossy().into_owned();
                 self.kill_session(s, DeadReason::StartupTimeout(limit));
                 return error(
-                    "EngineTimeout",
+                    "TimeoutError",
                     format!("engine '{tag}' did not start within {} ({path}); raise [engines.{tag}] startup_timeout if it is only slow", secs(limit)),
                 );
             }
             self.kill_session(s, DeadReason::CallTimeout(limit));
             return error(
-                "EngineTimeout",
+                "TimeoutError",
                 format!("{} in engine '{tag}' exceeded call_timeout ({}); the engine was stopped", pending.name, secs(limit)),
             );
         }
@@ -514,11 +514,11 @@ impl Interp {
             let vars = if set.is_empty() { String::new() } else { format!("; {}", super::spec::startup_vars_fix(&set)) };
             // Node.js reserves about 1 GB of address space as it starts (round 16).
             let limit = super::spec::limit_fix(&tag).map(|f| format!("; {f}")).unwrap_or_default();
-            return error("EngineCrashed", format!("engine '{tag}' exited during startup ({how}); see its error output above, if any{wrapper}{vars}{limit}"));
+            return error("LangCrashError", format!("engine '{tag}' exited during startup ({how}); see its error output above, if any{wrapper}{vars}{limit}"));
         }
         let pid = pid.map_or_else(String::new, |p| format!(" (pid {p})"));
         let node = node_options_note(&tag);
-        error("EngineCrashed", format!("engine '{tag}'{pid} exited during {} ({how}); see its error output above, if any{node}", pending.name))
+        error("LangCrashError", format!("engine '{tag}'{pid} exited during {} ({how}); see its error output above, if any{node}", pending.name))
     }
 
     /// 8.4: preload noise to stderr, `hello` (VEP/1, caps, version), then `init`, all within
@@ -576,7 +576,7 @@ impl Interp {
             if spec.too_old(v).is_some() {
                 let path = self.sessions[s].engine.argv[0].to_string_lossy().into_owned();
                 let e = Rc::new(ErrorValue::new(
-                    "EngineNotFound",
+                    "LangNotFoundError",
                     format!("{} {} at {path} is too old (needs {})", spec.language, hello.version, spec.needs(min)),
                 ));
                 self.kill_session(s, DeadReason::SpawnFailed(e.clone()));
@@ -611,7 +611,7 @@ impl Interp {
             // `init` answered with `err`, whatever its type (8.4).
             Err(Flow::Error(e)) => {
                 self.kill_session(s, DeadReason::Exited { exit: None, during: None, at: Some(at) });
-                let flow = error("EngineCrashed", format!("engine '{tag}' failed to start: {}", e.message));
+                let flow = error("LangCrashError", format!("engine '{tag}' failed to start: {}", e.message));
                 Err(self.raise(flow, at))
             }
             Err(f) => {
@@ -642,7 +642,7 @@ impl Interp {
             State::Dead(DeadReason::Protocol) => Some("broke the protocol".into()),
             State::Handshaking | State::Closing | State::Closed => Some("shut down".into()),
         };
-        why.map(|why| error("EngineCrashed", format!("engine '{tag}' is not running (stopped earlier: {why}); engines are not restarted")))
+        why.map(|why| error("LangCrashError", format!("engine '{tag}' is not running (stopped earlier: {why}); engines are not restarted")))
     }
 
     /// The use of a session that is not running (8.2, 8.6).
@@ -657,7 +657,7 @@ impl Interp {
             process::stop_if_interrupted();
             self.kill_session(s, DeadReason::Exited { exit: Some(exit), during: None, at: Some(at) });
             let msg = format!("engine '{tag}' exited while idle ({}){}", exit.describe(), node_options_note(&tag));
-            return Err(self.raise(error("EngineCrashed", msg), at));
+            return Err(self.raise(error("LangCrashError", msg), at));
         }
         Ok(())
     }
@@ -727,7 +727,7 @@ impl Interp {
             let flow = match e {
                 WriteErr::TooBig(n) => {
                     let message = vep::too_big_message(&self.tag(s), n);
-                    let flow = error("MarshalError", message.clone());
+                    let flow = error("ConvertError", message.clone());
                     if let (Flow::Error(e), Some(hint)) = (&flow, marshal_hint(&message, &self.tag(s))) {
                         let _ = e.hint.set(hint.into());
                     }
@@ -961,7 +961,7 @@ impl Interp {
             let flow = match e {
                 WriteErr::TooBig(n) => {
                     let msg = vep::too_big_message(&self.tag(s), n);
-                    let fallback = vep::err(c, json!({"type": "MarshalError", "message": msg, "foreign_type": null, "trace": []}));
+                    let fallback = vep::err(c, json!({"type": vep::WIRE_CONVERT, "message": msg, "foreign_type": null, "trace": []}));
                     match self.send(s, &fallback) {
                         Ok(()) => {
                             self.resume(s);
@@ -988,7 +988,7 @@ impl Interp {
     fn gone_now(&mut self, s: SessionId, at: Span) -> Flow {
         match self.sessions[s].pending.pop() {
             Some(pending) => self.worker_gone(s, &pending, at),
-            None => self.not_running(s).unwrap_or_else(|| error("EngineCrashed", format!("engine '{}' exited", self.tag(s)))),
+            None => self.not_running(s).unwrap_or_else(|| error("LangCrashError", format!("engine '{}' exited", self.tag(s)))),
         }
     }
 
@@ -1018,7 +1018,7 @@ impl Interp {
             m.insert("ref".into(), json!(session.next_ref));
             session.sent_errors.push((session.next_ref, e.clone()));
         }
-        json!({"type": &*e.kind, "message": &*e.message, "foreign_type": null, "trace": [], "v2": tag})
+        json!({"type": vep::kind_to_wire(&e.kind), "message": &*e.message, "foreign_type": null, "trace": [], "v2": tag})
     }
 
 /// A `ret`'s `exports` and `missing` (9.4): absent members are empty lists. `Err`: what is
@@ -1097,13 +1097,13 @@ impl Interp {
         }
         let kind = e.get("type").and_then(Json::as_str).ok_or("an 'err' without a string 'type'")?;
         let message = e.get("message").and_then(Json::as_str).ok_or("an 'err' without a string 'message'")?;
-        // The kinds an adapter may report (9.6); any other `type` is a foreign exception's, so a
-        // worker can't raise a host-only kind such as EngineNotFound.
-        const KINDS: [&str; 7] = ["ForeignError", "ImportError", "NameError", "ValueError", "MarshalError", "ProtocolError", "Error"];
+        // The kinds an adapter may report (9.6), by their wire names; any other `type` is a
+        // foreign exception's, so a worker can't raise a host-only kind such as LangNotFoundError.
+        const KINDS: [&str; 7] = ["ForeignError", "ImportError", "NameError", "ValueError", vep::WIRE_CONVERT, "ProtocolError", "Error"];
         let mut err = if KINDS.contains(&kind) {
-            let mut err = ErrorValue::new(kind, message);
+            let mut err = ErrorValue::new(vep::kind_from_wire(kind), message);
             err.foreign_type = e.get("foreign_type").and_then(Json::as_str).map(Rc::from);
-            if kind == "MarshalError" {
+            if kind == vep::WIRE_CONVERT {
                 // The adapter's own (a table too big to send: how to send part of it, 11.5) wins.
                 let own = e.get("hint").and_then(Json::as_str).map(Rc::from);
                 if let Some(hint) = own.or_else(|| marshal_hint(message, &self.tag(s)).map(Rc::from)) {
