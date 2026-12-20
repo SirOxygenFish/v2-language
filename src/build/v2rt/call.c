@@ -401,6 +401,9 @@ int v2_no_member(V o, const char *what, const char *n);
 int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Method **m) {
     const char *n = name->p;
     *m = NULL;
+    /* A function of the runtime: its method is the object's it names, which the runtime reaches
+     * before the arguments are evaluated, or the runtime's error for a method of a function (23.6). */
+    if (V2_FOREIGN(*o) && ((Foreign *)o->o)->func && v2_follow(o, name, site)) return v2_raise(site);
     /* A handle's method is called in its language, in one round trip (11.3): its name in *f. */
     if (V2_HANDLE(*o)) {
         name->h.rc++;

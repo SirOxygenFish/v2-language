@@ -18,7 +18,7 @@ use std::rc::{Rc, Weak};
 use crate::runtime::error::{ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::value::{Callable, DictMap, Func, Value};
-use crate::syntax::ast::EngineBlock;
+use crate::syntax::ast::{EngineBlock, EngineImport};
 use crate::syntax::span::{FileId, SourceMap, Span};
 
 // -- the file --------------------------------------------------------------------------------------
@@ -160,6 +160,9 @@ pub struct V2At {
 pub struct V2Host {
     block_begin: unsafe extern "C" fn(u32, u32, *mut V2Buf) -> c_int,
     block: unsafe extern "C" fn(u32, u32, *const u8, usize, c_int, *mut V2Buf) -> c_int,
+    block_failed: unsafe extern "C" fn(u32, u32, *const u8, usize, *mut V2Buf) -> c_int,
+    import: unsafe extern "C" fn(u32, u32, *mut V2Buf) -> c_int,
+    follow: unsafe extern "C" fn(u64, *const c_char, usize, V2At, *mut V2Buf) -> c_int,
     call: unsafe extern "C" fn(u64, *const c_char, usize, *const u8, usize, V2At, *mut V2Buf) -> c_int,
     get: unsafe extern "C" fn(u64, c_int, *const u8, usize, V2At, *mut V2Buf) -> c_int,
     set: unsafe extern "C" fn(u64, c_int, *const u8, usize, V2At, *mut V2Buf) -> c_int,
@@ -182,8 +185,9 @@ pub struct V2Host {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct V2Prog {
-    /// Call a V2 function with `[positional, [[name, value], …]]`: 0, 1 or 2 as above.
-    call: Option<unsafe extern "C" fn(u64, *const u8, usize, *mut V2Buf) -> c_int>,
+    /// Call a V2 function with `[positional, [[name, value], …]]`, from a place: 0, 1 or 2 as
+    /// above.
+    call: Option<unsafe extern "C" fn(u64, *const u8, usize, V2At, *mut V2Buf) -> c_int>,
     /// This runtime no longer holds the function.
     release: Option<unsafe extern "C" fn(u64)>,
     /// The V2 calls in progress, and call `i` of them from the innermost: its function's name
@@ -192,6 +196,9 @@ pub struct V2Prog {
     frame: Option<unsafe extern "C" fn(c_int, *mut *const c_char, *mut usize, *mut *const c_char, *mut usize, *mut c_int)>,
     /// What a name is where the block being run is: a `Held` number, 0 for none.
     name: Option<unsafe extern "C" fn(*const c_char, usize) -> c_int>,
+    /// A file's top-level name by now (13.6): 0 not declared (yet), 1 a variable, 2 a constant,
+    /// its value in `*out`.
+    top: Option<unsafe extern "C" fn(u32, *const c_char, usize, *mut V2Buf) -> c_int>,
 }
 
 /// `v2_carried(host, prog, argc, argv, stack, early)`: the program run on this thread, whose
@@ -239,6 +246,11 @@ struct State {
     fns: HashMap<u64, Weak<Callable>>,
     prog: V2Prog,
     blocks: HashMap<(u32, u32), Rc<EngineBlock>>,
+    /// The `import … from` statements by (file, offset), as the compiled code names them.
+    imports: HashMap<(u32, u32), Rc<EngineImport>>,
+    /// For each of `Interp.calls` (`run_for`'s records), the compiled code's calls in progress
+    /// when it was pushed: the record is above those, below any made since.
+    records: Vec<usize>,
 }
 
 thread_local! {
@@ -679,22 +691,66 @@ fn block_of(file: u32, offset: u32) -> Rc<EngineBlock> {
     STATE.with(|s| s.borrow().blocks.get(&(file, offset)).cloned()).expect("a block of the program's sources")
 }
 
-/// What reaching a block does before its args are evaluated (12.1).
+/// What reaching a block with args does before they are evaluated (12.1): `true`, or `false`
+/// when the reach is over (a definition block reached before), its args not evaluated.
 unsafe extern "C" fn host_block_begin(file: u32, offset: u32, out: *mut V2Buf) -> c_int {
-    serve(out, |it| it.block_begin(&block_of(file, offset)).map(|()| Value::Null))
+    serve(out, |it| it.block_begin(&block_of(file, offset)).map(Value::Bool))
 }
 
-/// A block is reached (12.1), its args evaluated.
+/// A block is reached (12.1), its args evaluated: the rest of the reach that `host_block_begin`
+/// began, or for a block without args all of it.
 unsafe extern "C" fn host_block(file: u32, offset: u32, args: *const u8, n: usize, want_value: c_int, out: *mut V2Buf) -> c_int {
     serve(out, |it| {
         let b = block_of(file, offset);
         let Value::List(args) = decode(&it.sm, unsafe { bytes(args, n) }) else { unreachable!("a block's args are a list") };
         it.block_args = Some(args.borrow().clone());
         let frame = it.files[&b.unit_id.file].frame.clone();
-        let r = it.exec_block(&b, &frame, want_value != 0);
+        let r = if b.args.is_empty() { it.exec_block(&b, &frame, want_value != 0) } else { it.run_block(&b, &frame, want_value != 0) };
         it.block_args = None;
         r
     })
+}
+
+/// An arg of a definition block that `host_block_begin` began failed (12.1 step 4): the block
+/// keeps the error, as in a run, and it is raised as the block's.
+unsafe extern "C" fn host_block_failed(file: u32, offset: u32, err: *const u8, n: usize, out: *mut V2Buf) -> c_int {
+    serve(out, |it| {
+        let b = block_of(file, offset);
+        let Value::Error(e) = decode(&it.sm, unsafe { bytes(err, n) }) else { unreachable!("an arg's error") };
+        let frame = it.files[&b.unit_id.file].frame.clone();
+        it.unit_ran(&b, &frame, Err(Flow::Error(e)))
+    })
+}
+
+/// `import … from` (13.4) runs: what it binds, in the order of its local names, which the
+/// compiled code declares.
+unsafe extern "C" fn host_import(file: u32, offset: u32, out: *mut V2Buf) -> c_int {
+    serve(out, |it| {
+        let imp = STATE.with(|s| s.borrow().imports.get(&(file, offset)).cloned()).expect("an import of the program's sources");
+        let bound = it.import_values(&imp)?;
+        Ok(Value::list(bound.into_iter().map(|(_, v)| v).collect()))
+    })
+}
+
+/// A function of this runtime whose method `name` is called (`f.y(…)`): what the run's method
+/// call reaches before the args (5.7): a waiting import settled (12.7), then for a Proxy or a
+/// route the object it names (13.4); else a function's method is the run's TypeError.
+unsafe extern "C" fn host_follow(id: u64, name: *const c_char, name_len: usize, at: V2At, out: *mut V2Buf) -> c_int {
+    serve(out, |it| {
+        let at = span_at(&it.sm, at);
+        let name = member_name(unsafe { bytes(name as *const u8, name_len) }, at);
+        let o = it.settled(kept(id), at)?;
+        if let Some(target) = it.members_of(&o, at)? {
+            return Ok(target);
+        }
+        it.check_method(&o, &name)?;
+        Ok(o)
+    })
+}
+
+/// A member's name at `at`, as the walker's `Name` has it.
+fn member_name(text: &[u8], at: Span) -> crate::syntax::ast::Name {
+    crate::syntax::ast::Name { text: String::from_utf8_lossy(text).into(), span: at, slot: 0, method: Default::default() }
 }
 
 /// `[positional, [[name, value], …]]` as a call's arguments.
@@ -738,10 +794,13 @@ unsafe extern "C" fn host_get(id: u64, attr: c_int, key: *const u8, n: usize, at
     serve(out, |it| {
         let at = span_at(&it.sm, at);
         let key = decode(&it.sm, unsafe { bytes(key, n) });
-        let Value::Handle(h) = kept(id) else { unreachable!("only a handle has members and items") };
-        let r = match (&key, attr != 0) {
-            (Value::Str(name), true) => it.handle_getattr(&h, name, at),
-            _ => it.handle_getitem(&h, &key, at),
+        let r = match (kept(id), &key, attr != 0) {
+            (Value::Handle(h), Value::Str(name), true) => it.handle_getattr(&h, name, at),
+            (Value::Handle(h), _, _) => it.handle_getitem(&h, &key, at),
+            // A function's member, as the walker reads it: an imported class's is its object's,
+            // anything else the TypeError with its hint (13.4).
+            (f, Value::Str(name), true) => it.member_step(f, &member_name(name.as_bytes(), at)),
+            _ => unreachable!("only a handle is indexed here"),
         };
         r.map_err(|f| it.raise(f, at))
     })
@@ -753,10 +812,11 @@ unsafe extern "C" fn host_set(id: u64, attr: c_int, pair: *const u8, n: usize, a
         let at = span_at(&it.sm, at);
         let Value::List(pair) = decode(&it.sm, unsafe { bytes(pair, n) }) else { unreachable!("a key and a value") };
         let (key, v) = (pair.borrow()[0].clone(), pair.borrow()[1].clone());
-        let Value::Handle(h) = kept(id) else { unreachable!("only a handle has members and items") };
-        let r = match (&key, attr != 0) {
-            (Value::Str(name), true) => it.handle_setattr(&h, name, &v, at),
-            _ => it.handle_setitem(&h, &key, &v, at),
+        let r = match (kept(id), &key, attr != 0) {
+            (Value::Handle(h), Value::Str(name), true) => it.handle_setattr(&h, name, &v, at),
+            (Value::Handle(h), _, _) => it.handle_setitem(&h, &key, &v, at),
+            (f, Value::Str(name), true) => it.set_member(&f, &member_name(name.as_bytes(), at), v),
+            _ => unreachable!("only a handle is indexed here"),
         };
         r.map(|()| Value::Null).map_err(|f| it.raise(f, at))
     })
@@ -842,7 +902,7 @@ fn prog() -> V2Prog {
 }
 
 /// Call a function of the compiled program (5.7): what `call_value` does for a `Carried`.
-pub fn call(it: &mut Interp, f: &CarriedFn, pos: Vec<Value>, named: Vec<(Rc<str>, Value)>) -> Exec<Value> {
+pub fn call(it: &mut Interp, f: &CarriedFn, pos: Vec<Value>, named: Vec<(Rc<str>, Value)>, at: Span) -> Exec<Value> {
     let named: Vec<Value> = named.into_iter().map(|(k, v)| Value::list(vec![Value::Str(k.into()), v])).collect();
     let args = encode(&it.sm, &Value::list(vec![Value::list(pos), Value::list(named)]));
     let call = prog().call.expect("a carried program");
@@ -850,7 +910,8 @@ pub fn call(it: &mut Interp, f: &CarriedFn, pos: Vec<Value>, named: Vec<(Rc<str>
     let outer = HOST.replace(it as *mut Interp);
     // SAFETY: the compiled code's function, with a buffer that lives across the call; it reads
     // `it` only through HOST, which is this borrow until the call returns.
-    let status = unsafe { call(f.id, args.as_ptr(), args.len(), &mut out) };
+    let at = V2At { file: at.file.0, line: at.line, col: at.col };
+    let status = unsafe { call(f.id, args.as_ptr(), args.len(), at, &mut out) };
     HOST.set(outer);
     let v = take(&it.sm, out);
     match (status, v) {
@@ -867,14 +928,42 @@ pub fn depth() -> usize {
     prog().depth.map_or(0, |d| unsafe { d() } as usize)
 }
 
+/// `f` run with one more of this runtime's records (`Interp::run_for`), pushed when the compiled
+/// code had `depth` calls in progress (`None`: not a built program).
+pub fn with_record<T>(depth: Option<usize>, f: impl FnOnce() -> T) -> T {
+    let Some(depth) = depth else { return f() };
+    STATE.with(|s| s.borrow_mut().records.push(depth));
+    let r = f();
+    STATE.with(|s| s.borrow_mut().records.pop());
+    r
+}
+
 /// What `Interp::trace_at` gives in a run (5.9, 2.5): the frames of the V2 calls in progress,
-/// innermost first, from `span`.
-pub fn trace_at(sm: &SourceMap, span: Span) -> Rc<[Rc<str>]> {
+/// innermost first, from `span`. `records`, outermost first, are this runtime's own (`run_for`'s:
+/// what a waiting import does at the use that needs its language, 12.7), each above the compiled
+/// code's calls that were in progress when it was pushed.
+pub fn trace_at(sm: &SourceMap, span: Span, records: &[(Option<&str>, Span)]) -> Rc<[Rc<str>]> {
     let p = prog();
     let n = depth();
-    let mut out: Vec<Rc<str>> = Vec::with_capacity(n + 1);
+    let depths = STATE.with(|s| s.borrow().records.clone());
+    debug_assert_eq!(depths.len(), records.len(), "a depth for each record");
+    let mut out: Vec<Rc<str>> = Vec::with_capacity(n + records.len() + 1);
     let mut loc = (sm.file(span.file).display.to_string(), span.line as i64);
-    for i in 0..n {
+    let mut k = records.len();
+    for level in (0..=n).rev() {
+        while k > 0 && depths.get(k - 1).is_some_and(|&d| d >= level) {
+            k -= 1;
+            let (name, site) = records[k];
+            out.push(match name {
+                Some(name) => format!("{name} ({}:{})", loc.0, loc.1).into(),
+                None => format!("{}:{}", loc.0, loc.1).into(),
+            });
+            loc = (sm.file(site.file).display.to_string(), site.line as i64);
+        }
+        if level == 0 {
+            break;
+        }
+        let i = n - level;
         let (mut name, mut name_len, mut file, mut file_len, mut line) = (std::ptr::null(), 0usize, std::ptr::null(), 0usize, 0 as c_int);
         // SAFETY: the compiled code fills the five from its call records and tables, which live
         // for the run.
@@ -888,6 +977,20 @@ pub fn trace_at(sm: &SourceMap, span: Span) -> Rc<[Rc<str>]> {
     }
     out.push(format!("{}:{}", loc.0, loc.1).into());
     out.into()
+}
+
+/// File `file`'s top-level `name` by now, as the compiled code's frame of it has it: its value
+/// and whether it is a constant (13.6's `v2` routes).
+pub fn top(sm: &SourceMap, file: FileId, name: &str) -> Option<(Value, bool)> {
+    let top = prog().top?;
+    let mut out = V2Buf { p: std::ptr::null_mut(), n: 0 };
+    // SAFETY: the compiled code's function, with a name and a buffer that live across the call;
+    // it reads its frames only.
+    let kind = unsafe { top(file.0, name.as_ptr() as *const c_char, name.len(), &mut out) };
+    if kind == 0 {
+        return None;
+    }
+    Some((take(sm, out), kind == 2))
 }
 
 /// What `name` is where the block being run is, as the compiled code's scopes have it (DOCS
@@ -939,7 +1042,7 @@ fn load(so: &[u8]) -> Result<*mut c_void, String> {
 /// The interpreter of a carried program: its files added in the build's order, so
 /// their ids, the blocks' unit ids and every span are the build's, read by the run's own lexer
 /// and parser. It never runs V2 code: each file's scope is there for its blocks alone.
-fn host(sources: Vec<(PathBuf, Rc<str>, &str)>, entry: &std::path::Path, cfg: Rc<crate::config::Config>) -> (Interp, HashMap<(u32, u32), Rc<EngineBlock>>) {
+fn host(sources: Vec<(PathBuf, Rc<str>, &str)>, entry: &std::path::Path, cfg: Rc<crate::config::Config>) -> (Interp, Sites) {
     let mut sm = SourceMap::new();
     for (path, display, text) in sources {
         sm.add(path, display, text);
@@ -949,7 +1052,7 @@ fn host(sources: Vec<(PathBuf, Rc<str>, &str)>, entry: &std::path::Path, cfg: Rc
     it.carried = true;
     // The compiled code writes what it holds before each call here, so nothing is held here.
     it.out.unbuffered();
-    let mut blocks = HashMap::new();
+    let mut sites = Sites::default();
     for id in 0..it.sm.files().len() as u32 {
         let file = FileId(id);
         let Ok(mut program) = crate::syntax::lexer::lex(&it.sm, file).and_then(|toks| crate::syntax::parser::parse_program(&it.sm, toks)) else { continue };
@@ -960,11 +1063,26 @@ fn host(sources: Vec<(PathBuf, Rc<str>, &str)>, entry: &std::path::Path, cfg: Rc
         let frame = crate::runtime::env::new_frame(&crate::syntax::resolve::module_layout(&program), None);
         let scope = crate::engines::imports::FileScope::new(&program, frame, it.sm.file(file).path == entry);
         for b in &scope.bodies {
-            blocks.insert((id, b.unit_id.offset), b.clone());
+            sites.blocks.insert((id, b.unit_id.offset), b.clone());
         }
+        let imports = &mut sites.imports;
+        let mut each = |s: &crate::syntax::ast::Stmt| {
+            if let crate::syntax::ast::StmtKind::EngineImport(imp) = &s.kind {
+                imports.insert((id, imp.span.lo), imp.clone());
+            }
+        };
+        super::program::walk_stmts(&program, &mut each, &mut |_| {});
         it.files.insert(file, scope);
     }
-    (it, blocks)
+    (it, sites)
+}
+
+/// The blocks and `import … from` statements of a carried program's sources, by (file, offset),
+/// as the compiled code names them.
+#[derive(Default)]
+pub(crate) struct Sites {
+    blocks: HashMap<(u32, u32), Rc<EngineBlock>>,
+    imports: HashMap<(u32, u32), Rc<EngineImport>>,
 }
 
 /// A program `v2 build` made, run: the exit code (6.5).
@@ -1000,7 +1118,7 @@ pub fn run(found: Found, cfg: Rc<crate::config::Config>) -> i32 {
         }
     }
     let Some(so) = so else { return damaged("what v2 build added to it is damaged") };
-    let (mut it, blocks) = host(sources, &entry, cfg);
+    let (mut it, sites) = host(sources, &entry, cfg);
     let lib = match load(so) {
         Ok(lib) => lib,
         Err(why) => return damaged(&why),
@@ -1018,6 +1136,9 @@ pub fn run(found: Found, cfg: Rc<crate::config::Config>) -> i32 {
     let api = V2Host {
         block_begin: host_block_begin,
         block: host_block,
+        block_failed: host_block_failed,
+        import: host_import,
+        follow: host_follow,
         call: host_call,
         get: host_get,
         set: host_set,
@@ -1032,7 +1153,11 @@ pub fn run(found: Found, cfg: Rc<crate::config::Config>) -> i32 {
         last_byte,
         last_err_byte,
     };
-    STATE.with(|s| s.borrow_mut().blocks = blocks);
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.blocks = sites.blocks;
+        s.imports = sites.imports;
+    });
     // Every argument is the program's, as the system gave them.
     let args: Vec<CString> = std::env::args_os().map(|a| CString::new(std::os::unix::ffi::OsStringExt::into_vec(a)).unwrap_or_default()).collect();
     let argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).chain(std::iter::once(std::ptr::null())).collect();
@@ -1054,7 +1179,7 @@ pub fn run(found: Found, cfg: Rc<crate::config::Config>) -> i32 {
 
 /// A carried program's interpreter for one file's text, for tests.
 #[cfg(test)]
-pub(crate) fn test_host(text: &str) -> (Interp, HashMap<(u32, u32), Rc<EngineBlock>>) {
+pub(crate) fn test_host(text: &str) -> (Interp, Sites) {
     let cfg = Rc::new(crate::config::Config::default());
     host(vec![(PathBuf::from("/x/main.v2"), "main.v2".into(), text)], std::path::Path::new("/x/main.v2"), cfg)
 }

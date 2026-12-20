@@ -12,8 +12,7 @@ host language, `@py`, `@js`, `@ts` and `@lua` blocks, C, C++, Rust, Zig and Go b
 npm packages, handles, callbacks, errors across languages, the run languages (`@ruby`, `@java`,
 `@cs`), custom languages (a `lang` statement or `[lang.<tag>]`; `run`, `build` or `adapter`),
 `extern` for native libraries, and `v2 build`, which compiles a V2 program into one executable
-(DOCS 15.1; of blocks only those without `@export`/`@import` in py, js, ts, lua, run and adapter
-languages so far), scripts without blocks run as their built programs from the second run, and
+(DOCS 15.1; of blocks only py, js, ts, lua, run and adapter languages' so far, with their imports), scripts without blocks run as their built programs from the second run, and
 `parallel`.
 
 ## Running
@@ -28,11 +27,11 @@ languages so far), scripts without blocks run as their built programs from the s
   Needs a C compiler. Without blocks the program is plain C (a few hundred KB, no `v2.toml`).
   With blocks it carries V2's runtime (about 8 MB more), which runs them on the machine's
   languages (they must be installed there), reads `v2.toml` from the program's folder, and gives
-  every argument to `args()`. Blocks that build: no `@export`/`@import` inside, of `@py`, `@js`,
-  `@ts`, `@lua`, the run languages, and `adapter:`/`run:` languages of `v2.toml`. Not built
-  (`v2 build can't build …`, exit 1): a block with `@export` or `@import`, `import … from` a
-  block or package, `@c`/`@cpp`/`@rust`/`@zig`/`@go`, a `build:` language, `extern`, a `lang`
-  statement, `has_lang`, and `parallel()` together with blocks.
+  every argument to `args()`; so does one with `import … from` a block or package. Blocks that
+  build, `@export` and `@import` too: `@py`, `@js`, `@ts`, `@lua`, the run languages, and
+  `adapter:`/`run:` languages of `v2.toml`. Not built (`v2 build can't build …`, exit 1):
+  `@c`/`@cpp`/`@rust`/`@zig`/`@go`, a `build:` language, `extern`, a `lang` statement,
+  `has_lang`, and `parallel()` together with blocks.
 - No flags besides `--version` and `--help`; no REPL; scripts aren't read from standard input.
 - Speed: a script without blocks, `extern`, `lang` and `has_lang` runs as a compiled program from its
   second run: after a run of 50 ms or more, V2 builds it in the background with cc/gcc/clang and

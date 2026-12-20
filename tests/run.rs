@@ -9365,15 +9365,13 @@ fn build_makes_a_program_that_does_what_the_script_does() {
 #[test]
 fn build_refuses_what_a_built_program_cannot_hold_yet() {
     // 23.1: the first in source order, with where it is and what to do instead. A block of a
-    // worker or run language without @export and @import builds (23.6); the rest doesn't yet.
+    // worker or run language and an import from blocks or packages build (23.6); the rest
+    // doesn't yet.
     let toml = "[lang.ml]\nbuild = \"ocamlfind ocamlopt {file} -o {out}\"\next = \"ml\"\n";
     let cases = [
-        ("let x = 1\n@py {\n    @export { f }\n    def f(): return 1\n}\n", "app.v2:3:5: v2 build can't build a block with @export: run the script with v2 app.v2\n"),
-        ("@js {\n    @import { f } from v2\n    f()\n}\nfunc f() { return 1 }\n", "app.v2:2:5: v2 build can't build a block with @import: run the script with v2 app.v2\n"),
-        ("let x = @c {\n    int main() { return 0; }\n}\n", "app.v2:1:9: v2 build can't build a @c block: run the script with v2 app.v2\n"),
-        ("@ml { print_string \"x\" }\n", "app.v2:1:1: v2 build can't build a @ml block (a build: language): run the script with v2 app.v2\n"),
-        ("@py { 1 }\nimport { sqrt } from py.math\n", "app.v2:2:1: v2 build can't build an import from a block or package: run the script with v2 app.v2\n"),
-        ("@py { 1 }\nextern \"libc.so.6\" {\n    int getpid();\n}\n", "app.v2:2:1: v2 build can't build an extern: run the script with v2 app.v2\n"),
+        ("import { sqrt } from py.math\nlet x = @c {\n    int main() { return 0; }\n}\n", "app.v2:2:9: v2 build can't build a @c block: run the script with v2 app.v2\n"),
+        ("@py {\n    @export { f }\n    def f(): return 1\n}\n@ml { print_string \"x\" }\n", "app.v2:5:1: v2 build can't build a @ml block (a build: language): run the script with v2 app.v2\n"),
+        ("import { sqrt } from py.math\nextern \"libc.so.6\" {\n    int getpid();\n}\n", "app.v2:2:1: v2 build can't build an extern: run the script with v2 app.v2\n"),
         ("print(has_lang(\"py\"))\n", "app.v2:1:7: v2 build can't build has_lang: run the script with v2 app.v2\n"),
         ("let x = 1\nlang r { run: \"Rscript {file}\" }\n", "app.v2:2:1: v2 build can't build a lang statement: run the script with v2 app.v2\n"),
         // parallel() copies the process, and its languages' sessions with it: called, or held.

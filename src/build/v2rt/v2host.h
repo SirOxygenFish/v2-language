@@ -26,10 +26,17 @@ typedef struct V2At {
  * when exit() ran in a V2 function called meanwhile, the code in *out. `id` names a value the
  * runtime keeps for the program until `release`. */
 typedef struct V2Host {
-    /* A block is reached (12.1): what comes before its args are evaluated, then the block with
-     * them (a list). */
+    /* A block with args is reached (12.1): what comes before they are evaluated (true, or false
+     * when the reach is over), then the block with them (a list). */
     int (*block_begin)(uint32_t file, uint32_t offset, V2Buf *out);
     int (*block)(uint32_t file, uint32_t offset, const uint8_t *args, size_t n, int want_value, V2Buf *out);
+    /* One of its args failed with `err`: the error the block keeps, and to raise (always 1) */
+    int (*block_failed)(uint32_t file, uint32_t offset, const uint8_t *err, size_t n, V2Buf *out);
+    /* `import … from` (13.4) at file offset `offset`: the values of its local names, a list */
+    int (*import)(uint32_t file, uint32_t offset, V2Buf *out);
+    /* A function of the runtime whose method `name` is called: what the run reaches instead (a
+     * waiting import settled, an imported class's object), or its error for a function's method */
+    int (*follow)(uint64_t id, const char *name, size_t name_len, V2At at, V2Buf *out);
     /* f(args), or h.method(args) in one round trip; args: [positional, [[name, value], …]] */
     int (*call)(uint64_t id, const char *method, size_t method_len, const uint8_t *args, size_t n, V2At at, V2Buf *out);
     /* h.name (attr) or h[key]; and their assignments, with [key, value] */
@@ -54,8 +61,8 @@ typedef struct V2Host {
 /* What the runtime calls, filled in by v2_carried. `fn` names a V2 function the runtime holds
  * until `release`. */
 typedef struct V2Prog {
-    /* fn(args), args as for V2Host's call: 0, 1 or 2 as there */
-    int (*call)(uint64_t fn, const uint8_t *args, size_t n, V2Buf *out);
+    /* fn(args), args as for V2Host's call, called from `at`: 0, 1 or 2 as there */
+    int (*call)(uint64_t fn, const uint8_t *args, size_t n, V2At at, V2Buf *out);
     void (*release)(uint64_t fn);
     /* The V2 calls in progress, and call i of them from the innermost: its function's name (NULL
      * for a file's top level) and where it was called from. */
@@ -64,6 +71,9 @@ typedef struct V2Prog {
     /* What a name is where the block being run is: 0 nothing, 1 the builtin of that name, 2 a
      * func, 3 a function or an object of a language, 4 another variable. */
     int (*name)(const char *name, size_t n);
+    /* A file's top-level name by now (13.6): 0 not declared (yet), 1 a variable, 2 a constant,
+     * its value in *out. `file` is the runtime's id of the file. */
+    int (*top)(uint32_t file, const char *name, size_t n, V2Buf *out);
 } V2Prog;
 
 /* The program, run on the calling thread, whose stack has `stack` bytes: its exit code, and in

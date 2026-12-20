@@ -268,6 +268,16 @@ impl Interp {
     /// do nothing or throw its stored load error; an action block runs on every reach.
     /// `want_value`: the block is in expression position (6.3).
     pub fn exec_block(&mut self, b: &Rc<EngineBlock>, env: &Env, want_value: bool) -> Exec<Value> {
+        if let Some(v) = self.reach_block(b)? {
+            return Ok(v);
+        }
+        self.run_block(b, env, want_value)
+    }
+
+    /// 12.1 up to the unit's start: a definition block reached before, or one that waits, is
+    /// done here (its value). Else what waits for the language runs, and a definition block is
+    /// `Loading` from here on.
+    fn reach_block(&mut self, b: &Rc<EngineBlock>) -> Exec<Option<Value>> {
         let definition = b.directives.exports.is_some();
         // A copy `parallel` made runs no block; a definition block already reached does nothing
         // new (5.15).
@@ -277,7 +287,7 @@ impl Interp {
         }
         if definition {
             match self.units.get(&b.unit_id) {
-                Some(UnitState::Loaded(_) | UnitState::Waiting) => return Ok(Value::Null),
+                Some(UnitState::Loaded(_) | UnitState::Waiting) => return Ok(Some(Value::Null)),
                 // Reached again: DOCS 4.3's ImportError, with the original error as its cause.
                 Some(UnitState::Failed(e)) => {
                     let mut err = ErrorValue::new("ImportError", format!("{} failed to load: {}", self.block_name(b), e.message));
@@ -306,7 +316,7 @@ impl Interp {
                 if !self.is_compiled(&b.tag.text) {
                     self.line.push(key, Waiting::Block(b.clone()));
                 }
-                return Ok(Value::Null);
+                return Ok(Some(Value::Null));
             }
         }
         // Before the unit counts as started, so an error from the line or the depth limit is not
@@ -315,7 +325,21 @@ impl Interp {
         if definition {
             self.units.insert(b.unit_id, UnitState::Loading);
         }
-        match self.run_unit(b, env, want_value && !definition) {
+        Ok(None)
+    }
+
+    /// 12.1 steps 2-8, the block reached: the unit runs, and a definition block is `Loaded` or
+    /// `Failed` after it.
+    pub(crate) fn run_block(&mut self, b: &Rc<EngineBlock>, env: &Env, want_value: bool) -> Exec<Value> {
+        let definition = b.directives.exports.is_some();
+        let ran = self.run_unit(b, env, want_value && !definition);
+        self.unit_ran(b, env, ran)
+    }
+
+    /// What a unit's run leaves (12.1): a definition block's exports or its error, kept.
+    pub(crate) fn unit_ran(&mut self, b: &EngineBlock, env: &Env, ran: Exec<(Value, Vec<Export>)>) -> Exec<Value> {
+        let definition = b.directives.exports.is_some();
+        match ran {
             Ok((value, exports)) => {
                 if definition {
                     self.units.insert(b.unit_id, UnitState::Loaded(exports.into()));
@@ -337,11 +361,27 @@ impl Interp {
     }
 
     /// What reaching `b` does before its args are evaluated (12.1), for the compiled code of a
-    /// built program, which evaluates them itself and then reaches the block (23.6): what waits
-    /// for the language runs, and a language that isn't there is its error.
-    pub(crate) fn block_begin(&mut self, b: &EngineBlock) -> Exec<()> {
-        self.before_block(b)?;
-        self.registry.resolve_tag(&b.tag.text).map(|_| ()).map_err(|f| self.raise(f, b.tag.span))
+    /// built program, which evaluates them itself and then calls `run_block` (23.6): `false`
+    /// when the reach is over (a definition block reached before: its args aren't evaluated).
+    /// Else what waits for the language runs, the language is resolved and a run language's
+    /// block with directives fails, as `run_unit` does them before the args.
+    pub(crate) fn block_begin(&mut self, b: &Rc<EngineBlock>) -> Exec<bool> {
+        if self.reach_block(b)?.is_some() {
+            return Ok(false);
+        }
+        let at = b.tag.span;
+        let before = match self.registry.resolve_tag(&b.tag.text) {
+            Err(f) => Err(self.raise(f, at)),
+            Ok(engine) if engine.spec.kind == crate::engines::spec::EngineKind::Run => self.run_directives(b, &engine.spec.id).map_or(Ok(()), Err),
+            Ok(_) => Ok(()),
+        };
+        match before {
+            Ok(()) => Ok(true),
+            Err(f) => {
+                let frame = self.files[&b.unit_id.file].frame.clone();
+                self.unit_ran(b, &frame, Err(f)).map(|_| false)
+            }
+        }
     }
 
     /// 12.1 step 3 for a run engine's block: `@export` or an inner `@import` is an ImportError, at

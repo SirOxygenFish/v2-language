@@ -2688,8 +2688,9 @@ It needs a C compiler: the one compiled blocks use (`cc`, else `gcc` or `clang`,
 A program without blocks is plain V2: C and nothing else, a few hundred KB, and it reads no
 `v2.toml`.
 
-A program with blocks carries V2's runtime. Its V2 code is compiled like any built program's, and
-its blocks run as they do under `v2 app.v2`: `v2 build` writes a copy of the `v2` that built it,
+A program with blocks, or with an `import` from blocks or packages, carries V2's runtime. Its V2
+code is compiled like any built program's, and its blocks and imports run as they do under
+`v2 app.v2`: `v2 build` writes a copy of the `v2` that built it,
 with the program's compiled code and its source files after it (about 8 MB more), and that copy
 runs the blocks. So for such a program:
 
@@ -2699,16 +2700,16 @@ runs the blocks. So for such a program:
 - Every argument is the program's: `./app --version` gives `args()` `["--version"]`.
 - Stopped with Ctrl+C, it may lose what it printed in its last tenth of a second.
 
-These blocks build: one without `@export` and `@import`, of `@py`, `@js`, `@ts`, `@lua`, a
+These blocks build: one of `@py`, `@js`, `@ts`, `@lua`, a
 [built-in run language](#built-in-run-languages), or an `adapter:` or `run:` language of `v2.toml`; as a
-statement or as a value, with args, with what it gives back (handles too), functions passed in
-and errors, all as in a run. These don't: a block with `@export` or `@import`, an `import` from a
-block or package, a compiled block (`@c`, `@cpp`, `@rust`, `@zig`, `@go`), a `build:` language's
-block, `extern`, a `lang` statement, `has_lang`, and `parallel()` in a program with blocks.
-`v2 build` stops at the first, and says where:
+statement or as a value, with args, `@export` and `@import`, with what it gives back (handles
+too), functions passed in and errors, all as in a run. So do `import … from` blocks and
+packages. These don't: a compiled block (`@c`, `@cpp`, `@rust`, `@zig`, `@go`), a `build:`
+language's block, `extern`, a `lang` statement, `has_lang`, and `parallel()` in a program with
+blocks. `v2 build` stops at the first, and says where:
 
 ```text
-app.v2:4:5: v2 build can't build a block with @export: run the script with v2 app.v2
+app.v2:4:1: v2 build can't build a @c block: run the script with v2 app.v2
 ```
 
 A program without blocks starts in under a millisecond, and runs plain V2 as fast as

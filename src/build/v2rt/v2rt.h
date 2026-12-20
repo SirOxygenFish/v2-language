@@ -652,10 +652,23 @@ _Noreturn void v2_exit(int code);
 
 /* -- the runtime a program with blocks carries (host.c, 23.6) ------------------------------------ */
 
-/* A block reached (12.1): what comes before its args are evaluated, then the block with them
- * (consumed), its value into *out (null unless want). env, rs, L: the by-name context there. */
-int v2_block_begin(uint32_t file, uint32_t offset, int site);
+/* A block with args reached (12.1): what comes before they are evaluated (*go false: the reach
+ * is over, its value null, its args not evaluated), then the block with them (consumed), its
+ * value into *out (null unless want). env, rs, L: the by-name context there. */
+int v2_block_begin(uint32_t file, uint32_t offset, int site, V *go);
 int v2_block(uint32_t file, uint32_t offset, V *args, int n, int want, int site, Frame *env, const RegScopes *rs, V *L, V *out);
+/* `import … from` at file offset `lo` (13.4): its n local names' values into out[], which
+ * v2_decl_named declares as constants of f. */
+int v2_engine_import(uint32_t file, uint32_t lo, int site, int n, V *out);
+void v2_decl_named(Frame *f, Str *name, V *v);
+/* A file's top level, for the runtime's `v2` routes (13.6). */
+void v2_carried_top(Frame *f);
+/* A foreign function whose method `name` is called: what the runtime reaches instead (a waiting
+ * import settled, the object of an imported class), into *o, or the runtime's error. */
+int v2_follow(V *o, Str *name, int site);
+/* An arg of a definition block failed (12.1): the runtime keeps v2_err as the block's error and
+ * gives back the error to raise. Returns 1. */
+int v2_block_failed(uint32_t file, uint32_t offset, int site);
 /* What V2 does with a foreign value, done by the runtime. They borrow their values, but for a
  * call's arguments, which it consumes. */
 int v2_foreign_call(V f, Str *method, V *pos, int n, V *named, Str *const *names, int nn, int site, V *out);
@@ -672,6 +685,7 @@ void v2_foreign_iter(Iter *it, int site);
 int v2_foreign_next(V *x, Iter *it, int two, V *a, V *b); /* 1: an item; 0: done; -1: an error */
 void v2_foreign_free(Foreign *f);
 void v2_errx_free(ErrX *x);
+int v2_errx_eq(const ErrX *a, const ErrX *b); /* the same error in the runtime */
 /* A TypeError about the handle h with what 11.7 adds to it: the operation as h's own language
  * writes it (py, js or lua); for an operator's operands a, b the same example for each, or that
  * an integer beyond 64 bits stays in its block (9.1). Each returns 1. */

@@ -1559,14 +1559,30 @@ impl Interp {
     /// `import … from sel` at V2 level (13.4): each name a `const` of `env`, resolved again every
     /// time the statement runs, unless it waits (12.7).
     pub fn exec_import(&mut self, imp: &Rc<EngineImport>, env: &Env) -> Exec<()> {
-        let bound = match self.import_waits(imp) {
-            Some(key) => self.wait_import(imp, key)?,
-            None => self.resolve_import(imp, None).map_err(|f| self.alias_hint(imp, f, false))?,
-        };
-        for (name, value) in bound {
+        for (name, value) in self.import_values(imp)? {
             declare(env, name, value, true);
         }
         Ok(())
+    }
+
+    /// What `imp` binds this time (13.4), each local name and its value; a built program's
+    /// compiled code declares them itself (23.6).
+    pub(crate) fn import_values(&mut self, imp: &Rc<EngineImport>) -> Exec<Vec<(Rc<str>, Value)>> {
+        match self.import_waits(imp) {
+            Some(key) => self.wait_import(imp, key),
+            None => self.resolve_import(imp, None).map_err(|f| self.alias_hint(imp, f, false)),
+        }
+    }
+
+    /// File `file`'s top-level `name` by now: its value and whether it is a constant (13.6,
+    /// 13.7). A built program's top levels are its compiled code's (23.6).
+    pub(crate) fn top_value(&self, file: FileId, name: &str) -> Option<(Value, bool)> {
+        if self.carried {
+            return crate::build::carried::top(&self.sm, file, name);
+        }
+        let frame = &self.files.get(&file)?.frame;
+        let value = own_value(frame, name)?;
+        Some((value, crate::runtime::env::own_const(frame, name).is_some()))
     }
 
     /// The line `imp` joins instead of running now: it is eligible (13.4), its language isn't
@@ -1845,12 +1861,12 @@ impl Interp {
                         // A block imports functions; a constant that isn't one can't become one
                         // (DOCS 6.2). A `let` that holds null, or isn't declared yet, may still be
                         // given a function before the first call; one that holds data is data.
-                        let frame = &self.files[&file].frame;
+                        let top = self.top_value(file, &name);
                         let not_func = |v: &Value| !matches!(v, Value::Func(_)) && !matches!(v, Value::Handle(h) if h.callable);
-                        if crate::runtime::env::own_const(frame, &name).is_some_and(|v| not_func(&v)) {
+                        if top.as_ref().is_some_and(|(v, konst)| *konst && not_func(v)) {
                             return Err(self.raise(constant_error(&name), span));
                         }
-                        if let Some(v) = own_value(frame, &name).filter(|v| not_func(v) && !matches!(v, Value::Null)) {
+                        if let Some((v, _)) = top.filter(|(v, _)| not_func(v) && !matches!(v, Value::Null)) {
                             let msg = match &v {
                                 Value::Handle(h) if h.is_native() => format!("'{name}' is a native pointer, not a function: native pointers go only to extern functions"),
                                 _ => format!("'{name}' is {}, not a function — pass it in as a block arg", v.a_type_name()),
@@ -1947,7 +1963,7 @@ impl Interp {
             Some(Route::Target(f)) => f.clone(),
             Some(Route::V2 { file, name }) => {
                 let (file, name) = (*file, name.clone());
-                let found = own_value(&self.files[&file].frame, &name);
+                let found = self.top_value(file, &name).map(|(v, _)| v);
                 match found {
                     Some(f @ Value::Func(_)) => f,
                     Some(Value::Handle(h)) if h.callable => Value::Handle(h),
@@ -1976,7 +1992,7 @@ impl Interp {
     pub(crate) fn route_value(&self, n: usize) -> Option<Value> {
         match self.routes.get(n)? {
             Route::Target(f) => Some(f.clone()),
-            Route::V2 { file, name } => own_value(&self.files.get(file)?.frame, name),
+            Route::V2 { file, name } => self.top_value(*file, name).map(|(v, _)| v),
             Route::Pending { .. } => None,
         }
     }

@@ -1,0 +1,12 @@
+arg 1
+first 1
+2
+10
+ImportError | 'LIMIT' is a constant — pass it in as a block arg
+ImportError | 'data' is a list, not a function — pass it in as a block arg
+5
+arg 4
+10
+1/2 Fraction
+1/2
+KeyError | key 'missing' not found | ImportError | block 'st' failed to load: key 'missing' not found | true

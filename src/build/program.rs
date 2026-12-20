@@ -481,8 +481,8 @@ fn import_outcomes(sm: &mut SourceMap, entry: FileId, program: &[Stmt], parsed: 
 
 /// The first block, `import` from a block or package, `extern` or call of an engine builtin by
 /// name, with what it is. With `reg` (the build's languages; the program carries the runtime,
-/// 23.6), a block of a worker or run language without `@export` and `@import` is none, and
-/// `parallel`, which copies the process and its languages' sessions with it, is one.
+/// 23.6), a block of a worker or run language and an `import` from blocks or packages are none,
+/// and `parallel`, which copies the process and its languages' sessions with it, is one.
 pub(super) fn refused(program: &[Stmt], reg: Option<&crate::engines::registry::Registry>) -> Option<(Span, String)> {
     use crate::engines::spec::{CustomKind, EngineKind};
     let found: std::cell::RefCell<Option<(Span, String)>> = std::cell::RefCell::new(None);
@@ -494,12 +494,6 @@ pub(super) fn refused(program: &[Stmt], reg: Option<&crate::engines::registry::R
     };
     let block = |b: &EngineBlock| {
         let Some(reg) = reg else { return note(b.span, format!("a @{} block", b.tag.text)) };
-        if let Some(ex) = &b.directives.exports {
-            return note(ex.at.unwrap_or(b.span), "a block with @export".into());
-        }
-        if let Some(imp) = b.directives.imports.first() {
-            return note(imp.span, "a block with @import".into());
-        }
         match reg.canonical(&b.tag.text) {
             Some(spec) if spec.kind == EngineKind::Compiled => note(b.span, format!("a @{} block", b.tag.text)),
             Some(spec) if spec.custom.as_ref().is_some_and(|c| c.kind == CustomKind::Build) => note(b.span, format!("a @{} block (a build: language)", b.tag.text)),
@@ -508,7 +502,7 @@ pub(super) fn refused(program: &[Stmt], reg: Option<&crate::engines::registry::R
     };
     walk_stmts(program, &mut |s| match &s.kind {
         StmtKind::Block(b) => block(b),
-        StmtKind::EngineImport(i) => note(i.span, "an import from a block or package".into()),
+        StmtKind::EngineImport(i) if reg.is_none() => note(i.span, "an import from a block or package".into()),
         StmtKind::Extern(_) => note(s.span, "an extern".into()),
         StmtKind::Lang { .. } => note(s.span, "a lang statement".into()),
         _ => {}
@@ -528,10 +522,11 @@ pub(super) fn refused(program: &[Stmt], reg: Option<&crate::engines::registry::R
     found.into_inner()
 }
 
-/// Whether a program has a block: built, it carries the runtime (23.6).
+/// Whether a program has a block or an `import` from blocks or packages: built, it carries the
+/// runtime (23.6).
 fn has_block(program: &[Stmt]) -> bool {
     let (mut stmt, mut expr) = (false, false);
-    walk_stmts(program, &mut |s| stmt |= matches!(s.kind, StmtKind::Block(_)), &mut |e| expr |= matches!(e.kind, ExprKind::Block(_)));
+    walk_stmts(program, &mut |s| stmt |= matches!(s.kind, StmtKind::Block(_) | StmtKind::EngineImport(_)), &mut |e| expr |= matches!(e.kind, ExprKind::Block(_)));
     stmt || expr
 }
 
@@ -543,7 +538,7 @@ pub(super) fn names_engine_builtin(program: &[Stmt]) -> bool {
     named
 }
 
-fn walk_stmts(stmts: &[Stmt], fs: &mut dyn FnMut(&Stmt), fe: &mut dyn FnMut(&Expr)) {
+pub(super) fn walk_stmts(stmts: &[Stmt], fs: &mut dyn FnMut(&Stmt), fe: &mut dyn FnMut(&Expr)) {
     for s in stmts {
         walk_stmt(s, fs, fe);
     }
@@ -1308,6 +1303,10 @@ impl<'a> Gen<'a> {
         let mut out = String::new();
         let _ = writeln!(out, "int mod{k}(V *ns) {{");
         let _ = writeln!(out, "    Frame *E0 = v2_frame({layout_sym}, v2_builtins);");
+        // The runtime a program with blocks carries reads a file's top level (13.6's `v2`).
+        if self.carried.is_some() {
+            let _ = writeln!(out, "    v2_carried_top(E0);");
+        }
         out.push_str(&hoists);
         for j in 0..pieces {
             let _ = writeln!(out, "    if (mod{k}_{j}(E0)) goto L_err;");
@@ -1628,7 +1627,7 @@ impl<'a> Gen<'a> {
             // What the runtime's entry (`v2_carried`, host.c) runs, and each file's id in the
             // runtime's own source map (23.6).
             let ids: Vec<String> = self.files.iter().map(|id| id.0.to_string()).collect();
-            let _ = writeln!(out, "const Program *const v2_program = &PROGRAM;\nconst uint32_t v2_file_ids[] = {{{}}};", ids.join(", "));
+            let _ = writeln!(out, "const Program *const v2_program = &PROGRAM;\nconst uint32_t v2_file_ids[] = {{{}}};\nconst int v2_nsites = {};", ids.join(", "), self.sites.len());
         } else {
             out.push_str("int main(int argc, char **argv) { return v2_main(argc, argv, &PROGRAM); }\n");
         }
@@ -1841,7 +1840,23 @@ impl<'a> Gen<'a> {
                 self.block(b, false, r);
                 self.line(format!("v2_rel(&t[{r}]);"));
             }
-            StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Lang { .. } => {
+            // What it binds comes from the runtime the program carries, declared as the run's
+            // import declares it: by name, constants, in the scope's frame (13.4, 23.6).
+            StmtKind::EngineImport(imp) => {
+                let names = crate::syntax::check::declarations(s);
+                let base = self.f.sp;
+                for _ in &names {
+                    self.alloc();
+                }
+                let site = self.site(imp.span);
+                self.check(format!("v2_engine_import({}, {}, {site}, {}, &t[{base}])", imp.span.file.0, imp.span.lo, names.len()));
+                let Some(Sc::Heap(f)) = self.f.scopes.last().cloned() else { unreachable!("a scope with an import is a frame (the resolver's holders)") };
+                for (k, (name, _)) in names.iter().enumerate() {
+                    let n = self.s(name);
+                    self.line(format!("v2_decl_named({f}, {n}, &t[{}]);", base + k));
+                }
+            }
+            StmtKind::Extern(_) | StmtKind::Lang { .. } => {
                 unreachable!("refused before code is made (23.1)")
             }
         }
@@ -2448,8 +2463,16 @@ impl<'a> Gen<'a> {
     fn block(&mut self, b: &'a EngineBlock, want_value: bool, r: usize) {
         let (file, offset) = (b.unit_id.file.0, b.unit_id.offset);
         let site = self.site(b.tag.span);
+        let mut over = None;
         if !b.args.is_empty() {
-            self.check(format!("v2_block_begin({file}, {offset}, {site})"));
+            self.check(format!("v2_block_begin({file}, {offset}, {site}, &t[{r}])"));
+            // A definition block reached before: its args aren't evaluated, and it is null. One
+            // whose arg fails keeps that error as its own (12.1 step 4).
+            if b.directives.exports.is_some() {
+                let (l, failed) = (self.label(), self.label());
+                self.line(format!("if (!t[{r}].i) {{ t[{r}].t = T_NULL; goto {l}; }}"));
+                over = Some((l, failed.clone(), std::mem::replace(&mut self.f.err, failed)));
+            }
         }
         let base = self.f.sp;
         for _ in &b.args {
@@ -2459,8 +2482,16 @@ impl<'a> Gen<'a> {
             self.expr_into(x, base + k);
             self.f.sp = base + b.args.len();
         }
+        if let Some((_, _, outer)) = &over {
+            self.f.err = outer.clone();
+        }
         let ctx = self.by_name();
         self.check(format!("v2_block({file}, {offset}, &t[{base}], {}, {}, {site}, {ctx}, &t[{r}])", b.args.len(), want_value as i32));
+        if let Some((l, failed, outer)) = over {
+            self.line(format!("goto {l};"));
+            self.line(format!("{failed}:; v2_block_failed({file}, {offset}, {site}); goto {outer};"));
+            self.line(format!("{l}:;"));
+        }
     }
 
     fn name(&mut self, n: &Rc<str>, loc: Loc, span: Span, r: usize) {

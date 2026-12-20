@@ -1,0 +1,20 @@
+// INTERNALS 13.4, 23.6: a member or method of a custom language's imported function is the run's
+// TypeError with its hint, in a run and built (only py, js and lua imports reach an object).
+func note(x) {
+    print("arg", x)
+    return x
+}
+@fake lib {
+    @export { echo }
+    {"echo": "$0"}
+}
+import { echo } from lib
+import { pkgfn } from fake.pkg
+func t(name, f) {
+    try { print(name, f()) } catch e { print(name, "|", e.type, "|", e.message) }
+}
+t("echo.x", () => echo.x)
+t("echo.m()", () => echo.m(note(1)))
+t("echo.x=", () => { echo.x = note(2) })
+t("pkgfn.x", () => pkgfn.x)
+t("pkgfn.m()", () => pkgfn.m(note(3)))

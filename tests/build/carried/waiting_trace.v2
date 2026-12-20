@@ -1,0 +1,30 @@
+// requires: py js
+// A waiting import that runs at a use (12.7) is a frame of its own, above the V2 calls that were in
+// progress then and below the ones its language makes meanwhile, in a run and built (23.6).
+func inner(x) {
+    try {
+        import { nope } from @js.J
+    } catch e {
+        print(e.message, e.trace)
+    }
+    return x * 2
+}
+func cb(x) {
+    return inner(x)
+}
+@js J(cb: cb) {
+    @export { cbv2 }
+    function cbv2(x) { return cb(x) }
+}
+@py A {
+    @import { cbv2 } from @js.J
+    @export { a }
+    import builtins
+    builtins.hook = cbv2
+    a = 1
+}
+import py.hookmod as hm
+func user() {
+    return hm.VALUE
+}
+print(user())

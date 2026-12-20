@@ -1,0 +1,6 @@
+echo.x | TypeError | func has no field 'x' — an imported class is only a function here; @export a function from the block that uses echo.x
+echo.m() | TypeError | func has no method 'm' — an imported class is only a function here; @export a function from the block that uses echo.m
+arg 2
+echo.x= | TypeError | func has no field 'x'
+pkgfn.x | TypeError | func has no field 'x' — an imported function or class brings none of its own properties; reach them through the module: import fake.pkg as m, then m.pkgfn.x
+pkgfn.m() | TypeError | func has no method 'm' — an imported function or class brings none of its own properties; reach them through the module: import fake.pkg as m, then m.pkgfn.m

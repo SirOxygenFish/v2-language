@@ -1,0 +1,86 @@
+// requires: py
+// Definition blocks and imports in a built program (INTERNALS 12.1, 13.4-13.7, 23.6): each does
+// what it does in a run.
+func note(x) {
+    print("arg", x)
+    return x
+}
+// A definition block with args loads at its first reach; reached again it is null, and its args
+// aren't evaluated (12.1).
+func load(n) {
+    @py(seed: note(n)) {
+        @export { first }
+        first = seed
+    }
+}
+load(1)
+load(2)
+import { first } from @py
+print("first", first)
+// @import from v2 reads the top-level name at each call: a let that changes is called as it is
+// now (13.6).
+let pick = x => x + 1
+@py calc {
+    @import { pick } from v2
+    @export { use }
+    def use(n):
+        return pick(n)
+}
+import { use } from calc
+print(use(1))
+pick = x => x * 10
+print(use(1))
+// A constant that isn't a function, and a let that holds data, are errors at the block (13.7).
+const LIMIT = 3
+let data = [1, 2]
+try {
+    @py {
+        @import { LIMIT } from v2
+    }
+} catch e {
+    print(e.type, "|", e.message)
+}
+try {
+    @py {
+        @import { data } from v2
+    }
+} catch e {
+    print(e.type, "|", e.message)
+}
+// An imported class: its members and methods are the class object's (13.4), read, set and
+// called.
+@py shapes {
+    @export { Counter }
+    class Counter:
+        count = 0
+        @classmethod
+        def bump(cls, by):
+            cls.count += by
+            return cls.count
+}
+import { Counter } from shapes
+Counter.count = 5
+print(Counter.count)
+Counter.count += 1
+print(Counter.bump(note(4)))
+import { Fraction } from py.fractions
+print(Fraction.from_float(0.5), Fraction.__name__)
+import py.fractions as fr
+print(fr.Fraction(3, 6))
+// A definition block whose arg fails keeps that error: reached again, it is that error's
+// ImportError, its args not evaluated (12.1 step 4).
+func again(v) {
+    @py st(seed: v.missing) {
+        @export { second }
+        second = seed
+    }
+}
+let errs = []
+for i in 0..2 {
+    try {
+        again({})
+    } catch e {
+        errs.push(e)
+    }
+}
+print(errs[0].type, "|", errs[0].message, "|", errs[1].type, "|", errs[1].message, "|", errs[1].cause == errs[0])

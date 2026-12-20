@@ -156,9 +156,11 @@ static int member(V o, Str *name, V *out) {
     return v2_no_member(o, "field", n);
 }
 
+/* A foreign value's member, a handle's or a function's of the runtime a program with blocks
+ * carries (an imported class's is its object's), is the runtime's to read and set (23.6). */
 int v2_member(V *o, Str *name, int site, V *out) {
     V r;
-    if (V2_HANDLE(*o) ? v2_foreign_member(*o, name, site, &r) : member(*o, name, &r)) {
+    if (V2_FOREIGN(*o) ? v2_foreign_member(*o, name, site, &r) : member(*o, name, &r)) {
         v2_rel(o);
         return v2_raise(site);
     }
@@ -168,7 +170,7 @@ int v2_member(V *o, Str *name, int site, V *out) {
 }
 
 int v2_member_old(V *o, Str *name, int site, V *out) {
-    if (V2_HANDLE(*o)) return v2_foreign_member(*o, name, site, out);
+    if (V2_FOREIGN(*o)) return v2_foreign_member(*o, name, site, out);
     if (member(*o, name, out)) return v2_raise(site);
     return 0;
 }
@@ -190,7 +192,7 @@ static int set_member(V o, Str *name, V *v) {
 }
 
 int v2_set_member(V *o, Str *name, V *v, int site) {
-    int r = V2_HANDLE(*o) ? v2_foreign_set_member(*o, name, *v, site) : set_member(*o, name, v);
+    int r = V2_FOREIGN(*o) ? v2_foreign_set_member(*o, name, *v, site) : set_member(*o, name, v);
     v2_rel(v);
     v2_rel(o);
     return r ? v2_raise(site) : 0;

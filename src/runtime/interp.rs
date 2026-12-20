@@ -546,7 +546,9 @@ impl Interp {
     /// and runs at a use of its language, 12.7).
     pub(crate) fn run_for<T>(&mut self, need: Span, f: impl FnOnce(&mut Interp) -> Exec<T>) -> Exec<T> {
         self.calls.push(CallRecord { name: None, call_site: need });
-        let r = f(self);
+        // In a built program, above the compiled code's calls in progress (23.6).
+        let depth = self.carried.then(crate::build::carried::depth);
+        let r = crate::build::carried::with_record(depth, || f(self));
         self.end_call();
         r
     }
@@ -556,7 +558,8 @@ impl Interp {
     /// that were there when it began (5.8).
     pub(crate) fn trace_at(&self, span: Span) -> Rc<[Rc<str>]> {
         if self.carried {
-            return crate::build::carried::trace_at(&self.sm, span);
+            let records: Vec<(Option<&str>, Span)> = self.calls.iter().map(|r| (r.name.as_deref(), r.call_site)).collect();
+            return crate::build::carried::trace_at(&self.sm, span, &records);
         }
         let mut out: Vec<Rc<str>> = Vec::with_capacity(self.active_calls() + 1);
         let mut loc = span;
@@ -608,7 +611,7 @@ impl Interp {
     /// Active V2 calls (5.8): the frames below a request to a worker.
     pub(crate) fn call_depth(&self) -> usize {
         if self.carried {
-            return crate::build::carried::depth();
+            return crate::build::carried::depth() + self.calls.len();
         }
         self.active_calls()
     }
@@ -1573,7 +1576,7 @@ impl Interp {
     /// js or lua session is fetched once for the run, a route is followed to its target, and so on
     /// while the result is one of those, up to 9.7's depth (which a cycle reaches). `None` for any
     /// other value, whose members are its own.
-    pub(super) fn members_of(&mut self, o: &Value, at: Span) -> Exec<Option<Value>> {
+    pub(crate) fn members_of(&mut self, o: &Value, at: Span) -> Exec<Option<Value>> {
         let follow = |v: &Value, it: &Interp| match v {
             Value::Func(f) => match &**f {
                 Callable::Route { .. } => true,
@@ -1637,7 +1640,7 @@ impl Interp {
 
     /// `o.name`, `o` known (5.5): a waiting import settled first. `o` goes before the result is
     /// given back, as `chain`'s own local went. Compiled code calls the step helpers too (5.12).
-    pub(super) fn member_step(&mut self, o: Value, name: &Name) -> Exec<Value> {
+    pub(crate) fn member_step(&mut self, o: Value, name: &Name) -> Exec<Value> {
         let o = self.settled(o, name.span)?;
         let r = self.member(&o, name);
         let r = self.at(r, name.span);
@@ -2108,7 +2111,7 @@ impl Interp {
             }
             Callable::Route { route, .. } => self.call_route(*route, pos, named, call_site, false),
             Callable::Native(f) => self.call_native(f, &pos, !named.is_empty(), call_site),
-            Callable::Carried(f) => crate::build::carried::call(self, f, pos, named),
+            Callable::Carried(f) => crate::build::carried::call(self, f, pos, named, call_site),
             Callable::Waiting { .. } => {
                 let target = self.settle(c, call_site)?;
                 self.call_value(&target, pos, named, call_site)
@@ -2229,6 +2232,12 @@ impl Interp {
 
     /// `r.name(args)` (5.5): a dict key holding a function, or a handle (a foreign callable got as
     /// a value), wins over the dict methods. The callee is resolved before the arguments run (5.7).
+    /// Whether `o.name(…)` finds a method: else the TypeError a call of it raises (a built
+    /// program's compiled code asks, 23.6).
+    pub(crate) fn check_method(&self, o: &Value, name: &Name) -> Exec<()> {
+        self.method_target(o, name).map(|_| ())
+    }
+
     fn method_target(&self, o: &Value, name: &Name) -> Exec<MethodTarget> {
         if let Value::Handle(h) = o {
             return Ok(MethodTarget::Handle(h.clone()));
@@ -2351,7 +2360,7 @@ impl Interp {
         })
     }
 
-    fn set_member(&mut self, o: &Value, name: &Name, v: Value) -> Exec<()> {
+    pub(crate) fn set_member(&mut self, o: &Value, name: &Name, v: Value) -> Exec<()> {
         if let Some(target) = self.members_of(o, name.span)? {
             return self.set_member(&target, name, v);
         }

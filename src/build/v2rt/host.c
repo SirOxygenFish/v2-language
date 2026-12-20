@@ -15,6 +15,7 @@
 /* The program's tables and each of its files' ids in the runtime, written by the compiler. */
 extern const Program *const v2_program;
 extern const uint32_t v2_file_ids[];
+extern const int v2_nsites;
 
 static const V2Host *host;
 
@@ -444,10 +445,10 @@ static int crossed(int outer, int status, V2Buf buf, V *out) {
 
 /* -- blocks (12.1) ------------------------------------------------------------------------------ */
 
-int v2_block_begin(uint32_t file, uint32_t offset, int site) {
+int v2_block_begin(uint32_t file, uint32_t offset, int site, V *go) {
     V2Buf buf = {0};
     int outer = cross(site);
-    return crossed(outer, host->block_begin(file, offset, &buf), buf, NULL);
+    return crossed(outer, host->block_begin(file, offset, &buf), buf, go);
 }
 
 int v2_block(uint32_t file, uint32_t offset, V *args, int n, int want, int site, Frame *env, const RegScopes *rs, V *L, V *out) {
@@ -468,9 +469,72 @@ int v2_block(uint32_t file, uint32_t offset, V *args, int n, int want, int site,
     return crossed(outer, status, buf, out);
 }
 
+int v2_block_failed(uint32_t file, uint32_t offset, int site) {
+    Buf b = {0};
+    Open open = {0};
+    put_error(&b, v2_err, &open);
+    free(open.p);
+    V2Buf buf = {0};
+    int outer = cross(site);
+    int status = host->block_failed(file, offset, (const uint8_t *)b.p, b.len, &buf);
+    free(b.p);
+    crossed(outer, status, buf, NULL);
+    return 1;
+}
+
+/* -- imports (13.4) ------------------------------------------------------------------------------ */
+
+int v2_engine_import(uint32_t file, uint32_t lo, int site, int n, V *out) {
+    V2Buf buf = {0};
+    int outer = cross(site);
+    V list;
+    if (crossed(outer, host->import(file, lo, &buf), buf, &list)) return 1;
+    List *l = (List *)list.o;
+    for (int i = 0; i < n; i++) {
+        out[i] = l->items[i];
+        v2_inc(out[i]);
+    }
+    v2_rel(&list);
+    return 0;
+}
+
+/* As the run's import declares a name: by name, in the scope's own frame, a constant. */
+void v2_decl_named(Frame *f, Str *name, V *v) {
+    for (int i = 0; i < f->l->n; i++) {
+        Str *n = f->l->names[i];
+        if (n == name || (n->len == name->len && !memcmp(n->p, name->p, n->len))) {
+            v2_decl(f, (uint32_t)i, v, 1);
+            return;
+        }
+    }
+    v2_rel(v);
+}
+
+/* Each file's top-level frame, by its index, once its top level starts: kept for the run, as the
+ * runtime's own run keeps them (13.6's `v2` routes read them). */
+static Frame **tops;
+void v2_carried_top(Frame *f) {
+    if (!tops) tops = calloc((size_t)v2_prog->nfiles, sizeof(Frame *));
+    int k = f->l->module;
+    if (!tops || k < 0 || k >= v2_prog->nfiles) return;
+    if (tops[k]) v2_decref_obj(&tops[k]->h);
+    f->h.rc++;
+    tops[k] = f;
+}
+
 /* -- what V2 does with a foreign value ---------------------------------------------------------- */
 
 static uint64_t id_of(V v) { return ((Foreign *)v.o)->id; }
+
+int v2_follow(V *o, Str *name, int site) {
+    V2Buf buf = {0};
+    int outer = cross(site);
+    V v;
+    if (crossed(outer, host->follow(id_of(*o), name->p, name->len, at_of(site), &buf), buf, &v)) return 1;
+    v2_rel(o);
+    *o = v;
+    return 0;
+}
 
 int v2_foreign_call(V f, Str *method, V *pos, int n, V *named, Str *const *names, int nn, int site, V *out) {
     Buf b = {0};
@@ -550,6 +614,7 @@ int v2_foreign_to_data(V v, int site, V *out) {
 }
 
 int v2_foreign_eq(V a, V b) { return host->eq(id_of(a), id_of(b)); }
+int v2_errx_eq(const ErrX *a, const ErrX *b) { return a->id == b->id || host->eq(a->id, b->id); }
 
 /* `for … in h` (11.4). Until the first item is asked for, x is the handle; then x is
  * [iterator, the items in hand, h]. it->a: -1 before that, then the items given so far * 4, +1
@@ -730,7 +795,25 @@ static void give(V2Buf *out, V v) {
     out->n = b.len;
 }
 
-static int prog_call(uint64_t id, const uint8_t *args, size_t n, V2Buf *out) {
+/* The site the runtime's call of a V2 function is made from, as the record of the call keeps
+ * it: where the runtime says (a request of a line's place, 12.7, isn't the program's call in
+ * progress), found in the program's sites by place, else by line; else the call in progress. */
+static int site_at(V2At at) {
+    if (cur_site >= 0) {
+        V2At here = at_of(cur_site);
+        if (here.file == at.file && here.line == at.line) return cur_site;
+    }
+    int line = -1;
+    for (int i = 0; i < v2_nsites; i++) {
+        V2At s = at_of(i);
+        if (s.file != at.file || s.line != at.line) continue;
+        if (s.col == at.col) return i;
+        if (line < 0) line = i;
+    }
+    return line >= 0 ? line : cur_site;
+}
+
+static int prog_call(uint64_t id, const uint8_t *args, size_t n, V2At at, V2Buf *out) {
     (void)n;
     Rd r = {args, NULL, NULL, 0, 0};
     V both = rd_value(&r);
@@ -761,7 +844,7 @@ static int prog_call(uint64_t id, const uint8_t *args, size_t n, V2Buf *out) {
         give(out, v2_int(exit_code));
         return 2;
     }
-    status = v2_call_lists(&call[0], &call[1], &call[2], names, cur_site, &res);
+    status = v2_call_lists(&call[0], &call[1], &call[2], names, site_at(at), &res);
     entry = here.outer;
     free(names);
     v2_rel(&both);
@@ -793,6 +876,22 @@ static void prog_frame(int i, const char **name, size_t *name_len, const char **
 
 int v2_find(Frame *env, const char *name, size_t n, V *out);
 
+static int prog_top(uint32_t file, const char *name, size_t n, V2Buf *out) {
+    for (int k = 0; k < v2_prog->nfiles; k++) {
+        if (v2_file_ids[k] != file || !tops || !tops[k]) continue;
+        Frame *f = tops[k];
+        for (int i = 0; i < f->l->n; i++) {
+            Str *s = f->l->names[i];
+            if (f->s[i].t == T_EMPTY || s->len != n || memcmp(s->p, name, n)) continue;
+            V v = f->s[i];
+            v.konst = 0;
+            give(out, v);
+            return f->s[i].konst ? 2 : 1;
+        }
+    }
+    return 0;
+}
+
 static int prog_name(const char *name, size_t n) {
     if (!cur_scope.env) return 0;
     Frame *f = cur_scope.rs ? v2_regs_in(cur_scope.env, cur_scope.rs, cur_scope.L) : cur_scope.env;
@@ -813,7 +912,7 @@ extern size_t v2_stack_limit, v2_stack_size;
 
 __attribute__((visibility("default"))) int v2_carried(const V2Host *h, V2Prog *prog, int argc, char **argv, size_t stack, int *early) {
     host = h;
-    *prog = (V2Prog){prog_call, prog_release, prog_depth, prog_frame, prog_name};
+    *prog = (V2Prog){prog_call, prog_release, prog_depth, prog_frame, prog_name, prog_top};
     v2_share_last_bytes(h->last_byte, h->last_err_byte);
     /* The runtime's thread, signals and streams are as a run's: only the program's own state. */
     v2_setup(argc, argv, v2_program);

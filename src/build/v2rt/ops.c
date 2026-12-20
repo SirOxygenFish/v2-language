@@ -77,6 +77,12 @@ static int eq_at(V a, V b, int depth, int *out) {
         *out = x == y || (x->bi && x->bi == y->bi);
         return 0;
     }
+    case T_ERROR: {
+        /* Two the runtime a program with blocks carries gave (23.6): one error there is one. */
+        Err *x = (Err *)a.o, *y = (Err *)b.o;
+        *out = x == y || (V2_CARRY && x->x && y->x && x->x->id && y->x->id && v2_errx_eq(x->x, y->x));
+        return 0;
+    }
     default: *out = a.o == b.o; return 0;
     }
 }

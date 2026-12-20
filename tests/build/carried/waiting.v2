@@ -1,0 +1,23 @@
+// requires: py js
+// What waits for its language in a built program (INTERNALS 12.7, 13.4, 23.6): a waiting import
+// used as n.y(…) is settled before the call's args, as in a run, and a waiting name called
+// settles after its args.
+@py {
+    @export { loaded }
+    print("py block loads")
+    loaded = True
+}
+import py.math as m
+func arg(x) {
+    print("arg", x)
+    return x
+}
+print(m.floor(arg(2.5)))
+@js tools {
+    @export { twice }
+    console.log("js block loads")
+    function twice(x) { return x * 2 }
+}
+import { twice } from tools
+print("before")
+print(twice(arg(4)))
