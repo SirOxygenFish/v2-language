@@ -1,0 +1,1257 @@
+//! Built programs that carry this runtime (INTERNALS 23.6): `v2 build` of a program with blocks
+//! writes a copy of the running `v2`, then a payload (the program's V2 code compiled into a
+//! shared object, and its sources), then a trailer. `main` finds the trailer in its own
+//! executable, and `run` loads the shared object and runs it. The compiled code does the V2
+//! work; what blocks need (`engines/`) it asks of this runtime through `V2Host`, and this
+//! runtime calls the V2 functions blocks were given through `V2Prog`. Values cross copied, as
+//! tagged bytes; a handle stays here and a V2 function stays there, each under an id.
+//!
+//! The C side of all of it is `v2rt/host.c`, with the two structs in `v2rt/v2host.h`.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ffi::{c_char, c_int, c_void, CString};
+use std::os::unix::fs::FileExt;
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+
+use crate::runtime::error::{ErrorValue, Exec, Flow};
+use crate::runtime::interp::Interp;
+use crate::runtime::value::{Callable, DictMap, Func, Value};
+use crate::syntax::ast::EngineBlock;
+use crate::syntax::span::{FileId, SourceMap, Span};
+
+// -- the file --------------------------------------------------------------------------------------
+
+/// The trailer's last bytes.
+const MAGIC: &[u8; 8] = b"V2CARRY1";
+/// The trailer: the payload's offset, length and `sum` (u64, little-endian), then `MAGIC`.
+const TRAILER: u64 = 32;
+
+/// A payload's checksum (FNV-1a, 64 bits): it catches a file cut or changed on its way, not one
+/// changed on purpose.
+pub fn sum(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+/// A payload: each entry's name (its length as a u32 first) and data (its length as a u64 first).
+pub fn pack(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(entries.iter().map(|(n, d)| n.len() + d.len() + 12).sum());
+    for (name, data) in entries {
+        out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        out.extend_from_slice(data);
+    }
+    out
+}
+
+/// A payload's entries, or `None` for bytes `pack` didn't write.
+pub fn unpack(payload: &[u8]) -> Option<Vec<(&str, &[u8])>> {
+    let mut entries = Vec::new();
+    let mut rest = payload;
+    while !rest.is_empty() {
+        let n = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+        let name = std::str::from_utf8(rest.get(4..4 + n)?).ok()?;
+        rest = &rest[4 + n..];
+        let n = usize::try_from(u64::from_le_bytes(rest.get(..8)?.try_into().ok()?)).ok()?;
+        let data = rest.get(8..8usize.checked_add(n)?)?;
+        rest = &rest[8 + n..];
+        entries.push((name, data));
+    }
+    Some(entries)
+}
+
+/// The trailer of `payload`, which starts at `offset`.
+pub fn trailer(offset: u64, payload: &[u8]) -> [u8; TRAILER as usize] {
+    let mut t = [0u8; TRAILER as usize];
+    t[..8].copy_from_slice(&offset.to_le_bytes());
+    t[8..16].copy_from_slice(&(payload.len() as u64).to_le_bytes());
+    t[16..24].copy_from_slice(&sum(payload).to_le_bytes());
+    t[24..].copy_from_slice(MAGIC);
+    t
+}
+
+/// Where the payload is in a file that ends with a trailer (its offset, length and sum): one
+/// read of its last bytes. The trailer must account for the file's size, so bytes that only look
+/// like one aren't one. `None`: a plain `v2`. `Some(None)`: a file with bytes after its ELF
+/// image and no trailer for them: a program cut short or changed, which must not start as `v2`.
+pub fn locate(file: &std::fs::File) -> Option<Option<(u64, u64, u64)>> {
+    let size = file.metadata().ok()?.len();
+    let mut t = [0u8; TRAILER as usize];
+    if size.checked_sub(TRAILER).is_some_and(|at| file.read_exact_at(&mut t, at).is_ok()) && &t[24..] == MAGIC {
+        let field = |i: usize| u64::from_le_bytes(t[i..i + 8].try_into().expect("8 bytes"));
+        let (offset, len) = (field(0), field(8));
+        if offset.checked_add(len).and_then(|end| end.checked_add(TRAILER)) == Some(size) {
+            return Some(Some((offset, len, field(16))));
+        }
+    }
+    (size > image_end(file)?).then_some(None)
+}
+
+/// Where an ELF file's own image ends: after its section headers, the last thing a linker
+/// writes. `None` for a file that isn't a 64-bit little-endian ELF with section headers.
+fn image_end(file: &std::fs::File) -> Option<u64> {
+    let mut h = [0u8; 64];
+    file.read_exact_at(&mut h, 0).ok()?;
+    if &h[..4] != b"\x7fELF" || h[4] != 2 || h[5] != 1 {
+        return None;
+    }
+    let shoff = u64::from_le_bytes(h[0x28..0x30].try_into().ok()?);
+    let (size, count) = (u16::from_le_bytes([h[0x3a], h[0x3b]]), u16::from_le_bytes([h[0x3c], h[0x3d]]));
+    (shoff != 0 && count != 0).then(|| shoff + u64::from(size) * u64::from(count))
+}
+
+/// This executable's payload, when `v2 build` gave it one.
+#[derive(Debug)]
+pub struct Found {
+    file: std::fs::File,
+    /// Offset, length and sum; `None` when the file is a program cut short or changed.
+    at: Option<(u64, u64, u64)>,
+}
+
+impl PartialEq for Found {
+    fn eq(&self, other: &Found) -> bool {
+        self.at == other.at
+    }
+}
+
+pub fn find() -> Option<Found> {
+    let file = std::fs::File::open("/proc/self/exe").ok()?;
+    let at = locate(&file)?;
+    Some(Found { file, at })
+}
+
+/// The program's folder: `script_dir()`, and where its `v2.toml` is looked for.
+pub fn folder() -> PathBuf {
+    let exe = std::env::current_exe().unwrap_or_default();
+    match exe.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// A source file's entry: its path from the entry file's folder, its shown name, its text.
+pub fn source_entry(rel: &str, display: &str, text: &str) -> Vec<u8> {
+    [rel.as_bytes(), b"\0", display.as_bytes(), b"\0", text.as_bytes()].concat()
+}
+
+// -- the API (`v2rt/v2host.h` has the same two structs) --------------------------------------------
+
+/// A value as bytes, allocated with libc's `malloc` by its sender and freed by its receiver.
+#[repr(C)]
+pub struct V2Buf {
+    p: *mut u8,
+    n: usize,
+}
+
+/// Where in the V2 code an operation is: the error's place when it fails.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct V2At {
+    file: u32,
+    line: u32,
+    col: u32,
+}
+
+/// What the compiled code calls. Each returns 0 with the value in `*out`, 1 with the error in
+/// `*out`, or 2 when `exit()` ran in a V2 function called meanwhile (its code in `*out`).
+#[repr(C)]
+pub struct V2Host {
+    block_begin: unsafe extern "C" fn(u32, u32, *mut V2Buf) -> c_int,
+    block: unsafe extern "C" fn(u32, u32, *const u8, usize, c_int, *mut V2Buf) -> c_int,
+    call: unsafe extern "C" fn(u64, *const c_char, usize, *const u8, usize, V2At, *mut V2Buf) -> c_int,
+    get: unsafe extern "C" fn(u64, c_int, *const u8, usize, V2At, *mut V2Buf) -> c_int,
+    set: unsafe extern "C" fn(u64, c_int, *const u8, usize, V2At, *mut V2Buf) -> c_int,
+    len: unsafe extern "C" fn(u64, V2At, *mut V2Buf) -> c_int,
+    str: unsafe extern "C" fn(u64, V2At, *mut V2Buf) -> c_int,
+    to_data: unsafe extern "C" fn(u64, V2At, *mut V2Buf) -> c_int,
+    iter: unsafe extern "C" fn(u64, c_int, V2At, *mut V2Buf) -> c_int,
+    next: unsafe extern "C" fn(u64, V2At, *mut V2Buf) -> c_int,
+    eq: unsafe extern "C" fn(u64, u64) -> c_int,
+    release: unsafe extern "C" fn(u64),
+    /// End the process at once, as when the output's reader went away (6.5).
+    stop: unsafe extern "C" fn(c_int),
+    /// The last byte written to stdout or stderr, and to stderr alone: one state for 2.4's line
+    /// break, whichever side wrote.
+    last_byte: *mut u8,
+    last_err_byte: *mut u8,
+}
+
+/// What this runtime calls, filled in by the compiled code's entry function.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct V2Prog {
+    /// Call a V2 function with `[positional, [[name, value], …]]`: 0, 1 or 2 as above.
+    call: Option<unsafe extern "C" fn(u64, *const u8, usize, *mut V2Buf) -> c_int>,
+    /// This runtime no longer holds the function.
+    release: Option<unsafe extern "C" fn(u64)>,
+    /// The V2 calls in progress, and call `i` of them from the innermost: its function's name
+    /// (null for a file's top level) and where it was called from.
+    depth: Option<unsafe extern "C" fn() -> c_int>,
+    frame: Option<unsafe extern "C" fn(c_int, *mut *const c_char, *mut usize, *mut *const c_char, *mut usize, *mut c_int)>,
+    /// What a name is where the block being run is: a `Held` number, 0 for none.
+    name: Option<unsafe extern "C" fn(*const c_char, usize) -> c_int>,
+}
+
+/// `v2_carried(host, prog, argc, argv, stack, early)`: the program run on this thread, whose
+/// stack is `stack` bytes; its exit code, and in `*early` whether `exit()` or an uncaught error
+/// ended it.
+type Entry = unsafe extern "C" fn(*const V2Host, *mut V2Prog, c_int, *const *const c_char, usize, *mut c_int) -> c_int;
+
+// -- this runtime's side of the ids ----------------------------------------------------------------
+
+/// A function of the compiled program that a block was given (11.8): called through `V2Prog`.
+/// `id` is the compiled code's own reference, given back when this goes.
+pub struct CarriedFn {
+    id: u64,
+    pub name: Rc<str>,
+    pub builtin: bool,
+    /// Each parameter's name and whether it has a default.
+    pub params: Vec<(Rc<str>, bool)>,
+    pub rest: Option<Rc<str>>,
+}
+
+impl Drop for CarriedFn {
+    fn drop(&mut self) {
+        let release = STATE.try_with(|s| {
+            let mut s = s.try_borrow_mut().ok()?;
+            if s.fns.get(&self.id).is_some_and(|w| w.strong_count() == 0) {
+                s.fns.remove(&self.id);
+            }
+            s.prog.release
+        });
+        if let Ok(Some(release)) = release {
+            // SAFETY: the compiled code's own function, given the reference it counted for us.
+            unsafe { release(self.id) };
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    /// The values the compiled code holds by id (`id - 1` is the index): handles, functions of
+    /// blocks, and the errors that crossed.
+    kept: Vec<Option<Value>>,
+    free: Vec<usize>,
+    /// The V2 functions this runtime holds, by the compiled code's id: one `Func` each while it
+    /// lives, so a function passed twice is one function to a worker (11.8).
+    fns: HashMap<u64, Weak<Callable>>,
+    prog: V2Prog,
+    blocks: HashMap<(u32, u32), Rc<EngineBlock>>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+    /// The interpreter the compiled code's calls reach: `run`'s, or inside a call of a V2
+    /// function the borrow that call was made with (as `build::ACTIVE`, 15.9).
+    static HOST: Cell<*mut Interp> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+fn keep(v: Value) -> u64 {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        match s.free.pop() {
+            Some(i) => {
+                s.kept[i] = Some(v);
+                i as u64 + 1
+            }
+            None => {
+                s.kept.push(Some(v));
+                s.kept.len() as u64
+            }
+        }
+    })
+}
+
+fn kept(id: u64) -> Value {
+    STATE.with(|s| s.borrow().kept.get((id as usize).wrapping_sub(1)).cloned().flatten()).expect("a value the compiled code holds")
+}
+
+// -- values as bytes ---------------------------------------------------------------------------------
+
+const X_NULL: u8 = 0;
+const X_FALSE: u8 = 1;
+const X_TRUE: u8 = 2;
+const X_INT: u8 = 3;
+const X_FLOAT: u8 = 4;
+const X_STR: u8 = 5;
+const X_BYTES: u8 = 6;
+const X_LIST: u8 = 7;
+const X_DICT: u8 = 8;
+const X_ERROR: u8 = 9;
+/// A V2 function: it stays in the compiled code.
+const X_FN: u8 = 10;
+/// A handle, a function of a block, or an error that came from here: it stays in this runtime.
+const X_HOST: u8 = 11;
+/// A list or dict that is open above this place: a value that holds itself.
+const X_REF: u8 = 12;
+/// The runtime's own error coming back with the place and frames a throw in the compiled code
+/// gave it (it had none): its id, the place, the frames.
+const X_PLACED: u8 = 13;
+
+const HOST_FUNC: u8 = 1;
+const HOST_CALLABLE: u8 = 2;
+
+struct Enc<'a> {
+    b: Vec<u8>,
+    open: Vec<usize>,
+    sm: &'a SourceMap,
+}
+
+impl Enc<'_> {
+    fn u32(&mut self, n: u32) {
+        self.b.extend_from_slice(&n.to_le_bytes());
+    }
+
+    fn u64(&mut self, n: u64) {
+        self.b.extend_from_slice(&n.to_le_bytes());
+    }
+
+    fn str(&mut self, s: &str) {
+        self.u64(s.len() as u64);
+        self.b.extend_from_slice(s.as_bytes());
+    }
+
+    fn opt(&mut self, s: Option<&str>) {
+        self.b.push(s.is_some() as u8);
+        if let Some(s) = s {
+            self.str(s);
+        }
+    }
+
+    fn value(&mut self, v: &Value) {
+        match v {
+            Value::Null => self.b.push(X_NULL),
+            Value::Bool(b) => self.b.push(if *b { X_TRUE } else { X_FALSE }),
+            Value::Int(n) => {
+                self.b.push(X_INT);
+                self.u64(*n as u64);
+            }
+            Value::Float(x) => {
+                self.b.push(X_FLOAT);
+                self.u64(x.to_bits());
+            }
+            Value::Str(s) => {
+                self.b.push(X_STR);
+                self.str(s);
+            }
+            Value::Bytes(b) => {
+                self.b.push(X_BYTES);
+                self.u64(b.len() as u64);
+                self.b.extend_from_slice(b);
+            }
+            Value::List(l) => {
+                if self.open.contains(&l.addr()) {
+                    self.b.push(X_REF);
+                    return self.u64(l.addr() as u64);
+                }
+                let items = l.borrow().clone();
+                self.b.push(X_LIST);
+                self.u64(l.addr() as u64);
+                self.u64(items.len() as u64);
+                self.open.push(l.addr());
+                for item in &items {
+                    self.value(item);
+                }
+                self.open.pop();
+            }
+            Value::Dict(d) => {
+                if self.open.contains(&d.addr()) {
+                    self.b.push(X_REF);
+                    return self.u64(d.addr() as u64);
+                }
+                let entries: Vec<(Rc<str>, Value)> = d.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                self.b.push(X_DICT);
+                self.u64(d.addr() as u64);
+                self.u64(entries.len() as u64);
+                self.open.push(d.addr());
+                for (k, item) in &entries {
+                    self.str(k);
+                    self.value(item);
+                }
+                self.open.pop();
+            }
+            Value::Func(f) => match &**f {
+                Callable::Carried(c) => {
+                    self.b.push(X_FN);
+                    self.u64(c.id);
+                    self.b.push(c.builtin as u8);
+                    self.str(&c.name);
+                    self.u32(c.params.len() as u32);
+                    for (name, has_default) in &c.params {
+                        self.str(name);
+                        self.b.push(*has_default as u8);
+                    }
+                    self.opt(c.rest.as_deref());
+                }
+                _ => self.host(v, HOST_FUNC | HOST_CALLABLE, "", "", None),
+            },
+            Value::Handle(h) => self.host(v, if h.callable { HOST_CALLABLE } else { 0 }, &h.tag, &h.type_name, h.plain_way()),
+            Value::Error(e) => self.error(e),
+        }
+    }
+
+    /// A value that stays here, under a new id, with what the compiled code's messages say of
+    /// a handle (11.6): its language, its type there, and for one `to_data` can't convert the
+    /// block that can (11.5).
+    fn host(&mut self, v: &Value, flags: u8, tag: &str, type_name: &str, plain: Option<String>) {
+        self.b.push(X_HOST);
+        self.u64(keep(v.clone()));
+        self.b.push(flags);
+        self.str(tag);
+        self.str(type_name);
+        self.opt(plain.as_deref());
+    }
+
+    /// Every field the run's error has, with what its place shows when it is uncaught (2.4),
+    /// and the id under which this runtime keeps it, so it comes back as itself.
+    fn error(&mut self, e: &Rc<ErrorValue>) {
+        self.b.push(X_ERROR);
+        self.str(&e.kind);
+        self.str(&e.message);
+        self.value(&e.data);
+        self.value(&e.cause);
+        self.opt(e.hint.get().map(|h| &**h));
+        self.opt(e.detail.get().map(|d| &**d));
+        self.opt(e.lang.as_deref());
+        self.opt(e.foreign_type.as_deref());
+        match e.span.get() {
+            Some(span) => {
+                let (text, pad) = crate::runtime::error::excerpt_parts(self.sm, *span);
+                self.b.push(1);
+                self.u32(span.file.0);
+                self.u32(span.line);
+                self.u32(span.col);
+                self.str(&self.sm.file(span.file).display.clone());
+                self.str(&text);
+                self.u32(pad as u32);
+            }
+            None => self.b.push(0),
+        }
+        match e.trace.get() {
+            Some(trace) => {
+                self.b.push(1);
+                self.u32(trace.len() as u32);
+                for frame in trace.iter() {
+                    self.str(frame);
+                }
+            }
+            None => self.b.push(0),
+        }
+        self.u64(keep(Value::Error(e.clone())));
+    }
+}
+
+fn encode(sm: &SourceMap, v: &Value) -> Vec<u8> {
+    let mut enc = Enc { b: Vec::new(), open: Vec::new(), sm };
+    enc.value(v);
+    enc.b
+}
+
+/// Reads what the compiled code (or `Enc`) wrote: this program's own bytes, so anything else is
+/// a bug, and a panic (exit 101).
+struct Dec<'a> {
+    b: &'a [u8],
+    open: HashMap<u64, Value>,
+    sm: &'a SourceMap,
+}
+
+impl Dec<'_> {
+    fn bytes(&mut self, n: usize) -> &[u8] {
+        let (head, rest) = self.b.split_at(n);
+        self.b = rest;
+        head
+    }
+
+    fn byte(&mut self) -> u8 {
+        self.bytes(1)[0]
+    }
+
+    fn u32(&mut self) -> u32 {
+        u32::from_le_bytes(self.bytes(4).try_into().expect("4 bytes"))
+    }
+
+    fn u64(&mut self) -> u64 {
+        u64::from_le_bytes(self.bytes(8).try_into().expect("8 bytes"))
+    }
+
+    fn str(&mut self) -> Rc<str> {
+        let n = self.u64() as usize;
+        String::from_utf8_lossy(self.bytes(n)).into()
+    }
+
+    fn opt(&mut self) -> Option<Rc<str>> {
+        (self.byte() != 0).then(|| self.str())
+    }
+
+    fn value(&mut self) -> Value {
+        match self.byte() {
+            X_NULL => Value::Null,
+            X_FALSE => Value::Bool(false),
+            X_TRUE => Value::Bool(true),
+            X_INT => Value::Int(self.u64() as i64),
+            X_FLOAT => Value::Float(f64::from_bits(self.u64())),
+            X_STR => Value::Str(self.str().into()),
+            X_BYTES => {
+                let n = self.u64() as usize;
+                Value::Bytes(self.bytes(n).into())
+            }
+            X_LIST => {
+                let (id, n) = (self.u64(), self.u64() as usize);
+                let list = Value::list(Vec::with_capacity(n.min(1 << 16)));
+                self.open.insert(id, list.clone());
+                for _ in 0..n {
+                    let item = self.value();
+                    if let Value::List(l) = &list {
+                        l.borrow_mut().push(item);
+                    }
+                }
+                self.open.remove(&id);
+                list
+            }
+            X_DICT => {
+                let (id, n) = (self.u64(), self.u64() as usize);
+                let dict = Value::dict(DictMap::with_capacity(n.min(1 << 16)));
+                self.open.insert(id, dict.clone());
+                for _ in 0..n {
+                    let key = self.str();
+                    let item = self.value();
+                    if let Value::Dict(d) = &dict {
+                        d.borrow_mut().insert(key, item);
+                    }
+                }
+                self.open.remove(&id);
+                dict
+            }
+            X_REF => {
+                let id = self.u64();
+                self.open.get(&id).cloned().expect("a list or dict open above")
+            }
+            X_ERROR => Value::Error(self.error()),
+            X_PLACED => {
+                let id = self.u64();
+                let at = V2At { file: self.u32(), line: self.u32(), col: self.u32() };
+                let trace: Vec<Rc<str>> = (0..self.u32()).map(|_| self.str()).collect();
+                let v = kept(id);
+                // As a throw in a run places an error once: what it has already stays.
+                if let Value::Error(e) = &v {
+                    let _ = e.span.set(span_at(self.sm, at));
+                    let _ = e.trace.set(trace.into());
+                }
+                v
+            }
+            X_FN => self.function(),
+            X_HOST => {
+                let id = self.u64();
+                self.byte();
+                self.str();
+                self.str();
+                self.opt();
+                kept(id)
+            }
+            other => panic!("a value of an unknown kind ({other}) crossed"),
+        }
+    }
+
+    /// A V2 function, with the reference the compiled code counted for this node: a function
+    /// this runtime holds already is that one again, and the reference goes back.
+    fn function(&mut self) -> Value {
+        let id = self.u64();
+        let builtin = self.byte() != 0;
+        let name = self.str();
+        let params = (0..self.u32()).map(|_| (self.str(), self.byte() != 0)).collect();
+        let rest = self.opt();
+        let known = STATE.with(|s| s.borrow().fns.get(&id).and_then(Func::upgrade));
+        if let Some(f) = known {
+            let release = STATE.with(|s| s.borrow().prog.release);
+            if let Some(release) = release {
+                // SAFETY: as `CarriedFn::drop`; the function this runtime holds keeps it alive.
+                unsafe { release(id) };
+            }
+            return Value::Func(f);
+        }
+        let f = Func::new(Callable::Carried(CarriedFn { id, name, builtin, params, rest }));
+        STATE.with(|s| s.borrow_mut().fns.insert(id, f.downgrade()));
+        Value::Func(f)
+    }
+
+    fn error(&mut self) -> Rc<ErrorValue> {
+        let (kind, message) = (self.str(), self.str());
+        let mut e = ErrorValue::with_data(kind, message, Value::Null);
+        e.data = self.value();
+        e.cause = self.value();
+        if let Some(hint) = self.opt() {
+            let _ = e.hint.set(hint);
+        }
+        if let Some(detail) = self.opt() {
+            let _ = e.detail.set(detail);
+        }
+        e.lang = self.opt();
+        e.foreign_type = self.opt();
+        if self.byte() != 0 {
+            let (file, line, col) = (FileId(self.u32()), self.u32(), self.u32());
+            self.str();
+            self.str();
+            self.u32();
+            let _ = e.span.set(span_at(self.sm, V2At { file: file.0, line, col }));
+        }
+        if self.byte() != 0 {
+            let trace: Vec<Rc<str>> = (0..self.u32()).map(|_| self.str()).collect();
+            let _ = e.trace.set(trace.into());
+        }
+        // An error that came from here crosses back as X_HOST, so this one is the program's own.
+        self.u64();
+        Rc::new(e)
+    }
+}
+
+fn decode(sm: &SourceMap, b: &[u8]) -> Value {
+    Dec { b, open: HashMap::new(), sm }.value()
+}
+
+/// A place the compiled code names, as the span a run's error would have there.
+fn span_at(sm: &SourceMap, at: V2At) -> Span {
+    let file = FileId(at.file);
+    sm.span_at(file, at.line, at.col).unwrap_or(Span { file, lo: 0, hi: 0, line: at.line, col: at.col })
+}
+
+// -- what the compiled code calls --------------------------------------------------------------------
+
+/// `v` into a buffer the compiled code frees.
+fn give(out: *mut V2Buf, bytes: &[u8]) {
+    // SAFETY: `out` is the caller's; malloc'd memory of the size copied into.
+    unsafe {
+        let p = libc::malloc(bytes.len().max(1)) as *mut u8;
+        assert!(!p.is_null(), "out of memory");
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+        *out = V2Buf { p, n: bytes.len() };
+    }
+}
+
+/// A buffer the compiled code gave, read and freed.
+fn take(sm: &SourceMap, buf: V2Buf) -> Value {
+    // SAFETY: the compiled code's malloc'd buffer of `n` bytes, ours to free.
+    unsafe {
+        let v = decode(sm, std::slice::from_raw_parts(buf.p, buf.n));
+        libc::free(buf.p as *mut c_void);
+        v
+    }
+}
+
+/// One call from the compiled code: `f` on the interpreter, its outcome into `*out`. A panic
+/// can't unwind into C: it ends the program as a panic does anywhere (6.5).
+fn serve(out: *mut V2Buf, f: impl FnOnce(&mut Interp) -> Exec<Value>) -> c_int {
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: set by `run`, or by `call` from the borrow it was called with; the compiled
+        // code runs on this thread only, inside a call this runtime made of it, which holds no
+        // other borrow across it.
+        let it: &mut Interp = unsafe { &mut *HOST.get() };
+        match f(it) {
+            Ok(v) => {
+                give(out, &encode(&it.sm, &v));
+                0
+            }
+            Err(Flow::Error(e)) => {
+                give(out, &encode(&it.sm, &Value::Error(e)));
+                1
+            }
+            Err(Flow::Exit(code)) => {
+                give(out, &encode(&it.sm, &Value::Int(code.into())));
+                2
+            }
+            Err(Flow::Return(_) | Flow::Break | Flow::Continue) => unreachable!("only a V2 body returns, breaks or continues"),
+        }
+    }));
+    done.unwrap_or_else(|_| crate::engines::process::exit_now(101))
+}
+
+/// The bytes of a call's argument.
+unsafe fn bytes<'a>(p: *const u8, n: usize) -> &'a [u8] {
+    if n == 0 {
+        return &[];
+    }
+    // SAFETY: the caller's buffer, alive for the call.
+    unsafe { std::slice::from_raw_parts(p, n) }
+}
+
+fn block_of(file: u32, offset: u32) -> Rc<EngineBlock> {
+    STATE.with(|s| s.borrow().blocks.get(&(file, offset)).cloned()).expect("a block of the program's sources")
+}
+
+/// What reaching a block does before its args are evaluated (12.1).
+unsafe extern "C" fn host_block_begin(file: u32, offset: u32, out: *mut V2Buf) -> c_int {
+    serve(out, |it| it.block_begin(&block_of(file, offset)).map(|()| Value::Null))
+}
+
+/// A block is reached (12.1), its args evaluated.
+unsafe extern "C" fn host_block(file: u32, offset: u32, args: *const u8, n: usize, want_value: c_int, out: *mut V2Buf) -> c_int {
+    serve(out, |it| {
+        let b = block_of(file, offset);
+        let Value::List(args) = decode(&it.sm, unsafe { bytes(args, n) }) else { unreachable!("a block's args are a list") };
+        it.block_args = Some(args.borrow().clone());
+        let frame = it.files[&b.unit_id.file].frame.clone();
+        let r = it.exec_block(&b, &frame, want_value != 0);
+        it.block_args = None;
+        r
+    })
+}
+
+/// `[positional, [[name, value], …]]` as a call's arguments.
+fn call_args(v: Value) -> (Vec<Value>, Vec<(Rc<str>, Value)>) {
+    let Value::List(both) = v else { unreachable!("a call's arguments are two lists") };
+    let both = both.borrow();
+    let (Value::List(pos), Value::List(named)) = (&both[0], &both[1]) else { unreachable!("a call's arguments are two lists") };
+    let named = named
+        .borrow()
+        .iter()
+        .map(|pair| match pair {
+            Value::List(p) => match &p.borrow()[..] {
+                [Value::Str(k), v] => (Rc::from(&**k), v.clone()),
+                _ => unreachable!("a named argument is a name and a value"),
+            },
+            _ => unreachable!("a named argument is a name and a value"),
+        })
+        .collect();
+    let pos = pos.borrow().clone();
+    (pos, named)
+}
+
+/// `f(args)`, or with `method` `h.method(args)` in one round trip (5.7, 11.3).
+unsafe extern "C" fn host_call(id: u64, method: *const c_char, method_len: usize, args: *const u8, n: usize, at: V2At, out: *mut V2Buf) -> c_int {
+    serve(out, |it| {
+        let at = span_at(&it.sm, at);
+        let (pos, named) = call_args(decode(&it.sm, unsafe { bytes(args, n) }));
+        let r = match (kept(id), method.is_null()) {
+            (Value::Handle(h), false) => {
+                let name = String::from_utf8_lossy(unsafe { bytes(method as *const u8, method_len) }).into_owned();
+                it.handle_call(&h, Some(&name), pos, named, at)
+            }
+            (f, _) => it.call_value(&f, pos, named, at),
+        };
+        r.map_err(|f| it.raise(f, at))
+    })
+}
+
+/// `h.name` (`attr`), or `h[key]` (11.3).
+unsafe extern "C" fn host_get(id: u64, attr: c_int, key: *const u8, n: usize, at: V2At, out: *mut V2Buf) -> c_int {
+    serve(out, |it| {
+        let at = span_at(&it.sm, at);
+        let key = decode(&it.sm, unsafe { bytes(key, n) });
+        let Value::Handle(h) = kept(id) else { unreachable!("only a handle has members and items") };
+        let r = match (&key, attr != 0) {
+            (Value::Str(name), true) => it.handle_getattr(&h, name, at),
+            _ => it.handle_getitem(&h, &key, at),
+        };
+        r.map_err(|f| it.raise(f, at))
+    })
+}
+
+/// `h.name = v` (`attr`), or `h[key] = v`: `[key, v]` (11.3).
+unsafe extern "C" fn host_set(id: u64, attr: c_int, pair: *const u8, n: usize, at: V2At, out: *mut V2Buf) -> c_int {
+    serve(out, |it| {
+        let at = span_at(&it.sm, at);
+        let Value::List(pair) = decode(&it.sm, unsafe { bytes(pair, n) }) else { unreachable!("a key and a value") };
+        let (key, v) = (pair.borrow()[0].clone(), pair.borrow()[1].clone());
+        let Value::Handle(h) = kept(id) else { unreachable!("only a handle has members and items") };
+        let r = match (&key, attr != 0) {
+            (Value::Str(name), true) => it.handle_setattr(&h, name, &v, at),
+            _ => it.handle_setitem(&h, &key, &v, at),
+        };
+        r.map(|()| Value::Null).map_err(|f| it.raise(f, at))
+    })
+}
+
+/// One of a handle's own operations at `at`, its error placed there.
+fn handle_op(id: u64, at: V2At, out: *mut V2Buf, op: impl FnOnce(&mut Interp, &Value, Span) -> Exec<Value>) -> c_int {
+    serve(out, |it| {
+        let at = span_at(&it.sm, at);
+        op(it, &kept(id), at).map_err(|f| it.raise(f, at))
+    })
+}
+
+/// `len(h)` (11.3).
+unsafe extern "C" fn host_len(id: u64, at: V2At, out: *mut V2Buf) -> c_int {
+    handle_op(id, at, out, |it, v, at| match v {
+        Value::Handle(h) => it.handle_len(h, at).map(Value::Int),
+        other => crate::runtime::error::type_error(format!("len() needs a str, bytes, list or dict, got {}", other.type_name())),
+    })
+}
+
+/// `str(v)`: a handle's text is its language's (11.3), a function's the run's.
+unsafe extern "C" fn host_str(id: u64, at: V2At, out: *mut V2Buf) -> c_int {
+    handle_op(id, at, out, |it, v, at| it.str_of(v, at).map(|s| Value::str(&s)))
+}
+
+/// `to_data(h)` (11.5); anything else is itself.
+unsafe extern "C" fn host_to_data(id: u64, at: V2At, out: *mut V2Buf) -> c_int {
+    handle_op(id, at, out, |it, v, at| match v {
+        Value::Handle(h) => it.handle_value(h, at),
+        other => Ok(other.clone()),
+    })
+}
+
+/// `for … in h` starts (11.4): `[iterator, whether h is a mapping]`.
+unsafe extern "C" fn host_iter(id: u64, pairs: c_int, at: V2At, out: *mut V2Buf) -> c_int {
+    handle_op(id, at, out, |it, v, at| {
+        let Value::Handle(h) = v else { unreachable!("only a handle is iterated here") };
+        let (iterator, mapping) = it.handle_iter(h, pairs != 0, at)?;
+        Ok(Value::list(vec![Value::Handle(iterator), Value::Bool(mapping)]))
+    })
+}
+
+/// An iterator's next items (11.4): `[items, whether it is done]`.
+unsafe extern "C" fn host_next(id: u64, at: V2At, out: *mut V2Buf) -> c_int {
+    handle_op(id, at, out, |it, v, at| {
+        let Value::Handle(h) = v else { unreachable!("only a handle is iterated here") };
+        let (items, done) = it.handle_next(h, at)?;
+        Ok(Value::list(vec![Value::list(items), Value::Bool(done)]))
+    })
+}
+
+/// `a == b` of two values that stay here (5.2).
+unsafe extern "C" fn host_eq(a: u64, b: u64) -> c_int {
+    let done = std::panic::catch_unwind(|| matches!(crate::runtime::ops::eq(&kept(a), &kept(b)), Ok(true)) as c_int);
+    done.unwrap_or_else(|_| crate::engines::process::exit_now(101))
+}
+
+/// The compiled code let go of a value this runtime kept for it.
+unsafe extern "C" fn host_release(id: u64) {
+    let v = STATE.try_with(|s| {
+        let mut s = s.try_borrow_mut().ok()?;
+        let i = (id as usize).wrapping_sub(1);
+        let v = s.kept.get_mut(i)?.take();
+        s.free.push(i);
+        v
+    });
+    // Dropped outside the borrow: a handle only queues its release (11.2), a function gives
+    // its reference back to the compiled code.
+    drop(v);
+}
+
+/// The compiled code found its output's reader gone (6.5): the languages stop at once, no
+/// `bye`, and the run folder goes.
+unsafe extern "C" fn host_stop(code: c_int) {
+    crate::engines::process::exit_now(code)
+}
+
+// -- what this runtime calls ---------------------------------------------------------------------------
+
+fn prog() -> V2Prog {
+    STATE.with(|s| s.borrow().prog)
+}
+
+/// Call a function of the compiled program (5.7): what `call_value` does for a `Carried`.
+pub fn call(it: &mut Interp, f: &CarriedFn, pos: Vec<Value>, named: Vec<(Rc<str>, Value)>) -> Exec<Value> {
+    let named: Vec<Value> = named.into_iter().map(|(k, v)| Value::list(vec![Value::Str(k.into()), v])).collect();
+    let args = encode(&it.sm, &Value::list(vec![Value::list(pos), Value::list(named)]));
+    let call = prog().call.expect("a carried program");
+    let mut out = V2Buf { p: std::ptr::null_mut(), n: 0 };
+    let outer = HOST.replace(it as *mut Interp);
+    // SAFETY: the compiled code's function, with a buffer that lives across the call; it reads
+    // `it` only through HOST, which is this borrow until the call returns.
+    let status = unsafe { call(f.id, args.as_ptr(), args.len(), &mut out) };
+    HOST.set(outer);
+    let v = take(&it.sm, out);
+    match (status, v) {
+        (0, v) => Ok(v),
+        (1, Value::Error(e)) => Err(Flow::Error(e)),
+        (2, Value::Int(code)) => Err(Flow::Exit(code as i32)),
+        _ => unreachable!("a call's status and what came with it"),
+    }
+}
+
+/// The V2 calls in progress (5.8), which only the compiled code knows.
+pub fn depth() -> usize {
+    // SAFETY: the compiled code's function; it reads its own state.
+    prog().depth.map_or(0, |d| unsafe { d() } as usize)
+}
+
+/// What `Interp::trace_at` gives in a run (5.9, 2.5): the frames of the V2 calls in progress,
+/// innermost first, from `span`.
+pub fn trace_at(sm: &SourceMap, span: Span) -> Rc<[Rc<str>]> {
+    let p = prog();
+    let n = depth();
+    let mut out: Vec<Rc<str>> = Vec::with_capacity(n + 1);
+    let mut loc = (sm.file(span.file).display.to_string(), span.line as i64);
+    for i in 0..n {
+        let (mut name, mut name_len, mut file, mut file_len, mut line) = (std::ptr::null(), 0usize, std::ptr::null(), 0usize, 0 as c_int);
+        // SAFETY: the compiled code fills the five from its call records and tables, which live
+        // for the run.
+        let text = |p: *const c_char, n: usize| String::from_utf8_lossy(unsafe { bytes(p as *const u8, n) }).into_owned();
+        unsafe { p.frame.expect("a carried program")(i as c_int, &mut name, &mut name_len, &mut file, &mut file_len, &mut line) };
+        out.push(match name.is_null() {
+            false => format!("{} ({}:{})", text(name, name_len), loc.0, loc.1).into(),
+            true => format!("{}:{}", loc.0, loc.1).into(),
+        });
+        loc = (text(file, file_len), line.into());
+    }
+    out.push(format!("{}:{}", loc.0, loc.1).into());
+    out.into()
+}
+
+/// What `name` is where the block being run is, as the compiled code's scopes have it (DOCS
+/// 4.4's hint for a block that names a V2 variable).
+pub fn held(name: &str) -> Option<crate::engines::units::Held> {
+    use crate::engines::units::Held;
+    // SAFETY: the compiled code's function, with a name that lives across the call.
+    match unsafe { prog().name?(name.as_ptr() as *const c_char, name.len()) } {
+        1 => Some(Held::Builtin),
+        2 => Some(Held::Func),
+        3 => Some(Held::Imported),
+        4 => Some(Held::Variable),
+        _ => None,
+    }
+}
+
+// -- the run -----------------------------------------------------------------------------------------
+
+/// The shared object in memory, loaded: from a memfd, else from a file in the run
+/// folder.
+fn load(so: &[u8]) -> Result<*mut c_void, String> {
+    use std::io::Write;
+    use std::os::fd::FromRawFd;
+    // SAFETY: a new descriptor, owned by the `File`; dlopen with a NUL-terminated path.
+    let fd = unsafe { libc::memfd_create(c"v2-program".as_ptr(), libc::MFD_CLOEXEC) };
+    if fd >= 0 {
+        let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+        if f.write_all(so).is_ok() {
+            let path = CString::new(format!("/proc/self/fd/{fd}")).expect("no NUL");
+            let lib = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+            if !lib.is_null() {
+                return Ok(lib);
+            }
+        }
+    }
+    let path = crate::config::rundir::run_dir()?.join("program.so");
+    std::fs::write(&path, so).map_err(|e| format!("cannot write {}: {}", path.display(), crate::syntax::span::os_message(&e)))?;
+    let c = CString::new(path.to_string_lossy().into_owned()).map_err(|_| "the temp folder's name holds a NUL".to_string())?;
+    // SAFETY: as above.
+    let lib = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+    if lib.is_null() {
+        let why = unsafe { libc::dlerror() };
+        let why = if why.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(why) }.to_string_lossy().into_owned() };
+        return Err(format!("cannot load the program's code: {why}"));
+    }
+    Ok(lib)
+}
+
+/// The interpreter of a carried program: its files added in the build's order, so
+/// their ids, the blocks' unit ids and every span are the build's, read by the run's own lexer
+/// and parser. It never runs V2 code: each file's scope is there for its blocks alone.
+fn host(sources: Vec<(PathBuf, Rc<str>, &str)>, entry: &std::path::Path, cfg: Rc<crate::config::Config>) -> (Interp, HashMap<(u32, u32), Rc<EngineBlock>>) {
+    let mut sm = SourceMap::new();
+    for (path, display, text) in sources {
+        sm.add(path, display, text);
+    }
+    let registry = crate::engines::registry::Registry::real(cfg, crate::engines::resolve::CacheMode::ReadWrite);
+    let mut it = Interp::new(sm, HashMap::new(), crate::interp_stack_bytes(), registry);
+    it.carried = true;
+    // The compiled code writes what it holds before each call here, so nothing is held here.
+    it.out.unbuffered();
+    let mut blocks = HashMap::new();
+    for id in 0..it.sm.files().len() as u32 {
+        let file = FileId(id);
+        let Ok(mut program) = crate::syntax::lexer::lex(&it.sm, file).and_then(|toks| crate::syntax::parser::parse_program(&it.sm, toks)) else { continue };
+        if !crate::syntax::check::check(&program).is_empty() {
+            continue;
+        }
+        crate::syntax::resolve::resolve(&mut program);
+        let frame = crate::runtime::env::new_frame(&crate::syntax::resolve::module_layout(&program), None);
+        let scope = crate::engines::imports::FileScope::new(&program, frame, it.sm.file(file).path == entry);
+        for b in &scope.bodies {
+            blocks.insert((id, b.unit_id.offset), b.clone());
+        }
+        it.files.insert(file, scope);
+    }
+    (it, blocks)
+}
+
+/// A program `v2 build` made, run: the exit code (6.5).
+pub fn run(found: Found, cfg: Rc<crate::config::Config>) -> i32 {
+    let damaged = |why: &str| {
+        stderrln!("v2: this program can't start: {why}");
+        1
+    };
+    const CHANGED: &str = "its file was cut short or changed: copy or build it again";
+    let Some((offset, len, sum_then)) = found.at else { return damaged(CHANGED) };
+    let mut payload = vec![0u8; len as usize];
+    if let Err(e) = found.file.read_exact_at(&mut payload, offset) {
+        return damaged(&format!("cannot read it: {}", crate::syntax::span::os_message(&e)));
+    }
+    drop(found);
+    if sum(&payload) != sum_then {
+        return damaged(CHANGED);
+    }
+    let Some(entries) = unpack(&payload) else { return damaged("what v2 build added to it is damaged") };
+    let dir = folder();
+    let mut sources = Vec::new();
+    let (mut so, mut entry) = (None, PathBuf::new());
+    let placed = |rel: &[u8]| crate::syntax::span::absolute_clean(&dir.join(String::from_utf8_lossy(rel).as_ref()));
+    for (name, data) in entries {
+        if name == "prog.so" {
+            so = Some(data);
+        } else if name == "entry" {
+            entry = placed(data);
+        } else if name.starts_with("src/") {
+            let mut parts = data.splitn(3, |&b| b == 0);
+            let (rel, display, text) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+            sources.push((placed(rel), Rc::from(String::from_utf8_lossy(display).as_ref()), std::str::from_utf8(text).unwrap_or_default()));
+        }
+    }
+    let Some(so) = so else { return damaged("what v2 build added to it is damaged") };
+    let (mut it, blocks) = host(sources, &entry, cfg);
+    let lib = match load(so) {
+        Ok(lib) => lib,
+        Err(why) => return damaged(&why),
+    };
+    // SAFETY: the entry function `v2rt/host.c` defines, of the type `v2host.h` gives it.
+    let entry: Entry = unsafe {
+        let sym = libc::dlsym(lib, c"v2_carried".as_ptr());
+        if sym.is_null() {
+            return damaged("its code has no entry");
+        }
+        std::mem::transmute::<*mut c_void, Entry>(sym)
+    };
+    drop(payload);
+    let (last_byte, last_err_byte) = crate::runtime::builtins::last_bytes();
+    let api = V2Host {
+        block_begin: host_block_begin,
+        block: host_block,
+        call: host_call,
+        get: host_get,
+        set: host_set,
+        len: host_len,
+        str: host_str,
+        to_data: host_to_data,
+        iter: host_iter,
+        next: host_next,
+        eq: host_eq,
+        release: host_release,
+        stop: host_stop,
+        last_byte,
+        last_err_byte,
+    };
+    STATE.with(|s| s.borrow_mut().blocks = blocks);
+    // Every argument is the program's, as the system gave them.
+    let args: Vec<CString> = std::env::args_os().map(|a| CString::new(std::os::unix::ffi::OsStringExt::into_vec(a)).unwrap_or_default()).collect();
+    let argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).chain(std::iter::once(std::ptr::null())).collect();
+    HOST.set(&mut it);
+    let prog: *mut V2Prog = STATE.with(|s| &mut s.borrow_mut().prog as *mut V2Prog);
+    // SAFETY: the entry fills `*prog` (a thread-local's field, which stays where it is) before
+    // it calls anything here, runs the program on this thread, and returns its exit code.
+    let mut early: c_int = 0;
+    let code = unsafe { entry(&api, prog, args.len() as c_int, argv.as_ptr(), crate::interp_stack_bytes(), &mut early) };
+    HOST.set(std::ptr::null_mut());
+    // The compiled code ended its own output and printed its uncaught error; the languages end
+    // as at a run's end (8.7).
+    let code = crate::runtime::end_run(&mut it, code, early != 0, None, false);
+    // What the compiled code still held goes now, while this thread's other state is there to
+    // drop it with, and with no call back into code that has ended.
+    drop(STATE.take());
+    code
+}
+
+/// A carried program's interpreter for one file's text, for tests.
+#[cfg(test)]
+pub(crate) fn test_host(text: &str) -> (Interp, HashMap<(u32, u32), Rc<EngineBlock>>) {
+    let cfg = Rc::new(crate::config::Config::default());
+    host(vec![(PathBuf::from("/x/main.v2"), "main.v2".into(), text)], std::path::Path::new("/x/main.v2"), cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_payload_is_found_at_the_end_of_a_file_and_nowhere_else() {
+        let dir = std::env::temp_dir().join(format!("v2-carried-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("program");
+        let entries = vec![("prog.so".to_string(), vec![1u8, 2, 3]), ("src/0".to_string(), source_entry("app.v2", "sub/app.v2", "print(1)\n")), ("empty".to_string(), Vec::new())];
+        let payload = pack(&entries);
+        let runtime = b"the runtime's own bytes".to_vec();
+        let mut whole = runtime.clone();
+        whole.extend_from_slice(&payload);
+        whole.extend_from_slice(&trailer(runtime.len() as u64, &payload));
+        std::fs::write(&path, &whole).unwrap();
+        let (offset, len, sum_then) = locate(&std::fs::File::open(&path).unwrap()).flatten().expect("a trailer");
+        assert_eq!((offset, len, sum_then), (runtime.len() as u64, payload.len() as u64, sum(&payload)));
+        assert_ne!(sum(&payload), sum(&payload[1..]));
+        let read = &whole[offset as usize..(offset + len) as usize];
+        let got = unpack(read).expect("entries");
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0], ("prog.so", &[1u8, 2, 3][..]));
+        assert_eq!(got[1].1, b"app.v2\0sub/app.v2\0print(1)\n");
+        assert_eq!(got[2], ("empty", &[][..]));
+        // No trailer: a plain `v2`, a file shorter than one, and the magic alone.
+        for plain in [&runtime[..], &b"short"[..], &[&runtime[..], &MAGIC[..]].concat()[..]] {
+            std::fs::write(&path, plain).unwrap();
+            assert!(locate(&std::fs::File::open(&path).unwrap()).is_none());
+        }
+        // A trailer that doesn't account for the file's size is not one: a byte more before it.
+        let mut longer = b"x".to_vec();
+        longer.extend_from_slice(&whole);
+        std::fs::write(&path, &longer).unwrap();
+        assert!(locate(&std::fs::File::open(&path).unwrap()).is_none());
+        // A file with bytes after its ELF image and no trailer for them is a program cut short
+        // or changed, not a plain `v2`: the image alone is plain, one byte less of the whole
+        // file isn't, nor is the whole file with a byte of its trailer changed.
+        let mut image = vec![0u8; 64 + 2 * 64];
+        image[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        image[0x28..0x30].copy_from_slice(&64u64.to_le_bytes());
+        image[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes());
+        image[0x3c..0x3e].copy_from_slice(&2u16.to_le_bytes());
+        let mut program = image.clone();
+        program.extend_from_slice(&payload);
+        program.extend_from_slice(&trailer(image.len() as u64, &payload));
+        let at = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            locate(&std::fs::File::open(&path).unwrap())
+        };
+        assert_eq!(at(&image), None);
+        assert_eq!(at(&program), Some(Some((image.len() as u64, payload.len() as u64, sum(&payload)))));
+        assert_eq!(at(&program[..program.len() - 1]), Some(None));
+        assert_eq!(at(&program[..image.len() + 1]), Some(None));
+        let mut changed = program.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        assert_eq!(at(&changed), Some(None));
+        // A payload cut short has no entries.
+        assert!(unpack(&payload[..payload.len() - 1]).is_none());
+        assert!(unpack(&payload[..5]).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn round(sm: &SourceMap, v: &Value) -> Value {
+        decode(sm, &encode(sm, v))
+    }
+
+    fn text(v: &Value) -> String {
+        let (mut it, _) = test_host("");
+        it.str_of(v, Span { file: FileId(0), lo: 0, hi: 0, line: 1, col: 1 }).unwrap_or_else(|_| "?".into())
+    }
+
+    #[test]
+    fn values_cross_as_they_are() {
+        let sm = SourceMap::new();
+        let mut d = DictMap::new();
+        d.insert("b".into(), Value::Bytes(Rc::from(&b"\0\xff"[..])));
+        d.insert("a".into(), Value::list(vec![Value::Null, Value::Bool(true), Value::Bool(false)]));
+        let v = Value::list(vec![Value::Int(i64::MIN), Value::Int(-1), Value::Float(-0.0), Value::Float(f64::INFINITY), Value::str("zażółć\0x"), Value::str(""), Value::dict(d)]);
+        assert_eq!(text(&round(&sm, &v)), text(&v));
+        assert_eq!(text(&v), "[-9223372036854775808, -1, -0.0, inf, \"zażółć\\u{0}x\", \"\", {\"b\": b\"\\x00\\xff\", \"a\": [null, true, false]}]");
+        let Value::Float(nan) = round(&sm, &Value::Float(f64::NAN)) else { panic!("a float") };
+        assert!(nan.is_nan());
+    }
+
+    #[test]
+    fn a_value_that_holds_itself_crosses_as_one_that_holds_itself() {
+        let sm = SourceMap::new();
+        let list = Value::list(vec![Value::Int(1)]);
+        let mut d = DictMap::new();
+        d.insert("up".into(), list.clone());
+        let Value::List(l) = &list else { unreachable!() };
+        l.borrow_mut().push(Value::dict(d));
+        let got = round(&sm, &list);
+        assert_eq!(text(&got), "[1, {\"up\": [...]}]");
+        let Value::List(g) = &got else { panic!("a list") };
+        let Value::Dict(inner) = g.borrow()[1].clone() else { panic!("a dict") };
+        let Value::List(up) = inner.borrow().get("up").cloned().unwrap() else { panic!("a list") };
+        assert!(crate::runtime::value::List::ptr_eq(g, &up), "the copy holds itself, not a second copy");
+        // The same list twice, not inside itself, is two copies: values cross by copy.
+        let twice = Value::list(vec![Value::list(vec![]), Value::Null]);
+        let Value::List(t) = &twice else { unreachable!() };
+        let first = t.borrow()[0].clone();
+        t.borrow_mut()[1] = first;
+        assert_eq!(text(&round(&sm, &twice)), "[[], []]");
+        // Unhook the cycles: the test's own values.
+        l.borrow_mut().clear();
+        g.borrow_mut().clear();
+    }
+
+    #[test]
+    fn an_error_crosses_with_every_field_and_comes_back_as_itself() {
+        let (it, _) = test_host("let x = 1\n  throw error(\"E\", \"m\")\n");
+        let sm = &it.sm;
+        let mut cause = ErrorValue::new("ForeignError", "inner\nsecond line");
+        cause.foreign_type = Some("ZeroDivisionError".into());
+        cause.lang = Some("py".into());
+        let mut e = ErrorValue::with_data("E".into(), "m".into(), Value::list(vec![Value::Int(7)]));
+        e.cause = Value::Error(Rc::new(cause));
+        let _ = e.hint.set("do this".into());
+        let _ = e.detail.set("  in x:\n".into());
+        let _ = e.span.set(sm.span_at(FileId(0), 2, 3).unwrap());
+        let _ = e.trace.set(vec![Rc::from("f (main.v2:2)"), Rc::from("main.v2:9")].into());
+        let e = Rc::new(e);
+        let bytes = encode(sm, &Value::Error(e.clone()));
+        // What the compiled code reads of it: the place's shown name, its line's text and the
+        // columns before the caret are in the bytes.
+        let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+        assert!(has(b"main.v2") && has(b"throw error(\"E\", \"m\")") && has(b"ZeroDivisionError") && has(b"do this"));
+        let Value::Error(got) = decode(sm, &bytes) else { panic!("an error") };
+        assert_eq!((&*got.kind, &*got.message), ("E", "m"));
+        assert_eq!(text(&got.data), "[7]");
+        assert_eq!(got.hint.get().map(|h| &**h), Some("do this"));
+        assert_eq!(got.detail.get().map(|h| &**h), Some("  in x:\n"));
+        let span = got.span.get().expect("a place");
+        assert_eq!((span.file, span.line, span.col), (FileId(0), 2, 3));
+        assert_eq!(got.trace.get().map(|t| t.to_vec()), e.trace.get().map(|t| t.to_vec()));
+        let Value::Error(c) = &got.cause else { panic!("a cause") };
+        assert_eq!((c.foreign_type.as_deref(), c.lang.as_deref(), &*c.message), (Some("ZeroDivisionError"), Some("py"), "inner\nsecond line"));
+        assert_eq!(crate::runtime::error::render_error(sm, &got), crate::runtime::error::render_error(sm, &e));
+        // The id it was kept under is the last thing written: the compiled code sends that back,
+        // and it is the same error, not a copy.
+        let id = u64::from_le_bytes(bytes[bytes.len() - 8..].try_into().unwrap());
+        let mut back = vec![X_HOST];
+        back.extend_from_slice(&id.to_le_bytes());
+        back.push(0);
+        back.extend_from_slice(&[0u8; 17]);
+        let Value::Error(same) = decode(sm, &back) else { panic!("an error") };
+        assert!(Rc::ptr_eq(&same, &e));
+        // Released, the id is free for the next value kept.
+        unsafe { host_release(id) };
+        assert_eq!(keep(Value::Int(1)), id);
+        unsafe { host_release(id) };
+    }
+
+    static RELEASED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    unsafe extern "C" fn count_release(id: u64) {
+        RELEASED.fetch_add(id, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_v2_function_is_one_function_here_while_it_lives() {
+        let sm = SourceMap::new();
+        STATE.with(|s| s.borrow_mut().prog.release = Some(count_release));
+        // What the compiled code writes for `func add(a, b = 1, ...rest)` at 0x1000.
+        let mut b = vec![X_FN];
+        b.extend_from_slice(&0x1000u64.to_le_bytes());
+        b.push(0);
+        let put = |b: &mut Vec<u8>, s: &str| {
+            b.extend_from_slice(&(s.len() as u64).to_le_bytes());
+            b.extend_from_slice(s.as_bytes());
+        };
+        put(&mut b, "add");
+        b.extend_from_slice(&2u32.to_le_bytes());
+        put(&mut b, "a");
+        b.push(0);
+        put(&mut b, "b");
+        b.push(1);
+        b.push(1);
+        put(&mut b, "rest");
+        let released = || RELEASED.load(std::sync::atomic::Ordering::SeqCst);
+        let before = released();
+        let (first, second) = (decode(&sm, &b), decode(&sm, &b));
+        let (Value::Func(f), Value::Func(g)) = (&first, &second) else { panic!("functions") };
+        assert!(Func::ptr_eq(f, g), "the same function both times");
+        assert_eq!(released() - before, 0x1000, "the second node's reference went back");
+        let sig = f.sig().expect("a V2 function's parameters");
+        assert_eq!((f.name(), sig.params.len(), sig.params[1], sig.rest), ("add", 2, ("b", true), Some("rest")));
+        // It crosses back as the compiled code's own function.
+        assert_eq!(encode(&sm, &first), b);
+        drop((first, second));
+        assert_eq!(released() - before, 0x2000, "and the first one's when the function went");
+        assert!(STATE.with(|s| s.borrow().fns.is_empty()));
+        STATE.with(|s| s.borrow_mut().prog.release = None);
+    }
+}

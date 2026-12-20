@@ -10,6 +10,7 @@ int v2_call_one(V f, V *x, int site, V *out);
 int v2_key_error(Str *key, Dict *d);
 
 static int str_arg(V v, const char *f, const char *param, Str **out) {
+    if (V2_HANDLE(v)) return v2_str_handle_fail(f, param);
     if (v.t != T_STR) return v2_fail("TypeError", "%s() argument '%s' must be a str, got %s", f, param, v2_type_name(v));
     *out = (Str *)v.o;
     return 0;
@@ -481,7 +482,8 @@ int v2m_list_sort(V *self, V *a, int site, V *out) {
     for (size_t i = 0; i < keys->len && !r; i++) {
         V k = keys->items[i];
         int kind = k.t == T_INT || k.t == T_FLOAT ? 0 : k.t == T_STR ? 1 : -1;
-        if (kind < 0) r = v2_fail("TypeError", "cannot sort a list containing %s (only numbers or strings)", v2_type_name(k));
+        if (kind < 0 && V2_HANDLE(k)) r = v2_handle_fail(k, "sorted(h)", "[...h].sort()", "table.sort(h)", "cannot sort a list containing handle (only numbers or strings)");
+        else if (kind < 0) r = v2_fail("TypeError", "cannot sort a list containing %s (only numbers or strings)", v2_type_name(k));
     }
     if (!r && keys->len) {
         V k0 = keys->items[0];

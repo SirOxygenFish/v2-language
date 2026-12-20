@@ -24,11 +24,25 @@
 
 enum {
     T_NULL = 0, T_BOOL, T_INT, T_FLOAT,
-    T_STR, T_BYTES, T_LIST, T_DICT, T_FUNC, T_ERROR,
+    T_STR, T_BYTES,
+    T_FOREIGN, /* a value that stays in the runtime the program carries (23.6): holds nothing here, as a str */
+    T_LIST, T_DICT, T_FUNC, T_ERROR,
     T_FRAME, /* an object kind only, never a value's tag */
     T_EMPTY = 15 /* a slot not declared yet */
 };
 #define V2_ISOBJ(t) ((unsigned)((t) - T_STR) <= (unsigned)(T_ERROR - T_STR))
+
+/* A program with blocks is built with V2_CARRIED: it is loaded by the V2 runtime it carries
+ * (23.6), which runs its blocks. Without it there is no foreign value and no host.c: every
+ * `V2_FOREIGN(v)` is 0, and what it guards is not in the program. */
+#ifdef V2_CARRIED
+#define V2_CARRY 1
+#else
+#define V2_CARRY 0
+#endif
+#define V2_FOREIGN(v) (V2_CARRY && (v).t == T_FOREIGN)
+/* A handle: a foreign value that isn't a function. */
+#define V2_HANDLE(v) (V2_FOREIGN(v) && !((Foreign *)(v).o)->func)
 
 typedef struct Obj {
     int64_t rc;
@@ -139,10 +153,32 @@ typedef struct Func {
     const Builtin *bi; /* a builtin's, else NULL */
 } Func;
 
+/* A handle (an object of a block's language, 11.2) or a function of a block: the runtime's id
+ * for it, and what messages say of it (11.6). */
+typedef struct Foreign {
+    Obj h;
+    uint64_t id;
+    uint8_t func; /* type() is func, else handle */
+    uint8_t callable;
+    Str *tag, *type; /* a handle's language and its type there */
+    Str *plain;      /* for one to_data can't make data of (a date), the block that can (11.5), or NULL */
+} Foreign;
+
 typedef struct TraceEnt {
     Str *name; /* NULL: the top level */
     int site;
 } TraceEnt;
+
+/* What an error that came from the runtime has in place of a site and its calls (23.6). */
+typedef struct ErrX {
+    Str *file; /* its place: the file as shown, or NULL when it has none */
+    int line, col, pad;
+    Str *text;                /* the place's line and its caret's columns, as Site's */
+    Str *lang, *foreign_type; /* NULL: none */
+    int nframes;              /* its frames as texts, innermost first; -1: no trace */
+    Str **frames;
+    uint64_t id; /* the runtime's own error: it goes back as itself */
+} ErrX;
 
 typedef struct Err {
     Obj h;
@@ -152,6 +188,7 @@ typedef struct Err {
     int site; /* -1 until raised */
     int ntrace;
     TraceEnt *trace;
+    ErrX *x; /* NULL for an error made here */
 } Err;
 
 typedef int (*MethodFn)(V *self, V *a, int site, V *out);
@@ -192,6 +229,9 @@ typedef struct NameSite {
     int site;
     const char *inside; /* the NameError for a name declared in a nested body (5.9), or NULL */
     const char *habit;  /* Python's or JavaScript's name for what V2 spells otherwise, or NULL */
+#ifdef V2_CARRIED
+    const char *import; /* a block of the file defines the name, or has it as its label (5.9), or NULL */
+#endif
 } NameSite;
 
 typedef struct ModuleDef {
@@ -609,5 +649,44 @@ void v2_start_line(void);
 void v2_report_text(const char *p, size_t n); /* V2's own stderr text: errors ignored */
 int v2_main(int argc, char **argv, const Program *p);
 _Noreturn void v2_exit(int code);
+
+/* -- the runtime a program with blocks carries (host.c, 23.6) ------------------------------------ */
+
+/* A block reached (12.1): what comes before its args are evaluated, then the block with them
+ * (consumed), its value into *out (null unless want). env, rs, L: the by-name context there. */
+int v2_block_begin(uint32_t file, uint32_t offset, int site);
+int v2_block(uint32_t file, uint32_t offset, V *args, int n, int want, int site, Frame *env, const RegScopes *rs, V *L, V *out);
+/* What V2 does with a foreign value, done by the runtime. They borrow their values, but for a
+ * call's arguments, which it consumes. */
+int v2_foreign_call(V f, Str *method, V *pos, int n, V *named, Str *const *names, int nn, int site, V *out);
+int v2_foreign_member(V o, Str *name, int site, V *out);
+int v2_foreign_set_member(V o, Str *name, V v, int site);
+int v2_foreign_index(V o, V k, int site, V *out);
+int v2_foreign_set_index(V o, V k, V v, int site);
+int v2_foreign_len(V v, int site, V *out);
+int v2_foreign_str(Buf *b, V v, int site);
+int v2_foreign_to_data(V v, int site, V *out);
+int v2_foreign_eq(V a, V b);
+#define V2_IT_FOREIGN 5 /* an Iter's kind: `for … in h` (11.4) */
+void v2_foreign_iter(Iter *it, int site);
+int v2_foreign_next(V *x, Iter *it, int two, V *a, V *b); /* 1: an item; 0: done; -1: an error */
+void v2_foreign_free(Foreign *f);
+void v2_errx_free(ErrX *x);
+/* A TypeError about the handle h with what 11.7 adds to it: the operation as h's own language
+ * writes it (py, js or lua); for an operator's operands a, b the same example for each, or that
+ * an integer beyond 64 bits stays in its block (9.1). Each returns 1. */
+int v2_handle_fail(V h, const char *py, const char *js, const char *lua, const char *fmt, ...);
+int v2_operand_fail(V a, V b, const char *example, const char *fmt, ...);
+/* int(h), float(h), the :.2f format (5.10): the TypeError, and what to write instead. */
+int v2_number_fail(V h, int is_int, const char *fmt, ...);
+/* f(h) where f takes a str: a pathlib.Path or a JS URL, whose text is str(h) (5.10). */
+int v2_str_handle_fail(const char *f, const char *param);
+_Noreturn void v2_carried_exit(int code);
+_Noreturn void v2_carried_stop(int code); /* at once, as when the output's reader went away (6.5) */
+void v2_share_last_bytes(volatile unsigned char *any, volatile unsigned char *err);
+void v2_setup(int argc, char **argv, const Program *p);
+int v2_run_entry(void);
+void v2_kind_text(Buf *b, Err *e); /* `ForeignError: ZeroDivisionError` when the foreign class is known (2.4) */
+void v2_frame_text(Buf *b, TraceEnt t);
 
 #endif

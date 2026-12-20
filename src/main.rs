@@ -101,7 +101,10 @@ fn main() {
             libc::mallopt(libc::M_ARENA_MAX, 1);
         }
     }
-    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    // A program `v2 build` made with this runtime in it (23.6): every argument is the program's,
+    // and none of what follows about `v2`'s own command line applies.
+    let carried = build::carried::find();
+    let raw: Vec<std::ffi::OsString> = if carried.is_some() { Vec::new() } else { std::env::args_os().skip(1).collect() };
     // A file V2 couldn't name in its messages and paths: said so, not "no such file" (19.1).
     let file = raw.get(usize::from(raw.first().is_some_and(|w| w == "check")));
     if let Some(file) = file.filter(|f| f.to_str().is_none()) {
@@ -116,7 +119,7 @@ fn main() {
         let _ = writeln!(std::io::stderr().lock(), "v2: internal error: {}", panic_message(info));
     }));
 
-    let command = match cli::parse(&args) {
+    let command = match carried.map(Command::Carried).map_or_else(|| cli::parse(&args), Ok) {
         Ok(c) => c,
         Err(cli::UsageError(msg)) => {
             stderrln!("v2: {}", syntax::span::shown_path(&msg));
@@ -239,6 +242,11 @@ fn run(command: Command) -> i32 {
             }
         }
         Command::CacheClean => build::cache::clean(),
+        // Its folder is the script's folder: `v2.toml` is read from there (23.6).
+        Command::Carried(found) => match load_config(&build::carried::folder()) {
+            Ok(cfg) => build::carried::run(found, std::rc::Rc::new(cfg)),
+            Err(code) => code,
+        },
         Command::Help | Command::Version => unreachable!("handled in main"),
     }
 }

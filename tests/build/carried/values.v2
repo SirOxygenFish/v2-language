@@ -1,0 +1,40 @@
+// requires: py
+// What crosses between a built program's compiled code and the runtime it carries (INTERNALS
+// 23.6), as in a run: every kind of value both ways, a V2 function that is one function however
+// often it is passed (11.8), a handle that comes back as itself (11.6), and a value that holds
+// itself or is nested too deep, which is 10.5's ConvertError with its path.
+let v = [null, true, false, -9223372036854775807 - 1, 9223372036854775807, 0.5, -0.0, "zażółć", "", b"\x00\xff", [], {}, {"k": [1, {"n": null}]}]
+let back = @py(v) { v }
+print(back == v, back)
+print(@py(v) { [type(x).__name__ for x in v] })
+let nan = @py { float("nan") }
+print(nan != nan, @py { float("inf") }, @py(x: 1e300) { -x * x })
+func twice(x) { return x * 2 }
+print(@py(f: twice, g: twice) { [f is g, f(21)] })
+let same = @py(f: twice) { f }
+print(same == twice, same(4), type(same))
+let h = @py { object() }
+print(@py(a: h, b: h) { a is b }, type(h), h == h, h == (@py { object() }))
+let cyc = [1]
+cyc.push(cyc)
+try {
+    @py(cyc) { cyc }
+} catch e {
+    print(e.type, e.message)
+}
+let d = {"self": null}
+d.self = d
+try {
+    @py(arg: [d]) { arg }
+} catch e {
+    print(e.type, e.message)
+}
+let deep = []
+for i in 0..300 {
+    deep = [deep]
+}
+try {
+    @py(deep) { deep }
+} catch e {
+    print(e.type, e.message)
+}

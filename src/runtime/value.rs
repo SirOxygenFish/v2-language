@@ -44,6 +44,17 @@ pub enum Callable {
     Waiting { import: Rc<EngineImport>, local: Rc<str>, seen: Rc<[UnitId]>, resolved: OnceCell<Value> },
     /// An `extern` function (16.1), or from 2.3 a compiled block's export (15.8).
     Native(Rc<crate::ffi::call::NativeFn>),
+    /// In a built program's runtime (23.6): a function of the compiled program.
+    Carried(crate::build::carried::CarriedFn),
+}
+
+/// What a V2 function declares: each parameter's name and whether it has a default, its rest
+/// parameter, and whether it is a `func` with a name. What a worker's stub and the hints for
+/// its calls need (11.8, DOCS 8.2).
+pub struct Params<'a> {
+    pub params: Vec<(&'a str, bool)>,
+    pub rest: Option<&'a str>,
+    pub named: bool,
 }
 
 impl Callable {
@@ -53,6 +64,25 @@ impl Callable {
             Callable::Waiting { local, .. } => local,
             Callable::Builtin(def) => def.name,
             Callable::Native(f) => &f.sig.name,
+            Callable::Carried(c) => &c.name,
+        }
+    }
+
+    /// A V2 function's own parameters; `None` for a builtin and for another language's.
+    pub fn sig(&self) -> Option<Params<'_>> {
+        match self {
+            Callable::Closure { decl, .. } => Some(Params {
+                params: decl.params.iter().map(|(n, d)| (&*n.text, d.is_some())).collect(),
+                rest: decl.rest.as_ref().map(|r| &*r.text),
+                named: decl.name.is_some(),
+            }),
+            // An anonymous function's name is `func@main.v2:12` (5.7).
+            Callable::Carried(c) if !c.builtin => Some(Params {
+                params: c.params.iter().map(|(n, d)| (&**n, *d)).collect(),
+                rest: c.rest.as_deref(),
+                named: !c.name.contains('@'),
+            }),
+            _ => None,
         }
     }
 }
@@ -379,6 +409,15 @@ macro_rules! shared {
 
             pub fn strong_count(&self) -> usize {
                 Rc::strong_count(&self.0)
+            }
+
+            /// A reference that doesn't keep it, and the value again while something does.
+            pub fn downgrade(&self) -> Weak<$target> {
+                Rc::downgrade(&self.0)
+            }
+
+            pub fn upgrade(weak: &Weak<$target>) -> Option<$name> {
+                weak.upgrade().map($name)
             }
         }
 

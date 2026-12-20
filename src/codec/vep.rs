@@ -193,9 +193,9 @@ impl Encoder<'_, '_> {
         // A func's parameters before the first default, and whether more follow: libraries count
         // them (Express's 4-argument error handlers, curry), so the stub has as many (11.8).
         if let Value::Func(f) = v {
-            if let Callable::Closure { decl, .. } = &**f {
-                let params: Vec<&str> = decl.params.iter().take_while(|(_, d)| d.is_none()).map(|(n, _)| &*n.text).collect();
-                let more = params.len() < decl.params.len() || decl.rest.is_some();
+            if let Some(sig) = f.sig() {
+                let params: Vec<&str> = sig.params.iter().take_while(|(_, d)| !d).map(|(n, _)| *n).collect();
+                let more = params.len() < sig.params.len() || sig.rest.is_some();
                 tag["params"] = json!(params);
                 if more {
                     tag["more"] = json!(true);

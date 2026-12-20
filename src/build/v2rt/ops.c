@@ -24,6 +24,11 @@ static int eq_at(V a, V b, int depth, int *out) {
         else *out = 0;
         return 0;
     }
+    /* The same object of a language, however it came (11.6): the runtime knows. */
+    if (V2_FOREIGN(a)) {
+        *out = a.o == b.o || v2_foreign_eq(a, b);
+        return 0;
+    }
     switch (a.t) {
     case T_NULL: *out = 1; return 0;
     case T_BOOL:
@@ -110,6 +115,10 @@ int v2_order(V a, V b, const char *op, int *out) {
         size_t n = x->len < y->len ? x->len : y->len;
         int c = memcmp(x->p, y->p, n);
         *out = c < 0 ? -1 : c > 0 ? 1 : x->len < y->len ? -1 : x->len > y->len;
+    } else if (V2_HANDLE(a) || V2_HANDLE(b)) {
+        char example[32];
+        snprintf(example, sizeof example, "h %s x", op);
+        return v2_operand_fail(a, b, example, "cannot compare %s and %s with '%s'", v2_type_name(a), v2_type_name(b), op);
     } else {
         const char *hint = text_and_number(a, b) ? " — to compare text such as input() gives with a number, convert it: int(x) or float(x)" : "";
         return v2_fail("TypeError", "cannot compare %s and %s with '%s'%s", v2_type_name(a), v2_type_name(b), op, hint);
@@ -124,6 +133,11 @@ static const char *OPS[] = {"+", "-", "*", "/", "%", "**", "==", "!=", "<", ">",
 static int unsupported(const char *op, V a, V b) {
     const char *extra = "";
     int seq_a = a.t == T_STR || a.t == T_LIST || a.t == T_BYTES, seq_b = b.t == T_STR || b.t == T_LIST || b.t == T_BYTES;
+    if (V2_HANDLE(a) || V2_HANDLE(b)) {
+        char example[32];
+        snprintf(example, sizeof example, "h %s 1", op);
+        return v2_operand_fail(a, b, example, "unsupported operand types for %s: '%s' and '%s'", op, v2_type_name(a), v2_type_name(b));
+    }
     if (a.t == T_NULL || b.t == T_NULL) {
         /* where the null came from is the caller's to say */
     } else if (!strcmp(op, "*") && ((seq_a && b.t == T_FLOAT) || (a.t == T_FLOAT && seq_b))) {
@@ -365,7 +379,8 @@ int v2_neg(V *a, int site, V *out) {
         *out = v2_float(-a->f);
         return 0;
     }
-    v2_fail("TypeError", "bad operand type for unary -: '%s'", v2_type_name(*a));
+    if (V2_HANDLE(*a)) v2_handle_fail(*a, "-h", "-h", "-h", "bad operand type for unary -: '%s'", v2_type_name(*a));
+    else v2_fail("TypeError", "bad operand type for unary -: '%s'", v2_type_name(*a));
     v2_rel(a);
     return v2_raise(site);
 }
@@ -388,6 +403,7 @@ static int contains(V y, V x, int *out) {
         *out = x.t == T_STR && v2_dict_get((Dict *)y.o, ((Str *)x.o)->p, ((Str *)x.o)->len) != NULL;
         return 0;
     case T_STR:
+        if (V2_HANDLE(x)) return v2_handle_fail(x, "h in text", "text.includes(h)", "text:find(h, 1, true) ~= nil", "'in' on a str needs a str, got %s", v2_type_name(x));
         if (x.t != T_STR) return v2_fail("TypeError", "'in' on a str needs a str, got %s", v2_type_name(x));
         {
             Str *s = (Str *)y.o, *sub = (Str *)x.o;
@@ -405,9 +421,11 @@ static int contains(V y, V x, int *out) {
             *out = x.i >= 0 && x.i <= 255 && b->len && memchr(b->p, (int)x.i, b->len) != NULL;
             return 0;
         }
+        if (V2_HANDLE(x)) return v2_handle_fail(x, "h in data", "data.includes(h)", "data:find(h, 1, true) ~= nil", "'in' on bytes needs bytes or an int, got %s", v2_type_name(x));
         return v2_fail("TypeError", "'in' on bytes needs bytes or an int, got %s", v2_type_name(x));
     }
     }
+    if (V2_HANDLE(y)) return v2_handle_fail(y, "x in h", "h.includes(x)", "h[x] ~= nil", "'in' needs a list, dict, str or bytes on the right, got handle");
     return v2_fail("TypeError", "'in' needs a list, dict, str or bytes on the right, got %s", v2_type_name(y));
 }
 

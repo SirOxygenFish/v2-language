@@ -19,7 +19,7 @@ use super::vep::{self, Caps, Frame, FrameReader, Hello, ReadErr, Stream, Target,
 use crate::codec::vep::Wire;
 use crate::runtime::error::{fail, ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
-use crate::runtime::value::{Callable, Value};
+use crate::runtime::value::Value;
 use crate::syntax::span::Span;
 
 pub type SessionId = usize;
@@ -271,9 +271,9 @@ fn marshal_hint(message: &str, lang: &str) -> Option<&'static str> {
 /// passed in or imported with `from v2` (DOCS 8.2).
 pub(crate) fn drop_js_extras(f: &Value, pos: &mut Vec<Value>) {
     if let Value::Func(func) = f {
-        if let Callable::Closure { decl, .. } = &**func {
-            if decl.rest.is_none() && pos.len() > decl.params.len() {
-                pos.truncate(decl.params.len());
+        if let Some(sig) = func.sig() {
+            if sig.rest.is_none() && pos.len() > sig.params.len() {
+                pos.truncate(sig.params.len());
             }
         }
     }
@@ -284,28 +284,29 @@ pub(crate) fn drop_js_extras(f: &Value, pos: &mut Vec<Value>) {
 /// number of positional arguments and the names of the named ones.
 fn fewer_args_hint(f: &Value, given: &(usize, Vec<Rc<str>>), e: &ErrorValue) {
     let Value::Func(func) = f else { return };
-    let Callable::Closure { decl, name, .. } = &**func else { return };
+    let Some(sig) = func.sig() else { return };
+    let name = func.name();
     if &*e.kind != "ArityError" || e.hint.get().is_some() || !e.message.starts_with(&format!("{name}() missing required argument")) {
         return;
     }
     // From the first one missing, each parameter needs a default (none without one may follow).
-    let Some(first) = decl.params.iter().enumerate().position(|(i, (p, d))| d.is_none() && i >= given.0 && !given.1.contains(&p.text)) else { return };
-    let names: Vec<&str> = decl.params[first..].iter().filter(|(_, d)| d.is_none()).map(|(p, _)| &*p.text).collect();
+    let Some(first) = sig.params.iter().enumerate().position(|(i, (p, d))| !d && i >= given.0 && !given.1.iter().any(|g| **g == **p)) else { return };
+    let names: Vec<&str> = sig.params[first..].iter().filter(|(_, d)| !d).map(|(p, _)| *p).collect();
     let Some((last, rest)) = names.split_last() else { return };
-    let params: Vec<String> = decl
+    let params: Vec<String> = sig
         .params
         .iter()
         .enumerate()
         .map(|(i, (p, d))| match d {
-            Some(_) => format!("{} = …", p.text),
-            None if i >= first => format!("{} = null", p.text),
-            None => p.text.to_string(),
+            true => format!("{p} = …"),
+            false if i >= first => format!("{p} = null"),
+            false => p.to_string(),
         })
-        .chain(decl.rest.iter().map(|r| format!("...{}", r.text)))
+        .chain(sig.rest.iter().map(|r| format!("...{r}")))
         .collect();
     let which = if rest.is_empty() { format!("{last} a default") } else { format!("{} and {last} defaults", rest.join(", ")) };
     let params = params.join(", ");
-    let example = decl.name.as_ref().map_or_else(|| format!("({params}) => …"), |n| format!("func {}({params})", n.text));
+    let example = if sig.named { format!("func {name}({params})") } else { format!("({params}) => …") };
     let _ = e.hint.set(format!("it was called with fewer arguments (Node's emit and callbacks often do): give {which}, as in {example}").into());
 }
 

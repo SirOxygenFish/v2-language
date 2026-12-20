@@ -158,7 +158,7 @@ static int member(V o, Str *name, V *out) {
 
 int v2_member(V *o, Str *name, int site, V *out) {
     V r;
-    if (member(*o, name, &r)) {
+    if (V2_HANDLE(*o) ? v2_foreign_member(*o, name, site, &r) : member(*o, name, &r)) {
         v2_rel(o);
         return v2_raise(site);
     }
@@ -168,6 +168,7 @@ int v2_member(V *o, Str *name, int site, V *out) {
 }
 
 int v2_member_old(V *o, Str *name, int site, V *out) {
+    if (V2_HANDLE(*o)) return v2_foreign_member(*o, name, site, out);
     if (member(*o, name, out)) return v2_raise(site);
     return 0;
 }
@@ -189,7 +190,7 @@ static int set_member(V o, Str *name, V *v) {
 }
 
 int v2_set_member(V *o, Str *name, V *v, int site) {
-    int r = set_member(*o, name, v);
+    int r = V2_HANDLE(*o) ? v2_foreign_set_member(*o, name, *v, site) : set_member(*o, name, v);
     v2_rel(v);
     v2_rel(o);
     return r ? v2_raise(site) : 0;
@@ -274,6 +275,13 @@ static int do_index(V o, V k, V *out) {
 
 int v2_index(V *o, V *k, int site, int nh, int flags, V *out) {
     V r;
+    if (V2_HANDLE(*o)) {
+        int e = v2_foreign_index(*o, *k, site, &r);
+        v2_rel(k);
+        v2_rel(o);
+        if (!e) *out = r;
+        return e;
+    }
     if (do_index(*o, *k, &r)) {
         if (o->t == T_NULL && nh >= 0) v2_set_hint(v2_prog->hints[nh]);
         int index_err = !strcmp(v2_err->kind->p, "IndexError");
@@ -291,6 +299,7 @@ int v2_index(V *o, V *k, int site, int nh, int flags, V *out) {
 }
 
 int v2_index_old(V *o, V *k, int site, V *out) {
+    if (V2_HANDLE(*o)) return v2_foreign_index(*o, *k, site, out);
     if (do_index(*o, *k, out)) return v2_raise(site);
     return 0;
 }
@@ -325,7 +334,7 @@ static int set_index(V o, V k, V *v) {
 }
 
 int v2_set_index(V *o, V *k, V *v, int site) {
-    int r = set_index(*o, *k, v);
+    int r = V2_HANDLE(*o) ? v2_foreign_set_index(*o, *k, *v, site) : set_index(*o, *k, v);
     v2_rel(v);
     v2_rel(k);
     v2_rel(o);
@@ -381,6 +390,8 @@ int v2_slice(V *o, V *lo, V *hi, int site, V *out) {
         Str *n = v2_str_new(s->p + p, q - p);
         n->chars = (int64_t)(y - x);
         res = v2_str(n);
+    } else if (V2_HANDLE(*o)) {
+        r = v2_handle_fail(*o, "h[1:3]", "h.slice(1, 3)", "{table.unpack(h, 2, 3)}", "cannot slice a handle");
     } else {
         r = v2_fail("TypeError", "cannot slice %s", v2_type_name(*o));
     }
@@ -527,10 +538,22 @@ int v2_compound_index(V *o, V *k, int op, int site, int opsite, V *old, V *rhs) 
 
 /* -- iteration (5.8) ---------------------------------------------------------------------------- */
 
-enum { IT_LIST, IT_DICT, IT_STR, IT_BYTES, IT_RANGE };
+enum { IT_LIST, IT_DICT, IT_STR, IT_BYTES, IT_RANGE, IT_FOREIGN };
+_Static_assert(IT_FOREIGN == V2_IT_FOREIGN, "v2rt.h's V2_IT_FOREIGN");
 
 int v2_iter_init(V *x, Iter *it, int site, int hint, const char *pairs, const char *pairs_hint) {
     it->i = 0;
+    /* A handle's items come from its language as the loop goes (11.4); `for k, v in h.items()`
+     * is the TypeError a list's is. */
+    if (V2_HANDLE(*x) && !pairs) {
+        v2_foreign_iter(it, site);
+        return 0;
+    }
+    if (V2_HANDLE(*x)) {
+        v2_fail_hint("TypeError", pairs_hint, "%s", pairs);
+        v2_rel(x);
+        return v2_raise(site);
+    }
     switch (x->t) {
     case T_LIST: {
         if (pairs) {
@@ -590,6 +613,7 @@ int v2_iter_init(V *x, Iter *it, int site, int hint, const char *pairs, const ch
 }
 
 int v2_iter_next(V *x, Iter *it, int two, V *a, V *b) {
+    if (V2_CARRY && it->kind == IT_FOREIGN) return v2_foreign_next(x, it, two, a, b);
     switch (it->kind) {
     case IT_LIST: {
         if (it->i >= it->n) return 0;
@@ -697,7 +721,8 @@ int v2_fstr_add(V *s, V *v, int fixed, int site) {
         if (isfinite(v->f)) v2_buf_fmt(&b, "%.*f", fixed, v->f);
         else v2_float_text(&b, v->f);
     } else {
-        v2_fail("TypeError", "the :.%df format needs a number, got %s", fixed, v2_type_name(*v));
+        if (V2_HANDLE(*v)) v2_number_fail(*v, 0, "the :.%df format needs a number, got handle", fixed);
+        else v2_fail("TypeError", "the :.%df format needs a number, got %s", fixed, v2_type_name(*v));
         v2_rel(v);
         return v2_raise(site);
     }

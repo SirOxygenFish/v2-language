@@ -1,0 +1,17 @@
+// requires: py
+// exit: 1
+// stderr: uncaught.v2:13:21: ForeignError: ZeroDivisionError: division by zero
+// stderr: return @py(n) { 1 / n }
+// stderr: at uncaught.v2:13, in @py block at uncaught.v2:13
+// stderr: at divide (uncaught.v2:13)
+// stderr: at uncaught.v2:16
+// An error of a block that nothing catches ends a built program as it ends a run (2.4, 6.5):
+// the program's output first, then the report with the block's place, its line, the block's
+// frame and the V2 calls below it, which only the compiled code knows (INTERNALS 23.6).
+print("before")
+func divide(n) {
+    return @py(n) { 1 / n }
+}
+print(divide(4))
+print(divide(0))
+print("never")

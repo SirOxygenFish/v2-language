@@ -11,9 +11,10 @@ host language, `@py`, `@js`, `@ts` and `@lua` blocks, C, C++, Rust, Zig and Go b
 `@rust`, `@zig`, `@go`), `@export` and `import` (`@import` in blocks) across all of them, Python and
 npm packages, handles, callbacks, errors across languages, the run languages (`@ruby`, `@java`,
 `@cs`), custom languages (a `lang` statement or `[lang.<tag>]`; `run`, `build` or `adapter`),
-`extern` for native libraries, and `v2 build`, which compiles a plain V2 program (no blocks) into
-one executable (DOCS 15.1), scripts without blocks run as their built programs from the second run,
-and `parallel`.
+`extern` for native libraries, and `v2 build`, which compiles a V2 program into one executable
+(DOCS 15.1; of blocks only those without `@export`/`@import` in py, js, ts, lua, run and adapter
+languages so far), scripts without blocks run as their built programs from the second run, and
+`parallel`.
 
 ## Running
 
@@ -22,11 +23,18 @@ and `parallel`.
 - `v2 doctor` lists the languages V2 finds (Python 3.10+, Node.js 22.13+, not 23.0/23.1, Lua 5.4+).
 - Exit codes: 0 ok; 1 uncaught error or SyntaxError; 2 usage or `v2.toml` error; 3 a needed language
   missing; 130 interrupted; 141 the output's reader went away; 101 a bug in V2.
-- `v2 build file.v2` compiles a plain V2 script (no blocks, `extern`, `lang` statement or
-  `has_lang`) and the V2 files it imports into one program next to it (`file`): same
-  output, errors and exit codes as `v2 file.v2`, faster, with no V2 installed. Needs a C compiler.
+- `v2 build file.v2` compiles a script and the V2 files it imports into one program next to it
+  (`file`): same output, errors and exit codes as `v2 file.v2`, faster, with no V2 installed.
+  Needs a C compiler. Without blocks the program is plain C (a few hundred KB, no `v2.toml`).
+  With blocks it carries V2's runtime (about 8 MB more), which runs them on the machine's
+  languages (they must be installed there), reads `v2.toml` from the program's folder, and gives
+  every argument to `args()`. Blocks that build: no `@export`/`@import` inside, of `@py`, `@js`,
+  `@ts`, `@lua`, the run languages, and `adapter:`/`run:` languages of `v2.toml`. Not built
+  (`v2 build can't build …`, exit 1): a block with `@export` or `@import`, `import … from` a
+  block or package, `@c`/`@cpp`/`@rust`/`@zig`/`@go`, a `build:` language, `extern`, a `lang`
+  statement, `has_lang`, and `parallel()` together with blocks.
 - No flags besides `--version` and `--help`; no REPL; scripts aren't read from standard input.
-- Speed: a script without blocks (what `v2 build` can build) runs as a compiled program from its
+- Speed: a script without blocks, `extern`, `lang` and `has_lang` runs as a compiled program from its
   second run: after a run of 50 ms or more, V2 builds it in the background with cc/gcc/clang and
   caches it in ~/.v2/cache/run; `v2 file.v2` then runs that program until a file changes (same
   output, errors and exit codes). In it, functions and loops that only work on numbers run as C on

@@ -847,6 +847,7 @@ static int file_error(const char *verb, const char *p, size_t n, int e, Buf *giv
 /* -- the builtins ------------------------------------------------------------------------------- */
 
 static int path_arg(V v, const char *f, Str **out) {
+    if (V2_HANDLE(v)) return v2_str_handle_fail(f, "path");
     if (v.t != T_STR) return v2_fail("TypeError", "%s() argument 'path' must be a str, got %s", f, v2_type_name(v));
     *out = (Str *)v.o;
     return 0;

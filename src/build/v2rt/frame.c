@@ -78,6 +78,18 @@ void v2_regs_out(Frame *inner, const RegScopes *rs, V *L) {
     }
 }
 
+/* `name` as the frames from env up have it by now: 1 with its value in *out (borrowed), else 0. */
+int v2_find(Frame *env, const char *name, size_t n, V *out) {
+    for (Frame *f = env; f; f = f->parent) {
+        for (int i = 0; i < f->l->n; i++) {
+            if (f->s[i].t == T_EMPTY || f->l->names[i]->len != n || memcmp(f->l->names[i]->p, name, n)) continue;
+            *out = f->s[i];
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int v2_lookup(Frame *env, int name, V *out) {
     Str *n = v2_prog->names[name].name;
     for (Frame *f = env; f; f = f->parent) {
@@ -173,6 +185,9 @@ int v2_not_declared(Frame *env, int name, int assigning) {
     /* Declared inside a loop, an if or a function, and used outside it. */
     if (ns->inside) return v2_fail("NameError", "%s", ns->inside);
     if (ns->habit) return v2_fail("NameError", "'%s' is not declared — %s", n, ns->habit);
+#ifdef V2_CARRIED
+    if (ns->import && !assigning) return v2_fail("NameError", "'%s' is not declared — %s", n, ns->import);
+#endif
     Names own = {0}, builtins = {0}, cands = {0};
     for (Frame *f = env; f; f = f->parent) {
         for (int i = 0; i < f->l->n; i++) {

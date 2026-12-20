@@ -1,0 +1,73 @@
+/* What a built program with blocks and the V2 runtime it carries call of each other (INTERNALS
+ * 23.6). `build/carried.rs` has the same two structs.
+ *
+ * Values cross copied, as tagged bytes (host.c's X_* nodes; carried.rs's `Enc` and `Dec`): one
+ * buffer a value, allocated with malloc by its sender and freed by its receiver. A handle and a
+ * function of a block stay in the runtime, and a V2 function stays in the program: each crosses
+ * as an id. */
+#ifndef V2HOST_H
+#define V2HOST_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct V2Buf {
+    uint8_t *p;
+    size_t n;
+} V2Buf;
+
+/* Where in the V2 code an operation is: the place of its error. `file` is the runtime's id of
+ * the file. */
+typedef struct V2At {
+    uint32_t file, line, col;
+} V2At;
+
+/* What the program calls. Each returns 0 with the value in *out, 1 with the error in *out, or 2
+ * when exit() ran in a V2 function called meanwhile, the code in *out. `id` names a value the
+ * runtime keeps for the program until `release`. */
+typedef struct V2Host {
+    /* A block is reached (12.1): what comes before its args are evaluated, then the block with
+     * them (a list). */
+    int (*block_begin)(uint32_t file, uint32_t offset, V2Buf *out);
+    int (*block)(uint32_t file, uint32_t offset, const uint8_t *args, size_t n, int want_value, V2Buf *out);
+    /* f(args), or h.method(args) in one round trip; args: [positional, [[name, value], …]] */
+    int (*call)(uint64_t id, const char *method, size_t method_len, const uint8_t *args, size_t n, V2At at, V2Buf *out);
+    /* h.name (attr) or h[key]; and their assignments, with [key, value] */
+    int (*get)(uint64_t id, int attr, const uint8_t *key, size_t n, V2At at, V2Buf *out);
+    int (*set)(uint64_t id, int attr, const uint8_t *pair, size_t n, V2At at, V2Buf *out);
+    int (*len)(uint64_t id, V2At at, V2Buf *out);
+    int (*str)(uint64_t id, V2At at, V2Buf *out);
+    int (*to_data)(uint64_t id, V2At at, V2Buf *out);
+    /* for … in h: [iterator, whether h is a mapping]; then an iterator's next [items, done] */
+    int (*iter)(uint64_t id, int pairs, V2At at, V2Buf *out);
+    int (*next)(uint64_t id, V2At at, V2Buf *out);
+    int (*eq)(uint64_t a, uint64_t b);
+    void (*release)(uint64_t id);
+    /* End the process at once with `code`, as when the output's reader went away (6.5): the
+     * languages stopped, no `bye`, the run folder removed. Doesn't return. */
+    void (*stop)(int code);
+    /* The last byte written to stdout or stderr, and to stderr alone, whichever side wrote it
+     * (2.4's line break before a report). */
+    volatile unsigned char *last_byte, *last_err_byte;
+} V2Host;
+
+/* What the runtime calls, filled in by v2_carried. `fn` names a V2 function the runtime holds
+ * until `release`. */
+typedef struct V2Prog {
+    /* fn(args), args as for V2Host's call: 0, 1 or 2 as there */
+    int (*call)(uint64_t fn, const uint8_t *args, size_t n, V2Buf *out);
+    void (*release)(uint64_t fn);
+    /* The V2 calls in progress, and call i of them from the innermost: its function's name (NULL
+     * for a file's top level) and where it was called from. */
+    int (*depth)(void);
+    void (*frame)(int i, const char **name, size_t *name_len, const char **file, size_t *file_len, int *line);
+    /* What a name is where the block being run is: 0 nothing, 1 the builtin of that name, 2 a
+     * func, 3 a function or an object of a language, 4 another variable. */
+    int (*name)(const char *name, size_t n);
+} V2Prog;
+
+/* The program, run on the calling thread, whose stack has `stack` bytes: its exit code, and in
+ * *early whether exit() or an uncaught error ended it. */
+int v2_carried(const V2Host *host, V2Prog *prog, int argc, char **argv, size_t stack, int *early);
+
+#endif

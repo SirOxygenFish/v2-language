@@ -1,0 +1,20 @@
+// requires: py
+// exit: 5
+// exit() in a V2 function that a block called ends a built program there, as it ends a run
+// (5.10, 6.5): what was printed is out, no finally runs, nothing after it runs, and the
+// languages end. The code goes through the runtime the program carries (INTERNALS 23.6).
+func bye(code) {
+    print("exiting")
+    exit(code)
+}
+print("start")
+try {
+    @py(bye) {
+        print("in the block")
+        bye(5)
+        print("never")
+    }
+} finally {
+    print("no finally")
+}
+print("never")

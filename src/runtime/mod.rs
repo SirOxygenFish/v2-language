@@ -86,19 +86,8 @@ pub fn run_script(path: &str, args: Vec<String>, cfg: Rc<crate::config::Config>)
     let result = interp.run(file, &program);
     // Program output comes before the error that ended it (5.10). Output that can't be written
     // at the end is reported, and a run that would have exited 0 exits 1 (6.5).
-    // Output that never reached stdout and that no `IOError` told the program about (6.5). A
-    // reader that went away (`| head`) is no error to report: the run ends as it would, but a
-    // run that would have exited 0 exits 141.
-    let broken = std::cell::Cell::new(false);
-    let lost = |out: &mut crate::runtime::builtins::Out| match out.flush() {
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
-            broken.set(true);
-            None
-        }
-        Err(e) => Some(format!("cannot write to stdout: {}", os_message(&e))),
-        Ok(()) => out.lost.take().map(|m| m.to_string()),
-    };
-    let flushed = lost(&mut interp.out);
+    let mut broken = false;
+    let flushed = lost(&mut interp.out, &mut broken);
     if let Some(m) = &flushed {
         builtins::start_line();
         stderrln!("v2: {m}");
@@ -123,17 +112,43 @@ pub fn run_script(path: &str, args: Vec<String>, cfg: Rc<crate::config::Config>)
             unreachable!("return, break and continue are placed statically (4.5)")
         }
     };
+    let code = end_run(&mut interp, code, ended_early, flushed, broken);
+    // A run that took a while: its program built for the next start (23.5).
+    if let Some(c) = cached.filter(|_| started.elapsed() >= crate::build::runs::WORTH_BUILDING && !crate::engines::process::interrupted()) {
+        c.build_later();
+    }
+    code
+}
+
+/// Output that never reached stdout and that no `IOError` told the program about (6.5). A
+/// reader that went away (`| head`) is no error to report: the run ends as it would (`broken`),
+/// but a run that would have exited 0 exits 141.
+fn lost(out: &mut builtins::Out, broken: &mut bool) -> Option<String> {
+    match out.flush() {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+            *broken = true;
+            None
+        }
+        Err(e) => Some(format!("cannot write to stdout: {}", os_message(&e))),
+        Ok(()) => out.lost.take().map(|m| m.to_string()),
+    }
+}
+
+/// The end of a run whose program has ended with `code`, its output flushed (`flushed`: what
+/// that lost, already reported) and its uncaught error printed: the exit code (6.5). A script's
+/// run, and a built program's that carries this runtime (23.6).
+pub(crate) fn end_run(interp: &mut Interp, code: i32, ended_early: bool, flushed: Option<String>, mut broken: bool) -> i32 {
     // Then the engines stop: `bye`, one shared grace period that still forwards their output,
     // kill and reap; late output is flushed too (6.5, 8.7).
     let cut_off = interp.shutdown_sessions();
-    let late = lost(&mut interp.out);
+    let late = lost(&mut interp.out, &mut broken);
     if let (None, Some(m)) = (&flushed, &late) {
         builtins::start_line();
         stderrln!("v2: {m}");
     }
     // A worker the grace period cut off: a note each, which doesn't change the exit code; none
     // when stdout's reader went away, as nothing else is reported then (8.7).
-    if !broken.get() {
+    if !broken {
         for note in cut_off {
             builtins::start_line();
             stderrln!("{note}");
@@ -143,12 +158,8 @@ pub fn run_script(path: &str, args: Vec<String>, cfg: Rc<crate::config::Config>)
     if ended_early {
         crate::engines::process::cursor_back();
     }
-    // A run that took a while: its program built for the next start (23.5).
-    if let Some(c) = cached.filter(|_| started.elapsed() >= crate::build::runs::WORTH_BUILDING && !crate::engines::process::interrupted()) {
-        c.build_later();
-    }
     match code {
-        0 if broken.get() => crate::engines::process::EXIT_BROKEN_PIPE,
+        0 if broken => crate::engines::process::EXIT_BROKEN_PIPE,
         0 if flushed.is_some() || late.is_some() => 1,
         // A worker reported an error no V2 call could raise (a JS timer's, a Python thread's).
         0 if interp.reported => 1,

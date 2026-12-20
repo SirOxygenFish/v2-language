@@ -58,6 +58,9 @@ static void free_one(Obj *o) {
         break;
     }
     case T_BYTES: break;
+    case T_FOREIGN:
+        if (V2_CARRY) v2_foreign_free((Foreign *)o);
+        break;
     case T_LIST: {
         List *l = (List *)o;
         for (size_t i = 0; i < l->len; i++) drop_v(l->items[i]);
@@ -92,6 +95,7 @@ static void free_one(Obj *o) {
         for (int i = 0; i < e->ntrace; i++)
             if (e->trace[i].name) drop_o(&e->trace[i].name->h);
         free(e->trace);
+        if (V2_CARRY && e->x) v2_errx_free(e->x);
         break;
     }
     case T_FRAME: {
@@ -422,6 +426,7 @@ const char *v2_type_name(V v) {
     case T_DICT: return "dict";
     case T_FUNC: return "func";
     case T_ERROR: return "error";
+    case T_FOREIGN: return ((Foreign *)v.o)->func ? "func" : "handle";
     }
     return "?";
 }
@@ -438,6 +443,7 @@ const char *v2_a_type_name(V v) {
     case T_LIST: return "a list";
     case T_DICT: return "a dict";
     case T_FUNC: return "a func";
+    case T_FOREIGN: return ((Foreign *)v.o)->func ? "a func" : "a handle";
     }
     return "?";
 }
@@ -752,7 +758,11 @@ static void path_push(Path *p, Obj *o) {
     p->at[p->n++] = o;
 }
 
+/* Where the str() in progress is: a handle's text is asked of its language there (11.3). */
+static int repr_site;
+
 static int repr_at(Buf *b, V v, Path *path) {
+    if (V2_FOREIGN(v)) return v2_foreign_str(b, v, repr_site);
     switch (v.t) {
     case T_NULL: v2_buf_str(b, "null"); return 0;
     case T_BOOL: v2_buf_str(b, v.i ? "true" : "false"); return 0;
@@ -768,7 +778,7 @@ static int repr_at(Buf *b, V v, Path *path) {
     }
     case T_ERROR: {
         Err *e = (Err *)v.o;
-        v2_buf_add(b, e->kind->p, e->kind->len);
+        v2_kind_text(b, e);
         v2_buf_str(b, ": ");
         v2_buf_add(b, e->msg->p, e->msg->len);
         return 0;
@@ -819,7 +829,10 @@ static int repr_at(Buf *b, V v, Path *path) {
 int v2_repr(Buf *b, V v, int depth, int site) {
     (void)depth;
     Path path = {0};
+    int outer = repr_site;
+    repr_site = site;
     int r = repr_at(b, v, &path);
+    repr_site = outer;
     free(path.at);
     if (r) return site >= 0 ? v2_raise(site) : 1;
     return 0;

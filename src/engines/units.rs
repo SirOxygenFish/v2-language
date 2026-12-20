@@ -83,10 +83,38 @@ pub fn wire_unit(id: UnitId) -> String {
     format!("{}:{}", id.file.0, id.offset)
 }
 
+/// What a name a block's code used is in the block's V2 scope (DOCS 4.4).
+#[derive(Clone, Copy, PartialEq)]
+pub enum Held {
+    /// V2's builtin of that name.
+    Builtin,
+    /// A `func` of the script.
+    Func,
+    /// A native pointer (16.6).
+    Native,
+    /// A function or an object of a language.
+    Imported,
+    Variable,
+}
+
+impl Held {
+    fn of(found: &Value, name: &str) -> Held {
+        use crate::runtime::value::Callable;
+        match found {
+            // A name the script declared over a builtin (`let env = …`) is the script's variable.
+            Value::Func(f) if matches!(&**f, Callable::Builtin(d) if d.name == name) => Held::Builtin,
+            Value::Func(f) if matches!(&**f, Callable::Closure { .. }) => Held::Func,
+            Value::Handle(h) if h.is_native() => Held::Native,
+            Value::Func(_) | Value::Handle(_) => Held::Imported,
+            _ => Held::Variable,
+        }
+    }
+}
+
 /// A block whose code names a V2 variable gets Python's NameError or JavaScript's ReferenceError:
 /// the hint says how to pass the variable in (DOCS 4.4). Only for a name the block's scope has
-/// and that isn't one of its args.
-fn hint_v2_variable(b: &EngineBlock, env: &Env, e: &ErrorValue) {
+/// (`held` says what it is there) and that isn't one of its args.
+fn hint_v2_variable(b: &EngineBlock, held: impl FnOnce(&str) -> Option<Held>, e: &ErrorValue) {
     if &*e.kind != "ForeignError" {
         return;
     }
@@ -103,11 +131,10 @@ fn hint_v2_variable(b: &EngineBlock, env: &Env, e: &ErrorValue) {
     if b.args.iter().any(|(arg, _)| &*arg.text == name) {
         return;
     }
-    let Some(found) = crate::runtime::env::lookup(env, name) else { return };
+    let Some(found) = held(name) else { return };
     let tag = &b.tag.text;
-    // V2's own functions (`print` in a @js block): the block's language has its own way. A name
-    // the script declared over a builtin (`let env = …`) is the script's variable.
-    if matches!(&found, crate::runtime::value::Value::Func(f) if matches!(&**f, crate::runtime::value::Callable::Builtin(d) if d.name == name)) {
+    // V2's own functions (`print` in a @js block): the block's language has its own way.
+    if found == Held::Builtin {
         let (own, lang) = match lang {
             "py" => (python_way(name), "Python"),
             "lua" => (lua_way(name), "Lua"),
@@ -120,17 +147,17 @@ fn hint_v2_variable(b: &EngineBlock, env: &Env, e: &ErrorValue) {
         let _ = e.hint.set(text.into());
         return;
     }
-    let text = match &found {
+    let text = match found {
         // A func of the file: what DOCS 6.2 shows for functions (round 16).
-        crate::runtime::value::Value::Func(f) if matches!(&**f, crate::runtime::value::Callable::Closure { .. }) => {
+        Held::Func => {
             format!("'{name}' is a V2 function, and blocks don't see V2's names: import it in the block, @import {{ {name} }} from v2, or pass it in, @{tag}({name}) {{ ... }}")
         }
         // A native pointer goes only to extern functions (16.6): a block can't have it.
-        crate::runtime::value::Value::Handle(h) if h.is_native() => {
+        Held::Native => {
             format!("'{name}' is a native pointer, and native pointers go only to extern functions, not to blocks")
         }
         // What the file imported from a language: the block imports it its own way.
-        crate::runtime::value::Value::Func(_) | crate::runtime::value::Value::Handle(_) => {
+        Held::Imported => {
             format!("'{name}' is a name V2 imported, and blocks don't see V2's names: import it in the block, as its language does, or pass it in, @{tag}({name}) {{ ... }}")
         }
         _ => format!("'{name}' is a V2 variable, and blocks don't see V2 variables: pass it in, @{tag}({name}) {{ ... }}"),
@@ -219,16 +246,22 @@ fn mentions_read(body: &str, name: &str) -> bool {
     text.match_indices(name).any(|(i, _)| !text[..i].chars().next_back().is_some_and(part) && !text[i + name.len()..].chars().next().is_some_and(part))
 }
 
+/// `Interp::block_name`, for `v2 build`, which writes a NameError's hint about a block into the
+/// program (23.6).
+pub fn block_name(registry: &super::registry::Registry, sm: &crate::syntax::span::SourceMap, b: &EngineBlock) -> String {
+    match &b.label {
+        Some(label) => format!("block '{}'", label.text),
+        None => {
+            let tag = registry.canonical(&b.tag.text).map_or_else(|| b.tag.text.clone(), |s| s.id.clone());
+            format!("@{tag} block at {}:{}", sm.file(b.span.file).display, b.span.line)
+        }
+    }
+}
+
 impl Interp {
     /// `block 'stats'`, or `@py block at main.v2:12` without a label; tags print canonical (12.1).
     pub fn block_name(&self, b: &EngineBlock) -> String {
-        match &b.label {
-            Some(label) => format!("block '{}'", label.text),
-            None => {
-                let tag = self.registry.canonical(&b.tag.text).map_or_else(|| b.tag.text.clone(), |s| s.id.clone());
-                format!("@{tag} block at {}:{}", self.sm.file(b.span.file).display, b.span.line)
-            }
-        }
+        block_name(&self.registry, &self.sm, b)
     }
 
     /// A block is reached (12.1): a definition block loads on its first reach, and later reaches
@@ -291,7 +324,9 @@ impl Interp {
             }
             // Steps 2-7 fail the unit for good (12.1).
             Err(Flow::Error(e)) => {
-                hint_v2_variable(b, env, &e);
+                // A built program's scopes are its compiled code's (23.6).
+                let carried = self.carried;
+                hint_v2_variable(b, |name| if carried { crate::build::carried::held(name) } else { crate::runtime::env::lookup(env, name).map(|v| Held::of(&v, name)) }, &e);
                 if definition {
                     self.units.insert(b.unit_id, UnitState::Failed(e.clone()));
                 }
@@ -299,6 +334,14 @@ impl Interp {
             }
             Err(other) => Err(other),
         }
+    }
+
+    /// What reaching `b` does before its args are evaluated (12.1), for the compiled code of a
+    /// built program, which evaluates them itself and then reaches the block (23.6): what waits
+    /// for the language runs, and a language that isn't there is its error.
+    pub(crate) fn block_begin(&mut self, b: &EngineBlock) -> Exec<()> {
+        self.before_block(b)?;
+        self.registry.resolve_tag(&b.tag.text).map(|_| ()).map_err(|f| self.raise(f, b.tag.span))
     }
 
     /// 12.1 step 3 for a run engine's block: `@export` or an inner `@import` is an ImportError, at
@@ -399,6 +442,8 @@ impl Interp {
     fn run_unit(&mut self, b: &Rc<EngineBlock>, env: &Env, want_value: bool) -> Exec<(Value, Vec<Export>)> {
         let at = b.tag.span;
         let need = self.line.need.take();
+        // A built program's compiled code evaluated the args (23.6).
+        let mut given = self.block_args.take();
         // Compiled: the cache comes before the toolchain, so a cached block needs no compiler
         // (15.1); compiled blocks take no args (4.4).
         if let Some(spec) = self.registry.canonical(&b.tag.text).filter(|s| s.kind == crate::engines::spec::EngineKind::Compiled) {
@@ -421,16 +466,24 @@ impl Interp {
                 return Err(flow);
             }
             let mut args = Vec::with_capacity(b.args.len());
-            for (name, expr) in &b.args {
-                args.push((name.text.clone(), self.eval(expr, env)?, expr.span));
+            for (i, (name, expr)) in b.args.iter().enumerate() {
+                let value = match &mut given {
+                    Some(values) => std::mem::replace(&mut values[i], Value::Null),
+                    None => self.eval(expr, env)?,
+                };
+                args.push((name.text.clone(), value, expr.span));
             }
             let _ = need;
             let value = self.run_engine_block(&engine, b, &args, want_value, at)?;
             return Ok((value, Vec::new()));
         }
         let mut args = Vec::with_capacity(b.args.len());
-        for (name, expr) in &b.args {
-            args.push((name, self.eval(expr, env)?, expr.span));
+        for (i, (name, expr)) in b.args.iter().enumerate() {
+            let value = match &mut given {
+                Some(values) => std::mem::replace(&mut values[i], Value::Null),
+                None => self.eval(expr, env)?,
+            };
+            args.push((name, value, expr.span));
         }
         let key = engine.spec.session_of.clone().unwrap_or_else(|| engine.spec.id.clone());
         let imports = self.inner_imports(b, &key)?;

@@ -73,7 +73,7 @@ pub fn find(path: &str, sm: &SourceMap, entry: FileId, program: &[Stmt], parsed:
         Parsed::Failed(_) => None,
     }));
     for (file, p) in programs {
-        if super::program::refused(p).is_some() || super::program::names_engine_builtin(p) {
+        if super::program::refused(p, None).is_some() || super::program::names_engine_builtin(p) {
             return None;
         }
         let loaded = |spec: &str| crate::runtime::module::locate(sm, file, spec).is_ok_and(|at| parsed.contains_key(&at) || &at == entry_path);

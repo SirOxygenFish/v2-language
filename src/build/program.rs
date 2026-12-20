@@ -44,6 +44,9 @@ const RUNTIME: &[(&str, &str)] = &[
     ("numbers.c", include_str!("v2rt/numbers.c")),
 ];
 
+/// What the runtime of a program that carries `v2` has more (23.6).
+const CARRIED: &[(&str, &str)] = &[("v2host.h", include_str!("v2rt/v2host.h")), ("host.c", include_str!("v2rt/host.c"))];
+
 /// Past this many temporaries a function keeps them on the heap (`Gen::locals`).
 const BIG_TEMPS: usize = 64;
 
@@ -111,8 +114,12 @@ fn build_to(path: &str, cfg: Rc<crate::config::Config>, for_run: Option<&Path>) 
         Some(Parsed::Ok { program, .. }) => Some(&program[..]),
         _ => None,
     })).collect();
+    // A program with a block carries the runtime (23.6), which then does what its blocks need;
+    // `parallel()` isn't in one yet.
+    let carried = programs.iter().any(|p| has_block(p));
+    let reg = carried.then(|| crate::engines::registry::Registry::real(cfg.clone(), crate::engines::resolve::CacheMode::ReadWrite));
     for prog in &programs {
-        if let Some((span, what)) = refused(prog) {
+        if let Some((span, what)) = refused(prog, reg.as_ref()) {
             let f = sm.file(span.file);
             stderrln!("{}:{}:{}: v2 build can't build {what}: run the script with v2 {path}", f.display, span.line, span.col);
             return 1;
@@ -125,6 +132,7 @@ fn build_to(path: &str, cfg: Rc<crate::config::Config>, for_run: Option<&Path>) 
         }
     }
     let mut gen = Gen::new(&sm, &parsed, &outcomes);
+    gen.carried = reg.as_ref();
     // A build a run started (23.5): each file's folder is script_dir(), as in the run.
     gen.absolute_dirs = for_run.is_some();
     let mut typed_files: Vec<(FileId, &[Stmt])> = vec![(file, &program[..])];
@@ -147,9 +155,20 @@ fn build_to(path: &str, cfg: Rc<crate::config::Config>, for_run: Option<&Path>) 
         }
     }
     if let Some(exe) = for_run {
-        return if compile(&c, exe, cfg).is_ok() { 0 } else { 1 };
+        return if compile(&c, exe, cfg, None).is_ok() { 0 } else { 1 };
     }
-    match compile(&c, &out, cfg) {
+    // The sources a carried runtime reads again (23.6): every file, in the order of their ids,
+    // each with its path from the script's folder; and which of them is the script.
+    let sources: Option<Vec<(String, Vec<u8>)>> = reg.is_some().then(|| {
+        let entry = &sm.file(file).path;
+        let rel = |path: &Path| {
+            let (dir, name) = (relative_dir(entry, path), path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            if dir.is_empty() { name } else { format!("{dir}/{name}") }
+        };
+        let files = sm.files().iter().enumerate().map(|(id, f)| (format!("src/{id}"), super::carried::source_entry(&rel(&f.path), &f.display, &f.text)));
+        std::iter::once(("entry".to_string(), rel(entry).into_bytes())).chain(files).collect()
+    });
+    match compile(&c, &out, cfg, sources.as_deref()) {
         Ok(()) => {
             let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             stdoutln!("built {name} ({nfiles} file{})", if nfiles == 1 { "" } else { "s" });
@@ -197,7 +216,10 @@ enum Failure {
 /// The generated C and the runtime, compiled: the runtime's objects once per compiler and
 /// runtime text (cached in `~/.v2/cache/build/rt-<key>`), then the program, into `out` through a
 /// temp name and a rename.
-fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config>) -> Result<(), Failure> {
+/// `carry`: the program carries the runtime (23.6): its code is a shared object with the same
+/// runtime built as one (`-fPIC`, a cache key of its own), and `out` is this `v2`, then the
+/// shared object and `carry`'s entries, then the trailer.
+fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config>, carry: Option<&[(String, Vec<u8>)]>) -> Result<(), Failure> {
     let reg = crate::engines::registry::Registry::real(cfg, crate::engines::resolve::CacheMode::ReadWrite);
     let cc: Vec<OsString> = match reg.resolve_tag("c") {
         Ok(e) => e.argv.clone(),
@@ -205,7 +227,13 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
         Err(_) => return Err(Failure::NoCompiler("v2 build needs a C compiler".into())),
     };
     // Debug builds of v2 make programs that take its test switches (V2_TEST_MAX_READ).
-    let flags: &[&str] = if cfg!(debug_assertions) { &["-O2", "-std=gnu11", "-w", "-DV2_DEBUG"] } else { &["-O2", "-std=gnu11", "-w"] };
+    let mut flags: Vec<&str> = if cfg!(debug_assertions) { vec!["-O2", "-std=gnu11", "-w", "-DV2_DEBUG"] } else { vec!["-O2", "-std=gnu11", "-w"] };
+    // Hidden symbols: the code reaches its own globals and functions directly, as a program's does.
+    if carry.is_some() {
+        flags.extend(["-fPIC", "-fvisibility=hidden", "-DV2_CARRIED"]);
+    }
+    let flags = &flags[..];
+    let runtime: Vec<(&str, &str)> = RUNTIME.iter().chain(if carry.is_some() { CARRIED } else { &[] }).copied().collect();
     let mut hasher_input = Vec::new();
     for a in &cc {
         hasher_input.extend_from_slice(a.to_string_lossy().as_bytes());
@@ -215,7 +243,7 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
         hasher_input.extend_from_slice(f.as_bytes());
         hasher_input.push(0);
     }
-    for (name, text) in RUNTIME {
+    for (name, text) in &runtime {
         hasher_input.extend_from_slice(name.as_bytes());
         hasher_input.push(0);
         hasher_input.extend_from_slice(text.as_bytes());
@@ -227,16 +255,16 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
     };
     let rt_name = format!("rt-{}", &key[..16]);
     let rt = root.join(&rt_name);
-    let objects: Vec<String> = RUNTIME.iter().filter(|(n, _)| n.ends_with(".c")).map(|(n, _)| n.replace(".c", ".o")).collect();
+    let objects: Vec<String> = runtime.iter().filter(|(n, _)| n.ends_with(".c")).map(|(n, _)| n.replace(".c", ".o")).collect();
     // Temp folders a killed build left behind, a day old (15.7).
     super::cache::sweep(&root);
     if !objects.iter().all(|o| rt.join(o).is_file()) {
         let tmp = super::cache::temp_dir(&root, &rt_name).map_err(|e| Failure::Io(format!("cannot make a build folder in {}: {e}", root.display())))?;
         let built = (|| {
-            for (name, text) in RUNTIME {
+            for (name, text) in &runtime {
                 std::fs::write(tmp.join(name), text).map_err(|e| Failure::Io(format!("cannot write {name}: {e}")))?;
             }
-            let names: Vec<&str> = RUNTIME.iter().map(|(n, _)| *n).filter(|n| n.ends_with(".c")).collect();
+            let names: Vec<&str> = runtime.iter().map(|(n, _)| *n).filter(|n| n.ends_with(".c")).collect();
             compile_each(&cc, flags, &names, &tmp)
         })();
         if let Err(f) = built {
@@ -246,7 +274,8 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
         super::cache::commit(&root, &tmp, &rt_name, "builtins.o").map_err(|e| Failure::Io(format!("cannot keep the runtime's build: {e}")))?;
     }
     let tmp = super::cache::temp_dir(&root, "prog").map_err(|e| Failure::Io(format!("cannot make a build folder in {}: {e}", root.display())))?;
-    let written = std::iter::once(("v2rt.h", RUNTIME[0].1)).chain(files.iter().map(|(n, c)| (n.as_str(), c.as_str()))).try_for_each(|(name, text)| {
+    let headers = runtime.iter().copied().filter(|(n, _)| *n == "v2rt.h" || *n == "v2host.h");
+    let written = headers.chain(files.iter().map(|(n, c)| (n.as_str(), c.as_str()))).try_for_each(|(name, text)| {
         std::fs::write(tmp.join(name), text).map_err(|e| Failure::Io(format!("cannot write {name}: {e}")))
     });
     if let Err(f) = written {
@@ -264,13 +293,20 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
     if r.is_ok() {
         let mut argv = cc.clone();
         argv.extend(flags.iter().map(OsString::from));
+        if carry.is_some() {
+            argv.push("-shared".into());
+        }
         argv.extend(inputs);
         argv.extend(objects.iter().map(|o| rt.join(o).into_os_string()));
         argv.extend(["-o", "prog", "-lm", "-lpthread"].map(OsString::from));
         r = run_cc(&argv, &tmp);
     }
     if r.is_ok() {
-        if let Err(e) = put_in_place(&tmp.join("prog"), out) {
+        let placed = match carry {
+            None => put_in_place(&tmp.join("prog"), out),
+            Some(entries) => carry_in_place(&tmp.join("prog"), entries, out),
+        };
+        if let Err(e) = placed {
             let _ = std::fs::remove_dir_all(&tmp);
             return Err(Failure::Io(format!("cannot write {}: {e}", out.display())));
         }
@@ -287,24 +323,45 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
 /// written. The name is a new file of V2's own (`create_new`: O_EXCL, never a file or a link
 /// another user put there first, as in a shared folder), the next number when it is taken.
 fn put_in_place(prog: &Path, out: &Path) -> std::io::Result<()> {
+    place(prog, out, |from, to| std::io::copy(from, to).map(|_| ()))
+}
+
+/// `put_in_place` for a program that carries the runtime (23.6): this `v2` as it is on disk,
+/// then the payload (`prog`, the shared object, and `entries`), then the trailer.
+fn carry_in_place(prog: &Path, entries: &[(String, Vec<u8>)], out: &Path) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    place(prog, out, |from, to| {
+        let offset = std::io::copy(&mut std::fs::File::open(std::env::current_exe()?)?, to)?;
+        let mut so = Vec::new();
+        from.read_to_end(&mut so)?;
+        let all: Vec<(String, Vec<u8>)> = std::iter::once(("prog.so".to_string(), so)).chain(entries.iter().cloned()).collect();
+        let payload = super::carried::pack(&all);
+        to.write_all(&payload)?;
+        to.write_all(&super::carried::trailer(offset, &payload))
+    })
+}
+
+/// A new file next to `out` that `write` fills from `prog` (open), with `prog`'s mode, renamed
+/// over `out`.
+fn place(prog: &Path, out: &Path, write: impl FnOnce(&mut std::fs::File, &mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut from = std::fs::File::open(prog)?;
     let mode = from.metadata()?.permissions();
     let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    for n in 0.. {
+    let mut n = 0;
+    let (staged, mut to) = loop {
         let staged = out.with_file_name(format!(".{name}.tmp{}-{n}", std::process::id()));
-        let mut to = match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&staged) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => continue,
+        match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&staged) {
+            Ok(f) => break (staged, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
             Err(e) => return Err(e),
-        };
-        let moved = std::io::copy(&mut from, &mut to).and_then(|_| to.set_permissions(mode.clone())).and_then(|_| std::fs::rename(&staged, out));
-        if moved.is_err() {
-            let _ = std::fs::remove_file(&staged);
         }
-        return moved;
+    };
+    let moved = write(&mut from, &mut to).and_then(|_| to.set_permissions(mode)).and_then(|_| std::fs::rename(&staged, out));
+    if moved.is_err() {
+        let _ = std::fs::remove_file(&staged);
     }
-    unreachable!()
+    moved
 }
 
 /// `cc -c` for each of `names` in `dir`, all at once (a helper thread each); the first failure,
@@ -423,8 +480,11 @@ fn import_outcomes(sm: &mut SourceMap, entry: FileId, program: &[Stmt], parsed: 
 // -- what a built program can't hold (23.1) ------------------------------------------------------
 
 /// The first block, `import` from a block or package, `extern` or call of an engine builtin by
-/// name, with what it is.
-pub(super) fn refused(program: &[Stmt]) -> Option<(Span, String)> {
+/// name, with what it is. With `reg` (the build's languages; the program carries the runtime,
+/// 23.6), a block of a worker or run language without `@export` and `@import` is none, and
+/// `parallel`, which copies the process and its languages' sessions with it, is one.
+pub(super) fn refused(program: &[Stmt], reg: Option<&crate::engines::registry::Registry>) -> Option<(Span, String)> {
+    use crate::engines::spec::{CustomKind, EngineKind};
     let found: std::cell::RefCell<Option<(Span, String)>> = std::cell::RefCell::new(None);
     let note = |span: Span, what: String| {
         let mut f = found.borrow_mut();
@@ -432,14 +492,28 @@ pub(super) fn refused(program: &[Stmt]) -> Option<(Span, String)> {
             *f = Some((span, what));
         }
     };
+    let block = |b: &EngineBlock| {
+        let Some(reg) = reg else { return note(b.span, format!("a @{} block", b.tag.text)) };
+        if let Some(ex) = &b.directives.exports {
+            return note(ex.at.unwrap_or(b.span), "a block with @export".into());
+        }
+        if let Some(imp) = b.directives.imports.first() {
+            return note(imp.span, "a block with @import".into());
+        }
+        match reg.canonical(&b.tag.text) {
+            Some(spec) if spec.kind == EngineKind::Compiled => note(b.span, format!("a @{} block", b.tag.text)),
+            Some(spec) if spec.custom.as_ref().is_some_and(|c| c.kind == CustomKind::Build) => note(b.span, format!("a @{} block (a build: language)", b.tag.text)),
+            _ => {}
+        }
+    };
     walk_stmts(program, &mut |s| match &s.kind {
-        StmtKind::Block(b) => note(b.span, format!("a @{} block", b.tag.text)),
+        StmtKind::Block(b) => block(b),
         StmtKind::EngineImport(i) => note(i.span, "an import from a block or package".into()),
         StmtKind::Extern(_) => note(s.span, "an extern".into()),
         StmtKind::Lang { .. } => note(s.span, "a lang statement".into()),
         _ => {}
     }, &mut |e| match &e.kind {
-        ExprKind::Block(b) => note(b.span, format!("a @{} block", b.tag.text)),
+        ExprKind::Block(b) => block(b),
         ExprKind::Call { callee, .. } => {
             if let ExprKind::Name(n, _) = &callee.kind {
                 if ENGINE_BUILTINS.contains(&&**n) {
@@ -447,9 +521,18 @@ pub(super) fn refused(program: &[Stmt]) -> Option<(Span, String)> {
                 }
             }
         }
+        // The builtin, however it is used: called, or held to be called later.
+        ExprKind::Name(n, Loc::Builtin(_) | Loc::Unresolved) if reg.is_some() && &**n == "parallel" => note(e.span, "parallel() in a program with blocks".into()),
         _ => {}
     });
     found.into_inner()
+}
+
+/// Whether a program has a block: built, it carries the runtime (23.6).
+fn has_block(program: &[Stmt]) -> bool {
+    let (mut stmt, mut expr) = (false, false);
+    walk_stmts(program, &mut |s| stmt |= matches!(s.kind, StmtKind::Block(_)), &mut |e| expr |= matches!(e.kind, ExprKind::Block(_)));
+    stmt || expr
 }
 
 /// Whether a program names an engine builtin at all: a built program gets a NameError where it
@@ -778,6 +861,9 @@ struct Gen<'a> {
     typed: super::typed::Plan<'a>,
     /// A program a run builds (23.5): `script_dir()` each file's own folder, not the program's.
     absolute_dirs: bool,
+    /// The program carries the runtime (23.6): it has blocks, and its code is a shared object.
+    /// The build's languages, for the names of blocks in messages.
+    carried: Option<&'a crate::engines::registry::Registry>,
     /// The most stack a call of each function's general code takes (`fx<n>`, by the
     /// `FuncDecl`'s address): typed code's stack guard (`v2_typed_room`).
     frames: HashMap<usize, usize>,
@@ -835,6 +921,7 @@ impl<'a> Gen<'a> {
             f: Fun::default(),
             typed: super::typed::Plan::default(),
             absolute_dirs: false,
+            carried: None,
             frames: HashMap::new(),
         }
     }
@@ -919,7 +1006,12 @@ impl<'a> Gen<'a> {
         let s = self.s(name);
         let opt = |t: Option<String>| t.map_or("NULL".to_string(), |t| c_string(t.as_bytes()));
         let i = self.names.len();
-        self.names.push(format!("{{{s}, {site}, {}, {}}}", opt(inside), opt(habit)));
+        // A program with blocks: a block of the file defines the name, or has it as its label (5.9).
+        let import = self.carried.map(|reg| {
+            let hint = self.scopes.get(&span.file).and_then(|s| s.import_hint(name, &|b| crate::engines::units::block_name(reg, self.sm, b)));
+            format!(", {}", opt(hint))
+        });
+        self.names.push(format!("{{{s}, {site}, {}, {}{}}}", opt(inside), opt(habit), import.unwrap_or_default()));
         self.name_index.insert((file, span.lo, name.clone()), i);
         i
     }
@@ -1532,7 +1624,14 @@ impl<'a> Gen<'a> {
             m(3),
             self.module_defs.len()
         );
-        out.push_str("int main(int argc, char **argv) { return v2_main(argc, argv, &PROGRAM); }\n");
+        if self.carried.is_some() {
+            // What the runtime's entry (`v2_carried`, host.c) runs, and each file's id in the
+            // runtime's own source map (23.6).
+            let ids: Vec<String> = self.files.iter().map(|id| id.0.to_string()).collect();
+            let _ = writeln!(out, "const Program *const v2_program = &PROGRAM;\nconst uint32_t v2_file_ids[] = {{{}}};", ids.join(", "));
+        } else {
+            out.push_str("int main(int argc, char **argv) { return v2_main(argc, argv, &PROGRAM); }\n");
+        }
         let mut chunks = std::mem::take(&mut self.bodies);
         chunks.extend(main);
         let mut files = vec![("prog.h".to_string(), header), ("tables.c".to_string(), out)];
@@ -1737,7 +1836,12 @@ impl<'a> Gen<'a> {
                     }
                 }
             }
-            StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Block(_) | StmtKind::Lang { .. } => {
+            StmtKind::Block(b) => {
+                let r = self.alloc();
+                self.block(b, false, r);
+                self.line(format!("v2_rel(&t[{r}]);"));
+            }
+            StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Lang { .. } => {
                 unreachable!("refused before code is made (23.1)")
             }
         }
@@ -1948,7 +2052,13 @@ impl<'a> Gen<'a> {
                 let (a, b) = (self.alloc(), self.alloc());
                 self.put_label(&top);
                 let two = second.is_some() as i32;
-                self.line(format!("if (!v2_iter_next(&t[{s}], &it[{k}], {two}, &t[{a}], &t[{b}])) goto {brk};"));
+                if self.carried.is_some() {
+                    // A handle's items come from its language as the loop goes (11.4): that can fail.
+                    let err = self.f.err.clone();
+                    self.line(format!("{{ int more = v2_iter_next(&t[{s}], &it[{k}], {two}, &t[{a}], &t[{b}]); if (more < 0) goto {err}; if (!more) goto {brk}; }}"));
+                } else {
+                    self.line(format!("if (!v2_iter_next(&t[{s}], &it[{k}], {two}, &t[{a}], &t[{b}])) goto {brk};"));
+                }
                 let sc = self.open(layout, body.reusable);
                 self.enter(sc);
                 match second {
@@ -2327,9 +2437,30 @@ impl<'a> Gen<'a> {
                 let fsym = self.func(d);
                 self.line(format!("t[{r}] = v2_closure({fsym}, {env});"));
             }
-            ExprKind::Block(_) => unreachable!("refused before code is made (23.1)"),
+            ExprKind::Block(b) => self.block(b, true, r),
         }
         self.f.sp = r + 1;
+    }
+
+    /// A block reached (12.1), by the runtime the program carries (23.6): what comes before its
+    /// args, the args in source order, then the block with them; its value into t[r] (null for
+    /// a statement). The by-name context is for 4.4's hint, which asks what a name is here.
+    fn block(&mut self, b: &'a EngineBlock, want_value: bool, r: usize) {
+        let (file, offset) = (b.unit_id.file.0, b.unit_id.offset);
+        let site = self.site(b.tag.span);
+        if !b.args.is_empty() {
+            self.check(format!("v2_block_begin({file}, {offset}, {site})"));
+        }
+        let base = self.f.sp;
+        for _ in &b.args {
+            self.alloc();
+        }
+        for (k, (_, x)) in b.args.iter().enumerate() {
+            self.expr_into(x, base + k);
+            self.f.sp = base + b.args.len();
+        }
+        let ctx = self.by_name();
+        self.check(format!("v2_block({file}, {offset}, &t[{base}], {}, {}, {site}, {ctx}, &t[{r}])", b.args.len(), want_value as i32));
     }
 
     fn name(&mut self, n: &Rc<str>, loc: Loc, span: Span, r: usize) {

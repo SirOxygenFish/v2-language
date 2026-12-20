@@ -468,6 +468,7 @@ static int value(JP *p, V *out) {
 /* from_json(text) (5.10). */
 int v2b_from_json(V *a, int site, V *out) {
     (void)site;
+    if (V2_HANDLE(a[0])) return v2_str_handle_fail("from_json", "text");
     if (a[0].t != T_STR) return v2_fail("TypeError", "from_json() argument 'text' must be a str, got %s", v2_type_name(a[0]));
     Str *t = (Str *)a[0].o;
     JP p = {(const unsigned char *)t->p, t->len, 0};
@@ -616,13 +617,18 @@ static const char *const NOT_JSON_HINT[] = {
 };
 
 static int not_json(JW *w, V v) {
+    /* A handle: to_data first, or the block for a type that can't convert (11.5). */
+    if (V2_HANDLE(v)) {
+        Str *plain = ((Foreign *)v.o)->plain;
+        return v2_fail("TypeError", "cannot convert handle to JSON%s%s (%s)", w->path.len ? " at " : "", w->path.len ? w->path.p : "", plain ? plain->p : "use to_data(h) first");
+    }
     Buf what = {0};
     if (v.t == T_FLOAT) {
         v2_buf_str(&what, "the float ");
         v2_float_text(&what, v.f);
     } else
         v2_buf_str(&what, v2_type_name(v));
-    int r = v2_fail_hint("TypeError", NOT_JSON_HINT[v.t], "cannot convert %s to JSON%s%s", what.p, w->path.len ? " at " : "",
+    int r = v2_fail_hint("TypeError", NOT_JSON_HINT[v.t == T_FOREIGN ? T_FUNC : v.t], "cannot convert %s to JSON%s%s", what.p, w->path.len ? " at " : "",
                          w->path.len ? w->path.p : "");
     free(what.p);
     return r;

@@ -8,10 +8,10 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 11, the syntax refresh: 11.1 (short functions), 11.2 (optional parentheses, `catch e`), 11.3 (`${…}` without `f`), 11.4 (builtin names), 11.5 (error type names), 11.6 ("language", `lang NAME { … }`), 11.7 (`build:`) and 11.8 (one `import`) done 2026-12-19 |
-| **Next task** | Push Phase 11; then the next phase: built programs carry their languages (Plans) |
+| **Current phase** | Phase 12, built programs carry their languages (designed 2026-12-19; Phase 11, the syntax refresh, done and pushed the same day) |
+| **Next task** | 12.1.2: definition blocks and imports in built programs (12.1.1 done 2026-12-20: the runtime carries a compiled program, and action blocks run in it) |
 | **Released** | v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
-| **Last update** | 2026-12-19 |
+| **Last update** | 2026-12-20 |
 
 ## What V2 is made of
 
@@ -20,8 +20,9 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 - **Three ways to run a program:**
   - interpreted: a tree walker plus a bytecode VM for functions and loops (INTERNALS 5.12);
   - JIT: copy-and-patch machine code for the VM's code on x86-64 (5.13);
-  - compiled: `v2 build` turns a script without blocks into C linked with its own C runtime,
-    `v2rt` (ch. 23).
+  - compiled: `v2 build` turns a script into C linked with its own C runtime, `v2rt` (ch. 23);
+    a script with blocks carries V2's runtime, which runs them (23.6; so far blocks without
+    `@export` and `@import` of worker and run languages).
   - From its second run, `v2 app.v2` runs a block-free script that took 50 ms or more as its
     built program (23.5).
 - **How other languages get in:**
@@ -166,6 +167,31 @@ rewritten ones, and explains each difference.
 - [x] **11.8** One `import` in V2 code for files, blocks and packages: `import { a } from stats`,
       `import py.numpy as np`; `@import` stays inside blocks and is a `SyntaxError` in V2 code.
 
+## Phase 12: built programs carry their languages
+
+My rule (2026-12-19): blocks are interpreted when the V2 program is interpreted and compiled
+when it is compiled; a language that only has an interpreter goes into the executable with only
+what the program uses. The design and its measurements are in `proto/built-languages/design.md`;
+I said yes to 12.1-12.4. `v2 FILE` doesn't change, and a program without blocks builds as before.
+
+- [ ] **12.1** `v2 build` takes blocks. The V2 code is compiled to C as before, into a shared
+      object; the executable is the V2 runtime with that object and the sources after it, and
+      the runtime does what blocks need through one API. Checked built against run on the tests
+      that `V2_TEST_BUILD` skips today.
+  - [x] **12.1.1** The runtime carries a compiled program; action blocks (worker and run
+        languages) with their args, values, functions passed in, handles and errors. 109 tests
+        with blocks build now (349 still hold what isn't built), each the same built as run.
+  - [ ] **12.1.2** Definition blocks, `import … from` blocks and packages, `@import … from v2`.
+  - [ ] **12.1.3** Compiled blocks and `build:` languages built by `v2 build` and carried in
+        the file; `extern`, `lang`, `has_lang`.
+  - [ ] **12.1.4** Ending and interrupts, output order and `parallel()` as `v2 FILE` has them;
+        every block test built.
+- [ ] **12.2** `v2 build --pack`: a trial run records the files the languages use, and they go
+      into the executable (measured in the prototype: Python 10.3 MB, Lua 0.34 MB, Node 130 MB).
+- [ ] **12.3** The list file: each trial run adds to a plain list beside the script.
+- [ ] **12.4** The packed files compressed (LZ4, my own code: Python 10.3 to 5.7 MB, Node 130 to
+      66 MB with the lz4 tool).
+
 ## Speed
 
 The table (ms, medians of `bench/compare.py` on my machine with the v0.2.0 code, 2026-12-16):
@@ -216,10 +242,9 @@ Talked over on 2026-12-17. None of this is in the code or DOCS; each starts with
   and `v2 build` turns its programs into machine code by specializing the interpreter to them
   (the first Futamura projection, as PyPy, Truffle and weval do). First for interpreters written
   in V2.
-- **Built programs carry their languages** (my call 2026-12-19, the step after Phase 11): `v2 build`
-  takes blocks. A `build:` language's blocks are compiled into the program; a language with only
-  an interpreter has the interpreter packed into the program, with only the files and libraries
-  the program uses, if that can be found reliably.
+- **Packed programs for older systems:** carry glibc and its loader too, so a program packed on
+  a new system runs on Debian 12 and Ubuntu 22.04 (12.2's programs need the glibc of the
+  machine that packed them, or newer).
 - **One compiled program for every system,** other languages inside it (Cosmopolitan's APE was
   the 8.4 try, removed in 10.7).
 - **Self-hosting:** V2 written in V2.

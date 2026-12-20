@@ -1,0 +1,29 @@
+// requires: py
+// 23.6 (12.1.1's review): a value nested deeper than a language takes is refused by the
+// run's own error (10.5: 256 levels to a worker; 5.10: 1000 as JSON for a run language), however
+// deep it is. Before the fix a built program used up its stack on a value 300,000 deep.
+func nest(n) {
+    let x = []
+    for i in range(n) { x = [x] }
+    return x
+}
+for n in [255, 256, 300, 300000] {
+    try {
+        print(n, "py:", @py(x: nest(n)) { 1 })
+    } catch e {
+        print(n, "py:", e.type, e.message, e.line, e.col)
+    }
+}
+for n in [300, 999, 1000, 5000] {
+    try {
+        print(n, "sh:", len(@sh(x: nest(n)) { echo "$V2_ARG_x" }))
+    } catch e {
+        print(n, "sh:", e.type, e.message, e.line, e.col)
+    }
+}
+func deep() { return nest(300) }
+try {
+    print(@py(deep) { deep() })
+} catch e {
+    print("callback:", e.type, e.message, e.line, e.col)
+}

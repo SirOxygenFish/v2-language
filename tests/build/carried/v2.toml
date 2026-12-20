@@ -1,0 +1,3 @@
+[lang.sh]
+run = "bash {file}"
+ext = "sh"

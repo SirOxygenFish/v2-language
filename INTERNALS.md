@@ -1007,11 +1007,11 @@ IDs are in the tests' comments or names (not R28, R68, R69).
 
 ## 23. Built programs (`v2 build`)
 
-The script and its V2 imports compiled to C and built with the C runtime `v2rt` into one executable. It does what `v2 FILE` does; 23.4 compares them.
+The script and its V2 imports compiled to C and built with the C runtime `v2rt` into one executable. It does what `v2 FILE` does; 23.4 compares them. A program with blocks is that code as a shared object inside a copy of `v2` (23.6).
 
 ### 23.1 What builds
 
-All but engine blocks, an `import` from blocks or packages, `extern`, a `lang` statement, and `has_lang` called by name: `FILE:LINE:COL: v2 build can't build <what>: run the script with v2 FILE`, exit 1. No `v2.toml`, no workers; `script_dir()` is the executable's folder.
+Plain V2, and blocks of worker and run languages that have no `@export` and no `@import` (23.6). Not: a block with `@export` or `@import`, a block of a compiled language or of a `build:` language (as the build's `v2.toml` has them), an `import` from blocks or packages, `extern`, a `lang` statement, `has_lang` called by name, and in a program with blocks any use of the builtin `parallel` (it copies the process, its sessions with it): `FILE:LINE:COL: v2 build can't build <what>: run the script with v2 FILE`, exit 1. Without blocks: no `v2.toml`, no workers. `script_dir()` is the executable's folder.
 
 ### 23.2 The compiler
 
@@ -1023,8 +1023,32 @@ C11, libc only, `src/build/v2rt/`, message for message with the Rust runtime (`g
 
 ### 23.4 Conformance
 
-`V2_TEST_BUILD=1` runs each block-free test built (others skip). CI runs it and `V2_TEST_BUILT_RUN=now`.
+`V2_TEST_BUILD=1` runs each test built that `v2 build` takes (a test it refuses by 23.1 skips). CI runs it and `V2_TEST_BUILT_RUN=now`. `bench/diff.py --build-b` compares built against run.
 
 ### 23.5 Scripts run as their programs
 
-A buildable script with no engine builtin `exec`s its program from `~/.v2/cache/run/<script>-<files>` (`build/runs.rs`; `<files>` hashes this `v2`, the start folder and every loaded file). Else it runs, and a run of 50 ms or more starts `v2 build FILE` at priority 10 in its own session with `V2_BUILD_FOR_RUN` (exit 4: a file changed). `.lock` (stale after 10 minutes), `.failed` (no retry); programs unused for 30 days go. Debug builds: only under `V2_TEST_BUILT_RUN`.
+Only for scripts without blocks: under `v2 FILE` a block runs as the run runs it. A buildable script with no engine builtin `exec`s its program from `~/.v2/cache/run/<script>-<files>` (`build/runs.rs`; `<files>` hashes this `v2`, the start folder and every loaded file). Else it runs, and a run of 50 ms or more starts `v2 build FILE` at priority 10 in its own session with `V2_BUILD_FOR_RUN` (exit 4: a file changed). `.lock` (stale after 10 minutes), `.failed` (no retry); programs unused for 30 days go. Debug builds: only under `V2_TEST_BUILT_RUN`.
+
+### 23.6 Programs with blocks carry the runtime
+
+`build/carried.rs`, `v2rt/host.c`, `v2rt/v2host.h`. One implementation of blocks: `engines/` serves the compiled code; nothing of it is in C.
+
+**The file.** `[this v2 as current_exe() reads][payload][trailer]`, written through `put_in_place`. Trailer, the last 32 bytes: payload offset, length and sum (u64 LE; `carried::sum`, FNV-1a over the payload), `V2CARRY1`; it counts only when offset + length + 32 is the file's size. Payload: entries `name length u32, name, data length u64, data`: `prog.so`, `entry` (the script's path from its folder: its name), and `src/<FileId>` for every file of the build's source map in id order (`path from the entry's folder \0 shown name \0 text`).
+
+**Start.** `main` opens its own executable and reads the last 32 bytes before it reads arguments (`carried::locate`). Without a trailer the file is `v2` when it ends where its ELF image ends (after the section headers: `image_end`); a longer one is a program cut short or changed, and so is a payload that doesn't sum to the trailer's sum: `v2: this program can't start: its file was cut short or changed: copy or build it again`, exit 1, whatever the arguments. With a trailer no argument is `v2`'s (`Command::Carried`); `v2.toml` is read from the executable's folder (errors: exit 2). `carried::run`, on the interpreter thread: the sources added to a `SourceMap` in id order and read by the run's lexer and parser, so FileIds, unit ids and spans are the build's; one `Interp` (`carried: true`) with a `FileScope` per file, which never runs V2 code; `prog.so` from a memfd by `dlopen("/proc/self/fd/N")`, else from a file in the run folder; then `v2_carried(host, prog, argc, argv, stack, early)`. The runtime's thread, signals, watchdog and run folder are a run's.
+
+**The compiled code.** 23.2's C with `-fPIC -fvisibility=hidden -DV2_CARRIED -shared` and `v2rt` built the same way (its own cache key). Without `V2_CARRIED` every `V2_FOREIGN(v)` is 0 and `host.c` isn't built: a program without blocks is as before. A block is `v2_block_begin(file, offset, site)` when it has args (12.1's steps before them: the waiting line, the language resolved), its args in order, then `v2_block(…)`; the runtime takes the args through `Interp.block_args`.
+
+**The API.** Program → runtime (`V2Host`): `block_begin`, `block`, `call` (a function, or `h.method(…)` in one round trip), `get`/`set` (attribute or item), `len`, `str`, `to_data`, `iter`, `next`, `eq`, `release`, `stop` (exit at once: the output's reader went away), and the two last-byte cells of 2.4's line break, shared. Each returns 0 (value), 1 (error) or 2 (`exit()` ran in a V2 function called meanwhile). Runtime → program (`V2Prog`): `call` (a V2 function), `release`, `depth` and `frame` (the V2 calls in progress: `Interp::trace_at` and `call_depth` read them, so traces and 9.6's frame split are the run's), `name` (what a name is where the block being run is: DOCS 4.4's hint). A panic in a `V2Host` function is caught there: exit 101.
+
+**Values** cross copied, as tagged bytes, one malloc'd buffer a value, freed by the receiver: null, false, true, int, float, str, bytes, list, dict, error; `fn` (a V2 function: the program's `Func *` with a reference counted for the runtime, its name and parameters; the runtime keeps one `Callable::Carried` per function while it lives, so 11.8's one stub per function holds); `host` (a value that stays in the runtime under an id: a handle, a function of a block, an error that came from there; with a handle's tag, type and 11.5's block for a type `to_data` can't convert); `ref` (a list or dict open above: a value that holds itself arrives holding itself, so 10.5's messages are the run's). Below 1,024 levels (`X_DEPTH`) a list or dict crosses as null: past 10.5's 256 and JSON's 1,000, so the run's own error is raised first and a value nested without end can't use up the stack.
+
+**Foreign values in v2rt.** `T_FOREIGN`, a leaf like a str (before `T_LIST`: the collector doesn't look at it): `Foreign {id, func, callable, tag, type, plain}`. Call, method call, member, index, `len`, `str` (in containers too), `to_data`, `for` and `==` go to the runtime with the operation's place; `type()` and 11.7's TypeErrors are made in C from the stored tag and type (`host.c` has ops.rs's `handle_hint`, `operand_hint`, `number_error`). Freed, its id is released at the program's next call of the runtime, never from inside a free.
+
+**Errors.** Runtime → program: every field, the place as (shown file, line, col, the line's text, the caret's columns), the trace as texts, and the id the runtime keeps the `Rc<ErrorValue>` under (`Err.x`, an `ErrX`); `v2_report`, `e.<field>` and `v2_raise` read `x` when it is there, so an uncaught one prints as `render_error` prints it. Program → runtime: the id when it came from there (the same error back; `placed`, with the place and frames a throw in the program gave it when it had none), else its fields with (FileId, line, col) and its frames' texts. An uncaught `LangNotFoundError` is exit 3. A NameError's hint about a block (5.9) is written into the program (`NameSite.import`).
+
+**Output.** The program holds its own output (`v2rt`) and writes it before each call of the runtime and before a V2 function called from a block returns; the runtime's `Out` holds nothing (`unbuffered`). A write of it that fails where a run would still hold the bytes (5.10) keeps them, so the failure comes at the end of the run as a run's does (6.5), not as an IOError at the block.
+
+**Ending.** `v2_exit` (the end, `exit(n)`, after an uncaught error's report) ends the program's output, then `longjmp`s to the innermost entry from the runtime: `v2_carried` returns the code, or a V2 function called from a block returns 2, the runtime unwinds with `Flow::Exit`, and the program's caller of the runtime exits again. `carried::run` then ends as `run_script` does (`runtime::end_run`: `shutdown_sessions`, late output, notes, `reported`), and `main` stops the watchdog and removes the run folder.
+
+**Not as a run yet:** the stop path is the runtime's (6.5), which doesn't know what `v2rt` holds: on an interrupt up to 100 ms of the program's output isn't written. A V2 error that comes back through a language is a copy with the same fields and frames, its data copied too.

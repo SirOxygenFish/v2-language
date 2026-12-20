@@ -249,13 +249,15 @@ impl<'a> Index<'a> {
                 }
                 self.func(d);
             }
-            StmtKind::Import { .. } | StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Block(_) => {}
+            StmtKind::Block(b) => b.args.iter().for_each(|(_, x)| self.expr(x)),
+            StmtKind::Import { .. } | StmtKind::EngineImport(_) | StmtKind::Extern(_) => {}
         }
     }
 
     fn expr(&mut self, e: &'a Expr) {
         match &e.kind {
-            ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bytes(_) | ExprKind::Block(_) => {}
+            ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bytes(_) => {}
+            ExprKind::Block(b) => b.args.iter().for_each(|(_, x)| self.expr(x)),
             ExprKind::Name(n, loc) => {
                 if let Some(v) = self.var(*loc, n) {
                     self.uses.insert(addr(e), v);

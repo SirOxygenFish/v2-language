@@ -164,6 +164,12 @@ pub fn wrote_stdout(text: &[u8]) {
 }
 
 /// Note what a write to stderr ended with (`stderr!`, `print(stderr: true)`).
+/// Where the two bytes are, for a built program's compiled code, which writes its own output
+/// and keeps the same two (23.6).
+pub(crate) fn last_bytes() -> (*mut u8, *mut u8) {
+    (LAST_BYTE.as_ptr(), LAST_ERR_BYTE.as_ptr())
+}
+
 pub fn wrote_stderr(text: &[u8]) {
     if let Some(&b) = text.last() {
         LAST_BYTE.store(b, std::sync::atomic::Ordering::Relaxed);
@@ -264,6 +270,8 @@ pub struct Out {
     /// Output that couldn't be written and whose `IOError` never reached the program (a block's
     /// own error won): the end of the run reports it (6.5).
     pub lost: Option<Rc<str>>,
+    /// A built program's runtime (23.6): every write goes out at once.
+    direct: bool,
 }
 
 impl Out {
@@ -271,7 +279,7 @@ impl Out {
         let stdout = std::io::stdout();
         let tty = stdout.is_terminal();
         let lock: StdoutLock<'static> = stdout.lock();
-        Out { w: Box::new(lock), tty, pending: &PENDING, flushed: std::time::Instant::now(), held: false, lost: None }
+        Out { w: Box::new(lock), tty, pending: &PENDING, flushed: std::time::Instant::now(), held: false, lost: None, direct: false }
     }
 
     /// An `Out` that collects into a shared buffer (tests).
@@ -289,7 +297,13 @@ impl Out {
         }
         let buf = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let pending = Box::leak(Box::new(Mutex::new(Vec::new())));
-        (Out { w: Box::new(Shared(buf.clone())), tty: true, pending, flushed: std::time::Instant::now(), held: false, lost: None }, buf)
+        (Out { w: Box::new(Shared(buf.clone())), tty: true, pending, flushed: std::time::Instant::now(), held: false, lost: None, direct: false }, buf)
+    }
+
+    /// Every write goes out at once: in a built program the compiled code holds the program's
+    /// output and this writes only what the languages print (23.6).
+    pub(crate) fn unbuffered(&mut self) {
+        self.direct = true;
     }
 
     pub fn write_str(&mut self, s: &str) -> Exec<()> {
@@ -304,7 +318,9 @@ impl Out {
         }
         let mut pending = lock(self.pending);
         pending.extend_from_slice(s);
-        if !self.tty && pending.len() < OUT_BUFFER && self.flushed.elapsed() < OUT_HOLD {
+        // What a run would hold for now (5.10).
+        let holds = !self.tty && pending.len() < OUT_BUFFER && self.flushed.elapsed() < OUT_HOLD;
+        if holds && !self.direct {
             self.held = true;
             if let Some(t) = flusher() {
                 t.unpark();
@@ -315,6 +331,11 @@ impl Out {
         self.held = !pending.is_empty();
         drop(pending);
         self.flushed = std::time::Instant::now();
+        // A built program's write that a run would still be holding: its failure waits, as the
+        // run's does, for the next write or the end of the run (6.5).
+        if holds && r.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::BrokenPipe) {
+            return Ok(());
+        }
         self.raise(r)
     }
 

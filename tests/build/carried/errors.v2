@@ -1,0 +1,65 @@
+// requires: py
+// Errors between a built program's compiled code and the runtime it carries (INTERNALS 9.6,
+// 23.6), as in a run: a block's error with every field and the V2 calls below it in its trace;
+// a V2 error through Python and back as itself, with Python's frames between its own; and the
+// hint for a block that names a V2 name (DOCS 4.4), which asks the compiled code what it is.
+func show(e) {
+    print(e.type, "|", e.foreign_type, "|", e.lang, "|", e.message, "|", e.file, e.line)
+    print(e.trace)
+}
+func inner() {
+    return @py { {}["missing"] }
+}
+func outer() {
+    return inner()
+}
+try {
+    outer()
+} catch e {
+    show(e)
+    print(str(e), "|", e.cause, e.hint, e.data)
+}
+func thrower(x) {
+    throw error("Mine", "from v2", {"x": x})
+}
+func call_it() {
+    return @py(thrower) { thrower(7) }
+}
+try {
+    call_it()
+} catch e {
+    show(e)
+    print(e.data, e.col)
+}
+print(@py(thrower) {
+    try:
+        thrower(1)
+    except V2Error as ex:
+        result = [ex.type, ex.message, ex.data]
+    result
+})
+let count = 3
+let shown = print
+func helper() {
+    return 1
+}
+func hint(f) {
+    try {
+        f()
+    } catch e {
+        print(e.foreign_type, "|", e.hint)
+    }
+}
+hint(() => @py { count + 1 })
+hint(() => @py { helper() })
+hint(() => @py { read_file("x") })
+hint(() => @py { shown(1) })
+hint(() => @py(count) { count + nothing })
+for i in 0..1 {
+    let local = i
+    try {
+        @py { local + 1 }
+    } catch e {
+        print(e.foreign_type, "|", e.hint)
+    }
+}

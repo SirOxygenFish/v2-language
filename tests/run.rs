@@ -9363,19 +9363,187 @@ fn build_makes_a_program_that_does_what_the_script_does() {
 }
 
 #[test]
-fn build_refuses_what_needs_another_language() {
-    // 23.1: the first in source order, with where it is and what to do instead.
+fn build_refuses_what_a_built_program_cannot_hold_yet() {
+    // 23.1: the first in source order, with where it is and what to do instead. A block of a
+    // worker or run language without @export and @import builds (23.6); the rest doesn't yet.
+    let toml = "[lang.ml]\nbuild = \"ocamlfind ocamlopt {file} -o {out}\"\next = \"ml\"\n";
     let cases = [
-        ("let x = 1\n@py {\n    print(1)\n}\n", "app.v2:2:1: v2 build can't build a @py block: run the script with v2 app.v2\n"),
-        ("let x = @js { 1 }\n", "app.v2:1:9: v2 build can't build a @js block: run the script with v2 app.v2\n"),
+        ("let x = 1\n@py {\n    @export { f }\n    def f(): return 1\n}\n", "app.v2:3:5: v2 build can't build a block with @export: run the script with v2 app.v2\n"),
+        ("@js {\n    @import { f } from v2\n    f()\n}\nfunc f() { return 1 }\n", "app.v2:2:5: v2 build can't build a block with @import: run the script with v2 app.v2\n"),
+        ("let x = @c {\n    int main() { return 0; }\n}\n", "app.v2:1:9: v2 build can't build a @c block: run the script with v2 app.v2\n"),
+        ("@ml { print_string \"x\" }\n", "app.v2:1:1: v2 build can't build a @ml block (a build: language): run the script with v2 app.v2\n"),
+        ("@py { 1 }\nimport { sqrt } from py.math\n", "app.v2:2:1: v2 build can't build an import from a block or package: run the script with v2 app.v2\n"),
+        ("@py { 1 }\nextern \"libc.so.6\" {\n    int getpid();\n}\n", "app.v2:2:1: v2 build can't build an extern: run the script with v2 app.v2\n"),
         ("print(has_lang(\"py\"))\n", "app.v2:1:7: v2 build can't build has_lang: run the script with v2 app.v2\n"),
         ("let x = 1\nlang r { run: \"Rscript {file}\" }\n", "app.v2:2:1: v2 build can't build a lang statement: run the script with v2 app.v2\n"),
+        // parallel() copies the process, and its languages' sessions with it: called, or held.
+        ("@py { 1 }\nprint(parallel([1, 2], x => x))\n", "app.v2:2:7: v2 build can't build parallel() in a program with blocks: run the script with v2 app.v2\n"),
+        ("let p = parallel\n@py { 1 }\n", "app.v2:1:9: v2 build can't build parallel() in a program with blocks: run the script with v2 app.v2\n"),
     ];
     for (src, want) in cases {
-        let (code, out, err, home) = run_with_files(&[("app.v2", src)], &["build", "app.v2"]);
+        let (code, out, err, home) = run_with_files(&[("app.v2", src), ("v2.toml", toml)], &["build", "app.v2"]);
         assert_eq!((code, out.as_str(), err.as_str()), (Some(1), "", want), "{src}");
         assert!(!home.0.join("app").exists());
     }
+    // Without blocks parallel() builds, as before; and a variable of that name is no parallel().
+    for src in ["print(parallel([1, 2], x => x * 2))\n", "let parallel = [2, 4]\n@sh { true }\nprint(parallel)\n"] {
+        let (code, _, err, home) = run_with_files(&[("app.v2", src), ("v2.toml", "[lang.sh]\nrun = \"bash {file}\"\next = \"sh\"\n")], &["build", "app.v2"]);
+        assert_eq!(code, Some(0), "{src}: {err}");
+        assert_eq!(run_built(&home, "app", &[]), (Some(0), "[2, 4]\n".to_string(), String::new()), "{src}");
+    }
+}
+
+/// 23.6 (12.1.1): a program with a block is this `v2`, then what `v2 build` added, then a
+/// trailer; started, it runs the program, every argument the program's, its languages from its
+/// own folder's v2.toml. A program without blocks is a plain program, with no `v2` in it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_built_program_with_blocks_carries_the_runtime() {
+    let toml = "[lang.sh]\nrun = \"bash {file}\"\next = \"sh\"\n";
+    let src = "print(args())\nfunc shout(s) { return s.upper() }\nlet out = @sh(name: shout(\"v2\")) { printf 'hello %s' \"$V2_ARG_name\" }\nprint(out)\ntry {\n    @sh { exit 3 }\n} catch e {\n    print(e.type, e.data.status, e.line)\n}\nexit(len(args()))\n";
+    let (code, out, err, home) = run_with_files(&[("app.v2", src), ("plain.v2", "print(args())\n"), ("v2.toml", toml)], &["build", "app.v2"]);
+    assert_eq!((code, out.as_str()), (Some(0), "built app (1 file)\n"), "{err}");
+    // Words that `v2` itself would read as its own.
+    let args = ["--version", "build", "x.v2", "check"];
+    let built = run_built(&home, "app", &args);
+    assert_eq!(built, (Some(4), "[\"--version\", \"build\", \"x.v2\", \"check\"]\nhello V2\nExitError 3 6\n".to_string(), String::new()));
+    let (code, out, err, _) = run_with_files(&[("app.v2", src), ("v2.toml", toml)], &[&["app.v2"][..], &args[..]].concat());
+    assert_eq!((code, out, err), built, "the run does the same");
+    // The file: this v2's bytes, the payload, and the trailer that says where the payload is
+    // and what its bytes sum to.
+    let (v2, app) = (std::fs::read(BIN).unwrap(), std::fs::read(home.0.join("app")).unwrap());
+    assert!(app.len() > v2.len() + 32 && app[..v2.len()] == v2[..], "the program starts with this v2");
+    let tail = &app[app.len() - 32..];
+    let field = |i: usize| u64::from_le_bytes(tail[i..i + 8].try_into().unwrap());
+    let (offset, len) = (field(0), field(8));
+    assert_eq!((offset, offset + len + 32, &tail[24..]), (v2.len() as u64, app.len() as u64, &b"V2CARRY1"[..]));
+    let payload = &app[offset as usize..(offset + len) as usize];
+    assert_eq!(field(16), payload_sum(payload));
+    let has = |needle: &[u8]| payload.windows(needle.len()).any(|w| w == needle);
+    assert!(has(b"prog.so") && has(b"entry") && has(b"src/0") && has(b"app.v2\0app.v2\0print(args())"), "the code and the source are in it");
+    // Moved to a folder without the v2.toml, the language isn't known there: the run's error.
+    let other = TempHome::new();
+    std::fs::copy(home.0.join("app"), other.0.join("app")).unwrap();
+    let (code, out, err) = run_built(&other, "app", &[]);
+    assert_eq!((code, out.as_str()), (Some(1), "[]\n"), "{err}");
+    assert!(err.starts_with("app.v2:3:11: UnknownLangError: unknown language '@sh'"), "{err}");
+    // No block: a plain program, a fraction of this v2's size, which reads no v2.toml.
+    let b = v2_command(&home.0).args(["build", "plain.v2"]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(b.status.code(), Some(0), "{}", String::from_utf8_lossy(&b.stderr));
+    let plain = std::fs::read(home.0.join("plain")).unwrap();
+    assert!(plain.len() < v2.len() / 2 && &plain[plain.len() - 8..] != b"V2CARRY1", "{} bytes", plain.len());
+    std::fs::write(home.0.join("v2.toml"), "not toml [").unwrap();
+    assert_eq!(run_built(&home, "plain", &["a"]), (Some(0), "[\"a\"]\n".to_string(), String::new()));
+    // The program with a block reads it, as a script there would: a configuration error, exit 2.
+    let (code, out, err) = run_built(&home, "app", &[]);
+    assert_eq!((code, out.as_str()), (Some(2), ""), "{err}");
+    assert!(err.contains("v2.toml"), "{err}");
+}
+
+/// A payload's sum as `build/carried.rs` `sum` makes it (FNV-1a, 64 bits).
+#[cfg(target_os = "linux")]
+fn payload_sum(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+/// 23.6: `v2` looks at the end of its own file for a trailer, and without one it is `v2` as
+/// before. A file with bytes after `v2`'s own and no trailer for them is a program that was cut
+/// short or changed: it says so, and never starts as `v2` with the program's arguments. With a
+/// trailer and a payload that isn't one, it says so too.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_v2_without_a_trailer_starts_as_before() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = TempHome::new();
+    let v2 = std::fs::read(BIN).unwrap();
+    let version = String::from_utf8(Command::new(BIN).arg("--version").output().unwrap().stdout).unwrap();
+    assert!(version.starts_with("v2 "), "{version}");
+    let size = v2.len() as u64;
+    let trailer = |offset: u64, payload: &[u8]| [&offset.to_le_bytes()[..], &(payload.len() as u64).to_le_bytes()[..], &payload_sum(payload).to_le_bytes()[..], &b"V2CARRY1"[..]].concat();
+    const CHANGED: &str = "v2: this program can't start: its file was cut short or changed: copy or build it again\n";
+    let start = |name: &str, added: &[u8], args: &[&str]| {
+        let path = home.0.join(name);
+        std::fs::write(&path, [&v2[..], added].concat()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        run_built(&home, name, args)
+    };
+    std::fs::write(home.0.join("hi.v2"), "print(\"hi\", args())\n").unwrap();
+    // Nothing after it: `v2`.
+    assert_eq!(start("same", &[], &["--version"]), (Some(0), version.clone(), String::new()));
+    assert_eq!(start("same", &[], &["hi.v2", "--version"]), (Some(0), "hi [\"--version\"]\n".to_string(), String::new()));
+    // Bytes after it that are no trailer: the magic alone, a trailer whose numbers don't add up
+    // to the file's size, a trailer cut short, text. No argument is read as `v2`'s.
+    for (name, added) in [("magic", b"V2CARRY1".to_vec()), ("wrong", trailer(size, b"12345")), ("short", trailer(size, b"")[1..].to_vec()), ("text", b"some text after it\n".to_vec())] {
+        for args in [&["--version"][..], &["hi.v2", "--version"][..]] {
+            assert_eq!(start(name, &added, args), (Some(1), String::new(), CHANGED.to_string()), "{name} {args:?}");
+        }
+    }
+    // A payload whose bytes don't sum to what the trailer says.
+    let mut wrong_sum = [&b"junk"[..], &trailer(size, b"junk")].concat();
+    wrong_sum[0] ^= 1;
+    assert_eq!(start("sum", &wrong_sum, &["hi.v2"]), (Some(1), String::new(), CHANGED.to_string()));
+    // A trailer that is one: the arguments aren't v2's any more, and a payload v2 build didn't
+    // write is said, exit 1.
+    for (name, added) in [("empty", trailer(size, b"")), ("junk", [&b"junk"[..], &trailer(size, b"junk")].concat())] {
+        let (code, out, err) = start(name, &added, &["--version"]);
+        assert_eq!((code, out.as_str()), (Some(1), ""), "{name}: {err}");
+        assert_eq!(err, "v2: this program can't start: what v2 build added to it is damaged\n", "{name}");
+    }
+}
+
+/// 23.6 (12.1.1's review): a built program whose file lost its end, or had a byte of what
+/// `v2 build` added changed, says so and exits 1. Before the fix the first started as `v2` and
+/// ran the script its first argument named; the second ended in an internal error or a crash.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_built_program_cut_short_or_changed_doesnt_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let toml = "[lang.sh]\nrun = \"bash {file}\"\next = \"sh\"\n";
+    let src = "print(@sh { echo built })\n";
+    let (code, _, err, home) = run_with_files(&[("app.v2", src), ("other.v2", "print(\"the other script ran\")\n"), ("v2.toml", toml)], &["build", "app.v2"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(run_built(&home, "app", &["other.v2"]), (Some(0), "built\n".to_string(), String::new()));
+    let app = std::fs::read(home.0.join("app")).unwrap();
+    let start = |name: &str, bytes: &[u8]| {
+        let path = home.0.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        run_built(&home, name, &["other.v2"])
+    };
+    let refused = (Some(1), String::new(), "v2: this program can't start: its file was cut short or changed: copy or build it again\n".to_string());
+    assert_eq!(start("cut1", &app[..app.len() - 1]), refused);
+    assert_eq!(start("cut40", &app[..app.len() - 40]), refused);
+    // One byte of the carried source, and of the compiled code.
+    let offset = u64::from_le_bytes(app[app.len() - 32..app.len() - 24].try_into().unwrap()) as usize;
+    let source = app.windows(13).rposition(|w| w == b"print(@sh { e").expect("the source is in the payload");
+    for (name, at) in [("source", source + 3), ("code", offset + 5000)] {
+        let mut changed = app.clone();
+        changed[at] ^= 0xff;
+        assert_eq!(start(name, &changed), refused, "{name}");
+    }
+}
+
+/// 6.5, 23.6 (12.1.1's review): what a block printed and couldn't be written is reported at the
+/// end of a built program, as a run reports it. Before the fix the built program raised an
+/// IOError at the block and never reached the next line.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_built_programs_lost_block_output_is_reported_at_the_end_as_a_run_reports_it() {
+    if !needs("py", "a_built_programs_lost_block_output_is_reported_at_the_end_as_a_run_reports_it") {
+        return;
+    }
+    let src = "@py { print(\"py line\") }\nprint(\"end\", stderr: true)\n";
+    let (code, _, err, home) = run_with_files(&[("app.v2", src)], &["build", "app.v2"]);
+    assert_eq!(code, Some(0), "{err}");
+    let full = |mut cmd: Command| {
+        let out = cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(std::fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full")).stderr(Stdio::piped()).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let mut run = v2_command(&home.0);
+    run.arg("app.v2");
+    let ran = full(run);
+    assert_eq!(ran, (Some(1), "end\nv2: cannot write to stdout: No space left on device\n".to_string()));
+    assert_eq!(full(program_command(&home.0.join("app"), &home.0)), ran);
 }
 
 #[test]

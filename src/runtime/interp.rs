@@ -132,6 +132,11 @@ pub struct Interp {
     stack_limit: usize,
     /// Compiled code's registers and prepared calls (5.12).
     vm: vm::Vm,
+    /// This is the runtime inside a built program (23.6): the V2 code runs as compiled C, which
+    /// alone knows the V2 calls in progress.
+    pub carried: bool,
+    /// A reached block's args, already evaluated by that compiled code (23.6).
+    pub block_args: Option<Vec<Value>>,
 }
 
 /// `p op q` for the int cases `ops::binop` would reach anyway; `None` for the others and on
@@ -367,6 +372,8 @@ impl Interp {
             stack_base,
             stack_limit,
             vm: vm::Vm::default(),
+            carried: false,
+            block_args: None,
         }
     }
 
@@ -548,6 +555,9 @@ impl Interp {
     /// are the records and the compiled calls' activations, each activation above the records
     /// that were there when it began (5.8).
     pub(crate) fn trace_at(&self, span: Span) -> Rc<[Rc<str>]> {
+        if self.carried {
+            return crate::build::carried::trace_at(&self.sm, span);
+        }
         let mut out: Vec<Rc<str>> = Vec::with_capacity(self.active_calls() + 1);
         let mut loc = span;
         let mut activations = self.activations().rev().peekable();
@@ -597,6 +607,9 @@ impl Interp {
 
     /// Active V2 calls (5.8): the frames below a request to a worker.
     pub(crate) fn call_depth(&self) -> usize {
+        if self.carried {
+            return crate::build::carried::depth();
+        }
         self.active_calls()
     }
 
@@ -2095,6 +2108,7 @@ impl Interp {
             }
             Callable::Route { route, .. } => self.call_route(*route, pos, named, call_site, false),
             Callable::Native(f) => self.call_native(f, &pos, !named.is_empty(), call_site),
+            Callable::Carried(f) => crate::build::carried::call(self, f, pos, named),
             Callable::Waiting { .. } => {
                 let target = self.settle(c, call_site)?;
                 self.call_value(&target, pos, named, call_site)
@@ -2570,6 +2584,7 @@ impl Interp {
         Value::Func(c) => match &**c {
             Callable::Closure { name, .. } => out.push_str(&format!("<func {name}>")),
             Callable::Builtin(def) => out.push_str(&format!("<builtin {}>", def.name)),
+            Callable::Carried(f) => out.push_str(&format!("<{} {}>", if f.builtin { "builtin" } else { "func" }, f.name)),
             Callable::Proxy { session, name, .. } => out.push_str(&format!("<func {name} ({})>", self.sessions[*session].key)),
             Callable::Route { name, .. } | Callable::Waiting { local: name, .. } => out.push_str(&format!("<func {name}>")),
             // 5.10: `(extern)`; compiled exports (2.3) will show their language, `(rust)`.

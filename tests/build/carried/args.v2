@@ -1,0 +1,7 @@
+// args: --version build x.v2 -- -h
+// A built program with blocks is V2's runtime with the program in it (DOCS 15.1, INTERNALS
+// 23.6): every argument is the program's, and none is read as `v2`'s. Its languages are found
+// from its own folder's v2.toml, as a script's there.
+print(args())
+let n = @sh(count: len(args())) { printf '%s' "$V2_ARG_count" }
+print(n)

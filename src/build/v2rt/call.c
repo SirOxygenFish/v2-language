@@ -271,6 +271,15 @@ static int call_closure(Func *f, V *pos, int n, V *named, Str *const *names, int
 }
 
 static int call_values(V *callee, V *pos, int n, V *named, Str *const *names, int nn, int site, V *out) {
+    /* A function of a block, or a handle (a callable object of its language, 11.6). */
+    if (V2_FOREIGN(*callee)) {
+        V res = V2_NULLV;
+        int r = v2_foreign_call(*callee, NULL, pos, n, named, names, nn, site, &res);
+        v2_rel(callee);
+        if (r) return 1;
+        *out = res;
+        return 0;
+    }
     if (callee->t != T_FUNC) {
         release(pos, n);
         release(named, nn);
@@ -365,7 +374,7 @@ int v2_call_lists(V *callee, V *args, V *named, Str *const *names, int site, V *
 
 /* `let str = ""`, then `str(i)`: the variable hides the builtin (5.7). Borrows f. */
 int v2_hidden_builtin(V *f, int name, int site) {
-    if (f->t == T_FUNC) return 0;
+    if (f->t == T_FUNC || V2_FOREIGN(*f)) return 0;
     const char *n = v2_prog->names[name].name->p;
     Buf h = {0};
     v2_buf_fmt(&h, "a variable named '%s' hides V2's %s(): give the variable another name", n, n);
@@ -392,9 +401,16 @@ int v2_no_member(V o, const char *what, const char *n);
 int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Method **m) {
     const char *n = name->p;
     *m = NULL;
+    /* A handle's method is called in its language, in one round trip (11.3): its name in *f. */
+    if (V2_HANDLE(*o)) {
+        name->h.rc++;
+        *f = v2_str(name);
+        return 0;
+    }
     if (o->t == T_DICT) {
         V *v = v2_dict_get((Dict *)o->o, n, name->len);
-        if (v && v->t == T_FUNC) {
+        /* A function, or a foreign one got as a value (DOCS 3.6); other handles are data. */
+        if (v && (v->t == T_FUNC || (V2_FOREIGN(*v) && ((Foreign *)v->o)->callable))) {
             *f = *v;
             f->konst = 0;
             v2_inc(*f);
@@ -444,6 +460,15 @@ int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Meth
 
 /* o, then f (the value to call, or null for a method), then the arguments; all consumed. */
 int v2_call_method(V *o, V *f, const Method *m, int n, int nn, Str *const *names, int site, V *out) {
+    if (!m && V2_HANDLE(*o) && f->t == T_STR) {
+        V res = V2_NULLV;
+        int r = v2_foreign_call(*o, (Str *)f->o, f + 1, n, f + 1 + n, names, nn, site, &res);
+        v2_rel(f);
+        v2_rel(o);
+        if (r) return 1;
+        *out = res;
+        return 0;
+    }
     if (!m) {
         V res = V2_NULLV;
         int r = v2_call(f, n, nn, names, site, &res);

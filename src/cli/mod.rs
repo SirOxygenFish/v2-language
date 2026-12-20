@@ -23,6 +23,8 @@ pub enum Command {
     Doctor,
     /// `v2 cache clean`
     CacheClean,
+    /// No command line: this executable is a program `v2 build` made (INTERNALS 23.6).
+    Carried(crate::build::carried::Found),
 }
 
 /// A usage error: printed to stderr, exit code 2.

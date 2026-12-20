@@ -30,7 +30,17 @@ static char *out_buf;
 static size_t out_len, out_cap;
 static int out_tty = -1, flusher_up, flusher_wake;
 static double last_flush;
-static volatile unsigned char last_byte, last_err_byte;
+/* The last byte written to stdout or stderr, and to stderr alone: the program's own two, or the
+ * runtime's that carries it, which writes what the languages print (23.6). */
+static volatile unsigned char own_last[2];
+static volatile unsigned char *last_any = &own_last[0], *last_err = &own_last[1];
+#define last_byte (*last_any)
+#define last_err_byte (*last_err)
+
+void v2_share_last_bytes(volatile unsigned char *any, volatile unsigned char *err) {
+    last_any = any;
+    last_err = err;
+}
 
 static double now(void) {
     struct timespec ts;
@@ -43,6 +53,8 @@ _Noreturn static void broken_pipe(void) {
     extern volatile pid_t v2_exec_group;
     pid_t g = v2_exec_group;
     if (g > 0 && kill(-g, SIGKILL) == -1) kill(g, SIGKILL);
+    /* The runtime that carries the program stops its languages and removes its run folder (23.6). */
+    if (V2_CARRY) v2_carried_stop(141);
     _exit(141);
 }
 
@@ -260,6 +272,8 @@ _Noreturn void v2_exit(int code) {
     end_output();
     if (code == 0 && end_broken) code = 141;
     else if (code == 0 && end_lost) code = 1;
+    /* The runtime that carries the program ends its languages, then the process (23.6). */
+    if (V2_CARRY) v2_carried_exit(code);
     exit(code);
 }
 
@@ -400,7 +414,7 @@ int v2_import(int k, int site, V *out) {
     return 0;
 }
 
-static int run_entry(void) {
+int v2_run_entry(void) {
     int n = v2_prog->nmodules;
     mod_state = calloc((size_t)n, sizeof(int));
     mod_ns = calloc((size_t)n, sizeof(V));
@@ -414,7 +428,8 @@ static int run_entry(void) {
     if (r) {
         v2_start_line();
         v2_report(v2_err);
-        return 1;
+        /* No usable language is exit 3 (6.5, 19.1). */
+        return strcmp(v2_err->kind->p, "LangNotFoundError") ? 1 : 3;
     }
     return 0;
 }
@@ -472,7 +487,7 @@ static void *thread_main(void *code) {
     stop_signals(SIG_UNBLOCK);
     /* the frame's own address: a local's may be elsewhere (ASan's fake stacks) */
     v2_stack_base = __builtin_frame_address(0);
-    *(int *)code = run_entry();
+    *(int *)code = v2_run_entry();
     return NULL;
 }
 
@@ -565,16 +580,32 @@ static void stop(int sig) {
     raise(sig);
 }
 
+/* The program's tables and arguments, and the builtins' frame: one function value per builtin. */
+void v2_setup(int argc, char **argv, const Program *p) {
+    v2_prog = p;
+    last_flush = now();
+    g_argc = argc;
+    g_argv = argv;
+    v2_builtins = v2_frame(p->builtin_layout, NULL);
+    for (int i = 0; i < p->nbuiltins; i++) {
+        Func *f = v2_alloc(sizeof(Func));
+        f->h = (Obj){V2_IMMORTAL, T_FUNC, 0, 0, 0};
+        f->fn = NULL;
+        f->env = NULL;
+        f->bi = &p->builtins[i];
+        V v = v2_obj(T_FUNC, f);
+        v2_decl(v2_builtins, (uint32_t)i, &v, 0);
+    }
+    v2_builtins->h.rc = V2_IMMORTAL;
+}
+
 int v2_main(int argc, char **argv, const Program *p) {
     /* A standard stream closed when the program starts reads and writes /dev/null, as Rust's
      * runtime makes it, so no file the program opens takes its number. */
     for (int fd = 0; fd < 3; fd++)
         if (fcntl(fd, F_GETFD) == -1 && errno == EBADF && open("/dev/null", O_RDWR) != fd) break;
     for (int fd = 0; fd < 3; fd++) term_has[fd] = isatty(fd) && tcgetattr(fd, &term_saved[fd]) == 0;
-    v2_prog = p;
-    last_flush = now();
-    g_argc = argc;
-    g_argv = argv;
+    v2_setup(argc, argv, p);
     signal(SIGPIPE, SIG_IGN);
     /* A write past the file size limit fails with EFBIG, as in v2, instead of ending the run. */
     signal(SIGXFSZ, SIG_IGN);
@@ -587,18 +618,6 @@ int v2_main(int argc, char **argv, const Program *p) {
         if (sigaction(stops[i], NULL, &old) == 0 && old.sa_handler == SIG_IGN) continue;
         signal(stops[i], stop);
     }
-    /* the builtins' frame: one function value per builtin */
-    v2_builtins = v2_frame(p->builtin_layout, NULL);
-    for (int i = 0; i < p->nbuiltins; i++) {
-        Func *f = v2_alloc(sizeof(Func));
-        f->h = (Obj){V2_IMMORTAL, T_FUNC, 0, 0, 0};
-        f->fn = NULL;
-        f->env = NULL;
-        f->bi = &p->builtins[i];
-        V v = v2_obj(T_FUNC, f);
-        v2_decl(v2_builtins, (uint32_t)i, &v, 0);
-    }
-    v2_builtins->h.rc = V2_IMMORTAL;
     /* The program runs on a thread with a big stack, as V2's interpreter thread does (1.3). */
     int code = 0;
     pthread_attr_t attr;
@@ -631,6 +650,7 @@ int v2_main(int argc, char **argv, const Program *p) {
 /* -- argument helpers --------------------------------------------------------------------------- */
 
 static int str_arg(V v, const char *f, const char *param, Str **out) {
+    if (V2_HANDLE(v)) return v2_str_handle_fail(f, param);
     if (v.t != T_STR) return v2_fail("TypeError", "%s() argument '%s' must be a str, got %s", f, param, v2_type_name(v));
     *out = (Str *)v.o;
     return 0;
@@ -708,8 +728,8 @@ int v2b_error(V *a, int site, V *out) {
 }
 
 int v2b_len(V *a, int site, V *out) {
-    (void)site;
     V x = a[0];
+    if (V2_HANDLE(x)) return v2_foreign_len(x, site, out);
     switch (x.t) {
     case T_STR: *out = v2_int(v2_str_chars((Str *)x.o)); return 0;
     case T_BYTES: *out = v2_int((int64_t)((Bytes *)x.o)->len); return 0;
@@ -825,6 +845,7 @@ int v2b_int(V *a, int site, V *out) {
     }
     case T_NULL: return null_number("int");
     }
+    if (V2_HANDLE(x)) return v2_number_fail(x, 1, "int() can't convert handle");
     return v2_fail("TypeError", "int() can't convert %s", v2_type_name(x));
 }
 
@@ -894,6 +915,7 @@ int v2b_float(V *a, int site, V *out) {
     }
     case T_NULL: return null_number("float");
     }
+    if (V2_HANDLE(x)) return v2_number_fail(x, 0, "float() can't convert handle");
     return v2_fail("TypeError", "float() can't convert %s", v2_type_name(x));
 }
 
@@ -1042,6 +1064,13 @@ static int extreme(V *a, const char *name, int want, V *out) {
     int k0 = items[0].t == T_STR ? 1 : (items[0].t == T_INT || items[0].t == T_FLOAT) ? 0 : -1;
     for (size_t i = 0; i < n; i++) {
         int k = items[i].t == T_STR ? 1 : (items[i].t == T_INT || items[i].t == T_FLOAT) ? 0 : -1;
+        if (k < 0 && V2_HANDLE(items[i])) {
+            char py[32], js[32], lua[48];
+            snprintf(py, sizeof py, "%s(h)", name);
+            snprintf(js, sizeof js, "Math.%s(...h)", name);
+            snprintf(lua, sizeof lua, "math.%s(table.unpack(h))", name);
+            return v2_handle_fail(items[i], py, js, lua, "%s() needs numbers or strings, got handle", name);
+        }
         if (k < 0) return v2_fail("TypeError", "%s() needs numbers or strings, got %s", name, v2_type_name(items[i]));
     }
     for (size_t i = 0; i < n; i++) {
@@ -1150,7 +1179,7 @@ int v2b_div(V *a, int site, V *out) {
 }
 
 int v2b_to_data(V *a, int site, V *out) {
-    (void)site;
+    if (V2_HANDLE(a[0])) return v2_foreign_to_data(a[0], site, out);
     *out = a[0];
     v2_inc(*out);
     return 0;

@@ -1,0 +1,11 @@
+// requires: py
+// exit: 1
+// stderr: thrown_in_callback.v2:10:16: Bad: oops
+// stderr:   at check (thrown_in_callback.v2:10)
+// stderr:   at thrown_in_callback.v2:11, in @py block at thrown_in_callback.v2:11
+// 23.6 (12.1.1's review): an error that came back from a language without a place gets its
+// place and frames where a V2 function throws it, also when that function was called by a
+// block. Before the fix a built program reported it at the block, without the function's frame.
+let e = @py(e0: error("Bad", "oops")) { e0 }
+func check() { throw e }
+@py(check) { check() }

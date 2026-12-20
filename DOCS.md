@@ -2685,15 +2685,33 @@ Hello from V2!
 It needs a C compiler: the one compiled blocks use (`cc`, else `gcc` or `clang`, or the program in
 `[lang.c]` in v2.toml, [11.1](#11-compiled-blocks)). The program runs on Linux, like V2.
 
-A built program is plain V2. What needs another language's runtime can't be built: blocks of any
-language, compiled ones included, an `import` from a block or package, `extern`, a `lang`
-statement and `has_lang`. `v2 build` stops at the first, and says where:
+A program without blocks is plain V2: C and nothing else, a few hundred KB, and it reads no
+`v2.toml`.
+
+A program with blocks carries V2's runtime. Its V2 code is compiled like any built program's, and
+its blocks run as they do under `v2 app.v2`: `v2 build` writes a copy of the `v2` that built it,
+with the program's compiled code and its source files after it (about 8 MB more), and that copy
+runs the blocks. So for such a program:
+
+- The languages of its blocks must be installed where it runs, as for a script: Python for `@py`,
+  Node.js for `@js`. One that isn't there is the same `LangNotFoundError` (exit 3).
+- It reads the `v2.toml` in its own folder, or above it, as a script there would.
+- Every argument is the program's: `./app --version` gives `args()` `["--version"]`.
+- Stopped with Ctrl+C, it may lose what it printed in its last tenth of a second.
+
+These blocks build: one without `@export` and `@import`, of `@py`, `@js`, `@ts`, `@lua`, a
+[built-in run language](#built-in-run-languages), or an `adapter:` or `run:` language of `v2.toml`; as a
+statement or as a value, with args, with what it gives back (handles too), functions passed in
+and errors, all as in a run. These don't: a block with `@export` or `@import`, an `import` from a
+block or package, a compiled block (`@c`, `@cpp`, `@rust`, `@zig`, `@go`), a `build:` language's
+block, `extern`, a `lang` statement, `has_lang`, and `parallel()` in a program with blocks.
+`v2 build` stops at the first, and says where:
 
 ```text
-app.v2:4:1: v2 build can't build a @py block: run the script with v2 app.v2
+app.v2:4:5: v2 build can't build a block with @export: run the script with v2 app.v2
 ```
 
-A built program reads no `v2.toml`. It starts in under a millisecond, and runs plain V2 as fast as
+A program without blocks starts in under a millisecond, and runs plain V2 as fast as
 `v2 app.v2` does from its second run (which runs such a program, ["Is it fast?"](#faq)), and
 faster than its first run: from about 1.2 times as fast on strings to 45 times on loops of
 arithmetic, whose functions and loops run as C on plain numbers. Building takes under a second
@@ -3172,9 +3190,8 @@ there and in the folders above. So don't keep or run scripts under a folder that
 write to, such as `/tmp`: keep projects under your user folder.
 
 **Is it fast?** Yes: faster than Python on most code, and near C on number code. A script
-without blocks (what `v2 build` can build, [15.1](#151-building-a-program): no block, `import`
-from a block or package, `extern`, `lang` statement or `has_lang` in it or the files it imports) runs as a compiled program from its
-second run on. After a run that took more than about 50 ms, V2 builds it in the background with
+without blocks (no block, `import` from a block or package, `extern`, `lang` statement or
+`has_lang` in it or the files it imports) runs as a compiled program from its second run on. After a run that took more than about 50 ms, V2 builds it in the background with
 your system's C compiler (`cc`, `gcc` or `clang`), as `v2 build` would, and keeps the program in
 `~/.v2/cache/run`; from then on `v2 app.v2` starts that program instead, while the script and the
 files it imports stay as they are (after a change, the script runs once more and V2 builds it

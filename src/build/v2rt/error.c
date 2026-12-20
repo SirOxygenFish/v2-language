@@ -20,6 +20,7 @@ Err *v2_error_new(Str *kind, Str *msg, V data) {
     e->site = -1;
     e->ntrace = 0;
     e->trace = NULL;
+    e->x = NULL;
     return e;
 }
 
@@ -83,7 +84,8 @@ void v2_set_hint(const char *hint) {
  * active call's site, innermost first. */
 int v2_raise(int site) {
     Err *e = v2_err;
-    if (!e || e->site >= 0 || site < 0) return 1;
+    /* (One the runtime placed, 23.6, keeps its place and frames.) */
+    if (!e || e->site >= 0 || site < 0 || (e->x && e->x->file)) return 1;
     e->site = site;
     e->ntrace = v2_ncalls + 1;
     e->trace = v2_alloc((size_t)e->ntrace * sizeof(TraceEnt));
@@ -116,11 +118,25 @@ int v2_throw(V *v, int site) {
     return v2_raise(site);
 }
 
-static void frame_text(Buf *b, TraceEnt t) {
+void v2_frame_text(Buf *b, TraceEnt t) {
     const Site *s = &v2_prog->sites[t.site];
     Str *display = v2_prog->files[s->file].display;
     if (t.name) v2_buf_fmt(b, "%s (%s:%d)", t.name->p, display->p, s->line);
     else v2_buf_fmt(b, "%s:%d", display->p, s->line);
+}
+
+void v2_kind_text(Buf *b, Err *e) {
+    v2_buf_add(b, e->kind->p, e->kind->len);
+    if (e->x && e->x->foreign_type) {
+        v2_buf_str(b, ": ");
+        v2_buf_add(b, e->x->foreign_type->p, e->x->foreign_type->len);
+    }
+}
+
+static V opt_str(Str *s) {
+    if (!s) return V2_NULLV;
+    s->h.rc++;
+    return v2_str(s);
 }
 
 static const char *const FIELDS[] = {"type", "message", "file", "line", "col", "trace", "data", "lang", "foreign_type", "cause", "hint"};
@@ -128,23 +144,33 @@ static const char *const FIELDS[] = {"type", "message", "file", "line", "col", "
 int v2_error_field(Err *e, Str *name, V *out) {
     const char *n = name->p;
     const Site *s = e->site >= 0 ? &v2_prog->sites[e->site] : NULL;
+    /* One from the runtime has its own place, frames and languages' fields (23.6). */
+    const ErrX *x = e->x;
+    int placed = x && x->file;
     if (!strcmp(n, "type")) { e->kind->h.rc++; *out = v2_str(e->kind); }
     else if (!strcmp(n, "message")) { e->msg->h.rc++; *out = v2_str(e->msg); }
     else if (!strcmp(n, "file")) {
-        if (s) { Str *d = v2_prog->files[s->file].display; d->h.rc++; *out = v2_str(d); }
+        if (placed) *out = opt_str(x->file);
+        else if (s) { Str *d = v2_prog->files[s->file].display; d->h.rc++; *out = v2_str(d); }
         else *out = V2_NULLV;
-    } else if (!strcmp(n, "line")) *out = s ? v2_int(s->line) : V2_NULLV;
-    else if (!strcmp(n, "col")) *out = s ? v2_int(s->col) : V2_NULLV;
+    } else if (!strcmp(n, "line")) *out = placed ? v2_int(x->line) : s ? v2_int(s->line) : V2_NULLV;
+    else if (!strcmp(n, "col")) *out = placed ? v2_int(x->col) : s ? v2_int(s->col) : V2_NULLV;
     else if (!strcmp(n, "trace")) {
-        List *l = v2_list_new((size_t)e->ntrace);
-        for (int i = 0; i < e->ntrace; i++) {
+        int nf = x && x->nframes >= 0 ? x->nframes : e->ntrace;
+        List *l = v2_list_new((size_t)nf);
+        for (int i = 0; i < nf; i++) {
+            if (x && x->nframes >= 0) {
+                v2_list_push(l, opt_str(x->frames[i]));
+                continue;
+            }
             Buf b = {0};
-            frame_text(&b, e->trace[i]);
+            v2_frame_text(&b, e->trace[i]);
             v2_list_push(l, v2_str(v2_buf_take(&b)));
         }
         *out = v2_obj(T_LIST, l);
     } else if (!strcmp(n, "data")) { *out = e->data; v2_inc(*out); }
-    else if (!strcmp(n, "lang") || !strcmp(n, "foreign_type")) *out = V2_NULLV;
+    else if (!strcmp(n, "lang")) *out = opt_str(x ? x->lang : NULL);
+    else if (!strcmp(n, "foreign_type")) *out = opt_str(x ? x->foreign_type : NULL);
     else if (!strcmp(n, "cause")) { *out = e->cause; v2_inc(*out); }
     else if (!strcmp(n, "hint")) {
         if (e->hint) { e->hint->h.rc++; *out = v2_str(e->hint); }
@@ -359,7 +385,18 @@ typedef struct Line {
     size_t count;
 } Line;
 
-static void render_frames(Buf *out, const TraceEnt *trace, int n, const char *indent) {
+/* Frame i of an error's trace: its calls here (trace), or its texts from the runtime (texts). */
+static int same_frame(const TraceEnt *trace, Str *const *texts, int a, int b) {
+    if (!texts) return same_ent(trace[a], trace[b]);
+    return texts[a]->len == texts[b]->len && !memcmp(texts[a]->p, texts[b]->p, texts[a]->len);
+}
+
+static void put_frame(Buf *b, const TraceEnt *trace, Str *const *texts, int i) {
+    if (texts) v2_shown_text(b, texts[i]->p, texts[i]->len);
+    else v2_frame_text(b, trace[i]);
+}
+
+static void render_frames(Buf *out, const TraceEnt *trace, Str *const *texts, int n, const char *indent) {
     Line *lines = v2_alloc(((size_t)n * 2 + 1) * sizeof(Line));
     int nl = 0, i = 0;
     while (i < n) {
@@ -371,7 +408,7 @@ static void render_frames(Buf *out, const TraceEnt *trace, int n, const char *in
                 int s = i + reps * period;
                 if (s + period > n) break;
                 int same = 1;
-                for (int k = 0; k < period && same; k++) same = same_ent(trace[s + k], trace[i + k]);
+                for (int k = 0; k < period && same; k++) same = same_frame(trace, texts, s + k, i + k);
                 if (!same) break;
                 reps++;
             }
@@ -384,7 +421,7 @@ static void render_frames(Buf *out, const TraceEnt *trace, int n, const char *in
             for (int k = 0; k < bp; k++) {
                 Buf b = {0};
                 v2_buf_str(&b, "at ");
-                frame_text(&b, trace[i + k]);
+                put_frame(&b, trace, texts, i + k);
                 lines[nl++] = (Line){b.p, 1};
             }
             Buf b = {0};
@@ -395,7 +432,7 @@ static void render_frames(Buf *out, const TraceEnt *trace, int n, const char *in
         } else {
             Buf b = {0};
             v2_buf_str(&b, "at ");
-            frame_text(&b, trace[i]);
+            put_frame(&b, trace, texts, i);
             lines[nl++] = (Line){b.p, 1};
             i++;
         }
@@ -418,21 +455,27 @@ void v2_report(Err *e) {
     const char *p = e->msg->p, *end = p + e->msg->len, *ls = "";
     size_t ln = 0;
     next_line(&p, end, &ls, &ln);
-    if (e->site >= 0) {
-        const Site *s = &v2_prog->sites[e->site];
-        v2_buf_fmt(&out, "%s:%d:%d: ", v2_prog->files[s->file].display->p, s->line, s->col);
-        v2_buf_add(&out, e->kind->p, e->kind->len);
+    /* One from the runtime has its own place and frames (23.6). */
+    const ErrX *x = e->x;
+    if (e->site >= 0 || (x && x->file)) {
+        const Site *s = e->site >= 0 ? &v2_prog->sites[e->site] : NULL;
+        int placed = x && x->file;
+        const char *text = placed ? x->text->p : s->text;
+        int pad = placed ? x->pad : s->pad;
+        if (placed) v2_buf_fmt(&out, "%s:%d:%d: ", x->file->p, x->line, x->col);
+        else v2_buf_fmt(&out, "%s:%d:%d: ", v2_prog->files[s->file].display->p, s->line, s->col);
+        v2_kind_text(&out, e);
         v2_buf_str(&out, ": ");
         v2_shown_text(&out, ls, ln);
         v2_buf_str(&out, "\n");
         v2_buf_str(&out, "    ");
-        v2_buf_str(&out, s->text);
+        v2_buf_str(&out, text);
         v2_buf_str(&out, "\n    ");
-        for (int k = 0; k < s->pad; k++) v2_buf_str(&out, " ");
+        for (int k = 0; k < pad; k++) v2_buf_str(&out, " ");
         v2_buf_str(&out, "^\n");
     } else {
         v2_buf_str(&out, "v2: ");
-        v2_buf_add(&out, e->kind->p, e->kind->len);
+        v2_kind_text(&out, e);
         v2_buf_str(&out, ": ");
         v2_shown_text(&out, ls, ln);
         v2_buf_str(&out, "\n");
@@ -448,7 +491,8 @@ void v2_report(Err *e) {
         v2_shown_text(&out, e->hint->p, e->hint->len);
         v2_buf_str(&out, "\n");
     }
-    if (e->site >= 0) render_frames(&out, e->trace, e->ntrace, "  ");
+    if (x && x->nframes >= 0) render_frames(&out, NULL, x->frames, x->nframes, "  ");
+    else if (e->site >= 0) render_frames(&out, e->trace, NULL, e->ntrace, "  ");
     V cause = e->cause;
     for (int k = 0; k < 8 && cause.t == T_ERROR; k++) {
         Err *c = (Err *)cause.o;
@@ -456,11 +500,12 @@ void v2_report(Err *e) {
         size_t cn = 0;
         next_line(&q, qe, &cl, &cn);
         v2_buf_str(&out, "  caused by: ");
-        v2_buf_add(&out, c->kind->p, c->kind->len);
+        v2_kind_text(&out, c);
         v2_buf_str(&out, ": ");
         v2_shown_text(&out, cl, cn);
         v2_buf_str(&out, "\n");
-        if (c->site >= 0) render_frames(&out, c->trace, c->ntrace, "    ");
+        if (c->x && c->x->nframes >= 0) render_frames(&out, NULL, c->x->frames, c->x->nframes, "    ");
+        else if (c->site >= 0) render_frames(&out, c->trace, NULL, c->ntrace, "    ");
         cause = c->cause;
     }
     v2_report_text(out.p, out.len);

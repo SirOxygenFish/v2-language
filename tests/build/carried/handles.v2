@@ -1,0 +1,65 @@
+// requires: py
+// A handle in a built program's compiled code (INTERNALS 11.3-11.7, 23.6): what V2 does with
+// it is done in its language, as in a run, and what V2 refuses is the run's TypeError, with
+// the way to do it in the handle's language.
+func show(f) {
+    try {
+        print(f())
+    } catch e {
+        print(e.type, "|", e.message, "|", e.hint)
+    }
+}
+let box = @py {
+    class Box:
+        def __init__(self):
+            self.items = [3, 1, 2]
+            self.name = "box"
+        def __len__(self):
+            return len(self.items)
+        def __getitem__(self, i):
+            return self.items[i]
+        def __setitem__(self, i, v):
+            self.items[i] = v
+        def __iter__(self):
+            return iter(self.items)
+        def __str__(self):
+            return "Box(" + self.name + ")"
+        def add(self, x, times=1):
+            self.items += [x] * times
+            return len(self.items)
+        def to_dict(self):
+            return {"name": self.name, "items": self.items}
+    Box()
+}
+print(type(box), len(box), box[0], box.name, str(box), "${box}", [box])
+box.name = "b2"
+box[0] = 9
+box[1] += 10
+print(box.name, box[0], box[1], box.add(7), box.add(8, times: 2))
+for i, x in box {
+    if i == 3 { break }
+    print(i, x)
+}
+let m = @py { __import__("types").MappingProxyType({"a": 1, "b": 2}) }
+for k in m { print(k) }
+for k, val in m { print(k, val) }
+print(to_data(box), to_data(m), to_data(5))
+let f = @py { lambda a, b=2: a + b }
+print(f(1), f(1, b: 5), {"call": f}.call(3), type(f))
+show(() => box + 1)
+show(() => 1 - box)
+show(() => -box)
+show(() => box < 2)
+show(() => box[0:2])
+show(() => 1 in box)
+show(() => box in "text")
+show(() => int(box))
+show(() => float(box))
+show(() => "${box:.2f}")
+show(() => [1, box].sort())
+show(() => max(1, box))
+show(() => to_json({"k": [box]}))
+show(() => "a,b".split(box))
+show(() => read_file(box))
+show(() => box.nope)
+show(() => box())

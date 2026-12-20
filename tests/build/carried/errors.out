@@ -1,0 +1,13 @@
+ForeignError | KeyError | py | 'missing' | errors.v2 11
+["errors.v2:11, in @py block at errors.v2:11", "inner (errors.v2:11)", "outer (errors.v2:14)", "errors.v2:17"]
+ForeignError: KeyError: 'missing' | null null null
+Mine | null | null | from v2 | errors.v2 23
+["thrower (errors.v2:23)", "errors.v2:26, in @py block at errors.v2:26", "call_it (errors.v2:26)", "errors.v2:29"]
+{"x": 7} 5
+["Mine", "from v2", {"x": 1}]
+NameError | 'count' is a V2 variable, and blocks don't see V2 variables: pass it in, @py(count) { ... }
+NameError | 'helper' is a V2 function, and blocks don't see V2's names: import it in the block, @import { helper } from v2, or pass it in, @py(helper) { ... }
+NameError | read_file is V2's function, which blocks don't see: in Python, write open(path).read()
+NameError | 'shown' is a name V2 imported, and blocks don't see V2's names: import it in the block, as its language does, or pass it in, @py(shown) { ... }
+NameError | null
+NameError | 'local' is a V2 variable, and blocks don't see V2 variables: pass it in, @py(local) { ... }

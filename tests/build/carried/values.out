@@ -1,0 +1,9 @@
+true [null, true, false, -9223372036854775808, 9223372036854775807, 0.5, -0.0, "zażółć", "", b"\x00\xff", [], {}, {"k": [1, {"n": null}]}]
+["NoneType", "bool", "bool", "int", "int", "float", "float", "str", "str", "bytes", "list", "dict", "dict"]
+true inf -inf
+[true, 42]
+true 8 func
+true handle true false
+ConvertError cannot send a list that contains itself (at cyc[1])
+ConvertError cannot send a dict that contains itself (at arg[0]["self"])
+ConvertError value nested deeper than 256 levels (at deep[0][0][0][0]…(248 more)…[0][0][0][0])

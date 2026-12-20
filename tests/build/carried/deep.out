@@ -1,0 +1,9 @@
+255 py: 1
+256 py: ConvertError value nested deeper than 256 levels (at x[0][0][0][0]…(248 more)…[0][0][0][0]) 12 32
+300 py: ConvertError value nested deeper than 256 levels (at x[0][0][0][0]…(248 more)…[0][0][0][0]) 12 32
+300000 py: ConvertError value nested deeper than 256 levels (at x[0][0][0][0]…(248 more)…[0][0][0][0]) 12 32
+300 sh: 602
+999 sh: 2000
+1000 sh: ValueError cannot convert to JSON: nested deeper than 1000 levels 19 36
+5000 sh: ValueError cannot convert to JSON: nested deeper than 1000 levels 19 36
+callback: ConvertError value nested deeper than 256 levels (at the result[0][0][0][0]…(248 more)…[0][0][0][0]) 26 11
