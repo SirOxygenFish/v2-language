@@ -1,13 +1,15 @@
 // requires: py
 // exit: 1
-// stderr: uncaught.v2:13:21: ForeignError: ZeroDivisionError: division by zero
+// stderr: uncaught.v2:15:
+// stderr: : ForeignError: ZeroDivisionError: division by zero
 // stderr: return @py(n) { 1 / n }
-// stderr: at uncaught.v2:13, in @py block at uncaught.v2:13
-// stderr: at divide (uncaught.v2:13)
-// stderr: at uncaught.v2:16
+// stderr: at uncaught.v2:15, in @py block at uncaught.v2:15
+// stderr: at divide (uncaught.v2:15)
+// stderr: at uncaught.v2:18
 // An error of a block that nothing catches ends a built program as it ends a run (2.4, 6.5):
 // the program's output first, then the report with the block's place, its line, the block's
-// frame and the V2 calls below it, which only the compiled code knows (INTERNALS 23.6).
+// frame and the V2 calls below it, which only the compiled code knows (INTERNALS 23.6). The
+// column isn't checked: Python 3.10 reports none.
 print("before")
 func divide(n) {
     return @py(n) { 1 / n }
