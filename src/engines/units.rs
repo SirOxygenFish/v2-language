@@ -369,9 +369,8 @@ impl Interp {
         if self.reach_block(b)?.is_some() {
             return Ok(false);
         }
-        let at = b.tag.span;
-        let before = match self.registry.resolve_tag(&b.tag.text) {
-            Err(f) => Err(self.raise(f, at)),
+        let before = match self.block_engine(b) {
+            Err(f) => Err(f),
             Ok(engine) if engine.spec.kind == crate::engines::spec::EngineKind::Run => self.run_directives(b, &engine.spec.id).map_or(Ok(()), Err),
             Ok(_) => Ok(()),
         };
@@ -478,6 +477,17 @@ impl Interp {
         }
     }
 
+    /// A block's language, resolved (12.1 step 2). A built program runs what `v2 build`
+    /// compiled with a `build:` command, so that language's programs aren't looked for (23.6).
+    fn block_engine(&self, b: &EngineBlock) -> Exec<Rc<crate::engines::resolve::ResolvedEngine>> {
+        use crate::engines::spec::CustomKind;
+        let built = self.carried.then(|| self.registry.canonical(&b.tag.text).filter(|s| s.custom.as_ref().is_some_and(|c| c.kind == CustomKind::Build || c.build.is_some())).cloned()).flatten();
+        match built {
+            Some(spec) => Ok(Rc::new(crate::engines::resolve::ResolvedEngine { spec, origin: crate::engines::resolve::Origin::Path, argv: Vec::new(), version: None, skipped: Vec::new() })),
+            None => self.registry.resolve_tag(&b.tag.text).map_err(|f| self.raise(f, b.tag.span)),
+        }
+    }
+
     /// 12.1 steps 2-8 for one run of the unit.
     fn run_unit(&mut self, b: &Rc<EngineBlock>, env: &Env, want_value: bool) -> Exec<(Value, Vec<Export>)> {
         let at = b.tag.span;
@@ -487,18 +497,11 @@ impl Interp {
         // Compiled: the cache comes before the toolchain, so a cached block needs no compiler
         // (15.1); compiled blocks take no args (4.4).
         if let Some(spec) = self.registry.canonical(&b.tag.text).filter(|s| s.kind == crate::engines::spec::EngineKind::Compiled) {
-            let tag: &'static str = match &*spec.id {
-                "c" => "c",
-                "cpp" => "cpp",
-                "rust" => "rust",
-                "zig" => "zig",
-                "go" => "go",
-                other => unreachable!("no compiled language '{other}' in this version"),
-            };
+            let tag = crate::build::compiled_tag(&spec.id);
             let _ = need;
             return self.run_compiled(b, tag, want_value);
         }
-        let engine = self.registry.resolve_tag(&b.tag.text).map_err(|f| self.raise(f, at))?;
+        let engine = self.block_engine(b)?;
         if engine.spec.kind == crate::engines::spec::EngineKind::Run {
             // 12.1 step 3, after the tag is resolved and before the args: a run engine has no
             // namespace to export from or import into.

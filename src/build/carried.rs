@@ -246,15 +246,24 @@ struct State {
     fns: HashMap<u64, Weak<Callable>>,
     prog: V2Prog,
     blocks: HashMap<(u32, u32), Rc<EngineBlock>>,
-    /// The `import … from` statements by (file, offset), as the compiled code names them.
-    imports: HashMap<(u32, u32), Rc<EngineImport>>,
+    /// The `import … from`, `extern` and `lang` statements by (file, offset), as the compiled
+    /// code names them.
+    decls: HashMap<(u32, u32), Decl>,
     /// For each of `Interp.calls` (`run_for`'s records), the compiled code's calls in progress
     /// when it was pushed: the record is above those, below any made since.
     records: Vec<usize>,
+    /// What `v2 build` compiled (`unit/FILE/OFFSET`, `go`), until a block needs it; then where
+    /// it was put.
+    artifacts: HashMap<String, Vec<u8>>,
+    placed: HashMap<String, PathBuf>,
 }
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
+    /// The answer `serve` sends is a native call's (`X_WROTE`), with what its arguments were made
+    /// from (`X_SAME`).
+    static WROTE: Cell<bool> = const { Cell::new(false) };
+    static SAME: RefCell<HashMap<usize, (u64, Value)>> = RefCell::new(HashMap::new());
     /// The interpreter the compiled code's calls reach: `run`'s, or inside a call of a V2
     /// function the borrow that call was made with (as `build::ACTIVE`, 15.9).
     static HOST: Cell<*mut Interp> = const { Cell::new(std::ptr::null_mut()) };
@@ -301,14 +310,27 @@ const X_REF: u8 = 12;
 /// The runtime's own error coming back with the place and frames a throw in the compiled code
 /// gave it (it had none): its id, the place, the frames.
 const X_PLACED: u8 = 13;
+/// Before the answer of a call that reached an extern or compiled block's function: the answer
+/// is `[result or error, each argument as the call left it, whether it raised]`, so the compiled
+/// code copies C's values back into the lists and dicts it gave as the run does, also when the
+/// call raised (12.2, 16.8).
+const X_WROTE: u8 = 14;
+/// Before a list or dict of a native call's answer that is still the one the compiled code
+/// sent: its id there, so it is copied back into that one (12.2).
+const X_SAME: u8 = 15;
 
 const HOST_FUNC: u8 = 1;
 const HOST_CALLABLE: u8 = 2;
+/// A handle that is a native pointer, whose messages are 16.6's.
+const HOST_NATIVE: u8 = 4;
 
 struct Enc<'a> {
     b: Vec<u8>,
     open: Vec<usize>,
     sm: &'a SourceMap,
+    /// A native call's answer: the lists and dicts the compiled code sent, by address here, with
+    /// its id for each (`X_SAME`); each held, so no other takes its address meanwhile.
+    same: HashMap<usize, (u64, Value)>,
 }
 
 impl Enc<'_> {
@@ -358,6 +380,10 @@ impl Enc<'_> {
                     self.b.push(X_REF);
                     return self.u64(l.addr() as u64);
                 }
+                if let Some(&(id, _)) = self.same.get(&l.addr()) {
+                    self.b.push(X_SAME);
+                    self.u64(id);
+                }
                 let items = l.borrow().clone();
                 self.b.push(X_LIST);
                 self.u64(l.addr() as u64);
@@ -372,6 +398,10 @@ impl Enc<'_> {
                 if self.open.contains(&d.addr()) {
                     self.b.push(X_REF);
                     return self.u64(d.addr() as u64);
+                }
+                if let Some(&(id, _)) = self.same.get(&d.addr()) {
+                    self.b.push(X_SAME);
+                    self.u64(id);
                 }
                 let entries: Vec<(Rc<str>, Value)> = d.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
                 self.b.push(X_DICT);
@@ -399,7 +429,8 @@ impl Enc<'_> {
                 }
                 _ => self.host(v, HOST_FUNC | HOST_CALLABLE, "", "", None),
             },
-            Value::Handle(h) => self.host(v, if h.callable { HOST_CALLABLE } else { 0 }, &h.tag, &h.type_name, h.plain_way()),
+            // A native pointer's messages are its own (16.6): `native` marks it there.
+            Value::Handle(h) => self.host(v, if h.callable { HOST_CALLABLE } else { 0 } | if h.is_native() { HOST_NATIVE } else { 0 }, &h.tag, &h.type_name, h.plain_way()),
             Value::Error(e) => self.error(e),
         }
     }
@@ -456,7 +487,11 @@ impl Enc<'_> {
 }
 
 fn encode(sm: &SourceMap, v: &Value) -> Vec<u8> {
-    let mut enc = Enc { b: Vec::new(), open: Vec::new(), sm };
+    encode_same(sm, v, HashMap::new())
+}
+
+fn encode_same(sm: &SourceMap, v: &Value, same: HashMap<usize, (u64, Value)>) -> Vec<u8> {
+    let mut enc = Enc { b: Vec::new(), open: Vec::new(), sm, same };
     enc.value(v);
     enc.b
 }
@@ -467,6 +502,8 @@ struct Dec<'a> {
     b: &'a [u8],
     open: HashMap<u64, Value>,
     sm: &'a SourceMap,
+    /// Each list and dict made here, by address, with the compiled code's id for it; held.
+    made: HashMap<usize, (u64, Value)>,
 }
 
 impl Dec<'_> {
@@ -512,6 +549,9 @@ impl Dec<'_> {
             X_LIST => {
                 let (id, n) = (self.u64(), self.u64() as usize);
                 let list = Value::list(Vec::with_capacity(n.min(1 << 16)));
+                if let Value::List(l) = &list {
+                    self.made.insert(l.addr(), (id, list.clone()));
+                }
                 self.open.insert(id, list.clone());
                 for _ in 0..n {
                     let item = self.value();
@@ -525,6 +565,9 @@ impl Dec<'_> {
             X_DICT => {
                 let (id, n) = (self.u64(), self.u64() as usize);
                 let dict = Value::dict(DictMap::with_capacity(n.min(1 << 16)));
+                if let Value::Dict(d) = &dict {
+                    self.made.insert(d.addr(), (id, dict.clone()));
+                }
                 self.open.insert(id, dict.clone());
                 for _ in 0..n {
                     let key = self.str();
@@ -619,7 +662,14 @@ impl Dec<'_> {
 }
 
 fn decode(sm: &SourceMap, b: &[u8]) -> Value {
-    Dec { b, open: HashMap::new(), sm }.value()
+    decode_made(sm, b).0
+}
+
+/// A value, with the compiled code's id of each list and dict in it, by its address here.
+fn decode_made(sm: &SourceMap, b: &[u8]) -> (Value, HashMap<usize, (u64, Value)>) {
+    let mut dec = Dec { b, open: HashMap::new(), sm, made: HashMap::new() };
+    let v = dec.value();
+    (v, dec.made)
 }
 
 /// A place the compiled code names, as the span a run's error would have there.
@@ -659,9 +709,17 @@ fn serve(out: *mut V2Buf, f: impl FnOnce(&mut Interp) -> Exec<Value>) -> c_int {
         // code runs on this thread only, inside a call this runtime made of it, which holds no
         // other borrow across it.
         let it: &mut Interp = unsafe { &mut *HOST.get() };
+        WROTE.set(false);
         match f(it) {
             Ok(v) => {
-                give(out, &encode(&it.sm, &v));
+                let bytes = if WROTE.take() {
+                    let mut b = vec![X_WROTE];
+                    b.extend(encode_same(&it.sm, &v, SAME.take()));
+                    b
+                } else {
+                    encode(&it.sm, &v)
+                };
+                give(out, &bytes);
                 0
             }
             Err(Flow::Error(e)) => {
@@ -722,13 +780,65 @@ unsafe extern "C" fn host_block_failed(file: u32, offset: u32, err: *const u8, n
     })
 }
 
-/// `import … from` (13.4) runs: what it binds, in the order of its local names, which the
-/// compiled code declares.
+/// `import … from` (13.4), `extern` (16.1) or `lang` (17.2) runs: what it binds, in the order
+/// of its local names (`check::declarations`), which the compiled code declares.
 unsafe extern "C" fn host_import(file: u32, offset: u32, out: *mut V2Buf) -> c_int {
     serve(out, |it| {
-        let imp = STATE.with(|s| s.borrow().imports.get(&(file, offset)).cloned()).expect("an import of the program's sources");
-        let bound = it.import_values(&imp)?;
-        Ok(Value::list(bound.into_iter().map(|(_, v)| v).collect()))
+        let d = STATE.with(|s| s.borrow().decls.get(&(file, offset)).cloned()).expect("a statement of the program's sources");
+        match d {
+            Decl::Import(imp) => {
+                let bound = it.import_values(&imp)?;
+                Ok(Value::list(bound.into_iter().map(|(_, v)| v).collect()))
+            }
+            Decl::Extern(x) => {
+                let mut bound = it.extern_values(&x)?;
+                let names: Vec<Rc<str>> = match &x.alias {
+                    Some(ns) => vec![ns.text.clone()],
+                    None => x.decls.iter().map(|d| d.name.clone()).collect(),
+                };
+                let mut values = Vec::with_capacity(names.len());
+                for n in names {
+                    let i = bound.iter().position(|(m, _)| *m == n).expect("every declared function is bound");
+                    values.push(bound.swap_remove(i).1);
+                }
+                Ok(Value::list(values))
+            }
+            Decl::Lang { tag, entries, at } => {
+                let values = entries.iter().map(|(k, v)| (&**k, v.clone())).collect();
+                let r = crate::runtime::builtins::declare_lang(it, &tag, values, at);
+                it.at(r, at)?;
+                Ok(Value::list(Vec::new()))
+            }
+        }
+    })
+}
+
+/// A statement the compiled code has this runtime run (`host_import`).
+#[derive(Clone)]
+pub(crate) enum Decl {
+    Import(Rc<EngineImport>),
+    Extern(Rc<crate::syntax::ast::Extern>),
+    /// Its values are literals (`literal`), so they are read here.
+    Lang { tag: Rc<str>, entries: Vec<(Rc<str>, Value)>, at: Span },
+}
+
+/// A `lang` statement's value written as a literal (a string, a number, a list of those…),
+/// which this runtime reads itself; `None` for an expression only V2 code computes.
+pub(crate) fn literal(e: &crate::syntax::ast::Expr) -> Option<Value> {
+    use crate::syntax::ast::{ExprKind, UnOp};
+    Some(match &e.kind {
+        ExprKind::Null => Value::Null,
+        ExprKind::Bool(b) => Value::Bool(*b),
+        ExprKind::Int(n) => Value::Int(*n),
+        ExprKind::Float(x) => Value::Float(*x),
+        ExprKind::Str(s) => Value::str(s),
+        ExprKind::List(items) => Value::list(items.iter().map(literal).collect::<Option<_>>()?),
+        ExprKind::Unary(UnOp::Neg, _, x) => match literal(x)? {
+            Value::Int(n) => Value::Int(n.checked_neg()?),
+            Value::Float(f) => Value::Float(-f),
+            _ => return None,
+        },
+        _ => return None,
     })
 }
 
@@ -777,16 +887,55 @@ fn call_args(v: Value) -> (Vec<Value>, Vec<(Rc<str>, Value)>) {
 unsafe extern "C" fn host_call(id: u64, method: *const c_char, method_len: usize, args: *const u8, n: usize, at: V2At, out: *mut V2Buf) -> c_int {
     serve(out, |it| {
         let at = span_at(&it.sm, at);
-        let (pos, named) = call_args(decode(&it.sm, unsafe { bytes(args, n) }));
+        let (args, made) = decode_made(&it.sm, unsafe { bytes(args, n) });
+        let (pos, named) = call_args(args);
+        // Id 0: the builtin `method` names, which only this runtime has (`has_lang`).
+        if id == 0 {
+            let name = unsafe { bytes(method as *const u8, method_len) };
+            let def = crate::runtime::builtins::BUILTINS.iter().find(|d| d.name.as_bytes() == name).expect("a builtin of this runtime");
+            return it.call_value(&Value::func(Callable::Builtin(def)), pos, named, at).map_err(|f| it.raise(f, at));
+        }
         let r = match (kept(id), method.is_null()) {
             (Value::Handle(h), false) => {
                 let name = String::from_utf8_lossy(unsafe { bytes(method as *const u8, method_len) }).into_owned();
                 it.handle_call(&h, Some(&name), pos, named, at)
             }
-            (f, _) => it.call_value(&f, pos, named, at),
+            (f, true) => {
+                // The arguments as the call left them: an extern's or a compiled block's
+                // function gives C's values back in the lists and dicts, also when it raised
+                // (12.2, 16.8).
+                let given: Vec<Value> = pos.iter().map(|v| if matches!(v, Value::List(_) | Value::Dict(_)) { v.clone() } else { Value::Null }).collect();
+                let r = it.call_value(&f, pos, named, at).map_err(|f| it.raise(f, at));
+                if !reached_native(&f) {
+                    return r;
+                }
+                let (v, raised) = match r {
+                    Ok(v) => (v, false),
+                    Err(Flow::Error(e)) => (Value::Error(e), true),
+                    Err(other) => return Err(other),
+                };
+                WROTE.set(true);
+                SAME.set(made);
+                return Ok(Value::list(vec![v, Value::list(given), Value::Bool(raised)]));
+            }
+            (f, false) => it.call_value(&f, pos, named, at),
         };
         r.map_err(|f| it.raise(f, at))
     })
+}
+
+/// Whether a call of `f` reached an extern's or compiled block's function: `f` is one, or a
+/// waiting import (12.7) the call settled to one.
+fn reached_native(f: &Value) -> bool {
+    let native = |v: &Value| matches!(v, Value::Func(c) if matches!(**c, Callable::Native(_)));
+    match f {
+        Value::Func(c) => match &**c {
+            Callable::Native(_) => true,
+            Callable::Waiting { resolved, .. } => resolved.get().is_some_and(native),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// `h.name` (`attr`), or `h[key]` (11.3).
@@ -1003,8 +1152,90 @@ pub fn held(name: &str) -> Option<crate::engines::units::Held> {
         2 => Some(Held::Func),
         3 => Some(Held::Imported),
         4 => Some(Held::Variable),
+        5 => Some(Held::Native),
         _ => None,
     }
+}
+
+/// The payload's name of what `v2 build` compiled for a block (23.6).
+pub(crate) fn unit_entry(unit: crate::syntax::ast::UnitId) -> String {
+    format!("unit/{}/{}", unit.file.0, unit.offset)
+}
+
+/// A program's bytes as `prog` in the build cache's entry named by their sha256, written there
+/// first if that entry doesn't hold them; `None` when it can't be.
+fn cached_program(root: &std::path::Path, bytes: &[u8]) -> Option<PathBuf> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let k = super::cache::sha256_hex(bytes);
+    let prog = root.join(&k).join("prog");
+    match std::fs::metadata(&prog) {
+        Ok(m) if m.len() == bytes.len() as u64 => return Some(prog),
+        // Cut short: written again.
+        Ok(_) => {
+            let _ = std::fs::remove_dir_all(root.join(&k));
+        }
+        Err(_) => {}
+    }
+    let tmp = super::cache::temp_dir(root, &k).ok()?;
+    let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(tmp.join("prog")).and_then(|mut f| f.write_all(bytes));
+    if written.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return None;
+    }
+    super::cache::commit(root, &tmp, &k, "prog").ok().map(|entry| entry.join("prog"))
+}
+
+/// The payload's name of the headers `v2 build` read for an `extern` with `#include` (23.6).
+fn header_entry(x: &crate::syntax::ast::Extern) -> String {
+    format!("extern/{}/{}", x.body_span.file.0, x.body_span.lo)
+}
+
+/// The headers of an `extern` with `#include` as `v2 build` read them (16.11, 23.6).
+pub(crate) fn header(x: &crate::syntax::ast::Extern) -> String {
+    let text = STATE.with(|s| s.borrow().artifacts.get(&header_entry(x)).cloned()).unwrap_or_default();
+    String::from_utf8(text).unwrap_or_default()
+}
+
+/// What `v2 build` compiled (`name`, as `unit_entry` or `go`), put where it can be used: a
+/// library in a memfd, which stays open for the run, and a program where a run keeps the
+/// programs it builds (the build cache, by the sha256 of its bytes: a temp folder may forbid
+/// running programs), each in a file of the run folder when that can't be. `Err` is why not.
+pub(crate) fn artifact(name: &str, library: bool) -> Result<PathBuf, String> {
+    use std::io::Write;
+    use std::os::fd::{FromRawFd, IntoRawFd};
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(p) = STATE.with(|s| s.borrow().placed.get(name).cloned()) {
+        return Ok(p);
+    }
+    let Some(bytes) = STATE.with(|s| s.borrow_mut().artifacts.remove(name)) else {
+        return Err("v2 build didn't compile this block (a language's settings changed after the build?): build the program again".into());
+    };
+    let mut path = None;
+    if library {
+        // SAFETY: a new descriptor, owned by the `File` until it is left open on purpose.
+        let fd = unsafe { libc::memfd_create(c"v2-block".as_ptr(), libc::MFD_CLOEXEC) };
+        if fd >= 0 {
+            let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+            if f.write_all(&bytes).is_ok() {
+                path = Some(PathBuf::from(format!("/proc/self/fd/{}", f.into_raw_fd())));
+            }
+        }
+    }
+    if !library {
+        path = super::cache::root().and_then(|root| cached_program(&root, &bytes));
+    }
+    let path = match path {
+        Some(p) => p,
+        None => {
+            let p = crate::config::rundir::run_dir()?.join(name.replace('/', "-"));
+            let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&p).and_then(|mut f| f.write_all(&bytes));
+            written.map_err(|e| format!("cannot write {}: {}", p.display(), crate::syntax::span::os_message(&e)))?;
+            p
+        }
+    };
+    STATE.with(|s| s.borrow_mut().placed.insert(name.to_string(), path.clone()));
+    Ok(path)
 }
 
 // -- the run -----------------------------------------------------------------------------------------
@@ -1013,7 +1244,7 @@ pub fn held(name: &str) -> Option<crate::engines::units::Held> {
 /// folder.
 fn load(so: &[u8]) -> Result<*mut c_void, String> {
     use std::io::Write;
-    use std::os::fd::FromRawFd;
+    use std::os::fd::{FromRawFd, IntoRawFd};
     // SAFETY: a new descriptor, owned by the `File`; dlopen with a NUL-terminated path.
     let fd = unsafe { libc::memfd_create(c"v2-program".as_ptr(), libc::MFD_CLOEXEC) };
     if fd >= 0 {
@@ -1022,6 +1253,9 @@ fn load(so: &[u8]) -> Result<*mut c_void, String> {
             let path = CString::new(format!("/proc/self/fd/{fd}")).expect("no NUL");
             let lib = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
             if !lib.is_null() {
+                // Open for the run: dlopen knows a library by its path, so a block's library in
+                // a memfd that got this number again would be taken for this one (`artifact`).
+                let _ = f.into_raw_fd();
                 return Ok(lib);
             }
         }
@@ -1065,10 +1299,23 @@ fn host(sources: Vec<(PathBuf, Rc<str>, &str)>, entry: &std::path::Path, cfg: Rc
         for b in &scope.bodies {
             sites.blocks.insert((id, b.unit_id.offset), b.clone());
         }
-        let imports = &mut sites.imports;
+        let decls = &mut sites.decls;
         let mut each = |s: &crate::syntax::ast::Stmt| {
-            if let crate::syntax::ast::StmtKind::EngineImport(imp) = &s.kind {
-                imports.insert((id, imp.span.lo), imp.clone());
+            use crate::syntax::ast::StmtKind;
+            match &s.kind {
+                StmtKind::EngineImport(imp) => {
+                    decls.insert((id, imp.span.lo), Decl::Import(imp.clone()));
+                }
+                StmtKind::Extern(x) => {
+                    decls.insert((id, s.span.lo), Decl::Extern(x.clone()));
+                }
+                StmtKind::Lang { name, entries } => {
+                    let values: Option<Vec<(Rc<str>, Value)>> = entries.iter().map(|(k, e)| Some((k.text.clone(), literal(e)?))).collect();
+                    if let Some(entries) = values {
+                        decls.insert((id, s.span.lo), Decl::Lang { tag: name.text.clone(), entries, at: s.span });
+                    }
+                }
+                _ => {}
             }
         };
         super::program::walk_stmts(&program, &mut each, &mut |_| {});
@@ -1077,12 +1324,147 @@ fn host(sources: Vec<(PathBuf, Rc<str>, &str)>, entry: &std::path::Path, cfg: Rc
     (it, sites)
 }
 
-/// The blocks and `import … from` statements of a carried program's sources, by (file, offset),
+/// `v2 build`'s part of a program that carries the runtime (23.6): each compiled block and each
+/// block of a `build:` language (`build:` beside `run:` too) of its files compiled as a run
+/// compiles one it reaches (the build cache, 15.6), and the headers of each `extern` with
+/// `#include` read, as the payload's entries; else the exit code, after the first that fails,
+/// its error printed as the run prints it. A language whose toolchain isn't found is no failure:
+/// `lang/<id>` says so, and the program raises the run's `LangNotFoundError` where it reaches one
+/// of its blocks, and `has_lang` is false for it (an empty `lang/<id>`: built, `has_lang` true).
+/// `path` is the script as `v2 build` was given it, for 23.1's message.
+pub(crate) fn compile_blocks(sm: &SourceMap, entry: &std::path::Path, cfg: Rc<crate::config::Config>, path: &str) -> Result<Vec<(String, Vec<u8>)>, i32> {
+    use crate::engines::spec::{built_view, custom_spec, CustomKind, EngineKind};
+    let sources = sm.files().iter().map(|f| (f.path.clone(), f.display.clone(), &*f.text)).collect();
+    let (mut it, sites) = host(sources, entry, cfg);
+    // This one compiles.
+    it.carried = false;
+    // The languages `lang` statements declare, declared first; one the run refuses is left for
+    // the run to refuse when the statement runs. Two for one tag are left so too, unless one of
+    // them has `build:`: which one the program reaches decides how its blocks compile (23.1).
+    let mut decls: Vec<_> = sites.decls.into_iter().collect();
+    decls.sort_by_key(|(k, _)| *k);
+    let mut out = Vec::new();
+    let failed = |it: &Interp, f: Flow| match f {
+        Flow::Error(e) => {
+            stderr!("{}", crate::runtime::error::render_error(&it.sm, &e));
+            if &*e.kind == "LangNotFoundError" { 3 } else { 1 }
+        }
+        _ => 1,
+    };
+    let mut declared: HashMap<Rc<str>, bool> = HashMap::new();
+    for (_, d) in decls {
+        match d {
+            Decl::Lang { tag, entries, at } => {
+                let build = entries.iter().any(|(k, _)| &**k == "build");
+                if let Some(before) = declared.insert(tag.clone(), build) {
+                    if before || build {
+                        let f = it.sm.file(at.file);
+                        stderrln!("{}:{}:{}: v2 build can't build a second lang statement for '{tag}', a build: language: run the script with v2 {path}", f.display, at.line, at.col);
+                        return Err(1);
+                    }
+                }
+                let values = entries.iter().map(|(k, v)| (&**k, v.clone())).collect();
+                let _ = crate::runtime::builtins::declare_lang(&mut it, &tag, values, at);
+            }
+            // The headers an `extern` reads, read now: the C compiler reads them (16.11).
+            Decl::Extern(x) if !x.preproc.is_empty() => match it.header_text(&x) {
+                Ok(text) => out.push((header_entry(&x), text.into_bytes())),
+                Err(f) => return Err(failed(&it, f)),
+            },
+            _ => {}
+        }
+    }
+    let mut blocks: Vec<Rc<EngineBlock>> = sites.blocks.into_values().collect();
+    blocks.sort_by_key(|b| (b.unit_id.file.0, b.unit_id.offset));
+    for b in blocks {
+        let Some(spec) = it.registry.canonical(&b.tag.text).cloned() else { continue };
+        let lang = format!("lang/{}", spec.id);
+        if out.iter().any(|(n, data): &(String, Vec<u8>)| *n == lang && !data.is_empty()) {
+            continue;
+        }
+        let at = b.tag.span;
+        let built: Exec<Option<(String, PathBuf)>> = if spec.kind == EngineKind::Compiled {
+            let tag = super::compiled_tag(&spec.id);
+            if tag == "go" && b.directives.exports.is_some() {
+                // The run's Go library: one, from every Go block with `@export` (15.4).
+                it.go_group(&b).and_then(|g| it.go_unit(&g, &b)).map(|(_, art)| (!out.iter().any(|(n, _)| n == "go")).then(|| ("go".to_string(), art.path.clone())))
+            } else {
+                it.artifact(&b, tag, &Interp::import_names(&b)).map(|art| Some((unit_entry(b.unit_id), art.path.clone())))
+            }
+        } else {
+            let view = match spec.custom.as_ref().map(|c| (c.kind, c)) {
+                Some((CustomKind::Build, _)) => Some(spec.clone()),
+                Some((CustomKind::Run, c)) => match built_view(c) {
+                    Some(Ok(v)) => Some(Rc::new(custom_spec(&spec.id, v))),
+                    // Its `build:` paths: an error of the configuration (18.5).
+                    Some(Err(text)) => {
+                        stderrln!("{text}");
+                        return Err(2);
+                    }
+                    None => None,
+                },
+                _ => None,
+            };
+            match view {
+                Some(view) => match it.registry.resolve_custom(&view) {
+                    Ok(engine) => it.built_custom(&b, &engine).map(|p| Some((unit_entry(b.unit_id), p))),
+                    Err(nf) => Err(it.raise(Flow::Error(Rc::new(ErrorValue::new("LangNotFoundError", nf.message))), at)),
+                },
+                None => continue,
+            }
+        };
+        match built {
+            Ok(Some((name, path))) => match std::fs::read(&path) {
+                Ok(bytes) => out.push((name, bytes)),
+                Err(e) => {
+                    stderrln!("v2: cannot read {}: {}", path.display(), crate::syntax::span::os_message(&e));
+                    return Err(1);
+                }
+            },
+            Ok(None) => {}
+            Err(Flow::Error(e)) if &*e.kind == "LangNotFoundError" => {
+                let fields = [Some(e.message.clone()), e.hint.get().cloned(), e.detail.get().cloned()].map(|f| f.map(|t| t.to_string()).unwrap_or_default());
+                out.retain(|(n, _)| *n != lang);
+                out.push((lang, fields.join("\0").into_bytes()));
+                continue;
+            }
+            Err(f) => return Err(failed(&it, f)),
+        }
+        if !out.iter().any(|(n, _)| *n == lang) {
+            out.push((lang, Vec::new()));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `v2 build` built the blocks of language `id` (23.6): `None` when the program has
+/// none, else whether its toolchain was found.
+pub(crate) fn lang_built(id: &str) -> Option<bool> {
+    STATE.with(|s| s.borrow().artifacts.get(&format!("lang/{id}")).map(Vec::is_empty))
+}
+
+/// The `LangNotFoundError` the build got for language `id`, to raise where a block of it is
+/// reached, as the run raises it there.
+pub(crate) fn lang_missing(id: &str) -> Option<Flow> {
+    let data = STATE.with(|s| s.borrow().artifacts.get(&format!("lang/{id}")).cloned()).filter(|d| !d.is_empty())?;
+    let text = String::from_utf8_lossy(&data).into_owned();
+    let mut fields = text.split('\0');
+    let e = ErrorValue::new("LangNotFoundError", fields.next().unwrap_or_default());
+    for (cell, t) in [(&e.hint, fields.next()), (&e.detail, fields.next())] {
+        if let Some(t) = t.filter(|t| !t.is_empty()) {
+            let _ = cell.set(t.into());
+        }
+    }
+    Some(Flow::Error(Rc::new(e)))
+}
+
+/// The blocks and the `import … from`, `extern` and `lang` statements of a carried program's
+/// sources, by (file, offset),
 /// as the compiled code names them.
 #[derive(Default)]
 pub(crate) struct Sites {
     blocks: HashMap<(u32, u32), Rc<EngineBlock>>,
-    imports: HashMap<(u32, u32), Rc<EngineImport>>,
+    decls: HashMap<(u32, u32), Decl>,
 }
 
 /// A program `v2 build` made, run: the exit code (6.5).
@@ -1104,6 +1486,7 @@ pub fn run(found: Found, cfg: Rc<crate::config::Config>) -> i32 {
     let Some(entries) = unpack(&payload) else { return damaged("what v2 build added to it is damaged") };
     let dir = folder();
     let mut sources = Vec::new();
+    let mut artifacts = HashMap::new();
     let (mut so, mut entry) = (None, PathBuf::new());
     let placed = |rel: &[u8]| crate::syntax::span::absolute_clean(&dir.join(String::from_utf8_lossy(rel).as_ref()));
     for (name, data) in entries {
@@ -1115,6 +1498,8 @@ pub fn run(found: Found, cfg: Rc<crate::config::Config>) -> i32 {
             let mut parts = data.splitn(3, |&b| b == 0);
             let (rel, display, text) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
             sources.push((placed(rel), Rc::from(String::from_utf8_lossy(display).as_ref()), std::str::from_utf8(text).unwrap_or_default()));
+        } else if ["unit/", "extern/", "lang/"].iter().any(|p| name.starts_with(p)) || name == "go" {
+            artifacts.insert(name.to_string(), data.to_vec());
         }
     }
     let Some(so) = so else { return damaged("what v2 build added to it is damaged") };
@@ -1156,7 +1541,8 @@ pub fn run(found: Found, cfg: Rc<crate::config::Config>) -> i32 {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.blocks = sites.blocks;
-        s.imports = sites.imports;
+        s.decls = sites.decls;
+        s.artifacts = artifacts;
     });
     // Every argument is the program's, as the system gave them.
     let args: Vec<CString> = std::env::args_os().map(|a| CString::new(std::os::unix::ffi::OsStringExt::into_vec(a)).unwrap_or_default()).collect();

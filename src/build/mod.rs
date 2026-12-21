@@ -566,6 +566,18 @@ fn sysroot_rustc(argv: &[OsString]) -> Vec<OsString> {
     vec![rustc.into_os_string()]
 }
 
+/// A compiled language's id, as the build's functions take it.
+pub(crate) fn compiled_tag(id: &str) -> &'static str {
+    match id {
+        "c" => "c",
+        "cpp" => "cpp",
+        "rust" => "rust",
+        "zig" => "zig",
+        "go" => "go",
+        other => unreachable!("no compiled language '{other}' in this version"),
+    }
+}
+
 impl Interp {
     /// A `@c` or `@rust` block reached (12.1 step 6, ch. 15): a definition block's exports, or a
     /// program's value.
@@ -659,6 +671,16 @@ impl Interp {
             };
             (gen, Vec::new())
         };
+        // A built program's block: `v2 build` compiled it, and the file holds it, or its
+        // toolchain wasn't found there (23.6).
+        if self.carried {
+            if let Some(f) = carried::lang_missing(tag) {
+                return Err(self.raise(f, at));
+            }
+            let path = carried::artifact(&carried::unit_entry(b.unit_id), library).map_err(|m| self.raise(raise_new("BuildError", m), at))?;
+            let exports = exports.into_iter().map(|(n, s, _, line)| (n, s, line)).collect();
+            return Ok(Rc::new(Artifact { path, entry: PathBuf::new(), cached: false, fresh: true, library, exports }));
+        }
         // A Rust block's crates (15.7): built by cargo.
         let crates = if lang == Lang::Rust {
             rust::crates(&b.body, &dir).map_err(|(line, why)| {
@@ -1010,6 +1032,12 @@ impl Interp {
 
     fn build_custom(&mut self, b: &EngineBlock, engine: &crate::engines::resolve::ResolvedEngine) -> Exec<PathBuf> {
         let at = b.tag.span;
+        if self.carried {
+            if let Some(f) = carried::lang_missing(&engine.spec.id) {
+                return Err(self.raise(f, at));
+            }
+            return carried::artifact(&carried::unit_entry(b.unit_id), false).map_err(|m| self.raise(raise_new("BuildError", m), at));
+        }
         let tag = &*engine.spec.id;
         let cfg = engine.spec.custom.clone().expect("a custom language");
         let ext = cfg.ext.as_str();
@@ -1429,6 +1457,14 @@ impl Interp {
     #[allow(clippy::type_complexity)]
     fn build_go_library(&mut self, reached: &EngineBlock, ready: &[GoUnit]) -> Exec<Result<Rc<Artifact>, Vec<(UnitId, bool, Rc<ErrorValue>)>>> {
         let at = reached.tag.span;
+        // A built program's: `v2 build` compiled it from the same blocks (23.6).
+        if self.carried {
+            if let Some(f) = carried::lang_missing("go") {
+                return Err(self.raise(f, at));
+            }
+            let path = carried::artifact("go", true).map_err(|m| self.raise(raise_new("BuildError", m), at))?;
+            return Ok(Ok(Rc::new(Artifact { path, entry: PathBuf::new(), cached: false, fresh: true, library: true, exports: Vec::new() })));
+        }
         let main = go::main_go(&ready.iter().map(|u| (u.index, u.exports.len())).collect::<Vec<_>>());
         let mut requires: Vec<String> = Vec::new();
         for r in ready.iter().flat_map(|u| u.requires.iter()) {

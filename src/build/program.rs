@@ -58,6 +58,12 @@ const SPLIT: usize = 256 << 10;
 /// The builtins a built program doesn't have (23.1).
 const ENGINE_BUILTINS: [&str; 1] = ["has_lang"];
 
+/// The builtins a built program has, in its table's order: the engine builtins only when it
+/// carries the runtime, which answers them (23.6).
+fn built_builtins(carried: bool) -> impl Iterator<Item = &'static crate::runtime::builtins::BuiltinDef> {
+    BUILTINS.iter().filter(move |d| carried || !ENGINE_BUILTINS.contains(&d.name))
+}
+
 /// `v2 build FILE`: the exit code (19.5).
 pub fn build(path: &str, cfg: Rc<crate::config::Config>) -> i32 {
     // A build a run started (23.5): its lock goes, and a failure is marked, however it ends.
@@ -159,7 +165,7 @@ fn build_to(path: &str, cfg: Rc<crate::config::Config>, for_run: Option<&Path>) 
     }
     // The sources a carried runtime reads again (23.6): every file, in the order of their ids,
     // each with its path from the script's folder; and which of them is the script.
-    let sources: Option<Vec<(String, Vec<u8>)>> = reg.is_some().then(|| {
+    let mut sources: Option<Vec<(String, Vec<u8>)>> = reg.is_some().then(|| {
         let entry = &sm.file(file).path;
         let rel = |path: &Path| {
             let (dir, name) = (relative_dir(entry, path), path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
@@ -168,6 +174,14 @@ fn build_to(path: &str, cfg: Rc<crate::config::Config>, for_run: Option<&Path>) 
         let files = sm.files().iter().enumerate().map(|(id, f)| (format!("src/{id}"), super::carried::source_entry(&rel(&f.path), &f.display, &f.text)));
         std::iter::once(("entry".to_string(), rel(entry).into_bytes())).chain(files).collect()
     });
+    // And what its compiled blocks and `build:` languages' blocks compile to, compiled now, so
+    // no toolchain is looked for when it runs.
+    if let Some(entries) = sources.as_mut() {
+        match super::carried::compile_blocks(&sm, &sm.file(file).path, cfg.clone(), path) {
+            Ok(built) => entries.extend(built),
+            Err(code) => return code,
+        }
+    }
     match compile(&c, &out, cfg, sources.as_deref()) {
         Ok(()) => {
             let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -479,12 +493,11 @@ fn import_outcomes(sm: &mut SourceMap, entry: FileId, program: &[Stmt], parsed: 
 
 // -- what a built program can't hold (23.1) ------------------------------------------------------
 
-/// The first block, `import` from a block or package, `extern` or call of an engine builtin by
-/// name, with what it is. With `reg` (the build's languages; the program carries the runtime,
-/// 23.6), a block of a worker or run language and an `import` from blocks or packages are none,
-/// and `parallel`, which copies the process and its languages' sessions with it, is one.
+/// The first block, `import` from a block or package, `extern`, `lang` or call of an engine
+/// builtin by name, with what it is. With `reg` (the program carries the runtime, 23.6), only
+/// what the runtime can't do for the compiled code: a `lang` statement whose values V2 code
+/// computes, and `parallel`, which copies the process and its languages' sessions with it.
 pub(super) fn refused(program: &[Stmt], reg: Option<&crate::engines::registry::Registry>) -> Option<(Span, String)> {
-    use crate::engines::spec::{CustomKind, EngineKind};
     let found: std::cell::RefCell<Option<(Span, String)>> = std::cell::RefCell::new(None);
     let note = |span: Span, what: String| {
         let mut f = found.borrow_mut();
@@ -493,40 +506,43 @@ pub(super) fn refused(program: &[Stmt], reg: Option<&crate::engines::registry::R
         }
     };
     let block = |b: &EngineBlock| {
-        let Some(reg) = reg else { return note(b.span, format!("a @{} block", b.tag.text)) };
-        match reg.canonical(&b.tag.text) {
-            Some(spec) if spec.kind == EngineKind::Compiled => note(b.span, format!("a @{} block", b.tag.text)),
-            Some(spec) if spec.custom.as_ref().is_some_and(|c| c.kind == CustomKind::Build) => note(b.span, format!("a @{} block (a build: language)", b.tag.text)),
-            _ => {}
+        if reg.is_none() {
+            note(b.span, format!("a @{} block", b.tag.text));
         }
     };
+    let carried = reg.is_some();
     walk_stmts(program, &mut |s| match &s.kind {
         StmtKind::Block(b) => block(b),
-        StmtKind::EngineImport(i) if reg.is_none() => note(i.span, "an import from a block or package".into()),
-        StmtKind::Extern(_) => note(s.span, "an extern".into()),
-        StmtKind::Lang { .. } => note(s.span, "a lang statement".into()),
+        StmtKind::EngineImport(i) if !carried => note(i.span, "an import from a block or package".into()),
+        StmtKind::Extern(_) if !carried => note(s.span, "an extern".into()),
+        StmtKind::Lang { .. } if !carried => note(s.span, "a lang statement".into()),
+        StmtKind::Lang { entries, .. } => {
+            if let Some((_, e)) = entries.iter().find(|(_, e)| super::carried::literal(e).is_none()) {
+                note(e.span, "a lang statement's value that isn't a literal".into());
+            }
+        }
         _ => {}
     }, &mut |e| match &e.kind {
         ExprKind::Block(b) => block(b),
-        ExprKind::Call { callee, .. } => {
-            if let ExprKind::Name(n, _) = &callee.kind {
+        ExprKind::Call { callee, .. } if !carried => {
+            if let ExprKind::Name(n, Loc::Builtin(_) | Loc::Unresolved) = &callee.kind {
                 if ENGINE_BUILTINS.contains(&&**n) {
                     note(callee.span, n.to_string());
                 }
             }
         }
         // The builtin, however it is used: called, or held to be called later.
-        ExprKind::Name(n, Loc::Builtin(_) | Loc::Unresolved) if reg.is_some() && &**n == "parallel" => note(e.span, "parallel() in a program with blocks".into()),
+        ExprKind::Name(n, Loc::Builtin(_) | Loc::Unresolved) if reg.is_some() && &**n == "parallel" => note(e.span, "parallel() in a program that carries V2's runtime".into()),
         _ => {}
     });
     found.into_inner()
 }
 
-/// Whether a program has a block or an `import` from blocks or packages: built, it carries the
-/// runtime (23.6).
+/// Whether a program has a block, an `import` from blocks or packages, an `extern`, a `lang`
+/// statement or an engine builtin: built, it carries the runtime (23.6).
 fn has_block(program: &[Stmt]) -> bool {
     let (mut stmt, mut expr) = (false, false);
-    walk_stmts(program, &mut |s| stmt |= matches!(s.kind, StmtKind::Block(_) | StmtKind::EngineImport(_)), &mut |e| expr |= matches!(e.kind, ExprKind::Block(_)));
+    walk_stmts(program, &mut |s| stmt |= matches!(s.kind, StmtKind::Block(_) | StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Lang { .. }), &mut |e| expr |= matches!(&e.kind, ExprKind::Block(_)) || matches!(&e.kind, ExprKind::Name(n, Loc::Builtin(_) | Loc::Unresolved) if ENGINE_BUILTINS.contains(&&**n)));
     stmt || expr
 }
 
@@ -534,7 +550,7 @@ fn has_block(program: &[Stmt]) -> bool {
 /// uses one other than by a call (23.1), which a run that runs the program (23.5) mustn't.
 pub(super) fn names_engine_builtin(program: &[Stmt]) -> bool {
     let mut named = false;
-    walk_stmts(program, &mut |_| {}, &mut |e| named |= matches!(&e.kind, ExprKind::Name(n, _) if ENGINE_BUILTINS.contains(&&**n)));
+    walk_stmts(program, &mut |_| {}, &mut |e| named |= matches!(&e.kind, ExprKind::Name(n, Loc::Builtin(_) | Loc::Unresolved) if ENGINE_BUILTINS.contains(&&**n)));
     named
 }
 
@@ -867,7 +883,8 @@ struct Gen<'a> {
 impl<'a> Gen<'a> {
     fn new(sm: &'a SourceMap, parsed: &'a HashMap<PathBuf, Parsed>, outcomes: &'a HashMap<(u32, u32), Outcome>) -> Gen<'a> {
         let mut runtime_fns = HashSet::new();
-        for (_, text) in RUNTIME {
+        // A carried program's (host.c's `v2b_has_lang`) are in its table only (`built_builtins`).
+        for (_, text) in RUNTIME.iter().chain(CARRIED) {
             for line in text.lines() {
                 if let Some(rest) = line.strip_prefix("int ") {
                     if let Some(name) = rest.split('(').next() {
@@ -878,11 +895,7 @@ impl<'a> Gen<'a> {
                 }
             }
         }
-        let mut builtin_c = HashMap::new();
-        for def in BUILTINS.iter().filter(|d| !ENGINE_BUILTINS.contains(&d.name)) {
-            let n = builtin_c.len();
-            builtin_c.insert(def.name, n);
-        }
+        let builtin_c = built_builtins(false).enumerate().map(|(n, def)| (def.name, n)).collect();
         Gen {
             sm,
             parsed,
@@ -1220,6 +1233,8 @@ impl<'a> Gen<'a> {
     // -- the program -------------------------------------------------------------------------------
 
     fn program(&mut self, file: FileId, program: &'a [Stmt]) -> Vec<(String, String)> {
+        // A carried program has the engine builtins too: the runtime answers them (23.6).
+        self.builtin_c = built_builtins(self.carried.is_some()).enumerate().map(|(n, def)| (def.name, n)).collect();
         let path = self.sm.file(file).path.clone();
         self.module_index.insert(path.clone(), 0);
         self.module_defs.push(String::new());
@@ -1538,7 +1553,7 @@ impl<'a> Gen<'a> {
         let mut protos = HashSet::new();
         let mut bnames = Vec::new();
         let mut bentries = Vec::new();
-        for def in BUILTINS.iter().filter(|d| !ENGINE_BUILTINS.contains(&d.name)) {
+        for def in built_builtins(self.carried.is_some()) {
             let params = self.params(&format!("BP_{}", def.name), def.params, &mut tables);
             let fname = format!("v2b_{}", def.name);
             let f = if self.runtime_fns.contains(&fname) {
@@ -1842,22 +1857,27 @@ impl<'a> Gen<'a> {
             }
             // What it binds comes from the runtime the program carries, declared as the run's
             // import declares it: by name, constants, in the scope's frame (13.4, 23.6).
-            StmtKind::EngineImport(imp) => {
+            // `extern` and `lang` too: the runtime binds the functions (16.1) or declares the
+            // language (17.2), its values literals (23.1).
+            StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Lang { .. } => {
+                let lo = match &s.kind {
+                    StmtKind::EngineImport(imp) => imp.span,
+                    _ => s.span,
+                };
                 let names = crate::syntax::check::declarations(s);
                 let base = self.f.sp;
                 for _ in &names {
                     self.alloc();
                 }
-                let site = self.site(imp.span);
-                self.check(format!("v2_engine_import({}, {}, {site}, {}, &t[{base}])", imp.span.file.0, imp.span.lo, names.len()));
-                let Some(Sc::Heap(f)) = self.f.scopes.last().cloned() else { unreachable!("a scope with an import is a frame (the resolver's holders)") };
-                for (k, (name, _)) in names.iter().enumerate() {
-                    let n = self.s(name);
-                    self.line(format!("v2_decl_named({f}, {n}, &t[{}]);", base + k));
+                let site = self.site(lo);
+                self.check(format!("v2_engine_import({}, {}, {site}, {}, &t[{base}])", lo.file.0, lo.lo, names.len()));
+                if !names.is_empty() {
+                    let Some(Sc::Heap(f)) = self.f.scopes.last().cloned() else { unreachable!("a scope with an import or extern is a frame (the resolver's holders)") };
+                    for (k, (name, _)) in names.iter().enumerate() {
+                        let n = self.s(name);
+                        self.line(format!("v2_decl_named({f}, {n}, &t[{}]);", base + k));
+                    }
                 }
-            }
-            StmtKind::Extern(_) | StmtKind::Lang { .. } => {
-                unreachable!("refused before code is made (23.1)")
             }
         }
         self.f.sp = base;

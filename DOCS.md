@@ -2551,7 +2551,8 @@ lang cx { build: "cc -x c {file} -o {out}", ext: "c" }
   `error:` (else its last line), and `block.<ext>:LINE` in the compiler's output is shown as the
   `.v2` file's line; the whole output is in `e.data.output`. A command that ends without making
   an executable `{out}` fails too.
-- With both `run` and `build`, a run of the script (`v2 FILE`) uses `run`.
+- With both `run` and `build`, a run of the script (`v2 FILE`) uses `run`, and a program
+  `v2 build` makes uses `build` ([15.1](#151-building-a-program)).
 - `V2_LANG_<TAG>` replaces the program of the command V2 uses: `build`'s when there is no `run`.
 
 ---
@@ -2688,28 +2689,38 @@ It needs a C compiler: the one compiled blocks use (`cc`, else `gcc` or `clang`,
 A program without blocks is plain V2: C and nothing else, a few hundred KB, and it reads no
 `v2.toml`.
 
-A program with blocks, or with an `import` from blocks or packages, carries V2's runtime. Its V2
-code is compiled like any built program's, and its blocks and imports run as they do under
-`v2 app.v2`: `v2 build` writes a copy of the `v2` that built it,
+A program with blocks, an `import` from blocks or packages, `extern`, a `lang` statement or
+`has_lang` carries V2's runtime. Its V2 code is compiled like any built program's, and its blocks
+and imports run as they do under `v2 app.v2`: `v2 build` writes a copy of the `v2` that built it,
 with the program's compiled code and its source files after it (about 8 MB more), and that copy
 runs the blocks. So for such a program:
 
 - The languages of its blocks must be installed where it runs, as for a script: Python for `@py`,
   Node.js for `@js`. One that isn't there is the same `LangNotFoundError` (exit 3).
-- It reads the `v2.toml` in its own folder, or above it, as a script there would.
+- Compiled blocks (`@c`, `@cpp`, `@rust`, `@zig`, `@go`) and the blocks of `build:` languages
+  are compiled by `v2 build` and carried in the program, which needs no compiler where it runs. A
+  language with both `run:` and `build:` is compiled here: `v2 app.v2` runs it with `run:`. The
+  headers an `extern` reads with `#include` are read by `v2 build` too.
+- A compiled language whose compiler `v2 build` doesn't find isn't built: `has_lang` is `false`
+  for it, and its blocks raise the `LangNotFoundError` a run raises there. For a language that
+  was built, `has_lang` is `true`.
+- It reads the `v2.toml` in its own folder, or above it, as a script there would: a
+  `[lang.<tag>]` table its blocks use must be there too, a `build:` one included.
 - Every argument is the program's: `./app --version` gives `args()` `["--version"]`.
 - Stopped with Ctrl+C, it may lose what it printed in its last tenth of a second.
 
-These blocks build: one of `@py`, `@js`, `@ts`, `@lua`, a
-[built-in run language](#built-in-run-languages), or an `adapter:` or `run:` language of `v2.toml`; as a
-statement or as a value, with args, `@export` and `@import`, with what it gives back (handles
-too), functions passed in and errors, all as in a run. So do `import … from` blocks and
-packages. These don't: a compiled block (`@c`, `@cpp`, `@rust`, `@zig`, `@go`), a `build:`
-language's block, `extern`, a `lang` statement, `has_lang`, and `parallel()` in a program with
-blocks. `v2 build` stops at the first, and says where:
+Blocks of every language build: as a statement or as a value, with args, `@export` and
+`@import`, with what they give back (handles too), functions passed in and errors, all as in a
+run. So do `import … from` blocks and packages, `extern`, `has_lang`, and a `lang` statement
+whose values are written out (`"Rscript {file}"`, not `env("R") + …`). A block that doesn't
+compile, or an `extern` whose headers can't be read, stops `v2 build` with the error a run
+raises there, even where the program would never get to. These don't build: a `lang` statement
+whose values V2 code computes, a second `lang` statement for a tag that one of them gives
+`build:`, and `parallel()` in a program that carries the runtime. `v2 build` stops at the
+first, and says where:
 
 ```text
-app.v2:4:1: v2 build can't build a @c block: run the script with v2 app.v2
+app.v2:4:15: v2 build can't build a lang statement's value that isn't a literal: run the script with v2 app.v2
 ```
 
 A program without blocks starts in under a millisecond, and runs plain V2 as fast as

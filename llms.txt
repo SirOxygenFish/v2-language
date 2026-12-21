@@ -12,7 +12,7 @@ host language, `@py`, `@js`, `@ts` and `@lua` blocks, C, C++, Rust, Zig and Go b
 npm packages, handles, callbacks, errors across languages, the run languages (`@ruby`, `@java`,
 `@cs`), custom languages (a `lang` statement or `[lang.<tag>]`; `run`, `build` or `adapter`),
 `extern` for native libraries, and `v2 build`, which compiles a V2 program into one executable
-(DOCS 15.1; of blocks only py, js, ts, lua, run and adapter languages' so far, with their imports), scripts without blocks run as their built programs from the second run, and
+(DOCS 15.1; every block and import, `extern`, `lang` and `has_lang`; not `parallel` with blocks), scripts without blocks run as their built programs from the second run, and
 `parallel`.
 
 ## Running
@@ -27,11 +27,12 @@ npm packages, handles, callbacks, errors across languages, the run languages (`@
   Needs a C compiler. Without blocks the program is plain C (a few hundred KB, no `v2.toml`).
   With blocks it carries V2's runtime (about 8 MB more), which runs them on the machine's
   languages (they must be installed there), reads `v2.toml` from the program's folder, and gives
-  every argument to `args()`; so does one with `import … from` a block or package. Blocks that
-  build, `@export` and `@import` too: `@py`, `@js`, `@ts`, `@lua`, the run languages, and
-  `adapter:`/`run:` languages of `v2.toml`. Not built (`v2 build can't build …`, exit 1):
-  `@c`/`@cpp`/`@rust`/`@zig`/`@go`, a `build:` language, `extern`, a `lang` statement,
-  `has_lang`, and `parallel()` together with blocks.
+  every argument to `args()`; so does one with `import … from` a block or package, `extern`,
+  `lang` or `has_lang`. `@c`/`@cpp`/`@rust`/`@zig`/`@go` blocks and `build:` languages' blocks
+  (with `run:` too: built programs use `build:`) are compiled by `v2 build` and carried, so no
+  compiler is needed where it runs; a block that doesn't compile stops `v2 build` with its
+  `BuildError`. Not built (`v2 build can't build …`, exit 1): a `lang` value that isn't a
+  literal (`env("R") + …`), and `parallel()` together with blocks.
 - No flags besides `--version` and `--help`; no REPL; scripts aren't read from standard input.
 - Speed: a script without blocks, `extern`, `lang` and `has_lang` runs as a compiled program from its
   second run: after a run of 50 ms or more, V2 builds it in the background with cc/gcc/clang and
@@ -370,7 +371,7 @@ print(@lua(xs: [1, 2, 3]) { #xs })    // 3
   command contains `{file}` and `{out}`: `lang cx { build: "cc -x c {file} -o {out}", ext: "c" }`
   compiles each block once (cached until its text or the command changes; a failure is
   `BuildError` with `.v2` lines) and runs the program as a run block; with `run` too, `v2 FILE`
-  uses `run`. An `adapter` is a program that speaks VEP/1
+  uses `run` and a built program `build`. An `adapter` is a program that speaks VEP/1
   (INTERNALS.md ch. 9-10, 17; checked with `examples/vep_check.rs`) and supports
   `@export`/`@import`. `lang` is a statement only as `lang NAME {`; elsewhere it is a name.
 

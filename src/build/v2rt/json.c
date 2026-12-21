@@ -620,7 +620,8 @@ static int not_json(JW *w, V v) {
     /* A handle: to_data first, or the block for a type that can't convert (11.5). */
     if (V2_HANDLE(v)) {
         Str *plain = ((Foreign *)v.o)->plain;
-        return v2_fail("TypeError", "cannot convert handle to JSON%s%s (%s)", w->path.len ? " at " : "", w->path.len ? w->path.p : "", plain ? plain->p : "use to_data(h) first");
+        const char *how = V2_NATIVE_PTR(v) ? V2_NATIVE_OPS "; a native pointer isn't data" : plain ? plain->p : "use to_data(h) first";
+        return v2_fail("TypeError", "cannot convert handle to JSON%s%s (%s)", w->path.len ? " at " : "", w->path.len ? w->path.p : "", how);
     }
     Buf what = {0};
     if (v.t == T_FLOAT) {

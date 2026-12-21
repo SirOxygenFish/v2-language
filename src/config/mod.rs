@@ -786,6 +786,7 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
                 let mut e = crate::engines::spec::validate(&tag, t, f.shown.clone()).map_err(|m| f.error(format!("[lang.{name}]: {m}")))?;
                 let what = format!("[lang.{name}] {}", e.kind.key());
                 e.command = f.argv(&what, e.command)?;
+                e.build = e.build.map(|b| b.and_then(|b| f.argv(&format!("[lang.{name}] build"), b).map_err(|ConfigError(m)| m)));
                 cfg.custom_engines.insert(tag.clone(), e);
             }
             cfg.custom.insert(tag, t.clone());

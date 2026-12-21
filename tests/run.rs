@@ -385,6 +385,16 @@ fn run_test(path: &Path, engines: &Engines) -> Outcome {
             if stderr.contains("v2 build can't build") {
                 return Outcome::Skip("holds what v2 build can't build".into());
             }
+            // A block that doesn't compile stops `v2 build` (23.6): a test of the error a run
+            // gets from one, which the test's expected output shows (its kind or its message),
+            // has no program to run.
+            let mut first = stderr.lines().next().unwrap_or("").splitn(3, ": ").skip(1);
+            let (kind, message) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
+            let expected = format!("{}{}", String::from_utf8_lossy(expected_out.as_deref().unwrap_or_default()), header.stderr.join("\n"));
+            let block_error = ["BuildError", "ImportError", "LibraryError", "LangNotFoundError"].contains(&kind);
+            if block_error && (expected.contains(kind) || (!message.is_empty() && expected.contains(message))) {
+                return Outcome::Skip("a block of it doesn't compile, which stops v2 build".into());
+            }
             // V2's own problems with the program (a SyntaxError, a bad v2.toml) are the build's
             // to report, as a run reports them; the build's own failures fail the test.
             if stderr.contains("internal error") || stderr.contains("doesn't build") || stderr.contains("v2 build needs") {
@@ -9364,19 +9374,19 @@ fn build_makes_a_program_that_does_what_the_script_does() {
 
 #[test]
 fn build_refuses_what_a_built_program_cannot_hold_yet() {
-    // 23.1: the first in source order, with where it is and what to do instead. A block of a
-    // worker or run language and an import from blocks or packages build (23.6); the rest
-    // doesn't yet.
+    // 23.1: the first in source order, with where it is and what to do instead. Blocks, imports
+    // from blocks or packages, `extern`, `has_lang` and `lang` build (23.6); a `lang` value that
+    // V2 code computes and parallel() don't yet.
     let toml = "[lang.ml]\nbuild = \"ocamlfind ocamlopt {file} -o {out}\"\next = \"ml\"\n";
     let cases = [
-        ("import { sqrt } from py.math\nlet x = @c {\n    int main() { return 0; }\n}\n", "app.v2:2:9: v2 build can't build a @c block: run the script with v2 app.v2\n"),
-        ("@py {\n    @export { f }\n    def f(): return 1\n}\n@ml { print_string \"x\" }\n", "app.v2:5:1: v2 build can't build a @ml block (a build: language): run the script with v2 app.v2\n"),
-        ("import { sqrt } from py.math\nextern \"libc.so.6\" {\n    int getpid();\n}\n", "app.v2:2:1: v2 build can't build an extern: run the script with v2 app.v2\n"),
-        ("print(has_lang(\"py\"))\n", "app.v2:1:7: v2 build can't build has_lang: run the script with v2 app.v2\n"),
-        ("let x = 1\nlang r { run: \"Rscript {file}\" }\n", "app.v2:2:1: v2 build can't build a lang statement: run the script with v2 app.v2\n"),
+        ("let x = 1\nlang r { run: env(\"R\") + \"/Rscript {file}\", ext: \"R\" }\n", "app.v2:2:15: v2 build can't build a lang statement's value that isn't a literal: run the script with v2 app.v2\n"),
+        // Which one the program reaches decides how its blocks compile.
+        ("if len(args()) > 0 {\n    lang cx { build: \"cc -DM=1 -x c {file} -o {out}\", ext: \"c\" }\n} else {\n    lang cx { run: \"sh {file}\" }\n}\n", "app.v2:4:5: v2 build can't build a second lang statement for 'cx', a build: language: run the script with v2 app.v2\n"),
+        // Not the builtin: a function of that name.
+        ("func has_lang(x) {\n    return x\n}\nlet p = parallel\nprint(has_lang(\"py\"))\n@sh { true }\n", "app.v2:4:9: v2 build can't build parallel() in a program that carries V2's runtime: run the script with v2 app.v2\n"),
         // parallel() copies the process, and its languages' sessions with it: called, or held.
-        ("@py { 1 }\nprint(parallel([1, 2], x => x))\n", "app.v2:2:7: v2 build can't build parallel() in a program with blocks: run the script with v2 app.v2\n"),
-        ("let p = parallel\n@py { 1 }\n", "app.v2:1:9: v2 build can't build parallel() in a program with blocks: run the script with v2 app.v2\n"),
+        ("@py { 1 }\nprint(parallel([1, 2], x => x))\n", "app.v2:2:7: v2 build can't build parallel() in a program that carries V2's runtime: run the script with v2 app.v2\n"),
+        ("let p = parallel\n@py { 1 }\n", "app.v2:1:9: v2 build can't build parallel() in a program that carries V2's runtime: run the script with v2 app.v2\n"),
     ];
     for (src, want) in cases {
         let (code, out, err, home) = run_with_files(&[("app.v2", src), ("v2.toml", toml)], &["build", "app.v2"]);
@@ -9389,6 +9399,75 @@ fn build_refuses_what_a_built_program_cannot_hold_yet() {
         assert_eq!(code, Some(0), "{src}: {err}");
         assert_eq!(run_built(&home, "app", &[]), (Some(0), "[2, 4]\n".to_string(), String::new()), "{src}");
     }
+}
+
+/// 23.6 (12.1.3): `v2 build` compiles the compiled blocks and the blocks of `build:` languages
+/// (`build:` beside `run:` too, which `v2 FILE` runs) and reads an `extern`'s headers; the built
+/// program uses what it made with no toolchain on PATH, and gets C's values back in the list it
+/// gave (12.2). A block's library loads as itself, though the program's own code was loaded from
+/// a memfd before it (dlopen knows a library by its path). A block that doesn't compile stops
+/// `v2 build` with the error a run gets.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_built_program_needs_no_toolchain() {
+    let src = "@c {\n    #include <stdio.h>\n    int main(void) { printf(\"program\\n\"); return 0; }\n}\n@c lib {\n    @export { add }\n    int add(int a, int b) { return a + b; }\n}\nimport { add } from lib\nprint(add(2, 3))\nextern \"libc.so.6\" as c {\n    #include <stdlib.h>\n}\nlet end = [null]\nprint(c.strtol(\"42 apples\", end, 10), end[0])\nlang cx { run: [\"sh\", \"-c\", \"echo interpreted\", \"x\", \"{file}\"], build: \"cc -x c {file} -o {out}\", ext: \"c\" }\nprint(has_lang(\"c\"), has_lang(\"cx\"), has_lang(\"nope\"))\n@cx(name: \"Ada\") {\n    #include <stdio.h>\n    #include <stdlib.h>\n    int main(void) { printf(\"hi %s\\n\", getenv(\"V2_ARG_name\")); return 0; }\n}\n";
+    let (code, out, err, home) = run_with_files(&[("app.v2", src)], &["app.v2"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "program\n5\n42  apples\ntrue true false\ninterpreted\n", ""));
+    let mut cmd = v2_command(&home.0);
+    cmd.args(["build", "app.v2"]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
+    assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut cmd = program_command(&home.0.join("app"), &home.0);
+    cmd.current_dir(&home.0).env("PATH", "/nonexistent").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let ran = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
+    assert_eq!((ran.status.code(), String::from_utf8_lossy(&ran.stdout).as_ref(), String::from_utf8_lossy(&ran.stderr).as_ref()), (Some(0), "program\n5\n42  apples\ntrue true false\nhi Ada\n", ""));
+    let bad = "try {\n    @c bad {\n        @export { f }\n        int f(void) { return nope; }\n    }\n} catch e {\n    print(e.type)\n}\n";
+    let (code, out, err, home) = run_with_files(&[("app.v2", bad)], &["build", "app.v2"]);
+    assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
+    assert!(err.starts_with("app.v2:4:30: BuildError: block 'bad' failed to compile: 'nope' undeclared"), "{err}");
+    assert!(!home.0.join("app").exists());
+}
+
+/// 23.6 (12.1.3's review): a compiled language whose compiler `v2 build` doesn't find isn't
+/// built, and doesn't stop the build: `has_lang` is false for it, and its block raises where it is
+/// reached, as the run on that machine does. A built program's own programs go where a run keeps
+/// the programs it builds, the build cache (a temp folder may forbid running programs).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_built_program_without_a_compiler_for_its_blocks() {
+    let toml = "[lang.zig]\nprogram = \"/nonexistent/zig\"\n";
+    let src = "if has_lang(\"zig\") {\n    @zig { const std = @import(\"std\"); std.debug.print(\"zig\\n\", .{}); }\n} else {\n    print(\"slow path\")\n}\nprint(@c {\n    #include <stdio.h>\n    int main(void) { printf(\"c\"); return 0; }\n})\n@zig { }\n";
+    let (code, out, err, home) = run_with_files(&[("app.v2", src), ("v2.toml", toml)], &["app.v2"]);
+    let want = err.clone();
+    assert_eq!((code, out.as_str()), (Some(3), "slow path\nc\n"), "{err}");
+    assert!(err.starts_with("app.v2:10:1: LangNotFoundError: "), "{err}");
+    let progs = |home: &TempHome| std::fs::read_dir(home.0.join(".v2/cache/build")).map(|d| d.flatten().filter(|e| e.path().join("prog").is_file()).count()).unwrap_or(0);
+    let mut cmd = v2_command(&home.0);
+    cmd.args(["build", "app.v2"]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
+    assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
+    let before = progs(&home);
+    let ran = run_built(&home, "app", &[]);
+    // The run's message, from the build, with this run's place and frames.
+    assert_eq!(ran, (Some(3), "slow path\nc\n".to_string(), want));
+    assert_eq!(progs(&home), before + 1);
+}
+
+/// 18.1 (12.1.3's review): the paths of a `build:` beside `run:` are rewritten only for `v2 build`,
+/// whose problem with them is a configuration error; `v2 FILE` runs `run:` as before.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_build_command_beside_run_is_read_only_by_v2_build() {
+    let toml = "[lang.cx]\nrun = \"sh {file}\"\nbuild = \"~/bin/cc {file} -o {out}\"\next = \"sh\"\n";
+    let src = "@cx { echo hi }\n";
+    let (code, out, err, home) = run_with_files_env(&[("app.v2", src), ("v2.toml", toml)], &["app.v2"], &[("HOME", "")]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "hi\n", ""));
+    let mut cmd = v2_command(&home.0);
+    cmd.args(["build", "app.v2"]).env("HOME", "").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
+    let err = String::from_utf8_lossy(&built.stderr);
+    assert_eq!(built.status.code(), Some(2), "{err}");
+    assert!(err.contains("config error: [lang.cx] build: '~/bin/cc' starts with ~"), "{err}");
 }
 
 /// 23.6 (12.1.1): a program with a block is this `v2`, then what `v2 build` added, then a

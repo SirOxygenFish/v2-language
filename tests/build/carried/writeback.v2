@@ -1,0 +1,43 @@
+// requires: c
+// DOCS 12.2 and 12.3, INTERNALS 16.8 and 23.6 (12.1.3's review): what a native function wrote
+// comes back into the lists and dicts it was given, built as run: a struct inside a struct or in
+// an array comes back as a new dict, a list C got a pointer to stays itself, a function imported
+// at the top level (a waiting import) copies back too, and so does a call whose callback raised.
+@c lib {
+    typedef struct { int a; int b; } pr;
+    typedef struct { pr inner; int n; } outer;
+    void setall(pr* ps, int n) { for (int i = 0; i < n; i++) ps[i].a = 40 + i; }
+    void deep(outer* o) { o->inner.a = 7; o->n = 8; }
+    void rows(int** m, int n) { for (int i = 0; i < n; i++) m[i][0] = 10 * (i + 1); }
+    void scale(double* xs, int n, double k) { for (int i = 0; i < n; i++) xs[i] *= k; }
+    int each(int* xs, int n, int (*f)(int)) { for (int i = 0; i < n; i++) xs[i] = f(xs[i]); return n; }
+    @export { setall, deep, rows, scale, each }
+}
+import { setall, deep, rows, scale, each } from lib
+let xs = [1.0, 2.0, 3.0]
+scale(xs, len(xs), 10.0)
+print(xs)
+let d1 = {a: 0, b: 0}
+let ps = [d1, {a: 0, b: 0}]
+setall(ps, 2)
+print(ps, d1)
+let inner = {a: 1, b: 2}
+let o = {inner: inner, n: 0}
+deep(o)
+print(o, inner)
+let r0 = [0]
+let r1 = [0]
+rows([r0, r1], 2)
+print(r0, r1)
+let ys = [1, 2, 3]
+try {
+    each(ys, 3, x => {
+        if x == 3 {
+            throw "stop"
+        }
+        return x * 2
+    })
+} catch e {
+    print("caught", e.message)
+}
+print(ys)

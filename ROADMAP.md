@@ -9,9 +9,9 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 | | |
 | --- | --- |
 | **Current phase** | Phase 12, built programs carry their languages (designed 2026-12-19; Phase 11, the syntax refresh, done and pushed the same day) |
-| **Next task** | 12.1.3: compiled blocks, `build:` languages, `extern`, `lang` and `has_lang` in built programs (12.1.2 done 2026-12-20: definition blocks and imports) |
+| **Next task** | 12.1.4: interrupts, output order, `parallel()` with blocks, `v2rt`'s release order and collector (12.1.3 done 2026-12-21: compiled blocks, `build:` languages, `extern`, `lang`, `has_lang`) |
 | **Released** | v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
-| **Last update** | 2026-12-20 |
+| **Last update** | 2026-12-21 |
 
 ## What V2 is made of
 
@@ -184,9 +184,13 @@ I said yes to 12.1-12.4. `v2 FILE` doesn't change, and a program without blocks 
   - [x] **12.1.2** Definition blocks, `import … from` blocks and packages, `@import … from v2`,
         and what waits for its language. 256 tests that were refused build now (93 still are);
         built, 540 pass, and 11 below differ.
-  - [ ] **12.1.3** Compiled blocks and `build:` languages built by `v2 build` and carried in
-        the file; `extern`, `lang`, `has_lang`.
-  - [ ] **12.1.4** Ending and interrupts, output order and `parallel()` as `v2 FILE` has them;
+  - [x] **12.1.3** Compiled blocks and `build:` languages built by `v2 build` and carried in
+        the file; `extern`, `lang`, `has_lang`. 90 tests that were refused build now (3 still
+        are: a `lang` value V2 code computes, and `parallel()`); built, 557 pass; 8 differ in the
+        order of a compiled block's own output (12.1.4), and 24 make a block fail to compile on
+        purpose, which stops `v2 build`.
+  - [ ] **12.1.4** Ending and interrupts, output order (a compiled block's or an extern's own
+        stdio output too) and `parallel()` as `v2 FILE` has them;
         `v2rt` lets go of values in the walker's order and collects cycles when it does (0.1's
         rule, which held only for the VM and machine code: a built program's Python objects now
         show it through `__del__`; 11 tests of tests/engines/py differ built, two of them a

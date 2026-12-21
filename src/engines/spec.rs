@@ -397,6 +397,10 @@ impl CustomKind {
 pub struct CustomCfg {
     pub kind: CustomKind,
     pub command: Vec<String>,
+    /// `build:` beside `run:`, its paths rewritten as `command`'s: what `v2 build` compiles
+    /// the language's blocks with (23.6), where `v2 FILE` runs `run:`. A rewrite that failed is
+    /// its error's text, which only `v2 build` shows: `v2 FILE` doesn't read it.
+    pub build: Option<Result<Vec<String>, String>>,
     pub ext: String,
     pub startup_timeout: Option<f64>,
     pub call_timeout: Option<f64>,
@@ -440,7 +444,8 @@ fn toml_type(v: &toml::Value) -> &'static str {
 /// 17.1's validator, shared by `v2.toml` and the `lang` statement: the table's keys checked and
 /// typed. The command V2 runs (`run`, else `build`, else `adapter`; a string split by
 /// `config::split_command` or a list) comes back as written: the caller rewrites its paths
-/// (18.1). A `build` beside `run` is checked and not kept: `v2 FILE` runs `run` (17.1). Errors
+/// (18.1). A `build` beside `run` is checked and kept in `build`: `v2 FILE` runs `run` (17.1),
+/// `v2 build` compiles with `build` (23.6). Errors
 /// are 17.1's texts, which the caller places (a config error, or `lang: …`).
 pub fn validate(tag: &str, table: &toml::Table, origin: String) -> Result<CustomCfg, String> {
     check_custom_tag(tag)?;
@@ -480,10 +485,14 @@ pub fn validate(tag: &str, table: &toml::Table, origin: String) -> Result<Custom
         CustomKind::Bridged if has(&command, "{file}") => return Err("adapter can't contain {file}: the adapter gets the code over the protocol".into()),
         _ => {}
     }
+    let mut beside = None;
     if build {
         let b = words("build")?;
         if !has(&b, "{file}") || !has(&b, "{out}") {
             return Err("build must contain {file} (the block's source) and {out} (the program it makes)".into());
+        }
+        if kind == CustomKind::Run {
+            beside = Some(Ok(b));
         }
     }
     let ext = match (table.get("ext"), kind) {
@@ -515,7 +524,14 @@ pub fn validate(tag: &str, table: &toml::Table, origin: String) -> Result<Custom
         return Err("'startup_timeout' only applies to an adapter".into());
     }
     let call_timeout = seconds("call_timeout")?;
-    Ok(CustomCfg { kind, command, ext, startup_timeout, call_timeout, origin, program_from: None })
+    Ok(CustomCfg { kind, command, build: beside, ext, startup_timeout, call_timeout, origin, program_from: None })
+}
+
+/// A language with `build:` beside `run:` as `v2 build` compiles its blocks (23.6): a `build:`
+/// language with that command, or the error its paths gave. `V2_LANG_<TAG>` replaced `run:`'s
+/// program, so it isn't this one's.
+pub fn built_view(cfg: &CustomCfg) -> Option<Result<CustomCfg, String>> {
+    Some(cfg.build.clone()?.map(|command| CustomCfg { kind: CustomKind::Build, command, build: None, program_from: None, ..cfg.clone() }))
 }
 
 /// A custom engine's spec (17.1): no candidates, minimum or probe; its language is its tag.

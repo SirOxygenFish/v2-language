@@ -160,9 +160,14 @@ typedef struct Foreign {
     uint64_t id;
     uint8_t func; /* type() is func, else handle */
     uint8_t callable;
+    uint8_t native; /* a native pointer (16.6) */
     Str *tag, *type; /* a handle's language and its type there */
     Str *plain;      /* for one to_data can't make data of (a date), the block that can (11.5), or NULL */
 } Foreign;
+
+/* A native pointer (16.6): it goes only to extern functions, and its messages say so. */
+#define V2_NATIVE_PTR(v) (V2_HANDLE(v) && ((Foreign *)(v).o)->native)
+#define V2_NATIVE_OPS "native pointers support no operations — pass them to extern functions"
 
 typedef struct TraceEnt {
     Str *name; /* NULL: the top level */

@@ -453,6 +453,13 @@ fn to_data(it: &mut Interp, mut args: Vec<Value>, at: Span) -> Exec<Value> {
 /// probe (cached) but never starts a session (7.3).
 fn has_lang(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let tag = str_arg(&args[0], "has_lang", "name")?;
+    // A built program's compiled and `build:` languages: whether `v2 build` built their blocks,
+    // which run without the toolchain (23.6).
+    if it.carried {
+        if let Some(built) = it.registry.canonical(&tag).and_then(|s| crate::build::carried::lang_built(&s.id)) {
+            return Ok(Value::Bool(built));
+        }
+    }
     Ok(Value::Bool(it.registry.engine_available(&tag)))
 }
 
@@ -491,6 +498,8 @@ pub(crate) fn declare_lang(it: &mut Interp, tag: &str, entries: Vec<(&str, Value
     let base = file.path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
     let mut cfg = crate::engines::spec::validate(tag, &table, origin).or_else(refuse)?;
     cfg.command = crate::config::rewrite_command(&base, cfg.kind.key(), cfg.command).or_else(refuse)?;
+    let origin = cfg.origin.clone();
+    cfg.build = cfg.build.map(|b| b.and_then(|b| crate::config::rewrite_command(&base, "build", b).map_err(|m| format!("{origin}: lang: {m}"))));
     // A V2_LANG_<TAG> read at startup replaces the program now (17.2, 18.4).
     if let Some((program, var)) = it.registry.config().unclaimed.get(tag).cloned() {
         cfg.command[0] = program;

@@ -533,7 +533,7 @@ impl Interp {
         flow
     }
 
-    fn at<T>(&self, r: Exec<T>, span: Span) -> Exec<T> {
+    pub(crate) fn at<T>(&self, r: Exec<T>, span: Span) -> Exec<T> {
         r.map_err(|f| self.raise(f, span))
     }
 

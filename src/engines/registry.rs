@@ -103,7 +103,7 @@ impl Registry {
     /// A custom engine resolves only `command[0]` (17.1, 7.5): a path (already absolute, 18.1)
     /// must be an executable file; a bare name is looked up on `PATH`. Nothing is probed or
     /// started.
-    fn resolve_custom(&self, spec: &Rc<EngineSpec>) -> Result<ResolvedEngine, NotFound> {
+    pub(crate) fn resolve_custom(&self, spec: &Rc<EngineSpec>) -> Result<ResolvedEngine, NotFound> {
         use crate::config::ConfigSource;
         let c = spec.custom.as_ref().expect("a custom spec");
         let program = &c.command[0];

@@ -21,13 +21,13 @@ static const V2Host *host;
 
 /* -- values as bytes ---------------------------------------------------------------------------- */
 
-enum { X_NULL, X_FALSE, X_TRUE, X_INT, X_FLOAT, X_STR, X_BYTES, X_LIST, X_DICT, X_ERROR, X_FN, X_HOST, X_REF, X_PLACED };
+enum { X_NULL, X_FALSE, X_TRUE, X_INT, X_FLOAT, X_STR, X_BYTES, X_LIST, X_DICT, X_ERROR, X_FN, X_HOST, X_REF, X_PLACED, X_WROTE, X_SAME };
 
 /* The deepest a value crosses: below it a list or dict goes as null. Past every limit of where
  * values go (256 levels to a worker, 1000 as JSON), so the run's own error is raised first, and
  * a value nested without end can't use up the stack on either side. */
 #define X_DEPTH 1024
-enum { HOST_FUNC = 1, HOST_CALLABLE = 2 };
+enum { HOST_FUNC = 1, HOST_CALLABLE = 2, HOST_NATIVE = 4 };
 
 static void put_u8(Buf *b, int x) {
     char c = (char)x;
@@ -59,6 +59,25 @@ typedef struct Open {
 } Open;
 
 static void put_value(Buf *b, V v, Open *open);
+
+/* The lists and dicts a native call was given, each with a reference for the call: what its
+ * answer names by `X_SAME` is one of these, or nothing (`v2_foreign_call`, 12.2). */
+typedef struct Sent {
+    Obj **p;
+    size_t n, cap;
+} Sent;
+static Sent *recording; /* while a call's arguments are written */
+static Sent *answering; /* while its answer is read */
+
+static void sent_add(Obj *o) {
+    if (!recording) return;
+    if (recording->n == recording->cap) {
+        recording->cap = recording->cap ? recording->cap * 2 : 8;
+        recording->p = v2_realloc(recording->p, recording->cap * sizeof(Obj *));
+    }
+    o->rc++;
+    recording->p[recording->n++] = o;
+}
 
 static void put_error(Buf *b, Err *e, Open *open) {
     /* The runtime's own error goes back as itself: with the place and frames it got here, when
@@ -161,6 +180,7 @@ static void put_value(Buf *b, V v, Open *open) {
             open->p = v2_realloc(open->p, open->cap * sizeof(Obj *));
         }
         open->p[open->n++] = v.o;
+        sent_add(v.o);
         if (v.t == T_LIST) {
             List *l = (List *)v.o;
             put_list(b, l, l->len);
@@ -207,7 +227,7 @@ static void put_value(Buf *b, V v, Open *open) {
         Foreign *f = (Foreign *)v.o;
         put_u8(b, X_HOST);
         put_u64(b, f->id);
-        put_u8(b, (f->func ? HOST_FUNC : 0) | (f->callable ? HOST_CALLABLE : 0));
+        put_u8(b, (f->func ? HOST_FUNC : 0) | (f->callable ? HOST_CALLABLE : 0) | (f->native ? HOST_NATIVE : 0));
         put_str(b, f->tag);
         put_str(b, f->type);
         put_opt(b, f->plain);
@@ -260,6 +280,36 @@ static void rd_open(Rd *r, uint64_t id, Obj *o) {
 
 static V rd_value(Rd *r);
 
+/* After a native call (16.8, DOCS 12.2): a list or dict it was given takes the values the run's
+ * copy has after the call, its own items replaced as the run replaces them (the run keeps a list
+ * or dict inside as itself only where C held a pointer to its copy: that one comes as X_SAME). */
+static void refill(Obj *mine, V fresh) {
+    if (fresh.t == T_LIST) {
+        List *a = (List *)mine, *b = (List *)fresh.o;
+        for (size_t i = 0; i < b->len; i++) {
+            V x = b->items[i];
+            v2_inc(x);
+            if (i >= a->len) {
+                v2_list_push(a, x);
+                continue;
+            }
+            V old = a->items[i];
+            a->items[i] = x;
+            v2_rel(&old);
+        }
+        while (a->len > b->len) v2_rel(&a->items[--a->len]);
+    } else {
+        Dict *a = (Dict *)mine, *b = (Dict *)fresh.o;
+        for (size_t i = 0; i < b->used; i++) {
+            DEnt *e = &b->e[i];
+            if (!e->k) continue;
+            v2_inc(e->v);
+            e->k->h.rc++;
+            v2_dict_set(a, e->k, e->v);
+        }
+    }
+}
+
 /* An error of the runtime's, with every field the run's has and what its place shows when it is
  * uncaught (2.4). */
 static V rd_error(Rd *r) {
@@ -294,6 +344,22 @@ static V rd_error(Rd *r) {
 
 static V rd_value(Rd *r) {
     switch (rd_u8(r)) {
+    /* A native call's answer (`v2_foreign_call`): the list after it. */
+    case X_WROTE: return rd_value(r);
+    /* A list or dict the call was given, after it: C's values copied back into that one (12.2). */
+    case X_SAME: {
+        uint64_t id = rd_u64(r);
+        V fresh = rd_value(r);
+        for (size_t i = 0; answering && i < answering->n; i++) {
+            Obj *mine = answering->p[i];
+            if ((uint64_t)(uintptr_t)mine != id || mine->kind != fresh.t) continue;
+            refill(mine, fresh);
+            v2_rel(&fresh);
+            mine->rc++;
+            return v2_obj(mine->kind, mine);
+        }
+        return fresh;
+    }
     case X_NULL: return V2_NULLV;
     case X_FALSE: return v2_bool(0);
     case X_TRUE: return v2_bool(1);
@@ -357,6 +423,7 @@ static V rd_value(Rd *r) {
         int flags = rd_u8(r);
         f->func = (flags & HOST_FUNC) != 0;
         f->callable = (flags & HOST_CALLABLE) != 0;
+        f->native = (flags & HOST_NATIVE) != 0;
         f->tag = rd_str(r);
         f->type = rd_str(r);
         f->plain = rd_opt(r);
@@ -539,6 +606,10 @@ int v2_follow(V *o, Str *name, int site) {
 int v2_foreign_call(V f, Str *method, V *pos, int n, V *named, Str *const *names, int nn, int site, V *out) {
     Buf b = {0};
     Open open = {0};
+    /* A function may be an extern's or a compiled block's: what it is given is kept for its
+     * answer (X_SAME). */
+    Sent sent = {0};
+    if (!method && ((Foreign *)f.o)->func) recording = &sent;
     put_list(&b, NULL, 2);
     put_list(&b, NULL, (size_t)n);
     for (int i = 0; i < n; i++) put_value(&b, pos[i], &open);
@@ -549,13 +620,54 @@ int v2_foreign_call(V f, Str *method, V *pos, int n, V *named, Str *const *names
         put_str(&b, names[k]);
         put_value(&b, named[k], &open);
     }
+    recording = NULL;
     free(open.p);
     V2Buf buf = {0};
     int outer = cross(site);
     int status = host->call(id_of(f), method ? method->p : NULL, method ? method->len : 0, (const uint8_t *)b.p, b.len, at_of(site), &buf);
     free(b.p);
+    /* A native function's answer (an extern's or a compiled block's) is [its result or error,
+     * each argument as the call left it, whether it raised]; reading it copied C's values back
+     * into what was given (12.2, 16.8). */
+    int native = status == 0 && buf.p && buf.n && buf.p[0] == X_WROTE;
+    V got = V2_NULLV;
+    Sent *outer_answer = answering;
+    answering = &sent;
+    int failed = crossed(outer, status, buf, native ? &got : out);
+    answering = outer_answer;
+    if (native && !failed) {
+        List *l = (List *)got.o;
+        if (l->items[2].t == T_BOOL && l->items[2].i) {
+            v2_inc(l->items[0]);
+            v2_set_error((Err *)l->items[0].o);
+            failed = 1;
+        } else if (out) {
+            *out = l->items[0];
+            v2_inc(*out);
+        }
+        v2_rel(&got);
+    }
+    for (size_t i = 0; i < sent.n; i++) v2_decref_obj(sent.p[i]);
+    free(sent.p);
     for (int i = 0; i < n; i++) v2_rel(&pos[i]);
     for (int k = 0; k < nn; k++) v2_rel(&named[k]);
+    return failed;
+}
+
+/* has_lang(name) (7.3): the runtime's own builtin answers (23.6), as `call` with id 0 names it.
+ * The argument is borrowed, as a builtin's are. */
+int v2b_has_lang(V *a, int site, V *out) {
+    Buf b = {0};
+    Open open = {0};
+    put_list(&b, NULL, 2);
+    put_list(&b, NULL, 1);
+    put_value(&b, a[0], &open);
+    put_list(&b, NULL, 0);
+    free(open.p);
+    V2Buf buf = {0};
+    int outer = cross(site);
+    int status = host->call(0, "has_lang", 8, (const uint8_t *)b.p, b.len, at_of(site), &buf);
+    free(b.p);
     return crossed(outer, status, buf, out);
 }
 
@@ -697,6 +809,10 @@ int v2_foreign_next(V *x, Iter *it, int two, V *a, V *b) {
 
 static void handle_hint(Buf *b, V v, const char *py, const char *js, const char *lua) {
     if (!V2_HANDLE(v)) return;
+    if (V2_NATIVE_PTR(v)) {
+        v2_buf_str(b, " — native pointers support no operations: pass them to extern functions");
+        return;
+    }
     const char *tag = ((Foreign *)v.o)->tag->p, *example = py;
     if (!strcmp(tag, "js")) example = js;
     else if (!strcmp(tag, "lua")) example = lua;
@@ -745,7 +861,9 @@ int v2_number_fail(V h, int is_int, const char *fmt, ...) {
     va_end(ap);
     const char *tag = ((Foreign *)h.o)->tag->p;
     int js = !strcmp(tag, "js") || !strcmp(tag, "ts");
-    if (is_int && big(h))
+    if (V2_NATIVE_PTR(h))
+        v2_buf_str(&hint, V2_NATIVE_OPS);
+    else if (is_int && big(h))
         v2_buf_fmt(&hint, "this integer needs more than 64 bits, which V2's int doesn't have: keep the math in the block, or use @%s(h) { %s } for its digits or @%s(h) { %s }", tag,
                    js ? "h.toString()" : "str(h)", tag, js ? "Number(h)" : "float(h)");
     else
@@ -901,7 +1019,7 @@ static int prog_name(const char *name, size_t n) {
         Func *fn = v.t == T_FUNC ? (Func *)v.o : NULL;
         if (fn && fn->bi) kind = fn->bi->name->len == n && !memcmp(fn->bi->name->p, name, n) ? 1 : 3;
         else if (fn) kind = 2;
-        else kind = v.t == T_FOREIGN ? 3 : 4;
+        else kind = V2_NATIVE_PTR(v) ? 5 : v.t == T_FOREIGN ? 3 : 4;
     }
     if (cur_scope.rs) v2_regs_out(f, cur_scope.rs, cur_scope.L);
     return kind;
