@@ -1,0 +1,8 @@
+one
+[null, null]
+two
+item 1
+item 2
+item 3
+[10, 20, 30]
+Error: parallel(): a copy of the program can't run @py block at parallel.v2:20

@@ -120,8 +120,7 @@ fn build_to(path: &str, cfg: Rc<crate::config::Config>, for_run: Option<&Path>) 
         Some(Parsed::Ok { program, .. }) => Some(&program[..]),
         _ => None,
     })).collect();
-    // A program with a block carries the runtime (23.6), which then does what its blocks need;
-    // `parallel()` isn't in one yet.
+    // A program with a block carries the runtime (23.6), which then does what its blocks need.
     let carried = programs.iter().any(|p| has_block(p));
     let reg = carried.then(|| crate::engines::registry::Registry::real(cfg.clone(), crate::engines::resolve::CacheMode::ReadWrite));
     for prog in &programs {
@@ -496,7 +495,7 @@ fn import_outcomes(sm: &mut SourceMap, entry: FileId, program: &[Stmt], parsed: 
 /// The first block, `import` from a block or package, `extern`, `lang` or call of an engine
 /// builtin by name, with what it is. With `reg` (the program carries the runtime, 23.6), only
 /// what the runtime can't do for the compiled code: a `lang` statement whose values V2 code
-/// computes, and `parallel`, which copies the process and its languages' sessions with it.
+/// computes.
 pub(super) fn refused(program: &[Stmt], reg: Option<&crate::engines::registry::Registry>) -> Option<(Span, String)> {
     let found: std::cell::RefCell<Option<(Span, String)>> = std::cell::RefCell::new(None);
     let note = |span: Span, what: String| {
@@ -531,8 +530,6 @@ pub(super) fn refused(program: &[Stmt], reg: Option<&crate::engines::registry::R
                 }
             }
         }
-        // The builtin, however it is used: called, or held to be called later.
-        ExprKind::Name(n, Loc::Builtin(_) | Loc::Unresolved) if reg.is_some() && &**n == "parallel" => note(e.span, "parallel() in a program that carries V2's runtime".into()),
         _ => {}
     });
     found.into_inner()
@@ -758,6 +755,8 @@ struct LoopCtx {
     temps: usize,
     /// The `finally`s around the loop: those after it are crossed by `break` and `continue`.
     fins: usize,
+    /// The try bodies and catches around the loop (`Fun.tries`).
+    tries: usize,
 }
 
 /// A `try` with a `finally`, while its body or catch runs. The finally is compiled once (at
@@ -827,6 +826,8 @@ struct Fun {
     err: String,
     loops: Vec<LoopCtx>,
     fins: Vec<FinCtx>,
+    /// Try bodies and catches open (before their finally): what leaves one passes 6.5's stop.
+    tries: usize,
     pks: usize,
     iters: usize,
     ranges: usize,
@@ -1787,7 +1788,8 @@ impl<'a> Gen<'a> {
                 let depth = self.f.depth;
                 let fins = self.f.fins.len();
                 let temps = self.f.sp;
-                self.f.loops.push(LoopCtx { brk: brk.clone(), cont: top.clone(), depth, temps, fins });
+                let tries = self.f.tries;
+                self.f.loops.push(LoopCtx { brk: brk.clone(), cont: top.clone(), depth, temps, fins, tries });
                 self.body(body);
                 self.f.loops.pop();
                 self.line(format!("goto {top};"));
@@ -1798,6 +1800,9 @@ impl<'a> Gen<'a> {
                 let brk = matches!(s.kind, StmtKind::Break);
                 let lp = self.f.loops.last().expect("break inside a loop (4.5)");
                 let (target, depth, temps, fins) = (if brk { lp.brk.clone() } else { lp.cont.clone() }, lp.depth, lp.temps, lp.fins);
+                if self.f.tries > lp.tries {
+                    self.stop_point();
+                }
                 let last = format!("for (int k = {temps}; k < NT; k++) v2_rel(&t[k]);\n    goto {target};");
                 self.cross(fins, depth, last);
             }
@@ -1810,6 +1815,9 @@ impl<'a> Gen<'a> {
                         r
                     }
                 };
+                if self.f.tries > 0 {
+                    self.stop_point();
+                }
                 if self.f.fins.is_empty() {
                     self.line(format!("ret->t = t[{r}].t; ret->i = t[{r}].i; t[{r}].t = T_NULL;"));
                     self.line("goto L_ret;");
@@ -1919,6 +1927,15 @@ impl<'a> Gen<'a> {
         self.line(format!("pk[{pk}] = {}; goto {label};", ids[0]));
     }
 
+    /// After an interrupt a program with blocks goes no further than a try's body or catch, however
+    /// it leaves them (6.5's stops, `exec_try`'s): the runtime it carries ends it there, as the
+    /// run's interpreter stops.
+    fn stop_point(&mut self) {
+        if self.carried.is_some() {
+            self.line("V2_STOP_POINT();");
+        }
+    }
+
     fn try_stmt(&mut self, body: &'a Body, catch: Option<&'a (Option<Name>, Body)>, finally: Option<&'a Body>) {
         let tb = self.f.sp;
         let fb = self.f.depth;
@@ -1933,7 +1950,10 @@ impl<'a> Gen<'a> {
             self.f.pks += 1;
             self.f.fins.push(FinCtx { label: fin.clone(), pk, depth: fb, pending: p, stubs: Vec::new() });
         }
+        // An error leaving the catch, when no finally takes it: past the stop too.
+        let cerr = (self.carried.is_some() && catch.is_some() && finally.is_none()).then(|| self.label());
         let after = |g: &mut Self| {
+            g.stop_point();
             if finally.is_some() {
                 g.line(format!("pk[{pk}] = 0; goto {fin};"));
             } else {
@@ -1941,16 +1961,18 @@ impl<'a> Gen<'a> {
             }
         };
         self.f.err = handler.clone();
+        self.f.tries += 1;
         self.body(body);
         after(self);
         // An error in the body: its frames and temporaries go, then the catch.
         self.put_label(&handler);
+        self.stop_point();
         self.line(format!("for (int k = NF - 1; k >= {fb}; k--) if (F[k]) {{ v2_leave(F[k]); F[k] = NULL; }}"));
         self.line(format!("for (int k = {lb}; k < NL; k++) v2_rel(&L[k]);"));
         self.line(format!("for (int k = {tb}; k < NT; k++) v2_rel(&t[k]);"));
         if let Some((name, cbody)) = catch {
             let layout = cbody.layout.as_ref().expect("a catch body has a frame");
-            self.f.err = if finally.is_some() { pending.clone() } else { outer.clone() };
+            self.f.err = if finally.is_some() { pending.clone() } else { cerr.clone().unwrap_or_else(|| outer.clone()) };
             let sc = self.open(layout, cbody.reusable);
             self.enter(sc);
             let r = self.alloc();
@@ -1966,7 +1988,13 @@ impl<'a> Gen<'a> {
             }
             self.close();
             after(self);
+            if let Some(l) = &cerr {
+                self.put_label(l);
+                self.stop_point();
+                self.line(format!("goto {outer};"));
+            }
         }
+        self.f.tries -= 1;
         self.f.err = outer.clone();
         let Some(fbody) = finally else {
             if catch.is_none() {
@@ -1987,6 +2015,7 @@ impl<'a> Gen<'a> {
         self.line(format!("t[{}] = v2_obj(T_ERROR, v2_err); v2_err = NULL; pk[{pk}] = 1;", fc.pending));
         // The finally, once; then on as it was reached (5.8).
         self.put_label(&fin);
+        self.stop_point();
         self.f.sp = fc.pending + 1;
         self.body(fbody);
         self.line(format!("if (pk[{pk}] == 0) goto {end};"));
@@ -2149,7 +2178,8 @@ impl<'a> Gen<'a> {
     /// A loop body in the scope already entered at depth d, which it closes.
     fn loop_body(&mut self, body: &'a Body, d: usize, brk: &str, cont: &str, fins: usize) {
         let temps = self.f.sp;
-        self.f.loops.push(LoopCtx { brk: brk.to_string(), cont: cont.to_string(), depth: d, temps, fins });
+        let tries = self.f.tries;
+        self.f.loops.push(LoopCtx { brk: brk.to_string(), cont: cont.to_string(), depth: d, temps, fins, tries });
         self.hoist(body.funcs.iter().map(|&k| &body.stmts[k]));
         for s in &body.stmts {
             self.stmt(s);

@@ -47,7 +47,7 @@ jobs:
         run: cargo build --locked
       - name: Test
         run: cargo test --locked
-      # Every .v2 test without blocks built with `v2 build` and run in its place (23.4).
+      # Every .v2 test built with `v2 build` and run in its place (23.4).
       - name: Test built programs
         run: V2_TEST_BUILD=1 cargo test --locked --test run -- v2_files
       # Every .v2 test run by `v2 FILE` as its built program, built first (INTERNALS 23.5).

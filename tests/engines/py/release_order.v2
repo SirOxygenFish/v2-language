@@ -1,4 +1,5 @@
 // requires: py
+// built: lets go of values in another order and collects cycles at other times (DOCS 15.1)
 // When values are released, a Python object's __del__ the witness (INTERNALS 5.1, 5.6, 5.7):
 // milestone 1.15's fast paths keep the order of the general ones (its review). At the end of a
 // loop iteration the frame's values go in slot order, then the loop's own copies of its

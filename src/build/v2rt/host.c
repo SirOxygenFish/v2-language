@@ -483,7 +483,7 @@ static V2At at_of(int site) {
 /* Before a call of the runtime: what V2 printed goes out first, as a language's output comes
  * after it (9.9), and what the program let go of is let go there, in the order it was. */
 static int cross(int site) {
-    v2_out_flush();
+    v2_out_flush_held();
     for (size_t i = 0; i < nreleased; i++) host->release(released[i]);
     nreleased = 0;
     int outer = cur_site;
@@ -656,19 +656,23 @@ int v2_foreign_call(V f, Str *method, V *pos, int n, V *named, Str *const *names
 
 /* has_lang(name) (7.3): the runtime's own builtin answers (23.6), as `call` with id 0 names it.
  * The argument is borrowed, as a builtin's are. */
-int v2b_has_lang(V *a, int site, V *out) {
+int v2_carried_builtin(const char *name, V *a, int n, int site, V *out) {
     Buf b = {0};
     Open open = {0};
     put_list(&b, NULL, 2);
-    put_list(&b, NULL, 1);
-    put_value(&b, a[0], &open);
+    put_list(&b, NULL, (size_t)n);
+    for (int i = 0; i < n; i++) put_value(&b, a[i], &open);
     put_list(&b, NULL, 0);
     free(open.p);
     V2Buf buf = {0};
     int outer = cross(site);
-    int status = host->call(0, "has_lang", 8, (const uint8_t *)b.p, b.len, at_of(site), &buf);
+    int status = host->call(0, name, strlen(name), (const uint8_t *)b.p, b.len, at_of(site), &buf);
     free(b.p);
     return crossed(outer, status, buf, out);
+}
+
+int v2b_has_lang(V *a, int site, V *out) {
+    return v2_carried_builtin("has_lang", a, 1, site, out);
 }
 
 /* h.name or h[key]: key borrowed. */
@@ -904,6 +908,42 @@ _Noreturn void v2_carried_stop(int code) {
     _exit(code);
 }
 
+/* For the runtime's interrupt path (6.5), from its own thread: what the program holds for
+ * stdout. */
+__attribute__((visibility("default"))) void v2_carried_held(void) {
+    v2_out_held();
+}
+
+static const unsigned char not_yet;
+const volatile unsigned char *v2_interrupted = &not_yet;
+
+void v2_carried_stopped(void) {
+    host->stopped();
+}
+
+/* parallel's copies, made by the runtime (5.15): 1 before them (the output lock held, so the
+ * flusher thread doesn't hold it in a copy), 0 after them, 2 in a copy (let go of; what is held
+ * for stdout dropped, and what input() read ahead, which isn't the copy's). */
+size_t v2_stdin_take(Buf *b);
+
+__attribute__((visibility("default"))) void v2_carried_fork(int how) {
+    v2_out_fork_lock(how == 1);
+    if (how == 2) {
+        v2_out_drop();
+        Buf skip = {0};
+        v2_stdin_take(&skip);
+        free(skip.p);
+    }
+}
+
+int v2_carried_echo(int off) {
+    return host->echo(off);
+}
+
+int v2_carried_flush_native(void) {
+    return host->flush_native();
+}
+
 static void give(V2Buf *out, V v) {
     Buf b = {0};
     Open open = {0};
@@ -1030,8 +1070,9 @@ extern size_t v2_stack_limit, v2_stack_size;
 
 __attribute__((visibility("default"))) int v2_carried(const V2Host *h, V2Prog *prog, int argc, char **argv, size_t stack, int *early) {
     host = h;
+    v2_interrupted = h->interrupted;
     *prog = (V2Prog){prog_call, prog_release, prog_depth, prog_frame, prog_name, prog_top};
-    v2_share_last_bytes(h->last_byte, h->last_err_byte);
+    v2_share_last_bytes(h->last_byte, h->last_err_byte, h->wrote_at);
     /* The runtime's thread, signals and streams are as a run's: only the program's own state. */
     v2_setup(argc, argv, v2_program);
     v2_stack_base = __builtin_frame_address(0);
@@ -1041,7 +1082,9 @@ __attribute__((visibility("default"))) int v2_carried(const V2Host *h, V2Prog *p
     top.outer = NULL;
     entry = &top;
     if (setjmp(top.buf)) {
-        *early = ended_early;
+        /* bit 0: exit() or an uncaught error ended it; bits 1 and 2: its end of output lost what
+         * it reported, or found stdout's reader gone (6.5) */
+        *early = ended_early | v2_out_ended() << 1;
         return exit_code;
     }
     int code = v2_run_entry();

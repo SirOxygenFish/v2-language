@@ -483,6 +483,7 @@ mod copies {
         {
             // No helper thread may hold these while a copy is made: the copy has no such thread
             // to let go of them.
+            let program = crate::build::carried::fork_lock();
             let err_lock = std::io::stderr().lock();
             let pending = crate::runtime::builtins::fork_lock();
             let watch = process::fork_lock();
@@ -499,7 +500,7 @@ mod copies {
                 match unsafe { libc::fork() } {
                     0 => {
                         let others: Vec<i32> = copies.list.iter().map(|c| c.fd).chain([fds[0]]).collect();
-                        copy_main(it, &items, f, at, k, fds[1], &copies.board, same, parent, &others, (err_lock, pending, watch))
+                        copy_main(it, &items, f, at, k, fds[1], &copies.board, same, parent, &others, (program, err_lock, pending, watch))
                     }
                     -1 => {
                         failed = Some(std::io::Error::last_os_error());
@@ -706,11 +707,12 @@ mod copies {
         same: bool,
         parent: libc::pid_t,
         others: &[i32],
-        locks: (std::io::StderrLock<'static>, std::sync::MutexGuard<'static, Vec<u8>>, process::ForkLock),
+        locks: (crate::build::carried::ForkLock, std::io::StderrLock<'static>, std::sync::MutexGuard<'static, Vec<u8>>, process::ForkLock),
     ) -> ! {
-        let (err_lock, pending, watch) = locks;
+        let (program, err_lock, pending, watch) = locks;
         drop(err_lock);
         drop(pending);
+        program.in_copy();
         it.out.discard();
         IN_COPY.store(true, Ordering::Relaxed);
         // SAFETY: plain calls on this process's own descriptors and settings.

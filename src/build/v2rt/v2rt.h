@@ -702,7 +702,28 @@ int v2_number_fail(V h, int is_int, const char *fmt, ...);
 int v2_str_handle_fail(const char *f, const char *param);
 _Noreturn void v2_carried_exit(int code);
 _Noreturn void v2_carried_stop(int code); /* at once, as when the output's reader went away (6.5) */
-void v2_share_last_bytes(volatile unsigned char *any, volatile unsigned char *err);
+/* What native code buffered for stdout, written by the runtime that carries the program before
+ * the program writes (16.7): 0, an errno, or -1 (a compiled block's own stream failed). */
+int v2_carried_flush_native(void);
+int v2_carried_echo(int off); /* input(echo: false) through the runtime: its stop paths know (6.5) */
+void v2_out_held(void); /* what is held for stdout, written: the runtime's interrupt path (6.5) */
+int v2_out_flush_held(void); /* before a call of the runtime: V2's output, not native code's (16.7) */
+int v2_out_ended(void);       /* the end of the output: 1 output lost (reported), 2 its reader gone */
+void v2_out_fork_lock(int lock); /* parallel (5.15): the output lock held while copies are made */
+void v2_out_drop(void);          /* in a copy: what the program held, dropped */
+#ifdef V2_CARRIED
+/* After an interrupt the program stops where the run's interpreter does (6.5): before a catch or
+ * a finally, a file builtin, stderr text and a diagnostic. */
+extern const volatile unsigned char *v2_interrupted;
+void v2_carried_stopped(void);
+#define V2_STOP_POINT() do { if (*v2_interrupted) v2_carried_stopped(); } while (0)
+#else
+#define V2_STOP_POINT() ((void)0)
+#endif
+/* The runtime's builtin `name` with the n args (`call` with id 0): has_lang; exec and parallel,
+ * whose program and copies the run's watchdog stops on Ctrl+Z and ends with the run (6.5). */
+int v2_carried_builtin(const char *name, V *a, int n, int site, V *out);
+void v2_share_last_bytes(volatile unsigned char *any, volatile unsigned char *err, volatile double *wrote_at);
 void v2_setup(int argc, char **argv, const Program *p);
 int v2_run_entry(void);
 void v2_kind_text(Buf *b, Err *e); /* `ForeignError: ZeroDivisionError` when the foreign class is known (2.4) */

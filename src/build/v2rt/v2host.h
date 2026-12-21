@@ -53,9 +53,23 @@ typedef struct V2Host {
     /* End the process at once with `code`, as when the output's reader went away (6.5): the
      * languages stopped, no `bye`, the run folder removed. Doesn't return. */
     void (*stop)(int code);
+    /* Before the program writes to stdout: what a compiled block or an `extern` function left in
+     * its own stdout buffer goes first (16.7). 0, EPIPE, another errno, or -1: a compiled
+     * block's own stdout stream failed. */
+    int (*flush_native)(void);
+    /* Set by an interrupt (6.5): from then on the program runs no catch or finally, prints no
+     * diagnostic and touches no file; where it would, it calls `stopped`, which doesn't return. */
+    const volatile unsigned char *interrupted;
+    void (*stopped)(void);
+    /* input(echo: false): 1 turns the terminal's echo off (1 if it did: stdin is one), 0 back on;
+     * the runtime's Ctrl+C and Ctrl+Z paths then put the terminal back as in a run (6.5). */
+    int (*echo)(int off);
     /* The last byte written to stdout or stderr, and to stderr alone, whichever side wrote it
      * (2.4's line break before a report). */
     volatile unsigned char *last_byte, *last_err_byte;
+    /* When either side last wrote stdout (CLOCK_MONOTONIC seconds): what a print holds for 100 ms
+     * counts from there, as in a run's one `Out` (5.10). */
+    volatile double *wrote_at;
 } V2Host;
 
 /* What the runtime calls, filled in by v2_carried. `fn` names a V2 function the runtime holds

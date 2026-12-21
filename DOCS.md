@@ -2707,17 +2707,20 @@ runs the blocks. So for such a program:
 - It reads the `v2.toml` in its own folder, or above it, as a script there would: a
   `[lang.<tag>]` table its blocks use must be there too, a `build:` one included.
 - Every argument is the program's: `./app --version` gives `args()` `["--version"]`.
-- Stopped with Ctrl+C, it may lose what it printed in its last tenth of a second.
+- It may let go of other languages' objects at other times than a run: in another order where a
+  scope or a statement ends, and a cycle (a function that keeps the variables that keep it) when
+  its own collector gets to it, which may be when the program ends. So a Python `__del__` may run
+  at another time, as on PyPy: close files and connections yourself rather than wait for that.
 
 Blocks of every language build: as a statement or as a value, with args, `@export` and
 `@import`, with what they give back (handles too), functions passed in and errors, all as in a
 run. So do `import … from` blocks and packages, `extern`, `has_lang`, and a `lang` statement
 whose values are written out (`"Rscript {file}"`, not `env("R") + …`). A block that doesn't
 compile, or an `extern` whose headers can't be read, stops `v2 build` with the error a run
-raises there, even where the program would never get to. These don't build: a `lang` statement
-whose values V2 code computes, a second `lang` statement for a tag that one of them gives
-`build:`, and `parallel()` in a program that carries the runtime. `v2 build` stops at the
-first, and says where:
+raises there, even where the program would never get to. `parallel()`, Ctrl+C and the order of
+what blocks and V2 print are as in a run. These don't build: a `lang` statement whose values V2
+code computes, and a second `lang` statement for a tag that one of them gives `build:`. `v2 build`
+stops at the first, and says where:
 
 ```text
 app.v2:4:15: v2 build can't build a lang statement's value that isn't a literal: run the script with v2 app.v2

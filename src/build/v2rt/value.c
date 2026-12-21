@@ -858,5 +858,7 @@ int v2_str_of(V *v, int site, V *out) {
 
 /* The OS's text for errno `e`, as V2 (Rust's io::Error) prints it. */
 const char *v2_strerror(int e) {
+    /* v2_carried_flush_native's: a compiled block's own stdout stream failed (16.7) */
+    if (e < 0) return "a compiled block's write to stdout failed";
     return strerror(e);
 }

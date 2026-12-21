@@ -9,7 +9,7 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 | | |
 | --- | --- |
 | **Current phase** | Phase 12, built programs carry their languages (designed 2026-12-19; Phase 11, the syntax refresh, done and pushed the same day) |
-| **Next task** | 12.1.4: interrupts, output order, `parallel()` with blocks, `v2rt`'s release order and collector (12.1.3 done 2026-12-21: compiled blocks, `build:` languages, `extern`, `lang`, `has_lang`) |
+| **Next task** | 12.2: `v2 build --pack` (12.1 done 2026-12-21: `v2 build` takes blocks; 12.1.4 the last step, stops, output order and `parallel()` as in a run) |
 | **Released** | v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
 | **Last update** | 2026-12-21 |
 
@@ -174,7 +174,7 @@ when it is compiled; a language that only has an interpreter goes into the execu
 what the program uses. The design and its measurements are in `proto/built-languages/design.md`;
 I said yes to 12.1-12.4. `v2 FILE` doesn't change, and a program without blocks builds as before.
 
-- [ ] **12.1** `v2 build` takes blocks. The V2 code is compiled to C as before, into a shared
+- [x] **12.1** `v2 build` takes blocks. The V2 code is compiled to C as before, into a shared
       object; the executable is the V2 runtime with that object and the sources after it, and
       the runtime does what blocks need through one API. Checked built against run on the tests
       that `V2_TEST_BUILD` skips today.
@@ -189,12 +189,12 @@ I said yes to 12.1-12.4. `v2 FILE` doesn't change, and a program without blocks 
         are: a `lang` value V2 code computes, and `parallel()`); built, 557 pass; 8 differ in the
         order of a compiled block's own output (12.1.4), and 24 make a block fail to compile on
         purpose, which stops `v2 build`.
-  - [ ] **12.1.4** Ending and interrupts, output order (a compiled block's or an extern's own
-        stdio output too) and `parallel()` as `v2 FILE` has them;
-        `v2rt` lets go of values in the walker's order and collects cycles when it does (0.1's
-        rule, which held only for the VM and machine code: a built program's Python objects now
-        show it through `__del__`; 11 tests of tests/engines/py differ built, two of them a
-        cycle never freed); every block test built.
+  - [x] **12.1.4** Ending and interrupts, output order (a compiled block's or an extern's own
+        stdio output too) and `parallel()` as `v2 FILE` has them. My call: `v2rt` keeps its own
+        release order and collector (0.1's rule binds the VM and machine code; a built program
+        shows the difference only through a finalizer, as on PyPy), written in DOCS 15.1; the 11
+        tests that show it have a `built:` header. Built, 612 pass; the 24 skipped make a block
+        fail to compile on purpose or hold a `lang` value V2 code computes.
 - [ ] **12.2** `v2 build --pack`: a trial run records the files the languages use, and they go
       into the executable (measured in the prototype: Python 10.3 MB, Lua 0.34 MB, Node 130 MB).
 - [ ] **12.3** The list file: each trial run adds to a plain list beside the script.

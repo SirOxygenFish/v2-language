@@ -1,8 +1,8 @@
 // requires: py
+// built: lets go of values in another order and collects cycles at other times (DOCS 15.1)
 // Compiled functions (INTERNALS 5.12) release values when the walker does, a Python object's
 // __del__ the witness: on reassignment, at a scope's end, on break and return, when an error
-// leaves scopes (a failing operator's operands go first, before any scope is left), and when one
-// leaves compiled calls nested in each other.
+// leaves scopes (a failing operator's operands go first, before any scope is left), and when one leaves compiled calls nested in each other.
 @py tr {
     log = []
     class Obj:

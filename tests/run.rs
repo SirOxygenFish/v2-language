@@ -42,6 +42,8 @@ struct Header {
     platform: Option<String>,
     timeout: u64,
     requires: Vec<String>,
+    /// Why the test's output differs when it is built (23.4): `V2_TEST_BUILD` skips it.
+    built: Option<String>,
 }
 
 fn parse_header(src: &str) -> Result<Header, String> {
@@ -52,6 +54,7 @@ fn parse_header(src: &str) -> Result<Header, String> {
         platform: None,
         timeout: DEFAULT_TIMEOUT_SECS,
         requires: Vec::new(),
+        built: None,
     };
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     // A `#!` first line (DOCS 3.1) comes before the header.
@@ -78,6 +81,7 @@ fn parse_header(src: &str) -> Result<Header, String> {
                 h.timeout = value.parse().map_err(|_| format!("bad `timeout:` header `{value}`"))?
             }
             "requires" => h.requires = value.split_whitespace().map(String::from).collect(),
+            "built" => h.built = Some(value.to_string()),
             _ => {} // an ordinary comment that happens to contain a colon
         }
     }
@@ -368,6 +372,9 @@ fn run_test(path: &Path, engines: &Engines) -> Outcome {
         static N: AtomicU64 = AtomicU64::new(0);
         dir.join(format!(".{name}.built-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
     });
+    if let (Some(_), Some(why)) = (&built, &header.built) {
+        return Outcome::Skip(format!("differs built: {why}"));
+    }
     if let Some(out) = &built {
         let mut cmd = v2_command(&home.0);
         cmd.arg("build").arg(&name).env("V2_TEST_BUILD_OUT", out).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -3641,17 +3648,40 @@ fn input_without_echo_gives_the_terminal_back_when_stdout_isnt_one() {
     // INTERNALS 5.10 and 6.5 (round 22, the review of L3): with stdin a terminal and stdout a file,
     // Ctrl+C at the password prompt puts the terminal's settings back, though v2's stdout isn't the
     // terminal (`TERMINAL_CHANGED`); with stdout a closed pipe the prompt can't be written: exit 141,
-    // the settings put back first.
+    // the settings put back first. The same for built programs, without blocks and with them (23.6,
+    // 12.1.4's review: the closed pipe ended them with echo off; with blocks, input() turns echo
+    // off through the runtime the program carries).
     let home = TempHome::new();
     std::fs::write(home.0.join("stop.v2"), "input(\"Password: \", echo: false)\nprint(\"not reached\")\n").unwrap();
+    std::fs::write(home.0.join("carried.v2"), "if false {\n    @py {\n        pass\n    }\n}\ninput(\"Password: \", echo: false)\nprint(\"not reached\")\n").unwrap();
+    #[cfg(target_os = "linux")]
+    for name in ["stop.v2", "carried.v2"] {
+        let mut cmd = v2_command(&home.0);
+        cmd.args(["build", name]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
+        assert_eq!(built.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+    }
     let out = home.0.join("out.txt");
-    for case in ["stdout to a file", "stdout a closed pipe"] {
+    // The run, then the built programs (Linux): without blocks, and with them.
+    let programs: &[Option<&str>] = if cfg!(target_os = "linux") { &[None, Some("stop"), Some("carried")] } else { &[None] };
+    for (&built, case) in programs.iter().flat_map(|b| ["stdout to a file", "stdout a closed pipe"].map(move |c| (b, c))) {
+        let case = match built {
+            Some(p) => format!("built {p}, {case}"),
+            None => case.to_string(),
+        };
+        let case = case.as_str();
         let mut pty = Pty::open(80, 24);
         let before = pty.flags();
-        let mut cmd = v2_command(&home.0);
-        cmd.arg("stop.v2").current_dir(&home.0);
+        let mut cmd = match built {
+            Some(p) => program_command(&home.0.join(p), &home.0),
+            None => v2_command(&home.0),
+        };
+        if built.is_none() {
+            cmd.arg("stop.v2");
+        }
+        cmd.current_dir(&home.0);
         pty.attach(&mut cmd);
-        if case == "stdout to a file" {
+        if case.ends_with("stdout to a file") {
             cmd.stdout(std::fs::File::create(&out).unwrap());
         } else {
             let (reader, writer) = std::io::pipe().unwrap();
@@ -3666,7 +3696,7 @@ fn input_without_echo_gives_the_terminal_back_when_stdout_isnt_one() {
             pty.reap(child, seen);
             panic!("{case}: {why}");
         };
-        if case == "stdout to a file" {
+        if case.ends_with("stdout to a file") {
             // The prompt is in the file and echo is off: v2 reads.
             while pty.flags()[3] & libc::ECHO != 0 || std::fs::read_to_string(&out).unwrap_or_default() != "Password: " {
                 if Instant::now() > deadline {
@@ -3679,7 +3709,7 @@ fn input_without_echo_gives_the_terminal_back_when_stdout_isnt_one() {
         let Some(status) = pty.wait(&mut child, &mut seen, deadline) else {
             panic!("{case}: v2 didn't end");
         };
-        if case == "stdout to a file" {
+        if case.ends_with("stdout to a file") {
             assert_interrupted(&status, SIGINT, case);
         } else {
             assert_eq!(status.code(), Some(141), "{case}");
@@ -3697,12 +3727,24 @@ fn input_without_echo_and_job_control() {
     // puts its own settings back meanwhile), also after a bg in between. A prompt reached in the
     // background: v2 waits, stopped by SIGTTOU, before it reads the terminal's settings (it would
     // take the line editor's raw mode, and put it back at the end), and asks once in the foreground.
+    // The same for a built program with blocks (23.6, 12.1.4's review: its input() turns echo off
+    // through the runtime it carries, whose Ctrl+Z path knows about it).
     if !needs("py", "input_without_echo_and_job_control") {
         return;
     }
     let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
     let home = TempHome::new();
-    std::fs::write(home.0.join("ask.v2"), "let pw = input(\"Password: \", echo: false)\nprint(\"got [${pw}]\")\nprint(\"name [${input(\"Name: \")}]\")\n").unwrap();
+    let ask = "let pw = input(\"Password: \", echo: false)\nprint(\"got [${pw}]\")\nprint(\"name [${input(\"Name: \")}]\")\n";
+    std::fs::write(home.0.join("ask.v2"), ask).unwrap();
+    let mut programs = vec![vec![BIN.to_string(), "ask.v2".to_string()]];
+    if cfg!(target_os = "linux") {
+        std::fs::write(home.0.join("carried.v2"), format!("if false {{\n    @py {{\n        pass\n    }}\n}}\n{ask}")).unwrap();
+        let mut cmd = v2_command(&home.0);
+        cmd.args(["build", "carried.v2"]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
+        assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
+        programs.push(vec![home.0.join("carried").to_string_lossy().into_owned()]);
+    }
     let shell = r#"import os, signal, sys, termios
 case, argv = sys.argv[1], sys.argv[2:]
 shell = termios.tcgetattr(0)
@@ -3766,11 +3808,12 @@ say("v2 ended %s, %s" % (os.waitstatus_to_exitcode(status), flags()))
         ("ctrl_z then bg", format!("Password: stopped by SIGSTOP, echo=True icanon=True\r\nstopped again\r\nfg\r\n{rest}")),
         ("background", format!("stopped by SIGTTOU, echo=False icanon=False\r\nfg\r\nPassword: {rest}")),
     ];
-    for (case, want) in cases {
+    for (program, (case, want)) in programs.iter().flat_map(|p| cases.iter().map(move |c| (p, c))) {
+        let (case, want) = (*case, want.as_str());
         let mut pty = Pty::open(80, 24);
         let before = pty.flags();
         let mut cmd = Command::new("python3");
-        cmd.args(["shell.py", case, BIN, "ask.v2"]).current_dir(&home.0).env("HOME", &home.0).env_remove("VIRTUAL_ENV");
+        cmd.args(["shell.py", case]).args(program).current_dir(&home.0).env("HOME", &home.0).env_remove("VIRTUAL_ENV");
         pty.attach(&mut cmd);
         let mut child = cmd.spawn().expect("start python3");
         drop(cmd);
@@ -9375,26 +9418,21 @@ fn build_makes_a_program_that_does_what_the_script_does() {
 #[test]
 fn build_refuses_what_a_built_program_cannot_hold_yet() {
     // 23.1: the first in source order, with where it is and what to do instead. Blocks, imports
-    // from blocks or packages, `extern`, `has_lang` and `lang` build (23.6); a `lang` value that
-    // V2 code computes and parallel() don't yet.
+    // from blocks or packages, `extern`, `has_lang`, `lang` and parallel() build (23.6); a `lang`
+    // value that V2 code computes doesn't yet.
     let toml = "[lang.ml]\nbuild = \"ocamlfind ocamlopt {file} -o {out}\"\next = \"ml\"\n";
     let cases = [
         ("let x = 1\nlang r { run: env(\"R\") + \"/Rscript {file}\", ext: \"R\" }\n", "app.v2:2:15: v2 build can't build a lang statement's value that isn't a literal: run the script with v2 app.v2\n"),
         // Which one the program reaches decides how its blocks compile.
         ("if len(args()) > 0 {\n    lang cx { build: \"cc -DM=1 -x c {file} -o {out}\", ext: \"c\" }\n} else {\n    lang cx { run: \"sh {file}\" }\n}\n", "app.v2:4:5: v2 build can't build a second lang statement for 'cx', a build: language: run the script with v2 app.v2\n"),
-        // Not the builtin: a function of that name.
-        ("func has_lang(x) {\n    return x\n}\nlet p = parallel\nprint(has_lang(\"py\"))\n@sh { true }\n", "app.v2:4:9: v2 build can't build parallel() in a program that carries V2's runtime: run the script with v2 app.v2\n"),
-        // parallel() copies the process, and its languages' sessions with it: called, or held.
-        ("@py { 1 }\nprint(parallel([1, 2], x => x))\n", "app.v2:2:7: v2 build can't build parallel() in a program that carries V2's runtime: run the script with v2 app.v2\n"),
-        ("let p = parallel\n@py { 1 }\n", "app.v2:1:9: v2 build can't build parallel() in a program that carries V2's runtime: run the script with v2 app.v2\n"),
     ];
     for (src, want) in cases {
         let (code, out, err, home) = run_with_files(&[("app.v2", src), ("v2.toml", toml)], &["build", "app.v2"]);
         assert_eq!((code, out.as_str(), err.as_str()), (Some(1), "", want), "{src}");
         assert!(!home.0.join("app").exists());
     }
-    // Without blocks parallel() builds, as before; and a variable of that name is no parallel().
-    for src in ["print(parallel([1, 2], x => x * 2))\n", "let parallel = [2, 4]\n@sh { true }\nprint(parallel)\n"] {
+    // parallel() builds, with blocks too (the runtime the program carries makes the copies).
+    for src in ["print(parallel([1, 2], x => x * 2))\n", "@sh { true }\nprint(parallel([1, 2], x => x * 2))\n", "let parallel = [2, 4]\n@sh { true }\nprint(parallel)\n"] {
         let (code, _, err, home) = run_with_files(&[("app.v2", src), ("v2.toml", "[lang.sh]\nrun = \"bash {file}\"\next = \"sh\"\n")], &["build", "app.v2"]);
         assert_eq!(code, Some(0), "{src}: {err}");
         assert_eq!(run_built(&home, "app", &[]), (Some(0), "[2, 4]\n".to_string(), String::new()), "{src}");
@@ -9451,6 +9489,189 @@ fn a_built_program_without_a_compiler_for_its_blocks() {
     // The run's message, from the build, with this run's place and frames.
     assert_eq!(ran, (Some(3), "slow path\nc\n".to_string(), want));
     assert_eq!(progs(&home), before + 1);
+}
+
+/// DOCS 4.6, INTERNALS 16.7 and 23.6 (12.1.4's review): what a compiled block left in C's stdout
+/// buffer goes out before V2's next write, not at every call: with stdout and stderr one pipe, its
+/// stderr text (unbuffered) comes first, as in the run; and on a full disk the print that writes
+/// it gets the IOError, not a call of something else in between.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_built_program_flushes_a_blocks_output_where_the_run_does() {
+    if !needs("c", "a_built_program_flushes_a_blocks_output_where_the_run_does") {
+        return;
+    }
+    let lib = "@c lib {\n    #include <stdio.h>\n    void say(const char *s) {\n        printf(\"%s\\n\", s);\n    }\n    void err(const char *s) {\n        fprintf(stderr, \"%s\\n\", s);\n    }\n    @export { say, err }\n}\nimport { say, err } from lib\n";
+    let order = format!("{lib}say(\"C\")\nerr(\"D\")\nprint(\"E\")\n");
+    let full = format!("{lib}say(\"A\")\nlet h = has_lang(\"py\")\ntry {{\n    print(\"x\")\n}} catch e {{\n    print(\"caught\", e.message, stderr: true)\n}}\n");
+    let home = TempHome::new();
+    for (name, src) in [("order", &order), ("full", &full)] {
+        std::fs::write(home.0.join(format!("{name}.v2")), src).unwrap();
+        let mut cmd = v2_command(&home.0);
+        cmd.args(["build", &format!("{name}.v2")]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
+        assert_eq!(built.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+    }
+    for run in [true, false] {
+        let command = |name: &str| {
+            let mut cmd = if run { v2_command(&home.0) } else { program_command(&home.0.join(name), &home.0) };
+            if run {
+                cmd.arg(format!("{name}.v2"));
+            }
+            cmd.current_dir(&home.0).stdin(Stdio::null());
+            cmd
+        };
+        // One pipe for both: the order the two streams were written in.
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let mut cmd = command("order");
+        cmd.stdout(writer.try_clone().unwrap()).stderr(writer);
+        let mut child = cmd.spawn().unwrap();
+        drop(cmd);
+        let mut both = String::new();
+        reader.read_to_string(&mut both).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(both, "D\nC\nE\n", "run: {run}");
+        let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let mut cmd = command("full");
+        cmd.stdout(full).stderr(Stdio::piped());
+        let out = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
+        assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stderr).as_ref()), (Some(0), "caught cannot write to stdout: No space left on device\n"), "run: {run}");
+    }
+}
+
+/// 5.10, 6.5 and 23.6 (12.1.4's review): output a block printed and output V2 printed, both lost
+/// on a full disk: one `cannot write to stdout` at the end, exit 1, as in the run (the compiled
+/// code's end of output and the runtime's end each reported theirs). Python starts slowly here
+/// (0.3 s): the block's output is written then, and V2's print just after it is held as in a run,
+/// whose one `Out` counts 100 ms from that write (the compiled code counted from before the block,
+/// wrote at once and raised).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_built_program_reports_lost_output_once() {
+    use std::os::unix::fs::PermissionsExt;
+    if !needs("py", "a_built_program_reports_lost_output_once") {
+        return;
+    }
+    let home = TempHome::new();
+    std::fs::write(home.0.join("app.v2"), "@py {\n    print(\"from py\")\n}\nprint(\"from v2\")\n").unwrap();
+    std::fs::write(home.0.join("v2.toml"), "[lang.py]\nprogram = \"./slowpy\"\n").unwrap();
+    std::fs::write(home.0.join("slowpy"), "#!/bin/sh\nsleep 0.3\nexec python3 \"$@\"\n").unwrap();
+    std::fs::set_permissions(home.0.join("slowpy"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cmd = v2_command(&home.0);
+    cmd.args(["build", "app.v2"]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
+    assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
+    for run in [true, false] {
+        let mut cmd = if run { v2_command(&home.0) } else { program_command(&home.0.join("app"), &home.0) };
+        if run {
+            cmd.arg("app.v2");
+        }
+        let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(full).stderr(Stdio::piped());
+        let out = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
+        assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stderr).as_ref()), (Some(1), "v2: cannot write to stdout: No space left on device\n"), "run: {run}");
+    }
+}
+
+/// 6.5 and 23.6 (12.1.4): a built program with blocks stops as the run does. An interrupt writes
+/// what its compiled code still holds for stdout; after one no finally runs, no file builtin and
+/// no stderr text or diagnostic; Ctrl+Z stops the program `exec` runs, as the run's watchdog stops
+/// its children.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_built_program_with_blocks_stops_as_the_run_does() {
+    if !needs("py", "a_built_program_with_blocks_stops_as_the_run_does") {
+        return;
+    }
+    let held = "@py {\n    pass\n}\nprint(\"before\")\nwrite_file(\"ready\", \"1\")\nlet n = 0\nwhile true { n += 1 }\n";
+    let finally = "@py {\n    pass\n}\ntry {\n    write_file(\"ready\", \"1\")\n    input()\n} finally {\n    print(\"finally ran\")\n}\n";
+    let exec = "@py {\n    pass\n}\nexec([\"sh\", \"-c\", \"echo $$ > child.pid; exec sleep 30\"])\n";
+    let wait = "@py {\n    pass\n}\nwrite_file(\"ready\", \"1\")\ninput()\n";
+    let file = format!("{wait}write_file(\"after\", \"1\")\n");
+    let stderr = format!("{wait}print(\"late\", stderr: true)\n");
+    let report = format!("{wait}throw error(\"ValueError\", \"late\")\n");
+    // A print is no stop: what follows a try shows whether its end stopped the program.
+    let ready = "@py {\n    pass\n}\nwrite_file(\"ready\", \"1\")\n";
+    let try_end = format!("{ready}try {{\n    input()\n}} catch e {{\n}}\nprint(\"after the try\")\n");
+    let returned = format!("{ready}func f() {{\n    try {{\n        input()\n        return 1\n    }} catch e {{\n    }}\n}}\nf()\nprint(\"after the return\")\n");
+    let broke = format!("{ready}for i in 0..2 {{\n    try {{\n        input()\n        break\n    }} catch e {{\n    }}\n}}\nprint(\"after the break\")\n");
+    let home = TempHome::new();
+    for (name, src) in [("held", held), ("finally", finally), ("exec", exec), ("file", file.as_str()), ("stderr", stderr.as_str()), ("report", report.as_str()), ("try_end", try_end.as_str()), ("returned", returned.as_str()), ("broke", broke.as_str())] {
+        std::fs::write(home.0.join(format!("{name}.v2")), src).unwrap();
+        let mut cmd = v2_command(&home.0);
+        cmd.args(["build", &format!("{name}.v2")]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
+        assert_eq!(built.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+    }
+    let start = |name: &str| {
+        let _ = std::fs::remove_file(home.0.join("ready"));
+        let mut cmd = program_command(&home.0.join(name), &home.0);
+        cmd.current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        interruptible(&mut cmd);
+        let child = cmd.spawn().expect("start the built program");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !home.0.join("ready").exists() {
+            assert!(Instant::now() < deadline, "{name}: the program never got ready");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        child
+    };
+    // Printed into a pipe and held (up to 100 ms), then interrupted at once: still written. Each
+    // try loses it nine times in ten without the interrupt path's write.
+    for _ in 0..3 {
+        let child = start("held");
+        interrupt(&child);
+        let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("ended after the interrupt");
+        assert_interrupted(&out.status, SIGINT, &String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "before\n");
+    }
+    // input() returns after the interrupt: no finally runs, nothing after a try's end (reached,
+    // returned or broken out of), no file is written, no stderr text or diagnostic is printed.
+    for name in ["finally", "file", "stderr", "report", "try_end", "returned", "broke"] {
+        let mut child = start(name);
+        std::thread::sleep(Duration::from_millis(50));
+        interrupt(&child);
+        std::thread::sleep(Duration::from_millis(10));
+        let mut stdin = child.stdin.take().unwrap();
+        let _ = stdin.write_all(b"x\n");
+        drop(stdin);
+        let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("ended after the interrupt");
+        assert_interrupted(&out.status, SIGINT, &String::from_utf8_lossy(&out.stderr));
+        assert_eq!((String::from_utf8_lossy(&out.stdout).as_ref(), String::from_utf8_lossy(&out.stderr).as_ref()), ("", ""), "{name}");
+        assert!(!home.0.join("after").exists(), "{name}: a file was written after the interrupt");
+    }
+    // Ctrl+Z stops the program exec runs (in a session of its own), and an interrupt ends it.
+    let mut cmd = program_command(&home.0.join("exec"), &home.0);
+    cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    interruptible(&mut cmd);
+    let child = cmd.spawn().expect("start the built program");
+    let v2 = child.id() as libc::pid_t;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let pid = loop {
+        if let Some(pid) = std::fs::read_to_string(home.0.join("child.pid")).ok().and_then(|s| s.trim().parse::<libc::pid_t>().ok()) {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "exec's program never started");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let state = |pid: libc::pid_t| String::from_utf8_lossy(&Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap().stdout).trim().to_string();
+    // SAFETY: signals to our own child.
+    unsafe { libc::kill(v2, libc::SIGTSTP) };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !(state(v2).starts_with('T') && state(pid).starts_with('T')) {
+        assert!(Instant::now() < deadline, "the program ({}) and exec's ({}) weren't both stopped", state(v2), state(pid));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // SAFETY: as above.
+    unsafe { libc::kill(v2, libc::SIGCONT) };
+    interrupt(&child);
+    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("ended after the interrupt");
+    assert_interrupted(&out.status, SIGINT, &String::from_utf8_lossy(&out.stderr));
+    let gone = Instant::now() + Duration::from_secs(2);
+    while running(pid as u32) {
+        assert!(Instant::now() < gone, "exec's program {pid} outlived the run");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// 18.1 (12.1.3's review): the paths of a `build:` beside `run:` are rewritten only for `v2 build`,

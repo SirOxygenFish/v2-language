@@ -601,6 +601,8 @@ static void var_name(const char *v, size_t n, const char **out, size_t *on) {
 /* A path whose first part a shell would have expanded (`~`, `~user`, `$HOME`): refused, as V2
  * takes paths as written. */
 static int shorthand(const char *verb, const char *p, size_t n) {
+    /* Every file builtin starts here: after an interrupt nothing is read or written (6.5). */
+    V2_STOP_POINT();
     if (!n) return v2_fail("IOError", "cannot %s '': the path is empty", verb);
     size_t fl = 0;
     while (fl < n && p[fl] != '/' && p[fl] != '\\') fl++;

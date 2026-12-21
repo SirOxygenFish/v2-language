@@ -29,7 +29,11 @@ static pthread_cond_t out_cv = PTHREAD_COND_INITIALIZER;
 static char *out_buf;
 static size_t out_len, out_cap;
 static int out_tty = -1, flusher_up, flusher_wake;
-static double last_flush;
+/* When stdout was last written (CLOCK_MONOTONIC seconds): the program's own, or the runtime's that
+ * carries it, so its writes of what the languages print count too, as in a run's one `Out` (23.6). */
+static volatile double own_flush;
+static volatile double *flush_at = &own_flush;
+#define last_flush (*flush_at)
 /* The last byte written to stdout or stderr, and to stderr alone: the program's own two, or the
  * runtime's that carries it, which writes what the languages print (23.6). */
 static volatile unsigned char own_last[2];
@@ -37,9 +41,10 @@ static volatile unsigned char *last_any = &own_last[0], *last_err = &own_last[1]
 #define last_byte (*last_any)
 #define last_err_byte (*last_err)
 
-void v2_share_last_bytes(volatile unsigned char *any, volatile unsigned char *err) {
+void v2_share_last_bytes(volatile unsigned char *any, volatile unsigned char *err, volatile double *wrote_at) {
     last_any = any;
     last_err = err;
+    flush_at = wrote_at;
 }
 
 static double now(void) {
@@ -48,8 +53,12 @@ static double now(void) {
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
-/* Rust ignores SIGPIPE: a reader that went away ends the run with 141 (6.5). */
+/* Rust ignores SIGPIPE: a reader that went away ends the run with 141 (6.5), the terminal's echo
+ * back on first when input(echo: false) turned it off (as the run's input() lets go of it before
+ * its write's error ends the run). */
 _Noreturn static void broken_pipe(void) {
+    void v2_echo_back(void);
+    v2_echo_back();
     extern volatile pid_t v2_exec_group;
     pid_t g = v2_exec_group;
     if (g > 0 && kill(-g, SIGKILL) == -1) kill(g, SIGKILL);
@@ -144,8 +153,16 @@ static int out_raise(int e) {
     return v2_fail("IOError", "cannot write to stdout: %s", v2_strerror(e));
 }
 
+/* What a compiled block or an `extern` function left in its own stdout buffer goes before V2's
+ * next write (16.7): the runtime that carries the program writes it (23.6). */
+static int native_first(void) {
+    return V2_CARRY ? v2_carried_flush_native() : 0;
+}
+
 int v2_out(const char *p, size_t n) {
     if (out_tty < 0) out_tty = isatty(1);
+    int ne = native_first();
+    if (ne) return out_raise(ne);
     pthread_mutex_lock(&out_mu);
     if (out_len + n + 1 > out_cap) {
         size_t cap = out_cap ? out_cap : OUT_CAP;
@@ -170,6 +187,8 @@ int v2_out(const char *p, size_t n) {
 
 /* p, and what is held before it, written now: input()'s prompt. */
 int v2_out_now(const char *p, size_t n) {
+    int ne = native_first();
+    if (ne) return out_raise(ne);
     pthread_mutex_lock(&out_mu);
     if (out_len + n + 1 > out_cap) {
         size_t cap = out_cap ? out_cap : OUT_CAP;
@@ -186,12 +205,26 @@ int v2_out_now(const char *p, size_t n) {
 }
 
 /* Write what is held: 0, or the errno (it stays held). */
-static int out_flush(void) {
+static int held_flush(void) {
     pthread_mutex_lock(&out_mu);
     int e = out_len ? drain_locked() : 0;
     last_flush = now();
     pthread_mutex_unlock(&out_mu);
     return e;
+}
+
+/* The same after what native code buffered (16.7). */
+static int out_flush(void) {
+    int ne = native_first();
+    return ne ? ne : held_flush();
+}
+
+/* The interrupt path of the runtime that carries the program (6.5), from its thread: what is
+ * held goes out, under the lock, so no other writer has it half written. */
+void v2_out_held(void) {
+    pthread_mutex_lock(&out_mu);
+    if (out_len) drain_locked();
+    pthread_mutex_unlock(&out_mu);
 }
 
 /* parallel (5.15): out_mu held while the copies are made, so the flusher thread isn't holding
@@ -214,7 +247,17 @@ int v2_out_flush(void) {
     return e;
 }
 
+/* Before a call of the runtime that carries the program (23.6): only what V2 printed, as the
+ * run's `flush_pending` before a native call; what native code buffered waits for V2's next
+ * write, as in the run (16.7). */
+int v2_out_flush_held(void) {
+    int e = held_flush();
+    if (e == EPIPE) broken_pipe();
+    return e;
+}
+
 int v2_errout(const char *p, size_t n) {
+    V2_STOP_POINT();
     v2_out_flush();
     if (!n) return 0;
     int e = v2_write_all(2, p, n);
@@ -234,6 +277,7 @@ int v2_same_stream(void) { return same_stream(); }
 /* V2's own text for stderr (a report, a note): a write that fails is ignored, as v2's stderr!
  * ignores it; only the program's own stderr text ends the run when its reader went away. */
 void v2_report_text(const char *p, size_t n) {
+    V2_STOP_POINT();
     if (!n) return;
     v2_write_all(2, p, n);
     last_byte = last_err_byte = (unsigned char)p[n - 1];
@@ -261,6 +305,11 @@ static void end_output(void) {
         int n = snprintf(msg, sizeof msg, "v2: cannot write to stdout: %s\n", v2_strerror(e));
         v2_report_text(msg, (size_t)n);
     }
+}
+
+/* How the end of the output went: 1 it lost output (reported), 2 stdout's reader went away. */
+int v2_out_ended(void) {
+    return end_lost | end_broken << 1;
 }
 
 extern int v2_in_copy;

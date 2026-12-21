@@ -100,6 +100,9 @@ static int background(void) {
 }
 
 static int echo_start(void) {
+    /* A program with blocks: the runtime it carries turns echo off, as its Ctrl+C and Ctrl+Z paths
+     * put the terminal back (6.5, 23.6). */
+    if (V2_CARRY) return echo_off = v2_carried_echo(1);
     if (!isatty(0)) return 0;
     if (background()) {
         tcdrain(0);
@@ -120,8 +123,14 @@ static int echo_start(void) {
 
 static void echo_stop(void) {
     if (!echo_off) return;
-    tcsetattr(0, TCSANOW, &echo_saved);
+    if (V2_CARRY) v2_carried_echo(0);
+    else tcsetattr(0, TCSANOW, &echo_saved);
     echo_off = 0;
+}
+
+/* Before the program ends at a write's broken pipe (builtins.c). */
+void v2_echo_back(void) {
+    echo_stop();
 }
 
 /* Ctrl+Z (6.5): the program exec runs stops with V2. While input(echo: false) waits, the terminal

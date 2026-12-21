@@ -1,0 +1,25 @@
+// requires: py
+// exit: 3
+// DOCS 3.11 and INTERNALS 23.6 (12.1.4): parallel() in a program with blocks, as the run has it.
+// A copy reads no standard input (also what the program read ahead), shows its output in item
+// order, can't run a block, and an exit() in f ends the program.
+if false {
+    @py {
+        pass
+    }
+}
+print(input())
+print(parallel([1, 2], x => input()))
+print(input())
+func show(x) {
+    print("item", x)
+    return x * 10
+}
+print(parallel([1, 2, 3], show))
+try {
+    print(parallel([1], x => @py(x) { x }))
+} catch e {
+    print(e.type + ": " + e.message)
+}
+parallel([1, 2], x => exit(x + 2))
+print("not reached")

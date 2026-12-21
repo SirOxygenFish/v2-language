@@ -1,0 +1,18 @@
+// requires: c
+// DOCS 4.6 and INTERNALS 16.7, 23.6 (12.1.4): what a compiled block's printf left in C's buffer
+// goes out before V2's next print, also when that print is held and written a tenth of a second
+// later, as output into a pipe is (5.10).
+@c lib {
+    #include <stdio.h>
+    void say(void) {
+        printf("A\n");
+    }
+    @export { say }
+}
+import { say } from lib
+say()
+print("B")
+let t = time()
+while time() - t < 0.3 {
+}
+print("C")

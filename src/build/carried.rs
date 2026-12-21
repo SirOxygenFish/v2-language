@@ -175,10 +175,19 @@ pub struct V2Host {
     release: unsafe extern "C" fn(u64),
     /// End the process at once, as when the output's reader went away (6.5).
     stop: unsafe extern "C" fn(c_int),
+    /// Before the compiled code writes to stdout: what native code buffered goes first (16.7).
+    flush_native: unsafe extern "C" fn() -> c_int,
+    /// Set by an interrupt; `stopped` is where the compiled code stops then (6.5).
+    interrupted: *const u8,
+    stopped: unsafe extern "C" fn(),
+    /// `input(echo: false)`: 1 echo off (whether it went off), 0 back on (5.10).
+    echo: unsafe extern "C" fn(c_int) -> c_int,
     /// The last byte written to stdout or stderr, and to stderr alone: one state for 2.4's line
     /// break, whichever side wrote.
     last_byte: *mut u8,
     last_err_byte: *mut u8,
+    /// When either side last wrote stdout (`builtins::wrote_at`).
+    wrote_at: *mut f64,
 }
 
 /// What this runtime calls, filled in by the compiled code's entry function.
@@ -203,7 +212,8 @@ pub struct V2Prog {
 
 /// `v2_carried(host, prog, argc, argv, stack, early)`: the program run on this thread, whose
 /// stack is `stack` bytes; its exit code, and in `*early` whether `exit()` or an uncaught error
-/// ended it.
+/// ended it (bit 0), and whether its end of output lost output it reported (bit 1) or found
+/// stdout's reader gone (bit 2).
 type Entry = unsafe extern "C" fn(*const V2Host, *mut V2Prog, c_int, *const *const c_char, usize, *mut c_int) -> c_int;
 
 // -- this runtime's side of the ids ----------------------------------------------------------------
@@ -889,7 +899,8 @@ unsafe extern "C" fn host_call(id: u64, method: *const c_char, method_len: usize
         let at = span_at(&it.sm, at);
         let (args, made) = decode_made(&it.sm, unsafe { bytes(args, n) });
         let (pos, named) = call_args(args);
-        // Id 0: the builtin `method` names, which only this runtime has (`has_lang`).
+        // Id 0: the builtin `method` names, which needs this runtime's state (`has_lang`; `exec`
+        // and `parallel`, whose program and copies the watchdog stops and ends with the run, 6.5).
         if id == 0 {
             let name = unsafe { bytes(method as *const u8, method_len) };
             let def = crate::runtime::builtins::BUILTINS.iter().find(|d| d.name.as_bytes() == name).expect("a builtin of this runtime");
@@ -1042,6 +1053,83 @@ unsafe extern "C" fn host_release(id: u64) {
 /// `bye`, and the run folder goes.
 unsafe extern "C" fn host_stop(code: c_int) {
     crate::engines::process::exit_now(code)
+}
+
+/// Where the compiled code would run a catch or finally, print a diagnostic or touch a file after
+/// an interrupt: it stops, as the run's interpreter does (6.5).
+unsafe extern "C" fn host_stopped() {
+    crate::engines::process::stop_if_interrupted()
+}
+
+/// The compiled program's `input(echo: false)`: the run's own `EchoOff`, which Ctrl+C's and
+/// Ctrl+Z's paths know about (6.5).
+unsafe extern "C" fn host_echo(off: c_int) -> c_int {
+    let done = std::panic::catch_unwind(|| crate::runtime::builtins::program_echo(off != 0) as c_int);
+    done.unwrap_or_else(|_| crate::engines::process::exit_now(101))
+}
+
+/// Functions of the loaded program that this runtime calls from its own code, not the program's:
+/// `v2_carried_held` (what it holds for stdout, written, from any thread) and `v2_carried_fork`
+/// (its output lock around `parallel`'s fork, 5.15).
+struct Hooks {
+    held: unsafe extern "C" fn(),
+    fork: unsafe extern "C" fn(c_int),
+}
+
+static HOOKS: std::sync::OnceLock<Hooks> = std::sync::OnceLock::new();
+
+/// The interrupt path (6.5): what the compiled program holds for stdout goes out too, from the
+/// thread `write_pending` starts (the program's thread may be inside a write, holding the lock).
+pub(crate) fn write_held() {
+    if let Some(h) = HOOKS.get() {
+        // SAFETY: a function of the loaded program, which is never unloaded.
+        unsafe { (h.held)() }
+    }
+}
+
+/// `parallel`'s copies (5.15): the program's output lock is held while they are made, so its
+/// helper thread doesn't hold it in a copy; a copy drops what the program held. Nothing to do
+/// without a program.
+pub(crate) struct ForkLock(Option<unsafe extern "C" fn(c_int)>);
+
+pub(crate) fn fork_lock() -> ForkLock {
+    let fork = HOOKS.get().map(|h| h.fork);
+    if let Some(f) = fork {
+        // SAFETY: as `write_held`'s.
+        unsafe { f(1) }
+    }
+    ForkLock(fork)
+}
+
+impl ForkLock {
+    /// In a copy: the lock let go of, what the program held dropped.
+    pub(crate) fn in_copy(mut self) {
+        if let Some(f) = self.0.take() {
+            // SAFETY: as `write_held`'s.
+            unsafe { f(2) }
+        }
+    }
+}
+
+impl Drop for ForkLock {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            // SAFETY: as `write_held`'s.
+            unsafe { f(0) }
+        }
+    }
+}
+
+/// What a compiled block's library or the C runtime holds for stdout, written before the
+/// compiled code's next write, as `Out` does before the run's (16.7): 0, `EPIPE` (the reader went
+/// away), the errno, or -1 (a library's own stream failed: `flush_native`'s message).
+unsafe extern "C" fn host_flush_native() -> c_int {
+    let done = std::panic::catch_unwind(|| match crate::ffi::call::flush_native() {
+        Ok(()) => 0,
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => libc::EPIPE,
+        Err(e) => e.raw_os_error().unwrap_or(-1),
+    });
+    done.unwrap_or_else(|_| crate::engines::process::exit_now(101))
 }
 
 // -- what this runtime calls ---------------------------------------------------------------------------
@@ -1516,6 +1604,14 @@ pub fn run(found: Found, cfg: Rc<crate::config::Config>) -> i32 {
         }
         std::mem::transmute::<*mut c_void, Entry>(sym)
     };
+    // SAFETY: `v2_carried_held` and `v2_carried_fork` of `v2rt/host.c`, of these types.
+    unsafe {
+        let (held, fork) = (libc::dlsym(lib, c"v2_carried_held".as_ptr()), libc::dlsym(lib, c"v2_carried_fork".as_ptr()));
+        if held.is_null() || fork.is_null() {
+            return damaged("its code has no entry");
+        }
+        let _ = HOOKS.set(Hooks { held: std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(held), fork: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(c_int)>(fork) });
+    }
     drop(payload);
     let (last_byte, last_err_byte) = crate::runtime::builtins::last_bytes();
     let api = V2Host {
@@ -1535,8 +1631,13 @@ pub fn run(found: Found, cfg: Rc<crate::config::Config>) -> i32 {
         eq: host_eq,
         release: host_release,
         stop: host_stop,
+        flush_native: host_flush_native,
+        interrupted: crate::engines::process::INTERRUPTED.as_ptr() as *const u8,
+        stopped: host_stopped,
+        echo: host_echo,
         last_byte,
         last_err_byte,
+        wrote_at: crate::runtime::builtins::wrote_at(),
     };
     STATE.with(|s| {
         let mut s = s.borrow_mut();
@@ -1556,7 +1657,10 @@ pub fn run(found: Found, cfg: Rc<crate::config::Config>) -> i32 {
     HOST.set(std::ptr::null_mut());
     // The compiled code ended its own output and printed its uncaught error; the languages end
     // as at a run's end (8.7).
-    let code = crate::runtime::end_run(&mut it, code, early != 0, None, false);
+    // Its end of output reported what it lost, or found stdout's reader gone: the run's end
+    // doesn't report again (6.5).
+    let lost = (early & 2 != 0).then(String::new);
+    let code = crate::runtime::end_run(&mut it, code, early & 1 != 0, lost, early & 4 != 0);
     // What the compiled code still held goes now, while this thread's other state is there to
     // drop it with, and with no call back into code that has ended.
     drop(STATE.take());

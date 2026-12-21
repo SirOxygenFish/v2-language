@@ -12,7 +12,7 @@ host language, `@py`, `@js`, `@ts` and `@lua` blocks, C, C++, Rust, Zig and Go b
 npm packages, handles, callbacks, errors across languages, the run languages (`@ruby`, `@java`,
 `@cs`), custom languages (a `lang` statement or `[lang.<tag>]`; `run`, `build` or `adapter`),
 `extern` for native libraries, and `v2 build`, which compiles a V2 program into one executable
-(DOCS 15.1; every block and import, `extern`, `lang` and `has_lang`; not `parallel` with blocks), scripts without blocks run as their built programs from the second run, and
+(DOCS 15.1; every block and import, `extern`, `lang`, `has_lang` and `parallel`), scripts without blocks run as their built programs from the second run, and
 `parallel`.
 
 ## Running
@@ -31,8 +31,10 @@ npm packages, handles, callbacks, errors across languages, the run languages (`@
   `lang` or `has_lang`. `@c`/`@cpp`/`@rust`/`@zig`/`@go` blocks and `build:` languages' blocks
   (with `run:` too: built programs use `build:`) are compiled by `v2 build` and carried, so no
   compiler is needed where it runs; a block that doesn't compile stops `v2 build` with its
-  `BuildError`. Not built (`v2 build can't build …`, exit 1): a `lang` value that isn't a
-  literal (`env("R") + …`), and `parallel()` together with blocks.
+  `BuildError`. `parallel()`, Ctrl+C and output order are as in a run; other languages' objects
+  may be let go of at other times (a `__del__` runs at another time). Not built (`v2 build
+  can't build …`, exit 1): a `lang` value that isn't a literal (`env("R") + …`), and a second
+  `lang` statement for a tag that one of them gives `build:`.
 - No flags besides `--version` and `--help`; no REPL; scripts aren't read from standard input.
 - Speed: a script without blocks, `extern`, `lang` and `has_lang` runs as a compiled program from its
   second run: after a run of 50 ms or more, V2 builds it in the background with cc/gcc/clang and

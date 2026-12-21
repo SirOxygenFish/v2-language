@@ -1,4 +1,5 @@
 // requires: py
+// built: lets go of values in another order and collects cycles at other times (DOCS 15.1)
 // The collector of cycles through frames runs once the program has made as many list items,
 // dict entries and frame slots as it found alive, at least 100,000 (INTERNALS 5.1). Each loop
 // iteration counts as a frame made, also when a loop's iterations share one frame (milestone

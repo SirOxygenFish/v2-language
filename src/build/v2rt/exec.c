@@ -579,7 +579,8 @@ static int io_hint(Buf *msg, Buf *hint) {
 }
 
 int v2b_exec(V *a, int site, V *out) {
-    (void)site;
+    /* A program with blocks: the runtime it carries runs the program, as the run does (23.6). */
+    if (V2_CARRY) return v2_carried_builtin("exec", a, 2, site, out);
     if (a[0].t == T_STR) {
         /* `exec("git status")`: its words, as the list exec takes. */
         Str *s = (Str *)a[0].o;

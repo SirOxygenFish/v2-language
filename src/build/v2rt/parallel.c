@@ -17,8 +17,6 @@
 #include <unistd.h>
 
 size_t v2_stdin_take(Buf *b);
-void v2_out_fork_lock(int lock);
-void v2_out_drop(void);
 int v2_same_stream(void);
 
 /* Set in a copy (v2_exit ends it through v2_copy_exit). */
@@ -577,6 +575,8 @@ static int64_t cores(void) {
 }
 
 int v2b_parallel(V *a, int site, V *out) {
+    /* A program with blocks: the runtime it carries makes the copies, as the run does (23.6). */
+    if (V2_CARRY) return v2_carried_builtin("parallel", a, 3, site, out);
     if (a[0].t != T_LIST) return v2_fail("TypeError", "parallel() argument 'items' must be a list, got %s", v2_type_name(a[0]));
     if (a[1].t != T_FUNC) return v2_fail("TypeError", "parallel() argument 'f' must be a func, got %s", v2_type_name(a[1]));
     int64_t workers = 0;

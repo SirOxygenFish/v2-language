@@ -1,4 +1,5 @@
 // requires: py
+// built: lets go of values in another order and collects cycles at other times (DOCS 15.1)
 // DOCS 8.2, INTERNALS 5.6: when a scope ends while a closure holds its frame, what no function
 // made in it uses is released then; what one of them uses lives as long as the frame does.
 @py {

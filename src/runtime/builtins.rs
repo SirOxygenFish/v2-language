@@ -163,6 +163,25 @@ pub fn wrote_stdout(text: &[u8]) {
     }
 }
 
+/// When stdout was last written in a built program (CLOCK_MONOTONIC seconds, as f64 bits; 0:
+/// not yet): `Out` and the compiled code each write their own output there, and what a print
+/// holds for `OUT_HOLD` counts from either's write, as in a run's one `Out` (5.10, 23.6).
+static WROTE_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Where `WROTE_AT` is, for the compiled code (23.6).
+pub(crate) fn wrote_at() -> *mut f64 {
+    WROTE_AT.as_ptr() as *mut f64
+}
+
+fn monotonic() -> f64 {
+    // SAFETY: clock_gettime fills the struct it is given.
+    unsafe {
+        let mut t: libc::timespec = std::mem::zeroed();
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t);
+        t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
+    }
+}
+
 /// Note what a write to stderr ended with (`stderr!`, `print(stderr: true)`).
 /// Where the two bytes are, for a built program's compiled code, which writes its own output
 /// and keeps the same two (23.6).
@@ -217,6 +236,9 @@ pub fn write_pending(wait: Duration) {
             let _ = raw_stdout().write_all(&pending);
             pending.clear();
         }
+        drop(pending);
+        // A built program's own output, which its compiled code holds (23.6).
+        crate::build::carried::write_held();
         let _ = done.send(());
     });
     if writer.is_ok() {
@@ -318,8 +340,10 @@ impl Out {
         }
         let mut pending = lock(self.pending);
         pending.extend_from_slice(s);
-        // What a run would hold for now (5.10).
-        let holds = !self.tty && pending.len() < OUT_BUFFER && self.flushed.elapsed() < OUT_HOLD;
+        // What a run would hold for now (5.10): a built program's last write may be its compiled
+        // code's.
+        let recent = if self.direct { monotonic() - f64::from_bits(WROTE_AT.load(std::sync::atomic::Ordering::Relaxed)) < OUT_HOLD.as_secs_f64() } else { self.flushed.elapsed() < OUT_HOLD };
+        let holds = !self.tty && pending.len() < OUT_BUFFER && recent;
         if holds && !self.direct {
             self.held = true;
             if let Some(t) = flusher() {
@@ -330,7 +354,10 @@ impl Out {
         let r = drain(&mut *self.w, &mut pending);
         self.held = !pending.is_empty();
         drop(pending);
-        self.flushed = std::time::Instant::now();
+        // A built program's write that a run would hold leaves the run's clock where it was.
+        if !holds {
+            self.mark_flushed();
+        }
         // A built program's write that a run would still be holding: its failure waits, as the
         // run's does, for the next write or the end of the run (6.5).
         if holds && r.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::BrokenPipe) {
@@ -345,8 +372,15 @@ impl Out {
         let r = drain(&mut *self.w, &mut pending);
         self.held = !pending.is_empty();
         drop(pending);
-        self.flushed = std::time::Instant::now();
+        self.mark_flushed();
         r
+    }
+
+    fn mark_flushed(&mut self) {
+        self.flushed = std::time::Instant::now();
+        if self.direct {
+            WROTE_AT.store(monotonic().to_bits(), std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// A flush on the way (before a wait, a child, stderr text or a frame to a worker): a reader
@@ -1016,6 +1050,25 @@ impl Drop for EchoOff {
     }
 }
 
+
+thread_local! {
+    /// A built program's `input(echo: false)` while it waits (23.6).
+    static PROGRAM_ECHO: std::cell::RefCell<Option<EchoOff>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A built program's `input(echo: false)`, through the runtime it carries, so that Ctrl+C and
+/// Ctrl+Z put the terminal back as in a run (6.5): `off` turns echo off (whether it went off),
+/// else back on.
+pub(crate) fn program_echo(off: bool) -> bool {
+    PROGRAM_ECHO.with(|e| {
+        let mut e = e.borrow_mut();
+        *e = None;
+        if off {
+            *e = EchoOff::start();
+        }
+        e.is_some()
+    })
+}
 
 /// Whether stdin is a file (`v2 x.v2 < data.txt`), not a terminal or a pipe.
 fn stdin_is_file() -> bool {
