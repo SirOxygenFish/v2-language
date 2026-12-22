@@ -16,6 +16,7 @@ use std::sync::OnceLock;
 use indexmap::{IndexMap, IndexSet};
 
 use super::carried::{pack, sum_on, unpack, SUM_START};
+use super::packlist::{clean, quoted, List, BY, PROJECT};
 use super::trial::{is_library, Trial, BLOCK, EXEC};
 use crate::config::{Config, ConfigSource};
 use crate::engines::resolve::{Origin, ResolvedEngine};
@@ -57,6 +58,23 @@ pub struct Chosen {
     script: PathBuf,
     /// The lines `v2 build` prints.
     pub report: String,
+    /// What the list beside the script gets.
+    pub added: String,
+}
+
+/// The program V2 would start for a language now, and its version, as far as it finds them.
+pub type Now = (Option<PathBuf>, Option<Version>);
+
+/// A file named for one language.
+struct Named {
+    /// Opened or run, not only asked about.
+    opened: bool,
+    /// The list has it: it goes in whatever this run did with it.
+    listed: bool,
+    /// Its language is packed, on the program that used it.
+    taken: bool,
+    /// This run used it, and no line that counts for the language has it.
+    new: bool,
 }
 
 /// A file's real path; every link on the way goes into `links`, at its own real place.
@@ -165,10 +183,52 @@ impl Names {
     }
 }
 
-/// The files of `trial` that go into the program. `needs`: the program's languages that run
+/// `path` with the links of its folder resolved, and not itself: a version manager's link for one
+/// shell (fnm's) is gone in the next, while a venv's `python` must keep its name.
+fn at_real_folder(path: &Path) -> Option<PathBuf> {
+    Some(std::fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?))
+}
+
+/// All that a folder holds, by name, without a project's `__pycache__`; also what a link in it to
+/// a folder holds, once, unless `folder` is in that one. A folder that can't be read is in `closed`.
+fn all_in(folder: &Path, project: &Path, closed: &mut Vec<PathBuf>) -> Vec<PathBuf> {
+    let (mut all, mut left) = (Vec::new(), vec![folder.to_path_buf()]);
+    let top = std::fs::canonicalize(folder).unwrap_or_default();
+    let mut seen = HashSet::from([top.clone()]);
+    while let Some(dir) = left.pop() {
+        let Ok(here) = std::fs::read_dir(&dir) else {
+            closed.push(dir);
+            continue;
+        };
+        let mut here: Vec<_> = here.flatten().collect();
+        here.sort_by_key(std::fs::DirEntry::file_name);
+        for e in here.into_iter().filter(|e| e.file_name() != "__pycache__" || !dir.starts_with(project)) {
+            if e.path().is_dir() && std::fs::canonicalize(e.path()).is_ok_and(|r| !top.starts_with(&r) && seen.insert(r)) {
+                left.push(e.path());
+            }
+            all.push(e.path());
+        }
+    }
+    all
+}
+
+/// The folder that a project's file outside the project is named by: what the link that leads
+/// out of the project points to, else its own.
+fn led_to(path: &Path, real: &Path, links: &[(PathBuf, PathBuf)]) -> PathBuf {
+    let rest = links.iter().rev().filter_map(|(l, _)| path.strip_prefix(l).ok()).find(|r| *r != Path::new("") && real.ends_with(r));
+    real.ancestors().nth(rest.map_or(1, |r| r.components().count())).unwrap_or(real).to_path_buf()
+}
+
+/// The first of `names`, and how many more there are.
+fn first_of(names: &[String]) -> String {
+    format!("{}{}", names[0], if names.len() == 1 { String::new() } else { format!(" and {} more", names.len() - 1) })
+}
+
+/// The files of `trial` and of `list`, the runs before it, that go into the program. `needs`: the program's languages that run
 /// with a program of their own, by id. `chosen`: those of `--pack=…`, else all. `Err`: a line that
 /// says why nothing is packed.
-pub fn choose(trial: &Trial, needs: &IndexSet<String>, chosen: &IndexSet<String>, ask: &Ask, script: &Path, cfg: &Config, version: impl Fn(&str) -> Option<Version>) -> Result<Chosen, String> {
+#[allow(clippy::too_many_arguments)]
+pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &IndexSet<String>, ask: &Ask, script: &Path, cfg: &Config, now: impl Fn(&str) -> Now) -> Result<Chosen, String> {
     let home = crate::config::home_dir().and_then(|h| std::fs::canonicalize(h).ok());
     let project = std::fs::canonicalize(&cfg.root).unwrap_or_else(|_| cfg.root.clone());
     // A script in the home folder itself: what is hidden there (settings, keys) isn't its own.
@@ -177,6 +237,7 @@ pub fn choose(trial: &Trial, needs: &IndexSet<String>, chosen: &IndexSet<String>
         p.strip_prefix(h).ok().and_then(|r| r.components().next()).is_some_and(|c| c.as_os_str().to_string_lossy().starts_with('.'))
     };
     let in_project = |p: &Path| p.starts_with(&project) && !hidden(p);
+    let in_venv = |p: &Path| p.ancestors().take_while(|a| a.starts_with(&project)).any(|a| a.join("pyvenv.cfg").is_file());
     let cwd = std::env::current_dir().unwrap_or_default();
     // What ARGS name, `--conf=x.ini` too: the program's input, a folder with all in it. Not a
     // folder the script itself is in, as `.` may be.
@@ -192,7 +253,8 @@ pub fn choose(trial: &Trial, needs: &IndexSet<String>, chosen: &IndexSet<String>
     // The report: what is packed of the project (and, below, of each folder a language is
     // installed in that isn't the system's), then what isn't packed.
     let (mut own, mut made, mut given) = (Names::default(), Names::default(), Names::default());
-    let mut left: BTreeMap<String, usize> = BTreeMap::new();
+    let mut linked: BTreeMap<PathBuf, Names> = BTreeMap::new();
+    let mut left: Vec<PathBuf> = Vec::new();
     let (mut lines, mut left_lines) = (Vec::new(), Vec::new());
     let must = |names: IndexSet<String>| {
         let one = names.len() == 1;
@@ -205,86 +267,207 @@ pub fn choose(trial: &Trial, needs: &IndexSet<String>, chosen: &IndexSet<String>
         let names: IndexSet<String> = others.iter().filter(|p| !alone(p)).map(|p| name_of(p).into_owned()).collect();
         (!names.is_empty()).then(|| format!("starts {}", must(names)))
     };
-    // A language the script doesn't name, if one was started all the same.
-    let unnamed = trial.langs.keys().filter(|l| *l != EXEC && *l != BLOCK && !needs.contains(*l));
-    for id in needs.iter().chain(unnamed) {
-        let taken = chosen.is_empty() || chosen.contains(id);
-        let Some(run) = trial.langs.get(id) else {
-            if chosen.contains(id) {
-                return Err(format!("the trial run never started {id}, so there is nothing of it to pack: give it arguments that reach a {id} block, as in v2 build --pack={id} FILE -- ARGS"));
-            }
-            if taken {
+    // The lines new to the list: section, command, path. And those of its own that name nothing,
+    // a file of a program their language doesn't run on now, or a library of the machine's.
+    let mut new: Vec<(String, String, PathBuf)> = Vec::new();
+    let (mut gone, mut closed, mut old, mut theirs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let project_section = PROJECT.to_string();
+    // The project's files that have a line: under any language, they go in with all of them.
+    let mut lined_anywhere = HashSet::new();
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let not_its_program = |id: &str, now: &Path| Err(format!("the trial run never started {id}, and {} has no files of the program it runs on now ({}): give it arguments that reach a {id} block", list.name(), shown(now, home.as_deref())));
+    // The list's lines of no language, then the program's languages, one the script doesn't name
+    // that was started all the same, and one that only the list has.
+    let started_ones = trial.langs.keys().filter(|l| *l != EXEC && *l != BLOCK);
+    let ids: IndexSet<&String> = std::iter::once(&project_section).chain(needs).chain(started_ones).chain(list.langs()).collect();
+    for id in ids {
+        let run = trial.langs.get(id);
+        let is_lang = id != PROJECT;
+        let mut taken = !is_lang || chosen.is_empty() || chosen.contains(id);
+        let mut command: Vec<OsString> = Vec::new();
+        if is_lang && run.is_none() && !needs.contains(id) {
+            taken = false;
+            left_lines.push((id.clone(), format!("only {} names it", list.name())));
+        } else if !taken {
+            left_lines.push((id.clone(), "not named in --pack=…: it must be on the machine".to_string()));
+        } else if is_lang {
+            command = match run {
+                Some(run) => run.program().map_err(|got| format!("{id} can't be packed: its command starts another one with other arguments ({got}): name the program itself, as in v2.toml's [lang.{id}] program"))?,
+                // The section of the program V2 would start now.
+                None => {
+                    let (all, path) = (list.commands(id), now(id).0);
+                    let now = path.as_deref().and_then(real);
+                    let has = |test: &dyn Fn(&Path) -> bool| all.iter().find(|(words, by)| by.iter().chain(words).any(|w| test(Path::new(w))));
+                    let its = has(&|w| Some(w) == path.as_deref()).or_else(|| has(&|w| now.is_none() || real(w) == now));
+                    match (its, now) {
+                        (Some((words, _)), _) => words.iter().map(OsString::from).collect(),
+                        (None, Some(now)) if !all.is_empty() => return not_its_program(id, &now),
+                        _ => Vec::new(),
+                    }
+                }
+            };
+            if command.is_empty() {
+                if chosen.contains(id) {
+                    return Err(format!("the trial run never started {id}, so there is nothing of it to pack: give it arguments that reach a {id} block, as in v2 build --pack={id} FILE -- ARGS"));
+                }
+                taken = false;
                 left_lines.push((id.clone(), "the trial run never started it: it must be on the machine".to_string()));
             }
-            continue;
-        };
-        if !taken {
-            left_lines.push((id.clone(), "not named in --pack=…: it must be on the machine".to_string()));
         }
-        let mut command = Vec::new();
-        let (mut installs, mut named) = (Vec::new(), run.files.clone());
-        named.extend(run.others.iter().filter(|p| in_project(p)).map(|p| (p.clone(), true)));
-        if taken {
-            command = run.program().map_err(|got| format!("{id} can't be packed: its command starts another one with other arguments ({got}): name the program itself, as in v2.toml's [lang.{id}] program"))?;
-            // The program and, for a script, the interpreter the kernel started for it.
-            for word in command.iter().map(PathBuf::from).filter(|w| w.is_absolute() && w.is_file()) {
-                installs.extend(installed_in(&word, home.as_deref()));
-                named.insert(word, true);
-            }
+        let (mut installs, mut named) = (Vec::new(), IndexMap::<PathBuf, Named>::new());
+        // The program and, for a script, the interpreter the kernel started for it.
+        for word in command.iter_mut().filter(|w| Path::new(w).is_absolute() && Path::new(w).is_file()) {
+            let path = at_real_folder(Path::new(word)).unwrap_or_else(|| PathBuf::from(&*word));
+            installs.extend(installed_in(&path, home.as_deref()));
+            *word = path.into_os_string();
+        }
+        if taken && is_lang {
             installs.extend(home.as_deref().map(|h| h.join(".local/lib")));
         }
-        let programs: HashSet<PathBuf> = command.iter().filter_map(|w| std::fs::canonicalize(w).ok()).collect();
+        let ran_on = list.words(&command);
+        let its_lang = taken;
+        let programs: HashSet<PathBuf> = command.iter().map(Path::new).filter(|w| w.is_absolute()).filter_map(real).collect();
+        // What V2 started, where that ran the program: with it, the list still knows the program
+        // when a run doesn't start the language.
+        let by = run.filter(|_| taken).and_then(|r| r.started()).map(PathBuf::from).filter(|p| real(p).is_some_and(|r| !programs.contains(&r)));
+        let by = by.map(|p| list.word(at_real_folder(&p).unwrap_or(p).as_os_str())).unwrap_or_default();
+        let header_is_new = run.is_some() && taken && !list.has(id, &ran_on, &by);
+        let header = if by.is_empty() { ran_on.clone() } else { format!("{ran_on} {BY} {}", quoted(&[by])) };
+        let mut missing = Vec::new();
+        for (line, its_command) in list.lines(id, &ran_on) {
+            let taken = taken && its_command;
+            let folder = !line.alone && line.path.is_dir();
+            if !line.path.exists() && (taken || in_project(&line.path)) {
+                missing.push(list.text(&line.path, line.alone));
+            }
+            let inside = if folder { all_in(&line.path, &project, &mut closed) } else { Vec::new() };
+            for path in inside.into_iter().chain([line.path.clone()]) {
+                named.entry(path).and_modify(|n| n.taken |= taken).or_insert(Named { opened: true, listed: true, taken, new: false });
+            }
+        }
+        if is_lang && taken && run.is_none() {
+            // Nothing shows that the language starts without them.
+            let program = command.first().map(PathBuf::from).filter(|p| !p.is_file());
+            missing.extend(program.map(|p| shown(&p, home.as_deref())));
+            if !missing.is_empty() {
+                return Err(format!("the trial run never started {id}, and files that {} names for it aren't there any more ({}): give it arguments that reach a {id} block, or take those lines out", list.name(), first_of(&missing)));
+            }
+            // Reached through a link, it may be another one than the lines are of.
+            if let Some(other) = programs.iter().find(|p| !named.get(*p).is_some_and(|n| n.taken)) {
+                return not_its_program(id, other);
+            }
+        }
+        gone.append(&mut missing);
+        let run_files = run.into_iter().flat_map(|r| r.files.iter().map(|(p, &o)| (p.clone(), o)).chain(r.others.iter().filter(|p| in_project(p)).map(|p| (p.clone(), true))));
+        let words = command.iter().map(PathBuf::from).filter(|w| w.is_absolute() && w.is_file()).map(|w| (w, true));
+        for (path, opened) in run_files.chain(words) {
+            let n = named.entry(path).or_insert(Named { opened, listed: false, taken, new: true });
+            // Listed for the program the language ran on before: this one's now too.
+            n.new |= taken && !n.taken;
+            n.opened |= opened;
+            n.taken |= taken;
+        }
+        if its_lang {
+            old.extend(named.iter().filter(|(p, n)| !n.taken && !in_project(p)).map(|(p, _)| shown(p, home.as_deref())));
+        }
+        // All it has, and which of that needs a line.
+        let (mut lined, mut unlined) = (HashSet::new(), Vec::new());
         let (mut count, mut size) = (0, 0u64);
         let mut installed: BTreeMap<PathBuf, Names> = BTreeMap::new();
         // The kernel's own folders say another thing to each process that asks.
-        for (path, &opened) in named.iter().filter(|(p, _)| !under(p, &["/proc", "/sys", "/dev"])) {
+        for (path, &Named { opened, listed, taken, new: is_new }) in named.iter().filter(|(p, _)| !under(p, &["/proc", "/sys", "/dev"])) {
             let mut links = Vec::new();
             let Some(real) = real_path(path, &mut links) else { continue };
             let Ok(meta) = std::fs::symlink_metadata(&real) else { continue };
-            if !(meta.is_file() || meta.is_dir()) || own_lib(&real) {
+            if !(meta.is_file() || meta.is_dir()) || own_lib(&real) || list.is_own(&real) {
+                if listed && taken && own_lib(&real) {
+                    theirs.push(shown(path, home.as_deref()));
+                }
                 continue;
             }
             let either = |f: &dyn Fn(&Path) -> bool| f(path) || f(&real);
             let projects = either(&in_project) && !real.components().any(|c| c.as_os_str() == "__pycache__");
             let read = opened && meta.is_file();
-            let rel = real.strip_prefix(&project).unwrap_or(path);
-            if meta.is_file() && (written(&meta) || inputs.iter().any(|i| real.starts_with(i))) {
+            let rel = if in_project(&real) { &real } else { path };
+            let rel = rel.strip_prefix(&project).unwrap_or(rel);
+            if meta.is_file() && !listed && (written(&meta) || inputs.iter().any(|i| real.starts_with(i))) {
                 if projects && read {
                     if written(&meta) { &mut made } else { &mut given }.add(rel, 0);
                 }
                 continue;
             }
             // A language left to the machine brings its own packages, as those of its venv.
-            let its_own = !taken && real.ancestors().take_while(|a| a.starts_with(&project)).any(|a| a.join("pyvenv.cfg").is_file());
+            let its_own = !taken && either(&in_venv);
             let machine = under(&real, &MACHINE) || under(path, &MACHINE);
             let system = either(&|p| under(p, &SYSTEM));
             let install = installs.iter().find_map(|f| Some((f, real.strip_prefix(f).or(path.strip_prefix(f)).ok()?)));
-            let of_lang = taken && (programs.contains(&real) || !machine && (system || install.is_some()));
+            let of_lang = taken && (listed || programs.contains(&real) || !machine && (system || install.is_some()));
             if !(projects && !its_own || of_lang) {
                 if taken && read && !machine && !usual(&real) && !either(&|p| p.starts_with(&project)) {
-                    *left.entry(shown(real.parent().unwrap_or(&real), home.as_deref())).or_default() += 1;
+                    left.push(real);
                 }
                 continue;
             }
+            // Asked about, and not the user's to read: the run didn't read it either.
+            if meta.is_file() && !listed && std::fs::File::open(&real).is_err() {
+                continue;
+            }
+            // Not a link that only this shell or this run had.
+            let lasts = |p: &Path| in_project(p) || installs.iter().any(|f| p.starts_with(f)) || !(under(p, &["/tmp", "/run"]) || home.as_deref().is_some_and(|h| p.starts_with(h)));
+            // A project's file that a link leads out of the project for: by its name there, which
+            // tells that it is the project's.
+            let by_name = (projects && !in_project(&real)).then(|| clean(path)).filter(|p| in_project(p) && !in_venv(p) && real_path(p, &mut Vec::new()).as_ref() == Some(&real));
+            let place = (of_lang || by_name.is_none()).then(|| real.clone());
+            for key in links.iter().map(|(l, _)| l.clone()).filter(|l| lasts(l)).chain(place).chain(by_name) {
+                let first = lined.insert(key.clone());
+                let anywhere = is_lang && (!in_project(&key) || in_venv(&key)) || lined_anywhere.insert(key.clone());
+                // A new header needs a line: its program's.
+                if first && (is_new && anywhere || header_is_new && programs.contains(&key)) {
+                    let (id, header) = if taken { (&**id, &*header) } else { (PROJECT, "") };
+                    unlined.push((id.to_string(), header.to_string(), key));
+                }
+            }
+            let its_place = taken && (under(&real, &SYSTEM) || installs.iter().any(|f| real.starts_with(f)));
+            let outside = (projects && !in_project(&real) && !its_place).then(|| led_to(path, &real, &links));
             if out.add(&real, links, &meta)? && meta.is_file() {
-                if projects {
+                if let Some(folder) = outside {
+                    let rel = real.strip_prefix(&folder).unwrap_or(&real).to_path_buf();
+                    linked.entry(folder).or_default().add(&rel, meta.len());
+                } else if projects && in_project(&real) {
                     own.add(rel, meta.len());
-                } else if let Some((folder, rel)) = install.filter(|_| !system) {
+                } else if let Some((folder, rel)) = install.filter(|_| !under(&real, &SYSTEM)) {
                     installed.entry(folder.clone()).or_default().add(rel, meta.len());
+                } else if let (false, Some(folder), Some(name)) = (system, real.parent(), real.file_name()) {
+                    // From anywhere, by the list alone.
+                    installed.entry(folder.to_path_buf()).or_default().add(Path::new(name), meta.len());
                 } else {
                     count += 1;
                     size += meta.len();
                 }
             }
         }
+        // A folder is there with what is in it; one of which the language has no file is a line.
+        let filled: HashSet<&Path> = lined.iter().flat_map(|p| p.ancestors().skip(1)).chain(project.ancestors()).collect();
+        new.extend(unlined.into_iter().filter(|(.., p)| matches!(out.items.get(p), Some(Item::Link(_))) || !filled.contains(&**p)));
         if taken {
-            let v = version(id);
-            let program = command[0].to_string_lossy().into_owned();
             let what = if count == 0 { "the files below".to_string() } else { format!("{}, {}", files(count), mb(size)) };
-            lines.push((id.clone(), format!("{what} ({program}{})", v.map(|v| format!(", {v}")).unwrap_or_default())));
-            lines.extend(installed.iter().map(|(folder, n)| (id.clone(), format!("{}: {}, {}", shown(folder, home.as_deref()), n.text(), mb(n.size)))));
-            left_lines.extend(started(&run.others).map(|s| (id.clone(), s)));
-            out.langs.push((id.clone(), v, command));
+            let label = if is_lang { id.clone() } else { list.name() };
+            if is_lang {
+                let v = now(id).1;
+                let program = command[0].to_string_lossy().into_owned();
+                lines.push((label.clone(), format!("{what} ({program}{})", v.map(|v| format!(", {v}")).unwrap_or_default())));
+                left_lines.extend(run.and_then(|r| started(&r.others)).map(|s| (id.clone(), s)));
+                out.langs.push((id.clone(), v, command));
+            } else if count > 0 {
+                lines.push((label.clone(), what));
+            }
+            lines.extend(installed.iter().map(|(folder, n)| (label.clone(), format!("{}: {}, {}", shown(folder, home.as_deref()), n.text(), mb(n.size)))));
+        }
+    }
+    let closed: Vec<String> = closed.iter().map(|p| shown(p.strip_prefix(&project).unwrap_or(p), home.as_deref())).collect();
+    for (names, what) in [(&gone, "not there any more"), (&closed, "can't be read"), (&old, "used by another program than its language runs on now"), (&theirs, "only the machine's own works there")] {
+        if !names.is_empty() {
+            left_lines.push((list.name(), format!("{}: {what}", first_of(names))));
         }
     }
     left_lines.extend(trial.langs.get(EXEC).and_then(|run| started(&run.others)).map(|s| (EXEC.to_string(), s)));
@@ -300,15 +483,28 @@ pub fn choose(trial: &Trial, needs: &IndexSet<String>, chosen: &IndexSet<String>
         }
         if !(in_project(path) || in_project(&real)) {
             libs.insert(name_of(path).into_owned());
-        } else if out.add(&real, links, &meta)? {
-            own.add(real.strip_prefix(&project).unwrap_or(path), meta.len());
+        } else {
+            let keys = links.iter().map(|(l, _)| l).chain([&real]).filter(|k| lined_anywhere.insert((*k).clone()));
+            new.extend(keys.map(|p| (PROJECT.to_string(), String::new(), p.clone())));
+            let folder = led_to(path, &real, &links);
+            if out.add(&real, links, &meta)? {
+                match real.strip_prefix(&project) {
+                    Ok(rel) => own.add(rel, meta.len()),
+                    Err(_) => linked.entry(folder.clone()).or_default().add(real.strip_prefix(&folder).unwrap_or(&real), meta.len()),
+                }
+            }
         }
     }
     if !libs.is_empty() {
         left_lines.push(("libraries".into(), must(libs)));
     }
-    if !left.is_empty() {
-        let folders: Vec<String> = left.iter().map(|(folder, &n)| format!("{folder} ({})", files(n))).collect();
+    // One that a link of the project leads to went in by its name there.
+    let mut elsewhere: BTreeMap<String, usize> = BTreeMap::new();
+    for p in left.iter().filter(|p| !out.items.contains_key(*p)) {
+        *elsewhere.entry(shown(p.parent().unwrap_or(p), home.as_deref())).or_default() += 1;
+    }
+    if !elsewhere.is_empty() {
+        let folders: Vec<String> = elsewhere.iter().map(|(folder, &n)| format!("{folder} ({})", files(n))).collect();
         left_lines.push(("elsewhere".into(), folders.join(", ")));
     }
     for (names, one, more) in [(&made, "the trial run wrote it", "the trial run wrote them"), (&given, "an argument of the trial run", "arguments of the trial run")] {
@@ -319,6 +515,7 @@ pub fn choose(trial: &Trial, needs: &IndexSet<String>, chosen: &IndexSet<String>
     if !own.tops.is_empty() {
         lines.push(("project".into(), format!("{}, {}", own.text(), mb(own.size))));
     }
+    lines.extend(linked.iter().map(|(folder, n)| ("project".into(), format!("{}: {}, {}", shown(folder, home.as_deref()), n.text(), mb(n.size)))));
     // The settings the languages ran with; an empty file without any, so that no `v2.toml` in a
     // folder above the copy counts.
     let toml = cfg.file.as_ref().and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
@@ -329,7 +526,13 @@ pub fn choose(trial: &Trial, needs: &IndexSet<String>, chosen: &IndexSet<String>
         let rows: String = rows.iter().map(|(a, b)| format!("  {a:width$}  {b}\n")).collect();
         if rows.is_empty() { rows } else { format!("{title}\n{rows}") }
     };
+    let new: Vec<_> = new.into_iter().map(|(id, command, p)| (id, command, p.is_dir(), p)).collect();
+    let (added, n) = list.added(&new);
     out.report = table("packed:", &lines) + &table("not packed:", &left_lines);
+    if n > 0 {
+        out.report.push_str(&format!("{}: {n} line{} added\n", list.name(), if n == 1 { "" } else { "s" }));
+    }
+    out.added = added;
     Ok(out)
 }
 
@@ -602,7 +805,7 @@ pub fn hint(id: &str, e: &ErrorValue, code: &str, hint: Option<String>) -> Optio
     if !missing {
         return hint;
     }
-    Some("this program has only what its trial run used, and not what it found through variables like PYTHONPATH: build it again with v2 build --pack, with arguments after -- that reach this place".into())
+    Some("this program has only what its trial runs used, and not what it found through variables like PYTHONPATH: build it again with v2 build --pack, with arguments after -- that reach this place".into())
 }
 
 #[cfg(test)]

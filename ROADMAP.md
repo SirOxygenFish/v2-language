@@ -9,7 +9,7 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 | | |
 | --- | --- |
 | **Current phase** | Phase 12, built programs carry their languages (designed 2026-12-19; Phase 11, the syntax refresh, done and pushed the same day) |
-| **Next task** | 12.3: the list file (12.2 done 2026-12-22: `v2 build --pack` puts the languages in the program) |
+| **Next task** | 12.4: the packed files compressed (12.3 done 2026-12-22: `app.packlist` adds up what the trial runs used) |
 | **Released** | v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
 | **Last update** | 2026-12-22 |
 
@@ -198,7 +198,8 @@ I said yes to 12.1-12.4. `v2 FILE` doesn't change, and a program without blocks 
 - [x] **12.2** `v2 build --pack`: a trial run records the files the languages use, and they go
       into the executable (Python 9.4 MB, Lua 0.3 MB, Node 130 MB). My call: whatever a language
       runs on is packed, PyPy and LuaJIT too, and `--pack=py` chooses.
-- [ ] **12.3** The list file: each trial run adds to a plain list beside the script.
+- [x] **12.3** The list file: each trial run adds what it used to a plain list beside the script,
+      `app.packlist`, and the program gets all the list names; lines can be added by hand.
 - [ ] **12.4** The packed files compressed (LZ4, my own code: Python 10.3 to 5.7 MB, Node 130 to
       66 MB with the lz4 tool).
 

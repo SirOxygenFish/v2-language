@@ -2741,6 +2741,7 @@ packed:
   project  helper.py, 1 KB
 not packed:
   project  prices.csv: an argument of the trial run
+app.packlist: 114 lines added
 ```
 
 To see what the languages need, it runs the program once, on your terminal, with the arguments
@@ -2751,17 +2752,32 @@ library and the packages it loaded, and your own files in the project folder (`h
 else the script's. The program is packed when the run ends with exit code 0 or you end it with
 Ctrl+C (a server); after any other end nothing is built.
 
-- Only what that run used is there. Give it arguments that reach every block; a module the program
-  needs later and doesn't have is an error whose hint says so.
+- Only what its trial runs used is there. Give them arguments that reach every block; a module the
+  program needs later and doesn't have is an error whose hint says so.
+- When one run can't reach everything, build again with other arguments: each trial run adds the
+  files it used to a list beside the script, `app.packlist`, and the program gets all that the list
+  names, a language that only an earlier run started too. To start again, delete the list.
+- The list is plain text, one path a line, and V2 only adds to its end. You can add lines yourself, a
+  path from the list's folder or an absolute one (`data/b.json`; `templates`, a folder with all in
+  it, without `__pycache__`; `templates/.`, only the folder), and take lines out (one comes back when
+  a trial run uses the file). `[py] /usr/bin/python3` starts the lines of a language, `[project]`
+  those of none, as do the lines at the top. A line that starts with `#` is a comment; write a name
+  that starts with `#` or `[` as `./[id].js`.
+- What a line names goes in, also an argument of the run or a file that the run wrote. A line whose
+  file isn't there any more is listed under `not packed:`. Lines of a program that the language
+  doesn't run on now, as after a change from CPython to PyPy, don't count.
+- A language that this run didn't start is packed from the list alone. If one of its files is gone
+  (after an update of Python, say), or the list has none of the program it runs on now, nothing is
+  built, and the message says so: run it once with arguments that reach that language.
 - `--pack=py` or `--pack=py,js` packs only those languages; the others must be on the machine.
   PyPy as `@py` or a LuaJIT engine is packed like any other: they compile while the program runs.
   What `v2 build` compiles (`@c`, `@rust`, …) is in the program already.
 - Read the `packed:` list before you give the program to someone: a file with a password that a
-  block read is in it. It names your project's files, and those in the folder of a language
-  installed outside the system's folders (a folder in them with its number of files); files of
-  `/usr`, `/opt` and the like are only counted.
-- Not packed, and listed under `not packed:`: files and folders given as arguments, files the run
-  wrote, files from elsewhere on your computer (`/etc` and `/run` aren't listed), system libraries
+  block read is in it. It names your project's files, those that a link in the project leads to, and
+  those in the folder of a language installed outside the system's folders (a folder in them with
+  its number of files); files of `/usr`, `/opt` and the like are only counted.
+- Not packed unless `app.packlist` names them, and listed under `not packed:`: files and folders
+  given as arguments, files the run wrote, files from elsewhere on your computer (`/etc` and `/run` aren't listed), system libraries
   that `extern` or compiled blocks load, and other programs your blocks or `exec()` start, such as
   `git`. Those must be on the machine; so must `python3` when a block starts it by that name:
   start `sys.executable` (`process.execPath` in Node), which is the packed one.

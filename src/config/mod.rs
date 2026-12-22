@@ -131,19 +131,23 @@ pub fn private_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Whether the user or root owns a file, and the link to it if it is one.
+pub fn trusted(file: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let mine = |m: std::io::Result<std::fs::Metadata>| m.is_ok_and(|m| m.uid() == user_id() || m.uid() == 0);
+    mine(std::fs::symlink_metadata(file)) && mine(std::fs::metadata(file))
+}
+
 /// The nearest folder at or above `start` holding a regular file `v2.toml` that the user or root
 /// owns, the file and a link to it both (18.1). Another user's, which anyone can put in `/tmp`,
 /// would choose the programs V2 runs: it goes in `skipped`, and the search goes on.
 pub fn find_root(start: &Path, skipped: &mut Vec<PathBuf>) -> Option<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    let me = user_id();
-    let mine = |m: std::io::Result<std::fs::Metadata>| m.is_ok_and(|m| m.uid() == me || m.uid() == 0);
     for d in absolute_clean(start).ancestors() {
         let file = d.join("v2.toml");
         if !file.is_file() {
             continue;
         }
-        if mine(std::fs::symlink_metadata(&file)) && mine(std::fs::metadata(&file)) {
+        if trusted(&file) {
             return Some(d.to_path_buf());
         }
         skipped.push(file);

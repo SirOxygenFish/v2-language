@@ -9983,6 +9983,14 @@ fn run_packed(exe: &Path, home: Option<&Path>, args: &[&str], env: &[(&str, &str
     (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
+/// What `v2 build --pack` printed, without its last line, on what the list got.
+#[cfg(target_os = "linux")]
+fn before_the_list(out: &str) -> &str {
+    let (rest, last) = out.trim_end().rsplit_once('\n').unwrap_or_default();
+    assert!(last.starts_with("app.packlist: ") && last.ends_with(" added"), "{out}");
+    &out[..rest.len() + 1]
+}
+
 /// Whether the file holds `text` anywhere.
 #[cfg(target_os = "linux")]
 fn file_holds(file: &Path, text: &str) -> bool {
@@ -10135,12 +10143,12 @@ if f != "-" {
     let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "app.v2", "--", "given.txt", "data", "--conf=conf.ini", "."]);
     assert_eq!(code, Some(0), "{out}{err}");
     let report = "\n  project  kept.db, read.txt, 1 KB\nnot packed:\n  py       starts sh, uname, python3: they must be on the machine\n  exec()   starts sh: it must be on the machine\n  project  exec.txt, moved.txt, out/ (1 file), sub.txt, v2.txt: the trial run wrote them\n  project  conf.ini, data/ (1 file), given.txt: arguments of the trial run\n";
-    assert!(out.ends_with(report), "{out}");
+    assert!(before_the_list(&out).ends_with(report), "{out}");
     let app = home.0.join("app");
     let marks = ["given.txt", "data/rows.csv", "conf.ini", ".keys/key", "read.txt", "kept.db", "v2", "exec", "made", "moved", "sub"];
     let held: Vec<&str> = marks.into_iter().filter(|m| file_holds(&app, &format!("mark-{m}"))).collect();
     assert_eq!(held, ["read.txt", "kept.db"]);
-    let carried = "this program has only what its trial run used, and not what it found through variables like PYTHONPATH: build it again with v2 build --pack, with arguments after -- that reach this place";
+    let carried = "this program has only what its trial runs used, and not what it found through variables like PYTHONPATH: build it again with v2 build --pack, with arguments after -- that reach this place";
     let other = TempHome::new();
     let (code, out, err) = run_packed(&app, Some(&other.0), &["-", "colorsys", "v2_no_such", "winreg"], &[]);
     assert_eq!((code, out), (Some(0), format!("No module named 'colorsys': {carried}\nNo module named 'v2_no_such': {carried}\nNo module named 'winreg': {carried}\nImportError: {carried}\nImportError: 'winreg' is only in Python on Windows\n")), "{err}");
@@ -10207,6 +10215,282 @@ fn a_packed_program_carries_what_blocks_import_and_extern_loads() {
     std::fs::remove_dir_all(&project).unwrap();
     let other = TempHome::new();
     assert_eq!(run_packed(&alone.join("app"), Some(&other.0), &[], &[]), (Some(0), "8\nmain\nmean 2\n".into(), String::new()));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn trial_runs_add_up_in_the_packlist() {
+    // DOCS 15.1, INTERNALS 23.7: each trial run adds what it used to the list beside the script, and
+    // the program has what every one of them used, a language that the last one never started too.
+    const NAME: &str = "trial_runs_add_up_in_the_packlist";
+    if !needs("py", NAME) || !needs("js", NAME) {
+        return;
+    }
+    let home = TempHome::new();
+    let project = home.0.join("project");
+    std::fs::create_dir_all(project.join("sub")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(project.join(name), text).unwrap();
+    write("v2.toml", "");
+    write("up.py", "import colorsys\nup = 'up'\n");
+    for name in ["one", "two"] {
+        write(&format!("sub/{name}.js"), &format!("module.exports = \"{name}\";\n"));
+    }
+    write("sub/app.v2", "if args()[0] == \"py\" {\n    @py {\n        import os, sys\n        sys.path.append(os.path.join(os.path.dirname(__file__), \"..\"))\n        import up\n        print(up.up)\n    }\n} else {\n    print(@js(n: args()[0]) { require(`./${n}.js`) })\n}\n");
+    // As fnm has it: the program in a folder whose name is this shell's own, a link to the real one.
+    // Python asks for files by that name, Node by the real one.
+    let real = |program: &str, args: &[&str]| PathBuf::from(String::from_utf8_lossy(&Command::new(program).args(args).output().unwrap().stdout).trim());
+    let node = real("node", &["-p", "fs.realpathSync(process.execPath)"]);
+    let python = real("python3", &["-c", "import os, sys; print(os.path.realpath(sys.executable))"]);
+    let sub = project.join("sub");
+    let build = |shell: &str, arg: &str| {
+        let dir = home.0.join(shell);
+        std::fs::create_dir(&dir).unwrap();
+        let mut cmd = v2_command(&home.0);
+        for (var, program) in [("V2_LANG_JS", &node), ("V2_LANG_PY", &python)] {
+            std::os::unix::fs::symlink(program.parent().unwrap(), dir.join(var)).unwrap();
+            cmd.env(var, dir.join(var).join(program.file_name().unwrap()));
+        }
+        let out = cmd.args(["build", "--pack", "app.v2", "--", arg]).current_dir(&sub).stdin(Stdio::null()).output().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let (out, err) = (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap());
+        assert!(out.starts_with(&format!("{}\nbuilt app (1 file)\npacked:\n", if arg == "py" { "up" } else { arg })), "{out}{err}");
+        (out, std::fs::read_to_string(sub.join("app.packlist")).unwrap())
+    };
+    let (out, first) = build("shell1", "one");
+    assert!(before_the_list(&out).ends_with("\n  project  sub/ (1 file), 1 KB\nnot packed:\n  py  the trial run never started it: it must be on the machine\n"), "{out}");
+    assert!(first.starts_with("# What v2 build --pack puts in the program.") && first.contains(&format!("\n\n[js] {}\n", node.display())), "{first}");
+    assert!(first.contains("\none.js\n") && !first.contains("shell1") && !first.contains("two.js"), "{first}");
+    let (out, second) = build("shell2", "py");
+    assert!(out.contains("\n  js ") && out.contains("\n  py ") && before_the_list(&out).ends_with("\n  project  sub/ (1 file), up.py, 1 KB\n"), "{out}");
+    let added = second.strip_prefix(&first).expect("only added to");
+    assert!(added.starts_with(&format!("\n[py] {}\n", python.display())) && added.contains("\n../up.py\n") && added.contains("/colorsys.py\n"), "{added}");
+    assert!(!added.contains("[js]") && !added.contains("shell2"), "{added}");
+    let (_, third) = build("shell3", "two");
+    assert_eq!(third.strip_prefix(&second), Some(&*format!("\n[js] {}\ntwo.js\n", node.display())));
+    let (out, last) = build("shell4", "one");
+    assert!(last == third && out.ends_with("\n  project  sub/ (2 files), up.py, 1 KB\n"), "{out}");
+
+    let alone = home.0.join("alone");
+    std::fs::create_dir(&alone).unwrap();
+    std::fs::rename(sub.join("app"), alone.join("app")).unwrap();
+    std::fs::remove_dir_all(&project).unwrap();
+    let other = TempHome::new();
+    for (arg, said) in [("py", "up\n"), ("one", "one\n"), ("two", "two\n")] {
+        assert_eq!(run_packed(&alone.join("app"), Some(&other.0), &[arg], &[]), (Some(0), said.to_string(), String::new()), "{arg}");
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_packlist_takes_lines_written_by_hand() {
+    // DOCS 15.1, INTERNALS 23.7: what the list names goes in, whatever the run does with it, a folder
+    // with all in it; what isn't there is said, and stops the build where it is a language's that
+    // the run never started. Another program's lines don't count, nor does another user's list.
+    if !needs("py", "a_packlist_takes_lines_written_by_hand") {
+        return;
+    }
+    let home = TempHome::new();
+    let project = home.0.join("project");
+    for folder in ["project/all/deep/__pycache__", "project/only", "elsewhere", "bin"] {
+        std::fs::create_dir_all(home.0.join(folder)).unwrap();
+    }
+    let write = |name: &str, text: &str| std::fs::write(home.0.join(name), text).unwrap();
+    for name in ["project/arg.txt", "project/made.txt", "project/[id].js", "project/all/a", "project/all/deep/b", "project/all/deep/__pycache__/c", "project/only/d", "project/unnamed", "elsewhere/e"] {
+        write(name, &format!("mark-{name}"));
+    }
+    write("project/app.v2", "write_file(\"made.txt\", \"mark-\" + \"project/made.txt\")\nif args()[0] == \"py\" {\n    @py { import colorsys }\n}\n");
+    let list = project.join("app.packlist");
+    let build = |args: &[&str], env: &[(&str, &str)]| {
+        let mut cmd = v2_command(&home.0);
+        let out = cmd.args(["build", "--pack", "app.v2", "--"]).args(args).envs(env.iter().copied()).current_dir(&project).stdin(Stdio::null()).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+    let by_hand = format!("arg.txt\nmade.txt\n./[id].js\nall\nonly/.\n{}\ngone.txt\n/usr/lib/ld-linux-x86-64.so.2\n", home.0.join("elsewhere/e").display());
+    write("project/app.packlist", &by_hand);
+    let (code, out, err) = build(&["py", "arg.txt"], &[]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let elsewhere = format!("  app.packlist  {}: e, 1 KB\n  py            ", "~/elsewhere");
+    assert!(out.contains(&elsewhere) && out.contains("\n  project       [id].js, all/ (2 files), arg.txt, made.txt, 1 KB\n"), "{out}");
+    assert!(out.contains("\n  app.packlist  gone.txt: not there any more\n"), "{out}");
+    let app = project.join("app");
+    let held = |name: &str| file_holds(&app, &format!("mark-{name}"));
+    for name in ["project/arg.txt", "project/made.txt", "project/[id].js", "project/all/a", "project/all/deep/b", "elsewhere/e"] {
+        assert!(held(name), "{name}");
+    }
+    for name in ["project/all/deep/__pycache__/c", "project/only/d", "project/unnamed"] {
+        assert!(!held(name), "{name}");
+    }
+
+    // Python from the list alone; then with a line of its own that names nothing.
+    let text = std::fs::read_to_string(&list).unwrap();
+    assert!(text.starts_with(&by_hand) && text.contains("/colorsys.py\n"), "{text}");
+    let (code, out, err) = build(&["-"], &[]);
+    assert!(code == Some(0) && out.contains("\n  py            ") && !out.contains("never started"), "{out}{err}");
+    let before = std::fs::read(&app).unwrap();
+    write("project/app.packlist", &format!("{text}/nowhere/x.py\n"));
+    let (code, out, err) = build(&["-"], &[]);
+    assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
+    assert!(err.ends_with("\nv2: nothing is built: the trial run never started py, and files that app.packlist names for it aren't there any more (/nowhere/x.py): give it arguments that reach a py block, or take those lines out\n"), "{err}");
+    assert!(std::fs::read(&app).unwrap() == before, "the program that was there stays");
+    let (code, out, err) = build(&["py"], &[]);
+    assert!(code == Some(0) && out.contains("\n  app.packlist  gone.txt and 1 more: not there any more\n") && !out.contains(" added\n"), "{out}{err}");
+
+    // Python by another name: the lines of the first one aren't its own.
+    let python = Command::new("python3").args(["-c", "import colorsys, os, sys; print(sys.executable, os.path.realpath(colorsys.__file__), end='')"]).output().unwrap();
+    let python = String::from_utf8(python.stdout).unwrap();
+    let (python, module) = python.split_once(' ').unwrap();
+    std::os::unix::fs::symlink(python, home.0.join("bin/mine")).unwrap();
+    let mine = home.0.join("bin/mine");
+    let (code, out, err) = build(&["py"], &[("V2_LANG_PY", mine.to_str().unwrap())]);
+    assert!(code == Some(0) && out.contains(" more: used by another program than its language runs on now\n"), "{out}{err}");
+    // Those that it uses too go in, and get a line of its own.
+    let text = std::fs::read_to_string(&list).unwrap();
+    let its = text.split_once(&format!("\n\n[py] {}\n", mine.display())).expect("its section").1;
+    assert!(its.contains(&format!("\n{module}\n")) && file_holds(&app, module), "{its}");
+    let (code, out, err) = build(&["py"], &[("V2_LANG_PY", mine.to_str().unwrap())]);
+    assert!(code == Some(0) && !out.contains(" added\n") && file_holds(&app, module), "{out}{err}");
+
+    // Two languages that use the same files each have them.
+    write("project/v2.toml", "[lang.a]\nrun = \"python3 {file}\"\n[lang.b]\nrun = \"python3 {file}\"\n");
+    write("project/app.v2", "if args()[0] == \"both\" {\n    @a { import colorsys }\n    @b { import colorsys }\n}\n");
+    std::fs::remove_file(&list).unwrap();
+    let (code, out, err) = build(&["both"], &[]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(std::fs::read_to_string(&list).unwrap().matches(&format!("\n{module}\n")).count(), 2, "{out}");
+    let (code, out, err) = build_in(&project, &home.0, &["--pack=b", "app.v2", "--", "none"]);
+    assert!(code == Some(0) && file_holds(&app, module), "{out}{err}");
+    assert!(out.ends_with("\nnot packed:\n  a  not named in --pack=…: it must be on the machine\n"), "{out}");
+
+    // And two that run on one program of the project, which has no other files.
+    write("show.c", "#include <stdio.h>\nint main(int n, char **v) {\n    FILE *f = fopen(v[n - 1], \"r\");\n    for (int c; (c = getc(f)) != EOF;) putchar(c);\n    return 0;\n}\n");
+    if !Command::new("cc").arg("-o").arg(project.join("show")).arg(home.0.join("show.c")).status().is_ok_and(|s| s.success()) {
+        return;
+    }
+    write("project/v2.toml", "[lang.a]\nrun = \"./show {file}\"\n[lang.b]\nrun = \"./show {file}\"\n");
+    write("project/app.v2", "if args()[0] == \"both\" {\n    @a { one }\n    @b { two }\n}\n");
+    std::fs::remove_file(&list).unwrap();
+    for arg in ["both", "none"] {
+        let (code, out, err) = build(&[arg], &[]);
+        assert!(code == Some(0) && !out.contains("not packed"), "{out}{err}");
+    }
+    assert!(std::fs::read_to_string(&list).unwrap().ends_with("\n[a] ./show\nshow\n\n[b] ./show\nshow\n"));
+    std::fs::rename(&project, home.0.join("moved")).unwrap();
+    let other = TempHome::new();
+    assert_eq!(run_packed(&home.0.join("moved/app"), Some(&other.0), &["both"], &[]), (Some(0), "one\ntwo\n".into(), String::new()));
+    std::fs::rename(home.0.join("moved"), &project).unwrap();
+
+    let (code, out, err) = build(&["-"], &[("V2_TEST_UID", "4242")]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(2), "", "v2: app.packlist belongs to another user, and V2 reads only yours or root's: delete it, or build in a folder of your own\n"));
+    write("project/app.packlist", "all\n[id].js\n[py\n");
+    let (code, out, err) = build(&["-"], &[]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(2), "", "v2: app.packlist:3: not a section's line, as `[py] /usr/bin/python3` is (a file whose name starts with [ is written ./[…)\n"));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_packlist_keeps_links_and_programs_apart() {
+    // INTERNALS 23.7 (12.3's review): a project's file behind a link is named by where it is, and is
+    // the project's whichever language is packed; a folder's line has what links in it lead to, never
+    // the program itself; a language that the run didn't start is packed only when the list has the
+    // program it runs on now; without a program, or without leave to write it, no list.
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    if !needs("py", "a_packlist_keeps_links_and_programs_apart") {
+        return;
+    }
+    let home = TempHome::new();
+    let project = home.0.join("project");
+    for folder in ["private", "far/deep", "project/data", "project/tools"] {
+        std::fs::create_dir_all(home.0.join(folder)).unwrap();
+    }
+    let write = |name: &str, text: &str| {
+        std::fs::write(home.0.join(name), text).unwrap();
+        std::fs::set_permissions(home.0.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    write("private/key", "mark-key");
+    write("far/deep/f", "mark-far");
+    symlink("../private", project.join("conf")).unwrap();
+    symlink("../../far", project.join("data/link")).unwrap();
+    symlink("..", project.join("data/up")).unwrap();
+    let app = project.join("app");
+    let list = project.join("app.packlist");
+    let build = |args: &[&str]| build_in(&project, &home.0, args);
+    let read = || std::fs::read_to_string(&list).unwrap();
+
+    // `sh` reads through the link, Python by the file's real name too.
+    write("project/v2.toml", "[lang.x]\nrun = \"sh {file}\"\n");
+    write("project/app.v2", "if \"x\" in args() {\n    @x { read l < conf/key; echo \"$l\" }\n}\nif \"py\" in args() {\n    @py { import os; print(open(os.path.realpath(\"conf/key\")).read(), os.path.exists(\"secret\")) }\n}\n");
+    let (code, out, err) = build(&["--pack", "app.v2", "--", "x"]);
+    assert!(code == Some(0) && out.contains("\n  project  ~/private: key, 1 KB\n") && read().contains("\nconf/key\n"), "{out}{err}\n{}", read());
+    let (code, out, err) = build(&["--pack=py", "app.v2", "--", "py"]);
+    assert!(code == Some(0) && out.contains("\n  project  ~/private: key, 1 KB\n") && !out.contains("elsewhere") && file_holds(&app, "mark-key"), "{out}{err}");
+
+    // A file that no one may read, only asked about, and a folder where the program goes.
+    std::fs::remove_file(&list).unwrap();
+    write("project/secret", "");
+    std::fs::set_permissions(project.join("secret"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(project.join("secret")).is_err() {
+        let (code, out, err) = build(&["--pack", "app.v2", "--", "py"]);
+        assert!(code == Some(0) && !out.contains("secret"), "{out}{err}");
+        std::fs::set_permissions(&list, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let (code, out, err) = build(&["--pack", "app.v2", "--", "x"]);
+        assert!(code == Some(1) && out.contains("\n  project  ~/private: key, 1 KB\n"), "{out}{err}");
+        assert!(err.ends_with("\nv2: cannot write app.packlist: Permission denied: the next build won't know what this trial run used\n"), "{err}");
+        std::fs::remove_file(&list).unwrap();
+    }
+    std::fs::remove_file(project.join("secret")).unwrap();
+    std::fs::remove_file(&app).unwrap();
+    std::fs::create_dir(&app).unwrap();
+    let (code, _, err) = build(&["--pack", "app.v2", "--", "x"]);
+    assert!(code == Some(1) && err.contains("cannot write app") && !list.exists(), "{err}");
+    std::fs::remove_dir(&app).unwrap();
+
+    write("project/app.packlist", "data\n");
+    let (code, out, err) = build(&["--pack=x", "app.v2", "--", "x"]);
+    assert!(code == Some(0) && out.contains("\n  project  ~/far: deep/ (1 file), 1 KB\n") && file_holds(&app, "mark-far"), "{out}{err}");
+    write("project/app.packlist", ".\n");
+    let (code, out, err) = build(&["--pack=x", "app.v2", "--", "x"]);
+    assert!(code == Some(0) && out.contains("\n  project  app.v2, v2.toml, 1 KB\n"), "{out}{err}");
+
+    // Python through a program of its own, as pyenv has it: known again when no block reaches it, and
+    // not when another one takes its place.
+    let python = Command::new("python3").args(["-c", "import sys; print(sys.executable)"]).output().unwrap();
+    let python = String::from_utf8_lossy(&python.stdout).trim().to_string();
+    let shim = format!("#!/bin/sh\nexec '{python}' \"$@\"\n");
+    write("project/tools/shim", &shim);
+    write("project/tools/other", &shim);
+    write("project/v2.toml", "[lang.x]\nrun = \"sh {file}\"\n[lang.py]\nprogram = \"tools/now\"\n");
+    symlink("shim", project.join("tools/now")).unwrap();
+    std::fs::remove_file(&list).unwrap();
+    let (code, out, err) = build(&["--pack=py", "app.v2", "--", "py"]);
+    assert!(code == Some(0) && read().contains(&format!("\n[py] {python} <- ./tools/now\n")), "{out}{err}\n{}", read());
+    let before = read();
+    let (code, out, err) = build(&["--pack=py", "app.v2"]);
+    assert!(code == Some(0) && out.contains("\n  py ") && read() == before, "{out}{err}");
+    let refused = |program: &str| {
+        let (code, out, err) = build(&["--pack=py", "app.v2"]);
+        let said = format!("\nv2: nothing is built: the trial run never started py, and app.packlist has no files of the program it runs on now ({program}): give it arguments that reach a py block\n");
+        assert!(code == Some(1) && out.is_empty() && err.ends_with(&said), "{out}{err}");
+    };
+    write("project/v2.toml", "[lang.x]\nrun = \"sh {file}\"\n[lang.py]\nprogram = \"tools/other\"\n");
+    refused("~/project/tools/other");
+    // The same name, a link to another program now.
+    write("project/v2.toml", "[lang.x]\nrun = \"sh {file}\"\n[lang.py]\nprogram = \"tools/python\"\n");
+    symlink(&python, project.join("tools/python")).unwrap();
+    std::fs::remove_file(&list).unwrap();
+    let (code, out, err) = build(&["--pack=py", "app.v2", "--", "py"]);
+    assert!(code == Some(0) && read().contains("\n[py] ./tools/python\n"), "{out}{err}\n{}", read());
+    assert!(!out.contains("project  /") && !out.contains("python3"), "Python is py's: {out}");
+    std::fs::remove_file(project.join("tools/python")).unwrap();
+    symlink("other", project.join("tools/python")).unwrap();
+    refused("~/project/tools/other");
+
+    // A venv of a Python that is left to the machine stays out, its links too.
+    let made = Command::new("python3").args(["-m", "venv", "--without-pip"]).arg(project.join(".venv")).status().unwrap();
+    assert!(made.success());
+    write("project/v2.toml", "[lang.x]\nrun = \"sh {file}\"\n[python]\nvenv = \".venv\"\n");
+    std::fs::remove_file(&list).unwrap();
+    let (code, out, err) = build(&["--pack=x", "app.v2", "--", "x", "py"]);
+    assert!(code == Some(0) && !out.contains(".venv") && !read().contains("python"), "{out}{err}\n{}", read());
 }
 
 #[test]

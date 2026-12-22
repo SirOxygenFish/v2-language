@@ -37,7 +37,9 @@ npm packages, handles, callbacks, errors across languages, the run languages (`@
   `lang` statement for a tag that one of them gives `build:`.
 - `v2 build --pack file.v2 -- args…` puts the languages in the program too (Python, Node, Lua, run
   languages): it runs the program once with the args and packs the files the languages used, so
-  the args must reach every block. `--pack=py,js` packs only those. Exit 0 or Ctrl+C packs, any
+  the args must reach every block, or build again with others: each run adds to `file.packlist`
+  beside the script (one path a line; lines can be added by hand), and all it names is packed.
+  `--pack=py,js` packs only those. Exit 0 or Ctrl+C packs, any
   other end builds nothing. Not packed, and listed: files and folders given as arguments, files
   the run wrote, programs that blocks or `exec()` start (start Python as `sys.executable`, not
   `python3`), system libraries of `extern`. Environment variables (`PYTHONPATH`) aren't carried.

@@ -38,6 +38,11 @@ pub struct LangRun {
 }
 
 impl LangRun {
+    /// The program V2 started for it, which may have run another one.
+    pub fn started(&self) -> Option<&OsString> {
+        self.first.first()
+    }
+
     /// The program the language runs on, with the arguments that come before V2's own; `Err` is
     /// the command it ended up as, when V2's arguments aren't its last ones.
     pub fn program(&self) -> Result<Vec<OsString>, String> {

@@ -200,10 +200,14 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
         p => p.and_then(Result::ok),
     };
     match compile(&c, &out, cfg.clone(), sources.as_deref(), packing.as_ref()) {
-        Ok(report) => {
+        Ok((report, not_listed)) => {
             let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             stdoutln!("built {name} ({nfiles} file{})", if nfiles == 1 { "" } else { "s" });
             stdout!("{report}");
+            if let Some(msg) = not_listed {
+                stderrln!("v2: {msg}: the next build won't know what this trial run used");
+                return 1;
+            }
             0
         }
         Err(Failure::NotPacked(msg)) => {
@@ -250,12 +254,14 @@ struct Packing<'a> {
     needs: IndexSet<String>,
     /// Those `--pack=…` names, else none: all of them.
     chosen: IndexSet<String>,
-    /// The version `v2 build` found of each.
-    versions: Vec<(String, Option<crate::engines::spec::Version>)>,
+    /// The program V2 would start for each now, and its version, if it finds one.
+    engines: Vec<(String, super::packed::Now)>,
     /// The script's folder.
     script: PathBuf,
     /// The program's name in its trial run.
     name: OsString,
+    /// What the trial runs before this one packed.
+    list: super::packlist::List,
     cfg: &'a crate::config::Config,
 }
 
@@ -272,9 +278,10 @@ impl<'a> Packing<'a> {
             };
         }
         let ids: IndexSet<String> = needs.iter().map(|(_, id)| id.clone()).collect();
-        let version = |id: &String| reg.and_then(|r| r.canonical(id).and_then(|s| r.resolve(s).ok())).and_then(|e| e.version);
-        let versions = ids.iter().map(|id| (id.clone(), version(id))).collect();
-        Ok(Packing { ask, needs: ids, chosen, versions, script: script.to_path_buf(), name: out.into(), cfg })
+        let now = |id: &String| reg.and_then(|r| r.canonical(id).and_then(|s| r.resolve(s).ok())).map(|e| (e.argv.first().map(PathBuf::from), e.version)).unwrap_or_default();
+        let engines = ids.iter().map(|id| (id.clone(), now(id))).collect();
+        let list = super::packlist::List::read(out, &std::fs::canonicalize(&cfg.root).unwrap_or_else(|_| cfg.root.clone()))?;
+        Ok(Packing { ask, needs: ids, chosen, engines, script: script.to_path_buf(), name: out.into(), list, cfg })
     }
 
     /// The trial run of `exe`, and what goes into the program from it.
@@ -282,8 +289,8 @@ impl<'a> Packing<'a> {
         stderrln!("v2: trial run: what the script's languages use now goes into the program");
         let args: Vec<OsString> = std::iter::once(self.name.clone()).chain(self.ask.args.iter().map(OsString::from)).collect();
         let trial = super::trial::of(exe, &args)?;
-        let version = |id: &str| self.versions.iter().find(|(l, _)| l == id).and_then(|(_, v)| *v);
-        super::packed::choose(&trial, &self.needs, &self.chosen, self.ask, &self.script, self.cfg, version)
+        let now = |id: &str| self.engines.iter().find(|(l, _)| l == id).map(|(_, now)| now.clone()).unwrap_or_default();
+        super::packed::choose(&trial, &self.list, &self.needs, &self.chosen, self.ask, &self.script, self.cfg, now)
     }
 }
 
@@ -303,7 +310,7 @@ enum Failure {
 /// shared object and `carry`'s entries, then the trailer. `packing`: the program is run once from
 /// the build's temp folder, and what that run used goes into `out` too; returned is what to say
 /// about it.
-fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config>, carry: Option<&[(String, Vec<u8>)]>, packing: Option<&Packing>) -> Result<String, Failure> {
+fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config>, carry: Option<&[(String, Vec<u8>)]>, packing: Option<&Packing>) -> Result<(String, Option<String>), Failure> {
     let reg = crate::engines::registry::Registry::real(cfg, crate::engines::resolve::CacheMode::ReadWrite);
     let cc: Vec<OsString> = match reg.resolve_tag("c") {
         Ok(e) => e.argv.clone(),
@@ -385,7 +392,7 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
         argv.extend(["-o", "prog", "-lm", "-lpthread"].map(OsString::from));
         r = run_cc(&argv, &tmp);
     }
-    let mut report = String::new();
+    let (mut report, mut not_listed) = (String::new(), None);
     if r.is_ok() {
         let prog = tmp.join("prog");
         let mut chosen = None;
@@ -409,6 +416,10 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
             let _ = std::fs::remove_dir_all(&tmp);
             return Err(Failure::Io(format!("cannot write {}: {e}", out.display())));
         }
+        // After the program: a build that made none adds nothing.
+        if let (Some(c), Some(packing)) = (&chosen, packing) {
+            not_listed = packing.list.add(&c.added).err();
+        }
         report = chosen.map(|c| c.report).unwrap_or_default();
     }
     if !cfg!(debug_assertions) || std::env::var_os("V2_TEST_BUILD_KEEP").is_none() {
@@ -416,7 +427,7 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
     } else {
         stderrln!("v2: kept {}", tmp.display());
     }
-    r.map(|()| report)
+    r.map(|()| (report, not_listed))
 }
 
 /// `prog` copied next to `out` under a new name, then renamed over it, so `out` is never half
