@@ -55,9 +55,14 @@ typedef struct Obj {
 #define V2_IMMORTAL (INT64_C(1) << 60)
 
 typedef struct V {
-    uint8_t t;
-    uint8_t konst; /* in a slot: declared with const */
-    uint8_t pad[6];
+    union {
+        struct {
+            uint8_t t;
+            uint8_t konst; /* in a slot: declared with const */
+            uint8_t pad[6];
+        };
+        uint64_t w; /* the tag, konst 0, written as one word: a value copied right after a one-byte write stalls */
+    };
     union {
         int64_t i;
         double f;
@@ -314,7 +319,7 @@ static inline V v2_obj(int t, void *o) {
 }
 /* Generated code writes a value's fields, never a struct returned by value: GCC at -O2 gives
  * each such site a stack slot of its own, and a call of 2,500 arguments took 40 KB a call. */
-#define V2_SET(d, tag, field, val) ((d).t = (uint8_t)(tag), (d).field = (val))
+#define V2_SET(d, tag, field, val) ((d).w = (uint8_t)(tag), (d).field = (val))
 #define V2_LIT(d, tag, obj) ((obj)->h.rc++, (d).t = (uint8_t)(tag), (d).o = &(obj)->h)
 static inline double v2_dbits(uint64_t b) {
     double f;
@@ -500,8 +505,7 @@ static inline void v2_decl(Frame *f, uint32_t i, V *v, int konst) {
 static inline int v2_rget(const V *s, V *out) {
     uint8_t t = s->t;
     if (t == T_EMPTY) return 1;
-    out->t = t;
-    out->konst = 0;
+    out->w = t;
     out->i = s->i;
     if (V2_ISOBJ(t)) s->o->rc++;
     return 0;
@@ -610,8 +614,49 @@ int v2_call_method_lists(V *o, V *f, const Method *m, V *args, V *named, Str *co
 
 int v2_member(V *o, Str *name, int site, V *out);
 int v2_set_member(V *o, Str *name, V *v, int site);
-int v2_index(V *o, V *k, int site, int nh, int flags, V *out); /* flags: 1 the list hint, 2 o is args() */
-int v2_set_index(V *o, V *k, V *v, int site);
+int v2_index_slow(V *o, V *k, int site, int nh, int flags, V *out); /* flags: 1 the list hint, 2 o is args() */
+/* `xs[i]` in range and `d[k]` present, the commonest reads; the rest, and every error, is
+ * v2_index_slow's. o and k are consumed; out may be o's slot. (Field by field, as v2_rget; forced
+ * inline, as GCC at -O2 leaves it a call.) */
+static inline __attribute__((always_inline)) int v2_index(V *o, V *k, int site, int nh, int flags, V *out) {
+    V *at = NULL;
+    if (o->t == T_LIST && k->t == T_INT) {
+        List *l = (List *)o->o;
+        int64_t i = k->i < 0 ? k->i + (int64_t)l->len : k->i;
+        if ((uint64_t)i < l->len) at = &l->items[i];
+    } else if (o->t == T_DICT && k->t == T_STR) {
+        at = v2_dict_get((Dict *)o->o, ((Str *)k->o)->p, ((Str *)k->o)->len);
+    }
+    if (!at) return v2_index_slow(o, k, site, nh, flags, out);
+    uint8_t t = at->t;
+    int64_t p = at->i;
+    if (V2_ISOBJ(t)) at->o->rc++;
+    v2_rel(k);
+    v2_rel(o);
+    out->w = t;
+    out->i = p;
+    return 0;
+}
+int v2_set_index_slow(V *o, V *k, V *v, int site);
+/* `xs[i] = v` in range; the rest, and every error, is v2_set_index_slow's. All three are consumed. */
+static inline __attribute__((always_inline)) int v2_set_index(V *o, V *k, V *v, int site) {
+    if (o->t == T_LIST && k->t == T_INT) {
+        List *l = (List *)o->o;
+        int64_t i = k->i < 0 ? k->i + (int64_t)l->len : k->i;
+        if ((uint64_t)i < l->len) {
+            V *at = &l->items[i];
+            uint8_t ot = at->t;
+            Obj *oo = at->o;
+            at->w = v->t;
+            at->i = v->i;
+            v->t = k->t = T_NULL;
+            if (V2_ISOBJ(ot)) v2_decref_obj(oo);
+            v2_rel(o);
+            return 0;
+        }
+    }
+    return v2_set_index_slow(o, k, v, site);
+}
 int v2_slice(V *o, V *lo, V *hi, int site, V *out); /* lo, hi may be T_EMPTY for missing */
 int v2_member_old(V *o, Str *name, int site, V *out);                 /* borrows o */
 int v2_index_old(V *o, V *k, int site, V *out);                       /* borrows o, k */

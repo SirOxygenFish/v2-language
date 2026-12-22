@@ -1,0 +1,67 @@
+// xs[i], xs[i] = v and d[k] at each limit (DOCS 3.5, 3.6), and methods given their arguments every
+// way (3.8): built programs do the common ones in place, and the rest, with its errors, in a call.
+func kind(f) {
+    try { return f() } catch e { return e.type }
+}
+func lists() {
+    let xs = [10, 20, 30]
+    print(xs[0], xs[2], xs[-1], xs[-3])
+    for i in [3, -4] {
+        try { print(xs[i]) } catch e { print(e.type, e.message) }
+        try { xs[i] = 1 } catch e { print(e.type, e.message) }
+    }
+    xs[-1] = 31
+    xs[0] = "a"
+    print(xs)
+    print(kind(() => xs["a"]), kind(() => xs[1.0]), kind(() => null[0]))
+    let ys = [[1, 2], [3]]
+    let a = ys[0]
+    ys[0] = 5
+    print(a, ys)
+    ys[1] = ys[1][0]
+    print(ys)
+    let me = [1]
+    me[0] = me
+    print(len(me[0][0]))
+    me[0] = 0
+}
+func consts() {
+    const k = 5
+    let zs = [0]
+    zs[0] = k
+    let w = zs[0]
+    w += 1
+    zs[0] = 6
+    zs.push(k)
+    let p = zs.pop()
+    p += 1
+    print(w, zs, p, k)
+}
+func dicts() {
+    let d = {a: 1}
+    d["b"] = d["a"]
+    d["a"] = [2]
+    print(d["b"], d["a"][0], d)
+    print(kind(() => d["c"]), kind(() => d[0]))
+    d["a"] = d
+    print(d["a"]["a"]["b"])
+    d["a"] = 0
+}
+func pair() {
+    return [[4, 5], {x: "y"}]
+}
+func methods() {
+    let xs = [3, 1, 2]
+    print(xs.get(9), xs.get(9, "none"), xs.get(0, default: 7), xs.get(i: 1))
+    xs.sort(reverse: true)
+    print(xs, xs.pop(0), xs.pop(), xs)
+    print("a-b-a".replace("a", "c"), " a  b ".split(), "a b".split(" "), "a-b".split(sep: "-"))
+    for f in [() => xs.pop(0, 1), () => "a".replace("a"), () => xs.get(j: 1), () => xs.get(0, i: 0)] {
+        try { print(f()) } catch e { print(e.type, "list.pop()" in e.message || "str.replace()" in e.message || "list.get()" in e.message) }
+    }
+}
+lists()
+consts()
+dicts()
+print([7, 8, 9][1], {a: "x"}["a"], pair()[0][1], pair()[1]["x"])
+methods()

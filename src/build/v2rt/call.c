@@ -155,7 +155,25 @@ out:
 /* Builtins and methods have at most this many parameters (the interpreter's tables: 4 today). */
 #define MAX_PARAMS 16
 
+/* The common call: arguments by position only, none missing or too many, no `...rest`. False:
+ * nothing done, and bind_spec does it, with its errors. */
+static int bind_plain(const Param *ps, int np, V *pos, int n, int nn, V *a) {
+    if (nn || n > np || np > MAX_PARAMS) return 0;
+    for (int i = 0; i < np; i++)
+        if (ps[i].rest || (i >= n && !ps[i].has_def)) return 0;
+    for (int i = 0; i < n; i++) {
+        a[i] = pos[i];
+        pos[i].t = T_NULL;
+    }
+    for (int i = n; i < np; i++) {
+        a[i] = ps[i].def;
+        v2_inc(a[i]);
+    }
+    return 1;
+}
+
 static int bind_spec(const char *fname, const Param *ps, int np, V *pos, int n, V *named, Str *const *names, int nn, V *a) {
+    if (bind_plain(ps, np, pos, n, nn, a)) return 0;
     BParam bp[MAX_PARAMS];
     if (np > MAX_PARAMS) abort();
     for (int i = 0; i < np; i++) bp[i] = (BParam){ps[i].name->p, ps[i].has_def, ps[i].rest};
@@ -492,13 +510,16 @@ int v2_call_method(V *o, V *f, const Method *m, int n, int nn, Str *const *names
         return 0;
     }
     V a[MAX_PARAMS];
-    char fname[96];
-    snprintf(fname, sizeof fname, "%s.%s", v2_type_name(*o), m->name->p);
-    int utf8 = m->np == 0 && names_utf8(pos, n, named, names, nn);
-    if (bind_spec(fname, m->p, m->np, pos, n, named, names, nn, a)) {
-        utf8_only(fname, utf8);
-        v2_rel(o);
-        return v2_raise(site);
+    /* The method's full name costs a snprintf, and only bind_spec's errors use it. */
+    if (!bind_plain(m->p, m->np, pos, n, nn, a)) {
+        char fname[96];
+        snprintf(fname, sizeof fname, "%s.%s", v2_type_name(*o), m->name->p);
+        int utf8 = m->np == 0 && names_utf8(pos, n, named, names, nn);
+        if (bind_spec(fname, m->p, m->np, pos, n, named, names, nn, a)) {
+            utf8_only(fname, utf8);
+            v2_rel(o);
+            return v2_raise(site);
+        }
     }
     V res = V2_NULLV;
     int r = m->f(o, a, site, &res);

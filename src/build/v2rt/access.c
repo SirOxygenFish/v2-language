@@ -275,7 +275,7 @@ static int do_index(V o, V k, V *out) {
     return v2_fail("TypeError", "cannot index %s", v2_type_name(o));
 }
 
-int v2_index(V *o, V *k, int site, int nh, int flags, V *out) {
+int v2_index_slow(V *o, V *k, int site, int nh, int flags, V *out) {
     V r;
     if (V2_HANDLE(*o)) {
         int e = v2_foreign_index(*o, *k, site, &r);
@@ -335,7 +335,7 @@ static int set_index(V o, V k, V *v) {
     return v2_fail("TypeError", "cannot index %s", v2_type_name(o));
 }
 
-int v2_set_index(V *o, V *k, V *v, int site) {
+int v2_set_index_slow(V *o, V *k, V *v, int site) {
     int r = V2_HANDLE(*o) ? v2_foreign_set_index(*o, *k, *v, site) : set_index(*o, *k, v);
     v2_rel(v);
     v2_rel(k);
