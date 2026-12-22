@@ -10446,6 +10446,48 @@ fn trial_runs_add_up_in_the_packlist() {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn builds_at_once_all_add_to_the_packlist() {
+    // INTERNALS 23.7: builds of one program at the same time each add what their trial run used,
+    // and a line that several of them have to add is there once.
+    if !needs("lua", "builds_at_once_all_add_to_the_packlist") {
+        return;
+    }
+    let home = TempHome::new();
+    let project = home.0.join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("v2.toml"), "").unwrap();
+    std::fs::write(project.join("app.v2"), "print(@lua(n: args()[0]) { return io.open(n .. \".txt\"):read() })\n").unwrap();
+    let names = ["a", "b", "c", "d", "e", "f"];
+    for name in names {
+        std::fs::write(project.join(format!("{name}.txt")), format!("text {name}\n")).unwrap();
+    }
+    let build = |name: &str| {
+        let mut cmd = v2_command(&home.0);
+        cmd.args(["build", "--pack", "app.v2", "--", name]).current_dir(&project).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.spawn().unwrap()
+    };
+    let mut added = 0;
+    for child in names.map(build) {
+        let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(120)).unwrap();
+        let (text, err) = (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap());
+        assert_eq!((out.status.code(), err.as_str()), (Some(0), "v2: trial run: what the script's languages use now goes into the program\n"), "{text}");
+        let said = text.lines().last().unwrap().strip_prefix("app.packlist: ").expect("its last line says how many it added");
+        added += said.split(' ').next().unwrap().parse::<usize>().unwrap();
+    }
+    let list = std::fs::read_to_string(project.join("app.packlist")).unwrap();
+    let lines: Vec<&str> = list.lines().filter(|l| !l.is_empty() && !l.starts_with(['#', '['])).collect();
+    assert_eq!((lines.len(), lines.iter().collect::<std::collections::HashSet<_>>().len()), (added, added), "{list}");
+    assert!(list.starts_with("# What v2 build --pack puts in the program.") && list.matches("# What v2").count() == 1, "{list}");
+    for name in names {
+        assert!(lines.contains(&&*format!("{name}.txt")), "{name}: {list}");
+    }
+    // The next build has them all, and adds nothing.
+    let out = wait_with_timeout(build("a"), Vec::new(), Duration::from_secs(120)).unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\n  project  a.txt, b.txt, c.txt, d.txt, e.txt, f.txt, 1 KB\n") && std::fs::read_to_string(project.join("app.packlist")).unwrap() == list, "{out:?}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn a_packlist_takes_lines_written_by_hand() {
     // DOCS 15.1, INTERNALS 23.7: what the list names goes in, whatever the run does with it, a folder
     // with all in it; what isn't there is said, and stops the build where it is a language's that

@@ -427,9 +427,13 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
         }
         // After the program: a build that made none adds nothing.
         if let (Some(c), Some(packing)) = (&chosen, packing) {
-            not_listed = packing.list.add(&c.added).err();
+            report.push_str(&c.report);
+            match packing.list.add(&c.new) {
+                Ok(0) => {}
+                Ok(n) => report.push_str(&format!("{}: {n} line{} added\n", packing.list.name(), if n == 1 { "" } else { "s" })),
+                Err(e) => not_listed = Some(e),
+            }
         }
-        report = chosen.map(|c| c.report).unwrap_or_default();
     }
     if !cfg!(debug_assertions) || std::env::var_os("V2_TEST_BUILD_KEEP").is_none() {
         let _ = std::fs::remove_dir_all(&tmp);

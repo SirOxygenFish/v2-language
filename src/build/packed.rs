@@ -17,7 +17,7 @@ use indexmap::{IndexMap, IndexSet};
 
 use super::carried::{pack, sum_on, unpack, SUM_START};
 use super::lz4;
-use super::packlist::{clean, quoted, List, BY, PROJECT};
+use super::packlist::{clean, quoted, List, New, BY, PROJECT};
 use super::trial::{is_library, Trial, BLOCK, EXEC};
 use crate::config::{Config, ConfigSource};
 use crate::engines::process::spawn_helper;
@@ -61,7 +61,7 @@ pub struct Chosen {
     /// The lines `v2 build` prints.
     pub report: String,
     /// What the list beside the script gets.
-    pub added: String,
+    pub new: Vec<New>,
 }
 
 /// The program V2 would start for a language now, and its version, as far as it finds them.
@@ -528,13 +528,8 @@ pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &Ind
         let rows: String = rows.iter().map(|(a, b)| format!("  {a:width$}  {b}\n")).collect();
         if rows.is_empty() { rows } else { format!("{title}\n{rows}") }
     };
-    let new: Vec<_> = new.into_iter().map(|(id, command, p)| (id, command, p.is_dir(), p)).collect();
-    let (added, n) = list.added(&new);
+    out.new = new.into_iter().map(|(id, command, p)| (id, command, p.is_dir(), p)).collect();
     out.report = table("packed:", &lines) + &table("not packed:", &left_lines);
-    if n > 0 {
-        out.report.push_str(&format!("{}: {n} line{} added\n", list.name(), if n == 1 { "" } else { "s" }));
-    }
-    out.added = added;
     Ok(out)
 }
 

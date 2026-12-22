@@ -2,7 +2,8 @@
 //! `v2 build --pack` put in the program, one path a line, so that each run adds to the ones
 //! before it and a line can be added or taken out by hand. V2 only ever adds to its end.
 
-use std::io::{ErrorKind, Write};
+use std::collections::HashSet;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use crate::config::{split_command, trusted};
@@ -29,12 +30,15 @@ struct Section {
     lines: Vec<Line>,
 }
 
+/// What a trial run used: the language's id or `PROJECT`, its header's command, whether the path is
+/// only itself, and the path.
+pub type New = (String, String, bool, PathBuf);
+
 pub struct List {
     file: PathBuf,
     /// Its folder, which its lines start from, and the project's.
     base: PathBuf,
     project: PathBuf,
-    there: bool,
     sections: Vec<Section>,
 }
 
@@ -73,7 +77,7 @@ impl List {
         file.push(".packlist");
         let folder = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let base = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.into());
-        let list = List { file: file.into(), base, project: project.into(), there: false, sections: Vec::new() };
+        let list = List { file: file.into(), base, project: project.into(), sections: Vec::new() };
         let text = match std::fs::read_to_string(&list.file) {
             Ok(text) => text,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(list),
@@ -87,7 +91,7 @@ impl List {
     }
 
     fn parse(self, text: &str) -> Result<List, String> {
-        let mut list = List { there: true, sections: vec![Section::default()], ..self };
+        let mut list = List { sections: vec![Section::default()], ..self };
         for (n, line) in text.lines().enumerate() {
             let line = line.trim();
             if let Some(header) = line.strip_prefix('[') {
@@ -178,9 +182,16 @@ impl List {
         text
     }
 
-    /// `new` (section, header's command, whether only itself, path) as the text to add to its end, and
-    /// how many lines that is.
-    pub fn added(&self, new: &[(String, String, bool, PathBuf)]) -> (String, usize) {
+    /// `new` as the text to add to its end, which has `text` now, and how many lines that is.
+    fn added(&self, new: &[New], text: &str) -> (String, usize) {
+        let (mut there, mut header) = (HashSet::new(), "");
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                header = line;
+            } else {
+                there.insert((header, line));
+            }
+        }
         let (mut text, mut n, mut under) = (String::new(), 0, None);
         for (id, command, alone, path) in new {
             let line = self.text(path, *alone);
@@ -188,8 +199,11 @@ impl List {
             if line.contains('\n') || command.contains('\n') || self.line(line.trim()) != Some(Line { path: path.clone(), alone: *alone }) {
                 continue;
             }
+            let header = if id == PROJECT { "[project]".to_string() } else { format!("[{id}] {command}") };
+            if there.contains(&(&*header, line.trim())) {
+                continue;
+            }
             if under != Some((id, command)) {
-                let header = if id == PROJECT { "[project]".to_string() } else { format!("[{id}] {command}") };
                 text.push_str(&format!("\n{header}\n"));
                 under = Some((id, command));
             }
@@ -200,17 +214,30 @@ impl List {
         (text, n)
     }
 
-    /// `text` (`added`'s) put at its end; the file is made if it isn't there.
-    pub fn add(&self, text: &str) -> Result<(), String> {
-        if text.is_empty() {
-            return Ok(());
+    /// `new` put at its end, and how many lines that was; the file is made if it isn't there. Other
+    /// builds of the program may do the same now: each adds what the others haven't.
+    pub fn add(&self, new: &[New]) -> Result<usize, String> {
+        if self.added(new, "").1 == 0 {
+            return Ok(0);
         }
         let mut open = std::fs::OpenOptions::new();
-        // A new file of V2's own, never one or a link that someone put there meanwhile.
-        let opened = if self.there { open.append(true).open(&self.file) } else { open.write(true).create_new(true).open(&self.file) };
+        open.read(true).append(true);
+        // A new file of V2's own, never another user's or a link of theirs that was put there meanwhile.
+        let opened = match open.clone().create_new(true).open(&self.file) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && trusted(&self.file) => open.open(&self.file),
+            opened => opened,
+        };
         let head = "# What v2 build --pack puts in the program. Each trial run adds the files it used. A line can be\n# added (a path from this folder, or an absolute one; a folder's name puts in all it holds) or taken out.\n";
-        let whole = if self.there { text.to_string() } else { format!("{head}{text}") };
-        opened.and_then(|mut f| f.write_all(whole.as_bytes())).map_err(|e| format!("cannot write {}: {}", self.file.display(), crate::syntax::span::os_message(&e)))
+        let add = |mut f: std::fs::File| {
+            // Until `f` is closed. A file system without locks: two builds may add the same line.
+            let _ = f.lock();
+            let mut there = String::new();
+            f.read_to_string(&mut there)?;
+            let (text, n) = self.added(new, &there);
+            f.write_all(if there.is_empty() { format!("{head}{text}") } else { text }.as_bytes())?;
+            Ok(n)
+        };
+        opened.and_then(add).map_err(|e| format!("cannot write {}: {}", self.file.display(), crate::syntax::span::os_message(&e)))
     }
 }
 
@@ -220,7 +247,7 @@ mod tests {
     use indexmap::IndexSet;
 
     fn list(text: &str) -> Result<List, String> {
-        List { file: "app.packlist".into(), base: "/p/sub".into(), project: "/p".into(), there: false, sections: Vec::new() }.parse(text)
+        List { file: "app.packlist".into(), base: "/p/sub".into(), project: "/p".into(), sections: Vec::new() }.parse(text)
     }
 
     #[test]
@@ -254,7 +281,7 @@ mod tests {
             assert_eq!(again.commands("x")[0].0, command, "{}", list.words(command));
         }
         let new = |id: &str, command: &str, path: &str, alone: bool| (id.to_string(), command.to_string(), alone, PathBuf::from(path));
-        let (text, n) = list.added(&[
+        let new = [
             new("py", "/usr/bin/python3", "/usr/bin/python3", false),
             new("py", "/usr/bin/python3", "/p/sub/[id].js", false),
             new("py", "/usr/bin/python3", "/p/up.txt", false),
@@ -263,8 +290,13 @@ mod tests {
             new(PROJECT, "", "/p/sub/two\nlines", false),
             new(PROJECT, "", "/p/sub/end ", false),
             new(PROJECT, "", "/p/sub/ start", false),
-        ]);
+        ];
+        let (text, n) = list.added(&new, "");
         assert_eq!((&*text, n), ("\n[py] /usr/bin/python3\n/usr/bin/python3\n./[id].js\n../up.txt\n\n[project]\n./#1\nempty/.\n./ start\n", 6));
+        // What another build added meanwhile isn't added again, but for another program's lines.
+        assert_eq!(list.added(&new, &text), (String::new(), 0));
+        let theirs = "# mine\n[py] /usr/bin/python3\n./[id].js\n[py] /usr/bin/pypy3\n../up.txt\n [project] \n#1\n empty/. \n";
+        assert_eq!(list.added(&new, theirs), ("\n[py] /usr/bin/python3\n/usr/bin/python3\n../up.txt\n\n[project]\n./#1\n./ start\n".into(), 4));
     }
 
     #[test]
