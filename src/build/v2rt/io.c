@@ -229,7 +229,7 @@ int v2b_input(V *a, int site, V *out) {
         free(line.p);
         if (++nulls_in_a_row >= 1000)
             return v2_fail_hint("IOError", "check for null and stop, as in let line = input(); if line == null { break }", "the input has ended, and input() has given null 1000 times in a row");
-        *out = V2_NULLV;
+        v2_put(out, V2_NULLV);
         return 0;
     }
     nulls_in_a_row = 0;
@@ -260,7 +260,7 @@ int v2b_input(V *a, int site, V *out) {
         free(line.p);
         return r;
     }
-    *out = v2_str(v2_str_new((const char *)b, len));
+    v2_put(out, v2_str(v2_str_new((const char *)b, len)));
     free(line.p);
     return 0;
 }

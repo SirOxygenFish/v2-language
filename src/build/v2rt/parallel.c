@@ -592,7 +592,7 @@ int v2b_parallel(V *a, int site, V *out) {
     }
     size_t n = items->len;
     if (!n) {
-        *out = v2_obj(T_LIST, items);
+        v2_put(out, v2_obj(T_LIST, items));
         return 0;
     }
     int64_t want = workers ? workers : cores();
@@ -698,7 +698,7 @@ int v2b_parallel(V *a, int site, V *out) {
             Reader r = {(const uint8_t *)said[i].body.p};
             v2_list_push(res, decode(&r));
         }
-        *out = v2_obj(T_LIST, res);
+        v2_put(out, v2_obj(T_LIST, res));
         rc = 0;
     } else {
         Said *s = &said[first];

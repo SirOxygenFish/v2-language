@@ -291,8 +291,7 @@ void v2_list_push(List *l, V v) {
         l->cap = l->cap ? l->cap * 2 : 4;
         l->items = v2_realloc(l->items, l->cap * sizeof(V));
     }
-    v.konst = 0;
-    l->items[l->len++] = v;
+    v2_put(&l->items[l->len++], v);
 }
 
 /* -- dicts (5.1's DictMap: insertion order, holes for removed entries) -------------------------- */
@@ -303,7 +302,8 @@ static uint64_t hash(const char *p, size_t n) {
     return h;
 }
 
-static int key_is(Str *k, const char *p, size_t n) { return k && k->len == n && memcmp(k->p, p, n) == 0; }
+/* (Usually the very text: a key written in the program is one string wherever it is written.) */
+static inline int key_is(Str *k, const char *p, size_t n) { return k && k->len == n && (k->p == p || memcmp(k->p, p, n) == 0); }
 
 static void index_rebuild(Dict *d) {
     free(d->idx);
@@ -359,11 +359,10 @@ V *v2_dict_get(Dict *d, const char *k, size_t n) {
 }
 
 void v2_dict_set(Dict *d, Str *k, V v) {
-    v.konst = 0;
     long j = find(d, k->p, k->len, NULL);
     if (j >= 0) {
         V old = d->e[j].v;
-        d->e[j].v = v;
+        v2_put(&d->e[j].v, v);
         drop_v(old);
         drop_o(&k->h);
         return;
@@ -373,7 +372,7 @@ void v2_dict_set(Dict *d, Str *k, V v) {
         d->e = v2_realloc(d->e, d->cap * sizeof(DEnt));
     }
     d->e[d->used].k = k;
-    d->e[d->used].v = v;
+    v2_put(&d->e[d->used].v, v);
     d->used++;
     d->n++;
     if (d->used > 8 && (!d->idx || (d->used + d->tomb) * 2 > d->icap)) {
@@ -392,7 +391,7 @@ int v2_dict_remove(Dict *d, const char *k, size_t n, V *out) {
     if (j < 0) return 0;
     drop_o(&d->e[j].k->h);
     d->e[j].k = NULL;
-    *out = d->e[j].v;
+    v2_put(out, d->e[j].v);
     d->n--;
     if (d->idx) {
         d->idx[pos] = -1;
@@ -840,8 +839,7 @@ int v2_repr(Buf *b, V v, int depth, int site) {
 
 int v2_str_of(V *v, int site, V *out) {
     if (v->t == T_STR) {
-        *out = *v;
-        out->konst = 0;
+        v2_put(out, *v);
         if (out != v) v->t = T_NULL;
         return 0;
     }
@@ -852,7 +850,7 @@ int v2_str_of(V *v, int site, V *out) {
         return 1;
     }
     v2_rel(v);
-    *out = v2_str(v2_buf_take(&b));
+    v2_put(out, v2_str(v2_buf_take(&b)));
     return 0;
 }
 

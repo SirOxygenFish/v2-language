@@ -83,7 +83,7 @@ int v2_find(Frame *env, const char *name, size_t n, V *out) {
     for (Frame *f = env; f; f = f->parent) {
         for (int i = 0; i < f->l->n; i++) {
             if (f->s[i].t == T_EMPTY || f->l->names[i]->len != n || memcmp(f->l->names[i]->p, name, n)) continue;
-            *out = f->s[i];
+            v2_put(out, f->s[i]);
             return 1;
         }
     }
@@ -95,8 +95,7 @@ int v2_lookup(Frame *env, int name, V *out) {
     for (Frame *f = env; f; f = f->parent) {
         int i = position(f, n);
         if (i >= 0) {
-            *out = f->s[i];
-            out->konst = 0;
+            v2_put(out, f->s[i]);
             v2_inc(*out);
             return 0;
         }

@@ -1,0 +1,23 @@
+50
+ValueError negative: -1
+TypeError not an int: 2.5
+TypeError not an int: a
+stopped at 0 0 0
+0
+stopped at 1 1 3
+3
+stopped at 2 2 6
+6
+stopped at 3 3 9
+9
+stopped at 4 4 12
+12
+stopped at 5 5 15
+15
+300
+1500
+no 3
+7350
+AssertionError odd
+AssertionError assertion failed
+0 1 2 3 0

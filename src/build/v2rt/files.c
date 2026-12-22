@@ -967,7 +967,7 @@ int v2b_read_file(V *a, int site, V *out) {
     if (binary) {
         Bytes *by = v2_bytes_new((const uint8_t *)(b.p ? b.p : ""), b.len);
         free(b.p);
-        *out = v2_obj(T_BYTES, by);
+        v2_put(out, v2_obj(T_BYTES, by));
         return 0;
     }
     const uint8_t *t = (const uint8_t *)(b.p ? b.p : "");
@@ -977,7 +977,7 @@ int v2b_read_file(V *a, int site, V *out) {
     if (ok == b.len - bom) {
         Str *str = v2_str_new((const char *)t + bom, b.len - bom);
         free(b.p);
-        *out = v2_str(str);
+        v2_put(out, v2_str(str));
         return 0;
     }
     const char *kind = v2_not_utf8_kind(t, b.len, 1);
@@ -1034,14 +1034,14 @@ int v2b_write_file(V *a, int site, V *out) {
     if ((n == 11 && !memcmp(p, "/dev/stdout", 11)) || (n == 9 && !memcmp(p, "/dev/fd/1", 9)) ||
         (n == 15 && !memcmp(p, "/proc/self/fd/1", 15))) {
         if (v2_out(data, dn)) return 1;
-        *out = V2_NULLV;
+        v2_put(out, V2_NULLV);
         return 0;
     }
     if ((n == 11 && !memcmp(p, "/dev/stderr", 11)) || (n == 9 && !memcmp(p, "/dev/fd/2", 9)) ||
         (n == 15 && !memcmp(p, "/proc/self/fd/2", 15))) {
         int e = v2_errout(data, dn);
         if (e) return v2_fail("IOError", "cannot write to stderr: %s", v2_strerror(e));
-        *out = V2_NULLV;
+        v2_put(out, V2_NULLV);
         return 0;
     }
     if (slash_after_a_file("write", p, n)) return 1;
@@ -1057,7 +1057,7 @@ int v2b_write_file(V *a, int site, V *out) {
         }
     }
     if (e) return file_error("write", p, n, e, NULL);
-    *out = V2_NULLV;
+    v2_put(out, V2_NULLV);
     return 0;
 }
 
@@ -1067,7 +1067,7 @@ int v2b_exists(V *a, int site, V *out) {
     Str *s;
     if (path_arg(a[0], "exists", &s)) return 1;
     if (!s->len) {
-        *out = v2_bool(0);
+        v2_put(out, v2_bool(0));
         return 0;
     }
     if (shorthand("check", s->p, s->len)) return 1;
@@ -1151,7 +1151,7 @@ int v2b_list_dir(V *a, int site, V *out) {
     List *l = v2_list_new(cnt);
     for (size_t i = 0; i < cnt; i++) v2_list_push(l, v2_str(names[i]));
     free(names);
-    *out = v2_obj(T_LIST, l);
+    v2_put(out, v2_obj(T_LIST, l));
     return 0;
 }
 
@@ -1190,7 +1190,7 @@ int v2b_make_dir(V *a, int site, V *out) {
         if (!e) e = ENOENT;
     }
     if (e) return file_error("create", s->p, s->len, e, NULL);
-    *out = V2_NULLV;
+    v2_put(out, V2_NULLV);
     return 0;
 }
 
@@ -1207,7 +1207,7 @@ int v2b_remove_file(V *a, int site, V *out) {
         free(z);
     }
     if (e) return file_error("remove", s->p, s->len, e, NULL);
-    *out = V2_NULLV;
+    v2_put(out, V2_NULLV);
     return 0;
 }
 

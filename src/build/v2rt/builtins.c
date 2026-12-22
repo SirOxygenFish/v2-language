@@ -413,7 +413,7 @@ int v2_import(int k, int site, V *out) {
     const ModuleDef *m = &v2_prog->modules[k];
     switch (mod_state[k]) {
     case MOD_DONE:
-        *out = mod_ns[k];
+        v2_put(out, mod_ns[k]);
         v2_inc(*out);
         return 0;
     case MOD_FAILED:
@@ -459,7 +459,7 @@ int v2_import(int k, int site, V *out) {
     }
     mod_state[k] = MOD_DONE;
     mod_ns[k] = ns;
-    *out = ns;
+    v2_put(out, ns);
     v2_inc(*out);
     return 0;
 }
@@ -750,7 +750,7 @@ int v2b_print(V *a, int site, V *out) {
     free(b.p);
     if (r) return 1;
     if (e) return v2_fail("IOError", "cannot write to stderr: %s", v2_strerror(e));
-    *out = V2_NULLV;
+    v2_put(out, V2_NULLV);
     return 0;
 }
 
@@ -773,7 +773,7 @@ int v2b_error(V *a, int site, V *out) {
     kind->h.rc++;
     msg->h.rc++;
     v2_inc(a[2]);
-    *out = v2_obj(T_ERROR, v2_error_new(kind, msg, a[2]));
+    v2_put(out, v2_obj(T_ERROR, v2_error_new(kind, msg, a[2])));
     return 0;
 }
 
@@ -781,17 +781,17 @@ int v2b_len(V *a, int site, V *out) {
     V x = a[0];
     if (V2_HANDLE(x)) return v2_foreign_len(x, site, out);
     switch (x.t) {
-    case T_STR: *out = v2_int(v2_str_chars((Str *)x.o)); return 0;
-    case T_BYTES: *out = v2_int((int64_t)((Bytes *)x.o)->len); return 0;
-    case T_LIST: *out = v2_int((int64_t)((List *)x.o)->len); return 0;
-    case T_DICT: *out = v2_int((int64_t)((Dict *)x.o)->n); return 0;
+    case T_STR: v2_put(out, v2_int(v2_str_chars((Str *)x.o))); return 0;
+    case T_BYTES: v2_put(out, v2_int((int64_t)((Bytes *)x.o)->len)); return 0;
+    case T_LIST: v2_put(out, v2_int((int64_t)((List *)x.o)->len)); return 0;
+    case T_DICT: v2_put(out, v2_int((int64_t)((Dict *)x.o)->n)); return 0;
     }
     return v2_fail("TypeError", "len() needs a str, bytes, list or dict, got %s", v2_type_name(x));
 }
 
 int v2b_type(V *a, int site, V *out) {
     (void)site;
-    *out = v2_str(v2_str_cstr(v2_type_name(a[0])));
+    v2_put(out, v2_str(v2_str_cstr(v2_type_name(a[0]))));
     return 0;
 }
 
@@ -803,7 +803,7 @@ int v2b_str(V *a, int site, V *out) {
 
 int v2b_bool(V *a, int site, V *out) {
     (void)site;
-    *out = v2_bool(v2_truthy(a[0]));
+    v2_put(out, v2_bool(v2_truthy(a[0])));
     return 0;
 }
 
@@ -856,8 +856,8 @@ int v2b_int(V *a, int site, V *out) {
     (void)site;
     V x = a[0];
     switch (x.t) {
-    case T_INT: *out = x; return 0;
-    case T_BOOL: *out = v2_int(x.i); return 0;
+    case T_INT: v2_put(out, x); return 0;
+    case T_BOOL: v2_put(out, v2_int(x.i)); return 0;
     case T_FLOAT: {
         double t = trunc(x.f);
         if (!isfinite(x.f) || !(t >= -9223372036854775808.0 && t < 9223372036854775808.0)) {
@@ -867,7 +867,7 @@ int v2b_int(V *a, int site, V *out) {
             free(b.p);
             return 1;
         }
-        *out = v2_int((int64_t)t);
+        v2_put(out, v2_int((int64_t)t));
         return 0;
     }
     case T_STR: {
@@ -890,7 +890,7 @@ int v2b_int(V *a, int site, V *out) {
             if (m > (limit - d) / 10) return quoted_fail("int out of range: '", s, "'");
             m = m * 10 + d;
         }
-        *out = v2_int(neg ? (int64_t)(0 - m) : (int64_t)m);
+        v2_put(out, v2_int(neg ? (int64_t)(0 - m) : (int64_t)m));
         return 0;
     }
     case T_NULL: return null_number("int");
@@ -946,9 +946,9 @@ int v2b_float(V *a, int site, V *out) {
     (void)site;
     V x = a[0];
     switch (x.t) {
-    case T_FLOAT: *out = x; return 0;
-    case T_INT: *out = v2_float((double)x.i); return 0;
-    case T_BOOL: *out = v2_float((double)x.i); return 0;
+    case T_FLOAT: v2_put(out, x); return 0;
+    case T_INT: v2_put(out, v2_float((double)x.i)); return 0;
+    case T_BOOL: v2_put(out, v2_float((double)x.i)); return 0;
     case T_STR: {
         Str *s = (Str *)x.o;
         const char *t;
@@ -960,7 +960,7 @@ int v2b_float(V *a, int site, V *out) {
             v2_number_hint(t, n, 0);
             return 1;
         }
-        *out = v2_float(d);
+        v2_put(out, v2_float(d));
         return 0;
     }
     case T_NULL: return null_number("float");
@@ -1006,7 +1006,7 @@ int v2b_range(V *a, int site, V *out) {
         l->items[l->len++] = v2_int((int64_t)i);
         i += step;
     }
-    *out = v2_obj(T_LIST, l);
+    v2_put(out, v2_obj(T_LIST, l));
     return 0;
 }
 
@@ -1015,7 +1015,7 @@ int v2b_args(V *a, int site, V *out) {
     (void)site;
     List *l = v2_list_new(g_argc > 1 ? (size_t)(g_argc - 1) : 0);
     for (int i = 1; i < g_argc; i++) v2_list_push(l, v2_str(v2_lossy(g_argv[i], strlen(g_argv[i]))));
-    *out = v2_obj(T_LIST, l);
+    v2_put(out, v2_obj(T_LIST, l));
     return 0;
 }
 
@@ -1035,7 +1035,7 @@ int v2b_assert(V *a, int site, V *out) {
     Str *msg;
     if (str_arg(a[1], "assert", "message", &msg)) return 1;
     if (v2_truthy(a[0])) {
-        *out = V2_NULLV;
+        v2_put(out, V2_NULLV);
         return 0;
     }
     msg->h.rc++;
@@ -1057,7 +1057,7 @@ int v2b_env(V *a, int site, V *out) {
     const char *v = getenv(name->p);
     if (v) *out = v2_str(v2_lossy(v, strlen(v)));
     else {
-        *out = a[1];
+        v2_put(out, a[1]);
         v2_inc(*out);
     }
     return 0;
@@ -1068,7 +1068,7 @@ int v2b_time(V *a, int site, V *out) {
     (void)site;
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
-    *out = v2_float((double)ts.tv_sec + (double)ts.tv_nsec / 1e9);
+    v2_put(out, v2_float((double)ts.tv_sec + (double)ts.tv_nsec / 1e9));
     return 0;
 }
 
@@ -1098,7 +1098,7 @@ int v2b_sleep(V *a, int site, V *out) {
     ts.tv_nsec = (long)((whole - (double)ts.tv_sec) * 1e9);
     while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
     }
-    *out = V2_NULLV;
+    v2_put(out, V2_NULLV);
     return 0;
 }
 
@@ -1135,7 +1135,7 @@ static int extreme(V *a, const char *name, int want, V *out) {
     }
     best.konst = 0;
     v2_inc(best);
-    *out = best;
+    v2_put(out, best);
     return 0;
 }
 
@@ -1160,7 +1160,7 @@ int v2b_sum(V *a, int site, V *out) {
         if (v2_binop(OP_ADD, &total, &y, -1, -1, -1, &total)) return 1;
     }
     (void)site;
-    *out = total;
+    v2_put(out, total);
     return 0;
 }
 
@@ -1168,11 +1168,11 @@ int v2b_abs(V *a, int site, V *out) {
     (void)site;
     if (a[0].t == T_INT) {
         if (a[0].i == INT64_MIN) return v2_fail("ValueError", "integer overflow in abs()");
-        *out = v2_int(a[0].i < 0 ? -a[0].i : a[0].i);
+        v2_put(out, v2_int(a[0].i < 0 ? -a[0].i : a[0].i));
         return 0;
     }
     if (a[0].t == T_FLOAT) {
-        *out = v2_float(fabs(a[0].f));
+        v2_put(out, v2_float(fabs(a[0].f)));
         return 0;
     }
     return v2_fail("TypeError", "abs() needs an int or float, got %s", v2_type_name(a[0]));
@@ -1184,7 +1184,7 @@ int v2b_round(V *a, int site, V *out) {
     if (int_arg(a[1], "round", "digits", &digits)) return 1;
     if (digits < 0) return v2_fail("ValueError", "round() argument 'digits' must be >= 0, got %lld", (long long)digits);
     if (a[0].t == T_INT) {
-        *out = a[0];
+        v2_put(out, a[0]);
         return 0;
     }
     if (a[0].t != T_FLOAT) return v2_fail("TypeError", "round() argument 'x' must be an int or float, got %s", v2_type_name(a[0]));
@@ -1197,7 +1197,7 @@ int v2b_round(V *a, int site, V *out) {
             errno = 0;
             long long n = strtoll(buf, &end, 10);
             if (!errno && !*end) {
-                *out = v2_int(n);
+                v2_put(out, v2_int(n));
                 return 0;
             }
         }
@@ -1208,12 +1208,12 @@ int v2b_round(V *a, int site, V *out) {
         return 1;
     }
     if (digits >= 324 || !isfinite(x)) {
-        *out = a[0];
+        v2_put(out, a[0]);
         return 0;
     }
     char buf[1024];
     snprintf(buf, sizeof buf, "%.*f", (int)digits, x);
-    *out = v2_float(strtod(buf, NULL));
+    v2_put(out, v2_float(strtod(buf, NULL)));
     return 0;
 }
 
@@ -1224,13 +1224,13 @@ int v2b_div(V *a, int site, V *out) {
     if (y == 0) return v2_fail("ValueError", "division by zero");
     if (x == INT64_MIN && y == -1) return v2_fail("ValueError", "integer overflow in div()");
     int64_t q = x / y;
-    *out = v2_int(x % y != 0 && ((x < 0) != (y < 0)) ? q - 1 : q);
+    v2_put(out, v2_int(x % y != 0 && ((x < 0) != (y < 0)) ? q - 1 : q));
     return 0;
 }
 
 int v2b_to_data(V *a, int site, V *out) {
     if (V2_HANDLE(a[0])) return v2_foreign_to_data(a[0], site, out);
-    *out = a[0];
+    v2_put(out, a[0]);
     v2_inc(*out);
     return 0;
 }
@@ -1290,6 +1290,6 @@ Str *v2_script_dir_of(int site) {
 
 int v2b_script_dir(V *a, int site, V *out) {
     (void)a;
-    *out = v2_str(v2_script_dir_of(site));
+    v2_put(out, v2_str(v2_script_dir_of(site)));
     return 0;
 }

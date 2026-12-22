@@ -146,7 +146,7 @@ static int member(V o, Str *name, V *out) {
     case T_DICT: {
         V *v = v2_dict_get((Dict *)o.o, n, name->len);
         if (!v) return member_key_error(name, (Dict *)o.o);
-        *out = *v;
+        v2_put(out, *v);
         v2_inc(*out);
         return 0;
     }
@@ -165,7 +165,7 @@ int v2_member(V *o, Str *name, int site, V *out) {
         return v2_raise(site);
     }
     v2_rel(o);
-    *out = r;
+    v2_put(out, r);
     return 0;
 }
 
@@ -232,8 +232,7 @@ static int do_index(V o, V k, V *out) {
         List *l = (List *)o.o;
         if (index_of(k, "list", &i)) return 1;
         if (!normalize(i, l->len, &n)) return index_error("list", i, l->len);
-        *out = l->items[n];
-        out->konst = 0;
+        v2_put(out, l->items[n]);
         v2_inc(*out);
         return 0;
     }
@@ -245,14 +244,14 @@ static int do_index(V o, V k, V *out) {
         size_t a = v2_str_byte(s, (int64_t)n), b = v2_str_byte(s, (int64_t)n + 1);
         Str *c = v2_str_new(s->p + a, b - a);
         c->chars = 1;
-        *out = v2_str(c);
+        v2_put(out, v2_str(c));
         return 0;
     }
     case T_BYTES: {
         Bytes *b = (Bytes *)o.o;
         if (index_of(k, "bytes", &i)) return 1;
         if (!normalize(i, b->len, &n)) return index_error("bytes", i, b->len);
-        *out = v2_int(b->p[n]);
+        v2_put(out, v2_int(b->p[n]));
         return 0;
     }
     case T_DICT: {
@@ -265,8 +264,7 @@ static int do_index(V o, V k, V *out) {
                 v2_set_hint("when a key may be missing, read it with d.get(k, default), as in counts[w] = counts.get(w, 0) + 1, or test it first with k in d");
             return 1;
         }
-        *out = *v;
-        out->konst = 0;
+        v2_put(out, *v);
         v2_inc(*out);
         return 0;
     }
@@ -296,7 +294,7 @@ int v2_index_slow(V *o, V *k, int site, int nh, int flags, V *out) {
     }
     v2_rel(k);
     v2_rel(o);
-    *out = r;
+    v2_put(out, r);
     return 0;
 }
 
@@ -401,7 +399,7 @@ int v2_slice(V *o, V *lo, V *hi, int site, V *out) {
     if (hi->t != T_EMPTY) v2_rel(hi);
     v2_rel(o);
     if (r) return v2_raise(site);
-    *out = res;
+    v2_put(out, res);
     return 0;
 }
 
@@ -409,8 +407,7 @@ int v2_slice(V *o, V *lo, V *hi, int site, V *out) {
 
 int v2_get_old(Frame *env, Frame *at, uint32_t i, int name, V *out) {
     if (at && at->s[i].t != T_EMPTY) {
-        *out = at->s[i];
-        out->konst = 0;
+        v2_put(out, at->s[i]);
         v2_inc(*out);
         return 0;
     }
@@ -420,8 +417,7 @@ int v2_get_old(Frame *env, Frame *at, uint32_t i, int name, V *out) {
         for (int j = 0; j < l->n; j++) {
             if (f->s[j].t != T_EMPTY && l->names[j]->len == v2_prog->names[name].name->len &&
                 !memcmp(l->names[j]->p, v2_prog->names[name].name->p, l->names[j]->len)) {
-                *out = f->s[j];
-                out->konst = 0;
+                v2_put(out, f->s[j]);
                 v2_inc(*out);
                 return 0;
             }
@@ -620,7 +616,7 @@ int v2_iter_next(V *x, Iter *it, int two, V *a, V *b) {
     case IT_LIST: {
         if (it->i >= it->n) return 0;
         List *l = (List *)x->o;
-        *b = l->items[it->i];
+        v2_put(b, l->items[it->i]);
         l->items[it->i] = V2_NULLV; /* the loop's own copy moves into the frame */
         if (two) *a = v2_int((int64_t)it->i);
         it->i++;
@@ -633,10 +629,10 @@ int v2_iter_next(V *x, Iter *it, int two, V *a, V *b) {
         l->items[2 * it->i] = V2_NULLV;
         l->items[2 * it->i + 1] = V2_NULLV;
         if (two) {
-            *a = k;
-            *b = v;
+            v2_put(a, k);
+            v2_put(b, v);
         } else {
-            *b = k;
+            v2_put(b, k);
             v2_dec(v);
         }
         it->i++;
@@ -649,7 +645,7 @@ int v2_iter_next(V *x, Iter *it, int two, V *a, V *b) {
         while (end < s->len && ((unsigned char)s->p[end] & 0xC0) == 0x80) end++;
         Str *c = v2_str_new(s->p + start, end - start);
         c->chars = 1;
-        *b = v2_str(c);
+        v2_put(b, v2_str(c));
         if (two) *a = v2_int((int64_t)it->n);
         it->n++;
         it->i = end;

@@ -72,7 +72,7 @@ static int case_map(V *self, V *out, int upper) {
     Str *s = (Str *)self->o;
     Buf b = {0};
     v2_case(s->p, s->len, upper, &b);
-    *out = v2_str(v2_buf_take(&b));
+    v2_put(out, v2_str(v2_buf_take(&b)));
     return 0;
 }
 
@@ -95,7 +95,7 @@ int v2m_str_trim(V *self, V *a, int site, V *out) {
     size_t x = 0, y = s->len, k;
     while (x < y && (k = space_at(s->p + x, y - x))) x += k;
     while (y > x && (k = space_before(s->p + x, y - x))) y -= k;
-    *out = substr(s->p + x, y - x);
+    v2_put(out, substr(s->p + x, y - x));
     return 0;
 }
 
@@ -112,7 +112,7 @@ int v2m_str_split(V *self, V *a, int site, V *out) {
             while (i < s->len && !space_at(s->p + i, s->len - i)) i++;
             v2_list_push(l, substr(s->p + start, i - start));
         }
-        *out = v2_obj(T_LIST, l);
+        v2_put(out, v2_obj(T_LIST, l));
         return 0;
     }
     Str *sep;
@@ -132,7 +132,7 @@ int v2m_str_split(V *self, V *a, int site, V *out) {
         start = (size_t)(hit - s->p) + sep->len;
     }
     v2_list_push(l, substr(s->p + start, s->len - start));
-    *out = v2_obj(T_LIST, l);
+    v2_put(out, v2_obj(T_LIST, l));
     return 0;
 }
 
@@ -152,7 +152,7 @@ int v2m_str_lines(V *self, V *a, int site, V *out) {
         }
     }
     if (start < s->len) v2_list_push(l, substr(s->p + start, s->len - start));
-    *out = v2_obj(T_LIST, l);
+    v2_put(out, v2_obj(T_LIST, l));
     return 0;
 }
 
@@ -171,7 +171,7 @@ int v2m_str_replace(V *self, V *a, int site, V *out) {
         start = (size_t)(hit - s->p) + old->len;
     }
     v2_buf_add(&b, s->p + start, s->len - start);
-    *out = v2_str(v2_buf_take(&b));
+    v2_put(out, v2_str(v2_buf_take(&b)));
     return 0;
 }
 
@@ -179,7 +179,7 @@ int v2m_str_starts_with(V *self, V *a, int site, V *out) {
     (void)site;
     Str *s = (Str *)self->o, *p;
     if (str_arg(a[0], "str.starts_with", "p", &p)) return 1;
-    *out = v2_bool(p->len <= s->len && memcmp(s->p, p->p, p->len) == 0);
+    v2_put(out, v2_bool(p->len <= s->len && memcmp(s->p, p->p, p->len) == 0));
     return 0;
 }
 
@@ -187,7 +187,7 @@ int v2m_str_ends_with(V *self, V *a, int site, V *out) {
     (void)site;
     Str *s = (Str *)self->o, *p;
     if (str_arg(a[0], "str.ends_with", "p", &p)) return 1;
-    *out = v2_bool(p->len <= s->len && memcmp(s->p + s->len - p->len, p->p, p->len) == 0);
+    v2_put(out, v2_bool(p->len <= s->len && memcmp(s->p + s->len - p->len, p->p, p->len) == 0));
     return 0;
 }
 
@@ -197,12 +197,12 @@ int v2m_str_index_of(V *self, V *a, int site, V *out) {
     if (str_arg(a[0], "str.index_of", "sub", &sub)) return 1;
     const char *hit = sub->len == 0 ? s->p : sub->len <= s->len ? memmem(s->p, s->len, sub->p, sub->len) : NULL;
     if (!hit) {
-        *out = v2_int(-1);
+        v2_put(out, v2_int(-1));
         return 0;
     }
     int64_t c = 0;
     for (const char *q = s->p; q < hit; q++) c += ((unsigned char)*q & 0xC0) != 0x80;
-    *out = v2_int(c);
+    v2_put(out, v2_int(c));
     return 0;
 }
 
@@ -210,7 +210,7 @@ int v2m_str_encode(V *self, V *a, int site, V *out) {
     (void)a;
     (void)site;
     Str *s = (Str *)self->o;
-    *out = v2_obj(T_BYTES, v2_bytes_new((const uint8_t *)s->p, s->len));
+    v2_put(out, v2_obj(T_BYTES, v2_bytes_new((const uint8_t *)s->p, s->len)));
     return 0;
 }
 
@@ -241,7 +241,7 @@ int v2m_bytes_decode(V *self, V *a, int site, V *out) {
     if (ok < b->len)
         return v2_fail_hint("ValueError", "V2's decode() reads UTF-8 only: for another encoding, decode in a block, as in @py(b) { b.decode(\"cp1254\") }",
                             "invalid UTF-8 at byte offset %zu", ok);
-    *out = substr((const char *)b->p, b->len);
+    v2_put(out, substr((const char *)b->p, b->len));
     return 0;
 }
 
@@ -255,7 +255,7 @@ int v2m_bytes_hex(V *self, V *a, int site, V *out) {
         s->p[2 * i] = hexd[b->p[i] >> 4];
         s->p[2 * i + 1] = hexd[b->p[i] & 15];
     }
-    *out = v2_str(s);
+    v2_put(out, v2_str(s));
     return 0;
 }
 
@@ -279,7 +279,7 @@ int v2m_list_push(V *self, V *a, int site, V *out) {
         items->items[i] = V2_NULLV;
     }
     v2_decref_obj(&items->h);
-    *out = V2_NULLV;
+    v2_put(out, V2_NULLV);
     return 0;
 }
 
@@ -291,7 +291,7 @@ int v2m_list_pop(V *self, V *a, int site, V *out) {
     if (!l->len) return v2_fail("IndexError", "pop from empty list");
     size_t k;
     if (!normalize(i, l->len, &k)) return v2_fail("IndexError", "list index %lld out of range (length %zu)", (long long)i, l->len);
-    *out = l->items[k];
+    v2_put(out, l->items[k]);
     memmove(l->items + k, l->items + k + 1, (l->len - k - 1) * sizeof(V));
     l->len--;
     return 0;
@@ -303,8 +303,7 @@ int v2m_list_get(V *self, V *a, int site, V *out) {
     if (int_arg(a[0], "list.get", "i", &i)) return 1;
     List *l = (List *)self->o;
     size_t k;
-    *out = normalize(i, l->len, &k) ? l->items[k] : a[1];
-    out->konst = 0;
+    v2_put(out, normalize(i, l->len, &k) ? l->items[k] : a[1]);
     v2_inc(*out);
     return 0;
 }
@@ -323,7 +322,7 @@ int v2m_list_insert(V *self, V *a, int site, V *out) {
     memmove(l->items + k + 1, l->items + k, (size_t)(len - k) * sizeof(V));
     l->items[k] = a[1];
     l->items[k].konst = 0;
-    *out = V2_NULLV;
+    v2_put(out, V2_NULLV);
     return 0;
 }
 
@@ -336,7 +335,7 @@ int v2m_list_reverse(V *self, V *a, int site, V *out) {
         l->items[i] = l->items[j - 1];
         l->items[j - 1] = t;
     }
-    *out = V2_NULLV;
+    v2_put(out, V2_NULLV);
     return 0;
 }
 
@@ -351,10 +350,10 @@ int v2m_list_map(V *self, V *a, int site, V *out) {
             v2_decref_obj(&r->h);
             return 1;
         }
-        r->items[r->len++] = y;
+        v2_put(&r->items[r->len++], y);
     }
     v2_decref_obj(&items->h);
-    *out = v2_obj(T_LIST, r);
+    v2_put(out, v2_obj(T_LIST, r));
     return 0;
 }
 
@@ -375,7 +374,7 @@ int v2m_list_filter(V *self, V *a, int site, V *out) {
         }
     }
     v2_decref_obj(&items->h);
-    *out = v2_obj(T_LIST, r);
+    v2_put(out, v2_obj(T_LIST, r));
     return 0;
 }
 
@@ -395,7 +394,7 @@ int v2m_list_join(V *self, V *a, int site, V *out) {
         }
     }
     v2_decref_obj(&items->h);
-    *out = v2_str(v2_buf_take(&b));
+    v2_put(out, v2_str(v2_buf_take(&b)));
     return 0;
 }
 
@@ -406,18 +405,18 @@ int v2m_list_index_of(V *self, V *a, int site, V *out) {
         int e;
         if (v2_eq(l->items[i], a[0], &e)) return 1;
         if (e) {
-            *out = v2_int((int64_t)i);
+            v2_put(out, v2_int((int64_t)i));
             return 0;
         }
     }
-    *out = v2_int(-1);
+    v2_put(out, v2_int(-1));
     return 0;
 }
 
 int v2m_list_copy(V *self, V *a, int site, V *out) {
     (void)a;
     (void)site;
-    *out = v2_obj(T_LIST, copy_items((List *)self->o));
+    v2_put(out, v2_obj(T_LIST, copy_items((List *)self->o)));
     return 0;
 }
 
@@ -513,7 +512,7 @@ int v2m_list_sort(V *self, V *a, int site, V *out) {
     v2_decref_obj(&items->h);
     v2_decref_obj(&keys->h);
     if (r) return 1;
-    *out = V2_NULLV;
+    v2_put(out, V2_NULLV);
     return 0;
 }
 
@@ -529,7 +528,7 @@ int v2m_dict_keys(V *self, V *a, int site, V *out) {
             d->e[i].k->h.rc++;
             l->items[l->len++] = v2_str(d->e[i].k);
         }
-    *out = v2_obj(T_LIST, l);
+    v2_put(out, v2_obj(T_LIST, l));
     return 0;
 }
 
@@ -543,7 +542,7 @@ int v2m_dict_values(V *self, V *a, int site, V *out) {
             v2_inc(d->e[i].v);
             l->items[l->len++] = d->e[i].v;
         }
-    *out = v2_obj(T_LIST, l);
+    v2_put(out, v2_obj(T_LIST, l));
     return 0;
 }
 
@@ -552,8 +551,7 @@ int v2m_dict_get(V *self, V *a, int site, V *out) {
     Str *k;
     if (str_arg(a[0], "dict.get", "k", &k)) return 1;
     V *v = v2_dict_get((Dict *)self->o, k->p, k->len);
-    *out = v ? *v : a[1];
-    out->konst = 0;
+    v2_put(out, v ? *v : a[1]);
     v2_inc(*out);
     return 0;
 }
@@ -577,6 +575,6 @@ int v2m_dict_copy(V *self, V *a, int site, V *out) {
             v2_inc(d->e[i].v);
             v2_dict_set(c, d->e[i].k, d->e[i].v);
         }
-    *out = v2_obj(T_DICT, c);
+    v2_put(out, v2_obj(T_DICT, c));
     return 0;
 }

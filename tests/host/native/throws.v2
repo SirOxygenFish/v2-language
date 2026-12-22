@@ -1,0 +1,64 @@
+// Number code with a throw, an assert or a type() test in it. A built program runs it as typed code
+// (INTERNALS 23.2), which leaves an error to the general code: that starts over from the same place,
+// so what the program sees is the same, also once it has raised more often than typed code is tried.
+func step(x, i) {
+    if x < 0 { throw error("ValueError", "negative: ${x}") }
+    if type(i) != "int" { throw error("TypeError", "not an int: ${i}") }
+    return (x * 31 + i) % 1009
+}
+let x = 7
+for i in 0..1000 { x = step(x, i) }
+print(x)
+for bad in [[-1, 2], [1, 2.5], [1, "a"]] {
+    try { print(step(bad[0], bad[1])) } catch e { print(e.type, e.message) }
+}
+
+// The names a loop changed before its error keep what the error found there.
+func count(limit) {
+    let total = 0
+    let at = 0
+    try {
+        for i in 0..100 {
+            at = i
+            if i == limit {
+                let why = "stopped at ${i}"
+                throw why
+            }
+            for j in 0..3 { total += j }
+        }
+    } catch e { print(e.message, at, total) }
+    return total
+}
+for k in 0..6 { print(count(k)) }
+print(count(200))
+
+// A body that ends in a throw.
+func pick(n) {
+    if n == 1 { return 10 }
+    if n == 2 { return 20 }
+    throw "no ${n}"
+}
+let p = 0
+for i in 0..100 { p += pick(i % 2 + 1) }
+print(p)
+try { pick(3) } catch e { print(e.message) }
+
+func triple(n) {
+    assert(n % 2 == 0, "odd")
+    assert(n >= 0)
+    return n * 3
+}
+let t = 0
+for i in 0..50 { t += triple(i * 2) }
+print(t)
+for n in [3, -2] {
+    try { triple(n) } catch e { print(e.type, e.message) }
+}
+
+func kind(v) {
+    if type(v) == "float" { return 1 }
+    if "bool" == type(v) { return 2 }
+    if type(v) != "null" { return 0 }
+    return 3
+}
+print(kind(1), kind(1.0), kind(true), kind(null), kind("s"))

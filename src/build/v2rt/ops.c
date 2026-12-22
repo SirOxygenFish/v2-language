@@ -183,7 +183,7 @@ static int repeat_str(Str *s, int64_t count, V *out) {
     Str *r = v2_str_try(n);
     if (!r) return v2_fail("ValueError", "repetition result too large");
     for (int64_t i = 0; n && i < count; i++) memcpy(r->p + (size_t)i * s->len, s->p, s->len);
-    *out = v2_str(r);
+    v2_put(out, v2_str(r));
     return 0;
 }
 
@@ -198,7 +198,7 @@ static int repeat_list(List *l, int64_t count, V *out) {
             v2_inc(l->items[i]);
             r->items[r->len++] = l->items[i];
         }
-    *out = v2_obj(T_LIST, r);
+    v2_put(out, v2_obj(T_LIST, r));
     return 0;
 }
 
@@ -212,12 +212,12 @@ static double floor_rem_float(double a, double b) {
 static int int_pow(int64_t base, int64_t exp, V *out) {
     if (exp < 0) {
         if (base == 0) return v2_fail("ValueError", "division by zero");
-        *out = v2_float(pow((double)base, (double)exp));
+        v2_put(out, v2_float(pow((double)base, (double)exp)));
         return 0;
     }
     if (exp > 4294967295LL) {
-        if (base == 0 || base == 1) { *out = v2_int(base); return 0; }
-        if (base == -1) { *out = v2_int(exp % 2 == 0 ? 1 : -1); return 0; }
+        if (base == 0 || base == 1) { v2_put(out, v2_int(base)); return 0; }
+        if (base == -1) { v2_put(out, v2_int(exp % 2 == 0 ? 1 : -1)); return 0; }
         return overflow("**");
     }
     int64_t r = 1, b = base;
@@ -230,7 +230,7 @@ static int int_pow(int64_t base, int64_t exp, V *out) {
         e >>= 1;
         if (e && __builtin_mul_overflow(b, b, &b)) return overflow("**");
     }
-    *out = v2_int(r);
+    v2_put(out, v2_int(r));
     return 0;
 }
 
@@ -244,7 +244,7 @@ static int binop(int op, V a, V b, V *r) {
         if (a.t == T_INT && b.t == T_INT) {
             int64_t s;
             if (__builtin_add_overflow(a.i, b.i, &s)) return overflow("+");
-            *r = v2_int(s);
+            v2_put(r, v2_int(s));
             return 0;
         }
         if (a.t == T_STR && b.t == T_STR) {
@@ -253,7 +253,7 @@ static int binop(int op, V a, V b, V *r) {
             s->chars = p->chars >= 0 && q->chars >= 0 ? p->chars + q->chars : -1;
             memcpy(s->p, p->p, p->len);
             memcpy(s->p + p->len, q->p, q->len);
-            *r = v2_str(s);
+            v2_put(r, v2_str(s));
             return 0;
         }
         if (a.t == T_BYTES && b.t == T_BYTES) {
@@ -261,7 +261,7 @@ static int binop(int op, V a, V b, V *r) {
             Bytes *s = v2_bytes_alloc(p->len + q->len);
             if (p->len) memcpy(s->p, p->p, p->len);
             if (q->len) memcpy(s->p + p->len, q->p, q->len);
-            *r = v2_obj(T_BYTES, s);
+            v2_put(r, v2_obj(T_BYTES, s));
             return 0;
         }
         if (a.t == T_LIST && b.t == T_LIST) {
@@ -270,37 +270,37 @@ static int binop(int op, V a, V b, V *r) {
             List *l = v2_list_new(pl + ql);
             for (size_t i = 0; i < pl; i++) { v2_inc(p->items[i]); l->items[l->len++] = p->items[i]; }
             for (size_t i = 0; i < ql; i++) { v2_inc(q->items[i]); l->items[l->len++] = q->items[i]; }
-            *r = v2_obj(T_LIST, l);
+            v2_put(r, v2_obj(T_LIST, l));
             return 0;
         }
-        if (num(a, &x) && num(b, &y)) { *r = v2_float(x + y); return 0; }
+        if (num(a, &x) && num(b, &y)) { v2_put(r, v2_float(x + y)); return 0; }
         return unsupported("+", a, b);
     case OP_SUB:
         if (a.t == T_INT && b.t == T_INT) {
             int64_t s;
             if (__builtin_sub_overflow(a.i, b.i, &s)) return overflow("-");
-            *r = v2_int(s);
+            v2_put(r, v2_int(s));
             return 0;
         }
-        if (num(a, &x) && num(b, &y)) { *r = v2_float(x - y); return 0; }
+        if (num(a, &x) && num(b, &y)) { v2_put(r, v2_float(x - y)); return 0; }
         return unsupported("-", a, b);
     case OP_MUL:
         if (a.t == T_INT && b.t == T_INT) {
             int64_t s;
             if (__builtin_mul_overflow(a.i, b.i, &s)) return overflow("*");
-            *r = v2_int(s);
+            v2_put(r, v2_int(s));
             return 0;
         }
         if (a.t == T_STR && b.t == T_INT) return repeat_str((Str *)a.o, b.i, r);
         if (a.t == T_INT && b.t == T_STR) return repeat_str((Str *)b.o, a.i, r);
         if (a.t == T_LIST && b.t == T_INT) return repeat_list((List *)a.o, b.i, r);
         if (a.t == T_INT && b.t == T_LIST) return repeat_list((List *)b.o, a.i, r);
-        if (num(a, &x) && num(b, &y)) { *r = v2_float(x * y); return 0; }
+        if (num(a, &x) && num(b, &y)) { v2_put(r, v2_float(x * y)); return 0; }
         return unsupported("*", a, b);
     case OP_DIV:
         if (num(a, &x) && num(b, &y)) {
             if (y == 0.0) return v2_fail("ValueError", "division by zero");
-            *r = v2_float(x / y);
+            v2_put(r, v2_float(x / y));
             return 0;
         }
         return unsupported("/", a, b);
@@ -309,12 +309,12 @@ static int binop(int op, V a, V b, V *r) {
             if (b.i == 0) return v2_fail("ValueError", "division by zero");
             int64_t m = b.i == -1 ? 0 : a.i % b.i;
             if (m != 0 && ((m < 0) != (b.i < 0))) m += b.i;
-            *r = v2_int(m);
+            v2_put(r, v2_int(m));
             return 0;
         }
         if (num(a, &x) && num(b, &y)) {
             if (y == 0.0) return v2_fail("ValueError", "division by zero");
-            *r = v2_float(floor_rem_float(x, y));
+            v2_put(r, v2_float(floor_rem_float(x, y)));
             return 0;
         }
         return unsupported("%", a, b);
@@ -322,7 +322,7 @@ static int binop(int op, V a, V b, V *r) {
         if (a.t == T_INT && b.t == T_INT) return int_pow(a.i, b.i, r);
         if (num(a, &x) && num(b, &y)) {
             if (x == 0.0 && y < 0.0) return v2_fail("ValueError", "division by zero");
-            *r = v2_float(pow(x, y));
+            v2_put(r, v2_float(pow(x, y)));
             return 0;
         }
         return unsupported("**", a, b);
@@ -330,7 +330,7 @@ static int binop(int op, V a, V b, V *r) {
     case OP_NE: {
         int e;
         if (v2_eq(a, b, &e)) return 1;
-        *r = v2_bool(op == OP_EQ ? e : !e);
+        v2_put(r, v2_bool(op == OP_EQ ? e : !e));
         return 0;
     }
     case OP_LT:
@@ -340,14 +340,14 @@ static int binop(int op, V a, V b, V *r) {
         int c;
         if (v2_order(a, b, OPS[op], &c)) return 1;
         int res = op == OP_LT ? c == -1 : op == OP_GT ? c == 1 : op == OP_LE ? (c == -1 || c == 0) : (c == 1 || c == 0);
-        *r = v2_bool(res);
+        v2_put(r, v2_bool(res));
         return 0;
     }
     case OP_IN:
     case OP_NOTIN: {
         int c;
         if (contains(b, a, &c)) return 1;
-        *r = v2_bool(op == OP_IN ? c : !c);
+        v2_put(r, v2_bool(op == OP_IN ? c : !c));
         return 0;
     }
     }
@@ -368,7 +368,7 @@ int v2_binop(int op, V *a, V *b, int site, int ha, int hb, V *out) {
     }
     v2_rel(a);
     v2_rel(b);
-    *out = r;
+    v2_put(out, r);
     return 0;
 }
 
@@ -378,11 +378,11 @@ int v2_neg(V *a, int site, V *out) {
             overflow("-");
             return v2_raise(site);
         }
-        *out = v2_int(-a->i);
+        v2_put(out, v2_int(-a->i));
         return 0;
     }
     if (a->t == T_FLOAT) {
-        *out = v2_float(-a->f);
+        v2_put(out, v2_float(-a->f));
         return 0;
     }
     if (V2_HANDLE(*a)) v2_handle_fail(*a, "-h", "-h", "-h", "bad operand type for unary -: '%s'", v2_type_name(*a));

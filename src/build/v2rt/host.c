@@ -642,7 +642,7 @@ int v2_foreign_call(V f, Str *method, V *pos, int n, V *named, Str *const *names
             v2_set_error((Err *)l->items[0].o);
             failed = 1;
         } else if (out) {
-            *out = l->items[0];
+            v2_put(out, l->items[0]);
             v2_inc(*out);
         }
         v2_rel(&got);

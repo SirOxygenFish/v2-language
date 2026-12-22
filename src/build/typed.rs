@@ -1,13 +1,13 @@
 //! Typed code in built programs (INTERNALS 23.2): C on plain numbers, made at build time from the
 //! syntax tree. A function at a file's top level that only works on ints, floats, bools and null
 //! (arithmetic, comparisons, `if`, `while`, `for` over a range, calls of such functions with
-//! exactly their positional arguments) gets a C function on `int64_t`, `double` and `int` for each
+//! exactly their positional arguments; also `throw`, `assert` and `type(x) == "int"`) gets a C function on `int64_t`, `double` and `int` for each
 //! list of argument types its calls give it (at most `MAX_SPECS`), and a loop of such statements
 //! anywhere gets one for the types its names hold. The types are guessed when the program is
 //! built: a name's from its declaration (`let x = 0.0`, `let n = int(…)`), a parameter's from the
 //! calls. Where the typed code starts it checks them (each name's tag, and that a called name
 //! still holds that function), and runs only when they hold. It works on copies and bails where
-//! the general code would raise or might act otherwise (an overflow, a division by zero, a call
+//! the general code would raise or might act otherwise (a `throw`, an overflow, a division by zero, a call
 //! deeper than 5.9 allows, a stack the general code's frames could fill), having written nothing
 //! back; the general code then runs from the same place. Nothing it skips can
 //! be seen: these statements make no object, print nothing and call nothing else.
@@ -20,7 +20,7 @@ use std::rc::Rc;
 mod numbers;
 
 use numbers::{bin_c, bin_ty, c_type, int_lit, join, truthy, Refuse, Ty, NUMBERS};
-use crate::syntax::ast::{Arg, Body, Expr, ExprKind, ForIter, FuncBody, FuncDecl, Loc, Name, Stmt, StmtKind, Target, UnOp};
+use crate::syntax::ast::{Arg, BinOp, Body, Expr, ExprKind, ForIter, FuncBody, FuncDecl, Loc, Name, Stmt, StmtKind, Target, UnOp};
 use crate::syntax::span::FileId;
 
 type R<T> = Result<T, Refuse>;
@@ -553,7 +553,11 @@ impl<'a> Plan<'a> {
             if w.result.is_err() {
                 continue;
             }
-            skip.extend(inner);
+            // (A loop that can raise leaves the ones inside it theirs: once errors that the program
+            // catches have sent it to the general code for good, they still run as typed code.)
+            if !w.raises {
+                skip.extend(inner);
+            }
             let k = self.regions.len();
             let range = matches!(s.kind, StmtKind::For { .. });
             let region = Region { k, range, stack: stack.clone(), decls: w.decls(), code: std::mem::take(&mut w.code), uses: std::mem::take(&mut w.uses) };
@@ -934,6 +938,8 @@ struct W<'p, 'a> {
     loops: Vec<(String, String)>,
     declared: HashSet<Var>,
     locals: BTreeMap<Var, usize>,
+    /// Whether it has a `throw` or an assert.
+    raises: bool,
 }
 
 impl<'p, 'a> W<'p, 'a> {
@@ -956,6 +962,7 @@ impl<'p, 'a> W<'p, 'a> {
             loops: Vec::new(),
             declared: HashSet::new(),
             locals: BTreeMap::new(),
+            raises: false,
         }
     }
 
@@ -1160,6 +1167,21 @@ impl<'p, 'a> W<'p, 'a> {
         }
     }
 
+    /// An `if`'s body. One that ends in `throw` isn't typed code's, whatever it does first.
+    fn arm(&mut self, b: &'a Body) -> R<()> {
+        if matches!(b.stmts.last().map(|s| &s.kind), Some(StmtKind::Throw(_))) {
+            self.leave();
+            return Ok(());
+        }
+        self.body(b)
+    }
+
+    /// To the general code, which starts over from where this code started and raises the error.
+    fn leave(&mut self) {
+        self.raises = true;
+        self.line("goto bail;");
+    }
+
     fn stmt(&mut self, s: &'a Stmt) -> R<()> {
         match &s.kind {
             StmtKind::Let(n, e) => {
@@ -1172,7 +1194,20 @@ impl<'p, 'a> W<'p, 'a> {
                 self.declared.insert(v);
                 self.define(v, t, &x)
             }
-            StmtKind::Expr(e) => self.ex(e).map(|_| ()),
+            StmtKind::Expr(e) => {
+                if let Some(cond) = assertion(e) {
+                    let ok = self.label();
+                    self.branch(cond, &ok, true)?;
+                    self.leave();
+                    self.put(&ok);
+                    return Ok(());
+                }
+                self.ex(e).map(|_| ())
+            }
+            StmtKind::Throw(_) => {
+                self.leave();
+                Ok(())
+            }
             StmtKind::Assign { target: Target::Name(n, _), op, value } => {
                 let v = *self.p.ix.uses.get(&addr(n)).ok_or(Refuse::Never)?;
                 match op {
@@ -1199,12 +1234,12 @@ impl<'p, 'a> W<'p, 'a> {
                 for (c, b) in arms {
                     let next = self.label();
                     self.branch(c, &next, false)?;
-                    self.body(b)?;
+                    self.arm(b)?;
                     self.line(format!("goto {end};"));
                     self.put(&next);
                 }
                 if let Some(b) = else_ {
-                    self.body(b)?;
+                    self.arm(b)?;
                 }
                 self.put(&end);
                 Ok(())
@@ -1353,6 +1388,11 @@ impl<'p, 'a> W<'p, 'a> {
                 let (x, t) = self.ex(x)?;
                 (format!("(!{})", truthy(&x, t)), Ty::Bool)
             }
+            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), _, a, b) if type_test(a, b).is_some() => {
+                let (x, name) = type_test(a, b).expect("the guard's");
+                let t = self.ex(x)?.1;
+                (u8::from((type_name(t) == name) == (*op == BinOp::Eq)).to_string(), Ty::Bool)
+            }
             ExprKind::Binary(op, _, a, b) => {
                 let (xa, ta) = self.ex(a)?;
                 let (xb, tb) = self.ex(b)?;
@@ -1472,10 +1512,50 @@ impl<'p, 'a> W<'p, 'a> {
     }
 }
 
-/// Whether a body's end can't be reached (it returns on every way).
+/// `assert(cond)` or `assert(cond, "text")`, whose text has nothing to work out: its condition.
+fn assertion(e: &Expr) -> Option<&Expr> {
+    match builtin_call(e, "assert")? {
+        [Arg::Pos(c)] | [Arg::Pos(c), Arg::Pos(Expr { kind: ExprKind::Str(_), .. })] => Some(c),
+        _ => None,
+    }
+}
+
+/// `type(x) == "int"`, either way round: x and the name.
+fn type_test<'a>(a: &'a Expr, b: &'a Expr) -> Option<(&'a Expr, &'a str)> {
+    let (call, name) = match (&a.kind, &b.kind) {
+        (_, ExprKind::Str(s)) => (a, s),
+        (ExprKind::Str(s), _) => (b, s),
+        _ => return None,
+    };
+    match builtin_call(call, "type")? {
+        [Arg::Pos(x)] => Some((x, name)),
+        _ => None,
+    }
+}
+
+/// The arguments of a call of the builtin `name`.
+fn builtin_call<'a>(e: &'a Expr, name: &str) -> Option<&'a [Arg]> {
+    match &e.kind {
+        ExprKind::Call { callee, args, .. } if matches!(&callee.kind, ExprKind::Name(n, Loc::Builtin(_)) if &**n == name) => Some(args),
+        _ => None,
+    }
+}
+
+/// `type()` of a value of type `t`.
+fn type_name(t: Ty) -> &'static str {
+    match t {
+        Ty::Int => "int",
+        Ty::Float => "float",
+        Ty::Bool => "bool",
+        Ty::Null => "null",
+        _ => "",
+    }
+}
+
+/// Whether a body's end can't be reached (it returns or raises on every way).
 fn ends(ss: &[Stmt]) -> bool {
     match ss.last().map(|s| &s.kind) {
-        Some(StmtKind::Return(_)) => true,
+        Some(StmtKind::Return(_) | StmtKind::Throw(_)) => true,
         Some(StmtKind::If { arms, else_: Some(e) }) => arms.iter().all(|(_, b)| ends(&b.stmts)) && ends(&e.stmts),
         _ => false,
     }

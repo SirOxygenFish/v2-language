@@ -147,11 +147,11 @@ int v2_error_field(Err *e, Str *name, V *out) {
     /* One from the runtime has its own place, frames and languages' fields (23.6). */
     const ErrX *x = e->x;
     int placed = x && x->file;
-    if (!strcmp(n, "type")) { e->kind->h.rc++; *out = v2_str(e->kind); }
-    else if (!strcmp(n, "message")) { e->msg->h.rc++; *out = v2_str(e->msg); }
+    if (!strcmp(n, "type")) { e->kind->h.rc++; v2_put(out, v2_str(e->kind)); }
+    else if (!strcmp(n, "message")) { e->msg->h.rc++; v2_put(out, v2_str(e->msg)); }
     else if (!strcmp(n, "file")) {
         if (placed) *out = opt_str(x->file);
-        else if (s) { Str *d = v2_prog->files[s->file].display; d->h.rc++; *out = v2_str(d); }
+        else if (s) { Str *d = v2_prog->files[s->file].display; d->h.rc++; v2_put(out, v2_str(d)); }
         else *out = V2_NULLV;
     } else if (!strcmp(n, "line")) *out = placed ? v2_int(x->line) : s ? v2_int(s->line) : V2_NULLV;
     else if (!strcmp(n, "col")) *out = placed ? v2_int(x->col) : s ? v2_int(s->col) : V2_NULLV;
@@ -167,13 +167,13 @@ int v2_error_field(Err *e, Str *name, V *out) {
             v2_frame_text(&b, e->trace[i]);
             v2_list_push(l, v2_str(v2_buf_take(&b)));
         }
-        *out = v2_obj(T_LIST, l);
-    } else if (!strcmp(n, "data")) { *out = e->data; v2_inc(*out); }
+        v2_put(out, v2_obj(T_LIST, l));
+    } else if (!strcmp(n, "data")) { v2_put(out, e->data); v2_inc(*out); }
     else if (!strcmp(n, "lang")) *out = opt_str(x ? x->lang : NULL);
     else if (!strcmp(n, "foreign_type")) *out = opt_str(x ? x->foreign_type : NULL);
-    else if (!strcmp(n, "cause")) { *out = e->cause; v2_inc(*out); }
+    else if (!strcmp(n, "cause")) { v2_put(out, e->cause); v2_inc(*out); }
     else if (!strcmp(n, "hint")) {
-        if (e->hint) { e->hint->h.rc++; *out = v2_str(e->hint); }
+        if (e->hint) { e->hint->h.rc++; v2_put(out, v2_str(e->hint)); }
         else *out = V2_NULLV;
     } else {
         const char *s2 = v2_did_you_mean(n, FIELDS, 11);

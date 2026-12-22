@@ -177,7 +177,7 @@ static int number(JP *p, size_t start, int positive, V *out) {
                 /* Past i32: an error instead of infinity, or zero. */
                 if (nonzero && positive_exp) return err(p, "number out of range");
                 while (digit_at(p)) p->i++;
-                *out = v2_float(positive ? 0.0 : -0.0);
+                v2_put(out, v2_float(positive ? 0.0 : -0.0));
                 return 0;
             }
             exp = exp * 10 + dg;
@@ -194,11 +194,11 @@ static int number(JP *p, size_t start, int positive, V *out) {
             else v = v * 10 + dg;
         }
         if (positive && !over && v <= (uint64_t)INT64_MAX) {
-            *out = v2_int((int64_t)v);
+            v2_put(out, v2_int((int64_t)v));
             return 0;
         }
         if (!positive && !over && v != 0 && v <= (uint64_t)INT64_MAX + 1) {
-            *out = v2_int(v == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)v);
+            v2_put(out, v2_int(v == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)v));
             return 0;
         }
     }
@@ -209,7 +209,7 @@ static int number(JP *p, size_t start, int positive, V *out) {
     double f = strtod(t, NULL);
     if (t != small) free(t);
     if (isinf(f)) return err(p, "number out of range");
-    *out = v2_float(f);
+    v2_put(out, v2_float(f));
     return 0;
 }
 
@@ -370,7 +370,7 @@ static int list(JP *p, V *out) {
         v2_list_push(l, item);
     }
     p->i++;
-    *out = lv;
+    v2_put(out, lv);
     return 0;
 }
 
@@ -423,7 +423,7 @@ static int dict(JP *p, V *out) {
         v2_dict_set(d, k, x);
     }
     p->i++;
-    *out = dv;
+    v2_put(out, dv);
     return 0;
 }
 
@@ -434,17 +434,17 @@ static int value(JP *p, V *out) {
     case 'n':
         p->i++;
         if (ident(p, "ull")) return 1;
-        *out = V2_NULLV;
+        v2_put(out, V2_NULLV);
         return 0;
     case 't':
         p->i++;
         if (ident(p, "rue")) return 1;
-        *out = v2_bool(1);
+        v2_put(out, v2_bool(1));
         return 0;
     case 'f':
         p->i++;
         if (ident(p, "alse")) return 1;
-        *out = v2_bool(0);
+        v2_put(out, v2_bool(0));
         return 0;
     case '-': {
         size_t start = p->i++;
@@ -454,7 +454,7 @@ static int value(JP *p, V *out) {
         p->i++;
         Str *s;
         if (string(p, &s)) return 1;
-        *out = v2_obj(T_STR, s);
+        v2_put(out, v2_obj(T_STR, s));
         return 0;
     }
     case '[': p->i++; return list(p, out);
@@ -488,7 +488,7 @@ int v2b_from_json(V *a, int site, V *out) {
         v2_rel(&v);
         return peek_err(&p, "trailing characters");
     }
-    *out = v;
+    v2_put(out, v);
     return 0;
 }
 
@@ -730,7 +730,7 @@ int v2b_to_json(V *a, int site, V *out) {
         free(w);
         return 1;
     }
-    *out = v2_str(v2_buf_take(&w->b));
+    v2_put(out, v2_str(v2_buf_take(&w->b)));
     free(w);
     return 0;
 }

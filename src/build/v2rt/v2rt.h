@@ -317,6 +317,13 @@ static inline V v2_obj(int t, void *o) {
     v.o = (Obj *)o;
     return v;
 }
+/* `*d = v` in two words, konst cleared. A plain copy goes through a vector register, and right after
+ * its two halves were written (V2_SET, a result built in place) it waits for both stores. */
+static inline void v2_put(V *d, V v) {
+    d->w = v.t;
+    d->i = v.i;
+}
+
 /* Generated code writes a value's fields, never a struct returned by value: GCC at -O2 gives
  * each such site a stack slot of its own, and a call of 2,500 arguments took 40 KB a call. */
 #define V2_SET(d, tag, field, val) ((d).w = (uint8_t)(tag), (d).field = (val))

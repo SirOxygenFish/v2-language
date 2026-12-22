@@ -1611,14 +1611,14 @@ impl<'a> Gen<'a> {
                 if let Some(e) = def {
                     self.line(format!("case {k}: {{"));
                     let r = self.expr(e);
-                    self.line(format!("*out = t[{r}]; t[{r}].t = T_NULL;"));
+                    self.line(format!("v2_put(out, t[{r}]); t[{r}].t = T_NULL;"));
                     self.line("goto L_ret;");
                     self.line("}");
                     self.f.sp = 0;
                 }
             }
             self.line("}");
-            self.line("*out = V2_NULLV;");
+            self.line("v2_put(out, V2_NULLV);");
             let body = std::mem::take(&mut self.f);
             let _ = writeln!(out, "int fd{i}(int i, Frame *E0, V *out) {{");
             Self::locals(&mut out, &body);

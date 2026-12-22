@@ -780,7 +780,7 @@ int v2b_exec(V *a, int site, V *out) {
             v2_dict_set(d, v2_str_cstr("stderr"), v2_str(child_text(ran.err.p ? ran.err.p : "", ran.err.len)));
             free(ran.out.p);
             free(ran.err.p);
-            *out = v2_obj(T_DICT, d);
+            v2_put(out, v2_obj(T_DICT, d));
         }
     }
     free(prog.p);

@@ -89,7 +89,7 @@ static int bind(const char *fname, const BParam *ps, int np, V *pos, int n, V *n
     int r = 0;
     for (int i = 0; i < n; i++) {
         if (i < before) {
-            bound[i] = pos[i];
+            v2_put(&bound[i], pos[i]);
         } else if (items) {
             v2_list_push(items, pos[i]);
         } else {
@@ -104,7 +104,7 @@ static int bind(const char *fname, const BParam *ps, int np, V *pos, int n, V *n
         const char *name = names[k]->p;
         int at = -1;
         for (int i = 0; i < np && at < 0; i++)
-            if (!strcmp(ps[i].name, name)) at = i;
+            if (ps[i].name == name || !strcmp(ps[i].name, name)) at = i;
         if (at < 0) {
             const char **open = v2_alloc((size_t)(np + 1) * sizeof(char *));
             int no = 0;
@@ -119,7 +119,7 @@ static int bind(const char *fname, const BParam *ps, int np, V *pos, int n, V *n
         } else if (bound[at].t != T_EMPTY) {
             r = v2_fail("ArityError", "%s() got multiple values for argument '%s'", fname, name);
         } else {
-            bound[at] = named[k];
+            v2_put(&bound[at], named[k]);
             named[k].t = T_NULL;
             continue;
         }
@@ -127,18 +127,19 @@ static int bind(const char *fname, const BParam *ps, int np, V *pos, int n, V *n
         goto out;
     }
     {
-        const char **missing = v2_alloc((size_t)(np + 1) * sizeof(char *));
         int nm = 0;
-        for (int i = 0; i < np; i++)
-            if (!ps[i].rest && !ps[i].has_default && bound[i].t == T_EMPTY) missing[nm++] = ps[i].name;
+        for (int i = 0; i < np; i++) nm += !ps[i].rest && !ps[i].has_default && bound[i].t == T_EMPTY;
         if (nm) {
+            const char **missing = v2_alloc((size_t)nm * sizeof(char *));
+            for (int i = 0, k = 0; i < np; i++)
+                if (!ps[i].rest && !ps[i].has_default && bound[i].t == T_EMPTY) missing[k++] = ps[i].name;
             Buf b = {0};
             v2_buf_fmt(&b, "%s() missing required argument%s ", fname, nm == 1 ? "" : "s");
             quoted_list(&b, missing, nm);
             r = v2_fail("ArityError", "%s", b.p);
             free(b.p);
+            free(missing);
         }
-        free(missing);
     }
 out:
     if (r) {
@@ -162,11 +163,11 @@ static int bind_plain(const Param *ps, int np, V *pos, int n, int nn, V *a) {
     for (int i = 0; i < np; i++)
         if (ps[i].rest || (i >= n && !ps[i].has_def)) return 0;
     for (int i = 0; i < n; i++) {
-        a[i] = pos[i];
+        v2_put(&a[i], pos[i]);
         pos[i].t = T_NULL;
     }
     for (int i = n; i < np; i++) {
-        a[i] = ps[i].def;
+        v2_put(&a[i], ps[i].def);
         v2_inc(a[i]);
     }
     return 1;
@@ -241,7 +242,7 @@ static int call_closure(Func *f, V *pos, int n, V *named, Str *const *names, int
     int plain = nn == 0 && fn->rest_slot < 0 && n <= fn->np;
     for (int i = n; plain && i < fn->np; i++) plain = fn->hasdef[i];
     if (plain) {
-        for (int i = 0; i < fn->np; i++) b[i] = i < n ? pos[i] : (V){.t = T_EMPTY};
+        for (int i = 0; i < fn->np; i++) v2_put(&b[i], i < n ? pos[i] : (V){.t = T_EMPTY});
         for (int i = 0; i < n; i++) pos[i].t = T_NULL;
     } else {
         BParam bp[64];
@@ -284,7 +285,7 @@ static int call_closure(Func *f, V *pos, int n, V *named, Str *const *names, int
     v2_leave(fr);
     v2_end_call();
     if (r) return 1;
-    *out = res;
+    v2_put(out, res);
     return 0;
 }
 
@@ -295,7 +296,7 @@ static int call_values(V *callee, V *pos, int n, V *named, Str *const *names, in
         int r = v2_foreign_call(*callee, NULL, pos, n, named, names, nn, site, &res);
         v2_rel(callee);
         if (r) return 1;
-        *out = res;
+        v2_put(out, res);
         return 0;
     }
     if (callee->t != T_FUNC) {
@@ -310,7 +311,7 @@ static int call_values(V *callee, V *pos, int n, V *named, Str *const *names, in
     int r = f->bi ? call_builtin(f->bi, pos, n, named, names, nn, site, &res) : call_closure(f, pos, n, named, names, nn, site, &res);
     v2_rel(callee);
     if (r) return 1;
-    *out = res;
+    v2_put(out, res);
     return 0;
 }
 
@@ -334,8 +335,7 @@ int v2_call(V *c, int n, int nn, Str *const *names, int site, V *out) {
                 Frame *fr = v2_frame(fn->layout, f->env);
                 for (int i = 0; i < n; i++) {
                     V *slot = &fr->s[fn->pslots[i]];
-                    *slot = c[1 + i];
-                    slot->konst = 0;
+                    v2_put(slot, c[1 + i]);
                     c[1 + i].t = T_NULL;
                 }
                 r = fn->body(fr, &res);
@@ -416,6 +416,14 @@ static const MTable *table_of(V o) {
 const char *v2_habit(V o, const char *n, Buf *own);
 int v2_no_member(V o, const char *what, const char *n);
 
+/* The methods found last, by name and type: a call in a loop finds its own at once. Only names that
+ * are never freed (the program's own text) are kept, by their address. */
+static struct {
+    const Str *name;
+    const Method *m;
+    uint8_t t;
+} found[64];
+
 int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Method **m) {
     const char *n = name->p;
     *m = NULL;
@@ -438,6 +446,12 @@ int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Meth
             return 0;
         }
     }
+    size_t at = ((uintptr_t)name / 16 + o->t) % 64;
+    if (found[at].name == name && found[at].t == o->t) {
+        *m = found[at].m;
+        v2_put(f, V2_NULLV);
+        return 0;
+    }
     const MTable *t = table_of(*o);
     if (!t) {
         if (o->t == T_NULL) {
@@ -451,7 +465,12 @@ int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Meth
     for (int i = 0; i < t->n; i++) {
         if (!strcmp(t->m[i].name->p, n)) {
             *m = &t->m[i];
-            *f = V2_NULLV;
+            if (name->h.rc > V2_IMMORTAL / 2) {
+                found[at].name = name;
+                found[at].m = *m;
+                found[at].t = o->t;
+            }
+            v2_put(f, V2_NULLV);
             return 0;
         }
     }
@@ -487,7 +506,7 @@ int v2_call_method(V *o, V *f, const Method *m, int n, int nn, Str *const *names
         v2_rel(f);
         v2_rel(o);
         if (r) return 1;
-        *out = res;
+        v2_put(out, res);
         return 0;
     }
     if (!m) {
@@ -495,7 +514,7 @@ int v2_call_method(V *o, V *f, const Method *m, int n, int nn, Str *const *names
         int r = v2_call(f, n, nn, names, site, &res);
         v2_rel(o);
         if (r) return 1;
-        *out = res;
+        v2_put(out, res);
         return 0;
     }
     V *pos = f + 1, *named = f + 1 + n;
@@ -506,7 +525,7 @@ int v2_call_method(V *o, V *f, const Method *m, int n, int nn, Str *const *names
             pos[i].t = T_NULL;
         }
         v2_rel(o);
-        *out = V2_NULLV;
+        v2_put(out, V2_NULLV);
         return 0;
     }
     V a[MAX_PARAMS];
@@ -526,7 +545,7 @@ int v2_call_method(V *o, V *f, const Method *m, int n, int nn, Str *const *names
     release(a, m->np);
     v2_rel(o);
     if (r) return v2_raise(site);
-    *out = res;
+    v2_put(out, res);
     return 0;
 }
 
@@ -551,7 +570,7 @@ int v2_call_method_lists(V *o, V *f, const Method *m, V *args, V *named, Str *co
     for (int i = 0; i < n + nn + 1; i++) v2_rel(&buf[i]);
     free(buf);
     if (r) return 1;
-    *out = res;
+    v2_put(out, res);
     return 0;
 }
 
@@ -562,10 +581,9 @@ int v2_is_builtin(V f, const char *name) {
 /* f(x), a callback's call (map, filter, a sort key): borrows f, consumes x. */
 int v2_call_one(V f, V *x, int site, V *out) {
     V buf[2];
-    buf[0] = f;
-    buf[0].konst = 0;
+    v2_put(&buf[0], f);
     v2_inc(buf[0]);
-    buf[1] = *x;
+    v2_put(&buf[1], *x);
     x->t = T_NULL;
     return v2_call(buf, 1, 0, NULL, site, out);
 }
