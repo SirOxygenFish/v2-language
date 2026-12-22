@@ -1552,7 +1552,7 @@ print(input())
         std::fs::write(p, text).unwrap();
     }
     let work = home.0.join("work");
-    std::fs::copy(BIN, work.join("prog")).unwrap();
+    write_program(&work.join("prog"), &std::fs::read(BIN).unwrap());
     let mut cmd = v2_command(&home.0);
     cmd.arg(home.0.join("proj/sub/main.v2")).current_dir(&work).env("V2_TEST_MARK", "mark");
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -8924,6 +8924,15 @@ fn a_panic_under_machine_code_exits_101() {
 // ---------------------------------------------------------------------------------------------
 // `v2 build` (DOCS 15.1, INTERNALS 19.5, ch. 23)
 
+/// A program written to `path` by a process of its own. One that this process wrote can't always be
+/// started: what another test starts meanwhile has the file open for writing too, until its
+/// `exec`, and the kernel runs no such file ("Text file busy").
+fn write_program(path: &Path, bytes: &[u8]) {
+    let mut sh = Command::new("sh").args(["-c", "cat > \"$0\" && chmod 755 \"$0\""]).arg(path).stdin(Stdio::piped()).spawn().unwrap();
+    sh.stdin.take().unwrap().write_all(bytes).unwrap();
+    assert!(sh.wait().unwrap().success(), "write {}", path.display());
+}
+
 /// The program `v2 build` made in `home`, run there: exit code, stdout, stderr.
 fn run_built(home: &TempHome, program: &str, args: &[&str]) -> (Option<i32>, String, String) {
     let mut cmd = program_command(&home.0.join(program), &home.0);
@@ -9721,7 +9730,7 @@ fn a_built_program_with_blocks_carries_the_runtime() {
     assert!(has(b"prog.so") && has(b"entry") && has(b"src/0") && has(b"app.v2\0app.v2\0print(args())"), "the code and the source are in it");
     // Moved to a folder without the v2.toml, the language isn't known there: the run's error.
     let other = TempHome::new();
-    std::fs::copy(home.0.join("app"), other.0.join("app")).unwrap();
+    write_program(&other.0.join("app"), &app);
     let (code, out, err) = run_built(&other, "app", &[]);
     assert_eq!((code, out.as_str()), (Some(1), "[]\n"), "{err}");
     assert!(err.starts_with("app.v2:3:11: UnknownLangError: unknown language '@sh'"), "{err}");
@@ -9751,7 +9760,6 @@ fn payload_sum(bytes: &[u8]) -> u64 {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_v2_without_a_trailer_starts_as_before() {
-    use std::os::unix::fs::PermissionsExt;
     let home = TempHome::new();
     let v2 = std::fs::read(BIN).unwrap();
     let version = String::from_utf8(Command::new(BIN).arg("--version").output().unwrap().stdout).unwrap();
@@ -9761,8 +9769,7 @@ fn a_v2_without_a_trailer_starts_as_before() {
     const CHANGED: &str = "v2: this program can't start: its file was cut short or changed: copy or build it again\n";
     let start = |name: &str, added: &[u8], args: &[&str]| {
         let path = home.0.join(name);
-        std::fs::write(&path, [&v2[..], added].concat()).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&path, &[&v2[..], added].concat());
         run_built(&home, name, args)
     };
     std::fs::write(home.0.join("hi.v2"), "print(\"hi\", args())\n").unwrap();
@@ -9795,7 +9802,6 @@ fn a_v2_without_a_trailer_starts_as_before() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_built_program_cut_short_or_changed_doesnt_start() {
-    use std::os::unix::fs::PermissionsExt;
     let toml = "[lang.sh]\nrun = \"bash {file}\"\next = \"sh\"\n";
     let src = "print(@sh { echo built })\n";
     let (code, _, err, home) = run_with_files(&[("app.v2", src), ("other.v2", "print(\"the other script ran\")\n"), ("v2.toml", toml)], &["build", "app.v2"]);
@@ -9804,8 +9810,7 @@ fn a_built_program_cut_short_or_changed_doesnt_start() {
     let app = std::fs::read(home.0.join("app")).unwrap();
     let start = |name: &str, bytes: &[u8]| {
         let path = home.0.join(name);
-        std::fs::write(&path, bytes).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&path, bytes);
         run_built(&home, name, &["other.v2"])
     };
     let refused = (Some(1), String::new(), "v2: this program can't start: its file was cut short or changed: copy or build it again\n".to_string());
