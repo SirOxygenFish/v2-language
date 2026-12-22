@@ -2785,8 +2785,10 @@ Ctrl+C (a server); after any other end nothing is built.
   One of the machine's own that fails with them runs with `env -u LD_LIBRARY_PATH git …`.
 - Environment variables aren't packed: a module the trial run found through `PYTHONPATH` or
   `NODE_PATH` isn't found.
-- The first start copies the packed files to `~/.v2/cache/packed` (without a home folder, every
-  start copies them to a temp folder), and each build of a program has a copy of its own there.
+- `packed:` gives the size of the files themselves. In the program they are compressed, to about
+  half: on my computer a program with Python is 15 MB, one with Node.js 65 MB.
+- The first start unpacks them to `~/.v2/cache/packed` (without a home folder, every start unpacks
+  them to a temp folder), and each build of a program has a copy of its own there.
   You can delete that folder, as `v2 cache clean` does: the next start makes the copy again.
 - The copy of the project folder is the blocks' folder: `require("./x.js")` and imports find your
   files there, and traces name them there. `script_dir()` is still the program's own folder. The

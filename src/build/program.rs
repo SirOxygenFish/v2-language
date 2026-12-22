@@ -410,7 +410,16 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
         }
         let placed = match carry {
             None => put_in_place(&prog, out),
-            Some(entries) => carry_in_place(&prog, entries, chosen.as_ref(), out),
+            Some(entries) if chosen.is_some() => {
+                // Made in the temp folder: a build that is ended while it compresses leaves nothing beside `out`.
+                let whole = tmp.join("whole");
+                if let Err(e) = carry_in_place(&prog, entries, chosen.as_ref(), &whole) {
+                    let _ = std::fs::remove_dir_all(&tmp);
+                    return Err(Failure::Io(format!("cannot write {}: {e}", whole.display())));
+                }
+                put_in_place(&whole, out)
+            }
+            Some(entries) => carry_in_place(&prog, entries, None, out),
         };
         if let Err(e) = placed {
             let _ = std::fs::remove_dir_all(&tmp);

@@ -10,6 +10,7 @@ pub mod c;
 pub mod cache;
 pub mod carried;
 pub mod go;
+mod lz4;
 pub mod packed;
 pub mod packlist;
 pub mod program;

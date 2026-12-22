@@ -1,6 +1,6 @@
 //! What `v2 build --pack` puts in a program beside its code, and the packed program's use of it
 //! (INTERNALS 23.7): the files its languages used in a trial run (`trial.rs`), each under its own
-//! path. They stand between `v2`'s image and the payload, whose entry `packed` lists them. At its
+//! path. They stand compressed between `v2`'s image and the payload, whose entry `packed` lists them. At its
 //! start the program copies them into a folder once, and its languages start from there, with the
 //! copy of the project's folder as the script's.
 
@@ -11,14 +11,16 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use indexmap::{IndexMap, IndexSet};
 
 use super::carried::{pack, sum_on, unpack, SUM_START};
+use super::lz4;
 use super::packlist::{clean, quoted, List, BY, PROJECT};
 use super::trial::{is_library, Trial, BLOCK, EXEC};
 use crate::config::{Config, ConfigSource};
+use crate::engines::process::spawn_helper;
 use crate::engines::resolve::{Origin, ResolvedEngine};
 use crate::engines::spec::{EngineSpec, Version};
 use crate::runtime::error::ErrorValue;
@@ -547,6 +549,57 @@ fn shown(path: &Path, home: Option<&Path>) -> String {
     }
 }
 
+/// A file stands in the program in pieces of this size, each compressed on its own.
+const PIECE: usize = 1 << 20;
+
+/// `piece` as it stands in the program: its length there (u32), and its bytes, compressed if that is shorter.
+fn stored(piece: &[u8]) -> Vec<u8> {
+    let short = lz4::compress(piece);
+    let bytes = if short.len() < piece.len() { &short[..] } else { piece };
+    [&(bytes.len() as u32).to_le_bytes()[..], bytes].concat()
+}
+
+/// `pieces` as they stand in the program, more than one each on a thread of its own, or on this
+/// one where none can be started.
+fn all_stored(pieces: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    if let [piece] = &pieces[..] {
+        return vec![stored(piece)];
+    }
+    let started: Vec<_> = pieces.into_iter().map(Arc::new).map(|p| {
+        let its = p.clone();
+        (spawn_helper(std::thread::Builder::new(), move || stored(&its)), p)
+    }).collect();
+    started.into_iter().map(|(t, p)| t.map_or_else(|_| stored(&p), |t| t.join().expect("compressing doesn't panic"))).collect()
+}
+
+/// `from`, `size` bytes of it at most, written to `to` as it stands in the program: how many
+/// bytes that were, then the sum and the length of what was written. `named` is for its own errors.
+fn put(from: impl Read, size: u64, to: &mut impl Write, named: impl Fn(std::io::Error) -> std::io::Error) -> std::io::Result<(u64, u64, u64)> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    let mut from = from.take(size);
+    let (mut size, mut sum, mut long) = (0, SUM_START, 0);
+    // The first piece that comes short is the last, also of a file that is written to meanwhile.
+    let mut ended = false;
+    while !ended {
+        let mut pieces = Vec::new();
+        while !ended && pieces.len() < threads {
+            let mut piece = Vec::new();
+            let n = (&mut from).take(PIECE as u64).read_to_end(&mut piece).map_err(&named)?;
+            size += n as u64;
+            ended = n < PIECE;
+            if n > 0 {
+                pieces.push(piece);
+            }
+        }
+        for bytes in all_stored(pieces) {
+            sum = sum_on(sum, &bytes);
+            long += bytes.len() as u64;
+            to.write_all(&bytes)?;
+        }
+    }
+    Ok((size, sum, long))
+}
+
 impl Chosen {
     /// `real` with every link on the way to it, if it isn't there yet: whether it is new.
     fn add(&mut self, real: &Path, links: Vec<(PathBuf, PathBuf)>, meta: &std::fs::Metadata) -> Result<bool, String> {
@@ -562,7 +615,7 @@ impl Chosen {
         Ok(new)
     }
 
-    /// The files' bytes written to `to`, and the payload's entry `packed` that lists them.
+    /// The files written to `to`, compressed, and the payload's entry `packed` that lists them.
     pub fn write(&self, to: &mut std::fs::File) -> std::io::Result<Vec<u8>> {
         let mut list: Vec<(String, Vec<u8>)> = Vec::new();
         for (path, item) in &self.items {
@@ -571,29 +624,16 @@ impl Chosen {
                 Item::Folder => list.push((format!("d{path}"), Vec::new())),
                 Item::Link(target) => list.push((format!("l{path}"), target.to_string_lossy().into_owned().into_bytes())),
                 Item::File(from) => {
-                    let (mut size, mut sum, mut mode, mut mtime) = (0u64, SUM_START, 0u32, 0i64);
-                    let mut add = |bytes: &[u8]| {
-                        size += bytes.len() as u64;
-                        sum = sum_on(sum, bytes);
-                        to.write_all(bytes)
-                    };
-                    match from {
-                        From::Text(t) => add(t)?,
+                    let ((size, sum, long), mode, mtime) = match from {
+                        From::Text(t) => (put(&t[..], t.len() as u64, to, |e| e)?, 0, 0),
                         From::Path(p) => {
                             let named = |e: std::io::Error| std::io::Error::new(e.kind(), format!("{}: {}", p.display(), crate::syntax::span::os_message(&e)));
-                            let mut f = std::fs::File::open(p).map_err(named)?;
+                            let f = std::fs::File::open(p).map_err(named)?;
                             let m = f.metadata().map_err(named)?;
-                            (mode, mtime) = (m.mode() & 0o111, m.mtime());
-                            let mut buf = vec![0u8; 1 << 20];
-                            loop {
-                                match f.read(&mut buf).map_err(named)? {
-                                    0 => break,
-                                    n => add(&buf[..n])?,
-                                }
-                            }
+                            (put(f, m.len(), to, named)?, m.mode() & 0o111, m.mtime())
                         }
-                    }
-                    let head = [&[u8::from(mode != 0)][..], &mtime.to_le_bytes(), &size.to_le_bytes(), &sum.to_le_bytes()].concat();
+                    };
+                    let head = [&[u8::from(mode != 0)][..], &mtime.to_le_bytes(), &size.to_le_bytes(), &sum.to_le_bytes(), &long.to_le_bytes()].concat();
                     list.push((format!("f{path}"), head));
                 }
             }
@@ -622,19 +662,21 @@ static PACKED: OnceLock<Packed> = OnceLock::new();
 /// This program is a trial run: `starting` tells the recorder.
 static TRIAL: OnceLock<()> = OnceLock::new();
 
-/// One file of the list: its path under the root, whether it runs, its time, size and sum.
+/// One file of the list: its path under the root, whether it runs, its time and size, and the sum
+/// and length of what stands for it in the program.
 struct Listed<'a> {
     path: &'a str,
     runs: bool,
     mtime: i64,
     size: u64,
     sum: u64,
+    long: u64,
 }
 
 fn listed<'a>(name: &'a str, head: &[u8]) -> Option<Listed<'a>> {
     let path = name.strip_prefix("f/")?;
     let field = |i: usize| head.get(i..i + 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes);
-    Some(Listed { path, runs: *head.first()? != 0, mtime: field(1)? as i64, size: field(9)?, sum: field(17)? })
+    Some(Listed { path, runs: *head.first()? != 0, mtime: field(1)? as i64, size: field(9)?, sum: field(17)?, long: field(25)? })
 }
 
 /// Why a program's files can't be used: it is damaged, or they can't be written.
@@ -649,7 +691,7 @@ pub fn open(entry: &[u8], exe: &std::fs::File, end: u64) -> Result<PathBuf, Stri
     const DAMAGED: &str = "its file was cut short or changed: copy or build it again";
     let list = unpack(entry).ok_or(DAMAGED)?;
     let all: Vec<Listed> = list.iter().filter_map(|(n, d)| listed(n, d)).collect();
-    let start = all.iter().try_fold(end, |at, f| at.checked_sub(f.size)).ok_or(DAMAGED)?;
+    let start = all.iter().try_fold(end, |at, f| at.checked_sub(f.long)).ok_or(DAMAGED)?;
     let key = &super::cache::sha256_hex(entry)[..32];
     let cache = crate::config::home_dir().filter(|h| h.is_dir()).map(|h| h.join(".v2/cache/packed")).filter(|d| crate::config::private_dir(d).is_ok());
     let kept = match cache.map(|c| keep(&c, key, &list, &all, exe, start)) {
@@ -717,7 +759,7 @@ fn copy_out(root: &Path, list: &[(&str, &[u8])], exe: &std::fs::File, start: u64
     folder(root)?;
     let mut from = exe;
     from.seek(SeekFrom::Start(start)).map_err(|_| Failed::Damaged)?;
-    let mut buf = vec![0u8; 1 << 20];
+    let (mut buf, mut whole) = (vec![0u8; PIECE], vec![0u8; PIECE]);
     for (name, data) in list {
         // Under `root` and nowhere else, whatever the list says.
         let Some(rel) = name.get(1..).and_then(|p| p.strip_prefix('/')).filter(|p| Path::new(p).components().all(|c| matches!(c, Component::Normal(_)))) else { continue };
@@ -734,10 +776,19 @@ fn copy_out(root: &Path, list: &[(&str, &[u8])], exe: &std::fs::File, start: u64
                 let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(if f.runs { 0o700 } else { 0o600 }).open(&to).map_err(failed)?;
                 let (mut left, mut sum) = (f.size, SUM_START);
                 while left > 0 {
-                    let n = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
-                    from.read_exact(&mut buf[..n]).map_err(|_| Failed::Damaged)?;
-                    sum = sum_on(sum, &buf[..n]);
-                    out.write_all(&buf[..n]).map_err(failed)?;
+                    let n = PIECE.min(usize::try_from(left).unwrap_or(usize::MAX));
+                    let mut long = [0; 4];
+                    from.read_exact(&mut long).map_err(|_| Failed::Damaged)?;
+                    let bytes = buf.get_mut(..u32::from_le_bytes(long) as usize).ok_or(Failed::Damaged)?;
+                    from.read_exact(bytes).map_err(|_| Failed::Damaged)?;
+                    sum = sum_on(sum_on(sum, &long), bytes);
+                    let bytes = if bytes.len() == n {
+                        bytes
+                    } else {
+                        lz4::expand(bytes, &mut whole[..n]).ok_or(Failed::Damaged)?;
+                        &mut whole[..n]
+                    };
+                    out.write_all(bytes).map_err(failed)?;
                     left -= n as u64;
                 }
                 if sum != f.sum {
@@ -818,6 +869,38 @@ mod tests {
         assert_eq!(rel("/usr/bin/lua", "/etc/alternatives/lua"), "../../etc/alternatives/lua");
         assert_eq!(rel("/lib", "/usr/lib"), "usr/lib");
         assert_eq!(rel("/home/a/p/.venv/bin/python", "/usr/bin/python3"), "../../../../../usr/bin/python3");
+    }
+
+    #[test]
+    fn a_file_that_changes_meanwhile_is_packed_as_far_as_it_was_found() {
+        /// So many bytes, then its end, and then more, as a file that is written to meanwhile.
+        struct Grows(Vec<usize>);
+        impl Read for Grows {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let Some(n) = self.0.first_mut() else { return Ok(0) };
+                let k = buf.len().min(*n);
+                buf[..k].fill(7);
+                *n -= k;
+                if k == 0 {
+                    self.0.remove(0);
+                }
+                Ok(k)
+            }
+        }
+        let put_all = |from: Grows, size: usize| {
+            let mut out = Vec::new();
+            let (took, sum, long) = put(from, size as u64, &mut out, |e| e).unwrap();
+            assert!(sum == sum_on(SUM_START, &out) && long == out.len() as u64);
+            (took as usize, out)
+        };
+        // Longer than it was when it was opened: no more than that.
+        let (took, out) = put_all(Grows(vec![4 * PIECE]), PIECE + 10);
+        assert_eq!((took, out.len() < PIECE), (PIECE + 10, true));
+        // Cut, and written to again: only the last piece is a short one.
+        let (took, out) = put_all(Grows(vec![PIECE + PIECE / 2, PIECE]), 4 * PIECE);
+        assert_eq!(took, PIECE + PIECE / 2);
+        assert!(out.len() < PIECE);
+        assert_eq!(put_all(Grows(vec![]), 0), (0, Vec::new()));
     }
 
     #[test]

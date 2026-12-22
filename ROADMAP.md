@@ -9,7 +9,7 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 | | |
 | --- | --- |
 | **Current phase** | Phase 12, built programs carry their languages (designed 2026-12-19; Phase 11, the syntax refresh, done and pushed the same day) |
-| **Next task** | 12.4: the packed files compressed (12.3 done 2026-12-22: `app.packlist` adds up what the trial runs used) |
+| **Next task** | None chosen: Phase 12 is done but for 12.5, a plan (12.4 done 2026-12-22: the packed files compressed) |
 | **Released** | v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
 | **Last update** | 2026-12-22 |
 
@@ -200,8 +200,8 @@ I said yes to 12.1-12.4. `v2 FILE` doesn't change, and a program without blocks 
       runs on is packed, PyPy and LuaJIT too, and `--pack=py` chooses.
 - [x] **12.3** The list file: each trial run adds what it used to a plain list beside the script,
       `app.packlist`, and the program gets all the list names; lines can be added by hand.
-- [ ] **12.4** The packed files compressed (LZ4, my own code: Python 10.3 to 5.7 MB, Node 130 to
-      66 MB with the lz4 tool).
+- [x] **12.4** The packed files compressed (LZ4, my own code): Python's 11.2 to 5.5 MB, Node's 130 to
+      55 MB. The first start of a program with Node takes 196 ms instead of 168, later ones the same.
 
 ## Speed
 

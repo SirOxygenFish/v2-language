@@ -10072,6 +10072,94 @@ fn a_packed_program_carries_its_languages() {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn packed_files_are_compressed_in_the_program() {
+    // INTERNALS 23.7 (12.4): each file's pieces, of 1 MB, stand compressed where that is shorter, and
+    // the program's copy has every byte: files of no, one and many pieces, one byte around a piece's
+    // end, bytes that don't get shorter, and some that get exactly as long.
+    if !needs("py", "packed_files_are_compressed_in_the_program") {
+        return;
+    }
+    let home = TempHome::new();
+    let project = home.0.join("project");
+    std::fs::create_dir_all(project.join("data")).unwrap();
+    let lines: Vec<u8> = (0..1_600_000).flat_map(|i: u32| format!("{i}\n").into_bytes()).collect();
+    let mut x = 1u64;
+    let noise: Vec<u8> = (0..2_500_000).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x as u8 }).collect();
+    let same = b"abcdefghijklmnabcdopqrstuv";
+    let files: [(&str, &[u8]); 8] = [("empty", b""), ("one", b"1"), ("same", same), ("less", &lines[..(1 << 20) - 1]), ("piece", &lines[..1 << 20]), ("more", &lines[..(1 << 20) + 1]), ("lines", &lines), ("noise", &noise)];
+    for (name, bytes) in files {
+        std::fs::write(project.join("data").join(name), bytes).unwrap();
+    }
+    std::fs::write(project.join("app.v2"), "@py { print(\"ran\") }\n").unwrap();
+    std::fs::write(project.join("app.packlist"), "data\n").unwrap();
+    let (code, out, err) = build_in(&project, &home.0, &["--pack", "app.v2"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let size = |p: &Path| std::fs::metadata(p).unwrap().len();
+    let packed = size(&project.join("app")) - size(Path::new(env!("CARGO_BIN_EXE_v2")));
+    let (alone, other) = (TempHome::new(), TempHome::new());
+    std::fs::rename(project.join("app"), alone.0.join("app")).unwrap();
+    std::fs::remove_dir_all(&project).unwrap();
+    assert_eq!(run_packed(&alone.0.join("app"), Some(&other.0), &[], &[]), (Some(0), "ran\n".into(), String::new()));
+    let copy = find_dir(&other.0.join(".v2/cache/packed"), "data").expect("the project's copy");
+    for (name, bytes) in files {
+        assert!(std::fs::read(copy.join(name)).unwrap() == bytes, "{name}");
+    }
+    // Half of the lines at least is saved, whatever Python's files take.
+    let raw = Command::new("find").arg(other.0.join(".v2/cache/packed")).args(["-type", "f", "-printf", "%s\n"]).output().unwrap();
+    let raw: u64 = String::from_utf8(raw.stdout).unwrap().lines().map(|n| n.parse::<u64>().unwrap()).sum();
+    assert!(packed + lines.len() as u64 / 2 < raw, "{packed} {raw}");
+
+    // Under a limit on processes that leaves no thread to start, the build's own thread does it all.
+    std::fs::create_dir(home.0.join("few")).unwrap();
+    std::fs::write(home.0.join("few/app.packlist"), "lines\n").unwrap();
+    std::fs::write(home.0.join("few/lines"), &lines[..3_000_000]).unwrap();
+    std::fs::write(home.0.join("few/app.v2"), "@py {\n    import os, resource\n    build = int(open(f\"/proc/{os.getppid()}/stat\").read().rsplit(\") \", 1)[1].split()[1])\n    resource.prlimit(build, resource.RLIMIT_NPROC, (1, 1))\n    print(open(f\"/proc/{build}/cmdline\").read().split(\"\\0\")[1:3])\n}\n").unwrap();
+    let (code, out, err) = build_in(&home.0.join("few"), &home.0, &["--pack", "app.v2"]);
+    assert!(code == Some(0) && out.starts_with("['build', '--pack']\n"), "{out}{err}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_build_ended_while_it_packs_leaves_nothing_in_the_project() {
+    // INTERNALS 23.7: compressing takes a while, and a second Ctrl+C after a server's comes then.
+    if !needs("py", "a_build_ended_while_it_packs_leaves_nothing_in_the_project") {
+        return;
+    }
+    let home = TempHome::new();
+    let project = home.0.join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("app.v2"), "@py { 1 }\n").unwrap();
+    std::fs::write(project.join("app.packlist"), "big\n").unwrap();
+    std::fs::File::create(project.join("big")).unwrap().set_len(1 << 30).unwrap();
+    let mut cmd = v2_command(&home.0);
+    cmd.args(["build", "--pack", "app.v2"]).current_dir(&project).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = cmd.spawn().unwrap();
+    // The new program, wherever it is made: a hidden file until it is done. Longer than V2 and a
+    // little: its packed files are being written.
+    let staged = |dir: &Path| -> bool {
+        let v2 = std::fs::metadata(env!("CARGO_BIN_EXE_v2")).unwrap().len();
+        std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with('.') && !name.starts_with(".trial") && name.contains(&format!(".tmp{}-", child.id())) && e.metadata().is_ok_and(|m| m.len() > v2 + 100_000)
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let builds = || std::fs::read_dir(home.0.join(".v2/cache/build")).into_iter().flatten().flatten().map(|e| e.path());
+    while !staged(&project) && !builds().any(|d| staged(&d)) {
+        assert!(Instant::now() < deadline, "no program is being made");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // SAFETY: a plain signal to the build this test started.
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    let status = child.wait().unwrap();
+    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGINT), "{status:?}");
+    let mut left = names_in(&project);
+    left.sort();
+    assert_eq!(left, ["app.packlist", "app.v2", "big"]);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn a_packed_program_carries_node_and_its_packages() {
     // DOCS 15.1, INTERNALS 23.7: ts runs on the packed node too, a package comes from
     // node_modules and a file by its path, and --pack=js leaves Python to the machine.
