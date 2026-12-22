@@ -197,6 +197,21 @@ best: ada
 ForeignError ZeroDivisionError division by zero
 ```
 
+### One file to give away
+
+`v2 build` makes a program from a script (it needs a C compiler), and with `--pack` the languages
+that its blocks use are in it too:
+
+```bash
+v2 build --pack stats.v2
+./stats
+```
+
+`stats` is one file, about 15 MB (65 MB with Node.js), and runs on a computer that has neither V2 nor
+Python, if its glibc is at least as new as yours. To see what the languages need, `--pack` runs the
+script once; its list says what went in: read it before you give the program to someone.
+[DOCS 15.1](DOCS.md#151-building-a-program) has the rest.
+
 Coming from Python or JavaScript? [DOCS 2](DOCS.md#coming-from-python-or-javascript) has a table
 of what each thing is called in V2, and the rest of the language in short.
 
@@ -285,7 +300,7 @@ package prints when it loads, and the error for a misspelled package name, come 
 - **A V2 function given to Python or JavaScript** can be called only while V2 is in a call to
   that language, on its main thread: not from a helper thread or a timer.
 - **Ctrl+C and `exit(n)` stop at once:** `finally` blocks don't run, in any language.
-- **No REPL, no package manager of its own, no editor plugins.** V2 is at 0.1: syntax and
+- **No REPL, no package manager of its own, no editor plugins.** V2 is young: syntax and
   behavior may still change.
 
 The whole list, with the details, is in [DOCS](DOCS.md#known-limitations). Stuck? See its
