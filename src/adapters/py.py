@@ -760,6 +760,20 @@ if __name__ == "__main__":
             return {"$v2": "float", "v": "inf" if f > 0 else "-inf"}
         return f
 
+    def is_a(x, abstract):
+        """isinstance for an abstract class. Its check keeps a set of the classes it has seen, which
+        one whose metaclass defines __eq__ alone can't be in: such a class is what its bases are."""
+        try:
+            return isinstance(x, abstract)
+        except TypeError:
+            return any(base_is_a(c, abstract) for c in type(x).__mro__)
+
+    def base_is_a(c, abstract):
+        try:
+            return issubclass(c, abstract)
+        except TypeError:
+            return c is abstract
+
     def encode(x, depth=0, path=None):
         """A Python value for V2 (10.6): plain data copied, anything else a handle."""
         t = type(x)
@@ -785,7 +799,7 @@ if __name__ == "__main__":
             return {"$v2": "bytes", "b64": base64.b64encode(x).decode("ascii")}
         if isinstance(x, bool) or is_numpy(x, "bool_", "bool"):
             return bool(x)
-        if isinstance(x, numbers.Integral):
+        if is_a(x, numbers.Integral):
             n = int(x)
             return n if I64_MIN <= n <= I64_MAX else handle_tag(x)
         if isinstance(x, float) or (is_numpy(x) and isinstance(x, numbers.Real)):
@@ -1176,11 +1190,17 @@ if __name__ == "__main__":
     # by identity: a type whose metaclass defines __eq__ alone can't be hashed.
     PLAIN_TYPES = (type(None), bool, int, float, str, bytes, list, tuple, dict)
 
+    def is_awaitable(x):
+        try:
+            return inspect.isawaitable(x)
+        except TypeError:  # is_a's
+            return hasattr(type(x), "__await__")
+
     def await_if_awaitable(x, refusal):
         """x, awaited on the session's loop if awaitable; `refusal` is the error when a loop is
         already running in this thread (9.8)."""
         t = type(x)
-        if any(t is p for p in PLAIN_TYPES) or not inspect.isawaitable(x):
+        if any(t is p for p in PLAIN_TYPES) or not is_awaitable(x):
             return x
         asyncio = get_asyncio()
         try:
@@ -1850,7 +1870,7 @@ if __name__ == "__main__":
             return "null"
         if isinstance(k, bool) or is_numpy(k, "bool_", "bool"):
             return "true" if k else "false"
-        if isinstance(k, numbers.Integral):
+        if is_a(k, numbers.Integral):
             # Outside i64 it is a ConvertError, never a rounded float (numpy ints are Real too).
             if I64_MIN <= int(k) <= I64_MAX:
                 return str(int(k))
@@ -1933,7 +1953,7 @@ if __name__ == "__main__":
             return x
         if isinstance(x, bool) or is_numpy(x, "bool_", "bool"):
             return bool(x)
-        if isinstance(x, numbers.Integral):
+        if is_a(x, numbers.Integral):
             n = int(x)
             if not I64_MIN <= n <= I64_MAX:
                 raise Fail("MarshalError", "to_data(): can't convert int to V2 data (it needs more than 64 bits): pass it as text, as in @py(h) { str(h) }")
@@ -1948,7 +1968,7 @@ if __name__ == "__main__":
             return encode(x, depth, path)  # V2's own values go back as they came (10.6)
         if depth >= MAX_DEPTH:
             raise Fail("MarshalError", "to_data(): value nested deeper than %d levels" % MAX_DEPTH)
-        mapping = isinstance(x, collections.abc.Mapping)
+        mapping = is_a(x, collections.abc.Mapping)
         if mapping or isinstance(x, (list, tuple, set, frozenset)):
             if id(x) in path:
                 raise Fail("MarshalError", "to_data(): can't convert a %s that contains itself" % type_name(x))
@@ -1977,7 +1997,7 @@ if __name__ == "__main__":
                 if path.hooks >= MAX_DEPTH:
                     raise Fail("MarshalError", "to_data(): value nested deeper than %d levels" % MAX_DEPTH)
                 size = getattr(x, "size", None)
-                if isinstance(size, numbers.Integral) and not isinstance(size, bool):
+                if is_a(size, numbers.Integral) and not isinstance(size, bool):
                     refuse_big(x, hook, int(size))
                 path.add(id(x))
                 path.hooks += 1
@@ -2019,7 +2039,7 @@ if __name__ == "__main__":
         elif depth == 0:
             how = form % src
         elif depth == 1 and path.hooks == len(path.chain):
-            if isinstance(path.base, collections.abc.Mapping):
+            if is_a(path.base, collections.abc.Mapping):
                 # A block's dict comes back as data only with str keys: other keys become their
                 # text (an int's is V2's too), else the block's value would be a handle.
                 try:
@@ -2061,7 +2081,7 @@ if __name__ == "__main__":
         if op == "iter":
             # Two loop variables: a mapping, or anything with an items() method (a pandas
             # Series or DataFrame), gives each key and value (11.4).
-            mapping = isinstance(obj, collections.abc.Mapping) or (
+            mapping = is_a(obj, collections.abc.Mapping) or (
                 bool(m.get("pairs")) and not isinstance(obj, (str, bytes)) and callable(getattr(obj, "items", None))
             )
             it = iter(obj.items()) if mapping else iter(obj)

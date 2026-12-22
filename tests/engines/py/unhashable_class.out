@@ -1,0 +1,12 @@
+5 10 a point 3 5
+item 1
+item 2
+5
+8
+{"a": 1, "b": 2} [1, 2] {"a": 1, "b": 2}
+a 1
+b 2
+a 1
+b 2
+5 {"c": 8}
+ForeignError Oops no

@@ -1,0 +1,50 @@
+// requires: py
+// A class whose metaclass defines __eq__ alone can't be hashed, which Python's
+// abstract classes (Awaitable, Mapping, Integral) need: its values work as any other's. The
+// expected output is what the same program gives with plain classes.
+@py {
+    import collections.abc
+
+    class Meta(type):
+        def __eq__(self, other): return self is other
+    class AbcMeta(type(collections.abc.Mapping)):
+        def __eq__(self, other): return self is other
+
+    class Point(metaclass=Meta):
+        def __init__(self): self.x = 5
+        def twice(self): return self.x * 2
+        def __len__(self): return 3
+        def __iter__(self): return iter([1, 2])
+        def __str__(self): return "a point"
+    class Count(int, metaclass=Meta): pass
+    class Names(dict, metaclass=Meta): pass
+    class Items(list, metaclass=Meta): pass
+    class Table(collections.abc.Mapping, metaclass=AbcMeta):
+        def __getitem__(self, k): return {"a": 1, "b": 2}[k]
+        def __iter__(self): return iter(["a", "b"])
+        def __len__(self): return 2
+    class Oops(Exception, metaclass=Meta): pass
+
+    def point(): return Point()
+    def cls(): return Point
+    def count(): return Count(7)
+    def names(): return Names(a=1, b=2)
+    def items(): return Items([1, 2])
+    def table(): return Table()
+    def oops(): raise Oops("no")
+    def x_of(p): return p.x
+    def nested(): return [Point(), {"c": Count(8)}]
+    @export { point, cls, count, names, items, table, oops, x_of, nested }
+}
+import { point, cls, count, names, items, table, oops, x_of, nested } from @py
+
+let p = point()
+print(p.x, p.twice(), str(p), len(p), x_of(p))
+for v in p { print("item", v) }
+print(cls()().x)
+print(count() + 1)
+print(to_data(names()), to_data(items()), to_data(table()))
+for k, v in names() { print(k, v) }
+for k, v in table() { print(k, v) }
+print(nested()[0].x, nested()[1])
+try { oops() } catch e { print(e.type, e.foreign_type, e.message) }
