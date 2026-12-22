@@ -10,12 +10,14 @@ pub mod c;
 pub mod cache;
 pub mod carried;
 pub mod go;
+pub mod packed;
 pub mod program;
 pub mod runs;
 mod typed;
 pub mod unicode;
 pub mod rust;
 pub mod shims;
+pub mod trial;
 pub mod zig;
 
 use std::collections::HashMap;
@@ -598,6 +600,7 @@ impl Interp {
         if !art.library {
             let argv = [art.path.clone().into_os_string()];
             let limit = self.call_limit(tag);
+            packed::starting(trial::BLOCK, "".as_ref(), &mut Vec::new());
             let value = self.run_program(tag, &argv, &[], want_value, limit, at)?;
             return Ok((value, Vec::new()));
         }

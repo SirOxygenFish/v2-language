@@ -67,7 +67,10 @@ impl Registry {
         if let Some(r) = self.resolved.borrow().get(&spec.id) {
             return r.clone();
         }
+        // In a program that carries it (23.7): from there, with nothing probed.
+        let packed = crate::build::packed::engine(spec, &self.cfg);
         let r = match &spec.session_of {
+            _ if packed.is_some() => Ok(packed.expect("just seen")),
             _ if spec.custom.is_some() => self.resolve_custom(spec),
             Some(host) => {
                 let host_spec = self.specs.iter().find(|s| s.id == *host).cloned().expect("a built-in session engine");

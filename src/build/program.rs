@@ -13,6 +13,9 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use indexmap::IndexSet;
+
+use super::packed::Ask;
 use crate::engines::imports::FileScope;
 use crate::runtime::builtins::BUILTINS;
 use crate::runtime::methods::{MethodDef, BYTES_METHODS, DICT_METHODS, LIST_METHODS, STR_METHODS};
@@ -64,18 +67,18 @@ fn built_builtins(carried: bool) -> impl Iterator<Item = &'static crate::runtime
     BUILTINS.iter().filter(move |d| carried || !ENGINE_BUILTINS.contains(&d.name))
 }
 
-/// `v2 build FILE`: the exit code (19.5).
-pub fn build(path: &str, cfg: Rc<crate::config::Config>) -> i32 {
+/// `v2 build FILE`, `pack` with `--pack` (23.7): the exit code (19.5).
+pub fn build(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>) -> i32 {
     // A build a run started (23.5): its lock goes, and a failure is marked, however it ends.
     let for_run = super::runs::for_run();
-    let code = build_to(path, cfg, for_run.as_deref());
+    let code = build_to(path, pack, cfg, for_run.as_deref());
     if let Some(exe) = &for_run {
         super::runs::finished(exe, code);
     }
     code
 }
 
-fn build_to(path: &str, cfg: Rc<crate::config::Config>, for_run: Option<&Path>) -> i32 {
+fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_run: Option<&Path>) -> i32 {
     if let Some(msg) = crate::cli::entry_error(path, &[], "v2 build") {
         stderrln!("v2: {msg}");
         return 2;
@@ -160,7 +163,7 @@ fn build_to(path: &str, cfg: Rc<crate::config::Config>, for_run: Option<&Path>) 
         }
     }
     if let Some(exe) = for_run {
-        return if compile(&c, exe, cfg, None).is_ok() { 0 } else { 1 };
+        return if compile(&c, exe, cfg, None, None).is_ok() { 0 } else { 1 };
     }
     // The sources a carried runtime reads again (23.6): every file, in the order of their ids,
     // each with its path from the script's folder; and which of them is the script.
@@ -175,17 +178,37 @@ fn build_to(path: &str, cfg: Rc<crate::config::Config>, for_run: Option<&Path>) 
     });
     // And what its compiled blocks and `build:` languages' blocks compile to, compiled now, so
     // no toolchain is looked for when it runs.
+    let mut needs = Vec::new();
     if let Some(entries) = sources.as_mut() {
         match super::carried::compile_blocks(&sm, &sm.file(file).path, cfg.clone(), path) {
-            Ok(built) => entries.extend(built),
+            Ok(built) => {
+                entries.extend(built.entries);
+                needs = built.needs;
+            }
             Err(code) => return code,
         }
     }
-    match compile(&c, &out, cfg, sources.as_deref()) {
-        Ok(()) => {
+    let packing = match pack.map(|ask| Packing::new(ask, &needs, reg.as_ref(), sm.file(file).path.parent().unwrap_or(Path::new("/")), &out, &cfg)) {
+        Some(Err(msg)) => {
+            stderrln!("v2: {msg}");
+            return 2;
+        }
+        Some(Ok(p)) if p.needs.is_empty() => {
+            stderrln!("v2: nothing to pack: {} uses no language that needs a program where it runs", sm.file(file).display);
+            None
+        }
+        p => p.and_then(Result::ok),
+    };
+    match compile(&c, &out, cfg.clone(), sources.as_deref(), packing.as_ref()) {
+        Ok(report) => {
             let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             stdoutln!("built {name} ({nfiles} file{})", if nfiles == 1 { "" } else { "s" });
+            stdout!("{report}");
             0
+        }
+        Err(Failure::NotPacked(msg)) => {
+            stderrln!("v2: nothing is built: {msg}");
+            1
         }
         Err(Failure::NoCompiler(msg)) => {
             stderrln!("v2: {msg}");
@@ -220,8 +243,54 @@ fn output_path(source: &Path) -> PathBuf {
     source.with_file_name(stem)
 }
 
+/// What `--pack` packs, and how its trial run goes (23.7).
+struct Packing<'a> {
+    ask: &'a Ask,
+    /// The program's languages that need a program where they run, by id.
+    needs: IndexSet<String>,
+    /// Those `--pack=…` names, else none: all of them.
+    chosen: IndexSet<String>,
+    /// The version `v2 build` found of each.
+    versions: Vec<(String, Option<crate::engines::spec::Version>)>,
+    /// The script's folder.
+    script: PathBuf,
+    /// The program's name in its trial run.
+    name: OsString,
+    cfg: &'a crate::config::Config,
+}
+
+impl<'a> Packing<'a> {
+    fn new(ask: &'a Ask, needs: &[(String, String)], reg: Option<&crate::engines::registry::Registry>, script: &Path, out: &Path, cfg: &'a crate::config::Config) -> Result<Packing<'a>, String> {
+        let mut chosen = IndexSet::new();
+        for tag in &ask.langs {
+            let spec = reg.and_then(|r| r.canonical(tag));
+            let id = spec.map(|s| s.session_of.as_ref().unwrap_or(&s.id).to_string());
+            match needs.iter().find(|(t, l)| t == tag || Some(l) == id.as_ref()) {
+                Some((_, id)) => chosen.insert(id.clone()),
+                None if spec.is_some_and(|s| s.kind == crate::engines::spec::EngineKind::Compiled) => return Err(format!("--pack={tag}: v2 build compiles {tag} blocks into the program, so there is nothing to pack")),
+                None => return Err(format!("--pack={tag}: the script uses no {tag}")),
+            };
+        }
+        let ids: IndexSet<String> = needs.iter().map(|(_, id)| id.clone()).collect();
+        let version = |id: &String| reg.and_then(|r| r.canonical(id).and_then(|s| r.resolve(s).ok())).and_then(|e| e.version);
+        let versions = ids.iter().map(|id| (id.clone(), version(id))).collect();
+        Ok(Packing { ask, needs: ids, chosen, versions, script: script.to_path_buf(), name: out.into(), cfg })
+    }
+
+    /// The trial run of `exe`, and what goes into the program from it.
+    fn trial(&self, exe: &Path) -> Result<super::packed::Chosen, String> {
+        stderrln!("v2: trial run: what the script's languages use now goes into the program");
+        let args: Vec<OsString> = std::iter::once(self.name.clone()).chain(self.ask.args.iter().map(OsString::from)).collect();
+        let trial = super::trial::of(exe, &args)?;
+        let version = |id: &str| self.versions.iter().find(|(l, _)| l == id).and_then(|(_, v)| *v);
+        super::packed::choose(&trial, &self.needs, &self.chosen, self.ask, &self.script, self.cfg, version)
+    }
+}
+
 enum Failure {
     NoCompiler(String),
+    /// `--pack`'s trial run failed.
+    NotPacked(String),
     Refused(String),
     Io(String),
 }
@@ -231,8 +300,10 @@ enum Failure {
 /// temp name and a rename.
 /// `carry`: the program carries the runtime (23.6): its code is a shared object with the same
 /// runtime built as one (`-fPIC`, a cache key of its own), and `out` is this `v2`, then the
-/// shared object and `carry`'s entries, then the trailer.
-fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config>, carry: Option<&[(String, Vec<u8>)]>) -> Result<(), Failure> {
+/// shared object and `carry`'s entries, then the trailer. `packing`: the program is run once from
+/// the build's temp folder, and what that run used goes into `out` too; returned is what to say
+/// about it.
+fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config>, carry: Option<&[(String, Vec<u8>)]>, packing: Option<&Packing>) -> Result<String, Failure> {
     let reg = crate::engines::registry::Registry::real(cfg, crate::engines::resolve::CacheMode::ReadWrite);
     let cc: Vec<OsString> = match reg.resolve_tag("c") {
         Ok(e) => e.argv.clone(),
@@ -314,22 +385,38 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
         argv.extend(["-o", "prog", "-lm", "-lpthread"].map(OsString::from));
         r = run_cc(&argv, &tmp);
     }
+    let mut report = String::new();
     if r.is_ok() {
+        let prog = tmp.join("prog");
+        let mut chosen = None;
+        if let (Some(entries), Some(packing)) = (carry, packing) {
+            let exe = tmp.join("trial");
+            let trial = [entries, &[("trial".to_string(), packing.script.as_os_str().as_encoded_bytes().to_vec())]].concat();
+            let ran = carry_in_place(&prog, &trial, None, &exe).map_err(|e| Failure::Io(format!("cannot write {}: {e}", exe.display())));
+            match ran.and_then(|()| packing.trial(&exe).map_err(Failure::NotPacked)) {
+                Ok(c) => chosen = Some(c),
+                Err(f) => {
+                    let _ = std::fs::remove_dir_all(&tmp);
+                    return Err(f);
+                }
+            }
+        }
         let placed = match carry {
-            None => put_in_place(&tmp.join("prog"), out),
-            Some(entries) => carry_in_place(&tmp.join("prog"), entries, out),
+            None => put_in_place(&prog, out),
+            Some(entries) => carry_in_place(&prog, entries, chosen.as_ref(), out),
         };
         if let Err(e) = placed {
             let _ = std::fs::remove_dir_all(&tmp);
             return Err(Failure::Io(format!("cannot write {}: {e}", out.display())));
         }
+        report = chosen.map(|c| c.report).unwrap_or_default();
     }
     if !cfg!(debug_assertions) || std::env::var_os("V2_TEST_BUILD_KEEP").is_none() {
         let _ = std::fs::remove_dir_all(&tmp);
     } else {
         stderrln!("v2: kept {}", tmp.display());
     }
-    r
+    r.map(|()| report)
 }
 
 /// `prog` copied next to `out` under a new name, then renamed over it, so `out` is never half
@@ -340,14 +427,17 @@ fn put_in_place(prog: &Path, out: &Path) -> std::io::Result<()> {
 }
 
 /// `put_in_place` for a program that carries the runtime (23.6): this `v2` as it is on disk,
-/// then the payload (`prog`, the shared object, and `entries`), then the trailer.
-fn carry_in_place(prog: &Path, entries: &[(String, Vec<u8>)], out: &Path) -> std::io::Result<()> {
-    use std::io::{Read, Write};
+/// then the packed files (23.7), the payload (`prog`, the shared object, `entries` and the packed
+/// files' list), and the trailer.
+fn carry_in_place(prog: &Path, entries: &[(String, Vec<u8>)], packed: Option<&super::packed::Chosen>, out: &Path) -> std::io::Result<()> {
+    use std::io::{Read, Seek, Write};
     place(prog, out, |from, to| {
-        let offset = std::io::copy(&mut std::fs::File::open(std::env::current_exe()?)?, to)?;
+        std::io::copy(&mut std::fs::File::open(std::env::current_exe()?)?, to)?;
+        let list = packed.map(|p| p.write(to)).transpose()?;
+        let offset = to.stream_position()?;
         let mut so = Vec::new();
         from.read_to_end(&mut so)?;
-        let all: Vec<(String, Vec<u8>)> = std::iter::once(("prog.so".to_string(), so)).chain(entries.iter().cloned()).collect();
+        let all: Vec<(String, Vec<u8>)> = std::iter::once(("prog.so".to_string(), so)).chain(entries.iter().cloned()).chain(list.map(|l| ("packed".to_string(), l))).collect();
         let payload = super::carried::pack(&all);
         to.write_all(&payload)?;
         to.write_all(&super::carried::trailer(offset, &payload))

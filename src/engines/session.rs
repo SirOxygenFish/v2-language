@@ -355,6 +355,7 @@ impl Interp {
         if keep.len() == 2 {
             env.push(("V2_VEP_FDS".into(), "3,4".into()));
         }
+        crate::build::packed::starting(&key, &argv[0], &mut env);
         let (stdin, stdout) = if fds.is_some() { (Pipe::Null, Pipe::Stderr) } else { (Pipe::Piped, Pipe::Piped) };
         let spawned = match no_pipes {
             Some(e) => {
@@ -1121,7 +1122,8 @@ impl Interp {
         // open() can't read as UTF-8, 9.6; an ImportError's installed package whose module is
         // named otherwise, which wins over the host's install line, 13.5).
         if let Some(hint) = e.get("hint").and_then(Json::as_str).filter(|_| matches!(&*err.kind, "ForeignError" | "ImportError")) {
-            let _ = err.hint.set(hint.into());
+            let hint = crate::build::packed::hint(&self.sessions[s].key, &err, "", Some(hint.into()));
+            let _ = err.hint.set(hint.unwrap_or_default().into());
         }
         if &*err.kind == "ForeignError" {
             // A foreign exception's own simple fields (Node's `code: "ENOENT"`, the n of
@@ -1132,7 +1134,8 @@ impl Interp {
             // A block's own require() or import() of a package Node didn't find: the hints an
             // @import of it gets (13.5).
             let code = e.get("data").and_then(|d| d.get("code")).and_then(Json::as_str);
-            if let Some(hint) = code.filter(|_| err.hint.get().is_none() && &*self.tag(s) == "js").and_then(|c| super::imports::block_module_hint(message, c)) {
+            let hint = code.filter(|_| err.hint.get().is_none() && &*self.tag(s) == "js").and_then(|c| super::imports::block_module_hint(message, c));
+            if let Some(hint) = crate::build::packed::hint(&self.sessions[s].key, &err, code.unwrap_or_default(), hint) {
                 let _ = err.hint.set(hint.into());
             }
         }

@@ -1073,6 +1073,7 @@ __attribute__((visibility("default"))) int v2_carried(const V2Host *h, V2Prog *p
     v2_interrupted = h->interrupted;
     *prog = (V2Prog){prog_call, prog_release, prog_depth, prog_frame, prog_name, prog_top};
     v2_share_last_bytes(h->last_byte, h->last_err_byte, h->wrote_at);
+    v2_program_dir = h->dir;
     /* The runtime's thread, signals and streams are as a run's: only the program's own state. */
     v2_setup(argc, argv, v2_program);
     v2_stack_base = __builtin_frame_address(0);

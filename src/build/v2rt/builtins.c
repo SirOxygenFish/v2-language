@@ -331,6 +331,7 @@ _Noreturn void v2_exit(int code) {
 int g_argc;
 char **g_argv;
 static Str *exe_dir;
+const char *v2_program_dir;
 
 /* Text that may not be UTF-8, with U+FFFD for each bad sequence (lossy, as Rust decodes). */
 /* Text as Rust's String::from_utf8_lossy makes it: each maximal invalid part (a lead byte and
@@ -1236,6 +1237,10 @@ int v2b_to_data(V *a, int site, V *out) {
 
 /* script_dir() of the code at `site`: a new reference. */
 Str *v2_script_dir_of(int site) {
+    if (!exe_dir && v2_program_dir) {
+        exe_dir = v2_lossy(v2_program_dir, strlen(v2_program_dir));
+        exe_dir->h.rc = V2_IMMORTAL;
+    }
     if (!exe_dir) {
         char path[4096];
         ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);

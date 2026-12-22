@@ -1846,6 +1846,7 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     // the console's code page, and CJK not at all): UTF-8 instead, unless the user chose (5.10).
     let utf8 = std::env::var_os("PYTHONIOENCODING").is_none().then(|| (OsString::from("PYTHONIOENCODING"), OsString::from("utf-8")));
     // On Unix the program sees the name as written (`ls`), as from a shell (7.5).
+    crate::build::packed::starting(crate::build::trial::EXEC, "".as_ref(), &mut Vec::new());
     let ran = process::run_captured_as(&argv, Some(std::ffi::OsStr::new(name)), utf8.as_slice(), None, input);
     // A signal that came while the program ran (its own `kill $PPID` too) ends the run here.
     stop_if_interrupted();

@@ -1803,7 +1803,7 @@ impl Interp {
                         .or_else(|| commonjs_hint(&e.message, &joined, &dir)),
                     _ => None,
                 };
-                if let Some(hint) = hint {
+                if let Some(hint) = crate::build::packed::hint(&key, e, "", hint) {
                     let _ = e.hint.set(hint.into());
                 }
             }

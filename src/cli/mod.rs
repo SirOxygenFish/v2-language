@@ -1,10 +1,12 @@
 //! Command-line parsing (INTERNALS 19.1).
 //!
-//! `v2 FILE [ARGS...]`, `v2 check FILE`, `v2 build FILE`, `v2 doctor`, `v2 cache clean`,
-//! `v2 --version`, `v2 --help`. `--version` and `--help` (or `-h`) are the only flags, and only as
-//! the first word. A first word that is exactly `check`, `build`,
+//! `v2 FILE [ARGS...]`, `v2 check FILE`, `v2 build [--pack[=LANGS]] FILE [-- ARGS...]`, `v2 doctor`,
+//! `v2 cache clean`, `v2 --version`, `v2 --help`. `--version` and `--help` (or `-h`) are flags only
+//! as the first word, and `--pack` is `v2 build`'s. A first word that is exactly `check`, `build`,
 //! `doctor` or `cache` is a subcommand; any other word is the script, and everything after it
 //! goes to `args()` untouched.
+
+use crate::build::packed::Ask;
 
 mod entry;
 pub use entry::{entry_error, foreign_file_note, shell_word};
@@ -17,8 +19,8 @@ pub enum Command {
     Script { file: String, args: Vec<String> },
     /// `v2 check FILE`
     Check { file: String },
-    /// `v2 build FILE`
-    Build { file: String },
+    /// `v2 build FILE`, with `--pack` what to pack (23.7)
+    Build { file: String, pack: Option<Ask> },
     /// `v2 doctor`
     Doctor,
     /// `v2 cache clean`
@@ -38,6 +40,9 @@ Usage:
   v2 FILE [ARGS...]   run a script; ARGS become args()
   v2 check FILE       check a script's V2 syntax without running anything
   v2 build FILE       compile a script into one program
+  v2 build --pack FILE [-- ARGS...]
+                      and put the languages it uses in it (Python, Node, ...): runs it once,
+                      with ARGS, to see what they need; --pack=py,js for only those
   v2 doctor           show every language: found or not, its version, and where
   v2 cache clean      delete V2's caches (~/.v2/cache)
   v2 --version        print the version
@@ -86,12 +91,33 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
         // `--help` after a command is a request for help, not a file or a typo.
         "check" | "build" | "doctor" | "cache" if rest.first().is_some_and(|w| w == "--help" || w == "-h") => Ok(Command::Help),
         "build" => {
-            if let Some(flag) = rest.iter().find(|w| w.starts_with('-')) {
-                return Err(UsageError(format!("unknown flag `{flag}` after `v2 build`")));
+            let (own, args) = match rest.iter().position(|w| w == "--") {
+                Some(i) => (&rest[..i], Some(&rest[i + 1..])),
+                None => (rest, None),
+            };
+            let mut pack = None;
+            let mut files = Vec::new();
+            for word in own {
+                match word.strip_prefix("--pack") {
+                    Some("") => pack = Some(Vec::new()),
+                    Some(langs) if langs.starts_with('=') => {
+                        let langs: Vec<String> = langs[1..].split(',').map(|l| l.trim().to_string()).collect();
+                        if langs.iter().any(String::is_empty) {
+                            return Err(UsageError(format!("`{word}` names no language: write their tags with commas, as in --pack=py,js")));
+                        }
+                        pack = Some(langs);
+                    }
+                    _ if word.starts_with('-') => return Err(UsageError(format!("unknown flag `{word}` after `v2 build`"))),
+                    _ => files.push(word),
+                }
             }
-            match rest {
-                [file] => Ok(Command::Build { file: file.clone() }),
+            if args.is_some() && pack.is_none() {
+                return Err(UsageError("`--` after `v2 build` gives arguments to the trial run of --pack, which isn't there".into()));
+            }
+            match files[..] {
+                [file] => Ok(Command::Build { file: file.clone(), pack: pack.map(|langs| Ask { langs, args: args.unwrap_or_default().to_vec() }) }),
                 [] => Err(UsageError("`v2 build` needs a FILE".into())),
+                [_, extra, ..] if pack.is_some() => Err(UsageError(format!("unexpected argument `{extra}` after `v2 build FILE`: arguments for the trial run go after --"))),
                 [_, extra, ..] => Err(UsageError(format!("unexpected argument `{extra}` after `v2 build FILE`: it builds one script"))),
             }
         }
@@ -159,6 +185,21 @@ mod tests {
         // Nothing may follow them.
         assert_eq!(p(&["--version", "x"]).unwrap_err().0, "unexpected argument `x` after `v2 --version`");
         assert_eq!(p(&["--help", "x"]).unwrap_err().0, "unexpected argument `x` after `v2 --help`");
+    }
+
+    #[test]
+    fn build_takes_pack_and_its_trial_runs_arguments() {
+        let ask = |langs: &[&str], args: &[&str]| Some(Ask { langs: langs.iter().map(|s| s.to_string()).collect(), args: args.iter().map(|s| s.to_string()).collect() });
+        let build = |pack| Command::Build { file: "a.v2".into(), pack };
+        assert_eq!(cmd(&["build", "a.v2"]), build(None));
+        assert_eq!(cmd(&["build", "--pack", "a.v2"]), build(ask(&[], &[])));
+        assert_eq!(cmd(&["build", "a.v2", "--pack=py, js", "--", "x", "--pack", "--"]), build(ask(&["py", "js"], &["x", "--pack", "--"])));
+        let wrong = |args: &[&str]| p(args).unwrap_err().0;
+        assert_eq!(wrong(&["build", "--pack=", "a.v2"]), "`--pack=` names no language: write their tags with commas, as in --pack=py,js");
+        assert_eq!(wrong(&["build", "--packs", "a.v2"]), "unknown flag `--packs` after `v2 build`");
+        assert_eq!(wrong(&["build", "a.v2", "--", "x"]), "`--` after `v2 build` gives arguments to the trial run of --pack, which isn't there");
+        assert_eq!(wrong(&["build", "--pack", "a.v2", "x"]), "unexpected argument `x` after `v2 build FILE`: arguments for the trial run go after --");
+        assert_eq!(wrong(&["build", "--pack", "--", "a.v2"]), "`v2 build` needs a FILE");
     }
 
     #[test]

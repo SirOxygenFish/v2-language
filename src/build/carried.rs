@@ -31,7 +31,13 @@ const TRAILER: u64 = 32;
 /// A payload's checksum (FNV-1a, 64 bits): it catches a file cut or changed on its way, not one
 /// changed on purpose.
 pub fn sum(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+    sum_on(SUM_START, bytes)
+}
+
+/// The sum of no bytes, and the sum `h` with `bytes` after what it holds.
+pub const SUM_START: u64 = 0xcbf2_9ce4_8422_2325;
+pub fn sum_on(h: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(h, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
 /// A payload: each entry's name (its length as a u32 first) and data (its length as a u64 first).
@@ -188,6 +194,8 @@ pub struct V2Host {
     last_err_byte: *mut u8,
     /// When either side last wrote stdout (`builtins::wrote_at`).
     wrote_at: *mut f64,
+    /// A trial run's (23.7): the folder `script_dir()` gives, not the executable's; else null.
+    dir: *const c_char,
 }
 
 /// What this runtime calls, filled in by the compiled code's entry function.
@@ -1412,6 +1420,13 @@ fn host(sources: Vec<(PathBuf, Rc<str>, &str)>, entry: &std::path::Path, cfg: Rc
     (it, sites)
 }
 
+/// What `compile_blocks` makes: the payload's entries, and (tag, language) of what needs a program.
+#[derive(Default)]
+pub(crate) struct Compiled {
+    pub entries: Vec<(String, Vec<u8>)>,
+    pub needs: Vec<(String, String)>,
+}
+
 /// `v2 build`'s part of a program that carries the runtime (23.6): each compiled block and each
 /// block of a `build:` language (`build:` beside `run:` too) of its files compiled as a run
 /// compiles one it reaches (the build cache, 15.6), and the headers of each `extern` with
@@ -1419,8 +1434,10 @@ fn host(sources: Vec<(PathBuf, Rc<str>, &str)>, entry: &std::path::Path, cfg: Rc
 /// its error printed as the run prints it. A language whose toolchain isn't found is no failure:
 /// `lang/<id>` says so, and the program raises the run's `LangNotFoundError` where it reaches one
 /// of its blocks, and `has_lang` is false for it (an empty `lang/<id>`: built, `has_lang` true).
-/// `path` is the script as `v2 build` was given it, for 23.1's message.
-pub(crate) fn compile_blocks(sm: &SourceMap, entry: &std::path::Path, cfg: Rc<crate::config::Config>, path: &str) -> Result<Vec<(String, Vec<u8>)>, i32> {
+/// `path` is the script as `v2 build` was given it, for 23.1's message. With them, the languages
+/// that aren't compiled, by each tag the files name one with: what the program runs them on must be
+/// on its machine, or packed (23.7).
+pub(crate) fn compile_blocks(sm: &SourceMap, entry: &std::path::Path, cfg: Rc<crate::config::Config>, path: &str) -> Result<Compiled, i32> {
     use crate::engines::spec::{built_view, custom_spec, CustomKind, EngineKind};
     let sources = sm.files().iter().map(|f| (f.path.clone(), f.display.clone(), &*f.text)).collect();
     let (mut it, sites) = host(sources, entry, cfg);
@@ -1440,8 +1457,14 @@ pub(crate) fn compile_blocks(sm: &SourceMap, entry: &std::path::Path, cfg: Rc<cr
         _ => 1,
     };
     let mut declared: HashMap<Rc<str>, bool> = HashMap::new();
+    let mut tags: Vec<Rc<str>> = Vec::new();
     for (_, d) in decls {
         match d {
+            Decl::Import(imp) => {
+                if let crate::syntax::ast::Selector::Module { lang, .. } = &imp.selector {
+                    tags.push(lang.text.clone());
+                }
+            }
             Decl::Lang { tag, entries, at } => {
                 let build = entries.iter().any(|(k, _)| &**k == "build");
                 if let Some(before) = declared.insert(tag.clone(), build) {
@@ -1465,6 +1488,11 @@ pub(crate) fn compile_blocks(sm: &SourceMap, entry: &std::path::Path, cfg: Rc<cr
     let mut blocks: Vec<Rc<EngineBlock>> = sites.blocks.into_values().collect();
     blocks.sort_by_key(|b| (b.unit_id.file.0, b.unit_id.offset));
     for b in blocks {
+        // `@import { mean } from py.statistics` in it starts that language, whatever its own.
+        tags.extend(b.directives.imports.iter().filter_map(|i| match &i.selector {
+            crate::syntax::ast::Selector::Module { lang, .. } => Some(lang.text.clone()),
+            _ => None,
+        }));
         let Some(spec) = it.registry.canonical(&b.tag.text).cloned() else { continue };
         let lang = format!("lang/{}", spec.id);
         if out.iter().any(|(n, data): &(String, Vec<u8>)| *n == lang && !data.is_empty()) {
@@ -1498,7 +1526,10 @@ pub(crate) fn compile_blocks(sm: &SourceMap, entry: &std::path::Path, cfg: Rc<cr
                     Ok(engine) => it.built_custom(&b, &engine).map(|p| Some((unit_entry(b.unit_id), p))),
                     Err(nf) => Err(it.raise(Flow::Error(Rc::new(ErrorValue::new("LangNotFoundError", nf.message))), at)),
                 },
-                None => continue,
+                None => {
+                    tags.push(b.tag.text.clone());
+                    continue;
+                }
             }
         };
         match built {
@@ -1522,7 +1553,11 @@ pub(crate) fn compile_blocks(sm: &SourceMap, entry: &std::path::Path, cfg: Rc<cr
             out.push((lang, Vec::new()));
         }
     }
-    Ok(out)
+    let needs = tags.iter().filter_map(|t| {
+        let spec = it.registry.canonical(t)?;
+        Some((t.to_string(), spec.session_of.as_ref().unwrap_or(&spec.id).to_string()))
+    });
+    Ok(Compiled { needs: needs.collect(), entries: out })
 }
 
 /// Whether `v2 build` built the blocks of language `id` (23.6): `None` when the program has
@@ -1556,7 +1591,7 @@ pub(crate) struct Sites {
 }
 
 /// A program `v2 build` made, run: the exit code (6.5).
-pub fn run(found: Found, cfg: Rc<crate::config::Config>) -> i32 {
+pub fn run(found: Found) -> i32 {
     let damaged = |why: &str| {
         stderrln!("v2: this program can't start: {why}");
         1
@@ -1567,12 +1602,31 @@ pub fn run(found: Found, cfg: Rc<crate::config::Config>) -> i32 {
     if let Err(e) = found.file.read_exact_at(&mut payload, offset) {
         return damaged(&format!("cannot read it: {}", crate::syntax::span::os_message(&e)));
     }
-    drop(found);
     if sum(&payload) != sum_then {
         return damaged(CHANGED);
     }
     let Some(entries) = unpack(&payload) else { return damaged("what v2 build added to it is damaged") };
-    let dir = folder();
+    // The script's folder: where the program is, and `v2.toml` is read from there. A trial run is
+    // the script's own, and a packed program's is the copy it carries (23.7).
+    let mut dir = folder();
+    let mut trial = None;
+    for (name, data) in &entries {
+        if *name == "trial" {
+            dir = PathBuf::from(String::from_utf8_lossy(data).as_ref());
+            trial = CString::new(*data).ok();
+            super::packed::is_trial();
+        } else if *name == "packed" {
+            dir = match super::packed::open(data, &found.file, offset) {
+                Ok(dir) => dir,
+                Err(why) => return damaged(&why),
+            };
+        }
+    }
+    drop(found);
+    let cfg = match crate::load_config(&dir) {
+        Ok(cfg) => Rc::new(cfg),
+        Err(code) => return code,
+    };
     let mut sources = Vec::new();
     let mut artifacts = HashMap::new();
     let (mut so, mut entry) = (None, PathBuf::new());
@@ -1638,6 +1692,7 @@ pub fn run(found: Found, cfg: Rc<crate::config::Config>) -> i32 {
         last_byte,
         last_err_byte,
         wrote_at: crate::runtime::builtins::wrote_at(),
+        dir: trial.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
     };
     STATE.with(|s| {
         let mut s = s.borrow_mut();

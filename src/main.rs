@@ -227,8 +227,8 @@ fn run(command: Command) -> i32 {
             Ok(_) => doctor::check(&file),
             Err(code) => code,
         },
-        Command::Build { file } => match load_config(&folder_of(&file)) {
-            Ok(cfg) => build::program::build(&file, std::rc::Rc::new(cfg)),
+        Command::Build { file, pack } => match load_config(&folder_of(&file)) {
+            Ok(cfg) => build::program::build(&file, pack.as_ref(), std::rc::Rc::new(cfg)),
             Err(code) => code,
         },
         Command::Doctor => {
@@ -242,11 +242,7 @@ fn run(command: Command) -> i32 {
             }
         }
         Command::CacheClean => build::cache::clean(),
-        // Its folder is the script's folder: `v2.toml` is read from there (23.6).
-        Command::Carried(found) => match load_config(&build::carried::folder()) {
-            Ok(cfg) => build::carried::run(found, std::rc::Rc::new(cfg)),
-            Err(code) => code,
-        },
+        Command::Carried(found) => build::carried::run(found),
         Command::Help | Command::Version => unreachable!("handled in main"),
     }
 }
@@ -263,7 +259,7 @@ fn folder_of(file: &str) -> std::path::PathBuf {
 }
 
 /// Load the configuration, or print the error and give exit code 2 (18.5).
-fn load_config(start: &std::path::Path) -> Result<config::Config, i32> {
+pub(crate) fn load_config(start: &std::path::Path) -> Result<config::Config, i32> {
     config::load(start).map_err(|e| {
         stderrln!("{}", e.0);
         EXIT_USAGE

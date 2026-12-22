@@ -650,6 +650,7 @@ Str *v2_lossy(const char *s, size_t n);   /* as Rust's String::from_utf8_lossy *
 void v2_shown_path(Buf *b, const char *p, size_t n); /* a path as messages show it (2.1) */
 void v2_shown_text(Buf *b, const char *p, size_t n); /* a message as the report shows it (2.4) */
 Str *v2_script_dir_of(int site);
+extern const char *v2_program_dir; /* the program's folder, when it isn't the executable's */
 void v2_start_line(void);
 void v2_report_text(const char *p, size_t n); /* V2's own stderr text: errors ignored */
 int v2_main(int argc, char **argv, const Program *p);

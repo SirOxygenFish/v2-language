@@ -259,11 +259,12 @@ impl Interp {
     /// `build:` language's block runs the program its build made.
     pub(crate) fn run_engine_block(&mut self, engine: &Rc<ResolvedEngine>, b: &EngineBlock, args: &[(Rc<str>, Value, Span)], want_value: bool, at: Span) -> Exec<Value> {
         let tag = engine.spec.id.clone();
-        let env = arg_vars(args).map_err(|(f, span)| self.raise(f, span))?;
+        let mut env = arg_vars(args).map_err(|(f, span)| self.raise(f, span))?;
         // A built program runs what `v2 build` made with `build:`, beside `run:` too (23.6).
         if engine.spec.custom.as_ref().is_some_and(|c| c.kind == CustomKind::Build || (self.carried && c.build.is_some())) {
             let program = self.built_custom(b, engine)?;
             let limit = self.call_limit(&tag);
+            crate::build::packed::starting(crate::build::trial::BLOCK, "".as_ref(), &mut Vec::new());
             return self.run_program(&tag, &[program.into_os_string()], &env, want_value, limit, at);
         }
         let body = &*b.body;
@@ -281,6 +282,7 @@ impl Interp {
             })
             .collect();
         let limit = self.call_limit(&tag);
+        crate::build::packed::starting(&tag, &argv[0], &mut env);
         let r = self.run_program(&tag, &argv, &env, want_value, limit, at);
         drop(file);
         r

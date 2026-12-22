@@ -2643,6 +2643,7 @@ temp directory, and caches live in `~/.v2/`.
 | `v2 doctor`                    | show every language: found or not, command, version, and where the setting came from |
 | `v2 cache clean`               | delete V2's caches (compiled blocks, scripts' programs, Python's compiled adapter, toolchain probe results) |
 | `v2 build file.v2`             | compile the script and the V2 files it imports into one program ([15.1](#151-building-a-program)) |
+| `v2 build --pack file.v2 -- a` | the same, with the languages it uses in it, after a trial run with the arguments `a` |
 | `v2 --version`, `v2 --help`    | (`-h` is `--help` too)                                               |
 
 There are no other flags, and V2 doesn't read a script from standard
@@ -2696,7 +2697,8 @@ with the program's compiled code and its source files after it (about 8 MB more)
 runs the blocks. So for such a program:
 
 - The languages of its blocks must be installed where it runs, as for a script: Python for `@py`,
-  Node.js for `@js`. One that isn't there is the same `LangNotFoundError` (exit 3).
+  Node.js for `@js`. One that isn't there is the same `LangNotFoundError` (exit 3). `--pack`,
+  below, puts them in the program instead.
 - Compiled blocks (`@c`, `@cpp`, `@rust`, `@zig`, `@go`) and the blocks of `build:` languages
   are compiled by `v2 build` and carried in the program, which needs no compiler where it runs. A
   language with both `run:` and `build:` is compiled here: `v2 app.v2` runs it with `run:`. The
@@ -2725,6 +2727,59 @@ stops at the first, and says where:
 ```text
 app.v2:4:15: v2 build can't build a lang statement's value that isn't a literal: run the script with v2 app.v2
 ```
+
+`v2 build --pack app.v2` puts the languages in the program too, so it runs on a machine that has
+none of them:
+
+```text
+$ v2 build --pack app.v2 -- prices.csv
+v2: trial run: what the script's languages use now goes into the program
+total: 5.5
+built app (1 file)
+packed:
+  py       112 files, 9.4 MB (/usr/bin/python3, 3.14.10)
+  project  helper.py, 1 KB
+not packed:
+  project  prices.csv: an argument of the trial run
+```
+
+To see what the languages need, it runs the program once, on your terminal, with the arguments
+after `--`. That is a real run: what the script writes, sends or deletes, it does. Each file a
+language used in it is packed: the language's program and libraries, the parts of its standard
+library and the packages it loaded, and your own files in the project folder (`helper.py`,
+`node_modules`, a venv, a library `extern` loads). The project folder is the one `v2.toml` is in,
+else the script's. The program is packed when the run ends with exit code 0 or you end it with
+Ctrl+C (a server); after any other end nothing is built.
+
+- Only what that run used is there. Give it arguments that reach every block; a module the program
+  needs later and doesn't have is an error whose hint says so.
+- `--pack=py` or `--pack=py,js` packs only those languages; the others must be on the machine.
+  PyPy as `@py` or a LuaJIT engine is packed like any other: they compile while the program runs.
+  What `v2 build` compiles (`@c`, `@rust`, …) is in the program already.
+- Read the `packed:` list before you give the program to someone: a file with a password that a
+  block read is in it. It names your project's files, and those in the folder of a language
+  installed outside the system's folders (a folder in them with its number of files); files of
+  `/usr`, `/opt` and the like are only counted.
+- Not packed, and listed under `not packed:`: files and folders given as arguments, files the run
+  wrote, files from elsewhere on your computer (`/etc` and `/run` aren't listed), system libraries
+  that `extern` or compiled blocks load, and other programs your blocks or `exec()` start, such as
+  `git`. Those must be on the machine; so must `python3` when a block starts it by that name:
+  start `sys.executable` (`process.execPath` in Node), which is the packed one.
+- A program that a packed language starts finds the packed libraries first (`LD_LIBRARY_PATH`).
+  One of the machine's own that fails with them runs with `env -u LD_LIBRARY_PATH git …`.
+- Environment variables aren't packed: a module the trial run found through `PYTHONPATH` or
+  `NODE_PATH` isn't found.
+- The first start copies the packed files to `~/.v2/cache/packed` (without a home folder, every
+  start copies them to a temp folder), and each build of a program has a copy of its own there.
+  You can delete that folder, as `v2 cache clean` does: the next start makes the copy again.
+- The copy of the project folder is the blocks' folder: `require("./x.js")` and imports find your
+  files there, and traces name them there. `script_dir()` is still the program's own folder. The
+  `v2.toml` of the build is packed, and the machine's isn't read; `V2_LANG_PY` still names
+  another Python.
+- The machine needs a glibc at least as new as the one you built on. A language that looks for
+  its packages at a fixed place doesn't find the packed ones: Lua's in `/usr/share/lua`, Perl's
+  modules, or a Python package installed with `pip install -e` from outside the project. Keep
+  those in the project folder.
 
 A program without blocks starts in under a millisecond, and runs plain V2 as fast as
 `v2 app.v2` does from its second run (which runs such a program, ["Is it fast?"](#faq)), and

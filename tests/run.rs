@@ -9952,3 +9952,326 @@ fn built_programs_do_what_the_run_does() {
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(run_built(&home, "deep", &[]), (Some(0), "9990\nRecursionError maximum call depth (10000) exceeded\n".into(), String::new()));
 }
+
+/// `v2 build ARGS` in `dir`, with `home` as the home folder: the exit code, stdout and stderr.
+#[cfg(target_os = "linux")]
+fn build_in(dir: &Path, home: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let mut cmd = v2_command(home);
+    cmd.arg("build").args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
+    (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// A program of `v2 build --pack` run where there is no language: nothing is on `PATH`, and its
+/// folder has only itself. `home`: its home folder, else none.
+#[cfg(target_os = "linux")]
+fn run_packed(exe: &Path, home: Option<&Path>, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+    let mut cmd = program_command(exe, home.unwrap_or(Path::new("/nowhere")));
+    cmd.args(args).env("PATH", "/nowhere").current_dir(exe.parent().unwrap()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if home.is_none() {
+        cmd.env_remove("HOME");
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
+    (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// Whether the file holds `text` anywhere.
+#[cfg(target_os = "linux")]
+fn file_holds(file: &Path, text: &str) -> bool {
+    Command::new("grep").args(["-aqF", text]).arg(file).status().unwrap().success()
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_packed_program_carries_its_languages() {
+    // DOCS 15.1, INTERNALS 23.7: the program Python runs on, its modules, the project's own files
+    // and v2.toml, and a language whose program is a script, all from the program alone; copied
+    // out once, again when part of the copy is gone, and for one run without a home folder.
+    if !needs("py", "a_packed_program_carries_its_languages") {
+        return;
+    }
+    let home = TempHome::new();
+    let project = home.0.join("project");
+    std::fs::create_dir_all(project.join("tools")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(project.join(name), text).unwrap();
+    let python = Command::new("python3").args(["-c", "import sys; print(sys.executable)"]).output().unwrap();
+    let python = String::from_utf8_lossy(&python.stdout).trim().to_string();
+    write("v2.toml", "[lang.shout]\nrun = \"tools/shout {file}\"\n[lang.plain]\nrun = \"tools/plain {file}\"\n");
+    write("helper.py", "import json\ndef both(d):\n    return json.dumps(d, sort_keys=True)\n");
+    write("tools/shout", "#!/usr/bin/env python3\nimport sys, words\nprint(words.up(open(sys.argv[1]).read().strip()))\n");
+    write("tools/words.py", "def up(s):\n    return s.upper() + '!'\n");
+    // The kernel starts the interpreter of a `#!` line itself, and no call names it: this one is
+    // gone with the project.
+    std::os::unix::fs::symlink(&python, project.join("tools/py")).unwrap();
+    write("tools/plain", &format!("#!{}\nimport sys\nprint(open(sys.argv[1]).read().strip())\n", project.join("tools/py").display()));
+    for tool in ["tools/shout", "tools/plain"] {
+        std::fs::set_permissions(project.join(tool), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    write("app.v2", "import { both } from py.helper\nprint(both({\"b\": 1, \"a\": 2}))\n@shout { hello }\n@plain { hello }\nprint(path_name(script_dir()), args())\nfunc path_name(p) { return p.split(\"/\")[-1] }\n");
+    let (code, out, err) = build_in(&project, &home.0, &["--pack", "app.v2", "--", "x", "--pack"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    // The trial run is one as `v2 app.v2 x --pack` would be, script_dir() the script's folder.
+    assert!(out.starts_with("{\"a\": 2, \"b\": 1}\nHELLO!\nhello\nproject [\"x\", \"--pack\"]\nbuilt app (1 file)\npacked:\n"), "{out}");
+    assert!(out.contains("\n  project  helper.py, tools/ (3 files), 1 KB\n") && !out.contains("not packed"), "{out}");
+
+    let alone = home.0.join("alone");
+    std::fs::create_dir(&alone).unwrap();
+    std::fs::rename(project.join("app"), alone.join("app")).unwrap();
+    std::fs::remove_dir_all(&project).unwrap();
+    let other = TempHome::new();
+    let expected = (Some(0), "{\"a\": 2, \"b\": 1}\nHELLO!\nhello\nalone []\n".to_string(), String::new());
+    assert_eq!(run_packed(&alone.join("app"), Some(&other.0), &[], &[]), expected, "the first start");
+    let copy = find_dir(&other.0.join(".v2/cache/packed"), "tools").expect("the project's copy").parent().unwrap().to_path_buf();
+    let made = std::fs::metadata(copy.join("helper.py")).unwrap();
+    assert_eq!(run_packed(&alone.join("app"), Some(&other.0), &[], &[]), expected, "a later start");
+    let inode = |m: &std::fs::Metadata| std::os::unix::fs::MetadataExt::ino(m);
+    assert_eq!(inode(&std::fs::metadata(copy.join("helper.py")).unwrap()), inode(&made), "the copy is used again");
+    std::fs::remove_file(copy.join("helper.py")).unwrap();
+    std::fs::write(copy.join("tools/words.py"), "").unwrap();
+    assert_eq!(run_packed(&alone.join("app"), Some(&other.0), &[], &[]), expected, "files of the copy gone or cut");
+    std::fs::remove_file(copy.join("tools/py")).unwrap();
+    assert_eq!(run_packed(&alone.join("app"), Some(&other.0), &[], &[]), expected, "a link of the copy gone");
+    assert_eq!(run_packed(&alone.join("app"), None, &[], &[]), expected, "no home folder");
+    // V2_LANG_PY still names the program, which then loads its own libraries, not the packed ones.
+    let mine = home.0.join("mine");
+    let said = home.0.join("libs");
+    std::fs::write(&mine, format!("#!/bin/sh\necho \"[$LD_LIBRARY_PATH]\" >> '{}'\nexec '{}' \"$@\"\n", said.display(), python)).unwrap();
+    std::fs::set_permissions(&mine, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert_eq!(run_packed(&alone.join("app"), Some(&other.0), &[], &[("V2_LANG_PY", mine.to_str().unwrap()), ("LD_LIBRARY_PATH", "")]), expected, "V2_LANG_PY");
+    assert!(std::fs::read_to_string(&said).unwrap().lines().all(|l| l == "[]"), "{:?}", std::fs::read_to_string(&said));
+    let (code, _, err) = run_packed(&alone.join("app"), Some(&other.0), &[], &[("V2_LANG_PY", "/nowhere/python3")]);
+    assert!(code == Some(3) && err.contains("V2_LANG_PY"), "{code:?} {err}");
+
+    // A byte of a packed file changed: seen when it is copied out, and nothing of it is kept.
+    let mut bytes = std::fs::read(alone.join("app")).unwrap();
+    let at = bytes.windows(27).position(|w| w == b"return json.dumps(d, sort_k").expect("helper.py in the program");
+    bytes[at] = b'R';
+    std::fs::write(alone.join("bad"), bytes).unwrap();
+    std::fs::set_permissions(alone.join("bad"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let fresh = TempHome::new();
+    let (code, out, err) = run_packed(&alone.join("bad"), Some(&fresh.0), &[], &[]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(1), "", "v2: this program can't start: its file was cut short or changed: copy or build it again\n"));
+    assert_eq!(names_in(&fresh.0.join(".v2/cache/packed")), [] as [String; 0]);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_packed_program_carries_node_and_its_packages() {
+    // DOCS 15.1, INTERNALS 23.7: ts runs on the packed node too, a package comes from
+    // node_modules and a file by its path, and --pack=js leaves Python to the machine.
+    if !needs("js", "a_packed_program_carries_node_and_its_packages") || !needs("py", "a_packed_program_carries_node_and_its_packages") {
+        return;
+    }
+    let home = TempHome::new();
+    let project = home.0.join("project");
+    std::fs::create_dir_all(project.join("node_modules/tiny")).unwrap();
+    std::fs::write(project.join("node_modules/tiny/index.js"), "exports.tiny = () => \"tiny\";\n").unwrap();
+    std::fs::write(project.join("own.js"), "exports.own = 7;\n").unwrap();
+    std::fs::write(project.join("app.v2"), "import { tiny } from js.tiny\nprint(tiny(), @js { require(\"./own.js\").own }, @ts { const n: number = 1; n })\nif len(args()) == 0 { print(@py { 5 }) }\n").unwrap();
+    let (code, out, err) = build_in(&project, &home.0, &["app.v2", "--pack=ts"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("\n  project  node_modules/ (1 file), own.js, 1 KB\nnot packed:\n  py  not named in --pack=…: it must be on the machine\n"), "{out}");
+    let alone = home.0.join("alone");
+    std::fs::create_dir(&alone).unwrap();
+    std::fs::rename(project.join("app"), alone.join("app")).unwrap();
+    std::fs::remove_dir_all(&project).unwrap();
+    let other = TempHome::new();
+    assert_eq!(run_packed(&alone.join("app"), Some(&other.0), &["x"], &[]), (Some(0), "tiny 7 1\n".into(), String::new()));
+    let (code, out, err) = run_packed(&alone.join("app"), Some(&other.0), &[], &[]);
+    assert!(code == Some(3) && out == "tiny 7 1\n" && err.contains("LangNotFoundError: language 'py' (Python) not found"), "{code:?} {out} {err}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_program_packs_what_its_trial_run_read_and_nothing_private() {
+    // INTERNALS 23.7: files given as arguments, in a folder or after `=` too, those the run wrote,
+    // and a hidden one of the home folder the script is in stay out, and the report names them;
+    // one opened to write and only read goes in. Programs that are started are named. A module the trial
+    // run didn't use says so, and a hint that knows better stays.
+    if !needs("py", "a_program_packs_what_its_trial_run_read_and_nothing_private") {
+        return;
+    }
+    let home = TempHome::new();
+    let write = |name: &str, text: &str| std::fs::write(home.0.join(name), text).unwrap();
+    for folder in [".keys", "data", "out"] {
+        std::fs::create_dir(home.0.join(folder)).unwrap();
+    }
+    for name in ["given.txt", "data/rows.csv", "conf.ini", ".keys/key", "read.txt", "kept.db"] {
+        write(name, &format!("mark-{name}"));
+    }
+    // Every way a run puts a file there: itself, by a name of its own first, V2, another program.
+    write("app.v2", r#"let f = args()[0]
+if f != "-" {
+    write_file("v2.txt", "mark" + "-v2")
+    exec(["sh", "-c", "echo mark''-exec > exec.txt"])
+    @py(f) {
+        import os, subprocess, sys
+        open("out/made.txt", "w").write("mark" + "-made")
+        open("tmp", "w").write("mark" + "-moved")
+        os.replace("tmp", "moved.txt")
+        subprocess.run(["sh", "-c", "echo mark''-sub > sub.txt; uname > /dev/null"])
+        subprocess.run([sys.executable, "-c", "1"])
+        subprocess.run(["python3", "-c", "1"])
+        for name in [f, "data/rows.csv", "conf.ini", ".keys/key", "read.txt", "out/made.txt", "moved.txt", "v2.txt", "exec.txt", "sub.txt"]:
+            open(name).read()
+        open("kept.db", "r+b").read()
+    }
+} else {
+    for m in args()[1:] {
+        try { @py(m) { __import__(m) } } catch e { print(e.message + ": " + e.hint) }
+    }
+    try { import { x } from py.colorsys } catch e { print(e.type + ": " + e.hint) }
+    try { import { y } from py.winreg } catch e { print(e.type + ": " + e.hint) }
+}
+"#);
+    let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "app.v2", "--", "given.txt", "data", "--conf=conf.ini", "."]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let report = "\n  project  kept.db, read.txt, 1 KB\nnot packed:\n  py       starts sh, uname, python3: they must be on the machine\n  exec()   starts sh: it must be on the machine\n  project  exec.txt, moved.txt, out/ (1 file), sub.txt, v2.txt: the trial run wrote them\n  project  conf.ini, data/ (1 file), given.txt: arguments of the trial run\n";
+    assert!(out.ends_with(report), "{out}");
+    let app = home.0.join("app");
+    let marks = ["given.txt", "data/rows.csv", "conf.ini", ".keys/key", "read.txt", "kept.db", "v2", "exec", "made", "moved", "sub"];
+    let held: Vec<&str> = marks.into_iter().filter(|m| file_holds(&app, &format!("mark-{m}"))).collect();
+    assert_eq!(held, ["read.txt", "kept.db"]);
+    let carried = "this program has only what its trial run used, and not what it found through variables like PYTHONPATH: build it again with v2 build --pack, with arguments after -- that reach this place";
+    let other = TempHome::new();
+    let (code, out, err) = run_packed(&app, Some(&other.0), &["-", "colorsys", "v2_no_such", "winreg"], &[]);
+    assert_eq!((code, out), (Some(0), format!("No module named 'colorsys': {carried}\nNo module named 'v2_no_such': {carried}\nNo module named 'winreg': {carried}\nImportError: {carried}\nImportError: 'winreg' is only in Python on Windows\n")), "{err}");
+    // The shell it started isn't in the copy: its libraries wouldn't be there.
+    assert!(!find_dir(&other.0.join(".v2/cache/packed"), "bin").is_some_and(|bin| bin.join("sh").exists()));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_packed_programs_report_names_files_beside_a_languages_program() {
+    // INTERNALS 23.7: a program in a folder of its own takes what it reads there with it, by name;
+    // the home folder is no such folder, by whatever path it is reached.
+    if !needs("py", "a_packed_programs_report_names_files_beside_a_languages_program") {
+        return;
+    }
+    let home = TempHome::new();
+    let real = home.0.join("real");
+    for folder in ["real/bin", "real/.ssh", "real/work/more", "project"] {
+        std::fs::create_dir_all(home.0.join(folder)).unwrap();
+    }
+    let link = home.0.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let write = |path: &str, text: &str| std::fs::write(home.0.join(path), text).unwrap();
+    write("real/.ssh/id", "mark-id");
+    write("real/work/customers.csv", "mark-customers");
+    write("real/work/more/x.csv", "mark-more");
+    let tool = "#!/usr/bin/env python3\nimport os, sys\nd = os.path.dirname(sys.argv[0])\nfor f in open(sys.argv[1]).read().split():\n    print(open(os.path.join(d, f)).read())\n";
+    for path in ["real/bin/one", "real/work/two"] {
+        write(path, tool);
+        std::fs::set_permissions(home.0.join(path), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    write("project/v2.toml", &format!("[lang.one]\nrun = \"{0}/bin/one {{file}}\"\n[lang.two]\nrun = \"{0}/work/two {{file}}\"\n", link.display()));
+    write("project/app.v2", "@one { ../.ssh/id }\n@two { customers.csv more/x.csv }\n");
+    for home_folder in [&link, &real] {
+        let (code, out, err) = build_in(&home.0.join("project"), home_folder, &["--pack", "app.v2"]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        assert!(out.contains("/work: customers.csv, more/ (1 file), two, 1 KB\n") && out.contains("\nnot packed:\n  elsewhere  ~/.ssh (1 file)\n"), "{out}");
+        let app = home.0.join("project/app");
+        assert!(file_holds(&app, "mark-customers") && !file_holds(&app, "mark-id"));
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_packed_program_carries_what_blocks_import_and_extern_loads() {
+    // INTERNALS 23.7: a language only a block's `@import` names, and the project's own library,
+    // which V2 loads, not a language. A compiled block's program is in there already.
+    if !needs("py", "a_packed_program_carries_what_blocks_import_and_extern_loads") || !needs("js", "a_packed_program_carries_what_blocks_import_and_extern_loads") {
+        return;
+    }
+    let home = TempHome::new();
+    let project = home.0.join("project");
+    std::fs::create_dir(&project).unwrap();
+    if !build_library("int twice(int n) { return 2 * n; }\n", &project.join("libtwice.so")) {
+        return;
+    }
+    std::fs::write(project.join("app.v2"), "extern \"./libtwice.so\" as t { int twice(int n); }\nprint(t.twice(4))\n@c {\n    #include <stdio.h>\n    int main(void) { puts(\"main\"); return 0; }\n}\n@js {\n    @import { mean } from py.statistics\n    console.log(\"mean\", mean([1, 2, 3]))\n}\n").unwrap();
+    let (code, out, err) = build_in(&project, &home.0, &["--pack=py,js", "app.v2"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("\n  py ") && out.contains("\n  js ") && out.contains("\n  project  libtwice.so, ") && !out.contains("not packed") && !out.contains("\n  c "), "{out}");
+    let alone = home.0.join("alone");
+    std::fs::create_dir(&alone).unwrap();
+    std::fs::rename(project.join("app"), alone.join("app")).unwrap();
+    std::fs::remove_dir_all(&project).unwrap();
+    let other = TempHome::new();
+    assert_eq!(run_packed(&alone.join("app"), Some(&other.0), &[], &[]), (Some(0), "8\nmain\nmean 2\n".into(), String::new()));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_trial_run_that_fails_builds_nothing() {
+    // INTERNALS 23.7: the program that was there stays, and the build's temp folder goes.
+    if !needs("py", "a_trial_run_that_fails_builds_nothing") {
+        return;
+    }
+    let home = TempHome::new();
+    let write = |name: &str, text: &str| std::fs::write(home.0.join(name), text).unwrap();
+    write("app.v2", "@py { pass }\nif len(args()) > 0 { exit(3) }\n");
+    write("app", "the old one");
+    let nothing = |args: &[&str], code: i32, said: &str| {
+        let (got, out, err) = build_in(&home.0, &home.0, args);
+        assert_eq!((got, out.as_str()), (Some(code), ""), "{args:?} {err}");
+        assert!(err.ends_with(said), "{args:?}: {err}");
+        assert_eq!(std::fs::read_to_string(home.0.join("app")).unwrap(), "the old one");
+        assert!(!names_in(&home.0.join(".v2/cache/build")).iter().any(|n| n.starts_with(".tmp-")), "{args:?}");
+    };
+    nothing(&["--pack", "app.v2", "--", "x"], 1, "\nv2: nothing is built: the trial run ended with exit code 3\n");
+    nothing(&["--pack=js", "app.v2"], 2, "v2: --pack=js: the script uses no js\n");
+    write("app.v2", "@py { pass }\nif len(args()) > 0 { @js { 1 } }\n@c {\n    int main(void) { return 0; }\n}\n");
+    if needs("js", "a_trial_run_that_fails_builds_nothing") {
+        nothing(&["--pack=js", "app.v2"], 1, "\nv2: nothing is built: the trial run never started js, so there is nothing of it to pack: give it arguments that reach a js block, as in v2 build --pack=js FILE -- ARGS\n");
+    }
+    nothing(&["--pack=c", "app.v2"], 2, "v2: --pack=c: v2 build compiles c blocks into the program, so there is nothing to pack\n");
+    // A program with nothing to pack is built without a trial run.
+    write("app.v2", "print(\"ran\")\n");
+    let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "app.v2"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "built app (1 file)\n", "v2: nothing to pack: app.v2 uses no language that needs a program where it runs\n"));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn ctrl_c_ends_a_trial_run_and_the_build_goes_on() {
+    // INTERNALS 23.7: a server ends no other way. Its worker is stopped before, as Ctrl+Z stops
+    // it (6.5): it stays stopped until it is told to go on.
+    if !needs("py", "ctrl_c_ends_a_trial_run_and_the_build_goes_on") {
+        return;
+    }
+    let home = TempHome::new();
+    std::fs::write(home.0.join("app.v2"), "print(@py { 1 })\nprint(@py { import colorsys; colorsys.__name__ })\nif len(args()) > 0 {\n    @py { import os, time; print(\"serving\", os.getpid(), \"now\", flush=True); time.sleep(60) }\n}\n").unwrap();
+    let mut pty = Pty::open(80, 24);
+    let mut cmd = v2_command(&home.0);
+    cmd.args(["build", "--pack", "app.v2", "--", "serve"]).current_dir(&home.0);
+    pty.attach(&mut cmd);
+    let mut child = cmd.spawn().unwrap();
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let worker = |s: &[u8]| -> Option<i32> { String::from_utf8_lossy(s).split_once("serving ")?.1.split_once(" now")?.0.parse().ok() };
+    assert!(pty.read_until(&mut seen, deadline, |s| worker(s).is_some()), "{}", String::from_utf8_lossy(&seen));
+    let pid = worker(&seen).unwrap();
+    let state = || std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap().rsplit_once(") ").unwrap().1.chars().next().unwrap();
+    let becomes = |stopped: bool| (0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        "tT".contains(state()) == stopped
+    });
+    // SAFETY: a plain signal to the worker, which this test's build started.
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    assert!(becomes(true), "{}", state());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!("tT".contains(state()), "still stopped: {}", state());
+    unsafe { libc::kill(pid, libc::SIGCONT) };
+    assert!(becomes(false), "{}", state());
+    pty.master.write_all(&[3]).unwrap();
+    let status = pty.wait(&mut child, &mut seen, deadline);
+    let seen = String::from_utf8_lossy(&seen);
+    assert_eq!(status.and_then(|s| s.code()), Some(0), "{seen}");
+    assert!(seen.contains("built app (1 file)"), "{seen}");
+    let other = TempHome::new();
+    assert_eq!(run_packed(&home.0.join("app"), Some(&other.0), &[], &[]), (Some(0), "1\ncolorsys\n".into(), String::new()));
+}

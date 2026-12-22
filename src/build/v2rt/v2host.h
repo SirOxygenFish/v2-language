@@ -70,6 +70,9 @@ typedef struct V2Host {
     /* When either side last wrote stdout (CLOCK_MONOTONIC seconds): what a print holds for 100 ms
      * counts from there, as in a run's one `Out` (5.10). */
     volatile double *wrote_at;
+    /* What script_dir() starts from, when not the program's own folder: in a trial run of
+     * `v2 build --pack` the script's. Else NULL. */
+    const char *dir;
 } V2Host;
 
 /* What the runtime calls, filled in by v2_carried. `fn` names a V2 function the runtime holds

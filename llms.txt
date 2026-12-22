@@ -35,7 +35,14 @@ npm packages, handles, callbacks, errors across languages, the run languages (`@
   may be let go of at other times (a `__del__` runs at another time). Not built (`v2 build
   can't build …`, exit 1): a `lang` value that isn't a literal (`env("R") + …`), and a second
   `lang` statement for a tag that one of them gives `build:`.
-- No flags besides `--version` and `--help`; no REPL; scripts aren't read from standard input.
+- `v2 build --pack file.v2 -- args…` puts the languages in the program too (Python, Node, Lua, run
+  languages): it runs the program once with the args and packs the files the languages used, so
+  the args must reach every block. `--pack=py,js` packs only those. Exit 0 or Ctrl+C packs, any
+  other end builds nothing. Not packed, and listed: files and folders given as arguments, files
+  the run wrote, programs that blocks or `exec()` start (start Python as `sys.executable`, not
+  `python3`), system libraries of `extern`. Environment variables (`PYTHONPATH`) aren't carried.
+  The machine needs glibc as new as the build's.
+- No other flags besides `--version` and `--help`; no REPL; scripts aren't read from standard input.
 - Speed: a script without blocks, `extern`, `lang` and `has_lang` runs as a compiled program from its
   second run: after a run of 50 ms or more, V2 builds it in the background with cc/gcc/clang and
   caches it in ~/.v2/cache/run; `v2 file.v2` then runs that program until a file changes (same
