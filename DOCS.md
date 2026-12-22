@@ -1713,6 +1713,7 @@ print(average(3.0, 4.0))   // 3.5 — Rust called a Python library
   for at most a second (as Python's threads get), and an error in it ends the run with exit code 1.
   A language still running after that second is stopped (the exit code doesn't change), and a
   note on standard error says so: `v2: note: Python was still running 1 s after the script ended …`.
+  On a busy computer the time that a language waits for a CPU doesn't count, up to 10 seconds in all.
 - A foreign function may only call V2 from the thread V2 called it on. A Python thread pool that
   maps a V2 function (`ThreadPoolExecutor().map(score, xs)`) gets an error that says so: do the
   threaded work in Python and call V2 with the results. Callbacks Python runs in its own helper
@@ -3093,8 +3094,9 @@ else.
 - **JavaScript's event loop runs only while V2 is in a call to JavaScript:** a server, timer or
   socket in a `@js` block waits in between. Output a Python or JavaScript thread prints in
   between shows at the next call, or when the program ends. When the script ends, what
-  JavaScript timers and promises and Python threads still have to do runs, for at most a second;
-  what still runs then is stopped, and a note on standard error says so.
+  JavaScript timers and promises and Python threads still have to do runs, for at most a second
+  (more on a busy computer, 8.4); what still runs then is stopped, and a note on standard error
+  says so.
 - **A block's functions and classes can't go to another process:** `multiprocessing` with spawn
   or forkserver (the default from Python 3.14) can't import them:
   each worker prints why, and a `Pool` using them hangs (press Ctrl+C). A pickle of a block's

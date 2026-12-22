@@ -1004,6 +1004,18 @@ fn siginfo_pid_status(info: &libc::siginfo_t) -> (libc::pid_t, i32) {
 }
 
 
+/// A thread's CPU time, the time it was ready to run and waited for a CPU (the kernel adds a wait
+/// when it ends), and whether it is running or ready to run now.
+#[derive(Clone, Copy, Default)]
+pub struct ThreadTimes {
+    pub ran: Duration,
+    pub waited: Duration,
+    pub ready: bool,
+}
+
+/// A process's threads by their ids.
+pub type Threads = HashMap<OsString, ThreadTimes>;
+
 /// A child process started under 8.3's rules. Dropping it kills and reaps its tree.
 pub struct ChildProc {
     child: std::process::Child,
@@ -1066,6 +1078,20 @@ impl ChildProc {
 
     pub fn id(&self) -> u32 {
         self.child.id()
+    }
+
+    /// Its threads now.
+    pub fn threads(&self) -> Threads {
+        let tasks = std::fs::read_dir(format!("/proc/{}/task", self.id())).into_iter().flatten().flatten();
+        let look = |of: std::fs::DirEntry| {
+            // Lossy: `stat` has the thread's name, which Linux cuts at 15 bytes.
+            let read = |file: &str| Some(String::from_utf8_lossy(&std::fs::read(of.path().join(file)).ok()?).into_owned());
+            let times = read("schedstat")?;
+            let mut times = times.split(' ').map(|n| Duration::from_nanos(n.parse().unwrap_or(0)));
+            let ready = read("stat")?.rsplit_once(") ")?.1.starts_with('R');
+            Some((of.file_name(), ThreadTimes { ran: times.next()?, waited: times.next()?, ready }))
+        };
+        tasks.filter_map(look).collect()
     }
 
     pub fn kill_handle(&self) -> KillHandle {

@@ -1299,3 +1299,37 @@ fn a_session_that_failed_to_start_reports_its_own_error_first() {
     let e = err_of(it.call_value(&proxy, vec![func(&ADD)], Vec::new(), at()));
     assert_eq!(&*e.kind, "LangNotFoundError", "{}", e.message);
 }
+
+#[test]
+fn a_workers_last_second_doesnt_count_its_waits_for_a_cpu() {
+    // INTERNALS 8.7. Each case: what its threads do in every 100 ms after `bye`, as (ran, waited in
+    // ms, ready to run at the look), and when its second is over.
+    let over_after = |threads: &[(u64, u64, bool)]| {
+        let ms = Duration::from_millis;
+        let at = |looks: u64| -> process::Threads {
+            // What it did before `bye` counts for nothing.
+            threads.iter().enumerate().map(|(i, &(ran, waited, ready))| (i.to_string().into(), process::ThreadTimes { ran: ms(5000 + ran * looks), waited: ms(3000 + waited * looks), ready })).collect()
+        };
+        let mut e = Ending { id: 0, threads: at(0), time: Duration::ZERO, waited: Duration::ZERO, ran: Duration::ZERO };
+        (1..=100).find(|&looks| {
+            e.look(at(looks), ms(100));
+            e.used() >= GRACE
+        }).map(|looks| looks * 100)
+    };
+    // Asleep; a loop with a CPU of its own; a timer at work at every look.
+    assert_eq!(over_after(&[(0, 0, false)]), Some(1000));
+    assert_eq!(over_after(&[(100, 0, true)]), Some(1000));
+    assert_eq!(over_after(&[(30, 0, true)]), Some(1000));
+    // A loop that has half of a CPU, and one that has a tenth.
+    assert_eq!(over_after(&[(50, 50, true)]), Some(2000));
+    assert_eq!(over_after(&[(10, 90, true)]), Some(10000));
+    // Ready to run and given no CPU: a wait that hasn't ended isn't in the kernel's count yet.
+    assert_eq!(over_after(&[(0, 0, true)]), None);
+    // Its main thread waits for one that is given none, as Node's does at its end.
+    assert_eq!(over_after(&[(0, 0, false), (0, 0, true)]), None);
+    // Short work between sleeps, each after a wait, asleep at every look.
+    assert_eq!(over_after(&[(10, 60, false)]), Some(2500));
+    // Four loops with a CPU each, and on two CPUs, where they wait for each other.
+    assert_eq!(over_after(&[(100, 0, true); 4]), Some(1000));
+    assert_eq!(over_after(&[(50, 50, true); 4]), Some(1000));
+}

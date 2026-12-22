@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Map, Value as Json};
 
 use super::handles::{CallableTable, ReleaseQueue};
-use super::process::{self, ChildProc, ExitInfo, Pipe, Spawn, TimerGuard};
+use super::process::{self, ChildProc, ExitInfo, Pipe, Spawn, Threads, TimerGuard};
 use super::resolve::ResolvedEngine;
 use super::spec::VersionPattern;
 use super::vep::{self, Caps, Frame, FrameReader, Hello, ReadErr, Stream, Target, WriteErr};
@@ -27,8 +27,45 @@ pub type SessionId = usize;
 /// Cross-language crossings in progress at most, across all engines (9.7, DOCS 8.4).
 pub const MAX_XDEPTH: u32 = 64;
 
-/// The drain after `bye`, shared by every session (8.7).
+/// What each worker has after `bye` to end in, not counting the time it waits for a CPU (8.7).
 const GRACE: Duration = Duration::from_secs(1);
+/// The most all of them have, waits for a CPU included.
+const BUSY_GRACE: Duration = Duration::from_secs(10);
+/// How often the end looks at their threads.
+const LOOK: Duration = Duration::from_millis(100);
+
+/// A worker that got `bye` and hasn't ended (8.7).
+struct Ending {
+    id: SessionId,
+    /// At the last look.
+    threads: Threads,
+    /// Since `bye`: the time, how much of it a thread waited for a CPU, and the CPU time of all.
+    time: Duration,
+    waited: Duration,
+    ran: Duration,
+}
+
+impl Ending {
+    /// Its threads are `now`, `passed` after the last look.
+    fn look(&mut self, now: Threads, passed: Duration) {
+        let mut waited = Duration::ZERO;
+        for (id, t) in &now {
+            let was = self.threads.get(id).copied().unwrap_or_default();
+            self.ran += t.ran.saturating_sub(was.ran);
+            let waits_still = t.ready && (t.ran, t.waited) == (was.ran, was.waited);
+            waited += if waits_still { passed } else { t.waited.saturating_sub(was.waited) };
+        }
+        self.time += passed;
+        self.waited += waited.min(passed);
+        self.threads = now;
+    }
+
+    /// How much of its `GRACE` is over. Threads that take the CPU from each other wait too, so what
+    /// they ran counts by itself, but for no more than the time.
+    fn used(&self) -> Duration {
+        (self.time - self.waited).max(self.ran.min(self.time))
+    }
+}
 
 /// Why a session stopped (8.1).
 #[derive(Debug)]
@@ -1161,17 +1198,18 @@ impl Interp {
         Ok(Rc::new(err))
     }
 
-    /// The orderly end (8.7): `bye` to every running session, newest first, then one shared
-    /// 1 s drain that forwards `out` frames from all of them as they come, then the tree kill
-    /// and reaping. After an interrupt the watchdog kills the workers instead (6.5). Returns a
-    /// note for each worker still running when the drain ended, for the end of the run to print.
+    /// The orderly end (8.7): `bye` to every running session, newest first, then a drain that
+    /// forwards `out` frames from all of them as they come, and kills each worker whose `GRACE` is
+    /// over; at the end what is left of their trees is killed and reaped. After an interrupt the
+    /// watchdog kills the workers instead (6.5). Returns a note for each worker that was still
+    /// running when its time was over, for the end of the run to print.
     pub fn shutdown_sessions(&mut self) -> Vec<String> {
         process::stop_if_interrupted();
         // Each line with the session it came from; `None` once that worker's output has ended.
         let (lines, rx) = std::sync::mpsc::channel::<(SessionId, Option<Vec<u8>>)>();
         let mut closing = Vec::new();
         // The sessions whose output is still being read.
-        let mut open: Vec<SessionId> = Vec::new();
+        let mut open: Vec<Ending> = Vec::new();
         for s in (0..self.sessions.len()).rev() {
             if !matches!(self.sessions[s].state, State::Ready | State::Busy(_)) {
                 continue;
@@ -1197,15 +1235,40 @@ impl Interp {
                     let _ = lines.send((s, None));
                 };
                 if process::spawn_helper(std::thread::Builder::new().name("v2-drain".into()), drain).is_ok() {
-                    open.push(s);
+                    let threads = session.child.as_ref().map(|c| c.threads()).unwrap_or_default();
+                    open.push(Ending { id: s, threads, time: Duration::ZERO, waited: Duration::ZERO, ran: Duration::ZERO });
                 }
             }
         }
-        let deadline = Instant::now() + GRACE;
+        // The workers cut off.
+        let mut cut: Vec<SessionId> = Vec::new();
+        let start = Instant::now();
+        let mut looked = start;
         while !open.is_empty() {
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else { break };
-            match rx.recv_timeout(left) {
-                Ok((_, Some(line))) => {
+            let used = open.iter().map(Ending::used).max().unwrap_or_default();
+            let next = looked + GRACE.saturating_sub(used).clamp(Duration::from_millis(5), LOOK);
+            let now = Instant::now();
+            if now >= next {
+                open.retain_mut(|e| {
+                    let child = self.sessions[e.id].child.as_ref();
+                    e.look(child.map(|c| c.threads()).unwrap_or_default(), now - looked);
+                    if e.used() < GRACE && now - start < BUSY_GRACE {
+                        return true;
+                    }
+                    if let Some(child) = child {
+                        // One that exited just then, its output not read to the end yet, ended in time.
+                        if child.exited().is_none() {
+                            cut.push(e.id);
+                        }
+                        child.kill_tree();
+                    }
+                    false
+                });
+                looked = now;
+                continue;
+            }
+            match rx.recv_timeout(next - now) {
+                Ok((s, Some(line))) if open.iter().any(|e| e.id == s) => {
                     if let Ok(Frame::Out { stream, text, error }) = vep::parse_frame(&line, Caps::default()) {
                         self.reported |= error;
                         if let Err(Flow::Error(lost)) = self.forward(stream, &text) {
@@ -1213,18 +1276,13 @@ impl Interp {
                         }
                     }
                 }
-                Ok((s, None)) => open.retain(|&o| o != s),
-                Err(_) => break,
+                Ok((s, None)) => open.retain(|e| e.id != s),
+                Ok(_) | Err(_) => {}
             }
         }
-        // Cut off: a worker still running at the deadline (one that exited just then, its output
-        // not read to the end yet, ended in time), in the order the engines started.
-        open.sort_unstable();
-        let notes = open
-            .into_iter()
-            .filter(|&s| self.sessions[s].child.as_ref().is_some_and(|c| c.exited().is_none()))
-            .map(|s| still_running_note(&self.sessions[s].key, &self.sessions[s].engine.spec.language))
-            .collect();
+        // In the order the engines started.
+        cut.sort_unstable();
+        let notes = cut.into_iter().map(|s| still_running_note(&self.sessions[s].key, &self.sessions[s].engine.spec.language)).collect();
         for s in closing {
             self.sessions[s].stop();
             self.sessions[s].state = State::Closed;
@@ -1234,7 +1292,7 @@ impl Interp {
     }
 }
 
-/// 8.7: a worker the end's 1 s drain cut off, by its session's key: what may have kept it running,
+/// 8.7: a worker the end cut off, by its session's key: what may have kept it running,
 /// and what to do so the script waits for it.
 fn still_running_note(key: &str, language: &str) -> String {
     let (what, fix) = match key {

@@ -835,6 +835,51 @@ fn a_closed_stdout_stops_the_run_quietly() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn a_worker_that_gets_no_cpu_isnt_cut_off_after_a_second() {
+    // INTERNALS 8.7: on a busy computer a worker that is about to leave may wait for a CPU longer
+    // than that second (Node did on CachyOS, which runs it only when a CPU is idle). Here: one CPU, eight
+    // busy processes on it, and a thread with 0.2 s of work, in pieces between short sleeps, that
+    // Python's main thread waits for. Its name is one that Linux cuts in the middle of a letter.
+    if !needs("py", "a_worker_that_gets_no_cpu_isnt_cut_off_after_a_second") {
+        return;
+    }
+    let home = TempHome::new();
+    std::fs::write(home.0.join("a.v2"), "@py {\n    import threading, time\n    def work():\n        for i in range(1, 41):\n            while time.thread_time() < i * 0.005: pass\n            time.sleep(0.002)\n        print(\"left\")\n    threading.Thread(target=work, name=\"считалочка\").start()\n}\nprint(\"end\")\n").unwrap();
+    // On the first CPU this test may use, in a session of its own: a kernel that shares a CPU out
+    // by session gives each one the same.
+    let on_one_cpu = |cmd: &mut Command| {
+        // SAFETY: only setsid, and the affinity calls on sets of its own, in the new process.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(cmd, || {
+                let (mut all, mut one): (libc::cpu_set_t, libc::cpu_set_t) = (std::mem::zeroed(), std::mem::zeroed());
+                let size = std::mem::size_of::<libc::cpu_set_t>();
+                libc::sched_getaffinity(0, size, &mut all);
+                libc::CPU_SET((0..libc::CPU_SETSIZE as usize).find(|&c| libc::CPU_ISSET(c, &all)).unwrap_or(0), &mut one);
+                libc::sched_setaffinity(0, size, &one);
+                libc::setsid();
+                Ok(())
+            });
+        }
+    };
+    let busy = || {
+        let mut sh = Command::new("sh");
+        on_one_cpu(sh.args(["-c", "ulimit -t 20; while :; do :; done"]));
+        sh.spawn().unwrap()
+    };
+    let mut busy: Vec<_> = (0..8).map(|_| busy()).collect();
+    let mut cmd = v2_command(&home.0);
+    on_one_cpu(cmd.arg("a.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()));
+    let out = cmd.spawn().map(|child| wait_with_timeout(child, Vec::new(), Duration::from_secs(60)));
+    for b in &mut busy {
+        b.kill().unwrap();
+        b.wait().unwrap();
+    }
+    let out = out.unwrap().unwrap();
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).as_ref(), String::from_utf8_lossy(&out.stderr).as_ref()), (Some(0), "end\nleft\n", ""));
+}
+
+#[test]
 fn a_worker_the_last_second_stops_gets_a_note() {
     // Round 23, DOCS 8.4, INTERNALS 8.7: what still runs a second after the script ends is
     // stopped, as documented, and a note on stderr says which language and what to do; the exit

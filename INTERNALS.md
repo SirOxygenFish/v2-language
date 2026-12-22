@@ -354,7 +354,7 @@ EOF, a pipe error, exit or a fatal protocol error kill and reap the worker. The 
 
 ### 8.7 Shutdown and interrupts
 
-On an orderly exit each live session, newest first, gets `bye` and stdin EOF. One shared 1 s drain forwards `out` frames; survivors are killed and each gets one note, `v2: note: Python was still running 1 s after the script ended (…), and was stopped: …`; the exit code stays. Interrupts and panics send no `bye`.
+On an orderly exit each live session, newest first, gets `bye` and stdin EOF. The drain forwards `out` frames and gives each worker 1 s (`GRACE`), 10 s at most in all (`BUSY_GRACE`): the time a thread of it was ready to run and waited for a CPU doesn't count (`Ending`, from `/proc/PID/task/*/schedstat`: a busy computer, or one that runs it only when idle, as CachyOS does Node), but a second of CPU time ends it too, as its own threads can wait for each other. A worker whose second is over is killed then and gets one note, `v2: note: Python was still running 1 s after the script ended (…), and was stopped: …`; the exit code stays. Interrupts and panics send no `bye`.
 
 ### 8.8 Parking
 
