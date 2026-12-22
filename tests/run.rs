@@ -9227,6 +9227,37 @@ fn a_full_stdout_before_parallel_waits_for_the_end_of_the_run() {
     }
 }
 
+/// A program that catches a failed write's IOError has handled that output, an unfinished line
+/// (`input`'s prompt, `end: ""`) too: the end of the run doesn't report it again (6.5). A stdout
+/// that isn't open for writing takes everything and fails nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_caught_failed_write_isnt_reported_again() {
+    let home = TempHome::new();
+    let programs = [
+        ("prompt", "try {\n    input(\"p> \")\n} catch e {\n    print(e.type, stderr: true)\n}\n"),
+        ("part", "try {\n    print(\"in\", end: \"\")\n    input(\"p> \")\n} catch e {\n    print(e.type, stderr: true)\n}\n"),
+        // Not caught by anything: the end reports it.
+        ("lost", "print(\"in\", end: \"\")\nprint(\"IOError\", stderr: true)\n"),
+    ];
+    for (name, text) in programs {
+        std::fs::write(home.0.join(format!("{name}.v2")), text).unwrap();
+        for (kind, argv) in built_kinds(&home, name) {
+            let run = |out: std::fs::File| {
+                let mut cmd = program_command(Path::new(&argv[0]), &home.0);
+                cmd.args(&argv[1..]).current_dir(&home.0).stdin(Stdio::null()).stdout(out).stderr(Stdio::piped());
+                let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
+                (o.status.code(), String::from_utf8_lossy(&o.stderr).into_owned())
+            };
+            let full = run(std::fs::File::create("/dev/full").unwrap());
+            let expected = if name == "lost" { (Some(1), "IOError\nv2: cannot write to stdout: No space left on device\n") } else { (Some(0), "IOError\n") };
+            assert_eq!((full.0, full.1.as_str()), expected, "{name} ({kind})");
+            let unwritable = run(std::fs::File::open("/dev/null").unwrap());
+            assert_eq!(unwritable, (Some(0), if name == "lost" { "IOError\n" } else { "" }.to_string()), "{name} ({kind})");
+        }
+    }
+}
+
 /// Ctrl+C in a built program gives the terminal back as the run does (6.5; the review of 8.4):
 /// the settings it had when the program started, echo turned off by `input(echo: false)`
 /// included, and the cursor shown.

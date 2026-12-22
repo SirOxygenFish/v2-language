@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 use std::ffi::OsString;
-use std::io::{BufRead, IsTerminal, StdoutLock, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -222,9 +222,8 @@ pub(crate) fn same_stream() -> bool {
     }
 }
 
-/// The interrupt path (6.5): write what the program printed straight to the descriptor (the
-/// interpreter thread holds `stdout`'s lock), from a thread of its own, so a reader that stopped
-/// reading can't hold the exit longer than `wait`.
+/// The interrupt path (6.5): write what the program printed, from a thread of its own, so a reader
+/// that stopped reading can't hold the exit longer than `wait`.
 pub fn write_pending(wait: Duration) {
     let (done, finished) = std::sync::mpsc::channel();
     let writer = crate::engines::process::spawn_helper(std::thread::Builder::new(), move || {
@@ -233,7 +232,7 @@ pub fn write_pending(wait: Duration) {
         let _ = crate::ffi::call::flush_native();
         let mut pending = lock(&PENDING);
         if !pending.is_empty() {
-            let _ = raw_stdout().write_all(&pending);
+            let _ = RawStdout.write_all(&pending);
             pending.clear();
         }
         drop(pending);
@@ -259,7 +258,7 @@ fn flusher() -> Option<&'static std::thread::Thread> {
                 std::thread::sleep(OUT_HOLD);
                 let mut pending = lock(&PENDING);
                 if !pending.is_empty() {
-                    let _ = drain(&mut *raw_stdout(), &mut pending);
+                    let _ = drain(&mut RawStdout, &mut pending);
                 }
             };
             crate::engines::process::spawn_helper(std::thread::Builder::new().name("v2-flush".into()), run).ok().map(|h| h.thread().clone())
@@ -267,13 +266,24 @@ fn flusher() -> Option<&'static std::thread::Thread> {
         .as_ref()
 }
 
-/// Stdout's descriptor as a file that is never closed.
-fn raw_stdout() -> std::mem::ManuallyDrop<std::fs::File> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::{AsRawFd, FromRawFd};
+/// Stdout's descriptor. Not std's stdout, which keeps an unfinished line in a buffer of its own:
+/// what a failed write left would be written, and fail, again at the end of the run (6.5).
+struct RawStdout;
+
+impl Write for RawStdout {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        use std::os::fd::FromRawFd;
         // SAFETY: fd 1 stays open for the process, and `ManuallyDrop` never closes it.
-        std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(std::io::stdout().as_raw_fd()) })
+        let mut fd = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(1) });
+        match fd.write(b) {
+            // Not open for writing: takes everything, as std's does.
+            Err(e) if e.raw_os_error() == Some(libc::EBADF) => Ok(b.len()),
+            r => r,
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -298,10 +308,8 @@ pub struct Out {
 
 impl Out {
     pub fn new() -> Out {
-        let stdout = std::io::stdout();
-        let tty = stdout.is_terminal();
-        let lock: StdoutLock<'static> = stdout.lock();
-        Out { w: Box::new(lock), tty, pending: &PENDING, flushed: std::time::Instant::now(), held: false, lost: None, direct: false }
+        let tty = std::io::stdout().is_terminal();
+        Out { w: Box::new(RawStdout), tty, pending: &PENDING, flushed: std::time::Instant::now(), held: false, lost: None, direct: false }
     }
 
     /// An `Out` that collects into a shared buffer (tests).

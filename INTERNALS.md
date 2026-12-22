@@ -219,7 +219,7 @@ DOCS 3.11 is the behavior. Builtins live in the builtins frame, so user names sh
 - File builtins refuse `~` and shell variables (`config::unexpanded`), a `/` after a file name (`module::trim_separators`) and broken links (`module::link_error`) before the OS sees the path. `/dev/stdout` and `/dev/stderr` write via `Out`; `/dev/stdin` reads V2's stdin (`read_path`).
 - `exec` runs `argv` without a shell (`process::run_captured`), adding `PYTHONIOENCODING=utf-8` when unset; the child tree is killed on return.
 - `float(s)` and float literals read through `lexer::parse_float`: Rust's parser stops reading an exponent at 655,360, so a number whose exponent is that big is first written as `0.DIGITSeN` with N folded small (800 significant digits, then a 1 for nonzero ones cut), and reads as v2rt's `strtod` reads it (10.7).
-- **`Out`** (a 64 KiB `BufWriter`) is stdout's only writer. It flushes every write to a terminal; else at 64 KiB, after 100 ms (`flusher`, under the same lock), and before native calls, worker frames, spawns, `sleep`, `input` and stderr writes. A closed pipe stops the run (6.5).
+- **`Out`** (its own 64 KiB buffer, written to fd 1 and not through std's stdout, which keeps an unfinished line) is stdout's only writer. It flushes every write to a terminal; else at 64 KiB, after 100 ms (`flusher`, under the same lock), and before native calls, worker frames, spawns, `sleep`, `input` and stderr writes. A closed pipe stops the run (6.5).
 ### 5.11 Methods
 Messages name the type (`list.get()`). `sort`'s comparator is total and runs no user code. **Borrow rule:** no `RefCell` borrow of a list, dict or frame is held across user code or a session round trip; `map`, `filter`, `join`, keyed `sort` and `str()` clone elements out first.
 
