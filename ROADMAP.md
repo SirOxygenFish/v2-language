@@ -8,8 +8,8 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 
 | | |
 | --- | --- |
-| **Current phase** | Phase 12, built programs carry their languages (designed 2026-12-19; Phase 11, the syntax refresh, done and pushed the same day) |
-| **Next task** | None chosen: Phase 12 is done but for 12.5, a plan (12.4 done 2026-12-22: the packed files compressed) |
+| **Current phase** | Phase 13, speed (started 2026-12-22) |
+| **Next task** | 13.1, then the steps in order; Phase 14 and the 0.3.0 release come after |
 | **Released** | v0.3.0-alpha.2 (2026-12-22, a pre-release: Phases 11 and 12). v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
 | **Last update** | 2026-12-22 |
 
@@ -45,6 +45,8 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
    change.
 4. Every fixed bug gets a test that fails without the fix.
 5. Keep "Where we are" and the current phase's boxes current.
+6. Versions are plain numbers from here on: 0.3.0, then 0.3.1 or 0.4.0. No more alphas or betas
+   (my call, 2026-12-22); the ones already published keep their names.
 
 ## Done
 
@@ -236,6 +238,35 @@ Since 10.2:
 - primes is the one row that changed since Phase 9's table (5.6 ms then): it runs under 50 ms,
   so it stays on the interpreter, where the native tier used to compile it.
 
+## Phase 13: speed
+
+My call, 2026-12-22: V2 gets as fast as it can be before 0.3.0. Measured on 24 programs
+(`bench/` and sixteen everyday ones), median wall times. At the start a first run
+was slower than Python on 18 of the 24 and a built program on 6; a built program took 1.8 times
+Node's time at the median, 6.1 times at the worst.
+
+Goals: no program slower than Python, first run or built, and built programs within 1.5 times
+Node's time at the median. A step is kept only when its numbers beat run-to-run noise and
+nothing a program prints changes (`bench/diff.py` against the binary from before the phase).
+
+- [ ] **13.1** Built programs, calls: methods and builtins take plain arguments without building
+      the method's name for an error or a list of missing arguments; the same for functions.
+- [ ] **13.2** Built programs, lists and dicts: `xs[i]`, `d.key` and `d[k]` read and written in
+      place, without a call for the common kinds.
+- [ ] **13.3** Built programs, number code: a `throw`, a list or a call in a loop no longer sends
+      the whole function to the general code.
+- [ ] **13.4** First runs: machine code for indexing, members, method calls, builtins and
+      `for x in xs`, which go through the VM one by one today and keep whole loops off the JIT.
+- [ ] **13.5** Strings, JSON and memory: what the profile still shows after 13.1-13.4.
+- [ ] **13.6** Start-up, and calls into other languages.
+
+## Phase 14: finish 0.3.0
+
+- [ ] **14.1** A last check of everything: a review of Phase 13's code, run against built, CI.
+- [ ] **14.2** README, DOCS, INTERNALS, this file and `llms.txt` read through and corrected.
+- [ ] **14.3** Bloat out: code nothing uses, doubled helpers, tests that check the same thing.
+- [ ] **14.4** The 0.3.0 release.
+
 ## Open
 
 - **5.1's collector paces by address**, so when a cycle is collected can differ from run to run.
@@ -258,9 +289,8 @@ Talked over on 2026-12-17. None of this is in the code or DOCS; each starts with
   and `v2 build` turns its programs into machine code by specializing the interpreter to them
   (the first Futamura projection, as PyPy, Truffle and weval do). Not for interpreters written in
   V2: I said no to that on 2026-12-22, as bloat that few programs would use.
-- **Packed programs for older systems:** carry glibc and its loader too, so a program packed on
-  a new system runs on Debian 12 and Ubuntu 22.04 (12.2's programs need the glibc of the
-  machine that packed them, or newer).
+- **Packed programs for older systems** (12.5: a program packed on a new system needs that
+  system's glibc or newer): I have my own plan for this one, so nothing is done on it until I say.
 - **One compiled program for every system,** other languages inside it (Cosmopolitan's APE was
   the 8.4 try, removed in 10.7).
 - **Self-hosting:** V2 written in V2.

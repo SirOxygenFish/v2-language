@@ -109,7 +109,7 @@ if you used one). Settings:
 | --------------------- | ------------------------------------------------------------- |
 | `V2_INSTALL_DIR`      | install into this folder instead                              |
 | `V2_NO_MODIFY_PATH=1` | leave PATH alone (`true` and `yes` work too)                  |
-| `V2_VERSION`          | install another release, such as `v0.1.0-alpha.2` (not with `V2_ARCHIVE`) |
+| `V2_VERSION`          | install another release, such as `v0.2.0` (not with `V2_ARCHIVE`) |
 | `V2_ARCHIVE`          | install from a file you downloaded (a `.sha256` file next to it is checked) |
 
 With the one-liner, a setting goes after the pipe, where `sh` sees it:
@@ -168,7 +168,7 @@ cpp       ok       13.3.0   PATH  /usr/bin/c++
 rust      ok       1.91.1   PATH  /home/me/.cargo/bin/rustc
 ...
 config file: none
-v2 0.3.0-alpha.2 (VEP/1), linux x86_64
+v2 0.3.0 (VEP/1), linux x86_64
 ready: py, js, ts, c, cpp, rust, ...
 ```
 
@@ -180,7 +180,7 @@ notes:
   js: not found; install: https://nodejs.org/en/download (distro packages may be older than 22.13); installed where PATH doesn't look: [lang.js] program in v2.toml, or V2_LANG_JS
   ts: not found; install: https://nodejs.org/en/download (distro packages may be older than 22.13); installed where PATH doesn't look: [lang.js] program in v2.toml, or V2_LANG_JS
 config file: none
-v2 0.3.0-alpha.2 (VEP/1), linux x86_64
+v2 0.3.0 (VEP/1), linux x86_64
 ready: py
 not ready: js, ts (see the notes); scripts that don't use them still run
 ```
@@ -3126,7 +3126,7 @@ else.
 - **An error V2 can't raise in your program** (from a JavaScript timer, a Promise nobody waits
   for, a Python thread) is printed, and the run then ends with exit code 1, not 0.
 - **No REPL, no package manager of its own, no editor plugins.**
-- **It's an alpha:** syntax and behavior may still change before 0.1.0.
+- **V2 is young:** syntax and behavior may still change before 1.0.
 
 ### Troubleshooting
 
