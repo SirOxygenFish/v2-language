@@ -10,7 +10,7 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 | --- | --- |
 | **Current phase** | Phase 12, built programs carry their languages (designed 2026-12-19; Phase 11, the syntax refresh, done and pushed the same day) |
 | **Next task** | None chosen: Phase 12 is done but for 12.5, a plan (12.4 done 2026-12-22: the packed files compressed) |
-| **Released** | v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
+| **Released** | v0.3.0-alpha.2 (2026-12-22, a pre-release: Phases 11 and 12). v0.3.0-alpha.1 (2026-12-18, a pre-release: 10.7 and 10.8). v0.2.0 (2026-12-16, Linux; the first with `v2 build`). v0.1.0 (2026-12-08) |
 | **Last update** | 2026-12-22 |
 
 ## What V2 is made of
@@ -202,6 +202,11 @@ I said yes to 12.1-12.4. `v2 FILE` doesn't change, and a program without blocks 
       `app.packlist`, and the program gets all the list names; lines can be added by hand.
 - [x] **12.4** The packed files compressed (LZ4, my own code): Python's 11.2 to 5.5 MB, Node's 130 to
       55 MB. The first start of a program with Node takes 196 ms instead of 168, later ones the same.
+- [x] v0.3.0-alpha.2 published 2026-12-22 as a pre-release of Phases 11 and 12: the tag is on
+      `afb329c` (CI green), its files were built from that commit by release.yml. Fixed after it: a
+      worker's last second doesn't count its waits for a CPU, a caught write error to stdout isn't
+      reported again, `@py` values whose class can't be hashed, and builds at once that add to one
+      packlist.
 
 ## Speed
 
