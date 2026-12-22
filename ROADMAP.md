@@ -256,8 +256,8 @@ Talked over on 2026-12-17. None of this is in the code or DOCS; each starts with
 
 - **V2 compiles languages that only have an interpreter:** plug a language's interpreter into V2
   and `v2 build` turns its programs into machine code by specializing the interpreter to them
-  (the first Futamura projection, as PyPy, Truffle and weval do). First for interpreters written
-  in V2.
+  (the first Futamura projection, as PyPy, Truffle and weval do). Not for interpreters written in
+  V2: I said no to that on 2026-12-22, as bloat that few programs would use.
 - **Packed programs for older systems:** carry glibc and its loader too, so a program packed on
   a new system runs on Debian 12 and Ubuntu 22.04 (12.2's programs need the glibc of the
   machine that packed them, or newer).
