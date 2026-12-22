@@ -10305,7 +10305,9 @@ fn a_packlist_takes_lines_written_by_hand() {
         let out = cmd.args(["build", "--pack", "app.v2", "--"]).args(args).envs(env.iter().copied()).current_dir(&project).stdin(Stdio::null()).output().unwrap();
         (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
     };
-    let by_hand = format!("arg.txt\nmade.txt\n./[id].js\nall\nonly/.\n{}\ngone.txt\n/usr/lib/ld-linux-x86-64.so.2\n", home.0.join("elsewhere/e").display());
+    // glibc's loader, wherever this system has it: never packed.
+    let loader = std::fs::canonicalize("/lib64/ld-linux-x86-64.so.2").unwrap();
+    let by_hand = format!("arg.txt\nmade.txt\n./[id].js\nall\nonly/.\n{}\ngone.txt\n{}\n", home.0.join("elsewhere/e").display(), loader.display());
     write("project/app.packlist", &by_hand);
     let (code, out, err) = build(&["py", "arg.txt"], &[]);
     assert_eq!(code, Some(0), "{out}{err}");
@@ -10373,7 +10375,10 @@ fn a_packlist_takes_lines_written_by_hand() {
         let (code, out, err) = build(&[arg], &[]);
         assert!(code == Some(0) && !out.contains("not packed"), "{out}{err}");
     }
-    assert!(std::fs::read_to_string(&list).unwrap().ends_with("\n[a] ./show\nshow\n\n[b] ./show\nshow\n"));
+    // Beside `show`, only a folder that LD_LIBRARY_PATH names may have a line.
+    let text = std::fs::read_to_string(&list).unwrap();
+    let (a, b) = text.split_once("\n[a] ./show\n").and_then(|(_, t)| t.split_once("\n[b] ./show\n")).expect("their sections");
+    assert!([a, b].iter().all(|t| t.lines().filter(|l| !l.ends_with("/.")).eq(["show"])), "{text}");
     std::fs::rename(&project, home.0.join("moved")).unwrap();
     let other = TempHome::new();
     assert_eq!(run_packed(&home.0.join("moved/app"), Some(&other.0), &["both"], &[]), (Some(0), "one\ntwo\n".into(), String::new()));
