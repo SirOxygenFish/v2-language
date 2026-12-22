@@ -190,30 +190,7 @@ pub fn frame_layout(vec: crate::runtime::jit::VecWords) -> Option<FrameLayout> {
     if none != 0 || crate::runtime::jit::vec_words(&slots)? != vec {
         return None;
     }
-    // The borrow flag: the word of the `RefCell` that isn't its value, 0 unborrowed, 1 with one
-    // borrow, negative while mutably borrowed.
-    let cell = RefCell::new(slots);
-    let at = &cell as *const RefCell<Vec<Option<Slot>>> as usize;
-    let value = cell.as_ptr() as usize - at;
-    let flag = match (size_of::<RefCell<Vec<Option<Slot>>>>(), value) {
-        (32, 8) => 0,
-        (32, 0) => 24,
-        _ => return None,
-    };
-    // SAFETY: the flag's word inside the cell, read as it changes.
-    let read = || unsafe { *((at + flag) as *const isize) };
-    let unborrowed = read() == 0;
-    let shared = {
-        let _b = cell.borrow();
-        read() == 1
-    };
-    let mutable = {
-        let _b = cell.borrow_mut();
-        read() < 0
-    };
-    if !(unborrowed && shared && mutable && read() == 0) {
-        return None;
-    }
+    let (flag, value) = crate::runtime::jit::cell_words(RefCell::new(slots))?;
     let slots = offset_of!(Frame, slots) + value;
     Some(FrameLayout {
         parent: offset_of!(Frame, parent),

@@ -815,6 +815,27 @@ impl Compiler {
                     self.next_temp = dst + 1;
                     return Ok(());
                 }
+                // A builtin (a name nothing can assign to): one op, its arguments after `dst`, which
+                // stays empty.
+                if let Some(&Op::BuiltinGet { dst: d, index }) = self.ops.last() {
+                    if d == dst {
+                        self.ops.pop();
+                        self.live.push(Live::Items { first: dst + 1, n: 0 });
+                        for a in args {
+                            let Arg::Pos(x) = a else { unreachable!("checked above") };
+                            self.value(x)?;
+                            self.pop_live();
+                            if let Some(Live::Items { n, .. }) = self.live.last_mut() {
+                                *n += 1;
+                            }
+                        }
+                        self.pop_live();
+                        let site = self.site(at, Node::Expr(e));
+                        self.emit(Op::CallBuiltin { dst, index, argc, site });
+                        self.next_temp = dst + 1;
+                        return Ok(());
+                    }
+                }
                 self.live.push(Live::Temp(dst));
                 let site = self.site(at, Node::Expr(e));
                 match self.ops.last() {

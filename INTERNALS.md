@@ -235,7 +235,9 @@ A function body compiles at its first call (`interp/compile`, `interp/vm`). The 
 ### 5.13 Machine code
 On Linux x86_64 compiled code runs as copy-and-patch machine code (`runtime/jit`, `interp/machine.rs`); the VM's ops stay the definition.
 - Stencils are C functions in `runtime/jit/stencils.c`; `gen.py` cuts them into `stencils.rs`, checked in with the C file's hash (a unit test fails when stale), so building V2 needs no clang.
-- Every op has a stencil or `op_vm` (the VM's own code, the one text `op_arms!`). Code with loops gets machine code only when its ops weigh in its favour (`machine::make_on`). Pages are writable, then executable, never both.
+- Every code gets machine code: each op has a stencil or `op_vm`, a call to the op's own helper (`helpers!`: the VM's code for it, the one text `op_arms!`). A stencil does ints, floats, list items by an int, copies and calls of compiled functions, and leaves the rest to its slow path. Only the float stencils use the float registers. Pages are writable, then executable, never both.
+- A code gives up its machine code when more than a quarter of its runs fell back to the VM's loop (`Machine::stepped`); a builtin's call is not a fall back.
+- A builtin called with positional arguments is one op (`CallBuiltin`), the commonest done in place (`quick_builtin`).
 - **Never add anything to `vm_loop` for machine code**: one more value held through it costs every op.
 - `jit::layout` reads `Value`'s layout at start and leaves machine code off if it differs. Each call counts `VM_FRAME`. Debug `V2_TEST_NO_JIT` turns it off.
 ### 5.14 (removed)

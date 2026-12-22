@@ -90,9 +90,6 @@ struct St {
     void **rets;
     // Set once an interrupt came (process.rs `INTERRUPTED`, an atomic bool).
     const uint8_t *interrupted;
-    // Any op as the VM does it (7.4: its own code, `machine_op`): null, on to the next op; 1,
-    // machine code leaves; else the machine code to go on with.
-    void *(*op)(St *, uint64_t);
     // `Bin`, `BinI`, `JumpCmp`, `JumpCmpI` on numbers, one of them a float, that can't fail: 1,
     // done; 2, done and the jump taken; 0, nothing done.
     uint64_t (*num)(St *, uint64_t);
@@ -100,20 +97,24 @@ struct St {
 // machine.rs checks the same offsets of its `St`, jit/mod.rs those of its `Cache`.
 static_assert(offsetof(St, call) == 14 * 8 && offsetof(St, code) == 15 * 8 && offsetof(St, floor) == 18 * 8);
 static_assert(offsetof(St, epoch) == 21 * 8 && offsetof(St, depth) == 22 * 8 && offsetof(St, frames) == 26 * 8);
-static_assert(offsetof(St, rets) == 29 * 8 && offsetof(St, op) == 31 * 8 && sizeof(St) == 33 * 8);
+static_assert(offsetof(St, rets) == 29 * 8 && offsetof(St, num) == 31 * 8 && sizeof(St) == 32 * 8);
 static_assert(offsetof(Cache, made) == 16 && offsetof(Cache, entry) == 24 && offsetof(Cache, nregs) == 48 && sizeof(Cache) == 64);
 
 // Operand holes: their "addresses" are the values patched in. Weak, so the compiler can't take
 // them for non-zero (an address of a defined object is never null): a flag or offset may be 0.
 #define HOLE_DECL extern char __attribute__((weak))
 HOLE_DECL _JIT_A[], _JIT_B[], _JIT_D[], _JIT_IMM[], _JIT_PC[], _JIT_N[];
-// The layout's tags: none's, int's, bool's; the plain kinds (null, bool, int, float) are the
+// The layout's tags: none's, bool's, int's, float's; the plain kinds (null, bool, int, float) are the
 // tags PLO..PLO+PSPAN.
-HOLE_DECL _JIT_T_NONE[], _JIT_T_BOOL[], _JIT_T_INT[], _JIT_T_PLO[], _JIT_T_PSPAN[], _JIT_T_FUNC[];
+HOLE_DECL _JIT_T_NONE[], _JIT_T_BOOL[], _JIT_T_INT[], _JIT_T_FLOAT[], _JIT_T_PLO[], _JIT_T_PSPAN[], _JIT_T_FUNC[];
 // Where a frame keeps its slots (env.rs `frame_layout`): its parent's offset (an `Option<Env>`),
 // its slots' borrow flag (negative: mutably borrowed) and the pointer and length of their vector;
 // a slot's size, its value's offset, and its constant flag's (over 1: the slot is empty).
 HOLE_DECL _JIT_FR_PARENT[], _JIT_FR_FLAG[], _JIT_FR_PTR[], _JIT_FR_LEN[], _JIT_SLOT_SIZE[], _JIT_SLOT_VALUE[], _JIT_SLOT_CONST[];
+// A list's tag, and where its `Rc`'s allocation keeps its items' borrow flag (negative: mutably
+// borrowed) and their vector's pointer and length (jit/mod.rs `ListLayout`). An item is a register's
+// size, its tag where a register's is.
+HOLE_DECL _JIT_T_LIST[], _JIT_LI_FLAG[], _JIT_LI_PTR[], _JIT_LI_LEN[];
 // An `Rc`'s value is 16 bytes into its allocation, after the counts (strong first): jit/mod.rs
 // checks it.
 #define RC_VALUE 16
@@ -144,6 +145,14 @@ static inline uint64_t rc_tags(void) {
     __asm__("movabsq $_JIT_RC_TAGS, %0" : "=r"(m));
     return m;
 }
+// The Rust helper that does this op as the VM does it (machine.rs `helper`: null, on to the next op;
+// 1, machine code leaves; else the machine code to go on with).
+typedef void *Op(St *, uint64_t);
+static inline Op *vm_op(void) {
+    Op *f;
+    __asm__("movabsq $_JIT_OP, %0" : "=r"(f));
+    return f;
+}
 static inline const Reg *konst(void) {
     const Reg *k;
     __asm__("movabsq $_JIT_K, %0" : "=r"(k));
@@ -169,7 +178,7 @@ static inline int get_bool(Reg *p) { return *((uint8_t *)p + 1) != 0; }
 // target, a `try`'s handler), or machine code leaves (1). For ops without a stencil, and the slow
 // path of most that have one.
 PN int64_t op_vm(Reg *r, St *st) {
-    Fn *next = (Fn *)st->op(st, U(_JIT_PC));
+    Fn *next = (Fn *)vm_op()(st, U(_JIT_PC));
     if (!next) {
         r = st->r;
         NEXT;
@@ -178,26 +187,86 @@ PN int64_t op_vm(Reg *r, St *st) {
     [[clang::musttail]] return next(st->r, st);
 }
 
-// The slow path of `Bin`, `BinI`, `JumpCmp` and `JumpCmpI`: numbers, one a float (`st->num`),
-// else the VM's code for the op (as `op_vm`).
-PN int64_t op_num(Reg *r, St *st) {
-    uint64_t k = st->num(st, U(_JIT_PC));
-    if (k == 1) {
-        r = st->r;
-        NEXT;
+// Numbers, one a float (`st->num`), else the VM's code for the op (as `op_vm`).
+#define NUM_HELPER                                                                     \
+    do {                                                                               \
+        uint64_t k = st->num(st, U(_JIT_PC));                                          \
+        if (k == 1) {                                                                  \
+            r = st->r;                                                                 \
+            NEXT;                                                                      \
+        }                                                                              \
+        if (k == 2) {                                                                  \
+            r = st->r;                                                                 \
+            JUMP;                                                                      \
+        }                                                                              \
+        Fn *next = (Fn *)vm_op()(st, U(_JIT_PC));                                      \
+        if (!next) {                                                                   \
+            r = st->r;                                                                 \
+            NEXT;                                                                      \
+        }                                                                              \
+        if ((uintptr_t)next == 1) return 0;                                            \
+        [[clang::musttail]] return next(st->r, st);                                    \
+    } while (0)
+// The slow path of `%` and `**`.
+PN int64_t op_num(Reg *r, St *st) { NUM_HELPER; }
+
+// The slow path of `+ - * /` and the comparisons: two numbers, a float among them (or `/` of two
+// ints), as `ops::binop` does them; anything else `NUM_HELPER`'s, as is a division by zero. Only
+// these stencils use the float registers, for a register's payload alone (8 bytes: no stall). The
+// left side is `_JIT_A`, the right `_JIT_B` or the immediate; `_JIT_N` has bit 0 when the left is a
+// temporary, bit 1 when the right is. `x op= y` has its target as both `_JIT_A` and `_JIT_D`.
+#define FL __attribute__((target("sse2")))
+// A number as a float (0: not one; 1: a float; 2: an int). `EXACT`: an int over 2^53 is no number,
+// for a comparison is of the values themselves (`ops::cmp_int_float`).
+FL static inline int number(const Reg *p, int exact, double *x) {
+    if (IS(p, _JIT_T_FLOAT)) {
+        __builtin_memcpy(x, &p->w[1], 8);
+        return 1;
     }
-    if (k == 2) {
-        r = st->r;
-        JUMP;
-    }
-    Fn *next = (Fn *)st->op(st, U(_JIT_PC));
-    if (!next) {
-        r = st->r;
-        NEXT;
-    }
-    if ((uintptr_t)next == 1) return 0;
-    [[clang::musttail]] return next(st->r, st);
+    if (!IS(p, _JIT_T_INT)) return 0;
+    int64_t i = INT(p);
+    if (exact && (uint64_t)(i + (1ll << 53)) > (1ull << 54)) return 0;
+    *x = (double)i;
+    return 2;
 }
+FL static inline void put_float(Reg *d, double x) {
+    d->w[0] = (uint8_t)HOLE(_JIT_T_FLOAT);
+    __builtin_memcpy(&d->w[1], &x, 8);
+}
+#define FLOATS(name, RIGHT, EXACT, INTS, OK, DO)                                       \
+    FL PN int64_t name(Reg *r, St *st) {                                               \
+        double p, q;                                                                   \
+        int a = number(REG(_JIT_A), EXACT, &p), b = RIGHT(EXACT);                      \
+        if (a && b && ((a & b) != 2 || INTS) && (OK)) {                                \
+            if (U(_JIT_N) & 1) TAG(REG(_JIT_A)) = (uint8_t)HOLE(_JIT_T_NONE);          \
+            if (U(_JIT_N) & 2) TAG(REG(_JIT_B)) = (uint8_t)HOLE(_JIT_T_NONE);          \
+            DO;                                                                        \
+        }                                                                              \
+        NUM_HELPER;                                                                    \
+    }
+#define FRR(exact) number(REG(_JIT_B), exact, &q)
+#define FRI(exact) (q = (double)IMM, 2)
+#define FD PLAIN(REG(_JIT_D))
+#define FPUT(x) do { double z = (x); put_float(REG(_JIT_D), z); NEXT; } while (0)
+#define FBOOL(x) do { int z = (x); put_bool(REG(_JIT_D), z); NEXT; } while (0)
+#define FJUMP(x) do { if (x) NEXT; JUMP; } while (0)
+#define FARITH(name, OP) FLOATS(name##_rr, FRR, 0, 0, FD, FPUT(p OP q)) FLOATS(name##_ri, FRI, 0, 0, FD, FPUT(p OP q))
+FARITH(op_fadd, +)
+FARITH(op_fsub, -)
+FARITH(op_fmul, *)
+FLOATS(op_fdiv_rr, FRR, 0, 1, FD && q != 0, FPUT(p / q))
+FLOATS(op_fdiv_ri, FRI, 0, 1, FD && q != 0, FPUT(p / q))
+#define FCMP(name, OP)                                                                 \
+    FLOATS(op_f##name##_rr, FRR, 1, 0, FD, FBOOL(p OP q))                              \
+    FLOATS(op_f##name##_ri, FRI, 1, 0, FD, FBOOL(p OP q))                              \
+    FLOATS(op_fj##name##_rr, FRR, 1, 0, 1, FJUMP(p OP q))                              \
+    FLOATS(op_fj##name##_ri, FRI, 1, 0, 1, FJUMP(p OP q))
+FCMP(lt, <)
+FCMP(le, <=)
+FCMP(gt, >)
+FCMP(ge, >=)
+FCMP(eq, ==)
+FCMP(ne, !=)
 
 // The VM from this op (`_JIT_PC`) on: it runs the rest of the run (`st->step` returns null), so
 // the VM's loop stays as it is. A step that names machine code to go on with is followed.
@@ -258,6 +327,52 @@ PN int64_t op_lit(Reg *r, St *st) {
     d->w[0] = w0;
     d->w[1] = w1;
     d->w[2] = w2;
+    NEXT;
+}
+
+// `Index`, a list by an int in range: the item, plain or copied by its count, over the list in `d`,
+// whose count goes one down (its last holder's is the VM's to free); the index's register emptied.
+PN int64_t op_index(Reg *r, St *st) {
+    Reg *d = REG(_JIT_D), *k = REG(_JIT_B);
+    if (!IS(d, _JIT_T_LIST) || !IS(k, _JIT_T_INT)) SLOW;
+    char *l = (char *)d->w[1];
+    if (*(int64_t *)l == 1 || *(int64_t *)(l + HOLE(_JIT_LI_FLAG)) < 0) SLOW;
+    uint64_t n = *(uint64_t *)(l + HOLE(_JIT_LI_LEN));
+    int64_t i = INT(k);
+    if (i < 0) i += (int64_t)n;
+    if ((uint64_t)i >= n) SLOW;
+    const Reg *e = *(const Reg **)(l + HOLE(_JIT_LI_PTR)) + i;
+    int rc = rc_kind(e);
+    if (!rc && !PLAIN(e)) SLOW;
+    uint64_t w0 = e->w[0], w1 = e->w[1], w2 = e->w[2];
+    if (rc) count_up(w1, w2);
+    *(int64_t *)l -= 1;
+    TAG(k) = (uint8_t)HOLE(_JIT_T_NONE);
+    d->w[0] = w0;
+    d->w[1] = w1;
+    d->w[2] = w2;
+    NEXT;
+}
+
+// `SetIndex`, a list by an int in range, over an item that needs no drop: the list, the index and
+// the value in the registers from `d` on, all three moved out.
+PN int64_t op_set_index(Reg *r, St *st) {
+    Reg *d = REG(_JIT_D);
+    if (!IS(d, _JIT_T_LIST) || !IS(d + 1, _JIT_T_INT)) SLOW;
+    char *l = (char *)d->w[1];
+    if (*(int64_t *)l == 1 || *(int64_t *)(l + HOLE(_JIT_LI_FLAG)) != 0) SLOW;
+    uint64_t n = *(uint64_t *)(l + HOLE(_JIT_LI_LEN));
+    int64_t i = INT(d + 1);
+    if (i < 0) i += (int64_t)n;
+    if ((uint64_t)i >= n) SLOW;
+    Reg *e = *(Reg **)(l + HOLE(_JIT_LI_PTR)) + i;
+    if (!PLAIN(e) || IS(d + 2, _JIT_T_NONE)) SLOW;
+    uint64_t w0 = d[2].w[0], w1 = d[2].w[1], w2 = d[2].w[2];
+    e->w[0] = w0;
+    e->w[1] = w1;
+    e->w[2] = w2;
+    *(int64_t *)l -= 1;
+    TAG(d) = TAG(d + 1) = TAG(d + 2) = (uint8_t)HOLE(_JIT_T_NONE);
     NEXT;
 }
 
@@ -350,15 +465,17 @@ PN int64_t op_jump_if_not(Reg *r, St *st) {
     JUMP;
 }
 
-// `Neg` of an int (the smallest has no negation: the VM raises the overflow) and `Not` of a bool:
-// the operand a local's or a temporary (`_t`).
+// `Neg` of an int (the smallest has no negation: the VM raises the overflow) or a float (its sign
+// bit turned), and `Not` of a bool: the operand a local's or a temporary (`_t`).
 #define NEG(name, TEMP)                                                                \
     PN int64_t name(Reg *r, St *st) {                                                  \
         Reg *a = REG(_JIT_A), *d = REG(_JIT_D);                                         \
-        if (!IS(a, _JIT_T_INT) || INT(a) == INT64_MIN || !PLAIN(d)) SLOW;               \
-        int64_t x = -INT(a);                                                            \
+        int f = IS(a, _JIT_T_FLOAT);                                                    \
+        if ((!f && (!IS(a, _JIT_T_INT) || INT(a) == INT64_MIN)) || !PLAIN(d)) SLOW;     \
+        int64_t x = f ? INT(a) ^ INT64_MIN : -INT(a);                                   \
         FORGET(_JIT_A, TEMP);                                                           \
-        put_int(d, x);                                                                  \
+        d->w[0] = f ? (uint8_t)HOLE(_JIT_T_FLOAT) : (uint8_t)HOLE(_JIT_T_INT);          \
+        d->w[1] = (uint64_t)x;                                                          \
         NEXT;                                                                           \
     }
 NEG(op_neg, 0)

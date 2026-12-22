@@ -6,6 +6,7 @@
 use std::rc::Rc;
 
 use super::{int_op, Interp};
+use crate::runtime::builtins::BUILTINS;
 use crate::runtime::env::{self, declare_at, lookup, new_frame, AssignError, Env, Slot};
 use crate::runtime::error::{Exec, Flow};
 use crate::runtime::ops;
@@ -145,6 +146,8 @@ pub(super) enum Op {
     Move { dst: u16, src: u16 },
     EnvGet { dst: u16, hops: u16, index: u16, site: u32 },
     BuiltinGet { dst: u16, index: u16 },
+    /// A builtin called with positional arguments, in the registers after `dst`.
+    CallBuiltin { dst: u16, index: u16, argc: u16, site: u32 },
     NameGet { dst: u16, site: u32 },
     Bin { op: BinOp, dst: u16, a: u16, b: u16, site: u32 },
     BinI { op: BinOp, dst: u16, a: u16, imm: i32, site: u32 },
@@ -490,6 +493,7 @@ macro_rules! op_arms {
                 let v = env::read(&$s.builtins, 0, index as u32).expect("a builtin");
                 $s.put($base + dst as usize, v);
             }
+            Op::CallBuiltin { dst, index, argc, site } => check!(site, $s.call_builtin($code, $base + dst as usize, index, argc, site)),
             Op::NameGet { dst, site } => {
                 let v = check!(site, $s.name_get($code, $base, site, $captured));
                 $s.put($base + dst as usize, v);
@@ -1186,6 +1190,44 @@ macro_rules! prep_op {
         }
     }};
 }
+
+/// The builtins `quick_builtin` does itself, by their place in `BUILTINS`.
+#[derive(Clone, Copy)]
+enum Quick {
+    No,
+    Len,
+    Type,
+    Str,
+    Int,
+    Float,
+    Bool,
+    Abs,
+    Div,
+    Min,
+    Max,
+}
+
+static QUICK: [Quick; BUILTINS.len()] = {
+    let mut t = [Quick::No; BUILTINS.len()];
+    let mut i = 0;
+    while i < t.len() {
+        t[i] = match BUILTINS[i].name.as_bytes() {
+            b"len" => Quick::Len,
+            b"type" => Quick::Type,
+            b"str" => Quick::Str,
+            b"int" => Quick::Int,
+            b"float" => Quick::Float,
+            b"bool" => Quick::Bool,
+            b"abs" => Quick::Abs,
+            b"div" => Quick::Div,
+            b"min" => Quick::Min,
+            b"max" => Quick::Max,
+            _ => Quick::No,
+        };
+        i += 1;
+    }
+    t
+};
 
 /// The register stack, the prepared calls and the compiled calls in progress.
 #[derive(Default)]
@@ -1945,26 +1987,6 @@ impl Interp {
                 }
             }
             PrepKind::Generic => {
-                // `len(x)` of a str, bytes, list or dict, the commonest builtin call: no Vec, no
-                // binder (9.2); anything else is the call below, with its errors.
-                if let (Value::Func(c), None, 1) = (&fv, &prep.target, argc) {
-                    if let Callable::Builtin(def) = &**c {
-                        if def.name == "len" {
-                            let n = match self.vm.regs[first].as_ref().expect("an argument") {
-                                Value::Str(s) => Some(self.chars.len(s) as i64),
-                                Value::Bytes(b) => Some(b.len() as i64),
-                                Value::List(l) => Some(l.borrow().len() as i64),
-                                Value::Dict(d) => Some(d.borrow().len() as i64),
-                                _ => None,
-                            };
-                            if let Some(n) = n {
-                                drop(self.take_reg(first));
-                                drop(fv);
-                                return Ok(Value::Int(n));
-                            }
-                        }
-                    }
-                }
                 let pos: Vec<Value> = (0..argc as usize).map(|i| self.vm.regs[first + i].take().expect("an argument")).collect();
                 let ExprKind::Call { args, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("a call's site") };
                 match (&fv, &prep.target) {
@@ -1988,6 +2010,83 @@ impl Interp {
         drop(prep.target);
         drop(fv);
         r
+    }
+
+    /// `CallBuiltin`: the call, its result into `dst`, its arguments (after `dst`) consumed.
+    #[inline(never)]
+    fn call_builtin(&mut self, code: &Code, dst: usize, index: u16, argc: u16, site: u32) -> Exec<()> {
+        let first = dst + 1;
+        if let Some(v) = self.quick_builtin(index, first, argc) {
+            for i in 0..argc as usize {
+                drop(self.take_reg(first + i));
+            }
+            self.put(dst, v);
+            return Ok(());
+        }
+        let at = code.sites[site as usize].span;
+        let def = &BUILTINS[index as usize];
+        let pos: Vec<Value> = (0..argc as usize).map(|i| self.take_reg(first + i).expect("an argument")).collect();
+        let r = match crate::runtime::call::bind_plain(def.params, pos, Vec::new()) {
+            Ok(a) => {
+                let r = (def.f)(self, a, at);
+                self.at(r, at)
+            }
+            Err((pos, _)) => {
+                let fv = env::read(&self.builtins, 0, index as u32).expect("a builtin");
+                let ExprKind::Call { args, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("a call's site") };
+                self.call_value(&fv, pos, Vec::new(), at).inspect_err(|flow| self.decimal_comma_args(flow, &fv, args))
+            }
+        };
+        self.put(dst, r?);
+        Ok(())
+    }
+
+    /// The commonest builtin calls, their arguments read where they are: no Vec, no binder (9.2).
+    /// `None`, nothing changed, for anything else, errors included.
+    #[inline]
+    fn quick_builtin(&mut self, index: u16, first: usize, argc: u16) -> Option<Value> {
+        let args = self.vm.regs.get(first..first + argc as usize)?;
+        let int = |n: i64| Some(Value::Int(n));
+        Some(match (QUICK[index as usize], args) {
+            (Quick::Len, [Some(x)]) => Value::Int(match x {
+                Value::Str(s) => self.chars.len(s) as i64,
+                Value::Bytes(b) => b.len() as i64,
+                Value::List(l) => l.borrow().len() as i64,
+                Value::Dict(d) => d.borrow().len() as i64,
+                _ => return None,
+            }),
+            (Quick::Type, [Some(x)]) => {
+                let name = x.type_name();
+                match self.type_names.iter().find(|(n, _)| std::ptr::eq(*n, name)) {
+                    Some((_, v)) => v.clone(),
+                    None => {
+                        let v = Value::str(name);
+                        self.type_names.push((name, v.clone()));
+                        v
+                    }
+                }
+            }
+            (Quick::Str, [Some(Value::Str(s))]) => Value::Str(s.clone()),
+            (Quick::Str, [Some(Value::Int(n))]) => Value::Str(n.to_string().into()),
+            (Quick::Bool, [Some(x)]) => Value::Bool(x.truthy()),
+            (Quick::Int, [Some(Value::Int(n))]) => Value::Int(*n),
+            // Every whole float in this range is an int (5.10's truncation).
+            (Quick::Int, [Some(Value::Float(x))]) if x.abs() < 9e18 => Value::Int(*x as i64),
+            (Quick::Float, [Some(Value::Float(x))]) => Value::Float(*x),
+            (Quick::Float, [Some(Value::Int(n))]) => Value::Float(*n as f64),
+            (Quick::Abs, [Some(Value::Int(n))]) => return n.checked_abs().and_then(int),
+            (Quick::Abs, [Some(Value::Float(x))]) => Value::Float(x.abs()),
+            (Quick::Div, [Some(Value::Int(a)), Some(Value::Int(b))]) if *b != 0 => {
+                let q = a.checked_div(*b)?;
+                Value::Int(if a % b != 0 && (*a < 0) != (*b < 0) { q - 1 } else { q })
+            }
+            (Quick::Min | Quick::Max, [Some(Value::Int(a)), Some(Value::Int(b))]) => {
+                // What the call's list counts toward the next collection (5.1).
+                env::made(3);
+                Value::Int(if matches!(QUICK[index as usize], Quick::Min) { *a.min(b) } else { *a.max(b) })
+            }
+            _ => return None,
+        })
     }
 
     /// `Prep`'s case machine code does (5.13): a function or a handle in `f`, its window counted
@@ -2079,12 +2178,12 @@ impl Interp {
         if machine { Called::Machine(next) } else { Called::Vm(next) }
     }
 
-    /// Whether a call from machine code of the callee in `f` reaches no machine code (a builtin, a
-    /// walker's function, a compiled one without machine code): the VM makes such a call as
-    /// cheaply, so machine code counts it as handing an op to the VM (`Machine::stepped`).
+    /// Whether a call from machine code of the callee in `f` reaches a compiled function without
+    /// machine code: the VM makes such a call more cheaply, so machine code counts it as handing an
+    /// op to the VM (`Machine::stepped`). A builtin's or a walker's function's costs both the same.
     pub(super) fn machine_call_slow(&self, base: usize, f: u16, argc: u16) -> bool {
         let fv = self.reg_ref(base + f as usize).as_ref().expect("a callee");
-        window_code(fv, argc).and_then(|c| c.machine.as_ref()).is_none_or(|m| !m.on())
+        window_code(fv, argc).is_some_and(|c| c.machine.as_ref().is_none_or(|m| !m.on()))
     }
 
     /// `Call`'s other case, as `vm_loop` does it: the call `Prep` prepared, its result into `dst`.
@@ -2333,8 +2432,10 @@ impl Interp {
     }
 
     /// One op as the VM runs it (`op_arms!`), for machine code (5.13): an op it has no stencil
-    /// for, or one whose stencil doesn't take its operands (a float's `+`, a string's `==`).
-    #[inline(never)]
+    /// for, or one whose stencil doesn't take its operands (a float's `+`, a string's `==`). Inlined
+    /// into each op's own helper (machine.rs `helper`), where only that op's arm is left of it; a
+    /// debug build, which wouldn't trim the copies (15 MB of them), keeps one.
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn machine_op(&mut self, code: &Code, base: usize, captured: &Env, op: Op, flow_out: &mut Option<Flow>) -> OpEnd {
         macro_rules! fail {
             ($site:expr, $flow:expr) => {{

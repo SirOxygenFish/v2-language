@@ -1,0 +1,138 @@
+// Lists, floats and builtins in loops that run as machine code (INTERNALS 5.13): each value that
+// leaves a fast path does what the VM does.
+func pick(xs, order) {
+    let out = []
+    for i in 0..len(order) { out.push(xs[order[i]]) }
+    return out
+}
+let words = ["a", "bb", "ccc"]
+print(str(pick([10, 20, 30], [0, -1, 1, -3, 2])), str(pick(words, [2, 2, 0])), str(words))
+print(str(pick("héllo", [1, -1, 0])), str(pick([[1], [2]], [1, 0])))
+
+func past(xs, n) {
+    let seen = 0
+    try {
+        for i in 0..n { seen += xs[i] }
+    } catch e { return "${seen} ${e.type}: ${e.message}" }
+    return seen
+}
+print(past([1, 2, 3], 3), past([1, 2, 3], 4), past([1, true], 2))
+
+func turn(xs) {
+    let j = len(xs) - 1
+    for i in 0..div(len(xs), 2) {
+        let t = xs[i]
+        xs[i] = xs[j]
+        xs[j] = t
+        j -= 1
+    }
+    return xs
+}
+let mixed = [1, "two", 3.5, null, [5]]
+let same = mixed
+turn(mixed)
+print(str(same), str(turn(["x", "y"])))
+
+func grid(n) {
+    let m = []
+    for i in 0..n { m.push([0] * n) }
+    for i in 0..n {
+        for j in 0..n { m[i][j] = i * j - m[i][j - 1] }
+    }
+    return m
+}
+print(str(grid(3)))
+
+func self_index(xs) {
+    for i in 0..3 { xs[i] = xs }
+    return len(xs[0][1][2])
+}
+print(self_index([0, 0, 0]))
+
+func floats(xs, ys) {
+    let out = []
+    for i in 0..len(xs) {
+        let a = xs[i]
+        let b = ys[i]
+        let s = a + b
+        s -= b
+        s *= 2
+        out.push([a + b, a - b, a * b, s, -a, a + 1, 2 - b, a * 3])
+    }
+    return out
+}
+print(str(floats([1.5, 2, 0.1, -0.0], [2, 0.25, 0.2, 0])))
+
+func compare(xs, ys) {
+    let out = ""
+    for i in 0..len(xs) {
+        let a = xs[i]
+        let b = ys[i]
+        let v = [a < b, a <= b, a > b, a >= b, a == b, a != b]
+        let n = 0
+        if a < b { n += 1 }
+        if a <= b { n += 2 }
+        if a > b { n += 4 }
+        if a >= b { n += 8 }
+        if a == b { n += 16 }
+        if a != b { n += 32 }
+        let k = 0
+        for j in 0..6 { if v[j] { k += 2 ** j } }
+        out += "${n} ${k}, "
+    }
+    return out
+}
+let inf = 1e308 * 10
+let nan = inf - inf
+let big = 9007199254740993
+print(compare([1.5, 2, 2.0, nan, 1, inf, -0.0], [1.5, 2.5, 2, nan, nan, 5, 0]))
+print(compare([big, 9007199254740992.0, 9007199254740992, -big, 9223372036854775807], [9007199254740992.0, big, 9007199254740992.0, -9007199254740992.0, 9223372036854775808.0]))
+
+func quotients(xs, ys) {
+    let out = []
+    for i in 0..len(xs) {
+        let q = xs[i]
+        try {
+            out.push(xs[i] / ys[i])
+            q /= ys[i]
+            out.push(q)
+        } catch e { out.push(e.message) }
+    }
+    return out
+}
+print(str(quotients([7, 7.5, 1, 1.0, -6], [2, 0.5, 0, 0.0, 3])))
+
+func numbers(xs) {
+    let out = []
+    for i in 0..len(xs) {
+        let x = xs[i]
+        out.push([abs(x), int(x), float(x), str(x), bool(x), type(x)])
+    }
+    return out
+}
+print(str(numbers([-3, 2.75, -2.75, 0])))
+
+func pairs(xs) {
+    let out = []
+    for i in 0..len(xs) {
+        let a = xs[i][0]
+        let b = xs[i][1]
+        try { out.push([min(a, b), max(a, b), div(a, b)]) } catch e { out.push("${e.type}: ${e.message}") }
+    }
+    return out
+}
+print(str(pairs([[7, 2], [-7, 2], [7, -2], [1, 0]])))
+let least = -9223372036854775807 - 1
+print(str(pairs([[least, -1]])))
+
+func calls(n) {
+    let out = []
+    for i in 0..n {
+        try { out.push(len(i)) } catch e { out.push(e.message) }
+        try { out.push(len("ab", "c")) } catch e { out.push(e.type) }
+        try { out.push(abs(least)) } catch e { out.push(e.message) }
+        try { out.push(int("4${i}") + len([i, len("héé")])) } catch e { out.push(e.message) }
+    }
+    return out
+}
+print(str(calls(2)))

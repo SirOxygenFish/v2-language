@@ -51,11 +51,17 @@ pub enum Sym {
     TNone,
     TBool,
     TInt,
+    TFloat,
     TPlo,
     TPspan,
     TFunc,
+    TList,
+    LiFlag,
+    LiPtr,
+    LiLen,
     RcTags,
     K,
+    Op,
     FrParent,
     FrFlag,
     FrPtr,
@@ -87,6 +93,9 @@ pub struct Tags {
     pub rc: u64,
     pub vec: VecWords,
     pub frame: crate::runtime::env::FrameLayout,
+    /// A list's tag: its payload, at offset 8, is its `Rc`'s pointer.
+    pub list: u8,
+    pub items: ListLayout,
 }
 
 /// Where a `Vec` keeps its pointer, length and capacity: byte offsets, the same for each `Vec`
@@ -96,6 +105,39 @@ pub struct VecWords {
     pub ptr: usize,
     pub len: usize,
     pub cap: usize,
+}
+
+/// Where a list keeps its borrow flag (negative: mutably borrowed) and its vector's pointer and
+/// length: byte offsets from its `Rc`'s allocation.
+#[derive(Clone, Copy, Debug)]
+pub struct ListLayout {
+    pub flag: usize,
+    pub ptr: usize,
+    pub len: usize,
+}
+
+/// The offsets of a `RefCell`'s borrow flag and of the `Vec` in it. The flag is the word that isn't
+/// the vector's: 0 unborrowed, 1 with one borrow, negative while mutably borrowed.
+pub fn cell_words<T>(cell: std::cell::RefCell<Vec<T>>) -> Option<(usize, usize)> {
+    let at = &cell as *const std::cell::RefCell<Vec<T>> as usize;
+    let value = cell.as_ptr() as usize - at;
+    let flag = match (std::mem::size_of::<std::cell::RefCell<Vec<T>>>(), value) {
+        (32, 8) => 0,
+        (32, 0) => 24,
+        _ => return None,
+    };
+    // SAFETY: the flag's word inside the cell, read as it changes.
+    let read = || unsafe { *((at + flag) as *const isize) };
+    let unborrowed = read() == 0;
+    let shared = {
+        let _b = cell.borrow();
+        read() == 1
+    };
+    let mutable = {
+        let _b = cell.borrow_mut();
+        read() < 0
+    };
+    (unborrowed && shared && mutable && read() == 0).then_some((flag, value))
 }
 
 /// `v`'s words, told apart by their values: `v` needs a length other than its capacity (and
@@ -239,7 +281,18 @@ fn read_layout() -> Option<Tags> {
     if std::mem::size_of::<Value>() != 24 {
         return None;
     }
-    Some(Tags { none, bool: tag(&f), int: tag(&i1), plain: null, func: tag(&fv), rc, vec, frame })
+    // A list's items: values, each laid out as a register that holds it.
+    let mut items = Vec::<Value>::with_capacity(7);
+    items.extend([Value::Int(3), Value::Bool(true)]);
+    // SAFETY: a value is 24 bytes (checked) and its tag byte is initialized.
+    let item_tag = |v: &Value| unsafe { *(v as *const Value as *const u8) };
+    if vec_words(&items)? != vec || item_tag(&items[0]) != tag(&i1) || item_tag(&items[1]) != tag(&t) {
+        return None;
+    }
+    // Its `RefCell` is 16 bytes into its `Rc`'s allocation (`rc_kinds` checked it).
+    let (flag, value) = cell_words(std::cell::RefCell::new(items))?;
+    let items = ListLayout { flag: 16 + flag, ptr: 16 + value + vec.ptr, len: 16 + value + vec.len };
+    Some(Tags { none, bool: tag(&f), int: tag(&i1), plain: null, func: tag(&fv), rc, vec, frame, list: tag(&others[2]), items })
 }
 
 /// The operands one op's stencil is patched with.
@@ -258,6 +311,8 @@ pub struct Vals {
     pub cache: bool,
     /// A constant's address (`_JIT_K`).
     pub k: i64,
+    /// The address of the helper that does the op as the VM does it (`_JIT_OP`).
+    pub op: i64,
 }
 
 /// A call site's cache (stencils.c `Cache`): the compiled closure the site last saw, by its `Rc`'s
@@ -449,9 +504,15 @@ pub fn assemble(pieces: &[Piece], tail: usize, enter: bool) -> Option<Machine> {
         Sym::TNone => Some(i64::from(tags.none)),
         Sym::TBool => Some(i64::from(tags.bool)),
         Sym::TInt => Some(i64::from(tags.int)),
+        // Null, bool, int, float (`plain`).
+        Sym::TFloat => Some(i64::from(tags.plain) + 3),
         Sym::TPlo => Some(i64::from(tags.plain)),
         Sym::TPspan => Some(3),
         Sym::TFunc => Some(i64::from(tags.func)),
+        Sym::TList => Some(i64::from(tags.list)),
+        Sym::LiFlag => Some(tags.items.flag as i64),
+        Sym::LiPtr => Some(tags.items.ptr as i64),
+        Sym::LiLen => Some(tags.items.len as i64),
         Sym::RcTags => Some(tags.rc as i64),
         Sym::FrParent => Some(fr.parent as i64),
         Sym::FrFlag => Some(fr.flag as i64),
@@ -471,7 +532,8 @@ pub fn assemble(pieces: &[Piece], tail: usize, enter: bool) -> Option<Machine> {
     for (i, p) in pieces.iter().enumerate() {
         let v = p.vals;
         let next = if i + 1 < pieces.len() { at[i + 1] as usize } else { end };
-        patch(buf, at[i] as usize, p.stencil, &|sym| match sym {
+        // Its own holes; its slow path's next op and jump target are the same.
+        let resolve = |sym| match sym {
             Sym::A => Some(v.a),
             Sym::B => Some(v.b),
             Sym::D => Some(v.d),
@@ -481,19 +543,16 @@ pub fn assemble(pieces: &[Piece], tail: usize, enter: bool) -> Option<Machine> {
             // The last op never goes on (it returns): a continue there is a mistake.
             Sym::Continue => (i + 1 < pieces.len()).then(|| (base + next) as i64),
             Sym::Jump => at.get(v.jump).map(|&t| (base + t as usize) as i64),
-            Sym::Slow => (slow_at[i] != usize::MAX).then(|| (base + slow_at[i]) as i64),
             Sym::Cache => caches.get(cache_of[i]).map(|c| c.get() as i64),
             Sym::K => (v.k != 0).then_some(v.k),
+            Sym::Op => Some(v.op),
             other => tag(other),
+        };
+        patch(buf, at[i] as usize, p.stencil, &|sym| match sym {
+            Sym::Slow => (slow_at[i] != usize::MAX).then(|| (base + slow_at[i]) as i64),
+            other => resolve(other),
         })?;
         if let Some(slow) = p.slow {
-            // Its next op and jump target are the piece's.
-            let resolve = |sym| match sym {
-                Sym::Pc => Some(v.pc),
-                Sym::Continue => (i + 1 < pieces.len()).then(|| (base + next) as i64),
-                Sym::Jump => at.get(v.jump).map(|&t| (base + t as usize) as i64),
-                other => tag(other),
-            };
             patch(buf, slow_at[i], slow, &resolve)?;
             if slow.fall {
                 let place = slow_at[i] + slow.code.len();

@@ -116,6 +116,8 @@ pub struct Interp {
     pub route_keys: HashMap<(UnitId, usize, Rc<str>), usize>,
     pub out: Out,
     pub chars: CharCache,
+    /// `type(x)`'s results so far, a string each (vm.rs `quick_builtin`).
+    type_names: Vec<(&'static str, Value)>,
     /// Compiled blocks' builds this run (ch. 15).
     pub compiled: crate::build::State,
     calls: Vec<CallRecord>,
@@ -362,6 +364,7 @@ impl Interp {
             route_keys: HashMap::new(),
             out: Out::new(),
             chars: CharCache::default(),
+            type_names: Vec::new(),
             compiled: Default::default(),
             calls: Vec::new(),
             builtins,

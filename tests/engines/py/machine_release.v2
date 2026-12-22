@@ -1,0 +1,34 @@
+// requires: py
+// built: lets go of values in another order and collects cycles at other times (DOCS 15.1)
+// A list item that machine code (INTERNALS 5.13) overwrites is let go at the write, and not while
+// something else still holds it; a Python object's __del__ is the witness.
+@py tr {
+    log = []
+    class Obj:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            log.append(self.name)
+    def make(name):
+        return Obj(name)
+    def take():
+        out = list(log)
+        log.clear()
+        return out
+    @export { make, take }
+}
+import { make, take } from tr
+
+func fill(xs) {
+    let out = []
+    for i in 0..len(xs) {
+        xs[i] = i
+        out.push(to_data(take()))
+    }
+    return out
+}
+let xs = [make("a"), make("b"), make("c")]
+let kept = xs[1]
+print(str(fill(xs)), str(xs))
+kept = null
+print(str(to_data(take())))

@@ -54,7 +54,6 @@ struct St {
     frames_cap: *const usize,
     rets: *mut *const u8,
     interrupted: *const bool,
-    op: extern "C" fn(&mut St, u64) -> *const u8,
     num: extern "C" fn(&mut St, u64) -> u64,
     // Rust's own from here.
     interp: *mut Interp,
@@ -73,7 +72,7 @@ const _: () = {
     use std::mem::offset_of;
     assert!(offset_of!(St, call) == 14 * 8 && offset_of!(St, code) == 15 * 8 && offset_of!(St, floor) == 18 * 8);
     assert!(offset_of!(St, epoch) == 21 * 8 && offset_of!(St, depth) == 22 * 8 && offset_of!(St, frames) == 26 * 8);
-    assert!(offset_of!(St, rets) == 29 * 8 && offset_of!(St, op) == 31 * 8 && offset_of!(St, interp) == 33 * 8);
+    assert!(offset_of!(St, rets) == 29 * 8 && offset_of!(St, num) == 31 * 8 && offset_of!(St, interp) == 32 * 8);
 };
 
 /// A helper's body, a panic in it kept in `st` (`failed` is returned then: the stencil goes to its
@@ -98,51 +97,18 @@ pub(super) fn make(code: &Code) -> Option<jit::Machine> {
     make_on(code)
 }
 
-/// Machine code only where it pays (7.4): every op has machine code now, a stencil or a call to
-/// the VM's own code for it (`op_vm`), but that call costs several times the VM's dispatch, so a
-/// loop whose ops are mostly such calls runs faster on the VM. A loop's ops are weighed: a
-/// stencil saves about `NATIVE` instructions against the VM, a call to the VM's code costs about
-/// `VM_OP` more, and a call of an outer name (`PrepEnv`, most often a function's: a call from
-/// machine code to machine code costs a few times less than the VM's) saves about `CALL`
-/// (measured on this machine, 2026-12-08). Code without loops always gets machine code, for
-/// machine code's calls (a callee without it costs a trip through the VM's loop); a run from Rust
-/// enters it only when it makes calls and its ops weigh in its favour (the ops of all its paths:
-/// a run takes one).
+/// Every code gets machine code: each op has a stencil, or a call to its own helper (`helpers!`),
+/// which costs what the VM's dispatch of it does (measured 2026-12-22). A run from Rust enters it
+/// when it loops or makes calls, where machine code stays a while (`Machine::entered`).
 fn make_on(code: &Code) -> Option<jit::Machine> {
-    const NATIVE: i64 = 8;
-    const VM_OP: i64 = 60;
-    const CALL: i64 = 150;
     if !layout_ok() {
         return None;
     }
     let pieces: Vec<Piece> = code.ops.iter().enumerate().map(|(pc, op)| piece(code, pc, op)).collect();
-    // The ops in a loop: from a jump back's target to it. Past the last loop's jump back, ops
-    // whose handing to the VM costs a run nothing (`tail`).
-    let mut looped = vec![false; pieces.len()];
-    let mut tail = None;
-    for (pc, op) in code.ops.iter().enumerate() {
-        if let Some(to) = jump_target(op).filter(|&to| to <= pc) {
-            tail = Some(pc + 1);
-            looped[to..=pc].iter_mut().for_each(|l| *l = true);
-        }
-    }
-    let weighed = |pc: usize| tail.is_none() || looped[pc];
-    let worth: i64 = (0..pieces.len())
-        .filter(|&pc| weighed(pc))
-        .map(|pc| match code.ops[pc] {
-            Op::PrepEnv { .. } => CALL,
-            _ if std::ptr::eq(pieces[pc].stencil, &OP_VM) => -VM_OP,
-            _ => NATIVE,
-        })
-        .sum();
+    // Past the last loop's jump back, ops whose handing to the VM costs a run nothing.
+    let tail = code.ops.iter().enumerate().filter(|&(pc, op)| jump_target(op).is_some_and(|to| to <= pc)).map(|(pc, _)| pc + 1).next_back();
     let calls = code.ops.iter().any(|op| matches!(op, Op::Call { .. }));
-    let worth = if jit::all() { 0 } else { worth };
-    let (tail, enter) = match tail {
-        Some(_) if worth < 0 => return None,
-        Some(t) => (t, true),
-        None => (code.ops.len(), (calls && worth >= 0) || jit::all()),
-    };
-    jit::assemble(&pieces, tail, enter)
+    jit::assemble(&pieces, tail.unwrap_or(code.ops.len()), tail.is_some() || calls || jit::all())
 }
 
 /// Whether the stencils can read V2's values, frames and the VM's vectors (`jit::layout`, and the
@@ -164,7 +130,7 @@ fn jump_target(op: &Op) -> Option<usize> {
 fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
     let reg = |x: u16| i64::from(x) * 24;
     let temp = |x: u16| x >= code.nlocals;
-    let mut v = Vals { pc: pc as i64, ..Vals::default() };
+    let mut v = Vals { pc: pc as i64, op: helper(op) as *const () as usize as i64, ..Vals::default() };
     // An op without a stencil: the VM's own code for it (7.4).
     let step = Piece { stencil: &OP_VM, vals: v, slow: None };
     // A stencil whose fast path can give the op to the VM's code for it; one that can't.
@@ -173,8 +139,10 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
     // One whose slow path is the VM's loop from there: a call too deep (its error is the loop's),
     // a panic in `Ret`'s or `Leave`'s helper.
     let loop_slow = |s: &'static Stencil, v: Vals| Piece { stencil: s, vals: v, slow: Some(&OP_STEP) };
-    // One whose slow path tries numbers with a float first (`num`).
-    let numeric = |s: &'static Stencil, v: Vals| Piece { stencil: s, vals: v, slow: Some(&OP_NUM) };
+    // One whose slow path does numbers with a float first; which operands are temporaries, as those
+    // stencils read it.
+    let numeric = |s: &'static Stencil, f: &'static Stencil, v: Vals| Piece { stencil: s, vals: v, slow: Some(f) };
+    let temps = |a: u16, b: u16| i64::from(temp(a)) | i64::from(temp(b)) << 1;
     // The four stencils of an op on two registers: neither, a, b or both temporaries.
     let pick4 = |s: [&'static Stencil; 4], a: u16, b: u16| s[usize::from(temp(a)) | usize::from(temp(b)) << 1];
     let pick2 = |s: [&'static Stencil; 2], a: u16| s[usize::from(temp(a))];
@@ -211,40 +179,67 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.a = reg(src);
             fast(&OP_GET, v)
         }
+        Op::Index { dst, k, .. } => {
+            v.d = reg(dst);
+            v.b = reg(k);
+            fast(&OP_INDEX, v)
+        }
+        Op::SetIndex { o, .. } => {
+            v.d = reg(o);
+            fast(&OP_SET_INDEX, v)
+        }
         Op::Lit { dst, k } => {
             v.d = reg(dst);
             v.k = &code.consts[k as usize] as *const Value as i64;
             fast(&OP_LIT, v)
         }
-        // `/` and `**` have no int stencil: numbers first (`num`), then the VM's code.
-        Op::Bin { op: BinOp::Div | BinOp::Pow, .. } | Op::BinI { op: BinOp::Div | BinOp::Pow, .. } => Piece { stencil: &OP_NUM, vals: v, slow: None },
+        // `/` and `**` have no int stencil.
+        Op::Bin { op: BinOp::Pow, .. } | Op::BinI { op: BinOp::Pow, .. } => sure(&OP_NUM, v),
+        Op::Bin { op: BinOp::Div, dst, a, b, .. } => {
+            v.d = reg(dst);
+            v.a = reg(a);
+            v.b = reg(b);
+            v.n = temps(a, b);
+            sure(&OP_FDIV_RR, v)
+        }
+        Op::BinI { op: BinOp::Div, dst, a, imm, .. } => {
+            v.d = reg(dst);
+            v.a = reg(a);
+            v.imm = i64::from(imm);
+            v.n = temps(a, 0);
+            sure(&OP_FDIV_RI, v)
+        }
         Op::Bin { op, dst, a, b, .. } => {
             let Some(s) = bin_rr(op) else { return step };
             v.d = reg(dst);
             v.a = reg(a);
             v.b = reg(b);
-            numeric(pick4(s, a, b), v)
+            v.n = temps(a, b);
+            numeric(pick4(s, a, b), float(op)[0], v)
         }
         Op::BinI { op, dst, a, imm, .. } => {
             let Some(s) = bin_ri(op) else { return step };
             v.d = reg(dst);
             v.a = reg(a);
             v.imm = i64::from(imm);
-            numeric(pick2(s, a), v)
+            v.n = temps(a, 0);
+            numeric(pick2(s, a), float(op)[1], v)
         }
         Op::JumpCmp { op, a, b, to, .. } => {
             let Some(s) = jcmp_rr(op) else { return step };
             v.a = reg(a);
             v.b = reg(b);
             v.jump = to as usize;
-            numeric(pick4(s, a, b), v)
+            v.n = temps(a, b);
+            numeric(pick4(s, a, b), jump_float(op)[0], v)
         }
         Op::JumpCmpI { op, a, imm, to, .. } => {
             let Some(s) = jcmp_ri(op) else { return step };
             v.a = reg(a);
             v.imm = i64::from(imm);
             v.jump = to as usize;
-            numeric(pick2(s, a), v)
+            v.n = temps(a, 0);
+            numeric(pick2(s, a), jump_float(op)[1], v)
         }
         Op::Jump { to } => {
             v.jump = to as usize;
@@ -281,26 +276,30 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             fast(&OP_DECLARE_INT, v)
         }
         Op::CompoundI { op, r, imm, .. } => {
+            (v.a, v.d) = (reg(r), reg(r));
+            v.imm = i64::from(imm);
             let s: &'static Stencil = match op {
                 BinOp::Add => &OP_CADD_RI,
                 BinOp::Sub => &OP_CSUB_RI,
                 BinOp::Mul => &OP_CMUL_RI,
+                BinOp::Div => return sure(&OP_FDIV_RI, v),
                 _ => return step,
             };
-            v.a = reg(r);
-            v.imm = i64::from(imm);
-            fast(s, v)
+            numeric(s, float(op)[1], v)
         }
         Op::Compound { op, r, rhs, .. } => {
+            (v.a, v.d) = (reg(r), reg(r));
+            v.b = reg(rhs);
+            // The target is a variable: never moved out.
+            v.n = temps(0, rhs) & 2;
             let s: [&'static Stencil; 2] = match op {
                 BinOp::Add => [&OP_CADD_RR, &OP_CADD_RR_TB],
                 BinOp::Sub => [&OP_CSUB_RR, &OP_CSUB_RR_TB],
                 BinOp::Mul => [&OP_CMUL_RR, &OP_CMUL_RR_TB],
+                BinOp::Div => return sure(&OP_FDIV_RR, v),
                 _ => return step,
             };
-            v.a = reg(r);
-            v.b = reg(rhs);
-            fast(pick2(s, rhs), v)
+            numeric(pick2(s, rhs), float(op)[0], v)
         }
         Op::Clear { r } => {
             v.a = reg(r);
@@ -413,6 +412,35 @@ fn bin_ri(op: BinOp) -> Option<[&'static Stencil; 2]> {
     })
 }
 
+/// An operator on numbers with a float among them: its right side a register, an immediate.
+fn float(op: BinOp) -> [&'static Stencil; 2] {
+    match op {
+        BinOp::Add => [&OP_FADD_RR, &OP_FADD_RI],
+        BinOp::Sub => [&OP_FSUB_RR, &OP_FSUB_RI],
+        BinOp::Mul => [&OP_FMUL_RR, &OP_FMUL_RI],
+        BinOp::Lt => [&OP_FLT_RR, &OP_FLT_RI],
+        BinOp::Le => [&OP_FLE_RR, &OP_FLE_RI],
+        BinOp::Gt => [&OP_FGT_RR, &OP_FGT_RI],
+        BinOp::Ge => [&OP_FGE_RR, &OP_FGE_RI],
+        BinOp::Eq => [&OP_FEQ_RR, &OP_FEQ_RI],
+        BinOp::Ne => [&OP_FNE_RR, &OP_FNE_RI],
+        _ => [&OP_NUM, &OP_NUM],
+    }
+}
+
+/// The same for a comparison that jumps.
+fn jump_float(op: BinOp) -> [&'static Stencil; 2] {
+    match op {
+        BinOp::Lt => [&OP_FJLT_RR, &OP_FJLT_RI],
+        BinOp::Le => [&OP_FJLE_RR, &OP_FJLE_RI],
+        BinOp::Gt => [&OP_FJGT_RR, &OP_FJGT_RI],
+        BinOp::Ge => [&OP_FJGE_RR, &OP_FJGE_RI],
+        BinOp::Eq => [&OP_FJEQ_RR, &OP_FJEQ_RI],
+        BinOp::Ne => [&OP_FJNE_RR, &OP_FJNE_RI],
+        _ => [&OP_NUM, &OP_NUM],
+    }
+}
+
 fn jcmp_rr(op: BinOp) -> Option<[&'static Stencil; 4]> {
     Some(match op {
         BinOp::Lt => [&OP_JLT_RR, &OP_JLT_RR_TA, &OP_JLT_RR_TB, &OP_JLT_RR_TAB],
@@ -515,10 +543,15 @@ fn test_panic(env: bool) {
     let _ = env;
 }
 
-/// Any op as the VM does it (`machine_op`, the VM's own code): null, on to the next op; or machine
+/// Op `pc` as the VM does it (`machine_op`, the VM's own code): null, on to the next op; or machine
 /// code goes on at a jump's target or a `try`'s handler; 1, it leaves with the run's result (or a
-/// panic).
-extern "C" fn op(st: &mut St, pc: u64) -> *const u8 {
+/// panic). `is` tells the op's kind, known where this is inlined, so each helper is one op's code:
+/// one function for them all cost several hundred instructions a call.
+///
+/// # Safety
+/// `is` holds for op `pc` of the running code.
+#[inline(always)]
+unsafe fn do_op(st: &mut St, pc: u64, is: impl Fn(&super::vm::Op) -> bool) -> *const u8 {
     if st.panic.is_some() {
         // A helper panicked and its slow path came here: out of machine code, as the step does.
         return std::ptr::dangling();
@@ -528,17 +561,19 @@ extern "C" fn op(st: &mut St, pc: u64) -> *const u8 {
         // SAFETY: as in `env_get`; the running code has machine code (this is in it).
         let (interp, code, captured) = unsafe { (&mut *st.interp, &*st.code, &*st.captured) };
         let pc = pc as usize;
-        // The commonest ops' own fast paths first (9.2): the VM's op through `machine_op` costs
-        // several hundred instructions.
-        // SAFETY: as below.
-        if let super::vm::Op::Index { dst, k, .. } = unsafe { *code.ops.get_unchecked(pc) } {
+        // SAFETY: `pc` is one of the code's ops (`piece`).
+        let op = unsafe { *code.ops.get_unchecked(pc) };
+        if !is(&op) {
+            // SAFETY: the caller's word.
+            unsafe { std::hint::unreachable_unchecked() }
+        }
+        if let super::vm::Op::Index { dst, k, .. } = op {
             if interp.index_fast(st.base, dst, k) {
                 return std::ptr::null();
             }
         }
         let mut flow = None;
-        // SAFETY: `pc` is one of the code's ops (`piece`).
-        let end = interp.machine_op(code, st.base, captured, unsafe { *code.ops.get_unchecked(pc) }, &mut flow);
+        let end = interp.machine_op(code, st.base, captured, op, &mut flow);
         // The op may have run V2 code, which can move the register stack.
         st.r = interp.window_at(st.base);
         match end {
@@ -560,6 +595,43 @@ extern "C" fn op(st: &mut St, pc: u64) -> *const u8 {
             }
         }
     })
+}
+
+/// Each op's helper (the loop's own ops have a stencil that never takes theirs).
+macro_rules! helpers {
+    ($($name:ident $kind:ident,)*) => {
+        $(extern "C" fn $name(st: &mut St, pc: u64) -> *const u8 {
+            // SAFETY: `helper` gives this one to its own kind of op.
+            unsafe { do_op(st, pc, |op| matches!(op, Op::$kind { .. })) }
+        })*
+        /// The helper that does `op` as the VM does it.
+        fn helper(op: &Op) -> extern "C" fn(&mut St, u64) -> *const u8 {
+            match op {
+                $(Op::$kind { .. } => $name,)*
+            }
+        }
+    };
+}
+helpers! {
+    do_int Int, do_lit Lit, do_get Get, do_move Move, do_env_get EnvGet, do_builtin_get BuiltinGet,
+    do_call_builtin CallBuiltin, do_name_get NameGet, do_bin Bin, do_bin_i BinI, do_neg Neg, do_not Not, do_jump Jump,
+    do_jump_if_not JumpIfNot, do_jump_cmp JumpCmp, do_jump_cmp_i JumpCmpI, do_jump_if_falsy JumpIfFalsy,
+    do_jump_if_truthy JumpIfTruthy, do_jump_if_not_null JumpIfNotNull, do_jump_if_null JumpIfNull, do_member Member,
+    do_index Index, do_slice Slice, do_prep_method PrepMethod, do_call_method CallMethod, do_make_list MakeList,
+    do_new_dict NewDict, do_dict_key DictKey, do_dict_put_k DictPutK, do_dict_put_r DictPutR, do_make_dict MakeDict,
+    do_f_str_new FStrNew, do_f_str_lit FStrLit, do_f_str_part FStrPart, do_f_str_end FStrEnd, do_prep_args PrepArgs,
+    do_prep_named PrepNamed, do_call_named CallNamed, do_new_args NewArgs, do_arg_pos ArgPos, do_arg_named ArgNamed,
+    do_arg_spread ArgSpread, do_call_args CallArgs, do_call_method_args CallMethodArgs, do_iter_start IterStart,
+    do_is_range IsRange, do_iter_range IterRange, do_iter_next IterNext, do_iter_end IterEnd,
+    do_stop_if_interrupted StopIfInterrupted, do_rethrow Rethrow, do_dup Dup, do_set_member SetMember,
+    do_set_index SetIndex, do_member_old MemberOld, do_compound_member CompoundMember, do_index_old IndexOld,
+    do_compound_index CompoundIndex, do_const_set ConstSet, do_compound_env_i CompoundEnvI,
+    do_compound_env_r CompoundEnvR, do_compound_env_n CompoundEnvN, do_compound_old CompoundOld,
+    do_compound_store CompoundStore, do_walker_stmt WalkerStmt, do_clear Clear, do_declare Declare, do_set Set,
+    do_env_set EnvSet, do_name_set NameSet, do_compound Compound, do_compound_i CompoundI, do_enter Enter,
+    do_leave Leave, do_prep Prep, do_prep_env PrepEnv, do_call Call, do_ret Ret, do_ret_null RetNull,
+    do_return_out ReturnOut, do_throw Throw, do_range_check RangeCheck, do_loop_lt LoopLt, do_declare_int DeclareInt,
+    do_inc Inc, do_frame Frame,
 }
 
 /// Machine code going on at `at`, where it has some; else as `resume` (null: machine code leaves
@@ -689,8 +761,9 @@ extern "C" fn call(st: &mut St, ops: u64, site_pc: u64, cache: *mut Cache, cont:
         let interp = unsafe { &mut *st.interp };
         let (dst, f, argc) = (ops as u16, (ops >> 16) as u16, (ops >> 32) as u16);
         let (site, pc) = (site_pc as u32, (site_pc >> 32) as usize);
-        // A call that reaches no machine code counts as handing an op to the VM: past the limit
-        // (`Machine::stepped`), the VM runs the rest of the run, as it makes such calls as cheaply.
+        // A call of a compiled callee without machine code counts as handing an op to the VM: past
+        // the limit (`Machine::stepped`), the VM runs the rest of the run, as it makes such calls
+        // more cheaply.
         if interp.machine_call_slow(st.base, f, argc) {
             // SAFETY: as in `step`.
             let m = unsafe { &*st.code }.machine.as_ref().expect("machine code");
@@ -849,7 +922,6 @@ impl Interp {
             frames_cap: p.frames_cap,
             rets,
             interrupted: crate::engines::process::INTERRUPTED.as_ptr(),
-            op,
             num,
             interp,
             stack_used,
