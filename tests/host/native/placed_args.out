@@ -1,0 +1,38 @@
+6747250.0
+131311 140012 12
+151513 160014 14
+171715 180016 16
+2b31 [1, 2, 3]
+xbcnull xbznull xyc[1] xyz{"k": 1}
+[0, "a", 1] [0, "a", 2] [9, 3] [0, "a", 4]
+area 5 a 5 area 2
+area 24 a 24 area 4
+54
+s 2 8 16 1 s 5 8 16 17 s 2 8 17 1 s 5 8 17 18
+ArityError: join3() missing required argument 'a'
+ArityError: join3() missing required argument 'a'
+ArityError: join3() got multiple values for argument 'a'
+ArityError: join3() got multiple values for argument 'b'
+ArityError: join3() got an unexpected argument 'e'
+ArityError: join3() takes 4 positional arguments but 5 were given
+ArityError: scale() got an unexpected argument 'bye' — did you mean 'by'?
+ArityError: scale() missing required argument 'x'
+ArityError: scale() got multiple values for argument 'x'
+ArityError: none() got an unexpected argument 'a'
+ArityError: none() takes 0 positional arguments but 1 was given
+ArityError: area() missing required argument 'w'
+ArityError: rest() missing required argument 'a'
+ArityError: rest() cannot take rest parameter 'more' by name
+[1, 2, []] [1, 3, []] [1, 2, [3, 4]]
+ValueError: division by zero 2
+RecursionError
+500 500 5.5
+9.0
+[3, 0, 1]
+[3, 0, 1] [1, 7, 1] [1, 7, 4]
+21 9
+2061220
+5.0 ArityError: scale() got multiple values for argument 'x'
+5.0 ArityError: scale() takes 4 positional arguments but 5 were given
+5.0 ArityError: scale() missing required argument 'x'
+5.0 ArityError: scale() got an unexpected argument 'bye' — did you mean 'by'?

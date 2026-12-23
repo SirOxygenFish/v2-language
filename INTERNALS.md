@@ -1029,7 +1029,7 @@ Plain V2, blocks of every language, `import`s from blocks and packages, `extern`
 
 ### 23.2 The compiler
 
-`build/program.rs` follows the walker, not the bytecode: a C function per function body, top level and module; frames, binding and `Flow` as the walker's. A `finally` is compiled once. Top levels split into ~16 KB functions; C past 256 KB into files per core. Typed code (`build/typed.rs`): `tw<k>`/`tr<k>` on plain numbers, entered after tag checks, bailing (`goto bail`) wherever the general code would raise (a `throw`, a branch that ends in one and `assert` are bails too, so an error check costs its test); `V2_TEST_NO_TYPED` turns it off.
+`build/program.rs` follows the walker, not the bytecode: a C function per function body, top level and module; frames, binding and `Flow` as the walker's. A `finally` is compiled once. Top levels split into ~16 KB functions; C past 256 KB into files per core. Typed code (`build/typed.rs`): `tw<k>`/`tr<k>` on plain numbers, entered after tag checks, bailing (`goto bail`) wherever the general code would raise (a `throw`, a branch that ends in one and `assert` are bails too, so an error check costs its test); `V2_TEST_NO_TYPED` turns it off. Arguments by name, and left-out ones whose default is a literal, are put in place: by the compiler in typed code, else by `call_placed` (`call.c`) for a function that makes no frame. Any other such call, and a wrong one, goes to the binder, which has the errors' texts.
 
 ### 23.3 The runtime (`v2rt`)
 

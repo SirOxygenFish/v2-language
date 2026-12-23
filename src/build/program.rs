@@ -1634,7 +1634,11 @@ impl<'a> Gen<'a> {
         // The descriptor.
         let pnames: Vec<String> = d.params.iter().map(|(n, _)| self.s(&n.text)).collect();
         let pslots: Vec<String> = d.params.iter().map(|(n, _)| n.slot.to_string()).collect();
-        let hasdef: Vec<String> = d.params.iter().map(|(_, def)| if def.is_some() { "1" } else { "0" }.to_string()).collect();
+        let hasdef: Vec<String> = d.params.iter().map(|(_, def)| match def {
+            Some(e) if super::carried::literal(e).is_some() => "2",
+            Some(_) => "1",
+            None => "0",
+        }.to_string()).collect();
         let np = d.params.len();
         let arr = |v: Vec<String>, z: &str| if v.is_empty() { z.to_string() } else { v.join(", ") };
         let _ = writeln!(self.decls, "int fb{i}(Frame *E0, V *ret);");

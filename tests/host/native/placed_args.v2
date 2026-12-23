@@ -1,0 +1,132 @@
+// Arguments by name and left out, put in place by the compiler and by v2_call (23.2): the same values, order and errors as
+// the binder's.
+func tries(f) {
+    try { return f() } catch e { return "${e.type}: ${e.message}" }
+}
+func scale(x, by = 2, plus = -1, times = 1.5) { return (x * by + plus) * times }
+let sum = 0.0
+for i in 0..1000 {
+    sum += scale(i)
+    sum += scale(i, plus: i)
+    sum += scale(times: 0.5, x: i, by: 3)
+    sum += scale(i, 3, 4)
+}
+print(sum)
+
+// Each argument in the order it is written, whatever its place; a name read before a call that changes it keeps its value.
+let g = 10
+func bump(by = 1) {
+    g += by
+    return g
+}
+func three(a, b = 100, c = 1000) { return a * 10000 + b * 100 + c }
+let seen = 0
+for i in 0..3 {
+    seen = three(c: bump(), a: bump(by: 2), b: g)
+    print(seen, three(g, c: bump(by: 0 - 1)), g)
+}
+func mark(xs, what) {
+    xs.push(what)
+    return what
+}
+func join3(a, b = "b", c = "c", d = null) { return "${a}${b}${c}${d}" }
+let order = []
+print(join3(d: mark(order, 1), a: mark(order, 2), c: mark(order, 3)), order)
+print(join3("x"), join3("x", c: "z"), join3("x", d: [1], b: "y"), join3("x", "y", "z", d: {k: 1}))
+
+// A default is made again at each call; one that isn't a literal sees the parameters before it and the names now.
+func keep(x, into = [0, "a"]) {
+    into.push(x)
+    return into
+}
+print(keep(1), keep(2), keep(3, into: [9]), keep(4))
+let unit = 5
+func area(w, h = w * unit, name = "area") { return "${name} ${w * h}" }
+for i in 1..3 {
+    print(area(i), area(i, name: "a"), area(h: 2, w: i))
+    unit += 1
+}
+let total = 0
+func more(x, y = unit) { return x + y }
+for i in 0..3 {
+    total += more(i)
+    unit += 10
+}
+print(total)
+
+// More parameters than are put in place at once.
+func many(a, b = 2, c = 3, d = 4, e = 5, f = 6, h = 8, i = 9, j = 10, k = 11, l = 12, m = 13, n = 14, o = 15, p = 16, q = 17) {
+    return "${a} ${b} ${h} ${p} ${q}"
+}
+func more_yet(a, b = 2, c = 3, d = 4, e = 5, f = 6, h = 8, i = 9, j = 10, k = 11, l = 12, m = 13, n = 14, o = 15, p = 16, q = 17, r = 18) {
+    return "${a} ${b} ${h} ${q} ${r}"
+}
+print(many("s", q: 1), many("s", 5), more_yet("s", r: 1), more_yet("s", 5))
+
+// Wrong calls.
+func none() { return 1 }
+func rest(a, b = 2, ...more) { return [a, b, more] }
+for f in [
+    () => join3(),
+    () => join3(b: 1, c: 2),
+    () => join3("x", a: "y"),
+    () => join3("x", "y", b: "y"),
+    () => join3("x", e: "y"),
+    () => join3("x", "b", "c", "d", "e"),
+    () => scale(1, bye: 2),
+    () => scale(),
+    () => scale(1, x: 2),
+    () => none(a: 1),
+    () => none(1),
+    () => area(name: "n"),
+    () => rest(b: 1),
+    () => rest(1, more: 2),
+] { print(tries(f)) }
+print(rest(1), rest(b: 3, a: 1), rest(1, 2, 3, 4))
+
+// Errors inside, and calls that go too deep.
+func half(x, by = 0) { return x % by }
+print(tries(() => half(1)), tries(() => half(5, by: 3)))
+func deep(n, step = 1, text = "") { return deep(n + step, text: text) }
+print(tries(() => deep(0)).split(":")[0])
+func down(n, step = 1) { return n <= 0 ? n : down(n - step, step: step) + step }
+print(down(500), down(500, step: 2), down(5.5, 0.5))
+
+// The name holds another function by then.
+let f = scale
+for i in 0..2 {
+    print(f(3, plus: 0))
+    f = (x, plus = 7, z = 1) => [x, plus, z]
+}
+print(f(3, plus: 0), f(1), f(1, z: 4))
+
+// A list handed over is let go once.
+let kept = [9]
+func last(xs) { keep(1, into: xs) }
+func last_error(xs) { half(xs, by: xs) }
+for i in 0..20 {
+    last(kept)
+    tries(() => last_error(kept))
+}
+print(len(kept), kept[0])
+
+// A default made from a parameter is the new call's, also in a function that calls itself.
+func twice(n, m = n * 2) { return n <= 0 ? m : m + twice(n - 1) }
+let from_params = 0
+for i in 0..5 { from_params = from_params * 100 + twice(i, i * 2) }
+print(from_params)
+
+// Wrong calls in number loops: nothing until they are reached.
+func again(i, at) { return i == at ? scale(1, x: 2) : 0.5 }
+func too_many(i, at) { return i == at ? scale(1, 2, 3, 4, 5) : 0.5 }
+func missing(i, at) { return i == at ? scale(by: 3) : 0.5 }
+func unknown(i, at) { return i == at ? scale(1, bye: 3) : 0.5 }
+func sums(at, which) {
+    let s = 0.0
+    if which == 0 { for i in 0..10 { s += again(i, at) } }
+    if which == 1 { for i in 0..10 { s += too_many(i, at) } }
+    if which == 2 { for i in 0..10 { s += missing(i, at) } }
+    if which == 3 { for i in 0..10 { s += unknown(i, at) } }
+    return s
+}
+for which in 0..4 { print(sums(99, which), tries(() => sums(3, which))) }

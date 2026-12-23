@@ -218,7 +218,7 @@ static void put_value(Buf *b, V v, Open *open) {
         put_u32(b, (uint32_t)fn->np);
         for (int i = 0; i < fn->np; i++) {
             put_str(b, fn->pnames[i]);
-            put_u8(b, fn->hasdef[i]);
+            put_u8(b, fn->hasdef[i] != 0);
         }
         put_opt(b, fn->rest_slot >= 0 ? fn->rest_name : NULL);
         return;

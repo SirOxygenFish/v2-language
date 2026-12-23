@@ -585,22 +585,38 @@ impl<'a> Plan<'a> {
         t
     }
 
+    /// What a call gives: each argument in the order it is written, with the parameter it is for,
+    /// then the defaults of those left out. `None` for a call that fails or spreads a list.
+    fn given(d: &'a FuncDecl, args: &'a [Arg]) -> Option<Vec<(usize, &'a Expr)>> {
+        let mut all: Vec<(usize, &Expr)> = Vec::new();
+        for (k, a) in args.iter().enumerate() {
+            let (i, x) = match a {
+                Arg::Pos(x) => (k, x),
+                Arg::Named(n, x) => (d.params.iter().position(|(p, _)| p.text == n.text)?, x),
+                Arg::Spread(_) => return None,
+            };
+            if i >= d.params.len() || all.iter().any(|&(j, _)| j == i) {
+                return None;
+            }
+            all.push((i, x));
+        }
+        for (i, (_, default)) in d.params.iter().enumerate() {
+            if !all.iter().any(|&(j, _)| j == i) {
+                all.push((i, default.as_ref()?));
+            }
+        }
+        Some(all)
+    }
+
     /// A parameter's type at every call of its function (named by its name), when they agree.
-    fn guess_param(&self, d: &FuncDecl, i: usize) -> Ty {
+    fn guess_param(&self, d: &'a FuncDecl, i: usize) -> Ty {
         let mut t = Ty::Bot;
         for &(v, args) in &self.ix.calls {
             if !matches!(self.ix.decls.get(&v), Some(Decl::Func(f)) if addr(*f) == addr(d)) {
                 continue;
             }
-            let x = match args.get(i) {
-                Some(Arg::Pos(x)) if args.iter().all(|a| matches!(a, Arg::Pos(_))) => self.guess_expr(x),
-                None if args.iter().all(|a| matches!(a, Arg::Pos(_))) => match &d.params[i].1 {
-                    Some(def) => self.guess_expr(def),
-                    None => Ty::Other,
-                },
-                _ => Ty::Other,
-            };
-            t = join(t, x);
+            let x = Self::given(d, args).and_then(|all| all.into_iter().find(|&(j, _)| j == i));
+            t = join(t, x.map_or(Ty::Other, |(_, x)| self.guess_expr(x)));
         }
         t
     }
@@ -1473,16 +1489,14 @@ impl<'p, 'a> W<'p, 'a> {
         if self.outside.first() != Some(&v.0) {
             return Err(Refuse::Never);
         }
-        if args.len() != d.params.len() {
-            return Err(Refuse::Never);
-        }
-        let mut xs = Vec::new();
-        let mut ts = Vec::new();
-        for a in args {
-            let Arg::Pos(x) = a else { return Err(Refuse::Never) };
-            let (x, t) = self.ex(x)?;
-            xs.push(x);
-            ts.push(t);
+        let mut xs = vec![String::new(); d.params.len()];
+        let mut ts = vec![Ty::Bot; d.params.len()];
+        for (k, (i, x)) in Plan::given(d, args).ok_or(Refuse::Never)?.into_iter().enumerate() {
+            // A default that isn't a literal is worked out in the function's own scope.
+            if k >= args.len() && super::carried::literal(x).is_none() {
+                return Err(Refuse::Never);
+            }
+            (xs[i], ts[i]) = self.ex(x)?;
         }
         self.uses.fns.insert(v, addr(d));
         if ts.contains(&Ty::Bot) {

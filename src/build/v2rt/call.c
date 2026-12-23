@@ -346,13 +346,52 @@ int v2_call_builtin(int k, V *args, int n, int site, V *out) {
     return 0;
 }
 
+/* v2_call of a function that makes no frame, given fewer arguments than it has parameters or some
+ * by name: each put where it belongs, as `bind` does. -1, with nothing done, when a default isn't
+ * a literal or the call is wrong: `bind` has the texts of the errors. */
+static __attribute__((noinline)) int call_placed(V *c, int n, int nn, Str *const *names, int site, V *out) {
+    Func *f = (Func *)c->o;
+    const V2Fn *fn = f->fn;
+    int np = fn->np, from[MAX_PARAMS];
+    V a[MAX_PARAMS];
+    if (np > MAX_PARAMS || n > np) return -1;
+    for (int i = 0; i < np; i++) from[i] = i < n ? 1 + i : 0;
+    for (int k = 0; k < nn; k++) {
+        int at = n;
+        while (at < np && fn->pnames[at] != names[k]) at++;
+        if (at == np || from[at]) return -1;
+        from[at] = 1 + n + k;
+    }
+    for (int i = n; i < np; i++)
+        if (!from[i] && fn->hasdef[i] != 2) return -1;
+    if (v2_enter(fn->name, site)) {
+        for (int i = 0; i <= n + nn; i++) v2_rel(&c[i]);
+        return 1;
+    }
+    for (int i = 0; i < np; i++) {
+        if (from[i]) {
+            v2_put(&a[i], c[from[i]]);
+            c[from[i]].t = T_NULL;
+        } else {
+            fn->dflt(i, NULL, &a[i]);
+        }
+    }
+    V res = V2_NULLV;
+    int r = fn->direct(f->env, a, &res);
+    v2_end_call();
+    v2_rel(c);
+    if (r) return 1;
+    v2_put(out, res);
+    return 0;
+}
+
 int v2_call(V *c, int n, int nn, Str *const *names, int site, V *out) {
     /* The usual call: a closure given exactly its positional parameters, each straight into its
      * slot, as the walker's direct_call binds them (5.7). */
-    if (c->t == T_FUNC && nn == 0) {
+    if (c->t == T_FUNC) {
         Func *f = (Func *)c->o;
         const V2Fn *fn = f->fn;
-        if (fn && fn->np == n && fn->rest_slot < 0) {
+        if (fn && fn->np == n && nn == 0 && fn->rest_slot < 0) {
             if (v2_enter(fn->name, site)) {
                 for (int i = 0; i < n; i++) v2_rel(&c[1 + i]);
                 v2_rel(c);
@@ -379,6 +418,8 @@ int v2_call(V *c, int n, int nn, Str *const *names, int site, V *out) {
             out->i = res.i;
             return 0;
         }
+        int r = fn && fn->direct && fn->rest_slot < 0 ? call_placed(c, n, nn, names, site, out) : -1;
+        if (r >= 0) return r;
     }
     return call_values(c, c + 1, n, c + 1 + n, names, nn, site, out);
 }

@@ -141,7 +141,7 @@ typedef struct V2Fn {
     int np;
     Str *const *pnames;
     const uint32_t *pslots;
-    const uint8_t *hasdef;
+    const uint8_t *hasdef; /* 2: a literal, which dflt makes without a frame */
     int rest_slot; /* -1: none */
     Str *rest_name;
     const Layout *layout;
