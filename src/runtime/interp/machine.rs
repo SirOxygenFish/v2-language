@@ -26,7 +26,7 @@ struct St {
     step: extern "C" fn(&mut St) -> *const u8,
     made: *mut usize,
     ticks: *mut u32,
-    gc_active: *const bool,
+    gc_at: *const usize,
     leave: extern "C" fn(&mut St, u64, u64) -> u64,
     empty: extern "C" fn(&mut St, u64, u64) -> u64,
     env_get: extern "C" fn(&mut St, u64, u64, u64) -> u64,
@@ -127,7 +127,7 @@ fn layout_ok() -> bool {
 /// Where an op may jump to.
 fn jump_target(op: &Op) -> Option<usize> {
     match *op {
-        Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::JumpNull { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => Some(to as usize),
+        Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::JumpNull { to, .. } | Op::CallField { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => Some(to as usize),
         _ => None,
     }
 }
@@ -241,6 +241,11 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.d = reg(o);
             v.hint = name.method.as_ptr() as usize as i64;
             match *op {
+                Op::PrepMethod { field: true, .. } => {
+                    // As `Member`'s.
+                    v.k = (std::rc::Rc::as_ptr(&name.text) as *const u8 as usize - 16) as i64;
+                    fast(&OP_PREP_FIELD, v)
+                }
                 Op::CallMethod { argc: 1, npos: 1, .. } if &*name.text == "push" => {
                     v.imm = i64::from(super::vm::PUSH_AT);
                     fast(&OP_PUSH, v)
@@ -416,6 +421,13 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
         Op::CompoundEnvI { op, hops, index, imm, .. } => cenv(op, hops, index, CENV_IMM, i64::from(imm)),
         Op::CompoundEnvR { op, hops, index, rhs, .. } => cenv(op, hops, index, CENV_REG, i64::from(rhs)),
         Op::CompoundEnvN { op, hops, index, rh, ri, .. } => cenv(op, hops, index, CENV_NAME, i64::from(rh) << 16 | i64::from(ri)),
+        Op::CallField { o, argc, to, .. } => {
+            v.a = i64::from(o) + 1;
+            v.n = i64::from(argc) | FIELD as i64;
+            v.cache = true;
+            v.jump = to as usize;
+            fast(&OP_CALL_FIELD, v)
+        }
         Op::Prep { f, argc, .. } => {
             v.a = i64::from(f);
             v.n = i64::from(argc);
@@ -713,7 +725,7 @@ helpers! {
     do_call_builtin CallBuiltin, do_name_get NameGet, do_bin Bin, do_bin_i BinI, do_neg Neg, do_not Not, do_jump Jump,
     do_jump_if_not JumpIfNot, do_jump_cmp JumpCmp, do_jump_cmp_i JumpCmpI, do_jump_if_falsy JumpIfFalsy,
     do_jump_if_truthy JumpIfTruthy, do_jump_if_not_null JumpIfNotNull, do_jump_if_null JumpIfNull, do_jump_null JumpNull, do_member Member,
-    do_index Index, do_slice Slice, do_prep_method PrepMethod, do_call_method CallMethod, do_make_list MakeList,
+    do_index Index, do_slice Slice, do_prep_method PrepMethod, do_call_method CallMethod, do_call_field CallField, do_make_list MakeList,
     do_new_dict NewDict, do_dict_key DictKey, do_dict_put_k DictPutK, do_dict_put_r DictPutR, do_make_dict MakeDict,
     do_f_str_new FStrNew, do_f_str_lit FStrLit, do_f_str_part FStrPart, do_f_str_end FStrEnd, do_prep_args PrepArgs,
     do_prep_named PrepNamed, do_call_named CallNamed, do_new_args NewArgs, do_arg_pos ArgPos, do_arg_named ArgNamed,
@@ -804,13 +816,20 @@ fn ret_here(st: &mut St, src: u64) -> *const u8 {
     std::ptr::dangling::<u8>()
 }
 
+/// `prep`'s arguments with this added are `CallField`'s: only a window counts (`field_window`).
+const FIELD: u64 = 1 << 16;
+
 /// `Prep`'s case for a function or a handle (`machine_prep`), or nothing; a compiled closure's
 /// window count goes in the site's cache.
 extern "C" fn prep(st: &mut St, f: u64, argc: u64, cache: *mut Cache) -> u64 {
     guard(st, 0, |st| {
         // SAFETY: as in `step`.
         let interp = unsafe { &mut *st.interp };
-        let made = interp.machine_prep(st.base, f as u16, argc as u16);
+        let made = if argc & FIELD != 0 {
+            interp.field_window(st.base + f as usize, argc as u16).map(|n| n as u64)
+        } else {
+            interp.machine_prep(st.base, f as u16, argc as u16)
+        };
         seen_prep(cache, interp.func_word(st.base + f as usize), made)
     })
 }
@@ -1005,7 +1024,7 @@ impl Interp {
         let Some(enter) = jit::enter() else { return self.vm_loop(code, base, captured, 0) };
         machine.ran();
         let floor = self.activations_len();
-        let (made, ticks, gc_active) = env::counters();
+        let (made, ticks, gc_at) = env::counters();
         let stack_used = self.stack_base.saturating_sub(super::stack_here());
         let calls_at = self.calls.len();
         // `enter_compiled`'s two checks: under 10,000 calls, and the stack they would take.
@@ -1021,7 +1040,7 @@ impl Interp {
             step,
             made,
             ticks,
-            gc_active,
+            gc_at,
             leave,
             empty,
             env_get,

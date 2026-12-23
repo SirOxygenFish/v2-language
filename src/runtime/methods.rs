@@ -217,6 +217,11 @@ pub fn is_dict_method(name: &str) -> bool {
     matches!(name, "keys" | "values" | "get" | "remove" | "copy")
 }
 
+/// Whether any type has a method of the name.
+pub fn is_method(name: &str) -> bool {
+    [STR_METHODS, BYTES_METHODS, LIST_METHODS, DICT_METHODS].iter().any(|t| t.iter().any(|m| m.name == name))
+}
+
 /// Whether a method call on `v` keeps no target from `PrepMethod` to `CallMethod`: the method is one of
 /// `v`'s table, found again. A str, bytes or a list has no names of its own; a dict has none in the
 /// way when `plain` (the name is a dict method's, and no argument runs code that could put a key in)

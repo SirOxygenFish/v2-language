@@ -127,6 +127,8 @@ pub(super) enum Undo {
     /// A method call's target, popped (`Vm.methods`), if the object in this register has one there
     /// (`methods::no_target`).
     Method { o: u16, plain: bool },
+    /// `Live::Field`'s function in `f`, or its target.
+    Field { f: u16 },
     /// A dict literal's map so far, popped and dropped (`Vm.dicts`).
     Dict,
     /// An f-string's text so far (`Vm.strings`).
@@ -178,9 +180,12 @@ pub(super) enum Op {
     /// `dst[lo:hi]` (a `Slice` at `site`); `NONE` for a bound not given.
     Slice { dst: u16, lo: u16, hi: u16, site: u32 },
     /// `o.name(…)` (a `Call` at `site`): `o` settled, the method found, before the arguments.
-    PrepMethod { o: u16, plain: bool, site: u32 },
+    PrepMethod { o: u16, plain: bool, field: bool, site: u32 },
     /// The arguments in `o + 1 ..`, `npos` positional then named: the call, its value in `o`.
     CallMethod { o: u16, argc: u16, npos: u16, plain: bool, site: u32 },
+    /// After `PrepMethod` with `field` and the arguments (from `o` + 2 on): on to the `Call` after this op
+    /// when the function in `o` + 1 runs in a window; else the call as `CallMethod` makes it, and to `to`.
+    CallField { o: u16, argc: u16, to: u32, site: u32 },
     /// A list of the `n` values from `first` on, moved.
     MakeList { dst: u16, first: u16, n: u16 },
     /// A dict literal's map begins (`Vm.dicts`).
@@ -654,11 +659,11 @@ macro_rules! op_arms {
                 let v = check!(site, $s.slice_step(*bracket, o, l, h));
                 $s.put($base + dst as usize, v);
             }
-            Op::PrepMethod { o, plain, site } => {
+            Op::PrepMethod { o, plain, field, site } => {
                 let e = $code.sites[site as usize].node.expr();
                 let ExprKind::Call { callee, .. } = &e.kind else { unreachable!("a call's site") };
                 let ExprKind::Member { obj, name, .. } = &callee.kind else { unreachable!("a method call") };
-                if $s.prep_method_fast($base + o as usize, name, plain) {
+                if field && $s.field_callee($base + o as usize, name) || $s.prep_method_fast($base + o as usize, name, plain) {
                     next!();
                 }
                 // Not a function (an import waiting, a proxy): nothing to settle or follow,
@@ -688,6 +693,26 @@ macro_rules! op_arms {
                 $s.put($base + o as usize, ov);
                 let target = check!(site, target);
                 $s.vm.methods.push(target);
+            }
+            Op::CallField { o, argc, to, site } => {
+                let f = $base + o as usize + 1;
+                if $s.field_window(f, argc).is_some() {
+                    next!();
+                }
+                let ExprKind::Call { callee, .. } = &$code.sites[site as usize].node.expr().kind else { unreachable!("a call's site") };
+                let ExprKind::Member { name, .. } = &callee.kind else { unreachable!("a method call") };
+                let target = match $s.take_reg(f) {
+                    Some(f) => super::MethodTarget::Func(f),
+                    None => $s.vm.methods.pop().expect("a method"),
+                };
+                let pos: Vec<Value> = (0..argc as usize).map(|i| $s.take_reg(f + 1 + i).expect("an argument")).collect();
+                let ov = $s.take_reg(f - 1).expect("an object");
+                let r = $s.call_method(&ov, name, target, pos, Vec::new());
+                // As `CallMethod`.
+                drop(ov);
+                let v = check!(site, r);
+                $s.put(f - 1, v);
+                jump!(to);
             }
             Op::CallMethod { o, argc, npos, plain, site } => {
                 let e = $code.sites[site as usize].node.expr();
@@ -1855,6 +1880,10 @@ impl Interp {
                         drop(self.vm.methods.pop());
                     }
                 }
+                Undo::Field { f } => match self.reg(base + f as usize).take() {
+                    Some(f) => drop(f),
+                    None => drop(self.vm.methods.pop()),
+                },
                 Undo::PrepMade => drop(self.vm.preps.pop()),
                 Undo::Dict => drop(self.vm.dicts.pop()),
                 Undo::FStr => drop(self.vm.strings.pop()),
@@ -2103,6 +2132,34 @@ impl Interp {
         drop(prep.target);
         drop(fv);
         r
+    }
+
+    /// `PrepMethod` of a name no type has a method of, on a dict with a function there: a copy of it
+    /// into the register after the dict's.
+    fn field_callee(&mut self, o: usize, name: &Name) -> bool {
+        let Some(Value::Dict(d)) = self.reg_ref(o) else { return false };
+        let f = {
+            let d = d.borrow();
+            match d.find_near(&name.text, &name.method).map(|i| d.at(i)) {
+                Some(Value::Func(f)) => f.clone(),
+                _ => return false,
+            }
+        };
+        self.put(o + 1, Value::Func(f));
+        true
+    }
+
+    /// `CallField`'s function in register `f`, when `Call` can run it in a window: counted (5.1), as
+    /// the walker counts a method call's frame once its arguments are done. At the limit of calls
+    /// it would fail before that count, so there the walker's way is taken.
+    pub(super) fn field_window(&mut self, f: usize, argc: u16) -> Option<usize> {
+        let c = window_code(self.reg_ref(f).as_ref()?, argc)?;
+        if self.active_calls() >= super::MAX_CALLS {
+            return None;
+        }
+        let n = c.fn_scope_len as usize + 1;
+        env::made(n);
+        Some(n)
     }
 
     /// The method `PrepMethod` found for the object in register `o`: on `Vm.methods`, or, for one

@@ -48,11 +48,12 @@ struct St {
     Reg *r;
     uint64_t pc;
     void *(*step)(St *);
-    // The collector's counters (5.1): made values, scope exits, whether it has begun.
+    // The collector's counters (5.1): made values, scope exits, the made values from which leaving a
+    // scope is Rust's (`Gc::at`).
     uint64_t *made;
     uint32_t *ticks;
-    const uint8_t *gc_active;
-    // `Leave` once the collector has begun (all of `leave_registers`), and registers emptied
+    const uint64_t *gc_at;
+    // `Leave` when the collector has work (all of `leave_registers`), and registers emptied
     // from one that needs a drop on (`empty_registers`). Zero only after a panic.
     uint64_t (*leave)(St *, uint64_t, uint64_t);
     uint64_t (*empty)(St *, uint64_t, uint64_t);
@@ -118,7 +119,7 @@ HOLE_DECL _JIT_T_NONE[], _JIT_T_BOOL[], _JIT_T_INT[], _JIT_T_FLOAT[], _JIT_T_PLO
 // Where a frame keeps its slots (env.rs `frame_layout`): its parent's offset (an `Option<Env>`),
 // its slots' borrow flag (negative: mutably borrowed) and the pointer and length of their vector;
 // a slot's size, its value's offset (an empty one's has no value's tag), and its constant flag's.
-HOLE_DECL _JIT_FR_PARENT[], _JIT_FR_FLAG[], _JIT_FR_PTR[], _JIT_FR_LEN[], _JIT_SLOT_SIZE[], _JIT_SLOT_VALUE[], _JIT_SLOT_CONST[];
+HOLE_DECL _JIT_FR_PARENT[], _JIT_FR_KEPT[], _JIT_FR_FLAG[], _JIT_FR_PTR[], _JIT_FR_LEN[], _JIT_SLOT_SIZE[], _JIT_SLOT_VALUE[], _JIT_SLOT_CONST[];
 // A list's tag, and where its `Rc`'s allocation keeps its items' borrow flag (negative: mutably
 // borrowed) and their vector's pointer and length (jit/mod.rs `ListLayout`). An item is a register's
 // size, its tag where a register's is.
@@ -427,6 +428,11 @@ static inline Reg *item(St *st, const Reg *d, const Reg *k, int write) {
 // `c` holds its list or dict's last count: letting it go is the VM's.
 #define LAST(c) (*(int64_t *)(c)->w[1] == 1)
 #define LET_GO(c) do { *(int64_t *)(c)->w[1] -= 1; EMPTY(c); } while (0)
+// Whether letting go of `p` is one less on its count: another holds its value too, and it is no
+// function, whose last holder but one the collector is told of (`closure_dropped`).
+#define COUNTS(p) (rc_kind(p) && !IS(p, _JIT_T_FUNC) && *count(p) > 1)
+// The register `p` let go of; one that isn't that simple goes to Rust.
+#define LET(p) do { if (!PLAIN(p)) { if (!COUNTS(p)) SLOW; *count(p) -= 1; } EMPTY(p); } while (0)
 // `e`, plain or copied by its count, into `d`.
 #define COPY(d, e) do {                                                                \
         uint64_t w0 = (e)->w[0], w1 = (e)->w[1], w2 = (e)->w[2];                        \
@@ -724,9 +730,6 @@ PN int64_t op_jump_if_not(Reg *r, St *st) {
     JUMP;
 }
 
-// The register `p` let go of, unless it is the last to hold its value: that goes to Rust.
-#define LET(p) do { if (!PLAIN(p)) { if (!rc_kind(p) || *count(p) == 1) SLOW; *count(p) -= 1; } EMPTY(p); } while (0)
-
 // `JumpNull`: to `_JIT_JUMP` when a local (`_t`: a temporary, let go of) is null, or when it isn't.
 #define JNULL(name, TEMP, YES, NO)                                                     \
     PN int64_t name(Reg *r, St *st) {                                                  \
@@ -823,11 +826,11 @@ PN int64_t op_enter(Reg *r, St *st) {
 }
 
 // `Leave`: the scope's registers (`_JIT_A` is its first, `_JIT_N` how many) left as a frame is
-// (`env::leave_registers`): a tick, then, before the collector has begun, its registers emptied in
-// order; one that needs a drop and the rest go to Rust, as does all of it once it has begun.
+// (`env::leave_registers`): a tick, then, unless the collector has work, its registers emptied in
+// order; one that needs a drop and the rest go to Rust, as does all of it when it has.
 PN int64_t op_leave(Reg *r, St *st) {
     uint64_t first = (uint64_t)HOLE(_JIT_A), n = (uint64_t)HOLE(_JIT_N);
-    if (*st->gc_active) {
+    if (*st->made >= *st->gc_at) {
         if (!st->leave(st, first, n)) SLOW;
         r = st->r;
         NEXT;
@@ -943,22 +946,31 @@ static inline int seen(St *st, Reg *f, Cache *c) {
     return IS(f, _JIT_T_FUNC) && f->w[1] == c->rc && c->epoch == *st->epoch;
 }
 
+// Whether the collector is told when the running closure's last holder but one goes
+// (`closure_dropped`): a frame it sees is remembered.
+static inline int told(St *st) {
+    if (*st->gc_at == UINT64_MAX) return 0; // None is.
+    for (char *p = *(char *const *)st->captured; p; p = *(char **)(p + RC_VALUE + U(_JIT_FR_PARENT)))
+        if (*(uint8_t *)(p + RC_VALUE + U(_JIT_FR_KEPT))) return 1;
+    return 0;
+}
+
 // `Ret` and `RetNull` (`_JIT_A` the register, 0xffff for null; `_JIT_B` 1 when it is a
-// temporary; `_JIT_N` the function scope's registers). Above the run's floor, before the
-// collector has begun, a plain result over a plain one or the callee's register, the function
+// temporary; `_JIT_N` the function scope's registers). Above the run's floor, when the
+// collector has no work, a plain result over a plain one or the callee's register, the function
 // scope's registers all plain, a callee held elsewhere too: the activation ends as the VM's `Ret`
 // ends it, and the caller's machine code goes on (7.3). Anything else is Rust's: at the floor the
 // result goes to Rust and machine code returns.
 PN int64_t op_ret(Reg *r, St *st) {
     uint64_t len = *st->frames_len, src = U(_JIT_A), n = U(_JIT_N);
-    if (len != st->floor && !*st->gc_active) {
+    if (len != st->floor && *st->made < *st->gc_at) {
         Reg *v = r + src;
         int null = src == 0xffff;
         Act *a = *st->frames + (len - 1);
         Reg *cr = *st->regs + a->base;
         Reg *cf = cr + a->f, *cd = cr + a->dst;
         uint64_t *strong = (uint64_t *)cf->w[1];
-        int ok = (null || (PLAIN(v) && !IS(v, _JIT_T_NONE))) && *strong >= 2 && (a->f == a->dst || PLAIN(cd));
+        int ok = (null || (PLAIN(v) && !IS(v, _JIT_T_NONE))) && (*strong > 2 || (*strong == 2 && !told(st))) && (a->f == a->dst || PLAIN(cd) || COUNTS(cd));
         // (Loops over a hole's count aren't unrolled: the remainder's test would take the hole's
         // value as an address, relative to the code.)
 #pragma clang loop unroll(disable)
@@ -976,10 +988,13 @@ PN int64_t op_ret(Reg *r, St *st) {
             *st->frames_len = len - 1;
             *st->depth -= 1;
             *st->top = st->base;
-            // The callee let go of (held elsewhere, and the collector not begun: `Func`'s drop
+            // The callee let go of (held elsewhere, and the collector not told: `Func`'s drop
             // does nothing else), the result in its place.
             *strong -= 1;
-            if (a->f != a->dst) EMPTY(cf);
+            if (a->f != a->dst) {
+                EMPTY(cf);
+                if (!PLAIN(cd)) *count(cd) -= 1;
+            }
             cd->w[0] = w0;
             cd->w[1] = w1;
             cd->w[2] = w2;
@@ -1002,6 +1017,30 @@ PN int64_t op_ret(Reg *r, St *st) {
 PN int64_t op_prep(Reg *r, St *st) {
     Cache *c = cache();
     if (seen(st, r + U(_JIT_A), c)) {
+        *st->made += c->made;
+        NEXT;
+    }
+    if (!st->prep(st, U(_JIT_A), U(_JIT_N), c)) SLOW;
+    r = st->r;
+    NEXT;
+}
+
+// `PrepMethod` of a dict's function (`field_callee`): a copy of it after the dict.
+PN int64_t op_prep_field(Reg *r, St *st) {
+    Reg *d = REG(_JIT_D);
+    const Reg *e = field(d, 0);
+    if (!e || !IS(e, _JIT_T_FUNC)) SLOW;
+    COPY(d + 1, e);
+    NEXT;
+}
+
+// `CallField` (`_JIT_A` the function's register, `_JIT_N` as `st->prep` takes it): its window counted and on
+// to its `Call`, or the VM's.
+PN int64_t op_call_field(Reg *r, St *st) {
+    Cache *c = cache();
+    Reg *f = r + U(_JIT_A);
+    if (IS(f, _JIT_T_NONE)) SLOW;
+    if (seen(st, f, c) && *st->depth < st->depth_limit) {
         *st->made += c->made;
         NEXT;
     }

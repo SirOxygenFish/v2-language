@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::mem::ManuallyDrop;
 use std::rc::{Rc, Weak};
 
 use super::error::ErrorValue;
@@ -166,13 +167,14 @@ pub fn read(env: &Env, hops: u32, index: u32) -> Option<Value> {
 }
 
 /// Where machine code finds a frame's slots (5.13), as byte offsets from a `Frame`: its parent (an
-/// `Option<Env>`, null for none), its slots' borrow flag (negative while mutably borrowed), their
+/// `Option<Env>`, null for none), its `remembered`, its slots' borrow flag (negative while mutably borrowed), their
 /// vector's pointer and length; a slot's size, its value's offset and its constant flag's. A
 /// `None` slot is a `Some`'s size (its niche is in the flag, or in the value's tag): a flag over 1
 /// or a tag no value has says empty, and the stencils check both.
 #[derive(Clone, Copy, Debug)]
 pub struct FrameLayout {
     pub parent: usize,
+    pub remembered: usize,
     pub flag: usize,
     pub ptr: usize,
     pub len: usize,
@@ -206,6 +208,7 @@ pub fn frame_layout(vec: crate::runtime::jit::VecWords, none_tag: u8) -> Option<
     let slots = offset_of!(Frame, slots) + value;
     Some(FrameLayout {
         parent: offset_of!(Frame, parent),
+        remembered: offset_of!(Frame, remembered),
         flag: offset_of!(Frame, slots) + flag,
         ptr: slots + vec.ptr,
         len: slots + vec.len,
@@ -418,11 +421,40 @@ thread_local! {
     static GC: RefCell<Gc> = const {
         RefCell::new(Gc { remembered: Vec::new(), kept: 0, recheck: Vec::new(), since: 0, due: FIRST_COLLECTION })
     };
-    /// A check is dropping the copies it held, which are no one letting go.
-    static CHECKING: Cell<bool> = const { Cell::new(false) };
-    /// The collector has had something to recheck or keep since the run began: until then,
-    /// leaving a frame needn't look at its lists.
-    static GC_ACTIVE: Cell<bool> = const { Cell::new(false) };
+    /// `Gc::at`, kept where leaving a scope and machine code read it.
+    static GC_AT: Cell<usize> = const { Cell::new(NEVER) };
+}
+
+/// `GC_AT` while no frame is remembered.
+const NEVER: usize = usize::MAX;
+
+impl Gc {
+    /// The `MADE` from which a scope being left has work for the collector: a recheck waits (0), or
+    /// the next collection is due.
+    fn at(&self) -> usize {
+        match (self.remembered.is_empty(), self.recheck.is_empty()) {
+            (_, false) => 0,
+            (false, true) => self.since.saturating_add(self.due).min(NEVER - 1),
+            (true, true) => NEVER,
+        }
+    }
+}
+
+/// Whether a scope being left has a recheck to do, and whether a collection is due.
+#[inline]
+fn work() -> (bool, bool) {
+    if MADE.with(Cell::get) < GC_AT.with(Cell::get) { (false, false) } else { work_now() }
+}
+
+#[cold]
+#[inline(never)]
+fn work_now() -> (bool, bool) {
+    let so_far = MADE.with(Cell::get);
+    GC.try_with(|g| {
+        let g = g.borrow();
+        (!g.recheck.is_empty(), !g.remembered.is_empty() && so_far >= g.since.saturating_add(g.due))
+    })
+    .unwrap_or((false, false))
 }
 
 /// A closure over `env` is going and leaves at most one holder: each remembered frame from `env`
@@ -430,8 +462,8 @@ thread_local! {
 /// through it goes on through its parent, which is looked at too.
 #[inline]
 pub fn closure_dropped(env: &Env) {
-    // Only a remembered frame is acted on, and none is before the collector has kept one.
-    if !GC_ACTIVE.try_with(Cell::get).unwrap_or(false) {
+    // Only a remembered frame is acted on.
+    if GC_AT.with(Cell::get) == NEVER {
         return;
     }
     closure_dropped_checked(env);
@@ -439,15 +471,14 @@ pub fn closure_dropped(env: &Env) {
 
 #[inline(never)]
 fn closure_dropped_checked(env: &Env) {
-    if CHECKING.try_with(Cell::get).unwrap_or(true) {
-        return;
-    }
     let mut frame = Some(env);
     while let Some(f) = frame {
         if f.remembered.get() && !f.queued.get() && !leaf(f) {
             let queued = GC.try_with(|g| g.try_borrow_mut().map(|mut g| g.recheck.push(Rc::downgrade(f))).is_ok());
-            let _ = GC_ACTIVE.try_with(|a| a.set(true));
-            f.queued.set(queued.unwrap_or(false));
+            if queued == Ok(true) {
+                GC_AT.with(|a| a.set(0));
+                f.queued.set(true);
+            }
         }
         frame = f.parent.as_ref();
     }
@@ -465,7 +496,7 @@ pub fn leave(env: Env) {
         n
     });
     // The usual frame: the collector has nothing to do, and no closure was made over it.
-    if env.closures.get() == 0 && !GC_ACTIVE.with(Cell::get) {
+    if env.closures.get() == 0 && MADE.with(Cell::get) < GC_AT.with(Cell::get) {
         pool(env);
         return;
     }
@@ -475,18 +506,7 @@ pub fn leave(env: Env) {
 /// `leave` when the collector may have work, or a closure was made over the frame.
 #[inline(never)]
 fn leave_checked(env: Env, ticks: u32) {
-    let (pending, due) = if GC_ACTIVE.with(Cell::get) {
-        let so_far = MADE.with(Cell::get);
-        let Ok(state) = GC.try_with(|g| {
-            let g = g.borrow();
-            (!g.recheck.is_empty(), !g.remembered.is_empty() && so_far.wrapping_sub(g.since) >= g.due)
-        }) else {
-            return;
-        };
-        state
-    } else {
-        (false, false)
-    };
+    let (pending, due) = work();
     if pending {
         recheck(ticks);
     }
@@ -533,7 +553,6 @@ fn leave_checked(env: Env, ticks: u32) {
     env.weight.set(u32::try_from(weight).unwrap_or(u32::MAX));
     env.checked.set(ticks);
     env.remembered.set(true);
-    let _ = GC_ACTIVE.try_with(|a| a.set(true));
     let _ = GC.try_with(|g| {
         let mut g = g.borrow_mut();
         g.remembered.push(Rc::downgrade(&env));
@@ -542,6 +561,7 @@ fn leave_checked(env: Env, ticks: u32) {
             g.remembered.retain(|w| w.strong_count() > 0);
             g.kept = g.remembered.len();
         }
+        GC_AT.with(|a| a.set(g.at()));
     });
     drop(env);
     if due {
@@ -602,7 +622,7 @@ pub fn leave_registers(regs: &mut [Option<Value>]) {
         t.set(n);
         n
     });
-    if !GC_ACTIVE.with(Cell::get) {
+    if MADE.with(Cell::get) < GC_AT.with(Cell::get) {
         empty_registers(regs);
         return;
     }
@@ -611,13 +631,7 @@ pub fn leave_registers(regs: &mut [Option<Value>]) {
 
 #[inline(never)]
 fn leave_registers_checked(regs: &mut [Option<Value>], ticks: u32) {
-    let so_far = MADE.with(Cell::get);
-    let Ok((pending, due)) = GC.try_with(|g| {
-        let g = g.borrow();
-        (!g.recheck.is_empty(), !g.remembered.is_empty() && so_far.wrapping_sub(g.since) >= g.due)
-    }) else {
-        return;
-    };
+    let (pending, due) = work_now();
     if pending {
         recheck(ticks);
     }
@@ -628,9 +642,9 @@ fn leave_registers_checked(regs: &mut [Option<Value>], ticks: u32) {
 }
 
 /// Where this thread's collector counters are, for machine code (INTERNALS 5.13), which does
-/// `made` and the common case of `leave_registers` itself: `MADE`, `TICKS`, `GC_ACTIVE`.
-pub fn counters() -> (*mut usize, *mut u32, *const bool) {
-    (MADE.with(Cell::as_ptr), TICKS.with(Cell::as_ptr), GC_ACTIVE.with(Cell::as_ptr))
+/// `made` and the common case of `leave_registers` itself: `MADE`, `TICKS`, `GC_AT`.
+pub fn counters() -> (*mut usize, *mut u32, *const usize) {
+    (MADE.with(Cell::as_ptr), TICKS.with(Cell::as_ptr), GC_AT.with(Cell::as_ptr))
 }
 
 /// Registers emptied in order, as `pool` empties a frame's slots. A scalar needs no drop.
@@ -764,16 +778,7 @@ pub fn end_iteration(env: &Env) {
         t.set(n);
         n
     });
-    let (pending, due) = if GC_ACTIVE.with(Cell::get) {
-        let so_far = MADE.with(Cell::get);
-        GC.try_with(|g| {
-            let g = g.borrow();
-            (!g.recheck.is_empty(), !g.remembered.is_empty() && so_far.wrapping_sub(g.since) >= g.due)
-        })
-        .unwrap_or((false, false))
-    } else {
-        (false, false)
-    };
+    let (pending, due) = work();
     if pending {
         recheck(ticks);
     }
@@ -798,7 +803,14 @@ pub fn release_shared(env: Env) {
 /// Check the remembered frames a closure has let go of, each once the frames left since its
 /// last check pay for it; the rest wait for a collection.
 fn recheck(ticks: u32) {
-    let Ok(frames) = GC.try_with(|g| std::mem::take(&mut g.borrow_mut().recheck)) else { return };
+    let Ok(mut frames) = GC.try_with(|g| {
+        let mut g = g.borrow_mut();
+        let frames = std::mem::take(&mut g.recheck);
+        GC_AT.with(|a| a.set(g.at()));
+        frames
+    }) else {
+        return;
+    };
     // Outermost first: freeing it frees what is below it too.
     for env in frames.iter().rev().filter_map(Weak::upgrade) {
         env.queued.set(false);
@@ -815,6 +827,14 @@ fn recheck(ticks: u32) {
             }
         }
     }
+    // Its memory for the next ones, unless a drop here queued some.
+    frames.clear();
+    let _ = GC.try_with(|g| {
+        let mut g = g.borrow_mut();
+        if g.recheck.is_empty() {
+            g.recheck = frames;
+        }
+    });
 }
 
 /// Check every remembered frame together, with no budget: this frees a cycle through several of
@@ -839,6 +859,7 @@ pub fn collect() {
         g.since = MADE.with(Cell::get);
         COUNTED.with(|c| c.borrow_mut().clear());
         g.due = FIRST_COLLECTION.max(live);
+        GC_AT.with(|a| a.set(g.at()));
     });
     drop(seeds);
     if let Some(found) = found {
@@ -857,30 +878,14 @@ fn free(frames: Vec<Env>) {
     release(values);
 }
 
-/// Set while a check runs (`CHECKING`).
-struct Checking;
-
-impl Checking {
-    fn new() -> Checking {
-        CHECKING.with(|c| c.set(true));
-        Checking
-    }
-}
-
-impl Drop for Checking {
-    fn drop(&mut self) {
-        let _ = CHECKING.try_with(|c| c.set(false));
-    }
-}
-
-/// A frame, list, dict, function or error that a walk reached, held once here.
-#[derive(Clone)]
+/// A frame, list, dict, function or error that a walk reached: the reference it was reached by,
+/// copied without being counted, so never dropped.
 enum Node {
-    Frame(Env),
-    List(List),
-    Dict(Dict),
-    Func(Func),
-    Error(Rc<ErrorValue>),
+    Frame(ManuallyDrop<Env>),
+    List(ManuallyDrop<List>),
+    Dict(ManuallyDrop<Dict>),
+    Func(ManuallyDrop<Func>),
+    Error(ManuallyDrop<Rc<ErrorValue>>),
 }
 
 impl Node {
@@ -924,7 +929,7 @@ impl Node {
             }
             Node::List(l) => l.try_borrow().map_or(true, |items| items.iter().all(|v| f(Ref::Value(v)))),
             Node::Dict(d) => d.try_borrow().map_or(true, |map| map.values().all(|v| f(Ref::Value(v)))),
-            Node::Func(func) => match &**func {
+            Node::Func(func) => match &***func {
                 Callable::Closure { env, .. } => f(Ref::Frame(env)),
                 Callable::Waiting { resolved, .. } => resolved.get().is_none_or(|v| f(Ref::Value(v))),
                 _ => true,
@@ -959,19 +964,28 @@ impl Ref<'_> {
         })
     }
 
-    fn node(&self) -> Option<Node> {
-        Some(match self {
-            Ref::Frame(f) => Node::Frame(Rc::clone(f)),
-            Ref::Value(Value::List(l)) => Node::List(l.clone()),
-            Ref::Value(Value::Dict(d)) => Node::Dict(d.clone()),
-            Ref::Value(Value::Func(f)) => Node::Func(f.clone()),
-            Ref::Value(Value::Error(e)) => Node::Error(e.clone()),
-            Ref::Value(_) => return None,
-        })
+    /// # Safety
+    /// The node must not be used once what it was reached by may have changed.
+    unsafe fn node(&self) -> Option<Node> {
+        unsafe fn copy<T>(at: &T) -> ManuallyDrop<T> {
+            // SAFETY: never dropped, and used only while `at` holds its value (the caller's).
+            unsafe { ManuallyDrop::new(std::ptr::read(at)) }
+        }
+        // SAFETY: the caller's.
+        unsafe {
+            Some(match self {
+                Ref::Frame(f) => Node::Frame(copy(*f)),
+                Ref::Value(Value::List(l)) => Node::List(copy(l)),
+                Ref::Value(Value::Dict(d)) => Node::Dict(copy(d)),
+                Ref::Value(Value::Func(f)) => Node::Func(copy(f)),
+                Ref::Value(Value::Error(e)) => Node::Error(copy(e)),
+                Ref::Value(_) => return None,
+            })
+        }
     }
 }
 
-/// A value a walk reached: the value, held once here, its address, its references from walked
+/// A value a walk reached: the value, its address, its references from walked
 /// values, where its own references start and end in the walk's list of them, how many items
 /// it has and what its strings, bytes and handles weigh, whether it is walked, and whether it
 /// may be.
@@ -1031,7 +1045,6 @@ fn below(f: &Frame, seed: usize) -> bool {
 }
 
 /// A walk's lists, kept for the next one so a small walk allocates nothing.
-#[derive(Default)]
 struct Scratch {
     nodes: Vec<Entry>,
     edges: Vec<usize>,
@@ -1040,7 +1053,7 @@ struct Scratch {
 }
 
 thread_local! {
-    static SCRATCH: Cell<Option<Scratch>> = const { Cell::new(None) };
+    static SCRATCH: RefCell<Scratch> = const { RefCell::new(Scratch { nodes: Vec::new(), edges: Vec::new(), todo: Vec::new(), live: Vec::new() }) };
 }
 
 /// Whether anything outside the values reached from `seeds` still reaches each of them. Every
@@ -1054,26 +1067,44 @@ thread_local! {
 /// checked when it was left, and a chain of closures, each over the frame before (built by a loop
 /// or by recursion), would make every walk go back to the first one. `None`: more than `budget`
 /// items or `max_nodes` values.
-fn walk(seeds: &[Env], lazy: bool, mut budget: usize, max_nodes: usize) -> Option<Found> {
-    // Declared first, so it ends last: the copies below are dropped while it is set.
-    let _checking = Checking::new();
-    let mut scratch = SCRATCH.try_with(Cell::take).ok().flatten().unwrap_or_default();
-    let Scratch { nodes, edges, todo, live } = &mut scratch;
+fn walk(seeds: &[Env], lazy: bool, budget: usize, max_nodes: usize) -> Option<Found> {
+    // Made in place: copied out, it cost more than a small walk.
+    let mut found = None;
+    let _ = SCRATCH.try_with(|s| {
+        let mut s = s.borrow_mut();
+        walk_in(&mut found, &mut s, seeds, lazy, budget, max_nodes);
+        s.nodes.clear();
+        s.edges.clear();
+        s.todo.clear();
+        s.live.clear();
+        // A big walk's lists go, not kept for the rest of the run.
+        if s.nodes.capacity() > 4096 || s.edges.capacity() > 16384 {
+            *s = Scratch { nodes: Vec::new(), edges: Vec::new(), todo: Vec::new(), live: Vec::new() };
+        }
+    });
+    found
+}
+
+/// `walk` into `out` with its lists, empty. It runs no code of the program's and drops no value, so what it reaches
+/// stays as it is until it returns: its nodes are copies nobody counts.
+fn walk_in(out: &mut Option<Found>, scratch: &mut Scratch, seeds: &[Env], lazy: bool, mut budget: usize, max_nodes: usize) {
+    let Scratch { nodes, edges, todo, live } = scratch;
     let n = seeds.len();
-    nodes.extend(seeds.iter().map(|s| Entry { node: Node::Frame(s.clone()), addr: Rc::as_ptr(s) as usize, refs: 0, edges: (0, 0), items: 0, held: 0, walked: true, closed: false }));
+    // SAFETY: as above.
+    nodes.extend(seeds.iter().map(|s| Entry { node: unsafe { Ref::Frame(s).node() }.expect("a frame"), addr: Rc::as_ptr(s) as usize, refs: 0, edges: (0, 0), items: 0, held: 0, walked: true, closed: false }));
     let youngest = seeds.iter().map(|s| s.born.get()).max().unwrap_or(0);
     let checked = seeds.first().map_or(0, |s| Rc::as_ptr(s) as usize);
-    let mut seen = HashSet::new();
+    let mut seen = None;
     let mut counted = Vec::new();
     // Found by address in that list while it is short, then through a map.
     let index = |nodes: &[Entry]| nodes.iter().enumerate().map(|(k, e)| (e.addr, k)).collect::<HashMap<usize, usize>>();
     let mut by_addr = (n >= 32).then(|| index(nodes));
     todo.extend((0..n).rev());
-    // Holders that aren't references from walked values: this list's copy, a seed's owner.
-    let ours = |k: usize| 1 + usize::from(k < n);
+    // Holders that aren't references from walked values: a seed's owner.
+    let ours = |k: usize| usize::from(k < n);
     while let Some(k) = todo.pop() {
-        // Held once more while it is walked.
-        let node = nodes[k].node.clone();
+        // SAFETY: as above; a copy, as `nodes` grows under it.
+        let node = ManuallyDrop::new(unsafe { std::ptr::read(&nodes[k].node) });
         let first = edges.len();
         let mut items = 0;
         let mut held = 0;
@@ -1090,7 +1121,7 @@ fn walk(seeds: &[Env], lazy: bool, mut budget: usize, max_nodes: usize) -> Optio
                     if let Some((at, w)) = weight(v) {
                         // Once per walk, and in a check at a scope exit once until the next
                         // collection: a value many frames reach counts once.
-                        if seen.insert(at) && (!lazy || !COUNTED.with(|c| c.borrow().contains(&at))) {
+                        if seen.get_or_insert_with(HashSet::new).insert(at) && (!lazy || !COUNTED.with(|c| c.borrow().contains(&at))) {
                             held += w;
                             if lazy {
                                 counted.push(at);
@@ -1109,14 +1140,15 @@ fn walk(seeds: &[Env], lazy: bool, mut budget: usize, max_nodes: usize) -> Optio
                     let e = &mut nodes[j];
                     e.refs += 1;
                     // Every holder found: walk it too.
-                    if !e.walked && !e.closed && e.refs + ours(j) + usize::from(j == k) == count {
+                    if !e.walked && !e.closed && e.refs + ours(j) == count {
                         e.walked = true;
                         todo.push(j);
                     }
                     j
                 }
                 None => {
-                    let Some(node) = r.node() else { return true };
+                    // SAFETY: as above.
+                    let Some(node) = (unsafe { r.node() }) else { return true };
                     let j = nodes.len();
                     // Made before the frame checked (wrapping like the ticks), or checked before
                     // with a big group and not the checked frame's own nested call: a chain built
@@ -1124,7 +1156,6 @@ fn walk(seeds: &[Env], lazy: bool, mut budget: usize, max_nodes: usize) -> Optio
                     let closed = lazy
                         && matches!(&node, Node::Frame(f) if (youngest.wrapping_sub(f.born.get()) as i32) > 0
                             || (f.remembered.get() && f.weight.get() > SMALL_GROUP && !below(f, checked)));
-                    // `count` has no copy of ours yet.
                     let walked = !lazy || (count == 1 && !closed);
                     nodes.push(Entry { node, addr, refs: 1, edges: (0, 0), items: 0, held: 0, walked, closed });
                     match &mut by_addr {
@@ -1144,7 +1175,7 @@ fn walk(seeds: &[Env], lazy: bool, mut budget: usize, max_nodes: usize) -> Optio
             true
         });
         if over || nodes.len() > max_nodes {
-            return None;
+            return;
         }
         nodes[k].edges = (first, edges.len());
         nodes[k].items = items + 1;
@@ -1159,7 +1190,7 @@ fn walk(seeds: &[Env], lazy: bool, mut budget: usize, max_nodes: usize) -> Optio
             todo.extend_from_slice(&edges[a..b]);
         }
     }
-    let mut found = Found { dead: Vec::new(), frames: Vec::new(), work: 0, live: 0, held: 0, counted };
+    let found = out.insert(Found { dead: Vec::new(), frames: Vec::new(), work: 0, live: 0, held: 0, counted });
     for (k, (e, &l)) in nodes.iter().zip(live.iter()).enumerate() {
         found.work += e.items;
         found.held += e.held;
@@ -1171,17 +1202,9 @@ fn walk(seeds: &[Env], lazy: bool, mut budget: usize, max_nodes: usize) -> Optio
             found.dead.push(k);
         }
         if let Node::Frame(f) = &e.node {
-            found.frames.push(f.clone());
+            found.frames.push(Env::clone(f));
         }
     }
-    nodes.clear();
-    edges.clear();
-    live.clear();
-    // A big walk's lists go, not kept for the rest of the run.
-    if nodes.capacity() <= 4096 && edges.capacity() <= 16384 {
-        let _ = SCRATCH.try_with(|s| s.set(Some(scratch)));
-    }
-    Some(found)
 }
 
 #[cfg(test)]

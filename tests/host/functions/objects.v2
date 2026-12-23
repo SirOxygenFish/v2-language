@@ -1,0 +1,104 @@
+// DOCS 3.6: a dict's function is called as a method, `o.name(…)`; the dict's own functions go before
+// the methods every dict has. INTERNALS 5.12: such a call runs as a plain call of the function does.
+func point(x, y) {
+    let p = {x: x, y: y}
+    p.move = (dx, dy) => { p.x += dx
+        p.y += dy }
+    p.sum = () => p.x + p.y
+    p.twice = f => { f()
+        f() }
+    return p
+}
+func moves(n) {
+    let p = point(1, 2)
+    let q = point(0, 0)
+    for i in 0..n {
+        p.move(1, 2)
+        q.move(p.sum(), i)
+    }
+    return "${p.x} ${p.y} ${q.sum()}"
+}
+print(moves(10))
+
+// The arguments go in order, after the function was found: one that replaces it changes nothing yet.
+func order() {
+    let out = []
+    let o = {tag: "o"}
+    o.f = (a, b) => out.push("first ${a} ${b}")
+    let swap = () => { o.f = (a, b) => out.push("second ${a} ${b}")
+        return "swapped" }
+    o.f(swap(), 1)
+    o.f(2, 3)
+    return out
+}
+print(order())
+
+// The dict let go of, and the function taken out of it, while it runs.
+func gone() {
+    let o = {n: 7}
+    o.drop = () => { let me = o
+        o = null
+        me.drop = null
+        return me.n }
+    return o.drop()
+}
+print(gone())
+
+// Errors: in the function, in an argument, too few arguments, no such function, not a function.
+func fails(what) {
+    let o = {n: 1, bad: () => [1][5], add: (a, b) => a + b}
+    try {
+        if what == 0 { return o.bad() }
+        if what == 1 { return o.add(1, o.bad()) }
+        if what == 2 { return o.add(1) }
+        if what == 3 { return o.nope(1) }
+        if what == 4 { return o.n(1) }
+        if what == 5 { return o.add("a", 1) }
+        return o.add(20, what)
+    } catch e {
+        return e.type
+    }
+}
+for i in 0..7 { print(i, fails(i)) }
+
+// The same call of a function, then of what is none.
+func calls(o) {
+    try { return o.f(1) } catch e { return e.message }
+}
+for o in [{f: k => k}, {f: k => k + 1}, {f: 5}, {}, {g: 1, f: k => k + 2}] { print(calls(o)) }
+
+// A name every dict has a method of: the dict's own function goes first.
+func own() {
+    let o = {keys: () => "own keys", get: k => "own ${k}"}
+    let plain = {a: 1}
+    return [o.keys(), o.get("x"), plain.keys(), plain.get("a")]
+}
+print(own())
+
+// By name, with a default, with `...`; `?.` on null and on an object.
+func ways() {
+    let o = {f: (a, b = 10) => a * b}
+    let none = null
+    let both = [3, 4]
+    return [o.f(2), o.f(2, b: 5), o.f(...both), o?.f(1, 1), none?.f(1, 1)]
+}
+print(ways())
+
+// Calls inside calls, and one that never ends.
+func deep() {
+    let o = {}
+    o.down = n => n == 0 ? 0 : 1 + o.down(n - 1)
+    o.ever = n => o.ever(n + 1)
+    let d = o.down(500)
+    try { o.ever(0) } catch e { return [d, e.type, o.down(3)] }
+}
+print(deep())
+// Its result over the object: `o = o.next()`.
+func chain(n) {
+    let make = null
+    make = k => ({k: k, next: () => make(k + 1)})
+    let o = make(0)
+    for i in 0..n { o = o.next() }
+    return o.k
+}
+print(chain(50))

@@ -139,6 +139,9 @@ enum Live {
     /// A method call: its object in `o`, its target found, `n` of its arguments evaluated
     /// (`npos` positional ones first); `plain`: `methods::no_target`'s.
     Method { o: u16, n: u16, npos: u16, plain: bool },
+    /// A call of a dict's function (`Op::CallField`): the dict in `o`, the function in the next
+    /// register, or else a target found, `n` arguments evaluated.
+    Field { o: u16, n: u16 },
     /// A call with named arguments: its callee in `f`, prepared, `n` arguments evaluated.
     CallNamed { f: u16, n: u16, npos: u16 },
     /// A dict literal's map, an f-string's text.
@@ -322,6 +325,13 @@ impl Compiler {
                         plan.push(Undo::ArgsNamed { first: o + 1, npos, n });
                     }
                     plan.push(Undo::Method { o, plain });
+                    plan.push(Undo::Clear(o));
+                }
+                Live::Field { o, n } => {
+                    if n > 0 {
+                        plan.push(Undo::Args { first: o + 2, n });
+                    }
+                    plan.push(Undo::Field { f: o + 1 });
                     plan.push(Undo::Clear(o));
                 }
                 Live::CallNamed { f, n, npos } => {
@@ -759,9 +769,37 @@ impl Compiler {
                     }
                     self.live.push(Live::Temp(dst));
                     let site = self.site(name.span, Node::Expr(e));
+                    if npos == argc && !crate::runtime::methods::is_method(&name.text) {
+                        // No type's method: a dict's function (or a handle's method, or an error).
+                        // The function goes in the next register and is called as `f(…)` is; the
+                        // dict stays in `dst` until the result takes its place.
+                        let f = self.alloc()?;
+                        self.emit(Op::PrepMethod { o: dst, plain: false, field: true, site });
+                        self.pop_live();
+                        self.live.push(Live::Field { o: dst, n: 0 });
+                        for (i, a) in args.iter().enumerate() {
+                            let Arg::Pos(x) = a else { unreachable!("all by position") };
+                            let t = self.value(x)?;
+                            debug_assert_eq!(t, f + 1 + i as u16);
+                            self.pop_live();
+                            if let Some(Live::Field { n, .. }) = self.live.last_mut() {
+                                *n += 1;
+                            }
+                        }
+                        self.pop_live();
+                        self.live.push(Live::Temp(dst));
+                        let site = self.site(name.span, Node::Expr(e));
+                        self.pop_live();
+                        let j = self.emit(Op::CallField { o: dst, argc, to: 0, site });
+                        self.emit(Op::Call { dst, f, argc, site });
+                        let end = self.here();
+                        self.patch(j, end);
+                        self.next_temp = dst + 1;
+                        return Ok(());
+                    }
                     // A dict method's name, and arguments that run no code: `methods::no_target`.
                     let plain = !spread && crate::runtime::methods::is_dict_method(&name.text) && args.iter().all(|a| matches!(a, Arg::Pos(x) if matches!(x.kind, ExprKind::Name(..) | ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Null | ExprKind::Bool(_) | ExprKind::Float(_))));
-                    self.emit(Op::PrepMethod { o: dst, plain, site });
+                    self.emit(Op::PrepMethod { o: dst, plain, field: false, site });
                     self.pop_live();
                     if spread {
                         self.emit(Op::NewArgs);
@@ -1025,7 +1063,7 @@ impl Compiler {
     fn patch(&mut self, at: usize, target: u32) {
         self.label = self.label.max(target);
         match &mut self.ops[at] {
-            Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::JumpNull { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => *to = target,
+            Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::JumpNull { to, .. } | Op::CallField { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => *to = target,
             _ => unreachable!("a jump"),
         }
     }
@@ -1114,7 +1152,7 @@ impl Compiler {
                         self.emit(Op::Clear { r: first + k });
                     }
                 }
-                Live::Call { .. } | Live::CallNamed { .. } | Live::Items { .. } | Live::Method { .. } | Live::Dict | Live::FStr | Live::Args { .. } | Live::MethodArgs { .. } => unreachable!("no expression is live between statements"),
+                Live::Call { .. } | Live::CallNamed { .. } | Live::Items { .. } | Live::Method { .. } | Live::Field { .. } | Live::Dict | Live::FStr | Live::Args { .. } | Live::MethodArgs { .. } => unreachable!("no expression is live between statements"),
             }
         }
         Ok(())
@@ -1629,7 +1667,7 @@ impl Compiler {
         let n = self.ops.len() as u32;
         for op in self.ops.iter() {
             let to = match *op {
-                Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::JumpNull { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => Some(to),
+                Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::JumpNull { to, .. } | Op::CallField { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => Some(to),
                 _ => None,
             };
             if to.is_some_and(|t| t >= n) {

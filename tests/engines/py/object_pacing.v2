@@ -1,0 +1,32 @@
+// requires: py
+// built: collects cycles at other times (DOCS 15.1)
+// INTERNALS 5.1, 5.12: a method call of a dict's function counts its frame as any call does. A turn of the
+// inner loop makes four values (its scope and `i`, the call's frame and `k`), so the garbage cycle
+// goes with the first collection, due at 100,000: in the 25th step of 1,000 turns.
+@py {
+    class Big:
+        def __del__(self):
+            print("freed")
+    def say(text):
+        print(text)
+    @export { Big, say }
+}
+import { Big, say } from @py
+func object(held) {
+    let o = {held: held}
+    o.me = () => o
+    return o
+}
+func leave() {
+    let o = object(Big())
+    o = null
+}
+leave()
+func go() {
+    let o = {n: 0, add: k => k}
+    for step in 1..27 {
+        for i in 0..1000 { o.add(i) }
+        say("step ${step}")
+    }
+}
+go()

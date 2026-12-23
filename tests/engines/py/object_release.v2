@@ -1,0 +1,110 @@
+// requires: py
+// built: lets go of values in another order and collects cycles at other times (DOCS 15.1)
+// INTERNALS 5.1: an object made of functions over the frame that holds it is a cycle. The collector
+// hears of a method call's own copy of the function going, and looks at the object when the next scope
+// is left: it frees it if nothing else holds it, else leaves it for a collection, which none of these
+// reach.
+@py {
+    class Watch:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            print("freed", self.name)
+    def say(text):
+        print(text)
+    @export { Watch, say }
+}
+import { Watch, say } from @py
+func object(name) {
+    let o = {held: Watch(name), n: 0}
+    o.add = k => { o.n += k
+        return o.n }
+    o.me = () => o
+    o.cut = f => { f()
+        return "cut" }
+    return o
+}
+func nothing() { return null }
+
+// Kept by its variable over many calls; then let go of with no call since the last look.
+func kept() {
+    let o = object("kept")
+    let s = 0
+    for i in 0..50 { s += o.add(i) }
+    say("sum ${s}")
+    o = null
+    let p = object("next")
+    say("after kept")
+    p.add(1)
+    nothing()
+}
+kept()
+nothing()
+say("1")
+// Let go of right after a call, before the next scope exit.
+func after() {
+    let o = object("after")
+    o.add(1)
+    o = null
+    nothing()
+    say("let go")
+}
+after()
+
+// An object nobody holds but its call.
+say("${object("alone").add(3)}")
+nothing()
+say("2")
+
+// Let go of by its own method: an outer variable, a local one, one in a loop.
+let top = object("top")
+say(top.cut(() => { top = null }))
+nothing()
+say("3")
+func local() {
+    let o = object("local")
+    say(o.cut(() => { o = null }))
+    nothing()
+    say("4")
+    for i in 0..2 {
+        let x = object("loop ${i}")
+        say(x.cut(() => { x = {} }))
+        nothing()
+        say("in loop")
+    }
+}
+local()
+
+// Its function replaced meanwhile: the old one goes, the object stays.
+func replaced() {
+    let o = object("replaced")
+    say(o.cut(() => { o.cut = null }))
+    nothing()
+    say("5 ${o.add(1)}")
+}
+replaced()
+nothing()
+
+// Its method fails, with the variable the last to hold it or already another's.
+func failing() {
+    let o = object("failing")
+    try { o.cut(() => { throw "one" }) } catch e { say(e.message) }
+    nothing()
+    say("6")
+    try { o.cut(() => { o = null
+        throw "two" }) } catch e { say(e.message) }
+    nothing()
+    say("7")
+}
+failing()
+
+// No cycle: the function is over a frame still running.
+func plain() {
+    let o = {held: Watch("plain"), next: k => k + 1}
+    say(o.next(1))
+    say(o.next(2))
+    o = null
+    say("8")
+}
+plain()
+say("end")

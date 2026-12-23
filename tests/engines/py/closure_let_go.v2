@@ -1,0 +1,38 @@
+// requires: py
+// built: lets go of values in another order and collects cycles at other times (DOCS 15.1)
+// INTERNALS 5.1, 5.13: a function over the frame that holds it, let go of by a comparison or as a
+// statement's value: the collector hears of it, and it is freed at the next scope exit.
+@py {
+    class Watch:
+        def __init__(self, n):
+            self.n = n
+        def __del__(self):
+            print("gone", self.n)
+    def say(text):
+        print(text)
+    @export { Watch, say }
+}
+import { Watch, say } from @py
+func own(n) {
+    let held = Watch(n)
+    let me = () => [held, me]
+    return me
+}
+func nothing() { return 1 }
+func compares() {
+    for i in 0..4 {
+        if own(i) != null { say("made ${i}") }
+        nothing()
+        say("compared")
+    }
+}
+func discards() {
+    for i in 4..8 {
+        own(i)
+        nothing()
+        say("left")
+    }
+}
+compares()
+discards()
+say("end")
