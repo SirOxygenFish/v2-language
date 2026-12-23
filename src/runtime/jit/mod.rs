@@ -69,6 +69,10 @@ pub enum Sym {
     LiLen,
     LiCap,
     TStr,
+    GrPtr,
+    GrLen,
+    GrCap,
+    GrChars,
     RcTags,
     K,
     Hint,
@@ -110,6 +114,7 @@ pub struct Tags {
     pub items: ListLayout,
     /// A string's: its payload an `Rc<str>`'s pointer and length, or 0 and a grown one's pointer.
     pub str: u8,
+    pub grown: GrownLayout,
     /// A dict's, as a list's.
     pub dict: u8,
     pub entries: DictLayout,
@@ -132,6 +137,16 @@ pub struct ListLayout {
     pub ptr: usize,
     pub len: usize,
     pub cap: usize,
+}
+
+/// Where a string that `+=` grew keeps its text's pointer, length and capacity and its count of chars
+/// (`Grown`): byte offsets from its `Rc`'s allocation.
+#[derive(Clone, Copy, Debug)]
+pub struct GrownLayout {
+    pub ptr: usize,
+    pub len: usize,
+    pub cap: usize,
+    pub chars: usize,
 }
 
 /// Where a dict keeps its borrow flag and its entries' pointer and length, as `ListLayout`; an
@@ -192,14 +207,16 @@ pub fn vec_words<T>(v: &Vec<T>) -> Option<VecWords> {
     Some(VecWords { ptr: find(v.as_ptr() as usize)?, len: find(v.len())?, cap: find(v.capacity())? })
 }
 
-/// An `Rc`'s allocation: its strong count first, its value 16 bytes in (stencils.c `RC_VALUE`).
+/// An `Rc`'s allocation: its strong count first, then its weak one and one more, its value 16 bytes in
+/// (stencils.c `RC_VALUE`).
 fn rc_layout() -> bool {
     let rc = std::rc::Rc::new(7u64);
     let _other = rc.clone();
+    let _weak = (std::rc::Rc::downgrade(&rc), std::rc::Rc::downgrade(&rc));
     // SAFETY: an `Rc` is its allocation's pointer; the count and value are read within it.
     let inner: usize = unsafe { std::mem::transmute_copy(&rc) };
-    let strong = unsafe { *(inner as *const usize) };
-    std::rc::Rc::as_ptr(&rc) as usize == inner + 16 && strong == 2 && std::mem::align_of::<Callable>() <= 16
+    let [strong, weak] = unsafe { *(inner as *const [usize; 2]) };
+    std::rc::Rc::as_ptr(&rc) as usize == inner + 16 && strong == 2 && weak == 3 && std::mem::align_of::<Callable>() <= 16
 }
 
 /// The stencils' layout of a register (stencils.c): an `Option<Value>` of 24 bytes, its tag a
@@ -328,7 +345,8 @@ fn read_layout() -> Option<Tags> {
     let (flag, value) = cell_words(std::cell::RefCell::new(items))?;
     let items = ListLayout { flag: 16 + flag, ptr: 16 + value + vec.ptr, len: 16 + value + vec.len, cap: 16 + value + vec.cap };
     let entries = crate::runtime::value::dict_layout(vec, none)?;
-    Some(Tags { none, bool: tag(&f), int: tag(&i1), plain: null, func: tag(&fv), rc, vec, frame, list: tag(&others[2]), items, str: tag(&others[0]), dict: tag(&others[3]), entries })
+    let grown = crate::runtime::value::grown_layout(vec)?;
+    Some(Tags { none, bool: tag(&f), int: tag(&i1), plain: null, func: tag(&fv), rc, vec, frame, list: tag(&others[2]), items, str: tag(&others[0]), grown, dict: tag(&others[3]), entries })
 }
 
 /// The operands one op's stencil is patched with.
@@ -519,7 +537,12 @@ pub fn assemble(pieces: &[Piece], tail: usize, enter: bool) -> Option<Machine> {
         buf[start..start + s.code.len()].copy_from_slice(s.code);
         for h in s.holes {
             let place = start + h.at as usize;
-            let x = value(h.sym)?.checked_add(h.addend)?;
+            let Some(x) = value(h.sym) else {
+                // A mistake in `piece` or a stencil, else seen only as a slow program.
+                debug_assert!(false, "a stencil's hole without a value: {:?}", h.sym);
+                return None;
+            };
+            let x = x.checked_add(h.addend)?;
             if let Kind::Abs64 = h.kind {
                 buf[place..place + 8].copy_from_slice(&x.to_le_bytes());
                 continue;
@@ -561,6 +584,10 @@ pub fn assemble(pieces: &[Piece], tail: usize, enter: bool) -> Option<Machine> {
         Sym::LiLen => Some(tags.items.len as i64),
         Sym::LiCap => Some(tags.items.cap as i64),
         Sym::TStr => Some(i64::from(tags.str)),
+        Sym::GrPtr => Some(tags.grown.ptr as i64),
+        Sym::GrLen => Some(tags.grown.len as i64),
+        Sym::GrCap => Some(tags.grown.cap as i64),
+        Sym::GrChars => Some(tags.grown.chars as i64),
         Sym::RcTags => Some(tags.rc as i64),
         Sym::FrParent => Some(fr.parent as i64),
         Sym::FrKept => Some(fr.remembered as i64),

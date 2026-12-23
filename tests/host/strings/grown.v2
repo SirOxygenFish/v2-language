@@ -1,0 +1,125 @@
+// DOCS 3: a str never changes; `s += piece` makes `s` another. INTERNALS 5.3: it grows where it is when nothing else holds
+// it, in machine code for short ASCII pieces (5.13), and nobody can tell.
+let pieces = ["", "a", "bc", "def", "1234567", "12345678", "123456789", "0123456789abcdef", "x" * 63, "y" * 64, "z" * 65, "é", "aé", "1234567é", "12345678é", "日本"]
+func pair(p, q) {
+    let out = ""
+    let parts = []
+    let chars = 0
+    for i in 0..30 {
+        out += p
+        out += q
+        parts.push(p)
+        parts.push(q)
+        chars += len(p) + len(q)
+        if len(out) != chars { return "len ${len(out)}, not ${chars}" }
+    }
+    return out == parts.join("")
+}
+for p in pieces {
+    for q in pieces {
+        let r = pair(p, q)
+        if r != true { print("differs:", p, q, r) }
+    }
+}
+
+// Held elsewhere too: by a list, another name, a caller, a dict.
+func shared() {
+    let out = "s"
+    let kept = []
+    let last = ""
+    let by = {}
+    for i in 0..12 {
+        out += "ab"
+        kept.push(out)
+        out += "c"
+        last = out
+        out += "d"
+        by.now = out
+        out += "e"
+    }
+    return [out, last, by.now, kept[0], kept[1], kept[11], len(kept[7])]
+}
+print(shared())
+func longer(s) {
+    s += "x"
+    s += "y"
+    return s
+}
+func callers() {
+    let s = "ab"
+    for i in 0..5 { s += "c" }
+    let got = []
+    for i in 0..4 {
+        got.push(longer(s))
+        s += "-"
+    }
+    return [s, got]
+}
+print(callers())
+
+// Characters read between: long texts are remembered as ASCII or not, and what is remembered follows the text.
+func reading(piece, at) {
+    let s = "0123456789" * 8
+    let seen = ""
+    for i in 0..40 {
+        s += piece
+        seen += s[len(s) - 1]
+        s += "k"
+        seen += s[at + i]
+        seen += s[-2]
+        seen += s[-1]
+        seen += s[-3:]
+    }
+    return [seen, len(s)]
+}
+print(reading("a", 60))
+print(reading("é", 78))
+print(reading("bcdefgh", 85))
+// With room to spare when it is read.
+func read_with_room(start) {
+    let s = start * 40
+    let seen = ""
+    for i in 0..200 {
+        s += "k"
+        if i % 23 == 22 {
+            seen += s[-1]
+            s += "z"
+            seen += s[-1] + s[-2] + s[len(s) - 1]
+            s += "yx"
+            seen += s[-3:]
+        }
+    }
+    return [seen, len(s)]
+}
+print(read_with_room("é"), read_with_room("e"))
+
+// Itself, a piece that grew too, texts made for it, and what isn't a text.
+func others() {
+    let s = "ab"
+    s += "c"
+    for i in 0..5 { s += s }
+    let t = "t"
+    for i in 0..20 {
+        t += str(i)
+        t += "${i}."
+        s += t
+    }
+    return [len(s), len(t), t, s[-30:]]
+}
+print(others())
+func wrong(piece) {
+    let s = "a"
+    s += "b"
+    for i in 0..3 {
+        try { s += piece } catch e { print(e.type, s) }
+    }
+}
+wrong(1)
+wrong(null)
+wrong(1.5)
+func numbers(a, b) {
+    let s = a
+    for i in 0..3 { s += b }
+    return s
+}
+print(numbers(1, 2), numbers(1, 0.5), numbers(0.5, 1), numbers("a", "b"), numbers([1], [2]))

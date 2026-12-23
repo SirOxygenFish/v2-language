@@ -1,0 +1,21 @@
+// INTERNALS 5.13: a text made only to be put after another goes when it has been. Kept, these would come to 150 MB.
+func peak() {
+    for line in read_file("/proc/self/status").split("\n") {
+        if line.starts_with("VmHWM") { return int(line.split(":")[1].trim().split(" ")[0]) }
+    }
+    return null
+}
+func grows(rounds) {
+    let n = 0
+    for i in 0..rounds {
+        let s = "a"
+        s += "b"
+        for j in 0..100 { s += str(j) + " and a text long enough to be seen when it stays" }
+        n += len(s)
+    }
+    return n
+}
+grows(100)
+let before = peak()
+print(grows(20000))
+print(peak() - before < 20000)

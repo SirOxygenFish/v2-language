@@ -125,8 +125,9 @@ HOLE_DECL _JIT_FR_PARENT[], _JIT_FR_KEPT[], _JIT_FR_FLAG[], _JIT_FR_PTR[], _JIT_
 // size, its tag where a register's is.
 HOLE_DECL _JIT_T_LIST[], _JIT_LI_FLAG[], _JIT_LI_PTR[], _JIT_LI_LEN[], _JIT_LI_CAP[];
 // A string's: its payload an `Rc`'s pointer and the text's length in bytes; or 0 and the pointer of
-// one that `+=` grew, which is left to Rust.
-HOLE_DECL _JIT_T_STR[];
+// one that `+=` grew, where its text's pointer, length and capacity and its count of chars are
+// (`GrownLayout`).
+HOLE_DECL _JIT_T_STR[], _JIT_GR_PTR[], _JIT_GR_LEN[], _JIT_GR_CAP[], _JIT_GR_CHARS[];
 // A dict's, the same way, and its entries (`DictLayout`): their size, and in one its key's `Rc`'s
 // pointer and its value, a register's size (a removed entry's has no value's tag).
 HOLE_DECL _JIT_T_DICT[], _JIT_DI_FLAG[], _JIT_DI_PTR[], _JIT_DI_LEN[], _JIT_DI_SIZE[], _JIT_DI_KEY[], _JIT_DI_VALUE[];
@@ -310,6 +311,39 @@ static inline int texts(Reg *a, Reg *b, int64_t *order) {
 #define FJUMP(x) do { if (x) NEXT; JUMP; } while (0)
 #define FARITH(name, OP) FLOATS(name##_rr, FRR, 0, 0, FD, FPUT(p OP q)) FLOATS(name##_ri, FRI, 0, 0, FD, FPUT(p OP q))
 FARITH(op_fadd, +)
+// The string `y` put after `x`'s text, where it is (5.3; `Str::append`): `x` grew before and has room, nothing
+// else holds it, not even the char cache (a weak count of its own), and `y` is short and ASCII. By whole
+// words: `y`'s allocation is, and what is past `x`'s length is no one's.
+static inline int append(Reg *x, const Reg *y) {
+    if (!IS(x, _JIT_T_STR) || x->w[1] || !IS(y, _JIT_T_STR) || !y->w[1]) return 0;
+    uint64_t *g = (uint64_t *)x->w[2], *len = (uint64_t *)((char *)g + HOLE(_JIT_GR_LEN)), n = y->w[2];
+    if (g[0] != 1 || g[1] != 1 || n > 64 || *len + ((n + 7) & ~7ull) > *(uint64_t *)((char *)g + HOLE(_JIT_GR_CAP))) return 0;
+    char *to = *(char **)((char *)g + HOLE(_JIT_GR_PTR)) + *len;
+    const uint64_t *from = (const uint64_t *)(y->w[1] + RC_VALUE);
+    for (uint64_t i = 0; i < n; i += 8) {
+        uint64_t w = from[i / 8];
+        if (n - i < 8) w &= ~0ull >> (64 - 8 * (n - i));
+        if (w & 0x8080808080808080) return 0;
+        __builtin_memcpy(to + i, &w, 8);
+    }
+    *len += n;
+    *(uint64_t *)((char *)g + HOLE(_JIT_GR_CHARS)) += n;
+    return 1;
+}
+// The slow path of `x += y`: numbers, a float among them, or strings. (`y` freed by Rust: a panic there is seen
+// by the op's helper.)
+#define APPEND                                                                         \
+    if (append(REG(_JIT_A), REG(_JIT_B))) {                                            \
+        Reg *y = REG(_JIT_B);                                                          \
+        if (!(U(_JIT_N) & 2)) NEXT;                                                    \
+        if (*(int64_t *)y->w[1] > 1) {                                                 \
+            *(int64_t *)y->w[1] -= 1;                                                  \
+            EMPTY(y);                                                                  \
+            NEXT;                                                                      \
+        }                                                                              \
+        if (st->empty(st, U(_JIT_B) / sizeof(Reg), 1)) NEXT;                           \
+    }
+FLOATS_OR(op_append, FRR, 0, 0, FD, FPUT(p + q), APPEND)
 FARITH(op_fsub, -)
 FARITH(op_fmul, *)
 FLOATS(op_fdiv_rr, FRR, 0, 1, FD && q != 0, FPUT(p / q))
@@ -827,7 +861,7 @@ PN int64_t op_enter(Reg *r, St *st) {
 
 // `Leave`: the scope's registers (`_JIT_A` is its first, `_JIT_N` how many) left as a frame is
 // (`env::leave_registers`): a tick, then, unless the collector has work, its registers emptied in
-// order; one that needs a drop and the rest go to Rust, as does all of it when it has.
+// order; from one that is freed with it on they go to Rust, as does all of it when it has.
 PN int64_t op_leave(Reg *r, St *st) {
     uint64_t first = (uint64_t)HOLE(_JIT_A), n = (uint64_t)HOLE(_JIT_N);
     if (*st->made >= *st->gc_at) {
@@ -839,9 +873,12 @@ PN int64_t op_leave(Reg *r, St *st) {
     Reg *p = r + first;
     for (uint64_t i = 0; i < n; i++) {
         if (!PLAIN(p + i)) {
-            if (!st->empty(st, first + i, n - i)) SLOW;
-            r = st->r;
-            NEXT;
+            if (!COUNTS(p + i)) {
+                if (!st->empty(st, first + i, n - i)) SLOW;
+                r = st->r;
+                NEXT;
+            }
+            *count(p + i) -= 1;
         }
         EMPTY(p + i);
     }
@@ -964,53 +1001,61 @@ static inline int told(St *st) {
 
 // `Ret` and `RetNull` (`_JIT_A` the register, 0xffff for null; `_JIT_B` 1 when it is a
 // temporary; `_JIT_N` the function scope's registers). Above the run's floor, when the
-// collector has no work, a plain result over a plain one or the callee's register, the function
-// scope's registers all plain, a callee held elsewhere too: the activation ends as the VM's `Ret`
-// ends it, and the caller's machine code goes on (7.3). Anything else is Rust's: at the floor the
-// result goes to Rust and machine code returns.
+// collector has no work, the activation ends as the VM's `Ret` ends it (`machine_return`: the scope's
+// registers let go of in order, then the callee, then what the result goes over; Rust frees what
+// goes with one), and the caller's machine code goes on (7.3). A result that is neither plain nor
+// copied by its count is Rust's, and a local function, whose copy going the collector may be told of; so
+// is a return at the floor, where the result goes to Rust and machine code returns.
 PN int64_t op_ret(Reg *r, St *st) {
     uint64_t len = *st->frames_len, src = U(_JIT_A), n = U(_JIT_N);
-    if (len != st->floor && *st->made < *st->gc_at) {
-        Reg *v = r + src;
-        int null = src == 0xffff;
-        Act *a = *st->frames + (len - 1);
-        Reg *cr = *st->regs + a->base;
-        Reg *cf = cr + a->f, *cd = cr + a->dst;
-        uint64_t *strong = (uint64_t *)cf->w[1];
-        int ok = (null || (PLAIN(v) && !IS(v, _JIT_T_NONE))) && (*strong > 2 || (*strong == 2 && !told(st))) && (a->f == a->dst || PLAIN(cd) || COUNTS(cd));
+    Reg *v = r + src;
+    int null = src == 0xffff;
+    if (len != st->floor && *st->made < *st->gc_at && (null || (PLAIN(v) ? !IS(v, _JIT_T_NONE) : rc_kind(v) && (U(_JIT_B) || !IS(v, _JIT_T_FUNC))))) {
+        uint64_t w0 = (uint8_t)HOLE(_JIT_T_PLO), w1 = 0, w2 = 0;
+        if (!null) {
+            // A local's too: its copy and its register's end are one move.
+            w0 = v->w[0], w1 = v->w[1], w2 = v->w[2];
+            EMPTY(v);
+        }
+        *st->ticks += 1;
         // (Loops over a hole's count aren't unrolled: the remainder's test would take the hole's
         // value as an address, relative to the code.)
 #pragma clang loop unroll(disable)
-        for (uint64_t i = 0; ok && i < n; i++) ok = PLAIN(r + i);
-        if (ok) {
-            uint64_t w0 = (uint8_t)HOLE(_JIT_T_PLO), w1 = 0, w2 = 0;
-            if (!null) {
-                w0 = v->w[0], w1 = v->w[1], w2 = v->w[2];
-                if (U(_JIT_B)) EMPTY(v);
+        for (uint64_t i = 0; i < n; i++) {
+            if (!PLAIN(r + i)) {
+                if (!COUNTS(r + i)) {
+                    if (!st->empty(st, i, n - i)) SLOW;
+                    break;
+                }
+                *count(r + i) -= 1;
             }
-            // `end_activation`: a tick and the scope's registers emptied (`leave_registers`).
-            *st->ticks += 1;
-#pragma clang loop unroll(disable)
-            for (uint64_t i = 0; i < n; i++) EMPTY(r + i);
-            *st->frames_len = len - 1;
-            *st->depth -= 1;
-            *st->top = st->base;
-            // The callee let go of (held elsewhere, and the collector not told: `Func`'s drop
-            // does nothing else), the result in its place.
-            *strong -= 1;
-            if (a->f != a->dst) {
-                EMPTY(cf);
-                if (!PLAIN(cd)) *count(cd) -= 1;
-            }
-            cd->w[0] = w0;
-            cd->w[1] = w1;
-            cd->w[2] = w2;
-            st->code = a->code;
-            st->base = a->base;
-            st->captured = a->captured;
-            st->r = cr;
-            [[clang::musttail]] return ((Fn *)st->rets[len - 1])(cr, st);
+            EMPTY(r + i);
         }
+        Act *a = *st->frames + (len - 1);
+        Reg *cr = *st->regs + a->base;
+        Reg *cf = cr + a->f, *cd = cr + a->dst;
+        int64_t *strong = (int64_t *)cf->w[1];
+        int held = *strong > 2 || (*strong == 2 && !told(st));
+        *st->frames_len = len - 1;
+        *st->depth -= 1;
+        *st->top = st->base;
+        st->code = a->code;
+        st->base = a->base;
+        st->captured = a->captured;
+        st->r = cr;
+        if (held) *strong -= 1;
+        else if (!st->empty(st, a->f, 1)) SLOW;
+        if (cf != cd) {
+            EMPTY(cf);
+            if (!PLAIN(cd)) {
+                if (COUNTS(cd)) *count(cd) -= 1;
+                else if (!st->empty(st, a->dst, 1)) SLOW;
+            }
+        }
+        cd->w[0] = w0;
+        cd->w[1] = w1;
+        cd->w[2] = w2;
+        [[clang::musttail]] return ((Fn *)st->rets[len - 1])(cr, st);
     }
     Fn *next = (Fn *)st->ret(st, src);
     if (!next) SLOW;

@@ -380,7 +380,7 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
                 BinOp::Div => return sure(&OP_FDIV_RR, v),
                 _ => return step,
             };
-            numeric(pick2(s, rhs), float(op)[0], v)
+            numeric(pick2(s, rhs), if op == BinOp::Add { &OP_APPEND } else { float(op)[0] }, v)
         }
         Op::Clear { r } => {
             v.a = reg(r);

@@ -1,0 +1,105 @@
+// requires: py
+// built: lets go of values in another order and collects cycles at other times (DOCS 15.1)
+// INTERNALS 5.3, 5.8: when a call returns, its variables go in order, then the function called, then the object it
+// was called on; what it returns stays. Each is said by the Python object it held.
+@py {
+    class Watch:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            print("freed", self.name)
+    def say(text):
+        print(text)
+    @export { Watch, say }
+}
+import { Watch, say } from @py
+func nothing() { return null }
+
+func plain(n) {
+    let a = Watch("a")
+    let m = n + 1
+    let b = Watch("b")
+    let c = [Watch("in c")]
+    return m
+}
+func gives(n) {
+    let a = Watch("a")
+    let b = Watch("b")
+    let c = Watch("c")
+    return b
+}
+func gives_list(xs) {
+    let a = xs
+    let b = [Watch("first")]
+    let c = b
+    b.push(Watch("second"))
+    return b
+}
+func same(x) { return x }
+func no_result(xs, w) { let z = [w, xs] }
+
+func calls(i) {
+    say("1")
+    plain(i)
+    say("2")
+    let got = gives(i)
+    say("3")
+    got = null
+    say("4")
+    let xs = gives_list([Watch("given")])
+    say("5: ${len(xs)}")
+    xs = null
+    say("6")
+    no_result([Watch("one")], Watch("two"))
+    say("7")
+    let kept = Watch("kept")
+    same(kept)
+    let again = same(same(kept))
+    kept = null
+    say("8")
+    again = null
+    say("9")
+}
+
+// The function called goes too, with what it was made over; so does the object it was called on. (What an object
+// holds goes last to first.)
+func maker(name) {
+    let w = Watch(name)
+    return () => {
+        let mine = Watch("${name}'s call")
+        return len([w])
+    }
+}
+func object(name) {
+    let f = maker("${name}'s function")
+    return {w: Watch(name), run: f, id: x => x}
+}
+func last(i) {
+    say(maker("made")() + i)
+    say(object("object").run() + i)
+    let o = object("back").id([Watch("argument")])
+    say("got ${len(o)}")
+    o = null
+    say("10")
+}
+
+// A function passed through a call and held by nothing but its own object after that: found at the next scope exit.
+func knot() {
+    let o = {held: Watch("knot"), f: null, me: null}
+    o.me = () => o
+    return [o, () => o]
+}
+func tied() {
+    let p = knot()
+    let o = p[0]
+    o.f = same(p.pop())
+    p = null
+    o = null
+    nothing()
+    say("11")
+}
+for i in 0..2 {
+    calls(i)
+    last(i)
+    tied()
+}

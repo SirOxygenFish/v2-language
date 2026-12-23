@@ -112,6 +112,23 @@ pub struct Grown {
     chars: usize,
 }
 
+/// Where machine code finds a grown string's text and count of chars (jit/mod.rs `GrownLayout`): a
+/// `String` is laid out as a `Vec` is (`vec`), which is checked.
+pub fn grown_layout(vec: crate::runtime::jit::VecWords) -> Option<crate::runtime::jit::GrownLayout> {
+    let mut text = String::with_capacity(100);
+    text.push_str("ab");
+    if std::mem::size_of::<String>() != 24 {
+        return None;
+    }
+    // SAFETY: a `String` is three words (checked); they are read, not interpreted.
+    let w: [usize; 3] = unsafe { std::mem::transmute_copy(&text) };
+    if w[vec.ptr / 8] != text.as_ptr() as usize || w[vec.len / 8] != 2 || w[vec.cap / 8] != text.capacity() {
+        return None;
+    }
+    let at = 16 + std::mem::offset_of!(Grown, text);
+    Some(crate::runtime::jit::GrownLayout { ptr: at + vec.ptr, len: at + vec.len, cap: at + vec.cap, chars: 16 + std::mem::offset_of!(Grown, chars) })
+}
+
 /// What the char cache (5.4) holds of a string: it keeps the allocation, so the address can't be
 /// reused while the entry lives, and it stops `append` from changing the text under the entry.
 pub enum WeakStr {
