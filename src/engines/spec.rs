@@ -691,7 +691,7 @@ pub fn start_args(id: &str) -> &'static [&'static str] {
     }
 }
 
-const PY_START_CHECK: &str = "import sys; sys.path[:1] = [p for p in sys.path[:1] if p]; import os, io, json, ast, types, builtins, inspect, importlib, keyword, traceback, linecache, weakref, threading, signal, base64, codecs, collections, collections.abc, numbers, atexit, errno, warnings";
+const PY_START_CHECK: &str = "import sys; sys.path[:1] = [p for p in sys.path[:1] if p]; import os, io, json, ast, types, builtins, importlib, keyword, itertools, weakref, threading, signal, base64, codecs, collections, collections.abc, numbers, atexit, errno, warnings";
 
 /// How doctor names that check in its note (19.2): `-e 0 failed`, or for Python, whose check is
 /// long, what it does.
@@ -827,7 +827,7 @@ mod tests {
         for line in step1.lines().map(str::trim).filter(|l| l.starts_with("import ")) {
             modules.extend(line["import ".len()..].split(", ").filter(|m| *m != "sys"));
         }
-        assert!(modules.len() > 20, "{modules:?}");
+        assert!(modules.len() >= 20, "{modules:?}");
         imported.sort_unstable();
         modules.sort_unstable();
         assert_eq!(imported, modules, "the worker's first imports and doctor's check");

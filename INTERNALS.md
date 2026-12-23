@@ -641,7 +641,7 @@ Embedded (`include_str!`, `src/adapters/mod.rs`), written create-new, 0600, to `
 
 ### 14.3 py.py
 
-Under `if __name__ == "__main__":`. Imports its stdlib before project folders join `sys.path`; protocol on `os.dup` copies of fds 0/1, `os.dup2(2, 1)`, SIGINT ignored. Floor: Python 3.10.
+Under `if __name__ == "__main__":`. Imports its stdlib before project folders join `sys.path`, without `inspect` and `traceback` (8 ms; the second only to print an exception no V2 call can get, in Python's words, or shorter where the project's own `traceback.py` is in its place); then `gc.freeze()`, so no collection goes over what start-up loaded, the ones at Python's end included; protocol on `os.dup` copies of fds 0/1, `os.dup2(2, 1)`, SIGINT ignored. Floor: Python 3.10.
 
 ### 14.4 js.js
 

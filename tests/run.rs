@@ -5354,6 +5354,21 @@ fn exit_inside_a_call_from_python_writes_its_open_files() {
 }
 
 #[test]
+fn exit_inside_a_call_from_python_writes_a_file_open_before_the_worker() {
+    // 9.10: a file that sitecustomize opened too, though what is there when the worker is ready is
+    // out of the collector's sight from then on (14.3).
+    let site = "import sys\nif \"-c\" not in sys.argv[:1]:\n    LOG = open(\"site.txt\", \"w\")\n    LOG.write(\"from the start\")\n";
+    let src = "func bye() {\n    exit(3)\n}\n@py keeper {\n    @import { bye } from v2\n    def deep():\n        bye()\n    @export { deep }\n}\nimport { deep } from keeper\ndeep()\n";
+    let (code, _, stderr, home) = run_with_files_env(&[("flush.v2", src), ("site/sitecustomize.py", site)], &["flush.v2"], &[("PYTHONPATH", "site")]);
+    let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default().split([',', ' ']).any(|t| t == "py");
+    if stderr.contains("LangNotFoundError") && !required {
+        return;
+    }
+    assert_eq!((code, stderr.as_str()), (Some(3), ""));
+    assert_eq!(std::fs::read_to_string(home.0.join("site.txt")).unwrap_or_default(), "from the start");
+}
+
+#[test]
 fn pythoninspect_doesnt_hold_the_python_worker() {
     // INTERNALS 14.3: PYTHONINSPECT (python -i) would print the worker's SystemExit at the end and
     // wait for input; atexit still runs.

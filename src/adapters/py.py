@@ -7,8 +7,10 @@
 
 if __name__ == "__main__":
     # 1. Every stdlib module the adapter uses, before any project folder is on sys.path (14.3).
-    import sys, os, io, json, ast, types, builtins, inspect, importlib, keyword, traceback
-    import linecache, weakref, threading, signal, base64, codecs, collections, collections.abc, numbers, atexit
+    # Not inspect and traceback: 8 of the 16 ms these took, for what `is_awaitable`, `defined_here` and
+    # `positions` do in a few lines.
+    import sys, os, io, json, ast, types, builtins, importlib, keyword, itertools
+    import weakref, threading, signal, base64, codecs, collections, collections.abc, numbers, atexit
     import errno
 
     VEP = 1
@@ -937,39 +939,60 @@ if __name__ == "__main__":
         for i, text in enumerate(source.split("\n")):
             lines[first + i] = text
 
+    def positions(tb):
+        """(file, line, name, column in bytes or None) of each frame, outermost first, as
+        traceback.extract_tb gives them."""
+        out = []
+        limit = getattr(sys, "tracebacklimit", None)
+        while tb is not None and (limit is None or len(out) < limit):
+            code, line, col = tb.tb_frame.f_code, None, None
+            if hasattr(code, "co_positions") and tb.tb_lasti >= 0:  # Python 3.11+
+                line, _, col, _ = next(itertools.islice(code.co_positions(), tb.tb_lasti // 2, None))
+            out.append((code.co_filename or "", tb.tb_lineno if line is None else line, code.co_name, col))
+            tb = tb.tb_next
+        return out
+
     def frames(tb):
         """Innermost first; adapter frames and engine internals (the import machinery) left out
         (12.6)."""
         out = []
-        for fs in reversed(traceback.extract_tb(tb)):
-            name = fs.filename or ""
+        for name, line, where, colno in reversed(positions(tb)):
             if name.startswith(FROZEN) or os.path.normcase(os.path.abspath(name)) in OWN:
                 continue
             if os.path.normcase(os.path.dirname(os.path.abspath(name))) == IMPORTLIB:
                 continue
             col = None
-            text = _lines.get(name, {}).get(fs.lineno)
-            colno = getattr(fs, "colno", None)  # Python 3.11+
+            text = _lines.get(name, {}).get(line)
             if text is not None and colno is not None:
                 col = len(text.encode("utf-8")[:colno].decode("utf-8", "ignore")) + 1
             # A block's top level has no name; a module's keeps Python's `<module>` (2.5, 9.6).
-            func = None if fs.name == "<module>" and name in _lines else well_formed(fs.name)
-            out.append({"file": well_formed(name), "line": fs.lineno, "col": col, "func": func})
+            func = None if where == "<module>" and name in _lines else well_formed(where)
+            out.append({"file": well_formed(name), "line": line, "col": col, "func": func})
         return out
 
     def internal(fs):
         return fs.filename.startswith(FROZEN) or os.path.normcase(os.path.abspath(fs.filename)) in OWN
 
-    def by_line(fs):
-        # A block's frame loses its column: Python would put the caret under the dedented text.
-        if fs.filename in _lines:
-            return traceback.FrameSummary(fs.filename, fs.lineno, fs.name, line=fs.line)
-        return fs
-
     def print_unattached(header, e):
         """An exception with no V2 call to attach to (1.1), as Python prints it, with the frames
         12.6 keeps."""
-        te = traceback.TracebackException.from_exception(e)
+        try:
+            import traceback  # only now, so startup stays lean
+
+            te = traceback.TracebackException.from_exception(e)
+        except Exception:
+            # The project's own traceback.py, or Python is ending.
+            said = serialize(e)
+            at = "".join('  File "%s", line %s, in %s\n' % (f["file"], f["line"], f["func"] or "<module>") for f in reversed(said["trace"]))
+            report("%sTraceback (most recent call last):\n%s%s: %s\n" % (header, at, type(e).__name__, said["message"]))
+            return
+
+        def by_line(fs):
+            # A block's frame loses its column: Python would put the caret under the dedented text.
+            if fs.filename in _lines:
+                return traceback.FrameSummary(fs.filename, fs.lineno, fs.name, line=fs.line)
+            return fs
+
         todo, seen = [(te, e)], set()
         while todo:
             t, x = todo.pop()
@@ -1191,8 +1214,11 @@ if __name__ == "__main__":
     PLAIN_TYPES = (type(None), bool, int, float, str, bytes, list, tuple, dict)
 
     def is_awaitable(x):
+        """As inspect.isawaitable."""
         try:
-            return inspect.isawaitable(x)
+            if isinstance(x, types.GeneratorType):  # @types.coroutine's (CO_ITERABLE_COROUTINE)
+                return bool(x.gi_code.co_flags & 0x100)
+            return isinstance(x, (types.CoroutineType, collections.abc.Awaitable))
         except TypeError:  # is_a's
             return hasattr(type(x), "__await__")
 
@@ -1209,7 +1235,7 @@ if __name__ == "__main__":
         except RuntimeError:
             running = False
         if running:
-            if inspect.iscoroutine(x):
+            if isinstance(x, types.CoroutineType):
                 x.close()
             raise Fail("Error", refusal)
         if _loop[0] is None:
@@ -1606,10 +1632,13 @@ if __name__ == "__main__":
     def defined_here(v, modname):
         """Whether `@export { * }` takes v: a class or a function the block defined (12.3)."""
         try:
-            if inspect.isclass(v):
+            if isinstance(v, type):
                 return v.__module__ == modname
-            f = inspect.unwrap(v) if callable(v) else None
-            return inspect.isfunction(f) and f.__module__ == modname
+            # As inspect.unwrap, which gives up on one that wraps itself.
+            left = sys.getrecursionlimit()
+            while left and not isinstance(v, type) and hasattr(v, "__wrapped__"):
+                v, left = v.__wrapped__, left - 1
+            return isinstance(v, types.FunctionType) and v.__module__ == modname
         except Exception:
             return False
 
@@ -2190,6 +2219,8 @@ if __name__ == "__main__":
         try:
             own = set(map(id, _streams + tuple(_byte_streams) + (_no_input,)))
             text, rest = [], []
+            if hasattr(gc, "unfreeze"):  # a file that sitecustomize opened
+                gc.unfreeze()
             for o in gc.get_objects():
                 # By its type: isinstance would read __class__, which runs a lazy object's setup.
                 t = type(o)
@@ -2236,6 +2267,9 @@ if __name__ == "__main__":
             else:
                 fatal("an unknown frame type '%s' from V2" % t)
 
+    # What is there by now stays to the end: the collector needn't go over it again, which at Python's end takes 2 ms.
+    if hasattr(gc, "freeze"):  # not PyPy's
+        gc.freeze()
     send({"t": "hello", "vep": VEP, "version": "%d.%d.%d" % sys.version_info[:3], "pid": os.getpid(),
           "caps": ["modules", "handles", "kwargs", "reverse"]})
     serve(None)

@@ -1,0 +1,97 @@
+// requires: py
+// INTERNALS 14.3: the worker starts without inspect and traceback, half of what its imports took, and does what it used
+// them for as they do.
+@py {
+    import sys, subprocess, types, collections.abc
+    EXTRA = [m for m in ("inspect", "traceback") if m in sys.modules]
+
+    def extra():
+        # What this Python loads by itself, as with a site package's .pth, is not V2's.
+        own = subprocess.run([sys.executable, "-c", "import sys; print(*sys.modules)"], capture_output=True, text=True).stdout.split()
+        return [m for m in EXTRA if m not in own]
+
+    @types.coroutine
+    def old_style():
+        yield from ()
+        return "old style"
+
+    async def new_style():
+        return "new style"
+
+    class Later:
+        def __await__(self):
+            yield from ()
+            return "later"
+
+    def plain():
+        yield 1
+        yield 2
+
+    class Odd:
+        def __getattr__(self, name):
+            raise TypeError(name)
+
+    def odd():
+        return type(Odd()).__name__
+    @export { extra, old_style, new_style, Later, plain, odd }
+}
+import { extra, old_style, new_style, Later, plain, odd } from @py
+print(extra(), old_style(), new_style(), Later(), odd())
+for x in plain() { print(x) }
+
+// What `@export { * }` takes: functions behind wrappers, not one that wraps itself or an imported one.
+@py stars {
+    import functools
+    def plain(x):
+        return x
+    @functools.wraps(plain)
+    def wrapped(x):
+        return x + 1
+    @functools.lru_cache(maxsize=None)
+    @functools.wraps(plain)
+    def twice(x):
+        return x + 2
+    class Ring:
+        def __init__(self):
+            self.__wrapped__ = self
+        def __call__(self):
+            return 0
+    ring = Ring()
+    foreign = functools.lru_cache(maxsize=None)(functools.reduce)
+    @export { * }
+}
+import { plain as p, wrapped, twice, Ring } from stars
+print(p(1), wrapped(1), twice(1), type(Ring()))
+for name in ["ring", "foreign"] {
+    try {
+        if name == "ring" { import { ring } from stars } else { import { foreign } from stars }
+        print("exported", name)
+    } catch e { print("no", name) }
+}
+
+// Where an error was: lines, columns and names, and Python's own limit on them.
+@py {
+    import sys
+    def inner(x):
+        return 1 / x
+    def outer(x):
+        return (x,
+                inner(x))
+    def limit(n):
+        if n is None:
+            del sys.tracebacklimit
+        else:
+            sys.tracebacklimit = n
+    @export { outer, limit }
+}
+import { outer, limit } from @py
+func trace() {
+    try { outer(0) } catch e { return e.trace.map(t => t.split(" (")[0].split("/")[-1] + " " + t.split("lean_start.v2:")[1].split(",")[0]) }
+}
+print(trace())
+limit(1)
+print(len(trace()))
+limit(0)
+print(trace())
+limit(null)
+print(len(trace()))

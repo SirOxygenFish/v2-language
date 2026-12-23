@@ -1,0 +1,22 @@
+// requires: py
+// exit: 1
+// stderr: Exception in thread worker:
+// stderr: Traceback (most recent call last):
+// stderr: mine.v2", line 16, in boom
+// stderr: ValueError: in a thread
+// A project's own traceback.py and inspect.py are what it imports, as V2's worker holds neither (INTERNALS 14.3). It prints an
+// exception that has no V2 call to go to with Python's traceback, or without it where the project's is in its place.
+import { last } from py.traceback
+import { last as also } from py.inspect
+print(last([1, 2]), also([3, 4]))
+@py {
+    import threading
+
+    def boom():
+        raise ValueError("in a thread")
+
+    t = threading.Thread(target=boom, name="worker")
+    t.start()
+    t.join()
+}
+print("after")
