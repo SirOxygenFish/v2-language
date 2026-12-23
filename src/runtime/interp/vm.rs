@@ -699,9 +699,13 @@ macro_rules! op_arms {
                     }
                 };
                 let target = $s.method_target_step(&ov, obj, name);
+                // What it stands for may be a value whose method `CallMethod` looks for itself.
+                let known = methods::no_target(&ov, plain);
                 $s.put($base + o as usize, ov);
                 let target = check!(site, target);
-                $s.vm.methods.push(target);
+                if !known {
+                    $s.vm.methods.push(target);
+                }
             }
             Op::CallField { o, argc, to, site } => {
                 let f = $base + o as usize + 1;

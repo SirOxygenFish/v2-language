@@ -1,0 +1,32 @@
+// requires: py
+// DOCS "Imports": an export that is a value of a type V2 has (a callable `str` subclass here) has that type's methods. One called
+// inside another call's arguments leaves that call its own method.
+@py {
+    class Word(str):
+        def __call__(self):
+            return "called " + self
+    word = Word("abc")
+    class Items(list):
+        def __call__(self):
+            return "called"
+    items = Items([3, 1, 2])
+    class Box:
+        def __init__(self):
+            self.n = 0
+        def put(self, text, n):
+            self.n += n
+            return f"put {text}"
+    @export { word, items, Box }
+}
+import { word, items, Box } from @py
+func shout(box, own) {
+    let out = [box.put(word.upper(), len(word.lower()))]
+    out.push(own.get(word.upper()))
+    out.push(own.get(word.replace("a", word.upper())))
+    for i in 0..3 { out.push(box.put(word.lower() + str(i), i)) }
+    try { box.put(word.upper(1), 2) } catch e { out.push(e.type) }
+    out.push(box.n)
+    return out
+}
+print(shout(Box(), {get: x => "own get ${x}"}))
+print(word(), type(word), type(items))

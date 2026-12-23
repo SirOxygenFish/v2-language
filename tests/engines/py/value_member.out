@@ -1,0 +1,2 @@
+["put ABC", "own get ABC", "own get ABCbc", "put abc0", "put abc1", "put abc2", "ArityError", 6]
+called abc func func
