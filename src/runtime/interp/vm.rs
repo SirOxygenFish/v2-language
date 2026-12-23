@@ -9,7 +9,7 @@ use super::{int_op, Interp};
 use crate::runtime::builtins::BUILTINS;
 use crate::runtime::env::{self, declare_at, lookup, new_frame, AssignError, Env, Slot};
 use crate::runtime::error::{Exec, Flow};
-use crate::runtime::methods::{self, DICT_METHODS, LIST_METHODS};
+use crate::runtime::methods::{self, DICT_METHODS, LIST_METHODS, STR_METHODS};
 use crate::runtime::ops;
 use crate::runtime::value::{Callable, Value};
 use crate::syntax::ast::{Arg, BinOp, Expr, ExprKind, ForIter, FuncDecl, Layout, Name, Stmt, StmtKind};
@@ -169,6 +169,8 @@ pub(super) enum Op {
     JumpIfNotNull { c: u16, to: u32 },
     /// A `?.` that met null: jump, the null kept as the chain's value (5.5).
     JumpIfNull { c: u16, to: u32 },
+    /// `x == null` in a condition: to `to` when `c`'s being null is `when`; a temporary is let go of.
+    JumpNull { c: u16, when: bool, to: u32 },
     /// `dst.name`, the step at `site` (a `Member`): the object in `dst` replaced by the value.
     Member { dst: u16, site: u32 },
     /// `dst[k]` (an `Index` at `site`).
@@ -611,6 +613,15 @@ macro_rules! op_arms {
                     jump!(to);
                 }
             }
+            Op::JumpNull { c, when, to } => {
+                let null = matches!($s.reg($base + c as usize), Some(Value::Null));
+                if c >= $code.nlocals {
+                    drop($s.reg($base + c as usize).take());
+                }
+                if null == when {
+                    jump!(to);
+                }
+            }
             Op::JumpIfNull { c, to } => {
                 if matches!($s.reg($base + c as usize), Some(Value::Null)) {
                     jump!(to);
@@ -683,8 +694,15 @@ macro_rules! op_arms {
                 let ExprKind::Call { callee, args, .. } = &e.kind else { unreachable!("a call's site") };
                 let ExprKind::Member { name, .. } = &callee.kind else { unreachable!("a method call") };
                 let first = $base + o as usize + 1;
-                if argc == npos && $s.call_method_fast(first, npos, name, plain) {
-                    next!();
+                if argc == npos {
+                    if $s.call_method_fast(first, npos, name, plain) {
+                        next!();
+                    }
+                    if let Some(r) = $s.call_table_method(first, npos, name, plain) {
+                        let v = check!(site, r);
+                        $s.put($base + o as usize, v);
+                        next!();
+                    }
                 }
                 let target = $s.take_target($base + o as usize, name, plain);
                 let pos: Vec<Value> = (0..npos as usize).map(|i| $s.take_reg(first + i).expect("an argument")).collect();
@@ -898,6 +916,9 @@ macro_rules! op_arms {
                 check!(site, $s.set_member_step(ov, name, v));
             }
             Op::SetIndex { o, site } => {
+                if $s.set_key_fast($base + o as usize) {
+                    next!();
+                }
                 let StmtKind::Assign { target: crate::syntax::ast::Target::Index(_, _, bracket), .. } = &$code.sites[site as usize].node.stmt().kind else { unreachable!("an assignment's site") };
                 let v = $s.take_reg($base + o as usize + 2).expect("a value");
                 let k = $s.take_reg($base + o as usize + 1).expect("a key");
@@ -1184,6 +1205,9 @@ const fn place(table: &[methods::MethodDef], name: &[u8]) -> usize {
 }
 /// `Name::method` once the name found a list's `push`.
 pub(super) const PUSH_AT: u32 = methods::LIST_KIND << 16 | place(LIST_METHODS, b"push") as u32;
+/// The same for a string's `starts_with` and `ends_with`.
+const STARTS_AT: u32 = methods::STR_KIND << 16 | place(STR_METHODS, b"starts_with") as u32;
+const ENDS_AT: u32 = methods::STR_KIND << 16 | place(STR_METHODS, b"ends_with") as u32;
 const GET: usize = place(DICT_METHODS, b"get");
 /// The same for a dict's `get`.
 pub(super) const GET_AT: u32 = methods::DICT_KIND << 16 | GET as u32;
@@ -1394,6 +1418,33 @@ fn prep(f: &Value, argc: usize) -> Prep {
     Prep { kind: PrepKind::Generic, target: None }
 }
 
+/// The value of a literal.
+fn literal(e: &Expr) -> Option<Value> {
+    Some(match &e.kind {
+        ExprKind::Null => Value::Null,
+        ExprKind::Bool(b) => Value::Bool(*b),
+        ExprKind::Int(n) => Value::Int(*n),
+        ExprKind::Float(x) => Value::Float(*x),
+        ExprKind::Str(s) => Value::Str(s.clone().into()),
+        _ => return None,
+    })
+}
+
+/// A compiled closure called with its first `argc` parameters only, the others defaulting to literals.
+fn left_out(f: &Value, argc: u16) -> Option<(&FuncDecl, &Env, &Rc<str>, &Code)> {
+    let Value::Func(c) = f else { return None };
+    let Callable::Closure { decl, env, name } = &**c else { return None };
+    let n = argc as usize;
+    let fits = decl.rest.is_none() && n < decl.params.len() && literals_for(decl, |i| i < n);
+    Some((decl, env, name, compiled(decl).filter(|_| fits)?))
+}
+
+/// Whether each parameter `given` says isn't has a literal for its default.
+pub(super) fn literals_for(decl: &FuncDecl, given: impl Fn(usize) -> bool) -> bool {
+    let is = |e: &Expr| matches!(e.kind, ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_));
+    decl.params.iter().enumerate().all(|(i, (_, d))| given(i) || d.as_ref().is_some_and(is))
+}
+
 /// The code of a callee that compiled code calls in a window of its own, in the dispatch loop: a
 /// compiled closure given exactly its positional arguments. Such a call prepares nothing beyond
 /// the frame count (`prep`'s `Window` without a target); every other call pushes a `Prep`.
@@ -1477,7 +1528,7 @@ fn closure(f: &Value) -> (&Rc<FuncDecl>, &Env, &Rc<str>) {
 impl Interp {
     /// A register of the current window.
     #[inline(always)]
-    fn reg(&mut self, i: usize) -> &mut Option<Value> {
+    pub(super) fn reg(&mut self, i: usize) -> &mut Option<Value> {
         // SAFETY: every register an op names is below its code's `nregs` (checked when it was
         // built), and a window's registers exist from its start (`window`).
         unsafe { self.vm.regs.get_unchecked_mut(i) }
@@ -1634,7 +1685,7 @@ impl Interp {
 
     /// Room for a window of `n` registers at the top: its start.
     #[inline]
-    fn window(&mut self, n: u16) -> usize {
+    pub(super) fn window(&mut self, n: u16) -> usize {
         let base = self.vm.top;
         let end = base + n as usize;
         if self.vm.regs.len() < end {
@@ -1676,6 +1727,24 @@ impl Interp {
         for (i, v) in pos.into_iter().enumerate() {
             *self.reg(base + i) = Some(v);
         }
+        self.run_entered(code, base, captured)
+    }
+
+    /// `call_compiled_values` with the arguments in place in the window at `base`, and defaults, all
+    /// literals (`literals_for`), for the parameters left out. (A default that is code is evaluated
+    /// in the call's frame, by the walker's path.)
+    pub(super) fn call_filled(&mut self, decl: &FuncDecl, code: &Code, captured: &Env, name: &Rc<str>, base: usize, at: Span) -> Exec<Value> {
+        for ((_, d), v) in decl.params.iter().zip(&mut self.vm.regs[base..]) {
+            if v.is_none() {
+                *v = d.as_ref().and_then(literal);
+            }
+        }
+        if let Err(flow) = self.enter(name, at) {
+            env::empty_registers(&mut self.vm.regs[base..base + code.nregs as usize]);
+            self.vm.top = base;
+            return Err(flow);
+        }
+        env::made(code.fn_scope_len as usize + 1);
         self.run_entered(code, base, captured)
     }
 
@@ -1942,6 +2011,14 @@ impl Interp {
         if let Value::Func(c) = target.unwrap_or(fv) {
             if let Callable::Closure { decl, env: captured, name } = &**c {
                 if let Some(to) = super::named_binding(decl, argc as usize, names) {
+                    let to = &to[..argc as usize];
+                    if let Some(code) = compiled(decl).filter(|_| literals_for(decl, |i| to.contains(&i))) {
+                        let window = self.window(code.nregs);
+                        for (i, &p) in to.iter().enumerate() {
+                            self.vm.regs.swap(first + i, window + p);
+                        }
+                        return self.call_filled(decl, code, captured, name, window, at);
+                    }
                     let mut values: [Option<Value>; super::MAX_DIRECT] = Default::default();
                     for i in 0..argc as usize {
                         values[to[i]] = self.take_reg(first + i);
@@ -1994,6 +2071,13 @@ impl Interp {
                     }
                     Err(flow) => Err(flow),
                 }
+            }
+            PrepKind::Generic if let Some((decl, captured, name, callee_code)) = left_out(prep.target.as_ref().unwrap_or(&fv), argc) => {
+                let window = self.window(callee_code.nregs);
+                for i in 0..argc as usize {
+                    self.vm.regs.swap(first + i, window + i);
+                }
+                self.call_filled(decl, callee_code, captured, name, window, at)
             }
             PrepKind::Generic => {
                 let pos: Vec<Value> = (0..argc as usize).map(|i| self.vm.regs[first + i].take().expect("an argument")).collect();
@@ -2059,6 +2143,13 @@ impl Interp {
         let regs = &self.vm.regs;
         let kept = !matches!(&regs[first - 1], Some(v) if methods::no_target(v, plain));
         match (regs[first - 1].as_ref(), regs.get(first)) {
+            (Some(Value::Str(s)), Some(Some(Value::Str(p)))) if n == 1 && matches!(name.method.get(), STARTS_AT | ENDS_AT) => {
+                let is = if name.method.get() == STARTS_AT { s.starts_with(&**p) } else { s.ends_with(&**p) };
+                drop(self.take_reg(first));
+                drop(self.take_reg(first - 1));
+                self.put(first - 1, Value::Bool(is));
+                true
+            }
             (Some(Value::List(l)), Some(Some(_))) if n == 1 && name.method.get() == PUSH_AT => {
                 let l = l.clone();
                 // The item, and the list the binder would have made of the arguments (5.1).
@@ -2104,6 +2195,53 @@ impl Interp {
             }
             _ => false,
         }
+    }
+
+    /// `d[k] = v` with a str key, the three in registers from `o` on: as `set_index_step`, read where
+    /// they are. False: nothing done.
+    #[inline(always)]
+    fn set_key_fast(&mut self, o: usize) -> bool {
+        let [Some(Value::Dict(d)), Some(Value::Str(k)), v] = &mut self.vm.regs[o..o + 3] else { return false };
+        let Ok(mut map) = d.try_borrow_mut() else { return false };
+        let old = map.set(k, v.take().expect("a value"));
+        drop(map);
+        if old.is_none() {
+            env::made(1);
+        }
+        drop(old);
+        drop(self.take_reg(o + 1));
+        drop(self.take_reg(o));
+        true
+    }
+
+    /// `CallMethod` of a method this name's last call found, with `n` arguments by position from
+    /// register `first`: they go to it in an array, the parameters left their defaults. None: nothing
+    /// done (another kind of call, or one the binder refuses).
+    #[inline(never)]
+    fn call_table_method(&mut self, first: usize, n: u16, name: &Name, plain: bool) -> Option<Exec<Value>> {
+        let o = self.vm.regs[first - 1].as_ref()?;
+        let cached = name.method.get();
+        if cached >> 16 != methods::table_kind(o) || !methods::no_target(o, plain) {
+            return None;
+        }
+        let def = methods::table(o)?.get((cached & 0xFFFF) as usize)?;
+        let mut a = [Value::Null, Value::Null];
+        let (n, all) = (n as usize, def.params.len());
+        if n > all || all > a.len() || def.params.iter().any(|p| p.rest) {
+            return None;
+        }
+        for (v, p) in a[n..].iter_mut().zip(&def.params[n..]) {
+            *v = p.default?();
+        }
+        for (i, v) in a[..n].iter_mut().enumerate() {
+            *v = self.vm.regs[first + i].take().expect("an argument");
+        }
+        let o = self.vm.regs[first - 1].take().expect("an object");
+        let r = (def.f)(self, &o, &mut a[..all], name.span);
+        // The arguments go first, then the object, as the general call drops them.
+        drop(a);
+        drop(o);
+        Some(self.at(r, name.span))
     }
 
     /// `x += piece` on two strings in registers, in place where it can be (5.3): the piece's register
@@ -2837,6 +2975,21 @@ impl Interp {
                     self.put(a, Value::Int(n));
                 }
                 self.put(item, Value::Str(crate::runtime::value::Str::char(ch)));
+            }
+            Iter::Dict { entries } => {
+                let Some((k, v)) = entries.next() else { return Some(false) };
+                // As `iter_next`: the loop's own copies, and the value it holds besides its one variable.
+                let k = Value::Str(k.into());
+                if two {
+                    self.put(keep, k.clone());
+                    self.put(keep + 1, v.clone());
+                    self.put(a, k);
+                    self.put(a + 1, v);
+                } else {
+                    self.put(keep + 2, v);
+                    self.put(keep, k.clone());
+                    self.put(a, k);
+                }
             }
             _ => return None,
         }

@@ -60,6 +60,7 @@ struct St {
     chars: *const Value,
     ascii: *const [usize; 2],
     find: extern "C" fn(&mut St, *const Option<Value>, *const Option<Value>) -> *mut Value,
+    set_key: extern "C" fn(&mut St, *mut [Option<Value>; 3]) -> *mut Value,
     // Rust's own from here.
     interp: *mut Interp,
     /// The native stack the run began with, measured once, as `vm_loop` measures it.
@@ -77,7 +78,7 @@ const _: () = {
     use std::mem::offset_of;
     assert!(offset_of!(St, call) == 14 * 8 && offset_of!(St, code) == 15 * 8 && offset_of!(St, floor) == 18 * 8);
     assert!(offset_of!(St, epoch) == 21 * 8 && offset_of!(St, depth) == 22 * 8 && offset_of!(St, frames) == 26 * 8);
-    assert!(offset_of!(St, rets) == 29 * 8 && offset_of!(St, num) == 31 * 8 && offset_of!(St, interp) == 35 * 8);
+    assert!(offset_of!(St, rets) == 29 * 8 && offset_of!(St, num) == 31 * 8 && offset_of!(St, interp) == 36 * 8);
 };
 
 /// A helper's body, a panic in it kept in `st` (`failed` is returned then: the stencil goes to its
@@ -126,7 +127,7 @@ fn layout_ok() -> bool {
 /// Where an op may jump to.
 fn jump_target(op: &Op) -> Option<usize> {
     match *op {
-        Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => Some(to as usize),
+        Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::JumpNull { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => Some(to as usize),
         _ => None,
     }
 }
@@ -329,6 +330,11 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.a = reg(c);
             v.jump = to as usize;
             fast(&OP_JUMP_IF_NOT, v)
+        }
+        Op::JumpNull { c, when, to } => {
+            v.a = reg(c);
+            v.jump = to as usize;
+            fast(pick2(if when { [&OP_JNULL, &OP_JNULL_T] } else { [&OP_JVALUE, &OP_JVALUE_T] }, c), v)
         }
         Op::LoopLt { i, end, to } => {
             v.a = reg(i);
@@ -706,7 +712,7 @@ helpers! {
     do_int Int, do_lit Lit, do_get Get, do_move Move, do_env_get EnvGet, do_builtin_get BuiltinGet,
     do_call_builtin CallBuiltin, do_name_get NameGet, do_bin Bin, do_bin_i BinI, do_neg Neg, do_not Not, do_jump Jump,
     do_jump_if_not JumpIfNot, do_jump_cmp JumpCmp, do_jump_cmp_i JumpCmpI, do_jump_if_falsy JumpIfFalsy,
-    do_jump_if_truthy JumpIfTruthy, do_jump_if_not_null JumpIfNotNull, do_jump_if_null JumpIfNull, do_member Member,
+    do_jump_if_truthy JumpIfTruthy, do_jump_if_not_null JumpIfNotNull, do_jump_if_null JumpIfNull, do_jump_null JumpNull, do_member Member,
     do_index Index, do_slice Slice, do_prep_method PrepMethod, do_call_method CallMethod, do_make_list MakeList,
     do_new_dict NewDict, do_dict_key DictKey, do_dict_put_k DictPutK, do_dict_put_r DictPutR, do_make_dict MakeDict,
     do_f_str_new FStrNew, do_f_str_lit FStrLit, do_f_str_part FStrPart, do_f_str_end FStrEnd, do_prep_args PrepArgs,
@@ -932,6 +938,23 @@ extern "C" fn find(st: &mut St, dict: *const Option<Value>, key: *const Option<V
     })
 }
 
+/// `SetIndex`'s dict, str key and value: `find`, and a key that isn't there is put in with the value, out
+/// of its register; then 1, no value's address.
+extern "C" fn set_key(st: &mut St, o: *mut [Option<Value>; 3]) -> *mut Value {
+    guard(st, std::ptr::null_mut(), |_| {
+        // SAFETY: three registers of the running window.
+        let [Some(Value::Dict(d)), Some(Value::Str(k)), v] = (unsafe { &mut *o }) else { return std::ptr::null_mut() };
+        let Ok(mut d) = d.try_borrow_mut() else { return std::ptr::null_mut() };
+        match d.add(k, v) {
+            Some(old) => old,
+            None => {
+                env::made(1);
+                std::ptr::without_provenance_mut(1)
+            }
+        }
+    })
+}
+
 /// `CompoundEnv*`'s fast case: an int variable updated in place by an int, or nothing.
 extern "C" fn cenv(st: &mut St, hops: u64, index: u64, op_kind: u64, rhs: u64) -> u64 {
     guard(st, 0, |st| cenv_here(st, hops, index, op_kind, rhs))
@@ -1028,6 +1051,7 @@ impl Interp {
             chars: crate::runtime::value::Str::chars(),
             ascii,
             find,
+            set_key,
             interp,
             stack_used,
             result: None,

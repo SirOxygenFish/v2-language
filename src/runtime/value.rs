@@ -1,7 +1,6 @@
 //! Values (INTERNALS 5.1) and their canonical text (5.10 `str`).
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashMap;
 use std::fmt;
 use std::ops::Deref;
 use std::rc::{Rc, Weak};
@@ -284,86 +283,119 @@ pub struct DictMap {
     /// The entries in order; `None` is a removed one.
     slots: Vec<Option<(Rc<str>, Value)>>,
     /// Where each key is in `slots` once there are more than `SMALL` of them; a small dict's keys
-    /// are found by walking `slots`, and it has no table (boxed, so that it takes a word).
-    #[allow(clippy::box_collection)]
-    index: Option<Box<HashMap<Rc<str>, usize, KeyHash>>>,
+    /// are found by walking `slots`, and it has no index (boxed, so that it takes a word).
+    index: Option<Box<Index>>,
     len: usize,
     /// Whether a key with a dict method's name was ever put in: `d.get(…)` calls that key first.
     named: bool,
 }
 
-/// A dict's hash: 8 bytes at a time, folded by a 128-bit multiplication, from two secrets made at
-/// start, so keys that come from outside (JSON) can't be chosen to collide. On keys this short a
-/// few times faster than std's SipHash.
-#[derive(Clone, Copy)]
-struct KeyHash([u64; 2]);
-
-struct KeyHasher {
-    h: u64,
-    by: u64,
+/// A big dict's keys: a table of a power of two places, each a key's hash and its slot + 1, a key
+/// in the first free place from its hash on. A place is `FREE` or `GONE` (its key was removed).
+#[derive(Clone)]
+struct Index {
+    places: Vec<(u32, u32)>,
+    /// The places that aren't free: at most two thirds.
+    used: usize,
 }
 
-impl Default for KeyHash {
-    fn default() -> KeyHash {
-        static SECRETS: std::sync::OnceLock<[u64; 2]> = std::sync::OnceLock::new();
-        KeyHash(*SECRETS.get_or_init(|| {
-            use std::hash::BuildHasher;
-            let random = std::hash::RandomState::new();
-            [random.hash_one(1), random.hash_one(2) | 1]
-        }))
-    }
-}
-
-impl std::hash::BuildHasher for KeyHash {
-    type Hasher = KeyHasher;
-    fn build_hasher(&self) -> KeyHasher {
-        KeyHasher { h: self.0[0], by: self.0[1] }
-    }
-}
-
-impl KeyHasher {
-    #[inline]
-    fn fold(&mut self, x: u64) {
-        let m = u128::from(self.h ^ x) * u128::from(self.by);
-        self.h = m as u64 ^ (m >> 64) as u64;
-    }
-}
-
-impl std::hash::Hasher for KeyHasher {
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        let n = bytes.len();
-        let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
-        let half = |at: usize| u64::from(u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes")));
-        // The last bytes read with some before them, not copied to a word of their own: read back
-        // at once, it would wait for them.
-        match n {
-            0 => {}
-            1..=3 => self.fold(u64::from(bytes[0]) << 16 | u64::from(bytes[n / 2]) << 8 | u64::from(bytes[n - 1])),
-            4..=7 => self.fold(half(0) << 32 | half(n - 4)),
-            _ => {
-                for at in (0..n - 8).step_by(8) {
-                    self.fold(word(at));
-                }
-                self.fold(word(n - 8));
-            }
-        }
-        // The length tells "a" from "a\0".
-        self.fold(n as u64);
-    }
-
-    /// What `str` writes after its bytes: their length is in already.
-    #[inline]
-    fn write_u8(&mut self, _: u8) {}
-
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.h
-    }
-}
+const FREE: u32 = 0;
+const GONE: u32 = u32::MAX;
 
 /// Up to this many slots a dict has no `index`.
 const SMALL: usize = 8;
+
+impl Index {
+    /// Room for `n` keys and as many again.
+    fn new(n: usize) -> Index {
+        Index { places: vec![(0, FREE); (n * 3).next_power_of_two()], used: 0 }
+    }
+
+    /// `k`'s place and slot, or the free place where its search ended.
+    #[inline]
+    fn find(&self, h: u32, k: &str, slots: &[Option<(Rc<str>, Value)>]) -> Result<(usize, usize), usize> {
+        let last = self.places.len() - 1;
+        let mut at = h as usize & last;
+        loop {
+            let (hash, slot) = self.places[at];
+            if slot == FREE {
+                return Err(at);
+            }
+            if hash == h && slot != GONE && matches!(&slots[slot as usize - 1], Some((key, _)) if std::ptr::eq(&**key, k) || **key == *k) {
+                return Ok((at, slot as usize - 1));
+            }
+            at = (at + 1) & last;
+        }
+    }
+
+    /// A key that isn't in, at the free place `at`.
+    #[inline]
+    fn put(&mut self, at: usize, h: u32, slot: usize) {
+        self.places[at] = (h, u32::try_from(slot + 1).ok().filter(|&s| s != GONE).expect("a dict of under 4 billion entries"));
+        self.used += 1;
+        if self.used * 3 > self.places.len() * 2 {
+            self.grow();
+        }
+    }
+
+    /// Room for the keys still in: the removed ones' places don't count, so a key put in and
+    /// removed over and over makes it no bigger.
+    #[cold]
+    fn grow(&mut self) {
+        let keys = || self.places.iter().filter(|p| p.1 != FREE && p.1 != GONE);
+        let mut new = Index::new(keys().count());
+        for &(h, slot) in keys() {
+            new.add(h, slot);
+        }
+        *self = new;
+    }
+
+    fn add(&mut self, h: u32, slot: u32) {
+        let last = self.places.len() - 1;
+        let mut at = h as usize & last;
+        while self.places[at].1 != FREE {
+            at = (at + 1) & last;
+        }
+        self.places[at] = (h, slot);
+        self.used += 1;
+    }
+}
+
+/// A key's hash: 8 bytes at a time, folded by a 128-bit multiplication, from two secrets made at
+/// start, so keys that come from outside (JSON) can't be chosen to collide.
+#[inline]
+fn hash(k: &str) -> u32 {
+    static SECRETS: std::sync::OnceLock<[u64; 2]> = std::sync::OnceLock::new();
+    let [mut h, by] = *SECRETS.get_or_init(|| {
+        use std::hash::BuildHasher;
+        let random = std::hash::RandomState::new();
+        [random.hash_one(1), random.hash_one(2) | 1]
+    });
+    let mut fold = |x: u64| {
+        let m = u128::from(h ^ x) * u128::from(by);
+        h = m as u64 ^ (m >> 64) as u64;
+    };
+    let bytes = k.as_bytes();
+    let n = bytes.len();
+    let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
+    let half = |at: usize| u64::from(u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes")));
+    // The last bytes read with some before them, not copied to a word of their own: read back at
+    // once, it would wait for them.
+    match n {
+        0 => {}
+        1..=3 => fold(u64::from(bytes[0]) << 16 | u64::from(bytes[n / 2]) << 8 | u64::from(bytes[n - 1])),
+        4..=7 => fold(half(0) << 32 | half(n - 4)),
+        _ => {
+            for at in (0..n - 8).step_by(8) {
+                fold(word(at));
+            }
+            fold(word(n - 8));
+        }
+    }
+    // The length tells "a" from "a\0".
+    fold(n as u64);
+    h as u32
+}
 
 impl DictMap {
     pub fn new() -> DictMap {
@@ -387,16 +419,9 @@ impl DictMap {
             // The same string first: names in code share theirs (`lexer::intern`).
             self.slots.iter().position(|e| matches!(e, Some((key, _)) if std::ptr::eq(&**key, k) || **key == *k))
         } else {
-            self.table().get(k).copied()
+            let index = self.index.as_ref().expect("an index past SMALL slots");
+            index.find(hash(k), k, &self.slots).ok().map(|(_, i)| i)
         }
-    }
-
-    fn table(&self) -> &HashMap<Rc<str>, usize, KeyHash> {
-        self.index.as_ref().expect("a table past SMALL slots")
-    }
-
-    fn table_mut(&mut self) -> &mut HashMap<Rc<str>, usize, KeyHash> {
-        self.index.as_mut().expect("a table past SMALL slots")
     }
 
     /// `find`, looking first where the name was last found (`hint`, a slot under 65,536).
@@ -440,16 +465,48 @@ impl DictMap {
 
     /// A key already there keeps its place and gets `v`; its old value comes back.
     pub fn insert(&mut self, k: Rc<str>, v: Value) -> Option<Value> {
-        let end = self.slots.len();
-        let i = if end > SMALL { *self.table_mut().entry(k.clone()).or_insert(end) } else { self.find(&k).unwrap_or(end) };
-        if let Some(Some((_, old))) = self.slots.get_mut(i) {
-            return Some(std::mem::replace(old, v));
+        if let Some(i) = self.place(&k) {
+            return Some(std::mem::replace(self.at_mut(i), v));
         }
         self.push(k, v);
         None
     }
 
-    /// A key that isn't there yet (and, past `SMALL` slots, has its place in the table).
+    /// `insert`, the key copied only when it is new.
+    #[inline]
+    pub fn set(&mut self, k: &Str, v: Value) -> Option<Value> {
+        let mut v = Some(v);
+        self.add(k, &mut v).map(|old| std::mem::replace(old, v.expect("not put in")))
+    }
+
+    /// `k`'s value when it is in; when it isn't, it goes in with `v`'s.
+    #[inline]
+    pub fn add(&mut self, k: &Str, v: &mut Option<Value>) -> Option<&mut Value> {
+        match self.place(k) {
+            Some(i) => Some(self.at_mut(i)),
+            None => {
+                self.push(k.into(), v.take().expect("a value"));
+                None
+            }
+        }
+    }
+
+    /// The slot of `k`; none when it isn't in, and then the index has it at the end, where `push` is
+    /// to put it.
+    #[inline]
+    fn place(&mut self, k: &str) -> Option<usize> {
+        let Some(index) = &mut self.index else { return self.find(k) };
+        let h = hash(k);
+        match index.find(h, k, &self.slots) {
+            Ok((_, i)) => Some(i),
+            Err(at) => {
+                index.put(at, h, self.slots.len());
+                None
+            }
+        }
+    }
+
+    /// A key that isn't there yet (and, past `SMALL` slots, has its place in the index).
     #[inline]
     fn push(&mut self, k: Rc<str>, v: Value) {
         self.named |= super::methods::is_dict_method(&k);
@@ -478,7 +535,14 @@ impl DictMap {
 
     pub fn remove(&mut self, k: &str) -> Option<Value> {
         let before = self.slots.len();
-        let i = if before > SMALL { self.table_mut().remove(k)? } else { self.find(k)? };
+        let i = match &mut self.index {
+            Some(index) => {
+                let (at, i) = index.find(hash(k), k, &self.slots).ok()?;
+                index.places[at].1 = GONE;
+                i
+            }
+            None => self.find(k)?,
+        };
         let (_, v) = self.slots[i].take().expect("a key found has its entry");
         self.len -= 1;
         // Holes at the end go at once, the others when there are more of them than entries.
@@ -500,13 +564,13 @@ impl DictMap {
             self.index = None;
             return;
         }
-        let table = self.index.get_or_insert_default();
-        table.clear();
+        let mut index = Index::new(self.len);
         for (i, entry) in self.slots.iter().enumerate() {
             if let Some((k, _)) = entry {
-                table.insert(k.clone(), i);
+                index.add(hash(k), i as u32 + 1);
             }
         }
+        self.index = Some(Box::new(index));
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&Rc<str>, &Value)> {
@@ -647,7 +711,9 @@ impl Drop for Dict {
         if Rc::strong_count(&self.0) == 1 {
             if let Ok(mut map) = self.0.try_borrow_mut() {
                 let map = std::mem::take(&mut *map);
-                release(map.into_values().collect());
+                if map.values().any(Value::holds_values) {
+                    release(map.into_values().collect());
+                }
             }
         }
     }
@@ -688,7 +754,7 @@ thread_local! {
 /// Drop `items`. Containers among them are queued and dropped one at a time by the outermost
 /// call, so nested drops never recurse more than one level.
 pub fn release(items: Vec<Value>) {
-    if !items.iter().any(|v| matches!(v, Value::List(_) | Value::Dict(_) | Value::Func(_) | Value::Error(_))) {
+    if !items.iter().any(Value::holds_values) {
         return;
     }
     PENDING.with(|p| p.borrow_mut().extend(items));
@@ -702,6 +768,12 @@ pub fn release(items: Vec<Value>) {
 }
 
 impl Value {
+    /// Whether dropping it may drop other values (`release`).
+    #[inline]
+    fn holds_values(&self) -> bool {
+        matches!(self, Value::List(_) | Value::Dict(_) | Value::Func(_) | Value::Error(_))
+    }
+
     pub fn str(s: &str) -> Value {
         Value::Str(s.into())
     }
@@ -762,7 +834,6 @@ impl Value {
     }
 }
 
-/// Floats print like Rust's `{:?}` (`2.0`, `0.1`, `1e20`), with `nan`, `inf`, `-inf`.
 /// `n` in decimal, appended to `out`, as `n.to_string()` writes it, without the formatting
 /// machinery or a string of its own (5.2).
 pub fn push_int(out: &mut String, n: i64) {
@@ -783,6 +854,7 @@ pub fn push_int(out: &mut String, n: i64) {
     out.push_str(std::str::from_utf8(&digits[at..]).expect("ASCII digits"));
 }
 
+/// Floats print like Rust's `{:?}` (`2.0`, `0.1`, `1e20`), with `nan`, `inf`, `-inf`.
 pub fn float_str(x: f64) -> String {
     if x.is_nan() {
         "nan".into()
@@ -937,7 +1009,7 @@ mod tests {
             }
             assert_eq!(map.len(), model.len());
             assert!(map.slots.len() <= 2 * map.len() + SMALL, "holes are bounded");
-            assert_eq!(map.index.as_ref().map_or(0, |t| t.len()), if map.slots.len() > SMALL { map.len() } else { 0 }, "indexed only past SMALL");
+            assert_eq!(map.index.as_ref().map_or(0, |t| t.places.iter().filter(|p| p.1 != FREE && p.1 != GONE).count()), if map.slots.len() > SMALL { map.len() } else { 0 }, "indexed only past SMALL");
             if step % 97 == 0 {
                 assert_eq!(pairs(&map), model);
                 assert!(model.iter().all(|(k, n)| matches!(map.get(k), Some(Value::Int(m)) if m == n) && map.contains_key(k)));
@@ -947,5 +1019,20 @@ mod tests {
         assert_eq!(pairs(&map.clone()), model);
         let collected: DictMap = model.iter().map(|(k, n)| (Rc::from(k.as_str()), Value::Int(*n))).collect();
         assert_eq!(pairs(&collected), model);
+    }
+
+    /// A key put in and removed over and over leaves its places to others: the index stays the size its
+    /// keys need.
+    #[test]
+    fn a_dict_index_does_not_grow_with_removals() {
+        let mut map: DictMap = (0..20).map(|n| (Rc::from(format!("k{n}")), Value::Int(n))).collect();
+        for n in 0..100_000 {
+            let key = format!("x{n}");
+            map.insert(Rc::from(key.as_str()), Value::Null);
+            assert!(map.remove(&key).is_some() && !map.contains_key(&key));
+        }
+        assert!((0..20).all(|n| matches!(map.get(&format!("k{n}")), Some(Value::Int(m)) if *m == n)));
+        let places = map.index.as_ref().expect("an index").places.len();
+        assert!(places <= 128, "{places} places for 20 keys");
     }
 }

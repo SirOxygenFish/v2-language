@@ -593,12 +593,15 @@ impl Compiler {
                 self.patch(j, end);
             }
             ExprKind::Ternary(c, a, b) => {
-                let j = self.jump_unless(c)?;
+                let mut no = Vec::new();
+                self.branch(c, false, &mut no)?;
                 self.into(a, dst)?;
                 self.next_temp = dst + 1;
                 let skip = self.emit(Op::Jump { to: 0 });
                 let other = self.here();
-                self.patch(j, other);
+                for j in no {
+                    self.patch(j, other);
+                }
                 self.into(b, dst)?;
                 let end = self.here();
                 self.patch(skip, end);
@@ -916,6 +919,72 @@ impl Compiler {
         Ok(())
     }
 
+    /// Whether `cond`'s value is a bool, or a local's, which holds it: nothing is let go of when a
+    /// jump on it takes the place of keeping it (5.3).
+    fn is_test(&self, cond: &Expr) -> bool {
+        match &cond.kind {
+            ExprKind::Binary(op, ..) => matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne | BinOp::In | BinOp::NotIn),
+            ExprKind::Unary(UnOp::Not, ..) | ExprKind::Bool(_) => true,
+            ExprKind::Name(_, loc) => matches!(self.place(*loc), Place::Reg(_)),
+            _ => false,
+        }
+    }
+
+    /// Jumps taken where `cond` (`condition`'s reading of it) is `when`, to patch, into `out`; the
+    /// ops go on where it isn't.
+    fn branch(&mut self, cond: &Expr, when: bool, out: &mut Vec<usize>) -> Result<(), Why> {
+        if super::vm::stack_too_deep() {
+            return Err(TOO_DEEP);
+        }
+        match &cond.kind {
+            ExprKind::Unary(UnOp::Not, _, x) => return self.branch(x, !when, out),
+            ExprKind::And(a, b) | ExprKind::Or(a, b) if self.is_test(a) || matches!(a.kind, ExprKind::And(..) | ExprKind::Or(..)) && self.all_tests(a) => {
+                // What `a` is when it decides alone.
+                let alone = matches!(cond.kind, ExprKind::Or(..));
+                if when == alone {
+                    self.branch(a, alone, out)?;
+                    return self.branch(b, when, out);
+                }
+                let mut past = Vec::new();
+                self.branch(a, alone, &mut past)?;
+                self.branch(b, when, out)?;
+                let end = self.here();
+                for j in past {
+                    self.patch(j, end);
+                }
+                return Ok(());
+            }
+            // Only null equals null (`ops::eq`), so this can't fail.
+            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), _, x, null) | ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), _, null, x) if matches!(null.kind, ExprKind::Null) => {
+                let (c, temp) = self.operand(x)?;
+                if temp {
+                    self.pop_live();
+                    self.next_temp = c;
+                }
+                out.push(self.emit(Op::JumpNull { c, when: when == (*op == BinOp::Eq), to: 0 }));
+                return Ok(());
+            }
+            _ => {}
+        }
+        let j = self.jump_unless(cond)?;
+        if when {
+            out.push(self.emit(Op::Jump { to: 0 }));
+            let end = self.here();
+            self.patch(j, end);
+        } else {
+            out.push(j);
+        }
+        Ok(())
+    }
+
+    /// `is_test` of each part of `&&` and `||`.
+    fn all_tests(&self, cond: &Expr) -> bool {
+        match &cond.kind {
+            ExprKind::And(a, b) | ExprKind::Or(a, b) => !super::vm::stack_too_deep() && self.all_tests(a) && self.all_tests(b),
+            _ => self.is_test(cond),
+        }
+    }
+
     /// A jump taken unless `cond` holds (`condition`'s reading of it), to patch.
     fn jump_unless(&mut self, cond: &Expr) -> Result<usize, Why> {
         if let ExprKind::Binary(op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne), span, a, b) = &cond.kind {
@@ -956,7 +1025,7 @@ impl Compiler {
     fn patch(&mut self, at: usize, target: u32) {
         self.label = self.label.max(target);
         match &mut self.ops[at] {
-            Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => *to = target,
+            Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::JumpNull { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => *to = target,
             _ => unreachable!("a jump"),
         }
     }
@@ -1227,11 +1296,14 @@ impl Compiler {
             StmtKind::If { arms, else_ } => {
                 let mut ends = Vec::new();
                 for (cond, b) in arms {
-                    let j = self.jump_unless(cond)?;
+                    let mut no = Vec::new();
+                    self.branch(cond, false, &mut no)?;
                     self.body(b)?;
                     ends.push(self.emit(Op::Jump { to: 0 }));
                     let next = self.here();
-                    self.patch(j, next);
+                    for j in no {
+                        self.patch(j, next);
+                    }
                 }
                 if let Some(b) = else_ {
                     self.body(b)?;
@@ -1244,7 +1316,8 @@ impl Compiler {
             StmtKind::While { cond, body } => {
                 self.loops_seen = true;
                 let top = self.here();
-                let exit = self.jump_unless(cond)?;
+                let mut no = Vec::new();
+                self.branch(cond, false, &mut no)?;
                 let outer = self.live.len();
                 let scope = body.layout.as_ref().map(|l| self.open_scope(l)).transpose()?;
                 self.loops.push(Loop { outer, body: self.live.len(), breaks: Vec::new(), continues: Vec::new() });
@@ -1256,7 +1329,9 @@ impl Compiler {
                 }
                 self.emit(Op::Jump { to: top });
                 let end = self.here();
-                self.patch(exit, end);
+                for j in no {
+                    self.patch(j, end);
+                }
                 for j in lp.continues {
                     self.patch(j, cont);
                 }
@@ -1554,7 +1629,7 @@ impl Compiler {
         let n = self.ops.len() as u32;
         for op in self.ops.iter() {
             let to = match *op {
-                Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => Some(to),
+                Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::JumpNull { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => Some(to),
                 _ => None,
             };
             if to.is_some_and(|t| t >= n) {

@@ -1,0 +1,62 @@
+// Methods called from compiled code (INTERNALS 5.12): with all, some and none of their arguments, on
+// receivers of several types at one call, on dicts with keys of a method's name, and wrongly.
+
+func tries(f, x) {
+    let out = null
+    for i in 0..60 {
+        try {
+            out = f(x)
+        } catch e {
+            out = "${e.type}: ${e.message}"
+        }
+    }
+    return out
+}
+
+func gets(o) { return [o.get(0), o.get(9), o.get(9, "d"), o.get(-1, "d")] }
+print(tries(gets, [1, 2]))
+print(tries(gets, {a: 1}))
+func get_a(o) { return o.get("a", "none") }
+for o in [{a: 1}, {b: 1}, {get: (k, d) => "own ${k} ${d}"}, {a: null}, [1], "text", 5, null] { print(tries(get_a, o)) }
+
+func pops(xs) {
+    let c = xs.copy()
+    return [c.pop(), c.pop(0), c.pop(-2), c]
+}
+print(tries(pops, [1, 2, 3, 4, 5]))
+print(tries(pops, [1, 2]))
+func inserts(xs) {
+    let c = xs.copy()
+    c.insert(0, "first")
+    c.insert(-1, "before last")
+    c.insert(99, "last")
+    c.insert(1, [c.pop()])
+    return c
+}
+print(tries(inserts, [1, 2]))
+func odd_insert(xs) { return xs.insert("a", 1) }
+print(tries(odd_insert, [1, 2]))
+func few(xs) { return xs.insert(1) }
+print(tries(few, [1, 2]))
+func many(xs) { return xs.pop(1, 2) }
+print(tries(many, [1, 2]))
+
+func ends(s) { return [s.starts_with("ab"), s.starts_with(""), s.ends_with("yz"), s.ends_with(s), s.starts_with(s + "!")] }
+for s in ["ab yz", "", "éab", "abyz"] { print(tries(ends, s)) }
+func starts_with_it(p) { return "abc".starts_with(p) }
+for p in ["a", "c", 1, null, ["a"]] { print(tries(starts_with_it, p)) }
+func own(o) { return o.starts_with("a") }
+print(tries(own, {starts_with: x => x + "!"}), tries(own, "abc"), tries(own, [1]))
+
+func cases(s) { return [s.upper(), s.lower()] }
+for s in ["", "MiXed 123 [`{@", "Straße", "ÀÉ ı", "ǆ", "a" * 40 + "Z"] { print(tries(cases, s)) }
+
+func joins(xs) { return [xs.join(""), xs.join("-"), xs.join("é, ")] }
+for xs in [[], ["a"], ["a", "", "ü"], [1, "b", null, 2.5], [["x"], {k: "v"}]] { print(tries(joins, xs)) }
+func odd_join(xs) { return xs.join(1) }
+print(tries(odd_join, ["a"]))
+
+func texts(s) { return [s.split(","), s.split("a,"), s.replace("a", "bb"), s.replace("a,a", ""), s.index_of("a"), s.index_of("b"), s.index_of("z")] }
+for s in ["a,a b,c", ""] { print(tries(texts, s)) }
+func odd_split(s) { return s.split(",", 1) }
+print(tries(odd_split, "a,b"))

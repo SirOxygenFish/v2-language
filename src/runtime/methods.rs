@@ -11,7 +11,8 @@ use super::ops::{eq, sort_key_cmp};
 use super::value::{Dict, List, Str, Value};
 use crate::syntax::span::Span;
 
-pub type MethodFn = fn(&mut Interp, &Value, Vec<Value>, Span) -> Exec<Value>;
+/// The receiver, then a value for each parameter, which the method may take.
+pub type MethodFn = fn(&mut Interp, &Value, &mut [Value], Span) -> Exec<Value>;
 
 pub struct MethodDef {
     pub name: &'static str,
@@ -26,8 +27,8 @@ const fn m(name: &'static str, params: &'static [ParamSpec], f: MethodFn) -> Met
 const NONE: &[ParamSpec] = &[];
 
 pub static STR_METHODS: &[MethodDef] = &[
-    m("upper", NONE, |_, r, _, _| Ok(Value::Str(the_str(r).to_uppercase().into()))),
-    m("lower", NONE, |_, r, _, _| Ok(Value::Str(the_str(r).to_lowercase().into()))),
+    m("upper", NONE, |_, r, _, _| Ok(in_case(the_str(r), str::make_ascii_uppercase, str::to_uppercase))),
+    m("lower", NONE, |_, r, _, _| Ok(in_case(the_str(r), str::make_ascii_lowercase, str::to_lowercase))),
     m("trim", NONE, |_, r, _, _| Ok(Value::str(the_str(r).trim()))),
     m("split", &[ParamSpec::opt("sep", || Value::Null)], str_split),
     m("lines", NONE, |_, r, _, _| Ok(Value::list(text_lines(the_str(r)).into_iter().map(Value::str).collect()))),
@@ -107,20 +108,20 @@ pub static LIST_METHODS: &[MethodDef] = &[
             None => index_error("list", i, l.len()),
         }
     }),
-    m("get", &[ParamSpec::req("i"), ParamSpec::opt("default", || Value::Null)], |_, r, mut a, _| {
+    m("get", &[ParamSpec::req("i"), ParamSpec::opt("default", || Value::Null)], |_, r, a, _| {
         let i = int_arg(&a[0], "list.get", "i")?;
         let l = the_list(r).borrow();
         Ok(match normalize(i, l.len()) {
             Some(k) => l[k].clone(),
-            None => a.remove(1),
+            None => take(&mut a[1]),
         })
     }),
-    m("insert", &[ParamSpec::req("i"), ParamSpec::req("x")], |_, r, mut a, _| {
+    m("insert", &[ParamSpec::req("i"), ParamSpec::req("x")], |_, r, a, _| {
         let i = int_arg(&a[0], "list.insert", "i")?;
         let mut l = the_list(r).borrow_mut();
         let len = l.len() as i64;
         let k = if i < 0 { i.saturating_add(len) } else { i }.clamp(0, len);
-        l.insert(k as usize, a.remove(1));
+        l.insert(k as usize, take(&mut a[1]));
         Ok(Value::Null)
     }),
     m("sort", &[ParamSpec::opt("key", || Value::Null), ParamSpec::opt("reverse", || Value::Bool(false))], list_sort),
@@ -148,6 +149,21 @@ pub static LIST_METHODS: &[MethodDef] = &[
     }),
     m("join", &[ParamSpec::req("sep")], |it, r, a, at| {
         let sep = str_arg(&a[0], "list.join", "sep")?;
+        // All strings: no code runs, so the list is read where it is.
+        let list = the_list(r).borrow();
+        let len = list.iter().try_fold(0, |n, v| if let Value::Str(s) = v { Some(n + s.len()) } else { None });
+        if let Some(len) = len {
+            let mut out = String::with_capacity(len + sep.len() * list.len());
+            for (i, v) in list.iter().enumerate() {
+                let Value::Str(s) = v else { unreachable!("just checked") };
+                if i > 0 {
+                    out.push_str(&sep);
+                }
+                out.push_str(s);
+            }
+            return Ok(Value::Str(out.into()));
+        }
+        drop(list);
         let items = the_list(r).borrow().clone();
         let mut out = String::new();
         for (i, x) in items.iter().enumerate() {
@@ -173,10 +189,10 @@ pub static LIST_METHODS: &[MethodDef] = &[
 pub static DICT_METHODS: &[MethodDef] = &[
     m("keys", NONE, |_, r, _, _| Ok(Value::list(the_dict(r).borrow().keys().map(|k| Value::Str(k.clone().into())).collect()))),
     m("values", NONE, |_, r, _, _| Ok(Value::list(the_dict(r).borrow().values().cloned().collect()))),
-    m("get", &[ParamSpec::req("k"), ParamSpec::opt("default", || Value::Null)], |_, r, mut a, _| {
+    m("get", &[ParamSpec::req("k"), ParamSpec::opt("default", || Value::Null)], |_, r, a, _| {
         let k = str_arg(&a[0], "dict.get", "k")?;
         let found = the_dict(r).borrow().get(&k).cloned();
-        Ok(found.unwrap_or_else(|| a.remove(1)))
+        Ok(found.unwrap_or_else(|| take(&mut a[1])))
     }),
     m("remove", &[ParamSpec::req("k")], |_, r, a, _| {
         let k = str_arg(&a[0], "dict.remove", "k")?;
@@ -232,6 +248,10 @@ pub fn table(v: &Value) -> Option<&'static [MethodDef]> {
         Value::Dict(_) => Some(DICT_METHODS),
         _ => None,
     }
+}
+
+fn take(v: &mut Value) -> Value {
+    std::mem::replace(v, Value::Null)
 }
 
 fn the_str(v: &Value) -> &Str {
@@ -325,7 +345,17 @@ pub fn text_lines(s: &str) -> Vec<&str> {
 }
 
 /// `split(sep = null)`: without `sep`, on runs of whitespace with no empty parts (5.11).
-fn str_split(_: &mut Interp, r: &Value, a: Vec<Value>, _: Span) -> Exec<Value> {
+/// `upper` and `lower`: ASCII changed in the new string itself.
+fn in_case(s: &str, ascii: fn(&mut str), any: fn(&str) -> String) -> Value {
+    if !s.is_ascii() {
+        return Value::Str(any(s).into());
+    }
+    let mut new: Rc<str> = s.into();
+    ascii(Rc::get_mut(&mut new).expect("just made"));
+    Value::Str(new.into())
+}
+
+fn str_split(_: &mut Interp, r: &Value, a: &mut [Value], _: Span) -> Exec<Value> {
     if let Value::Null = a[0] {
         return Ok(Value::list(the_str(r).split_whitespace().map(Value::str).collect()));
     }
@@ -336,7 +366,7 @@ fn str_split(_: &mut Interp, r: &Value, a: Vec<Value>, _: Span) -> Exec<Value> {
     Ok(Value::list(the_str(r).split(&*sep).map(Value::str).collect()))
 }
 
-fn str_replace(_: &mut Interp, r: &Value, a: Vec<Value>, _: Span) -> Exec<Value> {
+fn str_replace(_: &mut Interp, r: &Value, a: &mut [Value], _: Span) -> Exec<Value> {
     let old = str_arg(&a[0], "str.replace", "old")?;
     let new = str_arg(&a[1], "str.replace", "new")?;
     if old.is_empty() {
@@ -345,7 +375,7 @@ fn str_replace(_: &mut Interp, r: &Value, a: Vec<Value>, _: Span) -> Exec<Value>
     Ok(Value::Str(the_str(r).replace(&*old, &new).into()))
 }
 
-fn str_index_of(it: &mut Interp, r: &Value, a: Vec<Value>, _: Span) -> Exec<Value> {
+fn str_index_of(it: &mut Interp, r: &Value, a: &mut [Value], _: Span) -> Exec<Value> {
     let sub = str_arg(&a[0], "str.index_of", "sub")?;
     let s = the_str(r);
     Ok(Value::Int(match s.find(&*sub) {
@@ -354,10 +384,49 @@ fn str_index_of(it: &mut Interp, r: &Value, a: Vec<Value>, _: Span) -> Exec<Valu
     }))
 }
 
+/// The places of `keys`, all numbers or all strings, in their order, equal ones as they were. Each key
+/// is compared by a number first, in the same order: an int's or a float's own, a string's first
+/// eight bytes. Where two are the same and the keys may still differ, the keys themselves decide.
+fn in_order(keys: &[Value], reverse: bool) -> Vec<usize> {
+    let float = |x: f64| {
+        // NaN last; -0.0 is 0.0.
+        let b = (x + 0.0).to_bits();
+        if x.is_nan() { u64::MAX } else if b >> 63 == 1 { !b } else { b | 1 << 63 }
+    };
+    let ints = keys.iter().all(|k| matches!(k, Value::Int(_)));
+    let exact = ints || keys.iter().all(|k| matches!(k, Value::Float(_)));
+    let mut ranked: Vec<(u64, usize)> = keys.iter().enumerate().map(|(i, k)| {
+        let rank = match k {
+            Value::Int(n) if ints => *n as u64 ^ 1 << 63,
+            Value::Int(n) => float(*n as f64),
+            Value::Float(x) => float(*x),
+            Value::Str(s) => {
+                let mut first = [0; 8];
+                let n = s.len().min(8);
+                first[..n].copy_from_slice(&s.as_bytes()[..n]);
+                u64::from_be_bytes(first)
+            }
+            _ => unreachable!("numbers or strings"),
+        };
+        (if reverse { !rank } else { rank }, i)
+    }).collect();
+    if exact {
+        ranked.sort_unstable();
+    } else {
+        ranked.sort_by(|&(x, i), &(y, j)| {
+            x.cmp(&y).then_with(|| {
+                let o = sort_key_cmp(&keys[i], &keys[j]);
+                if reverse { o.reverse() } else { o }
+            })
+        });
+    }
+    ranked.into_iter().map(|(_, i)| i).collect()
+}
+
 /// `sort(key = null, reverse = false)`: stable, in place. `key` is called once per item, in
 /// order, on a snapshot; the keys (else the items) must be all numbers (exact order, NaN last)
 /// or all strings. `reverse` reverses the comparator, so equal items keep their order (5.11).
-fn list_sort(it: &mut Interp, r: &Value, a: Vec<Value>, at: Span) -> Exec<Value> {
+fn list_sort(it: &mut Interp, r: &Value, a: &mut [Value], at: Span) -> Exec<Value> {
     let l = the_list(r);
     let reverse = bool_arg(&a[1], "list.sort", "reverse")?;
     // No key, and only ints or only strings: sorted in place. Equal ones can't be told apart, so
@@ -388,7 +457,7 @@ fn list_sort(it: &mut Interp, r: &Value, a: Vec<Value>, at: Span) -> Exec<Value>
         }
     }
     // No borrow is held across the key function, which may change this list (5.11).
-    let items = l.borrow().clone();
+    let mut items = l.borrow().clone();
     let keys = match &a[0] {
         Value::Null => items.clone(),
         f => {
@@ -415,16 +484,7 @@ fn list_sort(it: &mut Interp, r: &Value, a: Vec<Value>, at: Span) -> Exec<Value>
     if let (Some(first), Some(other)) = (keys.first(), keys.iter().find(|v| kind(v) != kind(&keys[0]))) {
         return type_error(format!("cannot sort a list mixing {} and {}", first.type_name(), other.type_name()));
     }
-    let mut order: Vec<usize> = (0..items.len()).collect();
-    order.sort_by(|&i, &j| {
-        let o = sort_key_cmp(&keys[i], &keys[j]);
-        if reverse {
-            o.reverse()
-        } else {
-            o
-        }
-    });
-    let sorted = order.into_iter().map(|i| items[i].clone()).collect();
+    let sorted = in_order(&keys, reverse).into_iter().map(|i| take(&mut items[i])).collect();
     *l.borrow_mut() = sorted;
     Ok(Value::Null)
 }

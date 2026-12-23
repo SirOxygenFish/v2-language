@@ -1,0 +1,639 @@
+// Conditions as jumps (INTERNALS 5.12): made by proto/speed/want_conditions.py, whose answers are Python's.
+let nan = 1e308 * 10 - 1e308 * 10
+// A 1 or 0 for each three of `vals`, then how often the five ways to ask did not agree.
+func answers(f, vals) {
+    let out = []
+    let odd = 0
+    for x in vals { for y in vals { for z in vals {
+        let n = f(x, y, z)
+        if n != 93 && n != 34 { odd += 1 }
+        out.push(n == 93 ? "1" : "0")
+    } } }
+    return out.join("") + " " + str(odd)
+}
+let nums = [0, 1, 2, 1.5, nan]
+func nums0(x, y, z) {
+    let n = 0
+    if x < y && y < z { n += 1 }
+    if !(x < y && y < z) { n += 2 } else { n += 4 }
+    while x < y && y < z {
+        n += 8
+        break
+    }
+    n += x < y && y < z ? 16 : 32
+    let v = x < y && y < z
+    if v { n += 64 }
+    return n
+}
+print("nums0", answers(nums0, nums))
+func nums1(x, y, z) {
+    let n = 0
+    if x < y || y < z { n += 1 }
+    if !(x < y || y < z) { n += 2 } else { n += 4 }
+    while x < y || y < z {
+        n += 8
+        break
+    }
+    n += x < y || y < z ? 16 : 32
+    let v = x < y || y < z
+    if v { n += 64 }
+    return n
+}
+print("nums1", answers(nums1, nums))
+func nums2(x, y, z) {
+    let n = 0
+    if !(x < y) && y < z { n += 1 }
+    if !(!(x < y) && y < z) { n += 2 } else { n += 4 }
+    while !(x < y) && y < z {
+        n += 8
+        break
+    }
+    n += !(x < y) && y < z ? 16 : 32
+    let v = !(x < y) && y < z
+    if v { n += 64 }
+    return n
+}
+print("nums2", answers(nums2, nums))
+func nums3(x, y, z) {
+    let n = 0
+    if !(x < y || y < z) { n += 1 }
+    if !(!(x < y || y < z)) { n += 2 } else { n += 4 }
+    while !(x < y || y < z) {
+        n += 8
+        break
+    }
+    n += !(x < y || y < z) ? 16 : 32
+    let v = !(x < y || y < z)
+    if v { n += 64 }
+    return n
+}
+print("nums3", answers(nums3, nums))
+func nums4(x, y, z) {
+    let n = 0
+    if !(x < y && y < z) { n += 1 }
+    if !(!(x < y && y < z)) { n += 2 } else { n += 4 }
+    while !(x < y && y < z) {
+        n += 8
+        break
+    }
+    n += !(x < y && y < z) ? 16 : 32
+    let v = !(x < y && y < z)
+    if v { n += 64 }
+    return n
+}
+print("nums4", answers(nums4, nums))
+func nums5(x, y, z) {
+    let n = 0
+    if x < y && (y < z || x == z) { n += 1 }
+    if !(x < y && (y < z || x == z)) { n += 2 } else { n += 4 }
+    while x < y && (y < z || x == z) {
+        n += 8
+        break
+    }
+    n += x < y && (y < z || x == z) ? 16 : 32
+    let v = x < y && (y < z || x == z)
+    if v { n += 64 }
+    return n
+}
+print("nums5", answers(nums5, nums))
+func nums6(x, y, z) {
+    let n = 0
+    if (x < y || y < z) && x != z { n += 1 }
+    if !((x < y || y < z) && x != z) { n += 2 } else { n += 4 }
+    while (x < y || y < z) && x != z {
+        n += 8
+        break
+    }
+    n += (x < y || y < z) && x != z ? 16 : 32
+    let v = (x < y || y < z) && x != z
+    if v { n += 64 }
+    return n
+}
+print("nums6", answers(nums6, nums))
+func nums7(x, y, z) {
+    let n = 0
+    if (x <= y && y <= z) || (x >= y && y >= z) { n += 1 }
+    if !((x <= y && y <= z) || (x >= y && y >= z)) { n += 2 } else { n += 4 }
+    while (x <= y && y <= z) || (x >= y && y >= z) {
+        n += 8
+        break
+    }
+    n += (x <= y && y <= z) || (x >= y && y >= z) ? 16 : 32
+    let v = (x <= y && y <= z) || (x >= y && y >= z)
+    if v { n += 64 }
+    return n
+}
+print("nums7", answers(nums7, nums))
+func nums8(x, y, z) {
+    let n = 0
+    if x < 1 || !(y >= 1) && z > 1 { n += 1 }
+    if !(x < 1 || !(y >= 1) && z > 1) { n += 2 } else { n += 4 }
+    while x < 1 || !(y >= 1) && z > 1 {
+        n += 8
+        break
+    }
+    n += x < 1 || !(y >= 1) && z > 1 ? 16 : 32
+    let v = x < 1 || !(y >= 1) && z > 1
+    if v { n += 64 }
+    return n
+}
+print("nums8", answers(nums8, nums))
+func nums9(x, y, z) {
+    let n = 0
+    if x in [1, 2] && y not in [2] { n += 1 }
+    if !(x in [1, 2] && y not in [2]) { n += 2 } else { n += 4 }
+    while x in [1, 2] && y not in [2] {
+        n += 8
+        break
+    }
+    n += x in [1, 2] && y not in [2] ? 16 : 32
+    let v = x in [1, 2] && y not in [2]
+    if v { n += 64 }
+    return n
+}
+print("nums9", answers(nums9, nums))
+func nums10(x, y, z) {
+    let n = 0
+    if !(x in [0]) || z != 2 { n += 1 }
+    if !(!(x in [0]) || z != 2) { n += 2 } else { n += 4 }
+    while !(x in [0]) || z != 2 {
+        n += 8
+        break
+    }
+    n += !(x in [0]) || z != 2 ? 16 : 32
+    let v = !(x in [0]) || z != 2
+    if v { n += 64 }
+    return n
+}
+print("nums10", answers(nums10, nums))
+func nums11(x, y, z) {
+    let n = 0
+    if !!(x < y) { n += 1 }
+    if !(!!(x < y)) { n += 2 } else { n += 4 }
+    while !!(x < y) {
+        n += 8
+        break
+    }
+    n += !!(x < y) ? 16 : 32
+    let v = !!(x < y)
+    if v { n += 64 }
+    return n
+}
+print("nums11", answers(nums11, nums))
+func nums12(x, y, z) {
+    let n = 0
+    if true && x > y { n += 1 }
+    if !(true && x > y) { n += 2 } else { n += 4 }
+    while true && x > y {
+        n += 8
+        break
+    }
+    n += true && x > y ? 16 : 32
+    let v = true && x > y
+    if v { n += 64 }
+    return n
+}
+print("nums12", answers(nums12, nums))
+func nums13(x, y, z) {
+    let n = 0
+    if false || x > y && !false { n += 1 }
+    if !(false || x > y && !false) { n += 2 } else { n += 4 }
+    while false || x > y && !false {
+        n += 8
+        break
+    }
+    n += false || x > y && !false ? 16 : 32
+    let v = false || x > y && !false
+    if v { n += 64 }
+    return n
+}
+print("nums13", answers(nums13, nums))
+func nums14(x, y, z) {
+    let n = 0
+    if x == y && y == z && z == x { n += 1 }
+    if !(x == y && y == z && z == x) { n += 2 } else { n += 4 }
+    while x == y && y == z && z == x {
+        n += 8
+        break
+    }
+    n += x == y && y == z && z == x ? 16 : 32
+    let v = x == y && y == z && z == x
+    if v { n += 64 }
+    return n
+}
+print("nums14", answers(nums14, nums))
+func nums15(x, y, z) {
+    let n = 0
+    if x != y || y != z || z != x { n += 1 }
+    if !(x != y || y != z || z != x) { n += 2 } else { n += 4 }
+    while x != y || y != z || z != x {
+        n += 8
+        break
+    }
+    n += x != y || y != z || z != x ? 16 : 32
+    let v = x != y || y != z || z != x
+    if v { n += 64 }
+    return n
+}
+print("nums15", answers(nums15, nums))
+func nums16(x, y, z) {
+    let n = 0
+    if !(x == y) && !(y != z) { n += 1 }
+    if !(!(x == y) && !(y != z)) { n += 2 } else { n += 4 }
+    while !(x == y) && !(y != z) {
+        n += 8
+        break
+    }
+    n += !(x == y) && !(y != z) ? 16 : 32
+    let v = !(x == y) && !(y != z)
+    if v { n += 64 }
+    return n
+}
+print("nums16", answers(nums16, nums))
+func nums17(x, y, z) {
+    let n = 0
+    if (x < y) == true && z > 0 { n += 1 }
+    if !((x < y) == true && z > 0) { n += 2 } else { n += 4 }
+    while (x < y) == true && z > 0 {
+        n += 8
+        break
+    }
+    n += (x < y) == true && z > 0 ? 16 : 32
+    let v = (x < y) == true && z > 0
+    if v { n += 64 }
+    return n
+}
+print("nums17", answers(nums17, nums))
+let mixed = [null, 0, 3, "", "a", 0.0, nan, [], [0], false, true]
+func mixed0(x, y, z) {
+    let n = 0
+    if x == null { n += 1 }
+    if !(x == null) { n += 2 } else { n += 4 }
+    while x == null {
+        n += 8
+        break
+    }
+    n += x == null ? 16 : 32
+    let v = x == null
+    if v { n += 64 }
+    return n
+}
+print("mixed0", answers(mixed0, mixed))
+func mixed1(x, y, z) {
+    let n = 0
+    if x != null { n += 1 }
+    if !(x != null) { n += 2 } else { n += 4 }
+    while x != null {
+        n += 8
+        break
+    }
+    n += x != null ? 16 : 32
+    let v = x != null
+    if v { n += 64 }
+    return n
+}
+print("mixed1", answers(mixed1, mixed))
+func mixed2(x, y, z) {
+    let n = 0
+    if null == x { n += 1 }
+    if !(null == x) { n += 2 } else { n += 4 }
+    while null == x {
+        n += 8
+        break
+    }
+    n += null == x ? 16 : 32
+    let v = null == x
+    if v { n += 64 }
+    return n
+}
+print("mixed2", answers(mixed2, mixed))
+func mixed3(x, y, z) {
+    let n = 0
+    if null != x && y != null { n += 1 }
+    if !(null != x && y != null) { n += 2 } else { n += 4 }
+    while null != x && y != null {
+        n += 8
+        break
+    }
+    n += null != x && y != null ? 16 : 32
+    let v = null != x && y != null
+    if v { n += 64 }
+    return n
+}
+print("mixed3", answers(mixed3, mixed))
+func mixed4(x, y, z) {
+    let n = 0
+    if x == null || y == null { n += 1 }
+    if !(x == null || y == null) { n += 2 } else { n += 4 }
+    while x == null || y == null {
+        n += 8
+        break
+    }
+    n += x == null || y == null ? 16 : 32
+    let v = x == null || y == null
+    if v { n += 64 }
+    return n
+}
+print("mixed4", answers(mixed4, mixed))
+func mixed5(x, y, z) {
+    let n = 0
+    if !(x == null) && !(y == null) { n += 1 }
+    if !(!(x == null) && !(y == null)) { n += 2 } else { n += 4 }
+    while !(x == null) && !(y == null) {
+        n += 8
+        break
+    }
+    n += !(x == null) && !(y == null) ? 16 : 32
+    let v = !(x == null) && !(y == null)
+    if v { n += 64 }
+    return n
+}
+print("mixed5", answers(mixed5, mixed))
+func mixed6(x, y, z) {
+    let n = 0
+    if !(x == null || null == y) { n += 1 }
+    if !(!(x == null || null == y)) { n += 2 } else { n += 4 }
+    while !(x == null || null == y) {
+        n += 8
+        break
+    }
+    n += !(x == null || null == y) ? 16 : 32
+    let v = !(x == null || null == y)
+    if v { n += 64 }
+    return n
+}
+print("mixed6", answers(mixed6, mixed))
+func mixed7(x, y, z) {
+    let n = 0
+    if (x != null || y != null) && z != null { n += 1 }
+    if !((x != null || y != null) && z != null) { n += 2 } else { n += 4 }
+    while (x != null || y != null) && z != null {
+        n += 8
+        break
+    }
+    n += (x != null || y != null) && z != null ? 16 : 32
+    let v = (x != null || y != null) && z != null
+    if v { n += 64 }
+    return n
+}
+print("mixed7", answers(mixed7, mixed))
+func mixed8(x, y, z) {
+    let n = 0
+    if x == null && y == null || z == null { n += 1 }
+    if !(x == null && y == null || z == null) { n += 2 } else { n += 4 }
+    while x == null && y == null || z == null {
+        n += 8
+        break
+    }
+    n += x == null && y == null || z == null ? 16 : 32
+    let v = x == null && y == null || z == null
+    if v { n += 64 }
+    return n
+}
+print("mixed8", answers(mixed8, mixed))
+func mixed9(x, y, z) {
+    let n = 0
+    if x && y != null { n += 1 }
+    if !(x && y != null) { n += 2 } else { n += 4 }
+    while x && y != null {
+        n += 8
+        break
+    }
+    n += x && y != null ? 16 : 32
+    let v = x && y != null
+    if v { n += 64 }
+    return n
+}
+print("mixed9", answers(mixed9, mixed))
+func mixed10(x, y, z) {
+    let n = 0
+    if x != null && y { n += 1 }
+    if !(x != null && y) { n += 2 } else { n += 4 }
+    while x != null && y {
+        n += 8
+        break
+    }
+    n += x != null && y ? 16 : 32
+    let v = x != null && y
+    if v { n += 64 }
+    return n
+}
+print("mixed10", answers(mixed10, mixed))
+func mixed11(x, y, z) {
+    let n = 0
+    if x && y { n += 1 }
+    if !(x && y) { n += 2 } else { n += 4 }
+    while x && y {
+        n += 8
+        break
+    }
+    n += x && y ? 16 : 32
+    let v = x && y
+    if v { n += 64 }
+    return n
+}
+print("mixed11", answers(mixed11, mixed))
+func mixed12(x, y, z) {
+    let n = 0
+    if x || y { n += 1 }
+    if !(x || y) { n += 2 } else { n += 4 }
+    while x || y {
+        n += 8
+        break
+    }
+    n += x || y ? 16 : 32
+    let v = x || y
+    if v { n += 64 }
+    return n
+}
+print("mixed12", answers(mixed12, mixed))
+func mixed13(x, y, z) {
+    let n = 0
+    if !x && y { n += 1 }
+    if !(!x && y) { n += 2 } else { n += 4 }
+    while !x && y {
+        n += 8
+        break
+    }
+    n += !x && y ? 16 : 32
+    let v = !x && y
+    if v { n += 64 }
+    return n
+}
+print("mixed13", answers(mixed13, mixed))
+func mixed14(x, y, z) {
+    let n = 0
+    if !x || !y { n += 1 }
+    if !(!x || !y) { n += 2 } else { n += 4 }
+    while !x || !y {
+        n += 8
+        break
+    }
+    n += !x || !y ? 16 : 32
+    let v = !x || !y
+    if v { n += 64 }
+    return n
+}
+print("mixed14", answers(mixed14, mixed))
+func mixed15(x, y, z) {
+    let n = 0
+    if !(x && !(y || !z)) { n += 1 }
+    if !(!(x && !(y || !z))) { n += 2 } else { n += 4 }
+    while !(x && !(y || !z)) {
+        n += 8
+        break
+    }
+    n += !(x && !(y || !z)) ? 16 : 32
+    let v = !(x && !(y || !z))
+    if v { n += 64 }
+    return n
+}
+print("mixed15", answers(mixed15, mixed))
+func mixed16(x, y, z) {
+    let n = 0
+    if x && y && z { n += 1 }
+    if !(x && y && z) { n += 2 } else { n += 4 }
+    while x && y && z {
+        n += 8
+        break
+    }
+    n += x && y && z ? 16 : 32
+    let v = x && y && z
+    if v { n += 64 }
+    return n
+}
+print("mixed16", answers(mixed16, mixed))
+func mixed17(x, y, z) {
+    let n = 0
+    if x || y || z { n += 1 }
+    if !(x || y || z) { n += 2 } else { n += 4 }
+    while x || y || z {
+        n += 8
+        break
+    }
+    n += x || y || z ? 16 : 32
+    let v = x || y || z
+    if v { n += 64 }
+    return n
+}
+print("mixed17", answers(mixed17, mixed))
+func mixed18(x, y, z) {
+    let n = 0
+    if (x || y) && z { n += 1 }
+    if !((x || y) && z) { n += 2 } else { n += 4 }
+    while (x || y) && z {
+        n += 8
+        break
+    }
+    n += (x || y) && z ? 16 : 32
+    let v = (x || y) && z
+    if v { n += 64 }
+    return n
+}
+print("mixed18", answers(mixed18, mixed))
+func mixed19(x, y, z) {
+    let n = 0
+    if (x && y) || z { n += 1 }
+    if !((x && y) || z) { n += 2 } else { n += 4 }
+    while (x && y) || z {
+        n += 8
+        break
+    }
+    n += (x && y) || z ? 16 : 32
+    let v = (x && y) || z
+    if v { n += 64 }
+    return n
+}
+print("mixed19", answers(mixed19, mixed))
+func mixed20(x, y, z) {
+    let n = 0
+    if !(x || y) && !z { n += 1 }
+    if !(!(x || y) && !z) { n += 2 } else { n += 4 }
+    while !(x || y) && !z {
+        n += 8
+        break
+    }
+    n += !(x || y) && !z ? 16 : 32
+    let v = !(x || y) && !z
+    if v { n += 64 }
+    return n
+}
+print("mixed20", answers(mixed20, mixed))
+// Its parts in order, each once, and no more of them than decide it.
+let seen = []
+func at(name, v) {
+    seen.push(name)
+    return v
+}
+func trace0(x, y, z) {
+    let r = "-"
+    if at("a", x) < at("b", y) && at("c", z) != null { r = "+" }
+    return r
+}
+let t0 = []
+for x in 0..3 { for y in 0..3 { for z in 0..3 {
+    let r = trace0(x, y, z)
+    t0.push(seen.join("") + r)
+    seen = []
+} } }
+print(t0.join(" "))
+func trace1(x, y, z) {
+    let r = "-"
+    if at("a", x) == null || at("b", y) == null || at("c", z) > 1 { r = "+" }
+    return r
+}
+let t1 = []
+for x in 0..3 { for y in 0..3 { for z in 0..3 {
+    let r = trace1(x, y, z)
+    t1.push(seen.join("") + r)
+    seen = []
+} } }
+print(t1.join(" "))
+func trace2(x, y, z) {
+    let r = "-"
+    if !(at("a", x) || at("b", y)) && at("c", z) { r = "+" }
+    return r
+}
+let t2 = []
+for x in 0..3 { for y in 0..3 { for z in 0..3 {
+    let r = trace2(x, y, z)
+    t2.push(seen.join("") + r)
+    seen = []
+} } }
+print(t2.join(" "))
+func trace3(x, y, z) {
+    let r = "-"
+    if (at("a", x) && at("b", y)) || at("c", z) == 2 { r = "+" }
+    return r
+}
+let t3 = []
+for x in 0..3 { for y in 0..3 { for z in 0..3 {
+    let r = trace3(x, y, z)
+    t3.push(seen.join("") + r)
+    seen = []
+} } }
+print(t3.join(" "))
+func trace4(x, y, z) {
+    let r = "-"
+    if x < 2 && !(at("b", y) < 1 || at("c", z) < 1) { r = "+" }
+    return r
+}
+let t4 = []
+for x in 0..3 { for y in 0..3 { for z in 0..3 {
+    let r = trace4(x, y, z)
+    t4.push(seen.join("") + r)
+    seen = []
+} } }
+print(t4.join(" "))
+func trace5(x, y, z) {
+    let r = "-"
+    if at("a", x) && (at("b", y) || at("c", z)) { r = "+" }
+    return r
+}
+let t5 = []
+for x in 0..3 { for y in 0..3 { for z in 0..3 {
+    let r = trace5(x, y, z)
+    t5.push(seen.join("") + r)
+    seen = []
+} } }
+print(t5.join(" "))

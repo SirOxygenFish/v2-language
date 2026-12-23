@@ -170,11 +170,12 @@ A tree walker over the AST plus 5.12's register code, on the interpreter thread 
 - `DictMap`: insertion-ordered slots (`None` = removed, nothing shifts) plus a hash index past 8 slots (seeded at start, so keys from outside can't be chosen to collide); compacted when slots exceed twice the entries plus 8.
 - **Frame cycles** (`env.rs` `Gc`). Leaving a frame with closures made at or below it walks what its slots reach; what has more holders than the walk found is held from outside and lives; unreached frames are cleared. A frame whose values lead nowhere isn't checked again when a closure over it is let go of (`leaf`): a cycle through it goes on through its parent, which is. A missed reference may keep memory, never free what is in use. Frames still held when left are remembered; a collection walks them all at a scope exit once the program has made as many list items, dict entries and frame slots as the last one found alive (at least 100,000). Container-only cycles and cycles through another language are never collected.
 - Freeing is iterative (drops queue their contents), so deep nesting can't overflow the stack.
+- **Small blocks** (`alloc.rs`, the program's allocator): memory of up to 128 bytes comes from lists of freed blocks, one for each 16 bytes of size, and stays the program's until it ends. The interpreter thread has lists of its own, the other threads share some under a lock, which `fork` holds; full lists go round between them. Bigger blocks are malloc's.
 - Blocks and `import`s from blocks and packages in a function resolve against its declaring file.
 ### 5.2 Equality, ordering, truthiness
 - `eq`: IEEE floats; `Int` vs `Float` exact (`f.fract() == 0.0 && -2^63 <= f < 2^63 && f as i64 == i`, never `i as f64 == f`); lists and dicts pairwise (dict order ignored); handles by session and id; functions and errors by identity (`Proxy`: session, unit, name); different types `false`, never an error.
 - `eq` and `str()` past 1,000 levels: `RecursionError: value nested too deeply (or cyclic)`.
-- Ordering: number–number (exact, NaN `false`) and str–str (code points) only. Every handle is truthy.
+- Ordering: number–number (exact, NaN `false`) and str–str (code points) only. `sort` puts NaN after every number. Every handle is truthy.
 ### 5.3 Operators
 - Ints use `checked_*` (`ValueError: integer overflow in '*'`). `%` floors, also on f64. A zero divisor: `ValueError: division by zero`.
 - Repetition uses `checked_mul` and `try_reserve_exact`; over 1 GiB of text or 100,000,000 items is `ValueError: repetition result too large: …`.
@@ -231,7 +232,8 @@ A function body compiles at its first call (`interp/compile`, `interp/vm`). The 
 - **Loop regions** (`Body.region`): a walker loop needing no heap frame compiles once.
 - **Registers** live in one `Vm.regs`; every op indexes it afresh, so no reference outlives an op. Locals are cloned where the walker clones; temporaries are moved. Scopes count as made frames (`env::made`, `env::leave_registers`).
 - **Unwinding**: each op that can fail has a plan (`Undo`, latest first) releasing temporaries, calls in progress, scopes, iterators and `try` state in the walker's order.
-- **Calls**: a compiled closure given exactly its positional arguments runs in the same dispatch loop (a window above the caller's, an activation) and uses no native stack, so the guard counts each as `VM_FRAME` bytes. Other calls take the walker's paths.
+- **Calls**: a compiled closure given exactly its positional arguments runs in the same dispatch loop (a window above the caller's, an activation) and uses no native stack, so the guard counts each as `VM_FRAME` bytes. One given fewer or by name, the rest defaulting to literals, gets its window filled in place (`call_filled`). Other calls take the walker's paths.
+- **Conditions** (`Compiler::branch`): `&&`, `||` and `!` of comparisons, bools and locals jump where they are decided, and `x == null` is a test of the tag (`JumpNull`: only null equals null). Another first operand is kept until the second is done, as the walker keeps it.
 ### 5.13 Machine code
 On Linux x86_64 compiled code runs as copy-and-patch machine code (`runtime/jit`, `interp/machine.rs`); the VM's ops stay the definition.
 - Stencils are C functions in `runtime/jit/stencils.c`; `gen.py` cuts them into `stencils.rs`, checked in with the C file's hash (a unit test fails when stale), so building V2 needs no clang.

@@ -1,0 +1,28 @@
+[199, null, true, -7, 2.5, "text", ""]
+[199, 1, true, -7, 2.5, "text", ""]
+[199, 1, false, 3, 2.5, "text", ""]
+[199, 1, 2, 3, 4, 5, 6]
+[199, null, true, -7, 2.5, "S", ""]
+[199, null, true, -7, 2.5, "text", "E"]
+[199, 8, true, -7, 2.5, "text", 9]
+[0, 1, [1], [1, 1]]
+[1, 2, [2], [2, 2]]
+[2, 3, [3], [3, 3]]
+[5, 6, [4], [4, 6]]
+[5, 6, [0], [0, 6]]
+[5, 6, [5], 1]
+5
+[[1], [2], [0, 3], [4]]
+[-9, -101, -4, -10, -109, -108] [1, 2, 3, 4, 5, 6, 7]
+[[10, 3, "abbb"], [13, 4, "abbb"], [12, 3, "zb"], 5, 7, 11, [10, 3, "abbb"]]
+[125250, 125250]
+["RecursionError", "maximum call depth (10000) exceeded"]
+[125250, 125250]
+ArityError 112: sub() missing required argument 'a'
+ArityError 113: sub() missing required argument 'a'
+ArityError 114: sub() takes 3 positional arguments but 4 were given
+ArityError 115: sub() got multiple values for argument 'a'
+ArityError 116: sub() got an unexpected argument 'z'
+TypeError 110: int has no field 'nothing'
+TypeError 110: cannot read 'nothing' of null (use ?.)
+2500

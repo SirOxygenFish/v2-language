@@ -38,6 +38,7 @@ macro_rules! stderrln {
 }
 
 mod adapters;
+mod alloc;
 mod build;
 mod cli;
 mod codec;
@@ -52,6 +53,9 @@ use std::io::Write;
 use std::process;
 
 use cli::Command;
+
+#[global_allocator]
+static SMALL: alloc::Small = alloc::Small;
 
 /// The interpreter thread's stack (INTERNALS 1.3, ch. 5), and the smaller ones tried when the
 /// system won't reserve it (a virtual memory limit, `ulimit -v`): recursion then stops sooner.
@@ -170,6 +174,7 @@ fn main() {
         match std::thread::Builder::new().name("v2-interp".into()).stack_size(size).spawn(move || {
             #[cfg(unix)]
             engines::process::take_interrupts(true);
+            alloc::mine();
             match rx.recv() {
                 Ok(c) => run(c),
                 Err(_) => 0,

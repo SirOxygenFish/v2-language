@@ -1,0 +1,140 @@
+// Calls that leave parameters to their defaults or name them, from compiled code (INTERNALS 5.12):
+// the values, the order they are worked out in, and the errors.
+
+func all(a, n = null, t = true, i = -7, f = 2.5, s = "text", e = "") {
+    return [a, n, t, i, f, s, e]
+}
+func each(k) {
+    let out = []
+    for x in 0..k {
+        out = [all(x), all(x, 1), all(x, 1, false, 3), all(x, 1, 2, 3, 4, 5, 6), all(x, s: "S"), all(e: "E", a: x), all(x, e: 9, n: 8)]
+    }
+    return out
+}
+for r in each(200) { print(r) }
+
+// A default that is code runs in the call, each time, and sees the parameters before it.
+let made = 0
+func fresh() {
+    made += 1
+    return [made]
+}
+func code(a, b = a + 1, c = fresh(), d = c + [b]) { return [a, b, c, d] }
+func codes() {
+    let out = []
+    for x in 0..3 { out.push(code(x)) }
+    out.push(code(5, 6))
+    out.push(code(5, c: [0]))
+    out.push(code(5, d: 1))
+    return out
+}
+for r in codes() { print(r) }
+print(made)
+
+// A list made for one call is not the next one's.
+func add(x, to = []) {
+    to.push(x)
+    return to
+}
+func adds() { return [add(1), add(2), add(3, [0]), add(4)] }
+print(adds())
+
+// Named arguments run in the order written, and a local handed over is a copy of the name's value.
+let log = []
+func note(x) {
+    log.push(x)
+    return x
+}
+func sub(a, b = 100, c = 10) { return a - b - c }
+func named() {
+    let x = 1
+    let r = [sub(b: note(1), a: note(2)), sub(note(3), c: note(4)), sub(c: note(5), b: note(6), a: note(7))]
+    r.push(sub(x, b: x))
+    r.push(sub(x))
+    x += 1
+    r.push(sub(x))
+    return r
+}
+print(named(), log)
+
+// Parameters that are changed, captured, or hold the last reference to their value.
+func changed(n, step = 3, text = "a") {
+    while n < 10 {
+        n += step
+        text += "b"
+    }
+    return [n, step, text]
+}
+func capture(a, by = 2) {
+    let grow = () => {
+        a += by
+        return a
+    }
+    grow()
+    return grow
+}
+func uses() {
+    let g = capture(1)
+    let h = capture(1, by: 5)
+    return [changed(1), changed(1, 4), changed(9, text: "z"), g(), g(), h(), changed(1)]
+}
+print(uses())
+
+// Recursion through a default and a named argument.
+func down(n, acc = 0) {
+    if n == 0 { return acc }
+    return down(n - 1, acc: acc + n)
+}
+func sum_down(n, acc = 0) { return n == 0 ? acc : n + sum_down(n - 1) }
+func deep() { return [down(500), sum_down(500)] }
+print(deep())
+func forever(n, m = 1) { return forever(n + 1) }
+func endless() {
+    try {
+        return forever(0)
+    } catch e {
+        return [e.type, e.message]
+    }
+}
+print(endless())
+print(deep())
+
+// The errors, with the call's line.
+func fails(f) {
+    try {
+        return f()
+    } catch e {
+        return "${e.type} ${e.line}: ${e.message}"
+    }
+}
+func bad(a, b = 1) { return a.nothing + b }
+let attempts = [
+    () => sub(),
+    () => sub(b: 1),
+    () => sub(1, 2, 3, 4),
+    () => sub(1, a: 2),
+    () => sub(1, z: 2),
+    () => bad(1),
+    () => bad(null, b: 2),
+]
+for f in attempts { print(fails(f)) }
+
+// What a call was given goes when the call ends, by an error too.
+func thrower(x, why = "no") { throw why }
+func thrown() {
+    let n = 0
+    for i in 0..500 {
+        try {
+            thrower([i])
+        } catch e {
+            n += len(e.message)
+        }
+        try {
+            thrower(why: "yes", x: "${i}")
+        } catch e {
+            n += len(e.message)
+        }
+    }
+    return n
+}
+print(thrown())

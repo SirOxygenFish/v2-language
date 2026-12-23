@@ -94,3 +94,18 @@ for f in floats { print(f, -f, "${f}", to_json(f)) }
 for f in [0.5, 1.5, 2.5, 0.05, 0.15, 0.25, 2.675, 1.005, -0.04, -2.5, 1234.5678, 1e20, 123456789012.345] { print(round(f, 1), round(f, 2), round(f, 3), round(f, 20)) }
 // Two decimals as near as each other and as short: str() takes the one further from 0, JSON the even one.
 for f in [1125899906842624.25, 1125899906842625.75] { print(f, -f, to_json(f)) }
+
+// NaN, of either sign, is after every number.
+let inf = 1e308 * 10
+let nan = inf - inf
+let with_nan = [2.0, nan, 1.0, float("nan"), -inf, inf, 0.0, -1.0]
+with_nan.sort()
+print(with_nan)
+with_nan.sort(reverse: true)
+print(with_nan)
+let mixed_nan = [2, nan, 1, 9007199254740993, float("nan"), 9007199254740992.0, -5, 0.5]
+mixed_nan.sort()
+print(mixed_nan)
+let by_nan = [[1, nan], [2, 1.0], [3, float("nan")], [4, 0], [5, 1]]
+by_nan.sort(q => q[1])
+print(by_nan.map(q => q[0]))

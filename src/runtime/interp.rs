@@ -1884,29 +1884,12 @@ impl Interp {
     /// the parameters left taking their defaults in it, the body. Compiled code's calls with
     /// named arguments or defaults end here too (5.12).
     pub(super) fn call_named_values(&mut self, decl: &FuncDecl, captured: &Env, name: &Rc<str>, mut values: [Option<Value>; MAX_DIRECT], at: Span) -> Exec<Value> {
-        // A compiled callee whose parameters left out all default to a literal: its window, as a
-        // positional call's (5.12). A default that is code is evaluated in the frame, in order.
-        if let Some(code) = vm::compiled(decl) {
-            let literal = |d: &Option<Expr>| match d.as_ref().map(|e| &e.kind) {
-                Some(ExprKind::Null) => Some(Value::Null),
-                Some(ExprKind::Bool(b)) => Some(Value::Bool(*b)),
-                Some(ExprKind::Int(n)) => Some(Value::Int(*n)),
-                Some(ExprKind::Float(x)) => Some(Value::Float(*x)),
-                Some(ExprKind::Str(s)) => Some(Value::Str(s.clone().into())),
-                _ => None,
-            };
-            let is_literal = |d: &Option<Expr>| {
-                matches!(d.as_ref().map(|e| &e.kind), Some(ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_)))
-            };
-            let n = decl.params.len();
-            if decl.params.iter().zip(values.iter()).all(|((_, d), v)| v.is_some() || is_literal(d)) {
-                for ((_, d), v) in decl.params.iter().zip(values.iter_mut()) {
-                    if v.is_none() {
-                        *v = literal(d);
-                    }
-                }
-                return self.call_compiled_values(code, captured, name, values.into_iter().take(n).map(|v| v.expect("filled")), at);
+        if let Some(code) = vm::compiled(decl).filter(|_| vm::literals_for(decl, |i| values[i].is_some())) {
+            let base = self.window(code.nregs);
+            for (i, v) in values.into_iter().take(decl.params.len()).enumerate() {
+                *self.reg(base + i) = v;
             }
+            return self.call_filled(decl, code, captured, name, base, at);
         }
         self.enter(name, at)?;
         let frame = new_frame(&decl.layout, Some(captured));
@@ -2304,7 +2287,7 @@ impl Interp {
             return Ok(Value::Null);
         }
         // The method's name (`str.split`) is for the binder's messages only: made when it checks.
-        let args = match super::call::bind_plain(def.params, pos, named) {
+        let mut args = match super::call::bind_plain(def.params, pos, named) {
             Ok(args) => args,
             Err((pos, named)) => {
                 let fname = format!("{}.{}", o.type_name(), def.name);
@@ -2313,7 +2296,7 @@ impl Interp {
                 self.at(bind_spec(&fname, def.params, pos, named), name.span).inspect_err(|f| methods::utf8_only(&fname, f, utf8))?
             }
         };
-        let r = (def.f)(self, o, args, name.span);
+        let r = (def.f)(self, o, &mut args, name.span);
         self.at(r, name.span)
     }
 
@@ -2466,7 +2449,7 @@ impl Interp {
             }
             Value::Dict(d) => match k {
                 Value::Str(key) => {
-                    if d.borrow_mut().insert(key.into(), v).is_none() {
+                    if d.borrow_mut().set(key, v).is_none() {
                         env::made(1);
                     }
                     Ok(())

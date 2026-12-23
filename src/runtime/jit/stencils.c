@@ -100,11 +100,12 @@ struct St {
     // The value of a dict (a register) for a key (another, a string): null when it isn't there or the
     // dict is in use. Changes nothing.
     Reg *(*find)(St *, const Reg *, const Reg *);
+    Reg *(*set_key)(St *, Reg *);
 };
 // machine.rs checks the same offsets of its `St`, jit/mod.rs those of its `Cache`.
 static_assert(offsetof(St, call) == 14 * 8 && offsetof(St, code) == 15 * 8 && offsetof(St, floor) == 18 * 8);
 static_assert(offsetof(St, epoch) == 21 * 8 && offsetof(St, depth) == 22 * 8 && offsetof(St, frames) == 26 * 8);
-static_assert(offsetof(St, rets) == 29 * 8 && offsetof(St, num) == 31 * 8 && sizeof(St) == 35 * 8);
+static_assert(offsetof(St, rets) == 29 * 8 && offsetof(St, num) == 31 * 8 && sizeof(St) == 36 * 8);
 static_assert(offsetof(Cache, made) == 16 && offsetof(Cache, entry) == 24 && offsetof(Cache, nregs) == 48 && sizeof(Cache) == 64);
 
 // Operand holes: their "addresses" are the values patched in. Weak, so the compiler can't take
@@ -181,6 +182,7 @@ static inline const Reg *konst(void) {
 // offset 8, or at 16 where that is 0 (a string that grew: both kinds of string have one tag).
 static inline int rc_kind(const Reg *p) { return TAG(p) < 64 && ((rc_tags() >> TAG(p)) & 1); }
 static inline void count_up(uint64_t w1, uint64_t w2) { *(uint64_t *)(w1 ? w1 : w2) += 1; }
+static inline int64_t *count(const Reg *p) { return (int64_t *)(p->w[1] ? p->w[1] : p->w[2]); }
 
 static inline void put_int(Reg *d, int64_t x) {
     d->w[0] = (uint8_t)HOLE(_JIT_T_INT);
@@ -469,12 +471,24 @@ PN int64_t op_index(Reg *r, St *st) {
     NEXT;
 }
 
-// `SetIndex`, as `Index` finds it, over an item that needs no drop: the list or dict, the index and
+// `SetIndex`: a dict's new key, or as `Index` finds it, over an item that needs no drop: the list or dict, the index and
 // the value in the registers from `d` on, all three moved out.
 PN int64_t op_set_index(Reg *r, St *st) {
     Reg *d = REG(_JIT_D);
-    Reg *e = item(st, d, d + 1, 1);
-    if (!e || LAST(d) || !PLAIN(e) || IS(d + 2, _JIT_T_NONE)) SLOW;
+    if (IS(d + 2, _JIT_T_NONE)) SLOW;
+    Reg *e;
+    if (IS(d, _JIT_T_DICT)) {
+        if (LAST(d) || !key(d + 1)) SLOW;
+        e = st->set_key(st, d);
+        if ((uintptr_t)e == 1) {
+            LET_GO(d);
+            DROP_KEY(d + 1);
+            NEXT;
+        }
+    } else {
+        e = item(st, d, d + 1, 1);
+    }
+    if (!e || LAST(d) || !PLAIN(e)) SLOW;
     uint64_t w0 = d[2].w[0], w1 = d[2].w[1], w2 = d[2].w[2];
     e->w[0] = w0;
     e->w[1] = w1;
@@ -710,6 +724,23 @@ PN int64_t op_jump_if_not(Reg *r, St *st) {
     JUMP;
 }
 
+// The register `p` let go of, unless it is the last to hold its value: that goes to Rust.
+#define LET(p) do { if (!PLAIN(p)) { if (!rc_kind(p) || *count(p) == 1) SLOW; *count(p) -= 1; } EMPTY(p); } while (0)
+
+// `JumpNull`: to `_JIT_JUMP` when a local (`_t`: a temporary, let go of) is null, or when it isn't.
+#define JNULL(name, TEMP, YES, NO)                                                     \
+    PN int64_t name(Reg *r, St *st) {                                                  \
+        Reg *c = REG(_JIT_A);                                                           \
+        int null = IS(c, _JIT_T_PLO);                                                   \
+        if (TEMP) LET(c);                                                               \
+        if (null) YES;                                                                  \
+        NO;                                                                             \
+    }
+JNULL(op_jnull, 0, JUMP, NEXT)
+JNULL(op_jnull_t, 1, JUMP, NEXT)
+JNULL(op_jvalue, 0, NEXT, JUMP)
+JNULL(op_jvalue_t, 1, NEXT, JUMP)
+
 // `Neg` of an int (the smallest has no negation: the VM raises the overflow) or a float (its sign
 // bit turned), and `Not` of a bool: the operand a local's or a temporary (`_t`).
 #define NEG(name, TEMP)                                                                \
@@ -778,11 +809,10 @@ JC(CO_RR, op_cadd_rr, RR, __builtin_add_overflow)
 JC(CO_RR, op_csub_rr, RR, __builtin_sub_overflow)
 JC(CO_RR, op_cmul_rr, RR, __builtin_mul_overflow)
 
-// `Clear` of a plain value.
+// `Clear`.
 PN int64_t op_clear(Reg *r, St *st) {
     Reg *a = REG(_JIT_A);
-    if (!PLAIN(a)) SLOW;
-    EMPTY(a);
+    LET(a);
     NEXT;
 }
 
