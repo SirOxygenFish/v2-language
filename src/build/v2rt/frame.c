@@ -16,16 +16,30 @@ Frame *v2_frame(const Layout *l, Frame *parent) {
     return f;
 }
 
+static void empty(V *slot) {
+    V old = *slot;
+    *slot = (V){.t = T_EMPTY};
+    v2_dec(old);
+}
+
+/* Whether the slot has a function made over f that nothing else holds. */
+static int own(Frame *f, V *slot) { return slot->t == T_FUNC && slot->o->rc == 1 && ((Func *)slot->o)->env == f; }
+
 /* A scope ends (5.6): a frame something else still holds (a closure) keeps only the slots a
- * function made in the scope uses, cleared in slot order; then the scope's own reference goes. */
+ * function made in the scope uses, cleared in slot order; then the scope's own reference goes.
+ * When only functions in its own slots hold it, they go with it; any other is the collector's (gc.c). */
 void v2_leave(Frame *f) {
     if (f->h.rc > 1 && f->l->module < 0) {
+        uint32_t inner = 0;
         for (int i = 0; i < f->l->n; i++) {
-            if (!f->l->kept[i] && f->s[i].t != T_EMPTY) {
-                V old = f->s[i];
-                f->s[i] = (V){.t = T_EMPTY};
-                v2_dec(old);
-            }
+            if (f->l->kept[i]) inner += own(f, &f->s[i]);
+            else if (f->s[i].t != T_EMPTY) empty(&f->s[i]);
+        }
+        if (f->h.rc > inner + 1) {
+            if (!f->h.gc) v2_mark(&f->h);
+        } else {
+            for (int i = 0; i < f->l->n; i++)
+                if (own(f, &f->s[i])) empty(&f->s[i]);
         }
     }
     v2_decref_obj(&f->h);

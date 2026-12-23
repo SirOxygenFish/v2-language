@@ -1,0 +1,50 @@
+// Garbage that is few objects and much memory: a built program's collector comes for the memory too (INTERNALS 23.3).
+// Each way makes 400 MB or more of it. A run leaves cycles of lists and dicts alone (5.1), so it makes few.
+let built = env("V2_TEST_BUILD") != null
+func pages() { return int(read_file("/proc/self/statm").split(" ")[1]) }
+let long = "x" * 200000
+let ways = {
+    // the scope goes when it ends: only its own functions hold it
+    parser: i => {
+        let text = long + str(i)
+        let at = 0
+        func letter() { at += 1; return at < 3 ? letter() : text[at] }
+        func again() { return letter() }
+        return again()
+    },
+    object: i => { let o = {text: long + str(i)}; o.first = () => o.text[0]; return o.first() },
+    list: i => { let xs = [long + str(i)]; xs.push(xs); return xs[1][0][0] },
+    inner_scope: i => { let f = null; if i >= 0 { let text = long + str(i); f = () => [f, text] }; return f()[1][0] },
+    // small ones, many in each: their memory is used again, so it stops growing only when they are collected in time
+    lists: i => { let xs = []; for k in 0..2500 { xs.push([i, k]) }; let d = {xs: xs}; d.me = d; return d.me.xs[7][1] == 7 ? "x" : "?" },
+    texts: i => { let xs = []; for k in 0..2500 { xs.push("text ${i} number ${k}") }; let d = {xs: xs}; d.me = d; return d.me.xs[7][-1] == "7" ? "x" : "?" }
+}
+for name, way in ways {
+    let before = pages()
+    let most = 0
+    for i in 0..(!built ? 20 : name == "object" ? 8000 : 2000) {
+        if way(i) != "x" { print(name, i) }
+        if i % 50 == 0 { most = max(most, pages() - before) }
+    }
+    if built && most > (name == "parser" ? 5000 : name == "object" ? 30000 : 64000) { print(name, "took", most, "pages") }
+}
+print("done")
+
+// What lives through the collections stays whole.
+let kept = []
+for i in 0..(built ? 1500 : 20) {
+    let o = {n: i, text: long + str(i)}
+    o.me = [o]
+    o.get_n = () => o.me[0].n
+    if i % 10 == 0 { kept.push(o) }
+}
+let sum = 0
+for o in kept { sum += o.get_n() - o.n + len(o.me[0].text) - len(str(o.n)) }
+print(sum == len(kept) * 200000)
+
+// So does a function that its scope's own name holds too, and one of another scope that only this scope holds.
+func itself() { func me() { return me }; return me }
+func adder(n) { return x => x + n }
+func doubled(f) { return x => f(x) * 2 }
+let f = itself()
+print(f()() == f, doubled(adder(5))(1))

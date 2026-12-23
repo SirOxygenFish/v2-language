@@ -281,6 +281,7 @@ static inline const MTable *v2_methods_of(V o) {
     return k <= T_DICT - T_STR && v2_prog->methods[k].n ? &v2_prog->methods[k] : NULL;
 }
 extern Err *v2_err;       /* the error being raised */
+extern size_t v2_taken;   /* value.c */
 extern Frame *v2_builtins; /* the builtins' frame, the root of every chain */
 
 /* -- memory ------------------------------------------------------------------------------------ */

@@ -13,7 +13,6 @@ int v2_ncalls;
 static int calls_cap;
 
 V v2_closure(const V2Fn *fn, Frame *env) {
-    if (env->l->module < 0 && !env->h.gc) v2_mark(&env->h);
     Func *f = v2_obj_new(sizeof(Func), T_FUNC);
     f->fn = fn;
     f->env = env;

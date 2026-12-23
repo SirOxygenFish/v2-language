@@ -1,0 +1,27 @@
+// requires: py
+// Errors from Python in garbage cycles: a built program's collector (INTERNALS 23.3) frees what each holds.
+// A run leaves cycles of dicts alone (5.1).
+@py {
+    def fail(i):
+        raise ValueError(f"error {i} " + "x" * 20000)
+    @export { fail }
+}
+import { fail } from @py
+func one(i) {
+    try { fail(i) } catch e {
+        let o = {e: e}
+        o.me = o
+        return o.me.e.message.starts_with("error ${i} x")
+    }
+}
+func pages() { return int(read_file("/proc/self/statm").split(" ")[1]) }
+let built = env("V2_TEST_BUILD") != null
+let n = built ? 2500 : 25
+let wrong = 0
+let before = 0
+for i in 0..4 * n {
+    if i == n { before = pages() }
+    if !one(i) { wrong += 1 }
+}
+let more = pages() - before
+print(wrong, !built || more < 20000 ? "freed" : more)

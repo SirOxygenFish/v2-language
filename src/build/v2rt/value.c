@@ -22,15 +22,19 @@ _Noreturn static void out_of_memory(size_t n) {
     abort();
 }
 
+size_t v2_taken; /* the bytes asked of malloc so far: gc.c looks at the program's memory after so many */
+
 void *v2_alloc(size_t n) {
     void *p = malloc(n ? n : 1);
     if (!p) out_of_memory(n);
+    v2_taken += n;
     return p;
 }
 
 void *v2_realloc(void *p, size_t n) {
     void *q = realloc(p, n ? n : 1);
     if (!q) out_of_memory(n);
+    v2_taken += n;
     return q;
 }
 
@@ -347,6 +351,7 @@ List *v2_list_try(size_t cap) {
     size_t bytes = cap * sizeof(V);
     V *items = (bytes + 15) / 16 < SMALL ? v2_arr(bytes) : malloc(bytes);
     if (cap && !items) return NULL;
+    v2_taken += bytes;
     List *l = v2_obj_new(sizeof(List), T_LIST);
     l->len = 0;
     l->cap = cap;
@@ -358,6 +363,7 @@ List *v2_list_try(size_t cap) {
 Str *v2_str_try(size_t n) {
     Str *s = malloc(sizeof(Str) + n + 1);
     if (!s) return NULL;
+    v2_taken += n;
     s->h = (Obj){1, T_STR, 0, 0, 0};
     s->len = n;
     s->cap = 0;
