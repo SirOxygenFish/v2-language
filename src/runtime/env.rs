@@ -126,7 +126,7 @@ impl Drop for Frame {
         // Gone at thread exit, when the array is simply freed.
         let _ = SPARE.try_with(|s| {
             let mut spare = s.borrow_mut();
-            if spare.len() < MAX_SPARE {
+            if spare.len() < MAX_SPARE && slots.capacity() != 0 {
                 spare.push(slots);
             }
         });
@@ -523,8 +523,9 @@ fn leave_checked(env: Env, ticks: u32) {
     }
     trim(&env);
     // What trim let go of held the last closure over it, and what is left reaches no other frame:
-    // the walk would find this one garbage and nothing else (5.1).
-    if Rc::strong_count(&env) == 1 && env.slots.borrow().iter().flatten().all(|s| leads_nowhere(&s.value)) {
+    // the walk would find this one garbage and nothing else (5.1). Or it keeps nothing: a cycle through
+    // it is one through its parent, which is looked at when it is left.
+    if hollow(&env) || Rc::strong_count(&env) == 1 && env.slots.borrow().iter().flatten().all(|s| leads_nowhere(&s.value)) {
         pool(env);
         if due {
             collect();
@@ -572,6 +573,19 @@ fn leave_checked(env: Env, ticks: u32) {
     }
 }
 
+/// Whether nothing made in the scope uses its names (`Names::hollow`). A walk sees no slots in such a
+/// frame and doesn't count it as work, so compiled code may leave it out (`stand_in`).
+fn hollow(env: &Env) -> bool {
+    env.layout.borrow().hollow()
+}
+
+/// What a function made in a scope that compiled code gave no frame, as it is `hollow`, has for that
+/// frame (5.12): not counted as made (the scope's registers are), and nothing to leave.
+pub fn stand_in(parent: &Env) -> Env {
+    thread_local!(static NONE: Layout = Layout::default());
+    NONE.with(|none| borrowed(none, Vec::new(), parent))
+}
+
 /// Whether no value in the frame leads to another: at a glance, so not when it holds a long list or
 /// dict. A call of a closure lets go of the call's copy each time, over such a frame as a rule.
 fn leaf(env: &Env) -> bool {
@@ -592,7 +606,7 @@ fn weight_of_leaf(env: &Env) -> Option<usize> {
     if env.parent.as_ref().is_some_and(|p| Rc::strong_count(p) == 1) {
         return None;
     }
-    let mut n = 1 + usize::from(env.parent.is_some());
+    let mut n = 1 + usize::from(env.parent.as_ref().is_some_and(|p| !hollow(p)));
     for slot in env.slots.borrow().iter().flatten() {
         if !leads_nowhere(&slot.value) || weight(&slot.value).is_some() {
             return None;
@@ -922,7 +936,7 @@ impl Node {
     fn each(&self, f: &mut dyn FnMut(Ref<'_>) -> bool) -> bool {
         match self {
             Node::Frame(env) => {
-                if let Ok(slots) = env.slots.try_borrow() {
+                if let (false, Ok(slots)) = (hollow(env), env.slots.try_borrow()) {
                     let window = env.window.get() as usize;
                     for (i, slot) in slots.iter().enumerate() {
                         let value = match slot {
@@ -1124,6 +1138,9 @@ fn walk_in(out: &mut Option<Found>, scratch: &mut Scratch, seeds: &[Env], lazy: 
         // SAFETY: as above; a copy, as `nodes` grows under it.
         let node = ManuallyDrop::new(unsafe { std::ptr::read(&nodes[k].node) });
         let first = edges.len();
+        // A frame that keeps nothing isn't work, wherever a run has one (`stand_in`).
+        let skips = |r: &Ref<'_>| matches!(r, Ref::Frame(f) if hollow(f));
+        let own = usize::from(!matches!(&*node, Node::Frame(f) if hollow(f)));
         let mut items = 0;
         let mut held = 0;
         let mut over = false;
@@ -1133,7 +1150,7 @@ fn walk_in(out: &mut Option<Found>, scratch: &mut Scratch, seeds: &[Env], lazy: 
                 return false;
             }
             budget -= 1;
-            items += 1;
+            items += usize::from(!skips(&r)) * own;
             let Some((addr, count)) = r.target() else {
                 if let Ref::Value(v) = r {
                     if let Some((at, w)) = weight(v) {
@@ -1196,7 +1213,7 @@ fn walk_in(out: &mut Option<Found>, scratch: &mut Scratch, seeds: &[Env], lazy: 
             return;
         }
         nodes[k].edges = (first, edges.len());
-        nodes[k].items = items + 1;
+        nodes[k].items = items + own;
         nodes[k].held = held;
     }
     // What something outside holds lives, with all it reaches.
@@ -1247,8 +1264,9 @@ mod tests {
         f
     }
 
+    /// A frame the tests declare names in: one no resolver walked, so not `hollow`.
     fn frame() -> Env {
-        new_frame(&Layout::default(), None)
+        new_frame(&Rc::new(std::iter::empty().collect()), None)
     }
 
     #[test]

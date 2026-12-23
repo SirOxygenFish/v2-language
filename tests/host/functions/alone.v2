@@ -1,0 +1,128 @@
+// DOCS 7: a function made in another one uses the variables around it. INTERNALS 5.12: where it uses none of those of the scopes
+// it is made in, compiled code gives these no frame; what it does use is as far out as before.
+let top = 100
+let log = []
+func bump(n) {
+    top += n
+    return top
+}
+
+// In a function, an `if`, loops, `try`, `catch` and `finally`; loops at the top level.
+func places(xs) {
+    let here = 1
+    let out = [xs.map(x => x + 1)]
+    if here == 1 {
+        let there = 2
+        out.push(xs.filter(x => x > there - there + 1))
+        out.push(xs.map(x => x * top))
+    }
+    for i, x in xs {
+        let k = i
+        out.push([k].map(v => v - 1)[0])
+        while k < 1 {
+            let deep = k
+            out.push([deep, 5].map(v => bump(v)))
+            k += 1
+        }
+    }
+    try {
+        let f = m => { throw "no ${m}" }
+        f("way")
+    } catch e {
+        let say = s => "caught " + s
+        out.push(say(e.message))
+    } finally {
+        let last = () => "last"
+        out.push(last())
+    }
+    return out
+}
+for k in 0..3 { print(places([1, 2])) }
+for i in 0..3 {
+    let kept = i
+    log.push(() => top)
+    log.push([kept].map(x => x * 3)[0])
+}
+print(log[0](), log[1], log[3], log[5], log[0] == log[2], log[0] == log[0])
+
+// `func`s, made as their scope is entered: used before the line they are on, one from another.
+func helpers(n) {
+    let r = double(n)
+    if n > 1 {
+        let s = square(n)
+        r += s
+        func square(x) { return x * x }
+    }
+    for i in 0..2 {
+        r += less(i)
+        func less(x) { return x - 1 }
+    }
+    func double(x) { return x * 2 }
+    double = 5
+    return r + double
+}
+print(helpers(1), helpers(4), helpers(4))
+
+// Over a scope that a function does use, one or two further out, with one in between that nothing uses.
+func outer(a) {
+    let b = a * 2
+    func mid(c) {
+        let d = c
+        if d > 0 {
+            let e = d
+            return [c, e].map(x => x + b)
+        }
+        return [d].map(x => [x].map(y => y + a)[0])
+    }
+    b += 1
+    return [mid(1), mid(0), mid]
+}
+for k in 0..3 { print(outer(k)[0], outer(k)[1], outer(10)[2](1)) }
+func counter() {
+    let n = 0
+    return (up) => {
+        let step = 1
+        if up {
+            let m = 0
+            [1, 2].map(x => { n += x })
+        }
+        return n
+    }
+}
+let c = counter()
+print(c(true), c(false), c(true), counter()(false))
+
+// What it uses may be declared later, or not at all.
+func early() { return [1].map(x => x + later) }
+try { print(early()) } catch e { print(e.type, e.message) }
+let later = 7
+print(early())
+func typo(total) {
+    let count = 1
+    if count { return [1].map(x => x + totl) }
+}
+try { typo(1) } catch e { print(e.type, e.message) }
+func shade(top) { return [1].map(x => x + top) }
+print(shade(5), [1].map(x => x + top)[0] == top + 1)
+
+// In a statement run whole by the walker.
+func whole() {
+    let mine = 3
+    try { nowhere += len([() => mine, () => 1]) } catch e { print(e.type) }
+    try { print += len([1].map(x => x)) } catch e { print(e.type) }
+    return mine
+}
+print(whole())
+
+// Those of two files, turn by turn.
+import "./fixtures/alone.v2" as other
+func ours(x) { return [x].map(v => v + top)[0] }
+top = 1000
+for k in 0..3 { print(ours(k), other.theirs(k), other.keep(k)(1), other.count()) }
+let many = range(3000).map(i => {
+    let j = i
+    return x => x + 1
+})
+let sum = 0
+for f in many { sum += f(1) }
+print(sum, len(many))

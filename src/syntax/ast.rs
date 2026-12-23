@@ -33,12 +33,14 @@ pub type Layout = Rc<Names>;
 pub struct Names {
     names: Box<[Rc<str>]>,
     kept: Box<[bool]>,
+    /// Whether any is.
+    keeps: bool,
 }
 
 impl Names {
     pub fn new(names: Vec<Rc<str>>, kept: Vec<bool>) -> Names {
         debug_assert_eq!(names.len(), kept.len());
-        Names { names: names.into(), kept: kept.into() }
+        Names { keeps: kept.contains(&true), names: names.into(), kept: kept.into() }
     }
 
     /// Whether a function made inside the scope uses slot `i`.
@@ -46,11 +48,17 @@ impl Names {
         self.kept.get(i).copied().unwrap_or(true)
     }
 
+    /// Whether no function made inside the scope uses any of its names: such a function can't tell
+    /// its frame from an empty one (5.1, 5.12).
+    pub fn hollow(&self) -> bool {
+        !self.keeps
+    }
+
     /// These names and `name` after them, its slot kept.
     pub fn with(&self, name: Rc<str>) -> Names {
         let names = self.names.iter().cloned().chain(std::iter::once(name)).collect();
         let kept = self.kept.iter().copied().chain(std::iter::once(true)).collect();
-        Names { names, kept }
+        Names { names, kept, keeps: true }
     }
 }
 
@@ -66,7 +74,7 @@ impl FromIterator<Rc<str>> for Names {
     fn from_iter<I: IntoIterator<Item = Rc<str>>>(it: I) -> Names {
         let names: Box<[Rc<str>]> = it.into_iter().collect();
         let kept = vec![true; names.len()].into();
-        Names { names, kept }
+        Names { names, kept, keeps: true }
     }
 }
 

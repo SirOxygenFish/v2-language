@@ -415,15 +415,24 @@ impl Compiler {
         }
     }
 
-    /// Where a closure made here goes, if compiled code can make it: over the code's `captured`,
-    /// which is the frame the walker would make it over only where no scope of the code's own
-    /// with a frame is open (framed code's function scope is its frame).
-    fn closure_here(&self) -> Result<(), Why> {
-        match (self.region, self.framed, self.open.len()) {
-            (true, _, 0) | (false, true, 1) => Ok(()),
-            (false, false, 1) => Err(Why::Frame),
-            _ => Err(Why::Ineligible),
+    /// Whether compiled code can make a closure here: over its `captured` (framed code's function
+    /// scope is that frame), with a stand-in for each scope open in it, whose frame the walker
+    /// would make. So nothing made in those scopes may use their names (`Names::hollow`). How many.
+    fn closure_here(&self) -> Result<u8, Why> {
+        let own = usize::from(self.framed);
+        let hollow = |s: &Scope| self.scopes[s.id as usize].1.hollow();
+        if !self.open.iter().skip(own.max(usize::from(!self.region))).all(hollow) {
+            return Err(Why::Ineligible);
         }
+        if !self.region && !self.framed && !hollow(&self.open[0]) {
+            return Err(Why::Frame);
+        }
+        u8::try_from(self.open.len() - own).ok().filter(|&n| n < 200).ok_or(Why::Ineligible)
+    }
+
+    /// A closure of the function at `site` made into `dst`, over `over` scopes' stand-ins.
+    fn make_closure(&mut self, dst: u16, over: u8, site: u32) {
+        self.emit(Op::Frame { what: 2 + over, a: dst, b: site });
     }
 
     /// A statement the walker runs (`WalkerStmt`) makes its closures over the scopes lent it, so
@@ -434,7 +443,7 @@ impl Compiler {
             return Err(Why::Ineligible);
         }
         if holds_expr(value) {
-            return self.closure_here();
+            self.closure_here()?;
         }
         Ok(())
     }
@@ -708,9 +717,9 @@ impl Compiler {
                 self.emit(Op::FStrEnd { dst });
             }
             ExprKind::Func(_) => {
-                self.closure_here()?;
+                let over = self.closure_here()?;
                 let site = self.site(e.span, Node::Expr(e));
-                self.emit(Op::Frame { what: 2, a: dst, b: site });
+                self.make_closure(dst, over, site);
             }
             ExprKind::Block(_) => return Err(Why::Ineligible),
         }
@@ -1080,7 +1089,17 @@ impl Compiler {
 
     // -- statements -------------------------------------------------------------------------------
 
+    /// A body's statements, its `func`s made first (5.6); the walker makes those of framed code's own scope.
     fn stmts(&mut self, stmts: &[Stmt]) -> Result<(), Why> {
+        let made = self.framed && self.open.len() == 1;
+        for s in stmts.iter().filter(|_| !made) {
+            if let StmtKind::Func(decl) = &s.kind {
+                let over = self.closure_here()?;
+                let dst = self.declare(decl.name.as_ref().expect("a `func` statement's name"), false);
+                let site = self.site(s.span, Node::Stmt(s));
+                self.make_closure(dst, over, site);
+            }
+        }
         for s in stmts {
             self.stmt(s)?;
         }
@@ -1565,13 +1584,9 @@ impl Compiler {
                 self.emit(Op::Throw { src: t, site });
                 self.next_temp = t;
             }
-            // Hoisted by the walker before the body runs: in framed code's own scope only.
-            StmtKind::Func(_) if !self.region && self.open.len() == 1 => {
-                if !self.framed {
-                    return Err(Why::Frame);
-                }
-            }
-            StmtKind::Func(_) | StmtKind::Import { .. } | StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Block(_) | StmtKind::Lang { .. } => return Err(Why::Ineligible),
+            // Made already (`stmts`).
+            StmtKind::Func(_) => {}
+            StmtKind::Import { .. } | StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Block(_) | StmtKind::Lang { .. } => return Err(Why::Ineligible),
             StmtKind::Try { body, catch, finally } => {
                 // `exec_try` (5.8): the error, kept while a catch or finally runs, in `perr`.
                 let perr = self.alloc()?;

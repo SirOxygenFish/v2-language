@@ -27,7 +27,8 @@ func remembered(big) {
 }
 let hold = remembered(null)
 func framed() {
-    saved.push(() => 1)
+    let one = 1
+    saved.push(() => one)
     let data = range(300000)
     for i in 0..1 {
     }

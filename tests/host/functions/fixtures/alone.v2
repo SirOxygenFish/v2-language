@@ -1,0 +1,14 @@
+let top = 1
+let calls = 0
+func theirs(x) {
+    calls += 1
+    return [x].map(v => v + top)[0]
+}
+func keep(x) {
+    let y = x
+    return v => {
+        top += v
+        return top
+    }
+}
+func count() { return calls }

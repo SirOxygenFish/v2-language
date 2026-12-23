@@ -1,0 +1,38 @@
+// requires: py
+// built: collects cycles at other times (DOCS 15.1)
+// INTERNALS 5.1: a scope whose functions use none of its names is nothing a collection looks for, so `held` leaves none
+// waiting. The first scope with something to look for is `tie`'s, 460,000 values in: a collection is long due, and
+// comes as soon as `tied` ends. Had `held` left one waiting, the collection would have come when `tie` ended, too early to
+// free the cycle, and the next 100,000 values later.
+@py {
+    class Watch:
+        def __del__(self):
+            print("freed cycle")
+    def say(text):
+        print(text)
+    @export { Watch, say }
+}
+import { Watch, say } from @py
+let saved = []
+let one = 1
+func held() {
+    let big = range(300000)
+    saved.push(() => one)
+    for i in 0..4 { range(40000) }
+    return len(big)
+}
+func tie() {
+    let o = {w: Watch(), f: null}
+    return [o, () => o]
+}
+func tied() {
+    let p = tie()
+    p[0].f = p.pop()
+}
+say("${held()}")
+tied()
+say("tied")
+for i in 0..4 {
+    range(40000)
+    say("step ${i}")
+}

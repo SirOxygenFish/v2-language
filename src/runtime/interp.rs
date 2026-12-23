@@ -814,7 +814,7 @@ impl Interp {
             StmtKind::Return(_) => return Err(Flow::Return(Value::Null)),
             StmtKind::Throw(e) => return Err(self.throw(e, s.span, env)),
             // A loop that compiles runs as a region (5.12).
-            StmtKind::While { body, .. } | StmtKind::For { body, .. } if body.reusable && vm::region(s, body).is_some() => {
+            StmtKind::While { body, .. } | StmtKind::For { body, .. } if vm::region(s, body).is_some() => {
                 let code = vm::region(s, body).expect("checked");
                 self.run_region(code, env)?
             }

@@ -316,8 +316,8 @@ pub(super) enum Op {
     Inc { r: u16 },
     /// What only code with a frame of its own does, out of the dispatch loop (`frame_op`): a
     /// `let` (`what` 0) or `const` (1) of framed code's own scope declared in the frame, from
-    /// register `b` into slot `a` (`declare_at`); a closure over `captured` (2), of the `func`
-    /// at site `b`, into register `a` (`Interp::closure`).
+    /// register `b` into slot `a` (`declare_at`). A closure (2 and more), of the `func` at site `b`,
+    /// into register `a`: over `captured`, with `what - 2` scopes' stand-ins between (`stand_ins`).
     Frame { what: u8, a: u16, b: u32 },
 }
 
@@ -1298,6 +1298,8 @@ pub struct Vm {
     strings: Vec<String>,
     args: Vec<ArgBuf>,
     iters: Vec<IterState>,
+    /// `Interp::stand_ins`' over the last module's frame, outermost first.
+    stand_ins: Vec<Env>,
     /// Compiled calls running in the dispatch loop, which use no native stack of their own: the
     /// stack guard counts each as `VM_FRAME` bytes (5.9: the depth it allows depends on the
     /// build's frame sizes).
@@ -1818,14 +1820,46 @@ impl Interp {
     /// `Op::Frame`.
     #[inline(never)]
     fn frame_op(&mut self, code: &Code, base: usize, what: u8, a: u16, b: u32, captured: &Env) {
-        if what == 2 {
-            let ExprKind::Func(decl) = &code.sites[b as usize].node.expr().kind else { unreachable!("a func's site") };
-            let f = self.closure(decl, captured);
+        if what >= 2 {
+            let decl = match code.sites[b as usize].node {
+                Node::Stmt(_) => match &code.sites[b as usize].node.stmt().kind {
+                    StmtKind::Func(decl) => decl,
+                    _ => unreachable!("a func's site"),
+                },
+                node => match &node.expr().kind {
+                    ExprKind::Func(decl) => decl,
+                    _ => unreachable!("a func's site"),
+                },
+            };
+            let f = match what - 2 {
+                0 => self.closure(decl, captured),
+                n => {
+                    let over = self.stand_ins(n as usize, captured);
+                    self.closure(decl, &over)
+                }
+            };
             self.put(base + a as usize, f);
             return;
         }
         let v = self.take_reg(base + b as usize).expect("a value");
         declare_at(captured, a as u32, v, what == 1);
+    }
+
+    /// `n` frames for `n` scopes that keep nothing, over `captured` (`env::stand_in`): the innermost.
+    /// Those over a module's frame, which lasts the run, are kept for the next function made there.
+    fn stand_ins(&mut self, n: usize, captured: &Env) -> Env {
+        if captured.parent.as_ref().is_none_or(|p| p.parent.is_some()) {
+            return (1..n).fold(env::stand_in(captured), |over, _| env::stand_in(&over));
+        }
+        let kept = &mut self.vm.stand_ins;
+        if kept.first().is_some_and(|f| !f.parent.as_ref().is_some_and(|p| Rc::ptr_eq(p, captured))) {
+            kept.clear();
+        }
+        while kept.len() < n {
+            let next = env::stand_in(kept.last().unwrap_or(captured));
+            kept.push(next);
+        }
+        kept[n - 1].clone()
     }
 
     /// A loop region run where the walker reached it, in `env` (5.12): its scopes in a window,

@@ -1,0 +1,20 @@
+[[2, 3], [2], [100, 200], -1, [100, 105], 0, "caught no way", "last"]
+[[2, 3], [2], [105, 210], -1, [105, 110], 0, "caught no way", "last"]
+[[2, 3], [2], [110, 220], -1, [110, 115], 0, "caught no way", "last"]
+115 0 3 6 false true
+6 28 28
+[2, 2] [0] [22, 22]
+[4, 4] [1] [22, 22]
+[6, 6] [2] [22, 22]
+3 3 6 0
+NameError 'later' is used before its let on line 98
+[8]
+NameError 'totl' is not declared — did you mean 'total'?
+[6] true
+NameError
+TypeError
+3
+1000 1 2 1
+1001 3 3 2
+1002 5 4 3
+6000 3000

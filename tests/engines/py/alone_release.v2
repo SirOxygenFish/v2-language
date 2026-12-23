@@ -1,0 +1,112 @@
+// requires: py
+// built: lets go of values in another order and collects cycles at other times (DOCS 15.1)
+// INTERNALS 5.3, 5.6, 5.12: a scope whose functions use none of its names lets go of its values when it ends, in order,
+// though a function made in it lives on; and a cycle of such a function goes when nothing holds it.
+@py {
+    class Watch:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            print("freed", self.name)
+    def say(text):
+        print(text)
+    @export { Watch, say }
+}
+import { Watch, say } from @py
+let one = 1
+func escapes() {
+    let a = Watch("a")
+    let f = () => one
+    let b = Watch("b")
+    if one == 1 {
+        let c = Watch("c")
+        func inner() { return one }
+        f = inner
+        say("in the if")
+    }
+    say("after the if")
+    return f
+}
+for i in 0..2 {
+    let f = escapes()
+    say("called ${f()}")
+}
+
+// Loops: each round's own.
+func rounds() {
+    let fs = []
+    for i in 0..3 {
+        let w = Watch("round ${i}")
+        fs.push(x => x + one)
+        if i == 1 { continue }
+        say("end of ${i}")
+    }
+    return fs
+}
+say("${len(rounds())}")
+for i in 0..2 {
+    let w = Watch("top ${i}")
+    let f = () => one
+    say("top ${f()}")
+}
+
+// An error out of one.
+func fails() {
+    let a = Watch("before")
+    let f = x => {
+        let b = Watch("inside")
+        throw "out"
+    }
+    for i in 0..2 {
+        let g = Watch("loop")
+        [1].map(f)
+    }
+}
+try { fails() } catch e { say(e.message) }
+
+// A frame that is used, with a function of a scope that isn't between it and the cycle.
+func knot(name) {
+    let o = {w: Watch(name), f: null}
+    func middle() {
+        let unused = 1
+        return () => o
+    }
+    o.f = middle()
+    return o.f
+}
+for i in 0..2 {
+    let f = knot("knot ${i}")
+    say("held ${type(f())}")
+    f = null
+    say("gone")
+}
+
+// A collection counts what it finds alive, which is how much more is made before the next (at least 100,000 values). What
+// `held` holds isn't found, as no function uses it: collections at about 340,000 and 460,000 values made, then in step 2.
+// Counted, its 300,000 would put that off past the last step.
+let saved = []
+func held() {
+    let big = range(300000)
+    saved.push(() => one)
+    for i in 0..4 { range(40000) }
+    return len(big)
+}
+let made = false
+func tie() {
+    let o = {w: made ? Watch("cycle") : null, f: null}
+    made = true
+    return [o, () => o]
+}
+func tied() {
+    let p = tie()
+    p[0].f = p.pop()
+}
+let hold = tie()
+held()
+tied()
+say("tied")
+for i in 0..6 {
+    range(40000)
+    [1].map(v => v)
+    say("step ${i}")
+}
