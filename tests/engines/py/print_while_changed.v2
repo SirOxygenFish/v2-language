@@ -1,0 +1,42 @@
+// requires: py
+// 5.11's borrow rule: a list or dict is printed as it was when its text began, though a Python object in it runs V2's
+// code for its own text, and that code changes the containers being printed or lets go of them.
+@py {
+    class Calls:
+        def __init__(self, f): self.f = f
+        def __repr__(self):
+            self.f()
+            return "H"
+    def calls(f): return Calls(f)
+    @export { calls }
+}
+import { calls } from @py
+let kept = null
+
+// the only holder of the inner list lets go of it, and a new list takes its memory
+let xs = []
+let h = calls(() => { xs.pop(); kept = [[7, 8, 9, 10]] })
+xs.push([h, 1, [2], "s"])
+print(xs)
+print(xs, kept)
+
+// the same with a dict, in str() and in an f-string, and with join
+let d = {}
+let g = calls(() => { d.remove("in"); kept = {x: {a: 7, b: 8, c: 9}} })
+d["in"] = {g: g, one: 1, two: [2], three: "s"}
+print(str(d), d)
+d["in"] = [g, {two: 2}, 3]
+print("${d}", d)
+let ys = [[calls(() => { ys.pop(); kept = [[4, 5, 6]] }), 1], [2, 3]]
+print(ys.join(" "), ys)
+
+// grown and changed while it is printed
+let grows = [1]
+grows.push(calls(() => { for i in 0..100 { grows.push(i) }; grows[0] = "new" }), 2)
+print(grows)
+print(len(grows), grows[0])
+let more = {a: 1}
+more.h = calls(() => { for i in 0..100 { more["k${i}"] = i }; more.remove("z") })
+more.z = [3]
+print(more)
+print(len(more), "z" in more)

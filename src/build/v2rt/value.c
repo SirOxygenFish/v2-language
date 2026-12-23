@@ -1003,7 +1003,10 @@ static void path_push(Path *p, Obj *o) {
 /* Where the str() in progress is: a handle's text is asked of its language there (11.3). */
 static int repr_site;
 
+/* Another language's object may run V2's code to give its text, and that code may change what is being printed. So a
+ * program that carries the runtime prints a copy of each container, made when its text begins, as a run does. */
 static int repr_at(Buf *b, V v, Path *path) {
+    V held = V2_NULLV;
     if (V2_FOREIGN(v)) return v2_foreign_str(b, v, repr_site);
     switch (v.t) {
     case T_NULL: v2_buf_str(b, "null"); return 0;
@@ -1033,11 +1036,19 @@ static int repr_at(Buf *b, V v, Path *path) {
         }
         if (path->n >= MAX_VALUE_DEPTH) return v2_fail("RecursionError", "value nested too deeply (or cyclic)");
         path_push(path, v.o);
+        if (V2_CARRY) {
+            v2m_list_copy(&v, NULL, repr_site, &held);
+            l = (List *)held.o;
+        }
         v2_buf_add(b, "[", 1);
         for (size_t i = 0; i < l->len; i++) {
             if (i) v2_buf_str(b, ", ");
-            if (repr_at(b, l->items[i], path)) return 1;
+            if (repr_at(b, l->items[i], path)) {
+                v2_rel(&held);
+                return 1;
+            }
         }
+        v2_rel(&held);
         v2_buf_add(b, "]", 1);
         path->n--;
         return 0;
@@ -1050,6 +1061,10 @@ static int repr_at(Buf *b, V v, Path *path) {
         }
         if (path->n >= MAX_VALUE_DEPTH) return v2_fail("RecursionError", "value nested too deeply (or cyclic)");
         path_push(path, v.o);
+        if (V2_CARRY) {
+            v2m_dict_copy(&v, NULL, repr_site, &held);
+            d = (Dict *)held.o;
+        }
         v2_buf_add(b, "{", 1);
         int first = 1;
         for (size_t i = 0; i < d->used; i++) {
@@ -1058,8 +1073,12 @@ static int repr_at(Buf *b, V v, Path *path) {
             first = 0;
             v2_quoted(b, d->e[i].k->p, d->e[i].k->len);
             v2_buf_str(b, ": ");
-            if (repr_at(b, d->e[i].v, path)) return 1;
+            if (repr_at(b, d->e[i].v, path)) {
+                v2_rel(&held);
+                return 1;
+            }
         }
+        v2_rel(&held);
         v2_buf_add(b, "}", 1);
         path->n--;
         return 0;

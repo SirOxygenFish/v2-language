@@ -660,6 +660,8 @@ extern int v2_ncalls;
 V v2_closure(const V2Fn *fn, Frame *env);
 void v2_hoist(Frame *f, uint32_t slot, const V2Fn *fn);
 int v2m_list_push(V *self, V *a, int site, V *out); /* v2_call_method knows it by its function */
+int v2m_list_copy(V *self, V *a, int site, V *out);
+int v2m_dict_copy(V *self, V *a, int site, V *out);
 /* callee, then n positional arguments after it in memory, then nn named ones named by `names`:
  * all consumed; the result in *out (which may be the callee). */
 int v2_call(V *callee, int n, int nn, Str *const *names, int site, V *out);
