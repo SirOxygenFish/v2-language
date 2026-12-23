@@ -372,6 +372,14 @@ int v2_binop(int op, V *a, V *b, int site, int ha, int hb, V *out) {
     return 0;
 }
 
+int v2_same_text(V *a, V *b) {
+    Str *x = (Str *)a->o, *y = (Str *)b->o;
+    int same = x == y || (x->len == y->len && v2_same(x->p, y->p, x->len));
+    v2_rel(a);
+    v2_rel(b);
+    return same;
+}
+
 int v2_neg(V *a, int site, V *out) {
     if (a->t == T_INT) {
         if (a->i == INT64_MIN) {

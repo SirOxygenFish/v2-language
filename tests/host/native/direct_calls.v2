@@ -1,0 +1,76 @@
+// push, get, len, max and min, == of texts, and methods found by their names: as DOCS 3 and 6 have them, for each kind
+// of value they take, and the errors for the others.
+func kind(f) {
+    try { return f() } catch e { return e.type }
+}
+
+// push: one item, several, none, a whole list; its result; the list in itself; a list with another name
+let xs = []
+print(xs.push(1), xs.push(2, 3), xs.push(), xs.push(...[4, 5]), xs)
+let same = xs
+xs.push(len(xs))
+xs.push(xs[0])
+same.push(xs[-1])
+print(xs, len(same))
+let me = [1]
+me.push(me)
+print(len(me), len(me[1]), me[1][1][0])
+for i in 0..40 { me.push([i]) }
+print(len(me), me[41], me[2:5])
+[1].push(2)
+print(kind(() => "abc".push("d")), kind(() => 5.push(1)), kind(() => xs.push(item: 1)), kind(() => null.push(1)))
+
+// a dict's own push, and one that isn't a function
+let own = {n: 0, push: x => "own ${x}"}
+print(own.push(3), kind(() => ({push: 5}).push(1)), kind(() => ({a: 1}).push(1)))
+
+// get: a key that is there, one that isn't, a null, a default not used; of a list; a dict's own
+let d = {a: 1, n: null, list: [1, 2], keys: 7}
+print(d.get("a"), d.get("b"), d.get("b", 2), d.get("n", 3), d.get("a", 4), d.get("keys"), d.get("get", 5))
+let got = d.get("list", null)
+got.push(3)
+print(d.list, d.get("none", [])  == [], d.get(default: 8, k: "z"))
+print({a: [1, "${1 + 1}"]}.get("a"), {a: 1}.get("b", ["${3}"]))
+print(xs.get(0), xs.get(-1), xs.get(99), xs.get(99, "none"), kind(() => xs.get("0")))
+print(kind(() => d.get(1)), kind(() => d.get(1, 2)), kind(() => d.get()), kind(() => d.get("a", 1, 2)), kind(() => "s".get("a")))
+let mine = {get: (k, x = "x") => "mine ${k} ${x}", keys: () => "my keys"}
+print(mine.get("a"), mine.get("a", "b"), mine.keys(), {get: 1}.get("get"))
+
+// One place of the program, objects of several shapes: the function each one holds
+func call(o) { return o.act(1) }
+let shapes = [{act: x => x + 1}, {a: 0, act: x => x + 2}, {a: 0, b: 0, act: x => x + 3}, {act: x => x + 4, a: 0}]
+print([0, 1, 2, 3, 3, 2, 1, 0].map(i => call(shapes[i])))
+print(kind(() => call({act: 5})), kind(() => call({})), kind(() => call([1])), kind(() => call(null)), kind(() => call("s")))
+// ... and values of several kinds, whose methods share a name
+func copies(v) { let c = v.copy(); c.push(9); return [len(v), len(c)] }
+print(copies([1, 2]), kind(() => copies({a: 1})), kind(() => copies("ab")))
+print(["a,b".split(","), "Ab".lower(), "ab".encode().hex(), "ab".encode().decode(), [2, 1].index_of(1), {b: 1}.keys(), {b: 1}.values()])
+
+// len of each kind
+print(len(""), len("abc"), len("żółw"), len("abc".encode()), len([]), len([1, [2, 3]]), len({}), len({a: 1, b: 2}))
+print(kind(() => len(5)), kind(() => len(null)), kind(() => len(1.5)), kind(() => len(true)), kind(() => len(kind)))
+func inner(len) { return len(3) }
+print(inner(x => x * 2))
+
+// max and min: ints, floats, both, texts, a tie, no number, one list, three; wrong kinds
+print(max(1, 2), max(2, 1), min(1, 2), min(2, 1), max(-3, -4), min(9223372036854775807, -9223372036854775807))
+print(max(1.5, 2.5), max(2.5, 1.5), min(1.5, 2.5), min(2.5, 1.5), max(1, 1.0), max(1.0, 1), min(1, 1.0), min(1.0, 1))
+print(max(1, 2.5), max(2.5, 1), min(1, 2.5), min(2.5, 1), max("a", "b"), min("a", "b"), max("b", "ab"), min("b", "ab"))
+print(max(0.0, -0.0), max(-0.0, 0.0), min(0.0, -0.0), min(-0.0, 0.0))
+print(max([3, 1]), min([3, 1]), max(1, 3, 2), min(3, 1, 2))
+print(kind(() => max(1, "a")), kind(() => max("a", 1)), kind(() => max(null, 1)), kind(() => max([1], [2])), kind(() => max()), kind(() => max([])))
+
+// texts compared, as a value and as a condition
+let long = "0123456789abcdef" + "0123456789abcdef"
+let other = long[0:31] + "g"
+let texts = ["", "a", "b", "ab", "ż", "z", long, other, long + "x"]
+for i, a in texts {
+    let row = []
+    for j, b in texts {
+        let copy = b + ""
+        if a == copy { row.push("=") } else { row.push(".") }
+        if (a == copy) != (i == j) || (a != copy) == (i == j) { print("wrong", i, j) }
+    }
+    print(row.join(""))
+}
+print("1" == 1, "1" != 1, "a" == null, "a" != null, "a" == "a".encode(), "a" == ["a"])

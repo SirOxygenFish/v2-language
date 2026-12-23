@@ -5,16 +5,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static const MTable *table_of(V o) {
-    switch (o.t) {
-    case T_STR: return &v2_prog->str_m;
-    case T_BYTES: return &v2_prog->bytes_m;
-    case T_LIST: return &v2_prog->list_m;
-    case T_DICT: return &v2_prog->dict_m;
-    }
-    return NULL;
-}
-
 static int has_method(const MTable *t, const char *n) {
     for (int i = 0; t && i < t->n; i++)
         if (!strcmp(t->m[i].name->p, n)) return 1;
@@ -79,7 +69,7 @@ int v2_no_member(V o, const char *what, const char *n) {
     if (o.t == T_FUNC && ((Func *)o.o)->bi && !strcmp(((Func *)o.o)->bi->name->p, "time") &&
         in(n, (const char *const[]){"time", "sleep", "perf_counter", "monotonic", NULL})) {
         v2_buf_str(&b, " — time() is V2's own function: call it, as in time() for the seconds, and sleep(1) to wait");
-    } else if (!strcmp(what, "field") && has_method(table_of(o), n)) {
+    } else if (!strcmp(what, "field") && has_method(v2_methods_of(o), n)) {
         v2_buf_fmt(&b, ": %s is a method, so call it, as in x.%s()", n, n);
     } else {
         Buf own = {0};
@@ -122,7 +112,7 @@ int v2_key_error(Str *key, Dict *d) { return key_error(key->p, key->len, d); }
 static int member_key_error(Str *name, Dict *d) {
     const char *key = name->p;
     key_error(key, name->len, d);
-    if (has_method(&v2_prog->dict_m, key)) {
+    if (has_method(&v2_prog->methods[T_DICT - T_STR], key)) {
         Buf h = {0};
         v2_buf_fmt(&h, "%s is a method of dicts, so call it, as in d.%s()", key, key);
         v2_set_hint(h.p);

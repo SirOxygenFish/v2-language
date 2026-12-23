@@ -267,7 +267,7 @@ typedef struct Program {
     int nbuiltins;
     const Builtin *builtins;
     const Layout *builtin_layout;
-    MTable str_m, bytes_m, list_m, dict_m;
+    MTable methods[T_DICT - T_STR + 1]; /* by kind, from T_STR on; T_FOREIGN has none */
     int nmodules;
     const ModuleDef *modules; /* 0 is the entry */
 } Program;
@@ -275,6 +275,11 @@ typedef struct Program {
 /* -- the runtime's state ------------------------------------------------------------------------ */
 
 extern const Program *v2_prog;
+/* The methods of o's kind, NULL when it has none. */
+static inline const MTable *v2_methods_of(V o) {
+    unsigned k = (unsigned)o.t - T_STR;
+    return k <= T_DICT - T_STR && v2_prog->methods[k].n ? &v2_prog->methods[k] : NULL;
+}
 extern Err *v2_err;       /* the error being raised */
 extern Frame *v2_builtins; /* the builtins' frame, the root of every chain */
 
@@ -428,6 +433,7 @@ int v2_eq(V a, V b, int *out);    /* borrows */
 int v2_order(V a, V b, const char *op, int *out); /* -1, 0, 1, or 2 for unordered; borrows */
 int v2_binop(int op, V *a, V *b, int site, int ha, int hb, V *out);
 int v2_neg(V *a, int site, V *out);
+int v2_same_text(V *a, V *b); /* two strings, consumed */
 int v2_contains(V y, V x, int *out); /* borrows */
 
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_POW, OP_EQ, OP_NE, OP_LT, OP_GT, OP_LE, OP_GE, OP_IN, OP_NOTIN };
@@ -487,6 +493,11 @@ static inline int v2_bin(int op, V *a, V *b, int site, int ha, int hb, V *out) {
             default: break;
             }
         }
+    }
+    if ((op == OP_EQ || op == OP_NE) && a->t == T_STR && b->t == T_STR) {
+        int same = v2_same_text(a, b);
+        V2_SET(*out, T_BOOL, i, same == (op == OP_EQ));
+        return 0;
     }
     return v2_binop(op, a, b, site, ha, hb, out);
 }
@@ -648,12 +659,9 @@ extern int v2_ncalls;
 
 V v2_closure(const V2Fn *fn, Frame *env);
 void v2_hoist(Frame *f, uint32_t slot, const V2Fn *fn);
+int v2m_list_push(V *self, V *a, int site, V *out); /* v2_call_method knows it by its function */
 /* callee, then n positional arguments after it in memory, then nn named ones named by `names`:
  * all consumed; the result in *out (which may be the callee). */
-/* builtins and methods the calls know by their function */
-int v2b_min(V *a, int site, V *out);
-int v2b_max(V *a, int site, V *out);
-int v2m_list_push(V *self, V *a, int site, V *out);
 int v2_call(V *callee, int n, int nn, Str *const *names, int site, V *out);
 int v2_call_builtin(int k, V *args, int n, int site, V *out);
 int v2_call_lists(V *callee, V *args, V *named, Str *const *names, int site, V *out); /* args: a list; named: a list of the values names names */
@@ -730,6 +738,85 @@ static inline V *v2_slot(const V *o, const Str *k, uint32_t *at) {
         if (j < d->used && d->e[j].k == k) return &d->e[j].v;
     }
     return v2_slot_slow(o, k, at);
+}
+/* `o.push(v)`, `len(x)`, and max or min of two numbers of one kind, their result in the first one's place: 1, or 0
+ * with nothing done for anything else, which v2_call_method and v2_call_builtin do. */
+static inline int v2_push(V *o, V *v) {
+    if (o->t != T_LIST) return 0;
+    List *l = (List *)o->o;
+    v2_stored(&l->h, v->t);
+    if (l->len < l->cap) v2_put(&l->items[l->len++], *v);
+    else v2_list_add(l, *v);
+    v->t = T_NULL;
+    v2_rel(o);
+    return 1;
+}
+/* v2_method_target for the usual kinds, without a look through names: a method of a string, bytes, a list or a dict
+ * by its place in its kind's table (`places`: a byte each, 255 for none), and a dict's own function whose name is no
+ * dict method's (`at`: where this place of the program found the key last). */
+static inline int v2_target(V *o, uint64_t places, uint32_t *at, Str *name, int site, int input_hint, V *f, const Method **m) {
+    unsigned k = (unsigned)o->t - T_STR;
+    if (k <= T_DICT - T_STR) {
+        unsigned i = places >> (8 * k) & 255;
+        if (i != 255 && (o->t != T_DICT || !((Dict *)o->o)->named)) {
+            *m = &v2_prog->methods[k].m[i];
+            f->w = T_NULL;
+            return 0;
+        }
+        const V *v = i == 255 && o->t == T_DICT ? v2_slot(o, name, at) : NULL;
+        if (v && v->t == T_FUNC) {
+            *m = NULL;
+            v->o->rc++;
+            f->w = T_FUNC;
+            f->o = v->o;
+            return 0;
+        }
+    }
+    return v2_method_target(o, name, site, input_hint, f, m);
+}
+/* `d.get(k)` and `d.get(k, x)` of a dict and a string, by the dict's own method: the n arguments at a. */
+static inline int v2_got(V *o, const Method *m, V *a, int n) {
+    if (o->t != T_DICT || !m || a->t != T_STR) return 0;
+    Str *k = (Str *)a->o;
+    const V *v = v2_dict_get((Dict *)o->o, k->p, k->len);
+    uint8_t t = T_NULL;
+    int64_t p = 0;
+    if (v) {
+        t = v->t, p = v->i;
+        if (V2_ISOBJ(t)) v->o->rc++;
+    } else if (n == 2) {
+        t = a[1].t, p = a[1].i;
+        a[1].t = T_NULL;
+    }
+    v2_rel(a);
+    if (n == 2) v2_rel(&a[1]);
+    v2_rel(o);
+    o->w = t;
+    o->i = p;
+    return 1;
+}
+static inline int v2_len(V *x) {
+    int64_t n;
+    switch (x->t) {
+    case T_LIST: n = (int64_t)((List *)x->o)->len; break;
+    case T_DICT: n = (int64_t)((Dict *)x->o)->n; break;
+    case T_STR: n = v2_str_chars((Str *)x->o); break;
+    default: return 0;
+    }
+    v2_rel(x);
+    V2_SET(*x, T_INT, i, n);
+    return 1;
+}
+static inline int v2_most(V *a, int max) {
+    if (a[0].t == T_INT && a[1].t == T_INT) {
+        if (max ? a[1].i > a[0].i : a[1].i < a[0].i) a[0].i = a[1].i;
+    } else if (a[0].t == T_FLOAT && a[1].t == T_FLOAT) {
+        if (max ? a[1].f > a[0].f : a[1].f < a[0].f) a[0].f = a[1].f;
+    } else {
+        return 0;
+    }
+    a[1].t = T_NULL;
+    return 1;
 }
 static inline V *v2_item(const V *o, int64_t i) {
     if (o->t != T_LIST) return NULL;

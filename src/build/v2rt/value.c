@@ -493,7 +493,7 @@ void v2_dict_setup(void) {
     if (from) memcpy(random, from, sizeof random);
     secret = random[0];
     by = random[1] | 1;
-    for (int i = 0; i < v2_prog->dict_m.n; i++) method_names |= UINT64_C(1) << name_bit(v2_prog->dict_m.m[i].name);
+    for (int i = 0; i < v2_prog->methods[T_DICT - T_STR].n; i++) method_names |= UINT64_C(1) << name_bit(v2_prog->methods[T_DICT - T_STR].m[i].name);
 }
 
 Dict *v2_dict_sized(size_t cap) {

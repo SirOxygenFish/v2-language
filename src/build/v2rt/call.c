@@ -336,9 +336,6 @@ int v2_call_builtin(int k, V *args, int n, int site, V *out) {
         int r = bi->f(args, site, &res);
         release(args, n);
         if (r) return v2_raise(site);
-    } else if (n == 2 && args[0].t == T_INT && args[1].t == T_INT && (bi->f == v2b_max || bi->f == v2b_min)) {
-        int64_t x = args[0].i, y = args[1].i;
-        res = v2_int((bi->f == v2b_max) == (x > y) ? x : y);
     } else if (call_builtin(bi, args, n, NULL, NULL, 0, site, &res)) {
         return 1;
     }
@@ -475,26 +472,8 @@ int v2_hidden_builtin(V *f, int name, int site) {
 
 /* -- methods (5.5, 5.11) ------------------------------------------------------------------------- */
 
-static const MTable *table_of(V o) {
-    switch (o.t) {
-    case T_STR: return &v2_prog->str_m;
-    case T_BYTES: return &v2_prog->bytes_m;
-    case T_LIST: return &v2_prog->list_m;
-    case T_DICT: return &v2_prog->dict_m;
-    }
-    return NULL;
-}
-
 const char *v2_habit(V o, const char *n, Buf *own);
 int v2_no_member(V o, const char *what, const char *n);
-
-/* The methods found last, by name and type: a call in a loop finds its own at once. Only names that
- * are never freed (the program's own text) are kept, by their address. */
-static struct {
-    const Str *name;
-    const Method *m;
-    uint8_t t;
-} found[64];
 
 int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Method **m) {
     const char *n = name->p;
@@ -508,9 +487,7 @@ int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Meth
         *f = v2_str(name);
         return 0;
     }
-    size_t at = ((uintptr_t)name / 16 + o->t) % 64;
-    int hit = found[at].name == name && found[at].t == o->t;
-    if (o->t == T_DICT && (!hit || ((Dict *)o->o)->named)) {
+    if (o->t == T_DICT) {
         V *v = v2_dict_get((Dict *)o->o, n, name->len);
         /* A function, or a foreign one got as a value (DOCS 3.6); other handles are data. */
         if (v && (v->t == T_FUNC || (V2_FOREIGN(*v) && ((Foreign *)v->o)->callable))) {
@@ -520,12 +497,7 @@ int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Meth
             return 0;
         }
     }
-    if (hit) {
-        *m = found[at].m;
-        v2_put(f, V2_NULLV);
-        return 0;
-    }
-    const MTable *t = table_of(*o);
+    const MTable *t = v2_methods_of(*o);
     if (!t) {
         if (o->t == T_NULL) {
             v2_fail("TypeError", "cannot read '%s' of null (use ?.)", n);
@@ -538,11 +510,6 @@ int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Meth
     for (int i = 0; i < t->n; i++) {
         if (!strcmp(t->m[i].name->p, n)) {
             *m = &t->m[i];
-            if (name->h.rc > V2_IMMORTAL / 2) {
-                found[at].name = name;
-                found[at].m = *m;
-                found[at].t = o->t;
-            }
             v2_put(f, V2_NULLV);
             return 0;
         }

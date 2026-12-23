@@ -965,6 +965,14 @@ struct Guard {
     keys: HashMap<String, usize>,
 }
 
+/// The places of the method `name` in the tables of v2rt.h's kinds with methods, from T_STR to T_DICT, a byte for each
+/// from the lowest on, 255 for none (`v2_target`).
+fn method_places(name: &str) -> u64 {
+    let at = |t: &[MethodDef]| t.iter().position(|m| m.name == name).map_or(255, |i| i as u8);
+    let [s, b, f, l, d] = [STR_METHODS, BYTES_METHODS, &[], LIST_METHODS, DICT_METHODS].map(at);
+    u64::from_le_bytes([s, b, f, l, d, 0, 0, 0])
+}
+
 impl Guard {
     fn add(&mut self, test: String) {
         if !self.tests.contains(&test) {
@@ -1826,7 +1834,7 @@ impl<'a> Gen<'a> {
         let _ = writeln!(out, "static const ModuleDef MODULES[] = {{{}}};", self.module_defs.join(", "));
         let _ = writeln!(
             out,
-            "static const Program PROGRAM = {{{}, FILES, SITES, NAMES, HINTS, {}, BUILTINS_, &BL, {}, {}, {}, {}, {}, MODULES}};",
+            "static const Program PROGRAM = {{{}, FILES, SITES, NAMES, HINTS, {}, BUILTINS_, &BL, {{{}, {}, {{0}}, {}, {}}}, {}, MODULES}};",
             self.files.len(),
             bnames.len(),
             m(0),
@@ -3154,19 +3162,31 @@ impl<'a> Gen<'a> {
                     let s = self.s(&name.text);
                     let site = self.site(name.span);
                     let input = matches!(&obj.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Name(n, _) if &**n == "input")) as i32;
-                    self.check(format!("v2_method_target(&t[{r}], {s}, {site}, {input}, &t[{f}], &M[{m}])"));
+                    let places = method_places(&name.text);
+                    let at = if places >> 32 == 255 { self.key_at("", &mut Guard::default()) } else { "NULL".into() };
+                    self.check(format!("v2_target(&t[{r}], {places:#x}, {at}, {s}, {site}, {input}, &t[{f}], &M[{m}])"));
                     if args.iter().any(|a| matches!(a, Arg::Spread(_))) {
                         let (list, named, names) = self.arg_lists(args);
                         self.check(format!("v2_call_method_lists(&t[{r}], &t[{f}], M[{m}], &t[{list}], &t[{named}], {names}, {site}, &t[{r}])"));
                     } else {
                         let (n, nn, names) = self.arg_block(args);
-                        self.check(format!("v2_call_method(&t[{r}], &t[{f}], M[{m}], {n}, {nn}, {names}, {site}, &t[{r}])"));
+                        let done = match (&*name.text, n, nn) {
+                            ("push", 1, 0) => format!("!v2_push(&t[{r}], &t[{}]) && ", f + 1),
+                            ("get", 1 | 2, 0) => format!("!v2_got(&t[{r}], M[{m}], &t[{}], {n}) && ", f + 1),
+                            _ => String::new(),
+                        };
+                        self.check(format!("{done}v2_call_method(&t[{r}], &t[{f}], M[{m}], {n}, {nn}, {names}, {site}, &t[{r}])"));
                     }
                 } else if let Some(c) = self.plain_builtin(callee, args) {
                     self.f.sp = r;
                     let (n, _, _) = self.arg_block(args);
                     let site = self.site(callee.span);
-                    self.check(format!("v2_call_builtin({c}, &t[{r}], {n}, {site}, &t[{r}])"));
+                    let done = match (&callee.kind, n) {
+                        (ExprKind::Name(f, _), 1) if &**f == "len" => format!("!v2_len(&t[{r}]) && "),
+                        (ExprKind::Name(f, _), 2) if matches!(&**f, "max" | "min") => format!("!v2_most(&t[{r}], {}) && ", (&**f == "max") as u8),
+                        _ => String::new(),
+                    };
+                    self.check(format!("{done}v2_call_builtin({c}, &t[{r}], {n}, {site}, &t[{r}])"));
                 } else {
                     self.chain(callee, r, short);
                     self.f.sp = r + 1;
