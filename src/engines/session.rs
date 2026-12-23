@@ -15,8 +15,8 @@ use super::handles::{CallableTable, ReleaseQueue};
 use super::process::{self, ChildProc, ExitInfo, Pipe, Spawn, Threads, TimerGuard};
 use super::resolve::ResolvedEngine;
 use super::spec::VersionPattern;
-use super::vep::{self, Caps, Frame, FrameReader, Hello, ReadErr, Stream, Target, WriteErr};
-use crate::codec::vep::Wire;
+use super::vep::{self, Caps, Frame, FrameReader, Hello, Part, ReadErr, Stream, Target, WriteErr};
+use crate::codec::vep::{plain_frame, PlainFrame, Wire};
 use crate::runtime::error::{fail, ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::value::Value;
@@ -640,7 +640,7 @@ impl Interp {
             process::TOLD_TERMINAL.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         let init = vep::init(0, &root, terminals);
-        match self.exchange(s, init, startup, at) {
+        match self.exchange(s, init.into(), startup, at) {
             Ok(_) => {
                 self.sessions[s].state = State::Ready;
                 Ok(())
@@ -705,7 +705,7 @@ impl Interp {
     /// fill the pipe while the worker writes its answer. A release for a handle the frame names,
     /// which may be its last holder, waits for a later frame (11.2). A write error is the worker
     /// going away (9.1).
-    fn send(&mut self, s: SessionId, frame: &Json) -> Result<(), WriteErr> {
+    fn send(&mut self, s: SessionId, frame: &Part) -> Result<(), WriteErr> {
         // Never into the run's worker from a copy (5.15: `request` refuses first).
         if crate::runtime::parallel::in_copy() {
             return Err(WriteErr::Io(std::io::ErrorKind::BrokenPipe.into()));
@@ -734,7 +734,8 @@ impl Interp {
 
     /// A request to the worker (`load`, `module`, `call`, `op`) and its reply, serving the
     /// worker's calls into V2 meanwhile (9.7). `name` describes it for messages.
-    pub fn request(&mut self, s: SessionId, frame: Json, name: &str, at: Span) -> Exec<Reply> {
+    pub fn request(&mut self, s: SessionId, frame: impl Into<Part>, name: &str, at: Span) -> Exec<Reply> {
+        let frame = frame.into();
         // The worker is the run's, not a copy's (5.15).
         if crate::runtime::parallel::in_copy() {
             let what = format!("reach {}'s worker ({name})", self.tag(s));
@@ -752,7 +753,7 @@ impl Interp {
         reply
     }
 
-    fn exchange(&mut self, s: SessionId, mut frame: Json, mut pending: Pending, at: Span) -> Exec<Reply> {
+    fn exchange(&mut self, s: SessionId, mut frame: Part, mut pending: Pending, at: Span) -> Exec<Reply> {
         if self.xdepth >= MAX_XDEPTH {
             self.sessions[s].callables.release(&crate::codec::vep::fn_ids(&frame));
             return Err(self.raise(depth_error(), at));
@@ -760,7 +761,12 @@ impl Interp {
         let session = &mut self.sessions[s];
         session.next_id += 1;
         let id = session.next_id;
-        frame["id"] = json!(id);
+        if let Part::Map(members) = &mut frame {
+            match members.iter_mut().find(|(k, _)| k == "id") {
+                Some((_, v)) => *v = json!(id).into(),
+                None => members.push(("id".into(), json!(id).into())),
+            }
+        }
         pending.id = id;
         if let Err(e) = self.send(s, &frame) {
             let flow = match e {
@@ -812,6 +818,18 @@ impl Interp {
         }
     }
 
+    /// A request's reply, unless its output couldn't be written: its later output went nowhere either, and goes with the
+    /// IOError (9.9).
+    fn replied(&mut self, reply: Reply, unwritten: Option<Flow>, at: Span) -> Exec<Reply> {
+        match unwritten {
+            None => Ok(reply),
+            Some(flow) => {
+                self.out.discard();
+                Err(self.raise(flow, at))
+            }
+        }
+    }
+
     fn await_reply(&mut self, s: SessionId, id: u64, at: Span) -> Exec<Reply> {
         let mut unwritten = None; // this request's output that couldn't be written (9.9)
         loop {
@@ -838,6 +856,17 @@ impl Interp {
                 }
             };
             let caps = self.sessions[s].caps;
+            let innermost = self.sessions[s].pending.last().map(|p| p.id);
+            match plain_frame(&line) {
+                Some(PlainFrame::Ret { id: r, value }) if r == id && innermost == Some(id) => {
+                    return self.replied(Reply { value, exports: Vec::new(), missing: Vec::new(), names: Vec::new(), hint: None }, unwritten, at);
+                }
+                Some(PlainFrame::Call { id: c, target, args, kwargs }) if caps.reverse => {
+                    self.serve_call(s, c, target, args, kwargs, at)?;
+                    continue;
+                }
+                _ => {}
+            }
             let frame = match vep::parse_frame(&line, caps) {
                 Ok(f) => f,
                 Err(what) => {
@@ -845,7 +874,6 @@ impl Interp {
                     return Err(self.raise(flow, at));
                 }
             };
-            let innermost = self.sessions[s].pending.last().map(|p| p.id);
             match frame {
                 Frame::Ret { id: r, .. } | Frame::Err { id: r, .. } if Some(r) != innermost || r != id => {
                     let what = format!("reply to request {r}, which is not the innermost pending request");
@@ -859,14 +887,9 @@ impl Interp {
                         let names = names.as_ref().and_then(Json::as_array).map(|l| l.iter().filter_map(Json::as_str).map(Rc::from).collect()).unwrap_or_default();
                         Ok(Reply { value, exports, missing, names, hint: hint.as_deref().map(Rc::from) })
                     });
-                    return match (reply, unwritten) {
-                        (Ok(_), Some(flow)) => {
-                            // Its later output went nowhere either: it goes with the IOError.
-                            self.out.discard();
-                            Err(self.raise(flow, at))
-                        }
-                        (Ok(reply), None) => Ok(reply),
-                        (Err(what), _) => {
+                    return match reply {
+                        Ok(reply) => self.replied(reply, unwritten, at),
+                        Err(what) => {
                             let flow = self.protocol_violation(s, &what, &line);
                             Err(self.raise(flow, at))
                         }
@@ -887,7 +910,16 @@ impl Interp {
                     };
                 }
                 Frame::Call { id: c, target, args, kwargs } => {
-                    self.serve_call(s, c, target, &args, &kwargs, &line, at)?;
+                    let mut wire = self.wire(s);
+                    let args = args.iter().map(|a| wire.decode(a)).collect::<Result<Vec<_>, _>>();
+                    let read = args.and_then(|args| Ok((args, kwargs.iter().map(|(k, v)| Ok((Rc::from(k.as_str()), wire.decode(v)?))).collect::<Result<Vec<_>, String>>()?)));
+                    match read {
+                        Ok((args, kwargs)) => self.serve_call(s, c, target, args, kwargs, at)?,
+                        Err(what) => {
+                            let flow = self.protocol_violation(s, &what, &line);
+                            return Err(self.raise(flow, at));
+                        }
+                    }
                 }
                 Frame::Out { stream, text, error } => {
                     self.reported |= error;
@@ -917,32 +949,11 @@ impl Interp {
 
     /// A worker's `call` into V2, answered with `ret` or `err`; the request's timer is paused
     /// meanwhile (8.5, 9.7). `exit()` inside it sends no reply (6.5).
-    #[allow(clippy::too_many_arguments)]
-    fn serve_call(&mut self, s: SessionId, c: u64, target: Target, args: &[Json], kwargs: &Map<String, Json>, line: &[u8], at: Span) -> Exec<()> {
-        let mut pos = Vec::with_capacity(args.len());
-        let mut named = Vec::with_capacity(kwargs.len());
-        for a in args {
-            match self.wire(s).decode(a) {
-                Ok(v) => pos.push(v),
-                Err(what) => {
-                    let flow = self.protocol_violation(s, &what, line);
-                    return Err(self.raise(flow, at));
-                }
-            }
-        }
-        for (k, v) in kwargs {
-            match self.wire(s).decode(v) {
-                Ok(v) => named.push((Rc::from(k.as_str()), v)),
-                Err(what) => {
-                    let flow = self.protocol_violation(s, &what, line);
-                    return Err(self.raise(flow, at));
-                }
-            }
-        }
+    fn serve_call(&mut self, s: SessionId, c: u64, target: Target, mut pos: Vec<Value>, named: Vec<(Rc<str>, Value)>, at: Span) -> Exec<()> {
         if let Some(t) = self.sessions[s].pending.last().and_then(|p| p.timer.as_ref()) {
             t.pause();
         }
-        let given: (usize, Vec<Rc<str>>) = (pos.len(), kwargs.keys().map(|k| Rc::from(k.as_str())).collect());
+        let given: (usize, Vec<Rc<str>>) = (pos.len(), named.iter().map(|(k, _)| k.clone()).collect());
         let result = match target {
             _ if self.xdepth >= MAX_XDEPTH => Err(depth_error()),
             Target::Fn(n) => match self.sessions[s].callables.get(n) {
@@ -1048,7 +1059,7 @@ impl Interp {
                 if let Some(trace) = e.trace.get() {
                     let _ = bare.trace.set(trace.clone());
                 }
-                self.wire(s).encode(&Value::Error(Rc::new(bare)), "the error").unwrap_or(Json::Null)
+                self.wire(s).encode_passing(&Value::Error(Rc::new(bare)), "the error").unwrap_or(Json::Null)
             }
         };
         if let Some(m) = tag.as_object_mut() {

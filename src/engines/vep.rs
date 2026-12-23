@@ -3,6 +3,7 @@
 
 #![allow(dead_code)] // sessions (roadmap 1.3) are the first callers
 
+use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read, Write};
 
 use serde_json::{json, Map, Value as Json};
@@ -77,9 +78,71 @@ pub enum WriteErr {
     Io(std::io::Error),
 }
 
+/// A frame for a worker, or a part of one.
+#[derive(Clone, Debug)]
+pub enum Part {
+    Json(Json),
+    /// Plain data, written already: it names no handle and no callable (`json::plain_text`).
+    Text(String),
+    List(Vec<Part>),
+    Map(Vec<(Cow<'static, str>, Part)>),
+}
+
+impl From<Json> for Part {
+    fn from(j: Json) -> Part {
+        match j {
+            Json::Object(m) => Part::Map(m.into_iter().map(|(k, v)| (k.into(), Part::Json(v))).collect()),
+            j => Part::Json(j),
+        }
+    }
+}
+
+impl Part {
+    #[cfg(test)]
+    pub fn json(&self) -> Json {
+        if let Part::Json(j) = self {
+            return j.clone();
+        }
+        let mut b = Vec::new();
+        self.write(&mut b).unwrap();
+        serde_json::from_slice(&b).unwrap()
+    }
+
+    fn write(&self, b: &mut Vec<u8>) -> serde_json::Result<()> {
+        match self {
+            Part::Json(j) => serde_json::to_writer(b, j)?,
+            Part::Text(t) => b.extend_from_slice(t.as_bytes()),
+            Part::List(items) => {
+                b.push(b'[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        b.push(b',');
+                    }
+                    item.write(b)?;
+                }
+                b.push(b']');
+            }
+            Part::Map(members) => {
+                b.push(b'{');
+                for (i, (k, v)) in members.iter().enumerate() {
+                    if i > 0 {
+                        b.push(b',');
+                    }
+                    serde_json::to_writer(&mut *b, &**k)?;
+                    b.push(b':');
+                    v.write(b)?;
+                }
+                b.push(b'}');
+            }
+        }
+        Ok(())
+    }
+}
+
 /// One compact frame plus `\n`, in one `write_all`, then a flush (8.5, 9.1).
-pub fn write_frame(w: &mut dyn Write, frame: &Json) -> Result<(), WriteErr> {
-    let mut bytes = serde_json::to_vec(frame).map_err(|e| WriteErr::Io(e.into()))?;
+pub fn write_frame(w: &mut dyn Write, frame: &Part) -> Result<(), WriteErr> {
+    let mut bytes = Vec::with_capacity(256);
+    frame.write(&mut bytes).map_err(|e| WriteErr::Io(e.into()))?;
     if bytes.len() > MAX_FRAME {
         return Err(WriteErr::TooBig(bytes.len()));
     }
@@ -352,35 +415,50 @@ pub struct Load<'a> {
     pub file: &'a str,
     pub line: u32,
     pub source: &'a str,
-    pub args: Map<String, Json>,
+    pub args: Vec<(Cow<'static, str>, Part)>,
     pub imports: Vec<Json>,
     pub exports: Vec<Json>,
     pub want_value: bool,
 }
 
-pub fn load(l: Load) -> Json {
-    json!({
-        "t": "load", "unit": l.unit, "kind": if l.definition { "definition" } else { "action" }, "lang": l.lang,
-        "file": l.file, "line": l.line, "source": l.source, "args": l.args, "imports": l.imports,
-        "exports": l.exports, "want_value": l.want_value,
-    })
+pub fn load(l: Load) -> Part {
+    frame("load", [
+        ("unit", json!(l.unit).into()),
+        ("kind", json!(if l.definition { "definition" } else { "action" }).into()),
+        ("lang", json!(l.lang).into()),
+        ("file", json!(l.file).into()),
+        ("line", json!(l.line).into()),
+        ("source", json!(l.source).into()),
+        ("args", Part::Map(l.args)),
+        ("imports", Json::Array(l.imports).into()),
+        ("exports", Json::Array(l.exports).into()),
+        ("want_value", json!(l.want_value).into()),
+    ])
 }
 
-pub fn ret(id: u64, value: Json) -> Json {
-    json!({"t": "ret", "id": id, "value": value})
+/// A `t` frame with these members; `request` gives one its id.
+pub fn frame<const N: usize>(t: &'static str, members: [(&'static str, Part); N]) -> Part {
+    let mut all = Vec::with_capacity(N + 2);
+    all.push(("t".into(), Part::Json(t.into())));
+    all.extend(members.into_iter().map(|(k, v)| (k.into(), v)));
+    Part::Map(all)
 }
 
-pub fn err(id: u64, error: Json) -> Json {
-    json!({"t": "err", "id": id, "error": error})
+pub fn ret(id: u64, value: Part) -> Part {
+    frame("ret", [("id", json!(id).into()), ("value", value)])
+}
+
+pub fn err(id: u64, error: Json) -> Part {
+    frame("err", [("id", json!(id).into()), ("error", Part::Json(error))])
 }
 
 /// Handle ids the host dropped, once per reference (9.10).
-pub fn release(ids: &[u64]) -> Json {
-    json!({"t": "release", "h": ids})
+pub fn release(ids: &[u64]) -> Part {
+    frame("release", [("h", json!(ids).into())])
 }
 
-pub fn bye() -> Json {
-    json!({"t": "bye"})
+pub fn bye() -> Part {
+    frame("bye", [])
 }
 
 #[cfg(test)]
@@ -436,7 +514,7 @@ mod tests {
         assert_eq!(FrameReader::new(&ok[..]).read_line().unwrap().unwrap().len(), MAX_FRAME);
         let mut sink = Vec::new();
         let frame = json!({"t": "ret", "id": 1, "value": "z".repeat(MAX_FRAME)});
-        match write_frame(&mut sink, &frame) {
+        match write_frame(&mut sink, &frame.into()) {
             Err(WriteErr::TooBig(n)) => assert!(n > MAX_FRAME),
             other => panic!("{other:?}"),
         }
@@ -547,7 +625,7 @@ mod tests {
     fn exactly_64_mib_goes_out() {
         let overhead = serde_json::to_vec(&json!({"t": "ret", "id": 1, "value": ""})).unwrap().len();
         let mut sink = Vec::new();
-        write_frame(&mut sink, &json!({"t": "ret", "id": 1, "value": "z".repeat(MAX_FRAME - overhead)})).expect("exactly the limit is sent");
+        write_frame(&mut sink, &json!({"t": "ret", "id": 1, "value": "z".repeat(MAX_FRAME - overhead)}).into()).expect("exactly the limit is sent");
         assert_eq!(sink.len(), MAX_FRAME + 1);
         assert_eq!(too_big_message("py", MAX_FRAME + 1), "value too large to send to language 'py' (65 MiB, limit 64 MiB)");
     }

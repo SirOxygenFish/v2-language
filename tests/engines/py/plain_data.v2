@@ -1,0 +1,171 @@
+// requires: py
+// A big list or dict of plain data goes to V2 a level at a time, and one in a frame without tags comes as it is (INTERNALS
+// 10.1, 10.6). What V2 gets is what it gets item by item: `slow` has something in it that makes the worker go that way.
+@py {
+    import sys, threading, time
+
+    class Text(str):
+        pass
+
+    class Count(int):
+        pass
+
+    def rows(last):
+        return [{"id": i, "name": "n%d" % i, "tags": ("a", i / 2), "at": [[i], {}]} for i in range(20)] + [last]
+
+    def limits():
+        return [2**63 - 1, -2**63, 2**53, -2**53, 0] * 4
+
+    def over(which):
+        return [1] * 20 + [{"two": 2, "high": 2**63, "low": -2**63 - 1}[which]]
+
+    def floats():
+        return [0.5, -0.0, float("nan"), float("inf"), -float("inf")] * 4
+
+    def huge_sum():
+        return [1.7e308] * 20
+
+    def mixed():
+        return [[1, (2, 3)], {"k": (4,)}, (5, [6]), "x", None, True, 7.5, float("inf")] * 3
+
+    def keys(which):
+        k = {"tag": "$v2", "int": 1, "none": None, "text": Text("k")}[which]
+        return [{"a": i} for i in range(20)] + [{k: 1}]
+
+    def odd(which):
+        x = {"text": Text("t"), "count": Count(3), "bytes": b"b", "set": {1}}[which]
+        return [0] * 20 + [x]
+
+    def half(where):
+        good = [{"k": "é"} for _ in range(20)]
+        return good + [{"k": "\ud800"} if where == "value" else {"\udc00": 1}]
+
+    def shared():
+        one = [1, 2]
+        return [one] * 18 + [[one, one]]
+
+    def inside_itself():
+        x = [[i] for i in range(20)]
+        x.append([x])
+        return x
+
+    def nested(levels):
+        x = [0] * 20
+        for _ in range(levels - 1):
+            x = [x] + [0] * 20
+        return x
+
+    def big():
+        return ["x" * (4 << 20)] * 20
+
+    class Sly:
+        def __init__(self, d):
+            self.d = d
+
+        @property
+        def __class__(self):
+            self.d["more"] = 1
+            return Sly
+
+    def sly():
+        d = {"a": 1}
+        d["b"] = Sly(d)
+        d["c"] = 2
+        return d
+
+    def text(x):
+        return repr(x)
+
+    def same(x):
+        return x
+
+    busy = [{"n": 0} for _ in range(300)]
+    stop = threading.Event()
+
+    def change():
+        i = 0
+        while not stop.is_set():
+            i += 1
+            busy[i % 300][str(i % 7)] = {1} if i % 2 else [Count(1)]
+            busy.append({1})
+            busy.pop()
+            if i % 50 == 0:
+                time.sleep(0)
+
+    def change_last():
+        while not stop.is_set():
+            for x in ({1}, 1):
+                calm[-1]["n"] = x
+                for _ in range(300):
+                    pass
+
+    calm = [{"n": 1} for _ in range(300)]
+
+    def start(change, every):
+        stop.clear()
+        sys.setswitchinterval(every)
+        threading.Thread(target=change, daemon=True).start()
+
+    def end():
+        stop.set()
+
+    def taken():
+        return busy
+
+    def calm_taken():
+        return calm
+    @export { sly, change, change_last, calm_taken, rows, limits, over, floats, huge_sum, mixed, keys, odd, half, shared, inside_itself, nested, big, text, same, start, end, taken }
+}
+import { sly, change, change_last, calm_taken, rows, limits, over, floats, huge_sum, mixed, keys, odd, half, shared, inside_itself, nested, big, text, same, start, end, taken } from @py
+
+func fails(f) {
+    try { f() } catch e { return "${e.type}: ${e.message}" }
+    return "no error"
+}
+
+let fast = rows(null)
+let slow = rows(b"")
+print(len(fast), fast[:20] == slow[:20], fast[0], fast[19])
+print(limits()[:5], limits() == limits()[:5] * 4, type(limits()[0]))
+print(over("two")[20], type(over("two")[20]), type(over("high")[20]), type(over("low")[20]))
+print(floats()[:5], text(floats()[:2]), floats()[19])
+print(huge_sum() == [1.7e308] * 20)
+print(mixed()[8:16])
+print(keys("tag")[20], keys("tag")[19], type(keys("int")[20]), type(keys("none")[20]), type(keys("text")[20]))
+print(type(odd("text")[20]), type(odd("count")[20]), odd("bytes")[20], type(odd("set")[20]))
+print(fails(() => half("value")))
+print(fails(() => half("key")))
+print(shared()[17:])
+let loop = inside_itself()
+print(len(loop), loop[19], len(loop[20]), type(loop[20][0]))
+print(type(nested(256)), fails(() => nested(257)))
+print(fails(big))
+// The program's own code can run while a dict is sent, and change it.
+print(sly().keys())
+
+// Into Python: with a tag in the frame, and without.
+let data = [{a: 1, b: [1.0, null, "\$v2", {}]}, -0.0, 9007199254740991]
+print(text(data))
+print(text(data + [9007199254740992, {"\$v2": "h", id: 1}]))
+print(same(data) == data, same({"\$v2": 1, x: {"\$v2": [2]}}))
+
+// A thread that changes it meanwhile, to what isn't plain data and back: never an error, never half an item.
+start(change, 0.005)
+let odd_ones = 0
+for i in 0..60 {
+    let got = taken()
+    if len(got) < 300 || len(got) > 301 { print("length", len(got)) }
+    for x in got[:300] {
+        if type(x) != "dict" || x.n != 0 { odd_ones += 1 }
+    }
+}
+end()
+print(odd_ones)
+// The last dict's member is plain data half of the time.
+start(change_last, 0.00001)
+let seen = {}
+for i in 0..100 {
+    seen[type(calm_taken()[-1].n)] = true
+}
+end()
+print(len(seen), "int" in seen, "handle" in seen)

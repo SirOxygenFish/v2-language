@@ -1,0 +1,20 @@
+21 true {"id": 0, "name": "n0", "tags": ["a", 0.0], "at": [[0], {}]} {"id": 19, "name": "n19", "tags": ["a", 9.5], "at": [[19], {}]}
+[9223372036854775807, -9223372036854775808, 9007199254740992, -9007199254740992, 0] true int
+2 int handle handle
+[0.5, -0.0, nan, inf, -inf] [0.5, -0.0] -inf
+true
+[[1, [2, 3]], {"k": [4]}, [5, [6]], "x", null, true, 7.5, inf]
+{"$v2": 1} {"a": 19} handle handle handle
+str int b"b" handle
+ConvertError: string contains an unpaired surrogate (U+D800) at index 0 (at value[20]["k"])
+ConvertError: string contains an unpaired surrogate (U+DC00) at index 0 (at value[20]["�"])
+[[1, 2], [[1, 2], [1, 2]]]
+21 [19] 1 handle
+list no error
+ConvertError: value too large to send to V2 (about 65 MiB, limit 64 MiB)
+["a", "b", "c"]
+[{'a': 1, 'b': [1.0, None, '$v2', {}]}, -0.0, 9007199254740991]
+[{'a': 1, 'b': [1.0, None, '$v2', {}]}, -0.0, 9007199254740991, 9007199254740992, {'$v2': 'h', 'id': 1}]
+true {"$v2": 1, "x": {"$v2": [2]}}
+0
+2 true true

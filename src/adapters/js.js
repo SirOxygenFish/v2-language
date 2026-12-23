@@ -186,6 +186,8 @@ function recv() {
       if (m === null || typeof m !== 'object' || Array.isArray(m) || typeof m.t !== 'string') {
         fatal("a frame from V2 that is not an object with a 't'");
       }
+      // With no tag in it, its values are JavaScript's as they are.
+      m.plain = !bytes.includes('"$v2"');
       return m;
     }
     if (rbuf.length) {
@@ -840,6 +842,19 @@ function surrogateCheck(s) {
 
 const ownFunction = (d) => d !== undefined && typeof d.value === 'function' && !stubCells.has(d.value) && !routeStubs.has(d.value);
 
+// As Reflect.ownKeys, in a third of the time.
+function ownKeys(x) {
+  const names = Object.getOwnPropertyNames(x);
+  const symbols = Object.getOwnPropertySymbols(x);
+  return symbols.length ? [...names, ...symbols] : names;
+}
+
+// Its own member k, whatever Object.prototype has or refuses; an assignment, where it does the same, takes a sixth of the time.
+function setOwn(out, k, value) {
+  if (k in out) Object.defineProperty(out, k, { value, enumerable: true, writable: true, configurable: true });
+  else out[k] = value;
+}
+
 function isPlainObject(x) {
   const p = Object.getPrototypeOf(x);
   if (p === null) return true;
@@ -902,27 +917,31 @@ function encode(x, depth = 0, open = new Walk()) {
     if (depth >= MAX_DEPTH || open.has(x)) return handleTag(x);
     const keys = Object.keys(x);
     // One that carries its own functions is behaviour, not data: copied, they'd lose `this`.
-    if (Reflect.ownKeys(x).some((k) => ownFunction(Object.getOwnPropertyDescriptor(x, k)))) return handleTag(x);
+    if (ownKeys(x).some((k) => ownFunction(Object.getOwnPropertyDescriptor(x, k)))) return handleTag(x);
     open.spend(2 * keys.length);
-    open.add(x);
+    let opened = false; // only one with something in it to go into can be inside itself
     try {
       const out = {};
       let tagged = false;
       for (const k of keys) {
         surrogateCheck(k);
         if (k === '$v2') tagged = true;
-        let v;
         try {
-          v = encode(x[k], depth + 1, open);
+          let v = x[k];
+          if (typeof v === 'object' && v !== null && !opened) {
+            open.add(x);
+            opened = true;
+          }
+          v = encode(v, depth + 1, open);
+          setOwn(out, k, v);
         } catch (e) {
           if (e instanceof Fail) e.steps.push(`["${k}"]`);
           throw e;
         }
-        Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
       }
       return tagged ? { $v2: 'dict', v: out } : out;
     } finally {
-      open.delete(x);
+      if (opened) open.delete(x);
     }
   }
   return handleTag(x);
@@ -968,13 +987,18 @@ function errorTag(e, depth = 0, open = new Walk(), causes = 0) {
   return tag;
 }
 
+function decoded(m, j) {
+  // A value of the frame m.
+  return m.plain ? j : decode(j);
+}
+
 function decode(j) {
   // A V2 value in JavaScript (10.7), top down (10.1), in the adapter's realm.
   if (Array.isArray(j)) return j.map(decode);
   if (j !== null && typeof j === 'object') {
     if (Object.prototype.hasOwnProperty.call(j, '$v2')) return decodeTag(j);
     const out = {};
-    for (const k of Object.keys(j)) Object.defineProperty(out, k, { value: decode(j[k]), enumerable: true, writable: true, configurable: true });
+    for (const k of Object.keys(j)) setOwn(out, k, decode(j[k]));
     return out;
   }
   return j;
@@ -1007,7 +1031,7 @@ function decodeTag(j) {
     }
     case 'dict': {
       const out = {};
-      for (const k of Object.keys(j.v)) Object.defineProperty(out, k, { value: decode(j.v[k]), enumerable: true, writable: true, configurable: true });
+      for (const k of Object.keys(j.v)) setOwn(out, k, decode(j.v[k]));
       return out;
     }
   }
@@ -1743,7 +1767,7 @@ function doLoad(m) {
     joinedLines(src, m);
   }
   const ctx = newContext(m.file);
-  for (const [k, v] of Object.entries(m.args)) defineData(ctx, checkName(k, 'block arg', m.lang), decode(v));
+  for (const [k, v] of Object.entries(m.args)) defineData(ctx, checkName(k, 'block arg', m.lang), decoded(m, v));
   bindImports(ctx, m.imports || [], m.kind !== 'action', m.lang);
   const script = compileOrExplain(src, m);
   const before = new Set(Object.getOwnPropertyNames(ctx));
@@ -2085,7 +2109,7 @@ function notAFunction(obj, name) {
 
 function doCall(m) {
   const target = m.target || {};
-  const args = (m.args || []).map(decode);
+  const args = (m.args || []).map((a) => decoded(m, a));
   let name;
   let result;
   if ('unit' in target) {
@@ -2268,7 +2292,7 @@ function doOp(m) {
       return { value: encodeValue(typeof v === 'function' && !isConstructor(v) ? boundMethod(obj, v) : v, 'value') };
     }
     case 'setattr':
-      obj[m.name] = decode(m.value);
+      obj[m.name] = decoded(m, m.value);
       return { value: null };
     case 'getitem': {
       const k = decode(m.key);
@@ -2276,7 +2300,7 @@ function doOp(m) {
     }
     case 'setitem': {
       const k = decode(m.key);
-      const v = decode(m.value);
+      const v = decoded(m, m.value);
       if (util.types.isMap(obj)) obj.set(k, v);
       else obj[k] = v;
       return { value: null };
@@ -2454,7 +2478,7 @@ function serveSync(waitId) {
       if (m.id !== waitId) fatal(`a reply to request ${m.id}, which V2's adapter is not waiting for`);
       if (m.t === 'ret') {
         try {
-          return decode(m.value ?? null);
+          return decoded(m, m.value ?? null);
         } catch (e) {
           if (e instanceof Fail) throw new V2Error(v2Type(e.kind), e.message);
           throw e;

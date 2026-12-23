@@ -127,13 +127,61 @@ struct Parsed(Value);
 
 impl<'de> serde::Deserialize<'de> for Parsed {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Parsed, D::Error> {
-        d.deserialize_any(Make).map(Parsed)
+        // `scan` has counted the levels.
+        Make { left: usize::MAX, wire: false, keys: &Keys::default() }.deserialize(d).map(Parsed)
     }
 }
 
-struct Make;
+/// The keys of the dicts being read: rows have the same ones, which are then made once.
+#[derive(Default)]
+pub struct Keys(RefCell<Vec<Option<Rc<str>>>>);
 
-impl<'de> Visitor<'de> for Make {
+impl Keys {
+    fn get(&self, k: &str) -> Rc<str> {
+        let mut kept = self.0.borrow_mut();
+        if kept.is_empty() {
+            kept.resize(64, None);
+        }
+        let b = k.as_bytes();
+        let place = &mut kept[(b.len() * 7 + b.first().map_or(0, |&c| c as usize) + b.last().map_or(0, |&c| c as usize * 5)) % 64];
+        match place {
+            Some(known) if **known == *k => known.clone(),
+            _ => place.insert(k.into()).clone(),
+        }
+    }
+}
+
+/// Reads one value.
+#[derive(Clone, Copy)]
+pub struct Make<'k> {
+    /// The levels of lists and dicts it may still have.
+    left: usize,
+    /// From a worker: a `$v2` key is a tag, which only `Wire::decode` reads (10.3), so an error here.
+    wire: bool,
+    keys: &'k Keys,
+}
+
+impl<'k> Make<'k> {
+    /// For the values of a frame (10.1): plain data only.
+    pub fn wire(keys: &'k Keys) -> Make<'k> {
+        Make { left: crate::codec::vep::MAX_DEPTH, wire: true, keys }
+    }
+
+    fn deeper<E: serde::de::Error>(self) -> Result<Self, E> {
+        let left = self.left.checked_sub(1).ok_or_else(|| E::custom("nested too deep"))?;
+        Ok(Make { left, ..self })
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for Make<'_> {
+    type Value = Value;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Make<'_> {
     type Value = Value;
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -158,17 +206,22 @@ impl<'de> Visitor<'de> for Make {
         Ok(Value::Str(s.into()))
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
+        let item = self.deeper()?;
         let mut items = Vec::with_capacity(a.size_hint().unwrap_or(0));
-        while let Some(Parsed(v)) = a.next_element()? {
+        while let Some(v) = a.next_element_seed(item)? {
             items.push(v);
         }
         Ok(Value::list(items))
     }
     fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
+        let item = self.deeper()?;
         let mut out = DictMap::new();
         // A key seen again keeps its first place with the last value (`DictMap::insert`).
-        while let Some(k) = a.next_key_seed(Key)? {
-            let Parsed(v) = a.next_value()?;
+        while let Some(k) = a.next_key_seed(Key(self.keys))? {
+            if self.wire && &*k == "$v2" {
+                return Err(serde::de::Error::custom("a tag"));
+            }
+            let v = a.next_value_seed(item)?;
             out.insert(k, v);
         }
         Ok(Value::dict(out))
@@ -176,23 +229,24 @@ impl<'de> Visitor<'de> for Make {
 }
 
 /// A key, straight into the `Rc<str>` a dict keeps.
-struct Key;
+pub struct Key<'k>(pub &'k Keys);
 
-impl<'de> DeserializeSeed<'de> for Key {
+impl<'de> DeserializeSeed<'de> for Key<'_> {
     type Value = Rc<str>;
 
     fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Rc<str>, D::Error> {
-        struct K;
-        impl Visitor<'_> for K {
-            type Value = Rc<str>;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a key")
-            }
-            fn visit_str<E>(self, s: &str) -> Result<Rc<str>, E> {
-                Ok(s.into())
-            }
-        }
-        d.deserialize_str(K)
+        d.deserialize_str(self)
+    }
+}
+
+impl Visitor<'_> for Key<'_> {
+    type Value = Rc<str>;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a key")
+    }
+    fn visit_str<E>(self, s: &str) -> Result<Rc<str>, E> {
+        Ok(self.0.get(s))
     }
 }
 
@@ -260,6 +314,9 @@ fn from_json(v: serde_json::Value) -> Value {
 /// `to_json(value, indent = null)` (5.10): compact, or pretty with `indent` spaces.
 pub fn stringify(v: &Value, indent: Option<usize>) -> Exec<String> {
     let Some(n) = indent else {
+        if let Some(text) = plain_text(v, false) {
+            return Ok(text);
+        }
         // Compact: written straight from the value by serde_json (9.2), its errors `to_json`'s.
         let st = RefCell::new(EncState { path: Vec::new(), open: Vec::new(), err: None });
         return match serde_json::to_string(&Enc { v, st: &st }) {
@@ -274,6 +331,76 @@ pub fn stringify(v: &Value, indent: Option<usize>) -> Exec<String> {
     let mut out = String::new();
     pretty(&j, n, 0, &mut out)?;
     Ok(out)
+}
+
+/// `v` as compact JSON when it is plain data. None when something in it can't be written, or for a worker (`wire`) needs a tag
+/// (10.3): the slower way then says what and where.
+pub fn plain_text(v: &Value, wire: bool) -> Option<String> {
+    let left = if wire { crate::codec::vep::MAX_DEPTH } else { MAX_JSON_DEPTH };
+    serde_json::to_string(&Plain { v, left, wire, up: None }).ok()
+}
+
+/// A value written with no word on what is wrong in it.
+struct Plain<'a> {
+    v: &'a Value,
+    left: usize,
+    wire: bool,
+    /// The list or dict it is in: one inside itself is an error.
+    up: Option<&'a Plain<'a>>,
+}
+
+impl Plain<'_> {
+    /// The number of levels left inside this list or dict.
+    fn open<E: serde::ser::Error>(&self) -> Result<usize, E> {
+        let at = |p: &Plain| match p.v {
+            Value::List(l) => l.addr(),
+            Value::Dict(d) => d.addr(),
+            _ => 0,
+        };
+        let mut up = self.up;
+        while let Some(p) = up {
+            if at(p) == at(self) {
+                return Err(E::custom("inside itself"));
+            }
+            up = p.up;
+        }
+        self.left.checked_sub(1).ok_or_else(|| E::custom("nested too deep"))
+    }
+}
+
+impl serde::Serialize for Plain<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self.v {
+            Value::Null => s.serialize_unit(),
+            Value::Bool(b) => s.serialize_bool(*b),
+            Value::Int(n) if !self.wire || crate::codec::vep::safe_int(*n) => s.serialize_i64(*n),
+            Value::Float(x) if x.is_finite() => s.serialize_f64(*x),
+            Value::Str(text) => s.serialize_str(text),
+            // Nothing runs while the borrows are held.
+            Value::List(l) => {
+                let left = self.open()?;
+                let items = l.borrow();
+                let mut seq = s.serialize_seq(Some(items.len()))?;
+                for v in items.iter() {
+                    seq.serialize_element(&Plain { v, left, wire: self.wire, up: Some(self) })?;
+                }
+                seq.end()
+            }
+            Value::Dict(d) => {
+                let left = self.open()?;
+                let entries = d.borrow();
+                let mut map = s.serialize_map(Some(entries.len()))?;
+                for (k, v) in entries.iter() {
+                    if self.wire && &**k == "$v2" {
+                        return Err(serde::ser::Error::custom("a tag's key"));
+                    }
+                    map.serialize_entry(&**k, &Plain { v, left, wire: self.wire, up: Some(self) })?;
+                }
+                map.end()
+            }
+            _ => Err(serde::ser::Error::custom("not plain data")),
+        }
+    }
 }
 
 /// The encoder's path, open containers and the V2 error that stopped it.

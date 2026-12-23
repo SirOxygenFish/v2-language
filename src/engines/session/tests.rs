@@ -285,7 +285,7 @@ fn func(def: &'static BuiltinDef) -> Value {
 
 /// `call` with one V2 function as its argument, encoded for session `s`.
 fn call_with(it: &mut Interp, s: SessionId, f: &Value) -> Json {
-    let arg = it.wire(s).encode(f, "args[0]").unwrap();
+    let Part::Json(arg) = it.wire(s).encode(f, "args[0]").unwrap() else { panic!("a function goes as a tag") };
     json!({"t":"call","target":{"unit":"0:0","name":"apply"},"args":[arg],"kwargs":{}})
 }
 

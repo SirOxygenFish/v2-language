@@ -5,11 +5,13 @@
 
 use std::rc::Rc;
 
+use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Number, Value as Json};
 
 use crate::engines::handles::{CallableTable, HandleRef, ReleaseQueue};
 use crate::engines::imports::Route;
-use crate::engines::vep::Caps;
+use crate::codec::json::{plain_text, Key, Keys, Make};
+use crate::engines::vep::{Caps, Part, Target};
 use crate::runtime::error::{fail, ErrorValue, Exec};
 use crate::runtime::value::{Callable, DictMap, Value};
 use crate::syntax::span::SourceMap;
@@ -19,6 +21,10 @@ pub const MAX_DEPTH: usize = 256;
 
 /// Ints beyond ±(2^53−1) travel as `int` tags (10.2).
 const MAX_SAFE_INT: i64 = (1 << 53) - 1;
+
+pub fn safe_int(n: i64) -> bool {
+    (-MAX_SAFE_INT..=MAX_SAFE_INT).contains(&n)
+}
 
 /// One session's side of the codec: whose handles and callables are in play.
 pub struct Wire<'a> {
@@ -79,7 +85,7 @@ impl Encoder<'_, '_> {
         }
     }
 
-    /// Another session's handle, which can't be sent (11.5). Out of line: `value` recurses once
+    /// Another session's handle, which can't be sent (11.5). Part of line: `value` recurses once
     /// per nesting level, so its own frame stays small.
     #[cold]
     #[inline(never)]
@@ -120,7 +126,7 @@ impl Encoder<'_, '_> {
         Ok(match v {
             Value::Null => Json::Null,
             Value::Bool(b) => Json::Bool(*b),
-            Value::Int(n) if (-MAX_SAFE_INT..=MAX_SAFE_INT).contains(n) => json!(n),
+            Value::Int(n) if safe_int(*n) => json!(n),
             Value::Int(n) => json!({"$v2": "int", "v": n.to_string()}),
             Value::Float(x) => match Number::from_f64(*x) {
                 Some(n) => Json::Number(n),
@@ -228,8 +234,13 @@ impl Encoder<'_, '_> {
 impl Wire<'_> {
     /// `value` for this session (10.1). A failure is a `ConvertError` naming `root` (`args[0]`)
     /// and the path inside it; the callable counts it added are rolled back.
-    pub fn encode(&mut self, value: &Value, root: &str) -> Exec<Json> {
-        self.encode_as(value, root, false)
+    pub fn encode(&mut self, value: &Value, root: &str) -> Exec<Part> {
+        if let Value::List(_) | Value::Dict(_) = value {
+            if let Some(text) = plain_text(value, true) {
+                return Ok(Part::Text(text));
+            }
+        }
+        self.encode_as(value, root, false).map(Part::Json)
     }
 
     /// `encode` for the error answering a worker's `call` (9.6).
@@ -367,7 +378,7 @@ const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 /// never sent must give back to the callable table (10.1, 11.8).
 /// The handle ids a frame names: its `h` tags, and an `op`'s or a call target's `h` (11.2). A user's
 /// dict key `h` counts too, which can only delay a release.
-pub fn handle_ids(frame: &Json) -> std::collections::HashSet<u64> {
+pub fn handle_ids(frame: &Part) -> std::collections::HashSet<u64> {
     fn walk(j: &Json, out: &mut std::collections::HashSet<u64>) {
         match j {
             Json::Array(items) => items.iter().for_each(|i| walk(i, out)),
@@ -384,12 +395,23 @@ pub fn handle_ids(frame: &Json) -> std::collections::HashSet<u64> {
             _ => {}
         }
     }
+    fn parts(o: &Part, out: &mut std::collections::HashSet<u64>) {
+        match o {
+            Part::Json(j) => walk(j, out),
+            Part::Text(_) => {}
+            Part::List(items) => items.iter().for_each(|i| parts(i, out)),
+            Part::Map(members) => members.iter().for_each(|(k, v)| match v {
+                Part::Json(id) if k == "h" => out.extend(id.as_u64()),
+                v => parts(v, out),
+            }),
+        }
+    }
     let mut out = std::collections::HashSet::new();
-    walk(frame, &mut out);
+    parts(frame, &mut out);
     out
 }
 
-pub fn fn_ids(frame: &Json) -> Vec<u64> {
+pub fn fn_ids(frame: &Part) -> Vec<u64> {
     fn walk(j: &Json, out: &mut Vec<u64>) {
         match j {
             Json::Array(items) => items.iter().for_each(|i| walk(i, out)),
@@ -404,9 +426,123 @@ pub fn fn_ids(frame: &Json) -> Vec<u64> {
             _ => {}
         }
     }
+    fn parts(o: &Part, out: &mut Vec<u64>) {
+        match o {
+            Part::Json(j) => walk(j, out),
+            Part::Text(_) => {}
+            Part::List(items) => items.iter().for_each(|i| parts(i, out)),
+            Part::Map(members) => members.iter().for_each(|(_, v)| parts(v, out)),
+        }
+    }
     let mut out = Vec::new();
-    walk(frame, &mut out);
+    parts(frame, &mut out);
     out
+}
+
+/// A frame from a worker that holds only plain data, read straight into V2's values.
+pub enum PlainFrame {
+    Ret { id: u64, value: Value },
+    Call { id: u64, target: Target, args: Vec<Value>, kwargs: Vec<(Rc<str>, Value)> },
+}
+
+/// `line` as such a frame, or None: `parse_frame` and `Wire::decode` then read it, and say what is wrong if something is.
+pub fn plain_frame(line: &[u8]) -> Option<PlainFrame> {
+    let mut de = serde_json::Deserializer::from_slice(line);
+    // `Make` counts the levels, and no other member that is read here has any.
+    de.disable_recursion_limit();
+    let frame = de.deserialize_map(ReadFrame(&Keys::default())).ok()?;
+    de.end().ok()?;
+    Some(frame)
+}
+
+struct ReadFrame<'k>(&'k Keys);
+
+impl<'de> Visitor<'de> for ReadFrame<'_> {
+    type Value = PlainFrame;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a plain frame")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<PlainFrame, A::Error> {
+        let no = || serde::de::Error::custom("not a plain frame");
+        let (mut t, mut id, mut value, mut target, mut args, mut kwargs) = (None, None, None, None, None, None);
+        while let Some(k) = a.next_key::<&str>()? {
+            match k {
+                "t" if t.is_none() => t = Some(a.next_value::<&str>()?).filter(|t| matches!(*t, "ret" | "call")),
+                _ if t.is_none() => return Err(no()),
+                "id" if id.is_none() => id = Some(a.next_value::<u64>()?),
+                "value" if value.is_none() => value = Some(a.next_value_seed(Make::wire(self.0))?),
+                "target" if target.is_none() => target = Some(a.next_value::<std::collections::BTreeMap<&str, u64>>()?),
+                "args" if args.is_none() => args = Some(a.next_value_seed(Args(self.0))?),
+                "kwargs" if kwargs.is_none() => kwargs = Some(a.next_value_seed(Kwargs(self.0))?),
+                _ => return Err(no()),
+            }
+        }
+        match (t, id, value, target, args, kwargs) {
+            (Some("ret"), Some(id), Some(value), None, None, None) => Ok(PlainFrame::Ret { id, value }),
+            (Some("call"), Some(id), None, Some(target), Some(args), Some(kwargs)) if target.len() == 1 => {
+                let target = target.get("route").map(|r| Target::Route(*r)).or_else(|| target.get("fn").map(|f| Target::Fn(*f)));
+                Ok(PlainFrame::Call { id, target: target.ok_or_else(no)?, args, kwargs })
+            }
+            _ => Err(no()),
+        }
+    }
+}
+
+struct Args<'k>(&'k Keys);
+
+impl<'de> DeserializeSeed<'de> for Args<'_> {
+    type Value = Vec<Value>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Vec<Value>, D::Error> {
+        d.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Args<'_> {
+    type Value = Vec<Value>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a list")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Vec<Value>, A::Error> {
+        let mut out = Vec::new();
+        while let Some(v) = a.next_element_seed(Make::wire(self.0))? {
+            out.push(v);
+        }
+        Ok(out)
+    }
+}
+
+struct Kwargs<'k>(&'k Keys);
+
+impl<'de> DeserializeSeed<'de> for Kwargs<'_> {
+    type Value = Vec<(Rc<str>, Value)>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Kwargs<'_> {
+    type Value = Vec<(Rc<str>, Value)>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("an object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Self::Value, A::Error> {
+        let mut out: Vec<(Rc<str>, Value)> = Vec::new();
+        while let Some(k) = a.next_key_seed(Key(self.0))? {
+            if out.iter().any(|(known, _)| *known == k) {
+                return Err(serde::de::Error::custom("a name given twice"));
+            }
+            out.push((k, a.next_value_seed(Make::wire(self.0))?));
+        }
+        Ok(out)
+    }
 }
 
 /// Standard, padded base64 (10.1).
@@ -491,7 +627,13 @@ mod tests {
     const ALL: Caps = Caps { modules: true, handles: true, kwargs: true, reverse: true };
 
     fn enc(v: &Value) -> String {
-        Fixture::new().wire(ALL).encode(v, "value").map(|j| j.to_string()).unwrap_or_else(err_text)
+        let mut fixture = Fixture::new();
+        let tree = fixture.wire(ALL).encode_as(v, "value", false).map(|j| j.to_string());
+        // Plain data is written without a tree, to the same text; what isn't plain, or can't be sent, never is (10.1).
+        if let Some(text) = plain_text(v, true) {
+            assert_eq!(tree.as_deref().ok(), Some(&*text));
+        }
+        tree.unwrap_or_else(err_text)
     }
 
     fn err_text(f: crate::runtime::error::Flow) -> String {
@@ -506,7 +648,14 @@ mod tests {
         let mut de = serde_json::Deserializer::from_str(text);
         de.disable_recursion_limit();
         let j: Json = de.into_iter().next().unwrap().unwrap();
-        Fixture::new().wire(ALL).decode(&j)
+        let value = Fixture::new().wire(ALL).decode(&j);
+        // The same read without a tree, or not at all.
+        if let Some(PlainFrame::Ret { value: plain, .. }) = plain_frame(format!("{{\"t\":\"ret\",\"id\":1,\"value\":{text}}}").as_bytes()) {
+            let value = value.as_ref().expect("what is read directly can be read");
+            let text = plain_text(&plain, false).expect("plain data");
+            assert_eq!(Some(text), plain_text(value, false));
+        }
+        value
     }
 
     #[test]
@@ -604,7 +753,7 @@ mod tests {
         let mut m = DictMap::new();
         m.insert(Rc::from("when"), js);
         let args = Value::list(vec![Value::dict(m)]);
-        assert_eq!(fx.wire(ALL).encode(&h, "args[0]").unwrap().to_string(), r#"{"$v2":"h","id":9}"#);
+        assert_eq!(fx.wire(ALL).encode(&h, "args[0]").unwrap().json().to_string(), r#"{"$v2":"h","id":9}"#);
         let e = fx.wire(ALL).encode(&args, "args").err().map(err_text).unwrap();
         // A Date, which to_data can't convert: the block that can (11.5).
         assert_eq!(e, "ConvertError: this handle belongs to language 'js' and can't be passed to 'py' — a Date isn't data: make plain data of it in a block, as in @js(h) { h.toISOString() } (at args[0][\"when\"])");
@@ -626,7 +775,7 @@ mod tests {
     fn functions_need_reverse_reuse_ids_and_roll_back() {
         let mut fx = Fixture::new();
         let print = Value::Func(Func::new(Callable::Builtin(BUILTINS.iter().find(|b| b.name == "print").unwrap())));
-        let j = fx.wire(ALL).encode(&Value::list(vec![print.clone(), print.clone()]), "args").unwrap();
+        let j = fx.wire(ALL).encode(&Value::list(vec![print.clone(), print.clone()]), "args").unwrap().json();
         assert_eq!(j.to_string(), r#"[{"$v2":"fn","id":1,"name":"print"},{"$v2":"fn","id":1,"name":"print"}]"#);
         assert_eq!(fx.callables.count(1), 2);
         // Back from the worker: the same function, counts unchanged.
@@ -642,7 +791,7 @@ mod tests {
         // Another session's callable handle goes as a function; a handle of this session as itself.
         let other = Value::Handle(Rc::new(HandleRef::new(1, "js".into(), 4, "function".into(), fx.releases.clone()).with_callable(true)));
         let mine = Value::Handle(Rc::new(HandleRef::new(0, "py".into(), 4, "function".into(), fx.releases.clone()).with_callable(true)));
-        let j = fx.wire(ALL).encode(&Value::list(vec![other, mine]), "args").unwrap();
+        let j = fx.wire(ALL).encode(&Value::list(vec![other, mine]), "args").unwrap().json();
         assert_eq!(j.to_string(), r#"[{"$v2":"fn","id":2,"name":"<js function>"},{"$v2":"h","id":4}]"#);
         assert_eq!(fx.wire(ALL).decode(&serde_json::from_str(r#"{"$v2":"fn","id":77}"#).unwrap()).err().unwrap(), "an 'fn' tag with an unknown id 77");
         // A failed encode rolls back the counts it added.
@@ -662,7 +811,7 @@ mod tests {
         let _ = e.span.set(fx.sm.span_at(file, 2, 7).unwrap());
         let _ = e.trace.set(vec![Rc::from("main.v2:2")].into());
         e.cause = Value::Error(Rc::new(ErrorValue::new("KeyError", "k")));
-        let j = fx.wire(ALL).encode(&Value::Error(Rc::new(e)), "value").unwrap();
+        let j = fx.wire(ALL).encode(&Value::Error(Rc::new(e)), "value").unwrap().json();
         assert_eq!(j["$v2"], "error");
         assert_eq!((j["file"].as_str(), j["line"].as_u64(), j["col"].as_u64()), (Some("C:/w/main.v2"), Some(2), Some(7)));
         assert_eq!(j["cause"]["type"], "KeyError");
@@ -709,11 +858,52 @@ mod tests {
             Value::Error(Rc::new(ErrorValue::with_data("ValueError".into(), "deep".into(), data)))
         };
         let mut f = Fixture::new();
-        let j = f.wire(ALL).encode(&deep(255), "value").expect("256 levels go out");
+        let j = f.wire(ALL).encode(&deep(255), "value").expect("256 levels go out").json();
         assert!(f.wire(ALL).decode(&j).is_ok(), "and come back");
         assert_eq!(enc(&deep(256)).split(" (").next(), Some("ConvertError: value nested deeper than 256 levels"));
         let tag = json!({"$v2": "error", "type": "K", "message": "m", "data": j});
         assert_eq!(f.wire(ALL).decode(&tag).err().as_deref(), Some("value nested deeper than 256 levels"));
+    }
+
+    #[test]
+    fn plain_data_needs_no_tree() {
+        // 10.1: read and written directly when all of it is plain; `enc` and `dec` hold each direct one to the tree's.
+        let nested = |levels: usize| (0..levels).fold(Value::Int(1), |v, i| if i % 2 == 0 { Value::list(vec![v]) } else { Value::dict([(Rc::from("k"), v)].into_iter().collect()) });
+        let direct = |v: &Value| {
+            enc(v);
+            plain_text(v, true)
+        };
+        let rows = |k: &str, n: i64| Value::list((0..3).map(|i| Value::dict([(Rc::from("id"), Value::Int(n - i)), (Rc::from(k), Value::Float(-0.0))].into_iter().collect())).collect());
+        assert_eq!(direct(&rows("é\n\"", 2)).as_deref(), Some("[{\"id\":2,\"é\\n\\\"\":-0.0},{\"id\":1,\"é\\n\\\"\":-0.0},{\"id\":0,\"é\\n\\\"\":-0.0}]"));
+        assert!(direct(&rows("k", MAX_SAFE_INT)).is_some() && direct(&rows("k", MAX_SAFE_INT + 1)).is_none());
+        assert!(direct(&rows("k", 2 - MAX_SAFE_INT)).is_some() && direct(&rows("k", 1 - MAX_SAFE_INT)).is_none());
+        assert!(direct(&rows("$v2", 1)).is_none());
+        assert!(direct(&nested(256)).is_some() && direct(&nested(257)).is_none());
+        for v in [Value::Float(f64::NAN), Value::Float(f64::INFINITY), Value::Bytes(vec![1u8].into())] {
+            assert!(direct(&Value::list(vec![v])).is_none());
+        }
+        let read = |text: &str| {
+            let _ = dec(text);
+            matches!(plain_frame(format!("{{\"t\":\"ret\",\"id\":1,\"value\":{text}}}").as_bytes()), Some(PlainFrame::Ret { id: 1, .. }))
+        };
+        for text in ["null", "-0", "-0.0", "18446744073709551615", "-9223372036854775809", "[1,1.0,1e2,\"\\u00e9\"]", r#"{"a":1,"b":2,"a":3}"#, r#"[{"id":1},{"id":2},{"k1z":3,"k2z":4},{"k1z":5}]"#] {
+            assert!(read(text), "{text}");
+        }
+        let deep = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+        assert!(read(&deep(256)) && !read(&deep(257)));
+        assert!(!read(r#"[1,{"$v2":"float","v":"nan"}]"#));
+        // Only the members it knows, once each; `parse_frame` has the rest.
+        for line in [
+            r#"{"t":"ret","id":1}"#, r#"{"t":"ret","id":1,"value":1,"hint":"x"}"#, r#"{"t":"ret","id":1,"id":1,"value":1}"#, r#"{"t":"ret","id":-1,"value":1}"#,
+            r#"{"id":1,"t":"ret","value":1}"#, r#"{"t":"out","stream":"stdout","text":"x"}"#, r#"{"t":"ret","id":1,"value":1} 2"#, r#"{"t":"ret","id":1,"value":1"#, "[]", "",
+            r#"{"t":"call","id":1,"target":{"fn":1,"route":2},"args":[],"kwargs":{}}"#, r#"{"t":"call","id":1,"target":{"h":1},"args":[],"kwargs":{}}"#,
+            r#"{"t":"call","id":1,"target":{"fn":1},"args":[],"kwargs":{"a":1,"a":2}}"#, r#"{"t":"call","id":1,"target":{"fn":1},"args":[]}"#, r#"{"t":"call","id":1,"target":{"fn":1},"args":{},"kwargs":{}}"#,
+        ] {
+            assert!(plain_frame(line.as_bytes()).is_none(), "{line}");
+        }
+        let Some(PlainFrame::Call { id: 7, target: Target::Route(3), args, kwargs }) = plain_frame(br#"{"t":"call","id":7,"target":{"route":3},"args":[1,[2]],"kwargs":{"k":"v"}}"#) else { panic!("a plain call") };
+        assert_eq!((args.len(), kwargs.len()), (2, 1));
+        assert!(matches!((&args[0], &args[1], &kwargs[0].1), (Value::Int(1), Value::List(_), Value::Str(v)) if &**v == "v" && &*kwargs[0].0 == "k"));
     }
 
     #[test]
@@ -726,7 +916,7 @@ mod tests {
             v = Value::dict(m);
         }
         let mut f = Fixture::new();
-        let j = f.wire(ALL).encode(&v, "value").unwrap();
+        let j = f.wire(ALL).encode(&v, "value").unwrap().json();
         let frame = json!({"t":"ret","id":1,"value":j}).to_string();
         let parsed = std::thread::Builder::new().stack_size(64 << 20).spawn(move || crate::engines::vep::parse_frame(frame.as_bytes(), ALL).is_ok());
         assert!(parsed.unwrap().join().unwrap());
@@ -742,8 +932,8 @@ mod tests {
         let e = Value::Error(Rc::new(ErrorValue::with_data("ValueError".into(), "x".into(), print.clone())));
         let v = Value::list(vec![print.clone(), Value::dict(lookalike), e]);
         let mut f = Fixture::new();
-        let j = f.wire(ALL).encode(&v, "value").unwrap();
-        let ids = fn_ids(&json!({"t":"ret","id":1,"value":j}));
+        let j = f.wire(ALL).encode(&v, "value").unwrap().json();
+        let ids = fn_ids(&json!({"t":"ret","id":1,"value":j}).into());
         assert_eq!(ids.len(), 3, "in the list, in the dict, in the error: {ids:?}");
         assert!(ids.iter().all(|&i| i == ids[0] && i != 99), "{ids:?}");
     }

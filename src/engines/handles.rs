@@ -5,8 +5,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use serde_json::{json, Map, Value as Json};
+use serde_json::{json, Value as Json};
 
+use crate::engines::vep::{self, Part};
 use crate::runtime::error::{fail, Exec};
 use crate::runtime::interp::Interp;
 use crate::runtime::value::Value;
@@ -180,16 +181,16 @@ const NEXT_BATCH: u64 = 64;
 impl Interp {
     /// One `op` frame on `h` (9.5, 11.3) and the decoded reply; `what` names it in crash and
     /// timeout messages.
-    fn handle_op(&mut self, h: &HandleRef, op: &str, members: Map<String, Json>, what: &str, at: Span) -> Exec<Value> {
-        let mut frame = json!({"t": "op", "op": op, "h": h.id});
-        for (k, v) in members {
-            frame[k] = v;
+    fn handle_op(&mut self, h: &HandleRef, op: &str, members: Vec<(&'static str, Part)>, what: &str, at: Span) -> Exec<Value> {
+        let mut frame = vep::frame("op", [("op", json!(op).into()), ("h", json!(h.id).into())]);
+        if let Part::Map(all) = &mut frame {
+            all.extend(members.into_iter().map(|(k, v)| (k.into(), v)));
         }
         Ok(self.request(h.session, frame, what, at)?.value)
     }
 
     /// `v` for `h`'s session, or the ConvertError naming `root` (10.5).
-    fn encode_for(&mut self, h: &HandleRef, v: &Value, root: &str, at: Span) -> Exec<Json> {
+    fn encode_for(&mut self, h: &HandleRef, v: &Value, root: &str, at: Span) -> Exec<Part> {
         // A dead session's caps say nothing; its own error comes first (8.2).
         self.check_alive(h.session, at)?;
         self.wire(h.session).encode(v, root).map_err(|f| self.raise(f, at))
@@ -214,7 +215,7 @@ impl Interp {
             return r;
         }
         let what = format!("reading '{name}' of {}", h.text());
-        self.handle_op(h, "getattr", Map::from_iter([("name".to_string(), json!(name))]), &what, at)
+        self.handle_op(h, "getattr", vec![("name", json!(name).into())], &what, at)
     }
 
     /// `h.name = v` (11.3).
@@ -227,7 +228,7 @@ impl Interp {
         }
         let value = self.encode_for(h, v, "value", at)?;
         let what = format!("setting '{name}' of {}", h.text());
-        self.handle_op(h, "setattr", Map::from_iter([("name".to_string(), json!(name)), ("value".to_string(), value)]), &what, at)?;
+        self.handle_op(h, "setattr", vec![("name", json!(name).into()), ("value", value)], &what, at)?;
         Ok(())
     }
 
@@ -241,7 +242,7 @@ impl Interp {
         }
         let key = self.encode_for(h, k, "key", at)?;
         let what = format!("indexing {}", h.text());
-        self.handle_op(h, "getitem", Map::from_iter([("key".to_string(), key)]), &what, at)
+        self.handle_op(h, "getitem", vec![("key", key)], &what, at)
     }
 
     /// `h[k] = v` (11.3).
@@ -261,7 +262,7 @@ impl Interp {
             }
         };
         let what = format!("setting an item of {}", h.text());
-        self.handle_op(h, "setitem", Map::from_iter([("key".to_string(), key), ("value".to_string(), value)]), &what, at)?;
+        self.handle_op(h, "setitem", vec![("key", key), ("value", value)], &what, at)?;
         Ok(())
     }
 
@@ -271,7 +272,7 @@ impl Interp {
             return r;
         }
         let what = format!("len() of {}", h.text());
-        match self.handle_op(h, "len", Map::new(), &what, at)? {
+        match self.handle_op(h, "len", Vec::new(), &what, at)? {
             Value::Int(n) => Ok(n),
             other => fail("ProtocolError", format!("language '{}' answered len() with {}", h.tag, other.type_name())),
         }
@@ -283,7 +284,7 @@ impl Interp {
             return Ok(h.text());
         }
         let what = format!("str() of {}", h.text());
-        match self.handle_op(h, "str", Map::new(), &what, at)? {
+        match self.handle_op(h, "str", Vec::new(), &what, at)? {
             Value::Str(s) => Ok(s.to_string()),
             other => fail("ProtocolError", format!("language '{}' answered str() with {}", h.tag, other.type_name())),
         }
@@ -296,7 +297,7 @@ impl Interp {
             return fail("ConvertError", msg).map_err(|f| self.raise(f, at));
         }
         let what = format!("to_data() of {}", h.text());
-        self.handle_op(h, "value", Map::new(), &what, at)
+        self.handle_op(h, "value", Vec::new(), &what, at)
     }
 
     /// `h(args)`, or `h.method(args)` in one round trip (9.5, 11.3).
@@ -326,7 +327,7 @@ impl Interp {
             }
         }
         let mut args = Vec::with_capacity(pos.len());
-        let mut kwargs = Map::new();
+        let mut kwargs = Vec::with_capacity(named.len());
         // Where a value is, for a ConvertError's message (10.5): the first few made once.
         const ROOTS: [&str; 8] = ["args[0]", "args[1]", "args[2]", "args[3]", "args[4]", "args[5]", "args[6]", "args[7]"];
         let arg_root = |i: usize| ROOTS.get(i).map_or_else(|| std::borrow::Cow::Owned(format!("args[{i}]")), |r| std::borrow::Cow::Borrowed(*r));
@@ -334,20 +335,18 @@ impl Interp {
         for (root, key, v) in encoded {
             match self.wire(s).encode(v, &root) {
                 Ok(j) => match key {
-                    Some(k) => {
-                        kwargs.insert(k.to_string(), j);
-                    }
+                    Some(k) => kwargs.push((k.to_string().into(), j)),
                     None => args.push(j),
                 },
                 Err(flow) => {
                     // The frame is never sent: what was encoded gives its counts back (10.1).
-                    let sent = json!({"args": args, "kwargs": kwargs});
+                    let sent = Part::List(vec![Part::List(args), Part::Map(kwargs)]);
                     self.sessions[s].callables.release(&crate::codec::vep::fn_ids(&sent));
                     return Err(self.raise(flow, at));
                 }
             }
         }
-        let frame = json!({"t": "call", "target": target, "args": args, "kwargs": kwargs});
+        let frame = vep::frame("call", [("target", Part::Json(target)), ("args", Part::List(args)), ("kwargs", Part::Map(kwargs))]);
         Ok(self.request(s, frame, what, at)?.value)
     }
 
@@ -360,7 +359,7 @@ impl Interp {
             return r;
         }
         let what = format!("iterating {}", h.text());
-        let fields = if pairs { Map::from_iter([("pairs".to_string(), json!(true))]) } else { Map::new() };
+        let fields = if pairs { vec![("pairs", json!(true).into())] } else { Vec::new() };
         let reply = self.handle_op(h, "iter", fields, &what, at).inspect_err(|f| {
             // An async generator has no plain iterator: its language collects it (11.4).
             if let (crate::runtime::error::Flow::Error(e), Some(hint)) = (f, async_iter_hint(h)) {
@@ -383,7 +382,7 @@ impl Interp {
     /// The next items of an iterator handle, and whether it is done (11.4).
     pub fn handle_next(&mut self, it: &HandleRef, at: Span) -> Exec<(Vec<Value>, bool)> {
         let what = format!("iterating {}", it.text());
-        let reply = self.handle_op(it, "next", Map::from_iter([("n".to_string(), json!(NEXT_BATCH))]), &what, at)?;
+        let reply = self.handle_op(it, "next", vec![("n", json!(NEXT_BATCH).into())], &what, at)?;
         let parts = match &reply {
             Value::Dict(d) => {
                 let d = d.borrow();

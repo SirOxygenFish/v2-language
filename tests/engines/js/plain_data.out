@@ -1,0 +1,18 @@
+getter {"n": 5} 1
+getter_and_function handle 1
+hidden_function handle 1
+symbol_function handle 1
+handle
+setter {"a": 1, "b": null}
+hidden {"a": 1}
+symbol {"a": 1}
+no_prototype {"a": 1}
+{"1": 9, "7": 7, "__proto__": {"a": 1}, "constructor": 2, "toString": [3], "hasOwnProperty": null, "b": 8}
+{"$v2": "h", "id": 1, "inside": {"$v2": null}}
+{"x": {"a": 1}, "y": {"a": 1}, "z": [[{"a": 1}], [{"a": 1}], {"one": {"a": 1}}, {"one": {"a": 1}}, {"one": {"a": 1}, "two": [{"a": 1}]}]}
+1 handle
+[256, "int"] [256, "handle"]
+[0,{"__proto__":1,"constructor":2},"$v2"]true__proto__,constructor
+[0,{"__proto__":1,"constructor":2},{"$v2":1,"__proto__":2}]true__proto__,constructor
+true true
+true

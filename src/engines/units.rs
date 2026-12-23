@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
 
-use serde_json::{Map, Value as Json};
+use serde_json::Value as Json;
 
 use super::resolve::ResolvedEngine;
 use super::session::{worker_command, SessionId, Timeouts};
@@ -540,13 +540,13 @@ impl Interp {
             let msg = format!("@import inside @{key} blocks needs the 'reverse' capability");
             return Err(self.raise(error("ImportError", msg), span));
         }
-        let mut encoded = Map::new();
+        let mut encoded = Vec::with_capacity(args.len());
         for (name, value, span) in args {
             match self.wire(s).encode(&value, &name.text) {
-                Ok(j) => encoded.insert(name.text.to_string(), j),
+                Ok(j) => encoded.push((name.text.to_string().into(), j)),
                 Err(flow) => {
                     // The frame is never sent: the args before this one give their counts back (10.1).
-                    self.sessions[s].callables.release(&crate::codec::vep::fn_ids(&Json::Object(encoded)));
+                    self.sessions[s].callables.release(&crate::codec::vep::fn_ids(&vep::Part::Map(encoded)));
                     return Err(self.raise(flow, span));
                 }
             };

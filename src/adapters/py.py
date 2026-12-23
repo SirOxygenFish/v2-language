@@ -214,7 +214,7 @@ if __name__ == "__main__":
     SPIN_ROUNDS = range(100)
     # Made once: json.loads and json.dumps with arguments make them again at every frame.
     _DECODER = json.JSONDecoder()
-    _ENCODER = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    _ENCODER = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"), check_circular=False)
 
     def recv():
         """The next frame as a dict; None at end of input."""
@@ -230,6 +230,7 @@ if __name__ == "__main__":
                     fatal("cannot parse a frame from V2: %s" % e)
                 if not isinstance(m, dict) or not isinstance(m.get("t"), str):
                     fatal("a frame from V2 that is not an object with a 't'")
+                m["plain"] = b'"$v2"' not in line
                 return m
             if _ready is not None and not _ready.poll(0):
                 for _ in SPIN_ROUNDS:
@@ -273,6 +274,7 @@ if __name__ == "__main__":
         big stops here, before the time and memory of encoding all of it (9.1)."""
 
         cost = 0
+        mixed = False  # something in it isn't plain data, so encode_plain() isn't tried again
         hooks = 0  # to_data hooks open on the way down (11.5)
         # to_data's object, the hooks run on it (h.to_dict()...), and the container at level 0:
         # what a node that can't convert is an item of (11.5).
@@ -792,10 +794,12 @@ if __name__ == "__main__":
         if t is str:
             path.spend(len(x))
             return surrogate_check(x)
-        if t is list or t is tuple:
-            return encode_list(x, depth, path)
-        if t is dict:
-            return encode_dict(x, depth, path)
+        if t is list or t is tuple or t is dict:
+            if len(x) > 15 and not path.mixed:  # below, item by item is as fast
+                out = encode_plain(x, depth, path)
+                if out is not None:
+                    return out
+            return encode_dict(x, depth, path) if t is dict else encode_list(x, depth, path)
         if t is bytes:
             path.spend((len(x) + 2) // 3 * 4)
             return {"$v2": "bytes", "b64": base64.b64encode(x).decode("ascii")}
@@ -817,6 +821,83 @@ if __name__ == "__main__":
         if isinstance(x, V2Error):
             return error_tag(x, depth, path)
         return handle_tag(x)
+
+    class NotPlain(Exception):
+        pass
+
+    SCALARS = frozenset((int, float, str, bool, type(None)))
+    PLAIN = SCALARS | {list, tuple, dict}
+    flat = itertools.chain.from_iterable
+
+    def encode_plain(x, depth, path):
+        """encode() for a list, tuple or dict in which all is plain data, a level at a time: 3 to 10 times as fast. None when
+        something in it isn't, or can't be sent: encode() then goes item by item, and says what and where."""
+        cost = path.cost
+        try:
+            return plain_level([x], {type(x)}, depth, path, path)[0]
+        except (NotPlain, UnicodeEncodeError):
+            path.cost = cost
+            path.mixed = True
+
+    def plain_level(level, kinds, depth, path, above):
+        """`level`, a list of the values `depth` levels down, whose types are `kinds`, for V2; `above`: the ids of containers
+        they are in. Each step takes the whole level in C. Another thread may change a container meanwhile, so each is
+        copied, in one step, before anything is said of what it holds."""
+        if not kinds <= PLAIN:
+            raise NotPlain
+        of = lambda *want: level if kinds.issubset(want) else [v for v in level if type(v) in want]
+        if str in kinds:
+            texts = of(str)
+            path.cost += sum(map(len, texts))
+            if path.cost > LIMIT:
+                raise NotPlain
+            "".join(texts).encode("utf-8")
+        if int in kinds:
+            ints = of(int)
+            if min(ints) < I64_MIN or max(ints) > I64_MAX:
+                raise NotPlain
+        if float in kinds:
+            total = sum(of(float))  # a nan or an infinity stays in it
+            if total - total != 0:
+                level = [float_json(v) if type(v) is float else v for v in level]
+        for want in ((dict,), (list, tuple)):
+            if kinds.isdisjoint(want):
+                continue
+            if depth >= MAX_DEPTH:
+                raise NotPlain
+            old = of(*want)
+            if want[0] is dict:
+                new = list(map(dict, old))
+                keys = list(flat(new))
+                if not {str}.issuperset(map(type, keys)):
+                    raise NotPlain
+                keys = set(keys)
+                if "$v2" in keys:
+                    raise NotPlain
+                "".join(keys).encode("utf-8")
+                items = list(flat(map(dict.values, new)))
+            else:
+                new = list(map(list, old))
+                items = list(flat(new))
+            path.cost += 2 * len(items)
+            if path.cost > LIMIT:
+                raise NotPlain
+            inner = set(map(type, items))
+            under = above
+            if not inner <= SCALARS:
+                ids = set(map(id, old))
+                if not above.isdisjoint(ids):  # one inside itself, or at two depths
+                    raise NotPlain
+                under = above | ids
+            done = plain_level(items, inner, depth + 1, path, under)
+            if done is not items:
+                done = iter(done)
+                new = [dict(zip(c, done)) if want[0] is dict else list(itertools.islice(done, len(c))) for c in new]
+            if kinds.issubset(want):
+                return new
+            new = iter(new)
+            level = [next(new) if type(v) in want else v for v in level]
+        return level
 
     def encode_value(x, root, depth=0):
         """encode(x) for the frame member `root` (`value`, `args[0]`), `depth` levels down in the
@@ -849,13 +930,14 @@ if __name__ == "__main__":
         return out
 
     def encode_dict(x, depth, path):
-        if depth >= MAX_DEPTH or not all(type(k) is str for k in x) or id(x) in path:
+        held = dict(x)  # in one step: another thread may change x meanwhile
+        if depth >= MAX_DEPTH or not all(type(k) is str for k in held) or id(x) in path:
             return handle_tag(x)
-        path.spend(2 * len(x))
+        path.spend(2 * len(held))
         path.add(id(x))
         out = {}
         try:
-            for k, v in x.items():
+            for k, v in held.items():
                 try:
                     out[surrogate_check(k)] = encode(v, depth + 1, path)
                 except Fail as f:
@@ -888,6 +970,10 @@ if __name__ == "__main__":
         finally:
             path.discard(id(e))
         return tag
+
+    def decoder(m):
+        """decode(), or for a frame with no tag in it, whose values are Python's as they are, nothing."""
+        return (lambda j: j) if m.get("plain") else decode
 
     def decode(j):
         """A V2 value in Python (10.6), top down (10.1)."""
@@ -1689,8 +1775,9 @@ if __name__ == "__main__":
         mod = types.ModuleType(name)
         g = mod.__dict__
         g["__file__"], g["__builtins__"] = path, builtins
+        take = decoder(m)
         for k, v in m["args"].items():
-            g[check_name(k)] = decode(v)
+            g[check_name(k)] = take(v)
         bind_imports(g, m.get("imports") or [], m["kind"] != "action")
         try:
             # Under a name CPython can't open: given the .v2 path it rereads the error's line from
@@ -1878,8 +1965,9 @@ if __name__ == "__main__":
             name = method if method is not None else getattr(obj, "__name__", type_name(obj))
         else:
             raise Fail("ProtocolError", "a call target V2's Python adapter does not serve")
-        args = [decode(a) for a in m.get("args") or []]
-        kwargs = {k: decode(v) for k, v in (m.get("kwargs") or {}).items()}
+        take = decoder(m)
+        args = [take(a) for a in m.get("args") or []]
+        kwargs = {k: take(v) for k, v in (m.get("kwargs") or {}).items()}
         value = f(*args, **kwargs)
         value = await_if_awaitable(value, "'%s' returned a coroutine" % name + NESTED_LOOP)
         return {"value": encode_value(value, "value")}
@@ -2089,12 +2177,12 @@ if __name__ == "__main__":
         if op == "getattr":
             return {"value": encode_value(getattr(obj, m["name"]), "value")}
         if op == "setattr":
-            setattr(obj, m["name"], decode(m.get("value")))
+            setattr(obj, m["name"], decoder(m)(m.get("value")))
             return {"value": None}
         if op == "getitem":
             return {"value": encode_value(obj[decode(m.get("key"))], "value")}
         if op == "setitem":
-            obj[decode(m.get("key"))] = decode(m.get("value"))
+            obj[decode(m.get("key"))] = decoder(m)(m.get("value"))
             return {"value": None}
         if op == "len":
             return {"value": len(obj)}
@@ -2247,7 +2335,7 @@ if __name__ == "__main__":
                     fatal("a reply to request %s, which V2's adapter is not waiting for" % m.get("id"))
                 if t == "ret":
                     try:
-                        return decode(m.get("value"))
+                        return decoder(m)(m.get("value"))
                     except Fail as f:
                         raise V2Error(v2_type(f.kind), f.message)
                 error = m.get("error") or {}

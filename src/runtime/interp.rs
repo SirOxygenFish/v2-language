@@ -1614,8 +1614,7 @@ impl Interp {
             return Ok(v.clone());
         }
         let (_, unit, name) = &key;
-        let mut args = serde_json::Map::new();
-        args.insert("v2_target".into(), serde_json::json!({"$v2": "fn", "unit": &**unit, "name": &**name}));
+        let args = vec![("v2_target".into(), crate::engines::vep::Part::Json(serde_json::json!({"$v2": "fn", "unit": &**unit, "name": &**name})))];
         let file = self.sm.file(at.file).path.to_string_lossy().into_owned();
         let lang = self.sessions[s].key.clone();
         let frame = crate::engines::vep::load(crate::engines::vep::Load {

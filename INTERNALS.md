@@ -465,6 +465,8 @@ One thread of control spans all processes. The host writes only to reading worke
 
 `codec/` is the only JSON code: serde_json in a plain mode (`from_json`, `to_json`, `V2_ARG_*`, compiled reverse calls; no tags) and a VEP mode with `$v2` tags (`Wire`). A byte scan refuses nesting past 1,000; VEP then enforces 256. Decoding is top-down (never `object_hook` or a reviver). A failed encode rolls back its callable counts.
 
+Plain data needs no tree of JSON between the text and the values: `json::plain_text` writes a list or dict, and `plain_frame` reads a `ret` or `call` that has only 9.2's always-present members. Either gives up at the first thing that isn't plain (a tag or what needs one, a cycle, level 257, another member), and the tree's code then does it from the start, and words the errors. A worker takes the values of a frame without `"$v2"` in its text as they are.
+
 ### 10.2 Numbers
 
 An `Int` within ±(2^53−1) is a JSON integer, else the `int` tag; a `Float` always has `.` or an exponent; NaN and ±∞ use the `float` tag. A literal without `.`/`e`/`E` that fits i64 decodes as `Int`, else `Float`. Adapters send integers outside i64 as handles.
@@ -484,6 +486,8 @@ Lists and dicts are copied both ways. Nesting past 256 is `ConvertError: value n
 ### 10.6 Python
 
 Python → V2: `None`, `bool`, ints (outside i64: handle), floats, `str`, exactly `bytes`, exactly `list`/`tuple`, exactly `dict` with `str` keys, stubs and `V2Error`s convert; everything else, subclasses included, is a handle.
+
+A list or dict of 16 or more goes a level at a time (`encode_plain`: 3 to 10 times as fast) when all in it is plain, else item by item, which words the errors. Another thread or the value's own code may change a container meanwhile, so each is copied in one step before it is looked at.
 
 ### 10.7 JavaScript
 

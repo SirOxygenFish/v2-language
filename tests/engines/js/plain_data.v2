@@ -1,0 +1,56 @@
+// requires: js
+// Plain objects are copied own member by own member, whatever Object.prototype has, and one that is behaviour, or inside
+// itself, is a handle (INTERNALS 10.1, 10.7). A frame without tags comes as it is.
+@js {
+    let read = 0
+    const getter = (more) => Object.defineProperties({}, { n: { get() { read += 1; return 5 }, enumerable: true }, ...more })
+    function shapes(which) {
+        return {
+            getter: () => getter({}),
+            getter_and_function: () => getter({ f: { value: () => 1, enumerable: true } }),
+            hidden_function: () => getter({ f: { value: () => 1 } }),
+            symbol_function: () => getter({ [Symbol('f')]: { value: () => 1 } }),
+            getter_of_function: () => Object.defineProperty({}, 'f', { get: () => () => 1, enumerable: true }),
+            setter: () => ({ a: 1, set b(v) {} }),
+            hidden: () => Object.defineProperty({ a: 1 }, 'b', { value: 2 }),
+            symbol: () => ({ a: 1, [Symbol('b')]: 2 }),
+            no_prototype: () => Object.assign(Object.create(null), { a: 1 }),
+        }[which]()
+    }
+    const reads = () => read
+    const names = () => JSON.parse('{"__proto__": {"a": 1}, "constructor": 2, "toString": [3], "hasOwnProperty": null, "7": 7, "b": 8, "1": 9}')
+    const tagged = () => ({ $v2: 'h', id: 1, inside: { $v2: null } })
+    const shared = () => { const one = { a: 1 }, two = [one], three = { one }; return { x: one, y: one, z: [two, two, three, three, { one, two }] } }
+    function inside_itself() { const x = { a: { b: [1] } }; x.a.b.push(x); return x }
+    const nested = (levels) => { let x = 0; for (let i = 0; i < levels; i++) x = i % 2 ? [x] : { k: x }; return x }
+    const same = (x) => x
+    const text = (x) => JSON.stringify(x) + Object.is(x[0], -0) + Object.getOwnPropertyNames(x[1] ?? {})
+    const shut = () => { Object.freeze(Object.prototype); return names() }
+    @export { shapes, reads, names, tagged, shared, inside_itself, nested, same, text, shut }
+}
+import { shapes, reads, names, tagged, shared, inside_itself, nested, same, text, shut } from @js
+
+for which in ["getter", "getter_and_function", "hidden_function", "symbol_function"] {
+    let x = shapes(which)
+    print(which, type(x) == "dict" ? x : type(x), reads())
+}
+print(type(shapes("getter_of_function").f))
+for which in ["setter", "hidden", "symbol", "no_prototype"] { print(which, shapes(which)) }
+print(names())
+print(tagged())
+print(shared())
+let loop = inside_itself()
+print(loop.a.b[0], type(loop.a.b[1]))
+func depth(x) {
+    let n = 0
+    while type(x) != "int" && type(x) != "handle" {
+        x = type(x) == "list" ? x[0] : x["k"]
+        n += 1
+    }
+    return [n, type(x)]
+}
+print(depth(nested(256)), depth(nested(257)))
+print(text([-0.0, {"__proto__": 1, constructor: 2}, "\$v2"]))
+print(text([-0.0, {"__proto__": 1, constructor: 2}, {"\$v2": 1, "__proto__": 2}]))
+print(same(names()) == names(), same([names(), {"\$v2": names()}]) == [names(), {"\$v2": names()}])
+print(shut() == names())
