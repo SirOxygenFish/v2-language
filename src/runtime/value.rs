@@ -786,7 +786,7 @@ pub fn release(items: Vec<Value>) {
 impl Value {
     /// Whether dropping it may drop other values (`release`).
     #[inline]
-    fn holds_values(&self) -> bool {
+    pub(super) fn holds_values(&self) -> bool {
         matches!(self, Value::List(_) | Value::Dict(_) | Value::Func(_) | Value::Error(_))
     }
 

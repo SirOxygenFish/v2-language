@@ -386,12 +386,19 @@ pub fn visible_names_split(env: &Env) -> (Vec<Rc<str>>, Vec<Rc<str>>) {
     (own, builtins)
 }
 
-/// Take a frame's values out, to free them outside it.
+/// Take a frame's values out, to free them outside it; when none of them may hold others, they are freed here, in slot
+/// order. The array stays with the frame, for the next one (`SPARE`).
 pub fn take_values(env: &Env) -> Vec<Value> {
-    match env.slots.try_borrow_mut() {
-        Ok(mut slots) => std::mem::take(&mut *slots).into_iter().flatten().map(|slot| slot.value).collect(),
-        Err(_) => Vec::new(),
+    let Ok(mut slots) = env.slots.try_borrow_mut() else { return Vec::new() };
+    let mut own = std::mem::take(&mut *slots);
+    drop(slots);
+    let mut values = Vec::new();
+    if own.iter().flatten().any(|slot| slot.value.holds_values()) {
+        values.extend(own.iter_mut().filter_map(Option::take).map(|slot| slot.value));
     }
+    own.clear();
+    *env.slots.borrow_mut() = own;
+    values
 }
 
 /// Items a check at a scope exit, or a recheck, looks at before it leaves the frame to the next
