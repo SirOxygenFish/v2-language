@@ -202,7 +202,7 @@ int v2m_str_starts_with(V *self, V *a, int site, V *out) {
     (void)site;
     Str *s = (Str *)self->o, *p;
     if (str_arg(a[0], "str.starts_with", "p", &p)) return 1;
-    v2_put(out, v2_bool(p->len <= s->len && memcmp(s->p, p->p, p->len) == 0));
+    v2_put(out, v2_bool(p->len <= s->len && v2_same(s->p, p->p, p->len)));
     return 0;
 }
 
@@ -210,7 +210,7 @@ int v2m_str_ends_with(V *self, V *a, int site, V *out) {
     (void)site;
     Str *s = (Str *)self->o, *p;
     if (str_arg(a[0], "str.ends_with", "p", &p)) return 1;
-    v2_put(out, v2_bool(p->len <= s->len && memcmp(s->p + s->len - p->len, p->p, p->len) == 0));
+    v2_put(out, v2_bool(p->len <= s->len && v2_same(s->p + s->len - p->len, p->p, p->len)));
     return 0;
 }
 
@@ -588,13 +588,13 @@ int v2m_list_sort(V *self, V *a, int site, V *out) {
             ix[i] = (Ranked){reverse ? ~rank : rank, i};
         }
         merge_sort(&(Order){keys->items, ints == n || floats == n, reverse}, ix, tmp, n);
-        V *sorted = v2_alloc((n + 1) * sizeof(V));
+        V *sorted = v2_arr(n * sizeof(V));
         for (size_t i = 0; i < n; i++) {
             sorted[i] = items->items[ix[i].at];
             v2_inc(sorted[i]);
         }
         for (size_t i = 0; i < l->len; i++) v2_dec(l->items[i]);
-        free(l->items);
+        v2_arr_free(l->items, l->cap * sizeof(V));
         l->items = sorted;
         l->len = l->cap = n;
         free(ix);
@@ -659,12 +659,12 @@ int v2m_dict_remove(V *self, V *a, int site, V *out) {
 int v2m_dict_copy(V *self, V *a, int site, V *out) {
     (void)a;
     (void)site;
-    Dict *d = (Dict *)self->o, *c = v2_dict_new();
+    Dict *d = (Dict *)self->o, *c = v2_dict_sized(d->n);
     for (size_t i = 0; i < d->used; i++)
         if (d->e[i].k) {
             d->e[i].k->h.rc++;
             v2_inc(d->e[i].v);
-            v2_dict_set(c, d->e[i].k, d->e[i].v);
+            v2_dict_add(c, d->e[i].k, d->e[i].v);
         }
     v2_put(out, v2_obj(T_DICT, c));
     return 0;

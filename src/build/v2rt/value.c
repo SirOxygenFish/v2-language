@@ -35,7 +35,6 @@ void *v2_realloc(void *p, size_t n) {
 }
 
 void v2_gc_forget(Obj *o);
-void v2_frame_free(Frame *f);
 
 /* Freeing is iterative (5.1): an object whose count reaches 0 goes on a queue that the outermost
  * free empties, so a value nested a million levels deep can't overflow the stack. */
@@ -43,21 +42,61 @@ static Obj **queue;
 static size_t queued, queue_cap;
 static int freeing;
 
-/* Objects of up to 128 bytes come from the freed ones of their size (in 16 bytes, `Obj.small`), and
- * those from blocks of 64 KB: malloc and free are most of what a short string or a small list costs. */
-#define SMALL 9
+/* Objects of up to 288 bytes come from the freed ones of their size (in 16 bytes, `Obj.small`), and
+ * those from blocks of 64 KB: malloc and free are most of what a short string or a small list costs.
+ * So do the items of a list and the entries of a dict (`v2_arr`), whose size is what `cap` says. */
+#define SMALL 19
 static Obj *freed[SMALL];
 static char *fresh;
 static size_t fresh_left;
 
-void v2_obj_free(Obj *o) {
-    size_t c = o->small;
-    if (!c) {
-        free(o);
-        return;
+/* A block of c times 16 bytes, c from 1 to SMALL - 1. */
+static inline void *block(size_t c) {
+    Obj *o = freed[c];
+    if (o) {
+        freed[c] = *(Obj **)o;
+        return o;
     }
-    *(Obj **)o = freed[c];
-    freed[c] = o;
+    if (fresh_left < c * 16) {
+        fresh_left = 1 << 16;
+        fresh = v2_alloc(fresh_left);
+    }
+    o = (Obj *)fresh;
+    fresh += c * 16;
+    fresh_left -= c * 16;
+    return o;
+}
+
+static inline void block_free(void *p, size_t c) {
+    *(Obj **)p = freed[c];
+    freed[c] = p;
+}
+
+void v2_obj_free(Obj *o) {
+    if (o->small) block_free(o, o->small);
+    else free(o);
+}
+
+/* An array of so many bytes (NULL for 0), its free, and it with room for more. */
+void *v2_arr(size_t bytes) {
+    size_t c = (bytes + 15) / 16;
+    return !c ? NULL : c < SMALL ? block(c) : v2_alloc(bytes);
+}
+
+void v2_arr_free(void *p, size_t bytes) {
+    size_t c = (bytes + 15) / 16;
+    if (c && c < SMALL) block_free(p, c);
+    else free(p);
+}
+
+static void *arr_grow(void *p, size_t old, size_t bytes) {
+    if ((old + 15) / 16 >= SMALL) return v2_realloc(p, bytes);
+    void *q = v2_arr(bytes);
+    if (old) {
+        memcpy(q, p, old);
+        v2_arr_free(p, old);
+    }
+    return q;
 }
 
 static void drop_v(V v) {
@@ -83,7 +122,7 @@ static void free_one(Obj *o) {
     case T_LIST: {
         List *l = (List *)o;
         for (size_t i = 0; i < l->len; i++) drop_v(l->items[i]);
-        free(l->items);
+        v2_arr_free(l->items, l->cap * sizeof(V));
         break;
     }
     case T_DICT: {
@@ -94,8 +133,8 @@ static void free_one(Obj *o) {
                 drop_v(d->e[i].v);
             }
         }
-        free(d->e);
-        free(d->idx);
+        v2_arr_free(d->e, d->cap * sizeof(DEnt));
+        if (d->idx) free(d->idx);
         break;
     }
     case T_FUNC: {
@@ -122,8 +161,7 @@ static void free_one(Obj *o) {
         for (int i = 0; i < f->l->n; i++)
             if (f->s[i].t != T_EMPTY) drop_v(f->s[i]);
         if (f->parent) drop_o(&f->parent->h);
-        v2_frame_free(f);
-        return;
+        break;
     }
     }
     v2_obj_free(o);
@@ -147,36 +185,23 @@ void v2_free(Obj *o) {
     freeing = 0;
 }
 
-static void *obj_new(size_t size, int kind) {
+void *v2_obj_new(size_t size, int kind) {
     size_t c = (size + 15) / 16;
     Obj *o;
     if (c >= SMALL) {
         o = v2_alloc(size);
         c = 0;
-    } else if (freed[c]) {
-        o = freed[c];
-        freed[c] = *(Obj **)o;
     } else {
-        if (fresh_left < c * 16) {
-            fresh_left = 1 << 16;
-            fresh = v2_alloc(fresh_left);
-        }
-        o = (Obj *)fresh;
-        fresh += c * 16;
-        fresh_left -= c * 16;
+        o = block(c);
     }
-    o->rc = 1;
-    o->kind = (uint8_t)kind;
-    o->gc = 0;
-    o->small = (uint16_t)c;
-    o->pad2 = 0;
+    *o = (Obj){1, (uint8_t)kind, 0, (uint16_t)c, 0};
     return o;
 }
 
 /* -- strings ----------------------------------------------------------------------------------- */
 
 Str *v2_str_new(const char *p, size_t n) {
-    Str *s = obj_new(sizeof(Str) + n + 1, T_STR);
+    Str *s = v2_obj_new(sizeof(Str) + n + 1, T_STR);
     s->len = n;
     s->cap = 0;
     s->chars = -1;
@@ -205,7 +230,7 @@ Str *v2_str_char(const char *p, size_t n) {
 }
 
 Str *v2_str_alloc(size_t n) {
-    Str *s = obj_new(sizeof(Str) + n + 1, T_STR);
+    Str *s = v2_obj_new(sizeof(Str) + n + 1, T_STR);
     s->len = n;
     s->cap = 0;
     s->chars = -1;
@@ -302,7 +327,7 @@ int64_t v2_str_chars(Str *s) {
 /* -- bytes, lists ------------------------------------------------------------------------------ */
 
 Bytes *v2_bytes_new(const uint8_t *p, size_t n) {
-    Bytes *b = obj_new(sizeof(Bytes) + n + 1, T_BYTES);
+    Bytes *b = v2_obj_new(sizeof(Bytes) + n + 1, T_BYTES);
     b->len = n;
     b->p = (uint8_t *)(b + 1);
     if (n) memcpy(b->p, p, n);
@@ -310,7 +335,7 @@ Bytes *v2_bytes_new(const uint8_t *p, size_t n) {
 }
 
 Bytes *v2_bytes_alloc(size_t n) {
-    Bytes *b = obj_new(sizeof(Bytes) + n + 1, T_BYTES);
+    Bytes *b = v2_obj_new(sizeof(Bytes) + n + 1, T_BYTES);
     b->len = n;
     b->p = (uint8_t *)(b + 1);
     return b;
@@ -319,9 +344,10 @@ Bytes *v2_bytes_alloc(size_t n) {
 /* A list with room for cap items, or NULL when memory has none (range(), `*`: their ValueError). */
 List *v2_list_try(size_t cap) {
     if (cap > SIZE_MAX / sizeof(V)) return NULL;
-    V *items = cap ? malloc(cap * sizeof(V)) : NULL;
+    size_t bytes = cap * sizeof(V);
+    V *items = (bytes + 15) / 16 < SMALL ? v2_arr(bytes) : malloc(bytes);
     if (cap && !items) return NULL;
-    List *l = obj_new(sizeof(List), T_LIST);
+    List *l = v2_obj_new(sizeof(List), T_LIST);
     l->len = 0;
     l->cap = cap;
     l->items = items;
@@ -342,17 +368,18 @@ Str *v2_str_try(size_t n) {
 }
 
 List *v2_list_new(size_t cap) {
-    List *l = obj_new(sizeof(List), T_LIST);
+    List *l = v2_obj_new(sizeof(List), T_LIST);
     l->len = 0;
     l->cap = cap;
-    l->items = cap ? v2_alloc(cap * sizeof(V)) : NULL;
+    l->items = v2_arr(cap * sizeof(V));
     return l;
 }
 
 void v2_list_push(List *l, V v) {
     if (l->len == l->cap) {
-        l->cap = l->cap ? l->cap * 2 : 4;
-        l->items = v2_realloc(l->items, l->cap * sizeof(V));
+        size_t cap = l->cap ? l->cap * 2 : 4;
+        l->items = arr_grow(l->items, l->cap * sizeof(V), cap * sizeof(V));
+        l->cap = cap;
     }
     v2_put(&l->items[l->len++], v);
 }
@@ -394,7 +421,7 @@ static uint64_t hash(const char *p, size_t n) {
 }
 
 /* (Usually the very text: a key written in the program is one string wherever it is written.) */
-static inline int key_is(Str *k, const char *p, size_t n) { return k && k->len == n && (k->p == p || memcmp(k->p, p, n) == 0); }
+static inline int key_is(Str *k, const char *p, size_t n) { return k && k->len == n && (k->p == p || v2_same(k->p, p, n)); }
 
 static void index_rebuild(Dict *d) {
     free(d->idx);
@@ -448,10 +475,11 @@ void v2_dict_setup(void) {
     for (int i = 0; i < v2_prog->dict_m.n; i++) method_names |= UINT64_C(1) << name_bit(v2_prog->dict_m.m[i].name);
 }
 
-Dict *v2_dict_new(void) {
-    Dict *d = obj_new(sizeof(Dict), T_DICT);
-    d->n = d->used = d->cap = 0;
-    d->e = NULL;
+Dict *v2_dict_sized(size_t cap) {
+    Dict *d = v2_obj_new(sizeof(Dict), T_DICT);
+    d->n = d->used = 0;
+    d->cap = cap;
+    d->e = v2_arr(cap * sizeof(DEnt));
     d->idx = NULL;
     d->icap = 0;
     d->tomb = 0;
@@ -473,9 +501,15 @@ void v2_dict_set(Dict *d, Str *k, V v) {
         drop_o(&k->h);
         return;
     }
+    v2_dict_add(d, k, v);
+}
+
+/* A key that d doesn't have. */
+void v2_dict_add(Dict *d, Str *k, V v) {
     if (d->used == d->cap) {
-        d->cap = d->cap ? d->cap * 2 : 4;
-        d->e = v2_realloc(d->e, d->cap * sizeof(DEnt));
+        size_t cap = d->cap ? d->cap * 2 : 4;
+        d->e = arr_grow(d->e, d->cap * sizeof(DEnt), cap * sizeof(DEnt));
+        d->cap = cap;
     }
     d->e[d->used].k = k;
     v2_put(&d->e[d->used].v, v);

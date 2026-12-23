@@ -36,7 +36,7 @@ static int eq_at(V a, V b, int depth, int *out) {
     case T_FLOAT: *out = a.f == b.f; return 0;
     case T_STR: {
         Str *x = (Str *)a.o, *y = (Str *)b.o;
-        *out = x == y || (x->len == y->len && memcmp(x->p, y->p, x->len) == 0);
+        *out = x == y || (x->len == y->len && v2_same(x->p, y->p, x->len));
         return 0;
     }
     case T_BYTES: {

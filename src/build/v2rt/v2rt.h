@@ -276,7 +276,10 @@ extern Frame *v2_builtins; /* the builtins' frame, the root of every chain */
 /* -- memory ------------------------------------------------------------------------------------ */
 
 void v2_free(Obj *o);
+void *v2_obj_new(size_t size, int kind);
 void v2_obj_free(Obj *o); /* its memory only */
+void *v2_arr(size_t bytes);
+void v2_arr_free(void *p, size_t bytes);
 void *v2_alloc(size_t n);
 void *v2_realloc(void *p, size_t n);
 
@@ -364,9 +367,21 @@ List *v2_list_new(size_t cap);
 List *v2_list_try(size_t cap); /* NULL when memory has no room */
 Str *v2_str_try(size_t n);
 void v2_list_push(List *l, V v); /* takes v */
-Dict *v2_dict_new(void);
+/* Whether n bytes are the same at a and b. libc's memcmp reads 32 at once also for a short text: into
+ * the next block, which stalls when that was written just before. */
+static inline int v2_same(const char *a, const char *b, size_t n) {
+#define V2_WORD(T, i) ({ T x, y; memcpy(&x, a + (i), sizeof x); memcpy(&y, b + (i), sizeof y); x ^ y; })
+    if (n > 16) return memcmp(a, b, n) == 0;
+    if (n >= 8) return (V2_WORD(uint64_t, 0) | V2_WORD(uint64_t, n - 8)) == 0;
+    if (n >= 4) return (V2_WORD(uint32_t, 0) | V2_WORD(uint32_t, n - 4)) == 0;
+    return n == 0 || ((a[0] ^ b[0]) | (a[n / 2] ^ b[n / 2]) | (a[n - 1] ^ b[n - 1])) == 0;
+#undef V2_WORD
+}
+Dict *v2_dict_sized(size_t cap); /* with room for so many keys */
+static inline Dict *v2_dict_new(void) { return v2_dict_sized(0); }
 V *v2_dict_get(Dict *d, const char *k, size_t n);
 void v2_dict_set(Dict *d, Str *k, V v); /* takes k's reference and v */
+void v2_dict_add(Dict *d, Str *k, V v); /* the same, of a key d doesn't have */
 int v2_dict_remove(Dict *d, const char *k, size_t n, V *out);
 
 const char *v2_type_name(V v);

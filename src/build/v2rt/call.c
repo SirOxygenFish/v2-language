@@ -13,8 +13,7 @@ int v2_ncalls;
 static int calls_cap;
 
 V v2_closure(const V2Fn *fn, Frame *env) {
-    Func *f = v2_alloc(sizeof(Func));
-    f->h = (Obj){1, T_FUNC, 0, 0, 0};
+    Func *f = v2_obj_new(sizeof(Func), T_FUNC);
     f->fn = fn;
     f->env = env;
     f->bi = NULL;

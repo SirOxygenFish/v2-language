@@ -1,0 +1,19 @@
+// Texts of 0 to 40 letters, the same or different in one place: ==, keys, starts_with, ends_with.
+func text(n, at, letter) {
+    let parts = []
+    for i in 0..n { parts.push(i == at ? letter : "abcdefg"[i % 7]) }
+    return parts.join("")
+}
+let wrong = []
+let checked = 0
+for n in 0..41 {
+    let a = text(n, -1, "")
+    let d = {[a]: n}
+    if a != text(n, -1, "") || d.get(text(n, -1, "")) != n || !"${a}xy".starts_with(a) || !"xy${a}".ends_with(a) { wrong.push([n, "same"]) }
+    for at in 0..n {
+        let b = text(n, at, "Q")
+        if a == b || d.get(b) != null || "${a}xy".starts_with(b) || "xy${a}".ends_with(b) { wrong.push([n, at]) }
+        checked += 1
+    }
+}
+print(checked, wrong)

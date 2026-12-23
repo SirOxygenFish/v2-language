@@ -2870,8 +2870,22 @@ impl<'a> Gen<'a> {
                 }
             }
             ExprKind::Dict(entries) => {
-                self.line(format!("V2_SET(t[{r}], T_DICT, o, &v2_dict_new()->h);"));
+                // Keys that are written out, each once, need no lookup.
+                let names: HashSet<&Rc<str>> = entries.iter().filter_map(|(k, _)| match k {
+                    DictKey::Str(s, _) => Some(s),
+                    DictKey::Computed(_) => None,
+                })
+                .collect();
+                let plain = names.len() == entries.len();
+                self.line(format!("V2_SET(t[{r}], T_DICT, o, &v2_dict_sized({})->h);", if plain { entries.len() } else { 0 }));
                 for (k, x) in entries {
+                    if let (DictKey::Str(s, _), true) = (k, plain) {
+                        let sym = self.s(s);
+                        let v = self.expr(x);
+                        self.line(format!("({sym})->h.rc++; v2_dict_add((Dict *)t[{r}].o, {sym}, t[{v}]); t[{v}].t = T_NULL;"));
+                        self.f.sp = r + 1;
+                        continue;
+                    }
                     let key = self.alloc();
                     match k {
                         DictKey::Str(s, _) => {

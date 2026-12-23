@@ -171,7 +171,7 @@ static void release_white(Obj *o) {
     case T_LIST: {
         List *l = (List *)o;
         for (size_t i = 0; i < l->len; i++) drop_plain(l->items[i]);
-        free(l->items);
+        v2_arr_free(l->items, l->cap * sizeof(V));
         break;
     }
     case T_DICT: {
@@ -181,8 +181,8 @@ static void release_white(Obj *o) {
                 v2_decref_obj(&d->e[i].k->h);
                 drop_plain(d->e[i].v);
             }
-        free(d->e);
-        free(d->idx);
+        v2_arr_free(d->e, d->cap * sizeof(DEnt));
+        if (d->idx) free(d->idx);
         break;
     }
     case T_FUNC: break;

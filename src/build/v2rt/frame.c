@@ -6,29 +6,13 @@
 
 Frame *v2_builtins;
 
-/* Frames of up to 16 slots are kept for the next call when freed (256 of each size at most). */
-#define POOLED 16
-#define POOL_MAX 256
-static Frame *pool[POOLED + 1][POOL_MAX];
-static int pooled[POOLED + 1];
-
-void v2_frame_free(Frame *f) {
-    int n = f->l->n;
-    if (n <= POOLED && pooled[n] < POOL_MAX) {
-        pool[n][pooled[n]++] = f;
-        return;
-    }
-    free(f);
-}
-
 Frame *v2_frame(const Layout *l, Frame *parent) {
     int n = l->n;
-    Frame *f = n <= POOLED && pooled[n] ? pool[n][--pooled[n]] : v2_alloc(sizeof(Frame) + (size_t)n * sizeof(V));
-    f->h = (Obj){1, T_FRAME, 0, 0, 0};
+    Frame *f = v2_obj_new(sizeof(Frame) + (size_t)n * sizeof(V), T_FRAME);
     f->l = l;
     f->parent = parent;
     if (parent) parent->h.rc++;
-    for (int i = 0; i < l->n; i++) f->s[i] = (V){.t = T_EMPTY};
+    for (int i = 0; i < n; i++) f->s[i] = (V){.t = T_EMPTY};
     return f;
 }
 

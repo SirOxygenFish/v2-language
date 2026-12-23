@@ -1,0 +1,102 @@
+// Lists and dicts of every size around the ones whose memory is handed on to the next (INTERNALS 23.3).
+let sizes = [0, 1, 2, 3, 4, 5, 7, 8, 9, 11, 12, 13, 15, 16, 17, 18, 19, 31, 32, 33, 40]
+func filled(n, by) {
+    let xs = []
+    for i in 0..n { xs.push(i * by) }
+    return xs
+}
+func keyed(n, by) {
+    let d = {}
+    for i in 0..n { d["k${i}"] = i * by }
+    return d
+}
+func sum(xs) {
+    let s = 0
+    for x in xs { s += x }
+    return s
+}
+// Made, copied, sorted, grown after it and let go, over and over: each must keep its own.
+let wrong = []
+for round in 0..30 {
+    let lists = []
+    let dicts = []
+    for n in sizes {
+        let xs = filled(n, round + 1)
+        let back = xs.map(x => -x)
+        back.sort()
+        back.push(round)
+        lists.push([n, xs, back, xs[0:n], [0] * n])
+        let d = keyed(n, round + 1)
+        let e = d.copy()
+        e["more"] = round
+        if n > 2 {
+            e.remove("k1")
+            e["k1"] = 5
+        }
+        dicts.push([n, d, e])
+    }
+    for l in lists {
+        let n = l[0]
+        let want = (round + 1) * int(n * (n - 1) / 2)
+        if sum(l[1]) != want || sum(l[2]) != round - want || l[1] != l[3] || sum(l[4]) != 0 || len(l[2]) != n + 1 { wrong.push(["list", round, n]) }
+    }
+    for t in dicts {
+        let n = t[0]
+        let want = (round + 1) * int(n * (n - 1) / 2)
+        let more = n > 2 ? 5 - (round + 1) : 0
+        if sum(t[1].values()) != want || sum(t[2].values()) != want + round + more || len(t[2]) != n + 1 { wrong.push(["dict", round, n]) }
+    }
+}
+print(wrong)
+// Written out, then given one more key each.
+func three(i) { return {a: i, b: i + 1, c: i + 2} }
+func twelve(i) { return {a: i, b: 1, c: 2, d: 3, e: 4, f: 5, g: 6, h: 7, i: 8, j: 9, k: 10, l: 11} }
+func thirteen(i) { return {a: i, b: 1, c: 2, d: 3, e: 4, f: 5, g: 6, h: 7, i: 8, j: 9, k: 10, l: 11, m: 12} }
+let kept = []
+for i in 0..200 {
+    for d in [three(i), twelve(i), thirteen(i), {}, {a: i}] {
+        d["new"] = i
+        kept.push(d)
+    }
+}
+let s = 0
+for d in kept { s += d.get("a", 0) + d["new"] + len(d) }
+print(s, kept[995], kept[999])
+// A key twice, a key worked out, and one that fails halfway.
+let k = "a"
+print({a: 1, "b": 2, a: 3}, {a: 1, [k]: 2, ["${k}b"]: 3})
+func bad() { throw "half made" }
+for i in 0..3 {
+    try { print({a: [i], b: "${i}!", c: bad()}) } catch e { print(e.message) }
+}
+// Frames with many names, and functions that keep theirs.
+func many(n) {
+    let a = n; let b = a + 1; let c = b + 1; let d = c + 1; let e = d + 1; let f = e + 1; let g = f + 1; let h = g + 1
+    let i = h + 1; let j = i + 1; let k = j + 1; let l = k + 1; let m = l + 1; let o = m + 1; let p = o + 1; let q = p + 1; let r = q + 1
+    return () => a + b + c + d + e + f + g + h + i + j + k + l + m + o + p + q + r
+}
+let fs = []
+for n in 0..50 { fs.push(many(n)) }
+print(fs[0](), fs[49](), sum(fs.map(f => f())))
+// Texts of every length around the same limit, and lists and dicts emptied before they go.
+let long = 0
+for round in 0..3 {
+    let texts = []
+    for n in 0..400 { texts.push("${round}" * n + "${n}") }
+    for i, t in texts { long += len(t) - i }
+    for n in sizes {
+        let xs = filled(n, 1)
+        let d = keyed(n, 1)
+        for i in 0..n {
+            xs.pop()
+            d.remove("k${i}")
+        }
+        long += len(xs) + len(d)
+    }
+}
+print(long)
+// A function under a method's name is the one called, also after a plain dict's own.
+let plain = {a: 1}
+let later = {}
+later["get"] = k => "later ${k}"
+for o in [plain, {get: k => "own ${k}"}, later, later.copy(), plain, {a: 2, get: 3}] { print(o.get("a")) }
