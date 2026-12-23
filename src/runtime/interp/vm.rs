@@ -12,7 +12,7 @@ use crate::runtime::error::{Exec, Flow};
 use crate::runtime::methods::{self, DICT_METHODS, LIST_METHODS, STR_METHODS};
 use crate::runtime::ops;
 use crate::runtime::value::{Callable, Value};
-use crate::syntax::ast::{Arg, BinOp, Expr, ExprKind, ForIter, FuncBody, FuncDecl, Layout, Name, Stmt, StmtKind};
+use crate::syntax::ast::{Arg, BinOp, Expr, ExprKind, ForIter, FuncBody, FuncDecl, Layout, Name, Stmt, StmtKind, UnOp};
 use crate::syntax::span::Span;
 
 /// A function body's register code. Its `FuncDecl` owns it and the AST its sites point into.
@@ -31,6 +31,8 @@ pub struct Code {
     pub(super) nregs: u16,
     /// The function's parameters (none for a loop region): a call in a window gives exactly these.
     pub(super) nparams: u16,
+    /// Each parameter's default when it is a literal (`filled`).
+    pub(super) defaults: Box<[Option<Value>]>,
     /// Registers below are locals (read by copy), the rest temporaries (read by move).
     pub(super) nlocals: u16,
     /// The function scope's registers (its layout): what the call leaves (5.12); none for a
@@ -129,8 +131,8 @@ pub(super) enum Undo {
     /// A call's arguments so far as `args` holds them: the named ones (from `npos` on) dropped
     /// first, then the positional ones, each in order (its two vectors, the later first).
     ArgsNamed { first: u16, npos: u16, n: u16 },
-    /// A call's preparation, always made (`PrepNamed`).
-    PrepMade,
+    /// A call's preparation with named arguments, if it was pushed (`filled`): its callee's register, its site.
+    PrepNamed { f: u16, site: u32 },
     /// A method call's target, popped (`Vm.methods`), if the object in this register has one there
     /// (`methods::no_target`).
     Method { o: u16, plain: bool },
@@ -481,38 +483,16 @@ pub(super) fn frames_vec_is(vec: crate::runtime::jit::VecWords) -> bool {
     crate::runtime::jit::vec_words(&v) == Some(vec) && crate::runtime::jit::vec_words(&iters) == Some(vec)
 }
 
-/// The VM's state machine code reads and writes in place (5.13): the depth, the register stack's
-/// top, and the words of the registers', the activations' and the loops' vectors (`VecWords`).
-pub(super) struct Places {
-    pub depth: *mut usize,
-    pub top: *mut usize,
-    pub regs: *const u8,
-    pub regs_len: *const usize,
-    pub frames: *const u8,
-    pub frames_len: *mut usize,
-    pub frames_cap: *const usize,
-    pub iters: *const u8,
-    pub iters_len: *const usize,
-}
-
-/// `interp`'s `Places`, from its pointer (the one machine code's helpers use).
-pub(super) fn places(interp: *mut Interp, vec: crate::runtime::jit::VecWords) -> Places {
-    // SAFETY: field addresses of a live `Interp`, taken without a reference.
-    unsafe {
-        let regs = std::ptr::addr_of_mut!((*interp).vm.regs) as *mut u8;
-        let frames = std::ptr::addr_of_mut!((*interp).vm.frames) as *mut u8;
-        let iters = std::ptr::addr_of!((*interp).vm.iters) as *const u8;
-        Places {
-            depth: std::ptr::addr_of_mut!((*interp).vm.depth),
-            top: std::ptr::addr_of_mut!((*interp).vm.top),
-            regs: regs.add(vec.ptr),
-            regs_len: regs.add(vec.len) as *const usize,
-            frames: frames.add(vec.ptr),
-            frames_len: frames.add(vec.len) as *mut usize,
-            frames_cap: frames.add(vec.cap) as *const usize,
-            iters: iters.add(vec.ptr),
-            iters_len: iters.add(vec.len) as *const usize,
-        }
+/// The words of the VM's state machine code reads and writes in place (5.13).
+pub(super) fn words(vec: crate::runtime::jit::VecWords) -> crate::runtime::jit::VmWords {
+    use std::mem::offset_of;
+    crate::runtime::jit::VmWords {
+        top: offset_of!(Vm, top),
+        regs_len: offset_of!(Vm, regs) + vec.len,
+        frames: offset_of!(Vm, frames) + vec.ptr,
+        frames_len: offset_of!(Vm, frames) + vec.len,
+        iters: offset_of!(Vm, iters) + vec.ptr,
+        iters_len: offset_of!(Vm, iters) + vec.len,
     }
 }
 
@@ -889,24 +869,11 @@ macro_rules! op_arms {
                         fail!(site, flow);
                     }
                 }
-                let target = match fv {
-                    Value::Func(c) => match &**c {
-                        Callable::Waiting { resolved, .. } => resolved.get().cloned(),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                $s.vm.preps.push(Prep { kind: PrepKind::Generic, target });
+                let p = prep_named(fv, args_at(&$code, site));
+                $s.vm.preps.extend(p);
             }
             Op::CallNamed { dst, f, argc, npos, site } => {
-                let ExprKind::Call { args, .. } = &$code.sites[site as usize].node.expr().kind else { unreachable!("a call's site") };
-                let prep = $s.vm.preps.pop().expect("a prepared call");
-                let fv = $s.reg($base + f as usize).take().expect("a callee");
-                let r = $s.call_named(&fv, prep.target.as_ref(), $base + f as usize + 1, argc, npos, args, $code.sites[site as usize].span);
-                // The target, then the callee, as `direct_call` and `call_name` let go of them.
-                drop(prep.target);
-                drop(fv);
-                let v = check!(site, r);
+                let v = check!(site, $s.call_named(&$code, $base + f as usize, argc, npos, site));
                 $s.put($base + dst as usize, v);
             }
             Op::ArgPos { src } => {
@@ -934,7 +901,7 @@ macro_rules! op_arms {
                 }
             },
             Op::CallArgs { dst, f, site } => {
-                let ExprKind::Call { args, .. } = &$code.sites[site as usize].node.expr().kind else { unreachable!("a call's site") };
+                let args = args_at(&$code, site);
                 let buf = $s.vm.args.pop().expect("a call");
                 let fv = $s.reg($base + f as usize).take().expect("a callee");
                 let r = $s.call_gathered(&fv, buf.target.as_ref(), buf.pos, buf.named, args, $code.sites[site as usize].span);
@@ -1287,8 +1254,8 @@ macro_rules! prep_op {
         if let Some(c) = window_code(fv, argc) {
             env::made(c.fn_scope_len as usize + 1);
         } else {
-            let p = prep(fv, argc as usize);
-            $s.vm.preps.push(p);
+            let p = prep(fv, argc);
+            $s.vm.preps.extend(p);
         }
     }};
 }
@@ -1371,17 +1338,23 @@ pub struct Vm {
     iters: Vec<IterState>,
     /// `Interp::stand_ins`' over the last module's frame, outermost first.
     stand_ins: Vec<Env>,
+}
+
+impl Vm {
     /// Compiled calls running in the dispatch loop, which use no native stack of their own: the
     /// stack guard counts each as `VM_FRAME` bytes (5.9: the depth it allows depends on the
     /// build's frame sizes).
-    pub(super) depth: usize,
+    #[inline(always)]
+    pub(super) fn depth(&self) -> usize {
+        self.frames.len()
+    }
 }
 
 #[cfg(debug_assertions)]
 impl Vm {
     /// How many of each are in progress.
-    fn pending(&self) -> [usize; 8] {
-        [self.preps.len(), self.frames.len(), self.methods.len(), self.dicts.len(), self.strings.len(), self.args.len(), self.iters.len(), self.depth]
+    fn pending(&self) -> [usize; 7] {
+        [self.preps.len(), self.frames.len(), self.methods.len(), self.dicts.len(), self.strings.len(), self.args.len(), self.iters.len()]
     }
 }
 
@@ -1503,12 +1476,12 @@ fn no_vm() -> bool {
 }
 
 /// How a call goes, decided once its callee is known and before its arguments (5.7):
-/// `direct_call`'s choice. The callee is only looked at: a copy dropped here could tell the
-/// collector a closure was let go of (5.1).
-fn prep(f: &Value, argc: usize) -> Prep {
+/// `direct_call`'s choice; none for a call in a window that leaves parameters out (`filled`). The callee is
+/// only looked at: a copy dropped here could tell the collector a closure was let go of (5.1).
+fn prep(f: &Value, argc: u16) -> Option<Prep> {
     if let Value::Func(c) = f {
         match &**c {
-            Callable::Closure { decl, env, .. } if decl.rest.is_none() && argc == decl.params.len() => {
+            Callable::Closure { decl, env, .. } if decl.rest.is_none() && argc as usize == decl.params.len() => {
                 let kind = match compiled(decl) {
                     Some(_) => {
                         env::made(decl.layout.len() + 1);
@@ -1516,53 +1489,104 @@ fn prep(f: &Value, argc: usize) -> Prep {
                     }
                     None => PrepKind::Frame(new_frame(&decl.layout, Some(env))),
                 };
-                return Prep { kind, target: None };
+                return Some(Prep { kind, target: None });
             }
             Callable::Waiting { resolved, .. } => {
                 if let Some(t) = resolved.get() {
                     // The walker holds a copy of the target while calling it.
                     let t = t.clone();
-                    let mut p = prep(&t, argc);
-                    p.target = Some(t);
-                    return p;
+                    let kind = prep(&t, argc).map_or(PrepKind::Generic, |p| p.kind);
+                    return Some(Prep { kind, target: Some(t) });
                 }
             }
+            _ if filled(f, argc, None).is_some() => return None,
             _ => {}
         }
     }
-    Prep { kind: PrepKind::Generic, target: None }
+    Some(Prep { kind: PrepKind::Generic, target: None })
 }
 
-/// The value of a literal.
-fn literal(e: &Expr) -> Option<Value> {
+/// `prep` for a call with named arguments.
+fn prep_named(f: &Value, args: &[Arg]) -> Option<Prep> {
+    if filled(f, args.len() as u16, Some(args)).is_some() {
+        return None;
+    }
+    let target = match f {
+        Value::Func(c) => match &**c {
+            Callable::Waiting { resolved, .. } => resolved.get().cloned(),
+            _ => None,
+        },
+        _ => None,
+    };
+    Some(Prep { kind: PrepKind::Generic, target })
+}
+
+/// The arguments of the call at `site`.
+pub(super) fn args_at(code: &Code, site: u32) -> &[Arg] {
+    let ExprKind::Call { args, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("a call's site") };
+    args
+}
+
+/// The value of a literal, a negative number's too.
+pub(super) fn literal(e: &Expr) -> Option<Value> {
     Some(match &e.kind {
         ExprKind::Null => Value::Null,
         ExprKind::Bool(b) => Value::Bool(*b),
         ExprKind::Int(n) => Value::Int(*n),
         ExprKind::Float(x) => Value::Float(*x),
         ExprKind::Str(s) => Value::Str(s.clone().into()),
+        ExprKind::Unary(UnOp::Neg, _, x) => match x.kind {
+            ExprKind::Int(n) => Value::Int(-n),
+            ExprKind::Float(x) => Value::Float(-x),
+            _ => return None,
+        },
         _ => return None,
     })
 }
 
-/// A compiled closure called with its first `argc` parameters only, the others defaulting to literals.
-fn left_out(f: &Value, argc: u16) -> Option<(&FuncDecl, &Env, &Rc<str>, &Code)> {
+/// A compiled closure's call that names arguments or leaves parameters out, and each argument's parameter.
+struct Filled<'a> {
+    name: &'a Rc<str>,
+    env: &'a Env,
+    code: &'a Code,
+    to: [u8; super::MAX_DIRECT],
+}
+
+/// How a call of `f` that names arguments (`args`: the call's) or leaves parameters out goes in a window of its own, as
+/// an exact one does (`window_code`): when the parameters left out have literals for defaults. `Prep` pushes nothing
+/// for it; its frame counts at its `Call`, as the walker makes it then. (A default that is code is evaluated in the
+/// call's frame, by the walker's path.)
+fn filled<'a>(f: &'a Value, argc: u16, args: Option<&[Arg]>) -> Option<Filled<'a>> {
     let Value::Func(c) = f else { return None };
     let Callable::Closure { decl, env, name } = &**c else { return None };
     let n = argc as usize;
-    let fits = decl.rest.is_none() && n < decl.params.len() && literals_for(decl, |i| i < n);
-    Some((decl, env, name, compiled(decl).filter(|_| fits)?))
+    let to = match args {
+        Some(args) => super::named_binding(decl, n, args.iter().map(Arg::name))?,
+        None if decl.rest.is_none() && n < decl.params.len() && n <= super::MAX_DIRECT => std::array::from_fn(|i| i as u8),
+        None => return None,
+    };
+    let code = compiled(decl)?;
+    code.fills(|i| to[..n].contains(&(i as u8))).then_some(Filled { name, env, code, to })
 }
 
-/// Whether each parameter `given` says isn't has a literal for its default.
-pub(super) fn literals_for(decl: &FuncDecl, given: impl Fn(usize) -> bool) -> bool {
-    let is = |e: &Expr| matches!(e.kind, ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_));
-    decl.params.iter().enumerate().all(|(i, (_, d))| given(i) || d.as_ref().is_some_and(is))
+impl Code {
+    /// Whether each parameter `given` says isn't has a literal for its default.
+    pub(super) fn fills(&self, given: impl Fn(usize) -> bool) -> bool {
+        self.defaults.iter().enumerate().all(|(i, d)| d.is_some() || given(i))
+    }
+}
+
+/// Whether the window at `base` starts where the registers of the code running at `at` end: the machine code after a
+/// call finds them so (5.13).
+fn above(at: Resume, base: usize) -> bool {
+    // SAFETY: running code is held by its own caller (5.12).
+    base == at.base + unsafe { &*at.code }.nregs as usize
 }
 
 /// The code of a callee that compiled code calls in a window of its own, in the dispatch loop: a
 /// compiled closure given exactly its positional arguments. Such a call prepares nothing beyond
-/// the frame count (`prep`'s `Window` without a target); every other call pushes a `Prep`.
+/// the frame count (`prep`'s `Window` without a target); every other call but a `filled` one pushes
+/// a `Prep`.
 #[inline(always)]
 fn window_code(f: &Value, argc: u16) -> Option<&Code> {
     if let Value::Func(c) = f {
@@ -1850,15 +1874,10 @@ impl Interp {
         self.run_entered(code, base, captured)
     }
 
-    /// `call_compiled_values` with the arguments in place in the window at `base`, and defaults, all
-    /// literals (`literals_for`), for the parameters left out. (A default that is code is evaluated
-    /// in the call's frame, by the walker's path.)
-    pub(super) fn call_filled(&mut self, decl: &FuncDecl, code: &Code, captured: &Env, name: &Rc<str>, base: usize, at: Span) -> Exec<Value> {
-        for ((_, d), v) in decl.params.iter().zip(&mut self.vm.regs[base..]) {
-            if v.is_none() {
-                *v = d.as_ref().and_then(literal);
-            }
-        }
+    /// `call_compiled_values` with the arguments in place in the window at `base`, and defaults, all literals
+    /// (`Code::fills`), for the parameters left out.
+    pub(super) fn call_filled(&mut self, code: &Code, captured: &Env, name: &Rc<str>, base: usize, at: Span) -> Exec<Value> {
+        self.fill(code, base);
         if let Err(flow) = self.enter(name, at) {
             env::empty_registers(&mut self.vm.regs[base..base + code.nregs as usize]);
             self.vm.top = base;
@@ -1866,6 +1885,24 @@ impl Interp {
         }
         env::made(code.fn_scope_len as usize + 1);
         self.run_entered(code, base, captured)
+    }
+
+    /// The defaults of the parameters without an argument in the window at `base`.
+    fn fill(&mut self, code: &Code, base: usize) {
+        for (v, d) in self.vm.regs[base..].iter_mut().zip(&code.defaults) {
+            if v.is_none() {
+                v.clone_from(d);
+            }
+        }
+    }
+
+    /// A call in a window (`filled`), its arguments in the registers from `first` on.
+    fn call_bound(&mut self, c: &Filled, first: usize, argc: u16, at: Span) -> Exec<Value> {
+        let base = self.window(c.code.nregs);
+        for (i, &p) in c.to[..argc as usize].iter().enumerate() {
+            self.vm.regs.swap(first + i, base + p as usize);
+        }
+        self.call_filled(c.code, c.env, c.name, base, at)
     }
 
     /// A compiled body called by one of the walker's paths that make a frame (named arguments,
@@ -1985,7 +2022,8 @@ impl Interp {
                     }
                 }
                 Undo::Prep { f, argc } => {
-                    if window_code(self.vm.regs[base + f as usize].as_ref().expect("a callee"), argc).is_none() {
+                    let fv = self.vm.regs[base + f as usize].as_ref().expect("a callee");
+                    if window_code(fv, argc).is_none() && filled(fv, argc, None).is_none() {
                         drop(self.vm.preps.pop());
                     }
                 }
@@ -2011,7 +2049,12 @@ impl Interp {
                     Some(f) => drop(f),
                     None => drop(self.vm.methods.pop()),
                 },
-                Undo::PrepMade => drop(self.vm.preps.pop()),
+                Undo::PrepNamed { f, site } => {
+                    let args = args_at(code, site);
+                    if filled(self.vm.regs[base + f as usize].as_ref().expect("a callee"), args.len() as u16, Some(args)).is_none() {
+                        drop(self.vm.preps.pop());
+                    }
+                }
                 Undo::Dict => drop(self.vm.dicts.pop()),
                 Undo::FStr => drop(self.vm.strings.pop()),
                 Undo::Gathered => drop(self.vm.args.pop()),
@@ -2156,28 +2199,23 @@ impl Interp {
     }
 
 
-    /// `Op::CallNamed`: `direct_call_named`'s path for a closure the arguments bind to (moved
-    /// straight from their registers into their parameters' places), else `call_value`.
-    #[allow(clippy::too_many_arguments)]
-    fn call_named(&mut self, fv: &Value, target: Option<&Value>, first: usize, argc: u16, npos: u16, args: &[Arg], at: Span) -> Exec<Value> {
-        let names = args.iter().map(|a| match a {
-            Arg::Named(n, _) => Some(&*n.text),
-            _ => None,
-        });
-        if let Value::Func(c) = target.unwrap_or(fv) {
+    /// `Op::CallNamed` of the callee in `f`: in a window (`filled`), else as `direct_call_named` calls a closure the
+    /// arguments bind to, else `call_value`. What it held goes as `direct_call` and `call_name` let go of it: a settled
+    /// import's target, then the callee.
+    fn call_named(&mut self, code: &Code, f: usize, argc: u16, npos: u16, site: u32) -> Exec<Value> {
+        let (args, at) = (args_at(code, site), code.sites[site as usize].span);
+        let first = f + 1;
+        let fv = self.reg(f).take().expect("a callee");
+        if let Some(c) = filled(&fv, argc, Some(args)) {
+            return self.call_bound(&c, first, argc, at);
+        }
+        let prep = self.vm.preps.pop().expect("a prepared call");
+        if let Value::Func(c) = prep.target.as_ref().unwrap_or(&fv) {
             if let Callable::Closure { decl, env: captured, name } = &**c {
-                if let Some(to) = super::named_binding(decl, argc as usize, names) {
-                    let to = &to[..argc as usize];
-                    if let Some(code) = compiled(decl).filter(|_| literals_for(decl, |i| to.contains(&i))) {
-                        let window = self.window(code.nregs);
-                        for (i, &p) in to.iter().enumerate() {
-                            self.vm.regs.swap(first + i, window + p);
-                        }
-                        return self.call_filled(decl, code, captured, name, window, at);
-                    }
+                if let Some(to) = super::named_binding(decl, argc as usize, args.iter().map(Arg::name)) {
                     let mut values: [Option<Value>; super::MAX_DIRECT] = Default::default();
                     for i in 0..argc as usize {
-                        values[to[i]] = self.take_reg(first + i);
+                        values[to[i] as usize] = self.take_reg(first + i);
                     }
                     return self.call_named_values(decl, captured, name, values, at);
                 }
@@ -2189,7 +2227,15 @@ impl Interp {
             let Arg::Named(n, _) = a else { unreachable!("named after positional") };
             named.push((n.text.clone(), self.take_reg(first + npos as usize + i).expect("an argument")));
         }
-        self.call_value(fv, pos, named, at).inspect_err(|flow| self.decimal_comma_args(flow, fv, args))
+        self.call_value(&fv, pos, named, at).inspect_err(|flow| self.decimal_comma_args(flow, &fv, args))
+    }
+
+    /// The `Prep` of the call of `f`: the one pushed, or a plain one for a call `prep` pushes nothing for.
+    fn popped(&mut self, f: usize, argc: u16) -> Prep {
+        if filled(self.reg_ref(f).as_ref().expect("a callee"), argc, None).is_some() {
+            return Prep { kind: PrepKind::Generic, target: None };
+        }
+        self.vm.preps.pop().expect("a prepared call")
     }
 
     /// `Op::Call`: the prepared call made, the callee and its arguments consumed. Inlined into
@@ -2228,16 +2274,10 @@ impl Interp {
                     Err(flow) => Err(flow),
                 }
             }
-            PrepKind::Generic if let Some((decl, captured, name, callee_code)) = left_out(prep.target.as_ref().unwrap_or(&fv), argc) => {
-                let window = self.window(callee_code.nregs);
-                for i in 0..argc as usize {
-                    self.vm.regs.swap(first + i, window + i);
-                }
-                self.call_filled(decl, callee_code, captured, name, window, at)
-            }
+            PrepKind::Generic if let Some(c) = filled(prep.target.as_ref().unwrap_or(&fv), argc, None) => self.call_bound(&c, first, argc, at),
             PrepKind::Generic => {
                 let pos: Vec<Value> = (0..argc as usize).map(|i| self.vm.regs[first + i].take().expect("an argument")).collect();
-                let ExprKind::Call { args, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("a call's site") };
+                let args = args_at(code, site);
                 match (&fv, &prep.target) {
                     // A builtin its arguments fill by position, the rest defaulted: called as
                     // `call_value` would, without the layers before it.
@@ -2461,7 +2501,7 @@ impl Interp {
             }
             Err((pos, _)) => {
                 let fv = env::read(&self.builtins, 0, index as u32).expect("a builtin");
-                let ExprKind::Call { args, .. } = &code.sites[site as usize].node.expr().kind else { unreachable!("a call's site") };
+                let args = args_at(code, site);
                 self.call_value(&fv, pos, Vec::new(), at).inspect_err(|flow| self.decimal_comma_args(flow, &fv, args))
             }
         };
@@ -2483,17 +2523,7 @@ impl Interp {
                 Value::Dict(d) => d.borrow().len() as i64,
                 _ => return None,
             }),
-            (Quick::Type, [Some(x)]) => {
-                let name = x.type_name();
-                match self.type_names.iter().find(|(n, _)| std::ptr::eq(*n, name)) {
-                    Some((_, v)) => v.clone(),
-                    None => {
-                        let v = Value::str(name);
-                        self.type_names.push((name, v.clone()));
-                        v
-                    }
-                }
-            }
+            (Quick::Type, [Some(x)]) => x.kind(),
             (Quick::Str, [Some(Value::Str(s))]) => Value::Str(s.clone()),
             (Quick::Str, [Some(Value::Int(n))]) => Value::Str(n.to_string().into()),
             (Quick::Bool, [Some(x)]) => Value::Bool(x.truthy()),
@@ -2517,11 +2547,11 @@ impl Interp {
         })
     }
 
-    /// `Prep`'s case machine code does (5.13): a function or a handle in `f`, its window counted
-    /// or its call prepared, as `prep_op!` does. `None`, nothing changed, for anything else (the
-    /// VM's `Prep` sees to it: a name that hides a builtin, say); else what a window's count was
-    /// (0 for a prepared call), for the site's cache.
-    pub(super) fn machine_prep(&mut self, base: usize, f: u16, argc: u16) -> Option<u64> {
+    /// `Prep`'s case machine code does (5.13): a function or a handle in `f`, its window counted or its call prepared,
+    /// as `prep_op!` does. `None`, nothing changed, for anything else (the VM's `Prep` sees to it: a name that hides a
+    /// builtin, say); else, for the site's cache, what was counted for a call in a window (0 when its `Call` does:
+    /// `filled`), `None` when a `Prep` was pushed.
+    pub(super) fn machine_prep(&mut self, base: usize, f: u16, argc: u16) -> Option<Option<u64>> {
         let fv = self.reg_ref(base + f as usize).as_ref().expect("a callee");
         if !matches!(fv, Value::Func(_) | Value::Handle(_)) {
             return None;
@@ -2529,17 +2559,31 @@ impl Interp {
         if let Some(c) = window_code(fv, argc) {
             let n = c.fn_scope_len as usize + 1;
             env::made(n);
-            Some(n as u64)
-        } else {
-            let p = prep(fv, argc as usize);
-            self.vm.preps.push(p);
-            Some(0)
+            return Some(Some(n as u64));
         }
+        let p = prep(fv, argc);
+        Some(self.push_prep(p))
+    }
+
+    fn push_prep(&mut self, p: Option<Prep>) -> Option<u64> {
+        let none = p.is_none();
+        self.vm.preps.extend(p);
+        none.then_some(0)
+    }
+
+    /// The same for `PrepNamed`.
+    pub(super) fn machine_prep_named(&mut self, code: &Code, base: usize, f: u16, site: u32) -> Option<Option<u64>> {
+        let fv = self.reg_ref(base + f as usize).as_ref().expect("a callee");
+        if !matches!(fv, Value::Func(_) | Value::Handle(_)) {
+            return None;
+        }
+        let p = prep_named(fv, args_at(code, site));
+        Some(self.push_prep(p))
     }
 
     /// `PrepEnv`'s case: an outer name that holds a function or a handle, read into `f` as
     /// `EnvGet` reads it, then `Prep`. `None`, nothing changed, for anything else.
-    pub(super) fn machine_prep_env(&mut self, captured: &Env, base: usize, f: u16, hops: u16, index: u16, argc: u16) -> Option<u64> {
+    pub(super) fn machine_prep_env(&mut self, captured: &Env, base: usize, f: u16, hops: u16, index: u16, argc: u16) -> Option<Option<u64>> {
         let callable = matches!(env::slots_at(captured, hops as u32)[index as usize], Some(Slot { value: Value::Func(_) | Value::Handle(_), .. }));
         if !callable || !self.env_get(captured, hops, index, base + f as usize) {
             return None;
@@ -2547,25 +2591,12 @@ impl Interp {
         self.machine_prep(base, f, argc)
     }
 
-    /// `EnvSet`'s case machine code does (5.13): a value into a declared variable that isn't a
-    /// constant, as `vm_loop`'s `EnvSet` writes it (an int in place). False, nothing changed, for
-    /// anything else (the VM raises the constant's error, or sets a name not declared yet).
-    #[inline]
-    pub(super) fn machine_env_set(&mut self, captured: &Env, base: usize, hops: u16, index: u16, src: u16) -> bool {
-        if let Some(n) = self.peek_reg_int(base, src) {
-            if env::write_int(captured, hops as u32, index as u32, n).is_err() {
-                return false;
-            }
-            self.forget_reg(base + src as usize);
-            return true;
+    /// Room for every activation 5.9 allows, before machine code pushes one: it doesn't look for room.
+    #[inline(always)]
+    pub(super) fn room_for_activations(&mut self) {
+        if self.vm.frames.capacity() < super::MAX_CALLS {
+            self.vm.frames.reserve_exact(super::MAX_CALLS - self.vm.frames.len());
         }
-        if !matches!(env::slots_at(captured, hops as u32)[index as usize], Some(Slot { is_const: false, .. })) {
-            return false;
-        }
-        let v = self.take_reg(base + src as usize).expect("a value");
-        let written = env::write(captured, hops as u32, index as u32, v);
-        debug_assert!(written.is_ok(), "a declared variable");
-        true
     }
 
     /// The `Rc` pointer of the declaration of the function in register `i` (what a call site's cache
@@ -2589,7 +2620,7 @@ impl Interp {
     pub(super) fn machine_call(&mut self, at: Resume, f: u16, dst: u16, argc: u16, site: u32, stack_used: usize) -> Called {
         let fv = self.reg_ref(at.base + f as usize).as_ref().expect("a callee");
         let Some(callee) = window_code(fv, argc) else { return Called::Prepared };
-        if self.active_calls() >= super::MAX_CALLS || stack_used + (self.vm.depth + 1) * VM_FRAME > self.stack_limit {
+        if self.active_calls() >= super::MAX_CALLS || stack_used + (self.vm.depth() + 1) * VM_FRAME > self.stack_limit {
             return Called::No;
         }
         let machine = callee.machine.as_ref().is_some_and(|m| m.on());
@@ -2597,6 +2628,7 @@ impl Interp {
         let (callee_code, nregs): (*const Code, u16) = (callee, callee.nregs);
         let callee_env: *const Env = closure(fv).1;
         let window = self.window(nregs);
+        debug_assert!(above(at, window), "machine code goes back to its caller's registers from here");
         for i in 0..argc as usize {
             let v = self.take_reg(at.base + f as usize + 1 + i);
             *self.reg(window + i) = v;
@@ -2620,7 +2652,7 @@ impl Interp {
 
     /// `Call`'s other case, as `vm_loop` does it: the call `Prep` prepared, its result into `dst`.
     pub(super) fn machine_call_prepared(&mut self, code: &Code, base: usize, f: u16, dst: u16, argc: u16, site: u32) -> Exec<()> {
-        let prep = self.vm.preps.pop().expect("a prepared call");
+        let prep = self.popped(base + f as usize, argc);
         let v = self.call_prepared(code, base, f, argc, site, prep)?;
         self.put(base + dst as usize, v);
         Ok(())
@@ -2706,11 +2738,9 @@ impl Interp {
             let at = code.sites[site as usize].span;
             return self.fail_at("RecursionError", format!("maximum call depth ({}) exceeded", super::MAX_CALLS), at);
         }
-        self.vm.depth += 1;
         // `guard`, with the native stack this loop runs on measured once: calls made in the loop
         // use none of it.
-        if stack_used + self.vm.depth * VM_FRAME > self.stack_limit {
-            self.vm.depth -= 1;
+        if stack_used + (self.vm.depth() + 1) * VM_FRAME > self.stack_limit {
             return self.stack_exhausted(code.sites[site as usize].span);
         }
         Ok(())
@@ -2733,7 +2763,6 @@ impl Interp {
     #[inline(always)]
     fn end_activation(&mut self, code: &Code, base: usize) -> Activation {
         let a = self.vm.frames.pop().expect("an activation");
-        self.vm.depth -= 1;
         env::leave_registers(&mut self.vm.regs[base..base + code.fn_scope_len as usize]);
         self.vm.top = base;
         a
@@ -2749,7 +2778,6 @@ impl Interp {
     #[inline(never)]
     fn end_framed(&mut self, code: &Code, base: usize, captured: *const Env) -> Activation {
         let a = self.vm.frames.pop().expect("an activation");
-        self.vm.depth -= 1;
         // SAFETY: `lend` put the handle there for this call, which ends here.
         let frame = unsafe { std::ptr::read(captured) };
         env::put_values_not_in(&frame, &mut self.vm.regs, base, &code.scopes[0].consts, &code.in_frame);
@@ -2758,21 +2786,30 @@ impl Interp {
         a
     }
 
+    /// A `Call` that isn't of a compiled callee with exactly its arguments: where it goes on once its activation is
+    /// pushed, and each argument's parameter when it leaves some out (`enter_filled`); `None`, nothing changed, for a
+    /// call `call_prepared` makes.
+    #[inline(never)]
+    pub(super) fn enter_prepared(&mut self, at: Resume, f: u16, dst: u16, argc: u16, site: u32, stack_used: usize) -> Option<(Resume, Option<[u8; super::MAX_DIRECT]>)> {
+        let Some(Value::Func(c)) = self.reg_ref(at.base + f as usize) else { return None };
+        match &**c {
+            Callable::Closure { decl, .. } if decl.params.len() == argc as usize => self.enter_framed(at, f, dst, argc, site, stack_used).map(|next| (next, None)),
+            Callable::Closure { .. } => self.enter_filled(at, f, dst, argc, None, site, stack_used).map(|(next, to)| (next, Some(to))),
+            _ => None,
+        }
+    }
+
     /// `Call` of framed code that `Prep` made the frame for: its arguments in the frame, or in a window
     /// above the caller's, its activation pushed. Where it goes on; `None`, nothing changed, for
-    /// any other call, and one too deep, which `call_prepared` refuses. Calls that leave out
-    /// parameters with literals for defaults go on too (`enter_filled`).
-    #[inline(never)]
-    pub(super) fn enter_framed(&mut self, at: Resume, f: u16, dst: u16, argc: u16, site: u32, stack_used: usize) -> Option<Resume> {
-        match self.vm.preps.last() {
-            Some(Prep { kind: PrepKind::Frame(_), target: None }) => {}
-            Some(Prep { kind: PrepKind::Generic, target: None }) => return self.enter_filled(at, f, dst, argc, site, stack_used),
-            _ => return None,
+    /// any other call, and one too deep, which `call_prepared` refuses.
+    fn enter_framed(&mut self, at: Resume, f: u16, dst: u16, argc: u16, site: u32, stack_used: usize) -> Option<Resume> {
+        if !matches!(self.vm.preps.last(), Some(Prep { kind: PrepKind::Frame(_), target: None })) {
+            return None;
         }
         // SAFETY: the callee stays in `f` until the call ends, and holds its declaration.
         let decl: &FuncDecl = unsafe { &*Rc::as_ptr(closure(self.reg_ref(at.base + f as usize).as_ref().expect("a callee")).0) };
         let callee = code(decl).filter(|c| c.framed)?;
-        if self.active_calls() >= super::MAX_CALLS || stack_used + (self.vm.depth + 1) * VM_FRAME > self.stack_limit {
+        if self.active_calls() >= super::MAX_CALLS || stack_used + (self.vm.depth() + 1) * VM_FRAME > self.stack_limit {
             return None;
         }
         let Some(Prep { kind: PrepKind::Frame(frame), .. }) = self.vm.preps.pop() else { unreachable!("looked at above") };
@@ -2792,40 +2829,38 @@ impl Interp {
                 *self.reg(base + i) = v;
             }
         }
-        self.vm.depth += 1;
         let calls_at = self.calls.len() as u32;
         self.vm.frames.push(Activation { code: at.code, base: at.base, pc: at.pc as u32, calls_at, captured: at.captured, f, dst, site });
         Some(Resume { code: callee, base, captured: env::lend(frame), pc: 0 })
     }
 
-    /// `call_filled` for a call made from compiled code: the callee's window filled, its activation
-    /// pushed. A callee without machine code is left to `call_prepared` when machine code calls it.
-    fn enter_filled(&mut self, at: Resume, f: u16, dst: u16, argc: u16, site: u32, stack_used: usize) -> Option<Resume> {
-        let (decl, captured, _, callee) = left_out(self.reg_ref(at.base + f as usize).as_ref().expect("a callee"), argc)?;
-        // SAFETY: the callee stays in `f` until the call ends, and holds all three.
-        let (decl, captured, callee): (&FuncDecl, *const Env, &Code) = unsafe { (&*(decl as *const FuncDecl), captured, &*(callee as *const Code)) };
-        // SAFETY: the caller's code is held by its own caller (5.12).
+    /// A call made from compiled code that names arguments (`args`) or leaves parameters out (`filled`): its window
+    /// filled, its activation pushed. Where it goes on, and each argument's parameter; `None`, nothing changed, for any
+    /// other call, one too deep, and one from machine code to a callee without any, which are `call_named`'s or
+    /// `call_prepared`'s.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn enter_filled(&mut self, at: Resume, f: u16, dst: u16, argc: u16, args: Option<&[Arg]>, site: u32, stack_used: usize) -> Option<(Resume, [u8; super::MAX_DIRECT])> {
+        let Filled { env, code, to, .. } = filled(self.reg_ref(at.base + f as usize).as_ref().expect("a callee"), argc, args)?;
+        // SAFETY: the callee stays in `f` until the call ends, and holds both.
+        let (captured, callee): (*const Env, &Code) = (env, unsafe { &*(code as *const Code) });
         let on = |c: &Code| c.machine.as_ref().is_some_and(|m| m.on());
+        // SAFETY: the caller's code is held by its own caller (5.12).
         if on(unsafe { &*at.code }) && !on(callee) {
             return None;
         }
-        if self.active_calls() >= super::MAX_CALLS || stack_used + (self.vm.depth + 1) * VM_FRAME > self.stack_limit {
+        if self.active_calls() >= super::MAX_CALLS || stack_used + (self.vm.depth() + 1) * VM_FRAME > self.stack_limit {
             return None;
         }
-        self.vm.preps.pop();
         let window = self.window(callee.nregs);
-        for i in 0..argc as usize {
-            let v = self.take_reg(at.base + f as usize + 1 + i);
-            *self.reg(window + i) = v;
+        debug_assert!(above(at, window), "as in `machine_call`");
+        for (i, &p) in to[..argc as usize].iter().enumerate() {
+            self.vm.regs.swap(at.base + f as usize + 1 + i, window + p as usize);
         }
-        for (i, (_, d)) in decl.params.iter().enumerate().skip(argc as usize) {
-            *self.reg(window + i) = d.as_ref().and_then(literal);
-        }
-        self.vm.depth += 1;
+        self.fill(callee, window);
         env::made(callee.fn_scope_len as usize + 1);
         let calls_at = self.calls.len() as u32;
         self.vm.frames.push(Activation { code: at.code, base: at.base, pc: at.pc as u32, calls_at, captured: at.captured, f, dst, site });
-        Some(Resume { code: callee, base: window, captured, pc: 0 })
+        Some((Resume { code: callee, base: window, captured, pc: 0 }, to))
     }
 
     /// An error at `site`: what this activation unwinds through, then each compiled call this
@@ -3130,14 +3165,14 @@ impl Interp {
                         continue;
                     }
                     let here = Resume { code: code_at, base, captured: captured_at, pc };
-                    if let Some(next) = self.enter_framed(here, f, dst, argc, site, stack_used) {
+                    if let Some((next, _)) = self.enter_prepared(here, f, dst, argc, site, stack_used) {
                         code_at = next.code;
                         captured_at = next.captured;
                         base = next.base;
                         pc = 0;
                         continue;
                     }
-                    let prep = self.vm.preps.pop().expect("a prepared call");
+                    let prep = self.popped(base + f as usize, argc);
                     let v = check!(site, self.call_prepared(code, base, f, argc, site, prep));
                     self.put(base + dst as usize, v);
                 }

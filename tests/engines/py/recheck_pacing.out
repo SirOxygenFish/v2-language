@@ -1,0 +1,10 @@
+after 400
+after 400
+after 400
+freed temporary 600
+after 600
+freed local 600
+after 600
+freed null 600
+after 600
+end

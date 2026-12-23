@@ -58,11 +58,19 @@ pub enum WriteError {
     Empty(Value),
 }
 
-thread_local! {
-    /// Frames left so far: their age, and what pays for rechecks (5.1).
-    static TICKS: Cell<u32> = const { Cell::new(0) };
+/// The collector's counters, for machine code together (stencils.c `Counts`).
+#[repr(C)]
+pub struct Counts {
     /// List items, dict entries and frame slots made so far: what starts a collection (5.1).
-    static MADE: Cell<usize> = const { Cell::new(0) };
+    made: Cell<usize>,
+    /// `Gc::at`, kept where leaving a scope and machine code read it.
+    at: Cell<usize>,
+    /// Frames left so far: their age, and what pays for rechecks (5.1).
+    ticks: Cell<u32>,
+}
+
+thread_local! {
+    static COUNTS: Counts = const { Counts { made: Cell::new(0), at: Cell::new(NEVER), ticks: Cell::new(0) } };
     /// The strings, bytes and handles counted toward the next collection, by address: each
     /// counts once, however many frames reach it.
     static COUNTED: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
@@ -76,16 +84,25 @@ thread_local! {
 /// How many spare arrays to keep: about the depth of a program's usual recursion.
 const MAX_SPARE: usize = 256;
 
+/// One more frame left: how many are.
+#[inline]
+fn tick() -> u32 {
+    COUNTS.with(|c| {
+        c.ticks.set(c.ticks.get().wrapping_add(1));
+        c.ticks.get()
+    })
+}
+
 /// `n` more values made in lists, dicts or frames.
 #[inline]
 pub fn made(n: usize) {
-    let _ = MADE.try_with(|m| m.set(m.get().wrapping_add(n)));
+    let _ = COUNTS.try_with(|c| c.made.set(c.made.get().wrapping_add(n)));
 }
 
 pub fn new_frame(layout: &Layout, parent: Option<&Env>) -> Env {
     made(layout.len() + 1);
     if let Some(mut env) = POOL.with(|p| p.borrow_mut().pop()) {
-        let born = TICKS.with(Cell::get);
+        let born = COUNTS.with(|c| c.ticks.get());
         let f = Rc::get_mut(&mut env).expect("a pooled frame has no other holder");
         if !Rc::ptr_eq(f.layout.get_mut(), layout) {
             *f.layout.get_mut() = layout.clone();
@@ -113,7 +130,7 @@ pub fn new_frame(layout: &Layout, parent: Option<&Env>) -> Env {
         queued: Cell::new(false),
         weight: Cell::new(0),
         checked: Cell::new(0),
-        born: Cell::new(TICKS.with(Cell::get)),
+        born: Cell::new(COUNTS.with(|c| c.ticks.get())),
         window: Cell::new(0),
         me: UnsafeCell::new(MaybeUninit::uninit()),
     })
@@ -422,7 +439,7 @@ struct Gc {
     kept: usize,
     /// Remembered frames that a closure over them, or below them, has let go of since.
     recheck: Vec<Weak<Frame>>,
-    /// `MADE` at the last collection, and how much more starts the next.
+    /// `Counts::made` at the last collection, and how much more starts the next.
     since: usize,
     due: usize,
 }
@@ -431,15 +448,13 @@ thread_local! {
     static GC: RefCell<Gc> = const {
         RefCell::new(Gc { remembered: Vec::new(), kept: 0, recheck: Vec::new(), since: 0, due: FIRST_COLLECTION })
     };
-    /// `Gc::at`, kept where leaving a scope and machine code read it.
-    static GC_AT: Cell<usize> = const { Cell::new(NEVER) };
 }
 
-/// `GC_AT` while no frame is remembered.
+/// `Counts::at` while no frame is remembered.
 const NEVER: usize = usize::MAX;
 
 impl Gc {
-    /// The `MADE` from which a scope being left has work for the collector: a recheck waits (0), or
+    /// The `Counts::made` from which a scope being left has work for the collector: a recheck waits (0), or
     /// the next collection is due.
     fn at(&self) -> usize {
         match (self.remembered.is_empty(), self.recheck.is_empty()) {
@@ -453,13 +468,13 @@ impl Gc {
 /// Whether a scope being left has a recheck to do, and whether a collection is due.
 #[inline]
 fn work() -> (bool, bool) {
-    if MADE.with(Cell::get) < GC_AT.with(Cell::get) { (false, false) } else { work_now() }
+    if COUNTS.with(|c| c.made.get() < c.at.get()) { (false, false) } else { work_now() }
 }
 
 #[cold]
 #[inline(never)]
 fn work_now() -> (bool, bool) {
-    let so_far = MADE.with(Cell::get);
+    let so_far = COUNTS.with(|c| c.made.get());
     GC.try_with(|g| {
         let g = g.borrow();
         (!g.recheck.is_empty(), !g.remembered.is_empty() && so_far >= g.since.saturating_add(g.due))
@@ -473,7 +488,7 @@ fn work_now() -> (bool, bool) {
 #[inline]
 pub fn closure_dropped(env: &Env) {
     // Only a remembered frame is acted on.
-    if GC_AT.with(Cell::get) == NEVER {
+    if COUNTS.with(|c| c.at.get()) == NEVER {
         return;
     }
     closure_dropped_checked(env);
@@ -486,7 +501,7 @@ fn closure_dropped_checked(env: &Env) {
         if f.remembered.get() && !f.queued.get() && !leaf(f) {
             let queued = GC.try_with(|g| g.try_borrow_mut().map(|mut g| g.recheck.push(Rc::downgrade(f))).is_ok());
             if queued == Ok(true) {
-                GC_AT.with(|a| a.set(0));
+                COUNTS.with(|c| c.at.set(0));
                 f.queued.set(true);
             }
         }
@@ -500,13 +515,9 @@ fn closure_dropped_checked(env: &Env) {
 /// was returned), it is remembered, for rechecks and collections (5.1).
 #[inline]
 pub fn leave(env: Env) {
-    let ticks = TICKS.with(|t| {
-        let n = t.get().wrapping_add(1);
-        t.set(n);
-        n
-    });
+    let ticks = tick();
     // The usual frame: the collector has nothing to do, and no closure was made over it.
-    if env.closures.get() == 0 && MADE.with(Cell::get) < GC_AT.with(Cell::get) {
+    if env.closures.get() == 0 && COUNTS.with(|c| c.made.get() < c.at.get()) {
         pool(env);
         return;
     }
@@ -572,7 +583,7 @@ fn leave_checked(env: Env, ticks: u32) {
             g.remembered.retain(|w| w.strong_count() > 0);
             g.kept = g.remembered.len();
         }
-        GC_AT.with(|a| a.set(g.at()));
+        COUNTS.with(|c| c.at.set(g.at()));
     });
     drop(env);
     if due {
@@ -641,12 +652,8 @@ fn trim(env: &Env) {
 /// values go, in slot order, then a collection if one is due.
 #[inline]
 pub fn leave_registers(regs: &mut [Option<Value>]) {
-    let ticks = TICKS.with(|t| {
-        let n = t.get().wrapping_add(1);
-        t.set(n);
-        n
-    });
-    if MADE.with(Cell::get) < GC_AT.with(Cell::get) {
+    let ticks = tick();
+    if COUNTS.with(|c| c.made.get() < c.at.get()) {
         empty_registers(regs);
         return;
     }
@@ -666,9 +673,9 @@ fn leave_registers_checked(regs: &mut [Option<Value>], ticks: u32) {
 }
 
 /// Where this thread's collector counters are, for machine code (INTERNALS 5.13), which does
-/// `made` and the common case of `leave_registers` itself: `MADE`, `TICKS`, `GC_AT`.
-pub fn counters() -> (*mut usize, *mut u32, *const usize) {
-    (MADE.with(Cell::as_ptr), TICKS.with(Cell::as_ptr), GC_AT.with(Cell::as_ptr))
+/// `made` and the common case of `leave_registers` itself.
+pub fn counters() -> *const Counts {
+    COUNTS.with(std::ptr::from_ref)
 }
 
 /// Registers emptied in order, as `pool` empties a frame's slots. A scalar needs no drop.
@@ -754,7 +761,7 @@ pub fn borrowed(layout: &Layout, slots: Vec<Option<Slot>>, parent: &Env) -> Env 
         queued: Cell::new(false),
         weight: Cell::new(0),
         checked: Cell::new(0),
-        born: Cell::new(TICKS.with(Cell::get)),
+        born: Cell::new(COUNTS.with(|c| c.ticks.get())),
         window: Cell::new(0),
         me: UnsafeCell::new(MaybeUninit::uninit()),
     })
@@ -798,7 +805,7 @@ pub fn shared_frame<'a>(shared: &'a mut Option<Env>, layout: &Layout, parent: &E
     match shared {
         Some(env) => {
             made(layout.len() + 1);
-            env.born.set(TICKS.with(Cell::get));
+            env.born.set(COUNTS.with(|c| c.ticks.get()));
             env.weight.set(0);
             env.checked.set(0);
             env
@@ -812,11 +819,7 @@ pub fn shared_frame<'a>(shared: &'a mut Option<Env>, layout: &Layout, parent: &E
 /// They go under one borrow: no value can lead back to this frame, as no closure can be made
 /// over it (`Body.reusable`), so no drop can look at its slots.
 pub fn end_iteration(env: &Env) {
-    let ticks = TICKS.with(|t| {
-        let n = t.get().wrapping_add(1);
-        t.set(n);
-        n
-    });
+    let ticks = tick();
     let (pending, due) = work();
     if pending {
         recheck(ticks);
@@ -845,7 +848,7 @@ fn recheck(ticks: u32) {
     let Ok(mut frames) = GC.try_with(|g| {
         let mut g = g.borrow_mut();
         let frames = std::mem::take(&mut g.recheck);
-        GC_AT.with(|a| a.set(g.at()));
+        COUNTS.with(|c| c.at.set(g.at()));
         frames
     }) else {
         return;
@@ -895,10 +898,10 @@ pub fn collect() {
         let mut g = g.borrow_mut();
         g.remembered.extend(kept);
         g.kept = g.remembered.len();
-        g.since = MADE.with(Cell::get);
+        g.since = COUNTS.with(|c| c.made.get());
         COUNTED.with(|c| c.borrow_mut().clear());
         g.due = FIRST_COLLECTION.max(live);
-        GC_AT.with(|a| a.set(g.at()));
+        COUNTS.with(|c| c.at.set(g.at()));
     });
     drop(seeds);
     if let Some(found) = found {

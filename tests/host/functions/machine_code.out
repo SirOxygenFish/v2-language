@@ -12,3 +12,4 @@ abababab 8 1.5
 TypeError cannot assign to constant 'LIMIT'
 NameError 'later' is used before its let on line 119
 3 0
+["cannot assign to constant 'LIMIT'", "cannot assign to constant 'LIMIT'", "cannot assign to constant 'TEXT'", "cannot assign to constant 'LIMIT'", "cannot assign to constant 'LIMIT'", "cannot assign to constant 'TEXT'"] 3 text 1

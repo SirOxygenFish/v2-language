@@ -1,0 +1,47 @@
+// requires: py
+// built: collects cycles at other times (DOCS 15.1)
+// INTERNALS 5.1: a frame in a cycle, let go of, is checked again at the next scope exit when the scopes left since its last
+// check pay for it, 8 of the values it looked at each. Here it looked at a little over 8,000: a thousand scopes and a few. A
+// call is a scope and so is a round of the loop around it, so 400 calls are too few and 600 enough.
+@py {
+    class Watch:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            print("freed", self.name)
+    def say(text):
+        print(text)
+    @export { Watch, say }
+}
+import { Watch, say } from @py
+func knot(w) {
+    let box = [w, range(8000)]
+    let k = () => box
+    box.push(k)
+    return k
+}
+func one(i) { return 1 }
+func local(i) {
+    let r = i
+    return r
+}
+func none(i) { let x = i }
+func ones(n) { for i in 0..n { one(i) } }
+func locals(n) { for i in 0..n { local(i) } }
+func nones(n) { for i in 0..n { none(i) } }
+func paced(name, calls, n) {
+    let g = knot(Watch("${name} ${n}"))
+    calls(n)
+    g = null
+    one(0)
+    say("after ${n}")
+}
+func all() {
+    for n in [400, 600] {
+        paced("temporary", ones, n)
+        paced("local", locals, n)
+        paced("null", nones, n)
+    }
+}
+all()
+say("end")

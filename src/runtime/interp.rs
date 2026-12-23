@@ -40,12 +40,12 @@ const MAX_DIRECT: usize = 8;
 /// each, given each argument's name (`None` for a positional one; the parser keeps those first
 /// and each name once). `None` when the binder would refuse it (too many arguments, an unknown
 /// name, a value given twice, a required parameter left out) or the function takes too many.
-fn named_binding<'a>(decl: &FuncDecl, count: usize, names: impl Iterator<Item = Option<&'a str>>) -> Option<[usize; MAX_DIRECT]> {
+fn named_binding<'a>(decl: &FuncDecl, count: usize, names: impl Iterator<Item = Option<&'a str>>) -> Option<[u8; MAX_DIRECT]> {
     let params = &decl.params;
     if decl.rest.is_some() || params.len() > MAX_DIRECT || count > params.len() {
         return None;
     }
-    let mut to = [0usize; MAX_DIRECT];
+    let mut to = [0; MAX_DIRECT];
     let mut given = [false; MAX_DIRECT];
     for (i, n) in names.enumerate() {
         let p = match n {
@@ -56,7 +56,7 @@ fn named_binding<'a>(decl: &FuncDecl, count: usize, names: impl Iterator<Item = 
             },
         };
         given[p] = true;
-        to[i] = p;
+        to[i] = p as u8;
     }
     if params.iter().zip(&given).any(|((_, default), &g)| !g && default.is_none()) {
         return None;
@@ -116,8 +116,6 @@ pub struct Interp {
     pub route_keys: HashMap<(UnitId, usize, Rc<str>), usize>,
     pub out: Out,
     pub chars: CharCache,
-    /// `type(x)`'s results so far, a string each (vm.rs `quick_builtin`).
-    type_names: Vec<(&'static str, Value)>,
     /// Compiled blocks' builds this run (ch. 15).
     pub compiled: crate::build::State,
     calls: Vec<CallRecord>,
@@ -364,7 +362,6 @@ impl Interp {
             route_keys: HashMap::new(),
             out: Out::new(),
             chars: CharCache::default(),
-            type_names: Vec::new(),
             compiled: Default::default(),
             calls: Vec::new(),
             builtins,
@@ -595,7 +592,7 @@ impl Interp {
     /// does (5.9).
     fn guard(&self, span: Span) -> Exec<()> {
         // Compiled calls running in the dispatch loop count as stack too (5.12).
-        if self.stack_base.saturating_sub(stack_here()) + self.vm.depth * vm::VM_FRAME > self.stack_limit {
+        if self.stack_base.saturating_sub(stack_here()) + self.vm.depth() * vm::VM_FRAME > self.stack_limit {
             return self.stack_exhausted(span);
         }
         Ok(())
@@ -624,7 +621,7 @@ impl Interp {
     /// push none (5.8).
     #[inline(always)]
     fn active_calls(&self) -> usize {
-        self.calls.len() + self.vm.depth
+        self.calls.len() + self.vm.depth()
     }
 
     // -- statements -------------------------------------------------------------------------------
@@ -1832,13 +1829,13 @@ impl Interp {
         for (i, a) in args.iter().enumerate() {
             let (Arg::Pos(x) | Arg::Named(_, x)) = a else { unreachable!("checked above") };
             match self.leaf(x, env) {
-                Ok(v) => values[to[i]] = Some(v),
+                Ok(v) => values[to[i] as usize] = Some(v),
                 Err(flow) => {
                     // Released as the binder's path releases them: the named arguments given so
                     // far, in order, then the positional ones.
                     for (j, b) in args[..i].iter().enumerate() {
                         if matches!(b, Arg::Named(..)) {
-                            drop(values[to[j]].take());
+                            drop(values[to[j] as usize].take());
                         }
                     }
                     drop(values);
@@ -1875,7 +1872,7 @@ impl Interp {
         let Some(to) = named_binding(decl, pos.len() + named.len(), names) else { return Err((pos, named)) };
         let mut values: [Option<Value>; MAX_DIRECT] = Default::default();
         for (i, v) in pos.into_iter().chain(named.into_iter().map(|(_, v)| v)).enumerate() {
-            values[to[i]] = Some(v);
+            values[to[i] as usize] = Some(v);
         }
         Ok(self.call_named_values(decl, captured, name, values, at))
     }
@@ -1884,12 +1881,12 @@ impl Interp {
     /// the parameters left taking their defaults in it, the body. Compiled code's calls with
     /// named arguments or defaults end here too (5.12).
     pub(super) fn call_named_values(&mut self, decl: &FuncDecl, captured: &Env, name: &Rc<str>, mut values: [Option<Value>; MAX_DIRECT], at: Span) -> Exec<Value> {
-        if let Some(code) = vm::compiled(decl).filter(|_| vm::literals_for(decl, |i| values[i].is_some())) {
+        if let Some(code) = vm::compiled(decl).filter(|c| c.fills(|i| values[i].is_some())) {
             let base = self.window(code.nregs);
             for (i, v) in values.into_iter().take(decl.params.len()).enumerate() {
                 *self.reg(base + i) = v;
             }
-            return self.call_filled(decl, code, captured, name, base, at);
+            return self.call_filled(code, captured, name, base, at);
         }
         self.enter(name, at)?;
         let frame = new_frame(&decl.layout, Some(captured));

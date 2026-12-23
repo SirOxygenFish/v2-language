@@ -57,6 +57,7 @@ fn compile_as(decl: &FuncDecl, framed: bool) -> Result<Code, Why> {
     // A function with more parameters than a u16 counts never compiles (too many locals); the
     // cap only keeps the count in range.
     code.nparams = u16::try_from(decl.params.len()).unwrap_or(u16::MAX);
+    code.defaults = decl.params.iter().map(|(_, d)| d.as_ref().and_then(super::vm::literal)).collect();
     Ok(code)
 }
 
@@ -153,7 +154,7 @@ enum Live {
     /// register, or else a target found, `n` arguments evaluated.
     Field { o: u16, n: u16 },
     /// A call with named arguments: its callee in `f`, prepared, `n` arguments evaluated.
-    CallNamed { f: u16, n: u16, npos: u16 },
+    CallNamed { f: u16, n: u16, npos: u16, site: u32 },
     /// A dict literal's map, an f-string's text.
     Dict,
     FStr,
@@ -344,11 +345,11 @@ impl Compiler {
                     plan.push(Undo::Field { f: o + 1 });
                     plan.push(Undo::Clear(o));
                 }
-                Live::CallNamed { f, n, npos } => {
+                Live::CallNamed { f, n, npos, site } => {
                     if n > 0 {
                         plan.push(Undo::ArgsNamed { first: f + 1, npos, n });
                     }
-                    plan.push(Undo::PrepMade);
+                    plan.push(Undo::PrepNamed { f, site });
                     plan.push(Undo::Clear(f));
                 }
                 Live::Dict => plan.push(Undo::Dict),
@@ -865,7 +866,7 @@ impl Compiler {
                     let site = self.site(at, Node::Expr(e));
                     self.emit(Op::PrepNamed { f: dst, site });
                     self.pop_live();
-                    self.live.push(Live::CallNamed { f: dst, n: 0, npos });
+                    self.live.push(Live::CallNamed { f: dst, n: 0, npos, site });
                     for (i, a) in args.iter().enumerate() {
                         let (Arg::Pos(x) | Arg::Named(_, x)) = a else { unreachable!("no spread here") };
                         let t = self.value(x)?;
@@ -1688,7 +1689,8 @@ impl Compiler {
     }
 
     fn finish(self) -> Result<Code, Why> {
-        let nregs = self.max_temp;
+        // One at least: machine code returns a null in the first.
+        let nregs = self.max_temp.max(1);
         let n = self.ops.len() as u32;
         for op in self.ops.iter() {
             let to = match *op {
@@ -1710,6 +1712,7 @@ impl Compiler {
             scopes,
             nregs,
             nparams: 0,
+            defaults: Box::default(),
             nlocals: self.nlocals,
             fn_scope_len: self.fn_len,
             loops: self.loops_seen,

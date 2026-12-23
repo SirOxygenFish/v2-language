@@ -8972,11 +8972,10 @@ fn a_panic_under_machine_code_exits_101() {
     let (code, out, err, _h) = run_with_files_env(&[("m.v2", src)], &["m.v2"], &[("V2_TEST_PANIC_STEP", "1")]);
     assert_eq!((code, out.as_str()), (Some(101), ""), "{err}");
     assert!(err.starts_with("v2: internal error: V2_TEST_PANIC_STEP is set (") && err.lines().count() == 1, "{err:?}");
-    // A panic in a helper whose slow path is the VM's code for the op (7.4: `EnvGet`'s here, which
-    // an outer error still takes) leaves machine code at once too: the op doesn't run again, nor does
-    // anything after it.
-    let src = "let x = null\ntry { div(1, 0) } catch e { x = e }\nfunc f(n) {\n    let s = 0\n    for i in 0..n {\n        let y = x\n        s += i\n    }\n    print(\"after\")\n    return s\n}\nprint(f(3))\n";
-    let (code, out, err, _h) = run_with_files_env(&[("m.v2", src)], &["m.v2"], &[("V2_TEST_PANIC_STEP", "env")]);
+    // A panic in a helper whose slow path is the VM's code for the op (a call's preparation) leaves
+    // machine code at once too: the op doesn't run again, nor does anything after it.
+    let src = "func g(n) { return n }\nfunc f(n) {\n    let s = 0\n    for i in 0..n {\n        s += g(i)\n    }\n    print(\"after\")\n    return s\n}\nprint(f(3))\n";
+    let (code, out, err, _h) = run_with_files_env(&[("m.v2", src)], &["m.v2"], &[("V2_TEST_PANIC_STEP", "prep")]);
     assert_eq!((code, out.as_str()), (Some(101), ""), "{err}");
     assert!(err.starts_with("v2: internal error: V2_TEST_PANIC_STEP is set (") && err.lines().count() == 1, "{err:?}");
 }

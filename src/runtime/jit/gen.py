@@ -69,7 +69,7 @@ for idx, s in enumerate(secs):
                 sym = "".join(w.title() for w in name[len("_JIT_"):].split("_"))
                 # Only code is reached relative to the code: a value hole read that way (the
                 # compiler doing arithmetic on its "address") couldn't be patched.
-                if KINDS[typ] == "Rel32" and sym not in ("Continue", "Jump", "Slow"):
+                if KINDS[typ] == "Rel32" and sym not in ("Continue", "Jump", "Slow", "After"):
                     sys.exit(f"{fn}: {name} is read relative to the code")
                 holes.append((off, KINDS[typ], sym, addend))
     holes.sort()

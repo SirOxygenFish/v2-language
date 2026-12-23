@@ -155,6 +155,8 @@ impl WeakStr {
 thread_local! {
     /// The strings of one ASCII character, each made once (`Str::char`): as values, for machine code.
     static CHARS: [Value; 128] = std::array::from_fn(|i| Value::str(&(i as u8 as char).to_string()));
+    /// The kinds' names, by a value's place in `Value` (`type(x)`).
+    static KINDS: [Value; 11] = ["null", "bool", "int", "float", "str", "bytes", "list", "dict", "func", "handle", "error"].map(Value::str);
 }
 
 impl Str {
@@ -806,6 +808,17 @@ impl Value {
 
     pub fn func(c: Callable) -> Value {
         Value::Func(Func::new(c))
+    }
+
+    /// This thread's table of the kinds' names.
+    pub fn kinds() -> *const Value {
+        KINDS.with(|t| t.as_ptr())
+    }
+
+    /// `type(x)`.
+    pub fn kind(&self) -> Value {
+        // SAFETY: `Value` is `repr(u64)`: its first word is its kind.
+        KINDS.with(|t| t[unsafe { *(self as *const Value as *const u64) } as usize].clone())
     }
 
     /// The name `type()` returns (5.1).

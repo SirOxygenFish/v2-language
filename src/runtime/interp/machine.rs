@@ -25,45 +25,32 @@ struct St {
     /// The op a step runs.
     pc: u64,
     step: extern "C" fn(&mut St) -> *const u8,
-    made: *mut usize,
-    ticks: *mut u32,
-    gc_at: *const usize,
+    counts: *const env::Counts,
     leave: extern "C" fn(&mut St, u64, u64) -> u64,
     empty: extern "C" fn(&mut St, u64, u64) -> u64,
-    env_get: extern "C" fn(&mut St, u64, u64, u64) -> u64,
-    env_set: extern "C" fn(&mut St, u64, u64, u64) -> u64,
-    cenv: extern "C" fn(&mut St, u64, u64, u64, u64) -> u64,
     ret: extern "C" fn(&mut St, u64) -> *const u8,
-    prep: extern "C" fn(&mut St, u64, u64, *mut Cache) -> u64,
-    prep_env: extern "C" fn(&mut St, u64, u64, u64, u64, *mut Cache) -> u64,
-    call: extern "C" fn(&mut St, u64, u64, *mut Cache, *const u8) -> *const u8,
-    /// The running code, its window, its frame chain; the activations below the run's, the
-    /// records below them all, the depth a call may reach (5.9's two limits in one).
+    prep: extern "C" fn(&mut St, u64, *mut Cache) -> u64,
+    call: extern "C" fn(&mut St, u64, *mut Cache, *const u8) -> *const u8,
+    /// The running code, its window, its frame chain; the activations below the run's, the records below them
+    /// all (as an activation has them, its upper half), the activations there may be (5.9's two limits in one).
     code: *const Code,
     base: usize,
     captured: *const Env,
     floor: usize,
-    calls_at: usize,
+    calls_at: u64,
     depth_limit: usize,
     epoch: *const u64,
-    /// The VM's own (`vm::Places`), and where machine code's activations go on (`jit::rets`).
-    depth: *mut usize,
-    top: *mut usize,
-    regs: *const u8,
-    regs_len: *const usize,
-    frames: *const u8,
-    frames_len: *mut usize,
-    frames_cap: *const usize,
+    /// The VM's state (`vm::words`), and where machine code's activations go on (`jit::rets`).
+    vm: *mut super::vm::Vm,
     rets: *mut *const u8,
     interrupted: *const bool,
     num: extern "C" fn(&mut St, u64) -> u64,
-    /// `Str::chars` and `CharCache::known`.
+    /// `Str::chars`, `Value::kinds` and `CharCache::known`.
     chars: *const Value,
+    kinds: *const Value,
     ascii: *const [usize; 2],
     find: extern "C" fn(&mut St, *const Option<Value>, *const Option<Value>) -> *mut Value,
     set_key: extern "C" fn(&mut St, *mut [Option<Value>; 3]) -> *mut Value,
-    iters: *const u8,
-    iters_len: *const usize,
     // Rust's own from here.
     interp: *mut Interp,
     /// The native stack the run began with, measured once, as `vm_loop` measures it.
@@ -79,9 +66,8 @@ struct St {
 // stencils.c checks the same offsets of its `St`: the fields machine code reads come first.
 const _: () = {
     use std::mem::offset_of;
-    assert!(offset_of!(St, call) == 14 * 8 && offset_of!(St, code) == 15 * 8 && offset_of!(St, floor) == 18 * 8);
-    assert!(offset_of!(St, epoch) == 21 * 8 && offset_of!(St, depth) == 22 * 8 && offset_of!(St, frames) == 26 * 8);
-    assert!(offset_of!(St, rets) == 29 * 8 && offset_of!(St, num) == 31 * 8 && offset_of!(St, interp) == 38 * 8);
+    assert!(offset_of!(St, call) == 8 * 8 && offset_of!(St, code) == 9 * 8 && offset_of!(St, floor) == 12 * 8);
+    assert!(offset_of!(St, epoch) == 15 * 8 && offset_of!(St, rets) == 17 * 8 && offset_of!(St, interp) == 25 * 8);
 };
 
 /// A helper's body, a panic in it kept in `st` (`failed` is returned then: the stencil goes to its
@@ -122,7 +108,8 @@ fn make_on(code: &Code) -> Option<jit::Machine> {
     // Past the last loop's jump back, ops whose handing to the VM costs a run nothing.
     let tail = code.ops.iter().enumerate().filter(|&(pc, op)| jump_target(op).is_some_and(|to| to <= pc)).map(|(pc, _)| pc + 1).next_back();
     let calls = code.ops.iter().any(|op| matches!(op, Op::Call { .. }));
-    jit::assemble(&pieces, tail.unwrap_or(code.ops.len()), tail.is_some() || calls || jit::all())
+    let words = super::vm::words(jit::layout()?.vec);
+    jit::assemble(&pieces, tail.unwrap_or(code.ops.len()), tail.is_some() || calls || jit::all(), &words)
 }
 
 /// Whether the stencils can read V2's values, frames and the VM's vectors (`jit::layout`, and the
@@ -231,9 +218,6 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
     // A stencil whose fast path can give the op to the VM's code for it; one that can't.
     let fast = |s: &'static Stencil, v: Vals| Piece { stencil: s, vals: v, slow: Some(&OP_VM) };
     let sure = |s: &'static Stencil, v: Vals| Piece { stencil: s, vals: v, slow: None };
-    // One whose slow path is the VM's loop from there: a call too deep (its error is the loop's),
-    // a panic in `Ret`'s or `Leave`'s helper.
-    let loop_slow = |s: &'static Stencil, v: Vals| Piece { stencil: s, vals: v, slow: Some(&OP_STEP) };
     // One whose slow path does numbers with a float first; which operands are temporaries, as those
     // stencils read it.
     let numeric = |s: &'static Stencil, f: &'static Stencil, v: Vals| Piece { stencil: s, vals: v, slow: Some(f) };
@@ -241,6 +225,8 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
     // The four stencils of an op on two registers: neither, a, b or both temporaries.
     let pick4 = |s: [&'static Stencil; 4], a: u16, b: u16| s[usize::from(temp(a)) | usize::from(temp(b)) << 1];
     let pick2 = |s: [&'static Stencil; 2], a: u16| s[usize::from(temp(a))];
+    // An outer name's stencils: in the frame the code runs over, in the one above it, further up.
+    let up = |s: [&'static Stencil; 3], hops: u16| s[usize::from(hops).min(2)];
     // `CompoundEnv*` on + - * (the operators `int_fast` does in place).
     let at = v;
     let cenv = |op: BinOp, hops: u16, index: u16, kind: i64, rhs: i64| {
@@ -443,6 +429,7 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
                 ("min", 2) => &OP_MIN,
                 ("max", 2) => &OP_MAX,
                 ("abs", 1) => &OP_ABS,
+                ("type", 1) => &OP_TYPE,
                 _ => return step,
             };
             fast(s, v)
@@ -495,14 +482,14 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
         Op::EnvGet { dst, hops, index, .. } => {
             v.a = i64::from(hops);
             v.b = i64::from(index);
-            v.d = i64::from(dst);
-            fast(&OP_ENV_GET, v)
+            v.d = reg(dst);
+            fast(up([&OP_ENV_GET_0, &OP_ENV_GET_1, &OP_ENV_GET], hops), v)
         }
         Op::EnvSet { hops, index, src, .. } => {
             v.a = i64::from(hops);
             v.b = i64::from(index);
-            v.d = i64::from(src);
-            fast(&OP_ENV_SET, v)
+            v.d = reg(src);
+            fast(up([&OP_ENV_SET_0, &OP_ENV_SET_1, &OP_ENV_SET], hops), v)
         }
         Op::CompoundOld { dst, hops, index, .. } => {
             v.a = i64::from(hops);
@@ -527,50 +514,63 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
         Op::CompoundEnvI { op, hops, index, imm, .. } => cenv(op, hops, index, CENV_IMM, i64::from(imm)),
         Op::CompoundEnvR { op, hops, index, rhs, .. } => cenv(op, hops, index, CENV_REG, i64::from(rhs)),
         Op::CompoundEnvN { op, hops, index, rh, ri, .. } => cenv(op, hops, index, CENV_NAME, i64::from(rh) << 16 | i64::from(ri)),
-        Op::CallField { o, argc, to, .. } => {
-            v.a = i64::from(o) + 1;
-            v.n = i64::from(argc) | FIELD as i64;
+        Op::CallField { o, to, .. } => {
+            v.a = reg(o + 1);
             v.cache = true;
             v.jump = to as usize;
             fast(&OP_CALL_FIELD, v)
         }
-        Op::Prep { f, argc, .. } => {
-            v.a = i64::from(f);
-            v.n = i64::from(argc);
+        Op::Prep { f, .. } | Op::PrepNamed { f, .. } => {
+            v.a = reg(f);
             v.cache = true;
             fast(&OP_PREP, v)
         }
-        Op::PrepEnv { f, hops, index, argc, .. } => {
-            v.a = i64::from(f);
-            v.b = i64::from(hops);
-            v.d = i64::from(index);
-            v.n = i64::from(argc);
+        Op::PrepEnv { f, hops, index, .. } => {
+            v.a = i64::from(hops);
+            v.b = i64::from(index);
+            v.d = reg(f);
             v.cache = true;
-            fast(&OP_PREP_ENV, v)
+            fast(up([&OP_PREP_ENV_0, &OP_PREP_ENV_1, &OP_PREP_ENV], hops), v)
         }
         Op::Call { dst, f, argc, site } => {
-            v.d = i64::from(dst);
-            v.a = i64::from(f);
+            v.a = reg(f);
+            v.b = i64::from(code.nregs);
+            v.d = reg(code.nregs);
+            v.imm = reg(dst);
             v.n = i64::from(argc);
-            v.imm = i64::from(site);
+            v.site = i64::from(site) | i64::from(f) << 32 | i64::from(dst) << 48;
+            v.after = Some(if dst == f { &OP_CALLED } else { &OP_CALLED_TO });
             v.cache = true;
-            loop_slow(&OP_CALL, v)
+            let s = [&OP_CALL_0, &OP_CALL_1, &OP_CALL_2, &OP_CALL_3].get(argc as usize).copied().unwrap_or(&OP_CALL);
+            Piece { stencil: s, vals: v, slow: Some(&OP_CALL_SLOW) }
+        }
+        Op::CallNamed { dst, f, argc, site, .. } => {
+            v.a = reg(f);
+            v.b = i64::from(code.nregs);
+            v.d = reg(code.nregs);
+            v.n = i64::from(argc);
+            v.site = i64::from(site) | i64::from(f) << 32 | i64::from(dst) << 48;
+            v.after = Some(&OP_CALLED);
+            v.cache = true;
+            fast(&OP_CALL_NAMED, v)
         }
         Op::Ret { src } => {
-            v.a = i64::from(src);
-            v.b = i64::from(temp(src));
+            v.a = reg(src);
             v.n = i64::from(code.fn_scope_len);
-            loop_slow(&OP_RET, v)
-        }
-        Op::RetFramed { src } => {
-            v.a = i64::from(src);
-            loop_slow(&OP_RET_FRAMED, v)
+            let of = |s: [&'static Stencil; 6]| s[(code.fn_scope_len as usize).min(5)];
+            let s = if temp(src) {
+                of([&OP_RET_T_0, &OP_RET_T_1, &OP_RET_T_2, &OP_RET_T_3, &OP_RET_T_4, &OP_RET_T])
+            } else {
+                of([&OP_RET_0, &OP_RET_1, &OP_RET_2, &OP_RET_3, &OP_RET_4, &OP_RET_L])
+            };
+            Piece { stencil: s, vals: v, slow: Some(&OP_RET) }
         }
         Op::RetNull => {
-            v.a = i64::from(NONE);
             v.n = i64::from(code.fn_scope_len);
-            loop_slow(&OP_RET, v)
+            let s = [&OP_RET_N_0, &OP_RET_N_1, &OP_RET_N_2, &OP_RET_N_3, &OP_RET_N_4, &OP_RET_N][(code.fn_scope_len as usize).min(5)];
+            Piece { stencil: s, vals: v, slow: Some(&OP_RET) }
         }
+        Op::RetFramed { .. } => sure(&OP_RET, v),
         Op::StopIfInterrupted => fast(&OP_STOP_IF_INTERRUPTED, v),
         Op::RangeCheck { lo, hi, .. } => {
             v.a = reg(lo);
@@ -752,16 +752,16 @@ extern "C" fn num(st: &mut St, pc: u64) -> u64 {
 
 /// Debug builds: `V2_TEST_PANIC_STEP` panics in the step and in the VM's code for an op (`op`),
 /// for 6.5's exit 101 through machine code.
-/// With the value `env`, in `EnvGet`'s helper instead, whose slow path is the VM's code for the op.
-fn test_panic(env: bool) {
+/// With the value `prep`, in a call's preparation instead, whose slow path is the VM's code for the op.
+fn test_panic(prep: bool) {
     #[cfg(debug_assertions)]
     {
         static SET: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-        if *SET.get_or_init(|| std::env::var_os("V2_TEST_PANIC_STEP").map(|v| v == "env")) == Some(env) {
+        if *SET.get_or_init(|| std::env::var_os("V2_TEST_PANIC_STEP").map(|v| v == "prep")) == Some(prep) {
             panic!("V2_TEST_PANIC_STEP is set");
         }
     }
-    let _ = env;
+    let _ = prep;
 }
 
 /// Op `pc` as the VM does it (`machine_op`, the VM's own code): null, on to the next op; or machine
@@ -779,7 +779,7 @@ unsafe fn do_op(st: &mut St, pc: u64, is: impl Fn(&super::vm::Op) -> bool) -> *c
     }
     guard(st, std::ptr::dangling(), |st| {
         test_panic(false);
-        // SAFETY: as in `env_get`; the running code has machine code (this is in it).
+        // SAFETY: as in `step`; the running code has machine code (this is in it).
         let (interp, code, captured) = unsafe { (&mut *st.interp, &*st.code, &*st.captured) };
         let pc = pc as usize;
         // SAFETY: `pc` is one of the code's ops (`piece`).
@@ -886,90 +886,69 @@ fn go(st: &mut St, at: Resume) {
     st.r = unsafe { &mut *st.interp }.window_at(at.base);
 }
 
-/// `Ret`'s and `RetNull`'s case at the run's floor: the result, as the VM's `Ret` makes it there.
-/// Machine code makes no call of its own (7.2), so its returns are there; anything else is the
-/// VM's.
-extern "C" fn ret(st: &mut St, src: u64) -> *const u8 {
-    guard(st, std::ptr::null(), |st| ret_here(st, src))
-}
-
-/// `Ret` and `RetNull`: at the run's floor, the result (1); above it, the activation ends as the
-/// VM's `Ret` ends it, and the caller's machine code goes on (the caller made the call from
-/// machine code, so it has some).
-fn ret_here(st: &mut St, src: u64) -> *const u8 {
-    // SAFETY: as in `step`.
-    let (interp, code) = unsafe { (&mut *st.interp, &*st.code) };
-    if interp.activations_len() != st.floor {
-        let next = interp.machine_return(code, st.base, src as u16, st.captured);
+/// `Ret`, `RetNull` and `RetFramed` (op `pc`): at the run's floor, the result (1); above it, the activation ends as
+/// the VM's `Ret` ends it, and the caller's machine code goes on (the caller made the call from machine code, so it
+/// has some).
+extern "C" fn ret(st: &mut St, pc: u64) -> *const u8 {
+    guard(st, std::ptr::null(), |st| {
         // SAFETY: as in `step`.
-        return match unsafe { &*next.code }.machine.as_ref() {
-            Some(m) => {
-                go(st, next);
-                m.entry(next.pc)
-            }
-            None => left(resume(st, next)),
+        let (interp, code) = unsafe { (&mut *st.interp, &*st.code) };
+        let src = match code.ops[pc as usize] {
+            Op::Ret { src } | Op::RetFramed { src } => src,
+            _ => NONE,
         };
-    }
-    let v = if src == u64::from(NONE) {
-        Value::Null
-    } else {
-        let (base, src) = (st.base, src as u16);
-        match interp.peek_reg_int(base, src) {
-            Some(n) => {
-                if src >= code.nlocals {
-                    interp.forget_reg(base + src as usize);
+        if interp.activations_len() != st.floor {
+            let next = interp.machine_return(code, st.base, src, st.captured);
+            // SAFETY: as in `step`.
+            return match unsafe { &*next.code }.machine.as_ref() {
+                Some(m) => {
+                    go(st, next);
+                    m.entry(next.pc)
                 }
-                Value::Int(n)
-            }
-            None => interp.get(code, base, src),
+                None => left(resume(st, next)),
+            };
         }
-    };
-    st.result = Some(Ok(v));
-    // Address 1: the result is set.
-    std::ptr::dangling::<u8>()
-}
-
-/// `prep`'s arguments with this added are `CallField`'s: only a window counts (`field_window`).
-const FIELD: u64 = 1 << 16;
-
-/// `Prep`'s case for a function or a handle (`machine_prep`), or nothing; a compiled closure's
-/// window count goes in the site's cache.
-extern "C" fn prep(st: &mut St, f: u64, argc: u64, cache: *mut Cache) -> u64 {
-    guard(st, 0, |st| {
-        // SAFETY: as in `step`.
-        let interp = unsafe { &mut *st.interp };
-        let made = if argc & FIELD != 0 {
-            interp.field_window(st.base + f as usize, argc as u16).map(|n| n as u64)
+        let v = if src == NONE {
+            Value::Null
         } else {
-            interp.machine_prep(st.base, f as u16, argc as u16)
-        };
-        seen_prep(cache, interp.decl_word(st.base + f as usize), made)
-    })
-}
-
-/// `PrepEnv`'s case for an outer name holding a function or a handle, or nothing; as `prep`.
-extern "C" fn prep_env(st: &mut St, f: u64, hops: u64, index: u64, argc: u64, cache: *mut Cache) -> u64 {
-    guard(st, 0, |st| {
-        // SAFETY: as in `env_get`.
-        let (interp, captured) = unsafe { (&mut *st.interp, &*st.captured) };
-        let made = interp.machine_prep_env(captured, st.base, f as u16, hops as u16, index as u16, argc as u16);
-        seen_prep(cache, interp.decl_word(st.base + f as usize), made)
-    })
-}
-
-/// A `Prep` done (`Some`): a window's count (non-zero) is the cache's for the callee's `decl`.
-fn seen_prep(cache: *mut Cache, decl: u64, made: Option<u64>) -> u64 {
-    match made {
-        Some(n) => {
-            if n > 0 && decl != 0 {
-                // SAFETY: the op's own cache (`jit::assemble`), which machine code only reads.
-                let c = unsafe { &mut *cache };
-                (c.decl, c.epoch, c.made) = (decl, current_epoch(), n);
+            match interp.peek_reg_int(st.base, src) {
+                Some(n) => {
+                    if src >= code.nlocals {
+                        interp.forget_reg(st.base + src as usize);
+                    }
+                    Value::Int(n)
+                }
+                None => interp.get(code, st.base, src),
             }
-            1
+        };
+        st.result = Some(Ok(v));
+        // Address 1: the result is set.
+        std::ptr::dangling::<u8>()
+    })
+}
+
+/// `Prep`'s case for a function or a handle (`machine_prep`), `PrepNamed`'s, `PrepEnv`'s for an outer name that
+/// holds one, and `CallField`'s for a compiled closure, whose window alone counts (`field_window`), or nothing;
+/// what a call in a window counts goes in the site's cache.
+extern "C" fn prep(st: &mut St, pc: u64, cache: *mut Cache) -> u64 {
+    guard(st, 0, |st| {
+        test_panic(true);
+        // SAFETY: as in `step`; the frame chain belongs to the running code's owner.
+        let (interp, code, captured) = unsafe { (&mut *st.interp, &*st.code, &*st.captured) };
+        let (f, done) = match code.ops[pc as usize] {
+            Op::Prep { f, argc, .. } => (f, interp.machine_prep(st.base, f, argc)),
+            Op::PrepNamed { f, site } => (f, interp.machine_prep_named(code, st.base, f, site)),
+            Op::PrepEnv { f, hops, index, argc, .. } => (f, interp.machine_prep_env(captured, st.base, f, hops, index, argc)),
+            Op::CallField { o, argc, .. } => (o + 1, interp.field_window(st.base + o as usize + 1, argc).map(|n| Some(n as u64))),
+            _ => unreachable!("a call's preparation"),
+        };
+        if let Some(Some(made)) = done {
+            // SAFETY: the op's own cache (`jit::assemble`), which machine code only reads.
+            let c = unsafe { &mut *cache };
+            (c.decl, c.epoch, c.made) = (interp.decl_word(st.base + f as usize), current_epoch(), made);
         }
-        None => 0,
-    }
+        u64::from(done.is_some())
+    })
 }
 
 fn current_epoch() -> u64 {
@@ -977,93 +956,91 @@ fn current_epoch() -> u64 {
     unsafe { *jit::epoch() }
 }
 
-/// `Call` (`machine_call`), as the VM's: a compiled callee with machine code goes on there, the
-/// caller resuming at the op after this one (`pc`, at `cont` in its machine code), the callee in
-/// the site's cache; one without runs on the VM (`resume`); any other call is made here and
-/// machine code goes on at `cont`, or where a `try` took its error. Null, nothing changed, when
-/// the call is too deep (the VM's step raises it); 1, machine code leaves with the run's result.
-/// `ops` is dst | f << 16 | argc << 32, `site_pc` site | pc << 32.
-extern "C" fn call(st: &mut St, ops: u64, site_pc: u64, cache: *mut Cache, cont: *const u8) -> *const u8 {
+/// `Call` (`machine_call`) and `CallNamed`, as the VM's: a compiled callee with machine code goes on there, its
+/// `Ret` at `after` in the caller's machine code, the callee in the site's cache; one without runs on the VM
+/// (`resume`); any other `Call` is made here and machine code goes on at the next op, or where a `try` took its
+/// error. Null, nothing changed, when the call is too deep (the VM's step raises it) or `call_named`'s; 1, machine
+/// code leaves with the run's result.
+extern "C" fn call(st: &mut St, pc: u64, cache: *mut Cache, after: *const u8) -> *const u8 {
     guard(st, std::ptr::null(), |st| {
         // SAFETY: as in `step`.
-        let interp = unsafe { &mut *st.interp };
-        let (dst, f, argc) = (ops as u16, (ops >> 16) as u16, (ops >> 32) as u16);
-        let (site, pc) = (site_pc as u32, (site_pc >> 32) as usize);
+        let (interp, code) = unsafe { (&mut *st.interp, &*st.code) };
+        let pc = pc as usize;
+        let (dst, f, argc, site, args) = match code.ops[pc] {
+            Op::Call { dst, f, argc, site } => (dst, f, argc, site, None),
+            Op::CallNamed { dst, f, argc, site, .. } => (dst, f, argc, site, Some(super::vm::args_at(code, site))),
+            _ => unreachable!("a call"),
+        };
+        let caller = code.machine.as_ref().expect("machine code");
         // A call of a compiled callee without machine code counts as handing an op to the VM: past
         // the limit (`Machine::stepped`), the VM runs the rest of the run, as it makes such calls
         // more cheaply.
-        if interp.machine_call_slow(st.base, f, argc) {
-            // SAFETY: as in `step`.
-            let m = unsafe { &*st.code }.machine.as_ref().expect("machine code");
-            m.stepped(pc);
-            if !m.on() {
+        if args.is_none() && interp.machine_call_slow(st.base, f, argc) {
+            caller.stepped(pc);
+            if !caller.on() {
                 return std::ptr::null();
             }
         }
         let decl = interp.decl_word(st.base + f as usize);
         let at = Resume { code: st.code, base: st.base, captured: st.captured, pc: pc + 1 };
-        let next = match interp.machine_call(at, f, dst, argc, site, st.stack_used) {
-            Called::Machine(next) => next,
+        // A callee in its window (`cached`: for the site's cache, `to` when the window was filled).
+        let enter = |st: &mut St, next: Resume, cached: Option<Option<[u8; 8]>>| {
+            // SAFETY: the callee's value, in `f` until the call ends, holds the code.
+            let callee = unsafe { &*next.code };
+            let Some(m) = callee.machine.as_ref().filter(|m| m.on()) else { return left(resume(st, next)) };
+            if let Some(to) = cached {
+                let (epoch, filled) = if to.is_some() { (jit::NEVER, current_epoch()) } else { (current_epoch(), jit::NEVER) };
+                // SAFETY: as in `prep`.
+                unsafe {
+                    *cache = Cache {
+                        decl,
+                        epoch,
+                        made: u64::from(callee.fn_scope_len) + 1,
+                        entry: m.entry(0),
+                        code: next.code as *const u8,
+                        nregs: u64::from(callee.nregs),
+                        runs: m.runs(),
+                        filled,
+                        to: to.unwrap_or_default(),
+                        defaults: callee.defaults.as_ptr(),
+                        nparams: callee.defaults.len() as u64,
+                    };
+                }
+            }
+            // SAFETY: the activation just pushed is below 5.9's limit (`jit::rets`' size).
+            unsafe { *st.rets.add((*st.interp).activations_len() - 1) = after };
+            m.ran();
+            go(st, next);
+            m.entry(0)
+        };
+        if args.is_some() {
+            return match interp.enter_filled(at, f, dst, argc, args, site, st.stack_used) {
+                Some((next, to)) => enter(st, next, Some(Some(to))),
+                None => std::ptr::null(),
+            };
+        }
+        match interp.machine_call(at, f, dst, argc, site, st.stack_used) {
+            Called::Machine(next) => return enter(st, next, Some(None)),
             Called::Vm(next) => return left(resume(st, next)),
             Called::No => return std::ptr::null(),
-            Called::Prepared => {
-                if let Some(next) = interp.enter_framed(at, f, dst, argc, site, st.stack_used) {
-                    // SAFETY: as below. (The cache is for calls that make no frame.)
-                    let Some(m) = unsafe { &*next.code }.machine.as_ref().filter(|m| m.on()) else { return left(resume(st, next)) };
-                    unsafe { *st.rets.add(interp.activations_len() - 1) = cont };
-                    m.ran();
-                    go(st, next);
-                    return m.entry(0);
-                }
-                // SAFETY: as in `step`.
-                let code = unsafe { &*st.code };
-                return match interp.machine_call_prepared(code, st.base, f, dst, argc, site) {
-                    Ok(()) => {
-                        go(st, at);
-                        cont
-                    }
-                    Err(flow) => match interp.machine_fail(at, site, flow, st.floor) {
-                        Ok(handler) => left(go_on(st, handler)),
-                        Err(r) => {
-                            st.result = Some(r);
-                            left(std::ptr::null())
-                        }
-                    },
-                };
-            }
-        };
-        // SAFETY: the activation just pushed is below 5.9's limit (`jit::rets`' size).
-        unsafe { *st.rets.add(interp.activations_len() - 1) = cont };
-        // SAFETY: `machine_call` took only a callee that has machine code; its value, in `f`
-        // until the call ends, holds the code.
-        let callee = unsafe { &*next.code };
-        let m = callee.machine.as_ref().expect("machine code");
-        m.ran();
-        // SAFETY: as in `seen_prep`.
-        unsafe {
-            *cache = Cache { decl, epoch: current_epoch(), made: 0, entry: m.entry(0), code: next.code as *const u8, nregs: u64::from(callee.nregs), runs: m.runs() };
+            Called::Prepared => {}
         }
-        go(st, next);
-        m.entry(0)
-    })
-}
-
-/// `EnvGet`'s fast case (`env_get`: a copy of the declared value), or nothing.
-extern "C" fn env_get(st: &mut St, hops: u64, index: u64, dst: u64) -> u64 {
-    guard(st, 0, |st| {
-        test_panic(true);
-        // SAFETY: as in `step`; the frame chain belongs to the running code's owner.
-        let (interp, captured) = unsafe { (&mut *st.interp, &*st.captured) };
-        u64::from(interp.env_get(captured, hops as u16, index as u16, st.base + dst as usize))
-    })
-}
-
-/// `EnvSet`'s case: a value into a declared variable that isn't a constant, or nothing.
-extern "C" fn env_set(st: &mut St, hops: u64, index: u64, src: u64) -> u64 {
-    guard(st, 0, |st| {
-        // SAFETY: as in `env_get`.
-        let (interp, captured) = unsafe { (&mut *st.interp, &*st.captured) };
-        u64::from(interp.machine_env_set(captured, st.base, hops as u16, index as u16, src as u16))
+        if let Some((next, to)) = interp.enter_prepared(at, f, dst, argc, site, st.stack_used) {
+            return enter(st, next, to.map(Some));
+        }
+        match interp.machine_call_prepared(code, st.base, f, dst, argc, site) {
+            Ok(()) => {
+                go(st, at);
+                caller.entry(pc + 1)
+            }
+            Err(flow) => match interp.machine_fail(at, site, flow, st.floor) {
+                Ok(handler) => left(go_on(st, handler)),
+                Err(r) => {
+                    st.result = Some(r);
+                    left(std::ptr::null())
+                }
+            },
+        }
     })
 }
 
@@ -1095,30 +1072,6 @@ extern "C" fn set_key(st: &mut St, o: *mut [Option<Value>; 3]) -> *mut Value {
     })
 }
 
-/// `CompoundEnv*`'s fast case: an int variable updated in place by an int, or nothing.
-extern "C" fn cenv(st: &mut St, hops: u64, index: u64, op_kind: u64, rhs: u64) -> u64 {
-    guard(st, 0, |st| cenv_here(st, hops, index, op_kind, rhs))
-}
-
-fn cenv_here(st: &mut St, hops: u64, index: u64, op_kind: u64, rhs: u64) -> u64 {
-    // SAFETY: as in `env_get`.
-    let (interp, captured) = unsafe { (&mut *st.interp, &*st.captured) };
-    let op = [BinOp::Add, BinOp::Sub, BinOp::Mul][(op_kind & 0xff) as usize];
-    let q = match (op_kind >> 8) as i64 {
-        CENV_IMM => rhs as i64,
-        CENV_REG => match interp.peek_reg_int(st.base, rhs as u16) {
-            Some(q) => q,
-            None => return 0,
-        },
-        _ => match env::read_int(captured, (rhs >> 16) as u32, (rhs & 0xffff) as u32) {
-            Some(q) => q,
-            None => return 0,
-        },
-    };
-    u64::from(env::update_int(captured, hops as u32, index as u32, |p| super::vm::int_fast(op, p, q)))
-}
-
-/// `Leave`: the scope's `len` registers from register `first` left as a frame is (5.12).
 /// `Leave`'s registers from one that needs a drop: emptied in order (`env::empty_registers`).
 extern "C" fn empty(st: &mut St, first: u64, len: u64) -> u64 {
     guard(st, 0, |st| {
@@ -1129,6 +1082,7 @@ extern "C" fn empty(st: &mut St, first: u64, len: u64) -> u64 {
     })
 }
 
+/// `Leave`: the scope's `len` registers from register `first` left as a frame is (5.12).
 extern "C" fn leave(st: &mut St, first: u64, len: u64) -> u64 {
     guard(st, 0, |st| {
         // SAFETY: the scope's registers are in the window `st.r` starts, checked when the code
@@ -1201,52 +1155,37 @@ impl Interp {
     #[inline(always)]
     fn machine_state(&mut self, code: &Code, base: usize, captured: &Env) -> St {
         let floor = self.activations_len();
-        let (made, ticks, gc_at) = env::counters();
         let stack_used = self.stack_base.saturating_sub(super::stack_here());
         let calls_at = self.calls.len();
         // `enter_compiled`'s two checks: under 10,000 calls, and the stack they would take.
+        self.room_for_activations();
         let depth_limit = super::MAX_CALLS.saturating_sub(calls_at).min(self.stack_limit.saturating_sub(stack_used) / super::vm::VM_FRAME);
-        let vec = jit::layout().expect("machine code is made only with a layout").vec;
         let rets = jit::rets(super::MAX_CALLS);
         let ascii = self.chars.known();
         let interp = self as *mut Interp;
-        let p = super::vm::places(interp, vec);
         St {
             r: self.window_at(base),
             pc: 0,
             step,
-            made,
-            ticks,
-            gc_at,
+            counts: env::counters(),
             leave,
             empty,
-            env_get,
-            env_set,
-            cenv,
             ret,
             prep,
-            prep_env,
             call,
             code,
             base,
             captured,
             floor,
-            calls_at,
+            calls_at: (calls_at as u64) << 32,
             depth_limit,
             epoch: jit::epoch(),
-            depth: p.depth,
-            top: p.top,
-            regs: p.regs,
-            regs_len: p.regs_len,
-            frames: p.frames,
-            frames_len: p.frames_len,
-            frames_cap: p.frames_cap,
-            iters: p.iters,
-            iters_len: p.iters_len,
+            vm: &mut self.vm,
             rets,
             interrupted: crate::engines::process::INTERRUPTED.as_ptr(),
             num,
             chars: crate::runtime::value::Str::chars(),
+            kinds: Value::kinds(),
             ascii,
             find,
             set_key,

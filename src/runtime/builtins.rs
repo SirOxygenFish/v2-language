@@ -54,7 +54,7 @@ pub static BUILTINS: &[BuiltinDef] = &[
         f: input,
     },
     BuiltinDef { name: "len", params: &[ParamSpec::req("x")], f: len },
-    BuiltinDef { name: "type", params: &[ParamSpec::req("x")], f: |_, a, _| Ok(Value::str(a[0].type_name())) },
+    BuiltinDef { name: "type", params: &[ParamSpec::req("x")], f: |_, a, _| Ok(a[0].kind()) },
     BuiltinDef { name: "str", params: &[ParamSpec::req("x")], f: |it, a, at| Ok(Value::Str(it.str_of(&a[0], at)?.into())) },
     BuiltinDef { name: "int", params: &[ParamSpec::req("x")], f: int },
     BuiltinDef { name: "float", params: &[ParamSpec::req("x")], f: float },

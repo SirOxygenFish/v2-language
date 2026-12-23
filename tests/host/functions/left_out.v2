@@ -138,3 +138,51 @@ func thrown() {
     return n
 }
 print(thrown())
+
+// One call in the code, of one function after another: each binds by its own parameters.
+func ab(a, b = 10) { return "a${a} b${b}" }
+func ba(b, a = 20, c = "c") { return "b${b} a${a} ${c}" }
+func one(a) { return "one ${a}" }
+func holds(a, b = 3) {
+    let both = () => "${a}+${b}"
+    return both()
+}
+func turns(fs) {
+    let out = []
+    for f in fs {
+        out.push(f(1))
+        for call in [() => f(a: 2, b: 5), () => f(6, b: 7)] { out.push(fails(call)) }
+        try { out.push(f(a: 8, b: 9)) } catch e { out.push(e.type) }
+    }
+    return out
+}
+for i in 0..2 {
+    for r in turns([ab, ab, ba, ba, one, ab, holds, str, ba]) { print(r) }
+}
+
+// An argument that fails inside calls not made yet: all of them go, and the next ones are right.
+func boom(n) { throw "boom ${n}" }
+func two(a, b = 1) { return a + b }
+func sum_of(a, b) {
+    let sum = () => a + b
+    return sum()
+}
+func nested(n) {
+    let out = []
+    for i in 0..n {
+        try { out.push(sum_of(1, two(boom(i)))) } catch e { out.push(e.message) }
+        try { out.push(sum_of(two(5), two(b: boom(i), a: 1))) } catch e { out.push(e.message) }
+        try { out.push(two(sum_of(two(1), 2), b: two(boom(i), 3))) } catch e { out.push(e.message) }
+        out.push(sum_of(two(i), two(b: 2, a: i)))
+    }
+    return out
+}
+print(nested(3))
+func by_name(i) { try { return two(b: boom(i), a: 1) } catch e { return 100 } }
+func by_default(i) { try { return two(boom(i)) } catch e { return 200 } }
+func inside(n) {
+    let out = []
+    for i in 0..n { out.push(sum_of(sum_of(i, by_name(i)), sum_of(by_default(i), i))) }
+    return out
+}
+print(inside(3))

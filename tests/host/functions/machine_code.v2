@@ -118,3 +118,20 @@ try {
 }
 let later = 0
 print(LIMIT, later)
+// Set to a value of another kind and to one of its own, from one place that also sets a name that may be.
+const TEXT = "text"
+let free = 0
+func set_limit(x) { LIMIT = x }
+func set_text(x) { TEXT = x }
+func set_free(x) { free = x }
+func refused(n) {
+    let out = []
+    for i in 0..n {
+        set_free(i)
+        try { set_limit(i) } catch e { out.push(e.message) }
+        try { set_limit("${i}") } catch e { out.push(e.message) }
+        try { set_text([i]) } catch e { out.push(e.message) }
+    }
+    return out
+}
+print(refused(2), LIMIT, TEXT, free)

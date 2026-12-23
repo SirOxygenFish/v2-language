@@ -49,6 +49,15 @@ pub enum Sym {
     Imm2,
     Pc,
     N,
+    At,
+    AtConst,
+    Site,
+    VmTop,
+    VmRegsLen,
+    VmFrames,
+    VmFramesLen,
+    VmIters,
+    VmItersLen,
     DiFlag,
     DiPtr,
     DiLen,
@@ -74,11 +83,11 @@ pub enum Sym {
     FrLen,
     SlotSize,
     SlotValue,
-    SlotConst,
     Cache,
     Continue,
     Jump,
     Slow,
+    After,
 }
 
 /// The tags of null, bool, int, float, str, bytes, list, dict and func, in this order from 0, are their
@@ -94,6 +103,17 @@ pub struct Layout {
     pub items: ListLayout,
     pub grown: GrownLayout,
     pub entries: DictLayout,
+}
+
+/// The VM's words machine code reads and writes (vm.rs `words`): byte offsets from the VM's state.
+#[derive(Clone, Copy, Debug)]
+pub struct VmWords {
+    pub top: usize,
+    pub regs_len: usize,
+    pub frames: usize,
+    pub frames_len: usize,
+    pub iters: usize,
+    pub iters_len: usize,
 }
 
 /// Where a `Vec` keeps its pointer, length and capacity: byte offsets, the same for each `Vec`
@@ -308,10 +328,14 @@ pub struct Vals {
     pub hint: i64,
     /// The address of the helper that does the op as the VM does it (`_JIT_OP`).
     pub op: i64,
+    /// A call's site, callee's and result's registers, as an activation has them (`_JIT_SITE`).
+    pub site: i64,
+    /// What a call goes on with when its callee returns, right after its stencil (`_JIT_AFTER`).
+    pub after: Option<&'static Stencil>,
 }
 
 /// A call site's cache (stencils.c `Cache`): the compiled function the site last saw, by its declaration's
-/// `Rc`'s pointer, while `epoch` is current; what `Prep` counts for it (`made`), and what `Call` needs.
+/// `Rc`'s pointer, while `epoch` is current; what is counted for it (`made`), and what `Call` needs.
 /// Machine code only reads it; the helpers fill it.
 #[repr(C)]
 pub struct Cache {
@@ -322,17 +346,39 @@ pub struct Cache {
     pub code: *const u8,
     pub nregs: u64,
     pub runs: *const Cell<u64>,
+    /// `epoch` when the call names arguments or leaves parameters out (vm.rs `filled`; `NEVER` in the one of the
+    /// two that doesn't hold): each argument's parameter, a byte each, the callee's defaults and how many.
+    pub filled: u64,
+    pub to: [u8; 8],
+    pub defaults: *const Option<Value>,
+    pub nparams: u64,
 }
+
+/// No epoch.
+pub const NEVER: u64 = u64::MAX;
 
 // stencils.c checks the same offsets of its `Cache`.
 const _: () = {
     use std::mem::{offset_of, size_of};
-    assert!(offset_of!(Cache, made) == 16 && offset_of!(Cache, entry) == 24 && offset_of!(Cache, nregs) == 40 && size_of::<Cache>() == 56);
+    assert!(offset_of!(Cache, made) == 16 && offset_of!(Cache, entry) == 24 && offset_of!(Cache, nregs) == 40);
+    assert!(offset_of!(Cache, filled) == 56 && offset_of!(Cache, defaults) == 72 && size_of::<Cache>() == 88);
 };
 
 impl Default for Cache {
     fn default() -> Cache {
-        Cache { decl: 0, epoch: 0, made: 0, entry: std::ptr::null(), code: std::ptr::null(), nregs: 0, runs: std::ptr::null() }
+        Cache {
+            decl: 0,
+            epoch: NEVER,
+            made: 0,
+            entry: std::ptr::null(),
+            code: std::ptr::null(),
+            nregs: 0,
+            runs: std::ptr::null(),
+            filled: NEVER,
+            to: [0; 8],
+            defaults: std::ptr::null(),
+            nparams: 0,
+        }
     }
 }
 
@@ -451,13 +497,13 @@ impl Machine {
 
 /// The pieces' stencils copied one after another, each slow path's stencil after them, all holes
 /// patched; `None` when there is no executable memory or a value doesn't fit its hole.
-pub fn assemble(pieces: &[Piece], tail: usize, enter: bool) -> Option<Machine> {
+pub fn assemble(pieces: &[Piece], tail: usize, enter: bool, vm: &VmWords) -> Option<Machine> {
     let tags = layout()?;
     let mut at = Vec::with_capacity(pieces.len() + 1);
     let mut size = 0usize;
     for p in pieces {
         at.push(size as u32);
-        size += p.stencil.code.len();
+        size += p.stencil.code.len() + p.vals.after.map_or(0, |s| s.code.len());
     }
     let end = size;
     let mut slow_at = vec![usize::MAX; pieces.len()];
@@ -522,7 +568,12 @@ pub fn assemble(pieces: &[Piece], tail: usize, enter: bool) -> Option<Machine> {
         Sym::FrLen => Some(fr.len as i64),
         Sym::SlotSize => Some(fr.slot_size as i64),
         Sym::SlotValue => Some(fr.slot_value as i64),
-        Sym::SlotConst => Some(fr.slot_const as i64),
+        Sym::VmTop => Some(vm.top as i64),
+        Sym::VmRegsLen => Some(vm.regs_len as i64),
+        Sym::VmFrames => Some(vm.frames as i64),
+        Sym::VmFramesLen => Some(vm.frames_len as i64),
+        Sym::VmIters => Some(vm.iters as i64),
+        Sym::VmItersLen => Some(vm.iters_len as i64),
         _ => None,
     };
     // A cache for each op that has one, in their order.
@@ -534,6 +585,7 @@ pub fn assemble(pieces: &[Piece], tail: usize, enter: bool) -> Option<Machine> {
     for (i, p) in pieces.iter().enumerate() {
         let v = p.vals;
         let next = if i + 1 < pieces.len() { at[i + 1] as usize } else { end };
+        let after = at[i] as usize + p.stencil.code.len();
         // Its own holes; its slow path's next op and jump target are the same.
         let resolve = |sym| match sym {
             Sym::A => Some(v.a),
@@ -543,19 +595,27 @@ pub fn assemble(pieces: &[Piece], tail: usize, enter: bool) -> Option<Machine> {
             Sym::Imm2 => Some(v.imm2),
             Sym::Pc => Some(v.pc),
             Sym::N => Some(v.n),
+            Sym::At => Some(v.b * fr.slot_size as i64 + fr.slot_value as i64),
+            Sym::AtConst => Some(v.b * fr.slot_size as i64 + fr.slot_const as i64),
+            Sym::Site => Some(v.site),
             // The last op never goes on (it returns): a continue there is a mistake.
             Sym::Continue => (i + 1 < pieces.len()).then(|| (base + next) as i64),
             Sym::Jump => at.get(v.jump).map(|&t| (base + t as usize) as i64),
+            Sym::After => v.after.map(|_| (base + after) as i64),
             Sym::Cache => caches.get(cache_of[i]).map(|c| c.get() as i64),
             Sym::K => (v.k != 0).then_some(v.k),
             Sym::Hint => (v.hint != 0).then_some(v.hint),
             Sym::Op => Some(v.op),
             other => tag(other),
         };
-        patch(buf, at[i] as usize, p.stencil, &|sym| match sym {
+        let own = |sym| match sym {
             Sym::Slow => (slow_at[i] != usize::MAX).then(|| (base + slow_at[i]) as i64),
             other => resolve(other),
-        })?;
+        };
+        patch(buf, at[i] as usize, p.stencil, &own)?;
+        if let Some(s) = v.after {
+            patch(buf, after, s, &own)?;
+        }
         if let Some(slow) = p.slow {
             patch(buf, slow_at[i], slow, &resolve)?;
             if slow.fall {
@@ -664,7 +724,8 @@ mod tests {
         // A code whose loops are machine code gives up only for runs handed to the VM before
         // its last loop's end (`tail`), when more than a quarter of its runs are (past 64).
         let piece = || super::Piece { stencil: &super::stencils::OP_RET, vals: super::Vals { a: 0xffff, ..Default::default() }, slow: Some(&super::stencils::OP_STEP) };
-        let m = super::assemble(&[piece()], 1, true).expect("machine code");
+        let words = super::VmWords { top: 0, regs_len: 0, frames: 0, frames_len: 0, iters: 0, iters_len: 0 };
+        let m = super::assemble(&[piece()], 1, true, &words).expect("machine code");
         for _ in 0..1000 {
             m.ran();
             m.stepped(1);

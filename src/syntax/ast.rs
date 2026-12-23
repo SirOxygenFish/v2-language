@@ -240,6 +240,16 @@ pub enum Arg {
     Spread(Expr),
 }
 
+impl Arg {
+    /// The parameter a named argument names.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Arg::Named(n, _) => Some(&n.text),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum UnOp {
     Neg,
