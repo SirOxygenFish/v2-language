@@ -1,0 +1,14 @@
+[1, 2, 6, 12, 45, [], 9, []] [1, 2, 6, 12, 45, [3, 4], 9, [9, 10]]
+[["cannot assign to constant 'own'", "cannot assign to constant 'own'", "cannot assign to constant 'shared'", "cannot assign to constant 'shared'"], 1, 1, 1]
+["'own' is used before it is declared: its declaration comes later", null]
+["'shared' is used before it is declared: its declaration comes later", null]
+["'shared' is used before it is declared: its declaration comes later", null]
+["'own' is used before it is declared: its declaration comes later", null]
+["'owm' is not declared", null]
+outer
+'othr' is not declared — did you mean 'other'? null
+13 111 n1 n100
+672
+15 4103 [4, 5]
+[2, 1, 1] [{"a": 1}, [1], [1]]
+[1, 8, 9, 7] [1, 3, 4, 2] [1, 3, 4, 2]

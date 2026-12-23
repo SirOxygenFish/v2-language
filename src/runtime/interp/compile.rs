@@ -169,9 +169,11 @@ struct Compiler {
     fn_len: u16,
     /// A loop region (`compile_region`): `return` leaves it as a flow for the walker.
     region: bool,
-    /// Framed code (`compile`): the function scope's names live in the call frame, the code's
-    /// `captured`, where the walker has them; its nested scopes and temporaries in registers.
+    /// Framed code (`compile`): the function scope's names that functions made in it use, and those
+    /// functions' own, live in the call frame, the code's `captured`, where the walker has them
+    /// (`in_frame`, by slot); its other names, its nested scopes and temporaries in registers.
     framed: bool,
+    in_frame: Vec<bool>,
     ops: Vec<Op>,
     sites: Vec<Site>,
     plans: Vec<Box<[Undo]>>,
@@ -210,12 +212,26 @@ impl Compiler {
         };
         let fn_len = u16::try_from(decl.layout.len()).map_err(|_| Why::Unsupported("too many locals"))?;
         let mut c = Compiler::with(decl.layout.len() + below, fn_len)?;
-        c.framed = framed;
-        // The function scope: its parameters declared on entry (framed code's are in the frame).
+        if framed {
+            c.framed = true;
+            c.in_frame = (0..decl.layout.len()).map(|i| decl.layout.kept(i)).collect();
+        }
+        // The function scope: its parameters declared on entry, and the `func`s in it, which the
+        // walker hoists before the code runs.
         c.add_scope(&decl.layout)?;
         let scope = c.open.last_mut().expect("just opened");
         for d in scope.declared.iter_mut().take(decl.params.len()) {
             *d = true;
+        }
+        if let Some(rest) = &decl.rest {
+            scope.declared[rest.slot as usize] = true;
+        }
+        if let FuncBody::Block(b) = &decl.body {
+            for &i in &b.funcs {
+                if let StmtKind::Func(f) = &b.stmts[i].kind {
+                    scope.declared[f.name.as_ref().expect("a `func` statement's name").slot as usize] = true;
+                }
+            }
         }
         Ok(c)
     }
@@ -229,6 +245,7 @@ impl Compiler {
             fn_len,
             region: false,
             framed: false,
+            in_frame: Vec::new(),
             ops: Vec::new(),
             sites: Vec::new(),
             plans: Vec::new(),
@@ -356,8 +373,7 @@ impl Compiler {
                 let depth = self.open.len() as u32;
                 if hops < depth {
                     let at = (depth - 1 - hops) as usize;
-                    // Framed code's function scope is its frame.
-                    if at == 0 && self.framed {
+                    if at == 0 && self.framed && self.in_frame[index as usize] {
                         return Place::Env { hops: 0, index: index as u16 };
                     }
                     let sc = &self.open[at];
@@ -1519,8 +1535,8 @@ impl Compiler {
             }
         };
         self.pop_live();
-        if self.open.len() == 1 && self.framed {
-            // Framed code's own scope: into the frame, as the walker declares it.
+        if self.open.len() == 1 && self.framed && self.in_frame[name.slot as usize] {
+            // Into the frame, as the walker declares it.
             self.emit(Op::Frame { what: u8::from(is_const), a: name.slot as u16, b: u32::from(t) });
             self.next_temp = t;
             return Ok(());
@@ -1560,6 +1576,7 @@ impl Compiler {
             fn_scope_len: self.fn_len,
             loops: self.loops_seen,
             framed: self.framed,
+            in_frame: self.in_frame.into_boxed_slice(),
             machine: None,
         })
     }

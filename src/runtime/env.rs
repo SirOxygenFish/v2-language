@@ -31,6 +31,9 @@ pub struct Frame {
     /// Frames left before it was made: a walk from a younger frame doesn't go into it. A loop's
     /// shared frame is made again for each iteration (`shared_frame`).
     born: Cell<u32>,
+    /// While framed code runs in it (5.12): one more than the register of its first slot. A walk
+    /// finds the values its slots lack there (`WINDOWS`).
+    window: Cell<u32>,
 }
 
 pub struct Slot {
@@ -93,6 +96,7 @@ pub fn new_frame(layout: &Layout, parent: Option<&Env>) -> Env {
         f.weight.set(0);
         f.checked.set(0);
         f.closures.set(0);
+        debug_assert_eq!(f.window.get(), 0);
         return env;
     }
     let mut slots = SPARE.with(|s| s.borrow_mut().pop()).unwrap_or_default();
@@ -107,6 +111,7 @@ pub fn new_frame(layout: &Layout, parent: Option<&Env>) -> Env {
         weight: Cell::new(0),
         checked: Cell::new(0),
         born: Cell::new(TICKS.with(Cell::get)),
+        window: Cell::new(0),
     })
 }
 
@@ -421,7 +426,8 @@ thread_local! {
 }
 
 /// A closure over `env` is going and leaves at most one holder: each remembered frame from `env`
-/// up may be garbage now, so it is checked again at the next scope exit.
+/// up may be garbage now, so it is checked again at the next scope exit. Not a `leaf`: a cycle
+/// through it goes on through its parent, which is looked at too.
 #[inline]
 pub fn closure_dropped(env: &Env) {
     // Only a remembered frame is acted on, and none is before the collector has kept one.
@@ -438,7 +444,7 @@ fn closure_dropped_checked(env: &Env) {
     }
     let mut frame = Some(env);
     while let Some(f) = frame {
-        if f.remembered.get() && !f.queued.get() {
+        if f.remembered.get() && !f.queued.get() && !leaf(f) {
             let queued = GC.try_with(|g| g.try_borrow_mut().map(|mut g| g.recheck.push(Rc::downgrade(f))).is_ok());
             let _ = GC_ACTIVE.try_with(|a| a.set(true));
             f.queued.set(queued.unwrap_or(false));
@@ -502,24 +508,27 @@ fn leave_checked(env: Env, ticks: u32) {
         }
         return;
     }
-    let weight = match walk(std::slice::from_ref(&env), true, CHECK_BUDGET, MAX_NODES) {
-        Some(found) if !found.dead.is_empty() => {
-            // Garbage: nothing it holds counts, and a collection that is due runs (5.1).
-            free(found.frames);
-            drop(env);
-            if due {
-                collect();
+    let weight = match weight_of_leaf(&env) {
+        Some(weight) => weight,
+        None => match walk(std::slice::from_ref(&env), true, CHECK_BUDGET, MAX_NODES) {
+            Some(found) if !found.dead.is_empty() => {
+                // Garbage: nothing it holds counts, and a collection that is due runs (5.1).
+                free(found.frames);
+                drop(env);
+                if due {
+                    collect();
+                }
+                return;
             }
-            return;
-        }
-        Some(found) => {
-            // What it holds now waits for a collection, as if made now: strings, bytes and
-            // handles too, which `made` doesn't see; each once until then.
-            made(found.held);
-            COUNTED.with(|c| c.borrow_mut().extend(found.counted));
-            found.work
-        }
-        None => CHECK_BUDGET,
+            Some(found) => {
+                // What it holds now waits for a collection, as if made now: strings, bytes and
+                // handles too, which `made` doesn't see; each once until then.
+                made(found.held);
+                COUNTED.with(|c| c.borrow_mut().extend(found.counted));
+                found.work
+            }
+            None => CHECK_BUDGET,
+        },
     };
     env.weight.set(u32::try_from(weight).unwrap_or(u32::MAX));
     env.checked.set(ticks);
@@ -538,6 +547,37 @@ fn leave_checked(env: Env, ticks: u32) {
     if due {
         collect();
     }
+}
+
+/// Whether no value in the frame leads to another: at a glance, so not when it holds a long list or
+/// dict. A call of a closure lets go of the call's copy each time, over such a frame as a rule.
+fn leaf(env: &Env) -> bool {
+    const GLANCE: usize = 8;
+    env.slots.try_borrow().is_ok_and(|slots| {
+        slots.iter().flatten().all(|s| match &s.value {
+            Value::List(l) => l.try_borrow().is_ok_and(|l| l.len() <= GLANCE && l.iter().all(leads_nowhere)),
+            Value::Dict(d) => d.try_borrow().is_ok_and(|d| d.len() <= GLANCE && d.values().all(leads_nowhere)),
+            v => leads_nowhere(v),
+        })
+    })
+}
+
+/// What a walk from `env`, held by more than the scope leaving it, finds the work to be when nothing
+/// can be garbage: its values lead nowhere and weigh nothing, and its parent has other holders, so the
+/// walk ends there.
+fn weight_of_leaf(env: &Env) -> Option<usize> {
+    if env.parent.as_ref().is_some_and(|p| Rc::strong_count(p) == 1) {
+        return None;
+    }
+    let mut n = 1 + usize::from(env.parent.is_some());
+    for slot in env.slots.borrow().iter().flatten() {
+        if !leads_nowhere(&slot.value) || weight(&slot.value).is_some() {
+            return None;
+        }
+        n += 1;
+    }
+    debug_assert!(matches!(walk(std::slice::from_ref(env), true, CHECK_BUDGET, MAX_NODES), Some(f) if f.dead.is_empty() && f.held == 0 && f.work == n));
+    Some(n)
 }
 
 /// The scope of `env` ended while a closure holds its frame (5.6): what no function made inside
@@ -620,6 +660,36 @@ pub fn put_values(env: &Env, regs: &mut [Option<Value>], consts: &[bool]) {
     }
 }
 
+thread_local! {
+    /// The interpreter's registers, for `Frame.window`.
+    static WINDOWS: Cell<*const Vec<Option<Value>>> = const { Cell::new(std::ptr::null()) };
+}
+
+/// `take_values_for_registers` for framed code (5.12), into the registers from `base` on: the values
+/// of the slots `in_frame` doesn't mark. Until `put_values_not_in`, a walk finds them there.
+pub fn take_values_not_in(env: &Env, all: &mut Vec<Option<Value>>, base: usize, in_frame: &[bool]) {
+    WINDOWS.with(|w| w.set(all));
+    env.window.set(u32::try_from(base + 1).expect("a register"));
+    let regs = &mut all[base..base + in_frame.len()];
+    let mut slots = env.slots.borrow_mut();
+    for ((r, slot), &stays) in regs.iter_mut().zip(slots.iter_mut()).zip(in_frame) {
+        if !stays {
+            *r = slot.take().map(|s| s.value);
+        }
+    }
+}
+
+pub fn put_values_not_in(env: &Env, all: &mut [Option<Value>], base: usize, consts: &[bool], in_frame: &[bool]) {
+    env.window.set(0);
+    let regs = &mut all[base..base + in_frame.len()];
+    let mut slots = env.slots.borrow_mut();
+    for (((slot, r), &is_const), &stays) in slots.iter_mut().zip(regs.iter_mut()).zip(consts).zip(in_frame) {
+        if !stays {
+            *slot = r.take().map(|value| Slot { value, is_const });
+        }
+    }
+}
+
 /// A frame holding `slots` for a moment, not counted as made: what a compiled scope looks like to
 /// code that needs a real one (5.6's `NameError` hints). `unborrow` gives the slots back.
 pub fn borrowed(layout: &Layout, slots: Vec<Option<Slot>>, parent: &Env) -> Env {
@@ -633,6 +703,7 @@ pub fn borrowed(layout: &Layout, slots: Vec<Option<Slot>>, parent: &Env) -> Env 
         weight: Cell::new(0),
         checked: Cell::new(0),
         born: Cell::new(TICKS.with(Cell::get)),
+        window: Cell::new(0),
     })
 }
 
@@ -829,8 +900,22 @@ impl Node {
         match self {
             Node::Frame(env) => {
                 if let Ok(slots) = env.slots.try_borrow() {
-                    for slot in slots.iter().flatten() {
-                        if !f(Ref::Value(&slot.value)) {
+                    let window = env.window.get() as usize;
+                    for (i, slot) in slots.iter().enumerate() {
+                        let value = match slot {
+                            Some(slot) => Some(&slot.value),
+                            // SAFETY: `take_values_not_in` set both, for the registers of the
+                            // thread's interpreter, which outlive the run of the framed code; a
+                            // walk runs no code that could move them. That one register alone is
+                            // read: a scope being left has others borrowed.
+                            None if window != 0 => unsafe {
+                                let regs = &*WINDOWS.get();
+                                debug_assert!(window - 1 + i < regs.len());
+                                (*regs.as_ptr().add(window - 1 + i)).as_ref()
+                            },
+                            None => None,
+                        };
+                        if value.is_some_and(|v| !f(Ref::Value(v))) {
                             return false;
                         }
                     }

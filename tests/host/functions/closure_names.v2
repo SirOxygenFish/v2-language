@@ -1,0 +1,112 @@
+// A function that makes closures keeps the names they use where they can reach them and its other
+// names in registers (INTERNALS 5.12): each statement sees both, and so do the errors.
+func mixed(a, b, ...rest) {
+    let kept = a
+    let own = b
+    const limit = 3
+    func helper(x) { return x + 1 }
+    func uses() { return kept + limit }
+    let total = 0
+    for i in 0..5 {
+        own += i
+        total += helper(i) + uses()
+        kept += 1
+    }
+    let late = rest
+    return [a, b, kept, own, total, late, uses(), rest.map(r => r + kept)]
+}
+print(str(mixed(1, 2)), str(mixed(1, 2, 3, 4)))
+
+func constant(a) {
+    const own = a
+    const shared = a
+    let see = () => shared
+    let out = []
+    try { own = 5 } catch e { out.push(e.message) }
+    try { own += 5 } catch e { out.push(e.message) }
+    try { shared = 5 } catch e { out.push(e.message) }
+    try { shared += 5 } catch e { out.push(e.message) }
+    return [out, own, shared, see()]
+}
+print(str(constant(1)))
+
+let outer = "outer"
+func early(which) {
+    let see = () => shared
+    try {
+        if which == 0 { return own }
+        if which == 1 { return shared }
+        if which == 2 { return see() }
+        if which == 3 { own = 1 }
+        if which == 4 { return owm }
+        return outer
+    } catch e { return [e.message, e.hint] }
+    let own = 1
+    let shared = 2
+    let outer = 3
+    return own + shared + outer + see()
+}
+for i in 0..6 { print(str(early(i))) }
+func misspelled(a) {
+    let number = a
+    let see = () => number
+    let other = see()
+    return othr
+}
+try { misspelled(1) } catch e { print(e.message, e.hint) }
+
+// Each call has names of its own, the closures of one call share theirs.
+func pair(start) {
+    let n = start
+    let label = "n${start}"
+    let made = {up: () => { n += 1; return n }, now: () => n, name: label}
+    n += 10
+    label = "changed"
+    return made
+}
+let p = pair(1)
+let q = pair(100)
+p.up()
+p.up()
+q.up()
+print(p.now(), q.now(), p.name, q.name)
+func deep(n, seen) {
+    let here = n
+    let f = () => here + len(seen)
+    seen.push(here)
+    let below = n > 0 ? deep(n - 1, seen) : 0
+    here += 1
+    return below + f()
+}
+print(deep(20, []))
+
+func through(xs) {
+    let sum = 0
+    let count = 0
+    xs.map(x => { sum += x })
+    for x in xs {
+        if x == 2 { continue }
+        try {
+            if x == 3 { throw "three" }
+            count += 1
+        } catch e { count += 100 } finally { count += 1000 }
+    }
+    while count > 5000 { count -= 1000 }
+    let big = xs.filter(x => x > sum / len(xs))
+    return "${sum} ${count} ${big}"
+}
+print(through([1, 2, 3, 4, 5]))
+func swapped(own, used) {
+    let f = () => used
+    let t = own
+    own = used
+    used = t
+    return [own, used, f()]
+}
+print(str(swapped(1, 2)), str(swapped([1], {a: 1})))
+func with_default(a, f = () => 7, b = a + f()) {
+    let c = b
+    c += a
+    return [a, b, c, f()]
+}
+print(str(with_default(1)), str(with_default(1, () => 2)), str(with_default(1, () => 2, 3)))

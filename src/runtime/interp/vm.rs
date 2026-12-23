@@ -40,8 +40,10 @@ pub struct Code {
     /// pay for moving the frame's values.
     pub(super) loops: bool,
     /// Framed code (`compile`): it runs in the walker's call frame (`run_framed`), never in a
-    /// window of its own; its function scope is that frame.
+    /// window of its own; that frame has its function scope's names marked here, by slot, and
+    /// registers the others.
     pub(super) framed: bool,
+    pub(super) in_frame: Box<[bool]>,
     /// Its machine code (5.13), made once it is compiled.
     pub(super) machine: Option<crate::runtime::jit::Machine>,
 }
@@ -1693,11 +1695,14 @@ impl Interp {
     }
 
     /// Framed code run in the call frame the walker made and bound (5.12): the frame is the
-    /// code's `captured` and holds the function scope's values, as for a walked body, so the
-    /// collector sees what it would see; the window holds the nested scopes and temporaries.
+    /// code's `captured` and holds the function scope's values that functions made there use; the
+    /// others are in the window meanwhile, back before the walker leaves the frame, which
+    /// releases them all in slot order.
     pub(super) fn run_framed(&mut self, code: &Code, frame: &Env) -> Exec<Value> {
         let base = self.window(code.nregs);
+        env::take_values_not_in(frame, &mut self.vm.regs, base, &code.in_frame);
         let r = self.run_code(code, base, frame);
+        env::put_values_not_in(frame, &mut self.vm.regs, base, &code.scopes[0].consts, &code.in_frame);
         self.vm.top = base;
         r
     }
@@ -1802,13 +1807,14 @@ impl Interp {
 
     /// The window's framed scopes open at `site`, as real frames around `captured`, for code that
     /// needs an `Env` (5.6's name lookups and their errors); their values moved in, and back by
-    /// `give_back`. Framed code's function scope is its frame, `captured`, already.
+    /// `give_back`. Framed code's function scope is its frame, `captured`, given what it lacks.
     #[cold]
     fn borrow_scopes(&mut self, code: &Code, base: usize, site: u32, captured: &Env) -> Vec<Env> {
         let mut frames: Vec<Env> = Vec::new();
         for &s in code.sites[site as usize].open.iter().rev() {
             let scope = &code.scopes[s as usize];
             if code.framed && s == 0 {
+                env::put_values_not_in(captured, &mut self.vm.regs, base, &scope.consts, &code.in_frame);
                 continue;
             }
             let slots: Vec<Option<Slot>> = (0..scope.layout.len())
@@ -1821,9 +1827,12 @@ impl Interp {
     }
 
     #[cold]
-    fn give_back(&mut self, code: &Code, base: usize, site: u32, frames: Vec<Env>) {
+    fn give_back(&mut self, code: &Code, base: usize, site: u32, captured: &Env, frames: Vec<Env>) {
         let open = code.sites[site as usize].open.iter().rev();
         let own = code.framed && open.clone().next() == Some(&0);
+        if own {
+            env::take_values_not_in(captured, &mut self.vm.regs, base, &code.in_frame);
+        }
         for (&s, f) in open.skip(usize::from(own)).zip(&frames) {
             let scope = &code.scopes[s as usize];
             for (i, slot) in env::unborrow(f).into_iter().enumerate() {
@@ -1842,7 +1851,7 @@ impl Interp {
         let env = frames.last().unwrap_or(captured).clone();
         let r = self.exec(stmt, &env);
         drop(env);
-        self.give_back(code, base, site, frames);
+        self.give_back(code, base, site, captured, frames);
         r
     }
 
@@ -1880,7 +1889,7 @@ impl Interp {
         let env = frames.last().unwrap_or(captured).clone();
         let r = self.not_declared(name, span, &env, assigning);
         drop(env);
-        self.give_back(code, base, site, frames);
+        self.give_back(code, base, site, captured, frames);
         r
     }
 
@@ -1913,7 +1922,7 @@ impl Interp {
                 let env = frames.last().unwrap_or(captured).clone();
                 let r = self.not_declared(&n.text, n.span, &env, true);
                 drop(env);
-                self.give_back(code, base, site, frames);
+                self.give_back(code, base, site, captured, frames);
                 r
             }
             Err(AssignError::Const) => self.fail_at("TypeError", format!("cannot assign to constant '{}'", n.text), n.span),
