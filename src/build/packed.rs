@@ -754,7 +754,7 @@ fn copy_out(root: &Path, list: &[(&str, &[u8])], exe: &std::fs::File, start: u64
     folder(root)?;
     let mut from = exe;
     from.seek(SeekFrom::Start(start)).map_err(|_| Failed::Damaged)?;
-    let (mut buf, mut whole) = (vec![0u8; PIECE], vec![0u8; PIECE]);
+    let (mut buf, mut whole) = (vec![0u8; 4 + PIECE], vec![0u8; PIECE]);
     for (name, data) in list {
         // Under `root` and nowhere else, whatever the list says.
         let Some(rel) = name.get(1..).and_then(|p| p.strip_prefix('/')).filter(|p| Path::new(p).components().all(|c| matches!(c, Component::Normal(_)))) else { continue };
@@ -772,11 +772,13 @@ fn copy_out(root: &Path, list: &[(&str, &[u8])], exe: &std::fs::File, start: u64
                 let (mut left, mut sum) = (f.size, SUM_START);
                 while left > 0 {
                     let n = PIECE.min(usize::try_from(left).unwrap_or(usize::MAX));
-                    let mut long = [0; 4];
-                    from.read_exact(&mut long).map_err(|_| Failed::Damaged)?;
-                    let bytes = buf.get_mut(..u32::from_le_bytes(long) as usize).ok_or(Failed::Damaged)?;
-                    from.read_exact(bytes).map_err(|_| Failed::Damaged)?;
-                    sum = sum_on(sum_on(sum, &long), bytes);
+                    // Its length and its bytes, summed as one piece, as `put` does.
+                    let (long, bytes) = buf.split_at_mut(4);
+                    from.read_exact(long).map_err(|_| Failed::Damaged)?;
+                    let long = u32::from_le_bytes([long[0], long[1], long[2], long[3]]) as usize;
+                    from.read_exact(bytes.get_mut(..long).ok_or(Failed::Damaged)?).map_err(|_| Failed::Damaged)?;
+                    sum = sum_on(sum, &buf[..4 + long]);
+                    let bytes = &mut buf[4..4 + long];
                     let bytes = if bytes.len() == n {
                         bytes
                     } else {
@@ -885,7 +887,13 @@ mod tests {
         let put_all = |from: Grows, size: usize| {
             let mut out = Vec::new();
             let (took, sum, long) = put(from, size as u64, &mut out, |e| e).unwrap();
-            assert!(sum == sum_on(SUM_START, &out) && long == out.len() as u64);
+            // Summed piece by piece, each with its length, as `copy_out` reads them.
+            let (mut again, mut left) = (SUM_START, &out[..]);
+            while let Some(long) = left.first_chunk::<4>() {
+                let (piece, rest) = left.split_at(4 + u32::from_le_bytes(*long) as usize);
+                (again, left) = (sum_on(again, piece), rest);
+            }
+            assert!(sum == again && long == out.len() as u64);
             (took as usize, out)
         };
         // Longer than it was when it was opened: no more than that.

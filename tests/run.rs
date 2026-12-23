@@ -9838,10 +9838,16 @@ fn a_built_program_with_blocks_carries_the_runtime() {
     assert!(err.contains("v2.toml"), "{err}");
 }
 
-/// A payload's sum as `build/carried.rs` `sum` makes it (FNV-1a, 64 bits).
+/// A payload's sum as `build/carried.rs` `sum` makes it: eight bytes at a time, then one.
 #[cfg(target_os = "linux")]
 fn payload_sum(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+    let odd = 0x9e37_79b9_7f4a_7c15;
+    let words = bytes.len() / 8 * 8;
+    let in_words = bytes[..words].chunks(8).map(|w| u64::from_le_bytes(w.try_into().unwrap()));
+    in_words.chain(bytes[words..].iter().map(|&b| b.into())).fold(0xcbf2_9ce4_8422_2325, |h, w| {
+        let h = (h ^ w).wrapping_mul(odd);
+        (h ^ (h >> 32)).wrapping_mul(odd)
+    })
 }
 
 /// 23.6: `v2` looks at the end of its own file for a trailer, and without one it is `v2` as

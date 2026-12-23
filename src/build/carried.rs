@@ -28,16 +28,26 @@ const MAGIC: &[u8; 8] = b"V2CARRY1";
 /// The trailer: the payload's offset, length and `sum` (u64, little-endian), then `MAGIC`.
 const TRAILER: u64 = 32;
 
-/// A payload's checksum (FNV-1a, 64 bits): it catches a file cut or changed on its way, not one
-/// changed on purpose.
+/// A payload's checksum, 64 bits: it catches a file cut or changed on its way, not one changed on
+/// purpose.
 pub fn sum(bytes: &[u8]) -> u64 {
     sum_on(SUM_START, bytes)
 }
 
-/// The sum of no bytes, and the sum `h` with `bytes` after what it holds.
+/// The sum of no bytes, and the sum `h` with `bytes` after what it holds: eight at a time, then
+/// what is left one at a time, so the same bytes in other pieces have another sum. Each step has an
+/// inverse, so a change in one place always shows. A highest bit spreads only by the shift and
+/// the second multiplication: without them, changes in two or three words can cancel out.
 pub const SUM_START: u64 = 0xcbf2_9ce4_8422_2325;
 pub fn sum_on(h: u64, bytes: &[u8]) -> u64 {
-    bytes.iter().fold(h, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+    let step = |h: u64, w: u64| {
+        const ODD: u64 = 0x9e37_79b9_7f4a_7c15;
+        let h = (h ^ w).wrapping_mul(ODD);
+        (h ^ (h >> 32)).wrapping_mul(ODD)
+    };
+    let (words, rest) = bytes.as_chunks::<8>();
+    let h = words.iter().fold(h, |h, w| step(h, u64::from_le_bytes(*w)));
+    rest.iter().fold(h, |h, &b| step(h, u64::from(b)))
 }
 
 /// A payload: each entry's name (its length as a u32 first) and data (its length as a u64 first).
@@ -1748,6 +1758,19 @@ mod tests {
         let (offset, len, sum_then) = locate(&std::fs::File::open(&path).unwrap()).flatten().expect("a trailer");
         assert_eq!((offset, len, sum_then), (runtime.len() as u64, payload.len() as u64, sum(&payload)));
         assert_ne!(sum(&payload), sum(&payload[1..]));
+        // Every bit counts, and two changes don't cancel out.
+        let changed = |bits: &[usize]| {
+            let mut p = payload.clone();
+            bits.iter().for_each(|b| p[b / 8] ^= 1 << (b % 8));
+            sum(&p)
+        };
+        let mut sums: Vec<u64> = (0..payload.len() * 8).map(|b| changed(&[b])).collect();
+        sums.extend((0..payload.len() * 8 - 64).map(|b| changed(&[b, b + 64])));
+        sums.push(sum(&payload));
+        let all = sums.len();
+        sums.sort_unstable();
+        sums.dedup();
+        assert_eq!(sums.len(), all);
         let read = &whole[offset as usize..(offset + len) as usize];
         let got = unpack(read).expect("entries");
         assert_eq!(got.len(), 3);
