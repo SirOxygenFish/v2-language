@@ -18,8 +18,7 @@ pub struct ErrorValue {
     pub lang: Option<Rc<str>>,
     pub foreign_type: Option<Rc<str>>,
     pub span: OnceCell<Span>,
-    /// Frame strings, innermost first (2.5).
-    pub trace: OnceCell<Rc<[Rc<str>]>>,
+    pub trace: Trace,
     /// The error this one was raised from (a foreign exception's cause, 9.6), or `null`.
     pub cause: Value,
     /// What to do about it, printed only when the error ends the program (2.4); never part of
@@ -30,10 +29,61 @@ pub struct ErrorValue {
     pub detail: OnceCell<Rc<str>>,
 }
 
+/// An error's frame strings, innermost first (2.5). A raise in V2 keeps the frames alone: their
+/// text is made when something reads it, which a caught error's seldom is.
+#[derive(Debug, Default)]
+pub struct Trace {
+    frames: OnceCell<Box<[Frame]>>,
+    text: OnceCell<Rc<[Rc<str>]>>,
+}
+
+#[derive(Debug)]
+pub struct Frame {
+    /// The function's; `None` at a file's top level.
+    pub name: Option<Rc<str>>,
+    pub file: Rc<str>,
+    pub line: u32,
+}
+
+impl Trace {
+    pub fn get(&self) -> Option<&Rc<[Rc<str>]>> {
+        if self.text.get().is_none() {
+            let _ = self.text.set(frames_text(self.frames.get()?));
+        }
+        self.text.get()
+    }
+
+    /// The frames of an error raised elsewhere (another language, a program's part), as text already.
+    pub fn set(&self, text: Rc<[Rc<str>]>) -> Result<(), Rc<[Rc<str>]>> {
+        self.text.set(text)
+    }
+
+    pub fn set_frames(&self, frames: Box<[Frame]>) {
+        let _ = self.frames.set(frames);
+    }
+
+    pub fn take(&mut self) -> Option<Rc<[Rc<str>]>> {
+        self.get();
+        self.frames.take();
+        self.text.take()
+    }
+}
+
+pub fn frames_text(frames: &[Frame]) -> Rc<[Rc<str>]> {
+    let text = |f: &Frame| match &f.name {
+        Some(name) => format!("{name} ({}:{})", f.file, f.line).into(),
+        None => format!("{}:{}", f.file, f.line).into(),
+    };
+    frames.iter().map(text).collect()
+}
+
 /// An error's `data` and `cause` are freed through the same queue as containers (5.1), so a
 /// chain of errors (`e = error("E", "m", e)`, a million times) can't overflow the stack.
 impl Drop for ErrorValue {
     fn drop(&mut self) {
+        if let (Value::Null, Value::Null) = (&self.data, &self.cause) {
+            return;
+        }
         let data = std::mem::replace(&mut self.data, Value::Null);
         let cause = std::mem::replace(&mut self.cause, Value::Null);
         super::value::release(vec![data, cause]);
@@ -53,7 +103,7 @@ impl ErrorValue {
             lang: None,
             foreign_type: None,
             span: OnceCell::new(),
-            trace: OnceCell::new(),
+            trace: Trace::default(),
             cause: Value::Null,
             hint: OnceCell::new(),
             detail: OnceCell::new(),

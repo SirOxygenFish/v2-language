@@ -1,0 +1,38 @@
+// requires: py
+// built: collects cycles at other times (DOCS 15.1)
+// INTERNALS 5.1, 5.7: a call that leaves a parameter to its default counts toward the next collection as any call does: its
+// frame and its two parameters, 3 values, and the loop's own scope is 2 more. A cycle waits for the collection that 100,000 made
+// values start: here in the 20th thousand.
+@py {
+    class Watch:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            print("freed", self.name)
+    def say(text):
+        print(text)
+    @export { Watch, say }
+}
+import { Watch, say } from @py
+func left(x, y = 1) { return x + y }
+func knot() {
+    let o = {w: Watch("cycle"), f: null}
+    return [o, () => o]
+}
+func tied() {
+    let p = knot()
+    p[0].f = p.pop()
+}
+func calls(n) {
+    let t = 0
+    for i in 0..n { t += left(i) }
+    return t
+}
+func pacing() {
+    tied()
+    for i in 0..25 {
+        calls(1000)
+        if i > 16 && i < 22 { say("${i + 1},000 calls") }
+    }
+}
+pacing()

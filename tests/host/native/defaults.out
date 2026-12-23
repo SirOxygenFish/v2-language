@@ -1,0 +1,13 @@
+11xnull 12xnull 1[1]2.5null 11ytrue s1xnull s2xnull s["s"]2.5null s1ytrue
+[[[0], 1, 0], [[1], 2, 2], [[2], 3, 4], [["given", 9], 0, 18]]
+10946 even odd odd
+RecursionError maximum call depth (10000) exceeded 10001 deep (defaults.v2:40) defaults.v2:46
+RecursionError 10000
+xs: 3
+40 is over 10 ["check (defaults.v2:51)", "check_all (defaults.v2:56)", "defaults.v2:61"] 51
+50 is over 10 ["check (defaults.v2:51)", "check_all (defaults.v2:56)", "defaults.v2:61"] 51
+["check (defaults.v2:51)", "check_all (defaults.v2:56)", "defaults.v2:65"]
+true 3
+ArityError plus() missing required argument 'a'
+ArityError plus() takes 4 positional arguments but 5 were given
+[14, 8, 15, 7, 1, 8]

@@ -1,0 +1,82 @@
+// requires: py
+// built: lets go of values in another order (DOCS 15.1)
+// INTERNALS 5.8: a `for` holds a snapshot of its list or dict, and each item until its iteration ends; what a `break`, a
+// `return` or an error leaves goes with the loop, in order.
+@py {
+    class Watch:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            print("freed", self.name)
+    def say(text):
+        print(text)
+    @export { Watch, say }
+}
+import { Watch, say } from @py
+func watched(names) { return names.map(n => [Watch(n)]) }
+func by_name(names) {
+    let d = {}
+    for n in names { d[n] = [Watch(n)] }
+    return d
+}
+func empty(xs) { while len(xs) > 0 { xs.pop() } }
+
+func one(xs) {
+    for x in xs {
+        empty(xs)
+        say("item ${type(x)}")
+        x = null
+        say("held")
+    }
+    say("done")
+}
+func two(xs, last) {
+    for i, x in xs {
+        empty(xs)
+        say("item ${i}")
+        x = null
+        say("held")
+        if i == last { break }
+    }
+    say("done")
+}
+func fails(xs) {
+    for x in xs {
+        empty(xs)
+        throw "stop"
+    }
+}
+func returns(xs) {
+    for i, x in xs {
+        empty(xs)
+        if i == 1 { return x }
+    }
+}
+func values(d) {
+    for k, v in d {
+        d.remove(k)
+        v = null
+        say("held ${k}")
+    }
+    say("done")
+}
+func keys(d) {
+    for k in d {
+        d.remove(k)
+        say("held ${k}")
+        if k == "b" { break }
+    }
+    say("done")
+}
+one(watched(["a", "b"]))
+two(watched(["a", "b", "c", "d"]), 1)
+try { fails(watched(["a", "b"])) } catch e { say(e.message) }
+let r = returns(watched(["a", "b", "c"]))
+say("returned")
+r = null
+values(by_name(["a", "b"]))
+let d = by_name(["a", "b", "c", "d"])
+keys(d)
+say("left ${len(d)}")
+d = null
+say("end")

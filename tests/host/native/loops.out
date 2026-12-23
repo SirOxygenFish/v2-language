@@ -1,0 +1,13 @@
+int float bool null str str list dict 01 12.5 2true 3null 4text 5é 6[1, 2] 7{"a": 1}
+
+int str 03 1ab
+a b c d é a=1 b=two c=[3] d=null é=2.5
+
+[["a", "b", "c", "10a", "11b", "12c", "13a!", "14b!", "15c!", "x+a", "y+b"], 0]
+stopped at 2 after 3 2
+row 2
+["a", "b", "c"]
+["a", "b", "at b"]
+["a"]
+["0a", "1[1]", "22", "pq", "r1", "p", "r"]
+45000

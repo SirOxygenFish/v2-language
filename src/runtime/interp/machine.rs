@@ -61,6 +61,8 @@ struct St {
     ascii: *const [usize; 2],
     find: extern "C" fn(&mut St, *const Option<Value>, *const Option<Value>) -> *mut Value,
     set_key: extern "C" fn(&mut St, *mut [Option<Value>; 3]) -> *mut Value,
+    iters: *const u8,
+    iters_len: *const usize,
     // Rust's own from here.
     interp: *mut Interp,
     /// The native stack the run began with, measured once, as `vm_loop` measures it.
@@ -78,7 +80,7 @@ const _: () = {
     use std::mem::offset_of;
     assert!(offset_of!(St, call) == 14 * 8 && offset_of!(St, code) == 15 * 8 && offset_of!(St, floor) == 18 * 8);
     assert!(offset_of!(St, epoch) == 21 * 8 && offset_of!(St, depth) == 22 * 8 && offset_of!(St, frames) == 26 * 8);
-    assert!(offset_of!(St, rets) == 29 * 8 && offset_of!(St, num) == 31 * 8 && offset_of!(St, interp) == 36 * 8);
+    assert!(offset_of!(St, rets) == 29 * 8 && offset_of!(St, num) == 31 * 8 && offset_of!(St, interp) == 38 * 8);
 };
 
 /// A helper's body, a panic in it kept in `st` (`failed` is returned then: the stencil goes to its
@@ -340,6 +342,12 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.a = reg(c);
             v.jump = to as usize;
             fast(pick2(if when { [&OP_JNULL, &OP_JNULL_T] } else { [&OP_JVALUE, &OP_JVALUE_T] }, c), v)
+        }
+        Op::IterNext { a, keep, two, .. } => {
+            v.a = reg(a);
+            v.b = reg(keep);
+            v.n = std::mem::size_of::<super::vm::IterState>() as i64;
+            fast(if two { &OP_ITER_NEXT_TWO } else { &OP_ITER_NEXT }, v)
         }
         Op::LoopLt { i, end, to } => {
             v.a = reg(i);
@@ -1132,6 +1140,8 @@ impl Interp {
             frames: p.frames,
             frames_len: p.frames_len,
             frames_cap: p.frames_cap,
+            iters: p.iters,
+            iters_len: p.iters_len,
             rets,
             interrupted: crate::engines::process::INTERRUPTED.as_ptr(),
             num,

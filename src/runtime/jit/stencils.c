@@ -42,6 +42,14 @@ typedef struct {
     uint16_t f, dst;
 } Act;
 
+// What is left of a `for` loop's snapshot (vm.rs `Items`, whose offsets Rust checks against these; the
+// first field of its loop's state): values, or a dict's keys, each before its value (`pairs`).
+typedef struct {
+    Reg *at, *end;
+    int64_t i;
+    uint64_t pairs;
+} Items;
+
 // The state machine code shares with interp/machine.rs (`St`, repr(C)): the window's first
 // register, the op a step runs, and the Rust helpers. Rust keeps `r` current after every helper.
 struct St {
@@ -102,11 +110,14 @@ struct St {
     // dict is in use. Changes nothing.
     Reg *(*find)(St *, const Reg *, const Reg *);
     Reg *(*set_key)(St *, Reg *);
+    // The vector of the loops in progress (vm.rs `IterState`), as the registers'.
+    const char *const *iters;
+    const uint64_t *iters_len;
 };
 // machine.rs checks the same offsets of its `St`, jit/mod.rs those of its `Cache`.
 static_assert(offsetof(St, call) == 14 * 8 && offsetof(St, code) == 15 * 8 && offsetof(St, floor) == 18 * 8);
 static_assert(offsetof(St, epoch) == 21 * 8 && offsetof(St, depth) == 22 * 8 && offsetof(St, frames) == 26 * 8);
-static_assert(offsetof(St, rets) == 29 * 8 && offsetof(St, num) == 31 * 8 && sizeof(St) == 36 * 8);
+static_assert(offsetof(St, rets) == 29 * 8 && offsetof(St, num) == 31 * 8 && sizeof(St) == 38 * 8);
 static_assert(offsetof(Cache, made) == 16 && offsetof(Cache, entry) == 24 && offsetof(Cache, nregs) == 40 && sizeof(Cache) == 56);
 
 // Operand holes: their "addresses" are the values patched in. Weak, so the compiler can't take
@@ -510,6 +521,53 @@ PN int64_t op_index(Reg *r, St *st) {
     DROP_KEY(k);
     NEXT;
 }
+
+// `IterNext` of a list or a dict (the last loop's state, `_JIT_N` bytes; any other's `Items` are empty), its
+// end the VM's: the item moved to its variable (`_JIT_A` on), a copy of one that needs a drop to the
+// loop's own registers (`_JIT_B` on), where a dict's value goes that has no variable. All of them are
+// free, or it is the VM's.
+#define CAN_TAKE(v, d, keep) (PLAIN(d) && (PLAIN(v) || (rc_kind(v) && PLAIN(keep))))
+#define TAKE(v, d, keep) do {                                                          \
+        uint64_t w0 = (v)->w[0], w1 = (v)->w[1], w2 = (v)->w[2];                        \
+        if (!PLAIN(v)) {                                                               \
+            count_up(w1, w2);                                                          \
+            (keep)->w[0] = w0;                                                          \
+            (keep)->w[1] = w1;                                                          \
+            (keep)->w[2] = w2;                                                          \
+        }                                                                              \
+        (d)->w[0] = w0;                                                                 \
+        (d)->w[1] = w1;                                                                 \
+        (d)->w[2] = w2;                                                                 \
+    } while (0)
+#define ITER_NEXT(name, TWO)                                                           \
+    PN int64_t name(Reg *r, St *st) {                                                  \
+        Items *s = (Items *)(*st->iters + (*st->iters_len - 1) * U(_JIT_N));            \
+        Reg *a = REG(_JIT_A), *keep = REG(_JIT_B), *v = s->at;                          \
+        if (v == s->end) SLOW;                                                         \
+        if (s->pairs) {                                                                \
+            Reg *value = TWO ? a + 1 : keep + 2;                                        \
+            if (!CAN_TAKE(v, a, keep) || !PLAIN(value)) SLOW;                           \
+            if (TWO && !CAN_TAKE(v + 1, value, keep + 1)) SLOW;                         \
+            TAKE(v, a, keep);                                                          \
+            if (TWO) {                                                                 \
+                TAKE(v + 1, value, keep + 1);                                          \
+            } else {                                                                   \
+                value->w[0] = v[1].w[0];                                               \
+                value->w[1] = v[1].w[1];                                               \
+                value->w[2] = v[1].w[2];                                               \
+            }                                                                          \
+            s->at = v + 2;                                                             \
+            NEXT;                                                                      \
+        }                                                                              \
+        if (!CAN_TAKE(v, a + TWO, keep + TWO) || (TWO && !PLAIN(a))) SLOW;              \
+        TAKE(v, a + TWO, keep + TWO);                                                  \
+        if (TWO) put_int(a, s->i);                                                     \
+        s->i += 1;                                                                     \
+        s->at = v + 1;                                                                 \
+        NEXT;                                                                          \
+    }
+ITER_NEXT(op_iter_next, 0)
+ITER_NEXT(op_iter_next_two, 1)
 
 // `SetIndex`: a dict's new key, or as `Index` finds it, over an item that needs no drop: the list or dict, the index and
 // the value in the registers from `d` on, all three moved out.

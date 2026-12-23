@@ -1,0 +1,87 @@
+// Calls that leave parameters to their defaults (5.7), from compiled code and in loops.
+func plus(a, b = 1, c = "x", d = null) { return "${a}${b}${c}${d}" }
+func each(xs) {
+    let out = []
+    for x in xs {
+        out.push(plus(x))
+        out.push(plus(x, 2))
+        out.push(plus(x, [x], 2.5))
+        out.push(plus(x, 1, "y", true))
+    }
+    return out.join(" ")
+}
+print(each([1, "s"]))
+
+// A default that is code runs at each call, in the call's own scope.
+let made = 0
+func count() {
+    made += 1
+    return made
+}
+func fresh(n, list = [], next = count(), twice = n * 2) {
+    list.push(n)
+    return [list, next, twice]
+}
+func several() {
+    let out = []
+    for i in 0..3 { out.push(fresh(i)) }
+    out.push(fresh(9, ["given"], 0))
+    return out
+}
+print(several())
+
+// Recursion, and functions that call each other, with a parameter left out.
+func fib(n, base = 1) { return n < 2 ? base : fib(n - 1) + fib(n - 2) }
+func even(n, yes = "even") { return n == 0 ? yes : odd(n - 1) }
+func odd(n, yes = "odd") { return n == 0 ? yes : even(n - 1) }
+print(fib(20), even(100), odd(100), even(7, "never"))
+
+// Too deep: the same error, at the call's line, as with every argument given.
+func deep(n, step = 1) { return deep(n + step) }
+func depth(n, step = 1) {
+    seen = n
+    return depth(n + step)
+}
+let seen = 0
+try { deep(0) } catch e { print(e.type, e.message, len(e.trace), e.trace[0], e.trace[-1]) }
+try { depth(1) } catch e { print(e.type, seen) }
+
+// An error in one: where it was thrown and every call above it, read after they have all ended.
+func check(v, limit = 10) {
+    if v > limit { throw error("TooBig", "${v} is over ${limit}") }
+    return v
+}
+func check_all(xs, name = "xs") {
+    let n = 0
+    for x in xs { n += check(x) }
+    return "${name}: ${n}"
+}
+let kept = []
+for xs in [[1, 2], [3, 40], [50]] {
+    try { print(check_all(xs)) } catch e { kept.push(e) }
+}
+for e in kept { print(e.message, e.trace, e.line) }
+try {
+    try { check_all([11]) } catch e { throw e }
+} catch e { print(e.trace) }
+print(kept[0].trace == kept[0].trace, len(kept[1].trace))
+
+// Too few and too many are still refused.
+func bad(n) { return n == 0 ? plus() : plus(1, 2, 3, 4, 5) }
+for n in 0..2 {
+    try { bad(n) } catch e { print(e.type, e.message) }
+}
+
+// As functions kept in data, and ones that use the variables around them.
+func adder(by, more = 5) { return (x, y = 7) => x + y + by + more }
+let ops = {add: adder(1), sub: adder(-1, 0)}
+func use(d) {
+    let out = []
+    for k, f in d {
+        out.push(f(1))
+        out.push(f(1, 1))
+        out.push(d[k](2))
+    }
+    return out
+}
+print(use(ops))

@@ -530,7 +530,11 @@ impl Interp {
         if let Flow::Error(e) = &flow {
             if e.span.get().is_none() {
                 let _ = e.span.set(span);
-                let _ = e.trace.set(self.trace_at(span));
+                if self.carried {
+                    let _ = e.trace.set(self.trace_at(span));
+                } else {
+                    e.trace.set_frames(self.frames_at(span));
+                }
             }
         }
         flow
@@ -564,30 +568,27 @@ impl Interp {
             let records: Vec<(Option<&str>, Span)> = self.calls.iter().map(|r| (r.name.as_deref(), r.call_site)).collect();
             return crate::build::carried::trace_at(&self.sm, span, &records);
         }
-        let mut out: Vec<Rc<str>> = Vec::with_capacity(self.active_calls() + 1);
+        super::error::frames_text(&self.frames_at(span))
+    }
+
+    fn frames_at(&self, span: Span) -> Box<[super::error::Frame]> {
+        let frame = |name: Option<&Rc<str>>, at: Span| super::error::Frame { name: name.cloned(), file: self.sm.file(at.file).display.clone(), line: at.line };
+        let mut out = Vec::with_capacity(self.active_calls() + 1);
         let mut loc = span;
         let mut activations = self.activations().rev().peekable();
         for i in (0..=self.calls.len()).rev() {
             while let Some((_, name, at)) = activations.next_if(|(below, _, _)| *below == i) {
-                out.push(self.frame_str(Some(name), loc));
+                out.push(frame(Some(name), loc));
                 loc = at;
             }
             if let Some(rec) = i.checked_sub(1).map(|i| &self.calls[i]) {
-                out.push(self.frame_str(rec.name.as_deref(), loc));
+                out.push(frame(rec.name.as_ref(), loc));
                 loc = rec.call_site;
             }
         }
         debug_assert!(activations.next().is_none(), "every activation placed");
-        out.push(self.frame_str(None, loc));
+        out.push(frame(None, loc));
         out.into()
-    }
-
-    fn frame_str(&self, name: Option<&str>, loc: Span) -> Rc<str> {
-        let display = &self.sm.file(loc.file).display;
-        match name {
-            Some(n) => format!("{n} ({display}:{})", loc.line).into(),
-            None => format!("{display}:{}", loc.line).into(),
-        }
     }
 
     /// The stack guard: deep expressions and deep recursion stop before the thread's stack

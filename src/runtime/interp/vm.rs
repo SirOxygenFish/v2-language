@@ -369,16 +369,76 @@ pub(super) enum Thrown {
 
 /// A `for` loop's iteration (5.8): what is left of its snapshot, dropped first, then the
 /// iterable, as the walker's loop drops its iterator and then the value it matched on.
-struct IterState {
+#[repr(C)]
+pub(super) struct IterState {
+    items: Items,
     it: Iter,
     value: Value,
 }
 
+impl IterState {
+    fn new(it: Iter, value: Value) -> IterState {
+        IterState { items: Items::of(Vec::new(), false), it, value }
+    }
+}
+
+/// What is left of a list's or a dict's snapshot, which machine code takes from too (stencils.c
+/// `Items`): the values from `at` to `end`; empty for any other iteration.
+#[repr(C)]
+struct Items {
+    at: *mut Value,
+    end: *mut Value,
+    /// The next item's index.
+    i: i64,
+    /// A dict's: a key, then its value.
+    pairs: u64,
+    /// Their memory: its length is 0.
+    room: Vec<Value>,
+}
+
+const _: () = {
+    use std::mem::offset_of;
+    assert!(offset_of!(IterState, items) == 0 && offset_of!(Items, at) == 0 && offset_of!(Items, end) == 8 && offset_of!(Items, i) == 16 && offset_of!(Items, pairs) == 24);
+};
+
+impl Items {
+    fn of(mut room: Vec<Value>, pairs: bool) -> Items {
+        let (at, n) = (room.as_mut_ptr(), room.len());
+        // SAFETY: the vector's own values; with its length 0 they are this one's to drop.
+        unsafe {
+            room.set_len(0);
+            Items { at, end: at.add(n), i: 0, pairs: u64::from(pairs), room }
+        }
+    }
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<Value> {
+        if self.at == self.end {
+            return None;
+        }
+        // SAFETY: a value not taken yet, taken once.
+        unsafe {
+            let v = self.at.read();
+            self.at = self.at.add(1);
+            Some(v)
+        }
+    }
+}
+
+impl Drop for Items {
+    fn drop(&mut self) {
+        while let Some(v) = self.next() {
+            drop(v);
+        }
+        debug_assert!(self.room.is_empty());
+    }
+}
+
 enum Iter {
+    /// The state's `items`.
+    Items,
     /// `range(…)`: `count` values from `x` by `step`.
     Range { x: i128, step: i128, i: u64, count: u64 },
-    List { items: std::vec::IntoIter<Value>, i: i64 },
-    Dict { entries: std::vec::IntoIter<(Rc<str>, Value)> },
     /// The iterable's text from byte `at`, the `i`th character next.
     Str { at: usize, i: i64 },
     Bytes { i: usize },
@@ -411,16 +471,18 @@ const _: () = {
     assert!(offset_of!(Activation, f) == 36 && offset_of!(Activation, dst) == 38 && size_of::<Activation>() == 40);
 };
 
-/// Whether the activations' vector has the layout of the others machine code reads.
+/// Whether the activations' vector and the loops' have the layout of the others machine code reads.
 pub(super) fn frames_vec_is(vec: crate::runtime::jit::VecWords) -> bool {
     let a = || Activation { code: std::ptr::null(), base: 0, pc: 0, calls_at: 0, captured: std::ptr::null(), f: 0, dst: 0, site: 0 };
     let mut v = Vec::with_capacity(7);
     v.extend([a(), a()]);
-    crate::runtime::jit::vec_words(&v) == Some(vec)
+    let mut iters = Vec::with_capacity(7);
+    iters.extend([IterState::new(Iter::Items, Value::Null), IterState::new(Iter::Items, Value::Null)]);
+    crate::runtime::jit::vec_words(&v) == Some(vec) && crate::runtime::jit::vec_words(&iters) == Some(vec)
 }
 
 /// The VM's state machine code reads and writes in place (5.13): the depth, the register stack's
-/// top, and the words of the registers' and the activations' vectors (`VecWords`).
+/// top, and the words of the registers', the activations' and the loops' vectors (`VecWords`).
 pub(super) struct Places {
     pub depth: *mut usize,
     pub top: *mut usize,
@@ -429,6 +491,8 @@ pub(super) struct Places {
     pub frames: *const u8,
     pub frames_len: *mut usize,
     pub frames_cap: *const usize,
+    pub iters: *const u8,
+    pub iters_len: *const usize,
 }
 
 /// `interp`'s `Places`, from its pointer (the one machine code's helpers use).
@@ -437,6 +501,7 @@ pub(super) fn places(interp: *mut Interp, vec: crate::runtime::jit::VecWords) ->
     unsafe {
         let regs = std::ptr::addr_of_mut!((*interp).vm.regs) as *mut u8;
         let frames = std::ptr::addr_of_mut!((*interp).vm.frames) as *mut u8;
+        let iters = std::ptr::addr_of!((*interp).vm.iters) as *const u8;
         Places {
             depth: std::ptr::addr_of_mut!((*interp).vm.depth),
             top: std::ptr::addr_of_mut!((*interp).vm.top),
@@ -445,6 +510,8 @@ pub(super) fn places(interp: *mut Interp, vec: crate::runtime::jit::VecWords) ->
             frames: frames.add(vec.ptr),
             frames_len: frames.add(vec.len) as *mut usize,
             frames_cap: frames.add(vec.cap) as *const usize,
+            iters: iters.add(vec.ptr),
+            iters_len: iters.add(vec.len) as *const usize,
         }
     }
 }
@@ -907,7 +974,7 @@ macro_rules! op_arms {
                 let r = $s.at(r, $code.sites[site as usize].span);
                 drop(args);
                 let (start, step, count) = check!(site, r);
-                $s.vm.iters.push(IterState { it: Iter::Range { x: start as i128, step: step as i128, i: 0, count }, value: Value::Null });
+                $s.vm.iters.push(IterState::new(Iter::Range { x: start as i128, step: step as i128, i: 0, count }, Value::Null));
             }
             Op::IterNext { a, keep, two, to, site } => {
                 match $s.iter_next_fast($base + a as usize, $base + keep as usize, two) {
@@ -1308,6 +1375,14 @@ pub struct Vm {
     /// stack guard counts each as `VM_FRAME` bytes (5.9: the depth it allows depends on the
     /// build's frame sizes).
     pub(super) depth: usize,
+}
+
+#[cfg(debug_assertions)]
+impl Vm {
+    /// How many of each are in progress.
+    fn pending(&self) -> [usize; 8] {
+        [self.preps.len(), self.frames.len(), self.methods.len(), self.dicts.len(), self.strings.len(), self.args.len(), self.iters.len(), self.depth]
+    }
 }
 
 /// What the stack guard counts for a compiled call made from compiled code: about what a
@@ -2643,12 +2718,12 @@ impl Interp {
 
     /// The compiled calls made from compiled code that are in progress, innermost last: how many
     /// records were below each, its callee's name and its call's site (5.9's trace).
-    pub(super) fn activations(&self) -> impl DoubleEndedIterator<Item = (usize, &str, Span)> {
+    pub(super) fn activations(&self) -> impl DoubleEndedIterator<Item = (usize, &Rc<str>, Span)> {
         self.vm.frames.iter().map(|a| {
             let (_, _, name) = closure(self.vm.regs[a.base + a.f as usize].as_ref().expect("a callee"));
             // SAFETY: the caller's code outlives its activation, as in `run_code`.
             let at = unsafe { &*a.code }.sites[a.site as usize].span;
-            (a.calls_at as usize, &**name, at)
+            (a.calls_at as usize, name, at)
         })
     }
 
@@ -2685,11 +2760,14 @@ impl Interp {
 
     /// `Call` of framed code that `Prep` made the frame for: its arguments in the frame, or in a window
     /// above the caller's, its activation pushed. Where it goes on; `None`, nothing changed, for
-    /// any other call, and one too deep, which `call_prepared` refuses.
+    /// any other call, and one too deep, which `call_prepared` refuses. Calls that leave out
+    /// parameters with literals for defaults go on too (`enter_filled`).
     #[inline(never)]
     pub(super) fn enter_framed(&mut self, at: Resume, f: u16, dst: u16, argc: u16, site: u32, stack_used: usize) -> Option<Resume> {
-        if !matches!(self.vm.preps.last(), Some(Prep { kind: PrepKind::Frame(_), target: None })) {
-            return None;
+        match self.vm.preps.last() {
+            Some(Prep { kind: PrepKind::Frame(_), target: None }) => {}
+            Some(Prep { kind: PrepKind::Generic, target: None }) => return self.enter_filled(at, f, dst, argc, site, stack_used),
+            _ => return None,
         }
         // SAFETY: the callee stays in `f` until the call ends, and holds its declaration.
         let decl: &FuncDecl = unsafe { &*Rc::as_ptr(closure(self.reg_ref(at.base + f as usize).as_ref().expect("a callee")).0) };
@@ -2718,6 +2796,36 @@ impl Interp {
         let calls_at = self.calls.len() as u32;
         self.vm.frames.push(Activation { code: at.code, base: at.base, pc: at.pc as u32, calls_at, captured: at.captured, f, dst, site });
         Some(Resume { code: callee, base, captured: env::lend(frame), pc: 0 })
+    }
+
+    /// `call_filled` for a call made from compiled code: the callee's window filled, its activation
+    /// pushed. A callee without machine code is left to `call_prepared` when machine code calls it.
+    fn enter_filled(&mut self, at: Resume, f: u16, dst: u16, argc: u16, site: u32, stack_used: usize) -> Option<Resume> {
+        let (decl, captured, _, callee) = left_out(self.reg_ref(at.base + f as usize).as_ref().expect("a callee"), argc)?;
+        // SAFETY: the callee stays in `f` until the call ends, and holds all three.
+        let (decl, captured, callee): (&FuncDecl, *const Env, &Code) = unsafe { (&*(decl as *const FuncDecl), captured, &*(callee as *const Code)) };
+        // SAFETY: the caller's code is held by its own caller (5.12).
+        let on = |c: &Code| c.machine.as_ref().is_some_and(|m| m.on());
+        if on(unsafe { &*at.code }) && !on(callee) {
+            return None;
+        }
+        if self.active_calls() >= super::MAX_CALLS || stack_used + (self.vm.depth + 1) * VM_FRAME > self.stack_limit {
+            return None;
+        }
+        self.vm.preps.pop();
+        let window = self.window(callee.nregs);
+        for i in 0..argc as usize {
+            let v = self.take_reg(at.base + f as usize + 1 + i);
+            *self.reg(window + i) = v;
+        }
+        for (i, (_, d)) in decl.params.iter().enumerate().skip(argc as usize) {
+            *self.reg(window + i) = d.as_ref().and_then(literal);
+        }
+        self.vm.depth += 1;
+        env::made(callee.fn_scope_len as usize + 1);
+        let calls_at = self.calls.len() as u32;
+        self.vm.frames.push(Activation { code: at.code, base: at.base, pc: at.pc as u32, calls_at, captured: at.captured, f, dst, site });
+        Some(Resume { code: callee, base: window, captured, pc: 0 })
     }
 
     /// An error at `site`: what this activation unwinds through, then each compiled call this
@@ -2750,10 +2858,15 @@ impl Interp {
     /// function scope (5.12): as machine code when it has some (5.13), else on the VM.
     #[inline]
     pub(super) fn run_code(&mut self, code: &Code, base: usize, captured: &Env) -> Exec<Value> {
-        if let Some(m) = code.machine.as_ref().filter(|m| m.entered()) {
-            return self.run_machine(m, code, base, captured);
-        }
-        self.vm_loop(code, base, captured, 0)
+        #[cfg(debug_assertions)]
+        let before = self.vm.pending();
+        let r = match code.machine.as_ref().filter(|m| m.entered()) {
+            Some(m) => self.run_machine(m, code, base, captured),
+            None => self.vm_loop(code, base, captured, 0),
+        };
+        #[cfg(debug_assertions)]
+        assert_eq!(self.vm.pending(), before, "a run ends what it began");
+        r
     }
 
     /// `Bin`, `BinI`, `JumpCmp`, `JumpCmpI` on two strings (a comparison) or on two numbers, one of
@@ -3113,9 +3226,22 @@ impl Interp {
         if matches!(v, Value::Handle(_) | Value::List(_)) && second.is_some() && super::pairs_call(e).is_some() {
             return Err(self.pairs_error(e, first, second));
         }
+        let mut items = Items::of(Vec::new(), false);
         let it = match &v {
-            Value::List(l) => Iter::List { items: l.borrow().clone().into_iter(), i: 0 },
-            Value::Dict(d) => Iter::Dict { entries: d.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>().into_iter() },
+            Value::List(l) => {
+                items = Items::of(l.borrow().clone(), false);
+                Iter::Items
+            }
+            Value::Dict(d) => {
+                let d = d.borrow();
+                let mut all = Vec::with_capacity(2 * d.len());
+                for (k, v) in d.iter() {
+                    all.push(Value::Str(k.clone().into()));
+                    all.push(v.clone());
+                }
+                items = Items::of(all, true);
+                Iter::Items
+            }
             Value::Str(_) => Iter::Str { at: 0, i: 0 },
             Value::Bytes(_) => Iter::Bytes { i: 0 },
             Value::Handle(h) => {
@@ -3124,10 +3250,10 @@ impl Interp {
             }
             other => return Err(self.cannot_iterate(other, e)),
         };
-        Ok(IterState { it, value: v })
+        Ok(IterState { items, it, value: v })
     }
 
-    /// `IterNext` over a range, a list or a text, each variable written straight into its register
+    /// `IterNext` over a range, a list, a dict or a text, each variable written straight into its register
     /// (built apart and copied, the copy waits for the parts to be written). `None`: another
     /// iterable, nothing done; `Some(false)`: the end.
     #[inline(always)]
@@ -3139,6 +3265,7 @@ impl Interp {
                 if *i >= *count {
                     return Some(false);
                 }
+                // The count is a u64, as the walker's: range(MIN, MAX) has 2^64 - 1 items (5.8).
                 let (n, v) = (*i as i64, *x as i64);
                 *i += 1;
                 *x += *step;
@@ -3147,10 +3274,10 @@ impl Interp {
                 }
                 self.put(item, Value::Int(v));
             }
-            Iter::List { items, i } => {
-                let Some(v) = items.next() else { return Some(false) };
-                let n = *i;
-                *i += 1;
+            Iter::Items if st.items.pairs == 0 => {
+                let Some(v) = st.items.next() else { return Some(false) };
+                let n = st.items.i;
+                st.items.i += 1;
                 if !matches!(v, Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) {
                     // The loop's own copy, let go of after the iteration's scope.
                     self.put(keep + usize::from(two), v.clone());
@@ -3171,10 +3298,10 @@ impl Interp {
                 }
                 self.put(item, Value::Str(crate::runtime::value::Str::char(ch)));
             }
-            Iter::Dict { entries } => {
-                let Some((k, v)) = entries.next() else { return Some(false) };
-                // As `iter_next`: the loop's own copies, and the value it holds besides its one variable.
-                let k = Value::Str(k.into());
+            Iter::Items => {
+                let Some(k) = st.items.next() else { return Some(false) };
+                let v = st.items.next().expect("a key's value");
+                // The loop's own copies, and the value it holds besides its one variable.
                 if two {
                     self.put(keep, k.clone());
                     self.put(keep + 1, v.clone());
@@ -3200,36 +3327,7 @@ impl Interp {
         loop {
             let st = self.vm.iters.last_mut().expect("a loop");
             let item = match &mut st.it {
-                Iter::Range { x, step, i, count } => {
-                    if *i >= *count {
-                        return Ok(None);
-                    }
-                    // The count is a u64, as the walker's: range(MIN, MAX) has 2^64 - 1 items (5.8).
-                    let (a, b) = pair(Value::Int(*i as i64), Value::Int(*x as i64));
-                    *i += 1;
-                    *x += *step;
-                    return Ok(Some((a, b, false, None)));
-                }
-                Iter::List { items, i } => {
-                    let Some(x) = items.next() else { return Ok(None) };
-                    let (a, b) = pair(Value::Int(*i), x);
-                    *i += 1;
-                    return Ok(Some((a, b, true, None)));
-                }
-                Iter::Dict { entries } => {
-                    let Some((k, v)) = entries.next() else { return Ok(None) };
-                    // With one variable, `for (k, v) in entries` still holds the value.
-                    let k = Value::Str(k.into());
-                    return Ok(Some(if two { (k, Some(v), true, None) } else { (k, None, true, Some(v)) }));
-                }
-                Iter::Str { at, i } => {
-                    let Value::Str(s) = &st.value else { unreachable!("a text's iteration") };
-                    let Some(ch) = s[*at..].chars().next() else { return Ok(None) };
-                    *at += ch.len_utf8();
-                    let (a, b) = pair(Value::Int(*i), Value::Str(crate::runtime::value::Str::char(ch)));
-                    *i += 1;
-                    return Ok(Some((a, b, false, None)));
-                }
+                Iter::Items | Iter::Range { .. } | Iter::Str { .. } => unreachable!("iter_next_fast's"),
                 Iter::Bytes { i } => {
                     let Value::Bytes(bytes) = &st.value else { unreachable!("bytes' iteration") };
                     let Some(&byte) = bytes.get(*i) else { return Ok(None) };

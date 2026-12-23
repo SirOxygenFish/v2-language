@@ -1,0 +1,97 @@
+// A `for` over a list or a dict walks a snapshot, one or two variables, whatever the items are
+// (5.8), and lets go of what a break, an error or a return leaves.
+func kinds(xs) {
+    let out = []
+    for x in xs { out.push(type(x)) }
+    for i, x in xs { out.push("${i}${x}") }
+    return out.join(" ")
+}
+print(kinds([1, 2.5, true, null, "text", "é", [1, 2], {a: 1}]))
+print(kinds([]))
+print(kinds([len("abc"), "a" + "b"]))
+
+func fields(d) {
+    let out = []
+    for k in d { out.push(k) }
+    for k, v in d { out.push("${k}=${v}") }
+    return out.join(" ")
+}
+print(fields({a: 1, b: "two", c: [3], d: null, ["é"]: 2.5}))
+print(fields({}))
+
+// The variable is the iteration's own: a new value, and the list changed or emptied.
+func change() {
+    let xs = ["a", "b", "c"]
+    let seen = []
+    for x in xs {
+        seen.push(x)
+        xs.push(x + "!")
+        x = "other"
+    }
+    for i, x in xs {
+        xs = null
+        i += 10
+        seen.push("${i}${x}")
+    }
+    let d = {a: ["x"], b: ["y"]}
+    for k, v in d {
+        d.remove(k)
+        v.push(k)
+        seen.push(v.join("+"))
+        v = 1
+        k = 2
+    }
+    for k in d { seen.push(k) }
+    return [seen, len(d)]
+}
+print(change())
+
+// Out of the middle: break, continue, return, an error; loops in loops.
+func middle(rows, stop) {
+    let n = 0
+    for i, row in rows {
+        for cell in row {
+            if cell == "skip" { continue }
+            if cell == "break" { break }
+            if cell == stop { return "stopped at ${i} after ${n}" }
+            if cell == "bad" { throw error("BadCell", "row ${i}") }
+            n += 1
+        }
+    }
+    return n
+}
+let rows = [["a", "skip", "b"], ["break", "c"], ["d", "end", "bad", "e"], ["f"]]
+print(middle(rows, "end"), middle(rows[0:2], "x"))
+try { middle(rows, "f") } catch e { print(e.message) }
+for n in 0..3 {
+    let left = []
+    try {
+        for k, v in {a: "x", b: ["y"], c: {z: 1}} {
+            left.push(k)
+            if n == 1 && k == "b" { throw "at b" }
+            if n == 2 { break }
+        }
+    } catch e { left.push(e.message) }
+    print(left)
+}
+
+// Functions made in a loop keep their own variables.
+func makers(xs, d) {
+    let fs = []
+    for i, x in xs { fs.push(() => "${i}${x}") }
+    for k, v in d { fs.push(() => k + str(v)) }
+    for k in d { fs.push(() => k) }
+    return fs.map(f => f())
+}
+print(makers(["a", [1], 2], {p: "q", r: 1}))
+
+// What the loop holds is let go of: the last one to hold a list may change it in place.
+func total(n) {
+    let t = 0
+    for i in 0..n {
+        for word in ["one", "two", "three"] { t += len(word) }
+        for k, v in {one: "x" * 3, two: [i]} { t += len(v) }
+    }
+    return t
+}
+print(total(3000))
