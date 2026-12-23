@@ -59,7 +59,14 @@ static V substr(const char *p, size_t n) { return v2_str(n == 1 ? v2_str_char(p,
 /* Where `what` (not empty) is in s from byte `from` on, or NULL. */
 static const char *next_hit(Str *s, size_t from, Str *what) {
     size_t left = s->len - from;
-    if (what->len == 1) return left ? memchr(s->p + from, what->p[0], left) : NULL;
+    if (what->len == 1) {
+        /* Near ones without a call: fields are short. */
+        const char *p = s->p + from;
+        size_t near = left < 12 ? left : 12;
+        for (size_t i = 0; i < near; i++)
+            if (p[i] == what->p[0]) return p + i;
+        return left > near ? memchr(p + near, what->p[0], left - near) : NULL;
+    }
     return left >= what->len ? memmem(s->p + from, left, what->p, what->len) : NULL;
 }
 
@@ -183,6 +190,23 @@ int v2m_str_replace(V *self, V *a, int site, V *out) {
     const char *hit;
     if (old->len == new->len) {
         Str *to = v2_str_new(s->p, s->len);
+        if (old->len == 1) {
+            const uint64_t ones = 0x0101010101010101, low = ones * 0x7f;
+            uint64_t from = ones * (unsigned char)old->p[0], turn = ones * (unsigned char)(old->p[0] ^ new->p[0]);
+            size_t i = 0;
+            for (; i + 8 <= to->len; i += 8) {
+                uint64_t x, d;
+                memcpy(&x, to->p + i, 8);
+                d = x ^ from;                             /* 0 in each byte that is the old one */
+                d = ~(((d & low) + low) | d | low) >> 7;  /* 1 there, 0 in the others */
+                x ^= (d << 8) - d & turn;                 /* 255 there */
+                memcpy(to->p + i, &x, 8);
+            }
+            for (; i < to->len; i++)
+                if (to->p[i] == old->p[0]) to->p[i] = new->p[0];
+            v2_put(out, v2_str(to));
+            return 0;
+        }
         for (; (hit = next_hit(s, start, old)); start = (size_t)(hit - s->p) + old->len) memcpy(to->p + (hit - s->p), new->p, new->len);
         v2_put(out, v2_str(to));
         return 0;

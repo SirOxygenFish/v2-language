@@ -412,7 +412,7 @@ static inline uint64_t half(const char *p) {
     return w;
 }
 
-static uint64_t hash(const char *p, size_t n) {
+static inline __attribute__((always_inline)) uint64_t hash(const char *p, size_t n) {
     uint64_t h = secret;
     if (n >= 8) {
         for (size_t at = 0; at < n - 8; at += 8) h = fold(h, word(p + at));
@@ -428,42 +428,58 @@ static uint64_t hash(const char *p, size_t n) {
 /* (Usually the very text: a key written in the program is one string wherever it is written.) */
 static inline int key_is(Str *k, const char *p, size_t n) { return k && k->len == n && (k->p == p || v2_same(k->p, p, n)); }
 
-static void index_rebuild(Dict *d) {
-    free(d->idx);
+static inline void index_put(DIdx *idx, size_t icap, DIdx x) {
+    size_t at = x.hash & (icap - 1);
+    while (idx[at].slot != 0) at = (at + 1) & (icap - 1);
+    idx[at] = x;
+}
+
+/* The index made again for the slots there are, without the deleted ones: from the old one when no
+ * slot has moved, else from the keys. */
+static void index_rebuild(Dict *d, int moved) {
+    DIdx *old = d->idx;
+    size_t old_cap = d->icap;
     d->idx = NULL;
     d->icap = 0;
     d->tomb = 0;
-    if (d->used <= 8) return;
-    size_t cap = 16;
-    while (cap < d->used * 2) cap *= 2;
-    d->icap = cap;
-    d->idx = v2_alloc(cap * sizeof(int32_t));
-    memset(d->idx, 0, cap * sizeof(int32_t));
-    for (size_t j = 0; j < d->used; j++) {
-        if (!d->e[j].k) continue;
-        size_t at = hash(d->e[j].k->p, d->e[j].k->len) & (cap - 1);
-        while (d->idx[at] != 0) at = (at + 1) & (cap - 1);
-        d->idx[at] = (int32_t)j + 1;
+    if (d->used > 8) {
+        size_t cap = 16;
+        while (cap < d->used * 3) cap *= 2; /* room for half as many again, deleted ones included */
+        d->icap = cap;
+        d->idx = v2_alloc(cap * sizeof(DIdx));
+        memset(d->idx, 0, cap * sizeof(DIdx));
+        if (old && !moved) {
+            for (size_t i = 0; i < old_cap; i++)
+                if (old[i].slot > 0) index_put(d->idx, cap, old[i]);
+        } else {
+            for (size_t j = 0; j < d->used; j++)
+                if (d->e[j].k) index_put(d->idx, cap, (DIdx){(int32_t)j + 1, (uint32_t)hash(d->e[j].k->p, d->e[j].k->len)});
+        }
     }
+    if (old) free(old);
 }
 
-/* The slot of key k, or -1; *pos is where the index holds it. */
-static long find(Dict *d, const char *k, size_t n, size_t *pos) {
+/* The slot of key k, or -1; *pos is where the index holds it. h: its hash, when d has an index. */
+static inline __attribute__((always_inline)) long find_hashed(Dict *d, const char *k, size_t n, uint32_t h, size_t *pos) {
     if (!d->idx) {
         for (size_t j = 0; j < d->used; j++)
             if (key_is(d->e[j].k, k, n)) return (long)j;
         return -1;
     }
-    size_t at = hash(k, n) & (d->icap - 1);
+    size_t at = h & (d->icap - 1);
     for (;;) {
-        int32_t x = d->idx[at];
-        if (x == 0) return -1;
-        if (x > 0 && key_is(d->e[x - 1].k, k, n)) {
+        DIdx x = d->idx[at];
+        if (x.slot == 0) return -1;
+        if (x.hash == h && x.slot > 0 && key_is(d->e[x.slot - 1].k, k, n)) {
             if (pos) *pos = at;
-            return x - 1;
+            return x.slot - 1;
         }
         at = (at + 1) & (d->icap - 1);
     }
+}
+
+static long find(Dict *d, const char *k, size_t n, size_t *pos) {
+    return find_hashed(d, k, n, d->idx ? (uint32_t)hash(k, n) : 0, pos);
 }
 
 /* The dict methods' names, a bit for each first byte and length: a key without its bit is none of them. */
@@ -502,20 +518,8 @@ void v2_dict_set(Dict *d, Str *k, V v) {
     v2_dict_put(d, k, v);
 }
 
-void v2_dict_put(Dict *d, Str *k, V v) {
-    long j = find(d, k->p, k->len, NULL);
-    if (j >= 0) {
-        V old = d->e[j].v;
-        v2_put(&d->e[j].v, v);
-        drop_v(old);
-        drop_o(&k->h);
-        return;
-    }
-    v2_dict_add(d, k, v);
-}
-
-/* A key that d doesn't have. */
-void v2_dict_add(Dict *d, Str *k, V v) {
+/* A key that d doesn't have, with its hash when d has an index. */
+static void add_hashed(Dict *d, Str *k, V v, uint32_t h) {
     if (d->used == d->cap) {
         size_t cap = d->cap ? d->cap * 2 : 4;
         d->e = arr_grow(d->e, d->cap * sizeof(DEnt), cap * sizeof(DEnt));
@@ -526,14 +530,28 @@ void v2_dict_add(Dict *d, Str *k, V v) {
     d->used++;
     d->n++;
     d->named |= method_names >> name_bit(k) & 1;
-    if (d->used > 8 && (!d->idx || (d->used + d->tomb) * 2 > d->icap)) {
-        index_rebuild(d);
-    } else if (d->idx) {
-        size_t at = hash(k->p, k->len) & (d->icap - 1);
-        while (d->idx[at] > 0) at = (at + 1) & (d->icap - 1);
-        if (d->idx[at] < 0) d->tomb--;
-        d->idx[at] = (int32_t)d->used;
+    if (d->used <= 8) return;
+    if (!d->idx) {
+        index_rebuild(d, 1);
+        return;
     }
+    if ((d->used + d->tomb) * 2 > d->icap) index_rebuild(d, 0);
+    index_put(d->idx, d->icap, (DIdx){(int32_t)d->used, h});
+}
+
+void v2_dict_add(Dict *d, Str *k, V v) { add_hashed(d, k, v, d->idx ? (uint32_t)hash(k->p, k->len) : 0); }
+
+void v2_dict_put(Dict *d, Str *k, V v) {
+    uint32_t h = d->idx ? (uint32_t)hash(k->p, k->len) : 0;
+    long j = find_hashed(d, k->p, k->len, h, NULL);
+    if (j < 0) {
+        add_hashed(d, k, v, h);
+        return;
+    }
+    V old = d->e[j].v;
+    v2_put(&d->e[j].v, v);
+    drop_v(old);
+    drop_o(&k->h);
 }
 
 int v2_dict_remove(Dict *d, const char *k, size_t n, V *out) {
@@ -545,7 +563,7 @@ int v2_dict_remove(Dict *d, const char *k, size_t n, V *out) {
     v2_put(out, d->e[j].v);
     d->n--;
     if (d->idx) {
-        d->idx[pos] = -1;
+        d->idx[pos].slot = -1;
         d->tomb++;
     }
     /* Holes at the end go at once; the rest once they outnumber the entries (5.1). */
@@ -555,9 +573,9 @@ int v2_dict_remove(Dict *d, const char *k, size_t n, V *out) {
         for (size_t r = 0; r < d->used; r++)
             if (d->e[r].k) d->e[w++] = d->e[r];
         d->used = w;
-        index_rebuild(d);
+        index_rebuild(d, 1);
     } else if (d->idx && (d->used <= 8 || (d->used + d->tomb) * 2 > d->icap)) {
-        index_rebuild(d);
+        index_rebuild(d, 0);
     }
     return 1;
 }
@@ -614,13 +632,17 @@ int v2_truthy(V v) {
 
 /* -- text buffers ------------------------------------------------------------------------------ */
 
+/* Room for n bytes more and a NUL. */
+void v2_buf_room(Buf *b, size_t n) {
+    if (b->len + n + 1 <= b->cap) return;
+    size_t cap = b->cap ? b->cap * 2 : 64;
+    while (cap < b->len + n + 1) cap *= 2;
+    b->p = v2_realloc(b->p, cap);
+    b->cap = cap;
+}
+
 void v2_buf_add(Buf *b, const char *p, size_t n) {
-    if (b->len + n + 1 > b->cap) {
-        size_t cap = b->cap ? b->cap * 2 : 64;
-        while (cap < b->len + n + 1) cap *= 2;
-        b->p = v2_realloc(b->p, cap);
-        b->cap = cap;
-    }
+    v2_buf_room(b, n);
     if (n) memcpy(b->p + b->len, p, n);
     b->len += n;
     b->p[b->len] = 0;

@@ -498,9 +498,12 @@ typedef struct JW {
     Buf b;
     size_t indent; /* SIZE_MAX: compact */
     int big;       /* a padding didn't fit: "result too large", unless another error comes */
-    Obj *open[MAX_JSON_DEPTH];
+    struct {
+        Obj *o;
+        Str *key; /* in a dict: the key at hand; in a list the item's index is */
+        size_t i;
+    } open[MAX_JSON_DEPTH];
     int depth;
-    Buf path; /* `[2]["name"]` to the value at hand */
 } JW;
 
 /* A newline and indent * level spaces, the size checked first (5.3). */
@@ -529,41 +532,51 @@ static void pad(JW *w, size_t level) {
     w->b.p[w->b.len] = 0;
 }
 
-static void add(JW *w, const char *s, size_t n) {
-    if (!w->big) v2_buf_add(&w->b, s, n);
+/* Where the text goes on, with room for n bytes and a NUL. */
+static inline char *room(JW *w, size_t n) {
+    if (w->b.len + n + 1 > w->b.cap) v2_buf_room(&w->b, n);
+    return w->b.p + w->b.len;
+}
+
+static inline void add(JW *w, const char *s, size_t n) {
+    if (w->big) return;
+    memcpy(room(w, n), s, n);
+    w->b.len += n;
+}
+
+/* How many bytes at s, up to n, stand in a JSON string as they are. */
+static size_t plain_bytes(const char *s, size_t n) {
+    const uint64_t ones = 0x0101010101010101, high = ones << 7;
+    size_t k = 0;
+    for (; k + 8 <= n; k += 8) {
+        uint64_t x;
+        memcpy(&x, s + k, 8);
+        uint64_t quote = x ^ ones * '"', slash = x ^ ones * '\\';
+        /* The lowest bit set is the first such byte's: a borrow only reaches the bytes after it. */
+        uint64_t found = (((x - ones * 0x20) & ~x) | ((quote - ones) & ~quote) | ((slash - ones) & ~slash)) & high;
+        if (found) return k + (size_t)__builtin_ctzll(found) / 8;
+    }
+    for (; k < n; k++)
+        if ((unsigned char)s[k] < 0x20 || s[k] == '"' || s[k] == '\\') break;
+    return k;
 }
 
 /* serde_json's string: `"` and `\` escaped, control characters as \b \f \n \r \t or \u00XX. */
 static void jstring(JW *w, const char *s, size_t n) {
-    if (w->big) return;
-    Buf *b = &w->b;
-    v2_buf_add(b, "\"", 1);
-    size_t start = 0;
-    for (size_t k = 0; k < n; k++) {
+    add(w, "\"", 1);
+    for (;;) {
+        size_t k = plain_bytes(s, n);
+        add(w, s, k);
+        if (k == n) break;
         unsigned char c = (unsigned char)s[k];
-        if (c >= 0x20 && c != '"' && c != '\\') continue;
-        v2_buf_add(b, s + start, k - start);
-        start = k + 1;
-        switch (c) {
-        case '"': v2_buf_add(b, "\\\"", 2); break;
-        case '\\': v2_buf_add(b, "\\\\", 2); break;
-        case '\b': v2_buf_add(b, "\\b", 2); break;
-        case '\f': v2_buf_add(b, "\\f", 2); break;
-        case '\n': v2_buf_add(b, "\\n", 2); break;
-        case '\r': v2_buf_add(b, "\\r", 2); break;
-        case '\t': v2_buf_add(b, "\\t", 2); break;
-        default: {
-            char u[7];
-            static const char hex[] = "0123456789abcdef";
-            memcpy(u, "\\u00", 4);
-            u[4] = hex[c >> 4];
-            u[5] = hex[c & 15];
-            v2_buf_add(b, u, 6);
-        }
-        }
+        static const char hex[] = "0123456789abcdef";
+        const char *at = strchr("\"\"\\\\\bb\ff\nn\rr\tt", c);
+        if (c && at) add(w, (char[]){'\\', at[1]}, 2);
+        else add(w, (char[]){'\\', 'u', '0', '0', hex[c >> 4], hex[c & 15]}, 6);
+        s += k + 1;
+        n -= k + 1;
     }
-    v2_buf_add(b, s + start, n - start);
-    v2_buf_add(b, "\"", 1);
+    add(w, "\"", 1);
 }
 
 /* A float as serde_json writes it: the shortest digits (a tie to even), plain from 1e-5 up to
@@ -616,12 +629,30 @@ static const char *const NOT_JSON_HINT[] = {
     [T_ERROR] = "an error isn't data: store its fields, as in {type: e.type, message: e.message}",
 };
 
+/* `[2]["name"]` to the value at hand. */
+static void path_to(JW *w, Buf *b) {
+    v2_buf_str(b, w->depth ? " at " : "");
+    for (int k = 0; k < w->depth; k++) {
+        if (!w->open[k].key) {
+            v2_buf_fmt(b, "[%zu]", w->open[k].i);
+            continue;
+        }
+        v2_buf_str(b, "[");
+        v2_quoted(b, w->open[k].key->p, w->open[k].key->len);
+        v2_buf_str(b, "]");
+    }
+}
+
 static int not_json(JW *w, V v) {
+    Buf path = {0};
+    path_to(w, &path);
     /* A handle: to_data first, or the block for a type that can't convert (11.5). */
     if (V2_HANDLE(v)) {
         Str *plain = ((Foreign *)v.o)->plain;
         const char *how = V2_NATIVE_PTR(v) ? V2_NATIVE_OPS "; a native pointer isn't data" : plain ? plain->p : "use to_data(h) first";
-        return v2_fail("TypeError", "cannot convert handle to JSON%s%s (%s)", w->path.len ? " at " : "", w->path.len ? w->path.p : "", how);
+        int r = v2_fail("TypeError", "cannot convert handle to JSON%s (%s)", path.p, how);
+        free(path.p);
+        return r;
     }
     Buf what = {0};
     if (v.t == T_FLOAT) {
@@ -629,28 +660,30 @@ static int not_json(JW *w, V v) {
         v2_float_text(&what, v.f);
     } else
         v2_buf_str(&what, v2_type_name(v));
-    int r = v2_fail_hint("TypeError", NOT_JSON_HINT[v.t == T_FOREIGN ? T_FUNC : v.t], "cannot convert %s to JSON%s%s", what.p, w->path.len ? " at " : "",
-                         w->path.len ? w->path.p : "");
+    int r = v2_fail_hint("TypeError", NOT_JSON_HINT[v.t == T_FOREIGN ? T_FUNC : v.t], "cannot convert %s to JSON%s", what.p, path.p);
     free(what.p);
+    free(path.p);
     return r;
 }
 
 /* A container about to be written: a cycle or nesting past 1,000 levels is a ValueError. */
 static int enter(JW *w, Obj *o, const char *kind) {
     for (int k = 0; k < w->depth; k++)
-        if (w->open[k] == o) return v2_fail("ValueError", "cannot convert a cyclic %s to JSON", kind);
+        if (w->open[k].o == o) return v2_fail("ValueError", "cannot convert a cyclic %s to JSON", kind);
     if (w->depth >= MAX_JSON_DEPTH)
         return v2_fail("ValueError", "cannot convert to JSON: nested deeper than %d levels", MAX_JSON_DEPTH);
-    w->open[w->depth++] = o;
+    w->open[w->depth].o = o;
+    w->open[w->depth++].key = NULL;
     return 0;
 }
 
 static int write_value(JW *w, V v, size_t level) {
-    char num[32];
     switch (v.t) {
     case T_NULL: add(w, "null", 4); return 0;
     case T_BOOL: v.i ? add(w, "true", 4) : add(w, "false", 5); return 0;
-    case T_INT: add(w, num, v2_int_text(num, v.i)); return 0;
+    case T_INT:
+        if (!w->big) w->b.len += v2_int_text(room(w, 24), v.i);
+        return 0;
     case T_FLOAT:
         if (!isfinite(v.f)) return not_json(w, v);
         jfloat(w, v.f);
@@ -663,16 +696,13 @@ static int write_value(JW *w, V v, size_t level) {
     case T_LIST: {
         List *l = (List *)v.o;
         if (enter(w, v.o, "list")) return 1;
-        int pretty = w->indent != SIZE_MAX;
+        int pretty = w->indent != SIZE_MAX, at = w->depth - 1;
         add(w, "[", 1);
-        size_t mark = w->path.len;
         for (size_t i = 0; i < l->len; i++) {
             if (i) add(w, ",", 1);
             if (pretty) pad(w, level + 1);
-            v2_buf_fmt(&w->path, "[%zu]", i);
+            w->open[at].i = i;
             if (write_value(w, l->items[i], level + 1)) return 1;
-            w->path.len = mark;
-            w->path.p[mark] = 0;
         }
         if (pretty && l->len) pad(w, level);
         add(w, "]", 1);
@@ -682,9 +712,9 @@ static int write_value(JW *w, V v, size_t level) {
     case T_DICT: {
         Dict *d = (Dict *)v.o;
         if (enter(w, v.o, "dict")) return 1;
-        int pretty = w->indent != SIZE_MAX;
+        int pretty = w->indent != SIZE_MAX, at = w->depth - 1;
         add(w, "{", 1);
-        size_t mark = w->path.len, k = 0;
+        size_t k = 0;
         for (size_t i = 0; i < d->used; i++) {
             Str *key = d->e[i].k;
             if (!key) continue;
@@ -692,12 +722,8 @@ static int write_value(JW *w, V v, size_t level) {
             if (pretty) pad(w, level + 1);
             jstring(w, key->p, key->len);
             add(w, pretty ? ": " : ":", pretty ? 2 : 1);
-            v2_buf_add(&w->path, "[", 1);
-            v2_quoted(&w->path, key->p, key->len);
-            v2_buf_add(&w->path, "]", 1);
+            w->open[at].key = key;
             if (write_value(w, d->e[i].v, level + 1)) return 1;
-            w->path.len = mark;
-            w->path.p[mark] = 0;
         }
         if (pretty && k) pad(w, level);
         add(w, "}", 1);
@@ -719,11 +745,10 @@ int v2b_to_json(V *a, int site, V *out) {
     } else if (a[1].t != T_NULL)
         return v2_fail("TypeError", "to_json() argument 'indent' must be an int or null, got %s", v2_type_name(a[1]));
     JW *w = v2_alloc(sizeof *w);
-    memset(w, 0, sizeof *w);
+    w->b = (Buf){0};
     w->indent = indent;
-    v2_buf_add(&w->path, "", 0);
+    w->big = w->depth = 0;
     int r = write_value(w, a[0], 0);
-    free(w->path.p);
     if (!r && w->big) r = v2_fail("ValueError", "to_json() result too large");
     if (r) {
         free(w->b.p);

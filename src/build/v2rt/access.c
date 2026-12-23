@@ -349,6 +349,12 @@ static int set_index(V o, V k, V *v) {
 }
 
 int v2_set_index_slow(V *o, V *k, V *v, int site) {
+    if (o->t == T_DICT && k->t == T_STR) {
+        v2_dict_set((Dict *)o->o, (Str *)k->o, *v);
+        v->t = k->t = T_NULL;
+        v2_rel(o);
+        return 0;
+    }
     int r = V2_HANDLE(*o) ? v2_foreign_set_index(*o, *k, *v, site) : set_index(*o, *k, v);
     v2_rel(v);
     v2_rel(k);
@@ -552,7 +558,7 @@ int v2_compound_index(V *o, V *k, int op, int site, int opsite, V *old, V *rhs) 
 /* -- iteration (5.8) ---------------------------------------------------------------------------- */
 
 enum { IT_LIST, IT_DICT, IT_STR, IT_BYTES, IT_RANGE, IT_FOREIGN };
-_Static_assert(IT_FOREIGN == V2_IT_FOREIGN, "v2rt.h's V2_IT_FOREIGN");
+_Static_assert(IT_FOREIGN == V2_IT_FOREIGN && IT_LIST == 0, "v2rt.h's V2_IT_FOREIGN and v2_iter_next");
 
 int v2_iter_init(V *x, Iter *it, int site, int hint, const char *pairs, const char *pairs_hint) {
     it->i = 0;
@@ -625,18 +631,9 @@ int v2_iter_init(V *x, Iter *it, int site, int hint, const char *pairs, const ch
     return v2_raise(site);
 }
 
-int v2_iter_next(V *x, Iter *it, int two, V *a, V *b) {
+int v2_iter_next_slow(V *x, Iter *it, int two, V *a, V *b) {
     if (V2_CARRY && it->kind == IT_FOREIGN) return v2_foreign_next(x, it, two, a, b);
     switch (it->kind) {
-    case IT_LIST: {
-        if (it->i >= it->n) return 0;
-        List *l = (List *)x->o;
-        v2_put(b, l->items[it->i]);
-        l->items[it->i] = V2_NULLV; /* the loop's own copy moves into the frame */
-        if (two) *a = v2_int((int64_t)it->i);
-        it->i++;
-        return 1;
-    }
     case IT_DICT: {
         if (it->i >= it->n) return 0;
         List *l = (List *)x->o;

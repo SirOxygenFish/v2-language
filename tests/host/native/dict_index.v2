@@ -1,0 +1,64 @@
+// A dict against lists that keep the same books: what it holds, its order, its length, over keys that
+// come, go and come back, from a few to thousands (the C runtime's index, INTERNALS 23.3).
+let seed = 1
+func random(n) {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return int(seed / 65536) % n
+}
+func check(keys, rounds, come) {
+    let d = {}
+    let value = [null] * keys
+    let since = [0] * keys
+    let count = 0
+    let wrong = 0
+    for i in 1..rounds {
+        let k = random(keys)
+        let key = "key ${k}"
+        if random(100) < come {
+            if value[k] == null {
+                count += 1
+                since[k] = i
+            }
+            value[k] = i
+            d[key] = i
+        } elif key in d {
+            if d.remove(key) != value[k] { wrong += 1 }
+            value[k] = null
+            count -= 1
+        } elif value[k] != null { wrong += 1 }
+        if len(d) != count || d.get("key ${(k * 7 + 1) % keys}") != value[(k * 7 + 1) % keys] { wrong += 1 }
+        if i % int(rounds / 9) == 0 {
+            let last = 0
+            let seen = 0
+            for name, v in d {
+                let at = int(name[4:])
+                if value[at] != v || since[at] <= last { wrong += 1 }
+                last = since[at]
+                seen += 1
+            }
+            if seen != count || d.copy() != d || len(d.keys()) != count { wrong += 1 }
+        }
+    }
+    return wrong
+}
+for keys in [3, 9, 17, 33, 100, 1000, 5000] {
+    for come in [35, 50, 80] { print(keys, come, check(keys, 9000, come)) }
+}
+// Keys of every length, empty ones too, and two that differ in one place only.
+let d = {}
+for n in 0..60 {
+    d["x" * n] = n
+    d["x" * n + "y"] = -n
+}
+let bad = 0
+for n in 0..60 { if d["x" * n] != n || d["x" * n + "y"] != -n || "x" * n + "z" in d { bad += 1 } }
+print(len(d), bad)
+// The last key goes and a new one comes, at a size that fills its index just so.
+let full = {}
+for i in 0..32768 { full["k${i}"] = i }
+let start = time()
+for i in 0..60000 {
+    full.remove("k${32767 + i}")
+    full["k${32768 + i}"] = i
+}
+print(len(full), full["k92767"], time() - start < 3 ? "quick" : "slow")

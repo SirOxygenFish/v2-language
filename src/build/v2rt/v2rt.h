@@ -95,13 +95,18 @@ typedef struct DEnt {
     V v;
 } DEnt;
 
+typedef struct DIdx {
+    int32_t slot;  /* its number + 1; 0 empty, -1 deleted */
+    uint32_t hash; /* of its key: looked at before the key, and all a bigger index needs */
+} DIdx;
+
 typedef struct Dict {
     Obj h;
     size_t n;    /* entries */
     size_t used; /* slots, holes included */
     size_t cap;
     DEnt *e;
-    int32_t *idx; /* past 8 slots: open addressing, slot + 1 (0 empty, -1 deleted) */
+    DIdx *idx; /* past 8 slots: open addressing */
     size_t icap;
     size_t tomb; /* -1 entries in idx: they count toward its load */
     int named;   /* a key of it may be, or have been, a dict method's name */
@@ -403,6 +408,7 @@ typedef struct Buf {
     char *p;
     size_t len, cap;
 } Buf;
+void v2_buf_room(Buf *b, size_t n);
 void v2_buf_add(Buf *b, const char *p, size_t n);
 void v2_buf_int(Buf *b, int64_t i);
 size_t v2_int_text(char *to, int64_t i); /* `to`: 24 bytes; the length, no NUL */
@@ -809,7 +815,18 @@ typedef struct Iter {
 } Iter;
 int v2_iter_init(V *x, Iter *it, int site, int hint, const char *pairs, const char *pairs_hint); /* x becomes the snapshot */
 /* 1 while there is one: with two variables *a is the index (a dict's key) and *b the item (its value); with one, *b alone */
-int v2_iter_next(V *x, Iter *it, int two, V *a, V *b);
+int v2_iter_next_slow(V *x, Iter *it, int two, V *a, V *b);
+static inline int v2_iter_next(V *x, Iter *it, int two, V *a, V *b) {
+    if (it->kind != 0) return v2_iter_next_slow(x, it, two, a, b);
+    if (it->i >= it->n) return 0;
+    V *at = &((List *)x->o)->items[it->i];
+    b->w = at->t;
+    b->i = at->i;
+    at->t = T_NULL; /* the loop's own copy moves into the frame */
+    if (two) V2_SET(*a, T_INT, i, (int64_t)it->i);
+    it->i++;
+    return 1;
+}
 int v2_range_bounds(V *args, int n, int site, int64_t *start, int64_t *step, uint64_t *count);
 int v2_range_iter(V *args, int n, Iter *it); /* for i in range(…): a counter, no list (5.8); consumes args */
 int v2_is_builtin(V f, const char *name);

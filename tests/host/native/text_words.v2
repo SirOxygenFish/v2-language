@@ -1,0 +1,53 @@
+// Work on text done eight bytes at a time in a built program (to_json, replace), and split: each byte that
+// matters at every place of texts of 0 to 25 letters, beside bytes that differ from it by one bit or one.
+let wrong = []
+let special = ["\"", "\\", "\n", "\t", "\r", "\u{8}", "\u{c}", "\u{0}", "\u{1}", "\u{1f}", "\u{7f}", "é", "€", "😀", " ", "!", "#", "[", "]", "/"]
+let written = {"\"": "\\\"", "\\": "\\\\", "\n": "\\n", "\t": "\\t", "\r": "\\r", "\u{8}": "\\b", "\u{c}": "\\f", "\u{0}": "\\u0000", "\u{1}": "\\u0001", "\u{1f}": "\\u001f"}
+for n in 0..26 {
+    for at in 0..(n + 1) {
+        for c in special {
+            let before = "a" * at
+            let after = "b" * (n - at)
+            let text = before + c + after
+            let json = to_json(text)
+            if json != "\"" + before + written.get(c, c) + after + "\"" || from_json(json) != text { wrong.push(["json", n, at, c]) }
+            if to_json({[text]: [text]}) != "{${json}:[${json}]}" { wrong.push(["key", n, at, c]) }
+        }
+    }
+}
+print(wrong)
+// One byte for another, in texts where its neighbours by value stand beside it.
+for pair in [["b", "x"], ["a", "\u{7f}"], ["\u{0}", "\u{1}"], ["\u{1}", "\u{0}"], ["\u{7f}", "~"], [",", ";"], ["b", "b"], ["!", "?"]] {
+    let old = pair[0]
+    let new = pair[1]
+    for n in 0..26 {
+        for step in 1..5 {
+            let parts = []
+            let want = []
+            for i in 0..n {
+                let c = i % step == 0 ? old : ["a", "b", "c", "\u{0}", "\u{1}", "\u{2}", "\u{7f}", "~", "é", ",", "-", "+", "á", "\u{1042}"][(i * 5 + n) % 14]
+                parts.push(c)
+                want.push(c == old ? new : c)
+            }
+            let text = parts.join("")
+            if text.replace(old, new) != want.join("") { wrong.push([pair, n, step]) }
+            if parts.join(";").split(";") != (n == 0 ? [""] : parts) { wrong.push(["split", n, step]) }
+        }
+    }
+}
+print(wrong, "xaxa".replace("a", "b"), "a".replace("a", "b"), "".replace("a", "b"))
+for n in 0..40 {
+    let fields = ["f" * n, "", "g" * (39 - n), "h" * (n % 3)]
+    if fields.join(",").split(",") != fields { wrong.push(n) }
+}
+print(wrong)
+// Where in a value the thing that isn't JSON is.
+func why(v) { try { return to_json(v) } catch e { return e.message } }
+print(why([1, [2, {name: [0, print]}]]))
+print(why({"a b": {"c\"d": [x => x]}, e: 1}))
+print(why([[], {}, [[0.0 / 1, -0.0, 1e300 * 1e10]]]))
+print(why(print))
+let ring = {a: [1]}
+ring.a.push({b: ring})
+print(why(ring))
+print(to_json([[], {}, [[]], {a: {}, b: [1, {c: null}]}, true, false, null, -5, 1.5]), to_json({a: [1, {b: []}], "c": "é\n"}, 2))

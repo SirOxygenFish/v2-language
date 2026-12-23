@@ -1,0 +1,17 @@
+[]
+[] xbxb b 
+[]
+cannot convert func to JSON at [1][1]["name"][1]
+cannot convert func to JSON at ["a b"]["c\"d"][0]
+cannot convert the float inf to JSON at [2][0][2]
+cannot convert func to JSON
+cannot convert a cyclic dict to JSON
+[[],{},[[]],{"a":{},"b":[1,{"c":null}]},true,false,null,-5,1.5] {
+  "a": [
+    1,
+    {
+      "b": []
+    }
+  ],
+  "c": "é\n"
+}
