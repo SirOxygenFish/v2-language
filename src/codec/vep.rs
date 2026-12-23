@@ -12,6 +12,7 @@ use crate::engines::handles::{CallableTable, HandleRef, ReleaseQueue};
 use crate::engines::imports::Route;
 use crate::codec::json::{plain_text, Key, Keys, Make};
 use crate::engines::vep::{Caps, Part, Target};
+use crate::runtime::env::made_whole;
 use crate::runtime::error::{fail, ErrorValue, Exec};
 use crate::runtime::value::{Callable, DictMap, Value};
 use crate::syntax::span::SourceMap;
@@ -85,7 +86,7 @@ impl Encoder<'_, '_> {
         }
     }
 
-    /// Another session's handle, which can't be sent (11.5). Part of line: `value` recurses once
+    /// Another session's handle, which can't be sent (11.5). Out of line: `value` recurses once
     /// per nesting level, so its own frame stays small.
     #[cold]
     #[inline(never)]
@@ -450,9 +451,11 @@ pub fn plain_frame(line: &[u8]) -> Option<PlainFrame> {
     let mut de = serde_json::Deserializer::from_slice(line);
     // `Make` counts the levels, and no other member that is read here has any.
     de.disable_recursion_limit();
-    let frame = de.deserialize_map(ReadFrame(&Keys::default())).ok()?;
-    de.end().ok()?;
-    Some(frame)
+    made_whole(|| {
+        let frame = de.deserialize_map(ReadFrame(&Keys::default())).ok()?;
+        de.end().ok()?;
+        Some(frame)
+    })
 }
 
 struct ReadFrame<'k>(&'k Keys);

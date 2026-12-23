@@ -748,7 +748,7 @@ PN int64_t op_push(Reg *r, St *st) {
 
 // `CallMethod`, `d.get(k)` and `d.get(k, x)` (`_JIT_N` arguments; `_JIT_IMM` as for `op_push`) after such a
 // `PrepMethod`: the value or the other one over the dict, the arguments let go of (held elsewhere too, by
-// two others when both are one string).
+// two others when both are one string; a function not needed is let go of in Rust, as `COUNTS` has it).
 PN int64_t op_dict_get(Reg *r, St *st) {
     Reg *d = REG(_JIT_D), *k = d + 1, *x = d + 2;
     int two = U(_JIT_N) == 2;
@@ -757,9 +757,9 @@ PN int64_t op_dict_get(Reg *r, St *st) {
     uint64_t holder = d->w[1];
     if (e) {
         if (!rc_kind(e) && !PLAIN(e)) SLOW;
-        if (two && !PLAIN(x) && (!rc_kind(x) || !x->w[1] || *(int64_t *)x->w[1] < 2 + (x->w[1] == k->w[1]))) SLOW;
+        if (two && !PLAIN(x) && (!COUNTS(x) || *count(x) < 2 + (x->w[1] == k->w[1]))) SLOW;
         COPY(d, e);
-        if (two && !PLAIN(x)) *(int64_t *)x->w[1] -= 1;
+        if (two && !PLAIN(x)) *count(x) -= 1;
     } else if (two) {
         uint64_t w0 = x->w[0], w1 = x->w[1], w2 = x->w[2];
         d->w[0] = w0;

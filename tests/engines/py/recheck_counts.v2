@@ -1,0 +1,57 @@
+// requires: py
+// built: collects cycles at other times (DOCS 15.1)
+// INTERNALS 5.1: what sets a collection off counts the same whichever way the code runs, and once.
+@py {
+    freed = []
+    class Watch:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            freed.append(self.name)
+    class Thing:
+        pass
+    def say(*what):
+        print(*what, "freed:", sorted(freed))
+        freed.clear()
+    def rows(n):
+        return [[i] for i in range(n)] + [Thing()]
+    @export { Watch, say, rows }
+}
+import { Watch, say, rows } from @py
+func knot(name) {
+    let w = Watch(name)
+    let o = {m: null, big: range(20).map(i => [i])}
+    o.m = () => o
+    return () => [w, o]
+}
+func one(i) {
+    let x = i
+    return x
+}
+// `get` lets go of the function it doesn't need, so its frame is checked at the end of the call after it. The next check comes
+// when the scopes left since then pay for it: with none it doesn't, with 400 it does.
+func unused(d, calls) {
+    let g = knot("get ${calls}")
+    for j in 0..2 {
+        for i in 0..400 { one(i) }
+        one(d.get("a", g))
+    }
+    for i in 0..calls { one(i) }
+    g = null
+    one(0)
+    say("get", calls)
+}
+unused({a: 5}, 0)
+unused({a: 5}, 400)
+// A worker's answer with an object at its end is read twice. Each row in it is 3 values made, and the first full collection
+// comes after 100,000: 25,000 rows are too few, 35,000 are enough.
+func answer(n) {
+    let g = knot("rows ${n}")
+    g = null
+    one(0)
+    let r = rows(n)
+    one(0)
+    say("rows", n, len(r))
+}
+answer(25000)
+answer(35000)

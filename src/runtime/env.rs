@@ -99,6 +99,16 @@ pub fn made(n: usize) {
     let _ = COUNTS.try_with(|c| c.made.set(c.made.get().wrapping_add(n)));
 }
 
+/// What `f` makes, or None: what it made by then is thrown away, and isn't counted.
+pub fn made_whole<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
+    let before = COUNTS.with(|c| c.made.get());
+    let out = f();
+    if out.is_none() {
+        COUNTS.with(|c| c.made.set(before));
+    }
+    out
+}
+
 pub fn new_frame(layout: &Layout, parent: Option<&Env>) -> Env {
     made(layout.len() + 1);
     if let Some(mut env) = POOL.with(|p| p.borrow_mut().pop()) {
