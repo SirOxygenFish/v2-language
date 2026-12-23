@@ -1,8 +1,8 @@
 //! Frames and environments (INTERNALS 5.6).
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, UnsafeCell};
 use std::collections::{HashMap, HashSet};
-use std::mem::ManuallyDrop;
+use std::mem::{ManuallyDrop, MaybeUninit};
 use std::rc::{Rc, Weak};
 
 use super::error::ErrorValue;
@@ -35,6 +35,8 @@ pub struct Frame {
     /// While framed code runs in it (5.12): one more than the register of its first slot. A walk
     /// finds the values its slots lack there (`WINDOWS`).
     window: Cell<u32>,
+    /// Its own handle while a compiled call runs in it (`lend`).
+    me: UnsafeCell<MaybeUninit<Env>>,
 }
 
 pub struct Slot {
@@ -113,6 +115,7 @@ pub fn new_frame(layout: &Layout, parent: Option<&Env>) -> Env {
         checked: Cell::new(0),
         born: Cell::new(TICKS.with(Cell::get)),
         window: Cell::new(0),
+        me: UnsafeCell::new(MaybeUninit::uninit()),
     })
 }
 
@@ -682,8 +685,7 @@ thread_local! {
 /// `take_values_for_registers` for framed code (5.12), into the registers from `base` on: the values
 /// of the slots `in_frame` doesn't mark. Until `put_values_not_in`, a walk finds them there.
 pub fn take_values_not_in(env: &Env, all: &mut Vec<Option<Value>>, base: usize, in_frame: &[bool]) {
-    WINDOWS.with(|w| w.set(all));
-    env.window.set(u32::try_from(base + 1).expect("a register"));
+    window_at(env, all, base);
     let regs = &mut all[base..base + in_frame.len()];
     let mut slots = env.slots.borrow_mut();
     for ((r, slot), &stays) in regs.iter_mut().zip(slots.iter_mut()).zip(in_frame) {
@@ -691,6 +693,21 @@ pub fn take_values_not_in(env: &Env, all: &mut Vec<Option<Value>>, base: usize, 
             *r = slot.take().map(|s| s.value);
         }
     }
+}
+
+/// `env`'s values that its slots lack are in the registers from `base` on.
+pub fn window_at(env: &Env, all: &Vec<Option<Value>>, base: usize) {
+    WINDOWS.with(|w| w.set(all));
+    env.window.set(u32::try_from(base + 1).expect("a register"));
+}
+
+/// The frame a compiled call runs in, made for it, given to the call: a place for its handle
+/// that stays while the call runs, which reads it out at its end and leaves the frame.
+pub fn lend(env: Env) -> *const Env {
+    let at = env.me.get();
+    // SAFETY: the frame holds the place, and the handle in it holds the frame. No one else writes
+    // there: a frame has one call.
+    unsafe { (*at).write(env) }
 }
 
 pub fn put_values_not_in(env: &Env, all: &mut [Option<Value>], base: usize, consts: &[bool], in_frame: &[bool]) {
@@ -718,6 +735,7 @@ pub fn borrowed(layout: &Layout, slots: Vec<Option<Slot>>, parent: &Env) -> Env 
         checked: Cell::new(0),
         born: Cell::new(TICKS.with(Cell::get)),
         window: Cell::new(0),
+        me: UnsafeCell::new(MaybeUninit::uninit()),
     })
 }
 

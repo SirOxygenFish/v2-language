@@ -31,7 +31,8 @@ pub enum Value {
     Error(Rc<ErrorValue>),
 }
 
-/// Something callable (5.1).
+/// Something callable (5.1). `repr(u64)`: machine code reads a closure's fields (stencils.c `FN_DECL`).
+#[repr(u64)]
 pub enum Callable {
     /// A `func` (named or anonymous) with the frame it closes over. `name` is the function's
     /// name, or `func@main.v2:12` (5.7).
@@ -736,8 +737,6 @@ impl Drop for Func {
 #[cold]
 #[inline(never)]
 fn closure_freed(env: &super::env::Env) {
-    // Its address is free for another: call sites' caches that saw it go stale (5.13).
-    crate::runtime::jit::forget_callees();
     // A frame nothing else holds: its values freed here, not through the frame's own drop.
     if Rc::strong_count(env) == 1 {
         release(super::env::take_values(env));

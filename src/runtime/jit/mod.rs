@@ -353,17 +353,16 @@ pub struct Vals {
     pub op: i64,
 }
 
-/// A call site's cache (stencils.c `Cache`): the compiled closure the site last saw, by its `Rc`'s
-/// pointer, while `epoch` is current; what `Prep` counts for it (`made`), and what `Call` needs.
+/// A call site's cache (stencils.c `Cache`): the compiled function the site last saw, by its declaration's
+/// `Rc`'s pointer, while `epoch` is current; what `Prep` counts for it (`made`), and what `Call` needs.
 /// Machine code only reads it; the helpers fill it.
 #[repr(C)]
 pub struct Cache {
-    pub rc: u64,
+    pub decl: u64,
     pub epoch: u64,
     pub made: u64,
     pub entry: *const u8,
     pub code: *const u8,
-    pub captured: *const u8,
     pub nregs: u64,
     pub runs: *const Cell<u64>,
 }
@@ -371,18 +370,18 @@ pub struct Cache {
 // stencils.c checks the same offsets of its `Cache`.
 const _: () = {
     use std::mem::{offset_of, size_of};
-    assert!(offset_of!(Cache, made) == 16 && offset_of!(Cache, entry) == 24 && offset_of!(Cache, nregs) == 48 && size_of::<Cache>() == 64);
+    assert!(offset_of!(Cache, made) == 16 && offset_of!(Cache, entry) == 24 && offset_of!(Cache, nregs) == 40 && size_of::<Cache>() == 56);
 };
 
 impl Default for Cache {
     fn default() -> Cache {
-        Cache { rc: 0, epoch: 0, made: 0, entry: std::ptr::null(), code: std::ptr::null(), captured: std::ptr::null(), nregs: 0, runs: std::ptr::null() }
+        Cache { decl: 0, epoch: 0, made: 0, entry: std::ptr::null(), code: std::ptr::null(), nregs: 0, runs: std::ptr::null() }
     }
 }
 
 thread_local! {
-    /// Moves whenever a cache may have gone stale: a closure freed (another may be made at its
-    /// address) or machine code given up.
+    /// Moves whenever a cache may have gone stale: compiled code freed (another function may be
+    /// declared at its declaration's address) or machine code given up.
     static EPOCH: Cell<u64> = const { Cell::new(1) };
     /// Where each activation that machine code pushed goes on in its caller, by the activation's
     /// index (fewer than 5.9's 10,000 calls are ever in progress).

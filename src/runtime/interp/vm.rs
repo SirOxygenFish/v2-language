@@ -12,7 +12,7 @@ use crate::runtime::error::{Exec, Flow};
 use crate::runtime::methods::{self, DICT_METHODS, LIST_METHODS, STR_METHODS};
 use crate::runtime::ops;
 use crate::runtime::value::{Callable, Value};
-use crate::syntax::ast::{Arg, BinOp, Expr, ExprKind, ForIter, FuncDecl, Layout, Name, Stmt, StmtKind};
+use crate::syntax::ast::{Arg, BinOp, Expr, ExprKind, ForIter, FuncBody, FuncDecl, Layout, Name, Stmt, StmtKind};
 use crate::syntax::span::Span;
 
 /// A function body's register code. Its `FuncDecl` owns it and the AST its sites point into.
@@ -46,6 +46,13 @@ pub struct Code {
     pub(super) in_frame: Box<[bool]>,
     /// Its machine code (5.13), made once it is compiled.
     pub(super) machine: Option<crate::runtime::jit::Machine>,
+}
+
+impl Drop for Code {
+    fn drop(&mut self) {
+        // Its function's address is free for another's: call sites' caches go stale (5.13).
+        crate::runtime::jit::forget_callees();
+    }
 }
 
 impl std::fmt::Debug for Code {
@@ -295,6 +302,8 @@ pub(super) enum Op {
     Call { dst: u16, f: u16, argc: u16, site: u32 },
     Ret { src: u16 },
     RetNull,
+    /// Framed code's `Ret`, or `RetNull` (`src` is `NONE`).
+    RetFramed { src: u16 },
     /// A loop region's `return` (`src`'s value, or null for `NONE`), as `Flow::Return`.
     ReturnOut { src: u16 },
     Throw { src: u16, site: u32 },
@@ -2441,11 +2450,15 @@ impl Interp {
         true
     }
 
-    /// The `Rc` pointer of the function in register `i` (what a call site's cache keys on), or 0.
-    pub(super) fn func_word(&self, i: usize) -> u64 {
+    /// The `Rc` pointer of the declaration of the function in register `i` (what a call site's cache
+    /// keys on), or 0.
+    pub(super) fn decl_word(&self, i: usize) -> u64 {
         match self.reg_ref(i) {
-            // SAFETY: a function's payload is its `Rc`'s pointer, 8 bytes in (`jit::layout`).
-            Some(Value::Func(_)) => unsafe { *(self.reg_ref(i) as *const Option<Value> as *const u64).add(1) },
+            Some(Value::Func(f)) => match &**f {
+                // SAFETY: an `Rc` is its allocation's address.
+                Callable::Closure { decl, .. } => unsafe { std::mem::transmute_copy(decl) },
+                _ => 0,
+            },
             _ => 0,
         }
     }
@@ -2507,7 +2520,8 @@ impl Interp {
 
     /// `Ret`'s (`RetNull`'s: `src` is `NONE`) case above the run's floor: the result made and
     /// the activation ended as `vm_loop`'s `Ret` does them. Where the caller goes on.
-    pub(super) fn machine_return(&mut self, code: &Code, base: usize, src: u16) -> Resume {
+    #[inline(always)]
+    pub(super) fn machine_return(&mut self, code: &Code, base: usize, src: u16, captured: *const Env) -> Resume {
         let v = if src == NONE {
             Value::Null
         } else if let Some(n) = self.peek_reg_int(base, src) {
@@ -2518,9 +2532,15 @@ impl Interp {
         } else {
             self.get(code, base, src)
         };
-        let a = self.end_activation(code, base);
+        let a = self.end_call_of(code, base, captured);
         self.give_result(&a, v);
         Resume { code: a.code, base: a.base, captured: a.captured, pc: a.pc as usize }
+    }
+
+    /// `machine_return` for the VM's loop (`RetFramed`), which it must stay out of.
+    #[inline(never)]
+    fn return_framed(&mut self, code: &Code, base: usize, src: u16, captured: *const Env) -> Resume {
+        self.machine_return(code, base, src, captured)
     }
 
     /// A call's result into its caller's register, the callee let go of as `Ret` lets go of it.
@@ -2544,7 +2564,7 @@ impl Interp {
         // SAFETY: the code and frame chain are held by the call's callee value (5.12).
         let (code, captured) = unsafe { (&*at.code, &*at.captured) };
         let r = self.vm_loop(code, at.base, captured, at.pc);
-        let a = self.end_activation(code, at.base);
+        let a = self.end_call_of(code, at.base, at.captured);
         match r {
             Ok(v) => {
                 self.give_result(&a, v);
@@ -2601,6 +2621,62 @@ impl Interp {
         a
     }
 
+    /// `end_activation` of framed code's call too, which ran in the frame whose handle is `captured`
+    /// (`enter_framed`): the frame left as the walker leaves it.
+    #[inline(always)]
+    fn end_call_of(&mut self, code: &Code, base: usize, captured: *const Env) -> Activation {
+        if code.framed { self.end_framed(code, base, captured) } else { self.end_activation(code, base) }
+    }
+
+    #[inline(never)]
+    fn end_framed(&mut self, code: &Code, base: usize, captured: *const Env) -> Activation {
+        let a = self.vm.frames.pop().expect("an activation");
+        self.vm.depth -= 1;
+        // SAFETY: `lend` put the handle there for this call, which ends here.
+        let frame = unsafe { std::ptr::read(captured) };
+        env::put_values_not_in(&frame, &mut self.vm.regs, base, &code.scopes[0].consts, &code.in_frame);
+        self.vm.top = base;
+        env::leave(frame);
+        a
+    }
+
+    /// `Call` of framed code that `Prep` made the frame for: its arguments in the frame, or in a window
+    /// above the caller's, its activation pushed. Where it goes on; `None`, nothing changed, for
+    /// any other call, and one too deep, which `call_prepared` refuses.
+    #[inline(never)]
+    pub(super) fn enter_framed(&mut self, at: Resume, f: u16, dst: u16, argc: u16, site: u32, stack_used: usize) -> Option<Resume> {
+        if !matches!(self.vm.preps.last(), Some(Prep { kind: PrepKind::Frame(_), target: None })) {
+            return None;
+        }
+        // SAFETY: the callee stays in `f` until the call ends, and holds its declaration.
+        let decl: &FuncDecl = unsafe { &*Rc::as_ptr(closure(self.reg_ref(at.base + f as usize).as_ref().expect("a callee")).0) };
+        let callee = code(decl).filter(|c| c.framed)?;
+        if self.active_calls() >= super::MAX_CALLS || stack_used + (self.vm.depth + 1) * VM_FRAME > self.stack_limit {
+            return None;
+        }
+        let Some(Prep { kind: PrepKind::Frame(frame), .. }) = self.vm.preps.pop() else { unreachable!("looked at above") };
+        let base = self.window(callee.nregs);
+        match &decl.body {
+            FuncBody::Block(b) if !b.funcs.is_empty() => {
+                self.hoist(b.funcs.iter().map(|&i| &b.stmts[i]), &frame);
+                env::take_values_not_in(&frame, &mut self.vm.regs, base, &callee.in_frame);
+            }
+            _ => env::window_at(&frame, &self.vm.regs, base),
+        }
+        for i in 0..argc as usize {
+            let v = self.take_reg(at.base + f as usize + 1 + i);
+            if callee.in_frame[i] {
+                declare_at(&frame, i as u32, v.expect("an argument"), false);
+            } else {
+                *self.reg(base + i) = v;
+            }
+        }
+        self.vm.depth += 1;
+        let calls_at = self.calls.len() as u32;
+        self.vm.frames.push(Activation { code: at.code, base: at.base, pc: at.pc as u32, calls_at, captured: at.captured, f, dst, site });
+        Some(Resume { code: callee, base, captured: env::lend(frame), pc: 0 })
+    }
+
     /// An error at `site`: what this activation unwinds through, then each compiled call this
     /// loop made ends and its caller unwinds from its call's site, down to the loop's entry.
     #[cold]
@@ -2611,13 +2687,14 @@ impl Interp {
             Unwound::Caught(pc) => return Thrown::Caught { code, base, pc: pc as usize, captured },
             Unwound::Out(flow) => flow,
         };
-        let (mut code, mut base) = (code, base);
+        let (mut code, mut base, mut captured) = (code, base, captured);
         while self.vm.frames.len() > floor {
             // SAFETY: as in `run_code`; the callee's code is not used after its value goes.
-            let a = self.end_activation(unsafe { &*code }, base);
+            let a = self.end_call_of(unsafe { &*code }, base, captured);
             drop(self.reg(a.base + a.f as usize).take());
             code = a.code;
             base = a.base;
+            captured = a.captured;
             flow = match self.unwind(unsafe { &*code }, base, a.site, flow) {
                 Unwound::Caught(pc) => return Thrown::Caught { code, base, pc: pc as usize, captured: a.captured },
                 Unwound::Out(flow) => flow,
@@ -2796,7 +2873,7 @@ impl Interp {
             }};
         }
         op_arms!(self, op, code, base, captured, {
-            Op::Jump { .. } | Op::Call { .. } | Op::Ret { .. } | Op::RetNull => unreachable!("the loop's own op"),
+            Op::Jump { .. } | Op::Call { .. } | Op::Ret { .. } | Op::RetNull | Op::RetFramed { .. } => unreachable!("the loop's own op"),
         });
         OpEnd::Next
     }
@@ -2896,6 +2973,14 @@ impl Interp {
                         pc = 0;
                         continue;
                     }
+                    let here = Resume { code: code_at, base, captured: captured_at, pc };
+                    if let Some(next) = self.enter_framed(here, f, dst, argc, site, stack_used) {
+                        code_at = next.code;
+                        captured_at = next.captured;
+                        base = next.base;
+                        pc = 0;
+                        continue;
+                    }
                     let prep = self.vm.preps.pop().expect("a prepared call");
                     let v = check!(site, self.call_prepared(code, base, f, argc, site, prep));
                     self.put(base + dst as usize, v);
@@ -2946,6 +3031,16 @@ impl Interp {
                         self.put(base + a.dst as usize, v);
                         drop(callee);
                     }
+                }
+                Op::RetFramed { src } => {
+                    if self.vm.frames.len() == floor {
+                        return Ok(if src == NONE { Value::Null } else { self.get(code, base, src) });
+                    }
+                    let next = self.return_framed(code, base, src, captured_at);
+                    code_at = next.code;
+                    captured_at = next.captured;
+                    base = next.base;
+                    pc = next.pc;
                 }
                 Op::RetNull => {
                     if self.vm.frames.len() == floor {

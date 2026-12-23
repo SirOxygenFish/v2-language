@@ -456,6 +456,10 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.n = i64::from(code.fn_scope_len);
             loop_slow(&OP_RET, v)
         }
+        Op::RetFramed { src } => {
+            v.a = i64::from(src);
+            loop_slow(&OP_RET_FRAMED, v)
+        }
         Op::RetNull => {
             v.a = i64::from(NONE);
             v.n = i64::from(code.fn_scope_len);
@@ -737,7 +741,7 @@ helpers! {
     do_compound_env_r CompoundEnvR, do_compound_env_n CompoundEnvN, do_compound_old CompoundOld,
     do_compound_store CompoundStore, do_walker_stmt WalkerStmt, do_clear Clear, do_declare Declare, do_set Set,
     do_env_set EnvSet, do_name_set NameSet, do_compound Compound, do_compound_i CompoundI, do_enter Enter,
-    do_leave Leave, do_prep Prep, do_prep_env PrepEnv, do_call Call, do_ret Ret, do_ret_null RetNull,
+    do_leave Leave, do_prep Prep, do_prep_env PrepEnv, do_call Call, do_ret Ret, do_ret_null RetNull, do_ret_framed RetFramed,
     do_return_out ReturnOut, do_throw Throw, do_range_check RangeCheck, do_loop_lt LoopLt, do_declare_int DeclareInt,
     do_inc Inc, do_frame Frame,
 }
@@ -787,7 +791,7 @@ fn ret_here(st: &mut St, src: u64) -> *const u8 {
     // SAFETY: as in `step`.
     let (interp, code) = unsafe { (&mut *st.interp, &*st.code) };
     if interp.activations_len() != st.floor {
-        let next = interp.machine_return(code, st.base, src as u16);
+        let next = interp.machine_return(code, st.base, src as u16, st.captured);
         // SAFETY: as in `step`.
         return match unsafe { &*next.code }.machine.as_ref() {
             Some(m) => {
@@ -830,7 +834,7 @@ extern "C" fn prep(st: &mut St, f: u64, argc: u64, cache: *mut Cache) -> u64 {
         } else {
             interp.machine_prep(st.base, f as u16, argc as u16)
         };
-        seen_prep(cache, interp.func_word(st.base + f as usize), made)
+        seen_prep(cache, interp.decl_word(st.base + f as usize), made)
     })
 }
 
@@ -840,18 +844,18 @@ extern "C" fn prep_env(st: &mut St, f: u64, hops: u64, index: u64, argc: u64, ca
         // SAFETY: as in `env_get`.
         let (interp, captured) = unsafe { (&mut *st.interp, &*st.captured) };
         let made = interp.machine_prep_env(captured, st.base, f as u16, hops as u16, index as u16, argc as u16);
-        seen_prep(cache, interp.func_word(st.base + f as usize), made)
+        seen_prep(cache, interp.decl_word(st.base + f as usize), made)
     })
 }
 
-/// A `Prep` done (`Some`): a window's count (non-zero) is the cache's for the callee `rc`.
-fn seen_prep(cache: *mut Cache, rc: u64, made: Option<u64>) -> u64 {
+/// A `Prep` done (`Some`): a window's count (non-zero) is the cache's for the callee's `decl`.
+fn seen_prep(cache: *mut Cache, decl: u64, made: Option<u64>) -> u64 {
     match made {
         Some(n) => {
-            if n > 0 && rc != 0 {
+            if n > 0 && decl != 0 {
                 // SAFETY: the op's own cache (`jit::assemble`), which machine code only reads.
                 let c = unsafe { &mut *cache };
-                (c.rc, c.epoch, c.made) = (rc, current_epoch(), n);
+                (c.decl, c.epoch, c.made) = (decl, current_epoch(), n);
             }
             1
         }
@@ -887,13 +891,21 @@ extern "C" fn call(st: &mut St, ops: u64, site_pc: u64, cache: *mut Cache, cont:
                 return std::ptr::null();
             }
         }
-        let rc = interp.func_word(st.base + f as usize);
+        let decl = interp.decl_word(st.base + f as usize);
         let at = Resume { code: st.code, base: st.base, captured: st.captured, pc: pc + 1 };
         let next = match interp.machine_call(at, f, dst, argc, site, st.stack_used) {
             Called::Machine(next) => next,
             Called::Vm(next) => return left(resume(st, next)),
             Called::No => return std::ptr::null(),
             Called::Prepared => {
+                if let Some(next) = interp.enter_framed(at, f, dst, argc, site, st.stack_used) {
+                    // SAFETY: as below. (The cache is for calls that make no frame.)
+                    let Some(m) = unsafe { &*next.code }.machine.as_ref().filter(|m| m.on()) else { return left(resume(st, next)) };
+                    unsafe { *st.rets.add(interp.activations_len() - 1) = cont };
+                    m.ran();
+                    go(st, next);
+                    return m.entry(0);
+                }
                 // SAFETY: as in `step`.
                 let code = unsafe { &*st.code };
                 return match interp.machine_call_prepared(code, st.base, f, dst, argc, site) {
@@ -920,7 +932,7 @@ extern "C" fn call(st: &mut St, ops: u64, site_pc: u64, cache: *mut Cache, cont:
         m.ran();
         // SAFETY: as in `seen_prep`.
         unsafe {
-            *cache = Cache { rc, epoch: current_epoch(), made: 0, entry: m.entry(0), code: next.code as *const u8, captured: next.captured as *const u8, nregs: u64::from(callee.nregs), runs: m.runs() };
+            *cache = Cache { decl, epoch: current_epoch(), made: 0, entry: m.entry(0), code: next.code as *const u8, nregs: u64::from(callee.nregs), runs: m.runs() };
         }
         go(st, next);
         m.entry(0)
@@ -1092,5 +1104,26 @@ mod tests {
     fn the_stencils_can_read_the_vms_vectors() {
         // A layout the stencils can't read turns machine code off without a word: this says so.
         assert!(super::layout_ok(), "the VM's activations or V2's frames changed layout: the stencils can't read them");
+    }
+
+    #[test]
+    fn the_stencils_can_read_a_function() {
+        use crate::runtime::value::{Callable, Value};
+        use crate::syntax::ast::{ExprKind, StmtKind};
+        let prog = crate::syntax::parser::parse_str("let f = () => 1").unwrap();
+        let StmtKind::Let(_, Some(e)) = &prog[0].kind else { panic!("let") };
+        let ExprKind::Func(decl) = &e.kind else { panic!("func") };
+        let env = crate::runtime::env::new_frame(&decl.layout, None);
+        let f = Value::func(Callable::Closure { decl: decl.clone(), env: env.clone(), name: "f".into() });
+        let Value::Func(c) = &f else { panic!("a function") };
+        let Callable::Closure { decl: d, env: e, .. } = &**c else { panic!("a closure") };
+        // stencils.c: FN_KIND, FN_DECL, FN_ENV.
+        let words = &**c as *const Callable as *const u64;
+        assert_eq!(d as *const _ as usize - words as usize, 8);
+        assert_eq!(e as *const _ as usize - words as usize, 16);
+        // SAFETY: `Callable` is `repr(u64)`: its first word is its kind.
+        assert_eq!(unsafe { *words }, 0);
+        let other = Callable::Route { route: 0, name: "g".into() };
+        assert_ne!(unsafe { *(&other as *const Callable as *const u64) }, 0);
     }
 }

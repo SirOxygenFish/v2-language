@@ -44,6 +44,16 @@ fn compile_as(decl: &FuncDecl, framed: bool) -> Result<Code, Why> {
         }
     }
     let mut code = c.finish()?;
+    if framed {
+        // Its calls end by leaving its frame too.
+        for op in &mut code.ops {
+            match *op {
+                Op::Ret { src } => *op = Op::RetFramed { src },
+                Op::RetNull => *op = Op::RetFramed { src: NONE },
+                _ => {}
+            }
+        }
+    }
     // A function with more parameters than a u16 counts never compiles (too many locals); the
     // cap only keeps the count in range.
     code.nparams = u16::try_from(decl.params.len()).unwrap_or(u16::MAX);

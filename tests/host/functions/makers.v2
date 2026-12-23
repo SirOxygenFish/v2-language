@@ -1,0 +1,89 @@
+// DOCS 5: functions that make functions. INTERNALS 5.12: such a call runs in the loop it is made from, in a frame of
+// its own that is left however the call ends.
+let log = []
+func work(n) {
+    let g = () => n
+    try {
+        if n == 2 { throw "two" }
+        if n == 3 { return "early" + str(g()) }
+        for i in 0..5 {
+            let h = () => i + n
+            if h() > 5 { return h() }
+        }
+    } catch e {
+        log.push(e.message + str(g()))
+        n = 9
+        return g()
+    } finally {
+        log.push("done " + str(g()))
+    }
+    return null
+}
+for k in 0..40 {
+    log = []
+    for i in 0..6 { log.push(work(i)) }
+    if k % 13 == 0 { print(log.join(",")) }
+}
+
+// Arguments left out, named and collected.
+func opt(a, b = a + 1, ...rest) {
+    let f = () => a * 100 + b * 10 + len(rest)
+    return f
+}
+print(opt(1)(), opt(1, 5)(), opt(1, 2, 3, 4)(), opt(1, b: 8)())
+func wrong(a) {
+    let f = () => a
+    return f()
+}
+for k in 0..2 {
+    try { wrong() } catch e { print(e.type) }
+    try { wrong(1, 2) } catch e { print(e.type) }
+}
+
+// Called by a method, and kept: every call's variables are its own.
+print([1, 2, 3].map(x => {
+    let f = () => x * 2
+    return f()
+}))
+func counter(start) {
+    let at = start
+    func up(by) {
+        at += by
+        return at
+    }
+    return up
+}
+let kept = []
+for i in 0..3 { kept.push(counter(i * 10)) }
+for f in kept { print(f(1), f(2)) }
+
+// A nested function that no other one uses, beside one that is used; each other's callers.
+func area(w, h) {
+    func double(x) { return x * 2 }
+    func half(x) { return double(x) / 4 }
+    let unused = w
+    return half(w) * h + double(unused)
+}
+print(area(3, 4), area(5, 6))
+func even(n) {
+    let g = () => n == 0
+    return g() ? true : odd(n - 1)
+}
+func odd(n) { return n == 0 ? false : even(n - 1) }
+print(even(300), even(301), odd(301))
+
+// Deep, and too deep: the error is caught, and calls work as before.
+func down(n) {
+    let g = () => n
+    if n == 0 { return g() }
+    return down(n - 1) + g()
+}
+print(down(900))
+func forever(n) {
+    let g = () => n
+    return forever(n + 1) + g()
+}
+for i in 0..3 {
+    try { forever(0) } catch e { print(e.type, e.message) }
+}
+print(down(100))

@@ -20,15 +20,15 @@ typedef struct St St;
 #define PN __attribute__((preserve_none))
 typedef PN int64_t Fn(Reg *r, St *st);
 
-// A call site's cache (jit/mod.rs `Cache`): the callee it last saw, the `Rc` allocation of a
-// compiled closure (none is at address 0), valid while the epoch hasn't moved (a closure was freed
-// since, so its address may hold another; or machine code gave up). `made` is what `Prep` counts;
-// the rest is what `Call` needs: the callee's machine code, code, frame chain, window, and its
-// machine code's run count.
+// A call site's cache (jit/mod.rs `Cache`): the compiled function it last saw, by its declaration's
+// `Rc` allocation (none is at address 0), valid while the epoch hasn't moved (compiled code was freed
+// since, so its address may hold another's; or machine code gave up). `made` is what `Prep` counts;
+// the rest is what `Call` needs: the callee's machine code, code, window, and its machine code's run
+// count.
 typedef struct {
-    uint64_t rc, epoch, made;
+    uint64_t decl, epoch, made;
     void *entry;
-    const void *code, *captured;
+    const void *code;
     uint64_t nregs;
     uint64_t *runs;
 } Cache;
@@ -107,7 +107,7 @@ struct St {
 static_assert(offsetof(St, call) == 14 * 8 && offsetof(St, code) == 15 * 8 && offsetof(St, floor) == 18 * 8);
 static_assert(offsetof(St, epoch) == 21 * 8 && offsetof(St, depth) == 22 * 8 && offsetof(St, frames) == 26 * 8);
 static_assert(offsetof(St, rets) == 29 * 8 && offsetof(St, num) == 31 * 8 && sizeof(St) == 36 * 8);
-static_assert(offsetof(Cache, made) == 16 && offsetof(Cache, entry) == 24 && offsetof(Cache, nregs) == 48 && sizeof(Cache) == 64);
+static_assert(offsetof(Cache, made) == 16 && offsetof(Cache, entry) == 24 && offsetof(Cache, nregs) == 40 && sizeof(Cache) == 56);
 
 // Operand holes: their "addresses" are the values patched in. Weak, so the compiler can't take
 // them for non-zero (an address of a defined object is never null): a flag or offset may be 0.
@@ -941,9 +941,16 @@ static inline void *after(void) {
     return p;
 }
 
-// Whether register `f` holds the compiled closure the site's cache saw, and the cache is good.
+// In a function's allocation (value.rs `Callable`): its kind, 0 for a V2 function, and that one's
+// declaration (an `Rc`) and frame chain (an `Env`).
+#define FN_KIND(f) (*(uint64_t *)((f)->w[1] + RC_VALUE))
+#define FN_DECL(f) (*(uint64_t *)((f)->w[1] + RC_VALUE + 8))
+#define FN_ENV(f) ((const void *)((f)->w[1] + RC_VALUE + 16))
+
+// Whether register `f` holds a function made where the one the site's cache saw was, and the cache is
+// good.
 static inline int seen(St *st, Reg *f, Cache *c) {
-    return IS(f, _JIT_T_FUNC) && f->w[1] == c->rc && c->epoch == *st->epoch;
+    return IS(f, _JIT_T_FUNC) && FN_DECL(f) == c->decl && FN_KIND(f) == 0 && c->epoch == *st->epoch;
 }
 
 // Whether the collector is told when the running closure's last holder but one goes
@@ -1006,6 +1013,14 @@ PN int64_t op_ret(Reg *r, St *st) {
         }
     }
     Fn *next = (Fn *)st->ret(st, src);
+    if (!next) SLOW;
+    if ((uintptr_t)next == 1) return 0;
+    [[clang::musttail]] return next(st->r, st);
+}
+
+// `RetFramed` (`_JIT_A` as `Ret`'s): Rust's, which leaves the frame too.
+PN int64_t op_ret_framed(Reg *r, St *st) {
+    Fn *next = (Fn *)st->ret(st, U(_JIT_A));
     if (!next) SLOW;
     if ((uintptr_t)next == 1) return 0;
     [[clang::musttail]] return next(st->r, st);
@@ -1109,7 +1124,7 @@ PN int64_t op_call(Reg *r, St *st) {
         *c->runs += 1;
         st->code = c->code;
         st->base = top;
-        st->captured = c->captured;
+        st->captured = FN_ENV(fv);
         st->r = w;
         [[clang::musttail]] return ((Fn *)c->entry)(w, st);
     }
