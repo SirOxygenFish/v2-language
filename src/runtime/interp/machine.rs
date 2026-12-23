@@ -7,6 +7,7 @@
 use super::vm::{Called, Code, Op, OpEnd, Resume, NONE};
 use crate::runtime::env::Env;
 use super::Interp;
+use crate::runtime::builtins::BUILTINS;
 use crate::runtime::env;
 use crate::runtime::error::Exec;
 use crate::runtime::jit::{self, Cache, Piece, Stencil, Vals};
@@ -112,7 +113,12 @@ fn make_on(code: &Code) -> Option<jit::Machine> {
     if !layout_ok() {
         return None;
     }
-    let pieces: Vec<Piece> = code.ops.iter().enumerate().map(|(pc, op)| piece(code, pc, op)).collect();
+    let mut pieces: Vec<Piece> = code.ops.iter().enumerate().map(|(pc, op)| piece(code, pc, op)).collect();
+    for pc in 0..pieces.len() {
+        if let Some(p) = fused(code, &pieces, pc) {
+            pieces[pc] = p;
+        }
+    }
     // Past the last loop's jump back, ops whose handing to the VM costs a run nothing.
     let tail = code.ops.iter().enumerate().filter(|&(pc, op)| jump_target(op).is_some_and(|to| to <= pc)).map(|(pc, _)| pc + 1).next_back();
     let calls = code.ops.iter().any(|op| matches!(op, Op::Call { .. }));
@@ -130,6 +136,87 @@ fn layout_ok() -> bool {
 fn jump_target(op: &Op) -> Option<usize> {
     match *op {
         Op::Jump { to } | Op::JumpIfNot { to, .. } | Op::JumpCmp { to, .. } | Op::JumpCmpI { to, .. } | Op::JumpIfFalsy { to, .. } | Op::JumpIfTruthy { to, .. } | Op::JumpIfNotNull { to, .. } | Op::JumpIfNull { to, .. } | Op::JumpNull { to, .. } | Op::CallField { to, .. } | Op::LoopLt { to, .. } | Op::IsRange { to, .. } | Op::IterNext { to, .. } => Some(to as usize),
+        _ => None,
+    }
+}
+
+/// The ops from `pc` on as one step, where a stencil does them: `Get` of a local and what follows it, its
+/// item, an item of that one, a field, its length, or an item set; `Leave` and what follows it, the next
+/// round of a range's loop. In the first op's place; when the step can't be done that op's own code runs
+/// instead, and the ops after it, which keep their places (so a jump to one of them is as before).
+fn fused(code: &Code, pieces: &[Piece], pc: usize) -> Option<Piece> {
+    if let (Op::Leave { scope }, Some(Op::Inc { r }), Some(&Op::Jump { to })) = (&code.ops[pc], code.ops.get(pc + 1), code.ops.get(pc + 2)) {
+        let to = to as usize;
+        let s = &code.scopes[*scope as usize];
+        let round = matches!(code.ops.get(to..to + 3), Some([Op::LoopLt { i, end, .. }, Op::Enter { scope: again }, Op::DeclareInt { r: var, from }])
+            if i == r && *end == r + 1 && again == scope && *var == s.first && from == r);
+        let stencil = *[&OP_ROUND_1, &OP_ROUND_2, &OP_ROUND_3, &OP_ROUND_4].get(s.layout.len().checked_sub(1)?)?;
+        let v = Vals { b: pieces[to].vals.a, jump: to + 3, ..pieces[pc].vals };
+        return round.then_some(Piece { stencil, vals: v, slow: Some(&OP_LEAVE) });
+    }
+    let Op::Get { dst, src } = code.ops[pc] else { return None };
+    let local = |x: u16| x < code.nlocals;
+    if !local(src) {
+        return None;
+    }
+    let mut v = pieces[pc].vals;
+    let step = |stencil: &'static Stencil, v: Vals| Some(Piece { stencil, vals: v, slow: Some(&OP_GET_FIRST) });
+    if let Some(Op::Member { dst: o, .. }) = code.ops.get(pc + 1) {
+        let m = pieces[pc + 1].vals;
+        if *o != dst || m.k == 0 || m.hint == 0 {
+            return None;
+        }
+        (v.k, v.hint, v.jump) = (m.k, m.hint, pc + 2);
+        return step(&OP_LOCAL_MEMBER, v);
+    }
+    if let Some(Op::CallBuiltin { dst: o, index, argc: 1, .. }) = code.ops.get(pc + 1) {
+        if *o + 1 != dst || BUILTINS[*index as usize].name != "len" {
+            return None;
+        }
+        (v.b, v.jump) = (i64::from(*o) * 24, pc + 2);
+        return step(&OP_LOCAL_LEN, v);
+    }
+    // An int in a local, plus a constant, or a constant, in the register `at` from op `pc` on.
+    let index = |pc: usize, at: u16| {
+        let (i, plus) = match *code.ops.get(pc)? {
+            Op::Int { dst, v } if dst == at => return Some((None, i64::from(i32::try_from(v).ok()?))),
+            Op::Get { dst, src } if dst == at => (src, 0),
+            Op::BinI { op: BinOp::Add, dst, a, imm, .. } if dst == at => (a, i64::from(imm)),
+            Op::BinI { op: BinOp::Sub, dst, a, imm, .. } if dst == at => (a, -i64::from(imm)),
+            _ => return None,
+        };
+        (local(i) && i32::try_from(plus).is_ok()).then_some((Some(i64::from(i) * 24), plus))
+    };
+    let item = |pc: usize| matches!(code.ops.get(pc), Some(Op::Index { dst: o, k, .. }) if *o == dst && *k == dst + 1);
+    let (i, plus) = index(pc + 1, dst + 1)?;
+    v.imm = plus;
+    if item(pc + 2) {
+        v.jump = pc + 3;
+        let Some(i) = i else { return step(&OP_LOCAL_ITEM_I, v) };
+        v.b = i;
+        if let (Some((Some(j), plus)), true) = (index(pc + 3, dst + 1), item(pc + 4)) {
+            (v.n, v.imm2, v.jump) = (j, plus, pc + 5);
+            return step(&OP_LOCAL_ITEM_2, v);
+        }
+        return step(&OP_LOCAL_ITEM, v);
+    }
+    if !matches!(code.ops.get(pc + 3), Some(Op::SetIndex { o, .. }) if *o == dst) {
+        return None;
+    }
+    (v.b, v.jump) = (i?, pc + 4);
+    match code.ops[pc + 2] {
+        Op::Get { dst: x, src } if x == dst + 2 && local(src) => {
+            v.n = i64::from(src) * 24;
+            step(&OP_LOCAL_SET, v)
+        }
+        Op::Int { dst: x, v: n } if x == dst + 2 => {
+            v.imm2 = i64::from(i32::try_from(n).ok()?);
+            step(&OP_LOCAL_SET_I, v)
+        }
+        Op::Lit { dst: x, .. } if x == dst + 2 => {
+            v.k = pieces[pc + 2].vals.k;
+            step(&OP_LOCAL_SET_K, v)
+        }
         _ => None,
     }
 }
@@ -349,6 +436,17 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.n = std::mem::size_of::<super::vm::IterState>() as i64;
             fast(if two { &OP_ITER_NEXT_TWO } else { &OP_ITER_NEXT }, v)
         }
+        Op::CallBuiltin { dst, index, argc, .. } => {
+            v.d = reg(dst);
+            let s = match (BUILTINS[index as usize].name, argc) {
+                ("div", 2) => &OP_DIV,
+                ("min", 2) => &OP_MIN,
+                ("max", 2) => &OP_MAX,
+                ("abs", 1) => &OP_ABS,
+                _ => return step,
+            };
+            fast(s, v)
+        }
         Op::LoopLt { i, end, to } => {
             v.a = reg(i);
             v.b = reg(end);
@@ -488,8 +586,11 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             // The scope's first register as a register number (the helper indexes from `st.r`).
             v.a = i64::from(s.first);
             v.n = s.layout.len() as i64;
-            // Its slow path is only for a panic in the helper.
-            loop_slow(&OP_LEAVE, v)
+            v.d = reg(s.first);
+            match s.layout.len() {
+                n @ 1..=4 => Piece { stencil: [&OP_LEAVE_1, &OP_LEAVE_2, &OP_LEAVE_3, &OP_LEAVE_4][n - 1], vals: v, slow: Some(&OP_LEAVE) },
+                _ => sure(&OP_LEAVE, v),
+            }
         }
         _ => step,
     }

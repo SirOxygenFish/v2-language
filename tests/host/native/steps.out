@@ -1,0 +1,46 @@
+1 1 1 1
+2.5 2.5 2.5 2.5
+true true true true
+null null null null
+text text text text
+é é é é
+[7] [7] [7] [7]
+{"a": 8} {"a": 8} {"a": 8} {"a": 8}
+1 {"a": 8} 7
+b c c a c é n
+9 9 é 5
+v v v c
+[2] n [2]
+IndexError: list index 8 out of range (length 8) (line 4)
+IndexError: list index -9 out of range (length 8) (line 4)
+IndexError: list index 0 out of range (length 0) (line 7)
+IndexError: list index 1 out of range (length 1) (line 9)
+IndexError: list index 1 out of range (length 1) (line 9)
+ValueError: integer overflow in '+' (line 5)
+ValueError: integer overflow in '+' (line 10)
+IndexError: string index 3 out of range (length 3) (line 4)
+KeyError: key 'name' not found (line 11)
+[null, "new", 0, -5, 1.5, [1]] [1]
+["v", 6, 2] [2]
+[null, [1], 0, -5, 1.5] [null, [3], 0, -5, 1.5]
+[null, null, 0, -5, 1.5]
+TypeError: dict keys must be str, got int (line 43)
+IndexError: list index 2 out of range (length 2) (line 44)
+IndexError: list index 2 out of range (length 2) (line 43)
+TypeError: str is immutable (line 43)
+[2, 3, 4, 4] ["b", "c", "c"] [1] [[2], [2]]
+2 0 3 1 0
+TypeError: len() needs a str, bytes, list or dict, got int (line 12)
+[0, 1, 2, 0, 1, 2, "0", "1", "2", 1, 2, 3, 0, 1, 2] [0, 0, "0", 1, 0] []
+[34, 10, 12, 5]
+[3, 2, 7, 7] [-4, -7, 2, 7] [-4, -2, 7, 7] [3, -7, -2, 7] [-3, -2, 6, 6] [-5, -1, 5, 5] [0, 0, 3, 0]
+ValueError: division by zero (line 106)
+ValueError: integer overflow in div() (line 109)
+ValueError: integer overflow in abs() (line 110)
+1 b 2.5 1
+[true, false, false] [false, true, true] [true, false, false] [true, false, false]
+[2.0, 1.0, 0.75, false, false, true, true, false, true] [3.5, -0.5, 3.0, true, true, false, false, false, true] [3.5, 0.5, 3.0, false, false, true, true, false, true] [0.0, -0.0, -0.0, false, true, false, true, true, false]
+[false, false, false, false, false, true] [false, false, false, false, false, true] [4.0, 0.0, 4.0, false, true, false, true, true, false] [3.5, -0.5, 3.0, true, true, false, false, false, true] [4, 0, 4, false, true, false, true, true, false]
+14.0 11.5 9.0 7
+TypeError: unsupported operand types for +: 'float' and 'str' — to join text, use "...${x}" or str(x); to count with text such as input() gives, convert it: int(x) or float(x) (line 118)
+<<=!= <2 !=2 | <=>=== | != !=2 | >>=!= !=2 | <<=!= !=2

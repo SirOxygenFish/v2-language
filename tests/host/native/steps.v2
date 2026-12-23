@@ -1,0 +1,146 @@
+// What machine code does as one step (5.13): an item of a local's list or string by a local index, an
+// item's item, a field, a length, an item set, a range's next round. The same values, errors and places as
+// op by op.
+func at(xs, i) { return xs[i] }
+func next(xs, i) { return xs[i + 1] }
+func before(xs, i) { return xs[i - 1] }
+func first(xs) { return xs[0] }
+func last(xs) { return xs[-1] }
+func cell(g, i, j) { return g[i][j] }
+func near(g, i, j) { return g[i - 1][j + 1] }
+func name(d) { return d.name }
+func size(xs) { return len(xs) }
+func tried(f) {
+    try { return f() } catch e { return "${e.type}: ${e.message} (line ${e.line})" }
+}
+
+// Every kind of item, by every index.
+let items = [1, 2.5, true, null, "text", "é", [7], {a: 8}]
+for i in 0..len(items) { print(at(items, i), at(items, i - len(items)), before(items, i + 1), next(items, i - 1)) }
+print(first(items), last(items), at(items, 6)[0])
+
+// A list isn't the only thing with items.
+print(at("abc", 1), next("abc", 1), before("abc", 0), first("abc"), last("abc"), at("né", 1), at("né", -2))
+let long = "0123456789" * 10
+print(at(long, 99), before(long, 0), at(long + "é", 100), at(long + "é", 5))
+print(at({k: "v"}, "k"), cell({k: ["v"]}, "k", 0), cell([{k: "v"}], 0, "k"), cell(["abc"], 0, 2))
+print(at(from_json("[1, [2]]"), 1), name({name: "n"}), name({other: 1, name: [2]}))
+
+// Out of range, a sum past the largest int, an index that is no int, a holder without items.
+let big = 9223372036854775807
+print(tried(() => at(items, 8)))
+print(tried(() => at(items, -9)))
+print(tried(() => first([])))
+print(tried(() => cell([[1]], 0, 1)))
+print(tried(() => cell([[1]], 1, 0)))
+print(tried(() => next(items, big)))
+print(tried(() => near([[1]], 1, big)))
+print(tried(() => at("abc", 3)))
+print(tried(() => name({other: 1})))
+
+// An item set: from a local, a number, a constant; over every kind.
+func set(xs, i, v) {
+    xs[i] = v
+    xs[i + 1] = 0
+    xs[i + 2] = -5
+    xs[i - 1] = null
+    xs[i + 3] = 1.5
+    return xs
+}
+let inner = [1]
+print(set([1, "old", [2], inner, {a: 1}, inner], 1, "new"), inner)
+func ends(i, xs, v) {
+    xs[0] = v
+    xs[-1] = 2
+    return xs
+}
+print(ends(1, [5, 6, 7], "v"), ends(9, [5], "v"))
+print(set([1, 2, 3, 4, 5], 1, inner), set(["a", "b", "c", "d", "e"], -4, [3]))
+let self = [0, 0, 0, 0, 0]
+self = set(self, 1, 5)
+self[1] = self[0]
+print(self)
+print(tried(() => set({["0"]: 1}, 1, 2)))
+print(tried(() => set([1, 2], 1, 3)))
+print(tried(() => set([1, 2], 2, 3)))
+print(tried(() => set("text", 1, "e")))
+
+// The list set while it is walked, and read while another name holds it.
+func shift(xs) {
+    let other = xs
+    for i in 1..len(xs) { xs[i - 1] = xs[i] }
+    return other
+}
+print(shift([1, 2, 3, 4]), shift(["a", "b", "c"]), shift([1]), shift([[1], [2]]))
+
+// A length: a list, a string, a dict, and something without one.
+print(size([1, 2]), size(""), size("née"), size({a: 1}), size([]))
+print(tried(() => size(5)))
+
+// Rounds of a range's loop with one to five variables, let go of at each one's end.
+func rounds(n) {
+    let out = []
+    for i in 0..n { out.push(i) }
+    for i in 0..n { let a = [i]; out.push(a[0]) }
+    for i in 0..n { let a = i; let b = "${a}"; out.push(b) }
+    for i in 0..n { let a = i; let b = [a]; let c = b; out.push(c[0] + len(b)) }
+    for i in 0..n { let a = i; let b = a; let c = b; let d = [c]; out.push(d[0]) }
+    return out
+}
+print(rounds(3), rounds(1), rounds(0))
+func changed(n) {
+    let total = 0
+    let fs = []
+    for i in 0..n {
+        fs.push(() => i)
+        i += 10
+        if i == 12 { continue }
+        if i == 14 { break }
+        total += i
+    }
+    return [total, fs[0](), fs[2](), len(fs)]
+}
+print(changed(9))
+
+// `div`, `min`, `max` and `abs` of ints, and of what isn't.
+func whole(a, b) { return [div(a, b), min(a, b), max(a, b), abs(a)] }
+print(whole(7, 2), whole(-7, 2), whole(7, -2), whole(-7, -2), whole(6, -2), whole(5, -1), whole(0, 3))
+print(tried(() => whole(1, 0)))
+print(tried(() => div(-big - 1, -1)))
+print(tried(() => abs(-big - 1)))
+print(min(1.5, 1), max("a", "b"), abs(-2.5), min(3, 1, 2))
+
+// Two strings compared: one string on both sides, two that are alike, two that aren't.
+func alike(a, b, i, j) { return [a[i] == b[j], a[i] != b[j], a[i] < b[j]] }
+print(alike("abca", "abca", 0, 3), alike("abca", "xbca", 0, 0), alike("né", "né", 1, 1), alike(["ab"], ["a" + "b"], 0, 0))
+
+// Numbers with a point: arithmetic, comparisons and what isn't a number.
+func calc(a, b) { return [a + b, a - b, a * b, a < b, a <= b, a > b, a >= b, a == b, a != b] }
+func by(a) { return [a + 2, a - 2, a * 2, a < 2, a <= 2, a > 2, a >= 2, a == 2, a != 2] }
+func grow(a, b) {
+    a += b
+    a *= b
+    a -= b
+    a += 1
+    a *= 2
+    a -= 3
+    return a
+}
+let nan = float("nan")
+print(calc(1.5, 0.5), calc(1.5, 2), calc(2, 1.5), calc(-0.0, 0.0))
+print(calc(nan, nan)[3:], by(nan)[3:], by(2.0), by(1.5), by(2))
+print(grow(1.5, 2.5), grow(1, 2.5), grow(1.5, 2), grow(1, 2))
+print(tried(() => calc(1.5, "a")))
+func which(a, b) {
+    let out = ""
+    if a < b { out += "<" }
+    if a <= b { out += "<=" }
+    if a > b { out += ">" }
+    if a >= b { out += ">=" }
+    if a == b { out += "==" }
+    if a != b { out += "!=" }
+    if a < 2 { out += " <2" }
+    if a != 2 { out += " !=2" }
+    return out
+}
+print(which(1.5, 2.5), "|", which(2.0, 2.0), "|", which(nan, nan), "|", which(3, 2.5), "|", which(big, 9223372036854775807.0))

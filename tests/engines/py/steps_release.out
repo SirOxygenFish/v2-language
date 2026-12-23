@@ -1,0 +1,83 @@
+freed b
+a is held
+freed a
+freed c
+d is held
+freed d
+freed e
+set
+freed f
+null
+freed g
+7
+v is held
+freed v
+set
+null
+7
+freed kept
+next
+made
+freed 0 of one
+next
+made
+freed 1 of one
+next
+made
+freed 2 of two
+next
+made
+freed 3 of two
+next
+made
+freed 4 of three
+next
+made
+freed 5 of three
+next
+made
+freed 6 of four
+next
+made
+freed 7 of four
+after
+freed 0 of one
+freed 1 of one
+next
+made
+freed 0 of two
+next
+made
+freed 1 of two
+next
+made
+freed 0 of three
+freed and its other
+next
+made
+freed 1 of three
+freed and its other
+next
+made
+freed 0 of four
+next
+made
+freed 1 of four
+next
+made
+freed 0 of five
+next
+made
+freed 1 of five
+after
+kept
+freed 0 kept
+round 13500
+round 14000
+freed cycle
+round 14500
+round 15000
+round 19500
+freed cycle
+round 20000
+round 20500

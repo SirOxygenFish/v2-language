@@ -11,10 +11,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// A register: an Option<Value>, 24 bytes. Its tag is a byte at offset 0; an int's or a float's
-// payload is at offset 8, a bool's at offset 1. jit/mod.rs checks that layout at start and patches
-// the tag values in (`_JIT_T_*`), or makes no machine code.
+// A register: an Option<Value>, 24 bytes. Its tag is the word at offset 0 (`Value` is `repr(u64)`); an int's,
+// a float's or a bool's payload is at offset 8. jit/mod.rs checks that layout and these tags at
+// start, or makes no machine code.
 typedef struct { uint64_t w[3]; } Reg;
+enum { T_NULL, T_BOOL, T_INT, T_FLOAT, T_STR, T_BYTES, T_LIST, T_DICT, T_FUNC, T_NONE = 0xff };
 
 typedef struct St St;
 #define PN __attribute__((preserve_none))
@@ -123,25 +124,22 @@ static_assert(offsetof(Cache, made) == 16 && offsetof(Cache, entry) == 24 && off
 // Operand holes: their "addresses" are the values patched in. Weak, so the compiler can't take
 // them for non-zero (an address of a defined object is never null): a flag or offset may be 0.
 #define HOLE_DECL extern char __attribute__((weak))
-HOLE_DECL _JIT_A[], _JIT_B[], _JIT_D[], _JIT_IMM[], _JIT_PC[], _JIT_N[];
-// The layout's tags: none's, bool's, int's, float's; the plain kinds (null, bool, int, float) are the
-// tags PLO..PLO+PSPAN.
-HOLE_DECL _JIT_T_NONE[], _JIT_T_BOOL[], _JIT_T_INT[], _JIT_T_FLOAT[], _JIT_T_PLO[], _JIT_T_PSPAN[], _JIT_T_FUNC[];
+HOLE_DECL _JIT_A[], _JIT_B[], _JIT_D[], _JIT_IMM[], _JIT_IMM2[], _JIT_PC[], _JIT_N[];
 // Where a frame keeps its slots (env.rs `frame_layout`): its parent's offset (an `Option<Env>`),
 // its slots' borrow flag (negative: mutably borrowed) and the pointer and length of their vector;
 // a slot's size, its value's offset (an empty one's has no value's tag), and its constant flag's.
 HOLE_DECL _JIT_FR_PARENT[], _JIT_FR_KEPT[], _JIT_FR_FLAG[], _JIT_FR_PTR[], _JIT_FR_LEN[], _JIT_SLOT_SIZE[], _JIT_SLOT_VALUE[], _JIT_SLOT_CONST[];
-// A list's tag, and where its `Rc`'s allocation keeps its items' borrow flag (negative: mutably
+// Where a list's `Rc`'s allocation keeps its items' borrow flag (negative: mutably
 // borrowed) and their vector's pointer and length (jit/mod.rs `ListLayout`). An item is a register's
 // size, its tag where a register's is.
-HOLE_DECL _JIT_T_LIST[], _JIT_LI_FLAG[], _JIT_LI_PTR[], _JIT_LI_LEN[], _JIT_LI_CAP[];
+HOLE_DECL _JIT_LI_FLAG[], _JIT_LI_PTR[], _JIT_LI_LEN[], _JIT_LI_CAP[];
 // A string's: its payload an `Rc`'s pointer and the text's length in bytes; or 0 and the pointer of
 // one that `+=` grew, where its text's pointer, length and capacity and its count of chars are
 // (`GrownLayout`).
-HOLE_DECL _JIT_T_STR[], _JIT_GR_PTR[], _JIT_GR_LEN[], _JIT_GR_CAP[], _JIT_GR_CHARS[];
+HOLE_DECL _JIT_GR_PTR[], _JIT_GR_LEN[], _JIT_GR_CAP[], _JIT_GR_CHARS[];
 // A dict's, the same way, and its entries (`DictLayout`): their size, and in one its key's `Rc`'s
 // pointer and its value, a register's size (a removed entry's has no value's tag).
-HOLE_DECL _JIT_T_DICT[], _JIT_DI_FLAG[], _JIT_DI_PTR[], _JIT_DI_LEN[], _JIT_DI_SIZE[], _JIT_DI_KEY[], _JIT_DI_VALUE[];
+HOLE_DECL _JIT_DI_FLAG[], _JIT_DI_PTR[], _JIT_DI_LEN[], _JIT_DI_SIZE[], _JIT_DI_KEY[], _JIT_DI_VALUE[];
 // Whether a key of it ever had a dict method's name (`DictMap::may_name`), a byte.
 HOLE_DECL _JIT_DI_NAMED[];
 // An `Rc`'s value is 16 bytes into its allocation, after the counts (strong first): jit/mod.rs
@@ -154,15 +152,15 @@ extern Fn _JIT_CONTINUE, _JIT_JUMP, _JIT_SLOW;
 #define U(h) ((uint64_t)HOLE(h))
 // An immediate: 32 bits, signed (jit/mod.rs patches a negative one as its two's complement).
 #define IMM ((int64_t)(int32_t)HOLE(_JIT_IMM))
+#define IMM2 ((int64_t)(int32_t)HOLE(_JIT_IMM2))
 #define REG(h) ((Reg *)((char *)r + HOLE(h)))
 #define TAG(p) (*(uint8_t *)(p))
-// `p` holds nothing (any more): the whole word of none's tag, its byte with its sign, since a word read
-// back from a tag written as one byte waits until the byte is in memory.
-#define EMPTY(p) __asm__("movq $_JIT_T_NONE, %0" : "=m"((p)->w[0]))
+// `p` holds nothing (any more).
+#define EMPTY(p) ((p)->w[0] = ~0ull)
 #define INT(p) (*(int64_t *)((char *)(p) + 8))
-#define IS(p, t) (TAG(p) == (uint8_t)HOLE(t))
+#define IS(p, t) (TAG(p) == (t))
 // A value that needs no drop: none, null, a bool, an int, a float.
-#define PLAIN(p) ((uint8_t)(TAG(p) - (uint8_t)HOLE(_JIT_T_PLO)) <= (uint8_t)HOLE(_JIT_T_PSPAN) || IS(p, _JIT_T_NONE))
+#define PLAIN(p) ((uint8_t)(TAG(p) + 1) <= T_FLOAT + 1)
 #define NEXT [[clang::musttail]] return _JIT_CONTINUE(r, st)
 #define JUMP [[clang::musttail]] return _JIT_JUMP(r, st)
 #define SLOW [[clang::musttail]] return _JIT_SLOW(r, st)
@@ -170,13 +168,7 @@ extern Fn _JIT_CONTINUE, _JIT_JUMP, _JIT_SLOW;
 // a temporary is known when the machine code is made: a stencil for each case (`_t` names).
 #define FORGET(h, temp) do { if (temp) EMPTY(REG(h)); } while (0)
 
-// 64-bit holes (an absolute relocation, `movabs`): the kinds copied by their words and one more on
-// their count (bit `t` for tag `t`, jit/mod.rs `Tags::rc`), and a constant's address.
-static inline uint64_t rc_tags(void) {
-    uint64_t m;
-    __asm__("movabsq $_JIT_RC_TAGS, %0" : "=r"(m));
-    return m;
-}
+// 64-bit holes (an absolute relocation, `movabs`): a helper's, a constant's, a cache's address.
 // The Rust helper that does this op as the VM does it (machine.rs `helper`: null, on to the next op;
 // 1, machine code leaves; else the machine code to go on with).
 typedef void *Op(St *, uint64_t);
@@ -193,32 +185,34 @@ static inline const Reg *konst(void) {
 // A value whose payload is its `Rc`'s pointer, the strong count first there: a copy is its words
 // and one more on the count (strings, bytes, lists, dicts, functions). The pointer is the word at
 // offset 8, or at 16 where that is 0 (a string that grew: both kinds of string have one tag).
-static inline int rc_kind(const Reg *p) { return TAG(p) < 64 && ((rc_tags() >> TAG(p)) & 1); }
+static inline int rc_kind(const Reg *p) { return (uint8_t)(TAG(p) - T_STR) <= T_FUNC - T_STR; }
 static inline void count_up(uint64_t w1, uint64_t w2) { *(uint64_t *)(w1 ? w1 : w2) += 1; }
 static inline int64_t *count(const Reg *p) { return (int64_t *)(p->w[1] ? p->w[1] : p->w[2]); }
 
 static inline void put_int(Reg *d, int64_t x) {
-    d->w[0] = (uint8_t)HOLE(_JIT_T_INT);
+    d->w[0] = T_INT;
     d->w[1] = (uint64_t)x;
 }
 
 // The tag and the payload in one word.
-static inline void put_bool(Reg *d, int b) { d->w[0] = (uint8_t)HOLE(_JIT_T_BOOL); d->w[1] = b != 0; }
+static inline void put_bool(Reg *d, int b) { d->w[0] = T_BOOL; d->w[1] = b != 0; }
 
 static inline int get_bool(Reg *p) { return (uint8_t)p->w[1] != 0; }
 
 // The op `_JIT_PC` as the VM does it (7.4), then on: the next op (null), where it says (a jump's
 // target, a `try`'s handler), or machine code leaves (1). For ops without a stencil, and the slow
 // path of most that have one.
-PN int64_t op_vm(Reg *r, St *st) {
-    Fn *next = (Fn *)vm_op()(st, U(_JIT_PC));
-    if (!next) {
-        r = st->r;
-        NEXT;
-    }
-    if ((uintptr_t)next == 1) return 0;
-    [[clang::musttail]] return next(st->r, st);
-}
+#define VM_HELPER                                                                      \
+    do {                                                                               \
+        Fn *next = (Fn *)vm_op()(st, U(_JIT_PC));                                      \
+        if (!next) {                                                                   \
+            r = st->r;                                                                 \
+            NEXT;                                                                      \
+        }                                                                              \
+        if ((uintptr_t)next == 1) return 0;                                            \
+        [[clang::musttail]] return next(st->r, st);                                    \
+    } while (0)
+PN int64_t op_vm(Reg *r, St *st) { VM_HELPER; }
 
 // Numbers, one a float (`st->num`), else the VM's code for the op (as `op_vm`).
 #define NUM_HELPER                                                                     \
@@ -232,13 +226,7 @@ PN int64_t op_vm(Reg *r, St *st) {
             r = st->r;                                                                 \
             JUMP;                                                                      \
         }                                                                              \
-        Fn *next = (Fn *)vm_op()(st, U(_JIT_PC));                                      \
-        if (!next) {                                                                   \
-            r = st->r;                                                                 \
-            NEXT;                                                                      \
-        }                                                                              \
-        if ((uintptr_t)next == 1) return 0;                                            \
-        [[clang::musttail]] return next(st->r, st);                                    \
+        VM_HELPER;                                                                     \
     } while (0)
 // The slow path of `%` and `**`.
 PN int64_t op_num(Reg *r, St *st) { NUM_HELPER; }
@@ -252,18 +240,18 @@ PN int64_t op_num(Reg *r, St *st) { NUM_HELPER; }
 // A number as a float (0: not one; 1: a float; 2: an int). `EXACT`: an int over 2^53 is no number,
 // for a comparison is of the values themselves (`ops::cmp_int_float`).
 FL static inline int number(const Reg *p, int exact, double *x) {
-    if (IS(p, _JIT_T_FLOAT)) {
+    if (IS(p, T_FLOAT)) {
         __builtin_memcpy(x, &p->w[1], 8);
         return 1;
     }
-    if (!IS(p, _JIT_T_INT)) return 0;
+    if (!IS(p, T_INT)) return 0;
     int64_t i = INT(p);
     if (exact && (uint64_t)(i + (1ll << 53)) > (1ull << 54)) return 0;
     *x = (double)i;
     return 2;
 }
 FL static inline void put_float(Reg *d, double x) {
-    d->w[0] = (uint8_t)HOLE(_JIT_T_FLOAT);
+    d->w[0] = T_FLOAT;
     __builtin_memcpy(&d->w[1], &x, 8);
 }
 #define FLOATS(name, RIGHT, EXACT, INTS, OK, DO) FLOATS_OR(name, RIGHT, EXACT, INTS, OK, DO, )
@@ -281,11 +269,12 @@ FL static inline void put_float(Reg *d, double x) {
     }
 // Two strings compared (`_JIT_N` as for numbers): whether it was done, `order` then under, at or over 0.
 // By their bytes, eight at a time: an `Rc`'s allocation is whole words. A temporary is let go of, its
-// string held elsewhere too: by two others, for both sides may be one string.
+// string held elsewhere too: by one more where both sides are one string and temporaries.
 static inline int texts(Reg *a, Reg *b, int64_t *order) {
-    if (!IS(a, _JIT_T_STR) || !IS(b, _JIT_T_STR) || !a->w[1] || !b->w[1]) return 0;
-    if ((U(_JIT_N) & 1) && *(int64_t *)a->w[1] < 3) return 0;
-    if ((U(_JIT_N) & 2) && *(int64_t *)b->w[1] < 3) return 0;
+    if (!IS(a, T_STR) || !IS(b, T_STR) || !a->w[1] || !b->w[1]) return 0;
+    int64_t least = 2 + (U(_JIT_N) == 3 && a->w[1] == b->w[1]);
+    if ((U(_JIT_N) & 1) && *(int64_t *)a->w[1] < least) return 0;
+    if ((U(_JIT_N) & 2) && *(int64_t *)b->w[1] < least) return 0;
     const uint64_t *p = (const uint64_t *)(a->w[1] + RC_VALUE), *q = (const uint64_t *)(b->w[1] + RC_VALUE);
     uint64_t n = a->w[2], m = b->w[2], len = n < m ? n : m;
     *order = (n > m) - (n < m);
@@ -326,7 +315,7 @@ FARITH(op_fadd, +)
 // else holds it, not even the char cache (a weak count of its own), and `y` is short and ASCII. By whole
 // words: `y`'s allocation is, and what is past `x`'s length is no one's.
 static inline int append(Reg *x, const Reg *y) {
-    if (!IS(x, _JIT_T_STR) || x->w[1] || !IS(y, _JIT_T_STR) || !y->w[1]) return 0;
+    if (!IS(x, T_STR) || x->w[1] || !IS(y, T_STR) || !y->w[1]) return 0;
     uint64_t *g = (uint64_t *)x->w[2], *len = (uint64_t *)((char *)g + HOLE(_JIT_GR_LEN)), n = y->w[2];
     if (g[0] != 1 || g[1] != 1 || n > 64 || *len + ((n + 7) & ~7ull) > *(uint64_t *)((char *)g + HOLE(_JIT_GR_CAP))) return 0;
     char *to = *(char **)((char *)g + HOLE(_JIT_GR_PTR)) + *len;
@@ -373,12 +362,16 @@ FCMP(ne, !=)
 
 // The VM from this op (`_JIT_PC`) on: it runs the rest of the run (`st->step` returns null), so
 // the VM's loop stays as it is. A step that names machine code to go on with is followed.
+#define STEP                                                                           \
+    do {                                                                               \
+        st->pc = U(_JIT_PC);                                                           \
+        Fn *next = (Fn *)st->step(st);                                                 \
+        if (!next) return 0;                                                           \
+        [[clang::musttail]] return next(st->r, st);                                    \
+    } while (0)
 PN int64_t op_step(Reg *r, St *st) {
     (void)r;
-    st->pc = (uint64_t)HOLE(_JIT_PC);
-    Fn *next = (Fn *)st->step(st);
-    if (!next) return 0;
-    [[clang::musttail]] return next(st->r, st);
+    STEP;
 }
 
 // `Int`: an int literal that fits 32 bits (others take op_step).
@@ -402,12 +395,13 @@ PN int64_t op_move(Reg *r, St *st) {
 }
 
 // `Get` of a plain value or one copied by its count (`rc_kind`): a local's copy (its count goes
-// up), or a temporary's move (`_t`). `Dup` is the local's copy.
-#define GET(name, TEMP)                                                                \
+// up), or a temporary's move (`_t`). `Dup` is the local's copy. `_first`: where a fused step's first op
+// goes on when the step can't be done, its slow path in it.
+#define GET(name, TEMP, ELSE)                                                          \
     PN int64_t name(Reg *r, St *st) {                                                  \
         Reg *d = REG(_JIT_D), *a = REG(_JIT_A);                                         \
         int rc = rc_kind(a);                                                            \
-        if ((!PLAIN(a) && !rc) || IS(a, _JIT_T_NONE) || !PLAIN(d)) SLOW;                \
+        if ((!PLAIN(a) && !rc) || IS(a, T_NONE) || !PLAIN(d)) ELSE;                \
         uint64_t w0 = a->w[0], w1 = a->w[1], w2 = a->w[2];                              \
         if (rc && !(TEMP)) count_up(w1, w2);                                            \
         FORGET(_JIT_A, TEMP);                                                           \
@@ -416,8 +410,9 @@ PN int64_t op_move(Reg *r, St *st) {
         d->w[2] = w2;                                                                   \
         NEXT;                                                                           \
     }
-GET(op_get, 0)
-GET(op_get_t, 1)
+GET(op_get, 0, SLOW)
+GET(op_get_t, 1, SLOW)
+GET(op_get_first, 0, VM_HELPER)
 
 // `Lit`: a constant (`_JIT_K`, its address in the code's constants), plain or copied by its count.
 PN int64_t op_lit(Reg *r, St *st) {
@@ -443,7 +438,7 @@ static inline const uint32_t *hint(void) {
 // when it isn't there (its key another string, or removed), when `d` is no dict or when the
 // dict is in use (`WRITE`: at all, else for writing).
 static inline Reg *field(const Reg *d, int write) {
-    if (!IS(d, _JIT_T_DICT)) return 0;
+    if (!IS(d, T_DICT)) return 0;
     char *m = (char *)d->w[1];
     int64_t flag = *(int64_t *)(m + HOLE(_JIT_DI_FLAG));
     if (write ? flag != 0 : flag < 0) return 0;
@@ -452,16 +447,16 @@ static inline Reg *field(const Reg *d, int write) {
     char *e = *(char **)(m + HOLE(_JIT_DI_PTR)) + i * U(_JIT_DI_SIZE);
     if (*(const void **)(e + HOLE(_JIT_DI_KEY)) != (const void *)konst()) return 0;
     Reg *v = (Reg *)(e + HOLE(_JIT_DI_VALUE));
-    return IS(v, _JIT_T_NONE) ? 0 : v;
+    return IS(v, T_NONE) ? 0 : v;
 }
 // `k` holds a string that is held elsewhere too: letting it go is a count.
-static inline int key(const Reg *k) { return IS(k, _JIT_T_STR) && k->w[1] && *(int64_t *)k->w[1] > 1; }
+static inline int key(const Reg *k) { return IS(k, T_STR) && k->w[1] && *(int64_t *)k->w[1] > 1; }
 // An index's register emptied: an int, or a `key`.
-#define DROP_KEY(k) do { if (IS(k, _JIT_T_STR)) *(int64_t *)(k)->w[1] -= 1; EMPTY(k); } while (0)
+#define DROP_KEY(k) do { if (IS(k, T_STR)) *(int64_t *)(k)->w[1] -= 1; EMPTY(k); } while (0)
 // The list `d`'s item at the int `k`, or the dict's at the string `k`; or null.
 static inline Reg *item(St *st, const Reg *d, const Reg *k, int write) {
-    if (IS(d, _JIT_T_DICT) && key(k)) return st->find(st, d, k);
-    if (!IS(d, _JIT_T_LIST) || !IS(k, _JIT_T_INT)) return 0;
+    if (IS(d, T_DICT) && key(k)) return st->find(st, d, k);
+    if (!IS(d, T_LIST) || !IS(k, T_INT)) return 0;
     char *l = (char *)d->w[1];
     int64_t flag = *(int64_t *)(l + HOLE(_JIT_LI_FLAG));
     if (write ? flag != 0 : flag < 0) return 0;
@@ -475,7 +470,7 @@ static inline Reg *item(St *st, const Reg *d, const Reg *k, int write) {
 #define LET_GO(c) do { *(int64_t *)(c)->w[1] -= 1; EMPTY(c); } while (0)
 // Whether letting go of `p` is one less on its count: another holds its value too, and it is no
 // function, whose last holder but one the collector is told of (`closure_dropped`).
-#define COUNTS(p) (rc_kind(p) && !IS(p, _JIT_T_FUNC) && *count(p) > 1)
+#define COUNTS(p) (rc_kind(p) && !IS(p, T_FUNC) && *count(p) > 1)
 // The register `p` let go of; one that isn't that simple goes to Rust.
 #define LET(p) do { if (!PLAIN(p)) { if (!COUNTS(p)) SLOW; *count(p) -= 1; } EMPTY(p); } while (0)
 // `e`, plain or copied by its count, into `d`.
@@ -489,10 +484,9 @@ static inline Reg *item(St *st, const Reg *d, const Reg *k, int write) {
 
 // The string `d`'s character at the int `k` as a string (`st->chars`), or null: `d` is all ASCII, as a
 // short one is seen to be here and a long one is known to be (`st->ascii`).
-static inline const Reg *letter(St *st, const Reg *d, const Reg *k) {
-    if (!IS(d, _JIT_T_STR) || !IS(k, _JIT_T_INT) || !d->w[1]) return 0;
+static inline const Reg *letter(St *st, const Reg *d, int64_t i) {
+    if (!IS(d, T_STR) || !d->w[1]) return 0;
     uint64_t at = d->w[1] + RC_VALUE, n = d->w[2];
-    int64_t i = INT(k);
     if (i < 0) i += (int64_t)n;
     if ((uint64_t)i >= n) return 0;
     if (n < 64) {
@@ -513,7 +507,7 @@ static inline const Reg *letter(St *st, const Reg *d, const Reg *k) {
 PN int64_t op_index(Reg *r, St *st) {
     Reg *d = REG(_JIT_D), *k = REG(_JIT_B);
     const Reg *e = item(st, d, k, 0);
-    if (!e) e = letter(st, d, k);
+    if (!e && IS(k, T_INT)) e = letter(st, d, INT(k));
     if (!e || LAST(d) || (!rc_kind(e) && !PLAIN(e))) SLOW;
     uint64_t holder = d->w[1];
     COPY(d, e);
@@ -569,13 +563,123 @@ PN int64_t op_index(Reg *r, St *st) {
 ITER_NEXT(op_iter_next, 0)
 ITER_NEXT(op_iter_next_two, 1)
 
+// Steps of several ops (machine.rs `fused`), on from the last of them (`_JIT_JUMP`). `Get` of a local, its index
+// (an int `_JIT_IMM`, or the local `_JIT_B` plus it), `Index`: the item, the list's count left alone, no index put in a
+// register. `Get` of a local, `Member`: the field.
+static inline const Reg *local_item(const Reg *a, int64_t i) {
+    if (!IS(a, T_LIST)) return 0;
+    const char *l = (const char *)a->w[1];
+    if (*(const int64_t *)(l + HOLE(_JIT_LI_FLAG)) < 0) return 0;
+    uint64_t n = *(const uint64_t *)(l + HOLE(_JIT_LI_LEN));
+    if (i < 0) i += (int64_t)n;
+    return (uint64_t)i < n ? *(const Reg *const *)(l + HOLE(_JIT_LI_PTR)) + i : 0;
+}
+// An index's sum: one that wraps around is no list's index, from its end neither.
+#define PLUS(k, n) ((int64_t)((uint64_t)INT(k) + (uint64_t)(n)))
+#define PUT_ITEM(d, e) do {                                                            \
+        if (!(e) || !PLAIN(d)) SLOW;                                                    \
+        uint64_t w0 = (e)->w[0], w1 = (e)->w[1], w2 = (e)->w[2];                        \
+        if (!PLAIN(e)) {                                                               \
+            if (!rc_kind(e)) SLOW;                                                      \
+            count_up(w1, w2);                                                          \
+        }                                                                              \
+        (d)->w[0] = w0;                                                                 \
+        (d)->w[1] = w1;                                                                 \
+        (d)->w[2] = w2;                                                                 \
+        JUMP;                                                                          \
+    } while (0)
+PN int64_t op_local_item_i(Reg *r, St *st) {
+    Reg *d = REG(_JIT_D);
+    const Reg *e = local_item(REG(_JIT_A), IMM);
+    PUT_ITEM(d, e);
+}
+PN int64_t op_local_item(Reg *r, St *st) {
+    Reg *d = REG(_JIT_D), *k = REG(_JIT_B);
+    if (!IS(k, T_INT)) SLOW;
+    int64_t i = PLUS(k, IMM);
+    const Reg *a = REG(_JIT_A), *e = IS(a, T_STR) ? letter(st, a, i) : local_item(a, i);
+    PUT_ITEM(d, e);
+}
+PN int64_t op_local_member(Reg *r, St *st) {
+    Reg *d = REG(_JIT_D);
+    const Reg *e = field(REG(_JIT_A), 0);
+    PUT_ITEM(d, e);
+}
+// `xs[i][j]`: the second index the local `_JIT_N` plus `_JIT_IMM2`.
+PN int64_t op_local_item_2(Reg *r, St *st) {
+    Reg *d = REG(_JIT_D), *k = REG(_JIT_B), *k2 = REG(_JIT_N);
+    if (!IS(k, T_INT) || !IS(k2, T_INT)) SLOW;
+    const Reg *e = local_item(REG(_JIT_A), PLUS(k, IMM));
+    if (!e) SLOW;
+    e = local_item(e, PLUS(k2, IMM2));
+    PUT_ITEM(d, e);
+}
+// `xs[i] = v` on a local's list, `i` as above, `v` a local (`_JIT_N`), a plain constant (`_JIT_K`) or an int
+// (`_JIT_IMM2`), over an item whose drop is one less on its count at most.
+#define LOCAL_SET(name, V, OK, W0, W1, W2)                                             \
+    PN int64_t name(Reg *r, St *st) {                                                  \
+        const Reg *a = REG(_JIT_A), *k = REG(_JIT_B), *v = V;                           \
+        (void)v;                                                                        \
+        if (!IS(k, T_INT) || !(OK)) SLOW;                                               \
+        Reg *e = (Reg *)local_item(a, PLUS(k, IMM));                                    \
+        if (!e || *(const int64_t *)(a->w[1] + HOLE(_JIT_LI_FLAG)) != 0) SLOW;          \
+        if (!PLAIN(e)) {                                                                \
+            if (!COUNTS(e)) SLOW;                                                       \
+            *count(e) -= 1;                                                             \
+        }                                                                               \
+        uint64_t w0 = (W0), w1 = (W1), w2 = (W2);                                       \
+        if (v && rc_kind(v)) count_up(w1, w2);                                          \
+        e->w[0] = w0;                                                                   \
+        e->w[1] = w1;                                                                   \
+        e->w[2] = w2;                                                                   \
+        JUMP;                                                                          \
+    }
+LOCAL_SET(op_local_set, REG(_JIT_N), !IS(v, T_NONE) && (PLAIN(v) || rc_kind(v)), v->w[0], v->w[1], v->w[2])
+LOCAL_SET(op_local_set_k, konst(), PLAIN(v), v->w[0], v->w[1], v->w[2])
+LOCAL_SET(op_local_set_i, 0, 1, T_INT, (uint64_t)IMM2, 0)
+
+// `CallBuiltin` on what needs no Rust, the arguments in the registers after `_JIT_D`: `div` of two ints, `min`
+// and `max` of two (which count what their list would, 5.1), `abs` of an int.
+#define BUILTIN2(name, OK, X, MADE)                                                    \
+    PN int64_t name(Reg *r, St *st) {                                                  \
+        Reg *d = REG(_JIT_D), *a = d + 1, *b = d + 2;                                   \
+        if (!IS(a, T_INT) || !IS(b, T_INT) || !PLAIN(d)) SLOW;                          \
+        int64_t p = INT(a), q = INT(b);                                                 \
+        if (!(OK)) SLOW;                                                                \
+        int64_t x = (X);                                                                \
+        if (MADE) *st->made += MADE;                                                    \
+        EMPTY(a);                                                                       \
+        EMPTY(b);                                                                       \
+        put_int(d, x);                                                                  \
+        NEXT;                                                                           \
+    }
+BUILTIN2(op_div, q != 0 && q != -1, p / q - (p % q != 0 && (p < 0) != (q < 0)), 0)
+BUILTIN2(op_min, 1, p < q ? p : q, 3)
+BUILTIN2(op_max, 1, p > q ? p : q, 3)
+PN int64_t op_abs(Reg *r, St *st) {
+    Reg *d = REG(_JIT_D), *a = d + 1;
+    if (!IS(a, T_INT) || INT(a) == INT64_MIN || !PLAIN(d)) SLOW;
+    int64_t x = INT(a);
+    EMPTY(a);
+    put_int(d, x < 0 ? -x : x);
+    NEXT;
+}
+// `len(xs)` of a local's list: `Get` and the call as one.
+PN int64_t op_local_len(Reg *r, St *st) {
+    const Reg *a = REG(_JIT_A);
+    Reg *d = REG(_JIT_B);
+    if (!IS(a, T_LIST) || !PLAIN(d) || *(const int64_t *)(a->w[1] + HOLE(_JIT_LI_FLAG)) < 0) SLOW;
+    put_int(d, *(const int64_t *)(a->w[1] + HOLE(_JIT_LI_LEN)));
+    JUMP;
+}
+
 // `SetIndex`: a dict's new key, or as `Index` finds it, over an item that needs no drop: the list or dict, the index and
 // the value in the registers from `d` on, all three moved out.
 PN int64_t op_set_index(Reg *r, St *st) {
     Reg *d = REG(_JIT_D);
-    if (IS(d + 2, _JIT_T_NONE)) SLOW;
+    if (IS(d + 2, T_NONE)) SLOW;
     Reg *e;
-    if (IS(d, _JIT_T_DICT)) {
+    if (IS(d, T_DICT)) {
         if (LAST(d) || !key(d + 1)) SLOW;
         e = st->set_key(st, d);
         if ((uintptr_t)e == 1) {
@@ -605,16 +709,16 @@ PN int64_t op_set_index(Reg *r, St *st) {
 PN int64_t op_prep_method(Reg *r, St *st) {
     const Reg *d = REG(_JIT_D);
     uint64_t kind = *hint() >> 16;
-    if (IS(d, _JIT_T_LIST) && kind == U(_JIT_B)) NEXT;
-    if (IS(d, _JIT_T_STR) && kind == U(_JIT_A)) NEXT;
-    if (U(_JIT_N) && IS(d, _JIT_T_DICT) && !NAMED(d)) NEXT;
+    if (IS(d, T_LIST) && kind == U(_JIT_B)) NEXT;
+    if (IS(d, T_STR) && kind == U(_JIT_A)) NEXT;
+    if (U(_JIT_N) && IS(d, T_DICT) && !NAMED(d)) NEXT;
     SLOW;
 }
 // `CallMethod`, `xs.push(x)` (`_JIT_IMM`: what `Name::method` is then) with room in the list: two more
 // values made (5.1), as the VM counts them; null over the list.
 PN int64_t op_push(Reg *r, St *st) {
     Reg *d = REG(_JIT_D);
-    if (!IS(d, _JIT_T_LIST) || *hint() != (uint32_t)IMM || LAST(d) || IS(d + 1, _JIT_T_NONE)) SLOW;
+    if (!IS(d, T_LIST) || *hint() != (uint32_t)IMM || LAST(d) || IS(d + 1, T_NONE)) SLOW;
     char *l = (char *)d->w[1];
     uint64_t *len = (uint64_t *)(l + HOLE(_JIT_LI_LEN)), n = *len;
     if (*(int64_t *)(l + HOLE(_JIT_LI_FLAG)) != 0 || n >= *(uint64_t *)(l + HOLE(_JIT_LI_CAP))) SLOW;
@@ -626,7 +730,7 @@ PN int64_t op_push(Reg *r, St *st) {
     *len = n + 1;
     *st->made += 2;
     *(int64_t *)l -= 1;
-    d->w[0] = (uint8_t)HOLE(_JIT_T_PLO);
+    d->w[0] = T_NULL;
     EMPTY(d + 1);
     NEXT;
 }
@@ -637,7 +741,7 @@ PN int64_t op_push(Reg *r, St *st) {
 PN int64_t op_dict_get(Reg *r, St *st) {
     Reg *d = REG(_JIT_D), *k = d + 1, *x = d + 2;
     int two = U(_JIT_N) == 2;
-    if (!IS(d, _JIT_T_DICT) || *hint() != (uint32_t)IMM || LAST(d) || NAMED(d) || !key(k)) SLOW;
+    if (!IS(d, T_DICT) || *hint() != (uint32_t)IMM || LAST(d) || NAMED(d) || !key(k)) SLOW;
     const Reg *e = st->find(st, d, k);
     uint64_t holder = d->w[1];
     if (e) {
@@ -651,7 +755,7 @@ PN int64_t op_dict_get(Reg *r, St *st) {
         d->w[1] = w1;
         d->w[2] = w2;
     } else {
-        d->w[0] = (uint8_t)HOLE(_JIT_T_PLO);
+        d->w[0] = T_NULL;
     }
     *(int64_t *)holder -= 1;
     DROP_KEY(k);
@@ -673,7 +777,7 @@ PN int64_t op_member(Reg *r, St *st) {
 PN int64_t op_set_member(Reg *r, St *st) {
     Reg *d = REG(_JIT_D);
     Reg *e = field(d, 1);
-    if (!e || LAST(d) || !PLAIN(e) || IS(d + 1, _JIT_T_NONE)) SLOW;
+    if (!e || LAST(d) || !PLAIN(e) || IS(d + 1, T_NONE)) SLOW;
     uint64_t w0 = d[1].w[0], w1 = d[1].w[1], w2 = d[1].w[2];
     e->w[0] = w0;
     e->w[1] = w1;
@@ -733,68 +837,96 @@ PN int64_t op_index_old(Reg *r, St *st) {
 STORE_OPS(op_cmember, field(d, 1), 1)
 STORE_OPS(op_cindex, item(st, d, d + 1, 1), 2)
 
-// `Bin` and `BinI` on two ints: a stencil per operator and per operand that is a temporary
-// (`_ta`, `_tb`, `_tab`). B is `RR` (`_JIT_B`'s int, and whether it is one) or `RI` (the immediate).
-#define BIN(name, B_INT, B_OK, TA, TB, EXPR, PUT)                                      \
-    PN int64_t name(Reg *r, St *st) {                                                  \
+// `Bin` and `BinI` on two ints or two floats (an immediate is either): a stencil per operator and per operand
+// that is a temporary (`_ta`, `_tb`, `_tab`). B is `RR` (`_JIT_B`'s int, whether it is one, whether it is a float,
+// and its float) or `RI` (the immediate).
+FL static inline double as_float(const Reg *p) {
+    double x;
+    __builtin_memcpy(&x, &p->w[1], 8);
+    return x;
+}
+#define BIN(name, B_INT, B_OK, B_FL, B_NUM, TA, TB, EXPR, PUT, FLOAT_PUT)              \
+    FL PN int64_t name(Reg *r, St *st) {                                               \
         Reg *a = REG(_JIT_A), *d = REG(_JIT_D);                                         \
-        if (!IS(a, _JIT_T_INT) || !(B_OK) || !PLAIN(d)) SLOW;                           \
-        int64_t p = INT(a), q = (B_INT), x;                                             \
-        (void)x;                                                                        \
-        EXPR;                                                                           \
+        if (!PLAIN(d)) SLOW;                                                            \
+        if (IS(a, T_INT) && (B_OK)) {                                                   \
+            int64_t p = INT(a), q = (B_INT), x;                                         \
+            (void)x;                                                                    \
+            EXPR;                                                                       \
+            FORGET(_JIT_A, TA);                                                         \
+            FORGET(_JIT_B, TB);                                                         \
+            PUT;                                                                        \
+            NEXT;                                                                       \
+        }                                                                               \
+        if (!IS(a, T_FLOAT) || !(B_FL)) SLOW;                                           \
+        double p = as_float(a), q = (B_NUM);                                            \
         FORGET(_JIT_A, TA);                                                             \
         FORGET(_JIT_B, TB);                                                             \
-        PUT;                                                                            \
+        FLOAT_PUT;                                                                      \
         NEXT;                                                                           \
     }
-#define RR INT(REG(_JIT_B)), IS(REG(_JIT_B), _JIT_T_INT)
-#define RI IMM, 1
-// (`RR` and `RI` reach these already split in two: BI, BO.)
-#define BIN_RR(name, BI, BO, EXPR, PUT)                                                \
-    BIN(name, BI, BO, 0, 0, EXPR, PUT) BIN(name##_ta, BI, BO, 1, 0, EXPR, PUT)         \
-    BIN(name##_tb, BI, BO, 0, 1, EXPR, PUT) BIN(name##_tab, BI, BO, 1, 1, EXPR, PUT)
-#define BIN_RI(name, BI, BO, EXPR, PUT) BIN(name, BI, BO, 0, 0, EXPR, PUT) BIN(name##_ta, BI, BO, 1, 0, EXPR, PUT)
-#define ARITH(name, BX, B, BUILTIN) BX(name, B, if (BUILTIN(p, q, &x)) SLOW, put_int(d, x))
-#define CMP(name, BX, B, OP) BX(name, B, , put_bool(d, p OP q))
-// Floored, as `ops::floor_rem_int`; by zero, the VM raises it.
-#define REM(name, BX, B) BX(name, B, if (q == 0) SLOW; x = (q == -1) ? 0 : p % q; if (x != 0 && ((x < 0) != (q < 0))) x += q, put_int(d, x))
+#define RR INT(REG(_JIT_B)), IS(REG(_JIT_B), T_INT), IS(REG(_JIT_B), T_FLOAT), as_float(REG(_JIT_B))
+#define RI IMM, 1, 1, (double)IMM
+// (`RR` and `RI` reach these already split: BI, BO, BF, BN.)
+#define BIN_RR(name, BI, BO, BF, BN, EXPR, PUT, FP)                                    \
+    BIN(name, BI, BO, BF, BN, 0, 0, EXPR, PUT, FP) BIN(name##_ta, BI, BO, BF, BN, 1, 0, EXPR, PUT, FP) \
+    BIN(name##_tb, BI, BO, BF, BN, 0, 1, EXPR, PUT, FP) BIN(name##_tab, BI, BO, BF, BN, 1, 1, EXPR, PUT, FP)
+#define BIN_RI(name, BI, BO, BF, BN, EXPR, PUT, FP)                                    \
+    BIN(name, BI, BO, BF, BN, 0, 0, EXPR, PUT, FP) BIN(name##_ta, BI, BO, BF, BN, 1, 0, EXPR, PUT, FP)
+#define ARITH(name, BX, B, BUILTIN, OP) BX(name, B, if (BUILTIN(p, q, &x)) SLOW, put_int(d, x), put_float(d, p OP q))
+#define CMP(name, BX, B, OP) BX(name, B, , put_bool(d, p OP q), put_bool(d, p OP q))
+// Floored, as `ops::floor_rem_int`; by zero, the VM raises it. (Floats: the VM's.)
+#define REM(name, BX, B) BX(name, B, if (q == 0) SLOW; x = (q == -1) ? 0 : p % q; if (x != 0 && ((x < 0) != (q < 0))) x += q, put_int(d, x), (void)p; (void)q)
 
-ARITH(op_add_rr, BIN_RR, RR, __builtin_add_overflow)
-ARITH(op_sub_rr, BIN_RR, RR, __builtin_sub_overflow)
-ARITH(op_mul_rr, BIN_RR, RR, __builtin_mul_overflow)
-REM(op_rem_rr, BIN_RR, RR)
+ARITH(op_add_rr, BIN_RR, RR, __builtin_add_overflow, +)
+ARITH(op_sub_rr, BIN_RR, RR, __builtin_sub_overflow, -)
+ARITH(op_mul_rr, BIN_RR, RR, __builtin_mul_overflow, *)
 CMP(op_lt_rr, BIN_RR, RR, <)
 CMP(op_le_rr, BIN_RR, RR, <=)
 CMP(op_gt_rr, BIN_RR, RR, >)
 CMP(op_ge_rr, BIN_RR, RR, >=)
 CMP(op_eq_rr, BIN_RR, RR, ==)
 CMP(op_ne_rr, BIN_RR, RR, !=)
-ARITH(op_add_ri, BIN_RI, RI, __builtin_add_overflow)
-ARITH(op_sub_ri, BIN_RI, RI, __builtin_sub_overflow)
-ARITH(op_mul_ri, BIN_RI, RI, __builtin_mul_overflow)
-REM(op_rem_ri, BIN_RI, RI)
+ARITH(op_add_ri, BIN_RI, RI, __builtin_add_overflow, +)
+ARITH(op_sub_ri, BIN_RI, RI, __builtin_sub_overflow, -)
+ARITH(op_mul_ri, BIN_RI, RI, __builtin_mul_overflow, *)
 CMP(op_lt_ri, BIN_RI, RI, <)
 CMP(op_le_ri, BIN_RI, RI, <=)
 CMP(op_gt_ri, BIN_RI, RI, >)
 CMP(op_ge_ri, BIN_RI, RI, >=)
 CMP(op_eq_ri, BIN_RI, RI, ==)
 CMP(op_ne_ri, BIN_RI, RI, !=)
+#undef RR
+#undef RI
+#define RR INT(REG(_JIT_B)), IS(REG(_JIT_B), T_INT), 0, 0
+#define RI IMM, 1, 0, 0
+REM(op_rem_rr, BIN_RR, RR)
+REM(op_rem_ri, BIN_RI, RI)
+#undef RR
+#undef RI
+#define RR INT(REG(_JIT_B)), IS(REG(_JIT_B), T_INT), IS(REG(_JIT_B), T_FLOAT), as_float(REG(_JIT_B))
+#define RI IMM, 1, 1, (double)IMM
 
-// `JumpCmp` and `JumpCmpI` on two ints: to `_JIT_JUMP` when the comparison is false.
-#define JCMP(name, B_INT, B_OK, TA, TB, OP)                                            \
-    PN int64_t name(Reg *r, St *st) {                                                  \
+// `JumpCmp` and `JumpCmpI` on the same: to `_JIT_JUMP` when the comparison is false.
+#define JCMP(name, B_INT, B_OK, B_FL, B_NUM, TA, TB, OP)                               \
+    FL PN int64_t name(Reg *r, St *st) {                                               \
         Reg *a = REG(_JIT_A);                                                           \
-        if (!IS(a, _JIT_T_INT) || !(B_OK)) SLOW;                                        \
-        int64_t p = INT(a), q = (B_INT);                                                \
+        int yes;                                                                        \
+        if (IS(a, T_INT) && (B_OK)) {                                                   \
+            yes = INT(a) OP (B_INT);                                                    \
+        } else {                                                                        \
+            if (!IS(a, T_FLOAT) || !(B_FL)) SLOW;                                       \
+            yes = as_float(a) OP (B_NUM);                                               \
+        }                                                                               \
         FORGET(_JIT_A, TA);                                                             \
         FORGET(_JIT_B, TB);                                                             \
-        if (p OP q) NEXT;                                                               \
+        if (yes) NEXT;                                                                  \
         JUMP;                                                                           \
     }
-#define JCMP_RR(name, BI, BO, OP)                                                      \
-    JCMP(name, BI, BO, 0, 0, OP) JCMP(name##_ta, BI, BO, 1, 0, OP)                     \
-    JCMP(name##_tb, BI, BO, 0, 1, OP) JCMP(name##_tab, BI, BO, 1, 1, OP)
-#define JCMP_RI(name, BI, BO, OP) JCMP(name, BI, BO, 0, 0, OP) JCMP(name##_ta, BI, BO, 1, 0, OP)
+#define JCMP_RR(name, BI, BO, BF, BN, OP)                                              \
+    JCMP(name, BI, BO, BF, BN, 0, 0, OP) JCMP(name##_ta, BI, BO, BF, BN, 1, 0, OP)     \
+    JCMP(name##_tb, BI, BO, BF, BN, 0, 1, OP) JCMP(name##_tab, BI, BO, BF, BN, 1, 1, OP)
+#define JCMP_RI(name, BI, BO, BF, BN, OP) JCMP(name, BI, BO, BF, BN, 0, 0, OP) JCMP(name##_ta, BI, BO, BF, BN, 1, 0, OP)
 // A macro's arguments split only after they expand: these pass `RR`/`RI` through once more.
 #define JC(X, name, B, OP) X(name, B, OP)
 JC(JCMP_RR, op_jlt_rr, RR, <)
@@ -815,7 +947,7 @@ PN int64_t op_jump(Reg *r, St *st) { JUMP; }
 // `JumpIfNot` on a bool (moved out, as the VM takes it).
 PN int64_t op_jump_if_not(Reg *r, St *st) {
     Reg *c = REG(_JIT_A);
-    if (!IS(c, _JIT_T_BOOL)) SLOW;
+    if (!IS(c, T_BOOL)) SLOW;
     int yes = get_bool(c);
     EMPTY(c);
     if (yes) NEXT;
@@ -826,7 +958,7 @@ PN int64_t op_jump_if_not(Reg *r, St *st) {
 #define JNULL(name, TEMP, YES, NO)                                                     \
     PN int64_t name(Reg *r, St *st) {                                                  \
         Reg *c = REG(_JIT_A);                                                           \
-        int null = IS(c, _JIT_T_PLO);                                                   \
+        int null = IS(c, T_NULL);                                                   \
         if (TEMP) LET(c);                                                               \
         if (null) YES;                                                                  \
         NO;                                                                             \
@@ -841,11 +973,11 @@ JNULL(op_jvalue_t, 1, NEXT, JUMP)
 #define NEG(name, TEMP)                                                                \
     PN int64_t name(Reg *r, St *st) {                                                  \
         Reg *a = REG(_JIT_A), *d = REG(_JIT_D);                                         \
-        int f = IS(a, _JIT_T_FLOAT);                                                    \
-        if ((!f && (!IS(a, _JIT_T_INT) || INT(a) == INT64_MIN)) || !PLAIN(d)) SLOW;     \
+        int f = IS(a, T_FLOAT);                                                    \
+        if ((!f && (!IS(a, T_INT) || INT(a) == INT64_MIN)) || !PLAIN(d)) SLOW;     \
         int64_t x = f ? INT(a) ^ INT64_MIN : -INT(a);                                   \
         FORGET(_JIT_A, TEMP);                                                           \
-        d->w[0] = f ? (uint8_t)HOLE(_JIT_T_FLOAT) : (uint8_t)HOLE(_JIT_T_INT);          \
+        d->w[0] = f ? T_FLOAT : T_INT;          \
         d->w[1] = (uint64_t)x;                                                          \
         NEXT;                                                                           \
     }
@@ -854,7 +986,7 @@ NEG(op_neg_t, 1)
 #define NOT(name, TEMP)                                                                \
     PN int64_t name(Reg *r, St *st) {                                                  \
         Reg *a = REG(_JIT_A), *d = REG(_JIT_D);                                         \
-        if (!IS(a, _JIT_T_BOOL) || !PLAIN(d)) SLOW;                                     \
+        if (!IS(a, T_BOOL) || !PLAIN(d)) SLOW;                                     \
         int x = !get_bool(a);                                                           \
         FORGET(_JIT_A, TEMP);                                                           \
         put_bool(d, x);                                                                 \
@@ -872,7 +1004,7 @@ PN int64_t op_loop_lt(Reg *r, St *st) {
 // `Inc`: a range's counter, below its end, so it can't overflow.
 PN int64_t op_inc(Reg *r, St *st) {
     Reg *a = REG(_JIT_A);
-    if (IS(a, _JIT_T_INT)) INT(a) = (int64_t)((uint64_t)INT(a) + 1);
+    if (IS(a, T_INT)) INT(a) = (int64_t)((uint64_t)INT(a) + 1);
     NEXT;
 }
 
@@ -884,25 +1016,32 @@ PN int64_t op_declare_int(Reg *r, St *st) {
     NEXT;
 }
 
-// `CompoundI` and `Compound` (`x op= y`) on ints, in place; `_tb`: the right side a temporary.
-#define COMPOUND(name, B_INT, B_OK, TB, BUILTIN)                                       \
-    PN int64_t name(Reg *r, St *st) {                                                  \
+// `CompoundI` and `Compound` (`x op= y`) on two ints or two floats, in place; `_tb`: the right side a temporary.
+#define COMPOUND(name, B_INT, B_OK, B_FL, B_NUM, TB, BUILTIN, OP)                      \
+    FL PN int64_t name(Reg *r, St *st) {                                               \
         Reg *a = REG(_JIT_A);                                                           \
-        if (!IS(a, _JIT_T_INT) || !(B_OK)) SLOW;                                        \
-        int64_t x;                                                                      \
-        if (BUILTIN(INT(a), (B_INT), &x)) SLOW;                                         \
+        if (IS(a, T_INT) && (B_OK)) {                                                   \
+            int64_t x;                                                                  \
+            if (BUILTIN(INT(a), (B_INT), &x)) SLOW;                                     \
+            FORGET(_JIT_B, TB);                                                         \
+            INT(a) = x;                                                                 \
+            NEXT;                                                                       \
+        }                                                                               \
+        if (!IS(a, T_FLOAT) || !(B_FL)) SLOW;                                           \
+        double x = as_float(a) OP (B_NUM);                                              \
         FORGET(_JIT_B, TB);                                                             \
-        INT(a) = x;                                                                     \
+        put_float(a, x);                                                                \
         NEXT;                                                                           \
     }
-#define CO_RI(name, BI, BO, BUILTIN) COMPOUND(name, BI, BO, 0, BUILTIN)
-#define CO_RR(name, BI, BO, BUILTIN) COMPOUND(name, BI, BO, 0, BUILTIN) COMPOUND(name##_tb, BI, BO, 1, BUILTIN)
-JC(CO_RI, op_cadd_ri, RI, __builtin_add_overflow)
-JC(CO_RI, op_csub_ri, RI, __builtin_sub_overflow)
-JC(CO_RI, op_cmul_ri, RI, __builtin_mul_overflow)
-JC(CO_RR, op_cadd_rr, RR, __builtin_add_overflow)
-JC(CO_RR, op_csub_rr, RR, __builtin_sub_overflow)
-JC(CO_RR, op_cmul_rr, RR, __builtin_mul_overflow)
+#define CO_RI(name, BI, BO, BF, BN, ...) COMPOUND(name, BI, BO, BF, BN, 0, __VA_ARGS__)
+#define CO_RR(name, BI, BO, BF, BN, ...) COMPOUND(name, BI, BO, BF, BN, 0, __VA_ARGS__) COMPOUND(name##_tb, BI, BO, BF, BN, 1, __VA_ARGS__)
+#define CO(X, name, B, ...) X(name, B, __VA_ARGS__)
+CO(CO_RI, op_cadd_ri, RI, __builtin_add_overflow, +)
+CO(CO_RI, op_csub_ri, RI, __builtin_sub_overflow, -)
+CO(CO_RI, op_cmul_ri, RI, __builtin_mul_overflow, *)
+CO(CO_RR, op_cadd_rr, RR, __builtin_add_overflow, +)
+CO(CO_RR, op_csub_rr, RR, __builtin_sub_overflow, -)
+CO(CO_RR, op_cmul_rr, RR, __builtin_mul_overflow, *)
 
 // `Clear`.
 PN int64_t op_clear(Reg *r, St *st) {
@@ -919,11 +1058,12 @@ PN int64_t op_enter(Reg *r, St *st) {
 
 // `Leave`: the scope's registers (`_JIT_A` is its first, `_JIT_N` how many) left as a frame is
 // (`env::leave_registers`): a tick, then, unless the collector has work, its registers emptied in
-// order; from one that is freed with it on they go to Rust, as does all of it when it has.
+// order; from one that is freed with it on they go to Rust, as does all of it when it has. (No slow path but
+// for a panic there.)
 PN int64_t op_leave(Reg *r, St *st) {
     uint64_t first = (uint64_t)HOLE(_JIT_A), n = (uint64_t)HOLE(_JIT_N);
     if (*st->made >= *st->gc_at) {
-        if (!st->leave(st, first, n)) SLOW;
+        if (!st->leave(st, first, n)) STEP;
         r = st->r;
         NEXT;
     }
@@ -932,7 +1072,7 @@ PN int64_t op_leave(Reg *r, St *st) {
     for (uint64_t i = 0; i < n; i++) {
         if (!PLAIN(p + i)) {
             if (!COUNTS(p + i)) {
-                if (!st->empty(st, first + i, n - i)) SLOW;
+                if (!st->empty(st, first + i, n - i)) STEP;
                 r = st->r;
                 NEXT;
             }
@@ -942,6 +1082,41 @@ PN int64_t op_leave(Reg *r, St *st) {
     }
     NEXT;
 }
+// A small scope (`_JIT_D`: its first register) whose registers all can be emptied here; else the tick isn't
+// counted yet, and `op_leave` begins again.
+#define LEAVE(name, SIZE)                                                              \
+    PN int64_t name(Reg *r, St *st) {                                                  \
+        if (*st->made >= *st->gc_at) SLOW;                                              \
+        Reg *p = REG(_JIT_D);                                                           \
+        _Pragma("unroll") for (int i = 0; i < SIZE; i++) LET(p + i);                    \
+        *st->ticks += 1;                                                               \
+        NEXT;                                                                          \
+    }
+LEAVE(op_leave_1, 1)
+LEAVE(op_leave_2, 2)
+LEAVE(op_leave_3, 3)
+LEAVE(op_leave_4, 4)
+
+// Such a scope left at the end of a round of a range's loop, and the next round begun: the counter (`_JIT_B`, its
+// end in the next register) up, the scope entered again, its first register, the loop variable, set, then on
+// after all that (`_JIT_JUMP`). After the last round the ops that follow `Leave` find that themselves.
+#define ROUND(name, SIZE)                                                              \
+    PN int64_t name(Reg *r, St *st) {                                                  \
+        if (*st->made >= *st->gc_at) SLOW;                                              \
+        Reg *p = REG(_JIT_D), *c = REG(_JIT_B);                                         \
+        _Pragma("unroll") for (int i = 0; i < SIZE; i++) LET(p + i);                    \
+        *st->ticks += 1;                                                               \
+        int64_t i = (int64_t)((uint64_t)INT(c) + 1);                                    \
+        if (!IS(c, T_INT) || i >= INT(c + 1)) NEXT;                                     \
+        INT(c) = i;                                                                     \
+        *st->made += SIZE + 1;                                                          \
+        put_int(p, i);                                                                  \
+        JUMP;                                                                          \
+    }
+ROUND(op_round_1, 1)
+ROUND(op_round_2, 2)
+ROUND(op_round_3, 3)
+ROUND(op_round_4, 4)
 
 // `EnvGet` (`_JIT_A` hops, `_JIT_B` index, `_JIT_D` the register), `EnvSet` (`_JIT_D` the
 // value's register) and `CompoundEnv*` (`_JIT_N` the operator and the kind of right side,
@@ -960,7 +1135,7 @@ static inline Reg *outer(St *st, uint64_t hops, uint64_t index, int write) {
     if ((write ? flag != 0 : flag < 0) || index >= *(uint64_t *)(fr + U(_JIT_FR_LEN))) return 0;
     char *slot = *(char **)(fr + U(_JIT_FR_PTR)) + index * U(_JIT_SLOT_SIZE);
     Reg *v = (Reg *)(slot + U(_JIT_SLOT_VALUE));
-    if (IS(v, _JIT_T_NONE) || (write && *(uint8_t *)(slot + U(_JIT_SLOT_CONST)))) return 0;
+    if (IS(v, T_NONE) || (write && *(uint8_t *)(slot + U(_JIT_SLOT_CONST)))) return 0;
     return v;
 }
 
@@ -978,7 +1153,7 @@ PN int64_t op_env_get(Reg *r, St *st) {
 
 PN int64_t op_env_set(Reg *r, St *st) {
     Reg *v = outer(st, U(_JIT_A), U(_JIT_B), 1), *s = r + U(_JIT_D);
-    if (v && PLAIN(v) && !IS(s, _JIT_T_NONE)) {
+    if (v && PLAIN(v) && !IS(s, T_NONE)) {
         uint64_t w0 = s->w[0], w1 = s->w[1], w2 = s->w[2];
         v->w[0] = w0;
         v->w[1] = w1;
@@ -994,11 +1169,11 @@ PN int64_t op_env_set(Reg *r, St *st) {
 PN int64_t op_cenv(Reg *r, St *st) {
     uint64_t kind = U(_JIT_N) >> 8, op = U(_JIT_N) & 0xff, at = (uint32_t)IMM;
     Reg *v = outer(st, U(_JIT_A), U(_JIT_B), 1);
-    if (v && IS(v, _JIT_T_INT)) {
+    if (v && IS(v, T_INT)) {
         int64_t q = IMM, x;
         if (kind) {
             const Reg *b = kind == 1 ? r + at : outer(st, at >> 16, at & 0xffff, 0);
-            if (!b || !IS(b, _JIT_T_INT)) goto helper;
+            if (!b || !IS(b, T_INT)) goto helper;
             q = INT(b);
         }
         if (op == 0 ? __builtin_add_overflow(INT(v), q, &x) : op == 1 ? __builtin_sub_overflow(INT(v), q, &x) : __builtin_mul_overflow(INT(v), q, &x)) goto helper;
@@ -1045,7 +1220,7 @@ static inline void *after(void) {
 // Whether register `f` holds a function made where the one the site's cache saw was, and the cache is
 // good.
 static inline int seen(St *st, Reg *f, Cache *c) {
-    return IS(f, _JIT_T_FUNC) && FN_DECL(f) == c->decl && FN_KIND(f) == 0 && c->epoch == *st->epoch;
+    return IS(f, T_FUNC) && FN_DECL(f) == c->decl && FN_KIND(f) == 0 && c->epoch == *st->epoch;
 }
 
 // Whether the collector is told when the running closure's last holder but one goes
@@ -1068,8 +1243,8 @@ PN int64_t op_ret(Reg *r, St *st) {
     uint64_t len = *st->frames_len, src = U(_JIT_A), n = U(_JIT_N);
     Reg *v = r + src;
     int null = src == 0xffff;
-    if (len != st->floor && *st->made < *st->gc_at && (null || (PLAIN(v) ? !IS(v, _JIT_T_NONE) : rc_kind(v) && (U(_JIT_B) || !IS(v, _JIT_T_FUNC))))) {
-        uint64_t w0 = (uint8_t)HOLE(_JIT_T_PLO), w1 = 0, w2 = 0;
+    if (len != st->floor && *st->made < *st->gc_at && (null || (PLAIN(v) ? !IS(v, T_NONE) : rc_kind(v) && (U(_JIT_B) || !IS(v, T_FUNC))))) {
+        uint64_t w0 = T_NULL, w1 = 0, w2 = 0;
         if (!null) {
             // A local's too: its copy and its register's end are one move.
             w0 = v->w[0], w1 = v->w[1], w2 = v->w[2];
@@ -1147,7 +1322,7 @@ PN int64_t op_prep(Reg *r, St *st) {
 PN int64_t op_prep_field(Reg *r, St *st) {
     Reg *d = REG(_JIT_D);
     const Reg *e = field(d, 0);
-    if (!e || !IS(e, _JIT_T_FUNC)) SLOW;
+    if (!e || !IS(e, T_FUNC)) SLOW;
     COPY(d + 1, e);
     NEXT;
 }
@@ -1157,7 +1332,7 @@ PN int64_t op_prep_field(Reg *r, St *st) {
 PN int64_t op_call_field(Reg *r, St *st) {
     Cache *c = cache();
     Reg *f = r + U(_JIT_A);
-    if (IS(f, _JIT_T_NONE)) SLOW;
+    if (IS(f, T_NONE)) SLOW;
     if (seen(st, f, c) && *st->depth < st->depth_limit) {
         *st->made += c->made;
         NEXT;
@@ -1245,7 +1420,7 @@ PN int64_t op_stop_if_interrupted(Reg *r, St *st) {
 
 // `RangeCheck`: a range's bounds are ints (else the VM raises its TypeError).
 PN int64_t op_range_check(Reg *r, St *st) {
-    if (!IS(REG(_JIT_A), _JIT_T_INT) || !IS(REG(_JIT_B), _JIT_T_INT)) SLOW;
+    if (!IS(REG(_JIT_A), T_INT) || !IS(REG(_JIT_B), T_INT)) SLOW;
     NEXT;
 }
 

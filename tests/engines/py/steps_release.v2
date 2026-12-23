@@ -1,0 +1,113 @@
+// requires: py
+// built: collects cycles at other times (DOCS 15.1)
+// INTERNALS 5.13: what machine code does as one step counts, holds and lets go of values as the ops it stands for: an item
+// read and set, the registers of a round's scope, and what a round and a `min` count toward the next collection (5.1).
+@py {
+    class Watch:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            print("freed", self.name)
+    def say(text):
+        print(text)
+    @export { Watch, say }
+}
+import { Watch, say } from @py
+func watched(names) { return names.map(n => [Watch(n)]) }
+func empty(xs) { while len(xs) > 0 { xs.pop() } }
+func get(xs, i) { return xs[i] }
+func deep(g, i, j) { return g[i][j] }
+func put(xs, i, v) {
+    xs[i] = v
+    say("set")
+}
+func clear(xs, i) {
+    xs[i] = null
+    say("null")
+    xs[i + 1] = 7
+    say("7")
+}
+
+let xs = watched(["a", "b"])
+let held = get(xs, 0)
+empty(xs)
+say("a is held")
+held = null
+let grid = [watched(["c", "d"])]
+held = deep(grid, 0, 1)
+grid = null
+say("d is held")
+held = null
+
+xs = watched(["e", "f", "g"])
+let v = [Watch("v")]
+put(xs, 0, v)
+clear(xs, 1)
+empty(xs)
+say("v is held")
+v = null
+
+let kept = [Watch("kept")]
+put([kept, 1], 0, 1)
+clear([1, kept, 1], 1)
+kept = null
+
+func whiles(n) {
+    let i = 0
+    while i < n { say("next"); let a = [Watch("${i} of one")]; i += 1; say("made") }
+    while i < 2 * n { say("next"); let a = i; let b = [Watch("${i} of two")]; i += 1; say("made") }
+    while i < 3 * n { say("next"); let a = i; let b = a; let c = [Watch("${b} of three")]; i += 1; say("made") }
+    while i < 4 * n { say("next"); let a = i; let b = a; let c = b; let d = [Watch("${c} of four")]; i += 1; say("made") }
+    say("after")
+}
+whiles(2)
+func rounds(n) {
+    for i in 0..n { i = [Watch("${i} of one")] }
+    for i in 0..n { say("next"); let a = [Watch("${i} of two")]; say("made") }
+    for i in 0..n { say("next"); let a = [Watch("${i} of three")]; let b = [Watch("and its other")]; say("made") }
+    for i in 0..n { say("next"); let a = i; let b = a; let c = [Watch("${b} of four")]; say("made") }
+    for i in 0..n { say("next"); let a = i; let b = a; let c = b; let d = [Watch("${c} of five")]; say("made") }
+    say("after")
+}
+rounds(2)
+func still(n) {
+    let out = []
+    for i in 0..n { let a = [Watch("${i} kept")]; out.push(a) }
+    say("kept")
+    return out
+}
+still(1)
+
+// A cycle waits for the collection that 100,000 made values start. A round is 7: its scope of three variables, 4, and
+// what `min` counts, 3. So in the round 14,286, or a few before (what the program made until then).
+func knot() {
+    let o = {w: Watch("cycle"), f: null}
+    return [o, () => o]
+}
+func tied() {
+    let p = knot()
+    p[0].f = p.pop()
+}
+func pacing(n) {
+    let t = 0
+    for i in 0..n {
+        let a = i
+        let b = min(a, 5)
+        t += b
+        if i % 500 == 0 && i > 13000 && i < 15500 { say("round ${i}") }
+    }
+}
+tied()
+pacing(20000)
+// Then 5,714 rounds more and 40,000 values, so 60,000 to the next: a `while`'s round is 3.
+func while_pacing(n) {
+    let i = 0
+    while i < n {
+        let a = i
+        let b = a
+        i = b + 1
+        if i % 500 == 0 && i > 19000 && i < 21000 { say("round ${i}") }
+    }
+}
+tied()
+while_pacing(25000)
