@@ -47,4 +47,4 @@ for x in gen2 {
 }
 gen2 = null
 @js { }
-print(@js { require("vm").runInNewContext("gc")(); process.v2GenRef.deref() === undefined })
+print(@js { require("v8").setFlagsFromString("--expose-gc"); require("vm").runInNewContext("gc")(); process.v2GenRef.deref() === undefined })

@@ -29,4 +29,4 @@ fs = null
 @js { }
 @js { }
 print(@js { process.v2Refs.filter((r) => r.deref() === undefined).length })
-print(@js { require("vm").runInNewContext("gc")(); process.v2MapRef.deref() === undefined })
+print(@js { require("v8").setFlagsFromString("--expose-gc"); require("vm").runInNewContext("gc")(); process.v2MapRef.deref() === undefined })

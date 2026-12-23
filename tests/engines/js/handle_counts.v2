@@ -9,11 +9,11 @@ let h = @js { process.v2Things.shift() }
 print(type(h))
 h = null
 @js { }
-print(@js { require("vm").runInNewContext("gc")(); process.v2Refs[0].deref() === undefined })
+print(@js { require("v8").setFlagsFromString("--expose-gc"); require("vm").runInNewContext("gc")(); process.v2Refs[0].deref() === undefined })
 try {
     let value = @js { [process.v2Things.shift(), "\ud800"] }
 } catch e {
     print(e.type)
 }
 @js { }
-print(@js { require("vm").runInNewContext("gc")(); process.v2Refs[1].deref() === undefined })
+print(@js { require("v8").setFlagsFromString("--expose-gc"); require("vm").runInNewContext("gc")(); process.v2Refs[1].deref() === undefined })

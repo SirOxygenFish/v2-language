@@ -7,7 +7,6 @@
 // their getters create libuv handles on the protocol fds (14.4).
 const fs = require('fs');
 const vm = require('vm');
-const v8 = require('v8');
 const path = require('path');
 const Module = require('module');
 const stream = require('stream');
@@ -18,8 +17,19 @@ const util = require('util');
 const child_process = require('child_process');
 const tty = require('tty');
 
-v8.setFlagsFromString('--expose-gc');
-const gc = vm.runInNewContext('gc');
+// V8's collector, got at its first use. Not at the start: loading v8 takes 1.6 ms, and while a flag differs from what Node was
+// built with, V8 refuses Node's own compiled code, so each built-in a block requires would take 2 ms more.
+const { runInNewContext } = vm;
+let gc = () => {
+  gc = runInNewContext('globalThis.gc'); // there already under node --expose-gc
+  if (!gc) {
+    const v8 = process.getBuiltinModule('v8');
+    v8.setFlagsFromString('--expose-gc');
+    gc = runInNewContext('gc');
+    v8.setFlagsFromString('--no-expose-gc');
+  }
+  gc();
+};
 
 const VEP = 1;
 const LIMIT = 64 * 1024 * 1024; // bytes per frame, both directions (9.1)
@@ -1247,7 +1257,7 @@ function hostCall(target, args, name) {
 
 // Own names of the main realm's globalThis that a fresh context lacks: Node's globals.
 const NODE_GLOBALS = (() => {
-  const fresh = new Set(Object.getOwnPropertyNames(vm.runInNewContext('globalThis')));
+  const fresh = new Set(Object.getOwnPropertyNames(runInNewContext('globalThis')));
   return Object.getOwnPropertyNames(globalThis).filter((k) => !fresh.has(k) && k !== 'global' && k !== 'console');
 })();
 

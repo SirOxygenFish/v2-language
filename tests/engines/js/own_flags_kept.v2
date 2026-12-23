@@ -1,0 +1,16 @@
+// requires: js
+// A V8 flag that a block set stays set when the worker collects (every 200 functions passed, INTERNALS 11.9, 14.4).
+@js {
+    require('v8').setFlagsFromString('--expose-gc')
+    const vm = require('vm')
+    let last = null
+    function has_gc() { return vm.runInNewContext('typeof gc') }
+    function keep(f) { last = new WeakRef(f) }
+    function collected() { return last.deref() === undefined }
+    @export { has_gc, keep, collected }
+}
+import { has_gc, keep, collected } from @js
+for i in 0..201 {
+    keep(() => i)
+}
+print(has_gc(), collected())

@@ -645,7 +645,7 @@ Under `if __name__ == "__main__":`. Imports its stdlib before project folders jo
 
 ### 14.4 js.js
 
-Wraps the stdio getters, `console`, `fs` on fds 0–2 and `child_process` stdio before anything touches them; `process.exit` throws. Never-settling Promise: `the block's value is a Promise that can never settle: nothing is left for it to wait on`. `gc()` after 200 stubs (`GC_AFTER`). Floor: Node 22.13 (not 23.0, 23.1).
+Wraps the stdio getters, `console`, `fs` on fds 0–2 and `child_process` stdio before anything touches them; `process.exit` throws. Never-settling Promise: `the block's value is a Promise that can never settle: nothing is left for it to wait on`. `gc()` after 200 stubs (`GC_AFTER`), got at its first use, with V8's flags put back at once: while they differ from Node's, V8 refuses Node's compiled code of its built-ins (2 ms more for each one a block requires). Floor: Node 22.13 (not 23.0, 23.1).
 
 ### 14.5 Custom bridged adapters
 

@@ -1,0 +1,17 @@
+// requires: js
+// The worker has V8's flags as Node starts with them, before and after a collection it asked for (every 200 functions
+// passed, INTERNALS 11.9, 14.4): while they differ, V8 refuses Node's own compiled code, and each built-in a block requires loads slower.
+@js {
+    const vm = require('vm')
+    let last = null
+    function has_gc() { return vm.runInNewContext('typeof gc') }
+    function keep(f) { last = new WeakRef(f) }
+    function collected() { return last.deref() === undefined }
+    @export { has_gc, keep, collected }
+}
+import { has_gc, keep, collected } from @js
+print(has_gc())
+for i in 0..201 {
+    keep(() => i)
+}
+print(has_gc(), collected())
