@@ -10,6 +10,10 @@ publish = false
 name = "v2"
 path = "src/main.rs"
 
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 [dependencies]
 serde_json = { version = "1.0.151", features = ["preserve_order", "float_roundtrip", "unbounded_depth"] }
 # Only its traits: from_json and to_json go straight between V2 values and text (9.2).

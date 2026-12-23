@@ -24,10 +24,20 @@ struct CharIndex {
 pub struct CharCache {
     slots: [Option<CharIndex>; 8],
     next: usize,
+    /// The slot last used, and how many times in a row.
+    last: usize,
+    again: u32,
 }
 
 impl CharCache {
     fn index(&mut self, s: &Str) -> &CharIndex {
+        let ptr = s.addr();
+        // A loop over one string finds its entry at once, all but every 64th time.
+        if self.again < 64 && matches!(&self.slots[self.last], Some(ix) if ix.s.addr() == ptr) {
+            self.again += 1;
+            return self.slots[self.last].as_ref().expect("matched");
+        }
+        self.again = 0;
         // A `Weak` keeps the whole allocation, so an entry for a string no one holds any more
         // goes now, and its memory with it.
         for slot in &mut self.slots {
@@ -35,8 +45,8 @@ impl CharCache {
                 *slot = None;
             }
         }
-        let ptr = s.addr();
         if let Some(i) = self.slots.iter().position(|slot| matches!(slot, Some(ix) if ix.s.addr() == ptr)) {
+            self.last = i;
             return self.slots[i].as_ref().expect("found above");
         }
         let ascii = s.is_ascii();
@@ -56,6 +66,7 @@ impl CharCache {
         let i = self.next;
         self.next = (self.next + 1) % self.slots.len();
         self.slots[i] = Some(CharIndex { s: s.downgrade(), ascii, chars, marks });
+        self.last = i;
         self.slots[i].as_ref().expect("just stored")
     }
 
@@ -88,6 +99,17 @@ impl CharCache {
         }
         let start = ix.marks[i / STEP];
         s[start..].char_indices().nth(i % STEP).map_or(s.len(), |(b, _)| start + b)
+    }
+
+    /// `s[i]`, `None` out of range.
+    pub fn char_at(&mut self, s: &Str, i: i64) -> Option<Str> {
+        let ascii = s.grown_chars() == Some(s.len()) || if s.len() < SHORT { s.is_ascii() } else { self.index(s).ascii };
+        if ascii {
+            let n = super::methods::normalize(i, s.len())?;
+            return Some(Str::char(s.as_bytes()[n] as char));
+        }
+        let n = super::methods::normalize(i, self.len(s))?;
+        s[self.byte_of(s, n)..].chars().next().map(Str::char)
     }
 
     /// The char index at byte offset `b` (a char boundary).

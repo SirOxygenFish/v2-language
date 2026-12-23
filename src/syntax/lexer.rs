@@ -10,6 +10,23 @@ use super::span::{FileId, SourceMap, Span};
 use super::token::{BraceKind, Delim, FPartTok, Kw, Op, RawBody, Tok, Token};
 use super::Diag;
 
+thread_local! {
+    static NAMES: std::cell::RefCell<std::collections::HashSet<Rc<str>>> = std::cell::RefCell::default();
+}
+
+/// A name's text, one string for all its uses, so a dict's key and the `.name` that reads it are the
+/// same one (`DictMap::find_near`).
+pub fn intern(name: &str) -> Rc<str> {
+    NAMES.with_borrow_mut(|names| {
+        if let Some(n) = names.get(name) {
+            return n.clone();
+        }
+        let n: Rc<str> = name.into();
+        names.insert(n.clone());
+        n
+    })
+}
+
 /// What a `:` in an interpolation can start (3.5).
 pub const ONLY_FIXED: &str = "the only format in ${…} is :.Nf, with N up to 99";
 /// What to write for `${x:>5}` and other formats V2 doesn't have.
@@ -794,7 +811,7 @@ impl<'a> Lexer<'a> {
         let after_dot = matches!(self.toks.last().map(|t| &t.tok), Some(Tok::Op(Op::Dot | Op::QDot)));
         let tok = match Kw::from_word(w) {
             Some(k) if !after_dot => Tok::Kw(k),
-            _ => Tok::Ident(w.into()),
+            _ => Tok::Ident(intern(w)),
         };
         let is_extern = matches!(tok, Tok::Kw(Kw::Extern));
         self.push(tok, m);
@@ -1628,7 +1645,7 @@ impl<'a> Lexer<'a> {
             if Kw::from_word(name).is_some() {
                 return Err(Diag::new(format!("expected a name after `as`, found keyword `{name}`"), self.span_from(nm)));
             }
-            self.push(Tok::Ident(name.into()), nm);
+            self.push(Tok::Ident(intern(name)), nm);
             self.skip_blanks();
         }
         if self.peek() != Some('{') {

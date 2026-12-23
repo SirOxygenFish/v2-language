@@ -178,7 +178,8 @@ pub struct FrameLayout {
 
 /// The layout, read from probes made here without a frame (`new_frame` would count toward the
 /// next collection): `None` when it isn't one the stencils can read.
-pub fn frame_layout(vec: crate::runtime::jit::VecWords) -> Option<FrameLayout> {
+/// `none_tag` is the tag of no value, which must be an empty slot's too.
+pub fn frame_layout(vec: crate::runtime::jit::VecWords, none_tag: u8) -> Option<FrameLayout> {
     use std::mem::{offset_of, size_of};
     if size_of::<Option<Slot>>() != size_of::<Slot>() || size_of::<Option<Env>>() != 8 || std::mem::align_of::<Frame>() > 16 {
         return None;
@@ -188,6 +189,12 @@ pub fn frame_layout(vec: crate::runtime::jit::VecWords) -> Option<FrameLayout> {
     let mut slots: Vec<Option<Slot>> = Vec::with_capacity(7);
     slots.extend([None, None]);
     if none != 0 || crate::runtime::jit::vec_words(&slots)? != vec {
+        return None;
+    }
+    // SAFETY: a slot's value begins with its tag, inside the slot; whether an empty one
+    // is marked there is what is read.
+    let empty = unsafe { std::ptr::read_volatile((slots.as_ptr() as *const u8).add(offset_of!(Slot, value))) };
+    if empty != none_tag {
         return None;
     }
     let (flag, value) = crate::runtime::jit::cell_words(RefCell::new(slots))?;

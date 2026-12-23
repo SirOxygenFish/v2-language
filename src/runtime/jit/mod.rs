@@ -56,11 +56,19 @@ pub enum Sym {
     TPspan,
     TFunc,
     TList,
+    TDict,
+    DiFlag,
+    DiPtr,
+    DiLen,
+    DiSize,
+    DiKey,
+    DiValue,
     LiFlag,
     LiPtr,
     LiLen,
     RcTags,
     K,
+    Hint,
     Op,
     FrParent,
     FrFlag,
@@ -96,6 +104,9 @@ pub struct Tags {
     /// A list's tag: its payload, at offset 8, is its `Rc`'s pointer.
     pub list: u8,
     pub items: ListLayout,
+    /// A dict's, the same way.
+    pub dict: u8,
+    pub entries: DictLayout,
 }
 
 /// Where a `Vec` keeps its pointer, length and capacity: byte offsets, the same for each `Vec`
@@ -116,14 +127,28 @@ pub struct ListLayout {
     pub len: usize,
 }
 
-/// The offsets of a `RefCell`'s borrow flag and of the `Vec` in it. The flag is the word that isn't
-/// the vector's: 0 unborrowed, 1 with one borrow, negative while mutably borrowed.
-pub fn cell_words<T>(cell: std::cell::RefCell<Vec<T>>) -> Option<(usize, usize)> {
-    let at = &cell as *const std::cell::RefCell<Vec<T>> as usize;
+/// Where a dict keeps its borrow flag and its entries' pointer and length, as `ListLayout`; an
+/// entry's size, and in it the key's `Rc`'s pointer and the value (no value's tag: a removed entry).
+#[derive(Clone, Copy, Debug)]
+pub struct DictLayout {
+    pub flag: usize,
+    pub ptr: usize,
+    pub len: usize,
+    pub entry_size: usize,
+    pub key: usize,
+    pub value: usize,
+}
+
+/// The offsets of a `RefCell`'s borrow flag and of what is in it. The flag is the word that isn't
+/// the value's: 0 unborrowed, 1 with one borrow, negative while mutably borrowed.
+pub fn cell_words<T>(cell: std::cell::RefCell<T>) -> Option<(usize, usize)> {
+    let at = &cell as *const std::cell::RefCell<T> as usize;
     let value = cell.as_ptr() as usize - at;
-    let flag = match (std::mem::size_of::<std::cell::RefCell<Vec<T>>>(), value) {
-        (32, 8) => 0,
-        (32, 0) => 24,
+    let size = std::mem::size_of::<T>();
+    let flag = match value {
+        _ if std::mem::size_of::<std::cell::RefCell<T>>() != size + 8 || !size.is_multiple_of(8) => return None,
+        8 => 0,
+        0 => size,
         _ => return None,
     };
     // SAFETY: the flag's word inside the cell, read as it changes.
@@ -169,9 +194,9 @@ fn rc_layout() -> bool {
 }
 
 /// The stencils' layout of a register (stencils.c): an `Option<Value>` of 24 bytes, its tag a
-/// byte at offset 0 distinct for none and each plain kind, those of null, bool, int and float
-/// consecutive and no other kind's among them; an int's and a float's payload at offset 8, a
-/// bool's at offset 1. `None` (machine code off) for any other layout: Rust promises none.
+/// word at offset 0, a byte with its sign, distinct for none and each plain kind, those of null, bool, int and
+/// float consecutive and no other kind's among them; an int's, a float's and a bool's payload at
+/// offset 8. `None` (machine code off) for any other layout: Rust promises none.
 pub fn layout() -> Option<Tags> {
     static TAGS: std::sync::OnceLock<Option<Tags>> = std::sync::OnceLock::new();
     *TAGS.get_or_init(read_layout)
@@ -181,10 +206,10 @@ fn read_layout() -> Option<Tags> {
     if std::mem::size_of::<Option<Value>>() != 24 {
         return None;
     }
-    // Bytes of an initialized value: the tag byte and the bytes `at` of its payload.
+    // Bytes of an initialized value: its tag's and the bytes `at` of its payload.
     fn byte(v: &Option<Value>, at: usize) -> u8 {
-        // SAFETY: only bytes the layout under test says are initialized are read: a tag at 0,
-        // a payload at 1 (a bool) or 8..16 (an int, a float), each checked against two values.
+        // SAFETY: only bytes the layout under test says are initialized are read: a tag at 0..8,
+        // a payload at 8 (a bool) or 8..16 (an int, a float), each checked against two values.
         unsafe { *(v as *const Option<Value> as *const u8).add(at) }
     }
     let tag = |v: &Option<Value>| byte(v, 0);
@@ -194,9 +219,10 @@ fn read_layout() -> Option<Tags> {
     let (f, t) = (Some(Value::Bool(false)), Some(Value::Bool(true)));
     let (i1, i2) = (Some(Value::Int(0x0102_0304_0506_0708)), Some(Value::Int(-2)));
     let (x1, x2) = (Some(Value::Float(1.5)), Some(Value::Float(-0.25)));
-    let ok = tag(&f) == tag(&t)
-        && byte(&f, 1) == 0
-        && byte(&t, 1) == 1
+    let ok = [&None, &f, &t, &i1, &x1].iter().all(|v| (1..8).all(|i| byte(v, i) == if tag(v) < 128 { 0 } else { 0xff }))
+        && tag(&f) == tag(&t)
+        && byte(&f, 8) == 0
+        && byte(&t, 8) == 1
         && tag(&i1) == tag(&i2)
         && int_at(&i1) == 0x0102_0304_0506_0708
         && int_at(&i2) == -2
@@ -240,7 +266,7 @@ fn read_layout() -> Option<Tags> {
     if vec_words(&probe)? != vec {
         return None;
     }
-    let frame = crate::runtime::env::frame_layout(vec)?;
+    let frame = crate::runtime::env::frame_layout(vec, none)?;
     // Values copied by their words and one more on their count: each kind made here, its payload
     // the `Rc` whose value is at `addr` (16 bytes on), its count going up by one with a clone.
     let mut grown = crate::runtime::value::Str::from("x");
@@ -292,7 +318,8 @@ fn read_layout() -> Option<Tags> {
     // Its `RefCell` is 16 bytes into its `Rc`'s allocation (`rc_kinds` checked it).
     let (flag, value) = cell_words(std::cell::RefCell::new(items))?;
     let items = ListLayout { flag: 16 + flag, ptr: 16 + value + vec.ptr, len: 16 + value + vec.len };
-    Some(Tags { none, bool: tag(&f), int: tag(&i1), plain: null, func: tag(&fv), rc, vec, frame, list: tag(&others[2]), items })
+    let entries = crate::runtime::value::dict_layout(vec, none)?;
+    Some(Tags { none, bool: tag(&f), int: tag(&i1), plain: null, func: tag(&fv), rc, vec, frame, list: tag(&others[2]), items, dict: tag(&others[3]), entries })
 }
 
 /// The operands one op's stencil is patched with.
@@ -309,8 +336,10 @@ pub struct Vals {
     pub jump: usize,
     /// Whether the op has a call site's cache (`_JIT_CACHE`).
     pub cache: bool,
-    /// A constant's address (`_JIT_K`).
+    /// A constant's address, or a field name's `Rc`'s (`_JIT_K`).
     pub k: i64,
+    /// The address of a field name's last slot (`Name::method`; `_JIT_HINT`).
+    pub hint: i64,
     /// The address of the helper that does the op as the VM does it (`_JIT_OP`).
     pub op: i64,
 }
@@ -489,7 +518,7 @@ pub fn assemble(pieces: &[Piece], tail: usize, enter: bool) -> Option<Machine> {
             }
             let word: [u8; 4] = match h.kind {
                 // An immediate may be negative: stencils read it as a 32-bit signed value.
-                Kind::Abs32 if h.sym == Sym::Imm => (i32::try_from(x).ok()? as u32).to_le_bytes(),
+                Kind::Abs32 if matches!(h.sym, Sym::Imm | Sym::TNone) => (i32::try_from(x).ok()? as u32).to_le_bytes(),
                 Kind::Abs32 => u32::try_from(x).ok()?.to_le_bytes(),
                 Kind::Abs32S => i32::try_from(x).ok()?.to_le_bytes(),
                 Kind::Rel32 => i32::try_from(x - (base + place) as i64).ok()?.to_le_bytes(),
@@ -501,7 +530,8 @@ pub fn assemble(pieces: &[Piece], tail: usize, enter: bool) -> Option<Machine> {
     };
     let fr = tags.frame;
     let tag = |sym: Sym| match sym {
-        Sym::TNone => Some(i64::from(tags.none)),
+        // With its sign: a stencil stores the whole word (`EMPTY`).
+        Sym::TNone => Some(i64::from(tags.none as i8)),
         Sym::TBool => Some(i64::from(tags.bool)),
         Sym::TInt => Some(i64::from(tags.int)),
         // Null, bool, int, float (`plain`).
@@ -510,6 +540,13 @@ pub fn assemble(pieces: &[Piece], tail: usize, enter: bool) -> Option<Machine> {
         Sym::TPspan => Some(3),
         Sym::TFunc => Some(i64::from(tags.func)),
         Sym::TList => Some(i64::from(tags.list)),
+        Sym::TDict => Some(i64::from(tags.dict)),
+        Sym::DiFlag => Some(tags.entries.flag as i64),
+        Sym::DiPtr => Some(tags.entries.ptr as i64),
+        Sym::DiLen => Some(tags.entries.len as i64),
+        Sym::DiSize => Some(tags.entries.entry_size as i64),
+        Sym::DiKey => Some(tags.entries.key as i64),
+        Sym::DiValue => Some(tags.entries.value as i64),
         Sym::LiFlag => Some(tags.items.flag as i64),
         Sym::LiPtr => Some(tags.items.ptr as i64),
         Sym::LiLen => Some(tags.items.len as i64),
@@ -545,6 +582,7 @@ pub fn assemble(pieces: &[Piece], tail: usize, enter: bool) -> Option<Machine> {
             Sym::Jump => at.get(v.jump).map(|&t| (base + t as usize) as i64),
             Sym::Cache => caches.get(cache_of[i]).map(|c| c.get() as i64),
             Sym::K => (v.k != 0).then_some(v.k),
+            Sym::Hint => (v.hint != 0).then_some(v.hint),
             Sym::Op => Some(v.op),
             other => tag(other),
         };

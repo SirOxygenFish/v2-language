@@ -1237,8 +1237,7 @@ impl Interp {
                     }
                     Value::Str(s) => {
                         for (i, ch) in s.chars().enumerate() {
-                            let mut buf = [0u8; 4];
-                            if !self.iteration(body, env, pair(Value::Int(i as i64), Value::str(ch.encode_utf8(&mut buf))), shared)? {
+                            if !self.iteration(body, env, pair(Value::Int(i as i64), Value::Str(super::value::Str::char(ch))), shared)? {
                                 break;
                             }
                         }
@@ -2328,7 +2327,10 @@ impl Interp {
         match o {
             Value::Handle(h) => self.handle_getattr(h, n, name.span),
             Value::Dict(d) => {
-                let found = d.borrow().get(n).cloned();
+                let found = {
+                    let d = d.borrow();
+                    d.find_near(n, &name.method).map(|i| d.at(i).clone())
+                };
                 match found {
                     Some(v) => Ok(v),
                     None => super::methods::member_key_error(n, d),
@@ -2371,8 +2373,13 @@ impl Interp {
         match o {
             Value::Handle(h) => self.handle_setattr(h, n, &v, name.span),
             Value::Dict(d) => {
-                if d.borrow_mut().insert(n.clone(), v).is_none() {
-                    env::made(1);
+                let mut d = d.borrow_mut();
+                match d.find_near(n, &name.method) {
+                    Some(i) => *d.at_mut(i) = v,
+                    None => {
+                        d.insert(n.clone(), v);
+                        env::made(1);
+                    }
                 }
                 Ok(())
             }
@@ -2408,13 +2415,9 @@ impl Interp {
             }
             Value::Str(s) => {
                 let i = self.index_of(k, "string")?;
-                let len = self.chars.len(s);
-                match normalize(i, len) {
-                    Some(n) => {
-                        let (a, b) = (self.chars.byte_of(s, n), self.chars.byte_of(s, n + 1));
-                        Ok(Value::str(&s[a..b]))
-                    }
-                    None => index_error("string", i, len),
+                match self.chars.char_at(s, i) {
+                    Some(c) => Ok(Value::Str(c)),
+                    None => index_error("string", i, self.chars.len(s)),
                 }
             }
             Value::Bytes(b) => {

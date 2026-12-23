@@ -11,7 +11,7 @@ use crate::runtime::env;
 use crate::runtime::error::Exec;
 use crate::runtime::jit::{self, Cache, Piece, Stencil, Vals};
 use crate::runtime::value::Value;
-use crate::syntax::ast::BinOp;
+use crate::syntax::ast::{BinOp, ExprKind, StmtKind, Target};
 
 use crate::runtime::jit::stencils::*;
 
@@ -188,6 +188,47 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.d = reg(o);
             fast(&OP_SET_INDEX, v)
         }
+        Op::IndexOld { o, .. } => {
+            v.d = reg(o);
+            fast(&OP_INDEX_OLD, v)
+        }
+        Op::CompoundIndex { o, site } => {
+            let StmtKind::Assign { op: Some((op, _)), .. } = &code.sites[site as usize].node.stmt().kind else { return step };
+            v.d = reg(o);
+            let s: &'static Stencil = match op {
+                BinOp::Add => &OP_CINDEX_ADD,
+                BinOp::Sub => &OP_CINDEX_SUB,
+                BinOp::Mul => &OP_CINDEX_MUL,
+                BinOp::Div => &OP_CINDEX_DIV,
+                _ => return step,
+            };
+            fast(s, v)
+        }
+        Op::Member { dst: o, site } | Op::SetMember { o, site } | Op::MemberOld { o, site } | Op::CompoundMember { o, site } => {
+            let node = code.sites[site as usize].node;
+            let (name, bop) = if let Op::Member { .. } = op {
+                let ExprKind::Member { name, .. } = &node.expr().kind else { return step };
+                (name, None)
+            } else {
+                let StmtKind::Assign { target: Target::Member(_, name), op, .. } = &node.stmt().kind else { return step };
+                (name, op.map(|(op, _)| op))
+            };
+            v.d = reg(o);
+            // The key's `Rc`, whose text is 16 bytes in (`dict_layout` checked it).
+            v.k = (std::rc::Rc::as_ptr(&name.text) as *const u8 as usize - 16) as i64;
+            v.hint = name.method.as_ptr() as usize as i64;
+            let s: &'static Stencil = match (*op, bop) {
+                (Op::Member { .. }, _) => &OP_MEMBER,
+                (Op::SetMember { .. }, _) => &OP_SET_MEMBER,
+                (Op::MemberOld { .. }, _) => &OP_MEMBER_OLD,
+                (_, Some(BinOp::Add)) => &OP_CMEMBER_ADD,
+                (_, Some(BinOp::Sub)) => &OP_CMEMBER_SUB,
+                (_, Some(BinOp::Mul)) => &OP_CMEMBER_MUL,
+                (_, Some(BinOp::Div)) => &OP_CMEMBER_DIV,
+                _ => return step,
+            };
+            fast(s, v)
+        }
         Op::Lit { dst, k } => {
             v.d = reg(dst);
             v.k = &code.consts[k as usize] as *const Value as i64;
@@ -316,6 +357,26 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.b = i64::from(index);
             v.d = i64::from(src);
             fast(&OP_ENV_SET, v)
+        }
+        Op::CompoundOld { dst, hops, index, .. } => {
+            v.a = i64::from(hops);
+            v.b = i64::from(index);
+            v.d = reg(dst);
+            fast(&OP_COMPOUND_OLD, v)
+        }
+        Op::CompoundStore { old, hops, index, site } => {
+            let StmtKind::Assign { op: Some((op, _)), .. } = &code.sites[site as usize].node.stmt().kind else { return step };
+            v.a = i64::from(hops);
+            v.b = i64::from(index);
+            v.d = reg(old);
+            let s: &'static Stencil = match op {
+                BinOp::Add => &OP_CSTORE_ADD,
+                BinOp::Sub => &OP_CSTORE_SUB,
+                BinOp::Mul => &OP_CSTORE_MUL,
+                BinOp::Div => &OP_CSTORE_DIV,
+                _ => return step,
+            };
+            fast(s, v)
         }
         Op::CompoundEnvI { op, hops, index, imm, .. } => cenv(op, hops, index, CENV_IMM, i64::from(imm)),
         Op::CompoundEnvR { op, hops, index, rhs, .. } => cenv(op, hops, index, CENV_REG, i64::from(rhs)),

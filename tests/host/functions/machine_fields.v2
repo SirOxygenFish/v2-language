@@ -1,0 +1,162 @@
+// Dict fields, `op=` on fields, items and outer names, one-character strings and loops over text,
+// lists and dicts in machine code (INTERNALS 5.13): each value that leaves a fast path does what
+// the VM does.
+func bump(d, n) {
+    for i in 0..n { d.n += 1 }
+    return d.n
+}
+// One place in the code, dicts of different shapes: the field in another slot, removed, put back.
+let one = {n: 1}
+let far = {a: 0, b: 0, c: 0, n: 10}
+let many = {a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0, i: 0, n: 20}
+let moved = {n: 5, z: 1}
+moved.remove("n")
+moved.n = 7
+print(bump(one, 3), bump(far, 3), bump(many, 3), bump(moved, 3), bump(one, 1))
+print(str(moved.keys()), str(many.keys()))
+
+func each(ds) {
+    let out = []
+    for d in ds {
+        try { out.push(d.k) } catch e { out.push(e.type) }
+    }
+    return out
+}
+let key = "k"
+let made = {}
+made[key + ""] = "made"
+let gone = {k: 1, j: 2}
+gone.remove("k")
+print(str(each([{k: 1}, {j: 2}, {j: 1, k: 2.5}, made, gone, {k: null}, 5, {k: [1]}])))
+
+func change(d, op, x) {
+    for i in 0..3 {
+        if op == "+" { d.v += x }
+        if op == "-" { d.v -= x }
+        if op == "*" { d.v *= x }
+        if op == "/" { d.v /= x }
+    }
+    return d.v
+}
+func tried(v, op, x) {
+    let d = {v: v}
+    try { return change(d, op, x) } catch e { return "${e.type} ${d.v}" }
+}
+let top = 9223372036854775807
+print(str([tried(1, "+", 2), tried(1, "+", 0.5), tried(1.5, "-", 1), tried("a", "+", "b"), tried(8, "/", 2), tried(1.5, "*", 2)]))
+print(str([tried(top - 2, "+", 1), tried(-top, "-", 1), tried(top, "*", 2), tried(1, "/", 0), tried(1.0, "/", 0.0), tried(true, "+", 1), tried("a", "+", 1)]))
+
+func items(xs, i, x) {
+    for k in 0..2 { xs[i] += x }
+    xs[i] *= 3
+    xs[i] -= 1
+    return xs
+}
+func item(xs, i, x) {
+    try { return items(xs, i, x) } catch e { return "${e.type} ${str(xs)}" }
+}
+print(str([item([1, 2, 3], -1, 4), item([1, 2.5], 1, 1), item([1, 2], 2, 1), item([1, 2], -3, 1), item({a: 1}, "a", 2), item({}, "a", 2), item([top], 0, 1), item(["x"], 0, "y")]))
+
+// Outer names, a constant one and one that is still empty.
+let count = 0
+let total = 0.5
+const FIXED = 10
+let held = [1]
+func outer(n) {
+    for i in 0..n {
+        count += FIXED
+        total += count
+        total *= 2
+        count -= i
+        held = [held, i]
+    }
+    return [count, total]
+}
+print(str(outer(3)), str(held), count, total)
+func late() { return after + 1 }
+try { print(late()) } catch e { print(e.type) }
+let after = 1
+print(late())
+func fill(n) {
+    for i in 0..n { count += top }
+}
+count = 1
+try { fill(2) } catch e { print(e.type, count) }
+
+func letters(s) {
+    let out = []
+    let i = 0
+    for c in s {
+        out.push(c == s[i] && c <= "z")
+        i += 1
+    }
+    for j, c in s { if c > "a" && c != "é" { out.push("${j}${c}") } }
+    return out
+}
+print(str(letters("aé日z")), str(letters("")), str(letters("abz")))
+func order(a, b) { return [a < b, a <= b, a > b, a >= b, a == b, a != b] }
+print(str(order("ab", "abc")), str(order("é", "z")), str(order("x", "x")))
+
+// A loop walks over the list and the dict as they were.
+func grow(xs, d) {
+    let seen = ""
+    for i, x in xs {
+        xs.push(i)
+        seen += str(x)
+    }
+    for k, v in d {
+        d[k + k] = v
+        d.remove(k)
+        seen += "${k}${str(v)}"
+    }
+    return [seen, xs, d]
+}
+print(str(grow(["p", [1], 2.5], {a: 1, b: [2]})))
+
+func self_field() {
+    let d = {}
+    for i in 0..2 { d.me = d }
+    d.n = 1
+    d.me.me.n += 1
+    return d.n
+}
+print(self_field())
+func last(n) {
+    let out = 0
+    for i in 0..n { out += {a: i, b: [i]}.b[0] + {a: i}.a + [i, 5][1] }
+    return out
+}
+print(last(4))
+func gets(d, ks) {
+    let out = []
+    for k in ks {
+        out.push(d.get(k))
+        out.push(d.get(k, "none"))
+    }
+    return out
+}
+print(str(gets({a: 1, b: [2], n: null}, ["a", "b", "c", "n"])))
+// A dict's own `get` goes before the method this place called last.
+func asks(ds) {
+    let out = []
+    for d in ds { out.push(d.get("a")) }
+    return out
+}
+print(str(asks([{a: 1}, {a: 2, get: (k) => "own ${k}"}, {b: 1}, {a: [3]}])))
+// What a removed field and a popped item leave in memory is not read.
+func after_end(xs) {
+    let out = []
+    for i in 0..4 {
+        try { out.push(xs[i]) } catch e { out.push(e.type) }
+    }
+    return out
+}
+let popped = [1, 2, 3, 4]
+popped.pop()
+popped.pop()
+print(str(after_end(popped)))
+let holed = {k: 1, a: 2, b: 3, c: 4, d: 5}
+let whole = {k: 0, a: 0, b: 0, c: 0, d: 0}
+print(str(each([whole, holed])))
+holed.remove("k")
+print(str(each([whole, holed, whole])))

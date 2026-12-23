@@ -13,7 +13,8 @@ pub struct Name {
     /// Where a declaration of this name goes in its frame (`syntax/resolve`, 5.6).
     pub slot: u32,
     /// A method name's last lookup (`interp::method_target`): which methods table, and where in
-    /// it; 0 before the first.
+    /// it; 0 before the first. A field name's: the slot of the last dict it was found in
+    /// (`DictMap::find_near`), under 65,536, which is no table's.
     pub method: std::cell::Cell<u32>,
 }
 

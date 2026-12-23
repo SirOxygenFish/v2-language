@@ -621,13 +621,15 @@ impl Compiler {
                 self.next_temp = dst + 1;
                 self.emit(Op::NewDict { cap });
                 self.live.push(Live::Dict);
-                for (k, x) in entries {
+                for (i, (k, x)) in entries.iter().enumerate() {
                     match k {
                         DictKey::Str(text, _) => {
                             let k = self.key(text.clone());
+                            // Its key is another than each before it (the first few: `insert_new`).
+                            let new = i < 8 && entries[..i].iter().all(|(e, _)| matches!(e, DictKey::Str(t, _) if t != text));
                             let t = self.value(x)?;
                             self.pop_live();
-                            self.emit(Op::DictPutK { k, src: t });
+                            self.emit(Op::DictPutK { k, src: t, new });
                         }
                         DictKey::Computed(ke) => {
                             let r = self.value(ke)?;

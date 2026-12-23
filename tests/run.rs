@@ -8939,7 +8939,7 @@ fn every_code_as_machine_code_does_what_the_vm_does() {
     // INTERNALS 5.13: whatever its ops weigh, code run as machine code (V2_TEST_JIT_ALL) runs each
     // op the VM's way, its own stencil or the VM's code for it: the machine code tests' output.
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/host/functions");
-    for name in ["machine_code", "machine_calls", "machine_values", "machine_data"] {
+    for name in ["machine_code", "machine_calls", "machine_values", "machine_data", "machine_fields"] {
         let out = Command::new(BIN).arg(format!("{name}.v2")).current_dir(&dir).env("V2_TEST_JIT_ALL", "1").output().expect("v2 runs");
         let want = std::fs::read_to_string(dir.join(format!("{name}.out"))).expect("the test's output");
         assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned()), (Some(0), want), "{name}: {}", String::from_utf8_lossy(&out.stderr));
@@ -8957,9 +8957,10 @@ fn a_panic_under_machine_code_exits_101() {
     let (code, out, err, _h) = run_with_files_env(&[("m.v2", src)], &["m.v2"], &[("V2_TEST_PANIC_STEP", "1")]);
     assert_eq!((code, out.as_str()), (Some(101), ""), "{err}");
     assert!(err.starts_with("v2: internal error: V2_TEST_PANIC_STEP is set (") && err.lines().count() == 1, "{err:?}");
-    // A panic in a helper whose slow path is the VM's code for the op (7.4: `EnvGet`'s here) leaves
-    // machine code at once too: the op doesn't run again, nor does anything after it.
-    let src = "let x = 5\nfunc f(n) {\n    let s = 0\n    for i in 0..n {\n        s += x\n    }\n    print(\"after\")\n    return s\n}\nprint(f(3))\n";
+    // A panic in a helper whose slow path is the VM's code for the op (7.4: `EnvGet`'s here, which
+    // an outer error still takes) leaves machine code at once too: the op doesn't run again, nor does
+    // anything after it.
+    let src = "let x = null\ntry { div(1, 0) } catch e { x = e }\nfunc f(n) {\n    let s = 0\n    for i in 0..n {\n        let y = x\n        s += i\n    }\n    print(\"after\")\n    return s\n}\nprint(f(3))\n";
     let (code, out, err, _h) = run_with_files_env(&[("m.v2", src)], &["m.v2"], &[("V2_TEST_PANIC_STEP", "env")]);
     assert_eq!((code, out.as_str()), (Some(101), ""), "{err}");
     assert!(err.starts_with("v2: internal error: V2_TEST_PANIC_STEP is set (") && err.lines().count() == 1, "{err:?}");

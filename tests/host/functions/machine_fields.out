@@ -1,0 +1,20 @@
+4 13 23 10 5
+["z", "n"] ["a", "b", "c", "d", "e", "f", "g", "h", "i", "n"]
+[1, "KeyError", 2.5, "made", "KeyError", null, "TypeError", [1]]
+[7, 2.5, -1.5, "abbb", 1.0, 12.0]
+["ValueError 9223372036854775807", "ValueError -9223372036854775808", "ValueError 9223372036854775807", "ValueError 1", "ValueError 1.0", "TypeError true", "TypeError a"]
+[[1, 2, 32], [1, 12.5], "IndexError [1, 2]", "IndexError [1, 2]", {"a": 14}, "KeyError {}", "ValueError [9223372036854775807]", "TypeError [\"xyyxyyxyy\"]"]
+[27, 222.0] [[[[1], 0], 1], 2] 27 222.0
+NameError
+2
+ValueError 1
+[true, false, false, true, "2日", "3z"] [] [true, true, true, "1b", "2z"]
+[true, true, false, false, false, true] [false, false, true, true, false, true] [false, true, false, true, true, false]
+["p[1]2.5a1b[2]", ["p", [1], 2.5, 0, 1, 2], {"aa": 1, "bb": [2]}]
+2
+32
+[1, 1, [2], [2], null, "none", null, null]
+[1, "own a", null, [3]]
+[1, 2, "IndexError", "IndexError"]
+[0, 1]
+[0, "KeyError", 0]

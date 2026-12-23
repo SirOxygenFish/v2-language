@@ -9,6 +9,7 @@ use super::{int_op, Interp};
 use crate::runtime::builtins::BUILTINS;
 use crate::runtime::env::{self, declare_at, lookup, new_frame, AssignError, Env, Slot};
 use crate::runtime::error::{Exec, Flow};
+use crate::runtime::methods::{self, DICT_METHODS, LIST_METHODS};
 use crate::runtime::ops;
 use crate::runtime::value::{Callable, Value};
 use crate::syntax::ast::{Arg, BinOp, Expr, ExprKind, ForIter, FuncDecl, Layout, Name, Stmt, StmtKind};
@@ -79,7 +80,7 @@ pub(super) enum Node {
 }
 
 impl Node {
-    fn expr(self) -> &'static Expr {
+    pub(super) fn expr(self) -> &'static Expr {
         match self {
             // SAFETY: see `Node`; the reference doesn't outlive the call that uses it.
             Node::Expr(p) => unsafe { &*p },
@@ -182,7 +183,8 @@ pub(super) enum Op {
     /// A computed key in `r` must be a str (`site`: the key expression).
     DictKey { r: u16, site: u32 },
     /// `src` under the constant key `k`, or under the str in register `r`.
-    DictPutK { k: u32, src: u16 },
+    /// (`new`: the key is another than each before it.)
+    DictPutK { k: u32, src: u16, new: bool },
     DictPutR { r: u16, src: u16 },
     MakeDict { dst: u16 },
     /// An f-string's text begins (`Vm.strings`), grows by a constant or a part's value (`fixed`:
@@ -642,6 +644,9 @@ macro_rules! op_arms {
                 let e = $code.sites[site as usize].node.expr();
                 let ExprKind::Call { callee, .. } = &e.kind else { unreachable!("a call's site") };
                 let ExprKind::Member { obj, name, .. } = &callee.kind else { unreachable!("a method call") };
+                if $s.prep_method_fast($base + o as usize, name) {
+                    next!();
+                }
                 // Not a function (an import waiting, a proxy): nothing to settle or follow,
                 // so the object stays in its register.
                 let held = $s.vm.regs[$base + o as usize].as_ref().expect("an object");
@@ -671,58 +676,11 @@ macro_rules! op_arms {
                 let e = $code.sites[site as usize].node.expr();
                 let ExprKind::Call { callee, args, .. } = &e.kind else { unreachable!("a call's site") };
                 let ExprKind::Member { name, .. } = &callee.kind else { unreachable!("a method call") };
-                let target = $s.vm.methods.pop().expect("a method");
                 let first = $base + o as usize + 1;
-                // `d.get(k)`, `d.get(k, x)` with a str key and `xs.push(…)`, the commonest method
-                // calls: their arguments read where they are, no Vec, no binder (9.2), dropped in
-                // the order the binder's list would drop them, the object after.
-                if argc == npos {
-                    if let super::MethodTarget::Method(def) = &target {
-                        if def.name == "get" && (npos == 1 || npos == 2) {
-                            let regs = &$s.vm.regs;
-                            let found = match (regs[$base + o as usize].as_ref(), regs[first].as_ref()) {
-                                (Some(Value::Dict(d)), Some(Value::Str(k))) => Some(d.borrow().get(k).cloned()),
-                                _ => None,
-                            };
-                            if let Some(found) = found {
-                                let key = $s.take_reg(first);
-                                let other = if npos == 2 { $s.take_reg(first + 1) } else { None };
-                                let v = match found {
-                                    Some(v) => {
-                                        drop(key);
-                                        drop(other);
-                                        v
-                                    }
-                                    None => {
-                                        drop(key);
-                                        other.unwrap_or(Value::Null)
-                                    }
-                                };
-                                let ov = $s.take_reg($base + o as usize);
-                                drop(ov);
-                                $s.put($base + o as usize, v);
-                                next!();
-                            }
-                        } else if def.name == "push" {
-                            let list = match $s.vm.regs[$base + o as usize].as_ref() {
-                                Some(Value::List(l)) => Some(l.clone()),
-                                _ => None,
-                            };
-                            if let Some(l) = list {
-                                crate::runtime::env::made(npos as usize + 1);
-                                for i in 0..npos as usize {
-                                    let v = $s.take_reg(first + i).expect("an argument");
-                                    l.borrow_mut().push(v);
-                                }
-                                drop(l);
-                                let ov = $s.take_reg($base + o as usize);
-                                drop(ov);
-                                $s.put($base + o as usize, Value::Null);
-                                next!();
-                            }
-                        }
-                    }
+                if argc == npos && $s.call_method_fast(first, npos) {
+                    next!();
                 }
+                let target = $s.vm.methods.pop().expect("a method");
                 let pos: Vec<Value> = (0..npos as usize).map(|i| $s.take_reg(first + i).expect("an argument")).collect();
                 let mut named: crate::runtime::call::Named = Vec::with_capacity((argc - npos) as usize);
                 for (i, a) in args[npos as usize..].iter().enumerate() {
@@ -750,11 +708,15 @@ macro_rules! op_arms {
                     fail!(site, flow)
                 }
             }
-            Op::DictPutK { k, src } => {
+            Op::DictPutK { k, src, new } => {
                 let v = $s.take_reg($base + src as usize).expect("a value");
                 let key = $code.keys[k as usize].clone();
-                let old = $s.vm.dicts.last_mut().expect("a dict").insert(key, v);
-                drop(old);
+                let map = $s.vm.dicts.last_mut().expect("a dict");
+                if new {
+                    map.insert_new(key, v);
+                } else {
+                    drop(map.insert(key, v));
+                }
             }
             Op::DictPutR { r, src } => {
                 let v = $s.take_reg($base + src as usize).expect("a value");
@@ -886,6 +848,11 @@ macro_rules! op_arms {
                 $s.vm.iters.push(IterState { it: Iter::Range { x: start as i128, step: step as i128, i: 0, count }, value: Value::Null });
             }
             Op::IterNext { a, keep, two, to, site } => {
+                match $s.iter_next_fast($base + a as usize, $base + keep as usize, two) {
+                    Some(true) => next!(),
+                    Some(false) => jump!(to),
+                    None => {}
+                }
                 let StmtKind::For { iter: ForIter::Value(e), .. } = &$code.sites[site as usize].node.stmt().kind else { unreachable!("a for's site") };
                 match check!(site, $s.iter_next(two, e.span)) {
                     None => jump!(to),
@@ -1190,6 +1157,24 @@ macro_rules! prep_op {
         }
     }};
 }
+
+/// A method's place in its table.
+const fn place(table: &[methods::MethodDef], name: &[u8]) -> usize {
+    let mut i = 0;
+    loop {
+        let n = table[i].name.as_bytes();
+        let mut k = 0;
+        while k < n.len() && k < name.len() && n[k] == name[k] {
+            k += 1;
+        }
+        if k == n.len() && k == name.len() {
+            return i;
+        }
+        i += 1;
+    }
+}
+const PUSH: usize = place(LIST_METHODS, b"push");
+const GET: usize = place(DICT_METHODS, b"get");
 
 /// The builtins `quick_builtin` does itself, by their place in `BUILTINS`.
 #[derive(Clone, Copy)]
@@ -1499,6 +1484,7 @@ impl Interp {
                     crate::runtime::methods::normalize(*i, l.len()).map(|n| l[n].clone())
                 }
                 (Some(Value::Dict(d)), Some(Value::Str(key))) => d.borrow().get(key).cloned(),
+                (Some(Value::Str(s)), Some(Value::Int(i))) => self.chars.char_at(s, *i).map(Value::Str),
                 _ => None,
             }
         };
@@ -2012,6 +1998,76 @@ impl Interp {
         r
     }
 
+    /// `PrepMethod` where this name's last call found its method for the same kind of object (a dict
+    /// has no entry of that name, which would go first).
+    #[inline(always)]
+    fn prep_method_fast(&mut self, o: usize, name: &Name) -> bool {
+        let Some(ov) = self.vm.regs[o].as_ref() else { return false };
+        let cached = name.method.get();
+        if cached >> 16 == 0 || cached >> 16 != methods::table_kind(ov) {
+            return false;
+        }
+        if matches!(ov, Value::Dict(d) if d.borrow().contains_key(&name.text)) {
+            return false;
+        }
+        let Some(def) = methods::table(ov).and_then(|t| t.get((cached & 0xFFFF) as usize)) else { return false };
+        self.vm.methods.push(super::MethodTarget::Method(def));
+        true
+    }
+
+    /// `CallMethod` of the commonest methods with positional arguments, `xs.push(x)`, `d.get(k)`
+    /// and `d.get(k, x)` with a str key, `n` arguments from register `first`: read where they are, no
+    /// Vec, no binder (9.2), dropped in the order the binder's list would drop them, the object
+    /// after. False: nothing done.
+    #[inline(always)]
+    fn call_method_fast(&mut self, first: usize, n: u16) -> bool {
+        let Some(&super::MethodTarget::Method(def)) = self.vm.methods.last() else { return false };
+        let regs = &self.vm.regs;
+        let result = match (regs[first - 1].as_ref(), regs.get(first)) {
+            (Some(Value::List(l)), Some(Some(_))) if n == 1 && std::ptr::eq(def, &LIST_METHODS[PUSH]) => {
+                let l = l.clone();
+                // The item, and the list the binder would have made of the arguments (5.1).
+                env::made(2);
+                let v = self.take_reg(first).expect("an argument");
+                l.borrow_mut().push(v);
+                Value::Null
+            }
+            (Some(Value::Dict(d)), Some(Some(Value::Str(k)))) if (n == 1 || n == 2) && std::ptr::eq(def, &DICT_METHODS[GET]) => {
+                // The dict out of its register by its pointer, the result straight in: a whole
+                // value read just after its parts were written waits for them.
+                // SAFETY: the pointer is read once and its register emptied without a drop.
+                let d = unsafe { std::ptr::read(d) };
+                let found = {
+                    let map = d.borrow();
+                    let at = map.find(k);
+                    let regs = &mut self.vm.regs;
+                    unsafe { std::ptr::write(&mut regs[first - 1], None) };
+                    if let Some(i) = at {
+                        regs[first - 1] = Some(map.at(i).clone());
+                    }
+                    at.is_some()
+                };
+                drop(self.vm.regs[first].take());
+                if n == 2 {
+                    if found {
+                        drop(self.vm.regs[first + 1].take());
+                    } else {
+                        self.vm.regs.swap(first - 1, first + 1);
+                    }
+                } else if !found {
+                    self.vm.regs[first - 1] = Some(Value::Null);
+                }
+                self.vm.methods.pop();
+                return true;
+            }
+            _ => return false,
+        };
+        self.vm.methods.pop();
+        drop(self.take_reg(first - 1));
+        self.put(first - 1, result);
+        true
+    }
+
     /// `CallBuiltin`: the call, its result into `dst`, its arguments (after `dst`) consumed.
     #[inline(never)]
     fn call_builtin(&mut self, code: &Code, dst: usize, index: u16, argc: u16, site: u32) -> Exec<()> {
@@ -2335,8 +2391,8 @@ impl Interp {
         self.vm_loop(code, base, captured, 0)
     }
 
-    /// `Bin`, `BinI`, `JumpCmp`, `JumpCmpI` on two numbers, one of them a float (two ints are
-    /// the stencils' own), where `ops::binop` can't fail: the VM's result, its temporaries moved
+    /// `Bin`, `BinI`, `JumpCmp`, `JumpCmpI` on two strings (a comparison) or on two numbers, one of
+    /// them a float (two ints are the stencils' own), where `ops::binop` can't fail: the VM's result, its temporaries moved
     /// out as the VM's `get` moves them (5.13). 1 done, 2 done with the jump taken, 0 nothing done
     /// (the VM's code for the op then runs, its errors included).
     pub(super) fn machine_num(&mut self, code: &Code, base: usize, op: Op) -> u64 {
@@ -2347,6 +2403,33 @@ impl Interp {
             Op::JumpCmpI { op, a, imm, .. } => (op, a, NONE, Some(imm), None),
             _ => return 0,
         };
+        // Two strings compared (`ops::eq`, `ops::order`): by their bytes, which is by code point.
+        if imm.is_none() {
+            if let (Some(Value::Str(x)), Some(Value::Str(y))) = (self.reg_ref(base + a as usize), self.reg_ref(base + b as usize)) {
+                let yes = match bop {
+                    BinOp::Eq => x == y,
+                    BinOp::Ne => x != y,
+                    BinOp::Lt => x < y,
+                    BinOp::Le => x <= y,
+                    BinOp::Gt => x > y,
+                    BinOp::Ge => x >= y,
+                    _ => return 0,
+                };
+                for r in [a, b] {
+                    if r >= code.nlocals {
+                        drop(self.take_reg(base + r as usize));
+                    }
+                }
+                return match dst {
+                    Some(d) => {
+                        self.put(base + d as usize, Value::Bool(yes));
+                        1
+                    }
+                    None if yes => 1,
+                    None => 2,
+                };
+            }
+        }
         // A number read in place: a float, or an int (as `ops`' `num` reads it).
         #[derive(Clone, Copy)]
         enum N {
@@ -2661,6 +2744,55 @@ impl Interp {
         Ok(IterState { it, value: v })
     }
 
+    /// `IterNext` over a range, a list or a text, each variable written straight into its register
+    /// (built apart and copied, the copy waits for the parts to be written). `None`: another
+    /// iterable, nothing done; `Some(false)`: the end.
+    #[inline(always)]
+    fn iter_next_fast(&mut self, a: usize, keep: usize, two: bool) -> Option<bool> {
+        let st = self.vm.iters.last_mut().expect("a loop");
+        let item = a + usize::from(two);
+        match &mut st.it {
+            Iter::Range { x, step, i, count } => {
+                if *i >= *count {
+                    return Some(false);
+                }
+                let (n, v) = (*i as i64, *x as i64);
+                *i += 1;
+                *x += *step;
+                if two {
+                    self.put(a, Value::Int(n));
+                }
+                self.put(item, Value::Int(v));
+            }
+            Iter::List { items, i } => {
+                let Some(v) = items.next() else { return Some(false) };
+                let n = *i;
+                *i += 1;
+                if !matches!(v, Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) {
+                    // The loop's own copy, let go of after the iteration's scope.
+                    self.put(keep + usize::from(two), v.clone());
+                }
+                if two {
+                    self.put(a, Value::Int(n));
+                }
+                self.put(item, v);
+            }
+            Iter::Str { at, i } => {
+                let Value::Str(s) = &st.value else { unreachable!("a text's iteration") };
+                let Some(ch) = s[*at..].chars().next() else { return Some(false) };
+                let n = *i;
+                *at += ch.len_utf8();
+                *i += 1;
+                if two {
+                    self.put(a, Value::Int(n));
+                }
+                self.put(item, Value::Str(crate::runtime::value::Str::char(ch)));
+            }
+            _ => return None,
+        }
+        Some(true)
+    }
+
     /// The loop's next variables, as `exec_for_in` and `for_handle` make them: the first (and
     /// the second, with `two`), whether the walker keeps copies of them (`item_iteration`), and
     /// what its loop holds besides until the iteration ends.
@@ -2696,8 +2828,7 @@ impl Interp {
                     let Value::Str(s) = &st.value else { unreachable!("a text's iteration") };
                     let Some(ch) = s[*at..].chars().next() else { return Ok(None) };
                     *at += ch.len_utf8();
-                    let mut buf = [0u8; 4];
-                    let (a, b) = pair(Value::Int(*i), Value::str(ch.encode_utf8(&mut buf)));
+                    let (a, b) = pair(Value::Int(*i), Value::Str(crate::runtime::value::Str::char(ch)));
                     *i += 1;
                     return Ok(Some((a, b, false, None)));
                 }

@@ -109,12 +109,15 @@ HOLE_DECL _JIT_A[], _JIT_B[], _JIT_D[], _JIT_IMM[], _JIT_PC[], _JIT_N[];
 HOLE_DECL _JIT_T_NONE[], _JIT_T_BOOL[], _JIT_T_INT[], _JIT_T_FLOAT[], _JIT_T_PLO[], _JIT_T_PSPAN[], _JIT_T_FUNC[];
 // Where a frame keeps its slots (env.rs `frame_layout`): its parent's offset (an `Option<Env>`),
 // its slots' borrow flag (negative: mutably borrowed) and the pointer and length of their vector;
-// a slot's size, its value's offset, and its constant flag's (over 1: the slot is empty).
+// a slot's size, its value's offset (an empty one's has no value's tag), and its constant flag's.
 HOLE_DECL _JIT_FR_PARENT[], _JIT_FR_FLAG[], _JIT_FR_PTR[], _JIT_FR_LEN[], _JIT_SLOT_SIZE[], _JIT_SLOT_VALUE[], _JIT_SLOT_CONST[];
 // A list's tag, and where its `Rc`'s allocation keeps its items' borrow flag (negative: mutably
 // borrowed) and their vector's pointer and length (jit/mod.rs `ListLayout`). An item is a register's
 // size, its tag where a register's is.
 HOLE_DECL _JIT_T_LIST[], _JIT_LI_FLAG[], _JIT_LI_PTR[], _JIT_LI_LEN[];
+// A dict's, the same way, and its entries (`DictLayout`): their size, and in one its key's `Rc`'s
+// pointer and its value, a register's size (a removed entry's has no value's tag).
+HOLE_DECL _JIT_T_DICT[], _JIT_DI_FLAG[], _JIT_DI_PTR[], _JIT_DI_LEN[], _JIT_DI_SIZE[], _JIT_DI_KEY[], _JIT_DI_VALUE[];
 // An `Rc`'s value is 16 bytes into its allocation, after the counts (strong first): jit/mod.rs
 // checks it.
 #define RC_VALUE 16
@@ -127,6 +130,9 @@ extern Fn _JIT_CONTINUE, _JIT_JUMP, _JIT_SLOW;
 #define IMM ((int64_t)(int32_t)HOLE(_JIT_IMM))
 #define REG(h) ((Reg *)((char *)r + HOLE(h)))
 #define TAG(p) (*(uint8_t *)(p))
+// `p` holds nothing (any more): the whole word of none's tag, its byte with its sign, since a word read
+// back from a tag written as one byte waits until the byte is in memory.
+#define EMPTY(p) __asm__("movq $_JIT_T_NONE, %0" : "=m"((p)->w[0]))
 #define INT(p) (*(int64_t *)((char *)(p) + 8))
 #define IS(p, t) (TAG(p) == (uint8_t)HOLE(t))
 // A value that needs no drop: none, null, a bool, an int, a float.
@@ -136,7 +142,7 @@ extern Fn _JIT_CONTINUE, _JIT_JUMP, _JIT_SLOW;
 #define SLOW [[clang::musttail]] return _JIT_SLOW(r, st)
 // A temporary operand is moved out when read (5.12): its register emptied. Whether an operand is
 // a temporary is known when the machine code is made: a stencil for each case (`_t` names).
-#define FORGET(h, temp) do { if (temp) TAG(REG(h)) = (uint8_t)HOLE(_JIT_T_NONE); } while (0)
+#define FORGET(h, temp) do { if (temp) EMPTY(REG(h)); } while (0)
 
 // 64-bit holes (an absolute relocation, `movabs`): the kinds copied by their words and one more on
 // their count (bit `t` for tag `t`, jit/mod.rs `Tags::rc`), and a constant's address.
@@ -170,9 +176,9 @@ static inline void put_int(Reg *d, int64_t x) {
 }
 
 // The tag and the payload in one word.
-static inline void put_bool(Reg *d, int b) { d->w[0] = (uint8_t)HOLE(_JIT_T_BOOL) | ((uint64_t)(b != 0) << 8); }
+static inline void put_bool(Reg *d, int b) { d->w[0] = (uint8_t)HOLE(_JIT_T_BOOL); d->w[1] = b != 0; }
 
-static inline int get_bool(Reg *p) { return *((uint8_t *)p + 1) != 0; }
+static inline int get_bool(Reg *p) { return (uint8_t)p->w[1] != 0; }
 
 // The op `_JIT_PC` as the VM does it (7.4), then on: the next op (null), where it says (a jump's
 // target, a `try`'s handler), or machine code leaves (1). For ops without a stencil, and the slow
@@ -238,8 +244,8 @@ FL static inline void put_float(Reg *d, double x) {
         double p, q;                                                                   \
         int a = number(REG(_JIT_A), EXACT, &p), b = RIGHT(EXACT);                      \
         if (a && b && ((a & b) != 2 || INTS) && (OK)) {                                \
-            if (U(_JIT_N) & 1) TAG(REG(_JIT_A)) = (uint8_t)HOLE(_JIT_T_NONE);          \
-            if (U(_JIT_N) & 2) TAG(REG(_JIT_B)) = (uint8_t)HOLE(_JIT_T_NONE);          \
+            if (U(_JIT_N) & 1) EMPTY(REG(_JIT_A));          \
+            if (U(_JIT_N) & 2) EMPTY(REG(_JIT_B));          \
             DO;                                                                        \
         }                                                                              \
         NUM_HELPER;                                                                    \
@@ -291,7 +297,7 @@ PN int64_t op_move(Reg *r, St *st) {
     Reg *d = REG(_JIT_D), *a = REG(_JIT_A);
     if (!PLAIN(d)) SLOW;
     uint64_t w0 = a->w[0], w1 = a->w[1], w2 = a->w[2];
-    TAG(a) = (uint8_t)HOLE(_JIT_T_NONE);
+    EMPTY(a);
     d->w[0] = w0;
     d->w[1] = w1;
     d->w[2] = w2;
@@ -330,27 +336,59 @@ PN int64_t op_lit(Reg *r, St *st) {
     NEXT;
 }
 
+// Where a field name was last found (`Name::method`).
+static inline const uint32_t *hint(void) {
+    const uint32_t *h;
+    __asm__("movabsq $_JIT_HINT, %0" : "=r"(h));
+    return h;
+}
+// The value of the dict `d`'s entry for the field name `_JIT_K`, where that name was last found: null
+// when it isn't there (its key another string, or removed), when `d` is no dict or when the
+// dict is in use (`WRITE`: at all, else for writing).
+static inline Reg *field(const Reg *d, int write) {
+    if (!IS(d, _JIT_T_DICT)) return 0;
+    char *m = (char *)d->w[1];
+    int64_t flag = *(int64_t *)(m + HOLE(_JIT_DI_FLAG));
+    if (write ? flag != 0 : flag < 0) return 0;
+    uint64_t i = *hint();
+    if (i >= *(uint64_t *)(m + HOLE(_JIT_DI_LEN))) return 0;
+    char *e = *(char **)(m + HOLE(_JIT_DI_PTR)) + i * U(_JIT_DI_SIZE);
+    if (*(const void **)(e + HOLE(_JIT_DI_KEY)) != (const void *)konst()) return 0;
+    Reg *v = (Reg *)(e + HOLE(_JIT_DI_VALUE));
+    return IS(v, _JIT_T_NONE) ? 0 : v;
+}
+// The list `d`'s item at the int `k`, or null.
+static inline Reg *item(const Reg *d, const Reg *k, int write) {
+    if (!IS(d, _JIT_T_LIST) || !IS(k, _JIT_T_INT)) return 0;
+    char *l = (char *)d->w[1];
+    int64_t flag = *(int64_t *)(l + HOLE(_JIT_LI_FLAG));
+    if (write ? flag != 0 : flag < 0) return 0;
+    uint64_t n = *(uint64_t *)(l + HOLE(_JIT_LI_LEN));
+    int64_t i = INT(k);
+    if (i < 0) i += (int64_t)n;
+    return (uint64_t)i < n ? *(Reg **)(l + HOLE(_JIT_LI_PTR)) + i : 0;
+}
+// `c` holds its list or dict's last count: letting it go is the VM's.
+#define LAST(c) (*(int64_t *)(c)->w[1] == 1)
+#define LET_GO(c) do { *(int64_t *)(c)->w[1] -= 1; EMPTY(c); } while (0)
+// `e`, plain or copied by its count, into `d`.
+#define COPY(d, e) do {                                                                \
+        uint64_t w0 = (e)->w[0], w1 = (e)->w[1], w2 = (e)->w[2];                        \
+        if (rc_kind(e)) count_up(w1, w2);                                               \
+        (d)->w[0] = w0;                                                                 \
+        (d)->w[1] = w1;                                                                 \
+        (d)->w[2] = w2;                                                                 \
+    } while (0)
+
 // `Index`, a list by an int in range: the item, plain or copied by its count, over the list in `d`,
 // whose count goes one down (its last holder's is the VM's to free); the index's register emptied.
 PN int64_t op_index(Reg *r, St *st) {
     Reg *d = REG(_JIT_D), *k = REG(_JIT_B);
-    if (!IS(d, _JIT_T_LIST) || !IS(k, _JIT_T_INT)) SLOW;
-    char *l = (char *)d->w[1];
-    if (*(int64_t *)l == 1 || *(int64_t *)(l + HOLE(_JIT_LI_FLAG)) < 0) SLOW;
-    uint64_t n = *(uint64_t *)(l + HOLE(_JIT_LI_LEN));
-    int64_t i = INT(k);
-    if (i < 0) i += (int64_t)n;
-    if ((uint64_t)i >= n) SLOW;
-    const Reg *e = *(const Reg **)(l + HOLE(_JIT_LI_PTR)) + i;
-    int rc = rc_kind(e);
-    if (!rc && !PLAIN(e)) SLOW;
-    uint64_t w0 = e->w[0], w1 = e->w[1], w2 = e->w[2];
-    if (rc) count_up(w1, w2);
-    *(int64_t *)l -= 1;
-    TAG(k) = (uint8_t)HOLE(_JIT_T_NONE);
-    d->w[0] = w0;
-    d->w[1] = w1;
-    d->w[2] = w2;
+    const Reg *e = item(d, k, 0);
+    if (!e || LAST(d) || (!rc_kind(e) && !PLAIN(e))) SLOW;
+    *(int64_t *)d->w[1] -= 1;
+    EMPTY(k);
+    COPY(d, e);
     NEXT;
 }
 
@@ -358,23 +396,91 @@ PN int64_t op_index(Reg *r, St *st) {
 // the value in the registers from `d` on, all three moved out.
 PN int64_t op_set_index(Reg *r, St *st) {
     Reg *d = REG(_JIT_D);
-    if (!IS(d, _JIT_T_LIST) || !IS(d + 1, _JIT_T_INT)) SLOW;
-    char *l = (char *)d->w[1];
-    if (*(int64_t *)l == 1 || *(int64_t *)(l + HOLE(_JIT_LI_FLAG)) != 0) SLOW;
-    uint64_t n = *(uint64_t *)(l + HOLE(_JIT_LI_LEN));
-    int64_t i = INT(d + 1);
-    if (i < 0) i += (int64_t)n;
-    if ((uint64_t)i >= n) SLOW;
-    Reg *e = *(Reg **)(l + HOLE(_JIT_LI_PTR)) + i;
-    if (!PLAIN(e) || IS(d + 2, _JIT_T_NONE)) SLOW;
+    Reg *e = item(d, d + 1, 1);
+    if (!e || LAST(d) || !PLAIN(e) || IS(d + 2, _JIT_T_NONE)) SLOW;
     uint64_t w0 = d[2].w[0], w1 = d[2].w[1], w2 = d[2].w[2];
     e->w[0] = w0;
     e->w[1] = w1;
     e->w[2] = w2;
-    *(int64_t *)l -= 1;
-    TAG(d) = TAG(d + 1) = TAG(d + 2) = (uint8_t)HOLE(_JIT_T_NONE);
+    LET_GO(d);
+    EMPTY(d + 1);
+    EMPTY(d + 2);
     NEXT;
 }
+
+// `Member`, a dict's field: its value over the dict in `d`.
+PN int64_t op_member(Reg *r, St *st) {
+    Reg *d = REG(_JIT_D);
+    const Reg *e = field(d, 0);
+    if (!e || LAST(d) || (!rc_kind(e) && !PLAIN(e))) SLOW;
+    *(int64_t *)d->w[1] -= 1;
+    COPY(d, e);
+    NEXT;
+}
+
+// `SetMember`, over a value that needs no drop: the dict and the value in the registers from `d` on.
+PN int64_t op_set_member(Reg *r, St *st) {
+    Reg *d = REG(_JIT_D);
+    Reg *e = field(d, 1);
+    if (!e || LAST(d) || !PLAIN(e) || IS(d + 1, _JIT_T_NONE)) SLOW;
+    uint64_t w0 = d[1].w[0], w1 = d[1].w[1], w2 = d[1].w[2];
+    e->w[0] = w0;
+    e->w[1] = w1;
+    e->w[2] = w2;
+    LET_GO(d);
+    EMPTY(d + 1);
+    NEXT;
+}
+
+// `MemberOld` and `IndexOld`: the value `op=` starts from, a number, into the register after the
+// dict, or after the list and its index.
+PN int64_t op_member_old(Reg *r, St *st) {
+    Reg *d = REG(_JIT_D);
+    const Reg *e = field(d, 0);
+    if (!e || !PLAIN(e) || !PLAIN(d + 1)) SLOW;
+    COPY(d + 1, e);
+    NEXT;
+}
+PN int64_t op_index_old(Reg *r, St *st) {
+    Reg *d = REG(_JIT_D);
+    const Reg *e = item(d, d + 1, 0);
+    if (!e || !PLAIN(e) || !PLAIN(d + 2)) SLOW;
+    COPY(d + 2, e);
+    NEXT;
+}
+
+// `CompoundMember` and `CompoundIndex` on numbers: `old op rhs` (`OLD` registers on: after the dict, or
+// after the list and its index) over the number there now; `CompoundStore`'s have no holder before
+// them (`OLD` 0). `INT_OP`: whether two ints overflow; `DIV`: a `/`, of two ints a float.
+#define STORE_OP(name, WHERE, OLD, INT_OP, OP, DIV)                                    \
+    FL PN int64_t name(Reg *r, St *st) {                                               \
+        Reg *d = REG(_JIT_D), *a = d + (OLD), *b = a + 1;                               \
+        Reg *e = WHERE;                                                                \
+        double p, q;                                                                   \
+        int64_t x;                                                                     \
+        if (!e || ((OLD) && LAST(d)) || !PLAIN(e)) SLOW;                               \
+        int ka = number(a, 0, &p), kb = number(b, 0, &q);                              \
+        if (!ka || !kb) SLOW;                                                          \
+        if ((ka & kb) == 2 && !(DIV)) {                                                \
+            if (INT_OP) SLOW;                                                          \
+            put_int(e, x);                                                             \
+        } else {                                                                       \
+            if ((DIV) && q == 0) SLOW;                                                 \
+            put_float(e, p OP q);                                                      \
+        }                                                                              \
+        EMPTY(a);                                                                      \
+        EMPTY(b);                                                                      \
+        if ((OLD) == 2) EMPTY(d + 1);                       \
+        if (OLD) LET_GO(d);                                                            \
+        NEXT;                                                                          \
+    }
+#define STORE_OPS(name, WHERE, OLD)                                                    \
+    STORE_OP(name##_add, WHERE, OLD, __builtin_add_overflow(INT(a), INT(b), &x), +, 0) \
+    STORE_OP(name##_sub, WHERE, OLD, __builtin_sub_overflow(INT(a), INT(b), &x), -, 0) \
+    STORE_OP(name##_mul, WHERE, OLD, __builtin_mul_overflow(INT(a), INT(b), &x), *, 0) \
+    STORE_OP(name##_div, WHERE, OLD, (x = 0), /, 1)
+STORE_OPS(op_cmember, field(d, 1), 1)
+STORE_OPS(op_cindex, item(d, d + 1, 1), 2)
 
 // `Bin` and `BinI` on two ints: a stencil per operator and per operand that is a temporary
 // (`_ta`, `_tb`, `_tab`). B is `RR` (`_JIT_B`'s int, and whether it is one) or `RI` (the immediate).
@@ -460,7 +566,7 @@ PN int64_t op_jump_if_not(Reg *r, St *st) {
     Reg *c = REG(_JIT_A);
     if (!IS(c, _JIT_T_BOOL)) SLOW;
     int yes = get_bool(c);
-    TAG(c) = (uint8_t)HOLE(_JIT_T_NONE);
+    EMPTY(c);
     if (yes) NEXT;
     JUMP;
 }
@@ -537,7 +643,7 @@ JC(CO_RR, op_cmul_rr, RR, __builtin_mul_overflow)
 PN int64_t op_clear(Reg *r, St *st) {
     Reg *a = REG(_JIT_A);
     if (!PLAIN(a)) SLOW;
-    TAG(a) = (uint8_t)HOLE(_JIT_T_NONE);
+    EMPTY(a);
     NEXT;
 }
 
@@ -565,7 +671,7 @@ PN int64_t op_leave(Reg *r, St *st) {
             r = st->r;
             NEXT;
         }
-        TAG(p + i) = (uint8_t)HOLE(_JIT_T_NONE);
+        EMPTY(p + i);
     }
     NEXT;
 }
@@ -574,23 +680,80 @@ PN int64_t op_leave(Reg *r, St *st) {
 // value's register) and `CompoundEnv*` (`_JIT_N` the operator and the kind of right side,
 // `_JIT_IMM` the right side): a Rust helper does the VM's fast case, or nothing and the VM's step
 // does the op.
+// The slot `hops` frames up at `index`, its value: null when a frame is in use (`write`: at all, else
+// for writing), or the slot is empty (no value's tag) or, to write it, a constant's.
+static inline Reg *outer(St *st, uint64_t hops, uint64_t index, int write) {
+    char *fr = *(char *const *)st->captured + RC_VALUE;
+    for (uint64_t h = hops; h; h--) {
+        char *p = *(char **)(fr + U(_JIT_FR_PARENT));
+        if (!p) return 0;
+        fr = p + RC_VALUE;
+    }
+    int64_t flag = *(int64_t *)(fr + U(_JIT_FR_FLAG));
+    if ((write ? flag != 0 : flag < 0) || index >= *(uint64_t *)(fr + U(_JIT_FR_LEN))) return 0;
+    char *slot = *(char **)(fr + U(_JIT_FR_PTR)) + index * U(_JIT_SLOT_SIZE);
+    Reg *v = (Reg *)(slot + U(_JIT_SLOT_VALUE));
+    if (IS(v, _JIT_T_NONE) || (write && *(uint8_t *)(slot + U(_JIT_SLOT_CONST)))) return 0;
+    return v;
+}
+
 PN int64_t op_env_get(Reg *r, St *st) {
+    const Reg *v = outer(st, U(_JIT_A), U(_JIT_B), 0);
+    Reg *d = r + U(_JIT_D);
+    if (v && PLAIN(d) && (rc_kind(v) || PLAIN(v))) {
+        COPY(d, v);
+        NEXT;
+    }
     if (!st->env_get(st, (uint64_t)HOLE(_JIT_A), (uint64_t)HOLE(_JIT_B), (uint64_t)HOLE(_JIT_D))) SLOW;
     r = st->r;
     NEXT;
 }
 
 PN int64_t op_env_set(Reg *r, St *st) {
+    Reg *v = outer(st, U(_JIT_A), U(_JIT_B), 1), *s = r + U(_JIT_D);
+    if (v && PLAIN(v) && !IS(s, _JIT_T_NONE)) {
+        uint64_t w0 = s->w[0], w1 = s->w[1], w2 = s->w[2];
+        v->w[0] = w0;
+        v->w[1] = w1;
+        v->w[2] = w2;
+        EMPTY(s);
+        NEXT;
+    }
     if (!st->env_set(st, (uint64_t)HOLE(_JIT_A), (uint64_t)HOLE(_JIT_B), (uint64_t)HOLE(_JIT_D))) SLOW;
     r = st->r;
     NEXT;
 }
 
 PN int64_t op_cenv(Reg *r, St *st) {
+    uint64_t kind = U(_JIT_N) >> 8, op = U(_JIT_N) & 0xff, at = (uint32_t)IMM;
+    Reg *v = outer(st, U(_JIT_A), U(_JIT_B), 1);
+    if (v && IS(v, _JIT_T_INT)) {
+        int64_t q = IMM, x;
+        if (kind) {
+            const Reg *b = kind == 1 ? r + at : outer(st, at >> 16, at & 0xffff, 0);
+            if (!b || !IS(b, _JIT_T_INT)) goto helper;
+            q = INT(b);
+        }
+        if (op == 0 ? __builtin_add_overflow(INT(v), q, &x) : op == 1 ? __builtin_sub_overflow(INT(v), q, &x) : __builtin_mul_overflow(INT(v), q, &x)) goto helper;
+        INT(v) = x;
+        NEXT;
+    }
+helper:
     if (!st->cenv(st, (uint64_t)HOLE(_JIT_A), (uint64_t)HOLE(_JIT_B), (uint64_t)HOLE(_JIT_N), (uint64_t)IMM)) SLOW;
     r = st->r;
     NEXT;
 }
+
+// `CompoundOld`: an outer number `op=` starts from, into `_JIT_D`.
+PN int64_t op_compound_old(Reg *r, St *st) {
+    const Reg *v = outer(st, U(_JIT_A), U(_JIT_B), 0);
+    Reg *d = REG(_JIT_D);
+    if (!v || !PLAIN(v) || !PLAIN(d)) SLOW;
+    COPY(d, v);
+    NEXT;
+}
+// `CompoundStore` on numbers (`old op rhs` in `_JIT_D` and after it), over the number there now.
+STORE_OPS(op_cstore, outer(st, U(_JIT_A), U(_JIT_B), 1), 0)
 
 // A call site's cache: 64 bits patched in (`_JIT_CACHE`, an absolute relocation).
 static inline Cache *cache(void) {
@@ -635,19 +798,19 @@ PN int64_t op_ret(Reg *r, St *st) {
             uint64_t w0 = (uint8_t)HOLE(_JIT_T_PLO), w1 = 0, w2 = 0;
             if (!null) {
                 w0 = v->w[0], w1 = v->w[1], w2 = v->w[2];
-                if (U(_JIT_B)) TAG(v) = (uint8_t)HOLE(_JIT_T_NONE);
+                if (U(_JIT_B)) EMPTY(v);
             }
             // `end_activation`: a tick and the scope's registers emptied (`leave_registers`).
             *st->ticks += 1;
 #pragma clang loop unroll(disable)
-            for (uint64_t i = 0; i < n; i++) TAG(r + i) = (uint8_t)HOLE(_JIT_T_NONE);
+            for (uint64_t i = 0; i < n; i++) EMPTY(r + i);
             *st->frames_len = len - 1;
             *st->depth -= 1;
             *st->top = st->base;
             // The callee let go of (held elsewhere, and the collector not begun: `Func`'s drop
             // does nothing else), the result in its place.
             *strong -= 1;
-            if (a->f != a->dst) TAG(cf) = (uint8_t)HOLE(_JIT_T_NONE);
+            if (a->f != a->dst) EMPTY(cf);
             cd->w[0] = w0;
             cd->w[1] = w1;
             cd->w[2] = w2;
@@ -692,7 +855,7 @@ PN int64_t op_prep_env(Reg *r, St *st) {
     if (*(int64_t *)(fr + U(_JIT_FR_FLAG)) < 0 || U(_JIT_D) >= *(uint64_t *)(fr + U(_JIT_FR_LEN))) goto helper;
     char *slot = *(char **)(fr + U(_JIT_FR_PTR)) + U(_JIT_D) * U(_JIT_SLOT_SIZE);
     Reg *v = (Reg *)(slot + U(_JIT_SLOT_VALUE));
-    if (*(uint8_t *)(slot + U(_JIT_SLOT_CONST)) > 1 || !seen(st, v, c) || !PLAIN(d)) goto helper;
+    if (!seen(st, v, c) || !PLAIN(d)) goto helper;
     *(uint64_t *)v->w[1] += 1;
     d->w[0] = v->w[0];
     d->w[1] = v->w[1];
@@ -720,7 +883,7 @@ PN int64_t op_call(Reg *r, St *st) {
 #pragma clang loop unroll(disable)
         for (uint64_t i = 0; i < U(_JIT_N); i++) {
             w[i] = fv[1 + i];
-            TAG(fv + 1 + i) = (uint8_t)HOLE(_JIT_T_NONE);
+            EMPTY(fv + 1 + i);
         }
         Act *a = *st->frames + len;
         a->code = st->code;

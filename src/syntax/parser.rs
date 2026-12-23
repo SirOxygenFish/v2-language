@@ -1938,13 +1938,14 @@ impl<'a> Parser<'a> {
             }
             let t = self.bump();
             let key = match t.tok {
-                Tok::Ident(n) | Tok::Str(n) => DictKey::Str(n, t.span),
+                Tok::Ident(n) => DictKey::Str(n, t.span),
+                Tok::Str(n) => DictKey::Str(super::lexer::intern(&n), t.span),
                 Tok::Op(Op::LBracket) => {
                     let k = self.expr()?;
                     self.expect_op(Op::RBracket)?;
                     DictKey::Computed(k)
                 }
-                Tok::Kw(k) if self.at_op(Op::Colon) => DictKey::Str(k.as_str().into(), t.span),
+                Tok::Kw(k) if self.at_op(Op::Colon) => DictKey::Str(super::lexer::intern(k.as_str()), t.span),
                 Tok::Kw(_) if statement && entries.is_empty() => {
                     return Err(Diag::new("V2 has no bare { } blocks: a { that starts a statement is a dict", t.span)
                         .hint("write the statements without the braces, or in a function"))

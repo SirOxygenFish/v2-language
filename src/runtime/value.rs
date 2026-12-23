@@ -13,7 +13,10 @@ use crate::engines::handles::HandleRef;
 use crate::syntax::ast::{EngineImport, FuncDecl, UnitId};
 
 /// A V2 value. Cloning is O(1): lists and dicts are shared, everything else is immutable (5.1).
+/// Its tag is a word: a value is copied word by word right after it is made, and a word read back
+/// from a tag written as one byte waits until the byte is in memory.
 #[derive(Clone)]
+#[repr(u64)]
 pub enum Value {
     Null,
     Bool(bool),
@@ -132,7 +135,22 @@ impl WeakStr {
     }
 }
 
+thread_local! {
+    /// The strings of one ASCII character, each made once (`Str::char`).
+    static CHARS: [Str; 128] = std::array::from_fn(|i| Str::from(&*(i as u8 as char).to_string()));
+}
+
 impl Str {
+    /// A string of one character: `s[i]`, a step of `for c in s`.
+    #[inline]
+    pub fn char(c: char) -> Str {
+        if c.is_ascii() {
+            CHARS.with(|t| t[c as usize].clone())
+        } else {
+            Str::from(&*c.encode_utf8(&mut [0; 4]))
+        }
+    }
+
     /// Identity: the char cache (5.4) and the collector's weights (5.1) key on it.
     pub fn addr(&self) -> usize {
         match &self.0 {
@@ -258,8 +276,9 @@ pub struct DictMap {
     /// The entries in order; `None` is a removed one.
     slots: Vec<Option<(Rc<str>, Value)>>,
     /// Where each key is in `slots` once there are more than `SMALL` of them; a small dict's keys
-    /// are found by walking `slots`.
-    index: HashMap<Rc<str>, usize>,
+    /// are found by walking `slots`, and it has no table (boxed, so that it takes a word).
+    #[allow(clippy::box_collection)]
+    index: Option<Box<HashMap<Rc<str>, usize>>>,
     len: usize,
 }
 
@@ -283,12 +302,46 @@ impl DictMap {
         self.len == 0
     }
 
-    fn find(&self, k: &str) -> Option<usize> {
+    pub fn find(&self, k: &str) -> Option<usize> {
         if self.slots.len() <= SMALL {
-            self.slots.iter().position(|e| matches!(e, Some((key, _)) if **key == *k))
+            // The same string first: names in code share theirs (`lexer::intern`).
+            self.slots.iter().position(|e| matches!(e, Some((key, _)) if std::ptr::eq(&**key, k) || **key == *k))
         } else {
-            self.index.get(k).copied()
+            self.table().get(k).copied()
         }
+    }
+
+    fn table(&self) -> &HashMap<Rc<str>, usize> {
+        self.index.as_ref().expect("a table past SMALL slots")
+    }
+
+    fn table_mut(&mut self) -> &mut HashMap<Rc<str>, usize> {
+        self.index.as_mut().expect("a table past SMALL slots")
+    }
+
+    /// `find`, looking first where the name was last found (`hint`, a slot under 65,536).
+    #[inline]
+    pub fn find_near(&self, k: &Rc<str>, hint: &std::cell::Cell<u32>) -> Option<usize> {
+        let i = hint.get() as usize;
+        if matches!(self.slots.get(i), Some(Some((key, _))) if Rc::ptr_eq(key, k)) {
+            return Some(i);
+        }
+        let i = self.find(k)?;
+        if i < 1 << 16 {
+            hint.set(i as u32);
+        }
+        Some(i)
+    }
+
+    /// The value in slot `i`, which `find_near` gave.
+    #[inline]
+    pub fn at(&self, i: usize) -> &Value {
+        &self.slots[i].as_ref().expect("a key found has its entry").1
+    }
+
+    #[inline]
+    pub fn at_mut(&mut self, i: usize) -> &mut Value {
+        &mut self.slots[i].as_mut().expect("a key found has its entry").1
     }
 
     pub fn contains_key(&self, k: &str) -> bool {
@@ -308,21 +361,37 @@ impl DictMap {
     /// A key already there keeps its place and gets `v`; its old value comes back.
     pub fn insert(&mut self, k: Rc<str>, v: Value) -> Option<Value> {
         let end = self.slots.len();
-        let i = if end > SMALL { *self.index.entry(k.clone()).or_insert(end) } else { self.find(&k).unwrap_or(end) };
+        let i = if end > SMALL { *self.table_mut().entry(k.clone()).or_insert(end) } else { self.find(&k).unwrap_or(end) };
         if let Some(Some((_, old))) = self.slots.get_mut(i) {
             return Some(std::mem::replace(old, v));
         }
+        self.push(k, v);
+        None
+    }
+
+    /// A key that isn't there yet (and, past `SMALL` slots, has its place in the table).
+    #[inline]
+    fn push(&mut self, k: Rc<str>, v: Value) {
         self.slots.push(Some((k, v)));
         self.len += 1;
         if self.slots.len() == SMALL + 1 {
             self.reindex();
         }
-        None
+    }
+
+    /// `insert` in a literal whose keys so far are all different ones.
+    #[inline]
+    pub fn insert_new(&mut self, k: Rc<str>, v: Value) {
+        if self.slots.len() < SMALL {
+            self.push(k, v);
+        } else {
+            self.insert(k, v);
+        }
     }
 
     pub fn remove(&mut self, k: &str) -> Option<Value> {
         let before = self.slots.len();
-        let i = if before > SMALL { self.index.remove(k)? } else { self.find(k)? };
+        let i = if before > SMALL { self.table_mut().remove(k)? } else { self.find(k)? };
         let (_, v) = self.slots[i].take().expect("a key found has its entry");
         self.len -= 1;
         // Holes at the end go at once, the others when there are more of them than entries.
@@ -341,13 +410,14 @@ impl DictMap {
     /// `index` from `slots`: every key when there are more than `SMALL` slots, else none.
     fn reindex(&mut self) {
         if self.slots.len() <= SMALL {
-            self.index = HashMap::new();
+            self.index = None;
             return;
         }
-        self.index.clear();
+        let table = self.index.get_or_insert_default();
+        table.clear();
         for (i, entry) in self.slots.iter().enumerate() {
             if let Some((k, _)) = entry {
-                self.index.insert(k.clone(), i);
+                table.insert(k.clone(), i);
             }
         }
     }
@@ -367,6 +437,34 @@ impl DictMap {
     pub fn into_values(self) -> impl Iterator<Item = Value> {
         self.slots.into_iter().flatten().map(|(_, v)| v)
     }
+}
+
+/// A dict's layout, for machine code (`jit::layout`): `None` when it isn't one the stencils can read.
+/// `none` is the tag byte of no value.
+pub fn dict_layout(vec: crate::runtime::jit::VecWords, none: u8) -> Option<crate::runtime::jit::DictLayout> {
+    use std::mem::{offset_of, size_of};
+    type Entry = (Rc<str>, Value);
+    let (key, value) = (offset_of!(Entry, 0), offset_of!(Entry, 1));
+    let k: Rc<str> = Rc::from("key");
+    let mut slots: Vec<Option<Entry>> = Vec::with_capacity(7);
+    slots.extend([Some((k.clone(), Value::Int(1))), None]);
+    if size_of::<Option<Entry>>() != size_of::<Entry>() || size_of::<Rc<str>>() != 16 || crate::runtime::jit::vec_words(&slots)? != vec {
+        return None;
+    }
+    let first = slots.as_mut_ptr() as *const u8;
+    // SAFETY: the first entry's key pointer and value tag, inside it (an `Option`'s size is its
+    // `Some`'s); the tag is read again once the entry is removed, where a removed one must say so.
+    let (word, removed) = unsafe {
+        let word = std::ptr::read_volatile(first.add(key).cast::<usize>());
+        drop(slots[0].take());
+        (word, std::ptr::read_volatile(first.add(value)))
+    };
+    if word != Rc::as_ptr(&k) as *const u8 as usize - 16 || removed != none {
+        return None;
+    }
+    let (flag, map) = crate::runtime::jit::cell_words(RefCell::new(DictMap::new()))?;
+    let slots = 16 + map + offset_of!(DictMap, slots);
+    Some(crate::runtime::jit::DictLayout { flag: 16 + flag, ptr: slots + vec.ptr, len: slots + vec.len, entry_size: size_of::<Entry>(), key, value })
 }
 
 /// Later duplicates replace the value and keep the first one's place, as `insert` does.
@@ -752,7 +850,7 @@ mod tests {
             }
             assert_eq!(map.len(), model.len());
             assert!(map.slots.len() <= 2 * map.len() + SMALL, "holes are bounded");
-            assert_eq!(map.index.len(), if map.slots.len() > SMALL { map.len() } else { 0 }, "indexed only past SMALL");
+            assert_eq!(map.index.as_ref().map_or(0, |t| t.len()), if map.slots.len() > SMALL { map.len() } else { 0 }, "indexed only past SMALL");
             if step % 97 == 0 {
                 assert_eq!(pairs(&map), model);
                 assert!(model.iter().all(|(k, n)| matches!(map.get(k), Some(Value::Int(m)) if m == n) && map.contains_key(k)));
