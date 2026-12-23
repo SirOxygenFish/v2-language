@@ -9997,6 +9997,23 @@ fn built_programs_keep_scopes_and_numbers_as_the_run_does() {
     }
 }
 
+/// `a * b - c` is rounded twice whichever C compiler builds the program: clang makes one step of it unless told not to,
+/// and so does gcc for a processor that has one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_built_program_rounds_floats_as_the_run_does() {
+    let src = "print(0.1 * 10 - 1, 1e308 * 10 - 1e308 * 10)\nlet a = 0.1\nlet n = 0\nfor i in 1..200 { if a * i - i / 10.0 == 0 { n += 1 } }\nprint(n)\n";
+    let has = |cc: &str| Command::new(cc).arg("--version").output().is_ok_and(|o| o.status.success());
+    let fma = std::fs::read_to_string("/proc/cpuinfo").is_ok_and(|c| c.split_whitespace().any(|w| w == "fma"));
+    let compilers = [(has("clang"), "[\"clang\"]"), (has("clang") && fma, "[\"clang\", \"-mfma\"]"), (has("gcc") && fma, "[\"gcc\", \"-mfma\"]")];
+    let n = (1..200).filter(|&i| 0.1 * f64::from(i) - f64::from(i) / 10.0 == 0.0).count();
+    for (_, cc) in compilers.iter().filter(|c| c.0) {
+        let (code, out, err, home) = run_with_files(&[("p.v2", src), ("v2.toml", &format!("[lang.c]\nprogram = {cc}\n"))], &["build", "p.v2"]);
+        assert_eq!(code, Some(0), "{cc}: {out}{err}");
+        assert_eq!(run_built(&home, "p", &[]), (Some(0), format!("0.0 nan\n{n}\n"), String::new()), "{cc}");
+    }
+}
+
 /// What 8.2's review found built programs doing differently (INTERNALS 23.4): each program built
 /// and run, against `v2 FILE`.
 #[cfg(target_os = "linux")]

@@ -317,8 +317,12 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
         Err(crate::runtime::error::Flow::Error(e)) => return Err(Failure::NoCompiler(format!("v2 build needs a C compiler: {}", e.message))),
         Err(_) => return Err(Failure::NoCompiler("v2 build needs a C compiler".into())),
     };
+    // `a * b - c` is rounded twice, as in a run: clang makes one step of it when it may, gcc with -march=native.
+    let mut flags: Vec<&str> = vec!["-O2", "-std=gnu11", "-ffp-contract=off", "-w"];
     // Debug builds of v2 make programs that take its test switches (V2_TEST_MAX_READ).
-    let mut flags: Vec<&str> = if cfg!(debug_assertions) { vec!["-O2", "-std=gnu11", "-w", "-DV2_DEBUG"] } else { vec!["-O2", "-std=gnu11", "-w"] };
+    if cfg!(debug_assertions) {
+        flags.push("-DV2_DEBUG");
+    }
     // Hidden symbols: the code reaches its own globals and functions directly, as a program's does.
     if carry.is_some() {
         flags.extend(["-fPIC", "-fvisibility=hidden", "-DV2_CARRIED"]);
