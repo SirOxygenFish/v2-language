@@ -136,16 +136,24 @@ impl WeakStr {
 }
 
 thread_local! {
-    /// The strings of one ASCII character, each made once (`Str::char`).
-    static CHARS: [Str; 128] = std::array::from_fn(|i| Str::from(&*(i as u8 as char).to_string()));
+    /// The strings of one ASCII character, each made once (`Str::char`): as values, for machine code.
+    static CHARS: [Value; 128] = std::array::from_fn(|i| Value::str(&(i as u8 as char).to_string()));
 }
 
 impl Str {
+    /// This thread's table of them.
+    pub fn chars() -> *const Value {
+        CHARS.with(|t| t.as_ptr())
+    }
+
     /// A string of one character: `s[i]`, a step of `for c in s`.
     #[inline]
     pub fn char(c: char) -> Str {
         if c.is_ascii() {
-            CHARS.with(|t| t[c as usize].clone())
+            CHARS.with(|t| match &t[c as usize] {
+                Value::Str(s) => s.clone(),
+                _ => unreachable!("a table of strings"),
+            })
         } else {
             Str::from(&*c.encode_utf8(&mut [0; 4]))
         }
@@ -278,8 +286,80 @@ pub struct DictMap {
     /// Where each key is in `slots` once there are more than `SMALL` of them; a small dict's keys
     /// are found by walking `slots`, and it has no table (boxed, so that it takes a word).
     #[allow(clippy::box_collection)]
-    index: Option<Box<HashMap<Rc<str>, usize>>>,
+    index: Option<Box<HashMap<Rc<str>, usize, KeyHash>>>,
     len: usize,
+    /// Whether a key with a dict method's name was ever put in: `d.get(…)` calls that key first.
+    named: bool,
+}
+
+/// A dict's hash: 8 bytes at a time, folded by a 128-bit multiplication, from two secrets made at
+/// start, so keys that come from outside (JSON) can't be chosen to collide. On keys this short a
+/// few times faster than std's SipHash.
+#[derive(Clone, Copy)]
+struct KeyHash([u64; 2]);
+
+struct KeyHasher {
+    h: u64,
+    by: u64,
+}
+
+impl Default for KeyHash {
+    fn default() -> KeyHash {
+        static SECRETS: std::sync::OnceLock<[u64; 2]> = std::sync::OnceLock::new();
+        KeyHash(*SECRETS.get_or_init(|| {
+            use std::hash::BuildHasher;
+            let random = std::hash::RandomState::new();
+            [random.hash_one(1), random.hash_one(2) | 1]
+        }))
+    }
+}
+
+impl std::hash::BuildHasher for KeyHash {
+    type Hasher = KeyHasher;
+    fn build_hasher(&self) -> KeyHasher {
+        KeyHasher { h: self.0[0], by: self.0[1] }
+    }
+}
+
+impl KeyHasher {
+    #[inline]
+    fn fold(&mut self, x: u64) {
+        let m = u128::from(self.h ^ x) * u128::from(self.by);
+        self.h = m as u64 ^ (m >> 64) as u64;
+    }
+}
+
+impl std::hash::Hasher for KeyHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let n = bytes.len();
+        let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
+        let half = |at: usize| u64::from(u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes")));
+        // The last bytes read with some before them, not copied to a word of their own: read back
+        // at once, it would wait for them.
+        match n {
+            0 => {}
+            1..=3 => self.fold(u64::from(bytes[0]) << 16 | u64::from(bytes[n / 2]) << 8 | u64::from(bytes[n - 1])),
+            4..=7 => self.fold(half(0) << 32 | half(n - 4)),
+            _ => {
+                for at in (0..n - 8).step_by(8) {
+                    self.fold(word(at));
+                }
+                self.fold(word(n - 8));
+            }
+        }
+        // The length tells "a" from "a\0".
+        self.fold(n as u64);
+    }
+
+    /// What `str` writes after its bytes: their length is in already.
+    #[inline]
+    fn write_u8(&mut self, _: u8) {}
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.h
+    }
 }
 
 /// Up to this many slots a dict has no `index`.
@@ -311,11 +391,11 @@ impl DictMap {
         }
     }
 
-    fn table(&self) -> &HashMap<Rc<str>, usize> {
+    fn table(&self) -> &HashMap<Rc<str>, usize, KeyHash> {
         self.index.as_ref().expect("a table past SMALL slots")
     }
 
-    fn table_mut(&mut self) -> &mut HashMap<Rc<str>, usize> {
+    fn table_mut(&mut self) -> &mut HashMap<Rc<str>, usize, KeyHash> {
         self.index.as_mut().expect("a table past SMALL slots")
     }
 
@@ -372,11 +452,18 @@ impl DictMap {
     /// A key that isn't there yet (and, past `SMALL` slots, has its place in the table).
     #[inline]
     fn push(&mut self, k: Rc<str>, v: Value) {
+        self.named |= super::methods::is_dict_method(&k);
         self.slots.push(Some((k, v)));
         self.len += 1;
         if self.slots.len() == SMALL + 1 {
             self.reindex();
         }
+    }
+
+    /// Whether a dict method's name may be a key here.
+    #[inline]
+    pub fn may_name(&self) -> bool {
+        self.named
     }
 
     /// `insert` in a literal whose keys so far are all different ones.
@@ -464,7 +551,7 @@ pub fn dict_layout(vec: crate::runtime::jit::VecWords, none: u8) -> Option<crate
     }
     let (flag, map) = crate::runtime::jit::cell_words(RefCell::new(DictMap::new()))?;
     let slots = 16 + map + offset_of!(DictMap, slots);
-    Some(crate::runtime::jit::DictLayout { flag: 16 + flag, ptr: slots + vec.ptr, len: slots + vec.len, entry_size: size_of::<Entry>(), key, value })
+    Some(crate::runtime::jit::DictLayout { flag: 16 + flag, ptr: slots + vec.ptr, len: slots + vec.len, entry_size: size_of::<Entry>(), key, value, named: 16 + map + offset_of!(DictMap, named) })
 }
 
 /// Later duplicates replace the value and keep the first one's place, as `insert` does.

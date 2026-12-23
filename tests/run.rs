@@ -8939,7 +8939,7 @@ fn every_code_as_machine_code_does_what_the_vm_does() {
     // INTERNALS 5.13: whatever its ops weigh, code run as machine code (V2_TEST_JIT_ALL) runs each
     // op the VM's way, its own stencil or the VM's code for it: the machine code tests' output.
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/host/functions");
-    for name in ["machine_code", "machine_calls", "machine_values", "machine_data", "machine_fields"] {
+    for name in ["machine_code", "machine_calls", "machine_values", "machine_data", "machine_fields", "machine_text"] {
         let out = Command::new(BIN).arg(format!("{name}.v2")).current_dir(&dir).env("V2_TEST_JIT_ALL", "1").output().expect("v2 runs");
         let want = std::fs::read_to_string(dir.join(format!("{name}.out"))).expect("the test's output");
         assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned()), (Some(0), want), "{name}: {}", String::from_utf8_lossy(&out.stderr));

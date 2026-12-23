@@ -1,0 +1,174 @@
+// Characters, comparisons of strings, `push`, `get` and string keys in machine code (INTERNALS 5.13):
+// each value that leaves a fast path does what the VM does.
+func at(s, places) {
+    let out = []
+    for i in places {
+        try { out.push(s[i]) } catch e { out.push(e.type) }
+    }
+    return out
+}
+let long = "0123456789" * 7
+let mixed = "é" + long
+print(str(at("abc", [0, 2, -1, -3, 3, -4])), str(at("", [0, -1])), str(at("aé日", [0, 1, 2, -1, 3])))
+print(str(at(long, [0, 69, -1, 70, -71, 64])), str(at(mixed, [0, 1, 70, -1, 71])))
+print(str(at("12345678", [7, 8, -8])), str(at("1234567é", [0, 7, 8])), str(at("a", [true, 1.0, null, "0"])))
+
+// Texts made and gone in a loop: a new one can be where an old one was.
+func fresh(n) {
+    let out = ""
+    for i in 0..n {
+        let s = "${i % 10}" * 70
+        let t = "é${i % 10}" * 40
+        let u = "abcdefghij"[i % 10] * 80
+        out += s[i] + t[i] + u[-1] + s[0]
+    }
+    return out
+}
+let made = fresh(60)
+print(len(made), made[0:24], made[-8:])
+
+func ordered(xs) {
+    let out = ""
+    for a in xs {
+        for b in xs {
+            if a < b { out += "<" }
+            if a == b { out += "=" }
+            if a > b { out += ">" }
+            let v = [a <= b, a >= b, a != b, a + "" == b + "", a + "x" > b]
+            for x in v { out += x ? "1" : "0" }
+        }
+        out += " "
+    }
+    return out
+}
+print(ordered(["", "a", "ab", "abcdefgh", "abcdefghi", "abcdefgi", "é", "日", "a\0"]))
+let same = "same text, longer than eight"
+print(same == same, same + "" == same, same < same, same[0] == "s", "s" == same[0], same[1] != same[1])
+func unlike(a, b) {
+    try { return [a == b, a != b, a < b] } catch e { return e.type }
+}
+print(str(unlike("1", 1)), str([unlike("a", null) == "TypeError", "a" == null]))
+
+func pushes(xs, n) {
+    for i in 0..n {
+        xs.push(i)
+        xs.push("${i}")
+        xs.push([i])
+    }
+    return xs
+}
+let grown = pushes([], 40)
+print(len(grown), str(grown[0:4]), str(grown[-3:]))
+let self = [1]
+for i in 0..3 { self.push(self) }
+print(len(self), len(self[3][2][1]))
+func give(xs) { return xs.push(1) }
+print(give([]), give([[]]), str(pushes(["x"], 1)))
+let own = {push: x => "own ${x}"}
+func any_push(o) {
+    try { return o.push(5) } catch e { return e.type }
+}
+print(str([any_push([1]), any_push(own), any_push("s"), any_push([1]), any_push({}), any_push(null)]))
+
+func look(d, k, x) { return [d.get(k), d.get(k, x), d.get(k, "none"), d.get("k", null), d.get(k, [x])] }
+let many = {}
+for c in "abcdefghijklmnopqrstuvwxyz" { many[c] = c + c }
+print(str([look({a: 1}, "a", 2), look({a: 1}, "b", 2), look({}, "k", null), look(many, "z", "z"), look(many, "é", "é"), look({k: [1], a: null}, "a", 0)]))
+func wrong(d, k) {
+    try { return d.get(k) } catch e { return e.type }
+}
+print(str([wrong({a: 1}, "a"), wrong({a: 1}, 1), wrong([5, 6], 1), wrong([5], "a"), wrong({a: 1, get: k => "own"}, "a"), wrong(5, 1), wrong({a: 1}, "a")]))
+
+// An argument that puts a `get` in the dict: the method was found before it.
+func sneaky(d, n) {
+    let out = []
+    for i in 0..n { out.push(d.get(change(d, i), "other")) }
+    return out
+}
+func change(d, i) {
+    if i == 1 { d["get"] = (k, x) => "own ${k}" }
+    if i == 3 { d.remove("get") }
+    return "a"
+}
+print(str(sneaky({a: 1}, 5)))
+// An error in an argument, the method found: what was found goes with it.
+func failing(d, xs, n) {
+    let out = 0
+    for i in 0..n {
+        try { d.get("a", not_there) } catch e { out += len(e.type) }
+        try { xs.push(xs[9]) } catch e { out += len(e.type) }
+        try { d.get("a", 1 / 0) } catch e { out += len(e.type) }
+        out += d.get("a", 7)
+    }
+    return [out, len(xs)]
+}
+print(str(failing({a: 1}, [1], 3)), str(failing({b: 1}, [], 3)), str(failing({a: 1, get: (k, x) => 100}, [], 3)))
+let not_there = 1
+
+func keys(d, ks) {
+    for k in ks {
+        try { d[k] += 1 } catch e { d[k] = 1 }
+        d[k] = d[k] * 2
+    }
+    return d
+}
+print(str(keys({}, ["a", "b", "a", "é", "a"])), str(keys({a: "x"}, ["a"])))
+let counts = {}
+for w in ("the cat and the dog and the end " * 3).trim().split(" ") { counts[w] = counts.get(w, 0) + 1 }
+print(str(counts))
+func held(d) {
+    let k = "k" + "ey"
+    d[k] = d
+    d[k][k][k].n = 1
+    return d.get(k).get("n", 0) + d[k]["n"]
+}
+print(held({}))
+// An error in an argument inside another call's argument leaves the other call its method.
+func safe(d) {
+    try { return d.get("a", not_yet) } catch e { return e.type }
+}
+let box = {f: (x, y) => "${x} ${y}"}
+func both(b) { return b.f(safe({a: 1}), safe({a: 1, get: 5})) }
+print(both(box), both(box), str([{a: 2}.get("a", box.f(safe({}), 1))]))
+let not_yet = 1
+
+// A long text known to be ASCII goes, and one that isn't comes to the same place.
+func places(n) {
+    let out = ""
+    for i in 0..n {
+        let a = "${i % 10}" * 70
+        out += a[1]
+        a = null
+        let b = "${i % 7}" * 90
+        out += b[1]
+        let c = "é" * 35
+        out += c[1]
+    }
+    return out
+}
+print(places(4))
+// What an allocation held before is past the end of a short text.
+func rests(n) {
+    let same = 0
+    for i in 0..n {
+        let old = ["${i % 10}" * 8, "${i % 9}" * 8, "z" * 8]
+        old = null
+        let a = "${i % 2}bc"
+        let b = "${i % 2}bc"
+        if a == b { same += 1 }
+        if a < b { same += 100 }
+        if a == "0bc" { same += 1000 }
+    }
+    return same
+}
+print(rests(50))
+// The other value of `get`, let go of once a call.
+func others(d, n) {
+    let x = "other ${n} value"
+    let held = [x, x]
+    for i in 0..n { d.get("a", x) }
+    let more = []
+    for i in 0..n { more.push("new ${i} value") }
+    return [x, held, len(more)]
+}
+print(str(others({a: 1}, 20)), str(others({b: 1}, 20)))

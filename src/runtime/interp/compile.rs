@@ -137,8 +137,8 @@ enum Live {
     /// A list literal's items so far, from `first` on.
     Items { first: u16, n: u16 },
     /// A method call: its object in `o`, its target found, `n` of its arguments evaluated
-    /// (`npos` positional ones first).
-    Method { o: u16, n: u16, npos: u16 },
+    /// (`npos` positional ones first); `plain`: `methods::no_target`'s.
+    Method { o: u16, n: u16, npos: u16, plain: bool },
     /// A call with named arguments: its callee in `f`, prepared, `n` arguments evaluated.
     CallNamed { f: u16, n: u16, npos: u16 },
     /// A dict literal's map, an f-string's text.
@@ -300,11 +300,11 @@ impl Compiler {
                         plan.push(Undo::Args { first, n });
                     }
                 }
-                Live::Method { o, n, npos } => {
+                Live::Method { o, n, npos, plain } => {
                     if n > 0 {
                         plan.push(Undo::ArgsNamed { first: o + 1, npos, n });
                     }
-                    plan.push(Undo::Method);
+                    plan.push(Undo::Method { o, plain });
                     plan.push(Undo::Clear(o));
                 }
                 Live::CallNamed { f, n, npos } => {
@@ -322,7 +322,7 @@ impl Compiler {
                 }
                 Live::MethodArgs { o } => {
                     plan.push(Undo::Gathered);
-                    plan.push(Undo::Method);
+                    plan.push(Undo::Method { o, plain: false });
                     plan.push(Undo::Clear(o));
                 }
                 Live::Iter => plan.push(Undo::Iter),
@@ -740,7 +740,9 @@ impl Compiler {
                     }
                     self.live.push(Live::Temp(dst));
                     let site = self.site(name.span, Node::Expr(e));
-                    self.emit(Op::PrepMethod { o: dst, site });
+                    // A dict method's name, and arguments that run no code: `methods::no_target`.
+                    let plain = !spread && crate::runtime::methods::is_dict_method(&name.text) && args.iter().all(|a| matches!(a, Arg::Pos(x) if matches!(x.kind, ExprKind::Name(..) | ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Null | ExprKind::Bool(_) | ExprKind::Float(_))));
+                    self.emit(Op::PrepMethod { o: dst, plain, site });
                     self.pop_live();
                     if spread {
                         self.emit(Op::NewArgs);
@@ -752,7 +754,7 @@ impl Compiler {
                         self.next_temp = dst + 1;
                         return Ok(());
                     }
-                    self.live.push(Live::Method { o: dst, n: 0, npos });
+                    self.live.push(Live::Method { o: dst, n: 0, npos, plain });
                     for (i, a) in args.iter().enumerate() {
                         let (Arg::Pos(x) | Arg::Named(_, x)) = a else { unreachable!("checked above") };
                         let t = self.value(x)?;
@@ -764,7 +766,7 @@ impl Compiler {
                     }
                     self.pop_live();
                     let site = self.site(name.span, Node::Expr(e));
-                    self.emit(Op::CallMethod { o: dst, argc, npos, site });
+                    self.emit(Op::CallMethod { o: dst, argc, npos, plain, site });
                     self.next_temp = dst + 1;
                     return Ok(());
                 }

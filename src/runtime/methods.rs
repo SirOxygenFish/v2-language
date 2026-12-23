@@ -191,12 +191,35 @@ pub static DICT_METHODS: &[MethodDef] = &[
 
 /// The method table of a receiver type.
 /// Which methods table `table` gives `v`: 1 to 4, 0 for none (a method name's cache, 5.5).
+pub const STR_KIND: u32 = 1;
+pub const LIST_KIND: u32 = 3;
+pub const DICT_KIND: u32 = 4;
+
+/// Whether `DICT_METHODS` has the name (a test compares them).
+#[inline]
+pub fn is_dict_method(name: &str) -> bool {
+    matches!(name, "keys" | "values" | "get" | "remove" | "copy")
+}
+
+/// Whether a method call on `v` keeps no target from `PrepMethod` to `CallMethod`: the method is one of
+/// `v`'s table, found again. A str, bytes or a list has no names of its own; a dict has none in the
+/// way when `plain` (the name is a dict method's, and no argument runs code that could put a key in)
+/// and no key ever had a method's name.
+#[inline]
+pub fn no_target(v: &Value, plain: bool) -> bool {
+    match v {
+        Value::Str(_) | Value::Bytes(_) | Value::List(_) => true,
+        Value::Dict(d) => plain && !d.borrow().may_name(),
+        _ => false,
+    }
+}
+
 pub fn table_kind(v: &Value) -> u32 {
     match v {
-        Value::Str(_) => 1,
+        Value::Str(_) => STR_KIND,
         Value::Bytes(_) => 2,
-        Value::List(_) => 3,
-        Value::Dict(_) => 4,
+        Value::List(_) => LIST_KIND,
+        Value::Dict(_) => DICT_KIND,
         _ => 0,
     }
 }
@@ -404,4 +427,19 @@ fn list_sort(it: &mut Interp, r: &Value, a: Vec<Value>, at: Span) -> Exec<Value>
     let sorted = order.into_iter().map(|i| items[i].clone()).collect();
     *l.borrow_mut() = sorted;
     Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dict_knows_each_of_its_methods_names() {
+        for m in DICT_METHODS {
+            assert!(is_dict_method(m.name), "{}: `d.{}()` could miss a key of that name", m.name, m.name);
+        }
+        for m in STR_METHODS.iter().chain(LIST_METHODS) {
+            assert_eq!(is_dict_method(m.name), DICT_METHODS.iter().any(|d| d.name == m.name), "{}", m.name);
+        }
+    }
 }

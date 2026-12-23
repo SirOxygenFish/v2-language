@@ -63,9 +63,12 @@ pub enum Sym {
     DiSize,
     DiKey,
     DiValue,
+    DiNamed,
     LiFlag,
     LiPtr,
     LiLen,
+    LiCap,
+    TStr,
     RcTags,
     K,
     Hint,
@@ -104,7 +107,9 @@ pub struct Tags {
     /// A list's tag: its payload, at offset 8, is its `Rc`'s pointer.
     pub list: u8,
     pub items: ListLayout,
-    /// A dict's, the same way.
+    /// A string's: its payload an `Rc<str>`'s pointer and length, or 0 and a grown one's pointer.
+    pub str: u8,
+    /// A dict's, as a list's.
     pub dict: u8,
     pub entries: DictLayout,
 }
@@ -118,13 +123,14 @@ pub struct VecWords {
     pub cap: usize,
 }
 
-/// Where a list keeps its borrow flag (negative: mutably borrowed) and its vector's pointer and
-/// length: byte offsets from its `Rc`'s allocation.
+/// Where a list keeps its borrow flag (negative: mutably borrowed) and its vector's pointer, length
+/// and capacity: byte offsets from its `Rc`'s allocation.
 #[derive(Clone, Copy, Debug)]
 pub struct ListLayout {
     pub flag: usize,
     pub ptr: usize,
     pub len: usize,
+    pub cap: usize,
 }
 
 /// Where a dict keeps its borrow flag and its entries' pointer and length, as `ListLayout`; an
@@ -137,6 +143,8 @@ pub struct DictLayout {
     pub entry_size: usize,
     pub key: usize,
     pub value: usize,
+    /// Its `DictMap::may_name`, a byte, from the allocation as well.
+    pub named: usize,
 }
 
 /// The offsets of a `RefCell`'s borrow flag and of what is in it. The flag is the word that isn't
@@ -317,9 +325,9 @@ fn read_layout() -> Option<Tags> {
     }
     // Its `RefCell` is 16 bytes into its `Rc`'s allocation (`rc_kinds` checked it).
     let (flag, value) = cell_words(std::cell::RefCell::new(items))?;
-    let items = ListLayout { flag: 16 + flag, ptr: 16 + value + vec.ptr, len: 16 + value + vec.len };
+    let items = ListLayout { flag: 16 + flag, ptr: 16 + value + vec.ptr, len: 16 + value + vec.len, cap: 16 + value + vec.cap };
     let entries = crate::runtime::value::dict_layout(vec, none)?;
-    Some(Tags { none, bool: tag(&f), int: tag(&i1), plain: null, func: tag(&fv), rc, vec, frame, list: tag(&others[2]), items, dict: tag(&others[3]), entries })
+    Some(Tags { none, bool: tag(&f), int: tag(&i1), plain: null, func: tag(&fv), rc, vec, frame, list: tag(&others[2]), items, str: tag(&others[0]), dict: tag(&others[3]), entries })
 }
 
 /// The operands one op's stencil is patched with.
@@ -547,9 +555,12 @@ pub fn assemble(pieces: &[Piece], tail: usize, enter: bool) -> Option<Machine> {
         Sym::DiSize => Some(tags.entries.entry_size as i64),
         Sym::DiKey => Some(tags.entries.key as i64),
         Sym::DiValue => Some(tags.entries.value as i64),
+        Sym::DiNamed => Some(tags.entries.named as i64),
         Sym::LiFlag => Some(tags.items.flag as i64),
         Sym::LiPtr => Some(tags.items.ptr as i64),
         Sym::LiLen => Some(tags.items.len as i64),
+        Sym::LiCap => Some(tags.items.cap as i64),
+        Sym::TStr => Some(i64::from(tags.str)),
         Sym::RcTags => Some(tags.rc as i64),
         Sym::FrParent => Some(fr.parent as i64),
         Sym::FrFlag => Some(fr.flag as i64),

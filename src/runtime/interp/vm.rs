@@ -122,8 +122,9 @@ pub(super) enum Undo {
     ArgsNamed { first: u16, npos: u16, n: u16 },
     /// A call's preparation, always made (`PrepNamed`).
     PrepMade,
-    /// A method call's target, popped (`Vm.methods`).
-    Method,
+    /// A method call's target, popped (`Vm.methods`), if the object in this register has one there
+    /// (`methods::no_target`).
+    Method { o: u16, plain: bool },
     /// A dict literal's map so far, popped and dropped (`Vm.dicts`).
     Dict,
     /// An f-string's text so far (`Vm.strings`).
@@ -173,9 +174,9 @@ pub(super) enum Op {
     /// `dst[lo:hi]` (a `Slice` at `site`); `NONE` for a bound not given.
     Slice { dst: u16, lo: u16, hi: u16, site: u32 },
     /// `o.name(…)` (a `Call` at `site`): `o` settled, the method found, before the arguments.
-    PrepMethod { o: u16, site: u32 },
+    PrepMethod { o: u16, plain: bool, site: u32 },
     /// The arguments in `o + 1 ..`, `npos` positional then named: the call, its value in `o`.
-    CallMethod { o: u16, argc: u16, npos: u16, site: u32 },
+    CallMethod { o: u16, argc: u16, npos: u16, plain: bool, site: u32 },
     /// A list of the `n` values from `first` on, moved.
     MakeList { dst: u16, first: u16, n: u16 },
     /// A dict literal's map begins (`Vm.dicts`).
@@ -640,20 +641,23 @@ macro_rules! op_arms {
                 let v = check!(site, $s.slice_step(*bracket, o, l, h));
                 $s.put($base + dst as usize, v);
             }
-            Op::PrepMethod { o, site } => {
+            Op::PrepMethod { o, plain, site } => {
                 let e = $code.sites[site as usize].node.expr();
                 let ExprKind::Call { callee, .. } = &e.kind else { unreachable!("a call's site") };
                 let ExprKind::Member { obj, name, .. } = &callee.kind else { unreachable!("a method call") };
-                if $s.prep_method_fast($base + o as usize, name) {
+                if $s.prep_method_fast($base + o as usize, name, plain) {
                     next!();
                 }
                 // Not a function (an import waiting, a proxy): nothing to settle or follow,
                 // so the object stays in its register.
                 let held = $s.vm.regs[$base + o as usize].as_ref().expect("an object");
                 if !matches!(held, Value::Func(_)) {
+                    let known = methods::no_target(held, plain);
                     let target = $s.method_target_step(held, obj, name);
                     let target = check!(site, target);
-                    $s.vm.methods.push(target);
+                    if !known {
+                        $s.vm.methods.push(target);
+                    }
                     next!();
                 }
                 let ov = $s.take_reg($base + o as usize).expect("an object");
@@ -672,15 +676,15 @@ macro_rules! op_arms {
                 let target = check!(site, target);
                 $s.vm.methods.push(target);
             }
-            Op::CallMethod { o, argc, npos, site } => {
+            Op::CallMethod { o, argc, npos, plain, site } => {
                 let e = $code.sites[site as usize].node.expr();
                 let ExprKind::Call { callee, args, .. } = &e.kind else { unreachable!("a call's site") };
                 let ExprKind::Member { name, .. } = &callee.kind else { unreachable!("a method call") };
                 let first = $base + o as usize + 1;
-                if argc == npos && $s.call_method_fast(first, npos) {
+                if argc == npos && $s.call_method_fast(first, npos, name, plain) {
                     next!();
                 }
-                let target = $s.vm.methods.pop().expect("a method");
+                let target = $s.take_target($base + o as usize, name, plain);
                 let pos: Vec<Value> = (0..npos as usize).map(|i| $s.take_reg(first + i).expect("an argument")).collect();
                 let mut named: crate::runtime::call::Named = Vec::with_capacity((argc - npos) as usize);
                 for (i, a) in args[npos as usize..].iter().enumerate() {
@@ -820,7 +824,7 @@ macro_rules! op_arms {
                 let ExprKind::Call { callee, .. } = &e.kind else { unreachable!("a call's site") };
                 let ExprKind::Member { name, .. } = &callee.kind else { unreachable!("a method call") };
                 let buf = $s.vm.args.pop().expect("a call");
-                let target = $s.vm.methods.pop().expect("a method");
+                let target = $s.take_target($base + o as usize, name, false);
                 let ov = $s.take_reg($base + o as usize).expect("an object");
                 let r = $s.call_method(&ov, name, target, buf.pos, buf.named);
                 drop(ov);
@@ -1062,6 +1066,9 @@ macro_rules! op_arms {
                         next!();
                     }
                 }
+                if op == BinOp::Add && $s.append_reg($base + r as usize, $base + rhs as usize, rhs >= $code.nlocals) {
+                    next!();
+                }
                 let rhs_value = $s.get($code, $base, rhs);
                 check!(site, $s.compound_reg($code, $base, site, op, r, rhs_value));
             }
@@ -1173,8 +1180,11 @@ const fn place(table: &[methods::MethodDef], name: &[u8]) -> usize {
         i += 1;
     }
 }
-const PUSH: usize = place(LIST_METHODS, b"push");
+/// `Name::method` once the name found a list's `push`.
+pub(super) const PUSH_AT: u32 = methods::LIST_KIND << 16 | place(LIST_METHODS, b"push") as u32;
 const GET: usize = place(DICT_METHODS, b"get");
+/// The same for a dict's `get`.
+pub(super) const GET_AT: u32 = methods::DICT_KIND << 16 | GET as u32;
 
 /// The builtins `quick_builtin` does itself, by their place in `BUILTINS`.
 #[derive(Clone, Copy)]
@@ -1766,7 +1776,11 @@ impl Interp {
                         drop(self.reg(base + (first + k) as usize).take());
                     }
                 }
-                Undo::Method => drop(self.vm.methods.pop()),
+                Undo::Method { o, plain } => {
+                    if !matches!(self.reg(base + o as usize), Some(v) if methods::no_target(v, plain)) {
+                        drop(self.vm.methods.pop());
+                    }
+                }
                 Undo::PrepMade => drop(self.vm.preps.pop()),
                 Undo::Dict => drop(self.vm.dicts.pop()),
                 Undo::FStr => drop(self.vm.strings.pop()),
@@ -1998,16 +2012,28 @@ impl Interp {
         r
     }
 
+    /// The method `PrepMethod` found for the object in register `o`: on `Vm.methods`, or, for one
+    /// that keeps none (`methods::no_target`), looked for again: the same.
+    fn take_target(&mut self, o: usize, name: &Name, plain: bool) -> super::MethodTarget {
+        match self.reg_ref(o) {
+            Some(v) if methods::no_target(v, plain) => self.method_target(v, name).unwrap_or_else(|_| unreachable!("a method found before")),
+            _ => self.vm.methods.pop().expect("a method"),
+        }
+    }
+
     /// `PrepMethod` where this name's last call found its method for the same kind of object (a dict
     /// has no entry of that name, which would go first).
     #[inline(always)]
-    fn prep_method_fast(&mut self, o: usize, name: &Name) -> bool {
+    fn prep_method_fast(&mut self, o: usize, name: &Name, plain: bool) -> bool {
         let Some(ov) = self.vm.regs[o].as_ref() else { return false };
         let cached = name.method.get();
         if cached >> 16 == 0 || cached >> 16 != methods::table_kind(ov) {
             return false;
         }
-        if matches!(ov, Value::Dict(d) if d.borrow().contains_key(&name.text)) {
+        if methods::no_target(ov, plain) {
+            return true;
+        }
+        if matches!(ov, Value::Dict(d) if { let d = d.borrow(); d.may_name() && d.contains_key(&name.text) }) {
             return false;
         }
         let Some(def) = methods::table(ov).and_then(|t| t.get((cached & 0xFFFF) as usize)) else { return false };
@@ -2020,19 +2046,24 @@ impl Interp {
     /// Vec, no binder (9.2), dropped in the order the binder's list would drop them, the object
     /// after. False: nothing done.
     #[inline(always)]
-    fn call_method_fast(&mut self, first: usize, n: u16) -> bool {
-        let Some(&super::MethodTarget::Method(def)) = self.vm.methods.last() else { return false };
+    fn call_method_fast(&mut self, first: usize, n: u16, name: &Name, plain: bool) -> bool {
         let regs = &self.vm.regs;
-        let result = match (regs[first - 1].as_ref(), regs.get(first)) {
-            (Some(Value::List(l)), Some(Some(_))) if n == 1 && std::ptr::eq(def, &LIST_METHODS[PUSH]) => {
+        let kept = !matches!(&regs[first - 1], Some(v) if methods::no_target(v, plain));
+        match (regs[first - 1].as_ref(), regs.get(first)) {
+            (Some(Value::List(l)), Some(Some(_))) if n == 1 && name.method.get() == PUSH_AT => {
                 let l = l.clone();
                 // The item, and the list the binder would have made of the arguments (5.1).
                 env::made(2);
                 let v = self.take_reg(first).expect("an argument");
                 l.borrow_mut().push(v);
-                Value::Null
+                drop(l);
+                drop(self.take_reg(first - 1));
+                self.put(first - 1, Value::Null);
+                true
             }
-            (Some(Value::Dict(d)), Some(Some(Value::Str(k)))) if (n == 1 || n == 2) && std::ptr::eq(def, &DICT_METHODS[GET]) => {
+            (Some(Value::Dict(d)), Some(Some(Value::Str(k)))) if (n == 1 || n == 2)
+                && if kept { matches!(self.vm.methods.last(), Some(super::MethodTarget::Method(def)) if std::ptr::eq(*def, &DICT_METHODS[GET])) } else { name.method.get() == GET_AT } =>
+            {
                 // The dict out of its register by its pointer, the result straight in: a whole
                 // value read just after its parts were written waits for them.
                 // SAFETY: the pointer is read once and its register emptied without a drop.
@@ -2057,14 +2088,24 @@ impl Interp {
                 } else if !found {
                     self.vm.regs[first - 1] = Some(Value::Null);
                 }
-                self.vm.methods.pop();
-                return true;
+                if kept {
+                    self.vm.methods.pop();
+                }
+                true
             }
-            _ => return false,
-        };
-        self.vm.methods.pop();
-        drop(self.take_reg(first - 1));
-        self.put(first - 1, result);
+            _ => false,
+        }
+    }
+
+    /// `x += piece` on two strings in registers, in place where it can be (5.3): the piece's register
+    /// emptied when it is a temporary. False: nothing done.
+    #[inline(always)]
+    fn append_reg(&mut self, x: usize, piece: usize, temp: bool) -> bool {
+        let Ok([Some(Value::Str(s)), Some(Value::Str(p))]) = self.vm.regs.get_disjoint_mut([x, piece]) else { return false };
+        s.append(p);
+        if temp {
+            drop(self.take_reg(piece));
+        }
         true
     }
 

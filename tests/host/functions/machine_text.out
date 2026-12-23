@@ -1,0 +1,22 @@
+["a", "c", "c", "a", "IndexError", "IndexError"] ["IndexError", "IndexError"] ["a", "é", "日", "日", "IndexError"]
+["0", "9", "9", "IndexError", "IndexError", "4"] ["é", "0", "9", "9", "IndexError"]
+["8", "IndexError", "1"] ["1", "é", "IndexError"] ["TypeError", "TypeError", "TypeError", "TypeError"]
+240 0éa011b12éc233d34ée455f5 8éi899j9
+=11011<10101<10101<10101<10101<10101<10100<10100<10101 >01101=11011<10101<10101<10101<10101<10100<10100<10101 >01101>01101=11011<10101<10101<10101<10100<10100>01101 >01101>01101>01101=11011<10101<10100<10100<10100>01101 >01101>01101>01101>01101=11011<10100<10100<10100>01101 >01101>01101>01101>01101>01101=11011<10100<10100>01101 >01101>01101>01101>01101>01101>01101=11011<10100>01101 >01101>01101>01101>01101>01101>01101>01101=11011>01101 >01101>01101<10100<10100<10100<10100<10100<10100=11011 
+true true false true true false
+TypeError [true, false]
+120 [0, "0", [0], 1] [39, "39", [39]]
+4 4
+null null ["x", 0, "0", [0]]
+[null, "own 5", "TypeError", null, "TypeError", "TypeError"]
+[[1, 1, 1, null, 1], [null, 2, "none", null, [2]], [null, null, "none", null, [null]], ["zz", "zz", "zz", "kk", "zz"], [null, "é", "none", "kk", ["é"]], [null, null, null, [1], null]]
+[1, "TypeError", 6, "TypeError", "own", "TypeError", 1]
+[1, 1, "own a", "own a", 1]
+[90, 1] [108, 0] [387, 0]
+{"a": 14, "b": 2, "é": 2} {"a": 2}
+{"the": 9, "cat": 3, "and": 6, "dog": 3, "end": 3}
+2
+NameError NameError NameError NameError [2]
+00é11é22é33é
+25050
+["other 20 value", ["other 20 value", "other 20 value"], 20] ["other 20 value", ["other 20 value", "other 20 value"], 20]

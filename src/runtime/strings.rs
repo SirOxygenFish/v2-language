@@ -27,27 +27,48 @@ pub struct CharCache {
     /// The slot last used, and how many times in a row.
     last: usize,
     again: u32,
+    /// The text's address of two of the strings with an entry that are all ASCII (0: none), for machine
+    /// code, and the one to replace next. While the entry is there, no other string has that address.
+    ascii: [usize; 2],
+    turn: usize,
 }
 
 impl CharCache {
+    /// `ascii`, for machine code (stencils.c `letter`).
+    pub fn known(&self) -> *const [usize; 2] {
+        &self.ascii
+    }
+
     fn index(&mut self, s: &Str) -> &CharIndex {
+        let i = self.entry(s);
+        let ix = self.slots[i].as_ref().expect("an entry");
+        let ptr = ix.s.addr();
+        if ix.ascii && !self.ascii.contains(&ptr) {
+            self.ascii[self.turn] = ptr;
+            self.turn ^= 1;
+        }
+        ix
+    }
+
+    /// The slot of the string's entry, made if there is none.
+    fn entry(&mut self, s: &Str) -> usize {
         let ptr = s.addr();
         // A loop over one string finds its entry at once, all but every 64th time.
         if self.again < 64 && matches!(&self.slots[self.last], Some(ix) if ix.s.addr() == ptr) {
             self.again += 1;
-            return self.slots[self.last].as_ref().expect("matched");
+            return self.last;
         }
         self.again = 0;
         // A `Weak` keeps the whole allocation, so an entry for a string no one holds any more
         // goes now, and its memory with it.
-        for slot in &mut self.slots {
-            if slot.as_ref().is_some_and(|ix| !ix.s.alive()) {
-                *slot = None;
+        for i in 0..self.slots.len() {
+            if self.slots[i].as_ref().is_some_and(|ix| !ix.s.alive()) {
+                self.forget(i);
             }
         }
         if let Some(i) = self.slots.iter().position(|slot| matches!(slot, Some(ix) if ix.s.addr() == ptr)) {
             self.last = i;
-            return self.slots[i].as_ref().expect("found above");
+            return i;
         }
         let ascii = s.is_ascii();
         let (chars, marks) = if ascii {
@@ -65,9 +86,21 @@ impl CharCache {
         };
         let i = self.next;
         self.next = (self.next + 1) % self.slots.len();
+        self.forget(i);
         self.slots[i] = Some(CharIndex { s: s.downgrade(), ascii, chars, marks });
         self.last = i;
-        self.slots[i].as_ref().expect("just stored")
+        i
+    }
+
+    /// Slot `i` emptied: its string's address may be another's from now on.
+    fn forget(&mut self, i: usize) {
+        if let Some(ix) = self.slots[i].take() {
+            for a in &mut self.ascii {
+                if *a == ix.s.addr() {
+                    *a = 0;
+                }
+            }
+        }
     }
 
     /// The number of chars.

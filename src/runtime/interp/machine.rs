@@ -10,6 +10,7 @@ use super::Interp;
 use crate::runtime::env;
 use crate::runtime::error::Exec;
 use crate::runtime::jit::{self, Cache, Piece, Stencil, Vals};
+use crate::runtime::methods;
 use crate::runtime::value::Value;
 use crate::syntax::ast::{BinOp, ExprKind, StmtKind, Target};
 
@@ -55,6 +56,10 @@ struct St {
     rets: *mut *const u8,
     interrupted: *const bool,
     num: extern "C" fn(&mut St, u64) -> u64,
+    /// `Str::chars` and `CharCache::known`.
+    chars: *const Value,
+    ascii: *const [usize; 2],
+    find: extern "C" fn(&mut St, *const Option<Value>, *const Option<Value>) -> *mut Value,
     // Rust's own from here.
     interp: *mut Interp,
     /// The native stack the run began with, measured once, as `vm_loop` measures it.
@@ -72,7 +77,7 @@ const _: () = {
     use std::mem::offset_of;
     assert!(offset_of!(St, call) == 14 * 8 && offset_of!(St, code) == 15 * 8 && offset_of!(St, floor) == 18 * 8);
     assert!(offset_of!(St, epoch) == 21 * 8 && offset_of!(St, depth) == 22 * 8 && offset_of!(St, frames) == 26 * 8);
-    assert!(offset_of!(St, rets) == 29 * 8 && offset_of!(St, num) == 31 * 8 && offset_of!(St, interp) == 32 * 8);
+    assert!(offset_of!(St, rets) == 29 * 8 && offset_of!(St, num) == 31 * 8 && offset_of!(St, interp) == 35 * 8);
 };
 
 /// A helper's body, a panic in it kept in `st` (`failed` is returned then: the stencil goes to its
@@ -228,6 +233,30 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
                 _ => return step,
             };
             fast(s, v)
+        }
+        Op::PrepMethod { o, site, .. } | Op::CallMethod { o, site, .. } => {
+            let ExprKind::Call { callee, .. } = &code.sites[site as usize].node.expr().kind else { return step };
+            let ExprKind::Member { name, .. } = &callee.kind else { return step };
+            v.d = reg(o);
+            v.hint = name.method.as_ptr() as usize as i64;
+            match *op {
+                Op::CallMethod { argc: 1, npos: 1, .. } if &*name.text == "push" => {
+                    v.imm = i64::from(super::vm::PUSH_AT);
+                    fast(&OP_PUSH, v)
+                }
+                Op::CallMethod { argc: n @ (1 | 2), npos, plain: true, .. } if n == npos && &*name.text == "get" => {
+                    v.n = i64::from(n);
+                    v.imm = i64::from(super::vm::GET_AT);
+                    fast(&OP_DICT_GET, v)
+                }
+                Op::PrepMethod { plain, .. } => {
+                    v.n = i64::from(plain);
+                    v.a = i64::from(methods::STR_KIND);
+                    v.b = i64::from(methods::LIST_KIND);
+                    fast(&OP_PREP_METHOD, v)
+                }
+                _ => step,
+            }
         }
         Op::Lit { dst, k } => {
             v.d = reg(dst);
@@ -892,6 +921,17 @@ extern "C" fn env_set(st: &mut St, hops: u64, index: u64, src: u64) -> u64 {
     })
 }
 
+/// A dict's value for a key, both in registers, for the stencil to read or to write over at once: null
+/// when it isn't there or the dict is in use.
+extern "C" fn find(st: &mut St, dict: *const Option<Value>, key: *const Option<Value>) -> *mut Value {
+    guard(st, std::ptr::null_mut(), |_| {
+        // SAFETY: two registers of the running window.
+        let (Some(Value::Dict(d)), Some(Value::Str(k))) = (unsafe { (&*dict, &*key) }) else { return std::ptr::null_mut() };
+        let Ok(mut d) = d.try_borrow_mut() else { return std::ptr::null_mut() };
+        d.find(k).map_or(std::ptr::null_mut(), |i| d.at_mut(i))
+    })
+}
+
 /// `CompoundEnv*`'s fast case: an int variable updated in place by an int, or nothing.
 extern "C" fn cenv(st: &mut St, hops: u64, index: u64, op_kind: u64, rhs: u64) -> u64 {
     guard(st, 0, |st| cenv_here(st, hops, index, op_kind, rhs))
@@ -949,6 +989,7 @@ impl Interp {
         let depth_limit = super::MAX_CALLS.saturating_sub(calls_at).min(self.stack_limit.saturating_sub(stack_used) / super::vm::VM_FRAME);
         let vec = jit::layout().expect("machine code is made only with a layout").vec;
         let rets = jit::rets(super::MAX_CALLS);
+        let ascii = self.chars.known();
         let interp = self as *mut Interp;
         let p = super::vm::places(interp, vec);
         let mut st = St {
@@ -984,6 +1025,9 @@ impl Interp {
             rets,
             interrupted: crate::engines::process::INTERRUPTED.as_ptr(),
             num,
+            chars: crate::runtime::value::Str::chars(),
+            ascii,
+            find,
             interp,
             stack_used,
             result: None,

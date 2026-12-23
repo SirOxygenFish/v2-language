@@ -93,11 +93,18 @@ struct St {
     // `Bin`, `BinI`, `JumpCmp`, `JumpCmpI` on numbers, one of them a float, that can't fail: 1,
     // done; 2, done and the jump taken; 0, nothing done.
     uint64_t (*num)(St *, uint64_t);
+    // The strings of one ASCII character, by the character; two long strings known to be all ASCII, by
+    // their text's address (strings.rs `CharCache`, which holds them, so that the address stays theirs).
+    const Reg *chars;
+    const uint64_t *ascii;
+    // The value of a dict (a register) for a key (another, a string): null when it isn't there or the
+    // dict is in use. Changes nothing.
+    Reg *(*find)(St *, const Reg *, const Reg *);
 };
 // machine.rs checks the same offsets of its `St`, jit/mod.rs those of its `Cache`.
 static_assert(offsetof(St, call) == 14 * 8 && offsetof(St, code) == 15 * 8 && offsetof(St, floor) == 18 * 8);
 static_assert(offsetof(St, epoch) == 21 * 8 && offsetof(St, depth) == 22 * 8 && offsetof(St, frames) == 26 * 8);
-static_assert(offsetof(St, rets) == 29 * 8 && offsetof(St, num) == 31 * 8 && sizeof(St) == 32 * 8);
+static_assert(offsetof(St, rets) == 29 * 8 && offsetof(St, num) == 31 * 8 && sizeof(St) == 35 * 8);
 static_assert(offsetof(Cache, made) == 16 && offsetof(Cache, entry) == 24 && offsetof(Cache, nregs) == 48 && sizeof(Cache) == 64);
 
 // Operand holes: their "addresses" are the values patched in. Weak, so the compiler can't take
@@ -114,10 +121,15 @@ HOLE_DECL _JIT_FR_PARENT[], _JIT_FR_FLAG[], _JIT_FR_PTR[], _JIT_FR_LEN[], _JIT_S
 // A list's tag, and where its `Rc`'s allocation keeps its items' borrow flag (negative: mutably
 // borrowed) and their vector's pointer and length (jit/mod.rs `ListLayout`). An item is a register's
 // size, its tag where a register's is.
-HOLE_DECL _JIT_T_LIST[], _JIT_LI_FLAG[], _JIT_LI_PTR[], _JIT_LI_LEN[];
+HOLE_DECL _JIT_T_LIST[], _JIT_LI_FLAG[], _JIT_LI_PTR[], _JIT_LI_LEN[], _JIT_LI_CAP[];
+// A string's: its payload an `Rc`'s pointer and the text's length in bytes; or 0 and the pointer of
+// one that `+=` grew, which is left to Rust.
+HOLE_DECL _JIT_T_STR[];
 // A dict's, the same way, and its entries (`DictLayout`): their size, and in one its key's `Rc`'s
 // pointer and its value, a register's size (a removed entry's has no value's tag).
 HOLE_DECL _JIT_T_DICT[], _JIT_DI_FLAG[], _JIT_DI_PTR[], _JIT_DI_LEN[], _JIT_DI_SIZE[], _JIT_DI_KEY[], _JIT_DI_VALUE[];
+// Whether a key of it ever had a dict method's name (`DictMap::may_name`), a byte.
+HOLE_DECL _JIT_DI_NAMED[];
 // An `Rc`'s value is 16 bytes into its allocation, after the counts (strong first): jit/mod.rs
 // checks it.
 #define RC_VALUE 16
@@ -239,7 +251,8 @@ FL static inline void put_float(Reg *d, double x) {
     d->w[0] = (uint8_t)HOLE(_JIT_T_FLOAT);
     __builtin_memcpy(&d->w[1], &x, 8);
 }
-#define FLOATS(name, RIGHT, EXACT, INTS, OK, DO)                                       \
+#define FLOATS(name, RIGHT, EXACT, INTS, OK, DO) FLOATS_OR(name, RIGHT, EXACT, INTS, OK, DO, )
+#define FLOATS_OR(name, RIGHT, EXACT, INTS, OK, DO, ELSE)                              \
     FL PN int64_t name(Reg *r, St *st) {                                               \
         double p, q;                                                                   \
         int a = number(REG(_JIT_A), EXACT, &p), b = RIGHT(EXACT);                      \
@@ -248,8 +261,44 @@ FL static inline void put_float(Reg *d, double x) {
             if (U(_JIT_N) & 2) EMPTY(REG(_JIT_B));          \
             DO;                                                                        \
         }                                                                              \
+        ELSE                                                                           \
         NUM_HELPER;                                                                    \
     }
+// Two strings compared (`_JIT_N` as for numbers): whether it was done, `order` then under, at or over 0.
+// By their bytes, eight at a time: an `Rc`'s allocation is whole words. A temporary is let go of, its
+// string held elsewhere too: by two others, for both sides may be one string.
+static inline int texts(Reg *a, Reg *b, int64_t *order) {
+    if (!IS(a, _JIT_T_STR) || !IS(b, _JIT_T_STR) || !a->w[1] || !b->w[1]) return 0;
+    if ((U(_JIT_N) & 1) && *(int64_t *)a->w[1] < 3) return 0;
+    if ((U(_JIT_N) & 2) && *(int64_t *)b->w[1] < 3) return 0;
+    const uint64_t *p = (const uint64_t *)(a->w[1] + RC_VALUE), *q = (const uint64_t *)(b->w[1] + RC_VALUE);
+    uint64_t n = a->w[2], m = b->w[2], len = n < m ? n : m;
+    *order = (n > m) - (n < m);
+    for (uint64_t i = 0; p != q && i < len; i += 8) {
+        uint64_t x = p[i / 8], y = q[i / 8];
+        if (len - i < 8) {
+            uint64_t mask = ~0ull >> (64 - 8 * (len - i));
+            x &= mask;
+            y &= mask;
+        }
+        if (x != y) {
+            *order = __builtin_bswap64(x) < __builtin_bswap64(y) ? -1 : 1;
+            break;
+        }
+    }
+    if (U(_JIT_N) & 1) {
+        *(int64_t *)a->w[1] -= 1;
+        EMPTY(a);
+    }
+    if (U(_JIT_N) & 2) {
+        *(int64_t *)b->w[1] -= 1;
+        EMPTY(b);
+    }
+    return 1;
+}
+// The register `_JIT_D` once the temporaries are gone: one of them, or plain.
+#define TD (PLAIN(REG(_JIT_D)) || ((U(_JIT_N) & 1) && HOLE(_JIT_D) == HOLE(_JIT_A)) || ((U(_JIT_N) & 2) && HOLE(_JIT_D) == HOLE(_JIT_B)))
+#define TEXTS(OK, DO) { int64_t order; if ((OK) && texts(REG(_JIT_A), REG(_JIT_B), &order)) DO; }
 #define FRR(exact) number(REG(_JIT_B), exact, &q)
 #define FRI(exact) (q = (double)IMM, 2)
 #define FD PLAIN(REG(_JIT_D))
@@ -263,9 +312,9 @@ FARITH(op_fmul, *)
 FLOATS(op_fdiv_rr, FRR, 0, 1, FD && q != 0, FPUT(p / q))
 FLOATS(op_fdiv_ri, FRI, 0, 1, FD && q != 0, FPUT(p / q))
 #define FCMP(name, OP)                                                                 \
-    FLOATS(op_f##name##_rr, FRR, 1, 0, FD, FBOOL(p OP q))                              \
+    FLOATS_OR(op_f##name##_rr, FRR, 1, 0, FD, FBOOL(p OP q), TEXTS(TD, FBOOL(order OP 0))) \
     FLOATS(op_f##name##_ri, FRI, 1, 0, FD, FBOOL(p OP q))                              \
-    FLOATS(op_fj##name##_rr, FRR, 1, 0, 1, FJUMP(p OP q))                              \
+    FLOATS_OR(op_fj##name##_rr, FRR, 1, 0, 1, FJUMP(p OP q), TEXTS(1, FJUMP(order OP 0))) \
     FLOATS(op_fj##name##_ri, FRI, 1, 0, 1, FJUMP(p OP q))
 FCMP(lt, <)
 FCMP(le, <=)
@@ -357,8 +406,13 @@ static inline Reg *field(const Reg *d, int write) {
     Reg *v = (Reg *)(e + HOLE(_JIT_DI_VALUE));
     return IS(v, _JIT_T_NONE) ? 0 : v;
 }
-// The list `d`'s item at the int `k`, or null.
-static inline Reg *item(const Reg *d, const Reg *k, int write) {
+// `k` holds a string that is held elsewhere too: letting it go is a count.
+static inline int key(const Reg *k) { return IS(k, _JIT_T_STR) && k->w[1] && *(int64_t *)k->w[1] > 1; }
+// An index's register emptied: an int, or a `key`.
+#define DROP_KEY(k) do { if (IS(k, _JIT_T_STR)) *(int64_t *)(k)->w[1] -= 1; EMPTY(k); } while (0)
+// The list `d`'s item at the int `k`, or the dict's at the string `k`; or null.
+static inline Reg *item(St *st, const Reg *d, const Reg *k, int write) {
+    if (IS(d, _JIT_T_DICT) && key(k)) return st->find(st, d, k);
     if (!IS(d, _JIT_T_LIST) || !IS(k, _JIT_T_INT)) return 0;
     char *l = (char *)d->w[1];
     int64_t flag = *(int64_t *)(l + HOLE(_JIT_LI_FLAG));
@@ -380,31 +434,116 @@ static inline Reg *item(const Reg *d, const Reg *k, int write) {
         (d)->w[2] = w2;                                                                 \
     } while (0)
 
-// `Index`, a list by an int in range: the item, plain or copied by its count, over the list in `d`,
-// whose count goes one down (its last holder's is the VM's to free); the index's register emptied.
+// The string `d`'s character at the int `k` as a string (`st->chars`), or null: `d` is all ASCII, as a
+// short one is seen to be here and a long one is known to be (`st->ascii`).
+static inline const Reg *letter(St *st, const Reg *d, const Reg *k) {
+    if (!IS(d, _JIT_T_STR) || !IS(k, _JIT_T_INT) || !d->w[1]) return 0;
+    uint64_t at = d->w[1] + RC_VALUE, n = d->w[2];
+    int64_t i = INT(k);
+    if (i < 0) i += (int64_t)n;
+    if ((uint64_t)i >= n) return 0;
+    if (n < 64) {
+        const uint64_t *w = (const uint64_t *)at;
+        uint64_t all = 0, last = (n - 1) / 8;
+        for (uint64_t j = 0; j < last; j++) all |= w[j];
+        all |= w[last] & (~0ull >> (8 * (8 * last + 8 - n)));
+        if (all & 0x8080808080808080) return 0;
+    } else if (at != st->ascii[0] && at != st->ascii[1]) {
+        return 0;
+    }
+    return st->chars + ((const uint8_t *)at)[i];
+}
+
+// `Index`, a list by an int in range or a dict by a string it has: the item, plain or copied by its
+// count, over the holder in `d`, whose count goes one down (its last one is the VM's to free); the
+// index's register emptied. The same for a string's character.
 PN int64_t op_index(Reg *r, St *st) {
     Reg *d = REG(_JIT_D), *k = REG(_JIT_B);
-    const Reg *e = item(d, k, 0);
+    const Reg *e = item(st, d, k, 0);
+    if (!e) e = letter(st, d, k);
     if (!e || LAST(d) || (!rc_kind(e) && !PLAIN(e))) SLOW;
-    *(int64_t *)d->w[1] -= 1;
-    EMPTY(k);
+    uint64_t holder = d->w[1];
     COPY(d, e);
+    *(int64_t *)holder -= 1;
+    DROP_KEY(k);
     NEXT;
 }
 
-// `SetIndex`, a list by an int in range, over an item that needs no drop: the list, the index and
+// `SetIndex`, as `Index` finds it, over an item that needs no drop: the list or dict, the index and
 // the value in the registers from `d` on, all three moved out.
 PN int64_t op_set_index(Reg *r, St *st) {
     Reg *d = REG(_JIT_D);
-    Reg *e = item(d, d + 1, 1);
+    Reg *e = item(st, d, d + 1, 1);
     if (!e || LAST(d) || !PLAIN(e) || IS(d + 2, _JIT_T_NONE)) SLOW;
     uint64_t w0 = d[2].w[0], w1 = d[2].w[1], w2 = d[2].w[2];
     e->w[0] = w0;
     e->w[1] = w1;
     e->w[2] = w2;
     LET_GO(d);
-    EMPTY(d + 1);
+    DROP_KEY(d + 1);
     EMPTY(d + 2);
+    NEXT;
+}
+
+// Whether a key of the dict `d` may have a dict method's name.
+#define NAMED(d) (*(uint8_t *)((d)->w[1] + HOLE(_JIT_DI_NAMED)))
+// `PrepMethod` on a list or a string whose method this name found last (`_JIT_A` and `_JIT_B`: their kinds
+// in `Name::method`'s upper half), or on a dict without a key of a method's name (`_JIT_N`: this is
+// one, and no argument runs code): nothing to do, `CallMethod` finds it again.
+PN int64_t op_prep_method(Reg *r, St *st) {
+    const Reg *d = REG(_JIT_D);
+    uint64_t kind = *hint() >> 16;
+    if (IS(d, _JIT_T_LIST) && kind == U(_JIT_B)) NEXT;
+    if (IS(d, _JIT_T_STR) && kind == U(_JIT_A)) NEXT;
+    if (U(_JIT_N) && IS(d, _JIT_T_DICT) && !NAMED(d)) NEXT;
+    SLOW;
+}
+// `CallMethod`, `xs.push(x)` (`_JIT_IMM`: what `Name::method` is then) with room in the list: two more
+// values made (5.1), as the VM counts them; null over the list.
+PN int64_t op_push(Reg *r, St *st) {
+    Reg *d = REG(_JIT_D);
+    if (!IS(d, _JIT_T_LIST) || *hint() != (uint32_t)IMM || LAST(d) || IS(d + 1, _JIT_T_NONE)) SLOW;
+    char *l = (char *)d->w[1];
+    uint64_t *len = (uint64_t *)(l + HOLE(_JIT_LI_LEN)), n = *len;
+    if (*(int64_t *)(l + HOLE(_JIT_LI_FLAG)) != 0 || n >= *(uint64_t *)(l + HOLE(_JIT_LI_CAP))) SLOW;
+    Reg *e = *(Reg **)(l + HOLE(_JIT_LI_PTR)) + n;
+    uint64_t w0 = d[1].w[0], w1 = d[1].w[1], w2 = d[1].w[2];
+    e->w[0] = w0;
+    e->w[1] = w1;
+    e->w[2] = w2;
+    *len = n + 1;
+    *st->made += 2;
+    *(int64_t *)l -= 1;
+    d->w[0] = (uint8_t)HOLE(_JIT_T_PLO);
+    EMPTY(d + 1);
+    NEXT;
+}
+
+// `CallMethod`, `d.get(k)` and `d.get(k, x)` (`_JIT_N` arguments; `_JIT_IMM` as for `op_push`) after such a
+// `PrepMethod`: the value or the other one over the dict, the arguments let go of (held elsewhere too, by
+// two others when both are one string).
+PN int64_t op_dict_get(Reg *r, St *st) {
+    Reg *d = REG(_JIT_D), *k = d + 1, *x = d + 2;
+    int two = U(_JIT_N) == 2;
+    if (!IS(d, _JIT_T_DICT) || *hint() != (uint32_t)IMM || LAST(d) || NAMED(d) || !key(k)) SLOW;
+    const Reg *e = st->find(st, d, k);
+    uint64_t holder = d->w[1];
+    if (e) {
+        if (!rc_kind(e) && !PLAIN(e)) SLOW;
+        if (two && !PLAIN(x) && (!rc_kind(x) || !x->w[1] || *(int64_t *)x->w[1] < 2 + (x->w[1] == k->w[1]))) SLOW;
+        COPY(d, e);
+        if (two && !PLAIN(x)) *(int64_t *)x->w[1] -= 1;
+    } else if (two) {
+        uint64_t w0 = x->w[0], w1 = x->w[1], w2 = x->w[2];
+        d->w[0] = w0;
+        d->w[1] = w1;
+        d->w[2] = w2;
+    } else {
+        d->w[0] = (uint8_t)HOLE(_JIT_T_PLO);
+    }
+    *(int64_t *)holder -= 1;
+    DROP_KEY(k);
+    if (two) EMPTY(x);
     NEXT;
 }
 
@@ -443,7 +582,7 @@ PN int64_t op_member_old(Reg *r, St *st) {
 }
 PN int64_t op_index_old(Reg *r, St *st) {
     Reg *d = REG(_JIT_D);
-    const Reg *e = item(d, d + 1, 0);
+    const Reg *e = item(st, d, d + 1, 0);
     if (!e || !PLAIN(e) || !PLAIN(d + 2)) SLOW;
     COPY(d + 2, e);
     NEXT;
@@ -470,7 +609,7 @@ PN int64_t op_index_old(Reg *r, St *st) {
         }                                                                              \
         EMPTY(a);                                                                      \
         EMPTY(b);                                                                      \
-        if ((OLD) == 2) EMPTY(d + 1);                       \
+        if ((OLD) == 2) DROP_KEY(d + 1);                                               \
         if (OLD) LET_GO(d);                                                            \
         NEXT;                                                                          \
     }
@@ -480,7 +619,7 @@ PN int64_t op_index_old(Reg *r, St *st) {
     STORE_OP(name##_mul, WHERE, OLD, __builtin_mul_overflow(INT(a), INT(b), &x), *, 0) \
     STORE_OP(name##_div, WHERE, OLD, (x = 0), /, 1)
 STORE_OPS(op_cmember, field(d, 1), 1)
-STORE_OPS(op_cindex, item(d, d + 1, 1), 2)
+STORE_OPS(op_cindex, item(st, d, d + 1, 1), 2)
 
 // `Bin` and `BinI` on two ints: a stencil per operator and per operand that is a temporary
 // (`_ta`, `_tb`, `_tab`). B is `RR` (`_JIT_B`'s int, and whether it is one) or `RI` (the immediate).
