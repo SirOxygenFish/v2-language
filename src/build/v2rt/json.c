@@ -650,7 +650,7 @@ static int write_value(JW *w, V v, size_t level) {
     switch (v.t) {
     case T_NULL: add(w, "null", 4); return 0;
     case T_BOOL: v.i ? add(w, "true", 4) : add(w, "false", 5); return 0;
-    case T_INT: add(w, num, (size_t)snprintf(num, sizeof num, "%lld", (long long)v.i)); return 0;
+    case T_INT: add(w, num, v2_int_text(num, v.i)); return 0;
     case T_FLOAT:
         if (!isfinite(v.f)) return not_json(w, v);
         jfloat(w, v.f);

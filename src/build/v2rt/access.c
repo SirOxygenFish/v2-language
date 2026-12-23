@@ -242,9 +242,7 @@ static int do_index(V o, V k, V *out) {
         size_t len = (size_t)v2_str_chars(s);
         if (!normalize(i, len, &n)) return index_error("string", i, len);
         size_t a = v2_str_byte(s, (int64_t)n), b = v2_str_byte(s, (int64_t)n + 1);
-        Str *c = v2_str_new(s->p + a, b - a);
-        c->chars = 1;
-        v2_put(out, v2_str(c));
+        v2_put(out, v2_str(v2_str_char(s->p + a, b - a)));
         return 0;
     }
     case T_BYTES: {
@@ -271,6 +269,23 @@ static int do_index(V o, V k, V *out) {
     case T_NULL: return v2_fail("TypeError", "cannot index null");
     }
     return v2_fail("TypeError", "cannot index %s", v2_type_name(o));
+}
+
+int v2_char_at(Str *s, int64_t i, V *out) {
+    if (v2_str_chars(s) != (int64_t)s->len) return 0;
+    if (i < 0) i += (int64_t)s->len;
+    if ((uint64_t)i >= s->len) return 0;
+    v2_put(out, v2_str(v2_str_char(s->p + i, 1)));
+    return 1;
+}
+
+int v2_at_key(const V *o, const Str *k, V *out) {
+    if (o->t != T_DICT) return 0;
+    V *v = v2_dict_get((Dict *)o->o, k->p, k->len);
+    if (!v) return 0;
+    v2_inc(*v);
+    v2_put(out, *v);
+    return 1;
 }
 
 int v2_index_slow(V *o, V *k, int site, int nh, int flags, V *out) {
@@ -643,9 +658,7 @@ int v2_iter_next(V *x, Iter *it, int two, V *a, V *b) {
         if (it->i >= s->len) return 0;
         size_t start = it->i, end = start + 1;
         while (end < s->len && ((unsigned char)s->p[end] & 0xC0) == 0x80) end++;
-        Str *c = v2_str_new(s->p + start, end - start);
-        c->chars = 1;
-        v2_put(b, v2_str(c));
+        v2_put(b, v2_str(v2_str_char(s->p + start, end - start)));
         if (two) *a = v2_int((int64_t)it->n);
         it->n++;
         it->i = end;
@@ -697,9 +710,8 @@ int v2_fstr_add(V *s, V *v, int fixed, int site) {
             return 0;
         }
         if (v->t == T_INT) {
-            char buf[32];
-            int n = snprintf(buf, sizeof buf, "%lld", (long long)v->i);
-            v2_str_append(s, buf, (size_t)n);
+            char buf[24];
+            v2_str_append(s, buf, v2_int_text(buf, v->i));
             return 0;
         }
         V t;
@@ -710,7 +722,7 @@ int v2_fstr_add(V *s, V *v, int fixed, int site) {
     }
     Buf b = {0};
     if (v->t == T_INT) {
-        v2_buf_fmt(&b, "%lld", (long long)v->i);
+        v2_buf_int(&b, v->i);
         if (fixed > 0) {
             v2_buf_add(&b, ".", 1);
             for (int i = 0; i < fixed; i++) v2_buf_add(&b, "0", 1);

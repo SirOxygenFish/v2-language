@@ -54,7 +54,14 @@ static size_t space_before(const char *p, size_t n) {
     return 0;
 }
 
-static V substr(const char *p, size_t n) { return v2_str(v2_str_new(p, n)); }
+static V substr(const char *p, size_t n) { return v2_str(n == 1 ? v2_str_char(p, 1) : v2_str_new(p, n)); }
+
+/* Where `what` (not empty) is in s from byte `from` on, or NULL. */
+static const char *next_hit(Str *s, size_t from, Str *what) {
+    size_t left = s->len - from;
+    if (what->len == 1) return left ? memchr(s->p + from, what->p[0], left) : NULL;
+    return left >= what->len ? memmem(s->p + from, left, what->p, what->len) : NULL;
+}
 
 int v2_not_built_m(V *self, V *a, int site, V *out) {
     (void)self;
@@ -70,6 +77,17 @@ void v2_case(const char *s, size_t n, int upper, Buf *out);
 
 static int case_map(V *self, V *out, int upper) {
     Str *s = (Str *)self->o;
+    if (v2_str_chars(s) == (int64_t)s->len) {
+        Str *to = v2_str_alloc(s->len);
+        char first = upper ? 'a' : 'A';
+        for (size_t i = 0; i < s->len; i++) {
+            unsigned char c = (unsigned char)s->p[i];
+            to->p[i] = (char)(c ^ ((unsigned char)(c - first) < 26) << 5);
+        }
+        to->chars = s->chars;
+        v2_put(out, v2_str(to));
+        return 0;
+    }
     Buf b = {0};
     v2_case(s->p, s->len, upper, &b);
     v2_put(out, v2_str(v2_buf_take(&b)));
@@ -126,7 +144,7 @@ int v2m_str_split(V *self, V *a, int site, V *out) {
     }
     size_t start = 0;
     for (;;) {
-        const char *hit = s->len - start >= sep->len ? memmem(s->p + start, s->len - start, sep->p, sep->len) : NULL;
+        const char *hit = next_hit(s, start, sep);
         if (!hit) break;
         v2_list_push(l, substr(s->p + start, (size_t)(hit - (s->p + start))));
         start = (size_t)(hit - s->p) + sep->len;
@@ -161,11 +179,16 @@ int v2m_str_replace(V *self, V *a, int site, V *out) {
     Str *s = (Str *)self->o, *old, *new;
     if (str_arg(a[0], "str.replace", "old", &old) || str_arg(a[1], "str.replace", "new", &new)) return 1;
     if (!old->len) return v2_fail("ValueError", "str.replace() argument 'old' must not be empty");
-    Buf b = {0};
     size_t start = 0;
-    for (;;) {
-        const char *hit = s->len - start >= old->len ? memmem(s->p + start, s->len - start, old->p, old->len) : NULL;
-        if (!hit) break;
+    const char *hit;
+    if (old->len == new->len) {
+        Str *to = v2_str_new(s->p, s->len);
+        for (; (hit = next_hit(s, start, old)); start = (size_t)(hit - s->p) + old->len) memcpy(to->p + (hit - s->p), new->p, new->len);
+        v2_put(out, v2_str(to));
+        return 0;
+    }
+    Buf b = {0};
+    while ((hit = next_hit(s, start, old))) {
         v2_buf_add(&b, s->p + start, (size_t)(hit - (s->p + start)));
         v2_buf_add(&b, new->p, new->len);
         start = (size_t)(hit - s->p) + old->len;
@@ -381,6 +404,20 @@ int v2m_list_filter(V *self, V *a, int site, V *out) {
 int v2m_list_join(V *self, V *a, int site, V *out) {
     Str *sep;
     if (str_arg(a[0], "list.join", "sep", &sep)) return 1;
+    List *l = (List *)self->o;
+    size_t texts = 0, len = 0;
+    while (texts < l->len && l->items[texts].t == T_STR) len += ((Str *)l->items[texts++].o)->len;
+    if (texts && texts == l->len) {
+        Str *to = v2_str_alloc(len + (texts - 1) * sep->len);
+        char *p = to->p;
+        for (size_t i = 0; i < texts; i++) {
+            Str *x = (Str *)l->items[i].o;
+            if (i) p = mempcpy(p, sep->p, sep->len);
+            p = mempcpy(p, x->p, x->len);
+        }
+        v2_put(out, v2_str(to));
+        return 0;
+    }
     List *items = copy_items((List *)self->o);
     Buf b = {0};
     for (size_t i = 0; i < items->len; i++) {
@@ -433,20 +470,65 @@ static int key_cmp(V a, V b) {
     return c == 2 ? 0 : c;
 }
 
-static void merge_sort(size_t *ix, size_t *tmp, size_t n, const V *keys, int reverse) {
-    if (n < 2) return;
+/* An item to sort: its place, and its key as a number in the same order. Where two numbers are the
+ * same the keys may still differ (`exact` 0): a string's is its first eight bytes, an int's next to
+ * floats the float nearest to it. */
+typedef struct Ranked {
+    uint64_t rank;
+    size_t at;
+} Ranked;
+
+typedef struct Order {
+    const V *keys;
+    int exact, reverse;
+} Order;
+
+static uint64_t float_rank(double x) {
+    if (isnan(x)) return UINT64_MAX; /* last */
+    uint64_t b;
+    x += 0.0; /* -0.0 is 0.0 */
+    memcpy(&b, &x, 8);
+    return b >> 63 ? ~b : b | 1ull << 63;
+}
+
+static uint64_t text_rank(Str *s) {
+    unsigned char first[8] = {0};
+    memcpy(first, s->p, s->len < 8 ? s->len : 8);
+    uint64_t r = 0;
+    for (int i = 0; i < 8; i++) r = r << 8 | first[i];
+    return r;
+}
+
+static inline int goes_before(const Order *o, Ranked a, Ranked b) {
+    if (a.rank != b.rank) return a.rank < b.rank;
+    if (o->exact) return 0;
+    int c = key_cmp(o->keys[a.at], o->keys[b.at]);
+    return o->reverse ? c > 0 : c < 0;
+}
+
+static void merge_sort(const Order *o, Ranked *x, Ranked *tmp, size_t n) {
+    if (n <= 8) {
+        for (size_t i = 1; i < n; i++) {
+            Ranked k = x[i];
+            size_t j = i;
+            for (; j && goes_before(o, k, x[j - 1]); j--) x[j] = x[j - 1];
+            x[j] = k;
+        }
+        return;
+    }
     size_t m = n / 2;
-    merge_sort(ix, tmp, m, keys, reverse);
-    merge_sort(ix + m, tmp, n - m, keys, reverse);
+    merge_sort(o, x, tmp, m);
+    merge_sort(o, x + m, tmp, n - m);
+    if (!goes_before(o, x[m], x[m - 1])) return;
+    memcpy(tmp, x, m * sizeof *x);
     size_t i = 0, j = m, k = 0;
     while (i < m && j < n) {
-        int c = key_cmp(keys[ix[j]], keys[ix[i]]);
-        if (reverse) c = -c;
-        tmp[k++] = c < 0 ? ix[j++] : ix[i++];
+        int later = goes_before(o, x[j], tmp[i]);
+        x[k++] = later ? x[j] : tmp[i];
+        j += (size_t)later;
+        i += (size_t)!later;
     }
-    while (i < m) tmp[k++] = ix[i++];
-    while (j < n) tmp[k++] = ix[j++];
-    memcpy(ix, tmp, n * sizeof(size_t));
+    memcpy(x + k, tmp + i, (m - i) * sizeof *x);
 }
 
 int v2m_list_sort(V *self, V *a, int site, V *out) {
@@ -494,12 +576,21 @@ int v2m_list_sort(V *self, V *a, int site, V *out) {
     }
     if (!r) {
         size_t n = items->len;
-        size_t *ix = v2_alloc((n + 1) * sizeof(size_t)), *tmp = v2_alloc((n + 1) * sizeof(size_t));
-        for (size_t i = 0; i < n; i++) ix[i] = i;
-        merge_sort(ix, tmp, n, keys->items, reverse);
+        Ranked *ix = v2_alloc((n + 1) * sizeof *ix), *tmp = v2_alloc((n / 2 + 1) * sizeof *tmp);
+        size_t ints = 0, floats = 0;
+        for (size_t i = 0; i < n; i++) {
+            ints += keys->items[i].t == T_INT;
+            floats += keys->items[i].t == T_FLOAT;
+        }
+        for (size_t i = 0; i < n; i++) {
+            V k = keys->items[i];
+            uint64_t rank = ints == n ? (uint64_t)k.i ^ 1ull << 63 : k.t == T_STR ? text_rank((Str *)k.o) : float_rank(k.t == T_INT ? (double)k.i : k.f);
+            ix[i] = (Ranked){reverse ? ~rank : rank, i};
+        }
+        merge_sort(&(Order){keys->items, ints == n || floats == n, reverse}, ix, tmp, n);
         V *sorted = v2_alloc((n + 1) * sizeof(V));
         for (size_t i = 0; i < n; i++) {
-            sorted[i] = items->items[ix[i]];
+            sorted[i] = items->items[ix[i].at];
             v2_inc(sorted[i]);
         }
         for (size_t i = 0; i < l->len; i++) v2_dec(l->items[i]);

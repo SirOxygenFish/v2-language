@@ -1025,7 +1025,7 @@ Plain V2, blocks of every language, `import`s from blocks and packages, `extern`
 
 ### 23.3 The runtime (`v2rt`)
 
-C11, libc only, `src/build/v2rt/`, message for message with the Rust runtime (`gc.c` collects cycles; `json.c` follows serde_json; `parallel.c` forks). Ctrl+Z also stops `exec`'s program and `parallel()`'s copies (`v2_copy_pids`). The program runs on a 256, 64 or 16 MiB thread, guard at 7/8. If none starts, it runs on the main thread with half the free address space, at most 8 MiB and within `RLIMIT_STACK`, in whole MiB (else 256 KiB), touched first and guarded the same way (`main_stack_room`, `touch_stack` in `builtins.c`).
+C11, libc only, `src/build/v2rt/`, message for message with the Rust runtime (`gc.c` collects cycles; `json.c` follows serde_json; `parallel.c` forks). Objects up to 128 bytes come from lists of freed ones, a one-character ASCII string is one shared object, and a dict's hash is seeded at start as the interpreter's. Reads through a name (`xs[i]`, `d[k]`, `d.k`) happen where the slot is (`v2_at`, `v2_at_key`); the general code runs only when they can't. Ctrl+Z also stops `exec`'s program and `parallel()`'s copies (`v2_copy_pids`). The program runs on a 256, 64 or 16 MiB thread, guard at 7/8. If none starts, it runs on the main thread with half the free address space, at most 8 MiB and within `RLIMIT_STACK`, in whole MiB (else 256 KiB), touched first and guarded the same way (`main_stack_room`, `touch_stack` in `builtins.c`).
 
 ### 23.4 Conformance
 

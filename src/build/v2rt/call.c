@@ -156,19 +156,31 @@ out:
 /* Builtins and methods have at most this many parameters (the interpreter's tables: 4 today). */
 #define MAX_PARAMS 16
 
-/* The common call: arguments by position only, none missing or too many, no `...rest`. False:
- * nothing done, and bind_spec does it, with its errors. */
+/* The common call: arguments by position only, none missing or too many. False: nothing done, and
+ * bind_spec does it, with its errors. */
 static int bind_plain(const Param *ps, int np, V *pos, int n, int nn, V *a) {
-    if (nn || n > np || np > MAX_PARAMS) return 0;
-    for (int i = 0; i < np; i++)
-        if (ps[i].rest || (i >= n && !ps[i].has_def)) return 0;
-    for (int i = 0; i < n; i++) {
-        v2_put(&a[i], pos[i]);
-        pos[i].t = T_NULL;
+    if (nn || np > MAX_PARAMS) return 0;
+    int by_place = np; /* the parameters before `...rest`, which positions fill */
+    for (int i = 0; i < np; i++) {
+        if (ps[i].rest) by_place = i;
+        else if (i >= (n < by_place ? n : by_place) && !ps[i].has_def) return 0;
     }
-    for (int i = n; i < np; i++) {
-        v2_put(&a[i], ps[i].def);
-        v2_inc(a[i]);
+    if (by_place == np && n > np) return 0;
+    for (int i = 0; i < np; i++) {
+        if (i < n && i < by_place) {
+            v2_put(&a[i], pos[i]);
+            pos[i].t = T_NULL;
+        } else if (i == by_place) {
+            List *rest = v2_list_new(n > i ? (size_t)(n - i) : 0);
+            for (int k = i; k < n; k++) {
+                v2_put(&rest->items[rest->len++], pos[k]);
+                pos[k].t = T_NULL;
+            }
+            v2_put(&a[i], v2_obj(T_LIST, rest));
+        } else {
+            v2_put(&a[i], ps[i].def);
+            v2_inc(a[i]);
+        }
     }
     return 1;
 }
@@ -315,6 +327,25 @@ static int call_values(V *callee, V *pos, int n, V *named, Str *const *names, in
     return 0;
 }
 
+/* Builtin k, given its arguments by position: all of its parameters in place, two numbers to max or
+ * min without a list of them, the rest as any call. */
+int v2_call_builtin(int k, V *args, int n, int site, V *out) {
+    const Builtin *bi = &v2_prog->builtins[k];
+    V res = V2_NULLV;
+    if (n == bi->np && !bi->rest) {
+        int r = bi->f(args, site, &res);
+        release(args, n);
+        if (r) return v2_raise(site);
+    } else if (n == 2 && args[0].t == T_INT && args[1].t == T_INT && (bi->f == v2b_max || bi->f == v2b_min)) {
+        int64_t x = args[0].i, y = args[1].i;
+        res = v2_int((bi->f == v2b_max) == (x > y) ? x : y);
+    } else if (call_builtin(bi, args, n, NULL, NULL, 0, site, &res)) {
+        return 1;
+    }
+    v2_put(out, res);
+    return 0;
+}
+
 int v2_call(V *c, int n, int nn, Str *const *names, int site, V *out) {
     /* The usual call: a closure given exactly its positional parameters, each straight into its
      * slot, as the walker's direct_call binds them (5.7). */
@@ -436,7 +467,9 @@ int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Meth
         *f = v2_str(name);
         return 0;
     }
-    if (o->t == T_DICT) {
+    size_t at = ((uintptr_t)name / 16 + o->t) % 64;
+    int hit = found[at].name == name && found[at].t == o->t;
+    if (o->t == T_DICT && (!hit || ((Dict *)o->o)->named)) {
         V *v = v2_dict_get((Dict *)o->o, n, name->len);
         /* A function, or a foreign one got as a value (DOCS 3.6); other handles are data. */
         if (v && (v->t == T_FUNC || (V2_FOREIGN(*v) && ((Foreign *)v->o)->callable))) {
@@ -446,8 +479,7 @@ int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Meth
             return 0;
         }
     }
-    size_t at = ((uintptr_t)name / 16 + o->t) % 64;
-    if (found[at].name == name && found[at].t == o->t) {
+    if (hit) {
         *m = found[at].m;
         v2_put(f, V2_NULLV);
         return 0;
@@ -518,7 +550,7 @@ int v2_call_method(V *o, V *f, const Method *m, int n, int nn, Str *const *names
         return 0;
     }
     V *pos = f + 1, *named = f + 1 + n;
-    if (o->t == T_LIST && nn == 0 && !strcmp(m->name->p, "push")) {
+    if (m->f == v2m_list_push && nn == 0) {
         List *l = (List *)o->o;
         for (int i = 0; i < n; i++) {
             v2_list_push(l, pos[i]);
@@ -526,6 +558,15 @@ int v2_call_method(V *o, V *f, const Method *m, int n, int nn, Str *const *names
         }
         v2_rel(o);
         v2_put(out, V2_NULLV);
+        return 0;
+    }
+    if (n == m->np && nn == 0 && !m->rest) {
+        V res = V2_NULLV;
+        int r = m->f(o, pos, site, &res);
+        release(pos, n);
+        v2_rel(o);
+        if (r) return v2_raise(site);
+        v2_put(out, res);
         return 0;
     }
     V a[MAX_PARAMS];

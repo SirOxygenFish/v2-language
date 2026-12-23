@@ -253,7 +253,7 @@ static void collect(void) {
         garbage.p[i]->gc = 0;
         release_white(garbage.p[i]);
     }
-    for (size_t i = 0; i < garbage.n; i++) free(garbage.p[i]);
+    for (size_t i = 0; i < garbage.n; i++) v2_obj_free(garbage.p[i]);
     free(garbage.p);
     /* The next collection once as many roots came as this one found alive (and walked again for
      * nothing): what lives costs each root O(1), however big it is. */

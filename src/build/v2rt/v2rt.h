@@ -48,7 +48,7 @@ typedef struct Obj {
     int64_t rc;
     uint8_t kind;
     uint8_t gc; /* the cycle collector's colour and flags */
-    uint16_t pad;
+    uint16_t small; /* value.c: its size in 16 bytes, 0 when malloc gave it */
     uint32_t pad2;
 } Obj;
 
@@ -104,6 +104,7 @@ typedef struct Dict {
     int32_t *idx; /* past 8 slots: open addressing, slot + 1 (0 empty, -1 deleted) */
     size_t icap;
     size_t tomb; /* -1 entries in idx: they count toward its load */
+    int named;   /* a key of it may be, or have been, a dict method's name */
 } Dict;
 
 typedef struct Layout {
@@ -132,6 +133,7 @@ typedef struct Builtin {
     int np;
     const Param *p;
     BuiltinFn f;
+    int rest; /* one of them is a `...rest` */
 } Builtin;
 
 typedef struct V2Fn {
@@ -207,6 +209,7 @@ typedef struct Method {
     int np;
     const Param *p;
     MethodFn f;
+    int rest;
 } Method;
 
 typedef struct MTable {
@@ -273,6 +276,7 @@ extern Frame *v2_builtins; /* the builtins' frame, the root of every chain */
 /* -- memory ------------------------------------------------------------------------------------ */
 
 void v2_free(Obj *o);
+void v2_obj_free(Obj *o); /* its memory only */
 void *v2_alloc(size_t n);
 void *v2_realloc(void *p, size_t n);
 
@@ -347,6 +351,7 @@ static inline V v2_lit(int t, void *o) {
 
 Str *v2_str_new(const char *p, size_t n);
 Str *v2_str_alloc(size_t n); /* n bytes to fill, NUL after them */
+Str *v2_str_char(const char *p, size_t n); /* the text of one character, of n bytes */
 Bytes *v2_bytes_alloc(size_t n);
 void v2_str_append(V *slot, const char *p, size_t n); /* in place when nothing else holds it */
 size_t v2_str_byte(Str *s, int64_t ch); /* the byte offset of character ch */
@@ -380,6 +385,8 @@ typedef struct Buf {
     size_t len, cap;
 } Buf;
 void v2_buf_add(Buf *b, const char *p, size_t n);
+void v2_buf_int(Buf *b, int64_t i);
+size_t v2_int_text(char *to, int64_t i); /* `to`: 24 bytes; the length, no NUL */
 void v2_buf_str(Buf *b, const char *s);
 void v2_buf_fmt(Buf *b, const char *fmt, ...);
 Str *v2_buf_take(Buf *b);
@@ -389,6 +396,7 @@ int v2_shortest(double x, char *digits, int *e10, int even);
 const char *v2_strerror(int e); /* glibc's text, as V2 prints it */
 void v2_quoted(Buf *b, const char *s, size_t n);
 int v2_repr(Buf *b, V v, int depth, int site); /* str() of a value inside a container; borrows */
+void v2_dict_setup(void);
 int v2_str_of(V *v, int site, V *out);         /* str(v) */
 
 int v2_eq(V a, V b, int *out);    /* borrows */
@@ -597,7 +605,12 @@ V v2_closure(const V2Fn *fn, Frame *env);
 void v2_hoist(Frame *f, uint32_t slot, const V2Fn *fn);
 /* callee, then n positional arguments after it in memory, then nn named ones named by `names`:
  * all consumed; the result in *out (which may be the callee). */
+/* builtins and methods the calls know by their function */
+int v2b_min(V *a, int site, V *out);
+int v2b_max(V *a, int site, V *out);
+int v2m_list_push(V *self, V *a, int site, V *out);
 int v2_call(V *callee, int n, int nn, Str *const *names, int site, V *out);
+int v2_call_builtin(int k, V *args, int n, int site, V *out);
 int v2_call_lists(V *callee, V *args, V *named, Str *const *names, int site, V *out); /* args: a list; named: a list of the values names names */
 int v2_spread(V *list, V *x, int site);                              /* `...x` onto an argument list */
 int v2_hidden_builtin(V *f, int name, int site);
@@ -643,6 +656,28 @@ static inline __attribute__((always_inline)) int v2_index(V *o, V *k, int site, 
     out->w = t;
     out->i = p;
     return 0;
+}
+int v2_char_at(Str *s, int64_t i, V *out);
+/* `x[i]`, `x[k]` and `d.name` of what a slot holds, read where it is: 1 and the value (a new reference)
+ * for a list's item, an ASCII string's character or a dict's entry, else 0 with nothing done, and the
+ * general code runs, with its errors. */
+static inline int v2_at(const V *o, int64_t i, V *out) {
+    if (o->t != T_LIST) return o->t == T_STR && v2_char_at((Str *)o->o, i, out);
+    List *l = (List *)o->o;
+    if (i < 0) i += (int64_t)l->len;
+    if ((uint64_t)i >= l->len) return 0;
+    V *at = &l->items[i];
+    uint8_t t = at->t;
+    int64_t p = at->i;
+    if (V2_ISOBJ(t)) at->o->rc++;
+    out->w = t;
+    out->i = p;
+    return 1;
+}
+int v2_at_key(const V *o, const Str *k, V *out);
+static inline int v2_at_name(const V *o, const V *k, V *out) {
+    if (k->t == T_INT) return v2_at(o, k->i, out);
+    return k->t == T_STR && v2_at_key(o, (Str *)k->o, out);
 }
 int v2_set_index_slow(V *o, V *k, V *v, int site);
 /* `xs[i] = v` in range; the rest, and every error, is v2_set_index_slow's. All three are consumed. */

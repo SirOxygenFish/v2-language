@@ -1679,7 +1679,7 @@ impl<'a> Gen<'a> {
             };
             let s = self.s(def.name);
             bnames.push(s.clone());
-            bentries.push(format!("{{{s}, {}, {params}, {f}}}", def.params.len()));
+            bentries.push(format!("{{{s}, {}, {params}, {f}, {}}}", def.params.len(), def.params.iter().any(|p| p.rest) as i32));
         }
         protos.insert("int v2_not_built(V *a, int site, V *out);".into());
         protos.insert("int v2_not_built_m(V *self, V *a, int site, V *out);".into());
@@ -1815,7 +1815,7 @@ impl<'a> Gen<'a> {
                 "v2_not_built_m".to_string()
             };
             let s = self.s(m.name);
-            entries.push(format!("{{{s}, {}, {params}, {f}}}", m.params.len()));
+            entries.push(format!("{{{s}, {}, {params}, {f}, {}}}", m.params.len(), m.params.iter().any(|p| p.rest) as i32));
         }
         let k = ["str", "bytes", "list", "dict"].iter().position(|t| *t == ty).expect("a table");
         let _ = writeln!(tables, "static const Method MT{k}[] = {{{}}};", entries.join(", "));
@@ -2678,10 +2678,62 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// The general code follows, run when the test `fast` is false; its `end_slow` takes what this
+    /// gives.
+    fn begin_slow(&mut self, fast: &Option<String>) -> bool {
+        if let Some(test) = fast {
+            self.line(format!("if (!({test})) {{"));
+        }
+        let slow = self.f.slow;
+        self.f.slow |= fast.is_some();
+        slow
+    }
+
+    fn end_slow(&mut self, fast: &Option<String>, slow: bool) {
+        self.f.slow = slow;
+        if fast.is_some() {
+            self.line("}");
+        }
+    }
+
+    /// `x[i]`, `x[k]` or `d.name` with `x` a slot's name, read without a copy of what `x` holds: the
+    /// C test that does it into t[r], false when the general code is to run. None for other
+    /// shapes, and inside such a general code.
+    fn at_code(&mut self, obj: &Expr, key: Result<&Expr, &str>, r: usize) -> Option<String> {
+        let ExprKind::Name(_, Loc::Slot { hops, index }) = &obj.kind else { return None };
+        if self.f.slow {
+            return None;
+        }
+        let o = self.place(*hops, *index).lvalue(*index);
+        let i = match key {
+            Err(name) => return Some(format!("v2_at_key(&{o}, {}, &t[{r}])", self.s(name))),
+            Ok(i) => i,
+        };
+        match &i.kind {
+            ExprKind::Str(text) => Some(format!("v2_at_key(&{o}, {}, &t[{r}])", self.s(text))),
+            ExprKind::Name(_, Loc::Slot { hops, index }) => {
+                let k = self.place(*hops, *index).lvalue(*index);
+                Some(format!("v2_at_name(&{o}, &{k}, &t[{r}])"))
+            }
+            ExprKind::Int(_) | ExprKind::Binary(..) => {
+                let mut guard = Vec::new();
+                let q = self.f.nq;
+                let i = self.int_expr(i, &mut guard);
+                self.f.nq = q;
+                let (i, false) = i? else { return None };
+                guard.push(format!("v2_at(&{o}, {i}, &t[{r}])"));
+                Some(guard.join(" && "))
+            }
+            _ => None,
+        }
+    }
+
     /// A postfix chain into t[r]; `short`: where a `?.` that meets null goes, t[r] null (5.5).
     fn chain(&mut self, e: &'a Expr, r: usize, short: Option<&str>) {
         match &e.kind {
             ExprKind::Member { obj, name, optional } => {
+                let fast = self.at_code(obj, Err(&name.text), r);
+                let slow = self.begin_slow(&fast);
                 self.chain(obj, r, short);
                 self.f.sp = r + 1;
                 if *optional {
@@ -2691,8 +2743,11 @@ impl<'a> Gen<'a> {
                 let s = self.s(&name.text);
                 let site = self.site(name.span);
                 self.check(format!("v2_member(&t[{r}], {s}, {site}, &t[{r}])"));
+                self.end_slow(&fast, slow);
             }
             ExprKind::Index { obj, index, bracket } => {
+                let fast = self.at_code(obj, Ok(index), r);
+                let slow = self.begin_slow(&fast);
                 self.chain(obj, r, short);
                 self.f.sp = r + 1;
                 let k = self.expr(index);
@@ -2701,6 +2756,7 @@ impl<'a> Gen<'a> {
                 let args_call = matches!(&obj.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Name(n, _) if &**n == "args"));
                 let flags = 1 | if args_call { 2 } else { 0 };
                 self.check(format!("v2_index(&t[{r}], &t[{k}], {site}, {nh}, {flags}, &t[{r}])"));
+                self.end_slow(&fast, slow);
             }
             ExprKind::Slice { obj, lo, hi, bracket } => {
                 self.chain(obj, r, short);
@@ -2741,6 +2797,11 @@ impl<'a> Gen<'a> {
                         let (n, nn, names) = self.arg_block(args);
                         self.check(format!("v2_call_method(&t[{r}], &t[{f}], M[{m}], {n}, {nn}, {names}, {site}, &t[{r}])"));
                     }
+                } else if let Some(c) = self.plain_builtin(callee, args) {
+                    self.f.sp = r;
+                    let (n, _, _) = self.arg_block(args);
+                    let site = self.site(callee.span);
+                    self.check(format!("v2_call_builtin({c}, &t[{r}], {n}, {site}, &t[{r}])"));
                 } else {
                     self.chain(callee, r, short);
                     self.f.sp = r + 1;
@@ -2750,6 +2811,17 @@ impl<'a> Gen<'a> {
             _ => self.expr_into(e, r),
         }
         self.f.sp = r + 1;
+    }
+
+    /// The builtin a call names, when its arguments (at least one) are all by position and none
+    /// asks for `comma_hint`'s look at them.
+    fn plain_builtin(&self, callee: &Expr, args: &[Arg]) -> Option<usize> {
+        let ExprKind::Name(_, Loc::Builtin(i)) = &callee.kind else { return None };
+        let number = |a: &&Arg| matches!(a, Arg::Pos(Expr { kind: ExprKind::Int(_) | ExprKind::Float(_), .. }));
+        if args.is_empty() || !args.iter().all(|a| matches!(a, Arg::Pos(_))) || args.iter().filter(number).count() > 1 {
+            return None;
+        }
+        self.builtin_c.get(BUILTINS[*i as usize].name).copied()
     }
 
     /// The call of t[c], whose callee is `callee`, with `args`, into t[out] (5.7).

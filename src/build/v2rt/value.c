@@ -2,11 +2,13 @@
 #include "v2rt.h"
 
 #include <errno.h>
+#include <float.h>
 
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/auxv.h>
 #include <unistd.h>
 
 /* -- memory ------------------------------------------------------------------------------------ */
@@ -40,6 +42,23 @@ void v2_frame_free(Frame *f);
 static Obj **queue;
 static size_t queued, queue_cap;
 static int freeing;
+
+/* Objects of up to 128 bytes come from the freed ones of their size (in 16 bytes, `Obj.small`), and
+ * those from blocks of 64 KB: malloc and free are most of what a short string or a small list costs. */
+#define SMALL 9
+static Obj *freed[SMALL];
+static char *fresh;
+static size_t fresh_left;
+
+void v2_obj_free(Obj *o) {
+    size_t c = o->small;
+    if (!c) {
+        free(o);
+        return;
+    }
+    *(Obj **)o = freed[c];
+    freed[c] = o;
+}
 
 static void drop_v(V v) {
     if (V2_ISOBJ(v.t)) v2_decref_obj(v.o);
@@ -107,12 +126,16 @@ static void free_one(Obj *o) {
         return;
     }
     }
-    free(o);
+    v2_obj_free(o);
 }
 
 int v2_freeing(void) { return freeing; }
 
 void v2_free(Obj *o) {
+    if (o->kind == T_STR) {
+        free_one(o);
+        return;
+    }
     if (queued == queue_cap) {
         queue_cap = queue_cap ? queue_cap * 2 : 256;
         queue = v2_realloc(queue, queue_cap * sizeof *queue);
@@ -125,11 +148,27 @@ void v2_free(Obj *o) {
 }
 
 static void *obj_new(size_t size, int kind) {
-    Obj *o = v2_alloc(size);
+    size_t c = (size + 15) / 16;
+    Obj *o;
+    if (c >= SMALL) {
+        o = v2_alloc(size);
+        c = 0;
+    } else if (freed[c]) {
+        o = freed[c];
+        freed[c] = *(Obj **)o;
+    } else {
+        if (fresh_left < c * 16) {
+            fresh_left = 1 << 16;
+            fresh = v2_alloc(fresh_left);
+        }
+        o = (Obj *)fresh;
+        fresh += c * 16;
+        fresh_left -= c * 16;
+    }
     o->rc = 1;
     o->kind = (uint8_t)kind;
     o->gc = 0;
-    o->pad = 0;
+    o->small = (uint16_t)c;
     o->pad2 = 0;
     return o;
 }
@@ -147,6 +186,24 @@ Str *v2_str_new(const char *p, size_t n) {
     return s;
 }
 
+/* A string of one ASCII character is the same object everywhere: made at the first of them. */
+Str *v2_str_char(const char *p, size_t n) {
+    static struct { Str s; char p[2]; } chars[128];
+    unsigned char c = (unsigned char)p[0];
+    if (c < 128) {
+        Str *s = &chars[c].s;
+        if (!s->p) {
+            *s = (Str){{V2_IMMORTAL, T_STR, 0, 0, 0}, 1, 0, 1, chars[c].p};
+            chars[c].p[0] = (char)c;
+        }
+        s->h.rc++;
+        return s;
+    }
+    Str *s = v2_str_new(p, n);
+    s->chars = 1;
+    return s;
+}
+
 Str *v2_str_alloc(size_t n) {
     Str *s = obj_new(sizeof(Str) + n + 1, T_STR);
     s->len = n;
@@ -158,8 +215,14 @@ Str *v2_str_alloc(size_t n) {
 }
 
 static int64_t utf8_chars(const char *p, size_t n) {
-    int64_t c = 0;
-    for (size_t i = 0; i < n; i++) c += ((unsigned char)p[i] & 0xC0) != 0x80;
+    size_t i = 0;
+    /* ASCII, eight bytes at a time; from the first that isn't, one by one. */
+    for (uint64_t w; i + 8 <= n; i += 8) {
+        memcpy(&w, p + i, 8);
+        if (w & 0x8080808080808080ull) break;
+    }
+    int64_t c = (int64_t)i;
+    for (; i < n; i++) c += ((unsigned char)p[i] & 0xC0) != 0x80;
     return c;
 }
 
@@ -296,10 +359,38 @@ void v2_list_push(List *l, V v) {
 
 /* -- dicts (5.1's DictMap: insertion order, holes for removed entries) -------------------------- */
 
+/* The interpreter's (KeyHash): a multiply and a fold a word, from numbers picked at start, so keys
+ * that come from outside (JSON) can't be chosen to collide. */
+static uint64_t secret, by;
+
+static inline uint64_t fold(uint64_t h, uint64_t x) {
+    unsigned __int128 m = (unsigned __int128)(h ^ x) * by;
+    return (uint64_t)m ^ (uint64_t)(m >> 64);
+}
+
+static inline uint64_t word(const char *p) {
+    uint64_t w;
+    memcpy(&w, p, 8);
+    return w;
+}
+
+static inline uint64_t half(const char *p) {
+    uint32_t w;
+    memcpy(&w, p, 4);
+    return w;
+}
+
 static uint64_t hash(const char *p, size_t n) {
-    uint64_t h = 1469598103934665603ULL;
-    for (size_t i = 0; i < n; i++) h = (h ^ (unsigned char)p[i]) * 1099511628211ULL;
-    return h;
+    uint64_t h = secret;
+    if (n >= 8) {
+        for (size_t at = 0; at < n - 8; at += 8) h = fold(h, word(p + at));
+        h = fold(h, word(p + n - 8));
+    } else if (n >= 4) {
+        h = fold(h, half(p) << 32 | half(p + n - 4));
+    } else if (n) {
+        h = fold(h, (uint64_t)(unsigned char)p[0] << 16 | (uint64_t)(unsigned char)p[n / 2] << 8 | (unsigned char)p[n - 1]);
+    }
+    return fold(h, n);
 }
 
 /* (Usually the very text: a key written in the program is one string wherever it is written.) */
@@ -343,6 +434,20 @@ static long find(Dict *d, const char *k, size_t n, size_t *pos) {
     }
 }
 
+/* The dict methods' names, a bit for each first byte and length: a key without its bit is none of them. */
+static uint64_t method_names;
+
+static int name_bit(const Str *k) { return (int)(((unsigned char)k->p[0] * 7 + k->len) % 64); }
+
+void v2_dict_setup(void) {
+    uint64_t random[2] = {0x9e3779b97f4a7c15ull, 0xd1b54a32d192ed03ull};
+    const void *from = (const void *)getauxval(AT_RANDOM); /* 16 bytes the kernel picks for each process */
+    if (from) memcpy(random, from, sizeof random);
+    secret = random[0];
+    by = random[1] | 1;
+    for (int i = 0; i < v2_prog->dict_m.n; i++) method_names |= UINT64_C(1) << name_bit(v2_prog->dict_m.m[i].name);
+}
+
 Dict *v2_dict_new(void) {
     Dict *d = obj_new(sizeof(Dict), T_DICT);
     d->n = d->used = d->cap = 0;
@@ -350,6 +455,7 @@ Dict *v2_dict_new(void) {
     d->idx = NULL;
     d->icap = 0;
     d->tomb = 0;
+    d->named = 0;
     return d;
 }
 
@@ -375,6 +481,7 @@ void v2_dict_set(Dict *d, Str *k, V v) {
     v2_put(&d->e[d->used].v, v);
     d->used++;
     d->n++;
+    d->named |= method_names >> name_bit(k) & 1;
     if (d->used > 8 && (!d->idx || (d->used + d->tomb) * 2 > d->icap)) {
         index_rebuild(d);
     } else if (d->idx) {
@@ -477,6 +584,22 @@ void v2_buf_add(Buf *b, const char *p, size_t n) {
 
 void v2_buf_str(Buf *b, const char *s) { v2_buf_add(b, s, strlen(s)); }
 
+size_t v2_int_text(char *to, int64_t i) {
+    char t[24];
+    size_t n = 0, len = 0;
+    uint64_t u = i < 0 ? 0 - (uint64_t)i : (uint64_t)i;
+    do t[n++] = (char)('0' + u % 10);
+    while (u /= 10);
+    if (i < 0) to[len++] = '-';
+    while (n) to[len++] = t[--n];
+    return len;
+}
+
+void v2_buf_int(Buf *b, int64_t i) {
+    char t[24];
+    v2_buf_add(b, t, v2_int_text(t, i));
+}
+
 void v2_buf_fmt(Buf *b, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -505,12 +628,66 @@ Str *v2_buf_take(Buf *b) {
 
 /* -- floats as Rust's {:?} prints them (5.10) -------------------------------------------------- */
 
+/* `v2_shortest` in whole numbers, for 1e-5 <= x < 2^53; 0 when x is another. With x = m / 2^s, the
+ * decimals of k places nearest to x are N / 10^k for N next to x * 10^k. One reads back as x when it is
+ * within half a step of m: |2m * 10^k - N * 2^(s+1)| < 10^k. (Never at half a step: that point has more
+ * decimals than x, which is exact sooner.) The first k with one is the shortest form. All of it fits:
+ * 2m < 2^54, and k <= 22 (17 digits after four zeros), so 10^k < 2^74. */
+static int shortest_exact(double x, char *digits, int *e10, int even) {
+    if (!(x >= 1e-5 && x < 9007199254740992.0)) return 0;
+    uint64_t bits;
+    memcpy(&bits, &x, 8);
+    uint64_t m = (bits & 0xfffffffffffffull) | 1ull << 52;
+    int s = 1075 - (int)(bits >> 52) + 1; /* of 2m */
+    unsigned __int128 v = (unsigned __int128)m << 1, half = (unsigned __int128)1 << (s - 1), near = 1;
+    for (int k = 0; k <= 22; k++, v *= 10, near *= 10) {
+        uint64_t n = (uint64_t)((v + half) >> s);
+        unsigned __int128 back = (unsigned __int128)n << s;
+        unsigned __int128 off = v > back ? v - back : back - v;
+        if (off >= near) continue;
+        /* Below a power of two the floats are closer together. */
+        if (off && m == 1ull << 52) return 0;
+        if (off == half && even && (n & 1)) n--;
+        if (!n) return 0;
+        char t[24];
+        int len = 0;
+        for (uint64_t q = n; q; q /= 10) t[len++] = (char)('0' + q % 10);
+        *e10 = len - k;
+        int skip = 0;
+        while (t[skip] == '0') skip++;
+        int out = 0;
+        while (len > skip) digits[out++] = t[--len];
+        digits[out] = 0;
+        return out;
+    }
+    return 0;
+}
+
 /* The shortest digits that read back as x (x > 0, finite), and the exponent e with
  * x = 0.DIGITS * 10^e. Exactly halfway between two such forms, Rust's {:?} rounds away from
  * zero and serde_json's writer (to_json) to even: `even` picks the second. */
 int v2_shortest(double x, char *digits, int *e10, int even) {
+    int quick = shortest_exact(x, digits, e10, even);
+    if (quick) return quick;
     char buf[64];
-    for (int p = 1; p <= 17; p++) {
+    int from = 1;
+    if (x >= DBL_MIN) {
+        /* A decimal of up to 15 digits survives becoming a float and back, so if x has such a form,
+         * these are its digits, and zeros. If not, 16 are needed. */
+        snprintf(buf, sizeof buf, "%.14e", x);
+        if (strtod(buf, NULL) == x) {
+            char *e = strchr(buf, 'e');
+            digits[0] = buf[0];
+            memcpy(digits + 1, buf + 2, 14);
+            int n = 15;
+            while (n > 1 && digits[n - 1] == '0') n--;
+            digits[n] = 0;
+            *e10 = atoi(e + 1) + 1;
+            return n;
+        }
+        from = 16;
+    }
+    for (int p = from; p <= 17; p++) {
         snprintf(buf, sizeof buf, "%.*e", p - 1, x);
         int ok = strtod(buf, NULL) == x;
         if (!ok && p < 17) {
@@ -765,7 +942,7 @@ static int repr_at(Buf *b, V v, Path *path) {
     switch (v.t) {
     case T_NULL: v2_buf_str(b, "null"); return 0;
     case T_BOOL: v2_buf_str(b, v.i ? "true" : "false"); return 0;
-    case T_INT: v2_buf_fmt(b, "%lld", (long long)v.i); return 0;
+    case T_INT: v2_buf_int(b, v.i); return 0;
     case T_FLOAT: v2_float_text(b, v.f); return 0;
     case T_STR: v2_quoted(b, ((Str *)v.o)->p, ((Str *)v.o)->len); return 0;
     case T_BYTES: bytes_repr(b, (Bytes *)v.o); return 0;
@@ -841,6 +1018,11 @@ int v2_str_of(V *v, int site, V *out) {
     if (v->t == T_STR) {
         v2_put(out, *v);
         if (out != v) v->t = T_NULL;
+        return 0;
+    }
+    if (v->t == T_INT) {
+        char t[24];
+        v2_put(out, v2_str(v2_str_new(t, v2_int_text(t, v->i))));
         return 0;
     }
     Buf b = {0};

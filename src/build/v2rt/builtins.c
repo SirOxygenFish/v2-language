@@ -633,6 +633,7 @@ static void stop(int sig) {
 /* The program's tables and arguments, and the builtins' frame: one function value per builtin. */
 void v2_setup(int argc, char **argv, const Program *p) {
     v2_prog = p;
+    v2_dict_setup();
     last_flush = now();
     g_argc = argc;
     g_argv = argv;
@@ -737,7 +738,7 @@ int v2b_print(V *a, int site, V *out) {
         if (i) v2_buf_add(&b, sep->p, sep->len);
         V v = values->items[i];
         if (v.t == T_STR) v2_buf_add(&b, ((Str *)v.o)->p, ((Str *)v.o)->len);
-        else if (v.t == T_INT) v2_buf_fmt(&b, "%lld", (long long)v.i);
+        else if (v.t == T_INT) v2_buf_int(&b, v.i);
         else if (v2_repr(&b, v, 0, site)) {
             free(b.p);
             return 1;
@@ -1178,6 +1179,27 @@ int v2b_abs(V *a, int site, V *out) {
     return v2_fail("TypeError", "abs() needs an int or float, got %s", v2_type_name(a[0]));
 }
 
+/* x to `digits` decimals in whole numbers: 0 when it can't be done exactly here. x = m / 2^s, so the
+ * decimal is m * 10^digits / 2^s, a half to even; under 2^53 it and 10^digits are floats, and dividing
+ * them gives the float nearest to it. */
+static int round_exact(double x, int64_t digits, double *out) {
+    double y = fabs(x);
+    if (!(y >= 1e-5 && y < 9007199254740992.0) || digits > 22) return 0;
+    uint64_t bits;
+    memcpy(&bits, &y, 8);
+    int s = 1075 - (int)(bits >> 52);
+    unsigned __int128 n = (bits & 0xfffffffffffffull) | 1ull << 52, ten = 1;
+    for (int64_t i = 0; i < digits; i++) ten *= 10;
+    n *= ten;
+    if (s) {
+        unsigned __int128 half = (unsigned __int128)1 << (s - 1), rest = n & ((half << 1) - 1);
+        n = (n >> s) + (rest > half || (rest == half && (n >> s & 1)));
+    }
+    if (n >= 1ull << 53) return 0;
+    *out = copysign((double)(uint64_t)n / (double)ten, x);
+    return 1;
+}
+
 int v2b_round(V *a, int site, V *out) {
     (void)site;
     int64_t digits;
@@ -1209,6 +1231,11 @@ int v2b_round(V *a, int site, V *out) {
     }
     if (digits >= 324 || !isfinite(x)) {
         v2_put(out, a[0]);
+        return 0;
+    }
+    double quick;
+    if (round_exact(x, digits, &quick)) {
+        v2_put(out, v2_float(quick));
         return 0;
     }
     char buf[1024];
