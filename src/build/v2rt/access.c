@@ -326,6 +326,7 @@ static int set_index(V o, V k, V *v) {
         List *l = (List *)o.o;
         if (index_of(k, "list", &i)) return 1;
         if (!normalize(i, l->len, &n)) return index_error("list", i, l->len);
+        v2_stored(&l->h, v->t);
         V old = l->items[n];
         l->items[n] = *v;
         l->items[n].konst = 0;

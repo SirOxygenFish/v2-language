@@ -1,18 +1,21 @@
 /* The cycle collector (INTERNALS 23.3): trial deletion, as Bacon and Rajan's synchronous
- * collector does it. A container whose count goes down without reaching 0 is a possible root of
- * a garbage cycle; once there are enough of them, each root's graph is counted again without its
- * inner references (gray), what keeps a count is alive with all it reaches (black), and the rest
- * (white) is garbage, freed. Containers: lists, dicts, functions, frames and errors; strings and
- * bytes hold nothing. Worklists, not recursion: a chain a million long is fine. */
+ * collector does it, from the containers a cycle may go through. A container refers to older ones
+ * when it is made; only a later store can make it refer to a newer one, so every cycle has a list or
+ * dict that a container was stored in afterwards, or a function's own scope (a cycle through a scope
+ * goes through a function made in it). Those are marked (host.c marks a value that comes back from the
+ * runtime holding itself), and once there are enough of them, each one's graph is counted again
+ * without its inner references (gray), what keeps a count is alive with all it reaches (black), and
+ * the rest (white) is garbage, freed. Containers: lists, dicts, functions, frames and errors; strings
+ * and bytes hold nothing. Worklists, not recursion: a chain a million long is fine. */
 #include "v2rt.h"
 
 #include <stdlib.h>
 
-enum { BLACK = 0, GRAY = 1, WHITE = 2, PURPLE = 3, COLOR = 3, BUFFERED = 4 };
-_Static_assert((PURPLE | BUFFERED) == V2_QUEUED, "v2rt.h's V2_QUEUED");
+enum { BLACK = 0, GRAY = 1, WHITE = 2, COLOR = 3, MARKED = 4 };
 
-static Obj **roots;
-static size_t nroots, roots_cap, limit = 10000, live;
+static Obj **roots; /* the marked ones, NULL for one that was freed; `Obj.pad2` is its place */
+static size_t nroots, roots_cap, live;
+static size_t limit = 10000, next = 10000; /* look through roots at so many; collect when so many are left */
 static int collecting;
 int v2_freeing(void);
 
@@ -76,27 +79,34 @@ static void children(Obj *o, Stack *s) {
 
 /* -- the roots ---------------------------------------------------------------------------------- */
 
-static void collect(void);
+static void look(void);
 
-void v2_maybe_cycle(Obj *o) {
-    if (o->gc & BUFFERED) {
-        paint(o, PURPLE);
-        return;
-    }
-    o->gc = PURPLE | BUFFERED;
+void v2_mark(Obj *o) {
+    if (nroots >= limit && !collecting && !v2_freeing()) look();
     if (nroots == roots_cap) {
         roots_cap = roots_cap ? roots_cap * 2 : 1024;
         roots = v2_realloc(roots, roots_cap * sizeof(Obj *));
     }
+    o->gc = MARKED;
     o->pad2 = (uint32_t)nroots;
     roots[nroots++] = o;
-    if (nroots >= limit && !collecting && !v2_freeing()) collect();
 }
 
-/* An object freed while a root: its place is emptied. */
+/* A marked object is freed: its place is emptied. */
 void v2_gc_forget(Obj *o) {
-    if ((o->gc & BUFFERED) && o->pad2 < nroots && roots[o->pad2] == o) roots[o->pad2] = NULL;
+    roots[o->pad2] = NULL;
+    while (nroots && !roots[nroots - 1]) nroots--;
     o->gc = 0;
+}
+
+static void close_up(void) {
+    size_t w = 0;
+    for (size_t i = 0; i < nroots; i++) {
+        if (!roots[i]) continue;
+        roots[i]->pad2 = (uint32_t)w;
+        roots[w++] = roots[i];
+    }
+    nroots = w;
 }
 
 /* -- the phases --------------------------------------------------------------------------------- */
@@ -212,8 +222,9 @@ static void collect_white(Obj *root, Stack *garbage) {
     push(&work, root);
     while (work.n) {
         Obj *o = work.p[--work.n];
-        if (color(o) != WHITE || (o->gc & BUFFERED)) continue;
+        if (color(o) != WHITE) continue;
         paint(o, BLACK);
+        if (o->gc) roots[o->pad2] = NULL;
         push(garbage, o);
         kids.n = 0;
         children(o, &kids);
@@ -224,28 +235,11 @@ static void collect_white(Obj *root, Stack *garbage) {
 static void collect(void) {
     collecting = 1;
     live = 0;
-    /* Roots that went back up, or black again: no longer candidates. */
-    size_t w = 0;
-    for (size_t i = 0; i < nroots; i++) {
-        Obj *o = roots[i];
-        if (!o) continue;
-        if (color(o) == PURPLE) {
-            o->pad2 = (uint32_t)w;
-            roots[w++] = o;
-        } else {
-            o->gc &= (uint8_t)~BUFFERED;
-        }
-    }
-    nroots = w;
     for (size_t i = 0; i < nroots; i++) mark_gray(roots[i]);
     for (size_t i = 0; i < nroots; i++) scan(roots[i]);
     Stack garbage = {0};
-    for (size_t i = 0; i < nroots; i++) {
-        Obj *o = roots[i];
-        o->gc &= (uint8_t)~BUFFERED;
-        collect_white(o, &garbage);
-    }
-    nroots = 0;
+    for (size_t i = 0; i < nroots; i++)
+        if (roots[i]) collect_white(roots[i], &garbage);
     /* Two passes: what each garbage object holds that isn't garbage goes first, while every
      * garbage object can still be read (one freed early would be read by the next's), then
      * their memory. */
@@ -255,8 +249,18 @@ static void collect(void) {
     }
     for (size_t i = 0; i < garbage.n; i++) v2_obj_free(garbage.p[i]);
     free(garbage.p);
-    /* The next collection once as many roots came as this one found alive (and walked again for
-     * nothing): what lives costs each root O(1), however big it is. */
-    limit = live > 10000 ? live : 10000;
+    close_up();
     collecting = 0;
+}
+
+static void look(void) {
+    close_up();
+    if (nroots >= next) {
+        collect();
+        /* The next one once as many are marked as this one found alive (and walked for nothing):
+         * what lives costs each mark O(1), however big it is. */
+        next = nroots + (live > 10000 ? live : 10000);
+    }
+    limit = nroots + nroots / 2 + 1000;
+    if (limit < next) limit = next;
 }

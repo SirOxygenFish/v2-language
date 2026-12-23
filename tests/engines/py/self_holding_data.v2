@@ -1,0 +1,33 @@
+// requires: py
+// An error's data that holds itself comes back through Python as a copy that does too, and a built
+// program collects its own (INTERNALS 23.3): 1,200 of 20 KB are 6,000 pages. The runtime in it keeps one copy
+// of each, as a run does (5.1).
+let built = env("V2_TEST_BUILD") != null
+@py {
+    @export { call }
+    def call(f):
+        f()
+}
+import { call } from @py
+func pages() { return int(read_file("/proc/self/statm").split(" ")[1]) }
+func thrower(i) {
+    let loop = ["${i}" * 20000, {n: i}]
+    loop.push(loop)
+    loop[1].up = loop
+    throw error("ValueError", "holds itself", loop)
+}
+func back(i) {
+    try { call(() => thrower(i)) } catch e { return e.data }
+}
+let x = back(7)
+print(x[0] == "7" * 20000, x[2][2][1].up[1].n, len(x))
+// Twice: what the first time let go is used by the second.
+func round() {
+    let sizes = 0
+    for i in 0..1200 { sizes += len(back(i % 10)[1].up[0]) }
+    for i in 0..30000 { let d = {}; d.me = d }
+    return sizes
+}
+let first = round()
+let before = pages()
+print(first, round(), built && pages() - before > 10000 ? "kept" : "let go")

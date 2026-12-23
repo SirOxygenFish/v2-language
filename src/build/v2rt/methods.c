@@ -392,7 +392,7 @@ int v2m_list_filter(V *self, V *a, int site, V *out) {
             return 1;
         }
         if (v2_truth(&y)) {
-            v2_list_push(r, items->items[i]);
+            v2_list_add(r, items->items[i]);
             items->items[i] = V2_NULLV;
         }
     }

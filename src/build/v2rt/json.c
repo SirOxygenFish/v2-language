@@ -367,7 +367,7 @@ static int list(JP *p, V *out) {
             v2_rel(&lv);
             return 1;
         }
-        v2_list_push(l, item);
+        v2_list_add(l, item);
     }
     p->i++;
     v2_put(out, lv);
@@ -420,7 +420,7 @@ static int dict(JP *p, V *out) {
             return 1;
         }
         /* A key twice: the last value, at the first key's place. */
-        v2_dict_set(d, k, x);
+        v2_dict_put(d, k, x);
     }
     p->i++;
     v2_put(out, dv);

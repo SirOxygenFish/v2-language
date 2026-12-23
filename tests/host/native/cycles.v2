@@ -1,0 +1,85 @@
+// Every way to close a cycle, thousands of times with a text of 4 KB in it: a built program finds each
+// (INTERNALS 23.3), so memory stays as it was. A run leaves those of lists and dicts alone (5.1).
+let built = env("V2_TEST_BUILD") != null
+func pages() { return int(read_file("/proc/self/statm").split(" ")[1]) }
+func text(i) { return "${i}" * 1000 }
+let ways = {
+    member: i => { let d = {t: text(i)}; d.me = d; return d.me.t },
+    member_again: i => { let d = {t: text(i), me: null}; d.me = d; return d.me.t },
+    member_twice: i => { let d = {t: text(i), in: {me: 0}}; d.in.me = d; return d.in.me.t },
+    key: i => { let d = {t: text(i)}; d["me"] = d; return d.t },
+    key_made: i => { let d = {t: text(i)}; d["m${i % 3}"] = [d]; return d.t },
+    item: i => { let xs = [text(i), 0]; xs[1] = xs; return xs[0] },
+    item_from_end: i => { let xs = [text(i), 0]; let k = -1; xs[k] = {xs: xs}; return xs[0] },
+    push: i => { let xs = [text(i)]; xs.push(xs); return xs[0] },
+    push_method: i => { let xs = [text(i)]; let p = [xs, [xs]]; for x in p { xs.push(x) }; return xs[0] },
+    insert: i => { let xs = [text(i)]; xs.insert(0, xs); return xs[1] },
+    add_to: i => { let xs = [[text(i)]]; xs[0] += [xs]; return xs[0][0] },
+    add_to_member: i => { let d = {t: [text(i)]}; d.t += [d]; return d.t[0] },
+    two: i => { let a = {t: text(i)}; let b = {a: a, t: i}; a.b = b; return b.a.t },
+    three: i => { let a = {t: text(i)}; let c = {b: {a: a}, l: [1, [2, a]]}; a.c = c; return c.l[1][1].t },
+    deep: i => { let a = {x: {y: [0, {t: text(i)}]}}; a.x.y[1].back = a; return a.x.y[1].t },
+    deep_item: i => { let a = {x: [text(i), 0]}; a.x[1] = a; return a.x[0] },
+    own_function: i => { let f = null; let t = text(i); f = () => f == null ? "" : t; return f() },
+    methods: i => { let o = {t: text(i)}; o.get_t = () => o.t; return o.get_t() },
+    in_a_loop: i => { let r = ""; for k in 0..2 { let o = {t: text(i)}; o.f = () => o; r = o.f().t }; return r },
+    in_a_branch: i => { if i >= 0 { let t = text(i); let f = null; if i >= 0 { let g = () => [f, t]; f = g }; return f()[1] }; return "" },
+    in_an_inner_scope: i => { let t = text(i); let f = null; for k in 0..2 { let u = k; f = () => [f, t, u] }; return f()[1] },
+    named: i => { func f(n) { return n == 0 ? t : f(n - 1) }; let t = text(i); return f(2) },
+    from_a_copy: i => { let a = {t: text(i)}; let b = a.copy(); b.a = [b].map(x => x); return b.t },
+    from_json: i => { let a = from_json("{\"x\": [[], {}]}"); a.x[0].push(a); a.x[1].t = text(i); return a.x[1].t },
+    caught: i => { let d = {t: text(i)}; try { throw error("KeyError", d.t) } catch e { d.e = e; d.f = () => d; return d.e.message } }
+}
+let kept = {}
+for name, way in ways {
+    let sizes = 0
+    for i in 1000..2000 { sizes += len(way(i)) }
+    // Some that are held: found alive, they stay whole.
+    let held = []
+    for i in 0..50 { let d = {n: i}; d.me = [d]; held.push(d) }
+    kept[name] = held
+    if sizes != 4000000 { print(name, sizes) }
+}
+let before = pages()
+for name, way in ways {
+    for i in 0..(built ? 12000 : 100) { way(i) }
+    let now = pages()
+    // 12,000 are 48 MB and more: 12,288 pages.
+    if built && now - before > 6000 { print(name, "keeps", now - before, "pages") }
+    before = now
+}
+let sum = 0
+for name, held in kept { for d in held { sum += d.me[0].me[0].n } }
+print(len(ways), sum)
+
+// One is let go through its newest part, after a collection that found it alive.
+let olds = []
+for i in 0..200 {
+    let old = {t: text(i)}
+    let new = {old: old}
+    old.new = new
+    olds.push(new)
+}
+for i in 0..(built ? 30000 : 100) { let d = {}; d.me = d }
+let texts = 0
+while len(olds) > 0 { texts += len(olds.pop().old.new.old.t) }
+print(texts)
+
+// Those that go by themselves, the oldest first, and texts of the same size in their memory.
+let line = []
+let reused = []
+for i in 0..60000 {
+    let d = {n: i}
+    d.l = [{n: i}]
+    line.push(d)
+    if i >= 3000 {
+        line[i % 3000].l = null
+        line[i % 3000] = d
+        reused.push("a text of 40 letters and more, ${i}")
+        line.pop()
+        if len(reused) > 500 { reused = [] }
+    }
+}
+let left = 0
+for d in line { left += d.n - d.l[0].n + 1 }
+print(left)

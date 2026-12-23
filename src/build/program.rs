@@ -2475,7 +2475,11 @@ impl<'a> Gen<'a> {
                 let site = self.site(*bracket);
                 match op {
                     None => {
-                        let at = self.open_place(value, |g, t| g.place_of(obj, Ok(index), t));
+                        let mut holder = String::new();
+                        let at = self.open_place(value, |g, t| {
+                            holder = g.spot(obj, t)?;
+                            g.spot_in(holder.clone(), Ok(index), t)
+                        });
                         self.unplaced(at, |g| {
                             g.expr_into(obj, o);
                             g.f.sp = k + 1;
@@ -2484,7 +2488,7 @@ impl<'a> Gen<'a> {
                         let v = self.expr(value);
                         let general = format!("v2_set_index(&t[{o}], &t[{k}], &t[{v}], {site})");
                         self.check(match at {
-                            Some(p) => format!("p[{p}] ? (v2_replace(p[{p}], &t[{v}]), 0) : {general}"),
+                            Some(p) => format!("p[{p}] ? (v2_stored(({holder})->o, t[{v}].t), v2_replace(p[{p}], &t[{v}]), 0) : {general}"),
                             None => general,
                         });
                         self.close_place(at);
@@ -2524,10 +2528,18 @@ impl<'a> Gen<'a> {
         self.f.np += 1;
         self.f.max_p = self.f.max_p.max(self.f.np);
         let mut g = Guard::default();
-        let Some(p) = self.kept(|s| find(s, &mut g)) else {
+        // What finding it left in `p` stays until `close_place`.
+        let mut np = k;
+        let found = self.kept(|s| {
+            let p = find(s, &mut g);
+            np = s.f.np;
+            p
+        });
+        let Some(p) = found else {
             self.f.np = k;
             return None;
         };
+        self.f.np = np;
         self.line(format!("p[{k}] = {} ? {p} : NULL;", g.text()));
         Some(k)
     }
@@ -2865,7 +2877,7 @@ impl<'a> Gen<'a> {
                 self.line(format!("V2_SET(t[{r}], T_LIST, o, &v2_list_new({})->h);", items.len()));
                 for x in items {
                     let v = self.expr(x);
-                    self.line(format!("v2_list_push((List *)t[{r}].o, t[{v}]); t[{v}].t = T_NULL;"));
+                    self.line(format!("v2_list_add((List *)t[{r}].o, t[{v}]); t[{v}].t = T_NULL;"));
                     self.f.sp = r + 1;
                 }
             }
@@ -2902,7 +2914,7 @@ impl<'a> Gen<'a> {
                         }
                     }
                     let v = self.expr(x);
-                    self.line(format!("v2_dict_set((Dict *)t[{r}].o, (Str *)t[{key}].o, t[{v}]); t[{key}].t = T_NULL; t[{v}].t = T_NULL;"));
+                    self.line(format!("v2_dict_put((Dict *)t[{r}].o, (Str *)t[{key}].o, t[{v}]); t[{key}].t = T_NULL; t[{v}].t = T_NULL;"));
                     self.f.sp = r + 1;
                 }
             }
@@ -3277,12 +3289,12 @@ impl<'a> Gen<'a> {
             match a {
                 Arg::Pos(x) => {
                     self.expr_into(x, v);
-                    self.line(format!("v2_list_push((List *)t[{list}].o, t[{v}]); t[{v}].t = T_NULL;"));
+                    self.line(format!("v2_list_add((List *)t[{list}].o, t[{v}]); t[{v}].t = T_NULL;"));
                 }
                 Arg::Named(n, x) => {
                     self.expr_into(x, v);
                     names.push(n.text.clone());
-                    self.line(format!("v2_list_push((List *)t[{named}].o, t[{v}]); t[{v}].t = T_NULL;"));
+                    self.line(format!("v2_list_add((List *)t[{named}].o, t[{v}]); t[{v}].t = T_NULL;"));
                 }
                 Arg::Spread(x) => {
                     self.expr_into(x, v);

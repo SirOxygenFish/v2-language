@@ -376,6 +376,11 @@ List *v2_list_new(size_t cap) {
 }
 
 void v2_list_push(List *l, V v) {
+    v2_stored(&l->h, v.t);
+    v2_list_add(l, v);
+}
+
+void v2_list_add(List *l, V v) {
     if (l->len == l->cap) {
         size_t cap = l->cap ? l->cap * 2 : 4;
         l->items = arr_grow(l->items, l->cap * sizeof(V), cap * sizeof(V));
@@ -493,6 +498,11 @@ V *v2_dict_get(Dict *d, const char *k, size_t n) {
 }
 
 void v2_dict_set(Dict *d, Str *k, V v) {
+    v2_stored(&d->h, v.t);
+    v2_dict_put(d, k, v);
+}
+
+void v2_dict_put(Dict *d, Str *k, V v) {
     long j = find(d, k->p, k->len, NULL);
     if (j >= 0) {
         V old = d->e[j].v;

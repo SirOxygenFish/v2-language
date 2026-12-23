@@ -286,14 +286,14 @@ void *v2_realloc(void *p, size_t n);
 static inline void v2_inc(V v) {
     if (V2_ISOBJ(v.t)) v.o->rc++;
 }
-void v2_maybe_cycle(Obj *o);
-/* gc.c's PURPLE | BUFFERED: queued as a possible root already, which v2_maybe_cycle leaves so (a
- * function called again and again, its count going up and down, costs no call). */
-#define V2_QUEUED 7
-/* A container's count went down without reaching 0: a cycle may have lost its last outside holder. */
+/* gc.c: a cycle may go through o. Called for a list or dict before a container is stored in it that it
+ * wasn't made with (v2_stored), and for the scope a function is made in: nothing else closes one. */
+void v2_mark(Obj *o);
+static inline void v2_stored(Obj *o, int t) {
+    if (t >= T_LIST && !o->gc) v2_mark(o);
+}
 static inline void v2_decref_obj(Obj *o) {
     if (--o->rc == 0) v2_free(o);
-    else if (o->kind >= T_LIST && o->rc < V2_IMMORTAL && o->gc != V2_QUEUED) v2_maybe_cycle(o);
 }
 static inline void v2_dec(V v) {
     if (V2_ISOBJ(v.t)) v2_decref_obj(v.o);
@@ -367,6 +367,7 @@ List *v2_list_new(size_t cap);
 List *v2_list_try(size_t cap); /* NULL when memory has no room */
 Str *v2_str_try(size_t n);
 void v2_list_push(List *l, V v); /* takes v */
+void v2_list_add(List *l, V v);  /* the same while l is being made (v2_dict_put) */
 /* Whether n bytes are the same at a and b. libc's memcmp reads 32 at once also for a short text: into
  * the next block, which stalls when that was written just before. */
 static inline int v2_same(const char *a, const char *b, size_t n) {
@@ -381,7 +382,10 @@ Dict *v2_dict_sized(size_t cap); /* with room for so many keys */
 static inline Dict *v2_dict_new(void) { return v2_dict_sized(0); }
 V *v2_dict_get(Dict *d, const char *k, size_t n);
 void v2_dict_set(Dict *d, Str *k, V v); /* takes k's reference and v */
-void v2_dict_add(Dict *d, Str *k, V v); /* the same, of a key d doesn't have */
+/* The same while d is being made and nothing else can reach it, so that it closes no cycle: of any
+ * key, and of one that d doesn't have. */
+void v2_dict_put(Dict *d, Str *k, V v);
+void v2_dict_add(Dict *d, Str *k, V v);
 int v2_dict_remove(Dict *d, const char *k, size_t n, V *out);
 
 const char *v2_type_name(V v);
@@ -759,6 +763,7 @@ static inline void v2_replace(V *at, V *v) {
 static inline void v2_put_key(V *o, Str *k, uint32_t *at, V *v) {
     V *s = v2_slot(o, k, at);
     if (s) {
+        v2_stored(o->o, v->t);
         v2_replace(s, v);
     } else {
         k->h.rc++;
@@ -773,6 +778,7 @@ static inline __attribute__((always_inline)) int v2_set_index(V *o, V *k, V *v, 
         List *l = (List *)o->o;
         int64_t i = k->i < 0 ? k->i + (int64_t)l->len : k->i;
         if ((uint64_t)i < l->len) {
+            v2_stored(&l->h, v->t);
             V *at = &l->items[i];
             uint8_t ot = at->t;
             Obj *oo = at->o;

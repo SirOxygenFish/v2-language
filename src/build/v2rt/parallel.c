@@ -184,7 +184,7 @@ static V decode(Reader *r) {
     case E_LIST: {
         size_t n = (size_t)get_u64(r);
         List *l = v2_list_new(n);
-        for (size_t i = 0; i < n; i++) v2_list_push(l, decode(r));
+        for (size_t i = 0; i < n; i++) v2_list_add(l, decode(r));
         return v2_obj(T_LIST, l);
     }
     case E_DICT: {
@@ -192,7 +192,7 @@ static V decode(Reader *r) {
         Dict *d = v2_dict_new();
         for (size_t i = 0; i < n; i++) {
             Str *k = get_str(r);
-            v2_dict_set(d, k, decode(r));
+            v2_dict_put(d, k, decode(r));
         }
         return v2_obj(T_DICT, d);
     }
@@ -588,7 +588,7 @@ int v2b_parallel(V *a, int site, V *out) {
     List *src = (List *)a[0].o, *items = v2_list_new(src->len);
     for (size_t i = 0; i < src->len; i++) {
         v2_inc(src->items[i]);
-        v2_list_push(items, src->items[i]);
+        v2_list_add(items, src->items[i]);
     }
     size_t n = items->len;
     if (!n) {
@@ -696,7 +696,7 @@ int v2b_parallel(V *a, int site, V *out) {
         List *res = v2_list_new(n);
         for (size_t i = 0; i < n; i++) {
             Reader r = {(const uint8_t *)said[i].body.p};
-            v2_list_push(res, decode(&r));
+            v2_list_add(res, decode(&r));
         }
         v2_put(out, v2_obj(T_LIST, res));
         rc = 0;

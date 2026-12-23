@@ -13,6 +13,7 @@ int v2_ncalls;
 static int calls_cap;
 
 V v2_closure(const V2Fn *fn, Frame *env) {
+    if (env->l->module < 0 && !env->h.gc) v2_mark(&env->h);
     Func *f = v2_obj_new(sizeof(Func), T_FUNC);
     f->fn = fn;
     f->env = env;
@@ -90,7 +91,7 @@ static int bind(const char *fname, const BParam *ps, int np, V *pos, int n, V *n
         if (i < before) {
             v2_put(&bound[i], pos[i]);
         } else if (items) {
-            v2_list_push(items, pos[i]);
+            v2_list_add(items, pos[i]);
         } else {
             r = v2_fail("ArityError", "%s() takes %d positional argument%s but %d %s given", fname, before, before == 1 ? "" : "s", n, n == 1 ? "was" : "were");
             for (int k = i; k < n; k++) v2_rel(&pos[k]);
@@ -435,7 +436,7 @@ int v2_spread(V *list, V *x, int site) {
     List *from = (List *)x->o, *to = (List *)list->o;
     for (size_t i = 0; i < from->len; i++) {
         v2_inc(from->items[i]);
-        v2_list_push(to, from->items[i]);
+        v2_list_add(to, from->items[i]);
     }
     v2_rel(x);
     return 0;

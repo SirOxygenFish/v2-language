@@ -293,6 +293,7 @@ static void refill(Obj *mine, V fresh) {
                 v2_list_push(a, x);
                 continue;
             }
+            v2_stored(mine, x.t);
             V old = a->items[i];
             a->items[i] = x;
             v2_rel(&old);
@@ -377,7 +378,7 @@ static V rd_value(Rd *r) {
         size_t n = (size_t)rd_u64(r);
         List *l = v2_list_new(n);
         rd_open(r, id, &l->h);
-        for (size_t i = 0; i < n; i++) v2_list_push(l, rd_value(r));
+        for (size_t i = 0; i < n; i++) v2_list_add(l, rd_value(r));
         r->n--;
         return v2_obj(T_LIST, l);
     }
@@ -388,7 +389,7 @@ static V rd_value(Rd *r) {
         rd_open(r, id, &d->h);
         for (size_t i = 0; i < n; i++) {
             Str *k = rd_str(r);
-            v2_dict_set(d, k, rd_value(r));
+            v2_dict_put(d, k, rd_value(r));
         }
         r->n--;
         return v2_obj(T_DICT, d);
@@ -397,6 +398,7 @@ static V rd_value(Rd *r) {
         uint64_t id = rd_u64(r);
         for (size_t i = r->n; i-- > 0;) {
             if (r->ids[i] != id) continue;
+            v2_stored(r->objs[i], T_LIST); /* it will hold itself */
             r->objs[i]->rc++;
             return v2_obj(r->objs[i]->kind, r->objs[i]);
         }
