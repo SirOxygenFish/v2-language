@@ -1729,6 +1729,11 @@ impl Interp {
         base
     }
 
+    /// The window at `base`, the top one, given back.
+    pub(super) fn leave_window(&mut self, base: usize) {
+        self.vm.top = base;
+    }
+
     /// A walker call that `direct_call` makes with exactly the parameters' positional arguments,
     /// of a compiled function (5.12): as the walker's own, with a window for the frame.
     pub(super) fn direct_compiled(&mut self, code: &Code, captured: &Env, name: &Rc<str>, args: &[Arg], env: &Env, at: Span) -> Exec<Value> {

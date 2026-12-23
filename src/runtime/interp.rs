@@ -2064,6 +2064,26 @@ impl Interp {
         self.call_value(f, vec![x], Vec::new(), at)
     }
 
+    /// `f` called with each argument `next` gives, in order, and `take` given what came with it and the
+    /// result (`map`, `filter`, a sort's keys): `call_one` each time, but a compiled closure's call is
+    /// made ready once for all of them (`run_each`).
+    pub fn call_each<K>(&mut self, f: &Value, mut next: impl FnMut() -> Option<(Value, K)>, at: Span, mut take: impl FnMut(K, Value)) -> Exec<()> {
+        if let Value::Func(c) = f {
+            if let Callable::Closure { decl, env, name } = &**c {
+                if decl.params.len() == 1 && decl.rest.is_none() {
+                    if let Some(code) = vm::compiled(decl) {
+                        self.run_each(code, env, name, &mut next, at, &mut take)?;
+                    }
+                }
+            }
+        }
+        while let Some((x, k)) = next() {
+            let v = self.call_one(f, x, at)?;
+            take(k, v);
+        }
+        Ok(())
+    }
+
     /// Call any value with already evaluated arguments; errors without a location get
     /// `call_site` (5.7).
     pub fn call_value(&mut self, f: &Value, pos: Vec<Value>, named: Vec<(Rc<str>, Value)>, call_site: Span) -> Exec<Value> {

@@ -1035,6 +1035,62 @@ impl Interp {
     pub(super) fn run_machine(&mut self, machine: &jit::Machine, code: &Code, base: usize, captured: &Env) -> Exec<Value> {
         let Some(enter) = jit::enter() else { return self.vm_loop(code, base, captured, 0) };
         machine.ran();
+        let mut st = self.machine_state(code, base, captured);
+        // SAFETY: the copied `jit_enter` with the state stencils.c's `St` describes, and the
+        // machine code of the code the run starts in.
+        unsafe { enter(&mut st as *mut St as *mut u8, machine.entry(0)) };
+        if let Some(p) = st.panic.take() {
+            std::panic::resume_unwind(p);
+        }
+        st.result.take().expect("machine code leaves with the run's result")
+    }
+
+    /// `call_compiled_values` with each of `next`'s arguments (`call_each`), as machine code with one
+    /// state for all the runs. Nothing is done, or the rest left, where there is no machine code or it is given up.
+    pub(super) fn run_each<K>(&mut self, code: &Code, captured: &Env, name: &std::rc::Rc<str>, next: &mut impl FnMut() -> Option<(Value, K)>, at: crate::syntax::span::Span, take: &mut impl FnMut(K, Value)) -> Exec<()> {
+        let (Some(enter), Some(machine)) = (jit::enter(), code.machine.as_ref().filter(|m| m.on())) else { return Ok(()) };
+        let Some((mut x, mut k)) = next() else { return Ok(()) };
+        // The call's record stays while `take` and `next` run: they run no code of V2's.
+        self.enter(name, at)?;
+        let base = self.window(code.nregs);
+        let mut st = self.machine_state(code, base, captured);
+        let end = loop {
+            // SAFETY: the interpreter `st` was made of, which nothing else uses now.
+            let interp = unsafe { &mut *st.interp };
+            env::made(code.fn_scope_len as usize + 1);
+            *interp.reg(base) = Some(x);
+            // Where the last run left off is no matter; the registers may have moved.
+            (st.r, st.code, st.base, st.captured) = (interp.window_at(base), code, base, captured);
+            machine.ran();
+            // SAFETY: as in `run_machine`.
+            unsafe { enter(&mut st as *mut St as *mut u8, machine.entry(0)) };
+            if let Some(p) = st.panic.take() {
+                std::panic::resume_unwind(p);
+            }
+            let r = st.result.take().expect("machine code leaves with the run's result");
+            // SAFETY: as above.
+            let interp = unsafe { &mut *st.interp };
+            env::leave_registers(&mut interp.vm.regs[base..base + code.fn_scope_len as usize]);
+            match r {
+                Ok(v) => take(k, v),
+                Err(flow) => break Err(flow),
+            }
+            if !machine.on() {
+                break Ok(());
+            }
+            match next() {
+                Some(n) => (x, k) = n,
+                None => break Ok(()),
+            }
+        };
+        self.end_call();
+        self.leave_window(base);
+        end
+    }
+
+    /// The state of a run of machine code that starts in `code`, in the window at `base`.
+    #[inline(always)]
+    fn machine_state(&mut self, code: &Code, base: usize, captured: &Env) -> St {
         let floor = self.activations_len();
         let (made, ticks, gc_at) = env::counters();
         let stack_used = self.stack_base.saturating_sub(super::stack_here());
@@ -1046,7 +1102,7 @@ impl Interp {
         let ascii = self.chars.known();
         let interp = self as *mut Interp;
         let p = super::vm::places(interp, vec);
-        let mut st = St {
+        St {
             r: self.window_at(base),
             pc: 0,
             step,
@@ -1087,14 +1143,7 @@ impl Interp {
             stack_used,
             result: None,
             panic: None,
-        };
-        // SAFETY: the copied `jit_enter` with the state stencils.c's `St` describes, and the
-        // machine code of the code the run starts in.
-        unsafe { enter(&mut st as *mut St as *mut u8, machine.entry(0)) };
-        if let Some(p) = st.panic.take() {
-            std::panic::resume_unwind(p);
         }
-        st.result.take().expect("machine code leaves with the run's result")
     }
 }
 

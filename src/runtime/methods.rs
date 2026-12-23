@@ -132,19 +132,20 @@ pub static LIST_METHODS: &[MethodDef] = &[
     m("map", &[ParamSpec::req("f")], |it, r, a, at| {
         let items = the_list(r).borrow().clone();
         let mut out = Vec::with_capacity(items.len());
-        for x in items {
-            out.push(it.call_one(&a[0], x, at)?);
-        }
+        let mut items = items.into_iter();
+        it.call_each(&a[0], || items.next().map(|x| (x, ())), at, |(), v| out.push(v))?;
         Ok(Value::list(out))
     }),
     m("filter", &[ParamSpec::req("f")], |it, r, a, at| {
         let items = the_list(r).borrow().clone();
         let mut out = Vec::new();
-        for x in items {
-            if it.call_one(&a[0], x.clone(), at)?.truthy() {
+        let mut items = items.into_iter();
+        let next = || items.next().map(|x| (x.clone(), x));
+        it.call_each(&a[0], next, at, |x, v| {
+            if v.truthy() {
                 out.push(x);
             }
-        }
+        })?;
         Ok(Value::list(out))
     }),
     m("join", &[ParamSpec::req("sep")], |it, r, a, at| {
@@ -467,9 +468,8 @@ fn list_sort(it: &mut Interp, r: &Value, a: &mut [Value], at: Span) -> Exec<Valu
         Value::Null => items.clone(),
         f => {
             let mut keys = Vec::with_capacity(items.len());
-            for x in &items {
-                keys.push(it.call_one(f, x.clone(), at)?);
-            }
+            let mut each = items.iter();
+            it.call_each(f, || each.next().map(|x| (x.clone(), ())), at, |(), k| keys.push(k))?;
             // Sorting would drop what the key function added or removed, as Python says (5.11).
             if l.borrow().len() != items.len() {
                 return value_error("list modified during sort()");

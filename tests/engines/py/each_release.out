@@ -1,0 +1,49 @@
+in 1
+freed made for 1
+freed listed for 1
+in 2
+freed made for 2
+freed listed for 2
+map gave [1, 2]
+item 1
+item 2
+freed a
+item 3
+freed c
+filter gave 1
+freed b
+then
+freed key 2
+freed key 1
+sorted [1, 2]
+freed until 1
+freed until 2
+stop
+in 1
+freed made for 1
+freed listed for 1
+in 2
+freed made for 2
+freed listed for 2
+map gave [1, 2]
+item 1
+item 2
+freed a
+item 3
+freed c
+filter gave 1
+freed b
+then
+freed key 2
+freed key 1
+sorted [1, 2]
+freed until 1
+freed until 2
+stop
+10,000 calls
+20,000 calls
+30,000 calls
+freed cycle
+40,000 calls
+50,000 calls
+60,000 calls

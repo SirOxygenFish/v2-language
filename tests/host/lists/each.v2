@@ -1,0 +1,98 @@
+// DOCS 5.11: `map`, `filter` and a sort's key call a function for each item, in order. INTERNALS 5.13: a compiled one is made
+// ready once for all of them, which nobody can tell.
+let seen = []
+func noted(x) {
+    seen.push(x)
+    return x * 2
+}
+print([3, 1, 2].map(noted), seen, [].map(noted), [].filter(noted), len(seen))
+print([0, 1, "", "a", null, [], [0], {}, 0.0, 2.5].filter(x => x))
+print(["bb", "a", "ccc"].map(len), [1.5, 2].map(str), ["b", "a"].map(x => { return }))
+let words = ["pear", "fig", "banana", "kiwi"]
+words.sort(w => len(w))
+print(words)
+words.sort(w => w[-1], reverse: true)
+print(words)
+
+// The list changed while its items are gone through: they are those it had.
+let xs = [1, 2, 3]
+print(xs.map(x => {
+    xs.push(x * 10)
+    return len(xs)
+}), xs)
+print(xs.filter(x => {
+    if len(xs) > 1 { xs.pop() }
+    return x > 2
+}), xs)
+
+// One in another, and itself again.
+func rows(n) { return range(n).map(i => range(i).map(j => i * j).filter(v => v % 2 == 0)) }
+print(rows(6))
+func tree(d) { return d == 0 ? [] : [d, d].map(x => tree(x - 1)) }
+print(tree(3))
+func total(v) {
+    let s = 0
+    if type(v) == "list" { for t in v.map(total) { s += t } } else { s = v }
+    return s
+}
+print(total([1, [2, [3, 4], []], [[5]]]))
+
+// An error leaves at the item it is of; the next call is as if none had been.
+let done = []
+func picky(x) {
+    done.push(x)
+    if x == 3 { throw "no ${x}" }
+    let half = 12 / x
+    return half
+}
+for k in 0..3 {
+    try { print([1, 2, 3, 4].map(picky)) } catch e { print(e.message, done) }
+    try { print([4, 0, 1].filter(picky)) } catch e { print(e.type, len(done)) }
+    try { [2, 3, 1].sort(picky) } catch e { print(e.message) }
+    print([4, 2].map(picky))
+}
+for k in 0..2 {
+    try { [1].map(() => 1) } catch e { print(e.type) }
+    try { [1].map((a, b) => 1) } catch e { print(e.type) }
+    try { [1].map(5) } catch e { print(e.message) }
+}
+print([1, 2].map((a, b = 10) => a + b), [1, 2].map((...r) => len(r)))
+func deeper(x) { return [x + 1].map(deeper) }
+for k in 0..2 { try { deeper(0) } catch e { print(e.message) } }
+print([1, 2].map(x => [x].map(y => y + 1)[0]))
+
+// Functions made for each item.
+let made = [1, 2, 3].map(x => k => x * k)
+print(made.map(f => f(5)), made.filter(f => f(1) > 1).map(f => f(2)))
+let counts = [0, 0].map(x => {
+    let n = x
+    return () => { n += 1
+        return n }
+})
+counts[0]()
+print(counts.map(c => c()))
+
+// Often: each leaves nothing behind, neither a call in progress (there may be 10,000) nor its variables' place.
+func peak() {
+    for line in read_file("/proc/self/status").split("\n") {
+        if line.starts_with("VmHWM") { return int(line.split(":")[1].trim().split(" ")[0]) }
+    }
+    return null
+}
+func often(n) {
+    let s = 0
+    for i in 0..n {
+        s += [i].map(x => {
+            let a = x
+            let b = a
+            let c = b
+            let d = c
+            let e = [a, b, c, d, [a, [b, [c, [d]]]]]
+            return len(e)
+        })[0]
+    }
+    return s
+}
+often(100)
+let before = peak()
+print(often(200000), peak() - before < 20000)

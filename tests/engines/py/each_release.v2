@@ -1,0 +1,69 @@
+// requires: py
+// built: lets go of values in another order and collects cycles at other times (DOCS 15.1)
+// INTERNALS 5.3: what a function called for each item makes goes when that call ends, not when `map`, `filter` or `sort`
+// does; an item `filter` leaves out goes after its call. 5.1: each call counts toward the next collection.
+@py {
+    class Watch:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            print("freed", self.name)
+    def say(text):
+        print(text)
+    @export { Watch, say }
+}
+import { Watch, say } from @py
+func go() {
+    let r = [1, 2].map(x => {
+        let w = Watch("made for ${x}")
+        let l = [Watch("listed for ${x}")]
+        say("in ${x}")
+        return x
+    })
+    say("map gave ${r}")
+    let kept = [Watch("a"), Watch("b"), Watch("c")]
+    let n = 0
+    let some = kept.filter(w => {
+        n += 1
+        kept.pop()
+        say("item ${n}")
+        return n == 2
+    })
+    say("filter gave ${len(some)}")
+    some = null
+    say("then")
+    let xs = [2, 1]
+    xs.sort(x => {
+        let w = Watch("key ${x}")
+        return x
+    })
+    say("sorted ${xs}")
+    try {
+        [1, 2, 3].map(x => {
+            let w = Watch("until ${x}")
+            if x == 2 { throw "stop" }
+            return x
+        })
+    } catch e { say(e.message) }
+}
+for i in 0..2 { go() }
+
+// A cycle tied after its frame was left, no copy of a function going, waits for a collection, which 100,000 values made start. A round here makes
+// about 3,000: two for each call, the list `map` gives.
+func knot() {
+    let o = {w: Watch("cycle"), f: null}
+    return [o, () => o]
+}
+func tied() {
+    let p = knot()
+    p[0].f = p.pop()
+}
+func pacing() {
+    tied()
+    let xs = range(1000)
+    for i in 0..60 {
+        xs.map(x => x)
+        if i % 10 == 9 { say("${i + 1},000 calls") }
+    }
+}
+pacing()
