@@ -465,24 +465,52 @@ static inline int v2_bin(int op, V *a, V *b, int site, int ha, int hb, V *out) {
     }
     return v2_binop(op, a, b, site, ha, hb, out);
 }
-/* x op= y in place when x's slot holds a non-constant int and old (x as read) and rhs are ints
- * whose +, - or * doesn't overflow: 0; else 1, nothing done. */
-static inline int v2_cint(V *s, int op, const V *old, const V *rhs) {
-    int64_t r;
-    if (s->t != T_INT || s->konst || old->t != T_INT || rhs->t != T_INT) return 1;
+/* x % y as V2 takes it (the sign of y), when y is neither 0 nor -1: 0; else 1. */
+static inline int v2_irem(int64_t x, int64_t y, int64_t *r) {
+    if (y == 0 || y == -1) return 1;
+    int64_t m = x % y;
+    if (m != 0 && ((m < 0) != (y < 0))) m += y;
+    *r = m;
+    return 0;
+}
+/* x op= y in place when x's slot holds a number that isn't constant and old (x as read) and rhs are
+ * numbers whose result needs no error: 0; else 1, nothing done. */
+static inline int v2_cnum(V *s, int op, const V *old, const V *rhs) {
+    if (s->konst || (s->t != T_INT && s->t != T_FLOAT)) return 1;
+    int af = old->t == T_FLOAT, bf = rhs->t == T_FLOAT;
+    if (!(af || old->t == T_INT) || !(bf || rhs->t == T_INT)) return 1;
+    if (!af && !bf && op != OP_DIV) {
+        int64_t r;
+        switch (op) {
+        case OP_ADD:
+            if (__builtin_add_overflow(old->i, rhs->i, &r)) return 1;
+            break;
+        case OP_SUB:
+            if (__builtin_sub_overflow(old->i, rhs->i, &r)) return 1;
+            break;
+        case OP_MUL:
+            if (__builtin_mul_overflow(old->i, rhs->i, &r)) return 1;
+            break;
+        case OP_REM:
+            if (v2_irem(old->i, rhs->i, &r)) return 1;
+            break;
+        default: return 1;
+        }
+        V2_SET(*s, T_INT, i, r);
+        return 0;
+    }
+    double x = af ? old->f : (double)old->i, y = bf ? rhs->f : (double)rhs->i;
     switch (op) {
-    case OP_ADD:
-        if (__builtin_add_overflow(old->i, rhs->i, &r)) return 1;
-        break;
-    case OP_SUB:
-        if (__builtin_sub_overflow(old->i, rhs->i, &r)) return 1;
-        break;
-    case OP_MUL:
-        if (__builtin_mul_overflow(old->i, rhs->i, &r)) return 1;
+    case OP_ADD: x += y; break;
+    case OP_SUB: x -= y; break;
+    case OP_MUL: x *= y; break;
+    case OP_DIV:
+        if (y == 0.0) return 1;
+        x /= y;
         break;
     default: return 1;
     }
-    s->i = r;
+    V2_SET(*s, T_FLOAT, f, x);
     return 0;
 }
 
@@ -543,14 +571,6 @@ static inline void v2_decl_slot(V *s, V *v, int konst) {
     s->i = v->i;
     v->t = T_NULL;
     if (V2_ISOBJ(ot)) v2_decref_obj(oo);
-}
-/* x % y as V2 takes it (the sign of y), when y is neither 0 nor -1: 0; else 1. */
-static inline int v2_irem(int64_t x, int64_t y, int64_t *r) {
-    if (y == 0 || y == -1) return 1;
-    int64_t m = x % y;
-    if (m != 0 && ((m < 0) != (y < 0))) m += y;
-    *r = m;
-    return 0;
 }
 /* The scopes whose slots are C variables open at a by-name site, outermost first: each a layout
  * and where its slots start in the function's array. */
@@ -674,10 +694,62 @@ static inline int v2_at(const V *o, int64_t i, V *out) {
     out->i = p;
     return 1;
 }
-int v2_at_key(const V *o, const Str *k, V *out);
+/* A value where it is: what `a`, `d.k` or `xs[i]` names, NULL when there is none (the general code
+ * finds out why). It stays there while nothing but the reading of names, members and items runs. `at`:
+ * where this place of the program found the key last, looked at first. */
+V *v2_slot_slow(const V *o, const Str *k, uint32_t *at);
+static inline V *v2_slot(const V *o, const Str *k, uint32_t *at) {
+    if (o->t == T_DICT) {
+        Dict *d = (Dict *)o->o;
+        uint32_t j = *at;
+        if (j < d->used && d->e[j].k == k) return &d->e[j].v;
+    }
+    return v2_slot_slow(o, k, at);
+}
+static inline V *v2_item(const V *o, int64_t i) {
+    if (o->t != T_LIST) return NULL;
+    List *l = (List *)o->o;
+    if (i < 0) i += (int64_t)l->len;
+    return (uint64_t)i < l->len ? &l->items[i] : NULL;
+}
+static inline V *v2_item_by(const V *o, const V *k) {
+    if (k->t == T_INT) return v2_item(o, k->i);
+    uint32_t at = 0;
+    return k->t == T_STR ? v2_slot(o, (Str *)k->o, &at) : NULL;
+}
+static inline int v2_isnum(const V *v) { return v->t == T_FLOAT || v->t == T_INT; }
+static inline double v2_dbl(const V *v) { return v->t == T_FLOAT ? v->f : (double)v->i; }
+static inline int v2_at_slot(const V *v, V *out) {
+    if (!v) return 0;
+    uint8_t t = v->t;
+    int64_t p = v->i;
+    if (V2_ISOBJ(t)) v->o->rc++;
+    out->w = t;
+    out->i = p;
+    return 1;
+}
 static inline int v2_at_name(const V *o, const V *k, V *out) {
     if (k->t == T_INT) return v2_at(o, k->i, out);
-    return k->t == T_STR && v2_at_key(o, (Str *)k->o, out);
+    return v2_at_slot(v2_item_by(o, k), out);
+}
+/* *v (consumed) to where a value is, or under key k of the dict in o. */
+static inline void v2_replace(V *at, V *v) {
+    uint8_t ot = at->t;
+    Obj *oo = at->o;
+    at->w = v->t;
+    at->i = v->i;
+    v->t = T_NULL;
+    if (V2_ISOBJ(ot)) v2_decref_obj(oo);
+}
+static inline void v2_put_key(V *o, Str *k, uint32_t *at, V *v) {
+    V *s = v2_slot(o, k, at);
+    if (s) {
+        v2_replace(s, v);
+    } else {
+        k->h.rc++;
+        v2_dict_set((Dict *)o->o, k, *v);
+        v->t = T_NULL;
+    }
 }
 int v2_set_index_slow(V *o, V *k, V *v, int site);
 /* `xs[i] = v` in range; the rest, and every error, is v2_set_index_slow's. All three are consumed. */

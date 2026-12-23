@@ -1,0 +1,49 @@
+321
+321
+321
+321
+321.5
+326.0
+KeyError: key 'z' not found
+TypeError: unsupported operand types for +: 'str' and 'int' — to join text, use "...${x}" or str(x); to count with text such as input() gives, convert it: int(x) or float(x)
+TypeError: unsupported operand types for *: 'bool' and 'int'
+TypeError: unsupported operand types for +: 'null' and 'int'
+TypeError: list has no field 'x'
+TypeError: cannot read 'x' of null (use ?.)
+321
+321
+321
+321
+321.5
+326.0
+KeyError: key 'z' not found
+TypeError: unsupported operand types for +: 'str' and 'int' — to join text, use "...${x}" or str(x); to count with text such as input() gives, convert it: int(x) or float(x)
+TypeError: unsupported operand types for *: 'bool' and 'int'
+TypeError: unsupported operand types for +: 'null' and 'int'
+TypeError: list has no field 'x'
+TypeError: cannot read 'x' of null (use ?.)
+4 2 {"a": 1, "b": 2, "c": 4}
+5 2 {"b": 2, "c": 5}
+50 2 {"b": 2, "d": 0, "c": 50}
+51 2 {"b": 2, "d": 0, "c": 51}
+{"n": 5, "xs": [1, 2, 3]} {"n": 100, "xs": [7, 8, 9]}
+{"n": 10, "xs": [1, 2, 3]} {"n": 100, "xs": [7, 8, 9]}
+{"n": 10, "xs": [1, 5, 15]} {"n": 100, "xs": [7, 8, 9]}
+{"n": 11, "xs": [0]}
+IndexError: list index 2 out of range (length 1) [1]
+IndexError: list index 2 out of range (length 1) [1]
+{"next": [2, 2], "v": 2}
+{"next": {"next": null, "v": 3}, "v": 1} 0
+{"next": [4], "v": 1}
+KeyError: key 'missing' not found TypeError: cannot read 'x' of null (use ?.) TypeError: cannot read 'x' of null (use ?.)
+KeyError: key 'missing' not found ValueError: division by zero TypeError: str is immutable
+ValueError: integer overflow in '+' ValueError: integer overflow in '-' ValueError: integer overflow in '*' ValueError: division by zero ValueError: division by zero
+TypeError: unsupported operand types for +: 'bool' and 'int' TypeError: unsupported operand types for +: 'int' and 'bool' IndexError: list index 1 out of range (length 1) IndexError: list index -2 out of range (length 1) TypeError: list index must be an int, got str
+{"i": 9223372036854775807, "z": 0, "s": "t", "l": [1], "f": 1.5, "b": true}
+{"i": 203.75, "z": -2.5, "s": "tutu!", "l": [0.5, 2, 2.5], "f": 0.5, "b": true, "new": -5.5}
+true false true true true false
+false true false true true -0.0 ValueError: division by zero 3.75
+9007199254740994.0 9007199254740994.0 9007199254740994.0 9007199254741000.0
+ValueError: integer overflow in '+' ValueError: integer overflow in '+' ValueError: integer overflow in '*'
+IndexError: list index 2 out of range (length 2) IndexError: list index 3 out of range (length 2) IndexError: list index 2 out of range (length 2) 1 [0, 1]
+let go

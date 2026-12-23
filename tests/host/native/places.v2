@@ -1,0 +1,125 @@
+// Members and items read and written where they are, and numbers in them (23.2): the values, order and errors of the
+// general code.
+func tries(f) {
+    try { return f() } catch e { return "${e.type}: ${e.message}" }
+}
+// One place of the program meets dicts whose keys are elsewhere, equal but not the same text, or gone.
+func sum3(p) { return p.x + p.y * 10 + p.z * 100 }
+let shapes = [
+    {x: 1, y: 2, z: 3},
+    {z: 3, y: 2, x: 1},
+    from_json("{\"q\": 0, \"y\": 2, \"z\": 3, \"x\": 1}"),
+    {a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0, x: 1, i: 0, y: 2, z: 3},
+    {x: 1.5, y: 2, z: 3},
+    {x: 1, y: 2.5, z: 3},
+    {x: 1, y: 2},
+    {x: "a", y: 2, z: 3},
+    {x: 1, y: true, z: 3},
+    {x: null, y: 2, z: 3},
+    [1, 2, 3],
+    null,
+]
+for turn in 0..2 {
+    for p in shapes { print(tries(() => sum3(p))) }
+}
+let moving = {a: 1, b: 2, c: 3}
+for i in 0..4 {
+    moving.c += 1
+    if i == 1 { moving.remove("a") }
+    if i == 2 { moving.remove("c"); moving.d = 0; moving.c = 50 }
+    print(moving.c, moving["b"], moving)
+}
+
+// The value is worked out before the place is written, whatever it does to the names and dicts on the way.
+let a = {n: 1, xs: [1, 2, 3]}
+let first = a
+func swap() {
+    a = {n: 100, xs: [7, 8, 9]}
+    return 5
+}
+a.n = swap()
+print(first, a)
+a = first
+a.n += swap()
+print(first, a)
+a = first
+a.xs[1] = swap()
+a = first
+a.xs[2] *= swap()
+print(first, a)
+func grow() {
+    first.n = 1000
+    first.xs = [0]
+    return 1
+}
+first.n += grow()
+print(first)
+let list = [1, 2, 3]
+func cut() {
+    list.pop()
+    list.pop()
+    return 9
+}
+print(tries(() => { list[2] = cut() }), list)
+list = [1, 2, 3]
+print(tries(() => { list[2] += cut() }), list)
+
+// Values that hold what they are put into, or were its last reference.
+let node = {next: null, v: 1}
+node.next = node
+node.next.next.v += 1
+node.next = [node.v, node.next.v]
+print(node)
+node = {next: {next: {next: null, v: 3}, v: 2}, v: 1}
+node.next = node.next.next
+print(node, node.next.v * node.v - node.next.v)
+node.next.next = [node.next.v]
+node.next = node.next.next
+node.next[0] = node.next
+node.next[0] = 4
+print(node)
+
+// Errors: the place's first, then the value's, and nothing written.
+let d = {i: 9223372036854775807, z: 0, s: "t", l: [1], f: 1.5, b: true}
+let gone = null
+print(tries(() => { d.missing += gone.x }), tries(() => { d.z += gone.x }), tries(() => { d.z = gone.x }))
+print(tries(() => { d.missing.x = gone.x }), tries(() => { gone.x = 1 / d.z }), tries(() => { d.s.x = 1 }))
+print(tries(() => { d.i += 1 }), tries(() => { d.i -= -1 }), tries(() => { d.i *= 2 }), tries(() => { d.f /= d.z }), tries(() => { d.f %= d.z }))
+print(tries(() => { d.b += 1 }), tries(() => { d.z += d.b }), tries(() => { d.l[1] = 1 }), tries(() => { d.l[-2] += 1 }), tries(() => { d.l["0"] = 1 }))
+print(d)
+d.s += "u"
+d.s += d.s + "!"
+d.l += [2, d.f]
+d.l[-1] += 1
+d.l[0] /= 2
+d["z"] -= 2.5
+d.new = d.z * 2 - d.l[0]
+d.f %= 1
+d.i %= 1000
+d.i = d.i / 4 + d.l[1]
+print(d)
+
+// Ints and floats: exact comparisons, and a float where one side is one.
+let n = {big: 9007199254740993, f: 9007199254740992.0, nan: float("nan"), one: 1, half: 0.5, neg: -7, zero: -0.0}
+print(n.big > n.f, n.big == n.f, n.f == 9007199254740992, n.f < 9007199254740993, n.one == 1.0, n.one < n.half)
+print(n.nan == n.nan, n.nan != n.nan, n.nan < n.half, !(n.nan >= n.half), n.zero == 0, n.zero * n.one, tries(() => n.one / n.zero), n.half / 2 - n.neg / 2)
+// Ints stay ints beside a float: 2 to the 53rd and 1 added exactly, then made a float, and an overflow an error.
+print((n.big + n.one) * 1.0, (n.big + 1) * 1.0, (1 + n.big) / 1, 1.0 * (n.big - n.neg))
+let most = {i: 9223372036854775807, j: 1}
+print(tries(() => most.i + most.j), tries(() => most.i + 1), tries(() => 0.5 * (most.i * most.i)))
+
+// A list that got shorter has nothing past its end.
+let short = []
+for i in 0..6 { short.push(i) }
+for i in 0..4 { short.pop() }
+print(tries(() => short[2] + 1), tries(() => { short[3] = 1 }), tries(() => { short[2] += 1 }), short[-2] + short[1], short)
+
+// What a place held is let go: 20 MB of text at most, not 400.
+func pages() { return int(read_file("/proc/self/statm").split(" ")[1]) }
+let held = {text: "", list: [""]}
+let before = pages()
+for i in 0..200 {
+    held.text = "${i}" * 1000000
+    held.list[0] = held.text + "."
+}
+print(pages() - before < 5000 ? "let go" : "kept")

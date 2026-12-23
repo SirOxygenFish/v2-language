@@ -279,13 +279,12 @@ int v2_char_at(Str *s, int64_t i, V *out) {
     return 1;
 }
 
-int v2_at_key(const V *o, const Str *k, V *out) {
-    if (o->t != T_DICT) return 0;
-    V *v = v2_dict_get((Dict *)o->o, k->p, k->len);
-    if (!v) return 0;
-    v2_inc(*v);
-    v2_put(out, *v);
-    return 1;
+V *v2_slot_slow(const V *o, const Str *k, uint32_t *at) {
+    if (o->t != T_DICT) return NULL;
+    Dict *d = (Dict *)o->o;
+    V *v = v2_dict_get(d, k->p, k->len);
+    if (v) *at = (uint32_t)((DEnt *)((char *)v - offsetof(DEnt, v)) - d->e);
+    return v;
 }
 
 int v2_index_slow(V *o, V *k, int site, int nh, int flags, V *out) {
