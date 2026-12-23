@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::vm::{Code, Node, Op, ScopeInfo, Site, Undo, NONE};
-use crate::runtime::value::Value;
+use crate::runtime::value::{Keys, Value};
 use crate::syntax::ast::{Arg, BinOp, Body, DictKey, Expr, ExprKind, FPart, ForIter, FuncBody, FuncDecl, Layout, Loc, Name, Stmt, StmtKind, Target, UnOp};
 use crate::syntax::span::Span;
 
@@ -194,6 +194,7 @@ struct Compiler {
     plan_ids: HashMap<Vec<Undo>, u32>,
     consts: Vec<Value>,
     keys: Vec<Rc<str>>,
+    shapes: Vec<Keys>,
     handlers: Vec<(u32, u16)>,
     scopes: Vec<(u16, Layout, Vec<bool>)>,
     open: Vec<Scope>,
@@ -266,6 +267,7 @@ impl Compiler {
             plan_ids: HashMap::new(),
             consts: Vec::new(),
             keys: Vec::new(),
+            shapes: Vec::new(),
             handlers: Vec::new(),
             scopes: Vec::new(),
             open: Vec::new(),
@@ -511,6 +513,54 @@ impl Compiler {
         }
     }
 
+    /// A literal's items evaluated into the registers from `first` on. (An error drops those so far as the walker's
+    /// vector or map drops them: in order.)
+    fn items<'e>(&mut self, first: u16, items: impl Iterator<Item = &'e Expr>) -> Result<(), Why> {
+        self.next_temp = first;
+        self.live.push(Live::Items { first, n: 0 });
+        for (i, x) in items.enumerate() {
+            let t = self.value(x)?;
+            debug_assert_eq!(t, first + i as u16);
+            self.pop_live();
+            if let Some(Live::Items { n, .. }) = self.live.last_mut() {
+                *n += 1;
+            }
+        }
+        self.pop_live();
+        Ok(())
+    }
+
+    /// A dict literal whose keys aren't all constant, different and few, into `dst`: an entry at a time.
+    fn dict_by_key(&mut self, entries: &[(DictKey, Expr)], dst: u16) -> Result<(), Why> {
+        let cap = u16::try_from(entries.len()).map_err(|_| UNSUPPORTED_EXPR)?;
+        self.next_temp = dst + 1;
+        self.emit(Op::NewDict { cap });
+        self.live.push(Live::Dict);
+        for (k, x) in entries {
+            match k {
+                DictKey::Str(text, _) => {
+                    let k = self.key(text.clone());
+                    let t = self.value(x)?;
+                    self.pop_live();
+                    self.emit(Op::DictPutK { k, src: t });
+                }
+                DictKey::Computed(ke) => {
+                    let r = self.value(ke)?;
+                    let site = self.site(ke.span, Node::None);
+                    self.emit(Op::DictKey { r, site });
+                    let t = self.value(x)?;
+                    self.pop_live();
+                    self.pop_live();
+                    self.emit(Op::DictPutR { r, src: t });
+                }
+            }
+            self.next_temp = dst + 1;
+        }
+        self.pop_live();
+        self.emit(Op::MakeDict { dst });
+        Ok(())
+    }
+
     /// `e` evaluated into `dst`, with temporaries above it.
     fn into(&mut self, e: &Expr, dst: u16) -> Result<(), Why> {
         if super::vm::stack_too_deep() {
@@ -650,50 +700,20 @@ impl Compiler {
                 }
             }
             ExprKind::List(items) => {
-                // The items so far go as the walker's vector drops them: in order.
                 let n = u16::try_from(items.len()).map_err(|_| UNSUPPORTED_EXPR)?;
-                self.next_temp = dst + 1;
-                self.live.push(Live::Items { first: dst + 1, n: 0 });
-                for (i, x) in items.iter().enumerate() {
-                    let t = self.value(x)?;
-                    debug_assert_eq!(t, dst + 1 + i as u16);
-                    self.pop_live();
-                    if let Some(Live::Items { n, .. }) = self.live.last_mut() {
-                        *n += 1;
-                    }
-                }
-                self.pop_live();
+                self.items(dst + 1, items.iter())?;
                 self.emit(Op::MakeList { dst, first: dst + 1, n });
             }
             ExprKind::Dict(entries) => {
-                let cap = u16::try_from(entries.len()).map_err(|_| UNSUPPORTED_EXPR)?;
-                self.next_temp = dst + 1;
-                self.emit(Op::NewDict { cap });
-                self.live.push(Live::Dict);
-                for (i, (k, x)) in entries.iter().enumerate() {
-                    match k {
-                        DictKey::Str(text, _) => {
-                            let k = self.key(text.clone());
-                            // Its key is another than each before it (the first few: `insert_new`).
-                            let new = i < 8 && entries[..i].iter().all(|(e, _)| matches!(e, DictKey::Str(t, _) if t != text));
-                            let t = self.value(x)?;
-                            self.pop_live();
-                            self.emit(Op::DictPutK { k, src: t, new });
-                        }
-                        DictKey::Computed(ke) => {
-                            let r = self.value(ke)?;
-                            let site = self.site(ke.span, Node::None);
-                            self.emit(Op::DictKey { r, site });
-                            let t = self.value(x)?;
-                            self.pop_live();
-                            self.pop_live();
-                            self.emit(Op::DictPutR { r, src: t });
-                        }
+                let constant = |(k, _): &(DictKey, Expr)| if let DictKey::Str(text, _) = k { Some(text.clone()) } else { None };
+                match entries.iter().map(constant).collect::<Option<_>>().and_then(Keys::new) {
+                    Some(keys) => {
+                        self.items(dst + 1, entries.iter().map(|(_, x)| x))?;
+                        self.emit(Op::MakeDictK { dst, first: dst + 1, shape: self.shapes.len() as u32 });
+                        self.shapes.push(keys);
                     }
-                    self.next_temp = dst + 1;
+                    None => self.dict_by_key(entries, dst)?,
                 }
-                self.pop_live();
-                self.emit(Op::MakeDict { dst });
             }
             ExprKind::FStr(parts) => {
                 self.next_temp = dst + 1;
@@ -1708,6 +1728,7 @@ impl Compiler {
             plans: self.plans.into_boxed_slice(),
             consts: self.consts.into_boxed_slice(),
             keys: self.keys.into_boxed_slice(),
+            shapes: self.shapes.into_boxed_slice(),
             handlers: self.handlers.into_boxed_slice(),
             scopes,
             nregs,

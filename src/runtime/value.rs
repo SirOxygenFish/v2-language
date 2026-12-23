@@ -310,6 +310,29 @@ pub struct DictMap {
     named: bool,
 }
 
+/// The keys of a dict literal, all constant and different, `SMALL` at most: its dicts are made in one go.
+pub struct Keys {
+    keys: Box<[Rc<str>]>,
+    named: bool,
+}
+
+impl Keys {
+    pub fn new(keys: Vec<Rc<str>>) -> Option<Keys> {
+        let fits = keys.len() <= SMALL && keys.iter().enumerate().all(|(i, k)| !keys[..i].contains(k));
+        let named = keys.iter().any(|k| super::methods::is_dict_method(k));
+        fits.then(|| Keys { keys: keys.into(), named })
+    }
+
+    pub fn dict(&self, values: impl Iterator<Item = Value>) -> DictMap {
+        let slots: Vec<_> = self.keys.iter().cloned().zip(values).map(Some).collect();
+        DictMap { len: slots.len(), slots, index: None, named: self.named }
+    }
+
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+}
+
 /// A big dict's keys: a table of a power of two places, each a key's hash and its slot + 1, a key
 /// in the first free place from its hash on. A place is `FREE` or `GONE` (its key was removed).
 #[derive(Clone)]
@@ -541,16 +564,6 @@ impl DictMap {
     #[inline]
     pub fn may_name(&self) -> bool {
         self.named
-    }
-
-    /// `insert` in a literal whose keys so far are all different ones.
-    #[inline]
-    pub fn insert_new(&mut self, k: Rc<str>, v: Value) {
-        if self.slots.len() < SMALL {
-            self.push(k, v);
-        } else {
-            self.insert(k, v);
-        }
     }
 
     pub fn remove(&mut self, k: &str) -> Option<Value> {

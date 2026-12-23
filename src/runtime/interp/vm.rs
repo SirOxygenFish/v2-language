@@ -23,6 +23,7 @@ pub struct Code {
     pub(super) consts: Box<[Value]>,
     /// Constant texts: dict literal keys and f-string pieces.
     pub(super) keys: Box<[Rc<str>]>,
+    pub(super) shapes: Box<[crate::runtime::value::Keys]>,
     /// Where an error goes in a `try` (`Undo::Catch`): the handler's op and the register that
     /// takes the error.
     pub(super) handlers: Box<[(u32, u16)]>,
@@ -197,13 +198,14 @@ pub(super) enum Op {
     CallField { o: u16, argc: u16, to: u32, site: u32 },
     /// A list of the `n` values from `first` on, moved.
     MakeList { dst: u16, first: u16, n: u16 },
+    /// A dict of a literal's constant keys (`Code::shapes`), its values in the registers from `first` on.
+    MakeDictK { dst: u16, first: u16, shape: u32 },
     /// A dict literal's map begins (`Vm.dicts`).
     NewDict { cap: u16 },
     /// A computed key in `r` must be a str (`site`: the key expression).
     DictKey { r: u16, site: u32 },
     /// `src` under the constant key `k`, or under the str in register `r`.
-    /// (`new`: the key is another than each before it.)
-    DictPutK { k: u32, src: u16, new: bool },
+    DictPutK { k: u32, src: u16 },
     DictPutR { r: u16, src: u16 },
     MakeDict { dst: u16 },
     /// An f-string's text begins (`Vm.strings`), grows by a constant or a part's value (`fixed`:
@@ -808,6 +810,11 @@ macro_rules! op_arms {
                 let items: Vec<Value> = (0..n as usize).map(|i| $s.take_reg($base + first as usize + i).expect("an item")).collect();
                 $s.put($base + dst as usize, Value::list(items));
             }
+            Op::MakeDictK { dst, first, shape } => {
+                let keys = &$code.shapes[shape as usize];
+                let map = keys.dict((0..keys.len()).map(|i| $s.take_reg($base + first as usize + i).expect("a value")));
+                $s.put($base + dst as usize, Value::dict(map));
+            }
             Op::NewDict { cap } => $s.vm.dicts.push(crate::runtime::value::DictMap::with_capacity(cap as usize)),
             Op::DictKey { r, site } => {
                 let reg = $s.reg($base + r as usize).as_ref().expect("a key");
@@ -817,15 +824,10 @@ macro_rules! op_arms {
                     fail!(site, flow)
                 }
             }
-            Op::DictPutK { k, src, new } => {
+            Op::DictPutK { k, src } => {
                 let v = $s.take_reg($base + src as usize).expect("a value");
                 let key = $code.keys[k as usize].clone();
-                let map = $s.vm.dicts.last_mut().expect("a dict");
-                if new {
-                    map.insert_new(key, v);
-                } else {
-                    drop(map.insert(key, v));
-                }
+                drop($s.vm.dicts.last_mut().expect("a dict").insert(key, v));
             }
             Op::DictPutR { r, src } => {
                 let v = $s.take_reg($base + src as usize).expect("a value");

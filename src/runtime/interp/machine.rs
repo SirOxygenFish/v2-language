@@ -838,7 +838,7 @@ helpers! {
     do_call_builtin CallBuiltin, do_name_get NameGet, do_bin Bin, do_bin_i BinI, do_neg Neg, do_not Not, do_jump Jump,
     do_jump_if_not JumpIfNot, do_jump_cmp JumpCmp, do_jump_cmp_i JumpCmpI, do_jump_if_falsy JumpIfFalsy,
     do_jump_if_truthy JumpIfTruthy, do_jump_if_not_null JumpIfNotNull, do_jump_if_null JumpIfNull, do_jump_null JumpNull, do_member Member,
-    do_index Index, do_slice Slice, do_prep_method PrepMethod, do_call_method CallMethod, do_call_field CallField, do_make_list MakeList,
+    do_index Index, do_slice Slice, do_prep_method PrepMethod, do_call_method CallMethod, do_call_field CallField, do_make_list MakeList, do_make_dict_k MakeDictK,
     do_new_dict NewDict, do_dict_key DictKey, do_dict_put_k DictPutK, do_dict_put_r DictPutR, do_make_dict MakeDict,
     do_f_str_new FStrNew, do_f_str_lit FStrLit, do_f_str_part FStrPart, do_f_str_end FStrEnd, do_prep_args PrepArgs,
     do_prep_named PrepNamed, do_call_named CallNamed, do_new_args NewArgs, do_arg_pos ArgPos, do_arg_named ArgNamed,

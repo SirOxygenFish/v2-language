@@ -32,3 +32,27 @@ let shared = {list: [1]}
 let alias = shared.copy()
 alias.list.push(2)
 print(shared)
+
+// Literals in compiled code: no keys, constant ones, one given twice, over eight, computed ones among them.
+func literals(i) {
+    return [
+        {},
+        {a: i, b: [i], c: {d: i}},
+        {a: i, b: 2, a: 3},
+        {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: i},
+        {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: i},
+        {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, a: i},
+        {a: 1, ["b${i}"]: 2, a: i},
+    ]
+}
+for i in 0..2 {
+    for d in literals(i) { print(d, len(d), d.get("a"), d.get("i", "none")) }
+}
+// One with a key of a method's name, where the dict's own method was found before.
+func own(i) { return {get: k => "own ${k}", i: i} }
+func asks(ds) {
+    let out = []
+    for d in ds { out.push(d.get("i")) }
+    return out
+}
+print(asks([{i: 1}, {i: 2}, own(3), {i: 4}, own(5)]))
