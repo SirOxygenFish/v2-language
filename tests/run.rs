@@ -5598,14 +5598,14 @@ fn a_read_only_file_says_how_to_make_it_writable() {
 #[test]
 fn exec_and_file_errors_name_the_part_that_is_wrong() {
     // 5.10: a program in the current folder by its bare name, a script the OS doesn't start by
-    // itself, a folder, a batch file given a line break, a missing folder and a file in the way.
+    // itself, a folder, a missing folder and a file in the way.
     let script = ("tool.sh", "echo hi\n");
     let bare = "tool.sh";
     let mut cases: Vec<(String, String, Option<String>)> = vec![
         (
             format!("exec([\"{bare}\"])\n"),
             format!("IOError: exec: cannot start '{bare}': not found on PATH"),
-            // On Unix the file has no execute bit, so the hint says what works (round 15).
+            // The file has no execute bit, so the hint says what works (round 15).
             Some("V2 doesn't look in the current folder for a bare name, and ./tool.sh isn't marked as a program: write exec([\"sh\", \"./tool.sh\"]), or mark it once with chmod +x ./tool.sh and write exec([\"./tool.sh\"])".into()),
         ),
         ("exec([\"./sub\"])\n".into(), "IOError: exec: cannot start './sub': it is a folder, not a program".into(), None),
@@ -5940,7 +5940,7 @@ fn doctor_and_a_js_run_name_a_conda_run_that_cant_work() {
         }
         assert!(!stdout.contains("ts: V2 talks"), "{stdout}");
     }
-    // The run's words, js's channel on each OS.
+    // The run's words about js's channel.
     std::fs::write(home.0.join("v2.toml"), toml(captured, node_passed)).unwrap();
     std::fs::write(home.0.join("j.v2"), "@js { 1 }\n").unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["j.v2"], &[]);

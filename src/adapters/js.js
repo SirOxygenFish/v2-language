@@ -41,7 +41,7 @@ const MAX_CAUSES = 8; // chained causes sent (9.6)
 const ADAPTER = __filename;
 
 // The protocol's own channel: frames go out only through the original fs.writeSync and come in
-// through fs.readSync, on fds 0 and 1, or on Unix the two V2 names in V2_VEP_FDS (then fd 0 is the
+// through fs.readSync, on fds 0 and 1, or the two V2 names in V2_VEP_FDS (then fd 0 is the
 // null device and fd 1 stderr, 9.9); everything else that reaches fds 0-2 is wrapped below.
 const rawWriteSync = fs.writeSync;
 const rawReadSync = fs.readSync;

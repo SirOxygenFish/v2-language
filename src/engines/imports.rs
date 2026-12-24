@@ -606,7 +606,7 @@ fn no_ensurepip_line(venv: &Path, run: &str, name: &str) -> String {
         let sudo = crate::engines::spec::this_linux().1;
         format!(" (on Debian and Ubuntu: {}): then ", crate::engines::spec::package_line(crate::engines::spec::Family::Apt, sudo, "python3-venv", "python3", false))
     };
-    // With the Python it was made from, else py (python3) when PATH has it (7.6).
+    // With the Python it was made from, else python3 when PATH has it (7.6).
     let maker = crate::engines::resolve::venv_maker(Some(venv), &crate::engines::resolve::Lookup::from_env());
     let make = crate::engines::resolve::with_maker(maker, ", ", &format!("--clear {dir}"));
     format!(", whose venv has no pip, and its Python has no ensurepip to add it{first}make the venv again{make}, and install its packages, as in {run} -m pip install {name}")
@@ -845,7 +845,7 @@ fn holds_code(f: &Path, depth: usize) -> bool {
 
 /// Whether the project at `root` has the Python module `name` (13.5): a `name.py` or `name`
 /// folder at its root, or an entry of that name in the site-packages of the venv its v2.toml
-/// names (`name/`, `name.py`, `name.….pyd`, `name-1.0.dist-info`).
+/// names (`name/`, `name.py`, `name.….so`, `name-1.0.dist-info`).
 fn project_has(root: &Path, name: &str) -> bool {
     if root.join(format!("{name}.py")).is_file() || root.join(name).is_dir() {
         return true;
@@ -855,7 +855,7 @@ fn project_has(root: &Path, name: &str) -> bool {
 }
 
 /// Whether the site-packages of `venv` has an entry of the Python module `name` (13.5): `name/`,
-/// `name.py`, `name.….pyd`, `name-1.0.dist-info`.
+/// `name.py`, `name.….so`, `name-1.0.dist-info`.
 fn venv_has_module(venv: &Path, name: &str) -> bool {
     let entry = |e: std::fs::DirEntry| e.file_name().to_string_lossy().split(['.', '-']).next().is_some_and(|n| n.eq_ignore_ascii_case(name));
     crate::engines::resolve::site_packages(venv).iter().any(|sp| std::fs::read_dir(sp).into_iter().flatten().flatten().any(entry))

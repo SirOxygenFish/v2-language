@@ -203,7 +203,7 @@ fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, I
             return Err((message, None));
         }
         Err(e) => {
-            // A link on the way that leads nowhere or in a loop, a junction too (DOCS 3.10).
+            // A link on the way that leads nowhere or in a loop (DOCS 3.10).
             if let Some(link) = link_problem(&target) {
                 let at = shown(&link.at);
                 return Err((format!("cannot import '{spec}': {}", link.problem(&format!("'{at}'"))), Some(link.fix(&at))));
@@ -464,7 +464,7 @@ pub fn import_sites(program: &[Stmt]) -> Vec<(Rc<str>, Span)> {
 }
 
 /// How a path that may not exist prints in messages (2.1): `.` and `..` resolved, and the
-/// longest existing part canonicalized, so case and short names match the real folder.
+/// longest existing part canonicalized, so links in it show the real folder.
 pub fn shown(path: &Path) -> Rc<str> {
     let clean = absolute_clean(path);
     let mut existing = clean.clone();

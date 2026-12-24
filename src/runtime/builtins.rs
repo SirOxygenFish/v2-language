@@ -182,13 +182,13 @@ fn monotonic() -> f64 {
     }
 }
 
-/// Note what a write to stderr ended with (`stderr!`, `print(stderr: true)`).
 /// Where the two bytes are, for a built program's compiled code, which writes its own output
 /// and keeps the same two (23.6).
 pub(crate) fn last_bytes() -> (*mut u8, *mut u8) {
     (LAST_BYTE.as_ptr(), LAST_ERR_BYTE.as_ptr())
 }
 
+/// Note what a write to stderr ended with (`stderr!`, `print(stderr: true)`).
 pub fn wrote_stderr(text: &[u8]) {
     if let Some(&b) = text.last() {
         LAST_BYTE.store(b, std::sync::atomic::Ordering::Relaxed);
@@ -876,8 +876,9 @@ fn input(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
             line.pop();
         }
     }
-    // A byte-order mark (a file from Windows, or PowerShell 5's pipe, which writes two): the first
-    // line drops it, as a script file's first line does (5.10).
+    // A byte-order mark (a file from Windows, or PowerShell 5's pipe, which writes two when its
+    // `$OutputEncoding` is UTF-8 with one): the first line drops it, as a script file's first line
+    // does (5.10).
     thread_local!(static LINES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
     let n = LINES.with(|l| {
         l.set(l.get() + 1);
@@ -2082,7 +2083,7 @@ mod tests {
 
     #[test]
     fn utf16_output_is_decoded() {
-        // With a byte order mark, on every system; an odd last byte is U+FFFD.
+        // With a byte order mark; an odd last byte is U+FFFD.
         let mut bom = vec![0xFF, 0xFE];
         bom.extend(utf16le("héllo 日本"));
         assert_eq!(child_text(&bom), "héllo 日本");

@@ -993,8 +993,7 @@ impl Resolver<'_> {
     fn venv(&mut self, spec: &Rc<EngineSpec>, venv: &Path, from: &ConfigSource) -> Result<ResolvedEngine, NotFound> {
         let candidates: Vec<PathBuf> = vec![venv.join("bin").join("python"), venv.join("bin").join("python3")];
         // Only a virtual environment (a pyvenv.cfg) is used: a conda environment or a Python
-        // installation (`/usr`, a pyenv version) has a bin/python too, and gets the messages below
-        // on every system.
+        // installation (`/usr`, a pyenv version) has a bin/python too, and gets the messages below.
         let Some(exe) = candidates.iter().find(|p| p.is_file()).filter(|_| venv.join("pyvenv.cfg").is_file()) else {
             let want = "bin/python";
             let shown = crate::syntax::span::shown_path(&venv.display().to_string());
@@ -1621,7 +1620,7 @@ mod tests {
         assert_eq!(activated_venv_problem(&venv, &[], &none), None, "its python is there");
         std::fs::remove_file(&python).unwrap();
         let (py, exe_name, want) = ("python3", "python3", "bin/python");
-        // Round 22 (0): py (python3) only when PATH has it, else the Python the user wants.
+        // Round 22 (0): python3 only when PATH has it, else the Python the user wants.
         let tools = d.join("tools");
         std::fs::create_dir_all(&tools).unwrap();
         exe(&tools, py);
@@ -2245,7 +2244,7 @@ mod tests {
         let p = fake(|_| says("Python 3.12.1"));
         let nf = resolve_with(&missing, &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         let want = "bin/python";
-        // Round 22 (0): no py (python3) on PATH: the Python the user wants.
+        // Round 22 (0): no python3 on PATH: the Python the user wants.
         let neutral = "with the Python you want: its python3";
         assert!(nf.message.starts_with(&format!("[python] venv '{}' has no {want} (create it {neutral} -m venv ", venv.display())), "{}", nf.message);
         // Round 19 (L9): FROM says venv for a missing one too.
@@ -2304,7 +2303,7 @@ mod tests {
         let d = temp("notvenv");
         let p = fake(|_| says("Python 3.12.1"));
         let at = |v: &Path| Config { python_venv: Some(Sourced { value: v.to_path_buf(), from: project_source() }), ..Config::default() };
-        // Round 22 (0): no py (python3) on PATH, so the Python the user wants.
+        // Round 22 (0): no python3 on PATH, so the Python the user wants.
         let (python, created) = ("with the Python you want, its python3", "'");
         let root = d.join("Python311");
         let bin = root.join("bin");

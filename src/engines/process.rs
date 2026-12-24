@@ -712,7 +712,7 @@ impl ExitInfo {
         self.code == Some(0)
     }
 
-    /// `exit code 3`, `exit code 3221225477 = 0xC0000005`, `killed by signal 11 (SIGSEGV)` (8.6).
+    /// `exit code 3`, `killed by signal 11 (SIGSEGV)` (8.6).
     pub fn describe(&self) -> String {
         match (self.code, self.signal) {
             (_, Some(sig)) => match signal_name(sig) {

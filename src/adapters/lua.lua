@@ -56,7 +56,7 @@ Errors (err frames, INTERNALS 9.6):
   (Lua has no line offset), so Lua's own line numbers are .v2 lines; col is always null. A trace
   looks at the innermost 200 levels only. An error too large to send is a ConvertError.
 
-Stdio (INTERNALS 9.9): on Unix V2 starts Lua with the protocol on two pipes of its own, named in
+Stdio (INTERNALS 9.9): V2 starts Lua with the protocol on two pipes of its own, named in
 V2_VEP_FDS, fd 0 on the null device and fd 1 on V2's stderr; the adapter opens the pipes as
 /dev/fd/N. Lua has no dup2, so the language level is wrapped too: print, io.write, io.stdout and
 io.stderr send out frames; io.read, io.lines(), io.stdin and debug.debug raise; os.exit raises

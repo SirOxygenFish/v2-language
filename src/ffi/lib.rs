@@ -124,12 +124,12 @@ fn is_file_name(spec: &str) -> bool {
     }
 }
 
-/// A bare name's candidates per platform.
+/// A bare name's candidates.
 fn bare_candidates(name: &str) -> Vec<String> {
     vec![format!("lib{name}.so"), format!("{name}.so")]
 }
 
-/// Linux: the highest-versioned `<candidate>.<digits>[.<digits>…]` in `dir`, for candidates
+/// The highest-versioned `<candidate>.<digits>[.<digits>…]` in `dir`, for candidates
 /// that end in `.so` (`libsqlite3.so.0` for `libsqlite3.so`).
 fn versioned(dir: &Path, candidates: &[String]) -> Option<PathBuf> {
     let names: Vec<String> = std::fs::read_dir(dir).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
