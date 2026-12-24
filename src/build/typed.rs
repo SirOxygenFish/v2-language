@@ -697,7 +697,7 @@ impl<'a> Plan<'a> {
         let specs = self.specs.iter().enumerate().filter(|(_, s)| s.ok && addr(s.decl) == addr(d));
         specs.map(|(k, s)| {
             let checks: String = s.args.iter().enumerate().map(|(i, &t)| format!("a[{i}].t == {} && ", tag(t))).collect();
-            format!("if ({checks}te{k}(P, a, ret)) goto L_ret;")
+            format!("if ({checks}v2t_fn_bails[{k}] < {MAX_BAILS} && te{k}(P, a, ret)) goto L_ret;")
         })
         .collect()
     }
@@ -739,8 +739,7 @@ impl<'a> Plan<'a> {
         let mut o = String::new();
         o.push_str("\n/* Typed code (INTERNALS 23.2). */\n#include <math.h>\n");
         o.push_str(NUMBERS);
-        let nentries = ok.len() + self.regions.len();
-        let _ = writeln!(o, "static int v2t_bails[{}];", nentries.max(1));
+        let _ = writeln!(o, "int v2t_fn_bails[{}], v2t_loop_bails[{}];", self.specs.len().max(1), self.regions.len().max(1));
         o.push_str(LEAVE);
         for (&v, &id) in self.statics.borrow().iter() {
             if let Some(ct) = c_type(self.guess(v)).filter(|_| self.guess(v) != Ty::Null) {
@@ -789,16 +788,14 @@ impl<'a> Plan<'a> {
             s
         };
         let bound = |u: &Uses| -> usize { u.callees.iter().map(|&k| frame(addr(self.specs[k].decl))).max().unwrap_or(1).max(1) };
-        let mut b = 0;
         for &k in &ok {
             let s = &self.specs[k];
             let u = self.closure(&s.uses);
             let _ = writeln!(o, "int te{k}(Frame *P, V *a, V *ret) {{");
-            let _ = writeln!(o, "    if (v2t_bails[{b}] >= {MAX_BAILS}) return 0;");
             entry_checks(&mut o, &u, "P", fx);
             o.push_str(&loads(&u, "P"));
             let _ = writeln!(o, "    int64_t d = v2_typed_room({});", bound(&u));
-            let _ = writeln!(o, "    if (__builtin_setjmp(v2t_out)) {{ v2t_bails[{b}]++; return 0; }}");
+            let _ = writeln!(o, "    if (__builtin_setjmp(v2t_out)) {{ v2t_fn_bails[{k}]++; return 0; }}");
             let args: String = s.args.iter().enumerate().map(|(i, &t)| format!("{}, ", if t == Ty::Null { "0".into() } else { load(&format!("a[{i}]"), t) })).collect();
             let _ = writeln!(o, "    {} r = tw{k}({args}d);", c_type(s.ret).unwrap_or("int"));
             o.push_str(&stores(&u, "P"));
@@ -807,7 +804,6 @@ impl<'a> Plan<'a> {
                 let _ = writeln!(o, "    ret->w = {};", tag(s.ret));
             }
             let _ = writeln!(o, "    return 1;\n}}\n");
-            b += 1;
         }
         let mut regions: Vec<&Region> = self.regions.values().collect();
         regions.sort_by_key(|r| r.k);
@@ -815,7 +811,6 @@ impl<'a> Plan<'a> {
             let u = self.closure(&r.uses);
             let _ = writeln!(o, "int tr{}(V **x, Frame *M, int64_t lo, int64_t hi) {{", r.k);
             let _ = writeln!(o, "    (void)x; (void)lo; (void)hi;");
-            let _ = writeln!(o, "    if (v2t_bails[{b}] >= {MAX_BAILS}) return 0;");
             for (i, &v) in r.uses.outer.iter().enumerate() {
                 let t = self.guess(v);
                 let k = if u.written.contains(&v) { format!(" || x[{i}]->konst") } else { String::new() };
@@ -845,8 +840,7 @@ impl<'a> Plan<'a> {
                 }
             }
             o.push_str(&stores(&u, "M"));
-            let _ = writeln!(o, "    return 1;\nbail:\n    v2t_bails[{b}]++;\n    return 0;\n}}\n");
-            b += 1;
+            let _ = writeln!(o, "    return 1;\nbail:\n    v2t_loop_bails[{}]++;\n    return 0;\n}}\n", r.k);
         }
         o
     }
@@ -855,7 +849,7 @@ impl<'a> Plan<'a> {
 impl Plan<'_> {
     /// The entries' declarations, for the files that call them.
     pub(super) fn protos(&self) -> String {
-        let mut o = String::new();
+        let mut o = String::from("extern int v2t_fn_bails[], v2t_loop_bails[];\n");
         for k in (0..self.specs.len()).filter(|&k| self.specs[k].ok) {
             let _ = writeln!(o, "int te{k}(Frame *P, V *a, V *ret);");
         }
@@ -879,7 +873,7 @@ impl Region {
         })
         .collect();
         let x = if xs.is_empty() { "NULL".to_string() } else { format!("(V *[]){{{}}}", xs.join(", ")) };
-        format!("tr{}({x}, {module}, {lo}, {hi})", self.k)
+        format!("v2t_loop_bails[{0}] < {MAX_BAILS} && tr{0}({x}, {module}, {lo}, {hi})", self.k)
     }
 
     /// The hops from the loop to its file's top level.

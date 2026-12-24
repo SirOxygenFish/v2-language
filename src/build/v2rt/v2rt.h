@@ -734,7 +734,9 @@ void v2_comma_hint(int h);
 int v2_enter(Str *name, int site);
 static inline int v2_enter_in(Str *name, int site) {
     if (v2_ncalls >= v2_calls_max || V2_STACK_LOW) return v2_enter(name, site);
-    v2_calls[v2_ncalls++] = (CallRec){name, site};
+    CallRec *c = &v2_calls[v2_ncalls++];
+    c->name = name; /* (field by field: a struct's padding would be written too) */
+    c->site = site;
     return 0;
 }
 static inline int v2_left(int r) {
