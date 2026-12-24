@@ -103,7 +103,7 @@ pub fn not_utf8_named(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// What a file in an older encoding gets (2.1). On Linux and macOS such a file comes from an old
+/// What a file in an older encoding gets (2.1). Such a file comes from an old
 /// system or a share: iconv's line for `files` (`old.v2 > new.v2`), from the code page the locale
 /// suggests (`locale_code_page`), then a look at the text, as iconv converts from a wrong code page
 /// without an error.

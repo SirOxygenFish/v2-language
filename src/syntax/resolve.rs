@@ -416,20 +416,5 @@ fn creates_function(s: &Stmt) -> bool {
 }
 
 fn has_function(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Func(_) => true,
-        ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bytes(_) | ExprKind::Name(..) => false,
-        ExprKind::FStr(parts) => parts.iter().any(|p| matches!(p, FPart::Expr { expr, .. } if has_function(expr))),
-        ExprKind::List(items) => items.iter().any(has_function),
-        ExprKind::Dict(entries) => entries.iter().any(|(k, v)| matches!(k, DictKey::Computed(k) if has_function(k)) || has_function(v)),
-        ExprKind::Unary(_, _, x) | ExprKind::OptChain(x) | ExprKind::Member { obj: x, .. } => has_function(x),
-        ExprKind::Binary(_, _, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::Coalesce(a, b) => has_function(a) || has_function(b),
-        ExprKind::Ternary(c, a, b) => has_function(c) || has_function(a) || has_function(b),
-        ExprKind::Call { callee, args, .. } => {
-            has_function(callee) || args.iter().any(|a| matches!(a, Arg::Pos(x) | Arg::Named(_, x) | Arg::Spread(x) if has_function(x)))
-        }
-        ExprKind::Index { obj, index, .. } => has_function(obj) || has_function(index),
-        ExprKind::Slice { obj, lo, hi, .. } => has_function(obj) || [lo, hi].into_iter().flatten().any(|x| has_function(x)),
-        ExprKind::Block(b) => b.args.iter().any(|(_, x)| has_function(x)),
-    }
+    matches!(e.kind, ExprKind::Func(_)) || e.any_child(has_function)
 }

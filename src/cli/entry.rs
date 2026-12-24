@@ -27,7 +27,7 @@ pub fn entry_error(file: &str, rest: &[&str], command: &str) -> Option<String> {
 }
 
 fn entry_lines(file: &str, rest: &[&str], command: &str) -> Option<Vec<String>> {
-    // Windows's usual help switch; `?` can't be in a Windows file name.
+    // Windows' usual help switch.
     if file == "/?" {
         return Some(vec!["'/?' isn't a V2 command".into(), "for help, type: v2 --help".into()]);
     }
@@ -47,10 +47,8 @@ fn entry_lines(file: &str, rest: &[&str], command: &str) -> Option<Vec<String>> 
     }
 }
 
-/// FILE that the OS can't even look for: through a link in a loop (Windows says "The name of the
-/// file cannot be resolved by the system"), or, on Windows, a wildcard that cmd and PowerShell
-/// pass on as it is ("The filename, directory name, or volume label syntax is incorrect"). Git
-/// Bash expands one, so there it matched nothing. `None`: the loader says what the OS said.
+/// FILE that the OS can't even look for: through a link in a loop. `None`: the loader says what the
+/// OS said.
 fn other_message(file: &str, path: &Path) -> Option<Vec<String>> {
     if let Some(link) = crate::runtime::module::link_problem(path) {
         return Some(vec![format!("cannot find '{file}'"), link_line(file, path, &link)]);
@@ -70,7 +68,7 @@ fn folder_message(file: &str, path: &Path, command: &str) -> Vec<String> {
         Ok(s) => s,
         // A folder V2 may not list (a deny on it): not one without .v2 files.
         Err(e) => {
-            let sep = if file.ends_with('/') || file.ends_with(std::path::MAIN_SEPARATOR) { "" } else { std::path::MAIN_SEPARATOR_STR };
+            let sep = if file.ends_with('/') { "" } else { "/" };
             let what = if command == "v2" { "run" } else { "check" };
             return vec![
                 format!("'{file}' is a folder, not a script, and V2 can't list it: {}", os_message(&e)),
@@ -81,12 +79,12 @@ fn folder_message(file: &str, path: &Path, command: &str) -> Vec<String> {
     let pick = scripts.iter().find(|n| n.eq_ignore_ascii_case("main.v2")).or(scripts.first());
     match pick {
         Some(name) => {
-            let sep = if file.ends_with('/') || file.ends_with(std::path::MAIN_SEPARATOR) { "" } else { std::path::MAIN_SEPARATOR_STR };
+            let sep = if file.ends_with('/') { "" } else { "/" };
             let what = if command == "v2" { "run" } else { "check" };
             vec![format!("'{file}' is a folder, not a script"), format!("{what} one of its .v2 files, for example: {command} {}", quoted(&format!("{file}{sep}{name}")))]
         }
         None => {
-            // Notepad's `hallo.v2.txt`, as `v2 hallo.v2` inside that folder says too.
+            // An editor's `hallo.v2.txt`, as `v2 hallo.v2` inside that folder says too.
             let saved_txt = std::fs::read_dir(path).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).find(|n| n.ends_with(".v2.txt"));
             let first = format!("'{file}' is a folder, not a script, and it has no .v2 files");
             match saved_txt {
@@ -232,7 +230,7 @@ fn missing_hint(file: &str, path: &Path, folder: &Path, rest: &[&str], command: 
         let case = if cased.is_some() { " (commands are lower case)" } else { "" };
         return format!("did you mean 'v2 {command}{rest}'?{case}");
     }
-    // Notepad saves `hello` as hello.txt: whether FILE was hello or hello.v2, it becomes hello.v2.
+    // An editor saves `hello` as hello.txt: whether FILE was hello or hello.v2, it becomes hello.v2.
     let stem = name.strip_suffix(".v2").unwrap_or(&name);
     if folder.join(format!("{stem}.txt")).is_file() && (stem != name || path.extension().is_none()) {
         return format!("there is a '{stem}.txt': your editor saved it as a .txt file, so rename it to '{stem}.v2'");
@@ -292,14 +290,14 @@ fn shown_folder(p: &Path) -> String {
 }
 
 /// A word as the user would type it in a shell: in double quotes unless it holds only letters,
-/// digits and `._-+~\/:`, so a pasted `R&D\app.v2` or `it's` works in cmd, PowerShell and sh
-/// (19.1). Off Windows, one with a `$`, `` ` ``, `"`, `\` or `!`, which sh (or bash's history)
-/// reads in double quotes too, goes in single quotes, a `'` in it as `'\''`.
+/// digits and `._-+~/:`, so a pasted `R&D/app.v2` or `it's` works (19.1). One with a `$`, `` ` ``,
+/// `"`, `\` or `!`, which sh (or bash's history) reads in double quotes too, goes in single quotes,
+/// a `'` in it as `'\''`.
 pub fn shell_word(s: &str) -> String {
     if s.contains(['$', '`', '"', '\\', '!']) {
         return format!("'{}'", s.replace('\'', r"'\''"));
     }
-    if !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "._-+~\\/:".contains(c)) {
+    if !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "._-+~/:".contains(c)) {
         s.to_string()
     } else {
         format!("\"{s}\"")
@@ -334,7 +332,7 @@ mod tests {
 
     #[test]
     fn suggested_commands_are_quoted_for_a_shell() {
-        // 19.1: what cmd, PowerShell or sh would split or run (& ; ' and spaces) is quoted.
+        // 19.1: what a shell would split or run (& ; ' and spaces) is quoted.
         assert_eq!(shell_word("R&D/app.v2"), "\"R&D/app.v2\"");
         assert_eq!(shell_word("semi;colon/app.v2"), "\"semi;colon/app.v2\"");
         assert_eq!(shell_word("it's/app.v2"), "\"it's/app.v2\"");
@@ -388,7 +386,7 @@ mod tests {
         let m = entry_error(&at("my"), &["mod", "—", "Ελλάδα", "[v1].v2", "--fast"], "v2").unwrap();
         assert_eq!(m.lines().nth(1).unwrap(), format!("the file's name has a space, so the shell split it: put it in quotes, as in v2 \"{dir}my mod — Ελλάδα [v1].v2\""));
         std::fs::remove_file(d.join("my mod — Ελλάδα [v1].v2")).unwrap();
-        // Notepad's hello.txt, run as hello.v2 or as hello.
+        // An editor's hello.txt, run as hello.v2 or as hello.
         std::fs::write(d.join("greet.txt"), "print(1)\n").unwrap();
         assert_eq!(hint("greet.v2", None), "there is a 'greet.txt': your editor saved it as a .txt file, so rename it to 'greet.v2'");
         assert_eq!(hint("greet", None), "there is a 'greet.txt': your editor saved it as a .txt file, so rename it to 'greet.v2'");
@@ -399,7 +397,7 @@ mod tests {
         std::fs::create_dir_all(d.join("examples")).unwrap();
         let m = entry_error(&at("exmaples/x.v2"), &[], "v2").unwrap();
         assert!(m.ends_with(&format!("there is no folder {}: did you mean 'examples'?", d.join("exmaples").display())), "{m}");
-        // `v2 notes` when only Notepad's notes.v2.txt is there.
+        // `v2 notes` when only an editor's notes.v2.txt is there.
         assert_eq!(hint("notes", None), "there is a 'notes.v2.txt': your editor added '.txt', so rename it to 'notes.v2'");
         // Data given to V2 by mistake is refused before it is read.
         std::fs::write(d.join("data.csv"), vec![b'1'; (DATA_LIMIT + 1) as usize]).unwrap();
@@ -432,7 +430,7 @@ mod tests {
     #[test]
     fn a_name_in_another_unicode_form_is_named() {
         // 19.1 (round 20): `größe.v2` copied from a Mac (decomposed) for `größe.v2` as typed, and
-        // a decomposed name given for a composed file. macOS's file system finds one by the other.
+        // a decomposed name given for a composed file.
         let d = temp("unicode");
         std::fs::write(d.join("gro\u{308}\u{df}e.v2"), "").unwrap();
         std::fs::write(d.join("caf\u{e9}.v2"), "").unwrap();
@@ -496,7 +494,7 @@ mod tests {
         let d = temp("folder");
         let shown = d.to_string_lossy().into_owned();
         assert!(entry_error(&shown, &[], "v2").unwrap().ends_with("is a folder, not a script, and it has no .v2 files"));
-        // Only Notepad's hallo.v2.txt there: what to rename.
+        // Only an editor's hallo.v2.txt there: what to rename.
         std::fs::write(d.join("hallo.v2.txt"), "").unwrap();
         assert!(entry_error(&shown, &[], "v2").unwrap().ends_with("it has no .v2 files
 there is a 'hallo.v2.txt': your editor added '.txt', so rename it to 'hallo.v2'"));
@@ -504,8 +502,7 @@ there is a 'hallo.v2.txt': your editor added '.txt', so rename it to 'hallo.v2'"
         std::fs::write(d.join("util.v2"), "").unwrap();
         std::fs::write(d.join("main.v2"), "").unwrap();
         let m = entry_error(&shown, &[], "v2").unwrap();
-        let sep = std::path::MAIN_SEPARATOR;
-        let want = format!("{shown}{sep}main.v2");
+        let want = format!("{shown}/main.v2");
         assert!(m.ends_with(&format!("run one of its .v2 files, for example: v2 {}", quoted(&want))), "{m}");
         // `v2 check folder` suggests checking, not running.
         let m = entry_error(&shown, &[], "v2 check").unwrap();

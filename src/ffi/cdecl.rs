@@ -516,7 +516,7 @@ impl<'a> P<'a> {
             match t.kind {
                 CT::Ident("register") => {}
                 CT::Ident("__attribute__" | "__attribute" | "__declspec") => {
-                    k = self.after_group(k + 1).unwrap_or(end);
+                    k = self.past_attribute(k + 1).unwrap_or(end);
                     continue;
                 }
                 CT::Punct('[') if matches!(self.kind_at(k + 1), Some(CT::Punct('['))) => {
@@ -634,7 +634,7 @@ impl<'a> P<'a> {
     }
 
     /// After `__declspec` / `__attribute__` at `k`: the index past its parenthesized group.
-    fn after_group(&self, k: usize) -> Option<usize> {
+    fn past_attribute(&self, k: usize) -> Option<usize> {
         if !matches!(self.kind_at(k), Some(CT::Punct('('))) {
             return None;
         }
@@ -646,7 +646,7 @@ impl<'a> P<'a> {
     fn star_follows(&self, mut k: usize) -> bool {
         loop {
             match self.kind_at(k) {
-                Some(CT::Ident("__declspec" | "__attribute__")) => match self.after_group(k + 1) {
+                Some(CT::Ident("__declspec" | "__attribute__")) => match self.past_attribute(k + 1) {
                     Some(next) => k = next,
                     None => return false,
                 },
@@ -1592,7 +1592,7 @@ impl<'a> P<'a> {
         loop {
             match self.kind_at(k) {
                 Some(CT::Ident(w)) if CALLCONV.contains(&w) => k += 1,
-                Some(CT::Ident("__attribute__" | "__declspec")) => match self.after_group(k + 1) {
+                Some(CT::Ident("__attribute__" | "__declspec")) => match self.past_attribute(k + 1) {
                     Some(next) => k = next,
                     None => return false,
                 },

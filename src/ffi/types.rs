@@ -244,7 +244,7 @@ impl CTy {
     }
 }
 
-/// `long` / `unsigned long`: 4 bytes on Windows (LLP64), 8 on Linux and macOS (LP64).
+/// `long` / `unsigned long`.
 pub const LONG_SIZE: u8 = 8;
 
 /// Plain `char` is signed on x86-64.

@@ -690,8 +690,7 @@ fn conda_run_without_no_capture_output_is_named() {
     }
     // micromamba's run (mamba 2's too) passes them through and has no --no-capture-output: no
     // advice for py (the second review of round 19), but mamba 1 hands run to conda's, so after a
-    // failure mamba gets conda's advice for that case (the third). Node in a conda environment
-    // (Windows).
+    // failure mamba gets conda's advice for that case (the third).
     let x = "envs/x/bin/python";
     assert_eq!(
         wrapper_note("py", &argv(&["/opt/mamba", "run", "-n", "x", "python"]), false, false),
@@ -704,7 +703,7 @@ fn conda_run_without_no_capture_output_is_named() {
     let held = "; it ended before V2 could talk to it over its standard input and output: a command that runs it through another program must pass them through";
     assert_eq!(wrapper_note("py", &argv(&["/usr/bin/env", "python3"]), false, true), held);
     assert!(wrapper_note("py", &argv(&[conda_bin, "run", "-n", "sales", "python"]), false, true).starts_with(&format!("{held}; conda run passes them")));
-    // Review of round 19: js on Unix talks over two pipes of its own (V2_VEP_FDS), which conda
+    // Review of round 19: js talks over two pipes of its own (V2_VEP_FDS), which conda
     // run closes even with --no-capture-output: only naming the environment's node works.
     let pipes = "; it ended without a word to V2, which talks to the program over two pipes it inherits (named in V2_VEP_FDS): a command that runs it through another program must leave them open";
     let node = format!("{pipes}; conda run closes them, even with --no-capture-output: name the environment's node (envs/web/bin/node in conda's folder) in [lang.js] program");

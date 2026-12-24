@@ -271,6 +271,22 @@ fn pairs_call(e: &Expr) -> Option<(&'static str, Span)> {
     ["items", "iteritems", "iterrows", "entries", "most_common"].into_iter().find(|m| *m == &*name.text).map(|m| (m, obj.span))
 }
 
+/// The message and hint of a loop over such pairs with two variables; `None` for any other loop.
+pub(crate) fn pairs_texts(sm: &SourceMap, e: &Expr, first: &Name, second: Option<&Name>) -> Option<(String, String)> {
+    let (second, (method, obj)) = (second?, pairs_call(e)?);
+    let text = &sm.file(obj.file).text[obj.lo as usize..obj.hi as usize];
+    let x = if text.len() <= 40 && !text.contains('\n') { text } else { "x" };
+    let vars = format!("{}, {}", first.text, second.text);
+    let hint = if method == "iterrows" {
+        format!("loop over its rows with for row in {x}.itertuples() and read their fields, as in row.Index")
+    } else if method == "most_common" {
+        format!("loop with one variable and read its parts: for pair in {x}.most_common(…) {{ print(pair[0], pair[1]) }}")
+    } else {
+        format!("write for {vars} in {x}: two variables loop over a mapping's keys and values, and over a Python object's items()")
+    };
+    Some((format!("V2 doesn't unpack pairs: for {vars} in {x}.{method}() would give each pair's index and the pair"), hint))
+}
+
 /// What V2 writes for a Python or JavaScript method or field name on its own values (5.9):
 /// `xs.append` is `xs.push`, `s.length` is `len(s)`.
 fn habit(o: &Value, n: &str) -> Option<String> {
@@ -1258,18 +1274,8 @@ impl Interp {
     /// `for k, v in x.items()`: V2's two variables would be an index and the pair (5.8).
     #[cold]
     pub(super) fn pairs_error(&self, e: &Expr, first: &Name, second: Option<&Name>) -> Flow {
-        let (method, obj) = pairs_call(e).unwrap_or(("items", e.span));
-        let text = &self.sm.file(obj.file).text[obj.lo as usize..obj.hi as usize];
-        let x = if text.len() <= 40 && !text.contains('\n') { text } else { "x" };
-        let vars = format!("{}, {}", first.text, second.map_or("", |s| &*s.text));
-        let err = ErrorValue::new("TypeError", format!("V2 doesn't unpack pairs: for {vars} in {x}.{method}() would give each pair's index and the pair"));
-        let hint = if method == "iterrows" {
-            format!("loop over its rows with for row in {x}.itertuples() and read their fields, as in row.Index")
-        } else if method == "most_common" {
-            format!("loop with one variable and read its parts: for pair in {x}.most_common(…) {{ print(pair[0], pair[1]) }}")
-        } else {
-            format!("write for {vars} in {x}: two variables loop over a mapping's keys and values, and over a Python object's items()")
-        };
+        let (message, hint) = pairs_texts(&self.sm, e, first, second).expect("a loop over pairs");
+        let err = ErrorValue::new("TypeError", message);
         let _ = err.hint.set(hint.into());
         self.raise(Flow::Error(Rc::new(err)), e.span)
     }
@@ -1414,27 +1420,8 @@ impl Interp {
         if &*e.kind != "ArityError" || def.params.iter().any(|p| p.rest) || args.len() <= def.params.len() {
             return;
         }
-        let literal = |arg: &Arg| match arg {
-            Arg::Pos(x @ Expr { kind: ExprKind::Int(_) | ExprKind::Float(_), .. }) => self.sm.file(x.span.file).text.get(x.span.lo as usize..x.span.hi as usize).map(|s| (x.span, s)),
-            _ => None,
-        };
-        // Each run of such literals, as written.
-        let mut k = 0;
-        while k < args.len() {
-            let mut groups = Vec::new();
-            while let Some((span, s)) = literal(&args[k]) {
-                groups.push(s);
-                let joined = args.get(k + 1).and_then(literal).is_some_and(|(next, _)| self.sm.file(span.file).text.get(span.hi as usize..next.lo as usize) == Some(","));
-                if !joined {
-                    break;
-                }
-                k += 1;
-            }
-            if let Some(hint) = crate::syntax::lexer::decimal_comma_hint(&groups) {
-                let _ = e.hint.set(hint.into());
-                return;
-            }
-            k += 1;
+        if let Some(hint) = crate::syntax::lexer::decimal_comma_args(&self.sm, args) {
+            let _ = e.hint.set(hint.into());
         }
     }
 

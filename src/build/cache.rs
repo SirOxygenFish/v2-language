@@ -212,7 +212,7 @@ pub fn sweep(root: &Path) {
     }
 }
 
-/// A new temp folder for building entry `k` (Unix: 0700).
+/// A new temp folder for building entry `k` (0700).
 pub fn temp_dir(root: &Path, k: &str) -> std::io::Result<PathBuf> {
     let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or_default();
     let dir = root.join(format!(".tmp-{k}-{}-{nonce:08x}", std::process::id()));

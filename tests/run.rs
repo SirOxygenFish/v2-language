@@ -1661,20 +1661,18 @@ fn sleep_flushes_what_was_printed() {
 
 #[test]
 fn a_script_named_like_a_flag_is_shown_how_to_run() {
-    // INTERNALS 19.1: `v2 -dash.v2`, also as PowerShell passes it (`-dash` `.v2`).
+    // INTERNALS 19.1: `v2 -dash.v2`, or without its `.v2`.
     let home = TempHome::new();
     std::fs::write(home.0.join("-dash.v2"), "print(1)\n").unwrap();
-    for args in [&["-dash.v2"][..], &["-dash", ".v2"]] {
-        let (code, _, stderr) = run_in_home(&home.0, args, &[]);
+    for file in ["-dash.v2", "-dash"] {
+        let (code, _, stderr) = run_in_home(&home.0, &[file], &[]);
         assert_eq!(code, Some(2), "{stderr}");
-        assert!(stderr.contains("\nto run the file -dash.v2, write: v2 ./-dash.v2\nrun `v2 --help` for usage\n"), "{args:?}: {stderr}");
+        assert!(stderr.contains("\nto run the file -dash.v2, write: v2 ./-dash.v2\nrun `v2 --help` for usage\n"), "{file}: {stderr}");
     }
     let (code, stdout, stderr) = run_in_home(&home.0, &["./-dash.v2"], &[]);
     assert_eq!((code, stdout.as_str()), (Some(0), "1\n"), "{stderr}");
-    // `v2 check -dash.v2` as PowerShell splits it.
-    let (code, _, stderr) = run_in_home(&home.0, &["check", "-dash", ".v2"], &[]);
-    assert_eq!(code, Some(2), "{stderr}");
-    assert!(stderr.contains("\nto check the file -dash.v2, write: v2 check ./-dash.v2\nrun `v2 --help` for usage\n"), "{stderr}");
+    let (code, _, stderr) = run_in_home(&home.0, &["check", "-dash.v2"], &[]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
 }
 
 #[test]

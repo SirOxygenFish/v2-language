@@ -1,8 +1,7 @@
 //! Child processes and the watchdog thread (INTERNALS 1.3, 6.5, 8.3, 8.5).
 //!
-//! Every process V2 starts is a `ChildProc`: it gets its own session (Unix) or its own process
-//! group and Job Object (Windows), it is killed as a tree, and its exit is observed before it
-//! is reaped. The watchdog thread owns the interrupt path and the deadline timers: the
+//! Every process V2 starts is a `ChildProc`: it gets its own session, it is killed as a tree, and
+//! its exit is observed before it is reaped. The watchdog thread owns the interrupt path and the deadline timers: the
 //! interrupt handler only sets `INTERRUPTED`, and an expired timer kills its child's tree, so
 //! the read or wait that the interpreter thread is blocked in ends.
 
@@ -30,10 +29,10 @@ pub const EXIT_INTERRUPTED: i32 = 130;
 /// Set by the interrupt handler; nothing else happens in the handler (6.5).
 pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
-/// Unix: the first interrupt signal that came, which v2 ends by once it has cleaned up (6.5).
+/// The first interrupt signal that came, which v2 ends by once it has cleaned up (6.5).
 static SIGNALED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
-/// Unix: Ctrl+Z (SIGTSTP) came; the watchdog stops the children, then v2 itself (6.5).
+/// Ctrl+Z (SIGTSTP) came; the watchdog stops the children, then v2 itself (6.5).
 static SUSPEND: AtomicBool = AtomicBool::new(false);
 
 /// A wait this much longer than asked means the process (or the computer) was suspended.
@@ -111,10 +110,10 @@ fn die(w: &Watch) -> ! {
     hard_exit(EXIT_INTERRUPTED)
 }
 
-/// Unix: the settings of stdin, stdout and stderr that were terminals when v2 started (6.5).
+/// The settings of stdin, stdout and stderr that were terminals when v2 started (6.5).
 static TERMINAL: OnceLock<Vec<(libc::c_int, libc::termios)>> = OnceLock::new();
 
-/// Unix, at startup: remember the terminal's settings (echo, line input), which the interrupt path
+/// At startup: remember the terminal's settings (echo, line input), which the interrupt path
 /// puts back (6.5).
 fn remember_terminal() {
     let saved = (0..3)
@@ -132,7 +131,7 @@ fn remember_terminal() {
 pub(crate) static TERMINAL_CHANGED: AtomicBool = AtomicBool::new(false);
 
 /// On the interrupt path: a block stopped on the spot never ran the code that undoes what it did to
-/// the terminal (echo turned off, a live display's hidden cursor), so on Unix the terminal gets back
+/// the terminal (echo turned off, a live display's hidden cursor), so the terminal gets back
 /// the settings it had when v2 started (only while v2 is its foreground job: a background one would
 /// change the settings of the shell that now reads it), and the cursor is shown (`show_cursor`).
 /// Only when v2's stdout is a terminal, as v2 is then what the screen shows (in `v2 x.v2 | less`
@@ -169,10 +168,9 @@ pub fn cursor_back() {
     }
 }
 
-/// `ESC[?25h` (show the cursor), once to each terminal among stdout and stderr: on Unix one whose
-/// foreground process group is v2's (SIGTTOU ignored), on Windows a console with VT processing on.
-/// From a thread of its own, at most 100 ms, as a terminal whose output is stopped (Ctrl+S, a
-/// console's selection) blocks the write (6.5).
+/// `ESC[?25h` (show the cursor), once to each terminal among stdout and stderr whose foreground
+/// process group is v2's (SIGTTOU ignored). From a thread of its own, at most 100 ms, as a terminal
+/// whose output is stopped (Ctrl+S) blocks the write (6.5).
 fn show_cursor() {
     const SHOW: &[u8] = b"\x1b[?25h";
     let (done, finished) = std::sync::mpsc::channel();
@@ -200,8 +198,7 @@ fn show_cursor() {
 }
 
 /// Whether V2's stdout (`fd` 1) or stderr (2) is a terminal, and then its size (columns, rows; 0
-/// when the terminal doesn't say), which `init` passes on to the blocks (9.3, 9.9). Unix: isatty
-/// and TIOCGWINSZ; Windows: a console, its window.
+/// when the terminal doesn't say), which `init` passes on to the blocks (9.3, 9.9).
 pub fn terminal_size(fd: i32) -> Option<(u16, u16)> {
     // SAFETY: isatty and TIOCGWINSZ only read the descriptor's state, into a zeroed struct.
     unsafe {
@@ -216,7 +213,7 @@ pub fn terminal_size(fd: i32) -> Option<(u16, u16)> {
     }
 }
 
-/// Unix: end by the signal that came, as a program without a handler does, so the shell sees a
+/// End by the signal that came, as a program without a handler does, so the shell sees a
 /// process killed by SIGINT (shown as 130, SIGTERM 143, SIGHUP 129) and stops a loop of v2 runs
 /// on one Ctrl+C, which it doesn't for a plain exit 130 (6.5). SIGQUIT leaves no core file.
 fn die_by_signal() {
@@ -263,8 +260,7 @@ pub fn remove_run_dir(dir: &std::path::Path) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// `_exit` on Unix (no atexit handlers, no C stdio flushing); on Windows Rust's exit is
-/// `ExitProcess`, after the consoles get their modes back.
+/// `_exit`: no atexit handlers, no C stdio flushing.
 fn hard_exit(code: i32) -> ! {
     // SAFETY: `_exit` ends the process; nothing here relies on cleanup.
     unsafe {
@@ -698,13 +694,13 @@ pub struct Spawn<'a> {
     pub stderr: Pipe,
     /// Inherited variables the child doesn't get (a run engine's `V2_ARG_*`, 17.4).
     pub remove: &'a [OsString],
-    /// Unix: descriptors the child gets at 3, 4, … in order (a worker's protocol, 9.9); at most 8.
+    /// Descriptors the child gets at 3, 4, … in order (a worker's protocol, 9.9); at most 8.
     pub keep: &'a [i32],
     /// The child's working folder; `None` is V2's (a compiler runs in its build folder, 15.7).
     pub cwd: Option<&'a Path>,
 }
 
-/// How a child ended: an exit code, or (Unix) the signal that killed it.
+/// How a child ended: an exit code, or the signal that killed it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ExitInfo {
     pub code: Option<i32>,
@@ -798,9 +794,8 @@ fn default_sigchld() {
     }
 }
 
-/// What kills a child's tree, shared by the child and the watchdog (8.3, 8.5). Windows: the
-/// child's Job Object and a duplicated process handle; Unix: the session leader's pid, which
-/// is its process group id.
+/// What kills a child's tree, shared by the child and the watchdog (8.3, 8.5): the session
+/// leader's pid, which is its process group id.
 #[derive(Clone)]
 pub struct KillHandle(std::sync::Arc<KillInner>);
 
@@ -809,7 +804,7 @@ struct KillInner {
 }
 
 impl KillHandle {
-    /// Unix: send `sig` to the child's process group, else to the child (6.5).
+    /// Send `sig` to the child's process group, else to the child (6.5).
     fn signal_group(&self, sig: libc::c_int) {
         // SAFETY: plain signal calls; the leader is not reaped yet, so its pgid is not reused.
         unsafe {
@@ -846,19 +841,11 @@ impl KillHandle {
                 return None;
             }
             let (pid, status) = siginfo_pid_status(&info);
-            if pid == 0 {
-                return None;
-            }
-            return match info.si_code {
-                libc::CLD_EXITED => Some(ExitInfo { code: Some(status), signal: None }),
-                libc::CLD_KILLED | libc::CLD_DUMPED => Some(ExitInfo { code: None, signal: Some(status) }),
-                // macOS reports a stop or a continue (Ctrl+Z, fg) too, unasked: not an exit.
-                // Waiting, look again in a moment (WNOWAIT leaves the report there).
-                _ if block => {
-                    std::thread::sleep(Duration::from_millis(10));
-                    continue;
-                }
-                _ => None,
+            return match (pid, info.si_code) {
+                (0, _) => None,
+                (_, libc::CLD_EXITED) => Some(ExitInfo { code: Some(status), signal: None }),
+                // CLD_KILLED or CLD_DUMPED.
+                _ => Some(ExitInfo { code: None, signal: Some(status) }),
             };
         }
     }
@@ -892,7 +879,7 @@ pub struct ChildProc {
 /// A child that could not start.
 #[derive(Debug)]
 pub struct SpawnError {
-    /// `could not start 'C:\...\python.exe': <reason>` (8.3).
+    /// `could not start '/usr/bin/python3': <reason>` (8.3).
     pub message: String,
     /// The OS message alone, which `exec` words its own way (5.10).
     pub reason: String,
@@ -911,7 +898,7 @@ impl ChildProc {
         Self::spawn_as(s, None)
     }
 
-    /// `spawn`, and on Unix with `arg0` as the program's `argv[0]`: it runs by its absolute path
+    /// `spawn`, with `arg0` as the program's `argv[0]`: it runs by its absolute path
     /// (7.5), and sees the name it was called by, as a shell passes it (`exec`, 5.10).
     pub fn spawn_as(s: &Spawn, arg0: Option<&std::ffi::OsStr>) -> Result<ChildProc, SpawnError> {
         stop_if_interrupted();
@@ -1012,8 +999,8 @@ impl Drop for ChildProc {
     }
 }
 
-/// Unix: the child leads a new session (no controlling terminal), and on Linux dies with the
-/// spawning thread (8.3).
+/// The child leads a new session (no controlling terminal), and dies with the spawning thread
+/// (8.3).
 fn platform_spawn(cmd: &mut Command, keep: &[i32]) -> std::io::Result<(std::process::Child, KillHandle)> {
     use std::os::unix::process::CommandExt;
     let host = std::process::id() as libc::pid_t;
@@ -1192,7 +1179,7 @@ pub fn run_captured(
     run_captured_as(argv, None, env, limit, input)
 }
 
-/// `run_captured`, the program seeing `arg0` as its `argv[0]` on Unix (`ChildProc::spawn_as`).
+/// `run_captured`, the program seeing `arg0` as its `argv[0]` (`ChildProc::spawn_as`).
 pub fn run_captured_as(
     argv: &[OsString],
     arg0: Option<&std::ffi::OsStr>,
@@ -1245,7 +1232,7 @@ fn run_captured_full(
 // ---------------------------------------------------------------------------------------------
 // The interrupt handlers (6.5)
 
-/// Unix: the signals that interrupt a run.
+/// The signals that interrupt a run.
 const INTERRUPTS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
 
 fn interrupt_set() -> libc::sigset_t {
@@ -1260,7 +1247,7 @@ fn interrupt_set() -> libc::sigset_t {
     }
 }
 
-/// Unix: whether this thread takes the interrupt signals. Main blocks them before it starts any
+/// Whether this thread takes the interrupt signals. Main blocks them before it starts any
 /// thread, so only the interpreter thread, which takes them, gets them: the kernel runs the
 /// handler there, ending the wait of an `exec` or a worker request, so a signal sent while one
 /// runs (its program's `kill $PPID`) is seen as it returns, not a statement later (6.5).
@@ -1295,7 +1282,7 @@ where
     with_interrupts_blocked(|| b.spawn(f))
 }
 
-/// Unix: SIGINT, SIGTERM, SIGHUP and SIGQUIT set `INTERRUPTED`, an async-signal-safe store. A signal
+/// SIGINT, SIGTERM, SIGHUP and SIGQUIT set `INTERRUPTED`, an async-signal-safe store. A signal
 /// ignored when v2 starts (`nohup`, background jobs of a shell without job control) stays
 /// ignored (6.5).
 fn install_interrupt_handler() {
@@ -1623,8 +1610,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_interrupt_path_kills_the_trees_and_removes_the_run_dir() {
-        // 20.3: also when a killed child was using it (Windows releases its files late). The
-        // grandchild is not covered by PDEATHSIG, so only the tree kill stops it.
+        // 20.3: also when a killed child was using it. The grandchild is not covered by PDEATHSIG, so only the tree kill stops it.
         let mut markers = Vec::new();
         for round in 0..3 {
             let base = temp(&format!("rundir{round}"));
@@ -1651,7 +1637,7 @@ pub(crate) mod tests {
 
     #[test]
     fn children_die_with_a_killed_host() {
-        // PR_SET_PDEATHSIG (Linux) and kill-on-close Job Objects (Windows): no exit path runs.
+        // PR_SET_PDEATHSIG: no exit path runs.
         let marker = temp("hostdeath").join("late.txt");
         let mut cmd = plain_helper(&format!("owner:{}", marker.display()));
         let mut owner = cmd.stdout(Stdio::piped()).spawn().unwrap();

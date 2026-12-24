@@ -172,7 +172,7 @@ pub fn worker_command(e: &ResolvedEngine, adapter: &Path) -> (Vec<OsString>, Vec
 /// What a worker that exited with code 0 during startup means (8.4): V2 speaks to the program over
 /// a channel (`channel`) that a wrapper in the command may keep for itself, as `conda run` does
 /// (`conda_run_advice`: then what to write instead). `id`: the engine's; `fds`: the worker speaks
-/// on two pipes of its own (js on Unix, 9.9); `hello`: its `hello` arrived (a wrapper that held the
+/// on two pipes of its own (js, 9.9); `hello`: its `hello` arrived (a wrapper that held the
 /// program's output until it ended), so it wasn't "without a word".
 fn wrapper_note(id: &str, argv: &[OsString], fds: bool, hello: bool) -> String {
     let (over, must) = channel(fds);
@@ -200,7 +200,7 @@ fn node_options_note(key: &str) -> String {
 }
 
 /// How V2 talks to a worker (8.4, 9.9), and what a command that runs it through another program
-/// must do with that: two pipes it inherits, named in `V2_VEP_FDS` (`fds`: js on Unix), or its
+/// must do with that: two pipes it inherits, named in `V2_VEP_FDS` (`fds`: js), or its
 /// standard input and output.
 fn channel(fds: bool) -> (&'static str, &'static str) {
     if fds {
@@ -214,7 +214,7 @@ fn channel(fds: bool) -> (&'static str, &'static str) {
 /// alone (8.4, 19.2): what to write instead. `conda run` passes standard input and output through
 /// only with `--no-capture-output` (or `--live-stream`); micromamba's `run` (mamba 2's too) passes
 /// them through and has no such option, so py through it gets no advice, but for `mamba` after a
-/// failure (`failed`): mamba 1 hands `run` to conda's. With `fds` (js on Unix) each of them closes
+/// failure (`failed`): mamba 1 hands `run` to conda's. With `fds` (js) each of them closes
 /// the two pipes, so only naming the environment's node works. `None` for any other command.
 fn conda_run_advice(id: &str, argv: &[OsString], fds: bool, failed: bool) -> Option<String> {
     let words: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -233,8 +233,8 @@ fn conda_run_advice(id: &str, argv: &[OsString], fds: bool, failed: bool) -> Opt
     let (program, place) = match (id, name) {
         ("py", Some(n)) => ("python", format!(" (envs/{n}/bin/python in {tool}'s folder)")),
         ("py", None) => ("python", String::new()),
-        // `fds` is js on Unix, where an environment's node is in its bin folder.
-        (_, Some(n)) if fds =>("node", format!(" (envs/{n}/bin/node in {tool}'s folder)")),
+        // `fds` is js: an environment's node is in its bin folder.
+        (_, Some(n)) if fds => ("node", format!(" (envs/{n}/bin/node in {tool}'s folder)")),
         _ => ("node", String::new()),
     };
     Some(if fds {
@@ -367,7 +367,7 @@ impl Interp {
         }
         self.check_depth(at)?;
         let key = engine.spec.session_of.clone().unwrap_or_else(|| engine.spec.id.clone());
-        // Unix, for an adapter without `dup2`: the protocol on two pipes of its own (9.9).
+        // For an adapter without `dup2`: the protocol on two pipes of its own (9.9).
         let fds = engine.spec.protocol_fds.then(|| Ok::<_, std::io::Error>((std::io::pipe()?, std::io::pipe()?))).transpose();
         // No pipes is a worker that couldn't start.
         let (fds, no_pipes) = match fds {

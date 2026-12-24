@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::runtime::error::render_diag;
 use crate::syntax::ast::*;
 use crate::syntax::span::{absolute_clean, display_path, os_message, shown_path, FileId, LoadError, SourceMap, Span};
 use crate::syntax::{check, lexer, parser, Diag};
@@ -96,21 +97,19 @@ pub fn first_note(at: Span) -> bool {
 }
 
 /// `import "./REAL/Counter.V2"` that found `real/counter.v2`, on a file system that ignores case
-/// (Windows', macOS's): `note: './REAL/Counter.V2' is spelled './real/counter.v2' on disk: …`,
+/// (a USB stick's): `note: './REAL/Counter.V2' is spelled './real/counter.v2' on disk: …`,
 /// since a case-sensitive one won't find it. The written names at its end are compared with the
-/// canonical path's last ones; a link among them (whose target has its own name) or any other
-/// difference (an 8.3 short name) is no case problem (6.4).
+/// canonical path's last ones; a link among them (whose target has its own name) is no case
+/// problem (6.4).
 pub fn case_note(target: &Path, spec: &str, found: &Path) -> Option<String> {
     // The written names at the end, each with where it starts in `spec`.
     let mut parts: Vec<(usize, &str)> = Vec::new();
     let mut start = 0;
-    for (i, c) in spec.char_indices().chain(std::iter::once((spec.len(), '/'))) {
-        if i == spec.len() || std::path::is_separator(c) {
-            parts.push((start, &spec[start..i]));
-            start = i + c.len_utf8();
-        }
+    for part in spec.split('/') {
+        parts.push((start, part));
+        start += part.len() + 1;
     }
-    let plain = |p: &str| !p.is_empty() && p != "." && p != ".." && !(p.len() == 2 && p.ends_with(':'));
+    let plain = |p: &str| !p.is_empty() && p != "." && p != "..";
     let k = parts.iter().rev().take_while(|(_, p)| plain(p)).count();
     let written = &parts[parts.len() - k..];
     let real: Vec<String> = found.components().rev().take(k).map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
@@ -129,25 +128,24 @@ pub fn case_note(target: &Path, spec: &str, found: &Path) -> Option<String> {
         }
         at.pop();
     }
-    let sep = if spec.contains('/') || !spec.contains('\\') { "/" } else { "\\" };
-    let spelled = format!("{}{}", &spec[..written[0].0], real.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(sep));
+    let spelled = format!("{}{}", &spec[..written[0].0], real.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("/"));
     Some(shown_path(&format!("note: '{spec}' is spelled '{spelled}' on disk: a case-sensitive file system, as Linux's, won't find it")))
 }
 
 /// A link on the way to a path that can't be followed (DOCS 3.10): one to something that isn't
-/// there, or one in a loop. Windows' junctions are links too (`FileType::is_symlink` says so).
+/// there, or one in a loop.
 pub struct LinkProblem {
     /// The path up to and including the link, spelled as the path was.
     pub at: PathBuf,
     /// What a link that leads nowhere names, absolute (`link_target`; `None` when it can't be
-    /// read); `None` for a loop or a Linux symlink.
+    /// read); `None` for a loop.
     target: Option<PathBuf>,
     looped: bool,
 }
 
 impl LinkProblem {
-    /// `'brokenjunc' is a link to C:\x\gone, which isn't there`, or `… is a link in a loop`, with
-    /// `name` (`'brokenjunc'`, or `it` for the path itself).
+    /// `'broken' is a link to /x/gone, which isn't there`, or `… is a link in a loop`, with
+    /// `name` (`'broken'`, or `it` for the path itself).
     pub fn problem(&self, name: &str) -> String {
         match (&self.target, self.looped) {
             (_, true) => format!("{name} is a link in a loop"),
@@ -156,10 +154,9 @@ impl LinkProblem {
         }
     }
 
-    /// What fixes it, for a message that ends with what to do: `remove the link (rmdir
-    /// sub\brokenjunc), or make C:\x\gone`, with `link` the link as typed from the current folder
-    /// (as written, or as messages show it; `remove_command`). A Linux symlink is no broken link:
-    /// the path it points to, never its removal (DOCS 3.10); Windows can't read where it points.
+    /// What fixes it, for a message that ends with what to do: `remove the link (rm
+    /// sub/broken), or make /x/gone`, with `link` the link as typed from the current folder
+    /// (as written, or as messages show it; `remove_command`) (DOCS 3.10).
     pub fn fix(&self, link: &str) -> String {
         let remove = remove_command(link);
         match (&self.target, self.looped) {
@@ -184,20 +181,19 @@ pub(crate) fn link_target(at: &Path, to: &Path) -> PathBuf {
     absolute_clean(&canonical(folder).unwrap_or_else(|| folder.to_path_buf()).join(to))
 }
 
-/// The start of `path` as written that is the path `at`, one of its beginnings (`a/link` of
-/// `a/link/x.txt`, where `at` would print `a\link` on Windows).
+/// The start of `path` as written that is the path `at`, one of its beginnings (`a//link` of
+/// `a//link/x.txt`, where `at` would print `a/link`).
 pub fn written_prefix<'a>(path: &'a str, at: &Path) -> std::borrow::Cow<'a, str> {
-    let ends = path.char_indices().filter(|&(_, c)| std::path::is_separator(c)).map(|(i, _)| i).chain(std::iter::once(path.len()));
+    let ends = path.match_indices('/').map(|(i, _)| i).chain(std::iter::once(path.len()));
     match ends.map(|i| &path[..i]).find(|p| Path::new(p) == at) {
         Some(p) => p.into(),
         None => at.to_string_lossy().into_owned().into(),
     }
 }
 
-/// Whether `e` says that links lead in a loop: `ELOOP`, or Windows'
-/// `ERROR_CANT_RESOLVE_FILENAME` (1921, "The name of the file cannot be resolved by the system").
+/// Whether `e` says that links lead in a loop.
 pub fn is_link_loop(e: &std::io::Error) -> bool {
-    return e.raw_os_error() == Some(libc::ELOOP);
+    e.raw_os_error() == Some(libc::ELOOP)
 }
 
 /// The first link on the way to `path`, or `path` itself, that leads nowhere or in a loop: each
@@ -230,9 +226,8 @@ pub fn link_problem(path: &Path) -> Option<LinkProblem> {
 }
 
 /// A file builtin's failure on a path through a link that leads nowhere or in a loop (5.10):
-/// `IOError: cannot write 'brokenjunc/new.txt': 'brokenjunc' is a link to C:\x\gone, which isn't
-/// there`, `hint: remove the link (rmdir brokenjunc), or make C:\x\gone`, not a `make_dir` hint
-/// that would fail, nor Windows' "Access is denied".
+/// `IOError: cannot write 'broken/new.txt': 'broken' is a link to /x/gone, which isn't there`,
+/// `hint: remove the link (rm broken), or make /x/gone`, not a `make_dir` hint that would fail.
 pub fn link_error(verb: &str, path: &str) -> Option<crate::runtime::error::ErrorValue> {
     let link = link_problem(Path::new(path))?;
     let written = written_prefix(path, &link.at);
@@ -247,7 +242,7 @@ fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, I
     let found = match std::fs::canonicalize(&target) {
         Ok(found) => found,
         // There, but it can't be followed: a link to a file that isn't there, a link in a loop
-        // (ELOOP, Windows' 1921), or the OS's reason, as for FILE (19.1).
+        // (ELOOP), or the OS's reason, as for FILE (19.1).
         // A link to an anonymous pipe (/dev/stdin from a pipe, /proc/self/fd/0, <(…)) is there
         // to the OS, which follows /proc's links, though canonicalize can't name its target.
         Err(e) if std::fs::symlink_metadata(&target).is_ok() => {
@@ -286,7 +281,7 @@ fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, I
     if std::fs::metadata(&found).is_ok_and(|m| !m.is_dir() && !m.is_file()) {
         return Err((format!("cannot import '{spec}': it is a pipe or a device, not a file"), None));
     }
-    // A folder: one of its .v2 files is what to write (Windows would say "Access is denied").
+    // A folder: one of its .v2 files is what to write.
     if found.is_dir() {
         let mut names: Vec<String> = std::fs::read_dir(&found)
             .into_iter()
@@ -375,7 +370,7 @@ pub fn composed_v2(written: &str, name: &str) -> String {
     }
 }
 
-/// A path as written without the separators it ends with (`/`, and on Windows `\` too) and the
+/// A path as written without the slashes it ends with and the
 /// `.` parts after them, whose last name a hint changes: `hello/` and `hello/.` are `hello`, so
 /// its `.v2` is `hello.v2`, not `hello/.v2`.
 pub fn trim_separators(written: &str) -> &str {
@@ -400,7 +395,7 @@ fn nearby_module(target: &Path, spec: &str) -> (String, Option<String>) {
     if let Some(twin) = twin.or_else(|| folder_twin(target)) {
         return (String::new(), Some(twin));
     }
-    // `./util.v2/`: the file itself, which Windows 11 and macOS find with a separator after it.
+    // `./util.v2/`: the file itself, with a slash after it.
     let trimmed = trim_separators(spec);
     if trimmed.len() < spec.len() && trimmed.ends_with(name) && folder.join(name).is_file() {
         return (format!(" — did you mean '{trimmed}'?"), None);
@@ -437,9 +432,53 @@ pub fn canonical(path: &Path) -> Option<PathBuf> {
     std::fs::canonicalize(path).ok()
 }
 
+/// The entry file of a run or a build loaded, parsed, checked and resolved, with every file its
+/// import literals name (6.1 step 2), whose diagnostics wait for the import that reaches them. Its
+/// own problems are printed, then `note` for those the parser or the checks found, and `Err` is
+/// the exit code.
+#[allow(clippy::type_complexity)]
+pub fn load_entry(sm: &mut SourceMap, path: &str, note: &dyn Fn()) -> Result<(FileId, Vec<Stmt>, HashMap<PathBuf, Parsed>), i32> {
+    let file = match sm.load(Path::new(path)) {
+        Ok(id) => id,
+        Err(LoadError::Io(msg, hint)) => {
+            stderrln!("v2: {msg}");
+            // What to do next (19.1).
+            if let Some(h) = hint {
+                stderrln!("{h}");
+            }
+            return Err(2);
+        }
+        Err(LoadError::NotUtf8 { display, line, col, message }) => {
+            stderrln!("{display}:{line}:{col}: SyntaxError: {message}");
+            return Err(1);
+        }
+    };
+    let mut program = match lexer::lex(sm, file).and_then(|toks| parser::parse_program(sm, toks)) {
+        Ok(p) => p,
+        Err(d) => {
+            stderr!("{}", render_diag(sm, &d));
+            note();
+            return Err(1);
+        }
+    };
+    // Static checks report every violation, in source order (4.5).
+    let diags = check::check(&program);
+    if !diags.is_empty() {
+        for d in &diags {
+            stderr!("{}", render_diag(sm, d));
+        }
+        note();
+        return Err(1);
+    }
+    crate::syntax::resolve::resolve(&mut program);
+    let mut parsed = HashMap::new();
+    parse_graph(sm, file, &program, &mut parsed);
+    Ok((file, program, parsed))
+}
+
 /// 6.1 step 2: every file the `import` literals of `program` name, depth-first in source order.
 /// Missing files are skipped (their `import` fails when it runs).
-pub fn parse_graph(sm: &mut SourceMap, file: FileId, program: &[Stmt], parsed: &mut HashMap<PathBuf, Parsed>) {
+fn parse_graph(sm: &mut SourceMap, file: FileId, program: &[Stmt], parsed: &mut HashMap<PathBuf, Parsed>) {
     // Depth-first with an explicit stack: an import chain can be longer than the host stack.
     let entry = sm.file(file).path.clone();
     let mut stack = vec![(file, import_sites(program).into_iter())];
@@ -469,137 +508,13 @@ pub fn parse_graph(sm: &mut SourceMap, file: FileId, program: &[Stmt], parsed: &
 /// (6.4: imports may appear in any body, including function bodies).
 pub fn import_sites(program: &[Stmt]) -> Vec<(Rc<str>, Span)> {
     let mut out = Vec::new();
-    collect_imports(program, &mut out);
+    let mut site = |s: &Stmt| {
+        if let StmtKind::Import { path, .. } = &s.kind {
+            out.push((path.clone(), s.span));
+        }
+    };
+    walk_stmts(program, &mut site, &mut |_| {});
     out
-}
-
-fn collect_imports(stmts: &[Stmt], out: &mut Vec<(Rc<str>, Span)>) {
-    for s in stmts {
-        stmt_imports(s, out);
-    }
-}
-
-fn body_imports(b: &Body, out: &mut Vec<(Rc<str>, Span)>) {
-    collect_imports(&b.stmts, out);
-}
-
-fn stmt_imports(s: &Stmt, out: &mut Vec<(Rc<str>, Span)>) {
-    match &s.kind {
-        StmtKind::Import { path, .. } => out.push((path.clone(), s.span)),
-        StmtKind::Let(_, e) => e.iter().for_each(|e| expr_imports(e, out)),
-        StmtKind::Const(_, e) | StmtKind::Expr(e) | StmtKind::Throw(e) => expr_imports(e, out),
-        StmtKind::Lang { entries, .. } => entries.iter().for_each(|(_, e)| expr_imports(e, out)),
-        StmtKind::Return(e) => e.iter().for_each(|e| expr_imports(e, out)),
-        StmtKind::Assign { target, value, .. } => {
-            match target {
-                Target::Name(..) => {}
-                Target::Member(o, _) => expr_imports(o, out),
-                Target::Index(o, i, _) => {
-                    expr_imports(o, out);
-                    expr_imports(i, out);
-                }
-            }
-            expr_imports(value, out);
-        }
-        StmtKind::If { arms, else_ } => {
-            for (c, b) in arms {
-                expr_imports(c, out);
-                body_imports(b, out);
-            }
-            else_.iter().for_each(|b| body_imports(b, out));
-        }
-        StmtKind::While { cond, body } => {
-            expr_imports(cond, out);
-            body_imports(body, out);
-        }
-        StmtKind::For { iter, body, .. } => {
-            match iter {
-                ForIter::Value(e) => expr_imports(e, out),
-                ForIter::Range(a, b) => {
-                    expr_imports(a, out);
-                    expr_imports(b, out);
-                }
-            }
-            body_imports(body, out);
-        }
-        StmtKind::Try { body, catch, finally } => {
-            body_imports(body, out);
-            catch.iter().for_each(|(_, b)| body_imports(b, out));
-            finally.iter().for_each(|b| body_imports(b, out));
-        }
-        StmtKind::Func(f) => func_imports(f, out),
-        StmtKind::Block(b) => b.args.iter().for_each(|(_, e)| expr_imports(e, out)),
-        StmtKind::Break | StmtKind::Continue | StmtKind::EngineImport(_) | StmtKind::Extern(_) => {}
-    }
-}
-
-fn func_imports(f: &FuncDecl, out: &mut Vec<(Rc<str>, Span)>) {
-    for (_, d) in &f.params {
-        d.iter().for_each(|d| expr_imports(d, out));
-    }
-    match &f.body {
-        FuncBody::Block(b) => body_imports(b, out),
-        FuncBody::Expr(e) => expr_imports(e, out),
-    }
-}
-
-fn expr_imports(e: &Expr, out: &mut Vec<(Rc<str>, Span)>) {
-    match &e.kind {
-        ExprKind::Func(f) => func_imports(f, out),
-        ExprKind::FStr(parts) => {
-            for p in parts {
-                if let FPart::Expr { expr, .. } = p {
-                    expr_imports(expr, out);
-                }
-            }
-        }
-        ExprKind::List(items) => items.iter().for_each(|x| expr_imports(x, out)),
-        ExprKind::Dict(entries) => {
-            for (k, v) in entries {
-                if let DictKey::Computed(k) = k {
-                    expr_imports(k, out);
-                }
-                expr_imports(v, out);
-            }
-        }
-        ExprKind::Unary(_, _, x) | ExprKind::OptChain(x) => expr_imports(x, out),
-        ExprKind::Binary(_, _, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::Coalesce(a, b) => {
-            expr_imports(a, out);
-            expr_imports(b, out);
-        }
-        ExprKind::Ternary(c, a, b) => {
-            expr_imports(c, out);
-            expr_imports(a, out);
-            expr_imports(b, out);
-        }
-        ExprKind::Call { callee, args, .. } => {
-            expr_imports(callee, out);
-            for a in args {
-                match a {
-                    Arg::Pos(x) | Arg::Named(_, x) | Arg::Spread(x) => expr_imports(x, out),
-                }
-            }
-        }
-        ExprKind::Index { obj, index, .. } => {
-            expr_imports(obj, out);
-            expr_imports(index, out);
-        }
-        ExprKind::Slice { obj, lo, hi, .. } => {
-            expr_imports(obj, out);
-            for x in [lo, hi].into_iter().flatten() {
-                expr_imports(x, out);
-            }
-        }
-        ExprKind::Member { obj, .. } => expr_imports(obj, out),
-        ExprKind::Block(b) => b.args.iter().for_each(|(_, e)| expr_imports(e, out)),
-        ExprKind::Null
-        | ExprKind::Bool(_)
-        | ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Str(_)
-        | ExprKind::Bytes(_)
-        | ExprKind::Name(..) => {}
-    }
 }
 
 /// How a path that may not exist prints in messages (2.1): `.` and `..` resolved, and the
@@ -646,14 +561,14 @@ mod tests {
         assert_eq!(note("./other.v2", "real.v2"), None);
     }
 
-    /// A link to a folder: a junction on Windows (which needs no administrator), else a symlink.
+    /// A link to a folder.
     pub(crate) fn dir_link(link: &Path, target: &Path) {
         std::os::unix::fs::symlink(target, link).unwrap();
     }
 
     #[test]
     fn links_that_lead_nowhere_or_in_a_loop_are_found() {
-        // DOCS 3.10 (round 19): a folder part of the path, a junction on Windows.
+        // DOCS 3.10 (round 19): a folder part of the path.
         let d = std::env::temp_dir().join(format!("v2links-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("gone")).unwrap();

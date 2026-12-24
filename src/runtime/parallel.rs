@@ -46,7 +46,7 @@ pub fn parallel(it: &mut Interp, a: Vec<Value>, at: Span) -> Exec<Value> {
     if items.is_empty() {
         return Ok(Value::list(Vec::new()));
     }
-    return copies::run(it, items, &a[1], workers, at);
+    copies::run(it, items, &a[1], workers, at)
 }
 
 // -- A result as bytes, from a copy to the run that made it -------------------------------------
@@ -182,34 +182,35 @@ fn encode_error(e: &ErrorValue, b: &mut Vec<u8>, depth: usize) -> Result<(), Bad
     })
 }
 
-/// Reads what `encode` wrote; the bytes are a copy's of this binary, so they are whole.
-struct Reader<'a>(&'a [u8]);
+/// Reads what `encode` wrote, and the pieces of `build::carried`'s form: the bytes are a copy's of
+/// this binary, or the same program's, so they are whole.
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl Reader<'_> {
-    fn bytes(&mut self, n: usize) -> &[u8] {
+    pub(crate) fn bytes(&mut self, n: usize) -> &[u8] {
         let (head, rest) = self.0.split_at(n);
         self.0 = rest;
         head
     }
 
-    fn byte(&mut self) -> u8 {
+    pub(crate) fn byte(&mut self) -> u8 {
         self.bytes(1)[0]
     }
 
-    fn u32(&mut self) -> u32 {
+    pub(crate) fn u32(&mut self) -> u32 {
         u32::from_le_bytes(self.bytes(4).try_into().unwrap())
     }
 
-    fn u64(&mut self) -> u64 {
+    pub(crate) fn u64(&mut self) -> u64 {
         u64::from_le_bytes(self.bytes(8).try_into().unwrap())
     }
 
-    fn str(&mut self) -> Rc<str> {
+    pub(crate) fn str(&mut self) -> Rc<str> {
         let n = self.u64() as usize;
         String::from_utf8_lossy(self.bytes(n)).into()
     }
 
-    fn opt(&mut self) -> Option<Rc<str>> {
+    pub(crate) fn opt(&mut self) -> Option<Rc<str>> {
         (self.byte() == 1).then(|| self.str())
     }
 

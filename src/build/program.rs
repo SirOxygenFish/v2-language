@@ -18,12 +18,12 @@ use indexmap::IndexSet;
 use super::packed::Ask;
 use crate::engines::imports::FileScope;
 use crate::runtime::builtins::BUILTINS;
+use crate::runtime::interp::pairs_texts;
 use crate::runtime::methods::{MethodDef, BYTES_METHODS, DICT_METHODS, LIST_METHODS, STR_METHODS};
 use crate::runtime::value::Value;
 use crate::syntax::ast::*;
 use crate::runtime::module::Parsed;
 use crate::syntax::span::{FileId, LoadError, SourceMap, Span};
-use crate::syntax::{check, lexer, parser};
 
 /// The runtime, written out with the generated code.
 const RUNTIME: &[(&str, &str)] = &[
@@ -85,39 +85,11 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
         return 2;
     }
     let mut sm = SourceMap::new();
-    let file = match sm.load(Path::new(path)) {
-        Ok(id) => id,
-        Err(LoadError::Io(msg, hint)) => {
-            stderrln!("v2: {msg}");
-            if let Some(h) = hint {
-                stderrln!("{h}");
-            }
-            return 2;
-        }
-        Err(LoadError::NotUtf8 { display, line, col, message }) => {
-            stderrln!("{display}:{line}:{col}: SyntaxError: {message}");
-            return 1;
-        }
+    let (file, program, parsed) = match crate::runtime::module::load_entry(&mut sm, path, &|| {}) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
     };
-    let mut program = match lexer::lex(&sm, file).and_then(|toks| parser::parse_program(&sm, toks)) {
-        Ok(p) => p,
-        Err(d) => {
-            stderr!("{}", crate::runtime::error::render_diag(&sm, &d));
-            return 1;
-        }
-    };
-    let diags = check::check(&program);
-    if !diags.is_empty() {
-        for d in &diags {
-            stderr!("{}", crate::runtime::error::render_diag(&sm, d));
-        }
-        return 1;
-    }
-    crate::syntax::resolve::resolve(&mut program);
-    // The files the import literals name, as a run reads them at startup (6.1 step 2), and what
-    // each import statement finds.
-    let mut parsed = HashMap::new();
-    crate::runtime::module::parse_graph(&mut sm, file, &program, &mut parsed);
+    // What each import statement finds.
     let (outcomes, order) = import_outcomes(&mut sm, file, &program, &parsed);
     // What a built program can't hold, the first in source order, the entry file first (23.1).
     let programs: Vec<&[Stmt]> = std::iter::once(&program[..]).chain(order.iter().filter_map(|p| match parsed.get(p) {
@@ -670,74 +642,6 @@ pub(super) fn names_engine_builtin(program: &[Stmt]) -> bool {
     named
 }
 
-pub(super) fn walk_stmts(stmts: &[Stmt], fs: &mut dyn FnMut(&Stmt), fe: &mut dyn FnMut(&Expr)) {
-    for s in stmts {
-        walk_stmt(s, fs, fe);
-    }
-}
-
-fn walk_body(b: &Body, fs: &mut dyn FnMut(&Stmt), fe: &mut dyn FnMut(&Expr)) {
-    walk_stmts(&b.stmts, fs, fe);
-}
-
-fn walk_stmt(s: &Stmt, fs: &mut dyn FnMut(&Stmt), fe: &mut dyn FnMut(&Expr)) {
-    fs(s);
-    match &s.kind {
-        StmtKind::Let(_, Some(e)) | StmtKind::Const(_, e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) | StmtKind::Throw(e) => walk_expr(e, fs, fe),
-        StmtKind::Lang { entries, .. } => entries.iter().for_each(|(_, e)| walk_expr(e, fs, fe)),
-        StmtKind::Assign { target, value, .. } => {
-            match target {
-                Target::Name(..) => {}
-                Target::Member(o, _) => walk_expr(o, fs, fe),
-                Target::Index(o, k, _) => {
-                    walk_expr(o, fs, fe);
-                    walk_expr(k, fs, fe);
-                }
-            }
-            walk_expr(value, fs, fe);
-        }
-        StmtKind::If { arms, else_ } => {
-            for (c, b) in arms {
-                walk_expr(c, fs, fe);
-                walk_body(b, fs, fe);
-            }
-            if let Some(b) = else_ {
-                walk_body(b, fs, fe);
-            }
-        }
-        StmtKind::While { cond, body } => {
-            walk_expr(cond, fs, fe);
-            walk_body(body, fs, fe);
-        }
-        StmtKind::For { iter, body, .. } => {
-            match iter {
-                ForIter::Value(e) => walk_expr(e, fs, fe),
-                ForIter::Range(a, b) => {
-                    walk_expr(a, fs, fe);
-                    walk_expr(b, fs, fe);
-                }
-            }
-            walk_body(body, fs, fe);
-        }
-        StmtKind::Try { body, catch, finally } => {
-            walk_body(body, fs, fe);
-            if let Some((_, b)) = catch {
-                walk_body(b, fs, fe);
-            }
-            if let Some(b) = finally {
-                walk_body(b, fs, fe);
-            }
-        }
-        StmtKind::Func(d) => walk_func(d, fs, fe),
-        StmtKind::Block(b) => {
-            for (_, e) in &b.args {
-                walk_expr(e, fs, fe);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// Whether no closure can see into a function's scopes, so they can be C variables (23.2):
 /// nothing in it, its defaults included, makes a function, imports a file or holds a block (the
 /// resolver's holders, 5.6).
@@ -749,79 +653,6 @@ pub(super) fn sealed(d: &FuncDecl) -> bool {
         &mut |e| by_expr |= matches!(e.kind, ExprKind::Func(_) | ExprKind::Block(_)),
     );
     !by_stmt && !by_expr
-}
-
-fn walk_func(d: &FuncDecl, fs: &mut dyn FnMut(&Stmt), fe: &mut dyn FnMut(&Expr)) {
-    for (_, def) in &d.params {
-        if let Some(e) = def {
-            walk_expr(e, fs, fe);
-        }
-    }
-    match &d.body {
-        FuncBody::Block(b) => walk_body(b, fs, fe),
-        FuncBody::Expr(e) => walk_expr(e, fs, fe),
-    }
-}
-
-fn walk_expr(e: &Expr, fs: &mut dyn FnMut(&Stmt), fe: &mut dyn FnMut(&Expr)) {
-    fe(e);
-    match &e.kind {
-        ExprKind::FStr(parts) => {
-            for p in parts {
-                if let FPart::Expr { expr, .. } = p {
-                    walk_expr(expr, fs, fe);
-                }
-            }
-        }
-        ExprKind::List(items) => items.iter().for_each(|x| walk_expr(x, fs, fe)),
-        ExprKind::Dict(entries) => {
-            for (k, v) in entries {
-                if let DictKey::Computed(k) = k {
-                    walk_expr(k, fs, fe);
-                }
-                walk_expr(v, fs, fe);
-            }
-        }
-        ExprKind::Unary(_, _, x) | ExprKind::OptChain(x) => walk_expr(x, fs, fe),
-        ExprKind::Binary(_, _, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::Coalesce(a, b) => {
-            walk_expr(a, fs, fe);
-            walk_expr(b, fs, fe);
-        }
-        ExprKind::Ternary(c, a, b) => {
-            walk_expr(c, fs, fe);
-            walk_expr(a, fs, fe);
-            walk_expr(b, fs, fe);
-        }
-        ExprKind::Call { callee, args, .. } => {
-            walk_expr(callee, fs, fe);
-            for a in args {
-                match a {
-                    Arg::Pos(x) | Arg::Named(_, x) | Arg::Spread(x) => walk_expr(x, fs, fe),
-                }
-            }
-        }
-        ExprKind::Index { obj, index, .. } => {
-            walk_expr(obj, fs, fe);
-            walk_expr(index, fs, fe);
-        }
-        ExprKind::Slice { obj, lo, hi, .. } => {
-            walk_expr(obj, fs, fe);
-            if let Some(x) = lo {
-                walk_expr(x, fs, fe);
-            }
-            if let Some(x) = hi {
-                walk_expr(x, fs, fe);
-            }
-        }
-        ExprKind::Member { obj, .. } => walk_expr(obj, fs, fe),
-        ExprKind::Func(d) => walk_func(d, fs, fe),
-        ExprKind::Block(b) => {
-            for (_, e) in &b.args {
-                walk_expr(e, fs, fe);
-            }
-        }
-        _ => {}
-    }
 }
 
 // -- the generator -------------------------------------------------------------------------------
@@ -1062,7 +893,6 @@ struct Gen<'a> {
     /// The places of the program that look a key up, each with where it was last (`KA`).
     nkeys: usize,
     builtin_c: HashMap<&'static str, usize>,
-    runtime_fns: HashSet<String>,
     f: Fun,
     /// Typed code for number functions and loops (`typed.rs`).
     typed: super::typed::Plan<'a>,
@@ -1078,20 +908,6 @@ struct Gen<'a> {
 
 impl<'a> Gen<'a> {
     fn new(sm: &'a SourceMap, parsed: &'a HashMap<PathBuf, Parsed>, outcomes: &'a HashMap<(u32, u32), Outcome>) -> Gen<'a> {
-        let mut runtime_fns = HashSet::new();
-        // A carried program's (host.c's `v2b_has_lang`) are in its table only (`built_builtins`).
-        for (_, text) in RUNTIME.iter().chain(CARRIED) {
-            for line in text.lines() {
-                if let Some(rest) = line.strip_prefix("int ") {
-                    if let Some(name) = rest.split('(').next() {
-                        if name.starts_with("v2b_") || name.starts_with("v2m_") {
-                            runtime_fns.insert(name.to_string());
-                        }
-                    }
-                }
-            }
-        }
-        let builtin_c = built_builtins(false).enumerate().map(|(n, def)| (def.name, n)).collect();
         Gen {
             sm,
             parsed,
@@ -1121,8 +937,7 @@ impl<'a> Gen<'a> {
             name_arrays: HashMap::new(),
             labels: 0,
             nkeys: 0,
-            builtin_c,
-            runtime_fns,
+            builtin_c: HashMap::new(),
             f: Fun::default(),
             typed: super::typed::Plan::default(),
             absolute_dirs: false,
@@ -1501,14 +1316,7 @@ impl<'a> Gen<'a> {
             let mut out = String::new();
             let _ = writeln!(self.decls, "int mod{k}_{pieces}(Frame *E0);");
             let _ = writeln!(out, "__attribute__((noinline)) int mod{k}_{pieces}(Frame *E0) {{");
-            Self::locals(&mut out, &body);
-            out.push_str(&body.code);
-            let _ = writeln!(out, "L_ret:;");
-            Self::cleanup(&mut out, &body);
-            let _ = writeln!(out, "    return 0;");
-            let _ = writeln!(out, "L_err:;");
-            Self::cleanup(&mut out, &body);
-            let _ = writeln!(out, "    return 1;\n}}\n");
+            Self::close_function(&mut out, &body);
             chunks.push(out);
             pieces += 1;
         }
@@ -1621,17 +1429,28 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// What follows a C function's head: its locals, its code, and the two ways out of it.
+    fn close_function(out: &mut String, body: &Fun) {
+        Self::locals(out, body);
+        out.push_str(&body.code);
+        let _ = writeln!(out, "L_ret:;");
+        Self::cleanup(out, body);
+        let _ = writeln!(out, "    return 0;");
+        let _ = writeln!(out, "L_err:;");
+        Self::cleanup(out, body);
+        let _ = writeln!(out, "    return 1;\n}}\n");
+    }
+
     fn function(&mut self, d: &'a FuncDecl) {
         let i = self.fns[&(d as *const FuncDecl as usize)];
         let file = d.span.file;
-        let fidx = self.file_of(file);
+        self.file_of(file);
         let name = match &d.name {
             Some(n) => n.text.to_string(),
             None => format!("func@{}:{}", self.sm.file(file).display, d.span.line),
         };
         let name_sym = self.s(&name);
         let layout = self.layout(&d.layout, None);
-        let _ = fidx;
         // The body: with its locals C variables when no closure can see them (23.2), entered with
         // its arguments, else in the call frame the binder made.
         let sealed = sealed(d);
@@ -1682,14 +1501,7 @@ impl<'a> Gen<'a> {
         } else {
             let _ = writeln!(out, "int fb{i}(Frame *E0, V *ret) {{");
         }
-        Self::locals(&mut out, &body);
-        out.push_str(&body.code);
-        let _ = writeln!(out, "L_ret:;");
-        Self::cleanup(&mut out, &body);
-        let _ = writeln!(out, "    return 0;");
-        let _ = writeln!(out, "L_err:;");
-        Self::cleanup(&mut out, &body);
-        let _ = writeln!(out, "    return 1;\n}}\n");
+        Self::close_function(&mut out, &body);
         // The defaults, each evaluated in the call frame.
         let has_defaults = d.params.iter().any(|(_, def)| def.is_some());
         if has_defaults {
@@ -1709,14 +1521,7 @@ impl<'a> Gen<'a> {
             self.line("v2_put(out, V2_NULLV);");
             let body = std::mem::take(&mut self.f);
             let _ = writeln!(out, "int fd{i}(int i, Frame *E0, V *out) {{");
-            Self::locals(&mut out, &body);
-            out.push_str(&body.code);
-            let _ = writeln!(out, "L_ret:;");
-            Self::cleanup(&mut out, &body);
-            let _ = writeln!(out, "    return 0;");
-            let _ = writeln!(out, "L_err:;");
-            Self::cleanup(&mut out, &body);
-            let _ = writeln!(out, "    return 1;\n}}\n");
+            Self::close_function(&mut out, &body);
         }
         self.bodies.push(out);
         // The descriptor.
@@ -1766,18 +1571,11 @@ impl<'a> Gen<'a> {
         for def in built_builtins(self.carried.is_some()) {
             let params = self.params(&format!("BP_{}", def.name), def.params, &mut tables);
             let fname = format!("v2b_{}", def.name);
-            let f = if self.runtime_fns.contains(&fname) {
-                protos.insert(format!("int {fname}(V *a, int site, V *out);"));
-                fname
-            } else {
-                "v2_not_built".to_string()
-            };
+            protos.insert(format!("int {fname}(V *a, int site, V *out);"));
             let s = self.s(def.name);
             bnames.push(s.clone());
-            bentries.push(format!("{{{s}, {}, {params}, {f}, {}}}", def.params.len(), def.params.iter().any(|p| p.rest) as i32));
+            bentries.push(format!("{{{s}, {}, {params}, {fname}, {}}}", def.params.len(), def.params.iter().any(|p| p.rest) as i32));
         }
-        protos.insert("int v2_not_built(V *a, int site, V *out);".into());
-        protos.insert("int v2_not_built_m(V *self, V *a, int site, V *out);".into());
         let mut mtables = Vec::new();
         for (ty, table) in [("str", STR_METHODS), ("bytes", BYTES_METHODS), ("list", LIST_METHODS), ("dict", DICT_METHODS)] {
             let entries = self.method_table(ty, table, &mut tables, &mut protos);
@@ -1903,14 +1701,9 @@ impl<'a> Gen<'a> {
         for m in table {
             let params = self.params(&format!("MP_{ty}_{}", m.name), m.params, tables);
             let fname = format!("v2m_{ty}_{}", m.name);
-            let f = if self.runtime_fns.contains(&fname) {
-                protos.insert(format!("int {fname}(V *self, V *a, int site, V *out);"));
-                fname
-            } else {
-                "v2_not_built_m".to_string()
-            };
+            protos.insert(format!("int {fname}(V *self, V *a, int site, V *out);"));
             let s = self.s(m.name);
-            entries.push(format!("{{{s}, {}, {params}, {f}, {}}}", m.params.len(), m.params.iter().any(|p| p.rest) as i32));
+            entries.push(format!("{{{s}, {}, {params}, {fname}, {}}}", m.params.len(), m.params.iter().any(|p| p.rest) as i32));
         }
         let k = ["str", "bytes", "list", "dict"].iter().position(|t| *t == ty).expect("a table");
         let _ = writeln!(tables, "static const Method MT{k}[] = {{{}}};", entries.join(", "));
@@ -2310,14 +2103,16 @@ impl<'a> Gen<'a> {
                         self.put_label(&other);
                         self.call_args(c, callee, args, None, s);
                         let hint = self.null_hint(e);
-                        let (pairs, pairs_hint) = ("NULL".to_string(), "NULL".to_string());
-                        self.check(format!("v2_iter_init(&t[{s}], &it[{k}], {site}, {hint}, {pairs}, {pairs_hint})"));
+                        self.check(format!("v2_iter_init(&t[{s}], &it[{k}], {site}, {hint}, NULL, NULL)"));
                         self.put_label(&done);
                     }
                     None => {
                         self.expr_into(e, s);
                         let hint = self.null_hint(e);
-                        let (pairs, pairs_hint) = self.pairs_texts(e, first, second);
+                        let (pairs, pairs_hint) = match pairs_texts(self.sm, e, first, second) {
+                            Some((message, hint)) => (c_string(message.as_bytes()), c_string(hint.as_bytes())),
+                            None => ("NULL".into(), "NULL".into()),
+                        };
                         self.check(format!("v2_iter_init(&t[{s}], &it[{k}], {site}, {hint}, {pairs}, {pairs_hint})"));
                     }
                 }
@@ -2349,31 +2144,6 @@ impl<'a> Gen<'a> {
             }
         }
         self.f.sp = base;
-    }
-
-    /// `for k, v in x.items()`: the TypeError's message and hint (5.8), or NULLs.
-    fn pairs_texts(&mut self, e: &Expr, first: &Name, second: Option<&Name>) -> (String, String) {
-        let Some(second) = second else { return ("NULL".into(), "NULL".into()) };
-        let ExprKind::Call { callee, args, .. } = &e.kind else { return ("NULL".into(), "NULL".into()) };
-        let ExprKind::Member { obj, name, .. } = &callee.kind else { return ("NULL".into(), "NULL".into()) };
-        if !args.is_empty() && &*name.text != "most_common" {
-            return ("NULL".into(), "NULL".into());
-        }
-        let Some(method) = ["items", "iteritems", "iterrows", "entries", "most_common"].into_iter().find(|m| *m == &*name.text) else {
-            return ("NULL".into(), "NULL".into());
-        };
-        let text = &self.sm.file(obj.span.file).text[obj.span.lo as usize..obj.span.hi as usize];
-        let x = if text.len() <= 40 && !text.contains('\n') { text.to_string() } else { "x".to_string() };
-        let vars = format!("{}, {}", first.text, second.text);
-        let msg = format!("V2 doesn't unpack pairs: for {vars} in {x}.{method}() would give each pair's index and the pair");
-        let hint = if method == "iterrows" {
-            format!("loop over its rows with for row in {x}.itertuples() and read their fields, as in row.Index")
-        } else if method == "most_common" {
-            format!("loop with one variable and read its parts: for pair in {x}.most_common(…) {{ print(pair[0], pair[1]) }}")
-        } else {
-            format!("write for {vars} in {x}: two variables loop over a mapping's keys and values, and over a Python object's items()")
-        };
-        (c_string(msg.as_bytes()), c_string(hint.as_bytes()))
     }
 
     /// A loop's typed code (`typed.rs`), tried before it: when it ran, the loop is done.
@@ -3248,29 +3018,9 @@ impl<'a> Gen<'a> {
     }
 
     /// The hint for a call whose number literals are written with a comma and no space between
-    /// them (`sleep(0,5)`, `len(1,500)`), as the walker's `decimal_comma_args` finds it.
+    /// them (`sleep(0,5)`, `len(1,500)`), as a run finds it.
     fn comma_hint(&mut self, args: &[Arg]) -> Option<usize> {
-        let literal = |arg: &Arg| match arg {
-            Arg::Pos(x @ Expr { kind: ExprKind::Int(_) | ExprKind::Float(_), .. }) => self.sm.file(x.span.file).text.get(x.span.lo as usize..x.span.hi as usize).map(|s| (x.span, s)),
-            _ => None,
-        };
-        let mut k = 0;
-        while k < args.len() {
-            let mut groups = Vec::new();
-            while let Some((span, s)) = literal(&args[k]) {
-                groups.push(s);
-                let joined = args.get(k + 1).and_then(literal).is_some_and(|(next, _)| self.sm.file(span.file).text.get(span.hi as usize..next.lo as usize) == Some(","));
-                if !joined {
-                    break;
-                }
-                k += 1;
-            }
-            if let Some(hint) = crate::syntax::lexer::decimal_comma_hint(&groups) {
-                return Some(self.hint(hint));
-            }
-            k += 1;
-        }
-        None
+        crate::syntax::lexer::decimal_comma_args(self.sm, args).map(|h| self.hint(h))
     }
 
     /// The arguments into the temporaries after the current top: positional ones first, then the
@@ -3334,8 +3084,6 @@ impl<'a> Gen<'a> {
     }
 }
 
-/// `file`'s folder relative to `entry`'s, as a built program's `script_dir()` adds it to its own
-/// folder (`""`, `fixtures`, `../lib`; DOCS 15.1).
 /// The functions' C in files of about the same size, one per core: the biggest piece first into
 /// the smallest file.
 fn split(mut chunks: Vec<String>) -> Vec<String> {
@@ -3359,6 +3107,8 @@ fn frame_bytes(f: &Fun) -> usize {
     16 * on_stack(f.max_t) + 16 * on_stack(f.max_l) + 8 * f.max_f.max(1) + 48 * f.iters + 16 * f.ranges + 8 * (f.max_q + f.max_p + f.max_x + f.methods) + 4 * f.pks + 4096
 }
 
+/// `file`'s folder relative to `entry`'s, as a built program's `script_dir()` adds it to its own
+/// folder (`""`, `fixtures`, `../lib`; DOCS 15.1).
 fn relative_dir(entry: &Path, file: &Path) -> String {
     use std::path::Component;
     let parts = |p: &Path| -> Vec<String> { p.parent().map(|d| d.components().filter(|c| matches!(c, Component::Normal(_))).map(|c| c.as_os_str().to_string_lossy().into_owned()).collect()).unwrap_or_default() };

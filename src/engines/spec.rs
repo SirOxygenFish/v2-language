@@ -148,7 +148,7 @@ pub struct EngineSpec {
     pub min_version: Option<Version>,
     /// The probe's arguments and how to read its output (7.2, 7.7).
     pub probe: Option<(Vec<Rc<str>>, VersionPattern)>,
-    /// Unix: the worker speaks the protocol on two fds of its own, named in `V2_VEP_FDS`, so its
+    /// The worker speaks the protocol on two fds of its own, named in `V2_VEP_FDS`, so its
     /// fds 0 and 1 can be the null device and stderr. For an adapter without `dup2` (9.9).
     pub protocol_fds: bool,
     /// A custom engine's settings (17.1); `None` for the built-in engines.
@@ -509,11 +509,11 @@ pub fn install_hint(id: &str) -> String {
     match id {
         "py" => {
             let (family, sudo) = this_linux();
-            format!("{} (or https://www.python.org/downloads/)", package_line(family, sudo, "python3", "python3", None))
+            format!("{} (or https://www.python.org/downloads/)", package_line(family, sudo, "python3", "python3", false))
         }
         "c" | "cpp" => {
             let (family, sudo) = this_linux();
-            package_line(family, sudo, "build-essential", "gcc gcc-c++", None)
+            package_line(family, sudo, "build-essential", "gcc gcc-c++", false)
         }
         "rust" => "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh".into(),
         // Debian and Ubuntu have no zig package; Fedora and Arch do (6.2, Linux only).
@@ -528,7 +528,7 @@ pub fn install_hint(id: &str) -> String {
         },
         "lua" => {
             let (family, sudo) = this_linux();
-            format!("{} (or https://www.lua.org/download.html)", package_line(family, sudo, "lua5.4", "lua", None))
+            format!("{} (or https://www.lua.org/download.html)", package_line(family, sudo, "lua5.4", "lua", false))
         }
         _ => "https://nodejs.org/en/download (distro packages may be older than 22.13)".into(),
     }
@@ -613,7 +613,7 @@ pub fn startup_vars_fix(set: &[(&str, String)]) -> String {
     format!("{}, which it reads as it starts: unset {it} or fix {it}", vars.join(" and "))
 }
 
-/// Unix, under an address-space limit (`ulimit -v`) below what the engine needs to start: `a
+/// Under an address-space limit (`ulimit -v`) below what the engine needs to start: `a
 /// memory limit (ulimit -v) of 585 MB is set for this shell, and Node.js reserves about 1 GB as
 /// it starts: raise it` (8.4, 19.2). A higher limit isn't why it failed: `None`.
 pub fn limit_fix(id: &str) -> Option<String> {
@@ -668,13 +668,13 @@ pub fn this_linux() -> (Family, &'static str) {
 /// `apt … / dnf …`, or as `on Debian and Ubuntu, …; on Fedora, …` when `named` (7.8). For root
 /// (a container, a fresh WSL distro, which have no package lists yet) apt's starts with
 /// `apt update && `.
-pub fn package_line(family: Family, sudo: &str, apt: &str, dnf: &str, named: Option<()>) -> String {
+pub fn package_line(family: Family, sudo: &str, apt: &str, dnf: &str, named: bool) -> String {
     let apt = if sudo.is_empty() { format!("apt update && apt install {apt}") } else { format!("{sudo}apt install {apt}") };
     match (family, named) {
         (Family::Apt, _) => apt,
         (Family::Dnf, _) => format!("{sudo}dnf install {dnf}"),
-        (Family::Unknown, None) => format!("{apt} / {sudo}dnf install {dnf}"),
-        (Family::Unknown, Some(())) => format!("on Debian and Ubuntu, {apt}; on Fedora, {sudo}dnf install {dnf}"),
+        (Family::Unknown, false) => format!("{apt} / {sudo}dnf install {dnf}"),
+        (Family::Unknown, true) => format!("on Debian and Ubuntu, {apt}; on Fedora, {sudo}dnf install {dnf}"),
     }
 }
 
@@ -686,7 +686,6 @@ mod tests {
     fn builtin_rows() {
         let specs = builtins();
         let ids: Vec<&str> = specs.iter().map(|s| &*s.id).collect();
-        // The compiled engines are Linux's (2.3-2.5, 6.2, 6.3).
         let want: &[&str] = &["py", "js", "ts", "c", "cpp", "rust", "zig", "go", "lua", "ruby", "java", "cs"];
         assert_eq!(ids, want);
         // 7.2's Run rows: each one's temp-file extension and `{file}` in its fixed args.
@@ -807,7 +806,7 @@ mod tests {
     #[test]
     fn install_hints_are_7_8s_table() {
         // This system's own line: its tests are below.
-        let py = format!("{} (or https://www.python.org/downloads/)", { let (f, s) = this_linux(); package_line(f, s, "python3", "python3", None) });
+        let py = format!("{} (or https://www.python.org/downloads/)", { let (f, s) = this_linux(); package_line(f, s, "python3", "python3", false) });
         let node = "https://nodejs.org/en/download (distro packages may be older than 22.13)";
         assert_eq!((install_hint("py"), install_hint("js"), install_hint("ts")), (py.to_string(), node.to_string(), node.to_string()));
     }
@@ -820,13 +819,13 @@ mod tests {
         assert_eq!(family_of("ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\n"), Family::Dnf);
         assert_eq!(family_of("ID=alpine\n"), Family::Unknown);
         assert_eq!(family_of(""), Family::Unknown);
-        assert_eq!(package_line(Family::Apt, "", "python3", "python3", None), "apt update && apt install python3");
-        assert_eq!(package_line(Family::Apt, "sudo ", "python3", "python3", None), "sudo apt install python3");
-        assert_eq!(package_line(Family::Unknown, "", "python3", "python3", None), "apt update && apt install python3 / dnf install python3");
-        assert_eq!(package_line(Family::Dnf, "sudo ", "python3", "python3", None), "sudo dnf install python3");
-        assert_eq!(package_line(Family::Unknown, "sudo ", "python3", "python3", None), "sudo apt install python3 / sudo dnf install python3");
+        assert_eq!(package_line(Family::Apt, "", "python3", "python3", false), "apt update && apt install python3");
+        assert_eq!(package_line(Family::Apt, "sudo ", "python3", "python3", false), "sudo apt install python3");
+        assert_eq!(package_line(Family::Unknown, "", "python3", "python3", false), "apt update && apt install python3 / dnf install python3");
+        assert_eq!(package_line(Family::Dnf, "sudo ", "python3", "python3", false), "sudo dnf install python3");
+        assert_eq!(package_line(Family::Unknown, "sudo ", "python3", "python3", false), "sudo apt install python3 / sudo dnf install python3");
         assert_eq!(
-            package_line(Family::Unknown, "sudo ", "libatomic1", "libatomic", Some(())),
+            package_line(Family::Unknown, "sudo ", "libatomic1", "libatomic", true),
             "on Debian and Ubuntu, sudo apt install libatomic1; on Fedora, sudo dnf install libatomic"
         );
     }

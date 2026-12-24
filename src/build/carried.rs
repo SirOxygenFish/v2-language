@@ -17,6 +17,7 @@ use std::rc::{Rc, Weak};
 
 use crate::runtime::error::{ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
+use crate::runtime::parallel::Reader;
 use crate::runtime::value::{Callable, DictMap, Func, Value};
 use crate::syntax::ast::{EngineBlock, EngineImport};
 use crate::syntax::span::{FileId, SourceMap, Span};
@@ -527,7 +528,7 @@ fn encode_same(sm: &SourceMap, v: &Value, same: HashMap<usize, (u64, Value)>) ->
 /// Reads what the compiled code (or `Enc`) wrote: this program's own bytes, so anything else is
 /// a bug, and a panic (exit 101).
 struct Dec<'a> {
-    b: &'a [u8],
+    r: Reader<'a>,
     open: HashMap<u64, Value>,
     sm: &'a SourceMap,
     /// Each list and dict made here, by address, with the compiled code's id for it; held.
@@ -535,47 +536,20 @@ struct Dec<'a> {
 }
 
 impl Dec<'_> {
-    fn bytes(&mut self, n: usize) -> &[u8] {
-        let (head, rest) = self.b.split_at(n);
-        self.b = rest;
-        head
-    }
-
-    fn byte(&mut self) -> u8 {
-        self.bytes(1)[0]
-    }
-
-    fn u32(&mut self) -> u32 {
-        u32::from_le_bytes(self.bytes(4).try_into().expect("4 bytes"))
-    }
-
-    fn u64(&mut self) -> u64 {
-        u64::from_le_bytes(self.bytes(8).try_into().expect("8 bytes"))
-    }
-
-    fn str(&mut self) -> Rc<str> {
-        let n = self.u64() as usize;
-        String::from_utf8_lossy(self.bytes(n)).into()
-    }
-
-    fn opt(&mut self) -> Option<Rc<str>> {
-        (self.byte() != 0).then(|| self.str())
-    }
-
     fn value(&mut self) -> Value {
-        match self.byte() {
+        match self.r.byte() {
             X_NULL => Value::Null,
             X_FALSE => Value::Bool(false),
             X_TRUE => Value::Bool(true),
-            X_INT => Value::Int(self.u64() as i64),
-            X_FLOAT => Value::Float(f64::from_bits(self.u64())),
-            X_STR => Value::Str(self.str().into()),
+            X_INT => Value::Int(self.r.u64() as i64),
+            X_FLOAT => Value::Float(f64::from_bits(self.r.u64())),
+            X_STR => Value::Str(self.r.str().into()),
             X_BYTES => {
-                let n = self.u64() as usize;
-                Value::Bytes(self.bytes(n).into())
+                let n = self.r.u64() as usize;
+                Value::Bytes(self.r.bytes(n).into())
             }
             X_LIST => {
-                let (id, n) = (self.u64(), self.u64() as usize);
+                let (id, n) = (self.r.u64(), self.r.u64() as usize);
                 let list = Value::list(Vec::with_capacity(n.min(1 << 16)));
                 if let Value::List(l) = &list {
                     self.made.insert(l.addr(), (id, list.clone()));
@@ -591,14 +565,14 @@ impl Dec<'_> {
                 list
             }
             X_DICT => {
-                let (id, n) = (self.u64(), self.u64() as usize);
+                let (id, n) = (self.r.u64(), self.r.u64() as usize);
                 let dict = Value::dict(DictMap::with_capacity(n.min(1 << 16)));
                 if let Value::Dict(d) = &dict {
                     self.made.insert(d.addr(), (id, dict.clone()));
                 }
                 self.open.insert(id, dict.clone());
                 for _ in 0..n {
-                    let key = self.str();
+                    let key = self.r.str();
                     let item = self.value();
                     if let Value::Dict(d) = &dict {
                         d.borrow_mut().insert(key, item);
@@ -608,14 +582,14 @@ impl Dec<'_> {
                 dict
             }
             X_REF => {
-                let id = self.u64();
+                let id = self.r.u64();
                 self.open.get(&id).cloned().expect("a list or dict open above")
             }
             X_ERROR => Value::Error(self.error()),
             X_PLACED => {
-                let id = self.u64();
-                let at = V2At { file: self.u32(), line: self.u32(), col: self.u32() };
-                let trace: Vec<Rc<str>> = (0..self.u32()).map(|_| self.str()).collect();
+                let id = self.r.u64();
+                let at = V2At { file: self.r.u32(), line: self.r.u32(), col: self.r.u32() };
+                let trace: Vec<Rc<str>> = (0..self.r.u32()).map(|_| self.r.str()).collect();
                 let v = kept(id);
                 // As a throw in a run places an error once: what it has already stays.
                 if let Value::Error(e) = &v {
@@ -626,11 +600,11 @@ impl Dec<'_> {
             }
             X_FN => self.function(),
             X_HOST => {
-                let id = self.u64();
-                self.byte();
-                self.str();
-                self.str();
-                self.opt();
+                let id = self.r.u64();
+                self.r.byte();
+                self.r.str();
+                self.r.str();
+                self.r.opt();
                 kept(id)
             }
             other => panic!("a value of an unknown kind ({other}) crossed"),
@@ -640,11 +614,11 @@ impl Dec<'_> {
     /// A V2 function, with the reference the compiled code counted for this node: a function
     /// this runtime holds already is that one again, and the reference goes back.
     fn function(&mut self) -> Value {
-        let id = self.u64();
-        let builtin = self.byte() != 0;
-        let name = self.str();
-        let params = (0..self.u32()).map(|_| (self.str(), self.byte() != 0)).collect();
-        let rest = self.opt();
+        let id = self.r.u64();
+        let builtin = self.r.byte() != 0;
+        let name = self.r.str();
+        let params = (0..self.r.u32()).map(|_| (self.r.str(), self.r.byte() != 0)).collect();
+        let rest = self.r.opt();
         let known = STATE.with(|s| s.borrow().fns.get(&id).and_then(Func::upgrade));
         if let Some(f) = known {
             let release = STATE.with(|s| s.borrow().prog.release);
@@ -660,31 +634,31 @@ impl Dec<'_> {
     }
 
     fn error(&mut self) -> Rc<ErrorValue> {
-        let (kind, message) = (self.str(), self.str());
+        let (kind, message) = (self.r.str(), self.r.str());
         let mut e = ErrorValue::with_data(kind, message, Value::Null);
         e.data = self.value();
         e.cause = self.value();
-        if let Some(hint) = self.opt() {
+        if let Some(hint) = self.r.opt() {
             let _ = e.hint.set(hint);
         }
-        if let Some(detail) = self.opt() {
+        if let Some(detail) = self.r.opt() {
             let _ = e.detail.set(detail);
         }
-        e.lang = self.opt();
-        e.foreign_type = self.opt();
-        if self.byte() != 0 {
-            let (file, line, col) = (FileId(self.u32()), self.u32(), self.u32());
-            self.str();
-            self.str();
-            self.u32();
+        e.lang = self.r.opt();
+        e.foreign_type = self.r.opt();
+        if self.r.byte() != 0 {
+            let (file, line, col) = (FileId(self.r.u32()), self.r.u32(), self.r.u32());
+            self.r.str();
+            self.r.str();
+            self.r.u32();
             let _ = e.span.set(span_at(self.sm, V2At { file: file.0, line, col }));
         }
-        if self.byte() != 0 {
-            let trace: Vec<Rc<str>> = (0..self.u32()).map(|_| self.str()).collect();
+        if self.r.byte() != 0 {
+            let trace: Vec<Rc<str>> = (0..self.r.u32()).map(|_| self.r.str()).collect();
             let _ = e.trace.set(trace.into());
         }
         // An error that came from here crosses back as X_HOST, so this one is the program's own.
-        self.u64();
+        self.r.u64();
         Rc::new(e)
     }
 }
@@ -695,7 +669,7 @@ fn decode(sm: &SourceMap, b: &[u8]) -> Value {
 
 /// A value, with the compiled code's id of each list and dict in it, by its address here.
 fn decode_made(sm: &SourceMap, b: &[u8]) -> (Value, HashMap<usize, (u64, Value)>) {
-    let mut dec = Dec { b, open: HashMap::new(), sm, made: HashMap::new() };
+    let mut dec = Dec { r: Reader(b), open: HashMap::new(), sm, made: HashMap::new() };
     let v = dec.value();
     (v, dec.made)
 }
@@ -1424,7 +1398,7 @@ fn host(sources: Vec<(PathBuf, Rc<str>, &str)>, entry: &std::path::Path, cfg: Rc
                 _ => {}
             }
         };
-        super::program::walk_stmts(&program, &mut each, &mut |_| {});
+        crate::syntax::ast::walk_stmts(&program, &mut each, &mut |_| {});
         it.files.insert(file, scope);
     }
     (it, sites)

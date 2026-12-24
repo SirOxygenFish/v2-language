@@ -7,10 +7,9 @@ use std::rc::Rc;
 
 use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
-use serde_json::{Map, Number};
 
 use crate::runtime::error::{type_error, value_error, Exec, Flow};
-use crate::runtime::value::{float_str, quoted, DictMap, Value};
+use crate::runtime::value::{float_str, quoted, Dict, DictMap, List, Value};
 
 /// Past this many nested brackets the codec refuses input and values (10.1).
 pub const MAX_JSON_DEPTH: usize = 1_000;
@@ -314,23 +313,27 @@ fn from_json(v: serde_json::Value) -> Value {
 /// `to_json(value, indent = null)` (5.10): compact, or pretty with `indent` spaces.
 pub fn stringify(v: &Value, indent: Option<usize>) -> Exec<String> {
     let Some(n) = indent else {
-        if let Some(text) = plain_text(v, false) {
-            return Ok(text);
-        }
-        // Compact: written straight from the value by serde_json (9.2), its errors `to_json`'s.
-        let st = RefCell::new(EncState { path: Vec::new(), open: Vec::new(), err: None });
-        return match serde_json::to_string(&Enc { v, st: &st }) {
-            Ok(text) => Ok(text),
-            Err(_) => match st.into_inner().err {
-                Some(f) => Err(f),
-                None => value_error("to_json() failed"),
-            },
+        return match plain_text(v, false) {
+            Some(text) => Ok(text),
+            None => encoded(v, |e| serde_json::to_string(e)),
         };
     };
-    let j = to_json(v, &mut Vec::new(), &mut Vec::new())?;
+    let j = encoded(v, |e| serde_json::to_value(e))?;
     let mut out = String::new();
     pretty(&j, n, 0, &mut out)?;
     Ok(out)
+}
+
+/// What serde_json makes of `v` (9.2) with `make`, or the V2 error that stopped it.
+fn encoded<T>(v: &Value, make: impl Fn(&Enc) -> serde_json::Result<T>) -> Exec<T> {
+    let st = RefCell::new(EncState { path: Vec::new(), open: Vec::new(), err: None });
+    match make(&Enc { v, st: &st }) {
+        Ok(made) => Ok(made),
+        Err(_) => match st.into_inner().err {
+            Some(f) => Err(f),
+            None => value_error("to_json() failed"),
+        },
+    }
 }
 
 /// `v` as compact JSON when it is plain data. None when something in it can't be written, or for a worker (`wire`) needs a tag
@@ -410,8 +413,8 @@ struct EncState {
     err: Option<Flow>,
 }
 
-/// A value written by serde_json as `to_json` would have made it: the same checks, paths and
-/// errors, the error kept in `st` while serde_json is told only that it failed.
+/// A value for serde_json to write, with V2's checks, paths and errors: the error is kept in `st`
+/// while serde_json is told only that it failed.
 struct Enc<'a> {
     v: &'a Value,
     st: &'a RefCell<EncState>,
@@ -427,6 +430,42 @@ impl Enc<'_> {
             }
         }
     }
+
+    /// Into the list or dict at `addr` (`enter`).
+    fn open<E: serde::ser::Error>(&self, addr: usize, kind: &str) -> Result<(), E> {
+        let r = enter(addr, kind, &mut self.st.borrow_mut().open);
+        self.fail(r)
+    }
+
+    /// A list. Its own function, as `dict` is, so the frames of deep values stay small.
+    fn list<S: serde::Serializer>(&self, l: &List, s: S) -> Result<S::Ok, S::Error> {
+        let st = self.st;
+        self.open(l.addr(), "list")?;
+        // Clone the items out: no borrow is held while encoding (5.11 borrow rule).
+        let items = l.borrow().clone();
+        let mut seq = s.serialize_seq(Some(items.len()))?;
+        for (i, x) in items.iter().enumerate() {
+            st.borrow_mut().path.push(Step::Index(i));
+            seq.serialize_element(&Enc { v: x, st })?;
+            st.borrow_mut().path.pop();
+        }
+        st.borrow_mut().open.pop();
+        seq.end()
+    }
+
+    fn dict<S: serde::Serializer>(&self, d: &Dict, s: S) -> Result<S::Ok, S::Error> {
+        let st = self.st;
+        self.open(d.addr(), "dict")?;
+        let entries: Vec<(Rc<str>, Value)> = d.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let mut map = s.serialize_map(Some(entries.len()))?;
+        for (k, x) in &entries {
+            st.borrow_mut().path.push(Step::Key(k.clone()));
+            map.serialize_entry(&**k, &Enc { v: x, st })?;
+            st.borrow_mut().path.pop();
+        }
+        st.borrow_mut().open.pop();
+        map.end()
+    }
 }
 
 impl serde::Serialize for Enc<'_> {
@@ -438,33 +477,8 @@ impl serde::Serialize for Enc<'_> {
             Value::Int(n) => s.serialize_i64(*n),
             Value::Float(x) if x.is_finite() => s.serialize_f64(*x),
             Value::Str(text) => s.serialize_str(text),
-            Value::List(l) => {
-                let r = enter(l.addr(), "list", &mut st.borrow_mut().open);
-                self.fail(r)?;
-                // Clone the items out: no borrow is held while encoding (5.11 borrow rule).
-                let items = l.borrow().clone();
-                let mut seq = s.serialize_seq(Some(items.len()))?;
-                for (i, x) in items.iter().enumerate() {
-                    st.borrow_mut().path.push(Step::Index(i));
-                    seq.serialize_element(&Enc { v: x, st })?;
-                    st.borrow_mut().path.pop();
-                }
-                st.borrow_mut().open.pop();
-                seq.end()
-            }
-            Value::Dict(d) => {
-                let r = enter(d.addr(), "dict", &mut st.borrow_mut().open);
-                self.fail(r)?;
-                let entries: Vec<(Rc<str>, Value)> = d.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                let mut map = s.serialize_map(Some(entries.len()))?;
-                for (k, x) in &entries {
-                    st.borrow_mut().path.push(Step::Key(k.clone()));
-                    map.serialize_entry(&**k, &Enc { v: x, st })?;
-                    st.borrow_mut().path.pop();
-                }
-                st.borrow_mut().open.pop();
-                map.end()
-            }
+            Value::List(l) => self.list(l, s),
+            Value::Dict(d) => self.dict(d, s),
             Value::Handle(h) => {
                 let r = handle_not_json(h, &st.borrow().path);
                 self.fail(r).and_then(|()| unreachable!("handle_not_json fails"))
@@ -555,7 +569,7 @@ fn not_json<T>(v: &Value, path: &[Step]) -> Exec<T> {
 }
 
 /// A handle, which isn't JSON: `to_data` first, or the block for a type it can't convert. Out of
-/// line, so `to_json`'s frame stays small for deep values.
+/// line, so `Enc`'s frame stays small for deep values.
 #[cold]
 #[inline(never)]
 fn handle_not_json<T>(h: &crate::engines::handles::HandleRef, path: &[Step]) -> Exec<T> {
@@ -593,47 +607,6 @@ fn enter(addr: usize, kind: &str, open: &mut Vec<usize>) -> Exec<()> {
     }
     open.push(addr);
     Ok(())
-}
-
-fn to_json(v: &Value, path: &mut Vec<Step>, open: &mut Vec<usize>) -> Exec<serde_json::Value> {
-    Ok(match v {
-        Value::Null => serde_json::Value::Null,
-        Value::Bool(b) => serde_json::Value::Bool(*b),
-        Value::Int(n) => serde_json::Value::Number((*n).into()),
-        Value::Float(x) => match Number::from_f64(*x) {
-            Some(n) => serde_json::Value::Number(n),
-            None => return not_json(v, path),
-        },
-        Value::Str(s) => serde_json::Value::String(s.to_string()),
-        Value::List(l) => {
-            enter(l.addr(), "list", open)?;
-            // Clone the items out: no borrow is held while encoding (5.11 borrow rule).
-            let items = l.borrow().clone();
-            let mut out = Vec::with_capacity(items.len());
-            for (i, x) in items.iter().enumerate() {
-                path.push(Step::Index(i));
-                out.push(to_json(x, path, open)?);
-                path.pop();
-            }
-            open.pop();
-            serde_json::Value::Array(out)
-        }
-        Value::Dict(d) => {
-            enter(d.addr(), "dict", open)?;
-            let entries: Vec<(Rc<str>, Value)> = d.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            let mut out = Map::with_capacity(entries.len());
-            for (k, x) in entries {
-                path.push(Step::Key(k.clone()));
-                let j = to_json(&x, path, open)?;
-                path.pop();
-                out.insert(k.to_string(), j);
-            }
-            open.pop();
-            serde_json::Value::Object(out)
-        }
-        Value::Bytes(_) | Value::Func(_) | Value::Error(_) => return not_json(v, path),
-        Value::Handle(h) => return handle_not_json(h, path),
-    })
 }
 
 #[cfg(test)]
@@ -721,6 +694,38 @@ mod tests {
         }
         let pretty = stringify(&parse(r#"{"a": [1, {}], "b": []}"#).ok().unwrap(), Some(2)).ok().unwrap();
         assert_eq!(pretty, "{\n  \"a\": [\n    1,\n    {}\n  ],\n  \"b\": []\n}");
+    }
+
+    #[test]
+    fn an_indent_refuses_what_the_compact_form_does() {
+        fn check() {
+            let error = |v: &Value, indent| match stringify(v, indent) {
+                Err(Flow::Error(e)) => (e.message.to_string(), e.hint.get().map(|h| h.to_string())),
+                _ => panic!("no error"),
+            };
+            let at = |v: Value| Value::list(vec![Value::Int(1), Value::dict(DictMap::from_iter([("k".into(), v)]))]);
+            let nested = |n: usize| (1..n).fold(Value::list(vec![]), |v, _| Value::list(vec![v]));
+            let cyc = Value::list(vec![]);
+            if let Value::List(inner) = &cyc {
+                inner.borrow_mut().push(at(cyc.clone()));
+            }
+            for (v, message) in [
+                (at(Value::Float(f64::NEG_INFINITY)), r#"cannot convert the float -inf to JSON at [1]["k"]"#),
+                (at(Value::Bytes(Rc::from(&b"x"[..]))), r#"cannot convert bytes to JSON at [1]["k"]"#),
+                (cyc.clone(), "cannot convert a cyclic list to JSON"),
+                (nested(1001), "cannot convert to JSON: nested deeper than 1000 levels"),
+            ] {
+                assert_eq!(error(&v, Some(2)).0, message);
+                assert_eq!(error(&v, Some(2)), error(&v, None));
+            }
+            if let Value::List(inner) = &cyc {
+                inner.borrow_mut().clear();
+            }
+            assert_eq!(stringify(&nested(1000), Some(1)).ok().unwrap().lines().count(), 1999);
+        }
+        // Encoding 1,000 levels recurses, and the deepest call can ask for it: on the eighth that
+        // the stack guard keeps (5.9) of the smallest interpreter stack, 16 MB.
+        std::thread::Builder::new().stack_size(2 << 20).spawn(check).unwrap().join().unwrap();
     }
 
     #[test]

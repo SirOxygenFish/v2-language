@@ -234,17 +234,14 @@ fn engine_overrides(env: impl Iterator<Item = (OsString, OsString)>) -> Result<O
         if canonical_tag(&tag) != tag {
             continue;
         }
-        // cmd's `set V2_LANG_PY="C:\Program Files\…\python.exe"` keeps the quotes: one pair
-        // around the whole value is taken off; `set V2_LANG_PY=C:\…\python.exe && v2 x.v2`
-        // keeps the space before `&&`: spaces around it are too (18.4).
+        // One pair of quotes around the whole value is taken off, and spaces around it (18.4).
         let v = v.to_string_lossy();
         found.insert(tag, (from_cwd(&cwd, Path::new(unquoted(v.trim()))), k));
     }
     Ok(found)
 }
 
-/// A path without one pair of double quotes around it: cmd's `set X="C:\…"` keeps them, and so
-/// does Explorer's "Copy as path" pasted into a TOML string (18.1, 18.4).
+/// A path without one pair of double quotes around it, as a pasted one may have (18.1, 18.4).
 fn unquoted(s: &str) -> &str {
     s.strip_prefix('"').and_then(|x| x.strip_suffix('"')).filter(|x| !x.is_empty()).unwrap_or(s)
 }
@@ -351,17 +348,16 @@ pub(crate) fn unexpanded(text: &str) -> Option<&str> {
 
 /// A path from a `"…"` TOML string holding what its backslash escapes made (`\n` a line break,
 /// `\t` a tab, `\b`, `\f`, `\r`, `\e`): the hint that says so and what to write (18.5), with an
-/// example for `key` (`venv`, `py`, or any other engine's `program`).
+/// example for `key` (`venv`, or an engine's `program`).
 pub(crate) fn escape_hint(written: &str, key: &str) -> Option<String> {
     if !written.contains(char::is_control) {
         return None;
     }
     let example = match key {
-        "venv" => r"venv = 'C:\proj\.venv'",
-        "py" => r"program = ['C:\Program Files\Python311\python.exe']",
-        _ => r"program = ['C:\Program Files\nodejs\node.exe']",
+        "venv" => r"venv = 'a\new'",
+        _ => r"program = ['a\new']",
     };
-    Some(format!(r#"in "…", a backslash starts an escape (\n is a line break, \t a tab): write the path with / or in single quotes, as in {example}"#))
+    Some(format!(r#"in "…", a backslash starts an escape (\n is a line break, \t a tab): write the path in single quotes, as in {example}"#))
 }
 
 /// `escape_hint` for a configured path, by the part its `v2.toml` wrote: a relative one is
@@ -558,15 +554,15 @@ fn read_file(cfg: &mut Config, path: &Path, overrides: &Overrides) -> Result<(),
             text[start..].lines().next().unwrap_or_default()
         });
         let one_line = line_text.and_then(|l| l.trim_start().strip_prefix('[')).and_then(|l| l.split_once(']')).filter(|(_, rest)| rest.contains('='));
-        // A Windows path in "…" is read with backslash escapes (18.5).
+        // A path in "…" is read with backslash escapes (18.5).
         if let Some((section, rest)) = one_line {
             message.push_str(&format!("\n  hint: a section's name goes on a line of its own, its keys on the lines below it:\n    [{}]\n    {}", section.trim(), rest.trim()));
         } else if (message.contains("escape") || message.contains("unicode")) && line_text.is_some_and(|l| l.contains('\\')) {
-            message.push_str("\n  hint: in \"…\", a backslash starts an escape: write Windows paths with / or in single quotes, as in venv = 'C:\\proj\\.venv'");
+            message.push_str("\n  hint: in \"…\", a backslash starts an escape: write a path with one in single quotes, as in venv = 'a\\new'");
         } else if let Some(hint) = e.span().and_then(|span| bare_key_hint(text, span.start, &message)) {
             message.push_str(&format!("\n  hint: {hint}"));
         } else if let Some((key, value)) = line_text.and_then(|l| l.split_once('=')).map(|(k, v)| (k.trim(), v.trim())) {
-            // `venv = .venv`: text needs quotes (single ones keep a Windows path's backslashes);
+            // `venv = .venv`: text needs quotes (single ones keep backslashes);
             // a `#` comment after it stays outside them.
             let value = value.split_once('#').map_or(value, |(v, _)| v).trim_end();
             let bare = !key.is_empty()
@@ -964,7 +960,7 @@ mod tests {
 
     #[test]
     fn only_a_regular_file_named_v2_toml_counts() {
-        // 18.1, DOCS 14: a folder named v2.toml (off Windows also a broken link, a link loop, a
+        // 18.1, DOCS 14: a folder named v2.toml (also a broken link, a link loop, a
         // pipe or a link to a device) is passed over, and the search goes on to the parent's
         // file; a link to a regular file counts.
         let d = temp("notafile");
@@ -1054,7 +1050,7 @@ mod tests {
         let e = project("cmdold", "[lang.py]\ncommand = [\"python3\"]\n").unwrap_err().0;
         assert!(e.ends_with("v2.toml: config error: [lang.py] command is program now: rename the key"), "{e}");
         assert_eq!(toml_string("it's \"x\"\\y"), "\"it's \\\"x\\\"\\\\y\"");
-        // Explorer's "Copy as path" in a TOML string: the quotes are taken off (18.1).
+        // A path pasted with its quotes into a TOML string: they are taken off (18.1).
         let exe = "/opt/my python/bin/python3";
         let cfg = project("cmdpasted", &format!("[lang.py]\nprogram = ['\"{exe}\"', \"-X\"]\n")).unwrap();
         assert_eq!(cfg.engines["py"].command.as_ref().unwrap().value, [exe, "-X"]);
@@ -1159,8 +1155,8 @@ mod tests {
 
     #[test]
     fn windows_habits_get_hints() {
-        // A Windows path in "…" reads its backslashes as escapes: the hint says what to write (18.5).
-        let hint = "\n  hint: in \"…\", a backslash starts an escape: write Windows paths with / or in single quotes, as in venv = 'C:\\proj\\.venv'";
+        // A path in "…" reads its backslashes as escapes: the hint says what to write (18.5).
+        let hint = "\n  hint: in \"…\", a backslash starts an escape: write a path with one in single quotes, as in venv = 'a\\new'";
         for toml_text in ["[python]\nvenv = \"C:\\Users\\me\\proj\\.venv\"\n", "[python]\nvenv = \"D:\\projects\\new\\.venv\"\n"] {
             let e = project("backslash", toml_text).unwrap_err().0;
             assert!(e.contains(": config error: ") && e.ends_with(hint), "{toml_text:?}: {e}");
@@ -1187,7 +1183,7 @@ mod tests {
         std::fs::write(d.join("v2.toml"), bytes).unwrap();
         let e = load_from(&d, vars(&[])).unwrap_err().0;
         assert!(e.ends_with("v2.toml: config error: the file is not valid UTF-8: it is UTF-16 (what Windows PowerShell's > and Out-File write); save it as UTF-8"), "{e}");
-        // An older encoding: off Windows, iconv's line names this v2.toml, not old.v2 (round 20),
+        // An older encoding: iconv's line names this v2.toml, not old.v2 (round 20),
         // by its path, as the tests' folder isn't the file's (tests/run.rs runs it in both).
         std::fs::write(d.join("v2.toml"), b"# Gr\xfc\xdfe\n").unwrap();
         let e = load_from(&d, vars(&[])).unwrap_err().0;
@@ -1201,7 +1197,7 @@ mod tests {
         assert_eq!(iconv_files(&std::env::current_dir().unwrap().join("v2.toml")), "v2.toml > new.toml && mv new.toml v2.toml");
         assert_eq!(iconv_files(Path::new("/my proj/v2.toml")), "\"/my proj/v2.toml\" > \"/my proj/new.toml\" && mv \"/my proj/new.toml\" \"/my proj/v2.toml\"");
     
-        // cmd's `set V2_LANG_PY="C:\…\python.exe"` keeps its quotes; one pair is taken off (18.4).
+        // One pair of quotes around the value is taken off (18.4).
         let exe = "/opt/python 3/bin/python3";
         let cfg = project_env("quoted", "", &[("V2_LANG_PY", &format!("\"{exe}\""))]).unwrap();
         assert_eq!(cfg.engines["py"].command.as_ref().unwrap().value, vec![exe]);
@@ -1251,9 +1247,9 @@ mod tests {
         assert_eq!(py[2], cfg.root.join("./run.sh").to_string_lossy());
         assert_eq!(&py[3..], ["-X", "-a/b", "{x}/y", "utf8", "cd src/x && make", "lib/missing.py"]);
         assert_eq!(cfg.engines["js"].command.as_ref().unwrap().value, vec!["node"]);
-        // Later elements with a root (Windows switches such as /c) are not paths to rewrite.
-        let switches = project("argvroot", "[lang.py]\nprogram = [\"cmd\", \"/c\", \"python\", \"/tools/x.py\"]\n").unwrap();
-        assert_eq!(switches.engines["py"].command.as_ref().unwrap().value, vec!["cmd", "/c", "python", "/tools/x.py"]);
+        // Later elements with a root are not paths to rewrite.
+        let rooted = project("argvroot", "[lang.py]\nprogram = [\"env\", \"python3\", \"/tools/x.py\"]\n").unwrap();
+        assert_eq!(rooted.engines["py"].command.as_ref().unwrap().value, vec!["env", "python3", "/tools/x.py"]);
     }
 
     #[test]
@@ -1273,7 +1269,7 @@ mod tests {
 
     #[test]
     fn engine_variables_name_tags_in_upper_case() {
-        // 18.4: off Windows the tag is upper case like the prefix, so no two variables name one
+        // 18.4: the tag is upper case like the prefix, so no two variables name one
         // engine.
         let d = temp("envcase");
         let cfg = load_from(&d, vars(&[("V2_LANG_Py", "a"), ("V2_LANG_py", "b")])).unwrap();
@@ -1292,7 +1288,7 @@ mod tests {
         assert!(perl.origin.ends_with("v2.toml"), "{}", perl.origin);
         assert_eq!(cfg.engines["ruby"].program.as_ref().map(|p| p.value.as_str()), Some("ruby3"));
         assert!(cfg.engines["ruby"].command.is_none());
-        // lua: a worker on Linux (roadmap 5.8), whose whole command it is; a run engine elsewhere.
+        // lua: a worker (roadmap 5.8), whose whole command it is.
         let lua = &cfg.engines["lua"];
         assert_eq!((lua.command.as_ref().map(|c| c.value.clone()), lua.program.is_none()), (Some(vec!["lua5".to_string()]), true));
     

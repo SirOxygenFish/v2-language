@@ -608,20 +608,43 @@ impl Interp {
 
     /// Steps 1-4, memoized for the run (15.1).
     fn artifact(&mut self, b: &EngineBlock, tag: &'static str, imports: &[Rc<str>]) -> Exec<Rc<Artifact>> {
-        if let Some(done) = self.compiled.memo.get(&b.unit_id) {
+        self.memoized(b.unit_id, |it| it.build(b, tag, imports))
+    }
+
+    /// What `make` gives for a block, made once a run (15.1): its error too.
+    fn memoized(&mut self, id: UnitId, make: impl FnOnce(&mut Self) -> Exec<Rc<Artifact>>) -> Exec<Rc<Artifact>> {
+        if let Some(done) = self.compiled.memo.get(&id) {
             return done.clone().map_err(Flow::Error);
         }
-        let r = self.build(b, tag, imports);
+        let r = make(self);
         match &r {
             Ok(a) => {
-                self.compiled.memo.insert(b.unit_id, Ok(a.clone()));
+                self.compiled.memo.insert(id, Ok(a.clone()));
             }
             Err(Flow::Error(e)) => {
-                self.compiled.memo.insert(b.unit_id, Err(e.clone()));
+                self.compiled.memo.insert(id, Err(e.clone()));
             }
             Err(_) => {}
         }
         r
+    }
+
+    /// The `flags` and `command` set for a language.
+    fn flags_and_command(&self, tag: &str) -> (Vec<String>, Option<Vec<String>>) {
+        let engine = self.registry.config().engines.get(tag);
+        let flags = engine.and_then(|e| e.flags.as_ref()).map(|f| f.value.clone()).unwrap_or_default();
+        (flags, engine.and_then(|e| e.command.as_ref()).map(|c| c.value.clone()))
+    }
+
+    /// The folder builds go in and whether it is the cache (15.6): without one, the run's own.
+    /// `what` starts the message of one that can't be made.
+    fn build_root(&self, at: Span, what: &str) -> Exec<(PathBuf, bool)> {
+        if let Some(root) = cache::root() {
+            return Ok((root, true));
+        }
+        let run = crate::config::rundir::run_dir().map_err(|m| self.raise(flow("IOError", m), at))?.join("build");
+        std::fs::create_dir_all(&run).map_err(|e| self.raise(flow("IOError", format!("{what}cannot make {}: {}", run.display(), crate::syntax::span::os_message(&e))), at))?;
+        Ok((run, false))
     }
 
     fn build(&mut self, b: &EngineBlock, tag: &'static str, imports: &[Rc<str>]) -> Exec<Rc<Artifact>> {
@@ -695,10 +718,7 @@ impl Interp {
             Vec::new()
         };
         // Step 3: the cache.
-        let cfg = self.registry.config();
-        let engine_cfg = cfg.engines.get(tag);
-        let flags = engine_cfg.and_then(|e| e.flags.as_ref()).map(|f| f.value.clone()).unwrap_or_default();
-        let command = engine_cfg.and_then(|e| e.command.as_ref()).map(|c| c.value.clone());
+        let (flags, command) = self.flags_and_command(tag);
         let tail = if crates.is_empty() { compile_args(lang, library, &dir, &flags) } else { cargo_args(library, &dir, &flags) };
         let headers = if lang.c_family() { cache::local_headers(&b.body, &dir) } else { Vec::new() };
         let crate_keys: Vec<String> = crates.iter().map(|c| c.path.as_ref().map_or_else(|| c.line.clone(), |p| format!("{} # {}", c.line, cache::folder_hash(p)))).collect();
@@ -718,14 +738,7 @@ impl Interp {
             });
         }
         let k = cache::key(&parts);
-        let (root, cached) = match cache::root() {
-            Some(r) => (r, true),
-            None => {
-                let run = crate::config::rundir::run_dir().map_err(|m| self.raise(flow("IOError", m), at))?.join("build");
-                std::fs::create_dir_all(&run).map_err(|e| self.raise(flow("IOError", format!("cannot make {}: {}", run.display(), crate::syntax::span::os_message(&e))), at))?;
-                (run, false)
-            }
-        };
+        let (root, cached) = self.build_root(at, "")?;
         let name = cache::artifact_name(&k, library);
         let entry = root.join(&k);
         let spans: Vec<(Rc<str>, Span)> = exports.iter().map(|(n, _, s, _)| (n.clone(), *s)).collect();
@@ -1014,21 +1027,11 @@ impl Interp {
     /// the block's text, the command and `ext` (15.6), memoized for the run as a compiled
     /// block's build is. The program's path.
     pub(crate) fn built_custom(&mut self, b: &EngineBlock, engine: &crate::engines::resolve::ResolvedEngine) -> Exec<PathBuf> {
-        if let Some(done) = self.compiled.memo.get(&b.unit_id) {
-            return done.clone().map(|a| a.path.clone()).map_err(Flow::Error);
-        }
-        let r = self.build_custom(b, engine);
-        match &r {
-            Ok(path) => {
-                let art = Artifact { path: path.clone(), entry: PathBuf::new(), cached: false, fresh: false, library: false, exports: Vec::new() };
-                self.compiled.memo.insert(b.unit_id, Ok(Rc::new(art)));
-            }
-            Err(Flow::Error(e)) => {
-                self.compiled.memo.insert(b.unit_id, Err(e.clone()));
-            }
-            Err(_) => {}
-        }
-        r
+        let art = self.memoized(b.unit_id, |it| {
+            let path = it.build_custom(b, engine)?;
+            Ok(Rc::new(Artifact { path, entry: PathBuf::new(), cached: false, fresh: false, library: false, exports: Vec::new() }))
+        })?;
+        Ok(art.path.clone())
     }
 
     fn build_custom(&mut self, b: &EngineBlock, engine: &crate::engines::resolve::ResolvedEngine) -> Exec<PathBuf> {
@@ -1047,14 +1050,7 @@ impl Interp {
         let parts = cache::KeyParts { engine: tag, mode: "build", command: Some(&cfg.command), flags: &flags, prelude: "", source: &b.body, ordinal: 0, headers: &[], crates: &[] };
         let k = cache::key(&parts);
         let io = |what: &str, e: std::io::Error| flow("IOError", format!("cannot build the block: {what}: {}", crate::syntax::span::os_message(&e)));
-        let root = match cache::root() {
-            Some(r) => r,
-            None => {
-                let run = crate::config::rundir::run_dir().map_err(|m| self.raise(flow("IOError", m), at))?.join("build");
-                std::fs::create_dir_all(&run).map_err(|e| self.raise(io(&format!("cannot make {}", run.display()), e), at))?;
-                run
-            }
-        };
+        let (root, _) = self.build_root(at, "cannot build the block: ")?;
         let name = cache::artifact_name(&k, false);
         if root.join(&k).join(&name).is_file() {
             return Ok(root.join(&k).join(&name));
@@ -1486,23 +1482,13 @@ impl Interp {
         }
         let gen = shims::Generated { source: main, header: None, extra, prelude, shim_lines: Vec::new(), import_lines: Vec::new(), file: "main.go", body_line: 1, gen_line: 0 };
         // 15.6's key: the library's.
-        let cfg = self.registry.config();
-        let engine_cfg = cfg.engines.get("go");
-        let flags = engine_cfg.and_then(|e| e.flags.as_ref()).map(|f| f.value.clone()).unwrap_or_default();
-        let command = engine_cfg.and_then(|e| e.command.as_ref()).map(|c| c.value.clone());
+        let (flags, command) = self.flags_and_command("go");
         let script = self.sm.file(reached.unit_id.file).path.clone();
         let dir = std::path::absolute(script.parent().unwrap_or(&script)).unwrap_or_default();
         let tail = compile_args(Lang::Go, true, &dir, &flags);
         let parts = cache::KeyParts { engine: "go", mode: "lib", command: command.as_deref(), flags: &tail, prelude: &gen.prelude, source: &source, ordinal: 0, headers: &[], crates: &[] };
         let k = cache::key(&parts);
-        let (root, cached) = match cache::root() {
-            Some(r) => (r, true),
-            None => {
-                let run = crate::config::rundir::run_dir().map_err(|m| self.raise(flow("IOError", m), at))?.join("build");
-                std::fs::create_dir_all(&run).map_err(|e| self.raise(flow("IOError", format!("cannot make {}: {}", run.display(), crate::syntax::span::os_message(&e))), at))?;
-                (run, false)
-            }
-        };
+        let (root, cached) = self.build_root(at, "")?;
         let name = cache::artifact_name(&k, true);
         let entry = root.join(&k);
         let art = |fresh: bool| Rc::new(Artifact { path: entry.join(&name), entry: entry.clone(), cached, fresh, library: true, exports: Vec::new() });

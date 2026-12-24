@@ -5,6 +5,7 @@
 
 use std::rc::Rc;
 
+use super::ast::{Arg, Expr, ExprKind};
 use super::scan::{self, Dialect, Profile};
 use super::span::{FileId, SourceMap, Span};
 use super::token::{BraceKind, Delim, FPartTok, Kw, Op, RawBody, Tok, Token};
@@ -436,7 +437,7 @@ impl<'a> Lexer<'a> {
                     self.bump();
                     self.push(Tok::Semi, m);
                 }
-                // A `#!` first line, as Unix scripts start, is skipped like a comment (3.2), so
+                // A `#!` first line, as scripts start, is skipped like a comment (3.2), so
                 // `#!/usr/bin/env v2` runs a script marked executable.
                 '#' if self.pos == 0 && self.src.starts_with("#!") => {
                     while !matches!(self.peek(), None | Some('\n')) {
@@ -1618,7 +1619,7 @@ impl<'a> Lexer<'a> {
         let quote_next = matches!(self.peek_at(1), Some('"' | '\''));
         match self.peek() {
             Some('"' | '\'') => self.string(StrKind::Plain, m)?,
-            // A raw string suits Windows paths: extern r"C:\libs\x.dll" (16.2).
+            // extern r"/opt/x/libx.so" (16.2).
             Some('r') if quote_next => {
                 self.bump();
                 self.string(StrKind::Raw, m)?
@@ -1825,6 +1826,34 @@ pub fn decimal_comma_hint(groups: &[&str]) -> Option<String> {
         [whole, fraction] => Some(format!("decimal numbers use a point: write {whole}.{fraction}, not {whole},{fraction}")),
         _ => None,
     }
+}
+
+/// `sleep(0,5)`, `len(1,234,567.89)`: `decimal_comma_hint` for a call's arguments, of the first run
+/// of number literals with a `,` and no space between each that it takes as one number.
+pub fn decimal_comma_args(sm: &SourceMap, args: &[Arg]) -> Option<String> {
+    let literal = |arg: &Arg| match arg {
+        Arg::Pos(x @ Expr { kind: ExprKind::Int(_) | ExprKind::Float(_), .. }) => sm.file(x.span.file).text.get(x.span.lo as usize..x.span.hi as usize).map(|s| (x.span, s)),
+        _ => None,
+    };
+    // Each run of such literals, as written.
+    let mut k = 0;
+    while k < args.len() {
+        let mut groups = Vec::new();
+        while let Some((span, s)) = literal(&args[k]) {
+            groups.push(s);
+            let joined = args.get(k + 1).and_then(literal).is_some_and(|(next, _)| sm.file(span.file).text.get(span.hi as usize..next.lo as usize) == Some(","));
+            if !joined {
+                break;
+            }
+            k += 1;
+        }
+        let hint = decimal_comma_hint(&groups);
+        if hint.is_some() {
+            return hint;
+        }
+        k += 1;
+    }
+    None
 }
 
 /// The ASCII form of the full-width forms (U+FF01 to U+FF5E) that start `text`: `１２` is `12`
@@ -2145,7 +2174,7 @@ let n = names
         assert_eq!((msg.as_str(), line, col), ("@py block closes at a } that does not start its line", 2, 1));
         assert_eq!(err("@javascript\n{ 1 }"), "the { that opens a block must be on the same line as @js");
         // extern: raw-string paths, no fence advice, no keyword alias.
-        assert!(lex_str("extern r\"C:\\libs\\foo.dll\" { int f(void); }").is_ok());
+        assert!(lex_str("extern r\"/opt/x/libx.so\" { int f(void); }").is_ok());
         assert_eq!(err("extern b\"m\" { }"), "the library name must be a plain \"…\" or raw r\"…\" string");
         assert_eq!(err("extern \"m\" as for { }"), "expected a name after `as`, found keyword `for`");
         let id = sm.add(PathBuf::from("e.v2"), "e.v2".into(), "extern \"m\" {\n  double cos(double x); }");

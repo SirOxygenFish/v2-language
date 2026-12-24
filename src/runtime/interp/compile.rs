@@ -84,25 +84,7 @@ fn holds(e: &Expr, what: &dyn Fn(&ExprKind) -> bool) -> bool {
     if super::vm::stack_too_deep() {
         return true;
     }
-    if what(&e.kind) {
-        return true;
-    }
-    let h = |x: &Expr| holds(x, what);
-    match &e.kind {
-        ExprKind::FStr(parts) => parts.iter().any(|p| matches!(p, crate::syntax::ast::FPart::Expr { expr, .. } if h(expr))),
-        ExprKind::List(xs) => xs.iter().any(h),
-        ExprKind::Dict(entries) => entries.iter().any(|(k, v)| matches!(k, crate::syntax::ast::DictKey::Computed(k) if h(k)) || h(v)),
-        ExprKind::Unary(_, _, x) | ExprKind::OptChain(x) => h(x),
-        ExprKind::Binary(_, _, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::Coalesce(a, b) => h(a) || h(b),
-        ExprKind::Ternary(c, a, b) => h(c) || h(a) || h(b),
-        ExprKind::Call { callee, args, .. } => h(callee) || args.iter().any(|a| match a {
-            Arg::Pos(x) | Arg::Named(_, x) | Arg::Spread(x) => h(x),
-        }),
-        ExprKind::Index { obj, index, .. } => h(obj) || h(index),
-        ExprKind::Slice { obj, lo, hi, .. } => h(obj) || lo.as_deref().is_some_and(h) || hi.as_deref().is_some_and(h),
-        ExprKind::Member { obj, .. } => h(obj),
-        _ => false,
-    }
+    what(&e.kind) || e.any_child(|x| holds(x, what))
 }
 
 /// The locals a body's nested framed scopes need at most, below its own.
@@ -1749,7 +1731,7 @@ impl Compiler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syntax::ast::{FuncBody, FuncDecl};
+    use crate::syntax::ast::walk_stmts;
 
     /// The loops at any depth, each a region if the walker reaches it (4.5).
     fn loops_in_stmt<'a>(s: &'a Stmt, out: &mut Vec<&'a Stmt>) {
@@ -1771,95 +1753,23 @@ mod tests {
         }
     }
 
-    fn funcs_in_stmt<'a>(s: &'a Stmt, out: &mut Vec<&'a FuncDecl>) {
-        match &s.kind {
-            StmtKind::Let(_, e) | StmtKind::Return(e) => e.iter().for_each(|e| funcs_in_expr(e, out)),
-            StmtKind::Const(_, e) | StmtKind::Expr(e) | StmtKind::Throw(e) => funcs_in_expr(e, out),
-            StmtKind::Lang { entries, .. } => entries.iter().for_each(|(_, e)| funcs_in_expr(e, out)),
-            StmtKind::Assign { target, value, .. } => {
-                match target {
-                    Target::Name(..) => {}
-                    Target::Member(o, _) => funcs_in_expr(o, out),
-                    Target::Index(o, k, _) => {
-                        funcs_in_expr(o, out);
-                        funcs_in_expr(k, out);
-                    }
+    /// The functions at any depth, in source order.
+    fn funcs_in(program: &[Stmt]) -> Vec<&FuncDecl> {
+        let out = std::cell::RefCell::new(Vec::new());
+        walk_stmts(
+            program,
+            &mut |s| {
+                if let StmtKind::Func(d) = &s.kind {
+                    out.borrow_mut().push(&**d);
                 }
-                funcs_in_expr(value, out);
-            }
-            StmtKind::If { arms, else_ } => {
-                for (c, b) in arms {
-                    funcs_in_expr(c, out);
-                    b.stmts.iter().for_each(|s| funcs_in_stmt(s, out));
+            },
+            &mut |e| {
+                if let ExprKind::Func(d) = &e.kind {
+                    out.borrow_mut().push(&**d);
                 }
-                else_.iter().for_each(|b| b.stmts.iter().for_each(|s| funcs_in_stmt(s, out)));
-            }
-            StmtKind::While { cond, body } => {
-                funcs_in_expr(cond, out);
-                body.stmts.iter().for_each(|s| funcs_in_stmt(s, out));
-            }
-            StmtKind::For { iter, body, .. } => {
-                match iter {
-                    ForIter::Value(e) => funcs_in_expr(e, out),
-                    ForIter::Range(a, b) => {
-                        funcs_in_expr(a, out);
-                        funcs_in_expr(b, out);
-                    }
-                }
-                body.stmts.iter().for_each(|s| funcs_in_stmt(s, out));
-            }
-            StmtKind::Try { body, catch, finally } => {
-                for b in std::iter::once(body).chain(catch.iter().map(|(_, b)| b)).chain(finally.iter()) {
-                    b.stmts.iter().for_each(|s| funcs_in_stmt(s, out));
-                }
-            }
-            StmtKind::Func(d) => funcs_in_decl(d, out),
-            _ => {}
-        }
-    }
-
-    fn funcs_in_decl<'a>(d: &'a FuncDecl, out: &mut Vec<&'a FuncDecl>) {
-        out.push(d);
-        d.params.iter().filter_map(|(_, x)| x.as_ref()).for_each(|x| funcs_in_expr(x, out));
-        match &d.body {
-            FuncBody::Expr(e) => funcs_in_expr(e, out),
-            FuncBody::Block(b) => b.stmts.iter().for_each(|s| funcs_in_stmt(s, out)),
-        }
-    }
-
-    fn funcs_in_expr<'a>(e: &'a Expr, out: &mut Vec<&'a FuncDecl>) {
-        match &e.kind {
-            ExprKind::FStr(parts) => parts.iter().for_each(|p| {
-                if let FPart::Expr { expr, .. } = p {
-                    funcs_in_expr(expr, out)
-                }
-            }),
-            ExprKind::List(xs) => xs.iter().for_each(|x| funcs_in_expr(x, out)),
-            ExprKind::Dict(entries) => entries.iter().for_each(|(k, v)| {
-                if let DictKey::Computed(k) = k {
-                    funcs_in_expr(k, out);
-                }
-                funcs_in_expr(v, out);
-            }),
-            ExprKind::Unary(_, _, x) | ExprKind::OptChain(x) | ExprKind::Member { obj: x, .. } => funcs_in_expr(x, out),
-            ExprKind::Binary(_, _, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::Coalesce(a, b) | ExprKind::Index { obj: a, index: b, .. } => {
-                funcs_in_expr(a, out);
-                funcs_in_expr(b, out);
-            }
-            ExprKind::Ternary(a, b, c) => [a, b, c].iter().for_each(|x| funcs_in_expr(x, out)),
-            ExprKind::Call { callee, args, .. } => {
-                funcs_in_expr(callee, out);
-                args.iter().for_each(|a| match a {
-                    Arg::Pos(x) | Arg::Named(_, x) | Arg::Spread(x) => funcs_in_expr(x, out),
-                });
-            }
-            ExprKind::Slice { obj, lo, hi, .. } => {
-                funcs_in_expr(obj, out);
-                lo.iter().chain(hi.iter()).for_each(|x| funcs_in_expr(x, out));
-            }
-            ExprKind::Func(d) => funcs_in_decl(d, out),
-            _ => {}
-        }
+            },
+        );
+        out.into_inner()
     }
 
     /// The review of 5.7: an engine block in a statement compiled code hands to the walker (`op=`
@@ -1869,9 +1779,7 @@ mod tests {
     fn a_walker_statement_holding_a_block_needs_heap_frames() {
         let compiled = |src: &str| {
             let program = crate::syntax::parser::parse_str(src).unwrap();
-            let mut decls = Vec::new();
-            program.iter().for_each(|s| funcs_in_stmt(s, &mut decls));
-            compile(decls[0]).map(|c| c.framed)
+            compile(funcs_in(&program)[0]).map(|c| c.framed)
         };
         assert_eq!(compiled("func f(k) {\n    nope += @py(k) { k }\n    return k\n}\n"), Err(Why::Ineligible));
         assert_eq!(compiled("func f(k) {\n    nope += len([() => k])\n    return k\n}\n"), Ok(true));
@@ -1913,9 +1821,7 @@ mod tests {
                     Err(Why::Frame) => left.push(format!("{} line {}: a loop asked for a frame", p.display(), s.span.line)),
                 }
             }
-            let mut decls = Vec::new();
-            program.iter().for_each(|s| funcs_in_stmt(s, &mut decls));
-            for d in decls {
+            for d in funcs_in(&program) {
                 match compile(d) {
                     Ok(code) => {
                         compiled += 1;

@@ -13,15 +13,12 @@ pub mod parallel;
 pub mod strings;
 pub mod value;
 
-use std::collections::HashMap;
-use std::path::Path;
 use std::rc::Rc;
 
 use crate::engines::registry::Registry;
 use crate::engines::resolve::CacheMode;
-use crate::syntax::span::{os_message, LoadError, SourceMap};
-use crate::syntax::{check, lexer, parser};
-use error::{render_diag, render_error, Flow};
+use crate::syntax::span::{os_message, SourceMap};
+use error::{render_error, Flow};
 use interp::Interp;
 
 /// `v2 FILE [ARGS...]` on the interpreter thread; returns the exit code (6.1, 6.5).
@@ -38,43 +35,10 @@ pub fn run_script(path: &str, args: Vec<String>, cfg: Rc<crate::config::Config>)
         }
     };
     let mut sm = SourceMap::new();
-    let file = match sm.load(Path::new(path)) {
-        Ok(id) => id,
-        Err(LoadError::Io(msg, hint)) => {
-            stderrln!("v2: {msg}");
-            // What to do next (19.1).
-            if let Some(h) = hint {
-                stderrln!("{h}");
-            }
-            return 2;
-        }
-        Err(LoadError::NotUtf8 { display, line, col, message }) => {
-            stderrln!("{display}:{line}:{col}: SyntaxError: {message}");
-            return 1;
-        }
+    let (file, program, parsed) = match module::load_entry(&mut sm, path, &note) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
     };
-    let mut program = match lexer::lex(&sm, file).and_then(|toks| parser::parse_program(&sm, toks)) {
-        Ok(p) => p,
-        Err(d) => {
-            stderr!("{}", render_diag(&sm, &d));
-            note();
-            return 1;
-        }
-    };
-    // Static checks report every violation, in source order (4.5).
-    let diags = check::check(&program);
-    if !diags.is_empty() {
-        for d in &diags {
-            stderr!("{}", render_diag(&sm, d));
-        }
-        note();
-        return 1;
-    }
-    crate::syntax::resolve::resolve(&mut program);
-    // Every file the import literals name, depth-first; their diagnostics wait for the
-    // import that reaches them (6.1 step 2).
-    let mut parsed = HashMap::new();
-    module::parse_graph(&mut sm, file, &program, &mut parsed);
     // A script v2 build can build runs as its program when there is one (INTERNALS 23.5).
     let cached = crate::build::runs::find(path, &sm, file, &program, &parsed);
     if let Some(c) = &cached {

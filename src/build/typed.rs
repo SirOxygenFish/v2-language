@@ -256,65 +256,19 @@ impl<'a> Index<'a> {
 
     fn expr(&mut self, e: &'a Expr) {
         match &e.kind {
-            ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bytes(_) => {}
-            ExprKind::Block(b) => b.args.iter().for_each(|(_, x)| self.expr(x)),
             ExprKind::Name(n, loc) => {
                 if let Some(v) = self.var(*loc, n) {
                     self.uses.insert(addr(e), v);
                 }
             }
-            ExprKind::FStr(parts) => {
-                for p in parts {
-                    if let crate::syntax::ast::FPart::Expr { expr, .. } = p {
-                        self.expr(expr);
-                    }
-                }
-            }
-            ExprKind::List(xs) => {
-                for x in xs {
-                    self.expr(x);
-                }
-            }
-            ExprKind::Dict(kvs) => {
-                for (k, v) in kvs {
-                    if let crate::syntax::ast::DictKey::Computed(k) = k {
-                        self.expr(k);
-                    }
-                    self.expr(v);
-                }
-            }
-            ExprKind::Unary(_, _, x) | ExprKind::OptChain(x) | ExprKind::Member { obj: x, .. } => self.expr(x),
-            ExprKind::Binary(_, _, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::Coalesce(a, b) => {
-                self.expr(a);
-                self.expr(b);
-            }
-            ExprKind::Ternary(c, a, b) => {
-                self.expr(c);
-                self.expr(a);
-                self.expr(b);
-            }
             ExprKind::Call { callee, args, .. } => {
-                self.expr(callee);
-                for a in args {
-                    match a {
-                        Arg::Pos(x) | Arg::Named(_, x) | Arg::Spread(x) => self.expr(x),
-                    }
-                }
+                e.children(|x| self.expr(x));
                 if let Some(&v) = self.uses.get(&addr(&**callee)) {
                     self.calls.push((v, args));
                 }
             }
-            ExprKind::Index { obj, index, .. } => {
-                self.expr(obj);
-                self.expr(index);
-            }
-            ExprKind::Slice { obj, lo, hi, .. } => {
-                self.expr(obj);
-                for x in [lo, hi].into_iter().flatten() {
-                    self.expr(x);
-                }
-            }
             ExprKind::Func(d) => self.func(d),
+            _ => e.children(|x| self.expr(x)),
         }
     }
 }
@@ -1382,7 +1336,7 @@ impl<'p, 'a> W<'p, 'a> {
             ExprKind::Null => ("0".into(), Ty::Null),
             ExprKind::Bool(b) => (u8::from(*b).to_string(), Ty::Bool),
             ExprKind::Int(i) => (int_lit(*i), Ty::Int),
-            ExprKind::Float(x) => (format!("FB({:#x}ULL)", x.to_bits()), Ty::Float),
+            ExprKind::Float(x) => (format!("v2_dbits({:#x}ULL)", x.to_bits()), Ty::Float),
             ExprKind::Name(_, Loc::Slot { .. }) => {
                 let v = *self.p.ix.uses.get(&addr(e)).ok_or(Refuse::Never)?;
                 self.read(v)?

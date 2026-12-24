@@ -68,10 +68,9 @@ fn search(name: &str, l: &Lookup, wanted: usize) -> Vec<PathBuf> {
     };
     let as_path = Path::new(name);
     if name.contains(['/', '\\']) {
-        // `./x.bat` without the `.`, as cmd.exe shows a batch file's path.
+        // `./x` without the `.`.
         let p: PathBuf = l.cwd.join(as_path).components().collect();
         consider(&mut hits, p, false);
-    
         return hits;
     }
     let path = l.path.clone().unwrap_or_default();
@@ -95,7 +94,7 @@ fn search(name: &str, l: &Lookup, wanted: usize) -> Vec<PathBuf> {
 #[derive(Clone, Debug)]
 pub enum ProbeOutcome {
     Exited { code: Option<i32>, output: String },
-    /// Killed by this signal (Unix).
+    /// Killed by this signal.
     Killed(i32),
     TimedOut,
     SpawnFailed(String),
@@ -365,10 +364,9 @@ fn cache_key(spec: &EngineSpec, argv: &[OsString], path: &Path) -> Option<String
 }
 
 /// For a python in a venv (a `pyvenv.cfg` in its folder's parent): the stat of that `pyvenv.cfg`,
-/// and the path and stat of the program its `home` names (`python.exe` there on Windows, else
-/// `python3`), a missing one as a value of its own (7.7). A Windows venv's python is a copied
-/// launcher whose own file doesn't change when that Python is uninstalled or `home` is edited.
-/// Nothing for another python.
+/// and the path and stat of the program its `home` names (`base_python`), a missing one as a
+/// value of its own (7.7): a venv made with `--copies` has a python whose own file doesn't change
+/// when that Python is uninstalled or `home` is edited. Nothing for another python.
 fn venv_stamps(python: &Path) -> Vec<Vec<u8>> {
     let Some(venv) = venv_of(python) else { return Vec::new() };
     let stamp = |p: &Path| match std::fs::metadata(p) {
@@ -446,9 +444,8 @@ pub fn source_label(from: &ConfigSource) -> String {
 
 /// A `V2_LANG_<TAG>` value that is `~` or starts with `~/` (`~\`), which config joined to the
 /// cwd as any relative path (18.4): what to do (7.6). After `~/`, the variable set with the path
-/// written out, as a shell expands it in double quotes: `V2_LANG_PY="$HOME/bin/python3"`, on
-/// Windows PowerShell's `$env:V2_LANG_PY = "$env:USERPROFILE\py\python.exe"`; a bare `~` (or
-/// `~/`, `~\`), the home folder and no program, gets no example.
+/// written out, as a shell expands it in double quotes: `V2_LANG_PY="$HOME/bin/python3"`; a bare
+/// `~` (or `~/`, `~\`), the home folder and no program, gets no example.
 fn env_tilde(var: &str, name: &str) -> Option<String> {
     let p = Path::new(name);
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -462,9 +459,7 @@ fn env_tilde(var: &str, name: &str) -> Option<String> {
     if rest.is_empty() {
         return Some(what);
     }
-    let (home, sep) = ("$HOME", "/");
-    let path = format!("{home}{sep}{}", rest.replace(['/', '\\'], sep));
-    Some(format!("{what}, as in {var}=\"{path}\""))
+    Some(format!("{what}, as in {var}=\"$HOME/{}\"", rest.replace('\\', "/")))
 }
 
 /// A configured program's path as messages and doctor show it: its control characters escaped
@@ -485,7 +480,7 @@ fn set_by(from: &ConfigSource) -> String {
 pub struct ResolvedEngine {
     pub spec: Rc<EngineSpec>,
     pub origin: Origin,
-    /// `[C:\Windows\py.exe, -3]`: the program, absolute, then its prefix arguments. ts: js's.
+    /// `[/usr/bin/env, python3]`: the program, absolute, then its prefix arguments. ts: js's.
     pub argv: Vec<OsString>,
     pub version: Option<Version>,
     pub skipped: Vec<(PathBuf, String)>,
@@ -554,8 +549,8 @@ fn pyvenv_value(venv: &Path, key: &str) -> Option<String> {
     text.lines().filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim().eq_ignore_ascii_case(key)).map(|(_, v)| v.trim().to_string())
 }
 
-/// The virtual environment `python` is in: the folder above its `bin` (`Scripts`) folder, when
-/// that holds a `pyvenv.cfg`.
+/// The virtual environment `python` is in: the folder above its `bin` folder, when that holds a
+/// `pyvenv.cfg`.
 pub fn venv_of(python: &Path) -> Option<PathBuf> {
     python.parent()?.parent().filter(|v| v.join("pyvenv.cfg").is_file()).map(Path::to_path_buf)
 }
@@ -579,11 +574,9 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
     a == b || std::fs::canonicalize(a).ok().is_some_and(|a| std::fs::canonicalize(b).ok() == Some(a))
 }
 
-/// Where a venv's packages are: `lib/python3.X/site-packages`, Windows `Lib\site-packages` (which
-/// may not be there).
+/// Where a venv's packages are: `lib/python3.X/site-packages` (which may not be there).
 pub fn site_packages(venv: &Path) -> Vec<PathBuf> {
-    let unix = std::fs::read_dir(venv.join("lib")).into_iter().flatten().flatten().map(|e| e.path().join("site-packages"));
-    std::iter::once(venv.join("Lib").join("site-packages")).chain(unix).collect()
+    std::fs::read_dir(venv.join("lib")).into_iter().flatten().flatten().map(|e| e.path().join("site-packages")).collect()
 }
 
 /// Whether the venv has pip: a `pip` folder in its site-packages. True when V2 can't tell (no
@@ -607,8 +600,8 @@ pub fn remake_venv(venv: &Path, l: &Lookup) -> String {
 }
 
 /// The Python a venv was made from, as its `pyvenv.cfg`'s `home` (an absolute folder) names it:
-/// `python.exe` there on Windows; elsewhere the first there of `python3`, `python3.X` of the
-/// venv's version and `python`, else `python3` (7.6).
+/// the first there of `python3`, `python3.X` of the venv's version and `python`, else `python3`
+/// (7.6).
 fn base_python(venv: &Path) -> Option<PathBuf> {
     let home = pyvenv_value(venv, "home").map(PathBuf::from).filter(|h| h.is_absolute())?;
     let versioned = made_with(venv).map(|(major, minor)| format!("python{major}.{minor}"));
@@ -644,19 +637,18 @@ fn base_has_module(venv: &Path, module: &str) -> bool {
     pythons.any(|p| p.join("site-packages").join(module).is_dir() || p.join("dist-packages").join(module).is_dir())
 }
 
-/// After a verb ("make it again", "(create it"): `{sep}py -m venv {args}` with `venv_maker`'s
-/// command, else ` with the Python you want{sep}its python.exe -m venv {args}` (`python3` off
-/// Windows) (7.6).
+/// After a verb ("make it again", "(create it"): `{sep}python3 -m venv {args}` with
+/// `venv_maker`'s command, else ` with the Python you want{sep}its python3 -m venv {args}` (7.6).
 pub fn with_maker(maker: Option<String>, sep: &str, args: &str) -> String {
     match maker {
         Some(command) => format!("{sep}{command} {args}"),
-        None => format!(" with the Python you want{sep}its {} -m venv {args}", "python3"),
+        None => format!(" with the Python you want{sep}its python3 -m venv {args}"),
     }
 }
 
 /// A venv whose `pyvenv.cfg`'s `home` names a Python that isn't there any more (it was moved or
-/// uninstalled), so its python can't run (Windows' copied launcher says `No Python at '…'`): what
-/// is wrong and what to do (7.6). `None` while that Python is there, or with no `home`.
+/// uninstalled), so its python can't run: what is wrong and what to do (7.6). `None` while that
+/// Python is there, or with no `home`.
 fn base_gone(venv: &Path, l: &Lookup) -> Option<String> {
     let base = base_python(venv).filter(|b| !b.is_file())?;
     Some(format!("the Python this venv was made from, {}, isn't there any more: put it back, or {}", base.display(), remake_venv(venv, l)))
@@ -664,69 +656,65 @@ fn base_gone(venv: &Path, l: &Lookup) -> Option<String> {
 
 /// When `V2_LANG_PY` wins over the `[python] venv` of the project's `v2.toml` (18.3): that venv,
 /// and what doctor's note (19.2) and an ImportError's hint (13.5) say, `V2_LANG_PY is set, so
-/// [python] venv 'C:\p\.venv' (v2.toml) isn't used: to use it, Remove-Item Env:V2_LANG_PY`.
-/// None when unsetting it wouldn't help: a venv the other system made (DOCS 14's project used from
-/// Windows and WSL names that in v2.toml, this system's in V2_LANG_PY), one without a python
-/// for this system, or V2_LANG_PY naming that venv's own python.
+/// [python] venv '/p/.venv' (v2.toml) isn't used: to use it, unset V2_LANG_PY`.
+/// None when unsetting it wouldn't help: a venv made on Windows (a project used there and in WSL
+/// may name that one in v2.toml, Linux's in V2_LANG_PY), one without a `bin/python`, or
+/// V2_LANG_PY naming that venv's own python.
 pub fn unused_venv(cfg: &Config) -> Option<(PathBuf, String)> {
     let command = cfg.engines.get("py")?.command.as_ref()?;
     let ConfigSource::Env(var) = &command.from else { return None };
     let venv = cfg.python_venv.as_ref().filter(|v| matches!(v.from, ConfigSource::Project(_)))?;
     let names: &[&str] = &["bin/python", "bin/python3"];
-    let usable = names.iter().any(|n| venv.value.join(n).is_file()) && made_elsewhere(&venv.value).is_none();
+    let usable = names.iter().any(|n| venv.value.join(n).is_file()) && !made_on_windows(&venv.value);
     let own = command.value.first().and_then(|c| venv_of(Path::new(c))).is_some_and(|v| same_path(&v, &venv.value));
     if !usable || own {
         return None;
     }
-    let unset = format!("unset {var}");
     let shown = crate::syntax::span::shown_path(&venv.value.display().to_string());
-    Some((venv.value.clone(), format!("{var} is set, so [python] venv '{shown}' (v2.toml) isn't used: to use it, {unset}")))
+    Some((venv.value.clone(), format!("{var} is set, so [python] venv '{shown}' (v2.toml) isn't used: to use it, unset {var}")))
 }
 
-/// A js program that is npm's, not Node.js (`npm.cmd`, `npx`, `corepack`, or another with a
-/// `node.exe` beside it), named where Node.js belongs (7.6): what to name instead, `that is npm,
-/// not Node.js: point it at node.exe in the same folder (C:\node\node.exe)`.
+/// A js program that is npm's, not Node.js (`npm`, `npx`, `corepack`, or another with a `node`
+/// beside it), named where Node.js belongs (7.6): what to name instead, `that is npm, not
+/// Node.js: point it at node in the same folder (/opt/node/bin/node)`.
 fn npm_fix(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_string_lossy().to_ascii_lowercase();
-    let exe = "node";
-    let node = path.parent()?.join(exe);
+    let node = path.parent()?.join("node");
     let beside = stem != "node" && node.is_file();
     if !beside && !["npm", "npx", "corepack"].contains(&stem.as_str()) {
         return None;
     }
     Some(if beside {
-        format!("that is {stem}, not Node.js: point it at {exe} in the same folder ({})", node.display())
+        format!("that is {stem}, not Node.js: point it at node in the same folder ({})", node.display())
     } else {
-        format!("that is {stem}, not Node.js: point it at Node.js's {exe}")
+        format!("that is {stem}, not Node.js: point it at Node.js's node")
     })
 }
 
-/// A venv the other system made, which that system may still use (one project folder used from
-/// Windows and from WSL), so never made again here (7.6): on Windows, one with a `bin/python` (or
-/// `python3`) and no `bin/python.exe` (MSYS2's has one), or whose `pyvenv.cfg`'s `home` is a POSIX
-/// path; elsewhere, one with a `Scripts/python.exe`, or a `home` with a drive letter or `\\`.
-/// The rest of the message after the venv's name: where it was made, and a venv for this system
-/// beside it (made with `venv_maker`'s Python), named in `V2_LANG_PY`.
+/// A venv made on Windows, which may still use it (one project folder used from there and from
+/// WSL), so never made again here (7.6). The rest of the message after the venv's name: where it
+/// was made, and a venv for this system beside it (made with `venv_maker`'s Python), named in
+/// `V2_LANG_PY`.
 pub fn foreign_venv(venv: &Path, l: &Lookup) -> Option<String> {
-    let made_on = made_elsewhere(venv)?;
-    let this = "linux";
-    let new = venv.parent().unwrap_or(venv).join(format!(".venv-{this}"));
+    if !made_on_windows(venv) {
+        return None;
+    }
+    let new = venv.parent().unwrap_or(venv).join(".venv-linux");
     let word = |p: &Path| crate::cli::shell_word(&p.display().to_string());
-    let set = format!("export V2_LANG_PY={}", word(&new.join("bin").join("python")));
     Some(format!(
-        "was made on {made_on}: keep it, make one for this system beside it{}, and name its python in V2_LANG_PY, which wins over [python] venv ({set}), or run V2 on that system",
-        with_maker(venv_maker(None, l), ", ", &word(&new))
+        "was made on Windows: keep it, make one for this system beside it{}, and name its python in V2_LANG_PY, which wins over [python] venv (export V2_LANG_PY={}), or run V2 on that system",
+        with_maker(venv_maker(None, l), ", ", &word(&new)),
+        word(&new.join("bin").join("python"))
     ))
 }
 
-/// `foreign_venv`'s test: the other system that made `venv`, `Linux or macOS` or `Windows`.
-fn made_elsewhere(venv: &Path) -> Option<&'static str> {
+/// Whether `venv` was made on Windows: it has a `Scripts/python.exe`, or its `pyvenv.cfg`'s
+/// `home` starts with a drive letter or `\\`.
+fn made_on_windows(venv: &Path) -> bool {
     let home = pyvenv_value(venv, "home").unwrap_or_default();
-    {
-        let h = home.as_bytes();
-        let drive = h.len() >= 3 && h[0].is_ascii_alphabetic() && h[1] == b':' && matches!(h[2], b'\\' | b'/');
-        (drive || home.starts_with(r"\\") || venv.join("Scripts").join("python.exe").is_file()).then_some("Windows")
-    }
+    let h = home.as_bytes();
+    let drive = h.len() >= 3 && h[0].is_ascii_alphabetic() && h[1] == b':' && matches!(h[2], b'\\' | b'/');
+    drive || home.starts_with(r"\\") || venv.join("Scripts").join("python.exe").is_file()
 }
 
 /// Where a link that leads nowhere was meant to lead: its last link's target, a relative one read
@@ -769,17 +757,15 @@ fn venv_mismatch(venv: &Path, probed: Version, who: &str, l: &Lookup) -> Option<
 
 /// The activated venv (`VIRTUAL_ENV`), when the search can't use its python: one that links to
 /// nothing or is missing, which the search never meets, or one that is there but whose version
-/// probe failed (among `skipped`, the search's: Windows' copied launcher, once the Python it runs
-/// is uninstalled, says `No Python at '…'`). What is wrong and what to do, for doctor's note
+/// probe failed (among `skipped`, the search's). What is wrong and what to do, for doctor's note
 /// (19.2) and an `ImportError`'s hint (13.5); `None` when its python is there and wasn't skipped
-/// for that. `l`: where `venv_maker` looks for `py`.
+/// for that. `l`: where `venv_maker` looks for `python3`.
 pub fn activated_venv_problem(venv: &Path, skipped: &[(PathBuf, String)], l: &Lookup) -> Option<String> {
     let names: &[&str] = &["bin/python3", "bin/python"];
     let pythons: Vec<PathBuf> = names.iter().map(|n| venv.join(n)).collect();
     let who = format!("the activated venv {} (VIRTUAL_ENV)", crate::syntax::span::shown_path(&venv.display().to_string()));
     if pythons.iter().any(|p| p.is_file()) {
         let said = failed_probe_in(venv, skipped)?;
-        // Its python is Windows' copied launcher, which can't run once the Python is gone.
         return Some(match base_gone(venv, l) {
             Some(gone) => format!("{who} has a python that doesn't run, so V2 can't use it: {gone}"),
             None => format!("{who} has a python that doesn't run ({said}), so V2 can't use it: {}", remake_venv(venv, l)),
@@ -791,12 +777,12 @@ pub fn activated_venv_problem(venv: &Path, skipped: &[(PathBuf, String)], l: &Lo
             let make = with_maker(venv_maker(None, l), ", ", &crate::cli::shell_word(&venv.display().to_string()));
             format!("{who} isn't there, so V2 can't use it: run deactivate, or make it again{make}")
         }
-        None => format!("{who} has no {}, so V2 can't use it: {}", "bin/python", remake_venv(venv, l)),
+        None => format!("{who} has no bin/python, so V2 can't use it: {}", remake_venv(venv, l)),
     })
 }
 
-/// What the first hit of `skipped` in `venv`'s bin (Scripts) folder whose version probe failed
-/// printed (`No Python at '…'`), else that reason (`version probe failed (exit code 103)`).
+/// What the first hit of `skipped` in `venv`'s bin folder whose version probe failed printed,
+/// else that reason (`version probe failed (exit code 127)`).
 fn failed_probe_in(venv: &Path, skipped: &[(PathBuf, String)]) -> Option<String> {
     let in_venv = |p: &Path| p.parent().and_then(Path::parent).is_some_and(|dir| same_path(dir, venv));
     let (_, why) = skipped.iter().find(|(p, why)| why.starts_with("version probe failed (") && in_venv(p))?;
@@ -805,16 +791,13 @@ fn failed_probe_in(venv: &Path, skipped: &[(PathBuf, String)]) -> Option<String>
 
 /// Whether the Python a venv was made with (its `pyvenv.cfg`'s `home`) has `ensurepip`, which
 /// Debian and Ubuntu leave out without python3-venv: the folder in its standard library,
-/// `<home>/../lib/python3.X` (Windows `<home>\Lib`). True when V2 can't tell (no `home`, or no
-/// standard library there).
+/// `<home>/../lib/python3.X`. True when V2 can't tell (no `home`, or no standard library there).
 pub fn base_has_ensurepip(venv: &Path) -> bool {
     let Some(home) = pyvenv_value(venv, "home").map(PathBuf::from) else { return true };
-    let libs: Vec<PathBuf> = {
-        let lib = home.parent().unwrap_or(&home).join("lib");
-        match made_with(venv) {
-            Some((major, minor)) => vec![lib.join(format!("python{major}.{minor}"))],
-            None => std::fs::read_dir(&lib).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("python"))).collect(),
-        }
+    let lib = home.parent().unwrap_or(&home).join("lib");
+    let libs: Vec<PathBuf> = match made_with(venv) {
+        Some((major, minor)) => vec![lib.join(format!("python{major}.{minor}"))],
+        None => std::fs::read_dir(&lib).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("python"))).collect(),
     };
     let stdlibs: Vec<&PathBuf> = libs.iter().filter(|l| l.join("os.py").is_file()).collect();
     stdlibs.is_empty() || stdlibs.iter().any(|l| l.join("ensurepip").is_dir())
@@ -902,16 +885,16 @@ impl Resolver<'_> {
                     format!("; {fix}")
                 } else if origin == Origin::Venv {
                     // A venv's python that doesn't run: the Python it was made with is gone (an
-                    // upgrade that removed it: Windows says "No Python at …").
+                    // upgrade that removed it).
                     format!("; {}", remake_venv(path.parent().and_then(Path::parent).unwrap_or(&path), self.lookup))
                 } else if let Some(fix) = (&*spec.id == "js" && reason.starts_with("no Node.js version")).then(|| npm_fix(&path)).flatten() {
-                    // `V2_LANG_JS` naming the zip's npm.cmd, beside its node.exe.
+                    // `V2_LANG_JS` naming npm, beside its node.
                     format!("; {fix}")
                 } else {
                     String::new()
                 };
                 // A venv whose Python was moved or uninstalled: that Python, by its path, in place
-                // of the launcher's own words (7.6).
+                // of the program's own words (7.6).
                 let venv = path.parent().and_then(Path::parent).unwrap_or(&path);
                 let gone = (origin == Origin::Venv && reason.starts_with("version probe failed (")).then(|| base_gone(venv, self.lookup)).flatten();
                 let mut message = match gone {
@@ -959,10 +942,10 @@ impl Resolver<'_> {
         let name = &command[0];
         let Some(path) = first_program(name, self.lookup) else {
             let command_words = join_words(&std::iter::once(OsString::from(name)).chain(command[1..].iter().map(OsString::from)).collect::<Vec<_>>());
-            // `V2_LANG_PY="C:\Python311"`: a folder; `V2_LANG_PY="py -3"`: the variable holds
-            // one program, never split (18.4).
+            // `V2_LANG_PY="/opt/python311"`: a folder; `V2_LANG_PY="python3 -X utf8"`: the variable
+            // holds one program, never split (18.4).
             // The shortest run of words that is a program, then its arguments: a path with spaces
-            // (`C:\Program Files\…\python.exe -X utf8`) is one program.
+            // (`/opt/my python/bin/python3 -X utf8`) is one program.
             let words: Vec<&str> = name.split_whitespace().collect();
             let split = matches!(from, ConfigSource::Env(_))
                 .then(|| (1..words.len()).find(|&k| first_program(&words[..k].join(" "), self.lookup).is_some()))
@@ -986,13 +969,13 @@ impl Resolver<'_> {
                 }
                 // `V2_LANG_PY="~/bin/python3"`: in quotes a shell keeps the ~.
                 ConfigSource::Env(var) if env_tilde(var, name).is_some() => format!("; {}", env_tilde(var, name).unwrap_or_default()),
-                // `%ProgramFiles%\…` from PowerShell's single quotes, or a REG_SZ variable.
+                // `$HOME/…`, or `%NAME%`, that nothing expanded.
                 _ if crate::config::unexpanded(name).is_some() => {
                     format!("; V2 doesn't expand {}: write the path out", crate::config::unexpanded(name).unwrap_or_default())
                 }
                 _ => String::new(),
             };
-            // `"C:/Program Files/nodejs\node.exe"`: `\n` became a line break (18.5).
+            // `"tools\node"`: `\n` became a line break (18.5).
             let hint = crate::config::configured_escape_hint(Path::new(name), from, &spec.id).map_or(hint, |h| format!("; {h}"));
             return Err(NotFound::broken(format!("language '{}' program '{}' not found (set by {}){hint}", spec.id, shown_program(name), set_by(from)), command_words, from));
         };
@@ -1009,7 +992,7 @@ impl Resolver<'_> {
         let Some(exe) = candidates.iter().find(|p| p.is_file()).filter(|_| venv.join("pyvenv.cfg").is_file()) else {
             let want = "bin/python";
             let shown = crate::syntax::span::shown_path(&venv.display().to_string());
-            // `venv = "C:/work\new"`: `\n` became a line break, so no venv to make there (18.5).
+            // `venv = "work\new"`: `\n` became a line break, so no venv to make there (18.5).
             if let Some(h) = crate::config::configured_escape_hint(venv, from, "venv") {
                 return Err(NotFound::broken(format!("[python] venv '{shown}' has no {want}: {h}"), candidates[0].display().to_string(), from));
             }
@@ -1024,13 +1007,12 @@ impl Resolver<'_> {
             };
             let is_venv = |p: &Path| p.join("pyvenv.cfg").is_file();
             // A command to paste: the path quoted as a shell needs it, made with the Python a venv
-            // was made from, else the `py` launcher on Windows (`python` may be the Store's
-            // stand-in), `python3` elsewhere, when PATH has it, else the one the user wants.
+            // was made from, else `python3` when PATH has it, else the one the user wants.
             let l = self.lookup;
             let make = |venv: Option<&Path>, sep: &str, args: &str| with_maker(venv_maker(venv, l), sep, args);
             let pasted = |p: &Path| crate::cli::shell_word(&p.display().to_string());
-            // `.venv/bin`, `.venv\Scripts`, or a python in one that isn't there: a path inside
-            // the virtual environment, whose folder is the one above.
+            // `.venv/bin`, `.venv/Scripts` (made on Windows), or a python in one that isn't there:
+            // a path inside the virtual environment, whose folder is the one above.
             let bin = |p: &Path| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin") || n.eq_ignore_ascii_case("Scripts"));
             let a_python = venv.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with("python"));
             let inside = if bin(venv) {
@@ -1040,16 +1022,11 @@ impl Resolver<'_> {
             } else {
                 None
             };
-            // A venv's python (Windows: Scripts\python.exe, a launcher that can't run without its
-            // pyvenv.cfg) or, elsewhere, a bin/activate, but no pyvenv.cfg: a damaged venv, to make
-            // again, not a Python installation (python.exe at the root, bin/python3 without
-            // activate) nor a conda environment, whose base has a bin/activate too.
-            let damaged = |dir: &Path| {
-                let venv_files = dir.join("bin").join("activate").is_file();
-                venv_files && !is_venv(dir) && !dir.join("conda-meta").is_dir()
-            };
-            // A conda environment's or an installation's Python (`C:\Program Files\Python311`,
-            // `/usr`): never a place to run `-m venv` in, which would turn it into a venv of
+            // A bin/activate, but no pyvenv.cfg: a damaged venv, to make again, not a Python
+            // installation (bin/python3 without activate) nor a conda environment, whose base has a
+            // bin/activate too.
+            let damaged = |dir: &Path| dir.join("bin").join("activate").is_file() && !is_venv(dir) && !dir.join("conda-meta").is_dir();
+            // A conda environment's or an installation's Python (`/usr`): never a place to run `-m venv` in, which would turn it into a venv of
             // another Python. Nor is a folder that holds anything else.
             let installed = |dir: &Path| -> Option<PathBuf> {
                 let names: &[&str] = &["bin/python3", "bin/python"];
@@ -1063,7 +1040,7 @@ impl Resolver<'_> {
             let not_a_venv = |what: &str, py: &Path| {
                 format!("[python] venv '{shown}' is {what}, not a virtual environment: name its python instead, {}, or make a virtual environment with it: {} -m venv .venv", command(py), pasted(py))
             };
-            // The bin (Scripts) folder or the python of a damaged venv: that venv, made again.
+            // The bin folder or the python of a damaged venv: that venv, made again.
             let in_damaged = |what: &str, folder: &Path| {
                 format!(
                     "[python] venv '{shown}' is {what} a virtual environment that has no pyvenv.cfg, so it is damaged: make it again{}, and write {}",
@@ -1076,13 +1053,13 @@ impl Resolver<'_> {
             let message = if let Some(target) = dangling {
                 format!("[python] venv '{shown}' has a python that links to {}, which isn't there (was Python upgraded?): {}", target.display(), remake_venv(venv, l))
             } else if venv.is_file() {
-                // `.venv/bin/python`, `.venv\Scripts\python.exe`: the interpreter, not its folder.
+                // `.venv/bin/python`: the interpreter, not its folder.
                 let above = venv.parent().and_then(Path::parent);
                 match above.filter(|f| is_venv(f)) {
                     Some(folder) => format!("[python] venv '{shown}' is a file: venv names the virtual environment's folder: write {}", write(folder)),
-                    // Its launcher (Windows), which can't run without pyvenv.cfg: no command to name.
+                    // A damaged one's: no command to name.
                     None if above.is_some_and(damaged) => in_damaged("a file in", above.unwrap_or(venv)),
-                    // A Python's name (python3, python.exe, pypy3): that program may be meant.
+                    // A Python's name (python3, pypy3): that program may be meant.
                     None if venv.file_name().is_some_and(|f| f.to_string_lossy().to_ascii_lowercase().starts_with("py")) => {
                         format!("[python] venv '{shown}' is a file: venv names a virtual environment's folder; for a Python that isn't in one, write {} instead of venv", command(venv))
                     }
@@ -1108,10 +1085,10 @@ impl Resolver<'_> {
                 let create = if !free(folder) { String::new() } else { format!(" (create it{})", make(None, ": ", &pasted(folder))) };
                 format!("[python] venv '{shown}' is inside a virtual environment, and venv names the environment's folder: write {}{create}", write(folder))
             } else if let Some(advice) = foreign_venv(venv, l).filter(|_| is_venv(venv)) {
-                // Made on the other system, which may still use it: kept.
+                // Made on Windows, which may still use it: kept.
                 format!("[python] venv '{shown}' {advice}")
             } else if is_venv(venv) {
-                // A venv made on another system (`bin` where Windows wants `Scripts`), or damaged.
+                // A venv made on another system, or damaged.
                 format!("[python] venv '{shown}' has no {want}, so it was made on another system or is damaged: make it again here{}", make(Some(venv), ", ", &format!("--clear {}", pasted(venv))))
             } else if let Some(var) = crate::config::unexpanded(&shown) {
                 format!("[python] venv '{shown}' has no {want}: V2 doesn't expand {var}: write the path out (a ~ at its start is your home folder)")
@@ -1159,7 +1136,7 @@ impl Resolver<'_> {
         let mut failed = false;
         // The names that take no arguments (`python3`, `python`) are looked for folder by folder,
         // so the first PATH folder that has any of them wins: an activated virtual environment's
-        // `python.exe` before a `python3.exe` further down. Then the others (`py -3`) (7.6). Each
+        // `python` before a `python3` further down. Then the others (7.6). Each
         // folder is looked in only when the ones before it had nothing usable: on WSL, PATH holds
         // dozens of Windows folders, each slow to look in.
         let path = self.lookup.path.clone().unwrap_or_default();
@@ -1177,8 +1154,6 @@ impl Resolver<'_> {
                 if !seen.insert((file, candidate[1..].iter().map(|a| a.to_string()).collect())) {
                     continue;
                 }
-                // Windows: pyenv-win's shims\python.bat from a \\server\share folder, where cmd.exe
-                // would start the worker in the Windows folder: installed, but not usable here.
                 let mut argv = vec![hit.clone().into_os_string()];
                 argv.extend(candidate[1..].iter().map(|a| OsString::from(&**a)));
                 match self.probe(spec, &argv, &hit, Some(PROBE_LIMIT)) {
@@ -1269,7 +1244,7 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)
 }
 
-/// Unix: `PATH` entries that start with `~` (`~/.nvm/versions/node/v24/bin`, from a quoted
+/// `PATH` entries that start with `~` (`~/.nvm/versions/node/v24/bin`, from a quoted
 /// `export PATH="~/…:$PATH"`) are relative, so the walk skips them, as execvp, dash and Python do;
 /// only bash's own lookup expands them, so the shell runs another program than V2 (7.5). One whose
 /// folder, `~` expanded, holds a program the engine looks for is added to `skipped`, with what to
@@ -1345,7 +1320,7 @@ fn library_fix_under(path: &Path, reason: &str, limit: Option<String>) -> Option
     if said.starts_with("cannot open shared object file") && said.contains("No such file or directory") {
         return Some(if lib.starts_with("libatomic.so") {
             let (family, sudo) = crate::engines::spec::this_linux();
-            format!("{program} needs {lib}: {}", crate::engines::spec::package_line(family, sudo, "libatomic1", "libatomic", Some(())))
+            format!("{program} needs {lib}: {}", crate::engines::spec::package_line(family, sudo, "libatomic1", "libatomic", true))
         } else {
             format!("{program} needs {lib}, which isn't installed: install it with your system's package manager")
         });
@@ -1461,7 +1436,7 @@ mod tests {
         d
     }
 
-    /// An "executable" named `name` (`.exe` added on Windows) in `dir`.
+    /// An "executable" named `name` in `dir`.
     fn exe(dir: &Path, name: &str) -> PathBuf {
         let file = name.to_string();
         let p = dir.join(file);
@@ -1671,9 +1646,8 @@ mod tests {
 
     #[test]
     fn an_activated_venv_whose_python_doesnt_run_is_named() {
-        // Round 19 review (P1): a Windows venv's python.exe is a copied launcher, there after the
-        // Python it was made with is uninstalled, but its probe fails ("No Python at", exit 103),
-        // so the search passes it over and finds another Python: the skipped list says so.
+        // Round 19 review (P1): a venv's python that is there but whose probe fails: the search
+        // passes it over and finds another Python; the skipped list says so.
         let d = temp("activated-fails");
         let (venv, python) = fake_venv(&d, ".venv", "home = C:\\nonexistent\\Python311\n");
         let other = d.join("Python312");
@@ -1689,7 +1663,6 @@ mod tests {
         let again = format!("make the venv again with the Python you want, its {exe_name} -m venv --clear {}, and install its packages again", venv.display());
         let who = format!("the activated venv {} (VIRTUAL_ENV)", venv.display());
         let l = lookup(&[]);
-        // Round 22 (0): on Windows, its home names the Python that isn't there any more.
         let doesnt_run = |said: &str| format!("{who} has a python that doesn't run ({said}), so V2 can't use it: {again}");
         assert_eq!(activated_venv_problem(&venv, &e.skipped, &l), Some(doesnt_run(said)));
         // A failed probe that printed nothing: its reason.
@@ -1706,10 +1679,10 @@ mod tests {
 
     #[test]
     fn a_venv_pythons_cache_entry_follows_its_pyvenv_cfg_and_base_python() {
-        // Round 19 review (P1): a Windows venv's python is a copied launcher whose file doesn't
-        // change when the Python its pyvenv.cfg's home names is uninstalled or home is edited, so
-        // those key its cache entry too (7.7): a stale "usable" entry made the run's worker exit
-        // with 103 (LangCrashError) instead of a probe that says what is wrong.
+        // Round 19 review (P1): a copied python's file doesn't change when the Python its
+        // pyvenv.cfg's home names is uninstalled or home is edited, so those key its cache entry
+        // too (7.7): a stale "usable" entry made the run's worker exit (LangCrashError) instead of
+        // a probe that says what is wrong.
         let home = temp("venvcache-home");
         let d = temp("venvcache");
         let base = d.join("Python311");
@@ -1792,8 +1765,8 @@ mod tests {
 
     #[test]
     fn the_first_folder_with_either_name_wins() {
-        // 7.6: an activated virtual environment puts its folder, with only `python` (Windows:
-        // python.exe), first on PATH; a `python3` further down must not win over it.
+        // 7.6: an activated virtual environment puts its folder, with only `python`, first on
+        // PATH; a `python3` further down must not win over it.
         let root = temp("pathorder");
         let (venv, other) = (root.join("venv"), root.join("other"));
         std::fs::create_dir_all(&venv).unwrap();
@@ -2123,7 +2096,7 @@ mod tests {
         let node = Path::new("/usr/local/bin/node");
         let reason = "version probe failed (exit code 127): node: error while loading shared libraries: libatomic.so.1: cannot open shared object file: No such file or directory";
         let (family, sudo) = crate::engines::spec::this_linux();
-        let line = crate::engines::spec::package_line(family, sudo, "libatomic1", "libatomic", Some(()));
+        let line = crate::engines::spec::package_line(family, sudo, "libatomic1", "libatomic", true);
         assert_eq!(library_fix_under(node, reason, None), Some(format!("/usr/local/bin/node needs libatomic.so.1: {line}")));
         let missing = "version probe failed (exit code 127): x: error while loading shared libraries: libfoo.so.2: cannot open shared object file: No such file or directory";
         assert_eq!(library_fix_under(node, missing, None).as_deref(), Some("/usr/local/bin/node needs libfoo.so.2, which isn't installed: install it with your system's package manager"));
@@ -2197,7 +2170,7 @@ mod tests {
         let cfg = with_command("py", &["no such python"], ConfigSource::Env("V2_LANG_PY".into()));
         let nf = resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with("not found (set by V2_LANG_PY)"), "{}", nf.message);
-        // A variable V2 doesn't expand, as PowerShell's single quotes keep it (18.4).
+        // A variable V2 doesn't expand (18.4).
         let unexpanded = d.join("%ProgramFiles%").join("Python311").join("python.exe");
         let cfg = with_command("py", &[&unexpanded.to_string_lossy()], ConfigSource::Env("V2_LANG_PY".into()));
         let nf = resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
@@ -2226,13 +2199,12 @@ mod tests {
 
     #[test]
     fn a_configured_path_holding_an_escape_says_so() {
-        // 18.5, 7.6 (round 19): "C:/Program Files/nodejs\node.exe" in a TOML "…" holds a line
-        // break, so the program isn't found: the message says why, for a command and a venv (whose
+        // 18.5, 7.6 (round 19): "tools\node" in a TOML "…" holds a line break, so the program isn't found: the message says why, for a command and a venv (whose
         // command to make it would make that name). Not for V2_LANG_*, which has no escapes, nor
         // for the name of v2.toml's own folder, which the user didn't write.
         let d = temp("escape");
         let toml = ConfigSource::Project(d.join("v2.toml"));
-        let hint = |example: &str| format!(r#"in "…", a backslash starts an escape (\n is a line break, \t a tab): write the path with / or in single quotes, as in {example}"#);
+        let hint = |example: &str| format!(r#"in "…", a backslash starts an escape (\n is a line break, \t a tab): write the path in single quotes, as in {example}"#);
         let js = |program: &Path, from: ConfigSource| {
             let cfg = with_command("js", &[&program.to_string_lossy()], from);
             resolve_with(&cfg, &lookup(&[]), &fake(|_| says("v22.13.0")), &mut ProbeCache::off(), "js").unwrap_err().message
@@ -2241,11 +2213,11 @@ mod tests {
         let m = js(&program, toml.clone());
         let shown = crate::syntax::span::shown_path(&program.display().to_string());
         assert!(m.starts_with(&format!("language 'js' program '{shown}' not found")), "{m}");
-        assert!(m.ends_with(&format!("; {}", hint(r"program = ['C:\Program Files\nodejs\node.exe']"))), "{m}");
+        assert!(m.ends_with(&format!("; {}", hint(r"program = ['a\new']"))), "{m}");
         assert!(!js(&program, ConfigSource::Env("V2_LANG_JS".into())).contains("backslash"));
         let cfg = with_command("py", &[&d.join("Python311\tpython.exe").to_string_lossy()], toml.clone());
         let nf = resolve_with(&cfg, &lookup(&[]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
-        assert!(nf.message.ends_with(&format!("; {}", hint(r"program = ['C:\Program Files\Python311\python.exe']"))), "{}", nf.message);
+        assert!(nf.message.ends_with(&format!("; {}", hint(r"program = ['a\new']"))), "{}", nf.message);
         let want = "bin/python";
         let venv_says = |venv: &Path, from: ConfigSource| {
             let cfg = Config { python_venv: Some(Sourced { value: venv.to_path_buf(), from }), ..Config::default() };
@@ -2253,8 +2225,8 @@ mod tests {
         };
         let venv = d.join("work\new");
         let shown = crate::syntax::span::shown_path(&venv.display().to_string());
-        assert_eq!(venv_says(&venv, toml.clone()), format!("[python] venv '{shown}' has no {want}: {}", hint(r"venv = 'C:\proj\.venv'")));
-        // A folder named with a control character (Linux and macOS allow one): no such hint, and
+        assert_eq!(venv_says(&venv, toml.clone()), format!("[python] venv '{shown}' has no {want}: {}", hint(r"venv = 'a\new'")));
+        // A folder named with a control character: no such hint, and
         // the command to make the venv shows it escaped, as every printed path (2.1).
         let odd = d.join("a\u{1b}b");
         let m = venv_says(&odd.join(".venv"), ConfigSource::Project(odd.join("v2.toml")));
@@ -2279,7 +2251,7 @@ mod tests {
         let cfg = Config { python_venv: Some(Sourced { value: spaced.clone(), from: project_source() }), ..Config::default() };
         let nf = resolve_with(&cfg, &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with(&format!("(create it {neutral} -m venv \"{}\")", spaced.display())), "{}", nf.message);
-        // With py on PATH (python3 elsewhere), that one.
+        // With python3 on PATH, that one.
         let tools = d.join("tools");
         std::fs::create_dir_all(&tools).unwrap();
         let launcher = "python3";
@@ -2299,7 +2271,7 @@ mod tests {
         assert_eq!(nf.message, format!("[python] venv '{}' is a file: venv names the virtual environment's folder: write venv = \".venv\"", python.display()));
         let nf = resolve_with(&at(&d.join("venv")), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with(&format!("; there is a virtual environment in {}: did you mean venv = \".venv\"?", venv.display())), "{}", nf.message);
-        // Its bin (Scripts) folder, or a python in one that isn't there: the folder above (7.6).
+        // Its bin folder, or a python in one that isn't there: the folder above (7.6).
         let nf = resolve_with(&at(&bin), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         let inside = "is inside a virtual environment, and venv names the environment's folder: write";
         assert_eq!(nf.message, format!("[python] venv '{}' {inside} venv = \".venv\"", bin.display()));
@@ -2334,9 +2306,8 @@ mod tests {
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let py = exe(&bin, "python3");
-        // The folder itself (round 19, L13: on Linux and macOS too, where its bin/python3 was
-        // used), and its bin folder (Scripts); on Linux and macOS, a bin/python without a
-        // bin/activate or pyvenv.cfg too.
+        // The folder itself (round 19, L13: its bin/python3 was used), its bin folder, and a
+        // bin/python without a bin/activate or pyvenv.cfg.
         let bare = d.join("nocfg");
         let bare_py = {
             let bin = bare.join("bin");
@@ -2353,22 +2324,21 @@ mod tests {
             assert!(nf.message.contains(&py.display().to_string()) && !nf.message.contains(&format!("-m venv {created}")), "{}", nf.message);
             assert_eq!(nf.from.as_deref(), Some("venv"));
         }
-        // Round 19 review (P4): a venv's Scripts\python.exe without pyvenv.cfg (a launcher that
-        // can't run without it, "No pyvenv.cfg file"), or elsewhere a bin/activate without one, is
-        // a damaged venv: made again, not named as a Python to run.
+        // Round 19 review (P4): a bin/activate without a pyvenv.cfg is a damaged venv: made
+        // again, not named as a Python to run.
         std::fs::write(bare.join("bin").join("activate"), "").unwrap();
         let nf = resolve_with(&at(&bare), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.message, format!("[python] venv '{}' has no pyvenv.cfg, so it is damaged: make it again {python} -m venv --clear {}", bare.display(), bare.display()));
         assert_eq!((nf.status, nf.from.as_deref()), (Status::Broken, Some("venv")));
-        // Its Scripts (bin) folder, or its python (the launcher on Windows), named instead: the
-        // same venv made again, never its launcher as a command (round 19, the second review).
+        // Its bin folder, or its python, named instead: the same venv made again, never its
+        // python as a command (round 19, the second review).
         for (v, what) in [(bare_py.parent().unwrap().to_path_buf(), "inside"), (bare_py.clone(), "a file in")] {
             let nf = resolve_with(&at(&v), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
             let want = format!("[python] venv '{}' is {what} a virtual environment that has no pyvenv.cfg, so it is damaged: make it again {python} -m venv --clear {}, and write venv = ", v.display(), bare.display());
             assert!(nf.message.starts_with(&want) && !nf.message.contains("[lang.py]"), "{}", nf.message);
         }
-        // A conda environment (conda-meta), its python at its root on Windows, in bin elsewhere;
-        // the base environment (with condabin) is activated as base.
+        // A conda environment (conda-meta), its python in bin; the base environment (with
+        // condabin) is activated as base.
         let quoted = |p: &Path| format!("[\"{}\"]", p.display());
         for (env, name) in [(d.join("miniconda3").join("envs").join("sales"), "sales"), (d.join("miniforge3"), "base")] {
             std::fs::create_dir_all(env.join("conda-meta")).unwrap();
@@ -2420,29 +2390,25 @@ mod tests {
         let gone = fake(|_| ProbeOutcome::Exited { code: Some(103), output: "No Python at '\"C:\\nonexistent\\Python39\\python.exe'".into() });
         let nf = resolve_with(&at(&old), &lookup(&[]), &gone, &mut ProbeCache::off(), "py").unwrap_err();
         let again = format!("make the venv again {python} -m venv --clear {}, and install its packages again", old.display());
-        // Round 22 (0): on Windows its home names that Python, by its path (elsewhere C:\... is no
-        // absolute path, so the launcher's words stay).
-        let want = format!("; {again}");
-        assert!(nf.message.ends_with(&want), "{}", nf.message);
+        assert!(nf.message.ends_with(&format!("; {again}")), "{}", nf.message);
     }
 
     #[test]
-    fn a_venv_the_other_system_made_is_kept() {
-        // Round 21 (W2, L8), 7.6: one project folder used from Windows and from WSL. The other
-        // system's venv (on Windows a bin/python, or a POSIX home; elsewhere a Scripts\python.exe,
-        // or a home with a drive letter) is never made again here with --clear, which on a
-        // \\wsl.localhost path failed halfway and left neither system a venv: a venv for this
+    fn a_venv_made_on_windows_is_kept() {
+        // Round 21 (W2, L8), 7.6: one project folder used from Windows and from WSL. Windows'
+        // venv (a Scripts/python.exe, or a home with a drive letter) is never made again here with
+        // --clear, which failed halfway once and left neither system a venv: a venv for this
         // system beside it, named in V2_LANG_PY, which wins over [python] venv.
         let d = temp("othersystem");
         let p = fake(|_| says("Python 3.12.1"));
         let at = |v: &Path| Config { python_venv: Some(Sourced { value: v.to_path_buf(), from: project_source() }), ..Config::default() };
-        let (other, bin, home) = ("Windows", "Scripts", r"C:\Program Files\Python311");
+        let home = r"C:\Program Files\Python311";
         let make = |name: &str, home: &str, python: bool| {
             let v = d.join(name);
-            std::fs::create_dir_all(v.join(bin)).unwrap();
+            std::fs::create_dir_all(v.join("Scripts")).unwrap();
             std::fs::write(v.join("pyvenv.cfg"), format!("home = {home}\nversion = 3.12.3\n")).unwrap();
             if python {
-                std::fs::write(v.join(bin).join("python.exe"), "").unwrap();
+                std::fs::write(v.join("Scripts").join("python.exe"), "").unwrap();
             }
             v
         };
@@ -2452,7 +2418,7 @@ mod tests {
             let want = {
                 let new = d.join(".venv-linux");
                 format!(
-                    "[python] venv '{}' was made on {other}: keep it, make one for this system beside it with the Python you want, its python3 -m venv {}, and name its python in V2_LANG_PY, which wins over [python] venv (export V2_LANG_PY={}), or run V2 on that system",
+                    "[python] venv '{}' was made on Windows: keep it, make one for this system beside it with the Python you want, its python3 -m venv {}, and name its python in V2_LANG_PY, which wins over [python] venv (export V2_LANG_PY={}), or run V2 on that system",
                     v.display(),
                     crate::cli::shell_word(&new.display().to_string()),
                     crate::cli::shell_word(&new.join("bin").join("python").display().to_string())
@@ -2462,8 +2428,6 @@ mod tests {
             assert!(!nf.message.contains("--clear"), "{}", nf.message);
             assert_eq!((nf.status, nf.from.as_deref()), (Status::Broken, Some("venv")));
         }
-        // On Windows, an MSYS2 venv's bin has a python.exe: not Linux's, so the message for a venv
-        // without this system's python stays.
     }
 
     #[test]
@@ -2717,8 +2681,7 @@ mod tests {
 
     #[test]
     fn a_long_line_a_program_printed_keeps_its_end() {
-        // Round 22 (0): Windows' launcher names the python.exe it misses at the end of a long
-        // line; cut at 160 characters with no mark, the folder that mattered was lost. Its middle
+        // Round 22 (0): a program may name the file it misses at the end of a long line; cut at 160 characters with no mark, the folder that mattered was lost. Its middle
         // goes, marked with …, never its end: in a skip reason, in "(it printed: …)", and in
         // doctor's start check.
         assert_eq!(clip_middle("short", 160), "short");
@@ -2743,10 +2706,9 @@ mod tests {
     #[test]
     fn a_venv_whose_python_was_moved_names_that_python() {
         // Round 22 (0): a venv made from a portable Python whose folder was then renamed: its
-        // Scripts\python.exe, a copied launcher, says No Python at '…' (exit 103). The message
-        // names the Python its pyvenv.cfg's home names, and makes the venv again with py only when
-        // PATH has py (python3 elsewhere), else with the Python the user wants; with the Python it
-        // was made from while that is there, after & on Windows when quoted.
+        // python doesn't run. The message names the Python its pyvenv.cfg's home names, and makes
+        // the venv again with python3 only when PATH has it, else with the Python the user wants;
+        // with the Python it was made from while that is there.
         let d = temp("moved");
         let home = d.join("portable").join("py312nuget").join("tools");
         let (venv, _) = fake_venv(&d, ".venv", &format!("home = {}\nversion = 3.12.10\n", home.display()));
@@ -2825,8 +2787,8 @@ mod tests {
 
     #[test]
     fn npm_named_where_node_belongs_says_so() {
-        // Round 22 (5): V2_LANG_JS set to the Node zip's npm.cmd, beside its node.exe, prints
-        // npm's version: the message says that is npm and names that node.exe.
+        // Round 22 (5): V2_LANG_JS set to npm, beside its node, prints npm's version: the message
+        // says that is npm and names that node.
         let d = temp("npmzip");
         let npm = exe(&d, "npm");
         let node = exe(&d, "node");
@@ -2838,7 +2800,7 @@ mod tests {
         let exe_name = "node";
         let head = |program: &Path| format!("language 'js' program '{}' (set by V2_LANG_JS) is not usable: no Node.js version in its --version output (it printed: 10.9.9)", program.display());
         assert_eq!(js(&npm), format!("{}; that is npm, not Node.js: point it at {exe_name} in the same folder ({})", head(&npm), node.display()));
-        // Another program beside node.exe (yarn.cmd): named by its own name.
+        // Another program beside node (yarn): named by its own name.
         let yarn = exe(&d, "yarn");
         assert_eq!(js(&yarn), format!("{}; that is yarn, not Node.js: point it at {exe_name} in the same folder ({})", head(&yarn), node.display()));
         // npx with no node beside it (npm's global folder): Node.js's program, by name.
@@ -2875,8 +2837,8 @@ mod tests {
         // a venv with no python for this system;
         std::fs::remove_file(&own).unwrap();
         assert_eq!(unused_venv(&at(other, &venv)), None, "no python here");
-        // the other system's venv, as DOCS 14's project used from Windows and WSL names in
-        // v2.toml, with this system's (.venv-win, .venv-linux) in V2_LANG_PY.
+        // a venv made on Windows, as a project used from there and from WSL may name in v2.toml,
+        // with Linux's (.venv-linux) in V2_LANG_PY.
         let foreign = d.join("foreign");
         let (bin, python, home) = ("Scripts", "python.exe", "C:\\Python312");
         std::fs::create_dir_all(foreign.join(bin)).unwrap();
@@ -2887,6 +2849,6 @@ mod tests {
         std::fs::write(foreign.join(mine), "").unwrap();
         let (this, _) = fake_venv(&d, ".venv-linux", "home = x\n");
         let this_python = this.join(mine);
-        assert_eq!(unused_venv(&at(&this_python, &foreign)), None, "the other system's venv");
+        assert_eq!(unused_venv(&at(&this_python, &foreign)), None, "Windows' venv");
     }
 }

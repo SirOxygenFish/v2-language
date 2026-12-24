@@ -1564,52 +1564,33 @@ impl<'a> Parser<'a> {
         Ok(Expr { kind: ExprKind::Ternary(Box::new(cond), Box::new(a), Box::new(b)), span })
     }
 
-    fn coalesce(&mut self) -> Result<Expr, Diag> {
+    /// Operands that `next` reads, with `op` between them, joined from the left by `make`.
+    fn joined(&mut self, op: Op, next: impl Fn(&mut Self) -> Result<Expr, Diag>, make: impl Fn(Box<Expr>, Box<Expr>) -> ExprKind) -> Result<Expr, Diag> {
         let mark = self.chain_begin();
-        let mut e = self.or()?;
+        let mut e = next(self)?;
         let mut h = self.operand_height();
-        while self.at_op(Op::QQ) {
+        while self.at_op(op) {
             self.chain_link(&mark, h)?;
             self.bump();
-            let r = self.or()?;
+            let r = next(self)?;
             h = self.after_link(h);
             let span = e.span.to(r.span);
-            e = Expr { kind: ExprKind::Coalesce(Box::new(e), Box::new(r)), span };
+            e = Expr { kind: make(Box::new(e), Box::new(r)), span };
         }
         self.chain_end(mark, h);
         Ok(e)
+    }
+
+    fn coalesce(&mut self) -> Result<Expr, Diag> {
+        self.joined(Op::QQ, Self::or, ExprKind::Coalesce)
     }
 
     fn or(&mut self) -> Result<Expr, Diag> {
-        let mark = self.chain_begin();
-        let mut e = self.and()?;
-        let mut h = self.operand_height();
-        while self.at_op(Op::OrOr) {
-            self.chain_link(&mark, h)?;
-            self.bump();
-            let r = self.and()?;
-            h = self.after_link(h);
-            let span = e.span.to(r.span);
-            e = Expr { kind: ExprKind::Or(Box::new(e), Box::new(r)), span };
-        }
-        self.chain_end(mark, h);
-        Ok(e)
+        self.joined(Op::OrOr, Self::and, ExprKind::Or)
     }
 
     fn and(&mut self) -> Result<Expr, Diag> {
-        let mark = self.chain_begin();
-        let mut e = self.equality()?;
-        let mut h = self.operand_height();
-        while self.at_op(Op::AndAnd) {
-            self.chain_link(&mark, h)?;
-            self.bump();
-            let r = self.equality()?;
-            h = self.after_link(h);
-            let span = e.span.to(r.span);
-            e = Expr { kind: ExprKind::And(Box::new(e), Box::new(r)), span };
-        }
-        self.chain_end(mark, h);
-        Ok(e)
+        self.joined(Op::AndAnd, Self::equality, ExprKind::And)
     }
 
     fn binary(&mut self, op: BinOp, op_span: Span, l: Expr, r: Expr) -> Expr {

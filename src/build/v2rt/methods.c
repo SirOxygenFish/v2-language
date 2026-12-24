@@ -57,13 +57,6 @@ static const char *next_hit(Str *s, size_t from, Str *what) {
     return left >= what->len ? memmem(s->p + from, left, what->p, what->len) : NULL;
 }
 
-int v2_not_built_m(V *self, V *a, int site, V *out) {
-    (void)self;
-    (void)a;
-    (void)site;
-    (void)out;
-    return v2_fail("Error", "this method isn't in built programs yet (v2 build, ROADMAP Phase 8)");
-}
 
 /* -- str ----------------------------------------------------------------------------------------- */
 
@@ -186,7 +179,7 @@ int v2m_str_replace(V *self, V *a, int site, V *out) {
                 memcpy(&x, to->p + i, 8);
                 d = x ^ from;                             /* 0 in each byte that is the old one */
                 d = ~(((d & low) + low) | d | low) >> 7;  /* 1 there, 0 in the others */
-                x ^= (d << 8) - d & turn;                 /* 255 there */
+                x ^= ((d << 8) - d) & turn;               /* 255 there */
                 memcpy(to->p + i, &x, 8);
             }
             for (; i < to->len; i++)

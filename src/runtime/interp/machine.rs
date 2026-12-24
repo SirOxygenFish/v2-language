@@ -83,7 +83,7 @@ fn guard<T>(st: &mut St, failed: T, body: impl FnOnce(&mut St) -> T) -> T {
     }
 }
 
-/// A code's machine code, or `None`: machine code is off (another system, a layout the stencils
+/// A code's machine code, or `None`: machine code is off (a layout the stencils
 /// can't read, `V2_TEST_NO_JIT`) or it couldn't be made.
 pub(super) fn make(code: &Code) -> Option<jit::Machine> {
     if jit::off() {

@@ -269,81 +269,19 @@ impl Checker {
 
     fn expr(&mut self, e: &Expr, ctx: Ctx) {
         match &e.kind {
-            ExprKind::Null
-            | ExprKind::Bool(_)
-            | ExprKind::Int(_)
-            | ExprKind::Float(_)
-            | ExprKind::Str(_)
-            | ExprKind::Bytes(_)
-            | ExprKind::Name(..) => {}
-            ExprKind::FStr(parts) => {
-                for p in parts {
-                    if let FPart::Expr { expr, .. } = p {
-                        self.expr(expr, ctx);
-                    }
-                }
-            }
-            ExprKind::List(items) => items.iter().for_each(|x| self.expr(x, ctx)),
-            ExprKind::Dict(entries) => {
-                for (k, v) in entries {
-                    if let DictKey::Computed(k) = k {
-                        self.expr(k, ctx);
-                    }
-                    self.expr(v, ctx);
-                }
-            }
-            ExprKind::Unary(_, _, x) | ExprKind::OptChain(x) => self.expr(x, ctx),
-            ExprKind::Binary(_, _, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::Coalesce(a, b) => {
-                self.expr(a, ctx);
-                self.expr(b, ctx);
-            }
-            ExprKind::Ternary(c, a, b) => {
-                self.expr(c, ctx);
-                self.expr(a, ctx);
-                self.expr(b, ctx);
-            }
-            ExprKind::Call { callee, args, .. } => {
-                self.expr(callee, ctx);
-                for a in args {
-                    match a {
-                        Arg::Pos(x) | Arg::Named(_, x) | Arg::Spread(x) => self.expr(x, ctx),
-                    }
-                }
-            }
-            ExprKind::Index { obj, index, .. } => {
-                self.expr(obj, ctx);
-                self.expr(index, ctx);
-            }
-            ExprKind::Slice { obj, lo, hi, .. } => {
-                self.expr(obj, ctx);
-                for x in [lo, hi].into_iter().flatten() {
-                    self.expr(x, ctx);
-                }
-            }
-            ExprKind::Member { obj, .. } => self.expr(obj, ctx),
             ExprKind::Func(f) => self.func(f),
             ExprKind::Block(b) => self.block(b, ctx),
+            _ => e.children(|x| self.expr(x, ctx)),
         }
     }
 }
 
 /// Whether `e` reads the name `name` (not inside a function it makes, which runs later).
 fn reads(e: &Expr, name: &str) -> bool {
-    let r = |x: &Expr| reads(x, name);
     match &e.kind {
         ExprKind::Name(n, _) => &**n == name,
-        ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bytes(_) => false,
-        ExprKind::Func(_) | ExprKind::Block(_) => false,
-        ExprKind::FStr(parts) => parts.iter().any(|p| matches!(p, FPart::Expr { expr, .. } if r(expr))),
-        ExprKind::List(items) => items.iter().any(r),
-        ExprKind::Dict(entries) => entries.iter().any(|(k, v)| matches!(k, DictKey::Computed(k) if r(k)) || r(v)),
-        ExprKind::Unary(_, _, x) | ExprKind::OptChain(x) => r(x),
-        ExprKind::Binary(_, _, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::Coalesce(a, b) => r(a) || r(b),
-        ExprKind::Ternary(c, a, b) => r(c) || r(a) || r(b),
-        ExprKind::Call { callee, args, .. } => r(callee) || args.iter().any(|a| matches!(a, Arg::Pos(x) | Arg::Named(_, x) | Arg::Spread(x) if r(x))),
-        ExprKind::Index { obj, index, .. } => r(obj) || r(index),
-        ExprKind::Slice { obj, lo, hi, .. } => r(obj) || [lo, hi].into_iter().flatten().any(|x| r(x)),
-        ExprKind::Member { obj, .. } => r(obj),
+        ExprKind::Block(_) => false,
+        _ => e.any_child(|x| reads(x, name)),
     }
 }
 

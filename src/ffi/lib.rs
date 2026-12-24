@@ -61,8 +61,7 @@ pub fn load(spec: &str, file_dir: &Path) -> Result<&'static LoadedLib, LoadError
         "m" => (math_library(), false),
         _ if spec.contains(['/', '\\']) => {
             let path = std::path::absolute(file_dir.join(spec)).unwrap_or_else(|_| file_dir.join(spec));
-            // Loaded first: macOS's system libraries load by path from the dyld cache, with no
-            // file on disk. Only a failed load of a path that isn't there is "not found".
+            // Only a failed load of a path that isn't there is "not found".
             return match open_path(&path, spec) {
                 Ok(lib) => Ok(lib),
                 Err(_) if !path.exists() => {
@@ -180,8 +179,6 @@ fn remember(key: String, spec: &str, shown: String, lib: libloading::Library) ->
 /// Step 2 (16.2): the system's search, every attempt recorded in `tried`.
 fn system(candidates: &[String], spec: &str, tried: &mut Vec<String>) -> Option<&'static LoadedLib> {
     for c in candidates {
-        // macOS: never a bare dlopen, which searches the current folder; its system libraries
-        // live in the dyld cache, so fixed folders are tried without checking that files exist.
         let key = format!("system:{c}");
         if let Some(lib) = LIBS.with(|l| l.borrow().get(&key).copied()) {
             return Some(lib);

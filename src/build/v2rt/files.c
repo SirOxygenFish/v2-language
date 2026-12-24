@@ -102,7 +102,7 @@ static const char *builtin_name(const char *verb) {
     return "remove_file";
 }
 
-/* cli::shell_word on Unix: as is, in '…' when the shell would read something in it, else "…". */
+/* cli::shell_word: as is, in '…' when the shell would read something in it, else "…". */
 static void shell_word(Buf *b, const char *s, size_t n) {
     int special = 0, plain = n > 0;
     for (size_t i = 0; i < n; i++)
@@ -118,7 +118,7 @@ static void shell_word(Buf *b, const char *s, size_t n) {
     }
     for (size_t i = 0; i < n && plain;) {
         uint32_t c = v2_utf8_next(s, n, &i);
-        plain = v2_alnum(c) || (c < 0x80 && c && strchr("._-+~\\/:", (int)c));
+        plain = v2_alnum(c) || (c < 0x80 && c && strchr("._-+~/:", (int)c));
     }
     if (plain) v2_buf_add(b, s, n);
     else {

@@ -214,6 +214,64 @@ pub enum ExprKind {
     Block(Rc<EngineBlock>),
 }
 
+impl Expr {
+    /// `f` on each expression directly in this one, in source order: a block's args too, but
+    /// nothing of a function it makes.
+    pub fn children<'a>(&'a self, mut f: impl FnMut(&'a Expr)) {
+        match &self.kind {
+            ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bytes(_) | ExprKind::Name(..) | ExprKind::Func(_) => {}
+            ExprKind::FStr(parts) => {
+                for p in parts {
+                    if let FPart::Expr { expr, .. } = p {
+                        f(expr);
+                    }
+                }
+            }
+            ExprKind::List(items) => items.iter().for_each(f),
+            ExprKind::Dict(entries) => {
+                for (k, v) in entries {
+                    if let DictKey::Computed(k) = k {
+                        f(k);
+                    }
+                    f(v);
+                }
+            }
+            ExprKind::Unary(_, _, x) | ExprKind::OptChain(x) | ExprKind::Member { obj: x, .. } => f(x),
+            ExprKind::Binary(_, _, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::Coalesce(a, b) | ExprKind::Index { obj: a, index: b, .. } => {
+                f(a);
+                f(b);
+            }
+            ExprKind::Ternary(c, a, b) => {
+                f(c);
+                f(a);
+                f(b);
+            }
+            ExprKind::Call { callee, args, .. } => {
+                f(callee);
+                for a in args {
+                    match a {
+                        Arg::Pos(x) | Arg::Named(_, x) | Arg::Spread(x) => f(x),
+                    }
+                }
+            }
+            ExprKind::Slice { obj, lo, hi, .. } => {
+                f(obj);
+                for x in [lo, hi].into_iter().flatten() {
+                    f(x);
+                }
+            }
+            ExprKind::Block(b) => b.args.iter().for_each(|(_, x)| f(x)),
+        }
+    }
+
+    /// Whether `f` is true of any of `children`.
+    pub fn any_child(&self, f: impl Fn(&Expr) -> bool) -> bool {
+        let mut any = false;
+        self.children(|x| any = any || f(x));
+        any
+    }
+}
+
 #[derive(Debug)]
 pub enum FPart {
     Lit(Rc<str>),
@@ -369,4 +427,95 @@ pub struct Extern {
     pub body_span: Span,
     /// The functions, once the first reach found them all (16.1).
     pub natives: std::cell::OnceCell<Rc<[Rc<crate::ffi::call::NativeFn>]>>,
+}
+
+/// `fs` on each statement of `stmts` at any depth, `fe` on each expression: in source order, each
+/// before what is in it.
+pub(crate) fn walk_stmts<'a>(stmts: &'a [Stmt], fs: &mut impl FnMut(&'a Stmt), fe: &mut impl FnMut(&'a Expr)) {
+    for s in stmts {
+        walk_stmt(s, fs, fe);
+    }
+}
+
+fn walk_body<'a>(b: &'a Body, fs: &mut impl FnMut(&'a Stmt), fe: &mut impl FnMut(&'a Expr)) {
+    walk_stmts(&b.stmts, fs, fe);
+}
+
+fn walk_stmt<'a>(s: &'a Stmt, fs: &mut impl FnMut(&'a Stmt), fe: &mut impl FnMut(&'a Expr)) {
+    fs(s);
+    match &s.kind {
+        StmtKind::Let(_, Some(e)) | StmtKind::Const(_, e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) | StmtKind::Throw(e) => walk_expr(e, fs, fe),
+        StmtKind::Lang { entries, .. } => entries.iter().for_each(|(_, e)| walk_expr(e, fs, fe)),
+        StmtKind::Assign { target, value, .. } => {
+            match target {
+                Target::Name(..) => {}
+                Target::Member(o, _) => walk_expr(o, fs, fe),
+                Target::Index(o, k, _) => {
+                    walk_expr(o, fs, fe);
+                    walk_expr(k, fs, fe);
+                }
+            }
+            walk_expr(value, fs, fe);
+        }
+        StmtKind::If { arms, else_ } => {
+            for (c, b) in arms {
+                walk_expr(c, fs, fe);
+                walk_body(b, fs, fe);
+            }
+            if let Some(b) = else_ {
+                walk_body(b, fs, fe);
+            }
+        }
+        StmtKind::While { cond, body } => {
+            walk_expr(cond, fs, fe);
+            walk_body(body, fs, fe);
+        }
+        StmtKind::For { iter, body, .. } => {
+            match iter {
+                ForIter::Value(e) => walk_expr(e, fs, fe),
+                ForIter::Range(a, b) => {
+                    walk_expr(a, fs, fe);
+                    walk_expr(b, fs, fe);
+                }
+            }
+            walk_body(body, fs, fe);
+        }
+        StmtKind::Try { body, catch, finally } => {
+            walk_body(body, fs, fe);
+            if let Some((_, b)) = catch {
+                walk_body(b, fs, fe);
+            }
+            if let Some(b) = finally {
+                walk_body(b, fs, fe);
+            }
+        }
+        StmtKind::Func(d) => walk_func(d, fs, fe),
+        StmtKind::Block(b) => {
+            for (_, e) in &b.args {
+                walk_expr(e, fs, fe);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `walk_stmts` for a function: its defaults, then its body.
+pub(crate) fn walk_func<'a>(d: &'a FuncDecl, fs: &mut impl FnMut(&'a Stmt), fe: &mut impl FnMut(&'a Expr)) {
+    for (_, def) in &d.params {
+        if let Some(e) = def {
+            walk_expr(e, fs, fe);
+        }
+    }
+    match &d.body {
+        FuncBody::Block(b) => walk_body(b, fs, fe),
+        FuncBody::Expr(e) => walk_expr(e, fs, fe),
+    }
+}
+
+fn walk_expr<'a>(e: &'a Expr, fs: &mut impl FnMut(&'a Stmt), fe: &mut impl FnMut(&'a Expr)) {
+    fe(e);
+    match &e.kind {
+        ExprKind::Func(d) => walk_func(d, fs, fe),
+        _ => e.children(|x| walk_expr(x, fs, fe)),
+    }
 }

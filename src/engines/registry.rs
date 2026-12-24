@@ -124,7 +124,7 @@ impl Registry {
             (None, false) => ConfigSource::Env(c.origin.clone()),
         };
         let Some(path) = found else {
-            // 7.4: `'perl' not found on PATH (engine declared in C:\proj\v2.toml)`, or `at
+            // 7.4: `'perl' not found on PATH (engine declared in /proj/v2.toml)`, or `at
             // main.v2:3`; with the hints of a configured command (18.1, 18.5).
             let mut hint = match crate::config::unexpanded(program) {
                 Some(var) => format!("; V2 doesn't expand {var}: write the path out"),

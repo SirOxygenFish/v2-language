@@ -68,14 +68,14 @@ pub fn interp_stack_bytes() -> usize {
     INTERP_STACK_BYTES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Unix: the address-space limit (`ulimit -v`), if one is set.
+/// The address-space limit (`ulimit -v`), if one is set.
 fn address_limit() -> Option<libc::rlim_t> {
     // SAFETY: getrlimit fills a zeroed struct.
     let mut r: libc::rlimit = unsafe { std::mem::zeroed() };
     (unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut r) } == 0 && r.rlim_cur != libc::RLIM_INFINITY).then_some(r.rlim_cur)
 }
 
-/// Unix: under an address-space limit, a stack bigger than a quarter of it leaves too little for
+/// Under an address-space limit, a stack bigger than a quarter of it leaves too little for
 /// the heap, and deep recursion ends in an abort ("memory allocation of 104 bytes failed")
 /// instead of V2's stack error.
 fn stack_cap() -> usize {
@@ -124,21 +124,11 @@ fn main() {
         Ok(c) => c,
         Err(cli::UsageError(msg)) => {
             stderrln!("v2: {}", syntax::span::shown_path(&msg));
-            // `v2 -dash.v2`: a script whose name starts with -, which PowerShell even splits
-            // before its dot (`-dash` `.v2`) (19.1).
-            // `v2 check -dash.v2` the same way, split or not.
-            let check = args.first().is_some_and(|a| a == "check") && args.get(1).is_some_and(|f| f.starts_with('-'));
-            if msg.starts_with("unknown flag") || check {
-                let at = usize::from(check);
-                let first = &args[at];
-                let split = args.get(at + 1).filter(|n| n.starts_with('.')).map(|n| format!("{first}{n}"));
-                let named = [Some(first.clone()), split, Some(format!("{first}.v2"))].into_iter().flatten().find(|f| std::path::Path::new(f).is_file());
+            // `v2 -dash.v2`: a script whose name starts with - (19.1).
+            if let Some(first) = args.first().filter(|a| a.starts_with('-')) {
+                let named = [first.clone(), format!("{first}.v2")].into_iter().find(|f| std::path::Path::new(f).is_file());
                 if let Some(file) = named.map(|f| syntax::span::shown_path(&f)) {
-                    if check {
-                        stderrln!("to check the file {file}, write: v2 check ./{file}");
-                    } else {
-                        stderrln!("to run the file {file}, write: v2 ./{file}");
-                    }
+                    stderrln!("to run the file {file}, write: v2 ./{file}");
                 }
             }
             stderrln!("run `v2 --help` for usage");

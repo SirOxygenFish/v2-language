@@ -208,8 +208,7 @@ pub fn start_line() {
     }
 }
 
-/// Whether stdout and stderr are the same terminal, pipe or file: on Unix the same device and
-/// inode; on Windows both consoles, one kernel object (`2>&1`), or one file opened twice.
+/// Whether stdout and stderr are the same terminal, pipe or file: the same device and inode.
 pub(crate) fn same_stream() -> bool {
     let id = |fd| {
         // SAFETY: fstat fills a zeroed struct for any descriptor, open or not.
@@ -490,11 +489,11 @@ fn has_lang(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     // A built program's compiled and `build:` languages: whether `v2 build` built their blocks,
     // which run without the toolchain (23.6).
     if it.carried {
-        if let Some(built) = it.registry.canonical(&tag).and_then(|s| crate::build::carried::lang_built(&s.id)) {
+        if let Some(built) = it.registry.canonical(tag).and_then(|s| crate::build::carried::lang_built(&s.id)) {
             return Ok(Value::Bool(built));
         }
     }
-    Ok(Value::Bool(it.registry.engine_available(&tag)))
+    Ok(Value::Bool(it.registry.engine_available(tag)))
 }
 
 /// A `lang` statement's value as the TOML value a `v2.toml` would hold, for 17.1's validator;
@@ -557,11 +556,9 @@ fn file_error<T>(verb: &str, path: &str, e: &std::io::Error) -> Exec<T> {
 fn file_error_hint<T>(verb: &str, path: &str, e: &std::io::Error, hint: Option<String>) -> Exec<T> {
     super::module::link_error(verb, path).map_or(Ok(()), |err| Err(Flow::Error(Rc::new(err))))?;
     let hint = hint.or_else(|| read_only_hint(verb, path, e));
-    // A file where a folder goes, or the other way round: Windows says "Access is denied", "The
-    // directory name is invalid" or "Cannot create a file when that file already exists".
     let p = std::path::Path::new(path);
     // A file where the path goes on (`notes.txt/sub`), or a folder that isn't there: the OS's
-    // words for them ("The system cannot find the path specified") don't say which part.
+    // words for them ("Not a directory", "No such file or directory") don't say which part.
     let in_the_way = p.ancestors().skip(1).find(|a| !a.as_os_str().is_empty() && a.exists()).filter(|a| a.is_file());
     let no_folder = p.parent().filter(|d| !d.as_os_str().is_empty() && !d.exists() && e.kind() == std::io::ErrorKind::NotFound);
     // A link to a folder is no folder to remove, and shutil.rmtree refuses one (or, given
@@ -665,8 +662,7 @@ fn builtin_name(verb: &str) -> &'static str {
     }
 }
 
-/// A write refused because the file is read-only: how to make it writable (Windows: its
-/// read-only attribute; elsewhere the owner's write permission, for a file of this user) (5.10).
+/// A write refused because a file of this user is read-only: how to make it writable (5.10).
 fn read_only_hint(verb: &str, path: &str, e: &std::io::Error) -> Option<String> {
     if verb != "write" || e.kind() != std::io::ErrorKind::PermissionDenied {
         return None;
@@ -715,9 +711,9 @@ fn shell_shorthand(verb: &str, path: &str) -> Exec<()> {
     Err(Flow::Error(Rc::new(err)))
 }
 
-/// Unix: the user of a path that starts with `~user` (up to the first `/`) when there is such a
+/// The user of a path that starts with `~user` (up to the first `/`) when there is such a
 /// user, whose home folder a shell puts there (bash asks `getpwnam` too). A name no user has
-/// (Word's `~WRL0001.tmp`, a folder `~old`) is a name; Windows shells expand no `~user` (5.10).
+/// (a folder `~old`) is a name (5.10).
 fn other_home(path: &str) -> Option<&str> {
     let name = path.split('/').next()?.strip_prefix('~').filter(|n| !n.is_empty())?;
     let c = std::ffi::CString::new(name).ok()?;
@@ -774,7 +770,7 @@ fn script_call(name: &str) -> Option<(String, String)> {
     Some((ext, call))
 }
 
-/// Unix: a file with no x bit, which exec can run only through its program (5.10): what to
+/// A file with no x bit, which exec can run only through its program (5.10): what to
 /// write, with the path as the program gave it (`bare`: given by its name alone).
 fn unmarked_hint(file: &std::path::Path, shown: &str, bare: bool) -> Option<String> {
     use std::os::unix::fs::PermissionsExt;
@@ -801,9 +797,8 @@ fn unmarked_hint(file: &std::path::Path, shown: &str, bare: bool) -> Option<Stri
     })
 }
 
-/// How a block reads a file in an old Windows code page: the one of the Windows that saved it,
-/// this Windows' own first (`GetACP`: cp1254 on a Turkish one), then the common others, and
-/// euc-jp, Linux's older Japanese (5.10).
+/// How a block reads a file in an old Windows code page: the one of the Windows that saved it (the
+/// common ones), or euc-jp, Linux's older Japanese (5.10).
 fn code_page_way() -> &'static str {
     "the code page of the Windows that saved it, as in @py(path) { open(path, encoding=\"cp1252\").read() }: cp1252 for Western European text, cp1250 Central European, cp1251 Cyrillic, cp1253 Greek, cp1254 Turkish, cp1255 Hebrew, cp1256 Arabic, gbk Chinese, cp932 or euc-jp Japanese"
 }
@@ -888,14 +883,13 @@ fn input(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
             line.pop();
         }
     }
-    // Windows PowerShell 5 starts text it pipes with a byte-order mark: the first line drops it,
-    // as a script file's first line does (5.10).
+    // A byte-order mark (a file from Windows, or PowerShell 5's pipe, which writes two): the first
+    // line drops it, as a script file's first line does (5.10).
     thread_local!(static LINES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
     let n = LINES.with(|l| {
         l.set(l.get() + 1);
         l.get()
     });
-    // Two when `$OutputEncoding` is UTF-8 with its BOM, which PowerShell 5.1 adds once more.
     while n == 1 && line.starts_with(&[0xEF, 0xBB, 0xBF]) {
         line.drain(..3);
     }
@@ -920,20 +914,18 @@ fn input(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
 }
 
 /// `input(echo: false)`: while it lives, the terminal on stdin doesn't show what is typed (5.10).
-/// Unix: `ECHO` cleared with `tcsetattr`, line input (`ICANON`) kept, the settings before kept in
+/// `ECHO` cleared with `tcsetattr`, line input (`ICANON`) kept, the settings before kept in
 /// `ECHO_SAVED` for Ctrl+Z (`echo_around_stop`) and `TERMINAL_CHANGED` set, so Ctrl+C's path puts
-/// the settings v2 started with back whatever stdout is (`restore_terminal`). Windows:
-/// `ENABLE_ECHO_INPUT` cleared on the console input handle, the mode before kept in `ECHO_MODE` for
-/// Ctrl+C's path (`echo_back`).
+/// the settings v2 started with back whatever stdout is (`restore_terminal`).
 struct EchoOff {
     saved: libc::termios,
 }
 
-/// Unix: the settings the terminal had before the live `EchoOff` turned echo off (`None`: none is
+/// The settings the terminal had before the live `EchoOff` turned echo off (`None`: none is
 /// live). Its lock is held while they change, so Ctrl+Z and the end of the line don't interleave.
 static ECHO_SAVED: Mutex<Option<libc::termios>> = Mutex::new(None);
 
-/// Unix: whether another process group is the foreground job of the terminal on stdin (a terminal
+/// Whether another process group is the foreground job of the terminal on stdin (a terminal
 /// that isn't v2's controlling one has no jobs, so v2 isn't in its background).
 fn background() -> bool {
     // SAFETY: plain queries of stdin's terminal and of this process.
@@ -943,7 +935,7 @@ fn background() -> bool {
     }
 }
 
-/// Unix, Ctrl+Z (`process::suspend`, 6.5): `stop` stops v2 until it goes on. While `input(echo:
+/// Ctrl+Z (`process::suspend`, 6.5): `stop` stops v2 until it goes on. While `input(echo:
 /// false)` waits, the terminal first gets back the settings it had before, so the shell shows what
 /// is typed while v2 is stopped (dash leaves the terminal as it finds it); once v2 goes on as the
 /// foreground job, echo goes off again (bash has put its own settings back meanwhile). Gone on in
@@ -1387,7 +1379,7 @@ pub(crate) fn range_bounds(given: &[Value]) -> Exec<(i64, i64, u64)> {
 
 fn from_json(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let text = str_arg(&args[0], "from_json", "text")?;
-    json::parse(&text)
+    json::parse(text)
 }
 
 fn to_json(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
@@ -1406,18 +1398,18 @@ fn to_json(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
 /// without one leading BOM (Windows tools write one), no newline translation (5.10).
 fn read_file(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
     let path = str_arg(&args[0], "read_file", "path")?;
-    shell_shorthand("read", &path)?;
+    shell_shorthand("read", path)?;
     let binary = bool_arg(&args[1], "read_file", "binary")?;
-    slash_after_a_file("read", &path)?;
-    let bytes = match read_path(&path) {
+    slash_after_a_file("read", path)?;
+    let bytes = match read_path(path) {
         Ok(Some(b)) => b,
         // More than a str or bytes holds: a huge file, or a device that never ends (/dev/zero).
         Ok(None) => {
-            let err = ErrorValue::new("IOError", format!("cannot read '{}': it holds more than 1 GiB, the most V2 reads at once: read it in pieces in a block", shown_path(&path)));
+            let err = ErrorValue::new("IOError", format!("cannot read '{}': it holds more than 1 GiB, the most V2 reads at once: read it in pieces in a block", shown_path(path)));
             // Forms that give a block's value (a `with` statement gives none). A device has no
             // end to seek from: it would be read until the memory runs out.
             let first = r#"for its first MiB: @py(path) { open(path, "rb").read(1 << 20) }"#;
-            let hint = if std::fs::metadata(&*path).is_ok_and(|m| m.is_file()) {
+            let hint = if std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
                 format!(r#"{first}; for its last: @py(path) {{ f = open(path, "rb"); f.seek(-(1 << 20), 2); f.read() }}"#)
             } else {
                 first.to_string()
@@ -1427,12 +1419,12 @@ fn read_file(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
         }
         Err(e) => {
             // A relative path starts in the folder v2 runs in; the file may be next to the script.
-            let p = std::path::Path::new(&*path);
+            let p = std::path::Path::new(path);
             let beside = it.sm.file(at.file).path.parent().filter(|dir| e.kind() == std::io::ErrorKind::NotFound && p.is_relative() && dir.join(p).is_file());
             let hint = beside.map(|_| {
                 format!("relative paths start in the folder you ran v2 from; for the file next to the script: read_file(\"${{script_dir()}}/{}\")", path.replace('\\', "/"))
             });
-            return file_error_hint("read", &path, &e, hint);
+            return file_error_hint("read", path, &e, hint);
         }
     };
     if binary {
@@ -1445,7 +1437,7 @@ fn read_file(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
             let kind = not_utf8_kind(&bytes, true);
             // A log another program is still writing: a code page's advice would garble it.
             if kind.ends_with("Windows-1252") && cut_utf8(&bytes[..bytes.len() - text.len() + e.valid_up_to()], &e) {
-                let err = ErrorValue::new("IOError", format!("'{}' is UTF-8 but ends inside a character (a program may still be writing it)", shown_path(&path)));
+                let err = ErrorValue::new("IOError", format!("'{}' is UTF-8 but ends inside a character (a program may still be writing it)", shown_path(path)));
                 let _ = err
                     .hint
                     .set(r#"read it again once it is written, or without the cut character: @py(path) { open(path, encoding="utf-8-sig", errors="ignore", newline="").read() }"#.into());
@@ -1459,7 +1451,7 @@ fn read_file(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
                 _ => "",
             };
             let fix = if fix.is_empty() { format!("save it as UTF-8, or read it in a @py block with {}", code_page_way()) } else { fix.to_string() };
-            let err = ErrorValue::new("IOError", format!("'{}' is not valid UTF-8: {kind}", shown_path(&path)));
+            let err = ErrorValue::new("IOError", format!("'{}' is not valid UTF-8: {kind}", shown_path(path)));
             let _ = err.hint.set(fix.into());
             Err(Flow::Error(Rc::new(err)))
         }
@@ -1467,7 +1459,7 @@ fn read_file(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
 }
 
 /// The bytes at `path`, or `None` past `process::read_cap()` (1 GiB), read no further, so a
-/// device that never ends can't use up the memory (5.10). Unix: standard input by any of its
+/// device that never ends can't use up the memory (5.10). Standard input by any of its
 /// names is V2's own stream, as for input(): what input() holds comes first, then the rest from
 /// where the descriptor is (after what the shell read, for a file). Opened again, a pipe would
 /// lose the one and a file would start over.
@@ -1490,7 +1482,7 @@ fn read_path(path: &str) -> std::io::Result<Option<Vec<u8>>> {
 /// truncates, or with `append` adds to the end, creating a missing file (5.10).
 fn write_file(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let path = str_arg(&args[0], "write_file", "path")?;
-    shell_shorthand("write", &path)?;
+    shell_shorthand("write", path)?;
     let bytes: &[u8] = match &args[1] {
         Value::Str(s) => s.as_bytes(),
         Value::Bytes(b) => b,
@@ -1512,7 +1504,7 @@ fn write_file(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     // `write_file("/dev/stdout", data)`: V2's own stdout or stderr, written through V2's own
     // stream, so it comes after what print wrote and a redirected file isn't opened again at its
     // start and cut short (5.10).
-    match path.as_ref() {
+    match path {
         "/dev/stdout" | "/dev/fd/1" | "/proc/self/fd/1" => {
             it.out.write_bytes(bytes)?;
             return Ok(Value::Null);
@@ -1520,15 +1512,15 @@ fn write_file(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
         "/dev/stderr" | "/dev/fd/2" | "/proc/self/fd/2" => return to_stderr(it, bytes),
         _ => {}
     }
-    slash_after_a_file("write", &path)?;
+    slash_after_a_file("write", path)?;
     let r = if append {
-        std::fs::OpenOptions::new().append(true).create(true).open(&*path).and_then(|mut f| f.write_all(bytes))
+        std::fs::OpenOptions::new().append(true).create(true).open(path).and_then(|mut f| f.write_all(bytes))
     } else {
-        std::fs::write(&*path, bytes)
+        std::fs::write(path, bytes)
     };
     match r {
         Ok(()) => Ok(Value::Null),
-        Err(e) => file_error("write", &path, &e),
+        Err(e) => file_error("write", path, &e),
     }
 }
 
@@ -1566,16 +1558,16 @@ fn exists(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
         return Ok(Value::Bool(false));
     }
     // `exists("~/.config/x")` would be false for a file that is there: refused as in the others.
-    shell_shorthand("check", &path)?;
-    Ok(Value::Bool(std::fs::metadata(&*path).is_ok()))
+    shell_shorthand("check", path)?;
+    Ok(Value::Bool(std::fs::metadata(path).is_ok()))
 }
 
 /// `list_dir(path)`: the entry names, sorted by code point (5.10).
 fn list_dir(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let path = str_arg(&args[0], "list_dir", "path")?;
-    shell_shorthand("list", &path)?;
-    let failed = |e: std::io::Error| file_error("list", &path, &e);
-    let entries = match std::fs::read_dir(&*path) {
+    shell_shorthand("list", path)?;
+    let failed = |e: std::io::Error| file_error("list", path, &e);
+    let entries = match std::fs::read_dir(path) {
         Ok(rd) => rd,
         Err(e) => return failed(e),
     };
@@ -1590,7 +1582,7 @@ fn list_dir(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
             Err(bad) => {
                 let shown = shown_path(&bad.to_string_lossy());
                 // A name that can't be renamed (an upload, a share): a block lists the folder as bytes.
-                let err = ErrorValue::new("IOError", format!("cannot list '{}': the name '{shown}' is not valid UTF-8 (\u{FFFD} marks what isn't), and V2's strings are: rename it", shown_path(&path)));
+                let err = ErrorValue::new("IOError", format!("cannot list '{}': the name '{shown}' is not valid UTF-8 (\u{FFFD} marks what isn't), and V2's strings are: rename it", shown_path(path)));
                 let _ = err.hint.set("to list such names as they are, keep them as bytes in a @py block: @py(d) { import os; os.listdir(os.fsencode(d)) }, and open one there with os.path.join(os.fsencode(d), name)".into());
                 return Err(Flow::Error(Rc::new(err)));
             }
@@ -1603,10 +1595,10 @@ fn list_dir(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
 /// `make_dir(path)`: with any missing parents; an existing folder is fine (5.10).
 fn make_dir(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let path = str_arg(&args[0], "make_dir", "path")?;
-    shell_shorthand("create", &path)?;
-    match std::fs::create_dir_all(&*path) {
+    shell_shorthand("create", path)?;
+    match std::fs::create_dir_all(path) {
         Ok(()) => Ok(Value::Null),
-        Err(e) => file_error("create", &path, &e),
+        Err(e) => file_error("create", path, &e),
     }
 }
 
@@ -1614,11 +1606,11 @@ fn make_dir(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
 /// (5.10); written with a slash at its end (`link/`) it names the folder, refused as one.
 fn remove_file(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let path = str_arg(&args[0], "remove_file", "path")?;
-    shell_shorthand("remove", &path)?;
-    slash_after_a_file("remove", &path)?;
-    match std::fs::remove_file(&*path) {
+    shell_shorthand("remove", path)?;
+    slash_after_a_file("remove", path)?;
+    match std::fs::remove_file(path) {
         Ok(()) => Ok(Value::Null),
-        Err(e) => file_error("remove", &path, &e),
+        Err(e) => file_error("remove", path, &e),
     }
 }
 
@@ -1707,7 +1699,6 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
             if p.is_dir() {
                 return io_error(format!("exec: cannot start '{name}': it is a folder, not a program"));
             }
-            // Not there: a batch file's path would go to cmd.exe, which says so as its output.
             if !p.exists() {
                 let err = ErrorValue::new("IOError", format!("exec: cannot start '{name}': there is no such file"));
                 return Err(Flow::Error(Rc::new(err)));
@@ -1722,10 +1713,9 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
                 "IOError",
                 if unset { format!("exec: cannot start '{name}': not found, as PATH isn't set: set it, or give the program's full path") } else { format!("exec: cannot start '{name}': not found on PATH") },
             );
-            // Ubuntu and macOS have python3 and no python.
+            // Ubuntu has python3 and no python.
             let python3 = (name == "python" && !unset).then(|| first_program("python3", &lookup)).flatten();
-            // Windows' own shells run a program in the current folder by its bare name; V2
-            // looks only on PATH, as a Unix shell does (5.10).
+            // A program in the current folder: V2 looks only on PATH, as a shell does (5.10).
             let here = first_program(&format!("./{name}"), &lookup).and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()));
             if let Some(hint) = shell_command_hint(name, &items) {
                 let _ = err.hint.set(hint.into());
@@ -1748,10 +1738,10 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
         }
     };
     it.out.flush_or_stop();
-    // A Python program writes a pipe in the locale's encoding (ANSI on Windows: café as cafÚ in
-    // the console's code page, and CJK not at all): UTF-8 instead, unless the user chose (5.10).
+    // A Python program writes a pipe in the locale's encoding: UTF-8 instead, unless the user
+    // chose (5.10).
     let utf8 = std::env::var_os("PYTHONIOENCODING").is_none().then(|| (OsString::from("PYTHONIOENCODING"), OsString::from("utf-8")));
-    // On Unix the program sees the name as written (`ls`), as from a shell (7.5).
+    // The program sees the name as written (`ls`), as from a shell (7.5).
     crate::build::packed::starting(crate::build::trial::EXEC, "".as_ref(), &mut Vec::new());
     let ran = process::run_captured_as(&argv, Some(std::ffi::OsStr::new(name)), utf8.as_slice(), None, input);
     // A signal that came while the program ran (its own `kill $PPID` too) ends the run here.
@@ -1784,11 +1774,7 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
 }
 
 /// exec's error for a program that didn't start (5.10): `exec: cannot start 'x': <reason>`, the
-/// OS's, except for the limits of starting a program on Windows, whose own messages read as if
-/// the name were wrong: a program path over 259 characters, which V2 can't start from
-/// (CreateProcessW's 2, 3 or 206, when `ChildProc::spawn_as` found no shorter path for it), and a
-/// command line over 32,766 (206), counted with the path it started by. A command line too
-/// long, there or for Unix (E2BIG), says how to pass the arguments.
+/// OS's; a command line that is too long (E2BIG) says how to pass the arguments.
 fn start_error(name: &str, e: &process::SpawnError) -> ErrorValue {
     const ANOTHER_WAY: &str = "pass the data another way: as input (one per line), in a file, or a part at a time";
     let err = ErrorValue::new("IOError", format!("exec: cannot start '{name}': {}", e.reason));
@@ -1947,13 +1933,13 @@ fn env(_it: &mut Interp, mut args: Vec<Value>, _at: Span) -> Exec<Value> {
     let name = str_arg(&args[0], "env", "name")?;
     if name.contains('\0') {
         let mut q = String::new();
-        super::value::quoted(&name, &mut q);
+        super::value::quoted(name, &mut q);
         return value_error(format!("invalid environment variable name: {q}: a name can't contain a NUL character"));
     }
     if name.is_empty() || name.contains('=') {
         return value_error(format!("invalid environment variable name: '{name}'"));
     }
-    Ok(match std::env::var_os(&*name) {
+    Ok(match std::env::var_os(name) {
         Some(v) => Value::Str(v.to_string_lossy().into_owned().into()),
         None => args.pop().unwrap_or(Value::Null),
     })
@@ -2110,7 +2096,7 @@ mod tests {
         assert_eq!(child_text(&bom), "héllo 日本\u{FFFD}");
         let be: Vec<u8> = [0xFE, 0xFF].into_iter().chain("ok".encode_utf16().flat_map(u16::to_be_bytes)).collect();
         assert_eq!(child_text(&be), "ok");
-        // Without one (`cmd /u`, `wsl --list`): Windows only, where programs write it.
+        // Without one it is taken for UTF-8.
         let plain = utf16le("Ubuntu\r\ndocker-desktop\r\n");
         assert_eq!(child_text(&plain), String::from_utf8_lossy(&plain).into_owned());
         // UTF-8, and binary data with NULs on both sides, stay as they were.

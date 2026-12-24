@@ -310,40 +310,13 @@ fn block(b: &Rc<EngineBlock>, out: &mut Walk) {
 
 fn expr(e: &Expr, out: &mut Walk) {
     match &e.kind {
-        ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bytes(_) => {}
         ExprKind::Name(n, _) => out.other_use(n),
-        ExprKind::FStr(parts) => {
-            for p in parts {
-                if let FPart::Expr { expr: x, .. } = p {
-                    expr(x, out);
-                }
-            }
-        }
-        ExprKind::List(items) => items.iter().for_each(|x| expr(x, out)),
-        ExprKind::Dict(entries) => {
-            for (k, v) in entries {
-                if let DictKey::Computed(k) = k {
-                    expr(k, out);
-                }
-                expr(v, out);
-            }
-        }
-        ExprKind::Unary(_, _, x) | ExprKind::OptChain(x) => expr(x, out),
         ExprKind::Member { obj, optional, .. } => match &obj.kind {
             ExprKind::Name(n, _) if !optional => {
                 out.not_called.insert(n.clone());
             }
             _ => expr(obj, out),
         },
-        ExprKind::Binary(_, _, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::Coalesce(a, b) => {
-            expr(a, out);
-            expr(b, out);
-        }
-        ExprKind::Ternary(c, a, b) => {
-            expr(c, out);
-            expr(a, out);
-            expr(b, out);
-        }
         ExprKind::Call { callee, args, .. } => {
             match &callee.kind {
                 ExprKind::Name(n, _) => {
@@ -357,18 +330,9 @@ fn expr(e: &Expr, out: &mut Walk) {
                 }
             }
         }
-        ExprKind::Index { obj, index, .. } => {
-            expr(obj, out);
-            expr(index, out);
-        }
-        ExprKind::Slice { obj, lo, hi, .. } => {
-            expr(obj, out);
-            for x in [lo, hi].into_iter().flatten() {
-                expr(x, out);
-            }
-        }
         ExprKind::Func(f) => func(f, out),
         ExprKind::Block(b) => block(b, out),
+        _ => e.children(|x| expr(x, out)),
     }
 }
 
@@ -579,7 +543,7 @@ fn pip_for(engine: &crate::engines::resolve::ResolvedEngine, active: Option<Path
 }
 
 /// The conda environment a python is in (an activated one found on PATH): its prefix, which
-/// holds `conda-meta`, above `bin/python` (on Windows, beside `python.exe`).
+/// holds `conda-meta`, above `bin/python`.
 fn conda_prefix(python: &Path) -> Option<PathBuf> {
     let dir = python.parent()?;
     let prefix = dir.parent()?;
@@ -640,7 +604,7 @@ fn no_ensurepip_line(venv: &Path, run: &str, name: &str) -> String {
     let dir = crate::cli::shell_word(&venv.display().to_string());
     let first = {
         let sudo = crate::engines::spec::this_linux().1;
-        format!(" (on Debian and Ubuntu: {}): then ", crate::engines::spec::package_line(crate::engines::spec::Family::Apt, sudo, "python3-venv", "python3", None))
+        format!(" (on Debian and Ubuntu: {}): then ", crate::engines::spec::package_line(crate::engines::spec::Family::Apt, sudo, "python3-venv", "python3", false))
     };
     // With the Python it was made from, else py (python3) when PATH has it (7.6).
     let maker = crate::engines::resolve::venv_maker(Some(venv), &crate::engines::resolve::Lookup::from_env());
@@ -2303,7 +2267,7 @@ mod tests {
     fn a_venv_whose_python_has_no_ensurepip_is_made_again() {
         // Round 19 review (P3): on Debian and Ubuntu without python3-venv, python3 -m venv stops
         // after making a venv without pip, and its Python has no ensurepip (<home>/../lib/
-        // python3.X/ensurepip, Windows <home>\Lib\ensurepip) to add one: the package, then the
+        // python3.X/ensurepip) to add one: the package, then the
         // venv made again, never -m ensurepip.
         let d = temp("noensurepip");
         let (home, stdlib) = (d.join("base").join("bin"), d.join("base").join("lib").join("python3.12"));
@@ -2415,19 +2379,17 @@ mod tests {
         std::fs::create_dir_all(&lib).unwrap();
         let third = Site { dir: &lib, file: "../mono/lib/third.v2", root: &glue, toml: true };
         assert!(missing_package_hint("No module named 'requestz'", &third, None).unwrap().starts_with("if 'requestz' isn't misspelled, install it"));
-        // One in the venv the other project's v2.toml names (pip's dist-info, Unix's and Windows'
-        // layouts), or a package folder at its root: that project has it.
-        let other = |sp: &str, entry: &str| {
+        // One in the venv the other project's v2.toml names (pip's dist-info, or the package's
+        // folder), or a package folder at its root: that project has it.
+        for entry in ["acme-0.1.0.dist-info", "acme"] {
             let root = base.join(format!("venv-{}", entry.replace(['/', '.'], "-")));
-            std::fs::create_dir_all(root.join(sp).join(entry)).unwrap();
+            std::fs::create_dir_all(root.join(".venv/lib/python3.12/site-packages").join(entry)).unwrap();
             std::fs::create_dir_all(root.join("scripts")).unwrap();
             std::fs::write(root.join("v2.toml"), "[python]\nvenv = \".venv\"\n").unwrap();
             let scripts = root.join("scripts");
             let hint = missing_package_hint("No module named 'acme'", &Site { dir: &scripts, file: "lib.v2", root: &glue, toml: true }, None).unwrap();
-            assert!(hint.starts_with(&format!("lib.v2 belongs to another project ({}, ", root.display())), "{sp}/{entry}: {hint}");
-        };
-        other(".venv/lib/python3.12/site-packages", "acme-0.1.0.dist-info");
-        other(".venv/Lib/site-packages", "acme");
+            assert!(hint.starts_with(&format!("lib.v2 belongs to another project ({}, ", root.display())), "{entry}: {hint}");
+        }
         let pkg = base.join("pkgproj");
         std::fs::create_dir_all(pkg.join("acme")).unwrap();
         std::fs::create_dir_all(pkg.join("s")).unwrap();

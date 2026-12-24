@@ -53,7 +53,7 @@ fn boot_text(name: &[u8]) -> String {
 }
 
 /// What boot.py reads py.py's compiled code from and writes it to: `~/.v2/cache/adapters/
-/// py-<k>`, `k` the first 16 hex digits of sha256(py.py), the folder owner-only (0700 on Unix);
+/// py-<k>`, `k` the first 16 hex digits of sha256(py.py), the folder owner-only (0700);
 /// boot.py adds what its Python changes. `None` with no usable `~/.v2` (18.1): no cache then.
 fn py_code() -> Option<std::ffi::OsString> {
     use sha2::Digest;

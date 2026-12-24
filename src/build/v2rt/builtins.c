@@ -691,13 +691,6 @@ int v2_main(int argc, char **argv, const Program *p) {
 
 /* -- builtins (5.10) ---------------------------------------------------------------------------- */
 
-int v2_not_built(V *a, int site, V *out) {
-    (void)a;
-    (void)site;
-    (void)out;
-    return v2_fail("Error", "this builtin isn't in built programs yet (v2 build, ROADMAP Phase 8)");
-}
-
 int v2b_print(V *a, int site, V *out) {
     Str *sep, *end;
     int on_stderr;
