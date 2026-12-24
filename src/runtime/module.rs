@@ -203,10 +203,8 @@ pub fn written_prefix<'a>(path: &'a str, at: &Path) -> std::borrow::Cow<'a, str>
 /// Whether `e` says that links lead in a loop: `ELOOP`, or Windows'
 /// `ERROR_CANT_RESOLVE_FILENAME` (1921, "The name of the file cannot be resolved by the system").
 pub fn is_link_loop(e: &std::io::Error) -> bool {
-    #[cfg(unix)]
     return e.raw_os_error() == Some(libc::ELOOP);
 }
-
 
 /// The first link on the way to `path`, or `path` itself, that leads nowhere or in a loop: each
 /// part is looked at with `symlink_metadata`, then a link followed with `metadata` (DOCS 3.10).
@@ -661,7 +659,6 @@ mod tests {
 
     /// A link to a folder: a junction on Windows (which needs no administrator), else a symlink.
     pub(crate) fn dir_link(link: &Path, target: &Path) {
-        #[cfg(unix)]
         std::os::unix::fs::symlink(target, link).unwrap();
     }
 
@@ -693,7 +690,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-
     #[test]
     fn a_relative_link_target_is_from_the_links_folder() {
         // DOCS 3.10 (round 19): `ln -s ../gone sub/broken` points at gone next to sub, not in the
@@ -702,18 +698,15 @@ mod tests {
         assert_eq!(link_target(&base.join("sub").join("broken"), Path::new("../gone")), absolute_clean(&base.join("gone")));
         assert_eq!(link_target(&base.join("sub").join("broken"), Path::new("gone")), absolute_clean(&base.join("sub").join("gone")));
         assert_eq!(link_target(&base.join("broken"), &base.join("abs")), base.join("abs"));
-        #[cfg(unix)]
-        {
-            // A real one: its folder as it really is.
-            let d = std::env::temp_dir().join(format!("v2rellink-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&d);
-            std::fs::create_dir_all(d.join("sub")).unwrap();
-            std::os::unix::fs::symlink("gone", d.join("sub").join("broken")).unwrap();
-            let link = link_problem(&d.join("sub").join("broken").join("main.v2")).expect("the broken link");
-            let gone = canonical(&d.join("sub")).unwrap().join("gone");
-            assert_eq!(link.problem("'sub/broken'"), format!("'sub/broken' is a link to {}, which isn't there", gone.display()));
-            assert_eq!(link.fix("sub/broken"), format!("remove the link (rm sub/broken), or make {}", gone.display()));
-            let _ = std::fs::remove_dir_all(&d);
-        }
+        // A real one: its folder as it really is.
+        let d = std::env::temp_dir().join(format!("v2rellink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::os::unix::fs::symlink("gone", d.join("sub").join("broken")).unwrap();
+        let link = link_problem(&d.join("sub").join("broken").join("main.v2")).expect("the broken link");
+        let gone = canonical(&d.join("sub")).unwrap().join("gone");
+        assert_eq!(link.problem("'sub/broken'"), format!("'sub/broken' is a link to {}, which isn't there", gone.display()));
+        assert_eq!(link.fix("sub/broken"), format!("remove the link (rm sub/broken), or make {}", gone.display()));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

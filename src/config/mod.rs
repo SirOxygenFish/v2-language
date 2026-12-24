@@ -985,30 +985,27 @@ mod tests {
         let folder = d.join("folder");
         std::fs::create_dir_all(folder.join("v2.toml")).unwrap();
         assert_eq!(used(&folder), parent, "a folder named v2.toml");
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let child = |name: &str| {
-                let c = d.join(name);
-                std::fs::create_dir_all(&c).unwrap();
-                c
-            };
-            let broken = child("broken");
-            std::os::unix::fs::symlink("../missing/v2.toml", broken.join("v2.toml")).unwrap();
-            let looped = child("loop");
-            std::os::unix::fs::symlink("v2.toml", looped.join("v2.toml")).unwrap();
-            let device = child("device");
-            std::os::unix::fs::symlink("/dev/null", device.join("v2.toml")).unwrap();
-            let pipe = child("pipe");
-            let path = std::ffi::CString::new(pipe.join("v2.toml").as_os_str().as_bytes()).unwrap();
-            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0, "mkfifo");
-            for c in [&broken, &looped, &device, &pipe] {
-                assert_eq!(used(c), parent, "{}", c.display());
-            }
-            let linked = child("linked");
-            std::os::unix::fs::symlink("../v2.toml", linked.join("v2.toml")).unwrap();
-            assert_eq!(used(&linked), (linked.clone(), Some(linked.join("v2.toml")), Some(7.0)), "a link to a file");
+        use std::os::unix::ffi::OsStrExt;
+        let child = |name: &str| {
+            let c = d.join(name);
+            std::fs::create_dir_all(&c).unwrap();
+            c
+        };
+        let broken = child("broken");
+        std::os::unix::fs::symlink("../missing/v2.toml", broken.join("v2.toml")).unwrap();
+        let looped = child("loop");
+        std::os::unix::fs::symlink("v2.toml", looped.join("v2.toml")).unwrap();
+        let device = child("device");
+        std::os::unix::fs::symlink("/dev/null", device.join("v2.toml")).unwrap();
+        let pipe = child("pipe");
+        let path = std::ffi::CString::new(pipe.join("v2.toml").as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0, "mkfifo");
+        for c in [&broken, &looped, &device, &pipe] {
+            assert_eq!(used(c), parent, "{}", c.display());
         }
+        let linked = child("linked");
+        std::os::unix::fs::symlink("../v2.toml", linked.join("v2.toml")).unwrap();
+        assert_eq!(used(&linked), (linked.clone(), Some(linked.join("v2.toml")), Some(7.0)), "a link to a file");
     }
 
     #[test]
@@ -1266,7 +1263,6 @@ mod tests {
         let switches = project("argvroot", "[lang.py]\nprogram = [\"cmd\", \"/c\", \"python\", \"/tools/x.py\"]\n").unwrap();
         assert_eq!(switches.engines["py"].command.as_ref().unwrap().value, vec!["cmd", "/c", "python", "/tools/x.py"]);
     }
-
 
     #[test]
     fn environment_overrides() {

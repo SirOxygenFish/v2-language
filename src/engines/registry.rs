@@ -319,7 +319,6 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let python = d.join("python");
         std::fs::write(&python, b"").unwrap();
-        #[cfg(unix)]
         std::fs::set_permissions(&python, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let calls = Rc::new(Cell::new(0));
         let lookup = Lookup { path: Some(d.into_os_string()), cwd: std::env::temp_dir(), startup: Vec::new() };
@@ -347,7 +346,6 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let node = d.join("node");
         std::fs::write(&node, b"").unwrap();
-        #[cfg(unix)]
         std::fs::set_permissions(&node, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let (reg, calls) = registry(Some(d.into_os_string()));
         for tag in ["js", "javascript", "ts", "js"] {

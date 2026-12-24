@@ -120,7 +120,6 @@ impl Cached {
 
     /// The program in place of this process, when there is one (under `V2_TEST_BUILT_RUN=now`,
     /// built first); returns when there is none or it can't start.
-    #[cfg(unix)]
     pub fn run_built(&self, args: &[String]) {
         use std::os::unix::process::CommandExt;
         if !self.exe.is_file() && (self.mode != Mode::Now || !self.build(true)) {
@@ -139,7 +138,6 @@ impl Cached {
         let _ = std::process::Command::new(&self.exe).args(args).exec();
     }
 
-
     /// After a run that took `WORTH_BUILDING`: the program built in the background.
     pub fn build_later(&self) {
         if self.mode == Mode::Later && !self.exe.is_file() {
@@ -147,8 +145,6 @@ impl Cached {
         }
     }
 
-
-    #[cfg(unix)]
     fn build(&self, wait: bool) -> bool {
         use std::os::unix::process::CommandExt;
         if self.with(".failed").exists() {

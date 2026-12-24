@@ -2200,7 +2200,6 @@ impl Interp {
         }
     }
 
-
     /// `Op::CallNamed` of the callee in `f`: in a window (`filled`), else as `direct_call_named` calls a closure the
     /// arguments bind to, else `call_value`. What it held goes as `direct_call` and `call_name` let go of it: a settled
     /// import's target, then the callee.

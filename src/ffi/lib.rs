@@ -210,27 +210,22 @@ fn linux_dirs() -> Vec<String> {
     vec![format!("/lib/{triple}"), format!("/usr/lib/{triple}"), "/lib64".into(), "/usr/lib64".into(), "/lib".into(), "/usr/lib".into(), "/usr/local/lib".into()]
 }
 
-#[cfg(unix)]
 fn open_file(path: &Path) -> Result<libloading::Library, libloading::Error> {
     use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
     // SAFETY: loading runs the library's initializers; `extern` is trusted code (DOCS 16).
     unsafe { Library::open(Some(path), RTLD_NOW | RTLD_LOCAL) }.map(Into::into)
 }
 
-#[cfg(unix)]
 fn open_system(name: &str) -> Result<libloading::Library, libloading::Error> {
     use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
     // SAFETY: as in `open_file`.
     unsafe { Library::open(Some(name), RTLD_NOW | RTLD_LOCAL) }.map(Into::into)
 }
 
-
-
 /// The system's own text for a failed load (`dlerror()`).
 fn reworded(e: &libloading::Error) -> String {
     std::error::Error::source(e).map_or_else(|| e.to_string(), |s| s.to_string())
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -247,7 +242,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
     fn the_highest_version_in_a_folder() {
         let dir = std::env::temp_dir().join(format!("v2-versioned-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

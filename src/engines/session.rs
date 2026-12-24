@@ -382,7 +382,6 @@ impl Interp {
             Ok(fds) => (fds, None),
             Err(e) => (None, Some(e)),
         };
-        #[cfg(unix)]
         let keep: Vec<i32> = fds.iter().flat_map(|((to_worker, _), (_, from_worker))| {
             use std::os::fd::AsRawFd;
             [to_worker.as_raw_fd(), from_worker.as_raw_fd()]
@@ -419,24 +418,17 @@ impl Interp {
             // The child's ends close here, so the host sees the worker's end of input.
             Some(((to_worker, writer), (reader, from_worker))) => {
                 drop((to_worker, from_worker));
-                #[cfg(unix)]
                 let reader = crate::engines::process::UntilExit::new(reader, child.kill_handle());
                 (Box::new(reader), Box::new(writer))
             }
             None => {
                 let pipe = child.take_stdout().expect("piped stdout");
-                #[cfg(unix)]
                 let pipe = crate::engines::process::UntilExit::new(pipe, child.kill_handle());
                 (Box::new(pipe), Box::new(child.take_stdin().expect("piped stdin")))
             }
         };
-        let parkable = timeouts.call.is_none().then(|| child.kill_handle());
         let s = self.new_session(key, engine, Some(reader), Some(writer), Some(child), timeouts);
         self.handshake(s, at)?;
-        // Not with a call_timeout: bringing the memory back would count against it (8.8).
-        if let Some(kill) = parkable {
-            process::allow_parking(kill);
-        }
         Ok(s)
     }
 

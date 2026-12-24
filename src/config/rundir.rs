@@ -47,7 +47,6 @@ pub fn temp_problem() -> Option<String> {
     })
 }
 
-
 /// The temp folder as messages show it: without the separator Windows ends it with.
 fn shown(base: &Path) -> String {
     let text = base.display().to_string();
@@ -56,12 +55,6 @@ fn shown(base: &Path) -> String {
         trimmed => trimmed.to_string(),
     }
 }
-
-
-
-
-
-
 
 fn create() -> Result<PathBuf, String> {
     let base = std::env::temp_dir();
@@ -131,29 +124,21 @@ fn young(changed: Option<SystemTime>, now: SystemTime) -> bool {
 }
 
 /// Whether the run that made the folder `m` describes may still be running (20.3).
-#[cfg(unix)]
 fn owner_running(pid: u32, _: &std::fs::Metadata) -> bool {
     running(pid)
 }
 
-
-
-
-#[cfg(unix)]
 fn running(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
     // SAFETY: signal 0 only checks; EPERM means it exists under another user.
     unsafe { libc::kill(pid, 0) == 0 || Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
 }
 
-
-#[cfg(unix)]
 fn owned_by_me(m: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: a plain query.
     m.uid() == unsafe { libc::geteuid() }
 }
-
 
 /// Why a folder that was made isn't private: what a Windows drive in WSL, a FAT drive or some
 /// network shares do, which show every folder as everyone's.
@@ -162,7 +147,6 @@ const NOT_PRIVATE: &str = "its file system can't keep a folder private (a Window
 /// POSIX: `mkdir` with mode 0700, `chmod` 0700 (the umask may have cleared owner bits), then
 /// `lstat` must show a real directory of the effective user with exactly that mode (20.3). A
 /// folder that fails is removed again.
-#[cfg(unix)]
 fn make_private(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     std::fs::DirBuilder::new().mode(0o700).create(dir)?;
@@ -181,7 +165,6 @@ fn make_private(dir: &Path) -> std::io::Result<()> {
     })
 }
 
-#[cfg(unix)]
 fn random16() -> std::io::Result<[u8; 16]> {
     let mut b = [0u8; 16];
     // SAFETY: a 16-byte buffer.
@@ -190,9 +173,6 @@ fn random16() -> std::io::Result<[u8; 16]> {
     }
     Ok(b)
 }
-
-
-
 
 #[cfg(test)]
 mod tests {
@@ -243,10 +223,8 @@ mod tests {
     fn backdate(dir: &Path, created: bool) {
         let hour_ago = SystemTime::now() - Duration::from_secs(3600);
         let mut open = std::fs::OpenOptions::new();
-        #[cfg(unix)]
         open.read(true);
         let times = std::fs::FileTimes::new().set_modified(hour_ago);
-        #[cfg(unix)]
         let _ = created;
         open.open(dir).unwrap().set_times(times).unwrap();
     }
@@ -260,20 +238,15 @@ mod tests {
         assert!(name.starts_with(&prefix), "{name}");
         let hex = &name[prefix.len()..];
         assert!(hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()), "{name}");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            let m = std::fs::symlink_metadata(&dir).unwrap();
-            assert_eq!(m.permissions().mode() & 0o777, 0o700);
-            assert_eq!(m.uid(), unsafe { libc::geteuid() });
-        }
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let m = std::fs::symlink_metadata(&dir).unwrap();
+        assert_eq!(m.permissions().mode() & 0o777, 0o700);
+        assert_eq!(m.uid(), unsafe { libc::geteuid() });
         std::fs::write(dir.join("file"), "x").unwrap();
         remove();
         assert!(!dir.exists());
     }
 
-
-    #[cfg(unix)]
     #[test]
     fn a_umask_does_not_change_the_mode() {
         use std::os::unix::fs::PermissionsExt;

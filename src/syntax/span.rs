@@ -154,11 +154,8 @@ pub fn bomless_utf16(bytes: &[u8]) -> bool {
 /// file (a share of a local folder, `\\localhost\C$\…`, and its `C:\…`), so a module is looked up
 /// by it too (6.4). An ID of all zeros or all ones (some network redirectors give one) is none.
 pub fn file_identity(path: &Path) -> Option<(u64, u128)> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(path).ok().map(|m| (m.dev(), u128::from(m.ino())))
-    }
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), u128::from(m.ino())))
 }
 
 #[derive(Default)]
@@ -370,7 +367,6 @@ pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
     };
     Err(e)
 }
-
 
 /// `p` without `\\?\` (`\\?\UNC\` becomes `\\`), but as it is when a part ends in a dot or a
 /// space (WSL and Macs make such names), which Windows would drop without it: `\\?\C:\x\run.v2.`

@@ -46,7 +46,6 @@ pub fn parallel(it: &mut Interp, a: Vec<Value>, at: Span) -> Exec<Value> {
     if items.is_empty() {
         return Ok(Value::list(Vec::new()));
     }
-    #[cfg(target_os = "linux")]
     return copies::run(it, items, &a[1], workers, at);
 }
 
@@ -272,7 +271,6 @@ impl Reader<'_> {
     }
 }
 
-#[cfg(target_os = "linux")]
 mod copies {
     use super::*;
     use std::sync::atomic::AtomicU64;

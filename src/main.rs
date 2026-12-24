@@ -69,7 +69,6 @@ pub fn interp_stack_bytes() -> usize {
 }
 
 /// Unix: the address-space limit (`ulimit -v`), if one is set.
-#[cfg(unix)]
 fn address_limit() -> Option<libc::rlim_t> {
     // SAFETY: getrlimit fills a zeroed struct.
     let mut r: libc::rlimit = unsafe { std::mem::zeroed() };
@@ -80,7 +79,6 @@ fn address_limit() -> Option<libc::rlim_t> {
 /// the heap, and deep recursion ends in an abort ("memory allocation of 104 bytes failed")
 /// instead of V2's stack error.
 fn stack_cap() -> usize {
-    #[cfg(unix)]
     if let Some(limit) = address_limit() {
         return usize::try_from(limit / 4).unwrap_or(usize::MAX);
     }
@@ -94,11 +92,10 @@ const EXIT_PANIC: i32 = 101;
 
 fn main() {
     // Before any thread starts: only the interpreter thread takes SIGINT and the others (6.5).
-    #[cfg(unix)]
     engines::process::take_interrupts(false);
     // glibc gives each thread that allocates an arena of its own, each holding 64 MiB of address
     // space: under `ulimit -v` they, not the program, would use it up. One arena then.
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[cfg(target_env = "gnu")]
     if address_limit().is_some() {
         // SAFETY: a malloc setting, made before any other thread runs.
         unsafe {
@@ -172,7 +169,6 @@ fn main() {
         // The closure gets the command only when the thread starts.
         let (tx, rx) = std::sync::mpsc::channel::<Command>();
         match std::thread::Builder::new().name("v2-interp".into()).stack_size(size).spawn(move || {
-            #[cfg(unix)]
             engines::process::take_interrupts(true);
             alloc::mine();
             match rx.recv() {
@@ -192,7 +188,6 @@ fn main() {
         Some(handle) => {
             let code = handle.join().unwrap_or(EXIT_PANIC);
             // A signal that came as the run ended is handled here, then checked below.
-            #[cfg(unix)]
             engines::process::take_interrupts(true);
             code
         }

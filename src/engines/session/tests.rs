@@ -650,7 +650,6 @@ fn grace_kills_a_worker_that_ignores_bye() {
     );
 }
 
-
 #[test]
 fn a_clean_exit_before_hello_says_the_command_must_pass_input_and_output_through() {
     // Round 19, 8.4: `conda run` keeps the program's input and output, so it ends with code 0
@@ -1180,7 +1179,6 @@ fn the_grace_is_shared() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn signal_phrase() {
     assert_eq!(exit_phrase(Some(&ExitInfo { code: None, signal: Some(9) })), "was killed by signal 9 (SIGKILL)");

@@ -45,14 +45,12 @@ fn is_regular_file(p: &Path) -> bool {
     }
 }
 
-#[cfg(unix)]
 pub(crate) fn executable(p: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else { return false };
     // SAFETY: a NUL-terminated path.
     unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
 }
-
 
 /// Every hit for `name`, in `PATH` order (7.5): what the resolver's folder-by-folder search
 /// meets one at a time. With a separator, `name` is joined to `l.cwd`; otherwise each absolute
@@ -353,13 +351,10 @@ fn rustup_proxy(program: &Path) -> bool {
     if std::fs::canonicalize(program).ok().and_then(|p| p.file_stem().map(|s| s == "rustup")).unwrap_or(false) {
         return true;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let sibling = program.with_file_name("rustup");
-        if let (Ok(a), Ok(b)) = (std::fs::metadata(program), std::fs::metadata(&sibling)) {
-            return a.dev() == b.dev() && a.ino() == b.ino();
-        }
+    use std::os::unix::fs::MetadataExt;
+    let sibling = program.with_file_name("rustup");
+    if let (Ok(a), Ok(b)) = (std::fs::metadata(program), std::fs::metadata(&sibling)) {
+        return a.dev() == b.dev() && a.ino() == b.ino();
     }
     false
 }
@@ -1419,7 +1414,6 @@ fn expand_tilde(entry: &str, home: Option<&Path>) -> Option<(PathBuf, String)> {
 }
 
 /// The home folder of the user `name` (`~name`), from the user database.
-#[cfg(unix)]
 fn home_of(name: &str) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let name = std::ffi::CString::new(name).ok()?;
@@ -1436,7 +1430,6 @@ fn home_of(name: &str) -> Option<PathBuf> {
     let dir = unsafe { std::ffi::CStr::from_ptr(pw.pw_dir) };
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())))
 }
-
 
 /// What to do when `path`'s version probe of engine `id` failed at loading the program (7.8): its
 /// fix line in a run's LangNotFoundError, in doctor's notes and after a configured command, all
@@ -1583,7 +1576,6 @@ mod tests {
         let file = name.to_string();
         let p = dir.join(file);
         std::fs::write(&p, b"").unwrap();
-        #[cfg(unix)]
         std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         p
     }
@@ -1633,7 +1625,6 @@ mod tests {
         ConfigSource::Project(PathBuf::from("C:/proj/v2.toml"))
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_venv_whose_python_is_gone_says_so() {
         // 7.6: an upgrade of the system's Python leaves a venv's bin/python linking to nothing.
@@ -1735,7 +1726,6 @@ mod tests {
         assert_eq!(remake_venv(&other, &lookup(&[])), format!("make the venv again, uv venv --clear {}, and install its packages again", other.display()));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_uv_venv_whose_python_is_gone_says_uv_venv() {
         // Round 19 (L1, L4): `uv python uninstall` leaves python linking to nothing, and python3
@@ -1900,8 +1890,6 @@ mod tests {
         assert_eq!(first_program("no-such-tool", &l), None);
     }
 
-
-    #[cfg(unix)]
     #[test]
     fn requires_x_ok() {
         let d = temp("xok");
@@ -1941,7 +1929,6 @@ mod tests {
         let real = root.join("usr-bin");
         std::fs::create_dir_all(&real).unwrap();
         exe(&real, "node");
-        #[cfg(unix)]
         let other = {
             let link = root.join("bin");
             std::os::unix::fs::symlink(&real, &link).unwrap();
@@ -2068,7 +2055,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_tilde_path_entry_that_holds_the_program_is_named() {
         // Round 19, 7.5: `export PATH="~/.nvm/…/bin:$PATH"` (quoted, so the shell didn't expand
@@ -2105,7 +2091,6 @@ mod tests {
         assert_eq!(skipped, []);
     }
 
-    #[cfg(unix)]
     #[test]
     fn tilde_expansion() {
         let h = Path::new("/h");
@@ -2489,7 +2474,6 @@ mod tests {
         // Round 19 review (P4): a venv's Scripts\python.exe without pyvenv.cfg (a launcher that
         // can't run without it, "No pyvenv.cfg file"), or elsewhere a bin/activate without one, is
         // a damaged venv: made again, not named as a Python to run.
-        #[cfg(unix)]
         std::fs::write(bare.join("bin").join("activate"), "").unwrap();
         let nf = resolve_with(&at(&bare), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.message, format!("[python] venv '{}' has no pyvenv.cfg, so it is damaged: make it again {python} -m venv --clear {}", bare.display(), bare.display()));
@@ -2600,10 +2584,6 @@ mod tests {
         // without this system's python stays.
     }
 
-
-
-
-
     #[test]
     fn ts_follows_js() {
         let d = temp("ts");
@@ -2687,7 +2667,6 @@ mod tests {
         assert_eq!((p_old.calls.get(), nf.status), (2, Status::Old(Version(16, 0, 0))));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn compilers_are_judged_by_their_version_and_target() {
         // 7.6, 7.7: gcc and clang by their first line's version, clang held to 5 and gcc to 7;
@@ -2713,7 +2692,6 @@ mod tests {
         assert!(text.starts_with("killed by signal 9"), "{text}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_named_file_need_not_be_executable_to_be_found() {
         // 7.5: X_OK is the PATH walk's test; a configured path that can't run fails its probe.
@@ -2834,8 +2812,6 @@ mod tests {
         assert_eq!(nf.message, format!("language 'ts' (TypeScript) can't run — @ts blocks run on the js language, and {}", js.message));
     }
 
-
-
     #[test]
     fn a_folder_listed_twice_is_one_hit() {
         let d = temp("ktwice");
@@ -2843,8 +2819,6 @@ mod tests {
         assert_eq!(find_program("node", &lookup(&[&d, &d])), [node]);
     }
 
-
-    #[cfg(unix)]
     #[test]
     fn venv_prefers_bin_python() {
         let d = temp("kvenv");

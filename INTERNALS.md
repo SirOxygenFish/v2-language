@@ -365,10 +365,6 @@ EOF, a pipe error, exit or a fatal protocol error kill and reap the worker. The 
 
 On an orderly exit each live session, newest first, gets `bye` and stdin EOF. The drain forwards `out` frames and gives each worker 1 s (`GRACE`), 10 s at most in all (`BUSY_GRACE`): the time a thread of it was ready to run and waited for a CPU doesn't count (`Ending`, from `/proc/PID/task/*/schedstat`: a busy computer, or one that runs it only when idle, as CachyOS does Node), but a second of CPU time ends it too, as its own threads can wait for each other. A worker whose second is over is killed then and gets one note, `v2: note: Python was still running 1 s after the script ended (…), and was stopped: …`; the exit code stays. Interrupts and panics send no `bye`.
 
-### 8.8 Parking
-
-A worker idle 10 s parks once per idle period (`Watch::due_to_park`); on Linux `KillHandle::release_memory` does nothing. Sessions with a `call_timeout` never park (`process::allow_parking`).
-
 ---
 
 ## 9. The VEP/1 protocol
@@ -929,7 +925,7 @@ Rows: failures with effects past the error raised; static SyntaxErrors aren't li
 
 ### 22.2 The `.v2` harness
 
-Each `tests/**/*.v2` outside `fixtures/` runs as `v2 <file>` in its folder; headers `requires`, `exit`, `stderr`, `args`, `platform`, `timeout`, `built` (why the output differs built: `V2_TEST_BUILD` skips the test, 23.6); stdout must equal `<name>.out`. Fresh `HOME`. `V2_TEST_REQUIRE` makes SKIPs fail. Debug-only `V2_TEST_` switches: `PANIC`, `NO_VM`, `NO_JIT`, `JIT_ALL`, `PANIC_STEP`, `PANIC_COPY`, `NO_TYPED`, `MAX_READ`, `PARK_MS`, `EXEC_PAUSE`, `UID`, `VM_WHY`, `VM_DUMP`, `BUILD_OUT`, `BUILD_KEEP`. `V2_TEST_BUILD`, `V2_TEST_BUILT_RUN`: 23.4.
+Each `tests/**/*.v2` outside `fixtures/` runs as `v2 <file>` in its folder; headers `requires`, `exit`, `stderr`, `args`, `platform`, `timeout`, `built` (why the output differs built: `V2_TEST_BUILD` skips the test, 23.6); stdout must equal `<name>.out`. Fresh `HOME`. `V2_TEST_REQUIRE` makes SKIPs fail. Debug-only `V2_TEST_` switches: `PANIC`, `NO_VM`, `NO_JIT`, `JIT_ALL`, `PANIC_STEP`, `PANIC_COPY`, `NO_TYPED`, `MAX_READ`, `EXEC_PAUSE`, `UID`, `VM_WHY`, `VM_DUMP`, `BUILD_OUT`, `BUILD_KEEP`. `V2_TEST_BUILD`, `V2_TEST_BUILT_RUN`: 23.4.
 
 ### 22.3 Rust unit and protocol tests
 
@@ -1000,7 +996,6 @@ IDs are in the tests' comments or names (not R28, R68, R69).
 - R62 `as_today`: a waiting import acts at its statement.
 - R63 `lazy/files`: order across modules and languages.
 - R64 `lazy/failures`: failures and depth in the waiting line.
-- R65 run.rs: a parked worker keeps its state.
 - R66 `scopes`: reads before a local `let` see the outer name.
 - R68 `engines/lua`: the Lua engine.
 - R69 `parallel`: results, errors, Ctrl+C.

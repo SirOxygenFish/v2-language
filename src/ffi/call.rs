@@ -198,7 +198,7 @@ pub fn flush_due() -> bool {
 /// `_IO_write_ptr`, at 32 and 40: its public layout). A library's own stream (Rust's `stdout()`)
 /// isn't C's.
 fn note_c_stdout_end() {
-    #[cfg(all(target_env = "gnu", target_pointer_width = "64"))]
+    #[cfg(target_env = "gnu")]
     // SAFETY: C's stdout is a live FILE; the two pointers bound what it holds.
     unsafe {
         extern "C" {
@@ -213,7 +213,6 @@ fn note_c_stdout_end() {
     }
 }
 
-#[cfg(unix)]
 fn flush_c_runtime() -> std::io::Result<()> {
     extern "C" {
         #[link_name = "stdout"]
@@ -237,7 +236,6 @@ fn flush_c_runtime() -> std::io::Result<()> {
     }
     Ok(())
 }
-
 
 /// One converted argument, kept until the call returns (16.5).
 #[derive(Clone, Copy)]

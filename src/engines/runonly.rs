@@ -113,7 +113,6 @@ fn write_source(tag: &str, ext: &str, body: &str) -> Result<PathBuf, String> {
     }
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
-    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut f = options.open(&path).map_err(failed)?;
     f.write_all(text.as_bytes()).map_err(failed)?;

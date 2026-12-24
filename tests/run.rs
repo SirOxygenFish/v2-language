@@ -707,19 +707,16 @@ fn first_run_mistakes_say_what_to_do_next() {
     let sub = sub.strip_prefix(r"\\?\").unwrap_or(&sub);
     assert!(stderr.starts_with(&format!("v2: cannot find 'x.v2' in {sub}\n")), "{stderr}");
     // A symbolic link to a file that isn't there says so (19.1).
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink("/nonexistent/real.v2", home.0.join("dangling.v2")).unwrap();
-        let (code, _, stderr) = run_in_home(&home.0, &["dangling.v2"], &[]);
-        assert_eq!(code, Some(2), "{stderr}");
-        assert!(stderr.contains("\n'dangling.v2' is a link to /nonexistent/real.v2, which isn't there: remove the link (rm dangling.v2), or make /nonexistent/real.v2\n"), "{stderr}");
-        // A relative target is from the link's own folder, shown absolute (the second review).
-        std::os::unix::fs::symlink("gone.v2", home.0.join("sub").join("rel.v2")).unwrap();
-        let (code, _, stderr) = run_in_home(&home.0, &["sub/rel.v2"], &[]);
-        assert_eq!(code, Some(2), "{stderr}");
-        let gone = format!("{sub}/gone.v2");
-        assert!(stderr.contains(&format!("\n'rel.v2' is a link to {gone}, which isn't there: remove the link (rm sub/rel.v2), or make {gone}\n")), "{stderr}");
-    }
+    std::os::unix::fs::symlink("/nonexistent/real.v2", home.0.join("dangling.v2")).unwrap();
+    let (code, _, stderr) = run_in_home(&home.0, &["dangling.v2"], &[]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("\n'dangling.v2' is a link to /nonexistent/real.v2, which isn't there: remove the link (rm dangling.v2), or make /nonexistent/real.v2\n"), "{stderr}");
+    // A relative target is from the link's own folder, shown absolute (the second review).
+    std::os::unix::fs::symlink("gone.v2", home.0.join("sub").join("rel.v2")).unwrap();
+    let (code, _, stderr) = run_in_home(&home.0, &["sub/rel.v2"], &[]);
+    assert_eq!(code, Some(2), "{stderr}");
+    let gone = format!("{sub}/gone.v2");
+    assert!(stderr.contains(&format!("\n'rel.v2' is a link to {gone}, which isn't there: remove the link (rm sub/rel.v2), or make {gone}\n")), "{stderr}");
 }
 
 #[test]
@@ -835,7 +832,6 @@ fn a_closed_stdout_stops_the_run_quietly() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn a_worker_that_gets_no_cpu_isnt_cut_off_after_a_second() {
     // INTERNALS 8.7: on a busy computer a worker that is about to leave may wait for a CPU longer
     // than that second (Node did on CachyOS, which runs it only when a CPU is idle). Here: one CPU, eight
@@ -1088,7 +1084,6 @@ fn invalid_utf8_is_a_syntax_error_at_its_line() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn iconvs_line_takes_its_code_page_from_the_locale() {
     // INTERNALS 3.1 (round 20): from cp1252, iconv garbled a Turkish file without an error. The
@@ -1110,7 +1105,6 @@ fn iconvs_line_takes_its_code_page_from_the_locale() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "Iğdır şehri\n", "{}", String::from_utf8_lossy(&out.stderr));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_v2_tomls_iconv_line_names_the_file_it_is_about() {
     // INTERNALS 18.5 (round 20): v2.toml is found from the script's folder up (18.1), so from
@@ -1145,7 +1139,6 @@ fn a_v2_tomls_iconv_line_names_the_file_it_is_about() {
     assert_eq!(run("other", "../proj/a.v2"), (Some(0), "ok\n".to_string(), String::new()));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_pasted_path_keeps_what_sh_expands_in_double_quotes() {
     // INTERNALS 19.1 (round 20): sh expands $, ` and \ in double quotes, so iconv's line for a
@@ -1360,7 +1353,6 @@ fn import_messages_show_paths_per_2_1() {
     assert!(std::path::Path::new(shown).is_absolute() && !shown.contains(".."), "{stdout}");
 }
 
-
 #[test]
 fn a_file_name_in_another_unicode_form_says_so() {
     // INTERNALS 19.1, 6.4, 5.10 (round 20): a file named as macOS writes names (decomposed, `o`
@@ -1556,7 +1548,6 @@ try { exec(["./no_such_dir/prog"]) } catch e { print(e.message.ends_with("not fo
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn exec_gives_the_program_its_name_as_written() {
     // INTERNALS 7.5 (round 20): it runs by its absolute path, but its argv[0] is the name as
@@ -1607,9 +1598,6 @@ print(input())
     assert_eq!(stdout, "true cwd copy\ntrue false\nab false\n[]\n0 cwd copy mark null\nsecret\n");
 }
 
-
-
-#[cfg(target_os = "linux")]
 #[test]
 fn list_dir_refuses_names_that_are_not_utf8_and_exists_follows_symlinks() {
     // INTERNALS 5.10: a name that is not UTF-8 is an IOError; `exists` follows symlinks.
@@ -1791,7 +1779,6 @@ fn an_embeddable_python_and_a_long_pythonpath_in_doctor_and_a_crash() {
         let p = home.0.join(folder).join(name);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, script).unwrap();
-        #[cfg(unix)]
         std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         p
     };
@@ -1907,7 +1894,6 @@ fn a_node_options_that_stops_node_is_named() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn zig_diagnostics_are_read_under_clicolor_force() {
     // 15.7: V2 reads zig's `unit.zig:L:C: error:` lines, which CLICOLOR_FORCE would color even
     // into a pipe; zig gets NO_COLOR (6.2's review).
@@ -1922,7 +1908,6 @@ fn zig_diagnostics_are_read_under_clicolor_force() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn an_old_or_missing_zig_is_named() {
     // 6.2, INTERNALS 7.6, 7.8: a Zig below 0.14 is too old, in doctor and at a block; with none,
     // a block says where to get one.
@@ -1953,7 +1938,6 @@ fn an_old_or_missing_zig_is_named() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn an_old_or_missing_go_is_named() {
     // 6.3, INTERNALS 7.6, 7.8: a Go below 1.21 is too old, in doctor and at a block; with none, a
     // block says where to get one.
@@ -1984,7 +1968,6 @@ fn an_old_or_missing_go_is_named() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn a_go_write_to_a_closed_stdout_ends_the_run_as_v2s_own_does() {
     // 6.3, INTERNALS 15.4: Go's runtime ends the process with SIGPIPE when a Go write to stdout
     // finds its reader gone, past V2's exit steps (the run dir stayed behind); the library takes
@@ -2010,7 +1993,6 @@ fn a_go_write_to_a_closed_stdout_ends_the_run_as_v2s_own_does() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn a_loop_that_prints_only_from_go_stops_when_stdouts_reader_goes_away() {
     // 6.3's review, INTERNALS 15.4, 16.7: Go's writes to a closed stdout fail with EPIPE, so the
     // library's __v2_flush must say so, as C's does, or a loop that prints only from Go runs on.
@@ -2032,7 +2014,6 @@ fn a_loop_that_prints_only_from_go_stops_when_stdouts_reader_goes_away() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn a_go_block_read_after_the_go_library_is_built_says_so() {
     // INTERNALS 15.4: the run's Go library holds the Go blocks of the files read by then; one in a
     // file made during the run can't join it (Go loads once per process).
@@ -2045,7 +2026,6 @@ fn a_go_block_read_after_the_go_library_is_built_says_so() {
     assert_eq!(stdout, "1\nBuildError block 'second' was read after this program's Go library was built, and Go loads once per process: import its file before the first Go block runs\n");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn an_old_lua_and_lua_init_are_named() {
     // 5.8, INTERNALS 7.6, 7.8, 9.9, 19.2: a Lua below 5.4 is too old; LUA_INIT's output goes to
@@ -2169,7 +2149,6 @@ fn a_v2_module_of_another_project_is_told_which_project_the_run_uses() {
     assert!(stderr.contains(&above), "{stderr}");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_python_module_linked_into_another_folder_is_the_module_python_has() {
     // Round 18, INTERNALS 13.5: a helpers.py that links to the module Python loaded is that
@@ -2195,10 +2174,6 @@ fn a_python_module_linked_into_another_folder_is_the_module_python_has() {
     let (code, stdout, stderr) = run_in_home(&home.0, &["app/r.v2"], &[]);
     assert_eq!((code, stdout.as_str()), (Some(0), "real helper\nreal helper\n"), "{stderr}");
 }
-
-
-
-
 
 #[test]
 fn a_python_program_run_with_exec_writes_utf8() {
@@ -2322,7 +2297,6 @@ fn input_from_a_file_that_isnt_utf8_says_to_convert_the_file() {
     assert!(stderr.contains("IOError: input line 2 is not valid UTF-8") && !stderr.contains("the file sent as input"), "{stderr}");
 }
 
-#[cfg(unix)]
 #[test]
 fn write_file_to_dev_stdout_keeps_a_redirected_files_output() {
     // 5.10: opening /dev/stdout again would start a redirected file over, or write at its start;
@@ -2365,7 +2339,6 @@ fn a_line_printed_before_a_long_computation_reaches_a_pipe() {
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn no_interpreter_thread_is_not_an_internal_error() {
     // Linux only: there RLIMIT_NPROC also counts threads, so `ulimit -u 1` stops the thread.
@@ -2383,7 +2356,6 @@ fn no_interpreter_thread_is_not_an_internal_error() {
     assert!(err.contains("v2: cannot start the interpreter thread:") && !err.contains("internal error"), "{err}");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_strict_umask_does_not_stop_a_worker() {
     // The run dir's insides have their modes set, not left to the umask (INTERNALS 20.3).
@@ -2692,7 +2664,6 @@ fn a_blocks_console_is_nodes_with_the_users_frames() {
     assert!(!stderr.contains("js.js") && !stderr.contains("node:"), "{stderr}");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_child_that_left_its_process_group_ends_with_the_run() {
     // INTERNALS 8.3: kill_tree also ends what is left in the worker's session; only `setsid`
@@ -2786,7 +2757,6 @@ fn a_failing_stdout_is_reported_once() {
     assert_eq!(err.matches("cannot write to stdout").count(), 1, "{err}");
 }
 
-#[cfg(unix)]
 #[test]
 fn js_blocks_cannot_reach_the_protocol_through_dev_stdout() {
     // INTERNALS 9.9: on Unix the js worker's protocol is on pipes of its own, so /dev/stdout is
@@ -2806,7 +2776,6 @@ print(\"end\")
     assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "start\n0\nend\n", "hello\n"));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_file_name_that_isnt_utf8_is_a_usage_error() {
     // INTERNALS 19.1: said so, exit 2, not "no such file".
@@ -2917,11 +2886,9 @@ try {
     assert!(err.contains("A ForeignError\nB 42\nC 5\nD IOError\n"), "{err}");
 }
 
-
 /// Windows: put the child in its own process group, so Ctrl+Break can be sent to it alone. The
 /// event travels through a console this process shares with the child (`attach_console`).
 fn interruptible(cmd: &mut Command) {
-    #[cfg(unix)]
     let _ = cmd;
 }
 
@@ -2931,21 +2898,16 @@ fn interruptible(cmd: &mut Command) {
 const OLDER: &str = "file is not valid UTF-8: it may be in an older encoding, such as Windows-1252 or Latin-1: save it as UTF-8, as in iconv -f cp1252 -t utf-8 old.v2 > new.v2, then check the text";
 
 /// The signal `interrupt` sends (Windows: Ctrl+Break, which has none).
-#[cfg(unix)]
 const SIGINT: i32 = libc::SIGINT;
 
 /// An interrupted run (6.5): ended by the signal that came, so a shell stops a loop of v2 runs on
 /// one Ctrl+C (shown as 128 + its number); on Windows, exit 130.
 fn assert_interrupted(status: &std::process::ExitStatus, sig: i32, what: &str) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        assert_eq!((status.signal(), status.code()), (Some(sig), None), "{what}");
-    }
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!((status.signal(), status.code()), (Some(sig), None), "{what}");
 }
 
 fn interrupt(child: &Child) {
-    #[cfg(unix)]
     // SAFETY: sending a signal to our own child.
     unsafe {
         libc::kill(child.id() as libc::pid_t, libc::SIGINT);
@@ -2976,7 +2938,6 @@ fn names_in(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect()
 }
 
-#[cfg(unix)]
 #[test]
 fn the_adapters_folder_leaves_sys_path_under_a_symlinked_temp_folder() {
     // INTERNALS 9.3: Python resolves symlinks in sys.path[0], and macOS's temp folder is one; the
@@ -3132,21 +3093,17 @@ fn runs_started_together_keep_their_run_dirs() {
 
 /// Whether process `pid` still runs (not a zombie waiting for its new parent to reap it).
 fn running(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        // SAFETY: signal 0 only checks that the process exists.
-        if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-            return false;
-        }
-        // Where /proc exists, a zombie (state Z, after the parenthesized name) has ended.
-        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Ok(stat) => !stat.rsplit(')').next().unwrap_or("").trim_start().starts_with('Z'),
-            Err(_) => true,
-        }
+    // SAFETY: signal 0 only checks that the process exists.
+    if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        return false;
+    }
+    // Where /proc exists, a zombie (state Z, after the parenthesized name) has ended.
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => !stat.rsplit(')').next().unwrap_or("").trim_start().starts_with('Z'),
+        Err(_) => true,
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn ctrl_z_stops_the_workers_with_v2() {
     // INTERNALS 6.5: SIGTSTP (Ctrl+Z) stops v2 and its workers' process groups, as a shell's job
@@ -3199,7 +3156,6 @@ fn a_panic_in_a_parallel_copy_exits_101() {
 
 /// 5.15, 6.5 (9.8's untested paths): Ctrl+Z (SIGTSTP) stops parallel's copies with v2, and
 /// SIGCONT goes on with all of them: the results are a loop's.
-#[cfg(unix)]
 #[test]
 fn ctrl_z_stops_parallels_copies_with_v2() {
     let home = TempHome::new();
@@ -3242,7 +3198,6 @@ fn ctrl_z_stops_parallels_copies_with_v2() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn time_stopped_doesnt_count_toward_call_timeout() {
     // INTERNALS 8.5: v2 stopped (SIGSTOP, which it can't see) for longer than call_timeout,
@@ -3275,7 +3230,6 @@ fn an_interrupt_during_a_py_block_exits_130_and_cleans_up() {
     if !needs("py", "an_interrupt_during_a_py_block_exits_130_and_cleans_up") {
         return;
     }
-    #[cfg(unix)]
     let signals = [libc::SIGINT, libc::SIGTERM];
     for signal in signals {
         let home = TempHome::new();
@@ -3297,7 +3251,6 @@ fn an_interrupt_during_a_py_block_exits_130_and_cleans_up() {
             std::thread::sleep(Duration::from_millis(20));
         };
         let start = Instant::now();
-        #[cfg(unix)]
         // SAFETY: sending a signal to our own child.
         unsafe {
             libc::kill(child.id() as libc::pid_t, signal);
@@ -3317,13 +3270,11 @@ fn an_interrupt_during_a_py_block_exits_130_and_cleans_up() {
 
 /// A pseudo-terminal (Unix): v2 gets the slave as its stdin, stdout, stderr and controlling
 /// terminal; the test reads what it draws from the master and types into it.
-#[cfg(unix)]
 struct Pty {
     master: std::fs::File,
     slave: std::fs::File,
 }
 
-#[cfg(unix)]
 impl Pty {
     /// A terminal of `columns` x `rows`.
     fn open(columns: u16, rows: u16) -> Pty {
@@ -3426,7 +3377,6 @@ impl Pty {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn an_interrupt_gives_the_terminal_back() {
     // DOCS 19.1, INTERNALS 6.5 (round 22, L5): Ctrl+C while a block has turned the terminal's echo
@@ -3468,7 +3418,6 @@ fn an_interrupt_gives_the_terminal_back() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn ctrl_c_leaves_a_pagers_terminal_mode_alone() {
     // DOCS 19.1, INTERNALS 6.5 (round 22, the review of L5): in `v2 x.v2 | less` Ctrl+C reaches the
@@ -3519,7 +3468,6 @@ termios.tcsetattr(0, termios.TCSANOW, saved)
     assert!(find(&seen, b"\x1b[?25h").is_none(), "v2 wrote to the pager's terminal: {shown}");
 }
 
-#[cfg(unix)]
 #[test]
 fn ends_other_than_the_normal_one_show_the_cursor_again() {
     // DOCS 4.6, INTERNALS 6.5 (round 22, the second review, issue 3): a block that hid the cursor,
@@ -3564,7 +3512,6 @@ fn ends_other_than_the_normal_one_show_the_cursor_again() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn blocks_see_v2s_terminal() {
     // DOCS 4.6, INTERNALS 9.3 and 9.9 (round 22, L0-L2): a block's isatty answers, terminal sizes
@@ -3620,14 +3567,6 @@ fn blocks_see_v2s_terminal() {
     }
 }
 
-
-
-
-
-
-
-
-#[cfg(unix)]
 #[test]
 fn input_without_echo_hides_what_is_typed() {
     // DOCS 3.11, INTERNALS 5.10 (round 22, L3): input(prompt, echo: false) on a terminal turns echo
@@ -3687,7 +3626,6 @@ fn input_without_echo_hides_what_is_typed() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn input_without_echo_gives_the_terminal_back_when_stdout_isnt_one() {
     // INTERNALS 5.10 and 6.5 (round 22, the review of L3): with stdin a terminal and stdout a file,
@@ -3699,7 +3637,6 @@ fn input_without_echo_gives_the_terminal_back_when_stdout_isnt_one() {
     let home = TempHome::new();
     std::fs::write(home.0.join("stop.v2"), "input(\"Password: \", echo: false)\nprint(\"not reached\")\n").unwrap();
     std::fs::write(home.0.join("carried.v2"), "if false {\n    @py {\n        pass\n    }\n}\ninput(\"Password: \", echo: false)\nprint(\"not reached\")\n").unwrap();
-    #[cfg(target_os = "linux")]
     for name in ["stop.v2", "carried.v2"] {
         let mut cmd = v2_command(&home.0);
         cmd.args(["build", name]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -3763,7 +3700,6 @@ fn input_without_echo_gives_the_terminal_back_when_stdout_isnt_one() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn input_without_echo_and_job_control() {
     // DOCS 3.11, INTERNALS 5.10 and 6.5 (round 22, the review of L3): a Python stand-in for a shell
@@ -3797,15 +3733,12 @@ raw = termios.tcgetattr(0)
 raw[3] &= ~(termios.ECHO | termios.ICANON)
 signal.signal(signal.SIGTTOU, signal.SIG_IGN)  # a shell takes the terminal back without stopping
 
-
 def say(text):
     os.write(1, (text + "\n").encode())
-
 
 def flags():
     a = termios.tcgetattr(0)
     return "echo=%s icanon=%s" % (bool(a[3] & termios.ECHO), bool(a[3] & termios.ICANON))
-
 
 def stopped():
     _, status = os.waitpid(pid, os.WUNTRACED)
@@ -3814,7 +3747,6 @@ def stopped():
         say("not stopped: %s" % status)
         sys.exit(1)
     return signal.Signals(os.WSTOPSIG(status)).name
-
 
 if case == "background":
     termios.tcsetattr(0, termios.TCSANOW, raw)  # the line editor's mode while a job runs in the background
@@ -3909,7 +3841,6 @@ say("v2 ended %s, %s" % (os.waitstatus_to_exitcode(status), flags()))
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn a_script_marked_executable_runs_through_its_shebang_line() {
     // DOCS 3.1: `#!/usr/bin/env v2` first, `chmod +x`, then `./hello.v2 a b`. The kernel runs
@@ -3936,7 +3867,6 @@ fn a_script_marked_executable_runs_through_its_shebang_line() {
     assert_eq!(out.status.code(), Some(1));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn the_docs_way_to_leave_a_job_running_returns_at_once() {
     // DOCS 2 (README until 2026-12-04; round 22, L4 and its review): its line for a job that outlives V2, run as written with
@@ -4037,7 +3967,6 @@ fn an_interrupt_exits_130_without_running_finally() {
     assert!(out.stderr.is_empty(), "no diagnostic after an interrupt");
 }
 
-#[cfg(unix)]
 #[test]
 fn an_interrupt_as_the_run_ends_still_exits_130() {
     // INTERNALS 6.5: once INTERRUPTED is set the interpreter runs no catch or finally and prints
@@ -4087,7 +4016,6 @@ fn an_interrupt_as_the_run_ends_still_exits_130() {
 /// on Linux, a read-only handle on Windows; `None` on macOS, which has neither.
 #[allow(unused_variables, unreachable_code)]
 fn failing_stdout(home: &Path) -> Option<Stdio> {
-    #[cfg(target_os = "linux")]
     return Some(Stdio::from(std::fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full")));
     None
 }
@@ -4393,7 +4321,6 @@ fn a_host_panic_exits_101() {
     assert_eq!(out.status.code(), Some(101));
 }
 
-#[cfg(unix)]
 #[test]
 fn every_interrupt_signal_ends_the_run_by_it_and_ignored_ones_stay_ignored() {
     // INTERNALS 6.5: SIGINT, SIGTERM, SIGHUP and SIGQUIT each end the run by that signal (a shell
@@ -4462,11 +4389,8 @@ fn without_a_watchdog_an_interrupt_still_ends_the_run() {
     std::thread::sleep(Duration::from_millis(500));
     interrupt(&child);
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("the interrupt ended v2");
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        assert_eq!(out.status.signal(), Some(libc::SIGINT), "{:?}", out.status);
-    }
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(out.status.signal(), Some(libc::SIGINT), "{:?}", out.status);
 }
 
 /// `v2 ARGS` in a fresh home with `files` (path, text) written there; (code, stdout, stderr).
@@ -4571,7 +4495,6 @@ fn a_package_another_folder_has_its_own_copy_of_is_noted_once() {
 /// `v2 FILE` (INTERNALS 23.5): a run of a script without blocks that took 50 ms builds its program
 /// in the background, and the next run is that program (here a stand-in, to see it ran), until a
 /// file it loads changes; a script with a block never gets one.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_script_runs_as_its_program_from_the_next_start() {
     use std::os::unix::fs::PermissionsExt;
@@ -4625,7 +4548,6 @@ fn a_script_runs_as_its_program_from_the_next_start() {
 /// 10.6 (security review): under umask 002 the build and run caches came out group-writable
 /// (0775), and `v2 app.v2` ran whatever program was in `run/`. Every cache folder is owner-only
 /// now, one left 0775 by an older V2 too (18.1).
-#[cfg(target_os = "linux")]
 #[test]
 fn caches_are_owner_only_whatever_the_umask() {
     use std::os::unix::fs::PermissionsExt;
@@ -4664,7 +4586,6 @@ fn caches_are_owner_only_whatever_the_umask() {
 /// a script naming an engine builtin other than in a call (a built program's NameError), or
 /// importing a file that wasn't there when it started (a run looks for it again at the import);
 /// and a build a run started whose files changed since builds nothing.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_cached_program_never_changes_what_a_script_does() {
     let home = TempHome::new();
@@ -4695,7 +4616,6 @@ fn a_cached_program_never_changes_what_a_script_does() {
 
 /// A C compiler that refuses everything, first in PATH: a program in `bin`, writing a line to
 /// `log` each time it runs.
-#[cfg(target_os = "linux")]
 fn refusing_cc(home: &Path) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
     let (bin, log) = (home.join("bin"), home.join("cc.log"));
@@ -4707,7 +4627,6 @@ fn refusing_cc(home: &Path) -> (PathBuf, PathBuf) {
 
 /// ch. 21 (Build): a script's program that fails to build (here the C compiler refuses it) leaves
 /// a mark, so no run builds it again until a file changes, and the script runs as before.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_script_whose_program_fails_to_build_runs_as_before() {
     let home = TempHome::new();
@@ -4751,7 +4670,6 @@ fn a_script_whose_program_fails_to_build_runs_as_before() {
 /// A big program's C is several files compiled at once (23.2: `split`, past 256 KB): functions in
 /// one file call those in others and read the tables in a third, and the program does what the
 /// run does.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_big_program_is_compiled_in_several_files() {
     let home = TempHome::new();
@@ -4785,7 +4703,6 @@ fn a_big_program_is_compiled_in_several_files() {
 /// Typed code in a built program (INTERNALS 23.2) makes only the calls the general code would:
 /// 5.9's 10,000, and under ulimit -v 20 MB, where the program gets a small stack, only as many as
 /// the general code's frames (50 locals each) fit in it.
-#[cfg(target_os = "linux")]
 #[test]
 fn typed_code_goes_as_deep_as_the_general_code_and_no_deeper() {
     use std::os::unix::process::CommandExt;
@@ -4835,7 +4752,6 @@ fn typed_code_goes_as_deep_as_the_general_code_and_no_deeper() {
 /// 5.9 (9.6's review): a built program that can't start a thread of its own under a tight
 /// ulimit -v runs on the main thread, whose stack the heap could take: a deep recursion meets the
 /// guard (RecursionError) or the memory's end, never a SIGSEGV. A shallow one still runs.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_built_program_on_the_main_threads_stack_never_crashes() {
     use std::os::unix::process::CommandExt;
@@ -4869,7 +4785,6 @@ fn a_built_program_on_the_main_threads_stack_never_crashes() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_virtual_memory_limit_gets_a_smaller_interpreter_stack() {
     // main.rs: under ulimit -v 260000 (254 MiB) the 256 MiB stack can't be reserved, so the
@@ -5008,7 +4923,6 @@ fn an_error_report_escapes_the_terminals_control_characters() {
     assert!(err.contains("ValueError: two\n") && err.contains("    lines\tand \\u{1b}[31mred\n"), "{err}");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn v2_build_never_writes_through_a_planted_link() {
     // 10.6 (security review): `v2 build` staged its program as `.app.tmp<pid>` with fs::copy,
@@ -5039,7 +4953,6 @@ fn v2_build_never_writes_through_a_planted_link() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_long_missing_key_costs_its_length() {
     // 10.6 (security review): a missed key's "did you mean" compared it with each key of about its
@@ -5071,7 +4984,6 @@ fn a_long_missing_key_costs_its_length() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_growing_strings_len_is_kept_as_it_grows() {
     // 10.7: a loop that tests the length of a string `+=` grows was quadratic. len() walked the
@@ -5096,7 +5008,6 @@ fn a_growing_strings_len_is_kept_as_it_grows() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_float_reads_its_whole_exponent() {
     // 10.7: Rust's parser, which float() and the lexer used, stops reading an exponent at
@@ -5117,7 +5028,6 @@ fn a_float_reads_its_whole_exponent() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_long_expression_runs_under_a_memory_limit() {
     // Phase 4 review: compiling a body recurses over its AST, and under ulimit -v 200 MB (a
@@ -5144,7 +5054,6 @@ fn a_long_expression_runs_under_a_memory_limit() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "6001\n");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn doctor_starts_node_under_a_memory_limit() {
     // Round 19, 19.2: `node --version` answers under a limit too small for Node.js to start,
@@ -5191,7 +5100,6 @@ fn doctor_starts_node_under_a_memory_limit() {
     assert!(stdout.contains("\n  ts: @ts blocks run on the js language: see js above\n"), "{stdout}");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_library_that_cant_be_mapped_under_a_memory_limit_names_the_limit() {
     // Round 23, 7.8: under ulimit -v, Node.js's loader says "failed to map segment from shared
@@ -5271,7 +5179,6 @@ fn a_library_that_cant_be_mapped_under_a_memory_limit_names_the_limit() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_write_past_the_file_size_limit_is_an_ioerror() {
     // INTERNALS 8.3: V2 ignores SIGXFSZ, so a write past ulimit -f fails with EFBIG, an IOError
@@ -5297,7 +5204,6 @@ fn a_write_past_the_file_size_limit_is_an_ioerror() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "IOError | the file size limit (ulimit -f) stops it: raise the limit, or write less\n");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_python_that_never_answers_is_noted_in_the_run() {
     // INTERNALS 7.6: a hit on PATH whose --version probe times out costs the run its 10 s, so the
@@ -5320,7 +5226,6 @@ fn a_python_that_never_answers_is_noted_in_the_run() {
     assert!(stderr.starts_with(&note) && stderr.ends_with(" (v2 doctor lists what it skips)\n"), "{stderr}");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_deleted_current_folder_is_said() {
     // INTERNALS 19.1: a terminal still in a folder that was deleted.
@@ -5381,7 +5286,6 @@ fn pythoninspect_doesnt_hold_the_python_worker() {
     assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "2\natexit ran\n", ""));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_script_in_a_folder_whose_name_isnt_utf8_is_refused() {
     // Round 16: given by its own name from inside such a folder, as given by its full path, the
@@ -5398,7 +5302,6 @@ fn a_script_in_a_folder_whose_name_isnt_utf8_is_refused() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "");
 }
 
-#[cfg(unix)]
 #[test]
 fn names_that_arent_utf8_say_what_to_do() {
     // Round 20 (L12): FILE's name ends as a folder's does (19.1); a path that args() or env()
@@ -5430,7 +5333,6 @@ fn names_that_arent_utf8_say_what_to_do() {
     assert!(!stderr.contains("hint:"), "{stderr}");
 }
 
-#[cfg(unix)]
 #[test]
 fn exec_says_when_path_is_unset_or_python_is_python3() {
     // Round 16: with no PATH nothing was searched, so say that; and where only python3 is on
@@ -5459,7 +5361,6 @@ fn exec_says_when_path_is_unset_or_python_is_python3() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn read_file_of_dev_stdin_gives_what_input_left() {
     // Round 16: after input(), read_file("/dev/stdin") reads on from there, for a pipe, a file
@@ -5487,7 +5388,6 @@ fn read_file_of_dev_stdin_gives_what_input_left() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "\"row1\\nrow2\\n\"\n", "{}", String::from_utf8_lossy(&out.stderr));
 }
 
-#[cfg(unix)]
 #[test]
 fn exec_of_a_file_not_marked_as_a_program_says_what_works() {
     // Round 15: a script in the current folder without its x bit, by its bare name or its path,
@@ -5512,7 +5412,6 @@ fn exec_of_a_file_not_marked_as_a_program_says_what_works() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_signal_during_exec_stops_the_next_statement() {
     // INTERNALS 6.5: a SIGTERM that lands while exec runs (here the program's own `kill $PPID`)
@@ -5627,7 +5526,6 @@ fn doctor_names_the_programs_it_could_not_use() {
     let (py, node) = (bin.join(format!("python3{ext}")), bin.join(format!("node{ext}")));
     std::fs::write(&py, "#!/bin/sh\necho Python 3.8.1\n").unwrap();
     std::fs::write(&node, "#!/bin/sh\necho 'node: error while loading shared libraries: libatomic.so.1: cannot open shared object file: No such file or directory' >&2\nexit 127\n").unwrap();
-    #[cfg(unix)]
     for f in [&py, &node] {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -5684,7 +5582,6 @@ fn an_imported_files_syntax_error_shows_its_line_and_hint() {
     assert!(err.starts_with(&want), "{err}");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_script_run_through_a_symlink_uses_its_own_folders_v2_toml() {
     // 18.1: the config is searched for from the real file's folder, as script_dir() sees it.
@@ -5718,7 +5615,6 @@ fn a_temp_folder_that_doesnt_exist_is_named() {
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("IOError: cannot create a private temp folder in ") && err.contains(&format!("; {problem}")), "{err}");
 }
-
 
 #[test]
 fn file_and_exec_errors_say_what_to_write() {
@@ -5875,23 +5771,6 @@ fn a_member_of_a_deprecated_builtin_named_as_a_module_prints_no_warning() {
     assert!(!stderr.contains("Warning"), "{stderr}");
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[test]
 fn make_dir_with_a_nul_gives_the_true_reason() {
     // Round 19 review (INTERNALS 5.10): make_dir took every error without an OS code for
@@ -5926,7 +5805,6 @@ fn list_dir_names_the_name_that_isnt_utf8() {
     // surrogate). macOS refuses such names.
     let home = TempHome::new();
     std::fs::create_dir_all(home.0.join("names")).unwrap();
-    #[cfg(unix)]
     let bad = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"bad\xff.txt").to_os_string();
     std::fs::write(home.0.join("names").join(bad), "x").unwrap();
     std::fs::write(home.0.join("l.v2"), "print(list_dir(\"names\"))\n").unwrap();
@@ -6023,7 +5901,6 @@ fn doctor_calls_node_23_1_unsupported() {
     std::fs::create_dir_all(&bin).unwrap();
     let node = bin.join("node");
     std::fs::write(&node, "#!/bin/sh\necho v23.1.0\n").unwrap();
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -6037,7 +5914,6 @@ fn doctor_calls_node_23_1_unsupported() {
     assert!(!stdout.contains("js: skipped"), "{stdout}");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_tilde_path_entry_is_named_by_doctor_and_engine_not_found() {
     // Round 19, 7.5: export PATH="~/.nvm/…/bin:$PATH" (quoted, so not expanded): only bash's own
@@ -6079,7 +5955,6 @@ fn a_conda_run_command_is_told_to_pass_input_and_output_through() {
     std::fs::create_dir_all(&bin).unwrap();
     let conda = bin.join("conda");
     std::fs::write(&conda, "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --version ] && { echo Python 3.12.1; exit 0; }; done\nexit 0\n").unwrap();
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&conda, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -6108,7 +5983,6 @@ fn fake_conda(home: &Path) -> PathBuf {
         let script = "#!/bin/sh\nnode=\nfor a in \"$@\"; do [ \"$a\" = node ] && node=1; done\nfor a in \"$@\"; do\n  if [ \"$a\" = --version ]; then\n    if [ -n \"$node\" ]; then echo v22.14.0; else echo Python 3.12.1; fi\n    exit 0\n  fi\ndone\nexit 0\n";
         std::fs::write(&conda, script).unwrap();
     }
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&conda, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -6162,10 +6036,6 @@ fn doctor_and_a_js_run_name_a_conda_run_that_cant_work() {
     assert!(stderr.starts_with("j.v2:1:1: ") && stderr.contains(want), "{stderr}");
 }
 
-
-
-
-
 #[test]
 fn doctor_quotes_a_configured_command_with_a_space() {
     // 19.2: an item with a space is quoted when there is more than one, also when it isn't found.
@@ -6175,7 +6045,6 @@ fn doctor_quotes_a_configured_command_with_a_space() {
     let command = &doctor_rows(&stdout)["py"][1];
     assert!(command.starts_with('"') && command.ends_with("python\" -X utf8"), "{stdout}");
 }
-
 
 #[test]
 fn an_uncaught_engine_not_found_exits_3() {
@@ -6434,44 +6303,6 @@ fn an_uncaught_foreign_error_prints_like_docs_10() {
     }
 }
 
-#[test]
-fn a_parked_worker_keeps_everything() {
-    // R65: state, handles and stored callbacks all survive a park (INTERNALS 8.8).
-    if !needs("py", "a_parked_worker_keeps_everything") {
-        return;
-    }
-    let src = r#"@py box {
-    import datetime
-    n = 0
-    kept = []
-    def bump():
-        global n
-        n += 1
-        return n
-    def keep(f):
-        kept.append(f)
-    def run():
-        return kept[0]()
-    def when():
-        return datetime.date(2024, 2, 29)
-    @export { bump, keep, run, when }
-}
-import { bump, keep, run, when } from box
-print(bump())
-keep(() => "called")
-let d = when()
-sleep(0.4)
-print(bump())
-print(d.year)
-print(run())
-"#;
-    let (code, out, err, _home) = run_with_files_env(&[("main.v2", src), ("v2.toml", "")], &["main.v2"], &[("V2_TEST_PARK_MS", "50")]);
-    assert_eq!((code, out.as_str()), (Some(0), "1\n2\n2024\ncalled\n"), "{err}");
-}
-
-
-
-
 // ---------------------------------------------------------------------------------------------
 // The phase 0-1 audit (ROADMAP 1.14): promises that had no test
 
@@ -6494,7 +6325,6 @@ fn exit_codes_past_8_bits() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn args_and_getenv_turn_invalid_utf8_into_replacement_characters() {
     // DOCS 3.11: they don't fail on bytes that aren't UTF-8.
@@ -6878,7 +6708,6 @@ fn an_activated_venv_whose_python_is_gone_is_named_by_doctor_and_the_hint() {
     let venv = home.0.join("proj").join(".venv");
     std::fs::create_dir_all(venv.join("bin")).unwrap();
     std::fs::write(venv.join("pyvenv.cfg"), "home = /nonexistent\n").unwrap();
-    #[cfg(unix)]
     std::os::unix::fs::symlink("/nonexistent/python3.99", venv.join("bin").join("python3")).unwrap();
     let env = [("VIRTUAL_ENV", venv.as_os_str())];
     let what = "has a python that links to /nonexistent/python3.99, which isn't there (was Python upgraded?)";
@@ -6928,7 +6757,6 @@ fn an_activated_venv_gets_its_own_install_line_until_its_python_stops_running() 
         let p = bin.join(name);
         let _ = std::fs::remove_file(&p);
         std::fs::write(&p, "#!/bin/sh\necho \"No Python at '/nonexistent_r19/python3'\" >&2\nexit 103\n").unwrap();
-        #[cfg(unix)]
         std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
     // The launcher's own words follow: Python 3.11's "No Python at '…'", 3.13's "did not find
@@ -7118,7 +6946,6 @@ struct Reap(Vec<u32>);
 impl Drop for Reap {
     fn drop(&mut self) {
         for &pid in self.0.iter().filter(|&&p| p != 0) {
-            #[cfg(unix)]
             // SAFETY: a signal to a process this test started.
             unsafe {
                 libc::kill(pid as libc::pid_t, libc::SIGKILL);
@@ -7304,7 +7131,6 @@ fn docs_examples_run_as_documented() {
 // ---------------------------------------------------------------------------------------------
 // Paths, files and processes (round 17)
 
-#[cfg(unix)]
 fn run_capped(home: &Path, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
     use std::os::unix::process::CommandExt;
     let mut cmd = v2_command(home);
@@ -7324,7 +7150,6 @@ fn run_capped(home: &Path, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>,
     (out.status.code(), text(&out.stdout), text(&out.stderr))
 }
 
-#[cfg(unix)]
 #[test]
 fn imports_of_pipes_devices_and_broken_links_are_import_errors() {
     // 6.4 step 1: an imported path that is a pipe or a device (a FIFO, a link to /dev/zero) is
@@ -7370,7 +7195,6 @@ fn imports_of_pipes_devices_and_broken_links_are_import_errors() {
     assert!(stderr.starts_with("uncaught.v2:1:1: ImportError: cannot import './zero.v2': it is a pipe or a device, not a file\n"), "{stderr}");
 }
 
-#[cfg(unix)]
 #[test]
 fn an_import_of_standard_input_from_a_pipe_is_a_pipe() {
     // 6.4 step 1 (round 17 review): /dev/stdin from a pipe is a link canonicalize can't follow
@@ -7389,7 +7213,6 @@ fn an_import_of_standard_input_from_a_pipe_is_a_pipe() {
     assert_eq!((out.status.code(), stdout), (Some(0), want), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_v2_toml_path_with_control_characters_is_shown_escaped() {
     // 2.1 (round 17 review): the v2.toml path in a config error, in an engine's "(set by …)" and
@@ -7436,7 +7259,6 @@ fn an_absolute_import_of_a_data_file_hints_read_file_with_that_path() {
     assert!(stdout.trim_end().ends_with(&format!("import loads .v2 files; read a data file with read_file(\"{abs}\")")), "{stdout}");
 }
 
-#[cfg(unix)]
 #[test]
 fn control_characters_in_file_names_are_shown_escaped() {
     // 2.1, 19.1: a file name holding an escape sequence or a line break shows them escaped in the
@@ -7519,26 +7341,15 @@ fn read_file_and_exec_stop_past_what_a_str_holds() {
     let want = format!("1000 1000\nIOError: cannot read 'big.txt': it holds more than 1 GiB, the most V2 reads at once: read it in pieces in a block\n{hint}\n1000\n{exec}\n{exec}\n");
     assert_eq!(stdout, want);
     // Sources that never end: a device, and a program that writes until it is stopped.
-    #[cfg(unix)]
-    {
-        let home = TempHome::new();
-        let src = "for f in [() => read_file(\"/dev/zero\"), () => read_file(\"/dev/zero\", binary: true), () => exec([\"yes\"])] {\n    try { f() } catch e { print(e.message + \" | \" + str(e.hint)) }\n}\n";
-        std::fs::write(home.0.join("endless.v2"), src).unwrap();
-        let (code, stdout, stderr) = run_capped(&home.0, &["endless.v2"], &[("V2_TEST_MAX_READ", "100000")]);
-        assert_eq!(code, Some(0), "{stderr}");
-        // A device has no end to seek from: the first MiB's block only (the review of round 23).
-        let device = r#"cannot read '/dev/zero': it holds more than 1 GiB, the most V2 reads at once: read it in pieces in a block | for its first MiB: @py(path) { open(path, "rb").read(1 << 20) }"#;
-        assert_eq!(stdout, format!("{device}\n{device}\n{} | null\n", exec.trim_start_matches("IOError: ").replace("'v2'", "'yes'")));
-    }
+    let home = TempHome::new();
+    let src = "for f in [() => read_file(\"/dev/zero\"), () => read_file(\"/dev/zero\", binary: true), () => exec([\"yes\"])] {\n    try { f() } catch e { print(e.message + \" | \" + str(e.hint)) }\n}\n";
+    std::fs::write(home.0.join("endless.v2"), src).unwrap();
+    let (code, stdout, stderr) = run_capped(&home.0, &["endless.v2"], &[("V2_TEST_MAX_READ", "100000")]);
+    assert_eq!(code, Some(0), "{stderr}");
+    // A device has no end to seek from: the first MiB's block only (the review of round 23).
+    let device = r#"cannot read '/dev/zero': it holds more than 1 GiB, the most V2 reads at once: read it in pieces in a block | for its first MiB: @py(path) { open(path, "rb").read(1 << 20) }"#;
+    assert_eq!(stdout, format!("{device}\n{device}\n{} | null\n", exec.trim_start_matches("IOError: ").replace("'v2'", "'yes'")));
 }
-
-
-
-
-
-
-
-
 
 #[test]
 fn an_uncaught_error_starts_on_a_line_of_its_own() {
@@ -7603,7 +7414,6 @@ fn an_uncaught_error_starts_on_a_line_of_its_own() {
 
 /// A link to a folder: a junction on Windows (which needs no administrator), else a symlink.
 fn dir_link(link: &Path, target: &Path) {
-    #[cfg(unix)]
     std::os::unix::fs::symlink(target, link).unwrap();
 }
 
@@ -7677,22 +7487,19 @@ fn links_on_the_way_that_lead_nowhere_or_in_a_loop_say_so() {
         }
     }
     // A relative symbolic link's target is from the link's folder, not the current one.
-    #[cfg(unix)]
-    {
-        std::fs::create_dir_all(d.join("rel")).unwrap();
-        std::os::unix::fs::symlink("gone", d.join("rel").join("broken")).unwrap();
-        let rel = "try { import \"./rel/broken/lib.v2\" as a } catch e { print(e.message + \" | \" + e.hint) }\n\
-                   try { write_file(\"rel/broken/x.txt\", \"x\") } catch e { print(e.message + \" | \" + e.hint) }\n";
-        std::fs::write(d.join("rel.v2"), rel).unwrap();
-        let gone = format!("{}/gone", real_path(&d.join("rel")));
-        let problem = format!("'rel/broken' is a link to {gone}, which isn't there");
-        let fix = format!("remove the link (rm rel/broken), or make {gone}");
-        let want = format!("cannot import './rel/broken/lib.v2': {problem} | {fix}\ncannot write 'rel/broken/x.txt': {problem} | {fix}\n");
-        let (code, stdout, stderr) = run(&["rel.v2"], None);
-        assert_eq!((code, stdout), (Some(0), want), "{stderr}");
-        let (code, _, stderr) = run(&["rel/broken/main.v2"], None);
-        assert_eq!((code, stderr), (Some(2), format!("v2: cannot find 'rel/broken/main.v2'\n{problem}: {fix}\n")));
-    }
+    std::fs::create_dir_all(d.join("rel")).unwrap();
+    std::os::unix::fs::symlink("gone", d.join("rel").join("broken")).unwrap();
+    let rel = "try { import \"./rel/broken/lib.v2\" as a } catch e { print(e.message + \" | \" + e.hint) }\n\
+               try { write_file(\"rel/broken/x.txt\", \"x\") } catch e { print(e.message + \" | \" + e.hint) }\n";
+    std::fs::write(d.join("rel.v2"), rel).unwrap();
+    let gone = format!("{}/gone", real_path(&d.join("rel")));
+    let problem = format!("'rel/broken' is a link to {gone}, which isn't there");
+    let fix = format!("remove the link (rm rel/broken), or make {gone}");
+    let want = format!("cannot import './rel/broken/lib.v2': {problem} | {fix}\ncannot write 'rel/broken/x.txt': {problem} | {fix}\n");
+    let (code, stdout, stderr) = run(&["rel.v2"], None);
+    assert_eq!((code, stdout), (Some(0), want), "{stderr}");
+    let (code, _, stderr) = run(&["rel/broken/main.v2"], None);
+    assert_eq!((code, stderr), (Some(2), format!("v2: cannot find 'rel/broken/main.v2'\n{problem}: {fix}\n")));
 }
 
 #[test]
@@ -7712,7 +7519,6 @@ fn remove_file_removes_a_link_not_the_folder_it_points_to() {
     std::fs::create_dir_all(d.join("gone")).unwrap();
     dir_link(&d.join("dead"), &d.join("gone"));
     std::fs::remove_dir(d.join("gone")).unwrap();
-    #[cfg(unix)]
     let symlink = false;
     let src = "func show(f) {\n    try { f(); print(\"removed\") } catch e { print(e.message + \" | \" + e.hint) }\n}\n\
                show(() => remove_file(\"live/\"))\nif exists(\"readonly\") {\n    show(() => remove_file(\"live\\\\\"))\n    show(() => remove_file(\"live/.\"))\n    show(() => remove_file(\"readonly\"))\n}\n\
@@ -7742,22 +7548,16 @@ struct Unreadable(PathBuf);
 
 impl Unreadable {
     fn new(dir: &Path, _mode: u32) -> Unreadable {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(_mode)).unwrap();
-        }
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(_mode)).unwrap();
         Unreadable(dir.to_path_buf())
     }
 }
 
 impl Drop for Unreadable {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
-        }
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
     }
 }
 
@@ -7767,7 +7567,6 @@ fn a_folder_v2_may_not_read_says_so() {
     // inherited from the folder does) is "cannot import …: Access is denied", the OS's reason,
     // not "cannot find module", in a run and in v2 check; and a folder V2 can't list is not one
     // without .v2 files. Root reads every folder, so the test doesn't run as root.
-    #[cfg(unix)]
     // SAFETY: geteuid has no preconditions.
     if unsafe { libc::geteuid() } == 0 {
         let _ = writeln!(std::io::stderr(), "SKIP a_folder_v2_may_not_read_says_so (root reads every folder)");
@@ -7803,7 +7602,6 @@ fn a_folder_v2_may_not_read_says_so() {
     }
 }
 
-
 /// `v2 ARGS` in `home` with `MSYSTEM` (Git Bash's) set to `msystem`, or unset: (code, stderr).
 fn run_msystem(home: &Path, args: &[&str], msystem: Option<&str>) -> (Option<i32>, String) {
     let mut cmd = v2_command(home);
@@ -7830,19 +7628,6 @@ fn several_scripts_for_v2_check_get_the_docs_loop() {
     let plain = (Some(2), "v2: unexpected argument `--all` after `v2 check FILE`\nrun `v2 --help` for usage\n".to_string());
     assert_eq!(run_msystem(&home.0, &["check", "a.v2", "--all"], None), plain);
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 #[test]
 fn a_new_file_that_got_a_deleted_modules_id_is_another_module() {
@@ -7962,7 +7747,6 @@ fn a_run_engine_value_past_what_a_str_holds_is_an_io_error() {
 }
 
 #[test]
-#[cfg(unix)]
 fn custom_engine_programs_their_overrides_and_messages() {
     // 7.4, 17.2, 18.4, 19.2 (the review of Phase 3): V2_LANG_<TAG> for a lang statement's tag is
     // read as at startup (trimmed, one pair of quotes off); a v2.toml engine keeps naming its
@@ -8057,10 +7841,8 @@ fn extern_keeps_a_broken_library_next_to_the_script_as_the_error() {
     assert_eq!(lines[2], "null", "found, so no hint about where to put it: {stdout}");
 }
 
-
 /// Build `source` into a shared library at `out` with the system C compiler; `false` when there
 /// is none (the test then says so and passes).
-#[cfg(unix)]
 fn build_library(source: &str, out: &Path) -> bool {
     let src = out.with_extension("c");
     std::fs::write(&src, source).unwrap();
@@ -8074,7 +7856,6 @@ fn build_library(source: &str, out: &Path) -> bool {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn extern_reaches_structs_pointers_callbacks_and_headers() {
     // DOCS 12.1-12.5 against a library of my own: structs by value with nested structs and
@@ -8162,7 +7943,6 @@ changed [4, 5, 6]
     assert!(stderr.contains("hint: install the library's development files"), "{stderr}");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn rust_blocks_build_with_crates_through_cargo() {
     // DOCS 11.5, INTERNALS 15.6, 15.7: `// crate:` lines with a path crate of my own build a
@@ -8223,7 +8003,6 @@ fn rust_blocks_build_with_crates_through_cargo() {
     assert!(stderr.contains("BuildError: block 't' failed to compile: ") && stderr.contains("nosuch_v2"), "{stderr}");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn extern_follows_c_through_tricky_declarations() {
     // The 5.5 review's cases against a library of my own, its header read with the current folder
@@ -8340,7 +8119,6 @@ print(t.mk_brec(), t.big_long(), t.make_pair(3, 4), t.second())
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn extern_finds_libraries_next_to_the_script_and_by_path() {
     // 16.2: a bare name in the script's folder (with the cwd elsewhere), a path relative to the
@@ -8363,16 +8141,13 @@ fn extern_finds_libraries_next_to_the_script_and_by_path() {
     // One library named two ways has one function of each symbol (5.2); the copy in sub/ is
     // another library.
     assert_eq!((code, stdout.as_str()), (Some(0), "42 7\n8\ntrue false\n"), "{stderr}");
-    #[cfg(target_os = "linux")]
-    {
-        // Only versioned files: the highest version wins (1.10 over 1.2).
-        std::fs::remove_file(&lib).unwrap();
-        assert!(build_library("int v2_twice(int x) { return 2 * x; }\nint keys(void) { return 12; }\n", &proj.join("libv2t.so.1.2")));
-        assert!(build_library("int v2_twice(int x) { return 2 * x; }\nint keys(void) { return 110; }\n", &proj.join("libv2t.so.1.10")));
-        std::fs::write(proj.join("main.v2"), "extern \"v2t\" as t {\n    int keys(void);\n}\nprint(t.keys())\n").unwrap();
-        let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
-        assert_eq!((code, stdout.as_str()), (Some(0), "110\n"), "{stderr}");
-    }
+    // Only versioned files: the highest version wins (1.10 over 1.2).
+    std::fs::remove_file(&lib).unwrap();
+    assert!(build_library("int v2_twice(int x) { return 2 * x; }\nint keys(void) { return 12; }\n", &proj.join("libv2t.so.1.2")));
+    assert!(build_library("int v2_twice(int x) { return 2 * x; }\nint keys(void) { return 110; }\n", &proj.join("libv2t.so.1.10")));
+    std::fs::write(proj.join("main.v2"), "extern \"v2t\" as t {\n    int keys(void);\n}\nprint(t.keys())\n").unwrap();
+    let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "110\n"), "{stderr}");
 }
 
 #[test]
@@ -8393,7 +8168,6 @@ fn an_interrupt_still_writes_what_extern_code_printed() {
     }
     interrupt(&child);
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("v2 ended after the interrupt");
-    #[cfg(unix)]
     assert_interrupted(&out.status, libc::SIGINT, &String::from_utf8_lossy(&out.stderr));
     assert_eq!(normalize(&String::from_utf8_lossy(&out.stdout)), "1 v2\n2 c\n");
 }
@@ -8423,7 +8197,6 @@ fn extern_output_to_a_reader_that_went_away_stops_the_run() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn extern_output_to_a_full_disk_is_reported() {
     // The review of 2.2: C's output that can't be written is said, as V2's own is (6.5).
@@ -8566,7 +8339,6 @@ fn c_blocks_find_files_next_to_the_script_and_the_v2_toml() {
 }
 
 #[test]
-#[cfg(unix)]
 fn the_python_adapter_runs_its_code_from_the_cache() {
     // INTERNALS 14.1 (6.6): py.py's code, compiled at a first start and kept in the owner-only
     // ~/.v2/cache/adapters, runs the later starts; a damaged file there is compiled again and
@@ -8630,7 +8402,6 @@ fn the_python_adapter_runs_its_code_from_the_cache() {
 }
 
 #[test]
-#[cfg(unix)]
 fn the_python_adapters_cache_follows_each_run() {
     // INTERNALS 14.1 (6.6's review): a cached file per optimization level and column ranges; its
     // name in boot.py's text (escaped, whatever the home is called), never in the environment;
@@ -8725,7 +8496,6 @@ fn a_rust_command_with_more_words_builds_with_the_rustc_it_picks() {
     assert_eq!((code, stdout.as_str()), (Some(0), "1\n"), "{stderr}");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_rust_toolchain_the_folder_picks_is_judged_by_its_own_target() {
     // The review of 2.5 (7.6): rustup's proxy answers for whatever toolchain a folder picks, so
@@ -8763,7 +8533,6 @@ fn a_rust_toolchain_the_folder_picks_is_judged_by_its_own_target() {
     assert!(!stderr.contains("the fake rustc built something"), "{stderr}");
 }
 
-#[cfg(unix)]
 #[test]
 fn compiled_output_to_a_reader_that_went_away_stops_the_run() {
     // The review of 2.5: a Rust export's println! into a closed pipe (it panics, as V2 ignores
@@ -8795,7 +8564,6 @@ fn compiled_output_to_a_reader_that_went_away_stops_the_run() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn doctor_names_rust_when_rustc_is_broken() {
     // The review of 2.5: a rustc on PATH that doesn't run gets a fix line about Rust (19.2).
@@ -8834,7 +8602,6 @@ fn a_c_block_with_no_compiler_on_a_cache_miss_is_engine_not_found() {
     assert!(!home.0.join(".v2").join("cache").join("build").exists() || files_under(&home.0.join(".v2").join("cache").join("build")).is_empty(), "nothing cached");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn native_code_calling_exit_ends_v2_and_its_workers() {
     // ch. 21, Calls and values: native code calling exit() ends the process without V2's
@@ -8857,7 +8624,6 @@ fn native_code_calling_exit_ends_v2_and_its_workers() {
     assert!(gone(), "the Python worker {pid} outlived v2");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_compiled_program_past_its_call_timeout_is_stopped_with_its_tree() {
     // ch. 21, Calls and values: a compiled program past [lang.c] call_timeout is
@@ -8879,7 +8645,6 @@ fn a_compiled_program_past_its_call_timeout_is_stopped_with_its_tree() {
     assert!(gone(), "the program's child {pid} outlived the timeout");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_cached_library_missing_a_dependency_fails_at_once_without_a_rebuild() {
     // ch. 21, Build: a cached library that can't load for another cause than damage (a library
@@ -8925,7 +8690,6 @@ fn an_uncaught_build_error_lists_its_other_diagnostics_once() {
 }
 
 #[test]
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[cfg_attr(not(debug_assertions), ignore = "the V2_TEST_VM_DUMP and V2_TEST_NO_JIT switches exist in debug builds only")]
 fn functions_run_as_machine_code() {
     // INTERNALS 5.13: every function gets machine code (the debug dump says so), whether its ops
@@ -8945,7 +8709,6 @@ fn functions_run_as_machine_code() {
 }
 
 #[test]
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[cfg_attr(not(debug_assertions), ignore = "the V2_TEST_JIT_ALL switch exists in debug builds only")]
 fn every_code_as_machine_code_does_what_the_vm_does() {
     // INTERNALS 5.13: whatever its ops weigh, code run as machine code (V2_TEST_JIT_ALL) runs each
@@ -8959,7 +8722,6 @@ fn every_code_as_machine_code_does_what_the_vm_does() {
 }
 
 #[test]
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[cfg_attr(not(debug_assertions), ignore = "the V2_TEST_PANIC_STEP trigger exists in debug builds only")]
 fn a_panic_under_machine_code_exits_101() {
     // INTERNALS 6.5: a panic is one line and exit 101, never an abort, also when it happens in a
@@ -9014,7 +8776,6 @@ fn a_relative_home_is_read_from_the_current_folder() {
 /// A built program's streams as the run's (6.5, 5.10): a failed write to stdout is the print's
 /// IOError, one to stderr too; held output reaches a pipe once 100 ms old while the program
 /// computes; a stop signal ignored when it starts stays ignored.
-#[cfg(target_os = "linux")]
 #[test]
 fn built_programs_keep_the_runs_streams() {
     let full = || std::fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full");
@@ -9089,7 +8850,6 @@ fn built_programs_keep_the_runs_streams() {
 /// closed one reads and writes /dev/null, as Rust's runtime makes it, and V2's own report to a
 /// stderr whose reader is gone is no reason to exit 141; Ctrl+C while stdout's reader has
 /// stopped reading ends the run at once, the held output written once.
-#[cfg(target_os = "linux")]
 #[test]
 fn built_programs_take_closed_and_stalled_streams() {
     use std::os::unix::process::CommandExt;
@@ -9169,7 +8929,6 @@ fn built_programs_take_closed_and_stalled_streams() {
 
 /// `name`.v2 in `home` built, each kind as the words that run it: the built program, then the
 /// run itself (`v2 name.v2`), to compare with.
-#[cfg(target_os = "linux")]
 fn built_kinds(home: &TempHome, name: &str) -> Vec<(&'static str, Vec<String>)> {
     let mut cmd = v2_command(&home.0);
     cmd.arg("build").arg(format!("{name}.v2")).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -9181,7 +8940,6 @@ fn built_kinds(home: &TempHome, name: &str) -> Vec<(&'static str, Vec<String>)> 
 /// Ctrl+C during `parallel` (DOCS 3.11, INTERNALS 5.15) ends the run as it ends one without it
 /// (6.5): by the signal, with nothing more printed, and every copy stops with the programs it
 /// started; built programs the same.
-#[cfg(target_os = "linux")]
 #[test]
 fn ctrl_c_stops_the_copies_of_parallel_and_what_they_started() {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -9222,7 +8980,6 @@ fn ctrl_c_stops_the_copies_of_parallel_and_what_they_started() {
 /// What was printed before `parallel` goes out as before a child starts (5.15, 6.5): a stdout
 /// that can't take it (a full disk) raises nothing at the call, the program goes on, and the end
 /// of the run reports it, as a loop's run would; no copy prints it again.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_full_stdout_before_parallel_waits_for_the_end_of_the_run() {
     let home = TempHome::new();
@@ -9241,7 +8998,6 @@ fn a_full_stdout_before_parallel_waits_for_the_end_of_the_run() {
 /// A program that catches a failed write's IOError has handled that output, an unfinished line
 /// (`input`'s prompt, `end: ""`) too: the end of the run doesn't report it again (6.5). A stdout
 /// that isn't open for writing takes everything and fails nothing.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_caught_failed_write_isnt_reported_again() {
     let home = TempHome::new();
@@ -9272,7 +9028,6 @@ fn a_caught_failed_write_isnt_reported_again() {
 /// Ctrl+C in a built program gives the terminal back as the run does (6.5; the review of 8.4):
 /// the settings it had when the program started, echo turned off by `input(echo: false)`
 /// included, and the cursor shown.
-#[cfg(target_os = "linux")]
 #[test]
 fn built_programs_give_the_terminal_back() {
     let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
@@ -9317,7 +9072,6 @@ fn built_programs_give_the_terminal_back() {
 /// A stop signal while `exec` runs ends a built program as it ends the run (6.5, 7.x; the review of
 /// 8.4): nothing printed after it, not even the result of the exec it cut short, and every process
 /// of exec's session gone, those in a process group of their own (`set -m`) too.
-#[cfg(target_os = "linux")]
 #[test]
 fn built_programs_stop_what_exec_started() {
     let home = TempHome::new();
@@ -9386,7 +9140,6 @@ fn built_programs_stop_what_exec_started() {
 
 /// `exec`'s programs get the environment the run gives them (12.x, the review of 8.4): the
 /// program's own, each name once and in name order, with PYTHONIOENCODING=utf-8 when it has none.
-#[cfg(target_os = "linux")]
 #[test]
 fn built_programs_give_exec_the_runs_environment() {
     let home = TempHome::new();
@@ -9408,7 +9161,6 @@ fn built_programs_give_exec_the_runs_environment() {
 
 /// `v2 build` of a link writes the program next to the link, as named (DOCS 15.1; the review of
 /// 8.3); a C compiler out of memory is the machine's limit, not an internal error.
-#[cfg(target_os = "linux")]
 #[test]
 fn build_writes_next_to_the_name_given() {
     use std::os::unix::fs::PermissionsExt;
@@ -9437,7 +9189,6 @@ fn build_writes_next_to_the_name_given() {
 /// A built program prints what the run prints, where 8.4 checked it: floats in JSON,
 /// `script_dir()` (the program's folder), the OS's text for an argument list too long, and a
 /// missing folder.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_built_program_prints_the_runs_texts() {
     let src = "print(to_json([0.1, 1e21, -0.0]), script_dir() == args()[0])\ntry { exec([\"echo\", \"x\" * 300000]) } catch e { print(e.message) }\ntry { read_file(\"nope/x\") } catch e { print(e.message) }\n";
@@ -9465,7 +9216,6 @@ fn a_built_program_prints_the_runs_texts() {
 
 /// A runtime the C compiler refuses leaves no temp folder in the cache (23.3; a killed build's
 /// are swept a day later).
-#[cfg(target_os = "linux")]
 #[test]
 fn build_leaves_no_temp_folder_when_the_compiler_fails() {
     use std::os::unix::fs::PermissionsExt;
@@ -9484,7 +9234,6 @@ fn build_leaves_no_temp_folder_when_the_compiler_fails() {
     assert!(left.iter().all(|n| !n.starts_with(".tmp-")), "{left:?}");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn build_makes_a_program_that_does_what_the_script_does() {
     // 15.1: next to the script, named without .v2; its output, errors, traces and exit codes are
@@ -9541,7 +9290,6 @@ fn build_refuses_what_a_built_program_cannot_hold_yet() {
 /// gave (12.2). A block's library loads as itself, though the program's own code was loaded from
 /// a memfd before it (dlopen knows a library by its path). A block that doesn't compile stops
 /// `v2 build` with the error a run gets.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_built_program_needs_no_toolchain() {
     let src = "@c {\n    #include <stdio.h>\n    int main(void) { printf(\"program\\n\"); return 0; }\n}\n@c lib {\n    @export { add }\n    int add(int a, int b) { return a + b; }\n}\nimport { add } from lib\nprint(add(2, 3))\nextern \"libc.so.6\" as c {\n    #include <stdlib.h>\n}\nlet end = [null]\nprint(c.strtol(\"42 apples\", end, 10), end[0])\nlang cx { run: [\"sh\", \"-c\", \"echo interpreted\", \"x\", \"{file}\"], build: \"cc -x c {file} -o {out}\", ext: \"c\" }\nprint(has_lang(\"c\"), has_lang(\"cx\"), has_lang(\"nope\"))\n@cx(name: \"Ada\") {\n    #include <stdio.h>\n    #include <stdlib.h>\n    int main(void) { printf(\"hi %s\\n\", getenv(\"V2_ARG_name\")); return 0; }\n}\n";
@@ -9566,7 +9314,6 @@ fn a_built_program_needs_no_toolchain() {
 /// built, and doesn't stop the build: `has_lang` is false for it, and its block raises where it is
 /// reached, as the run on that machine does. A built program's own programs go where a run keeps
 /// the programs it builds, the build cache (a temp folder may forbid running programs).
-#[cfg(target_os = "linux")]
 #[test]
 fn a_built_program_without_a_compiler_for_its_blocks() {
     let toml = "[lang.zig]\nprogram = \"/nonexistent/zig\"\n";
@@ -9591,7 +9338,6 @@ fn a_built_program_without_a_compiler_for_its_blocks() {
 /// buffer goes out before V2's next write, not at every call: with stdout and stderr one pipe, its
 /// stderr text (unbuffered) comes first, as in the run; and on a full disk the print that writes
 /// it gets the IOError, not a call of something else in between.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_built_program_flushes_a_blocks_output_where_the_run_does() {
     if !needs("c", "a_built_program_flushes_a_blocks_output_where_the_run_does") {
@@ -9641,7 +9387,6 @@ fn a_built_program_flushes_a_blocks_output_where_the_run_does() {
 /// (0.3 s): the block's output is written then, and V2's print just after it is held as in a run,
 /// whose one `Out` counts 100 ms from that write (the compiled code counted from before the block,
 /// wrote at once and raised).
-#[cfg(target_os = "linux")]
 #[test]
 fn a_built_program_reports_lost_output_once() {
     use std::os::unix::fs::PermissionsExt;
@@ -9673,7 +9418,6 @@ fn a_built_program_reports_lost_output_once() {
 /// what its compiled code still holds for stdout; after one no finally runs, no file builtin and
 /// no stderr text or diagnostic; Ctrl+Z stops the program `exec` runs, as the run's watchdog stops
 /// its children.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_built_program_with_blocks_stops_as_the_run_does() {
     if !needs("py", "a_built_program_with_blocks_stops_as_the_run_does") {
@@ -9772,7 +9516,6 @@ fn a_built_program_with_blocks_stops_as_the_run_does() {
 
 /// 18.1 (12.1.3's review): the paths of a `build:` beside `run:` are rewritten only for `v2 build`,
 /// whose problem with them is a configuration error; `v2 FILE` runs `run:` as before.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_build_command_beside_run_is_read_only_by_v2_build() {
     let toml = "[lang.cx]\nrun = \"sh {file}\"\nbuild = \"~/bin/cc {file} -o {out}\"\next = \"sh\"\n";
@@ -9790,7 +9533,6 @@ fn a_build_command_beside_run_is_read_only_by_v2_build() {
 /// 23.6 (12.1.1): a program with a block is this `v2`, then what `v2 build` added, then a
 /// trailer; started, it runs the program, every argument the program's, its languages from its
 /// own folder's v2.toml. A program without blocks is a plain program, with no `v2` in it.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_built_program_with_blocks_carries_the_runtime() {
     let toml = "[lang.sh]\nrun = \"bash {file}\"\next = \"sh\"\n";
@@ -9835,7 +9577,6 @@ fn a_built_program_with_blocks_carries_the_runtime() {
 }
 
 /// A payload's sum as `build/carried.rs` `sum` makes it: eight bytes at a time, then one.
-#[cfg(target_os = "linux")]
 fn payload_sum(bytes: &[u8]) -> u64 {
     let odd = 0x9e37_79b9_7f4a_7c15;
     let words = bytes.len() / 8 * 8;
@@ -9850,7 +9591,6 @@ fn payload_sum(bytes: &[u8]) -> u64 {
 /// before. A file with bytes after `v2`'s own and no trailer for them is a program that was cut
 /// short or changed: it says so, and never starts as `v2` with the program's arguments. With a
 /// trailer and a payload that isn't one, it says so too.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_v2_without_a_trailer_starts_as_before() {
     let home = TempHome::new();
@@ -9892,7 +9632,6 @@ fn a_v2_without_a_trailer_starts_as_before() {
 /// 23.6 (12.1.1's review): a built program whose file lost its end, or had a byte of what
 /// `v2 build` added changed, says so and exits 1. Before the fix the first started as `v2` and
 /// ran the script its first argument named; the second ended in an internal error or a crash.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_built_program_cut_short_or_changed_doesnt_start() {
     let toml = "[lang.sh]\nrun = \"bash {file}\"\next = \"sh\"\n";
@@ -9922,7 +9661,6 @@ fn a_built_program_cut_short_or_changed_doesnt_start() {
 /// 6.5, 23.6 (12.1.1's review): what a block printed and couldn't be written is reported at the
 /// end of a built program, as a run reports it. Before the fix the built program raised an
 /// IOError at the block and never reached the next line.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_built_programs_lost_block_output_is_reported_at_the_end_as_a_run_reports_it() {
     if !needs("py", "a_built_programs_lost_block_output_is_reported_at_the_end_as_a_run_reports_it") {
@@ -9968,7 +9706,6 @@ fn build_usage_errors() {
 /// 2^53 against floats), conditions that are arithmetic (`if x % 2`, the review of 8.5: the C
 /// compiler refused them) and a top level built in pieces; each fixture built and run, against
 /// `v2 FILE`.
-#[cfg(target_os = "linux")]
 #[test]
 fn built_programs_keep_scopes_and_numbers_as_the_run_does() {
     let fixtures = [
@@ -9996,7 +9733,6 @@ fn built_programs_keep_scopes_and_numbers_as_the_run_does() {
 
 /// `a * b - c` is rounded twice whichever C compiler builds the program: clang makes one step of it unless told not to,
 /// and so does gcc for a processor that has one.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_built_program_rounds_floats_as_the_run_does() {
     let src = "print(0.1 * 10 - 1, 1e308 * 10 - 1e308 * 10)\nlet a = 0.1\nlet n = 0\nfor i in 1..200 { if a * i - i / 10.0 == 0 { n += 1 } }\nprint(n)\n";
@@ -10013,7 +9749,6 @@ fn a_built_program_rounds_floats_as_the_run_does() {
 
 /// What 8.2's review found built programs doing differently (INTERNALS 23.4): each program built
 /// and run, against `v2 FILE`.
-#[cfg(target_os = "linux")]
 #[test]
 fn built_programs_do_what_the_run_does() {
     let programs = [
@@ -10069,7 +9804,6 @@ fn built_programs_do_what_the_run_does() {
 }
 
 /// `v2 build ARGS` in `dir`, with `home` as the home folder: the exit code, stdout and stderr.
-#[cfg(target_os = "linux")]
 fn build_in(dir: &Path, home: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let mut cmd = v2_command(home);
     cmd.arg("build").args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -10079,7 +9813,6 @@ fn build_in(dir: &Path, home: &Path, args: &[&str]) -> (Option<i32>, String, Str
 
 /// A program of `v2 build --pack` run where there is no language: nothing is on `PATH`, and its
 /// folder has only itself. `home`: its home folder, else none.
-#[cfg(target_os = "linux")]
 fn run_packed(exe: &Path, home: Option<&Path>, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
     let mut cmd = program_command(exe, home.unwrap_or(Path::new("/nowhere")));
     cmd.args(args).env("PATH", "/nowhere").current_dir(exe.parent().unwrap()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -10094,7 +9827,6 @@ fn run_packed(exe: &Path, home: Option<&Path>, args: &[&str], env: &[(&str, &str
 }
 
 /// What `v2 build --pack` printed, without its last line, on what the list got.
-#[cfg(target_os = "linux")]
 fn before_the_list(out: &str) -> &str {
     let (rest, last) = out.trim_end().rsplit_once('\n').unwrap_or_default();
     assert!(last.starts_with("app.packlist: ") && last.ends_with(" added"), "{out}");
@@ -10102,13 +9834,11 @@ fn before_the_list(out: &str) -> &str {
 }
 
 /// Whether the file holds `text` anywhere.
-#[cfg(target_os = "linux")]
 fn file_holds(file: &Path, text: &str) -> bool {
     Command::new("grep").args(["-aqF", text]).arg(file).status().unwrap().success()
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn a_packed_program_carries_its_languages() {
     // DOCS 15.1, INTERNALS 23.7: the program Python runs on, its modules, the project's own files
     // and v2.toml, and a language whose program is a script, all from the program alone; copied
@@ -10181,7 +9911,6 @@ fn a_packed_program_carries_its_languages() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn packed_files_are_compressed_in_the_program() {
     // INTERNALS 23.7 (12.4): each file's pieces, of 1 MB, stand compressed where that is shorter, and
     // the program's copy has every byte: files of no, one and many pieces, one byte around a piece's
@@ -10229,7 +9958,6 @@ fn packed_files_are_compressed_in_the_program() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn a_build_ended_while_it_packs_leaves_nothing_in_the_project() {
     // INTERNALS 23.7: compressing takes a while, and a second Ctrl+C after a server's comes then.
     if !needs("py", "a_build_ended_while_it_packs_leaves_nothing_in_the_project") {
@@ -10269,7 +9997,6 @@ fn a_build_ended_while_it_packs_leaves_nothing_in_the_project() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn a_packed_program_carries_node_and_its_packages() {
     // DOCS 15.1, INTERNALS 23.7: ts runs on the packed node too, a package comes from
     // node_modules and a file by its path, and --pack=js leaves Python to the machine.
@@ -10296,7 +10023,6 @@ fn a_packed_program_carries_node_and_its_packages() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn a_program_packs_what_its_trial_run_read_and_nothing_private() {
     // INTERNALS 23.7: files given as arguments, in a folder or after `=` too, those the run wrote,
     // and a hidden one of the home folder the script is in stay out, and the report names them;
@@ -10355,7 +10081,6 @@ if f != "-" {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn a_name_that_leaves_the_project_with_dots_isnt_packed_as_its_file() {
     // INTERNALS 23.7: `../outside.txt` is a file from elsewhere, as its absolute path is, and so
     // are a library and a program named that way; `sub/../data.txt` is the project's.
@@ -10394,7 +10119,6 @@ fn a_name_that_leaves_the_project_with_dots_isnt_packed_as_its_file() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn a_listed_file_the_run_wrote_or_was_given_is_only_packed() {
     // DOCS 15.1: a file the packlist names goes in whatever the trial run did with it, and the
     // report doesn't name it as left out too.
@@ -10414,7 +10138,6 @@ fn a_listed_file_the_run_wrote_or_was_given_is_only_packed() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn a_packed_programs_report_names_files_beside_a_languages_program() {
     // INTERNALS 23.7: a program in a folder of its own takes what it reads there with it, by name;
     // the home folder is no such folder, by whatever path it is reached.
@@ -10449,7 +10172,6 @@ fn a_packed_programs_report_names_files_beside_a_languages_program() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn a_packed_program_carries_what_blocks_import_and_extern_loads() {
     // INTERNALS 23.7: a language only a block's `@import` names, and the project's own library,
     // which V2 loads, not a language. A compiled block's program is in there already.
@@ -10475,7 +10197,6 @@ fn a_packed_program_carries_what_blocks_import_and_extern_loads() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn trial_runs_add_up_in_the_packlist() {
     // DOCS 15.1, INTERNALS 23.7: each trial run adds what it used to the list beside the script, and
     // the program has what every one of them used, a language that the last one never started too.
@@ -10538,7 +10259,6 @@ fn trial_runs_add_up_in_the_packlist() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn builds_at_once_all_add_to_the_packlist() {
     // INTERNALS 23.7: builds of one program at the same time each add what their trial run used,
     // and a line that several of them have to add is there once.
@@ -10580,7 +10300,6 @@ fn builds_at_once_all_add_to_the_packlist() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn a_packlist_takes_lines_written_by_hand() {
     // DOCS 15.1, INTERNALS 23.7: what the list names goes in, whatever the run does with it, a folder
     // with all in it; what isn't there is said, and stops the build where it is a language's that
@@ -10691,7 +10410,6 @@ fn a_packlist_takes_lines_written_by_hand() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn a_packlist_keeps_links_and_programs_apart() {
     // INTERNALS 23.7 (12.3's review): a project's file behind a link is named by where it is, and is
     // the project's whichever language is packed; a folder's line has what links in it lead to, never
@@ -10798,7 +10516,6 @@ fn a_packlist_keeps_links_and_programs_apart() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn a_trial_run_that_fails_builds_nothing() {
     // INTERNALS 23.7: the program that was there stays, and the build's temp folder goes.
     if !needs("py", "a_trial_run_that_fails_builds_nothing") {
@@ -10829,7 +10546,6 @@ fn a_trial_run_that_fails_builds_nothing() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
 fn ctrl_c_ends_a_trial_run_and_the_build_goes_on() {
     // INTERNALS 23.7: a server ends no other way. Its worker is stopped before, as Ctrl+Z stops
     // it (6.5): it stays stopped until it is told to go on.

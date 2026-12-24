@@ -217,7 +217,6 @@ pub fn temp_dir(root: &Path, k: &str) -> std::io::Result<PathBuf> {
     let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or_default();
     let dir = root.join(format!(".tmp-{k}-{}-{nonce:08x}", std::process::id()));
     let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(&dir)?;
     Ok(dir)

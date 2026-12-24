@@ -726,7 +726,6 @@ pub fn startup_vars_fix(set: &[(&str, String)]) -> String {
 /// memory limit (ulimit -v) of 585 MB is set for this shell, and Node.js reserves about 1 GB as
 /// it starts: raise it` (8.4, 19.2). A higher limit isn't why it failed: `None`.
 pub fn limit_fix(id: &str) -> Option<String> {
-    #[cfg(unix)]
     let limit = crate::address_limit();
     limit_fix_at(id, limit)
 }
@@ -768,7 +767,6 @@ pub fn this_linux() -> (Family, &'static str) {
     static IT: std::sync::OnceLock<(Family, &'static str)> = std::sync::OnceLock::new();
     *IT.get_or_init(|| {
         let family = family_of(&std::fs::read_to_string("/etc/os-release").unwrap_or_default());
-        #[cfg(unix)]
         // SAFETY: geteuid has no preconditions.
         let root = unsafe { libc::geteuid() } == 0;
         (family, if root { "" } else { "sudo " })

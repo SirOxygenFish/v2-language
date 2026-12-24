@@ -24,11 +24,7 @@ const TICK: Duration = Duration::from_millis(100);
 /// How often the watchdog checks whether the top timer's child has exited (8.5).
 const EXIT_CHECK: Duration = Duration::from_millis(250);
 /// How long a read of a worker's reply waits awake before it sleeps (6.5).
-#[cfg(unix)]
 const SPIN: Duration = Duration::from_micros(50);
-
-/// How long a worker stays idle before it gives back its RAM (8.8).
-const PARK_AFTER: Duration = Duration::from_secs(10);
 
 /// The exit code of an interrupted run (6.5).
 pub const EXIT_INTERRUPTED: i32 = 130;
@@ -37,11 +33,9 @@ pub const EXIT_INTERRUPTED: i32 = 130;
 pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 /// Unix: the first interrupt signal that came, which v2 ends by once it has cleaned up (6.5).
-#[cfg(unix)]
 static SIGNALED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 /// Unix: Ctrl+Z (SIGTSTP) came; the watchdog stops the children, then v2 itself (6.5).
-#[cfg(unix)]
 static SUSPEND: AtomicBool = AtomicBool::new(false);
 
 /// A wait this much longer than asked means the process (or the computer) was suspended.
@@ -88,10 +82,6 @@ pub fn exit_now(code: i32) -> ! {
     for (_, kill) in &w.children {
         kill.kill_tree();
     }
-    let deadline = Instant::now() + Duration::from_millis(500);
-    for (_, kill) in &w.children {
-        kill.wait_stopped(deadline);
-    }
     cursor_back();
     if let Some(dir) = &w.run_dir {
         remove_run_dir(dir);
@@ -100,8 +90,7 @@ pub fn exit_now(code: i32) -> ! {
 }
 
 /// Whether V2's stdout is a pipe or socket whose reader has gone (6.5): what a child that wrote to
-/// it straight, and died of SIGPIPE, found. Windows: `false`; V2's next write finds out there.
-#[cfg(unix)]
+/// it straight, and died of SIGPIPE, found.
 pub fn stdout_gone() -> bool {
     let mut fd = libc::pollfd { fd: 1, events: libc::POLLOUT, revents: 0 };
     // SAFETY: one valid pollfd, no timeout.
@@ -109,36 +98,26 @@ pub fn stdout_gone() -> bool {
     n > 0 && fd.revents & (libc::POLLERR | libc::POLLHUP) != 0
 }
 
-
 fn die(w: &Watch) -> ! {
     for (_, kill) in &w.children {
         kill.kill_tree();
     }
     // What the program printed still reaches a file or a pipe (6.5).
     crate::runtime::builtins::write_pending(Duration::from_millis(300));
-    // A killed process releases its files only once it has stopped (Windows), so wait a little
-    // for the trees before removing the run dir (20.3).
-    let deadline = Instant::now() + Duration::from_millis(500);
-    for (_, kill) in &w.children {
-        kill.wait_stopped(deadline);
-    }
     // Once nothing draws on it any more.
     restore_terminal();
     if let Some(dir) = &w.run_dir {
         remove_run_dir(dir);
     }
-    #[cfg(unix)]
     die_by_signal();
     hard_exit(EXIT_INTERRUPTED)
 }
 
 /// Unix: the settings of stdin, stdout and stderr that were terminals when v2 started (6.5).
-#[cfg(unix)]
 static TERMINAL: OnceLock<Vec<(libc::c_int, libc::termios)>> = OnceLock::new();
 
 /// Unix, at startup: remember the terminal's settings (echo, line input), which the interrupt path
 /// puts back (6.5).
-#[cfg(unix)]
 fn remember_terminal() {
     let saved = (0..3)
         .filter_map(|fd| {
@@ -165,7 +144,6 @@ fn restore_terminal() {
     if terminal_size(1).is_none() && !TERMINAL_CHANGED.load(Ordering::SeqCst) {
         return;
     }
-    #[cfg(unix)]
     if let Some(saved) = TERMINAL.get() {
         // SAFETY: plain calls on the standard descriptors with the settings tcgetattr gave; SIGTTOU
         // ignored, a race with the shell taking the terminal back can't stop the process; TCSANOW
@@ -201,7 +179,6 @@ fn show_cursor() {
     const SHOW: &[u8] = b"\x1b[?25h";
     let (done, finished) = std::sync::mpsc::channel();
     let writer = spawn_helper(std::thread::Builder::new(), move || {
-        #[cfg(unix)]
         // SAFETY: plain calls on the standard descriptors.
         unsafe {
             libc::signal(libc::SIGTTOU, libc::SIG_IGN);
@@ -228,7 +205,6 @@ fn show_cursor() {
 /// when the terminal doesn't say), which `init` passes on to the blocks (9.3, 9.9). Unix: isatty
 /// and TIOCGWINSZ; Windows: a console, its window.
 pub fn terminal_size(fd: i32) -> Option<(u16, u16)> {
-    #[cfg(unix)]
     // SAFETY: isatty and TIOCGWINSZ only read the descriptor's state, into a zeroed struct.
     unsafe {
         if libc::isatty(fd) != 1 {
@@ -242,13 +218,9 @@ pub fn terminal_size(fd: i32) -> Option<(u16, u16)> {
     }
 }
 
-
-
-
 /// Unix: end by the signal that came, as a program without a handler does, so the shell sees a
 /// process killed by SIGINT (shown as 130, SIGTERM 143, SIGHUP 129) and stops a loop of v2 runs
 /// on one Ctrl+C, which it doesn't for a plain exit 130 (6.5). SIGQUIT leaves no core file.
-#[cfg(unix)]
 fn die_by_signal() {
     let sig = SIGNALED.load(Ordering::SeqCst);
     if sig == 0 {
@@ -270,7 +242,6 @@ fn die_by_signal() {
 }
 
 /// Kill every process in the session `sid` leads (8.3). Linux, through /proc.
-#[cfg(target_os = "linux")]
 fn kill_session(sid: libc::pid_t) {
     let Ok(dir) = std::fs::read_dir("/proc") else { return };
     for entry in dir.flatten() {
@@ -297,7 +268,6 @@ pub fn remove_run_dir(dir: &std::path::Path) {
 /// `_exit` on Unix (no atexit handlers, no C stdio flushing); on Windows Rust's exit is
 /// `ExitProcess`, after the consoles get their modes back.
 fn hard_exit(code: i32) -> ! {
-    #[cfg(unix)]
     // SAFETY: `_exit` ends the process; nothing here relies on cleanup.
     unsafe {
         libc::_exit(code)
@@ -417,8 +387,6 @@ struct Watch {
     fired: HashSet<u64>,
     /// Every running child, killed on the interrupt path (6.5).
     children: Vec<(u64, KillHandle)>,
-    /// The workers that may park (8.8).
-    parkable: Vec<Parkable>,
     run_dir: Option<PathBuf>,
     stop: bool,
     /// When the watchdog's wait ends, while it waits: a timer due sooner wakes it, others don't.
@@ -428,42 +396,12 @@ struct Watch {
     copies: Vec<libc::pid_t>,
 }
 
-
-/// A worker that gives back its RAM when idle (8.8).
-struct Parkable {
-    kill: KillHandle,
-    idle_since: Instant,
-    parked: bool,
-}
-
 impl Watch {
     /// The top timer is due before the watchdog's wait ends (8.5).
     fn due_sooner(&self, now: Instant) -> bool {
         match (self.timers.time_left(now), self.wake_at) {
             (Some(left), Some(at)) => now + left < at,
             _ => false,
-        }
-    }
-
-    /// The workers idle for `after` that haven't parked since their last request (8.8).
-    fn due_to_park(&mut self, now: Instant, after: Duration) -> Vec<KillHandle> {
-        let kills = &self.kills;
-        let busy = |p: &Parkable| kills.values().any(|k| std::sync::Arc::ptr_eq(&k.0, &p.kill.0));
-        let mut due = Vec::new();
-        for p in &mut self.parkable {
-            if !p.parked && now.duration_since(p.idle_since) >= after && !busy(p) {
-                p.parked = true;
-                due.push(p.kill.clone());
-            }
-        }
-        due
-    }
-
-    /// A request to `kill`'s child ended: its idle clock starts again.
-    fn request_done(&mut self, kill: &KillHandle, now: Instant) {
-        for p in self.parkable.iter_mut().filter(|p| std::sync::Arc::ptr_eq(&p.kill.0, &kill.0)) {
-            p.idle_since = now;
-            p.parked = false;
         }
     }
 }
@@ -499,21 +437,10 @@ fn ensure_thread() -> bool {
     })
 }
 
-/// How long a worker stays idle before it parks. Debug builds take `V2_TEST_PARK_MS` from the
-/// tests, like `V2_TEST_PANIC` (22.2).
-fn park_after() -> Duration {
-    #[cfg(debug_assertions)]
-    if let Some(ms) = std::env::var("V2_TEST_PARK_MS").ok().and_then(|v| v.parse().ok()) {
-        return Duration::from_millis(ms);
-    }
-    PARK_AFTER
-}
-
 fn watch() {
     let s = shared();
     let mut w = lock();
     let mut last_exit_check = Instant::now();
-    let park = park_after();
     // When the watchdog last went to sleep, and for how long.
     let mut asked: Option<(Instant, Duration)> = None;
     loop {
@@ -523,7 +450,6 @@ fn watch() {
         if interrupted() {
             die(&w);
         }
-        #[cfg(unix)]
         if SUSPEND.swap(false, Ordering::SeqCst) {
             suspend(&mut w);
         }
@@ -551,11 +477,6 @@ fn watch() {
                 }
             }
         }
-        // On a thread of its own: a trim takes about 40 ms per GB, and a timer can't wait (8.8).
-        let due = w.due_to_park(now, park);
-        if !due.is_empty() {
-            let _ = std::thread::Builder::new().name("v2-park".into()).spawn(move || due.iter().for_each(KillHandle::release_memory));
-        }
         let mut wait = w.timers.time_left(now).map_or(TICK, |left| left.min(TICK));
         if w.timers.top_id().is_some() {
             wait = wait.min(EXIT_CHECK.saturating_sub(now.duration_since(last_exit_check)));
@@ -578,7 +499,6 @@ fn wake() {
 /// Ctrl+Z: every child's group stops, then v2 itself, as a shell's job would; when the job goes
 /// on (fg, bg, SIGCONT), so do they, and the calls' clocks skip the time stopped (6.5, 8.5). Around
 /// the stop, `input(echo: false)` gives the terminal its echo back (5.10).
-#[cfg(unix)]
 fn suspend(w: &mut Watch) {
     for (_, kill) in &w.children {
         kill.signal_group(libc::SIGSTOP);
@@ -611,7 +531,6 @@ impl Watchdog {
     /// would end the run, so the OS default stays (6.5).
     pub fn start() -> Watchdog {
         default_sigchld();
-        #[cfg(unix)]
         remember_terminal();
         if ensure_thread() {
             install_interrupt_handler();
@@ -679,15 +598,10 @@ impl TimerGuard {
 
 impl Drop for TimerGuard {
     fn drop(&mut self) {
-        {
-            let mut w = lock();
-            let now = Instant::now();
-            w.timers.pop(self.id, now);
-            if let Some(kill) = w.kills.remove(&self.id) {
-                w.request_done(&kill, now);
-            }
-            w.fired.remove(&self.id);
-        }
+        let mut w = lock();
+        w.timers.pop(self.id, Instant::now());
+        w.kills.remove(&self.id);
+        w.fired.remove(&self.id);
         // Nothing to wake for: a deadline gone only makes the watchdog's next wake an idle one.
     }
 }
@@ -718,7 +632,6 @@ impl ForkLock {
         let w = &mut *self.0;
         std::mem::forget(std::mem::take(&mut w.children));
         std::mem::forget(std::mem::take(&mut w.kills));
-        std::mem::forget(std::mem::take(&mut w.parkable));
         w.timers = TimerStack::default();
         w.fired.clear();
         w.run_dir = None;
@@ -733,12 +646,6 @@ impl ForkLock {
     }
 }
 
-/// Let `kill`'s child park when idle (8.8). It counts as idle from now.
-pub fn allow_parking(kill: KillHandle) {
-    ensure_thread();
-    lock().parkable.push(Parkable { kill, idle_since: Instant::now(), parked: false });
-}
-
 /// The private run directory, removed on the interrupt path too (20.3).
 pub fn set_run_dir(dir: PathBuf) {
     lock().run_dir = Some(dir);
@@ -750,7 +657,6 @@ pub fn set_run_dir(dir: PathBuf) {
 fn unregister(id: u64, kill: &KillHandle) {
     let mut w = lock();
     w.children.retain(|(c, _)| *c != id);
-    w.parkable.retain(|p| !std::sync::Arc::ptr_eq(&p.kill.0, &kill.0));
     let timers: Vec<u64> = w.kills.iter().filter(|(_, k)| std::sync::Arc::ptr_eq(&k.0, &kill.0)).map(|(t, _)| *t).collect();
     for t in timers {
         w.kills.remove(&t);
@@ -778,7 +684,6 @@ impl Pipe {
             Pipe::Piped => Stdio::piped(),
             Pipe::Inherit => Stdio::inherit(),
             Pipe::Stderr => {
-                #[cfg(unix)]
                 let copy = std::os::fd::AsFd::as_fd(&std::io::stderr()).try_clone_to_owned().map(Stdio::from);
                 copy.unwrap_or_else(|_| Stdio::null())
             }
@@ -826,14 +731,12 @@ impl ExitInfo {
     }
 
     fn from_status(status: std::process::ExitStatus) -> ExitInfo {
-        #[cfg(unix)]
         let signal = std::os::unix::process::ExitStatusExt::signal(&status);
         ExitInfo { code: status.code(), signal }
     }
 }
 
 /// The name of a signal, as `kill -l` spells it (8.6).
-#[cfg(unix)]
 pub(crate) fn signal_name(sig: i32) -> Option<String> {
     let known = [
         (libc::SIGHUP, "SIGHUP"),
@@ -865,33 +768,26 @@ pub(crate) fn signal_name(sig: i32) -> Option<String> {
         (libc::SIGWINCH, "SIGWINCH"),
         (libc::SIGIO, "SIGIO"),
         (libc::SIGSYS, "SIGSYS"),
-        #[cfg(target_os = "linux")]
         (libc::SIGSTKFLT, "SIGSTKFLT"),
-        #[cfg(target_os = "linux")]
         (libc::SIGPWR, "SIGPWR"),
     ];
     if let Some((_, name)) = known.iter().find(|(n, _)| *n == sig) {
         return Some(name.to_string());
     }
-    #[cfg(target_os = "linux")]
-    {
-        let (min, max) = (libc::SIGRTMIN(), libc::SIGRTMAX());
-        if sig == min {
-            return Some("SIGRTMIN".into());
-        }
-        if sig > min && sig <= max {
-            return Some(format!("SIGRTMIN+{}", sig - min));
-        }
+    let (min, max) = (libc::SIGRTMIN(), libc::SIGRTMAX());
+    if sig == min {
+        return Some("SIGRTMIN".into());
+    }
+    if sig > min && sig <= max {
+        return Some(format!("SIGRTMIN+{}", sig - min));
     }
     None
 }
-
 
 /// V2 needs its children's exit statuses, so an inherited `SIGCHLD = SIG_IGN` (which makes the
 /// kernel reap them at once) is put back to the default (8.3, 8.6). And a write past the file
 /// size limit (`ulimit -f`) fails with EFBIG, an IOError, instead of killing V2 with SIGXFSZ, as
 /// Python does; children get the default back (`platform_spawn`).
-#[cfg(unix)]
 fn default_sigchld() {
     // SAFETY: a zeroed, filled struct for `sigaction`.
     unsafe {
@@ -904,24 +800,18 @@ fn default_sigchld() {
     }
 }
 
-
 /// What kills a child's tree, shared by the child and the watchdog (8.3, 8.5). Windows: the
 /// child's Job Object and a duplicated process handle; Unix: the session leader's pid, which
 /// is its process group id.
 #[derive(Clone)]
 pub struct KillHandle(std::sync::Arc<KillInner>);
 
-
-
-
-#[cfg(unix)]
 struct KillInner {
     pid: libc::pid_t,
 }
 
 impl KillHandle {
     /// Unix: send `sig` to the child's process group, else to the child (6.5).
-    #[cfg(unix)]
     fn signal_group(&self, sig: libc::c_int) {
         // SAFETY: plain signal calls; the leader is not reaped yet, so its pgid is not reused.
         unsafe {
@@ -934,7 +824,6 @@ impl KillHandle {
 
     /// Kill the child and everything it started that did not detach (8.3).
     pub fn kill_tree(&self) {
-        #[cfg(unix)]
         // SAFETY: plain signal calls; the leader is not reaped yet, so its pgid is not reused.
         unsafe {
             let pid = self.0.pid;
@@ -943,14 +832,7 @@ impl KillHandle {
             }
         }
         // One that only left the group (`setpgrp`, to keep Ctrl+C away) is still in the session.
-        #[cfg(target_os = "linux")]
         kill_session(self.0.pid);
-    }
-
-    /// Wait until every process of the tree has stopped, or `deadline`. Windows only: a
-    /// terminated job's processes take a moment to go and hold their files until then.
-    fn wait_stopped(&self, deadline: Instant) {
-        let _ = deadline;
     }
 
     /// Whether the child itself has exited (not reaped; 8.3).
@@ -958,51 +840,42 @@ impl KillHandle {
         self.exit_info(false).is_some()
     }
 
-
-    /// Nothing to do: a normal user can't trim a child, and the kernel reclaims idle pages (8.8).
-    fn release_memory(&self) {}
-
     /// The child's exit, waiting for it when `block`; never reaps it.
     fn exit_info(&self, block: bool) -> Option<ExitInfo> {
-        #[cfg(unix)]
-        {
-            let flags = libc::WEXITED | libc::WNOWAIT | if block { 0 } else { libc::WNOHANG };
-            loop {
-                // SAFETY: `info` is a zeroed siginfo_t that waitid fills in.
-                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-                let r = unsafe { libc::waitid(libc::P_PID, self.0.pid as libc::id_t, &mut info, flags) };
-                if r == -1 {
-                    if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                        continue;
-                    }
-                    return None;
+        let flags = libc::WEXITED | libc::WNOWAIT | if block { 0 } else { libc::WNOHANG };
+        loop {
+            // SAFETY: `info` is a zeroed siginfo_t that waitid fills in.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let r = unsafe { libc::waitid(libc::P_PID, self.0.pid as libc::id_t, &mut info, flags) };
+            if r == -1 {
+                if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                    continue;
                 }
-                let (pid, status) = siginfo_pid_status(&info);
-                if pid == 0 {
-                    return None;
-                }
-                return match info.si_code {
-                    libc::CLD_EXITED => Some(ExitInfo { code: Some(status), signal: None }),
-                    libc::CLD_KILLED | libc::CLD_DUMPED => Some(ExitInfo { code: None, signal: Some(status) }),
-                    // macOS reports a stop or a continue (Ctrl+Z, fg) too, unasked: not an exit.
-                    // Waiting, look again in a moment (WNOWAIT leaves the report there).
-                    _ if block => {
-                        std::thread::sleep(Duration::from_millis(10));
-                        continue;
-                    }
-                    _ => None,
-                };
+                return None;
             }
+            let (pid, status) = siginfo_pid_status(&info);
+            if pid == 0 {
+                return None;
+            }
+            return match info.si_code {
+                libc::CLD_EXITED => Some(ExitInfo { code: Some(status), signal: None }),
+                libc::CLD_KILLED | libc::CLD_DUMPED => Some(ExitInfo { code: None, signal: Some(status) }),
+                // macOS reports a stop or a continue (Ctrl+Z, fg) too, unasked: not an exit.
+                // Waiting, look again in a moment (WNOWAIT leaves the report there).
+                _ if block => {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                _ => None,
+            };
         }
     }
 }
 
-#[cfg(target_os = "linux")]
 fn siginfo_pid_status(info: &libc::siginfo_t) -> (libc::pid_t, i32) {
     // SAFETY: waitid filled a SIGCHLD-shaped siginfo_t.
     unsafe { (info.si_pid(), info.si_status()) }
 }
-
 
 /// A thread's CPU time, the time it was ready to run and waited for a CPU (the kernel adds a wait
 /// when it ends), and whether it is running or ready to run now.
@@ -1056,7 +929,6 @@ impl ChildProc {
             cmd.current_dir(dir);
         }
         // `ls: cannot access …` as from a shell, not `/usr/bin/ls: …`.
-        #[cfg(unix)]
         if let Some(name) = arg0 {
             std::os::unix::process::CommandExt::arg0(&mut cmd, name);
         }
@@ -1150,10 +1022,8 @@ impl Drop for ChildProc {
 
 /// Unix: the child leads a new session (no controlling terminal), and on Linux dies with the
 /// spawning thread (8.3).
-#[cfg(unix)]
 fn platform_spawn(cmd: &mut Command, keep: &[i32]) -> std::io::Result<(std::process::Child, KillHandle)> {
     use std::os::unix::process::CommandExt;
-    #[cfg(target_os = "linux")]
     let host = std::process::id() as libc::pid_t;
     let keep = keep.to_vec();
     // SAFETY: only async-signal-safe calls between fork and exec.
@@ -1180,14 +1050,11 @@ fn platform_spawn(cmd: &mut Command, keep: &[i32]) -> std::io::Result<(std::proc
                     return Err(std::io::Error::last_os_error());
                 }
             }
-            #[cfg(target_os = "linux")]
-            {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                if libc::getppid() != host {
-                    libc::_exit(1);
-                }
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != host {
+                libc::_exit(1);
             }
             Ok(())
         });
@@ -1196,7 +1063,6 @@ fn platform_spawn(cmd: &mut Command, keep: &[i32]) -> std::io::Result<(std::proc
     let pid = child.id() as libc::pid_t;
     Ok((child, KillHandle(std::sync::Arc::new(KillInner { pid }))))
 }
-
 
 /// A child's output after it ended: version probes (7.7), `exec` (5.10).
 pub struct Captured {
@@ -1245,7 +1111,6 @@ pub fn read_capped(mut r: impl Read, cap: usize, size: usize, out: &mut Vec<u8>)
 /// A child's stdout that ends when the child does. A descendant that called `setsid` is out of
 /// reach of the group kill and can hold the pipe open, and write to it, for as long as it lives
 /// (8.5).
-#[cfg(unix)]
 pub struct UntilExit {
     pipe: std::fs::File,
     kill: KillHandle,
@@ -1255,14 +1120,12 @@ pub struct UntilExit {
     checked: Instant,
 }
 
-#[cfg(unix)]
 impl UntilExit {
     pub fn new(pipe: impl Into<std::os::fd::OwnedFd>, kill: KillHandle) -> UntilExit {
         UntilExit { pipe: std::fs::File::from(pipe.into()), kill, left: None, checked: Instant::now() }
     }
 }
 
-#[cfg(unix)]
 impl Read for UntilExit {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let fd = std::os::fd::AsRawFd::as_raw_fd(&self.pipe);
@@ -1390,10 +1253,8 @@ fn run_captured_full(
 // The interrupt handlers (6.5)
 
 /// Unix: the signals that interrupt a run.
-#[cfg(unix)]
 const INTERRUPTS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
 
-#[cfg(unix)]
 fn interrupt_set() -> libc::sigset_t {
     // SAFETY: sigemptyset and sigaddset fill a zeroed set.
     unsafe {
@@ -1410,7 +1271,6 @@ fn interrupt_set() -> libc::sigset_t {
 /// thread, so only the interpreter thread, which takes them, gets them: the kernel runs the
 /// handler there, ending the wait of an `exec` or a worker request, so a signal sent while one
 /// runs (its program's `kill $PPID`) is seen as it returns, not a statement later (6.5).
-#[cfg(unix)]
 pub fn take_interrupts(take: bool) {
     let set = interrupt_set();
     // SAFETY: changes this thread's mask only.
@@ -1422,17 +1282,14 @@ pub fn take_interrupts(take: bool) {
 /// `f` run with the interrupt signals blocked on this thread, so the threads it starts never take
 /// them: Go's runtime starts its own with the mask of the thread that loads it (15.8).
 pub fn with_interrupts_blocked<T>(f: impl FnOnce() -> T) -> T {
-    #[cfg(unix)]
-    {
-        let set = interrupt_set();
-        // SAFETY: blocks, then restores, this thread's mask around `f`; a signal sent meanwhile
-        // stays pending until then.
-        let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
-        unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old) };
-        let r = f();
-        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut()) };
-        r
-    }
+    let set = interrupt_set();
+    // SAFETY: blocks, then restores, this thread's mask around `f`; a signal sent meanwhile
+    // stays pending until then.
+    let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
+    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old) };
+    let r = f();
+    unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut()) };
+    r
 }
 
 /// A helper thread, started with the interrupt signals blocked, as it never takes them
@@ -1442,23 +1299,19 @@ where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
-    #[cfg(unix)]
-    {
-        let set = interrupt_set();
-        // SAFETY: blocks, then restores, this thread's mask around the spawn; the new thread
-        // keeps the blocked one.
-        let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
-        unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old) };
-        let r = b.spawn(f);
-        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut()) };
-        r
-    }
+    let set = interrupt_set();
+    // SAFETY: blocks, then restores, this thread's mask around the spawn; the new thread
+    // keeps the blocked one.
+    let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
+    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old) };
+    let r = b.spawn(f);
+    unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut()) };
+    r
 }
 
 /// Unix: SIGINT, SIGTERM, SIGHUP and SIGQUIT set `INTERRUPTED`, an async-signal-safe store. A signal
 /// ignored when v2 starts (`nohup`, background jobs of a shell without job control) stays
 /// ignored (6.5).
-#[cfg(unix)]
 fn install_interrupt_handler() {
     extern "C" fn on_signal(sig: libc::c_int) {
         let _ = SIGNALED.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
@@ -1492,7 +1345,6 @@ fn install_interrupt_handler() {
         }
     }
 }
-
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -1534,30 +1386,6 @@ pub(crate) mod tests {
             seen.extend_from_slice(&buf[..n]);
         }
         String::from_utf8_lossy(&seen).into_owned()
-    }
-
-    #[test]
-    fn a_worker_parks_once_per_idle_period() {
-        // 8.8, on the bookkeeping alone: a real `Watch` is global and its clock is real.
-        let (argv, env) = helper("sleep:20000");
-        let child = ChildProc::spawn(&Spawn { argv: &argv, env: &env, stdin: Pipe::Null, stdout: Pipe::Null, stderr: Pipe::Null, remove: &[], keep: &[], cwd: None }).unwrap();
-        let kill = child.kill_handle();
-        let after = Duration::from_secs(10);
-        let t0 = Instant::now();
-        let at = |s: u64| t0 + Duration::from_secs(s);
-        let mut w = Watch::default();
-        w.parkable.push(Parkable { kill: kill.clone(), idle_since: t0, parked: false });
-        assert!(w.due_to_park(at(9), after).is_empty(), "not idle long enough");
-        assert_eq!(w.due_to_park(at(10), after).len(), 1);
-        assert!(w.due_to_park(at(30), after).is_empty(), "once per idle period");
-        w.request_done(&kill, at(31));
-        assert!(w.due_to_park(at(40), after).is_empty(), "a request restarts the clock");
-        assert_eq!(w.due_to_park(at(41), after).len(), 1);
-        w.request_done(&kill, at(41));
-        w.kills.insert(1, kill.clone());
-        assert!(w.due_to_park(at(60), after).is_empty(), "a request in flight is not idle");
-        child.kill_tree();
-        child.reap();
     }
 
     /// The file a `late` helper writes as soon as it starts.
@@ -1661,7 +1489,6 @@ pub(crate) mod tests {
             "holder" => {
                 plain_helper("sleep:20000").spawn().unwrap();
             }
-            #[cfg(unix)]
             "session" => {
                 // SAFETY: plain queries.
                 let leader = unsafe { libc::getsid(0) == libc::getpid() };
@@ -1705,7 +1532,6 @@ pub(crate) mod tests {
         out.flush().unwrap();
         std::process::exit(0);
     }
-
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("v2proc-{}-{name}", std::process::id()));
@@ -1988,7 +1814,6 @@ pub(crate) mod tests {
         assert!(!marker.exists(), "the grandchild outlived the run");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_killed_child_reports_its_signal() {
         let (argv, env) = helper("sleep:20000");
@@ -2000,8 +1825,6 @@ pub(crate) mod tests {
         assert_eq!(child.reap(), killed);
         assert_eq!(killed.describe(), format!("killed by signal {} (SIGKILL)", libc::SIGKILL));
     }
-
-
 
     #[test]
     fn the_run_dir_is_registered_for_the_interrupt_path() {

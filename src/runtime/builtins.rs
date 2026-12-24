@@ -211,15 +211,12 @@ pub fn start_line() {
 /// Whether stdout and stderr are the same terminal, pipe or file: on Unix the same device and
 /// inode; on Windows both consoles, one kernel object (`2>&1`), or one file opened twice.
 pub(crate) fn same_stream() -> bool {
-    #[cfg(unix)]
-    {
-        let id = |fd| {
-            // SAFETY: fstat fills a zeroed struct for any descriptor, open or not.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            (unsafe { libc::fstat(fd, &mut st) } == 0).then_some((st.st_dev, st.st_ino))
-        };
-        id(1).is_some_and(|a| id(2) == Some(a))
-    }
+    let id = |fd| {
+        // SAFETY: fstat fills a zeroed struct for any descriptor, open or not.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        (unsafe { libc::fstat(fd, &mut st) } == 0).then_some((st.st_dev, st.st_ino))
+    };
+    id(1).is_some_and(|a| id(2) == Some(a))
 }
 
 /// The interrupt path (6.5): write what the program printed, from a thread of its own, so a reader
@@ -457,8 +454,6 @@ fn cut_output(bytes: &[u8]) -> bool {
     }
 }
 
-
-
 /// A child's output in UTF-16: it starts with a byte order mark (5.10).
 fn utf16_text(bytes: &[u8]) -> Option<String> {
     let decode = |b: &[u8], le: bool| {
@@ -478,9 +473,6 @@ fn utf16_text(bytes: &[u8]) -> Option<String> {
     }
     None
 }
-
-
-
 
 /// `to_data(h)`: a handle's object as plain data, converted inside its worker; anything else
 /// unchanged (containers are not walked) (5.10, 11.5).
@@ -667,7 +659,6 @@ fn as_folder(d: &std::path::Path) -> std::borrow::Cow<'_, std::path::Path> {
     d.into()
 }
 
-
 /// The file builtin whose messages say `cannot {verb}`.
 fn builtin_name(verb: &str) -> &'static str {
     match verb {
@@ -680,8 +671,6 @@ fn builtin_name(verb: &str) -> &'static str {
     }
 }
 
-
-
 /// A write refused because the file is read-only: how to make it writable (Windows: its
 /// read-only attribute; elsewhere the owner's write permission, for a file of this user) (5.10).
 fn read_only_hint(verb: &str, path: &str, e: &std::io::Error) -> Option<String> {
@@ -689,18 +678,15 @@ fn read_only_hint(verb: &str, path: &str, e: &std::io::Error) -> Option<String> 
         return None;
     }
     let meta = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        // SAFETY: a plain query.
-        if meta.mode() & 0o200 != 0 || meta.uid() != unsafe { libc::geteuid() } {
-            return None;
-        }
-        // chmod reads a name that starts with `-` as an option: `./` before it.
-        let path_arg = if path.starts_with('-') { format!("./{path}") } else { path.to_string() };
-        let word = if path_arg.chars().all(|c| c.is_ascii_alphanumeric() || "._/-+".contains(c)) { path_arg } else { format!("'{}'", path_arg.replace('\'', "'\\''")) };
-        Some(format!("'{}' is read-only: make it writable with chmod u+w {word}", shown_path(path)))
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: a plain query.
+    if meta.mode() & 0o200 != 0 || meta.uid() != unsafe { libc::geteuid() } {
+        return None;
     }
+    // chmod reads a name that starts with `-` as an option: `./` before it.
+    let path_arg = if path.starts_with('-') { format!("./{path}") } else { path.to_string() };
+    let word = if path_arg.chars().all(|c| c.is_ascii_alphanumeric() || "._/-+".contains(c)) { path_arg } else { format!("'{}'", path_arg.replace('\'', "'\\''")) };
+    Some(format!("'{}' is read-only: make it writable with chmod u+w {word}", shown_path(path)))
 }
 
 /// A path whose first part a shell would have expanded (`~`, `~root`, `$HOME`, `%USERPROFILE%`):
@@ -738,7 +724,6 @@ fn shell_shorthand(verb: &str, path: &str) -> Exec<()> {
 /// Unix: the user of a path that starts with `~user` (up to the first `/`) when there is such a
 /// user, whose home folder a shell puts there (bash asks `getpwnam` too). A name no user has
 /// (Word's `~WRL0001.tmp`, a folder `~old`) is a name; Windows shells expand no `~user` (5.10).
-#[cfg(unix)]
 fn other_home(path: &str) -> Option<&str> {
     let name = path.split('/').next()?.strip_prefix('~').filter(|n| !n.is_empty())?;
     let c = std::ffi::CString::new(name).ok()?;
@@ -746,7 +731,6 @@ fn other_home(path: &str) -> Option<&str> {
     let found = unsafe { !libc::getpwnam(c.as_ptr()).is_null() };
     found.then_some(name)
 }
-
 
 /// A command of the shell (`dir`, `cd`), not a program on PATH: what to write instead (5.10).
 fn shell_command_hint(name: &str, argv: &[Value]) -> Option<String> {
@@ -800,31 +784,28 @@ fn script_call(name: &str) -> Option<(String, String)> {
 /// Unix: a file with no x bit, which exec can run only through its program (5.10): what to
 /// write, with the path as the program gave it (`bare`: given by its name alone).
 fn unmarked_hint(file: &std::path::Path, shown: &str, bare: bool) -> Option<String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let meta = std::fs::metadata(file).ok()?;
-        if !meta.is_file() || meta.permissions().mode() & 0o111 != 0 {
-            return None;
-        }
-        // For the shell: quoted unless it is plain.
-        let word = if shown.chars().all(|c| c.is_ascii_alphanumeric() || "._/-+".contains(c)) {
-            shown.to_string()
-        } else {
-            format!("'{}'", shown.replace('\'', "'\\''"))
-        };
-        let mut q = String::new();
-        super::value::quoted(shown, &mut q);
-        let (start, mark) = if bare {
-            ("V2 doesn't look in the current folder for a bare name, and ", format!("mark it once with chmod +x {word} and write exec([{q}])"))
-        } else {
-            ("", format!("mark it once with chmod +x {word}"))
-        };
-        Some(match script_call(shown) {
-            Some((_, call)) => format!("{start}{shown} isn't marked as a program: write {call}, or {mark}"),
-            None => format!("{start}{shown} isn't marked as a program: {mark}, or run it through its program, as in exec([\"sh\", {q}])"),
-        })
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::metadata(file).ok()?;
+    if !meta.is_file() || meta.permissions().mode() & 0o111 != 0 {
+        return None;
     }
+    // For the shell: quoted unless it is plain.
+    let word = if shown.chars().all(|c| c.is_ascii_alphanumeric() || "._/-+".contains(c)) {
+        shown.to_string()
+    } else {
+        format!("'{}'", shown.replace('\'', "'\\''"))
+    };
+    let mut q = String::new();
+    super::value::quoted(shown, &mut q);
+    let (start, mark) = if bare {
+        ("V2 doesn't look in the current folder for a bare name, and ", format!("mark it once with chmod +x {word} and write exec([{q}])"))
+    } else {
+        ("", format!("mark it once with chmod +x {word}"))
+    };
+    Some(match script_call(shown) {
+        Some((_, call)) => format!("{start}{shown} isn't marked as a program: write {call}, or {mark}"),
+        None => format!("{start}{shown} isn't marked as a program: {mark}, or run it through its program, as in exec([\"sh\", {q}])"),
+    })
 }
 
 /// How a block reads a file in an old Windows code page: the one of the Windows that saved it,
@@ -952,18 +933,15 @@ fn input(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
 /// `ENABLE_ECHO_INPUT` cleared on the console input handle, the mode before kept in `ECHO_MODE` for
 /// Ctrl+C's path (`echo_back`).
 struct EchoOff {
-    #[cfg(unix)]
     saved: libc::termios,
 }
 
 /// Unix: the settings the terminal had before the live `EchoOff` turned echo off (`None`: none is
 /// live). Its lock is held while they change, so Ctrl+Z and the end of the line don't interleave.
-#[cfg(unix)]
 static ECHO_SAVED: Mutex<Option<libc::termios>> = Mutex::new(None);
 
 /// Unix: whether another process group is the foreground job of the terminal on stdin (a terminal
 /// that isn't v2's controlling one has no jobs, so v2 isn't in its background).
-#[cfg(unix)]
 fn background() -> bool {
     // SAFETY: plain queries of stdin's terminal and of this process.
     unsafe {
@@ -978,7 +956,6 @@ fn background() -> bool {
 /// foreground job, echo goes off again (bash has put its own settings back meanwhile). Gone on in
 /// the background (`bg`), v2 waits for the foreground first, stopped by SIGTTOU (`tcdrain`) as its
 /// read would be by SIGTTIN.
-#[cfg(unix)]
 pub fn echo_around_stop(stop: impl FnOnce()) {
     let live = ECHO_SAVED.lock().unwrap_or_else(|e| e.into_inner());
     let Some(saved) = *live else {
@@ -1002,12 +979,10 @@ pub fn echo_around_stop(stop: impl FnOnce()) {
     }
 }
 
-
 impl EchoOff {
     /// Echo off, or `None` when stdin isn't a terminal (a pipe or a file reads as usual) or its
     /// mode can't be set.
     fn start() -> Option<EchoOff> {
-        #[cfg(unix)]
         // SAFETY: tcgetattr fills a zeroed struct for any descriptor, a terminal or not, and
         // tcsetattr gets a copy of what it gave.
         unsafe {
@@ -1047,17 +1022,13 @@ impl EchoOff {
 
 impl Drop for EchoOff {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        {
-            let mut live = ECHO_SAVED.lock().unwrap_or_else(|e| e.into_inner());
-            // SAFETY: stdin gets back the settings tcgetattr gave.
-            unsafe { libc::tcsetattr(0, libc::TCSANOW, &self.saved) };
-            *live = None;
-            crate::engines::process::TERMINAL_CHANGED.store(false, std::sync::atomic::Ordering::SeqCst);
-        }
+        let mut live = ECHO_SAVED.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: stdin gets back the settings tcgetattr gave.
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, &self.saved) };
+        *live = None;
+        crate::engines::process::TERMINAL_CHANGED.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 }
-
 
 thread_local! {
     /// A built program's `input(echo: false)` while it waits (23.6).
@@ -1080,10 +1051,7 @@ pub(crate) fn program_echo(off: bool) -> bool {
 
 /// Whether stdin is a file (`v2 x.v2 < data.txt`), not a terminal or a pipe.
 fn stdin_is_file() -> bool {
-    #[cfg(unix)]
-    {
-        std::os::fd::AsFd::as_fd(&std::io::stdin()).try_clone_to_owned().map(std::fs::File::from).and_then(|f| f.metadata()).is_ok_and(|m| m.is_file())
-    }
+    std::os::fd::AsFd::as_fd(&std::io::stdin()).try_clone_to_owned().map(std::fs::File::from).and_then(|f| f.metadata()).is_ok_and(|m| m.is_file())
 }
 
 /// `len(x)`: chars, bytes, items or entries, or a handle's `op len` (5.10, 11.3).
@@ -1894,7 +1862,6 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
 fn start_error(name: &str, e: &process::SpawnError) -> ErrorValue {
     const ANOTHER_WAY: &str = "pass the data another way: as input (one per line), in a file, or a part at a time";
     let err = ErrorValue::new("IOError", format!("exec: cannot start '{name}': {}", e.reason));
-    #[cfg(unix)]
     if e.code == Some(libc::E2BIG) {
         let _ = err.hint.set(ANOTHER_WAY.into());
     }
@@ -2208,7 +2175,6 @@ mod tests {
         assert_eq!(child_text(&ints), String::from_utf8_lossy(&ints));
     }
 
-
     #[test]
     fn only_create_dir_alls_own_error_is_taken_for_the_roots() {
         // Round 19 review (INTERNALS 5.10): Rust's error for a NUL in the path has no OS code
@@ -2216,6 +2182,5 @@ mod tests {
         let nul = std::fs::create_dir_all("a\0b").unwrap_err();
         assert!(nul.raw_os_error().is_none() && !whole_tree_error(&nul), "{nul}");
     }
-
 
 }
