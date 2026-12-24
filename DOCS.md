@@ -93,15 +93,17 @@ macros, decorators, type annotations, tuples, sets, comprehensions, pipes, bitwi
 
 [README.md](README.md#install) has the one-line install command and how to build from source
 (`cargo install --path .` in a clone of the repository, which needs Rust and a C compiler: V2
-bundles libffi, which is written in C). The binary is called `v2` and has no other dependencies.
-Each language you embed needs its own toolchain (`python`, `node`, `gcc` or `clang`, `rustc`,
-`zig`, `go`, `lua`; see [chapter 5](#5-languages)). `v2 doctor` shows what V2 can find.
+bundles libffi, which is written in C). The binary is called `v2`. The one in
+[Releases](https://github.com/SirOxygenFish/v2-language/releases) needs glibc 2.35 or newer (Ubuntu
+22.04, Debian 12, Fedora 36 or later) and nothing else installed; on an older system, build from
+source. Each language you embed needs its own toolchain (`python`, `node`, `gcc` or `clang`,
+`rustc`, `zig`, `go`, `lua`; see [chapter 5](#5-languages)). `v2 doctor` shows what V2 can find.
 
 #### What the install script does, and its settings
 
 It downloads from this repository's
-[Releases](https://github.com/SirOxygenFish/v2-language/releases), check the file's SHA-256, run
-`v2 --version` to make sure it works on your computer before it replaces anything, and tell you if
+[Releases](https://github.com/SirOxygenFish/v2-language/releases), checks the file's SHA-256, runs
+`v2 --version` to make sure it works on your computer before it replaces anything, and tells you if
 another `v2` comes first on your PATH. Running it again updates V2 (with the same `V2_INSTALL_DIR`,
 if you used one). Settings:
 
@@ -172,8 +174,8 @@ v2 0.3.0 (VEP/1), linux x86_64
 ready: py, js, ts, c, cpp, rust, ...
 ```
 
-A language that isn't found, or is too old, gets a note with what installs it, and the last lines
-say what that means for your scripts:
+A language that isn't found, or is too old, gets a note with what installs it (`ruby`, `java` and
+`cs` get one without that), and the last lines say what that means for your scripts:
 
 ```text
 notes:
@@ -250,28 +252,27 @@ More of V2, in short:
   `to_json(x, indent: 2)`, `sleep(seconds)`, `time()` (seconds, as a float),
   `print(a, b, sep: ", ")`.
 - **Files and programs:** `read_file(path)`, or `read_file(path, binary: true)` for bytes;
-  `write_file(path, data)`, with `append: true` to add to the end; `exists`, `list_dir`,
-  `make_dir`, `remove_file`, `env` (V2's own environment: a variable a block sets, with
-  dotenv's `config()` or `os.environ`, stays in that language). `exec(["git", "status"], input: text)` runs a program
+  `write_file(path, data)`, with `append: true` to add to the end; `exists`, `list_dir`, `make_dir`,
+  `remove_file`, `env` (V2's own environment: a variable a block sets, with dotenv's `config()` or
+  `os.environ`, stays in that language). `exec(["git", "status"], input: text)` runs a program
   without a shell and returns `{code, stdout, stderr}`, its output as text and all of it in memory.
   A program that can't start is an `IOError`. To walk folders, or tell a file from a folder, use
   Python's `os.walk` in a block, whose loop unpacks:
   `@py(d) { import os; [os.path.join(r, f) for r, _, fs in os.walk(d) for f in fs] }` lists the
   files below `d`. A file's size and modification time come from Python too:
-  `import { getsize, getmtime } from py.os.path` (`getmtime` is seconds since 1970, as `time()`
-  is). File paths are relative to the folder you run `v2` from; for a
-  file next to the script, `read_file("${script_dir()}/data.csv")`. They are taken as written:
-  `~` and `$HOME` are a shell's, so write `env("HOME")` instead; a path whose first part is one
-  (or `~name` for a user that exists) is refused rather than read or made as a folder named `~` (`./~` reaches a folder
-  that is really named so).
-- **Strings** have `split`, `lines` (`\r\n` and `\r` endings too), `upper`, `lower`, `replace`, `trim`,
-  `starts_with`, `ends_with` and `index_of` (`upper`, `lower` and `sort` are the same in every
-  locale: for a language's own, see [3.5](#35-strings)); **lists** `push`, `pop`, `insert`,
-  `sort(key: f, reverse: true)` and `reverse` (they change the list and return `null`), `map` and
-  `filter` (they return new lists), `join`, `index_of`, `get(i, default)` (the default past the
-  end, where `xs[i]` is an `IndexError`) and `copy`;
-  **dicts**, whose keys are strings, `keys`, `values`, `get`, `remove` and `copy`. Lists and
-  strings slice as `xs[1:3]`, and `x in xs`, `key in d` and `"lo" in "hello"` test membership.
+  `import { getsize, getmtime } from py.os.path` (`getmtime` is seconds since 1970, as `time()` is).
+  File paths are relative to the folder you run `v2` from; for a file next to the script,
+  `read_file("${script_dir()}/data.csv")`. They are taken as written: `~` and `$HOME` are a shell's,
+  so a path whose first part is one is an error: write `env("HOME")` instead
+  ([3.11](#311-builtins)).
+- **Strings** have `split`, `lines` (`\r\n` and `\r` endings too), `upper`, `lower`, `replace`,
+  `trim`, `starts_with`, `ends_with` and `index_of` (`upper`, `lower` and `sort` are the same in
+  every locale: for a language's own, see [3.5](#35-strings)); **lists** `push`, `pop`, `insert`,
+  `sort(key: f, reverse: true)` and `reverse` (they change the list and return `null`, except `pop`,
+  which returns the item), `map` and `filter` (they return new lists), `join`, `index_of`,
+  `get(i, default)` (the default past the end, where `xs[i]` is an `IndexError`) and `copy`;
+  **dicts**, whose keys are strings, `keys`, `values`, `get`, `remove` and `copy`. Lists and strings
+  slice as `xs[1:3]`, and `x in xs`, `key in d` and `"lo" in "hello"` test membership.
 - **Syntax:** `cond ? a : b` picks a value, `a ?? b` is `b` when `a` is `null`, `x?.y` is `null`
   when `x` is, `**` is a power; `"${x:.2f}"` formats a number (`:.Nf` is the only format: pad with
   `" " * n`, and for another, such as `:.3e` or `:,`, format it in a block:
@@ -286,21 +287,22 @@ More of V2, in short:
   `exit $ok`, so an error in any file fails it.
 - **Other `.v2` files:** their top-level names not starting with `_` are imported as a snapshot
   taken when that file finished running: read state that changes through its functions.
-- **Blocks** can't see V2's variables: pass them in, as in `@py(data) { sum(data) }`, and a block's
-  last expression is its value (one that ends in an assignment, `def` or `import` has the value
-  `null`; using the value of one that ends in a `with`, `for`, `if` or `try` statement is an
-  error: put the value on a last line of its own). A block is one line, `@py { 1 + 2 }`, or its code starts on the
-  line after the `{` and its `}` stands on a line of its own; inside a larger expression it goes in
-  parentheses, `(@py { 1 }) + 2`. A `@js` block whose value is an object literal needs them too,
-  `@js { ({a: 1}) }`, or JavaScript reads the braces as code; and in a `@js` block of several
-  lines, end a line with `;` when the next one starts with `(`, `[` or a backtick, or JavaScript
-  joins the two. What a block exports, another block imports with an `@import` line written inside
-  it, as V2 code does with `import`. A block with `@export` runs when its language is first
-  needed, so what its top level
-  prints comes then, or never: do such work in a block without `@export`. `sys.argv` and
-  `process.argv` in a block are V2's worker's: pass the script's in, `@py(a: args()) { ... }`.
-  For code whose braces V2 can't match, a block can use a fence instead: three backticks after
-  the header, and three backticks alone on the line that closes it.
+- **Blocks** can't see V2's variables: pass them in, as in `@py(data) { sum(data) }`. The last
+  expression of a `@py`, `@js` or `@ts` block is its value
+  ([4.5](#45-getting-values-out-blocks-as-expressions) has the other languages). A `@py` block that
+  ends in an assignment, `def` or `import` has the value `null`; using the value of one that ends in
+  a `with`, `for`, `if` or `try` statement is an error: put the value on a last line of its own. A
+  block is one line, `@py { 1 + 2 }`, or its code starts on the line after the `{` and its `}`
+  stands on a line of its own; inside a larger expression it goes in parentheses, `(@py { 1 }) + 2`.
+  A `@js` block whose value is an object literal needs them too, `@js { ({a: 1}) }`, or JavaScript
+  reads the braces as code; and in a `@js` block of several lines, end a line with `;` when the next
+  one starts with `(`, `[` or a backtick, or JavaScript joins the two. What a block exports, another
+  block imports with an `@import` line written inside it, as V2 code does with `import`. A block
+  with `@export` runs when its language is first needed, so what its top level prints comes then, or
+  never: do such work in a block without `@export`. `sys.argv` and `process.argv` in a block are
+  V2's worker's: pass the script's in, `@py(a: args()) { ... }`. For code whose braces V2 can't
+  match, a block can use a fence instead: three backticks after the header, and three backticks
+  alone on the line that closes it.
 - **From the shell:** `$1` is `args()[0]`, `$(cmd)` is `exec([...]).stdout.trim()` and `$?` its
   `.code`. `exec` starts one program, not a shell, so for a pipe, a glob, `cd dir && make` or
   `VAR=x cmd`, start a shell: `exec(["sh", "-c", "cd build && make"])`. It returns when the
@@ -406,19 +408,22 @@ count = count + 1
 count += 1             // also -=, *=, /=, %=
 ```
 
-- Variables live in the body (`{ ... }`) of the `if`, loop or function where they are declared.
-  There is no bare `{ ... }` block: a `{` that starts a statement is a dict.
+- Variables live in the body (`{ ... }`) of the `if`, loop, `try` or function where they are
+  declared. There is no bare `{ ... }` block: a `{` that starts a statement is a dict.
 - Declaring the same name twice in the same block is an error; an inner block may *shadow* it.
   A function's parameters, a loop's variables and a `catch` name count as declared in the body they
   belong to, so `func f(x) { let x = 1 }` is an error. In a loop's body, `let i = i + 1` for an `i`
   declared outside the loop is an error too: it would make a new `i` each turn, and the one the
   loop tests would never change. Write `i = i + 1` (or `i += 1`).
 - Lists and dicts that point at each other (a parent pointer, a doubly linked list, a list holding
-  itself) are not freed: V2 has no general cycle collector. Break the link when you are done.
+  itself) are not freed on V2's interpreter (a script's first run, and any script with blocks):
+  break the link when you are done. A compiled program (`v2 build`'s, or the one V2 makes for a
+  script's later runs) frees them.
 - `x += y` always means `x = x + y`. On a list that makes a **new** list, a full copy each time:
   other names for the old list don't see the change, so build long lists with `.push()`, which
   changes a list in place. On a string `+=` is cheap: a string no other name holds grows in place,
   so building a long one with `s += piece` in a loop is fine, and other names keep the old text.
+  `s = s + piece` copies the whole string each time.
 - `const` stops reassignment of the name. A `const` list can still be changed with `.push()`.
 - Assigning to a name that was never declared is an error — there are no accidental globals.
 - A name is usable from its `let` on. Until that line runs in a body, the name still means what it
@@ -447,16 +452,16 @@ From lowest to highest precedence:
 
 Rules worth knowing:
 
-- `/` always produces a `float`: `7 / 2` is `3.5`; `div(7, 2)` rounds down to `3` (`7 // 2` would
-  be `7` and a comment, so V2 reports a line like that). `%` follows the sign of the divisor:
-  `-7 % 3` is `2`. Dividing by zero (with `/` or `%`) is a `ValueError`, and so is an `int` result
+- `/` always produces a `float`: `7 / 2` is `3.5`; `div(7, 2)` rounds down to `3` (`7 // 2` would be
+  `7` and a comment, so V2 reports a line like that). `%` follows the sign of the divisor: `-7 % 3`
+  is `2`. Dividing by zero (with `/`, `%` or `div`) is a `ValueError`, and so is an `int` result
   that doesn't fit in 64 bits.
 - `+` joins two strings, two lists or two bytes values. `"a" + 1` is a `TypeError` — use
   `"a${1}"` or `"a" + str(1)`.
 - `"ab" * 3` is `"ababab"`; `[0] * 3` is `[0, 0, 0]`.
-- `==` compares values deeply (`[1, [2]] == [1, [2]]` is `true`). `1 == 1.0` is `true`.
-  Values of different types are simply not equal. Two handles are equal when they point at the
-  same foreign object.
+- `==` compares values deeply (`[1, [2]] == [1, [2]]` is `true`). `1 == 1.0` is `true`. Values of
+  different types are simply not equal. Two handles are equal when they point at the same foreign
+  object, and two functions or two errors when they are the same one.
 - `<`, `>` and friends work on numbers and on strings. Comparing anything else is a `TypeError`.
   Strings compare by Unicode code point, so `"Z" < "a" < "Ä"`: to sort without regard to case,
   use `xs.sort(key: s => s.lower())`.
@@ -697,7 +702,7 @@ A mistake in the code itself (a missing `}`, a misspelled keyword, declaring a n
 `SyntaxError`. It is reported **before anything runs**, so it can't be caught by `try` in the same
 file; in a file you `import`, it becomes an `ImportError` in the importing file.
 
-An uncaught error prints like this and exits with code 1:
+An uncaught error prints like this and exits with code 1 (3 for a `LangNotFoundError`):
 
 ```text
 main.v2:4:9: ValueError: port out of range: 99999
@@ -765,7 +770,7 @@ one (`from_json`, `to_json`, `to_data`, `env`, `has_lang`, the `lang` statement 
 | `input(prompt = "", echo: true)`        | read one line from standard input (without the newline); `null` at end of input. For a password, `echo: false`: when standard input is a terminal, what is typed isn't shown until the line ends (or Ctrl+C stops the program; while Ctrl+Z has stopped it, the shell shows typing as usual, and `fg` hides it again), and V2 prints the line break the Enter didn't show; a V2 in the background (`v2 x.v2 &`) asks once `fg` brings it to the foreground; from a pipe or a file it reads as usual |
 | `len(x)`                                | length of a str, bytes, list, dict or handle                |
 | `type(x)`                               | type name as a string                                       |
-| `str(x)`, `int(x)`, `float(x)`, `bool(x)` | conversions (`int("42")`, `str(3.5)`, …); `int` and `float` read the digits 0–9, a sign and a point, without `_`, spaces or thousands separators (spaces around the number are ignored; `float` also reads an exponent, `1e3`, and `inf` and `nan`) |
+| `str(x)`, `int(x)`, `float(x)`, `bool(x)` | conversions (`int("42")`, `str(3.5)`, …); `int` and `float` read the digits 0–9 and a sign, without `_`, spaces or thousands separators (spaces around the number are ignored; `float` also reads a point, an exponent, `1e3`, and `inf` and `nan`; `int("3.0")` is a `ValueError`) |
 | `range(end)`, `range(start, end, step = 1)` | list of ints; positional arguments only                 |
 | `min(...values)`, `max(...values)`      | smallest / largest of the arguments, or of a list's items when the only argument is a list (`max(xs)`); all numbers or all strings; on a tie the first wins; no values is a `ValueError` |
 | `sum(xs)`                               | sum of a list of numbers: a float if any item is one; `sum([])` is `0` |
@@ -773,7 +778,7 @@ one (`from_json`, `to_json`, `to_data`, `env`, `has_lang`, the `lang` statement 
 | `round(x, digits = 0)`                  | `x` rounded to `digits` decimals, ties to even, exactly as `"${x:.Nf}"` prints it: `round(2.5)` is `2`, `round(2.675, 2)` is `2.67`. `digits` 0 gives an int, so NaN, infinity and floats beyond the 64-bit range (about ±9.22e18) are a `ValueError`; more gives a float, for any float (`round(1e300, 1)` is `1e300`); fewer is a `ValueError`; an int `x` comes back unchanged |
 | `div(a, b)`                             | integer division of two ints, rounded down: `div(-7, 2)` is `-4`, and `div(a, b) * b + a % b == a` (V2 has no `//`: it starts a comment) |
 | `from_json(text)`, `to_json(value, indent = null)` | JSON in and out, nested 1,000 levels deep at most (deeper is a `ValueError`); `from_json` skips one leading byte-order mark, as `read_file` does, and JSON has no NaN or infinity, so `to_json` of one is a `TypeError` (its hint: store `null` instead) |
-| `read_file(path, binary: false)`        | file contents as `str`, without a leading byte-order mark (or `bytes` with `binary: true`); `f.txt/`, a separator after a file's name, is refused; a file that isn't UTF-8 is an `IOError` whose hint says how to read it (one that is UTF-8 up to a character cut at its end, as a log still being written is, says so); one that holds more than 1 GiB (`/dev/zero` too) is an `IOError` that says to read it in pieces in a block, as its hint shows (its first MiB, and for a file its last) |
+| `read_file(path, binary: false)`        | file contents as `str`, without a leading byte-order mark (or `bytes` with `binary: true`); `f.txt/`, a separator after a file's name, is refused; a file that isn't UTF-8 is an `IOError` whose hint says how to read it (one that is UTF-8 up to a character cut at its end, as a log still being written is, says so where V2 can tell); one that holds more than 1 GiB (`/dev/zero` too) is an `IOError` that says to read it in pieces in a block, as its hint shows (its first MiB, and for a file its last) |
 | `write_file(path, data, append: false)` | write a `str` or `bytes`, replacing the file; `append: true` adds to its end (creating it if missing); `f.txt/` is refused, as in `read_file` (for a file another program reads, below) |
 | `exists(path)`                          | `true` if a file or folder is there (a path that ends in a separator, `x/`, asks for a folder; `false` on any error; a path that starts with `~` or `$HOME` is refused, below) |
 | `list_dir(path)`                        | list of the names in a folder, sorted by code point as `sort()` sorts strings (`LC_ALL=C ls`'s order, not your locale's); one name that isn't UTF-8 fails the whole call, an `IOError` (rename that file, or list the names as bytes with `os.listdir` in a `@py` block, as its hint shows) |
@@ -792,26 +797,26 @@ one (`from_json`, `to_json`, `to_data`, `env`, `has_lang`, the `lang` statement 
 | `to_data(h)`                            | convert a foreign handle to plain V2 data ([9.2](#92-handles-everything-else)) |
 | `has_lang(name)`                        | `true` if that language's toolchain was found (`false` for unknown tags); never starts it |
 
-Relative paths in the file functions and in `exec` are relative to the folder you run `v2` from
-(the working directory), like in Python and Node. For a file next to your script, use
-`script_dir()`: `read_file("${script_dir()}/data.csv")`. `import` paths and `extern` library
-paths are relative to the `.v2` file instead. A block that changes its working directory
-(`os.chdir`, `process.chdir`) changes it for its own language only: V2's file functions and
-`exec` keep V2's. Paths go through symbolic links: `script_dir()` is the real folder of the
-script, where the search for `v2.toml` starts too. A link on the way that leads nowhere or in a
-loop is named in the error, with what fixes it. `write_file` replaces a file's contents in place,
-not all at once: for a file another program reads, write a new file and rename it over the old
-one (`os.replace` in a `@py` block). `write_file("/dev/stdout", data)` (and `/dev/stderr`,
-`/dev/fd/1`, `/dev/fd/2`) writes through V2's own stream, after what `print` wrote, and
-`read_file("/dev/stdin")` reads the rest of standard input, after what `input()` read. The file
-functions raise `IOError` when they fail (`exists` just returns `false`); a write to a read-only
-file says how to make it writable (`chmod u+w`). Paths are taken as written: `~` and `$HOME` are
-a shell's, so a path whose first part is one is an `IOError` in every file function, `exists` too
-(`cannot read '~/notes.txt': V2 doesn't expand ~ in paths`, `./~` for a folder really named so),
-and so is another user's home folder, `~root/x`, when there is such a user (Word's `~WRL0001.tmp`
-is just a name): build such a path with `env` (the error's hint says so). An empty path is an
-`IOError` too (`exists("")` is `false`). `env` and `args()` turn invalid UTF-8 into U+FFFD
-instead of failing.
+Relative paths in the file functions and in `exec` are relative to the folder you run `v2` from (the
+working directory), like in Python and Node. For a file next to your script, use `script_dir()`:
+`read_file("${script_dir()}/data.csv")`. `import` paths and `extern` library paths are relative to
+the `.v2` file instead. A block that changes its working directory (`os.chdir`, `process.chdir`)
+changes it for its own language only: V2's file functions and `exec` keep V2's. A compiled block or
+an `extern` function runs inside V2's process, so its `chdir` changes V2's too. Paths go through
+symbolic links: `script_dir()` is the real folder of the script, where the search for `v2.toml`
+starts too. A link on the way that leads nowhere or in a loop is named in the error, with what fixes
+it. `write_file` replaces a file's contents in place, not all at once: for a file another program
+reads, write a new file and rename it over the old one (`os.replace` in a `@py` block).
+`write_file("/dev/stdout", data)` (and `/dev/stderr`, `/dev/fd/1`, `/dev/fd/2`) writes through V2's
+own stream, after what `print` wrote, and `read_file("/dev/stdin")` reads the rest of standard
+input, after what `input()` read. The file functions raise `IOError` when they fail (`exists` just
+returns `false`); a write to a read-only file says how to make it writable (`chmod u+w`). Paths are
+taken as written: `~` and `$HOME` are a shell's, so a path whose first part is one is an `IOError`
+in every file function, `exists` too (`cannot read '~/notes.txt': V2 doesn't expand ~ in paths`,
+`./~` for a folder really named so), and so is another user's home folder, `~root/x`, when there is
+such a user (Word's `~WRL0001.tmp` is just a name): build such a path with `env` (the error's hint
+says so). An empty path is an `IOError` too (`exists("")` is `false`). `env` and `args()` turn
+invalid UTF-8 into U+FFFD instead of failing.
 
 `exec` runs a program directly, without a shell, so its arguments reach it exactly as given:
 
@@ -904,8 +909,9 @@ An **embedded block** is a piece of another language written directly in a `.v2`
 @tag [label] [(args)] { foreign code }
 ```
 
-- `tag` picks the language: `py`, `js`, `ts`, `c`, `cpp`, `rust`, a run language such as `bash` or
-  `go` (see [chapter 5](#5-languages)), or a custom language ([chapter 13](#13-custom-languages)).
+- `tag` picks the language: `py`, `js`, `ts`, `lua`, `c`, `cpp`, `rust`, `zig`, `go`, a run language
+  such as `ruby` (see [chapter 5](#5-languages)), or a custom language ([chapter
+  13](#13-custom-languages)).
 - `label` is an optional name, so other code can import from this block: `@py stats { ... }`.
 - `(args)` passes V2 values into the block (see 4.4).
 - The opening `{` must be on the **same line** as the end of the header (a long args list may wrap
@@ -921,9 +927,10 @@ wrappers it generates around compiled blocks (chapter 11).
 
 ### 4.2 Braces inside foreign code
 
-For `py`, `js`, `ts`, `c`, `cpp` and `rust` blocks, V2 finds the closing `}` while understanding
-that language's strings and comments, so code like `print("}")` or `char c = '{';` is fine. For
-run languages and custom languages (chapter 13) V2 simply counts braces.
+For `py`, `js`, `ts`, `lua`, `c`, `cpp`, `rust`, `zig` and `go` blocks, V2 finds the closing `}`
+while understanding that language's strings and comments, so code like `print("}")` or
+`char c = '{';` is fine. For run languages and custom languages (chapter 13) V2 simply counts
+braces.
 
 Two rules catch mismatched braces early:
 
@@ -1016,8 +1023,9 @@ let nums = [4, 8, 15, 16, 23, 42]
   one that works (`@py(class_: …)`); so is a name Python reads as another (`ﬁle`, with the
   ligature, is `file` to Python: `@py(file: ﬁle)`), with the code points of the first character
   that changes, since the micro sign `µ` (U+00B5) and Python's `μ` (U+03BC) look the same.
-- Args work for `py`, `js` and `ts` blocks, run languages and custom languages. Compiled blocks take
-  their inputs through exported functions instead (chapter 11); `@c(x) { }` is a `SyntaxError`.
+- Args work for `py`, `js`, `ts` and `lua` blocks, run languages and custom languages. Compiled
+  blocks take their inputs through exported functions instead (chapter 11); `@c(x) { }` is a
+  `SyntaxError`.
 
 Values are **passed as data, never pasted into source code**, so there is no quoting or
 injection problem.
@@ -1050,8 +1058,8 @@ print(when.year)
 In a `py` block, if the last statement is not an expression (an assignment, `def`, `import`), the
 block's value is `null`. If it is a compound statement (`with`, `for`, `if`, `try`, `while`,
 `match`), whose last line may look like the value but is inside it, using the block's value is a
-`SyntaxError` that says to put the value on a last line of its own.
-Definition blocks are statements only; using one as an expression is a syntax error.
+`ForeignError` (`foreign_type` `"SyntaxError"`) that says to put the value on a last line of its
+own. Definition blocks are statements only; using one as an expression is a syntax error.
 
 At the start of its code JavaScript reads `{` as a block of code, so a `js` block whose value is
 an object is written `@js { ({a: 1}) }`: `@js { {a: 1} }` used as a value is an error saying so.
@@ -1103,8 +1111,8 @@ mean the same thing: `@python stats` and `@py stats` are the same block kind.
 | two blocks with the same label                    | `SyntaxError`                           |
 | unknown tag, e.g. `@pyhton`                       | `UnknownLangError` (did you mean `py`?) |
 | language not installed or too old                 | `LangNotFoundError`, saying how to fix it |
-| foreign syntax error in a py/js/ts block          | `ForeignError` pointing at the `.v2` line |
-| compile error in a c/cpp/rust block               | `BuildError` pointing at the `.v2` line |
+| foreign syntax error in a py/js/ts/lua block      | `ForeignError` pointing at the `.v2` line |
+| compile error in a c/cpp/rust/zig/go block        | `BuildError` pointing at the `.v2` line |
 | reaching a definition block that failed to load   | `ImportError: block 'stats' failed to load: <the original error>` |
 
 ---
@@ -1121,9 +1129,9 @@ with `@export` / `import`, plus the [built-in run languages](#built-in-run-langu
 | `js` (`javascript`)    | JavaScript | Node.js 22.13+ (not 23.0 or 23.1)      | interpreted |
 | `ts` (`typescript`)    | TypeScript | Node.js 22.13+ (not 23.0 or 23.1)      | interpreted |
 | `lua`                  | Lua        | Lua 5.4+                               | interpreted |
-| `c`                    | C          | gcc or clang                           | compiled    |
-| `cpp` (`cxx`)          | C++        | g++ or clang++                         | compiled    |
-| `rust` (`rs`)          | Rust       | rustc (stable)                         | compiled    |
+| `c`                    | C          | gcc 7+ or clang 5+                     | compiled    |
+| `cpp` (`cxx`)          | C++        | g++ 7+ or clang++ 5+                   | compiled    |
+| `rust` (`rs`)          | Rust       | rustc 1.56+ (stable)                   | compiled    |
 | `zig`                  | Zig        | Zig 0.14+                              | compiled    |
 | `go`                   | Go         | Go 1.21+                               | compiled    |
 
@@ -1170,11 +1178,6 @@ What this means for you:
 - An error from something that waited (a missing package, a failing block) appears when the
   language starts or at the first call, not at its own line. The rest of the line still runs first.
 
-A worker that has been idle for 10 seconds gives its memory back when the system needs it
-(without swap it stays in RAM). Nothing in it is lost.
-Variables, loaded libraries and handles are all still there, and the next call brings it back,
-usually in about a millisecond, longer if its memory has to return from disk. A worker with a
-`call_timeout` keeps its memory, so coming back can never trip the timeout.
 
 ### Python — `@py`
 
@@ -1290,13 +1293,14 @@ print(@lua(xs: [1, 2, 3]) { #xs })       // 3
   `ConvertError`: for bytes, wrap it, `V2.bytes(s)`. A table whose keys are 1..n is a list, one
   whose keys are strings a dict (its keys sorted: a Lua table has no order), `{}` an empty list
   (`V2.dict()` is an empty dict).
-- Functions, coroutines, userdata, tables with a metatable (objects) and tables holding
-  functions by name (modules, objects) come back as [handles](#92-handles-everything-else):
-  `h.x` and `h[k]` index as Lua does (a Lua list's first item is `h[1]`), `len(h)` is `#h`,
-  `str(h)` is `tostring(h)`. `h.m(a)` is Lua's `h:m(a)` when `m` is written with `:` (its first
-  parameter is `self`) or `h` is userdata, else `h.m(a)`. `for x in h` gives a list's items, a
-  table's keys in `pairs`' order, which Lua doesn't fix (`for k, v in h`: its pairs; a table
-  with a `__pairs` metamethod always goes through it), a function's values until it returns
+- Functions, coroutines, userdata, tables with a metatable (objects), tables holding functions by
+  name (modules, objects) and tables with any other keys (`{1, 2, x = 3}`, `{[1] = 1, [3] = 3}`)
+  come back as [handles](#92-handles-everything-else): `h.x` and `h[k]` index as Lua does (a Lua
+  list's first item is `h[1]`), `len(h)` is `#h`, `str(h)` is `tostring(h)`. `h.m(a)` is Lua's
+  `h:m(a)` when `m` is written with `:` (its first parameter is `self`) or `h` is userdata, else
+  `h.m(a)`. `for x in h` gives a list's items (`for i, x in h`: `i` counts from 0, so `x` is
+  `h[i + 1]`), a table's keys in `pairs`' order, which Lua doesn't fix (`for k, v in h`: its pairs;
+  a table with a `__pairs` metamethod always goes through it), a function's values until it returns
   `nil` (`string.gmatch`), and what a coroutine yields.
 - Lua functions take no named arguments: calling one with them is an `ArityError`.
 - A coroutine can't yield while a V2 function it called is still running: that `coroutine.yield`
@@ -1432,6 +1436,7 @@ The **selector** says where to look:
 | `@py.stats`        | exactly the `@py` block labeled `stats`                         |
 | `py.statistics`    | the Python module `statistics` ([chapter 7](#7-importing-foreign-packages)) |
 | `js.lodash`        | the npm package `lodash` (`ts.lodash` means the same)           |
+| `lua.socket`       | the Lua module `socket`, as `require("socket")` finds it        |
 | `v2`               | this file's V2 functions — only inside blocks ([chapter 8](#8-cross-language-calls-and-callbacks)) |
 
 Aliases of a tag work in selectors: `@python.stats` is `@py.stats`, `python.os` is `py.os`. `@js`
@@ -1470,7 +1475,7 @@ ImportError: Import of 'mean' from '@py' is ambiguous (exported by blocks 'stats
 
 | Situation                              | Message                                                     |
 | -------------------------------------- | ----------------------------------------------------------- |
-| name not exported                      | `'sprad' is not exported by 'stats' — did you mean 'spread'?`, or, with no close name, `… (did the block @export it?)` |
+| name not exported                      | `'sprad' is not exported by 'stats' — did you mean 'spread'? (or should its @export say 'sprad'?)`, or, with no close name, `… (did the block @export it?)`; for a block with `@export { * }` it says what `*` leaves out |
 | no block has that label                | `no block in this file is labeled 'stat' — did you mean 'stats'?`, or, with no close label, `…: a Python module is imported with py.stat, an npm package with js.stat` |
 | the selector starts with a V2 module's name (`import "./lib.v2" as lib`) | the hint says so: `lib is a V2 module (import "./lib.v2" as lib): use lib.total directly; …`, or in a block, `…: a block gets its names through V2, as in let total = lib.total at the file's top level, then @import { total } from v2 in the block` |
 | the block has no `@export`             | `block 'stats' exports nothing: add @export { mean } inside it` |
@@ -1513,10 +1518,10 @@ print(chunk([1, 2, 3, 4, 5], 2))    // [[1, 2], [3, 4], [5]]
   tree). A module that isn't there is an `ImportError` whose hint says where Lua looked. As with
   `require`, a name is loaded once per run: a `.v2` file in another folder that imports the same
   name gets the module already loaded.
-- **Whole module as a handle:** `import py.numpy as np` (or `lua.string as s`) gives you the module itself. If a
-  JavaScript package *is* a function (`module.exports = function …`), the handle can be called
-  directly. A function imported by name is a V2 `func` and brings none of its own properties: for
-  `dayjs.extend` or `_.chunk`, import the whole module, `import js.dayjs as dayjs`.
+- **Whole module as a handle:** `import py.numpy as np` (or `lua.string as s`) gives you the module
+  itself. If a JavaScript package *is* a function (`module.exports = function …`), the handle can be
+  called directly. A function imported by name is a V2 `func`, and its own properties work too
+  (`dayjs.extend`, [6.1](#61-export)).
 
 ```v2
 import py.numpy as np
@@ -1545,22 +1550,21 @@ With uv, `uv add pandas` in your project (or `uv venv`, then `uv pip install pan
 same `.venv` for that `v2.toml`, and `uv run v2 main.v2` works without one; uv's venvs have no pip.
 
 Python looks in the `.v2` file's folder, the project root, then its normal module path (your
-`PYTHONPATH`, which python.org's embeddable zip ignores; the standard library; installed packages
-— the venv's, when one is set). The
-project root, the venv and the `v2.toml` are the script's you run: a `.v2` file imported from
-another project uses them too, and only its own folder is added for its `.py` files. A module is
-named by its dotted name from one of these folders (`py.stages.clean` for `stages/clean.py`), not
-by a path; for a folder outside them, add it to `sys.path` in a `@py` block first. Node
-looks the way Node always does: in the `node_modules` folders from the `.v2` file's folder upwards
-(so your project's is found), then in your own `NODE_PATH` if you set one. (A Yarn Plug'n'Play
-project has no `node_modules`: `nodeLinker: node-modules` in its `.yarnrc.yml` makes one, as the
-hint says.) `js.pkg` loads a package the way `require()` does. Packages that only ship
-as ES modules work too, except the rare one whose `package.json` `exports` offers only an
-`import` entry: load that one in a `@js` block, `async function load() { return await
-import("pkg") }`, as the error's hint shows. A package with an `import` build and a `require`
-build gives V2 its `require` one: a name only the `import` build has is an `ImportError` whose
-hint names both files and shows that `import()` way (a `.mjs` or `.ts` file of yours that imports
-the package gets the `import` build). A local `helpers.py` next to your `.v2` file is importable as `py.helpers`.
+`PYTHONPATH`; the standard library; installed packages — the venv's, when one is set). The project
+root, the venv and the `v2.toml` are the script's you run: a `.v2` file imported from another
+project uses them too, and only its own folder is added for its `.py` files. A module is named by
+its dotted name from one of these folders (`py.stages.clean` for `stages/clean.py`), not by a path;
+for a folder outside them, add it to `sys.path` in a `@py` block first. Node looks the way Node
+always does: in the `node_modules` folders from the `.v2` file's folder upwards (so your project's
+is found), then in your own `NODE_PATH` if you set one. (A Yarn Plug'n'Play project has no
+`node_modules`: `nodeLinker: node-modules` in its `.yarnrc.yml` makes one, as the hint says.)
+`js.pkg` loads a package the way `require()` does. Packages that only ship as ES modules work too,
+except the rare one whose `package.json` `exports` offers only an `import` entry: load that one in a
+`@js` block, `async function load() { return await import("pkg") }`, as the error's hint shows. A
+package with an `import` build and a `require` build gives V2 its `require` one: a name only the
+`import` build has is an `ImportError` whose hint names both files and shows that `import()` way (a
+`.mjs` or `.ts` file of yours that imports the package gets the `import` build). A local
+`helpers.py` next to your `.v2` file is importable as `py.helpers`.
 
 One Python worker serves every `.v2` file in a run, so two local modules with the same name in
 different folders collide: importing the second is an `ImportError` that names both files, and so
@@ -1685,10 +1689,8 @@ print(average(3.0, 4.0))   // 3.5 — Rust called a Python library
 - Calls may nest (V2 → Python → V2 → JavaScript …) up to 64 levels deep. A call from one block's
   language straight into another's (an `@import` inside a block) goes through V2, so it counts as
   two.
-- Each hop between processes costs roughly a tenth of a millisecond: keep tight loops inside one
-  language. Each run of a `@js` action block also makes a new JavaScript realm, about 0.4 ms
-  (against about 0.06 ms for a `@py` one): in a loop, export a function from a `@js` definition
-  block and call it, or pass the whole list in once.
+- Each call between processes takes about 10 microseconds, and each run of a `@js` action block
+  about 0.4 ms: keep tight loops inside one language (["Is it fast?"](#faq) says how).
 - A JavaScript function that returns a Promise is awaited, except while JavaScript is itself
   waiting on a cross-language call it made (JS → … → this JS function): its event loop can't run
   then, so returning a Promise is an error. Likewise a Python coroutine is awaited unless Python is
@@ -1741,9 +1743,9 @@ Plain data is **copied** when it crosses between languages:
 | `float` | `float`             | `number`                           | float                     | `float`, `double`         | `f32`, `f64`    |
 | `str`   | `str`               | `string`                           | string (UTF-8 only)       | `const char*` / `std::string` | `&str` / `String` |
 | `bytes` | `bytes`             | `Buffer`                           | `V2.bytes(s)`             | —                         | —               |
-| `list`  | `list` (tuples come back as lists) | `Array`             | table with keys 1..n (`{}` too) | — (pass `to_json(x)` as a `str`, 11.7) | — (pass `to_json(x)` as a `str`, 11.7) |
-| `dict`  | `dict` (string keys) | plain object (keys that look like numbers come first, as JavaScript orders them) | table with string keys (`V2.dict()` for an empty one) | — (pass `to_json(x)` as a `str`, 11.7) | — (pass `to_json(x)` as a `str`, 11.7) |
-| `func`  | callable            | function                           | function                  | —                         | —               |
+| `list`  | `list` (tuples come back as lists) | `Array`             | table with keys 1..n (`{}` too) | a pointer, `double*` (11.2) | `&[T]`, `&mut [T]`, `Vec<T>` (11.2) |
+| `dict`  | `dict` (string keys) | plain object (keys that look like numbers come first, as JavaScript orders them) | table with string keys (`V2.dict()` for an empty one) | a struct (11.2); for other dicts pass `to_json(x)` as a `str` | a `#[repr(C)]` struct (11.2); for other dicts pass `to_json(x)` as a `str` |
+| `func`  | callable            | function                           | function                  | function pointer (11.2)   | `extern "C" fn` (11.2) |
 
 JSON text is used automatically only when compiled code calls other languages through `@import`
 ([11.6](#116-calling-other-languages-from-compiled-code)).
@@ -1756,11 +1758,12 @@ code as callables. Foreign functions, methods and classes that come *back* as va
 handles (`type()` says `"handle"`); names you bring in with `import` are ordinary `func` values,
 and passed back to their own language they arrive as the original function or class.
 
-Because data is copied, a Python function that changes a list you passed in does **not** change
-your V2 list. Return the new value instead. One value crossing between processes can't exceed
-64 MiB as sent (its JSON text, a little longer than the data), and V2 data sent out can't be nested more than 256 lists, dicts or errors deep (`ConvertError`); data
-coming back that deep stays a handle from the 257th level on (in the items a `for` loop gets from
-a handle, two levels sooner, three in a mapping's values).
+Because data is copied, a Python function that changes a list you passed in does **not** change your
+V2 list. Return the new value instead. One value crossing between processes can't exceed 64 MiB as
+sent (its JSON text, a little longer than the data; `bytes` a third longer), and V2 data sent out
+can't be nested more than 256 lists, dicts or errors deep (`ConvertError`); data coming back that
+deep stays a handle from the 257th level on (in the items a `for` loop gets from a handle, two
+levels sooner, three in a mapping's values).
 
 Numbers keep their kind: `1.0` stays a float in Python. JavaScript cannot tell `1.0` from `1`, so
 a whole-number JS `number` arrives in V2 as an `int` (beyond the 64-bit range, as a `float`).
@@ -1817,7 +1820,8 @@ its metatable ignored, so an object gives its fields. Anything else — a `datet
 instance without those methods, an int beyond 64 bits, other key types, two keys that become the
 same string (`1` and `"1"`) — is a `ConvertError`. For a value it can't convert, the message names
 a block that makes plain data of it, for an item of the object (a pandas Series of dates) one that
-converts the whole object, and for an item deeper inside what to do with each such item:
+converts the whole object, and for an item deeper inside, or among items of other types, what to do
+with each such item:
 `an item of h has the type pandas.Timestamp: … as in @py(h) { h.astype(str).tolist() }`. For a key
 of another type, the hint names a block that makes the keys strings; in Python, a key of what the
 object's `to_dict()` gave (a pandas Series indexed by dates) gets one in the message:
@@ -1977,16 +1981,16 @@ print(mean([1.0, 2.0, 4.5]))    // 2.5
 print(shout("hi"))              // HI!
 ```
 
-You don't write `extern "C"`, `#[no_mangle]`, `__declspec(dllexport)`, Zig's `export` or any other
-export boilerplate: V2 generates a small C-compatible wrapper for each exported function. The
-wrapper also catches Rust panics, C++ exceptions, Zig errors and Go errors and panics and turns
-them into a `ForeignError` instead of crashing your program.
+You don't write `extern "C"`, `#[no_mangle]`, Zig's `export` or any other export boilerplate: V2
+generates a small C-compatible wrapper for each exported function. The wrapper also catches Rust
+panics, C++ exceptions, Zig errors and Go errors and panics and turns them into a `ForeignError`
+instead of crashing your program.
 
 **Files next to the script.** The `.v2` file's folder is an include directory for C and C++, so
-`#include "helpers.h"` finds a header there, and native libraries the block links against are
-found there when it loads. In `flags`, a path starting with `./` or `../` (or `.\`, `..\`) — on
-its own or right after `-I`, `-L`, `/I` or `/LIBPATH:` — is relative to the folder of the
-`v2.toml`.
+`#include "helpers.h"` finds a header there, and native libraries the block links against are found
+there when it loads (only for a block with `@export`; a program block's must be where the system
+looks). In `flags`, a path starting with `./` or `../` — on its own or right after `-I` or `-L` — is
+relative to the folder of the `v2.toml`.
 
 ### 11.2 Types
 
@@ -2040,8 +2044,8 @@ print(apply(n => n * n, 7))                       // 49
   structs; Go, the block's struct types whose fields are numbers, `bool`, arrays `[N]T` or such
   structs (no embedded fields).
 - Results: a struct comes back as a dict, a Rust `Vec<T>` or a Zig or Go slice as a list, a C
-  pointer to a type V2 knows as a typed pointer ([12.2](#122-pointers-out-parameters-and-arrays)), any other
-  as a native pointer.
+  pointer to a type V2 knows as a typed pointer ([12.2](#122-pointers-out-parameters-and-arrays)),
+  a callback V2 made as its V2 function, any other as a native pointer.
 - A Zig function may return an error union (`!T`, `E!T`): an error comes back as a `ForeignError`
   whose `foreign_type` is `"error"` and whose message is the error's name (`DivisionByZero`).
 - A Go function may return an `error` last (`(T, error)` or `error`): a non-nil one comes back as a
@@ -2105,10 +2109,10 @@ try {
 }
 ```
 
-For anything else (a map, a list of strings), pass JSON text as a string and parse it on the
-other side, or export a function with a simpler signature. If V2 can't read a signature (heavy
-macros, templates, overloads), export a small wrapper function with a plain signature that
-calls it.
+For anything else (a map, or outside C and C++ a list of strings), pass JSON text as a string and
+parse it on the other side, or export a function with a simpler signature. If V2 can't read a
+signature (heavy macros, templates, overloads), export a small wrapper function with a plain
+signature that calls it.
 
 **Who frees returned strings:** a returned `const char*` must point to memory that stays valid
 (a literal or a static buffer); V2 copies it. A returned `char*` must come from `malloc`; V2
@@ -2151,32 +2155,32 @@ print(answer)    // 42
 ```
 
 If there is no `main` function, V2 wraps the block in one: `#include` and `use` lines stay at the
-top, and C/C++ wrappers also include `<stdio.h>`, `<stdlib.h>` and `<string.h>`. A wrapped C or
-C++ block can only contain statements — to define helper functions, write `main` yourself (Rust
-allows functions inside `fn main`, so a wrapped Rust block may define them). A Zig block's
-statements go inside `pub fn main() !void`, so, as in C, a Zig block with helper functions writes
-`pub fn main` itself. Zig programs and libraries link the C library, so `extern "c"` functions
-such as `printf` work. A Zig program's panic prints `panic: <message>` and ends it
-(`ExitError`); V2 gives Zig programs that light panic handler, and no segfault handler,
-so they build in a fraction of a second instead of compiling Zig's stack-trace printer. A
-program that declares its own `panic` or `std_options` keeps them. A Go block gets
-`package main`; without `func main`, its `import` lines stay at the top and its statements go
-inside `func main() { … }` (helper functions need `func main` of your own).
+top, and C/C++ wrappers also include `<stdio.h>`, `<stdlib.h>` and `<string.h>`. A wrapped C or C++
+block can only contain statements — to define helper functions, write `main` yourself (Rust allows
+functions inside `fn main`, so a wrapped Rust block may define them). A Zig block's statements go
+inside `pub fn main() !void`, so, as in C, a Zig block with helper functions writes `pub fn main`
+itself. Zig programs and libraries link the C library, so `extern "c"` functions such as `printf`
+work. A Zig program's panic prints `panic: <message>` and ends it (`ExitError`); V2 gives Zig
+programs that light panic handler, and no segfault handler, so a small program builds in a fraction
+of a second instead of compiling Zig's stack-trace printer (one that uses `std.debug.print` or
+`std.fmt` takes a few seconds). A program that declares its own `panic` or `std_options` keeps them.
+A Go block gets `package main`; without `func main`, its `import` lines stay at the top and its
+statements go inside `func main() { … }` (helper functions need `func main` of your own).
 
 The program's error output is shown live. A non-zero exit status raises `ExitError`; the
 last part of the error output is in `e.data.stderr`.
 
 ### 11.5 The build cache
 
-The first run of a compiled block compiles it (Rust, Zig and Go take a second or a few); later runs load the
-cached library instantly without touching the compiler, so a cached block keeps working even if
-the compiler is gone. The cache key covers the source and the local headers it includes
+The first run of a compiled block compiles it (Rust, Zig and Go take a second or a few); later runs
+load the cached library instantly without touching the compiler, so a cached block keeps working
+even if the compiler is gone. The cache key covers the source and the local headers it includes
 (`#include "x.h"` found beside the including file or the `.v2` file, not through `-I` flags), the
-flags and any configured `command`, so changing any of them rebuilds. Updating a compiler rebuilds
+flags and any configured `program`, so changing any of them rebuilds. Updating a compiler rebuilds
 nothing: run `v2 cache clean` to rebuild with the new one. A cached library that is damaged is
-rebuilt automatically. The cache lives in your user
-folder (`~/.v2/cache/build`), never inside the project, and keeps every version it built until
-`v2 cache clean` empties it (along with the toolchain probe cache).
+rebuilt automatically. The cache lives in your user folder (`~/.v2/cache/build`), never inside the
+project, and keeps every version it built until `v2 cache clean` empties it (along with the
+toolchain probe cache).
 
 Compiler errors are reported as a `BuildError` with line numbers pointing into your `.v2` file.
 
@@ -2243,10 +2247,10 @@ block's language; rename it with `as` otherwise. Breaking these rules is a `Synt
   bad pattern), when the program's Go library loads; `os.Exit` ends V2 as C's `exit()` does. A
   goroutine can't call V2: only the call V2 made, on its thread, can. A Go block may use cgo
   (`import "C"` after its preamble).
-- Unions, C++ references (but `const std::string&`), Rust `Option`, Zig optionals, Go maps,
-  interfaces and channels, enums, tuples, generic types (Zig's `anytype` and `comptime`
-  parameters) and strings inside lists or structs are not supported as parameters; use JSON
-  text.
+- Unions, C++ references (but `const std::string&`) and `enum class`, Rust `Option`, Zig optionals,
+  Go maps, interfaces and channels, tuples, generic types (Zig's `anytype` and `comptime`
+  parameters) and, in Rust, Zig and Go, enums and strings inside lists or structs (C and C++ take
+  `const char*` there) are not supported as parameters; use JSON text.
 
 ---
 
@@ -2264,10 +2268,10 @@ extern "m" {
 print(cos(0))          // 1.0
 print(pow(2, 10))      // 1024.0
 
-extern "user32" as win {
-    int MessageBoxA(void* hwnd, const char* text, const char* caption, unsigned int type);
+extern "c" as c {
+    int abs(int x);
 }
-win.MessageBoxA(null, "Hello from V2", "V2", 0)
+print(c.abs(-3))       // 3
 ```
 
 - `extern "lib" { ... }` puts the functions in the current scope; `extern "lib" as name { ... }`
@@ -2280,8 +2284,9 @@ win.MessageBoxA(null, "Hello from V2", "V2", 0)
   - Search order: the `.v2` file's folder, then the system's normal search.
 - **Types:** the same scalar types as compiled blocks (11.2), plus pointers, structs and function
   pointers:
-  - `const char*` parameters take a V2 `str` (converted to a NUL-terminated copy for the
-    duration of the call) or `null`; a returned `const char*` is copied into a `str`.
+  - `const char*` parameters take a V2 `str` (converted to a NUL-terminated copy for the duration of
+    the call) or `null`; a returned `const char*` is copied into a `str`. A returned `char*` is a
+    pointer, not text: declare the function `const char*` to get a `str` (V2 doesn't free it).
   - A pointer you get from one function and pass to another (`void*`, `FILE*`, `sqlite3*`) is a
     **native pointer**: V2 keeps it as it is. `null` is the NULL pointer. A pointer to a type V2
     knows does more ([12.2](#122-pointers-out-parameters-and-arrays)).
@@ -2323,12 +2328,13 @@ print(c.div(17, 5))               // {"quot": 3, "rem": 2}
 
 ### 12.2 Pointers: out-parameters and arrays
 
-For a pointer to a type V2 knows (a number, a pointer, a struct), you can pass a **list**: V2
-copies its items into a C array for the call, and C's values back into the list after it, unless
-the pointer is `const`. One item makes an out-parameter, several an array; a dict passed for a
-pointer to a struct is updated the same way, and so are lists and dicts inside them (a list of
-lists for `int**`). The C copy lives only during the call: a pointer into it that C returns or
-keeps is no good afterwards.
+For a pointer to a type V2 knows (a number, a pointer, a struct), you can pass a **list**: V2 copies
+its items into a C array for the call, and C's values back into the list after it, unless the
+pointer is `const`. One item makes an out-parameter, several an array; a dict passed for a pointer
+to a struct is updated the same way, and so are lists and dicts passed for pointers inside them (a
+list of lists for `int**`). A struct or array held by value inside them (an item of a list for
+`point*`, a struct's field) becomes a new dict or list. The C copy lives only during the call: a
+pointer into it that C returns or keeps is no good afterwards.
 
 ```v2
 extern "c" as c {
@@ -2368,10 +2374,11 @@ c.qsort(xs, len(xs), 4, (a, b) => a[0] - b[0])
 print(xs)                         // [1, 3, 5, 9]
 ```
 
-- A callback stays valid for the rest of the run, so a library may keep it and call it from a
-  later call. V2 makes one C function per V2 function, whatever declaration passes it, so a
-  library that compares pointers (`remove_listener(f)` after `add_listener(f)`) finds it, and
-  reading it back (a struct's field, a list's item) gives the V2 function again.
+- A callback stays valid for the rest of the run, so a library may keep it and call it from a later
+  call. V2 makes one C function per V2 function and C signature (two declarations with the same
+  types share it), so a library that compares pointers (`remove_listener(f)` after
+  `add_listener(f)`) finds it, and reading it back (a struct's field, a list's item, a result) gives
+  the V2 function again.
 - An error in it can't travel through C: C gets `0` (or NULL), the callback isn't called again
   during that call, and the error is raised when the call returns. The same for `exit(n)`.
 - It runs on V2's thread, while V2 is in a call to that library. A call from another thread
@@ -2418,23 +2425,24 @@ sq.sqlite3_exec(db[0], "select 6 * 7", (data, n, values, names) => {
 
 ### Errors
 
-`LibraryError` (library not found — the message lists every place V2 looked — a declared
-function not in the library, or a header that can't be read), `ConvertError` (an argument or
-result doesn't fit), and a `SyntaxError` for a declaration V2 can't read.
+`LibraryError` (library not found — the message lists every place V2 looked — a declared function
+not in the library, or a header that can't be read), `ConvertError` (an argument or result doesn't
+fit), and a `SyntaxError` for a declaration V2 can't read (in an `extern` with a `#include` or
+`#pragma` line, a `LibraryError` when the program reaches it).
 
 ---
 
 ## 13. Custom languages
 
-Any language can be added as a custom language, declared in a `[lang.<tag>]` table in
-`v2.toml` ([chapter 14](#14-project-file-v2toml)) or with a `lang` statement in the script
-([13.3](#133-declaring-a-language-in-the-script)). Tags are lowercase letters, digits and `_`,
-starting with a letter; `v2`, `export` and `import` are reserved. Built-in tags and their aliases
-can't be redefined: a table named after one configures that built-in language, except `ts`
-(and `typescript`), which runs on the js language and is configured in `[lang.js]`
-([chapter 14](#14-project-file-v2toml)). A custom language has `run`, a command that runs a file;
-`build`, a command that compiles a file into a program ([13.4](#134-build-compile-then-run)); both;
-or `adapter`, a program that speaks V2's protocol.
+Any language can be added as a custom language, declared in a `[lang.<tag>]` table in `v2.toml`
+([chapter 14](#14-project-file-v2toml)) or with a `lang` statement in the script
+([13.3](#133-declaring-a-language-in-the-script)). Tags are at most 32 lowercase letters, digits and
+`_`, starting with a letter; `v2`, `export` and `import` are reserved. Built-in tags and their
+aliases can't be redefined: a table named after one configures that built-in language, except `ts`
+(and `typescript`), which runs on the js language and is configured in `[lang.js]` ([chapter
+14](#14-project-file-v2toml)). A custom language has `run`, a command that runs a file; `build`, a
+command that compiles a file into a program ([13.4](#134-build-compile-then-run)); both; or
+`adapter`, a program that speaks V2's protocol.
 
 A command is a string or a list of strings. A string is split into words at spaces; `"…"` or
 `'…'` keeps what it holds as one word (`run = "'/opt/R 4.4/bin/Rscript' --vanilla {file}"`).
@@ -2490,16 +2498,17 @@ adapter = "ruby adapters/v2_adapter.rb"   # relative to this v2.toml's folder
 ```
 
 Relative paths in the command are resolved against the folder of the `v2.toml` that declares them:
-the program when it contains a path separator, and a later word when it starts with `./` or
-`../` (or `.\`, `..\`), or when it names a file that exists there (`adapters/v2_adapter.rb`).
-Options (`-c`) and words containing `{` are left alone. Custom blocks are scanned by counting
-braces (4.2), so use the fence form when the code has unbalanced braces. The protocol is specified
-in [INTERNALS.md](https://github.com/SirOxygenFish/v2-language/blob/main/INTERNALS.md), with a checklist of messages an adapter must handle. V2's own Lua
-language is such an adapter, in one file of Lua's standard library alone: `src/adapters/lua.lua` in
-V2's repository is a complete example to start from. To test an
-adapter, run a two-line `.v2` file that uses it, then the conformance kit, which checks it message by
-message against the protocol: `cargo run --example vep_check -- kit.json -- ruby adapters/v2_adapter.rb`
-in a clone of V2's repository (`examples/vep_check.rs` says what `kit.json` holds).
+the program when it contains a path separator, and a later word when it starts with `./` or `../`,
+or when it names a file or folder that exists there (`adapters/v2_adapter.rb`). Options (`-c`) and
+words containing `{` are left alone. Custom blocks are scanned by counting braces (4.2), so use the
+fence form when the code has unbalanced braces. The protocol is specified in
+[INTERNALS.md](https://github.com/SirOxygenFish/v2-language/blob/main/INTERNALS.md), with a
+checklist of messages an adapter must handle. V2's own Lua language is such an adapter, in one file
+of Lua's standard library alone: `src/adapters/lua.lua` in V2's repository is a complete example to
+start from. To test an adapter, run a two-line `.v2` file that uses it, then the conformance kit,
+which checks it message by message against the protocol:
+`cargo run --example vep_check -- kit.json -- ruby adapters/v2_adapter.rb` in a clone of V2's
+repository (`examples/vep_check.rs` says what `kit.json` holds).
 
 ### 13.3 Declaring a language in the script
 
@@ -2560,24 +2569,24 @@ lang cx { build: "cc -x c {file} -o {out}", ext: "c" }
 
 ## 14. Project file: `v2.toml`
 
-V2 looks for `v2.toml` in the script's folder and its parents (`v2 doctor` starts from the
-current folder, its links followed, as a run of a script there starts from the script's real
-folder); the folder where it is found is the **project root**. Without one, the script's
-folder is the project root. One project serves the whole run: a `.v2` file imported from another
-folder, even one with a `v2.toml` of its own, uses the script's `v2.toml`, venv and project root.
-Only a regular file named `v2.toml` counts (or a link to one): a
-broken link, a folder or a pipe of that name is passed over, and the search goes on (`v2 doctor`'s
-`config file:` line shows which file was used). So is one that belongs to another user (not you
-or root, the file or a link to it), which anyone could put in `/tmp`: `v2 doctor` names it in its
-notes. Every key is optional, except that a custom
-language needs `run` or `adapter` ([chapter 13](#13-custom-languages)). A built-in language's
-`program` replaces the one V2 finds: a `run` language's (`ruby`, `java`, `cs`) is the whole
-command and must contain `{file}`; a `py`, `js` or `lua` program is the program and its options,
-without `{file}`, as V2 adds its own file. A command is a string split into words (`"…"` and
-`'…'` group) or an array of strings; `flags` is always an array. Relative paths are relative to the folder of the `v2.toml`, and a path that starts with `~` is
-in your home folder; nothing else is expanded (`$HOME`: the message says so). In `"…"` a
-backslash starts an escape (`"a\new"` holds a line break): write such a path in single quotes,
-`'a\new'`; a path that holds such a character says so.
+V2 looks for `v2.toml` in the script's folder and its parents (`v2 doctor` starts from the current
+folder, its links followed, as a run of a script there starts from the script's real folder); the
+folder where it is found is the **project root**. Without one, the script's folder is the project
+root. One project serves the whole run: a `.v2` file imported from another folder, even one with a
+`v2.toml` of its own, uses the script's `v2.toml`, venv and project root. Only a regular file named
+`v2.toml` counts (or a link to one): a broken link, a folder or a pipe of that name is passed over,
+and the search goes on (`v2 doctor`'s `config file:` line shows which file was used). So is one that
+belongs to another user (not you or root, the file or a link to it), which anyone could put in
+`/tmp`: `v2 doctor` names it in its notes. Every key is optional, except that a custom language
+needs `run`, `build` or `adapter` ([chapter 13](#13-custom-languages)). A built-in language's
+`program` replaces the one V2 finds: a `run` language's (`ruby`, `java`, `cs`) is the whole command
+and must contain `{file}`; a `py`, `js` or `lua` program is the program and its options, without
+`{file}`, as V2 adds its own file. A command is a string split into words (`"…"` and `'…'` group) or
+an array of strings; `flags` is always an array. Relative paths are relative to the folder of the
+`v2.toml`, and a `venv` or a command's first word that starts with `~` is in your home folder;
+nothing else is expanded (`$HOME`: the message says so). In `"…"` a backslash starts an escape
+(`"a\new"` holds a line break): write such a path in single quotes, `'a\new'`; a path that holds
+such a character says so.
 
 ```toml
 [lang.py]
@@ -2667,16 +2676,14 @@ that isn't there.
 
 ### 15.1 Building a program
 
-*Not in a release yet (ROADMAP Phase 8).*
-
-`v2 build app.v2` compiles `app.v2` and every V2 file it imports into one executable, `app`,
-written next to `app.v2` (replacing a file of that name; a script whose name doesn't end in `.v2`
-gets `.bin` added, so `v2 build tool` writes `tool.bin`). `./app a b` then does what `v2 app.v2 a b`
+`v2 build app.v2` compiles `app.v2` and every V2 file it imports into one executable, `app`, written
+next to `app.v2` (replacing a file of that name; a script whose name doesn't end in `.v2` gets
+`.bin` added, so `v2 build tool` writes `tool.bin`). `./app a b` then does what `v2 app.v2 a b`
 does, on a machine without V2: the same output, the same errors with the same messages and traces,
-the same exit codes. Error messages and traces name the source files as they were when you built
-it, and quote their lines, which the program carries. `script_dir()` is the folder the program is
-in (in an imported file, that folder plus where the file was from the script, `fixtures` or
-`../lib`), so files you keep next to the program, in the same folders, are found the same way.
+the same exit codes. Error messages and traces name the source files as they were when you built it,
+and quote their lines, which the program carries. `script_dir()` is the folder the program is in (in
+an imported file, that folder plus where the file was from the script, `fixtures` or `../lib`), so
+files you keep next to the program, in the same folders, are found the same way.
 
 ```text
 $ v2 build hello.v2
@@ -2686,7 +2693,8 @@ Hello from V2!
 ```
 
 It needs a C compiler: the one compiled blocks use (`cc`, else `gcc` or `clang`, or the program in
-`[lang.c]` in v2.toml, [11.1](#11-compiled-blocks)). The program runs on Linux, like V2.
+`[lang.c]` in v2.toml, [chapter 5](#5-languages)). The program runs on Linux, like V2, with a glibc
+at least as new as the one you built on.
 
 A program without blocks is plain V2: C and nothing else, a few hundred KB, and it reads no
 `v2.toml`.
@@ -2787,14 +2795,15 @@ Ctrl+C (a server); after any other end nothing is built.
 - Environment variables aren't packed: a module the trial run found through `PYTHONPATH` or
   `NODE_PATH` isn't found.
 - `packed:` gives the size of the files themselves. In the program they are compressed, to about
-  half: on my computer a program with Python is 15 MB, one with Node.js 65 MB.
+  half: on my computer a program with Python is 13 MB, one with Node.js 64 MB.
 - The first start unpacks them to `~/.v2/cache/packed` (without a home folder, every start unpacks
   them to a temp folder), and each build of a program has a copy of its own there.
   You can delete that folder, as `v2 cache clean` does: the next start makes the copy again.
 - The copy of the project folder is the blocks' folder: `require("./x.js")` and imports find your
-  files there, and traces name them there. `script_dir()` is still the program's own folder. The
-  `v2.toml` of the build is packed, and the machine's isn't read; `V2_LANG_PY` still names
-  another Python.
+  files there, and traces name them there. A block opens a packed data file from its own folder
+  (`os.path.dirname(__file__)` in Python, `__dirname` in Node.js): a path from the working directory
+  or from `script_dir()`, which is still the program's own folder, doesn't lead to it. The `v2.toml`
+  of the build is packed, and the machine's isn't read; `V2_LANG_PY` still names another Python.
 - The machine needs a glibc at least as new as the one you built on. A language that looks for
   its packages at a fixed place doesn't find the packed ones: Lua's in `/usr/share/lua`, Perl's
   modules, or a Python package installed with `pip install -e` from outside the project. Keep
@@ -3029,12 +3038,13 @@ target      = NAME | expr "." NAME | expr "[" expr "]"     (never through "?.")
 if          = "if" expr body { "elif" expr body } [ "else" body ]
 while       = "while" expr body
 for         = "for" ( for_head | "(" for_head ")" ) body
-for_head    = NAME [ "," NAME ] "in" expr [ ".." expr ]
+for_head    = NAME [ "," NAME ] "in" expr | NAME "in" expr ".." expr
 func        = "func" NAME "(" params ")" body
 params      = [ param { "," param } [ "," ] ]      param = NAME [ "=" expr ] | "..." NAME
 return      = "return" [ expr ]
 throw       = "throw" expr
 try         = "try" body [ "catch" [ NAME | "(" NAME ")" ] body ] [ "finally" body ]
+              (with a catch, a finally or both)
 import      = "import" ( STRING "as" NAME | "{" items "}" "from" selector | package "as" NAME )
               (inside a block, its own line "@import" "{" items "}" "from" selector imports;
               "@import" in V2 code is a SyntaxError)
@@ -3085,23 +3095,16 @@ else.
   block), a handle is always true, and `==` on two handles means the same object; a handle is
   never equal to a number or a string, so a `Decimal` from a database is never `== 0`: compare
   in its block, `@py(amount) { amount == 0 }`.
-- **A V2 function given to Python or JavaScript** can be called whenever V2 is in a call to that
-  language (one kept for later works in later calls), on its main thread: not from another
-  thread, and not from a timer or an event that fires while V2 runs its own code. So it can't be
-  a callback Python runs in a helper thread (`Pool.apply_async(callback=…)`,
-  `Future.add_done_callback`; a `multiprocessing` pool then hangs): loop over `imap_unordered` or
-  `as_completed` in the block and call V2 there.
+- **A V2 function given to Python or JavaScript** can be called only while V2 is in a call to that
+  language, on its main thread: not from another thread, nor from a timer or an event that fires
+  while V2 runs its own code ([8.4](#84-rules) says what to do instead).
 - **JavaScript's event loop runs only while V2 is in a call to JavaScript:** a server, timer or
-  socket in a `@js` block waits in between. Output a Python or JavaScript thread prints in
-  between shows at the next call, or when the program ends. When the script ends, what
-  JavaScript timers and promises and Python threads still have to do runs, for at most a second
-  (more on a busy computer, 8.4); what still runs then is stopped, and a note on standard error
-  says so.
-- **A block's functions and classes can't go to another process:** `multiprocessing` with spawn
-  or forkserver (the default from Python 3.14) can't import them:
-  each worker prints why, and a `Pool` using them hangs (press Ctrl+C). A pickle of a block's
-  class loads only in the same run. Put them in a `.py` file next to the script, and import that
-  in the block.
+  socket in a `@js` block waits in between. Output a Python or JavaScript thread prints in between
+  shows at the next call, or when the program ends. What still runs or waits when the script ends
+  gets at most a second more (longer on a busy computer, [8.4](#84-rules)), then is stopped.
+- **A block's functions and classes can't go to another process** that `multiprocessing` starts with
+  spawn or forkserver (the default from Python 3.14): a `Pool` using them hangs (press Ctrl+C). Put
+  them in a `.py` file next to the script ([Python](#python--py)).
 - **Each block has its own variables**, also in JavaScript: share them with `@export`. Each `@js`
   block is a JavaScript realm of its own, so a list or dict from V2 isn't `instanceof Array` or
   `Object` there, nor a V2 error `instanceof Error`: test with `Array.isArray(x)` and `e.type`.
@@ -3134,12 +3137,11 @@ else.
 and values of different types are never equal: `"7" == 7` is `false`. Compare `int(answer) == 7`,
 or `answer == "7"`.
 
-**`v2` is not recognized, or `command not found`.** Open a new terminal: the PATH change reaches
-only terminals opened after the install. Still not found? Check that the folder is on your PATH
-(`echo $PATH`), or run V2 by its full path (`~/.v2/bin/v2`). Changed your shell (to zsh
-or fish) after installing? Run the install command again in a new terminal of that shell, once
-it is your login shell (after `chsh`, log out and in first): it sets up the shell that `$SHELL`
-names.
+**`command not found` for `v2`.** Open a new terminal: the PATH change reaches only terminals opened
+after the install. Still not found? Check that the folder is on your PATH (`echo $PATH`), or run V2
+by its full path (`~/.v2/bin/v2`). Changed your shell (to zsh or fish) after installing? Run the
+install command again in a new terminal of that shell, once it is your login shell (after `chsh`,
+log out and in first): it sets up the shell that `$SHELL` names.
 
 **`LangNotFoundError: language 'py' (Python) not found`** (or `'js'`, Node.js). Install it with the
 command the message shows, open a new terminal, and run `v2 doctor`. For Node.js, the steps are
@@ -3216,11 +3218,11 @@ on PATH isn't found there either: name it in a `v2.toml` as in the entry on Node
 folder's file system is mounted `noexec`, as servers often have it: install into another folder
 with `V2_INSTALL_DIR`.
 
-**`Fatal process out of memory`, `memory allocation of … bytes failed`, or `left V2 a smaller
-stack`.** A memory limit is set for this shell (`ulimit -v`, common on shared servers). Plain
-scripts need little, but deep recursion needs about 300 MB, and `@js` blocks about 1 GB, as
-Node.js reserves that much when it starts. Raise the limit (`ulimit -v unlimited`, where that's
-allowed) or ask the server's admin.
+**`Fatal process out of memory`, `memory allocation of … bytes failed`, or
+`left V2 a smaller stack`.** A memory limit is set for this shell (`ulimit -v`, common on shared
+servers). Plain scripts need little, but deep recursion needs about 300 MB, and `@js` blocks about
+1.2 GB, as Node.js reserves that much when it starts. Raise the limit (`ulimit -v unlimited`, where
+that's allowed) or ask the server's admin.
 
 **A script hangs.** Press Ctrl+C: V2 stops it, and its Python and Node.js workers, with exit
 code 130 (v2 ends by the signal, as other programs do, so a shell loop of
@@ -3257,68 +3259,59 @@ shows the shim, and VERSION the version it picks there.
 
 **Does V2 run in WSL?** Yes: install it inside WSL as on any Linux.
 
-**Do TypeScript blocks check my types?** No: `@ts` blocks run on Node.js with the types removed,
-so `add("2", 3)` runs. Run `tsc` yourself for checking. Only TypeScript whose types can simply be
-removed runs: not decorators, and not `enum`, `namespace`, `constructor(public x)` parameter
-properties, `import x = require(…)` or `<T>x` casts, whose errors' hints say what to write
-instead (`x as T` for a cast). Imports between your `.ts` files name the `.ts` file
-(`./math.ts`, not tsc's `./math.js` or `./math`), and a type is imported with `import type`.
-Node reads no `tsconfig.json`, so a `"paths"` alias needs a relative path instead, and it has no
-JSX: compile `.tsx` and `.jsx` files first.
+**Do TypeScript blocks check my types?** No: `@ts` blocks run on Node.js with the types removed, so
+`add("2", 3)` runs. Run `tsc` yourself for checking. Only TypeScript whose types can simply be
+removed runs: not decorators, `enum` and a few others ([TypeScript](#typescript--ts) lists them,
+with what to write instead). How `.ts` files import each other, and what to do with `.tsx` and
+`.jsx` files, is in [chapter 7](#7-importing-foreign-packages).
 
 **Does V2 leave files around?** No. Temporary files go to a private folder in your temp directory
-and are removed when V2 exits (if V2 was killed, a later script that runs a block removes
-them); caches live in
-`~/.v2/cache`. Nothing is written to your project.
+and are removed when V2 exits (if V2 was killed, a later script that runs a block removes them);
+caches live in `~/.v2/cache`. A run writes nothing to your project; `v2 build` puts the program, and
+with `--pack` its `.packlist`, next to the script.
 
 **Is a `.v2` file safe to run?** Like any script, it runs with your rights, every block in every
-language: only run scripts you trust ([chapter 16](#16-security-and-trust)).
-A run trusts some files near the script as much: the nearest `v2.toml` in its folder or a folder
-above (it can name the programs that run the blocks), the modules Python imports from the
-script's folder and the project folder, and the `node_modules` and `package.json` Node finds
-there and in the folders above. So don't keep or run scripts under a folder that other users can
-write to, such as `/tmp`: keep projects under your user folder.
+language: only run scripts you trust ([chapter 16](#16-security-and-trust)). A run trusts some files
+near the script as much (chapter 16 lists them), so don't keep or run scripts under a folder that
+other users can write to, such as `/tmp`.
 
-**Is it fast?** Yes: faster than Python on most code, and near C on number code. A script
-without blocks (no block, `import` from a block or package, `extern`, `lang` statement or
-`has_lang` in it or the files it imports) runs as a compiled program from its second run on. After a run that took more than about 50 ms, V2 builds it in the background with
-your system's C compiler (`cc`, `gcc` or `clang`), as `v2 build` would, and keeps the program in
-`~/.v2/cache/run`; from then on `v2 app.v2` starts that program instead, while the script and the
-files it imports stay as they are (after a change, the script runs once more and V2 builds it
-again). It does what the script does, with the same output, errors and exit codes; in it, a
-function or loop that works only on numbers (ints, floats, bools) runs as C on plain numbers.
-Scripts with blocks, a script's first run, and every script on a system with no C compiler run
-on V2's interpreter, which compiles your functions and loops to machine code as they first run (a
-V2 built from source for another processor runs them on its bytecode VM instead). Only the speed
-changes: where V2 would raise an error, the compiled code steps aside and V2 runs that part as
-before. On
-my machine, number code runs near C's speed (loops in about 1.2 times C's time, `fib(32)`'s calls
-in 9 ms against C's 2.5) and 17 to 190 times as fast as Python 3.14 (`fib(32)`: 160 ms), and text,
-dicts, lists, calls, strings and errors 1.1 to 6.5 times as fast; reading and writing JSON is
-about 1.4 times slower than Python's. Node 24 is 3 to 6 times slower on number code and slower on
-lists and errors, and 1.5 to 3.7 times faster on calls, dicts, strings, text and JSON. On the
-interpreter, number code is 1.3 to 7 times as fast as Python and the rest from 1.7 times slower
-to 2.5 times faster: a heavy number loop in a script with blocks is faster in a compiled block
-(`@c`, `@zig`, `@rust`), called once with the whole input. A program runs on one core; `parallel` ([3.11](#311-builtins)) spreads a
-list's items over all of them. Each call from
-one language to another takes about 10 microseconds (a call into a compiled block, far less): pass a whole list to one call rather than
-calling once per item. Each run of a `@js` block without `@export` also makes a new JavaScript
-realm, about 0.4 ms (a `@py` one takes about 0.06 ms): in a loop, export a function from a `@js`
-block and call it, or pass the whole list in once, `@js(xs) { xs.map(x => x * 2) }`. Each line
-a block prints crosses over to V2 too (a Python block prints about a hundred thousand lines a
-second): for a lot of output, build the text in the block and print it once, or return it.
+**Is it fast?** Yes: faster than Python on most code, and near C on number code. A script without
+blocks (no block, `import` from a block or package, `extern`, `lang` statement or `has_lang` in it
+or the files it imports) runs as a compiled program from its second run on. After a run that took
+more than about 50 ms, V2 builds it in the background with your system's C compiler (`cc`, `gcc` or
+`clang`), as `v2 build` would, and keeps the program in `~/.v2/cache/run`; from then on `v2 app.v2`
+starts that program instead, while the script and the files it imports stay as they are (after a
+change, the script runs once more and V2 builds it again). It does what the script does, with the
+same output, errors and exit codes; in it, a function or loop that works only on numbers (ints,
+floats, bools) runs as C on plain numbers. Scripts with blocks, a script's first run, and every
+script on a system with no C compiler run on V2's interpreter, which compiles your functions and
+loops to machine code as they first run. Only the speed changes: where V2 would raise an error, the
+compiled code steps aside and V2 runs that part as before. On my machine, number code runs near C's
+speed (loops in about 1.2 times C's time, `fib(32)`'s calls in 9 ms against C's 2.5) and 17 to 190
+times as fast as Python 3.14 (`fib(32)`: 160 ms), and text, dicts, lists, calls, strings and errors
+1.1 to 6.5 times as fast; reading and writing JSON is about 1.4 times slower than Python's. Node 24
+is 3 to 6 times slower on number code and slower on lists and errors, and 1.5 to 3.7 times faster on
+calls, dicts, strings, text and JSON. On the interpreter, number code is 1.3 to 7 times as fast as
+Python and the rest from 1.7 times slower to 2.5 times faster: a heavy number loop in a script with
+blocks is faster in a compiled block (`@c`, `@zig`, `@rust`), called once with the whole input. A
+program runs on one core; `parallel` ([3.11](#311-builtins)) spreads a list's items over all of
+them. Each call from one language to another takes about 10 microseconds (a call into a compiled
+block, far less): pass a whole list to one call rather than calling once per item. Each run of a
+`@js` block without `@export` also makes a new JavaScript realm, about 0.4 ms (a `@py` one takes
+about 0.025 ms): in a loop, export a function from a `@js` block and call it, or pass the whole list
+in once, `@js(xs) { xs.map(x => x * 2) }`. Each line a block prints crosses over to V2 too (a Python
+block prints about a hundred thousand lines a second): for a lot of output, build the text in the
+block and print it once, or return it.
 
 **Can blocks use async JavaScript?** Yes: a function that returns a Promise (an `async` function),
 or a block whose value is a Promise, is awaited, and you get its result; a rejection is an error you
 can catch. A block can't use `await` at its top level: end it with a Promise, or export an `async`
-function. One exception: while JavaScript is itself waiting on V2, as when it calls a V2
-function from a route handler or a callback, that V2 function can't wait on async JavaScript;
-write such handlers in JavaScript, and call V2 for the parts that don't wait. A call from a block
-into another language waits for its answer (awaited, for an async function) and gives the value,
-not a Promise or coroutine: `Promise.all` over such calls gets the values one after another, and
-Python's `asyncio.gather` refuses them (`TypeError`), so keep the concurrent part in one
-language. An HTTP server in a block serves only while V2 waits on it:
-[the cookbook has one](#176-an-http-server-in-a-javascript-block).
+function. One exception: while JavaScript is itself waiting on V2, as when it calls a V2 function
+from a route handler or a callback, that V2 function can't wait on async JavaScript; write such
+handlers in JavaScript, and call V2 for the parts that don't wait. Calls from a block into another
+language run one after another, also in a `Promise.all`: keep the concurrent part in one language
+([8.4](#84-rules)). An HTTP server in a block serves only while V2 waits on it: [the cookbook has
+one](#176-an-http-server-in-a-javascript-block).
 
 **How do I catch a V2 error in Python or JavaScript?** It arrives as a `V2Error`
 (`except Exception as e`, `catch (e)`): `e.type` is its V2 type (`"ValueError"`), `e.message` its

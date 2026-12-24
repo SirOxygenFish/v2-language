@@ -46,15 +46,15 @@
 ---
 
 ## 1. Architecture and crate layout
-One binary crate (edition 2021, stable Rust) for 64-bit Linux; CI: 22.5.
+One binary crate (edition 2021, stable Rust) for Linux on x86-64; CI: 22.5.
 ### 1.1 Processes and run pipeline
-- **v2**: main thread (argv, config, watchdog, interrupt handler; joins the interpreter); interpreter thread (`syntax` -> `runtime::interp` -> `engines::units` -> `session` + `vep` | `runonly` | `build` + `ffi`); watchdog thread (8.5, 6.5).
+- **v2**: main thread (argv, watchdog, interrupt handler; joins the interpreter); interpreter thread (config, `syntax` -> `runtime::interp` -> `engines::units` -> `session` + `vep` | `runonly` | `build` + `ffi`); watchdog thread (8.5, 6.5).
 - **Workers**, one per bridged engine, started at first need (12.7): `py.py`, `js.js` (`@js`, `@ts`), `lua.lua`, custom adapters.
 - **Per-use children**: run engines, compiled programs, `exec`, compilers, probes. All follow 8.3.
 ### 1.2 Module map
 `main.rs` (threads, run-dir guard, exits), `cli/`, `config/`, `doctor/`; `syntax/` (`span`, `token`, `lexer`, `scan`, `directives`, `parser`, `check`, `resolve`, `ast`); `runtime/` (`value`, `env`, `interp` + `interp/compile`, `vm`, `machine`; `jit`, `call`, `ops`, `methods`, `strings`, `builtins`, `error`, `module`, `parallel`); `codec/`; `engines/` (`process` owns every child, the watchdog and 6.5; `spec`, `registry`, `resolve`, `session`, `vep`, `units`, `imports`, `handles`, `traces`, `runonly`); `adapters/` (embedded with `include_str!`); `build/` (ch. 15, 23); `ffi/` (ch. 16).
 ### 1.3 Threads
-- **Main.** Interpreter stack 256 MiB, else 64, else 16 (`INTERP_STACKS`); under `RLIMIT_AS` none above a quarter of it (`stack_cap`). Sets glibc's `M_ARENA_MAX` to 1. No thread: `v2: cannot start the interpreter thread: <why>`, exit 1. SIGXFSZ is ignored; children get the default.
+- **Main.** Interpreter stack 256 MiB, else 64, else 16 (`INTERP_STACKS`); under `RLIMIT_AS` none above a quarter of it but the last (`stack_cap`), and glibc's `M_ARENA_MAX` is 1. No thread: `v2: cannot start the interpreter thread: <why>`, exit 1. SIGXFSZ is ignored; children get the default.
 - **Interpreter.** The only thread that touches `Value`, session pipes, native libraries and `Out`, and the only one that spawns processes. It serves worker and native callbacks while it waits (9.7, 15.9); host functions called from native code use `catch_unwind`.
 - **Watchdog.** Kills child trees at deadlines; runs the interrupt path and Ctrl+Z (6.5). SIGINT, SIGTERM, SIGHUP, SIGQUIT only set `INTERRUPTED`.
 ### 1.4 Dependencies
@@ -64,7 +64,7 @@ One binary crate (edition 2021, stable Rust) for 64-bit Linux; CI: 22.5.
 
 ## 2. Source, spans and diagnostics
 ### 2.1 Source files
-`SourceFile { path, display, text, line_starts }` in a `SourceMap`; `FileId` 0 is the entry, then its `import "…"` files depth-first, then files met at run time. `path` (`span::canonicalize`) is the dedupe key and what adapters get. `display` (`e.file`) is relative with `/` under the cwd (unless it is `/`), else absolute. Every path V2 prints goes through `span::shown_path` (controls, bidi and `is_stand_in` characters escaped). Only `.v2` files are in the map.
+`SourceFile { path, display, text, line_starts }` in a `SourceMap`; `FileId` 0 is the entry, then its `import "…"` files depth-first, then files met at run time. `path` (`span::canonicalize`) is the dedupe key and what adapters get. `display` (`e.file`) is relative with `/` under the cwd (unless it is `/`), else absolute. Every path V2 prints goes through `span::shown_path` (controls, bidi and `is_stand_in` characters escaped). Only V2 source files are in the map, whatever their extension.
 ### 2.2 Spans
 `Span { file, lo, hi, line, col }`: bytes of the normalized text; 1-based `line`/`col` of `lo`, `col` in scalar values (a tab is 1). The caret is at the operator, the callee's last name (else `(`), `[`, the member name, `throw`, the block's `@tag`, the failing `@import` item, or the offending token. `throw` sets span and trace only when empty.
 ### 2.3 Unit locations
@@ -85,7 +85,7 @@ One binary crate (edition 2021, stable Rust) for 64-bit Linux; CI: 22.5.
 - `builtins::start_line` first ends a line the program left open (`same_stream` when fds 1 and 2 are one file).
 - Excerpt: controls print as Control Pictures; the caret goes by terminal columns (`error.rs` `columns`); lines over 120 chars are windowed with `...`.
 - `hint` is never part of `e.message`. Another language's spelling gets a `parser.rs` `habit` hint.
-- Message lines, detail, hint, frames and causes print through `span::shown_text` (v2rt `v2_shown_text`): control and bidi characters escaped as in `shown_path`, line breaks and tabs kept; `e.message` stays raw.
+- Message lines, detail, hint, frames and causes print through `span::shown_text` (v2rt `v2_shown_text`): control and bidi characters escaped as in `shown_path`, line breaks and tabs kept; an error's type through `shown_path`. `e.type` and `e.message` stay raw.
 - `caused by:` 8 levels. Repeated frames fold (`  ... the frame above repeated N more times`); past 100 lines: 50, `  ... N frames omitted`, 20.
 - `SyntaxError`: the entry file prints all in source order and exits 1 before running; an imported file's `import` raises `ImportError` (6.4).
 ### 2.5 Frames and messages
@@ -97,11 +97,11 @@ Trace entries: `parse_port (main.v2:4)`, `func@main.v2:7 (main.v2:7)`, `main.v2:
 ### 3.1 Input
 A non-UTF-8 path: exit 2. Invalid UTF-8 text: an error at the first bad byte (`span::not_utf8_message`). One leading U+FEFF is dropped; CRLF and CR become LF. The file is lexed whole before parsing.
 ### 3.2 Tokens
-Keywords: DOCS 18; after `.` or `?.` a keyword is a name. Operators match longest first; `& | ^ ~ << >>` are `V2 has no bitwise operators`. Pasted characters are named by `lexer::shown_char`. Identifiers: `_` or `char::is_alphabetic`, then those or ASCII digits; no normalization. A `#!` first line is skipped. A `//` right after an operand and before a number (`n // 2`) is an error, not a comment.
+Keywords: DOCS 18; after `.` or `?.` a keyword is a name. Operators match longest first; `& | ^ ~ << >>` are `V2 has no bitwise operators`. Pasted characters are named by `lexer::shown_char`. Identifiers: `_` or `char::is_alphabetic`, then those or ASCII digits; no normalization. A `#!` first line is skipped. A `//` before a number with no words after it (`let m = n // 2`), right after an operand that doesn't start its statement, is an error, not a comment (`floor_division`); `5 // 3 retries` and `print(x) // 2` are comments.
 ### 3.3 Where statements end
-Bracket stack: `Paren`, `Bracket`, `Dict`, `Body`, `Interp`. A `{` is a Body brace after `)`, `]`, `}`, `=>`, a name, a literal, `else`, `try`, `catch` or `finally`, except after the names `lang NAME` (4.1's `lang`, whose entries are a dict's); else a Dict brace.
+Bracket stack: `Paren`, `BlockArgs` (a block head's `( … )`), `Bracket`, `Dict`, `Body`, `Interp`. A `{` is a Body brace after `)`, `]`, `}`, `=>`, a name, a literal, `else`, `try`, `catch` or `finally`, except after the names `lang NAME` (4.1's `lang`, whose entries are a dict's); else a Dict brace.
 
-A line break is one `Newline` unless: (1) the top is `Paren`, `Bracket`, `Dict` or `Interp`; (2) the previous token is `,` `=>` `=` `+=` `-=` `*=` `/=` `%=` `+` `-` `*` `/` `%` `**` `==` `!=` `<` `>` `<=` `>=` `&&` `||` `??` `?` `:` `!` `.` `?.` `..` `...` `in` `not` `as` `from`; (3) the next code line starts with `.` (not `..`) or `?.`. `Newline`s before `elif`, `else`, `catch`, `finally` are skipped. A body `{` must be on its header's line.
+A line break is one `Newline` unless: (1) the top is `Paren`, `BlockArgs`, `Bracket`, `Dict` or `Interp`; (2) the previous token is `,` `=>` `=` `+=` `-=` `*=` `/=` `%=` `+` `-` `*` `/` `%` `**` `==` `!=` `<` `>` `<=` `>=` `&&` `||` `??` `?` `:` `!` `.` `?.` `..` `...` `in` `not` `as` `from`; (3) the next code line starts with `.` (not `..`) or `?.`. `Newline`s before `elif`, `else`, `catch`, `finally` are skipped. A body `{` must be on its header's line.
 ### 3.4 Numbers
 DOCS 3.1. Above 2^63: `integer literal does not fit in 64 bits`; 2^63 only under unary minus. Floats: `str::parse::<f64>`; ±inf is an error.
 ### 3.5 Strings and bytes
@@ -109,7 +109,7 @@ DOCS 3.5. Triple-quoted escapes decode after dedent. In a `"…"` or `"""…"""`
 ### 3.6 The `@` sigil
 `@TAG` after `from`, `import` or `@import` is a selector (`AtTag`); elsewhere a `BlockHead`. A `{` after `import` is a dict brace, as after `@import`. Tags aren't checked here: unknown ones raise `UnknownLangError` when reached.
 ### 3.7 Block heads and raw bodies
-The `{` or fence (N ≥ 3 backticks) ends the header's last line. The profile scanner (3.8) finds the `}`. **C1**: a multi-line body's `}` starts its line (`@py block closes at a } that does not start its line`). **C2**: after it, only blank, a comment, or `)`, `]`, `}`, `,`, `;` (`unexpected text after the } that closes the @py block`). A fence ends at a line of exactly N backticks; its body is never scanned for its end. EOF first: `@py block is never closed`. These errors hint at the fence form.
+The `{` or fence (N ≥ 3 backticks) ends the header's last line. The profile scanner (3.8) finds the `}`. **C1**: a multi-line body's `}` starts its line (`@py block closes at a } that does not start its line`). **C2**: after it, only blank, a comment, or `)`, `]`, `}`, `,`, `;` (`unexpected text after the } that closes the @py block`). A fence ends at a line of exactly N backticks; its body is never scanned for its end. EOF first: `@py block is never closed`. C1, C2 and a brace body never closed hint at the fence form (a C1 `}` that ends its line: `put the } that ends the block on a line of its own`), but never for `extern`, which has none. Checked before C1: code after the `{` of a multi-line block is `a multi-line block starts on the line after its {`.
 ### 3.8 Scanning profiles
 By tag text only (`syntax/scan`, kept in step with 7.2 by a test): Python; CLike (Js, C, C++, Rust, Zig, Go); Lua; Plain (other tags; every brace counts). The scanner counts braces and skips each language's comments, strings, chars, raw strings, templates and Js regex literals. Each line records whether it starts in code (`RawBody.starts_in_code`).
 ### 3.9 `extern` bodies
@@ -143,9 +143,9 @@ lambda = ( NAME | "(" params ")" ) "=>" ( body | expr )
 entry = ( WORD | STRING | "[" expr "]" ) ":" expr   (* WORD = NAME | KEYWORD *)
 ```
 - A block outside statement position is a whole `expr` and must be an action block; an operator on it needs parentheses.
-- `lambda` is a primary. A `(` holds parameters only when `=>` follows its `)` (`arrow_after`; looked for only when a `)`, `...`, `*`, `**`, or a name and then `,` `)` or `=`, follows the `(`). A body whose first statement starts `NAME:`, `STRING:` or `KEYWORD:` is `` a `{` after `=>` starts a function body, not a dict `` (hint `=> ({a: 1})`). An anonymous `func(` is `an anonymous function is written (x) => ... now`. The tree is a `FuncDecl` with no name, as `func(…)` made before.
-- `lang` is a name, not a keyword: a statement is `lang` only when it starts with the names `lang` and NAME and a `{` follows (`Parser::lang_stmt`); `let lang = 1`, `f(lang)`, `e.lang` are names. Its entries are a dict's (`dict_entries`); the keys must be `run`, `adapter`, `ext`, `startup_timeout`, `call_timeout` (17.1), once each, `run` or `adapter` and not both. The tree is `StmtKind::Lang { name, entries }` (17.2).
-- `import` then a string is a V2 module (`StmtKind::Import`, 6.4); then `{`, a name, `@TAG` or `*`, an import from blocks or packages (`StmtKind::EngineImport`, the tree `@import` made before 11.8; `Parser::engine_import`); then anything else, `expected a path string after import`. `@import` in V2 code is `in V2 code, @import is written import now`, with the statement rewritten as its hint when it is on one line (`rewritten_import`). Other languages' forms get V2's in their hints: `import numpy as np` (the label `numpy`, then `as`) names `import py.numpy as np`, JavaScript's `from "x"` names `js.x`, a `.v2` path after `from` names `import "./x.v2" as x`.
+- `lambda` is a primary. A `(` holds parameters only when `=>` follows its `)` (`arrow_after`; looked for only when a `)`, `...`, `*`, `**`, or a name and then `,` `)` or `=`, follows the `(`). A body whose first statement starts `NAME:`, `STRING:` or `KEYWORD:` is `` a `{` after `=>` starts a function body, not a dict `` (hint `=> ({a: 1})`). An anonymous `func(` is `an anonymous function is written (x) => ... now`. The tree is a `FuncDecl` with no name.
+- `lang` is a name, not a keyword: a statement is `lang` only when it starts with the names `lang` and NAME and a `{` follows (`Parser::lang_stmt`); `let lang = 1`, `f(lang)`, `e.lang` are names. Its entries are a dict's (`dict_entries`); the keys must be `run`, `build`, `adapter`, `ext`, `startup_timeout`, `call_timeout` (17.1), once each: `run`, `build` or both, or `adapter` alone of the three. The tree is `StmtKind::Lang { name, entries }` (17.2).
+- `import` then a string is a V2 module (`StmtKind::Import`, 6.4); then `{`, a name, `@TAG` or `*`, an import from blocks or packages (`StmtKind::EngineImport`, `Parser::engine_import`); then anything else, `expected a path string after import`. `@import` in V2 code is `in V2 code, @import is written import now`, with the statement rewritten as its hint when it is on one line (`rewritten_import`). Other languages' forms get V2's in their hints: `import numpy as np` (the label `numpy`, then `as`) names `import py.numpy as np`, JavaScript's `from "x"` names `js.x`, a `.v2` path after `from` names `import "./x.v2" as x`.
 - Assignment is a statement. Limits: 256 nested levels (`nested too deeply`), operator chains 10,000 deep (`expression too long`).
 ### 4.2 Precedence
 DOCS 3.4's table.
@@ -155,25 +155,25 @@ DOCS 3.4's table.
 `syntax/directives.rs`:
 1. **Lines**: a one-line body is trimmed, never dedented; multi-line bodies drop the header and closing lines.
 2. **Directives**: a line whose first token is `@export` or `@import` is V2's, whatever the foreign string state; `@@` escapes it. Its lines are blanked. `@export { * | NAME | KEYWORD | STRING, … }`; several merge; compiled blocks export bare function names.
-3. **Dedent**: m = the fewest leading spaces and tabs over code lines with text; their first m chars must match (`block indentation mixes tabs and spaces`). m chars come off every line that starts with them; the rest go in `UnitLoc.kept`. The body ends with `\n`.
+3. **Dedent**: m = the fewest leading spaces and tabs over code lines with text that isn't only a comment (Plain knows no comments); their first m chars must match (`block indentation mixes tabs and spaces`). m chars come off every line that starts with them; the rest go in `UnitLoc.kept`. The body ends with `\n`.
 ### 4.5 Static checks
-Lexing and parsing stop at the first error. A parsed file gets every check of `syntax/check`, reported in source order, as `v2 check` does: labels, placement, compiled-block rules, imports, redeclarations, loops, unused values. Unknown tags are checked at run time.
+Lexing and parsing stop at the first error. A parsed file gets every check of `syntax/check`, reported in source order, as `v2 check` does: labels, placement, imports, redeclarations, loops, unused values. A compiled block's rules are parse errors (args in `Parser`, the rest in `directives.rs` `compiled_directives`). Unknown tags are checked at run time.
 
 ---
 
 ## 5. Host runtime
 A tree walker over the AST plus 5.12's register code, on the interpreter thread only.
 ### 5.1 Values
-`Value`: `Null`, `Bool`, `Int(i64)`, `Float(f64)`, `Str`, `Bytes(Rc<[u8]>)`, `List`, `Dict`, `Func`, `Handle(Rc<HandleRef>)`, `Error(Rc<ErrorValue>)`. `Callable`: `Closure { decl, env, name }`, `Builtin`, `Proxy { session, unit, name }` (13.4), `Route` (11.8), `Waiting` (12.7), `Native` (16.1, 15.8). `ErrorValue`: `kind`, `message`, `data`, `lang`, `foreign_type`, `cause`, and the `OnceCell`s `span`, `trace`, `hint`, `detail`.
+`Value`: `Null`, `Bool`, `Int(i64)`, `Float(f64)`, `Str`, `Bytes(Rc<[u8]>)`, `List`, `Dict`, `Func`, `Handle(Rc<HandleRef>)`, `Error(Rc<ErrorValue>)`. `Callable`: `Closure { decl, env, name }`, `Builtin`, `Proxy { session, unit, name }` (13.4), `Route` (11.8), `Waiting` (12.7), `Native` (16.1, 15.8), `Carried` (a function of the compiled program, in a built program's runtime: 23.6). `ErrorValue`: `kind`, `message`, `data`, `lang`, `foreign_type`, `cause`, and the `OnceCell`s `span`, `trace`, `hint`, `detail`.
 - Clone is O(1): lists and dicts are shared, the rest immutable; `.copy()` is shallow.
 - `Str` is an `Rc<str>` until `+=` grows it (`Str::append`) into an `Rc<String>`, appended in place while `Rc::get_mut` allows (no other holder, no 5.4 `Weak`).
 - `DictMap`: insertion-ordered slots (`None` = removed, nothing shifts) plus a hash index past 8 slots (seeded at start, so keys from outside can't be chosen to collide); compacted when slots exceed twice the entries plus 8.
-- **Frame cycles** (`env.rs` `Gc`). Leaving a frame with closures made at or below it walks what its slots reach; what has more holders than the walk found is held from outside and lives; unreached frames are cleared. A frame whose values lead nowhere isn't checked again when a closure over it is let go of (`leaf`): a cycle through it goes on through its parent, which is. For the same reason the frame of a scope whose functions use none of its names (`Names::hollow`) is never remembered, and a walk sees no values in it and doesn't count it. A missed reference may keep memory, never free what is in use. Frames still held when left are remembered; a collection walks them all at a scope exit once the program has made as many list items, dict entries and frame slots as the last one found alive (at least 100,000). Container-only cycles and cycles through another language are never collected.
+- **Frame cycles** (`env.rs` `Gc`). Leaving a frame with closures made at or below it walks what its slots reach; what has more holders than the walk found is held from outside and lives; unreached frames are cleared. A frame whose values lead nowhere isn't checked again when a closure over it is let go of (`leaf`): a cycle through it goes on through its parent, which is. For the same reason the frame of a scope whose functions use none of its names (`Names::hollow`) is never remembered, and a walk sees no values in it and doesn't count it. A missed reference may keep memory, never free what is in use. Frames still held when left are remembered; a collection walks them all at a scope exit once the program has made as many list items, dict entries and frame slots as the last one found alive (at least 100,000). Strings and bytes (one for each 16 bytes) and handles (1,000 each) that a remembered frame reaches count too, once until the next collection (`weight`). Container-only cycles and cycles through another language are never collected.
 - Freeing is iterative (drops queue their contents), so deep nesting can't overflow the stack.
 - **Small blocks** (`alloc.rs`, the program's allocator): memory of up to 128 bytes comes from lists of freed blocks, one for each 16 bytes of size, and stays the program's until it ends. The interpreter thread has lists of its own, the other threads share some under a lock, which `fork` holds; full lists go round between them. Bigger blocks are malloc's.
 - Blocks and `import`s from blocks and packages in a function resolve against its declaring file.
 ### 5.2 Equality, ordering, truthiness
-- `eq`: IEEE floats; `Int` vs `Float` exact (`f.fract() == 0.0 && -2^63 <= f < 2^63 && f as i64 == i`, never `i as f64 == f`); lists and dicts pairwise (dict order ignored); handles by session and id; functions and errors by identity (`Proxy`: session, unit, name); different types `false`, never an error.
+- `eq`: IEEE floats; `Int` vs `Float` exact (`f.fract() == 0.0 && -2^63 <= f < 2^63 && f as i64 == i`, never `i as f64 == f`); lists and dicts pairwise (dict order ignored); handles by session and id; functions and errors by identity (`Proxy`: session, unit, name; `Route`: its route; `Native`: its address); different types `false`, never an error.
 - `eq` and `str()` past 1,000 levels: `RecursionError: value nested too deeply (or cyclic)`.
 - Ordering: number–number (exact, NaN `false`) and str–str (code points) only. `sort` puts NaN after every number. Every handle is truthy.
 ### 5.3 Operators
@@ -182,7 +182,7 @@ A tree walker over the AST plus 5.12's register code, on the interpreter thread 
 - A `null` operand's TypeError says where the null came from (`interp.rs` `null_hint`).
 - `x op= y` evaluates the target's container and key once; `s += t` appends in place (`env::grow`) only while the target still holds the string read. Handles take only `==`/`!=` (11.7).
 ### 5.4 Strings and bytes
-Positions are code points. `Interp` keeps an 8-slot round-robin `CharIndex` cache (a `WeakStr`, byte offsets every 64 chars) matched by `Str::addr`; the `Weak` pins the address and blocks in-place growth. A string `+=` grew (`Grown`) keeps its count of chars as it grows, so `len()` of it, and positions in one that is all ASCII, use no entry, and a loop that tests the length of a growing string stays linear; v2rt's `Str.chars` stays counted through appends the same way (10.7). `${x:.Nf}`: an int prints exactly, a float rounds its exact binary value. `decode`/`encode` are strict UTF-8.
+Positions are code points. `Interp` keeps an 8-slot round-robin `CharIndex` cache (a `WeakStr`, byte offsets every 64 chars) matched by `Str::addr`; the `Weak` pins the address and blocks in-place growth. A string `+=` grew (`Grown`) keeps its count of chars as it grows, so `len()` of it, and positions in one that is all ASCII, use no entry, and a loop that tests the length of a growing string stays linear; v2rt's `Str.chars` stays counted through appends the same way. `${x:.Nf}`: an int prints exactly, a float rounds its exact binary value. `decode`/`encode` are strict UTF-8.
 ### 5.5 Members, indexing and optional chains
 - `d.name(args)` calls the key only when it holds a `Func` or callable handle (`HandleRef.callable`), so module namespaces and `extern … as ns` dicts act as objects and JSON data keeps the dict methods.
 - Handles: `op getattr`, `call`, `op getitem`, `op setattr`, `op setitem` (11.3).
@@ -212,14 +212,14 @@ Callee first (`r.name(args)` resolves the method first), then arguments left to 
 - Kinds, all catchable: `Error TypeError ValueError KeyError IndexError NameError ArityError IOError RecursionError ImportError AssertionError UnknownLangError LangNotFoundError LangCrashError TimeoutError ExitError ConvertError BuildError ForeignError ProtocolError LibraryError`.
 - The first raise sets span and trace; `error()` sets neither. Trace: the raise span, then each active call's name and call site (activations placed by the records below them). A raise keeps names, files and lines; the text is made when first read (`Trace`), as most caught errors' never is. A proxy call adds the reply's mapped frames (12.6).
 - Past 10,000 active calls: `RecursionError: maximum call depth (10000) exceeded`. A stack guard compares a local's address (`black_box`) with the thread start's and raises past 7/8 of the stack; on a smaller stack (1.3): `RecursionError: maximum call depth exceeded at N calls deep: a memory limit for this shell (ulimit -v) left V2 a smaller stack`. Cross-language nesting: 64 (9.7).
-- Did-you-mean: OSA distance on lowercased names, `d <= 1` up to 5 chars, else `d <= min(3, (len + 2) / 3)`; an accent-folded match (`error::folded`) counts 0. `osa` computes only the band within the limit of the diagonal (three rows), so a long missed key costs its length. Candidates: names declared so far (innermost first), later top-level names, builtins. Habits come first (`interp.rs` `name_habit`, the builtins' names before 11.4 too; `imports.rs` `import_hint`).
+- Did-you-mean: OSA distance on lowercased names, `d <= 1` up to 5 chars, else `d <= min(3, (len + 2) / 3)`; an accent-folded match (`error::folded`) counts 0. `osa` computes only the band within the limit of the diagonal (three rows), so a long missed key costs its length. Candidates: names declared so far (innermost first), later top-level names, builtins. Habits come first (`interp.rs` `name_habit`, the builtins' old names too; `imports.rs` `import_hint`).
 ### 5.10 Builtins
 DOCS 3.11 is the behavior. Builtins live in the builtins frame, so user names shadow them.
 - `input(echo: false)` on a terminal clears `ECHO` (`builtins::EchoOff`); Ctrl+C (`restore_terminal`) and Ctrl+Z (`echo_around_stop`) restore it, and so does a prompt whose write fails before the error ends the run (v2rt: `broken_pipe` calls `v2_echo_back`). 1000 `null`s in a row raise an IOError.
 - `read_file` and `exec` read at most 1 GiB (`process::read_capped`). Text is strict UTF-8 (`not_utf8_kind`, `cut_utf8`).
 - File builtins refuse `~` and shell variables (`config::unexpanded`), a `/` after a file name (`module::trim_separators`) and broken links (`module::link_error`) before the OS sees the path. `/dev/stdout` and `/dev/stderr` write via `Out`; `/dev/stdin` reads V2's stdin (`read_path`).
 - `exec` runs `argv` without a shell (`process::run_captured`), adding `PYTHONIOENCODING=utf-8` when unset; the child tree is killed on return.
-- `float(s)` and float literals read through `lexer::parse_float`: Rust's parser stops reading an exponent at 655,360, so a number whose exponent is that big is first written as `0.DIGITSeN` with N folded small (800 significant digits, then a 1 for nonzero ones cut), and reads as v2rt's `strtod` reads it (10.7).
+- `float(s)` and float literals read through `lexer::parse_float`: Rust's parser stops reading an exponent at 655,360, so a number whose exponent is that big is first written as `0.DIGITSeN` with N folded small (800 significant digits, then a 1 for nonzero ones cut), and reads as v2rt's `strtod` reads it.
 - **`Out`** (its own 64 KiB buffer, written to fd 1 and not through std's stdout, which keeps an unfinished line) is stdout's only writer. It flushes every write to a terminal; else at 64 KiB, after 100 ms (`flusher`, under the same lock), and before native calls, worker frames, spawns, `sleep`, `input` and stderr writes. A closed pipe stops the run (6.5).
 ### 5.11 Methods
 Messages name the type (`list.get()`). `sort`'s comparator is total and runs no user code. **Borrow rule:** no `RefCell` borrow of a list, dict or frame is held across user code or a session round trip; `map`, `filter`, `join`, keyed `sort` and `str()` clone elements out first.
@@ -228,33 +228,29 @@ Messages name the type (`list.get()`). `sort`'s comparator is total and runs no 
 
 ### 5.12 Compiled code
 A function body compiles at its first call (`interp/compile`, `interp/vm`). The walker stays the definition: output, errors, evaluation order, **release order**, and 5.1's frame counting.
-- **Eligible**: no engine block, `import` (of a V2 module, a block or a package) or `extern`, and no function that uses (itself, or in one it makes) a name of a nested scope it is made in. A function that uses no name of the scopes it is made in needs none of their frames: each has a stand-in, empty and counted nowhere, between the function and the frame further out (`Interp::stand_ins`), so names are as many frames away as the resolver says. Bodies that make functions that use names of their own scope, or have a rest parameter or a function-making default, run as **framed code** in a call frame of their own, as the walker's: the names inner functions use (`Names.kept`) stay in the frame; the others are in registers while it runs, where a collection finds them too (`Frame.window`), and back in the frame when it is left, for the release order. `Err(Ineligible)`, `Err(Unsupported)`, a body too deep at the stack guard, or one over 65,536 ops stays walked. Debug `V2_TEST_NO_VM` compiles nothing.
+- **Eligible**: no engine block, `import` (of a V2 module, a block or a package), `extern` or `lang` statement, and no function that uses (itself, or in one it makes) a name of a nested scope it is made in. A function that uses no name of the scopes it is made in needs none of their frames: each has a stand-in, empty and counted nowhere, between the function and the frame further out (`Interp::stand_ins`), so names are as many frames away as the resolver says. Bodies that make functions that use names of their own scope, or have a rest parameter or a default that makes a function or holds a block, run as **framed code** in a call frame of their own, as the walker's: the names inner functions use (`Names.kept`) stay in the frame; the others are in registers while it runs, where a collection finds them too (`Frame.window`), and back in the frame when it is left, for the release order. `Err(Ineligible)`, `Err(Unsupported)`, a body too deep at the stack guard, or one over 65,536 ops stays walked. Debug `V2_TEST_NO_VM` compiles nothing.
 - **Loop regions** (`Body.region`): a walker loop needing no heap frame compiles once, by the same rule for the functions made in it.
 - **Registers** live in one `Vm.regs`; every op indexes it afresh, so no reference outlives an op. Locals are cloned where the walker clones; temporaries are moved. Scopes count as made frames (`env::made`, `env::leave_registers`).
 - **Unwinding**: each op that can fail has a plan (`Undo`, latest first) releasing temporaries, calls in progress, scopes, iterators and `try` state in the walker's order.
-- **Calls**: a compiled closure given exactly its positional arguments runs in the same dispatch loop (a window above the caller's, an activation) and uses no native stack, so the guard counts each as `VM_FRAME` bytes. One given fewer, or some by name, the rest defaulting to literals (`Code.defaults`, negative numbers too): each argument goes to its parameter's place in the window and the defaults to the others (`filled`). `Prep` pushes nothing for it, and its frame counts at its `Call`, where the walker makes it. It runs in the loop too (`enter_filled`); one by name that the VM calls, or one too deep, runs apart (`call_filled`). `o.f(…)` where no type has a method `f` calls a dict's function the same way (`CallField`), the dict held in its register until the call ends. A call of framed code runs in the loop too (`enter_framed`), its frame made by `Prep` and left when the call ends, by its result or an error (`end_framed`); from the walker it runs through `run_framed_body`. Other calls take the walker's paths.
+- **Calls**: a compiled closure given exactly its positional arguments runs in the same dispatch loop (a window above the caller's, an activation) and uses no native stack, so the guard counts each as `VM_FRAME` bytes. One given fewer, or some by name, the rest defaulting to literals (`Code.defaults`, negative numbers too): each argument goes to its parameter's place in the window and the defaults to the others (`filled`). `Prep` pushes nothing for it, and its frame counts at its `Call`, where the walker makes it. It runs in the loop too (`enter_filled`); one by name that the VM calls, or one too deep, runs apart (`call_filled`). `o.f(…)` where no type has a method `f` calls a dict's compiled closure given exactly its positional arguments the same way (`CallField`), the dict held in its register until the call ends. A call of framed code without a rest parameter, given exactly its positional arguments, runs in the loop too (`enter_framed`), its frame made by `Prep` and left when the call ends, by its result or an error (`end_framed`); from the walker it runs through `run_framed_body`. Other calls take the walker's paths.
 - **Dict literals**: one of up to 8 constant keys, all different, is made by one op when its values are there (`MakeDictK`, `Code.shapes`); any other a key at a time.
 - **Conditions** (`Compiler::branch`): `&&`, `||` and `!` of comparisons, bools and locals jump where they are decided, and `x == null` is a test of the tag (`JumpNull`: only null equals null). Another first operand is kept until the second is done, as the walker keeps it.
 ### 5.13 Machine code
 On Linux x86_64 compiled code runs as copy-and-patch machine code (`runtime/jit`, `interp/machine.rs`); the VM's ops stay the definition.
 - Stencils are C functions in `runtime/jit/stencils.c`; `gen.py` cuts them into `stencils.rs`, checked in with the C file's hash (a unit test fails when stale), so building V2 needs no clang.
-- Every code gets machine code: each op has a stencil or `op_vm`, a call to the op's own helper (`helpers!`: the VM's code for it, the one text `op_arms!`). A stencil does ints, floats, list items by an int, dict values by a field or a string, `op=` on numbers in all of these, outer names, characters of ASCII text, comparisons of strings, `s += piece` where `s` has room (5.3; short ASCII pieces), `xs.push(x)`, `d.get(k)`, a `for`'s next item of a list or dict (`vm.rs` `Items`: the snapshot's next value and its end, which both read), copies, calls of compiled functions and their returns, `div`, `min`, `max` and `abs` of ints, and leaves the rest to its slow path. A value let go of is one less on its count there; Rust frees it when it was the last, in the order the VM does. Only the stencils for numbers use the float registers. Pages are writable, then executable, never both.
-- Ops that often come together run as one step (`fused`): an item of a local's list or string by a local index (plus a constant) or a constant one, an item of that item, a field, `len` of a local's list, an item of a local's list set to a local or a constant, and in a range's loop everything from a round's end to the next one's start. The step stands in its first op's place and jumps past the last. Where it can't be done, that op's own code runs instead and the ops after it, which are all still there.
-- A code gives up its machine code when more than a quarter of its runs fell back to the VM's loop (`Machine::stepped`); a builtin's call is not a fall back.
+- Every code gets machine code. A run that comes from Rust (a walker's call, a callback) enters it only when the code loops or calls a function with positional arguments (`Machine::entered`), as entering costs more than short code saves; debug `V2_TEST_JIT_ALL` always enters it. Each op has a stencil or `op_vm`, a call to the op's own helper (`helpers!`: the VM's code for it, the one text `op_arms!`). A stencil does ints, floats, list items by an int, dict values by a field or a string, `op=` on numbers in all of these, outer names, characters of ASCII text, comparisons of strings, `s += piece` where `s` has room (5.3; short ASCII pieces), `xs.push(x)`, `d.get(k)`, a `for`'s next item of a list or dict (`vm.rs` `Items`: the snapshot's next value and its end, which both read), copies, calls of compiled functions and their returns, `div`, `min`, `max` and `abs` of ints, and leaves the rest to its slow path. A value let go of is one less on its count there; Rust frees it when it was the last, in the order the VM does. Only the stencils for numbers use the float registers. Pages are writable, then executable, never both.
+- Ops that often come together run as one step (`fused`): an item of a local's list or string by a local index (plus a constant), an item of a local's list by a constant one, an item of that item, a field, `len` of a local's list, an item of a local's list set to a local or a constant, and in a range's loop everything from a round's end to the next one's start. The step stands in its first op's place and jumps past the last. Where it can't be done, that op's own code runs instead and the ops after it, which are all still there.
+- A code gives up its machine code when it fell back to the VM's loop more than 64 times and more than once in four runs (`Machine::stepped`; an op after the last loop doesn't count); a builtin's call is not a fall back.
 - `map`, `filter` and a sort's keys call a compiled function of one parameter with one state for all the items (`run_each`): one call record and window, and for each item its own count (5.1), variables let go of and machine code run.
 - A builtin called with positional arguments is one op (`CallBuiltin`), the commonest done in place (`quick_builtin`).
 - **Never add anything to `vm_loop` for machine code**: one more value held through it costs every op.
-- A field (`d.k`) is looked for where its name was last found (`Name::method` remembers the slot): there when the entry's key is the name's own string, which it is for every name and key written in code (`lexer::intern`).
+- A field (`d.k`) is looked for where its name was last found (`Name::method` remembers the slot): there when the entry's key is the name's own string, which it is for every name and every key of a dict literal (`lexer::intern`), not for a key put in with `d["k"] = v`.
 - A call site remembers the function it last called by its declaration, so every function one `func` makes is the same to it; the variables it was made over are read from the function each time. For a call that names arguments or leaves some out it remembers each argument's parameter too, and where the defaults are. What a site remembers goes stale when a function's code is freed or gives its machine code up.
 - A call and its return are done in place while the collector has nothing to do (`Gc::at`) and every variable let go of is a plain value or one less on a count. The return pops the activation, whose room was made before machine code began, and goes on at the call's second stencil (`op_called`): it lets go of the function called and puts the result where the call wants it. The stencils read the VM's own words for this (`vm.rs` `words`); a callee's window starts where its caller's registers end.
 - A method call keeps the method it found on `Vm.methods` while its arguments run, except where looking again finds the same one (`methods::no_target`): on a str, bytes or list, and on a dict without a key of a method's name when no argument runs code.
 - A character of a text under 64 bytes is taken once its words are seen to be ASCII; a longer text must be one of the two `CharCache` last found to be ASCII and still holds (its entry's `Weak` keeps the address from being used again).
 - `Value` is `repr(u64)` and `.cargo/config.toml` has values copied in words: the CPU makes a load wait when it spans bytes just stored in smaller parts. Write a value where it is to stay; don't build it and copy it.
 - The stencils have the tags of `Value` and of an empty register in them as numbers. `jit::layout` checks those and `Value`'s layout at start, and leaves machine code off if any differs. Each call counts `VM_FRAME`. Debug `V2_TEST_NO_JIT` turns it off.
-### 5.14 (removed)
-The native tier (roadmap 9.5: hot number code turned into C by the system's C compiler while a
-script ran) was removed in 10.2. Number code runs as machine code (5.13); in built programs, as
-typed code (23.2).
 ### 5.15 `parallel`
 `parallel(items, f, workers: null)` (`runtime/parallel.rs`; `v2rt/parallel.c` step for step) runs `f` over a list snapshot in `fork`ed copies and gives what a loop would: results, output in item order, the first failure in item order.
 - Before forking, output is flushed and the locks a helper thread could hold are taken (`process::fork_lock`). The watchdog tracks copies (`copy_started`, `copy_reaped`) so Ctrl+Z stops them too.
@@ -269,7 +265,7 @@ typed code (23.2).
 
 1. Parse argv (19.1) and load the config (ch. 18). A usage or config error, or an unreadable script, exits 2.
 2. Parse and check the entry file and, transitively, every `import "…"` file, once each (ch. 3, 4). An entry-file `SyntaxError` prints `file:line:col: SyntaxError: msg` (2.4) and exits 1 before anything runs; an imported file's diagnostics wait for its `import`. Tags aren't checked (0.1). `v2 check` stops here.
-3. Build the entry `FileScope`, hoist top-level `func`s, run, end (6.5).
+3. A script whose built program is in the cache runs as that program (23.5). Else build the entry `FileScope`, hoist top-level `func`s, run, end (6.5).
 
 ### 6.2 FileScope
 
@@ -282,7 +278,7 @@ Action blocks are expressions; as statements the value is discarded (`want_value
 ### 6.4 V2 modules
 
 `import "PATH" as name` declares `name` in the current frame.
-1. PATH resolves against the importing file's folder, then `span::canonicalize`. `runtime/module.rs` `locate` refuses missing files (`ImportError: cannot find module './util.v2' (looked for /p/util.v2)`), broken links, pipes, folders and other extensions, for the startup parse, `v2 check` and the import alike, so none is read. A case-only mismatch works, with a `note:` (`case_note`).
+1. PATH resolves against the importing file's folder, then `span::canonicalize`. `runtime/module.rs` `locate` refuses missing files (`ImportError: cannot find module './util.v2' (looked for /p/util.v2)`), broken links, pipes, folders and other extensions, for the startup parse, `v2 check` and the import alike, so none is read. A case-only mismatch is a missing file, with the right name as the hint; in a folder that ignores case it works, with a `note:` (`case_note`).
 2. `Interp.modules` is keyed by canonical path or file identity (`SourceMap::same_file`). `Done(ns)` binds; `Failed(e)` rethrows (a top level never runs twice); `Running` is `ImportError: circular import: a.v2 -> b.v2 -> a.v2`; stored diagnostics fail with `ImportError: cannot import './util.v2': util.v2:3:9: SyntaxError: <message>` (`data`: all of them). Else check depth (5.9), push `import_stack` and a `CallRecord`, mark `Running`, run.
 3. The namespace is a new dict of the module's bindings minus `_` names: shared, a snapshot. A failure is stored and propagates. Modules share the entry's project root and config.
 
@@ -290,7 +286,7 @@ Action blocks are expressions; as statements the value is discarded (`want_value
 
 Exit codes: 19.1. A normal end, an uncaught error and `exit(code)` share one path: flush, print the error, shut sessions down (8.7), kill remaining child trees, flush again, print 8.7's notes; main removes the run dir.
 - **Ctrl+Z:** the watchdog (`process::suspend`) stops each child's group and `parallel()`'s copies (`process::copy_started`/`copy_reaped`), then v2, and continues them after.
-- **Interrupts** (SIGINT, SIGTERM, SIGHUP, SIGQUIT, unless ignored at start): the handler only sets `INTERRUPTED`; only the interpreter thread has them unblocked. The watchdog kills every child tree, writes `Out` (≤ 300 ms), restores the terminal, removes `<run>`, then ends v2 by the same signal (`die_by_signal`), else `_exit(130)`: no `bye`, `catch` or `finally`. The interpreter thread then prints, spawns and catches nothing (`process::stop_if_interrupted`).
+- **Interrupts** (SIGINT, SIGTERM, SIGHUP, SIGQUIT, unless ignored at start): the handler only sets `INTERRUPTED` and keeps the first signal (`SIGNALED`); only the interpreter thread has them unblocked. The watchdog kills every child tree, writes `Out` (≤ 300 ms), restores the terminal, removes `<run>`, then ends v2 by the same signal (`die_by_signal`), else `_exit(130)`: no `bye`, `catch` or `finally`. The interpreter thread then prints, spawns and catches nothing (`process::stop_if_interrupted`).
 - **Closed pipe:** `BrokenPipe` on stdout or stderr stops the run quietly with exit 141 (`process::exit_broken_pipe`). Other failed output writes are `IOError`s; a failed final flush prints `v2: cannot write to stdout: <os message>` and exit 0 becomes 1.
 - **Panic:** `v2: internal error: <message>`, exit 101.
 
@@ -302,11 +298,11 @@ Exit codes: 19.1. A normal end, an uncaught error and `exit(code)` share one pat
 
 ### 7.1 Data model
 
-An `EngineSpec` (`kind` `Bridged | Compiled | Run`; `session_of` `js` for ts) resolves to a `ResolvedEngine` (`origin` `Path | Venv | Config`, absolute `argv`, `version`, `skipped`). The `Registry` is fixed for the run; resolution is lazy and memoized per id, failures included.
+An `EngineSpec` (`kind` `Bridged | Compiled | Run`; `session_of` `js` for ts) resolves to a `ResolvedEngine` (`origin` `Path | Venv | Config`, absolute `argv`, `version`, `skipped`). The `Registry` has the built-in engines and `v2.toml`'s; a `lang` statement adds one while the program runs (`declare`, 17.2). Resolution is lazy and memoized per id, failures included.
 
 ### 7.2 Built-in engines
 
-`spec::builtins`: py (`python3`, `python`; ≥ 3.10), js (`node`; ≥ 22.13, not 23.0 or 23.1), ts (js's session), c and cpp (`cc`/`c++`, `gcc`/`g++`, `clang`/`clang++`; gcc ≥ 7, clang ≥ 5), rust (≥ 1.56), zig (≥ 0.14), go (≥ 1.21), lua (`lua5.5`, `lua5.4`, `lua`; ≥ 5.4), and the run engines ruby, java (≥ 11) and cs (`dotnet run`). Shells aren't built in.
+`spec::builtins`: py (`python3`, `python`; ≥ 3.10), js (`node`; ≥ 22.13, not 23.0 or 23.1), ts (js's session), c and cpp (`cc`/`c++`, `gcc`/`g++`, `clang`/`clang++`; gcc ≥ 7, clang ≥ 5), rust (≥ 1.56), zig (≥ 0.14), go (≥ 1.21), lua (`lua5.5`, `lua5.4`, `lua`; ≥ 5.4), and the run engines ruby, java (≥ 11) and cs (`dotnet run`; ≥ 10). Shells aren't built in.
 
 ### 7.3 Tags, UnknownLangError and `has_lang`
 
@@ -329,7 +325,7 @@ A custom engine resolves by finding `command[0]` only: `LangNotFoundError: 'perl
 
 ### 7.7 Version probes and the probe cache
 
-A probe runs `argv + probe args` (stdin null, the user's cwd, 8.3's rules) for 10 s, or a longer `startup_timeout`. Only usable results are cached, in `~/.v2/cache/toolchains.json` (`{"format": 1, "entries"}`), keyed by sha256 of argv, path, size, mtime and a spec hash; doctor re-probes.
+A probe runs `argv + probe args` (stdin null, the user's cwd, 8.3's rules) for 10 s, or a longer `startup_timeout`. Only usable results are cached, in `~/.v2/cache/toolchains.json` (`{"format": 1, "entries"}`), keyed by sha256 of argv, path, size, mtime and a spec hash (for a venv's python also its `pyvenv.cfg` and the Python that names); rustup's proxy, which picks a toolchain by folder, is never cached; doctor re-probes.
 
 ### 7.8 LangNotFoundError messages
 
@@ -434,7 +430,7 @@ VEP/1 is frozen: any change is a VEP/2, announced by `hello`'s `vep`. Host side:
 - Each side numbers its own requests from 1 per session (u64, never reused); replies echo the other side's id.
 - A reply must answer the receiver's innermost outstanding request, else fatal (`… reply to request 7, which is not the innermost pending request`).
 - `xdepth` counts crossings in progress across engines (requests, served calls, native calls, `host_call`s). The 65th raises `RecursionError: cross-language call depth limit (64) exceeded`.
-- While awaiting a reply, the host (`Session::request`) serves the worker's `call`s (its timer paused), prints `out` and applies `release`; anything else is fatal. `exit()` inside a served call sends no reply.
+- While awaiting a reply, the host (`Interp::await_reply`, from `Interp::request`) serves the worker's `call`s (its timer paused), prints `out` and applies `release`; anything else is fatal. `exit()` inside a served call sends no reply.
 - Request handlers catch everything: `sys.exit()` and `process.exit()` become errors, never the worker's end.
 
 ### 9.8 When a worker may call V2
@@ -445,16 +441,16 @@ Only while the innermost entry on the adapter's stack is an executing host reque
 
 - py moves the protocol off fds 0 and 1 (fd 0 → null device, fd 1 → stderr). Node and Lua get it on fds 3 and 4 (`protocol_fds`; `V2_VEP_FDS=3,4`, removed by the adapter), fd 0 null, fd 1 the host's stderr. A custom adapter without `dup2` keeps fds 0 and 1 and must wrap its language's output and input.
 - Language-level output goes as `out` frames in program order, before the request's reply; fd-level output goes to stderr. Blocks can't read stdin and see `init`'s `terminals` as theirs.
-- Adapters write frames only during a request or `bye`, flushing output at a newline, a size threshold, a flush and before any other frame.
+- Adapters write frames only during a request or `bye`, flushing output at a newline, a size threshold (64 KiB), a flush and before any other frame; js also at every write.
 - The host prints `out` text through `Out` (stderr after flushing it); `error: true` turns exit 0 into 1.
 
 ### 9.10 `release` and `bye`
 
-`release` lists one id per dropped reference; no reply, unknown ids ignored, never sent without `handles`. Finalizers only queue; the queue goes as one `release` before that side's next frame, minus ids that frame names. `bye` comes on every orderly exit, possibly into a blocked stub: the adapter flushes, runs the language's exit handlers, flushes again and exits 0, never running user `except`/`finally` code.
+`release` lists one id per dropped reference; no reply, unknown ids ignored, never sent without `handles`. Finalizers only queue; the queue goes as one `release` before that side's next frame, minus ids that frame names. `bye` comes on every orderly exit, possibly into a blocked stub: the adapter flushes, runs the language's exit handlers, flushes again and exits 0. One that comes into a blocked stub never unwinds through user `except`/`finally` code. With no call waiting, js first runs its event loop until nothing is left (timers, promises), within 8.7's time.
 
 ### 9.11 Malformed input and `ProtocolError`
 
-A fatal error kills the worker and raises `ProtocolError: language 'py' broke the protocol: <what> (got: <first 80 bytes, escaped>)`. Fatal: a line that isn't a JSON object, invalid UTF-8, a lone-surrogate escape, over 64 MiB or nested past 1,000; a bad first frame or `vep`; an unknown `t` or a missing or mistyped member; a reply out of order; a frame a worker may not send (`init`, `load`, `module`, `op`, `bye`, a `call` to `unit`/`h` or without `reverse`, an `h` tag without `handles`); a bad `$v2` tag, an `int` tag outside i64, nesting past 256. Not fatal: an unknown `route`/`fn` id; an adapter's `err` `ProtocolError`.
+A fatal error kills the worker and raises `ProtocolError: language 'py' broke the protocol: <what> (got: <first 80 bytes, escaped>)`. Fatal: a line that isn't a JSON object, invalid UTF-8, a lone-surrogate escape, over 64 MiB or nested past 1,000; a bad first frame or `vep`; an unknown `t` or a missing or mistyped member; a reply out of order; a frame a worker may not send (`init`, `load`, `module`, `op`, `bye`, a `call` to `unit`/`h` or without `reverse`, an `h` tag without `handles`); a bad `$v2` tag, an `int` tag outside i64, nesting past 256. Not fatal: an unknown `route`/`fn` id as a `call`'s target (in an `fn` tag it is fatal); an adapter's `err` `ProtocolError`.
 
 ### 9.12 Why it cannot deadlock
 
@@ -468,7 +464,7 @@ One thread of control spans all processes. The host writes only to reading worke
 
 `codec/` is the only JSON code: serde_json in a plain mode (`from_json`, `to_json`, `V2_ARG_*`, compiled reverse calls; no tags) and a VEP mode with `$v2` tags (`Wire`). A byte scan refuses nesting past 1,000; VEP then enforces 256. Decoding is top-down (never `object_hook` or a reviver). A failed encode rolls back its callable counts.
 
-Plain data needs no tree of JSON between the text and the values: `json::plain_text` writes a list or dict, and `plain_frame` reads a `ret` or `call` that has only 9.2's always-present members. Either gives up at the first thing that isn't plain (a tag or what needs one, a cycle, level 257, another member), and the tree's code then does it from the start, and words the errors. A worker takes the values of a frame without `"$v2"` in its text as they are.
+Plain data needs no tree of JSON between the text and the values: `json::plain_text` writes a list or dict, and `plain_frame` reads a `ret` or `call` that has only 9.2's always-present members. Either gives up at the first thing that isn't plain (a tag or what needs one, a cycle, level 257, another member), and the tree's code then does it from the start, and words the errors. The py and js adapters take the values of a frame without `"$v2"` in its text as they are; lua always converts them, as its lists and dicts are marked tables (10.9).
 
 ### 10.2 Numbers
 
@@ -488,13 +484,13 @@ Lists and dicts are copied both ways. Nesting past 256 is `ConvertError: value n
 
 ### 10.6 Python
 
-Python → V2: `None`, `bool`, ints (outside i64: handle), floats, `str`, exactly `bytes`, exactly `list`/`tuple`, exactly `dict` with `str` keys, stubs and `V2Error`s convert; everything else, subclasses included, is a handle.
+Python → V2: `None`, `bool`, ints (outside i64: handle), floats and `str`, their subclasses and numpy's bools, ints and floats too, exactly `bytes`, exactly `list`/`tuple`, exactly `dict` with `str` keys, stubs and `V2Error`s convert; everything else, a subclass of `bytes` or of a container included, is a handle.
 
 A list or dict of 16 or more goes a level at a time (`encode_plain`: 3 to 10 times as fast) when all in it is plain, else item by item, which words the errors. Another thread or the value's own code may change a container meanwhile, so each is copied in one step before it is looked at.
 
 ### 10.7 JavaScript
 
-JS → V2: `null`/`undefined`, booleans, numbers (integral ones within i64 as ints), `bigint` within i64, strings, `Uint8Array`, arrays and plain objects without own functions convert; everything else is a handle.
+JS → V2: `null`/`undefined`, booleans, numbers (integral ones within i64 as ints), `bigint` within i64, strings, `Uint8Array`, arrays, plain objects without own functions (stubs don't count), stubs and `V2Error`s convert; everything else is a handle.
 
 ### 10.8 Named arguments
 
@@ -502,7 +498,7 @@ Named arguments travel in `kwargs`, only to sessions with the cap; others get `A
 
 ### 10.9 Lua
 
-`null` is `nil` alone and `V2.null` in containers; lists and dicts are tables marked `V2.list`/`V2.dict`. An unmarked table without a metatable converts as a list (keys 1..n), a dict (string keys, sorted) or `[]`; anything else is a handle.
+`null` is `nil` alone and `V2.null` in containers; lists and dicts are tables marked `V2.list`/`V2.dict`. An unmarked table without a metatable converts as a list (keys 1..n), a dict (string keys, sorted; no function, V2's included, among the values) or `[]`; any other table is a handle, as are functions, userdata and threads.
 
 ---
 
@@ -528,7 +524,7 @@ Attribute, item, `len`, `str`, call and iteration map to 9.5's frames; `h.m(…)
 
 ### 11.5 `to_data(h)`
 
-`op value` converts the object in the worker to plain data (depth 256), trying `to_dict` and `tolist`; what can't convert is a `ConvertError` naming a block that would.
+`op value` converts the object in the worker to plain data (depth 256), trying `to_dict` and `tolist` (py and js; Lua copies a table by 10.9's rule, its metatable ignored); what can't convert is a `ConvertError` naming a block that would, for an item only when the object's items all have its type (else what to do with each such item).
 
 ### 11.6 Callable handles, identity, diagnostics
 
@@ -585,7 +581,7 @@ The py adapter's traces leave out its own frames and the import machinery's (CPy
 ### 12.7 The waiting line
 
 A language starts only when needed; once its session exists (`Dead` too) it is running and nothing of it waits.
-- `Interp.line` holds, in program order, what waits: top-level definition blocks with no args and no inner `@import … from v2`, and eligible `import`s (13.4) whose names are all in `Waiting` blocks. At reach, step 3 of 12.1 runs first.
+- `Interp.line` holds, in program order, what waits: top-level definition blocks with no args and no inner `@import … from v2`, and eligible `import`s (13.4) from a package, or whose names are all in `Waiting` blocks. Compiled blocks and `import`s from them wait too, but have no place in the line: the first call, or a use that can't wait, loads the block (`load_waiting`). At reach, step 3 of 12.1 runs first.
 - The first need (a block that can't wait, a waiting name used, a route resolved) starts the session (`session_for`) and runs the line, repeatedly taking the first place whose language runs. `xdepth` is saved, zeroed and restored around each place. A failure doesn't stop the line; the first error goes to the need; `exit()` stops it.
 - A waiting `import` binds `Callable::Waiting`, settled at first use (`Interp::run_for`), its errors raised at the `import`.
 
@@ -624,9 +620,7 @@ One unit per module per session, imported once (a bare name's first import wins)
 
 ### 13.7 Imports inside blocks
 
-Only `@import { … } from SEL` exists in a block. A same-session block export or module attribute is `{"as","unit","name"}`, bound to the target itself once loaded; anything else is `{"as","route"}`. Errors no later load can fix (13.3's, `'x' is not a top-level name in main.v2`, `'x' is a constant — pass it in as a block arg`) are raised at load; calling a stub whose block hasn't loaded is `ImportError: block 'b' has not run yet — 'f' can't be called before it loads`.
-
----
+Only `@import { … } from SEL` exists in a block. A same-session block export is `{"as","unit","name","route"}` and a module attribute `{"as","unit","name"}`, each bound to the target itself once loaded; anything else is `{"as","route"}`. Errors no later load can fix (13.3's, `'x' is not a top-level name in main.v2`, `'x' is a constant — pass it in as a block arg`) are raised at load; calling a stub whose block hasn't loaded is `ImportError: block 'b' has not run yet — 'f' can't be called before it loads`.
 
 ---
 
@@ -636,11 +630,10 @@ Only `@import { … } from SEL` exists in a block. A same-session block export o
 
 ### 14.1 Distribution and launch
 
-Embedded (`include_str!`, `src/adapters/mod.rs`), written create-new, 0600, to `<run>/adapters/`; never read from the project or `PATH`. `boot.py` (`py_boot.py`) loads py.py's compiled code from `~/.v2/cache/adapters/py-<k>-<magic><flags>.code` (`k`: 16 hex of sha256(py.py)), named in its `CACHE` line, never the environment. Argv: `<python> -B -u <run>/adapters/boot.py` (`PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8`); `<node> <run>/adapters/js.cjs`; `<lua> <run>/adapters/lua.lua`.
+Embedded (`include_str!`, `src/adapters/mod.rs`), written create-new, 0600, to `<run>/adapters/`; never read from the project or `PATH`. `boot.py` (`py_boot.py`) loads py.py's compiled code from `~/.v2/cache/adapters/py-<k>-<magic><flags>.code` (`k`: 16 hex of sha256(py.py)), named in its `CACHE` line, never the environment. Argv: `<python> -B -u <run>/adapters/boot.py` (`PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8`); `<node> --disable-warning=MODULE_TYPELESS_PACKAGE_JSON <run>/adapters/js.cjs` (first `--experimental-strip-types --disable-warning=ExperimentalWarning` on a Node before 22.18, or 23.x before 23.6); `<lua> <run>/adapters/lua.lua`.
 
 ### 14.2 Shared skeleton
 
-- Caps: py `modules`, `handles`, `kwargs`, `reverse`; js and lua all but `kwargs`.
 - One `ret`/`err` per request, innermost first. `bye`: flush, exit 0. Unknown `t`: `err` ProtocolError. Unparseable frame: exit 2. EOF: exit 0.
 - A stub calls V2 only while a host request is on top: else `V2 function 'progress' called outside an active V2 call`.
 - `send` holds the send lock; a reply over 64 MiB becomes `err` MarshalError (V2's ConvertError). Finalizers only queue releases.
@@ -692,7 +685,7 @@ V2 wraps a body without `main`; one that defines functions: `BuildError: @c bloc
 
 ### 15.7 Toolchains, command lines, diagnostics
 
-c: `-std=gnu11 -O2 -shared -fPIC -fvisibility=hidden -Wl,--no-undefined -IDIR -Xlinker -rpath -Xlinker DIR unit.c FLAGS -o OUT.so -lm`; rust `--crate-type cdylib --edition 2021 -C opt-level=2`; zig `build-lib -dynamic -O ReleaseSafe -lc`; go `build -buildmode=c-shared -trimpath`. FLAGS come after V2's. Errors map to `.v2` lines: `BuildError: block 'fast' failed to compile: <first error>`, `data = {diagnostics, output}`, ≤ 20 printed; warnings never.
+c: `-std=gnu11 -O2 -shared -fPIC -fvisibility=hidden -Wl,--no-undefined -IDIR -Xlinker -rpath -Xlinker DIR unit.c FLAGS -o OUT.so -lm`; rust `--crate-type cdylib --edition 2021 -C opt-level=2`; zig `build-lib -dynamic -O ReleaseSafe -lc`; go `build -buildmode=c-shared -trimpath`; cpp: c's line with `-std=gnu++17` and no `-lm`. FLAGS come after V2's. A `@rust` block with `// crate:` lines is built by `cargo rustc --release --message-format=json … -- -C opt-level=2` on a generated `Cargo.toml` (`cargo_manifest`, `cargo_args`), with `CARGO_TARGET_DIR` `~/.v2/cache/build/cargo`; `// require:` lines of a `@go` block go into its `go.mod`. Errors map to `.v2` lines: `BuildError: block 'fast' failed to compile: <first error>`, `data = {diagnostics, output}`, ≤ 20 printed; warnings never.
 
 ### 15.8 Loading, binding and calling
 
@@ -716,7 +709,7 @@ Bodies parse at once: errors are `SyntaxError`s (a body with `#include`: at firs
 
 ### 16.3 The C declaration parser (`ffi/cdecl`)
 
-Modes: a definition head, an `extern` body, a header. Calling conventions and attributes are ignored; unknown names only before `*`; Windows typedef names (`DWORD`, `HANDLE`, `LPCSTR`…) are known everywhere; layout attributes and `#pragma pack` are refused. Messages (unit-tested): `unions are not supported in extern: pass a pointer to one, or wrap the function in a @c block`; `only functions can be declared in extern`; `unknown type 'SQLITE_API' — remove macros from copied declarations`; `type 'long double' is not supported`; `cannot read this declaration`.
+Modes: a definition head, an `extern` body, a header. Calling conventions and attributes are ignored; unknown names only before `*`; Windows typedef names (`DWORD`, `HANDLE`, `LPCSTR`…) are known everywhere; layout attributes are refused, and so is a struct that `#pragma pack(n)` lays out otherwise (`n` below its alignment). Messages (unit-tested): `unions are not supported in extern: pass a pointer to one, or wrap the function in a @c block`; `only functions can be declared in extern`; `unknown type 'SQLITE_API' — remove macros from copied declarations`; `type 'long double' is not supported`; `cannot read this declaration`.
 
 ### 16.4 `CType` and platform sizes
 
@@ -732,11 +725,11 @@ Modes: a definition head, an `extern` body, a header. Calling conventions and at
 
 ### 16.7 The call path (`ffi/call.rs`)
 
-The `Cif` is built once; compiled shims skip libffi. Lazy flush: `C_RUNTIME_DIRTY` and each library's `FlushTarget`; `flush_native()` first notes C stdout's unfinished line (`note_c_stdout_end`), then `fflush(NULL)` and the due `__v2_flush`es. It runs before V2's writes, `input()`, children that inherit stdout, the run's end, interrupts, and every 256th call. Steps: flush, depth +1 (64), convert, mark due, call (ints read as `u64`, narrowed), restore, `stop_if_interrupted`, error slot, result, pending panic or exit. No timeout or crash guard.
+The `Cif` is built once; compiled shims skip libffi. Lazy flush: `C_RUNTIME_DIRTY` and each library's `FlushTarget`; `flush_native()` first notes C stdout's unfinished line (`note_c_stdout_end`), then `fflush(NULL)` and the due `__v2_flush`es. It runs before V2's writes, `input()`, children that inherit stdout, the run's end, interrupts, and every 256th call. Steps: flush, depth +1 (64), convert, mark due, call (ints read as `u64`, narrowed), error slot and result, pending panic or exit, depth −1, `stop_if_interrupted`, the 256th call's flush, a callback's pending error (16.9), then the result is returned or the slot's error raised. No timeout or crash guard.
 
 ### 16.8 Structs, lists for pointers, typed pointers (`ffi/mem.rs`)
 
-C layouts (`StructDef::new`); `call::call_rich` holds a `mem::Keep`. A struct is a dict with exactly its fields; a pointer takes a list or dict, copied back unless `const`. Outside a call: `V2 can't store a str through a pointer: its copy would outlive the call; store a native pointer`. Typed pointers: `p.f` and `p[i]` read and write memory, unchecked.
+C layouts (`StructDef::new`); `call::call_rich` holds a `mem::Keep`. A struct is a dict with exactly its fields; a pointer takes a list or dict, copied back unless `const`. Outside a call: `V2 can't store a str through a pointer: its copy would outlive the call; store a native pointer`. Typed pointers: `p.f` and `p[i]` read and write memory, unchecked. A returned pointer (`call::pointer_result`): `null`, a typed pointer, the V2 function of a callback (16.9), else a native pointer.
 
 ### 16.9 Callbacks (`ffi/callback.rs`)
 
@@ -748,7 +741,7 @@ One leaked closure per function and signature (`MADE`). Off-thread: `v2: a C lib
 
 ### 16.11 Headers (`ffi/header.rs`)
 
-`SyntaxError: an extern with #include needs a name for the header's functions`. `<cc> -E -x c -I <.v2 folder> -` with `LC_ALL=C`, cached in `<cache root>/headers/<sha256>.i` while its files are unchanged. No compiler: `LibraryError: cannot read the headers without a C compiler: …`.
+`SyntaxError: an extern with #include needs a name for the header's functions`. `<cc> -E -x c -I <.v2 folder> -` with `LC_ALL=C`, cached in `~/.v2/cache/build/headers/<k>.i` (`k`: 32 hex of the sha256) while its files are unchanged. No compiler: `LibraryError: cannot read the headers without a C compiler: …`.
 
 ## 17. Custom engines
 
@@ -761,7 +754,7 @@ One validator, `engines/spec::validate`, for a table and a statement's values (a
 | Key | Kinds | Rule | Default |
 |---|---|---|---|
 | `run` | run | a command; one word contains `{file}` | `run`, `build` or `adapter` |
-| `build` | run, build | a command; words contain `{file}` and `{out}`; beside `run` checked, not kept (a run uses `run`) | |
+| `build` | run, build | a command; words contain `{file}` and `{out}`; beside `run` checked and kept: a run uses `run`, `v2 build` compiles with `build` (23.6) | |
 | `adapter` | adapter | a command; no word contains `{file}` | |
 | `ext` | run, build | `[A-Za-z0-9_]+`, one leading `.` dropped | the tag |
 | `startup_timeout` | adapter | seconds ≥ 0; 0 = none | 30 |
@@ -780,7 +773,7 @@ A table named after a built-in tag configures it (18.2). `lang NAME { key: value
 3. Spawned under 8.3 after flushing output: stdin null; stdout inherited (statement) or piped (expression); stderr streamed, last 4096 bytes kept. Spawn failure: LangNotFoundError `could not start '{path}': {os error}`.
 4. `call_timeout` kills the tree: TimeoutError `@{tag} block ran longer than call_timeout ({n}s) and was stopped`.
 5. Wait, kill the tree, reap; delete the file.
-6. Non-zero: ExitError `@{tag} block exited with status {code}` or `@{tag} block was killed by signal {n} ({SIGNAME})`, `data = {status, signal, stderr}`. Else a statement gives `null`, an expression its output minus one trailing newline.
+6. Non-zero: ExitError `@{tag} block exited with status {code}` or `@{tag} block was killed by signal {n} ({SIGNAME})`, `data = {status, signal, stderr}`. Else a statement gives `null`, an expression its output minus one trailing newline. An expression's output past 1 GiB stops the tree: IOError `@{tag} block wrote more than 1 GiB of output: …`.
 
 A `build` language (`build` without `run`, `build::built_custom`) replaces steps 1-2 and 5: the body is built once per run (memoized as 15.1's), in 15.6's cache under the key of `{engine: tag, mode: "build", command, flags: [ext], source}`, into `prog`: on a miss, a temp build folder is the cwd, `{file}` becomes `block.{ext}` and `{out}` `prog`, the output is captured (to `build.log`), and only `prog` and `build.log` stay. The program then runs as steps 3-6 with no args but 17.4's variables. `command[0]` must resolve (cache hit or not). A failed command, or one that made no executable `prog`: BuildError `@{tag} block at {file}:{line} failed to compile: {reason}`; the build folder's path (as given and canonical, then `/`) is taken out of the output, and `block.{ext}:N[:C]` in it becomes the `.v2` place (`UnitLoc`); `reason` is, for a command that succeeded, `the command ended without making {out} (prog)` or `{out} (prog) isn't an executable file`, else the first line that says `error:` (any case) else the last line else `the compiler failed ({status})`, without its leading place; the error is at the reason's place, else the output's first, else the tag; `data = {output}` (mapped, 64 KiB), and uncaught it prints up to 20 other lines.
 
@@ -815,7 +808,7 @@ The project's `v2.toml` is the only file. `~` is `$HOME` (`config::home_dir()`, 
 
 ### 18.2 Schema
 
-`[lang.T] program` (a command, 17.1: the whole argv with `{file}` for ruby, java, cs; no `{file}` for a worker), `flags` (c, cpp, rust, zig, go; an array), `startup_timeout` (30; py, js, lua, adapter), `call_timeout` (0); `run` or `adapter`, `ext` (custom); `[python] venv`. Errors: `[lang.ruby]: program must contain {file}`; `[lang.ts]: ts runs on the js language; configure [lang.js]`; `[lang.node] names a program, not a language: …`; `built-in language 'py' can't take 'run': name its program with program = …`. The names before 11.6: `[engines.py] is [lang.py] now: rename the section`; `[lang.py] command is program now: rename the key`; a custom table with `kind` or `command`: `[lang.r]: a custom language's command is run = "…" (with {file}) or adapter = "…" now, in place of kind and command`.
+`[lang.T] program` (a command, 17.1: the whole argv with `{file}` for ruby, java, cs; no `{file}` for a worker), `flags` (c, cpp, rust, zig, go; an array), `startup_timeout` (30; py, js, lua, adapter), `call_timeout` (0); `run`, `build` or `adapter`, `ext` (custom, 17.1); `[python] venv`. Errors: `[lang.ruby]: program must contain {file}`; `[lang.ts]: ts runs on the js language; configure [lang.js]`; `[lang.node] names a program, not a language: …`; `built-in language 'py' can't take 'run': name its program with program = …`. The names before 11.6: `[engines.py] is [lang.py] now: rename the section`; `[lang.py] command is program now: rename the key`; a custom table with `kind` or `command`: `[lang.r]: a custom language's command is run = "…" (with {file}) or adapter = "…" now, in place of kind and command`.
 
 ### 18.3 Layers and merging
 
@@ -841,7 +834,7 @@ Probes engines anew; prints `LANGUAGE STATUS VERSION FROM COMMAND`, `notes:`, `c
 
 ### 19.3 v2 check
 
-Parses FILE and its imports, reports SyntaxErrors and undeclared names, runs nothing: `check main.v2: 2 files, 0 errors`. Exit 1 on errors.
+Parses FILE and its imports, reports SyntaxErrors, `import`s of `.v2` files that can't work (missing, circular) and undeclared names, runs nothing: `check main.v2: 2 files, 0 errors`. Exit 1 on errors.
 
 ### 19.4 v2 cache clean
 
@@ -855,7 +848,7 @@ Deletes `~/.v2/cache/`; exit 0 (2: no home).
 
 ### 20.1 Trust boundary
 
-Same-user tool, no sandbox. Data never becomes code; nothing runs through the cwd, `PATH` or the cache.
+Same-user tool, no sandbox. Data never becomes code; no code the user didn't choose runs through the cwd, a relative `PATH` entry or the caches (20.2).
 
 ### 20.2 Threats and mitigations
 
@@ -897,7 +890,7 @@ Rows: failures with effects past the error raised; static SyntaxErrors aren't li
 | Bridged call over `call_timeout` | TimeoutError | 8.5 | killed; Dead |
 | Bad or oversize frame, out-of-order reply | ProtocolError | 9.11 | killed; Dead |
 | Output below the language level | none | 9.9 | on stderr |
-| Panic or exception in an export | ForeignError | 15.4 | library stays |
+| Panic or exception in an export | ForeignError (a Zig panic ends the run with 1: 15.9) | 15.4 | library stays |
 | Native crash, `exit()`, `abort()` | none | 16.7 | process gone; run dir left |
 | Run engine or program exits non-zero | ExitError | 17.3 | `data.stderr` tail |
 | Run engine or program over `call_timeout` | TimeoutError | 17.3 | tree killed |
@@ -918,9 +911,9 @@ Rows: failures with effects past the error raised; static SyntaxErrors aren't li
 | Script path not UTF-8 | usage error | 2.1 | exit 2 |
 | Interpreter thread can't start | `v2: cannot start the interpreter thread: <reason>` | 1.3 | exit 1 |
 | Failed write of worker output | IOError | 9.9 | worker runs on |
-| Host out of memory | abort | 5.3 | run dir stays |
+| Host out of memory | abort | 20.3 | run dir stays |
 | Failed write of a diagnostic | none | 6.5 | exit unchanged |
-| SIGINT, SIGTERM, SIGHUP, SIGQUIT | none | 6.5 | trees killed; exit 130; no `finally` |
+| SIGINT, SIGTERM, SIGHUP, SIGQUIT | none | 6.5 | trees killed; V2 ends by the signal; no `finally` |
 | `exit(code)` | none | 6.5 | no `finally`; `bye`, kill after 1 s |
 | Host panic | none | 6.5 | children killed; exit 101 |
 | `parallel` can't fork | Error if no copy | 5.15 | fewer copies |
@@ -932,11 +925,11 @@ Rows: failures with effects past the error raised; static SyntaxErrors aren't li
 
 ### 22.1 Layout
 
-`tests/run.rs` (harness, CLI tests); `tests/{host, engines, cross, imports, sweep, docs, install, compiled, ffi, custom}`; `examples/fake_adapter.rs`.
+`tests/run.rs` (harness, CLI tests); `tests/{host, engines, cross, imports, sweep, docs, install, compiled, ffi, custom, build}`; `examples/{fake_adapter, vep_check}.rs`.
 
 ### 22.2 The `.v2` harness
 
-Each `tests/**/*.v2` outside `fixtures/` runs as `v2 <file>` in its folder; headers `requires`, `exit`, `stderr`, `args`, `platform`, `timeout`, `built` (why the output differs built: `V2_TEST_BUILD` skips the test, 23.6); stdout must equal `<name>.out`. Fresh `HOME`. `V2_TEST_REQUIRE` makes SKIPs fail. Debug-only `V2_TEST_` switches: `PANIC`, `NO_VM`, `NO_JIT`, `JIT_ALL`, `PANIC_STEP`, `NO_TYPED`, `MAX_READ`, `PARK_MS`. `V2_TEST_BUILD`, `V2_TEST_BUILT_RUN`: 23.4.
+Each `tests/**/*.v2` outside `fixtures/` runs as `v2 <file>` in its folder; headers `requires`, `exit`, `stderr`, `args`, `platform`, `timeout`, `built` (why the output differs built: `V2_TEST_BUILD` skips the test, 23.6); stdout must equal `<name>.out`. Fresh `HOME`. `V2_TEST_REQUIRE` makes SKIPs fail. Debug-only `V2_TEST_` switches: `PANIC`, `NO_VM`, `NO_JIT`, `JIT_ALL`, `PANIC_STEP`, `PANIC_COPY`, `NO_TYPED`, `MAX_READ`, `PARK_MS`, `EXEC_PAUSE`, `UID`, `VM_WHY`, `VM_DUMP`, `BUILD_OUT`, `BUILD_KEEP`. `V2_TEST_BUILD`, `V2_TEST_BUILT_RUN`: 23.4.
 
 ### 22.3 Rust unit and protocol tests
 
@@ -983,8 +976,7 @@ IDs are in the tests' comments or names (not R28, R68, R69).
 - R37 `custom/bridged`: each fake-adapter mode gives its ch. 21 row.
 - R38 `depth`: depth 64 works; 65 is RecursionError.
 - R39 `bom_crlf`: BOM and CRLF files run.
-- R40 run.rs: SIGINT or SIGTERM in a `@py` block → 130, cleaned up.
-- R41 `engines/resolve`: a Store placeholder is skipped.
+- R40 run.rs: SIGINT or SIGTERM in a `@py` block → V2 ends by the signal, cleaned up.
 - R42 `ts/strip`: typed `@ts` exports.
 - R43 `export_star`: what `@export { * }` takes.
 - R44 `module_names`: an invalid module name is ImportError.
@@ -1010,7 +1002,6 @@ IDs are in the tests' comments or names (not R28, R68, R69).
 - R64 `lazy/failures`: failures and depth in the waiting line.
 - R65 run.rs: a parked worker keeps its state.
 - R66 `scopes`: reads before a local `let` see the outer name.
-- R67 `engines/resolve`: a placeholder is probed once.
 - R68 `engines/lua`: the Lua engine.
 - R69 `parallel`: results, errors, Ctrl+C.
 
@@ -1028,7 +1019,7 @@ The script and its V2 imports compiled to C and built with the C runtime `v2rt` 
 
 ### 23.1 What builds
 
-Plain V2, blocks of every language, `import`s from blocks and packages, `extern`, `has_lang` and `lang` (23.6). Not: a `lang` statement with a value that isn't a literal (`carried::literal`: null, bool, number, `-` number, string without `${}`, list of those), a second `lang` statement for a tag when one of the two has `build` (which one runs decides the build), and in a program that carries the runtime any use of the builtin `parallel` (it copies the process, its sessions with it): `FILE:LINE:COL: v2 build can't build <what>: run the script with v2 FILE`, exit 1. A block that doesn't compile, or an `extern`'s headers that can't be read, stop the build with the error a run raises there, printed as uncaught (exit 1); a `build:` beside `run:` whose paths 18.1 can't rewrite, with that configuration error (exit 2). A compiled or `build:` language whose toolchain isn't found doesn't stop it (`lang/<id>`, 23.6). Without all of these: no `v2.toml`, no workers. `script_dir()` is the executable's folder.
+Plain V2, blocks of every language, `import`s from blocks and packages, `extern`, `has_lang` and `lang` (23.6). Not: a `lang` statement with a value that isn't a literal (`carried::literal`: null, bool, number, `-` number, string without `${}`, list of those), and a second `lang` statement for a tag when one of the two has `build` (which one runs decides the build): `FILE:LINE:COL: v2 build can't build <what>: run the script with v2 FILE`, exit 1. A block that doesn't compile, or an `extern`'s headers that can't be read, stop the build with the error a run raises there, printed as uncaught (exit 1); a `build:` beside `run:` whose paths 18.1 can't rewrite, with that configuration error (exit 2). A compiled or `build:` language whose toolchain isn't found doesn't stop it (`lang/<id>`, 23.6). Without all of these: no `v2.toml`, no workers. `script_dir()` is the executable's folder.
 
 ### 23.2 The compiler
 
@@ -1041,7 +1032,7 @@ C11, libc only, `src/build/v2rt/`, message for message with the Rust runtime (`j
 **Cycles** (`gc.c`). A container refers to older ones when it is made, so a cycle has a list or dict that a container was stored in later (`v2_stored`; also host.c's back references), or the scope of a function in it. These are marked (`v2_mark`), the scope when it ends and something still holds it (`v2_leave`). When only the functions in its own names hold it, it goes at once, with them. A count that goes down costs only the count. Code that fills a list or dict nothing can reach yet uses `v2_list_add`, `v2_dict_put` or `v2_dict_add`, which mark nothing.
 
 Trial deletion runs from the marked ones, at a mark (`look`):
-- once 10,000 more of them live than the last collection left, or as many more as the containers it found alive;
+- once 10,000 more of them live than the last collection left, or as many more as the containers it found alive if that is more;
 - once the program has 64 MB more memory than the last collection for memory left, or twice as much when that one didn't pay (it freed less than it found alive). Few marked ones may hold a lot, so the next collections come after as many marks as this one had, for as long as they pay. `/proc/self/statm` is read only after `malloc` gave another 16 to 64 MB (`v2_taken`).
 
 ### 23.4 Conformance
@@ -1056,7 +1047,7 @@ Only for scripts without blocks: under `v2 FILE` a block runs as the run runs it
 
 `build/carried.rs`, `v2rt/host.c`, `v2rt/v2host.h`. One implementation of blocks: `engines/` serves the compiled code; nothing of it is in C.
 
-**The file.** `[this v2 as current_exe() reads][payload][trailer]`, written through `put_in_place`. Trailer, the last 32 bytes: payload offset, length and sum (u64 LE; `carried::sum`, over the payload eight bytes at a time), `V2CARRY1`; it counts only when offset + length + 32 is the file's size. Payload: entries `name length u32, name, data length u64, data`: `prog.so`, `entry` (the script's path from its folder: its name), `src/<FileId>` for every file of the build's source map in id order (`path from the entry's folder \0 shown name \0 text`), and what `v2 build` compiled: `unit/<FileId>/<offset>` (a compiled block's library or program, a `build:` block's program), `go` (the run's Go library, 15.4), `extern/<FileId>/<offset>` (what the preprocessor printed for an `extern`'s `#include` lines, 16.11), `lang/<id>` for each compiled or `build:` language with blocks (empty: built; else the `LangNotFoundError`'s message, hint and detail, NUL-separated, raised where a block of it is reached, `carried::lang_missing`; `has_lang` of such a language answers from it, `lang_built`).
+**The file.** `[this v2 as current_exe() reads][payload][trailer]`, written through `carry_in_place`. Trailer, the last 32 bytes: payload offset, length and sum (u64 LE; `carried::sum`, over the payload eight bytes at a time), `V2CARRY1`; it counts only when offset + length + 32 is the file's size. Payload: entries `name length u32, name, data length u64, data`: `prog.so`, `entry` (the script's path from its folder: its name), `src/<FileId>` for every file of the build's source map in id order (`path from the entry's folder \0 shown name \0 text`), and what `v2 build` compiled: `unit/<FileId>/<offset>` (a compiled block's library or program, a `build:` block's program), `go` (the run's Go library, 15.4), `extern/<FileId>/<offset>` (what the preprocessor printed for an `extern`'s `#include` lines, 16.11), `lang/<id>` for each compiled or `build:` language with blocks (empty: built; else the `LangNotFoundError`'s message, hint and detail, NUL-separated, raised where a block of it is reached, `carried::lang_missing`; `has_lang` of such a language answers from it, `lang_built`).
 
 **Start.** `main` opens its own executable and reads the last 32 bytes before it reads arguments (`carried::locate`). Without a trailer the file is `v2` when it ends where its ELF image ends (after the section headers: `image_end`); a longer one is a program cut short or changed, and so is a payload that doesn't sum to the trailer's sum: `v2: this program can't start: its file was cut short or changed: copy or build it again`, exit 1, whatever the arguments. With a trailer no argument is `v2`'s (`Command::Carried`); `v2.toml` is read from the executable's folder (errors: exit 2). `carried::run`, on the interpreter thread: the sources added to a `SourceMap` in id order and read by the run's lexer and parser, so FileIds, unit ids and spans are the build's; one `Interp` (`carried: true`) with a `FileScope` per file, which never runs V2 code; `prog.so` from a memfd by `dlopen("/proc/self/fd/N")`, else from a file in the run folder; then `v2_carried(host, prog, argc, argv, stack, early)`. The runtime's thread, signals, watchdog and run folder are a run's.
 
@@ -1090,9 +1081,9 @@ Only for scripts without blocks: under `v2 FILE` a block runs as the run runs it
 
 **Whose a process is.** Before it starts a language, the trial's V2 calls `access("\x01v2-lang/<id>")` (`trial::mark`; `exec()` marks with `exec()`, a compiled block's own program with `block()`). The next process that thread forks, and all below it, are that language's, until one of them runs another program: its files, and those of what it starts, aren't recorded, and `others` has their paths for the report (a script's `#!` interpreter too), and the language's own program where a process started it by its name alone, which `PATH` won't find. V2's own process, version probes and `parallel`'s copies have no mark; of V2's own files only the libraries it opens are kept (`libs`: `extern`'s, and what compiled blocks link), and of a compiled block's program too. The language's program is what its first process ran last, with V2's own arguments still at the end: so a version manager's shim or `#!/usr/bin/env` gives way to what it ran, and the files it used are dropped. `#!` lines are read by hand (the kernel's own exec makes no call). Other last arguments: exit 1, `name the program itself`.
 
-**What is packed.** A recorded file that exists and that the user may read, that the run didn't write and ARGS don't name, when its name or its real path is
+**What is packed.** A recorded file that exists and that the user may read, that the run didn't write and ARGS don't name, when its name (one with `..` in it: the same name without, when that is the same file; `place`) or its real path is
 - in the project folder (`cfg.root`), whichever languages were chosen, but not in a `__pycache__`, not a venv of a language left to the machine, and not a hidden name of the home folder when the project folder holds the home folder: files the languages read, programs they start, libraries V2 opens; or
-- for a chosen language, in `SYSTEM` (`/usr`, `/lib*`, `/bin`, `/sbin`, `/opt`, `/nix/store`, `/gnu/store`), in a folder its program is installed in (`installed_in`: `../` of its `bin`, else its own folder, but never one the home folder is in), or in `~/.local/lib`.
+- for a chosen language, in `SYSTEM` (`/usr`, `/lib*`, `/bin`, `/sbin`, `/opt`, `/nix/store`, `/gnu/store`), in a folder its program is installed in (`installed_in`: `../` of its `bin`, else its own folder, but never one the home folder is in, nor `~/.local`), or in `~/.local/lib`.
 
 The run wrote a file whose change time (ctime) is that of the trial's executable or later: `v2 build` wrote that last, and a write, a rename and a link by any process change it, while opening a file to write doesn't (SQLite opens every database so). ARGS name a file or folder by the whole argument or by what follows its first `=`; a folder the script is in names nothing.
 

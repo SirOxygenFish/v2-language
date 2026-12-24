@@ -1,13 +1,16 @@
 # V2
 
-> **V2 runs on Linux on 64-bit Intel/AMD (x86-64).** What's here works and is tested there; v0.1.0-alpha.2 was the last build
-> for Windows and macOS. V2 is young: things can still change
-> ([Known limitations](#known-limitations)). Found a bug? [Tell us](#reporting-bugs).
+> **V2 runs on Linux on 64-bit Intel/AMD (x86-64).** What's here works and is tested there; on
+> Windows, install it inside WSL. v0.1.0-alpha.2 was the last build for Windows and macOS. V2 is
+> young: things can still change ([Known limitations](#known-limitations)). Found a bug? [Tell
+> us](#reporting-bugs).
 
-V2 is a small scripting language for gluing other languages together. One `.v2` file holds
-Python, JavaScript, TypeScript, Lua, C, C++, Rust, Zig and Go code in blocks, and its functions
-call each other across languages as if they were one program. V2 itself stays tiny: the libraries
-come from Python, npm and the rest.
+V2 is a small scripting language for gluing other languages together. One `.v2` file holds Python,
+JavaScript, TypeScript, Lua, C, C++, Rust, Zig and Go code in blocks, and its functions call each
+other across languages as if they were one program. Ruby, Java and C# blocks run as scripts, you can
+add [other languages](DOCS.md#13-custom-languages), and
+[`extern`](DOCS.md#12-native-libraries-extern) calls C libraries. V2 itself stays tiny: the
+libraries come from Python, npm and the rest.
 
 ## What you need
 
@@ -17,12 +20,13 @@ come from Python, npm and the rest.
 - **Node.js 22.13 or newer** (but not 23.0 or 23.1), only for `@js` and `@ts` blocks and npm
   packages.
 - **Lua 5.4 or newer**, only for `@lua` blocks.
-- **gcc or clang, rustc, Zig 0.14 or newer, Go 1.21 or newer**, only for the compiled blocks of
-  that language (`@c` and `@cpp`, `@rust`, `@zig`, `@go`).
+- **gcc or clang, rustc, Zig 0.14 or newer, Go 1.21 or newer**, only for the compiled blocks of that
+  language (`@c` and `@cpp`, `@rust`, `@zig`, `@go`). C++ blocks need `g++` or `clang++`; Go blocks
+  and `v2 build` need a C compiler too.
 
 A script without those blocks needs only V2. The ready-made download is for 64-bit Intel/AMD Linux
-with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or later). On anything else,
-[build it from source](#build-from-source).
+with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or later). With an older glibc, [build
+it from source](#build-from-source).
 
 ## Install
 
@@ -32,16 +36,18 @@ Open a terminal, paste this line and press Enter:
 curl -fsSL https://raw.githubusercontent.com/SirOxygenFish/v2-language/main/install.sh | sh
 ```
 
-It puts `v2` in `~/.v2/bin` and adds that folder to your PATH in your shell's startup files
-(it says which). Then open a new terminal. No `curl` (`curl: command not found`)? Install it
+It puts `v2` in `~/.v2/bin` and adds that folder to your PATH in your shell's startup files (it says
+which). Then open a new terminal. No `curl` (`curl: command not found`)? Install it
 (`sudo apt update && sudo apt install curl` on Ubuntu and Debian), or use `wget`, if you have it,
-instead. (As root, as in a container or a fresh WSL distro, leave out `sudo` in every command in
-this README: such a system has none. It has no package lists yet either: run `apt update` once
-before its first `apt install`.)
+instead:
 
 ```bash
 wget -qO- https://raw.githubusercontent.com/SirOxygenFish/v2-language/main/install.sh | sh
 ```
+
+As root, as in a container or a fresh WSL distro, leave out `sudo` in every command in this README:
+such a system has none. It has no package lists yet either: run `apt update` once before its first
+`apt install`.
 
 Settings for the install script (another folder, PATH left alone, an older release, an archive
 you downloaded) and installing by hand are in [DOCS 2](DOCS.md#install).
@@ -67,11 +73,11 @@ v2 doctor
 ```
 
 `v2 doctor` shows every language (Python, Node.js, Lua, the compilers and the rest): found or not,
-its version and where it came from, with the command or the link that installs what is missing
-(for Node.js it is a link, as distributions' own packages are often too old:
-[DOCS, Troubleshooting](DOCS.md#troubleshooting) has the steps). Its last lines sum it up, for
-example `ready: py, js, ts, lua`. The install script puts only `v2` on your computer; to read the whole
-language's guide offline, DOCS.md is in the release archive, next to `v2`.
+its version and where it came from, with the command or the link that installs what is missing,
+except for Ruby, Java and C# (for Node.js it is a link, as distributions' own packages are often too
+old: [DOCS, Troubleshooting](DOCS.md#troubleshooting) has the steps). Its last lines sum it up, for
+example `ready: py, js, ts, lua`. The install script puts only `v2` on your computer; to read the
+whole language's guide offline, DOCS.md is in the release archive, next to `v2`.
 
 ## Quickstart
 
@@ -82,8 +88,8 @@ mkdir -p ~/v2-examples && cd ~/v2-examples
 nano hello.v2
 ```
 
-Paste, then Ctrl+O and Enter to save, Ctrl+X to quit (a bare system may have no `nano`:
-`apt install nano`). Any plain-text editor works, as long as it saves UTF-8.
+Paste the code of example 1 below, then Ctrl+O and Enter to save, Ctrl+X to quit (a bare system may
+have no `nano`: `apt install nano`). Any plain-text editor works, as long as it saves UTF-8.
 
 **1. Plain V2** (needs nothing else). Save this as `hello.v2`:
 
@@ -207,10 +213,11 @@ v2 build --pack stats.v2
 ./stats
 ```
 
-`stats` is one file, about 15 MB (65 MB with Node.js), and runs on a computer that has neither V2 nor
-Python, if its glibc is at least as new as yours. To see what the languages need, `--pack` runs the
-script once; its list says what went in: read it before you give the program to someone.
-[DOCS 15.1](DOCS.md#151-building-a-program) has the rest.
+`stats` is one file, about 13 MB (64 MB with Node.js), and runs on another x86-64 Linux computer
+that has neither V2 nor Python, if its glibc is at least as new as yours. To see what the languages
+need, `--pack` runs the script once, as a real run, and lists the files used in `stats.packlist`,
+beside the script. Read the `packed:` list it prints before you give the program to someone: it says
+what went in. [DOCS 15.1](DOCS.md#151-building-a-program) has the rest.
 
 Coming from Python or JavaScript? [DOCS 2](DOCS.md#coming-from-python-or-javascript) has a table
 of what each thing is called in V2, and the rest of the language in short.
@@ -227,31 +234,25 @@ and a [cookbook](https://github.com/SirOxygenFish/v2-language/blob/main/DOCS.md#
 
 V2 doesn't install packages: it uses the Python and Node.js that `v2 doctor` shows, with the
 packages installed for them. A Python package is imported with `import py.numpy as np` (or
-`import { mean } from py.statistics`), and a `helpers.py` next to the `.v2` file that imports it,
-or in the project folder (where the `v2.toml` of the script you run is), is `py.helpers`, and a
-`stages/clean.py` there is `py.stages.clean` (name yours unlike Python's own
-modules, such as `json` or `numbers`: one Python serves the whole run, with one module per name,
-and V2 says so when another came first). One project serves the run, too: a `.v2` file imported
-from another project uses your script's `v2.toml`, venv and project folder, and only its own
-folder is added for its `.py` files (npm packages are still found from each `.v2` file's own
-folder upward, as Node does). The name you `pip install` isn't always the one you import: PyYAML is
+`import { mean } from py.statistics`), and a `helpers.py` next to the `.v2` file that imports it, or
+in the project folder (where the `v2.toml` of the script you run is), is `py.helpers`, and a
+`stages/clean.py` there is `py.stages.clean` (name yours unlike Python's own modules, such as `json`
+or `numbers`: one Python serves the whole run, with one module per name, and V2 says so when another
+came first). [DOCS 7](DOCS.md#7-importing-foreign-packages) has the rest, such as `.v2` files
+imported from another project. The name you `pip install` isn't always the one you import: PyYAML is
 `py.yaml`, opencv-python `py.cv2`, beautifulsoup4 `py.bs4`, Pillow `py.PIL`.
 
 - **npm:** in your project folder, `npm install lodash` (in WSL, check that `type -P npm` names
   Linux's npm, as the Windows PATH that WSL adds can bring Windows' npm), then
   `import { chunk } from js.lodash`. Names with other characters are quoted (`js."date-fns"`,
-  `js."@scope/pkg"`), a default export is `import { "default" as dayjs } from js.dayjs`, Node's
-  own modules are `js.fs`, `js.path` and so on, and a file of your own next to the script is
+  `js."@scope/pkg"`), a default export is `import { "default" as dayjs } from js.dayjs`, Node's own
+  modules are `js.fs`, `js.path` and so on, and a file of your own next to the script is
   `import { f } from js."./helpers.js"` (a TypeScript one, `ts."./helpers.ts"`; `js.helpers`,
-  without `./`, means an npm package named helpers). If that file uses `import` or `export`
-  and the folder has a `package.json` that says `"type": "commonjs"` (what `npm init` writes since
-  npm 11), it needs `"type": "module"` there, or the extension `.mjs` (`.mts`). A function
-  imported by name brings none of its own properties: for `dayjs.extend` or lodash's `_.chunk`,
-  import the module itself, `import js.dayjs as dayjs`. For an ES module imported whole, what
-  its default export holds is under `.default`: `chalk.default.red("x")`. `js.lodash` loads a
-  package the way `require()` does (a package with separate `import` and `require` builds gives
-  its `require` one), and once per run, like a Python module: a script in another folder with its
-  own copy in its `node_modules` gets the first one too, and V2 says so.
+  without `./`, means an npm package named helpers). If that file uses `import` or `export` and the
+  folder has a `package.json` that says `"type": "commonjs"` (what `npm init` writes since npm 11),
+  it needs `"type": "module"` there, or the extension `.mjs` (`.mts`). A function imported by name
+  brings its own properties too (`dayjs.extend`). For an ES module imported whole, what its default
+  export holds is under `.default`: `chalk.default.red("x")`.
 - **Python:** the system's Python refuses `pip install` outside a virtual environment ("externally-managed-environment"). On Debian and Ubuntu, apt's `python3-<name>`
   packages (`sudo apt install python3-requests`) work with the system Python and need no `v2.toml`;
   for others, make a virtual environment in your project folder:
@@ -283,17 +284,13 @@ folder upward, as Node does). The name you `pip install` isn't always the one yo
   `--no-capture-output` after `run`, as V2 talks to Python over its input and output:
   `program = "conda run --no-capture-output -n sales python"`.
 
-Python and Node.js start when the script first needs them, and then every package a file imports
-from that language loads, in order: at the first call of an imported name (for
-`import py.numpy as np`, the first use of `np.something`), not at the `import` lines. Once that
-language runs, a later `import` loads its package at its own line. A name used
-as a value (`let f = mean`, `print(mean)`) loads its package at its `import` line instead. What a
-package prints when it loads, and the error for a misspelled package name, come at that point.
+Python and Node.js start when the script first needs them, and packages load then. So what a package
+prints when it loads, and the error for a misspelled package name, usually come at the first call of
+an imported name, not at the `import` line ([DOCS 5](DOCS.md#when-a-language-starts) has the rules).
 
 ## Known limitations
 
-- **Linux on 64-bit Intel/AMD (x86-64) only:** the ready-made download isn't code-signed, and V2
-  doesn't build for ARM or other CPUs. v0.1.0-alpha.2 was the last build for Windows and macOS.
+- **Linux on 64-bit Intel/AMD (x86-64) only:** V2 doesn't build for ARM or other CPUs.
 - **Values cross between languages as copies or handles:** numbers, strings, lists and dicts are
   copied; anything else is a handle that works only in its own language (`to_data(h)` makes plain
   data). Blocks don't see V2's variables (pass them in) and can't read standard input.
@@ -309,14 +306,15 @@ The whole list, with the details, is in [DOCS](DOCS.md#known-limitations). Stuck
 ## Uninstall
 
 1. Delete the folder `.v2` in your home folder: it holds V2's caches, and V2 itself unless you
-   installed with `V2_INSTALL_DIR`. If you did, also delete just `v2` from that folder, not the
-   folder. If V2 was ever killed, also delete the `v2-…` folders it left in your temp folder
-   (`/tmp`, or `$TMPDIR`).
-2. Take it off your PATH: in each startup file `install.sh` changed (`~/.bashrc`, `~/.profile` or `~/.bash_profile`, `~/.zshenv`; `grep -ls 'added by
-   install.sh' ~/.bashrc ~/.profile ~/.bash_profile ~/.zshenv` lists them), delete the line
-   `# V2 (added by install.sh)` and the line under it (and `~/.zshenv`, if that leaves it empty);
-   with fish, delete
-   `~/.config/fish/conf.d/v2.fish` (under `$XDG_CONFIG_HOME` instead, if you set it).
+   installed with `V2_INSTALL_DIR` or built it from source. With `V2_INSTALL_DIR`, also delete just
+   `v2` from that folder, not the folder; built from source, run `cargo uninstall v2`. If V2 was
+   ever killed, also delete the `v2-…` folders it left in your temp folder (`/tmp`, or `$TMPDIR`).
+2. Take it off your PATH: in each startup file `install.sh` changed (`~/.bashrc`, `~/.profile` or
+   `~/.bash_profile`, `~/.zshenv`;
+   `grep -ls 'added by install.sh' ~/.bashrc ~/.profile ~/.bash_profile ~/.zshenv` lists them),
+   delete the line `# V2 (added by install.sh)` and the line under it (and `~/.zshenv`, if that
+   leaves it empty); with fish, delete `~/.config/fish/conf.d/v2.fish` (under `$XDG_CONFIG_HOME`
+   instead, if you set it). With zsh and `$ZDOTDIR` set, the file is `$ZDOTDIR/.zshenv`.
 
 ## Reporting bugs
 

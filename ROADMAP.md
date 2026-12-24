@@ -20,16 +20,16 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
 - **Three ways to run a program:**
   - interpreted: a tree walker plus a bytecode VM for functions and loops (INTERNALS 5.12);
   - JIT: copy-and-patch machine code for the VM's code on x86-64 (5.13);
-  - compiled: `v2 build` turns a script into C linked with its own C runtime, `v2rt` (ch. 23);
-    a script with blocks carries V2's runtime, which runs them (23.6; so far blocks of worker
-    and run languages, and imports from blocks and packages).
+  - compiled: `v2 build` turns a script into C linked with its own C runtime, `v2rt` (ch. 23); a
+    script with blocks carries V2's runtime, which runs them, with its compiled blocks built in
+    (23.6); `--pack` puts the languages in the file too (23.7).
   - From its second run, `v2 app.v2` runs a block-free script that took 50 ms or more as its
     built program (23.5).
 - **How other languages get in:**
   - `@py`, `@js`, `@ts` and `@lua` blocks run in worker processes over VEP/1 (ch. 8, 9);
   - `@c`, `@cpp`, `@rust`, `@zig` and `@go` blocks are compiled and loaded into the process (ch. 15);
   - `@ruby`, `@java` and `@cs` are run languages (17);
-  - custom languages, `run` and `adapter` (17);
+  - custom languages, `run`, `build` and `adapter` (17);
   - `extern` for native libraries (16);
   - `@export` and `import` (`@import` in blocks), handles and callbacks across all of them (11,
     13).
@@ -83,7 +83,7 @@ The build plan, and the one place that says where V2 is. [DOCS.md](DOCS.md) says
   - `parallel(items, f)` on forked copies;
   - a native tier for hot number code, later removed in 10.2.
 
-## Phase 10: finish V2 (done 2026-12-17)
+## Phase 10: finish V2 (done 2026-12-18)
 
 Planned 2026-12-15: trim what doesn't pull its weight, fix the known bugs, cut the docs to what
 helps, then a release. The plan: three ways to run a program (interpreted, JIT, compiled) and
@@ -144,10 +144,9 @@ Linux only.
 
 ## Phase 11: the syntax refresh
 
-Planned 2026-12-19 (`proto/syntax-review.md`, my picks 1, 2, 4, 5, 6, 9 and 10): one way to write
-each thing. An old spelling is an error that names the new one, and nothing else changes: each
-step runs every test program with the old binary on the old files and the new binary on the
-rewritten ones, and explains each difference.
+Planned 2026-12-19: one way to write each thing. An old spelling is an error that names the new one,
+and nothing else changes: each step runs every test program with the old binary on the old files and
+the new binary on the rewritten ones, and explains each difference.
 
 - [x] **11.1** Short functions: `x => x * 2`, `(a, b = 2, ...rest) => a + b`, `() => 1` and
       `(x) => { … }`; an anonymous `func(…)` is a `SyntaxError` that names them, and the named
@@ -161,25 +160,26 @@ rewritten ones, and explains each difference.
 - [x] **11.6** "engine" becomes "language": `lang NAME { run: …, adapter: … }` replaces
       `define_engine`, `has_lang` replaces `engine_available`, `[lang.NAME]` in `v2.toml`
       (`program` for a built-in), `V2_LANG_<TAG>`; a command may be a string split into words.
-- [x] **11.7** `build:` for compiled custom languages: `lang cx { build: "cc -x c {file} -o {out}" }`
-      compiles each block once (cached by its text, the command and `ext`) and runs the program
-      as a `run:` block; a failed build is a `BuildError` on the `.v2` line. With both `run:` and
-      `build:`, `v2 FILE` uses `run:` (my call: blocks are interpreted when the program is, and
-      compiled when it is: `v2 build` uses `build:` once it takes blocks, in Plans).
+- [x] **11.7** `build:` for compiled custom languages:
+      `lang cx { build: "cc -x c {file} -o {out}" }` compiles each block once (cached by its text,
+      the command and `ext`) and runs the program as a `run:` block; a failed build is a
+      `BuildError` on the `.v2` line. With both `run:` and `build:`, `v2 FILE` uses `run:` and
+      `v2 build` uses `build:` (my call: blocks are interpreted when the program is, and compiled
+      when it is).
 - [x] **11.8** One `import` in V2 code for files, blocks and packages: `import { a } from stats`,
       `import py.numpy as np`; `@import` stays inside blocks and is a `SyntaxError` in V2 code.
 
 ## Phase 12: built programs carry their languages
 
-My rule (2026-12-19): blocks are interpreted when the V2 program is interpreted and compiled
-when it is compiled; a language that only has an interpreter goes into the executable with only
-what the program uses. The design and its measurements are in `proto/built-languages/design.md`;
-I said yes to 12.1-12.4. `v2 FILE` doesn't change, and a program without blocks builds as before.
+My rule (2026-12-19): blocks are interpreted when the V2 program is interpreted and compiled when it
+is compiled; a language that only has an interpreter goes into the executable with only what the
+program uses. How it works is in INTERNALS 23.6 and 23.7; I said yes to 12.1-12.4. `v2 FILE` doesn't
+change, and a program without blocks builds as before.
 
 - [x] **12.1** `v2 build` takes blocks. The V2 code is compiled to C as before, into a shared
-      object; the executable is the V2 runtime with that object and the sources after it, and
-      the runtime does what blocks need through one API. Checked built against run on the tests
-      that `V2_TEST_BUILD` skips today.
+      object; the executable is the V2 runtime with that object and the sources after it, and the
+      runtime does what blocks need through one API. Checked built against run on the tests that
+      `V2_TEST_BUILD` skipped before this step.
   - [x] **12.1.1** The runtime carries a compiled program; action blocks (worker and run
         languages) with their args, values, functions passed in, handles and errors. 109 tests
         with blocks build now (349 still hold what isn't built), each the same built as run.

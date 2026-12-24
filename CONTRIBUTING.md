@@ -8,7 +8,7 @@ Open an issue and pick "Bug report". The most useful report has:
 
 - the smallest `.v2` script that shows the problem (and any `.py` or `.js` files it imports),
 - what you expected, and what happened, with the whole error message,
-- the output of `v2 doctor`: it shows V2's version, your system, and which engines (Python,
+- the output of `v2 doctor`: it shows V2's version, your system, and which languages (Python,
   Node.js, the compilers…) V2 found.
 
 `v2: internal error: …` (exit code 101) is always a bug in V2, whatever the script does. So is a
@@ -17,21 +17,25 @@ something is welcome as an issue too.
 
 ## Building and testing
 
-V2 runs on Linux. You need Rust (stable) and a C compiler, as in
-[README.md](README.md#build-from-source), and for the engine tests Python 3.10+, Node.js 22.13+,
-Lua 5.4+, g++, Zig 0.14+ and Go 1.21+ (tests that need a missing one are skipped and listed as
-`SKIP`).
+V2 builds and runs on Linux on 64-bit Intel/AMD (x86-64) only. You need Rust (stable) and a C
+compiler, as in [README.md](README.md#build-from-source), and for the engine tests Python 3.10+,
+Node.js 22.13+, Lua 5.4+, g++, Zig 0.14+ and Go 1.21+ (tests that need a missing one are skipped and
+listed as `SKIP`).
 
 ```bash
 cargo build                    # target/debug/v2
-cargo test                     # everything below
+cargo test                     # the unit tests and tests/run.rs (below)
 cargo clippy --all-targets     # must print no warnings
+# the .v2 tests again, as CI runs them: built with `v2 build`, then by `v2 FILE` as built programs
+V2_TEST_BUILD=1 cargo test --test run -- v2_files
+V2_TEST_BUILT_RUN=now cargo test --test run -- v2_files
 ```
 
 `cargo test` runs the unit tests and `tests/run.rs`: every `.v2` file under `tests/`, which must
-print its `.out` file; the command-line tests; and every example in DOCS.md and README.md, which
-must print what the docs say (`tests/docs/`). CI runs the same with current tools, and with the
-oldest supported Python, Node.js, Zig and Go, for every push. `tests/install/smoke.sh` installs a
+print its `.out` file; the command-line tests; and every example in DOCS.md, README.md and llms.txt,
+which must print what the docs say (`tests/docs/`; its `skip.txt` lists the ones that don't run,
+with the reason). CI runs the same with current tools, and with the oldest supported Python,
+Node.js, Rust (for `@rust` blocks), Zig and Go, for every push. `tests/install/smoke.sh` installs a
 release archive into a fresh home folder and follows README.md's quickstart word for word;
 `paths.sh` checks what the install script does with shells, settings and odd inputs (the release
 workflow runs both).

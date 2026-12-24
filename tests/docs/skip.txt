@@ -2,14 +2,12 @@
 # and why. Every other example needs its tests/docs/<key>.out, written from the docs.
 3.11-1   runs git: what it prints depends on the repository it runs in
 4.5-1    prints today's year
-5-3      needs Ruby, which the CI matrix doesn't install; tests/custom/run and tests/custom/builtin cover run engines
+5-3      needs Ruby, which the CI matrix doesn't install; tests/custom/run covers run engines
 7-1      needs the npm package lodash, which the CI matrix doesn't install
 7-2      needs numpy, which the CI matrix doesn't install
 9.2-1    needs pandas, which the CI matrix doesn't install
 11.5-1   downloads the crate fastrand (needs the network); tests/run.rs builds a block with a path crate of its own
-12-1     opens a Windows message box (MessageBoxA); tests/ffi/libc_libm.v2 runs its extern "m" part
 12-2     needs SQLite's library, and prints its version, which differs from machine to machine
-12.4-1   Windows' C runtime (ucrtbase) exports no printf; tests/ffi/variadic.v2 runs printf on Linux and macOS
 12.5-1   needs SQLite's header (libsqlite3-dev), which the CI matrix doesn't install; tests/run.rs reads a header of its own
 13.1-1   needs R (Rscript) and Perl, which the CI matrix doesn't install; tests/custom/run covers run engines
 13.3-1   needs R and a Ruby adapter; tests/custom/define_engine covers the lang statement

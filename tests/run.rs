@@ -7221,7 +7221,7 @@ fn docs_examples_run_as_documented() {
     // prints what tests/docs/<key>.out says, written from the docs; tests/docs/skip.txt says why
     // the others don't. An example in neither, or a file there naming no example, fails, so they
     // can't drift.
-    // Next to `<key>.out` (or `<key>.<os>.out`): `.args` (one per line), `.before` (V2 code put
+    // Next to `<key>.out`: `.args` (one per line), `.before` (V2 code put
     // before the example), `.uses` (`file key`: another example written as that file), and
     // fixtures/<key>/ (files copied next to it).
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -7232,10 +7232,7 @@ fn docs_examples_run_as_documented() {
     let code_of: HashMap<&str, &str> = examples.iter().map(|(k, c)| (k.as_str(), c.as_str())).collect();
     let skip_text = std::fs::read_to_string(dir.join("skip.txt")).unwrap();
     let skips: Vec<&str> = skip_text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_whitespace().next()).collect();
-    let os = "linux";
     let available = engine_availability(&["py", "js", "ts", "c", "cpp", "rust", "zig", "go", "lua"].map(String::from)).unwrap_or_else(|e| panic!("{e}"));
-    // Off Linux `@lua` is still a run engine (until Phase 5's platform step): the docs' Lua
-    // examples are the bridged engine's.
     let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default();
     let read = |name: String| std::fs::read_to_string(dir.join(name)).ok();
     let mut failures = Vec::new();
@@ -7244,7 +7241,7 @@ fn docs_examples_run_as_documented() {
         if skips.contains(&key.as_str()) {
             continue;
         }
-        let Some(want) = read(format!("{key}.{os}.out")).or_else(|| read(format!("{key}.out"))) else {
+        let Some(want) = read(format!("{key}.out")) else {
             failures.push(format!("{key}: no tests/docs/{key}.out (write it from the docs) and not in skip.txt"));
             continue;
         };
@@ -7285,7 +7282,7 @@ fn docs_examples_run_as_documented() {
             failures.push(format!("tests/docs/skip.txt names no example: {key}"));
         }
     }
-    let suffixes = [".linux.out", ".out", ".args", ".before", ".uses"];
+    let suffixes = [".out", ".args", ".before", ".uses"];
     for entry in std::fs::read_dir(&dir).unwrap().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name == "skip.txt" || name == "fixtures" {
