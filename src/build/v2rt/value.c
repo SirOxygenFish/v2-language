@@ -45,7 +45,6 @@ static int freeing;
 /* Objects of up to 288 bytes come from the freed ones of their size (in 16 bytes, `Obj.small`), and
  * those from blocks of 64 KB: malloc and free are most of what a short string or a small list costs.
  * So do the items of a list and the entries of a dict (`v2_arr`), whose size is what `cap` says. */
-#define SMALL 19
 #define CHUNK ((size_t)1 << 16)
 static Obj *freed[SMALL];
 static char *fresh;
@@ -181,10 +180,6 @@ static void drop_key(Str *k) {
     if (k->h.rc < V2_IMMORTAL / 2) v2_decref_obj(&k->h);
 }
 
-/* The few items a list is made with, and a dict's entries, are behind it in its block, until it
- * grows. An empty one's place for them is inside its block too, so no array of its own is there. */
-#define OWN_ITEMS(l) ((V *)((l) + 1))
-#define OWN_ENTRIES(d) ((DEnt *)((d) + 1))
 _Static_assert(sizeof(List) % 16 && sizeof(Dict) % 16, "blocks are 16 bytes and their multiples");
 
 void v2_items_free(List *l) {
@@ -538,7 +533,7 @@ Str *v2_str_try(size_t n) {
 }
 
 List *v2_list_new(size_t cap) {
-    int own = cap <= (SMALL * 16 - 16 - sizeof(List)) / sizeof(V);
+    int own = cap <= FEW_ITEMS;
     List *l = obj_new(sizeof(List) + (own ? cap * sizeof(V) : 0), T_LIST);
     l->len = 0;
     l->cap = cap;
@@ -663,7 +658,7 @@ void v2_dict_setup(void) {
 }
 
 Dict *v2_dict_sized(size_t cap) {
-    int own = cap <= (SMALL * 16 - 16 - sizeof(Dict)) / sizeof(DEnt);
+    int own = cap <= FEW_ENTRIES;
     Dict *d = obj_new(sizeof(Dict) + (own ? cap * sizeof(DEnt) : 0), T_DICT);
     d->n = d->used = 0;
     d->cap = cap;

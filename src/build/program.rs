@@ -959,7 +959,7 @@ fn weigh(e: &Expr) -> (usize, bool) {
 }
 
 /// Whether a dict literal's keys are written out, each once: they need no lookup.
-fn plain_keys(entries: &[(DictKey, Expr)]) -> bool {
+pub(super) fn plain_keys(entries: &[(DictKey, Expr)]) -> bool {
     let mut seen = HashSet::new();
     entries.iter().all(|(k, _)| matches!(k, DictKey::Str(s, _) if seen.insert(&**s)))
 }
@@ -3510,9 +3510,14 @@ impl<'a> Gen<'a> {
 
     fn sure_kinds(&mut self, kinds: u16, items: u16, at: Span, to: &str) {
         if cfg!(debug_assertions) && (kinds, items) != (infer::ALL, infer::ALL) {
-            let at = c_string(format!("{}:{}:{}", self.sm.file(at.file).display, at.line, at.col).as_bytes());
+            let at = self.c_place(at);
             self.line(format!("v2_sure(&{to}, {kinds:#x}, {items:#x}, {at});"));
         }
+    }
+
+    /// A place of the program as a C text, for a debug build's checks.
+    fn c_place(&self, at: Span) -> String {
+        c_string(format!("{}:{}:{}", self.sm.file(at.file).display, at.line, at.col).as_bytes())
     }
 
     /// A block reached (12.1), by the runtime the program carries (23.6): what comes before its

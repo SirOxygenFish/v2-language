@@ -1,0 +1,168 @@
+// A dict made by literals keeps each of their keys in its place, and a list its length, unless something in the program can
+// change that: a built program then reads and writes them there with no look (INTERNALS 23.2).
+
+func tried(f) {
+    try { return f() } catch e { return "${e.type}: ${e.message} ${e.line}:${e.col}" }
+}
+
+// -- keys that are only read and set
+func body(x, m) { return {x: x, v: 0.5, m: m, name: "b${m}"} }
+let bodies = [body(1.0, 1), body(2.0, 2), body(3.0, 3)]
+for a in bodies {
+    for b in bodies {
+        if a.m == b.m { continue }
+        a.v -= (b.x - a.x) * b.m
+        b["x"] = b.x + a.v
+    }
+    a.name += "!"
+    a["m"] *= 2
+}
+print(bodies)
+func tree(n) { return n == 0 ? null : {left: tree(n - 1), n: n, right: n % 2 == 0 ? null : tree(n - 1)} }
+func count(t) { return t == null ? 0 : 1 + count(t.left) + count(t.right) }
+func deepest(t) {
+    let n = 0
+    while t != null { n += t.n; t = t.left }
+    return n
+}
+print(count(tree(9)), deepest(tree(9)), tried(() => count(tree(3).right.right.right)), tried(() => tree(4).right.n))
+func set_left(t, v) { t.left = v; return t }
+print(set_left(tree(1), tree(1)), tried(() => set_left(null, 1)), tried(() => { tree(4).right.left = 5 }))
+
+// -- one key at one place, or at two
+func pair(first) { return first ? {a: 1, b: "one", c: [1]} : {b: "two", a: 2, c: [2]} }
+func like_it(first) { return first ? {a: 1, b: "one", c: [1]} : {a: 2, b: "two", c: [2], d: 4.5} }
+for f in [pair, like_it] {
+    let out = []
+    for i in 0..4 {
+        let p = f(i % 2 == 0)
+        p.a += 10
+        p.b = p.b + "!"
+        p.c.push(p.a)
+        out.push([p.a, p.b, p.c, p])
+    }
+    print(out)
+}
+let mixed = [{k: 1, v: "a"}, {k: 2, v: "b"}, {v: "c", k: 3}]
+let same = [{k: 1, v: "a"}, {k: 2, v: "b"}, {k: 3, v: "c"}]
+print(mixed.map((m) => m.v), same.map((m) => m.v), mixed.map((m) => m.k), same.map((m) => m.k))
+
+// -- keys that come later, or go
+let more = {one: 1, two: 2}
+for i in 0..12 { more["more ${i}"] = i }
+more.two += 40
+more.three = more.one + more.two
+print(more.one, more.two, more.three, len(more), more)
+let named = {one: 1, two: 2}
+func grow(d, n) {
+    if n == 0 { return d }
+    d.four = 4; d.five = 5; d.six = 6; d.seven = 7; d.eight = 8; d.nine = 9; d.ten = 10; d.eleven = 11
+    return grow(d, n - 1)
+}
+print(grow(named, 2).one, named.two, named.eleven, named)
+let gone = {a: 1, b: 2, c: 3}
+print(gone.b, gone.c, gone.remove("a"), gone.b, gone.c, tried(() => gone.a))
+gone.a = 9
+print(gone.a, gone.b, gone.c, gone)
+let later = {a: 1, b: 2, c: 3}
+let any = env("no such name") ?? "b"
+print(later.c, later.remove(any), later.c, later.a, tried(() => later.b), later)
+let copied = {a: 1, b: [2]}.copy()
+copied.c = 3
+print(copied.a, copied.b, copied.c, copied.copy().b)
+let twice = {a: 1, b: 2, a: 3, c: 4}
+let worked = {["a"]: 1, b: 2, [any]: 5, c: 7}
+print(twice.a, twice.b, twice.c, worked.a, worked.b, worked.c, worked)
+let keys = {len: 3, get: 4, keys: 5}
+print(keys.len, keys.get, keys.keys)
+
+// -- how many keys are in the dict's own block, and more
+let nine = {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9}
+let ten = {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10}
+let either = [nine, ten]
+for d in either { d.i += 100; d.a = d.i + d.h }
+print(nine.i, nine.a, ten.i, ten.j, ten.a, either.map((d) => d.g + d.i))
+
+// -- lists: read, set, and past the end
+func dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[-1] }
+func at(xs, i) { return xs[i] }
+let v = [1.0, 2.0, 3.0]
+v[1] = 5.0
+v[-1] *= 2.0
+print(dot(v, [2.0, 3.0, 4.0]), dot(v, v), at(v, 1), at(v, -3), tried(() => at(v, 3)), tried(() => at(v, -4)), v)
+print(tried(() => v[3]), tried(() => v[-4]), tried(() => { v[3] = 1.0 }), tried(() => { v[-4] += 1.0 }))
+let of_two = [[1, 0], [0, 1], [-1, 0], [0, -1]]
+let sum = 0
+for step in of_two { sum = sum * 10 + step[0] * 3 + step[1] }
+print(sum, of_two[2][0], of_two[-1][-1])
+let uneven = [[1], [2, 3], [4, 5, 6]]
+print(uneven.map((u) => u[0]), uneven.map((u) => u[-1]), tried(() => uneven.map((u) => u[1])))
+let some = [[1, 2], [3, 4, 5]]
+print(some.map((u) => u[1]), some.map((u) => u[-2]), tried(() => some[0][2]), some[1][2])
+func ends(u) { return [u[0], u[1], u[-1], u[-2], tried(() => u[2])] }
+print(ends([1, 2]), ends([3, 4, 5]), ends([6.5, 7.5]))
+let none = []
+print(tried(() => none[0]), tried(() => none[-1]))
+
+// -- lists that get longer, shorter, or sorted
+let pushed = [1, 2]
+pushed.push(3)
+print(pushed[-1], pushed[2], pushed[0])
+let popped = [1, 2, 3]
+print(popped.pop(), popped[-1], tried(() => popped[2]))
+let put_in = [1, 2, 3]
+put_in.insert(0, 0)
+print(put_in[0], put_in[-1], put_in[3])
+let plus = [1, 2]
+plus += [3]
+print(plus[-1], plus[2], len(plus), ([1, 2] + [3, 4])[-1], ([1, 2] * 2)[3])
+let order = [3, 1, 2]
+order.sort()
+order[0] += 10
+print(order[0], order[-1], order)
+let by = [[3, "c"], [1, "a"], [2, "b"]]
+by.sort(key: (p) => p[0])
+by[0][1] += "?"
+print(by[0], by[-1][1], by)
+let busy = [3, 1, 2]
+print(tried(() => busy.sort(key: (x) => {
+    if len(busy) < 6 { busy.push(9) }
+    return x
+})), busy[-1], busy)
+let turned = [1, 2, 3]
+turned.reverse()
+print(turned[0], turned[-1])
+func rest(...r) { return r[0] + r[-1] }
+print(rest(1, 2, 3), rest(5))
+
+// -- how many items are in the list's own block, and more
+let fifteen = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+let sixteen = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+for xs in [fifteen, sixteen] { xs[14] += 100; xs[any == "b" ? 1 : 0] = 50 }
+fifteen.sort(reverse: true)
+sixteen.sort()
+print(fifteen[0], fifteen[14], fifteen[-1], sixteen[15], sixteen[-16], sixteen)
+
+// -- what a value put there does
+let ring = {next: null, n: 1}
+ring.next = {next: ring, n: 2}
+print(ring.next.next.n, ring.next.next.next.n)
+let grid = [[0, 0], [0, 0]]
+grid[1] = [7, 8]
+grid[0][1] = grid[1][0]
+print(grid, grid[1][1])
+func swap(p) {
+    let old = p.a
+    p.a = p.b
+    p.b = old
+    return p
+}
+print(swap({a: [1], b: "two"}), swap(swap({a: [1], b: "two"})))
+func replaced() {
+    let p = {a: 1, b: 2}
+    let q = p
+    p.a = (() => { p = {a: 100, b: 200}; return 5 })()
+    p.b += (() => { p = {a: 1000, b: 2000}; return 5 })()
+    return [p, q]
+}
+print(replaced())

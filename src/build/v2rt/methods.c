@@ -612,9 +612,15 @@ int v2m_list_sort(V *self, V *a, int site, V *out) {
         for (size_t i = 0; i < n; i++) sorted[i] = items->items[ix[i].at];
         items->len = 0;
         for (size_t i = 0; i < l->len; i++) v2_dec(l->items[i]);
-        v2_items_free(l);
-        l->items = sorted;
-        l->len = l->cap = n;
+        if (n <= l->cap && l->items == OWN_ITEMS(l)) { /* (Where a program may look for them: V2_ITEM.) */
+            memcpy(l->items, sorted, n * sizeof(V));
+            v2_arr_free(sorted, n * sizeof(V));
+            l->len = n;
+        } else {
+            v2_items_free(l);
+            l->items = sorted;
+            l->len = l->cap = n;
+        }
         free(ix);
         free(tmp);
     }

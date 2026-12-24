@@ -3,7 +3,8 @@
 //! it says. Every way a value gets into a name, a list, a dict, a parameter or a result adds to what
 //! that place may hold, over and over until nothing is added. A list is known by the expression that makes it,
 //! and its items share one place; so is a dict, whose written-out keys have one each. What this can't follow (a
-//! block's or a library's value, what they are given) may hold anything, and so may all that is in it.
+//! block's or a library's value, what they are given) may hold anything, and so may all that is in it. Of a list
+//! or a dict that only literals make, it also finds whether its length or its keys can ever change.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -92,13 +93,21 @@ impl Val {
 struct Shape {
     fields: BTreeMap<Rc<str>, u32>,
     all: u32,
+    /// The keys of the literals that make it, in their order.
+    order: Option<Rc<[Rc<str>]>>,
+    /// They differ, or a key may be removed.
+    loose: bool,
 }
 
 /// The places values are kept in (cells), and the dicts' shapes. `None`: code this can't follow has it, and
 /// it may hold anything; the first of each is that code's own.
+#[derive(Default)]
 struct Graph {
     cells: Vec<Option<Val>>,
     shapes: Vec<Option<Shape>>,
+    /// How many items the lists have whose items are in a cell, each from its start: `None` when they differ, or
+    /// that may change.
+    lengths: HashMap<u32, Option<usize>>,
     changed: bool,
     /// The functions that code can call.
     out: Vec<u32>,
@@ -112,7 +121,7 @@ impl Graph {
 
     fn shape(&mut self, fields: BTreeMap<Rc<str>, u32>) -> u32 {
         let all = self.cell();
-        self.shapes.push(Some(Shape { fields, all }));
+        self.shapes.push(Some(Shape { fields, all, order: None, loose: false }));
         self.shapes.len() as u32 - 1
     }
 
@@ -182,6 +191,34 @@ impl Graph {
     fn items(&self, lists: &[u32]) -> Val {
         lists.iter().fold(Val::default(), |v, &c| v.or(&self.get(c)))
     }
+
+    /// The kinds of what the cell holds.
+    fn kinds(&self, cell: u32) -> u16 {
+        self.cells[cell as usize].as_ref().map_or(ALL, |v| v.kinds)
+    }
+
+    /// The lists of the cell get `n` items as they are made, or may get more or fewer later.
+    fn long(&mut self, cell: u32, n: Option<usize>) {
+        self.lengths.entry(cell).and_modify(|x| *x = x.filter(|_| *x == n)).or_insert(n);
+    }
+
+    /// A literal with these entries makes a dict of the shape.
+    fn keyed(&mut self, shape: u32, entries: &[(DictKey, Expr)]) {
+        let Some(s) = &mut self.shapes[shape as usize] else { return };
+        let keys = || entries.iter().filter_map(|(k, _)| if let DictKey::Str(k, _) = k { Some(k) } else { None });
+        match &s.order {
+            Some(order) if order.len() == entries.len() && order.iter().eq(keys()) => {}
+            None if crate::build::program::plain_keys(entries) => s.order = Some(keys().cloned().collect()),
+            _ => s.loose = true,
+        }
+    }
+
+    /// The keys that the shape's dicts begin with, each in its place for good, and whether none is ever added.
+    fn order(&self, shape: u32) -> Option<(&[Rc<str>], bool)> {
+        let s = self.shapes[shape as usize].as_ref().filter(|s| !s.loose)?;
+        let order = s.order.as_deref()?;
+        Some((order, order.len() == s.fields.len() && self.kinds(s.all) == 0))
+    }
 }
 
 /// A function the program can call: one of its own, or one of the library (`decl` is `None`).
@@ -211,9 +248,10 @@ impl Given {
 /// What the program can hold (see the top of this file).
 #[derive(Default)]
 pub(super) struct Types {
-    /// By the expression's address: its kinds, and those of its items when it may be a list.
-    exprs: HashMap<usize, (u16, u16)>,
-    names: HashMap<Var, u16>,
+    g: Graph,
+    /// What each expression may give, by its address, and each name's cell.
+    vals: HashMap<usize, Val>,
+    vars: HashMap<Var, u32>,
     /// The kinds at the member or item an assignment is to, by the address of what has it.
     places: HashMap<usize, u16>,
     /// The method calls, by their addresses, that may be of a dict's own function.
@@ -223,12 +261,36 @@ pub(super) struct Types {
 impl Types {
     /// The kinds of value `e` can give; none, when it never gives one.
     pub(super) fn of(&self, e: &Expr) -> u16 {
-        self.exprs.get(&addr(e)).map_or(ALL, |k| k.0)
+        self.vals.get(&addr(e)).map_or(ALL, |v| v.kinds)
     }
 
     /// The kinds of the items of the lists `e` can give.
     pub(super) fn items(&self, e: &Expr) -> u16 {
-        self.exprs.get(&addr(e)).map_or(ALL, |k| k.1)
+        self.vals.get(&addr(e)).map_or(ALL, |v| v.lists.iter().fold(0, |kinds, &c| kinds | self.g.kinds(c)))
+    }
+
+    /// How many items the lists `e` can give have for good, the fewest and the most, when each does.
+    pub(super) fn lengths(&self, e: &Expr) -> Option<(usize, usize)> {
+        let lists = &self.vals.get(&addr(e))?.lists;
+        lists.iter().try_fold((usize::MAX, 0), |(least, most), c| {
+            let n = self.g.cells[*c as usize].as_ref().and(self.g.lengths.get(c).copied())??;
+            Some((least.min(n), most.max(n)))
+        })
+    }
+
+    /// The place of `key` among the entries of each dict that `e` can give, for good, and the most entries one can have.
+    pub(super) fn entry(&self, e: &Expr, key: &str) -> Option<(usize, usize)> {
+        let mut found = None;
+        for &s in &self.vals.get(&addr(e))?.dicts {
+            let (order, all) = self.g.order(s)?;
+            let at = order.iter().position(|k| **k == *key)?;
+            let (first, most) = found.unwrap_or((at, 0));
+            if at != first {
+                return None;
+            }
+            found = Some((at, if all { order.len().max(most) } else { usize::MAX }));
+        }
+        found
     }
 
     pub(super) fn owned(&self, call: &Expr) -> bool {
@@ -241,7 +303,7 @@ impl Types {
 
     /// The kinds of value a name can hold once it is declared.
     pub(super) fn name(&self, v: Var) -> u16 {
-        self.names.get(&v).copied().unwrap_or(ALL)
+        self.vars.get(&v).map_or(ALL, |&c| self.g.kinds(c))
     }
 
     /// `imports`: the file each import statement finds, by its own file and place.
@@ -249,7 +311,7 @@ impl Types {
         let mut w = Walk {
             ix,
             imports,
-            g: Graph { cells: vec![None], shapes: vec![None], changed: false, out: Vec::new() },
+            g: Graph { cells: vec![None], shapes: vec![None], ..Graph::default() },
             vars: HashMap::new(),
             known: HashSet::new(),
             lists: HashMap::new(),
@@ -285,14 +347,7 @@ impl Types {
                 return Types::default();
             }
         }
-        let mut t = Types { places: std::mem::take(&mut w.places), owned: std::mem::take(&mut w.owned), ..Types::default() };
-        for (&e, v) in &w.vals {
-            t.exprs.insert(e, (v.kinds, w.g.items(&v.lists).kinds));
-        }
-        for (&v, &c) in &w.vars {
-            t.names.insert(v, w.g.get(c).kinds);
-        }
-        t
+        Types { g: w.g, vals: w.vals, vars: w.vars, places: w.places, owned: w.owned }
     }
 }
 
@@ -397,6 +452,7 @@ impl<'a> Walk<'a, '_> {
     /// A new list made by the expression at `at`, with the items `v` can be.
     fn new_list(&mut self, at: usize, v: &Val) -> Val {
         let c = self.list_at(at);
+        self.g.long(c, None);
         self.g.flow(v, c);
         Val::list(c)
     }
@@ -810,6 +866,9 @@ impl<'a> Walk<'a, '_> {
                     self.new_list(at, &v)
                 }
                 "get" | "remove" => {
+                    if let ("remove", Some(s)) = (name, &mut self.g.shapes[s as usize]) {
+                        s.loose = true;
+                    }
                     let key = args.first().and_then(|a| if let Arg::Pos(e) = a { literal(e) } else { None });
                     let default = if name == "get" { self.arg(&given, 1, "default").unwrap_or(Val::of(NULL)) } else { Val::default() };
                     self.g.read(s, key).or(&default)
@@ -854,6 +913,9 @@ impl<'a> Walk<'a, '_> {
 
     fn list_method(&mut self, lists: &[u32], name: &str, given: &Given, at: usize) -> Val {
         let items = self.g.items(lists);
+        if matches!(name, "push" | "insert" | "pop") {
+            lists.iter().for_each(|&c| self.g.long(c, None));
+        }
         match name {
             "push" | "insert" => {
                 let new = if name == "push" { given.pos.iter().chain(&given.more).fold(Val::default(), |v, x| v.or(x)) } else { self.arg(given, 1, "x").unwrap_or_default() };
@@ -911,11 +973,13 @@ impl<'a> Walk<'a, '_> {
             }
             ExprKind::List(items) => {
                 let c = self.list_at(addr(e));
+                self.g.long(c, Some(items.len()));
                 items.iter().for_each(|x| self.part(x, c));
                 Val::list(c)
             }
             ExprKind::Dict(entries) => {
                 let shape = self.dict_at(addr(e));
+                self.g.keyed(shape, entries);
                 for (k, x) in entries {
                     let key = match k {
                         DictKey::Str(text, _) => Some(&**text),

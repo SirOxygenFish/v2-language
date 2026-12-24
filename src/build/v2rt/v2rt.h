@@ -114,6 +114,19 @@ typedef struct Dict {
     int named;     /* a key of it may be, or have been, a dict method's name */
 } Dict;
 
+/* Blocks of fewer than SMALL times 16 bytes come from lists of freed ones (value.c). The few items a list is made
+ * with, and a dict's entries, are behind it in its block, until it grows. An empty one's place for them is inside its
+ * block too, so no array of its own is there. */
+#define SMALL 19
+#define FEW_ITEMS ((SMALL * 16 - 16 - sizeof(List)) / sizeof(V))
+#define FEW_ENTRIES ((SMALL * 16 - 16 - sizeof(Dict)) / sizeof(DEnt))
+#define OWN_ITEMS(l) ((V *)((l) + 1))
+#define OWN_ENTRIES(d) ((DEnt *)((d) + 1))
+/* Item i of the list at o, when it was made with n items at most and its length never changes; the value of entry i
+ * of the dict at o, when it was made with that one, has n at most and never loses one (INTERNALS 23.2). */
+#define V2_ITEM(o_, n, i) (&((n) <= FEW_ITEMS ? OWN_ITEMS((List *)(o_)->o) : ((List *)(o_)->o)->items)[i])
+#define V2_FIELD(o_, n, i) (&((n) <= FEW_ENTRIES ? OWN_ENTRIES((Dict *)(o_)->o) : ((Dict *)(o_)->o)->e)[i].v)
+
 typedef struct Layout {
     int n;
     Str *const *names;
@@ -712,6 +725,8 @@ void v2_ended(Frame **F, int nf, V *t, int nt, V *L, int nl); /* aborts if one o
 /* Aborts unless what the build proved of a value holds: its kind and its items' are among these, a bit
  * each (`1 << T_...`). `at`: the program's line. */
 void v2_sure(const V *v, unsigned kinds, unsigned items, const char *at);
+/* The same of a list's length, from least to most and never another; of a dict's entry `least`, always `key`'s. */
+void v2_fixed(const V *v, size_t least, size_t most, const Str *key, const char *at);
 #endif
 Frame *v2_frame(const Layout *l, Frame *parent); /* holds parent */
 void v2_leave(Frame *f);                         /* a scope ends: its frame, trimmed if held (5.6) */
@@ -999,6 +1014,11 @@ static inline V *v2_li(const V *o, int64_t i) {
     List *l = (List *)o->o;
     if (i < 0) i += (int64_t)l->len;
     return (uint64_t)i < l->len ? &l->items[i] : NULL;
+}
+/* The same of a list whose length is always n. */
+static inline V *v2_ln(const V *o, size_t n, int64_t i) {
+    if (i < 0) i += (int64_t)n;
+    return (uint64_t)i < n ? V2_ITEM(o, n, i) : NULL;
 }
 static inline V *v2_ds(const V *o, const Str *k, uint32_t *at) {
     Dict *d = (Dict *)o->o;

@@ -46,14 +46,17 @@ pub(super) struct Place {
     of: String,
     null: bool,
     key: Key,
+    /// Where it always is, unless `of` is null: an item of a list whose length never changes, or a key that its dict
+    /// was made with and never loses.
+    there: Option<String>,
     /// Where the program has it.
     at: Span,
     site: usize,
 }
 
 enum Key {
-    /// The C int of an index.
-    At(String),
+    /// The C int of an index, and the list's length when that never changes.
+    At(String, Option<usize>),
     /// A C `V *` to a text.
     Text(String),
     /// A written key: its text, where it was found last (`KA`), and whether it is written `o.k`.
@@ -64,10 +67,12 @@ impl Place {
     /// The C that finds it, NULL when there is none.
     pub(super) fn find(&self) -> String {
         let of = &self.of;
-        let find = match &self.key {
-            Key::At(i) => format!("v2_li({of}, {i})"),
-            Key::Text(k) => format!("v2_dt({of}, {k})"),
-            Key::Named { name, cell, .. } => format!("v2_ds({of}, {name}, {cell})"),
+        let find = match (&self.there, &self.key) {
+            (Some(there), _) => there.clone(),
+            (_, Key::At(i, Some(n))) => format!("v2_ln({of}, {n}, {i})"),
+            (_, Key::At(i, None)) => format!("v2_li({of}, {i})"),
+            (_, Key::Text(k)) => format!("v2_dt({of}, {k})"),
+            (_, Key::Named { name, cell, .. }) => format!("v2_ds({of}, {name}, {cell})"),
         };
         if self.null { format!("(({of})->t == T_NULL ? NULL : {find})") } else { find }
     }
@@ -75,7 +80,7 @@ impl Place {
     /// The C that puts the C place `v` under its key, there or not.
     fn put(&self, v: &str) -> String {
         match &self.key {
-            Key::At(_) => unreachable!("an index is of an item that is there"),
+            Key::At(..) => unreachable!("an index is of an item that is there"),
             Key::Text(k) => format!("v2_put_text({}, {k}, &{v});", self.of),
             Key::Named { name, cell, .. } => format!("v2_put_key({}, {name}, {cell}, &{v});", self.of),
         }
@@ -84,7 +89,7 @@ impl Place {
     /// Its key as a C `Str *`, and whether it is written `o.k`; an index has none.
     fn name(&self) -> Option<(String, bool)> {
         match &self.key {
-            Key::At(_) => None,
+            Key::At(..) => None,
             Key::Text(k) => Some((format!("(Str *)({k})->o"), false)),
             Key::Named { name, member, .. } => Some((name.clone(), *member)),
         }
@@ -94,13 +99,18 @@ impl Place {
     fn none(&self, hint: i64, flags: u8) -> String {
         let (of, site) = (&self.of, self.site);
         match (&self.key, self.name()) {
-            (Key::At(i), _) => format!("v2_no_item({of}, {i}, {site}, {hint}, {flags})"),
+            (Key::At(i, _), _) => format!("v2_no_item({of}, {i}, {site}, {hint}, {flags})"),
             (_, name) => {
                 let (name, member) = name.expect("a key");
                 format!("v2_no_key({of}, {name}, {site}, {hint}, {})", member as u8)
             }
         }
     }
+}
+
+/// `n` in C, when it may be the most there is.
+fn size(n: usize) -> String {
+    if n == usize::MAX { "SIZE_MAX".into() } else { n.to_string() }
 }
 
 /// The key of an item or member that is written out: `d["k"]` and `d.k`.
@@ -351,26 +361,70 @@ impl<'a> Gen<'a> {
     pub(super) fn place_in(&mut self, obj: &'a Expr, key: Result<&'a Expr, &'a Name>, at: Span, still: bool) -> (Place, Vec<usize>) {
         let (of, mut held) = self.holder(obj, still && key.map_or(true, |index| self.still(index)));
         let site = self.site(at);
+        let mut there = None;
         let key = match (written_key(key), key) {
-            (None, Ok(index)) if self.typed.kinds(index) == INT => Key::At(self.num(index, INT)),
+            (None, Ok(index)) if self.typed.kinds(index) == INT => {
+                let long = self.typed.lengths(obj);
+                if let Some((least, most)) = long {
+                    self.fixed(&of, (least, most), "NULL", at);
+                    if let ExprKind::Int(i) = index.kind {
+                        let i = if i < 0 && least == most { i + most as i64 } else { i };
+                        there = (0..least as i64).contains(&i).then(|| format!("V2_ITEM({of}, {most}, {i})"));
+                    }
+                }
+                Key::At(self.num(index, INT), long.filter(|(least, most)| least == most).map(|n| n.0))
+            }
             (None, Ok(index)) => {
                 let (k, more) = self.holder(index, still);
                 held.extend(more);
                 Key::Text(k)
             }
             (text, _) => {
-                let (name, cell) = (self.s(text.expect("a written key")), self.key_at("", &mut Guard::default()));
+                let text = text.expect("a written key");
+                let name = self.s(text);
+                let cell = match self.typed.entry(obj, text) {
+                    Some((i, most)) => {
+                        self.fixed(&of, (i, most), &name, at);
+                        there = Some(format!("V2_FIELD({of}, {}, {i})", size(most)));
+                        String::new()
+                    }
+                    None => self.key_at("", &mut Guard::default()),
+                };
                 Key::Named { name, cell, member: key.is_err() }
             }
         };
-        (Place { of, null: self.typed.kinds(obj) & NULL != 0, key, at, site }, held)
+        (Place { of, null: self.typed.kinds(obj) & NULL != 0, key, there, at, site }, held)
+    }
+
+    /// In a debug build, what `Plan::lengths` or `Plan::entry` found of the list or dict at the C `V *` `of` is checked.
+    fn fixed(&mut self, of: &str, (least, most): (usize, usize), key: &str, at: Span) {
+        if cfg!(debug_assertions) {
+            let at = self.c_place(at);
+            self.line(format!("v2_fixed({of}, {least}, {}, {key}, {at});", size(most)));
+        }
     }
 
     /// `place`'s C `V *` in a variable, or to the error that `none` raises.
     fn found(&mut self, place: &Place, none: String) -> String {
         let p = format!("p[{}]", self.new_p());
-        self.stop(format!("!({p} = {})", place.find()), none);
+        if place.there.is_some() && !place.null {
+            self.line(format!("{p} = {};", place.find()));
+        } else {
+            self.stop(format!("!({p} = {})", place.find()), none);
+        }
         p
+    }
+
+    /// Where an assignment to `place` finds what it replaces, unless it may be a new key: that isn't null then.
+    fn target(&mut self, place: &Place) -> Option<String> {
+        if let Key::At(i, _) = &place.key {
+            return Some(self.found(place, format!("v2_no_place({}, {i}, {})", place.of, place.site)));
+        }
+        self.stop_at_null(place);
+        let there = place.there.as_ref()?;
+        let p = format!("p[{}]", self.new_p());
+        self.line(format!("{p} = {there};"));
+        Some(p)
     }
 
     /// Where `e`'s value is, a C `V *`, and the temporaries that hold it if it had to be copied (`still`: as
@@ -489,19 +543,14 @@ impl<'a> Gen<'a> {
             self.put_number(&place, there, k, v);
         } else {
             let v = self.expr(value);
-            match &place.key {
-                Key::At(i) => {
-                    let p = self.found(&place, format!("v2_no_place({}, {i}, {})", place.of, place.site));
-                    if kinds & !(PLAIN | STR | BYTES) != 0 {
-                        self.line(format!("v2_stored(({})->o, t[{v}].t);", place.of));
-                    }
-                    self.line(format!("v2_replace({p}, &t[{v}]);"));
+            if let Some(p) = self.target(&place) {
+                if kinds & !(PLAIN | STR | BYTES) != 0 {
+                    self.line(format!("v2_stored(({})->o, t[{v}].t);", place.of));
                 }
-                _ => {
-                    self.stop_at_null(&place);
-                    let put = place.put(&format!("t[{v}]"));
-                    self.line(put);
-                }
+                self.line(format!("v2_replace({p}, &t[{v}]);"));
+            } else {
+                let put = place.put(&format!("t[{v}]"));
+                self.line(put);
             }
         }
         self.let_go_of(held);
@@ -517,20 +566,15 @@ impl<'a> Gen<'a> {
             _ if there & !PLAIN == 0 => boxed(&format!("(*{p})"), kind, &v),
             _ => format!("{{ V n; {} v2_replace({p}, &n); }}", boxed("n", kind, &v)),
         };
-        match &place.key {
-            Key::At(i) => {
-                let p = self.found(place, format!("v2_no_place({}, {i}, {})", place.of, place.site));
-                self.sure_kinds(there, infer::ALL, place.at, &format!("(*{p})"));
-                self.line(set(&p));
-            }
-            _ => {
-                self.stop_at_null(place);
-                let p = format!("p[{}]", self.new_p());
-                self.line(format!("if (({p} = {})) {{", place.find()));
-                self.sure_kinds(there, infer::ALL, place.at, &format!("(*{p})"));
-                self.line(set(&p));
-                self.line(format!("}} else {{ V n; {} {} }}", boxed("n", kind, &v), place.put("n")));
-            }
+        if let Some(p) = self.target(place) {
+            self.sure_kinds(there, infer::ALL, place.at, &format!("(*{p})"));
+            self.line(set(&p));
+        } else {
+            let p = format!("p[{}]", self.new_p());
+            self.line(format!("if (({p} = {})) {{", place.find()));
+            self.sure_kinds(there, infer::ALL, place.at, &format!("(*{p})"));
+            self.line(set(&p));
+            self.line(format!("}} else {{ V n; {} {} }}", boxed("n", kind, &v), place.put("n")));
         }
     }
 

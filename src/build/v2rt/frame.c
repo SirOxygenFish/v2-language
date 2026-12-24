@@ -25,6 +25,20 @@ void v2_sure(const V *v, unsigned kinds, unsigned items, const char *at) {
     fprintf(stderr, "v2: internal error: %s: %s value, which the build ruled out (%x, %x)\n", at, v2_a_type_name(*v), kinds, items);
     abort();
 }
+
+void v2_fixed(const V *v, size_t least, size_t most, const Str *key, const char *at) {
+    if (v->t == T_LIST) {
+        List *l = (List *)v->o;
+        if (!key && l->len >= least && l->len <= most && (most > FEW_ITEMS || l->items == OWN_ITEMS(l))) return;
+    } else if (v->t == T_DICT) {
+        Dict *d = (Dict *)v->o;
+        const Str *k = least < d->used && d->used <= most ? d->e[least].k : NULL;
+        if (k && (most > FEW_ENTRIES || d->e == OWN_ENTRIES(d)) && k->len == key->len && v2_same(k->p, key->p, k->len)) return;
+    } else if (v->t == T_NULL)
+        return;
+    fprintf(stderr, "v2: internal error: %s: %s of another make than the build found (%zu, %zu)\n", at, v2_a_type_name(*v), least, most);
+    abort();
+}
 #endif
 
 Frame *v2_frame(const Layout *l, Frame *parent) {

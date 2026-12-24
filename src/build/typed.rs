@@ -467,6 +467,16 @@ impl<'a> Plan<'a> {
         self.types.items(e)
     }
 
+    /// How many items the lists that `e` can give have for good, the fewest and the most.
+    pub(super) fn lengths(&self, e: &Expr) -> Option<(usize, usize)> {
+        self.types.lengths(e)
+    }
+
+    /// Where `key` is among the entries of the dicts that `e` can give, for good, and the most entries one can have.
+    pub(super) fn entry(&self, e: &Expr, key: &str) -> Option<(usize, usize)> {
+        self.types.entry(e, key)
+    }
+
     /// The kinds of value a name can hold (`n`: where it is declared or assigned to), and what an assignment
     /// to a member or an item of `obj` can find there.
     pub(super) fn name_kinds(&self, n: &Name) -> u16 {
