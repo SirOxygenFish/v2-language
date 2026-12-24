@@ -246,6 +246,18 @@ func sorted(d) {
     })
     return "${x}"
 }
+func spread(d, f) {
+    let x = d.a
+    let y = d.b.c
+    let z = d.l[0]
+    [d].map(...[lose])
+    [d].filter(...f)
+    [d, d].sort(...[(d) => {
+        d.l = null
+        return 0
+    }])
+    return "${x} ${y} ${z}"
+}
 func value(d, f) {
     let x = d.a
     f(d)
@@ -311,7 +323,7 @@ let own = {drop: lose, push: (d) => {
 }}
 print("called", called(fresh()), called_by(fresh()), again(fresh(), 3), defaults(fresh()))
 print("own", own_function(fresh(), own), own_push(fresh(), own), value(fresh(), lose), value(fresh(), lose_by))
-print("mapped", mapped(fresh()), filtered(fresh()), sorted(fresh()))
+print("mapped", mapped(fresh()), filtered(fresh()), sorted(fresh()), spread(fresh(), [(d) => d.remove("b")]))
 far.kept.a = [n, "far"]
 print("imported", imported(fresh()), at_import(far.kept), far.kept)
 print("module", at_module(shared), shared.a)

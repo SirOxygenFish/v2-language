@@ -4654,6 +4654,37 @@ fn a_built_program_on_the_main_threads_stack_never_crashes() {
     }
 }
 
+/// Under `ulimit -v` a built program leaves the memory to its values, as a run does (main.rs): a stack of a quarter of
+/// the limit at most, and one malloc arena, without which each text here takes a page.
+#[test]
+fn a_built_program_under_a_memory_limit_keeps_the_memory_for_its_values() {
+    let src = "let xs = []\nlet pad = \"x\" * int(args()[1])\nfor i in 0..int(args()[0]) { xs.push(pad + str(i)) }\nprint(len(xs))\n";
+    let (code, _, err, home) = run_with_files(&[("m.v2", src)], &["build", "m.v2"]);
+    assert_eq!(code, Some(0), "{err}");
+    for (kb, n, pad) in [(100_000, 24_000, 300), (270_000, 700_000, 4)] {
+        let mut cmd = program_command(Path::new("sh"), &home.0);
+        cmd.args(["-c", &format!("ulimit -v {kb}; exec ./m {n} {pad}")]).current_dir(&home.0).stdin(Stdio::null());
+        let o = cmd.output().unwrap();
+        assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned()), (Some(0), format!("{n}\n")), "{kb}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+}
+
+/// An `exec` that can't start its program leaves none of the pipes it made open: with room for 7 or 8 descriptors
+/// (three are the standard streams) a file can still be read after several.
+#[test]
+fn a_built_programs_exec_that_cant_start_closes_its_pipes() {
+    let src = "let failed = 0\nfor i in 0..5 {\n    try { exec([\"cat\"], \"text\") } catch e { failed += 1 }\n    try { exec([\"cat\"]) } catch e { failed += 1 }\n}\n\
+               print(failed, read_file(\"t.txt\"))\n";
+    let (code, _, err, home) = run_with_files(&[("x.v2", src), ("t.txt", "read")], &["build", "x.v2"]);
+    assert_eq!(code, Some(0), "{err}");
+    for room in [7, 8] {
+        let mut cmd = program_command(Path::new("sh"), &home.0);
+        cmd.args(["-c", &format!("ulimit -n {room}; exec ./x")]).current_dir(&home.0).stdin(Stdio::null());
+        let o = cmd.output().unwrap();
+        assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref()), (Some(0), "10 read\n"), "{room}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+}
+
 /// 5.9, 5.11: a module imported where the stack guard already stops calls isn't run, and the call stack
 /// stays as it was: the trace of the next error names its function.
 #[test]
@@ -8829,6 +8860,21 @@ fn a_caught_failed_write_isnt_reported_again() {
     }
 }
 
+/// A standard input that isn't open for reading gives nothing, and a stderr that isn't open for writing takes everything
+/// (bash gives a command such a stderr when it has none itself): in a built program as in a run.
+#[test]
+fn standard_streams_open_the_wrong_way_give_and_take_nothing() {
+    let home = TempHome::new();
+    std::fs::write(home.0.join("w.v2"), "print([input(\"? \")], [read_file(\"/dev/stdin\")])\nprint(\"lost\", stderr: true)\nwrite_file(\"/dev/stderr\", \"lost\")\nprint(\"end\")\n").unwrap();
+    for (kind, argv) in built_kinds(&home, "w") {
+        let mut cmd = program_command(Path::new(&argv[0]), &home.0);
+        let only_written = std::fs::OpenOptions::new().write(true).open("/dev/null").unwrap();
+        cmd.args(&argv[1..]).current_dir(&home.0).stdin(only_written).stdout(Stdio::piped()).stderr(std::fs::File::open("/dev/null").unwrap());
+        let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
+        assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref()), (Some(0), "? [null] [\"\"]\nend\n"), "{kind}");
+    }
+}
+
 /// Ctrl+C in a built program gives the terminal back as the run does (6.5; the review of 8.4):
 /// the settings it had when the program started, echo turned off by `input(echo: false)`
 /// included, and the cursor shown.
@@ -9604,8 +9650,6 @@ fn built_programs_do_what_the_run_does() {
         let ran = (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned());
         assert_eq!(built, ran, "{src}");
     }
-    // A call of hundreds of arguments in a recursion: its temporaries on the heap and its values
-    // written field by field, so the stack guard trips near 10,000 calls, as the run's does.
     // args() of bytes that aren't UTF-8: each maximal bad part one U+FFFD, as Rust's lossy text.
     let (code, _, err, home) = run_with_files(&[("a.v2", "print(args())\n")], &["build", "a.v2"]);
     assert_eq!(code, Some(0), "{err}");
@@ -9618,8 +9662,12 @@ fn built_programs_do_what_the_run_does() {
     let ran = wait_with_timeout(ran.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
     assert_eq!(String::from_utf8_lossy(&built.stdout), "[\"x\u{FFFD}\u{FFFD}y\u{FFFD}z\u{FFFD}\"]\n");
     assert_eq!(built.stdout, ran.stdout);
+    // A call of hundreds of arguments in a recursion: its temporaries on the heap and its values
+    // written field by field, so the stack guard trips near 10,000 calls, as the run's does. A
+    // thousand loops, one after another, have the places of one.
     let args = vec!["0"; 1600].join(", ");
-    let src = format!("func h(...xs) {{ return len(xs) }}\nfunc f(n) {{\n    if n == 0 {{ return 0 }}\n    if n < 0 {{ return h({args}) }}\n    return f(n - 1) + 1\n}}\nprint(f(9990))\ntry {{ print(f(20000)) }} catch e {{ print(e.type, e.message) }}\n");
+    let loops = "        for x in h {}\n".repeat(1000);
+    let src = format!("func h(...xs) {{ return len(xs) }}\nfunc f(n) {{\n    if n == 0 {{ return 0 }}\n    if n < 0 {{\n{loops}        return h({args})\n    }}\n    return f(n - 1) + 1\n}}\nprint(f(9990))\ntry {{ print(f(20000)) }} catch e {{ print(e.type, e.message) }}\n");
     let (code, _, err, home) = run_with_files(&[("deep.v2", &src)], &["build", "deep.v2"]);
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(run_built(&home, "deep", &[]), (Some(0), "9990\nRecursionError maximum call depth (10000) exceeded\n".into(), String::new()));

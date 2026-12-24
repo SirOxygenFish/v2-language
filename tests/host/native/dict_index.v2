@@ -62,3 +62,13 @@ for i in 0..60000 {
     full["k${32768 + i}"] = i
 }
 print(len(full), full["k92767"], time() - start < 3 ? "quick" : "slow")
+// Keys of hundreds of characters and short ones: so many that a few of each have the same 32 bits of hash, whichever
+// numbers this run hashes with (a run without such a pair is 1 in 100).
+let both = {}
+let tail = "-" * 240
+for i in 0..80000 { both["${i}${tail}"] = -i }
+for i in 0..250000 { both["${i}"] = i }
+let lost = 0
+for i in 0..250000 { if both.get("${i}") != i || "${i}" not in both { lost += 1 } }
+for i in 0..80000 { if both.get("${i}${tail}") != -i { lost += 1 } }
+print(len(both), lost)

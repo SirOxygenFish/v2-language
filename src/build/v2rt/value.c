@@ -489,18 +489,53 @@ void v2_str_append(V *slot, const char *p, size_t n) {
     slot->konst = konst;
 }
 
-size_t v2_str_byte(Str *s, int64_t ch) {
-    if (v2_str_chars(s) == (int64_t)s->len) return (size_t)ch;
-    size_t i = 0;
-    int64_t c = 0;
-    while (i < s->len) {
-        if (((unsigned char)s->p[i] & 0xC0) != 0x80) {
-            if (c == ch) return i;
-            c++;
-        }
-        i++;
+/* The byte n characters after the character at byte i. */
+static size_t skip(const char *p, size_t i, int64_t n) {
+    while (n--) {
+        unsigned char b = (unsigned char)p[i];
+        i += b < 0x80 ? 1 : b < 0xE0 ? 2 : b < 0xF0 ? 3 : 4;
     }
-    return s->len;
+    return i;
+}
+
+/* The byte of character 64 * k. It is kept, and those before it, for the 8 texts last asked, so that a loop over s[i] doesn't
+ * walk from the start each time (a run: strings.rs). A text only grows at its end, so what is kept stays right; its
+ * `gc` says that the marks at its address are its own, as a text freed since may have left some. */
+#define STEP 64
+static size_t mark(Str *s, size_t k) {
+    static struct {
+        Str *s;
+        size_t *at, n, cap;
+    } kept[8], *m;
+    static unsigned next;
+    if (!m || m->s != s) {
+        int j = 0;
+        while (j < 8 && kept[j].s != s) j++;
+        if (j == 8) {
+            j = next++ % 8;
+            s->h.gc = 0;
+        }
+        m = &kept[j];
+        m->s = s;
+    }
+    if (!s->h.gc) m->n = 0;
+    s->h.gc = 1;
+    for (; m->n <= k; m->n++) {
+        if (m->n == m->cap) m->at = v2_realloc(m->at, (m->cap = m->cap ? m->cap * 2 : 64) * sizeof *m->at);
+        m->at[m->n] = m->n ? skip(s->p, m->at[m->n - 1], STEP) : 0;
+    }
+    return m->at[k];
+}
+
+size_t v2_str_byte(Str *s, int64_t ch) {
+    int64_t left = v2_str_chars(s) - ch;
+    if (s->chars == (int64_t)s->len) return (size_t)ch;
+    if (left < STEP) {
+        size_t i = s->len;
+        while (left) left -= ((unsigned char)s->p[--i] & 0xC0) != 0x80;
+        return i;
+    }
+    return ch < 4 * STEP ? skip(s->p, 0, ch) : skip(s->p, mark(s, (size_t)ch / STEP), ch % STEP);
 }
 
 Str *v2_str_cstr(const char *p) { return v2_str_new(p, strlen(p)); }
@@ -780,7 +815,8 @@ static __attribute__((noinline)) V *get(Dict *d, Str *k, uint32_t h) {
         if (!a || (a->h.at && a->h.at != h)) continue;
         return a->h.at && a->len == k->len && k->len <= 16 && v2_same(a->p, k->p, k->len) ? (V *)&e->v : get_far(d, k, h);
     }
-    return k->len < LONG_KEY ? NULL : get_far(d, k, h);
+    /* (An index finds an entry by its hash: that is a long key here, and k may come after it.) */
+    return k->len < LONG_KEY && !d->idx ? NULL : get_far(d, k, h);
 }
 
 V *v2_dict_get(Dict *d, Str *k) { return get(d, k, hash_of(k)); }

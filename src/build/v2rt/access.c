@@ -253,7 +253,8 @@ static int do_index(V o, V k, V *out) {
 Str *v2_char_far(Str *s, int64_t i) {
     size_t n;
     if (!v2_place(i, (size_t)v2_str_chars(s), &n)) return NULL;
-    size_t a = v2_str_byte(s, (int64_t)n), b = v2_str_byte(s, (int64_t)n + 1);
+    size_t a = v2_str_byte(s, (int64_t)n), b = a + 1;
+    while (b < s->len && ((unsigned char)s->p[b] & 0xC0) == 0x80) b++;
     return v2_str_char(s->p + a, b - a);
 }
 

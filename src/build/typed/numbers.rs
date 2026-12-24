@@ -117,11 +117,12 @@ pub(crate) fn c_type(t: Ty) -> Option<&'static str> {
     }
 }
 
+/// An int written out, for any place in C: behind a sign too.
 pub(crate) fn int_lit(v: i64) -> String {
-    if v == i64::MIN {
-        "(-9223372036854775807LL - 1)".into()
-    } else {
-        format!("{v}LL")
+    match v {
+        i64::MIN => "(-9223372036854775807LL - 1)".into(),
+        _ if v < 0 => format!("({v}LL)"),
+        _ => format!("{v}LL"),
     }
 }
 

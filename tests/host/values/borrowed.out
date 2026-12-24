@@ -7,7 +7,7 @@ misspelt 'totol' is not declared — did you mean 'total'?; 'numbre' is not decl
 names [2, "late"] [3] [2, "2x"]1 [2, "2x", 0] null [2, "2x", 1] null 27
 called [2, "2x"] [2, "2x"] [2, "2x"] [2, "2x"]
 own [2, "2x"] [2, "2x"] [2, "2x"] [2, "2x"]
-mapped [2, "2x"] [2, "2x"] [2, "2x"]
+mapped [2, "2x"] [2, "2x"] [2, "2x"] [2, "2x"] [3] [2]
 imported [2, "2x"] [2, "far"] {"a": null}
 module [2, "2x"] null
 unknown [2, "secret"] null

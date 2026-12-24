@@ -45,3 +45,14 @@ func missing() {
     print(later in ["a"], later in [1], later in {a: 1})
 }
 missing()
+
+// A NUL is a character like another.
+func nuls(s) {
+    let at = []
+    for i in 0..len(s) {
+        if s[i] in ["\0", "é"] { at.push(i) }
+        if s[i] not in ["ab", "\0", "a"] { at.push(-i) }
+    }
+    return at
+}
+print(nuls("a\0b\0"), "\0" in ["\0"], "" in ["\0"], "\0" in "\0")

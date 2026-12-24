@@ -1,5 +1,5 @@
 // exit: 1
-// stderr: decimal_comma_args.v2:21:1: ArityError: sleep() takes 1 positional argument but 2 were given
+// stderr: decimal_comma_args.v2:23:1: ArityError: sleep() takes 1 positional argument but 2 were given
 // stderr: hint: decimal numbers use a point: write 0.5, not 0,5
 // A decimal comma (INTERNALS 2.4): `0,5` gives a builtin two arguments, and the ArityError's hint
 // writes the number with a point; with a space nothing is said, and round(2,5) is a call.
@@ -16,6 +16,8 @@ hint_of(() => { print(len(0,500)) })
 hint_of(() => { print(len(1,234,567.89)) })
 hint_of(() => { sleep(1,234,567.89) })
 hint_of(() => { print(len(19,99.5)) })
+hint_of(() => { print(len(19,99, ...[])) })
+hint_of(() => { print(len(...[], 1, 2)) })
 print(1234567.89, 1_234_567.89, 1000000.50, 1_000_000.50)
 print(round(2,5))
 sleep(0,5)

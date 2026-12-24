@@ -21,3 +21,4 @@ NameError 'later' is used before it is declared: its declaration comes later
 TypeError 'in' needs a list, dict, str or bytes on the right, got int
 TypeError 'in' on a str needs a str, got int
 false true false
+[1, -2, 3] true false true

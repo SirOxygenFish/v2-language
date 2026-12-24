@@ -82,3 +82,20 @@ for i in 0..3000 {
     nothing = null
 }
 print(seen, nothing)
+// An exponent or a base that is written out gives the same last bit as one that only the run knows.
+func powers(e, two) {
+    let other = 0
+    for i in 1..20000 {
+        let x = i / 7
+        if x ** -1 != x ** e { other += 1 }
+        if 2.0 ** (x / 100) != two ** (x / 100) { other += 1 }
+    }
+    return other
+}
+print(powers(float("-1"), float("2")), 6.4 ** -7.4 == float("6.4") ** float("-7.4"))
+// A negative number behind a sign, and the smallest int beside a float.
+let step = null
+func next(x) { return x + -(step ?? -1) }
+func low(x) { return x - -(step ?? -9223372036854775807) }
+let half = from_json("0.5")
+print(next(5), low(-1), half + -9223372036854775808 < 0, half * -9223372036854775808 < 0, -9223372036854775808 / half < 0)

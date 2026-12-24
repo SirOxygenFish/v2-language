@@ -20,11 +20,11 @@ static int in_byte(int *err) {
         ssize_t n;
         do n = read(0, in_buf, sizeof in_buf);
         while (n < 0 && errno == EINTR);
-        if (n < 0) {
+        if (n < 0 && errno != EBADF) {
             *err = errno;
             return -1;
         }
-        if (n == 0) return -1;
+        if (n <= 0) return -1; /* (Not open for reading: nothing comes, as in a run.) */
         in_pos = 0;
         in_len = (size_t)n;
     }

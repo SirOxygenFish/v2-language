@@ -21,7 +21,8 @@ pub(super) mod infer;
 mod numbers;
 
 use infer::Types;
-use numbers::{bin_c, bin_ty, c_type, int_lit, join, truthy, Refuse, Ty, NUMBERS};
+pub(super) use numbers::int_lit;
+use numbers::{bin_c, bin_ty, c_type, join, truthy, Refuse, Ty, NUMBERS};
 use crate::syntax::ast::{Arg, BinOp, Body, Expr, ExprKind, ForIter, FuncBody, FuncDecl, Loc, Name, Part, Stmt, StmtKind, Target, UnOp};
 use crate::syntax::span::FileId;
 

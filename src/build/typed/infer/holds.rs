@@ -299,7 +299,11 @@ impl<'a> Look<'_, '_, 'a> {
             // (A list's methods run what they are given.)
             for a in args {
                 let (Arg::Pos(x) | Arg::Named(_, x) | Arg::Spread(x)) = a;
-                runs.extend(t.vals.get(&addr(x)).into_iter().flat_map(|v| &v.funcs));
+                let Some(v) = t.vals.get(&addr(x)) else { continue };
+                match a {
+                    Arg::Spread(_) => runs.extend(t.g.items(&v.lists).funcs),
+                    _ => runs.extend(&v.funcs),
+                }
             }
         } else {
             runs.extend(t.vals.get(&addr(callee)).into_iter().flat_map(|v| &v.funcs));

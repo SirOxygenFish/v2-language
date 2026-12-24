@@ -88,8 +88,7 @@ impl<'a> Gen<'a> {
             self.expr_into(e, r);
             (format!("&t[{r}]"), Vec::new())
         };
-        let (p, k) = (format!("p[{}]", self.new_p()), self.f.ranges);
-        self.f.ranges += 1;
+        let (p, k) = (format!("p[{}]", self.new_p()), self.new_range());
         let o = self.object_of(e, &of);
         self.line(match kinds {
             DICT => format!("{p} = (V *)((Dict *){o})->e; ri[{k}] = 0; re[{k}] = ((Dict *){o})->used;"),

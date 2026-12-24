@@ -863,6 +863,7 @@ static int read_path(const char *p, size_t n, Buf *b, int *err) {
             return 0;
         }
         int r = read_capped(0, cap, b);
+        if (r == -EBADF) return 1; /* (As input(): nothing comes.) */
         if (r < 0) *err = -r;
         return r;
     }

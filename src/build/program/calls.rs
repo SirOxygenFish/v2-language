@@ -348,7 +348,7 @@ impl<'a> Gen<'a> {
             let at = format!("t[{}]", base + i);
             match p.default.map(|d| d()) {
                 Some(Value::Bool(b)) => self.line(format!("V2_SET({at}, T_BOOL, i, {});", b as u8)),
-                Some(Value::Int(n)) => self.line(format!("V2_SET({at}, T_INT, i, INT64_C({n}));")),
+                Some(Value::Int(n)) => self.line(format!("V2_SET({at}, T_INT, i, {});", int_lit(n))),
                 Some(Value::Str(s)) => {
                     let s = self.s(&s);
                     self.line(format!("V2_LIT({at}, T_STR, {s});"));

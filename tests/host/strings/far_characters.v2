@@ -1,0 +1,60 @@
+// `s[i]` and `s[a:b]` count characters (DOCS 3.3). Far into a text that isn't all ASCII, both ways of running V2 start from
+// places they keep (INTERNALS 5.4, 23.3), which must stay each text's own: read forward, backward and by jumps, many in
+// turn, one that grows, and one made where another was.
+func characters(n, k) {
+    let out = []
+    for i in 0..n { out.push(["a", "é", "€", "😀", "z"][(i * i + k) % 5]) }
+    return out
+}
+func wrong(t, chars, i) {
+    let n = len(chars)
+    let bad = t[i] == chars[i] && t[i - n] == chars[i] ? 0 : 1
+    if t[i:i + 3] != chars[i:i + 3].join("") || t[i:] != chars[i:].join("") { bad += 1 }
+    return bad
+}
+let bad = 0
+for n in [1, 63, 64, 65, 255, 256, 257, 319, 320, 321, 700] {
+    let chars = characters(n, n)
+    let t = chars.join("")
+    for i in 0..n { bad += wrong(t, chars, i) }
+    for i in 0..n { bad += wrong(t, chars, n - 1 - i) }
+    for i in 0..n { bad += wrong(t, chars, i * 7919 % n) }
+}
+print(bad)
+
+let many = []
+for k in 0..11 { many.push(characters(400 + k, k)) }
+let texts = many.map(c => c.join(""))
+for i in 0..400 {
+    for k in 0..11 { bad += wrong(texts[k], many[k], (i * 37 + k) % 400) }
+}
+print(bad)
+
+let grown = ""
+let all = []
+for k in 0..60 {
+    let more = characters(23, k)
+    grown += more.join("")
+    all += more
+    for i in [0, len(all) - 1, div(len(all), 2), k * 7] { bad += wrong(grown, all, i % len(all)) }
+}
+print(bad, len(grown))
+
+for k in 0..200 {
+    let chars = characters(500, k)
+    let t = chars.join("")
+    bad += wrong(t, chars, 450 - k)
+    bad += wrong(t, chars, 300)
+}
+print(bad)
+
+// One wide character at the start, and every one of 400,000 characters read: a walk from the start each time took minutes.
+let n = 400000
+let t = "é" + "a" * (n - 1)
+let count = 0
+let pieces = 0
+for i in 0..n {
+    if t[i] == "a" { count += 1 }
+    if t[n - 1 - i:n - i] == "a" { pieces += 1 }
+}
+print(count, pieces)

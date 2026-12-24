@@ -21,7 +21,7 @@ mod lent;
 mod texts;
 
 use super::packed::Ask;
-use super::typed::{infer, Held};
+use super::typed::{infer, int_lit, Held};
 use crate::engines::imports::FileScope;
 use crate::runtime::builtins::BUILTINS;
 use crate::runtime::interp::pairs_texts;
@@ -307,9 +307,11 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
         Err(_) => return Err(Failure::NoCompiler("v2 build needs a C compiler".into())),
     };
     // `a * b - c` is rounded twice, as in a run: clang makes one step of it when it may, gcc with -march=native.
+    // `x ** -1.0` is the C library's `pow`, as there: gcc divides, and clang takes `exp2` for `2.0 ** x`, whose last
+    // bit can be another.
     // The stack protector for functions with text buffers, as gcc and clang have it: a distribution's default (-strong)
     // also checks each function that hands on the address of a value.
-    let mut flags: Vec<&str> = vec!["-O2", "-std=gnu11", "-ffp-contract=off", "-fstack-protector", "-w"];
+    let mut flags: Vec<&str> = vec!["-O2", "-std=gnu11", "-ffp-contract=off", "-fno-builtin-pow", "-fstack-protector", "-w"];
     // Debug builds of v2 make programs that take its test switches (V2_TEST_MAX_READ).
     if cfg!(debug_assertions) {
         flags.push("-DV2_DEBUG");
@@ -852,8 +854,11 @@ struct Fun {
     /// Try bodies and catches open (before their finally): what leaves one passes 6.5's stop.
     tries: usize,
     pks: usize,
+    /// The loops open that go by an `Iter`, by a counter and its end; the most of each at once.
     iters: usize,
+    max_iters: usize,
     ranges: usize,
+    max_ranges: usize,
     methods: usize,
     /// It has code that tells a slot of `L` not declared yet from others (`by_name`, `held`).
     empties: bool,
@@ -939,8 +944,7 @@ fn number(e: &Expr) -> Option<NumCode> {
     let (tag, field, value) = match &e.kind {
         ExprKind::Null => ("T_NULL", "i", "0".into()),
         ExprKind::Bool(b) => ("T_BOOL", "i", (*b as u8).to_string()),
-        ExprKind::Int(i64::MIN) => ("T_INT", "i", "INT64_MIN".into()),
-        ExprKind::Int(n) => ("T_INT", "i", format!("{n}LL")),
+        ExprKind::Int(n) => ("T_INT", "i", int_lit(*n)),
         ExprKind::Float(x) => ("T_FLOAT", "f", format!("v2_dbits(0x{:016x}ULL)", x.to_bits())),
         _ => return None,
     };
@@ -1650,11 +1654,11 @@ impl<'a> Gen<'a> {
             let _ = writeln!(out, "    V t[NT];\n    memset(t, 0, sizeof t);");
         }
         let _ = writeln!(out, "    Frame *F[NF + 1];\n    memset(F, 0, sizeof F);");
-        if f.iters > 0 {
-            let _ = writeln!(out, "    Iter it[{}];", f.iters);
+        if f.max_iters > 0 {
+            let _ = writeln!(out, "    Iter it[{}];", f.max_iters);
         }
-        if f.ranges > 0 {
-            let _ = writeln!(out, "    int64_t ri[{0}], re[{0}];", f.ranges);
+        if f.max_ranges > 0 {
+            let _ = writeln!(out, "    int64_t ri[{0}], re[{0}];", f.max_ranges);
         }
         if f.max_q > 0 {
             let _ = writeln!(out, "    int64_t q[{}];", f.max_q);
@@ -2329,6 +2333,7 @@ impl<'a> Gen<'a> {
     fn for_loop(&mut self, s: &Stmt, first: &'a Name, second: Option<&'a Name>, iter: &'a ForIter, body: &'a Body) {
         let (top, cont, brk) = (self.label(), self.label(), self.label());
         let base = self.f.sp;
+        let open = (self.f.iters, self.f.ranges, self.f.np);
         let d = self.f.depth;
         let fins = self.f.fins.len();
         // `for i in range(…)`, range the builtin and the arguments positional: a counter (5.8).
@@ -2348,8 +2353,7 @@ impl<'a> Gen<'a> {
                     format!("t[{r}].i")
                 });
                 looks.iter().for_each(|l| self.line(l));
-                let k = self.f.ranges;
-                self.f.ranges += 1;
+                let k = self.new_range();
                 self.line(format!("ri[{k}] = {x}; re[{k}] = {y};"));
                 self.typed_loop(s, &brk, &format!("ri[{k}]"), &format!("re[{k}]"));
                 self.f.sp = base;
@@ -2365,8 +2369,7 @@ impl<'a> Gen<'a> {
                 self.put_label(&brk);
             }
             ForIter::Value(e) if self.typed.kinds(e) == infer::STR => {
-                let (s, k) = (self.alloc(), self.f.iters);
-                self.f.iters += 1;
+                let (s, k) = (self.alloc(), self.new_iter());
                 self.expr_into(e, s);
                 self.f.sp = s + 1;
                 self.line(format!("it[{k}].i = it[{k}].n = 0;"));
@@ -2390,8 +2393,7 @@ impl<'a> Gen<'a> {
             ForIter::Value(e) if range_args.is_none() && self.over(s, first, second, e, body, [&top, &cont, &brk]) => {}
             ForIter::Value(e) => {
                 let s = self.alloc();
-                let k = self.f.iters;
-                self.f.iters += 1;
+                let k = self.new_iter();
                 let site = self.site(e.span);
                 match range_args {
                     Some((callee, args)) => {
@@ -2455,6 +2457,21 @@ impl<'a> Gen<'a> {
             }
         }
         self.f.sp = base;
+        (self.f.iters, self.f.ranges, self.f.np) = open;
+    }
+
+    /// The place of a loop's `Iter` in `it`, until the loop ends.
+    fn new_iter(&mut self) -> usize {
+        self.f.iters += 1;
+        self.f.max_iters = self.f.max_iters.max(self.f.iters);
+        self.f.iters - 1
+    }
+
+    /// The place of a loop's counter and its end in `ri` and `re`.
+    fn new_range(&mut self) -> usize {
+        self.f.ranges += 1;
+        self.f.max_ranges = self.f.max_ranges.max(self.f.ranges);
+        self.f.ranges - 1
     }
 
     /// A loop's typed code (`typed.rs`), tried before it: when it ran, the loop is done.
@@ -2994,12 +3011,12 @@ impl<'a> Gen<'a> {
             (ExprKind::List(items), c) if !items.is_empty() => {
                 if let Some(c) = c {
                     let texts: Option<Vec<&str>> = items.iter().map(|x| if let ExprKind::Str(t) = &x.kind { Some(&**t) } else { None }).collect();
-                    return Some(one_of(&c, &mut texts?.into_iter().filter_map(byte)));
+                    return Some(one_of(&c, &mut texts?.into_iter().filter(|t| t.len() == 1).flat_map(str::bytes)));
                 }
                 let ints: Option<Vec<i64>> = items.iter().map(|x| if let ExprKind::Int(n) = x.kind { Some(n) } else { None }).collect();
                 let tests: Option<Vec<String>> = if let Some(ints) = ints {
                     let (v, false) = self.int_expr(a, g)? else { return None };
-                    ints.iter().map(|&n| (n != i64::MIN).then(|| format!("{v} == INT64_C({n})"))).collect()
+                    ints.iter().map(|&n| Some(format!("{v} == {}", int_lit(n)))).collect()
                 } else {
                     let p = self.held(a, g)?;
                     items.iter().map(|x| self.is_literal(&p, x)).collect()
@@ -3182,7 +3199,7 @@ impl<'a> Gen<'a> {
             }
         }
         let mut side = |n: Num| match n {
-            Num::Int(n) => format!("(double)INT64_C({n})"),
+            Num::Int(n) => format!("(double){}", int_lit(n)),
             Num::At(p) => g.number(&p),
             Num::Float(x) | Num::Bool(x) => x,
         };
@@ -3204,8 +3221,7 @@ impl<'a> Gen<'a> {
     /// The ints of `num_code`: the value, and whether it is a bool.
     fn int_expr(&mut self, e: &Expr, g: &mut Guard) -> Option<(String, bool)> {
         match &e.kind {
-            ExprKind::Int(n) if *n == i64::MIN => Some(("INT64_MIN".into(), false)),
-            ExprKind::Int(n) => Some((format!("INT64_C({n})"), false)),
+            ExprKind::Int(n) => Some((int_lit(*n), false)),
             ExprKind::Binary(op, _, a, b) => self.int_op(*op, a, b, g),
             ExprKind::Name(_, Loc::Slot { hops, index }) if matches!(self.place(*hops, *index), At::Number { kind: infer::INT, .. }) => {
                 let At::Number { var, .. } = self.place(*hops, *index) else { unreachable!("a C number") };
@@ -3827,21 +3843,22 @@ impl<'a> Gen<'a> {
             }
         }
         self.f.sp = c + 1;
-        if args.iter().any(|a| matches!(a, Arg::Spread(_))) {
+        let comma = self.comma_hint(args);
+        let call = if args.iter().any(|a| matches!(a, Arg::Spread(_))) {
             let (list, named, names) = self.arg_lists(args);
-            self.check(format!("v2_call_lists(&t[{c}], &t[{list}], &t[{named}], {names}, {site}, &t[{out}])"));
+            format!("v2_call_lists(&t[{c}], &t[{list}], &t[{named}], {names}, {site}, &t[{out}])")
         } else {
-            let comma = self.comma_hint(args);
             let (n, nn, names) = self.arg_block(args);
-            match comma {
-                // `sleep(0,5)`: a builtin given more arguments than it takes, as a decimal comma
-                // writes them (2.4).
-                Some(h) => {
-                    let err = self.f.err.clone();
-                    self.line(format!("{{ int cc = v2_comma_candidate(t[{c}], {}); if (v2_call(&t[{c}], {n}, {nn}, {names}, {site}, &t[{out}])) {{ if (cc) v2_comma_hint({h}); goto {err}; }} }}", args.len()));
-                }
-                None => self.check(format!("v2_call(&t[{c}], {n}, {nn}, {names}, {site}, &t[{out}])")),
+            format!("v2_call(&t[{c}], {n}, {nn}, {names}, {site}, &t[{out}])")
+        };
+        match comma {
+            // `sleep(0,5)`: a builtin given more arguments than it takes, as a decimal comma
+            // writes them (2.4).
+            Some(h) => {
+                let err = self.f.err.clone();
+                self.line(format!("{{ int cc = v2_comma_candidate(t[{c}], {}); if ({call}) {{ if (cc) v2_comma_hint({h}); goto {err}; }} }}", args.len()));
             }
+            None => self.check(call),
         }
     }
 
@@ -3932,7 +3949,7 @@ fn split(mut chunks: Vec<String>) -> Vec<String> {
 /// for the rest of its frame and the runtime's call path (`v2_call`).
 fn frame_bytes(f: &Fun) -> usize {
     let on_stack = |n: usize| if n > BIG_TEMPS { 0 } else { n.max(1) };
-    16 * (on_stack(f.max_t) + on_stack(f.max_l) + f.lent.len()) + 8 * (f.max_f.max(1) + f.objects.len()) + 48 * f.iters + 16 * f.ranges + 8 * (f.max_q + f.max_p + f.max_x + f.methods + f.numbers.len()) + 4 * f.pks + 4096
+    16 * (on_stack(f.max_t) + on_stack(f.max_l) + f.lent.len()) + 8 * (f.max_f.max(1) + f.objects.len()) + 48 * f.max_iters + 16 * f.max_ranges + 8 * (f.max_q + f.max_p + f.max_x + f.methods + f.numbers.len()) + 4 * f.pks + 4096
 }
 
 /// `file`'s folder relative to `entry`'s, as a built program's `script_dir()` adds it to its own

@@ -341,22 +341,23 @@ static char **child_env(void) {
     return envp;
 }
 
+/* A program that can't be started: what `run` made for it goes. The errno why. */
+static int not_run(char **envp, const int *fd) {
+    int e = errno;
+    for (int i = 0; i < 8; i++)
+        if (fd[i] >= 0) close(fd[i]);
+    free(envp);
+    return e;
+}
+
 /* Run the program at `path` with `argv` (argv[0] the name as written); 0, or the errno that kept
  * it from starting. */
 static int run(const char *path, char **argv, const char *input, size_t in_len, int has_input, Ran *r) {
     char **envp = child_env();
-    int in[2] = {-1, -1}, out[2], err[2], rep[2];
-    if (has_input) {
-        if (pipe2(in, O_CLOEXEC)) return errno;
-    } else {
-        in[0] = open("/dev/null", O_RDONLY | O_CLOEXEC);
-        if (in[0] < 0) return errno;
-    }
-    if (pipe2(out, O_CLOEXEC) || pipe2(err, O_CLOEXEC) || pipe2(rep, O_CLOEXEC)) {
-        int e = errno;
-        free(envp);
-        return e;
-    }
+    int fd[8], *in = fd, *out = fd + 2, *err = fd + 4, *rep = fd + 6;
+    memset(fd, -1, sizeof fd);
+    if (has_input ? pipe2(in, O_CLOEXEC) : (in[0] = open("/dev/null", O_RDONLY | O_CLOEXEC)) < 0) return not_run(envp, fd);
+    if (pipe2(out, O_CLOEXEC) || pipe2(err, O_CLOEXEC) || pipe2(rep, O_CLOEXEC)) return not_run(envp, fd);
     pid_t host = getpid();
     /* The stop signals wait from the fork until the child is v2_exec_group, as v2 spawns under the
      * watchdog's lock (6.5): a stop in between found no group while the child's program started
@@ -366,11 +367,7 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
     pid_t pid = fork();
     if (pid > 0) v2_exec_group = pid;
     if (pid != 0) pthread_sigmask(SIG_SETMASK, &old_mask, NULL);
-    if (pid < 0) {
-        int e = errno;
-        free(envp);
-        return e;
-    }
+    if (pid < 0) return not_run(envp, fd);
     if (pid == 0) {
         /* Only async-signal-safe calls from here to exec. */
         int e = 0;

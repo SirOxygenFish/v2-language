@@ -15,6 +15,9 @@
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 const Program *v2_prog;
 
@@ -270,7 +273,7 @@ int v2_errout(const char *p, size_t n) {
     if (!n) return 0;
     int e = v2_write_all(2, p, n);
     if (e == EPIPE) broken_pipe();
-    if (e) return e;
+    if (e && e != EBADF) return e; /* (Not open for writing: it takes everything, as stdout.) */
     last_byte = last_err_byte = (unsigned char)p[n - 1];
     return 0;
 }
@@ -647,10 +650,20 @@ int v2_main(int argc, char **argv, const Program *p) {
     pthread_attr_t attr;
     pthread_t t;
     pthread_attr_init(&attr);
-    size_t sizes[] = {(size_t)256 << 20, (size_t)64 << 20, (size_t)16 << 20};
+    size_t sizes[] = {(size_t)256 << 20, (size_t)64 << 20, (size_t)16 << 20}, cap = SIZE_MAX;
+    /* A limit on its address space (ulimit -v): a stack of a quarter of it at most, and one arena, so that
+     * the values have the rest (main.rs). */
+    struct rlimit as;
+    if (getrlimit(RLIMIT_AS, &as) == 0 && as.rlim_cur != RLIM_INFINITY) {
+        cap = as.rlim_cur / 4;
+#ifdef __GLIBC__
+        mallopt(M_ARENA_MAX, 1);
+#endif
+    }
     int started = 0;
     v2_stop_signals(SIG_BLOCK, NULL);
     for (int i = 0; i < 3 && !started; i++) {
+        if (sizes[i] > cap && i < 2) continue;
         v2_stack_size = sizes[i];
         pthread_attr_setstacksize(&attr, sizes[i]);
         if (pthread_create(&t, &attr, thread_main, &code) == 0) {
