@@ -1,0 +1,137 @@
+[2, 2, 7, 2, 4, 2, 4, 14, 0, 0, 4]
+6 b abc IndexError: list index -1 out of range (length 0) (24:26) | xs.get(i, default) gives a default past the end; or check len(xs) first
+[1, 2, true, false]
+[7, 2, 7, -2, 7, -2, 7.0, -4] [7, 2, 2, -7, -7, 2, -7.0, -4] [7, 2, -2, -7, -7, -2, -7.0, 3] [6, 3, 6, -3, 6, -3, 6.0, -2] [0, 5, 5, 0, 0, 5, 0.0, 0]
+[9223372036854775807, 1, 9223372036854775807, -1, 9223372036854775807, -1, 9.223372036854776e18, -9223372036854775807] [5, 0, 5, 0, 5, 0, 5.0, "ValueError: division by zero (39:91)"] ValueError: integer overflow in abs() (39:13) ValueError: integer overflow in div() (42:76) -9223372036854775808
+[2.5, 2.5, -0.5, -0.5, 2, 2, 0, 2.5] [3.5, 3.5, 0.5, 0.5, 3, 4, 0, 3.5] [2.75, 1.5, -2.75, 1.5, -2, -3, 2, -2.8]
+[1e300, 1e300, 9.3e18, 9.3e18, "ValueError: cannot convert 1e300 to int (44:65)", "ValueError: cannot convert 1e300 to int (44:86)", "ValueError: cannot convert 9.3e18 to int (44:109)", 1e300] [9.223372036854775e18, 9.223372036854775e18, -9.223372036854776e18, -9.223372036854776e18, 9223372036854774784, 9223372036854774784, -9223372036854775808, 9.223372036854775e18]
+ValueError: cannot convert 9.223372036854776e18 to int (50:19) ValueError: cannot convert 9.223372036854776e18 to int (50:60) ValueError: division by zero (50:103) ArityError: abs() takes 1 positional argument but 2 were given (50:127) | decimal numbers use a point: write 1.5, not 1,5
+[inf, inf, -inf, -inf, "ValueError: cannot convert inf to int (44:65)", "ValueError: cannot convert inf to int (44:86)", "ValueError: cannot convert -inf to int (44:109)", inf] ValueError: cannot convert nan to int (51:40) ValueError: cannot convert nan to int (51:63) float 0.0 0.0
+2.5 1 2 2.0 TypeError: max() can't compare int and str (52:71) b 9 1.5
+2 4 3 5 [1, 2, 9, 2, 4, 3, -5]
+[8, 4]
+[[0, 1, 4, 9, 16], [0.5, 0.0, 0.5, 1.0, 1.5, 2.0], ["w0", "w1", "w2", "w3", "w4"], 6, [0, 0, 1, 2, 3, 4], true] 1000
+null true [1, 2]
+[5, 6, 20, 25, 6]
+[1, 7] [9]
+[["c"], ["a", "b", "d"]]
+[[["first", 1], ["second", null], ["third"], ["fourth"], ["fifth"]], [["fifth"], ["fourth"], ["third"], ["second", null], ["new", null]], 41, 44]
+[[["a", 1], ["b"], ["c"], ["d"], ["e"]], [[0], [0], [5], ["a", 1], ["b"], ["c"], ["d"], ["e"]], 2, [[4, [7, 7, 7]], [5, [7, 7, 7]], [6, [7, 7, 7]]], {"y": 1}]
+[[3, 2, 1], [], "IndexError: pop from empty list (165:37)"] [[1.5], [], "IndexError: pop from empty list (165:37)"] [["b", "a"], [], "IndexError: pop from empty list (165:37)"] [[[2], [1]], [], "IndexError: pop from empty list (165:37)"]
+[1123, [8]] IndexError: pop from empty list (169:51)
+IndexError: pop from empty list (174:22) IndexError: list index 4 out of range (length 1) (174:46) 1 2 7
+["IndexError: pop from empty list (177:81)", {"last": 5, "left": 1, "more": [4, null, null]}, [6]] [[[4], "t3", [3], [[2]], [1]], {"last": 5, "left": 1, "more": [4, null, null]}, [6]]
+[2, 2, 1]
+3 t [5] null
+[1, 3, null, -1, -1, 3, 10, null, 5, 40, 20] [4, 4, null, -1, -1, 1, 1, null, 5, 10, null]
+["text", [1], [], {}, "changed", "x!", "none!", "x", 5, 6] ["none", [0, 1], [0, 1], {}, "changed", "!", "none!", null, 5, 6]
+[40, 40, 41, 3, {"a": 40, "b": 40, "c": 40}] IndexError: pop from empty list (215:69)
+[5, "old", 5, 5, {"n": 6}, {"t": "new"}, "t", [6, 7], 1]
+2 7 1 [5, 1, 7, 8]
+[{"a": 33, "b": 11, "żółw": 22}, {"a": 4.0, "b": 1.0, "żółw": 2.0}]
+mine: n 2 mine: x ["get", "push", "n"] ["n"]
+given 1 true
+[" A B,C\nD, ", " a b,c\nd, ", "A b,C\nd,", [" A b", "C\nd", " "], ["A", "b,C", "d,"], [" A b,C", "d, "], " A b+C\nd+ ", false, false, 4, -1, "204120622c430a642c20", " A b,C\nd, ", " A b-C\nd- "]
+[[2, 1, 8, 3, 9], [1, 2, 3, 8, 9], [9, 8, 3, 2, 1], [3, 2, 8, 1, 9], [4, 2, 16, 6, 18], [2, 8], "2/1/8/3/9", 4, -1, [3, 1, 2]]
+[["a", "b", "c"], [1, 2, 3], {"b": 2, "c": 3}, 1, "KeyError: key 'a' not found (272:58)", 2, 6]
+TypeError: str.split() argument 'sep' must be a str, got int (277:23)
+TypeError: str.replace() argument 'new' must be a str, got int (277:48)
+ValueError: str.split() separator must not be empty (277:78)
+TypeError: list.join() argument 'sep' must be a str, got int (277:105)
+TypeError: list.get() argument 'i' must be an int, got str (277:130)
+TypeError: list.pop() argument 'i' must be an int, got str (278:24)
+TypeError: 'int' is not callable (278:48)
+TypeError: dict.get() argument 'k' must be a str, got int (278:71)
+KeyError: key 'text' not found (278:94)
+TypeError: list.insert() argument 'i' must be an int, got str (278:121)
+TypeError: 'int' is not callable (279:24)
+TypeError: sum() needs a list of numbers, got str at [0] (279:46)
+TypeError: len() needs a str, bytes, list or dict, got int (279:68)
+TypeError: abs() needs an int or float, got str (279:89)
+ValueError: invalid int: 'text' (279:110) | the text has no digits: a number is written with digits, as in 13
+TypeError: float() can't convert list (279:131)
+TypeError: round() argument 'x' must be an int or float, got str (280:21)
+TypeError: div() argument 'a' must be an int, got str (280:44)
+ValueError: invalid JSON at line 1 column 2: expected ident (280:68)
+ValueError: max() of an empty list (280:95)
+ArityError: list.get() missing required argument 'i' (286:24)
+ArityError: list.get() takes 2 positional arguments but 3 were given (286:47)
+ArityError: list.get() got multiple values for argument 'i' (286:77)
+5
+ArityError: list.get() got an unexpected argument 'nope' (286:136)
+ArityError: list.pop() takes 1 positional argument but 2 were given (286:166)
+ArityError: list.push() got an unexpected argument 'x' (287:24)
+null
+null
+null
+ArityError: dict.get() missing required argument 'k' (287:136)
+ArityError: dict.keys() takes 0 positional arguments but 1 was given (287:158)
+ArityError: str.upper() takes 0 positional arguments but 1 was given (287:182)
+ArityError: len() missing required argument 'x' (288:21)
+ArityError: len() takes 1 positional argument but 2 were given (288:41)
+4
+4
+ArityError: abs() missing required argument 'x' (288:115)
+ArityError: div() missing required argument 'b' (288:135)
+ValueError: max() of an empty list (288:156)
+1
+TypeError: str has no method 'nope' (288:199)
+[5, 6, 1, 2, 3, 4]
+[null, 1, 9, "N", 3, [1, 2]] [null, null, null, null, null, null]
+[[1, 2, 3, 10, 20, 30], [2, 3, 4], [4, 5, 6]]
+int float str null bool list dict func bytes error
+52.5strue[1, "a"]{"a": null} false true false func
+["Mine", "made", [1, 2], "null"] {"a":[1,2.5,null]} 2 none null
+[0, 1, 2] [1, 2, 3] 6 1.5 0 float
+[{"a": 3, "new a": 6, "a!": "text?"}, 9, "KeyError: key 'anone' not found (325:35) | when a key may be missing, read it with d.get(k, default), as in counts[w] = counts.get(w, 0) + 1, or test it first with k in d", "KeyError: key 'anone' not found (325:65) | when a key may be missing, read it with d.get(k, default), as in counts[w] = counts.get(w, 0) + 1, or test it first with k in d", true] [{"b": 3, "new b": 6, "b!": "text?"}, 9, "KeyError: key 'bnone' not found (325:35) | when a key may be missing, read it with d.get(k, default), as in counts[w] = counts.get(w, 0) + 1, or test it first with k in d", "KeyError: key 'bnone' not found (325:65) | when a key may be missing, read it with d.get(k, default), as in counts[w] = counts.get(w, 0) + 1, or test it first with k in d", true]
+[{"k": 1, "extra": 2}, {"none": 0, "other": "other"}, "other"]
+6 0 5
+1
+1
+1
+7
+7
+null
+null
+null
+null
+null
+TypeError: unsupported operand types for +: 'list' and 'int' — add an item with xs.push(x), or join lists with xs + [x] (345:111)
+null
+TypeError: list has no field 'n' (345:165)
+2
+null
+false
+false
+true
+false
+TypeError: dict keys must be str, got list (346:119)
+TypeError: cannot read 'n' of null (use ?.) (346:146)
+TypeError: cannot index null (346:169) | find(…) gave null: a function without return gives null, so end it with return …
+--
+TypeError: cannot read 'n' of null (use ?.) (344:23)
+TypeError: cannot index null (344:40) | 't' is null: it was set with .get(), which gives null for a key or index that isn't there: pass a default, as in d.get(k, 0)
+TypeError: cannot index null (344:61) | 't' is null: it was set with .get(), which gives null for a key or index that isn't there: pass a default, as in d.get(k, 0)
+TypeError: cannot index null (344:81) | 'xs' is null here: a function without return gives null, and so does input() when the input has ended
+TypeError: cannot index null (344:101) | 'xs' is null here: a function without return gives null, and so does input() when the input has ended
+TypeError: cannot set 'n' of null (344:124)
+TypeError: cannot index null (344:149)
+TypeError: cannot index null (345:24)
+TypeError: cannot index null (345:51)
+TypeError: cannot index null (345:81)
+TypeError: cannot read 'n' of null (use ?.) (345:109)
+TypeError: cannot index null (345:136)
+TypeError: cannot read 'n' of null (use ?.) (345:163)
+TypeError: cannot read 'n' of null (use ?.) (346:25)
+TypeError: cannot set 'n' of null (346:47)
+true
+true
+true
+true
+TypeError: cannot index null (346:119) | 't' is null: it was set with .get(), which gives null for a key or index that isn't there: pass a default, as in d.get(k, 0)
+TypeError: cannot read 'n' of null (use ?.) (346:146)
+TypeError: cannot index null (346:169) | find(…) gave null: a function without return gives null, so end it with return …
+--
+3 true false false false true false true
+let go
+true false 2

@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use indexmap::IndexSet;
 
+mod calls;
 mod known;
 
 use super::packed::Ask;
@@ -1694,7 +1695,7 @@ impl<'a> Gen<'a> {
         }
         match &d.body {
             FuncBody::Expr(e) => {
-                self.give(e);
+                self.put(e, "*ret");
                 self.line("goto L_ret;");
             }
             FuncBody::Block(b) => {
@@ -1960,8 +1961,10 @@ impl<'a> Gen<'a> {
         let used = (self.f.nq, self.f.np, self.f.nx);
         match &s.kind {
             StmtKind::Expr(e) => {
-                let r = self.expr(e);
-                self.line(format!("v2_rel(&t[{r}]);"));
+                if !self.push_statement(e) {
+                    let r = self.expr(e);
+                    self.line(format!("v2_rel(&t[{r}]);"));
+                }
             }
             StmtKind::Let(name, value) => match (self.place(0, name.slot), value) {
                 (At::Number { kind, .. }, Some(e)) => {
@@ -2026,7 +2029,7 @@ impl<'a> Gen<'a> {
             StmtKind::Return(value) => {
                 let plain = self.f.fins.is_empty();
                 match value {
-                    Some(e) if plain => self.give(e),
+                    Some(e) if plain => self.put(e, "*ret"),
                     None if plain => self.line("*ret = V2_NULLV;"),
                     value => {
                         // A return a finally abandoned left its value in rv: released first.
@@ -2682,6 +2685,10 @@ impl<'a> Gen<'a> {
             ExprKind::List(xs) => xs.iter().all(|x| self.still(x)),
             ExprKind::Member { obj, .. } => own(obj) && self.still(obj),
             ExprKind::Index { obj, index, .. } => own(obj) && self.still(obj) && self.still(index),
+            ExprKind::Call { callee, args, .. } if self.quiet(e) => {
+                let of = if let ExprKind::Member { obj, .. } = &callee.kind { self.still(obj) } else { true };
+                of && args.iter().all(|a| matches!(a, Arg::Pos(x) | Arg::Named(_, x) if flat(x) && self.still(x)))
+            }
             _ => false,
         }
     }
@@ -3149,6 +3156,9 @@ impl<'a> Gen<'a> {
         if ready.is_empty() && self.known_item(e) {
             return self.read_item(e, to);
         }
+        if ready.is_empty() && self.known_call(e, to, false) {
+            return;
+        }
         let fast: Vec<(String, String)> = match self.written(e, to) {
             Some(set) if ready.is_empty() => return self.line(set),
             Some(set) => vec![("1".into(), set)],
@@ -3185,9 +3195,9 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// `e`'s value as the function's result.
-    fn give(&mut self, e: &'a Expr) {
-        self.fill(e, "*ret", "", |g, r| g.line(format!("v2_put(ret, t[{r}]); t[{r}].t = T_NULL;")));
+    /// `e`'s value into the C place `to`, which holds nothing to let go of.
+    fn put(&mut self, e: &'a Expr, to: &str) {
+        self.fill(e, to, "", |g, r| g.line(format!("v2_put(&{to}, t[{r}]); t[{r}].t = T_NULL;")));
     }
 
     /// The C that puts a literal in the C place `to`, which holds nothing to let go of: a number, a string,
@@ -3234,8 +3244,7 @@ impl<'a> Gen<'a> {
                         self.line(format!("((List *)t[{r}].o)->len = {k};"));
                         counted = k;
                     }
-                    let to = format!("p[{p}][{k}]");
-                    self.fill(x, &to, "", |g, v| g.line(format!("v2_put(&{to}, t[{v}]); t[{v}].t = T_NULL;")));
+                    self.put(x, &format!("p[{p}][{k}]"));
                     self.f.sp = r + 1;
                 }
                 if counted < items.len() {
@@ -3254,7 +3263,7 @@ impl<'a> Gen<'a> {
                         counted = k;
                     }
                     let to = format!("V2_ENT(p[{p}], {k})");
-                    self.fill(x, &format!("{to}.v"), "", |g, v| g.line(format!("v2_put(&{to}.v, t[{v}]); t[{v}].t = T_NULL;")));
+                    self.put(x, &format!("{to}.v"));
                     if let DictKey::Str(s, _) = key {
                         let sym = self.s(s);
                         self.line(format!("{to}.k = {sym};"));
@@ -3592,6 +3601,9 @@ impl<'a> Gen<'a> {
             self.f.sp = r + 1;
             return;
         }
+        if self.known_call(e, &format!("t[{r}]"), short.is_some()) {
+            return;
+        }
         match &e.kind {
             ExprKind::Member { obj, name, optional } => {
                 let fast = self.at_code(obj, Err(&name.text), &format!("t[{r}]"));
@@ -3669,13 +3681,10 @@ impl<'a> Gen<'a> {
                     let (n, _, _) = self.arg_block(args);
                     let site = self.site(callee.span);
                     let done = match (&callee.kind, n) {
-                        (ExprKind::Name(f, _), 1) if &**f == "len" => format!("!v2_len(&t[{r}]) && "),
                         (ExprKind::Name(f, _), 2) if matches!(&**f, "max" | "min") => format!("!v2_most(&t[{r}], {}) && ", (&**f == "max") as u8),
                         _ => String::new(),
                     };
                     self.check(format!("{done}v2_call_builtin({c}, &t[{r}], {n}, {site}, &t[{r}])"));
-                } else if let Some((d, env, given)) = self.known(callee, args) {
-                    self.call_known(d, &env, given, callee, r);
                 } else {
                     self.chain(callee, r, short);
                     self.f.sp = r + 1;
@@ -3685,97 +3694,6 @@ impl<'a> Gen<'a> {
             _ => self.expr_into(e, r),
         }
         self.f.sp = r + 1;
-    }
-
-    /// The builtin a call names, when its arguments (at least one) are all by position and none
-    /// asks for `comma_hint`'s look at them.
-    fn plain_builtin(&self, callee: &Expr, args: &[Arg]) -> Option<usize> {
-        let ExprKind::Name(_, Loc::Builtin(i)) = &callee.kind else { return None };
-        let number = |a: &&Arg| matches!(a, Arg::Pos(Expr { kind: ExprKind::Int(_) | ExprKind::Float(_), .. }));
-        if args.is_empty() || !args.iter().all(|a| matches!(a, Arg::Pos(_))) || args.iter().filter(number).count() > 1 {
-            return None;
-        }
-        self.builtin_c.get(BUILTINS[*i as usize].name).copied()
-    }
-
-    /// The function a call names, when the program can call no other there and the call is right (`given`:
-    /// each argument and the parameter it is for, the literals of those left out after them), and
-    /// the frame it was made in.
-    #[allow(clippy::type_complexity)]
-    fn known(&self, callee: &Expr, args: &'a [Arg]) -> Option<(&'a FuncDecl, String, Vec<(usize, &'a Expr)>)> {
-        let ExprKind::Name(_, Loc::Slot { hops, index }) = &callee.kind else { return None };
-        let d = self.typed.known(callee).filter(|d| d.rest.is_none())?;
-        let env = match self.place(*hops, *index) {
-            At::Heap(env) => env,
-            _ => self.env(),
-        };
-        let given = super::typed::Plan::given(d, args)?;
-        given[args.len()..].iter().all(|(_, x)| super::carried::literal(x).is_some()).then_some((d, env, given))
-    }
-
-    /// Where a name's value is, when it stays there as long as a call goes on.
-    fn lent(&self, e: &Expr) -> Option<String> {
-        let ExprKind::Name(_, Loc::Slot { hops, index }) = &e.kind else { return None };
-        let at = self.place(*hops, *index);
-        let stays = self.typed.declared(e) && (matches!(at, At::Reg(..)) || matches!(at, At::Heap(_)) && self.typed.steady(e));
-        stays.then(|| at.lvalue(*index))
-    }
-
-    /// The call of a `known` function, straight to its C, into t[r]. The arguments stay the caller's: one
-    /// that is a name's value is lent, with no count, to a parameter the function never assigns to.
-    fn call_known(&mut self, d: &'a FuncDecl, env: &str, given: Vec<(usize, &'a Expr)>, callee: &Expr, r: usize) {
-        let fsym = self.func(d);
-        let ExprKind::Name(name, Loc::Slot { hops, index }) = &callee.kind else { unreachable!("a known callee is a name") };
-        if cfg!(debug_assertions) {
-            let at = self.place(*hops, *index).lvalue(*index);
-            self.line(format!("v2_known(&{at}, {fsym}, {env});"));
-        }
-        let (base, end) = (r + 1, r + 1 + d.params.len());
-        self.f.max_t = self.f.max_t.max(end);
-        let direct = sealed(d);
-        let held = self.typed.function_slots(d);
-        let (mut lend, mut after, mut release) = (Vec::new(), String::new(), String::new());
-        let mut next = 0;
-        for (i, x) in given {
-            let to = format!("t[{}]", base + i);
-            let keeps = direct && self.typed.keeps(d, i);
-            if let Some(from) = self.lent(x).filter(|_| keeps) {
-                if cfg!(debug_assertions) {
-                    let _ = write!(after, "v2_lent(&{to}, &{from}); ");
-                }
-                let _ = write!(after, "{to}.t = T_NULL; ");
-                lend.push(format!("v2_put(&{to}, {from});"));
-                continue;
-            }
-            if keeps && matches!(x.kind, ExprKind::Str(_)) {
-                let _ = write!(after, "{to}.t = T_NULL; ");
-            } else if direct && held[i] == Held::Value && !(keeps && number(x).is_some()) {
-                let _ = write!(release, "v2_rel(&{to}); ");
-            }
-            self.f.sp = end;
-            if i >= next {
-                self.expr_into(x, base + i);
-                next = i + 1;
-            } else {
-                // One out of order (by name): what makes a value may use every place after its own.
-                let v = self.expr(x);
-                self.line(format!("v2_put(&t[{}], t[{v}]); t[{v}].t = T_NULL;", base + i));
-            }
-        }
-        let name = self.s(name);
-        let site = self.site(callee.span);
-        self.check(format!("v2_enter_in({name}, {site})"));
-        let call = if direct { format!("{}({env}", fsym.replace("&FN", "fx")) } else { format!("v2_framed({fsym}, {env}") };
-        let call = format!("v2_left({call}, &t[{base}], &t[{r}]))");
-        if after.is_empty() {
-            self.check(call);
-        } else {
-            let fail = self.fail();
-            self.line(format!("{{ {} int e = {call}; {after}if (e) {fail}; }}", lend.join(" ")));
-        }
-        if !release.is_empty() {
-            self.line(release.trim_end());
-        }
     }
 
     /// The call of t[c], whose callee is `callee`, with `args`, into t[out] (5.7).

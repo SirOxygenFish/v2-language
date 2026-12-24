@@ -457,14 +457,13 @@ void v2_list_push(List *l, V v) {
     v2_list_add(l, v);
 }
 
-void v2_list_add(List *l, V v) {
-    if (l->len == l->cap) {
-        size_t cap = l->cap ? l->cap * 2 : 4;
-        l->items = arr_grow(l->items, l->cap * sizeof(V), cap * sizeof(V), l->items == OWN_ITEMS(l));
-        l->cap = cap;
-    }
-    v2_put(&l->items[l->len++], v);
+void v2_list_grow(List *l) {
+    size_t cap = l->cap ? l->cap * 2 : 4;
+    l->items = arr_grow(l->items, l->cap * sizeof(V), cap * sizeof(V), l->items == OWN_ITEMS(l));
+    l->cap = cap;
 }
+
+void v2_list_add(List *l, V v) { v2_put(v2_room(l), v); }
 
 /* -- dicts (5.1's DictMap: insertion order, holes for removed entries) -------------------------- */
 

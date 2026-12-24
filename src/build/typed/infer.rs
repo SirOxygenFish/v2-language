@@ -216,6 +216,8 @@ pub(super) struct Types {
     names: HashMap<Var, u16>,
     /// The kinds at the member or item an assignment is to, by the address of what has it.
     places: HashMap<usize, u16>,
+    /// The method calls, by their addresses, that may be of a dict's own function.
+    owned: HashSet<usize>,
 }
 
 impl Types {
@@ -227,6 +229,10 @@ impl Types {
     /// The kinds of the items of the lists `e` can give.
     pub(super) fn items(&self, e: &Expr) -> u16 {
         self.exprs.get(&addr(e)).map_or(ALL, |k| k.1)
+    }
+
+    pub(super) fn owned(&self, call: &Expr) -> bool {
+        self.owned.contains(&addr(call))
     }
 
     pub(super) fn place(&self, obj: &Expr) -> u16 {
@@ -258,6 +264,7 @@ impl Types {
             file: 0,
             vals: HashMap::new(),
             places: HashMap::new(),
+            owned: HashSet::new(),
         };
         for pass in 0.. {
             w.g.changed = false;
@@ -278,7 +285,7 @@ impl Types {
                 return Types::default();
             }
         }
-        let mut t = Types { places: std::mem::take(&mut w.places), ..Types::default() };
+        let mut t = Types { places: std::mem::take(&mut w.places), owned: std::mem::take(&mut w.owned), ..Types::default() };
         for (&e, v) in &w.vals {
             t.exprs.insert(e, (v.kinds, w.g.items(&v.lists).kinds));
         }
@@ -313,6 +320,7 @@ struct Walk<'a, 'i> {
     /// What the last pass found.
     vals: HashMap<usize, Val>,
     places: HashMap<usize, u16>,
+    owned: HashSet<usize>,
 }
 
 impl<'a> Walk<'a, '_> {
@@ -821,6 +829,7 @@ impl<'a> Walk<'a, '_> {
             });
             let f = self.g.read(s, Some(name));
             if f.kinds & (FUNC | FOREIGN) != 0 {
+                self.owned.insert(at);
                 r.add(&self.call(&f, &given, at));
             }
         }

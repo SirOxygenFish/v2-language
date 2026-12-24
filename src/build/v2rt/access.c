@@ -326,24 +326,37 @@ int v2_set_index_slow(V *o, V *k, V *v, int site) {
     return r ? v2_raise(site) : 0;
 }
 
-int v2_no_item(const V *o, int64_t i, int site, int flags) {
+int v2_no_item(const V *o, int64_t i, int site, int nh, int flags) {
     V x, k = v2_int(i), none;
     v2_copy(o, &x);
-    return v2_index_slow(&x, &k, site, -1, flags, &none);
+    return v2_index_slow(&x, &k, site, nh, flags, &none);
 }
 
-int v2_no_key(const V *o, Str *k, int site, int member) {
-    V x, key, none;
+int v2_no_key(const V *o, Str *k, int site, int nh, int member) {
+    V x, key = v2_str(k), none;
     v2_copy(o, &x);
     if (member) return v2_member(&x, k, site, &none);
-    V2_LIT(key, T_STR, k);
-    return v2_index_slow(&x, &key, site, -1, 1, &none);
+    k->h.rc++;
+    return v2_index_slow(&x, &key, site, nh, 1, &none);
 }
 
 int v2_no_place(const V *o, int64_t i, int site) {
     V x, k = v2_int(i), none = V2_NULLV;
     v2_copy(o, &x);
     return v2_set_index_slow(&x, &k, &none, site);
+}
+
+int v2_no_set(const V *o, Str *k, int site, int member) {
+    V x, key = v2_str(k), none = V2_NULLV;
+    v2_copy(o, &x);
+    if (member) return v2_set_member(&x, k, &none, site);
+    k->h.rc++;
+    return v2_set_index_slow(&x, &key, &none, site);
+}
+
+int v2_no_pop(int site) {
+    v2_fail("IndexError", "pop from empty list");
+    return v2_raise(site);
 }
 
 /* x[a:b] like Python (5.4) */
@@ -471,7 +484,7 @@ static Frame *regs_in(Frame *env, const RegScopes *rs, V *L, V *a) {
     for (int k = 0; k < rs->n; k++) {
         size_t args = k ? 0 : (size_t)rs->args;
         f = v2_frame(rs->l[k], f);
-        memcpy(f->s, a, args * sizeof(V));
+        if (args) memcpy(f->s, a, args * sizeof(V)); /* (else a may be NULL) */
         memcpy(f->s + args, L + rs->base[k], ((size_t)f->l->n - args) * sizeof(V));
     }
     return f;
@@ -480,7 +493,7 @@ static Frame *regs_in(Frame *env, const RegScopes *rs, V *L, V *a) {
 static void regs_out(Frame *f, const RegScopes *rs, V *L, V *a) {
     for (int k = rs->n - 1; k >= 0; k--) {
         size_t args = k ? 0 : (size_t)rs->args;
-        memcpy(a, f->s, args * sizeof(V));
+        if (args) memcpy(a, f->s, args * sizeof(V));
         memcpy(L + rs->base[k], f->s + args, ((size_t)f->l->n - args) * sizeof(V));
         for (int i = 0; i < f->l->n; i++) f->s[i].t = T_EMPTY;
         Frame *p = f->parent;

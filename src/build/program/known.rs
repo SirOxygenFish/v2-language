@@ -4,7 +4,7 @@
 //! isn't there) is tested where the run would raise it, and goes to the error.
 
 use super::*;
-use crate::build::typed::infer::{BOOL, BYTES, DICT, FLOAT, INT, LIST, PLAIN, STR};
+use infer::{BOOL, BYTES, DICT, FLOAT, INT, LIST, NULL, PLAIN, STR};
 
 /// `kinds` when it is one kind of number (a bool is one here).
 pub(super) fn one(kinds: u16) -> Option<u16> {
@@ -40,9 +40,11 @@ fn works(op: BinOp, (ka, a): (u16, Option<&Expr>), (kb, b): (u16, &Expr)) -> boo
     }
 }
 
-/// A place in what is a list or a dict for sure: a C `V *` to that, and which of its items or keys.
-struct Place {
+/// A place in what is a list or a dict for sure, or null (`null`): a C `V *` to that, and which of its
+/// items or keys.
+pub(super) struct Place {
     of: String,
+    null: bool,
     key: Key,
     /// Where the program has it.
     at: Span,
@@ -52,25 +54,51 @@ struct Place {
 enum Key {
     /// The C int of an index.
     At(String),
+    /// A C `V *` to a text.
+    Text(String),
     /// A written key: its text, where it was found last (`KA`), and whether it is written `o.k`.
     Named { name: String, cell: String, member: bool },
 }
 
 impl Place {
     /// The C that finds it, NULL when there is none.
-    fn find(&self) -> String {
+    pub(super) fn find(&self) -> String {
+        let of = &self.of;
+        let find = match &self.key {
+            Key::At(i) => format!("v2_li({of}, {i})"),
+            Key::Text(k) => format!("v2_dt({of}, {k})"),
+            Key::Named { name, cell, .. } => format!("v2_ds({of}, {name}, {cell})"),
+        };
+        if self.null { format!("(({of})->t == T_NULL ? NULL : {find})") } else { find }
+    }
+
+    /// The C that puts the C place `v` under its key, there or not.
+    fn put(&self, v: &str) -> String {
         match &self.key {
-            Key::At(i) => format!("v2_li({}, {i})", self.of),
-            Key::Named { name, cell, .. } => format!("v2_ds({}, {name}, {cell})", self.of),
+            Key::At(_) => unreachable!("an index is of an item that is there"),
+            Key::Text(k) => format!("v2_put_text({}, {k}, &{v});", self.of),
+            Key::Named { name, cell, .. } => format!("v2_put_key({}, {name}, {cell}, &{v});", self.of),
         }
     }
 
-    /// The C that raises the error of reading it when there is none (`flags`: `v2_index_slow`'s).
-    fn none(&self, flags: u8) -> String {
-        let (of, site) = (&self.of, self.site);
+    /// Its key as a C `Str *`, and whether it is written `o.k`; an index has none.
+    fn name(&self) -> Option<(String, bool)> {
         match &self.key {
-            Key::At(i) => format!("v2_no_item({of}, {i}, {site}, {flags})"),
-            Key::Named { name, member, .. } => format!("v2_no_key({of}, {name}, {site}, {})", *member as u8),
+            Key::At(_) => None,
+            Key::Text(k) => Some((format!("(Str *)({k})->o"), false)),
+            Key::Named { name, member, .. } => Some((name.clone(), *member)),
+        }
+    }
+
+    /// The C that raises the error of reading it when there is none (`hint`, `flags`: `v2_index_slow`'s).
+    fn none(&self, hint: i64, flags: u8) -> String {
+        let (of, site) = (&self.of, self.site);
+        match (&self.key, self.name()) {
+            (Key::At(i), _) => format!("v2_no_item({of}, {i}, {site}, {hint}, {flags})"),
+            (_, name) => {
+                let (name, member) = name.expect("a key");
+                format!("v2_no_key({of}, {name}, {site}, {hint}, {})", member as u8)
+            }
         }
     }
 }
@@ -93,7 +121,8 @@ impl<'a> Gen<'a> {
             ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Unary(UnOp::Not, ..) => true,
             ExprKind::Name(_, Loc::Slot { .. }) => self.typed.declared(e),
             ExprKind::Unary(UnOp::Neg, _, x) => kinds(x) == k,
-            ExprKind::Binary(op, _, a, b) => works(*op, (kinds(a), Some(a)), (kinds(b), b)),
+            ExprKind::Binary(op, _, a, b) => Self::null_test(*op, a, b).is_some() || works(*op, (kinds(a), Some(a)), (kinds(b), b)),
+            ExprKind::Call { .. } => self.inline(e).is_some(),
             ExprKind::And(a, b) | ExprKind::Or(a, b) => k == BOOL || kinds(a) == k && kinds(b) == k,
             ExprKind::Ternary(_, a, b) => kinds(a) == k && kinds(b) == k,
             _ => self.known_item(e),
@@ -101,7 +130,16 @@ impl<'a> Gen<'a> {
         ok.then_some(k)
     }
 
-    /// Whether `e` is an item or member of what is a list or a dict for sure, by an int or a written key.
+    /// The other side of `x == null` or `x != null`.
+    fn null_test<'e>(op: BinOp, a: &'e Expr, b: &'e Expr) -> Option<&'e Expr> {
+        match (op, &a.kind, &b.kind) {
+            (BinOp::Eq | BinOp::Ne, _, ExprKind::Null) => Some(a),
+            (BinOp::Eq | BinOp::Ne, ExprKind::Null, _) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// Whether `e` is an item or member, by a key that fits, of what is a list or a dict for sure, or null.
     pub(super) fn known_item(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Index { obj, index, .. } => self.known_place(obj, Ok(index)),
@@ -111,9 +149,9 @@ impl<'a> Gen<'a> {
     }
 
     fn known_place(&self, obj: &Expr, key: Result<&Expr, &Name>) -> bool {
-        let of = self.typed.kinds(obj);
+        let of = self.typed.kinds(obj) & !NULL;
         match (written_key(key), key) {
-            (None, Ok(index)) => of == LIST && self.typed.kinds(index) == INT,
+            (None, Ok(index)) => matches!((of, self.typed.kinds(index)), (LIST, INT) | (DICT, STR)),
             _ => of == DICT,
         }
     }
@@ -156,6 +194,14 @@ impl<'a> Gen<'a> {
                 q
             }
             ExprKind::Binary(op, span, a, b) => {
+                if let Some(x) = Self::null_test(*op, a, b) {
+                    let sp = self.f.sp;
+                    let (p, held) = self.holder(x, true);
+                    let q = self.load(BOOL, format!("({p})->t {} T_NULL", if *op == BinOp::Eq { "==" } else { "!=" }));
+                    self.let_go_of(held);
+                    self.f.sp = sp;
+                    return q;
+                }
                 let (ka, kb) = (kinds(self, a), kinds(self, b));
                 let x = self.num(a, ka);
                 let y = self.num(b, kb);
@@ -188,6 +234,13 @@ impl<'a> Gen<'a> {
                 let (p, held) = self.item(e);
                 let n = self.load(kind, format!("{p}->{field}"));
                 self.let_go_of(held);
+                self.f.sp = sp;
+                n
+            }
+            ExprKind::Call { .. } => {
+                let sp = self.f.sp;
+                let how = self.inline(e).expect("`direct` has it");
+                let n = self.inline_number(e, how, kind);
                 self.f.sp = sp;
                 n
             }
@@ -265,17 +318,18 @@ impl<'a> Gen<'a> {
         if v.len() > 200 { self.load(FLOAT, v) } else { v }
     }
 
-    /// Where the item or member `e` (`known_item`) is, a C `V *`, tested to be there; and the temporary that
-    /// holds what it is in, to be let go of after the last use. It stays there until something runs that
+    /// Where the item or member `e` (`known_item`) is, a C `V *`, tested to be there; and the temporaries that
+    /// hold what it is in, to be let go of after the last use. It stays there until something runs that
     /// can change a list or a dict.
-    pub(super) fn item(&mut self, e: &'a Expr) -> (String, Option<usize>) {
+    fn item(&mut self, e: &'a Expr) -> (String, Vec<usize>) {
         let (obj, key, at) = match &e.kind {
             ExprKind::Index { obj, index, bracket } => (obj, Ok(&**index), *bracket),
             ExprKind::Member { obj, name, .. } => (obj, Err(name), name.span),
             _ => unreachable!("an item or a member"),
         };
         let (place, held) = self.place_in(obj, key, at, true);
-        let none = place.none(index_flags(obj));
+        let hint = if place.null && key.is_ok() { self.null_hint(obj) as i64 } else { -1 };
+        let none = place.none(hint, index_flags(obj));
         let p = self.found(&place, none);
         self.sure(e, &format!("(*{p})"));
         (p, held)
@@ -292,18 +346,24 @@ impl<'a> Gen<'a> {
         self.f.sp = sp;
     }
 
-    /// The place `key` of the list or dict `obj` gives, `known_place` has it; and the temporary as `item`'s.
-    fn place_in(&mut self, obj: &'a Expr, key: Result<&'a Expr, &'a Name>, at: Span, still: bool) -> (Place, Option<usize>) {
-        let (of, held) = self.holder(obj, still && key.map_or(true, |index| self.still(index)));
+    /// The place `key` of the list or dict `obj` gives, `known_place` has it; and the temporaries as `item`'s.
+    /// `still`: nothing runs after that and before the last use that could change a list, a dict or a name.
+    pub(super) fn place_in(&mut self, obj: &'a Expr, key: Result<&'a Expr, &'a Name>, at: Span, still: bool) -> (Place, Vec<usize>) {
+        let (of, mut held) = self.holder(obj, still && key.map_or(true, |index| self.still(index)));
         let site = self.site(at);
         let key = match (written_key(key), key) {
-            (None, Ok(index)) => Key::At(self.num(index, INT)),
+            (None, Ok(index)) if self.typed.kinds(index) == INT => Key::At(self.num(index, INT)),
+            (None, Ok(index)) => {
+                let (k, more) = self.holder(index, still);
+                held.extend(more);
+                Key::Text(k)
+            }
             (text, _) => {
                 let (name, cell) = (self.s(text.expect("a written key")), self.key_at("", &mut Guard::default()));
                 Key::Named { name, cell, member: key.is_err() }
             }
         };
-        (Place { of, key, at, site }, held)
+        (Place { of, null: self.typed.kinds(obj) & NULL != 0, key, at, site }, held)
     }
 
     /// `place`'s C `V *` in a variable, or to the error that `none` raises.
@@ -313,32 +373,32 @@ impl<'a> Gen<'a> {
         p
     }
 
-    /// Where the list or dict `e` gives is, a C `V *`, and the temporary it is in if it had to be copied. `still`:
-    /// nothing runs before the last use that could change a list, a dict or a name.
-    fn holder(&mut self, e: &'a Expr, still: bool) -> (String, Option<usize>) {
+    /// Where `e`'s value is, a C `V *`, and the temporaries that hold it if it had to be copied (`still`: as
+    /// `place_in`'s).
+    pub(super) fn holder(&mut self, e: &'a Expr, still: bool) -> (String, Vec<usize>) {
         if let ExprKind::Name(_, Loc::Slot { hops, index }) = &e.kind {
             let at = self.place(*hops, *index);
             if self.typed.declared(e) && (still || matches!(at, At::Reg(..)) || self.typed.steady(e)) {
-                let v = at.lvalue(*index);
+                let v = self.value_at(*hops, *index);
                 self.sure(e, &v);
-                return (format!("&{v}"), None);
+                return (format!("&{v}"), Vec::new());
             }
         }
         if still && self.known_item(e) {
             return self.item(e);
         }
         let r = self.expr(e);
-        (format!("&t[{r}]"), Some(r))
+        (format!("&t[{r}]"), vec![r])
     }
 
-    pub(super) fn let_go_of(&mut self, held: Option<usize>) {
-        if let Some(r) = held {
+    pub(super) fn let_go_of(&mut self, held: impl IntoIterator<Item = usize>) {
+        for r in held {
             self.line(format!("v2_rel(&t[{r}]);"));
         }
     }
 
     /// The C number `v` in a variable of its own.
-    fn load(&mut self, kind: u16, v: String) -> String {
+    pub(super) fn load(&mut self, kind: u16, v: String) -> String {
         let n = self.new_n(kind);
         self.line(format!("{n} = {v};"));
         n
@@ -356,7 +416,7 @@ impl<'a> Gen<'a> {
     }
 
     /// To the error when the C test `failed` holds: `why` raises it.
-    fn stop(&mut self, failed: String, why: String) {
+    pub(super) fn stop(&mut self, failed: String, why: String) {
         let fail = self.fail();
         self.line(format!("if ({failed}) {{ {why}; {fail}; }}"));
     }
@@ -414,7 +474,7 @@ impl<'a> Gen<'a> {
         if let Some((op, span)) = op {
             let k = one(there).expect("a number");
             // (Its error has no hint.)
-            let p = self.found(&place, place.none(0));
+            let p = self.found(&place, place.none(-1, 0));
             self.sure_kinds(there, infer::ALL, at, &format!("(*{p})"));
             let old = self.load(k, format!("{p}->{}", parts(k).1));
             let v = self.onto((k, old), op, span, value);
@@ -437,7 +497,11 @@ impl<'a> Gen<'a> {
                     }
                     self.line(format!("v2_replace({p}, &t[{v}]);"));
                 }
-                Key::Named { name, cell, .. } => self.line(format!("v2_put_key({}, {name}, {cell}, &t[{v}]);", place.of)),
+                _ => {
+                    self.stop_at_null(&place);
+                    let put = place.put(&format!("t[{v}]"));
+                    self.line(put);
+                }
             }
         }
         self.let_go_of(held);
@@ -459,13 +523,22 @@ impl<'a> Gen<'a> {
                 self.sure_kinds(there, infer::ALL, place.at, &format!("(*{p})"));
                 self.line(set(&p));
             }
-            Key::Named { name, cell, .. } => {
+            _ => {
+                self.stop_at_null(place);
                 let p = format!("p[{}]", self.new_p());
                 self.line(format!("if (({p} = {})) {{", place.find()));
                 self.sure_kinds(there, infer::ALL, place.at, &format!("(*{p})"));
                 self.line(set(&p));
-                self.line(format!("}} else {{ V n; {} v2_put_key({}, {name}, {cell}, &n); }}", boxed("n", kind, &v), place.of));
+                self.line(format!("}} else {{ V n; {} {} }}", boxed("n", kind, &v), place.put("n")));
             }
+        }
+    }
+
+    /// To the error of setting a key of null, when `place` is in that.
+    fn stop_at_null(&mut self, place: &Place) {
+        if let Some((name, member)) = place.name().filter(|_| place.null) {
+            let (of, site) = (&place.of, place.site);
+            self.stop(format!("({of})->t == T_NULL"), format!("v2_no_set({of}, {name}, {site}, {})", member as u8));
         }
     }
 }

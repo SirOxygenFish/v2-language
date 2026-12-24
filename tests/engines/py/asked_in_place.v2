@@ -1,0 +1,34 @@
+// requires: py
+// What a built program borrows while it works out an argument (INTERNALS 23.2) may be changed by it: here Python is
+// asked for a length, a text or a truth, and calls back.
+let rows = [["a"], ["b"], ["c"], ["d"], ["e"]]
+func shift() {
+    rows.insert(0, [len(rows)])
+    return len(rows)
+}
+@py {
+    @import { shift } from v2
+    class Sly:
+        def __len__(self):
+            shift()
+            return 5
+        def __str__(self):
+            shift()
+            return "text"
+        def __bool__(self):
+            shift()
+            return True
+    def sly(): return Sly()
+    @export { sly }
+}
+import { sly } from @py
+let h = sly()
+let was = rows.copy()
+rows[0].push(len(h))
+rows[0].push(str(h))
+rows[0].push(bool(h))
+rows[0].push(len([h]))
+rows[0].push(str([1]) + type(h))
+print(was)
+print(rows)
+print(h == null, null != h, rows[0] == null)

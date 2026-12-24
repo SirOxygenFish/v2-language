@@ -473,6 +473,11 @@ impl<'a> Plan<'a> {
         self.ix.uses.get(&addr(n)).map_or(infer::ALL, |&v| self.types.name(v))
     }
 
+    /// Whether the method call `call` of a dict can't be of a function under that name in it.
+    pub(super) fn plain_method(&self, call: &Expr) -> bool {
+        !self.types.owned(call)
+    }
+
     pub(super) fn place_kinds(&self, obj: &Expr) -> u16 {
         self.types.place(obj)
     }

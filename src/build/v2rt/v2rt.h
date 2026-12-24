@@ -372,6 +372,7 @@ void v2_str_append(V *slot, const char *p, size_t n); /* in place when nothing e
 size_t v2_str_byte(Str *s, int64_t ch); /* the byte offset of character ch */
 Str *v2_str_cstr(const char *p);
 int64_t v2_str_chars(Str *s);
+static inline int64_t v2_chars(Str *s) { return s->chars >= 0 ? s->chars : v2_str_chars(s); }
 V v2_str(Str *s);
 Bytes *v2_bytes_new(const uint8_t *p, size_t n);
 List *v2_list_new(size_t cap);
@@ -379,6 +380,12 @@ List *v2_list_try(size_t cap); /* NULL when memory has no room */
 Str *v2_str_try(size_t n);
 void v2_list_push(List *l, V v); /* takes v */
 void v2_list_add(List *l, V v);  /* the same while l is being made (v2_dict_put) */
+void v2_list_grow(List *l);
+/* The place of a new last item, to be written at once (v2_stored is the caller's). */
+static inline V *v2_room(List *l) {
+    if (l->len == l->cap) v2_list_grow(l);
+    return &l->items[l->len++];
+}
 /* Whether n bytes are the same at a and b. libc's memcmp reads 32 at once also for a short text: into
  * the next block, which stalls when that was written just before. */
 static inline int v2_same(const char *a, const char *b, size_t n) {
@@ -561,6 +568,11 @@ static inline int64_t v2_mod(int64_t x, int64_t y) {
     if (y == -1) return 0;
     int64_t m = x % y;
     return m != 0 && ((m < 0) != (y < 0)) ? m + y : m;
+}
+/* div(x, y) that has a result. */
+static inline int64_t v2_div(int64_t x, int64_t y) {
+    int64_t q = x / y;
+    return x % y != 0 && ((x < 0) != (y < 0)) ? q - 1 : q;
 }
 __attribute__((const)) double v2_fmod(double x, double y);
 __attribute__((const)) double v2_fpow(double x, double y);
@@ -892,17 +904,14 @@ static inline int v2_got(V *o, const Method *m, V *a, int n) {
     o->i = p;
     return 1;
 }
-static inline int v2_len(V *x) {
-    int64_t n;
+/* len(x), -1 for what has none here. */
+static inline int64_t v2_len(const V *x) {
     switch (x->t) {
-    case T_LIST: n = (int64_t)((List *)x->o)->len; break;
-    case T_DICT: n = (int64_t)((Dict *)x->o)->n; break;
-    case T_STR: n = v2_str_chars((Str *)x->o); break;
-    default: return 0;
+    case T_LIST: return (int64_t)((List *)x->o)->len;
+    case T_DICT: return (int64_t)((Dict *)x->o)->n;
+    case T_STR: return v2_chars((Str *)x->o);
     }
-    v2_rel(x);
-    V2_SET(*x, T_INT, i, n);
-    return 1;
+    return -1;
 }
 static inline int v2_most(V *a, int max) {
     if (a[0].t == T_INT && a[1].t == T_INT) {
@@ -938,9 +947,12 @@ static inline V *v2_ds(const V *o, const Str *k, uint32_t *at) {
     uint32_t j = *at;
     return j < d->used && d->e[j].k == k ? &d->e[j].v : v2_slot_slow(o, k, at);
 }
-V2_COLD int v2_no_item(const V *o, int64_t i, int site, int flags);
-V2_COLD int v2_no_key(const V *o, Str *k, int site, int member);
+static inline V *v2_dt(const V *o, const V *k) { return v2_dict_get((Dict *)o->o, ((Str *)k->o)->p, ((Str *)k->o)->len); }
+V2_COLD int v2_no_item(const V *o, int64_t i, int site, int nh, int flags);
+V2_COLD int v2_no_key(const V *o, Str *k, int site, int nh, int member);
 V2_COLD int v2_no_place(const V *o, int64_t i, int site);
+V2_COLD int v2_no_set(const V *o, Str *k, int site, int member);
+V2_COLD int v2_no_pop(int site);
 static inline int v2_isnum(const V *v) { return v->t == T_FLOAT || v->t == T_INT; }
 static inline double v2_dbl(const V *v) { return v->t == T_FLOAT ? v->f : (double)v->i; }
 static inline int v2_at_slot(const V *v, V *out) {
@@ -971,6 +983,12 @@ static inline void v2_put_key(V *o, Str *k, uint32_t *at, V *v) {
         v2_dict_set((Dict *)o->o, k, *v);
         v->t = T_NULL;
     }
+}
+/* The same by a text of the program's. */
+static inline void v2_put_text(V *o, const V *k, V *v) {
+    k->o->rc++;
+    v2_dict_set((Dict *)o->o, (Str *)k->o, *v);
+    v->t = T_NULL;
 }
 int v2_set_index_slow(V *o, V *k, V *v, int site);
 /* `xs[i] = v` in range; the rest, and every error, is v2_set_index_slow's. All three are consumed. */
