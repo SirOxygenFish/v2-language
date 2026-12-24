@@ -109,8 +109,14 @@ impl Checker {
             BinOp::Div => Some("/"),
             _ => None,
         };
+        // (`- 2` is a number.)
+        let signed = match &e.kind {
+            ExprKind::Unary(..) | ExprKind::Int(..0) => true,
+            ExprKind::Float(x) => x.is_sign_negative(),
+            _ => false,
+        };
         let hint = match &e.kind {
-            ExprKind::Unary(..) => "to continue the previous line, end that line with the operator".to_string(),
+            _ if signed => "to continue the previous line, end that line with the operator".to_string(),
             ExprKind::Binary(BinOp::Eq, ..) => "did you mean '='?".to_string(),
             _ if self.tail == Some(e.span.lo) => "to give it back from the function, write return in front of it".to_string(),
             ExprKind::Name(n, _) => format!("to call it, write {0}(); to show it, print({0})", n),

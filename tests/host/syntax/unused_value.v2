@@ -1,10 +1,12 @@
 // exit: 1
-// stderr: unused_value.v2:9:1: SyntaxError: this expression's value is not used
+// stderr: unused_value.v2:11:1: SyntaxError: this expression's value is not used
 // stderr: hint: to continue the previous line, end that line with the operator
-// stderr: unused_value.v2:11:5: SyntaxError: this expression's value is not used
+// stderr: unused_value.v2:13:5: SyntaxError: this expression's value is not used
 // stderr: hint: did you mean '='?
-// stderr: unused_value.v2:12:5: SyntaxError: this expression's value is not used
+// stderr: unused_value.v2:14:5: SyntaxError: this expression's value is not used
 // stderr: hint: to change total, write total += … (or total = total + …)
+// stderr: unused_value.v2:19:1: SyntaxError: this expression's value is not used
+// stderr: hint: to continue the previous line, end that line with the operator
 let total = 1
 - 2
 if total > 0 {
@@ -14,3 +16,4 @@ if total > 0 {
 // Calls, ?. chains ending in a call, and blocks in parentheses are fine.
 print(total)
 total?.missing()
+- 0.5

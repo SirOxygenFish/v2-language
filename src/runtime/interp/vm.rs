@@ -12,7 +12,7 @@ use crate::runtime::error::{Exec, Flow};
 use crate::runtime::methods::{self, DICT_METHODS, LIST_METHODS};
 use crate::runtime::ops;
 use crate::runtime::value::{copied, extend, int_text, push_int, Callable, Value};
-use crate::syntax::ast::{Arg, BinOp, Expr, ExprKind, ForIter, FuncBody, FuncDecl, Layout, Name, Stmt, StmtKind, UnOp};
+use crate::syntax::ast::{Arg, BinOp, Expr, ExprKind, ForIter, FuncBody, FuncDecl, Layout, Name, Stmt, StmtKind};
 use crate::syntax::span::Span;
 
 /// A function body's register code. Its `FuncDecl` owns it and the AST its sites point into.
@@ -1537,7 +1537,7 @@ pub(super) fn args_at(code: &Code, site: u32) -> &[Arg] {
     args
 }
 
-/// The value of a literal, a negative number's too.
+/// The value of a literal.
 pub(super) fn literal(e: &Expr) -> Option<Value> {
     Some(match &e.kind {
         ExprKind::Null => Value::Null,
@@ -1545,11 +1545,6 @@ pub(super) fn literal(e: &Expr) -> Option<Value> {
         ExprKind::Int(n) => Value::Int(*n),
         ExprKind::Float(x) => Value::Float(*x),
         ExprKind::Str(s) => Value::Str(s.clone().into()),
-        ExprKind::Unary(UnOp::Neg, _, x) => match x.kind {
-            ExprKind::Int(n) => Value::Int(n.checked_neg()?),
-            ExprKind::Float(x) => Value::Float(-x),
-            _ => return None,
-        },
         _ => return None,
     })
 }

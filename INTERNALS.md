@@ -103,7 +103,7 @@ Bracket stack: `Paren`, `BlockArgs` (a block head's `( … )`), `Bracket`, `Dict
 
 A line break is one `Newline` unless: (1) the top is `Paren`, `BlockArgs`, `Bracket`, `Dict` or `Interp`; (2) the previous token is `,` `=>` `=` `+=` `-=` `*=` `/=` `%=` `+` `-` `*` `/` `%` `**` `==` `!=` `<` `>` `<=` `>=` `&&` `||` `??` `?` `:` `!` `.` `?.` `..` `...` `in` `not` `as` `from`; (3) the next code line starts with `.` (not `..`) or `?.`. `Newline`s before `elif`, `else`, `catch`, `finally` are skipped. A body `{` must be on its header's line.
 ### 3.4 Numbers
-DOCS 3.1. Above 2^63: `integer literal does not fit in 64 bits`; 2^63 only under unary minus. Floats: `str::parse::<f64>`; ±inf is an error.
+DOCS 3.1. Above 2^63: `integer literal does not fit in 64 bits`; 2^63 only under unary minus. Floats: `str::parse::<f64>`; ±inf is an error. The parser makes a minus right before a number part of it (`-1` is a literal, `-2 ** 2` isn't one).
 ### 3.5 Strings and bytes
 DOCS 3.5. Triple-quoted escapes decode after dedent. In a `"…"` or `"""…"""` string (not `'…'`, `r`, `b`), `${` lexes recursively on a fresh stack; a string with one is an `FStr` token, else a `Str`. The only format is `:.Nf` (N ≤ 99). An `f` prefix: `strings fill in ${...} by themselves now: drop the f`.
 ### 3.6 The `@` sigil
@@ -1014,7 +1014,7 @@ The script and its V2 imports compiled to C and built with the C runtime `v2rt` 
 
 ### 23.1 What builds
 
-Plain V2, blocks of every language, `import`s from blocks and packages, `extern`, `has_lang` and `lang` (23.6). Not: a `lang` statement with a value that isn't a literal (`carried::literal`: null, bool, number, `-` number, string without `${}`, list of those), and a second `lang` statement for a tag when one of the two has `build` (which one runs decides the build): `FILE:LINE:COL: v2 build can't build <what>: run the script with v2 FILE`, exit 1. A block that doesn't compile, or an `extern`'s headers that can't be read, stop the build with the error a run raises there, printed as uncaught (exit 1); a `build:` beside `run:` whose paths 18.1 can't rewrite, with that configuration error (exit 2). A compiled or `build:` language whose toolchain isn't found doesn't stop it (`lang/<id>`, 23.6). Without all of these: no `v2.toml`, no workers. `script_dir()` is the executable's folder.
+Plain V2, blocks of every language, `import`s from blocks and packages, `extern`, `has_lang` and `lang` (23.6). Not: a `lang` statement with a value that isn't a literal (`carried::literal`: null, bool, number, string without `${}`, list of those), and a second `lang` statement for a tag when one of the two has `build` (which one runs decides the build): `FILE:LINE:COL: v2 build can't build <what>: run the script with v2 FILE`, exit 1. A block that doesn't compile, or an `extern`'s headers that can't be read, stop the build with the error a run raises there, printed as uncaught (exit 1); a `build:` beside `run:` whose paths 18.1 can't rewrite, with that configuration error (exit 2). A compiled or `build:` language whose toolchain isn't found doesn't stop it (`lang/<id>`, 23.6). Without all of these: no `v2.toml`, no workers. `script_dir()` is the executable's folder.
 
 ### 23.2 The compiler
 

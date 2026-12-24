@@ -1720,7 +1720,13 @@ impl<'a> Parser<'a> {
         let operand = self.unary()?;
         self.depth -= 1;
         let span = s.to(operand.span);
-        Ok(Expr { kind: ExprKind::Unary(op, s, Box::new(operand)), span })
+        let kind = match (op, &operand.kind) {
+            // A number's minus is part of the number.
+            (UnOp::Neg, ExprKind::Int(n)) if *n != i64::MIN => ExprKind::Int(-n),
+            (UnOp::Neg, ExprKind::Float(x)) => ExprKind::Float(-x),
+            _ => ExprKind::Unary(op, s, Box::new(operand)),
+        };
+        Ok(Expr { kind, span })
     }
 
     fn power(&mut self) -> Result<Expr, Diag> {
@@ -2063,7 +2069,10 @@ mod tests {
     fn precedence_table() {
         assert_eq!(show(&expr_of("a ? b : c ?? d || e && f == g < h + i * -j ** k")), "(? a b (?? c (|| d (&& e (Eq f (Lt g (Add h (Mul i (- (Pow j k))))))))))");
         assert_eq!(show(&expr_of("-2 ** 2")), "(- (Pow 2 2))");
-        assert_eq!(show(&expr_of("2 ** -1")), "(Pow 2 (- 1))");
+        assert_eq!(show(&expr_of("2 ** -1")), "(Pow 2 -1)");
+        assert_eq!(show(&expr_of("a - -1")), "(Sub a -1)");
+        assert_eq!(show(&expr_of("-(-9223372036854775808)")), "(- -9223372036854775808)");
+        assert!(matches!(expr_of("-1.5").kind, ExprKind::Float(x) if x == -1.5));
         assert_eq!(show(&expr_of("2 ** 3 ** 2")), "(Pow 2 (Pow 3 2))");
         assert_eq!(show(&expr_of("a - b - c")), "(Sub (Sub a b) c)");
         assert_eq!(show(&expr_of("x not in xs")), "(NotIn x xs)");

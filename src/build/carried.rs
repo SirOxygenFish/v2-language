@@ -827,7 +827,7 @@ pub(crate) enum Decl {
 /// A `lang` statement's value written as a literal (a string, a number, a list of those…),
 /// which this runtime reads itself; `None` for an expression only V2 code computes.
 pub(crate) fn literal(e: &crate::syntax::ast::Expr) -> Option<Value> {
-    use crate::syntax::ast::{ExprKind, UnOp};
+    use crate::syntax::ast::ExprKind;
     Some(match &e.kind {
         ExprKind::Null => Value::Null,
         ExprKind::Bool(b) => Value::Bool(*b),
@@ -835,11 +835,6 @@ pub(crate) fn literal(e: &crate::syntax::ast::Expr) -> Option<Value> {
         ExprKind::Float(x) => Value::Float(*x),
         ExprKind::Str(s) => Value::str(s),
         ExprKind::List(items) => Value::list(items.iter().map(literal).collect::<Option<_>>()?),
-        ExprKind::Unary(UnOp::Neg, _, x) => match literal(x)? {
-            Value::Int(n) => Value::Int(n.checked_neg()?),
-            Value::Float(f) => Value::Float(-f),
-            _ => return None,
-        },
         _ => return None,
     })
 }
