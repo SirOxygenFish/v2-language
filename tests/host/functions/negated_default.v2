@@ -1,0 +1,8 @@
+// A default that is `-` of the smallest int: its overflow is an error, and only when the default is used (DOCS 3.2, 3.8).
+func f(a = -(-9223372036854775808)) { return a }
+func g(a = --9223372036854775807, b = -9223372036854775808, c = -0.5) { return [a, b, c] }
+for i in 0..300 { if f(i) != i { print("wrong", i) } }
+print(f(5), g(), g(b: 1))
+for i in 0..300 {
+    try { print(f()) } catch e { if i % 299 == 0 { print(e.type, e.message, e.line) } }
+}

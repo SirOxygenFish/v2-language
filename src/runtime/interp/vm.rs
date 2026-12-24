@@ -1538,7 +1538,7 @@ pub(super) fn literal(e: &Expr) -> Option<Value> {
         ExprKind::Float(x) => Value::Float(*x),
         ExprKind::Str(s) => Value::Str(s.clone().into()),
         ExprKind::Unary(UnOp::Neg, _, x) => match x.kind {
-            ExprKind::Int(n) => Value::Int(-n),
+            ExprKind::Int(n) => Value::Int(n.checked_neg()?),
             ExprKind::Float(x) => Value::Float(-x),
             _ => return None,
         },
