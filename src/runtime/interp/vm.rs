@@ -1568,7 +1568,7 @@ fn filled<'a>(f: &'a Value, argc: u16, args: Option<&[Arg]>) -> Option<Filled<'a
         None => return None,
     };
     let code = compiled(decl)?;
-    code.fills(|i| to[..n].contains(&(i as u8))).then_some(Filled { name, env, code, to })
+    code.fills(|i| to[..n].iter().any(|&p| usize::from(p) == i)).then_some(Filled { name, env, code, to })
 }
 
 impl Code {

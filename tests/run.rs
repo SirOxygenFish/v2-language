@@ -1505,6 +1505,15 @@ try { exec(["./no_such_dir/prog"]) } catch e { print(e.message.ends_with("not fo
     );
 }
 
+/// Compiled code tells which of a function's parameters a call left out by their numbers: past 255 too.
+#[test]
+fn a_function_with_more_than_256_parameters_gets_their_defaults() {
+    let more: Vec<String> = (1..300).map(|i| if i == 256 { "p256 = [7]".to_string() } else { format!("p{i} = {i}") }).collect();
+    let src = format!("func f(a, {}) {{ return [a, p255, p256, p257, p299] }}\nfor i in 0..300 {{ f(i) }}\nprint(f(0), f(0, 2), f(0, p256: 1))\n", more.join(", "));
+    let out = "[0, 255, [7], 257, 299] [0, 255, [7], 257, 299] [0, 255, 1, 257, 299]\n";
+    assert_eq!(run_generated("many.v2", &src), (Some(0), out.to_string(), String::new()));
+}
+
 #[test]
 fn exec_gives_the_program_its_name_as_written() {
     // INTERNALS 7.5 (round 20): it runs by its absolute path, but its argv[0] is the name as
