@@ -410,11 +410,13 @@ fn str_index_of(it: &mut Interp, r: &Value, a: &mut [Value], _: Span) -> Exec<Va
 }
 
 /// `ranked` by rank, equal ones as they were: a pass for each byte in which any two differ. False, nothing
-/// done, when there are too few for passes over 256 counts.
-fn byte_sort(ranked: &mut Vec<(u64, usize)>) -> bool {
+/// done, when there are too few for passes over 256 counts, or so few places (`back`) where one goes before
+/// the one ahead of it that merging what lies between them is less work.
+fn byte_sort(ranked: &mut Vec<(u64, usize)>, back: usize) -> bool {
     let differ = ranked.iter().fold(0, |d, x| d | (x.0 ^ ranked[0].0));
     let passes = (0..64).step_by(8).filter(|s| differ >> s & 255 != 0);
-    if ranked.len() < 32 * passes.clone().count() {
+    let n = passes.clone().count();
+    if ranked.len() < 32 * n || back < 1 << n >> 2 {
         return false;
     }
     let mut to = vec![(0, 0); ranked.len()];
@@ -480,11 +482,12 @@ fn in_order(keys: &[Value], reverse: bool) -> Exec<Vec<(u64, usize)>> {
             false => sort_key_cmp(&keys[i], &keys[j]),
         })
     };
-    // In order already, or in the opposite one with no two the same.
-    if ranked.is_sorted_by(|x, y| order(x, y).is_le()) {
-    } else if ranked.is_sorted_by(|x, y| order(x, y).is_gt()) {
+    // None: in order already. All: in the opposite one, with no two the same.
+    let back = ranked.windows(2).filter(|w| order(&w[1], &w[0]).is_lt()).count();
+    if back == 0 {
+    } else if back == ranked.len() - 1 {
         ranked.reverse();
-    } else if !byte_sort(&mut ranked) {
+    } else if !byte_sort(&mut ranked, back) {
         ranked.sort_by(order);
     } else if !exact {
         ranked.chunk_by_mut(|x, y| x.0 == y.0).for_each(|same| same.sort_by(order));

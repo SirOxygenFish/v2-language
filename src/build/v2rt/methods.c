@@ -479,11 +479,9 @@ static uint64_t float_rank(double x) {
 }
 
 static uint64_t text_rank(Str *s) {
-    unsigned char first[8] = {0};
-    memcpy(first, s->p, s->len < 8 ? s->len : 8);
-    uint64_t r = 0;
-    for (int i = 0; i < 8; i++) r = r << 8 | first[i];
-    return r;
+    uint64_t first = 0;
+    memcpy(&first, s->p, s->len < 8 ? s->len : 8);
+    return __builtin_bswap64(first);
 }
 
 static inline int goes_before(const Order *o, Ranked a, Ranked b) {
@@ -519,13 +517,14 @@ static void merge_sort(const Order *o, Ranked *x, Ranked *tmp, size_t n) {
 }
 
 /* By rank, equal ones as they were: a pass for each byte in which any two differ. 0, nothing done, when
- * there are too few for passes over 256 counts. */
-static int byte_sort(Ranked *x, Ranked *tmp, size_t n) {
+ * there are too few for passes over 256 counts, or so few places (`back`) where one goes before the one
+ * ahead of it that merging what lies between them is less work. */
+static int byte_sort(Ranked *x, Ranked *tmp, size_t n, size_t back) {
     uint64_t differ = 0;
     for (size_t i = 1; i < n; i++) differ |= x[i].rank ^ x[0].rank;
     size_t passes = 0;
     for (int byte = 0; byte < 64; byte += 8) passes += (differ >> byte & 255) != 0;
-    if (n < 32 * passes) return 0;
+    if (n < 32 * passes || back < (size_t)1 << passes >> 2) return 0;
     Ranked *from = x, *to = tmp;
     for (int byte = 0; byte < 64; byte += 8) {
         if (!(differ >> byte & 255)) continue;
@@ -547,11 +546,10 @@ static int byte_sort(Ranked *x, Ranked *tmp, size_t n) {
 
 /* `tmp` has room for n. */
 static void sort_ranked(const Order *o, Ranked *x, Ranked *tmp, size_t n) {
-    size_t i = 1;
-    while (i < n && !goes_before(o, x[i], x[i - 1])) i++;
-    if (i >= n) return; /* in order already */
-    while (i < n && goes_before(o, x[i], x[i - 1])) i++;
-    if (i == n && goes_before(o, x[1], x[0])) { /* in the opposite one, with no two the same */
+    size_t back = 0;
+    for (size_t i = 1; i < n; i++) back += (size_t)goes_before(o, x[i], x[i - 1]);
+    if (!back) return; /* in order already */
+    if (back == n - 1) { /* in the opposite one, with no two the same */
         for (size_t a = 0, b = n - 1; a < b; a++, b--) {
             Ranked k = x[a];
             x[a] = x[b];
@@ -559,7 +557,7 @@ static void sort_ranked(const Order *o, Ranked *x, Ranked *tmp, size_t n) {
         }
         return;
     }
-    if (!byte_sort(x, tmp, n)) {
+    if (!byte_sort(x, tmp, n, back)) {
         merge_sort(o, x, tmp, n);
         return;
     }

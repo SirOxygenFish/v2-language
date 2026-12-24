@@ -13,6 +13,9 @@ backwards: sorted
 backwards, two the same: sorted
 backwards texts: sorted
 backwards but the last: sorted
+a few runs: sorted
+a few runs of texts: sorted
+one out of place: sorted
 TypeError: cannot sort a list containing null (only numbers or strings)
 TypeError: cannot sort a list mixing int and str
 TypeError: cannot sort a list mixing str and int
