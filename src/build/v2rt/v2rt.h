@@ -52,6 +52,8 @@ typedef struct Obj {
     uint32_t at; /* a marked container: its place in gc.c's roots; a string or bytes that malloc gave: its size as `small` */
 } Obj;
 
+/* The count of what is never freed. A string or bytes written in the program isn't counted up where it
+ * is used, only down where that goes: half of this many times is more than a program can. */
 #define V2_IMMORTAL (INT64_C(1) << 60)
 
 typedef struct V {
@@ -108,8 +110,8 @@ typedef struct Dict {
     DEnt *e;
     DIdx *idx; /* past 8 slots: open addressing */
     size_t icap;
-    size_t tomb; /* -1 entries in idx: they count toward its load */
-    int named;   /* a key of it may be, or have been, a dict method's name */
+    uint32_t tomb; /* -1 entries in idx: they count toward its load */
+    int named;     /* a key of it may be, or have been, a dict method's name */
 } Dict;
 
 typedef struct Layout {
@@ -292,6 +294,8 @@ void *v2_obj_new(size_t size, int kind);
 void v2_obj_free(Obj *o); /* its memory only */
 void *v2_arr(size_t bytes);
 void v2_arr_free(void *p, size_t bytes);
+void v2_items_free(List *l); /* its array */
+void v2_like(const Obj *k, V *to);
 void v2_dict_arrays_free(Dict *d);
 void *v2_alloc(size_t n);
 void *v2_realloc(void *p, size_t n);
@@ -347,7 +351,9 @@ static inline void v2_put(V *d, V v) {
 /* Generated code writes a value's fields, never a struct returned by value: GCC at -O2 gives
  * each such site a stack slot of its own, and a call of 2,500 arguments took 40 KB a call. */
 #define V2_SET(d, tag, field, val) ((d).w = (uint8_t)(tag), (d).field = (val))
-#define V2_LIT(d, tag, obj) ((obj)->h.rc++, (d).t = (uint8_t)(tag), (d).o = &(obj)->h)
+#define V2_LIT(d, tag, obj) V2_SET(d, tag, o, &(obj)->h)
+/* Entry k of a dict that a literal makes, e its entries (`p[i]` in generated code). */
+#define V2_ENT(e, k) (((DEnt *)(e))[k])
 static inline double v2_dbits(uint64_t b) {
     double f;
     memcpy(&f, &b, 8);

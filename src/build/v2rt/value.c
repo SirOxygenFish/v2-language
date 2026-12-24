@@ -147,7 +147,8 @@ void v2_arr_free(void *p, size_t bytes) {
     free(p);
 }
 
-static void *arr_grow(void *p, size_t old, size_t bytes) {
+/* own: it is in its object's block, which keeps the room. */
+static void *arr_grow(void *p, size_t old, size_t bytes, int own) {
     if ((old + 15) / 16 >= SMALL) {
         v2_held += bytes - old;
         return v2_realloc(p, bytes);
@@ -155,7 +156,7 @@ static void *arr_grow(void *p, size_t old, size_t bytes) {
     void *q = v2_arr(bytes);
     if (old) {
         memcpy(q, p, old);
-        v2_arr_free(p, old);
+        if (!own) v2_arr_free(p, old);
     }
     return q;
 }
@@ -168,8 +169,23 @@ static void drop_o(Obj *o) {
     if (o) v2_decref_obj(o);
 }
 
+/* A key is most often one written in the program: no write to the count that all its uses share. */
+static void drop_key(Str *k) {
+    if (k->h.rc < V2_IMMORTAL / 2) v2_decref_obj(&k->h);
+}
+
+/* The few items a list is made with, and a dict's entries, are behind it in its block, until it
+ * grows. An empty one's place for them is inside its block too, so no array of its own is there. */
+#define OWN_ITEMS(l) ((V *)((l) + 1))
+#define OWN_ENTRIES(d) ((DEnt *)((d) + 1))
+_Static_assert(sizeof(List) % 16 && sizeof(Dict) % 16, "blocks are 16 bytes and their multiples");
+
+void v2_items_free(List *l) {
+    if (l->items != OWN_ITEMS(l)) v2_arr_free(l->items, l->cap * sizeof(V));
+}
+
 static inline __attribute__((always_inline)) void dict_arrays_free(Dict *d) {
-    v2_arr_free(d->e, d->cap * sizeof(DEnt));
+    if (d->e != OWN_ENTRIES(d)) v2_arr_free(d->e, d->cap * sizeof(DEnt));
     if (!d->idx) return;
     v2_held -= d->icap * sizeof(DIdx);
     free(d->idx);
@@ -195,14 +211,14 @@ static void free_one(Obj *o) {
     case T_LIST: {
         List *l = (List *)o;
         for (size_t i = 0; i < l->len; i++) drop_v(l->items[i]);
-        v2_arr_free(l->items, l->cap * sizeof(V));
+        v2_items_free(l);
         break;
     }
     case T_DICT: {
         Dict *d = (Dict *)o;
         for (size_t i = 0; i < d->used; i++) {
             if (d->e[i].k) {
-                drop_o(&d->e[i].k->h);
+                drop_key(d->e[i].k);
                 drop_v(d->e[i].v);
             }
         }
@@ -246,18 +262,21 @@ void v2_free(Obj *o) {
         free_one(o);
         return;
     }
-    if (queued == queue_cap) {
-        queue_cap = queue_cap ? queue_cap * 2 : 256;
-        queue = v2_realloc(queue, queue_cap * sizeof *queue);
+    if (freeing) {
+        if (queued == queue_cap) {
+            queue_cap = queue_cap ? queue_cap * 2 : 256;
+            queue = v2_realloc(queue, queue_cap * sizeof *queue);
+        }
+        queue[queued++] = o;
+        return;
     }
-    queue[queued++] = o;
-    if (freeing) return;
     freeing = 1;
+    free_one(o);
     while (queued) free_one(queue[--queued]);
     freeing = 0;
 }
 
-void *v2_obj_new(size_t size, int kind) {
+static inline __attribute__((always_inline)) void *obj_new(size_t size, int kind) {
     size_t c = (size + 15) / 16;
     Obj *o;
     if (c < SMALL) {
@@ -270,6 +289,8 @@ void *v2_obj_new(size_t size, int kind) {
     }
     return o;
 }
+
+void *v2_obj_new(size_t size, int kind) { return obj_new(size, kind); }
 
 /* -- strings ----------------------------------------------------------------------------------- */
 
@@ -396,14 +417,11 @@ Bytes *v2_bytes_alloc(size_t n) {
 
 /* A list with room for cap items, or NULL when memory has none (range(), `*`: their ValueError). */
 List *v2_list_try(size_t cap) {
-    if (cap > SIZE_MAX / sizeof(V)) return NULL;
-    size_t bytes = cap * sizeof(V);
-    int small = (bytes + 15) / 16 < SMALL;
-    V *items = small ? v2_arr(bytes) : malloc(bytes);
-    if (cap && !items) return NULL;
-    if (!small) v2_held += bytes;
-    List *l = v2_obj_new(sizeof(List), T_LIST);
-    l->len = 0;
+    if (cap < SMALL) return v2_list_new(cap);
+    V *items = cap <= SIZE_MAX / sizeof(V) ? malloc(cap * sizeof(V)) : NULL;
+    if (!items) return NULL;
+    v2_held += cap * sizeof(V);
+    List *l = v2_list_new(0);
     l->cap = cap;
     l->items = items;
     return l;
@@ -426,10 +444,11 @@ Str *v2_str_try(size_t n) {
 }
 
 List *v2_list_new(size_t cap) {
-    List *l = v2_obj_new(sizeof(List), T_LIST);
+    int own = cap <= (SMALL * 16 - 16 - sizeof(List)) / sizeof(V);
+    List *l = obj_new(sizeof(List) + (own ? cap * sizeof(V) : 0), T_LIST);
     l->len = 0;
     l->cap = cap;
-    l->items = v2_arr(cap * sizeof(V));
+    l->items = own ? OWN_ITEMS(l) : v2_arr(cap * sizeof(V));
     return l;
 }
 
@@ -441,7 +460,7 @@ void v2_list_push(List *l, V v) {
 void v2_list_add(List *l, V v) {
     if (l->len == l->cap) {
         size_t cap = l->cap ? l->cap * 2 : 4;
-        l->items = arr_grow(l->items, l->cap * sizeof(V), cap * sizeof(V));
+        l->items = arr_grow(l->items, l->cap * sizeof(V), cap * sizeof(V), l->items == OWN_ITEMS(l));
         l->cap = cap;
     }
     v2_put(&l->items[l->len++], v);
@@ -557,15 +576,43 @@ void v2_dict_setup(void) {
 }
 
 Dict *v2_dict_sized(size_t cap) {
-    Dict *d = v2_obj_new(sizeof(Dict), T_DICT);
+    int own = cap <= (SMALL * 16 - 16 - sizeof(Dict)) / sizeof(DEnt);
+    Dict *d = obj_new(sizeof(Dict) + (own ? cap * sizeof(DEnt) : 0), T_DICT);
     d->n = d->used = 0;
     d->cap = cap;
-    d->e = v2_arr(cap * sizeof(DEnt));
+    d->e = own ? OWN_ENTRIES(d) : v2_arr(cap * sizeof(DEnt));
     d->idx = NULL;
     d->icap = 0;
     d->tomb = 0;
     d->named = 0;
     return d;
+}
+
+static void like(V v, V *to) {
+    if (v.t >= T_LIST) v2_like(v.o, to);
+    else v2_put(to, v);
+}
+
+/* A new list or dict as k, a literal of values that are all written out; each one in it is new too. */
+void v2_like(const Obj *k, V *to) {
+    if (k->kind == T_LIST) {
+        const List *from = (const List *)k;
+        List *l = v2_list_new(from->len);
+        for (size_t i = 0; i < from->len; i++) like(from->items[i], &l->items[i]);
+        l->len = from->len;
+        V2_SET(*to, T_LIST, o, &l->h);
+        return;
+    }
+    const Dict *from = (const Dict *)k;
+    Dict *d = v2_dict_sized(from->n);
+    for (size_t i = 0; i < from->n; i++) {
+        d->e[i].k = from->e[i].k;
+        like(from->e[i].v, &d->e[i].v);
+    }
+    d->n = d->used = from->n;
+    d->named = from->named;
+    index_rebuild(d, 1);
+    V2_SET(*to, T_DICT, o, &d->h);
 }
 
 /* Its entries, holes and index as they are. */
@@ -604,7 +651,7 @@ void v2_dict_set(Dict *d, Str *k, V v) {
 static void add_hashed(Dict *d, Str *k, V v, uint32_t h) {
     if (d->used == d->cap) {
         size_t cap = d->cap ? d->cap * 2 : 4;
-        d->e = arr_grow(d->e, d->cap * sizeof(DEnt), cap * sizeof(DEnt));
+        d->e = arr_grow(d->e, d->cap * sizeof(DEnt), cap * sizeof(DEnt), d->e == OWN_ENTRIES(d));
         d->cap = cap;
     }
     d->e[d->used].k = k;

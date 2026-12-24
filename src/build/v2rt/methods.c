@@ -615,7 +615,7 @@ int v2m_list_sort(V *self, V *a, int site, V *out) {
         for (size_t i = 0; i < n; i++) sorted[i] = items->items[ix[i].at];
         items->len = 0;
         for (size_t i = 0; i < l->len; i++) v2_dec(l->items[i]);
-        v2_arr_free(l->items, l->cap * sizeof(V));
+        v2_items_free(l);
         l->items = sorted;
         l->len = l->cap = n;
         free(ix);

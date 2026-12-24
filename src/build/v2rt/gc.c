@@ -187,7 +187,7 @@ static void release_white(Obj *o) {
     case T_LIST: {
         List *l = (List *)o;
         for (size_t i = 0; i < l->len; i++) drop_plain(l->items[i]);
-        v2_arr_free(l->items, l->cap * sizeof(V));
+        v2_items_free(l);
         break;
     }
     case T_DICT: {

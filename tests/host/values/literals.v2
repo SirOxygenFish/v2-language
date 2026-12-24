@@ -1,0 +1,132 @@
+// Lists and dicts written in the program: up to 15 items or 9 entries are in one block with their
+// list or dict until it grows, and a literal of more than 16 values, all written out, is copied from
+// the program's data (INTERNALS 23.2, 23.3). Whatever its size, each time it is a new one.
+func total(xs) { let t = 0; for x in xs { t += x }; return t }
+
+// Around the sizes that matter: made, grown, shrunk and grown again, twice each.
+func l0() { return [] }
+func l1(a) { return [a] }
+func l15(a) { return [a, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] }
+func l16(a) { return [a, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] }
+func l17() { return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17] }
+for f in [l0, () => l1(1), () => l15(1), () => l16(1), l17] {
+    let out = []
+    for turn in 0..2 {
+        let xs = f()
+        let n = len(xs)
+        for i in 0..20 { xs.push(100) }
+        let sum = total(xs)
+        for i in 0..20 { xs.pop() }
+        out.push([n, sum, len(xs), total(xs)])
+        while len(xs) > 0 { xs.pop() }
+        xs.push("last")
+        out.push(xs)
+    }
+    print(out)
+}
+
+// Dicts of 0, 1, 8, 9, 10 and 17 entries, constant or not, the same.
+let one = 1
+func d0() { return ({}) }
+func d1() { return ({a: one}) }
+func d8() { return ({a: one, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8}) }
+func d9() { return ({a: one, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9}) }
+func d10() { return ({a: one, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10}) }
+func d17() { return ({a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10, k: 11, l: 12, m: 13, n: 14, o: 15, p: 16, q: 17}) }
+for f in [d0, d1, d8, d9, d10, d17] {
+    let out = []
+    for turn in 0..2 {
+        let d = f()
+        let n = len(d)
+        for i in 0..20 { d["x${i}"] = 100 }
+        let sum = total(d.values())
+        for i in 0..20 { d.remove("x${i}") }
+        out.push([n, sum, len(d), total(d.values()), d.get("a"), d.get("h"), d.get("q")])
+        for k in d.keys() { d.remove(k) }
+        d["last"] = null
+        out.push(d)
+    }
+    print(out)
+}
+
+// Data with lists and dicts in it: a change to one copy is seen in no other, at any depth.
+func table() {
+    return [
+        {name: "ann", tags: ["x", "y"], at: {row: 1, col: -2}, ok: true},
+        {name: "bob", tags: [], at: {row: 3, col: -4.5}, ok: false},
+        {name: "", tags: ["z"], at: {}, ok: null, raw: b"\x00a"},
+        [[1, [2, [3, []]]], {}],
+    ]
+}
+let first = table()
+first[0].name += "!"
+first[0].tags.push("new")
+first[0].at.row = 99
+first[1].tags.push(first[0].tags)
+first[2].at["k"] = "v"
+first[3][0][1][1][1].push("deep")
+first[3][1].keys = "a method's name"
+print(first)
+print(table())
+print(first[3][1].keys, table()[3][1].keys())
+
+// Keys that are dict methods' names, in both kinds of literal: the key is found first.
+let small = {len: 3, get: x => "got ${x}"}
+let data = {len: 3, a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10, k: 11, l: 12, m: 13, n: 14, o: 15, p: 16, get: "g"}
+print(small.len, small.get(1), small["get"](2), data.len, data.get, len(small), len(data))
+print(data.get("a"))
+data.get = x => "mine ${x}"
+print(data.get("a"), len(data.copy()), data.keys()[0])
+
+// A key written twice keeps its first place and its last value; keys that are worked out, too.
+let k = "b"
+print({a: 1, b: 2, a: 3}, {a: 1, [k]: 2, b: 3}, {"a": [1], "a": [2], c: {}})
+
+// A value that fails halfway: what was made goes, the rest is never reached.
+let reached = []
+func see(x) { reached.push(x); return x }
+func fail(x) { reached.push(x); throw "no ${x}" }
+for turn in 0..3 {
+    try { print([see([1]), "s", fail(2), see(3)]) } catch e { print(e.message) }
+    try { print({a: see("a"), b: {c: fail("c"), d: see("d")}}) } catch e { print(e.message) }
+    try { print({a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: see(9), j: fail(10), k: see(11)}) } catch e { print(e.message) }
+}
+print(reached)
+
+// Many values, one of them worked out: the parts that are written out are data.
+func rows(f) {
+    return [
+        {n: 1, f: f, l: ["a", "b"]}, {n: 2, f: f, l: ["a", "b"]}, {n: 3, f: f, l: ["a", "b"]}, {n: 4, f: f, l: ["a", "b"]},
+        {n: 5, f: f, l: ["a", "b"]}, {n: 6, f: f, l: ["a", "b"]}, {n: 7, f: f, l: ["a", "b"]}, {n: 8, f: f, l: ["a", "b"]},
+        {n: 9, f: f, l: ["a", "b"]}, {n: 10, f: f, l: ["a", "b"]}, {n: 11, f: f, l: ["a", "b"]}, {n: 12, f: f, l: ["a", "b"]},
+    ]
+}
+let some = rows([0])
+some[0].l.push("c")
+some[0].f.push(1)
+print(some[0], some[1], some[11], len(some), rows(null)[0])
+
+// The same literal in the list it is put in, over and over; slices, copies and sorts of small lists.
+let nest = null
+for i in 0..5 { nest = [nest, i] }
+print(nest)
+let xs = [3, 1, 2]
+let ys = xs.copy()
+xs.sort()
+ys.sort(reverse: true)
+print(xs, ys, xs[1:], ys + [0], xs * 2, xs == [1, 2, 3])
+let ones = [[1, 0], [0, 1]]
+ones[0][1] = 5
+print(ones, [[1, 0], [0, 1]])
+
+// Lists that hold themselves, and dicts, of every size, are freed or printed as any.
+for i in 0..200 {
+    let a = [1, 2]
+    a.push(a)
+    let d = {me: null, l: [a]}
+    d.me = d
+    if i == 199 { print(len(a), len(d), d.me.me.l[0][2][0]) }
+}
+// Signs, extremes and floats are what they are.
+print([-1, -0.0, 0.1, 1e300, -9223372036854775808, 9223372036854775807, true, null, "é\n", b"\xff"])
+print([-1, -0.0, 0.1, 1e300, -9223372036854775808, 9223372036854775807, true, null, "é\n", b"\xff", 1, 2, 3, 4, 5, 6, 7, 8])
