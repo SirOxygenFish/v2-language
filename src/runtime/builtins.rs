@@ -424,33 +424,13 @@ impl Out {
     }
 }
 
-/// A child's output as text (5.10): UTF-8 as it is, also when it is cut inside its last
-/// character (`cut_utf8`); what is left invalid becomes U+FFFD.
+/// A child's output as text (5.10): UTF-16 after its byte-order mark, else UTF-8 (what isn't,
+/// U+FFFD).
 fn child_text(bytes: &[u8]) -> String {
     if let Some(s) = utf16_text(bytes) {
         return s;
     }
-    if let Ok(s) = std::str::from_utf8(bytes) {
-        return s.to_string();
-    }
-    if cut_output(bytes) {
-        return String::from_utf8_lossy(bytes).into_owned();
-    }
     String::from_utf8_lossy(bytes).into_owned()
-}
-
-/// Output, or a line of it, that is UTF-8 cut inside its last character, as `head -c` or a
-/// program stopped while it wrote leaves it: `cut_utf8` (read_file's rule: two characters past
-/// ASCII before the cut) on its last line, as an ANSI line that ends in `é` after UTF-8 ones is
-/// not one (5.10).
-fn cut_output(bytes: &[u8]) -> bool {
-    match std::str::from_utf8(bytes) {
-        Err(e) if e.error_len().is_none() => {
-            let valid = &bytes[..e.valid_up_to()];
-            cut_utf8(valid.rsplit(|&b| b == b'\n' || b == b'\r').next().unwrap_or(valid), &e)
-        }
-        _ => false,
-    }
 }
 
 /// A child's output in UTF-16: it starts with a byte order mark (5.10).
@@ -2072,13 +2052,10 @@ mod tests {
 
     #[test]
     fn output_cut_inside_its_last_character_stays_utf8() {
-        // 5.10: UTF-8 cut inside its last character (`head -c`) stays UTF-8; one character past
-        // ASCII before the cut isn't enough (read_file's rule).
+        // 5.10: UTF-8 cut inside its last character (`head -c`): only that one is U+FFFD.
         let cut = "Łódź utf8\nŁódź".as_bytes();
         let cut = &cut[..cut.len() - 1];
         assert_eq!(child_text(cut), "Łódź utf8\nŁód\u{FFFD}");
-        assert!(!cut_output(&"ßŁ".as_bytes()[..3]) && !cut_output(b"\xcf\xb8\xf1"));
-        assert!(cut_output(&"ßŁó".as_bytes()[..5]));
     }
 
     #[test]
