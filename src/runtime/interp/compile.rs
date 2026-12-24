@@ -917,9 +917,9 @@ impl Compiler {
                     return Ok(());
                 }
                 // A builtin (a name nothing can assign to): one op, its arguments after `dst`, which
-                // stays empty.
+                // stays empty. (Not the last side of `(c ? min : max)(x)`: a jump ends after its op.)
                 if let Some(&Op::BuiltinGet { dst: d, index }) = self.ops.last() {
-                    if d == dst {
+                    if d == dst && (self.label as usize) < self.ops.len() {
                         self.ops.pop();
                         self.live.push(Live::Items { first: dst + 1, n: 0 });
                         for a in args {

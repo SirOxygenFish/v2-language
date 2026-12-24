@@ -1,0 +1,4 @@
+[3, 5, "mine 3 5", 5, 5, "mine 3 5"] 3 mine 3 5 5 [5, "mine 3 5", "mine 3 5"]
+[3, 5, "mine 3 5", 5, 5, "mine 3 5"] 3 mine 3 5 5 [5, "mine 3 5", "mine 3 5"]
+list
+TypeError 'int' is not callable

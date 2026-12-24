@@ -1,0 +1,14 @@
+// A callee picked in the call itself: the builtin read last isn't always the one that is called.
+func mine(a, b) { return "mine ${a} ${b}" }
+func pick(up) { return (up ? min : max)(3, 5) }
+func first(up) { return (up ? mine : max)(3, 5) }
+func second(up) { return (up ? max : mine)(3, 5) }
+func nested(a, b) { return (a ? (b ? min : mine) : max)(3, 5) }
+func either(f) { return [(f && max)(3, 5), (f || min)(3, 5), (f ?? min)(3, 5)] }
+func wrong(up) { return (up ? 1 : type)([1]) }
+for i in 0..300 {
+    let got = [pick(true), pick(false), first(true), first(false), second(true), second(false)]
+    if i % 299 == 0 { print(got, nested(true, true), nested(true, false), nested(false, true), either(mine)) }
+}
+print(wrong(false))
+try { wrong(true) } catch e { print(e.type, e.message) }
