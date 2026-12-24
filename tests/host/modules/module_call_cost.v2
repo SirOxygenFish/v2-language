@@ -1,4 +1,3 @@
-// timeout: 30
 // A module's function costs the same per call whatever data the module holds (5.1).
 import "./fixtures/big_table.v2" as m
 let s = 0

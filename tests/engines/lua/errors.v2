@@ -1,8 +1,7 @@
 // requires: lua
-// platform: linux
 // exit: 1
-// stderr: errors.v2:16:13: ForeignError: error: division by zero
-// stderr:   at divide (errors.v2:16, in @lua risky)
+// stderr: errors.v2:15:13: ForeignError: error: division by zero
+// stderr:   at divide (errors.v2:15, in @lua risky)
 try {
     @lua broken {
         function f() end

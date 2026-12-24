@@ -1,4 +1,3 @@
-// platform: unix
 // A variadic function (DOCS 12.4, INTERNALS 16.10): each extra argument by its V2 type, an int
 // as a long long, a float as a double, a bool as an int, a str as a const char*. C's output keeps
 // its place among V2's (16.7).

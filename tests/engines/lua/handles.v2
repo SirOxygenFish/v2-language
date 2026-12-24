@@ -1,5 +1,4 @@
 // requires: lua
-// platform: linux
 // Lua handles (INTERNALS 11.1-11.6, Lua's column; DOCS 5 "Lua", 9.2): objects, the self rule,
 // bound methods, members, items, len, str, iteration, to_data and identity.
 @lua objs {

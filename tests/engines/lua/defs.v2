@@ -1,5 +1,4 @@
 // requires: lua
-// platform: linux
 // The built-in Lua engine (DOCS 5, INTERNALS 10.9, 17.5): definitions, constants,
 // @export { * }, state kept between calls, a missing name, aliases, a module.
 @lua geometry {

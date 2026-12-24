@@ -5,6 +5,6 @@ let a = args()
 a.push("changed")
 print(len(args()))
 print(env("V2_SURELY_NOT_SET_42"), env("V2_SURELY_NOT_SET_42", "fallback"))
-print(type(env("HOME") ?? env("USERPROFILE")))
+print(type(env("HOME")))
 try { env("A=B") } catch e { print(e.type + ": " + e.message) }
 try { env("") } catch e { print(e.type + ": " + e.message) }

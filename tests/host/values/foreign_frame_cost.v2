@@ -1,4 +1,3 @@
-// timeout: 30
 // A function with a closure, given another call's closure over big data, costs the same per
 // call whatever that data is: what the rest of the program holds isn't walked (INTERNALS 5.1).
 func factory(n) {

@@ -1,5 +1,4 @@
 // requires: lua
-// platform: linux
 // Lua's scanning profile (INTERNALS 3.8): braces in Lua strings, comments and long brackets don't
 // end a block, lines inside a long string keep their indentation, and @@ keeps a line of Lua's
 // own that starts with @import (4.4).

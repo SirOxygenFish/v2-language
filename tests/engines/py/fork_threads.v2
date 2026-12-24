@@ -1,5 +1,4 @@
 // requires: py
-// platform: unix
 // A forked child whose threads print at once (a multiprocessing worker with a thread pool): what
 // each print wrote comes out once, none lost or doubled, as the unfinished line is held under the
 // stream's lock (review of round 21; INTERNALS 9.9). Two threads' prints may share a line, as in

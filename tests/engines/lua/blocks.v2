@@ -1,5 +1,4 @@
 // requires: lua
-// platform: linux
 // Lua blocks (DOCS 5 "Lua", 4.5; INTERNALS 14.6): a block's value, args, each block's own
 // globals, statement blocks, names that can't be args.
 print(@lua { 1 + 2 })

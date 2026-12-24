@@ -1,7 +1,8 @@
 // requires: py
 // A math.py next to the script, where Python's math is built in (INTERNALS 13.5): Python finds
 // built-in modules before it looks in folders, so it never reads the file, and the error says
-// so. Where math is a file of its own (macOS), Python reads the script's math.py, and so does V2.
+// so. Where math is a file of its own (as in Arch's Python), Python reads the script's math.py,
+// and so does V2.
 let builtin = @py { import sys; "math" in sys.builtin_module_names }
 try {
     import { hello } from py.math

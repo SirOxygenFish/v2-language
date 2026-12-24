@@ -1,5 +1,4 @@
 // requires: lua py
-// platform: linux
 // stderr: from os.execute
 // stderr: to fd 1
 // stderr: to io.stderr

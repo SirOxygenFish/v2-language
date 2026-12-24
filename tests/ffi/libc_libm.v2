@@ -1,4 +1,4 @@
-// R23 (INTERNALS 22.3): the C runtime and the math library on every OS (16.2), DOCS 12's example.
+// R23 (INTERNALS 22.3): the C runtime and the math library (16.2), DOCS 12's example.
 extern "m" {
     double cos(double x);
     double pow(double base, double exponent);

@@ -1,5 +1,4 @@
 // requires: py
-// platform: unix
 // Round 22 review (4): sys.stdlib_module_names lists every system's modules, so one only
 // Windows' Python has isn't one this Python lacks (INTERNALS 13.5).
 try {

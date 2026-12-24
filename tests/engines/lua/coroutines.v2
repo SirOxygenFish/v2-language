@@ -1,5 +1,4 @@
 // requires: lua
-// platform: linux
 // A coroutine can't yield while a V2 function it called is still running (INTERNALS 14.6, review
 // of 5.8): the yield is an error in the callback, and the engine keeps running (9.7).
 func call(f) { return f() }

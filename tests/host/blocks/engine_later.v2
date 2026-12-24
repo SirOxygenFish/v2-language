@@ -1,21 +1,10 @@
 // A tag no engine has says how to declare a custom engine, and a declared engine whose program
 // isn't there is LangNotFoundError, naming where it was declared (INTERNALS 7.3, 7.4, 17.2, DOCS 5,
-// 13). The tags of compiled engines this build doesn't have yet (C, C++ and Rust off Linux
-// until Phase 2's platform step) are registry.rs's unit tests.
-// The list of known engines differs by OS (c, cpp and rust are on Linux): it is shown as "…".
-func known(m) {
-    let at = m.index_of(" — known languages: ")
-    if at < 0 {
-        return m
-    }
-    let rest = m[at:]
-    let end = rest.index_of(";")
-    return m[0:at] + " — known languages: …" + (end < 0 ? "" : rest[end:])
-}
+// 13).
 try {
     @octave { disp(1) }
 } catch e {
-    print(known(e.message))
+    print(e.message)
 }
 lang r { run: "v2-no-such-rscript {file}" }
 try {

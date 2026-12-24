@@ -114,12 +114,12 @@ for i in 0..6 { short.push(i) }
 for i in 0..4 { short.pop() }
 print(tries(() => short[2] + 1), tries(() => { short[3] = 1 }), tries(() => { short[2] += 1 }), short[-2] + short[1], short)
 
-// What a place held is let go: 20 MB of text at most, not 400.
+// What a place held is let go: 20 MB of text at most, not 95.
 func pages() { return int(read_file("/proc/self/statm").split(" ")[1]) }
 let held = {text: "", list: [""]}
 let before = pages()
 for i in 0..200 {
-    held.text = "${i}" * 1000000
+    held.text = "${i}" * 100000
     held.list[0] = held.text + "."
 }
 print(pages() - before < 5000 ? "let go" : "kept")

@@ -13,8 +13,7 @@ runs each program's copy at the same place under DIR (another checkout: the old 
 rewrites the programs), and both trees' paths read $ROOT in the outputs.
 
 Each program runs from its own folder, stdin from NAME.in or nothing, a fresh HOME per run (the
-caches start empty), at most 8 at a time, each under a 3 GB address-space cap and a timeout. A
-test whose `// platform:` header names only other platforms is left out, as tests/run.rs skips it.
+caches start empty), at most 8 at a time, each under a 3 GB address-space cap and a timeout.
 Differences go to --out (default target/diff): one folder per program with both outputs.
 """
 import argparse
@@ -133,10 +132,6 @@ def main():
     env_a = dict(e.split("=", 1) for e in o.env_a)
     env_b = dict(e.split("=", 1) for e in o.env_b)
     files = [] if o.only_gen else list(programs(o.paths or [os.path.join(ROOT, "tests")]))
-    # A test for another platform isn't run, as tests/run.rs skips it (it may leave files here):
-    # `platform:` names any of windows, unix, linux and macos.
-    here = {"windows": os.name == "nt", "unix": os.name != "nt", "linux": sys.platform.startswith("linux"), "macos": sys.platform == "darwin"}
-    files = [f for f in files if any(here.get(n, False) for n in (header(f, "platform") or "unix windows").split())]
     if o.gen:
         sys.path.insert(0, HERE)
         import gen

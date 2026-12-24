@@ -1,5 +1,4 @@
 // requires: lua
-// platform: linux
 // Every value kind through the Lua engine and back, with the Lua type it arrives as (INTERNALS 10.9).
 let samples = [null, true, false, 0, -7, 9007199254740991, 9007199254740993, -9223372036854775807 - 1,
     1.0, -0.0, 0.1, 1e300, 2.5e-8, float("nan"), float("inf"), -float("inf"),

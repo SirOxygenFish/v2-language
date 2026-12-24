@@ -1,4 +1,3 @@
-// timeout: 30
 // A function with a closure costs no more per call when it is given big shared data (5.1).
 func process(rows) {
     func first(r) {

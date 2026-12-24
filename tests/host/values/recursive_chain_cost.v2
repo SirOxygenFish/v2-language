@@ -1,4 +1,3 @@
-// timeout: 30
 // A chain of closures built by recursion costs the same per level however long it gets: a frame
 // checked before with a big group isn't walked again from the next (INTERNALS 5.1).
 func compose(n) {

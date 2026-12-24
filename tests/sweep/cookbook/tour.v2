@@ -1,5 +1,5 @@
 // requires: py js
-// DOCS 17.1.
+// R13: DOCS 17.1, the full tour (with math_ops.py next to it).
 import { bonus } from py.math_ops           // a local Python file
 import { mean } from py.statistics          // Python's standard library
 

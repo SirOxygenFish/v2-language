@@ -9,13 +9,6 @@ util.set(5)
 print(util.counter, util.current(), again.counter)
 import "./fixtures/sub/deep.v2" as deep
 print(deep.name, deep.where())
-func kind(f) {
-    try {
-        return f()
-    } catch e {
-        return [e.type, e.message]
-    }
-}
 try {
     import "./fixtures/nope.v2" as nope
 } catch e {

@@ -8,16 +8,16 @@
 //! // exit: 1                  expected exit code (default 0)
 //! // stderr: <text>           must appear in stderr; repeatable, matched in order
 //! // args: a b                arguments passed after the file name
-//! // platform: windows|unix|linux|macos   run only there; several names: any of them (else SKIP)
 //! // timeout: 60              seconds before the test is killed (default 30)
 //! ```
 //!
 //! A `#!` first line comes before the header.
 //!
-//! Stdout must equal `<name>.out` (CRLF converted to LF). A test with neither a `.out` file nor a
-//! `stderr:` line is rejected. `// requires: py js` skips a test when an engine is missing: one
-//! generated probe per run asks `has_lang` for every tag named; a skip is listed in the
-//! summary and never counts as a pass, and with `V2_TEST_REQUIRE=py,js` it is a failure.
+//! Stdout must equal `<name>.out` (CRLF converted to LF), and must be empty without that file. A
+//! test with neither a `.out` file nor a `stderr:` line is rejected. `// requires: py js` skips a
+//! test when an engine is missing: one generated probe per run asks `has_lang` for every tag
+//! named; a skip is listed in the summary and never counts as a pass, and with
+//! `V2_TEST_REQUIRE=py,js` it is a failure.
 //!
 //! The command-line cases (`--version`, `--help`, usage errors) are ordinary Rust tests below.
 
@@ -39,7 +39,6 @@ struct Header {
     exit: i32,
     stderr: Vec<String>,
     args: Vec<String>,
-    platform: Option<String>,
     timeout: u64,
     requires: Vec<String>,
     /// Why the test's output differs when it is built (23.4): `V2_TEST_BUILD` skips it.
@@ -51,7 +50,6 @@ fn parse_header(src: &str) -> Result<Header, String> {
         exit: 0,
         stderr: Vec::new(),
         args: Vec::new(),
-        platform: None,
         timeout: DEFAULT_TIMEOUT_SECS,
         requires: Vec::new(),
         built: None,
@@ -71,12 +69,6 @@ fn parse_header(src: &str) -> Result<Header, String> {
             "exit" => h.exit = value.parse().map_err(|_| format!("bad `exit:` header `{value}`"))?,
             "stderr" => h.stderr.push(value.to_string()),
             "args" => h.args = value.split_whitespace().map(String::from).collect(),
-            "platform" => {
-                if value.is_empty() || value.split_whitespace().any(|p| !matches!(p, "windows" | "unix" | "linux" | "macos")) {
-                    return Err(format!("bad `platform:` header `{value}` (windows, unix, linux or macos)"));
-                }
-                h.platform = Some(value.to_string());
-            }
             "timeout" => {
                 h.timeout = value.parse().map_err(|_| format!("bad `timeout:` header `{value}`"))?
             }
@@ -112,11 +104,6 @@ fn normalize_bytes(b: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Whether a `platform:` name covers the platform the tests run on: V2 runs on Linux only.
-fn on_platform(name: &str) -> bool {
-    matches!(name, "unix" | "linux")
-}
-
 /// A fresh, empty home directory per test (INTERNALS 22.2, isolation).
 struct TempHome(PathBuf);
 
@@ -140,7 +127,7 @@ impl Drop for TempHome {
     }
 }
 
-/// `v2` with an isolated environment: fresh HOME/USERPROFILE, rustup/cargo homes kept, and no
+/// `v2` with an isolated environment: fresh HOME, rustup/cargo homes kept, and no
 /// inherited `V2_LANG_*` overrides (nor `V2_ENGINE_*`, their name before 11.6), nor a developer's
 /// activated venv (`VIRTUAL_ENV`, which doctor's notes and an ImportError's hint read): a test
 /// that wants one sets it.
@@ -177,7 +164,7 @@ fn program_command(program: &Path, home: &Path) -> Command {
     if let Some(path) = path {
         cmd.env("PATH", path);
     }
-    cmd.env("HOME", home).env("USERPROFILE", home).env("RUSTUP_HOME", rustup).env("CARGO_HOME", cargo);
+    cmd.env("HOME", home).env("RUSTUP_HOME", rustup).env("CARGO_HOME", cargo);
     // CI's minimum-versions job compiles @rust blocks with the oldest Rust V2 supports (22.5).
     if let Some(toolchain) = std::env::var_os("V2_TEST_RUST_TOOLCHAIN") {
         cmd.env("RUSTUP_TOOLCHAIN", toolchain);
@@ -343,11 +330,6 @@ fn run_test(path: &Path, engines: &Engines) -> Outcome {
         Ok(h) => h,
         Err(e) => return Outcome::Fail(e),
     };
-    if let Some(p) = &header.platform {
-        if !p.split_whitespace().any(on_platform) {
-            return Outcome::Skip(format!("platform {p} only"));
-        }
-    }
     match skip_reason(&header.requires, engines) {
         Ok(None) => {}
         Ok(Some(why)) => return Outcome::Skip(why),
@@ -436,9 +418,8 @@ fn run_test(path: &Path, engines: &Engines) -> Outcome {
     judge(&header, expected_out, output)
 }
 
-/// A test's output against its expectations.
+/// A test's output against its expectations: without a `.out` file it prints nothing.
 fn judge(header: &Header, expected_out: Option<Vec<u8>>, output: Output) -> Outcome {
-
     let stdout = normalize_bytes(&output.stdout);
     let stderr = normalize(&String::from_utf8_lossy(&output.stderr));
     let mut problems = Vec::new();
@@ -446,15 +427,13 @@ fn judge(header: &Header, expected_out: Option<Vec<u8>>, output: Output) -> Outc
     if code != Some(header.exit) {
         problems.push(format!("exit code {code:?}, expected {}", header.exit));
     }
-    if let Some(expected) = expected_out {
-        let expected = normalize_bytes(&expected);
-        if stdout != expected {
-            problems.push(format!(
-                "stdout differs\n--- expected\n{}--- got\n{}---",
-                String::from_utf8_lossy(&expected),
-                String::from_utf8_lossy(&stdout)
-            ));
-        }
+    let expected = normalize_bytes(&expected_out.unwrap_or_default());
+    if stdout != expected {
+        problems.push(format!(
+            "stdout differs\n--- expected\n{}--- got\n{}---",
+            String::from_utf8_lossy(&expected),
+            String::from_utf8_lossy(&stdout)
+        ));
     }
     let mut at = 0;
     for needle in &header.stderr {
@@ -667,7 +646,6 @@ fn first_run_mistakes_say_what_to_do_next() {
     // INTERNALS 19.1: a FILE that is missing or is a folder ends with what to do next (exit 2),
     // and a JavaScript file given to V2 gets a note after its error.
     let files = [("hello.v2", "print(1)\n"), ("notes.v2.txt", "print(2)\n"), ("proj/main.v2", "print(3)\n"), ("app.js", "console.log(\"hi\")\n")];
-    let sep = std::path::MAIN_SEPARATOR;
     let cases: Vec<(Vec<&str>, i32, String)> = vec![
         (vec!["hello"], 2, "did you mean 'hello.v2'?".into()),
         (vec!["notes.v2"], 2, "there is a 'notes.v2.txt': your editor added '.txt', so rename it to 'notes.v2'".into()),
@@ -676,7 +654,7 @@ fn first_run_mistakes_say_what_to_do_next() {
         (vec!["run", "hello.v2"], 2, "there is no 'run' command: to run hello.v2, type: v2 hello.v2".into()),
         (vec!["help"], 2, "for help, type: v2 --help".into()),
         (vec!["check", "hello"], 2, "did you mean 'hello.v2'?".into()),
-        (vec!["proj"], 2, format!("'proj' is a folder, not a script\nrun one of its .v2 files, for example: v2 proj{sep}main.v2")),
+        (vec!["proj"], 2, "'proj' is a folder, not a script\nrun one of its .v2 files, for example: v2 proj/main.v2".into()),
         (
             vec!["app.js"],
             1,
@@ -695,16 +673,12 @@ fn first_run_mistakes_say_what_to_do_next() {
     }
     // The first line names the folder it looked in.
     let (_, _, stderr, home) = run_with_files(&files, &["nothing.v2"]);
-    let folder = std::fs::canonicalize(&home.0).unwrap();
-    let folder = folder.to_string_lossy();
-    let folder = folder.strip_prefix(r"\\?\").unwrap_or(&folder);
+    let folder = real_path(&home.0);
     assert!(stderr.starts_with(&format!("v2: cannot find 'nothing.v2' in {folder}\n")), "{stderr}");
     // In a folder that is there: the file's own name in it, not the path given once more.
     std::fs::create_dir_all(home.0.join("sub")).unwrap();
     let (_, _, stderr) = run_in_home(&home.0, &["sub/x.v2"], &[]);
-    let sub = std::fs::canonicalize(home.0.join("sub")).unwrap();
-    let sub = sub.to_string_lossy();
-    let sub = sub.strip_prefix(r"\\?\").unwrap_or(&sub);
+    let sub = real_path(&home.0.join("sub"));
     assert!(stderr.starts_with(&format!("v2: cannot find 'x.v2' in {sub}\n")), "{stderr}");
     // A symbolic link to a file that isn't there says so (19.1).
     std::os::unix::fs::symlink("/nonexistent/real.v2", home.0.join("dangling.v2")).unwrap();
@@ -941,28 +915,6 @@ fn a_closed_stderr_stops_the_run_quietly() {
 }
 
 #[test]
-fn colorama_passes_a_blocks_escape_codes_through_on_windows() {
-    // INTERNALS 9.9 (round 22, the second review, issue 1): on Windows V2 has VT processing on for
-    // its consoles, and colorama (whose init tqdm, click and others call) would turn a block's escape
-    // codes into console calls on the worker's own handle, out of order with the text: there its
-    // ansitowin32.winapi_test answers False once imported. A colorama next to the script stands for
-    // the real one; on Linux and macOS it is left as it is.
-    if !needs("py", "colorama_passes_a_blocks_escape_codes_through_on_windows") {
-        return;
-    }
-    let home = TempHome::new();
-    std::fs::create_dir_all(home.0.join("colorama")).unwrap();
-    std::fs::write(home.0.join("colorama").join("__init__.py"), "").unwrap();
-    std::fs::write(home.0.join("colorama").join("ansitowin32.py"), "def winapi_test():\n    return True\n").unwrap();
-    std::fs::write(home.0.join("main.v2"), "@py {\n    from colorama import ansitowin32\n    print(ansitowin32.winapi_test())\n}\n").unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("main.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(60)).unwrap();
-    let want = "True\n";
-    assert_eq!((out.status.code(), normalize(&String::from_utf8_lossy(&out.stdout)).as_str()), (Some(0), want), "{}", String::from_utf8_lossy(&out.stderr));
-}
-
-#[test]
 fn a_utf16_file_says_to_save_it_as_utf8() {
     // Windows PowerShell 5's `>` writes UTF-16 with a byte-order mark (INTERNALS 2.1).
     let home = TempHome::new();
@@ -1170,20 +1122,26 @@ fn a_pasted_path_keeps_what_sh_expands_in_double_quotes() {
     }
 }
 
+/// Makes a file one the system runs.
+fn executable(path: impl AsRef<Path>) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Where `needle` is in `hay`.
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// A path as V2 shows a real one: its links followed.
+fn real_path(p: &Path) -> String {
+    std::fs::canonicalize(p).unwrap().to_string_lossy().into_owned()
+}
+
 /// Run generated source in a fresh temp home; returns (exit code, stdout, stderr).
 fn run_generated(name: &str, src: &str) -> (Option<i32>, String, String) {
-    let home = TempHome::new();
-    std::fs::write(home.0.join(name), src).unwrap();
-    let child = v2_command(&home.0)
-        .arg(name)
-        .current_dir(&home.0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start v2");
-    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(120)).unwrap();
-    (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    let (code, stdout, stderr, _home) = run_with_files(&[(name, src)], &[name]);
+    (code, stdout, stderr)
 }
 
 /// Write `files` (path, text) under a fresh temp home and run `v2 ARGS` in `cwd` (relative
@@ -1394,7 +1352,6 @@ fn a_missing_module_names_the_file_it_probably_meant() {
     let files = [("main.v2", main), ("lib/Util.v2", "let x = 1\n"), ("lib/b\u{fc}y\u{fc}t.v2", "")];
     let (code, stdout, stderr, home) = run_with_files(&files, &["main.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
-    // Windows' and macOS's file systems find Util.v2 by util.v2, with 6.4's note.
     let case = "cannot find module './lib/util.v2' (looked for lib/util.v2) — did you mean './lib/Util.v2'? (Linux matches the case of file names)\n";
     assert_eq!(
         stdout,
@@ -1413,8 +1370,8 @@ fn a_missing_module_names_the_file_it_probably_meant() {
     std::fs::write(home.0.join("slash.v2"), slash).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["slash.v2"], &[]);
     assert_eq!(code, Some(0), "{stderr}");
-    // The right file with a separator after it: Windows 11 and macOS import it; Linux and CI's
-    // Windows Server don't, and name it (the fifth look at round 20). V2 asks the OS as this does.
+    // The right file with a separator after it: V2 asks the OS as this does, and names the file when
+    // it doesn't find it (the fifth look at round 20).
     let found = std::fs::canonicalize(home.0.join("lib").join("Util.v2/")).is_ok();
     let itself = if found { "" } else { "cannot find module './lib/Util.v2/' (looked for lib/Util.v2) — did you mean './lib/Util.v2'?\n" };
     assert_eq!(
@@ -1498,7 +1455,7 @@ fn a_module_whose_v2_differs_in_case_is_named() {
 fn exec_runs_a_program_without_a_shell() {
     // DOCS 3.11, INTERNALS 5.10: the arguments arrive exactly as given; the code, stdout and
     // stderr come back; `input` is piped and then closed; a non-zero code is not an error. The
-    // program is v2 itself, so the test is the same on every OS.
+    // program is v2 itself.
     let child = "print(to_json(args()))\nprint(\"to err\", stderr: true)\nlet line = input()\nwhile line != null {\n    print(\"got \" + line)\n    line = input()\n}\nexit(len(args()))\n";
     let main = r#"let v2 = args()[0]
 let r = exec([v2, "child.v2", "a b", "", "c\"d", "%PATH%", "$HOME"])
@@ -1642,7 +1599,7 @@ fn print_to_stderr_flushes_stdout_first() {
     std::fs::write(home.0.join("closed.v2"), "try {\n    print(\"x\", stderr: true)\n} catch e {\n    print(e.type, e.message.split(\":\")[0], e.line)\n}\n").unwrap();
     let (code, stdout) = run_with_a_closed_stream(&home.0, &["closed.v2"], false);
     assert_eq!((code, stdout.as_str()), (Some(141), ""));
-    let Some(stderr) = failing_stdout(&home.0) else { return };
+    let stderr = failing_stdout();
     let child = v2_command(&home.0).arg("closed.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(stderr).spawn().expect("start v2");
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).unwrap();
     assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).as_ref()), (Some(0), "IOError cannot write to stderr 2\n"));
@@ -1653,7 +1610,7 @@ fn writing_to_a_failing_stdout_is_an_io_error() {
     // INTERNALS 21 (Host) and 5.10: a failed write (closed pipe; Rust ignores SIGPIPE) raises
     // IOError at the print.
     let home = TempHome::new();
-    let Some(stdout) = failing_stdout(&home.0) else { return };
+    let stdout = failing_stdout();
     std::fs::write(home.0.join("spam.v2"), "while true { print(\"x\" * 1000) }\n").unwrap();
     let child = v2_command(&home.0)
         .arg("spam.v2")
@@ -1779,7 +1736,7 @@ fn an_embeddable_python_and_a_long_pythonpath_in_doctor_and_a_crash() {
         let p = home.0.join(folder).join(name);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, script).unwrap();
-        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        executable(&p);
         p
     };
     let (embed, full) = (program("embed"), program("full"));
@@ -1916,10 +1873,7 @@ fn an_old_or_missing_zig_is_named() {
     std::fs::create_dir_all(&bin).unwrap();
     let old = bin.join("zig");
     std::fs::write(&old, "#!/bin/sh\necho '0.13.0'\n").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    executable(&old);
     std::fs::write(home.0.join("z.v2"), "@zig z {\n    fn one() i64 {\n        return 1;\n    }\n    @export { one }\n}\nimport { one } from z\nprint(one())\n").unwrap();
     let only_old = [("PATH", bin.as_os_str())];
     let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &only_old);
@@ -1946,10 +1900,7 @@ fn an_old_or_missing_go_is_named() {
     std::fs::create_dir_all(&bin).unwrap();
     let old = bin.join("go");
     std::fs::write(&old, "#!/bin/sh\necho 'go version go1.20.14 linux/amd64'\n").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    executable(&old);
     std::fs::write(home.0.join("g.v2"), "@go g {\n    func one() int64 { return 1 }\n    @export { one }\n}\nimport { one } from g\nprint(one())\n").unwrap();
     let only_old = [("PATH", bin.as_os_str())];
     let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &only_old);
@@ -2035,10 +1986,7 @@ fn an_old_lua_and_lua_init_are_named() {
     std::fs::create_dir_all(&bin).unwrap();
     let old = bin.join("lua");
     std::fs::write(&old, "#!/bin/sh\necho 'Lua 5.3.6  Copyright (C) 1994-2020 Lua.org, PUC-Rio'\n").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    executable(&old);
     std::fs::write(home.0.join("l.v2"), "print(@lua { 1 + 1 })\n").unwrap();
     let only_old = [("PATH", bin.as_os_str())];
     let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &only_old);
@@ -2125,14 +2073,10 @@ fn a_v2_module_of_another_project_is_told_which_project_the_run_uses() {
     assert_eq!((code, stdout.as_str()), (Some(0), "mono root helper\n"), "{stderr}");
     let (code, _, stderr) = run_in_home(&home.0, &["glue/cross.v2"], &[]);
     assert_eq!(code, Some(1), "{stderr}");
-    let canon = |p: PathBuf| {
-        let c = std::fs::canonicalize(p).unwrap().to_string_lossy().into_owned();
-        c.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(c)
-    };
     let hint = format!(
         "\n  hint: mono/scripts/sub/rootlib.v2 belongs to another project ({}, with its own v2.toml), but a run uses the entry script's project ({}): run it from that project, or put the module where this one finds it\n",
-        canon(home.0.join("mono")),
-        canon(home.0.join("glue"))
+        real_path(&home.0.join("mono")),
+        real_path(&home.0.join("glue"))
     );
     assert!(stderr.contains("ImportError: No module named 'zzroot_helper'") && stderr.contains(&hint), "{stderr}");
     // mono has no such module: the install line, as for any package.
@@ -2144,7 +2088,7 @@ fn a_v2_module_of_another_project_is_told_which_project_the_run_uses() {
     assert_eq!(code, Some(1), "{stderr}");
     let above = format!(
         "\n  hint: there is a {} in a folder above, which isn't on Python's path: move it next to the .v2 file or into the project folder, or put its folder on sys.path in a @py block first\n",
-        canon(home.0.join("mono").join("scripts").join("zzabove.py"))
+        real_path(&home.0.join("mono").join("scripts").join("zzabove.py"))
     );
     assert!(stderr.contains(&above), "{stderr}");
 }
@@ -2178,8 +2122,7 @@ fn a_python_module_linked_into_another_folder_is_the_module_python_has() {
 #[test]
 fn a_python_program_run_with_exec_writes_utf8() {
     // INTERNALS 5.10: exec's children get PYTHONIOENCODING=utf-8 unless it is set, so a Python
-    // program's text arrives whole (on Windows its pipes would be in the ANSI code page: café as
-    // cafÚ, and CJK a UnicodeEncodeError); a value the user set is kept.
+    // program's text arrives whole whatever the locale; a value the user set is kept.
     if !needs("py", "a_python_program_run_with_exec_writes_utf8") {
         return;
     }
@@ -2245,7 +2188,7 @@ fn a_blocks_output_reaches_a_pipe_as_it_comes() {
     let mut line = String::new();
     std::io::BufRead::read_line(&mut stdout, &mut line).unwrap();
     // Timed from the first line, not from the start: a cold CI runner may take seconds to start
-    // Python (CI's Windows took 6 s once), but held output would come with the last line.
+    // Python, but held output would come with the last line.
     let first = Instant::now();
     let mut rest = String::new();
     stdout.read_to_string(&mut rest).unwrap();
@@ -2609,7 +2552,7 @@ fn a_program_that_catches_a_failing_stdout_ends_well() {
     // INTERNALS 6.5: what a failed write couldn't write goes with its IOError, so a program that
     // catches it has handled that output: exit 0, nothing said at the end.
     let home = TempHome::new();
-    let Some(stdout) = failing_stdout(&home.0) else { return };
+    let stdout = failing_stdout();
     let src = "try {\n    while true {\n        print(\"x\")\n    }\n} catch e {\n    print(\"caught\", e.type, stderr: true)\n}\n";
     std::fs::write(home.0.join("caught.v2"), src).unwrap();
     let child = v2_command(&home.0)
@@ -2694,7 +2637,7 @@ fn a_blocks_failed_output_goes_with_its_io_error() {
     let block = "@py P {\n    def blk():\n        for i in range(1000):\n            print(\"p\" * 99)\n    @export { blk }\n}\nimport { blk } from P\n";
     for (end, want_code) in [("try {\n    blk()\n} catch e {\n    print(\"caught\", e.type, stderr: true)\n}\n", 0), ("blk()\n", 1)] {
         let home = TempHome::new();
-        let Some(stdout) = failing_stdout(&home.0) else { return };
+        let stdout = failing_stdout();
         std::fs::write(home.0.join("lines.v2"), format!("{block}{end}")).unwrap();
         let child = v2_command(&home.0)
             .arg("lines.v2")
@@ -2720,7 +2663,7 @@ fn a_loss_that_a_blocks_error_hid_is_reported_at_the_end() {
         return;
     }
     let home = TempHome::new();
-    let Some(stdout) = failing_stdout(&home.0) else { return };
+    let stdout = failing_stdout();
     let src = "let big = \"y\" * 100000\n@py(big) {\n    import sys\n    sys.stdout.write(big)\n    raise ValueError(\"block failed\")\n}\n";
     std::fs::write(home.0.join("hidden.v2"), src).unwrap();
     let child = v2_command(&home.0)
@@ -2741,7 +2684,7 @@ fn a_loss_that_a_blocks_error_hid_is_reported_at_the_end() {
 fn a_failing_stdout_is_reported_once() {
     // INTERNALS 6.5: the IOError that a write raised says it; the end of the run doesn't again.
     let home = TempHome::new();
-    let Some(stdout) = failing_stdout(&home.0) else { return };
+    let stdout = failing_stdout();
     std::fs::write(home.0.join("flood.v2"), "while true {\n    print(\"x\")\n}\n").unwrap();
     let child = v2_command(&home.0)
         .arg("flood.v2")
@@ -2759,7 +2702,7 @@ fn a_failing_stdout_is_reported_once() {
 
 #[test]
 fn js_blocks_cannot_reach_the_protocol_through_dev_stdout() {
-    // INTERNALS 9.9: on Unix the js worker's protocol is on pipes of its own, so /dev/stdout is
+    // INTERNALS 9.9: the js worker's protocol is on pipes of its own, so /dev/stdout is
     // the host's stderr and /dev/stdin the null device, as for Python.
     if !needs("js", "js_blocks_cannot_reach_the_protocol_through_dev_stdout") {
         return;
@@ -2782,8 +2725,8 @@ fn a_file_name_that_isnt_utf8_is_a_usage_error() {
     use std::os::unix::ffi::OsStrExt;
     let home = TempHome::new();
     let name = std::ffi::OsStr::from_bytes(b"caf\xe9.v2");
-    // macOS's APFS refuses the name itself; V2 refuses the argument before looking for a file.
-    let _ = std::fs::write(home.0.join(name), "print(1)\n");
+    // V2 refuses the argument before looking for a file.
+    std::fs::write(home.0.join(name), "print(1)\n").unwrap();
     for args in [vec![name], vec![std::ffi::OsStr::new("check"), name]] {
         let out = v2_command(&home.0).args(&args).current_dir(&home.0).output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
@@ -2815,7 +2758,7 @@ try {
 print(@py { 1 + 1 }, stderr: true)
 ";
     let home = TempHome::new();
-    let Some(stdout) = failing_stdout(&home.0) else { return };
+    let stdout = failing_stdout();
     std::fs::write(home.0.join("flood.v2"), src).unwrap();
     let child = v2_command(&home.0)
         .arg("flood.v2")
@@ -2871,7 +2814,7 @@ try {
 }
 ";
     let home = TempHome::new();
-    let Some(stdout) = failing_stdout(&home.0) else { return };
+    let stdout = failing_stdout();
     std::fs::write(home.0.join("stale.v2"), src).unwrap();
     let child = v2_command(&home.0)
         .arg("stale.v2")
@@ -2886,27 +2829,19 @@ try {
     assert!(err.contains("A ForeignError\nB 42\nC 5\nD IOError\n"), "{err}");
 }
 
-/// Windows: put the child in its own process group, so Ctrl+Break can be sent to it alone. The
-/// event travels through a console this process shares with the child (`attach_console`).
-fn interruptible(cmd: &mut Command) {
-    let _ = cmd;
-}
-
 /// Interrupt `child` the way a terminal does: SIGINT, or Ctrl+Break to its process group.
-/// A .v2 file in an older encoding: what V2 says, which on Linux and macOS names iconv (2.1),
-/// with the code page of the locale's language (`LC_ALL=C.UTF-8` here: cp1252).
+/// A .v2 file in an older encoding: what V2 says, which names iconv (2.1), with the code page of the
+/// locale's language (`LC_ALL=C.UTF-8` here: cp1252).
 const OLDER: &str = "file is not valid UTF-8: it may be in an older encoding, such as Windows-1252 or Latin-1: save it as UTF-8, as in iconv -f cp1252 -t utf-8 old.v2 > new.v2, then check the text";
 
-/// The signal `interrupt` sends (Windows: Ctrl+Break, which has none).
-const SIGINT: i32 = libc::SIGINT;
-
 /// An interrupted run (6.5): ended by the signal that came, so a shell stops a loop of v2 runs on
-/// one Ctrl+C (shown as 128 + its number); on Windows, exit 130.
+/// one Ctrl+C (shown as 128 + its number).
 fn assert_interrupted(status: &std::process::ExitStatus, sig: i32, what: &str) {
     use std::os::unix::process::ExitStatusExt;
     assert_eq!((status.signal(), status.code()), (Some(sig), None), "{what}");
 }
 
+/// Interrupt `child` the way a terminal does: SIGINT.
 fn interrupt(child: &Child) {
     // SAFETY: sending a signal to our own child.
     unsafe {
@@ -2931,7 +2866,7 @@ fn needs(tag: &str, test: &str) -> bool {
 /// A fresh temp folder for one run: what `temp_dir()` gives v2 and its children (20.3).
 fn with_temp(cmd: &mut Command, tmp: &Path) {
     std::fs::create_dir_all(tmp).unwrap();
-    cmd.env("TMP", tmp).env("TEMP", tmp).env("TMPDIR", tmp);
+    cmd.env("TMPDIR", tmp);
 }
 
 fn names_in(dir: &Path) -> Vec<String> {
@@ -2940,7 +2875,7 @@ fn names_in(dir: &Path) -> Vec<String> {
 
 #[test]
 fn the_adapters_folder_leaves_sys_path_under_a_symlinked_temp_folder() {
-    // INTERNALS 9.3: Python resolves symlinks in sys.path[0], and macOS's temp folder is one; the
+    // INTERNALS 9.3: Python resolves symlinks in sys.path[0], and the temp folder may be one; the
     // adapter's own folder still leaves sys.path, so a block's `import py` can't find the adapter.
     if !needs("py", "the_adapters_folder_leaves_sys_path_under_a_symlinked_temp_folder") {
         return;
@@ -3012,11 +2947,7 @@ def square(x):
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
     }
-    let canon = |p: PathBuf| {
-        let c = std::fs::canonicalize(p).unwrap().to_string_lossy().into_owned();
-        c.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(c)
-    };
-    let (other, proj) = (canon(home.0.join("other")), canon(home.0.join("proj")));
+    let (other, proj) = (real_path(&home.0.join("other")), real_path(&home.0.join("proj")));
     let sep = ":";
     let mut cmd = v2_command(&home.0);
     cmd.arg(home.0.join("proj/sub/main.v2")).current_dir(&home.0).env("PYTHONPATH", format!("{other}{sep}{proj}")).env("V2_OTHER", &other);
@@ -3207,15 +3138,15 @@ fn time_stopped_doesnt_count_toward_call_timeout() {
         return;
     }
     let home = TempHome::new();
-    std::fs::write(home.0.join("v2.toml"), "[lang.py]\ncall_timeout = 2\n").unwrap();
-    let src = "@py t {\n    import time\n    def one():\n        time.sleep(1)\n        return \"ok\"\n    @export { one }\n}\nimport { one } from t\nfor i in 0..3 {\n    print(i, one())\n}\n";
+    std::fs::write(home.0.join("v2.toml"), "[lang.py]\ncall_timeout = 1\n").unwrap();
+    let src = "@py t {\n    import time\n    def one():\n        time.sleep(0.4)\n        return \"ok\"\n    @export { one }\n}\nimport { one } from t\nfor i in 0..3 {\n    print(i, one())\n}\n";
     std::fs::write(home.0.join("tick.v2"), src).unwrap();
     let child = v2_command(&home.0).arg("tick.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let v2 = child.id() as libc::pid_t;
-    std::thread::sleep(Duration::from_millis(1500));
+    std::thread::sleep(Duration::from_millis(600));
     // SAFETY: signals to our own child.
     unsafe { libc::kill(v2, libc::SIGSTOP) };
-    std::thread::sleep(Duration::from_secs(3));
+    std::thread::sleep(Duration::from_millis(1500));
     // SAFETY: as above.
     unsafe { libc::kill(v2, libc::SIGCONT) };
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(30)).unwrap();
@@ -3225,8 +3156,8 @@ fn time_stopped_doesnt_count_toward_call_timeout() {
 
 #[test]
 fn an_interrupt_during_a_py_block_exits_130_and_cleans_up() {
-    // R40 (INTERNALS 6.5, 8.3): SIGINT, and separately SIGTERM (Windows: Ctrl+Break), while a
-    // @py block sleeps: exit 130 within 2 s, the worker is gone and the run dir is removed.
+    // R40 (INTERNALS 6.5, 8.3): SIGINT, and separately SIGTERM, while a @py block sleeps: exit 130
+    // within 2 s, the worker is gone and the run dir is removed.
     if !needs("py", "an_interrupt_during_a_py_block_exits_130_and_cleans_up") {
         return;
     }
@@ -3239,7 +3170,6 @@ fn an_interrupt_during_a_py_block_exits_130_and_cleans_up() {
         let mut cmd = v2_command(&home.0);
         cmd.arg("sleepy.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         with_temp(&mut cmd, &tmp);
-        interruptible(&mut cmd);
         let child = cmd.spawn().expect("start v2");
         let pid_file = home.0.join("worker.pid");
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -3268,7 +3198,7 @@ fn an_interrupt_during_a_py_block_exits_130_and_cleans_up() {
     }
 }
 
-/// A pseudo-terminal (Unix): v2 gets the slave as its stdin, stdout, stderr and controlling
+/// A pseudo-terminal: v2 gets the slave as its stdin, stdout, stderr and controlling
 /// terminal; the test reads what it draws from the master and types into it.
 struct Pty {
     master: std::fs::File,
@@ -3289,7 +3219,7 @@ impl Pty {
             // inherit it.
             unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
         }
-        // SAFETY: as above; reads of the master don't wait (macOS's poll doesn't take devices).
+        // SAFETY: as above; reads of the master don't wait.
         unsafe { libc::fcntl(master, libc::F_SETFL, libc::fcntl(master, libc::F_GETFL) | libc::O_NONBLOCK) };
         // SAFETY: both descriptors are open, and the files own them from here on.
         unsafe { Pty { master: std::fs::File::from_raw_fd(master), slave: std::fs::File::from_raw_fd(slave) } }
@@ -3337,10 +3267,8 @@ impl Pty {
         }
     }
 
-    /// Wait for `child` until `deadline`, reading what is drawn into `seen` meanwhile: on macOS a
-    /// session leader's exit waits until its terminal's output has been read (XNU's `ttywait`), so a
-    /// test that stopped reading would wait for ever. Past the deadline it is killed and reaped
-    /// (`reap`): `None`.
+    /// Wait for `child` until `deadline`, reading what is drawn into `seen` meanwhile, so the child
+    /// never waits for a full terminal. Past the deadline it is killed and reaped (`reap`): `None`.
     fn wait(&mut self, child: &mut Child, seen: &mut Vec<u8>, deadline: Instant) -> Option<std::process::ExitStatus> {
         loop {
             self.drain(seen);
@@ -3365,9 +3293,8 @@ impl Pty {
         }
     }
 
-    /// The terminal's input, output, control and local flags, read through the master: once v2, the
-    /// session leader, has ended, macOS has revoked the slave (its descriptors are no terminal any
-    /// more), and Linux and macOS give a master the slave's settings.
+    /// The terminal's input, output, control and local flags, read through the master, which has the
+    /// slave's settings.
     fn flags(&self) -> [libc::tcflag_t; 4] {
         use std::os::fd::AsRawFd;
         // SAFETY: tcgetattr fills a zeroed struct.
@@ -3382,7 +3309,6 @@ fn an_interrupt_gives_the_terminal_back() {
     // DOCS 19.1, INTERNALS 6.5 (round 22, L5): Ctrl+C while a block has turned the terminal's echo
     // off, or while a live display hides the cursor, stops the block before its own cleanup runs;
     // the terminal gets back the settings it had when v2 started, and the cursor is shown.
-    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
     let mut cases = vec![("v2", "print(\"\\x1b[?25l\", end: \"\")\nprint(\"ready\")\nwhile true {\n    sleep(0.05)\n}\n")];
     if needs("py", "an_interrupt_gives_the_terminal_back") {
         let src = "@py {\n    import termios, time\n    a = termios.tcgetattr(2)\n    a[3] &= ~(termios.ECHO | termios.ICANON)\n    termios.tcsetattr(2, termios.TCSANOW, a)\n    print(\"\\x1b[?25l\", end=\"\")\n    print(\"ready\", flush=True)\n    time.sleep(30)\n}\n";
@@ -3412,7 +3338,7 @@ fn an_interrupt_gives_the_terminal_back() {
         let at = find(&seen, b"ready").unwrap();
         pty.read_until(&mut seen, Instant::now() + Duration::from_secs(2), |s| find(&s[at..], b"\x1b[?25h").is_some());
         let shown = String::from_utf8_lossy(&seen).escape_debug().to_string();
-        assert_interrupted(&status, SIGINT, &shown);
+        assert_interrupted(&status, libc::SIGINT, &shown);
         assert!(find(&seen[at..], b"\x1b[?25h").is_some(), "{what}: the cursor wasn't shown again: {shown}");
         assert_eq!(pty.flags(), before, "{what}: the terminal's settings weren't put back: {shown}");
     }
@@ -3451,7 +3377,6 @@ termios.tcsetattr(0, termios.TCSANOW, saved)
     pty.attach(&mut cmd);
     let mut child = cmd.spawn().expect("start python3");
     drop(cmd);
-    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
     let mut seen = Vec::new();
     if !pty.read_until(&mut seen, Instant::now() + Duration::from_secs(30), |s| find(s, b"ready").is_some()) {
         pty.reap(&mut child, &mut seen);
@@ -3484,7 +3409,6 @@ fn ends_other_than_the_normal_one_show_the_cursor_again() {
         ("a closed stderr", format!("@py {{\n    import sys\n{hide}    while True:\n        print(\"x\", file=sys.stderr)\n}}\n"), Some(141), true, true),
         ("the normal end", format!("@py {{\n{hide}}}\nprint(\"end\")\n"), Some(0), false, false),
     ];
-    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
     for (what, src, code, closed_stderr, shown) in cases {
         let home = TempHome::new();
         std::fs::write(home.0.join("main.v2"), src).unwrap();
@@ -3573,7 +3497,6 @@ fn input_without_echo_hides_what_is_typed() {
     // off before the prompt and keeps line input; the line comes back as typed, and a line break
     // goes after it where the prompt went; the terminal's settings are back after Enter (the next
     // input() shows what is typed) and after Ctrl+C.
-    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
     let home = TempHome::new();
     std::fs::write(home.0.join("ask.v2"), "let pw = input(\"Password: \", echo: false)\nprint(\"got [${pw}]\")\nprint(\"name [${input(\"Name: \")}]\")\n").unwrap();
     std::fs::write(home.0.join("stop.v2"), "input(\"Password: \", echo: false)\nprint(\"not reached\")\n").unwrap();
@@ -3619,7 +3542,7 @@ fn input_without_echo_hides_what_is_typed() {
             // Nothing typed shows but the second answer; v2's "\n" reaches the screen as "\r\n".
             assert_eq!(shown, "Password: \\r\\ngot [s3cret]\\r\\nName: ada\\r\\nname [ada]\\r\\n");
         } else {
-            assert_interrupted(&status, SIGINT, &shown);
+            assert_interrupted(&status, libc::SIGINT, &shown);
             assert!(find(&seen, b"not reached").is_none(), "{shown}");
         }
         assert_eq!(pty.flags(), before, "{file}: the terminal's settings weren't put back: {shown}");
@@ -3644,9 +3567,9 @@ fn input_without_echo_gives_the_terminal_back_when_stdout_isnt_one() {
         assert_eq!(built.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&built.stderr));
     }
     let out = home.0.join("out.txt");
-    // The run, then the built programs (Linux): without blocks, and with them.
-    let programs: &[Option<&str>] = if cfg!(target_os = "linux") { &[None, Some("stop"), Some("carried")] } else { &[None] };
-    for (&built, case) in programs.iter().flat_map(|b| ["stdout to a file", "stdout a closed pipe"].map(move |c| (b, c))) {
+    // The run, then the built programs: without blocks, and with them.
+    let programs = [None, Some("stop"), Some("carried")];
+    for (built, case) in programs.into_iter().flat_map(|b| ["stdout to a file", "stdout a closed pipe"].map(move |c| (b, c))) {
         let case = match built {
             Some(p) => format!("built {p}, {case}"),
             None => case.to_string(),
@@ -3692,7 +3615,7 @@ fn input_without_echo_gives_the_terminal_back_when_stdout_isnt_one() {
             panic!("{case}: v2 didn't end");
         };
         if case.ends_with("stdout to a file") {
-            assert_interrupted(&status, SIGINT, case);
+            assert_interrupted(&status, libc::SIGINT, case);
         } else {
             assert_eq!(status.code(), Some(141), "{case}");
         }
@@ -3713,7 +3636,6 @@ fn input_without_echo_and_job_control() {
     if !needs("py", "input_without_echo_and_job_control") {
         return;
     }
-    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
     let home = TempHome::new();
     let ask = "let pw = input(\"Password: \", echo: false)\nprint(\"got [${pw}]\")\nprint(\"name [${input(\"Name: \")}]\")\n";
     std::fs::write(home.0.join("ask.v2"), ask).unwrap();
@@ -3845,11 +3767,10 @@ say("v2 ended %s, %s" % (os.waitstatus_to_exitcode(status), flags()))
 fn a_script_marked_executable_runs_through_its_shebang_line() {
     // DOCS 3.1: `#!/usr/bin/env v2` first, `chmod +x`, then `./hello.v2 a b`. The kernel runs
     // env, env finds v2 on PATH and gives it the script's path, then the arguments.
-    use std::os::unix::fs::PermissionsExt;
     let home = TempHome::new();
     let script = home.0.join("hello.v2");
     std::fs::write(&script, "#!/usr/bin/env v2\nprint(\"hello\", args())\nprint(1 / 0)\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&script);
     let bin_dir = Path::new(BIN).parent().unwrap();
     let out = Command::new("./hello.v2")
         .args(["a", "b"])
@@ -3930,7 +3851,6 @@ fn an_interrupt_still_writes_what_was_printed() {
         std::fs::write(home.0.join("printed.v2"), src).unwrap();
         let mut cmd = v2_command(&home.0);
         cmd.arg("printed.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        interruptible(&mut cmd);
         let child = cmd.spawn().expect("start v2");
         let deadline = Instant::now() + Duration::from_secs(30);
         while engine.is_some() && !home.0.join("ready").exists() {
@@ -3940,7 +3860,7 @@ fn an_interrupt_still_writes_what_was_printed() {
         std::thread::sleep(Duration::from_millis(500));
         interrupt(&child);
         let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("v2 ended after the interrupt");
-        assert_interrupted(&out.status, SIGINT, "");
+        assert_interrupted(&out.status, libc::SIGINT, "");
         assert_eq!(String::from_utf8_lossy(&out.stdout), want);
     }
 }
@@ -3957,12 +3877,11 @@ fn an_interrupt_exits_130_without_running_finally() {
     .unwrap();
     let mut cmd = v2_command(&home.0);
     cmd.arg("busy.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    interruptible(&mut cmd);
     let child = cmd.spawn().expect("start v2");
     std::thread::sleep(Duration::from_millis(500));
     interrupt(&child);
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("v2 ended after the interrupt");
-    assert_interrupted(&out.status, SIGINT, "");
+    assert_interrupted(&out.status, libc::SIGINT, "");
     assert!(out.stdout.is_empty(), "catch and finally must not run");
     assert!(out.stderr.is_empty(), "no diagnostic after an interrupt");
 }
@@ -3970,7 +3889,7 @@ fn an_interrupt_exits_130_without_running_finally() {
 #[test]
 fn an_interrupt_as_the_run_ends_still_exits_130() {
     // INTERNALS 6.5: once INTERRUPTED is set the interpreter runs no catch or finally and prints
-    // no diagnostic, and a run that ends before the watchdog's next wake (up to 100 ms on Unix)
+    // no diagnostic, and a run that ends before the watchdog's next wake (up to 100 ms)
     // still exits 130. The watchdog wakes on a 100 ms grid from startup, so the signal goes
     // half a tick after v2 shows its prompt, and end of input follows 10 ms later: the run
     // ends long before the watchdog's next wake.
@@ -4005,19 +3924,16 @@ fn an_interrupt_as_the_run_ends_still_exits_130() {
             drop(stdin); // end of input: input() returns null and the run ends at once
             let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("v2 ended");
             let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            assert_interrupted(&out.status, SIGINT, &format!("{name}: stdout {stdout:?} stderr {stderr:?}"));
+            assert_interrupted(&out.status, libc::SIGINT, &format!("{name}: stdout {stdout:?} stderr {stderr:?}"));
             assert!(stdout.is_empty() && stderr.is_empty(), "{name}: stdout {stdout:?} stderr {stderr:?}");
         }
     }
 }
 
 /// A stdout that fails every write with an error other than a closed pipe, which stops the run
-/// quietly instead (6.5): the IOError rules of 6.5 and 9.9 for every other failure. A full device
-/// on Linux, a read-only handle on Windows; `None` on macOS, which has neither.
-#[allow(unused_variables, unreachable_code)]
-fn failing_stdout(home: &Path) -> Option<Stdio> {
-    return Some(Stdio::from(std::fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full")));
-    None
+/// quietly instead (6.5): the IOError rules of 6.5 and 9.9 for every other failure. A full device.
+fn failing_stdout() -> Stdio {
+    Stdio::from(std::fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full"))
 }
 
 /// `v2 ARGS` in `dir` with stdout (or stderr) on a pipe whose reader is already gone; returns
@@ -4384,7 +4300,6 @@ fn without_a_watchdog_an_interrupt_still_ends_the_run() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    interruptible(&mut cmd);
     let child = cmd.spawn().expect("start v2");
     std::thread::sleep(Duration::from_millis(500));
     interrupt(&child);
@@ -4527,7 +4442,7 @@ fn a_script_runs_as_its_program_from_the_next_start() {
     assert_eq!(built.len(), 1, "{built:?}");
     // The program is what runs now: a stand-in for it says so.
     std::fs::write(&built[0], "#!/bin/sh\necho cached \"$@\"\n").unwrap();
-    std::fs::set_permissions(&built[0], std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&built[0]);
     assert_eq!(run("slow.v2").1, "cached\n");
     // One that can't start (ch. 21): the script runs.
     std::fs::set_permissions(&built[0], std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -4617,11 +4532,10 @@ fn a_cached_program_never_changes_what_a_script_does() {
 /// A C compiler that refuses everything, first in PATH: a program in `bin`, writing a line to
 /// `log` each time it runs.
 fn refusing_cc(home: &Path) -> (PathBuf, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let (bin, log) = (home.join("bin"), home.join("cc.log"));
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(bin.join("cc"), format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 1\n", log.display())).unwrap();
-    std::fs::set_permissions(bin.join("cc"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(bin.join("cc"));
     (bin, log)
 }
 
@@ -5059,14 +4973,13 @@ fn doctor_starts_node_under_a_memory_limit() {
     // Round 19, 19.2: `node --version` answers under a limit too small for Node.js to start,
     // so doctor also runs `node -e 0` then: one that can't start is broken, with the run's words
     // about the limit. This node dies as Node.js does there (SIGTRAP), except for --version.
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::CommandExt;
     let home = TempHome::new();
     let bin = home.0.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let node = bin.join("node");
     std::fs::write(&node, "#!/bin/sh\n[ \"$1\" = --version ] && { echo v22.13.0; exit 0; }\nkill -TRAP $$\n").unwrap();
-    std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&node);
     let doctor = |limit: Option<libc::rlim_t>| {
         let mut cmd = v2_command(&home.0);
         cmd.arg("doctor").current_dir(&home.0).env("PATH", &bin).env_remove("NODE_OPTIONS").stdin(Stdio::null());
@@ -5107,7 +5020,6 @@ fn a_library_that_cant_be_mapped_under_a_memory_limit_names_the_limit() {
     // in doctor alike, once, never "isn't installed", also for a configured command. Without a
     // limit, or under one far above what Node.js needs, no fix names a cause the skipped lines
     // don't show (the review).
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::CommandExt;
     let home = TempHome::new();
     let (first, second) = (home.0.join("bin1"), home.0.join("bin2"));
@@ -5119,7 +5031,7 @@ fn a_library_that_cant_be_mapped_under_a_memory_limit_names_the_limit() {
     ] {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(file, text).unwrap();
-        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        executable(file);
     }
     std::fs::write(home.0.join("j.v2"), "print(@js { 1 })\n").unwrap();
     let path = std::env::join_paths([&first, &second]).unwrap();
@@ -5208,12 +5120,11 @@ fn a_write_past_the_file_size_limit_is_an_ioerror() {
 fn a_python_that_never_answers_is_noted_in_the_run() {
     // INTERNALS 7.6: a hit on PATH whose --version probe times out costs the run its 10 s, so the
     // run says so on stderr, and goes on with the next one.
-    use std::os::unix::fs::PermissionsExt;
     let home = TempHome::new();
     let slow = home.0.join("slow");
     std::fs::create_dir_all(&slow).unwrap();
     std::fs::write(slow.join("python3"), "#!/bin/sh\nsleep 60\n").unwrap();
-    std::fs::set_permissions(slow.join("python3"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(slow.join("python3"));
     std::fs::write(home.0.join("p.v2"), "print(@py { 1 + 1 })\n").unwrap();
     let path = format!("{}:{}", slow.display(), std::env::var("PATH").unwrap_or_default());
     let (code, stdout, stderr) = run_in_home(&home.0, &["p.v2"], &[("PATH", std::ffi::OsStr::new(&path))]);
@@ -5336,13 +5247,12 @@ fn names_that_arent_utf8_say_what_to_do() {
 #[test]
 fn exec_says_when_path_is_unset_or_python_is_python3() {
     // Round 16: with no PATH nothing was searched, so say that; and where only python3 is on
-    // PATH (Ubuntu, macOS), exec(["python", …]) points at it.
-    use std::os::unix::fs::PermissionsExt;
+    // PATH (Ubuntu), exec(["python", …]) points at it.
     let home = TempHome::new();
     let bin = home.0.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(bin.join("python3"), "#!/bin/sh\necho 3\n").unwrap();
-    std::fs::set_permissions(bin.join("python3"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(bin.join("python3"));
     let src = "for argv in [[\"ls\"], [\"python\", \"-V\"]] {\n    try { exec(argv) } catch e { print(e.message, \"|\", e.hint) }\n}\n";
     std::fs::write(home.0.join("t.v2"), src).unwrap();
     let out = v2_command(&home.0).arg("t.v2").current_dir(&home.0).env_remove("PATH").stdin(Stdio::null()).output().unwrap();
@@ -5506,11 +5416,9 @@ fn doctor_reports_configured_problems() {
     assert_eq!((rows["js"][0].as_str(), rows["js"][3].as_str()), ("broken", "V2_LANG_JS"), "{stdout}");
     assert!(stdout.contains("js: language 'js' program '") && stdout.contains("not found (set by V2_LANG_JS)"), "{stdout}");
     assert_eq!(rows["ts"][0], "broken", "ts follows js:\n{stdout}");
-    // The working directory with its links followed, as a run's script folder is (18.1, round
-    // 19): macOS's temp folder is a symlink, and Windows' may be an 8.3 short name.
+    // The working directory with its links followed, as a run's script folder is (18.1, round 19).
     let real = PathBuf::from(real_path(&home.0));
     let toml = real.join("v2.toml");
-    // On Windows with one separator, not the joined `…\missing/python.exe` (round 21, W7).
     assert!(stdout.contains(&format!("py: language 'py' program '{}' not found (set by {})", real.join("missing").join("python.exe").display(), toml.display())), "{stdout}");
     assert!(stdout.contains(&format!("config file: {}", toml.display())), "{stdout}");
 }
@@ -5522,13 +5430,11 @@ fn doctor_names_the_programs_it_could_not_use() {
     let home = TempHome::new();
     let bin = home.0.join("fake bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let ext = "";
-    let (py, node) = (bin.join(format!("python3{ext}")), bin.join(format!("node{ext}")));
+    let (py, node) = (bin.join("python3"), bin.join("node"));
     std::fs::write(&py, "#!/bin/sh\necho Python 3.8.1\n").unwrap();
     std::fs::write(&node, "#!/bin/sh\necho 'node: error while loading shared libraries: libatomic.so.1: cannot open shared object file: No such file or directory' >&2\nexit 127\n").unwrap();
     for f in [&py, &node] {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        executable(f);
     }
     let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &[("PATH", bin.as_os_str())]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -5630,7 +5536,6 @@ fn file_and_exec_errors_say_what_to_write() {
         ("write_file(\"$HOME/x.txt\", \"a\")\n", "write env(\"HOME\") in its place, or ./$HOME for a folder that is really named $HOME".into()),
         ("make_dir(\"fold\")\nremove_file(\"fold\")\n", "a @py block removes a folder with what is in it: @py(path) { import shutil; shutil.rmtree(path) }".into()),
     ];
-    // macOS has /usr/bin/cd, a program.
     cases.push(("exec([\"cd\", \"build\"])\n", "'cd' is a command of the shell, not a program: to run a program in another folder, write exec([\"sh\", \"-c\", \"cd build && program\"])".into()));
     cases.push(("exec([\"export\", \"A=1\"])\n", "'export' is a command of the shell, not a program: write exec([\"sh\", \"-c\", \"export A=1\"])".into()));
     for (src, hint) in cases {
@@ -5641,11 +5546,8 @@ fn file_and_exec_errors_say_what_to_write() {
 }
 
 #[test]
-fn home_in_hints_fits_the_os() {
-    // Round 19: in PowerShell and cmd HOME isn't set (PowerShell's $HOME is its own), so on
-    // Windows $HOME's hint names USERPROFILE, as ~'s does, and env("HOME")'s null hint says
-    // so too, with no Linux default; elsewhere env("USERPROFILE") names HOME (INTERNALS 5.3,
-    // 5.10).
+fn a_null_from_windows_name_for_the_home_folder_names_home() {
+    // Round 19: env("USERPROFILE") names HOME (INTERNALS 5.3, 5.10).
     let home = TempHome::new();
     let src = "func hint(f) {\n    try { f() } catch e { print(e.hint) }\n}\n\
      hint(() => env(\"USERPROFILE\") + \"/x.csv\")\nlet u = env(\"USERPROFILE\")\nhint(() => u + \"/x.csv\")\n";
@@ -5656,18 +5558,15 @@ fn home_in_hints_fits_the_os() {
     let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(60)).unwrap();
     let stdout = normalize(&String::from_utf8_lossy(&out.stdout));
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    let want = {
-        let unix = "USERPROFILE is Windows' name for the home folder: write env(\"HOME\")";
-        format!("env(\"USERPROFILE\") gave null: {unix}\n'u' is null: it was set from env(\"USERPROFILE\"), and {unix}\n")
-    };
+    let why = "USERPROFILE is Windows' name for the home folder: write env(\"HOME\")";
+    let want = format!("env(\"USERPROFILE\") gave null: {why}\n'u' is null: it was set from env(\"USERPROFILE\"), and {why}\n");
     assert_eq!(stdout, want);
 }
 
 #[test]
 fn a_read_only_file_says_how_to_make_it_writable() {
-    // Round 19: a write to a read-only file said only "Access is denied" (Windows' read-only
-    // attribute; elsewhere no write bit): the hint says how to clear it. remove_file removes such
-    // a file on every OS, as rm does (DOCS 3.11, INTERNALS 5.10).
+    // Round 19: the hint of a write to a file without its write bit says how to set it. remove_file
+    // removes such a file, as rm does (DOCS 3.11, INTERNALS 5.10).
     let home = TempHome::new();
     std::fs::create_dir_all(home.0.join("sub")).unwrap();
     for name in ["ro.txt", "sub/my ro.txt", "-ro.txt"] {
@@ -5745,9 +5644,8 @@ fn exec_and_file_errors_name_the_part_that_is_wrong() {
 
 #[test]
 fn exec_with_too_long_a_command_line_says_how_to_pass_it() {
-    // Round 23 (W5), INTERNALS 5.10: Windows' error 206 reads as if the program's name were too
-    // long, and Unix's E2BIG names no fix. Windows: 5,000 names past its 32,766 units; Unix:
-    // 60,000 of 100 characters past ARG_MAX (2 MiB on Linux, 1 MiB on macOS).
+    // Round 23 (W5), INTERNALS 5.10: E2BIG names no fix. 60,000 names of 100 characters are past
+    // Linux's 2 MiB.
     let (program, count, size) = ("true", 60_000, 100);
     let src = format!("let names = []\nfor i in 0..{count} {{ names.push(\"${{i}}\" + \"n\" * {size}) }}\ntry {{\n    exec([\"{program}\"] + names)\n}} catch e {{\n    print(e.message)\n    print(e.hint)\n}}\n");
     let (code, stdout, stderr, _home) = run_with_files(&[("long.v2", &src)], &["long.v2"]);
@@ -5781,7 +5679,7 @@ fn make_dir_with_a_nul_gives_the_true_reason() {
     let rust = std::fs::create_dir_all("a\0b").unwrap_err();
     assert_eq!((rust.kind(), rust.raw_os_error()), (std::io::ErrorKind::InvalidInput, None), "{rust}");
     let reason = rust.to_string().trim_end_matches('.').to_string();
-    let abs = home.0.to_string_lossy().replace('\\', "/");
+    let abs = home.0.display();
     let src = format!(
         "func why(f) {{\n    try {{\n        f()\n        print(\"no error\")\n    }} catch e {{\n        print(e.message)\n    }}\n}}\n\
          why(() => make_dir(\"a\\0b\"))\nwhy(() => make_dir(\"{abs}/a\\0b\"))\nwhy(() => make_dir(\"{abs}/new/a\\0b\"))\nwhy(() => write_file(\"a\\0b\", \"x\"))\n"
@@ -5801,8 +5699,7 @@ fn make_dir_with_a_nul_gives_the_true_reason() {
 
 #[test]
 fn list_dir_names_the_name_that_isnt_utf8() {
-    // 5.10: the name, with U+FFFD for what isn't UTF-8 (Linux: a byte; Windows: a lone
-    // surrogate). macOS refuses such names.
+    // 5.10: the name, with U+FFFD for each byte that isn't UTF-8.
     let home = TempHome::new();
     std::fs::create_dir_all(home.0.join("names")).unwrap();
     let bad = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"bad\xff.txt").to_os_string();
@@ -5825,9 +5722,8 @@ fn list_dir_names_the_name_that_isnt_utf8() {
 
 #[test]
 fn blocks_run_in_a_deep_temp_folder() {
-    // 20.3: a temp folder whose path leaves too little room for the run dir's files under
-    // Windows' 260 characters: the run dir is still made (a `\\?\` path) and used (with long
-    // paths on, or by the folder's short name), so blocks run, and doctor sees no problem.
+    // 20.3: blocks run and doctor sees no problem when the temp folder's path is 230 characters or
+    // longer.
     if !needs("py", "blocks_run_in_a_deep_temp_folder") {
         return;
     }
@@ -5837,22 +5733,15 @@ fn blocks_run_in_a_deep_temp_folder() {
         tmp.push("a folder with a long name");
     }
     std::fs::write(home.0.join("deep.v2"), "print(@py { 6 * 7 })\n").unwrap();
-    // A Windows with long paths off and no 8.3 names on that volume has no way to fit: then the
-    // run and doctor say how long the folder is and what to do.
-    let too_long = format!("TMP names {}, which is {} characters long: too long for the files blocks need there", tmp.display(), tmp.display().to_string().chars().count());
-    let mut ran = None;
     for args in [&["deep.v2"][..], &["doctor"]] {
         let mut cmd = v2_command(&home.0);
         with_temp(&mut cmd, &tmp);
         let out = cmd.args(args).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
         let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         if args == ["deep.v2"] {
-            ran = Some(stdout == "42\n");
             assert!(stdout == "42\n", "{stdout}{stderr}");
-        } else if ran == Some(true) {
-            assert!(!stdout.contains("temp: "), "{stdout}");
         } else {
-            assert!(stdout.contains(&format!("temp: {too_long}")), "{stdout}");
+            assert!(!stdout.contains("temp: "), "{stdout}");
         }
     }
     assert!(names_in(&tmp).is_empty(), "the run dir is removed");
@@ -5864,8 +5753,7 @@ fn a_home_folder_that_doesnt_exist_gets_no_cache() {
     let home = TempHome::new();
     let missing = home.0.join("nonexistent");
     std::fs::write(home.0.join("p.v2"), "print(has_lang(\"py\"))\n").unwrap();
-    let var = "HOME";
-    let (code, _out, err) = run_in_home(&home.0, &["p.v2"], &[(var, missing.as_os_str())]);
+    let (code, _out, err) = run_in_home(&home.0, &["p.v2"], &[("HOME", missing.as_os_str())]);
     assert_eq!(code, Some(0), "{err}");
     assert!(!missing.exists(), "{} was created", missing.display());
 }
@@ -5901,10 +5789,7 @@ fn doctor_calls_node_23_1_unsupported() {
     std::fs::create_dir_all(&bin).unwrap();
     let node = bin.join("node");
     std::fs::write(&node, "#!/bin/sh\necho v23.1.0\n").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    executable(&node);
     let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &[("PATH", bin.as_os_str())]);
     assert_eq!(code, Some(0), "{stderr}");
     let rows = doctor_rows(&stdout);
@@ -5918,13 +5803,12 @@ fn doctor_calls_node_23_1_unsupported() {
 fn a_tilde_path_entry_is_named_by_doctor_and_engine_not_found() {
     // Round 19, 7.5: export PATH="~/.nvm/…/bin:$PATH" (quoted, so not expanded): only bash's own
     // lookup expands ~, so V2 skips the entry as relative, as execvp and dash do, and says so.
-    use std::os::unix::fs::PermissionsExt;
     let home = TempHome::new();
     let (nvm, system) = (home.0.join(".nvm/v24/bin"), home.0.join("system"));
     for (dir, version) in [(&nvm, "v24.1.0"), (&system, "v22.13.0")] {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("node"), format!("#!/bin/sh\necho {version}\n")).unwrap();
-        std::fs::set_permissions(dir.join("node"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        executable(dir.join("node"));
     }
     let why = "(its PATH entry starts with ~, which only bash expands: write $HOME/.nvm/v24/bin in your startup file)";
     let path = format!("~/.nvm/v24/bin:{}", system.display());
@@ -5951,14 +5835,7 @@ fn a_conda_run_command_is_told_to_pass_input_and_output_through() {
     // --no-capture-output, so the worker ends with code 0 before its hello, with nothing above
     // the message. This conda answers --version as the environment's Python, then exits at once.
     let home = TempHome::new();
-    let bin = home.0.join("conda").join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let conda = bin.join("conda");
-    std::fs::write(&conda, "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --version ] && { echo Python 3.12.1; exit 0; }; done\nexit 0\n").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&conda, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let conda = fake_conda(&home.0);
     std::fs::write(home.0.join("s.v2"), "@py { 1 }\n").unwrap();
     let general = "LangCrashError: language 'py' exited during startup (exit code 0); see its error output above, if any; it ended without a word to V2, which talks to the program over its standard input and output: a command that runs it through another program must pass them through";
     let python = "envs/sales/bin/python";
@@ -5979,21 +5856,16 @@ fn fake_conda(home: &Path) -> PathBuf {
     let bin = home.join("conda").join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let conda = bin.join("conda");
-    {
-        let script = "#!/bin/sh\nnode=\nfor a in \"$@\"; do [ \"$a\" = node ] && node=1; done\nfor a in \"$@\"; do\n  if [ \"$a\" = --version ]; then\n    if [ -n \"$node\" ]; then echo v22.14.0; else echo Python 3.12.1; fi\n    exit 0\n  fi\ndone\nexit 0\n";
-        std::fs::write(&conda, script).unwrap();
-    }
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&conda, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let script = "#!/bin/sh\nnode=\nfor a in \"$@\"; do [ \"$a\" = node ] && node=1; done\nfor a in \"$@\"; do\n  if [ \"$a\" = --version ]; then\n    if [ -n \"$node\" ]; then echo v22.14.0; else echo Python 3.12.1; fi\n    exit 0\n  fi\ndone\nexit 0\n";
+    std::fs::write(&conda, script).unwrap();
+    executable(&conda);
     conda
 }
 
 #[test]
 fn doctor_and_a_js_run_name_a_conda_run_that_cant_work() {
     // Review of round 19, 8.4 and 19.2: doctor gives the run's advice from the configured
-    // command's words; js on Unix talks over two pipes of its own (V2_VEP_FDS), which conda run
+    // command's words; js talks over two pipes of its own (V2_VEP_FDS), which conda run
     // closes even with --no-capture-output, so naming the environment's node is the fix there.
     let home = TempHome::new();
     let conda = fake_conda(&home.0);
@@ -6158,10 +6030,6 @@ fn header_parsing() {
     assert_eq!(h.stderr, vec!["a", "b"]);
     assert_eq!(h.args, vec!["x", "y"]);
     assert_eq!(h.timeout, DEFAULT_TIMEOUT_SECS);
-    assert!(parse_header("// platform: beos\n").is_err());
-    assert!(parse_header("// platform:\n").is_err());
-    assert_eq!(parse_header("// platform: windows macos\n").unwrap().platform.as_deref(), Some("windows macos"));
-    assert!(on_platform("unix") && on_platform("linux") && !on_platform("windows"));
     assert!(parse_header("// exit: one\n").is_err());
     assert_eq!(parse_header("\u{feff}// exit: 3\r\n").unwrap().exit, 3);
 }
@@ -6318,10 +6186,10 @@ fn a_syntax_error_is_the_first_thing_on_stderr() {
 
 #[test]
 fn exit_codes_past_8_bits() {
-    // DOCS 3.11: on Linux and macOS only the low 8 bits of exit's code reach the shell.
-    for (n, unix) in [(257, 1), (-1, 255)] {
+    // DOCS 3.11: only the low 8 bits of exit's code reach the shell.
+    for (n, shell) in [(257, 1), (-1, 255)] {
         let (code, _, stderr) = run_generated("exit.v2", &format!("exit({n})\n"));
-        assert_eq!(code, Some(unix), "exit({n}): {stderr}");
+        assert_eq!(code, Some(shell), "exit({n}): {stderr}");
     }
 }
 
@@ -6729,9 +6597,8 @@ fn an_activated_venv_whose_python_is_gone_is_named_by_doctor_and_the_hint() {
 fn an_activated_venv_gets_its_own_install_line_until_its_python_stops_running() {
     // Round 19 review (P1, P2; INTERNALS 7.6, 7.7, 13.5): an activated venv (VIRTUAL_ENV, its
     // bin first on PATH) is the Python V2 uses, so a missing package gets that venv's own install
-    // line. Once its python no longer runs (on Windows, the copied launcher of a venv whose home
-    // is gone says "No Python at", exit 103), the search finds another Python, and doctor and the
-    // hint say what is wrong with the venv, though the first run cached its python as usable.
+    // line. Once its python no longer runs, the search finds another Python, and doctor and the hint
+    // say what is wrong with the venv, though the first run cached its python as usable.
     if !needs("py", "an_activated_venv_gets_its_own_install_line_until_its_python_stops_running") {
         return;
     }
@@ -6750,17 +6617,15 @@ fn an_activated_venv_gets_its_own_install_line_until_its_python_stops_running() 
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("hint: if 'nosuch_r19_pkg' isn't misspelled, install it for the Python V2 uses") && stderr.contains(&bin.display().to_string()), "{stderr}");
     assert!(!stderr.contains("which V2 isn't using"), "{stderr}");
-    // Its python stops running: on Windows, pyvenv.cfg's home names a Python that is gone;
-    // elsewhere, a program that fails as that launcher does (the links to the system's Python
+    // Its python stops running: a program that fails in its place (the links to the system's Python
     // are removed first, never written through).
     for name in ["python3", "python"] {
         let p = bin.join(name);
         let _ = std::fs::remove_file(&p);
         std::fs::write(&p, "#!/bin/sh\necho \"No Python at '/nonexistent_r19/python3'\" >&2\nexit 103\n").unwrap();
-        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        executable(&p);
     }
-    // The launcher's own words follow: Python 3.11's "No Python at '…'", 3.13's "did not find
-    // executable at '…'" (CI's). Round 22 (0): on Windows, the Python its home names instead.
+    // That program's own words follow.
     let problem = format!("the activated venv {} (VIRTUAL_ENV) has a python that doesn't run (", venv.display());
     let (code, _, stderr) = run_in_home(&home.0, &["proj/m.v2"], &env);
     assert_eq!(code, Some(1), "{stderr}");
@@ -6945,7 +6810,7 @@ struct Reap(Vec<u32>);
 
 impl Drop for Reap {
     fn drop(&mut self) {
-        for &pid in self.0.iter().filter(|&&p| p != 0) {
+        for &pid in &self.0 {
             // SAFETY: a signal to a process this test started.
             unsafe {
                 libc::kill(pid as libc::pid_t, libc::SIGKILL);
@@ -6956,21 +6821,17 @@ impl Drop for Reap {
 
 #[test]
 fn children_of_blocks_end_with_the_run_unless_they_left() {
-    // DOCS 16: what Python and JavaScript code started is stopped when V2 exits; on Linux and
-    // macOS one that detached itself lives on, on Windows only one that broke away from V2's job.
+    // DOCS 16: what Python and JavaScript code started is stopped when V2 exits; one that detached
+    // itself lives on.
     if !needs("py", "children_of_blocks_end_with_the_run_unless_they_left") || !needs("js", "children_of_blocks_end_with_the_run_unless_they_left") {
         return;
     }
     let src = r#"@py {
-    import os, subprocess, sys
+    import subprocess, sys
     quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    away = dict(creationflags=0x01000000) if os.name == "nt" else dict(start_new_session=True)
     sleep = [sys.executable, "-c", "import time; time.sleep(60)"]
     plain = subprocess.Popen(sleep, **quiet)
-    try:
-        left = subprocess.Popen(sleep, **quiet, **away).pid
-    except PermissionError:
-        left = 0  # this machine's own job forbids breaking away
+    left = subprocess.Popen(sleep, **quiet, start_new_session=True).pid
     open("py.pids", "w").write(str(plain.pid) + " " + str(left))
 }
 @js {
@@ -6997,11 +6858,7 @@ fn children_of_blocks_end_with_the_run_unless_they_left() {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    if py[1] == 0 {
-        let _ = writeln!(std::io::stderr(), "SKIP the breakaway part of children_of_blocks_end_with_the_run_unless_they_left (not allowed here)");
-    } else {
-        assert!(running(py[1]), "the Python child that left V2 ended with it");
-    }
+    assert!(running(py[1]), "the Python child that left V2 ended with it");
     assert!(running(js[1]), "a detached Node child lives on");
 }
 
@@ -7252,7 +7109,7 @@ fn an_absolute_import_of_a_data_file_hints_read_file_with_that_path() {
     // script_dir() glued before it.
     let home = TempHome::new();
     std::fs::write(home.0.join("data.csv"), "a,b\n").unwrap();
-    let abs = home.0.join("data.csv").display().to_string().replace('\\', "/");
+    let abs = home.0.join("data.csv").display().to_string();
     std::fs::write(home.0.join("t.v2"), format!("try {{ import \"{abs}\" as m }} catch e {{ print(e.message) }}\n")).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["t.v2"], &[]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -7412,79 +7269,49 @@ fn an_uncaught_error_starts_on_a_line_of_its_own() {
     }
 }
 
-/// A link to a folder: a junction on Windows (which needs no administrator), else a symlink.
-fn dir_link(link: &Path, target: &Path) {
-    std::os::unix::fs::symlink(target, link).unwrap();
-}
-
-/// A path as V2 shows a real one: canonical, without Windows' `\\?\`.
-fn real_path(p: &Path) -> String {
-    let real = std::fs::canonicalize(p).unwrap().to_string_lossy().into_owned();
-    match real.strip_prefix(r"\\?\UNC\") {
-        Some(rest) => format!(r"\\{rest}"),
-        None => real.strip_prefix(r"\\?\").unwrap_or(&real).to_string(),
-    }
-}
-
 #[test]
 fn links_on_the_way_that_lead_nowhere_or_in_a_loop_say_so() {
-    // DOCS 3.10, 6.4, 19.1, 5.10 (round 19): a folder on a path that is a link (a junction on
-    // Windows, the one link a non-administrator can make) to nothing, or in a loop, is named in a
-    // run, in v2 check, for FILE and in the file builtins, with what fixes it (an import's hint
-    // too): not "cannot find module", "there is no folder", Windows' words, or a make_dir hint
-    // that would fail. The link is named as written, in the command the shell needs: on Windows
-    // rmdir with \ (cmd takes sub/broken for a switch), in Git Bash (MSYSTEM is set) rm with /.
+    // DOCS 3.10, 6.4, 19.1, 5.10 (round 19): a folder on a path that is a link to nothing, or in a
+    // loop, is named in a run, in v2 check, for FILE and in the file builtins, with what fixes it
+    // (an import's hint too): not "cannot find module", "there is no folder", or a make_dir hint
+    // that would fail. The link is named as written, in the command the shell needs.
     let home = TempHome::new();
     let d = &home.0;
     std::fs::create_dir_all(d.join("sub").join("gone")).unwrap();
-    dir_link(&d.join("sub").join("broken"), &d.join("sub").join("gone"));
+    std::os::unix::fs::symlink(d.join("sub").join("gone"), d.join("sub").join("broken")).unwrap();
     std::fs::remove_dir(d.join("sub").join("gone")).unwrap();
-    dir_link(&d.join("loop1"), &d.join("loop2"));
-    dir_link(&d.join("loop2"), &d.join("loop1"));
+    std::os::unix::fs::symlink(d.join("loop2"), d.join("loop1")).unwrap();
+    std::os::unix::fs::symlink(d.join("loop1"), d.join("loop2")).unwrap();
     let main = "try { import \"./sub/broken/lib.v2\" as a } catch e { print(e.message + \" | \" + e.hint) }\n\
                 try { import \"./loop1/lib.v2\" as b } catch e { print(e.message + \" | \" + e.hint) }\n\
                 for p in [\"sub/broken/new.txt\", \"loop1/x.txt\"] {\n    try { write_file(p, \"x\") } catch e { print(e.message + \" | \" + e.hint) }\n}\n\
                 try { make_dir(\"sub/broken\") } catch e { print(e.message + \" | \" + e.hint) }\n";
     std::fs::write(d.join("main.v2"), main).unwrap();
-    // With MSYSTEM set or not, whatever shell runs the tests: (code, stdout, stderr).
-    let run = |args: &[&str], msystem: Option<&str>| {
-        let mut cmd = v2_command(d);
-        cmd.args(args).current_dir(d).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        match msystem {
-            Some(v) => cmd.env("MSYSTEM", v),
-            None => cmd.env_remove("MSYSTEM"),
-        };
-        let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(60)).unwrap();
-        let text = |b: &[u8]| normalize(&String::from_utf8_lossy(b));
-        (out.status.code(), text(&out.stdout), text(&out.stderr))
-    };
+    let run = |args: &[&str]| run_in_home(d, args, &[]);
     let gone = d.join("sub").join("gone").display().to_string();
     let to_gone = format!("is a link to {gone}, which isn't there");
-    for msystem in [None, Some("MINGW64")] {
-        let (broken, loop1) = ("rm sub/broken", "rm loop1");
-        let fix = format!("remove the link ({broken}), or make {gone}");
-        let in_loop = format!("'loop1' is a link in a loop | remove the link ({loop1}), or point it somewhere else");
-        let want = [
-            format!("cannot import './sub/broken/lib.v2': 'sub/broken' {to_gone} | {fix}"),
-            format!("cannot import './loop1/lib.v2': {in_loop}"),
-            format!("cannot write 'sub/broken/new.txt': 'sub/broken' {to_gone} | {fix}"),
-            format!("cannot write 'loop1/x.txt': {in_loop}"),
-            format!("cannot create 'sub/broken': it {to_gone} | {fix}"),
-        ];
-        let (code, stdout, stderr) = run(&["main.v2"], msystem);
-        assert_eq!((code, stdout), (Some(0), want.join("\n") + "\n"), "{stderr}");
-        let (code, stdout, stderr) = run(&["check", "main.v2"], msystem);
-        assert_eq!((code, stdout.as_str()), (Some(1), "check main.v2: 1 file, 2 errors\n"), "{stderr}");
-        for (line, w) in want[..2].iter().enumerate() {
-            let (message, hint) = w.split_once(" | ").unwrap();
-            assert!(stderr.contains(&format!("main.v2:{}:7: ImportError: {message}\n", line + 1)), "{stderr}");
-            assert!(stderr.contains(&format!("\n  hint: {hint}\n")), "{stderr}");
-        }
-        let lines = [("sub/broken/main.v2", format!("'sub/broken' {to_gone}: {fix}")), ("loop1/main.v2", in_loop.replace(" |", ":"))];
-        for (file, line) in lines {
-            let (code, _, stderr) = run(&[file], msystem);
-            assert_eq!((code, stderr), (Some(2), format!("v2: cannot find '{file}'\n{line}\n")));
-        }
+    let fix = format!("remove the link (rm sub/broken), or make {gone}");
+    let in_loop = "'loop1' is a link in a loop | remove the link (rm loop1), or point it somewhere else";
+    let want = [
+        format!("cannot import './sub/broken/lib.v2': 'sub/broken' {to_gone} | {fix}"),
+        format!("cannot import './loop1/lib.v2': {in_loop}"),
+        format!("cannot write 'sub/broken/new.txt': 'sub/broken' {to_gone} | {fix}"),
+        format!("cannot write 'loop1/x.txt': {in_loop}"),
+        format!("cannot create 'sub/broken': it {to_gone} | {fix}"),
+    ];
+    let (code, stdout, stderr) = run(&["main.v2"]);
+    assert_eq!((code, stdout), (Some(0), want.join("\n") + "\n"), "{stderr}");
+    let (code, stdout, stderr) = run(&["check", "main.v2"]);
+    assert_eq!((code, stdout.as_str()), (Some(1), "check main.v2: 1 file, 2 errors\n"), "{stderr}");
+    for (line, w) in want[..2].iter().enumerate() {
+        let (message, hint) = w.split_once(" | ").unwrap();
+        assert!(stderr.contains(&format!("main.v2:{}:7: ImportError: {message}\n", line + 1)), "{stderr}");
+        assert!(stderr.contains(&format!("\n  hint: {hint}\n")), "{stderr}");
+    }
+    let lines = [("sub/broken/main.v2", format!("'sub/broken' {to_gone}: {fix}")), ("loop1/main.v2", in_loop.replace(" |", ":"))];
+    for (file, line) in lines {
+        let (code, _, stderr) = run(&[file]);
+        assert_eq!((code, stderr), (Some(2), format!("v2: cannot find '{file}'\n{line}\n")));
     }
     // A relative symbolic link's target is from the link's folder, not the current one.
     std::fs::create_dir_all(d.join("rel")).unwrap();
@@ -7496,60 +7323,47 @@ fn links_on_the_way_that_lead_nowhere_or_in_a_loop_say_so() {
     let problem = format!("'rel/broken' is a link to {gone}, which isn't there");
     let fix = format!("remove the link (rm rel/broken), or make {gone}");
     let want = format!("cannot import './rel/broken/lib.v2': {problem} | {fix}\ncannot write 'rel/broken/x.txt': {problem} | {fix}\n");
-    let (code, stdout, stderr) = run(&["rel.v2"], None);
+    let (code, stdout, stderr) = run(&["rel.v2"]);
     assert_eq!((code, stdout), (Some(0), want), "{stderr}");
-    let (code, _, stderr) = run(&["rel/broken/main.v2"], None);
+    let (code, _, stderr) = run(&["rel/broken/main.v2"]);
     assert_eq!((code, stderr), (Some(2), format!("v2: cannot find 'rel/broken/main.v2'\n{problem}: {fix}\n")));
 }
 
 #[test]
 fn remove_file_removes_a_link_not_the_folder_it_points_to() {
-    // DOCS 3.11, 5.10 (round 23): as rm does, remove_file of a link to a folder (a junction on
-    // Windows, which said "it is a folder" and hinted shutil.rmtree, which refuses a link) takes
-    // the link and leaves the folder; `live/` names the folder, refused as one, with no rmtree
-    // hint (given `live/`, rmtree would empty the folder), on Windows `live\` and `live/.` too. A
-    // link that leads nowhere goes too (the review of round 23: Windows had refused a junction's),
-    // and so does a read-only junction (attrib +r j /L), as rm takes one; a directory symlink,
-    // which needs the privilege to make, is removed as a junction is.
+    // DOCS 3.11, 5.10 (round 23): as rm does, remove_file of a link to a folder takes the link and
+    // leaves the folder; `live/` names the folder, refused as one, with no rmtree hint (given
+    // `live/`, rmtree would empty the folder). A link that leads nowhere goes too.
     let home = TempHome::new();
     let d = &home.0;
     std::fs::create_dir_all(d.join("target")).unwrap();
     std::fs::write(d.join("target").join("keep.txt"), "kept").unwrap();
-    dir_link(&d.join("live"), &d.join("target"));
+    std::os::unix::fs::symlink(d.join("target"), d.join("live")).unwrap();
     std::fs::create_dir_all(d.join("gone")).unwrap();
-    dir_link(&d.join("dead"), &d.join("gone"));
+    std::os::unix::fs::symlink(d.join("gone"), d.join("dead")).unwrap();
     std::fs::remove_dir(d.join("gone")).unwrap();
-    let symlink = false;
     let src = "func show(f) {\n    try { f(); print(\"removed\") } catch e { print(e.message + \" | \" + e.hint) }\n}\n\
-               show(() => remove_file(\"live/\"))\nif exists(\"readonly\") {\n    show(() => remove_file(\"live\\\\\"))\n    show(() => remove_file(\"live/.\"))\n    show(() => remove_file(\"readonly\"))\n}\n\
-               show(() => remove_file(\"live\"))\nshow(() => remove_file(\"dead\"))\n\
-               if exists(\"sym\") { show(() => remove_file(\"sym\")) }\n";
+               show(() => remove_file(\"live/\"))\nshow(() => remove_file(\"live\"))\nshow(() => remove_file(\"dead\"))\n";
     std::fs::write(d.join("links.v2"), src).unwrap();
     let (code, stdout, stderr) = run_in_home(d, &["links.v2"], &[]);
     assert_eq!(code, Some(0), "{stderr}");
     let target = d.join("target").display().to_string();
-    let folder = |written: &str| format!("cannot remove '{written}': it is a link to {target}, a folder, and remove_file removes files only | to remove the link alone, leave out the slash at its end: remove_file(\"live\")\n");
-    let mut want = folder("live/");
-    want.push_str("removed\nremoved\n");
-    if symlink {
-        want.push_str("removed\n");
-    }
-    assert_eq!(stdout, want);
-    for link in ["live", "dead", "readonly", "sym"] {
+    let folder = format!("cannot remove 'live/': it is a link to {target}, a folder, and remove_file removes files only | to remove the link alone, leave out the slash at its end: remove_file(\"live\")\n");
+    assert_eq!(stdout, folder + "removed\nremoved\n");
+    for link in ["live", "dead"] {
         assert!(std::fs::symlink_metadata(d.join(link)).is_err(), "{link} is gone");
     }
     assert!(!d.join("gone").exists(), "a dead link's target isn't made");
     assert_eq!(std::fs::read_to_string(d.join("target").join("keep.txt")).unwrap(), "kept");
 }
 
-/// Takes away reading `dir` (Windows: a deny for this user that its files inherit; elsewhere its
-/// mode), until the guard is dropped.
+/// Takes away reading `dir` (its mode), until the guard is dropped.
 struct Unreadable(PathBuf);
 
 impl Unreadable {
-    fn new(dir: &Path, _mode: u32) -> Unreadable {
+    fn new(dir: &Path, mode: u32) -> Unreadable {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(_mode)).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
         Unreadable(dir.to_path_buf())
     }
 }
@@ -7563,10 +7377,10 @@ impl Drop for Unreadable {
 
 #[test]
 fn a_folder_v2_may_not_read_says_so() {
-    // 6.4, 19.1 (round 19): a .v2 file in a folder whose permissions deny reading (as a deny
-    // inherited from the folder does) is "cannot import …: Access is denied", the OS's reason,
-    // not "cannot find module", in a run and in v2 check; and a folder V2 can't list is not one
-    // without .v2 files. Root reads every folder, so the test doesn't run as root.
+    // 6.4, 19.1 (round 19): a .v2 file in a folder whose permissions deny reading is "cannot import
+    // …: Permission denied", the OS's reason, not "cannot find module", in a run and in v2 check;
+    // and a folder V2 can't list is not one without .v2 files. Root reads every folder, so the test
+    // doesn't run as root.
     // SAFETY: geteuid has no preconditions.
     if unsafe { libc::geteuid() } == 0 {
         let _ = writeln!(std::io::stderr(), "SKIP a_folder_v2_may_not_read_says_so (root reads every folder)");
@@ -7579,7 +7393,7 @@ fn a_folder_v2_may_not_read_says_so() {
         std::fs::write(d.join(f), "let x = 1\n").unwrap();
     }
     std::fs::write(d.join("t.v2"), "import \"./noread/lib.v2\" as l\n").unwrap();
-    // Off Windows a folder that can be looked into but not listed (--x) is the listing's case.
+    // A folder that can be looked into but not listed (--x) is the listing's case.
     let _a = Unreadable::new(&d.join("noread"), 0o000);
     let _b = Unreadable::new(&d.join("nolist"), 0o111);
     let why = "Permission denied";
@@ -7593,40 +7407,26 @@ fn a_folder_v2_may_not_read_says_so() {
     let (code, _, stderr) = run_in_home(d, &["nolist/nothere.v2"], &[]);
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.ends_with(&format!("\nV2 can't list that folder: {why} (check the name, or the folder's permissions)\n")), "{stderr}");
-    let sep = std::path::MAIN_SEPARATOR;
     for (command, what) in [(&["nolist"][..], "run"), (&["check", "nolist"][..], "check")] {
         let (code, _, stderr) = run_in_home(d, command, &[]);
         let typed = command[..command.len() - 1].iter().map(|w| format!(" {w}")).collect::<String>();
-        let want = format!("v2: 'nolist' is a folder, not a script, and V2 can't list it: {why}\n{what} a .v2 file in it by its name: v2{typed} nolist{sep}FILE.v2\n");
+        let want = format!("v2: 'nolist' is a folder, not a script, and V2 can't list it: {why}\n{what} a .v2 file in it by its name: v2{typed} nolist/FILE.v2\n");
         assert_eq!((code, stderr), (Some(2), want));
     }
 }
 
-/// `v2 ARGS` in `home` with `MSYSTEM` (Git Bash's) set to `msystem`, or unset: (code, stderr).
-fn run_msystem(home: &Path, args: &[&str], msystem: Option<&str>) -> (Option<i32>, String) {
-    let mut cmd = v2_command(home);
-    cmd.args(args).current_dir(home).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    match msystem {
-        Some(v) => cmd.env("MSYSTEM", v),
-        None => cmd.env_remove("MSYSTEM"),
-    };
-    let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(60)).unwrap();
-    (out.status.code(), normalize(&String::from_utf8_lossy(&out.stderr)))
-}
-
 #[test]
 fn several_scripts_for_v2_check_get_the_docs_loop() {
-    // 19.1 (round 19): `v2 check *.v2` that a shell expanded (Git Bash, sh) gives several files:
-    // v2 check takes one, and DOCS 2's loop checks them all, the shell's, or on Windows
-    // outside Git Bash PowerShell's.
+    // 19.1 (round 19): `v2 check *.v2` that a shell expanded gives several files: v2 check takes one,
+    // and DOCS 2's loop checks them all.
     let home = TempHome::new();
-    let shell = "loop in the shell: ok=0; for f in *.v2; do v2 check \"$f\" || ok=1; done";
-    let want = |how: &str| (Some(2), format!("v2: unexpected argument `b.v2` after `v2 check FILE`: it checks one file; to check several, {how}\nrun `v2 --help` for usage\n"));
-    assert_eq!(run_msystem(&home.0, &["check", "a.v2", "b.v2"], None), want(shell));
-    assert_eq!(run_msystem(&home.0, &["check", "a.v2", "b.v2"], Some("MINGW64")), want(shell));
+    let several = "v2: unexpected argument `b.v2` after `v2 check FILE`: it checks one file; to check several, loop in the shell: ok=0; for f in *.v2; do v2 check \"$f\" || ok=1; done\nrun `v2 --help` for usage\n";
     // Anything else after FILE is the plain usage error.
-    let plain = (Some(2), "v2: unexpected argument `--all` after `v2 check FILE`\nrun `v2 --help` for usage\n".to_string());
-    assert_eq!(run_msystem(&home.0, &["check", "a.v2", "--all"], None), plain);
+    let plain = "v2: unexpected argument `--all` after `v2 check FILE`\nrun `v2 --help` for usage\n";
+    for (second, want) in [("b.v2", several), ("--all", plain)] {
+        let (code, _, stderr) = run_in_home(&home.0, &["check", "a.v2", second], &[]);
+        assert_eq!((code, stderr.as_str()), (Some(2), want));
+    }
 }
 
 #[test]
@@ -7647,10 +7447,10 @@ fn a_new_file_that_got_a_deleted_modules_id_is_another_module() {
 
 #[test]
 fn an_import_spelled_in_another_case_gets_a_note_where_case_doesnt_matter() {
-    // 6.4 (round 19): on a file system that ignores case (Windows', macOS's) an import whose
-    // spelling differs from the file's name only in case works, and a note, once per import
-    // site, says a case-sensitive one (Linux's) won't find it; v2 check says it too. Skipped on
-    // a case-sensitive file system, where such an import is "cannot find module".
+    // 6.4 (round 19): on a file system that ignores case (a Windows disk's in WSL, a USB stick's) an
+    // import whose spelling differs from the file's name only in case works, and a note, once per
+    // import site, says a case-sensitive one won't find it; v2 check says it too. Skipped on a
+    // case-sensitive file system, where such an import is "cannot find module".
     let home = TempHome::new();
     std::fs::create_dir_all(home.0.join("real")).unwrap();
     std::fs::write(home.0.join("real/counter.v2"), "print(\"loading\")\nfunc f() { return 1 }\n").unwrap();
@@ -7669,16 +7469,15 @@ fn an_import_spelled_in_another_case_gets_a_note_where_case_doesnt_matter() {
 
 #[test]
 fn doctor_in_a_linked_folder_shows_the_v2_toml_a_run_there_uses() {
-    // 18.1, DOCS 14 (round 19): doctor starts from the current folder with its links followed (a
-    // junction on Windows, whose current folder keeps the link's path), as a run of a script there
-    // starts from the script's real folder, so both name one v2.toml.
+    // 18.1, DOCS 14 (round 19): doctor starts from the current folder with its links followed, as a
+    // run of a script there starts from the script's real folder, so both name one v2.toml.
     let home = TempHome::new();
     let d = &home.0;
     std::fs::create_dir_all(d.join("A")).unwrap();
     std::fs::create_dir_all(d.join("B").join("sub")).unwrap();
     std::fs::write(d.join("A").join("v2.toml"), "[lang.js]\ncall_timeout = 1\n").unwrap();
     std::fs::write(d.join("B").join("v2.toml"), "[lang.js]\ncall_timeout = 2\n").unwrap();
-    dir_link(&d.join("A").join("link"), &d.join("B").join("sub"));
+    std::os::unix::fs::symlink(d.join("B").join("sub"), d.join("A").join("link")).unwrap();
     let mut cmd = v2_command(d);
     cmd.arg("doctor").current_dir(d.join("A").join("link")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(120)).unwrap();
@@ -7719,8 +7518,7 @@ fn custom_bridged_engines_run_through_their_adapter() {
     let (code, stdout, stderr, _home) = run_with_files(&files, &["t.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
     let want = "load pyfake\n5\nload pyfake\n42\nload other\n42\nlang: language 'pyfake' is already declared (v2.toml)\nImportError\n";
-    // The v2.toml's path as V2 shows it (on Windows its long, canonical form, not the temp
-    // folder's as the harness spelled it): only its end is compared.
+    // Of the v2.toml's path only the end is compared.
     let shown: String = stdout
         .lines()
         .map(|l| match l.find("already declared (") {
@@ -7753,7 +7551,6 @@ fn custom_engine_programs_their_overrides_and_messages() {
     // v2.toml when a variable sets its program; a missing program's message says both, with the
     // hint for a variable V2 doesn't expand; doctor's missing row has `-` in its other columns; a
     // file that can't run isn't available.
-    use std::os::unix::fs::PermissionsExt;
     let toml = "[lang.perl]\nrun = [\"perl\", \"{file}\"]\n";
     let src = "lang mine { run: \"sh {file}\" }\n@mine { echo mine ran }\n\
                try { lang perl { run: \"perl {file}\" } } catch e { print(e.message) }\n\
@@ -7767,7 +7564,7 @@ fn custom_engine_programs_their_overrides_and_messages() {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, text).unwrap();
     }
-    std::fs::set_permissions(home.0.join("bin/fake"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(home.0.join("bin/fake"));
     let run = |args: &[&str]| {
         let out = v2_command(&home.0).args(args).current_dir(&home.0).env("V2_LANG_PERL", "/nonexistent/perl").env("V2_LANG_MINE", " \"bin/fake\" ").stdin(Stdio::null()).output().unwrap();
         (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
@@ -7789,21 +7586,14 @@ fn custom_engine_programs_their_overrides_and_messages() {
 // ---------------------------------------------------------------------------------------------
 // extern (INTERNALS 16.1, 16.2; ROADMAP 2.2)
 
-/// A folder as V2 shows it: its real path, without Windows' `\\?\`.
-fn shown_dir(p: &Path) -> String {
-    let real = std::fs::canonicalize(p).unwrap();
-    let real = real.to_string_lossy();
-    real.strip_prefix(r"\\?\").unwrap_or(&real).to_string()
-}
-
 #[test]
 fn extern_lists_the_search_order_when_a_library_is_missing() {
-    // R25: the `.v2` file's folder, then the system's search, each candidate of this platform in
-    // 16.2's order, with the hint.
+    // R25: the `.v2` file's folder, then the system's search, each candidate in 16.2's order,
+    // with the hint.
     let script = "try {\n    extern \"v2_no_such_lib\" { int f(void); }\n} catch e {\n    print(e.message)\n    print(e.hint)\n}\n";
     let (code, stdout, stderr, home) = run_with_files(&[("proj/main.v2", script)], &["proj/main.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
-    let dir = shown_dir(&home.0.join("proj"));
+    let dir = real_path(&home.0.join("proj"));
     let (local, system): (Vec<String>, Vec<String>) = (
         vec![format!("{dir}/libv2_no_such_lib.so: not found"), format!("{dir}/v2_no_such_lib.so: not found")],
         vec!["libv2_no_such_lib.so (system): ".into(), "v2_no_such_lib.so (system): ".into()],
@@ -7833,7 +7623,7 @@ fn extern_keeps_a_broken_library_next_to_the_script_as_the_error() {
     std::fs::write(home.0.join("proj").join(name), "not a library\n".repeat(100)).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
     assert_eq!(code, Some(0), "{stderr}");
-    let path = format!("{}{}{name}", shown_dir(&home.0.join("proj")), std::path::MAIN_SEPARATOR);
+    let path = format!("{}/{name}", real_path(&home.0.join("proj")));
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.len(), 3, "one attempt, then the hint (none): {stdout}");
     assert_eq!(lines[0], "cannot load library 'v2bad'");
@@ -8159,7 +7949,6 @@ fn an_interrupt_still_writes_what_extern_code_printed() {
     std::fs::write(home.0.join("main.v2"), src).unwrap();
     let mut cmd = v2_command(&home.0);
     cmd.arg("main.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    interruptible(&mut cmd);
     let child = cmd.spawn().expect("start v2");
     let deadline = Instant::now() + Duration::from_secs(30);
     while !home.0.join("ready").exists() {
@@ -8514,7 +8303,7 @@ fn a_rust_toolchain_the_folder_picks_is_judged_by_its_own_target() {
     std::fs::create_dir_all(fake.join("bin")).unwrap();
     let script = "#!/bin/sh\ncase \"$*\" in\n  *-vV*) printf 'rustc 1.80.0 (fake)\\nbinary: rustc\\nhost: i686-unknown-linux-gnu\\nrelease: 1.80.0\\n' ;;\n  *sysroot*) cd \"$(dirname \"$0\")/..\" && pwd ;;\n  *) echo 'the fake rustc built something' >&2; exit 1 ;;\nesac\n";
     std::fs::write(fake.join("bin").join("rustc"), script).unwrap();
-    std::fs::set_permissions(fake.join("bin").join("rustc"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    executable(fake.join("bin").join("rustc"));
     std::fs::create_dir_all(home.0.join("pinned")).unwrap();
     std::fs::write(home.0.join("pinned").join("rust-toolchain.toml"), format!("[toolchain]\npath = \"{}\"\n", fake.display())).unwrap();
     std::fs::write(home.0.join("a.v2"), RUST_ONE).unwrap();
@@ -8571,7 +8360,7 @@ fn doctor_names_rust_when_rustc_is_broken() {
     let bin = home.0.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(bin.join("rustc"), "#!/bin/sh\necho 'rustc: error while loading shared libraries: libLLVM.so.99: cannot open shared object file' >&2\nexit 127\n").unwrap();
-    std::fs::set_permissions(bin.join("rustc"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    executable(bin.join("rustc"));
     let path = bin.clone().into_os_string();
     let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &[("PATH", path.as_os_str())]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -9030,7 +8819,6 @@ fn a_caught_failed_write_isnt_reported_again() {
 /// included, and the cursor shown.
 #[test]
 fn built_programs_give_the_terminal_back() {
-    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
     let home = TempHome::new();
     std::fs::write(home.0.join("pw.v2"), "let s = input(\"pw: \", echo: false)\nprint(\"got\", s)\n").unwrap();
     std::fs::write(home.0.join("hide.v2"), "print(\"\\x1b[?25l\", end: \"\")\nprint(\"ready\")\nwhile true {\n    sleep(0.05)\n}\n").unwrap();
@@ -9062,7 +8850,7 @@ fn built_programs_give_the_terminal_back() {
             let at = find(&seen, ready.as_bytes()).unwrap() + ready.len();
             pty.read_until(&mut seen, Instant::now() + Duration::from_secs(2), |s| find(&s[at..], b"\x1b[?25h").is_some());
             let shown = String::from_utf8_lossy(&seen).escape_debug().to_string();
-            assert_interrupted(&status, SIGINT, &format!("{what}: {shown}"));
+            assert_interrupted(&status, libc::SIGINT, &format!("{what}: {shown}"));
             assert!(find(&seen[at..], b"\x1b[?25h").is_some(), "{what}: the cursor wasn't shown again: {shown}");
             assert_eq!(pty.flags(), before, "{what}: the terminal's settings weren't put back: {shown}");
         }
@@ -9163,7 +8951,6 @@ fn built_programs_give_exec_the_runs_environment() {
 /// 8.3); a C compiler out of memory is the machine's limit, not an internal error.
 #[test]
 fn build_writes_next_to_the_name_given() {
-    use std::os::unix::fs::PermissionsExt;
     let home = TempHome::new();
     std::fs::create_dir_all(home.0.join("real")).unwrap();
     std::fs::create_dir_all(home.0.join("lnk")).unwrap();
@@ -9177,7 +8964,7 @@ fn build_writes_next_to_the_name_given() {
     // cc, except that prog.c runs it out of memory
     let fake = home.0.join("fakecc");
     std::fs::write(&fake, "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = prog.c ] && { echo 'cc1: out of memory allocating 65536 bytes after a total of 1900000000 bytes' >&2; exit 1; }; done\nexec cc \"$@\"\n").unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&fake);
     let mut cmd = v2_command(&home.0);
     cmd.args(["build", "real/main.v2"]).env("V2_LANG_C", &fake).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
@@ -9218,13 +9005,12 @@ fn a_built_program_prints_the_runs_texts() {
 /// are swept a day later).
 #[test]
 fn build_leaves_no_temp_folder_when_the_compiler_fails() {
-    use std::os::unix::fs::PermissionsExt;
     let home = TempHome::new();
     std::fs::write(home.0.join("p.v2"), "print(1)\n").unwrap();
     // cc, except for the runtime's value.c
     let fake = home.0.join("fakecc");
     std::fs::write(&fake, "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = value.c ] && { echo 'value.c:1:1: error: refused' >&2; exit 1; }; done\nexec cc \"$@\"\n").unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&fake);
     let mut cmd = v2_command(&home.0);
     cmd.args(["build", "p.v2"]).env("V2_LANG_C", &fake).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
@@ -9389,7 +9175,6 @@ fn a_built_program_flushes_a_blocks_output_where_the_run_does() {
 /// wrote at once and raised).
 #[test]
 fn a_built_program_reports_lost_output_once() {
-    use std::os::unix::fs::PermissionsExt;
     if !needs("py", "a_built_program_reports_lost_output_once") {
         return;
     }
@@ -9397,7 +9182,7 @@ fn a_built_program_reports_lost_output_once() {
     std::fs::write(home.0.join("app.v2"), "@py {\n    print(\"from py\")\n}\nprint(\"from v2\")\n").unwrap();
     std::fs::write(home.0.join("v2.toml"), "[lang.py]\nprogram = \"./slowpy\"\n").unwrap();
     std::fs::write(home.0.join("slowpy"), "#!/bin/sh\nsleep 0.3\nexec python3 \"$@\"\n").unwrap();
-    std::fs::set_permissions(home.0.join("slowpy"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(home.0.join("slowpy"));
     let mut cmd = v2_command(&home.0);
     cmd.args(["build", "app.v2"]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
@@ -9447,7 +9232,6 @@ fn a_built_program_with_blocks_stops_as_the_run_does() {
         let _ = std::fs::remove_file(home.0.join("ready"));
         let mut cmd = program_command(&home.0.join(name), &home.0);
         cmd.current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        interruptible(&mut cmd);
         let child = cmd.spawn().expect("start the built program");
         let deadline = Instant::now() + Duration::from_secs(30);
         while !home.0.join("ready").exists() {
@@ -9462,7 +9246,7 @@ fn a_built_program_with_blocks_stops_as_the_run_does() {
         let child = start("held");
         interrupt(&child);
         let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("ended after the interrupt");
-        assert_interrupted(&out.status, SIGINT, &String::from_utf8_lossy(&out.stderr));
+        assert_interrupted(&out.status, libc::SIGINT, &String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout), "before\n");
     }
     // input() returns after the interrupt: no finally runs, nothing after a try's end (reached,
@@ -9476,14 +9260,13 @@ fn a_built_program_with_blocks_stops_as_the_run_does() {
         let _ = stdin.write_all(b"x\n");
         drop(stdin);
         let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("ended after the interrupt");
-        assert_interrupted(&out.status, SIGINT, &String::from_utf8_lossy(&out.stderr));
+        assert_interrupted(&out.status, libc::SIGINT, &String::from_utf8_lossy(&out.stderr));
         assert_eq!((String::from_utf8_lossy(&out.stdout).as_ref(), String::from_utf8_lossy(&out.stderr).as_ref()), ("", ""), "{name}");
         assert!(!home.0.join("after").exists(), "{name}: a file was written after the interrupt");
     }
     // Ctrl+Z stops the program exec runs (in a session of its own), and an interrupt ends it.
     let mut cmd = program_command(&home.0.join("exec"), &home.0);
     cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    interruptible(&mut cmd);
     let child = cmd.spawn().expect("start the built program");
     let v2 = child.id() as libc::pid_t;
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -9506,7 +9289,7 @@ fn a_built_program_with_blocks_stops_as_the_run_does() {
     unsafe { libc::kill(v2, libc::SIGCONT) };
     interrupt(&child);
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("ended after the interrupt");
-    assert_interrupted(&out.status, SIGINT, &String::from_utf8_lossy(&out.stderr));
+    assert_interrupted(&out.status, libc::SIGINT, &String::from_utf8_lossy(&out.stderr));
     let gone = Instant::now() + Duration::from_secs(2);
     while running(pid as u32) {
         assert!(Instant::now() < gone, "exec's program {pid} outlived the run");
@@ -9861,7 +9644,7 @@ fn a_packed_program_carries_its_languages() {
     std::os::unix::fs::symlink(&python, project.join("tools/py")).unwrap();
     write("tools/plain", &format!("#!{}\nimport sys\nprint(open(sys.argv[1]).read().strip())\n", project.join("tools/py").display()));
     for tool in ["tools/shout", "tools/plain"] {
-        std::fs::set_permissions(project.join(tool), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        executable(project.join(tool));
     }
     write("app.v2", "import { both } from py.helper\nprint(both({\"b\": 1, \"a\": 2}))\n@shout { hello }\n@plain { hello }\nprint(path_name(script_dir()), args())\nfunc path_name(p) { return p.split(\"/\")[-1] }\n");
     let (code, out, err) = build_in(&project, &home.0, &["--pack", "app.v2", "--", "x", "--pack"]);
@@ -9892,7 +9675,7 @@ fn a_packed_program_carries_its_languages() {
     let mine = home.0.join("mine");
     let said = home.0.join("libs");
     std::fs::write(&mine, format!("#!/bin/sh\necho \"[$LD_LIBRARY_PATH]\" >> '{}'\nexec '{}' \"$@\"\n", said.display(), python)).unwrap();
-    std::fs::set_permissions(&mine, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    executable(&mine);
     assert_eq!(run_packed(&alone.join("app"), Some(&other.0), &[], &[("V2_LANG_PY", mine.to_str().unwrap()), ("LD_LIBRARY_PATH", "")]), expected, "V2_LANG_PY");
     assert!(std::fs::read_to_string(&said).unwrap().lines().all(|l| l == "[]"), "{:?}", std::fs::read_to_string(&said));
     let (code, _, err) = run_packed(&alone.join("app"), Some(&other.0), &[], &[("V2_LANG_PY", "/nowhere/python3")]);
@@ -9903,7 +9686,7 @@ fn a_packed_program_carries_its_languages() {
     let at = bytes.windows(27).position(|w| w == b"return json.dumps(d, sort_k").expect("helper.py in the program");
     bytes[at] = b'R';
     std::fs::write(alone.join("bad"), bytes).unwrap();
-    std::fs::set_permissions(alone.join("bad"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    executable(alone.join("bad"));
     let fresh = TempHome::new();
     let (code, out, err) = run_packed(&alone.join("bad"), Some(&fresh.0), &[], &[]);
     assert_eq!((code, out.as_str(), err.as_str()), (Some(1), "", "v2: this program can't start: its file was cut short or changed: copy or build it again\n"));
@@ -10099,7 +9882,7 @@ fn a_name_that_leaves_the_project_with_dots_isnt_packed_as_its_file() {
         write(name, &format!("mark-{name}"));
     }
     write("tool", "#!/bin/sh\necho mark-tool\n");
-    std::fs::set_permissions(home.0.join("tool"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    executable(home.0.join("tool"));
     write("project/app.v2", "extern \"../libseven.so\" as l { int seven(void); }\nprint(l.seven())\n@py {\n    import subprocess\n    subprocess.run([\"../tool\"])\n    print(open(\"../outside.txt\").read(), open(\"sub/../data.txt\").read())\n}\n");
     let project = home.0.join("project");
     let (code, out, err) = build_in(&project, &home.0, &["--pack", "app.v2"]);
@@ -10158,7 +9941,7 @@ fn a_packed_programs_report_names_files_beside_a_languages_program() {
     let tool = "#!/usr/bin/env python3\nimport os, sys\nd = os.path.dirname(sys.argv[0])\nfor f in open(sys.argv[1]).read().split():\n    print(open(os.path.join(d, f)).read())\n";
     for path in ["real/bin/one", "real/work/two"] {
         write(path, tool);
-        std::fs::set_permissions(home.0.join(path), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        executable(home.0.join(path));
     }
     write("project/v2.toml", &format!("[lang.one]\nrun = \"{0}/bin/one {{file}}\"\n[lang.two]\nrun = \"{0}/work/two {{file}}\"\n", link.display()));
     write("project/app.v2", "@one { ../.ssh/id }\n@two { customers.csv more/x.csv }\n");
@@ -10426,7 +10209,7 @@ fn a_packlist_keeps_links_and_programs_apart() {
     }
     let write = |name: &str, text: &str| {
         std::fs::write(home.0.join(name), text).unwrap();
-        std::fs::set_permissions(home.0.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        executable(home.0.join(name));
     };
     write("private/key", "mark-key");
     write("far/deep/f", "mark-far");

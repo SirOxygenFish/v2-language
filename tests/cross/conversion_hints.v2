@@ -35,7 +35,7 @@ show(() => read_file(where))
 // A Python keyword as a block arg's name.
 show(() => @py(class: 1) { 1 })
 // open() in a block reads UTF-8: Python runs in its UTF-8 mode.
-let home = env("HOME") ?? env("USERPROFILE")
+let home = env("HOME")
 write_file(home + "/v2_cp1252.txt", b"caf\xe9!")
 show(() => @py(p: home + "/v2_cp1252.txt") { open(p).read() })
 // A dict's method read as a key.

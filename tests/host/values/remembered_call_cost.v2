@@ -1,4 +1,3 @@
-// timeout: 30
 // Calling a function that a returned closure's frame holds costs about the same whatever data
 // that frame holds: a recheck waits until the calls since pay for it (INTERNALS 5.1).
 func make_obj(n) {

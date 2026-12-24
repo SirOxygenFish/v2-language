@@ -1,5 +1,4 @@
 // requires: py
-// platform: unix
 // A forked child's output goes to stderr like any child of a block, never into V2's channel
 // with the engine, even when several print big lines at once (DOCS 4.6, INTERNALS 9.9).
 @py {

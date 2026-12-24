@@ -1,5 +1,4 @@
 // requires: py
-// platform: unix
 // A forked child writes each print whole, its text and its end in one write, so children that
 // print at once don't split each other's lines (round 21, L4; INTERNALS 9.9). Their fds 1 and 2
 // (fd 1 is fd 2 in a block) go to a file here, which the block then reads.

@@ -1,4 +1,3 @@
-// platform: unix
 // write_file to /dev/stdout goes through V2's own stdout, after what print wrote, so the output
 // keeps program order in a pipe and isn't cut short in a redirected file (DOCS 3.11, INTERNALS
 // 5.10). /dev/stderr likewise.

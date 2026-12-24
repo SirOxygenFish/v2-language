@@ -7,13 +7,6 @@ func err(f) {
         return "${e.type}: ${e.message}"
     }
 }
-func kind(f) {
-    try {
-        return str(f())
-    } catch e {
-        return e.type
-    }
-}
 @py geometry {
     import math
     VERSION = "1.2"

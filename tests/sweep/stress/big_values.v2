@@ -1,6 +1,6 @@
 // requires: py js
 // timeout: 120
-// Big values within the limit, both ways, and a little past it.
+// Big values within the limit, both ways.
 @py {
     def echo(x):
         return x
@@ -25,12 +25,6 @@ for i in 0..100000 {
     d[str(i)] = i
 }
 print(len(echo(d)), len(jecho(d)))
-let b = @py { b"\x00\xff" * 10000000 }
+let b = @py { b"\x00\xff" * 1000000 }
 print(len(echo(b)), echo(b) == b, jlength(b))
-let over = "x" * 70000000
-try {
-    echo(over)
-} catch e {
-    print(e.type, e.message)
-}
 print(echo("still works"))

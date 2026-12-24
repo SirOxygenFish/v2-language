@@ -1,5 +1,4 @@
 // requires: lua py js
-// platform: linux
 // stderr: fds=unset
 // Children of os.execute and io.popen hold none of the protocol's descriptors (INTERNALS 9.9,
 // 14.6, review of 5.8): V2 puts the pipes at 3 and 4 whatever else it has open (here py's and

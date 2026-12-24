@@ -1,15 +1,13 @@
-// A path that ends in a slash names a folder: after a file's name it is refused on every OS, as rm
-// and Linux refuse it, where Windows took it for the file (remove_file("f.txt/") deleted f.txt,
-// write_file("new.txt/") made new.txt); exists() is false for it (DOCS 3.11, INTERNALS 5.10).
-let home = env("HOME") ?? env("USERPROFILE")
+// A path that ends in a slash names a folder: after a file's name it is refused, as rm refuses
+// it; exists() is false for it (DOCS 3.11, INTERNALS 5.10).
+let home = env("HOME")
 let f = home + "/v2_slash.txt"
 write_file(f, "data")
 func show(g) {
     try {
         print(g())
     } catch e {
-        // The hint's path is in quotes, a Windows one's backslashes doubled.
-        print(e.message.replace(home, "~"), "|", e.hint.replace(home.replace("\\", "\\\\"), "~"))
+        print(e.message.replace(home, "~"), "|", e.hint.replace(home, "~"))
     }
 }
 show(() => read_file(f + "/"))

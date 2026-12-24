@@ -1,5 +1,4 @@
 // requires: lua
-// platform: linux
 // Lua errors at the limits (review of 5.8): a runaway recursion comes back at once, its trace the
 // innermost 200 levels (INTERNALS 14.6), not after minutes; an error too large to send is a
 // ConvertError, as py's and js's are, and the engine keeps running (9.1).

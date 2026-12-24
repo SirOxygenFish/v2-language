@@ -1,5 +1,4 @@
 // requires: py js
-// platform: unix
 // A process multiprocessing forks can't call V2 or another language: the error says what to do,
 // and names the function, which may be another language's (INTERNALS 9.8, 9.9).
 func v2fn(x) {

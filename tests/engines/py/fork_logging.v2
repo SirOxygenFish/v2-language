@@ -1,5 +1,4 @@
 // requires: py
-// platform: unix
 // stderr: child logs 2
 // A forked child writes at the fd level also through a stream saved before the fork, such as a
 // logging handler's, and ends as a Python process does: an uncaught error is printed and is

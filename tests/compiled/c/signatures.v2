@@ -1,6 +1,5 @@
 // requires: c
-// R57 (INTERNALS 22.3), the C part on Linux: an export is found behind attributes (15.3);
-// `__declspec(noinline) int __cdecl twice(int x)` is the Windows form, for the platform step.
+// R57 (INTERNALS 22.3), the C part: an export is found behind attributes (15.3).
 @c attrs {
     __attribute__((noinline)) int twice(int x) { return 2 * x; }
     static inline __attribute__((unused)) int helper(int x) { return x; }

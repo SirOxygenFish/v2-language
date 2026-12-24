@@ -1,4 +1,3 @@
-// platform: unix
 // exec finds a program on PATH like an engine command (DOCS 3.11, INTERNALS 5.10, 7.5).
 let r = exec(["sh", "-c", "printf out; printf err >&2; exit 3"])
 print(r.code, to_json(r.stdout), to_json(r.stderr))

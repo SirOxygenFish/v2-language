@@ -2,7 +2,7 @@
 // The blocks that read_file's hints show work as written (INTERNALS 5.10): the first and the last
 // MiB of a file too big to read whole, and a log whose last character is cut, without it and
 // without a leading byte-order mark, as read_file drops one.
-let home = env("HOME") ?? env("USERPROFILE")
+let home = env("HOME")
 let path = home + "/v2_read_hints.bin"
 write_file(path, "h" + "a" * (3 * 1048576) + "t")
 let first = @py(path) { open(path, "rb").read(1 << 20) }

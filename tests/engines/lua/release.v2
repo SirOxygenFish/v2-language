@@ -1,5 +1,4 @@
 // requires: lua
-// platform: linux
 // A handle keeps its Lua object alive until V2 drops it (INTERNALS 11.1, 11.2); then Lua may
 // collect it, and its __gc runs at Lua's next collection.
 @lua defs {

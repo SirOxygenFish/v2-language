@@ -1,5 +1,4 @@
 // requires: lua
-// platform: linux
 // Lua modules (DOCS 7, INTERNALS 13.5): require from the .v2 file's folder, a whole module as a
 // handle, the standard library, a missing name, a module that returns nothing, one that doesn't
 // load, one that isn't there.
