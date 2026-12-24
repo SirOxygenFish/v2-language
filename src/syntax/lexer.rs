@@ -2173,8 +2173,8 @@ let n = names
         let (msg, line, col) = err_at("let x = 1\n@python stats {\n  x = 1 }");
         assert_eq!((msg.as_str(), line, col), ("@py block closes at a } that does not start its line", 2, 1));
         assert_eq!(err("@javascript\n{ 1 }"), "the { that opens a block must be on the same line as @js");
-        // extern: raw-string paths, no fence advice, no keyword alias.
-        assert!(lex_str("extern r\"/opt/x/libx.so\" { int f(void); }").is_ok());
+        // extern: raw-string paths (`\l` is no escape in one), no fence advice, no keyword alias.
+        assert!(lex_str("extern r\"/opt/my\\libs/libx.so\" { int f(void); }").is_ok());
         assert_eq!(err("extern b\"m\" { }"), "the library name must be a plain \"…\" or raw r\"…\" string");
         assert_eq!(err("extern \"m\" as for { }"), "expected a name after `as`, found keyword `for`");
         let id = sm.add(PathBuf::from("e.v2"), "e.v2".into(), "extern \"m\" {\n  double cos(double x); }");
