@@ -4699,6 +4699,40 @@ fn a_built_program_on_the_main_threads_stack_never_crashes() {
     }
 }
 
+/// 5.9, 5.11: a module imported where the stack guard already stops calls isn't run, and the call stack
+/// stays as it was: the trace of the next error names its function.
+#[test]
+fn an_import_at_the_stack_guard_is_refused_in_a_built_program() {
+    use std::os::unix::process::CommandExt;
+    let home = TempHome::new();
+    let src = "let said = false\nfunc f(n) {\n    try { return f(n + 1) } catch e {\n        if !said {\n            said = true\n\
+               \x20           try {\n                import \"m.v2\" as m\n                print(\"ran\", m.v)\n            } catch x { print(\"refused\", x.type) }\n\
+               \x20       }\n        return n\n    }\n}\nf(0)\nfunc g() { throw error(\"E\", \"after\") }\ng()\n";
+    std::fs::write(home.0.join("a.v2"), src).unwrap();
+    std::fs::write(home.0.join("m.v2"), "let v = 7\n").unwrap();
+    let b = v2_command(&home.0).args(["build", "a.v2"]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(b.status.code(), Some(0), "{}", String::from_utf8_lossy(&b.stderr));
+    // Under the first limit the guard is what stops f, under the second the count of calls.
+    for kb in [12_000, 4_000_000u64] {
+        let mut cmd = program_command(&home.0.join("a"), &home.0);
+        cmd.current_dir(&home.0).stdin(Stdio::null());
+        // SAFETY: setrlimit is async-signal-safe and touches only the child.
+        unsafe {
+            cmd.pre_exec(move || {
+                let limit = libc::rlimit { rlim_cur: kb << 10, rlim_max: kb << 10 };
+                if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let out = cmd.output().unwrap();
+        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!((out.status.code(), stdout.as_ref()), (Some(1), "refused RecursionError\n"), "{kb}: {stderr}");
+        assert!(stderr.ends_with("\n  at g (a.v2:15)\n  at a.v2:16\n"), "{kb}: {stderr}");
+    }
+}
+
 #[test]
 fn a_virtual_memory_limit_gets_a_smaller_interpreter_stack() {
     // main.rs: under ulimit -v 260000 (254 MiB) the 256 MiB stack can't be reserved, so the

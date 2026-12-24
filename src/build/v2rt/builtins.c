@@ -443,10 +443,9 @@ int v2_import(int k, int site, V *out) {
         v2_err->h.rc++;
         return 1;
     }
-    if (v2_ncalls >= 10000) return v2_fail_at(site, "RecursionError", "maximum call depth (10000) exceeded");
+    if (v2_enter(NULL, site)) return 1;
     mod_state[k] = MOD_RUNNING;
     import_stack[import_depth++] = k;
-    v2_enter(NULL, site);
     V ns = V2_NULLV;
     int r = m->run(&ns);
     v2_end_call();
