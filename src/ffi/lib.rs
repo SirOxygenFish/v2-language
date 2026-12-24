@@ -240,14 +240,12 @@ mod tests {
 
     #[test]
     fn the_highest_version_in_a_folder() {
-        let dir = std::env::temp_dir().join(format!("v2-versioned-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::temp("versioned");
         for n in ["libq.so.1", "libq.so.10", "libq.so.9.9", "libq.so.x", "libqq.so.99"] {
             std::fs::write(dir.join(n), b"").unwrap();
         }
         assert_eq!(versioned(&dir, &["libq.so".into()]), Some(dir.join("libq.so.10")));
         assert_eq!(versioned(&dir, &["libnone.so".into()]), None);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

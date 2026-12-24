@@ -1322,6 +1322,7 @@ fn install_interrupt_handler() {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::testing::temp;
     use std::io::Write;
 
     /// The watchdog is process-wide and only its top timer runs, as on the one interpreter
@@ -1504,13 +1505,6 @@ pub(crate) mod tests {
         }
         out.flush().unwrap();
         std::process::exit(0);
-    }
-
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("v2proc-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
     }
 
     fn at(base: Instant, ms: u64) -> Instant {

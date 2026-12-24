@@ -1981,14 +1981,7 @@ pub fn export(s: SessionId, unit: &Rc<str>, name: Rc<str>, value: Option<Value>)
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A fresh folder under the system temp dir.
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("v2imp-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use crate::testing::temp;
 
     /// A .v2 file in `dir` that is the entry script, with no v2.toml.
     fn site(dir: &Path) -> Site<'_> {

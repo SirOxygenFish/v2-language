@@ -329,6 +329,7 @@ pub fn foreign_file_note(file: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::temp;
 
     #[test]
     fn suggested_commands_are_quoted_for_a_shell() {
@@ -346,13 +347,6 @@ mod tests {
         assert_eq!(shell_word("/w/wow!/v2.toml"), "'/w/wow!/v2.toml'");
         assert_eq!(shell_word("/w/it's $5/v2.toml"), "'/w/it'\\''s $5/v2.toml'");
     
-    }
-
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("v2entry-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
     }
 
     #[test]
@@ -438,7 +432,6 @@ mod tests {
         let how = "decomposed Unicode (letters plus combining accents, as macOS writes names)";
         assert_eq!(hint("gr\u{f6}\u{df}e.v2"), format!("there is a 'gro\u{308}\u{df}e.v2' whose name looks the same but is written in {how}: rename it"));
         assert_eq!(hint("cafe\u{301}.v2"), format!("there is a 'caf\u{e9}.v2' whose name looks the same, but the name given is written in {how}: type it again"));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -486,7 +479,6 @@ mod tests {
         assert!(entry_error(&at(&x), &[], "v2").is_none());
         assert_eq!(hint(file), format!("did you mean '{}.v2'?", at(file)));
         assert!(entry_error(&at(&format!("{file}.v2")), &[], "v2").is_none());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

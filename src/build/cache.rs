@@ -332,7 +332,7 @@ mod tests {
 
     #[test]
     fn local_headers_in_first_include_order() {
-        let dir = std::env::temp_dir().join(format!("v2-headers-{}", std::process::id()));
+        let dir = crate::testing::temp("headers");
         std::fs::create_dir_all(dir.join("inc")).unwrap();
         std::fs::write(dir.join("a.h"), "#include \"inc/b.h\"\nint a;\n").unwrap();
         std::fs::write(dir.join("inc").join("b.h"), "#include \"c.h\"\n").unwrap();
@@ -342,6 +342,5 @@ mod tests {
         let body = "#include <stdio.h>\n#include \"a.h\"\n#include \"d.h\"\n#include \"a.h\"\n#include \"missing.h\"\n";
         let want = ["#include \"inc/b.h\"\nint a;\n", "#include \"c.h\"\n", "int c;\n", "int d;\n"].map(|t| sha256_hex(t.as_bytes()));
         assert_eq!(local_headers(body, &dir), want);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

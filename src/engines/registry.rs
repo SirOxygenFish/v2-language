@@ -310,9 +310,7 @@ mod tests {
                 ProbeOutcome::Exited { code: Some(0), output: "Python 3.9.6\n".into() }
             }
         }
-        let d = std::env::temp_dir().join(format!("v2reg-{}-old", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::testing::temp("old");
         let python = d.join("python");
         std::fs::write(&python, b"").unwrap();
         std::fs::set_permissions(&python, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -337,9 +335,7 @@ mod tests {
 
     #[test]
     fn successes_are_memoized_too() {
-        let d = std::env::temp_dir().join(format!("v2reg-{}-memo", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::testing::temp("memo");
         let node = d.join("node");
         std::fs::write(&node, b"").unwrap();
         std::fs::set_permissions(&node, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();

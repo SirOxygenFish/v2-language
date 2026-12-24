@@ -836,14 +836,7 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A fresh folder under the system temp dir.
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("v2cfg-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use crate::testing::temp;
 
     fn vars(pairs: &[(&str, &str)]) -> std::vec::IntoIter<(OsString, OsString)> {
         pairs.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect::<Vec<_>>().into_iter()

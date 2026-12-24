@@ -569,8 +569,7 @@ mod tests {
     #[test]
     fn links_that_lead_nowhere_or_in_a_loop_are_found() {
         // DOCS 3.10 (round 19): a folder part of the path.
-        let d = std::env::temp_dir().join(format!("v2links-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = crate::testing::temp("links");
         std::fs::create_dir_all(d.join("gone")).unwrap();
         std::fs::create_dir_all(d.join("real")).unwrap();
         dir_link(&d.join("broken"), &d.join("gone"));
@@ -591,7 +590,6 @@ mod tests {
         assert!(link_problem(&d.join("fine").join("nope.v2")).is_none());
         assert!(link_problem(&d.join("nope").join("x.v2")).is_none());
         assert_eq!(written_prefix("a/broken/x.txt", Path::new("a").join("broken").as_path()), "a/broken");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -603,14 +601,12 @@ mod tests {
         assert_eq!(link_target(&base.join("sub").join("broken"), Path::new("gone")), absolute_clean(&base.join("sub").join("gone")));
         assert_eq!(link_target(&base.join("broken"), &base.join("abs")), base.join("abs"));
         // A real one: its folder as it really is.
-        let d = std::env::temp_dir().join(format!("v2rellink-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = crate::testing::temp("rellink");
         std::fs::create_dir_all(d.join("sub")).unwrap();
         std::os::unix::fs::symlink("gone", d.join("sub").join("broken")).unwrap();
         let link = link_problem(&d.join("sub").join("broken").join("main.v2")).expect("the broken link");
         let gone = canonical(&d.join("sub")).unwrap().join("gone");
         assert_eq!(link.problem("'sub/broken'"), format!("'sub/broken' is a link to {}, which isn't there", gone.display()));
         assert_eq!(link.fix("sub/broken"), format!("remove the link (rm sub/broken), or make {}", gone.display()));
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

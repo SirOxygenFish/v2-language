@@ -494,9 +494,7 @@ mod tests {
         // 6.4 (round 19): another path of a loaded file (a hard link here, a share in use) is that
         // file; but once the loaded path no longer has its ID (moved away here; deleted, as ext4
         // then gives the inode to the next new file), a path with that ID is another file.
-        let d = std::env::temp_dir().join(format!("v2ident-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::testing::temp("ident");
         let canon = |p: &Path| std::fs::canonicalize(p).unwrap();
         let (one, two, hard) = (d.join("one.v2"), d.join("two.v2"), d.join("hard.v2"));
         std::fs::write(&one, "let x = 1\n").unwrap();
@@ -514,6 +512,5 @@ mod tests {
         assert_ne!(second, first);
         std::fs::hard_link(&two, &hard).unwrap();
         assert_eq!(m.same_file(&canon(&hard)), Some(second));
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

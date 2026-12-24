@@ -169,9 +169,7 @@ mod tests {
     fn run_dirs_of_killed_runs_are_swept() {
         // 20.3: what a run killed outright left is removed by the next run that makes a run dir;
         // a live pid's folder, one changed within MARGIN, and anything else, stay.
-        let base = std::env::temp_dir().join(format!("v2sweep-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
+        let base = crate::testing::temp("sweep");
         // A pid that has ended: a child that ran and was waited for.
         let mut child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--list").stdout(std::process::Stdio::null()).spawn().unwrap();
         let dead = child.id();
@@ -193,7 +191,6 @@ mod tests {
         assert!(!stale.exists(), "the killed run's folder goes");
         assert!(fresh.exists(), "a folder changed within MARGIN stays");
         assert!(live.exists() && other.exists(), "a running pid's folder and other names stay");
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

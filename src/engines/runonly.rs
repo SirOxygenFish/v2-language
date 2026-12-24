@@ -353,8 +353,7 @@ mod tests {
         // 2.1, 17.3: past `call_timeout` the program and what it started are killed, and the
         // block raises TimeoutError.
         let _serial = serial();
-        let marker = std::env::temp_dir().join(format!("v2-runonly-tree-{}", std::process::id()));
-        let _ = std::fs::remove_file(&marker);
+        let marker = crate::testing::temp("tree").join("marker");
         let start = std::time::Instant::now();
         let done = ran(&format!("grandchild:{}", marker.display()), true, Some(Duration::from_millis(500)));
         assert!(done.timed_out && start.elapsed() < Duration::from_secs(10));

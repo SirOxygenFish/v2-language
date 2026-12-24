@@ -48,6 +48,8 @@ mod engines;
 mod ffi;
 mod runtime;
 mod syntax;
+#[cfg(test)]
+mod testing;
 
 use std::io::Write;
 use std::process;

@@ -1719,9 +1719,7 @@ mod tests {
 
     #[test]
     fn a_payload_is_found_at_the_end_of_a_file_and_nowhere_else() {
-        let dir = std::env::temp_dir().join(format!("v2-carried-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("program");
+        let path = crate::testing::temp("carried").join("program");
         let entries = vec![("prog.so".to_string(), vec![1u8, 2, 3]), ("src/0".to_string(), source_entry("app.v2", "sub/app.v2", "print(1)\n")), ("empty".to_string(), Vec::new())];
         let payload = pack(&entries);
         let runtime = b"the runtime's own bytes".to_vec();
@@ -1786,7 +1784,6 @@ mod tests {
         // A payload cut short has no entries.
         assert!(unpack(&payload[..payload.len() - 1]).is_none());
         assert!(unpack(&payload[..5]).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn round(sm: &SourceMap, v: &Value) -> Value {

@@ -1425,16 +1425,9 @@ fn not_found_message(spec: &EngineSpec, skipped: &[(PathBuf, String)], newest_ol
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::temp;
     use crate::config::{EngineCfg, Sourced};
     use std::cell::{Cell, RefCell};
-
-    /// A fresh folder under the system temp dir.
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("v2res-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
 
     /// An "executable" named `name` in `dir`.
     fn exe(dir: &Path, name: &str) -> PathBuf {
