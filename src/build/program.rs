@@ -861,6 +861,32 @@ struct NumCode {
     field: &'static str,
 }
 
+impl NumCode {
+    /// The value into the C place `to`, which the value may be made of.
+    fn set(&self, to: &str) -> String {
+        let NumCode { value, tag, field, .. } = self;
+        format!("{{ {} v = {value}; V2_SET({to}, {tag}, {field}, v); }}", if *field == "f" { "double" } else { "int64_t" })
+    }
+}
+
+/// A literal that is a plain value.
+fn number(e: &Expr) -> Option<NumCode> {
+    let (tag, field, value) = match &e.kind {
+        ExprKind::Null => ("T_NULL", "i", "0".into()),
+        ExprKind::Bool(b) => ("T_BOOL", "i", (*b as u8).to_string()),
+        ExprKind::Int(i64::MIN) => ("T_INT", "i", "INT64_MIN".into()),
+        ExprKind::Int(n) => ("T_INT", "i", format!("{n}LL")),
+        ExprKind::Float(x) => ("T_FLOAT", "f", format!("v2_dbits(0x{:016x}ULL)", x.to_bits())),
+        _ => return None,
+    };
+    Some(NumCode { guard: "1".into(), value, tag, field })
+}
+
+/// The C that lets go of the temporaries `k`, a line each.
+fn let_go(k: std::ops::Range<usize>) -> String {
+    k.map(|k| format!("v2_rel(&t[{k}]);\n")).collect()
+}
+
 struct Gen<'a> {
     sm: &'a SourceMap,
     parsed: &'a HashMap<PathBuf, Parsed>,
@@ -1764,15 +1790,11 @@ impl<'a> Gen<'a> {
                 self.line(format!("v2_rel(&t[{r}]);"));
             }
             StmtKind::Let(name, value) => {
-                let r = match value {
-                    Some(e) => self.expr(e),
-                    None => {
-                        let r = self.alloc();
-                        self.line(format!("t[{r}].t = T_NULL;"));
-                        r
-                    }
-                };
-                self.decl(name.slot, r, false);
+                let slot = self.place(0, name.slot).lvalue(name.slot);
+                match value {
+                    Some(e) => self.fill(e, &slot, "", |g, r| g.decl(name.slot, r, false)),
+                    None => self.line(format!("V2_SET({slot}, T_NULL, i, 0);")),
+                }
             }
             StmtKind::Const(name, e) => {
                 let r = self.expr(e);
@@ -1818,34 +1840,29 @@ impl<'a> Gen<'a> {
                 if self.f.tries > lp.tries {
                     self.stop_point();
                 }
-                let last = format!("for (int k = {temps}; k < NT; k++) v2_rel(&t[k]);\n    goto {target};");
-                self.cross(fins, depth, last);
+                self.cross(fins, depth, format!("{}goto {target};", let_go(temps..base)));
             }
             StmtKind::Return(value) => {
-                let r = match value {
-                    Some(e) => self.expr(e),
-                    None => {
-                        let r = self.alloc();
-                        self.line(format!("t[{r}].t = T_NULL;"));
-                        r
+                let plain = self.f.fins.is_empty();
+                match value {
+                    Some(e) if plain => self.fill(e, "*ret", "", |g, r| g.line(format!("v2_put(ret, t[{r}]); t[{r}].t = T_NULL;"))),
+                    None if plain => self.line("*ret = V2_NULLV;"),
+                    value => {
+                        // A return a finally abandoned left its value in rv: released first.
+                        let null = value.is_none().then(|| "V2_NULLV".into());
+                        let v = null.unwrap_or_else(|| format!("t[{}]", self.expr(value.as_ref().expect("a value"))));
+                        self.line(format!("v2_rel(&rv); rv = {v};"));
+                        if value.is_some() {
+                            self.line(format!("{v}.t = T_NULL;"));
+                        }
                     }
-                };
+                }
                 if self.f.tries > 0 {
                     self.stop_point();
                 }
-                if self.f.fins.is_empty() {
-                    self.line(format!("ret->t = t[{r}].t; ret->i = t[{r}].i; t[{r}].t = T_NULL;"));
-                    // What the loops around it hold.
-                    self.leave_to(0);
-                    for k in 0..r {
-                        self.line(format!("v2_rel(&t[{k}]);"));
-                    }
-                    self.line("goto L_ret;");
-                } else {
-                    // A return a finally abandoned left its value here: released first.
-                    self.line(format!("v2_rel(&rv); rv = t[{r}]; t[{r}].t = T_NULL;"));
-                    self.cross(0, 0, "*ret = rv; rv.t = T_NULL;\n    for (int k = 0; k < NT; k++) v2_rel(&t[k]);\n    goto L_ret;".into());
-                }
+                // With what the loops around it hold.
+                let last = format!("{}goto L_ret;", let_go(0..base));
+                self.cross(0, 0, if plain { last } else { format!("*ret = rv; rv.t = T_NULL;\n{last}") });
             }
             StmtKind::Throw(e) => {
                 let r = self.expr(e);
@@ -2196,10 +2213,11 @@ impl<'a> Gen<'a> {
                 // A slot written in place; by name when it is empty or a constant (5.6, 5.3).
                 match (op, at) {
                     (None, Some((at, i))) => {
-                        let r = self.expr(value);
+                        let lv = at.lvalue(i);
                         let ctx = self.by_name();
-                        let at_frame = at.frame();
-                        self.check(format!("v2_rset(&{}, &t[{r}]) && v2_assign_r({ctx}, {at_frame}, {i}, &t[{r}], {ns})", at.lvalue(i)));
+                        // (Straight there when what it held needs no letting go of.)
+                        let ready = format!("{lv}.t <= T_FLOAT && !{lv}.konst && ");
+                        self.fill(value, &lv, &ready, |g, r| g.check(format!("v2_rset(&{lv}, &t[{r}]) && v2_assign_r({ctx}, {}, {i}, &t[{r}], {ns})", at.frame())));
                     }
                     (None, None) => {
                         let r = self.expr(value);
@@ -2207,15 +2225,30 @@ impl<'a> Gen<'a> {
                         self.check(format!("v2_assign_name_r({ctx}, &t[{r}], {ns})"));
                     }
                     (Some((op, op_span)), Some((at, i))) => {
-                        let old = self.alloc();
                         let lv = at.lvalue(i);
+                        let fast = self.onto_code(op, n, *loc, &lv, value);
+                        for (guard, code) in &fast {
+                            self.line(format!("if ({guard}) {{ {code} }} else"));
+                        }
+                        self.line("{");
+                        let general = self.f.general;
+                        self.f.general |= !fast.is_empty();
+                        let old = self.alloc();
                         let ctx = self.by_name();
-                        self.check(format!("v2_rget(&{lv}, &t[{old}]) && v2_get_old_r({ctx}, {ns}, &t[{old}])"));
+                        // What x holds is read before the value, but where the value can't change it.
+                        let steady = matches!(at, At::Reg(..)) || self.typed.steady(n);
+                        let first = if steady { format!("{lv}.t == T_EMPTY") } else { format!("v2_rget(&{lv}, &t[{old}])") };
+                        self.check(format!("{first} && v2_get_old_r({ctx}, {ns}, &t[{old}])"));
                         let r = self.expr(value);
                         let opsite = self.site(op_span);
                         let op = op_name(op);
-                        let at_frame = at.frame();
-                        self.check(format!("v2_cnum(&{lv}, {op}, &t[{old}], &t[{r}]) && v2_compound_r({ctx}, &{lv}, {at_frame}, {i}, {op}, {opsite}, {ns}, &t[{old}], &t[{r}])"));
+                        let general_op = format!("v2_compound_r({ctx}, &{lv}, {}, {i}, {op}, {opsite}, {ns}, &t[{old}], &t[{r}])", at.frame());
+                        self.check(match steady {
+                            true => format!("v2_onto(&{lv}, {op}, &t[{r}]) && (v2_rget(&{lv}, &t[{old}]), {general_op})"),
+                            false => format!("v2_cnum(&{lv}, {op}, &t[{old}], &t[{r}]) && {general_op}"),
+                        });
+                        self.f.general = general;
+                        self.line("}");
                     }
                     (Some((op, op_span)), None) => {
                         let old = self.alloc();
@@ -2317,6 +2350,39 @@ impl<'a> Gen<'a> {
                 }
             }
         }
+    }
+
+    /// `x op= value` done where x is (`lv`), when the value is a number computed in C or a text that is
+    /// somewhere: each way's test and its C.
+    fn onto_code(&mut self, op: BinOp, n: &Name, loc: Loc, lv: &str, value: &Expr) -> Vec<(String, String)> {
+        let x = Expr { kind: ExprKind::Name(n.text.clone(), loc), span: n.span };
+        let mut out: Vec<(String, String)> = self.numbers(op, &x, value).into_iter().map(|c| {
+            let set = if c.tag == "T_INT" { format!("{lv}.i = {};", c.value) } else { format!("double v = {}; V2_SET({lv}, T_FLOAT, f, v);", c.value) };
+            (format!("!{lv}.konst && {}", c.guard), set)
+        })
+        .collect();
+        if op != BinOp::Add || self.f.general || self.f.slow {
+            return out;
+        }
+        let text = format!("{lv}.t == T_STR && !{lv}.konst");
+        if let ExprKind::Str(s) = &value.kind {
+            let s = self.s(s);
+            return vec![(text, format!("v2_str_append(&{lv}, ({s})->p, ({s})->len);"))];
+        }
+        let mut g = Guard::default();
+        g.add(text.clone());
+        if let Some(q) = self.kept(|s| s.byte_at(value, &mut g)) {
+            out.push((g.text(), format!("char c = (char){q}; v2_str_append(&{lv}, &c, 1);")));
+        }
+        let mut g = Guard::default();
+        g.add(text);
+        if let Some(p) = self.kept(|s| s.held(value, &mut g)) {
+            let piece = format!("((Str *){})", field(&p, "o"));
+            // (`s += s` needs the text it had.)
+            g.add(format!("{} == T_STR && {} != {lv}.o", field(&p, "t"), field(&p, "o")));
+            out.push((g.text(), format!("v2_str_append(&{lv}, {piece}->p, {piece}->len);")));
+        }
+        out
     }
 
     /// An assignment's place found before its value is worked out, into `p[k]` (NULL when the
@@ -2454,30 +2520,35 @@ impl<'a> Gen<'a> {
     /// When no guard holds, the general code runs instead: reading has no effect but its errors, so
     /// nothing is seen of it.
     fn num_code(&mut self, e: &Expr) -> Vec<NumCode> {
+        match &e.kind {
+            ExprKind::Binary(op, _, a, b) => self.numbers(*op, a, b),
+            _ => Vec::new(),
+        }
+    }
+
+    fn numbers(&mut self, op: BinOp, a: &Expr, b: &Expr) -> Vec<NumCode> {
         let mut out = Vec::new();
-        if self.f.general || self.f.slow || !matches!(e.kind, ExprKind::Binary(..)) {
+        if self.f.general || self.f.slow {
             return out;
         }
         let mut g = Guard::default();
-        if let Some((value, is_bool)) = self.kept(|s| s.int_expr(e, &mut g)) {
+        if let Some((value, is_bool)) = self.kept(|s| s.int_op(op, a, b, &mut g)) {
             out.push(NumCode { guard: g.text(), value, tag: if is_bool { "T_BOOL" } else { "T_INT" }, field: "i" });
         }
         // (`==` of two values where they are: `same_code` takes floats too.)
         let place = |e: &Expr| matches!(e.kind, ExprKind::Name(..) | ExprKind::Member { .. } | ExprKind::Index { .. });
-        if !matches!(&e.kind, ExprKind::Binary(BinOp::Eq | BinOp::Ne, _, a, b) if place(a) && place(b)) {
+        if !(matches!(op, BinOp::Eq | BinOp::Ne) && place(a) && place(b)) {
             let mut g = Guard { keys: g.keys, ..Guard::default() };
-            match self.kept(|s| s.float_expr(e, &mut g)) {
+            match self.kept(|s| s.float_op(op, a, b, &mut g)) {
                 Some(Num::Float(value)) => out.push(NumCode { guard: g.text(), value, tag: "T_FLOAT", field: "f" }),
                 Some(Num::Bool(value)) => out.push(NumCode { guard: g.text(), value, tag: "T_BOOL", field: "i" }),
                 _ => {}
             }
         }
-        if let ExprKind::Binary(op, _, a, b) = &e.kind {
-            for bytes in [true, false] {
-                let mut g = Guard::default();
-                if let Some(value) = self.kept(|s| s.same_code(*op, a, b, bytes, &mut g)) {
-                    out.push(NumCode { guard: g.text(), value, tag: "T_BOOL", field: "i" });
-                }
+        for bytes in [true, false] {
+            let mut g = Guard::default();
+            if let Some(value) = self.kept(|s| s.same_code(op, a, b, bytes, &mut g)) {
+                out.push(NumCode { guard: g.text(), value, tag: "T_BOOL", field: "i" });
             }
         }
         out
@@ -2664,64 +2735,66 @@ impl<'a> Gen<'a> {
                 Num::Float(x) => Some(Num::Float(format!("(-{x})"))),
                 Num::Bool(_) => None,
             },
-            ExprKind::Binary(op, _, a, b) => {
-                let (a, b) = (self.float_expr(a, g)?, self.float_expr(b, g)?);
-                if matches!((&a, &b), (Num::Bool(_), _) | (_, Num::Bool(_)) | (Num::Int(_), Num::Int(_))) {
-                    return None;
-                }
-                let (cmp, c) = match op {
-                    BinOp::Lt => (true, "<"),
-                    BinOp::Gt => (true, ">"),
-                    BinOp::Le => (true, "<="),
-                    BinOp::Ge => (true, ">="),
-                    BinOp::Eq => (true, "=="),
-                    BinOp::Ne => (true, "!="),
-                    BinOp::Add => (false, "+"),
-                    BinOp::Sub => (false, "-"),
-                    BinOp::Mul => (false, "*"),
-                    BinOp::Div => (false, "/"),
-                    _ => return None,
-                };
-                if cmp {
-                    // (An int is compared exactly: only one a double holds.)
-                    let mut side = |n: &Num| match n {
-                        Num::Int(n) => (n.unsigned_abs() <= 1 << 53).then(|| format!("{n}.0")),
-                        Num::At(p) => Some(g.float(p)),
-                        Num::Float(x) => Some(x.clone()),
-                        Num::Bool(_) => None,
-                    };
-                    return Some(Num::Bool(format!("({} {c} {})", side(&a)?, side(&b)?)));
-                }
-                if *op != BinOp::Div {
-                    match (&a, &b) {
-                        (Num::At(p), Num::At(q)) if p != q => g.add(format!("({} == T_FLOAT || {} == T_FLOAT)", field(p, "t"), field(q, "t"))),
-                        (Num::At(p), Num::At(_) | Num::Int(_)) | (Num::Int(_), Num::At(p)) => {
-                            g.float(p);
-                        }
-                        _ => {}
-                    }
-                }
-                let mut side = |n: Num| match n {
-                    Num::Int(n) => format!("(double)INT64_C({n})"),
-                    Num::At(p) => g.number(&p),
-                    Num::Float(x) | Num::Bool(x) => x,
-                };
-                let (zero, x) = (matches!(b, Num::Int(0)), side(a));
-                let mut y = side(b);
-                if *op == BinOp::Div {
-                    if zero {
-                        return None;
-                    }
-                    let k = self.f.nx;
-                    self.f.nx += 1;
-                    self.f.max_x = self.f.max_x.max(self.f.nx);
-                    g.add(format!("(x[{k}] = {y}) != 0.0"));
-                    y = format!("x[{k}]");
-                }
-                Some(Num::Float(format!("({x} {c} {y})")))
-            }
+            ExprKind::Binary(op, _, a, b) => self.float_op(*op, a, b, g),
             _ => self.spot(e, g).map(Num::At),
         }
+    }
+
+    fn float_op(&mut self, op: BinOp, a: &Expr, b: &Expr, g: &mut Guard) -> Option<Num> {
+        let (a, b) = (self.float_expr(a, g)?, self.float_expr(b, g)?);
+        if matches!((&a, &b), (Num::Bool(_), _) | (_, Num::Bool(_)) | (Num::Int(_), Num::Int(_))) {
+            return None;
+        }
+        let (cmp, c) = match op {
+            BinOp::Lt => (true, "<"),
+            BinOp::Gt => (true, ">"),
+            BinOp::Le => (true, "<="),
+            BinOp::Ge => (true, ">="),
+            BinOp::Eq => (true, "=="),
+            BinOp::Ne => (true, "!="),
+            BinOp::Add => (false, "+"),
+            BinOp::Sub => (false, "-"),
+            BinOp::Mul => (false, "*"),
+            BinOp::Div => (false, "/"),
+            _ => return None,
+        };
+        if cmp {
+            // (An int is compared exactly: only one a double holds.)
+            let mut side = |n: &Num| match n {
+                Num::Int(n) => (n.unsigned_abs() <= 1 << 53).then(|| format!("{n}.0")),
+                Num::At(p) => Some(g.float(p)),
+                Num::Float(x) => Some(x.clone()),
+                Num::Bool(_) => None,
+            };
+            return Some(Num::Bool(format!("({} {c} {})", side(&a)?, side(&b)?)));
+        }
+        if op != BinOp::Div {
+            match (&a, &b) {
+                (Num::At(p), Num::At(q)) if p != q => g.add(format!("({} == T_FLOAT || {} == T_FLOAT)", field(p, "t"), field(q, "t"))),
+                (Num::At(p), Num::At(_) | Num::Int(_)) | (Num::Int(_), Num::At(p)) => {
+                    g.float(p);
+                }
+                _ => {}
+            }
+        }
+        let mut side = |n: Num| match n {
+            Num::Int(n) => format!("(double)INT64_C({n})"),
+            Num::At(p) => g.number(&p),
+            Num::Float(x) | Num::Bool(x) => x,
+        };
+        let (zero, x) = (matches!(b, Num::Int(0)), side(a));
+        let mut y = side(b);
+        if op == BinOp::Div {
+            if zero {
+                return None;
+            }
+            let k = self.f.nx;
+            self.f.nx += 1;
+            self.f.max_x = self.f.max_x.max(self.f.nx);
+            g.add(format!("(x[{k}] = {y}) != 0.0"));
+            y = format!("x[{k}]");
+        }
+        Some(Num::Float(format!("({x} {c} {y})")))
     }
 
     /// The ints of `num_code`: the value, and whether it is a bool.
@@ -2729,41 +2802,74 @@ impl<'a> Gen<'a> {
         match &e.kind {
             ExprKind::Int(n) if *n == i64::MIN => Some(("INT64_MIN".into(), false)),
             ExprKind::Int(n) => Some((format!("INT64_C({n})"), false)),
-            ExprKind::Binary(op, _, a, b) => {
-                let (x, xb) = self.int_expr(a, g)?;
-                let (y, yb) = self.int_expr(b, g)?;
-                if xb || yb {
-                    return None;
-                }
-                let cmp = match op {
-                    BinOp::Lt => "<",
-                    BinOp::Gt => ">",
-                    BinOp::Le => "<=",
-                    BinOp::Ge => ">=",
-                    BinOp::Eq => "==",
-                    BinOp::Ne => "!=",
-                    _ => "",
-                };
-                if !cmp.is_empty() {
-                    return Some((format!("({x} {cmp} {y})"), true));
-                }
-                let q = self.new_q();
-                let test = match op {
-                    BinOp::Add => format!("!__builtin_add_overflow({x}, {y}, &{q})"),
-                    BinOp::Sub => format!("!__builtin_sub_overflow({x}, {y}, &{q})"),
-                    BinOp::Mul => format!("!__builtin_mul_overflow({x}, {y}, &{q})"),
-                    BinOp::Rem => format!("!v2_irem({x}, {y}, &{q})"),
-                    _ => return None,
-                };
-                g.add(test);
-                Some((q, false))
-            }
+            ExprKind::Binary(op, _, a, b) => self.int_op(*op, a, b, g),
             _ => {
                 let p = self.spot(e, g)?;
                 g.add(format!("{} == T_INT", field(&p, "t")));
                 Some((field(&p, "i"), false))
             }
         }
+    }
+
+    fn int_op(&mut self, op: BinOp, a: &Expr, b: &Expr, g: &mut Guard) -> Option<(String, bool)> {
+        let (x, xb) = self.int_expr(a, g)?;
+        let (y, yb) = self.int_expr(b, g)?;
+        if xb || yb {
+            return None;
+        }
+        let cmp = match op {
+            BinOp::Lt => "<",
+            BinOp::Gt => ">",
+            BinOp::Le => "<=",
+            BinOp::Ge => ">=",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            _ => "",
+        };
+        if !cmp.is_empty() {
+            return Some((format!("({x} {cmp} {y})"), true));
+        }
+        let q = self.new_q();
+        let test = match op {
+            BinOp::Add => format!("!__builtin_add_overflow({x}, {y}, &{q})"),
+            BinOp::Sub => format!("!__builtin_sub_overflow({x}, {y}, &{q})"),
+            BinOp::Mul => format!("!__builtin_mul_overflow({x}, {y}, &{q})"),
+            BinOp::Rem => format!("!v2_irem({x}, {y}, &{q})"),
+            _ => return None,
+        };
+        g.add(test);
+        Some((q, false))
+    }
+
+    /// `e`'s value into the C place `to`, which holds nothing to let go of: straight there when it is
+    /// a literal, a number computed in C or something read where it is, and `ready` (a C test and `&&`, or
+    /// nothing) holds; else it is made in a temporary, and `store` puts it there.
+    fn fill(&mut self, e: &'a Expr, to: &str, ready: &str, store: impl FnOnce(&mut Self, usize)) {
+        let fast = match number(e) {
+            Some(n) if ready.is_empty() => return self.line(n.set(to)),
+            Some(n) => vec![n],
+            None => self.num_code(e),
+        };
+        let read = match &e.kind {
+            ExprKind::Name(_, Loc::Slot { hops, index }) => Some(format!("!v2_rget(&{}, &{to})", self.place(*hops, *index).lvalue(*index))),
+            ExprKind::Member { obj, name, optional: false } => self.at_code(obj, Err(&name.text), to),
+            ExprKind::Index { obj, index, .. } => self.at_code(obj, Ok(index), to),
+            _ => None,
+        };
+        for n in &fast {
+            self.line(format!("if ({ready}{}) {} else", n.guard, n.set(to)));
+        }
+        if let Some(read) = &read {
+            self.line(format!("if (!({ready}{read}))"));
+        }
+        self.line("{");
+        let (general, slow) = (self.f.general, self.f.slow);
+        self.f.general |= !fast.is_empty();
+        self.f.slow |= read.is_some();
+        let r = self.expr(e);
+        store(self, r);
+        (self.f.general, self.f.slow) = (general, slow);
+        self.line("}");
     }
 
     /// `e`'s value in a new temporary, its index; the ones above it are free again.
@@ -2778,16 +2884,10 @@ impl<'a> Gen<'a> {
     fn expr_into(&mut self, e: &'a Expr, r: usize) {
         let env = self.env();
         match &e.kind {
-            ExprKind::Null => self.line(format!("t[{r}].t = T_NULL;")),
-            ExprKind::Bool(b) => self.line(format!("V2_SET(t[{r}], T_BOOL, i, {});", *b as i32)),
-            ExprKind::Int(n) => {
-                if *n == i64::MIN {
-                    self.line(format!("V2_SET(t[{r}], T_INT, i, INT64_MIN);"));
-                } else {
-                    self.line(format!("V2_SET(t[{r}], T_INT, i, {n}LL);"));
-                }
+            ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) => {
+                let set = number(e).expect("a literal").set(&format!("t[{r}]"));
+                self.line(set);
             }
-            ExprKind::Float(x) => self.line(format!("V2_SET(t[{r}], T_FLOAT, f, v2_dbits(0x{:016x}ULL));", x.to_bits())),
             ExprKind::Str(s) => {
                 let sym = self.s(s);
                 self.line(format!("V2_LIT(t[{r}], T_STR, {sym});"));
@@ -2872,8 +2972,8 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Binary(op, span, a, b) => {
                 let fast = self.num_code(e);
-                for NumCode { guard, value, tag, field } in &fast {
-                    self.line(format!("if ({guard}) V2_SET(t[{r}], {tag}, {field}, {value}); else"));
+                for n in &fast {
+                    self.line(format!("if ({}) {} else", n.guard, n.set(&format!("t[{r}]"))));
                 }
                 self.line("{");
                 let general = self.f.general;
@@ -3006,9 +3106,9 @@ impl<'a> Gen<'a> {
     }
 
     /// `x[i]`, `x[k]` or `d.name` with `x` what a `spot` finds, read without a copy of what `x`
-    /// holds: the C test that does it into t[r], false when the general code is to run. None for
-    /// other shapes, and inside such a general code.
-    fn at_code(&mut self, obj: &Expr, key: Result<&Expr, &str>, r: usize) -> Option<String> {
+    /// holds: the C test that does it into the place `to`, false when the general code is to run. None
+    /// for other shapes, and inside such a general code.
+    fn at_code(&mut self, obj: &Expr, key: Result<&Expr, &str>, to: &str) -> Option<String> {
         if self.f.slow {
             return None;
         }
@@ -3016,12 +3116,12 @@ impl<'a> Gen<'a> {
         self.kept(|s| {
             let o = s.spot(obj, &mut g)?;
             let read = match key {
-                Err(name) => s.key_read(&o, name, r, &mut g),
-                Ok(Expr { kind: ExprKind::Str(text), .. }) => s.key_read(&o, text, r, &mut g),
-                Ok(i @ Expr { kind: ExprKind::Name(..), .. }) => format!("v2_at_name({o}, {}, &t[{r}])", s.spot(i, &mut g)?),
+                Err(name) => s.key_read(&o, name, to, &mut g),
+                Ok(Expr { kind: ExprKind::Str(text), .. }) => s.key_read(&o, text, to, &mut g),
+                Ok(i @ Expr { kind: ExprKind::Name(..), .. }) => format!("v2_at_name({o}, {}, &{to})", s.spot(i, &mut g)?),
                 Ok(i) => {
                     let (i, false) = s.int_expr(i, &mut g)? else { return None };
-                    format!("v2_at({o}, {i}, &t[{r}])")
+                    format!("v2_at({o}, {i}, &{to})")
                 }
             };
             g.add(read);
@@ -3029,15 +3129,15 @@ impl<'a> Gen<'a> {
         })
     }
 
-    fn key_read(&mut self, o: &str, k: &str, r: usize, g: &mut Guard) -> String {
+    fn key_read(&mut self, o: &str, k: &str, to: &str, g: &mut Guard) -> String {
         let find = format!("v2_slot({o}, {}", self.s(k));
-        format!("v2_at_slot({find}, {}), &t[{r}])", self.key_at(&find, g))
+        format!("v2_at_slot({find}, {}), &{to})", self.key_at(&find, g))
     }
 
     fn chain(&mut self, e: &'a Expr, r: usize, short: Option<&str>) {
         match &e.kind {
             ExprKind::Member { obj, name, optional } => {
-                let fast = self.at_code(obj, Err(&name.text), r);
+                let fast = self.at_code(obj, Err(&name.text), &format!("t[{r}]"));
                 let slow = self.begin_slow(&fast);
                 self.chain(obj, r, short);
                 self.f.sp = r + 1;
@@ -3051,7 +3151,7 @@ impl<'a> Gen<'a> {
                 self.end_slow(&fast, slow);
             }
             ExprKind::Index { obj, index, bracket } => {
-                let fast = self.at_code(obj, Ok(index), r);
+                let fast = self.at_code(obj, Ok(index), &format!("t[{r}]"));
                 let slow = self.begin_slow(&fast);
                 self.chain(obj, r, short);
                 self.f.sp = r + 1;

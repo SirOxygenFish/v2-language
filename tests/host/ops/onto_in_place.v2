@@ -1,0 +1,244 @@
+// `x op= v` does what `x = x op v` does, wherever x is and whatever v comes from.
+func same(v) { return v }
+func say(f) {
+    try { return str(f()) } catch e { return "${e.type}: ${e.message}" }
+}
+func add(x, v) {
+    let xs = [v]
+    let d = {v: v}
+    let a = x
+    a += v
+    let b = x
+    b += xs[0]
+    let c = x
+    c += d.v
+    let e = x
+    e += same(v)
+    d.x = x
+    d.x += v
+    xs[0] = x
+    xs[0] += v
+    return [a, b, c, e, d.x, xs[0]]
+}
+func add_kept(x, v) {
+    let now = () => x
+    x += v
+    return now()
+}
+func sub(x, v) {
+    let xs = [v]
+    let d = {v: v}
+    let a = x
+    a -= v
+    let b = x
+    b -= xs[0]
+    let c = x
+    c -= d.v
+    let e = x
+    e -= same(v)
+    d.x = x
+    d.x -= v
+    xs[0] = x
+    xs[0] -= v
+    return [a, b, c, e, d.x, xs[0]]
+}
+func sub_kept(x, v) {
+    let now = () => x
+    x -= v
+    return now()
+}
+func mul(x, v) {
+    let xs = [v]
+    let d = {v: v}
+    let a = x
+    a *= v
+    let b = x
+    b *= xs[0]
+    let c = x
+    c *= d.v
+    let e = x
+    e *= same(v)
+    d.x = x
+    d.x *= v
+    xs[0] = x
+    xs[0] *= v
+    return [a, b, c, e, d.x, xs[0]]
+}
+func mul_kept(x, v) {
+    let now = () => x
+    x *= v
+    return now()
+}
+func div(x, v) {
+    let xs = [v]
+    let d = {v: v}
+    let a = x
+    a /= v
+    let b = x
+    b /= xs[0]
+    let c = x
+    c /= d.v
+    let e = x
+    e /= same(v)
+    d.x = x
+    d.x /= v
+    xs[0] = x
+    xs[0] /= v
+    return [a, b, c, e, d.x, xs[0]]
+}
+func div_kept(x, v) {
+    let now = () => x
+    x /= v
+    return now()
+}
+func rem(x, v) {
+    let xs = [v]
+    let d = {v: v}
+    let a = x
+    a %= v
+    let b = x
+    b %= xs[0]
+    let c = x
+    c %= d.v
+    let e = x
+    e %= same(v)
+    d.x = x
+    d.x %= v
+    xs[0] = x
+    xs[0] %= v
+    return [a, b, c, e, d.x, xs[0]]
+}
+func rem_kept(x, v) {
+    let now = () => x
+    x %= v
+    return now()
+}
+let wrong = 0
+let checked = 0
+func check(what, got, want) {
+    checked += 1
+    if got == want { return }
+    wrong += 1
+    print(what, "gives", got, "instead of", want)
+}
+let g = 0
+let vals = [0, 1, -7, 2.5, 9223372036854775807, 0.0, "", "a", "é", "xyz", null, true, [1, 2], {k: 3}]
+for x in vals {
+    for v in vals {
+        check("add", say(() => add(x, v)), say(() => [x + v, x + v, x + v, x + v, x + v, x + v]))
+        check("add_kept", say(() => add_kept(x, v)), say(() => x + v))
+        g = x
+        check("add at the top", say(() => {
+            g += v
+            return g
+        }), say(() => x + v))
+        check("sub", say(() => sub(x, v)), say(() => [x - v, x - v, x - v, x - v, x - v, x - v]))
+        check("sub_kept", say(() => sub_kept(x, v)), say(() => x - v))
+        g = x
+        check("sub at the top", say(() => {
+            g -= v
+            return g
+        }), say(() => x - v))
+        check("mul", say(() => mul(x, v)), say(() => [x * v, x * v, x * v, x * v, x * v, x * v]))
+        check("mul_kept", say(() => mul_kept(x, v)), say(() => x * v))
+        g = x
+        check("mul at the top", say(() => {
+            g *= v
+            return g
+        }), say(() => x * v))
+        check("div", say(() => div(x, v)), say(() => [x / v, x / v, x / v, x / v, x / v, x / v]))
+        check("div_kept", say(() => div_kept(x, v)), say(() => x / v))
+        g = x
+        check("div at the top", say(() => {
+            g /= v
+            return g
+        }), say(() => x / v))
+        check("rem", say(() => rem(x, v)), say(() => [x % v, x % v, x % v, x % v, x % v, x % v]))
+        check("rem_kept", say(() => rem_kept(x, v)), say(() => x % v))
+        g = x
+        check("rem at the top", say(() => {
+            g %= v
+            return g
+        }), say(() => x % v))
+    }
+}
+print(checked, "checked,", wrong, "wrong")
+
+// A text added to itself, and to one that another name holds.
+func texts() {
+    let s = "ab"
+    s += s
+    s += s[0]
+    s += s[-1]
+    let t = s
+    t += "!"
+    let u = "é"
+    u += u[0]
+    u += "x"
+    return [s, t, u, len(u)]
+}
+print(texts())
+func doubled() {
+    let s = "ab"
+    for i in 0..20 { s += s }
+    return s == "ab" * 1048576
+}
+print(doubled())
+
+// x is read before the value, which may change it.
+let n = 1
+func set() {
+    n = 100
+    return 5
+}
+n += set()
+print(n)
+
+// What fails leaves x as it was, and a name that can't be added to is found before the value.
+func told(v) {
+    print("told", v)
+    return v
+}
+func fails() {
+    const fixed = 1
+    let big = 9223372036854775807
+    let word = "w"
+    let xs = [1]
+    try { big += 1 } catch e { print(e.type, e.message) }
+    try { word -= "w" } catch e { print(e.type, e.message) }
+    try { word = xs[3] } catch e { print(e.type, e.message) }
+    try { big = xs.none } catch e { print(e.type) }
+    try { fixed += 1 } catch e { print(e.type, e.message) }
+    try { fixed = 2 } catch e { print(e.type, e.message) }
+    try { big = later } catch e { print(e.type, e.message) }
+    try { let new = later } catch e { print(e.type, e.message) }
+    try { later += told(1) } catch e { print(e.type, e.message) }
+    let later = 1
+    later += told(2)
+    return [big, word, fixed, later]
+}
+print(fails())
+
+// A value that goes straight to where it is wanted: a new name, a name that holds something, the result.
+func early(way) {
+    if way == 0 { return late }
+    let late = way
+    return late
+}
+func goes(xs, d) {
+    let a = xs[0]
+    let b = d.name
+    let c = b
+    a = xs[1]
+    b = null
+    b = d.name
+    c = 1.5
+    c = xs
+    if len(xs) > 2 { return xs[2] }
+    xs[0] = "changed"
+    return [a, b, c]
+}
+try { print(early(0)) } catch e { print(e.type, e.message) }
+print(early(2), goes([1, 2], {name: "n"}), goes(["x", null, [3]], {name: 4}))
+try { print(goes([1], {name: 1})) } catch e { print(e.type, e.message) }
+try { print(goes([1], {})) } catch e { print(e.type, e.message) }

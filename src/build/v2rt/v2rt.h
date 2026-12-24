@@ -586,6 +586,15 @@ static inline int v2_cnum(V *s, int op, const V *old, const V *rhs) {
     return 0;
 }
 
+/* `x op= y` where x is, y in rhs: 0 and y consumed, or 1 and nothing done when it takes more than
+ * two numbers without an error, or a string added to one. */
+static inline int v2_onto(V *x, int op, V *rhs) {
+    if (op != OP_ADD || x->t != T_STR || rhs->t != T_STR || x->konst) return v2_cnum(x, op, x, rhs);
+    v2_str_append(x, ((Str *)rhs->o)->p, ((Str *)rhs->o)->len);
+    v2_rel(rhs);
+    return 0;
+}
+
 /* -- errors (error.c) -------------------------------------------------------------------------- */
 
 int v2_fail(const char *kind, const char *fmt, ...);       /* a new error in v2_err; returns 1 */

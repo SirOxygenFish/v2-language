@@ -339,7 +339,8 @@ void v2_str_append(V *slot, const char *p, size_t n) {
             v2_held += cap - s->cap;
             s->cap = cap;
         }
-        memcpy(s->p + s->len, p, n);
+        if (n == 1) s->p[s->len] = *p;
+        else memcpy(s->p + s->len, p, n);
         s->len += n;
         s->p[s->len] = 0;
         if (s->chars >= 0) s->chars += utf8_chars(p, n);

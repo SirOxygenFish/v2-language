@@ -1,0 +1,19 @@
+2940 checked, 0 wrong
+["ababaa", "ababaa!", "ééx", 3]
+true
+6
+ValueError integer overflow in '+'
+TypeError unsupported operand types for -: 'str' and 'str'
+IndexError list index 3 out of range (length 1)
+TypeError
+TypeError cannot assign to constant 'fixed'
+TypeError cannot assign to constant 'fixed'
+NameError 'later' is used before it is declared: its declaration comes later
+NameError 'later' is used before it is declared: its declaration comes later
+NameError 'later' is used before it is declared: its declaration comes later
+told 2
+[9223372036854775807, "w", 1, 3]
+NameError 'late' is used before it is declared: its declaration comes later
+2 [2, "n", ["changed", 2]] [3]
+IndexError list index 1 out of range (length 1)
+KeyError key 'name' not found

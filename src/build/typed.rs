@@ -84,6 +84,8 @@ struct Index<'a> {
     module_fns: HashSet<usize>,
     /// Every name the program assigns to.
     assigned: HashSet<&'a str>,
+    /// Names assigned to in a function made in their scope: what is called can change them.
+    reached: HashSet<Var>,
     /// A name whose hops led to another name: the scopes here are not the resolver's, so nothing
     /// gets typed code.
     broken: bool,
@@ -203,6 +205,9 @@ impl<'a> Index<'a> {
                         self.assigned.insert(&n.text);
                         if let Some(v) = self.var(*loc, &n.text) {
                             self.uses.insert(addr(n), v);
+                            if self.stack.iter().rev().take_while(|s| **s != v.0).any(|s| matches!(s, Scope::Func(_))) {
+                                self.reached.insert(v);
+                            }
                         }
                     }
                     Target::Member(o, _) => self.expr(o),
@@ -376,6 +381,11 @@ impl<'a> Plan<'a> {
             Decl::Func(d) if !self.ix.assigned.contains(&*d.name.as_ref()?.text) => Some(d),
             _ => None,
         }
+    }
+
+    /// Whether nothing but its own function's statements assigns to the target `n`.
+    pub(super) fn steady(&self, n: &Name) -> bool {
+        self.ix.uses.get(&addr(n)).is_some_and(|v| !self.ix.reached.contains(v))
     }
 
     /// The function a name holds, if typed code can call it: a `func` of a file's top level
