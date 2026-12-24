@@ -10359,6 +10359,65 @@ if f != "-" {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn a_name_that_leaves_the_project_with_dots_isnt_packed_as_its_file() {
+    // INTERNALS 23.7: `../outside.txt` is a file from elsewhere, as its absolute path is, and so
+    // are a library and a program named that way; `sub/../data.txt` is the project's.
+    if !needs("py", "a_name_that_leaves_the_project_with_dots_isnt_packed_as_its_file") {
+        return;
+    }
+    let home = TempHome::new();
+    let write = |name: &str, text: &str| std::fs::write(home.0.join(name), text).unwrap();
+    for folder in ["project/sub", "work", ".keys"] {
+        std::fs::create_dir_all(home.0.join(folder)).unwrap();
+    }
+    if !build_library("int seven(void) { return 7; }\n", &home.0.join("libseven.so")) {
+        return;
+    }
+    for name in ["outside.txt", "project/data.txt", ".keys/key"] {
+        write(name, &format!("mark-{name}"));
+    }
+    write("tool", "#!/bin/sh\necho mark-tool\n");
+    std::fs::set_permissions(home.0.join("tool"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write("project/app.v2", "extern \"../libseven.so\" as l { int seven(void); }\nprint(l.seven())\n@py {\n    import subprocess\n    subprocess.run([\"../tool\"])\n    print(open(\"../outside.txt\").read(), open(\"sub/../data.txt\").read())\n}\n");
+    let project = home.0.join("project");
+    let (code, out, err) = build_in(&project, &home.0, &["--pack", "app.v2"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let report = "\n  project  data.txt, 1 KB\nnot packed:\n  py         starts sh, tool: they must be on the machine\n  libraries  libseven.so: it must be on the machine\n  elsewhere  ~/ (1 file)\n";
+    assert!(before_the_list(&out).ends_with(report), "{out}");
+    let app = project.join("app");
+    let held: Vec<&str> = ["outside.txt", "project/data.txt", "tool"].into_iter().filter(|m| file_holds(&app, &format!("mark-{m}"))).collect();
+    assert_eq!(held, ["project/data.txt"]);
+    let list = std::fs::read_to_string(project.join("app.packlist")).unwrap();
+    assert!(!list.lines().any(|l| ["outside.txt", "libseven.so", "/tool"].iter().any(|n| l.ends_with(n))), "{list}");
+    // In the home folder itself, what is hidden there isn't the script's by such a name either.
+    write("app.v2", "@py {\n    import os\n    os.chdir(\"work\")\n    open(\"../.keys/key\").read()\n}\n");
+    let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "app.v2"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(!out.contains("project") && !file_holds(&home.0.join("app"), "mark-.keys"), "{out}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_listed_file_the_run_wrote_or_was_given_is_only_packed() {
+    // DOCS 15.1: a file the packlist names goes in whatever the trial run did with it, and the
+    // report doesn't name it as left out too.
+    if !needs("py", "a_listed_file_the_run_wrote_or_was_given_is_only_packed") {
+        return;
+    }
+    let home = TempHome::new();
+    let write = |name: &str, text: &str| std::fs::write(home.0.join(name), text).unwrap();
+    write("given.txt", "mark-given");
+    write("other.txt", "mark-other");
+    write("app.packlist", "[project]\ngiven.txt\nwritten.txt\n");
+    write("app.v2", "let a = args()\n@py(a) {\n    open(\"written.txt\", \"w\").write(\"mark-written\")\n    open(\"more.txt\", \"w\").write(\"mark\" + \"-more\")\n    for name in a + [\"written.txt\", \"more.txt\"]:\n        open(name).read()\n}\n");
+    let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "app.v2", "--", "given.txt", "other.txt"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let report = "\n  project  given.txt, written.txt, 1 KB\nnot packed:\n  project  more.txt: the trial run wrote it\n  project  other.txt: an argument of the trial run\n";
+    assert!(before_the_list(&out).ends_with(report), "{out}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn a_packed_programs_report_names_files_beside_a_languages_program() {
     // INTERNALS 23.7: a program in a folder of its own takes what it reads there with it, by name;
     // the home folder is no such folder, by whatever path it is reached.

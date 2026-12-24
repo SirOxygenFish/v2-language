@@ -112,6 +112,18 @@ fn real_path(path: &Path, links: &mut Vec<(PathBuf, PathBuf)>) -> Option<PathBuf
     Some(at)
 }
 
+/// The name that says where `path` is: `..` in a name may lead out of the folder its text begins
+/// with. The same name without it when that is the same file, else the real path.
+fn place(path: &Path) -> PathBuf {
+    let real = |p: &Path| real_path(p, &mut Vec::new());
+    let name = clean(path);
+    if name.as_path() == path {
+        return name;
+    }
+    let its = real(path);
+    if real(&name) == its { name } else { its.unwrap_or(name) }
+}
+
 /// `target`, absolute, as a link in the folder of `link` names it.
 fn relative_link(link: &Path, target: &Path) -> PathBuf {
     let depth = link.components().count().saturating_sub(2);
@@ -254,7 +266,8 @@ pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &Ind
     let mut out = Chosen { script: script.to_path_buf(), ..Chosen::default() };
     // The report: what is packed of the project (and, below, of each folder a language is
     // installed in that isn't the system's), then what isn't packed.
-    let (mut own, mut made, mut given) = (Names::default(), Names::default(), Names::default());
+    let mut own = Names::default();
+    let (mut made, mut given) = (Vec::new(), Vec::new());
     let mut linked: BTreeMap<PathBuf, Names> = BTreeMap::new();
     let mut left: Vec<PathBuf> = Vec::new();
     let (mut lines, mut left_lines) = (Vec::new(), Vec::new());
@@ -264,7 +277,7 @@ pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &Ind
     };
     // The programs a language started, but for those of the project, which are packed; one whose
     // `#!` line names a program of the project by its path wouldn't start from the copy.
-    let alone = |p: &Path| in_project(p) && !super::trial::shebang(p).is_some_and(|(i, _)| in_project(Path::new(&i)));
+    let alone = |p: &Path| in_project(&place(p)) && !super::trial::shebang(p).is_some_and(|(i, _)| in_project(Path::new(&i)));
     let started = |others: &IndexSet<PathBuf>| {
         let names: IndexSet<String> = others.iter().filter(|p| !alone(p)).map(|p| name_of(p).into_owned()).collect();
         (!names.is_empty()).then(|| format!("starts {}", must(names)))
@@ -360,7 +373,7 @@ pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &Ind
             }
         }
         gone.append(&mut missing);
-        let run_files = run.into_iter().flat_map(|r| r.files.iter().map(|(p, &o)| (p.clone(), o)).chain(r.others.iter().filter(|p| in_project(p)).map(|p| (p.clone(), true))));
+        let run_files = run.into_iter().flat_map(|r| r.files.iter().map(|(p, &o)| (p.clone(), o)).chain(r.others.iter().filter(|p| in_project(&place(p))).map(|p| (p.clone(), true))));
         let words = command.iter().map(PathBuf::from).filter(|w| w.is_absolute() && w.is_file()).map(|w| (w, true));
         for (path, opened) in run_files.chain(words) {
             let n = named.entry(path).or_insert(Named { opened, listed: false, taken, new: true });
@@ -381,6 +394,7 @@ pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &Ind
             let mut links = Vec::new();
             let Some(real) = real_path(path, &mut links) else { continue };
             let Ok(meta) = std::fs::symlink_metadata(&real) else { continue };
+            let path = &place(path);
             if !(meta.is_file() || meta.is_dir()) || own_lib(&real) || list.is_own(&real) {
                 if listed && taken && own_lib(&real) {
                     theirs.push(shown(path, home.as_deref()));
@@ -394,7 +408,7 @@ pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &Ind
             let rel = rel.strip_prefix(&project).unwrap_or(rel);
             if meta.is_file() && !listed && (written(&meta) || inputs.iter().any(|i| real.starts_with(i))) {
                 if projects && read {
-                    if written(&meta) { &mut made } else { &mut given }.add(rel, 0);
+                    if written(&meta) { &mut made } else { &mut given }.push((rel.to_path_buf(), real));
                 }
                 continue;
             }
@@ -480,6 +494,7 @@ pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &Ind
         let mut links = Vec::new();
         let Some(real) = real_path(path, &mut links) else { continue };
         let Ok(meta) = std::fs::symlink_metadata(&real) else { continue };
+        let path = &place(path);
         if written(&meta) || usual(&real) || own_lib(&real) || name_of(&real).starts_with("libgcc_s.so") {
             continue;
         }
@@ -509,7 +524,10 @@ pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &Ind
         let folders: Vec<String> = elsewhere.iter().map(|(folder, &n)| format!("{folder} ({})", files(n))).collect();
         left_lines.push(("elsewhere".into(), folders.join(", ")));
     }
-    for (names, one, more) in [(&made, "the trial run wrote it", "the trial run wrote them"), (&given, "an argument of the trial run", "arguments of the trial run")] {
+    for (all, one, more) in [(&made, "the trial run wrote it", "the trial run wrote them"), (&given, "an argument of the trial run", "arguments of the trial run")] {
+        // One that a line of another section names went in.
+        let mut names = Names::default();
+        all.iter().filter(|(_, real)| !out.items.contains_key(real)).for_each(|(rel, _)| names.add(rel, 0));
         if !names.tops.is_empty() {
             left_lines.push(("project".into(), names.say(one, more)));
         }
