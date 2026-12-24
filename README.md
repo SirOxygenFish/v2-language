@@ -1,97 +1,66 @@
 # V2
 
-> **V2 runs on Linux on 64-bit Intel/AMD (x86-64).** What's here works and is tested there; on
-> Windows, install it inside WSL. v0.1.0-alpha.2 was the last build for Windows and macOS. V2 is
-> young: things can still change ([Known limitations](#known-limitations)). Found a bug? [Tell
-> me](#reporting-bugs).
-
 V2 is a small scripting language for gluing other languages together. One `.v2` file holds Python,
 JavaScript, TypeScript, Lua, C, C++, Rust, Zig and Go code in blocks, and its functions call each
-other across languages as if they were one program. Ruby, Java and C# blocks run as scripts, you can
-add [other languages](DOCS.md#13-custom-languages), and
-[`extern`](DOCS.md#12-native-libraries-extern) calls C libraries. V2 itself stays tiny: the
-libraries come from Python, npm and the rest.
+other across languages as if they were one program. V2 itself stays tiny: the libraries come from
+Python, npm and the rest.
 
-## What you need
+```v2
+// `mean` comes from Python's standard library, `shout` from the JavaScript block.
+import { mean } from py.statistics
 
-- **V2:** a single program, `v2`. The install command below downloads it; you don't need Rust or
-  anything else to install it.
-- **Python 3.10 or newer**, only for `@py` blocks and Python packages.
-- **Node.js 22.13 or newer** (but not 23.0 or 23.1), only for `@js` and `@ts` blocks and npm
-  packages.
-- **Lua 5.4 or newer**, only for `@lua` blocks.
-- **gcc or clang, rustc, Zig 0.14 or newer, Go 1.21 or newer**, only for the compiled blocks of that
-  language (`@c` and `@cpp`, `@rust`, `@zig`, `@go`). C++ blocks need `g++` or `clang++`; Go blocks
-  and `v2 build` need a C compiler too.
+@js text {
+    function shout(s) { return s.toUpperCase() + "!" }
+    @export { shout }
+}
+import { shout } from text
 
-A script without those blocks needs only V2. The ready-made download is for 64-bit Intel/AMD Linux
-with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or later). With an older glibc, [build
-it from source](#build-from-source).
+let marks = {ada: 95, grace: 82, linus: 60}
+print(shout("the mean is ${mean(marks.values())}"))
+```
+
+```text
+THE MEAN IS 79!
+```
+
+- Ruby, Java and C# blocks run as scripts, [any other language](DOCS.md#13-custom-languages) can be
+  added with a line, and [`extern`](DOCS.md#12-native-libraries-extern) calls C libraries.
+- [`v2 build`](DOCS.md#151-building-a-program) makes one executable from a script, with the
+  languages it uses in it if you like.
+- It runs on Linux on 64-bit Intel/AMD (x86-64); on Windows, inside WSL. V2 is young: things can
+  still change.
 
 ## Install
-
-Open a terminal, paste this line and press Enter:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/SirOxygenFish/v2-language/main/install.sh | sh
 ```
 
-It puts `v2` in `~/.v2/bin` and adds that folder to your PATH in your shell's startup files (it says
-which). Then open a new terminal. No `curl` (`curl: command not found`)? Install it
-(`sudo apt update && sudo apt install curl` on Ubuntu and Debian), or use `wget`, if you have it,
-instead:
+It puts `v2` in `~/.v2/bin` and that folder on your PATH, so open a new terminal afterwards. It
+needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or later). [DOCS
+2](DOCS.md#install) has the script's settings and installing by hand.
 
-```bash
-wget -qO- https://raw.githubusercontent.com/SirOxygenFish/v2-language/main/install.sh | sh
-```
+A script without blocks needs nothing else. For the others you need their language:
 
-As root, as in a container or a fresh WSL distro, leave out `sudo` in every command in this README:
-such a system has none. It has no package lists yet either: run `apt update` once before its first
-`apt install`.
+| For                                         | You need                                               |
+| ------------------------------------------- | ------------------------------------------------------ |
+| `@py` blocks, Python packages               | Python 3.10 or newer                                   |
+| `@js` and `@ts` blocks, npm packages        | Node.js 22.13 or newer (but not 23.0 or 23.1)          |
+| `@lua` blocks                               | Lua 5.4 or newer                                       |
+| `@c` and `@cpp` blocks, `v2 build`          | gcc or clang (for C++, `g++` or `clang++`)             |
+| `@rust`, `@zig`, `@go` blocks               | rustc and a C compiler; Zig 0.14 or newer; Go 1.21 or newer and a C compiler |
 
-Settings for the install script (another folder, PATH left alone, an older release, an archive
-you downloaded) and installing by hand are in [DOCS 2](DOCS.md#install).
+`v2 doctor` shows which of them V2 found, and what installs a missing one.
 
 ### Build from source
 
-You need Rust (stable, from [rustup.rs](https://rustup.rs)) and a C compiler
-(`sudo apt install build-essential`, or your distribution's equivalent). Then:
+With Rust (stable, from [rustup.rs](https://rustup.rs)) and a C compiler,
+`git clone https://github.com/SirOxygenFish/v2-language`, then `cargo install --path .` in that
+folder.
 
-```bash
-git clone https://github.com/SirOxygenFish/v2-language
-cd v2-language
-cargo install --path .
-```
+## First steps
 
-That puts `v2` in `~/.cargo/bin`, which rustup already put on your PATH.
-
-### Check that it works
-
-```bash
-v2 --version
-v2 doctor
-```
-
-`v2 doctor` shows every language (Python, Node.js, Lua, the compilers and the rest): found or not,
-its version and where it came from, with the command or the link that installs what is missing,
-except for Ruby, Java and C# (for Node.js it is a link, as distributions' own packages are often too
-old: [DOCS, Troubleshooting](DOCS.md#troubleshooting) has the steps). Its last lines sum it up, for
-example `ready: py, js, ts, lua`. The install script puts only `v2` on your computer; to read the
-whole language's guide offline, DOCS.md is in the release archive, next to `v2`.
-
-## Quickstart
-
-Make a folder for the examples, go into it, and create the first file:
-
-```bash
-mkdir -p ~/v2-examples && cd ~/v2-examples
-nano hello.v2
-```
-
-Paste the code of example 1 below, then Ctrl+O and Enter to save, Ctrl+X to quit (a bare system may
-have no `nano`: `apt install nano`). Any plain-text editor works, as long as it saves UTF-8.
-
-**1. Plain V2** (needs nothing else). Save this as `hello.v2`:
+**1. Plain V2.** Save this as `hello.v2`:
 
 ```v2
 let name = "world"
@@ -113,7 +82,7 @@ Hello, world!
 **2. A Python block** (needs Python). Save this as `stats.v2`:
 
 ```v2
-// A function from Python's standard library, and one written in Python right here.
+// Functions from Python's standard library, and one written in Python right here.
 import { mean, median } from py.statistics
 
 @py tools {
@@ -133,31 +102,7 @@ Run it with `v2 stats.v2`. It prints:
 mean 5, median 4, spread 8
 ```
 
-**3. A JavaScript block** (needs Node.js). Save this as `shout.v2`:
-
-```v2
-// A JavaScript function, called from V2 like any other.
-@js text {
-    function shout(s) { return s.toUpperCase() + "!" }
-    @export { shout }
-}
-import { shout } from text
-
-print(shout("hello from javascript"))
-
-// A block is also an expression: its last value comes back to V2.
-let lengths = @js { ["one", "two", "three"].map(w => w.length) }
-print(lengths)
-```
-
-Run it with `v2 shout.v2`. It prints:
-
-```text
-HELLO FROM JAVASCRIPT!
-[3, 3, 5]
-```
-
-**4. Your own program** (needs Python). Save this as `tour.v2`:
+**3. A bit of everything** (needs Python). Save this as `tour.v2`:
 
 ```v2
 // Functions, if/elif/else, lists, dicts and loops are V2's own.
@@ -180,7 +125,7 @@ for name, score in scores {
 }
 print(passed, len(passed), scores.get("bob") == null)
 
-// A block sees only what you pass in: @py(name) { ... } or @js(name: value) { ... }.
+// A block sees only what you pass in, and is a value: its last expression.
 let best = @py(scores) { max(scores, key=scores.get) }
 print("best: ${best}")
 
@@ -203,136 +148,72 @@ best: ada
 ForeignError ZeroDivisionError division by zero
 ```
 
-### One file to give away
-
-`v2 build` makes a program from a script (it needs a C compiler), and with `--pack` the languages
-that its blocks use are in it too:
+**4. One file to give away** (needs a C compiler):
 
 ```bash
 v2 build --pack stats.v2
 ./stats
 ```
 
-`stats` is one file, about 13 MB (64 MB with Node.js), and runs on another x86-64 Linux computer
-that has neither V2 nor Python, if its glibc is at least as new as yours. To see what the languages
-need, `--pack` runs the script once, as a real run, and lists the files used in `stats.packlist`,
-beside the script. Read the `packed:` list it prints before you give the program to someone: it says
-what went in. [DOCS 15.1](DOCS.md#151-building-a-program) has the rest.
-
-Coming from Python or JavaScript? [DOCS 2](DOCS.md#coming-from-python-or-javascript) has a table
-of what each thing is called in V2, and the rest of the language in short.
-
-`v2 check FILE` checks a script's V2 syntax, and the names it uses, without running it. The
-[docs](https://github.com/SirOxygenFish/v2-language/blob/main/DOCS.md) have the whole language:
-[the host language](https://github.com/SirOxygenFish/v2-language/blob/main/DOCS.md#3-the-host-language),
-[blocks](https://github.com/SirOxygenFish/v2-language/blob/main/DOCS.md#4-embedded-blocks),
-[sharing functions](https://github.com/SirOxygenFish/v2-language/blob/main/DOCS.md#6-sharing-functions-export-and-import),
-[packages](https://github.com/SirOxygenFish/v2-language/blob/main/DOCS.md#7-importing-foreign-packages)
-and a [cookbook](https://github.com/SirOxygenFish/v2-language/blob/main/DOCS.md#17-cookbook).
+`stats` holds the program and the Python it uses, about 13 MB (64 MB with Node.js), and runs on
+another x86-64 Linux computer that has neither V2 nor Python, if its glibc is at least as new as
+yours. `--pack` runs the script once to see which files its languages need, and lists what went in:
+read that list before you give the program to someone. Without `--pack`, the languages of its blocks
+must be on the machine, except compiled ones (`@c`, `@rust`, …).
 
 ## Python and npm packages
 
-V2 doesn't install packages: it uses the Python and Node.js that `v2 doctor` shows, with the
-packages installed for them. A Python package is imported with `import py.numpy as np` (or
-`import { mean } from py.statistics`), and a `helpers.py` next to the `.v2` file that imports it, or
-in the project folder (where the `v2.toml` of the script you run is), is `py.helpers`, and a
-`stages/clean.py` there is `py.stages.clean` (name yours unlike Python's own modules, such as `json`
-or `numbers`: one Python serves the whole run, with one module per name, and V2 says so when another
-came first). [DOCS 7](DOCS.md#7-importing-foreign-packages) has the rest, such as `.v2` files
-imported from another project. The name you `pip install` isn't always the one you import: PyYAML is
-`py.yaml`, opencv-python `py.cv2`, beautifulsoup4 `py.bs4`, Pillow `py.PIL`.
+V2 doesn't install packages: it uses those of the Python and Node.js that `v2 doctor` shows. In your
+project folder:
 
-- **npm:** in your project folder, `npm install lodash` (in WSL, check that `type -P npm` names
-  Linux's npm, as the Windows PATH that WSL adds can bring Windows' npm), then
-  `import { chunk } from js.lodash`. Names with other characters are quoted (`js."date-fns"`,
-  `js."@scope/pkg"`), a default export is `import { "default" as dayjs } from js.dayjs`, Node's own
-  modules are `js.fs`, `js.path` and so on, and a file of your own next to the script is
-  `import { f } from js."./helpers.js"` (a TypeScript one, `ts."./helpers.ts"`; `js.helpers`,
-  without `./`, means an npm package named helpers). If that file uses `import` or `export` and the
-  folder has a `package.json` that says `"type": "commonjs"` (what `npm init` writes since npm 11),
-  it needs `"type": "module"` there, or the extension `.mjs` (`.mts`). A function imported by name
-  brings its own properties too (`dayjs.extend`). For an ES module imported whole, what its default
-  export holds is under `.default`: `chalk.default.red("x")`.
-- **Python:** the system's Python refuses `pip install` outside a virtual environment ("externally-managed-environment"). On Debian and Ubuntu, apt's `python3-<name>`
-  packages (`sudo apt install python3-requests`) work with the system Python and need no `v2.toml`;
-  for others, make a virtual environment in your project folder:
+```bash
+npm install lodash                # then, in V2: import { chunk } from js.lodash
+python3 -m venv .venv             # on Ubuntu and Debian, first: sudo apt install python3-venv
+.venv/bin/pip install numpy       # then, in V2: import py.numpy as np
+```
 
-  ```bash
-  python3 -m venv .venv          # on Ubuntu and Debian, first: sudo apt install python3-venv
-  .venv/bin/pip install numpy
-  ```
+A file named `v2.toml` next to the script tells V2 about the Python environment:
 
-  and tell V2 to use it with a file named `v2.toml` next to your script (V2 uses the nearest
-  `v2.toml` in the script's folder or a folder above it; `venv` names the folder, not its
-  `python`):
+```toml
+[python]
+venv = ".venv"
+```
 
-  ```toml
-  [python]
-  venv = ".venv"
-  ```
+[DOCS 7](DOCS.md#7-importing-foreign-packages) has the rest: uv and conda, your own `.py` and `.js`
+files, packages whose import name differs.
 
-  (Activating it, `source .venv/bin/activate`, before running `v2` works too.)
-- **uv:** `uv add numpy` in your project (or `uv venv`, then `uv pip install numpy`), and the same
-  `v2.toml` (`[python]`, then `venv = ".venv"`); or run `uv run v2 main.v2`. uv's venvs have no
-  pip: install with `uv add` or `uv pip install`.
-- **conda (Anaconda, Miniconda):** run `v2` where the environment is activated
-  (`conda activate sales`): V2 finds its `python` first on `PATH`, as for an activated virtual
-  environment. Or name that Python in `v2.toml`, without `venv`, which is for virtual
-  environments only: `[lang.py]` and
-  `program = "/home/you/miniconda3/envs/sales/bin/python"`. Activated is the safer way: some
-  conda packages rely on what activation sets up. A `conda run` command needs
-  `--no-capture-output` after `run`, as V2 talks to Python over its input and output:
-  `program = "conda run --no-capture-output -n sales python"`.
+## Speed
 
-Python and Node.js start when the script first needs them, and packages load then. So what a package
-prints when it loads, and the error for a misspelled package name, usually come at the first call of
-an imported name, not at the `import` line ([DOCS 5](DOCS.md#when-a-language-starts) has the rules).
+The time V2 takes for 24 programs (loops, sorting, lists, dicts, strings, closures, JSON) on my
+machine, start-up taken off, at the median and at worst:
 
-## Known limitations
+|                            | Python 3.14's time         | Node.js 24's time            |
+| -------------------------- | -------------------------- | ---------------------------- |
+| a script's first run       | 0.4 of it, at worst the same | 2.5 times it, at worst 26  |
+| a program from `v2 build`  | 0.1 of it, at worst 0.4    | 0.6 of it, at worst 4.4 times |
 
-- **Linux on 64-bit Intel/AMD (x86-64) only:** V2 doesn't build for ARM or other CPUs.
-- **Values cross between languages as copies or handles:** numbers, strings, lists and dicts are
-  copied; anything else is a handle that works only in its own language (`to_data(h)` makes plain
-  data). Blocks don't see V2's variables (pass them in) and can't read standard input.
-- **A V2 function given to Python or JavaScript** can be called only while V2 is in a call to
-  that language, on its main thread: not from a helper thread or a timer.
-- **Ctrl+C and `exit(n)` stop at once:** `finally` blocks don't run, in any language.
-- **No REPL, no package manager of its own, no editor plugins.** V2 is young: syntax and
-  behavior may still change.
-
-The whole list, with the details, is in [DOCS](DOCS.md#known-limitations). Stuck? See its
-[Troubleshooting](DOCS.md#troubleshooting) and [FAQ](DOCS.md#faq).
-
-## Uninstall
-
-1. Delete the folder `.v2` in your home folder: it holds V2's caches, and V2 itself unless you
-   installed with `V2_INSTALL_DIR` or built it from source. With `V2_INSTALL_DIR`, also delete just
-   `v2` from that folder, not the folder; built from source, run `cargo uninstall v2`. If V2 was
-   ever killed, also delete the `v2-…` folders it left in your temp folder (`/tmp`, or `$TMPDIR`).
-2. Take it off your PATH: in each startup file `install.sh` changed (`~/.bashrc`, `~/.profile` or
-   `~/.bash_profile`, `~/.zshenv`;
-   `grep -ls 'added by install.sh' ~/.bashrc ~/.profile ~/.bash_profile ~/.zshenv` lists them),
-   delete the line `# V2 (added by install.sh)` and the line under it (and `~/.zshenv`, if that
-   leaves it empty); with fish, delete `~/.config/fish/conf.d/v2.fish` (under `$XDG_CONFIG_HOME`
-   instead, if you set it). With zsh and `$ZDOTDIR` set, the file is `$ZDOTDIR/.zshenv`.
-
-## Reporting bugs
-
-[Open an issue](https://github.com/SirOxygenFish/v2-language/issues/new/choose) and pick "Bug
-report". Include the smallest script that shows the problem, what you expected, what happened,
-and the output of `v2 doctor` (it includes V2's version and your system).
-[CONTRIBUTING.md](https://github.com/SirOxygenFish/v2-language/blob/main/CONTRIBUTING.md) explains
-how to build V2 and run its tests.
+After a run of more than 50 ms V2 builds a script without blocks in the background, so its later
+runs are as fast as a built program. A call from one language into another takes 4 to 12 µs: pass a
+whole list, not one item per call. [DOCS](DOCS.md#faq) has more under "Is it fast?".
 
 ## Read more
 
-- [DOCS.md](https://github.com/SirOxygenFish/v2-language/blob/main/DOCS.md): the language, from
-  the first script to the cookbook
-- [llms.txt](https://github.com/SirOxygenFish/v2-language/blob/main/llms.txt): the language in a
-  few hundred lines, for coding agents (or a quick refresher)
-- [INTERNALS.md](https://github.com/SirOxygenFish/v2-language/blob/main/INTERNALS.md): how it
-  works, for contributors
-- [ROADMAP.md](https://github.com/SirOxygenFish/v2-language/blob/main/ROADMAP.md): what's done and
-  what's next
+- [DOCS.md](https://github.com/SirOxygenFish/v2-language/blob/main/DOCS.md) is the whole language,
+  from the first script to the cookbook. Coming from Python or JavaScript? [Chapter
+  2](DOCS.md#coming-from-python-or-javascript) has a table of what each thing is called in V2. Stuck?
+  See its [Troubleshooting](DOCS.md#troubleshooting), [FAQ](DOCS.md#faq) and [Known
+  limitations](DOCS.md#known-limitations).
+- [llms.txt](https://github.com/SirOxygenFish/v2-language/blob/main/llms.txt) is the language in a
+  few hundred lines, for coding agents or as a quick refresher.
+- [INTERNALS.md](https://github.com/SirOxygenFish/v2-language/blob/main/INTERNALS.md) says how it
+  works, [ROADMAP.md](https://github.com/SirOxygenFish/v2-language/blob/main/ROADMAP.md) what's done
+  and what's next, and
+  [CONTRIBUTING.md](https://github.com/SirOxygenFish/v2-language/blob/main/CONTRIBUTING.md) how to
+  build V2 and run its tests.
+
+**Found a bug?** [Open an issue](https://github.com/SirOxygenFish/v2-language/issues/new/choose) with
+the smallest script that shows it, what you expected, what happened, and the output of `v2 doctor`.
+
+**Uninstall:** [DOCS 2](DOCS.md#uninstall) says what to delete.
 
 V2 is under the [MIT license](https://github.com/SirOxygenFish/v2-language/blob/main/LICENSE).
