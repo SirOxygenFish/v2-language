@@ -41,3 +41,21 @@ try { show(1, fails(2)) } catch e { print(e.type, e.message, len(e.trace)) }
 func forever(xs) { return forever(xs) }
 try { forever([1]) } catch e { print(e.type, e.message) }
 print(show(1, c: null))
+
+// A default is worked out before the functions of its own body are there; a function made in it finds them later.
+func named() { return "outer" }
+func early(a = named(), b = () => named(), c = b()) {
+    func named() { return 1 }
+    return [a, b(), c, named()]
+}
+print(early())
+func least(a = max(1, 2)) {
+    func max(a, b) { return "mine" }
+    return [a, max(1, 2)]
+}
+print(least())
+func missing(a = inner()) {
+    func inner() { return 1 }
+    return a
+}
+try { missing() } catch e { print(e.type, e.message) }

@@ -128,3 +128,11 @@ numbers: list [2, 1.5, 3, 2.6, 0.5, 9, "s", 3, 1.5]
 made: list [4, 2.0, "2", true, 1, "int", 3]
 deep: str deep
 after an error: list [2, "k"]
+a list from a dict: str s
+a function from a dict: list [2, "ss"]
+a list from a list: str s
+a list from a loop: str s
+a list from a dict's loop: str a
+a list from a call: str s
+a list from a dict beside an error: str s
+a list from a cache: str s

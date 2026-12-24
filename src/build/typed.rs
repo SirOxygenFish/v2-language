@@ -92,6 +92,10 @@ struct Index<'a> {
     /// surely declared the name by then: control gets past a `let` only through it.
     seen: HashSet<Var>,
     sure: HashSet<usize>,
+    /// The functions whose defaults are being walked, and the name uses there of what their own bodies
+    /// declare, which isn't there yet then, not even a `func`.
+    binding: Vec<Scope>,
+    early: HashSet<usize>,
     /// The names an assignment may change, and those of them it may in a function made in their
     /// scope: what is called can change these.
     changed: HashSet<Var>,
@@ -136,6 +140,9 @@ impl<'a> Index<'a> {
         if own && self.seen.contains(&v) {
             self.sure.insert(at);
             return;
+        }
+        if self.binding.contains(&v.0) {
+            self.early.insert(at);
         }
         let outer = self.stack.iter().rev().skip_while(|s| **s != v.0).skip(1);
         let more: Vec<Var> = outer.filter_map(|s| Some((*s, self.names.get(s)?.iter().rposition(|n| &**n == text)? as u32))).collect();
@@ -224,6 +231,7 @@ impl<'a> Index<'a> {
         let sc = Scope::Func(addr(d));
         self.enter(sc, &d.layout);
         self.stacks.insert(addr(d), self.stack.clone());
+        self.binding.push(sc);
         for (i, (p, def)) in d.params.iter().enumerate() {
             if let Some(e) = def {
                 self.expr(e);
@@ -234,6 +242,7 @@ impl<'a> Index<'a> {
         if let Some(r) = &d.rest {
             self.bind(r);
         }
+        self.binding.pop();
         match &d.body {
             FuncBody::Block(b) => {
                 for s in &b.stmts {
@@ -449,11 +458,11 @@ impl<'a> Plan<'a> {
     }
 
     /// The function `callee` names, when nothing can change that: a `func` whose name the program never
-    /// assigns to.
+    /// assigns to, there before anything of its scope runs, but for that function's own defaults.
     pub(super) fn known(&self, callee: &Expr) -> Option<&'a FuncDecl> {
         let v = self.ix.uses.get(&addr(callee))?;
         match self.ix.decls.get(v)? {
-            Decl::Func(d) if !self.ix.changed.contains(v) => Some(d),
+            Decl::Func(d) if !self.ix.changed.contains(v) && !self.ix.early.contains(&addr(callee)) => Some(d),
             _ => None,
         }
     }

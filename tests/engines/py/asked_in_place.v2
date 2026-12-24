@@ -35,3 +35,20 @@ print(was)
 print(rows)
 print(h == null, null != h, rows[0] == null)
 print("${mark}${h}${mark}")
+
+// An index of a handle goes to its language, and so does what is in it: functions that are called with anything then.
+@py {
+    class Table:
+        def __getitem__(self, f): return f("text")
+        def __setitem__(self, f, v): f["keep"](v)
+    def table(): return Table()
+    @export { table }
+}
+import { table } from @py
+func kind(x) { return type(x) }
+let kept = 1
+func keep(x) { kept = x }
+let asked = table()
+print(asked[kind], kind(1))
+asked[{keep: keep}] = "kept"
+print(kept)

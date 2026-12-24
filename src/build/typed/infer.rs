@@ -627,11 +627,8 @@ impl<'a> Walk<'a, '_> {
 
     /// What a loop over `v` with two variables gives them: a place or a key, and what is there.
     fn each(&mut self, v: &Val) -> (Val, Val) {
-        if v.kinds & FOREIGN != 0 {
-            return (Val::any(), Val::any());
-        }
         let first = if v.kinds & DICT != 0 { STR } else { 0 } | if v.kinds & (LIST | STR | BYTES) != 0 { INT } else { 0 };
-        (Val::of(first), self.item(v, None))
+        (if v.kinds & FOREIGN != 0 { Val::any() } else { Val::of(first) }, self.item(v, None))
     }
 
     fn assign(&mut self, target: &'a Target, op: Option<BinOp>, v: Val, value: &'a Expr) {
@@ -653,8 +650,9 @@ impl<'a> Walk<'a, '_> {
                 self.assign_at(o, Some(&name.text), op, v, value);
             }
             Target::Index(o, i, _) => {
-                self.expr(i);
+                let at = self.expr(i);
                 self.assign_at(o, literal(i), op, v, value);
+                self.ask(o, &at);
             }
         }
     }
@@ -675,6 +673,13 @@ impl<'a> Walk<'a, '_> {
         o.dicts.iter().for_each(|&s| self.g.put(s, key, &v));
         let there = self.item(o, key).kinds;
         self.places.insert(addr(obj), there);
+    }
+
+    /// An index of `obj`, worked out before: its language gets it when that is a handle.
+    fn ask(&mut self, obj: &Expr, index: &Val) {
+        if self.vals[&addr(obj)].kinds & FOREIGN != 0 {
+            self.g.give(index);
+        }
     }
 
     /// A block: it gets its arguments and the names it takes from V2, and gives anything.
@@ -806,7 +811,7 @@ impl<'a> Walk<'a, '_> {
         }
         if f.open || f.kinds & FOREIGN != 0 {
             self.give_all(given);
-            r = Val::any();
+            r.add(&Val::any());
         }
         r
     }
@@ -1021,7 +1026,8 @@ impl<'a> Walk<'a, '_> {
             }
             ExprKind::Index { obj, index, .. } => {
                 let o = self.expr(obj);
-                self.expr(index);
+                let at = self.expr(index);
+                self.ask(obj, &at);
                 self.item(&o, literal(index))
             }
             ExprKind::Slice { obj, lo, hi, .. } => {
@@ -1060,20 +1066,16 @@ impl<'a> Walk<'a, '_> {
         }
     }
 
-    /// What is at a place of `o`: under `key`, or at one worked out as the program runs.
+    /// What is at a place of `o`: under `key`, or at one worked out as the program runs. (One that may be anything
+    /// may also be what the program itself has there, in a list or a dict that no other code has.)
     fn item(&self, o: &Val, key: Option<&str>) -> Val {
-        if o.kinds & FOREIGN != 0 {
-            return Val::any();
-        }
-        let v = self.g.items(&o.lists).or(&Val::of(o.kinds & STR | if o.kinds & BYTES != 0 { INT } else { 0 }));
-        o.dicts.iter().fold(v, |v, &s| v.or(&self.g.read(s, key)))
+        let v = if o.kinds & FOREIGN != 0 { Val::any() } else { Val::of(o.kinds & STR | if o.kinds & BYTES != 0 { INT } else { 0 }) };
+        o.dicts.iter().fold(v.or(&self.g.items(&o.lists)), |v, &s| v.or(&self.g.read(s, key)))
     }
 
     fn member(&self, o: &Val, name: &str) -> Val {
-        if o.kinds & (FOREIGN | ERROR) != 0 || o.open {
-            return Val::any();
-        }
-        o.dicts.iter().fold(Val::default(), |v, &s| v.or(&self.g.read(s, Some(name))))
+        let v = if o.kinds & (FOREIGN | ERROR) != 0 || o.open { Val::any() } else { Val::default() };
+        o.dicts.iter().fold(v, |v, &s| v.or(&self.g.read(s, Some(name))))
     }
 
     /// `a op b`; a list it makes is `at`'s.

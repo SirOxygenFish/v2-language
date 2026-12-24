@@ -551,3 +551,46 @@ func fails(k) {
     return n
 }
 say("after an error", [fails(false), fails("k")])
+
+// -- what comes from elsewhere, or is the program's own when nothing does
+
+let own_field = [1]
+let settings = from_json("null") ?? {rows: own_field, both: x => x + x}
+let from_member = settings.rows
+from_member[0] = "s"
+say("a list from a dict", own_field[0])
+let both = settings.both
+say("a function from a dict", [both(1), both("s")])
+let own_item = [1]
+let from_item = (from_json("null") ?? [own_item])[0]
+from_item[0] = "s"
+say("a list from a list", own_item[0])
+let own_each = [1]
+for xs in from_json("null") ?? [own_each] {
+    xs[0] = "s"
+}
+say("a list from a loop", own_each[0])
+let own_pair = [1]
+for k, xs in from_json("null") ?? {a: own_pair} {
+    xs[0] = k
+}
+say("a list from a dict's loop", own_pair[0])
+let own_result = [1]
+let maker = from_json("null") ?? (() => own_result)
+let from_call = maker()
+from_call[0] = "s"
+say("a list from a call", own_result[0])
+let own_beside = [1]
+let from_beside = [error("Odd", "no"), {rows: own_beside}][1].rows
+from_beside[0] = "s"
+say("a list from a dict beside an error", own_beside[0])
+let cache = {}
+let cached = [1]
+for name in ["a", "b"] {
+    cache[name] = cached
+}
+cache["c" + "d"] = from_json("[3]")
+for xs in cache.values() {
+    xs[0] = "s"
+}
+say("a list from a cache", cached[0])
