@@ -1,0 +1,204 @@
+// Where a name is surely declared a built program reads and writes it without a look; everywhere else
+// a use before the declaration goes to the name outside, or is an error, in each round of a loop anew.
+let x = "file"
+let n = 100
+
+func rounds() {
+    let seen = []
+    for i in 0..3 {
+        if i > 0 {
+            seen.push(x)
+            n += 1
+        }
+        let x = i
+        let n = i * 10
+        x += 5
+        n = n + x
+        seen.push(x)
+        seen.push(n)
+    }
+    return seen
+}
+print(rounds(), n)
+
+func skips(items) {
+    let out = []
+    for item in items {
+        if item == null {
+            continue
+        }
+        let text = "<" + item
+        if item == "stop" {
+            break
+        }
+        text += ">"
+        out.push(text)
+    }
+    return out
+}
+print(skips(["a", null, "b", "stop", "c"]))
+
+func thrown(k) {
+    try {
+        if k == 1 {
+            throw "early"
+        }
+        let x = "in try"
+        if k == 2 {
+            throw x
+        }
+        x = x + "!"
+        return x
+    } catch e {
+        let kept = e.message
+        e = "over"
+        return [kept, e, x]
+    } finally {
+        n = n + 1000
+    }
+}
+print(thrown(1), thrown(2), thrown(3), n)
+
+func undeclared(k) {
+    let r = null
+    try {
+        if k {
+            r = later
+        }
+        later = 2
+    } catch e {
+        r = [e.type, e.message]
+    }
+    let later = 1
+    return [r, later]
+}
+print(undeclared(true))
+print(undeclared(false))
+
+func constant() {
+    const LIMIT = 3
+    let errors = []
+    try {
+        LIMIT = 4
+    } catch e {
+        errors.push(e.type)
+    }
+    try {
+        LIMIT += 4
+    } catch e {
+        errors.push(e.type)
+    }
+    errors.push(LIMIT)
+    return errors
+}
+print(constant())
+
+// A parameter: assigned to, declared again in a block of the body, used by a later default, the rest list.
+func params(a, b = a + 1, c = [a, b], ...more) {
+    a = a * 2
+    b += a
+    c = c.copy()
+    c.push(b)
+    more.push(a)
+    more = more.copy()
+    return [a, b, c, more]
+}
+print(params(1))
+print(params(1, 2, [3], 4, 5))
+func again(x) {
+    let out = []
+    for i in 0..2 {
+        out.push(x)
+        x += "+"
+        let now = x
+        let x = [now, i]
+        x.push("in")
+        out.push(x)
+    }
+    out.push(x)
+    return out
+}
+print(again("one"), x)
+func fixed(x) {
+    x += 1
+    if x == 2 {
+        x = x + 10
+        const x = x * 2
+        try {
+            x = 0
+        } catch e {
+            return [x, e.type]
+        }
+    }
+}
+print(fixed(1))
+
+// Loop variables are names like others.
+func loops() {
+    let out = []
+    for i in 0..3 {
+        let first = i
+        i = i * 10
+        out.push(first + i)
+    }
+    for i, word in ["p", "q"] {
+        word += str(i)
+        i += 1
+        out.push([i, word])
+    }
+    for key, value in {k: 1} {
+        key = key + "!"
+        value = [value]
+        out.push([key, value])
+    }
+    let k = 0
+    while k < 2 {
+        k += 1
+        let twice = k * 2
+        twice += 1
+        out.push(twice)
+    }
+    return out
+}
+print(loops())
+
+// Functions made in the scope use its names whenever they are called.
+func closures() {
+    let early = () => hidden
+    let error = null
+    try {
+        early()
+    } catch e {
+        error = e.type
+    }
+    let hidden = "there"
+    let bump = () => {
+        hidden += "!"
+        return hidden
+    }
+    bump()
+    let was = hidden
+    hidden = "new"
+    return [error, was, bump(), early()]
+}
+print(closures())
+
+// One written after the declaration can be called before it.
+func hoisted() {
+    let out = []
+    for i in 0..2 {
+        try {
+            out.push(peek())
+        } catch e {
+            out.push(e.type)
+        }
+        let late = i
+        func peek() {
+            return late
+        }
+        late += 5
+        out.push(peek())
+    }
+    return out
+}
+print(hoisted())

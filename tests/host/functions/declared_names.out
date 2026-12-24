@@ -1,0 +1,13 @@
+[5, 5, "file", 6, 16, "file", 7, 27] 102
+["<a>", "<b>"]
+["early", "over", "file"] ["in try", "over", "file"] in try! 3102
+[["NameError", "'later' is used before it is declared: its declaration comes later"], 1]
+[["NameError", "'later' is used before it is declared: its declaration comes later"], 1]
+["TypeError", "TypeError", 3]
+[2, 4, [1, 2, 4], [2]]
+[2, 4, [3, 4], [4, 5, 2]]
+["one", ["one+", 0, "in"], "one+", ["one++", 1, "in"], "one++"] file
+[24, "TypeError"]
+[0, 11, 22, [1, "p0"], [2, "q1"], ["k!", [1]], 3, 5]
+["NameError", "there!", "new!", "new!"]
+["NameError", 5, "NameError", 6]

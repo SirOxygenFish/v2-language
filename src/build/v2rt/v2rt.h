@@ -633,16 +633,20 @@ void v2_ended(Frame **F, int nf, V *t, int nt, V *L, int nl); /* aborts if one o
 #endif
 Frame *v2_frame(const Layout *l, Frame *parent); /* holds parent */
 void v2_leave(Frame *f);                         /* a scope ends: its frame, trimmed if held (5.6) */
+/* *s into *out, which holds nothing. (Field by field: a value copied whole goes through a vector
+ * register, and reading its tag back then stalls on store forwarding.) */
+static inline void v2_copy(const V *s, V *out) {
+    uint8_t t = s->t;
+    Obj *o = s->o;
+    out->w = t;
+    out->o = o;
+    if (V2_ISOBJ(t)) o->rc++;
+}
 /* A slot of a scope whose slots are C variables (23.2) or of a frame, read and written in place:
  * 1 when it goes by name instead (empty: not declared yet; a write to a constant), nothing done. */
-/* (Field by field: a value copied whole goes through a vector register, and reading its tag back
- * then stalls on store forwarding.) */
 static inline int v2_rget(const V *s, V *out) {
-    uint8_t t = s->t;
-    if (t == T_EMPTY) return 1;
-    out->w = t;
-    out->i = s->i;
-    if (V2_ISOBJ(t)) s->o->rc++;
+    if (s->t == T_EMPTY) return 1;
+    v2_copy(s, out);
     return 0;
 }
 static inline int v2_rset(V *s, V *v) {
@@ -913,11 +917,7 @@ static inline int v2_isnum(const V *v) { return v->t == T_FLOAT || v->t == T_INT
 static inline double v2_dbl(const V *v) { return v->t == T_FLOAT ? v->f : (double)v->i; }
 static inline int v2_at_slot(const V *v, V *out) {
     if (!v) return 0;
-    uint8_t t = v->t;
-    int64_t p = v->i;
-    if (V2_ISOBJ(t)) v->o->rc++;
-    out->w = t;
-    out->i = p;
+    v2_copy(v, out);
     return 1;
 }
 static inline int v2_at_name(const V *o, const V *k, V *out) {

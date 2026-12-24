@@ -84,8 +84,10 @@ struct Index<'a> {
     module_fns: HashSet<usize>,
     /// Every name the program assigns to.
     assigned: HashSet<&'a str>,
-    /// What the walk has seen declared so far.
+    /// What the walk has seen declared so far, and the name uses (as in `uses`) whose own function has
+    /// surely declared the name by then: control gets past a `let` only through it.
     seen: HashSet<Var>,
+    sure: HashSet<usize>,
     /// Names assigned to in a function made in their scope: what is called can change them.
     reached: HashSet<Var>,
     /// A name whose hops led to another name: the scopes here are not the resolver's, so nothing
@@ -119,6 +121,15 @@ impl<'a> Index<'a> {
             return None;
         }
         Some((sc, index))
+    }
+
+    /// `at` uses the name `v` (`uses`, `sure`).
+    fn used(&mut self, at: usize, v: Var) {
+        self.uses.insert(at, v);
+        let own = self.stack.iter().rev().take_while(|s| **s != v.0).all(|s| !matches!(s, Scope::Func(_)));
+        if own && self.seen.contains(&v) {
+            self.sure.insert(at);
+        }
     }
 
     fn enter(&mut self, sc: Scope, names: &[Rc<str>]) {
@@ -198,6 +209,7 @@ impl<'a> Index<'a> {
             self.seen.insert((sc, p.slot));
             self.decls.insert((sc, p.slot), Decl::Param(d, i));
         }
+        self.seen.extend(d.rest.iter().map(|r| (sc, r.slot)));
         match &d.body {
             FuncBody::Block(b) => {
                 for s in &b.stmts {
@@ -231,7 +243,7 @@ impl<'a> Index<'a> {
                         self.assigned.insert(&n.text);
                         self.assign(&n.text);
                         if let Some(v) = self.var(*loc, &n.text) {
-                            self.uses.insert(addr(n), v);
+                            self.used(addr(n), v);
                         }
                     }
                     Target::Member(o, _) => self.expr(o),
@@ -289,7 +301,11 @@ impl<'a> Index<'a> {
                 self.func(d);
             }
             StmtKind::Block(b) => b.args.iter().for_each(|(_, x)| self.expr(x)),
-            StmtKind::Import { .. } | StmtKind::EngineImport(_) | StmtKind::Extern(_) => {}
+            StmtKind::Import { alias, .. } => {
+                let sc = *self.stack.last().expect("a scope");
+                self.seen.insert((sc, alias.slot));
+            }
+            StmtKind::EngineImport(_) | StmtKind::Extern(_) => {}
         }
     }
 
@@ -297,7 +313,7 @@ impl<'a> Index<'a> {
         match &e.kind {
             ExprKind::Name(n, loc) => {
                 if let Some(v) = self.var(*loc, n) {
-                    self.uses.insert(addr(e), v);
+                    self.used(addr(e), v);
                 }
             }
             ExprKind::Call { callee, args, .. } => {
@@ -409,6 +425,17 @@ impl<'a> Plan<'a> {
     /// Whether nothing but its own function's statements assigns to the target `n`.
     pub(super) fn steady(&self, n: &Name) -> bool {
         self.ix.uses.get(&addr(n)).is_some_and(|v| !self.ix.reached.contains(v))
+    }
+
+    /// Whether the name `e` is surely declared where it is read.
+    pub(super) fn declared(&self, e: &Expr) -> bool {
+        self.ix.sure.contains(&addr(e))
+    }
+
+    /// Whether the target `n` is surely declared there, and no constant: an assignment needs no look.
+    pub(super) fn settable(&self, n: &Name) -> bool {
+        let constant = |v| matches!(self.ix.decls.get(v), Some(Decl::Const(_)));
+        self.ix.sure.contains(&addr(n)) && self.ix.uses.get(&addr(n)).is_some_and(|v| !constant(v))
     }
 
     /// The function a name holds, if typed code can call it: a `func` of a file's top level

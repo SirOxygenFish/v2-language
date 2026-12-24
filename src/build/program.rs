@@ -766,6 +766,10 @@ impl At {
     }
 }
 
+/// A slot of `L` made one that isn't declared yet, around its number: a line of its own, which
+/// `close_function` finds again.
+const EMPTY: (&str, &str) = ("    L[", "].t = T_EMPTY;\n");
+
 /// The state of the C function being written.
 #[derive(Default)]
 struct Fun {
@@ -805,6 +809,8 @@ struct Fun {
     iters: usize,
     ranges: usize,
     methods: usize,
+    /// It has code that tells a slot of `L` not declared yet from others (`by_name`, `held`).
+    empties: bool,
 }
 
 /// What must hold before a number is computed or a value read in place: C tests, in their order.
@@ -1245,6 +1251,7 @@ impl<'a> Gen<'a> {
         if regs.is_empty() {
             return format!("{env}, NULL, L");
         }
+        self.f.empties = true;
         let rs = match self.reg_tables.get(&regs) {
             Some(&k) => k,
             None => {
@@ -1276,9 +1283,7 @@ impl<'a> Gen<'a> {
         let lsym = self.layout(layout, None);
         if reusable {
             let (base, n) = (self.f.nl, layout.len());
-            for k in base..base + n {
-                self.line(format!("L[{k}].t = T_EMPTY;"));
-            }
+            self.empty(base..base + n);
             return Sc::Reg { base, n, layout: lsym };
         }
         let d = self.f.depth;
@@ -1286,6 +1291,13 @@ impl<'a> Gen<'a> {
         let env = self.env();
         self.line(format!("F[{d}] = v2_frame({lsym}, {env});"));
         Sc::Heap(format!("F[{d}]"))
+    }
+
+    /// The slots `L[at]`, not declared yet.
+    fn empty(&mut self, at: std::ops::Range<usize>) {
+        for k in at {
+            let _ = write!(self.f.code, "{}{k}{}", EMPTY.0, EMPTY.1);
+        }
     }
 
     fn enter(&mut self, sc: Sc) {
@@ -1514,7 +1526,9 @@ impl<'a> Gen<'a> {
     /// an error, where anything may.
     fn close_function(out: &mut String, f: &Fun, own: usize) {
         Self::locals(out, f);
-        out.push_str(&f.code);
+        // (A slot that nothing tells from a declared one needs no T_EMPTY.)
+        let needless = |l: &&str| !f.empties && l.starts_with(EMPTY.0) && l.ends_with(EMPTY.1);
+        f.code.split_inclusive('\n').filter(|l| !needless(l)).for_each(|l| out.push_str(l));
         let end = |out: &mut String, r| {
             for (n, p) in [(f.max_t, "t"), (f.max_l, "L")] {
                 if n > BIG_TEMPS {
@@ -1565,7 +1579,7 @@ impl<'a> Gen<'a> {
             for entry in self.typed.fx_entry(d) {
                 self.line(entry);
             }
-            self.line(format!("for (int k = 0; k < {nslots}; k++) L[k].t = T_EMPTY;"));
+            self.empty(0..nslots);
             let slots = d.params.iter().map(|(p, _)| p.slot).chain(d.rest.iter().map(|r| r.slot));
             for (k, slot) in slots.enumerate() {
                 self.line(format!("v2_put(&L[{slot}], a[{k}]); a[{k}].t = T_NULL;"));
@@ -2161,7 +2175,7 @@ impl<'a> Gen<'a> {
                 let sc = self.open(layout, unseen_body(body));
                 self.enter(sc);
                 let first_slot = self.place(0, first.slot).lvalue(first.slot);
-                self.line(format!("V2_SET({first_slot}, T_INT, i, ri[{k}]); {first_slot}.konst = 0;"));
+                self.line(format!("V2_SET({first_slot}, T_INT, i, ri[{k}]);"));
                 self.loop_body(body, d, &brk, &cont, fins);
                 self.put_label(&cont);
                 self.line(format!("ri[{k}]++;"));
@@ -2275,10 +2289,14 @@ impl<'a> Gen<'a> {
                 match (op, at) {
                     (None, Some((at, i))) => {
                         let lv = at.lvalue(i);
-                        let ctx = self.by_name();
                         // (Straight there when what it held needs no letting go of.)
-                        let ready = format!("{lv}.t <= T_FLOAT && !{lv}.konst && ");
-                        self.fill(value, &lv, &ready, |g, r| g.check(format!("v2_rset(&{lv}, &t[{r}]) && v2_assign_r({ctx}, {}, {i}, &t[{r}], {ns})", at.frame())));
+                        if self.typed.settable(n) {
+                            self.fill(value, &lv, &format!("{lv}.t <= T_FLOAT && "), |g, r| g.line(format!("v2_replace(&{lv}, &t[{r}]);")));
+                        } else {
+                            let ctx = self.by_name();
+                            let ready = format!("{lv}.t <= T_FLOAT && !{lv}.konst && ");
+                            self.fill(value, &lv, &ready, |g, r| g.check(format!("v2_rset(&{lv}, &t[{r}]) && v2_assign_r({ctx}, {}, {i}, &t[{r}], {ns})", at.frame())));
+                        }
                     }
                     (None, None) => {
                         let r = self.expr(value);
@@ -2295,17 +2313,28 @@ impl<'a> Gen<'a> {
                         let general = self.f.general;
                         self.f.general |= !fast.is_empty();
                         let old = self.alloc();
-                        let ctx = self.by_name();
                         // What x holds is read before the value, but where the value can't change it.
                         let steady = matches!(at, At::Reg(..)) || self.typed.steady(n);
-                        let first = if steady { format!("{lv}.t == T_EMPTY") } else { format!("v2_rget(&{lv}, &t[{old}])") };
-                        self.check(format!("{first} && v2_get_old_r({ctx}, {ns}, &t[{old}])"));
+                        // (By name when it isn't declared yet, or a constant.)
+                        let ctx = if self.typed.settable(n) { None } else { Some(self.by_name()) };
+                        match &ctx {
+                            Some(ctx) => {
+                                let first = if steady { format!("{lv}.t == T_EMPTY") } else { format!("v2_rget(&{lv}, &t[{old}])") };
+                                self.check(format!("{first} && v2_get_old_r({ctx}, {ns}, &t[{old}])"));
+                            }
+                            None if steady => {}
+                            None => self.line(format!("v2_copy(&{lv}, &t[{old}]);")),
+                        }
                         let r = self.expr(value);
                         let opsite = self.site(op_span);
                         let op = op_name(op);
-                        let general_op = format!("v2_compound_r({ctx}, &{lv}, {}, {i}, {op}, {opsite}, {ns}, &t[{old}], &t[{r}])", at.frame());
+                        // (What was read by name stays.)
+                        let (read, general_op) = match ctx {
+                            Some(ctx) => ("v2_rget", format!("v2_compound_r({ctx}, &{lv}, {}, {i}, {op}, {opsite}, {ns}, &t[{old}], &t[{r}])", at.frame())),
+                            None => ("v2_copy", format!("v2_compound_slot(&{lv}, {op}, {opsite}, &t[{old}], &t[{r}])")),
+                        };
                         self.check(match steady {
-                            true => format!("v2_onto(&{lv}, {op}, &t[{r}]) && (v2_rget(&{lv}, &t[{old}]), {general_op})"),
+                            true => format!("v2_onto(&{lv}, {op}, &t[{r}]) && ({read}(&{lv}, &t[{old}]), {general_op})"),
                             false => format!("v2_cnum(&{lv}, {op}, &t[{old}], &t[{r}]) && {general_op}"),
                         });
                         self.f.general = general;
@@ -2417,15 +2446,16 @@ impl<'a> Gen<'a> {
     /// somewhere: each way's test and its C.
     fn onto_code(&mut self, op: BinOp, n: &Name, loc: Loc, lv: &str, value: &Expr) -> Vec<(String, String)> {
         let x = Expr { kind: ExprKind::Name(n.text.clone(), loc), span: n.span };
+        let open = if self.typed.settable(n) { String::new() } else { format!(" && !{lv}.konst") };
         let mut out: Vec<(String, String)> = self.numbers(op, &x, value).into_iter().map(|c| {
             let set = if c.tag == "T_INT" { format!("{lv}.i = {};", c.value) } else { format!("double v = {}; V2_SET({lv}, T_FLOAT, f, v);", c.value) };
-            (format!("!{lv}.konst && {}", c.guard), set)
+            (c.guard + &open, set)
         })
         .collect();
         if op != BinOp::Add || self.f.general || self.f.slow {
             return out;
         }
-        let text = format!("{lv}.t == T_STR && !{lv}.konst");
+        let text = format!("{lv}.t == T_STR{open}");
         if let ExprKind::Str(s) = &value.kind {
             let s = self.s(s);
             return vec![(text, format!("v2_str_append(&{lv}, ({s})->p, ({s})->len);"))];
@@ -2752,7 +2782,8 @@ impl<'a> Gen<'a> {
             return None;
         }
         let p = self.spot(e, g)?;
-        if matches!(e.kind, ExprKind::Name(..)) {
+        if matches!(e.kind, ExprKind::Name(..)) && !self.typed.declared(e) {
+            self.f.empties = true;
             g.add(format!("{} != T_EMPTY", field(&p, "t")));
         }
         Some(p)
@@ -2962,7 +2993,13 @@ impl<'a> Gen<'a> {
             None => self.num_code(e).iter().map(|n| (n.guard.clone(), n.set(to))).collect(),
         };
         let read = match &e.kind {
-            ExprKind::Name(_, Loc::Slot { hops, index }) => Some(format!("!v2_rget(&{}, &{to})", self.place(*hops, *index).lvalue(*index))),
+            ExprKind::Name(_, Loc::Slot { hops, index }) => {
+                let from = self.place(*hops, *index).lvalue(*index);
+                if ready.is_empty() && self.typed.declared(e) {
+                    return self.line(format!("v2_copy(&{from}, &{to});"));
+                }
+                Some(format!("!v2_rget(&{from}, &{to})"))
+            }
             ExprKind::Member { obj, name, optional: false } => self.at_code(obj, Err(&name.text), to),
             ExprKind::Index { obj, index, .. } => self.at_code(obj, Ok(index), to),
             _ => None,
@@ -3165,6 +3202,10 @@ impl<'a> Gen<'a> {
             ExprKind::Bytes(b) => {
                 let sym = self.bytes(b);
                 self.line(format!("V2_LIT(t[{r}], T_BYTES, {sym});"));
+            }
+            ExprKind::Name(_, Loc::Slot { hops, index }) if self.typed.declared(e) => {
+                let from = self.place(*hops, *index).lvalue(*index);
+                self.line(format!("v2_copy(&{from}, &t[{r}]);"));
             }
             ExprKind::Name(n, loc) => self.name(n, *loc, e.span, r),
             ExprKind::FStr(parts) => {
