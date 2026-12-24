@@ -29,6 +29,14 @@ type R<T> = Result<T, Refuse>;
 const MAX_SPECS: usize = 4;
 /// Bails after which an entry stops trying its typed code.
 const MAX_BAILS: u32 = 3;
+/// Most braces open at once: clang takes 256.
+const MAX_NEST: usize = 200;
+/// How a typed function bails: straight to the entry, whichever calls are open, as none of them holds
+/// anything. With no check after each call the C compiler also puts a function's calls of itself in
+/// line, as it does with C's own.
+const LEAVE: &str = "static void *v2t_out[5];
+static __attribute__((noinline, noreturn, cold)) void v2t_leave(void) { __builtin_longjmp(v2t_out, 1); }
+";
 
 fn addr<T>(x: &T) -> usize {
     x as *const T as usize
@@ -463,11 +471,11 @@ impl<'a> Plan<'a> {
         let s = &self.specs[k];
         let mut o = String::new();
         let params: String = s.args.iter().enumerate().map(|(i, &t)| format!("{} p{i}, ", c_type(t).unwrap_or("int"))).collect();
-        let _ = writeln!(o, "static {} tw{k}({params}int64_t d) {{", c_type(s.ret).unwrap_or("int"));
+        let _ = writeln!(o, "static inline {} tw{k}({params}int64_t d) {{", c_type(s.ret).unwrap_or("int"));
         o.push_str(&w.decls());
-        let _ = writeln!(o, "    if (d < 0 || SP() < v2t_floor) goto bail;");
+        let _ = writeln!(o, "    if (d < 0 || (uintptr_t)__builtin_frame_address(0) < v2t_floor) goto bail;");
         o.push_str(&w.code);
-        let _ = writeln!(o, "    return 0;\nbail:\n    v2t_bail = 1;\n    return 0;\n}}\n");
+        let _ = writeln!(o, "    return 0;\nbail:\n    v2t_leave();\n}}\n");
         o
     }
 
@@ -660,7 +668,8 @@ impl<'a> Plan<'a> {
         o.push_str("\n/* Typed code (INTERNALS 23.2). */\n#include <math.h>\n");
         o.push_str(NUMBERS);
         let nentries = ok.len() + self.regions.len();
-        let _ = writeln!(o, "static int v2t_bail;\nstatic uintptr_t v2t_floor;\nstatic int v2t_bails[{}];", nentries.max(1));
+        let _ = writeln!(o, "static uintptr_t v2t_floor;\nstatic int v2t_bails[{}];", nentries.max(1));
+        o.push_str(LEAVE);
         for (&v, &id) in self.statics.borrow().iter() {
             if let Some(ct) = c_type(self.guess(v)).filter(|_| self.guess(v) != Ty::Null) {
                 let _ = writeln!(o, "static {ct} g{id};");
@@ -669,7 +678,7 @@ impl<'a> Plan<'a> {
         for &k in &ok {
             let s = &self.specs[k];
             let params: Vec<String> = s.args.iter().enumerate().map(|(i, &t)| format!("{} p{i}", c_type(t).unwrap_or("int"))).collect();
-            let _ = writeln!(o, "static {} tw{k}({}int64_t d);", c_type(s.ret).unwrap_or("int"), params.iter().map(|p| format!("{p}, ")).collect::<String>());
+            let _ = writeln!(o, "static inline {} tw{k}({}int64_t d);", c_type(s.ret).unwrap_or("int"), params.iter().map(|p| format!("{p}, ")).collect::<String>());
         }
         for &k in &ok {
             o.push_str(&self.specs[k].c);
@@ -717,10 +726,9 @@ impl<'a> Plan<'a> {
             entry_checks(&mut o, &u, "P", fx);
             o.push_str(&loads(&u, "P"));
             let _ = writeln!(o, "    int64_t d = v2_typed_room({}, &v2t_floor);", bound(&u));
-            let _ = writeln!(o, "    v2t_bail = 0;");
+            let _ = writeln!(o, "    if (__builtin_setjmp(v2t_out)) {{ v2t_bails[{b}]++; return 0; }}");
             let args: String = s.args.iter().enumerate().map(|(i, &t)| format!("{}, ", if t == Ty::Null { "0".into() } else { load(&format!("a[{i}]"), t) })).collect();
             let _ = writeln!(o, "    {} r = tw{k}({args}d);", c_type(s.ret).unwrap_or("int"));
-            let _ = writeln!(o, "    if (v2t_bail) {{ v2t_bails[{b}]++; return 0; }}");
             o.push_str(&stores(&u, "P"));
             let _ = writeln!(o, "    {}", if s.ret == Ty::Null { "*ret = V2_NULLV;".to_string() } else { store("(*ret)", "r", s.ret) });
             if s.ret != Ty::Null {
@@ -751,12 +759,13 @@ impl<'a> Plan<'a> {
             }
             o.push_str(&loads(&u, "M"));
             let _ = writeln!(o, "    int64_t d = v2_typed_room({}, &v2t_floor); (void)d;", bound(&u));
-            let _ = writeln!(o, "    v2t_bail = 0;");
+            if !u.callees.is_empty() {
+                let _ = writeln!(o, "    if (__builtin_setjmp(v2t_out)) goto bail;");
+            }
             if r.range {
                 let _ = writeln!(o, "    int64_t ri = lo;");
             }
             o.push_str(&r.code);
-            let _ = writeln!(o, "done:");
             for (i, &v) in r.uses.outer.iter().enumerate() {
                 let t = self.guess(v);
                 if t != Ty::Null && u.written.contains(&v) {
@@ -903,9 +912,9 @@ struct W<'p, 'a> {
     uses: Uses,
     code: String,
     temps: Vec<Ty>,
-    labels: usize,
-    /// The loops open: their `break` and `continue` labels.
-    loops: Vec<(String, String)>,
+    /// The loops open, and the braces.
+    loops: usize,
+    nest: usize,
     declared: HashSet<Var>,
     locals: BTreeMap<Var, usize>,
     /// Whether it has a `throw` or an assert.
@@ -928,8 +937,8 @@ impl<'p, 'a> W<'p, 'a> {
             uses: Uses::default(),
             code: String::new(),
             temps: Vec::new(),
-            labels: 0,
-            loops: Vec::new(),
+            loops: 0,
+            nest: 0,
             declared: HashSet::new(),
             locals: BTreeMap::new(),
             raises: false,
@@ -944,15 +953,18 @@ impl<'p, 'a> W<'p, 'a> {
         }
     }
 
-    fn label(&mut self) -> String {
-        self.labels += 1;
-        format!("J{}", self.labels)
+    fn open(&mut self, head: &str) -> R<()> {
+        self.nest += 1;
+        if self.nest > MAX_NEST {
+            return Err(Refuse::Never);
+        }
+        self.line(format!("{head} {{"));
+        Ok(())
     }
 
-    fn put(&mut self, l: &str) {
-        if self.emit {
-            let _ = writeln!(self.code, "{l}:;");
-        }
+    fn close(&mut self) {
+        self.nest -= 1;
+        self.line("}");
     }
 
     /// A C temporary of type `t` (null: none).
@@ -1110,10 +1122,10 @@ impl<'p, 'a> W<'p, 'a> {
         Ok(())
     }
 
-    /// A loop statement as a region: its loop, `break` to `done`.
+    /// A loop statement as a region.
     fn region(&mut self, s: &'a Stmt) -> R<()> {
         match &s.kind {
-            StmtKind::While { cond, body } => self.while_loop(cond, body, true),
+            StmtKind::While { cond, body } => self.while_loop(cond, body),
             StmtKind::For { first, second: None, iter: ForIter::Range(_, _), body } => self.range_loop(first, None, body),
             _ => Err(Refuse::Never),
         }
@@ -1166,10 +1178,9 @@ impl<'p, 'a> W<'p, 'a> {
             }
             StmtKind::Expr(e) => {
                 if let Some(cond) = assertion(e) {
-                    let ok = self.label();
-                    self.branch(cond, &ok, true)?;
-                    self.leave();
-                    self.put(&ok);
+                    let c = self.cond(cond)?;
+                    self.raises = true;
+                    self.line(format!("if (!{c}) goto bail;"));
                     return Ok(());
                 }
                 self.ex(e).map(|_| ())
@@ -1200,26 +1211,22 @@ impl<'p, 'a> W<'p, 'a> {
                 }
             }
             StmtKind::If { arms, else_ } => {
-                let end = self.label();
                 for (c, b) in arms {
-                    let next = self.label();
-                    self.branch(c, &next, false)?;
+                    let c = self.cond(c)?;
+                    self.open(&format!("if ({c})"))?;
                     self.arm(b)?;
-                    self.line(format!("goto {end};"));
-                    self.put(&next);
+                    self.line("} else {");
                 }
                 if let Some(b) = else_ {
                     self.arm(b)?;
                 }
-                self.put(&end);
+                arms.iter().for_each(|_| self.close());
                 Ok(())
             }
-            StmtKind::While { cond, body } => self.while_loop(cond, body, false),
+            StmtKind::While { cond, body } => self.while_loop(cond, body),
             StmtKind::For { first, second: None, iter: ForIter::Range(a, b), body } => self.range_loop(first, Some((a, b)), body),
-            StmtKind::Break | StmtKind::Continue => {
-                let (brk, cont) = self.loops.last().cloned().ok_or(Refuse::Never)?;
-                let to = if matches!(s.kind, StmtKind::Break) { brk } else { cont };
-                self.line(format!("goto {to};"));
+            StmtKind::Break | StmtKind::Continue if self.loops > 0 => {
+                self.line(if matches!(s.kind, StmtKind::Break) { "break;" } else { "continue;" });
                 Ok(())
             }
             StmtKind::Return(e) => {
@@ -1241,25 +1248,31 @@ impl<'p, 'a> W<'p, 'a> {
         }
     }
 
-    fn while_loop(&mut self, cond: &'a Expr, body: &'a Body, region: bool) -> R<()> {
-        let top = self.label();
-        let brk = if region { "done".to_string() } else { self.label() };
-        self.put(&top);
-        self.branch(cond, &brk, false)?;
-        self.loops.push((brk.clone(), top.clone()));
+    fn while_loop(&mut self, cond: &'a Expr, body: &'a Body) -> R<()> {
+        self.open("for (;;)")?;
+        self.go_on_if(cond)?;
+        self.loops += 1;
         self.body(body)?;
-        self.loops.pop();
-        self.line(format!("goto {top};"));
-        if !region {
-            self.put(&brk);
+        self.loops -= 1;
+        self.close();
+        Ok(())
+    }
+
+    /// Out of the loop unless `e` is true; the sides of `a && b` one after the other.
+    fn go_on_if(&mut self, e: &'a Expr) -> R<()> {
+        if let ExprKind::And(a, b) = &e.kind {
+            self.go_on_if(a)?;
+            return self.go_on_if(b);
         }
+        let c = self.cond(e)?;
+        self.line(format!("if (!{c}) break;"));
         Ok(())
     }
 
     /// `for first in a..b`; a region's bounds come in (`lo`, `hi`), its counter is `ri`.
     fn range_loop(&mut self, first: &'a Name, bounds: Option<(&'a Expr, &'a Expr)>, body: &'a Body) -> R<()> {
-        let (i, end, brk) = match bounds {
-            None => ("ri".to_string(), "hi".to_string(), "done".to_string()),
+        let (i, end) = match bounds {
+            None => ("ri".to_string(), "hi".to_string()),
             Some((a, b)) => {
                 let (xa, ta) = self.ex(a)?;
                 let (xb, tb) = self.ex(b)?;
@@ -1269,58 +1282,42 @@ impl<'p, 'a> W<'p, 'a> {
                 }
                 let (i, e) = (self.temp(Ty::Int), self.temp(Ty::Int));
                 self.line(format!("{i} = {xa}; {e} = {xb};"));
-                let brk = self.label();
-                (i, e, brk)
+                (i, e)
             }
         };
-        let (top, cont) = (self.label(), self.label());
-        self.put(&top);
-        self.line(format!("if ({i} >= {end}) goto {brk};"));
+        self.open(&format!("for (; {i} < {end}; {i}++)"))?;
         let sc = Scope::Body(addr(body));
         self.stack.push(sc);
         let v = (sc, first.slot);
         self.declared.insert(v);
-        let r = self.define(v, Ty::Int, &i).and_then(|_| {
-            self.loops.push((brk.clone(), cont.clone()));
-            let r = self.stmts(&body.stmts);
-            self.loops.pop();
-            r
-        });
+        self.define(v, Ty::Int, &i)?;
+        self.loops += 1;
+        self.stmts(&body.stmts)?;
+        self.loops -= 1;
         self.leave_scope();
-        r?;
-        self.put(&cont);
-        self.line(format!("{i}++; goto {top};"));
-        if bounds.is_some() {
-            self.put(&brk);
-        }
+        self.close();
         Ok(())
     }
 
-    /// A jump to `to` when `e`'s truth is `on`.
-    fn branch(&mut self, e: &'a Expr, to: &str, on: bool) -> R<()> {
-        match &e.kind {
+    /// `e`'s truth.
+    fn cond(&mut self, e: &'a Expr) -> R<String> {
+        Ok(match &e.kind {
             ExprKind::And(a, b) | ExprKind::Or(a, b) => {
-                let and = matches!(e.kind, ExprKind::And(..));
-                if and != on {
-                    // `a and b` false when either is; `a or b` true when either is.
-                    self.branch(a, to, on)?;
-                    self.branch(b, to, on)
-                } else {
-                    let skip = self.label();
-                    self.branch(a, &skip, !on)?;
-                    self.branch(b, to, on)?;
-                    self.put(&skip);
-                    Ok(())
-                }
+                let d = self.temp(Ty::Bool);
+                let c = self.cond(a)?;
+                self.line(format!("{d} = {c};"));
+                self.open(&format!("if ({}{d})", if matches!(e.kind, ExprKind::And(..)) { "" } else { "!" }))?;
+                let c = self.cond(b)?;
+                self.line(format!("{d} = {c};"));
+                self.close();
+                d
             }
-            ExprKind::Unary(UnOp::Not, _, x) => self.branch(x, to, !on),
+            ExprKind::Unary(UnOp::Not, _, x) => format!("(!{})", self.cond(x)?),
             _ => {
                 let (x, t) = self.ex(e)?;
-                let c = truthy(&x, t);
-                self.line(if on { format!("if ({c}) goto {to};") } else { format!("if (!{c}) goto {to};") });
-                Ok(())
+                truthy(&x, t)
             }
-        }
+        })
     }
 
     fn ex(&mut self, e: &'a Expr) -> R<(String, Ty)> {
@@ -1384,9 +1381,7 @@ impl<'p, 'a> W<'p, 'a> {
                 if ta != Ty::Null {
                     self.line(format!("{d} = {xa};"));
                 }
-                let skip = self.label();
-                let c = truthy(&d, ta);
-                self.line(if and { format!("if (!{c}) goto {skip};") } else { format!("if ({c}) goto {skip};") });
+                self.open(&format!("if ({}{})", if and { "" } else { "!" }, truthy(&d, ta)))?;
                 let (xb, tb) = self.ex(b)?;
                 let t = join(ta, tb);
                 if !(plain(t) || t == Ty::Bot) || (self.emit && ta != tb) {
@@ -1395,7 +1390,7 @@ impl<'p, 'a> W<'p, 'a> {
                 if t != Ty::Null {
                     self.line(format!("{d} = {xb};"));
                 }
-                self.put(&skip);
+                self.close();
                 (d, t)
             }
             ExprKind::Coalesce(a, b) => {
@@ -1406,30 +1401,23 @@ impl<'p, 'a> W<'p, 'a> {
                 }
             }
             ExprKind::Ternary(c, a, b) => {
-                let (els, end) = (self.label(), self.label());
-                self.branch(c, &els, false)?;
-                let before = std::mem::take(&mut self.code);
-                let (xa, ta) = self.ex(a)?;
-                let code_a = std::mem::take(&mut self.code);
-                let (xb, tb) = self.ex(b)?;
-                let code_b = std::mem::replace(&mut self.code, before);
+                let c = self.cond(c)?;
+                // Its value's temporary, whose type both sides tell.
+                let k = self.temps.len();
+                self.temps.push(Ty::Null);
+                self.open(&format!("if ({c})"))?;
+                let (x, ta) = self.ex(a)?;
+                self.line(format!("t{k} = {x};"));
+                self.line("} else {");
+                let (x, tb) = self.ex(b)?;
+                self.line(format!("t{k} = {x};"));
+                self.close();
                 let t = join(ta, tb);
                 if !(plain(t) || t == Ty::Bot) || (self.emit && ta != tb) {
                     return Err(Refuse::Types);
                 }
-                let d = self.temp(t);
-                self.code.push_str(&code_a);
-                if t != Ty::Null {
-                    self.line(format!("{d} = {xa};"));
-                }
-                self.line(format!("goto {end};"));
-                self.put(&els);
-                self.code.push_str(&code_b);
-                if t != Ty::Null {
-                    self.line(format!("{d} = {xb};"));
-                }
-                self.put(&end);
-                (d, t)
+                self.temps[k] = t;
+                (format!("t{k}"), t)
             }
             ExprKind::Call { callee, args, .. } => self.call(callee, args)?,
             _ => return Err(Refuse::Never),
@@ -1475,7 +1463,7 @@ impl<'p, 'a> W<'p, 'a> {
         let r = self.temp(t);
         let args: String = xs.iter().map(|x| format!("{x}, ")).collect();
         let into = if t == Ty::Null { String::new() } else { format!("{r} = ") };
-        self.line(format!("{into}tw{k}({args}d - 1); if (v2t_bail) goto bail;"));
+        self.line(format!("{into}tw{k}({args}d - 1);"));
         Ok((r, t))
     }
 }

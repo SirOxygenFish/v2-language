@@ -57,15 +57,8 @@ pub(crate) fn bin_ty(op: BinOp, a: Ty, b: Ty) -> Result<Ty, Refuse> {
     })
 }
 
-/// The C `bin_c` and the code around it use: numbers as `ops.rs` computes them, the stack
-/// pointer.
-pub(crate) const NUMBERS: &str = r#"/* The stack pointer, for the stack guard's line (no frame pointer needed). */
-static inline uintptr_t SP(void) {
-    uintptr_t sp;
-    __asm__ volatile("mov %%rsp, %0" : "=r"(sp));
-    return sp;
-}
-/* ops.rs floor_rem_int and floor_rem_float. */
+/// The C `bin_c` uses: numbers as `ops.rs` computes them.
+pub(crate) const NUMBERS: &str = r#"/* ops.rs floor_rem_int and floor_rem_float. */
 static inline int64_t vn_irem(int64_t a, int64_t b) {
     if (b == -1) return 0;
     int64_t r = a % b;

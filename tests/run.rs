@@ -9513,6 +9513,18 @@ fn a_built_program_rounds_floats_as_the_run_does() {
     }
 }
 
+/// clang takes 256 braces open at once (before version 20, which takes 2048), and typed code opens one
+/// for each `elif` (23.2).
+#[test]
+fn a_built_program_may_have_a_long_elif_chain() {
+    let arms: String = (0..300).map(|i| format!("{} n == {i} {{\n        return {}\n    }}", if i == 0 { "if" } else { " elif" }, i * 7)).collect();
+    let src = format!("func pick(n) {{\n    {arms}\n    return -1\n}}\nlet t = 0\nfor i in 0..301 {{ t += pick(i) }}\nprint(t, pick(0), pick(299), pick(300))\n");
+    let cc = if Command::new("clang").arg("--version").output().is_ok_and(|o| o.status.success()) { "clang" } else { "cc" };
+    let (code, out, err, home) = run_with_files(&[("p.v2", &src), ("v2.toml", &format!("[lang.c]\nprogram = \"{cc}\"\n"))], &["build", "p.v2"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(run_built(&home, "p", &[]), (Some(0), format!("{} 0 2093 -1\n", 299 * 300 / 2 * 7 - 1), String::new()));
+}
+
 /// What 8.2's review found built programs doing differently (INTERNALS 23.4): each program built
 /// and run, against `v2 FILE`.
 #[test]
