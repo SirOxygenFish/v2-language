@@ -1,0 +1,135 @@
+// Lists and dicts that hold nothing to let go of are freed without a look into them, and a literal's first numbers are
+// worked out before it is made (INTERNALS 23.2, 23.3).
+func pages() { return int(read_file("/proc/self/statm").split(" ")[1]) }
+let rounds = env("V2_TEST_BUILD") == null ? 50 : 100000
+// (What a way kept shows once it is a few dozen bytes each time.)
+func steady(what, f) {
+    let before = pages()
+    let last = null
+    for i in 0..rounds { last = f(i) }
+    print(what, last, pages() - before < 1500 ? "let go" : "kept")
+}
+
+// Every way such a value goes: replaced, its scope left at the end, by `continue`, `break`, `return` or an error, not
+// asked for, given to a function, put over another one.
+func replaced(i) {
+    let xs = [i, 1, 2, 3, 4, 5, 6, 7, 8]
+    xs = [i, 0.5]
+    let d = {a: i, b: 1, c: 2, d: 3}
+    d = {a: 5, b: i, c: 6, d: 7}
+    return [xs[1], d.c]
+}
+steady("replaced", replaced)
+func left(i) {
+    let sum = 0
+    for k in 0..4 {
+        let row = {n: k, half: k / 2, more: 1, again: 2}
+        if k == 1 { continue }
+        if k == 3 { break }
+        sum += row.half
+    }
+    while true {
+        let xs = [sum, 1.5, 2.5, 3.5]
+        if xs[0] > 0 { return xs[0] + xs[1] }
+        break
+    }
+    return sum
+}
+steady("left", left)
+func fails(i) {
+    let xs = [i, 1, 2, 3, 4, 5, 6]
+    let at = {a: 1, b: 2, c: 3}
+    try {
+        let inner = [i, 1.5, 2, 3, 4]
+        return inner[xs[1] + 7] + at.a
+    } catch e {
+        return e.type
+    }
+}
+steady("fails", fails)
+func halfway(i) {
+    try {
+        return [["x" * 100 + str(i)], {a: "y" * 100 + str(i), b: [1, 2, 3][xs_end(i)]}]
+    } catch e {
+        return e.type
+    }
+}
+func xs_end(i) { return i % 2 + 3 }
+steady("halfway", halfway)
+func one(xs) { return xs[0] + 1 }
+func row_of(i) { return [i, 1, 2, 3, 4] }
+func dict_of(i) { return ({a: i, b: 2, c: 3, d: 4}) }
+func dropped(i) {
+    row_of(i)
+    dict_of(i)
+    one([i, 5, 6, 7, 8])
+    return one([1, 5, 6, 7, 8]) + one([i, 2, 3, 4, 5]) - i
+}
+steady("dropped", dropped)
+let board = [[0, 0, 0, 0, 0], [1, 1, 1, 1, 1]]
+let marks = {best: [0, 0, 0, 0], last: {a: 0, b: 0, c: 0}}
+func put_over(i) {
+    board[0] = [i, 1, 2, 3, 4]
+    marks.best = [2.5, 1, 2, 3]
+    marks["last"] = {a: i, b: 1, c: 2}
+    return board[1][0] + marks.best[0] + marks.last.b
+}
+steady("put over", put_over)
+func grown(i) {
+    let xs = []
+    for k in 0..40 { xs.push(k) }
+    let many = [i, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+    let wide = {a: i, b: 1, c: 2, d: 3, e: 4, f: 5, g: 6, h: 7, i: 8, j: 9, k: 10, l: 11}
+    return xs[39] + len(many) + wide.l
+}
+steady("grown", grown)
+// (What a name may hold beside that is let go of too.)
+func either(i) {
+    let x = i % 2 == 0 ? [i, 1, 2] : "text ${i}"
+    x = i % 3 == 0 ? {a: i, b: 1} : [[i]]
+    let deep = [[i, 1, 2, 3], [4, 5, 6, 7]]
+    let named = {row: [i, 1, 2], text: "n${i}"}
+    let counted = {a: i}
+    for k in 0..12 { counted["${i} ${k}"] = k }
+    return len(deep) + len(named) + len(counted)
+}
+steady("either", either)
+// (The collector knows a list that something else held once.)
+func shared(i) {
+    let xs = [i, 1, 2, 3]
+    let both = [xs, "t${i}"]
+    both = null
+    return xs[3]
+}
+steady("shared", shared)
+func ring(i) {
+    let a = [i, 1, 2, 3]
+    let b = {a: a, me: null}
+    b.me = b
+    return a[1]
+}
+steady("rings", ring)
+
+// Worked out in the order they are written, and nothing is made when one fails.
+let order = []
+func note(x) {
+    order.push(x)
+    return x
+}
+print([note(1), 2, note(3) + 1, note(4.5)], {a: note(5), b: 6, c: note("s"), d: note(7)}, order)
+func third(xs, n) {
+    order = []
+    try {
+        return [note(1), xs[n], note(2), 100 / (n - 1), note(3)]
+    } catch e {
+        return "${e.type} after ${order}"
+    }
+}
+print(third([10, 20, 30], 0), third([10, 20, 30], 1), third([10, 20, 30], 5))
+// (A value of one of the same literal, and a name it replaces.)
+let p = [1, 2, 3]
+p = [p[2], p[0] + p[1], len(p)]
+print(p, [p[0], [p[1], [p[2]]], p[0] - 1], {x: p[0], y: {x: p[1]}, z: p[2] * 1.5})
+let swap = {a: 1, b: 2}
+swap = {a: swap.b, b: swap.a}
+print(swap)

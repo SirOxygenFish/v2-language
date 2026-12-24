@@ -406,7 +406,7 @@ impl<'a> Gen<'a> {
         }
         let direct = sealed(d);
         let held = self.typed.function_slots(d);
-        let (keeps, frees): (Vec<bool>, Vec<bool>) = (0..d.params.len()).map(|i| (direct && self.typed.keeps(d, i), direct && held[i] == Held::Value)).unzip();
+        let (keeps, frees): (Vec<bool>, Vec<Held>) = (0..d.params.len()).map(|i| (direct && self.typed.keeps(d, i), if direct { held[i] } else { Held::Plain })).unzip();
         let placed = self.place_args(&given, &keeps, &frees);
         let name = self.s(name);
         let site = self.site(callee.span);
@@ -419,7 +419,7 @@ impl<'a> Gen<'a> {
     /// Puts arguments (`given`, each with its parameter's place) into the temporaries after the current top, in the
     /// order they are written. One that is a name's value is lent, with no count, to a parameter the function never
     /// assigns to (`keeps`). The caller lets go of the others after the call, but of a parameter's own value only if it `frees`.
-    fn place_args(&mut self, given: &[(usize, &'a Expr)], keeps: &[bool], frees: &[bool]) -> Placed {
+    fn place_args(&mut self, given: &[(usize, &'a Expr)], keeps: &[bool], frees: &[Held]) -> Placed {
         let (base, end) = (self.f.sp, self.f.sp + keeps.len());
         self.f.max_t = self.f.max_t.max(end);
         let mut out = Placed { at: if keeps.is_empty() { "NULL".into() } else { format!("&t[{base}]") }, ..Placed::default() };
@@ -443,8 +443,8 @@ impl<'a> Gen<'a> {
             }
             if keeps[i] && matches!(x.kind, ExprKind::Str(_)) {
                 let _ = write!(out.after, "{to}.t = T_NULL; ");
-            } else if if keeps[i] { self.typed.kinds(x) & !PLAIN != 0 } else { frees[i] } {
-                let _ = write!(out.release, "v2_rel(&{to}); ");
+            } else if let Some(end) = if keeps[i] { self.typed.held(x) } else { frees[i] }.end() {
+                let _ = write!(out.release, "v2_rel{end}(&{to}); ");
             }
             self.f.sp = end;
             if i >= next {

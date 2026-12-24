@@ -396,13 +396,34 @@ pub(super) struct Region {
     code: String,
 }
 
-/// How a name that is a C variable is kept: a `V` that may hold something to let go of, one that never
-/// does, or a C number, when it is of that one kind and nothing looks it up by name.
+/// How a name that is a C variable is kept: a `V` that may hold something to let go of, one that may hold a
+/// list or a dict with nothing in it to let go of, one that never holds anything, or a C number, when it is of
+/// that one kind and nothing looks it up by name.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Held {
     Value,
+    Flat,
     Plain,
     Number(u16),
+}
+
+impl Held {
+    fn of(kinds: u16, flat: bool) -> Held {
+        match kinds & !infer::PLAIN {
+            0 => Held::Plain,
+            _ if flat => Held::Flat,
+            _ => Held::Value,
+        }
+    }
+
+    /// The end of the runtime's functions that let go of one: `v2_rel`, `v2_rel_flat`; nothing to call for the rest.
+    pub(super) fn end(self) -> Option<&'static str> {
+        match self {
+            Held::Value => Some(""),
+            Held::Flat => Some("_flat"),
+            Held::Plain | Held::Number(_) => None,
+        }
+    }
 }
 
 /// The typed code of a program: found before its general code is made, written into it at the
@@ -501,6 +522,15 @@ impl<'a> Plan<'a> {
         self.types.place(obj)
     }
 
+    /// What `e` gives, kept in a `V`; and what the target `n` holds.
+    pub(super) fn held(&self, e: &Expr) -> Held {
+        Held::of(self.types.of(e), self.types.flat(e))
+    }
+
+    pub(super) fn held_by(&self, n: &Name) -> Held {
+        self.ix.uses.get(&addr(n)).map_or(Held::Value, |&v| Held::of(self.types.name(v), self.types.flat_name(v)))
+    }
+
     /// How the names of a function, or of a body, are kept when they are C variables, by slot.
     pub(super) fn function_slots(&self, d: &FuncDecl) -> Rc<[Held]> {
         self.slots(Scope::Func(addr(d)), d.layout.len())
@@ -517,8 +547,7 @@ impl<'a> Plan<'a> {
             let constant = matches!(self.ix.decls.get(&v), Some(Decl::Const(_))) && self.ix.changed.contains(&v);
             match kinds {
                 infer::INT | infer::FLOAT | infer::BOOL if !constant && !self.ix.by_name.contains(&v) => Held::Number(kinds),
-                _ if kinds & !infer::PLAIN == 0 => Held::Plain,
-                _ => Held::Value,
+                _ => Held::of(kinds, self.types.flat_name(v)),
             }
         };
         (0..n as u32).map(held).collect()

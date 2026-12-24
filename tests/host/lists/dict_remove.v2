@@ -60,3 +60,12 @@ copy.remove("k0")
 copy.k0 = 0
 print(copy.keys(), len(big), big.keys()[0])
 print(from_json(to_json(copy)).keys())
+
+// A last key put in and taken out again, over and over: what the index keeps of those doesn't pile up.
+let last = {}
+for i in 0..20 { last["k${i}"] = i }
+for i in 0..2000 {
+    last["t${i}"] = i
+    last.remove("t${i}")
+}
+print(len(last), last.get("missing"), last.get("k19"), last.keys()[0])

@@ -213,6 +213,14 @@ impl Graph {
         }
     }
 
+    /// Whether what `v` may be holds nothing to let go of: a list or a dict of plain values, under keys that are the
+    /// program's own.
+    fn flat(&self, v: &Val) -> bool {
+        let plain = |c: &u32| self.kinds(*c) & !PLAIN == 0;
+        let own = |s: &u32| self.order(*s).is_some_and(|(_, all)| all) && self.shapes[*s as usize].iter().all(|s| s.fields.values().all(plain));
+        v.kinds & !(PLAIN | LIST | DICT) == 0 && v.lists.iter().all(plain) && v.dicts.iter().all(own)
+    }
+
     /// The keys that the shape's dicts begin with, each in its place for good, and whether none is ever added.
     fn order(&self, shape: u32) -> Option<(&[Rc<str>], bool)> {
         let s = self.shapes[shape as usize].as_ref().filter(|s| !s.loose)?;
@@ -291,6 +299,15 @@ impl Types {
             found = Some((at, if all { order.len().max(most) } else { usize::MAX }));
         }
         found
+    }
+
+    /// Whether what `e` gives, or what a name holds, has nothing in it to let go of (`Graph::flat`).
+    pub(super) fn flat(&self, e: &Expr) -> bool {
+        self.vals.get(&addr(e)).is_some_and(|v| self.g.flat(v))
+    }
+
+    pub(super) fn flat_name(&self, v: Var) -> bool {
+        self.vars.get(&v).is_some_and(|&c| self.g.cells[c as usize].as_ref().is_some_and(|v| self.g.flat(v)))
     }
 
     pub(super) fn owned(&self, call: &Expr) -> bool {

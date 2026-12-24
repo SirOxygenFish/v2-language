@@ -8,6 +8,7 @@
 [[8, 2036, 8, 36, 1, 8, null], {"last": null}, [8, 2036, 8, 36, 1, 8, null], {"last": null}]
 [[9, 2045, 9, 45, 1, 8, null], {"last": null}, [9, 2045, 9, 45, 1, 8, null], {"last": null}]
 [[10, 2055, 10, 55, 1, 8, null], {"last": null}, [10, 2055, 10, 55, 1, 8, null], {"last": null}]
+[[11, 2066, 11, 66, 1, 8, null], {"last": null}, [11, 2066, 11, 66, 1, 8, null], {"last": null}]
 [[17, 2153, 17, 153, 1, 8, 17], {"last": null}, [17, 2153, 17, 153, 1, 8, 17], {"last": null}]
 [{"name": "ann!", "tags": ["x", "y", "new"], "at": {"row": 99, "col": -2}, "ok": true}, {"name": "bob", "tags": [["x", "y", "new"]], "at": {"row": 3, "col": -4.5}, "ok": false}, {"name": "", "tags": ["z"], "at": {"k": "v"}, "ok": null, "raw": b"\x00a"}, [[1, [2, [3, ["deep"]]]], {"keys": "a method's name"}]]
 [{"name": "ann", "tags": ["x", "y"], "at": {"row": 1, "col": -2}, "ok": true}, {"name": "bob", "tags": [], "at": {"row": 3, "col": -4.5}, "ok": false}, {"name": "", "tags": ["z"], "at": {}, "ok": null, "raw": b"\x00a"}, [[1, [2, [3, []]]], {}]]

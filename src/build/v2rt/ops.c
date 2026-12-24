@@ -291,8 +291,9 @@ static int binop(int op, V a, V b, V *r) {
             List *p = (List *)a.o, *q = (List *)b.o;
             size_t pl = p->len, ql = q->len;
             List *l = v2_list_new(pl + ql);
-            for (size_t i = 0; i < pl; i++) { v2_inc(p->items[i]); l->items[l->len++] = p->items[i]; }
-            for (size_t i = 0; i < ql; i++) { v2_inc(q->items[i]); l->items[l->len++] = q->items[i]; }
+            v2_copy_values(l->items, p->items, pl);
+            v2_copy_values(l->items + pl, q->items, ql);
+            l->len = pl + ql;
             v2_put(r, v2_obj(T_LIST, l));
             return 0;
         }

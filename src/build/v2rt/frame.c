@@ -33,7 +33,7 @@ void v2_fixed(const V *v, size_t least, size_t most, const Str *key, const char 
     } else if (v->t == T_DICT) {
         Dict *d = (Dict *)v->o;
         const Str *k = least < d->used && d->used <= most ? d->e[least].k : NULL;
-        if (k && (most > FEW_ENTRIES || d->e == OWN_ENTRIES(d)) && k->len == key->len && v2_same(k->p, key->p, k->len)) return;
+        if (k && (most > FEW_ENTRIES || d->own) && k->len == key->len && v2_same(k->p, key->p, k->len)) return;
     } else if (v->t == T_NULL)
         return;
     fprintf(stderr, "v2: internal error: %s: %s of another make than the build found (%zu, %zu)\n", at, v2_a_type_name(*v), least, most);

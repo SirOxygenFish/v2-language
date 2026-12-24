@@ -1411,13 +1411,13 @@ impl<'a> Gen<'a> {
     fn leave_one(sc: &Sc, depth: usize) -> String {
         match sc {
             Sc::Heap(_) => format!("    if (F[{depth}]) {{ v2_leave(F[{depth}]); F[{depth}] = NULL; }}\n"),
-            Sc::Reg { base, args, held, .. } => Self::holding(&held[*args..]).map(|k| format!("    v2_rel(&L[{}]);\n", base + k)).collect(),
+            Sc::Reg { base, args, held, .. } => Self::holding(&held[*args..]).map(|(k, end)| format!("    v2_rel{end}(&L[{}]);\n", base + k)).collect(),
         }
     }
 
-    /// The slots that may hold something to let go of.
-    fn holding(held: &[Held]) -> impl Iterator<Item = usize> + '_ {
-        held.iter().enumerate().filter(|(_, h)| **h == Held::Value).map(|(k, _)| k)
+    /// The slots that may hold something to let go of, each with `Held::end`.
+    fn holding(held: &[Held]) -> impl Iterator<Item = (usize, &'static str)> + '_ {
+        held.iter().enumerate().filter_map(|(k, h)| Some((k, h.end()?)))
     }
 
     /// The code that leaves the open scopes from `depth` to `to`, innermost first.
@@ -1642,8 +1642,8 @@ impl<'a> Gen<'a> {
         if f.pks > 0 {
             let _ = writeln!(out, "    v2_rel(&rv);");
         }
-        for k in Self::holding(own) {
-            let _ = writeln!(out, "    v2_dec(L[{k}]);");
+        for (k, end) in Self::holding(own) {
+            let _ = writeln!(out, "    v2_dec{end}(L[{k}]);");
         }
         end(out, 0);
         let _ = writeln!(out, "L_err:;");
@@ -1973,7 +1973,7 @@ impl<'a> Gen<'a> {
             StmtKind::Expr(e) => {
                 if !self.push_statement(e) {
                     let r = self.expr(e);
-                    self.line(format!("v2_rel(&t[{r}]);"));
+                    self.let_go(e, &format!("t[{r}]"));
                 }
             }
             StmtKind::Let(name, value) => match (self.place(0, name.slot), value) {
@@ -2438,7 +2438,8 @@ impl<'a> Gen<'a> {
                         let lv = at.lvalue(i);
                         // (Straight there when what it held needs no letting go of.)
                         if self.typed.settable(n) {
-                            self.fill(value, &lv, &format!("{lv}.t <= T_FLOAT && "), |g, r| g.line(format!("v2_replace(&{lv}, &t[{r}]);")));
+                            let end = self.typed.held_by(n).end().unwrap_or_default();
+                            self.fill(value, &lv, &format!("{lv}.t <= T_FLOAT && "), |g, r| g.line(format!("v2_replace{end}(&{lv}, &t[{r}]);")));
                         } else {
                             let ctx = self.by_name();
                             let ready = format!("{lv}.t <= T_FLOAT && !{lv}.konst && ");
@@ -2985,6 +2986,13 @@ impl<'a> Gen<'a> {
         format!("q[{k}]")
     }
 
+    /// To let go of the value of `e`, which the C place `at` holds.
+    fn let_go(&mut self, e: &Expr, at: &str) {
+        if let Some(end) = self.typed.held(e).end() {
+            self.line(format!("v2_rel{end}(&{at});"));
+        }
+    }
+
     /// What `f` makes, with the C variables it takes (`q`, `p`, `x`) free again afterwards.
     fn kept<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let was = (self.f.nq, self.f.np, self.f.nx);
@@ -3266,59 +3274,68 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// A list or dict literal into t[r]. Each value goes straight to its place, as nothing else reaches the
-    /// new one yet, and is counted before one is made that can fail.
+    /// A list or dict literal into t[r].
     fn literal(&mut self, e: &'a Expr, r: usize) {
         if let Some(set) = self.written(e, &format!("t[{r}]")) {
             return self.line(set);
         }
         let big = self.f.big;
         self.f.big |= weigh(e).0 > 64;
-        let p = self.new_p();
         match &e.kind {
-            ExprKind::List(items) => {
-                self.line(format!("{{ List *l = v2_list_new({}); V2_SET(t[{r}], T_LIST, o, &l->h); p[{p}] = l->items; }}", items.len()));
-                let mut counted = 0;
-                for (k, x) in items.iter().enumerate() {
-                    if counted < k && !weigh(x).1 {
-                        self.line(format!("((List *)t[{r}].o)->len = {k};"));
-                        counted = k;
-                    }
-                    self.put(x, &format!("p[{p}][{k}]"));
-                    self.f.sp = r + 1;
-                }
-                if counted < items.len() {
-                    self.line(format!("((List *)t[{r}].o)->len = {};", items.len()));
-                }
-            }
+            ExprKind::List(items) => self.kept(|g| g.made(items.iter().map(|x| (None, x)).collect(), r, None)),
             // (So few need no index.)
             ExprKind::Dict(entries) if entries.len() <= 8 && plain_keys(entries) => {
                 let named = if named(entries) { "d->named = 1; " } else { "" };
-                self.line(format!("{{ Dict *d = v2_dict_sized({}); {named}V2_SET(t[{r}], T_DICT, o, &d->h); p[{p}] = (V *)d->e; }}", entries.len()));
-                let count = |k: usize| format!("{{ Dict *d = (Dict *)t[{r}].o; d->n = d->used = {k}; }}");
-                let mut counted = 0;
-                for (k, (key, x)) in entries.iter().enumerate() {
-                    if counted < k && !weigh(x).1 {
-                        self.line(count(k));
-                        counted = k;
-                    }
-                    let to = format!("V2_ENT(p[{p}], {k})");
-                    self.put(x, &format!("{to}.v"));
-                    if let DictKey::Str(s, _) = key {
-                        let sym = self.s(s);
-                        self.line(format!("{to}.k = {sym};"));
-                    }
-                    self.f.sp = r + 1;
-                }
-                if counted < entries.len() {
-                    self.line(count(entries.len()));
-                }
+                self.kept(|g| g.made(entries.iter().map(|(k, x)| (Some(k), x)).collect(), r, Some(named)));
             }
             ExprKind::Dict(entries) => self.dict(entries, r),
             _ => unreachable!("a list or a dict"),
         }
-        self.f.np = p;
         self.f.big = big;
+    }
+
+    /// A list into t[r], or a dict (`dict`: what else its C sets), whose `items` have keys. The numbers it begins with
+    /// are worked out before it is made. Each value goes straight to its place, as nothing else reaches the new one
+    /// yet, and is counted before one is made that can fail.
+    fn made(&mut self, items: Vec<(Option<&DictKey>, &'a Expr)>, r: usize, dict: Option<&str>) {
+        let (n, p, big) = (items.len(), self.new_p(), self.f.big);
+        let mut ahead = Vec::new();
+        for (_, x) in &items[..if big { 0 } else { n }] {
+            match self.direct(x) {
+                Some(kind) => ahead.push(Some((kind, self.num(x, kind)))),
+                None if weigh(x).1 => ahead.push(None),
+                None => break,
+            }
+        }
+        self.line(match dict {
+            Some(named) => format!("{{ Dict *d = v2_dict_{}({n}); {named}V2_SET(t[{r}], T_DICT, o, &d->h); p[{p}] = (V *)d->e; }}", if big { "sized" } else { "of" }),
+            None => format!("{{ List *l = v2_list_{}({n}); V2_SET(t[{r}], T_LIST, o, &l->h); p[{p}] = l->items; }}", if big { "new" } else { "of" }),
+        });
+        let count = |k: usize| match dict {
+            Some(_) => format!("{{ Dict *d = (Dict *)t[{r}].o; d->n = d->used = {k}; }}"),
+            None => format!("((List *)t[{r}].o)->len = {k};"),
+        };
+        let mut counted = 0;
+        for (k, (key, x)) in items.into_iter().enumerate() {
+            let to = if dict.is_some() { format!("V2_ENT(p[{p}], {k}).v") } else { format!("p[{p}][{k}]") };
+            if let Some(Some((kind, v))) = ahead.get(k) {
+                self.line(known::boxed(&to, *kind, v));
+            } else {
+                if counted < k && !weigh(x).1 {
+                    self.line(count(k));
+                    counted = k;
+                }
+                self.put(x, &to);
+            }
+            if let Some(DictKey::Str(s, _)) = key {
+                let sym = self.s(s);
+                self.line(format!("V2_ENT(p[{p}], {k}).k = {sym};"));
+            }
+            self.f.sp = r + 1;
+        }
+        if counted < n {
+            self.line(count(n));
+        }
     }
 
     /// A dict literal of many entries, or whose keys aren't all plain, into t[r].
@@ -3369,7 +3386,7 @@ impl<'a> Gen<'a> {
                 }
                 let (n, named) = (all.len(), named(entries) as u8);
                 let all = if n == 0 { "NULL".into() } else { format!("(DEnt[]){{{}}}", all.join(", ")) };
-                ("Dict", format!("{{{{V2_IMMORTAL, T_DICT}}, {n}, {n}, {n}, {all}, NULL, 0, 0, {named}}}"))
+                ("Dict", format!("{{{{V2_IMMORTAL, T_DICT}}, {n}, {n}, {n}, {named}, 0, {all}, NULL}}"))
             }
             _ => unreachable!("a list or a dict"),
         }

@@ -272,13 +272,7 @@ int v2m_bytes_hex(V *self, V *a, int site, V *out) {
 
 /* -- list ---------------------------------------------------------------------------------------- */
 
-static List *copy_items(List *l) {
-    List *c = v2_list_new(l->len);
-    c->len = l->len;
-    if (l->len) memcpy(c->items, l->items, l->len * sizeof(V));
-    for (size_t i = 0; i < l->len; i++) v2_inc(l->items[i]);
-    return c;
-}
+static List *copy_items(List *l) { return v2_list_from(l->items, l->len); }
 
 /* The method table's entry, by which v2_call_method knows push and does it itself. */
 int v2m_list_push(V *self, V *a, int site, V *out) {

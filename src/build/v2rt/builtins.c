@@ -613,7 +613,7 @@ void v2_setup(int argc, char **argv, const Program *p) {
     v2_builtins = v2_frame(p->builtin_layout, NULL);
     for (int i = 0; i < p->nbuiltins; i++) {
         Func *f = v2_alloc(sizeof(Func));
-        f->h = (Obj){V2_IMMORTAL, T_FUNC, 0, 0, 0};
+        f->h = (Obj){V2_IMMORTAL, {{T_FUNC, 0, 0, 0}}};
         f->fn = NULL;
         f->env = NULL;
         f->bi = &p->builtins[i];

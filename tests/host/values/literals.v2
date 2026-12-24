@@ -1,4 +1,4 @@
-// Lists and dicts written in the program: up to 15 items or 9 entries are in one block with their
+// Lists and dicts written in the program: up to 15 items or 10 entries are in one block with their
 // list or dict until it grows, and a literal of more than 16 values, all written out, is copied from
 // the program's data (INTERNALS 23.2, 23.3). Whatever its size, each time it is a new one.
 func total(xs) { let t = 0; for x in xs { t += x }; return t }
@@ -25,15 +25,16 @@ for f in [l0, () => l1(1), () => l15(1), () => l16(1), l17] {
     print(out)
 }
 
-// Dicts of 0, 1, 8, 9, 10 and 17 entries, constant or not, the same.
+// Dicts of 0, 1, 8, 9, 10, 11 and 17 entries, constant or not, the same.
 let one = 1
 func d0() { return ({}) }
 func d1() { return ({a: one}) }
 func d8() { return ({a: one, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8}) }
 func d9() { return ({a: one, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9}) }
 func d10() { return ({a: one, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10}) }
+func d11() { return ({a: one, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10, k: 11}) }
 func d17() { return ({a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10, k: 11, l: 12, m: 13, n: 14, o: 15, p: 16, q: 17}) }
-for f in [d0, d1, d8, d9, d10, d17] {
+for f in [d0, d1, d8, d9, d10, d11, d17] {
     let out = []
     for turn in 0..2 {
         let d = f()

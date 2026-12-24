@@ -386,12 +386,7 @@ int v2_slice(V *o, V *lo, V *hi, int site, V *out) {
         List *l = (List *)o->o;
         size_t x = fix(hl, a, 0, l->len), y = fix(hh, b, l->len, l->len);
         if (y < x) y = x;
-        List *n = v2_list_new(y - x);
-        for (size_t i = x; i < y; i++) {
-            v2_inc(l->items[i]);
-            n->items[n->len++] = l->items[i];
-        }
-        res = v2_obj(T_LIST, n);
+        res = v2_obj(T_LIST, v2_list_from(l->items + x, y - x));
     } else if (o->t == T_BYTES) {
         Bytes *bs = (Bytes *)o->o;
         size_t x = fix(hl, a, 0, bs->len), y = fix(hh, b, bs->len, bs->len);
@@ -586,15 +581,12 @@ int v2_iter_init(V *x, Iter *it, int site, int hint, const char *pairs, const ch
             return v2_raise(site);
         }
         List *l = (List *)x->o;
-        List *snap = v2_list_new(l->len);
-        for (size_t i = 0; i < l->len; i++) {
-            v2_inc(l->items[i]);
-            snap->items[snap->len++] = l->items[i];
-        }
+        it->kind = IT_LIST;
+        it->n = l->len;
+        if (l->h.rc == 1) return 0; /* the loop's own already */
+        List *snap = v2_list_from(l->items, l->len);
         v2_rel(x);
         *x = v2_obj(T_LIST, snap);
-        it->kind = IT_LIST;
-        it->n = snap->len;
         return 0;
     }
     case T_DICT: {

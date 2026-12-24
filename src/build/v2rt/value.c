@@ -36,17 +36,16 @@ void *v2_realloc(void *p, size_t n) {
 
 void v2_gc_forget(Obj *o);
 
-/* Freeing is iterative (5.1): an object whose count reaches 0 goes on a queue that the outermost
- * free empties, so a value nested a million levels deep can't overflow the stack. */
-static Obj **queue;
-static size_t queued, queue_cap;
+/* Freeing is iterative (5.1): an object whose count reaches 0 goes on a list, linked by the counts, that
+ * the outermost free empties, so a value nested a million levels deep can't overflow the stack. */
+static Obj *dead;
 static int freeing;
 
 /* Objects of up to 288 bytes come from the freed ones of their size (in 16 bytes, `Obj.small`), and
  * those from blocks of 64 KB: malloc and free are most of what a short string or a small list costs.
  * So do the items of a list and the entries of a dict (`v2_arr`), whose size is what `cap` says. */
 #define CHUNK ((size_t)1 << 16)
-static Obj *freed[SMALL];
+Obj *v2_freed[SMALL];
 static char *fresh;
 static size_t fresh_left;
 
@@ -63,7 +62,7 @@ static __attribute__((noinline)) Obj *batch(size_t c) {
     Obj *o = spare[c];
     if (o) {
         spare[c] = ((Obj **)o)[1];
-        freed[c] = *(Obj **)o;
+        v2_freed[c] = *(Obj **)o;
         v2_held += BATCH(c) * c * 16;
         return o;
     }
@@ -75,9 +74,9 @@ static __attribute__((noinline)) Obj *batch(size_t c) {
 
 /* A block of c times 16 bytes, c from 1 to SMALL - 1. */
 static inline void *block(size_t c) {
-    Obj *o = freed[c];
+    Obj *o = v2_freed[c];
     if (o) {
-        freed[c] = *(Obj **)o;
+        v2_freed[c] = *(Obj **)o;
         return o;
     }
     if (fresh_left < c * 16 && (o = batch(c))) return o;
@@ -87,21 +86,23 @@ static inline void *block(size_t c) {
     return o;
 }
 
+void *v2_new_block(size_t c) { return block(c); }
+
 static inline void block_free(void *p, size_t c) {
-    *(Obj **)p = freed[c];
-    freed[c] = p;
+    *(Obj **)p = v2_freed[c];
+    v2_freed[c] = p;
 }
 
 /* Before and after a collection frees: the small blocks it freed are set apart. */
 void v2_sweep(int on) {
     static Obj *kept[SMALL];
     if (on) {
-        memcpy(kept, freed, sizeof freed);
-        memset(freed, 0, sizeof freed);
+        memcpy(kept, v2_freed, sizeof v2_freed);
+        memset(v2_freed, 0, sizeof v2_freed);
         return;
     }
     for (size_t c = 1; c < SMALL; c++) {
-        for (Obj *o = freed[c], *end = o; o; o = end = freed[c]) {
+        for (Obj *o = v2_freed[c], *end = o; o; o = end = v2_freed[c]) {
             size_t n = 1;
             for (; n < BATCH(c) && *(Obj **)end; n++) end = *(Obj **)end;
             if (n < BATCH(c)) {
@@ -109,13 +110,13 @@ void v2_sweep(int on) {
                 kept[c] = o;
                 break;
             }
-            freed[c] = *(Obj **)end;
+            v2_freed[c] = *(Obj **)end;
             *(Obj **)end = NULL;
             ((Obj **)o)[1] = spare[c];
             spare[c] = o;
             v2_held -= BATCH(c) * c * 16;
         }
-        freed[c] = kept[c];
+        v2_freed[c] = kept[c];
     }
 }
 
@@ -180,48 +181,58 @@ static void drop_key(Str *k) {
     if (k->h.rc < V2_IMMORTAL / 2) v2_decref_obj(&k->h);
 }
 
-_Static_assert(sizeof(List) % 16 && sizeof(Dict) % 16, "blocks are 16 bytes and their multiples");
+_Static_assert(sizeof(List) % 16, "blocks are 16 bytes and their multiples");
+#define INDEX_SIZE(cap) (sizeof(Index) + (cap) * sizeof(DIdx))
 
 void v2_items_free(List *l) {
     if (l->items != OWN_ITEMS(l)) v2_arr_free(l->items, l->cap * sizeof(V));
 }
 
 static inline __attribute__((always_inline)) void dict_arrays_free(Dict *d) {
-    if (d->e != OWN_ENTRIES(d)) v2_arr_free(d->e, d->cap * sizeof(DEnt));
+    if (!d->own) v2_arr_free(d->e, d->cap * sizeof(DEnt));
     if (!d->idx) return;
-    v2_held -= d->icap * sizeof(DIdx);
+    v2_held -= INDEX_SIZE(d->idx->cap);
     free(d->idx);
 }
 
 void v2_dict_arrays_free(Dict *d) { dict_arrays_free(d); }
 
+void v2_free_flat(Obj *o) {
+    List *l = o->kind == T_LIST ? (List *)o : NULL;
+    Dict *d = l ? NULL : (Dict *)o;
+#ifdef V2_DEBUG
+    int bad = o->gc; /* (Marked, a container was stored in it.) */
+    for (size_t i = 0; l && i < l->len; i++) bad |= V2_ISOBJ(l->items[i].t);
+    for (size_t i = 0; d && i < d->used; i++) bad |= !d->e[i].k || d->e[i].k->h.rc < V2_IMMORTAL / 2 || V2_ISOBJ(d->e[i].v.t);
+    if (bad) {
+        fprintf(stderr, "v2: internal error: a list or a dict that should hold nothing holds something\n");
+        abort();
+    }
+#endif
+    if (l) v2_items_free(l);
+    else dict_arrays_free(d);
+    v2_obj_free(o);
+}
+
 static void free_one(Obj *o) {
     if (o->gc) v2_gc_forget(o);
     switch (o->kind) {
-    case T_STR: {
-        Str *s = (Str *)o;
-        if (s->cap) {
-            v2_held -= s->cap;
-            free(s->p);
-        }
-        break;
-    }
     case T_BYTES: break;
     case T_FOREIGN:
         if (V2_CARRY) v2_foreign_free((Foreign *)o);
         break;
     case T_LIST: {
         List *l = (List *)o;
-        for (size_t i = 0; i < l->len; i++) drop_v(l->items[i]);
+        for (V *x = l->items, *end = x + l->len; x < end; x++) drop_v(*x);
         v2_items_free(l);
         break;
     }
     case T_DICT: {
         Dict *d = (Dict *)o;
-        for (size_t i = 0; i < d->used; i++) {
-            if (d->e[i].k) {
-                drop_key(d->e[i].k);
-                drop_v(d->e[i].v);
+        for (DEnt *e = d->e, *end = e + d->used; e < end; e++) {
+            if (e->k) {
+                drop_key(e->k);
+                drop_v(e->v);
             }
         }
         dict_arrays_free(d);
@@ -261,20 +272,25 @@ int v2_freeing(void) { return freeing; }
 
 void v2_free(Obj *o) {
     if (o->kind == T_STR) {
-        free_one(o);
+        Str *s = (Str *)o;
+        if (s->cap) {
+            v2_held -= s->cap;
+            free(s->p);
+        }
+        v2_obj_free(o);
         return;
     }
     if (freeing) {
-        if (queued == queue_cap) {
-            queue_cap = queue_cap ? queue_cap * 2 : 256;
-            queue = v2_realloc(queue, queue_cap * sizeof *queue);
-        }
-        queue[queued++] = o;
+        *(Obj **)o = dead;
+        dead = o;
         return;
     }
     freeing = 1;
     free_one(o);
-    while (queued) free_one(queue[--queued]);
+    while ((o = dead)) {
+        dead = *(Obj **)o;
+        free_one(o);
+    }
     freeing = 0;
 }
 
@@ -283,10 +299,11 @@ static inline __attribute__((always_inline)) void *obj_new(size_t size, int kind
     Obj *o;
     if (c < SMALL) {
         o = block(c);
-        *o = (Obj){1, (uint8_t)kind, 0, (uint16_t)c, 0};
+        o->rc = 1;
+        o->head = V2_HEAD(kind, c);
     } else {
         o = v2_alloc(size);
-        *o = (Obj){1, (uint8_t)kind, 0, 0, (uint32_t)c};
+        *o = (Obj){1, {{(uint8_t)kind, 0, 0, (uint32_t)c}}};
         v2_held += c * 16;
     }
     return o;
@@ -333,7 +350,7 @@ Str *v2_str_char(const char *p, size_t n) {
     if (c < 128) {
         Char1 *one = &v2_char1[c];
         if (!one->s.p) {
-            one->s = (Str){{V2_IMMORTAL, T_STR, 0, 1, 0}, 1, 0, 1, one->p};
+            one->s = (Str){{V2_IMMORTAL, {{T_STR, 0, 1, 0}}}, 1, 0, 1, one->p};
             one->p[0] = (char)c;
         }
         return &one->s;
@@ -523,7 +540,7 @@ Str *v2_str_try(size_t n) {
     Str *s = malloc(c * 16);
     if (!s) return NULL;
     v2_held += c * 16;
-    s->h = (Obj){1, T_STR, 0, 0, (uint32_t)c};
+    s->h = (Obj){1, {{T_STR, 0, 0, (uint32_t)c}}};
     s->len = n;
     s->cap = 0;
     s->chars = -1;
@@ -538,6 +555,28 @@ List *v2_list_new(size_t cap) {
     l->len = 0;
     l->cap = cap;
     l->items = own ? OWN_ITEMS(l) : v2_arr(cap * sizeof(V));
+    return l;
+}
+
+void v2_copy_values(V *to, const V *from, size_t n) {
+    /* (Few of them one by one: a wide read of an int just written waits for its store.) */
+    if (n <= 16) {
+        for (size_t k = 0; k < n; k++) v2_copy(&from[k], &to[k]);
+        return;
+    }
+    memcpy(to, from, n * sizeof(V));
+    const V *end = from + n;
+    for (; end - from >= 4; from += 4) {
+        if (!((from[0].w | from[1].w | from[2].w | from[3].w) & 0xFC)) continue; /* all below T_STR */
+        for (int k = 0; k < 4; k++) v2_inc(from[k]);
+    }
+    for (; from < end; from++) v2_inc(*from);
+}
+
+List *v2_list_from(const V *x, size_t n) {
+    List *l = v2_list_new(n);
+    v2_copy_values(l->items, x, n);
+    l->len = n;
     return l;
 }
 
@@ -591,36 +630,33 @@ static inline uint32_t hash_of(Str *k) {
 /* (Usually the very text: a key written in the program is one string wherever it is written.) */
 static inline int key_is(const Str *a, const Str *k) { return a == k || (a->len == k->len && v2_same(a->p, k->p, k->len)); }
 
-static inline void index_put(DIdx *idx, size_t icap, DIdx x) {
-    size_t at = x.hash & (icap - 1);
-    while (idx[at].slot != 0) at = (at + 1) & (icap - 1);
-    idx[at] = x;
+static inline void index_put(Index *idx, DIdx x) {
+    size_t last = idx->cap - 1, at = x.hash & last;
+    while (idx->at[at].slot != 0) at = (at + 1) & last;
+    idx->at[at] = x;
 }
 
 /* The index made again for the slots there are, without the deleted ones: from the old one when no
  * slot has moved, else from the keys. */
 static void index_rebuild(Dict *d, int moved) {
-    DIdx *old = d->idx;
-    size_t old_cap = d->icap;
+    Index *old = d->idx;
     d->idx = NULL;
-    d->icap = 0;
-    d->tomb = 0;
     if (d->used > 8) {
         size_t cap = 16;
-        while (cap < d->used * 3) cap *= 2; /* room for half as many again, deleted ones included */
-        d->icap = cap;
-        d->idx = v2_alloc(cap * sizeof(DIdx));
-        v2_held += cap * sizeof(DIdx);
-        memset(d->idx, 0, cap * sizeof(DIdx));
+        while (cap < (size_t)d->used * 3) cap *= 2; /* room for half as many again, deleted ones included */
+        d->idx = v2_alloc(INDEX_SIZE(cap));
+        v2_held += INDEX_SIZE(cap);
+        memset(d->idx, 0, INDEX_SIZE(cap));
+        d->idx->cap = cap;
         if (old && !moved) {
-            for (size_t i = 0; i < old_cap; i++)
-                if (old[i].slot > 0) index_put(d->idx, cap, old[i]);
+            for (size_t i = 0; i < old->cap; i++)
+                if (old->at[i].slot > 0) index_put(d->idx, old->at[i]);
         } else {
             for (size_t j = 0; j < d->used; j++)
-                if (d->e[j].k) index_put(d->idx, cap, (DIdx){(int32_t)j + 1, hash_of(d->e[j].k)});
+                if (d->e[j].k) index_put(d->idx, (DIdx){(int32_t)j + 1, hash_of(d->e[j].k)});
         }
     }
-    v2_held -= old_cap * sizeof(DIdx);
+    if (old) v2_held -= INDEX_SIZE(old->cap);
     free(old);
 }
 
@@ -633,8 +669,9 @@ static inline __attribute__((always_inline)) long find(const Dict *d, const Str 
         }
         return -1;
     }
-    for (size_t at = h & (d->icap - 1);; at = (at + 1) & (d->icap - 1)) {
-        DIdx x = d->idx[at];
+    size_t last = d->idx->cap - 1;
+    for (size_t at = h & last;; at = (at + 1) & last) {
+        DIdx x = d->idx->at[at];
         if (x.slot == 0) return -1;
         if (x.hash == h && x.slot > 0 && key_is(d->e[x.slot - 1].k, k)) {
             if (pos) *pos = at;
@@ -661,12 +698,11 @@ Dict *v2_dict_sized(size_t cap) {
     int own = cap <= FEW_ENTRIES;
     Dict *d = obj_new(sizeof(Dict) + (own ? cap * sizeof(DEnt) : 0), T_DICT);
     d->n = d->used = 0;
-    d->cap = cap;
+    d->cap = (uint32_t)cap;
+    d->named = 0;
+    d->own = (uint8_t)own;
     d->e = own ? OWN_ENTRIES(d) : v2_arr(cap * sizeof(DEnt));
     d->idx = NULL;
-    d->icap = 0;
-    d->tomb = 0;
-    d->named = 0;
     return d;
 }
 
@@ -693,7 +729,7 @@ void v2_like(const Obj *k, V *to) {
     }
     d->n = d->used = from->n;
     d->named = from->named;
-    index_rebuild(d, 1);
+    if (d->used > 8) index_rebuild(d, 1);
     V2_SET(*to, T_DICT, o, &d->h);
 }
 
@@ -710,11 +746,9 @@ Dict *v2_dict_copy(Dict *d) {
     c->used = d->used;
     c->named = d->named;
     if (d->idx) {
-        c->idx = v2_alloc(d->icap * sizeof(DIdx));
-        v2_held += d->icap * sizeof(DIdx);
-        memcpy(c->idx, d->idx, d->icap * sizeof(DIdx));
-        c->icap = d->icap;
-        c->tomb = d->tomb;
+        size_t bytes = INDEX_SIZE(d->idx->cap);
+        c->idx = memcpy(v2_alloc(bytes), d->idx, bytes);
+        v2_held += bytes;
     }
     return c;
 }
@@ -728,10 +762,10 @@ static __attribute__((noinline)) V *get_far(Dict *d, Str *k, uint32_t h) {
 static __attribute__((noinline)) V *get(Dict *d, Str *k, uint32_t h) {
     const DEnt *e = d->e, *end = e + d->used;
     if (d->idx) {
-        size_t last = d->icap - 1, at = h & last;
-        for (DIdx x; (x = d->idx[at]).hash != h || x.slot <= 0; at = (at + 1) & last)
+        size_t last = d->idx->cap - 1, at = h & last;
+        for (DIdx x; (x = d->idx->at[at]).hash != h || x.slot <= 0; at = (at + 1) & last)
             if (x.slot == 0) return NULL;
-        e += d->idx[at].slot - 1;
+        e += d->idx->at[at].slot - 1;
         end = e + 1;
     }
     for (; e < end; e++) {
@@ -792,9 +826,11 @@ void v2_dict_set(Dict *d, Str *k, V v) {
 /* A key that d doesn't have, with its hash. */
 static void add_hashed(Dict *d, Str *k, V v, uint32_t h) {
     if (d->used == d->cap) {
-        size_t cap = d->cap ? d->cap * 2 : 4;
-        d->e = arr_grow(d->e, d->cap * sizeof(DEnt), cap * sizeof(DEnt), d->e == OWN_ENTRIES(d));
-        d->cap = cap;
+        size_t cap = d->cap ? (size_t)d->cap * 2 : 4;
+        if (cap > INT32_MAX) out_of_memory(cap * sizeof(DEnt)); /* (`DIdx.slot`) */
+        d->e = arr_grow(d->e, d->cap * sizeof(DEnt), cap * sizeof(DEnt), d->own);
+        d->cap = (uint32_t)cap;
+        d->own = 0;
     }
     d->e[d->used].k = k;
     v2_put(&d->e[d->used].v, v);
@@ -806,8 +842,8 @@ static void add_hashed(Dict *d, Str *k, V v, uint32_t h) {
         index_rebuild(d, 1);
         return;
     }
-    if ((d->used + d->tomb) * 2 > d->icap) index_rebuild(d, 0);
-    index_put(d->idx, d->icap, (DIdx){(int32_t)d->used, h});
+    if ((d->used + d->idx->tomb) * 2 > d->idx->cap) index_rebuild(d, 0);
+    index_put(d->idx, (DIdx){(int32_t)d->used, h});
 }
 
 void v2_dict_add(Dict *d, Str *k, V v) { add_hashed(d, k, v, hash_of(k)); }
@@ -834,18 +870,18 @@ int v2_dict_remove(Dict *d, Str *k, V *out) {
     v2_put(out, d->e[j].v);
     d->n--;
     if (d->idx) {
-        d->idx[pos].slot = -1;
-        d->tomb++;
+        d->idx->at[pos].slot = -1;
+        d->idx->tomb++;
     }
     /* Holes at the end go at once; the rest once they outnumber the entries (5.1). */
     while (d->used && !d->e[d->used - 1].k) d->used--;
-    if (d->used > 2 * d->n + 8) {
-        size_t w = 0;
+    if (d->used > 2 * (size_t)d->n + 8) {
+        uint32_t w = 0;
         for (size_t r = 0; r < d->used; r++)
             if (d->e[r].k) d->e[w++] = d->e[r];
         d->used = w;
         index_rebuild(d, 1);
-    } else if (d->idx && (d->used <= 8 || (d->used + d->tomb) * 2 > d->icap)) {
+    } else if (d->idx && (d->used <= 8 || (d->used + d->idx->tomb) * 2 > d->idx->cap)) {
         index_rebuild(d, 0);
     }
     return 1;

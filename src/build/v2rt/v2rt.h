@@ -46,11 +46,17 @@ enum {
 
 typedef struct Obj {
     int64_t rc;
-    uint8_t kind;
-    uint8_t gc; /* the cycle collector's colour and flags */
-    uint16_t small; /* value.c: its size in 16 bytes, 0 when malloc gave it */
-    uint32_t at; /* a marked container: its place in gc.c's roots; a string or bytes that malloc gave: its size as `small`; another string: its hash, once a dict asked */
+    union {
+        struct {
+            uint8_t kind;
+            uint8_t gc; /* the cycle collector's colour and flags */
+            uint16_t small; /* value.c: its size in 16 bytes, 0 when malloc gave it */
+            uint32_t at; /* a marked container: its place in gc.c's roots; a string or bytes that malloc gave: its size as `small`; another string: its hash, once a dict asked */
+        };
+        uint64_t head; /* the four at once, for a new one */
+    };
 } Obj;
+#define V2_HEAD(kind, small) ((uint64_t)(kind) | (uint64_t)(small) << 16)
 
 /* The count of what is never freed. A string or bytes written in the program isn't counted up where it
  * is used, only down where that goes: half of this many times is more than a program can. */
@@ -102,20 +108,26 @@ typedef struct DIdx {
     uint32_t hash; /* of its key: looked at before the key, and all a bigger index needs */
 } DIdx;
 
+/* The index of a dict of more than 8 slots: open addressing. */
+typedef struct Index {
+    size_t cap;  /* a power of two */
+    size_t tomb; /* how many are -1: they count toward its load */
+    DIdx at[];
+} Index;
+
 typedef struct Dict {
     Obj h;
-    size_t n;    /* entries */
-    size_t used; /* slots, holes included */
-    size_t cap;
+    uint32_t n;    /* entries */
+    uint32_t used; /* slots, holes included */
+    uint32_t cap;
+    uint8_t named; /* a key of it may be, or have been, a dict method's name */
+    uint8_t own;   /* its entries are behind it, in its block */
     DEnt *e;
-    DIdx *idx; /* past 8 slots: open addressing */
-    size_t icap;
-    uint32_t tomb; /* -1 entries in idx: they count toward its load */
-    int named;     /* a key of it may be, or have been, a dict method's name */
+    Index *idx;
 } Dict;
 
 /* Blocks of fewer than SMALL times 16 bytes come from lists of freed ones (value.c). The few items a list is made
- * with, and a dict's entries, are behind it in its block, until it grows. An empty one's place for them is inside its
+ * with, and a dict's entries, are behind it in its block, until it grows. An empty list's place for them is inside its
  * block too, so no array of its own is there. */
 #define SMALL 19
 #define FEW_ITEMS ((SMALL * 16 - 16 - sizeof(List)) / sizeof(V))
@@ -305,6 +317,41 @@ extern Frame *v2_builtins; /* the builtins' frame, the root of every chain */
 
 void v2_free(Obj *o);
 void *v2_obj_new(size_t size, int kind);
+extern Obj *v2_freed[SMALL]; /* the freed blocks of each size in 16 bytes, linked by their first words */
+void *v2_new_block(size_t c); /* a block of that size */
+/* v2_obj_new for a size under SMALL * 16 that the compiler knows. */
+static inline __attribute__((always_inline)) void *v2_few(size_t size, int kind) {
+    size_t c = (size + 15) / 16;
+    Obj *o = v2_freed[c];
+    if (__builtin_expect(o != NULL, 1)) v2_freed[c] = *(Obj **)o;
+    else o = v2_new_block(c);
+    o->rc = 1;
+    o->head = V2_HEAD(kind, c);
+    return o;
+}
+List *v2_list_new(size_t cap);
+Dict *v2_dict_sized(size_t cap); /* with room for so many keys */
+/* The same for up to FEW_ITEMS and FEW_ENTRIES. */
+static inline __attribute__((always_inline)) List *v2_list_few(size_t cap) {
+    List *l = v2_few(sizeof(List) + cap * sizeof(V), T_LIST);
+    l->len = 0;
+    l->cap = cap;
+    l->items = OWN_ITEMS(l);
+    return l;
+}
+static inline __attribute__((always_inline)) Dict *v2_dict_few(size_t cap) {
+    Dict *d = v2_few(sizeof(Dict) + cap * sizeof(DEnt), T_DICT);
+    d->n = d->used = 0;
+    d->cap = (uint32_t)cap;
+    d->named = 0;
+    d->own = 1;
+    d->e = OWN_ENTRIES(d);
+    d->idx = NULL;
+    return d;
+}
+/* The same for a literal's items, as many as the compiler knows. */
+static inline __attribute__((always_inline)) List *v2_list_of(size_t n) { return n <= FEW_ITEMS ? v2_list_few(n) : v2_list_new(n); }
+static inline __attribute__((always_inline)) Dict *v2_dict_of(size_t n) { return n <= FEW_ENTRIES ? v2_dict_few(n) : v2_dict_sized(n); }
 void v2_obj_free(Obj *o); /* its memory only */
 void *v2_arr(size_t bytes);
 void v2_arr_free(void *p, size_t bytes);
@@ -331,6 +378,16 @@ static inline void v2_dec(V v) {
 }
 static inline void v2_rel(V *v) {
     if (V2_ISOBJ(v->t)) v2_decref_obj(v->o);
+    v->t = T_NULL;
+}
+/* The same (and v2_replace_flat) for what holds nothing or is a list or a dict with nothing in it to let go of, as the
+ * build has proved (INTERNALS 23.2). */
+void v2_free_flat(Obj *o);
+static inline void v2_dec_flat(V v) {
+    if (V2_ISOBJ(v.t) && --v.o->rc == 0) v2_free_flat(v.o);
+}
+static inline void v2_rel_flat(V *v) {
+    v2_dec_flat(*v);
     v->t = T_NULL;
 }
 
@@ -443,7 +500,8 @@ static inline void v2_str_add(V *x, Str *r) {
 }
 V v2_str(Str *s);
 Bytes *v2_bytes_new(const uint8_t *p, size_t n);
-List *v2_list_new(size_t cap);
+List *v2_list_from(const V *x, size_t n); /* a new one of these */
+void v2_copy_values(V *to, const V *from, size_t n); /* each counted once more */
 List *v2_list_try(size_t cap); /* NULL when memory has no room */
 Str *v2_str_try(size_t n);
 void v2_list_push(List *l, V v); /* takes v */
@@ -464,7 +522,6 @@ static inline int v2_same(const char *a, const char *b, size_t n) {
     return n == 0 || ((a[0] ^ b[0]) | (a[n / 2] ^ b[n / 2]) | (a[n - 1] ^ b[n - 1])) == 0;
 #undef V2_WORD
 }
-Dict *v2_dict_sized(size_t cap); /* with room for so many keys */
 Dict *v2_dict_copy(Dict *d);
 static inline Dict *v2_dict_new(void) { return v2_dict_sized(0); }
 V *v2_dict_get(Dict *d, Str *k);
@@ -1050,6 +1107,12 @@ static inline void v2_replace(V *at, V *v) {
     at->i = v->i;
     v->t = T_NULL;
     if (V2_ISOBJ(ot)) v2_decref_obj(oo);
+}
+static inline void v2_replace_flat(V *at, V *v) {
+    V old = *at;
+    v2_put(at, *v);
+    v->t = T_NULL;
+    v2_dec_flat(old);
 }
 static inline void v2_put_key(V *o, Str *k, uint32_t *at, V *v) {
     V *s = v2_slot(o, k, at);
