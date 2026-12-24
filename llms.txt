@@ -470,7 +470,8 @@ print(answer)                                // 42
   NULL), `char*` out (must come from `malloc`; V2 frees it), `void`; and `extern`'s: structs as
   dicts, pointers to numbers or structs as lists or dicts (copied back unless `const`), function
   pointers as callbacks, other pointers as native pointers, using the block's own typedefs and
-  structs. Anything else (a union, a list of strings): pass JSON text.
+  structs. In C and C++ `const char* const*` takes a list of strings. Anything else (a union, a
+  map): pass JSON text.
   `@export { * }` takes every function it can and an import of one it left out says why.
 - `static` variables keep their values between calls. Compile errors are a `BuildError` at the `.v2`
   line (`e.data.diagnostics`); a program's non-zero exit is `ExitError`.
