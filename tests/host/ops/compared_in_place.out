@@ -1,0 +1,21 @@
+texts: 0 wrong
+kinds: 0 wrong, true true true
+a.#a#!= e#ae.!= a= a##e!=
+[0, 1, -2, -3, 4, -5, 6, -7, 8, -9, 10, -11, 12, -13]
+say 1
+say 3
+say 4
+yes
+say 5
+say 7
+say 8
+no
+say 0
+say 1
+say 2
+2
+b below
+IndexError: string index 2 out of range (length 2)
+TypeError: cannot compare int and str with '<' — to compare text such as input() gives with a number, convert it: int(x) or float(x)
+TypeError: cannot index null
+NameError: 'later' is used before it is declared: its declaration comes later

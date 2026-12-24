@@ -1783,7 +1783,7 @@ impl<'a> Gen<'a> {
                 let end = self.label();
                 for (cond, body) in arms {
                     let next = self.label();
-                    self.unless(cond, &next);
+                    self.branch(cond, false, &next);
                     self.f.sp = base;
                     self.body(body);
                     self.line(format!("goto {end};"));
@@ -1798,7 +1798,7 @@ impl<'a> Gen<'a> {
                 let (top, brk) = (self.label(), self.label());
                 self.typed_loop(s, &brk, "0", "0");
                 self.put_label(&top);
-                self.unless(cond, &brk);
+                self.branch(cond, false, &brk);
                 self.f.sp = base;
                 let depth = self.f.depth;
                 let fins = self.f.fins.len();
@@ -2410,27 +2410,49 @@ impl<'a> Gen<'a> {
 
     // -- expressions -------------------------------------------------------------------------------
 
-    /// To `to` unless `cond` holds; a comparison of numbers compared in C (`num_code`).
-    fn unless(&mut self, cond: &'a Expr, to: &str) {
+    /// To `to` when `cond` is as true as `want` says; `&&`, `||` and `!` are jumps of their own, a name,
+    /// member or item is looked at where it is, and a comparison made in C (`num_code`).
+    fn branch(&mut self, cond: &'a Expr, want: bool, to: &str) {
+        match &cond.kind {
+            ExprKind::Unary(UnOp::Not, _, x) => return self.branch(x, !want, to),
+            ExprKind::And(a, b) | ExprKind::Or(a, b) => {
+                // The first side alone decides when an `||`'s is true or an `&&`'s isn't.
+                let decides = matches!(cond.kind, ExprKind::Or(..));
+                let on = (decides != want).then(|| self.label());
+                self.branch(a, decides, on.as_deref().unwrap_or(to));
+                self.branch(b, want, to);
+                if let Some(on) = on {
+                    self.put_label(&on);
+                }
+                return;
+            }
+            _ => {}
+        }
         // (Only a bool: an int condition, `if x % 2`, goes through truth.)
-        let fast: Vec<NumCode> = self.num_code(cond).into_iter().filter(|c| c.tag == "T_BOOL").collect();
+        let mut fast: Vec<NumCode> = self.num_code(cond).into_iter().filter(|c| c.tag == "T_BOOL").collect();
+        let mut g = Guard::default();
+        if let Some(p) = self.kept(|s| s.held(cond, &mut g)) {
+            fast.push(NumCode { guard: g.text(), value: format!("v2_yes({p})"), tag: "T_BOOL", field: "i" });
+        }
+        let not = if want { "" } else { "!" };
         for NumCode { guard, value, .. } in &fast {
-            self.line(format!("if ({guard}) {{ if (!({value})) goto {to}; }} else"));
+            self.line(format!("if ({guard}) {{ if ({not}({value})) goto {to}; }} else"));
         }
         self.line("{");
-        let general = self.f.general;
+        let (general, sp) = (self.f.general, self.f.sp);
         self.f.general |= !fast.is_empty();
         let r = self.expr(cond);
-        self.line(format!("if (!v2_truth(&t[{r}])) goto {to};"));
-        self.f.general = general;
+        self.line(format!("if ({not}v2_truth(&t[{r}])) goto {to};"));
+        (self.f.general, self.f.sp) = (general, sp);
         self.line("}");
     }
 
     /// An expression of arithmetic and comparisons over number literals and what is in names,
     /// members and items (`spot`), computed in C (23.2's numbers in place): as ints, as floats, or
-    /// one after the other. Each has a guard that holds when every value is a number of the kind
-    /// the C takes, nothing overflows and nothing divides by 0. When no guard holds, the general
-    /// code runs instead: reading has no effect but its errors, so nothing is seen of it.
+    /// one after the other; a comparison also of other values (`same_code`). Each has a guard that
+    /// holds when every value is of the kind the C takes, nothing overflows and nothing divides by 0.
+    /// When no guard holds, the general code runs instead: reading has no effect but its errors, so
+    /// nothing is seen of it.
     fn num_code(&mut self, e: &Expr) -> Vec<NumCode> {
         let mut out = Vec::new();
         if self.f.general || self.f.slow || !matches!(e.kind, ExprKind::Binary(..)) {
@@ -2440,13 +2462,134 @@ impl<'a> Gen<'a> {
         if let Some((value, is_bool)) = self.kept(|s| s.int_expr(e, &mut g)) {
             out.push(NumCode { guard: g.text(), value, tag: if is_bool { "T_BOOL" } else { "T_INT" }, field: "i" });
         }
-        let mut g = Guard { keys: g.keys, ..Guard::default() };
-        match self.kept(|s| s.float_expr(e, &mut g)) {
-            Some(Num::Float(value)) => out.push(NumCode { guard: g.text(), value, tag: "T_FLOAT", field: "f" }),
-            Some(Num::Bool(value)) => out.push(NumCode { guard: g.text(), value, tag: "T_BOOL", field: "i" }),
-            _ => {}
+        // (`==` of two values where they are: `same_code` takes floats too.)
+        let place = |e: &Expr| matches!(e.kind, ExprKind::Name(..) | ExprKind::Member { .. } | ExprKind::Index { .. });
+        if !matches!(&e.kind, ExprKind::Binary(BinOp::Eq | BinOp::Ne, _, a, b) if place(a) && place(b)) {
+            let mut g = Guard { keys: g.keys, ..Guard::default() };
+            match self.kept(|s| s.float_expr(e, &mut g)) {
+                Some(Num::Float(value)) => out.push(NumCode { guard: g.text(), value, tag: "T_FLOAT", field: "f" }),
+                Some(Num::Bool(value)) => out.push(NumCode { guard: g.text(), value, tag: "T_BOOL", field: "i" }),
+                _ => {}
+            }
+        }
+        if let ExprKind::Binary(op, _, a, b) = &e.kind {
+            for bytes in [true, false] {
+                let mut g = Guard::default();
+                if let Some(value) = self.kept(|s| s.same_code(*op, a, b, bytes, &mut g)) {
+                    out.push(NumCode { guard: g.text(), value, tag: "T_BOOL", field: "i" });
+                }
+            }
         }
         out
+    }
+
+    /// `a op b` in C for values that are no numbers, read where they are, once `g` holds: `==` and `!=`
+    /// of any kind that needs no look inside (a list, a dict), the other comparisons of texts. With
+    /// `bytes`, for an `s[i]` of an ASCII text, whose character is a byte.
+    fn same_code(&mut self, op: BinOp, a: &Expr, b: &Expr, bytes: bool, g: &mut Guard) -> Option<String> {
+        let literal = |e: &Expr| matches!(e.kind, ExprKind::Str(_) | ExprKind::Null | ExprKind::Bool(_));
+        let (a, b, op) = match op {
+            _ if !literal(a) => (a, b, op),
+            BinOp::Lt => (b, a, BinOp::Gt),
+            BinOp::Gt => (b, a, BinOp::Lt),
+            BinOp::Le => (b, a, BinOp::Ge),
+            BinOp::Ge => (b, a, BinOp::Le),
+            op => (b, a, op),
+        };
+        let (equal, c) = match op {
+            BinOp::Eq => (true, "=="),
+            BinOp::Ne => (true, "!="),
+            BinOp::Lt => (false, "<"),
+            BinOp::Gt => (false, ">"),
+            BinOp::Le => (false, "<="),
+            BinOp::Ge => (false, ">="),
+            _ => return None,
+        };
+        let not = if op == BinOp::Ne { "!" } else { "" };
+        let item = |e: &Expr| matches!(e.kind, ExprKind::Index { .. });
+        let byte = |text: &str| match text.as_bytes() {
+            [b @ 1..=127] => Some(*b),
+            _ => None,
+        };
+        if bytes {
+            return match (&b.kind, item(a), item(b)) {
+                (ExprKind::Str(text), true, _) => {
+                    let y = byte(text)?;
+                    Some(format!("({} {c} {y})", self.byte_at(a, g)?))
+                }
+                (_, true, true) => Some(format!("({} {c} {})", self.byte_at(a, g)?, self.byte_at(b, g)?)),
+                (_, true, false) if equal && !literal(b) => {
+                    let p = self.held(b, g)?;
+                    Some(format!("{not}v2_is_byte({p}, {})", self.byte_at(a, g)?))
+                }
+                (_, false, true) if equal => {
+                    let p = self.held(a, g)?;
+                    Some(format!("{not}v2_is_byte({p}, {})", self.byte_at(b, g)?))
+                }
+                _ => None,
+            };
+        }
+        let p = self.held(a, g)?;
+        match &b.kind {
+            ExprKind::Null if equal => Some(format!("({} {c} T_NULL)", field(&p, "t"))),
+            ExprKind::Bool(b) if equal => Some(format!("{not}({} == T_BOOL && {} == {})", field(&p, "t"), field(&p, "i"), *b as u8)),
+            ExprKind::Str(text) => {
+                let s = self.s(text);
+                if equal {
+                    return Some(match byte(text) {
+                        Some(b) => format!("{not}v2_is_byte({p}, {b})"),
+                        None => format!("{not}v2_is_text({p}, {s})"),
+                    });
+                }
+                g.add(format!("{} == T_STR", field(&p, "t")));
+                Some(match byte(text) {
+                    Some(b) => format!("(v2_order_byte({p}, {b}) {c} 0)"),
+                    None => format!("(v2_order_text((Str *){}, {s}) {c} 0)", field(&p, "o")),
+                })
+            }
+            _ if literal(b) => None,
+            _ => {
+                let y = self.held(b, g)?;
+                if equal {
+                    let q = self.new_q();
+                    g.add(format!("({q} = v2_same_at({p}, {y})) >= 0"));
+                    return Some(format!("({not}{q})"));
+                }
+                g.add(format!("{} == T_STR", field(&p, "t")));
+                g.add(format!("{} == T_STR", field(&y, "t")));
+                Some(format!("(v2_order_text((Str *){}, (Str *){}) {c} 0)", field(&p, "o"), field(&y, "o")))
+            }
+        }
+    }
+
+    /// The `spot` of a value that is there: a name's is declared by now.
+    fn held(&mut self, e: &Expr, g: &mut Guard) -> Option<String> {
+        if self.f.general || self.f.slow {
+            return None;
+        }
+        let p = self.spot(e, g)?;
+        if matches!(e.kind, ExprKind::Name(..)) {
+            g.add(format!("{} != T_EMPTY", field(&p, "t")));
+        }
+        Some(p)
+    }
+
+    /// The character `s[i]` of an ASCII text as a byte, once `g` holds.
+    fn byte_at(&mut self, e: &Expr, g: &mut Guard) -> Option<String> {
+        let ExprKind::Index { obj, index, .. } = &e.kind else { return None };
+        let o = self.spot(obj, g)?;
+        let (i, false) = self.int_expr(index, g)? else { return None };
+        let q = self.new_q();
+        g.add(format!("({q} = v2_char({o}, {i})) >= 0"));
+        Some(q)
+    }
+
+    /// A new C int64_t.
+    fn new_q(&mut self) -> String {
+        let k = self.f.nq;
+        self.f.nq += 1;
+        self.f.max_q = self.f.max_q.max(self.f.nq);
+        format!("q[{k}]")
     }
 
     /// What `f` makes, with the C variables it takes (`q`, `p`, `x`) free again afterwards.
@@ -2604,18 +2747,16 @@ impl<'a> Gen<'a> {
                 if !cmp.is_empty() {
                     return Some((format!("({x} {cmp} {y})"), true));
                 }
-                let k = self.f.nq;
-                self.f.nq += 1;
-                self.f.max_q = self.f.max_q.max(self.f.nq);
+                let q = self.new_q();
                 let test = match op {
-                    BinOp::Add => format!("!__builtin_add_overflow({x}, {y}, &q[{k}])"),
-                    BinOp::Sub => format!("!__builtin_sub_overflow({x}, {y}, &q[{k}])"),
-                    BinOp::Mul => format!("!__builtin_mul_overflow({x}, {y}, &q[{k}])"),
-                    BinOp::Rem => format!("!v2_irem({x}, {y}, &q[{k}])"),
+                    BinOp::Add => format!("!__builtin_add_overflow({x}, {y}, &{q})"),
+                    BinOp::Sub => format!("!__builtin_sub_overflow({x}, {y}, &{q})"),
+                    BinOp::Mul => format!("!__builtin_mul_overflow({x}, {y}, &{q})"),
+                    BinOp::Rem => format!("!v2_irem({x}, {y}, &{q})"),
                     _ => return None,
                 };
                 g.add(test);
-                Some((format!("q[{k}]"), false))
+                Some((q, false))
             }
             _ => {
                 let p = self.spot(e, g)?;
@@ -2751,7 +2892,7 @@ impl<'a> Gen<'a> {
                 self.expr_into(a, r);
                 self.f.sp = r + 1;
                 let test = if matches!(e.kind, ExprKind::And(..)) { "!" } else { "" };
-                self.line(format!("if ({test}v2_truthy(t[{r}])) goto {end};"));
+                self.line(format!("if ({test}v2_yes(&t[{r}])) goto {end};"));
                 self.line(format!("v2_rel(&t[{r}]);"));
                 self.expr_into(b, r);
                 self.put_label(&end);
@@ -2766,9 +2907,7 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Ternary(c, a, b) => {
                 let (other, end) = (self.label(), self.label());
-                self.expr_into(c, r);
-                self.line(format!("if (!v2_truth(&t[{r}])) goto {other};"));
-                self.f.sp = r + 1;
+                self.branch(c, false, &other);
                 self.expr_into(a, r);
                 self.line(format!("goto {end};"));
                 self.put_label(&other);

@@ -1,0 +1,91 @@
+// Comparisons and conditions look at values where they are: a name, a member, an item, a character of a text.
+// In the order of their code points: each is below all that follow.
+let texts = ["", "\u{0}", "0", "9", "a", "a\u{0}", "aa", "ab", "b", "~", "é", "é1", "€"]
+func wrong(xs) {
+    let n = 0
+    for i, x in xs {
+        for j, y in xs {
+            let d = {x: x, y: y}
+            let two = [x, y]
+            if (x == y) != (i == j) || (d.x == d.y) != (i == j) || (two[0] == two[1]) != (i == j) { n += 1 }
+            if (x != y) == (i == j) || (x != d.y) == (i == j) || (two[-2] != y) == (i == j) { n += 1 }
+            if (x < y) != (i < j) || (d.x < d.y) != (i < j) || (two[0] < two[1]) != (i < j) { n += 1 }
+            if (x >= y) == (i < j) || (d.x >= y) == (i < j) || (x >= two[1]) == (i < j) { n += 1 }
+            if x > y && i <= j || x <= y && i > j { n += 1 }
+        }
+        if (x == "a") != (i == 4) || ("a" != x) == (i == 4) || (x < "a") != (i < 4) || ("a" < x) != (i > 4) { n += 1 }
+        if (x == "ab") != (i == 7) || (x >= "ab") != (i >= 7) || ("ab" >= x) != (i <= 7) || (x > "ab") != (i > 7) { n += 1 }
+        if (x == "é") != (i == 10) || (x <= "é") != (i <= 10) || (x == "") != (i == 0) || (x > "") != (i > 0) { n += 1 }
+    }
+    return n
+}
+print("texts:", wrong(texts), "wrong")
+
+// No two of these are equal, but each is itself.
+let kinds = [null, true, false, 0, 1, 2.5, "", "a", [], [1], {}, {a: 1}, "a".encode()]
+func different(xs) {
+    let n = 0
+    for i, x in xs {
+        for j, y in xs {
+            let d = {x: x}
+            if (x == y) != (i == j) || (d.x != y) == (i == j) || (xs[i] == xs[j]) != (i == j) { n += 1 }
+        }
+        if (x == null) != (i == 0) || (x == true) != (i == 1) || (x != false) == (i == 2) || ("a" == x) != (i == 7) { n += 1 }
+    }
+    return n
+}
+print("kinds:", different(kinds), "wrong,", 1 == 1.0, kinds[4] == 1.0, kinds[5] == 5 / 2)
+
+// Characters, from both ends, of a text with and without letters past ASCII; and the same with a list.
+func marks(s) {
+    let out = ""
+    for i in 0..len(s) {
+        if s[i] == "a" { out += "a" } elif s[i] >= "0" && s[i] <= "9" { out += "#" } elif "é" == s[i] { out += "e" } else { out += "." }
+        if s[i] == s[-1] && s[i] != s[0] { out += "!" }
+        let last = s[-1]
+        if last == s[i] { out += "=" }
+    }
+    return out
+}
+print(marks("ab7a9"), marks("é1aéx"), marks("a"), marks(["a", "5", "50", "é"]))
+
+// Truth, and what `&&`, `||` and `!` leave out.
+func say(k, x) {
+    print("say", k)
+    return x
+}
+func truths(xs) {
+    let out = []
+    for i, x in xs {
+        let d = {x: x}
+        if x { out.push(i) }
+        if !d.x && !xs[i] { out.push(-i) }
+    }
+    return out
+}
+print(truths([null, true, false, 0, 7, 0.0, 0.5, "", "0", [], [0], {}, {a: 0}, "".encode()]))
+if say(1, 0) && say(2, 1) || say(3, "x") && !say(4, null) { print("yes") }
+if !(say(5, 1) || say(6, 1)) || (say(7, true) ? say(8, []) : say(9, 1)) { print("yes") } else { print("no") }
+let k = 0
+while !(k == 3 || say(k, k == 2)) { k += 1 }
+print(k)
+
+// The errors are the ones of an operator.
+func failed(f) {
+    try { return f() } catch e { return "${e.type}: ${e.message}" }
+}
+func compare(s, i, x) {
+    if s[i] == "b" { return "b" }
+    if x < "a" { return "below" }
+    return "above"
+}
+print(failed(() => compare("ab", 1, "")), failed(() => compare("ab", 0, "")))
+print(failed(() => compare("ab", 2, "")))
+print(failed(() => compare("ab", 0, 1)))
+print(failed(() => compare(null, 0, 1)))
+func early() {
+    if later == "x" { return 1 }
+    let later = "x"
+    return later
+}
+print(failed(early))

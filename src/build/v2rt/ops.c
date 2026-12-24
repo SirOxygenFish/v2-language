@@ -17,28 +17,31 @@ static int int_float_eq(int64_t i, double f) {
     return f == trunc(f) && f >= -TWO_63 && f < TWO_63 && (int64_t)f == i;
 }
 
-static int eq_at(V a, V b, int depth, int *out) {
-    if (a.t != b.t) {
-        if (a.t == T_INT && b.t == T_FLOAT) *out = int_float_eq(a.i, b.f);
-        else if (a.t == T_FLOAT && b.t == T_INT) *out = int_float_eq(b.i, a.f);
-        else *out = 0;
-        return 0;
+int v2_same_at(const V *a, const V *b) {
+    if (a->t != b->t) {
+        if (a->t == T_INT && b->t == T_FLOAT) return int_float_eq(a->i, b->f);
+        if (a->t == T_FLOAT && b->t == T_INT) return int_float_eq(b->i, a->f);
+        return a->t == T_EMPTY || b->t == T_EMPTY ? -1 : 0;
     }
+    switch (a->t) {
+    case T_NULL: return 1;
+    case T_BOOL:
+    case T_INT: return a->i == b->i;
+    case T_FLOAT: return a->f == b->f;
+    case T_STR: return v2_is_text(a, (Str *)b->o);
+    }
+    return -1;
+}
+
+static int eq_at(V a, V b, int depth, int *out) {
+    *out = v2_same_at(&a, &b);
+    if (*out >= 0) return 0;
     /* The same object of a language, however it came (11.6): the runtime knows. */
     if (V2_FOREIGN(a)) {
         *out = a.o == b.o || v2_foreign_eq(a, b);
         return 0;
     }
     switch (a.t) {
-    case T_NULL: *out = 1; return 0;
-    case T_BOOL:
-    case T_INT: *out = a.i == b.i; return 0;
-    case T_FLOAT: *out = a.f == b.f; return 0;
-    case T_STR: {
-        Str *x = (Str *)a.o, *y = (Str *)b.o;
-        *out = x == y || (x->len == y->len && v2_same(x->p, y->p, x->len));
-        return 0;
-    }
     case T_BYTES: {
         Bytes *x = (Bytes *)a.o, *y = (Bytes *)b.o;
         *out = x->len == y->len && (x->len == 0 || memcmp(x->p, y->p, x->len) == 0);
@@ -111,6 +114,11 @@ static int text_and_number(V a, V b) {
     return (a.t == T_STR && bn) || (an && b.t == T_STR);
 }
 
+int v2_order_text(const Str *a, const Str *b) {
+    int c = memcmp(a->p, b->p, a->len < b->len ? a->len : b->len);
+    return c ? c : (a->len > b->len) - (a->len < b->len);
+}
+
 int v2_order(V a, V b, const char *op, int *out) {
     if (a.t == T_INT && b.t == T_INT) *out = a.i < b.i ? -1 : a.i > b.i;
     else if (a.t == T_FLOAT && b.t == T_FLOAT) *out = isnan(a.f) || isnan(b.f) ? 2 : a.f < b.f ? -1 : a.f > b.f;
@@ -119,10 +127,8 @@ int v2_order(V a, V b, const char *op, int *out) {
         int c = cmp_int_float(b.i, a.f);
         *out = c == 2 ? 2 : -c;
     } else if (a.t == T_STR && b.t == T_STR) {
-        Str *x = (Str *)a.o, *y = (Str *)b.o;
-        size_t n = x->len < y->len ? x->len : y->len;
-        int c = memcmp(x->p, y->p, n);
-        *out = c < 0 ? -1 : c > 0 ? 1 : x->len < y->len ? -1 : x->len > y->len;
+        int c = v2_order_text((Str *)a.o, (Str *)b.o);
+        *out = (c > 0) - (c < 0);
     } else if (V2_HANDLE(a) || V2_HANDLE(b)) {
         char example[32];
         snprintf(example, sizeof example, "h %s x", op);
@@ -388,8 +394,7 @@ int v2_binop(int op, V *a, V *b, int site, int ha, int hb, V *out) {
 }
 
 int v2_same_text(V *a, V *b) {
-    Str *x = (Str *)a->o, *y = (Str *)b->o;
-    int same = x == y || (x->len == y->len && v2_same(x->p, y->p, x->len));
+    int same = v2_is_text(a, (Str *)b->o);
     v2_rel(a);
     v2_rel(b);
     return same;

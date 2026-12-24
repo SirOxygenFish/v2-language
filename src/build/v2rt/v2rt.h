@@ -399,8 +399,9 @@ const char *v2_type_name(V v);
 const char *v2_a_type_name(V v);
 int v2_truthy(V v); /* borrows */
 int64_t v2_typed_room(int64_t bound);
+static inline int v2_yes(const V *v) { return v->t == T_BOOL ? (int)v->i : v2_truthy(*v); }
 static inline int v2_truth(V *v) {
-    int b = v->t == T_BOOL ? (int)v->i : v2_truthy(*v);
+    int b = v2_yes(v);
     v2_rel(v);
     return b;
 }
@@ -452,6 +453,24 @@ int v2_order(V a, V b, const char *op, int *out); /* -1, 0, 1, or 2 for unordere
 int v2_binop(int op, V *a, V *b, int site, int ha, int hb, V *out);
 int v2_neg(V *a, int site, V *out);
 int v2_same_text(V *a, V *b); /* two strings, consumed */
+/* Comparisons of values where they are. Whether a and b are equal, as v2_eq has it: 1 or 0, -1 when that
+ * takes a look inside, or one of them isn't declared yet. */
+int v2_same_at(const V *a, const V *b);
+int v2_order_text(const Str *a, const Str *b); /* below 0, 0 or above 0 */
+static inline int v2_is_text(const V *v, const Str *s) {
+    const Str *x = (const Str *)v->o;
+    return v->t == T_STR && (x == s || (x->len == s->len && v2_same(x->p, s->p, s->len)));
+}
+/* The same for a text of one byte. A string has a NUL after its last one, so an empty one is below any. */
+static inline int v2_is_byte(const V *v, int64_t c) {
+    const Str *x = (const Str *)v->o;
+    return v->t == T_STR && x->len == 1 && (unsigned char)x->p[0] == c;
+}
+static inline int v2_order_byte(const V *v, int c) {
+    const Str *x = (const Str *)v->o;
+    int d = (unsigned char)x->p[0] - c;
+    return d ? d : x->len > 1;
+}
 
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_POW, OP_EQ, OP_NE, OP_LT, OP_GT, OP_LE, OP_GE, OP_IN, OP_NOTIN };
 
@@ -756,6 +775,14 @@ static inline int v2_at(const V *o, int64_t i, V *out) {
     out->w = t;
     out->i = p;
     return 1;
+}
+/* The byte that is character i of an ASCII string, else -1. */
+static inline int v2_char(const V *o, int64_t i) {
+    if (o->t != T_STR) return -1;
+    Str *s = (Str *)o->o;
+    if (s->chars != (int64_t)s->len && v2_str_chars(s) != (int64_t)s->len) return -1;
+    if (i < 0) i += (int64_t)s->len;
+    return (uint64_t)i < s->len ? (unsigned char)s->p[i] : -1;
 }
 /* A value where it is: what `a`, `d.k` or `xs[i]` names, NULL when there is none (the general code
  * finds out why). It stays there while nothing but the reading of names, members and items runs. `at`:
