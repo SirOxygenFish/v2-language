@@ -9,9 +9,9 @@ use super::{int_op, Interp};
 use crate::runtime::builtins::BUILTINS;
 use crate::runtime::env::{self, declare_at, lookup, new_frame, AssignError, Env, Slot};
 use crate::runtime::error::{Exec, Flow};
-use crate::runtime::methods::{self, DICT_METHODS, LIST_METHODS, STR_METHODS};
+use crate::runtime::methods::{self, DICT_METHODS, LIST_METHODS};
 use crate::runtime::ops;
-use crate::runtime::value::{Callable, Value};
+use crate::runtime::value::{copied, int_text, push_int, Callable, Value};
 use crate::syntax::ast::{Arg, BinOp, Expr, ExprKind, ForIter, FuncBody, FuncDecl, Layout, Name, Stmt, StmtKind, UnOp};
 use crate::syntax::span::Span;
 
@@ -782,12 +782,11 @@ macro_rules! op_arms {
                 let ExprKind::Member { name, .. } = &callee.kind else { unreachable!("a method call") };
                 let first = $base + o as usize + 1;
                 if argc == npos {
-                    if $s.call_method_fast(first, npos, name, plain) {
+                    if let Some(r) = $s.call_table_method(first, npos, name, plain) {
+                        check!(site, r);
                         next!();
                     }
-                    if let Some(r) = $s.call_table_method(first, npos, name, plain) {
-                        let v = check!(site, r);
-                        $s.put($base + o as usize, v);
+                    if $s.call_method_fast(first, npos, name, plain) {
                         next!();
                     }
                 }
@@ -1093,11 +1092,24 @@ macro_rules! op_arms {
                 let v = $s.reg($base + src as usize).as_ref().expect("a value").clone();
                 $s.put($base + dst as usize, v);
             }
-            Op::FStrNew => $s.vm.strings.push(String::new()),
+            Op::FStrNew => $s.vm.strings.push(String::with_capacity(48)),
             Op::FStrLit { k } => $s.vm.strings.last_mut().expect("an f-string").push_str(&$code.keys[k as usize]),
             Op::FStrPart { src, fixed, site } => {
                 let v = $s.take_reg($base + src as usize).expect("a part");
-                let mut s = std::mem::take($s.vm.strings.last_mut().expect("an f-string"));
+                // The usual parts, a string or an int, straight into the text.
+                let text = $s.vm.strings.last_mut().expect("an f-string");
+                match &v {
+                    Value::Str(s) if fixed == NONE => {
+                        text.push_str(s);
+                        next!();
+                    }
+                    Value::Int(n) if fixed == NONE => {
+                        push_int(text, *n);
+                        next!();
+                    }
+                    _ => {}
+                }
+                let mut s = std::mem::take(text);
                 let fixed = (fixed != NONE).then_some(fixed as u8);
                 let r = $s.fstring_part(&mut s, v, fixed, $code.sites[site as usize].span);
                 *$s.vm.strings.last_mut().expect("an f-string") = s;
@@ -1279,9 +1291,6 @@ const fn place(table: &[methods::MethodDef], name: &[u8]) -> usize {
 }
 /// `Name::method` once the name found a list's `push`.
 pub(super) const PUSH_AT: u32 = methods::LIST_KIND << 16 | place(LIST_METHODS, b"push") as u32;
-/// The same for a string's `starts_with` and `ends_with`.
-const STARTS_AT: u32 = methods::STR_KIND << 16 | place(STR_METHODS, b"starts_with") as u32;
-const ENDS_AT: u32 = methods::STR_KIND << 16 | place(STR_METHODS, b"ends_with") as u32;
 const GET: usize = place(DICT_METHODS, b"get");
 /// The same for a dict's `get`.
 pub(super) const GET_AT: u32 = methods::DICT_KIND << 16 | GET as u32;
@@ -2359,22 +2368,15 @@ impl Interp {
         true
     }
 
-    /// `CallMethod` of the commonest methods with positional arguments, `xs.push(x)`, `d.get(k)`
-    /// and `d.get(k, x)` with a str key, `n` arguments from register `first`: read where they are, no
-    /// Vec, no binder (9.2), dropped in the order the binder's list would drop them, the object
-    /// after. False: nothing done.
+    /// `CallMethod` of common methods that `call_table_method` leaves, `xs.push(x)`, and `d.get(k)` and
+    /// `d.get(k, x)` with a str key on a dict that holds a method's name, `n` arguments from register
+    /// `first`: read where they are, no Vec, no binder (9.2), dropped in the order the binder's list
+    /// would drop them, the object after. False: nothing done.
     #[inline(always)]
     fn call_method_fast(&mut self, first: usize, n: u16, name: &Name, plain: bool) -> bool {
         let regs = &self.vm.regs;
         let kept = !matches!(&regs[first - 1], Some(v) if methods::no_target(v, plain));
         match (regs[first - 1].as_ref(), regs.get(first)) {
-            (Some(Value::Str(s)), Some(Some(Value::Str(p)))) if n == 1 && matches!(name.method.get(), STARTS_AT | ENDS_AT) => {
-                let is = if name.method.get() == STARTS_AT { s.starts_with(&**p) } else { s.ends_with(&**p) };
-                drop(self.take_reg(first));
-                drop(self.take_reg(first - 1));
-                self.put(first - 1, Value::Bool(is));
-                true
-            }
             (Some(Value::List(l)), Some(Some(_))) if n == 1 && name.method.get() == PUSH_AT => {
                 let l = l.clone();
                 // The item, and the list the binder would have made of the arguments (5.1).
@@ -2386,8 +2388,8 @@ impl Interp {
                 self.put(first - 1, Value::Null);
                 true
             }
-            (Some(Value::Dict(d)), Some(Some(Value::Str(k)))) if (n == 1 || n == 2)
-                && if kept { matches!(self.vm.methods.last(), Some(super::MethodTarget::Method(def)) if std::ptr::eq(*def, &DICT_METHODS[GET])) } else { name.method.get() == GET_AT } =>
+            (Some(Value::Dict(d)), Some(Some(Value::Str(k)))) if kept && (n == 1 || n == 2)
+                && matches!(self.vm.methods.last(), Some(super::MethodTarget::Method(def)) if std::ptr::eq(*def, &DICT_METHODS[GET])) =>
             {
                 // The dict out of its register by its pointer, the result straight in: a whole
                 // value read just after its parts were written waits for them.
@@ -2413,9 +2415,7 @@ impl Interp {
                 } else if !found {
                     self.vm.regs[first - 1] = Some(Value::Null);
                 }
-                if kept {
-                    self.vm.methods.pop();
-                }
+                self.vm.methods.pop();
                 true
             }
             _ => false,
@@ -2440,33 +2440,60 @@ impl Interp {
     }
 
     /// `CallMethod` of a method this name's last call found, with `n` arguments by position from
-    /// register `first`: they go to it in an array, the parameters left their defaults. None: nothing
-    /// done (another kind of call, or one the binder refuses).
+    /// register `first`: the result goes to the object's register. The arguments go to it where they
+    /// are; in an array when some are left out, or when it may run code, which can move the registers.
+    /// None: nothing done (another kind of call, or one the binder refuses).
     #[inline(never)]
-    fn call_table_method(&mut self, first: usize, n: u16, name: &Name, plain: bool) -> Option<Exec<Value>> {
-        let o = self.vm.regs[first - 1].as_ref()?;
+    fn call_table_method(&mut self, first: usize, n: u16, name: &Name, plain: bool) -> Option<Exec<()>> {
+        let n = n as usize;
+        let window = &mut self.vm.regs[first - 1..first + n];
+        let o = window[0].as_ref()?;
         let cached = name.method.get();
         if cached >> 16 != methods::table_kind(o) || !methods::no_target(o, plain) {
             return None;
         }
         let def = methods::table(o)?.get((cached & 0xFFFF) as usize)?;
-        let mut a = [Value::Null, Value::Null];
-        let (n, all) = (n as usize, def.params.len());
-        if n > all || all > a.len() || def.params.iter().any(|p| p.rest) {
+        let all = def.params.len();
+        if n > all || !def.simple {
             return None;
         }
-        for (v, p) in a[n..].iter_mut().zip(&def.params[n..]) {
-            *v = p.default?();
-        }
-        for (i, v) in a[..n].iter_mut().enumerate() {
-            *v = self.vm.regs[first + i].take().expect("an argument");
-        }
-        let o = self.vm.regs[first - 1].take().expect("an object");
-        let r = (def.f)(self, &o, &mut a[..all], name.span);
         // The arguments go first, then the object, as the general call drops them.
-        drop(a);
-        drop(o);
-        Some(self.at(r, name.span))
+        let r = if n == all && !def.runs {
+            debug_assert!(window.iter().all(Option::is_some), "an empty register given to a method");
+            let at = window.as_mut_ptr();
+            // SAFETY: each register holds a value and is laid out as the value (jit/mod.rs). They stay
+            // where they are, and nothing else uses them: the method doesn't touch the registers.
+            unsafe {
+                let r = (def.f)(self, &*at.cast(), std::slice::from_raw_parts_mut(at.add(1).cast(), n), name.span);
+                for i in 1..=n {
+                    *at.add(i) = None;
+                }
+                match r {
+                    Ok(v) => {
+                        *at = Some(v);
+                        return Some(Ok(()));
+                    }
+                    Err(e) => {
+                        *at = None;
+                        Err(e)
+                    }
+                }
+            }
+        } else {
+            let mut a = [Value::Null, Value::Null];
+            for (v, p) in a[n..].iter_mut().zip(&def.params[n..]) {
+                *v = p.default?();
+            }
+            for (i, v) in a[..n].iter_mut().enumerate() {
+                *v = self.vm.regs[first + i].take().expect("an argument");
+            }
+            let o = self.vm.regs[first - 1].take().expect("an object");
+            let r = (def.f)(self, &o, &mut a[..all], name.span);
+            drop(a);
+            drop(o);
+            r
+        };
+        Some(self.at(r, name.span).map(|v| self.put(first - 1, v)))
     }
 
     /// `x += piece` on two strings in registers, in place where it can be (5.3): the piece's register
@@ -2526,7 +2553,7 @@ impl Interp {
             }),
             (Quick::Type, [Some(x)]) => x.kind(),
             (Quick::Str, [Some(Value::Str(s))]) => Value::Str(s.clone()),
-            (Quick::Str, [Some(Value::Int(n))]) => Value::Str(n.to_string().into()),
+            (Quick::Str, [Some(Value::Int(n))]) => Value::str(int_text(*n, &mut [0; 20])),
             (Quick::Bool, [Some(x)]) => Value::Bool(x.truthy()),
             (Quick::Int, [Some(Value::Int(n))]) => Value::Int(*n),
             // Every whole float in this range is an int (5.10's truncation).
@@ -2905,127 +2932,31 @@ impl Interp {
         r
     }
 
-    /// `Bin`, `BinI`, `JumpCmp`, `JumpCmpI` on two strings (a comparison) or on two numbers, one of
-    /// them a float (two ints are the stencils' own), where `ops::binop` can't fail: the VM's result, its temporaries moved
-    /// out as the VM's `get` moves them (5.13). 1 done, 2 done with the jump taken, 0 nothing done
-    /// (the VM's code for the op then runs, its errors included).
-    pub(super) fn machine_num(&mut self, code: &Code, base: usize, op: Op) -> u64 {
+    /// `Bin`, `BinI`, `JumpCmp`, `JumpCmpI` where the stencils don't do them: `ops::binop` of the two where they are,
+    /// then its temporaries let go of in the order the VM drops its own (5.13). 1 done, 2 done with the jump taken, 0
+    /// nothing done: the VM's code for the op then runs, and makes the error.
+    pub(super) fn machine_bin(&mut self, code: &Code, base: usize, op: Op) -> u64 {
         let (bop, a, b, imm, dst) = match op {
-            Op::Bin { op, dst, a, b, .. } => (op, a, b, None, Some(dst)),
-            Op::BinI { op, dst, a, imm, .. } => (op, a, NONE, Some(imm), Some(dst)),
-            Op::JumpCmp { op, a, b, .. } => (op, a, b, None, None),
-            Op::JumpCmpI { op, a, imm, .. } => (op, a, NONE, Some(imm), None),
+            Op::Bin { op, dst, a, b, .. } => (op, a, Some(b), Value::Null, Some(dst)),
+            Op::BinI { op, dst, a, imm, .. } => (op, a, None, Value::Int(imm.into()), Some(dst)),
+            Op::JumpCmp { op, a, b, .. } => (op, a, Some(b), Value::Null, None),
+            Op::JumpCmpI { op, a, imm, .. } => (op, a, None, Value::Int(imm.into()), None),
             _ => return 0,
         };
-        // Two strings compared (`ops::eq`, `ops::order`): by their bytes, which is by code point.
-        if imm.is_none() {
-            if let (Some(Value::Str(x)), Some(Value::Str(y))) = (self.reg_ref(base + a as usize), self.reg_ref(base + b as usize)) {
-                let yes = match bop {
-                    BinOp::Eq => x == y,
-                    BinOp::Ne => x != y,
-                    BinOp::Lt => x < y,
-                    BinOp::Le => x <= y,
-                    BinOp::Gt => x > y,
-                    BinOp::Ge => x >= y,
-                    _ => return 0,
-                };
-                for r in [a, b] {
-                    if r >= code.nlocals {
-                        drop(self.take_reg(base + r as usize));
-                    }
-                }
-                return match dst {
-                    Some(d) => {
-                        self.put(base + d as usize, Value::Bool(yes));
-                        1
-                    }
-                    None if yes => 1,
-                    None => 2,
-                };
+        let regs = &mut self.vm.regs[base..];
+        let value = |r: u16| regs[r as usize].as_ref().expect("an operand");
+        let Ok(v) = ops::binop(bop, value(a), b.map_or(&imm, value)) else { return 0 };
+        for r in b.into_iter().chain([a]) {
+            if r >= code.nlocals {
+                regs[r as usize] = None;
             }
         }
-        // A number read in place: a float, or an int (as `ops`' `num` reads it).
-        #[derive(Clone, Copy)]
-        enum N {
-            I(i64),
-            F(f64),
+        match dst {
+            Some(d) => regs[d as usize] = Some(v),
+            None if matches!(v, Value::Bool(false)) => return 2,
+            None => {}
         }
-        let read = |v: &Option<Value>| match v {
-            Some(Value::Int(n)) => Some(N::I(*n)),
-            Some(Value::Float(x)) => Some(N::F(*x)),
-            _ => None,
-        };
-        let Some(x) = read(self.reg_ref(base + a as usize)) else { return 0 };
-        let y = match imm {
-            Some(n) => N::I(n as i64),
-            None => match read(self.reg_ref(base + b as usize)) {
-                Some(y) => y,
-                None => return 0,
-            },
-        };
-        let f = |n: N| match n {
-            N::I(i) => i as f64,
-            N::F(x) => x,
-        };
-        let (p, q) = (f(x), f(y));
-        // `ops::binop` on numbers, one a float, where it can't fail: arithmetic as floats,
-        // comparisons as `ops::order` and `ops::eq` make them (an int and a float exactly).
-        let order = || match (x, y) {
-            (N::F(x), N::F(y)) => x.partial_cmp(&y),
-            (N::I(i), N::F(f)) => ops::cmp_int_float(i, f),
-            (N::F(f), N::I(i)) => ops::cmp_int_float(i, f).map(std::cmp::Ordering::reverse),
-            (N::I(_), N::I(_)) => unreachable!("only `/` takes two ints"),
-        };
-        let equal = || match (x, y) {
-            (N::F(x), N::F(y)) => x == y,
-            (N::I(i), N::F(f)) | (N::F(f), N::I(i)) => ops::int_float_eq(i, f),
-            (N::I(_), N::I(_)) => unreachable!("only `/` takes two ints"),
-        };
-        // Two ints are the stencils' (their overflow the VM's), but `/` of two ints is a float.
-        if let (N::I(_), N::I(_)) = (x, y) {
-            if bop != BinOp::Div {
-                return 0;
-            }
-        }
-        use std::cmp::Ordering::{Equal, Greater, Less};
-        let r: Result<f64, bool> = match bop {
-            BinOp::Add => Ok(p + q),
-            BinOp::Sub => Ok(p - q),
-            BinOp::Mul => Ok(p * q),
-            BinOp::Div if q != 0.0 => Ok(p / q),
-            BinOp::Rem if q != 0.0 => Ok(ops::floor_rem_float(p, q)),
-            BinOp::Pow if !(p == 0.0 && q < 0.0) => Ok(p.powf(q)),
-            BinOp::Eq => Err(equal()),
-            BinOp::Ne => Err(!equal()),
-            BinOp::Lt => Err(order() == Some(Less)),
-            BinOp::Gt => Err(order() == Some(Greater)),
-            BinOp::Le => Err(matches!(order(), Some(Less | Equal))),
-            BinOp::Ge => Err(matches!(order(), Some(Greater | Equal))),
-            _ => return 0,
-        };
-        if a >= code.nlocals {
-            self.forget_reg(base + a as usize);
-        }
-        if imm.is_none() && b >= code.nlocals {
-            self.forget_reg(base + b as usize);
-        }
-        match (dst, r) {
-            (Some(d), Ok(z)) => {
-                // In place over a float (a loop's `s = s + x`), as `put` otherwise.
-                match self.reg(base + d as usize) {
-                    Some(Value::Float(old)) => *old = z,
-                    _ => self.put(base + d as usize, Value::Float(z)),
-                }
-                1
-            }
-            (Some(d), Err(yes)) => {
-                self.put(base + d as usize, Value::Bool(yes));
-                1
-            }
-            (None, Err(true)) => 1,
-            (None, Err(false)) => 2,
-            (None, Ok(_)) => unreachable!("a comparison"),
-        }
+        1
     }
 
     /// One op as the VM runs it (`op_arms!`), for machine code (5.13): an op it has no stencil
@@ -3265,7 +3196,7 @@ impl Interp {
         let mut items = Items::of(Vec::new(), false);
         let it = match &v {
             Value::List(l) => {
-                items = Items::of(l.borrow().clone(), false);
+                items = Items::of(copied(&l.borrow()), false);
                 Iter::Items
             }
             Value::Dict(d) => {

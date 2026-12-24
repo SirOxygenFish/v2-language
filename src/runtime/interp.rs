@@ -16,7 +16,7 @@ use super::methods::{self, index_error, key_error, normalize};
 use super::module::{self, Parsed};
 use super::ops::{self, MAX_VALUE_DEPTH};
 use super::strings::CharCache;
-use super::value::{bytes_repr, float_str, quoted, Callable, Dict, DictMap, Str, Value};
+use super::value::{bytes_repr, copied, float_str, quoted, Callable, Dict, DictMap, Str, Value};
 use crate::engines::handles::HandleRef;
 use crate::engines::imports::{FileScope, Route};
 use crate::engines::process::stop_if_interrupted;
@@ -2005,12 +2005,6 @@ impl Interp {
     /// walker's loop let go of it. Compiled code calls it too (5.12).
     pub(super) fn fstring_part(&mut self, s: &mut String, v: Value, fixed: Option<u8>, span: Span) -> Exec<()> {
         match fixed {
-            // A string or an int straight into the text, the usual parts.
-            None if matches!(v, Value::Str(_) | Value::Int(_)) => match &v {
-                Value::Str(text) => s.push_str(text),
-                Value::Int(n) => super::value::push_int(s, *n),
-                _ => unreachable!("matched above"),
-            },
             None => {
                 let text = self.str_of(&v, span);
                 s.push_str(&self.at(text, span)?);
@@ -2514,7 +2508,7 @@ impl Interp {
             Value::List(l) => {
                 let l = l.borrow();
                 let (a, b) = range(l.len());
-                Ok(Value::list(l[a..b].to_vec()))
+                Ok(Value::list(copied(&l[a..b])))
             }
             Value::Bytes(bytes) => {
                 let (a, b) = range(bytes.len());

@@ -12,7 +12,7 @@ use super::error::{fail, type_error, value_error, ErrorValue, Exec, Flow};
 use super::interp::Interp;
 use super::methods::int_arg;
 use super::ops::{binop, handle_hint, order};
-use super::value::{float_str, DictMap, Str, Value};
+use super::value::{float_str, DictMap, Value};
 use crate::codec::json;
 use crate::engines::process::{self, stop_if_interrupted};
 use crate::engines::resolve::{first_program, Lookup};
@@ -1902,11 +1902,15 @@ fn time(_it: &mut Interp, _args: Vec<Value>, _at: Span) -> Exec<Value> {
 /// An item replaces the best only when strictly smaller (larger), so the first wins ties (5.10).
 fn extreme(args: Vec<Value>, name: &str, want: Ordering) -> Exec<Value> {
     let Value::List(values) = &args[0] else { unreachable!("the rest parameter is a list") };
-    let mut items = values.borrow().clone();
-    if let [Value::List(only)] = &items[..] {
-        let inner = only.borrow().clone();
-        items = inner;
-    }
+    let values = values.borrow();
+    let only;
+    let items = match &values[..] {
+        [Value::List(l)] => {
+            only = l.borrow();
+            &only[..]
+        }
+        all => all,
+    };
     let Some(first) = items.first() else { return value_error(format!("{name}() of an empty list")) };
     let kind = |v: &Value| match v {
         Value::Int(_) | Value::Float(_) => Some(0),
@@ -1932,15 +1936,17 @@ fn extreme(args: Vec<Value>, name: &str, want: Ordering) -> Exec<Value> {
 /// `sum(xs)`: a list of numbers folded from `0` with 5.3's `+` (5.10).
 fn sum(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let items = match &args[0] {
-        Value::List(l) => l.borrow().clone(),
+        Value::List(l) => l.borrow(),
         other => return type_error(format!("sum() argument 'xs' must be a list, got {}", other.type_name())),
     };
     let mut total = Value::Int(0);
     for (i, x) in items.iter().enumerate() {
-        if !matches!(x, Value::Int(_) | Value::Float(_)) {
-            return type_error(format!("sum() needs a list of numbers, got {} at [{i}]", x.type_name()));
-        }
-        total = binop(BinOp::Add, &total, x)?;
+        total = match (&total, x) {
+            (Value::Int(a), Value::Int(b)) if a.checked_add(*b).is_some() => Value::Int(a + b),
+            (Value::Float(a), Value::Float(b)) => Value::Float(a + b),
+            (_, Value::Int(_) | Value::Float(_)) => binop(BinOp::Add, &total, x)?,
+            _ => return type_error(format!("sum() needs a list of numbers, got {} at [{i}]", x.type_name())),
+        };
     }
     Ok(total)
 }
@@ -2002,7 +2008,7 @@ fn assert(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     if args[0].truthy() {
         Ok(Value::Null)
     } else {
-        fail("AssertionError", &message)
+        fail("AssertionError", message)
     }
 }
 
@@ -2043,9 +2049,17 @@ fn exit_code(code: i64) -> Option<i32> {
 }
 
 /// A `str` argument, or `TypeError: print() argument 'sep' must be a str, got int`.
-pub fn str_arg(v: &Value, func: &str, param: &str) -> Exec<Str> {
+#[inline]
+pub fn str_arg<'a>(v: &'a Value, func: &str, param: &str) -> Exec<&'a str> {
     match v {
-        Value::Str(s) => Ok(s.clone()),
+        Value::Str(s) => Ok(s),
+        _ => not_a_str(v, func, param),
+    }
+}
+
+#[cold]
+fn not_a_str<T>(v: &Value, func: &str, param: &str) -> Exec<T> {
+    match v {
         // A pathlib.Path or a JS URL: its text is str(h).
         Value::Handle(_) => {
             let err = ErrorValue::new("TypeError", format!("{func}() argument '{param}' must be a str, got handle"));
@@ -2066,11 +2080,11 @@ pub fn bool_arg(v: &Value, func: &str, param: &str) -> Exec<bool> {
 
 /// `print(...values, sep: " ", end: "\n", stderr: false)`: one write to `Out`, or with
 /// `stderr` one write to the host's stderr after flushing `Out` (5.10).
-fn print(it: &mut Interp, mut args: Vec<Value>, at: Span) -> Exec<Value> {
+fn print(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
     let sep = str_arg(&args[1], "print", "sep")?;
     let end = str_arg(&args[2], "print", "end")?;
     let on_stderr = bool_arg(&args[3], "print", "stderr")?;
-    let Value::List(values) = std::mem::replace(&mut args[0], Value::Null) else { unreachable!("the rest parameter is a list") };
+    let Value::List(values) = &args[0] else { unreachable!("the rest parameter is a list") };
     // The rest parameter's list was made for this call: its items are taken, not copied.
     let values = std::mem::take(&mut *values.borrow_mut());
     // The whole text first, so a value that can't be shown prints nothing (5.10); a string or an
@@ -2078,7 +2092,7 @@ fn print(it: &mut Interp, mut args: Vec<Value>, at: Span) -> Exec<Value> {
     let mut text = String::with_capacity(24);
     for (i, v) in values.iter().enumerate() {
         if i > 0 {
-            text.push_str(&sep);
+            text.push_str(sep);
         }
         match v {
             Value::Str(s) => text.push_str(s),
@@ -2086,7 +2100,7 @@ fn print(it: &mut Interp, mut args: Vec<Value>, at: Span) -> Exec<Value> {
             _ => text.push_str(&it.str_of(v, at)?),
         }
     }
-    text.push_str(&end);
+    text.push_str(end);
     if !on_stderr {
         it.out.write_str(&text)?;
         return Ok(Value::Null);
@@ -2124,7 +2138,7 @@ pub fn write_stderr(bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// `error(type, message, data = null)`: an error value with no location until raised (5.9).
-fn error(_it: &mut Interp, mut args: Vec<Value>, _at: Span) -> Exec<Value> {
+fn error(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let kind = str_arg(&args[0], "error", "type")?;
     if kind.is_empty() {
         return fail("ValueError", "error() argument 'type' must not be empty");
@@ -2133,8 +2147,8 @@ fn error(_it: &mut Interp, mut args: Vec<Value>, _at: Span) -> Exec<Value> {
         return fail("ArityError", format!("error() needs a type and a message, as in error(\"ValueError\", \"{kind}\"); throw \"{kind}\" throws a plain Error"));
     }
     let message = str_arg(&args[1], "error", "message")?;
-    let data = args.pop().unwrap_or(Value::Null);
-    Ok(Value::Error(Rc::new(ErrorValue::with_data((&kind).into(), (&message).into(), data))))
+    let data = args[2].clone();
+    Ok(Value::Error(Rc::new(ErrorValue::with_data(kind.into(), message.into(), data))))
 }
 
 #[cfg(test)]

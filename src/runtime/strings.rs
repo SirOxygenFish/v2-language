@@ -10,6 +10,14 @@ const SHORT: usize = 64;
 /// One mark every this many chars.
 const STEP: usize = 64;
 
+/// `s.find(sub)`. A short text is walked: making `str::find`'s searcher takes longer.
+pub fn find(s: &str, sub: &str) -> Option<usize> {
+    let (text, part) = (s.as_bytes(), sub.as_bytes());
+    let Some((first, rest)) = part.split_first().filter(|_| text.len() < SHORT) else { return s.find(sub) };
+    let last = text.len().checked_sub(part.len())?;
+    (0..=last).find(|&i| text[i] == *first && text[i + 1..].starts_with(rest))
+}
+
 struct CharIndex {
     /// The indexed string; the `Weak` keeps the allocation, so its address can't be reused, and
     /// it stops `s += piece` from growing the string in place, which would make the entry wrong.
@@ -165,6 +173,24 @@ impl CharCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_finds_what_str_find_does() {
+        let mut texts = vec![String::new()];
+        for from in 0.. {
+            let Some(t) = texts.get(from).filter(|t| t.chars().count() < 5).cloned() else { break };
+            texts.extend(["a", "b", "é"].map(|c| t.clone() + c));
+        }
+        let pad = "ab".repeat(SHORT);
+        for s in &texts {
+            for sub in texts.iter().filter(|t| t.chars().count() < 4) {
+                assert_eq!(find(s, sub), s.find(&**sub), "{s:?} {sub:?}");
+            }
+            for long in [format!("{pad}{s}"), format!("{}{s}", &pad[..SHORT - 1 - s.len()]), format!("{}{s}", &pad[..SHORT - s.len()])] {
+                assert_eq!(find(&long, "éb"), long.find("éb"), "{long:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_dropped_string_doesnt_stay_in_the_cache() {

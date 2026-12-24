@@ -8,7 +8,7 @@ use super::call::ParamSpec;
 use super::error::{fail, type_error, value_error, Exec, Flow};
 use super::interp::Interp;
 use super::ops::{eq, sort_key_cmp};
-use super::value::{Dict, List, Str, Value};
+use super::value::{copied, extend, Dict, List, Str, Value};
 use crate::syntax::span::Span;
 
 /// The receiver, then a value for each parameter, which the method may take.
@@ -18,10 +18,24 @@ pub struct MethodDef {
     pub name: &'static str,
     pub params: &'static [ParamSpec],
     pub f: MethodFn,
+    /// No rest parameter, and at most two: arguments by position need no binder.
+    pub simple: bool,
+    /// Whether it may run code of the program, a function it is given or a handle's text.
+    pub runs: bool,
 }
 
 const fn m(name: &'static str, params: &'static [ParamSpec], f: MethodFn) -> MethodDef {
-    MethodDef { name, params, f }
+    let mut simple = params.len() <= 2;
+    let mut i = 0;
+    while i < params.len() {
+        simple = simple && !params[i].rest;
+        i += 1;
+    }
+    MethodDef { name, params, f, simple, runs: false }
+}
+
+const fn runs(method: MethodDef) -> MethodDef {
+    MethodDef { runs: true, ..method }
 }
 
 const NONE: &[ParamSpec] = &[];
@@ -34,10 +48,10 @@ pub static STR_METHODS: &[MethodDef] = &[
     m("lines", NONE, |_, r, _, _| Ok(Value::list(text_lines(the_str(r)).into_iter().map(Value::str).collect()))),
     m("replace", &[ParamSpec::req("old"), ParamSpec::req("new")], str_replace),
     m("starts_with", &[ParamSpec::req("p")], |_, r, a, _| {
-        Ok(Value::Bool(the_str(r).starts_with(&*str_arg(&a[0], "str.starts_with", "p")?)))
+        Ok(Value::Bool(the_str(r).starts_with(str_arg(&a[0], "str.starts_with", "p")?)))
     }),
     m("ends_with", &[ParamSpec::req("p")], |_, r, a, _| {
-        Ok(Value::Bool(the_str(r).ends_with(&*str_arg(&a[0], "str.ends_with", "p")?)))
+        Ok(Value::Bool(the_str(r).ends_with(str_arg(&a[0], "str.ends_with", "p")?)))
     }),
     m("index_of", &[ParamSpec::req("sub")], str_index_of),
     m("encode", NONE, |_, r, _, _| Ok(Value::Bytes(the_str(r).as_bytes().into()))),
@@ -93,8 +107,7 @@ pub static LIST_METHODS: &[MethodDef] = &[
     m("push", &[ParamSpec::rest("items")], |_, r, a, _| {
         // The binder made the rest list, so `xs.push(...xs)` borrows two different lists.
         let Value::List(items) = &a[0] else { unreachable!("the rest parameter is a list") };
-        let items = items.borrow().clone();
-        the_list(r).borrow_mut().extend(items);
+        extend(&mut the_list(r).borrow_mut(), &items.borrow());
         Ok(Value::Null)
     }),
     m("pop", &[ParamSpec::opt("i", || Value::Int(-1))], |_, r, a, _| {
@@ -124,20 +137,20 @@ pub static LIST_METHODS: &[MethodDef] = &[
         l.insert(k as usize, take(&mut a[1]));
         Ok(Value::Null)
     }),
-    m("sort", &[ParamSpec::opt("key", || Value::Null), ParamSpec::opt("reverse", || Value::Bool(false))], list_sort),
+    runs(m("sort", &[ParamSpec::opt("key", || Value::Null), ParamSpec::opt("reverse", || Value::Bool(false))], list_sort)),
     m("reverse", NONE, |_, r, _, _| {
         the_list(r).borrow_mut().reverse();
         Ok(Value::Null)
     }),
-    m("map", &[ParamSpec::req("f")], |it, r, a, at| {
-        let items = the_list(r).borrow().clone();
+    runs(m("map", &[ParamSpec::req("f")], |it, r, a, at| {
+        let items = copied(&the_list(r).borrow());
         let mut out = Vec::with_capacity(items.len());
         let mut items = items.into_iter();
         it.call_each(&a[0], || items.next().map(|x| (x, ())), at, |(), v| out.push(v))?;
         Ok(Value::list(out))
-    }),
-    m("filter", &[ParamSpec::req("f")], |it, r, a, at| {
-        let items = the_list(r).borrow().clone();
+    })),
+    runs(m("filter", &[ParamSpec::req("f")], |it, r, a, at| {
+        let items = copied(&the_list(r).borrow());
         let mut out = Vec::new();
         let mut items = items.into_iter();
         let next = || items.next().map(|x| (x.clone(), x));
@@ -147,60 +160,65 @@ pub static LIST_METHODS: &[MethodDef] = &[
             }
         })?;
         Ok(Value::list(out))
-    }),
-    m("join", &[ParamSpec::req("sep")], |it, r, a, at| {
+    })),
+    runs(m("join", &[ParamSpec::req("sep")], |it, r, a, at| {
         let sep = str_arg(&a[0], "list.join", "sep")?;
         // All strings: no code runs, so the list is read where it is.
         let list = the_list(r).borrow();
         let len = list.iter().try_fold(0, |n, v| if let Value::Str(s) = v { Some(n + s.len()) } else { None });
         if let Some(len) = len {
-            let mut out = String::with_capacity(len + sep.len() * list.len());
-            for (i, v) in list.iter().enumerate() {
+            let parts = list.iter().enumerate().flat_map(|(i, v)| {
                 let Value::Str(s) = v else { unreachable!("just checked") };
-                if i > 0 {
-                    out.push_str(&sep);
-                }
-                out.push_str(s);
-            }
-            return Ok(Value::Str(out.into()));
+                [if i > 0 { sep } else { "" }, s]
+            });
+            return Ok(Value::Str(Str::of_parts(len + sep.len() * list.len().saturating_sub(1), parts)));
         }
         drop(list);
         let items = the_list(r).borrow().clone();
         let mut out = String::new();
         for (i, x) in items.iter().enumerate() {
             if i > 0 {
-                out.push_str(&sep);
+                out.push_str(sep);
             }
             out.push_str(&it.str_of(x, at)?);
         }
         Ok(Value::Str(out.into()))
-    }),
+    })),
     m("index_of", &[ParamSpec::req("x")], |_, r, a, _| {
-        let items = the_list(r).borrow().clone();
-        for (i, x) in items.iter().enumerate() {
+        for (i, x) in the_list(r).borrow().iter().enumerate() {
             if eq(x, &a[0])? {
                 return Ok(Value::Int(i as i64));
             }
         }
         Ok(Value::Int(-1))
     }),
-    m("copy", NONE, |_, r, _, _| Ok(Value::list(the_list(r).borrow().clone()))),
+    m("copy", NONE, |_, r, _, _| Ok(Value::list(copied(&the_list(r).borrow())))),
 ];
 
 pub static DICT_METHODS: &[MethodDef] = &[
-    m("keys", NONE, |_, r, _, _| Ok(Value::list(the_dict(r).borrow().keys().map(|k| Value::Str(k.clone().into())).collect()))),
-    m("values", NONE, |_, r, _, _| Ok(Value::list(the_dict(r).borrow().values().cloned().collect()))),
+    m("keys", NONE, |_, r, _, _| {
+        let d = the_dict(r).borrow();
+        let mut out = Vec::with_capacity(d.len());
+        out.extend(d.keys().map(|k| Value::Str(k.clone().into())));
+        Ok(Value::list(out))
+    }),
+    m("values", NONE, |_, r, _, _| {
+        let d = the_dict(r).borrow();
+        let mut out = Vec::with_capacity(d.len());
+        out.extend(d.values().cloned());
+        Ok(Value::list(out))
+    }),
     m("get", &[ParamSpec::req("k"), ParamSpec::opt("default", || Value::Null)], |_, r, a, _| {
         let k = str_arg(&a[0], "dict.get", "k")?;
-        let found = the_dict(r).borrow().get(&k).cloned();
+        let found = the_dict(r).borrow().get(k).cloned();
         Ok(found.unwrap_or_else(|| take(&mut a[1])))
     }),
     m("remove", &[ParamSpec::req("k")], |_, r, a, _| {
         let k = str_arg(&a[0], "dict.remove", "k")?;
-        let removed = the_dict(r).borrow_mut().remove(&k);
+        let removed = the_dict(r).borrow_mut().remove(k);
         match removed {
             Some(v) => Ok(v),
-            None => key_error(&k, the_dict(r)),
+            None => key_error(k, the_dict(r)),
         }
     }),
     m("copy", NONE, |_, r, _, _| Ok(Value::dict(the_dict(r).borrow().clone()))),
@@ -369,7 +387,7 @@ fn str_split(_: &mut Interp, r: &Value, a: &mut [Value], _: Span) -> Exec<Value>
     if sep.is_empty() {
         return value_error("str.split() separator must not be empty");
     }
-    Ok(Value::list(the_str(r).split(&*sep).map(Value::str).collect()))
+    Ok(Value::list(the_str(r).split(sep).map(Value::str).collect()))
 }
 
 fn str_replace(_: &mut Interp, r: &Value, a: &mut [Value], _: Span) -> Exec<Value> {
@@ -378,13 +396,13 @@ fn str_replace(_: &mut Interp, r: &Value, a: &mut [Value], _: Span) -> Exec<Valu
     if old.is_empty() {
         return value_error("str.replace() argument 'old' must not be empty");
     }
-    Ok(Value::Str(the_str(r).replace(&*old, &new).into()))
+    Ok(Value::Str(the_str(r).replace(old, new).into()))
 }
 
 fn str_index_of(it: &mut Interp, r: &Value, a: &mut [Value], _: Span) -> Exec<Value> {
     let sub = str_arg(&a[0], "str.index_of", "sub")?;
     let s = the_str(r);
-    Ok(Value::Int(match s.find(&*sub) {
+    Ok(Value::Int(match super::strings::find(s, sub) {
         Some(b) => it.chars.char_of(s, b) as i64,
         None => -1,
     }))

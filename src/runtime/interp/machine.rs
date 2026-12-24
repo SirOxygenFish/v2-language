@@ -44,7 +44,7 @@ struct St {
     vm: *mut super::vm::Vm,
     rets: *mut *const u8,
     interrupted: *const bool,
-    num: extern "C" fn(&mut St, u64) -> u64,
+    bin: extern "C" fn(&mut St, u64) -> u64,
     /// `Str::chars`, `Value::kinds` and `CharCache::known`.
     chars: *const Value,
     kinds: *const Value,
@@ -345,7 +345,7 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             fast(&OP_LIT, v)
         }
         // `/` and `**` have no int stencil.
-        Op::Bin { op: BinOp::Pow, .. } | Op::BinI { op: BinOp::Pow, .. } => sure(&OP_NUM, v),
+        Op::Bin { op: BinOp::Pow, .. } | Op::BinI { op: BinOp::Pow, .. } => sure(&OP_BIN, v),
         Op::Bin { op: BinOp::Div, dst, a, b, .. } => {
             v.d = reg(dst);
             v.a = reg(a);
@@ -361,7 +361,7 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             sure(&OP_FDIV_RI, v)
         }
         Op::Bin { op, dst, a, b, .. } => {
-            let Some(s) = bin_rr(op) else { return step };
+            let Some(s) = bin_rr(op) else { return sure(&OP_BIN, v) };
             v.d = reg(dst);
             v.a = reg(a);
             v.b = reg(b);
@@ -374,7 +374,7 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.a = reg(a);
             v.imm = i64::from(imm);
             v.n = i64::from(temp(a));
-            numeric(pick2(s, a), &OP_NUM, v)
+            numeric(pick2(s, a), &OP_BIN, v)
         }
         Op::JumpCmp { op, a, b, to, .. } => {
             let Some(s) = jcmp_rr(op) else { return step };
@@ -390,7 +390,7 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.imm = i64::from(imm);
             v.jump = to as usize;
             v.n = i64::from(temp(a));
-            numeric(pick2(s, a), &OP_NUM, v)
+            numeric(pick2(s, a), &OP_BIN, v)
         }
         Op::Jump { to } => {
             v.jump = to as usize;
@@ -459,7 +459,7 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
                 BinOp::Div => return sure(&OP_FDIV_RI, v),
                 _ => return step,
             };
-            numeric(s, &OP_NUM, v)
+            numeric(s, &OP_BIN, v)
         }
         Op::Compound { op, r, rhs, .. } => {
             (v.a, v.d) = (reg(r), reg(r));
@@ -646,7 +646,7 @@ fn float(op: BinOp) -> &'static Stencil {
         BinOp::Ge => &OP_FGE_RR,
         BinOp::Eq => &OP_FEQ_RR,
         BinOp::Ne => &OP_FNE_RR,
-        _ => &OP_NUM,
+        _ => &OP_BIN,
     }
 }
 
@@ -659,7 +659,7 @@ fn jump_float(op: BinOp) -> &'static Stencil {
         BinOp::Ge => &OP_FJGE_RR,
         BinOp::Eq => &OP_FJEQ_RR,
         BinOp::Ne => &OP_FJNE_RR,
-        _ => &OP_NUM,
+        _ => &OP_BIN,
     }
 }
 
@@ -738,16 +738,16 @@ fn resume(st: &mut St, mut at: Resume) -> *const u8 {
     }
 }
 
-/// `Bin`, `BinI`, `JumpCmp`, `JumpCmpI` on numbers, one a float, where they can't fail
-/// (`machine_num`): 1 done, 2 done and the jump taken, 0 nothing done.
-extern "C" fn num(st: &mut St, pc: u64) -> u64 {
+/// `Bin`, `BinI`, `JumpCmp`, `JumpCmpI` where they don't fail (`machine_bin`): 1 done, 2 done and the
+/// jump taken, 0 nothing done.
+extern "C" fn bin(st: &mut St, pc: u64) -> u64 {
     if st.panic.is_some() {
         return 0;
     }
     guard(st, 0, |st| {
         // SAFETY: as in `op`.
         let (interp, code) = unsafe { (&mut *st.interp, &*st.code) };
-        interp.machine_num(code, st.base, unsafe { *code.ops.get_unchecked(pc as usize) })
+        interp.machine_bin(code, st.base, unsafe { *code.ops.get_unchecked(pc as usize) })
     })
 }
 
@@ -1184,7 +1184,7 @@ impl Interp {
             vm: &mut self.vm,
             rets,
             interrupted: crate::engines::process::INTERRUPTED.as_ptr(),
-            num,
+            bin,
             chars: crate::runtime::value::Str::chars(),
             kinds: Value::kinds(),
             ascii,

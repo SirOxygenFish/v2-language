@@ -96,9 +96,9 @@ struct St {
     void **rets;
     // Set once an interrupt came (process.rs `INTERRUPTED`, an atomic bool).
     const uint8_t *interrupted;
-    // `Bin`, `BinI`, `JumpCmp`, `JumpCmpI` on numbers, one of them a float, that can't fail: 1,
-    // done; 2, done and the jump taken; 0, nothing done.
-    uint64_t (*num)(St *, uint64_t);
+    // `Bin`, `BinI`, `JumpCmp`, `JumpCmpI` where `ops::binop` doesn't fail: 1, done; 2, done and the jump
+    // taken; 0, nothing done.
+    uint64_t (*bin)(St *, uint64_t);
     // The strings of one ASCII character, by the character, and the kinds' names, by the tag; two long strings
     // known to be all ASCII, by their text's address (strings.rs `CharCache`, which holds them, so that the
     // address stays theirs).
@@ -218,10 +218,10 @@ static inline int get_bool(Reg *p) { return (uint8_t)p->w[1] != 0; }
     } while (0)
 PN int64_t op_vm(Reg *r, St *st) { VM_HELPER; }
 
-// Numbers, one a float (`st->num`), else the VM's code for the op (as `op_vm`).
-#define NUM_HELPER                                                                     \
+// What `ops::binop` does (`st->bin`), its errors the VM's code for the op (as `op_vm`).
+#define BIN_HELPER                                                                     \
     do {                                                                               \
-        uint64_t k = st->num(st, U(_JIT_PC));                                          \
+        uint64_t k = st->bin(st, U(_JIT_PC));                                          \
         if (k == 1) {                                                                  \
             r = st->r;                                                                 \
             NEXT;                                                                      \
@@ -232,11 +232,11 @@ PN int64_t op_vm(Reg *r, St *st) { VM_HELPER; }
         }                                                                              \
         VM_HELPER;                                                                     \
     } while (0)
-// The slow path of `%` and `**`.
-PN int64_t op_num(Reg *r, St *st) { NUM_HELPER; }
+// `**` and `in`, and the slow path of `%`.
+PN int64_t op_bin(Reg *r, St *st) { BIN_HELPER; }
 
 // The slow path of `+ - * /` and the comparisons: two numbers, a float among them (or `/` of two
-// ints), as `ops::binop` does them; anything else `NUM_HELPER`'s, as is a division by zero. Only
+// ints), as `ops::binop` does them; anything else `BIN_HELPER`'s, as is a division by zero. Only
 // these stencils use the float registers, for a register's payload alone (8 bytes: no stall). The
 // left side is `_JIT_A`, the right `_JIT_B` or the immediate; `_JIT_N` has bit 0 when the left is a
 // temporary, bit 1 when the right is. `x op= y` has its target as both `_JIT_A` and `_JIT_D`.
@@ -269,7 +269,7 @@ FL static inline void put_float(Reg *d, double x) {
             DO;                                                                        \
         }                                                                              \
         ELSE                                                                           \
-        NUM_HELPER;                                                                    \
+        BIN_HELPER;                                                                    \
     }
 // Two strings compared (`_JIT_N` as for numbers): whether it was done, `order` then under, at or over 0.
 // By their bytes, eight at a time: an `Rc`'s allocation is whole words. A temporary is let go of, its

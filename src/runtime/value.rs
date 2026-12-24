@@ -178,6 +178,20 @@ impl Str {
         }
     }
 
+    /// `parts` one after the other, `len` bytes in all, in one allocation.
+    pub fn of_parts<'a>(len: usize, parts: impl IntoIterator<Item = &'a str>) -> Str {
+        let mut text = Rc::<[u8]>::new_uninit_slice(len);
+        let mut left = Rc::get_mut(&mut text).expect("a new one");
+        for p in parts {
+            let (to, rest) = left.split_at_mut(p.len());
+            to.write_copy_of_slice(p.as_bytes());
+            left = rest;
+        }
+        assert!(left.is_empty(), "parts of another length");
+        // SAFETY: every byte is written, and texts one after the other are UTF-8.
+        Str(Repr::Fixed(unsafe { Rc::from_raw(Rc::into_raw(text.assume_init()) as *const str) }))
+    }
+
     /// Identity: the char cache (5.4) and the collector's weights (5.1) key on it.
     pub fn addr(&self) -> usize {
         match &self.0 {
@@ -777,6 +791,46 @@ fn closure_freed(env: &super::env::Env) {
     super::env::closure_dropped(env);
 }
 
+/// Whether each of `items` is a null, a boolean, an int or a float (the first four kinds): it holds nothing.
+/// The first one tells for most lists.
+fn plain(items: &[Value]) -> bool {
+    items.first().is_none_or(|v| v.kind_number() < 4) && items.iter().fold(0, |kinds, v| kinds | v.kind_number()) < 4
+}
+
+/// `items` copied onto the end of `out`; plain ones as bytes, without a look at each.
+pub fn extend(out: &mut Vec<Value>, items: &[Value]) {
+    if !plain(items) {
+        return out.extend_from_slice(items);
+    }
+    out.reserve(items.len());
+    // SAFETY: there is room for them, `out` is another list's, and a copy of a plain value is one.
+    unsafe {
+        std::ptr::copy_nonoverlapping(items.as_ptr(), out.as_mut_ptr().add(out.len()), items.len());
+        out.set_len(out.len() + items.len());
+    }
+}
+
+/// `out`'s first `n` items copied onto its end.
+pub fn extend_within(out: &mut Vec<Value>, n: usize) {
+    if !plain(&out[..n]) {
+        return out.extend_from_within(..n);
+    }
+    out.reserve(n);
+    // SAFETY: as in `extend`; the first `n` end before the place they go to.
+    unsafe {
+        let items = out.as_mut_ptr();
+        std::ptr::copy_nonoverlapping(items, items.add(out.len()), n);
+        out.set_len(out.len() + n);
+    }
+}
+
+/// A list's items copied.
+pub fn copied(items: &[Value]) -> Vec<Value> {
+    let mut out = Vec::new();
+    extend(&mut out, items);
+    out
+}
+
 thread_local! {
     static PENDING: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
     static DRAINING: Cell<bool> = const { Cell::new(false) };
@@ -784,7 +838,12 @@ thread_local! {
 
 /// Drop `items`. Containers among them are queued and dropped one at a time by the outermost
 /// call, so nested drops never recurse more than one level.
-pub fn release(items: Vec<Value>) {
+pub fn release(mut items: Vec<Value>) {
+    if plain(&items) {
+        // SAFETY: none of them has anything to drop.
+        unsafe { items.set_len(0) };
+        return;
+    }
     if !items.iter().any(Value::holds_values) {
         return;
     }
@@ -828,10 +887,16 @@ impl Value {
         KINDS.with(|t| t.as_ptr())
     }
 
+    /// Its place in `Value`.
+    #[inline]
+    fn kind_number(&self) -> u64 {
+        // SAFETY: `Value` is `repr(u64)`: its first word is its kind.
+        unsafe { *(self as *const Value as *const u64) }
+    }
+
     /// `type(x)`.
     pub fn kind(&self) -> Value {
-        // SAFETY: `Value` is `repr(u64)`: its first word is its kind.
-        KINDS.with(|t| t[unsafe { *(self as *const Value as *const u64) } as usize].clone())
+        KINDS.with(|t| t[self.kind_number() as usize].clone())
     }
 
     /// The name `type()` returns (5.1).
@@ -876,24 +941,30 @@ impl Value {
     }
 }
 
-/// `n` in decimal, appended to `out`, as `n.to_string()` writes it, without the formatting
-/// machinery or a string of its own (5.2).
-pub fn push_int(out: &mut String, n: i64) {
-    let mut digits = [0u8; 20];
-    let mut at = digits.len();
+/// `n` in decimal, as `n.to_string()` writes it, in `buf`: without the formatting machinery or a
+/// string of its own (5.2).
+pub fn int_text(n: i64, buf: &mut [u8; 20]) -> &str {
+    let mut at = buf.len();
     let mut m = n.unsigned_abs();
     loop {
         at -= 1;
-        digits[at] = b'0' + (m % 10) as u8;
+        buf[at] = b'0' + (m % 10) as u8;
         m /= 10;
         if m == 0 {
             break;
         }
     }
     if n < 0 {
-        out.push('-');
+        at -= 1;
+        buf[at] = b'-';
     }
-    out.push_str(std::str::from_utf8(&digits[at..]).expect("ASCII digits"));
+    // SAFETY: digits and a minus sign.
+    unsafe { std::str::from_utf8_unchecked(&buf[at..]) }
+}
+
+/// `int_text` appended to `out`.
+pub fn push_int(out: &mut String, n: i64) {
+    out.push_str(int_text(n, &mut [0; 20]));
 }
 
 /// Floats print like Rust's `{:?}` (`2.0`, `0.1`, `1e20`), with `nan`, `inf`, `-inf`.

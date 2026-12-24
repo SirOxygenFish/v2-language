@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use super::error::{fail, type_error, value_error, Exec};
-use super::value::{Dict, Func, List, Value};
+use super::value::{self, Dict, Func, List, Value};
 use crate::syntax::ast::BinOp;
 
 /// Past this many nested containers `==` and `str()` stop (5.2).
@@ -238,15 +238,20 @@ fn repeat_str(s: &str, count: i64) -> Exec<Value> {
     if n == 0 {
         return Ok(Value::str(""));
     }
-    let mut out = String::new();
+    let mut out = Vec::new();
     if out.try_reserve_exact(n).is_err() {
         return value_error("repetition result too large");
     }
-    out.push_str(s);
-    while out.len() < n {
-        out.extend_from_within(..out.len().min(n - out.len()));
+    if let [one] = s.as_bytes() {
+        out.resize(n, *one);
+    } else {
+        out.extend_from_slice(s.as_bytes());
+        while out.len() < n {
+            out.extend_from_within(..out.len().min(n - out.len()));
+        }
     }
-    Ok(Value::Str(out.into()))
+    // SAFETY: `s` over and over.
+    Ok(Value::str(unsafe { std::str::from_utf8_unchecked(&out) }))
 }
 
 fn repeat_list(items: &[Value], count: i64) -> Exec<Value> {
@@ -258,9 +263,10 @@ fn repeat_list(items: &[Value], count: i64) -> Exec<Value> {
     if out.try_reserve_exact(n).is_err() {
         return value_error("repetition result too large");
     }
-    out.extend_from_slice(items);
+    value::extend(&mut out, items);
     while out.len() < n {
-        out.extend_from_within(..out.len().min(n - out.len()));
+        let more = out.len().min(n - out.len());
+        value::extend_within(&mut out, more);
     }
     Ok(Value::list(out))
 }
@@ -313,11 +319,13 @@ pub fn binop(op: BinOp, a: &Value, b: &Value) -> Exec<Value> {
     Ok(match op {
         BinOp::Add => match (a, b) {
             (Int(x), Int(y)) => Int(x.checked_add(*y).map_or_else(|| overflow("+"), Ok)?),
-            (Str(x), Str(y)) => Str(format!("{x}{y}").into()),
+            (Str(x), Str(y)) => Str(value::Str::of_parts(x.len() + y.len(), [&**x, y])),
             (Bytes(x), Bytes(y)) => Bytes([&x[..], &y[..]].concat().into()),
             (List(x), List(y)) => {
-                let mut items = x.borrow().clone();
-                items.extend(y.borrow().iter().cloned());
+                let (x, y) = (x.borrow(), y.borrow());
+                let mut items = Vec::with_capacity(x.len() + y.len());
+                value::extend(&mut items, &x);
+                value::extend(&mut items, &y);
                 Value::list(items)
             }
             _ => match (num(a), num(b)) {
@@ -336,8 +344,7 @@ pub fn binop(op: BinOp, a: &Value, b: &Value) -> Exec<Value> {
             (Int(x), Int(y)) => Int(x.checked_mul(*y).map_or_else(|| overflow("*"), Ok)?),
             (Str(s), Int(n)) | (Int(n), Str(s)) => return repeat_str(s, *n),
             (List(l), Int(n)) | (Int(n), List(l)) => {
-                let items = l.borrow().clone();
-                return repeat_list(&items, *n);
+                return repeat_list(&l.borrow(), *n);
             }
             _ => match (num(a), num(b)) {
                 (Some(x), Some(y)) => Float(x * y),
@@ -411,7 +418,7 @@ pub fn contains(y: &Value, x: &Value) -> Exec<bool> {
         // Keys are strings, so anything else is simply not a key (5.3).
         Value::Dict(d) => Ok(matches!(x, Value::Str(k) if d.borrow().contains_key(k))),
         Value::Str(s) => match x {
-            Value::Str(sub) => Ok(s.contains(&**sub)),
+            Value::Str(sub) => Ok(super::strings::find(s, sub).is_some()),
             other => type_error(format!("'in' on a str needs a str, got {}{}", other.type_name(), handle_hint(other, "h in text", "text.includes(h)", "text:find(h, 1, true) ~= nil"))),
         },
         Value::Bytes(b) => match x {
