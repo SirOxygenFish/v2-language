@@ -23,6 +23,22 @@ let ys = [2.5, -1.0, 2.25]
 d.qsort(ys, 3, 8, (a, b) => a[0] < b[0] ? -1 : 1)
 print(ys)
 
+// One that a function returns is the V2 function again, as in a struct's field.
+extern "c" as s {
+    typedef void (*handler)(int);
+    handler signal(int sig, handler h);
+    int raise(int sig);
+}
+let got = []
+func on(n) {
+    got.push(n)
+}
+print(s.signal(10, on))
+s.raise(10)
+let old = s.signal(10, null)
+old(7)
+print(old == on, got)
+
 // An error: raised after the call, the callback not called again meanwhile.
 let seen = [0]
 try {

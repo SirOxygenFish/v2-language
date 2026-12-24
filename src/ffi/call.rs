@@ -664,14 +664,7 @@ fn call_ffi(f: &NativeFn, slots: &[Slot]) -> Result<Value, Inner> {
             CType::F32 => Value::Float(f64::from(cif.call::<f32>(code, ffi_args))),
             CType::F64 => Value::Float(cif.call::<f64>(code, ffi_args)),
             CType::Str | CType::OwnedStr => str_result(cif.call::<*mut c_void>(code, ffi_args), &sig.name)?,
-            CType::Ptr => {
-                let p = cif.call::<*mut c_void>(code, ffi_args);
-                if p.is_null() {
-                    Value::Null
-                } else {
-                    Value::Handle(Rc::new(HandleRef::native(p as usize as u64, sig.ret_spelling.clone())))
-                }
-            }
+            CType::Ptr => pointer_result(cif.call::<*mut c_void>(code, ffi_args) as usize, sig),
             CType::Struct => unreachable!("a struct result goes through call_rich"),
         }
     })
@@ -733,10 +726,6 @@ fn call_rich(f: &NativeFn, args: &[Value]) -> Result<Value, Inner> {
                 let mut buf = vec![0u64; def.size.div_ceil(8).max(1)];
                 cif.call_return_into(code, &ffi_args, Ret::new(&mut buf[..]));
                 super::mem::read(buf.as_ptr().cast::<u8>(), &sig.ret_c).map_err(|why| format!("the result of '{}': {why}", sig.name))
-            }
-            CTy::Ptr { to, .. } if sig.ret == CType::Ptr && knowable(to) => {
-                let p = cif.call::<*mut c_void>(code, &ffi_args) as usize;
-                Ok(if p == 0 { Value::Null } else { super::mem::native(p, sig.ret_spelling.clone(), Some(to.clone())) })
             }
             _ => Ok(plain_result(cif, code, &ffi_args, sig)?),
         }
@@ -908,14 +897,7 @@ unsafe fn plain_result(cif: &Cif, code: CodePtr, args: &[Arg<'_>], sig: &Sig) ->
         CType::F32 => Value::Float(f64::from(cif.call::<f32>(code, args))),
         CType::F64 => Value::Float(cif.call::<f64>(code, args)),
         CType::Str | CType::OwnedStr => str_result(cif.call::<*mut c_void>(code, args), &sig.name)?,
-        CType::Ptr => {
-            let p = cif.call::<*mut c_void>(code, args);
-            if p.is_null() {
-                Value::Null
-            } else {
-                Value::Handle(Rc::new(HandleRef::native(p as usize as u64, sig.ret_spelling.clone())))
-            }
-        }
+        CType::Ptr => pointer_result(cif.call::<*mut c_void>(code, args) as usize, sig),
         CType::Struct => unreachable!("a struct result goes through call_rich"),
     })
 }
