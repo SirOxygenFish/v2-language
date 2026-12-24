@@ -1,0 +1,66 @@
+// requires: py
+// built: collects cycles at other times (DOCS 15.1)
+// INTERNALS 5.1, 5.13: a function in a local that is compared is copied, and the copy let go of: the collector hears of it, in
+// machine code too. A check of the frame here looks at 8,000 values and a few, which a thousand scopes pay for. The
+// loop's 1,500 rounds pay for one, which finds the function in use, and for half of the next: so when the function goes,
+// its frame isn't checked, and waits for a collection. Without a comparison the 1,500 pay for the check at the end.
+@py {
+    class Watch:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            print("freed", self.name)
+    def say(text):
+        print(text)
+    @export { Watch, say }
+}
+import { Watch, say } from @py
+func knot(name) {
+    let held = Watch(name)
+    let big = range(8000)
+    let me = null
+    me = () => [me, held, big]
+    return () => held
+}
+func value(n) {
+    let f = knot("value")
+    for i in 0..n { let same = f == 1 }
+    f = null
+}
+func condition(n) {
+    let f = knot("condition")
+    for i in 0..n { if f == 1 { say("the same") } }
+    f = null
+}
+func right(n) {
+    let f = knot("right")
+    for i in 0..n { if i == f { say("the same") } }
+    f = null
+}
+func contained(n) {
+    let f = knot("contained")
+    let xs = [1, 2]
+    for i in 0..n { if f in xs { say("in it") } }
+    f = null
+}
+func is_null(n) {
+    let f = knot("is_null")
+    for i in 0..n { if f == null { say("null") } }
+    f = null
+}
+func not_null(n) {
+    let f = knot("not_null")
+    let some = 0
+    for i in 0..n { if f != null { some += 1 } }
+    f = null
+}
+func not_compared(n) {
+    let f = knot("not_compared")
+    for i in 0..n { let same = i == 1 }
+    f = null
+}
+for name, way in {value: value, condition: condition, right: right, contained: contained, is_null: is_null, not_null: not_null, not_compared: not_compared} {
+    way(1500)
+    say("after ${name}")
+}
+say("end")

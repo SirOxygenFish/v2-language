@@ -679,11 +679,7 @@ macro_rules! op_arms {
                 }
             }
             Op::JumpNull { c, when, to } => {
-                let null = matches!($s.reg($base + c as usize), Some(Value::Null));
-                if c >= $code.nlocals {
-                    drop($s.reg($base + c as usize).take());
-                }
-                if null == when {
+                if matches!($s.get($code, $base, c), Value::Null) == when {
                     jump!(to);
                 }
             }
@@ -2957,6 +2953,9 @@ impl Interp {
         for r in b.into_iter().chain([a]) {
             if r >= code.nlocals {
                 regs[r as usize] = None;
+            } else if let Some(Value::Func(f)) = &regs[r as usize] {
+                // The copy the VM lets go of: the collector hears of it (5.1).
+                drop(f.clone());
             }
         }
         match dst {

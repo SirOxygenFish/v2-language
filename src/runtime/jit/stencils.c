@@ -943,6 +943,7 @@ PN int64_t op_jump_if_not(Reg *r, St *st) {
         int null = IS(c, T_NULL);                                                   \
         if (TEMP) LET(c);                                                               \
         if (null) YES;                                                                  \
+        if (!TEMP && IS(c, T_FUNC)) SLOW; /* its copy is let go of (5.1) */             \
         NO;                                                                             \
     }
 JNULL(op_jnull, 0, JUMP, NEXT)
