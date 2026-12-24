@@ -36,6 +36,15 @@ show(() => @py(h: hs[1]) { {k: v.isoformat() for k, v in h.items()} })
 show(() => @py(h: hs[2]) { {str(k): v.isoformat() for k, v in h.items()} })
 show(() => @py(h: hs[3]) { [x.isoformat() for x in h.tolist()] })
 show(() => @py(h: hs[4]) { h.to_dict().isoformat() })
+// Among items of other types such a block would fail: what to do with each such item.
+let mixed = @py {
+    import datetime, collections
+    day = datetime.date(2026, 1, 1)
+    [{1, day}, collections.OrderedDict(a=1, d=day), collections.OrderedDict(a=day, b=datetime.datetime(2026, 1, 1))]
+}
+for h in mixed {
+    show(() => to_data(h))
+}
 // The type follows "has the type", with no article to pick ("a uuid.UUID").
 show(() => to_data(@py { {__import__("uuid").UUID(int=1)} }))
 // A key of what the object's to_dict() gave names the object, with a block that converts it; a

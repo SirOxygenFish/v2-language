@@ -10,6 +10,9 @@ ConvertError: to_data(): an item of h has the type Event: make plain data of it 
 {"None": "2026-01-01", "1": "2026-01-01"}
 ["2026-01-01"]
 2026-01-01
+ConvertError: to_data(): an item inside h has the type datetime.date: make plain data of h in a block first, with x.isoformat() for each such item x
+ConvertError: to_data(): an item inside h has the type datetime.date: make plain data of h in a block first, with x.isoformat() for each such item x
+ConvertError: to_data(): an item inside h has the type datetime.date: make plain data of h in a block first, with x.isoformat() for each such item x
 ConvertError: to_data(): an item of h has the type uuid.UUID: make plain data of it in a block first, as in @py(h) { [str(x) for x in h] }
 ConvertError: to_data(): a key of h has the type datetime.date: make plain data of h in a block first, as in @py(h) { {str(k): v for k, v in h.to_dict().items()} }
 {"2026-01-01": 1}

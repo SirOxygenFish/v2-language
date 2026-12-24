@@ -2140,6 +2140,13 @@ if __name__ == "__main__":
             raise Fail("MarshalError", "to_data(): can't convert %s to V2 data: make plain data of it in a block first, as in @py(h) { %s }" % (type_name(x), form % "h"))
         raise Fail("MarshalError", item_message(x, form, depth, path))
 
+    def only_such_items(base, x):
+        """Whether each item of `base` has x's type: what fits x converts them all."""
+        try:
+            return all(type(v) is type(x) for v in (base.values() if is_a(base, collections.abc.Mapping) else base))
+        except Exception:
+            return False
+
     def item_message(x, form, depth, path):
         """to_data's message for a node that can't convert and isn't the object asked for: an item
         of it, or what its to_dict() or tolist() gave. The block it names converts the object, as
@@ -2155,7 +2162,7 @@ if __name__ == "__main__":
                 how = 'import json; json.loads(h.to_json(date_format="iso"))'
         elif depth == 0:
             how = form % src
-        elif depth == 1 and path.hooks == len(path.chain):
+        elif depth == 1 and path.hooks == len(path.chain) and only_such_items(path.base, x):
             if is_a(path.base, collections.abc.Mapping):
                 # A block's dict comes back as data only with str keys: other keys become their
                 # text (an int's is V2's too), else the block's value would be a handle.

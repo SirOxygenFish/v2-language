@@ -2253,6 +2253,12 @@ function toV2(x, depth = 0, open = new ValueWalk()) {
   throw new Fail('MarshalError', itemMessage(x, form, depth, open));
 }
 
+function onlySuchItems(b, name) {
+  // Whether each item of `b` has the type `name`: what fits one converts them all.
+  const items = util.types.isMap(b) ? b.values() : Array.isArray(b) || util.types.isSet(b) ? b : Object.values(b);
+  return [...items].every((v) => typeName(v) === name);
+}
+
 function itemMessage(x, form, depth, open) {
   // to_data's message for a node that can't convert and isn't the object asked for: an item of it,
   // or what its to_dict() or tolist() gave. The block it names converts the object item by item.
@@ -2262,7 +2268,7 @@ function itemMessage(x, form, depth, open) {
   let how;
   if (depth === 0) {
     how = form(src);
-  } else if (depth === 1 && open.hooks === open.chain.length) {
+  } else if (depth === 1 && open.hooks === open.chain.length && onlySuchItems(open.base, name)) {
     const b = open.base;
     if (util.types.isMap(b)) how = `Object.fromEntries([...${src}].map(([k, v]) => [k, ${form('v')}]))`;
     else if (Array.isArray(b) || util.types.isSet(b)) how = `[...${src}].map((x) => ${form('x')})`;

@@ -28,6 +28,14 @@ show(() => @js(h: hs[2]) { [...h.tolist()].map((x) => x.toISOString()) })
 show(() => @js(h: hs[3]) { h.to_dict().toISOString() })
 show(() => @js(h: hs[4]) { Object.fromEntries(Object.entries(h.to_dict()).map(([k, v]) => [k, v.toISOString()])) })
 show(() => @js(h: hs[6]) { [...h].map((x) => ({ ...x })) })
+// Among items of other types such a block would lose them: what to do with each such item.
+let mixed = @js {
+    const day = new Date(0);
+    [new Set([1, day]), new Map([["a", day], ["b", "text"]]), { a: 1, s: "text", f() {} }, new Set([day, day.getTime(), new Date(1)])]
+}
+for h in mixed {
+    show(() => to_data(h))
+}
 // The object itself is named as before.
 show(() => to_data(@js { new Date(0) }))
 // The type follows "has the type", with no article to pick ("a URL").
