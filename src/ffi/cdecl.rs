@@ -144,6 +144,25 @@ pub(crate) struct Tok<'a> {
     pub hi: usize,
 }
 
+/// The index after the group that opens at `open`, counting only its own brackets, `o` and `c`;
+/// `None` when it never closes.
+pub(crate) fn group_after(toks: &[Tok<'_>], open: usize, o: char, c: char) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, t) in toks.iter().enumerate().skip(open) {
+        match t.kind {
+            CT::Punct(p) if p == o => depth += 1,
+            CT::Punct(p) if p == c => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Comments dropped; a preprocessor line, with its `\` continuations, is one token (15.3).
 pub(crate) fn tokenize(src: &str) -> Vec<Tok<'_>> {
     tokenize_in(src, false)
@@ -501,20 +520,8 @@ impl<'a> P<'a> {
                     continue;
                 }
                 CT::Punct('[') if matches!(self.kind_at(k + 1), Some(CT::Punct('['))) => {
-                    let mut depth = 0;
-                    while k < end {
-                        match self.toks[k].kind {
-                            CT::Punct('[') => depth += 1,
-                            CT::Punct(']') => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                        k += 1;
-                    }
+                    k = group_after(&self.toks[..end], k, '[', ']').unwrap_or(end);
+                    continue;
                 }
                 _ if Some(t.lo) == name => {
                     named = true;
@@ -631,20 +638,7 @@ impl<'a> P<'a> {
         if !matches!(self.kind_at(k), Some(CT::Punct('('))) {
             return None;
         }
-        let mut depth = 0;
-        for (i, t) in self.toks.iter().enumerate().skip(k) {
-            match t.kind {
-                CT::Punct('(') => depth += 1,
-                CT::Punct(')') => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(i + 1);
-                    }
-                }
-                _ => {}
-            }
-        }
-        None
+        group_after(&self.toks, k, '(', ')')
     }
 
     /// Whether `*` comes next, past qualifiers, ignored words and attribute groups: an unknown
@@ -671,24 +665,21 @@ impl<'a> P<'a> {
         matches!(self.kind_at(k), Some(CT::Punct('&')))
     }
 
+    /// Past the bracket group that opens at the cursor; `false`, at the end of the text, for one
+    /// that never closes.
+    fn skip_group(&mut self, o: char, c: char) -> bool {
+        let end = group_after(&self.toks, self.pos, o, c);
+        self.pos = end.unwrap_or(self.toks.len());
+        end.is_some()
+    }
+
     /// C++ `[[…]]` at the cursor: skip it.
     fn skip_attribute(&mut self) -> Result<(), CdeclError> {
         let start = self.pos;
-        let mut depth = 0;
-        while let Some(k) = self.peek() {
-            self.pos += 1;
-            match k {
-                CT::Punct('[') => depth += 1,
-                CT::Punct(']') => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Ok(());
-                    }
-                }
-                _ => {}
-            }
+        if !self.skip_group('[', ']') {
+            return Err(self.err_tok(start, "cannot read this declaration"));
         }
-        Err(self.err_tok(start, "cannot read this declaration"))
+        Ok(())
     }
 
     /// C++ after the parameter list: `noexcept`, `noexcept(…)` and `[[…]]`.
@@ -978,24 +969,10 @@ impl<'a> P<'a> {
 
     /// `__declspec(…)` / `__attribute__((…))`: skip a balanced parenthesized group.
     fn skip_parens(&mut self) -> Result<(), CdeclError> {
-        if !matches!(self.peek(), Some(CT::Punct('('))) {
+        if !matches!(self.peek(), Some(CT::Punct('('))) || !self.skip_group('(', ')') {
             return Err(self.err_here("cannot read this declaration"));
         }
-        let mut depth = 0;
-        while let Some(k) = self.peek() {
-            self.pos += 1;
-            match k {
-                CT::Punct('(') => depth += 1,
-                CT::Punct(')') => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Ok(());
-                    }
-                }
-                _ => {}
-            }
-        }
-        Err(self.err_here("cannot read this declaration"))
+        Ok(())
     }
 
     /// `{ "*" { qual } }` → pointer depth.
@@ -1313,7 +1290,9 @@ impl<'a> P<'a> {
             if self.mode == Mode::Extern {
                 return Err(self.err_tok(open, "unions are not supported in extern: pass a pointer to one, or wrap the function in a @c block"));
             }
-            self.skip_braces()?;
+            if !self.skip_group('{', '}') {
+                return Err(self.err_tok(open, "this `{` is never closed"));
+            }
             return Ok(CTy::Opaque(format!("union {}", tag.unwrap_or("{…}")).into()));
         }
         self.pos += 1;
@@ -1533,26 +1512,6 @@ impl<'a> P<'a> {
         } else {
             return Err(self.err_tok(open, "this enum's values don't fit in 64 bits"));
         })
-    }
-
-    /// A balanced `{ … }` at the cursor.
-    fn skip_braces(&mut self) -> Result<(), CdeclError> {
-        let open = self.pos;
-        let mut depth = 0;
-        while let Some(k) = self.peek() {
-            self.pos += 1;
-            match k {
-                CT::Punct('{') => depth += 1,
-                CT::Punct('}') => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Ok(());
-                }
-                }
-                _ => {}
-            }
-        }
-        Err(self.err_tok(open, "this `{` is never closed"))
     }
 
     /// The base type of `specs` as a whole C type (16.8): what can't be a value (an unknown name,

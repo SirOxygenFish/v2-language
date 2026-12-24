@@ -8,27 +8,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::c::Def;
-use super::shims::Generated;
-use crate::ffi::types::{CTy, CType, FnTy, Param, Sig, StructDef, CHAR_SIGNED};
-
-/// A token's kind.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum K<'a> {
-    /// An identifier, a keyword or a number.
-    Ident(&'a str),
-    /// `@name`: a builtin call such as `@import`.
-    Builtin,
-    /// A string, a `\\` line string, a char literal or an `@"…"` name.
-    Literal,
-    Punct(char),
-}
-
-#[derive(Clone, Copy, Debug)]
-struct T<'a> {
-    kind: K<'a>,
-    lo: usize,
-    hi: usize,
-}
+use super::shims::{append, group_end, matching, param, push, result, split_commas, Fields, Generated, Kind, Structs, BRACKETS, K, T};
+use crate::ffi::types::{CTy, CType, FnTy, Param, Sig, CHAR_SIGNED};
 
 /// The body's tokens (15.3); `//` comments, Zig's only kind, are dropped.
 fn tokenize(src: &str) -> Vec<T<'_>> {
@@ -49,7 +30,7 @@ fn tokenize(src: &str) -> Vec<T<'_>> {
                 i += 1;
             }
             if c == b'\\' {
-                out.push(T { kind: K::Literal, lo: start, hi: i });
+                push(&mut out, src, K::Literal, start, i);
             }
             continue;
         }
@@ -60,7 +41,7 @@ fn tokenize(src: &str) -> Vec<T<'_>> {
                 i += if b[i] == b'\\' { 2 } else { 1 };
             }
             i = (i + 1).min(b.len());
-            out.push(T { kind: K::Literal, lo: start, hi: i });
+            push(&mut out, src, K::Literal, start, i);
             continue;
         }
         if c == b'@' && word(i + 1) {
@@ -68,7 +49,7 @@ fn tokenize(src: &str) -> Vec<T<'_>> {
             while word(j) {
                 j += 1;
             }
-            out.push(T { kind: K::Builtin, lo: start, hi: j });
+            push(&mut out, src, K::Builtin, start, j);
             i = j;
             continue;
         }
@@ -77,51 +58,15 @@ fn tokenize(src: &str) -> Vec<T<'_>> {
             while word(j) {
                 j += 1;
             }
-            out.push(T { kind: K::Ident(&src[i..j]), lo: start, hi: j });
+            push(&mut out, src, K::Ident(&src[i..j]), start, j);
             i = j;
             continue;
         }
         let ch = src[i..].chars().next().expect("in bounds");
-        out.push(T { kind: K::Punct(ch), lo: i, hi: i + ch.len_utf8() });
+        push(&mut out, src, K::Punct(ch), i, i + ch.len_utf8());
         i += ch.len_utf8();
     }
     out
-}
-
-/// The index after the bracket group that opens at `open` (`()`, `[]` and `{}` counted together).
-fn group_end(toks: &[T<'_>], open: usize) -> usize {
-    let mut depth = 0usize;
-    for (k, t) in toks.iter().enumerate().skip(open) {
-        match t.kind {
-            K::Punct('(' | '[' | '{') => depth += 1,
-            K::Punct(')' | ']' | '}') => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return k + 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    toks.len()
-}
-
-/// The position in `item` of the bracket that closes the one at `open`.
-fn matching(toks: &[T<'_>], item: &[usize], open: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    for (k, &x) in item.iter().enumerate().skip(open) {
-        match toks[x].kind {
-            K::Punct('(' | '[' | '{') => depth += 1,
-            K::Punct(')' | ']' | '}') => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(k);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// Whether a `{` after these tokens opens a type (`error{…}`, `struct {…}`, `enum(u8) {…}`) rather
@@ -149,26 +94,6 @@ fn type_brace(toks: &[T<'_>], item: &[usize]) -> bool {
         }
     }
     false
-}
-
-/// The tokens of a list split at depth-0 commas.
-fn split_commas(toks: &[T<'_>], list: &[usize]) -> Vec<Vec<usize>> {
-    let mut out = vec![Vec::new()];
-    let mut depth = 0i32;
-    for &x in list {
-        match toks[x].kind {
-            K::Punct('(' | '[' | '{') => depth += 1,
-            K::Punct(')' | ']' | '}') => depth -= 1,
-            K::Punct(',') if depth == 0 => {
-                out.push(Vec::new());
-                continue;
-            }
-            _ => {}
-        }
-        out.last_mut().expect("one at least").push(x);
-    }
-    out.retain(|p| !p.is_empty());
-    out
 }
 
 /// Some tokens as Zig text, spaced as `zig fmt` spaces them (`[]const u8`, `*const fn (i64, Pt)
@@ -229,22 +154,9 @@ fn scalar(w: &str) -> Option<CType> {
     })
 }
 
-/// A depth-0 `const S = … struct { … };` of the body: whether it is `extern`, and its fields'
-/// names and type tokens, or the member V2 can't read (never a layout with fields left out).
-struct ZStruct {
-    extern_: bool,
-    fields: Result<Vec<(String, Vec<usize>)>, String>,
-}
-
-/// The body's structs, read once, and the layouts made of them (16.8's rules, as `extern`).
-struct Structs<'s, 'a> {
-    toks: &'s [T<'a>],
-    items: HashMap<String, ZStruct>,
-    made: HashMap<String, Rc<StructDef>>,
-}
-
-/// Every depth-0 `[pub] const NAME = [extern|packed] struct [(…)] { … }` of the body.
-fn structs(body: &str, toks: &[T<'_>]) -> HashMap<String, ZStruct> {
+/// Every depth-0 `[pub] const NAME = [extern|packed] struct [(…)] { … }` of the body; V2 lays out
+/// only an `extern` one.
+fn structs(body: &str, toks: &[T<'_>]) -> HashMap<String, Fields> {
     let kind = |k: usize| toks.get(k).map(|t| t.kind);
     let mut out = HashMap::new();
     let mut i = 0;
@@ -269,7 +181,8 @@ fn structs(body: &str, toks: &[T<'_>]) -> HashMap<String, ZStruct> {
                         }
                         if kind(k) == Some(K::Punct('{')) {
                             let end = group_end(toks, k);
-                            out.insert(name.to_string(), ZStruct { extern_, fields: struct_fields(body, toks, k + 1, end.saturating_sub(1)) });
+                            let fields = if extern_ { struct_fields(body, toks, k + 1, end.saturating_sub(1)) } else { Err("which needs extern struct".into()) };
+                            out.insert(name.to_string(), fields);
                             i = end;
                             continue;
                         }
@@ -302,8 +215,8 @@ const DECLARATION: [&str; 12] = ["pub", "const", "var", "fn", "test", "comptime"
 
 /// A struct's fields between `from` and `to` (inside its braces): `name: T [= default],`; its
 /// declarations (`pub fn`, `const`, …) are passed over. Any other member (a `comptime` field, one
-/// V2 can't read) is the `Err`, which refuses the struct.
-fn struct_fields(body: &str, toks: &[T<'_>], from: usize, to: usize) -> Result<Vec<(String, Vec<usize>)>, String> {
+/// V2 can't read) is the `Err`, which refuses the struct: never a layout with fields left out.
+fn struct_fields(body: &str, toks: &[T<'_>], from: usize, to: usize) -> Fields {
     let mut out = Vec::new();
     let mut k = from;
     while k < to {
@@ -368,123 +281,38 @@ fn struct_fields(body: &str, toks: &[T<'_>], from: usize, to: usize) -> Result<V
     Ok(out)
 }
 
-impl Structs<'_, '_> {
-    /// `name`'s layout as an extern struct (16.8's rules); `Err("")` for a type that isn't a
-    /// struct of the body, else why it can't be one.
-    fn layout(&mut self, name: &str, depth: usize) -> Result<Rc<StructDef>, String> {
-        if let Some(d) = self.made.get(name) {
-            return Ok(d.clone());
-        }
-        let Some(s) = self.items.get(name) else { return Err(String::new()) };
-        if !s.extern_ {
-            return Err(format!("type {name}, which needs extern struct"));
-        }
-        if depth > 16 {
-            return Err(format!("type {name}, which holds itself"));
-        }
-        let fields = s.fields.clone().map_err(|why| format!("type {name}, {why}"))?;
-        let mut out = Vec::new();
-        for (field, ty) in fields {
-            let c = self.field_type(&ty, depth).map_err(|why| if why.is_empty() { format!("type {name}, whose field {field} has a type V2 can't lay out") } else { why })?;
-            out.push((Rc::from(field.as_str()), c));
-        }
-        // A struct of no size has no libffi type (16.8): refused, as Rust's is.
-        let def = StructDef::new(name.into(), out).ok_or_else(|| format!("type {name}, which is too large to lay out"))?;
-        if def.size == 0 {
-            return Err(format!("type {name}, which has no fields"));
-        }
-        let def = Rc::new(def);
-        self.made.insert(name.to_string(), def.clone());
-        Ok(def)
-    }
-
-    /// A field's type: a number, `bool`, `[N]T` or another extern struct.
-    fn field_type(&mut self, ty: &[usize], depth: usize) -> Result<CTy, String> {
-        let kinds: Vec<K<'_>> = ty.iter().map(|&x| self.toks[x].kind).collect();
-        match kinds.as_slice() {
-            [K::Ident(w)] => match scalar(w) {
-                Some(t) => Ok(CTy::from_ctype(t)),
-                None => self.layout(w, depth + 1).map(CTy::Struct),
-            },
-            [K::Punct('['), K::Ident(n), K::Punct(']'), _, ..] => {
-                let n: usize = n.parse().ok().filter(|&n| n > 0).ok_or_else(String::new)?;
-                Ok(CTy::Array(Rc::new(self.field_type(&ty[3..], depth)?), n))
-            }
-            _ => Err(String::new()),
-        }
-    }
-
-    /// A slice's item type: a number, `bool` or an extern struct.
-    fn item(&mut self, w: &str) -> Result<CTy, String> {
-        match scalar(w) {
-            Some(t) => Ok(CTy::from_ctype(t)),
-            None => self.layout(w, 0).map(CTy::Struct),
-        }
-    }
-}
-
-/// A Zig type of 15.3's table.
-enum Zt {
-    Scalar(CType),
-    Void,
-    /// `[]const u8` or `[:0]const u8`; `mutable`: `[]u8` or `[:0]u8`.
-    Text { mutable: bool },
-    /// `[]const T` or `[]T`.
-    Slice { item: CTy, mutable: bool },
-    /// An extern struct by value.
-    Struct(Rc<StructDef>),
-    /// `*const S` (false) or `*S` (true).
-    Ptr(Rc<StructDef>, bool),
-    /// `*const fn (…) callconv(.c) R`.
-    Fn(Rc<FnTy>),
-}
-
 /// A type's tokens as 15.3's table reads them: `Ok(None)` for one it doesn't have, `Err` with why
 /// one can't be taken (`type S, which needs extern struct`).
-fn classify(body: &str, st: &mut Structs<'_, '_>, ty: &[usize]) -> Result<Option<Zt>, String> {
+fn classify(body: &str, st: &mut Structs<'_, '_>, ty: &[usize]) -> Result<Option<Kind>, String> {
     let toks = st.toks;
     let kinds: Vec<K<'_>> = ty.iter().map(|&x| toks[x].kind).collect();
-    let ptr = |st: &mut Structs<'_, '_>, w: &str| match st.layout(w, 0) {
-        Ok(d) => Ok(Some(d)),
-        Err(e) if e.is_empty() => Ok(None),
-        Err(e) => Err(e),
-    };
     Ok(Some(match kinds.as_slice() {
-        [K::Ident("void")] => Zt::Void,
+        [K::Ident("void")] => Kind::Void,
         [K::Ident(w)] => match scalar(w) {
-            Some(t) => Zt::Scalar(t),
-            None => match ptr(st, w)? {
-                Some(d) => Zt::Struct(d),
-                None => return Ok(None),
-            },
+            Some(t) => Kind::Scalar(t),
+            None => return Ok(st.named(w)?.map(Kind::Struct)),
         },
-        [K::Punct('['), K::Punct(']'), K::Ident("const"), K::Ident("u8")] | [K::Punct('['), K::Punct(':'), K::Ident("0"), K::Punct(']'), K::Ident("const"), K::Ident("u8")] => Zt::Text { mutable: false },
-        [K::Punct('['), K::Punct(']'), K::Ident("u8")] | [K::Punct('['), K::Punct(':'), K::Ident("0"), K::Punct(']'), K::Ident("u8")] => Zt::Text { mutable: true },
-        [K::Punct('['), K::Punct(']'), K::Ident("const"), K::Ident(w)] => Zt::Slice { item: st.item(w)?, mutable: false },
-        [K::Punct('['), K::Punct(']'), K::Ident(w)] => Zt::Slice { item: st.item(w)?, mutable: true },
+        [K::Punct('['), K::Punct(']'), K::Ident("const"), K::Ident("u8")] | [K::Punct('['), K::Punct(':'), K::Ident("0"), K::Punct(']'), K::Ident("const"), K::Ident("u8")] => Kind::Text { mutable: false },
+        [K::Punct('['), K::Punct(']'), K::Ident("u8")] | [K::Punct('['), K::Punct(':'), K::Ident("0"), K::Punct(']'), K::Ident("u8")] => Kind::Text { mutable: true },
+        [K::Punct('['), K::Punct(']'), K::Ident("const"), K::Ident(w)] => Kind::Slice { item: st.item(w)?, mutable: false },
+        [K::Punct('['), K::Punct(']'), K::Ident(w)] => Kind::Slice { item: st.item(w)?, mutable: true },
         [K::Punct('*'), K::Ident("const"), K::Ident("fn"), ..] => return callback(body, st, ty).map(Some),
-        [K::Punct('*'), K::Ident("const"), K::Ident(w)] if scalar(w).is_none() => match ptr(st, w)? {
-            Some(d) => Zt::Ptr(d, false),
-            None => return Ok(None),
-        },
-        [K::Punct('*'), K::Ident(w)] if scalar(w).is_none() && *w != "fn" => match ptr(st, w)? {
-            Some(d) => Zt::Ptr(d, true),
-            None => return Ok(None),
-        },
+        [K::Punct('*'), K::Ident("const"), K::Ident(w)] if scalar(w).is_none() => return Ok(st.named(w)?.map(|d| Kind::Ptr(d, false))),
+        [K::Punct('*'), K::Ident(w)] if scalar(w).is_none() && *w != "fn" => return Ok(st.named(w)?.map(|d| Kind::Ptr(d, true))),
         _ => return Ok(None),
     }))
 }
 
 /// `*const fn (A…) callconv(.c) R`: `A` numbers, `bool` or extern structs, `R` a number, `bool` or
 /// `void` (16.9).
-fn callback(body: &str, st: &mut Structs<'_, '_>, ty: &[usize]) -> Result<Zt, String> {
+fn callback(body: &str, st: &mut Structs<'_, '_>, ty: &[usize]) -> Result<Kind, String> {
     let toks = st.toks;
-    let close = matching(toks, ty, 3).ok_or_else(String::new)?;
+    let close = matching(toks, ty, 3, BRACKETS).ok_or_else(String::new)?;
     if toks.get(ty[3]).map(|t| t.kind) != Some(K::Punct('(')) {
         return Err(String::new());
     }
     let mut params = Vec::new();
-    for p in split_commas(toks, &ty[4..close]) {
+    for p in split_commas(toks, &ty[4..close], BRACKETS) {
         let p = match (p.first().map(|&x| toks[x].kind), p.get(1).map(|&x| toks[x].kind)) {
             (Some(K::Ident(_)), Some(K::Punct(':'))) => p[2..].to_vec(),
             _ => p,
@@ -505,18 +333,7 @@ fn callback(body: &str, st: &mut Structs<'_, '_>, ty: &[usize]) -> Result<Zt, St
         },
         _ => return Err("a callback must be callconv(.c)".into()),
     };
-    Ok(Zt::Fn(Rc::new(FnTy { ret, params, variadic: false })))
-}
-
-/// Why a rich type can't be taken, for `parameter 1` or `the result`.
-fn rich_why(what: &str, spelling: &str, why: &str) -> String {
-    if why.is_empty() {
-        format!("{what} has unsupported type {spelling}")
-    } else if why.starts_with("type ") {
-        format!("{what} has {why}")
-    } else {
-        format!("{what}: {why}")
-    }
+    Ok(Kind::Fn(Rc::new(FnTy { ret, params, variadic: false })))
 }
 
 /// An item's tokens (before its body's `{`) as a `fn` head, if it is one.
@@ -528,7 +345,7 @@ fn function(body: &str, st: &mut Structs<'_, '_>, item: &[usize]) -> Option<Def>
         Some(K::Ident(n)) => n.to_string(),
         _ => return None,
     };
-    let line = body[..toks[item[fn_at + 1]].lo].matches('\n').count() as u32 + 1;
+    let line = toks[item[fn_at + 1]].line;
     // `*` leaves an `inline fn` out, as C's `inline` (15.2).
     let is_inline = (0..fn_at).any(|k| at(k) == K::Ident("inline"));
     let def = |head: Result<Sig, String>, unsupported: Option<String>| Some(Def { name: name.clone(), head, unsupported, rich: true, is_static: false, is_inline, line });
@@ -541,14 +358,14 @@ fn function(body: &str, st: &mut Structs<'_, '_>, item: &[usize]) -> Option<Def>
     if item.get(open).map(|&x| toks[x].kind) != Some(K::Punct('(')) {
         return unreadable();
     }
-    let Some(close) = matching(toks, item, open) else { return unreadable() };
+    let Some(close) = matching(toks, item, open, BRACKETS) else { return unreadable() };
     // After the parameters: `align(…)`, `linksection(…)`, `addrspace(…)`, `callconv(.c)`.
     let mut k = close + 1;
     while let Some(K::Ident(w @ ("align" | "linksection" | "addrspace" | "callconv"))) = item.get(k).map(|&x| toks[x].kind) {
         if item.get(k + 1).map(|&x| toks[x].kind) != Some(K::Punct('(')) {
             return unreadable();
         }
-        let Some(end) = matching(toks, item, k + 1) else { return unreadable() };
+        let Some(end) = matching(toks, item, k + 1, BRACKETS) else { return unreadable() };
         let inside: Vec<K<'_>> = item[k + 2..end].iter().map(|&x| toks[x].kind).collect();
         if w == "callconv" && !matches!(inside.as_slice(), [K::Punct('.'), K::Ident("c" | "C")]) {
             return unreadable();
@@ -566,7 +383,7 @@ fn function(body: &str, st: &mut Structs<'_, '_>, item: &[usize]) -> Option<Def>
     };
     let mut params = Vec::new();
     let mut unsupported = None;
-    for (n, p) in split_commas(toks, &item[open + 1..close]).into_iter().enumerate() {
+    for (n, p) in split_commas(toks, &item[open + 1..close], BRACKETS).into_iter().enumerate() {
         let mut p = p.as_slice();
         if matches!(p.first().map(|&x| toks[x].kind), Some(K::Ident("noalias"))) {
             p = &p[1..];
@@ -582,65 +399,14 @@ fn function(body: &str, st: &mut Structs<'_, '_>, item: &[usize]) -> Option<Def>
             return unreadable();
         }
         let spelling = text(body, toks, ty);
-        let mut param = Param { ty: CType::Ptr, non_null: true, char_buffer: false, name: pname.map(Into::into), spelling: spelling.clone().into(), c: CTy::Void, decl: None, slice: false };
-        match classify(body, st, ty) {
-            Ok(Some(Zt::Scalar(t))) => {
-                param.ty = t;
-                param.non_null = false;
-                param.c = CTy::from_ctype(t);
-            }
-            Ok(Some(Zt::Text { mutable: false })) => {
-                param.ty = CType::Str;
-                param.c = CTy::from_ctype(CType::Str);
-            }
-            Ok(Some(Zt::Text { mutable: true })) => {
-                unsupported.get_or_insert(format!("parameter {} has type {spelling}, which V2's immutable string can't fill: take []const u8", n + 1));
-            }
-            Ok(Some(Zt::Slice { item, mutable })) => {
-                param.c = CTy::Ptr { to: Rc::new(item), konst: !mutable };
-                param.slice = true;
-            }
-            Ok(Some(Zt::Struct(d))) => {
-                param.ty = CType::Struct;
-                param.c = CTy::Struct(d);
-            }
-            Ok(Some(Zt::Ptr(d, mutable))) => param.c = CTy::Ptr { to: Rc::new(CTy::Struct(d)), konst: !mutable },
-            Ok(Some(Zt::Fn(f))) => param.c = CTy::Ptr { to: Rc::new(CTy::Func(f)), konst: false },
-            Ok(Some(Zt::Void) | None) => {
-                unsupported.get_or_insert(format!("parameter {} has unsupported type {spelling}", n + 1));
-            }
-            Err(why) => {
-                unsupported.get_or_insert(rich_why(&format!("parameter {}", n + 1), &spelling, &why));
-            }
+        let kind = classify(body, st, ty);
+        if matches!(kind, Ok(Some(Kind::Text { mutable: true }))) {
+            unsupported.get_or_insert_with(|| format!("parameter {} has type {spelling}, which V2's immutable string can't fill: take []const u8", n + 1));
         }
-        params.push(param);
+        params.push(param(pname, &spelling, n + 1, kind, &mut unsupported));
     }
     let ret_spelling = text(body, toks, ret_all);
-    let (mut ret_c, mut ret_slice) = (None, false);
-    let ret = match classify(body, st, ret_toks) {
-        Ok(Some(Zt::Void)) => CType::Void,
-        Ok(Some(Zt::Scalar(t))) => t,
-        Ok(Some(Zt::Text { .. })) => CType::OwnedStr,
-        Ok(Some(Zt::Slice { item, .. })) => {
-            ret_c = Some(CTy::Ptr { to: Rc::new(item), konst: true });
-            ret_slice = true;
-            CType::Ptr
-        }
-        Ok(Some(Zt::Struct(d))) => {
-            ret_c = Some(CTy::Struct(d));
-            CType::Struct
-        }
-        other => {
-            if unsupported.is_none() {
-                unsupported = Some(match other {
-                    Err(why) => rich_why("the result", &text(body, toks, ret_toks), &why),
-                    _ => format!("the result has unsupported type {ret_spelling}"),
-                });
-            }
-            CType::Void
-        }
-    };
-    let ret_c = ret_c.unwrap_or_else(|| CTy::from_ctype(ret));
+    let (ret, ret_c, ret_slice) = result(&ret_spelling, &text(body, toks, ret_toks), classify(body, st, ret_toks), &mut unsupported);
     let sig = Sig { name: name.as_str().into(), ret, ret_spelling: ret_spelling.into(), params, ret_c, variadic: false, link: None, ret_slice };
     def(Ok(sig), unsupported)
 }
@@ -650,7 +416,7 @@ fn function(body: &str, st: &mut Structs<'_, '_>, item: &[usize]) -> Option<Def>
 pub fn definitions(body: &str) -> Vec<Def> {
     let toks = tokenize(body);
     let items = structs(body, &toks);
-    let mut st = Structs { toks: &toks, items, made: HashMap::new() };
+    let mut st = Structs { toks: &toks, items, made: HashMap::new(), scalar, length: |n| n.parse().ok() };
     let mut defs = Vec::new();
     let mut item: Vec<usize> = Vec::new();
     let mut i = 0;
@@ -880,20 +646,9 @@ pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Genera
     let nl = if body.ends_with('\n') || body.is_empty() { "" } else { "\n" };
     let mut gen = String::from(PRELUDE);
     // One function per inner `@import`, by its local name (DOCS 11.6).
-    let mut import_lines = Vec::new();
-    for n in imports {
-        let w = format!("fn {n}(__v2_args: [:0]const u8) error{{V2}}![:0]const u8 {{\n    return __v2_call(\"{n}\", __v2_args);\n}}\n");
-        let first = gen.lines().count() as u32 + 1;
-        import_lines.push((first, first + w.lines().count() as u32 - 1, n.to_string()));
-        gen.push_str(&w);
-    }
-    let mut shim_lines = Vec::new();
-    for (i, (name, sig)) in exports.iter().enumerate() {
-        let s = shim(name, sig);
-        let first = gen.lines().count() as u32 + 1;
-        shim_lines.push((first, first + s.lines().count() as u32 - 1, i));
-        gen.push_str(&s);
-    }
+    let import = |n: &str| format!("fn {n}(__v2_args: [:0]const u8) error{{V2}}![:0]const u8 {{\n    return __v2_call(\"{n}\", __v2_args);\n}}\n");
+    let import_lines = append(&mut gen, imports.iter().map(|n| (n.to_string(), import(n))));
+    let shim_lines = append(&mut gen, exports.iter().enumerate().map(|(i, (name, sig))| (i, shim(name, sig))));
     gen.push_str(TAIL);
     if !declares(&tokenize(body), "panic") {
         gen.push_str(LIBRARY_PANIC);

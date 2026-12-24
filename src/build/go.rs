@@ -10,25 +10,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::c::Def;
-use crate::ffi::types::{CTy, CType, FnTy, Param, Sig, StructDef};
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum K<'a> {
-    /// An identifier, a keyword or a number.
-    Ident(&'a str),
-    /// A string, a raw string or a rune.
-    Literal,
-    Punct(char),
-}
-
-#[derive(Clone, Copy, Debug)]
-struct T<'a> {
-    kind: K<'a>,
-    lo: usize,
-    hi: usize,
-    /// The body line the token starts on (1-based): Go ends a statement at a line break.
-    line: u32,
-}
+use super::shims::{append, group_end, param, result, split_commas, Fields, Kind, Structs, BRACKETS, K, T};
+use crate::ffi::types::{CTy, CType, FnTy, Param, Sig};
 
 /// The body's tokens (15.3); comments are dropped.
 fn tokenize(src: &str) -> Vec<T<'_>> {
@@ -99,49 +82,11 @@ fn tokenize(src: &str) -> Vec<T<'_>> {
     out
 }
 
-/// The index after the bracket group that opens at `open`.
-fn group_end(toks: &[T<'_>], open: usize) -> usize {
-    let mut depth = 0usize;
-    for (k, t) in toks.iter().enumerate().skip(open) {
-        match t.kind {
-            K::Punct('(' | '[' | '{') => depth += 1,
-            K::Punct(')' | ']' | '}') => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return k + 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    toks.len()
-}
-
 /// Whether the token at `i` starts a statement: the first one, or the first on its line after a
 /// token that ends one (Go's line-break rule), or after a `;`.
 fn starts_statement(toks: &[T<'_>], i: usize) -> bool {
     let Some(prev) = i.checked_sub(1).map(|p| &toks[p]) else { return true };
     prev.kind == K::Punct(';') || (prev.line < toks[i].line && matches!(prev.kind, K::Ident(_) | K::Literal | K::Punct(')' | ']' | '}')))
-}
-
-/// The tokens between `from` and `to` split at depth-0 commas.
-fn split_commas(toks: &[T<'_>], from: usize, to: usize) -> Vec<Vec<usize>> {
-    let mut out = vec![Vec::new()];
-    let mut depth = 0i32;
-    for (x, t) in toks.iter().enumerate().take(to).skip(from) {
-        match t.kind {
-            K::Punct('(' | '[' | '{') => depth += 1,
-            K::Punct(')' | ']' | '}') => depth -= 1,
-            K::Punct(',') if depth == 0 => {
-                out.push(Vec::new());
-                continue;
-            }
-            _ => {}
-        }
-        out.last_mut().expect("one at least").push(x);
-    }
-    out.retain(|p| !p.is_empty());
-    out
 }
 
 /// Some tokens as Go text, spaced as gofmt spaces them (`[]float64`, `func(int64, bool) int64`,
@@ -222,29 +167,15 @@ fn go_int(text: &str) -> Option<usize> {
     usize::from_str_radix(digits, radix).ok()
 }
 
-/// A depth-0 `type S struct { … }` of the body: its fields' names and type tokens, or why V2
-/// can't lay it out (an embedded or a blank field).
-struct GoStruct {
-    fields: Result<Vec<(String, Vec<usize>)>, String>,
-}
-
-/// The body's structs, read once, and the layouts made of them (Go's rules on 64-bit Linux,
-/// which are C's for these fields: each at its alignment, the size rounded up).
-struct Structs<'s, 'a> {
-    toks: &'s [T<'a>],
-    items: HashMap<String, GoStruct>,
-    made: HashMap<String, Rc<StructDef>>,
-}
-
 /// Every depth-0 `type NAME struct { … }`, alone or in a `type ( … )` group.
-fn structs(toks: &[T<'_>]) -> HashMap<String, GoStruct> {
+fn structs(toks: &[T<'_>]) -> HashMap<String, Fields> {
     let kind = |k: usize| toks.get(k).map(|t| t.kind);
     let mut out = HashMap::new();
-    let read = |k: usize, out: &mut HashMap<String, GoStruct>| -> Option<usize> {
+    let read = |k: usize, out: &mut HashMap<String, Fields>| -> Option<usize> {
         // `NAME struct {` (a generic `NAME[T any] struct` isn't one V2 can lay out).
         let (Some(K::Ident(name)), Some(K::Ident("struct")), Some(K::Punct('{'))) = (kind(k), kind(k + 1), kind(k + 2)) else { return None };
         let end = group_end(toks, k + 2);
-        out.insert(name.to_string(), GoStruct { fields: struct_fields(toks, k + 3, end.saturating_sub(1)) });
+        out.insert(name.to_string(), struct_fields(toks, k + 3, end.saturating_sub(1)));
         Some(end)
     };
     let mut i = 0;
@@ -290,7 +221,7 @@ fn structs(toks: &[T<'_>]) -> HashMap<String, GoStruct> {
 
 /// A struct's fields between `from` and `to`, one declaration per line (or per `;`): `X, Y
 /// float64`, a tag after the type; an embedded field (a type alone) or a blank one is refused.
-fn struct_fields(toks: &[T<'_>], from: usize, to: usize) -> Result<Vec<(String, Vec<usize>)>, String> {
+fn struct_fields(toks: &[T<'_>], from: usize, to: usize) -> Fields {
     let mut out = Vec::new();
     let mut k = from;
     while k < to {
@@ -339,106 +270,27 @@ fn struct_fields(toks: &[T<'_>], from: usize, to: usize) -> Result<Vec<(String, 
     Ok(out)
 }
 
-impl Structs<'_, '_> {
-    /// `name`'s layout; `Err("")` for a type that isn't a struct of the body, else why it can't
-    /// be one.
-    fn layout(&mut self, name: &str, depth: usize) -> Result<Rc<StructDef>, String> {
-        if let Some(d) = self.made.get(name) {
-            return Ok(d.clone());
-        }
-        let Some(s) = self.items.get(name) else { return Err(String::new()) };
-        let fields = s.fields.clone().map_err(|why| format!("type {name}, {why}"))?;
-        if depth > 16 {
-            return Err(format!("type {name}, which holds itself"));
-        }
-        let mut out = Vec::new();
-        for (field, ty) in fields {
-            let c = self.field_type(&ty, depth).map_err(|why| if why.is_empty() { format!("type {name}, whose field {field} has a type V2 can't lay out") } else { why })?;
-            out.push((Rc::from(field.as_str()), c));
-        }
-        // A struct of no size has no libffi type (16.8): refused, as Rust's and Zig's are.
-        let def = StructDef::new(name.into(), out).ok_or_else(|| format!("type {name}, which is too large to lay out"))?;
-        if def.size == 0 {
-            return Err(format!("type {name}, which has no fields"));
-        }
-        let def = Rc::new(def);
-        self.made.insert(name.to_string(), def.clone());
-        Ok(def)
-    }
-
-    /// A field's type: a number, `bool`, `[N]T` (N > 0) or another struct of the body.
-    fn field_type(&mut self, ty: &[usize], depth: usize) -> Result<CTy, String> {
-        let kinds: Vec<K<'_>> = ty.iter().map(|&x| self.toks[x].kind).collect();
-        match kinds.as_slice() {
-            [K::Ident(w)] => match scalar(w) {
-                Some(t) => Ok(CTy::from_ctype(t)),
-                None => self.layout(w, depth + 1).map(CTy::Struct),
-            },
-            [K::Punct('['), K::Ident(n), K::Punct(']'), _, ..] => match go_int(n) {
-                Some(n) if n > 0 => Ok(CTy::Array(Rc::new(self.field_type(&ty[3..], depth)?), n)),
-                _ => Err(String::new()),
-            },
-            _ => Err(String::new()),
-        }
-    }
-
-    /// A slice's item type: a number, `bool` or a struct of the body.
-    fn item(&mut self, w: &str) -> Result<CTy, String> {
-        match scalar(w) {
-            Some(t) => Ok(CTy::from_ctype(t)),
-            None => self.layout(w, 0).map(CTy::Struct),
-        }
-    }
-}
-
-/// A Go type of 15.3's table.
-enum Gt {
-    Scalar(CType),
-    Text,
-    /// `[]T`: its item type.
-    Slice(CTy),
-    Struct(Rc<StructDef>),
-    /// `*S`.
-    Ptr(Rc<StructDef>),
-    /// `func(A…) R`.
-    Fn(Rc<FnTy>),
-}
-
 /// A type's tokens as 15.3's table reads them: `Ok(None)` for one it doesn't have, `Err` with why
 /// one can't be taken.
-fn classify(body: &str, st: &mut Structs<'_, '_>, ty: &[usize]) -> Result<Option<Gt>, String> {
+fn classify(body: &str, st: &mut Structs<'_, '_>, ty: &[usize]) -> Result<Option<Kind>, String> {
     let toks = st.toks;
     let kinds: Vec<K<'_>> = ty.iter().map(|&x| toks[x].kind).collect();
-    let layout = |st: &mut Structs<'_, '_>, w: &str| match st.layout(w, 0) {
-        Ok(d) => Ok(Some(d)),
-        Err(e) if e.is_empty() => Ok(None),
-        Err(e) => Err(e),
-    };
     Ok(Some(match kinds.as_slice() {
-        [K::Ident("string")] => Gt::Text,
+        [K::Ident("string")] => Kind::Text { mutable: false },
         [K::Ident(w)] => match scalar(w) {
-            Some(t) => Gt::Scalar(t),
-            None => match layout(st, w)? {
-                Some(d) => Gt::Struct(d),
-                None => return Ok(None),
-            },
+            Some(t) => Kind::Scalar(t),
+            None => return Ok(st.named(w)?.map(Kind::Struct)),
         },
-        [K::Punct('['), K::Punct(']'), K::Ident(w)] if *w != "string" => match st.item(w) {
-            Ok(item) => Gt::Slice(item),
-            Err(e) if e.is_empty() => return Ok(None),
-            Err(e) => return Err(e),
-        },
-        [K::Punct('*'), K::Ident(w)] if scalar(w).is_none() => match layout(st, w)? {
-            Some(d) => Gt::Ptr(d),
-            None => return Ok(None),
-        },
+        // A Go slice shares its items with the caller: always copied back.
+        [K::Punct('['), K::Punct(']'), K::Ident(w)] if *w != "string" => Kind::Slice { item: st.item(w)?, mutable: true },
+        [K::Punct('*'), K::Ident(w)] if scalar(w).is_none() => return Ok(st.named(w)?.map(|d| Kind::Ptr(d, true))),
         [K::Ident("func"), K::Punct('('), ..] => return callback(body, st, ty).map(Some),
         _ => return Ok(None),
     }))
 }
 
 /// `func(A…) R`: `A` and `R` numbers or `bool`, `R` absent for none (15.3).
-fn callback(body: &str, st: &mut Structs<'_, '_>, ty: &[usize]) -> Result<Gt, String> {
+fn callback(body: &str, st: &mut Structs<'_, '_>, ty: &[usize]) -> Result<Kind, String> {
     let toks = st.toks;
     let close = group_end(toks, ty[1]);
     let mut params = Vec::new();
@@ -465,18 +317,7 @@ fn callback(body: &str, st: &mut Structs<'_, '_>, ty: &[usize]) -> Result<Gt, St
         [K::Ident(w)] if scalar(w).is_some() => CTy::from_ctype(scalar(w).expect("checked")),
         _ => return Err(format!("a callback's result type {} isn't a number or bool", text(body, toks, &rest))),
     };
-    Ok(Gt::Fn(Rc::new(FnTy { ret, params, variadic: false })))
-}
-
-/// Why a rich type can't be taken, for `parameter 1` or `the result`.
-fn rich_why(what: &str, spelling: &str, why: &str) -> String {
-    if why.is_empty() {
-        format!("{what} has unsupported type {spelling}")
-    } else if why.starts_with("type ") {
-        format!("{what} has {why}")
-    } else {
-        format!("{what}: {why}")
-    }
+    Ok(Kind::Fn(Rc::new(FnTy { ret, params, variadic: false })))
 }
 
 /// Whether a parameter entry is `name Type` (not an unnamed type such as `[]int`, `map[…]…`,
@@ -489,7 +330,7 @@ fn named_entry(toks: &[T<'_>], e: &[usize]) -> bool {
 
 /// A parameter or result list's `(name, type tokens)`: `a, b int` gives both names the type.
 fn name_types(toks: &[T<'_>], from: usize, to: usize) -> Vec<(Option<String>, Vec<usize>)> {
-    let entries = split_commas(toks, from, to);
+    let entries = split_commas(toks, &(from..to).collect::<Vec<_>>(), BRACKETS);
     if !entries.iter().any(|e| named_entry(toks, e)) {
         return entries.into_iter().map(|e| (None, e)).collect();
     }
@@ -549,37 +390,7 @@ fn function(body: &str, st: &mut Structs<'_, '_>, at: usize) -> (Option<Def>, us
     let mut params = Vec::new();
     let mut unsupported = None;
     for (n, (pname, ty)) in name_types(toks, at + 3, close - 1).into_iter().enumerate() {
-        let spelling = text(body, toks, &ty);
-        let mut param = Param { ty: CType::Ptr, non_null: true, char_buffer: false, name: pname.map(Into::into), spelling: spelling.clone().into(), c: CTy::Void, decl: None, slice: false };
-        match classify(body, st, &ty) {
-            Ok(Some(Gt::Scalar(t))) => {
-                param.ty = t;
-                param.non_null = false;
-                param.c = CTy::from_ctype(t);
-            }
-            Ok(Some(Gt::Text)) => {
-                param.ty = CType::Str;
-                param.c = CTy::from_ctype(CType::Str);
-            }
-            // A Go slice shares its items with the caller: always copied back.
-            Ok(Some(Gt::Slice(item))) => {
-                param.c = CTy::Ptr { to: Rc::new(item), konst: false };
-                param.slice = true;
-            }
-            Ok(Some(Gt::Struct(d))) => {
-                param.ty = CType::Struct;
-                param.c = CTy::Struct(d);
-            }
-            Ok(Some(Gt::Ptr(d))) => param.c = CTy::Ptr { to: Rc::new(CTy::Struct(d)), konst: false },
-            Ok(Some(Gt::Fn(f))) => param.c = CTy::Ptr { to: Rc::new(CTy::Func(f)), konst: false },
-            Ok(None) => {
-                unsupported.get_or_insert(format!("parameter {} has unsupported type {spelling}", n + 1));
-            }
-            Err(why) => {
-                unsupported.get_or_insert(rich_why(&format!("parameter {}", n + 1), &spelling, &why));
-            }
-        }
-        params.push(param);
+        params.push(param(pname, &text(body, toks, &ty), n + 1, classify(body, st, &ty), &mut unsupported));
     }
     // Results: none, `T`, `(T)`, `(T, error)`, `error`, named ones.
     let results: Vec<Vec<usize>> = if kind(close) == Some(K::Punct('(')) && group_end(toks, close) == body_open {
@@ -594,40 +405,16 @@ fn function(body: &str, st: &mut Structs<'_, '_>, at: usize) -> (Option<Def>, us
     if errors {
         values.pop();
     }
-    let (mut ret_c, mut ret_slice) = (None, false);
-    let ret = match values.as_slice() {
-        [] => CType::Void,
-        [t] => match classify(body, st, t) {
-            Ok(Some(Gt::Scalar(s))) => s,
-            Ok(Some(Gt::Text)) => CType::OwnedStr,
-            Ok(Some(Gt::Slice(item))) => {
-                ret_c = Some(CTy::Ptr { to: Rc::new(item), konst: true });
-                ret_slice = true;
-                CType::Ptr
-            }
-            Ok(Some(Gt::Struct(d))) => {
-                ret_c = Some(CTy::Struct(d));
-                CType::Struct
-            }
-            other => {
-                if unsupported.is_none() {
-                    let spelling = text(body, toks, t);
-                    unsupported = Some(match other {
-                        Err(why) => rich_why("the result", &spelling, &why),
-                        _ => format!("the result has unsupported type {spelling}"),
-                    });
-                }
-                CType::Void
-            }
-        },
+    let value = values.first().map(|t| text(body, toks, t)).unwrap_or_default();
+    let (ret, ret_c, ret_slice) = match values.as_slice() {
+        [] => (CType::Void, CTy::Void, false),
+        [t] => result(&value, &value, classify(body, st, t), &mut unsupported),
         _ => {
             unsupported.get_or_insert(format!("it returns {} values; return one (and an error)", values.len()));
-            CType::Void
+            (CType::Void, CTy::Void, false)
         }
     };
-    let ret_c = ret_c.unwrap_or_else(|| CTy::from_ctype(ret));
     // The results as Go writes them: `int64`, `(int64, error)`, `error` (15.4's shim reads it).
-    let value = values.first().map(|t| text(body, toks, t)).unwrap_or_default();
     let ret_spelling = match (errors, value.is_empty()) {
         (true, true) => "error".to_string(),
         (true, false) => format!("({value}, error)"),
@@ -652,7 +439,7 @@ fn results(spelling: &str) -> (&str, bool) {
 pub fn definitions(body: &str) -> Vec<Def> {
     let toks = tokenize(body);
     let items = structs(&toks);
-    let mut st = Structs { toks: &toks, items, made: HashMap::new() };
+    let mut st = Structs { toks: &toks, items, made: HashMap::new(), scalar, length: go_int };
     let mut defs = Vec::new();
     let mut i = 0;
     while i < toks.len() {
@@ -872,26 +659,13 @@ pub const LINE_BASE: u32 = 5;
 /// directive and an empty line (`LINE_BASE`).
 pub fn unit(i: usize, body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Unit {
     let body_file = format!("package u{i}\n\n//line __v2_body_{i}:{LINE_BASE}:1\n\n{}", without_package(body));
+    let mut generated = format!("package u{i}\n\nimport (\n\t__v2rt \"v2go/rt\"\n\t__v2unsafe \"unsafe\"\n)\n\nvar __v2api __v2unsafe.Pointer\n\n// V2__init stores the host API (15.4).\nfunc V2__init(p __v2unsafe.Pointer) {{ __v2api = p }}\n\nvar _ = __v2rt.Gone\n\n");
+    let import = |n: &str| format!("func {n}(argsJSON string) (string, error) {{\n\treturn __v2rt.Call(__v2api, \"{n}\", argsJSON)\n}}\n");
+    let import_lines = append(&mut generated, imports.iter().map(|n| (n.to_string(), import(n))));
     let mut cbs = Vec::new();
-    let mut tail = String::new();
-    let mut import_spans = Vec::new();
-    let mut shim_spans = Vec::new();
-    for n in imports {
-        let w = format!("func {n}(argsJSON string) (string, error) {{\n\treturn __v2rt.Call(__v2api, \"{n}\", argsJSON)\n}}\n");
-        import_spans.push((tail.lines().count() as u32, w.lines().count() as u32, n.to_string()));
-        tail.push_str(&w);
-    }
-    for (k, (name, sig)) in exports.iter().enumerate() {
-        let s = shim(i, k, name, sig, &mut cbs);
-        shim_spans.push((tail.lines().count() as u32, s.lines().count() as u32, k));
-        tail.push_str(&s);
-    }
-    let head = format!("package u{i}\n\nimport (\n\t__v2rt \"v2go/rt\"\n\t__v2unsafe \"unsafe\"\n)\n\nvar __v2api __v2unsafe.Pointer\n\n// V2__init stores the host API (15.4).\nfunc V2__init(p __v2unsafe.Pointer) {{ __v2api = p }}\n\nvar _ = __v2rt.Gone\n\n");
-    let base = head.lines().count() as u32 + 1;
-    let shim_lines = shim_spans.into_iter().map(|(at, len, k)| (base + at, base + at + len - 1, k)).collect();
-    let import_lines = import_spans.into_iter().map(|(at, len, n)| (base + at, base + at + len - 1, n)).collect();
+    let shim_lines = append(&mut generated, exports.iter().enumerate().map(|(k, (name, sig))| (k, shim(i, k, name, sig, &mut cbs))));
     let (trampolines, callbacks) = cbs.into_iter().unzip::<String, String, Vec<String>, Vec<String>>();
-    Unit { body: body_file, generated: format!("{head}{tail}"), shim_lines, import_lines, trampolines: trampolines.concat(), callbacks: callbacks.concat() }
+    Unit { body: body_file, generated, shim_lines, import_lines, trampolines: trampolines.concat(), callbacks: callbacks.concat() }
 }
 
 /// Package `rt` of the run's Go library (15.4): V2's side of every block's shims, in a package of

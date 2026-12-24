@@ -8,24 +8,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::c::Def;
-use super::shims::Generated;
+use super::shims::{append, lay_out, matching, param, push, result, split_commas, Generated, Kind, K, T};
 use crate::ffi::types::{CTy, CType, FnTy, Param, Sig, StructDef};
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum K<'a> {
-    Ident(&'a str),
-    Lifetime,
-    Literal,
-    Punct(char),
-    Arrow,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct T<'a> {
-    kind: K<'a>,
-    lo: usize,
-    hi: usize,
-}
 
 /// 15.3's tokenizer: `//` and nested `/* */` comments dropped; strings, raw strings, byte and
 /// char literals as one token each; `'a` not followed by `'` is a lifetime.
@@ -70,7 +54,7 @@ fn tokenize(src: &str) -> Vec<T<'_>> {
             while i < b.len() && (b[i] == b'_' || b[i].is_ascii_alphanumeric()) {
                 i += 1;
             }
-            out.push(T { kind: K::Ident(&src[lo..i]), lo, hi: i });
+            push(&mut out, src, K::Ident(&src[lo..i]), lo, i);
             continue;
         }
         // Raw strings: r"…", r#"…"#, br#"…"#, cr#"…"#.
@@ -87,7 +71,7 @@ fn tokenize(src: &str) -> Vec<T<'_>> {
             if b.get(j) == Some(&b'"') {
                 let close = format!("\"{}", "#".repeat(hashes));
                 i = src[j + 1..].find(&close).map_or(b.len(), |k| j + 1 + k + close.len());
-                out.push(T { kind: K::Literal, lo, hi: i });
+                push(&mut out, src, K::Literal, lo, i);
                 continue;
             }
         }
@@ -97,7 +81,7 @@ fn tokenize(src: &str) -> Vec<T<'_>> {
                 i += if b[i] == b'\\' { 2 } else { 1 };
             }
             i = (i + 1).min(b.len());
-            out.push(T { kind: K::Literal, lo, hi: i });
+            push(&mut out, src, K::Literal, lo, i);
             continue;
         }
         if c == b'\'' || (c == b'b' && b.get(i + 1) == Some(&b'\'')) {
@@ -114,13 +98,13 @@ fn tokenize(src: &str) -> Vec<T<'_>> {
             }
             if b.get(j) == Some(&b'\'') {
                 i = j + 1;
-                out.push(T { kind: K::Literal, lo, hi: i });
+                push(&mut out, src, K::Literal, lo, i);
             } else {
                 i = start;
                 while i < b.len() && (b[i] == b'_' || b[i].is_ascii_alphanumeric()) {
                     i += 1;
                 }
-                out.push(T { kind: K::Lifetime, lo, hi: i });
+                push(&mut out, src, K::Lifetime, lo, i);
             }
             continue;
         }
@@ -128,27 +112,30 @@ fn tokenize(src: &str) -> Vec<T<'_>> {
             while i < b.len() && (b[i] == b'_' || b[i].is_ascii_alphanumeric() || b[i] >= 0x80) {
                 i += 1;
             }
-            out.push(T { kind: K::Ident(&src[lo..i]), lo, hi: i });
+            push(&mut out, src, K::Ident(&src[lo..i]), lo, i);
             continue;
         }
         if c.is_ascii_digit() {
             while i < b.len() && (b[i] == b'_' || b[i] == b'.' || b[i].is_ascii_alphanumeric()) {
                 i += 1;
             }
-            out.push(T { kind: K::Literal, lo, hi: i });
+            push(&mut out, src, K::Literal, lo, i);
             continue;
         }
         if src[i..].starts_with("->") {
             i += 2;
-            out.push(T { kind: K::Arrow, lo, hi: i });
+            push(&mut out, src, K::Arrow, lo, i);
             continue;
         }
         let ch = src[i..].chars().next().unwrap_or(' ');
         i += ch.len_utf8();
-        out.push(T { kind: K::Punct(ch), lo, hi: i });
+        push(&mut out, src, K::Punct(ch), lo, i);
     }
     out
 }
+
+/// The brackets of Rust's types: the opening ones, then the closing ones.
+const BRACKETS: (&str, &str) = ("([<", ")]>");
 
 /// The index after the group that opens at `open` (`(`, `[` or `{`).
 fn group_end(toks: &[T<'_>], open: usize) -> usize {
@@ -271,22 +258,16 @@ fn repr_structs(body: &str, toks: &[T<'_>]) -> HashMap<String, RStruct> {
                     if let Some(K::Ident(name)) = item.get(n - 1).filter(|&&x| x != usize::MAX).map(|&x| toks[x].kind) {
                         let inner: Vec<usize> = (i + 1..end.saturating_sub(1)).collect();
                         let mut fields = Vec::new();
-                        for f in split_commas(toks, &inner) {
+                        for f in split_commas(toks, &inner, BRACKETS) {
                             // `#[…]` and `pub`/`pub(…)` before a field's name.
                             let mut k = 0;
                             while k < f.len() {
                                 match toks[f[k]].kind {
                                     K::Punct('#') if matches!(f.get(k + 1).map(|&x| toks[x].kind), Some(K::Punct('['))) => {
-                                        let close = group_end(toks, f[k + 1]);
-                                        while k < f.len() && f[k] < close {
-                                            k += 1;
-                                        }
+                                        k = matching(toks, &f, k + 1, ("[", "]")).map_or(f.len(), |c| c + 1);
                                     }
                                     K::Ident("pub") if matches!(f.get(k + 1).map(|&x| toks[x].kind), Some(K::Punct('('))) => {
-                                        let close = group_end(toks, f[k + 1]);
-                                        while k < f.len() && f[k] < close {
-                                            k += 1;
-                                        }
+                                        k = matching(toks, &f, k + 1, ("(", ")")).map_or(f.len(), |c| c + 1);
                                     }
                                     K::Ident("pub") => k += 1,
                                     _ => break,
@@ -324,20 +305,19 @@ fn repr_structs(body: &str, toks: &[T<'_>]) -> HashMap<String, RStruct> {
 }
 
 /// A Rust number or `bool` (15.3).
-fn scalar(w: &str) -> Option<CTy> {
-    let int = |size: u8, signed: bool| CTy::Int { size, signed, plain_char: false };
+fn scalar(w: &str) -> Option<CType> {
     Some(match w {
-        "i8" => int(1, true),
-        "u8" => int(1, false),
-        "i16" => int(2, true),
-        "u16" => int(2, false),
-        "i32" => int(4, true),
-        "u32" => int(4, false),
-        "i64" | "isize" => int(8, true),
-        "u64" | "usize" => int(8, false),
-        "f32" => CTy::F32,
-        "f64" => CTy::F64,
-        "bool" => CTy::Bool,
+        "i8" => CType::Int { size: 1, signed: true },
+        "u8" => CType::Int { size: 1, signed: false },
+        "i16" => CType::Int { size: 2, signed: true },
+        "u16" => CType::Int { size: 2, signed: false },
+        "i32" => CType::Int { size: 4, signed: true },
+        "u32" => CType::Int { size: 4, signed: false },
+        "i64" | "isize" => CType::Int { size: 8, signed: true },
+        "u64" | "usize" => CType::Int { size: 8, signed: false },
+        "f32" => CType::F32,
+        "f64" => CType::F64,
+        "bool" => CType::Bool,
         _ => return None,
     })
 }
@@ -369,20 +349,14 @@ impl Structs<'_> {
             let t = self.field_type(toks, &ty, depth).ok_or_else(|| format!("type {name}, whose field '{field}' V2 can't take (numbers, bool, [T; N] and #[repr(C)] structs)"))?;
             laid.push((Rc::<str>::from(field), t));
         }
-        let def = StructDef::new(name.into(), laid).ok_or_else(|| format!("type {name}, which is too large to lay out"))?;
-        if def.size == 0 {
-            return Err(format!("type {name}, which has no fields"));
-        }
-        let def = Rc::new(def);
-        self.made.insert(name.to_string(), def.clone());
-        Ok(def)
+        lay_out(&mut self.made, name, laid)
     }
 
     /// A struct field's type: a number, `bool`, `[T; N]`, a `#[repr(C)]` struct.
     fn field_type(&mut self, toks: &[T<'_>], ty: &[usize], depth: u32) -> Option<CTy> {
         let kinds: Vec<K<'_>> = ty.iter().map(|&x| toks[x].kind).collect();
         match kinds.as_slice() {
-            [K::Ident(w)] => scalar(w).or_else(|| self.layout(toks, w, depth + 1).ok().map(CTy::Struct)),
+            [K::Ident(w)] => scalar(w).map(CTy::from_ctype).or_else(|| self.layout(toks, w, depth + 1).ok().map(CTy::Struct)),
             // `[T; N]`, N a number (a suffix such as `usize` allowed).
             [K::Punct('['), .., K::Literal, K::Punct(']')] => {
                 let semi = ty.iter().rposition(|&x| toks[x].kind == K::Punct(';'))?;
@@ -399,51 +373,46 @@ impl Structs<'_> {
     }
 }
 
-/// A parameter or result type beyond 15.3's table (its rich types): what it is.
-enum Rich {
-    /// `&[T]`, `&mut [T]`, `Vec<T>`: the items' type, and whether it is `&mut`.
-    Slice(CTy, bool),
-    /// A `#[repr(C)]` struct by value.
-    Struct(Rc<StructDef>),
-    /// `&S` or `&mut S`.
-    Ref(Rc<StructDef>, bool),
-    /// `extern "C" fn(…) -> R`.
-    Fn(Rc<FnTy>),
-}
-
 /// An item type of a slice or a `Vec`: a number, `bool` or a `#[repr(C)]` struct.
 fn item_type(toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>) -> Result<CTy, String> {
     match ty.iter().map(|&x| toks[x].kind).collect::<Vec<_>>().as_slice() {
         [K::Ident(w)] => match scalar(w) {
-            Some(t) => Ok(t),
+            Some(t) => Ok(CTy::from_ctype(t)),
             None => structs.layout(toks, w, 0).map(CTy::Struct),
         },
         _ => Err(String::new()),
     }
 }
 
-/// 15.3's rich Rust types; `Ok(None)` for a type that isn't one, `Err` with why one can't be
-/// taken (`type Span, which needs #[repr(C)]`).
-fn rich_type(body: &str, toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>, result: bool) -> Result<Option<Rich>, String> {
+/// A type's tokens as 15.3's table reads them: `Ok(None)` for one it doesn't have, `Err` with why
+/// one can't be taken (`type Span, which needs #[repr(C)]`). `result`: a reference or a callback
+/// is a parameter type only, nothing or `()` a result only.
+fn classify(body: &str, toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>, result: bool) -> Result<Option<Kind>, String> {
     let ty: Vec<usize> = ty.iter().copied().filter(|&x| toks[x].kind != K::Lifetime).collect();
     let kinds: Vec<K<'_>> = ty.iter().map(|&x| toks[x].kind).collect();
     let items = |from: usize, to: usize| -> &[usize] { ty.get(from..to).unwrap_or(&[]) };
     Ok(Some(match kinds.as_slice() {
+        [] | [K::Punct('('), K::Punct(')')] if result => Kind::Void,
+        [K::Ident("String")] => Kind::Text { mutable: false },
+        [K::Punct('&'), K::Ident("str")] if !result => Kind::Text { mutable: false },
+        [K::Ident(w)] => match scalar(w) {
+            Some(t) => Kind::Scalar(t),
+            None => Kind::Struct(structs.layout(toks, w, 0)?),
+        },
         [K::Punct('&'), K::Punct('['), .., K::Punct(']')] if !result => {
             let inner = items(2, ty.len() - 1);
-            Rich::Slice(item_type(toks, inner, structs)?, false)
+            Kind::Slice { item: item_type(toks, inner, structs)?, mutable: false }
         }
         [K::Punct('&'), K::Ident("mut"), K::Punct('['), .., K::Punct(']')] if !result => {
             let inner = items(3, ty.len() - 1);
-            Rich::Slice(item_type(toks, inner, structs)?, true)
+            Kind::Slice { item: item_type(toks, inner, structs)?, mutable: true }
         }
         [K::Ident("Vec"), K::Punct('<'), .., K::Punct('>')] => {
             let inner = items(2, ty.len() - 1);
-            Rich::Slice(item_type(toks, inner, structs)?, false)
+            Kind::Slice { item: item_type(toks, inner, structs)?, mutable: false }
         }
-        [K::Punct('&'), K::Ident(w)] if !result && scalar(w).is_none() && *w != "str" => Rich::Ref(structs.layout(toks, w, 0)?, false),
-        [K::Punct('&'), K::Ident("mut"), K::Ident(w)] if !result && scalar(w).is_none() && *w != "str" => Rich::Ref(structs.layout(toks, w, 0)?, true),
-        [K::Ident(w)] if scalar(w).is_none() && *w != "String" => Rich::Struct(structs.layout(toks, w, 0)?),
+        [K::Punct('&'), K::Ident(w)] if !result && scalar(w).is_none() => Kind::Ptr(structs.layout(toks, w, 0)?, false),
+        [K::Punct('&'), K::Ident("mut"), K::Ident(w)] if !result && scalar(w).is_none() && *w != "str" => Kind::Ptr(structs.layout(toks, w, 0)?, true),
         _ if !result && kinds.windows(2).any(|w| w == [K::Ident("fn"), K::Punct('(')]) => {
             let at = kinds.iter().position(|k| *k == K::Ident("fn")).expect("matched");
             let prefix = &kinds[..at];
@@ -451,19 +420,9 @@ fn rich_type(body: &str, toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>
                 return Err("a callback must be an extern \"C\" fn".into());
             }
             let open = at + 1;
-            let mut depth = 0;
-            let close = (open..ty.len())
-                .find(|&k| {
-                    match kinds[k] {
-                        K::Punct('(' | '[' | '<') => depth += 1,
-                        K::Punct(')' | ']' | '>') => depth -= 1,
-                        _ => {}
-                    }
-                    depth == 0
-                })
-                .ok_or_else(String::new)?;
+            let close = matching(toks, &ty, open, BRACKETS).ok_or_else(String::new)?;
             let mut params = Vec::new();
-            for p in split_commas(toks, &ty[open + 1..close]) {
+            for p in split_commas(toks, &ty[open + 1..close], BRACKETS) {
                 let p = match (p.first().map(|&x| toks[x].kind), p.get(1).map(|&x| toks[x].kind)) {
                     (Some(K::Ident(_)), Some(K::Punct(':'))) => p[2..].to_vec(),
                     _ => p,
@@ -477,13 +436,13 @@ fn rich_type(body: &str, toks: &[T<'_>], ty: &[usize], structs: &mut Structs<'_>
                     let r = &ty[close + 2..];
                     match r.iter().map(|&x| toks[x].kind).collect::<Vec<_>>().as_slice() {
                         [K::Punct('('), K::Punct(')')] => CTy::Void,
-                        [K::Ident(w)] if scalar(w).is_some() => scalar(w).expect("checked"),
+                        [K::Ident(w)] if scalar(w).is_some() => CTy::from_ctype(scalar(w).expect("checked")),
                         _ => return Err(format!("a callback's result type {} isn't a number, bool or ()", text(body, toks, r))),
                     }
                 }
                 Some(_) => return Err(String::new()),
             };
-            Rich::Fn(Rc::new(FnTy { ret, params, variadic: false }))
+            Kind::Fn(Rc::new(FnTy { ret, params, variadic: false }))
         }
         _ => return Ok(None),
     }))
@@ -497,7 +456,7 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize], structs: &mut Structs<'_
         Some(K::Ident(n)) => n.to_string(),
         _ => return None,
     };
-    let line = body[..toks[item[fn_at + 1]].lo].matches('\n').count() as u32 + 1;
+    let line = toks[item[fn_at + 1]].line;
     let def = |head: Result<Sig, String>, unsupported: Option<String>| Some(Def { name: name.clone(), head, unsupported, rich: true, is_static: false, is_inline: false, line });
     // Qualifiers: `pub`, `pub(…)`, `const`, `extern "C"`; anything else (`unsafe`, `async`) makes
     // the head unreadable.
@@ -505,22 +464,7 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize], structs: &mut Structs<'_
     while k < fn_at {
         match at(k) {
             K::Ident("pub") if matches!(item.get(k + 1).map(|&x| toks[x].kind), Some(K::Punct('('))) => {
-                k += 1;
-                // Skip the group's tokens, which `definitions` added whole.
-                let mut depth = 0usize;
-                while k < fn_at {
-                    match at(k) {
-                        K::Punct('(') => depth += 1,
-                        K::Punct(')') => {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                    k += 1;
-                }
+                k = matching(toks, item, k + 1, ("(", ")")).unwrap_or(item.len());
             }
             K::Ident("pub") | K::Ident("const") => {}
             K::Ident("extern") if matches!(item.get(k + 1).map(|&x| toks[x].kind), Some(K::Literal)) => k += 1,
@@ -528,28 +472,13 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize], structs: &mut Structs<'_
         }
         k += 1;
     }
-    let mut k = fn_at + 2;
-    if !matches!(item.get(k).map(|&x| toks[x].kind), Some(K::Punct('('))) {
+    let open = fn_at + 2;
+    if !matches!(item.get(open).map(|&x| toks[x].kind), Some(K::Punct('('))) {
         // `fn f<T>(…)`: generics.
         return def(Err("its signature cannot be read".into()), None);
     }
-    let open = k;
-    let mut depth = 0usize;
-    while k < item.len() {
-        match at(k) {
-            K::Punct('(') => depth += 1,
-            K::Punct(')') => {
-                depth -= 1;
-                if depth == 0 {
-                    break;
-                }
-            }
-            _ => {}
-        }
-        k += 1;
-    }
-    let close = k;
-    let params_toks: Vec<usize> = item[open + 1..close.min(item.len())].to_vec();
+    let close = matching(toks, item, open, ("(", ")")).unwrap_or(item.len());
+    let params_toks: Vec<usize> = item[open + 1..close].to_vec();
     let rest: Vec<usize> = item.get(close + 1..).map(<[usize]>::to_vec).unwrap_or_default();
     if rest.iter().any(|&x| toks[x].kind == K::Ident("where")) {
         return def(Err("its signature cannot be read".into()), None);
@@ -561,7 +490,7 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize], structs: &mut Structs<'_
     };
     let mut params = Vec::new();
     let mut unsupported = None;
-    for (n, p) in split_commas(toks, &params_toks).into_iter().enumerate() {
+    for (n, p) in split_commas(toks, &params_toks, BRACKETS).into_iter().enumerate() {
         let mut p = p.as_slice();
         if matches!(p.first().map(|&x| toks[x].kind), Some(K::Ident("mut"))) {
             p = &p[1..];
@@ -573,76 +502,25 @@ fn function(body: &str, toks: &[T<'_>], item: &[usize], structs: &mut Structs<'_
         };
         let ty = &p[2..];
         let spelling = text(body, toks, ty);
-        // V2's string lives only during the call, so a parameter that claims it for longer (a
-        // `&'static str`, which the function could keep) can't be given one (15.3).
-        let named_lifetime = ty.iter().any(|&x| toks[x].kind == K::Lifetime && &body[toks[x].lo..toks[x].hi] != "'_");
-        let ctype = match rust_type(toks, ty, false) {
-            Some(CType::Str) if named_lifetime => {
-                unsupported.get_or_insert(format!("parameter {} has type {spelling}, but V2's string lives only during the call: take &str", n + 1));
-                CType::Void
+        let kind = classify(body, toks, ty, structs, false);
+        // V2's string, or its copy of a list or a dict, lives only during the call, so a parameter
+        // that claims it for longer (a `&'static str`, which the function could keep) can't be
+        // given one (15.3).
+        if ty.iter().any(|&x| toks[x].kind == K::Lifetime && &body[toks[x].lo..toks[x].hi] != "'_") {
+            let kept = match kind {
+                Ok(Some(Kind::Text { .. })) => Some(("string", "&str".to_string())),
+                Ok(Some(Kind::Slice { .. })) => Some(("list", without_lifetimes(&spelling))),
+                Ok(Some(Kind::Ptr(..))) => Some(("dict", without_lifetimes(&spelling))),
+                _ => None,
+            };
+            if let Some((what, instead)) = kept {
+                unsupported.get_or_insert(format!("parameter {} has type {spelling}, but V2's {what} lives only during the call: take {instead}", n + 1));
             }
-            Some(t) => t,
-            None => {
-                let mut p = Param { ty: CType::Ptr, non_null: true, char_buffer: false, name: pname.map(Into::into), spelling: spelling.clone().into(), c: CTy::Void, decl: None, slice: false };
-                let rich = rich_type(body, toks, ty, structs, false);
-                // V2's copy lives only during the call: a reference that claims it for longer
-                // could be kept (15.3).
-                if named_lifetime {
-                    if let Ok(Some(r @ (Rich::Slice(..) | Rich::Ref(..)))) = &rich {
-                        let what = if matches!(r, Rich::Slice(..)) { "list" } else { "dict" };
-                        unsupported.get_or_insert(format!("parameter {} has type {spelling}, but V2's {what} lives only during the call: take {}", n + 1, without_lifetimes(&spelling)));
-                    }
-                }
-                match rich {
-                    Ok(Some(Rich::Slice(item, mutable))) => {
-                        p.c = CTy::Ptr { to: Rc::new(item), konst: !mutable };
-                        p.slice = true;
-                    }
-                    Ok(Some(Rich::Struct(def))) => {
-                        p.ty = CType::Struct;
-                        p.c = CTy::Struct(def);
-                    }
-                    Ok(Some(Rich::Ref(def, mutable))) => p.c = CTy::Ptr { to: Rc::new(CTy::Struct(def)), konst: !mutable },
-                    Ok(Some(Rich::Fn(f))) => p.c = CTy::Ptr { to: Rc::new(CTy::Func(f)), konst: false },
-                    Ok(None) => {
-                        unsupported.get_or_insert(format!("parameter {} has unsupported type {spelling}", n + 1));
-                    }
-                    Err(why) => {
-                        unsupported.get_or_insert(rich_why(&format!("parameter {}", n + 1), &spelling, &why));
-                    }
-                }
-                params.push(p);
-                continue;
-            }
-        };
-        params.push(Param { ty: ctype, non_null: ctype == CType::Str, char_buffer: false, name: pname.map(Into::into), spelling: spelling.into(), c: CTy::from_ctype(ctype), decl: None, slice: false });
+        }
+        params.push(param(pname, &spelling, n + 1, kind, &mut unsupported));
     }
     let ret_spelling = if ret_toks.is_empty() { "()".to_string() } else { text(body, toks, ret_toks) };
-    let (mut ret_c, mut ret_slice) = (None, false);
-    let ret = match rust_type(toks, ret_toks, true) {
-        Some(t) => t,
-        None => match rich_type(body, toks, ret_toks, structs, true) {
-            Ok(Some(Rich::Slice(item, _))) => {
-                ret_c = Some(CTy::Ptr { to: Rc::new(item), konst: true });
-                ret_slice = true;
-                CType::Ptr
-            }
-            Ok(Some(Rich::Struct(def))) => {
-                ret_c = Some(CTy::Struct(def));
-                CType::Struct
-            }
-            other => {
-                if unsupported.is_none() {
-                    unsupported = Some(match other {
-                        Err(why) => rich_why("the result", &ret_spelling, &why),
-                        _ => format!("the result has unsupported type {ret_spelling}"),
-                    });
-                }
-                CType::Void
-            }
-        },
-    };
-    let ret_c = ret_c.unwrap_or_else(|| CTy::from_ctype(ret));
+    let (ret, ret_c, ret_slice) = result(&ret_spelling, &ret_spelling, classify(body, toks, ret_toks, structs, true), &mut unsupported);
     let sig = Sig { name: name.as_str().into(), ret, ret_spelling: ret_spelling.into(), params, ret_c, variadic: false, link: None, ret_slice };
     def(Ok(sig), unsupported)
 }
@@ -666,70 +544,10 @@ fn without_lifetimes(s: &str) -> String {
     out
 }
 
-/// Why a rich type can't be taken, for `parameter 1` or `the result`: `parameter 1 has type
-/// Span, which needs #[repr(C)]`.
-fn rich_why(what: &str, spelling: &str, why: &str) -> String {
-    if why.is_empty() {
-        format!("{what} has unsupported type {spelling}")
-    } else if why.starts_with("type ") || why.starts_with("unsupported type ") {
-        format!("{what} has {why}")
-    } else {
-        format!("{what}: {why}")
-    }
-}
-
-/// The tokens of a parameter list split at depth-0 commas (counting `()`, `[]`, `<>`).
-fn split_commas(toks: &[T<'_>], list: &[usize]) -> Vec<Vec<usize>> {
-    let mut out = vec![Vec::new()];
-    let mut depth = 0i32;
-    for &x in list {
-        match toks[x].kind {
-            K::Punct('(' | '[' | '<') => depth += 1,
-            K::Punct(')' | ']' | '>') => depth -= 1,
-            K::Punct(',') if depth == 0 => {
-                out.push(Vec::new());
-                continue;
-            }
-            _ => {}
-        }
-        out.last_mut().expect("one at least").push(x);
-    }
-    out.retain(|p| !p.is_empty());
-    out
-}
-
 /// The source text of some tokens, its whitespace collapsed: `&'a mut str`.
 fn text(body: &str, toks: &[T<'_>], ids: &[usize]) -> String {
     let (Some(&a), Some(&b)) = (ids.first(), ids.last()) else { return String::new() };
     body[toks[a].lo..toks[b].hi].split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// 15.3's Rust column: the lowered type, or `None` when unsupported. `result`: `&str` is a
-/// parameter type only; `String` comes back as a heap copy (`OwnedStr`).
-fn rust_type(toks: &[T<'_>], ty: &[usize], result: bool) -> Option<CType> {
-    let kinds: Vec<K<'_>> = ty.iter().map(|&x| toks[x].kind).filter(|k| *k != K::Lifetime).collect();
-    match kinds.as_slice() {
-        [] if result => Some(CType::Void),
-        [K::Punct('('), K::Punct(')')] if result => Some(CType::Void),
-        [K::Ident(w)] => Some(match *w {
-            "i8" => CType::Int { size: 1, signed: true },
-            "u8" => CType::Int { size: 1, signed: false },
-            "i16" => CType::Int { size: 2, signed: true },
-            "u16" => CType::Int { size: 2, signed: false },
-            "i32" => CType::Int { size: 4, signed: true },
-            "u32" => CType::Int { size: 4, signed: false },
-            "i64" | "isize" => CType::Int { size: 8, signed: true },
-            "u64" | "usize" => CType::Int { size: 8, signed: false },
-            "f32" => CType::F32,
-            "f64" => CType::F64,
-            "bool" => CType::Bool,
-            "String" if result => CType::OwnedStr,
-            "String" => CType::Str,
-            _ => return None,
-        }),
-        [K::Punct('&'), K::Ident("str")] if !result => Some(CType::Str),
-        _ => None,
-    }
 }
 
 /// `mod v2` (15.4): the host API, the error slot and the panic hook's state. Absolute paths
@@ -985,20 +803,9 @@ pub fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str]) -> Genera
     let nl = if body.ends_with('\n') || body.is_empty() { "" } else { "\n" };
     let mut gen = String::from(MOD_V2);
     // One function per inner `@import`, by its local name (DOCS 11.6).
-    let mut import_lines = Vec::new();
-    for n in imports {
-        let w = format!("#[allow(dead_code)]\nfn {n}(args_json: &str) -> ::std::result::Result<::std::string::String, ::std::string::String> {{\n    v2::call(\"{n}\", args_json)\n}}\n");
-        let first = gen.lines().count() as u32 + 1;
-        import_lines.push((first, first + w.lines().count() as u32 - 1, n.to_string()));
-        gen.push_str(&w);
-    }
-    let mut shim_lines = Vec::new();
-    for (i, (name, sig)) in exports.iter().enumerate() {
-        let s = shim(name, sig);
-        let first = gen.lines().count() as u32 + 1;
-        shim_lines.push((first, first + s.lines().count() as u32 - 1, i));
-        gen.push_str(&s);
-    }
+    let import = |n: &str| format!("#[allow(dead_code)]\nfn {n}(args_json: &str) -> ::std::result::Result<::std::string::String, ::std::string::String> {{\n    v2::call(\"{n}\", args_json)\n}}\n");
+    let import_lines = append(&mut gen, imports.iter().map(|n| (n.to_string(), import(n))));
+    let shim_lines = append(&mut gen, exports.iter().enumerate().map(|(i, (name, sig))| (i, shim(name, sig))));
     gen.push_str(TAIL);
     if exports.iter().any(|(_, s)| s.ret_slice) {
         gen.push_str(FREE_BYTES);

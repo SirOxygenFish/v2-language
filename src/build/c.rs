@@ -3,7 +3,7 @@
 //! Text analysis only, no toolchain: the body is scanned at depth 0 for definition heads, each
 //! read with `cdecl::parse_definition_head`, then lowered to what a compiled export can take.
 
-use crate::ffi::cdecl::{self, Dialect, Tok, CT};
+use crate::ffi::cdecl::{self, group_after, Dialect, Tok, CT};
 use crate::ffi::types::{CTy, CType, Sig};
 
 /// A top-level function definition found in a block's body (15.3).
@@ -51,22 +51,9 @@ pub fn definitions(body: &str, dialect: Dialect) -> Vec<Def> {
                     }
                 }
                 // The body, a statement block, or a struct's or namespace's contents: skipped.
-                let mut depth = 0usize;
-                while i < toks.len() {
-                    match toks[i].kind {
-                        CT::Punct('{') => depth += 1,
-                        CT::Punct('}') => {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                    i += 1;
-                }
+                i = group_after(&toks, i, '{', '}').unwrap_or(toks.len());
                 head = None;
-                paren = 0;
+                continue;
             }
             CT::Punct('}') if paren == 0 => head = None,
             kind => {
@@ -96,13 +83,13 @@ fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect) -> Option<Def> {
     while i < head.len() {
         match head[i].kind {
             CT::Ident(w) if ATTRIBUTE_CALLS.contains(&w) && matches!(head.get(i + 1).map(|t| t.kind), Some(CT::Punct('('))) => {
-                i = after_group(head, i + 1);
+                i = group_after(head, i + 1, '(', ')').unwrap_or(head.len());
                 continue;
             }
             CT::Ident(w) if CALLCONV.contains(&w) => {}
             // C++ `[[…]]`, which may hold parentheses (`[[deprecated("…")]]`).
             CT::Punct('[') if matches!(head.get(i + 1).map(|t| t.kind), Some(CT::Punct('['))) => {
-                i = after_attribute(head, i);
+                i = group_after(head, i, '[', ']').unwrap_or(head.len());
                 continue;
             }
             _ => kept.push(&head[i]),
@@ -179,42 +166,6 @@ fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect) -> Option<Def> {
         }
     }
     Some(def)
-}
-
-/// The index after the `[[…]]` group that starts at `open` (its first `[`).
-fn after_attribute(toks: &[Tok<'_>], open: usize) -> usize {
-    let mut depth = 0usize;
-    for (k, t) in toks.iter().enumerate().skip(open) {
-        match t.kind {
-            CT::Punct('[') => depth += 1,
-            CT::Punct(']') => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return k + 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    toks.len()
-}
-
-/// The index after the parenthesized group that starts at `open`.
-fn after_group(toks: &[Tok<'_>], open: usize) -> usize {
-    let mut depth = 0usize;
-    for (k, t) in toks.iter().enumerate().skip(open) {
-        match t.kind {
-            CT::Punct('(') => depth += 1,
-            CT::Punct(')') => {
-                depth -= 1;
-                if depth == 0 {
-                    return k + 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    toks.len()
 }
 
 /// A head as a compiled export can take it (15.3's table), or why not: `parameter 1 has

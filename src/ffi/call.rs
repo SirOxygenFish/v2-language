@@ -526,32 +526,13 @@ fn call_inner(f: &NativeFn, args: &[Value], named: bool) -> Result<Value, Inner>
     for (i, (p, v)) in sig.params.iter().zip(args).enumerate() {
         match convert(p, v, &mut strings) {
             Ok(s) => slots[i] = s,
-            Err(why) => {
-                let which = match &p.name {
-                    Some(n) => format!("'{n}', {}", p.spelling),
-                    None => p.spelling.to_string(),
-                };
-                return fail_i("ConvertError", format!("argument {} ({which}) of '{}': {why}", i + 1, sig.name, why = why));
-            }
+            Err(why) => return fail_i("ConvertError", format!("{}: {why}", which_arg(sig, i))),
         }
     }
-    // A compiled export's error slot (15.4).
-    let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
-    let slots: &[Slot] = slots;
-    let result = match &f.compiled {
-        Some(c) => call_compiled(f, c, slots, &mut err)?,
-        None => call_ffi(f, slots)?,
-    };
-    drop(strings);
-    if !err.is_null() {
-        // SAFETY: a NUL-terminated string the library made (15.4), given back to its own free.
-        let text = unsafe { CStr::from_ptr(err) }.to_string_lossy().into_owned();
-        if let Some(c) = &f.compiled {
-            unsafe { (c.free)(err) };
-        }
-        return Err(slot_error(&text, f.label()));
+    match &f.compiled {
+        Some(c) => call_compiled(f, c, slots),
+        None => call_ffi(f, slots),
     }
-    Ok(result)
 }
 
 /// One argument or the result of a compiled export's shim: `v2.h`'s `v2_slot` (15.4).
@@ -585,8 +566,7 @@ fn word(s: &Slot) -> Word {
 type Entry = unsafe extern "C" fn(*const Word, *mut Word, *mut *mut std::ffi::c_char);
 
 /// A compiled export, called directly through its shim's one signature: no libffi (16.7).
-fn call_compiled(f: &NativeFn, c: &Compiled, slots: &[Slot], err: &mut *mut std::ffi::c_char) -> Result<Value, Inner> {
-    let sig = &f.sig;
+fn call_compiled(f: &NativeFn, c: &Compiled, slots: &[Slot]) -> Result<Value, Inner> {
     let mut stack = [Word { u: 0 }; STACK];
     let heap: Vec<Word>;
     let words: &[Word] = if slots.len() <= STACK {
@@ -599,32 +579,50 @@ fn call_compiled(f: &NativeFn, c: &Compiled, slots: &[Slot], err: &mut *mut std:
         &heap
     };
     let mut ret = Word { u: 0 };
+    let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
     mark_due(Some(c.flush));
     // SAFETY: V2 generated this shim with exactly this signature (15.4), in a library that is
     // never unloaded; the arguments live in `words` and the caller's strings until it returns.
     let entry = unsafe { std::mem::transmute::<*mut c_void, Entry>(f.code) };
-    unsafe { entry(words.as_ptr(), &mut ret, err) };
-    // SAFETY: the shim wrote the field its result type names, or nothing (an error), which leaves
-    // the zero V2 put there.
-    Ok(unsafe {
-        match sig.ret {
-            CType::Void => Value::Null,
-            CType::Bool => Value::Bool(ret.i != 0),
-            CType::Int { size, signed } => int_result(ret.u, size, signed, &sig.name)?,
-            CType::F32 | CType::F64 => Value::Float(ret.d),
-            CType::Str => str_result(ret.p as *mut c_void, &sig.name)?,
-            // Copied, then given back to the library's own `free`, also when it isn't UTF-8.
-            CType::OwnedStr => {
-                let p = ret.p as *mut c_void;
-                let r = str_result(p, &sig.name);
-                if !p.is_null() {
-                    (c.free)(p.cast());
-                }
-                r?
+    unsafe { entry(words.as_ptr(), &mut ret, &mut err) };
+    if !err.is_null() {
+        return Err(error_slot(err, c));
+    }
+    // SAFETY: the shim wrote the result its type names (15.4).
+    Ok(unsafe { word_result(ret, c, &f.sig)? })
+}
+
+/// The error a compiled export's shim left in its slot (15.4).
+fn error_slot(err: *mut std::ffi::c_char, c: &Compiled) -> Inner {
+    // SAFETY: a NUL-terminated string the library made (15.4), given back to its own free.
+    let text = unsafe { CStr::from_ptr(err) }.to_string_lossy().into_owned();
+    unsafe { (c.free)(err) };
+    slot_error(&text, c.tag)
+}
+
+/// The result in a compiled export's slot, but for the ones with room of their own (a struct, a
+/// `Vec`). Inline: every plain call ends in it.
+///
+/// # Safety
+/// The shim wrote the field its result type names (15.4).
+#[inline(always)]
+unsafe fn word_result(ret: Word, c: &Compiled, sig: &Sig) -> Exec<Value> {
+    Ok(match sig.ret {
+        CType::Void => Value::Null,
+        CType::Bool => Value::Bool(ret.i != 0),
+        CType::Int { size, signed } => int_result(ret.u, size, signed, &sig.name)?,
+        CType::F32 | CType::F64 => Value::Float(ret.d),
+        CType::Str => str_result(ret.p as *mut c_void, &sig.name)?,
+        // Copied, then given back to the library's own `free`, also when it isn't UTF-8.
+        CType::OwnedStr => {
+            let p = ret.p as *mut c_void;
+            let r = str_result(p, &sig.name);
+            if !p.is_null() {
+                (c.free)(p.cast());
             }
-            // No export returns a pointer or a struct (15.3).
-            CType::Ptr | CType::Struct => Value::Null,
+            r?
         }
+        CType::Ptr | CType::Struct => pointer_result(ret.p as usize, sig),
     })
 }
 
@@ -650,22 +648,7 @@ fn call_ffi(f: &NativeFn, slots: &[Slot]) -> Result<Value, Inner> {
     // SAFETY: the declaration says how to call the function, and `extern` is trusted (DOCS 16):
     // a wrong declaration is the author's to fix. The arguments live in `slots` and the caller's
     // strings until the call returns.
-    Ok(unsafe {
-        match sig.ret {
-            CType::Void => {
-                cif.call::<()>(code, ffi_args);
-                Value::Null
-            }
-            // libffi widens small integer results to a full ffi_arg (16.7).
-            CType::Bool => Value::Bool(cif.call::<u64>(code, ffi_args) as u8 != 0),
-            CType::Int { size, signed } => int_result(cif.call::<u64>(code, ffi_args), size, signed, &sig.name)?,
-            CType::F32 => Value::Float(f64::from(cif.call::<f32>(code, ffi_args))),
-            CType::F64 => Value::Float(cif.call::<f64>(code, ffi_args)),
-            CType::Str | CType::OwnedStr => str_result(cif.call::<*mut c_void>(code, ffi_args), &sig.name)?,
-            CType::Ptr => pointer_result(cif.call::<*mut c_void>(code, ffi_args) as usize, sig),
-            CType::Struct => unreachable!("a struct result goes through call_rich"),
-        }
-    })
+    Ok(unsafe { plain_result(cif, code, ffi_args, sig)? })
 }
 
 /// `argument 2 ('db', sqlite3**) of 'sqlite3_open'`, for messages (16.5).
@@ -728,6 +711,12 @@ fn call_rich(f: &NativeFn, args: &[Value]) -> Result<Value, Inner> {
             _ => Ok(plain_result(cif, code, &ffi_args, sig)?),
         }
     };
+    finish(keep, result)
+}
+
+/// The end of a rich call: its result, once C's values are copied back into the lists and dicts
+/// passed, before the call's memory goes.
+fn finish(keep: Keep, result: Result<Value, String>) -> Result<Value, Inner> {
     let result = match result {
         Ok(v) => v,
         Err(why) => return fail_i("ConvertError", why),
@@ -738,7 +727,6 @@ fn call_rich(f: &NativeFn, args: &[Value]) -> Result<Value, Inner> {
             return fail_i("ConvertError", format!("{}: after the call, {why}", w.which));
         }
     }
-    drop(keep);
     Ok(result)
 }
 
@@ -797,10 +785,7 @@ fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Valu
     let entry = unsafe { std::mem::transmute::<*mut c_void, Entry>(f.code) };
     unsafe { entry(words.as_ptr(), &mut ret, &mut err) };
     if !err.is_null() {
-        // SAFETY: a NUL-terminated string the library made (15.4), given back to its own free.
-        let text = unsafe { CStr::from_ptr(err) }.to_string_lossy().into_owned();
-        unsafe { (c.free)(err) };
-        return Err(slot_error(&text, f.label()));
+        return Err(error_slot(err, c));
     }
     // SAFETY: the shim wrote the result its type names (15.4).
     let result = unsafe {
@@ -829,36 +814,10 @@ fn call_compiled_rich(f: &NativeFn, c: &Compiled, args: &[Value]) -> Result<Valu
                 }
             }
             (_, Some(room)) => super::mem::read(room, &sig.ret_c).map_err(|why| format!("the result of '{}': {why}", sig.name)),
-            _ => Ok(match sig.ret {
-                CType::Void => Value::Null,
-                CType::Bool => Value::Bool(ret.i != 0),
-                CType::Int { size, signed } => int_result(ret.u, size, signed, &sig.name)?,
-                CType::F32 | CType::F64 => Value::Float(ret.d),
-                CType::Str => str_result(ret.p as *mut c_void, &sig.name)?,
-                CType::OwnedStr => {
-                    let p = ret.p as *mut c_void;
-                    let r = str_result(p, &sig.name);
-                    if !p.is_null() {
-                        (c.free)(p.cast());
-                    }
-                    r?
-                }
-                CType::Ptr | CType::Struct => pointer_result(ret.p as usize, sig),
-            }),
+            _ => Ok(word_result(ret, c, sig)?),
         }
     };
-    let result = match result {
-        Ok(v) => v,
-        Err(why) => return fail_i("ConvertError", why),
-    };
-    let mut done = std::collections::HashSet::new();
-    for w in &keep.writeback {
-        if let Err(why) = super::mem::write_back(w, &keep, &mut done) {
-            return fail_i("ConvertError", format!("{}: after the call, {why}", w.which));
-        }
-    }
-    drop(keep);
-    Ok(result)
+    finish(keep, result)
 }
 
 /// A Rust slice or `Vec` (15.4): a list copied into the call's memory (and back after it for
@@ -890,6 +849,7 @@ unsafe fn plain_result(cif: &Cif, code: CodePtr, args: &[Arg<'_>], sig: &Sig) ->
             cif.call::<()>(code, args);
             Value::Null
         }
+        // libffi widens small integer results to a full ffi_arg (16.7).
         CType::Bool => Value::Bool(cif.call::<u64>(code, args) as u8 != 0),
         CType::Int { size, signed } => int_result(cif.call::<u64>(code, args), size, signed, &sig.name)?,
         CType::F32 => Value::Float(f64::from(cif.call::<f32>(code, args))),

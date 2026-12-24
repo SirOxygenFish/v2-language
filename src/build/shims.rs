@@ -3,8 +3,14 @@
 //! Generated text is position-independent: no `.v2` path, no absolute line number, no runtime
 //! value, so moving a block or editing the lines above it keeps its cache key. `#line` names the
 //! body `__v2_body` and the generated tail `__v2_gen`, which diagnostics are mapped from (15.7).
+//!
+//! Also what the scans of Zig, Go and Rust bodies (15.3) share: their tokens, their structs'
+//! layouts, and the parameters and results made of the types they read.
 
-use crate::ffi::types::{CType, Sig};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::ffi::types::{CTy, CType, FnTy, Param, Sig, StructDef};
 
 /// A unit's generated files: the source, `v2.h` (library mode), the text that isn't the body
 /// (for the cache key's `prelude`), and which `__v2_gen` lines belong to which export.
@@ -25,6 +31,272 @@ pub struct Generated {
     /// none). C names both with `#line`.
     pub body_line: u32,
     pub gen_line: u32,
+}
+
+/// Appends `pieces` to the generated part, each given with its import's name or its export's index,
+/// and returns that after the first and the last line of the piece there (1-based).
+pub fn append<N>(gen: &mut String, pieces: impl Iterator<Item = (N, String)>) -> Vec<(u32, u32, N)> {
+    let mut last = gen.lines().count() as u32;
+    pieces
+        .map(|(name, text)| {
+            let first = last + 1;
+            last += text.lines().count() as u32;
+            gen.push_str(&text);
+            (first, last, name)
+        })
+        .collect()
+}
+
+/// A token's kind in a Zig, Go or Rust body.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum K<'a> {
+    /// An identifier or a keyword; in Zig and Go a number too.
+    Ident(&'a str),
+    /// Zig's `@name`: a builtin call such as `@import`.
+    Builtin,
+    /// A string of any kind, a char or a rune; also Zig's `@"…"` name and Rust's number.
+    Literal,
+    /// Rust's `'a`.
+    Lifetime,
+    /// Rust's `->`.
+    Arrow,
+    Punct(char),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct T<'a> {
+    pub kind: K<'a>,
+    pub lo: usize,
+    pub hi: usize,
+    /// The body line the token starts on (1-based): Go ends a statement at a line break.
+    pub line: u32,
+}
+
+/// Adds the token at `lo..hi` of `src`, with its line.
+pub fn push<'a>(toks: &mut Vec<T<'a>>, src: &str, kind: K<'a>, lo: usize, hi: usize) {
+    let (from, line) = toks.last().map_or((0, 1), |t| (t.lo, t.line));
+    toks.push(T { kind, lo, hi, line: line + src[from..lo].matches('\n').count() as u32 });
+}
+
+/// The index after the bracket group that opens at `open` (`()`, `[]` and `{}` counted together).
+pub fn group_end(toks: &[T<'_>], open: usize) -> usize {
+    let mut depth = 0usize;
+    for (k, t) in toks.iter().enumerate().skip(open) {
+        match t.kind {
+            K::Punct('(' | '[' | '{') => depth += 1,
+            K::Punct(')' | ']' | '}') => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return k + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    toks.len()
+}
+
+/// The brackets of Zig's and Go's types: the opening ones, then the closing ones.
+pub const BRACKETS: (&str, &str) = ("([{", ")]}");
+
+/// The position in `list` of the bracket that closes the one at `open`, `brackets` counted together.
+pub fn matching(toks: &[T<'_>], list: &[usize], open: usize, brackets: (&str, &str)) -> Option<usize> {
+    let mut depth = 0usize;
+    for (k, &x) in list.iter().enumerate().skip(open) {
+        match toks[x].kind {
+            K::Punct(c) if brackets.0.contains(c) => depth += 1,
+            K::Punct(c) if brackets.1.contains(c) => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(k);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The tokens of a list split at the commas outside `brackets`.
+pub fn split_commas(toks: &[T<'_>], list: &[usize], brackets: (&str, &str)) -> Vec<Vec<usize>> {
+    let mut out = vec![Vec::new()];
+    let mut depth = 0i32;
+    for &x in list {
+        match toks[x].kind {
+            K::Punct(c) if brackets.0.contains(c) => depth += 1,
+            K::Punct(c) if brackets.1.contains(c) => depth -= 1,
+            K::Punct(',') if depth == 0 => {
+                out.push(Vec::new());
+                continue;
+            }
+            _ => {}
+        }
+        out.last_mut().expect("one at least").push(x);
+    }
+    out.retain(|p| !p.is_empty());
+    out
+}
+
+/// A Zig or Go struct's fields and their types' tokens, or why V2 can't lay it out.
+pub type Fields = Result<Vec<(String, Vec<usize>)>, String>;
+
+/// The structs of a Zig or Go body, read once, and the layouts made of them: C's rules (16.8:
+/// each field at its alignment, the size rounded up), which an `extern struct` follows, and Go on
+/// 64-bit Linux for these fields.
+pub struct Structs<'s, 'a> {
+    pub toks: &'s [T<'a>],
+    pub items: HashMap<String, Fields>,
+    pub made: HashMap<String, Rc<StructDef>>,
+    /// The language's numbers and `bool`.
+    pub scalar: fn(&str) -> Option<CType>,
+    /// The number an array's length is written as.
+    pub length: fn(&str) -> Option<usize>,
+}
+
+impl Structs<'_, '_> {
+    /// `name`'s layout; `Err("")` for a type that isn't a struct of the body, else why it can't
+    /// be one.
+    fn layout(&mut self, name: &str, depth: usize) -> Result<Rc<StructDef>, String> {
+        if let Some(d) = self.made.get(name) {
+            return Ok(d.clone());
+        }
+        let Some(fields) = self.items.get(name) else { return Err(String::new()) };
+        let fields = fields.clone().map_err(|why| format!("type {name}, {why}"))?;
+        if depth > 16 {
+            return Err(format!("type {name}, which holds itself"));
+        }
+        let mut out = Vec::new();
+        for (field, ty) in fields {
+            let c = self.field_type(&ty, depth).map_err(|why| if why.is_empty() { format!("type {name}, whose field {field} has a type V2 can't lay out") } else { why })?;
+            out.push((Rc::from(field.as_str()), c));
+        }
+        lay_out(&mut self.made, name, out)
+    }
+
+    /// A struct of the body by value or behind a pointer; `Ok(None)` for a type that isn't one.
+    pub fn named(&mut self, w: &str) -> Result<Option<Rc<StructDef>>, String> {
+        match self.layout(w, 0) {
+            Ok(d) => Ok(Some(d)),
+            Err(e) if e.is_empty() => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// A field's type: a number, `bool`, `[N]T` (N > 0) or another struct of the body.
+    fn field_type(&mut self, ty: &[usize], depth: usize) -> Result<CTy, String> {
+        let kinds: Vec<K<'_>> = ty.iter().map(|&x| self.toks[x].kind).collect();
+        match kinds.as_slice() {
+            [K::Ident(w)] => match (self.scalar)(w) {
+                Some(t) => Ok(CTy::from_ctype(t)),
+                None => self.layout(w, depth + 1).map(CTy::Struct),
+            },
+            [K::Punct('['), K::Ident(n), K::Punct(']'), _, ..] => match (self.length)(n) {
+                Some(n) if n > 0 => Ok(CTy::Array(Rc::new(self.field_type(&ty[3..], depth)?), n)),
+                _ => Err(String::new()),
+            },
+            _ => Err(String::new()),
+        }
+    }
+
+    /// A slice's item type: a number, `bool` or a struct of the body.
+    pub fn item(&mut self, w: &str) -> Result<CTy, String> {
+        match (self.scalar)(w) {
+            Some(t) => Ok(CTy::from_ctype(t)),
+            None => self.layout(w, 0).map(CTy::Struct),
+        }
+    }
+}
+
+/// The layout of struct `name` with these fields, kept in `made`, or why it can't have one.
+pub fn lay_out(made: &mut HashMap<String, Rc<StructDef>>, name: &str, fields: Vec<(Rc<str>, CTy)>) -> Result<Rc<StructDef>, String> {
+    let def = StructDef::new(name.into(), fields).ok_or_else(|| format!("type {name}, which is too large to lay out"))?;
+    // A struct of no size has no libffi type (16.8).
+    if def.size == 0 {
+        return Err(format!("type {name}, which has no fields"));
+    }
+    let def = Rc::new(def);
+    made.insert(name.to_string(), def.clone());
+    Ok(def)
+}
+
+/// What a type is to V2 (15.3's tables).
+pub enum Kind {
+    Void,
+    /// A number or `bool`.
+    Scalar(CType),
+    /// A string; `mutable`: one the function may write (Zig's `[]u8`), which V2's can't be.
+    Text { mutable: bool },
+    /// `&[T]`, `[]T`, `Vec<T>`: its items' type; `mutable`: what the function writes is copied back.
+    Slice { item: CTy, mutable: bool },
+    /// A struct by value.
+    Struct(Rc<StructDef>),
+    /// `&S` or `*S`; `true`: what the function writes is copied back.
+    Ptr(Rc<StructDef>, bool),
+    /// A callback.
+    Fn(Rc<FnTy>),
+}
+
+/// Parameter `n` (1-based) of a head: `spelling` is its type as written, `kind` what that is
+/// (`Ok(None)`: not in 15.3's table; `Err`: why it can't be taken). `unsupported` keeps the first
+/// type of the head that V2 can't take.
+pub fn param(name: Option<String>, spelling: &str, n: usize, kind: Result<Option<Kind>, String>, unsupported: &mut Option<String>) -> Param {
+    let mut p = Param { ty: CType::Ptr, non_null: true, char_buffer: false, name: name.map(Into::into), spelling: spelling.into(), c: CTy::Void, decl: None, slice: false };
+    match kind {
+        Ok(Some(Kind::Scalar(t))) => {
+            p.ty = t;
+            p.non_null = false;
+            p.c = CTy::from_ctype(t);
+        }
+        Ok(Some(Kind::Text { mutable: false })) => {
+            p.ty = CType::Str;
+            p.c = CTy::from_ctype(CType::Str);
+        }
+        Ok(Some(Kind::Slice { item, mutable })) => {
+            p.c = CTy::Ptr { to: Rc::new(item), konst: !mutable };
+            p.slice = true;
+        }
+        Ok(Some(Kind::Struct(d))) => {
+            p.ty = CType::Struct;
+            p.c = CTy::Struct(d);
+        }
+        Ok(Some(Kind::Ptr(d, mutable))) => p.c = CTy::Ptr { to: Rc::new(CTy::Struct(d)), konst: !mutable },
+        Ok(Some(Kind::Fn(f))) => p.c = CTy::Ptr { to: Rc::new(CTy::Func(f)), konst: false },
+        other => {
+            let why = other.err().unwrap_or_default();
+            unsupported.get_or_insert_with(|| rich_why(&format!("parameter {n}"), spelling, &why));
+        }
+    }
+    p
+}
+
+/// A head's result, as `param`: its `ret`, `ret_c` and `ret_slice` in a `Sig`; a string comes back
+/// as a heap copy (`OwnedStr`). `whole` is its type as written, `value` that without Zig's `E!`.
+pub fn result(whole: &str, value: &str, kind: Result<Option<Kind>, String>, unsupported: &mut Option<String>) -> (CType, CTy, bool) {
+    let ret = match kind {
+        Ok(Some(Kind::Void)) => CType::Void,
+        Ok(Some(Kind::Scalar(t))) => t,
+        Ok(Some(Kind::Text { .. })) => CType::OwnedStr,
+        Ok(Some(Kind::Slice { item, .. })) => return (CType::Ptr, CTy::Ptr { to: Rc::new(item), konst: true }, true),
+        Ok(Some(Kind::Struct(d))) => return (CType::Struct, CTy::Struct(d), false),
+        other => {
+            let (spelling, why) = other.err().map_or((whole, String::new()), |why| (value, why));
+            unsupported.get_or_insert_with(|| rich_why("the result", spelling, &why));
+            CType::Void
+        }
+    };
+    (ret, CTy::from_ctype(ret), false)
+}
+
+/// Why a rich type can't be taken, for `parameter 1` or `the result`: `parameter 1 has type
+/// Span, which needs #[repr(C)]`.
+fn rich_why(what: &str, spelling: &str, why: &str) -> String {
+    if why.is_empty() {
+        format!("{what} has unsupported type {spelling}")
+    } else if why.starts_with("type ") {
+        format!("{what} has {why}")
+    } else {
+        format!("{what}: {why}")
+    }
 }
 
 /// `v2.h` for C (15.4): the headers every unit has, the export macros, the host API, and one
@@ -243,15 +515,8 @@ fn library(body: &str, exports: &[(&str, &Sig)], imports: &[&str], cpp: bool) ->
     if cpp && exports.iter().any(|(_, s)| s.ret == CType::OwnedStr || s.params.iter().any(|p| p.non_null) || s.ret_spelling.contains("std::string") || s.params.iter().any(|p| p.spelling.contains("std::string"))) {
         gen.push_str(CPP_STRING_HELPERS);
     }
-    let mut line = gen.lines().count() as u32 + 1;
-    let mut shim_lines = Vec::new();
-    for (i, (name, sig)) in exports.iter().enumerate() {
-        let shim = if cpp { cpp_shim(name, sig) } else { c_shim(name, sig) };
-        let n = shim.lines().count() as u32;
-        shim_lines.push((line, line + n - 1, i));
-        line += n;
-        gen.push_str(&shim);
-    }
+    let shim = if cpp { cpp_shim } else { c_shim };
+    let shim_lines = append(&mut gen, exports.iter().enumerate().map(|(i, (name, sig))| (i, shim(name, sig))));
     gen.push_str("V2_EXTERN_C V2_EXPORT void __v2_init(const v2_host_api* api) {\n    v2__api = api;\n}\n");
     gen.push_str("V2_EXTERN_C V2_EXPORT void __v2_free(char* p) {\n    free(p);\n}\n");
     // C++ also flushes std::cout, whose own buffer an unsynced stream (sync_with_stdio(false))
