@@ -134,10 +134,10 @@ typedef struct Dict {
 #define FEW_ENTRIES ((SMALL * 16 - 16 - sizeof(Dict)) / sizeof(DEnt))
 #define OWN_ITEMS(l) ((V *)((l) + 1))
 #define OWN_ENTRIES(d) ((DEnt *)((d) + 1))
-/* Item i of the list at o, when it was made with n items at most and its length never changes; the value of entry i
- * of the dict at o, when it was made with that one, has n at most and never loses one (INTERNALS 23.2). */
-#define V2_ITEM(o_, n, i) (&((n) <= FEW_ITEMS ? OWN_ITEMS((List *)(o_)->o) : ((List *)(o_)->o)->items)[i])
-#define V2_FIELD(o_, n, i) (&((n) <= FEW_ENTRIES ? OWN_ENTRIES((Dict *)(o_)->o) : ((Dict *)(o_)->o)->e)[i].v)
+/* Item i of the list o, an `Obj *`, when it was made with n items at most and its length never changes; the value of
+ * entry i of the dict o, when it was made with that one, has n at most and never loses one (INTERNALS 23.2). */
+#define V2_ITEM(o, n, i) (&((n) <= FEW_ITEMS ? OWN_ITEMS((List *)(o)) : ((List *)(o))->items)[i])
+#define V2_FIELD(o, n, i) (&((n) <= FEW_ENTRIES ? OWN_ENTRIES((Dict *)(o)) : ((Dict *)(o))->e)[i].v)
 
 typedef struct Layout {
     int n;
@@ -784,6 +784,12 @@ void v2_ended(Frame **F, int nf, V *t, int nt, V *L, int nl); /* aborts if one o
 void v2_sure(const V *v, unsigned kinds, unsigned items, const char *at);
 /* The same of a list's length, from least to most and never another; of a dict's entry `least`, always `key`'s. */
 void v2_fixed(const V *v, size_t least, size_t most, const Str *key, const char *at);
+void v2_has_object(const Obj *o, const V *v); /* aborts unless o, a name's variable for its object, is v's */
+/* Let go of the count of a value that was only lent, which only a debug build has: they abort if it is the last. */
+void v2_dec_lent(V v);
+void v2_rel_lent(V *v);
+/* The konst of a name's slot that has such a count: what looks there by name finds null, as in any other build. */
+#define V2_LENT 2
 #endif
 Frame *v2_frame(const Layout *l, Frame *parent); /* holds parent */
 void v2_leave(Frame *f);                         /* a scope ends: its frame, trimmed if held (5.6) */
@@ -964,14 +970,13 @@ static inline int v2_char(const V *o, int64_t i) {
 /* A value where it is: what `a`, `d.k` or `xs[i]` names, NULL when there is none (the general code
  * finds out why). It stays there while nothing but the reading of names, members and items runs. `at`:
  * where this place of the program found the key last, looked at first. */
-V *v2_slot_slow(const V *o, const Str *k, uint32_t *at);
+V *v2_slot_slow(Dict *d, const Str *k, uint32_t *at);
 static inline V *v2_slot(const V *o, const Str *k, uint32_t *at) {
-    if (o->t == T_DICT) {
-        Dict *d = (Dict *)o->o;
-        uint32_t j = *at;
-        if (j < d->used && d->e[j].k == k) return &d->e[j].v;
-    }
-    return v2_slot_slow(o, k, at);
+    if (o->t != T_DICT) return NULL;
+    Dict *d = (Dict *)o->o;
+    uint32_t j = *at;
+    if (j < d->used && d->e[j].k == k) return &d->e[j].v;
+    return v2_slot_slow(d, k, at);
 }
 static inline int v2_has(const V *y, Str *k, uint32_t *at) {
     if (y->t == T_DICT) return v2_slot(y, k, at) != NULL;
@@ -1065,24 +1070,29 @@ static inline V *v2_item_by(const V *o, const V *k) {
     uint32_t at = 0;
     return k->t == T_STR ? v2_slot(o, (Str *)k->o, &at) : NULL;
 }
-/* The same of what is a list, or a dict, for sure; and why there is no such item or key (`member`: `o.k`), or none
- * to assign to: always 1. o is borrowed. */
-static inline V *v2_li(const V *o, int64_t i) {
-    List *l = (List *)o->o;
+/* p, a place in a list or a dict: the C compiler leaves out the caller's test that there is one. */
+static inline V *v2_there(V *p) {
+    if (!p) __builtin_unreachable();
+    return p;
+}
+/* The same of an object that is a list, or a dict, for sure; and why there is no such item or key (`member`: `o.k`), or
+ * none to assign to: always 1. o is borrowed. */
+static inline V *v2_li(const Obj *o, int64_t i) {
+    const List *l = (const List *)o;
     if (i < 0) i += (int64_t)l->len;
-    return (uint64_t)i < l->len ? &l->items[i] : NULL;
+    return (uint64_t)i < l->len ? v2_there(&l->items[i]) : NULL;
 }
 /* The same of a list whose length is always n. */
-static inline V *v2_ln(const V *o, size_t n, int64_t i) {
+static inline V *v2_ln(const Obj *o, size_t n, int64_t i) {
     if (i < 0) i += (int64_t)n;
-    return (uint64_t)i < n ? V2_ITEM(o, n, i) : NULL;
+    return (uint64_t)i < n ? v2_there(V2_ITEM(o, n, i)) : NULL;
 }
-static inline V *v2_ds(const V *o, const Str *k, uint32_t *at) {
-    Dict *d = (Dict *)o->o;
+static inline V *v2_ds(const Obj *o, const Str *k, uint32_t *at) {
+    Dict *d = (Dict *)o;
     uint32_t j = *at;
-    return j < d->used && d->e[j].k == k ? &d->e[j].v : v2_slot_slow(o, k, at);
+    return j < d->used && d->e[j].k == k ? v2_there(&d->e[j].v) : v2_slot_slow(d, k, at);
 }
-static inline V *v2_dt(const V *o, const V *k) { return v2_dict_get((Dict *)o->o, (Str *)k->o); }
+static inline V *v2_dt(const Obj *o, const V *k) { return v2_dict_get((Dict *)o, (Str *)k->o); }
 V2_COLD int v2_no_item(const V *o, int64_t i, int site, int nh, int flags);
 V2_COLD int v2_no_key(const V *o, Str *k, int site, int nh, int member);
 V2_COLD int v2_no_place(const V *o, int64_t i, int site);

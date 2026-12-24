@@ -44,8 +44,8 @@ impl<'a> Gen<'a> {
         self.kept(|s| {
             let (of, held) = s.holder(obj, s.still(index));
             let i = s.num(index, INT);
-            let (i, site, fail) = (s.load(INT, i), s.site(*bracket), s.fail());
-            s.line(format!("{{ Str *c = v2_char_of((Str *)({of})->o, {i}); if (!c) {{ v2_no_item({of}, {i}, {site}, -1, 0); {fail}; }} V2_LIT({to}, T_STR, c); }}"));
+            let (i, site, fail, o) = (s.load(INT, i), s.site(*bracket), s.fail(), s.object_of(obj, &of));
+            s.line(format!("{{ Str *c = v2_char_of((Str *){o}, {i}); if (!c) {{ v2_no_item({of}, {i}, {site}, -1, 0); {fail}; }} V2_LIT({to}, T_STR, c); }}"));
             s.let_go_of(held);
         });
         self.f.sp = sp;
@@ -65,7 +65,8 @@ impl<'a> Gen<'a> {
         }
         let x = at.lvalue(index);
         let (v, held) = self.holder(value, true);
-        self.line(format!("v2_str_add(&{x}, (Str *)({v})->o);"));
+        let v = self.object_of(value, &v);
+        self.line(format!("v2_str_add(&{x}, (Str *){v});"));
         self.let_go_of(held);
         true
     }

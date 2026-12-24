@@ -257,9 +257,7 @@ Str *v2_char_far(Str *s, int64_t i) {
     return v2_str_char(s->p + a, b - a);
 }
 
-V *v2_slot_slow(const V *o, const Str *k, uint32_t *at) {
-    if (o->t != T_DICT) return NULL;
-    Dict *d = (Dict *)o->o;
+V *v2_slot_slow(Dict *d, const Str *k, uint32_t *at) {
     V *v = v2_dict_get(d, (Str *)k);
     if (v) *at = (uint32_t)((DEnt *)((char *)v - offsetof(DEnt, v)) - d->e);
     return v;
@@ -479,6 +477,10 @@ static Frame *regs_in(Frame *env, const RegScopes *rs, V *L, V *a) {
         f = v2_frame(rs->l[k], f);
         if (args) memcpy(f->s, a, args * sizeof(V)); /* (else a may be NULL) */
         memcpy(f->s + args, L + rs->base[k], ((size_t)f->l->n - args) * sizeof(V));
+#ifdef V2_DEBUG
+        for (int i = (int)args; i < f->l->n; i++)
+            if (f->s[i].konst == V2_LENT) f->s[i].w = T_NULL;
+#endif
     }
     return f;
 }
@@ -487,6 +489,10 @@ static void regs_out(Frame *f, const RegScopes *rs, V *L, V *a) {
     for (int k = rs->n - 1; k >= 0; k--) {
         size_t args = k ? 0 : (size_t)rs->args;
         if (args) memcpy(a, f->s, args * sizeof(V));
+#ifdef V2_DEBUG
+        for (int i = (int)args; i < f->l->n; i++)
+            if (L[(size_t)rs->base[k] + i - args].konst == V2_LENT) f->s[i] = L[(size_t)rs->base[k] + i - args];
+#endif
         memcpy(L + rs->base[k], f->s + args, ((size_t)f->l->n - args) * sizeof(V));
         for (int i = 0; i < f->l->n; i++) f->s[i].t = T_EMPTY;
         Frame *p = f->parent;

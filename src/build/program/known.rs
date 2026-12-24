@@ -44,6 +44,8 @@ fn works(op: BinOp, (ka, a): (u16, Option<&Expr>), (kb, b): (u16, &Expr)) -> boo
 /// items or keys.
 pub(super) struct Place {
     of: String,
+    /// That object, a C `Obj *`.
+    obj: String,
     null: bool,
     key: Key,
     /// Where it always is, unless `of` is null: an item of a list whose length never changes, or a key that its dict
@@ -66,15 +68,15 @@ enum Key {
 impl Place {
     /// The C that finds it, NULL when there is none.
     pub(super) fn find(&self) -> String {
-        let of = &self.of;
+        let obj = &self.obj;
         let find = match (&self.there, &self.key) {
             (Some(there), _) => there.clone(),
-            (_, Key::At(i, Some(n))) => format!("v2_ln({of}, {n}, {i})"),
-            (_, Key::At(i, None)) => format!("v2_li({of}, {i})"),
-            (_, Key::Text(k)) => format!("v2_dt({of}, {k})"),
-            (_, Key::Named { name, cell, .. }) => format!("v2_ds({of}, {name}, {cell})"),
+            (_, Key::At(i, Some(n))) => format!("v2_ln({obj}, {n}, {i})"),
+            (_, Key::At(i, None)) => format!("v2_li({obj}, {i})"),
+            (_, Key::Text(k)) => format!("v2_dt({obj}, {k})"),
+            (_, Key::Named { name, cell, .. }) => format!("v2_ds({obj}, {name}, {cell})"),
         };
-        if self.null { format!("(({of})->t == T_NULL ? NULL : {find})") } else { find }
+        if self.null { format!("(({})->t == T_NULL ? NULL : {find})", self.of) } else { find }
     }
 
     /// The C that puts the C place `v` under its key, there or not.
@@ -331,7 +333,7 @@ impl<'a> Gen<'a> {
     /// Where the item or member `e` (`known_item`) is, a C `V *`, tested to be there; and the temporaries that
     /// hold what it is in, to be let go of after the last use. It stays there until something runs that
     /// can change a list or a dict.
-    fn item(&mut self, e: &'a Expr) -> (String, Vec<usize>) {
+    pub(super) fn item(&mut self, e: &'a Expr) -> (String, Vec<usize>) {
         let (obj, key, at) = match &e.kind {
             ExprKind::Index { obj, index, bracket } => (obj, Ok(&**index), *bracket),
             ExprKind::Member { obj, name, .. } => (obj, Err(name), name.span),
@@ -360,6 +362,7 @@ impl<'a> Gen<'a> {
     /// `still`: nothing runs after that and before the last use that could change a list, a dict or a name.
     pub(super) fn place_in(&mut self, obj: &'a Expr, key: Result<&'a Expr, &'a Name>, at: Span, still: bool) -> (Place, Vec<usize>) {
         let (of, mut held) = self.holder(obj, still && key.map_or(true, |index| self.still(index)));
+        let object = self.object_of(obj, &of);
         let site = self.site(at);
         let mut there = None;
         let key = match (written_key(key), key) {
@@ -369,7 +372,7 @@ impl<'a> Gen<'a> {
                     self.fixed(&of, (least, most), "NULL", at);
                     if let ExprKind::Int(i) = index.kind {
                         let i = if i < 0 && least == most { i + most as i64 } else { i };
-                        there = (0..least as i64).contains(&i).then(|| format!("V2_ITEM({of}, {most}, {i})"));
+                        there = (0..least as i64).contains(&i).then(|| format!("V2_ITEM({object}, {most}, {i})"));
                     }
                 }
                 Key::At(self.num(index, INT), long.filter(|(least, most)| least == most).map(|n| n.0))
@@ -385,7 +388,7 @@ impl<'a> Gen<'a> {
                 let cell = match self.typed.entry(obj, text) {
                     Some((i, most)) => {
                         self.fixed(&of, (i, most), &name, at);
-                        there = Some(format!("V2_FIELD({of}, {}, {i})", size(most)));
+                        there = Some(format!("V2_FIELD({object}, {}, {i})", size(most)));
                         String::new()
                     }
                     None => self.key_at("", &mut Guard::default()),
@@ -393,7 +396,7 @@ impl<'a> Gen<'a> {
                 Key::Named { name, cell, member: key.is_err() }
             }
         };
-        (Place { of, null: self.typed.kinds(obj) & NULL != 0, key, there, at, site }, held)
+        (Place { of, obj: object, null: self.typed.kinds(obj) & NULL != 0, key, there, at, site }, held)
     }
 
     /// In a debug build, what `Plan::lengths` or `Plan::entry` found of the list or dict at the C `V *` `of` is checked.
@@ -545,7 +548,7 @@ impl<'a> Gen<'a> {
             let v = self.expr(value);
             if let Some(p) = self.target(&place) {
                 if kinds & !(PLAIN | STR | BYTES) != 0 {
-                    self.line(format!("v2_stored(({})->o, t[{v}].t);", place.of));
+                    self.line(format!("v2_stored({}, t[{v}].t);", place.obj));
                 }
                 self.line(format!("v2_replace({p}, &t[{v}]);"));
             } else {

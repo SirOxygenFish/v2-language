@@ -1,0 +1,817 @@
+// A name, a loop's variable and an argument can be lent what something else holds (INTERNALS 23.2). Here that
+// loses it meanwhile, in every way there is.
+import "./fixtures/losing.v2" as far
+
+// (Worked out as the program runs, so that nothing here is a constant.)
+let n = len("ab")
+func fresh() {
+    return {a: [n, "${n}x"], b: {c: [n + 1]}, t: "${n}text", l: [[n], [n + 1], [n + 2]]}
+}
+let shared = fresh()
+
+// -- a name, for the rest of its block --
+func member(d) {
+    let x = d.a
+    d.a = null
+    return "${x}"
+}
+func index(xs) {
+    let x = xs[1]
+    xs[1] = null
+    return "${x}"
+}
+func by_key(d, k) {
+    let x = d.a
+    d[k] = null
+    return "${x}"
+}
+func read_by_key(d, k) {
+    let x = d[k]
+    d.a = null
+    return "${x}"
+}
+func popped(xs) {
+    let x = xs[0]
+    xs.pop(0)
+    return "${x}"
+}
+func last(xs) {
+    const x = xs[-1]
+    xs.pop()
+    return "${x}"
+}
+func removed(d, k) {
+    let x = d.a
+    d.remove(k)
+    return "${x}"
+}
+func holder(d) {
+    let x = d.b.c
+    d.b = null
+    return "${x}"
+}
+func holder_item(d) {
+    let x = d.l[2]
+    d.l = []
+    return "${x}"
+}
+func text(d) {
+    let x = d.t
+    d.t += "!"
+    return "${x} ${d.t}"
+}
+func text_name(d) {
+    let s = d.t + "."
+    let x = s
+    s += "!"
+    return "${x} ${s}"
+}
+func longer(d) {
+    let x = d.a
+    d.a += [0]
+    return "${x} ${d.a}"
+}
+func name(d) {
+    let mine = {a: d.a + [1]}
+    let x = mine.a
+    mine = null
+    return "${x}"
+}
+func alias(d) {
+    let other = d
+    let x = d.a
+    other.a = null
+    return "${x}"
+}
+func key_loses(d) {
+    let x = d.l[lose_list(d)]
+    return "${x}"
+}
+func lose_list(d) {
+    d.l = null
+    return 1
+}
+func through_errors() {
+    let xs = [[n], [n + 1]]
+    let o = {a: [n]}
+    let e = error("Kept", "a list", xs)
+    let f = error("Kept", "a dict", o)
+    let x = xs[0]
+    let y = o.a
+    e.data.pop(0)
+    f.data.a = null
+    return "${x} ${xs} ${y} ${o}"
+}
+print("member", member(fresh()), index(fresh().l), by_key(fresh(), "a"), read_by_key(fresh(), "a"))
+print("popped", popped(fresh().l), last(fresh().l), removed(fresh(), "a"))
+print("holder", holder(fresh()), holder_item(fresh()), name(fresh()), alias(fresh()))
+print("text", text(fresh()), text_name(fresh()), longer(fresh()))
+print("key", key_loses(fresh()), through_errors())
+
+// -- names that a function changes, or that mean another one until their own `let` --
+let late = [n, "late"]
+func lose_late() {
+    late = [0]
+}
+func later() {
+    let y = late
+    lose_late()
+    let late = [n + 1]
+    return "${y} ${late}"
+}
+func by_name(d) {
+    let y = d.a
+    if n > 1 {
+        let z = y
+        let y = 1
+        return "${z}${y}"
+    }
+}
+func inner_loses(d) {
+    let x = d.a + [0]
+    let drop = () => {
+        x = null
+    }
+    if n > 1 {
+        let y = x
+        drop()
+        return "${y} ${x}"
+    }
+}
+func outer_one(d) {
+    let x = d.a + [1]
+    if n > 1 {
+        let y = x
+        if n > 1 {
+            x = null
+            let x = 1
+        }
+        return "${y} ${x}"
+    }
+}
+func written_by_name(d) {
+    let x = d.a + [1]
+    let first = x[0]
+    if n > 1 {
+        x = [7, 8]
+        let x = 1
+    }
+    return "${first}${x[0]}"
+}
+func misspelt(d) {
+    let total = d.b
+    let out = ""
+    try {
+        out += "${totol}"
+    } catch e {
+        out += e.message
+    }
+    for number in rows().l {
+        try {
+            numbre = number
+        } catch e {
+            out += "; ${e.message}"
+            break
+        }
+    }
+    // (And one that is a C number.)
+    let count = len(out)
+    try {
+        out += "${cuont}"
+    } catch e {
+        return "${out}; ${e.message} ${count} ${total}"
+    }
+}
+print("misspelt", misspelt(fresh()))
+print("names", later(), by_name(fresh()), inner_loses(fresh()), outer_one(fresh()), written_by_name(fresh()))
+
+// -- far away: every way code is called --
+func lose(d) {
+    d.a = null
+}
+func lose_by(d) {
+    lose(d)
+}
+func lose_and_throw(d) {
+    d.a = null
+    throw "lost"
+}
+func lose_shared() {
+    shared.a = null
+}
+func called(d) {
+    let x = d.a
+    lose(d)
+    return "${x}"
+}
+func called_by(d) {
+    let x = d.a
+    lose_by(d)
+    return "${x}"
+}
+func again(d, i) {
+    if i == 0 {
+        d.a = null
+        return ""
+    }
+    let x = d.a
+    again(d, i - 1)
+    return "${x}"
+}
+func own_function(d, o) {
+    let x = d.a
+    o.drop(d)
+    return "${x}"
+}
+func own_push(d, o) {
+    let x = d.a
+    o.push(d)
+    return "${x}"
+}
+func mapped(d) {
+    let x = d.a
+    [d].map(lose)
+    return "${x}"
+}
+func filtered(d) {
+    let x = d.a
+    [d].filter(f: lose)
+    return "${x}"
+}
+func sorted(d) {
+    let x = d.a
+    [d, d].sort(key: (d) => {
+        d.a = null
+        return 0
+    })
+    return "${x}"
+}
+func value(d, f) {
+    let x = d.a
+    f(d)
+    return "${x}"
+}
+func imported(d) {
+    let x = d.a
+    far.lose(d)
+    return "${x}"
+}
+func importing() {
+    import "./fixtures/losing_later.v2" as later
+}
+func at_import(d) {
+    let x = d.a
+    importing()
+    return "${x}"
+}
+func at_module(d) {
+    let x = d.a
+    lose_shared()
+    return "${x}"
+}
+// (A function that comes from where the build can't follow it: it may be called at any time, so what it changes is a
+// dict of its own.)
+let secret = {a: [n, "secret"]}
+let hidden = error("Kept", "a function", () => {
+    secret.a = null
+})
+func unknown(d) {
+    let x = d.a
+    let f = hidden.data
+    f()
+    return "${x}"
+}
+func caught(d) {
+    let x = d.a
+    try {
+        lose_and_throw(d)
+    } catch e {
+        return "${x} ${e.message}"
+    }
+}
+func at_last(d) {
+    let x = d.a
+    try {
+        len(x)
+    } finally {
+        d.a = null
+    }
+    return "${x}"
+}
+func by_default(d, y = lose(d)) {
+    return y
+}
+func defaults(d) {
+    let x = d.a
+    by_default(d)
+    return "${x}"
+}
+let own = {drop: lose, push: (d) => {
+    d.a = null
+}}
+print("called", called(fresh()), called_by(fresh()), again(fresh(), 3), defaults(fresh()))
+print("own", own_function(fresh(), own), own_push(fresh(), own), value(fresh(), lose), value(fresh(), lose_by))
+print("mapped", mapped(fresh()), filtered(fresh()), sorted(fresh()))
+far.kept.a = [n, "far"]
+print("imported", imported(fresh()), at_import(far.kept), far.kept)
+print("module", at_module(shared), shared.a)
+print("unknown", unknown(secret), secret.a)
+print("caught", caught(fresh()), at_last(fresh()))
+
+// -- in loops, and for longer than the one that holds it --
+func each_time(xs) {
+    let out = ""
+    for i in 0..3 {
+        let x = xs[0]
+        xs.pop(0)
+        out += "${x}"
+    }
+    return out
+}
+func next_time(d) {
+    let x = d.a
+    let i = 0
+    let out = ""
+    while i < 2 {
+        out += "${x}"
+        d.a = null
+        i += 1
+    }
+    return out
+}
+func before(d) {
+    let out = ""
+    for i in 0..2 {
+        d.a = [i]
+        let x = d.a
+        out += "${x}"
+    }
+    return out
+}
+func kept(d) {
+    let all = []
+    for i in 0..3 {
+        d.a = [i, i]
+        let x = d.a
+        all.push(x)
+    }
+    return "${all}"
+}
+func given(d) {
+    let x = d.b
+    let y = x.c
+    return y
+}
+func inner(d) {
+    let x = d.b
+    if n > 1 {
+        let y = x.c
+        x.c = null
+        return "${y} ${x}"
+    }
+    return ""
+}
+print("loops", each_time(fresh().l), next_time(fresh()), before(fresh()), kept(fresh()))
+print("given", given(fresh()), inner(fresh()))
+
+// -- a loop's variable, and what it goes over: a list as it was at the start --
+// (Of their own, as no null ever gets into them.)
+func rows() {
+    return {l: [[n], [n + 1], [n + 2]]}
+}
+func pushes(xs) {
+    let out = ""
+    for x in xs {
+        xs.push([len(xs)])
+        out += "${x}"
+    }
+    return "${out} ${len(xs)}"
+}
+func pops(xs) {
+    let out = ""
+    for x in xs {
+        xs.pop()
+        out += "${x}"
+        if len(xs) == 0 {
+            xs.push([0])
+        }
+    }
+    return "${out} ${xs}"
+}
+func sets(xs) {
+    let out = ""
+    for i, x in xs {
+        for j in 0..len(xs) {
+            xs[j] = null
+        }
+        out += "${i}${x}"
+    }
+    return "${out} ${xs}"
+}
+func inserts(xs) {
+    let out = ""
+    for x in xs {
+        xs.insert(0, [9])
+        out += "${x}"
+    }
+    return "${out} ${len(xs)}"
+}
+func turns(xs) {
+    let out = ""
+    for x in xs {
+        xs.reverse()
+        out += "${x}"
+    }
+    return "${out} ${xs}"
+}
+func sorts(xs) {
+    let out = ""
+    for x in xs {
+        xs.sort(key: (x) => -x[0])
+        out += "${x}"
+    }
+    return "${out} ${xs}"
+}
+func ends(xs) {
+    let out = ""
+    for x in xs {
+        xs = [[0]]
+        out += "${x}"
+    }
+    return "${out} ${xs}"
+}
+func ends_there(d) {
+    let out = ""
+    for x in d.l {
+        d.l = [[0]]
+        out += "${x}"
+    }
+    return "${out} ${d.l}"
+}
+func clear(xs) {
+    while len(xs) > 0 {
+        xs.pop()
+    }
+}
+func clears(xs) {
+    let out = ""
+    for x in xs {
+        clear(xs)
+        out += "${x}"
+    }
+    return "${out} ${xs}"
+}
+func pairs(xs) {
+    let out = ""
+    for x in xs {
+        for y in xs {
+            if len(xs) > 1 {
+                xs.pop()
+            }
+            out += "${x[0]}${y[0]} "
+        }
+    }
+    return "${out}${xs}"
+}
+func given_again(d) {
+    let out = ""
+    for x in d.l {
+        out += "${x[0]}"
+        x = [len(x), 5]
+        out += "${x[0]}${x[1]} "
+    }
+    return out
+}
+func adds_and_reads(xs) {
+    let out = ""
+    for x in xs {
+        xs.push([5])
+        out += "${x[0]}"
+    }
+    return "${out} ${len(xs)}"
+}
+// (An `items` of its own; anyone else's gives pairs, which V2 doesn't unpack.)
+func given_pairs(o) {
+    try {
+        for i, x in o.items() {
+            print(i, x)
+        }
+    } catch e {
+        return e.message
+    }
+}
+print("pushes", pushes(rows().l), pops(fresh().l), inserts(fresh().l))
+print("sets", sets(fresh().l), turns(fresh().l), sorts(fresh().l))
+print("ends", ends(rows().l), ends_there(rows()), clears(fresh().l), pairs(rows().l), given_again(rows()))
+print("rows", adds_and_reads(rows().l), given_pairs({items: () => rows().l}))
+
+// -- the same of a dict --
+func keys_out(d) {
+    let out = ""
+    for k in d {
+        d.remove(k)
+        out += "${k} "
+    }
+    return "${out}${d}"
+}
+func values_out(d) {
+    let out = ""
+    for k, v in d {
+        for name in ["a", "b", "t", "l"] {
+            d[name] = null
+        }
+        out += "${k}=${v} "
+    }
+    return "${out}${d}"
+}
+// (Of its own, as it gets every kind of value under any key.)
+func mixed() {
+    return {a: [n, "${n}x"], b: {c: [n + 1]}, t: "${n}text", l: [[n], [n + 1], [n + 2]]}
+}
+func adds(d) {
+    let out = ""
+    for k, v in d {
+        d["${k}2"] = v
+        d.a = 0
+        out += "${k} "
+    }
+    return "${out}${len(d)}"
+}
+func holes() {
+    let d = {}
+    for i in 0..20 {
+        d["k${i}"] = [i]
+    }
+    for i in 0..20 {
+        if i % 3 != 0 {
+            d.remove("k${i}")
+        }
+    }
+    let out = ""
+    for k, v in d {
+        out += "${k}:${v[0]} "
+    }
+    for k in d {
+        out += k
+    }
+    return out
+}
+print("keys", keys_out(fresh()))
+print("values", values_out(fresh()))
+print("adds", adds(mixed()), holes())
+
+// -- left early, from what only the loop holds --
+func first(i) {
+    for x in fresh().l {
+        if x[0] == i {
+            return x
+        }
+    }
+}
+func some(i) {
+    let out = ""
+    for x in fresh().l {
+        if x[0] == i {
+            continue
+        }
+        for k, v in fresh() {
+            if k == "t" {
+                break
+            }
+            out += "${k}${x}"
+        }
+    }
+    return out
+}
+func fails(i) {
+    let out = ""
+    try {
+        for x in fresh().l {
+            for y in fresh().l {
+                out += "${y}"
+                if y[0] == i {
+                    throw "no ${i}"
+                }
+            }
+        }
+    } catch e {
+        return "${out} ${e.message}"
+    }
+    return out
+}
+print("early", first(3), first(9), some(3), fails(4))
+
+// -- every kind of item, in names of every kind --
+func kinds() {
+    let out = ""
+    for x in [n, null, 2.5, true, "s", [n], {a: n}] {
+        out += "${x} "
+    }
+    for i, x in [1.5, 2.5] {
+        out += "${i}:${x * n} "
+    }
+    for x in [n, n + 1] {
+        x += 1
+        out += "${x} "
+    }
+    for x in [[n], [n + 1]] {
+        x = x + x
+        out += "${x} "
+    }
+    for x in [n > 1, n > 2] {
+        out += "${!x} "
+    }
+    for x in [] {
+        out += "never"
+    }
+    for k, v in ({}) {
+        out += "never"
+    }
+    return out + "end"
+}
+func made() {
+    let fs = []
+    for i, x in fresh().l {
+        fs.push(() => "${i}${x}")
+    }
+    for k, v in fresh().b {
+        fs.push(() => "${k}${v}")
+    }
+    return fs.map((f) => f())
+}
+print("kinds", kinds())
+print("made", made())
+
+// -- an argument, until the call is over --
+func after_losing(d, x) {
+    d.a = null
+    return "${x}"
+}
+func lone(x) {
+    shared.a = null
+    return "${x}"
+}
+func lone_moved(x) {
+    for i in 0..50 {
+        shared.l.push([i])
+    }
+    return "${x}"
+}
+func two(x, y) {
+    return "${x} ${y}"
+}
+func fail() {
+    throw "no second"
+}
+func argument(d) {
+    return after_losing(d, d.a)
+}
+func argument_alone(d) {
+    return lone(d.a)
+}
+func argument_moved(d) {
+    return lone_moved(d.l[0])
+}
+func before_second(d) {
+    return two(d.a, lose(d))
+}
+func moved_before(d) {
+    return two(d.l[0], d.l.push([5]))
+}
+func turned_before(d) {
+    return two(d.l[0], d.l.reverse())
+}
+func sorted_before(d) {
+    return two(d.l[0], d.l.sort(key: (x) => -x[0]))
+}
+func lone_turned(x) {
+    shared.l.reverse()
+    return "${x}"
+}
+func failed(d) {
+    try {
+        return two(d.a, fail())
+    } catch e {
+        return "${e.message} ${d.a}"
+    }
+}
+func nested(d) {
+    return two(two(d.a, d.b.c), two(d.t, d.l[1]))
+}
+// (One key more, and what a dict holds is moved.)
+func grown() {
+    let d = fresh()
+    d.k5 = 5
+    return d
+}
+func grow(d) {
+    d.k6 = 6
+    d.k7 = 7
+    d.k8 = 8
+    d.k9 = 9
+}
+let big = grown()
+func lone_grown(x) {
+    grow(big)
+    return "${x}"
+}
+func grown_before(d) {
+    return two(d.a, grow(d))
+}
+func left(t) {
+    if t == null {
+        return 0
+    }
+    let l = t.left
+    return left(l) + left(t.right) + t.v[0]
+}
+func cut(t) {
+    if t == null {
+        return 0
+    }
+    let v = t.v
+    t.v = [0]
+    return cut(t.left) + v[0]
+}
+func tree(i) {
+    return i == 0 ? null : {left: tree(i - 1), right: tree(i - 1), v: [i * n]}
+}
+shared.a = [n, "third"]
+print("argument", argument(fresh()), argument_alone(shared), argument_moved(shared), len(shared.l))
+print("second", before_second(fresh()), moved_before(fresh()), failed(fresh()), nested(fresh()))
+print("grown", lone_grown(big.a), len(big), grown_before(grown()))
+print("turned", turned_before(fresh()), sorted_before(fresh()), lone_turned(shared.l[0]))
+let t = tree(4)
+print("tree", left(t), cut(t), left(t))
+
+// -- a name that gets another list, dict or text, wherever it is assigned to --
+func others(xs, s) {
+    let ys = xs
+    let d = {a: xs}
+    let out = "${xs[0]}${ys[0]}"
+    xs = [[7], [8]]
+    out += " ${xs[0]}${len(xs)}"
+    for i in 0..3 {
+        ys = [[i]]
+        out += " ${ys[0]}"
+        if i == 1 {
+            ys = [[i], [i]]
+            d = {a: ys}
+            xs = d.a
+        }
+        out += "${len(ys)}${len(d.a)}${len(xs)}"
+    }
+    try {
+        xs = [[9]]
+        ys = xs[4]
+    } catch e {
+        out += " ${xs[0]}${ys[0]}"
+    }
+    let t = s
+    s += "."
+    s = s + "!"
+    out += " ${t[-1]}${s[-1]}${len(s)}"
+    for c in s {
+        out += c
+        c = "${c}${c}"
+        out += "${len(c)}${c[1]}"
+        s = "-" + c
+    }
+    xs += [[1]]
+    ys.push([2])
+    return "${out} ${s[0]} ${xs[1]}${len(xs)} ${ys[-1]}"
+}
+print("others", others(fresh().l, "ab"))
+
+// -- and nothing is kept --
+func pages() {
+    return int(read_file("/proc/self/statm").split(" ")[1])
+}
+func all_of_it() {
+    let d = fresh()
+    member(d)
+    holder(d)
+    sets(d.l)
+    values_out(d)
+    adds(mixed())
+    first(3)
+    some(3)
+    fails(4)
+    argument(fresh())
+    failed(fresh())
+    left(tree(3))
+    kinds()
+    made()
+}
+if env("V2_TEST_BUILD") == null {
+    print("let go")
+} else {
+    for i in 0..300 {
+        all_of_it()
+    }
+    let was = pages()
+    for i in 0..3000 {
+        all_of_it()
+    }
+    print(pages() - was < 200 ? "let go" : "kept")
+}

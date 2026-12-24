@@ -1,0 +1,6 @@
+// What `borrowed.v2` imports: a holder loses its value far from where that is in use.
+let kept = {a: []}
+
+func lose(d) {
+    d.a = null
+}

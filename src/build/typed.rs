@@ -397,13 +397,14 @@ pub(super) struct Region {
 }
 
 /// How a name that is a C variable is kept: a `V` that may hold something to let go of, one that may hold a
-/// list or a dict with nothing in it to let go of, one that never holds anything, or a C number, when it is of
-/// that one kind and nothing looks it up by name.
+/// list or a dict with nothing in it to let go of, one that never holds anything, one that is lent what something else
+/// holds as long as it is there, or a C number, when it is of that one kind and nothing looks it up by name.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Held {
     Value,
     Flat,
     Plain,
+    Lent,
     Number(u16),
 }
 
@@ -421,6 +422,8 @@ impl Held {
         match self {
             Held::Value => Some(""),
             Held::Flat => Some("_flat"),
+            // (Debug builds count it, to look whether it is still there.)
+            Held::Lent => cfg!(debug_assertions).then_some("_lent"),
             Held::Plain | Held::Number(_) => None,
         }
     }
@@ -531,6 +534,26 @@ impl<'a> Plan<'a> {
         self.ix.uses.get(&addr(n)).map_or(Held::Value, |&v| Held::of(self.types.name(v), self.types.flat_name(v)))
     }
 
+    /// Whether the name declared at `n` keeps its first value, and nothing looks it up by name.
+    pub(super) fn settled(&self, n: &Name) -> bool {
+        self.ix.uses.get(&addr(n)).is_some_and(|v| !self.ix.changed.contains(v) && !self.ix.by_name.contains(v))
+    }
+
+    /// Whether what `e` gives (a name, an item or a member) is held where it is as long as the name declared at `n`, or
+    /// the loop `n`, needs it; and whether the argument `e` of a call isn't even moved until that is over.
+    pub(super) fn stays<T>(&self, e: &Expr, n: &T) -> bool {
+        self.types.stays(&self.ix, e, n, true)
+    }
+
+    pub(super) fn still_there(&self, e: &Expr) -> bool {
+        self.types.stays(&self.ix, e, e, false)
+    }
+
+    /// Whether nothing in the loop `s` changes the lists or dicts it goes over, which `e` gives.
+    pub(super) fn same(&self, e: &Expr, s: &Stmt) -> bool {
+        self.types.same(e, s)
+    }
+
     /// How the names of a function, or of a body, are kept when they are C variables, by slot.
     pub(super) fn function_slots(&self, d: &FuncDecl) -> Rc<[Held]> {
         self.slots(Scope::Func(addr(d)), d.layout.len())
@@ -538,6 +561,20 @@ impl<'a> Plan<'a> {
 
     pub(super) fn body_slots(&self, b: &Body) -> Rc<[Held]> {
         self.slots(Scope::Body(addr(b)), b.layout.as_ref().map_or(0, |l| l.len()))
+    }
+
+    /// The same names, each with whether it always has a text, bytes, a list or a dict, one of these, and nothing looks it
+    /// up by name: then that object has a C variable of its own.
+    pub(super) fn function_objects(&self, d: &FuncDecl) -> Rc<[bool]> {
+        self.objects(Scope::Func(addr(d)), d.layout.len())
+    }
+
+    pub(super) fn body_objects(&self, b: &Body) -> Rc<[bool]> {
+        self.objects(Scope::Body(addr(b)), b.layout.as_ref().map_or(0, |l| l.len()))
+    }
+
+    fn objects(&self, sc: Scope, n: usize) -> Rc<[bool]> {
+        (0..n as u32).map(|i| matches!(self.types.name((sc, i)), infer::STR | infer::BYTES | infer::LIST | infer::DICT) && !self.ix.by_name.contains(&(sc, i))).collect()
     }
 
     fn slots(&self, sc: Scope, n: usize) -> Rc<[Held]> {

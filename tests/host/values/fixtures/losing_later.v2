@@ -1,0 +1,4 @@
+// Loses it when it is imported.
+import "./losing.v2" as far
+
+far.kept.a = null

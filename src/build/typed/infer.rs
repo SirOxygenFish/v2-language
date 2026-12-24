@@ -9,6 +9,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
+mod holds;
+
 use super::{addr, ends, Index, Scope, Var};
 use crate::syntax::ast::{Arg, BinOp, DictKey, EngineBlock, Expr, ExprKind, FPart, ForIter, FuncBody, FuncDecl, ImportItems, Loc, Name, Part, Selector, Stmt, StmtKind, Target, UnOp};
 use crate::syntax::span::FileId;
@@ -264,6 +266,10 @@ pub(super) struct Types {
     places: HashMap<usize, u16>,
     /// The method calls, by their addresses, that may be of a dict's own function.
     owned: HashSet<usize>,
+    /// The program's functions by their addresses, and those that code this can't follow can call.
+    fn_ids: HashMap<usize, u32>,
+    escaped: HashSet<u32>,
+    holds: holds::Holds,
 }
 
 impl Types {
@@ -364,7 +370,9 @@ impl Types {
                 return Types::default();
             }
         }
-        Types { g: w.g, vals: w.vals, vars: w.vars, places: w.places, owned: w.owned }
+        let mut t = Types { g: w.g, vals: w.vals, vars: w.vars, places: w.places, owned: w.owned, fn_ids: w.fn_ids, escaped: w.escaped, holds: holds::Holds::default() };
+        t.look(ix, files, imports);
+        t
     }
 }
 

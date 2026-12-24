@@ -17,6 +17,7 @@ use indexmap::IndexSet;
 
 mod calls;
 mod known;
+mod lent;
 mod texts;
 
 use super::packed::Ask;
@@ -759,12 +760,13 @@ struct FinCtx {
 
 /// A scope open in the C function being written: a frame (its C expression), or a scope whose
 /// slots are C variables, `L[base..base + n]` (23.2): a body nothing in which makes a closure, or
-/// such a function's own scope, whose first slots are its `args` arguments (`Fun.args`). `held`: how each
+/// such a function's own scope, whose first slots are its `args` arguments (`Fun.args`). `objects`: which have a C
+/// variable for their object too (`Gen::object_var`). `held`: how each
 /// slot is kept, the arguments' first.
 #[derive(Clone)]
 enum Sc {
     Heap(String),
-    Reg { base: usize, n: usize, layout: String, args: usize, held: Rc<[Held]> },
+    Reg { base: usize, n: usize, layout: String, args: usize, held: Rc<[Held]>, objects: Rc<[bool]> },
 }
 
 /// Where a slot is: in a frame (its C expression), a C variable, `hops` scopes out, or a C number of a
@@ -804,7 +806,7 @@ fn number_of(slot: &str, kind: u16) -> String {
 /// A slot of `L` made one that isn't declared yet, around its number: a line of its own, which
 /// `close_function` finds again.
 const EMPTY: (&str, &str) = ("    L[", "].t = T_EMPTY;\n");
-/// The same for the slot of a C number that is declared now, which only what looks for names there sees.
+/// The same for the slot of a C number or a lent name that is declared now, which only what looks for names there sees.
 const SEEN: (&str, &str) = ("    L[", "].t = T_NULL;\n");
 
 /// The state of the C function being written.
@@ -823,8 +825,10 @@ struct Fun {
     /// Which arguments of a function without a frame are its own, in `A[]`, not the caller's in `a[]`: those it
     /// never assigns to, copied when it has a loop, which a pointer to them makes slower, and the C numbers.
     args: Vec<bool>,
-    /// The C numbers among the names of its scopes.
+    /// The C numbers among the names of its scopes, those that are lent their values, and the variables of objects.
     numbers: BTreeSet<String>,
+    lent: BTreeSet<String>,
+    objects: BTreeSet<String>,
     /// `L`'s slots in use, and the most ever.
     nl: usize,
     max_l: usize,
@@ -1276,6 +1280,7 @@ impl<'a> Gen<'a> {
                     };
                     match held[index as usize] {
                         Held::Number(kind) => At::Number { var: number_of(&slot, kind), kind, slot },
+                        Held::Lent => At::Reg(lent::lent_var(&slot), hops),
                         _ => At::Reg(slot, hops),
                     }
                 }
@@ -1296,6 +1301,37 @@ impl<'a> Gen<'a> {
             }
             at => at.lvalue(index),
         }
+    }
+
+    /// The C variable, an `Obj *`, for the object that the name in this slot always has: `o3` for `L[3]` and `b3`, `oa0` for
+    /// an argument. Nothing else can get at it, so C need not read the name and the object again after each store.
+    fn object_var(&self, hops: u32, index: u32) -> Option<String> {
+        let at = self.f.scopes.len().checked_sub(1 + hops as usize)?;
+        let Sc::Reg { base, args, objects, .. } = &self.f.scopes[at] else { return None };
+        let k = index as usize;
+        objects[k].then(|| if k < *args { format!("oa{k}") } else { format!("o{}", base + k - args) })
+    }
+
+    /// The name in this slot has a value now: so has its `object_var`.
+    fn has_value(&mut self, hops: u32, index: u32) {
+        if let Some(o) = self.object_var(hops, index) {
+            let at = self.place(hops, index).lvalue(index);
+            self.line(format!("{o} = {at}.o;"));
+            self.f.objects.insert(o);
+        }
+    }
+
+    /// The object at the C `V *` `of`, where `holder` has the value of `e`: a C `Obj *`.
+    fn object_of(&mut self, e: &Expr, of: &str) -> String {
+        if let ExprKind::Name(_, Loc::Slot { hops, index }) = &e.kind {
+            if let Some(o) = self.object_var(*hops, *index).filter(|_| of[1..] == self.place(*hops, *index).lvalue(*index)) {
+                if cfg!(debug_assertions) {
+                    self.line(format!("v2_has_object({o}, {of});"));
+                }
+                return o;
+            }
+        }
+        format!("({of})->o")
     }
 
     /// What a by-name operation (5.6, 5.9; the runtime's `v2_*_r`) starts from: the innermost
@@ -1337,7 +1373,10 @@ impl<'a> Gen<'a> {
     fn decl(&mut self, slot: u32, r: usize, konst: bool) {
         match self.place(0, slot) {
             At::Number { kind, .. } => self.decl_number(slot, &format!("t[{r}].{}", known::parts(kind).1)),
-            at => self.line(format!("v2_decl(&{}, &t[{r}], {});", at.lvalue(slot), konst as i32)),
+            at => {
+                self.line(format!("v2_decl(&{}, &t[{r}], {});", at.lvalue(slot), konst as i32));
+                self.has_value(0, slot);
+            }
         }
     }
 
@@ -1345,6 +1384,11 @@ impl<'a> Gen<'a> {
     fn decl_number(&mut self, slot: u32, v: &str) {
         let At::Number { var, slot, .. } = self.place(0, slot) else { unreachable!("a C number") };
         self.line(format!("{var} = {v};"));
+        self.seen(&slot);
+    }
+
+    /// The slot `slot`, whose name's value is elsewhere, marked as declared.
+    fn seen(&mut self, slot: &str) {
         if let Some(k) = slot.strip_prefix("L[") {
             let _ = write!(self.f.code, "{}{}{}", SEEN.0, k.trim_end_matches(']'), SEEN.1);
         }
@@ -1366,7 +1410,7 @@ impl<'a> Gen<'a> {
         if unseen_body(b) {
             let (base, n) = (self.f.nl, layout.len());
             self.empty(base..base + n);
-            return Sc::Reg { base, n, layout: lsym, args: 0, held: self.typed.body_slots(b) };
+            return Sc::Reg { base, n, layout: lsym, args: 0, held: self.lending(self.typed.body_slots(b), &b.stmts), objects: self.typed.body_objects(b) };
         }
         let d = self.f.depth;
         self.f.max_f = self.f.max_f.max(d + 1);
@@ -1415,9 +1459,11 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// The slots that may hold something to let go of, each with `Held::end`.
+    /// The slots that may hold something to let go of, each with `Held::end`: those that are only lent it first, while what
+    /// holds it is there.
     fn holding(held: &[Held]) -> impl Iterator<Item = (usize, &'static str)> + '_ {
-        held.iter().enumerate().filter_map(|(k, h)| Some((k, h.end()?)))
+        let all = |lent| held.iter().enumerate().filter(move |(_, h)| (**h == Held::Lent) == lent);
+        all(true).chain(all(false)).filter_map(|(k, h)| Some((k, h.end()?)))
     }
 
     /// The code that leaves the open scopes from `depth` to `to`, innermost first.
@@ -1583,6 +1629,12 @@ impl<'a> Gen<'a> {
                 let _ = writeln!(out, "    {ty} {};", of.join(", "));
             }
         }
+        for v in &f.lent {
+            let _ = writeln!(out, "    V {v} = V2_NULLV;");
+        }
+        for v in &f.objects {
+            let _ = writeln!(out, "    Obj *{v} = NULL;");
+        }
         let _ = writeln!(out, "    enum {{ NT = {}, NF = {}, NL = {} }};", f.max_t.max(1), f.max_f, f.max_l.max(1));
         // A scope's slots that are C variables (23.2): on the heap past as many as temporaries.
         if f.max_l > BIG_TEMPS {
@@ -1672,7 +1724,10 @@ impl<'a> Gen<'a> {
         let sealed = sealed(d);
         let args = d.params.len() + usize::from(d.rest.is_some());
         let own = d.layout.len() - args;
-        let held = self.typed.function_slots(d);
+        let mut held = self.typed.function_slots(d);
+        if let (true, FuncBody::Block(b)) = (sealed, &d.body) {
+            held = self.lending(held, &b.stmts);
+        }
         debug_assert!(d.params.iter().map(|(p, _)| p).chain(&d.rest).map(|p| p.slot).eq(0..args as u32), "a function's arguments are its first names");
         if sealed {
             let looped = matches!(&d.body, FuncBody::Block(b) if looped(&b.stmts));
@@ -1697,7 +1752,8 @@ impl<'a> Gen<'a> {
                 }
             }
             self.empty(0..own);
-            self.enter(Sc::Reg { base: 0, n: own, layout: layout.clone(), args, held: held.clone() });
+            self.enter(Sc::Reg { base: 0, n: own, layout: layout.clone(), args, held: held.clone(), objects: self.typed.function_objects(d) });
+            (0..args as u32).for_each(|k| self.has_value(0, k));
             self.f.depth = 0;
         } else {
             self.f = Fun { scopes: vec![Sc::Heap("E0".into())], root: "E0->parent".into(), outer: outer.clone(), err: "L_err".into(), ..Fun::default() };
@@ -1976,12 +2032,17 @@ impl<'a> Gen<'a> {
                     self.let_go(e, &format!("t[{r}]"));
                 }
             }
+            StmtKind::Let(name, Some(e)) | StmtKind::Const(name, e) if self.lend_name(name.slot, e) => {}
             StmtKind::Let(name, value) => match (self.place(0, name.slot), value) {
                 (At::Number { kind, .. }, Some(e)) => {
                     let v = self.num(e, kind);
                     self.decl_number(name.slot, &v);
                 }
-                (at, Some(e)) => self.fill(e, &at.lvalue(name.slot), "", |g, r| g.decl(name.slot, r, false)),
+                (at, Some(e)) => {
+                    let to = at.lvalue(name.slot);
+                    self.fill(e, &to, "", |g, r| g.line(format!("v2_decl(&{to}, &t[{r}], 0);")));
+                    self.has_value(0, name.slot);
+                }
                 (at, None) => self.line(format!("V2_SET({}, T_NULL, i, 0);", at.lvalue(name.slot))),
             },
             StmtKind::Const(name, e) => match self.place(0, name.slot) {
@@ -1994,7 +2055,12 @@ impl<'a> Gen<'a> {
                     self.decl(name.slot, r, true);
                 }
             },
-            StmtKind::Assign { target, op, value } => self.assign(target, *op, value),
+            StmtKind::Assign { target, op, value } => {
+                self.assign(target, *op, value);
+                if let Target::Name(_, Loc::Slot { hops, index }) = target {
+                    self.has_value(*hops, *index);
+                }
+            }
             StmtKind::If { arms, else_ } => {
                 let end = self.label();
                 for (cond, body) in arms {
@@ -2265,6 +2331,11 @@ impl<'a> Gen<'a> {
         let base = self.f.sp;
         let d = self.f.depth;
         let fins = self.f.fins.len();
+        // `for i in range(…)`, range the builtin and the arguments positional: a counter (5.8).
+        let range_args = match iter {
+            ForIter::Value(Expr { kind: ExprKind::Call { callee, args, .. }, .. }) if matches!(&callee.kind, ExprKind::Name(n, _) if &**n == "range") && args.iter().all(|a| matches!(a, Arg::Pos(_))) => Some((callee, args)),
+            _ => None,
+        };
         match iter {
             ForIter::Range(a, b) => {
                 let mut looks = Vec::new();
@@ -2309,22 +2380,19 @@ impl<'a> Gen<'a> {
                 let slot = second.unwrap_or(first).slot;
                 let to = self.place(0, slot).lvalue(slot);
                 self.line(format!("V2_LIT({to}, T_STR, v2_next_char((Str *)t[{s}].o, &it[{k}]));"));
+                self.has_value(0, slot);
                 self.loop_body(body, d, &brk, &cont, fins);
                 self.put_label(&cont);
                 self.line(format!("goto {top};"));
                 self.put_label(&brk);
                 self.line(format!("v2_rel(&t[{s}]);"));
             }
+            ForIter::Value(e) if range_args.is_none() && self.over(s, first, second, e, body, [&top, &cont, &brk]) => {}
             ForIter::Value(e) => {
                 let s = self.alloc();
                 let k = self.f.iters;
                 self.f.iters += 1;
                 let site = self.site(e.span);
-                // `for i in range(…)`, range the builtin and the arguments positional: a counter (5.8).
-                let range_args = match &e.kind {
-                    ExprKind::Call { callee, args, .. } if matches!(&callee.kind, ExprKind::Name(n, _) if &**n == "range") && args.iter().all(|a| matches!(a, Arg::Pos(_))) => Some((callee, args)),
-                    _ => None,
-                };
                 match range_args {
                     Some((callee, args)) => {
                         let (other, done) = (self.label(), self.label());
@@ -3864,7 +3932,7 @@ fn split(mut chunks: Vec<String>) -> Vec<String> {
 /// for the rest of its frame and the runtime's call path (`v2_call`).
 fn frame_bytes(f: &Fun) -> usize {
     let on_stack = |n: usize| if n > BIG_TEMPS { 0 } else { n.max(1) };
-    16 * on_stack(f.max_t) + 16 * on_stack(f.max_l) + 8 * f.max_f.max(1) + 48 * f.iters + 16 * f.ranges + 8 * (f.max_q + f.max_p + f.max_x + f.methods + f.numbers.len()) + 4 * f.pks + 4096
+    16 * (on_stack(f.max_t) + on_stack(f.max_l) + f.lent.len()) + 8 * (f.max_f.max(1) + f.objects.len()) + 48 * f.iters + 16 * f.ranges + 8 * (f.max_q + f.max_p + f.max_x + f.methods + f.numbers.len()) + 4 * f.pks + 4096
 }
 
 /// `file`'s folder relative to `entry`'s, as a built program's `script_dir()` adds it to its own

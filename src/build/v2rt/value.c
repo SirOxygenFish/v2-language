@@ -89,6 +89,9 @@ static inline void *block(size_t c) {
 void *v2_new_block(size_t c) { return block(c); }
 
 static inline void block_free(void *p, size_t c) {
+#ifdef V2_DEBUG
+    memset(p, 0xDB, c * 16); /* (so that what still reads it finds no value) */
+#endif
     *(Obj **)p = v2_freed[c];
     v2_freed[c] = p;
 }
@@ -164,6 +167,9 @@ static void *arr_grow(void *p, size_t old, size_t bytes, int own) {
     if (old) {
         memcpy(q, p, old);
         if (!own) v2_arr_free(p, old);
+#ifdef V2_DEBUG
+        else memset(p, 0xDB, old);
+#endif
     }
     return q;
 }

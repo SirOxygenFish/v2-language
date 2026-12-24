@@ -66,7 +66,7 @@ void v2_known(const V *f, const V2Fn *fn, const Frame *env) {
 
 void v2_lent(const V *a, const V *from) {
     if (a->t == from->t && a->i == from->i) return;
-    fprintf(stderr, "v2: internal error: an argument, or the name it was lent from, changed during the call\n");
+    fprintf(stderr, "v2: internal error: an argument, or what it was lent from, changed during the call\n");
     abort();
 }
 #endif

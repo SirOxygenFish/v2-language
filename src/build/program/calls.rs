@@ -146,11 +146,12 @@ impl<'a> Gen<'a> {
         match how {
             Inline::Len(x) => {
                 let (p, held) = self.holder(x, true);
+                let o = self.object_of(x, &p);
                 let n = match self.typed.kinds(x) {
-                    LIST => self.load(INT, format!("(int64_t)((List *)({p})->o)->len")),
-                    DICT => self.load(INT, format!("(int64_t)((Dict *)({p})->o)->n")),
-                    STR => self.load(INT, format!("v2_chars((Str *)({p})->o)")),
-                    BYTES => self.load(INT, format!("(int64_t)((Bytes *)({p})->o)->len")),
+                    LIST => self.load(INT, format!("(int64_t)((List *){o})->len")),
+                    DICT => self.load(INT, format!("(int64_t)((Dict *){o})->n")),
+                    STR => self.load(INT, format!("v2_chars((Str *){o})")),
+                    BYTES => self.load(INT, format!("(int64_t)((Bytes *){o})->len")),
                     _ => {
                         let n = self.load(INT, format!("v2_len({p})"));
                         let (site, fail) = (self.site(callee.span), self.fail());
@@ -280,17 +281,18 @@ impl<'a> Gen<'a> {
 
     fn push(&mut self, xs: &'a Expr, x: &'a Expr) {
         let (l, held) = self.holder(xs, self.still(x));
+        let l = self.object_of(xs, &l);
         let kinds = self.typed.kinds(x);
         let p = format!("p[{}]", self.new_p());
         if let Some(k) = known::one(kinds) {
             let v = self.num(x, k);
-            self.line(format!("{p} = v2_room((List *)({l})->o); {}", boxed(&format!("(*{p})"), k, &v)));
+            self.line(format!("{p} = v2_room((List *){l}); {}", boxed(&format!("(*{p})"), k, &v)));
         } else {
             let v = self.expr(x);
             if kinds & !(PLAIN | STR | BYTES) != 0 {
-                self.line(format!("v2_stored(({l})->o, t[{v}].t);"));
+                self.line(format!("v2_stored({l}, t[{v}].t);"));
             }
-            self.line(format!("{p} = v2_room((List *)({l})->o); v2_put({p}, t[{v}]); t[{v}].t = T_NULL;"));
+            self.line(format!("{p} = v2_room((List *){l}); v2_put({p}, t[{v}]); t[{v}].t = T_NULL;"));
         }
         self.let_go_of(held);
     }
@@ -299,7 +301,7 @@ impl<'a> Gen<'a> {
     fn last(&mut self, xs: &'a Expr, callee: &Expr) -> (String, Vec<usize>) {
         let ExprKind::Member { name, .. } = &callee.kind else { unreachable!("a method") };
         let (p, held) = self.holder(xs, true);
-        let (l, site) = (format!("((List *)({p})->o)"), self.site(name.span));
+        let (l, site) = (format!("((List *){})", self.object_of(xs, &p)), self.site(name.span));
         self.stop(format!("!{l}->len"), format!("v2_no_pop({site})"));
         (l, held)
     }
@@ -417,8 +419,9 @@ impl<'a> Gen<'a> {
     }
 
     /// Puts arguments (`given`, each with its parameter's place) into the temporaries after the current top, in the
-    /// order they are written. One that is a name's value is lent, with no count, to a parameter the function never
-    /// assigns to (`keeps`). The caller lets go of the others after the call, but of a parameter's own value only if it `frees`.
+    /// order they are written. One that is a name's value, or one that stays where it is, is lent, with no count, to a
+    /// parameter the function never assigns to (`keeps`). The caller lets go of the others after the call, but of a
+    /// parameter's own value only if it `frees`.
     fn place_args(&mut self, given: &[(usize, &'a Expr)], keeps: &[bool], frees: &[Held]) -> Placed {
         let (base, end) = (self.f.sp, self.f.sp + keeps.len());
         self.f.max_t = self.f.max_t.max(end);
@@ -427,6 +430,11 @@ impl<'a> Gen<'a> {
             // (The only one: where it is.)
             if let Some(from) = self.lent(x) {
                 out.at = format!("&{from}");
+                return out;
+            }
+            if self.lent_item(x) {
+                out.at = self.lend_item(x, base, &mut out.after);
+                self.f.sp = end;
                 return out;
             }
         }
@@ -439,6 +447,14 @@ impl<'a> Gen<'a> {
                 }
                 let _ = write!(out.after, "{to}.t = T_NULL; ");
                 let _ = write!(out.lend, "v2_put(&{to}, {from}); ");
+                continue;
+            }
+            if keeps[i] && self.lent_item(x) {
+                self.f.sp = end;
+                let from = self.lend_item(x, base + i, &mut out.after);
+                let _ = write!(out.after, "{to}.t = T_NULL; ");
+                let _ = write!(out.lend, "v2_put(&{to}, *{from}); ");
+                next = next.max(i + 1);
                 continue;
             }
             if keeps[i] && matches!(x.kind, ExprKind::Str(_)) {

@@ -17,6 +17,25 @@ void v2_ended(Frame **F, int nf, V *t, int nt, V *L, int nl) {
     abort();
 }
 
+void v2_dec_lent(V v) {
+    if (V2_ISOBJ(v.t) && v.o->rc < 2) {
+        fprintf(stderr, "v2: internal error: nothing holds a value any more that a name or an argument was lent\n");
+        abort();
+    }
+    v2_dec(v);
+}
+
+void v2_rel_lent(V *v) {
+    v2_dec_lent(*v);
+    v->w = T_NULL;
+}
+
+void v2_has_object(const Obj *o, const V *v) {
+    if (V2_ISOBJ(v->t) && v->o == o) return;
+    fprintf(stderr, "v2: internal error: a name got a value that its variable for the object doesn't know of\n");
+    abort();
+}
+
 void v2_sure(const V *v, unsigned kinds, unsigned items, const char *at) {
     int bad = !(kinds >> v->t & 1);
     const List *l = v->t == T_LIST ? (const List *)v->o : NULL;
