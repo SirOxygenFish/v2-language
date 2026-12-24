@@ -618,7 +618,7 @@ void v2_setup(int argc, char **argv, const Program *p) {
         f->env = NULL;
         f->bi = &p->builtins[i];
         V v = v2_obj(T_FUNC, f);
-        v2_decl(v2_builtins, (uint32_t)i, &v, 0);
+        v2_decl(&v2_builtins->s[i], &v, 0);
     }
     v2_builtins->h.rc = V2_IMMORTAL;
 }

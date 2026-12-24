@@ -66,28 +66,6 @@ static int position(Frame *f, Str *name) {
     return -1;
 }
 
-Frame *v2_regs_in(Frame *env, const RegScopes *rs, V *L) {
-    Frame *f = env;
-    for (int k = 0; k < rs->n; k++) {
-        Frame *g = v2_frame(rs->l[k], f);
-        memcpy(g->s, L + rs->base[k], (size_t)rs->l[k]->n * sizeof(V));
-        f = g;
-    }
-    return f;
-}
-
-void v2_regs_out(Frame *inner, const RegScopes *rs, V *L) {
-    Frame *f = inner;
-    for (int k = rs->n - 1; k >= 0; k--) {
-        int n = rs->l[k]->n;
-        memcpy(L + rs->base[k], f->s, (size_t)n * sizeof(V));
-        for (int i = 0; i < n; i++) f->s[i].t = T_EMPTY;
-        Frame *p = f->parent;
-        v2_leave(f);
-        f = p;
-    }
-}
-
 /* `name` as the frames from env up have it by now: 1 with its value in *out (borrowed), else 0. */
 int v2_find(Frame *env, const char *name, size_t n, V *out) {
     for (Frame *f = env; f; f = f->parent) {

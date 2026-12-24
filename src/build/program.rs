@@ -661,6 +661,15 @@ fn unseen(stmts: &[Stmt]) -> bool {
     })
 }
 
+/// Whether there is a loop in the statements, but for those of functions made there.
+fn looped(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| {
+        let mut any = matches!(s.kind, StmtKind::While { .. } | StmtKind::For { .. });
+        s.parts(&mut |p| any |= matches!(p, Part::Body(b) if looped(&b.stmts)));
+        any
+    })
+}
+
 fn holds_block(e: &Expr) -> bool {
     let (mut by_stmt, mut by_expr) = (false, false);
     walk_expr(e, &mut |s| by_stmt |= matches!(s.kind, StmtKind::Block(_)), &mut |e| by_expr |= matches!(e.kind, ExprKind::Block(_)));
@@ -735,24 +744,24 @@ struct FinCtx {
 
 /// A scope open in the C function being written: a frame (its C expression), or a scope whose
 /// slots are C variables, `L[base..base + n]` (23.2): a body nothing in which makes a closure, or
-/// such a function's own scope.
+/// such a function's own scope, whose first slots are its `args` arguments (`Fun.args`).
 #[derive(Clone)]
 enum Sc {
     Heap(String),
-    Reg { base: usize, n: usize, layout: String },
+    Reg { base: usize, n: usize, layout: String, args: usize },
 }
 
-/// Where a slot is: in a frame (its C expression), or `L[k]`, `hops` scopes out.
+/// Where a slot is: in a frame (its C expression), or a C variable, `hops` scopes out.
 enum At {
     Heap(String),
-    Reg(usize, u32),
+    Reg(String, u32),
 }
 
 impl At {
     fn lvalue(&self, index: u32) -> String {
         match self {
             At::Heap(f) => format!("{f}->s[{index}]"),
-            At::Reg(k, _) => format!("L[{k}]"),
+            At::Reg(v, _) => v.clone(),
         }
     }
 
@@ -783,6 +792,9 @@ struct Fun {
     /// The frame outside `scopes[0]`, and which of the scopes there are frames, innermost first.
     root: String,
     outer: Rc<[bool]>,
+    /// Which arguments of a function without a frame are copied from the caller's `a[]` to its own
+    /// `A[]`: those it never assigns to, when it has a loop, which a pointer to them makes slower.
+    args: Vec<bool>,
     /// `L`'s slots in use, and the most ever.
     nl: usize,
     max_l: usize,
@@ -970,7 +982,7 @@ struct Gen<'a> {
     /// The source texts of excerpts (`X<n>`), by their text.
     excerpts: HashMap<String, usize>,
     /// `RegScopes` tables (`by_name`), by their scopes.
-    reg_tables: HashMap<Vec<(usize, String)>, usize>,
+    reg_tables: HashMap<(usize, Vec<(usize, String)>), usize>,
     fns: HashMap<usize, usize>,
     /// Functions to compile, each with the scopes it was made in (`Fun.outer`).
     queue: Vec<(&'a FuncDecl, Rc<[bool]>)>,
@@ -1214,14 +1226,17 @@ impl<'a> Gen<'a> {
         .unwrap_or_else(|| self.f.root.clone())
     }
 
-    /// Where the slot `hops` scopes up from the current one is.
-    fn slot_at(&self, hops: u32) -> At {
+    /// Where the slot `index`, `hops` scopes up from the current one, is.
+    fn place(&self, hops: u32, index: u32) -> At {
         let n = self.f.scopes.len();
         let h = hops as usize;
         if h < n {
             return match &self.f.scopes[n - 1 - h] {
                 Sc::Heap(e) => At::Heap(e.clone()),
-                Sc::Reg { base, .. } => At::Reg(*base, hops),
+                Sc::Reg { base, args, .. } => At::Reg(match (index as usize).checked_sub(*args) {
+                    Some(k) => format!("L[{}]", base + k),
+                    None => format!("{}[{index}]", if self.f.args[index as usize] { "A" } else { "a" }),
+                }, hops),
             };
         }
         // (A function's scopes of C variables aren't there for those made in it, which use none of their names.)
@@ -1230,51 +1245,45 @@ impl<'a> Gen<'a> {
         At::Heap(self.f.root.clone() + &"->parent".repeat(frames))
     }
 
-    /// A slot's place: `slot_at` with its index in a scope of C variables added.
-    fn place(&self, hops: u32, index: u32) -> At {
-        match self.slot_at(hops) {
-            At::Reg(base, h) => At::Reg(base + index as usize, h),
-            at => at,
-        }
-    }
-
     /// What a by-name operation (5.6, 5.9; the runtime's `v2_*_r`) starts from: the innermost
     /// frame and the scopes of C variables open here (`RegScopes`, or NULL), on frames made of
     /// which it finds and names their slots as the walker would.
     fn by_name(&mut self) -> String {
+        let mut args = 0;
         let regs: Vec<(usize, String)> = self.f.scopes.iter().filter_map(|s| match s {
-            Sc::Reg { base, layout, .. } => Some((*base, layout.clone())),
+            Sc::Reg { base, layout, args: n, .. } => {
+                args += n; // (only the first may have some)
+                Some((*base, layout.clone()))
+            }
             Sc::Heap(_) => None,
         })
         .collect();
         let env = self.env();
         if regs.is_empty() {
-            return format!("{env}, NULL, L");
+            return format!("{env}, NULL, L, NULL");
         }
         self.f.empties = true;
+        let regs = (args, regs);
         let rs = match self.reg_tables.get(&regs) {
             Some(&k) => k,
             None => {
                 let k = self.reg_tables.len();
-                let ls: Vec<&str> = regs.iter().map(|(_, l)| l.as_str()).collect();
-                let bs: Vec<String> = regs.iter().map(|(b, _)| b.to_string()).collect();
+                let ls: Vec<&str> = regs.1.iter().map(|(_, l)| l.as_str()).collect();
+                let bs: Vec<String> = regs.1.iter().map(|(b, _)| b.to_string()).collect();
                 let _ = writeln!(self.decls, "const Layout *const RSL{k}[] = {{{}}};", ls.join(", "));
                 let _ = writeln!(self.decls, "const int RSB{k}[] = {{{}}};", bs.join(", "));
-                let _ = writeln!(self.decls, "const RegScopes RS{k} = {{{}, RSL{k}, RSB{k}}};", regs.len());
+                let _ = writeln!(self.decls, "const RegScopes RS{k} = {{{}, RSL{k}, RSB{k}, {args}}};", regs.1.len());
                 self.reg_tables.insert(regs, k);
                 k
             }
         };
-        format!("{env}, &RS{rs}, L")
+        format!("{env}, &RS{rs}, L, {}", if args > 0 { "a" } else { "NULL" })
     }
 
     /// A declaration into the innermost scope.
     fn decl(&mut self, slot: u32, r: usize, konst: bool) {
-        let k = konst as i32;
-        match self.f.scopes.last().expect("a scope").clone() {
-            Sc::Heap(f) => self.line(format!("v2_decl({f}, {slot}, &t[{r}], {k});")),
-            Sc::Reg { base, .. } => self.line(format!("v2_decl_slot(&L[{}], &t[{r}], {k});", base + slot as usize)),
-        }
+        let to = self.place(0, slot).lvalue(slot);
+        self.line(format!("v2_decl(&{to}, &t[{r}], {});", konst as i32));
     }
 
     /// A body's scope opened: a frame of `layout` at the next depth, or, for a body nothing in
@@ -1284,7 +1293,7 @@ impl<'a> Gen<'a> {
         if reusable {
             let (base, n) = (self.f.nl, layout.len());
             self.empty(base..base + n);
-            return Sc::Reg { base, n, layout: lsym };
+            return Sc::Reg { base, n, layout: lsym, args: 0 };
         }
         let d = self.f.depth;
         self.f.max_f = self.f.max_f.max(d + 1);
@@ -1572,18 +1581,23 @@ impl<'a> Gen<'a> {
         // The body: with its locals C variables when no closure can see them (23.2), entered with
         // its arguments, else in the call frame the binder made.
         let sealed = sealed(d);
-        let nslots = d.layout.len();
-        let nargs = d.params.len() + usize::from(d.rest.is_some());
+        let args = d.params.len() + usize::from(d.rest.is_some());
+        let own = d.layout.len() - args;
+        debug_assert!(d.params.iter().map(|(p, _)| p).chain(&d.rest).map(|p| p.slot).eq(0..args as u32), "a function's arguments are its first names");
         if sealed {
-            self.f = Fun { scopes: vec![Sc::Reg { base: 0, n: nslots, layout: layout.clone() }], root: "P".into(), outer: outer.clone(), nl: nslots, max_l: nslots, err: "L_err".into(), ..Fun::default() };
+            let looped = matches!(&d.body, FuncBody::Block(b) if looped(&b.stmts));
+            let copied: Vec<bool> = (0..args).map(|k| looped && self.typed.keeps(d, k)).collect();
+            self.f = Fun { scopes: vec![Sc::Reg { base: 0, n: own, layout: layout.clone(), args }], root: "P".into(), outer: outer.clone(), nl: own, max_l: own, args: copied.clone(), err: "L_err".into(), ..Fun::default() };
             for entry in self.typed.fx_entry(d) {
                 self.line(entry);
             }
-            self.empty(0..nslots);
-            let slots = d.params.iter().map(|(p, _)| p.slot).chain(d.rest.iter().map(|r| r.slot));
-            for (k, slot) in slots.enumerate() {
-                self.line(format!("v2_put(&L[{slot}], a[{k}]); a[{k}].t = T_NULL;"));
+            if copied.contains(&true) {
+                self.line(format!("V A[{args}];"));
             }
+            for k in (0..args).filter(|&k| copied[k]) {
+                self.line(format!("v2_put(&A[{k}], a[{k}]);"));
+            }
+            self.empty(0..own);
         } else {
             self.f = Fun { scopes: vec![Sc::Heap("E0".into())], root: "E0->parent".into(), outer: outer.clone(), err: "L_err".into(), ..Fun::default() };
         }
@@ -1605,20 +1619,13 @@ impl<'a> Gen<'a> {
         self.frames.insert(d as *const FuncDecl as usize, frame_bytes(&body));
         let mut out = String::new();
         if sealed {
-            // The binder's way in (defaults, named arguments, `...rest`): its frame's parameters
-            // taken out.
-            let _ = writeln!(out, "int fb{i}(Frame *E0, V *ret) {{");
-            let _ = writeln!(out, "    V a[{}];", nargs.max(1));
-            let slots = d.params.iter().map(|(p, _)| p.slot).chain(d.rest.iter().map(|r| r.slot));
-            for (k, slot) in slots.enumerate() {
-                let _ = writeln!(out, "    a[{k}] = E0->s[{slot}]; E0->s[{slot}].t = T_EMPTY;");
-            }
-            let _ = writeln!(out, "    return fx{i}(E0->parent, a, ret);\n}}\n");
-            let _ = writeln!(out, "int fx{i}(Frame *P, V *a, V *ret) {{");
+            // The binder's way in (defaults, named arguments, `...rest`): they are its frame's.
+            let _ = writeln!(out, "int fb{i}(Frame *E0, V *ret) {{\n    return fx{i}(E0->parent, E0->s, ret);\n}}\n");
+            let _ = writeln!(out, "int fx{i}(Frame *P, V *restrict a, V *restrict ret) {{");
         } else {
             let _ = writeln!(out, "int fb{i}(Frame *E0, V *ret) {{");
         }
-        Self::close_function(&mut out, &body, if sealed { nslots } else { 0 });
+        Self::close_function(&mut out, &body, if sealed { own } else { 0 });
         // The defaults, each evaluated in the call frame.
         let has_defaults = d.params.iter().any(|(_, def)| def.is_some());
         if has_defaults {
@@ -1643,7 +1650,6 @@ impl<'a> Gen<'a> {
         self.bodies.push(out);
         // The descriptor.
         let pnames: Vec<String> = d.params.iter().map(|(n, _)| self.s(&n.text)).collect();
-        let pslots: Vec<String> = d.params.iter().map(|(n, _)| n.slot.to_string()).collect();
         let hasdef: Vec<String> = d.params.iter().map(|(_, def)| match def {
             Some(e) if super::carried::literal(e).is_some() => "2",
             Some(_) => "1",
@@ -1653,21 +1659,18 @@ impl<'a> Gen<'a> {
         let arr = |v: Vec<String>, z: &str| if v.is_empty() { z.to_string() } else { v.join(", ") };
         let _ = writeln!(self.decls, "int fb{i}(Frame *E0, V *ret);");
         if sealed {
-            let _ = writeln!(self.decls, "int fx{i}(Frame *P, V *a, V *ret);");
+            let _ = writeln!(self.decls, "int fx{i}(Frame *P, V *restrict a, V *restrict ret);");
         }
         if has_defaults {
             let _ = writeln!(self.decls, "int fd{i}(int i, Frame *E0, V *out);");
         }
         let _ = writeln!(self.decls, "Str *const PN{i}[] = {{{}}};", arr(pnames, "NULL"));
-        let _ = writeln!(self.decls, "const uint32_t PS{i}[] = {{{}}};", arr(pslots, "0"));
         let _ = writeln!(self.decls, "const uint8_t HD{i}[] = {{{}}};", arr(hasdef, "0"));
-        let (rest_slot, rest_name) = match &d.rest {
-            Some(r) => (r.slot as i64, self.s(&r.text)),
-            None => (-1, "NULL".to_string()),
-        };
+        let rest = d.rest.as_ref().map_or("NULL".into(), |r| self.s(&r.text));
         let dflt = if has_defaults { format!("fd{i}") } else { "NULL".into() };
         let direct = if sealed { format!("fx{i}") } else { "NULL".into() };
-        let _ = writeln!(self.decls, "const V2Fn FN{i} = {{{name_sym}, {np}, PN{i}, PS{i}, HD{i}, {rest_slot}, {rest_name}, {layout}, fb{i}, {dflt}, {direct}}};");
+        let keeps = (0..args).all(|k| self.typed.keeps(d, k)) as i32;
+        let _ = writeln!(self.decls, "const V2Fn FN{i} = {{{name_sym}, {np}, PN{i}, HD{i}, {rest}, {layout}, fb{i}, {dflt}, {direct}, {keeps}}};");
     }
 
     /// The program's C files (23.2): `prog.h`, every declaration they share; `tables.c`, the
@@ -2259,7 +2262,7 @@ impl<'a> Gen<'a> {
     /// A loop's typed code (`typed.rs`), tried before it: when it ran, the loop is done.
     fn typed_loop(&mut self, s: &Stmt, brk: &str, lo: &str, hi: &str) {
         let Some(r) = self.typed.region(s) else { return };
-        let At::Heap(module) = self.slot_at(r.module_hops()) else { return };
+        let At::Heap(module) = self.place(r.module_hops(), 0) else { return };
         let call = r.call(&mut |hops, slot| self.place(hops, slot).lvalue(slot), &module, lo, hi);
         self.line(format!("if ({call}) goto {brk};"));
     }
@@ -3325,8 +3328,10 @@ impl<'a> Gen<'a> {
         if let Some((_, _, outer)) = &over {
             self.f.err = outer.clone();
         }
-        let ctx = self.by_name();
-        self.check(format!("v2_block({file}, {offset}, &t[{base}], {}, {}, {site}, {ctx}, &t[{r}])", b.args.len(), want_value as i32));
+        // (A scope with a block in it is a frame.)
+        debug_assert!(self.f.scopes.iter().all(|s| matches!(s, Sc::Heap(_))));
+        let env = self.env();
+        self.check(format!("v2_block({file}, {offset}, &t[{base}], {}, {}, {site}, {env}, &t[{r}])", b.args.len(), want_value as i32));
         if let Some((l, failed, outer)) = over {
             self.line(format!("goto {l};"));
             self.line(format!("{failed}:; v2_block_failed({file}, {offset}, {site}); goto {outer};"));
@@ -3515,9 +3520,9 @@ impl<'a> Gen<'a> {
     /// the frame it was made in.
     #[allow(clippy::type_complexity)]
     fn known(&self, callee: &Expr, args: &'a [Arg]) -> Option<(&'a FuncDecl, String, Vec<(usize, &'a Expr)>)> {
-        let ExprKind::Name(_, Loc::Slot { hops, .. }) = &callee.kind else { return None };
+        let ExprKind::Name(_, Loc::Slot { hops, index }) = &callee.kind else { return None };
         let d = self.typed.known(callee).filter(|d| d.rest.is_none())?;
-        let env = match self.slot_at(*hops) {
+        let env = match self.place(*hops, *index) {
             At::Heap(env) => env,
             At::Reg(..) => self.env(),
         };
@@ -3525,7 +3530,16 @@ impl<'a> Gen<'a> {
         given[args.len()..].iter().all(|(_, x)| super::carried::literal(x).is_some()).then_some((d, env, given))
     }
 
-    /// The call of a `known` function, straight to its C, into t[r].
+    /// Where a name's value is, when it stays there as long as a call goes on.
+    fn lent(&self, e: &Expr) -> Option<String> {
+        let ExprKind::Name(_, Loc::Slot { hops, index }) = &e.kind else { return None };
+        let at = self.place(*hops, *index);
+        let stays = self.typed.declared(e) && (matches!(at, At::Reg(..)) || self.typed.steady(e));
+        stays.then(|| at.lvalue(*index))
+    }
+
+    /// The call of a `known` function, straight to its C, into t[r]. The arguments stay the caller's: one
+    /// that is a name's value is lent, with no count, to a parameter the function never assigns to.
     fn call_known(&mut self, d: &'a FuncDecl, env: &str, given: Vec<(usize, &'a Expr)>, callee: &Expr, r: usize) {
         let fsym = self.func(d);
         let ExprKind::Name(name, Loc::Slot { hops, index }) = &callee.kind else { unreachable!("a known callee is a name") };
@@ -3535,8 +3549,25 @@ impl<'a> Gen<'a> {
         }
         let (base, end) = (r + 1, r + 1 + d.params.len());
         self.f.max_t = self.f.max_t.max(end);
+        let direct = sealed(d);
+        let (mut lend, mut after, mut release) = (Vec::new(), String::new(), String::new());
         let mut next = 0;
         for (i, x) in given {
+            let to = format!("t[{}]", base + i);
+            let keeps = direct && self.typed.keeps(d, i);
+            if let Some(from) = self.lent(x).filter(|_| keeps) {
+                if cfg!(debug_assertions) {
+                    let _ = write!(after, "v2_lent(&{to}, &{from}); ");
+                }
+                let _ = write!(after, "{to}.t = T_NULL; ");
+                lend.push(format!("v2_put(&{to}, {from});"));
+                continue;
+            }
+            if keeps && matches!(x.kind, ExprKind::Str(_)) {
+                let _ = write!(after, "{to}.t = T_NULL; ");
+            } else if direct && !(keeps && number(x).is_some()) {
+                let _ = write!(release, "v2_rel(&{to}); ");
+            }
             self.f.sp = end;
             if i >= next {
                 self.expr_into(x, base + i);
@@ -3550,8 +3581,17 @@ impl<'a> Gen<'a> {
         let name = self.s(name);
         let site = self.site(callee.span);
         self.check(format!("v2_enter_in({name}, {site})"));
-        let call = if sealed(d) { format!("{}({env}", fsym.replace("&FN", "fx")) } else { format!("v2_framed({fsym}, {env}") };
-        self.check(format!("v2_left({call}, &t[{base}], &t[{r}]))"));
+        let call = if direct { format!("{}({env}", fsym.replace("&FN", "fx")) } else { format!("v2_framed({fsym}, {env}") };
+        let call = format!("v2_left({call}, &t[{base}], &t[{r}]))");
+        if after.is_empty() {
+            self.check(call);
+        } else {
+            let fail = self.fail();
+            self.line(format!("{{ {} int e = {call}; {after}if (e) {fail}; }}", lend.join(" ")));
+        }
+        if !release.is_empty() {
+            self.line(release.trim_end());
+        }
     }
 
     /// The call of t[c], whose callee is `callee`, with `args`, into t[out] (5.7).

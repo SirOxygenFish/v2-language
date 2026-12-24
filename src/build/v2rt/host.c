@@ -204,7 +204,7 @@ static void put_value(Buf *b, V v, Open *open) {
             put_str(b, fn->pnames[i]);
             put_u8(b, fn->hasdef[i] != 0);
         }
-        put_opt(b, fn->rest_slot >= 0 ? fn->rest_name : NULL);
+        put_opt(b, fn->rest_name);
         return;
     }
     case T_FOREIGN: {
@@ -434,14 +434,9 @@ void v2_errx_free(ErrX *x) {
 }
 
 /* Where the call of the runtime in progress is: a V2 function called back meanwhile is called
- * from there (5.7). And the by-name context of the block being reached, for 4.4's hint. */
+ * from there (5.7). And the scope of the block being reached, for 4.4's hint. */
 static int cur_site = -1;
-typedef struct Scope {
-    Frame *env;
-    const RegScopes *rs;
-    V *L;
-} Scope;
-static Scope cur_scope;
+static Frame *cur_scope;
 
 static V2At at_of(int site) {
     const Site *s = &v2_prog->sites[site];
@@ -486,15 +481,15 @@ int v2_block_begin(uint32_t file, uint32_t offset, int site, V *go) {
     return crossed(outer, host->block_begin(file, offset, &buf), buf, go);
 }
 
-int v2_block(uint32_t file, uint32_t offset, V *args, int n, int want, int site, Frame *env, const RegScopes *rs, V *L, V *out) {
+int v2_block(uint32_t file, uint32_t offset, V *args, int n, int want, int site, Frame *env, V *out) {
     Buf b = {0};
     Open open = {0};
     put_list(&b, NULL, (size_t)n);
     for (int i = 0; i < n; i++) put_value(&b, args[i], &open);
     free(open.p);
     V2Buf buf = {0};
-    Scope scope = cur_scope;
-    cur_scope = (Scope){env, rs, L};
+    Frame *scope = cur_scope;
+    cur_scope = env;
     int outer = cross(site);
     int status = host->block(file, offset, (const uint8_t *)b.p, b.len, want, &buf);
     cur_scope = scope;
@@ -538,7 +533,7 @@ void v2_decl_named(Frame *f, Str *name, V *v) {
     for (int i = 0; i < f->l->n; i++) {
         Str *n = f->l->names[i];
         if (n == name || (n->len == name->len && !memcmp(n->p, name->p, n->len))) {
-            v2_decl(f, (uint32_t)i, v, 1);
+            v2_decl(&f->s[i], v, 1);
             return;
         }
     }
@@ -1019,17 +1014,14 @@ static int prog_top(uint32_t file, const char *name, size_t n, V2Buf *out) {
 }
 
 static int prog_name(const char *name, size_t n) {
-    if (!cur_scope.env) return 0;
-    Frame *f = cur_scope.rs ? v2_regs_in(cur_scope.env, cur_scope.rs, cur_scope.L) : cur_scope.env;
     V v;
     int kind = 0;
-    if (v2_find(f, name, n, &v)) {
+    if (v2_find(cur_scope, name, n, &v)) {
         Func *fn = v.t == T_FUNC ? (Func *)v.o : NULL;
         if (fn && fn->bi) kind = fn->bi->name->len == n && !memcmp(fn->bi->name->p, name, n) ? 1 : 3;
         else if (fn) kind = 2;
         else kind = V2_NATIVE_PTR(v) ? 5 : v.t == T_FOREIGN ? 3 : 4;
     }
-    if (cur_scope.rs) v2_regs_out(f, cur_scope.rs, cur_scope.L);
     return kind;
 }
 

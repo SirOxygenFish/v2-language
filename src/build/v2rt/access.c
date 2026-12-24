@@ -444,30 +444,55 @@ int v2_compound_slot(V *s, int op, int opsite, V *old, V *rhs) {
 
 /* -- by-name paths with scopes of C variables open (23.2) --------------------------------------- */
 
+/* Frames for them (their slots moved in), the innermost returned, on env: what the walker's
+ * frames would be, for 5.6's by-name paths and 5.9's names in reach; then the slots back. */
+static Frame *regs_in(Frame *env, const RegScopes *rs, V *L, V *a) {
+    Frame *f = env;
+    for (int k = 0; k < rs->n; k++) {
+        size_t args = k ? 0 : (size_t)rs->args;
+        f = v2_frame(rs->l[k], f);
+        memcpy(f->s, a, args * sizeof(V));
+        memcpy(f->s + args, L + rs->base[k], ((size_t)f->l->n - args) * sizeof(V));
+    }
+    return f;
+}
+
+static void regs_out(Frame *f, const RegScopes *rs, V *L, V *a) {
+    for (int k = rs->n - 1; k >= 0; k--) {
+        size_t args = k ? 0 : (size_t)rs->args;
+        memcpy(a, f->s, args * sizeof(V));
+        memcpy(L + rs->base[k], f->s + args, ((size_t)f->l->n - args) * sizeof(V));
+        for (int i = 0; i < f->l->n; i++) f->s[i].t = T_EMPTY;
+        Frame *p = f->parent;
+        v2_leave(f);
+        f = p;
+    }
+}
+
 #define ON_FRAMES(call)                                 \
-    Frame *R = rs ? v2_regs_in(env, rs, L) : env;       \
+    Frame *R = rs ? regs_in(env, rs, L, a) : env;       \
     int e_ = (call);                                    \
-    if (rs) v2_regs_out(R, rs, L);                      \
+    if (rs) regs_out(R, rs, L, a);                      \
     return e_
 
-int v2_lookup_r(Frame *env, const RegScopes *rs, V *L, int name, V *out) { ON_FRAMES(v2_lookup(R, name, out)); }
+int v2_lookup_r(Frame *env, const RegScopes *rs, V *L, V *a, int name, V *out) { ON_FRAMES(v2_lookup(R, name, out)); }
 
-int v2_assign_r(Frame *env, const RegScopes *rs, V *L, Frame *at, int hops, uint32_t i, V *v, int name) {
+int v2_assign_r(Frame *env, const RegScopes *rs, V *L, V *a, Frame *at, int hops, uint32_t i, V *v, int name) {
     ON_FRAMES(v2_assign(R, at ? at : v2_up(R, hops), i, v, name));
 }
 
-int v2_assign_name_r(Frame *env, const RegScopes *rs, V *L, V *v, int name) { ON_FRAMES(v2_assign_name(R, v, name)); }
+int v2_assign_name_r(Frame *env, const RegScopes *rs, V *L, V *a, V *v, int name) { ON_FRAMES(v2_assign_name(R, v, name)); }
 
-int v2_get_old_r(Frame *env, const RegScopes *rs, V *L, int name, V *out) { ON_FRAMES(v2_get_old(R, NULL, 0, name, out)); }
+int v2_get_old_r(Frame *env, const RegScopes *rs, V *L, V *a, int name, V *out) { ON_FRAMES(v2_get_old(R, NULL, 0, name, out)); }
 
-int v2_compound_store_r(Frame *env, const RegScopes *rs, V *L, int op, int opsite, int name, V *old, V *rhs) {
+int v2_compound_store_r(Frame *env, const RegScopes *rs, V *L, V *a, int op, int opsite, int name, V *old, V *rhs) {
     ON_FRAMES(v2_compound_store(R, NULL, 0, op, opsite, name, old, rhs));
 }
 
-int v2_compound_r(Frame *env, const RegScopes *rs, V *L, V *s, Frame *at, int hops, uint32_t i, int op, int opsite, int name, V *old, V *rhs) {
+int v2_compound_r(Frame *env, const RegScopes *rs, V *L, V *a, V *s, Frame *at, int hops, uint32_t i, int op, int opsite, int name, V *old, V *rhs) {
     int c = v2_compound_slot(s, op, opsite, old, rhs);
     if (c != 2) return c;
-    return v2_assign_r(env, rs, L, at, hops, i, rhs, name);
+    return v2_assign_r(env, rs, L, a, at, hops, i, rhs, name);
 }
 
 int v2_compound_member(V *o, Str *name, int op, int site, int opsite, V *old, V *rhs) {

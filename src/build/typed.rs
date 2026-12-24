@@ -82,13 +82,13 @@ struct Index<'a> {
     names: HashMap<Scope, Vec<Rc<str>>>,
     /// The functions a file's top level declares (`func`), by address.
     module_fns: HashSet<usize>,
-    /// Every name the program assigns to.
-    assigned: HashSet<&'a str>,
     /// What the walk has seen declared so far, and the name uses (as in `uses`) whose own function has
     /// surely declared the name by then: control gets past a `let` only through it.
     seen: HashSet<Var>,
     sure: HashSet<usize>,
-    /// Names assigned to in a function made in their scope: what is called can change them.
+    /// The names an assignment may change, and those of them it may in a function made in their
+    /// scope: what is called can change these.
+    changed: HashSet<Var>,
     reached: HashSet<Var>,
     /// A name whose hops led to another name: the scopes here are not the resolver's, so nothing
     /// gets typed code.
@@ -150,6 +150,7 @@ impl<'a> Index<'a> {
         for &sc in self.stack.iter().rev() {
             if let Some(i) = self.names.get(&sc).and_then(|ns| ns.iter().rposition(|n| &**n == text)) {
                 let v = (sc, i as u32);
+                self.changed.insert(v);
                 if crossed {
                     self.reached.insert(v);
                 } else if self.seen.contains(&v) {
@@ -240,7 +241,6 @@ impl<'a> Index<'a> {
                 self.expr(value);
                 match target {
                     Target::Name(n, loc) => {
-                        self.assigned.insert(&n.text);
                         self.assign(&n.text);
                         if let Some(v) = self.var(*loc, &n.text) {
                             self.used(addr(n), v);
@@ -416,15 +416,23 @@ impl<'a> Plan<'a> {
     /// The function `callee` names, when nothing can change that: a `func` whose name the program never
     /// assigns to.
     pub(super) fn known(&self, callee: &Expr) -> Option<&'a FuncDecl> {
-        match self.ix.decls.get(self.ix.uses.get(&addr(callee))?)? {
-            Decl::Func(d) if !self.ix.assigned.contains(&*d.name.as_ref()?.text) => Some(d),
+        let v = self.ix.uses.get(&addr(callee))?;
+        match self.ix.decls.get(v)? {
+            Decl::Func(d) if !self.ix.changed.contains(v) => Some(d),
             _ => None,
         }
     }
 
-    /// Whether nothing but its own function's statements assigns to the target `n`.
-    pub(super) fn steady(&self, n: &Name) -> bool {
-        self.ix.uses.get(&addr(n)).is_some_and(|v| !self.ix.reached.contains(v))
+    /// Whether nothing but its own function's statements assigns to the name that `at` uses: an
+    /// expression, or a target's `Name`.
+    pub(super) fn steady<T>(&self, at: &T) -> bool {
+        self.ix.uses.get(&addr(at)).is_some_and(|v| !self.ix.reached.contains(v))
+    }
+
+    /// Whether `d` never assigns to its parameter `i`.
+    pub(super) fn keeps(&self, d: &FuncDecl, i: usize) -> bool {
+        let sc = Scope::Func(addr(d));
+        self.ix.names.contains_key(&sc) && !self.ix.changed.contains(&(sc, i as u32))
     }
 
     /// Whether the name `e` is surely declared where it is read.

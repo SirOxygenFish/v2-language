@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-int v2_call_one(V f, V *x, int site, V *out);
+int v2_call_one(V f, const V *x, int site, V *out);
 int v2_key_error(Str *key, Dict *d);
 
 /* Unicode White_Space at p (n bytes left): its length, or 0. */
@@ -346,9 +346,8 @@ int v2m_list_map(V *self, V *a, int site, V *out) {
     List *items = copy_items((List *)self->o);
     List *r = v2_list_new(items->len);
     for (size_t i = 0; i < items->len; i++) {
-        V x = items->items[i], y;
-        items->items[i] = V2_NULLV;
-        if (v2_call_one(a[0], &x, site, &y)) {
+        V y;
+        if (v2_call_one(a[0], &items->items[i], site, &y)) {
             v2_decref_obj(&items->h);
             v2_decref_obj(&r->h);
             return 1;
@@ -364,9 +363,8 @@ int v2m_list_filter(V *self, V *a, int site, V *out) {
     List *items = copy_items((List *)self->o);
     List *r = v2_list_new(0);
     for (size_t i = 0; i < items->len; i++) {
-        V x = items->items[i], y;
-        v2_inc(x);
-        if (v2_call_one(a[0], &x, site, &y)) {
+        V y;
+        if (v2_call_one(a[0], &items->items[i], site, &y)) {
             v2_decref_obj(&items->h);
             v2_decref_obj(&r->h);
             return 1;
@@ -581,9 +579,8 @@ int v2m_list_sort(V *self, V *a, int site, V *out) {
         items = copy_items(l); /* the key function may change l */
         keys = v2_list_new(items->len);
         for (size_t i = 0; i < items->len; i++) {
-            V x = items->items[i], y;
-            v2_inc(x);
-            if (v2_call_one(a[0], &x, site, &y)) {
+            V y;
+            if (v2_call_one(a[0], &items->items[i], site, &y)) {
                 v2_decref_obj(&items->h);
                 v2_decref_obj(&keys->h);
                 return 1;

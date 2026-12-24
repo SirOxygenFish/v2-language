@@ -148,17 +148,16 @@ typedef struct V2Fn {
     Str *name; /* `greet`, or `func@main.v2:12` */
     int np;
     Str *const *pnames;
-    const uint32_t *pslots;
     const uint8_t *hasdef; /* 2: a literal, which dflt makes without a frame */
-    int rest_slot; /* -1: none */
-    Str *rest_name;
-    const Layout *layout;
+    Str *rest_name; /* NULL: none */
+    const Layout *layout; /* the parameters first, then the rest one */
     int (*body)(Frame *f, V *ret);
     int (*dflt)(int i, Frame *f, V *out);
     /* a function no closure can see into (23.2): its locals are C variables, and a call with
-     * exactly its positional arguments makes no frame: env the closure's, a the arguments
-     * (consumed); else NULL */
+     * exactly its positional arguments makes no frame: env the closure's, a the arguments, which it
+     * may assign to but are the caller's to let go of; else NULL */
     int (*direct)(Frame *env, V *a, V *ret);
+    int keeps; /* it assigns to none of its parameters */
 } V2Fn;
 
 typedef struct Func {
@@ -659,7 +658,7 @@ static inline int v2_rset(V *s, V *v) {
     if (V2_ISOBJ(ot)) v2_decref_obj(oo);
     return 0;
 }
-static inline void v2_decl_slot(V *s, V *v, int konst) {
+static inline void v2_decl(V *s, V *v, int konst) {
     uint8_t ot = s->t;
     Obj *oo = s->o;
     s->w = v->t | (uint64_t)(uint8_t)konst << 8;
@@ -667,20 +666,15 @@ static inline void v2_decl_slot(V *s, V *v, int konst) {
     v->t = T_NULL;
     if (V2_ISOBJ(ot)) v2_decref_obj(oo);
 }
-static inline void v2_decl(Frame *f, uint32_t i, V *v, int konst) {
-    v2_decl_slot(&f->s[i], v, konst);
-}
 /* The scopes whose slots are C variables open at a by-name site, outermost first: each a layout
- * and where its slots start in the function's array. */
+ * and where its slots start in the function's array L; the first `args` of the first scope are the
+ * function's arguments, in a. */
 typedef struct RegScopes {
     int n;
     const Layout *const *l;
     const int *base;
+    int args;
 } RegScopes;
-/* Frames for them (their slots moved in), the innermost returned, on env: what the walker's
- * frames would be, for 5.6's by-name paths and 5.9's names in reach; then the slots back. */
-Frame *v2_regs_in(Frame *env, const RegScopes *rs, V *L);
-void v2_regs_out(Frame *inner, const RegScopes *rs, V *L);
 static inline Frame *v2_up(Frame *f, int hops) {
     while (hops-- > 0) f = f->parent;
     return f;
@@ -689,15 +683,15 @@ static inline Frame *v2_up(Frame *f, int hops) {
  * empty, or a constant). */
 int v2_compound_slot(V *s, int op, int opsite, V *old, V *rhs);
 /* 5.6's by-name paths from env with the scopes of C variables rs open (NULL: none), on frames
- * made of them (v2_regs_in), as one call where the generated code needs one. A slot's frame is
+ * made of them (access.c), as one call where the generated code needs one. A slot's frame is
  * `at`, or (NULL) the one made of the scope `hops` out. */
-int v2_lookup_r(Frame *env, const RegScopes *rs, V *L, int name, V *out);
-int v2_assign_r(Frame *env, const RegScopes *rs, V *L, Frame *at, int hops, uint32_t i, V *v, int name);
-int v2_assign_name_r(Frame *env, const RegScopes *rs, V *L, V *v, int name);
-int v2_get_old_r(Frame *env, const RegScopes *rs, V *L, int name, V *out);
-int v2_compound_store_r(Frame *env, const RegScopes *rs, V *L, int op, int opsite, int name, V *old, V *rhs);
+int v2_lookup_r(Frame *env, const RegScopes *rs, V *L, V *a, int name, V *out);
+int v2_assign_r(Frame *env, const RegScopes *rs, V *L, V *a, Frame *at, int hops, uint32_t i, V *v, int name);
+int v2_assign_name_r(Frame *env, const RegScopes *rs, V *L, V *a, V *v, int name);
+int v2_get_old_r(Frame *env, const RegScopes *rs, V *L, V *a, int name, V *out);
+int v2_compound_store_r(Frame *env, const RegScopes *rs, V *L, V *a, int op, int opsite, int name, V *old, V *rhs);
 /* x op= y on slot s (v2_compound_slot), stored by name when it must be */
-int v2_compound_r(Frame *env, const RegScopes *rs, V *L, V *s, Frame *at, int hops, uint32_t i, int op, int opsite, int name, V *old, V *rhs);
+int v2_compound_r(Frame *env, const RegScopes *rs, V *L, V *a, V *s, Frame *at, int hops, uint32_t i, int op, int opsite, int name, V *old, V *rhs);
 int v2_lookup(Frame *env, int name, V *out);     /* by name, from env; NameError when undeclared */
 int v2_assign(Frame *env, Frame *at, uint32_t i, V *v, int name); /* a write by position */
 int v2_assign_name(Frame *env, V *v, int name);  /* a write by name */
@@ -720,7 +714,7 @@ int v2m_list_push(V *self, V *a, int site, V *out); /* v2_call_method knows it b
 int v2m_list_copy(V *self, V *a, int site, V *out);
 int v2m_dict_copy(V *self, V *a, int site, V *out);
 /* callee, then n positional arguments after it in memory, then nn named ones named by `names`:
- * all consumed; the result in *out (which may be the callee). */
+ * all consumed; the result in *out (which may be the callee, but none of the arguments). */
 int v2_call(V *callee, int n, int nn, Str *const *names, int site, V *out);
 int v2_call_builtin(int k, V *args, int n, int site, V *out);
 int v2_call_lists(V *callee, V *args, V *named, Str *const *names, int site, V *out); /* args: a list; named: a list of the values names names */
@@ -747,6 +741,7 @@ static inline int v2_left(int r) {
 int v2_framed(const V2Fn *fn, Frame *env, V *a, V *out);
 #ifdef V2_DEBUG
 void v2_known(const V *f, const V2Fn *fn, const Frame *env); /* aborts unless f is fn, made in env */
+void v2_lent(const V *a, const V *from); /* aborts unless both are the same value */
 #endif
 
 /* r.name(args): the callee resolved first (5.7): a function under a dict key into *f, else the
@@ -1028,9 +1023,9 @@ _Noreturn void v2_exit(int code);
 
 /* A block with args reached (12.1): what comes before they are evaluated (*go false: the reach
  * is over, its value null, its args not evaluated), then the block with them (consumed), its
- * value into *out (null unless want). env, rs, L: the by-name context there. */
+ * value into *out (null unless want). env: the scope there. */
 int v2_block_begin(uint32_t file, uint32_t offset, int site, V *go);
-int v2_block(uint32_t file, uint32_t offset, V *args, int n, int want, int site, Frame *env, const RegScopes *rs, V *L, V *out);
+int v2_block(uint32_t file, uint32_t offset, V *args, int n, int want, int site, Frame *env, V *out);
 /* `import … from` at file offset `lo` (13.4): its n local names' values into out[], which
  * v2_decl_named declares as constants of f. */
 int v2_engine_import(uint32_t file, uint32_t lo, int site, int n, V *out);

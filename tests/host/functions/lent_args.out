@@ -1,0 +1,37 @@
+[0] [1, 2] ab2! ab2 lit! aab2! ab2
+[1, 2, 9] [1, 2, 9] [3] [1, 2, 9] set [1, 2, 9]
+["ab2---", "-", 3] [[1, 2, 9, 1, 2, 9, 1, 2, 9], [1, 2, 9], 2] [7, 2, 3] ["xab2ab2", "ab2", 2] ab2 [1, 2, 9]
+[1, 2] true 2 4 6 [[1, 2]] [[1, 2, 1, 2], [1, 2]] [1, 2]
+[[1, 2], [[1, 2], [1, 2]], "text", ["text", "text"], [1, 2], [[1, 2], [1, 2]], [1, 1], [[1, 1], [1, 1]], [2, 2], [[2, 2], [2, 2]]]
+[[1, 2, 3], [4]] [4]
+[["x"], "again?"] again?
+["x"] {"x": null} ["y10"] {"x": null}
+["a"] [] 0 []
+outside outside! 0
+outside outside! 1
+list index 7 out of range (length 1) [1]
+list index 5 out of range (length 2) [1] s1
+with [[1]] and 1 [[1]] [1]
+unsupported operand types for +: 'str' and 'int' — to join text, use "...${x}" or str(x); to count with text such as input() gives, convert it: int(x) or float(x) [1] s1
+RecursionError [1] s1
+finally
+list index 7 out of range (length 1) [1]
+list index 5 out of range (length 2) [1] s1
+with [[1]] and 2 [[1]] [1]
+unsupported operand types for +: 'str' and 'int' — to join text, use "...${x}" or str(x); to count with text such as input() gives, convert it: int(x) or float(x) [1] s1
+RecursionError [1] s1
+finally
+[4, 2, 3] ["b.", "a."] ["b", "a"] [[3, 2], [1, 1], [2, 3]] []
+[["a", 1], ["b", 2, "kept"]] true TypeError: unsupported operand types for +: 'int' and 'str' — to join text, use "...${x}" or str(x); to count with text such as input() gives, convert it: int(x) or float(x)
+[1, "qr", 6] [1, "zr", 6] [2, "qr", 3] [["b", "a"]] [["b", "a"], 2, 1] ["b", "a"]
+b. lit. a! lit! ["b", "a"]
+kept ok
+assigned ok
+name ok
+placed ok
+named ok
+called_by_name ok
+rest ok
+variable ok
+called_back ok
+failed ok

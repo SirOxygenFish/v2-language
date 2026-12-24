@@ -24,7 +24,7 @@ V v2_closure(const V2Fn *fn, Frame *env) {
 
 void v2_hoist(Frame *env, V *slot, const V2Fn *fn) {
     V c = v2_closure(fn, env);
-    v2_decl_slot(slot, &c, 0);
+    v2_decl(slot, &c, 0);
 }
 
 extern size_t v2_stack_size;
@@ -63,12 +63,18 @@ void v2_known(const V *f, const V2Fn *fn, const Frame *env) {
     fprintf(stderr, "v2: internal error: a function's name holds something else\n");
     abort();
 }
+
+void v2_lent(const V *a, const V *from) {
+    if (a->t == from->t && a->i == from->i) return;
+    fprintf(stderr, "v2: internal error: an argument, or the name it was lent from, changed during the call\n");
+    abort();
+}
 #endif
 
 int v2_framed(const V2Fn *fn, Frame *env, V *a, V *out) {
     Frame *f = v2_frame(fn->layout, env);
     for (int i = 0; i < fn->np; i++) {
-        v2_put(&f->s[fn->pslots[i]], a[i]);
+        v2_put(&f->s[i], a[i]);
         a[i].t = T_NULL;
     }
     int r = fn->body(f, out);
@@ -263,8 +269,8 @@ static int call_closure(Func *f, V *pos, int n, V *named, Str *const *names, int
     const V2Fn *fn = f->fn;
     V bound[64];
     V *b = fn->np + 1 <= 64 ? bound : v2_alloc((size_t)(fn->np + 1) * sizeof(V));
-    int all = fn->np + (fn->rest_slot >= 0);
-    int plain = nn == 0 && fn->rest_slot < 0 && n <= fn->np;
+    int all = fn->np + (fn->rest_name != NULL);
+    int plain = nn == 0 && !fn->rest_name && n <= fn->np;
     for (int i = n; plain && i < fn->np; i++) plain = fn->hasdef[i];
     if (plain) {
         for (int i = 0; i < fn->np; i++) v2_put(&b[i], i < n ? pos[i] : (V){.t = T_EMPTY});
@@ -273,7 +279,7 @@ static int call_closure(Func *f, V *pos, int n, V *named, Str *const *names, int
         BParam bp[64];
         BParam *ps = all <= 64 ? bp : v2_alloc((size_t)all * sizeof(BParam));
         for (int i = 0; i < fn->np; i++) ps[i] = (BParam){fn->pnames[i]->p, fn->hasdef[i], 0};
-        if (fn->rest_slot >= 0) ps[fn->np] = (BParam){fn->rest_name->p, 0, 1};
+        if (fn->rest_name) ps[fn->np] = (BParam){fn->rest_name->p, 0, 1};
         int r = bind(fn->name->p, ps, all, pos, n, named, names, nn, b);
         if (ps != bp) free(ps);
         if (r) {
@@ -298,12 +304,12 @@ static int call_closure(Func *f, V *pos, int n, V *named, Str *const *names, int
                     if (b[k].t != T_EMPTY) v2_rel(&b[k]);
                 break;
             }
-            v2_decl(fr, fn->pslots[i], &d, 0);
+            v2_decl(&fr->s[i], &d, 0);
         } else {
-            v2_decl(fr, fn->pslots[i], &b[i], 0);
+            v2_decl(&fr->s[i], &b[i], 0);
         }
     }
-    if (!r && fn->rest_slot >= 0) v2_decl(fr, (uint32_t)fn->rest_slot, &b[fn->np], 0);
+    if (!r && fn->rest_name) v2_decl(&fr->s[fn->np], &b[fn->np], 0);
     if (b != bound) free(b);
     V res = V2_NULLV;
     if (!r) r = fn->body(fr, &res);
@@ -387,6 +393,7 @@ static __attribute__((noinline)) int call_placed(V *c, int n, int nn, Str *const
     }
     V res = V2_NULLV;
     int r = v2_left(fn->direct(f->env, a, &res));
+    release(a, np);
     v2_rel(c);
     if (r) return 1;
     v2_put(out, res);
@@ -399,17 +406,18 @@ int v2_call(V *c, int n, int nn, Str *const *names, int site, V *out) {
     if (c->t == T_FUNC) {
         Func *f = (Func *)c->o;
         const V2Fn *fn = f->fn;
-        if (fn && fn->np == n && nn == 0 && fn->rest_slot < 0) {
+        if (fn && fn->np == n && nn == 0 && !fn->rest_name) {
             if (v2_enter_in(fn->name, site)) {
                 release(c, 1 + n);
                 return 1;
             }
             c->t = T_NULL; /* (out may be c: f is held here) */
             int r = v2_left(fn->direct ? fn->direct(f->env, c + 1, out) : v2_framed(fn, f->env, c + 1, out));
+            release(c + 1, n);
             v2_decref_obj(&f->h);
             return r;
         }
-        int r = fn && fn->direct && fn->rest_slot < 0 ? call_placed(c, n, nn, names, site, out) : -1;
+        int r = fn && fn->direct && !fn->rest_name ? call_placed(c, n, nn, names, site, out) : -1;
         if (r >= 0) return r;
     }
     return call_values(c, c + 1, n, c + 1 + n, names, nn, site, out);
@@ -624,13 +632,21 @@ int v2_is_builtin(V f, const char *name) {
     return f.t == T_FUNC && ((Func *)f.o)->bi && !strcmp(((Func *)f.o)->bi->name->p, name);
 }
 
-/* f(x), a callback's call (map, filter, a sort key): borrows f, consumes x. */
-int v2_call_one(V f, V *x, int site, V *out) {
+/* f(x), a callback's call (map, filter, a sort key): borrows both. */
+int v2_call_one(V f, const V *x, int site, V *out) {
     V buf[2];
+    v2_put(&buf[1], *x);
+    const V2Fn *fn = f.t == T_FUNC ? ((Func *)f.o)->fn : NULL;
+    if (fn && fn->direct && fn->np == 1 && !fn->rest_name) {
+        if (v2_enter_in(fn->name, site)) return 1;
+        if (!fn->keeps) v2_inc(buf[1]);
+        int r = v2_left(fn->direct(((Func *)f.o)->env, &buf[1], out));
+        if (!fn->keeps) v2_rel(&buf[1]);
+        return r;
+    }
+    v2_inc(buf[1]);
     v2_put(&buf[0], f);
     v2_inc(buf[0]);
-    v2_put(&buf[1], *x);
-    x->t = T_NULL;
     return v2_call(buf, 1, 0, NULL, site, out);
 }
 

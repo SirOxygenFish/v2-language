@@ -1,0 +1,142 @@
+// Who has an argument during a call (23.2): a function may assign to its parameters, keep them, or change what the
+// argument was read from, and the caller's names keep their values.
+func tries(f) {
+    try { return f() } catch e { return "${e.type}: ${e.message}" }
+}
+
+// A parameter that is assigned to is the function's own.
+func plain(p) { p = [0]; return p }
+func added(p) { p += "!"; return p }
+func pushed(p) { p.push(9); return p }
+func by_name(p) {
+    if true {
+        p = [len(p)]
+        let p = "inner"
+        p += "?"
+    }
+    return p
+}
+func from_inside(p) {
+    let set = () => { p = "set" }
+    set()
+    return p
+}
+func looped(p, q, n) {
+    for i in 0..n { p += q }
+    return [p, q, n]
+}
+func main() {
+    let xs = [1, 2]
+    let s = "ab" + str(len(xs))
+    print(plain(xs), xs, added(s), s, added("lit"), added("a" + s), s)
+    print(pushed(xs), xs, by_name(xs), xs, from_inside(xs), xs)
+    print(looped(s, "-", 3), looped(xs, xs, 2), looped(1, 2, 3), looped(q: s, n: 2, p: "x"), s, xs)
+}
+main()
+
+// One that isn't may be returned, held by what outlives the call, and given on.
+let held = []
+func same(p) { return p }
+func hold(p) { held.push(p); held.push([p, p]); return len(held) }
+func on(p, n) { return n == 0 ? [p] : on(p, n - 1) }
+func twice(a, b) { a += b; return [a, b] }
+func names() {
+    let xs = [1]
+    let ys = same(xs)
+    ys.push(2)
+    print(xs, ys == xs, hold(xs), hold("text"), hold(same(ys)), on(xs, 5), twice(xs, xs), xs)
+    for x in [[1], [2]] { x.push(same(x)[0]); hold(x) }
+    xs = null
+    print(held)
+}
+names()
+
+// What an argument was read from changes during the call.
+let whole = [1, 2, 3]
+func replaced(p) { whole = [4]; return [p, whole] }
+func replaced_later(p) { again(); return [p, whole] }
+func again() { whole = "again"; if true { whole += "?"; let whole = 0 } }
+print(replaced(whole), whole)
+whole = ["x"]
+print(replaced_later(whole), whole)
+func emptied(d, p) { d.x = null; return p }
+func removed(d, p) { d.remove("y"); return p }
+func cleared(xs, p) { xs[0] = 0; xs.pop(); return p }
+func parts() {
+    let d = {x: ["x"], y: ["y" + str(len(held))]}
+    print(emptied(d, d.x), d, removed(d, d.get("y")), d)
+    let xs = [["a"], ["b"]]
+    print(cleared(xs, xs[0]), xs, cleared(xs, xs[-1]), xs)
+}
+parts()
+
+// A name that isn't declared yet means the one outside.
+let late = "outside"
+func early() {
+    for i in 0..2 {
+        print(same(late), added(late), i)
+        let late = i
+    }
+}
+early()
+
+// Errors: in an argument after one already there, in the function, and past the calls allowed.
+func fails(p, q) { let r = [p, q]; return r[5] }
+func fails_changed(p, q) { p = [p]; q += 1; throw error("Failed", "with ${p} and ${q}", p) }
+func deep(p, q) { return deep(p, [q]) + 1 }
+func errors() {
+    let xs = [1]
+    let s = "s" + str(len(xs))
+    for i in 0..2 {
+        try { fails(xs, xs[7]) } catch e { print(e.message, xs) }
+        try { fails(s + "t", xs) } catch e { print(e.message, xs, s) }
+        try { fails_changed(xs, i) } catch e { print(e.message, e.data, xs) }
+        try { fails_changed([s], s) } catch e { print(e.message, xs, s) }
+        try { deep(xs, s) } catch e { print(e.type, xs, s) } finally { print("finally") }
+    }
+}
+errors()
+
+// Functions given to map, filter and sort, defaults, names and a rest.
+func item(p) { p += 1; return p }
+func item_text(p) { p = p + "."; return p }
+func left_out(p, q = "q", r = 5) { q += "r"; r += p; return [p, q, r] }
+func others(p, ...r) { r.push(p); p = r; return p }
+func lists() {
+    let xs = [3, 1, 2]
+    let ts = ["b", "a"]
+    print(xs.map(item), ts.map(item_text), ts.map(same), xs.map(x => [x, xs.pop()]), xs)
+    let rows = [["b", 2], ["a", 1]]
+    let kept = rows.filter(r => r[1] > 1)
+    kept[0].push("kept")
+    rows.sort(key: r => r[0])
+    print(rows, rows.map(same)[0] == rows[0], tries(() => rows.map(r => r[1] + r[0])))
+    print(left_out(1), left_out(1, "z"), left_out(r: 1, p: 2), others(ts), others(1, ts, 2), ts)
+    let f = item_text
+    let fs = {g: added}
+    print(f(ts[0]), f("lit"), fs.g(ts[1]), fs.g("lit"), ts)
+}
+lists()
+
+// Each way lets go of its arguments: 40,000 calls with 10 KB of text each.
+func pages() { return int(read_file("/proc/self/statm").split(" ")[1]) }
+let long = "x" * 10000
+let ways = {
+    kept: i => len(same(long + str(i))),
+    assigned: i => len(added(long + str(i))),
+    name: i => { let s = long + str(i); return len(same(s)) + len(added(s)) },
+    placed: i => len(left_out(1, long + str(i))[1]),
+    named: i => len(left_out(q: long + str(i), p: 1)[1]),
+    called_by_name: i => { let f = left_out; return len(f(q: long + str(i), p: 1)[1]) + len(f(1, long + str(i))[1]) },
+    rest: i => len(others(long + str(i), long + str(i))),
+    variable: i => { let f = i % 2 == 0 ? same : item_text; return len(f(long + str(i))) },
+    called_back: i => len([long + str(i)].map(item_text)[0]) + len([long + str(i)].map(same)[0]),
+    failed: i => { try { fails_changed(long + str(i), long + str(i)) } catch e { return len(e.message) } }
+}
+for name, way in ways {
+    for i in 0..500 { way(i) }
+    let before = pages()
+    for i in 0..5000 { way(i) }
+    let grown = (pages() - before) * 4096 / 1000000
+    print(name, grown < 10 ? "ok" : "grew by ${grown} MB")
+}
