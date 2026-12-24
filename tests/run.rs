@@ -9557,6 +9557,18 @@ fn a_built_program_may_have_a_long_elif_chain() {
     assert_eq!(run_built(&home, "p", &[]), (Some(0), format!("{} 0 2093 -1\n", 299 * 300 / 2 * 7 - 1), String::new()));
 }
 
+/// The time gcc takes for C that stores thousands of values grows with their square: 2,000 records took
+/// half a minute, 20,000 strings more than five. A table is data, and the strings are one array (23.3).
+#[test]
+fn a_big_table_builds_in_time() {
+    let names: Vec<String> = (0..20_000).map(|i| format!("\"name {i}\"")).collect();
+    let rows: Vec<String> = (0..2_000).map(|i| format!("{{id: {i}, name: \"row {i}\", tags: [\"a{i}\", {i}.5]}}")).collect();
+    let src = format!("let names = [{}]\nlet rows = [\n{}\n]\nrows[0].tags.push(7)\nlet last = rows[1999]\nprint(len(names), names[19999], len(rows), last.id, last.name, last.tags, rows[0].tags)\n", names.join(", "), rows.join(",\n"));
+    let (code, out, err, home) = run_with_files(&[("p.v2", &src)], &["build", "p.v2"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(run_built(&home, "p", &[]), (Some(0), "20000 name 19999 2000 1999 row 1999 [\"a1999\", 1999.5] [\"a0\", 0.5, 7]\n".to_string(), String::new()));
+}
+
 /// What 8.2's review found built programs doing differently (INTERNALS 23.4): each program built
 /// and run, against `v2 FILE`.
 #[test]
