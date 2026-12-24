@@ -281,10 +281,9 @@ int v2m_bytes_hex(V *self, V *a, int site, V *out) {
 
 static List *copy_items(List *l) {
     List *c = v2_list_new(l->len);
-    for (size_t i = 0; i < l->len; i++) {
-        v2_inc(l->items[i]);
-        c->items[c->len++] = l->items[i];
-    }
+    c->len = l->len;
+    if (l->len) memcpy(c->items, l->items, l->len * sizeof(V));
+    for (size_t i = 0; i < l->len; i++) v2_inc(l->items[i]);
     return c;
 }
 
@@ -692,13 +691,6 @@ int v2m_dict_remove(V *self, V *a, int site, V *out) {
 int v2m_dict_copy(V *self, V *a, int site, V *out) {
     (void)a;
     (void)site;
-    Dict *d = (Dict *)self->o, *c = v2_dict_sized(d->n);
-    for (size_t i = 0; i < d->used; i++)
-        if (d->e[i].k) {
-            d->e[i].k->h.rc++;
-            v2_inc(d->e[i].v);
-            v2_dict_add(c, d->e[i].k, d->e[i].v);
-        }
-    v2_put(out, v2_obj(T_DICT, c));
+    v2_put(out, v2_obj(T_DICT, v2_dict_copy((Dict *)self->o)));
     return 0;
 }

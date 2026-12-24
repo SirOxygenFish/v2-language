@@ -51,7 +51,9 @@ static int eq_at(V a, V b, int depth, int *out) {
         if (x->len != y->len) { *out = 0; return 0; }
         for (size_t i = 0; i < x->len; i++) {
             int e;
-            if (eq_at(x->items[i], y->items[i], depth + 1, &e)) return 1;
+            V p = x->items[i], q = y->items[i];
+            if (p.t == T_INT && q.t == T_INT && p.i == q.i) continue;
+            if (eq_at(p, q, depth + 1, &e)) return 1;
             if (!e) { *out = 0; return 0; }
         }
         *out = 1;

@@ -567,6 +567,28 @@ Dict *v2_dict_sized(size_t cap) {
     return d;
 }
 
+/* Its entries, holes and index as they are. */
+Dict *v2_dict_copy(Dict *d) {
+    Dict *c = v2_dict_sized(d->used);
+    if (d->used) memcpy(c->e, d->e, d->used * sizeof(DEnt));
+    for (size_t i = 0; i < d->used; i++)
+        if (d->e[i].k) {
+            d->e[i].k->h.rc++;
+            v2_inc(d->e[i].v);
+        }
+    c->n = d->n;
+    c->used = d->used;
+    c->named = d->named;
+    if (d->idx) {
+        c->idx = v2_alloc(d->icap * sizeof(DIdx));
+        v2_held += d->icap * sizeof(DIdx);
+        memcpy(c->idx, d->idx, d->icap * sizeof(DIdx));
+        c->icap = d->icap;
+        c->tomb = d->tomb;
+    }
+    return c;
+}
+
 V *v2_dict_get(Dict *d, const char *k, size_t n) {
     long j = find(d, k, n, NULL);
     return j < 0 ? NULL : &d->e[j].v;

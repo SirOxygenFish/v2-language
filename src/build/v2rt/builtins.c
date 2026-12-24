@@ -1097,9 +1097,11 @@ int v2b_sum(V *a, int site, V *out) {
     V total = v2_int(0);
     for (size_t i = 0; i < l->len; i++) {
         V x = l->items[i];
-        if (x.t != T_INT && x.t != T_FLOAT) return v2_fail("TypeError", "sum() needs a list of numbers, got %s at [%zu]", v2_type_name(x), i);
-        V y = x;
-        if (v2_binop(OP_ADD, &total, &y, -1, -1, -1, &total)) return 1;
+        int64_t n;
+        if (x.t == T_INT && total.t == T_INT && !__builtin_add_overflow(total.i, x.i, &n)) total.i = n;
+        else if (x.t == T_FLOAT && total.t == T_FLOAT) total.f += x.f;
+        else if (x.t != T_INT && x.t != T_FLOAT) return v2_fail("TypeError", "sum() needs a list of numbers, got %s at [%zu]", v2_type_name(x), i);
+        else if (v2_binop(OP_ADD, &total, &x, -1, -1, -1, &total)) return 1;
     }
     (void)site;
     v2_put(out, total);

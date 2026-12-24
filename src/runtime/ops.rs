@@ -43,7 +43,7 @@ fn eq_at(a: &Value, b: &Value, depth: usize) -> Exec<bool> {
                 return Ok(false);
             }
             for (p, q) in xs.iter().zip(ys.iter()) {
-                if !eq_at(p, q, depth + 1)? {
+                if !matches!((p, q), (Value::Int(p), Value::Int(q)) if p == q) && !eq_at(p, q, depth + 1)? {
                     return Ok(false);
                 }
             }

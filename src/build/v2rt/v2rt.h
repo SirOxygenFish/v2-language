@@ -385,6 +385,7 @@ static inline int v2_same(const char *a, const char *b, size_t n) {
 #undef V2_WORD
 }
 Dict *v2_dict_sized(size_t cap); /* with room for so many keys */
+Dict *v2_dict_copy(Dict *d);
 static inline Dict *v2_dict_new(void) { return v2_dict_sized(0); }
 V *v2_dict_get(Dict *d, const char *k, size_t n);
 void v2_dict_set(Dict *d, Str *k, V v); /* takes k's reference and v */

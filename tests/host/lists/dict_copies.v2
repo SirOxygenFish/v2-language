@@ -1,0 +1,72 @@
+// A copy of a dict has its entries in their order, whatever was removed before, and the two change apart.
+func entries(d) {
+    let out = []
+    for k, v in d { out.push([k, v]) }
+    return out
+}
+func model(pairs) {
+    // The same pairs in a list of their own.
+    return pairs.map(p => [p[0], p[1]])
+}
+func check(name, d, pairs) {
+    if entries(d) != pairs { print(name, "entries differ:", entries(d), pairs) }
+    if len(d) != len(pairs) { print(name, "length", len(d), len(pairs)) }
+    for p in pairs { if !(p[0] in d) || d[p[0]] != p[1] { print(name, "not found:", p[0]) } }
+    for k in ["", "k", "k-1", "other"] { if k in d { print(name, "found:", k) } }
+}
+for n in [0, 1, 4, 5, 8, 9, 10, 16, 17, 40, 200] {
+    for every in [0, 1, 2, 3, 7] {
+        let d = {}
+        let pairs = []
+        for i in 0..n {
+            d["k${i}"] = i
+            pairs.push(["k${i}", i])
+        }
+        if every > 0 {
+            let left = []
+            for i, p in pairs { if i % every == 0 { d.remove(p[0]) } else { left.push(p) } }
+            pairs = left
+        }
+        let c = d.copy()
+        let theirs = model(pairs)
+        check("copy of ${n}, ${every}", c, theirs)
+        // The first loses one and gets thirty, the copy the other way round.
+        if len(pairs) > 0 {
+            d.remove(pairs[0][0])
+            pairs.pop(0)
+            c.remove(theirs[-1][0])
+            theirs.pop()
+        }
+        for i in 0..30 {
+            d["a${i}"] = [i]
+            pairs.push(["a${i}", [i]])
+            if i % 2 == 0 {
+                c["b${i}"] = "${i}"
+                theirs.push(["b${i}", "${i}"])
+            }
+        }
+        check("first of ${n}, ${every}", d, pairs)
+        check("copy of ${n}, ${every}, changed", c, theirs)
+        let again = c.copy().copy()
+        check("copy of the copy", again, theirs)
+        if again != c || again == d { print("not equal", n, every) }
+    }
+}
+// What the entries hold is shared, not copied; a key named as a method is still a key.
+let inner = [1]
+let a = {list: inner, len: 5, keys: "k"}
+let b = a.copy()
+inner.push(2)
+b.list.push(3)
+b.len = 6
+print(a, b, b.keys, a.copy().keys)
+let own = {get: k => "own ${k}", other: 1}
+print(own.copy().get("other"), own.copy().copy().get("x"))
+// A copy that holds itself is freed with it.
+for i in 0..3 {
+    let round = {n: i}
+    round.me = round
+    let copy = round.copy()
+    copy.me = copy
+}
+print("done")
