@@ -39,7 +39,8 @@ fn tokenize(src: &str) -> Vec<T<'_>> {
         }
         if src[i..].starts_with("/*") {
             i += 2;
-            while i < b.len() && !src[i..].starts_with("*/") {
+            // By bytes: `i` may be inside a character of the comment.
+            while i < b.len() && !b[i..].starts_with(b"*/") {
                 if b[i] == b'\n' {
                     line += 1;
                 }
@@ -952,6 +953,11 @@ mod tests {
 
     fn names(body: &str) -> Vec<String> {
         definitions(body).into_iter().map(|d| d.name).collect()
+    }
+
+    #[test]
+    fn a_comment_holds_any_character() {
+        assert_eq!(names("/* ż */ func a() {}\n/* é\n漢 */ func b() {} // ł\nfunc c() {} /* ż"), ["a", "b", "c"]);
     }
 
     #[test]

@@ -31,11 +31,12 @@ fn tokenize(src: &str) -> Vec<T<'_>> {
         }
         if src[i..].starts_with("/*") {
             let mut depth = 0usize;
+            // By bytes: `i` may be inside a character of the comment.
             while i < b.len() {
-                if src[i..].starts_with("/*") {
+                if b[i..].starts_with(b"/*") {
                     depth += 1;
                     i += 2;
-                } else if src[i..].starts_with("*/") {
+                } else if b[i..].starts_with(b"*/") {
                     depth -= 1;
                     i += 2;
                     if depth == 0 {
@@ -830,6 +831,11 @@ mod tests {
 
     fn names(body: &str) -> Vec<String> {
         definitions(body).into_iter().map(|d| d.name).collect()
+    }
+
+    #[test]
+    fn a_comment_holds_any_character() {
+        assert_eq!(names("/* ż */ fn a() {} /* é /* 漢 */ ü */ fn b() {} // ł\nfn c() {} /* ż"), ["a", "b", "c"]);
     }
 
     #[test]
