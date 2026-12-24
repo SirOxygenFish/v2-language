@@ -7433,28 +7433,6 @@ fn a_new_file_that_got_a_deleted_modules_id_is_another_module() {
 }
 
 #[test]
-fn an_import_spelled_in_another_case_gets_a_note_where_case_doesnt_matter() {
-    // 6.4 (round 19): on a file system that ignores case (a Windows disk's in WSL, a USB stick's) an
-    // import whose spelling differs from the file's name only in case works, and a note, once per
-    // import site, says a case-sensitive one won't find it; v2 check says it too. Skipped on a
-    // case-sensitive file system, where such an import is "cannot find module".
-    let home = TempHome::new();
-    std::fs::create_dir_all(home.0.join("real")).unwrap();
-    std::fs::write(home.0.join("real/counter.v2"), "print(\"loading\")\nfunc f() { return 1 }\n").unwrap();
-    if !home.0.join("REAL/Counter.V2").exists() {
-        let _ = writeln!(std::io::stderr(), "SKIP an_import_spelled_in_another_case_gets_a_note_where_case_doesnt_matter (a case-sensitive file system)");
-        return;
-    }
-    let main = "import \"./real/counter.v2\" as a\nimport \"./REAL/Counter.V2\" as c\nfunc g() {\n    import \"./REAL/Counter.V2\" as d\n    return d.f()\n}\nprint(g(), g(), c.f())\n";
-    std::fs::write(home.0.join("spell.v2"), main).unwrap();
-    let note = "note: './REAL/Counter.V2' is spelled './real/counter.v2' on disk: a case-sensitive file system, as Linux's, won't find it\n";
-    let (code, stdout, stderr) = run_in_home(&home.0, &["spell.v2"], &[]);
-    assert_eq!((code, stdout.as_str(), stderr), (Some(0), "loading\n1 1 1\n", note.repeat(2)));
-    let (code, stdout, stderr) = run_in_home(&home.0, &["check", "spell.v2"], &[]);
-    assert_eq!((code, stdout.as_str(), stderr), (Some(0), "check spell.v2: 2 files, 0 errors\n", note.repeat(2)));
-}
-
-#[test]
 fn doctor_in_a_linked_folder_shows_the_v2_toml_a_run_there_uses() {
     // 18.1, DOCS 14 (round 19): doctor starts from the current folder with its links followed, as a
     // run of a script there starts from the script's real folder, so both name one v2.toml.

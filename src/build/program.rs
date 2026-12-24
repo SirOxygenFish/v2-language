@@ -520,15 +520,9 @@ enum Found {
     Error(String, Option<String>),
 }
 
-struct Outcome {
-    found: Found,
-    /// The case note (6.4), printed once per site.
-    note: Option<String>,
-}
-
 /// Every import statement's outcome, by file and offset, and the files parsed in the order a
 /// depth-first walk from the entry meets them.
-fn import_outcomes(sm: &mut SourceMap, entry: FileId, program: &[Stmt], parsed: &HashMap<PathBuf, Parsed>) -> (HashMap<(u32, u32), Outcome>, Vec<PathBuf>) {
+fn import_outcomes(sm: &mut SourceMap, entry: FileId, program: &[Stmt], parsed: &HashMap<PathBuf, Parsed>) -> (HashMap<(u32, u32), Found>, Vec<PathBuf>) {
     let mut outcomes = HashMap::new();
     let mut order: Vec<PathBuf> = Vec::new();
     let entry_path = sm.file(entry).path.clone();
@@ -542,43 +536,37 @@ fn import_outcomes(sm: &mut SourceMap, entry: FileId, program: &[Stmt], parsed: 
             continue;
         };
         *next += 1;
-        let outcome = match crate::runtime::module::locate_noted(sm, importer, &spec) {
-            Err((msg, hint)) => Outcome { found: Found::Error(msg, hint), note: None },
-            Ok((path, note)) => {
-                let found = if path == entry_path {
-                    Found::Module(path)
-                } else {
-                    match parsed.get(&path) {
-                        Some(Parsed::Ok { file, program }) => {
-                            if !order.contains(&path) {
-                                order.push(path.clone());
-                                stack.push((*file, crate::runtime::module::import_sites(program), 0));
-                            }
-                            Found::Module(path)
-                        }
-                        Some(Parsed::Failed(_)) => {
-                            if !order.contains(&path) {
-                                order.push(path.clone());
-                            }
-                            Found::Failed(path)
-                        }
-                        // Not read at startup: why it can't be, as the run's import says it.
-                        None => match crate::runtime::module::parse_file(sm, &path) {
-                            Err(e) => {
-                                let (msg, hint) = match e {
-                                    LoadError::Io(m, hint) => (m, hint),
-                                    LoadError::NotUtf8 { message, .. } => (message.into(), None),
-                                };
-                                Found::Error(crate::syntax::span::shown_path(&format!("cannot import '{spec}': {msg}")), hint.map(str::to_string))
-                            }
-                            Ok(_) => Found::Error(format!("cannot import '{spec}': it changed while it was being built"), None),
-                        },
+        let found = match crate::runtime::module::locate(sm, importer, &spec) {
+            Err((msg, hint)) => Found::Error(msg, hint),
+            Ok(path) if path == entry_path => Found::Module(path),
+            Ok(path) => match parsed.get(&path) {
+                Some(Parsed::Ok { file, program }) => {
+                    if !order.contains(&path) {
+                        order.push(path.clone());
+                        stack.push((*file, crate::runtime::module::import_sites(program), 0));
                     }
-                };
-                Outcome { found, note }
-            }
+                    Found::Module(path)
+                }
+                Some(Parsed::Failed(_)) => {
+                    if !order.contains(&path) {
+                        order.push(path.clone());
+                    }
+                    Found::Failed(path)
+                }
+                // Not read at startup: why it can't be, as the run's import says it.
+                None => match crate::runtime::module::parse_file(sm, &path) {
+                    Err(e) => {
+                        let (msg, hint) = match e {
+                            LoadError::Io(m, hint) => (m, hint),
+                            LoadError::NotUtf8 { message, .. } => (message.into(), None),
+                        };
+                        Found::Error(crate::syntax::span::shown_path(&format!("cannot import '{spec}': {msg}")), hint.map(str::to_string))
+                    }
+                    Ok(_) => Found::Error(format!("cannot import '{spec}': it changed while it was being built"), None),
+                },
+            },
         };
-        outcomes.insert((at.file.0, at.lo), outcome);
+        outcomes.insert((at.file.0, at.lo), found);
     }
     (outcomes, order)
 }
@@ -921,7 +909,7 @@ fn let_go(k: std::ops::Range<usize>) -> String {
 struct Gen<'a> {
     sm: &'a SourceMap,
     parsed: &'a HashMap<PathBuf, Parsed>,
-    outcomes: &'a HashMap<(u32, u32), Outcome>,
+    outcomes: &'a HashMap<(u32, u32), Found>,
     module_index: HashMap<PathBuf, usize>,
     module_queue: Vec<usize>,
     module_defs: Vec<String>,
@@ -968,7 +956,7 @@ struct Gen<'a> {
 }
 
 impl<'a> Gen<'a> {
-    fn new(sm: &'a SourceMap, parsed: &'a HashMap<PathBuf, Parsed>, outcomes: &'a HashMap<(u32, u32), Outcome>) -> Gen<'a> {
+    fn new(sm: &'a SourceMap, parsed: &'a HashMap<PathBuf, Parsed>, outcomes: &'a HashMap<(u32, u32), Found>) -> Gen<'a> {
         Gen {
             sm,
             parsed,
@@ -1907,19 +1895,15 @@ impl<'a> Gen<'a> {
             StmtKind::Func(_) => {}
             StmtKind::Import { path, alias } => {
                 let site = self.site(s.span);
-                let outcome = self.outcomes.get(&(s.span.file.0, s.span.lo)).expect("every import's outcome");
-                if let Some(note) = &outcome.note {
-                    self.line(format!("v2_note_once({site}, {});", c_string(note.as_bytes())));
-                }
-                match &outcome.found {
+                match self.outcomes.get(&(s.span.file.0, s.span.lo)).expect("every import's outcome") {
                     Found::Error(msg, hint) => {
                         let hint = hint.as_ref().map_or("NULL".to_string(), |h| c_string(h.as_bytes()));
                         let fail = self.fail();
                         self.line(format!("v2_fail_hint(\"ImportError\", {hint}, \"%s\", {}); v2_raise({site}); {fail};", c_string(msg.as_bytes())));
                     }
-                    Found::Module(p) | Found::Failed(p) => {
+                    found @ (Found::Module(p) | Found::Failed(p)) => {
                         let k = self.module_of(p);
-                        if matches!(outcome.found, Found::Failed(_)) {
+                        if matches!(found, Found::Failed(_)) {
                             self.module_specs.entry(k).or_insert_with(|| path.to_string());
                         }
                         let r = self.alloc();

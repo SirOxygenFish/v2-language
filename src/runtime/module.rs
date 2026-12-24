@@ -69,67 +69,11 @@ pub fn resolve(sm: &SourceMap, importer: FileId, spec: &str) -> PathBuf {
 pub type ImportFailure = (String, Option<String>);
 
 /// The file `import "spec"` in `importer` loads, canonical, or the `ImportError`'s message and
-/// hint (6.4), with control characters escaped (2.1).
+/// hint (6.4), with control characters escaped (2.1). A file already loaded under another
+/// canonical path (`SourceMap::same_file`) is that one.
 pub fn locate(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, ImportFailure> {
-    locate_noted(sm, importer, spec).map(|(path, _)| path)
-}
-
-/// `locate`, and the note for a spelling that differs from the file's name on disk only in case
-/// (`case_note`). A file already loaded under another canonical path (`SourceMap::same_file`) is
-/// that one.
-pub fn locate_noted(sm: &SourceMap, importer: FileId, spec: &str) -> Result<(PathBuf, Option<String>), ImportFailure> {
     let found = locate_raw(sm, importer, spec).map_err(|(m, hint)| (shown_path(&m), hint.map(|h| shown_path(&h))))?;
-    let note = case_note(&resolve(sm, importer, spec), spec, &found);
-    match sm.same_file(&found) {
-        Some(id) => Ok((sm.file(id).path.clone(), note)),
-        None => Ok((found, note)),
-    }
-}
-
-thread_local! {
-    /// Import sites whose case note was printed: one note per site in a run (6.4).
-    static NOTED: std::cell::RefCell<std::collections::HashSet<(u32, u32)>> = Default::default();
-}
-
-/// Whether the case note for the import at `at` is still to be printed (once per site).
-pub fn first_note(at: Span) -> bool {
-    NOTED.with(|n| n.borrow_mut().insert((at.file.0, at.lo)))
-}
-
-/// `import "./REAL/Counter.V2"` that found `real/counter.v2`, on a file system that ignores case
-/// (a USB stick's): `note: './REAL/Counter.V2' is spelled './real/counter.v2' on disk: …`,
-/// since a case-sensitive one won't find it. The written names at its end are compared with the
-/// canonical path's last ones; a link among them (whose target has its own name) is no case
-/// problem (6.4).
-pub fn case_note(target: &Path, spec: &str, found: &Path) -> Option<String> {
-    // The written names at the end, each with where it starts in `spec`.
-    let mut parts: Vec<(usize, &str)> = Vec::new();
-    let mut start = 0;
-    for part in spec.split('/') {
-        parts.push((start, part));
-        start += part.len() + 1;
-    }
-    let plain = |p: &str| !p.is_empty() && p != "." && p != "..";
-    let k = parts.iter().rev().take_while(|(_, p)| plain(p)).count();
-    let written = &parts[parts.len() - k..];
-    let real: Vec<String> = found.components().rev().take(k).map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-    if k == 0 || real.len() < k {
-        return None;
-    }
-    let real: Vec<&String> = real.iter().rev().collect();
-    let same_but_case = written.iter().zip(&real).all(|((_, w), r)| w.to_lowercase() == r.to_lowercase());
-    if !same_but_case || written.iter().zip(&real).all(|((_, w), r)| *w == r.as_str()) {
-        return None;
-    }
-    let mut at = target.to_path_buf();
-    for _ in 0..k {
-        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
-            return None;
-        }
-        at.pop();
-    }
-    let spelled = format!("{}{}", &spec[..written[0].0], real.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("/"));
-    Some(shown_path(&format!("note: '{spec}' is spelled '{spelled}' on disk: a case-sensitive file system, as Linux's, won't find it")))
+    Ok(sm.same_file(&found).map_or(found, |id| sm.file(id).path.clone()))
 }
 
 /// A link on the way to a path that can't be followed (DOCS 3.10): one to something that isn't
@@ -542,24 +486,6 @@ pub fn shown(path: &Path) -> Rc<str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_spelling_that_differs_only_in_case_gets_a_note() {
-        // 6.4 (round 19): the written names at the end against the canonical path's last ones.
-        let base = std::env::temp_dir().join(format!("v2case-{}", std::process::id()));
-        let note = |spec: &str, found: &str| case_note(&base.join(spec), spec, &base.join(found));
-        assert_eq!(
-            note("./REAL/Counter.V2", "real/counter.v2").as_deref(),
-            Some("note: './REAL/Counter.V2' is spelled './real/counter.v2' on disk: a case-sensitive file system, as Linux's, won't find it")
-        );
-        // Only the parts written are compared, with the separator written.
-        assert_eq!(
-            note("../lib/X.v2", "lib/x.v2").as_deref(),
-            Some("note: '../lib/X.v2' is spelled '../lib/x.v2' on disk: a case-sensitive file system, as Linux's, won't find it")
-        );
-        assert_eq!(note("./real/counter.v2", "real/counter.v2"), None);
-        assert_eq!(note("./other.v2", "real.v2"), None);
-    }
 
     /// A link to a folder.
     pub(crate) fn dir_link(link: &Path, target: &Path) {

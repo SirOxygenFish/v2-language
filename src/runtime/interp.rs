@@ -416,16 +416,8 @@ impl Interp {
 
     /// `import "spec" as name` (6.4): the module's namespace dict.
     fn import(&mut self, spec: &str, at: Span) -> Exec<Value> {
-        let path = match module::locate_noted(&self.sm, at.file, spec) {
-            Ok((p, note)) => {
-                // A spelling whose case differs from the file's: once per import site (6.4).
-                if let Some(note) = note.filter(|_| module::first_note(at)) {
-                    self.out.flush_or_stop();
-                    crate::runtime::builtins::start_line();
-                    stderrln!("{note}");
-                }
-                p
-            }
+        let path = match module::locate(&self.sm, at.file, spec) {
+            Ok(p) => p,
             // With what fixes it, for a link on the way that leads nowhere.
             Err((msg, hint)) => {
                 let e = ErrorValue::new("ImportError", msg);

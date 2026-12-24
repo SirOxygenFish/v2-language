@@ -719,7 +719,6 @@ int v2_hidden_builtin(V *f, int name, int site);
 int v2_comma_candidate(V f, int nargs);
 int v2_import(int k, int site, V *out);          /* import "x.v2" as m (6.4) */
 V v2_namespace(Frame *f);                        /* a module's names, those not starting with _ */
-void v2_note_once(int site, const char *text);   /* a note on stderr, once per site */
 void v2_set_error(Err *e);                       /* takes e as the error being raised */
 void v2_comma_hint(int h);
 int v2_enter(Str *name, int site);

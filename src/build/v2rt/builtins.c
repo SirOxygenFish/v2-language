@@ -397,23 +397,6 @@ V v2_namespace(Frame *f) {
     return v2_obj(T_DICT, d);
 }
 
-void v2_note_once(int site, const char *text) {
-    static unsigned char *noted;
-    static int nnoted;
-    if (site >= nnoted) {
-        int n = site + 64;
-        noted = v2_realloc(noted, (size_t)n);
-        memset(noted + nnoted, 0, (size_t)(n - nnoted));
-        nnoted = n;
-    }
-    if (noted[site]) return;
-    noted[site] = 1;
-    v2_out_flush();
-    v2_start_line();
-    v2_report_text(text, strlen(text));
-    v2_report_text("\n", 1);
-}
-
 int v2_import(int k, int site, V *out) {
     const ModuleDef *m = &v2_prog->modules[k];
     switch (mod_state[k]) {

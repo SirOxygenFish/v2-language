@@ -166,14 +166,8 @@ impl Checker {
                 self.done.insert(path);
                 continue;
             };
-            let canonical = match module::locate_noted(&self.sm, id, &spec) {
-                Ok((p, note)) => {
-                    // A spelling whose case differs from the file's: a note, not an error (6.4).
-                    if let Some(note) = note {
-                        self.problems.push(Problem { met: self.met[&at.file.0], lo: at.lo, text: format!("{note}\n") });
-                    }
-                    p
-                }
+            let canonical = match module::locate(&self.sm, id, &spec) {
+                Ok(p) => p,
                 Err((msg, hint)) => {
                     self.import_error_hint(msg, hint.as_deref(), at);
                     continue;
