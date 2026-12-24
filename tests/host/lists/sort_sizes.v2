@@ -1,0 +1,71 @@
+// sort() of lists of every size around those where it changes its way, over keys that differ in one byte
+// or in all eight. Right is: the same items, none after its next one, equal ones in the order they had.
+func before(a, b) {
+    if a != a { return false }
+    return b != b || a < b
+}
+func wrong(keys, reverse) {
+    let items = []
+    for i, k in keys { items.push([k, i]) }
+    let by_key = items.copy()
+    by_key.sort(p => p[0], reverse: reverse)
+    let seen = {}
+    for p in by_key { seen[str(p[1])] = p[0] }
+    if len(by_key) != len(keys) || len(seen) != len(keys) { return "items lost" }
+    for i in 1..len(by_key) {
+        let a = by_key[i - 1]
+        let b = by_key[i]
+        if reverse ? before(a[0], b[0]) : before(b[0], a[0]) { return "out of order at ${i}" }
+        if !before(a[0], b[0]) && !before(b[0], a[0]) && a[1] > b[1] { return "equal ones moved at ${i}" }
+    }
+    let plain = keys.copy()
+    plain.sort(reverse: reverse)
+    if to_json(plain.map(k => str(k))) != to_json(by_key.map(p => str(p[0]))) { return "not the same without a key" }
+    return null
+}
+
+let big = 9007199254740992
+let nan = float("nan")
+let kinds = {
+    "one byte": (x, i) => x % 100,
+    "two bytes": (x, i) => x % 60000 - 30000,
+    "all bytes": (x, i) => (x % 2 == 0 ? x : -x) * 4294967296 + x,
+    "floats": (x, i) => x / 7.0 - 1e8,
+    "floats with NaN and both zeros": (x, i) => x % 7 == 0 ? nan : x % 7 == 1 ? -0.0 : x % 7 == 2 ? 0.0 : x / 3.0,
+    "ints next to floats": (x, i) => x % 2 == 0 ? big + x % 9 : float(big + x % 9),
+    "texts": (x, i) => str(x),
+    "texts with one start": (x, i) => "abcdefgh" + str(x % 90),
+    "texts with NULs": (x, i) => "a" + "\0" * (x % 12),
+    "all the same": (x, i) => 5,
+    "in order": (x, i) => div(i, 3),
+    "backwards": (x, i) => -i,
+    "backwards, two the same": (x, i) => -div(i + 1, 2),
+    "backwards texts": (x, i) => "abcdefgh" + str(2000 - i),
+    "backwards but the last": (x, i) => i % 32 == 31 ? 9 : -i,
+}
+let x = 12345
+for name, key in kinds {
+    let bad = []
+    for n in [0, 1, 2, 3, 8, 9, 31, 32, 33, 63, 64, 65, 95, 96, 97, 128, 129, 255, 256, 257, 600] {
+        let keys = []
+        for i in 0..n {
+            x = (x * 1103515245 + 12345) % 2147483648
+            keys.push(key(div(x, 8), i))
+        }
+        for reverse in [false, true] {
+            let w = wrong(keys, reverse)
+            if w != null { bad.push("${n} ${reverse}: ${w}") }
+        }
+    }
+    print(name + ":", len(bad) == 0 ? "sorted" : bad)
+}
+
+// The errors name the first item that can't be sorted, else the first of the other kind.
+for xs in [[1, 2.5, "a", null], [1, 2.5, "b", 3], ["a", "b", 2], [[1]], [1, true]] {
+    try {
+        xs.sort()
+        print("sorted", xs)
+    } catch e {
+        print("${e.type}: ${e.message}")
+    }
+}

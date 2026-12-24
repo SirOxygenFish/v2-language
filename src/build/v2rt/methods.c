@@ -519,16 +519,76 @@ static void merge_sort(const Order *o, Ranked *x, Ranked *tmp, size_t n) {
     memcpy(x + k, tmp + i, (m - i) * sizeof *x);
 }
 
+/* By rank, equal ones as they were: a pass for each byte in which any two differ. 0, nothing done, when
+ * there are too few for passes over 256 counts. */
+static int byte_sort(Ranked *x, Ranked *tmp, size_t n) {
+    uint64_t differ = 0;
+    for (size_t i = 1; i < n; i++) differ |= x[i].rank ^ x[0].rank;
+    size_t passes = 0;
+    for (int byte = 0; byte < 64; byte += 8) passes += (differ >> byte & 255) != 0;
+    if (n < 32 * passes) return 0;
+    Ranked *from = x, *to = tmp;
+    for (int byte = 0; byte < 64; byte += 8) {
+        if (!(differ >> byte & 255)) continue;
+        size_t at[256] = {0};
+        for (size_t i = 0; i < n; i++) at[from[i].rank >> byte & 255]++;
+        for (size_t b = 0, before = 0; b < 256; b++) {
+            size_t here = at[b];
+            at[b] = before;
+            before += here;
+        }
+        for (size_t i = 0; i < n; i++) to[at[from[i].rank >> byte & 255]++] = from[i];
+        Ranked *sorted = to;
+        to = from;
+        from = sorted;
+    }
+    if (from != x) memcpy(x, from, n * sizeof *x);
+    return 1;
+}
+
+/* `tmp` has room for n. */
+static void sort_ranked(const Order *o, Ranked *x, Ranked *tmp, size_t n) {
+    size_t i = 1;
+    while (i < n && !goes_before(o, x[i], x[i - 1])) i++;
+    if (i >= n) return; /* in order already */
+    while (i < n && goes_before(o, x[i], x[i - 1])) i++;
+    if (i == n && goes_before(o, x[1], x[0])) { /* in the opposite one, with no two the same */
+        for (size_t a = 0, b = n - 1; a < b; a++, b--) {
+            Ranked k = x[a];
+            x[a] = x[b];
+            x[b] = k;
+        }
+        return;
+    }
+    if (!byte_sort(x, tmp, n)) {
+        merge_sort(o, x, tmp, n);
+        return;
+    }
+    for (size_t from = 0, to; !o->exact && from < n; from = to) {
+        for (to = from + 1; to < n && x[to].rank == x[from].rank;) to++;
+        merge_sort(o, x + from, tmp, to - from);
+    }
+}
+
+/* The error for keys that aren't all numbers or all strings. */
+static int cannot_sort(List *keys) {
+    V first = keys->items[0], other = first;
+    for (size_t i = 0; i < keys->len; i++) {
+        V k = keys->items[i];
+        if (V2_HANDLE(k)) return v2_handle_fail(k, "sorted(h)", "[...h].sort()", "table.sort(h)", "cannot sort a list containing handle (only numbers or strings)");
+        if (k.t != T_INT && k.t != T_FLOAT && k.t != T_STR) return v2_fail("TypeError", "cannot sort a list containing %s (only numbers or strings)", v2_type_name(k));
+        if ((other.t == T_STR) == (first.t == T_STR)) other = k;
+    }
+    return v2_fail("TypeError", "cannot sort a list mixing %s and %s", v2_type_name(first), v2_type_name(other));
+}
+
 int v2m_list_sort(V *self, V *a, int site, V *out) {
     int reverse;
     if (a[1].t != T_BOOL) return v2_fail("TypeError", "list.sort() argument 'reverse' must be a bool, got %s", v2_type_name(a[1]));
     reverse = (int)a[1].i;
-    List *l = (List *)self->o;
-    List *items = copy_items(l);
-    List *keys;
-    if (a[0].t == T_NULL) {
-        keys = copy_items(items);
-    } else {
+    List *l = (List *)self->o, *items = l, *keys = l;
+    if (a[0].t != T_NULL) {
+        items = copy_items(l); /* the key function may change l */
         keys = v2_list_new(items->len);
         for (size_t i = 0; i < items->len; i++) {
             V x = items->items[i], y;
@@ -546,41 +606,24 @@ int v2m_list_sort(V *self, V *a, int site, V *out) {
             return v2_fail("ValueError", "list modified during sort()");
         }
     }
-    int r = 0;
-    int kind0 = -1;
-    for (size_t i = 0; i < keys->len && !r; i++) {
-        V k = keys->items[i];
-        int kind = k.t == T_INT || k.t == T_FLOAT ? 0 : k.t == T_STR ? 1 : -1;
-        if (kind < 0 && V2_HANDLE(k)) r = v2_handle_fail(k, "sorted(h)", "[...h].sort()", "table.sort(h)", "cannot sort a list containing handle (only numbers or strings)");
-        else if (kind < 0) r = v2_fail("TypeError", "cannot sort a list containing %s (only numbers or strings)", v2_type_name(k));
+    size_t n = items->len, ints = 0, floats = 0, texts = 0;
+    for (size_t i = 0; i < n; i++) {
+        ints += keys->items[i].t == T_INT;
+        floats += keys->items[i].t == T_FLOAT;
+        texts += keys->items[i].t == T_STR;
     }
-    if (!r && keys->len) {
-        V k0 = keys->items[0];
-        kind0 = k0.t == T_STR;
-        for (size_t i = 0; i < keys->len && !r; i++) {
-            int kind = keys->items[i].t == T_STR;
-            if (kind != kind0) r = v2_fail("TypeError", "cannot sort a list mixing %s and %s", v2_type_name(k0), v2_type_name(keys->items[i]));
-        }
-    }
+    int r = texts == n || ints + floats == n ? 0 : cannot_sort(keys);
     if (!r) {
-        size_t n = items->len;
-        Ranked *ix = v2_alloc((n + 1) * sizeof *ix), *tmp = v2_alloc((n / 2 + 1) * sizeof *tmp);
-        size_t ints = 0, floats = 0;
-        for (size_t i = 0; i < n; i++) {
-            ints += keys->items[i].t == T_INT;
-            floats += keys->items[i].t == T_FLOAT;
-        }
+        Ranked *ix = v2_alloc((n + 1) * sizeof *ix), *tmp = v2_alloc((n + 1) * sizeof *tmp);
         for (size_t i = 0; i < n; i++) {
             V k = keys->items[i];
             uint64_t rank = ints == n ? (uint64_t)k.i ^ 1ull << 63 : k.t == T_STR ? text_rank((Str *)k.o) : float_rank(k.t == T_INT ? (double)k.i : k.f);
             ix[i] = (Ranked){reverse ? ~rank : rank, i};
         }
-        merge_sort(&(Order){keys->items, ints == n || floats == n, reverse}, ix, tmp, n);
+        sort_ranked(&(Order){keys->items, ints == n || floats == n, reverse}, ix, tmp, n);
         V *sorted = v2_arr(n * sizeof(V));
-        for (size_t i = 0; i < n; i++) {
-            sorted[i] = items->items[ix[i].at];
-            v2_inc(sorted[i]);
-        }
+        for (size_t i = 0; i < n; i++) sorted[i] = items->items[ix[i].at];
+        items->len = 0;
         for (size_t i = 0; i < l->len; i++) v2_dec(l->items[i]);
         v2_arr_free(l->items, l->cap * sizeof(V));
         l->items = sorted;
@@ -588,8 +631,10 @@ int v2m_list_sort(V *self, V *a, int site, V *out) {
         free(ix);
         free(tmp);
     }
-    v2_decref_obj(&items->h);
-    v2_decref_obj(&keys->h);
+    if (items != l) {
+        v2_decref_obj(&items->h);
+        v2_decref_obj(&keys->h);
+    }
     if (r) return 1;
     v2_put(out, V2_NULLV);
     return 0;

@@ -1,5 +1,6 @@
 //! Methods of str, bytes, list and dict (INTERNALS 5.11).
 
+use std::cmp::Ordering;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
@@ -408,17 +409,55 @@ fn str_index_of(it: &mut Interp, r: &Value, a: &mut [Value], _: Span) -> Exec<Va
     }))
 }
 
-/// The places of `keys`, all numbers or all strings, in their order, equal ones as they were. Each key
-/// is compared by a number first, in the same order: an int's or a float's own, a string's first
-/// eight bytes. Where two are the same and the keys may still differ, the keys themselves decide.
-fn in_order(keys: &[Value], reverse: bool) -> Vec<usize> {
+/// `ranked` by rank, equal ones as they were: a pass for each byte in which any two differ. False, nothing
+/// done, when there are too few for passes over 256 counts.
+fn byte_sort(ranked: &mut Vec<(u64, usize)>) -> bool {
+    let differ = ranked.iter().fold(0, |d, x| d | (x.0 ^ ranked[0].0));
+    let passes = (0..64).step_by(8).filter(|s| differ >> s & 255 != 0);
+    if ranked.len() < 32 * passes.clone().count() {
+        return false;
+    }
+    let mut to = vec![(0, 0); ranked.len()];
+    for shift in passes {
+        let byte = |x: &(u64, usize)| (x.0 >> shift) as usize & 255;
+        let mut at = [0; 256];
+        ranked.iter().for_each(|x| at[byte(x)] += 1);
+        let mut before = 0;
+        for n in &mut at {
+            before += std::mem::replace(n, before);
+        }
+        for x in ranked.iter() {
+            to[at[byte(x)]] = *x;
+            at[byte(x)] += 1;
+        }
+        std::mem::swap(ranked, &mut to);
+    }
+    true
+}
+
+/// The places of `keys`, all numbers or all strings (else a TypeError), in their order, equal ones as they
+/// were, each after the number it is compared by first, in the same order: an int's or a float's own, a
+/// string's first eight bytes. Where two are the same and the keys may still differ, the keys decide.
+fn in_order(keys: &[Value], reverse: bool) -> Exec<Vec<(u64, usize)>> {
+    // Ints, floats, strings, others.
+    let mut kinds = [0; 4];
+    let kind = |v: &Value| match v {
+        Value::Int(_) => 0,
+        Value::Float(_) => 1,
+        Value::Str(_) => 2,
+        _ => 3,
+    };
+    keys.iter().for_each(|k| kinds[kind(k)] += 1);
+    if kinds[3] > 0 || (kinds[2] > 0 && kinds[2] < keys.len()) {
+        return Err(cannot_sort(keys));
+    }
     let float = |x: f64| {
         // NaN last; -0.0 is 0.0.
         let b = (x + 0.0).to_bits();
         if x.is_nan() { u64::MAX } else if b >> 63 == 1 { !b } else { b | 1 << 63 }
     };
-    let ints = keys.iter().all(|k| matches!(k, Value::Int(_)));
-    let exact = ints || keys.iter().all(|k| matches!(k, Value::Float(_)));
+    let ints = kinds[0] == keys.len();
+    let exact = ints || kinds[1] == keys.len();
     let mut ranked: Vec<(u64, usize)> = keys.iter().enumerate().map(|(i, k)| {
         let rank = match k {
             Value::Int(n) if ints => *n as u64 ^ 1 << 63,
@@ -434,17 +473,37 @@ fn in_order(keys: &[Value], reverse: bool) -> Vec<usize> {
         };
         (if reverse { !rank } else { rank }, i)
     }).collect();
-    if exact {
-        ranked.sort_unstable();
-    } else {
-        ranked.sort_by(|&(x, i), &(y, j)| {
-            x.cmp(&y).then_with(|| {
-                let o = sort_key_cmp(&keys[i], &keys[j]);
-                if reverse { o.reverse() } else { o }
-            })
-        });
+    let order = |&(x, i): &(u64, usize), &(y, j): &(u64, usize)| {
+        x.cmp(&y).then_with(|| match exact {
+            true => Ordering::Equal,
+            false if reverse => sort_key_cmp(&keys[j], &keys[i]),
+            false => sort_key_cmp(&keys[i], &keys[j]),
+        })
+    };
+    // In order already, or in the opposite one with no two the same.
+    if ranked.is_sorted_by(|x, y| order(x, y).is_le()) {
+    } else if ranked.is_sorted_by(|x, y| order(x, y).is_gt()) {
+        ranked.reverse();
+    } else if !byte_sort(&mut ranked) {
+        ranked.sort_by(order);
+    } else if !exact {
+        ranked.chunk_by_mut(|x, y| x.0 == y.0).for_each(|same| same.sort_by(order));
     }
-    ranked.into_iter().map(|(_, i)| i).collect()
+    Ok(ranked)
+}
+
+/// The error for keys that aren't all numbers or all strings.
+#[cold]
+fn cannot_sort(keys: &[Value]) -> Flow {
+    let number = |v: &Value| matches!(v, Value::Int(_) | Value::Float(_));
+    let r: Exec<()> = if let Some(bad) = keys.iter().find(|v| !number(v) && !matches!(v, Value::Str(_))) {
+        let hint = super::ops::handle_hint(bad, "sorted(h)", "[...h].sort()", "table.sort(h)");
+        type_error(format!("cannot sort a list containing {} (only numbers or strings){hint}", bad.type_name()))
+    } else {
+        let other = keys.iter().find(|v| number(v) != number(&keys[0])).expect("both kinds");
+        type_error(format!("cannot sort a list mixing {} and {}", keys[0].type_name(), other.type_name()))
+    };
+    r.unwrap_err()
 }
 
 /// `sort(key = null, reverse = false)`: stable, in place. `key` is called once per item, in
@@ -453,61 +512,32 @@ fn in_order(keys: &[Value], reverse: bool) -> Vec<usize> {
 fn list_sort(it: &mut Interp, r: &Value, a: &mut [Value], at: Span) -> Exec<Value> {
     let l = the_list(r);
     let reverse = bool_arg(&a[1], "list.sort", "reverse")?;
-    // No key, and only ints or only strings: sorted in place. Equal ones can't be told apart, so
-    // this is the order the general path below gives (5.11), without its copies.
-    if matches!(a[0], Value::Null) {
-        let mut list = l.borrow_mut();
-        if list.iter().all(|v| matches!(v, Value::Int(_))) {
-            let mut ints: Vec<i64> = list.iter().map(|v| if let Value::Int(n) = v { *n } else { 0 }).collect();
+    if let Value::Null = a[0] {
+        let mut items = l.borrow_mut();
+        // Equal ints can't be told apart, so they are sorted as they are, which is quicker.
+        if items.iter().all(|v| matches!(v, Value::Int(_))) {
+            let mut ints: Vec<i64> = items.iter().map(|v| if let Value::Int(n) = v { *n } else { 0 }).collect();
             ints.sort_unstable();
             if reverse {
                 ints.reverse();
             }
-            for (slot, n) in list.iter_mut().zip(ints) {
-                *slot = Value::Int(n);
-            }
+            items.iter_mut().zip(ints).for_each(|(v, n)| *v = Value::Int(n));
             return Ok(Value::Null);
         }
-        if list.iter().all(|v| matches!(v, Value::Str(_))) {
-            list.sort_by(|x, y| {
-                let o = if let (Value::Str(x), Value::Str(y)) = (x, y) { x.cmp(y) } else { std::cmp::Ordering::Equal };
-                if reverse {
-                    o.reverse()
-                } else {
-                    o
-                }
-            });
-            return Ok(Value::Null);
-        }
+        let places = in_order(&items, reverse)?;
+        *items = places.into_iter().map(|(_, i)| take(&mut items[i])).collect();
+        return Ok(Value::Null);
     }
     // No borrow is held across the key function, which may change this list (5.11).
-    let mut items = l.borrow().clone();
-    let keys = match &a[0] {
-        Value::Null => items.clone(),
-        f => {
-            let mut keys = Vec::with_capacity(items.len());
-            let mut each = items.iter();
-            it.call_each(f, || each.next().map(|x| (x.clone(), ())), at, |(), k| keys.push(k))?;
-            // Sorting would drop what the key function added or removed, as Python says (5.11).
-            if l.borrow().len() != items.len() {
-                return value_error("list modified during sort()");
-            }
-            keys
-        }
-    };
-    let kind = |v: &Value| match v {
-        Value::Int(_) | Value::Float(_) => Some(0),
-        Value::Str(_) => Some(1),
-        _ => None,
-    };
-    if let Some(bad) = keys.iter().find(|v| kind(v).is_none()) {
-        let hint = super::ops::handle_hint(bad, "sorted(h)", "[...h].sort()", "table.sort(h)");
-        return type_error(format!("cannot sort a list containing {} (only numbers or strings){hint}", bad.type_name()));
+    let mut items = copied(&l.borrow());
+    let mut keys = Vec::with_capacity(items.len());
+    let mut each = items.iter();
+    it.call_each(&a[0], || each.next().map(|x| (x.clone(), ())), at, |(), k| keys.push(k))?;
+    // Sorting would drop what the key function added or removed, as Python says (5.11).
+    if l.borrow().len() != items.len() {
+        return value_error("list modified during sort()");
     }
-    if let (Some(first), Some(other)) = (keys.first(), keys.iter().find(|v| kind(v) != kind(&keys[0]))) {
-        return type_error(format!("cannot sort a list mixing {} and {}", first.type_name(), other.type_name()));
-    }
-    let sorted = in_order(&keys, reverse).into_iter().map(|i| take(&mut items[i])).collect();
+    let sorted = in_order(&keys, reverse)?.into_iter().map(|(_, i)| take(&mut items[i])).collect();
     *l.borrow_mut() = sorted;
     Ok(Value::Null)
 }

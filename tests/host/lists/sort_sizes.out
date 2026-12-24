@@ -1,0 +1,20 @@
+one byte: sorted
+two bytes: sorted
+all bytes: sorted
+floats: sorted
+floats with NaN and both zeros: sorted
+ints next to floats: sorted
+texts: sorted
+texts with one start: sorted
+texts with NULs: sorted
+all the same: sorted
+in order: sorted
+backwards: sorted
+backwards, two the same: sorted
+backwards texts: sorted
+backwards but the last: sorted
+TypeError: cannot sort a list containing null (only numbers or strings)
+TypeError: cannot sort a list mixing int and str
+TypeError: cannot sort a list mixing str and int
+TypeError: cannot sort a list containing list (only numbers or strings)
+TypeError: cannot sort a list containing bool (only numbers or strings)
