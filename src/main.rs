@@ -1,6 +1,6 @@
 //! The `v2` binary: argument parsing, threads and exit codes (INTERNALS 1.2, 1.3, 6.5, 19.1).
 
-#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+#[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64", target_os = "linux")))]
 compile_error!("V2 builds and runs on Linux on 64-bit Intel/AMD (x86-64) only");
 
 /// `print!`/`println!`/`eprint!`/`eprintln!` that never panic: a closed or broken stdout or
