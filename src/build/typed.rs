@@ -84,6 +84,8 @@ struct Index<'a> {
     module_fns: HashSet<usize>,
     /// Every name the program assigns to.
     assigned: HashSet<&'a str>,
+    /// What the walk has seen declared so far.
+    seen: HashSet<Var>,
     /// Names assigned to in a function made in their scope: what is called can change them.
     reached: HashSet<Var>,
     /// A name whose hops led to another name: the scopes here are not the resolver's, so nothing
@@ -126,7 +128,25 @@ impl<'a> Index<'a> {
 
     fn declare(&mut self, name: &Name, d: Decl<'a>) {
         let sc = *self.stack.last().expect("a scope");
+        self.seen.insert((sc, name.slot));
         self.decls.insert((sc, name.slot), d);
+    }
+
+    /// The slots an assignment to the name `text` here may change: that of the innermost scope which
+    /// has it, and those further out while it may not be declared yet (5.6's way by name).
+    fn assign(&mut self, text: &str) {
+        let mut crossed = false;
+        for &sc in self.stack.iter().rev() {
+            if let Some(i) = self.names.get(&sc).and_then(|ns| ns.iter().rposition(|n| &**n == text)) {
+                let v = (sc, i as u32);
+                if crossed {
+                    self.reached.insert(v);
+                } else if self.seen.contains(&v) {
+                    return;
+                }
+            }
+            crossed |= matches!(sc, Scope::Func(_));
+        }
     }
 
     fn body(&mut self, b: &'a Body) {
@@ -146,15 +166,20 @@ impl<'a> Index<'a> {
         }
     }
 
-    /// A body whose scope program.rs opens itself (a loop's, a catch's): always one.
-    fn own_body(&mut self, b: &'a Body, first: Option<(&Name, Option<Decl<'a>>)>) {
+    /// A body whose scope program.rs opens itself (a loop's, a catch's): always one. `first` are the names
+    /// it starts with, a range's counter when `range`.
+    fn own_body<'n>(&mut self, b: &'a Body, first: impl IntoIterator<Item = &'n Name>, range: bool) {
         let Some(l) = &b.layout else {
             self.broken = true;
             return;
         };
-        self.enter(Scope::Body(addr(b)), l);
-        if let Some((n, Some(d))) = first {
-            self.declare(n, d);
+        let sc = Scope::Body(addr(b));
+        self.enter(sc, l);
+        for n in first {
+            self.seen.insert((sc, n.slot));
+            if range {
+                self.decls.insert((sc, n.slot), Decl::Range);
+            }
         }
         for s in &b.stmts {
             self.stmt(s);
@@ -170,6 +195,7 @@ impl<'a> Index<'a> {
             if let Some(e) = def {
                 self.expr(e);
             }
+            self.seen.insert((sc, p.slot));
             self.decls.insert((sc, p.slot), Decl::Param(d, i));
         }
         match &d.body {
@@ -203,11 +229,9 @@ impl<'a> Index<'a> {
                 match target {
                     Target::Name(n, loc) => {
                         self.assigned.insert(&n.text);
+                        self.assign(&n.text);
                         if let Some(v) = self.var(*loc, &n.text) {
                             self.uses.insert(addr(n), v);
-                            if self.stack.iter().rev().take_while(|s| **s != v.0).any(|s| matches!(s, Scope::Func(_))) {
-                                self.reached.insert(v);
-                            }
                         }
                     }
                     Target::Member(o, _) => self.expr(o),
@@ -244,13 +268,12 @@ impl<'a> Index<'a> {
                         false
                     }
                 };
-                let decl = (range && second.is_none()).then_some(Decl::Range);
-                self.own_body(body, Some((first, decl)));
+                self.own_body(body, std::iter::once(first).chain(second), range && second.is_none());
             }
             StmtKind::Try { body, catch, finally } => {
                 self.body(body);
-                if let Some((_, b)) = catch {
-                    self.own_body(b, None);
+                if let Some((name, b)) = catch {
+                    self.own_body(b, name, false);
                 }
                 if let Some(b) = finally {
                     self.body(b);

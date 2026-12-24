@@ -1,0 +1,49 @@
+// `x += f()` reads x before the call, also when f assigns to x through a name of its own that isn't
+// declared yet: that assignment goes to the x outside.
+let total = 1
+func ahead() {
+    total = 10
+    let total = 3
+    return 5
+}
+total += ahead()
+print(total)
+
+func words() {
+    let text = "a"
+    let more = () => {
+        text = "changed"
+        let text = 1
+        return "b"
+    }
+    text += more()
+    return text
+}
+print(words())
+
+// Through a scope between them, and a loop that declares the name in each round.
+func deep(n) {
+    let sum = n
+    let add = () => {
+        for i in 0..2 {
+            if i == 1 {
+                sum = 100
+            }
+            let sum = i
+        }
+        return 1
+    }
+    sum += add()
+    return sum
+}
+print(deep(7))
+
+// The inner name, once declared, keeps the assignment to itself.
+let kept = 1
+func own() {
+    let kept = 5
+    kept = 6
+    return kept
+}
+kept += own()
+print(kept)
