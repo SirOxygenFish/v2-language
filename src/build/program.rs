@@ -1859,7 +1859,8 @@ impl<'a> Gen<'a> {
         let _ = writeln!(out, "static const ModuleDef MODULES[] = {{{}}};", self.module_defs.join(", "));
         let _ = writeln!(
             out,
-            "static const Program PROGRAM = {{{}, FILES, SITES, NAMES, HINTS, {}, BUILTINS_, &BL, {{{}, {}, {{0}}, {}, {}}}, {}, MODULES}};",
+            "static const Program PROGRAM = {{{}, S, {}, FILES, SITES, NAMES, HINTS, {}, BUILTINS_, &BL, {{{}, {}, {{0}}, {}, {}}}, {}, MODULES}};",
+            self.strs.len(),
             self.files.len(),
             bnames.len(),
             m(0),

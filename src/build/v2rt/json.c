@@ -14,6 +14,9 @@
 typedef struct JP {
     const unsigned char *s;
     size_t n, i;
+    int depth;
+    /* How many items the last list, and the last dict, of each of the first levels had: rows have as many. */
+    uint8_t items[8], entries[8];
 } JP;
 
 /* -- positions ------------------------------------------------------------------------------- */
@@ -54,7 +57,8 @@ static int peek_err(JP *p, const char *what) { return fail_at(p, p->i + 1 < p->n
 /* -- the byte scan (src/codec/json.rs `scan`) --------------------------------------------------- */
 
 /* Outside strings: nesting past 1,000 levels, and integer tokens outside i64, which V2 refuses
- * before parsing (10.2). Columns count characters. */
+ * before parsing (10.2): the parser stops at either too, so this looks for them only when it failed.
+ * Columns count characters. */
 static int scan(const unsigned char *b, size_t n) {
     size_t line = 1, col = 0, depth = 0, i = 0;
     while (i < n) {
@@ -145,6 +149,29 @@ static int digit_at(JP *p) { return p->i < p->n && p->s[p->i] >= '0' && p->s[p->
 
 /* A number after its sign (`start` is where the token began, its `-` included). */
 static int number(JP *p, size_t start, int positive, V *out) {
+    /* Most have few digits, perhaps with a point among them: the int they make and the power of ten are exact as
+     * doubles, so one division rounds right. */
+    static const double tens[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+    const unsigned char *a = p->s + p->i, *end = p->s + p->n, *q = a;
+    uint64_t m = 0;
+    while (q < end && (unsigned)(*q - '0') < 10) m = m * 10 + (*q++ - '0');
+    size_t whole = (size_t)(q - a), after = 0;
+    if (whole && q < end && *q == '.') {
+        for (q++; q < end && (unsigned)(*q - '0') < 10; after++) m = m * 10 + (*q++ - '0');
+        whole = after ? whole : 0;
+    }
+    if (whole && whole + after <= (after ? 15 : 18) && (whole == 1 || *a != '0') && !(q < end && (*q == 'e' || *q == 'E'))) {
+        if (after) {
+            double f = (double)m / tens[after];
+            v2_put(out, v2_float(positive ? f : -f));
+        } else if (positive || m) {
+            v2_put(out, v2_int(positive ? (int64_t)m : -(int64_t)m));
+        } else {
+            v2_put(out, v2_float(-0.0));
+        }
+        p->i = (size_t)(q - p->s);
+        return 0;
+    }
     if (p->i >= p->n) return err(p, "EOF while parsing a value");
     unsigned char c = p->s[p->i++];
     int nonzero = 0, is_float = 0;
@@ -185,7 +212,7 @@ static int number(JP *p, size_t start, int positive, V *out) {
     }
     size_t len = p->i - start;
     if (!is_float) {
-        /* An integer: one that fits i64 (the scan made sure of it when it matters), or -0. */
+        /* An integer, or -0. */
         uint64_t v = 0;
         int over = 0;
         for (size_t k = start + !positive; k < p->i; k++) {
@@ -201,6 +228,7 @@ static int number(JP *p, size_t start, int positive, V *out) {
             v2_put(out, v2_int(v == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)v));
             return 0;
         }
+        if (v || over) return err(p, "number out of range"); /* (`scan` says it) */
     }
     char small[64];
     char *t = len < sizeof small ? small : v2_alloc(len + 1);
@@ -272,50 +300,81 @@ static int escape(JP *p, Buf *b) {
     return 0;
 }
 
-/* A string's text, its opening quote already read. */
-static int string(JP *p, Str **out) {
+/* Which of the eight bytes in x don't stand in a JSON string as they are: the lowest bit set is the first one's (a borrow
+ * only reaches the bytes after it). */
+static inline uint64_t special(uint64_t x) {
+    const uint64_t ones = 0x0101010101010101;
+    uint64_t quote = x ^ ones * '"', slash = x ^ ones * '\\';
+    return (((x - ones * 0x20) & ~x) | ((quote - ones) & ~quote) | ((slash - ones) & ~slash)) & ones << 7;
+}
+
+/* How many bytes at s, up to n, stand in a JSON string as they are. */
+static inline size_t plain_bytes(const char *s, size_t n) {
+    uint64_t x, found;
+    size_t k = 0;
+    for (; k + 8 <= n; k += 8) {
+        memcpy(&x, s + k, 8);
+        if ((found = special(x))) return k + (size_t)__builtin_ctzll(found) / 8;
+    }
+    if (n >= 8) { /* (The last eight: some of them again.) */
+        memcpy(&x, s + n - 8, 8);
+        return (found = special(x)) ? n - 8 + (size_t)__builtin_ctzll(found) / 8 : n;
+    }
+    for (; k < n; k++)
+        if ((unsigned char)s[k] < 0x20 || s[k] == '"' || s[k] == '\\') break;
+    return k;
+}
+
+/* A string that has an escape, or something wrong. */
+static __attribute__((noinline)) int escaped(JP *p, Str **out) {
     Buf b = {0};
-    size_t start = p->i;
     for (;;) {
-        while (p->i < p->n) {
-            unsigned char c = p->s[p->i];
-            if (c == '"' || c == '\\' || c < 0x20) break;
-            p->i++;
-        }
+        const char *from = (const char *)p->s + p->i;
+        size_t n = plain_bytes(from, p->n - p->i);
+        p->i += n;
         if (p->i == p->n) {
             free(b.p);
             return err(p, "EOF while parsing a string");
         }
-        unsigned char c = p->s[p->i];
+        unsigned char c = p->s[p->i++];
         if (c == '"') {
-            Str *s;
-            if (!b.p) s = v2_str_new((const char *)p->s + start, p->i - start);
-            else {
-                v2_buf_add(&b, (const char *)p->s + start, p->i - start);
-                s = v2_buf_take(&b);
-            }
-            p->i++;
-            *out = s;
+            v2_buf_add(&b, from, n);
+            *out = v2_buf_take(&b);
             return 0;
         }
-        if (c == '\\') {
-            v2_buf_add(&b, (const char *)p->s + start, p->i - start);
-            p->i++;
-            if (escape(p, &b)) {
-                free(b.p);
-                return 1;
-            }
-            start = p->i;
-            continue;
+        if (c != '\\') {
+            free(b.p);
+            return err(p, "control character (\\u0000-\\u001F) found while parsing a string");
         }
-        p->i++;
-        free(b.p);
-        return err(p, "control character (\\u0000-\\u001F) found while parsing a string");
+        v2_buf_add(&b, from, n);
+        if (escape(p, &b)) {
+            free(b.p);
+            return 1;
+        }
     }
 }
 
+/* A string's text, its opening quote already read; a dict's key is one that others may have too. */
+static int string(JP *p, int key, Str **out) {
+    const char *from = (const char *)p->s + p->i;
+    size_t n = plain_bytes(from, p->n - p->i);
+    if (p->i + n == p->n || from[n] != '"') return escaped(p, out);
+    p->i += n + 1;
+    *out = key ? v2_key(from, n) : v2_str_new(from, n);
+    return 0;
+}
+
+/* One level deeper: where the number of items there is kept. */
+static int deeper(JP *p, uint8_t *sizes, uint8_t **last) {
+    if (++p->depth > MAX_JSON_DEPTH) return err(p, "nested too deep"); /* (`scan` says it) */
+    *last = &sizes[p->depth & 7];
+    return 0;
+}
+
 static int list(JP *p, V *out) {
-    List *l = v2_list_new(0);
+    uint8_t *last;
+    if (deeper(p, p->items, &last)) return 1;
+    List *l = v2_list_new(*last);
     V lv = v2_obj(T_LIST, l);
     int first = 1;
     for (;;) {
@@ -345,12 +404,16 @@ static int list(JP *p, V *out) {
         v2_list_add(l, item);
     }
     p->i++;
+    p->depth--;
+    *last = l->len < 16 ? (uint8_t)l->len : 0;
     v2_put(out, lv);
     return 0;
 }
 
 static int dict(JP *p, V *out) {
-    Dict *d = v2_dict_new();
+    uint8_t *last;
+    if (deeper(p, p->entries, &last)) return 1;
+    Dict *d = v2_dict_sized(*last);
     V dv = v2_obj(T_DICT, d);
     int first = 1;
     for (;;) {
@@ -375,7 +438,7 @@ static int dict(JP *p, V *out) {
         }
         p->i++;
         Str *k;
-        if (string(p, &k)) {
+        if (string(p, 1, &k)) {
             v2_rel(&dv);
             return 1;
         }
@@ -398,6 +461,8 @@ static int dict(JP *p, V *out) {
         v2_dict_put(d, k, x);
     }
     p->i++;
+    p->depth--;
+    *last = d->n < 9 ? (uint8_t)d->n : 0;
     v2_put(out, dv);
     return 0;
 }
@@ -428,7 +493,7 @@ static int value(JP *p, V *out) {
     case '"': {
         p->i++;
         Str *s;
-        if (string(p, &s)) return 1;
+        if (string(p, 0, &s)) return 1;
         v2_put(out, v2_obj(T_STR, s));
         return 0;
     }
@@ -446,22 +511,25 @@ int v2b_from_json(V *a, int site, V *out) {
     if (V2_HANDLE(a[0])) return v2_str_handle_fail("from_json", "text");
     if (a[0].t != T_STR) return v2_fail("TypeError", "from_json() argument 'text' must be a str, got %s", v2_type_name(a[0]));
     Str *t = (Str *)a[0].o;
-    JP p = {(const unsigned char *)t->p, t->len, 0};
+    JP p = {.s = (const unsigned char *)t->p, .n = t->len};
     /* One leading byte-order mark, as RFC 8259 allows. */
     if (p.n >= 3 && memcmp(p.s, "\xEF\xBB\xBF", 3) == 0) {
         p.s += 3;
         p.n -= 3;
     }
-    if (scan(p.s, p.n)) return 1;
     int c = ws(&p);
     if (c < 0) return v2_fail("ValueError", "invalid JSON: the text is empty");
     V v;
-    if (value(&p, &v)) return 1;
+    int bad = value(&p, &v);
     /* Exactly one value: anything but JSON whitespace after it is an error (serde_json's
      * StreamDeserializer, and V2's check after it, both place it at that character). */
-    if (ws(&p) >= 0) {
+    if (!bad && ws(&p) >= 0) {
         v2_rel(&v);
-        return peek_err(&p, "trailing characters");
+        bad = peek_err(&p, "trailing characters");
+    }
+    if (bad) {
+        scan(p.s, p.n); /* (Its error comes first.) */
+        return 1;
     }
     v2_put(out, v);
     return 0;
@@ -515,29 +583,12 @@ static inline char *room(JW *w, size_t n) {
 
 static inline void add(JW *w, const char *s, size_t n) {
     if (w->big) return;
-    memcpy(room(w, n), s, n);
+    v2_bytes(room(w, n), s, n);
     w->b.len += n;
 }
 
-/* How many bytes at s, up to n, stand in a JSON string as they are. */
-static size_t plain_bytes(const char *s, size_t n) {
-    const uint64_t ones = 0x0101010101010101, high = ones << 7;
-    size_t k = 0;
-    for (; k + 8 <= n; k += 8) {
-        uint64_t x;
-        memcpy(&x, s + k, 8);
-        uint64_t quote = x ^ ones * '"', slash = x ^ ones * '\\';
-        /* The lowest bit set is the first such byte's: a borrow only reaches the bytes after it. */
-        uint64_t found = (((x - ones * 0x20) & ~x) | ((quote - ones) & ~quote) | ((slash - ones) & ~slash)) & high;
-        if (found) return k + (size_t)__builtin_ctzll(found) / 8;
-    }
-    for (; k < n; k++)
-        if ((unsigned char)s[k] < 0x20 || s[k] == '"' || s[k] == '\\') break;
-    return k;
-}
-
 /* serde_json's string: `"` and `\` escaped, control characters as \b \f \n \r \t or \u00XX. */
-static void jstring(JW *w, const char *s, size_t n) {
+static __attribute__((noinline)) void with_escapes(JW *w, const char *s, size_t n) {
     add(w, "\"", 1);
     for (;;) {
         size_t k = plain_bytes(s, n);
@@ -552,6 +603,29 @@ static void jstring(JW *w, const char *s, size_t n) {
         n -= k + 1;
     }
     add(w, "\"", 1);
+}
+
+/* The same: most have nothing to escape. */
+static void jstring(JW *w, const char *s, size_t n) {
+    uint64_t x = 0x4040404040404040;
+    if (n > 8) {
+        if (plain_bytes(s, n) < n) x = 0;
+    } else if (n >= 4) {
+        uint32_t a, b;
+        memcpy(&a, s, 4);
+        memcpy(&b, s + n - 4, 4);
+        x = a | (uint64_t)b << 32;
+    } else {
+        memcpy(&x, s, n); /* (The other bytes stay plain ones.) */
+    }
+    if (w->big || special(x)) {
+        with_escapes(w, s, n);
+        return;
+    }
+    char *to = room(w, n + 2);
+    to[0] = to[n + 1] = '"';
+    v2_bytes(to + 1, s, n);
+    w->b.len += n + 2;
 }
 
 /* A float as serde_json writes it: the shortest digits (a tie to even), plain from 1e-5 up to

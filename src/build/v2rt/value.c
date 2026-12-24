@@ -750,6 +750,45 @@ static __attribute__((noinline)) V *get(Dict *d, Str *k, uint32_t h) {
 
 V *v2_dict_get(Dict *d, Str *k) { return get(d, k, hash_of(k)); }
 
+/* The keys that dicts made of data share: the program's own strings, so that a lookup has the very key it asks for, and
+ * those met since. By hash, at most half full. */
+static Str **keys;
+static size_t nkeys, keys_cap;
+#define LONGEST_SHARED 32
+
+static __attribute__((noinline)) void own_keys(void) {
+    for (keys_cap = 256; keys_cap < 4 * (size_t)v2_prog->nstrs;) keys_cap *= 2;
+    keys = memset(v2_alloc(keys_cap * sizeof *keys), 0, keys_cap * sizeof *keys);
+    for (Str *s = v2_prog->strs, *end = s + v2_prog->nstrs; s < end; s++) {
+        if (s->len > LONGEST_SHARED) continue;
+        size_t at = hash_of(s) & (keys_cap - 1);
+        while (keys[at]) at = (at + 1) & (keys_cap - 1);
+        keys[at] = s;
+        nkeys++;
+    }
+}
+
+Str *v2_key(const char *p, size_t n) {
+    if (n > LONGEST_SHARED) return v2_str_new(p, n);
+    if (!keys) own_keys();
+    uint32_t h = (uint32_t)hash(p, n);
+    h += h == 0;
+    size_t at = h & (keys_cap - 1);
+    for (Str *k; (k = keys[at]); at = (at + 1) & (keys_cap - 1)) {
+        if (k->h.at != h || k->len != n || !v2_same(k->p, p, n)) continue;
+        k->h.rc++;
+        return k;
+    }
+    Str *k = v2_str_new(p, n);
+    k->h.at = h;
+    if (nkeys < keys_cap / 2) {
+        k->h.rc++;
+        keys[at] = k;
+        nkeys++;
+    }
+    return k;
+}
+
 void v2_dict_set(Dict *d, Str *k, V v) {
     v2_stored(&d->h, v.t);
     v2_dict_put(d, k, v);

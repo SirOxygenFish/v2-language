@@ -1,0 +1,102 @@
+// from_json reads a text once, and looks for what V2 refuses anywhere in it (DOCS 5.10) only when something is wrong;
+// the keys of its dicts are made once, a short float is one division, and to_json writes a plain string at once.
+func told(text) {
+    try {
+        return from_json(text)
+    } catch e {
+        return e.message.split(" (the JSON itself")[0]
+    }
+}
+
+// -- which error: a list too deep or an integer too big first, wherever it is
+let deep = "[" * 1001
+print(told("[1 2, 99999999999999999999]"))
+print(told("{\"a\" 1, \"b\": -9223372036854775809}"))
+print(told("[tru, \"9223372036854775808\", 1]"))
+print(told("[1 2, " + deep))
+print(told("\"" + deep), told("[1, \"" + deep + "\"]") == [1, deep])
+print(told("[" * 1000 + "x"), told("[" * 1000 + "]" * 999))
+print(told("[1.5, 9223372036854775808]"), told("9223372036854775808"), told("[-9223372036854775809]"))
+let wide = from_json("[" + "[], {}, [{}], " * 700 + "1]")
+print(len(wide), wide[2098:])
+
+// -- numbers
+print(told("[9223372036854775807, -9223372036854775808, 999999999999999999, 1000000000000000000]"))
+print(told("[1e30, 9223372036854775808.0, -1e19, 1e18, 123456789012345678901.5]"))
+print(told("[0, -0, 0.0, -0.0, -1, 10, 100.0, 1E2, 2e-3, 0.1e1]"))
+for t in ["-", "01", "-01", "1.", ".5", "1.e3", "1e", "1e+", "+1", "1.5.5", "0x1", "1e400", "1_000"] { print(t, told(t)) }
+let digits = "9007199254740993"
+let right = 0
+let tried = 0
+for n in 1..17 {
+    for at in 1..n + 1 {
+        for ends in ["0", "5", "1", "9"] {
+            let t = digits[0:at] + "." + digits[at:n] + ends
+            tried += 2
+            if from_json(t) == float(t) { right += 1 }
+            if from_json("[-0.00" + digits[0:n] + ends + "]")[0] == float("-0.00" + digits[0:n] + ends) { right += 1 }
+        }
+    }
+}
+print(right == tried, tried)
+
+// -- keys
+let rows = from_json("[{\"id\": 1, \"né\": 2, \"\": 3}, {\"id\": 4, \"né\": 5, \"id\": 6}, {\"\\u0069d\": 7}]")
+print(rows, rows[1].id, rows[2].id, rows[0][""], rows[0]["né"])
+let names = from_json("{\"fresh\": 1}").keys()
+let name = names.pop()
+name += "!"
+print(name, from_json("{\"fresh\": 2, \"fresh!\": 3}"))
+let shown = (n) => str(from_json("[{\"new ${n}\": \"one\", \"newer ${n}\": \"two\"}, {\"newer ${n}\": \"three\"}, {\"new ${n}\": \"four\"}]"))
+print(shown(7))
+print(shown(7), shown(8))
+let kept = []
+for i in 0..300 { kept.push([shown(9), "text ${i}", {["key ${i}"]: "text"}]) }
+print(kept[0], kept[299], len(kept.filter((k) => k[0] == kept[0][0])))
+// (More than are kept to be shared: so these come last.)
+let many = {}
+for i in 0..3000 { many["key ${i}"] = i }
+many["x" * 32] = 32
+many["x" * 33] = 33
+let again = from_json(to_json(many))
+let sum = 0
+for k, v in again { sum += many[k] == v ? 1 : 0 }
+print(sum, len(again), again["x" * 32], again["x" * 33], again == many, from_json(to_json(many)) == again)
+
+// -- rows of one size, then of another
+let sizes = [3, 3, 0, 1, 9, 10, 9, 15, 16, 17, 2, 40, 40, 3]
+let table = []
+for n in sizes {
+    let row = []
+    let fields = {}
+    for i in 0..n {
+        row.push(i)
+        fields["f${i}"] = [i]
+    }
+    table.push([row, fields])
+}
+let read = from_json(to_json(table))
+print(read == table, read.map((r) => len(r[0])), read.map((r) => len(r[1])))
+for r in read {
+    r[0].push("more")
+    r[1]["more"] = r[0]
+}
+print(read[2], len(read[7][0]), read[4][1]["more"])
+
+// -- strings: what needs an escape, at every place of every length
+let odd = {"\"": "\\\"", "\\": "\\\\", "\n": "\\n", "\u{1}": "\\u0001", "\u{1f}": "\\u001f", " ": " ", "é": "é", "\u{7f}": "\u{7f}"}
+let count = 0
+for n in 0..20 {
+    for at in 0..n + 1 {
+        for c, written in odd {
+            let a = "abcdefghijklmnopqrst"[0:at]
+            let b = "ABCDEFGHIJKLMNOPQRST"[0:n - at]
+            let text = to_json(a + c + b)
+            count += text == "\"" + a + written + b + "\"" && from_json(text) == a + c + b ? 1 : 0
+            let row = to_json({[a + c + b]: [a + c + b, null, true]})
+            count += row == "{" + text + ":[" + text + ",null,true]}" ? 1 : 0
+        }
+    }
+}
+print(count == 3360)
+print(told("\"a\nb\""), told("\"12345678\nb\""), told("\"abc"), told("\"\\q\""), told("{\"abc\\ud800\": 1}"))

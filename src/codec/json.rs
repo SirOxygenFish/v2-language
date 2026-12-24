@@ -1,7 +1,7 @@
 //! JSON on serde_json (INTERNALS 10.1, 10.2). The plain mode, for `from_json` and
 //! `to_json` (5.10); the VEP mode with `$v2` tags (10.3) arrives with the engines.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 
@@ -87,8 +87,11 @@ fn scan(text: &str, strict_ints: bool) -> Exec<()> {
 /// `open()` keeps the one Windows tools write; `read_file` drops it).
 pub fn parse(text: &str) -> Exec<Value> {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-    scan(text, true)?;
-    one::<Parsed>(text).map(|p| p.0)
+    match one::<Parsed>(text) {
+        Ok(Parsed { v, far: false }) => Ok(v),
+        // What `scan` refuses comes first, wherever it is.
+        read => scan(text, true).and(read.map(|p| p.v)),
+    }
 }
 
 /// `args_json` of a compiled block's reverse call (15.9 step 3): the plain mode, except that an
@@ -122,22 +125,31 @@ fn one_value(text: &str) -> Exec<serde_json::Value> {
 
 /// A V2 value made straight from the parser, as `from_json` makes it from a serde_json value
 /// (9.2: no tree in between): an integer that fits i64 is an Int, any other number a Float.
-struct Parsed(Value);
+struct Parsed {
+    v: Value,
+    /// One of its floats may be an integer outside i64.
+    far: bool,
+}
 
 impl<'de> serde::Deserialize<'de> for Parsed {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Parsed, D::Error> {
-        // `scan` has counted the levels.
-        Make { left: usize::MAX, wire: false, keys: &Keys::default() }.deserialize(d).map(Parsed)
+        let keys = Keys::default();
+        let v = Make { left: MAX_JSON_DEPTH, wire: false, keys: &keys }.deserialize(d)?;
+        Ok(Parsed { v, far: keys.far.get() })
     }
 }
 
 /// The keys of the dicts being read: rows have the same ones, which are then made once.
 #[derive(Default)]
-pub struct Keys(RefCell<Vec<Option<Rc<str>>>>);
+pub struct Keys {
+    kept: RefCell<Vec<Option<Rc<str>>>>,
+    /// A float read may be an integer outside i64 (`Parsed`).
+    far: Cell<bool>,
+}
 
 impl Keys {
     fn get(&self, k: &str) -> Rc<str> {
-        let mut kept = self.0.borrow_mut();
+        let mut kept = self.kept.borrow_mut();
         if kept.is_empty() {
             kept.resize(64, None);
         }
@@ -195,10 +207,13 @@ impl<'de> Visitor<'de> for Make<'_> {
     fn visit_i64<E>(self, n: i64) -> Result<Value, E> {
         Ok(Value::Int(n))
     }
-    fn visit_u64<E>(self, n: u64) -> Result<Value, E> {
-        Ok(i64::try_from(n).map_or(Value::Float(n as f64), Value::Int))
+    fn visit_u64<E: serde::de::Error>(self, n: u64) -> Result<Value, E> {
+        i64::try_from(n).map_or_else(|_| self.visit_f64(n as f64), |i| Ok(Value::Int(i)))
     }
     fn visit_f64<E>(self, x: f64) -> Result<Value, E> {
+        if x.abs() >= i64::MAX as f64 {
+            self.keys.far.set(true);
+        }
         Ok(Value::Float(x))
     }
     fn visit_str<E>(self, s: &str) -> Result<Value, E> {
@@ -249,7 +264,7 @@ impl Visitor<'_> for Key<'_> {
     }
 }
 
-/// Exactly one JSON value of type `T`, after the byte scan.
+/// Exactly one JSON value of type `T`.
 fn one<T: serde::de::DeserializeOwned>(text: &str) -> Exec<T> {
     let mut de = serde_json::Deserializer::from_str(text);
     de.disable_recursion_limit();

@@ -261,6 +261,8 @@ typedef struct ModuleDef {
 } ModuleDef;
 
 typedef struct Program {
+    int nstrs;
+    Str *strs;
     int nfiles;
     const FileInfo *files;
     const Site *sites;
@@ -369,6 +371,7 @@ Str *v2_str_new(const char *p, size_t n);
 Str *v2_str_alloc(size_t n); /* n bytes to fill, NUL after them */
 Str *v2_str_char(const char *p, size_t n); /* the text of one character, of n bytes */
 Str *v2_str_int(int64_t i);
+Str *v2_key(const char *p, size_t n); /* a key of data, which other dicts may have too: made once */
 /* A piece of an f-string. */
 typedef struct {
     const char *p;
