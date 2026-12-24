@@ -976,7 +976,7 @@ impl Resolver<'_> {
                 _ => String::new(),
             };
             // `"tools\node"`: `\n` became a line break (18.5).
-            let hint = crate::config::configured_escape_hint(Path::new(name), from, &spec.id).map_or(hint, |h| format!("; {h}"));
+            let hint = crate::config::configured_escape_hint(Path::new(name), from, "program").map_or(hint, |h| format!("; {h}"));
             return Err(NotFound::broken(format!("language '{}' program '{}' not found (set by {}){hint}", spec.id, shown_program(name), set_by(from)), command_words, from));
         };
         let mut argv = vec![path.into_os_string()];
@@ -2197,7 +2197,7 @@ mod tests {
         // for the name of v2.toml's own folder, which the user didn't write.
         let d = temp("escape");
         let toml = ConfigSource::Project(d.join("v2.toml"));
-        let hint = |example: &str| format!(r#"in "…", a backslash starts an escape (\n is a line break, \t a tab): write the path in single quotes, as in {example}"#);
+        let hint = |example: &str| format!(r#"in "…", a backslash starts an escape (\n is a line break, \t a tab): write the path with / or in single quotes, as in {example}"#);
         let js = |program: &Path, from: ConfigSource| {
             let cfg = with_command("js", &[&program.to_string_lossy()], from);
             resolve_with(&cfg, &lookup(&[]), &fake(|_| says("v22.13.0")), &mut ProbeCache::off(), "js").unwrap_err().message
@@ -2206,11 +2206,11 @@ mod tests {
         let m = js(&program, toml.clone());
         let shown = crate::syntax::span::shown_path(&program.display().to_string());
         assert!(m.starts_with(&format!("language 'js' program '{shown}' not found")), "{m}");
-        assert!(m.ends_with(&format!("; {}", hint(r"program = ['a\new']"))), "{m}");
+        assert!(m.ends_with(&format!("; {}", hint(r#"program = ["a/new", …]"#))), "{m}");
         assert!(!js(&program, ConfigSource::Env("V2_LANG_JS".into())).contains("backslash"));
         let cfg = with_command("py", &[&d.join("Python311\tpython.exe").to_string_lossy()], toml.clone());
         let nf = resolve_with(&cfg, &lookup(&[]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
-        assert!(nf.message.ends_with(&format!("; {}", hint(r"program = ['a\new']"))), "{}", nf.message);
+        assert!(nf.message.ends_with(&format!("; {}", hint(r#"program = ["a/new", …]"#))), "{}", nf.message);
         let want = "bin/python";
         let venv_says = |venv: &Path, from: ConfigSource| {
             let cfg = Config { python_venv: Some(Sourced { value: venv.to_path_buf(), from }), ..Config::default() };
@@ -2218,7 +2218,7 @@ mod tests {
         };
         let venv = d.join("work\new");
         let shown = crate::syntax::span::shown_path(&venv.display().to_string());
-        assert_eq!(venv_says(&venv, toml.clone()), format!("[python] venv '{shown}' has no {want}: {}", hint(r"venv = 'a\new'")));
+        assert_eq!(venv_says(&venv, toml.clone()), format!("[python] venv '{shown}' has no {want}: {}", hint(r#"venv = "a/new""#)));
         // A folder named with a control character: no such hint, and
         // the command to make the venv shows it escaped, as every printed path (2.1).
         let odd = d.join("a\u{1b}b");

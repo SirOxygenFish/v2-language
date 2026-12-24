@@ -2585,8 +2585,8 @@ and must contain `{file}`; a `py`, `js` or `lua` program is the program and its 
 an array of strings; `flags` is always an array. Relative paths are relative to the folder of the
 `v2.toml`, and a `venv` or a command's first word that starts with `~` is in your home folder;
 nothing else is expanded (`$HOME`: the message says so). In `"…"` a backslash starts an escape
-(`"a\new"` holds a line break): write such a path in single quotes, `'a\new'`; a path that holds
-such a character says so.
+(`"a\new"` holds a line break): write the path with `/`, `"a/new"`, or in single quotes, `'a\new'`,
+when a backslash is part of a name; a path that holds such a character says so.
 
 ```toml
 [lang.py]

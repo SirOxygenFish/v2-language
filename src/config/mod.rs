@@ -348,16 +348,13 @@ pub(crate) fn unexpanded(text: &str) -> Option<&str> {
 
 /// A path from a `"…"` TOML string holding what its backslash escapes made (`\n` a line break,
 /// `\t` a tab, `\b`, `\f`, `\r`, `\e`): the hint that says so and what to write (18.5), with an
-/// example for `key` (`venv`, or an engine's `program`).
+/// example for `key` (`venv`, or a command's: `program`, `run`, `build`, `adapter`).
 pub(crate) fn escape_hint(written: &str, key: &str) -> Option<String> {
     if !written.contains(char::is_control) {
         return None;
     }
-    let example = match key {
-        "venv" => r"venv = 'a\new'",
-        _ => r"program = ['a\new']",
-    };
-    Some(format!(r#"in "…", a backslash starts an escape (\n is a line break, \t a tab): write the path in single quotes, as in {example}"#))
+    let example = if key == "venv" { r#""a/new""# } else { r#"["a/new", …]"# };
+    Some(format!(r#"in "…", a backslash starts an escape (\n is a line break, \t a tab): write the path with / or in single quotes, as in {key} = {example}"#))
 }
 
 /// `escape_hint` for a configured path, by the part its `v2.toml` wrote: a relative one is
@@ -558,7 +555,7 @@ fn read_file(cfg: &mut Config, path: &Path, overrides: &Overrides) -> Result<(),
         if let Some((section, rest)) = one_line {
             message.push_str(&format!("\n  hint: a section's name goes on a line of its own, its keys on the lines below it:\n    [{}]\n    {}", section.trim(), rest.trim()));
         } else if (message.contains("escape") || message.contains("unicode")) && line_text.is_some_and(|l| l.contains('\\')) {
-            message.push_str("\n  hint: in \"…\", a backslash starts an escape: write a path with one in single quotes, as in venv = 'a\\new'");
+            message.push_str("\n  hint: in \"…\", a backslash starts an escape: write the path with / or in single quotes, as in venv = \"a/new\"");
         } else if let Some(hint) = e.span().and_then(|span| bare_key_hint(text, span.start, &message)) {
             message.push_str(&format!("\n  hint: {hint}"));
         } else if let Some((key, value)) = line_text.and_then(|l| l.split_once('=')).map(|(k, v)| (k.trim(), v.trim())) {
@@ -1149,7 +1146,7 @@ mod tests {
     #[test]
     fn windows_habits_get_hints() {
         // A path in "…" reads its backslashes as escapes: the hint says what to write (18.5).
-        let hint = "\n  hint: in \"…\", a backslash starts an escape: write a path with one in single quotes, as in venv = 'a\\new'";
+        let hint = "\n  hint: in \"…\", a backslash starts an escape: write the path with / or in single quotes, as in venv = \"a/new\"";
         for toml_text in ["[python]\nvenv = \"C:\\Users\\me\\proj\\.venv\"\n", "[python]\nvenv = \"D:\\projects\\new\\.venv\"\n"] {
             let e = project("backslash", toml_text).unwrap_err().0;
             assert!(e.contains(": config error: ") && e.ends_with(hint), "{toml_text:?}: {e}");

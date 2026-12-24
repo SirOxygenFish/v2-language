@@ -131,7 +131,7 @@ impl Registry {
                 None => String::new(),
             };
             if c.program_from.is_none() {
-                if let Some(h) = crate::config::configured_escape_hint(std::path::Path::new(program), &source, "command") {
+                if let Some(h) = crate::config::configured_escape_hint(std::path::Path::new(program), &source, c.kind.key()) {
                     hint = format!("; {h}");
                 }
             }
@@ -323,6 +323,26 @@ mod tests {
         }
         assert!(!reg.engine_available("python"));
         assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn an_escape_in_a_custom_languages_command_names_its_key() {
+        // 18.5, DOCS 14: "tools\new" in a TOML "…" holds a line break: what to write, for the key it is in.
+        let d = crate::testing::temp("customescape");
+        let toml = r#"[lang.r1]
+run = ["tools\new", "{file}"]
+[lang.b1]
+build = ["tools\new", "{file}", "{out}"]
+[lang.a1]
+adapter = ["tools\new"]
+"#;
+        std::fs::write(d.join("v2.toml"), toml).unwrap();
+        let cfg = crate::config::load(&d).unwrap();
+        let reg = Registry::new(Rc::new(cfg), Box::new(Counting(Rc::default())), Lookup::default(), ProbeCache::off());
+        for (tag, key) in [("r1", "run"), ("b1", "build"), ("a1", "adapter")] {
+            let nf = reg.resolve_custom(reg.canonical(tag).unwrap()).unwrap_err();
+            assert!(nf.message.ends_with(&format!("write the path with / or in single quotes, as in {key} = [\"a/new\", …]")), "{}", nf.message);
+        }
     }
 
     #[test]
