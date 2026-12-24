@@ -189,6 +189,31 @@ impl Str {
         }
         assert!(left.is_empty(), "parts of another length");
         // SAFETY: every byte is written, and texts one after the other are UTF-8.
+        unsafe { Str::written(text) }
+    }
+
+    /// `part`, which isn't empty, `count` times in one allocation.
+    pub fn repeated(part: &str, count: usize) -> Str {
+        let part = part.as_bytes();
+        let mut text = Rc::<[u8]>::new_uninit_slice(part.len() * count);
+        let to = Rc::get_mut(&mut text).expect("a new one");
+        if let [one] = part {
+            to.fill(std::mem::MaybeUninit::new(*one));
+        } else {
+            to[..part.len()].write_copy_of_slice(part);
+            let mut done = part.len();
+            while done < to.len() {
+                let more = done.min(to.len() - done);
+                to.copy_within(..more, done);
+                done += more;
+            }
+        }
+        // SAFETY: every byte is written: `part` over and over.
+        unsafe { Str::written(text) }
+    }
+
+    /// SAFETY: every byte of `text` is written, and they are UTF-8.
+    unsafe fn written(text: Rc<[std::mem::MaybeUninit<u8>]>) -> Str {
         Str(Repr::Fixed(unsafe { Rc::from_raw(Rc::into_raw(text.assume_init()) as *const str) }))
     }
 

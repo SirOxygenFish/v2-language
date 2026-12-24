@@ -238,20 +238,11 @@ fn repeat_str(s: &str, count: i64) -> Exec<Value> {
     if n == 0 {
         return Ok(Value::str(""));
     }
-    let mut out = Vec::new();
-    if out.try_reserve_exact(n).is_err() {
+    // No room for a string ends the program: a big one is asked for first.
+    if n > 1 << 16 && Vec::<u8>::new().try_reserve_exact(n).is_err() {
         return value_error("repetition result too large");
     }
-    if let [one] = s.as_bytes() {
-        out.resize(n, *one);
-    } else {
-        out.extend_from_slice(s.as_bytes());
-        while out.len() < n {
-            out.extend_from_within(..out.len().min(n - out.len()));
-        }
-    }
-    // SAFETY: `s` over and over.
-    Ok(Value::str(unsafe { std::str::from_utf8_unchecked(&out) }))
+    Ok(Value::Str(value::Str::repeated(s, count as usize)))
 }
 
 fn repeat_list(items: &[Value], count: i64) -> Exec<Value> {

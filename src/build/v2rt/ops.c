@@ -192,8 +192,12 @@ static int repeat_str(Str *s, int64_t count, V *out) {
     if (repeat_capacity(s->len, count, (uint64_t)1 << 30, "bytes of text", "1 GiB", &n)) return 1;
     Str *r = v2_str_try(n);
     if (!r) return v2_fail("ValueError", "repetition result too large");
-    if (n) memcpy(r->p, s->p, s->len);
-    if (n) repeat(r->p, s->len, n);
+    if (s->len == 1) {
+        memset(r->p, s->p[0], n);
+    } else if (n) {
+        memcpy(r->p, s->p, s->len);
+        repeat(r->p, s->len, n);
+    }
     v2_put(out, v2_str(r));
     return 0;
 }

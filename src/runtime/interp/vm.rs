@@ -11,7 +11,7 @@ use crate::runtime::env::{self, declare_at, lookup, new_frame, AssignError, Env,
 use crate::runtime::error::{Exec, Flow};
 use crate::runtime::methods::{self, DICT_METHODS, LIST_METHODS};
 use crate::runtime::ops;
-use crate::runtime::value::{copied, int_text, push_int, Callable, Value};
+use crate::runtime::value::{copied, extend, int_text, push_int, Callable, Value};
 use crate::syntax::ast::{Arg, BinOp, Expr, ExprKind, ForIter, FuncBody, FuncDecl, Layout, Name, Stmt, StmtKind, UnOp};
 use crate::syntax::span::Span;
 
@@ -888,10 +888,7 @@ macro_rules! op_arms {
                 $s.vm.args.last_mut().expect("a call").named.push(($code.keys[k as usize].clone(), v));
             }
             Op::ArgSpread { src, site } => match $s.take_reg($base + src as usize).expect("an argument") {
-                Value::List(l) => {
-                    let items = l.borrow();
-                    $s.vm.args.last_mut().expect("a call").pos.extend(items.iter().cloned());
-                }
+                Value::List(l) => extend(&mut $s.vm.args.last_mut().expect("a call").pos, &l.borrow()),
                 other => {
                     let span = $code.sites[site as usize].span;
                     let flow = $s.fail_at::<()>("TypeError", format!("spread argument must be a list, got {}", other.type_name()), span).unwrap_err();
@@ -1700,6 +1697,7 @@ impl Interp {
                 }
                 (Some(Value::Dict(d)), Some(Value::Str(key))) => d.borrow().get(key).cloned(),
                 (Some(Value::Str(s)), Some(Value::Int(i))) => self.chars.char_at(s, *i).map(Value::Str),
+                (Some(Value::Bytes(b)), Some(Value::Int(i))) => crate::runtime::methods::normalize(*i, b.len()).map(|n| Value::Int(b[n].into())),
                 _ => None,
             }
         };

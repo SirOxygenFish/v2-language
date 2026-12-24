@@ -1,0 +1,41 @@
+// "text" * n and [items] * n, against one added after the other; bytes by their place.
+func added(part, n) {
+    let out = part[0:0]
+    for i in 0..n { out = out + part }
+    return out
+}
+func go() {
+    let wrong = []
+    for part in ["", "-", "ab", "é", "żół", "abcdefghijklmnopqrstuvwxyz0123456789"] {
+        for n in 0..70 {
+            let s = part * n
+            if s != added(part, n) || len(s) != len(part) * n || n * part != s { wrong.push([part, n]) }
+        }
+    }
+    let o = {}
+    for part in [[], [1], [1, 2.5, null], ["a", [1]], [o, o]] {
+        for n in 0..20 {
+            let xs = part * n
+            if xs != added(part, n) || len(xs) != len(part) * n { wrong.push([part, n]) }
+        }
+    }
+    // What is repeated is the same object each time, and counted as often.
+    let shared = [o] * 5
+    o.x = 1
+    print(shared, wrong)
+    let data = "aé\0z".encode()
+    let seen = []
+    for i in -5..5 { seen.push(data[i:i + 1] == "".encode() ? null : len(data[i:i + 1])) }
+    print(data[0], data[1], data[2], data[3], data[4], data[-1], data[-5], seen)
+    let total = 0
+    for i in 0..len(data) { total += data[i] }
+    return total
+}
+print(go(), go())
+for f in [() => "ab".encode()[2], () => "ab".encode()[-3], () => "".encode()[0], () => "ab" * -1, () => "ab" * 1.5, () => "ab" * 9223372036854775807, () => "ab" * 600000000] {
+    try {
+        print(f() == "")
+    } catch e {
+        print("${e.type}: ${e.message}")
+    }
+}
