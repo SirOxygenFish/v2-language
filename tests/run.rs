@@ -5787,9 +5787,10 @@ fn a_backslash_is_part_of_a_name() {
     // A built program as the run.
     write("app.v2", r#"try { read_file("a\\b.txt") } catch e { print(e.hint) }
 print(exec(["x\\y"]).stdout.trim(), exists("~\\x"))
+try { list_dir("~\\x") } catch e { print(e.message, e.hint) }
 "#);
     let path = std::env::join_paths(std::iter::once(proj.join("bin")).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
-    let want = "relative paths start in the folder you ran v2 from; for the file next to the script: read_file(\"${script_dir()}/a\\\\b.txt\")\nran false\n";
+    let want = "relative paths start in the folder you ran v2 from; for the file next to the script: read_file(\"${script_dir()}/a\\\\b.txt\")\nran false\ncannot list '~\\x': No such file or directory null\n";
     let (code, stdout, stderr) = run_in_home(&home.0, &["proj/app.v2"], &[("PATH", &path)]);
     assert_eq!((code, stdout.as_str()), (Some(0), want), "{stderr}");
     let (code, _, stderr) = run_in_home(&home.0, &["build", "proj/app.v2"], &[]);

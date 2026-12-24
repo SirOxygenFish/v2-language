@@ -578,8 +578,6 @@ fn file_error_hint<T>(verb: &str, path: &str, e: &std::io::Error, hint: Option<S
         _ => os_message(e),
     };
     let err = ErrorValue::new("IOError", format!("cannot {verb} '{}': {why}", shown_path(path)));
-    let home = "HOME";
-    let tilde = path == "~" || path.starts_with("~/") || path.starts_with("~\\");
     if path.chars().any(char::is_control) {
         let _ = err
             .hint
@@ -596,10 +594,6 @@ fn file_error_hint<T>(verb: &str, path: &str, e: &std::io::Error, hint: Option<S
         let _ = err.hint.set("a @py block removes a folder with what is in it: @py(path) { import shutil; shutil.rmtree(path) }".into());
     } else if let Some(h) = unicode_twin_hint(path, e) {
         let _ = err.hint.set(h.into());
-    } else if tilde && !p.exists() {
-        // A shell expands them, V2 doesn't (5.10); `$env:X\…` fails as a bad name, not as missing.
-        let write = if path == "~" { format!("env(\"{home}\")") } else { format!("env(\"{home}\") + \"{}\"", &path[1..]) };
-        let _ = err.hint.set(format!("V2 doesn't expand ~ in paths: write {write}").into());
     } else if let Some(var) = crate::config::unexpanded(path).filter(|_| !p.exists()) {
         let name = var.trim_matches(['%', '$', '{', '}']).trim_start_matches("env:");
         let _ = err.hint.set(format!("V2 doesn't expand {var} in paths: write env(\"{}\") in its place", name).into());
