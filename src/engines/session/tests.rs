@@ -698,7 +698,6 @@ fn conda_run_without_no_capture_output_is_named() {
     );
     assert_eq!(wrapper_note("py", &argv(&["/opt/mamba", "run", "--no-capture-output", "-n", "x", "python"]), false, false), general);
     assert_eq!(wrapper_note("py", &argv(&["micromamba", "run", "-p", "/envs/x", "python"]), false, false), general);
-    assert!(wrapper_note("js", &argv(&["conda", "run", "-n", "web", "node"]), false, false).ends_with("; conda run passes them through only with --no-capture-output: add it after run, or name the environment's node in [lang.js] program"));
     // Its hello came (capture mode writes it when the program has ended): not "without a word".
     let held = "; it ended before V2 could talk to it over its standard input and output: a command that runs it through another program must pass them through";
     assert_eq!(wrapper_note("py", &argv(&["/usr/bin/env", "python3"]), false, true), held);
@@ -713,6 +712,11 @@ fn conda_run_without_no_capture_output_is_named() {
     assert_eq!(
         wrapper_note("js", &argv(&["micromamba", "run", "-p", "/envs/web", "node"]), true, false),
         format!("{pipes}; micromamba run closes them: name the environment's node in [lang.js] program")
+    );
+    // lua has two pipes of its own too, and its environment a lua.
+    assert_eq!(
+        wrapper_note("lua", &argv(&["conda", "run", "-n", "web", "lua"]), true, false),
+        format!("{pipes}; conda run closes them, even with --no-capture-output: name the environment's lua (envs/web/bin/lua in conda's folder) in [lang.lua] program")
     );
     assert_eq!(wrapper_note("js", &argv(&["/usr/local/bin/wrap", "node"]), true, false), pipes);
     assert_eq!(

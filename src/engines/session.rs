@@ -172,8 +172,8 @@ pub fn worker_command(e: &ResolvedEngine, adapter: &Path) -> (Vec<OsString>, Vec
 /// What a worker that exited with code 0 during startup means (8.4): V2 speaks to the program over
 /// a channel (`channel`) that a wrapper in the command may keep for itself, as `conda run` does
 /// (`conda_run_advice`: then what to write instead). `id`: the engine's; `fds`: the worker speaks
-/// on two pipes of its own (js, 9.9); `hello`: its `hello` arrived (a wrapper that held the
-/// program's output until it ended), so it wasn't "without a word".
+/// on two pipes of its own (js and lua, 9.9); `hello`: its `hello` arrived (a wrapper that held
+/// the program's output until it ended), so it wasn't "without a word".
 fn wrapper_note(id: &str, argv: &[OsString], fds: bool, hello: bool) -> String {
     let (over, must) = channel(fds);
     let mut note = if hello {
@@ -200,7 +200,7 @@ fn node_options_note(key: &str) -> String {
 }
 
 /// How V2 talks to a worker (8.4, 9.9), and what a command that runs it through another program
-/// must do with that: two pipes it inherits, named in `V2_VEP_FDS` (`fds`: js), or its
+/// must do with that: two pipes it inherits, named in `V2_VEP_FDS` (`fds`: js and lua), or its
 /// standard input and output.
 fn channel(fds: bool) -> (&'static str, &'static str) {
     if fds {
@@ -214,8 +214,8 @@ fn channel(fds: bool) -> (&'static str, &'static str) {
 /// alone (8.4, 19.2): what to write instead. `conda run` passes standard input and output through
 /// only with `--no-capture-output` (or `--live-stream`); micromamba's `run` (mamba 2's too) passes
 /// them through and has no such option, so py through it gets no advice, but for `mamba` after a
-/// failure (`failed`): mamba 1 hands `run` to conda's. With `fds` (js) each of them closes
-/// the two pipes, so only naming the environment's node works. `None` for any other command.
+/// failure (`failed`): mamba 1 hands `run` to conda's. With `fds` (js and lua) each of them closes
+/// the two pipes, so only naming the environment's own program works. `None` for any other command.
 fn conda_run_advice(id: &str, argv: &[OsString], fds: bool, failed: bool) -> Option<String> {
     let words: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let stem = |w: &str| Path::new(w).file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -227,16 +227,15 @@ fn conda_run_advice(id: &str, argv: &[OsString], fds: bool, failed: bool) -> Opt
     if passed && !fds {
         return None;
     }
-    // `-n sales`, `--name sales` or `--name=sales`: the environment's own python or node.
+    // `-n sales`, `--name sales` or `--name=sales`: the environment's own python, node or lua.
     let name = words[run + 1..].windows(2).find(|w| w[0] == "-n" || w[0] == "--name").map(|w| w[1].clone());
     let name = name.or_else(|| words[run + 1..].iter().find_map(|w| w.strip_prefix("--name=").map(str::to_string)));
-    let (program, place) = match (id, name) {
-        ("py", Some(n)) => ("python", format!(" (envs/{n}/bin/python in {tool}'s folder)")),
-        ("py", None) => ("python", String::new()),
-        // `fds` is js: an environment's node is in its bin folder.
-        (_, Some(n)) if fds => ("node", format!(" (envs/{n}/bin/node in {tool}'s folder)")),
-        _ => ("node", String::new()),
+    let program = match id {
+        "py" => "python",
+        "js" => "node",
+        _ => id,
     };
+    let place = name.map_or_else(String::new, |n| format!(" (envs/{n}/bin/{program} in {tool}'s folder)"));
     Some(if fds {
         let even = if tool == "conda" { ", even with --no-capture-output" } else { "" };
         format!("{tool} run closes them{even}: name the environment's {program}{place} in [lang.{id}] program")
