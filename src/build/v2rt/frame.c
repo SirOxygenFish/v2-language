@@ -16,6 +16,15 @@ void v2_ended(Frame **F, int nf, V *t, int nt, V *L, int nl) {
     fprintf(stderr, "v2: internal error: a function returned while it held something\n");
     abort();
 }
+
+void v2_sure(const V *v, unsigned kinds, unsigned items, const char *at) {
+    int bad = !(kinds >> v->t & 1);
+    const List *l = v->t == T_LIST ? (const List *)v->o : NULL;
+    for (size_t i = 0; l && i < l->len && i < 100; i++) bad |= !(items >> l->items[i].t & 1);
+    if (!bad) return;
+    fprintf(stderr, "v2: internal error: %s: %s value, which the build ruled out (%x, %x)\n", at, v2_a_type_name(*v), kinds, items);
+    abort();
+}
 #endif
 
 Frame *v2_frame(const Layout *l, Frame *parent) {

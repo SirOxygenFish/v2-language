@@ -1,0 +1,130 @@
+assigned: str text
+op=: float 0.5
+in a branch: null null
+in a loop: list [1]
+a range's name: int 0
+then: str changed
+a range's name: int 1
+then: str changed
+an item: float 2.5
+a key: str one
+a value: bool true
+a place: int 0
+its item: str a
+a character: str é
+a byte: int 169
+caught: str no
+its data: float 1.5
+then: float 2.5
+outside: int 1
+a file's name: str by a function
+a closure's name: float 0.5
+before its let: list [1, 0, "by name 0", 1]
+the one outside: str by name 1
+a library's name before its let: list ["func", "int", "func", "int"]
+a function's name: str func
+then: float 2.5
+a function replaced: str another 1
+by place: list [1, "a"]
+by name: list [1, 2.5]
+a default: list [1, 1]
+only a default: list [1, "none"]
+by place: list [1, 2, [3]]
+a spread: list [1.5, "b", [null]]
+the rest: list [1, 2, [3, "c"]]
+one of the rest: list [1, "r"]
+one of a spread: list [2, "b"]
+a parameter changed: list ["one", 2]
+map: list [2, 4]
+map again: list ["abab"]
+filter: list [1]
+filter again: list [1.5]
+a sort's key: list [[1, 2, 3], ["a", "b"]]
+a function given: list [0.5, "1!"]
+a function in a dict: str xx
+one in a list: float 2.5
+by its key: float 3.0
+a made function: float 2.5
+made again: str ab
+a result: int 1
+a result: str text
+a result: null null
+a result: float 2.5
+a result: list ["no"]
+a result: bool true
+a result: null null
+nothing returned: list [1, null]
+a loop left: null null
+one that isn't: int 4
+a try: list [1, "caught", null]
+another: list [1, "caught"]
+a finally: list [null, "at last"]
+its own result: str done
+pushed: str p
+a spread pushed: float 2.5
+inserted: float 0.5
+set: null null
+set with op=: float 0.25
+the last out: null null
+added: str s
+times: str m
+a slice: str c
+by another name: float 1.5
+in a copy: str deep
+in a slice: null null
+in a sum: bool true
+in a repeated one: float 4.5
+in a mapped one: dict {"k": 1}
+in a filtered one: str f
+in a loop: float 0.25
+got: str default
+got nothing: null null
+inserted by name: str n
+by a function: str g
+in a dict: str h
+out of a dict: float 2.5
+by a closure: str closure
+in its own loop: list [0.5, 1.0]
+a field: str text
+a written key: float 0.5
+a worked out key: null null
+op= on one: float 1.0
+op= on a field: float 0.5
+made with one: str made
+by another name: list [1]
+in a copy: str deep
+out of its values: float 1.5
+in a loop: bool true
+got: str got
+got a default: float 2.5
+removed: null null
+read by one worked out: str m
+and set by one: list [true, 1, 2.5]
+not in a copy: list [1, "copy"]
+worked out, in a copy: float 1.5
+got nothing: null null
+a default: str d
+a new key: str new
+another file's name: int 1
+its list: float 1.5
+changed from here: str from here
+its function: int 1
+and again: str s
+replaced: str replaced
+a name added there: float 1.5
+picked: null null
+either: int 2
+either dict: list [1, "s"]
+and: str s
+or: str s
+if null: str s
+not null: int 2
+maybe: int 1
+maybe not: null null
+a float in it: list [3, 3.5, 2.0, 1.5, 2.0, 4, 0.5, 4.0, 2.0]
+text: list ["st", "ss", "ss", "b", "ab"]
+bytes: list [98, "ab"]
+numbers: list [2, 1.5, 3, 2.6, 0.5, 9, "s", 3, 1.5]
+made: list [4, 2.0, "2", true, 1, "int", 3]
+deep: str deep
+after an error: list [2, "k"]

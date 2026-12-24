@@ -7,7 +7,7 @@
 //! null when free) and its open frames `F`; an error jumps to the innermost handler, which
 //! releases what is live above it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,10 @@ use std::rc::Rc;
 
 use indexmap::IndexSet;
 
+mod known;
+
 use super::packed::Ask;
+use super::typed::{infer, Held};
 use crate::engines::imports::FileScope;
 use crate::runtime::builtins::BUILTINS;
 use crate::runtime::interp::pairs_texts;
@@ -124,7 +127,17 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
             }
         }
     }
-    gen.typed = super::typed::Plan::new(&typed_files);
+    // The file each import statement finds.
+    let entry = &sm.file(file).path;
+    let finds = outcomes.iter().filter_map(|(&at, found)| match found {
+        Found::Module(p) if p == entry => Some((at, file.0)),
+        Found::Module(p) => match parsed.get(p) {
+            Some(Parsed::Ok { file, .. }) => Some((at, file.0)),
+            _ => None,
+        },
+        _ => None,
+    });
+    gen.typed = super::typed::Plan::new(&typed_files, &finds.collect());
     let c = gen.program(file, &program);
     let nfiles = gen.files.len();
     // Next to the script as it was named (a link's own folder, not its target's: DOCS 15.1).
@@ -744,17 +757,20 @@ struct FinCtx {
 
 /// A scope open in the C function being written: a frame (its C expression), or a scope whose
 /// slots are C variables, `L[base..base + n]` (23.2): a body nothing in which makes a closure, or
-/// such a function's own scope, whose first slots are its `args` arguments (`Fun.args`).
+/// such a function's own scope, whose first slots are its `args` arguments (`Fun.args`). `held`: how each
+/// slot is kept, the arguments' first.
 #[derive(Clone)]
 enum Sc {
     Heap(String),
-    Reg { base: usize, n: usize, layout: String, args: usize },
+    Reg { base: usize, n: usize, layout: String, args: usize, held: Rc<[Held]> },
 }
 
-/// Where a slot is: in a frame (its C expression), or a C variable, `hops` scopes out.
+/// Where a slot is: in a frame (its C expression), a C variable, `hops` scopes out, or a C number of a
+/// `kind`, `var`, with a C variable of its own, `slot`, for where a `V` is needed (`Gen::value_at`).
 enum At {
     Heap(String),
     Reg(String, u32),
+    Number { var: String, kind: u16, slot: String },
 }
 
 impl At {
@@ -762,6 +778,7 @@ impl At {
         match self {
             At::Heap(f) => format!("{f}->s[{index}]"),
             At::Reg(v, _) => v.clone(),
+            At::Number { var, .. } => unreachable!("{var} is no V"),
         }
     }
 
@@ -771,13 +788,22 @@ impl At {
         match self {
             At::Heap(f) => format!("{f}, 0"),
             At::Reg(_, hops) => format!("NULL, {hops}"),
+            At::Number { var, .. } => unreachable!("{var} goes by no name"),
         }
     }
+}
+
+/// The C number of a name whose slot is `slot`: `i3` or `f3` of `L[3]`, `ai0` of the argument `A[0]`.
+fn number_of(slot: &str, kind: u16) -> String {
+    let (array, k) = slot.trim_end_matches(']').split_once('[').expect("an array's");
+    format!("{}{}{k}", if array == "L" { "" } else { "a" }, if kind == infer::FLOAT { "f" } else { "i" })
 }
 
 /// A slot of `L` made one that isn't declared yet, around its number: a line of its own, which
 /// `close_function` finds again.
 const EMPTY: (&str, &str) = ("    L[", "].t = T_EMPTY;\n");
+/// The same for the slot of a C number that is declared now, which only what looks for names there sees.
+const SEEN: (&str, &str) = ("    L[", "].t = T_NULL;\n");
 
 /// The state of the C function being written.
 #[derive(Default)]
@@ -792,9 +818,11 @@ struct Fun {
     /// The frame outside `scopes[0]`, and which of the scopes there are frames, innermost first.
     root: String,
     outer: Rc<[bool]>,
-    /// Which arguments of a function without a frame are copied from the caller's `a[]` to its own
-    /// `A[]`: those it never assigns to, when it has a loop, which a pointer to them makes slower.
+    /// Which arguments of a function without a frame are its own, in `A[]`, not the caller's in `a[]`: those it
+    /// never assigns to, copied when it has a loop, which a pointer to them makes slower, and the C numbers.
     args: Vec<bool>,
+    /// The C numbers among the names of its scopes.
+    numbers: BTreeSet<String>,
     /// `L`'s slots in use, and the most ever.
     nl: usize,
     max_l: usize,
@@ -950,6 +978,12 @@ fn byte(text: &str) -> Option<u8> {
 /// The C that lets go of the temporaries `k`, a line each.
 fn let_go(k: std::ops::Range<usize>) -> String {
     k.map(|k| format!("v2_rel(&t[{k}]);\n")).collect()
+}
+
+/// What `v2_index_slow` may add to the error of an item of `obj` that isn't there.
+fn index_flags(obj: &Expr) -> u8 {
+    let args = matches!(&obj.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Name(n, _) if &**n == "args"));
+    1 | if args { 2 } else { 0 }
 }
 
 struct Gen<'a> {
@@ -1233,16 +1267,33 @@ impl<'a> Gen<'a> {
         if h < n {
             return match &self.f.scopes[n - 1 - h] {
                 Sc::Heap(e) => At::Heap(e.clone()),
-                Sc::Reg { base, args, .. } => At::Reg(match (index as usize).checked_sub(*args) {
-                    Some(k) => format!("L[{}]", base + k),
-                    None => format!("{}[{index}]", if self.f.args[index as usize] { "A" } else { "a" }),
-                }, hops),
+                Sc::Reg { base, args, held, .. } => {
+                    let slot = match (index as usize).checked_sub(*args) {
+                        Some(k) => format!("L[{}]", base + k),
+                        None => format!("{}[{index}]", if self.f.args[index as usize] { "A" } else { "a" }),
+                    };
+                    match held[index as usize] {
+                        Held::Number(kind) => At::Number { var: number_of(&slot, kind), kind, slot },
+                        _ => At::Reg(slot, hops),
+                    }
+                }
             };
         }
         // (A function's scopes of C variables aren't there for those made in it, which use none of their names.)
         debug_assert!(self.f.outer.get(h - n).is_none_or(|&frame| frame), "a name used in a function is in a frame");
         let frames = self.f.outer.iter().take(h - n).filter(|&&frame| frame).count() + (h - n).saturating_sub(self.f.outer.len());
         At::Heap(self.f.root.clone() + &"->parent".repeat(frames))
+    }
+
+    /// The C place of a name's value, a `V`: that of a C number gets its value now.
+    fn value_at(&mut self, hops: u32, index: u32) -> String {
+        match self.place(hops, index) {
+            At::Number { var, kind, slot } => {
+                self.line(known::boxed(&slot, kind, &var));
+                slot
+            }
+            at => at.lvalue(index),
+        }
     }
 
     /// What a by-name operation (5.6, 5.9; the runtime's `v2_*_r`) starts from: the innermost
@@ -1282,18 +1333,30 @@ impl<'a> Gen<'a> {
 
     /// A declaration into the innermost scope.
     fn decl(&mut self, slot: u32, r: usize, konst: bool) {
-        let to = self.place(0, slot).lvalue(slot);
-        self.line(format!("v2_decl(&{to}, &t[{r}], {});", konst as i32));
+        match self.place(0, slot) {
+            At::Number { kind, .. } => self.decl_number(slot, &format!("t[{r}].{}", known::parts(kind).1)),
+            at => self.line(format!("v2_decl(&{}, &t[{r}], {});", at.lvalue(slot), konst as i32)),
+        }
     }
 
-    /// A body's scope opened: a frame of `layout` at the next depth, or, for a body nothing in
-    /// which makes a closure (`reusable`), its slots in `L`, empty; then `enter` it.
-    fn open(&mut self, layout: &Layout, reusable: bool) -> Sc {
+    /// The declaration of a name that is a C number, `v` its first value.
+    fn decl_number(&mut self, slot: u32, v: &str) {
+        let At::Number { var, slot, .. } = self.place(0, slot) else { unreachable!("a C number") };
+        self.line(format!("{var} = {v};"));
+        if let Some(k) = slot.strip_prefix("L[") {
+            let _ = write!(self.f.code, "{}{}{}", SEEN.0, k.trim_end_matches(']'), SEEN.1);
+        }
+    }
+
+    /// The scope of `b`, a body, opened: a frame at the next depth, or, when nothing in it makes a
+    /// closure (`unseen_body`), its slots in `L`, empty; then `enter` it.
+    fn open(&mut self, b: &Body) -> Sc {
+        let layout = b.layout.as_ref().expect("a body with a scope");
         let lsym = self.layout(layout, None);
-        if reusable {
+        if unseen_body(b) {
             let (base, n) = (self.f.nl, layout.len());
             self.empty(base..base + n);
-            return Sc::Reg { base, n, layout: lsym, args: 0 };
+            return Sc::Reg { base, n, layout: lsym, args: 0, held: self.typed.body_slots(b) };
         }
         let d = self.f.depth;
         self.f.max_f = self.f.max_f.max(d + 1);
@@ -1310,9 +1373,14 @@ impl<'a> Gen<'a> {
     }
 
     fn enter(&mut self, sc: Sc) {
-        if let Sc::Reg { base, n, .. } = sc {
+        if let Sc::Reg { base, n, args, held, .. } = &sc {
             self.f.nl = base + n;
             self.f.max_l = self.f.max_l.max(self.f.nl);
+            for (k, h) in held[*args..].iter().enumerate() {
+                if let Held::Number(kind) = h {
+                    self.f.numbers.insert(number_of(&format!("L[{}]", base + k), *kind));
+                }
+            }
         }
         self.f.scopes.push(sc);
         self.f.depth += 1;
@@ -1333,8 +1401,13 @@ impl<'a> Gen<'a> {
     fn leave_one(sc: &Sc, depth: usize) -> String {
         match sc {
             Sc::Heap(_) => format!("    if (F[{depth}]) {{ v2_leave(F[{depth}]); F[{depth}] = NULL; }}\n"),
-            Sc::Reg { base, n, .. } => (*base..base + n).map(|k| format!("    v2_rel(&L[{k}]);\n")).collect(),
+            Sc::Reg { base, args, held, .. } => Self::holding(&held[*args..]).map(|k| format!("    v2_rel(&L[{}]);\n", base + k)).collect(),
         }
+    }
+
+    /// The slots that may hold something to let go of.
+    fn holding(held: &[Held]) -> impl Iterator<Item = usize> + '_ {
+        held.iter().enumerate().filter(|(_, h)| **h == Held::Value).map(|(k, _)| k)
     }
 
     /// The code that leaves the open scopes from `depth` to `to`, innermost first.
@@ -1431,7 +1504,7 @@ impl<'a> Gen<'a> {
             let mut out = String::new();
             let _ = writeln!(self.decls, "int mod{k}_{pieces}(Frame *E0);");
             let _ = writeln!(out, "__attribute__((noinline)) int mod{k}_{pieces}(Frame *E0) {{");
-            Self::close_function(&mut out, &body, 0);
+            Self::close_function(&mut out, &body, &[]);
             chunks.push(out);
             pieces += 1;
         }
@@ -1494,6 +1567,12 @@ impl<'a> Gen<'a> {
             let _ = writeln!(out, "    int pk[{}];", f.pks);
         }
         let _ = writeln!(out, "    V rv = V2_NULLV; (void)rv;");
+        for (ty, first) in [("int64_t", 'i'), ("double", 'f')] {
+            let of: Vec<String> = f.numbers.iter().filter(|n| n.starts_with(first)).map(|n| format!("{n} = 0")).collect();
+            if !of.is_empty() {
+                let _ = writeln!(out, "    {ty} {};", of.join(", "));
+            }
+        }
         let _ = writeln!(out, "    enum {{ NT = {}, NF = {}, NL = {} }};", f.max_t.max(1), f.max_f, f.max_l.max(1));
         // A scope's slots that are C variables (23.2): on the heap past as many as temporaries.
         if f.max_l > BIG_TEMPS {
@@ -1531,12 +1610,12 @@ impl<'a> Gen<'a> {
     }
 
     /// What follows a C function's head: its locals, its code, and the two ways out of it: at the end
-    /// or a `return`, where only the function's own names (`own` slots) still hold something, and with
-    /// an error, where anything may.
-    fn close_function(out: &mut String, f: &Fun, own: usize) {
+    /// or a `return`, where only the function's own names (`own`: how each is kept) still hold something,
+    /// and with an error, where anything may.
+    fn close_function(out: &mut String, f: &Fun, own: &[Held]) {
         Self::locals(out, f);
         // (A slot that nothing tells from a declared one needs no T_EMPTY.)
-        let needless = |l: &&str| !f.empties && l.starts_with(EMPTY.0) && l.ends_with(EMPTY.1);
+        let needless = |l: &&str| !f.empties && l.starts_with(EMPTY.0) && (l.ends_with(EMPTY.1) || l.ends_with(SEEN.1));
         f.code.split_inclusive('\n').filter(|l| !needless(l)).for_each(|l| out.push_str(l));
         let end = |out: &mut String, r| {
             for (n, p) in [(f.max_t, "t"), (f.max_l, "L")] {
@@ -1548,12 +1627,12 @@ impl<'a> Gen<'a> {
         };
         let _ = writeln!(out, "L_ret:;");
         if cfg!(debug_assertions) {
-            let _ = writeln!(out, "    v2_ended(F, NF, t, NT, L + {own}, NL - {own});");
+            let _ = writeln!(out, "    v2_ended(F, NF, t, NT, L + {0}, NL - {0});", own.len());
         }
         if f.pks > 0 {
             let _ = writeln!(out, "    v2_rel(&rv);");
         }
-        for k in 0..own {
+        for k in Self::holding(own) {
             let _ = writeln!(out, "    v2_dec(L[{k}]);");
         }
         end(out, 0);
@@ -1583,21 +1662,33 @@ impl<'a> Gen<'a> {
         let sealed = sealed(d);
         let args = d.params.len() + usize::from(d.rest.is_some());
         let own = d.layout.len() - args;
+        let held = self.typed.function_slots(d);
         debug_assert!(d.params.iter().map(|(p, _)| p).chain(&d.rest).map(|p| p.slot).eq(0..args as u32), "a function's arguments are its first names");
         if sealed {
             let looped = matches!(&d.body, FuncBody::Block(b) if looped(&b.stmts));
-            let copied: Vec<bool> = (0..args).map(|k| looped && self.typed.keeps(d, k)).collect();
-            self.f = Fun { scopes: vec![Sc::Reg { base: 0, n: own, layout: layout.clone(), args }], root: "P".into(), outer: outer.clone(), nl: own, max_l: own, args: copied.clone(), err: "L_err".into(), ..Fun::default() };
+            let number = |k: usize| matches!(held[k], Held::Number(_));
+            let mine = (0..args).map(|k| number(k) || looped && self.typed.keeps(d, k)).collect();
+            self.f = Fun { root: "P".into(), outer: outer.clone(), args: mine, err: "L_err".into(), ..Fun::default() };
             for entry in self.typed.fx_entry(d) {
                 self.line(entry);
             }
-            if copied.contains(&true) {
+            if self.f.args.contains(&true) {
                 self.line(format!("V A[{args}];"));
             }
-            for k in (0..args).filter(|&k| copied[k]) {
-                self.line(format!("v2_put(&A[{k}], a[{k}]);"));
+            for (k, (p, _)) in d.params.iter().enumerate() {
+                self.sure_kinds(self.typed.name_kinds(p), infer::ALL, p.span, &format!("a[{k}]"));
+            }
+            for k in 0..args {
+                if let Held::Number(kind) = held[k] {
+                    let (var, field) = (number_of(&format!("A[{k}]"), kind), known::parts(kind).1);
+                    self.line(format!("{} {var} = a[{k}].{field};", if kind == infer::FLOAT { "double" } else { "int64_t" }));
+                } else if self.f.args[k] {
+                    self.line(format!("v2_put(&A[{k}], a[{k}]);"));
+                }
             }
             self.empty(0..own);
+            self.enter(Sc::Reg { base: 0, n: own, layout: layout.clone(), args, held: held.clone() });
+            self.f.depth = 0;
         } else {
             self.f = Fun { scopes: vec![Sc::Heap("E0".into())], root: "E0->parent".into(), outer: outer.clone(), err: "L_err".into(), ..Fun::default() };
         }
@@ -1625,7 +1716,7 @@ impl<'a> Gen<'a> {
         } else {
             let _ = writeln!(out, "int fb{i}(Frame *E0, V *ret) {{");
         }
-        Self::close_function(&mut out, &body, if sealed { own } else { 0 });
+        Self::close_function(&mut out, &body, if sealed { &held[args..] } else { &[] });
         // The defaults, each evaluated in the call frame.
         let has_defaults = d.params.iter().any(|(_, def)| def.is_some());
         if has_defaults {
@@ -1645,7 +1736,7 @@ impl<'a> Gen<'a> {
             self.line("v2_put(out, V2_NULLV);");
             let body = std::mem::take(&mut self.f);
             let _ = writeln!(out, "int fd{i}(int i, Frame *E0, V *out) {{");
-            Self::close_function(&mut out, &body, 0);
+            Self::close_function(&mut out, &body, &[]);
         }
         self.bodies.push(out);
         // The descriptor.
@@ -1847,8 +1938,8 @@ impl<'a> Gen<'a> {
     /// A body in a scope of its own when it has a layout (5.6).
     fn body(&mut self, b: &'a Body) {
         match &b.layout {
-            Some(l) => {
-                let sc = self.open(l, unseen_body(b));
+            Some(_) => {
+                let sc = self.open(b);
                 self.enter(sc);
                 self.hoist(b.funcs.iter().map(|&k| &b.stmts[k]));
                 for s in &b.stmts {
@@ -1866,22 +1957,30 @@ impl<'a> Gen<'a> {
 
     fn stmt(&mut self, s: &'a Stmt) {
         let base = self.f.sp;
+        let used = (self.f.nq, self.f.np, self.f.nx);
         match &s.kind {
             StmtKind::Expr(e) => {
                 let r = self.expr(e);
                 self.line(format!("v2_rel(&t[{r}]);"));
             }
-            StmtKind::Let(name, value) => {
-                let slot = self.place(0, name.slot).lvalue(name.slot);
-                match value {
-                    Some(e) => self.fill(e, &slot, "", |g, r| g.decl(name.slot, r, false)),
-                    None => self.line(format!("V2_SET({slot}, T_NULL, i, 0);")),
+            StmtKind::Let(name, value) => match (self.place(0, name.slot), value) {
+                (At::Number { kind, .. }, Some(e)) => {
+                    let v = self.num(e, kind);
+                    self.decl_number(name.slot, &v);
                 }
-            }
-            StmtKind::Const(name, e) => {
-                let r = self.expr(e);
-                self.decl(name.slot, r, true);
-            }
+                (at, Some(e)) => self.fill(e, &at.lvalue(name.slot), "", |g, r| g.decl(name.slot, r, false)),
+                (at, None) => self.line(format!("V2_SET({}, T_NULL, i, 0);", at.lvalue(name.slot))),
+            },
+            StmtKind::Const(name, e) => match self.place(0, name.slot) {
+                At::Number { kind, .. } => {
+                    let v = self.num(e, kind);
+                    self.decl_number(name.slot, &v);
+                }
+                _ => {
+                    let r = self.expr(e);
+                    self.decl(name.slot, r, true);
+                }
+            },
             StmtKind::Assign { target, op, value } => self.assign(target, *op, value),
             StmtKind::If { arms, else_ } => {
                 let end = self.label();
@@ -2004,6 +2103,7 @@ impl<'a> Gen<'a> {
             }
         }
         self.f.sp = base;
+        (self.f.nq, self.f.np, self.f.nx) = used;
     }
 
     /// A `break`, `continue` or `return` (5.8): through each `finally` from `from` on, innermost
@@ -2086,9 +2186,8 @@ impl<'a> Gen<'a> {
         self.line(format!("for (int k = {lb}; k < NL; k++) v2_rel(&L[k]);"));
         self.line(format!("for (int k = {tb}; k < NT; k++) v2_rel(&t[k]);"));
         if let Some((name, cbody)) = catch {
-            let layout = cbody.layout.as_ref().expect("a catch body has a frame");
             self.f.err = if finally.is_some() { pending.clone() } else { cerr.clone().unwrap_or_else(|| outer.clone()) };
-            let sc = self.open(layout, unseen_body(cbody));
+            let sc = self.open(cbody);
             self.enter(sc);
             let r = self.alloc();
             self.line(format!("V2_SET(t[{r}], T_ERROR, o, &v2_err->h); v2_err = NULL;"));
@@ -2149,36 +2248,35 @@ impl<'a> Gen<'a> {
     }
 
     fn for_loop(&mut self, s: &Stmt, first: &'a Name, second: Option<&'a Name>, iter: &'a ForIter, body: &'a Body) {
-        let layout = body.layout.as_ref().expect("a loop body has a frame");
         let (top, cont, brk) = (self.label(), self.label(), self.label());
         let base = self.f.sp;
         let d = self.f.depth;
         let fins = self.f.fins.len();
         match iter {
             ForIter::Range(a, b) => {
-                let x = self.expr(a);
-                let y = self.expr(b);
-                let (sa, sb) = (self.site(a.span), self.site(b.span));
-                let fail = self.fail();
-                // (An int literal needs no look.)
-                for (e, r, site) in [(a, x, sa), (b, y, sb)] {
-                    if !matches!(e.kind, ExprKind::Int(_)) {
-                        self.line(format!(
-                            "if (t[{r}].t != T_INT) {{ v2_fail_at({site}, \"TypeError\", \"a range needs int bounds, got %s\", v2_type_name(t[{r}])); {fail}; }}"
-                        ));
+                let mut looks = Vec::new();
+                let [x, y] = [a, b].map(|e| {
+                    if self.typed.kinds(e) == infer::INT {
+                        return self.num(e, infer::INT);
                     }
-                }
+                    let (r, site) = (self.expr(e), self.site(e.span));
+                    looks.push(format!("if (t[{r}].t != T_INT) {{ v2_fail_at({site}, \"TypeError\", \"a range needs int bounds, got %s\", v2_type_name(t[{r}])); {}; }}", self.fail()));
+                    format!("t[{r}].i")
+                });
+                looks.iter().for_each(|l| self.line(l));
                 let k = self.f.ranges;
                 self.f.ranges += 1;
-                self.line(format!("ri[{k}] = t[{x}].i; re[{k}] = t[{y}].i;"));
+                self.line(format!("ri[{k}] = {x}; re[{k}] = {y};"));
                 self.typed_loop(s, &brk, &format!("ri[{k}]"), &format!("re[{k}]"));
                 self.f.sp = base;
                 self.put_label(&top);
                 self.line(format!("if (ri[{k}] >= re[{k}]) goto {brk};"));
-                let sc = self.open(layout, unseen_body(body));
+                let sc = self.open(body);
                 self.enter(sc);
-                let first_slot = self.place(0, first.slot).lvalue(first.slot);
-                self.line(format!("V2_SET({first_slot}, T_INT, i, ri[{k}]);"));
+                match self.place(0, first.slot) {
+                    At::Number { .. } => self.decl_number(first.slot, &format!("ri[{k}]")),
+                    at => self.line(format!("V2_SET({}, T_INT, i, ri[{k}]);", at.lvalue(first.slot))),
+                }
                 self.loop_body(body, d, &brk, &cont, fins);
                 self.put_label(&cont);
                 self.line(format!("ri[{k}]++;"));
@@ -2240,7 +2338,7 @@ impl<'a> Gen<'a> {
                 } else {
                     self.line(format!("if (!v2_iter_next(&t[{s}], &it[{k}], {two}, &t[{a}], &t[{b}])) goto {brk};"));
                 }
-                let sc = self.open(layout, unseen_body(body));
+                let sc = self.open(body);
                 self.enter(sc);
                 match second {
                     Some(sn) => {
@@ -2263,8 +2361,19 @@ impl<'a> Gen<'a> {
     fn typed_loop(&mut self, s: &Stmt, brk: &str, lo: &str, hi: &str) {
         let Some(r) = self.typed.region(s) else { return };
         let At::Heap(module) = self.place(r.module_hops(), 0) else { return };
-        let call = r.call(&mut |hops, slot| self.place(hops, slot).lvalue(slot), &module, lo, hi);
-        self.line(format!("if ({call}) goto {brk};"));
+        // (It takes `V`s: a C number goes there and back.)
+        let (mut there, mut back) = (Vec::new(), String::new());
+        let mut place = |hops, index| match self.place(hops, index) {
+            At::Number { var, kind, slot } => {
+                there.push(known::boxed(&slot, kind, &var));
+                let _ = write!(back, "{var} = {slot}.{}; ", known::parts(kind).1);
+                slot
+            }
+            at => at.lvalue(index),
+        };
+        let call = r.call(&mut place, &module, lo, hi);
+        there.iter().for_each(|l| self.line(l));
+        self.line(format!("if ({call}) {{ {back}goto {brk}; }}"));
     }
 
     /// A loop body in the scope already entered at depth d, which it closes.
@@ -2283,6 +2392,9 @@ impl<'a> Gen<'a> {
     fn assign(&mut self, target: &'a Target, op: Option<(BinOp, Span)>, value: &'a Expr) {
         match target {
             Target::Name(n, loc) => {
+                if self.set_number(n, *loc, op, value) {
+                    return;
+                }
                 let ns = self.name_site(&n.text, n.span);
                 let at = match loc {
                     Loc::Slot { hops, index } => Some((self.place(*hops, *index), *index)),
@@ -2354,6 +2466,9 @@ impl<'a> Gen<'a> {
                 }
             }
             Target::Member(obj, name) => {
+                if self.set_item(obj, Err(name), name.span, op, value) {
+                    return;
+                }
                 let o = self.alloc();
                 let s = self.s(&name.text);
                 let site = self.site(name.span);
@@ -2397,6 +2512,9 @@ impl<'a> Gen<'a> {
                 }
             }
             Target::Index(obj, index, bracket) => {
+                if self.set_item(obj, Ok(index), *bracket, op, value) {
+                    return;
+                }
                 let o = self.alloc();
                 let k = self.alloc();
                 let site = self.site(*bracket);
@@ -2551,17 +2669,19 @@ impl<'a> Gen<'a> {
     /// function runs that could change what a name or a dict holds. In a program with blocks a
     /// member, an item or `==` may be another language's code.
     fn still(&self, e: &Expr) -> bool {
-        let own = self.carried.is_none();
+        let own = |x: &Expr| self.carried.is_none() || self.typed.kinds(x) & infer::FOREIGN == 0;
+        let flat = |x: &Expr| self.carried.is_none() || self.typed.kinds(x) & !(infer::PLAIN | infer::STR | infer::BYTES) == 0;
         match &e.kind {
             ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Name(..) => true,
             ExprKind::Unary(UnOp::Neg, _, x) => self.still(x),
             ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, _, a, b) => self.still(a) && self.still(b),
-            ExprKind::Unary(_, _, x) => own && self.still(x),
-            ExprKind::Binary(_, _, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::Coalesce(a, b) => own && self.still(a) && self.still(b),
-            ExprKind::Ternary(c, a, b) => own && self.still(c) && self.still(a) && self.still(b),
+            ExprKind::Unary(_, _, x) => own(x) && self.still(x),
+            ExprKind::Binary(_, _, a, b) => flat(a) && flat(b) && self.still(a) && self.still(b),
+            ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::Coalesce(a, b) => own(a) && self.still(a) && self.still(b),
+            ExprKind::Ternary(c, a, b) => own(c) && self.still(c) && self.still(a) && self.still(b),
             ExprKind::List(xs) => xs.iter().all(|x| self.still(x)),
-            ExprKind::Member { obj, .. } => own && self.still(obj),
-            ExprKind::Index { obj, index, .. } => own && self.still(obj) && self.still(index),
+            ExprKind::Member { obj, .. } => own(obj) && self.still(obj),
+            ExprKind::Index { obj, index, .. } => own(obj) && self.still(obj) && self.still(index),
             _ => false,
         }
     }
@@ -2586,13 +2706,21 @@ impl<'a> Gen<'a> {
             }
             _ => {}
         }
+        let not = if want { "" } else { "!" };
+        if let Some(k) = self.direct(cond) {
+            let sp = self.f.sp;
+            return self.kept(|s| {
+                let v = s.num(cond, k);
+                s.f.sp = sp;
+                s.line(format!("if ({}) goto {to};", if k == infer::BOOL { format!("{not}{v}") } else { format!("{not}({v} != 0)") }));
+            });
+        }
         // (Only a bool: an int condition, `if x % 2`, goes through truth.)
         let mut fast: Vec<NumCode> = self.num_code(cond).into_iter().filter(|c| c.tag == "T_BOOL").collect();
         let mut g = Guard::default();
         if let Some(p) = self.kept(|s| s.held(cond, &mut g)) {
             fast.push(NumCode { guard: g.text(), value: format!("v2_yes({p})"), tag: "T_BOOL", field: "i" });
         }
-        let not = if want { "" } else { "!" };
         for NumCode { guard, value, .. } in &fast {
             self.line(format!("if ({guard}) {{ if ({not}({value})) goto {to}; }} else"));
         }
@@ -2831,7 +2959,7 @@ impl<'a> Gen<'a> {
     /// Where the value of a name, `d.k`, `d["k"]` or `xs[i]` is (a C `V *`), once `g` holds.
     fn spot(&mut self, e: &Expr, g: &mut Guard) -> Option<String> {
         let (o, key) = match &e.kind {
-            ExprKind::Name(_, Loc::Slot { hops, index }) => return Some(format!("&{}", self.place(*hops, *index).lvalue(*index))),
+            ExprKind::Name(_, Loc::Slot { hops, index }) => return Some(format!("&{}", self.value_at(*hops, *index))),
             ExprKind::Member { obj, name, optional: false } => (self.spot(obj, g)?, Err(&*name.text)),
             ExprKind::Index { obj, index, .. } => (self.spot(obj, g)?, Ok(&**index)),
             _ => return None,
@@ -2852,7 +2980,7 @@ impl<'a> Gen<'a> {
                 format!("{find}, {})", self.key_at(&find, g))
             }
             Ok(i) => match &i.kind {
-                ExprKind::Name(..) => format!("v2_item_by({o}, {})", self.spot(i, g)?),
+                ExprKind::Name(..) if self.typed.kinds(i) != infer::INT => format!("v2_item_by({o}, {})", self.spot(i, g)?),
                 _ => {
                     let (i, false) = self.int_expr(i, g)? else { return None };
                     format!("v2_item({o}, {i})")
@@ -2881,8 +3009,16 @@ impl<'a> Gen<'a> {
                 Num::Bool(_) => None,
             },
             ExprKind::Binary(op, _, a, b) => self.float_op(*op, a, b, g),
-            _ => self.spot(e, g).map(Num::At),
+            _ => {
+                let p = self.spot(e, g)?;
+                Some(if self.there(e) && self.typed.kinds(e) == infer::FLOAT { Num::Float(field(&p, "f")) } else { Num::At(p) })
+            }
         }
+    }
+
+    /// Whether `e`, whose place a `spot` found, surely has a value there: what is known of its kind holds.
+    fn there(&self, e: &Expr) -> bool {
+        !matches!(e.kind, ExprKind::Name(..)) || self.typed.declared(e)
     }
 
     fn float_op(&mut self, op: BinOp, a: &Expr, b: &Expr, g: &mut Guard) -> Option<Num> {
@@ -2948,9 +3084,15 @@ impl<'a> Gen<'a> {
             ExprKind::Int(n) if *n == i64::MIN => Some(("INT64_MIN".into(), false)),
             ExprKind::Int(n) => Some((format!("INT64_C({n})"), false)),
             ExprKind::Binary(op, _, a, b) => self.int_op(*op, a, b, g),
+            ExprKind::Name(_, Loc::Slot { hops, index }) if matches!(self.place(*hops, *index), At::Number { kind: infer::INT, .. }) => {
+                let At::Number { var, .. } = self.place(*hops, *index) else { unreachable!("a C number") };
+                Some((var, false))
+            }
             _ => {
                 let p = self.spot(e, g)?;
-                g.add(format!("{} == T_INT", field(&p, "t")));
+                if !self.there(e) || self.typed.kinds(e) != infer::INT {
+                    g.add(format!("{} == T_INT", field(&p, "t")));
+                }
                 Some((field(&p, "i"), false))
             }
         }
@@ -2990,6 +3132,23 @@ impl<'a> Gen<'a> {
     /// a literal, a number computed in C or something read where it is, and `ready` (a C test and `&&`, or
     /// nothing) holds; else it is made in a temporary, and `store` puts it there.
     fn fill(&mut self, e: &'a Expr, to: &str, ready: &str, store: impl FnOnce(&mut Self, usize)) {
+        let sp = self.f.sp;
+        if let Some(k) = self.direct(e) {
+            return self.kept(|s| {
+                let v = s.num(e, k);
+                if ready.is_empty() {
+                    s.line(known::boxed(to, k, &v));
+                } else {
+                    let r = s.alloc();
+                    s.line(known::boxed(&format!("t[{r}]"), k, &v));
+                    store(s, r);
+                }
+                s.f.sp = sp;
+            });
+        }
+        if ready.is_empty() && self.known_item(e) {
+            return self.read_item(e, to);
+        }
         let fast: Vec<(String, String)> = match self.written(e, to) {
             Some(set) if ready.is_empty() => return self.line(set),
             Some(set) => vec![("1".into(), set)],
@@ -2997,7 +3156,7 @@ impl<'a> Gen<'a> {
         };
         let read = match &e.kind {
             ExprKind::Name(_, Loc::Slot { hops, index }) => {
-                let from = self.place(*hops, *index).lvalue(*index);
+                let from = self.value_at(*hops, *index);
                 if ready.is_empty() && self.typed.declared(e) {
                     return self.line(format!("v2_copy(&{from}, &{to});"));
                 }
@@ -3021,6 +3180,9 @@ impl<'a> Gen<'a> {
         store(self, r);
         (self.f.general, self.f.slow) = (general, slow);
         self.line("}");
+        if ready.is_empty() {
+            self.sure(e, to);
+        }
     }
 
     /// `e`'s value as the function's result.
@@ -3193,6 +3355,11 @@ impl<'a> Gen<'a> {
     /// `e`'s value into t[r], which is free (null) and below every temporary `e` uses.
     fn expr_into(&mut self, e: &'a Expr, r: usize) {
         let env = self.env();
+        if self.direct(e).is_some() {
+            self.fill(e, &format!("t[{r}]"), "", |_, _| unreachable!("a number"));
+            self.f.sp = r + 1;
+            return;
+        }
         match &e.kind {
             ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) => {
                 let set = number(e).expect("a literal").set(&format!("t[{r}]"));
@@ -3298,6 +3465,19 @@ impl<'a> Gen<'a> {
             ExprKind::Block(b) => self.block(b, true, r),
         }
         self.f.sp = r + 1;
+        self.sure(e, &format!("t[{r}]"));
+    }
+
+    /// Debug builds: a test that `to`, which holds `e`'s value, is of a kind the build proved (23.2).
+    fn sure(&mut self, e: &Expr, to: &str) {
+        self.sure_kinds(self.typed.kinds(e), self.typed.item_kinds(e), e.span, to);
+    }
+
+    fn sure_kinds(&mut self, kinds: u16, items: u16, at: Span, to: &str) {
+        if cfg!(debug_assertions) && (kinds, items) != (infer::ALL, infer::ALL) {
+            let at = c_string(format!("{}:{}:{}", self.sm.file(at.file).display, at.line, at.col).as_bytes());
+            self.line(format!("v2_sure(&{to}, {kinds:#x}, {items:#x}, {at});"));
+        }
     }
 
     /// A block reached (12.1), by the runtime the program carries (23.6): what comes before its
@@ -3390,7 +3570,7 @@ impl<'a> Gen<'a> {
             let read = match key {
                 Err(name) => s.key_read(&o, name, to, &mut g),
                 Ok(Expr { kind: ExprKind::Str(text), .. }) => s.key_read(&o, text, to, &mut g),
-                Ok(i @ Expr { kind: ExprKind::Name(..), .. }) => format!("v2_at_name({o}, {}, &{to})", s.spot(i, &mut g)?),
+                Ok(i @ Expr { kind: ExprKind::Name(..), .. }) if s.typed.kinds(i) != infer::INT => format!("v2_at_name({o}, {}, &{to})", s.spot(i, &mut g)?),
                 Ok(i) => {
                     let (i, false) = s.int_expr(i, &mut g)? else { return None };
                     format!("v2_at({o}, {i}, &{to})")
@@ -3407,6 +3587,11 @@ impl<'a> Gen<'a> {
     }
 
     fn chain(&mut self, e: &'a Expr, r: usize, short: Option<&str>) {
+        if short.is_none() && self.known_item(e) {
+            self.read_item(e, &format!("t[{r}]"));
+            self.f.sp = r + 1;
+            return;
+        }
         match &e.kind {
             ExprKind::Member { obj, name, optional } => {
                 let fast = self.at_code(obj, Err(&name.text), &format!("t[{r}]"));
@@ -3429,9 +3614,7 @@ impl<'a> Gen<'a> {
                 self.f.sp = r + 1;
                 let k = self.expr(index);
                 let site = self.site(*bracket);
-                let nh = self.null_hint(obj);
-                let args_call = matches!(&obj.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Name(n, _) if &**n == "args"));
-                let flags = 1 | if args_call { 2 } else { 0 };
+                let (nh, flags) = (self.null_hint(obj), index_flags(obj));
                 self.check(format!("v2_index(&t[{r}], &t[{k}], {site}, {nh}, {flags}, &t[{r}])"));
                 self.end_slow(&fast, slow);
             }
@@ -3524,7 +3707,7 @@ impl<'a> Gen<'a> {
         let d = self.typed.known(callee).filter(|d| d.rest.is_none())?;
         let env = match self.place(*hops, *index) {
             At::Heap(env) => env,
-            At::Reg(..) => self.env(),
+            _ => self.env(),
         };
         let given = super::typed::Plan::given(d, args)?;
         given[args.len()..].iter().all(|(_, x)| super::carried::literal(x).is_some()).then_some((d, env, given))
@@ -3534,7 +3717,7 @@ impl<'a> Gen<'a> {
     fn lent(&self, e: &Expr) -> Option<String> {
         let ExprKind::Name(_, Loc::Slot { hops, index }) = &e.kind else { return None };
         let at = self.place(*hops, *index);
-        let stays = self.typed.declared(e) && (matches!(at, At::Reg(..)) || self.typed.steady(e));
+        let stays = self.typed.declared(e) && (matches!(at, At::Reg(..)) || matches!(at, At::Heap(_)) && self.typed.steady(e));
         stays.then(|| at.lvalue(*index))
     }
 
@@ -3550,6 +3733,7 @@ impl<'a> Gen<'a> {
         let (base, end) = (r + 1, r + 1 + d.params.len());
         self.f.max_t = self.f.max_t.max(end);
         let direct = sealed(d);
+        let held = self.typed.function_slots(d);
         let (mut lend, mut after, mut release) = (Vec::new(), String::new(), String::new());
         let mut next = 0;
         for (i, x) in given {
@@ -3565,7 +3749,7 @@ impl<'a> Gen<'a> {
             }
             if keeps && matches!(x.kind, ExprKind::Str(_)) {
                 let _ = write!(after, "{to}.t = T_NULL; ");
-            } else if direct && !(keeps && number(x).is_some()) {
+            } else if direct && held[i] == Held::Value && !(keeps && number(x).is_some()) {
                 let _ = write!(release, "v2_rel(&{to}); ");
             }
             self.f.sp = end;
@@ -3714,7 +3898,7 @@ fn split(mut chunks: Vec<String>) -> Vec<String> {
 /// for the rest of its frame and the runtime's call path (`v2_call`).
 fn frame_bytes(f: &Fun) -> usize {
     let on_stack = |n: usize| if n > BIG_TEMPS { 0 } else { n.max(1) };
-    16 * on_stack(f.max_t) + 16 * on_stack(f.max_l) + 8 * f.max_f.max(1) + 48 * f.iters + 16 * f.ranges + 8 * (f.max_q + f.max_p + f.max_x + f.methods) + 4 * f.pks + 4096
+    16 * on_stack(f.max_t) + 16 * on_stack(f.max_l) + 8 * f.max_f.max(1) + 48 * f.iters + 16 * f.ranges + 8 * (f.max_q + f.max_p + f.max_x + f.methods + f.numbers.len()) + 4 * f.pks + 4096
 }
 
 /// `file`'s folder relative to `entry`'s, as a built program's `script_dir()` adds it to its own

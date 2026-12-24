@@ -1,0 +1,16 @@
+// What `every_way_in.v2` imports.
+let count = 1
+let all = [1]
+
+func push(x) {
+    all.push(x)
+    count = x
+}
+
+func last() {
+    return all[len(all) - 1]
+}
+
+func same(x) {
+    return x
+}

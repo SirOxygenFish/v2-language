@@ -17,8 +17,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
+pub(super) mod infer;
 mod numbers;
 
+use infer::Types;
 use numbers::{bin_c, bin_ty, c_type, int_lit, join, truthy, Refuse, Ty, NUMBERS};
 use crate::syntax::ast::{Arg, BinOp, Body, Expr, ExprKind, ForIter, FuncBody, FuncDecl, Loc, Name, Part, Stmt, StmtKind, Target, UnOp};
 use crate::syntax::span::FileId;
@@ -72,8 +74,12 @@ enum Decl<'a> {
 struct Index<'a> {
     decls: HashMap<Var, Decl<'a>>,
     /// Each name use's place: name expressions by the expression's address, assignment targets
-    /// by the name's.
+    /// and declarations by the name's.
     uses: HashMap<usize, Var>,
+    /// The names further out that a use means while that one isn't declared yet, when it may not be.
+    further: HashMap<usize, Vec<Var>>,
+    /// The names such a use may mean: one of them may be looked up by name as the program runs.
+    by_name: HashSet<Var>,
     /// The scopes open at each loop statement and in each function, outermost first.
     stacks: HashMap<usize, Vec<Scope>>,
     /// Calls whose callee is a name: its place and the arguments.
@@ -123,12 +129,20 @@ impl<'a> Index<'a> {
         Some((sc, index))
     }
 
-    /// `at` uses the name `v` (`uses`, `sure`).
-    fn used(&mut self, at: usize, v: Var) {
+    /// `at` uses the name `v`, called `text` (`uses`, `sure`, `further`).
+    fn used(&mut self, at: usize, v: Var, text: &str) {
         self.uses.insert(at, v);
         let own = self.stack.iter().rev().take_while(|s| **s != v.0).all(|s| !matches!(s, Scope::Func(_)));
         if own && self.seen.contains(&v) {
             self.sure.insert(at);
+            return;
+        }
+        let outer = self.stack.iter().rev().skip_while(|s| **s != v.0).skip(1);
+        let more: Vec<Var> = outer.filter_map(|s| Some((*s, self.names.get(s)?.iter().rposition(|n| &**n == text)? as u32))).collect();
+        self.by_name.insert(v);
+        self.by_name.extend(&more);
+        if !more.is_empty() {
+            self.further.insert(at, more);
         }
     }
 
@@ -138,9 +152,16 @@ impl<'a> Index<'a> {
     }
 
     fn declare(&mut self, name: &Name, d: Decl<'a>) {
-        let sc = *self.stack.last().expect("a scope");
-        self.seen.insert((sc, name.slot));
-        self.decls.insert((sc, name.slot), d);
+        let v = self.bind(name);
+        self.decls.insert(v, d);
+    }
+
+    /// The innermost scope's `name`, declared here.
+    fn bind(&mut self, name: &Name) -> Var {
+        let v = (*self.stack.last().expect("a scope"), name.slot);
+        self.uses.insert(addr(name), v);
+        self.seen.insert(v);
+        v
     }
 
     /// The slots an assignment to the name `text` here may change: that of the innermost scope which
@@ -188,9 +209,9 @@ impl<'a> Index<'a> {
         let sc = Scope::Body(addr(b));
         self.enter(sc, l);
         for n in first {
-            self.seen.insert((sc, n.slot));
+            let v = self.bind(n);
             if range {
-                self.decls.insert((sc, n.slot), Decl::Range);
+                self.decls.insert(v, Decl::Range);
             }
         }
         for s in &b.stmts {
@@ -207,10 +228,12 @@ impl<'a> Index<'a> {
             if let Some(e) = def {
                 self.expr(e);
             }
-            self.seen.insert((sc, p.slot));
-            self.decls.insert((sc, p.slot), Decl::Param(d, i));
+            let v = self.bind(p);
+            self.decls.insert(v, Decl::Param(d, i));
         }
-        self.seen.extend(d.rest.iter().map(|r| (sc, r.slot)));
+        if let Some(r) = &d.rest {
+            self.bind(r);
+        }
         match &d.body {
             FuncBody::Block(b) => {
                 for s in &b.stmts {
@@ -243,7 +266,7 @@ impl<'a> Index<'a> {
                     Target::Name(n, loc) => {
                         self.assign(&n.text);
                         if let Some(v) = self.var(*loc, &n.text) {
-                            self.used(addr(n), v);
+                            self.used(addr(n), v, &n.text);
                         }
                     }
                     Target::Member(o, _) => self.expr(o),
@@ -302,8 +325,7 @@ impl<'a> Index<'a> {
             }
             StmtKind::Block(b) => b.args.iter().for_each(|(_, x)| self.expr(x)),
             StmtKind::Import { alias, .. } => {
-                let sc = *self.stack.last().expect("a scope");
-                self.seen.insert((sc, alias.slot));
+                self.bind(alias);
             }
             StmtKind::EngineImport(_) | StmtKind::Extern(_) => {}
         }
@@ -313,7 +335,7 @@ impl<'a> Index<'a> {
         match &e.kind {
             ExprKind::Name(n, loc) => {
                 if let Some(v) = self.var(*loc, n) {
-                    self.used(addr(e), v);
+                    self.used(addr(e), v, n);
                 }
             }
             ExprKind::Call { callee, args, .. } => {
@@ -365,11 +387,22 @@ pub(super) struct Region {
     code: String,
 }
 
+/// How a name that is a C variable is kept: a `V` that may hold something to let go of, one that never
+/// does, or a C number, when it is of that one kind and nothing looks it up by name.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Held {
+    Value,
+    Plain,
+    Number(u16),
+}
+
 /// The typed code of a program: found before its general code is made, written into it at the
 /// end (`c`).
 #[derive(Default)]
 pub(super) struct Plan<'a> {
     ix: Index<'a>,
+    /// What the program's names and expressions can hold.
+    types: Types,
     guesses: RefCell<HashMap<Var, Ty>>,
     specs: Vec<Spec<'a>>,
     spec_of: HashMap<(usize, Vec<Ty>), usize>,
@@ -378,7 +411,8 @@ pub(super) struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    pub(super) fn new(files: &[(FileId, &'a [Stmt])]) -> Plan<'a> {
+    /// `imports`: the file each import statement finds, by its own file and place.
+    pub(super) fn new(files: &[(FileId, &'a [Stmt])], imports: &HashMap<(u32, u32), u32>) -> Plan<'a> {
         let mut p = Plan::default();
         for &(file, program) in files {
             p.ix.file(file, program);
@@ -386,6 +420,7 @@ impl<'a> Plan<'a> {
         if p.ix.broken {
             return Plan::default();
         }
+        p.types = Types::new(&p.ix, files, imports);
         // Debug builds' `V2_TEST_NO_TYPED` (22.2): the general code alone, to compare with.
         if cfg!(debug_assertions) && std::env::var_os("V2_TEST_NO_TYPED").is_some() {
             return p;
@@ -421,6 +456,48 @@ impl<'a> Plan<'a> {
             Decl::Func(d) if !self.ix.changed.contains(v) => Some(d),
             _ => None,
         }
+    }
+
+    /// The kinds of value `e` can give (`infer::INT` and so on), and those of the items of its lists.
+    pub(super) fn kinds(&self, e: &Expr) -> u16 {
+        self.types.of(e)
+    }
+
+    pub(super) fn item_kinds(&self, e: &Expr) -> u16 {
+        self.types.items(e)
+    }
+
+    /// The kinds of value a name can hold (`n`: where it is declared or assigned to), and what an assignment
+    /// to a member or an item of `obj` can find there.
+    pub(super) fn name_kinds(&self, n: &Name) -> u16 {
+        self.ix.uses.get(&addr(n)).map_or(infer::ALL, |&v| self.types.name(v))
+    }
+
+    pub(super) fn place_kinds(&self, obj: &Expr) -> u16 {
+        self.types.place(obj)
+    }
+
+    /// How the names of a function, or of a body, are kept when they are C variables, by slot.
+    pub(super) fn function_slots(&self, d: &FuncDecl) -> Rc<[Held]> {
+        self.slots(Scope::Func(addr(d)), d.layout.len())
+    }
+
+    pub(super) fn body_slots(&self, b: &Body) -> Rc<[Held]> {
+        self.slots(Scope::Body(addr(b)), b.layout.as_ref().map_or(0, |l| l.len()))
+    }
+
+    fn slots(&self, sc: Scope, n: usize) -> Rc<[Held]> {
+        let held = |i| {
+            let v = (sc, i);
+            let kinds = self.types.name(v);
+            let constant = matches!(self.ix.decls.get(&v), Some(Decl::Const(_))) && self.ix.changed.contains(&v);
+            match kinds {
+                infer::INT | infer::FLOAT | infer::BOOL if !constant && !self.ix.by_name.contains(&v) => Held::Number(kinds),
+                _ if kinds & !infer::PLAIN == 0 => Held::Plain,
+                _ => Held::Value,
+            }
+        };
+        (0..n as u32).map(held).collect()
     }
 
     /// Whether nothing but its own function's statements assigns to the name that `at` uses: an
@@ -1563,11 +1640,28 @@ fn type_name(t: Ty) -> &'static str {
     }
 }
 
-/// Whether a body's end can't be reached (it returns or raises on every way).
+/// Whether a body's end can't be reached: every way through it returns, raises or loops for ever.
 fn ends(ss: &[Stmt]) -> bool {
     match ss.last().map(|s| &s.kind) {
         Some(StmtKind::Return(_) | StmtKind::Throw(_)) => true,
         Some(StmtKind::If { arms, else_: Some(e) }) => arms.iter().all(|(_, b)| ends(&b.stmts)) && ends(&e.stmts),
+        Some(StmtKind::While { cond: Expr { kind: ExprKind::Bool(true), .. }, body }) => !breaks(&body.stmts),
+        Some(StmtKind::Try { body, catch, finally }) => {
+            finally.as_ref().is_some_and(|b| ends(&b.stmts)) || ends(&body.stmts) && catch.as_ref().is_none_or(|(_, b)| ends(&b.stmts))
+        }
         _ => false,
     }
+}
+
+/// Whether a `break` in the statements of a loop's body leaves that loop.
+fn breaks(ss: &[Stmt]) -> bool {
+    ss.iter().any(|s| match s.kind {
+        StmtKind::Break => true,
+        StmtKind::While { .. } | StmtKind::For { .. } => false,
+        _ => {
+            let mut any = false;
+            s.parts(&mut |p| any |= matches!(p, Part::Body(b) if breaks(&b.stmts)));
+            any
+        }
+    })
 }

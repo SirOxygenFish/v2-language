@@ -223,12 +223,14 @@ static int repeat_list(List *l, int64_t count, V *out) {
     return 0;
 }
 
-static double floor_rem_float(double a, double b) {
+double v2_fmod(double a, double b) {
     double r = fmod(a, b);
     if (r == 0.0) return copysign(0.0, b);
     if ((r < 0.0) != (b < 0.0)) return r + b;
     return r;
 }
+
+double v2_fpow(double x, double y) { return pow(x, y); }
 
 static int int_pow(int64_t base, int64_t exp, V *out) {
     if (exp < 0) {
@@ -335,7 +337,7 @@ static int binop(int op, V a, V b, V *r) {
         }
         if (num(a, &x) && num(b, &y)) {
             if (y == 0.0) return v2_fail("ValueError", "division by zero");
-            v2_put(r, v2_float(floor_rem_float(x, y)));
+            v2_put(r, v2_float(v2_fmod(x, y)));
             return 0;
         }
         return unsupported("%", a, b);
@@ -398,6 +400,16 @@ int v2_same_text(V *a, V *b) {
     v2_rel(a);
     v2_rel(b);
     return same;
+}
+
+int v2_overflow(int op, int site) {
+    overflow(OPS[op]);
+    return v2_raise(site);
+}
+
+int v2_by_zero(int site) {
+    v2_fail("ValueError", "division by zero");
+    return v2_raise(site);
 }
 
 int v2_neg(V *a, int site, V *out) {

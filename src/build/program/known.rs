@@ -1,0 +1,471 @@
+//! The C of what the build knows the kind of (INTERNALS 23.2; the proof is typed/infer.rs's): numbers as C
+//! numbers, and the items and members of known lists and dicts where they are. There is one version of
+//! each, and it looks at no tag. What can fail (an overflow, a division by zero, an item or a key that
+//! isn't there) is tested where the run would raise it, and goes to the error.
+
+use super::*;
+use crate::build::typed::infer::{BOOL, BYTES, DICT, FLOAT, INT, LIST, PLAIN, STR};
+
+/// `kinds` when it is one kind of number (a bool is one here).
+pub(super) fn one(kinds: u16) -> Option<u16> {
+    matches!(kinds, BOOL | INT | FLOAT).then_some(kinds)
+}
+
+/// A number's tag, and the field of a `V` it is in.
+pub(super) fn parts(kind: u16) -> (&'static str, &'static str) {
+    match kind {
+        BOOL => ("T_BOOL", "i"),
+        INT => ("T_INT", "i"),
+        _ => ("T_FLOAT", "f"),
+    }
+}
+
+/// The C that puts the number `v` in the C place `to`.
+pub(super) fn boxed(to: &str, kind: u16, v: &str) -> String {
+    let (tag, field) = parts(kind);
+    format!("V2_SET({to}, {tag}, {field}, {v});")
+}
+
+/// Whether `arith` has C for `a op b`, each given with its kinds; `a` is no expression for `x op= b`.
+fn works(op: BinOp, (ka, a): (u16, Option<&Expr>), (kb, b): (u16, &Expr)) -> bool {
+    let numbers = matches!(ka, INT | FLOAT) && matches!(kb, INT | FLOAT);
+    // (An int and a float are compared exactly: in C only when a double holds the int.)
+    let exact = |e: &Expr| matches!(e.kind, ExprKind::Int(n) if n.unsigned_abs() <= 1 << 53);
+    match op {
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => numbers,
+        BinOp::Pow => numbers && (ka == FLOAT || kb == FLOAT || matches!(b.kind, ExprKind::Int(2))),
+        BinOp::Eq | BinOp::Ne if ka == BOOL => kb == BOOL,
+        BinOp::In | BinOp::NotIn => false,
+        _ => numbers && (ka == kb || a.is_some_and(exact) || exact(b)),
+    }
+}
+
+/// A place in what is a list or a dict for sure: a C `V *` to that, and which of its items or keys.
+struct Place {
+    of: String,
+    key: Key,
+    /// Where the program has it.
+    at: Span,
+    site: usize,
+}
+
+enum Key {
+    /// The C int of an index.
+    At(String),
+    /// A written key: its text, where it was found last (`KA`), and whether it is written `o.k`.
+    Named { name: String, cell: String, member: bool },
+}
+
+impl Place {
+    /// The C that finds it, NULL when there is none.
+    fn find(&self) -> String {
+        match &self.key {
+            Key::At(i) => format!("v2_li({}, {i})", self.of),
+            Key::Named { name, cell, .. } => format!("v2_ds({}, {name}, {cell})", self.of),
+        }
+    }
+
+    /// The C that raises the error of reading it when there is none (`flags`: `v2_index_slow`'s).
+    fn none(&self, flags: u8) -> String {
+        let (of, site) = (&self.of, self.site);
+        match &self.key {
+            Key::At(i) => format!("v2_no_item({of}, {i}, {site}, {flags})"),
+            Key::Named { name, member, .. } => format!("v2_no_key({of}, {name}, {site}, {})", *member as u8),
+        }
+    }
+}
+
+/// The key of an item or member that is written out: `d["k"]` and `d.k`.
+fn written_key<'e>(key: Result<&'e Expr, &'e Name>) -> Option<&'e str> {
+    match key {
+        Err(name) => Some(&name.text),
+        Ok(Expr { kind: ExprKind::Str(text), .. }) => Some(text),
+        Ok(_) => None,
+    }
+}
+
+impl<'a> Gen<'a> {
+    /// The kind of number `e` gives, when `num` has a way of its own to make it.
+    pub(super) fn direct(&self, e: &Expr) -> Option<u16> {
+        let kinds = |e| self.typed.kinds(e);
+        let k = one(kinds(e))?;
+        let ok = match &e.kind {
+            ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Unary(UnOp::Not, ..) => true,
+            ExprKind::Name(_, Loc::Slot { .. }) => self.typed.declared(e),
+            ExprKind::Unary(UnOp::Neg, _, x) => kinds(x) == k,
+            ExprKind::Binary(op, _, a, b) => works(*op, (kinds(a), Some(a)), (kinds(b), b)),
+            ExprKind::And(a, b) | ExprKind::Or(a, b) => k == BOOL || kinds(a) == k && kinds(b) == k,
+            ExprKind::Ternary(_, a, b) => kinds(a) == k && kinds(b) == k,
+            _ => self.known_item(e),
+        };
+        ok.then_some(k)
+    }
+
+    /// Whether `e` is an item or member of what is a list or a dict for sure, by an int or a written key.
+    pub(super) fn known_item(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Index { obj, index, .. } => self.known_place(obj, Ok(index)),
+            ExprKind::Member { obj, name, optional: false } => self.known_place(obj, Err(name)),
+            _ => false,
+        }
+    }
+
+    fn known_place(&self, obj: &Expr, key: Result<&Expr, &Name>) -> bool {
+        let of = self.typed.kinds(obj);
+        match (written_key(key), key) {
+            (None, Ok(index)) => of == LIST && self.typed.kinds(index) == INT,
+            _ => of == DICT,
+        }
+    }
+
+    /// The number `e` gives, which can only be of `kind`: C to be used once, before the next statement, made
+    /// of variables that nothing changes till then. What can fail in it has been tested.
+    pub(super) fn num(&mut self, e: &'a Expr, kind: u16) -> String {
+        let field = parts(kind).1;
+        if self.direct(e).is_none() {
+            if kind == BOOL && matches!(e.kind, ExprKind::Binary(..)) {
+                return self.truth(e);
+            }
+            let sp = self.f.sp;
+            let r = self.expr(e);
+            self.f.sp = sp;
+            return self.load(kind, format!("t[{r}].{field}"));
+        }
+        let kinds = |g: &Self, e| g.typed.kinds(e);
+        match &e.kind {
+            ExprKind::Name(_, Loc::Slot { hops, index }) => match self.place(*hops, *index) {
+                At::Number { var, .. } => var,
+                at => {
+                    let v = at.lvalue(*index);
+                    self.sure(e, &v);
+                    let v = format!("{v}.{field}");
+                    if matches!(at, At::Reg(..)) { v } else { self.load(kind, v) }
+                }
+            },
+            ExprKind::Unary(UnOp::Not, _, x) => match one(kinds(self, x)) {
+                Some(k) => format!("({} == 0)", self.num(x, k)),
+                None => self.truth(e),
+            },
+            ExprKind::Unary(UnOp::Neg, span, x) => {
+                let v = self.num(x, kind);
+                if kind == FLOAT {
+                    return format!("(-{v})");
+                }
+                let (q, site) = (self.new_q(), self.site(*span));
+                self.stop(format!("__builtin_sub_overflow((int64_t)0, {v}, &{q})"), format!("v2_overflow(OP_SUB, {site})"));
+                q
+            }
+            ExprKind::Binary(op, span, a, b) => {
+                let (ka, kb) = (kinds(self, a), kinds(self, b));
+                let x = self.num(a, ka);
+                let y = self.num(b, kb);
+                self.arith(*op, (ka, x), (kb, y), *span)
+            }
+            ExprKind::And(..) | ExprKind::Or(..) if kind == BOOL => self.truth(e),
+            ExprKind::And(a, b) | ExprKind::Or(a, b) => {
+                let end = self.label();
+                let x = self.num(a, kind);
+                let n = self.load(kind, x);
+                self.line(format!("if ({n} {} 0) goto {end};", if matches!(e.kind, ExprKind::And(..)) { "==" } else { "!=" }));
+                let y = self.num(b, kind);
+                self.line(format!("{n} = {y};"));
+                self.put_label(&end);
+                n
+            }
+            ExprKind::Ternary(c, a, b) => {
+                let (n, other, end) = (self.new_n(kind), self.label(), self.label());
+                self.branch(c, false, &other);
+                let x = self.num(a, kind);
+                self.line(format!("{n} = {x}; goto {end};"));
+                self.put_label(&other);
+                let y = self.num(b, kind);
+                self.line(format!("{n} = {y};"));
+                self.put_label(&end);
+                n
+            }
+            ExprKind::Index { .. } | ExprKind::Member { .. } => {
+                let sp = self.f.sp;
+                let (p, held) = self.item(e);
+                let n = self.load(kind, format!("{p}->{field}"));
+                self.let_go_of(held);
+                self.f.sp = sp;
+                n
+            }
+            _ => number(e).expect("a literal").value,
+        }
+    }
+
+    /// Whether `e` is true, as a C int.
+    fn truth(&mut self, e: &'a Expr) -> String {
+        let (q, end) = (self.new_q(), self.label());
+        self.line(format!("{q} = 0;"));
+        self.branch(e, false, &end);
+        self.line(format!("{q} = 1;"));
+        self.put_label(&end);
+        q
+    }
+
+    /// `x op y` of two C numbers with their kinds, when it `works`: `at` is where the operator is written.
+    fn arith(&mut self, op: BinOp, (ka, x): (u16, String), (kb, y): (u16, String), at: Span) -> String {
+        let c = match op {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Lt => "<",
+            BinOp::Gt => ">",
+            BinOp::Le => "<=",
+            BinOp::Ge => ">=",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            _ => "",
+        };
+        if matches!(op, BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge | BinOp::Eq | BinOp::Ne) {
+            return format!("({x} {c} {y})");
+        }
+        if (ka, kb) == (INT, INT) && op != BinOp::Div {
+            let (q, site) = (self.new_q(), self.site(at));
+            let (how, y) = match op {
+                BinOp::Add => ("add", y),
+                BinOp::Sub => ("sub", y),
+                BinOp::Mul => ("mul", y),
+                // (A square: `works`.)
+                BinOp::Pow => ("mul", x.clone()),
+                _ => {
+                    self.stop(format!("{y} == 0"), format!("v2_by_zero({site})"));
+                    self.line(format!("{q} = v2_mod({x}, {y});"));
+                    return q;
+                }
+            };
+            self.stop(format!("__builtin_{how}_overflow({x}, {y}, &{q})"), format!("v2_overflow({}, {site})", op_name(op)));
+            return q;
+        }
+        let real = |k, v| if k == INT { format!("(double){v}") } else { v };
+        let (x, y) = (real(ka, x), real(kb, y));
+        let v = if c.is_empty() {
+            let y = self.load(FLOAT, y);
+            let site = self.site(at);
+            let (x, fails) = match op {
+                BinOp::Pow => {
+                    let x = self.load(FLOAT, x);
+                    let fails = format!("{x} == 0.0 && {y} < 0.0");
+                    (x, fails)
+                }
+                _ => (x, format!("{y} == 0.0")),
+            };
+            self.stop(fails, format!("v2_by_zero({site})"));
+            match op {
+                BinOp::Div => format!("({x} / {y})"),
+                BinOp::Rem => format!("v2_fmod({x}, {y})"),
+                _ => format!("v2_fpow({x}, {y})"),
+            }
+        } else {
+            format!("({x} {c} {y})")
+        };
+        // (Clang takes only so many parentheses in one another.)
+        if v.len() > 200 { self.load(FLOAT, v) } else { v }
+    }
+
+    /// Where the item or member `e` (`known_item`) is, a C `V *`, tested to be there; and the temporary that
+    /// holds what it is in, to be let go of after the last use. It stays there until something runs that
+    /// can change a list or a dict.
+    pub(super) fn item(&mut self, e: &'a Expr) -> (String, Option<usize>) {
+        let (obj, key, at) = match &e.kind {
+            ExprKind::Index { obj, index, bracket } => (obj, Ok(&**index), *bracket),
+            ExprKind::Member { obj, name, .. } => (obj, Err(name), name.span),
+            _ => unreachable!("an item or a member"),
+        };
+        let (place, held) = self.place_in(obj, key, at, true);
+        let none = place.none(index_flags(obj));
+        let p = self.found(&place, none);
+        self.sure(e, &format!("(*{p})"));
+        (p, held)
+    }
+
+    /// The item or member `e` (`known_item`) into the C place `to`, which holds nothing to let go of.
+    pub(super) fn read_item(&mut self, e: &'a Expr, to: &str) {
+        let sp = self.f.sp;
+        self.kept(|s| {
+            let (p, held) = s.item(e);
+            s.line(format!("v2_copy({p}, &{to});"));
+            s.let_go_of(held);
+        });
+        self.f.sp = sp;
+    }
+
+    /// The place `key` of the list or dict `obj` gives, `known_place` has it; and the temporary as `item`'s.
+    fn place_in(&mut self, obj: &'a Expr, key: Result<&'a Expr, &'a Name>, at: Span, still: bool) -> (Place, Option<usize>) {
+        let (of, held) = self.holder(obj, still && key.map_or(true, |index| self.still(index)));
+        let site = self.site(at);
+        let key = match (written_key(key), key) {
+            (None, Ok(index)) => Key::At(self.num(index, INT)),
+            (text, _) => {
+                let (name, cell) = (self.s(text.expect("a written key")), self.key_at("", &mut Guard::default()));
+                Key::Named { name, cell, member: key.is_err() }
+            }
+        };
+        (Place { of, key, at, site }, held)
+    }
+
+    /// `place`'s C `V *` in a variable, or to the error that `none` raises.
+    fn found(&mut self, place: &Place, none: String) -> String {
+        let p = format!("p[{}]", self.new_p());
+        self.stop(format!("!({p} = {})", place.find()), none);
+        p
+    }
+
+    /// Where the list or dict `e` gives is, a C `V *`, and the temporary it is in if it had to be copied. `still`:
+    /// nothing runs before the last use that could change a list, a dict or a name.
+    fn holder(&mut self, e: &'a Expr, still: bool) -> (String, Option<usize>) {
+        if let ExprKind::Name(_, Loc::Slot { hops, index }) = &e.kind {
+            let at = self.place(*hops, *index);
+            if self.typed.declared(e) && (still || matches!(at, At::Reg(..)) || self.typed.steady(e)) {
+                let v = at.lvalue(*index);
+                self.sure(e, &v);
+                return (format!("&{v}"), None);
+            }
+        }
+        if still && self.known_item(e) {
+            return self.item(e);
+        }
+        let r = self.expr(e);
+        (format!("&t[{r}]"), Some(r))
+    }
+
+    pub(super) fn let_go_of(&mut self, held: Option<usize>) {
+        if let Some(r) = held {
+            self.line(format!("v2_rel(&t[{r}]);"));
+        }
+    }
+
+    /// The C number `v` in a variable of its own.
+    fn load(&mut self, kind: u16, v: String) -> String {
+        let n = self.new_n(kind);
+        self.line(format!("{n} = {v};"));
+        n
+    }
+
+    /// A new C variable for a number of `kind`, as `new_q`'s.
+    fn new_n(&mut self, kind: u16) -> String {
+        if kind != FLOAT {
+            return self.new_q();
+        }
+        let k = self.f.nx;
+        self.f.nx += 1;
+        self.f.max_x = self.f.max_x.max(self.f.nx);
+        format!("x[{k}]")
+    }
+
+    /// To the error when the C test `failed` holds: `why` raises it.
+    fn stop(&mut self, failed: String, why: String) {
+        let fail = self.fail();
+        self.line(format!("if ({failed}) {{ {why}; {fail}; }}"));
+    }
+
+    // -- assignments -------------------------------------------------------------------------------
+
+    /// `x = value` or `x op= value` when the name can only hold one kind of number: whether it can.
+    pub(super) fn set_number(&mut self, n: &'a Name, loc: Loc, op: Option<(BinOp, Span)>, value: &'a Expr) -> bool {
+        let Loc::Slot { hops, index } = loc else { return false };
+        let Some(k) = one(self.typed.name_kinds(n)).filter(|_| self.typed.settable(n)) else { return false };
+        let at = self.place(hops, index);
+        // (What x holds is read before the value is worked out, but where that can't change it.)
+        let steady = matches!(at, At::Reg(..) | At::Number { .. }) || self.typed.steady(n) || self.still(value);
+        let to = match at {
+            At::Number { var, .. } => var,
+            at => format!("{}.{}", at.lvalue(index), parts(k).1),
+        };
+        let v = match op {
+            None => self.num(value, k),
+            Some((op, span)) => {
+                let old = if steady { to.clone() } else { self.load(k, to.clone()) };
+                self.onto((k, old), op, span, value)
+            }
+        };
+        self.line(format!("{to} = {v};"));
+        true
+    }
+
+    /// `old op value`, which can only be of `old`'s kind.
+    fn onto(&mut self, (k, old): (u16, String), op: BinOp, span: Span, value: &'a Expr) -> String {
+        let kv = self.typed.kinds(value);
+        if works(op, (k, None), (kv, value)) {
+            let v = self.num(value, kv);
+            return self.arith(op, (k, old), (kv, v), span);
+        }
+        let x = self.alloc();
+        self.line(boxed(&format!("t[{x}]"), k, &old));
+        let r = self.expr(value);
+        let site = self.site(span);
+        self.check(format!("v2_bin({}, &t[{x}], &t[{r}], {site}, -1, -1, &t[{x}])", op_name(op)));
+        self.sure_kinds(k, infer::ALL, span, &format!("t[{x}]"));
+        self.load(k, format!("t[{x}].{}", parts(k).1))
+    }
+
+    /// `o[i] = value`, `o.k = value` or `op=` on them when `o` is a list or a dict for sure, for an `op` with one kind of
+    /// number there: whether it is done. `at` is where the key is written.
+    pub(super) fn set_item(&mut self, obj: &'a Expr, key: Result<&'a Expr, &'a Name>, at: Span, op: Option<(BinOp, Span)>, value: &'a Expr) -> bool {
+        let there = self.typed.place_kinds(obj);
+        if !self.known_place(obj, key) || op.is_some() && one(there).is_none() {
+            return false;
+        }
+        let still = self.still(value);
+        let (place, held) = self.place_in(obj, key, at, still);
+        let kinds = self.typed.kinds(value);
+        if let Some((op, span)) = op {
+            let k = one(there).expect("a number");
+            // (Its error has no hint.)
+            let p = self.found(&place, place.none(0));
+            self.sure_kinds(there, infer::ALL, at, &format!("(*{p})"));
+            let old = self.load(k, format!("{p}->{}", parts(k).1));
+            let v = self.onto((k, old), op, span, value);
+            if still {
+                self.line(format!("{p}->{} = {v};", parts(k).1));
+            } else {
+                // The value may have moved it.
+                self.put_number(&place, there, k, v);
+            }
+        } else if let Some(k) = one(kinds) {
+            let v = self.num(value, k);
+            self.put_number(&place, there, k, v);
+        } else {
+            let v = self.expr(value);
+            match &place.key {
+                Key::At(i) => {
+                    let p = self.found(&place, format!("v2_no_place({}, {i}, {})", place.of, place.site));
+                    if kinds & !(PLAIN | STR | BYTES) != 0 {
+                        self.line(format!("v2_stored(({})->o, t[{v}].t);", place.of));
+                    }
+                    self.line(format!("v2_replace({p}, &t[{v}]);"));
+                }
+                Key::Named { name, cell, .. } => self.line(format!("v2_put_key({}, {name}, {cell}, &t[{v}]);", place.of)),
+            }
+        }
+        self.let_go_of(held);
+        true
+    }
+
+    /// The number `v` into `place`, where a value of the kinds `there` is, or, in a dict, may be none.
+    fn put_number(&mut self, place: &Place, there: u16, kind: u16, v: String) {
+        let v = self.load(kind, v);
+        let set = |p: &str| match there {
+            // (Over one of its own kind.)
+            _ if there == kind => format!("{p}->{} = {v};", parts(kind).1),
+            _ if there & !PLAIN == 0 => boxed(&format!("(*{p})"), kind, &v),
+            _ => format!("{{ V n; {} v2_replace({p}, &n); }}", boxed("n", kind, &v)),
+        };
+        match &place.key {
+            Key::At(i) => {
+                let p = self.found(place, format!("v2_no_place({}, {i}, {})", place.of, place.site));
+                self.sure_kinds(there, infer::ALL, place.at, &format!("(*{p})"));
+                self.line(set(&p));
+            }
+            Key::Named { name, cell, .. } => {
+                let p = format!("p[{}]", self.new_p());
+                self.line(format!("if (({p} = {})) {{", place.find()));
+                self.sure_kinds(there, infer::ALL, place.at, &format!("(*{p})"));
+                self.line(set(&p));
+                self.line(format!("}} else {{ V n; {} v2_put_key({}, {name}, {cell}, &n); }}", boxed("n", kind, &v), place.of));
+            }
+        }
+    }
+}

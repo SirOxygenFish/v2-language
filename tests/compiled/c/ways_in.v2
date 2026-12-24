@@ -1,0 +1,156 @@
+// requires: py c
+// What other languages give, and what they do with the functions, lists and dicts they are given: a built
+// program's proofs of what a value is end there (`host/values/every_way_in` has V2's own ways).
+import "../../host/values/fixtures/ways.v2" as ways
+
+func say(what, x) {
+    print("${what}: ${type(x)} ${x}")
+}
+
+@py {
+    kept = []
+    def give(k):
+        return [1, 2.5, "s", None, [1, "x"], {"n": 1.5}, True, b"b"][k]
+    def call(f, *args):
+        return f(*args)
+    def keep(f):
+        kept.append(f)
+    def use(*args):
+        return [f(*args) for f in kept]
+    class Box:
+        def __init__(self, n):
+            self.n = n
+        def twice(self):
+            return self.n * 2
+    @export { give, call, keep, use, Box }
+}
+import { give, call, keep, use, Box } from @py
+
+@c nums {
+    typedef struct { double x; int n; } P;
+    void halve(double *xs, int n) { for (int i = 0; i < n; i++) xs[i] /= 2; }
+    void move(P *p) { p->x += 0.5; p->n += 1; }
+    double each(double (*f)(double), double x) { return f(x); }
+    int ints(int (*f)(int), int x) { return f(x); }
+    @export { halve, move, each, ints }
+}
+import { halve, move, each, ints } from nums
+
+for k in 0..8 {
+    let x = 1
+    x = give(k)
+    say("given", x)
+}
+func same(x) {
+    return x
+}
+say("from V2", same(1))
+say("called with", [call(same, "text"), call(same, 2.5)])
+func add(a, b = 1) {
+    return a + b
+}
+say("from V2", add(1))
+say("called with", [call(add, "a", "b"), call(add, 0.5)])
+func more(...xs) {
+    return xs
+}
+say("from V2", more(1))
+say("called with", call(more, "a", null))
+func rest_of(...xs) {
+    return xs[0]
+}
+say("from V2", rest_of(1))
+say("called with", call(rest_of, "theirs"))
+func in_lists(x) {
+    return x
+}
+func in_dicts(x) {
+    return x
+}
+func by_name(x) {
+    return x
+}
+say("from V2", [in_lists(1), in_dicts(2), by_name(3)])
+@py {
+    @import { by_name } from v2
+    def dig(xs):
+        return xs[0][0]("dug")
+    def dig_out(d):
+        return d["in"]["f"]("dug out")
+    def named():
+        return by_name("named")
+    @export { dig, dig_out, named }
+}
+import { dig, dig_out, named } from @py
+say("in a list in a list", dig([[in_lists]]))
+say("in a dict in a dict", dig_out({in: {f: in_dicts}}))
+say("by its name", named())
+
+let last = 1
+func remember(x) {
+    last = x
+    return x
+}
+keep(remember)
+remember(2)
+say("a name", last)
+use("later")
+say("after a call", last)
+keep((x) => {
+    ways.count = x
+    return 1
+})
+use(1.5)
+say("another file's", ways.count)
+say("its function", ways.same(1))
+say("from its names", @py(ways) { ways["same"]("called") })
+
+let table = {n: 1, f: same}
+call(table.f, "in a dict")
+say("a dict's function", table.f(1))
+func give_dict() {
+    return {n: 1, f: x => x}
+}
+say("a dict given", @py(d: give_dict()) { [d["n"], d["f"]("back")] })
+let theirs = @py { lambda x: x + "!" }
+say("a function made there", theirs("a"))
+let boxed = Box("ab")
+say("a field", boxed.n)
+say("a method", boxed.twice())
+boxed.n = 4
+say("a field set", boxed.n)
+say("in a list", [1, boxed][1].n)
+say("in a dict", ({n: 1, b: boxed}).b.twice())
+
+let xs = [1, 2, 3]
+halve(xs, 3)
+say("changed in C", xs)
+say("one of them", xs[0])
+let some = {xs: [4, 5]}
+halve(some.xs, 2)
+say("in a dict", some.xs[1])
+let p = {x: 1, n: 1}
+move(p)
+say("a struct", [p.x, p.n])
+func half(x) {
+    return x / 2
+}
+say("a function for C", [half(1), each(half, 5.0), each(x => x * 3, 0.5), ints(x => x + 1, 2)])
+
+@py(xs, f: same) {
+    xs.append("mine")
+    f("from a block")
+}
+say("a copy", xs)
+let n = 1
+let some_of_theirs = @py { iter([1, "two", 3.5]) }
+for x in some_of_theirs {
+    n = x
+    say("an item of theirs", n)
+}
+try {
+    @py { raise KeyError("k") }
+} catch e {
+    n = e.message
+    say("their error", n)
+}

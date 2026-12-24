@@ -551,6 +551,19 @@ static inline int v2_bin(int op, V *a, V *b, int site, int ha, int hb, V *out) {
     }
     return v2_binop(op, a, b, site, ha, hb, out);
 }
+/* Numbers of one kind for sure (23.2) have their operators in the generated code. Why one of these has no
+ * result: always 1. */
+#define V2_COLD __attribute__((cold))
+V2_COLD int v2_overflow(int op, int site);
+V2_COLD int v2_by_zero(int site);
+/* x % y, y not 0; for floats too; x ** y of floats, but 0.0 to a power below 0. */
+static inline int64_t v2_mod(int64_t x, int64_t y) {
+    if (y == -1) return 0;
+    int64_t m = x % y;
+    return m != 0 && ((m < 0) != (y < 0)) ? m + y : m;
+}
+__attribute__((const)) double v2_fmod(double x, double y);
+__attribute__((const)) double v2_fpow(double x, double y);
 /* x % y as V2 takes it (the sign of y), when y is neither 0 nor -1: 0; else 1. */
 static inline int v2_irem(int64_t x, int64_t y, int64_t *r) {
     if (y == 0 || y == -1) return 1;
@@ -629,6 +642,9 @@ void v2_report(Err *e);                                     /* an uncaught error
 
 #ifdef V2_DEBUG
 void v2_ended(Frame **F, int nf, V *t, int nt, V *L, int nl); /* aborts if one of them holds something */
+/* Aborts unless what the build proved of a value holds: its kind and its items' are among these, a bit
+ * each (`1 << T_...`). `at`: the program's line. */
+void v2_sure(const V *v, unsigned kinds, unsigned items, const char *at);
 #endif
 Frame *v2_frame(const Layout *l, Frame *parent); /* holds parent */
 void v2_leave(Frame *f);                         /* a scope ends: its frame, trimmed if held (5.6) */
@@ -910,6 +926,21 @@ static inline V *v2_item_by(const V *o, const V *k) {
     uint32_t at = 0;
     return k->t == T_STR ? v2_slot(o, (Str *)k->o, &at) : NULL;
 }
+/* The same of what is a list, or a dict, for sure; and why there is no such item or key (`member`: `o.k`), or none
+ * to assign to: always 1. o is borrowed. */
+static inline V *v2_li(const V *o, int64_t i) {
+    List *l = (List *)o->o;
+    if (i < 0) i += (int64_t)l->len;
+    return (uint64_t)i < l->len ? &l->items[i] : NULL;
+}
+static inline V *v2_ds(const V *o, const Str *k, uint32_t *at) {
+    Dict *d = (Dict *)o->o;
+    uint32_t j = *at;
+    return j < d->used && d->e[j].k == k ? &d->e[j].v : v2_slot_slow(o, k, at);
+}
+V2_COLD int v2_no_item(const V *o, int64_t i, int site, int flags);
+V2_COLD int v2_no_key(const V *o, Str *k, int site, int member);
+V2_COLD int v2_no_place(const V *o, int64_t i, int site);
 static inline int v2_isnum(const V *v) { return v->t == T_FLOAT || v->t == T_INT; }
 static inline double v2_dbl(const V *v) { return v->t == T_FLOAT ? v->f : (double)v->i; }
 static inline int v2_at_slot(const V *v, V *out) {

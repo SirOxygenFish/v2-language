@@ -1,0 +1,43 @@
+given: int 1
+given: float 2.5
+given: str s
+given: null null
+given: list [1, "x"]
+given: dict {"n": 1.5}
+given: bool true
+given: bytes b"b"
+from V2: int 1
+called with: list ["text", 2.5]
+from V2: int 2
+called with: list ["ab", 1.5]
+from V2: list [1]
+called with: list ["a", null]
+from V2: int 1
+called with: str theirs
+from V2: list [1, 2, 3]
+in a list in a list: str dug
+in a dict in a dict: str dug out
+by its name: str named
+a name: int 2
+after a call: str later
+another file's: float 1.5
+its function: int 1
+from its names: str called
+a dict's function: int 1
+a dict given: list [1, "back"]
+a function made there: str a!
+a field: str ab
+a method: str abab
+a field set: int 4
+in a list: int 4
+in a dict: int 8
+changed in C: list [0.5, 1.0, 1.5]
+one of them: float 0.5
+in a dict: float 2.5
+a struct: list [1.5, 2]
+a function for C: list [0.5, 2.5, 1.5, 3]
+a copy: list [0.5, 1.0, 1.5]
+an item of theirs: int 1
+an item of theirs: str two
+an item of theirs: float 3.5
+their error: str 'k'

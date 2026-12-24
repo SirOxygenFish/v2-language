@@ -326,6 +326,26 @@ int v2_set_index_slow(V *o, V *k, V *v, int site) {
     return r ? v2_raise(site) : 0;
 }
 
+int v2_no_item(const V *o, int64_t i, int site, int flags) {
+    V x, k = v2_int(i), none;
+    v2_copy(o, &x);
+    return v2_index_slow(&x, &k, site, -1, flags, &none);
+}
+
+int v2_no_key(const V *o, Str *k, int site, int member) {
+    V x, key, none;
+    v2_copy(o, &x);
+    if (member) return v2_member(&x, k, site, &none);
+    V2_LIT(key, T_STR, k);
+    return v2_index_slow(&x, &key, site, -1, 1, &none);
+}
+
+int v2_no_place(const V *o, int64_t i, int site) {
+    V x, k = v2_int(i), none = V2_NULLV;
+    v2_copy(o, &x);
+    return v2_set_index_slow(&x, &k, &none, site);
+}
+
 /* x[a:b] like Python (5.4) */
 static int bound(V *v, int *has, int64_t *b) {
     *has = 0;

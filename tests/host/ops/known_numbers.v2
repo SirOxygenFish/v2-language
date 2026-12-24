@@ -1,0 +1,488 @@
+// Numbers that a built program knows the kind of are C numbers there, and items and fields are read and written
+// where they are: the results, the errors and where they are placed, and the order things happen in.
+
+func tell(what, f) {
+    try {
+        print("${what}: ${f()}")
+    } catch e {
+        print("${what}: ${e.line}:${e.col} ${e.type}: ${e.message}")
+        if e.hint != null {
+            print("  hint: ${e.hint}")
+        }
+    }
+}
+
+let most = 9223372036854775807
+let least = -most - 1
+
+// -- arithmetic
+
+func add(a, b) { return a + b }
+func sub(a, b) { return a - b }
+func mul(a, b) { return a * b }
+func rem(a, b) { return a % b }
+func quot(a, b) { return a / b }
+func minus(a) { return -a }
+func square(a) { return a ** 2 }
+tell("add", () => add(most - 1, 1))
+tell("add over", () => add(most, 1))
+tell("add under", () => add(least, -1))
+tell("sub", () => sub(least + 1, 1))
+tell("sub under", () => sub(least, 1))
+tell("sub over", () => sub(0, least))
+tell("mul", () => mul(3037000499, 3037000499))
+tell("mul over", () => mul(3037000500, 3037000500))
+tell("mul under", () => mul(least, -1))
+tell("minus", () => minus(most))
+tell("minus over", () => minus(least))
+tell("square", () => square(-3037000499))
+tell("square over", () => square(3037000500))
+tell("rem", () => [rem(7, 3), rem(-7, 3), rem(7, -3), rem(-7, -3), rem(6, -3), rem(least, -1), rem(5, 1)])
+tell("rem by 0", () => rem(7, 0))
+tell("quot", () => [quot(7, 2), quot(-6, 3), quot(1, 3)])
+tell("quot by 0", () => quot(1, 0))
+
+func addf(a, b) { return a + b * 0.5 }
+func remf(a, b) { return a % b }
+func quotf(a, b) { return a / b }
+func powf(a, b) { return a ** b }
+func minusf(a) { return -a }
+tell("floats", () => [addf(1.0, 3.0), minusf(1.5), minusf(0.0), quotf(1.0, 4.0), powf(2.0, 0.5), powf(-2.0, 3.0), powf(0.0, 0.0)])
+tell("rem of floats", () => [remf(7.5, 2.0), remf(-7.5, 2.0), remf(7.5, -2.0), remf(-6.0, 2.0), remf(6.0, -2.0)])
+tell("rem by 0.0", () => remf(7.5, 0.0))
+tell("quot by 0.0", () => quotf(1.0, -0.0))
+tell("0.0 to -1", () => powf(0.0, -1.0))
+
+func both(n, x) {
+    let out = [n + x, x - n, n * x, n / x, x / n, n % x, x % n, n ** x, x ** n, x ** 2, n * 2 + x * 2]
+    n += 1
+    x += n
+    x *= 2
+    x -= 0.5
+    x /= n
+    x %= 3
+    x = x ** 2
+    out.push(n)
+    out.push(x)
+    return out
+}
+print(both(3, 1.5))
+
+// (With items, which the code for functions of numbers alone doesn't take.)
+func ints(v) {
+    return [v[0] + v[1], v[0] - v[1], v[0] * v[1], v[0] / v[1], v[0] % v[1], v[0] ** 2, -v[0], v[0] ** v[1]]
+}
+func floats(v) {
+    return [v[0] + v[1], v[0] - v[1], v[0] * v[1], v[0] / v[1], v[0] % v[1], v[0] ** 2, -v[0], v[0] ** v[1]]
+}
+func mix(v, w) {
+    return [v[0] + w[0], w[0] - v[0], v[0] * w[0], v[0] / w[0], w[0] % v[0], w[0] ** v[0], v[0] ** w[0], v[0] < w[0], v[0] == w[0]]
+}
+print(ints([7, 3]), ints([-7, 3]), ints([7, 2]))
+print(floats([7.5, 2.0]), floats([-7.5, 2.0]), floats([2.0, -0.5]))
+print(mix([2], [2.5]), mix([-3], [2.0]))
+func mod(v) { return v[0] % v[1] }
+print(mod([7, -3]), mod([-7, -3]), mod([-7, 3]), mod([-6, 3]), mod([least, -1]))
+func power(v) { return v[0] ** v[1] }
+print(power([2, 10]), power([2, -1]), power([0, 0]), power([-3, 3]))
+func last(v) {
+    let n = v[0]
+    let x = v[1]
+    n += 1
+    x = n
+    n = n - 1
+    return [n, x]
+}
+for v in [[most, 1], [least, 1], [1, 0]] {
+    tell("last of ${v}", () => last(v))
+    tell("sum of ${v}", () => ints([v[0], v[1]])[0])
+}
+tell("a difference", () => ints([least, 1]))
+func product(v) { return v[0] * v[1] }
+tell("a product", () => product([most, 2]))
+tell("a quotient", () => ints([1, 0]))
+tell("a rest", () => mod([1, 0]))
+tell("a square", () => ints([3037000500, 1]))
+tell("a negation", () => { let v = [least]; return -v[0] })
+tell("a quotient of floats", () => floats([1.0, 0.0]))
+tell("a power", () => { let v = [0.0, -1.0]; return v[0] ** v[1] })
+
+// -- comparisons
+
+func order(a, b) {
+    let out = ""
+    if a < b { out += "<" }
+    if a > b { out += ">" }
+    if a <= b { out += "<=" }
+    if a >= b { out += ">=" }
+    if a == b { out += "==" }
+    if a != b { out += "!=" }
+    return out
+}
+func orderf(a, b) {
+    let less = a < b
+    let more = a > b
+    let same = a == b
+    return [less, more, a <= b, a >= b, same, a != b, !less, !(a < b), less == more, less != same]
+}
+let huge = 1e308
+let none = huge * 10 - huge * 10
+print(order(1, 2), order(2, 1), order(2, 2), order(least, most))
+print(orderf(1.0, 2.0), orderf(2.0, 2.0))
+print(orderf(none, none), orderf(0.0, -0.0))
+
+func literals(n, x) {
+    return [n < 2.5, n == 2.0, x < 3, x >= 2, 2 != x, 3 > n, x == 2.5, n > -1.5]
+}
+print(literals(2, 2.5))
+func exact(n, x) {
+    return [n == x, n < x, n > x, x != n]
+}
+print(exact(9007199254740993, 9007199254740992.0), exact(2, 2.0))
+
+func truths(n, x, b) {
+    let out = []
+    if n { out.push("n") }
+    if !n { out.push("no n") }
+    if x { out.push("x") }
+    if !x { out.push("no x") }
+    if b { out.push("b") }
+    if !b { out.push("no b") }
+    out.push(!n)
+    out.push(!x)
+    out.push(!b)
+    out.push(b && n > 0)
+    out.push(b || x > 0)
+    out.push(n && 5)
+    out.push(n || 6)
+    out.push(x && 1.5)
+    out.push(x || 2.5)
+    out.push(b ? n : 7)
+    out.push(n > 1 ? x : 0.25)
+    return out
+}
+print(truths(3, 0.5, true))
+print(truths(0, 0.0, false))
+print(truths(-1, none, true))
+
+// -- items
+
+func at(xs, i) { return xs[i] }
+func put(xs, i, v) {
+    xs[i] = v
+    return xs
+}
+func onto(xs, i, v) {
+    xs[i] += v
+    return xs
+}
+tell("items", () => [at([1, 2, 3], 0), at([1, 2, 3], 2), at([1, 2, 3], -1), at([1, 2, 3], -3)])
+tell("past the end", () => at([1, 2, 3], 3))
+tell("before the start", () => at([1, 2, 3], -4))
+tell("in none", () => at([], 0))
+tell("far", () => at([1], least))
+tell("put", () => [put([1, 2, 3], 1, 9), put([1, 2, 3], -3, 9)])
+tell("put past the end", () => put([1, 2, 3], 3, 9))
+tell("onto", () => [onto([1, 2, 3], 1, 9), onto([1, 2, 3], -1, 9)])
+tell("onto past the end", () => onto([1, 2, 3], -4, 9))
+tell("onto over", () => onto([most], 0, 1))
+
+func loud(v) {
+    print("  value ${v}")
+    return v
+}
+func order_of(xs, i, d) {
+    xs[loud(i)] = loud(5)
+}
+tell("the value before the error", () => order_of([1], 3, 0))
+func index_first(xs, i, d) {
+    xs[div(i, d)] = loud(5)
+}
+tell("the index before the value", () => index_first([1], 3, 0))
+func read_first(xs, i) {
+    xs[i] += loud(5)
+}
+tell("what is there before the value", () => read_first([1], 3))
+
+let moving = [1, 2, 3]
+func grow() {
+    for k in 0..100 { moving.push(k) }
+    return 10
+}
+func shrink() {
+    while len(moving) > 1 { moving.pop() }
+    return 10
+}
+func moved() {
+    moving[1] += grow()
+    return [moving[1], len(moving)]
+}
+func gone() {
+    moving[1] += shrink()
+    return moving
+}
+func gone_for_good() {
+    moving[1] = shrink()
+}
+tell("a list that grows", moved)
+tell("a list that shrinks", gone)
+tell("what is left", () => moving)
+moving = [1, 2, 3]
+tell("no place left", gone_for_good)
+
+let rows = [[1, 2], [3, 4]]
+let first_row = rows[0]
+func swap() {
+    rows[0] = [7, 8]
+    return 50
+}
+func into_old() {
+    rows[0][1] = swap()
+    return [rows, first_row]
+}
+tell("the row it was", into_old)
+func new_row() {
+    rows[0] = [9, rows[0][1] * 10]
+    return 1
+}
+func by_index() {
+    let old = rows[0]
+    rows[0][new_row()] = 5
+    let read = rows[0][new_row()]
+    return [rows, old, read]
+}
+tell("the row it was, by an index", by_index)
+func onto_old() {
+    let old = rows[1]
+    rows[1][0] += drop_row()
+    return [rows, old]
+}
+func drop_row() {
+    rows[1] = [0, 0]
+    return 60
+}
+tell("the row it was, op=", onto_old)
+
+func sums(m, n) {
+    let s = 0
+    for i in 0..n {
+        for j in 0..n {
+            m[i][j] += i * j
+            m[j][i] = m[i][j] - 1
+            s += m[i][j] * m[j][i]
+        }
+    }
+    return [m, s]
+}
+print(sums([[1, 2], [3, 4]], 2))
+tell("a row that isn't there", () => sums([[1, 2], [3, 4]], 3))
+
+func mixed_items() {
+    let xs = ["text", [1], 2.5, 4]
+    xs[0] = 1
+    xs[1] = 2.5
+    xs[2] = true
+    xs[3] = "s"
+    let ys = [1, 2.5]
+    ys[0] = 0.5
+    ys[1] = 3
+    ys[0] += 1
+    ys[1] += 1
+    return [xs, ys]
+}
+print(mixed_items())
+
+// -- fields
+
+func far(p, q) {
+    let x = p.x - q.x
+    let y = p["y"] - q["y"]
+    return (x * x + y * y) ** 0.5
+}
+print(far({x: 3.0, y: 0.0}, {x: 0.0, y: 4.0}))
+func field(d) { return d.count + 1 }
+tell("no such field", () => field({conut: 1}))
+func key(d) { return d["count"] + 1 }
+tell("no such key", () => key({conut: 1}))
+tell("no such key at all", () => key({}))
+func step(d) {
+    d.n += 1
+    d["n"] *= 2
+    d.new = d.n + 0
+    d["other"] = 1.5
+    d.new -= 1
+    return d
+}
+print(step({n: 1}))
+tell("op= on none", () => step({m: 1}))
+
+let changing = {a: 1, b: 2, c: 3}
+func take_b() {
+    changing.remove("b")
+    return 10
+}
+func back_again() {
+    changing.b += take_b()
+    return changing
+}
+tell("a key taken away", back_again)
+func fill_up() {
+    for k in 0..50 { changing["k${k}"] = k }
+    return 5
+}
+func filled() {
+    changing.a += fill_up()
+    changing.c = changing.a + fill_up()
+    return [changing.a, changing.c, len(changing)]
+}
+tell("a dict that grows", filled)
+
+// -- loops and names
+
+func loops(n) {
+    let out = []
+    let end = n
+    for i in n - 3..end {
+        end = 100
+        out.push(i)
+        i += 10
+        if i > 12 { continue }
+        out.push(i)
+    }
+    let x = 0.0
+    let steps = 0
+    while x < 1 {
+        x += 0.25
+        steps += 1
+        if steps == 3 { break }
+    }
+    out.push(x)
+    out.push(steps)
+    for a in 0..2 {
+        for b in a..3 {
+            let c = a * 10 + b
+            if b == 2 { break }
+            out.push(c)
+        }
+    }
+    return out
+}
+print(loops(5))
+
+func after_errors() {
+    let n = 1
+    let x = 0.5
+    let xs = [1]
+    for k in 0..4 {
+        try {
+            n += 1
+            x = x * 2
+            if k == 1 { n = xs[5] }
+            if k == 2 { n = div(1, 0) }
+            n += 10
+        } catch e {
+            x = -x
+        } finally {
+            n *= 2
+        }
+    }
+    return [n, x]
+}
+print(after_errors())
+
+func used_as_values(n, x) {
+    let b = n > 2
+    let d = {n: n, x: x, b: b, [str(n)]: n}
+    let xs = [n, x, b]
+    xs.push(n)
+    let other = xs[0]
+    let t = "${n} ${x:.2f} ${b}"
+    return [d, xs, t, n in xs, x in [1, 2], n == other, other == n, [1, 2, 3, 4][1:n], "abcd"[n], d[str(n)], max(n, 2), min(x, 9.5)]
+}
+print(used_as_values(3, 1.5))
+
+let total = 1
+let share = 0.5
+func bump() {
+    total = 100
+    share = 100.0
+    return 5
+}
+func onto_first() {
+    total += bump()
+    let first = total
+    share = 0.5
+    share *= bump()
+    return [first, share]
+}
+tell("what is there first", onto_first)
+func sum_first() {
+    total = 1
+    let sum = total + bump()
+    total = 1
+    let less = total < bump()
+    return [sum, less, total + bump() * total]
+}
+tell("read first", sum_first)
+total = 1
+total += bump()
+print(total)
+total = 1
+print(total + bump() * 2, total)
+
+func constants() {
+    const k = 1
+    const x = 0.5
+    let out = []
+    try { k = 2 } catch e { out.push("${e.type}: ${e.message}") }
+    try { x *= 2 } catch e { out.push("${e.type}: ${e.message}") }
+    out.push(k + x)
+    return out
+}
+print(constants())
+
+func assigned_param(n, x) {
+    n = n * 2
+    x = x + n
+    if n > 4 { return [n, x] }
+    return assigned_param(n, x)
+}
+print(assigned_param(1, 0.5))
+
+func maybe_text(k) {
+    let n = 1
+    n += k ? 1 : null
+    return n
+}
+tell("a number", () => maybe_text(true))
+tell("an op= that fails", () => maybe_text(false))
+
+func missing_name() {
+    let total = 1
+    let ratio = 0.5
+    return totol + ratoi
+}
+tell("a name like a number's", missing_name)
+func too_early() {
+    let out = rtaio
+    let ratio = 0.5
+    return ratio
+}
+tell("one before it is there", too_early)
+
+// -- what a number is written over is let go: 1 MB of text at most, not 80
+
+func pages() { return int(read_file("/proc/self/statm").split(" ")[1]) }
+func written_over(xs, d) {
+    let before = pages()
+    for i in 0..200 {
+        xs[0] = "x" * 200000 + "."
+        xs[0] = i
+        d.k = "x" * 200000 + "."
+        d.k = i * 0.5
+        d.k = [xs]
+        d.k = true
+    }
+    return [pages() - before < 5000 ? "let go" : "kept", xs, d]
+}
+print(written_over([0], {k: 0}))

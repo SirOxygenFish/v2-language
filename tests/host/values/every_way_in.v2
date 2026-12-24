@@ -1,0 +1,553 @@
+// A built program leaves out the tests of what it has proved a name, an item, a field, a parameter or a
+// result to be. Here each of them starts with an int, and one other way brings it something else.
+import "fixtures/ways.v2" as ways
+
+func say(what, x) {
+    print("${what}: ${type(x)} ${x}")
+}
+
+// -- names
+
+func assigned() {
+    let a = 1
+    a = "text"
+    say("assigned", a)
+    let b = 1
+    b /= 2
+    say("op=", b)
+    let c = 1
+    if a == "text" {
+        c = null
+    }
+    say("in a branch", c)
+    let d = 1
+    while type(d) == "int" {
+        d = [d]
+    }
+    say("in a loop", d)
+}
+assigned()
+
+func looped() {
+    for i in 0..2 {
+        say("a range's name", i)
+        i = "changed"
+        say("then", i)
+    }
+    let last = 1
+    for x in [1, 2.5] {
+        last = x
+    }
+    say("an item", last)
+    for k in ({one: 1}) {
+        last = k
+    }
+    say("a key", last)
+    for k, v in ({one: true}) {
+        last = v
+    }
+    say("a value", last)
+    for i, x in ["a"] {
+        last = i
+        say("a place", last)
+        last = x
+    }
+    say("its item", last)
+    for ch in "é" {
+        last = ch
+    }
+    say("a character", last)
+    for b in "é".encode() {
+        last = b
+    }
+    say("a byte", last)
+}
+looped()
+
+func caught() {
+    let e = 1
+    try {
+        throw error("Odd", "no", 1.5)
+    } catch e {
+        say("caught", e.message)
+        let data = 1
+        data = e.data
+        say("its data", data)
+        e = 2.5
+        say("then", e)
+    }
+    say("outside", e)
+}
+caught()
+
+let shared = 1
+func change_shared(to) {
+    shared = to
+}
+change_shared("by a function")
+say("a file's name", shared)
+
+func counter() {
+    let n = 1
+    let put = x => {
+        n = x
+    }
+    put(0.5)
+    say("a closure's name", n)
+}
+counter()
+
+let before = 1
+func by_name() {
+    let out = []
+    for i in 0..2 {
+        out.push(before)
+        before = "by name ${i}"
+        let before = i
+        out.push(before)
+    }
+    say("before its let", out)
+}
+by_name()
+say("the one outside", before)
+
+func library_first() {
+    let out = []
+    for i in 0..2 {
+        out.push(type(max))
+        let max = i
+        out.push(type(max))
+    }
+    say("a library's name before its let", out)
+}
+library_first()
+
+func hoisted() {
+    say("a function's name", type(later))
+    later = 2.5
+    say("then", later)
+    func later() {}
+}
+hoisted()
+
+func kinds_of(n) {
+    return n
+}
+kinds_of = x => "another ${x}"
+say("a function replaced", kinds_of(1))
+
+// -- parameters
+
+func one(x) {
+    return x
+}
+say("by place", [one(1), one("a")])
+
+func named(x, y = 1) {
+    return [x, y]
+}
+say("by name", named(y: 2.5, x: 1))
+say("a default", named(1))
+
+func with_default(x = "none") {
+    return x
+}
+say("only a default", [with_default(1), with_default()])
+
+func spread(x, y, ...more) {
+    return [x, y, more]
+}
+say("by place", spread(1, 2, 3))
+let some = [1.5, "b", null]
+say("a spread", spread(...some))
+say("the rest", spread(1, 2, 3, "c"))
+
+func rest_given(...more) {
+    return more[0]
+}
+say("one of the rest", [rest_given(1), rest_given("r")])
+func rest_spread(x, ...more) {
+    return more[0]
+}
+say("one of a spread", [rest_spread(1, 2), rest_spread(...some)])
+
+func param_changed(x) {
+    if x == 1 {
+        x = "one"
+    }
+    return x
+}
+say("a parameter changed", [param_changed(1), param_changed(2)])
+
+func twice(x) {
+    return x + x
+}
+say("map", [1, 2].map(twice))
+say("map again", ["ab"].map(twice))
+
+func small(x) {
+    return x < 2
+}
+say("filter", [1, 2, 3].filter(small))
+say("filter again", [1.5, 2.5].filter(small))
+
+func rank(x) {
+    return x
+}
+let to_sort = [3, 1, 2]
+to_sort.sort(key: rank)
+let words = ["b", "a"]
+words.sort(key: rank)
+say("a sort's key", [to_sort, words])
+
+func apply(f, x) {
+    return f(x)
+}
+func half(x) {
+    return x / 2
+}
+func shout(x) {
+    return "${x}!"
+}
+say("a function given", [apply(half, 1), apply(shout, 1)])
+
+let table = {go: twice, run: [one, half]}
+say("a function in a dict", table.go("x"))
+say("one in a list", table.run[1](5))
+say("by its key", table["go"](1.5))
+
+func adder(n) {
+    return x => x + n
+}
+let add = adder(1)
+say("a made function", add(1.5))
+say("made again", adder("b")("a"))
+
+// -- results
+
+func results(k) {
+    if k == 0 {
+        return 1
+    }
+    if k == 1 {
+        return "text"
+    }
+    if k == 2 {
+        return
+    }
+    try {
+        if k == 3 {
+            return 2.5
+        }
+        throw "no"
+    } catch e {
+        if k == 4 {
+            return [e.message]
+        }
+    } finally {
+        if k == 5 {
+            return true
+        }
+    }
+}
+for k in 0..7 {
+    say("a result", results(k))
+}
+
+func early(k) {
+    if k {
+        return
+    }
+    return 1
+}
+say("nothing returned", [early(false), early(true)])
+
+func forever(k) {
+    while true {
+        k += 1
+        if k > 3 {
+            break
+        }
+        if k == 100 {
+            return k
+        }
+    }
+}
+say("a loop left", forever(0))
+
+func no_end(k) {
+    while true {
+        for i in 0..k {
+            break
+        }
+        k += 1
+        if k > 3 {
+            return k
+        }
+    }
+}
+say("one that isn't", no_end(0))
+
+func tried(k) {
+    try {
+        if k > 0 {
+            throw "no"
+        }
+        return 1
+    } catch e {
+        if k == 1 {
+            return "caught"
+        }
+    }
+}
+say("a try", [tried(0), tried(1), tried(2)])
+
+func tried_all(k) {
+    try {
+        if k > 0 {
+            throw "no"
+        }
+        return 1
+    } catch e {
+        return "caught"
+    }
+}
+say("another", [tried_all(0), tried_all(1)])
+
+func at_last(k) {
+    try {
+        if k == 1 {
+            throw "no"
+        }
+    } finally {
+        if k == 1 {
+            return "at last"
+        }
+    }
+}
+say("a finally", [at_last(0), at_last(1)])
+
+func again(n) {
+    return n == 0 ? "done" : again(n - 1)
+}
+say("its own result", again(3))
+
+// -- lists
+
+func lists() {
+    let pushed = [1]
+    pushed.push("p")
+    say("pushed", pushed[1])
+    let spread_in = [1]
+    spread_in.push(...[2.5, null])
+    say("a spread pushed", spread_in[1])
+    let put = [1]
+    put.insert(0, 0.5)
+    say("inserted", put[0])
+    let set = [1, 2]
+    set[1] = null
+    say("set", set[1])
+    set[0] /= 4
+    say("set with op=", set[0])
+    say("the last out", set.pop())
+    let sum = [1] + ["s"]
+    say("added", sum[1])
+    let many = ["m"] * 2
+    let more = [1]
+    more = more + many
+    say("times", more[2])
+    let cut = [1, "c"][1:]
+    say("a slice", cut[0])
+    let alias = [1]
+    let other = alias
+    other.push(1.5)
+    say("by another name", alias[1])
+    let inner = [[1]]
+    let copy = inner.copy()
+    copy[0].push("deep")
+    say("in a copy", inner[0][1])
+    let slice = inner[0:1]
+    slice[0].push(null)
+    say("in a slice", inner[0][2])
+    let joined = inner + []
+    joined[0].push(true)
+    say("in a sum", inner[0][3])
+    let repeated = inner * 2
+    repeated[1].push(4.5)
+    say("in a repeated one", inner[0][4])
+    let mapped = inner.map(one)
+    mapped[0].push({k: 1})
+    say("in a mapped one", inner[0][5])
+    let kept = inner.filter(x => true)
+    kept[0].push("f")
+    say("in a filtered one", inner[0][6])
+    for x in inner {
+        x.push(0.25)
+    }
+    say("in a loop", inner[0][7])
+    say("got", [1].get(5, "default"))
+    say("got nothing", [1].get(5))
+    let named = [1]
+    named.insert(i: 1, x: "n")
+    say("inserted by name", named[1])
+}
+lists()
+
+func push_to(xs, x) {
+    xs.push(x)
+}
+let given = [1]
+push_to(given, "g")
+say("by a function", given[1])
+
+let held = {xs: [1]}
+held.xs.push("h")
+say("in a dict", held.xs[1])
+let from_dict = held.xs
+from_dict.push(2.5)
+say("out of a dict", held.xs[2])
+
+let caught_list = [1]
+let push_in = () => {
+    caught_list.push("closure")
+}
+push_in()
+say("by a closure", caught_list[1])
+
+let items = [1, 2]
+for i, x in items {
+    items[i] = x / 2
+}
+say("in its own loop", items)
+
+// -- dicts
+
+func dicts() {
+    let a = {n: 1}
+    a.n = "text"
+    say("a field", a.n)
+    let b = {n: 1}
+    b["n"] = 0.5
+    say("a written key", b.n)
+    let c = {n: 1, m: 2}
+    let key = "n"
+    c[key] = null
+    say("a worked out key", c.n)
+    let d = {n: 1, m: 2}
+    for k, v in d {
+        d[k] /= 2
+    }
+    say("op= on one", d.m)
+    let e = {n: 1}
+    e.n /= 2
+    say("op= on a field", e.n)
+    let f = {n: 1, [key + "m"]: "made"}
+    say("made with one", f.nm)
+    let g = {n: 1}
+    let h = g
+    h.n = [1]
+    say("by another name", g.n)
+    let i = {in: {n: 1}}
+    let j = i.copy()
+    j.in.n = "deep"
+    say("in a copy", i.in.n)
+    let values = {in: {n: 1}}
+    for v in values.values() {
+        v.n = 1.5
+    }
+    say("out of its values", values.in.n)
+    let loop = {in: {n: 1}}
+    for k, v in loop {
+        v.n = true
+    }
+    say("in a loop", loop.in.n)
+    let got = {in: {n: 1}}
+    got.get("in").n = "got"
+    say("got", got.in.n)
+    let missed = {in: {n: 1}}
+    ({}).get("none", missed.in).n = 2.5
+    say("got a default", missed.in.n)
+    let removed = {in: {n: 1}}
+    let inner = removed.in
+    removed.remove("in").n = null
+    say("removed", inner.n)
+    let mixed = {n: 1, m: "m"}
+    let other = "m"
+    say("read by one worked out", mixed[other])
+    mixed[other + "m"] = 2.5
+    mixed[other] = true
+    say("and set by one", [mixed.m, mixed.n, mixed["mm"]])
+    let kept = {n: 1}
+    let copy = kept.copy()
+    copy.n = "copy"
+    say("not in a copy", [kept.n, copy.n])
+    let worked = {}
+    worked[other + "n"] = 1.5
+    let same = worked.copy()
+    say("worked out, in a copy", same.mn)
+    say("got nothing", ({n: 1}).get("m"))
+    say("a default", ({n: 1}).get("m", "d"))
+    let l = {n: 1}
+    l.m = "new"
+    say("a new key", l.m)
+}
+dicts()
+
+// -- another file
+
+say("another file's name", ways.count)
+ways.push(1.5)
+say("its list", ways.all[1])
+ways.all.push("from here")
+say("changed from here", ways.last())
+say("its function", ways.same(1))
+say("and again", ways.same("s"))
+ways.count = "replaced"
+say("replaced", ways.count)
+ways.added = 1.5
+import "fixtures/ways.v2" as ways_too
+say("a name added there", ways_too.added)
+let picked = ways.same
+say("picked", picked(null))
+
+// -- expressions
+
+func mixed(n, s) {
+    say("either", n > 1 ? n : s)
+    let first = n > 1 ? {k: 1} : {k: s}
+    let second = n > 2 ? {k: 1} : {k: s}
+    say("either dict", [first.k, second.k])
+    say("and", n && s)
+    say("or", 0 || s)
+    say("if null", null ?? s)
+    say("not null", n ?? s)
+    let d = {k: 1}
+    say("maybe", d?.k)
+    let none = null
+    say("maybe not", none?.k)
+    say("a float in it", [n + 1, n + 1.5, n * 1.0, n - 0.5, 7 % 2.5, n ** 2, n ** -1, 2.0 ** n, n / 1])
+    say("text", [s + "t", s * n, n * s, "abc"[1], "abc"[0:2]])
+    say("bytes", ["ab".encode()[1], ("a".encode() + "b".encode()).decode()])
+    say("numbers", [abs(-n), abs(-1.5), round(2.6), round(2.65, 1), min(n, 0.5), max(n, 9), max("a", s), sum([1, 2]), sum([1, 0.5])])
+    say("made", [int("4"), float(n), str(n), bool(n), len(s), type(n), div(7, n)])
+}
+mixed(2, "s")
+
+let deep = {a: [{b: 1}]}
+deep.a[0].b = "deep"
+say("deep", deep.a[0].b)
+
+func fails(k) {
+    let n = 1
+    try {
+        if k {
+            n = k
+            throw "stop"
+        }
+        n += 1
+    } catch e {
+        return n
+    }
+    return n
+}
+say("after an error", [fails(false), fails("k")])
