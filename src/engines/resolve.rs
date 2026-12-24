@@ -632,21 +632,16 @@ pub fn venv_maker(venv: Option<&Path>, l: &Lookup) -> Option<String> {
     if let Some(b) = base {
         return Some(format!("{} -m venv", crate::cli::shell_word(&b.display().to_string())));
     }
-    let launcher = "python3";
-    first_program(launcher, l).map(|_| format!("{launcher} -m venv"))
+    first_program("python3", l).map(|_| "python3 -m venv".to_string())
 }
 
-/// Whether the Python a venv was made from (its `pyvenv.cfg`'s `home`) has the package `module`:
-/// in `<home>\Lib\site-packages` on Windows, `<home>/../lib/python3*/site-packages` (or Debian's
-/// `dist-packages`) elsewhere.
+/// Whether the Python a venv was made from (its `pyvenv.cfg`'s `home`) has the package `module`: in
+/// `<home>/../lib/python3*/site-packages` (or Debian's `dist-packages`).
 fn base_has_module(venv: &Path, module: &str) -> bool {
     let Some(home) = pyvenv_value(venv, "home").map(PathBuf::from) else { return false };
-    let sites: Vec<PathBuf> = {
-        let lib = home.parent().unwrap_or(&home).join("lib");
-        let pythons = std::fs::read_dir(lib).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("python")));
-        pythons.flat_map(|p| [p.join("site-packages"), p.join("dist-packages")]).collect()
-    };
-    sites.iter().any(|s| s.join(module).is_dir())
+    let lib = home.parent().unwrap_or(&home).join("lib");
+    let mut pythons = std::fs::read_dir(lib).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("python")));
+    pythons.any(|p| p.join("site-packages").join(module).is_dir() || p.join("dist-packages").join(module).is_dir())
 }
 
 /// After a verb ("make it again", "(create it"): `{sep}py -m venv {args}` with `venv_maker`'s

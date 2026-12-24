@@ -35,7 +35,6 @@ const VEP = 1;
 const LIMIT = 64 * 1024 * 1024; // bytes per frame, both directions (9.1)
 const MAX_DEPTH = 256; // nested lists, objects and errors (10.5)
 const OUT_CHUNK = 1024 * 1024; // characters per `out` frame, well below LIMIT
-const FLUSH_AT = 64 * 1024; // buffered characters that force a flush during a request
 const GC_AFTER = 200; // fn stubs made since the last collection that force one at the next idle turn (11.9)
 const KINDS = ['ForeignError', 'ImportError', 'NameError', 'ValueError', 'MarshalError', 'ProtocolError', 'Error'];
 const MAX_CAUSES = 8; // chained causes sent (9.6)

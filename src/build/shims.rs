@@ -319,11 +319,7 @@ pub fn v2_h(imports: &[&str]) -> String {
 #else
 #define V2_EXTERN_C
 #endif
-#ifdef _WIN32
-#define V2_EXPORT __declspec(dllexport)
-#else
 #define V2_EXPORT __attribute__((visibility("default")))
-#endif
 typedef union v2_slot {
     int64_t i;
     uint64_t u;
@@ -346,8 +342,8 @@ static inline const char* v2_last_error(void) {
     format!("{base}{wrappers}#endif\n")
 }
 
-/// A lowered type as the shim spells it: the exact-width names, so a typedef of the body (or a
-/// Windows name such as `LPCSTR`) never has to be visible to the generated code.
+/// A lowered type as the shim spells it: the exact-width names, so a typedef of the body never
+/// has to be visible to the generated code.
 fn c_type(t: CType) -> &'static str {
     match t {
         CType::Void => "void",

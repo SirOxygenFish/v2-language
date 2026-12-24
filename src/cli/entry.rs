@@ -122,8 +122,8 @@ fn missing_message(file: &str, path: &Path, rest: &[&str], command: &str) -> Vec
     if let Some(link) = crate::runtime::module::link_problem(path).filter(|l| l.at == path) {
         return vec![first, format!("{}: {}", link.problem(&format!("'{name}'")), link.fix(file))];
     }
-    // A link on the way that leads nowhere (a junction whose folder was removed), which is listed
-    // in its folder but is no folder to look in (DOCS 3.10).
+    // A link on the way that leads nowhere, which is listed in its folder but is no folder to look
+    // in (DOCS 3.10).
     if let Some(link) = crate::runtime::module::link_problem(path) {
         return vec![format!("cannot find '{file}'"), link_line(file, path, &link)];
     }

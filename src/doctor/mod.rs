@@ -388,8 +388,7 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
                         .iter()
                         .find(|(_, why)| why.starts_with(&format!("too old: {v} ")) || why.starts_with(&format!("not supported: {v} ")))
                         .map(|(p, _)| p.display().to_string()),
-                    // A Store placeholder isn't a program that doesn't run (7.8).
-                    (Status::Broken, None) => nf.skipped.iter().find(|(_, why)| why != "Microsoft Store placeholder").map(|(p, _)| p.display().to_string()),
+                    (Status::Broken, None) => nf.skipped.first().map(|(p, _)| p.display().to_string()),
                     _ => None,
                 };
                 let host = spec.session_of.as_ref().and_then(|h| rows.iter().find(|r| *r[0] == **h)).filter(|r| r[1] != "missing").map(|r| (r[2].clone(), r[4].clone()));

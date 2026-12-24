@@ -1166,8 +1166,9 @@ impl Read for UntilExit {
 pub fn drain<R: Read + Send + 'static>(stream: Option<R>, kill: KillHandle) -> JoinHandle<Option<Vec<u8>>> {
     spawn_helper(std::thread::Builder::new(), move || {
         let mut out = Vec::new();
-        if let Some(s) = stream {
-            if let Ok(false) = read_capped(s, read_cap(), 0, &mut out) {
+        // The pipe stays open until the tree is stopped: closed first, it would be a broken pipe to the program.
+        if let Some(mut s) = stream {
+            if let Ok(false) = read_capped(&mut s, read_cap(), 0, &mut out) {
                 kill.kill_tree();
                 return None;
             }

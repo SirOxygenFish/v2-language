@@ -275,7 +275,7 @@ pub fn elf_complete(path: &Path) -> bool {
 }
 
 /// `v2 cache clean` (19.4): everything under `~/.v2/cache/`, entry by entry, best effort; what
-/// can't be deleted (on Windows, a library a running V2 has loaded) is listed. The exit code.
+/// can't be deleted is listed. The exit code.
 pub fn clean() -> i32 {
     let Some(home) = crate::config::home_dir() else {
         stderrln!("v2: cache clean: there is no home folder (HOME isn't set), so there is no cache");

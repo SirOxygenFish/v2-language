@@ -147,14 +147,11 @@ pub fn bomless_utf16(bytes: &[u8]) -> bool {
     pairs >= 2 && (count(true) * 4 >= pairs * 3 || count(false) * 4 >= pairs * 3)
 }
 
-/// A file's identity, the same however a path reaches it: the volume's serial number and the
-/// file's 128-bit ID on Windows (`FILE_ID_INFO`; the older 64-bit index isn't unique on ReFS, a
-/// Dev Drive's file system), the device and inode elsewhere. Two canonical paths can name one
-/// file (a share of a local folder, `\\localhost\C$\…`, and its `C:\…`), so a module is looked up
-/// by it too (6.4). An ID of all zeros or all ones (some network redirectors give one) is none.
-pub fn file_identity(path: &Path) -> Option<(u64, u128)> {
+/// A file's identity, the same however a path reaches it: its device and inode. Two canonical
+/// paths can name one file (a hard link, a bind mount), so a module is looked up by it too (6.4).
+pub fn file_identity(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).ok().map(|m| (m.dev(), u128::from(m.ino())))
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
 #[derive(Default)]
@@ -162,7 +159,7 @@ pub struct SourceMap {
     files: Vec<SourceFile>,
     by_path: HashMap<PathBuf, FileId>,
     /// Loaded files by `file_identity`.
-    by_identity: HashMap<(u64, u128), FileId>,
+    by_identity: HashMap<(u64, u64), FileId>,
 }
 
 impl SourceMap {
@@ -240,7 +237,7 @@ impl SourceMap {
     /// Whether the loaded file `id`'s own path still has the identity `key`. File systems give a
     /// deleted file's ID to the next new file (ext4 its inode at once, FAT the directory slot),
     /// so an ID alone could name another file (6.4).
-    fn still_has(&self, id: FileId, key: (u64, u128)) -> bool {
+    fn still_has(&self, id: FileId, key: (u64, u64)) -> bool {
         file_identity(&self.file(id).path) == Some(key)
     }
 
@@ -342,8 +339,8 @@ pub fn normalize(text: &str) -> String {
     out
 }
 
-/// `path` made absolute with `.` dropped and `..` applied to the text, as Windows does; POSIX
-/// `std::path::absolute` keeps `..`, so walking up `/a/../b` would visit `/a` (2.1, 18.1).
+/// `path` made absolute with `.` dropped and `..` applied to the text: `std::path::absolute`
+/// keeps `..`, so walking up `/a/../b` would visit `/a` (2.1, 18.1).
 pub fn absolute_clean(path: &Path) -> PathBuf {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut clean = PathBuf::new();
@@ -422,12 +419,7 @@ pub fn is_stand_in(c: char) -> bool {
 /// The OS error text without Rust's ` (os error N)` suffix.
 pub fn os_message(e: &std::io::Error) -> String {
     let s = e.to_string();
-    let s = match s.find(" (os error ") {
-        Some(i) => &s[..i],
-        None => &s[..],
-    };
-    // Windows ends its messages with a period; V2's messages don't (2.5).
-    s.trim_end_matches('.').to_string()
+    s.find(" (os error ").map_or(&s[..], |i| &s[..i]).to_string()
 }
 
 #[cfg(test)]

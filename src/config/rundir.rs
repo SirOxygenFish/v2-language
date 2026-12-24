@@ -23,11 +23,9 @@ pub fn remove() {
     }
 }
 
-/// The variable the temp folder comes from, as the OS reads them: `TMP`, then `TEMP` on Windows,
-/// `TMPDIR` elsewhere; `None` when it is the system's default.
-fn temp_variable() -> Option<&'static str> {
-    let set = |v: &str| std::env::var_os(v).is_some_and(|x| !x.is_empty());
-    set("TMPDIR").then_some("TMPDIR")
+/// Whether `TMPDIR` names the temp folder; else it is the system's default.
+fn tmpdir_set() -> bool {
+    std::env::var_os("TMPDIR").is_some_and(|x| !x.is_empty())
 }
 
 /// What is wrong with the temp folder blocks need, and what to do (20.3): `None` when it is a
@@ -39,16 +37,16 @@ pub fn temp_problem() -> Option<String> {
     }
     let what = if base.exists() { "isn't a folder" } else { "doesn't exist" };
     let shown = shown(&base);
-    Some(match temp_variable() {
-        Some(var) => format!("{var} names {shown}, which {what}: blocks can't run until it names a folder you can write to"),
-        None => format!("the temp folder {shown} {what}: blocks can't run until it does"),
+    Some(match tmpdir_set() {
+        true => format!("TMPDIR names {shown}, which {what}: blocks can't run until it names a folder you can write to"),
+        false => format!("the temp folder {shown} {what}: blocks can't run until it does"),
     })
 }
 
-/// The temp folder as messages show it: without the separator Windows ends it with.
+/// The temp folder as messages show it: without a slash at its end.
 fn shown(base: &Path) -> String {
     let text = base.display().to_string();
-    match text.trim_end_matches(['\\', '/']) {
+    match text.trim_end_matches('/') {
         "" => text,
         trimmed => trimmed.to_string(),
     }
@@ -60,11 +58,11 @@ fn create() -> Result<PathBuf, String> {
         let why = e.map_or_else(String::new, |e| format!(": {}", crate::syntax::span::os_message(e)));
         // A folder made but not private: its file system has no owner and mode to set.
         let shared = e.is_some_and(|e| e.to_string().contains(NOT_PRIVATE));
-        let next = match (temp_problem(), temp_variable()) {
+        let next = match (temp_problem(), tmpdir_set()) {
             (Some(problem), _) => format!("; {problem}"),
-            (None, Some(var)) if shared => format!("; set {var} to a folder on the computer's own file system, such as /tmp"),
-            (None, Some(var)) => format!("; {var} must name a folder you can write to"),
-            (None, None) => String::new(),
+            (None, true) if shared => "; set TMPDIR to a folder on the computer's own file system, such as /tmp".to_string(),
+            (None, true) => "; TMPDIR must name a folder you can write to".to_string(),
+            (None, false) => String::new(),
         };
         format!("cannot create a private temp folder in {}{why}{next}", shown(&base))
     };
@@ -85,10 +83,10 @@ fn create() -> Result<PathBuf, String> {
     Err(fail(None))
 }
 
-/// The run dirs that runs killed outright (SIGKILL, Task Manager) left in `base`: a real folder
-/// named `v2-{pid}-{32 hex}` (on POSIX this user's), whose pid isn't running, is removed, best
-/// effort (20.3). A live pid keeps its folder. A folder changed within `MARGIN` stays whatever its
-/// pid says: a run that is starting may have just made it.
+/// The run dirs that runs killed outright (SIGKILL) left in `base`: a real folder of this user's
+/// named `v2-{pid}-{32 hex}`, whose pid isn't running, is removed, best effort (20.3). A live pid
+/// keeps its folder. A folder changed within `MARGIN` stays whatever its pid says: a run that is
+/// starting may have just made it.
 fn sweep_stale(base: &Path) {
     let me = std::process::id();
     let now = SystemTime::now();
@@ -133,7 +131,7 @@ fn owned_by_me(m: &std::fs::Metadata) -> bool {
 /// network shares do, which show every folder as everyone's.
 const NOT_PRIVATE: &str = "its file system can't keep a folder private (a Windows drive in WSL, a FAT or network drive)";
 
-/// POSIX: `mkdir` with mode 0700, `chmod` 0700 (the umask may have cleared owner bits), then
+/// `mkdir` with mode 0700, `chmod` 0700 (the umask may have cleared owner bits), then
 /// `lstat` must show a real directory of the effective user with exactly that mode (20.3). A
 /// folder that fails is removed again.
 fn make_private(dir: &Path) -> std::io::Result<()> {

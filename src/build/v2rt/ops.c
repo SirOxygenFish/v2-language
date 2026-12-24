@@ -1,4 +1,4 @@
-/* Equality, ordering, operators (INTERNALS 5.2-5.5). */
+/* Equality, ordering, operators (INTERNALS 5.2, 5.3). */
 #include "v2rt.h"
 
 #include <math.h>

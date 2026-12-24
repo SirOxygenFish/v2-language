@@ -198,8 +198,7 @@ impl Registry {
         }
     }
 
-    /// `unknown language '@pyhton' (did you mean '@py'?)`, or the list of known languages (7.3). A tag
-    /// of a later roadmap phase says so first, so `@rs` is not taken for a typo of `@ts`.
+    /// `unknown language '@pyhton' (did you mean '@py'?)`, or the list of known languages (7.3).
     pub fn unknown_message(&self, tag: &str) -> String {
         let ids: Vec<&str> = self.specs.iter().map(|s| &*s.id).collect();
         // Names of the tools rather than the languages (`@node`, `npm.lodash`, `pip.numpy`).
@@ -219,7 +218,6 @@ impl Registry {
         let names = self.specs.iter().flat_map(|s| std::iter::once(&s.id).chain(&s.aliases)).map(|n| &**n);
         match did_you_mean(tag, names).and_then(|n| self.canonical(n)) {
             Some(spec) => format!("unknown language '@{tag}' (did you mean '@{}'?)", spec.id),
-            // A custom engine's tag (`@r`, DOCS 13): those come in a later version (7.3).
             None => format!("unknown language '@{tag}' — known languages: {}; declare it in [lang.{tag}] in v2.toml, or with a lang statement", ids.join(", ")),
         }
     }

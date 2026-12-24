@@ -3597,14 +3597,12 @@ fn input_without_echo_and_job_control() {
     let ask = "let pw = input(\"Password: \", echo: false)\nprint(\"got [${pw}]\")\nprint(\"name [${input(\"Name: \")}]\")\n";
     std::fs::write(home.0.join("ask.v2"), ask).unwrap();
     let mut programs = vec![vec![BIN.to_string(), "ask.v2".to_string()]];
-    if cfg!(target_os = "linux") {
-        std::fs::write(home.0.join("carried.v2"), format!("if false {{\n    @py {{\n        pass\n    }}\n}}\n{ask}")).unwrap();
-        let mut cmd = v2_command(&home.0);
-        cmd.args(["build", "carried.v2"]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
-        assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
-        programs.push(vec![home.0.join("carried").to_string_lossy().into_owned()]);
-    }
+    std::fs::write(home.0.join("carried.v2"), format!("if false {{\n    @py {{\n        pass\n    }}\n}}\n{ask}")).unwrap();
+    let mut cmd = v2_command(&home.0);
+    cmd.args(["build", "carried.v2"]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
+    assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
+    programs.push(vec![home.0.join("carried").to_string_lossy().into_owned()]);
     let shell = r#"import os, signal, sys, termios
 case, argv = sys.argv[1], sys.argv[2:]
 shell = termios.tcgetattr(0)
@@ -7701,8 +7699,7 @@ changed [4, 5, 6]
 ";
     let home = TempHome::new();
     std::fs::write(home.0.join("shapes.h"), HEADER).unwrap();
-    let ext = "so";
-    if !build_library(SOURCE, &home.0.join(format!("libshapes.{ext}"))) {
+    if !build_library(SOURCE, &home.0.join("libshapes.so")) {
         return;
     }
     let decls: String = HEADER.lines().filter(|l| !l.starts_with('#')).map(|l| format!("    {l}\n")).collect();
@@ -7908,15 +7905,12 @@ fn extern_finds_libraries_next_to_the_script_and_by_path() {
     let home = TempHome::new();
     let proj = home.0.join("proj");
     std::fs::create_dir_all(proj.join("sub")).unwrap();
-    let ext = "so";
-    let lib = proj.join(format!("libv2t.{ext}"));
+    let lib = proj.join("libv2t.so");
     if !build_library("int v2_twice(int x) { return 2 * x; }\nint keys(void) { return 7; }\n", &lib) {
         return;
     }
-    std::fs::copy(&lib, proj.join("sub").join(format!("libv2t.{ext}"))).unwrap();
-    let script = format!(
-        "extern \"v2t\" as t {{\n    int v2_twice(int x);\n    int keys(void);\n}}\nprint(t.v2_twice(21), t.keys())\nextern \"./sub/libv2t.{ext}\" as s {{\n    int v2_twice(int x);\n}}\nprint(s.v2_twice(4))\nextern \"./sub/../libv2t.{ext}\" as u {{\n    int v2_twice(int x);\n}}\nprint(t.v2_twice == u.v2_twice, t.v2_twice == s.v2_twice)\n"
-    );
+    std::fs::copy(&lib, proj.join("sub").join("libv2t.so")).unwrap();
+    let script = "extern \"v2t\" as t {\n    int v2_twice(int x);\n    int keys(void);\n}\nprint(t.v2_twice(21), t.keys())\nextern \"./sub/libv2t.so\" as s {\n    int v2_twice(int x);\n}\nprint(s.v2_twice(4))\nextern \"./sub/../libv2t.so\" as u {\n    int v2_twice(int x);\n}\nprint(t.v2_twice == u.v2_twice, t.v2_twice == s.v2_twice)\n";
     std::fs::write(proj.join("main.v2"), script).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
     // One library named two ways has one function of each symbol (5.2); the copy in sub/ is

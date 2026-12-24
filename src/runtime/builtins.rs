@@ -618,7 +618,7 @@ fn file_error_hint<T>(verb: &str, path: &str, e: &std::io::Error, hint: Option<S
 }
 
 /// Where `path` (without the separators at its end) points when it is a link to a folder that is
-/// there (a symlink, a junction on Windows), as messages show it (`module::link_target`) (5.10).
+/// there, as messages show it (`module::link_target`) (5.10).
 fn folder_link(path: &str) -> Option<std::path::PathBuf> {
     let link = std::path::Path::new(super::module::trim_separators(path));
     if link.as_os_str().is_empty() || !std::fs::symlink_metadata(link).ok()?.file_type().is_symlink() || !link.is_dir() {
@@ -1522,13 +1522,9 @@ fn write_file(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     }
     slash_after_a_file("write", &path)?;
     let r = if append {
-        // A named pipe refuses a write with only the access that appends (FILE_APPEND_DATA is a
-        // pipe's FILE_CREATE_PIPE_INSTANCE): a pipe or a console has no end to add at, and is
-        // written, opened once. Anything else, a disk file reached by its volume's device path
-        // too (`\\?\GLOBALROOT\Device\HarddiskVolume3\…`), is appended to.
         std::fs::OpenOptions::new().append(true).create(true).open(&*path).and_then(|mut f| f.write_all(bytes))
     } else {
-        replace_file(&path, bytes)
+        std::fs::write(&*path, bytes)
     };
     match r {
         Ok(()) => Ok(Value::Null),
@@ -1536,18 +1532,10 @@ fn write_file(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     }
 }
 
-/// `write_file`'s new contents for `path`, created if missing (5.10).
-fn replace_file(path: &str, bytes: &[u8]) -> std::io::Result<()> {
-    std::fs::write(path, bytes)
-}
-
-/// A path that ends in a slash (`f.txt/`, `f.txt\`, `f.txt/.`: `module::trim_separators`; a
-/// `\\?\` one keeps it through `verbatim_parts`) names a folder: refused before the OS sees it
-/// when the name before the slash is a file (or a device: not a folder), or, for a write, nothing
-/// in a folder that is there, as rm and Linux refuse it, where Windows takes it for the name
-/// without the slash (`remove_file("f.txt/")` deleted f.txt, `write_file("new.txt/")` made
-/// new.txt) (5.10). A folder, or a link to one, goes on, and so does a root or a share (`C:/`,
-/// `\\server\share\`, `\\?\Volume{…}\`), which has no name: what is wrong with it is the OS's.
+/// A path that ends in a slash (`f.txt/`, `f.txt/.`: `module::trim_separators`) names a folder:
+/// refused before the OS sees it, with a hint, when the name before the slash is a file (or a
+/// device: not a folder), or, for a write, nothing in a folder that is there (5.10). A folder, or a
+/// link to one, goes on, and so does `/`, which has no name: what is wrong with it is the OS's.
 fn slash_after_a_file(verb: &str, path: &str) -> Exec<()> {
     let name = super::module::trim_separators(path);
     if name.len() == path.len() || std::path::Path::new(name).file_name().is_none() {
@@ -1579,12 +1567,6 @@ fn exists(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     }
     // `exists("~/.config/x")` would be false for a file that is there: refused as in the others.
     shell_shorthand("check", &path)?;
-    // `f.txt/` names a folder: Windows would find the file, Linux and macOS don't. A root or a
-    // share (`C:/`, `\\?\C:\`, `\\server\share\`) has no name, and is looked at as it is.
-    let name = super::module::trim_separators(&path);
-    if name.len() < path.len() && std::path::Path::new(name).file_name().is_some() {
-        return Ok(Value::Bool(std::fs::metadata(name).is_ok_and(|m| m.is_dir())));
-    }
     Ok(Value::Bool(std::fs::metadata(&*path).is_ok()))
 }
 
@@ -1646,9 +1628,6 @@ fn script_dir(it: &mut Interp, _args: Vec<Value>, at: Span) -> Exec<Value> {
     Ok(Value::str(&path.parent().unwrap_or(path).to_string_lossy()))
 }
 
-/// `exec(argv, input = null)`: a program run without a shell, found like an engine command
-/// (7.5) with the cwd as base; its outputs captured whole and decoded leniently, its tree
-/// killed when it ends. Returns `{code, stdout, stderr}`; a non-zero code is not an error (5.10).
 /// Whether `name` is a program in a node_modules/.bin of the current folder or one above it.
 fn npm_tool(name: &str) -> bool {
     if name.contains(['/', '\\']) {
@@ -1666,6 +1645,9 @@ pub(crate) fn named_hint(builtin: &str, name: &str) -> Option<String> {
     Some(r#"exec takes argv and input only: for a variable or another folder, start a shell, as in exec(["sh", "-c", "cd web && NODE_ENV=production npm run build"])"#.to_string())
 }
 
+/// `exec(argv, input = null)`: a program run without a shell, found like an engine command
+/// (7.5) with the cwd as base; its outputs captured whole and decoded leniently, its tree
+/// killed when it ends. Returns `{code, stdout, stderr}`; a non-zero code is not an error (5.10).
 fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let items = match &args[0] {
         Value::List(l) => l.borrow().clone(),
