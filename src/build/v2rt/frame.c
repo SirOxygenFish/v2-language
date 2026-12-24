@@ -6,6 +6,18 @@
 
 Frame *v2_builtins;
 
+#ifdef V2_DEBUG
+void v2_ended(Frame **F, int nf, V *t, int nt, V *L, int nl) {
+    int bad = 0;
+    for (int i = 0; i < nf; i++) bad |= F[i] != NULL;
+    for (int i = 0; i < nt; i++) bad |= V2_ISOBJ(t[i].t);
+    for (int i = 0; i < nl; i++) bad |= V2_ISOBJ(L[i].t);
+    if (!bad) return;
+    fprintf(stderr, "v2: internal error: a function returned while it held something\n");
+    abort();
+}
+#endif
+
 Frame *v2_frame(const Layout *l, Frame *parent) {
     int n = l->n;
     Frame *f = v2_obj_new(FRAME_SIZE(n), T_FRAME);

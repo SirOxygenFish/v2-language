@@ -585,6 +585,9 @@ void v2_report(Err *e);                                     /* an uncaught error
 
 /* -- frames (frame.c) -------------------------------------------------------------------------- */
 
+#ifdef V2_DEBUG
+void v2_ended(Frame **F, int nf, V *t, int nt, V *L, int nl); /* aborts if one of them holds something */
+#endif
 Frame *v2_frame(const Layout *l, Frame *parent); /* holds parent */
 void v2_leave(Frame *f);                         /* a scope ends: its frame, trimmed if held (5.6) */
 static inline void v2_decl(Frame *f, uint32_t i, V *v, int konst) {

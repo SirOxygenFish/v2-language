@@ -291,7 +291,9 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
         Err(_) => return Err(Failure::NoCompiler("v2 build needs a C compiler".into())),
     };
     // `a * b - c` is rounded twice, as in a run: clang makes one step of it when it may, gcc with -march=native.
-    let mut flags: Vec<&str> = vec!["-O2", "-std=gnu11", "-ffp-contract=off", "-w"];
+    // The stack protector for functions with text buffers, as gcc and clang have it: a distribution's default (-strong)
+    // also checks each function that hands on the address of a value.
+    let mut flags: Vec<&str> = vec!["-O2", "-std=gnu11", "-ffp-contract=off", "-fstack-protector", "-w"];
     // Debug builds of v2 make programs that take its test switches (V2_TEST_MAX_READ).
     if cfg!(debug_assertions) {
         flags.push("-DV2_DEBUG");
@@ -761,6 +763,7 @@ struct Fun {
     sp: usize,
     max_t: usize,
     depth: usize,
+    /// `F`'s places, 0 while no scope was a frame.
     max_f: usize,
     scopes: Vec<Sc>,
     /// The frame outside `scopes[0]`.
@@ -1188,6 +1191,7 @@ impl<'a> Gen<'a> {
             return Sc::Reg { base, n, layout: lsym };
         }
         let d = self.f.depth;
+        self.f.max_f = self.f.max_f.max(d + 1);
         let env = self.env();
         self.line(format!("F[{d}] = v2_frame({lsym}, {env});"));
         Sc::Heap(format!("F[{d}]"))
@@ -1200,7 +1204,6 @@ impl<'a> Gen<'a> {
         }
         self.f.scopes.push(sc);
         self.f.depth += 1;
-        self.f.max_f = self.f.max_f.max(self.f.depth);
     }
 
     /// The innermost scope closed: its frame left, or its slots let go of.
@@ -1316,7 +1319,7 @@ impl<'a> Gen<'a> {
             let mut out = String::new();
             let _ = writeln!(self.decls, "int mod{k}_{pieces}(Frame *E0);");
             let _ = writeln!(out, "__attribute__((noinline)) int mod{k}_{pieces}(Frame *E0) {{");
-            Self::close_function(&mut out, &body);
+            Self::close_function(&mut out, &body, 0);
             chunks.push(out);
             pieces += 1;
         }
@@ -1379,7 +1382,7 @@ impl<'a> Gen<'a> {
             let _ = writeln!(out, "    int pk[{}];", f.pks);
         }
         let _ = writeln!(out, "    V rv = V2_NULLV; (void)rv;");
-        let _ = writeln!(out, "    enum {{ NT = {}, NF = {}, NL = {} }};", f.max_t.max(1), f.max_f.max(1), f.max_l.max(1));
+        let _ = writeln!(out, "    enum {{ NT = {}, NF = {}, NL = {} }};", f.max_t.max(1), f.max_f, f.max_l.max(1));
         // A scope's slots that are C variables (23.2): on the heap past as many as temporaries.
         if f.max_l > BIG_TEMPS {
             let _ = writeln!(out, "    V *L = v2_alloc(NL * sizeof(V));\n    memset(L, 0, NL * sizeof(V));");
@@ -1389,10 +1392,11 @@ impl<'a> Gen<'a> {
         // Many temporaries (a call with hundreds of arguments) go on the heap: on the stack they
         // would make each call of a recursion big, and the stack guard trip far below 5.9's depth.
         if f.max_t > BIG_TEMPS {
-            let _ = writeln!(out, "    V *t = v2_alloc(NT * sizeof(V));\n    Frame *F[NF];\n    memset(t, 0, NT * sizeof(V));\n    memset(F, 0, sizeof F);");
+            let _ = writeln!(out, "    V *t = v2_alloc(NT * sizeof(V));\n    memset(t, 0, NT * sizeof(V));");
         } else {
-            let _ = writeln!(out, "    V t[NT];\n    Frame *F[NF];\n    memset(t, 0, sizeof t);\n    memset(F, 0, sizeof F);");
+            let _ = writeln!(out, "    V t[NT];\n    memset(t, 0, sizeof t);");
         }
+        let _ = writeln!(out, "    Frame *F[NF + 1];\n    memset(F, 0, sizeof F);");
         if f.iters > 0 {
             let _ = writeln!(out, "    Iter it[{}];", f.iters);
         }
@@ -1414,31 +1418,40 @@ impl<'a> Gen<'a> {
         let _ = writeln!(out, "    (void)t; (void)F; (void)L;");
     }
 
-    fn cleanup(out: &mut String, f: &Fun) {
+    /// What follows a C function's head: its locals, its code, and the two ways out of it: at the end
+    /// or a `return`, where only the function's own names (`own` slots) still hold something, and with
+    /// an error, where anything may.
+    fn close_function(out: &mut String, f: &Fun, own: usize) {
+        Self::locals(out, f);
+        out.push_str(&f.code);
+        let end = |out: &mut String, r| {
+            for (n, p) in [(f.max_t, "t"), (f.max_l, "L")] {
+                if n > BIG_TEMPS {
+                    let _ = writeln!(out, "    free({p});");
+                }
+            }
+            let _ = writeln!(out, "    return {r};");
+        };
+        let _ = writeln!(out, "L_ret:;");
+        if cfg!(debug_assertions) {
+            let _ = writeln!(out, "    v2_ended(F, NF, t, NT, L + {own}, NL - {own});");
+        }
+        if f.pks > 0 {
+            let _ = writeln!(out, "    v2_rel(&rv);");
+        }
+        for k in 0..own {
+            let _ = writeln!(out, "    v2_dec(L[{k}]);");
+        }
+        end(out, 0);
+        let _ = writeln!(out, "L_err:;");
         let _ = writeln!(out, "    v2_rel(&rv);");
         let _ = writeln!(out, "    for (int k = NF - 1; k >= 0; k--) if (F[k]) v2_leave(F[k]);");
         let _ = writeln!(out, "    for (int k = 0; k < NT; k++) v2_rel(&t[k]);");
         if f.max_l > 0 {
             let _ = writeln!(out, "    for (int k = 0; k < NL; k++) v2_rel(&L[k]);");
         }
-        if f.max_t > BIG_TEMPS {
-            let _ = writeln!(out, "    free(t);");
-        }
-        if f.max_l > BIG_TEMPS {
-            let _ = writeln!(out, "    free(L);");
-        }
-    }
-
-    /// What follows a C function's head: its locals, its code, and the two ways out of it.
-    fn close_function(out: &mut String, body: &Fun) {
-        Self::locals(out, body);
-        out.push_str(&body.code);
-        let _ = writeln!(out, "L_ret:;");
-        Self::cleanup(out, body);
-        let _ = writeln!(out, "    return 0;");
-        let _ = writeln!(out, "L_err:;");
-        Self::cleanup(out, body);
-        let _ = writeln!(out, "    return 1;\n}}\n");
+        end(out, 1);
+        let _ = writeln!(out, "}}\n");
     }
 
     fn function(&mut self, d: &'a FuncDecl) {
@@ -1464,7 +1477,7 @@ impl<'a> Gen<'a> {
             self.line(format!("for (int k = 0; k < {nslots}; k++) L[k].t = T_EMPTY;"));
             let slots = d.params.iter().map(|(p, _)| p.slot).chain(d.rest.iter().map(|r| r.slot));
             for (k, slot) in slots.enumerate() {
-                self.line(format!("L[{slot}].t = a[{k}].t; L[{slot}].konst = 0; L[{slot}].i = a[{k}].i; a[{k}].t = T_NULL;"));
+                self.line(format!("v2_put(&L[{slot}], a[{k}]); a[{k}].t = T_NULL;"));
             }
         } else {
             self.f = Fun { scopes: vec![Sc::Heap("E0".into())], root: "E0->parent".into(), err: "L_err".into(), ..Fun::default() };
@@ -1501,7 +1514,7 @@ impl<'a> Gen<'a> {
         } else {
             let _ = writeln!(out, "int fb{i}(Frame *E0, V *ret) {{");
         }
-        Self::close_function(&mut out, &body);
+        Self::close_function(&mut out, &body, if sealed { nslots } else { 0 });
         // The defaults, each evaluated in the call frame.
         let has_defaults = d.params.iter().any(|(_, def)| def.is_some());
         if has_defaults {
@@ -1521,7 +1534,7 @@ impl<'a> Gen<'a> {
             self.line("v2_put(out, V2_NULLV);");
             let body = std::mem::take(&mut self.f);
             let _ = writeln!(out, "int fd{i}(int i, Frame *E0, V *out) {{");
-            Self::close_function(&mut out, &body);
+            Self::close_function(&mut out, &body, 0);
         }
         self.bodies.push(out);
         // The descriptor.
@@ -1822,11 +1835,16 @@ impl<'a> Gen<'a> {
                 }
                 if self.f.fins.is_empty() {
                     self.line(format!("ret->t = t[{r}].t; ret->i = t[{r}].i; t[{r}].t = T_NULL;"));
+                    // What the loops around it hold.
+                    self.leave_to(0);
+                    for k in 0..r {
+                        self.line(format!("v2_rel(&t[{k}]);"));
+                    }
                     self.line("goto L_ret;");
                 } else {
                     // A return a finally abandoned left its value here: released first.
                     self.line(format!("v2_rel(&rv); rv = t[{r}]; t[{r}].t = T_NULL;"));
-                    self.cross(0, 0, "*ret = rv; rv.t = T_NULL;\n    goto L_ret;".into());
+                    self.cross(0, 0, "*ret = rv; rv.t = T_NULL;\n    for (int k = 0; k < NT; k++) v2_rel(&t[k]);\n    goto L_ret;".into());
                 }
             }
             StmtKind::Throw(e) => {
