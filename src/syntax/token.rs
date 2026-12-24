@@ -22,7 +22,7 @@ pub enum Tok {
     Ident(Rc<str>),
     Kw(Kw),
     Op(Op),
-    LBrace(#[allow(dead_code)] BraceKind), // read by the parser from roadmap 0.5
+    LBrace(BraceKind),
     RBrace,
     /// `@import` / `@export` (3.6).
     DirImport,
@@ -33,7 +33,7 @@ pub enum Tok {
     BlockHead { tag: Rc<str>, label: Option<(Rc<str>, Span)> },
     BlockBody(Box<RawBody>),
     /// The `{ … }` of `extern "lib" [as name]` (3.9).
-    ExternBody(#[allow(dead_code)] Box<RawBody>), // parsed by `extern` support (roadmap 0.5)
+    ExternBody(Box<RawBody>),
     Newline,
     Semi,
     Eof,
@@ -47,7 +47,6 @@ pub struct RawBody {
     /// The `{` or the opening fence.
     pub open: Span,
     /// The `}` or the closing fence line.
-    #[allow(dead_code)] // read by static checks (roadmap 0.5)
     pub close: Span,
     pub delim: Delim,
     /// For each line of `text`: does it start in code (3.8)?

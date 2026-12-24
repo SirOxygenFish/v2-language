@@ -15,7 +15,7 @@ use std::time::Duration;
 use super::process::{self, ChildProc, Pipe, Spawn};
 use super::resolve::ResolvedEngine;
 use super::spec::CustomKind;
-use crate::runtime::error::{ErrorValue, Exec, Flow};
+use crate::runtime::error::{flow, ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::value::{DictMap, Value};
 use crate::syntax::ast::EngineBlock;
@@ -26,10 +26,6 @@ const STDERR_TAIL: usize = 4096;
 
 /// Numbers the temp files of a run (`<run>/run/{tag}-{n}.{ext}`).
 static NEXT_FILE: AtomicUsize = AtomicUsize::new(1);
-
-fn error(kind: &str, message: String) -> Flow {
-    Flow::Error(Rc::new(ErrorValue::new(kind, message)))
-}
 
 /// A value's type as 17.4's messages name it, when a run engine can't take it at any depth.
 fn unsendable(v: &Value) -> Option<&'static str> {
@@ -59,20 +55,20 @@ fn arg_vars(args: &[(Rc<str>, Value, Span)]) -> Result<Vec<(OsString, OsString)>
     for (name, value, span) in args.iter() {
         let ok_name = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
         if !ok_name {
-            return Err((error("ValueError", format!("block arg '{name}' can't be used as an environment variable name")), *span));
+            return Err((flow("ValueError", format!("block arg '{name}' can't be used as an environment variable name")), *span));
         }
         if let Some(kind) = unsendable(value) {
-            return Err((error("ConvertError", format!("block arg '{name}': a {kind} can't be passed to a run language")), *span));
+            return Err((flow("ConvertError", format!("block arg '{name}': a {kind} can't be passed to a run language")), *span));
         }
         if non_finite(value) {
-            return Err((error("ConvertError", format!("block arg '{name}': NaN and infinity have no JSON form")), *span));
+            return Err((flow("ConvertError", format!("block arg '{name}': NaN and infinity have no JSON form")), *span));
         }
         let text = match value {
             Value::Str(s) => s.to_string(),
             other => crate::codec::json::stringify(other, None).map_err(|f| (f, *span))?,
         };
         if text.contains('\0') {
-            return Err((error("ConvertError", format!("block arg '{name}' contains a NUL character")), *span));
+            return Err((flow("ConvertError", format!("block arg '{name}' contains a NUL character")), *span));
         }
         vars.push((OsString::from(format!("V2_ARG_{name}")), OsString::from(text)));
     }
@@ -101,16 +97,7 @@ fn write_source(tag: &str, ext: &str, body: &str) -> Result<PathBuf, String> {
         Err(e) => return Err(failed(e)),
     }
     let path = dir.join(format!("{tag}-{}.{ext}", NEXT_FILE.fetch_add(1, Ordering::Relaxed)));
-    let mut text = body.replace("\r\n", "\n");
-    let lower = ext.to_ascii_lowercase();
-    // cmd.exe's label search misbehaves in LF files; Windows PowerShell reads a BOM-less script
-    // as ANSI. Neither moves a line.
-    if lower == "bat" || lower == "cmd" {
-        text = text.replace('\n', "\r\n");
-    }
-    if lower == "ps1" {
-        text.insert(0, '\u{feff}');
-    }
+    let text = body.replace("\r\n", "\n");
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
@@ -178,28 +165,17 @@ fn run(argv: &[OsString], env: &[(OsString, OsString)], capture: bool, limit: Op
         (tail, total > STDERR_TAIL)
     })
     .expect("start a reader thread");
-    let out = child.take_stdout().map(|mut pipe| {
-        let kill = child.kill_handle();
-        process::spawn_helper(std::thread::Builder::new(), move || {
-            let mut bytes = Vec::new();
-            let over = matches!(process::read_capped(&mut pipe, process::read_cap(), 0, &mut bytes), Ok(false));
-            if over {
-                kill.kill_tree();
-            }
-            (bytes, over)
-        })
-        .expect("start a reader thread")
-    });
+    let out = child.take_stdout().map(|pipe| process::drain(Some(pipe), child.kill_handle()));
     let timer = limit.map(|l| process::push_timer(Some(l), child.kill_handle()));
     child.wait_exit();
     // Background processes the block started stop with it (DOCS 13.1).
     child.kill_tree();
     let timed_out = timer.as_ref().is_some_and(process::TimerGuard::fired);
     drop(timer);
-    let (stdout, too_much) = out.map(|h| h.join().unwrap_or_default()).unwrap_or_default();
+    let stdout = out.map_or(Some(Vec::new()), |h| h.join().unwrap_or(Some(Vec::new())));
     let (stderr_tail, stderr_cut) = tee.join().unwrap_or_default();
     let status = child.reap();
-    Ok(Finished { status, stdout, stderr_tail, stderr_cut, timed_out, too_much })
+    Ok(Finished { status, too_much: stdout.is_none(), stdout: stdout.unwrap_or_default(), stderr_tail, stderr_cut, timed_out })
 }
 
 /// Bytes as text, invalid UTF-8 as U+FFFD.
@@ -213,11 +189,11 @@ fn lossy(bytes: &[u8]) -> String {
 fn finish(tag: &str, done: Finished, want_value: bool, limit: Option<Duration>) -> Result<Option<String>, Flow> {
     if done.too_much {
         // V2 stopped it, not the block's own failure: as exec says it (5.10).
-        return Err(error("IOError", format!("@{tag} block wrote more than 1 GiB of output: send it to a file in the block, or read it in pieces")));
+        return Err(flow("IOError", format!("@{tag} block wrote more than 1 GiB of output: send it to a file in the block, or read it in pieces")));
     }
     if done.timed_out {
         let secs = limit.map_or(0.0, |l| l.as_secs_f64());
-        return Err(error("TimeoutError", format!("@{tag} block ran longer than call_timeout ({secs}s) and was stopped")));
+        return Err(flow("TimeoutError", format!("@{tag} block ran longer than call_timeout ({secs}s) and was stopped")));
     }
     if !done.status.success() {
         let message = match (done.status.code, done.status.signal) {
@@ -268,7 +244,7 @@ impl Interp {
         }
         let body = &*b.body;
         let ext = engine.spec.ext.as_deref().unwrap_or(&tag).to_string();
-        let path = write_source(&tag, &ext, body).map_err(|m| self.raise(error("IOError", m), at))?;
+        let path = write_source(&tag, &ext, body).map_err(|m| self.raise(flow("IOError", m), at))?;
         let file = TempFile(path);
         let file_text = file.0.as_os_str().to_os_string();
         let argv: Vec<OsString> = self
@@ -297,7 +273,7 @@ impl Interp {
         process::stop_if_interrupted();
         let done = match ran {
             Ok(d) => d,
-            Err(spawn) => return Err(self.raise(error("LangNotFoundError", spawn.message), at)),
+            Err(spawn) => return Err(self.raise(flow("LangNotFoundError", spawn.message), at)),
         };
         // A block in statement position writes V2's stdout itself: when its reader has gone
         // (`v2 x.v2 | head`), the block died of SIGPIPE, and the run ends as for V2's own print,

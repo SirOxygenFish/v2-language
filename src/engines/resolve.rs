@@ -37,14 +37,6 @@ impl Lookup {
 
 }
 
-/// A regular file: `symlink_metadata` when `metadata` fails, as for WindowsApps aliases (7.5).
-fn is_regular_file(p: &Path) -> bool {
-    match std::fs::metadata(p) {
-        Ok(m) => m.is_file(),
-        Err(_) => std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()),
-    }
-}
-
 pub(crate) fn executable(p: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else { return false };
@@ -70,7 +62,7 @@ fn search(name: &str, l: &Lookup, wanted: usize) -> Vec<PathBuf> {
     // `X_OK` only on the PATH walk: a named file that can't run fails its probe with the OS
     // message instead of looking missing (7.5).
     let consider = |hits: &mut Vec<PathBuf>, p: PathBuf, walk: bool| {
-        if hits.len() < wanted && is_regular_file(&p) && (!walk || executable(&p)) && !hits.contains(&p) {
+        if hits.len() < wanted && p.is_file() && (!walk || executable(&p)) && !hits.contains(&p) {
             hits.push(p);
         }
     };
@@ -161,26 +153,15 @@ fn folder_hint(who: &str, id: &str, dir: &Path) -> String {
     };
     let inside = names.iter().map(|n| dir.join(n)).find(|p| p.is_file());
     if id == "py" && dir.join("pyvenv.cfg").is_file() {
-        let its = inside.map(|p| format!(", or point {who} at its python, {}", slashed(&p))).unwrap_or_default();
+        let its = inside.map(|p| format!(", or point {who} at its python, {}", p.display())).unwrap_or_default();
         let venv = crate::config::toml_string(&dir.display().to_string());
         return format!("; {who} names a virtual environment: write [python] venv = {venv} in v2.toml{its}");
     }
     match inside {
-        Some(p) => format!("; {who} names a folder: point it at the program in it, {}", slashed(&p)),
+        Some(p) => format!("; {who} names a folder: point it at the program in it, {}", p.display()),
         None => format!("; {who} names a folder: point it at the program, not at its folder"),
     }
 }
-
-/// A path to paste into `v2.toml` or a variable: on Windows with `/`, which is the same there and
-/// is no escape in a TOML `"…"`, as `\n` in `"C:/Program Files/nodejs\node.exe"` is (7.8).
-fn slashed(p: &Path) -> String {
-    let text = p.display().to_string();
- text 
-}
-
-/// The skip reason of a `py` launcher left with no Python (7.6): like the placeholder, no Python
-/// is installed, so the engine is missing, not broken (7.8).
-const NO_RUNTIME: &str = "a py launcher with no Python installed";
 
 fn judge(spec: &EngineSpec, outcome: &ProbeOutcome, limit: Option<Duration>) -> Judged {
     match outcome {
@@ -188,10 +169,6 @@ fn judge(spec: &EngineSpec, outcome: &ProbeOutcome, limit: Option<Duration>) -> 
         ProbeOutcome::TimedOut => Judged::Skipped(format!("version probe timed out ({} s)", limit.unwrap_or(PROBE_LIMIT).as_secs_f64())),
         ProbeOutcome::Killed(sig) => Judged::Skipped(format!("version probe failed ({})", ExitInfo { code: None, signal: Some(*sig) }.describe())),
         ProbeOutcome::Exited { code, output } => {
-            // What the launcher says once Python is uninstalled.
-            if *code != Some(0) && output.contains("No suitable Python runtime found") {
-                return Judged::Skipped(NO_RUNTIME.into());
-            }
             if *code != Some(0) {
                 // What the program said, first line, so a missing library shows (7.6); a long one
                 // keeps its end, where a path's last folder is.
@@ -342,9 +319,6 @@ fn read_cache(file: &Path) -> Option<Map<String, Json>> {
     v.get("entries")?.as_object().cloned()
 }
 
-/// `~/.v2/cache`, owner-only on Unix.
-/// sha256 over the argv, the canonical path, size, mtime and the spec hash (7.7). An alias is
-/// stat'ed as the link itself.
 /// Whether `program` is rustup's proxy: a link to `rustup`, or a hard link of the `rustup` beside
 /// it (rustup-init's `~/.cargo/bin`).
 fn rustup_proxy(program: &Path) -> bool {
@@ -359,6 +333,7 @@ fn rustup_proxy(program: &Path) -> bool {
     false
 }
 
+/// sha256 over the argv, the canonical path, size, mtime and the spec hash (7.7).
 fn cache_key(spec: &EngineSpec, argv: &[OsString], path: &Path) -> Option<String> {
     // rustup's proxy answers for whatever toolchain the folder picks (rust-toolchain.toml,
     // RUSTUP_TOOLCHAIN), while its file never changes: it is probed every time; a build keys the
@@ -366,7 +341,7 @@ fn cache_key(spec: &EngineSpec, argv: &[OsString], path: &Path) -> Option<String
     if &*spec.id == "rust" && rustup_proxy(path) {
         return None;
     }
-    let meta = std::fs::metadata(path).or_else(|_| std::fs::symlink_metadata(path)).ok()?;
+    let meta = std::fs::metadata(path).ok()?;
     let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     let mut h = Sha256::new();
     let mut field = |bytes: &[u8]| {
@@ -522,19 +497,14 @@ impl ResolvedEngine {
         if self.spec.session_of.is_some() {
             "(js language, built-in type stripping)".into()
         } else {
-            join(&self.argv)
+            join_words(&self.argv)
         }
     }
 }
 
-/// `join` for doctor's COMMAND of a run engine (19.2).
-pub fn join_words(argv: &[OsString]) -> String {
-    join(argv)
-}
-
 /// A command as doctor and messages show it: space-joined, and when it has more than one item,
 /// the items with a space quoted, so `["C:/Program", "Files/…"]` can't pass for one path (19.2).
-fn join(argv: &[OsString]) -> String {
+pub fn join_words(argv: &[OsString]) -> String {
     let items: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     if items.len() > 1 {
         items.iter().map(|i| crate::cli::shell_word(i)).collect::<Vec<_>>().join(" ")
@@ -604,11 +574,22 @@ pub fn uv_project(venv: &Path) -> Option<PathBuf> {
     project_venv.then(|| project.to_path_buf())
 }
 
-/// Whether the venv has pip: a `pip` folder in its site-packages (`lib/python3.X/site-packages`,
-/// Windows `Lib\site-packages`). True when V2 can't tell (no site-packages found).
-pub fn venv_has_pip(venv: &Path) -> bool {
+/// Whether two paths name one file or folder: the same path, or the same canonical one.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    a == b || std::fs::canonicalize(a).ok().is_some_and(|a| std::fs::canonicalize(b).ok() == Some(a))
+}
+
+/// Where a venv's packages are: `lib/python3.X/site-packages`, Windows `Lib\site-packages` (which
+/// may not be there).
+pub fn site_packages(venv: &Path) -> Vec<PathBuf> {
     let unix = std::fs::read_dir(venv.join("lib")).into_iter().flatten().flatten().map(|e| e.path().join("site-packages"));
-    let sites: Vec<PathBuf> = std::iter::once(venv.join("Lib").join("site-packages")).chain(unix).filter(|s| s.is_dir()).collect();
+    std::iter::once(venv.join("Lib").join("site-packages")).chain(unix).collect()
+}
+
+/// Whether the venv has pip: a `pip` folder in its site-packages. True when V2 can't tell (no
+/// site-packages found).
+pub fn venv_has_pip(venv: &Path) -> bool {
+    let sites: Vec<PathBuf> = site_packages(venv).into_iter().filter(|s| s.is_dir()).collect();
     sites.is_empty() || sites.iter().any(|s| s.join("pip").is_dir())
 }
 
@@ -632,24 +613,24 @@ fn base_python(venv: &Path) -> Option<PathBuf> {
     let home = pyvenv_value(venv, "home").map(PathBuf::from).filter(|h| h.is_absolute())?;
     let versioned = made_with(venv).map(|(major, minor)| format!("python{major}.{minor}"));
     let names: Vec<PathBuf> = std::iter::once("python3".to_string()).chain(versioned).chain(std::iter::once("python".to_string())).map(|n| home.join(n)).collect();
-    names.iter().find(|p| is_regular_file(p)).or(names.first()).cloned()
+    names.iter().find(|p| p.is_file()).or(names.first()).cloned()
 }
 
 /// The command a message makes a venv with (7.6), to paste before its arguments: for a venv
 /// virtualenv made (a `virtualenv` line in its `pyvenv.cfg`), `<base> -m virtualenv` while the
 /// Python it was made from (`base_python`) is there and has virtualenv; else `<base> -m venv`
-/// while that Python is there and isn't Python's embeddable package, which has no venv module;
-/// else `py -m venv` (`python3` elsewhere) when PATH has it; else none, and the message leaves
-/// the choice to the user. `venv`: `None` for one still to make, or one another system made.
+/// while that Python is there; else `python3 -m venv` when PATH has it; else none, and the
+/// message leaves the choice to the user. `venv`: `None` for one still to make, or one another
+/// system made.
 pub fn venv_maker(venv: Option<&Path>, l: &Lookup) -> Option<String> {
-    let base = venv.and_then(base_python).filter(|b| is_regular_file(b));
+    let base = venv.and_then(base_python).filter(|b| b.is_file());
     if let (Some(v), Some(b)) = (venv, &base) {
         if pyvenv_value(v, "virtualenv").is_some() && base_has_module(v, "virtualenv") {
-            return Some(format!("{} -m virtualenv", pasted_program(b)));
+            return Some(format!("{} -m virtualenv", crate::cli::shell_word(&b.display().to_string())));
         }
     }
-    if let Some(b) = base.filter(|b| pth_python(b, None).is_none_or(|p| p.venv)) {
-        return Some(format!("{} -m venv", pasted_program(&b)));
+    if let Some(b) = base {
+        return Some(format!("{} -m venv", crate::cli::shell_word(&b.display().to_string())));
     }
     let launcher = "python3";
     first_program(launcher, l).map(|_| format!("{launcher} -m venv"))
@@ -668,13 +649,6 @@ fn base_has_module(venv: &Path, module: &str) -> bool {
     sites.iter().any(|s| s.join(module).is_dir())
 }
 
-/// A program's path as a command's first word: quoted as a shell needs it, and on Windows, when
-/// quoted, after `& `, as PowerShell runs a quoted path only after `&`.
-fn pasted_program(p: &Path) -> String {
-    let word = crate::cli::shell_word(&p.display().to_string());
-    word
-}
-
 /// After a verb ("make it again", "(create it"): `{sep}py -m venv {args}` with `venv_maker`'s
 /// command, else ` with the Python you want{sep}its python.exe -m venv {args}` (`python3` off
 /// Windows) (7.6).
@@ -689,75 +663,8 @@ pub fn with_maker(maker: Option<String>, sep: &str, args: &str) -> String {
 /// uninstalled), so its python can't run (Windows' copied launcher says `No Python at '…'`): what
 /// is wrong and what to do (7.6). `None` while that Python is there, or with no `home`.
 fn base_gone(venv: &Path, l: &Lookup) -> Option<String> {
-    let base = base_python(venv).filter(|b| !is_regular_file(b))?;
+    let base = base_python(venv).filter(|b| !b.is_file())?;
     Some(format!("the Python this venv was made from, {}, isn't there any more: put it back, or {}", base.display(), remake_venv(venv, l)))
-}
-
-/// Python's embeddable package (7.6): a `pythonXY._pth` beside its `python.exe` (`python313._pth`
-/// for 3.13), which decides `sys.path` and makes Python ignore `PYTHONPATH` and `PYTHONHOME`; it
-/// has no pip and no venv module. That file's name. With the probed `version`, only that file is
-/// looked at; else the folder is read.
-pub fn embeddable(python: &Path, version: Option<Version>) -> Option<String> {
-    let dir = python.parent()?;
-    if let Some(v) = version {
-        let name = format!("python{}{}._pth", v.0, v.1);
-        return dir.join(&name).is_file().then_some(name);
-    }
-    let pth = |n: &str| {
-        let lower = n.to_ascii_lowercase();
-        lower.strip_prefix("python").and_then(|r| r.strip_suffix("._pth")).is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
-    };
-    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).find(|n| pth(n) && dir.join(n).is_file())
-}
-
-/// A Python with a `pythonXY._pth` (`embeddable`) and what its folder holds (7.6).
-#[derive(Debug, PartialEq)]
-pub struct PthPython {
-    /// That file's name, `python313._pth`.
-    pub pth: String,
-    /// pip in its `Lib\site-packages`: python.org's embeddable zip has none until `import site`
-    /// is uncommented in its `._pth` and get-pip.py is run.
-    pub pip: bool,
-    /// The venv module in its `Lib`: none in the embeddable zip, whose standard library is a zip
-    /// without it; a full Python given a `._pth` has it.
-    pub venv: bool,
-}
-
-impl PthPython {
-    /// Python's embeddable package, not a full Python given a `._pth`.
-    pub fn package(&self) -> bool {
-        !self.venv
-    }
-}
-
-/// `embeddable`, and what that Python's folder holds.
-pub fn pth_python(python: &Path, version: Option<Version>) -> Option<PthPython> {
-    let pth = embeddable(python, version)?;
-    let lib = python.parent()?.join("Lib");
-    Some(PthPython { pth, pip: lib.join("site-packages").join("pip").is_dir(), venv: lib.join("venv").is_dir() })
-}
-
-/// Doctor's note on a Python with a `pythonXY._pth` (19.2): what decides `sys.path`, and what
-/// it lacks, no more.
-pub fn pth_note(p: &PthPython) -> String {
-    let lead = if p.package() { "this is Python's embeddable package: its" } else { "its" };
-    let lacks = match (p.pip, p.venv) {
-        (false, false) => ", and it has no pip or venv",
-        (true, false) => ", and it has no venv",
-        (false, true) => ", and it has no pip",
-        (true, true) => "",
-    };
-    format!("{lead} {} decides sys.path (PYTHONPATH is ignored){lacks}", p.pth)
-}
-
-/// The startup variables that are set and that the engine's program reads as it starts (8.4,
-/// 19.2): `spec::startup_variables`, but none for Python's embeddable package, which ignores them.
-pub fn read_at_start(e: &ResolvedEngine) -> Vec<(&'static str, String)> {
-    let program = e.argv.first().map(Path::new);
-    if &*e.spec.id == "py" && program.is_some_and(|p| embeddable(p, e.version).is_some()) {
-        return Vec::new();
-    }
-    crate::engines::spec::startup_variables(&e.spec.id)
 }
 
 /// When `V2_LANG_PY` wins over the `[python] venv` of the project's `v2.toml` (18.3): that venv,
@@ -771,9 +678,8 @@ pub fn unused_venv(cfg: &Config) -> Option<(PathBuf, String)> {
     let ConfigSource::Env(var) = &command.from else { return None };
     let venv = cfg.python_venv.as_ref().filter(|v| matches!(v.from, ConfigSource::Project(_)))?;
     let names: &[&str] = &["bin/python", "bin/python3"];
-    let usable = names.iter().any(|n| is_regular_file(&venv.value.join(n))) && made_elsewhere(&venv.value).is_none();
-    let same = |a: &Path, b: &Path| a == b || std::fs::canonicalize(a).ok().is_some_and(|a| std::fs::canonicalize(b).ok() == Some(a));
-    let own = command.value.first().and_then(|c| venv_of(Path::new(c))).is_some_and(|v| same(&v, &venv.value));
+    let usable = names.iter().any(|n| venv.value.join(n).is_file()) && made_elsewhere(&venv.value).is_none();
+    let own = command.value.first().and_then(|c| venv_of(Path::new(c))).is_some_and(|v| same_path(&v, &venv.value));
     if !usable || own {
         return None;
     }
@@ -789,7 +695,7 @@ fn npm_fix(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_string_lossy().to_ascii_lowercase();
     let exe = "node";
     let node = path.parent()?.join(exe);
-    let beside = stem != "node" && is_regular_file(&node);
+    let beside = stem != "node" && node.is_file();
     if !beside && !["npm", "npx", "corepack"].contains(&stem.as_str()) {
         return None;
     }
@@ -824,7 +730,7 @@ fn made_elsewhere(venv: &Path) -> Option<&'static str> {
     {
         let h = home.as_bytes();
         let drive = h.len() >= 3 && h[0].is_ascii_alphabetic() && h[1] == b':' && matches!(h[2], b'\\' | b'/');
-        (drive || home.starts_with(r"\\") || is_regular_file(&venv.join("Scripts").join("python.exe"))).then_some("Windows")
+        (drive || home.starts_with(r"\\") || venv.join("Scripts").join("python.exe").is_file()).then_some("Windows")
     }
 }
 
@@ -876,7 +782,7 @@ pub fn activated_venv_problem(venv: &Path, skipped: &[(PathBuf, String)], l: &Lo
     let names: &[&str] = &["bin/python3", "bin/python"];
     let pythons: Vec<PathBuf> = names.iter().map(|n| venv.join(n)).collect();
     let who = format!("the activated venv {} (VIRTUAL_ENV)", crate::syntax::span::shown_path(&venv.display().to_string()));
-    if pythons.iter().any(|p| is_regular_file(p)) {
+    if pythons.iter().any(|p| p.is_file()) {
         let said = failed_probe_in(venv, skipped)?;
         // Its python is Windows' copied launcher, which can't run once the Python is gone.
         return Some(match base_gone(venv, l) {
@@ -897,9 +803,8 @@ pub fn activated_venv_problem(venv: &Path, skipped: &[(PathBuf, String)], l: &Lo
 /// What the first hit of `skipped` in `venv`'s bin (Scripts) folder whose version probe failed
 /// printed (`No Python at '…'`), else that reason (`version probe failed (exit code 103)`).
 fn failed_probe_in(venv: &Path, skipped: &[(PathBuf, String)]) -> Option<String> {
-    let canonical = std::fs::canonicalize(venv).ok();
-    let same = |dir: &Path| dir == venv || (canonical.is_some() && std::fs::canonicalize(dir).ok() == canonical);
-    let (_, why) = skipped.iter().find(|(p, why)| why.starts_with("version probe failed (") && p.parent().and_then(Path::parent).is_some_and(same))?;
+    let in_venv = |p: &Path| p.parent().and_then(Path::parent).is_some_and(|dir| same_path(dir, venv));
+    let (_, why) = skipped.iter().find(|(p, why)| why.starts_with("version probe failed (") && in_venv(p))?;
     Some(why.split_once("): ").map_or(why.as_str(), |(_, said)| said).to_string())
 }
 
@@ -1030,7 +935,7 @@ impl Resolver<'_> {
                     let next = format!("point it at a newer {program}, or install one: {}", install_hint(&spec.id));
                     message = format!("language '{}' {what} (set by {}) {found}; {next}", spec.id, set_by(from));
                 }
-                let mut nf = NotFound::broken(message, join(&argv), from);
+                let mut nf = NotFound::broken(message, join_words(&argv), from);
                 if let Judged::TooOld(v, _) = other {
                     nf.status = Status::Old(v);
                 }
@@ -1058,7 +963,7 @@ impl Resolver<'_> {
     fn configured(&mut self, spec: &Rc<EngineSpec>, command: &[String], from: &ConfigSource) -> Result<ResolvedEngine, NotFound> {
         let name = &command[0];
         let Some(path) = first_program(name, self.lookup) else {
-            let command_words = join(&std::iter::once(OsString::from(name)).chain(command[1..].iter().map(OsString::from)).collect::<Vec<_>>());
+            let command_words = join_words(&std::iter::once(OsString::from(name)).chain(command[1..].iter().map(OsString::from)).collect::<Vec<_>>());
             // `V2_LANG_PY="C:\Python311"`: a folder; `V2_LANG_PY="py -3"`: the variable holds
             // one program, never split (18.4).
             // The shortest run of words that is a program, then its arguments: a path with spaces
@@ -1106,7 +1011,7 @@ impl Resolver<'_> {
         // Only a virtual environment (a pyvenv.cfg) is used: a conda environment or a Python
         // installation (`/usr`, a pyenv version) has a bin/python too, and gets the messages below
         // on every system.
-        let Some(exe) = candidates.iter().find(|p| is_regular_file(p)).filter(|_| venv.join("pyvenv.cfg").is_file()) else {
+        let Some(exe) = candidates.iter().find(|p| p.is_file()).filter(|_| venv.join("pyvenv.cfg").is_file()) else {
             let want = "bin/python";
             let shown = crate::syntax::span::shown_path(&venv.display().to_string());
             // `venv = "C:/work\new"`: `\n` became a line break, so no venv to make there (18.5).
@@ -1145,7 +1050,7 @@ impl Resolver<'_> {
             // again, not a Python installation (python.exe at the root, bin/python3 without
             // activate) nor a conda environment, whose base has a bin/activate too.
             let damaged = |dir: &Path| {
-                let venv_files = is_regular_file(&dir.join("bin").join("activate"));
+                let venv_files = dir.join("bin").join("activate").is_file();
                 venv_files && !is_venv(dir) && !dir.join("conda-meta").is_dir()
             };
             // A conda environment's or an installation's Python (`C:\Program Files\Python311`,
@@ -1153,25 +1058,15 @@ impl Resolver<'_> {
             // another Python. Nor is a folder that holds anything else.
             let installed = |dir: &Path| -> Option<PathBuf> {
                 let names: &[&str] = &["bin/python3", "bin/python"];
-                names.iter().map(|n| dir.join(n)).find(|p| is_regular_file(p)).filter(|_| !is_venv(dir) && !damaged(dir))
+                names.iter().map(|n| dir.join(n)).find(|p| p.is_file()).filter(|_| !is_venv(dir) && !damaged(dir))
             };
             let free = |dir: &Path| std::fs::read_dir(dir).map_or(true, |mut d| d.next().is_none());
             let command = |p: &Path| {
                 let p = p.display().to_string();
                 if p.contains('\\') { format!("[lang.py] program = ['{p}']") } else { format!("[lang.py] program = [\"{p}\"]") }
             };
-            // Python's embeddable package has no venv module: virtualenv, when pip put it there,
-            // else only its python, as the command.
             let not_a_venv = |what: &str, py: &Path| {
-                let module = match pth_python(py, None) {
-                    Some(p) if p.package() => py.parent().is_some_and(|d| d.join("Lib").join("site-packages").join("virtualenv").is_dir()).then_some("virtualenv"),
-                    _ => Some("venv"),
-                };
-                let head = format!("[python] venv '{shown}' is {what}, not a virtual environment: name its python instead, {}", command(py));
-                match module {
-                    Some(m) => format!("{head}, or make a virtual environment with it: {} -m {m} .venv", pasted_program(py)),
-                    None => head,
-                }
+                format!("[python] venv '{shown}' is {what}, not a virtual environment: name its python instead, {}, or make a virtual environment with it: {} -m venv .venv", command(py), pasted(py))
             };
             // The bin (Scripts) folder or the python of a damaged venv: that venv, made again.
             let in_damaged = |what: &str, folder: &Path| {
@@ -1185,7 +1080,7 @@ impl Resolver<'_> {
             let dangling = candidates.iter().find_map(|c| dangling_target(c));
             let message = if let Some(target) = dangling {
                 format!("[python] venv '{shown}' has a python that links to {}, which isn't there (was Python upgraded?): {}", target.display(), remake_venv(venv, l))
-            } else if is_regular_file(venv) {
+            } else if venv.is_file() {
                 // `.venv/bin/python`, `.venv\Scripts\python.exe`: the interpreter, not its folder.
                 let above = venv.parent().and_then(Path::parent);
                 match above.filter(|f| is_venv(f)) {
@@ -1242,7 +1137,7 @@ impl Resolver<'_> {
                 format!("[python] venv '{shown}' has no {want} (create it{})", make(None, ": ", &pasted(venv)))
             };
             // COMMAND: the venv as given when it names a file, not a path inside it (19.2).
-            let shown_command = if is_regular_file(venv) { shown.clone() } else { candidates[0].display().to_string() };
+            let shown_command = if venv.is_file() { shown.clone() } else { candidates[0].display().to_string() };
             // Every path in it with its control characters escaped, the commands to paste too (2.1):
             // each of these messages is one line.
             return Err(NotFound::broken_venv(crate::syntax::span::shown_path(&message), shown_command));
@@ -1265,7 +1160,7 @@ impl Resolver<'_> {
         // twice (7.6).
         let mut seen: std::collections::HashSet<(PathBuf, Vec<String>)> = std::collections::HashSet::new();
         // A hit that is installed but doesn't run (its probe failed or timed out, the wrong
-        // target), as opposed to a placeholder: the engine is then broken, not missing (7.8).
+        // target): the engine is then broken, not missing (7.8).
         let mut failed = false;
         // The names that take no arguments (`python3`, `python`) are looked for folder by folder,
         // so the first PATH folder that has any of them wins: an activated virtual environment's
@@ -1299,7 +1194,7 @@ impl Resolver<'_> {
                         let who = |venv: &Path| format!("the venv {} on PATH", crate::syntax::span::shown_path(&venv.display().to_string()));
                         let venv = venv_of(&hit).filter(|_| &*spec.id == "py");
                         if let Some(message) = venv.and_then(|venv| venv_mismatch(&venv, v, &who(&venv), self.lookup)) {
-                            return Err(NotFound { status: Status::Broken, message, command: Some(join(&argv)), from: Some(Origin::Path.label()), skipped });
+                            return Err(NotFound { status: Status::Broken, message, command: Some(join_words(&argv)), from: Some(Origin::Path.label()), skipped });
                         }
                         // A program that didn't answer in time cost this run its wait, and will
                         // cost the next: said once, as doctor isn't what the user ran (7.6).
@@ -1321,7 +1216,7 @@ impl Resolver<'_> {
                         skipped.push((hit, reason));
                     }
                     Judged::Skipped(reason) => {
-                        failed |= reason != NO_RUNTIME;
+                        failed = true;
                         skipped.push((hit, reason));
                     }
                 }
@@ -1391,7 +1286,7 @@ fn tilde_skips(spec: &EngineSpec, path: &std::ffi::OsStr, upto: Option<&Path>, h
     for entry in &raw[..end] {
         let text = entry.to_string_lossy();
         let Some((folder, write)) = expand_tilde(&text, home) else { continue };
-        let found = spec.candidates.iter().filter(|c| c.len() == 1).map(|c| (folder.join(&*c[0]), &c[0])).find(|(p, _)| is_regular_file(p) && executable(p));
+        let found = spec.candidates.iter().filter(|c| c.len() == 1).map(|c| (folder.join(&*c[0]), &c[0])).find(|(p, _)| p.is_file() && executable(p));
         let Some((program, name)) = found else { continue };
         let file = std::fs::canonicalize(&program).unwrap_or(program);
         let shown = entry.join(&**name);
@@ -2293,8 +2188,7 @@ mod tests {
         let inside = folder.join("python3");
         std::fs::write(&inside, "").unwrap();
         let m = says_for(&env, &folder);
-        let slashed = |p: &Path| p.display().to_string();
-        assert!(m.ends_with(&format!("; V2_LANG_PY names a folder: point it at the program in it, {}", slashed(&inside))), "{m}");
+        assert!(m.ends_with(&format!("; V2_LANG_PY names a folder: point it at the program in it, {}", inside.display())), "{m}");
         let venv = d.join(".venv");
         let python = venv.join("bin/python3");
         std::fs::create_dir_all(python.parent().unwrap()).unwrap();
@@ -2302,9 +2196,9 @@ mod tests {
         std::fs::write(&python, "").unwrap();
         let shown = crate::config::toml_string(&venv.display().to_string());
         let m = says_for(&env, &venv);
-        assert!(m.ends_with(&format!("; V2_LANG_PY names a virtual environment: write [python] venv = {shown} in v2.toml, or point V2_LANG_PY at its python, {}", slashed(&python))), "{m}");
+        assert!(m.ends_with(&format!("; V2_LANG_PY names a virtual environment: write [python] venv = {shown} in v2.toml, or point V2_LANG_PY at its python, {}", python.display())), "{m}");
         let m = says_for(&ConfigSource::Project(d.join("v2.toml")), &venv);
-        assert!(m.ends_with(&format!("; [lang.py] program names a virtual environment: write [python] venv = {shown} in v2.toml, or point [lang.py] program at its python, {}", slashed(&python))), "{m}");
+        assert!(m.ends_with(&format!("; [lang.py] program names a virtual environment: write [python] venv = {shown} in v2.toml, or point [lang.py] program at its python, {}", python.display())), "{m}");
         let cfg = with_command("py", &["no such python"], ConfigSource::Env("V2_LANG_PY".into()));
         let nf = resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
         assert!(nf.message.ends_with("not found (set by V2_LANG_PY)"), "{}", nf.message);
@@ -2327,13 +2221,6 @@ mod tests {
             };
             assert!(nf.message.ends_with(&format!("not found (set by V2_LANG_PY); V2 doesn't expand ~ in V2_LANG_PY: write the path out{want}")), "{value}: {}", nf.message);
         }
-        // A py launcher with no Python behind it: Python is missing, not broken (7.8).
-        let launcher = temp("noruntime");
-        exe(&launcher, "python3");
-        let p = fake(|_| ProbeOutcome::Exited { code: Some(103), output: "No suitable Python runtime found\nPass --list (-0) to see all detected environments on your machine\n".into() });
-        let nf = resolve_with(&Config::default(), &lookup(&[&launcher]), &p, &mut ProbeCache::off(), "py").unwrap_err();
-        assert_eq!(nf.status, Status::Missing, "{}", nf.message);
-        assert!(nf.message.contains("(a py launcher with no Python installed)"), "{}", nf.message);
         // A configured one that is too old is worded as one found on PATH, with what to do (7.8).
         let cfg = with_command("py", &["py"], ConfigSource::Env("V2_LANG_PY".into()));
         let nf = resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.9.6")), &mut ProbeCache::off(), "py").unwrap_err();
@@ -2605,7 +2492,7 @@ mod tests {
         let js = r.resolve(&spec("js")).unwrap();
         let ts = r.resolve_ts(&spec("ts"), Ok(&js)).unwrap();
         assert_eq!((ts.shown(), ts.version, &ts.argv), ("(js language, built-in type stripping)".to_string(), js.version, &js.argv));
-        assert_eq!(js.shown(), join(&js.argv));
+        assert_eq!(js.shown(), join_words(&js.argv));
         // Without js there is no ts.
         let js_missing = resolve_with(&cfg, &lookup(&[]), &p, &mut ProbeCache::off(), "js").unwrap_err();
         let mut r = Resolver { cfg: &cfg, lookup: &l, prober: &p, cache: &mut cache };
@@ -2902,114 +2789,43 @@ mod tests {
     }
 
     #[test]
-    fn the_embeddable_package_is_known_by_its_pth_file() {
-        // Round 22 (1): python.org's embeddable zip has a pythonXY._pth beside python.exe.
-        let d = temp("embeddable");
-        let py = exe(&d, "python");
-        assert_eq!(embeddable(&py, None), None);
-        std::fs::write(d.join("python313.zip"), "").unwrap();
-        assert_eq!(embeddable(&py, None), None, "the zip of the standard library alone");
-        std::fs::write(d.join("python313._pth"), "python313.zip\n.\n").unwrap();
-        assert_eq!(embeddable(&py, None).as_deref(), Some("python313._pth"));
-        // With the probed version, only that file is looked at.
-        assert_eq!(embeddable(&py, Some(Version(3, 13, 9))).as_deref(), Some("python313._pth"));
-        assert_eq!(embeddable(&py, Some(Version(3, 12, 10))), None);
-    }
-
-    #[test]
-    fn an_embeddable_python_named_as_the_venv_gets_no_venv_command() {
-        // Round 22 (1.1): `[python] venv` naming Python's embeddable package, which has no venv
-        // module: only "name its python instead". Another installation's -m venv command gets &
-        // in front on Windows when quoted (PowerShell rejects "C:\x y\python.exe" -m venv).
-        let d = temp("embed venv");
+    fn a_python_named_as_the_venv_gets_a_pasteable_venv_command() {
+        // 7.6: `[python] venv` naming a Python installation in a folder with a space: its path is
+        // quoted in the command that makes a virtual environment with it.
+        let d = temp("py venv");
         let p = fake(|_| says("Python 3.13.9"));
-        let root = d.join("py313embed");
+        let root = d.join("py313");
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let py = exe(&bin, "python3");
-        std::fs::write(bin.join("python313._pth"), "python313.zip\n.\n").unwrap();
         let command = format!("[lang.py] program = [\"{}\"]", py.display());
         let head = format!("[python] venv '{}' is a Python installation, not a virtual environment: name its python instead, {command}", root.display());
         let nf = resolve_with(&venv_config(&root), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
-        assert_eq!(nf.message, head);
         let pasted = format!("\"{}\"", py.display());
-        // Round 22 review (2): with virtualenv, which pip put in its Lib\site-packages, that.
-        let virtualenv = bin.join("Lib").join("site-packages").join("virtualenv");
-        std::fs::create_dir_all(&virtualenv).unwrap();
-        let nf = resolve_with(&venv_config(&root), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
-        assert_eq!(nf.message, format!("{head}, or make a virtual environment with it: {pasted} -m virtualenv .venv"));
-        std::fs::remove_dir_all(&virtualenv).unwrap();
-        std::fs::remove_file(bin.join("python313._pth")).unwrap();
-        let nf = resolve_with(&venv_config(&root), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
         assert_eq!(nf.message, format!("{head}, or make a virtual environment with it: {pasted} -m venv .venv"));
     }
 
     #[test]
-    fn a_pth_python_says_what_it_has() {
-        // Round 22 review (1): the usual recipe (import site uncommented in its ._pth, get-pip.py
-        // run) gives the embeddable package pip in Lib\site-packages; a full Python given a
-        // ._pth has the venv module in Lib. Doctor's note says only what it lacks.
-        let d = temp("pthpython");
-        let py = exe(&d, "python");
-        assert_eq!(pth_python(&py, None), None);
-        std::fs::write(d.join("python312._pth"), "python312.zip\n.\nimport site\n").unwrap();
-        let p = pth_python(&py, None).unwrap();
-        assert_eq!(p, PthPython { pth: "python312._pth".into(), pip: false, venv: false });
-        assert!(p.package());
-        assert_eq!(pth_note(&p), "this is Python's embeddable package: its python312._pth decides sys.path (PYTHONPATH is ignored), and it has no pip or venv");
-        std::fs::create_dir_all(d.join("Lib").join("site-packages").join("pip")).unwrap();
-        let p = pth_python(&py, Some(Version(3, 12, 10))).unwrap();
-        assert_eq!((p.pip, p.venv), (true, false));
-        assert_eq!(pth_note(&p), "this is Python's embeddable package: its python312._pth decides sys.path (PYTHONPATH is ignored), and it has no venv");
-        std::fs::create_dir_all(d.join("Lib").join("venv")).unwrap();
-        let p = pth_python(&py, None).unwrap();
-        assert!(!p.package());
-        assert_eq!(pth_note(&p), "its python312._pth decides sys.path (PYTHONPATH is ignored)");
-        std::fs::remove_dir_all(d.join("Lib").join("site-packages").join("pip")).unwrap();
-        assert_eq!(pth_note(&pth_python(&py, None).unwrap()), "its python312._pth decides sys.path (PYTHONPATH is ignored), and it has no pip");
-    }
-
-    #[test]
-    fn a_venv_from_an_embeddable_python_is_made_again_with_virtualenv() {
-        // Round 22 review (2): Python's embeddable package has no venv module, so a venv made from
-        // it (with virtualenv, finding 2's way: a virtualenv line in its pyvenv.cfg) is made again
-        // with virtualenv while its base has it, else with py (python3) or the Python the user
-        // wants, never <embeddable> -m venv, which says "No module named venv".
+    fn a_venv_virtualenv_made_is_made_again_with_virtualenv() {
+        // 7.6: a venv virtualenv made (a virtualenv line in its pyvenv.cfg) is made again with
+        // virtualenv while the Python it was made from has it, else with that Python's -m venv.
         let d = temp("virtualenv");
-        let base = d.join("py312embed");
+        let base = d.join("py312");
         std::fs::create_dir_all(&base).unwrap();
         let base_py = exe(&base, "python3");
-        std::fs::write(base.join("python312._pth"), "python312.zip\n.\nimport site\n").unwrap();
-        // Where pip puts virtualenv for it: <home>\Lib\site-packages (elsewhere <home>/../lib/python3.X).
+        // Where pip puts virtualenv for it: <home>/../lib/python3.X/site-packages.
         let site = d.join("lib").join("python3.12").join("site-packages");
         std::fs::create_dir_all(site.join("virtualenv")).unwrap();
         let made = format!("home = {}\nversion_info = 3.12.10.final.0\nvirtualenv = 21.15.7\n", base.display());
         let (venv, _) = fake_venv(&d, ".venv", &made);
         let p = fake(|_| says("Python 3.11.4"));
-        let message = |l: &Lookup| resolve_with(&venv_config(&venv), l, &p, &mut ProbeCache::off(), "py").unwrap_err().message;
-        let tail = |maker: &str| format!("(was Python upgraded?): make the venv again{maker} --clear {}, and install its packages again", venv.display());
-        let none = lookup(&[]);
-        let m = message(&none);
-        assert!(m.ends_with(&tail(&format!(", {} -m virtualenv", base_py.display()))), "{m}");
-        // Its base without virtualenv: py (python3) or the Python the user wants.
+        let message = || resolve_with(&venv_config(&venv), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err().message;
+        let tail = |maker: &str| format!("(was Python upgraded?): make the venv again, {} -m {maker} --clear {}, and install its packages again", base_py.display(), venv.display());
+        let m = message();
+        assert!(m.ends_with(&tail("virtualenv")), "{m}");
         std::fs::remove_dir_all(site.join("virtualenv")).unwrap();
-        let exe_name = "python3";
-        let m = message(&none);
-        assert!(m.ends_with(&tail(&format!(" with the Python you want, its {exe_name} -m venv"))), "{m}");
-        let tools = d.join("tools");
-        std::fs::create_dir_all(&tools).unwrap();
-        let launcher = "python3";
-        exe(&tools, launcher);
-        let m = message(&lookup(&[&tools]));
-        assert!(m.ends_with(&tail(&format!(", {launcher} -m venv"))), "{m}");
-        // A venv made with -m venv from the embeddable package can't be, but one whose pyvenv.cfg
-        // says so still never gets its -m venv; a full Python given a ._pth (its Lib has venv) does.
-        std::fs::write(venv.join("pyvenv.cfg"), format!("home = {}\nversion = 3.12.10\n", base.display())).unwrap();
-        let m = message(&none);
-        assert!(m.ends_with(&tail(&format!(" with the Python you want, its {exe_name} -m venv"))), "{m}");
-        std::fs::create_dir_all(base.join("Lib").join("venv")).unwrap();
-        let m = message(&none);
-        assert!(m.ends_with(&tail(&format!(", {} -m venv", base_py.display()))), "{m}");
+        let m = message();
+        assert!(m.ends_with(&tail("venv")), "{m}");
     }
 
     #[test]

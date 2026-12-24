@@ -1,8 +1,6 @@
 //! The VEP/1 protocol: framing and frames (INTERNALS ch. 9). Pure: no threads, no interpreter;
 //! sessions (`engines/session`) drive it, the codec (`codec/vep`) fills the values.
 
-#![allow(dead_code)] // sessions (roadmap 1.3) are the first callers
-
 use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read, Write};
 
@@ -19,7 +17,7 @@ const MAX_FRAME_NESTING: usize = 1000;
 #[derive(Debug)]
 pub enum ReadErr {
     TooLong,
-    Io(std::io::Error),
+    Io,
 }
 
 /// Reads frames: raw bytes split on `\n` only, one `\r` before it dropped (9.1).
@@ -46,7 +44,7 @@ impl<R: Read> FrameReader<R> {
             let buf = match self.r.fill_buf() {
                 Ok(b) => b,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(ReadErr::Io(e)),
+                Err(_) => return Err(ReadErr::Io),
             };
             if buf.is_empty() {
                 return Ok(None);
@@ -75,7 +73,7 @@ impl<R: Read> FrameReader<R> {
 pub enum WriteErr {
     /// The frame's size in bytes; nothing was sent (9.1).
     TooBig(usize),
-    Io(std::io::Error),
+    Io,
 }
 
 /// A frame for a worker, or a part of one.
@@ -142,12 +140,12 @@ impl Part {
 /// One compact frame plus `\n`, in one `write_all`, then a flush (8.5, 9.1).
 pub fn write_frame(w: &mut dyn Write, frame: &Part) -> Result<(), WriteErr> {
     let mut bytes = Vec::with_capacity(256);
-    frame.write(&mut bytes).map_err(|e| WriteErr::Io(e.into()))?;
+    frame.write(&mut bytes).map_err(|_| WriteErr::Io)?;
     if bytes.len() > MAX_FRAME {
         return Err(WriteErr::TooBig(bytes.len()));
     }
     bytes.push(b'\n');
-    w.write_all(&bytes).and_then(|_| w.flush()).map_err(WriteErr::Io)
+    w.write_all(&bytes).and_then(|_| w.flush()).map_err(|_| WriteErr::Io)
 }
 
 /// What an `err` frame's `type` calls V2's `ConvertError`, both ways: VEP/1 is frozen, so the

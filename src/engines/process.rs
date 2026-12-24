@@ -6,8 +6,6 @@
 //! interrupt handler only sets `INTERRUPTED`, and an expired timer kills its child's tree, so
 //! the read or wait that the interpreter thread is blocked in ends.
 
-#![allow(dead_code)] // probes (roadmap 1.1) and sessions (1.3) are the first callers
-
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::Read;
@@ -824,13 +822,7 @@ impl KillHandle {
 
     /// Kill the child and everything it started that did not detach (8.3).
     pub fn kill_tree(&self) {
-        // SAFETY: plain signal calls; the leader is not reaped yet, so its pgid is not reused.
-        unsafe {
-            let pid = self.0.pid;
-            if libc::kill(-pid, libc::SIGKILL) == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-                libc::kill(pid, libc::SIGKILL);
-            }
-        }
+        self.signal_group(libc::SIGKILL);
         // One that only left the group (`setpgrp`, to keep Ctrl+C away) is still in the session.
         kill_session(self.0.pid);
     }
@@ -1171,7 +1163,7 @@ impl Read for UntilExit {
 
 /// A pipe read to its end on a thread of its own, keeping `read_cap()` bytes at most: past that
 /// it stops `kill`'s tree, so the wait for its exit ends, and gives `None` (5.10).
-fn drain<R: Read + Send + 'static>(stream: Option<R>, kill: KillHandle) -> JoinHandle<Option<Vec<u8>>> {
+pub fn drain<R: Read + Send + 'static>(stream: Option<R>, kill: KillHandle) -> JoinHandle<Option<Vec<u8>>> {
     spawn_helper(std::thread::Builder::new(), move || {
         let mut out = Vec::new();
         if let Some(s) = stream {
@@ -1299,14 +1291,7 @@ where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
-    let set = interrupt_set();
-    // SAFETY: blocks, then restores, this thread's mask around the spawn; the new thread
-    // keeps the blocked one.
-    let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
-    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old) };
-    let r = b.spawn(f);
-    unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut()) };
-    r
+    with_interrupts_blocked(|| b.spawn(f))
 }
 
 /// Unix: SIGINT, SIGTERM, SIGHUP and SIGQUIT set `INTERRUPTED`, an async-signal-safe store. A signal

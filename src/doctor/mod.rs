@@ -224,14 +224,6 @@ fn activated_venv_note(id: &str, skipped: &[(PathBuf, String)]) -> Option<String
     crate::engines::resolve::activated_venv_problem(Path::new(&venv), skipped, &crate::engines::resolve::Lookup::from_env()).map(|problem| format!("py: {problem}"))
 }
 
-/// A Python with a `pythonXY._pth` (Python's embeddable package, 7.6), which reads no startup
-/// variable: what decides its `sys.path` instead, and what it lacks, for doctor's notes (19.2).
-fn embeddable_note(e: &crate::engines::resolve::ResolvedEngine) -> Option<String> {
-    let program = Path::new(e.argv.first()?);
-    let p = crate::engines::resolve::pth_python(program, e.version).filter(|_| &*e.spec.id == "py")?;
-    Some(format!("py: {}", crate::engines::resolve::pth_note(&p)))
-}
-
 fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
@@ -334,7 +326,7 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
                 // Read as it starts, after the version probe: one that is wrong stops every block,
                 // so with one set the program has to start (importing what the worker imports).
                 // So under an address-space limit, which Node.js needs about 1 GB of (8.4).
-                let vars = crate::engines::resolve::read_at_start(&e);
+                let vars = crate::engines::spec::startup_variables(&e.spec.id);
                 let limit = crate::engines::spec::limit_fix(&id);
                 let host_failed = spec.session_of.as_ref().is_some_and(|h| no_start.contains(&**h));
                 let failure = if (vars.is_empty() && limit.is_none()) || spec.session_of.is_some() { None } else { reg.start_failure(&e) };
@@ -368,7 +360,6 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
                         _ => "Node.js",
                     }));
                 }
-                notes.extend(embeddable_note(&e));
                 match conda {
                     Some(note) => {
                         notes.push(format!("{id}: {note}"));

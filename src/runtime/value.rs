@@ -688,7 +688,6 @@ macro_rules! shared {
         #[derive(Clone)]
         pub struct $name(Rc<$target>);
 
-        #[allow(dead_code)] // the same API for each container; not every one uses all of it
         impl $name {
             pub fn new(v: $target) -> $name {
                 $name(Rc::new(v))

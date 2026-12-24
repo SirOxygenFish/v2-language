@@ -125,8 +125,13 @@ pub enum Flow {
 pub type Exec<T> = Result<T, Flow>;
 
 /// An unraised error as a `Flow`; the interpreter adds the location (5.9).
+pub fn flow(kind: &str, message: impl Into<Rc<str>>) -> Flow {
+    Flow::Error(Rc::new(ErrorValue::new(kind, message)))
+}
+
+/// `flow`, as the `Err` of a result.
 pub fn fail<T>(kind: &str, message: impl Into<Rc<str>>) -> Exec<T> {
-    Err(Flow::Error(Rc::new(ErrorValue::new(kind, message))))
+    Err(flow(kind, message))
 }
 
 pub fn type_error<T>(message: impl Into<Rc<str>>) -> Exec<T> {

@@ -29,7 +29,6 @@ impl Span {
 /// Where a block body sits in its `.v2` file, for mapping foreign positions back (2.3).
 #[derive(Clone, Debug, PartialEq)]
 pub struct UnitLoc {
-    pub file: FileId,
     /// `.v2` line of body line 1.
     pub body_first_line: u32,
     /// `.v2` column of body line 1, column 1.
@@ -62,7 +61,7 @@ impl UnitLoc {
 }
 
 pub struct SourceFile {
-    /// Canonical path without the `\\?\` prefix: the dedupe key.
+    /// Canonical path: the dedupe key.
     pub path: PathBuf,
     /// What messages and `e.file` print.
     pub display: Rc<str>,
@@ -173,9 +172,8 @@ impl SourceMap {
 
     /// Read, validate and normalize a file (3.1). A path that is already loaded returns its id.
     pub fn load(&mut self, path: &Path) -> Result<FileId, LoadError> {
-        let canonical = canonicalize(path)
+        let canonical = std::fs::canonicalize(path)
             .map_err(|e| LoadError::Io(format!("cannot read '{}': {}", shown_path(&path.to_string_lossy()), os_message(&e)), None))?;
-        let canonical = strip_verbatim(&canonical);
         // `v2 x.v2` in a folder whose name isn't UTF-8: script_dir() and messages couldn't name
         // it, as main says for such a FILE (19.1, round 16).
         if canonical.to_str().is_none() {
@@ -270,6 +268,11 @@ impl SourceMap {
         &self.files[id.0 as usize]
     }
 
+    /// The folder a file is in.
+    pub fn folder(&self, id: FileId) -> PathBuf {
+        self.file(id).path.parent().map(Path::to_path_buf).unwrap_or_default()
+    }
+
     /// 1-based line and column (in chars) of a byte offset.
     pub fn line_col(&self, id: FileId, offset: u32) -> (u32, u32) {
         let f = self.file(id);
@@ -356,41 +359,10 @@ pub fn absolute_clean(path: &Path) -> PathBuf {
     clean
 }
 
-/// `fs::canonicalize`, and on Windows, where that fails though the file opens (a file on WSL's
-/// share whose name holds a stand-in, `is_stand_in`: Windows can't normalize its name), the path
-/// the file was opened by, from its handle, so imports and FILE reach it as `read_file` does
-/// (6.4, 19.1).
-pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
-    let e = match std::fs::canonicalize(path) {
-        Ok(p) => return Ok(p),
-        Err(e) => e,
-    };
-    Err(e)
-}
-
-/// `p` without `\\?\` (`\\?\UNC\` becomes `\\`), but as it is when a part ends in a dot or a
-/// space (WSL and Macs make such names), which Windows would drop without it: `\\?\C:\x\run.v2.`
-/// names `run.v2.`, `C:\x\run.v2.` names `run.v2` (2.1, 5.10).
-pub fn strip_verbatim(p: &Path) -> PathBuf {
-    let s = p.to_string_lossy();
-    let rest = s.strip_prefix(r"\\?\UNC\").or_else(|| s.strip_prefix(r"\\?\"));
-    if rest.is_some_and(|r| r.split('\\').any(|part| !matches!(part, "" | "." | "..") && (part.ends_with('.') || part.ends_with(' ')))) {
-        return p.to_path_buf();
-    }
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{rest}"))
-    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
-    } else {
-        p.to_path_buf()
-    }
-}
-
 /// Relative to the current directory with `/` separators when inside it, else absolute, with
 /// control characters escaped (2.1).
 pub fn display_path(canonical: &Path) -> Rc<str> {
-    if let Ok(cwd) = std::env::current_dir().and_then(|d| canonicalize(&d)) {
-        let cwd = strip_verbatim(&cwd);
+    if let Ok(cwd) = std::env::current_dir().and_then(std::fs::canonicalize) {
         // Relative to a filesystem root (`cd /`), a path would only lose its first `/`.
         if cwd.parent().is_some() {
             if let Ok(rel) = canonical.strip_prefix(&cwd) {
@@ -478,18 +450,13 @@ mod tests {
     }
 
     #[test]
-    fn wsls_stand_ins_show_escaped_and_dotted_names_keep_their_verbatim_prefix() {
+    fn wsls_stand_ins_show_escaped() {
         // 2.1, 5.10 (round 21): Windows shows a Linux `mod:x.v2` as `mod\u{f03a}x.v2`, whose
-        // stand-in shows as nothing or as another character; without `\\?\`, `run.v2.` is `run.v2`.
+        // stand-in shows as nothing or as another character.
         assert_eq!(shown_path("case/mod\u{f03a}x.v2"), "case/mod\\u{f03a}x.v2");
         assert_eq!(shown_path("a\u{f001}\u{f05c}\u{f07c}b"), "a\\u{f001}\\u{f05c}\\u{f07c}b");
         // The review of round 21: only what WSL makes; Nerd Fonts put icons beside them.
         assert_eq!(shown_path("\u{f000}\u{f023}lock \u{f07b} folder\u{f0ff}"), "\u{f000}\u{f023}lock \u{f07b} folder\u{f0ff}");
-        let strip = |p: &str| strip_verbatim(Path::new(p)).to_string_lossy().into_owned();
-        assert_eq!(strip(r"\\?\C:\x\run.v2."), r"\\?\C:\x\run.v2.");
-        assert_eq!(strip(r"\\?\UNC\srv\share\dir \m.v2"), r"\\?\UNC\srv\share\dir \m.v2");
-        assert_eq!(strip(r"\\?\C:\x\run.v2"), r"C:\x\run.v2");
-        assert_eq!(strip(r"\\?\UNC\srv\share\.\x.v2"), r"\\srv\share\.\x.v2");
     }
 
     #[test]
@@ -538,7 +505,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("v2ident-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let canon = |p: &Path| strip_verbatim(&std::fs::canonicalize(p).unwrap());
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap();
         let (one, two, hard) = (d.join("one.v2"), d.join("two.v2"), d.join("hard.v2"));
         std::fs::write(&one, "let x = 1\n").unwrap();
         let mut m = SourceMap::new();

@@ -30,7 +30,7 @@ use std::rc::Rc;
 use crate::engines::units::Export;
 use crate::ffi::call::{Compiled, NativeFn};
 use crate::ffi::types::Sig;
-use crate::runtime::error::{ErrorValue, Exec, Flow};
+use crate::runtime::error::{flow, ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::value::{Callable, DictMap, Value};
 use crate::syntax::ast::{EngineBlock, UnitId};
@@ -390,10 +390,6 @@ fn import_span(b: &EngineBlock, local: &str) -> Option<Span> {
     })
 }
 
-fn raise_new(kind: &str, message: impl Into<Rc<str>>) -> Flow {
-    Flow::Error(Rc::new(ErrorValue::new(kind, message)))
-}
-
 /// 15.7's command line for gcc and clang on Linux, or rustc, with `{src}` and `{out}` for the
 /// files, the user's flags after the source (so they win, and `-lfoo` links).
 fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<String> {
@@ -660,7 +656,7 @@ impl Interp {
             // C++, Zig and Go have no named functions inside functions.
             if lang != Lang::Rust && !has_main && !defs.is_empty() {
                 let msg = format!("{} defines functions but no main — write main yourself to use helper functions", self.block_name(b));
-                return Err(self.raise(raise_new("BuildError", msg), at));
+                return Err(self.raise(flow("BuildError", msg), at));
             }
             let gen = match lang {
                 Lang::C => shims::c_program(&b.body, has_main, "unit.c"),
@@ -682,7 +678,7 @@ impl Interp {
             if let Some(f) = carried::lang_missing(tag) {
                 return Err(self.raise(f, at));
             }
-            let path = carried::artifact(&carried::unit_entry(b.unit_id), library).map_err(|m| self.raise(raise_new("BuildError", m), at))?;
+            let path = carried::artifact(&carried::unit_entry(b.unit_id), library).map_err(|m| self.raise(flow("BuildError", m), at))?;
             let exports = exports.into_iter().map(|(n, s, _, line)| (n, s, line)).collect();
             return Ok(Rc::new(Artifact { path, entry: PathBuf::new(), cached: false, fresh: true, library, exports }));
         }
@@ -693,7 +689,7 @@ impl Interp {
                 let n = b.loc.body_first_line + line - 1;
                 let col = self.sm.line_text(b.unit_id.file, n).chars().take_while(|c| c.is_whitespace()).count() as u32 + 1;
                 let span = self.sm.span_at(b.unit_id.file, n, col).unwrap_or(at);
-                self.raise(raise_new("BuildError", msg), span)
+                self.raise(flow("BuildError", msg), span)
             })?
         } else {
             Vec::new()
@@ -725,8 +721,8 @@ impl Interp {
         let (root, cached) = match cache::root() {
             Some(r) => (r, true),
             None => {
-                let run = crate::config::rundir::run_dir().map_err(|m| self.raise(raise_new("IOError", m), at))?.join("build");
-                std::fs::create_dir_all(&run).map_err(|e| self.raise(raise_new("IOError", format!("cannot make {}: {}", run.display(), crate::syntax::span::os_message(&e))), at))?;
+                let run = crate::config::rundir::run_dir().map_err(|m| self.raise(flow("IOError", m), at))?.join("build");
+                std::fs::create_dir_all(&run).map_err(|e| self.raise(flow("IOError", format!("cannot make {}: {}", run.display(), crate::syntax::span::os_message(&e))), at))?;
                 (run, false)
             }
         };
@@ -744,7 +740,7 @@ impl Interp {
         if lang == Lang::Rust && program != engine.argv {
             if let Err(why) = self.registry.check_program(tag, &program) {
                 let msg = format!("language 'rust' (Rust) can't build here: rustup picks {} in this folder, which is not usable: {why}", Path::new(&program[0]).display());
-                return Err(self.raise(raise_new("LangNotFoundError", msg), at));
+                return Err(self.raise(flow("LangNotFoundError", msg), at));
             }
         }
         // With crates, cargo builds, with that rustc (15.7).
@@ -752,7 +748,7 @@ impl Interp {
             Some(manifest) => {
                 let beside = Path::new(&program[0]).parent().map(|d| d.join("cargo")).filter(|p| p.is_file());
                 let Some(path) = beside.or_else(|| crate::engines::resolve::first_program("cargo", &crate::engines::resolve::Lookup::from_env())) else {
-                    return Err(self.raise(raise_new("LangNotFoundError", "a @rust block with crates needs cargo, which V2 didn't find beside rustc or on PATH"), at));
+                    return Err(self.raise(flow("LangNotFoundError", "a @rust block with crates needs cargo, which V2 didn't find beside rustc or on PATH"), at));
                 };
                 let copies = crates.iter().filter_map(|c| c.path.clone()).collect();
                 Some(Cargo { program: path.into_os_string(), rustc: program[0].clone(), manifest, copies })
@@ -776,7 +772,7 @@ impl Interp {
             let ds = of(&item.text);
             if ds.is_empty() {
                 let msg = format!("{block} exports '{}', but does not define it as a function", item.text);
-                return Err(self.raise(raise_new("ImportError", msg), item.span));
+                return Err(self.raise(flow("ImportError", msg), item.span));
             }
             let name = &item.text;
             let msg = match c::lowered(&ds) {
@@ -788,7 +784,7 @@ impl Interp {
                 Err(c::Unexportable::Several) => format!("'{name}' has several definitions — write a wrapper with a plain signature"),
                 Err(c::Unexportable::Type(why)) => format!("'{name}' can't be exported: {why} — write a wrapper with a plain signature"),
             };
-            return Err(self.raise(raise_new("BuildError", msg), item.span));
+            return Err(self.raise(flow("BuildError", msg), item.span));
         }
         let mut skipped = Vec::new();
         if let Some(star) = ex.star {
@@ -814,7 +810,7 @@ impl Interp {
     #[allow(clippy::too_many_arguments)]
     fn compile(&mut self, b: &EngineBlock, lang: Lang, program: &[OsString], root: &Path, k: &str, gen: &shims::Generated, tail: &[String], name: &str, cargo: Option<&Cargo>) -> Exec<Result<(), (String, String)>> {
         let at = b.tag.span;
-        let io = |what: &str, e: std::io::Error| raise_new("IOError", format!("cannot build {}: {what}: {}", "the block", crate::syntax::span::os_message(&e)));
+        let io = |what: &str, e: std::io::Error| flow("IOError", format!("cannot build {}: {what}: {}", "the block", crate::syntax::span::os_message(&e)));
         cache::sweep(root);
         let tmp = cache::temp_dir(root, k).map_err(|e| self.raise(io("cannot make a build folder", e), at))?;
         let cleanup = |tmp: &Path| {
@@ -883,7 +879,7 @@ impl Interp {
             Ok(d) => d,
             Err(spawn) => {
                 cleanup(&tmp);
-                return Err(self.raise(raise_new("LangNotFoundError", spawn.message), at));
+                return Err(self.raise(flow("LangNotFoundError", spawn.message), at));
             }
         };
         let shown: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -1041,7 +1037,7 @@ impl Interp {
             if let Some(f) = carried::lang_missing(&engine.spec.id) {
                 return Err(self.raise(f, at));
             }
-            return carried::artifact(&carried::unit_entry(b.unit_id), false).map_err(|m| self.raise(raise_new("BuildError", m), at));
+            return carried::artifact(&carried::unit_entry(b.unit_id), false).map_err(|m| self.raise(flow("BuildError", m), at));
         }
         let tag = &*engine.spec.id;
         let cfg = engine.spec.custom.clone().expect("a custom language");
@@ -1050,11 +1046,11 @@ impl Interp {
         let flags = [ext.to_string()];
         let parts = cache::KeyParts { engine: tag, mode: "build", command: Some(&cfg.command), flags: &flags, prelude: "", source: &b.body, ordinal: 0, headers: &[], crates: &[] };
         let k = cache::key(&parts);
-        let io = |what: &str, e: std::io::Error| raise_new("IOError", format!("cannot build the block: {what}: {}", crate::syntax::span::os_message(&e)));
+        let io = |what: &str, e: std::io::Error| flow("IOError", format!("cannot build the block: {what}: {}", crate::syntax::span::os_message(&e)));
         let root = match cache::root() {
             Some(r) => r,
             None => {
-                let run = crate::config::rundir::run_dir().map_err(|m| self.raise(raise_new("IOError", m), at))?.join("build");
+                let run = crate::config::rundir::run_dir().map_err(|m| self.raise(flow("IOError", m), at))?.join("build");
                 std::fs::create_dir_all(&run).map_err(|e| self.raise(io(&format!("cannot make {}", run.display()), e), at))?;
                 run
             }
@@ -1084,7 +1080,7 @@ impl Interp {
             Ok(d) => d,
             Err(spawn) => {
                 let _ = std::fs::remove_dir_all(&tmp);
-                return Err(self.raise(raise_new("LangNotFoundError", spawn.message), at));
+                return Err(self.raise(flow("LangNotFoundError", spawn.message), at));
             }
         };
         let output = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
@@ -1221,19 +1217,19 @@ impl Interp {
                 // The old image may still be loaded at that path (it loaded, but lacked a
                 // symbol), and dlopen would hand it back: the new one loads from a copy.
                 let path = if crate::ffi::lib::is_loaded(&fresh.path) { self.fresh_copy(&fresh.path, b.tag.span)? } else { fresh.path.clone() };
-                self.bind_library(b, tag, &fresh, &path, routes, None).map_err(|(why, _)| self.raise(raise_new("LibraryError", why), b.tag.span))
+                self.bind_library(b, tag, &fresh, &path, routes, None).map_err(|(why, _)| self.raise(flow("LibraryError", why), b.tag.span))
             }
-            Err((why, _)) => Err(self.raise(raise_new("LibraryError", why), b.tag.span)),
+            Err((why, _)) => Err(self.raise(flow("LibraryError", why), b.tag.span)),
         }
     }
 
     /// A copy of a rebuilt library in the run dir, for loading beside a stale image at its path.
     fn fresh_copy(&self, path: &Path, at: Span) -> Exec<PathBuf> {
-        let dir = crate::config::rundir::run_dir().map_err(|m| self.raise(raise_new("IOError", m), at))?.join("reloaded");
+        let dir = crate::config::rundir::run_dir().map_err(|m| self.raise(flow("IOError", m), at))?.join("reloaded");
         let _ = std::fs::create_dir_all(&dir);
         let n = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
         let copy = dir.join(format!("{n}-{}", path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
-        std::fs::copy(path, &copy).map_err(|e| self.raise(raise_new("IOError", format!("cannot copy {}: {}", path.display(), crate::syntax::span::os_message(&e))), at))?;
+        std::fs::copy(path, &copy).map_err(|e| self.raise(flow("IOError", format!("cannot copy {}: {}", path.display(), crate::syntax::span::os_message(&e))), at))?;
         Ok(copy)
     }
 
@@ -1353,7 +1349,7 @@ impl Interp {
             let n = b.loc.body_first_line + line - 1;
             let col = self.sm.line_text(b.unit_id.file, n).chars().take_while(|c| c.is_whitespace()).count() as u32 + 1;
             let span = self.sm.span_at(b.unit_id.file, n, col).unwrap_or(b.tag.span);
-            self.raise(raise_new("BuildError", format!("cannot read this require line: {why}")), span)
+            self.raise(flow("BuildError", format!("cannot read this require line: {why}")), span)
         })
     }
 
@@ -1381,9 +1377,9 @@ impl Interp {
                 self.compiled.go = None;
                 let group = self.go_group(b)?;
                 let (i, art) = self.go_unit(&group, b)?;
-                self.bind_library(b, tag, &art, &art.path, routes, Some(i)).map_err(|(why, _)| self.raise(raise_new("LibraryError", why), b.tag.span))
+                self.bind_library(b, tag, &art, &art.path, routes, Some(i)).map_err(|(why, _)| self.raise(flow("LibraryError", why), b.tag.span))
             }
-            Err((why, _)) => Err(self.raise(raise_new("LibraryError", why), b.tag.span)),
+            Err((why, _)) => Err(self.raise(flow("LibraryError", why), b.tag.span)),
         }
     }
 
@@ -1394,7 +1390,7 @@ impl Interp {
             Some(Err(e)) => Err(self.raise(Flow::Error(Rc::new(unplaced(e))), e.span.get().copied().unwrap_or(b.tag.span))),
             None => {
                 let msg = format!("{} was read after this program's Go library was built, and Go loads once per process: import its file before the first Go block runs", self.block_name(b));
-                Err(self.raise(raise_new("BuildError", msg), b.tag.span))
+                Err(self.raise(flow("BuildError", msg), b.tag.span))
             }
         }
     }
@@ -1467,7 +1463,7 @@ impl Interp {
             if let Some(f) = carried::lang_missing("go") {
                 return Err(self.raise(f, at));
             }
-            let path = carried::artifact("go", true).map_err(|m| self.raise(raise_new("BuildError", m), at))?;
+            let path = carried::artifact("go", true).map_err(|m| self.raise(flow("BuildError", m), at))?;
             return Ok(Ok(Rc::new(Artifact { path, entry: PathBuf::new(), cached: false, fresh: true, library: true, exports: Vec::new() })));
         }
         let main = go::main_go(&ready.iter().map(|u| (u.index, u.exports.len())).collect::<Vec<_>>());
@@ -1502,8 +1498,8 @@ impl Interp {
         let (root, cached) = match cache::root() {
             Some(r) => (r, true),
             None => {
-                let run = crate::config::rundir::run_dir().map_err(|m| self.raise(raise_new("IOError", m), at))?.join("build");
-                std::fs::create_dir_all(&run).map_err(|e| self.raise(raise_new("IOError", format!("cannot make {}: {}", run.display(), crate::syntax::span::os_message(&e))), at))?;
+                let run = crate::config::rundir::run_dir().map_err(|m| self.raise(flow("IOError", m), at))?.join("build");
+                std::fs::create_dir_all(&run).map_err(|e| self.raise(flow("IOError", format!("cannot make {}: {}", run.display(), crate::syntax::span::os_message(&e))), at))?;
                 (run, false)
             }
         };

@@ -159,214 +159,126 @@ fn strs(items: &[&str]) -> Vec<Rc<str>> {
     items.iter().map(|s| Rc::from(*s)).collect()
 }
 
-/// py, js and ts, per 7.2.
+/// An engine with a tag, a name and a kind, and nothing else set.
+fn spec(id: &str, language: &str, kind: EngineKind) -> EngineSpec {
+    EngineSpec {
+        id: id.into(),
+        kind,
+        ext: None,
+        language: language.into(),
+        aliases: Vec::new(),
+        session_of: None,
+        candidates: Vec::new(),
+        fixed_args: Vec::new(),
+        env: Vec::new(),
+        min_version: None,
+        probe: None,
+        protocol_fds: false,
+        custom: None,
+    }
+}
+
+/// 7.2's table, in the order messages list the languages.
 pub fn builtins() -> Vec<EngineSpec> {
-    let py_candidates = vec![strs(&["python3"]), strs(&["python"])];
     vec![
         EngineSpec {
-            id: "py".into(),
-            kind: EngineKind::Bridged,
-            ext: None,
-            language: "Python".into(),
             aliases: strs(&["python"]),
-            session_of: None,
-            candidates: py_candidates,
+            candidates: vec![strs(&["python3"]), strs(&["python"])],
             fixed_args: strs(&["-B", "-u", "{adapter}"]),
             env: vec![("PYTHONUTF8".into(), "1".into()), ("PYTHONIOENCODING".into(), "utf-8".into())],
             min_version: Some(Version(3, 10, 0)),
             probe: Some((strs(&["--version"]), VersionPattern::Python)),
-            protocol_fds: false,
-            custom: None,
+            ..spec("py", "Python", EngineKind::Bridged)
         },
         EngineSpec {
-            id: "js".into(),
-            kind: EngineKind::Bridged,
-            ext: None,
-            language: "JavaScript".into(),
             aliases: strs(&["javascript"]),
-            session_of: None,
             candidates: vec![strs(&["node"])],
             // A .ts file that imports another, in a folder whose package.json has no "type", makes
             // Node advise "type": "module", which would break CommonJS files there (7.2).
             fixed_args: strs(&["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "{adapter}"]),
-            env: Vec::new(),
             min_version: Some(Version(22, 13, 0)),
             probe: Some((strs(&["--version"]), VersionPattern::Node)),
             protocol_fds: true,
-            custom: None,
+            ..spec("js", "JavaScript", EngineKind::Bridged)
+        },
+        EngineSpec { aliases: strs(&["typescript"]), session_of: Some("js".into()), ..spec("ts", "TypeScript", EngineKind::Bridged) },
+        EngineSpec {
+            candidates: vec![strs(&["cc"]), strs(&["gcc"]), strs(&["clang"])],
+            // gcc 7; clang's 5 when the probe says clang (`too_old_in`).
+            min_version: Some(Version(7, 0, 0)),
+            probe: Some((strs(&["--version"]), VersionPattern::Cc)),
+            ..spec("c", "C", EngineKind::Compiled)
         },
         EngineSpec {
-            id: "ts".into(),
-            kind: EngineKind::Bridged,
-            ext: None,
-            language: "TypeScript".into(),
-            aliases: strs(&["typescript"]),
-            session_of: Some("js".into()),
-            candidates: Vec::new(),
-            fixed_args: Vec::new(),
-            env: Vec::new(),
-            min_version: None,
-            probe: None,
-            protocol_fds: false,
-            custom: None,
+            aliases: strs(&["cxx"]),
+            candidates: vec![strs(&["c++"]), strs(&["g++"]), strs(&["clang++"])],
+            // As c: gcc 7, clang 5 (full C++17).
+            min_version: Some(Version(7, 0, 0)),
+            probe: Some((strs(&["--version"]), VersionPattern::Cc)),
+            ..spec("cpp", "C++", EngineKind::Compiled)
         },
-    ]
-    .into_iter()
-    .chain(compiled_builtins())
-    .chain(lua_builtin())
-    .chain(run_builtins())
-    .collect()
-}
-
-/// 7.2's Lua row (roadmap 5.8): a bridged engine with V2's own adapter. `lua5.5` and `lua5.4`
-/// before `lua`, which some systems point at an older Lua. Its adapter has no `dup2`, so the
-/// protocol runs on two pipes of its own (9.9).
-fn lua_builtin() -> Vec<EngineSpec> {
-    vec![EngineSpec {
-        id: "lua".into(),
-        kind: EngineKind::Bridged,
-        ext: None,
-        language: "Lua".into(),
-        aliases: Vec::new(),
-        session_of: None,
-        candidates: vec![strs(&["lua5.5"]), strs(&["lua5.4"]), strs(&["lua"])],
-        fixed_args: strs(&["{adapter}"]),
-        env: Vec::new(),
-        min_version: Some(Version(5, 4, 0)),
-        probe: Some((strs(&["-v"]), VersionPattern::Generic)),
-        protocol_fds: true,
-        custom: None,
-    }]
-}
-
-/// 7.2's Compiled rows: `c` (2.3), `cpp` (2.4) and `rust` (2.5).
-fn compiled_builtins() -> Vec<EngineSpec> {
-    vec![
-    EngineSpec {
-        id: "c".into(),
-        kind: EngineKind::Compiled,
-        ext: None,
-        language: "C".into(),
-        aliases: Vec::new(),
-        session_of: None,
-        candidates: vec![strs(&["cc"]), strs(&["gcc"]), strs(&["clang"])],
-        fixed_args: Vec::new(),
-        env: Vec::new(),
-        // gcc 7; clang's 5 when the probe says clang (`min_for`).
-        min_version: Some(Version(7, 0, 0)),
-        probe: Some((strs(&["--version"]), VersionPattern::Cc)),
-        protocol_fds: false,
-        custom: None,
-    },
-    EngineSpec {
-        id: "cpp".into(),
-        kind: EngineKind::Compiled,
-        ext: None,
-        language: "C++".into(),
-        aliases: strs(&["cxx"]),
-        session_of: None,
-        candidates: vec![strs(&["c++"]), strs(&["g++"]), strs(&["clang++"])],
-        fixed_args: Vec::new(),
-        env: Vec::new(),
-        // As c: gcc 7, clang 5 (full C++17).
-        min_version: Some(Version(7, 0, 0)),
-        probe: Some((strs(&["--version"]), VersionPattern::Cc)),
-        protocol_fds: false,
-        custom: None,
-    },
-    EngineSpec {
-        id: "rust".into(),
-        kind: EngineKind::Compiled,
-        ext: None,
-        language: "Rust".into(),
-        aliases: strs(&["rs"]),
-        session_of: None,
-        candidates: vec![strs(&["rustc"])],
-        fixed_args: Vec::new(),
-        env: Vec::new(),
-        // Edition 2021.
-        min_version: Some(Version(1, 56, 0)),
-        probe: Some((strs(&["-vV"]), VersionPattern::Rustc)),
-        protocol_fds: false,
-        custom: None,
-    },
-    EngineSpec {
-        id: "zig".into(),
-        kind: EngineKind::Compiled,
-        ext: None,
-        language: "Zig".into(),
-        aliases: Vec::new(),
-        session_of: None,
-        candidates: vec![strs(&["zig"])],
-        fixed_args: Vec::new(),
-        env: Vec::new(),
-        // `callconv(.c)` and `std.debug.FullPanic`, which the generated code uses (15.4).
-        min_version: Some(Version(0, 14, 0)),
-        probe: Some((strs(&["version"]), VersionPattern::Generic)),
-        protocol_fds: false,
-        custom: None,
-    },
-    EngineSpec {
-        id: "go".into(),
-        kind: EngineKind::Compiled,
-        ext: None,
-        language: "Go".into(),
-        aliases: Vec::new(),
-        session_of: None,
-        candidates: vec![strs(&["go"])],
-        fixed_args: Vec::new(),
-        env: Vec::new(),
-        // `GOTOOLCHAIN=local` and fast calls from C threads (15.7).
-        min_version: Some(Version(1, 21, 0)),
-        probe: Some((strs(&["version"]), VersionPattern::Generic)),
-        protocol_fds: false,
-        custom: None,
-    },
+        EngineSpec {
+            aliases: strs(&["rs"]),
+            candidates: vec![strs(&["rustc"])],
+            // Edition 2021.
+            min_version: Some(Version(1, 56, 0)),
+            probe: Some((strs(&["-vV"]), VersionPattern::Rustc)),
+            ..spec("rust", "Rust", EngineKind::Compiled)
+        },
+        EngineSpec {
+            candidates: vec![strs(&["zig"])],
+            // `callconv(.c)` and `std.debug.FullPanic`, which the generated code uses (15.4).
+            min_version: Some(Version(0, 14, 0)),
+            probe: Some((strs(&["version"]), VersionPattern::Generic)),
+            ..spec("zig", "Zig", EngineKind::Compiled)
+        },
+        EngineSpec {
+            candidates: vec![strs(&["go"])],
+            // `GOTOOLCHAIN=local` and fast calls from C threads (15.7).
+            min_version: Some(Version(1, 21, 0)),
+            probe: Some((strs(&["version"]), VersionPattern::Generic)),
+            ..spec("go", "Go", EngineKind::Compiled)
+        },
+        EngineSpec {
+            // `lua5.5` and `lua5.4` before `lua`, which some systems point at an older Lua.
+            candidates: vec![strs(&["lua5.5"]), strs(&["lua5.4"]), strs(&["lua"])],
+            fixed_args: strs(&["{adapter}"]),
+            min_version: Some(Version(5, 4, 0)),
+            probe: Some((strs(&["-v"]), VersionPattern::Generic)),
+            // Its adapter has no `dup2`, so the protocol runs on two pipes of its own (9.9).
+            protocol_fds: true,
+            ..spec("lua", "Lua", EngineKind::Bridged)
+        },
+        EngineSpec {
+            ext: Some("rb".into()),
+            candidates: vec![strs(&["ruby"])],
+            fixed_args: strs(&["{file}"]),
+            probe: Some((strs(&["--version"]), VersionPattern::Generic)),
+            ..spec("ruby", "Ruby", EngineKind::Run)
+        },
+        EngineSpec {
+            ext: Some("java".into()),
+            candidates: vec![strs(&["java"])],
+            fixed_args: strs(&["{file}"]),
+            min_version: Some(Version(11, 0, 0)),
+            probe: Some((strs(&["--version"]), VersionPattern::Java)),
+            ..spec("java", "Java", EngineKind::Run)
+        },
+        EngineSpec {
+            ext: Some("cs".into()),
+            aliases: strs(&["csharp"]),
+            candidates: vec![strs(&["dotnet"])],
+            fixed_args: strs(&["run", "{file}"]),
+            min_version: Some(Version(10, 0, 0)),
+            probe: Some((strs(&["--version"]), VersionPattern::Generic)),
+            ..spec("cs", "C#", EngineKind::Run)
+        },
     ]
 }
 
 /// `rustc -vV`'s `host:` line, which must be V2's own target (7.6).
 pub fn rustc_host(output: &str) -> Option<&str> {
     output.lines().find_map(|l| l.strip_prefix("host: ")).map(str::trim)
-}
-
-/// One of 7.2's Run rows.
-struct RunRow {
-    id: &'static str,
-    language: &'static str,
-    aliases: &'static [&'static str],
-    candidates: Vec<Vec<Rc<str>>>,
-    fixed_args: Vec<Rc<str>>,
-    ext: &'static str,
-    probe: Option<(Vec<Rc<str>>, VersionPattern)>,
-    min_version: Option<Version>,
-}
-
-/// 7.2's Run rows: the built-in run engines.
-fn run_builtins() -> Vec<EngineSpec> {
-    let generic = |args: &[&str]| Some((strs(args), VersionPattern::Generic));
-    let rows = vec![
-        RunRow { id: "ruby", language: "Ruby", aliases: &[], candidates: vec![strs(&["ruby"])], fixed_args: strs(&["{file}"]), ext: "rb", probe: generic(&["--version"]), min_version: None },
-        RunRow { id: "java", language: "Java", aliases: &[], candidates: vec![strs(&["java"])], fixed_args: strs(&["{file}"]), ext: "java", probe: Some((strs(&["--version"]), VersionPattern::Java)), min_version: Some(Version(11, 0, 0)) },
-        RunRow { id: "cs", language: "C#", aliases: &["csharp"], candidates: vec![strs(&["dotnet"])], fixed_args: strs(&["run", "{file}"]), ext: "cs", probe: generic(&["--version"]), min_version: Some(Version(10, 0, 0)) },
-    ];
-    rows.into_iter()
-        .map(|r| EngineSpec {
-            id: r.id.into(),
-            kind: EngineKind::Run,
-            ext: Some(r.ext.into()),
-            language: r.language.into(),
-            aliases: strs(r.aliases),
-            session_of: None,
-            candidates: r.candidates,
-            fixed_args: r.fixed_args,
-            env: Vec::new(),
-            min_version: r.min_version,
-            probe: r.probe,
-            protocol_fds: false,
-            custom: None,
-        })
-        .collect()
 }
 
 /// A custom engine's kind (17.1): `run:`, `build:` alone, or `adapter:`.
@@ -441,22 +353,14 @@ fn toml_type(v: &toml::Value) -> &'static str {
     }
 }
 
-/// 17.1's validator, shared by `v2.toml` and the `lang` statement: the table's keys checked and
-/// typed. The command V2 runs (`run`, else `build`, else `adapter`; a string split by
-/// `config::split_command` or a list) comes back as written: the caller rewrites its paths
-/// (18.1). A `build` beside `run` is checked and kept in `build`: `v2 FILE` runs `run` (17.1),
-/// `v2 build` compiles with `build` (23.6). Errors
-/// are 17.1's texts, which the caller places (a config error, or `lang: …`).
+/// 17.1's validator, shared by `v2.toml` and the `lang` statement, which check the table's keys
+/// (`CUSTOM_KEYS`) themselves: which keys go together, and each value's type. The command V2 runs
+/// (`run`, else `build`, else `adapter`; a string split by `config::split_command` or a list)
+/// comes back as written: the caller rewrites its paths (18.1). A `build` beside `run` is checked
+/// and kept in `build`: `v2 FILE` runs `run` (17.1), `v2 build` compiles with `build` (23.6).
+/// Errors are 17.1's texts, which the caller places (a config error, or `lang: …`).
 pub fn validate(tag: &str, table: &toml::Table, origin: String) -> Result<CustomCfg, String> {
     check_custom_tag(tag)?;
-    for k in table.keys() {
-        if !CUSTOM_KEYS.contains(&k.as_str()) {
-            return Err(match crate::runtime::error::did_you_mean(k, CUSTOM_KEYS.iter().copied()) {
-                Some(near) => format!("unknown key '{k}' (did you mean '{near}'?)"),
-                None => format!("unknown key '{k}'"),
-            });
-        }
-    }
     let (run, build, adapter) = (table.contains_key("run"), table.contains_key("build"), table.contains_key("adapter"));
     let kind = match (run, build, adapter) {
         (true, _, true) => return Err("give run or adapter, not both".into()),
@@ -536,21 +440,8 @@ pub fn built_view(cfg: &CustomCfg) -> Option<Result<CustomCfg, String>> {
 
 /// A custom engine's spec (17.1): no candidates, minimum or probe; its language is its tag.
 pub fn custom_spec(tag: &str, cfg: CustomCfg) -> EngineSpec {
-    EngineSpec {
-        id: tag.into(),
-        kind: if cfg.kind == CustomKind::Bridged { EngineKind::Bridged } else { EngineKind::Run },
-        ext: (cfg.kind != CustomKind::Bridged).then(|| cfg.ext.as_str().into()),
-        language: tag.into(),
-        aliases: Vec::new(),
-        session_of: None,
-        candidates: Vec::new(),
-        fixed_args: Vec::new(),
-        env: Vec::new(),
-        min_version: None,
-        probe: None,
-        protocol_fds: false,
-        custom: Some(Rc::new(cfg)),
-    }
+    let kind = if cfg.kind == CustomKind::Bridged { EngineKind::Bridged } else { EngineKind::Run };
+    EngineSpec { ext: (kind == EngineKind::Run).then(|| cfg.ext.as_str().into()), custom: Some(Rc::new(cfg)), ..spec(tag, tag, kind) }
 }
 
 impl EngineSpec {
@@ -994,7 +885,6 @@ mod tests {
         assert_eq!(err("x", "build = \"cc {file} -o {out}\"\nstartup_timeout = 1"), "'startup_timeout' only applies to an adapter");
         assert_eq!(err("x", "run = [\"x\", \"{file}\"]\nstartup_timeout = 1"), "'startup_timeout' only applies to an adapter");
         assert_eq!(err("x", "adapter = [\"x\"]\ncall_timeout = -1"), "'call_timeout' must be a non-negative number of seconds, got -1");
-        assert_eq!(err("x", "adapter = [\"x\"]\nadaptr = [\"x\"]"), "unknown key 'adaptr' (did you mean 'adapter'?)");
         assert_eq!(err("import", "adapter = [\"x\"]"), "'import' is reserved");
         assert!(err("9x", "adapter = [\"x\"]").starts_with("invalid language tag '9x'"));
     }

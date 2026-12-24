@@ -214,14 +214,13 @@ pub fn process(sm: &SourceMap, raw: &RawBody, tag: &str) -> Result<Processed, Di
             }
         }
         let escaped = escapes.iter().map(|&(k, lead)| (k as u32 + 1, if kept.contains(&(k as u32 + 1)) { lead + 1 } else { lead - m + 1 } as u32)).collect();
-        return Ok(finish(file, lines, first_line, header_col.unwrap_or(m as u32 + 1), (m as u32, kept, escaped), directives));
+        return Ok(finish(lines, first_line, header_col.unwrap_or(m as u32 + 1), (m as u32, kept, escaped), directives));
     }
     let escaped = escapes.iter().map(|&(k, lead)| (k as u32 + 1, lead as u32 + 1)).collect();
-    Ok(finish(file, lines, first_line, header_col.unwrap_or(1), (0, Vec::new(), escaped), directives))
+    Ok(finish(lines, first_line, header_col.unwrap_or(1), (0, Vec::new(), escaped), directives))
 }
 
 fn finish(
-    file: FileId,
     lines: Vec<Line>,
     first_line: u32,
     body_col: u32,
@@ -238,7 +237,7 @@ fn finish(
     };
     Processed {
         body: body.into(),
-        loc: UnitLoc { file, body_first_line: first_line, body_col, dedent_width, line_count, kept: kept.into(), escaped: escaped.into() },
+        loc: UnitLoc { body_first_line: first_line, body_col, dedent_width, line_count, kept: kept.into(), escaped: escaped.into() },
         directives,
     }
 }

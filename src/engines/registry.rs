@@ -16,7 +16,6 @@ pub(crate) fn shell_engine(tag: &str) -> Option<String> {
     let (command, ext) = match tag {
         "sh" | "bash" | "zsh" | "shell" => (format!("{} {{file}}", if tag == "zsh" { "zsh" } else { "bash" }), "sh"),
         "pwsh" | "powershell" | "ps1" => ("pwsh -NoProfile -File {file}".to_string(), "ps1"),
-        "cmd" | "bat" | "batch" => ("cmd /d /q /c {file}".to_string(), "bat"),
         _ => return None,
     };
     Some(format!("lang {tag} {{ run: \"{command}\", ext: \"{ext}\" }}"))
@@ -284,7 +283,6 @@ mod tests {
         assert_eq!(reg.unknown_message("rubby"), "unknown language '@rubby' (did you mean '@ruby'?)");
         // A shell says how to declare one (DOCS 5).
         assert_eq!(reg.unknown_message("sh"), "unknown language '@sh': V2 has no built-in shell blocks: run a program with exec([\"git\", \"status\"]), or declare the shell first: lang sh { run: \"bash {file}\", ext: \"sh\" }");
-        assert!(reg.unknown_message("cmd").ends_with("lang cmd { run: \"cmd /d /q /c {file}\", ext: \"bat\" }"));
         let Err(crate::runtime::error::Flow::Error(e)) = reg.resolve_tag("nosuch") else { panic!("an error") };
         assert_eq!(&*e.kind, "UnknownLangError");
     }

@@ -1,6 +1,6 @@
 // Shells aren't built-in engines (DOCS 5, INTERNALS 7.3): their tags say how V2 runs programs,
 // and the lang statement that declares one.
-for f in [() => @sh { echo hi }, () => @cmd { echo hi }, () => @powershell { Write-Output 1 }] {
+for f in [() => @sh { echo hi }, () => @powershell { Write-Output 1 }] {
     try {
         f()
     } catch e {

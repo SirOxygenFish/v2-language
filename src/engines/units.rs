@@ -11,7 +11,7 @@ use super::resolve::ResolvedEngine;
 use super::session::{worker_command, SessionId, Timeouts};
 use super::vep;
 use crate::runtime::env::Env;
-use crate::runtime::error::{ErrorValue, Exec, Flow};
+use crate::runtime::error::{flow, ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::value::Value;
 use crate::syntax::ast::{EngineBlock, EngineImport, UnitId};
@@ -231,10 +231,6 @@ fn lua_way(name: &str) -> Option<&'static str> {
     })
 }
 
-fn error(kind: &str, message: String) -> Flow {
-    Flow::Error(Rc::new(ErrorValue::new(kind, message)))
-}
-
 /// Whether a py block's text (its directive lines blank), read as Python reads names (NFKC),
 /// holds `name` as a whole identifier (12.2). Any mention counts, so each way Python defines a
 /// name does (`ﬁle, n = …`, `import os as ﬁle`, `for ﬁle in …`, under an `if`); a block that only
@@ -296,7 +292,7 @@ impl Interp {
                 }
                 Some(UnitState::Loading) => {
                     let msg = format!("{} is still loading (reached again during its own load)", self.block_name(b));
-                    return Err(self.raise(error("ImportError", msg), b.tag.span));
+                    return Err(self.raise(flow("ImportError", msg), b.tag.span));
                 }
                 None => {}
             }
@@ -390,7 +386,7 @@ impl Interp {
             return None;
         }
         let span = b.directives.exports.as_ref().and_then(|e| e.at).or_else(|| b.directives.imports.first().map(|i| self.selector_span(&i.selector))).unwrap_or(b.tag.span);
-        Some(self.raise(error("ImportError", format!("@{tag} blocks cannot @export or @import — '{tag}' is a run language")), span))
+        Some(self.raise(flow("ImportError", format!("@{tag} blocks cannot @export or @import — '{tag}' is a run language")), span))
     }
 
     /// A compiled engine's tag (ch. 15): its blocks have no session and no line.
@@ -502,23 +498,13 @@ impl Interp {
             return self.run_compiled(b, tag, want_value);
         }
         let engine = self.block_engine(b)?;
-        if engine.spec.kind == crate::engines::spec::EngineKind::Run {
+        let runs = engine.spec.kind == crate::engines::spec::EngineKind::Run;
+        if runs {
             // 12.1 step 3, after the tag is resolved and before the args: a run engine has no
             // namespace to export from or import into.
             if let Some(flow) = self.run_directives(b, &engine.spec.id) {
                 return Err(flow);
             }
-            let mut args = Vec::with_capacity(b.args.len());
-            for (i, (name, expr)) in b.args.iter().enumerate() {
-                let value = match &mut given {
-                    Some(values) => std::mem::replace(&mut values[i], Value::Null),
-                    None => self.eval(expr, env)?,
-                };
-                args.push((name.text.clone(), value, expr.span));
-            }
-            let _ = need;
-            let value = self.run_engine_block(&engine, b, &args, want_value, at)?;
-            return Ok((value, Vec::new()));
         }
         let mut args = Vec::with_capacity(b.args.len());
         for (i, (name, expr)) in b.args.iter().enumerate() {
@@ -526,7 +512,11 @@ impl Interp {
                 Some(values) => std::mem::replace(&mut values[i], Value::Null),
                 None => self.eval(expr, env)?,
             };
-            args.push((name, value, expr.span));
+            args.push((name.text.clone(), value, expr.span));
+        }
+        if runs {
+            let value = self.run_engine_block(&engine, b, &args, want_value, at)?;
+            return Ok((value, Vec::new()));
         }
         let key = engine.spec.session_of.clone().unwrap_or_else(|| engine.spec.id.clone());
         let imports = self.inner_imports(b, &key)?;
@@ -538,12 +528,12 @@ impl Interp {
         if !self.sessions[s].caps.reverse && imports.iter().any(|e| e.get("route").is_some() && e.get("unit").is_none()) {
             let span = b.directives.imports.first().map_or(at, |imp| self.selector_span(&imp.selector));
             let msg = format!("@import inside @{key} blocks needs the 'reverse' capability");
-            return Err(self.raise(error("ImportError", msg), span));
+            return Err(self.raise(flow("ImportError", msg), span));
         }
         let mut encoded = Vec::with_capacity(args.len());
         for (name, value, span) in args {
-            match self.wire(s).encode(&value, &name.text) {
-                Ok(j) => encoded.push((name.text.to_string().into(), j)),
+            match self.wire(s).encode(&value, &name) {
+                Ok(j) => encoded.push((name.to_string().into(), j)),
                 Err(flow) => {
                     // The frame is never sent: the args before this one give their counts back (10.1).
                     self.sessions[s].callables.release(&crate::codec::vep::fn_ids(&vep::Part::Map(encoded)));
@@ -579,7 +569,7 @@ impl Interp {
         if let (Some(missing), Some(ex)) = (reply.missing.first(), b.directives.exports.as_ref()) {
             let span = ex.items.iter().find(|i| i.text == *missing).map_or(ex.at.unwrap_or(at), |i| i.span);
             let msg = self.missing_export(b, missing, &engine.spec.id);
-            return Err(self.raise(error("ImportError", msg), span));
+            return Err(self.raise(flow("ImportError", msg), span));
         }
         let unit: Rc<str> = unit.into();
         let exports = reply.exports.into_iter().map(|(name, v)| super::imports::export(s, &unit, name, v)).collect();
@@ -620,7 +610,7 @@ impl Interp {
         // A run engine has no session: a block of one runs a program (17.3), and nothing can be
         // imported from it.
         if e.spec.kind == crate::engines::spec::EngineKind::Run {
-            return Err(self.raise(error("ImportError", format!("@{key} blocks cannot @export or @import — '{key}' is a run language")), at));
+            return Err(self.raise(flow("ImportError", format!("@{key} blocks cannot @export or @import — '{key}' is a run language")), at));
         }
         let s = match self.sessions.iter().position(|s| s.key == key) {
             Some(s) => s,
@@ -639,13 +629,13 @@ impl Interp {
                     let (file, text) = crate::adapters::for_session(&key).expect("a built-in language with an adapter");
                     let mut adapter = match crate::adapters::materialize(file, text) {
                         Ok(path) => path,
-                        Err(msg) => return Err(self.raise(error("IOError", msg), at)),
+                        Err(msg) => return Err(self.raise(flow("IOError", msg), at)),
                     };
                     // Python starts from boot.py, which runs py.py's code from the cache (14.1).
                     if &*key == "py" {
                         adapter = match crate::adapters::materialize("boot.py", &crate::adapters::py_boot()) {
                             Ok(path) => path,
-                            Err(msg) => return Err(self.raise(error("IOError", msg), at)),
+                            Err(msg) => return Err(self.raise(flow("IOError", msg), at)),
                         };
                     }
                     worker_command(&engine, &adapter)

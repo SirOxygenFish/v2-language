@@ -1,8 +1,6 @@
 //! The private run directory `<run>` (INTERNALS 20.3): created on first need, owner-only, and
 //! removed on every exit path (by main, or by the watchdog after an interrupt).
 
-#![allow(dead_code)] // the adapters are its first content (roadmap 1.4)
-
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -89,9 +87,8 @@ fn create() -> Result<PathBuf, String> {
 
 /// The run dirs that runs killed outright (SIGKILL, Task Manager) left in `base`: a real folder
 /// named `v2-{pid}-{32 hex}` (on POSIX this user's), whose pid isn't running, is removed, best
-/// effort (20.3). A live pid keeps its folder, except on Windows, which reuses pids soon: there a
-/// process that started clearly after the folder was made isn't the run that made it. A folder
-/// changed within `MARGIN` stays whatever its pid says: a run that is starting may have just made it.
+/// effort (20.3). A live pid keeps its folder. A folder changed within `MARGIN` stays whatever its
+/// pid says: a run that is starting may have just made it.
 fn sweep_stale(base: &Path) {
     let me = std::process::id();
     let now = SystemTime::now();
@@ -105,27 +102,19 @@ fn sweep_stale(base: &Path) {
         }
         let path = entry.path();
         let Ok(m) = std::fs::symlink_metadata(&path) else { continue };
-        if !m.is_dir() || !owned_by_me(&m) || young(m.modified().ok(), now) || owner_running(pid, &m) {
+        if !m.is_dir() || !owned_by_me(&m) || young(m.modified().ok(), now) || running(pid) {
             continue;
         }
         let _ = std::fs::remove_dir_all(&path);
     }
 }
 
-/// How far apart a folder's time and a process's start must be to say which came first, and how
-/// long a folder stays untouched before the sweep may remove it (20.3). A run makes its folder a
-/// few ms after it starts, and file times are coarser than that (NTFS takes the clock's last tick,
-/// up to 16 ms old), so a run's folder can look older than the run.
+/// How long a folder stays untouched before the sweep may remove it (20.3).
 const MARGIN: Duration = Duration::from_secs(5);
 
 /// Whether a folder last changed at `changed` is too new to remove (a time to come is too).
 fn young(changed: Option<SystemTime>, now: SystemTime) -> bool {
     changed.is_some_and(|t| !matches!(now.duration_since(t), Ok(age) if age >= MARGIN))
-}
-
-/// Whether the run that made the folder `m` describes may still be running (20.3).
-fn owner_running(pid: u32, _: &std::fs::Metadata) -> bool {
-    running(pid)
 }
 
 fn running(pid: u32) -> bool {
@@ -199,7 +188,7 @@ mod tests {
             std::fs::write(d.join("adapters").join("py.py"), "x").unwrap();
         }
         for d in [&stale, &live, &other] {
-            backdate(d, false);
+            backdate(d);
         }
         assert!(!running(dead) && running(std::process::id()));
         sweep_stale(&base);
@@ -211,21 +200,18 @@ mod tests {
 
     #[test]
     fn a_folder_made_as_its_run_starts_is_kept() {
-        // 20.3 (round 20): runs started together removed each other's folders, as a folder made
-        // a few ms after its run started can look older than the run. Only a process that started
-        // more than MARGIN after the folder has its pid again; a folder is young within MARGIN.
+        // 20.3: a folder is young within MARGIN, and so is one with a time to come.
         let now = SystemTime::now();
         assert!(young(Some(now - Duration::from_millis(3)), now) && young(Some(now + Duration::from_secs(1)), now));
         assert!(!young(Some(now - Duration::from_secs(60)), now) && !young(None, now));
     }
 
-    /// Set a folder's last change an hour back, and on Windows with `created` its creation too.
-    fn backdate(dir: &Path, created: bool) {
+    /// Set a folder's last change an hour back.
+    fn backdate(dir: &Path) {
         let hour_ago = SystemTime::now() - Duration::from_secs(3600);
         let mut open = std::fs::OpenOptions::new();
         open.read(true);
         let times = std::fs::FileTimes::new().set_modified(hour_ago);
-        let _ = created;
         open.open(dir).unwrap().set_times(times).unwrap();
     }
 

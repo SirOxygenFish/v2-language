@@ -1,8 +1,6 @@
 //! The codec's VEP mode (INTERNALS 10.1-10.5): V2 values to and from frame payloads, with the
 //! `$v2` tags. The plain mode of `from_json`/`to_json` is `codec/json`.
 
-#![allow(dead_code)] // sessions (roadmap 1.3) are the first callers
-
 use std::rc::Rc;
 
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -375,69 +373,55 @@ impl Wire<'_> {
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// The callable ids of every `fn` tag in an encoded frame, one per tag: what a frame that was
-/// never sent must give back to the callable table (10.1, 11.8).
-/// The handle ids a frame names: its `h` tags, and an `op`'s or a call target's `h` (11.2). A user's
-/// dict key `h` counts too, which can only delay a release.
-pub fn handle_ids(frame: &Part) -> std::collections::HashSet<u64> {
-    fn walk(j: &Json, out: &mut std::collections::HashSet<u64>) {
+/// The id of every `tag` tag in an encoded frame, in order; with `plain_h`, also each `h` member
+/// of what isn't a tag.
+fn tag_ids(frame: &Part, tag: &str, plain_h: bool, out: &mut dyn FnMut(u64)) {
+    fn walk(j: &Json, tag: &str, plain_h: bool, out: &mut dyn FnMut(u64)) {
         match j {
-            Json::Array(items) => items.iter().for_each(|i| walk(i, out)),
+            Json::Array(items) => items.iter().for_each(|i| walk(i, tag, plain_h, out)),
             Json::Object(m) => match m.get("$v2").and_then(Json::as_str) {
-                Some("h") => out.extend(m.get("id").and_then(Json::as_u64)),
-                Some("dict") => m.get("v").and_then(Json::as_object).iter().flat_map(|v| v.values()).for_each(|v| walk(v, out)),
-                Some("error") => ["data", "cause"].iter().filter_map(|k| m.get(*k)).for_each(|v| walk(v, out)),
+                Some(t) if t == tag => m.get("id").and_then(Json::as_u64).into_iter().for_each(out),
+                // A `dict` tag's `v` holds the user's own keys, which may include "$v2".
+                Some("dict") => m.get("v").and_then(Json::as_object).iter().flat_map(|v| v.values()).for_each(|v| walk(v, tag, plain_h, out)),
+                Some("error") => ["data", "cause"].iter().filter_map(|k| m.get(*k)).for_each(|v| walk(v, tag, plain_h, out)),
                 Some(_) => {}
                 None => {
-                    out.extend(m.get("h").and_then(Json::as_u64));
-                    m.values().for_each(|v| walk(v, out));
+                    if plain_h {
+                        m.get("h").and_then(Json::as_u64).into_iter().for_each(&mut *out);
+                    }
+                    m.values().for_each(|v| walk(v, tag, plain_h, out));
                 }
             },
             _ => {}
         }
     }
-    fn parts(o: &Part, out: &mut std::collections::HashSet<u64>) {
-        match o {
-            Part::Json(j) => walk(j, out),
-            Part::Text(_) => {}
-            Part::List(items) => items.iter().for_each(|i| parts(i, out)),
-            Part::Map(members) => members.iter().for_each(|(k, v)| match v {
-                Part::Json(id) if k == "h" => out.extend(id.as_u64()),
-                v => parts(v, out),
-            }),
-        }
+    match frame {
+        Part::Json(j) => walk(j, tag, plain_h, out),
+        Part::Text(_) => {}
+        Part::List(items) => items.iter().for_each(|i| tag_ids(i, tag, plain_h, out)),
+        Part::Map(members) => members.iter().for_each(|(k, v)| match v {
+            Part::Json(id) if plain_h && k == "h" => id.as_u64().into_iter().for_each(&mut *out),
+            v => tag_ids(v, tag, plain_h, out),
+        }),
     }
-    let mut out = std::collections::HashSet::new();
-    parts(frame, &mut out);
-    out
 }
 
+/// The handle ids a frame names: its `h` tags, and an `op`'s or a call target's `h` (11.2). A user's
+/// dict key `h` counts too, which can only delay a release.
+pub fn handle_ids(frame: &Part) -> std::collections::HashSet<u64> {
+    let mut ids = std::collections::HashSet::new();
+    tag_ids(frame, "h", true, &mut |id| {
+        ids.insert(id);
+    });
+    ids
+}
+
+/// The callable ids of every `fn` tag in an encoded frame, one per tag: what a frame that was
+/// never sent must give back to the callable table (10.1, 11.8).
 pub fn fn_ids(frame: &Part) -> Vec<u64> {
-    fn walk(j: &Json, out: &mut Vec<u64>) {
-        match j {
-            Json::Array(items) => items.iter().for_each(|i| walk(i, out)),
-            Json::Object(m) => match m.get("$v2").and_then(Json::as_str) {
-                Some("fn") => out.extend(m.get("id").and_then(Json::as_u64)),
-                // A `dict` tag's `v` holds the user's own keys, which may include "$v2".
-                Some("dict") => m.get("v").and_then(Json::as_object).iter().flat_map(|v| v.values()).for_each(|v| walk(v, out)),
-                Some("error") => ["data", "cause"].iter().filter_map(|k| m.get(*k)).for_each(|v| walk(v, out)),
-                Some(_) => {}
-                None => m.values().for_each(|v| walk(v, out)),
-            },
-            _ => {}
-        }
-    }
-    fn parts(o: &Part, out: &mut Vec<u64>) {
-        match o {
-            Part::Json(j) => walk(j, out),
-            Part::Text(_) => {}
-            Part::List(items) => items.iter().for_each(|i| parts(i, out)),
-            Part::Map(members) => members.iter().for_each(|(_, v)| parts(v, out)),
-        }
-    }
-    let mut out = Vec::new();
-    parts(frame, &mut out);
-    out
+    let mut ids = Vec::new();
+    tag_ids(frame, "fn", false, &mut |id| ids.push(id));
+    ids
 }
 
 /// A frame from a worker that holds only plain data, read straight into V2's values.

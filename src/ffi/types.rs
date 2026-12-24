@@ -19,7 +19,6 @@ pub enum CType {
     /// `const char*`: a V2 str goes in as a temporary copy; a result is copied, never freed.
     Str,
     /// Compiled exports only: a result copied, then freed by the library (15.4).
-    #[allow(dead_code)] // produced by compiled-block signatures (roadmap 2.3)
     OwnedStr,
     /// Any other pointer: a native pointer, typed when `Param.c` / `Sig.ret_c` says what it
     /// points at (16.8).
@@ -28,7 +27,6 @@ pub enum CType {
     Struct,
 }
 
-#[allow(dead_code)] // read by the FFI call path (roadmap 2.2)
 #[derive(Clone, Debug, PartialEq)]
 pub struct Param {
     pub ty: CType,
@@ -50,7 +48,6 @@ pub struct Param {
 }
 
 /// A function signature read from C declarations.
-#[allow(dead_code)] // read by the FFI call path (roadmap 2.2)
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sig {
     pub name: Rc<str>,

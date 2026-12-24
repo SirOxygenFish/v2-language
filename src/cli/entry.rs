@@ -167,7 +167,7 @@ fn absolute_shown(p: &Path) -> String {
             other => out.push(other),
         }
     }
-    crate::syntax::span::strip_verbatim(&out).display().to_string()
+    out.display().to_string()
 }
 
 /// The one hint for a missing FILE: the command it looks like, the file it probably meant, or
@@ -286,10 +286,9 @@ fn v2_files(folder: &Path) -> std::io::Result<Vec<String>> {
     Ok(names)
 }
 
-/// A folder as messages show it: absolute, without Windows's `\\?\`.
+/// A folder as messages show it: absolute.
 fn shown_folder(p: &Path) -> String {
-    let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    crate::syntax::span::strip_verbatim(&p).display().to_string()
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()).display().to_string()
 }
 
 /// A word as the user would type it in a shell: in double quotes unless it holds only letters,

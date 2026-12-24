@@ -119,7 +119,6 @@ pub enum StmtKind {
     Lang { name: Name, entries: Vec<(Name, Expr)> },
 }
 
-#[allow(dead_code)]
 #[derive(Debug)]
 pub enum ForIter {
     Value(Expr),
@@ -138,7 +137,6 @@ pub enum Target {
 pub struct Body {
     pub stmts: Vec<Stmt>,
     /// Indices of the `func` statements directly in this body, hoisted on entry (5.6).
-    #[allow(dead_code)]
     pub funcs: Vec<usize>,
     /// Its frame's names; `None` if it needs no frame (5.6). A function's body uses `FuncDecl.layout`.
     pub layout: Option<Layout>,
@@ -148,11 +146,9 @@ pub struct Body {
     /// A loop's body: the whole loop's register code, compiled the first time the walker reaches
     /// it; `None` when the walker runs it (INTERNALS 5.12).
     pub region: std::cell::OnceCell<Option<Box<crate::runtime::interp::vm::Code>>>,
-    #[allow(dead_code)]
     pub span: Span,
 }
 
-#[allow(dead_code)]
 #[derive(Debug)]
 pub struct FuncDecl {
     /// `None` for anonymous functions.
@@ -173,7 +169,6 @@ pub struct FuncDecl {
     pub window: std::cell::Cell<usize>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug)]
 pub enum FuncBody {
     Block(Body),
@@ -186,7 +181,6 @@ pub struct Expr {
     pub span: Span,
 }
 
-#[allow(dead_code)]
 #[derive(Debug)]
 pub enum ExprKind {
     Null,
@@ -226,7 +220,6 @@ pub enum FPart {
     Expr { expr: Expr, fixed: Option<u8> },
 }
 
-#[allow(dead_code)]
 #[derive(Debug)]
 pub enum DictKey {
     Str(Rc<str>, Span),
@@ -282,7 +275,6 @@ pub struct UnitId {
 }
 
 /// An embedded block (4.3).
-#[allow(dead_code)] // most fields are read by engine dispatch (roadmap Phase 1)
 #[derive(Debug)]
 pub struct EngineBlock {
     pub unit_id: UnitId,

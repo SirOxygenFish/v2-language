@@ -17,7 +17,7 @@ use super::resolve::ResolvedEngine;
 use super::spec::VersionPattern;
 use super::vep::{self, Caps, Frame, FrameReader, Hello, Part, ReadErr, Stream, Target, WriteErr};
 use crate::codec::vep::{plain_frame, PlainFrame, Wire};
-use crate::runtime::error::{fail, ErrorValue, Exec, Flow};
+use crate::runtime::error::{fail, flow, ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::value::Value;
 use crate::syntax::span::Span;
@@ -347,16 +347,8 @@ fn fewer_args_hint(f: &Value, given: &(usize, Vec<Rc<str>>), e: &ErrorValue) {
     let _ = e.hint.set(format!("it was called with fewer arguments (Node's emit and callbacks often do): give {which}, as in {example}").into());
 }
 
-/// An error at no location yet: `raise` places it at the V2 expression.
-fn error(kind: &str, message: String) -> Flow {
-    match fail::<()>(kind, message) {
-        Err(f) => f,
-        Ok(()) => unreachable!(),
-    }
-}
-
 pub(crate) fn depth_error() -> Flow {
-    error("RecursionError", format!("cross-language call depth limit ({MAX_XDEPTH}) exceeded"))
+    flow("RecursionError", format!("cross-language call depth limit ({MAX_XDEPTH}) exceeded"))
 }
 
 impl Interp {
@@ -492,16 +484,15 @@ impl Interp {
     }
 
     /// Kill the worker and record why (9.11, 8.6).
-    fn kill_session(&mut self, s: SessionId, reason: DeadReason) -> Option<ExitInfo> {
-        let exit = self.sessions[s].stop();
+    fn kill_session(&mut self, s: SessionId, reason: DeadReason) {
+        self.sessions[s].stop();
         self.sessions[s].state = State::Dead(reason);
-        exit
     }
 
     fn protocol_violation(&mut self, s: SessionId, what: &str, got: &[u8]) -> Flow {
         let msg = vep::protocol_error(&self.tag(s), what, got);
         self.kill_session(s, DeadReason::Protocol);
-        error("ProtocolError", msg)
+        flow("ProtocolError", msg)
     }
 
     /// The worker's stdout ended, or a write to it failed: an interrupt (not reported), a timer
@@ -516,13 +507,13 @@ impl Interp {
             if pending.startup {
                 let path = self.sessions[s].engine.argv[0].to_string_lossy().into_owned();
                 self.kill_session(s, DeadReason::StartupTimeout(limit));
-                return error(
+                return flow(
                     "TimeoutError",
                     format!("language '{tag}' did not start within {} ({path}); raise [lang.{tag}] startup_timeout if it is only slow", secs(limit)),
                 );
             }
             self.kill_session(s, DeadReason::CallTimeout(limit));
-            return error(
+            return flow(
                 "TimeoutError",
                 format!("{} in language '{tag}' exceeded call_timeout ({}); the language was stopped", pending.name, secs(limit)),
             );
@@ -539,17 +530,16 @@ impl Interp {
             let session = &self.sessions[s];
             let fds = session.engine.spec.protocol_fds;
             let wrapper = if exit.is_some_and(|e| e.code == Some(0)) { wrapper_note(&tag, &session.engine.argv, fds, session.hello.is_some()) } else { String::new() };
-            // A variable the program reads as it starts may be why (8.4); not one Python's
-            // embeddable package ignores.
-            let set = super::resolve::read_at_start(&session.engine);
+            // A variable the program reads as it starts may be why (8.4).
+            let set = super::spec::startup_variables(&session.engine.spec.id);
             let vars = if set.is_empty() { String::new() } else { format!("; {}", super::spec::startup_vars_fix(&set)) };
             // Node.js reserves about 1 GB of address space as it starts (round 16).
             let limit = super::spec::limit_fix(&tag).map(|f| format!("; {f}")).unwrap_or_default();
-            return error("LangCrashError", format!("language '{tag}' exited during startup ({how}); see its error output above, if any{wrapper}{vars}{limit}"));
+            return flow("LangCrashError", format!("language '{tag}' exited during startup ({how}); see its error output above, if any{wrapper}{vars}{limit}"));
         }
         let pid = pid.map_or_else(String::new, |p| format!(" (pid {p})"));
         let node = node_options_note(&tag);
-        error("LangCrashError", format!("language '{tag}'{pid} exited during {} ({how}); see its error output above, if any{node}", pending.name))
+        flow("LangCrashError", format!("language '{tag}'{pid} exited during {} ({how}); see its error output above, if any{node}", pending.name))
     }
 
     /// 8.4: preload noise to stderr, `hello` (VEP/1, caps, version), then `init`, all within
@@ -563,7 +553,7 @@ impl Interp {
                 Some(Ok(Some(line))) => line,
                 Some(Err(ReadErr::TooLong)) => {
                     self.kill_session(s, DeadReason::Protocol);
-                    return Err(self.raise(error("ProtocolError", format!("frame from language '{tag}' exceeds 64 MiB")), at));
+                    return Err(self.raise(flow("ProtocolError", format!("frame from language '{tag}' exceeds 64 MiB")), at));
                 }
                 _ => {
                     let flow = self.worker_gone(s, &startup, at);
@@ -585,12 +575,12 @@ impl Interp {
                     let flow = match t {
                         Some(t) if t != "hello" => {
                             self.kill_session(s, DeadReason::Protocol);
-                            error("ProtocolError", format!("language '{tag}' sent '{t}' before hello"))
+                            flow("ProtocolError", format!("language '{tag}' sent '{t}' before hello"))
                         }
                         // 9.3: `language 'py' speaks VEP/2; this V2 speaks VEP/1`.
                         _ if what.starts_with("speaks VEP/") => {
                             self.kill_session(s, DeadReason::Protocol);
-                            error("ProtocolError", format!("language '{tag}' {what}"))
+                            flow("ProtocolError", format!("language '{tag}' {what}"))
                         }
                         _ => self.protocol_violation(s, &what, frame),
                     };
@@ -618,7 +608,7 @@ impl Interp {
         self.sessions[s].hello = Some(hello);
         // Canonical, like the `.v2` paths in `load` frames, so a worker sees one spelling of it (2.1, 9.3).
         let root = &self.registry.config().root;
-        let root = std::fs::canonicalize(root).map_or_else(|_| root.clone(), |c| crate::syntax::span::strip_verbatim(&c));
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
         let root = root.to_string_lossy().into_owned();
         // The init request would be one crossing too many: the worker never gets going.
         if self.xdepth >= MAX_XDEPTH {
@@ -642,7 +632,7 @@ impl Interp {
             // `init` answered with `err`, whatever its type (8.4).
             Err(Flow::Error(e)) => {
                 self.kill_session(s, DeadReason::Exited { exit: None, during: None, at: Some(at) });
-                let flow = error("LangCrashError", format!("language '{tag}' failed to start: {}", e.message));
+                let flow = flow("LangCrashError", format!("language '{tag}' failed to start: {}", e.message));
                 Err(self.raise(flow, at))
             }
             Err(f) => {
@@ -657,7 +647,7 @@ impl Interp {
         let tag = self.tag(s);
         let why = match &self.sessions[s].state {
             State::Ready | State::Busy(_) => return None,
-            State::Dead(DeadReason::SpawnFailed(e)) => return Some(Flow::Error(Rc::new(ErrorValue::new(&e.kind, e.message.clone())))),
+            State::Dead(DeadReason::SpawnFailed(e)) => return Some(flow(&e.kind, e.message.clone())),
             State::Dead(DeadReason::Exited { exit, during, at: place }) => {
                 let mut w = exit_phrase(exit.as_ref());
                 if let Some(d) = during {
@@ -673,7 +663,7 @@ impl Interp {
             State::Dead(DeadReason::Protocol) => Some("broke the protocol".into()),
             State::Handshaking | State::Closing | State::Closed => Some("shut down".into()),
         };
-        why.map(|why| error("LangCrashError", format!("language '{tag}' is not running (stopped earlier: {why}); languages are not restarted")))
+        why.map(|why| flow("LangCrashError", format!("language '{tag}' is not running (stopped earlier: {why}); languages are not restarted")))
     }
 
     /// The use of a session that is not running (8.2, 8.6).
@@ -688,7 +678,7 @@ impl Interp {
             process::stop_if_interrupted();
             self.kill_session(s, DeadReason::Exited { exit: Some(exit), during: None, at: Some(at) });
             let msg = format!("language '{tag}' exited while idle ({}){}", exit.describe(), node_options_note(&tag));
-            return Err(self.raise(error("LangCrashError", msg), at));
+            return Err(self.raise(flow("LangCrashError", msg), at));
         }
         Ok(())
     }
@@ -700,11 +690,11 @@ impl Interp {
     fn send(&mut self, s: SessionId, frame: &Part) -> Result<(), WriteErr> {
         // Never into the run's worker from a copy (5.15: `request` refuses first).
         if crate::runtime::parallel::in_copy() {
-            return Err(WriteErr::Io(std::io::ErrorKind::BrokenPipe.into()));
+            return Err(WriteErr::Io);
         }
         self.out.flush_or_stop();
         let session = &mut self.sessions[s];
-        let Some(w) = session.writer.as_mut() else { return Err(WriteErr::Io(std::io::ErrorKind::BrokenPipe.into())) };
+        let Some(w) = session.writer.as_mut() else { return Err(WriteErr::Io) };
         if session.caps.handles {
             let queued = std::mem::take(&mut *session.releases.borrow_mut());
             if !queued.is_empty() {
@@ -764,13 +754,13 @@ impl Interp {
             let flow = match e {
                 WriteErr::TooBig(n) => {
                     let message = vep::too_big_message(&self.tag(s), n);
-                    let flow = error("ConvertError", message.clone());
+                    let flow = flow("ConvertError", message.clone());
                     if let (Flow::Error(e), Some(hint)) = (&flow, marshal_hint(&message, &self.tag(s))) {
                         let _ = e.hint.set(hint.into());
                     }
                     flow
                 }
-                WriteErr::Io(_) => self.worker_gone(s, &pending, at),
+                WriteErr::Io => self.worker_gone(s, &pending, at),
             };
             return Err(self.raise(flow, at));
         }
@@ -840,9 +830,9 @@ impl Interp {
                 Err(ReadErr::TooLong) => {
                     let msg = format!("frame from language '{}' exceeds 64 MiB", self.tag(s));
                     self.kill_session(s, DeadReason::Protocol);
-                    return Err(self.raise(error("ProtocolError", msg), at));
+                    return Err(self.raise(flow("ProtocolError", msg), at));
                 }
-                Ok(None) | Err(ReadErr::Io(_)) => {
+                Ok(None) | Err(ReadErr::Io) => {
                     let flow = self.gone_now(s, at);
                     return Err(self.raise(flow, at));
                 }
@@ -1012,7 +1002,7 @@ impl Interp {
                         Err(_) => self.gone_now(s, at),
                     }
                 }
-                WriteErr::Io(_) => self.gone_now(s, at),
+                WriteErr::Io => self.gone_now(s, at),
             };
             return Err(self.raise(flow, at));
         }
@@ -1030,7 +1020,7 @@ impl Interp {
     fn gone_now(&mut self, s: SessionId, at: Span) -> Flow {
         match self.sessions[s].pending.pop() {
             Some(pending) => self.worker_gone(s, &pending, at),
-            None => self.not_running(s).unwrap_or_else(|| error("LangCrashError", format!("language '{}' exited", self.tag(s)))),
+            None => self.not_running(s).unwrap_or_else(|| flow("LangCrashError", format!("language '{}' exited", self.tag(s)))),
         }
     }
 

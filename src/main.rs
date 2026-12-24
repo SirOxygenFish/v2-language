@@ -235,7 +235,7 @@ fn run(command: Command) -> i32 {
             // The cwd with its links followed (a junction, a symlink), as a run of a script there
             // starts from the script's real folder (18.1).
             let cwd = std::env::current_dir().unwrap_or_default();
-            let cwd = std::fs::canonicalize(&cwd).map(|p| syntax::span::strip_verbatim(&p)).unwrap_or(cwd);
+            let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
             match load_config(&cwd) {
                 Ok(cfg) => doctor::doctor(std::rc::Rc::new(cfg)),
                 Err(code) => code,
@@ -250,8 +250,7 @@ fn run(command: Command) -> i32 {
 /// The folder a script lives in (its config's start folder, 18.1): the real file's, a symlink
 /// followed, as `script_dir()` and imports see it.
 fn folder_of(file: &str) -> std::path::PathBuf {
-    let real = std::fs::canonicalize(file).map(|p| syntax::span::strip_verbatim(&p)).ok();
-    let path = real.unwrap_or_else(|| std::path::PathBuf::from(file));
+    let path = std::fs::canonicalize(file).unwrap_or_else(|_| std::path::PathBuf::from(file));
     match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
         _ => std::path::PathBuf::from("."),

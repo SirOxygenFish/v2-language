@@ -3,10 +3,7 @@
 //! Layers, lowest first: built-in defaults, the project's `v2.toml`, `V2_LANG_<TAG>`. The file
 //! is checked in its own order; an unknown section or key, a key that does not apply and a bad
 //! value are configuration errors (18.5). A `V2_LANG_<TAG>` replaces the file's `program`, which
-//! is then not validated (18.3). A custom engine's table is kept as written and is validated by
-//! `engines/spec` (17.1) when custom engines arrive (roadmap Phase 3).
-
-#![allow(dead_code)] // most settings are read by the engines (roadmap Phase 1)
+//! is then not validated (18.3). A custom engine's table is validated by `engines/spec` (17.1).
 
 pub mod rundir;
 
@@ -57,9 +54,6 @@ pub struct Config {
     pub skipped: Vec<PathBuf>,
     /// Built-in engines by canonical tag.
     pub engines: IndexMap<String, EngineCfg>,
-    /// Custom engines' tables as written, by canonical tag; their relative paths resolve against
-    /// `root` (17.1).
-    pub custom: IndexMap<String, toml::Table>,
     /// The custom engines declared with `run` or `adapter`, validated (17.1), by tag.
     pub custom_engines: IndexMap<String, crate::engines::spec::CustomCfg>,
     /// `V2_LANG_<TAG>` values read at startup for tags no engine had then, as (program, the
@@ -514,10 +508,10 @@ impl File {
 
     /// A compiler flag with a relative path made absolute against this file's folder (DOCS
     /// 11.1, 18.1): one that starts with `./` or `../` (or `.\`, `..\`), on its own or right after
-    /// `-I`, `-L`, `/I` or `/LIBPATH:`. Other flags stay as written.
+    /// `-I` or `-L`. Other flags stay as written.
     fn flag_path(&self, flag: &str) -> String {
         let dotted = |s: &str| ["./", "../", ".\\", "..\\"].iter().any(|d| s.starts_with(d));
-        for prefix in ["", "-I", "-L", "/I", "/LIBPATH:"] {
+        for prefix in ["", "-I", "-L"] {
             if let Some(rest) = flag.strip_prefix(prefix).filter(|r| dotted(r)) {
                 return format!("{prefix}{}", self.base.join(rest).to_string_lossy());
             }
@@ -759,7 +753,7 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
         let engine = match tag.as_str() {
             "node" | "nodejs" => Some("js"),
             "python3" | "py3" | "pypy" | "pypy3" | "cpython" => Some("py"),
-            "gcc" | "clang" | "cc" | "cl" => Some("c"),
+            "gcc" | "clang" | "cc" => Some("c"),
             "rustc" => Some("rust"),
             _ => None,
         };
@@ -791,9 +785,8 @@ fn read_engines(cfg: &mut Config, f: &File, body: &toml::Table, overrides: &Over
                 let what = format!("[lang.{name}] {}", e.kind.key());
                 e.command = f.argv(&what, e.command)?;
                 e.build = e.build.map(|b| b.and_then(|b| f.argv(&format!("[lang.{name}] build"), b).map_err(|ConfigError(m)| m)));
-                cfg.custom_engines.insert(tag.clone(), e);
+                cfg.custom_engines.insert(tag, e);
             }
-            cfg.custom.insert(tag, t.clone());
             continue;
         }
         let mut e = EngineCfg::default();
@@ -960,7 +953,7 @@ mod tests {
         assert_eq!(cfg.engines["py"].command.as_ref().unwrap().value, vec!["py.exe"]);
         assert_eq!(cfg.engines["py"].call_timeout.as_ref().unwrap().value, 5.0);
         assert_eq!(cfg.engines["c"].flags.as_ref().unwrap().value, vec!["-O2"]);
-        assert!(cfg.custom.contains_key("perl") && cfg.custom_engines.contains_key("perl"));
+        assert!(cfg.custom_engines.contains_key("perl"));
         // An empty v2.toml stops the upward search and sets nothing.
         let d = temp("nofile").join("deeper");
         std::fs::create_dir_all(&d).unwrap();
@@ -1107,7 +1100,6 @@ mod tests {
         // A table with run or adapter is a custom language's (DOCS 13.1), not a misspelling: `r`
         // isn't `rs`. A string is split as a built-in's program is.
         let cfg = project("custom", "[lang.r]\nrun = \"'/opt/R tools/Rscript' --vanilla {file}\"\next = \"R\"\n").unwrap();
-        assert!(cfg.custom.contains_key("r"));
         assert_eq!(cfg.custom_engines["r"].command, ["/opt/R tools/Rscript", "--vanilla", "{file}"]);
         let e = project("customopen", "[lang.r]\nrun = \"Rscript {file} '\"\n").unwrap_err().0;
         assert!(e.ends_with("[lang.r]: 'run': a ' isn't closed"), "{e}");
@@ -1304,7 +1296,7 @@ mod tests {
         let lua = &cfg.engines["lua"];
         assert_eq!((lua.command.as_ref().map(|c| c.value.clone()), lua.program.is_none()), (Some(vec!["lua5".to_string()]), true));
     
-        assert!(!cfg.custom.contains_key("nosuch") && !cfg.engines.contains_key("nosuch"));
+        assert!(!cfg.custom_engines.contains_key("nosuch") && !cfg.engines.contains_key("nosuch"));
         // Kept for a later lang statement of that tag (17.2).
         assert_eq!(cfg.unclaimed.get("nosuch").map(|(_, var)| var.as_str()), Some("V2_LANG_NOSUCH"));
     }

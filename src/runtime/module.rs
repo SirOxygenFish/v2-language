@@ -61,16 +61,14 @@ pub fn parse_file(sm: &mut SourceMap, path: &Path) -> Result<Parsed, LoadError> 
 /// Where `import "spec"` in `importer` points: relative to the importing file's folder,
 /// absolute paths as is; no extension is added (6.4 step 1).
 pub fn resolve(sm: &SourceMap, importer: FileId, spec: &str) -> PathBuf {
-    let base = sm.file(importer).path.parent().map(Path::to_path_buf).unwrap_or_default();
-    base.join(spec)
+    sm.folder(importer).join(spec)
 }
 
 /// Why `import "spec"` loads no file: the `ImportError`'s message and its hint (6.4).
 pub type ImportFailure = (String, Option<String>);
 
 /// The file `import "spec"` in `importer` loads, canonical, or the `ImportError`'s message and
-/// hint (6.4), with control characters escaped (2.1). A drive-relative Windows path (`C:m.v2`) is
-/// neither relative to the file nor absolute.
+/// hint (6.4), with control characters escaped (2.1).
 pub fn locate(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, ImportFailure> {
     locate_noted(sm, importer, spec).map(|(path, _)| path)
 }
@@ -180,11 +178,7 @@ fn remove_command(link: &str) -> String {
 /// the link's own folder, so `make gone` would make the wrong folder (DOCS 3.10).
 pub(crate) fn link_target(at: &Path, to: &Path) -> PathBuf {
     if to.is_absolute() {
-        // `\\?\C:\x` reads as `C:\x`; `\\?\Volume{…}\x` (a mount point's or a junction into a
-        // volume's target) has no other name: as it is, never joined to the link's folder (the
-        // second review of round 19).
-        let plain = crate::syntax::span::strip_verbatim(to);
-        return if plain.is_absolute() { plain } else { to.to_path_buf() };
+        return to.to_path_buf();
     }
     let folder = at.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     absolute_clean(&canonical(folder).unwrap_or_else(|| folder.to_path_buf()).join(to))
@@ -249,13 +243,9 @@ pub fn link_error(verb: &str, path: &str) -> Option<crate::runtime::error::Error
 }
 
 fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, ImportFailure> {
-    let p = Path::new(spec);
-    if matches!(p.components().next(), Some(std::path::Component::Prefix(_))) && !p.has_root() {
-        return Err((format!("cannot find module '{spec}' (a drive-relative path: write it relative to the file, or absolute)"), None));
-    }
     let target = resolve(sm, importer, spec);
-    let found = match crate::syntax::span::canonicalize(&target) {
-        Ok(found) => crate::syntax::span::strip_verbatim(&found),
+    let found = match std::fs::canonicalize(&target) {
+        Ok(found) => found,
         // There, but it can't be followed: a link to a file that isn't there, a link in a loop
         // (ELOOP, Windows' 1921), or the OS's reason, as for FILE (19.1).
         // A link to an anonymous pipe (/dev/stdin from a pipe, /proc/self/fd/0, <(…)) is there
@@ -442,10 +432,9 @@ fn nearby_module(target: &Path, spec: &str) -> (String, Option<String>) {
     (format!(" — did you mean '{written}'?{case}"), None)
 }
 
-/// `fs::canonicalize` (`span::canonicalize`) without the `\\?\` prefix, or `None` when the file
-/// is missing.
+/// `fs::canonicalize`, or `None` when the file is missing.
 pub fn canonical(path: &Path) -> Option<PathBuf> {
-    crate::syntax::span::canonicalize(path).ok().map(|p| crate::syntax::span::strip_verbatim(&p))
+    std::fs::canonicalize(path).ok()
 }
 
 /// 6.1 step 2: every file the `import` literals of `program` name, depth-first in source order.

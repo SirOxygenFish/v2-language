@@ -64,11 +64,11 @@ One binary crate (edition 2021, stable Rust) for Linux on x86-64; CI: 22.5.
 
 ## 2. Source, spans and diagnostics
 ### 2.1 Source files
-`SourceFile { path, display, text, line_starts }` in a `SourceMap`; `FileId` 0 is the entry, then its `import "…"` files depth-first, then files met at run time. `path` (`span::canonicalize`) is the dedupe key and what adapters get. `display` (`e.file`) is relative with `/` under the cwd (unless it is `/`), else absolute. Every path V2 prints goes through `span::shown_path` (controls, bidi and `is_stand_in` characters escaped). Only V2 source files are in the map, whatever their extension.
+`SourceFile { path, display, text, line_starts }` in a `SourceMap`; `FileId` 0 is the entry, then its `import "…"` files depth-first, then files met at run time. `path` (`fs::canonicalize`) is the dedupe key and what adapters get. `display` (`e.file`) is relative with `/` under the cwd (unless it is `/`), else absolute. Every path V2 prints goes through `span::shown_path` (controls, bidi and `is_stand_in` characters escaped). Only V2 source files are in the map, whatever their extension.
 ### 2.2 Spans
 `Span { file, lo, hi, line, col }`: bytes of the normalized text; 1-based `line`/`col` of `lo`, `col` in scalar values (a tab is 1). The caret is at the operator, the callee's last name (else `(`), `[`, the member name, `throw`, the block's `@tag`, the failing `@import` item, or the offending token. `throw` sets span and trace only when empty.
 ### 2.3 Unit locations
-`UnitLoc { file, body_first_line, body_col, dedent_width, line_count, kept, escaped }` per block (4.4). Adapters compile a unit under the `.v2` path with line offset `body_first_line - 1`; directive lines are blanked, never removed. `UnitLoc::col`: line 1 -> `body_col + fcol - 1`; a `kept` line -> `fcol`; else `dedent_width + fcol`; `escaped` lines +1 after the `@`; no column -> the first non-blank one. The reporting engine's first block covering the line wins.
+`UnitLoc { body_first_line, body_col, dedent_width, line_count, kept, escaped }` per block (4.4). Adapters compile a unit under the `.v2` path with line offset `body_first_line - 1`; directive lines are blanked, never removed. `UnitLoc::col`: line 1 -> `body_col + fcol - 1`; a `kept` line -> `fcol`; else `dedent_width + fcol`; `escaped` lines +1 after the `@`; no column -> the first non-blank one. The reporting engine's first block covering the line wins.
 ### 2.4 Diagnostics
 ```text
 <file>:<line>:<col>: <Type>: [<foreign_type>: ]<first message line>
@@ -278,7 +278,7 @@ Action blocks are expressions; as statements the value is discarded (`want_value
 ### 6.4 V2 modules
 
 `import "PATH" as name` declares `name` in the current frame.
-1. PATH resolves against the importing file's folder, then `span::canonicalize`. `runtime/module.rs` `locate` refuses missing files (`ImportError: cannot find module './util.v2' (looked for /p/util.v2)`), broken links, pipes, folders and other extensions, for the startup parse, `v2 check` and the import alike, so none is read. A case-only mismatch is a missing file, with the right name as the hint; in a folder that ignores case it works, with a `note:` (`case_note`).
+1. PATH resolves against the importing file's folder, then `fs::canonicalize`. `runtime/module.rs` `locate` refuses missing files (`ImportError: cannot find module './util.v2' (looked for /p/util.v2)`), broken links, pipes, folders and other extensions, for the startup parse, `v2 check` and the import alike, so none is read. A case-only mismatch is a missing file, with the right name as the hint; in a folder that ignores case it works, with a `note:` (`case_note`).
 2. `Interp.modules` is keyed by canonical path or file identity (`SourceMap::same_file`). `Done(ns)` binds; `Failed(e)` rethrows (a top level never runs twice); `Running` is `ImportError: circular import: a.v2 -> b.v2 -> a.v2`; stored diagnostics fail with `ImportError: cannot import './util.v2': util.v2:3:9: SyntaxError: <message>` (`data`: all of them). Else check depth (5.9), push `import_stack` and a `CallRecord`, mark `Running`, run.
 3. The namespace is a new dict of the module's bindings minus `_` names: shared, a snapshot. A failure is stored and propagates. Modules share the entry's project root and config.
 
@@ -351,7 +351,7 @@ A worker gets the host's cwd and env plus `spec.env`, piped stdin and stdout (or
 
 ### 8.4 Handshake
 
-One deadline, `startup_timeout` (default 30 s; 0 = none), covers spawn, `hello` and the `init` reply. A `hello` version below 7.2's minimum: `LangNotFoundError: Python 3.9.6 at <path> is too old (needs 3.10+)`. An `init` `err`: `LangCrashError: language 'py' failed to start: <message>`. Early EOF: `LangCrashError: language 'py' exited during startup (exit code 1); see its error output above, if any`, plus clauses (`wrapper_note`, `read_at_start`, `limit_fix`). Deadline: `TimeoutError: language 'py' did not start within 30 s (<path>); raise [lang.py] startup_timeout if it is only slow`.
+One deadline, `startup_timeout` (default 30 s; 0 = none), covers spawn, `hello` and the `init` reply. A `hello` version below 7.2's minimum: `LangNotFoundError: Python 3.9.6 at <path> is too old (needs 3.10+)`. An `init` `err`: `LangCrashError: language 'py' failed to start: <message>`. Early EOF: `LangCrashError: language 'py' exited during startup (exit code 1); see its error output above, if any`, plus clauses (`wrapper_note`, `startup_variables`, `limit_fix`). Deadline: `TimeoutError: language 'py' did not start within 30 s (<path>); raise [lang.py] startup_timeout if it is only slow`.
 
 ### 8.5 Requests and call_timeout
 
@@ -764,7 +764,7 @@ A table named after a built-in tag configures it (18.2). `lang NAME { key: value
 
 ### 17.3 Run engines
 
-1. Source: the processed body, `\n` endings, UTF-8 (`bat`/`cmd`: `\r\n`; `ps1`: a BOM).
+1. Source: the processed body, `\n` endings, UTF-8.
 2. Written create-new, 0600, to `<run>/run/{tag}-{n}.{ext}`; `{file}` becomes its absolute path.
 3. Spawned under 8.3 after flushing output: stdin null; stdout inherited (statement) or piped (expression); stderr streamed, last 4096 bytes kept. Spawn failure: LangNotFoundError `could not start '{path}': {os error}`.
 4. `call_timeout` kills the tree: TimeoutError `@{tag} block ran longer than call_timeout ({n}s) and was stopped`.

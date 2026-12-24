@@ -529,7 +529,7 @@ pub(crate) fn declare_lang(it: &mut Interp, tag: &str, entries: Vec<(&str, Value
     }
     let file = it.sm.file(at.file);
     let origin = format!("{}:{}", file.display, at.line);
-    let base = file.path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    let base = it.sm.folder(at.file);
     let mut cfg = crate::engines::spec::validate(tag, &table, origin).or_else(refuse)?;
     cfg.command = crate::config::rewrite_command(&base, cfg.kind.key(), cfg.command).or_else(refuse)?;
     let origin = cfg.origin.clone();
@@ -563,7 +563,7 @@ fn file_error_hint<T>(verb: &str, path: &str, e: &std::io::Error, hint: Option<S
     // A file where the path goes on (`notes.txt/sub`), or a folder that isn't there: the OS's
     // words for them ("The system cannot find the path specified") don't say which part.
     let in_the_way = p.ancestors().skip(1).find(|a| !a.as_os_str().is_empty() && a.exists()).filter(|a| a.is_file());
-    let no_folder = p.parent().filter(|d| !d.as_os_str().is_empty() && !as_folder(d).exists() && e.kind() == std::io::ErrorKind::NotFound);
+    let no_folder = p.parent().filter(|d| !d.as_os_str().is_empty() && !d.exists() && e.kind() == std::io::ErrorKind::NotFound);
     // A link to a folder is no folder to remove, and shutil.rmtree refuses one (or, given
     // `link/`, empties the folder it points to): `link/` names the folder, and the link alone is
     // removed without the slash.
@@ -653,12 +653,6 @@ fn unicode_twin_hint(path: &str, e: &std::io::Error) -> Option<String> {
     super::module::unicode_twin(folder, name).or_else(|| super::module::folder_twin(p)).map(|h| shown_path(&h))
 }
 
-/// A folder of a longer path as Windows reads it there: a relative `aux` with `.\` before it,
-/// as Windows 11 takes a bare `aux` for the device but `aux\x.txt` for a file in a folder (5.10).
-fn as_folder(d: &std::path::Path) -> std::borrow::Cow<'_, std::path::Path> {
-    d.into()
-}
-
 /// The file builtin whose messages say `cannot {verb}`.
 fn builtin_name(verb: &str) -> &'static str {
     match verb {
@@ -732,7 +726,7 @@ fn other_home(path: &str) -> Option<&str> {
     found.then_some(name)
 }
 
-/// A command of the shell (`dir`, `cd`), not a program on PATH: what to write instead (5.10).
+/// A command of the shell (`cd`, `export`), not a program on PATH: what to write instead (5.10).
 fn shell_command_hint(name: &str, argv: &[Value]) -> Option<String> {
     const SH: &[&str] = &["alias", "cd", "eval", "export", "set", "source", "ulimit", "umask", "unalias", "unset"];
     let lower = name.to_ascii_lowercase();
@@ -747,15 +741,14 @@ fn shell_command_hint(name: &str, argv: &[Value]) -> Option<String> {
         out
     };
     // `cd` ends with its shell: the program to run there goes after it, in the same command.
-    if lower == "cd" || lower == "chdir" {
+    if lower == "cd" {
         let dir = words.get(1).map_or("folder", String::as_str);
         let line = format!("cd {dir} && program");
         let (sh, flag) = ("sh", "-c");
         return Some(format!("'{name}' is a command of {shell}, not a program: to run a program in another folder, write exec([\"{sh}\", \"{flag}\", {}])", quoted(&line)));
     }
     let call = format!("exec([\"sh\", \"-c\", {}])", quoted(&words.join(" ")));
-    let also = if lower == "dir" { " (or list_dir(path) for the names in a folder)" } else { "" };
-    Some(format!("'{name}' is a command of {shell}, not a program: write {call}{also}"))
+    Some(format!("'{name}' is a command of {shell}, not a program: write {call}"))
 }
 
 /// A script that doesn't start by itself (one without `#!` or the execute bit): the program that
@@ -1543,19 +1536,7 @@ fn write_file(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     }
 }
 
-/// `write_file`'s new contents for `path`, created if missing (5.10). Unix: `fs::write`, whose
-/// locks are advisory. Windows: `fs::write` cuts a file before it writes, and another program's
-/// lock of a part of it (a database's) doesn't stop the cut, only the write after it, so a failed
-/// write left it empty. So the file is opened as it is and locked whole (`try_lock`: another
-/// program's lock anywhere in it, past the end too, refuses it, as ERROR_LOCK_VIOLATION, before
-/// anything changed; a file system without locks goes on without one), cut (a file another
-/// program has mapped refuses that, ERROR_USER_MAPPED_FILE, still whole), written and unlocked.
-/// The lock is held throughout, as a program that locks and unlocks a part of it again and again
-/// (a database's short transactions) could take its lock between a look and the cut: other
-/// programs' reads of it fail meanwhile. Never written first and cut after, which would leave a
-/// mapped file part old, part new. A pipe or a console (`GetFileType`) is only written, and so is
-/// a handle whose type the OS can't say (`FILE_TYPE_UNKNOWN`: a mailslot) when the cut fails with
-/// ERROR_INVALID_FUNCTION or ERROR_INVALID_PARAMETER.
+/// `write_file`'s new contents for `path`, created if missing (5.10).
 fn replace_file(path: &str, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, bytes)
 }
@@ -1642,54 +1623,21 @@ fn make_dir(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let path = str_arg(&args[0], "make_dir", "path")?;
     shell_shorthand("create", &path)?;
     match std::fs::create_dir_all(&*path) {
-        // Newer Rust's create_dir_all stops at a root it can't make without an error (`Z:/` on a
-        // drive that isn't there): the folder must be there now, else the OS's reason for it.
-        Ok(()) if path.is_empty() || std::path::Path::new(&*path).is_dir() => Ok(Value::Null),
-        Ok(()) => {
-            let e = std::fs::metadata(&*path).err().unwrap_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound));
-            file_error("create", &path, &e)
-        }
-        // A root that can't be made (a drive or share that isn't there) is, in some Rust versions,
-        // `create_dir_all`'s own "failed to create whole tree" (newer ones give the OS's reason):
-        // the root's own reason instead (5.10), the last ancestor's. Other errors without an OS
-        // code (a NUL in the path) are Rust's true reason, kept.
-        Err(e) if whole_tree_error(&e) => {
-            let e = match std::path::Path::new(&*path).ancestors().last().map(std::fs::metadata) {
-                Some(Err(root)) => root,
-                _ => e,
-            };
-            file_error("create", &path, &e)
-        }
+        Ok(()) => Ok(Value::Null),
         Err(e) => file_error("create", &path, &e),
     }
 }
 
-/// `create_dir_all`'s own error for a root it can't make, `failed to create whole tree` (5.10):
-/// it has no OS code, but neither has Rust's for a NUL in the path, which is the true reason.
-fn whole_tree_error(e: &std::io::Error) -> bool {
-    e.raw_os_error().is_none() && e.to_string() == "failed to create whole tree"
-}
-
 /// `remove_file(path)`: a file, never a folder; a link, not what it points to, as `rm` does
-/// (5.10). Windows removes a link made as a folder's (a junction, a directory symlink, wherever
-/// it leads, nowhere too) as a folder: it goes with `remove_dir`, which takes the link alone, a
-/// read-only one too (`remove_dir_link`); written with a slash at its end (`link/`) it names the
-/// folder, refused as one.
+/// (5.10); written with a slash at its end (`link/`) it names the folder, refused as one.
 fn remove_file(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let path = str_arg(&args[0], "remove_file", "path")?;
     shell_shorthand("remove", &path)?;
     slash_after_a_file("remove", &path)?;
-    let dir_link = false;
-    let removed = if dir_link { remove_dir_link(&path) } else { std::fs::remove_file(&*path) };
-    match removed {
+    match std::fs::remove_file(&*path) {
         Ok(()) => Ok(Value::Null),
         Err(e) => file_error("remove", &path, &e),
     }
-}
-
-/// `remove_dir` of a link made as a folder's (5.10).
-fn remove_dir_link(path: &str) -> std::io::Result<()> {
-    std::fs::remove_dir(path)
 }
 
 /// `script_dir()`: the folder of the file containing the call, not the entry file's (5.10).
@@ -1728,7 +1676,7 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
             if words.is_empty() {
                 return type_error("exec() argument 'argv' must be a list, got str");
             }
-            // `exec("dir")`: a command of the shell needs the shell, so the list alone won't do.
+            // `exec("cd web")`: a command of the shell needs the shell, so the list alone won't do.
             let given: Vec<Value> = words.iter().map(|w| Value::str(w)).collect();
             if let Some(h) = shell_command_hint(words[0], &given) {
                 let err = ErrorValue::new("TypeError", "exec() argument 'argv' must be a list, got str");
@@ -2187,14 +2135,6 @@ mod tests {
         assert_eq!(child_text("café\n".as_bytes()), "café\n");
         let ints = [1u8, 0, 0, 0, 2, 0, 0, 0];
         assert_eq!(child_text(&ints), String::from_utf8_lossy(&ints));
-    }
-
-    #[test]
-    fn only_create_dir_alls_own_error_is_taken_for_the_roots() {
-        // Round 19 review (INTERNALS 5.10): Rust's error for a NUL in the path has no OS code
-        // either, and is the true reason; create_dir_all's for a root it can't make is replaced.
-        let nul = std::fs::create_dir_all("a\0b").unwrap_err();
-        assert!(nul.raw_os_error().is_none() && !whole_tree_error(&nul), "{nul}");
     }
 
 }
