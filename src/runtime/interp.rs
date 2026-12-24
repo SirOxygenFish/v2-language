@@ -2113,6 +2113,14 @@ impl Interp {
                 self.call_value(&target, pos, named, call_site)
             }
             Callable::Closure { decl, env, name } => {
+                if named.is_empty() && decl.rest.is_some() && pos.len() >= decl.params.len() {
+                    if let Some(code) = vm::compiled(decl) {
+                        let mut pos = pos;
+                        let rest = pos.split_off(decl.params.len());
+                        pos.push(Value::list(rest));
+                        return self.call_compiled_values(code, env, name, pos, call_site);
+                    }
+                }
                 // Positional arguments that fit, the parameters left with defaults: the binder has
                 // nothing to check, so they go straight in (a callback of map, filter or sort).
                 if named.is_empty() && decl.rest.is_none() && pos.len() <= decl.params.len() && decl.params[pos.len()..].iter().all(|(_, d)| d.is_some()) {

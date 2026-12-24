@@ -1,0 +1,38 @@
+// requires: py
+// built: collects cycles at other times (DOCS 15.1)
+// INTERNALS 5.1, 5.7: a call of a function with a rest parameter counts toward the next collection the list of the rest (3 values
+// for two of them) and its frame with its two parameters (3), and the loop's own scope is 2 more. A cycle waits for the
+// collection that 100,000 made values start: here in the 13th thousand.
+@py {
+    class Watch:
+        def __init__(self, name):
+            self.name = name
+        def __del__(self):
+            print("freed", self.name)
+    def say(text):
+        print(text)
+    @export { Watch, say }
+}
+import { Watch, say } from @py
+func rest(x, ...r) { return x + len(r) }
+func knot() {
+    let o = {w: Watch("cycle"), f: null}
+    return [o, () => o]
+}
+func tied() {
+    let p = knot()
+    p[0].f = p.pop()
+}
+func calls(n) {
+    let t = 0
+    for i in 0..n { t += rest(i, 1, 2) }
+    return t
+}
+func pacing() {
+    tied()
+    for i in 0..16 {
+        calls(1000)
+        if i > 9 && i < 15 { say("${i + 1},000 calls") }
+    }
+}
+pacing()

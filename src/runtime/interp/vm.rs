@@ -34,6 +34,8 @@ pub struct Code {
     pub(super) nparams: u16,
     /// Each parameter's default when it is a literal (`filled`).
     pub(super) defaults: Box<[Option<Value>]>,
+    /// Whether it has a rest parameter: the register after the others'.
+    pub(super) rest: bool,
     /// Registers below are locals (read by copy), the rest temporaries (read by move).
     pub(super) nlocals: u16,
     /// The function scope's registers (its layout): what the call leaves (5.12); none for a
@@ -1563,8 +1565,8 @@ struct Filled<'a> {
     to: [u8; super::MAX_DIRECT],
 }
 
-/// How a call of `f` that names arguments (`args`: the call's) or leaves parameters out goes in a window of its own, as
-/// an exact one does (`window_code`): when the parameters left out have literals for defaults. `Prep` pushes nothing
+/// How a call of `f` that names arguments (`args`: the call's), leaves parameters out or has a rest parameter goes in a window
+/// of its own, as an exact one does (`window_code`): when the parameters left out have literals for defaults. `Prep` pushes nothing
 /// for it; its frame counts at its `Call`, as the walker makes it then. (A default that is code is evaluated in the
 /// call's frame, by the walker's path.)
 fn filled<'a>(f: &'a Value, argc: u16, args: Option<&[Arg]>) -> Option<Filled<'a>> {
@@ -1573,7 +1575,7 @@ fn filled<'a>(f: &'a Value, argc: u16, args: Option<&[Arg]>) -> Option<Filled<'a
     let n = argc as usize;
     let to = match args {
         Some(args) => super::named_binding(decl, n, args.iter().map(Arg::name))?,
-        None if decl.rest.is_none() && n < decl.params.len() && n <= super::MAX_DIRECT => std::array::from_fn(|i| i as u8),
+        None if (decl.rest.is_some() || n < decl.params.len()) && n <= super::MAX_DIRECT => std::array::from_fn(|i| i as u8),
         None => return None,
     };
     let code = compiled(decl)?;
@@ -1898,6 +1900,20 @@ impl Interp {
         self.run_entered(code, base, captured)
     }
 
+    /// A call's arguments (`filled`), in the registers from `first` on, in the window at `base`; a rest parameter's in its
+    /// list, made and counted before the frame, as the binder does.
+    #[inline(always)]
+    fn put_args(&mut self, code: &Code, to: &[u8], first: usize, base: usize) {
+        let own = if code.rest { to.len().min(code.defaults.len()) } else { to.len() };
+        for (i, &p) in to[..own].iter().enumerate() {
+            self.vm.regs.swap(first + i, base + p as usize);
+        }
+        if code.rest {
+            let rest = self.vm.regs[first + own..first + to.len()].iter_mut().map(|v| v.take().expect("an argument")).collect();
+            *self.reg(base + code.defaults.len()) = Some(Value::list(rest));
+        }
+    }
+
     /// The defaults of the parameters without an argument in the window at `base`.
     fn fill(&mut self, code: &Code, base: usize) {
         for (v, d) in self.vm.regs[base..].iter_mut().zip(&code.defaults) {
@@ -1910,9 +1926,7 @@ impl Interp {
     /// A call in a window (`filled`), its arguments in the registers from `first` on.
     fn call_bound(&mut self, c: &Filled, first: usize, argc: u16, at: Span) -> Exec<Value> {
         let base = self.window(c.code.nregs);
-        for (i, &p) in c.to[..argc as usize].iter().enumerate() {
-            self.vm.regs.swap(first + i, base + p as usize);
-        }
+        self.put_args(c.code, &c.to[..argc as usize], first, base);
         self.call_filled(c.code, c.env, c.name, base, at)
     }
 
@@ -2815,14 +2829,17 @@ impl Interp {
     }
 
     /// A `Call` that isn't of a compiled callee with exactly its arguments: where it goes on once its activation is
-    /// pushed, and each argument's parameter when it leaves some out (`enter_filled`); `None`, nothing changed, for a
-    /// call `call_prepared` makes.
+    /// pushed, and each argument's parameter when it leaves some out (`enter_filled`) and has no rest parameter; `None`,
+    /// nothing changed, for a call `call_prepared` makes.
     #[inline(never)]
     pub(super) fn enter_prepared(&mut self, at: Resume, f: u16, dst: u16, argc: u16, site: u32, stack_used: usize) -> Option<(Resume, Option<[u8; super::MAX_DIRECT]>)> {
         let Some(Value::Func(c)) = self.reg_ref(at.base + f as usize) else { return None };
         match &**c {
-            Callable::Closure { decl, .. } if decl.params.len() == argc as usize => self.enter_framed(at, f, dst, argc, site, stack_used).map(|next| (next, None)),
-            Callable::Closure { .. } => self.enter_filled(at, f, dst, argc, None, site, stack_used).map(|(next, to)| (next, Some(to))),
+            Callable::Closure { decl, .. } if decl.rest.is_none() && decl.params.len() == argc as usize => self.enter_framed(at, f, dst, argc, site, stack_used).map(|next| (next, None)),
+            Callable::Closure { decl, .. } => {
+                let rest = decl.rest.is_some();
+                self.enter_filled(at, f, dst, argc, None, site, stack_used).map(|(next, to)| (next, (!rest).then_some(to)))
+            }
             _ => None,
         }
     }
@@ -2881,9 +2898,7 @@ impl Interp {
         }
         let window = self.window(callee.nregs);
         debug_assert!(above(at, window), "as in `machine_call`");
-        for (i, &p) in to[..argc as usize].iter().enumerate() {
-            self.vm.regs.swap(at.base + f as usize + 1 + i, window + p as usize);
-        }
+        self.put_args(callee, &to[..argc as usize], at.base + f as usize + 1, window);
         self.fill(callee, window);
         env::made(callee.fn_scope_len as usize + 1);
         let calls_at = self.calls.len() as u32;

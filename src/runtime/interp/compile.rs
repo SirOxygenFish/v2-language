@@ -20,10 +20,10 @@ pub(super) enum Why {
 }
 
 /// A function's code: in a window of its own when it can be, else framed (5.12): run in the call
-/// frame the walker makes, binds and leaves, because the function makes closures over it, or its
-/// parameters bind as only the binder does (`...rest`, a default making a function).
+/// frame the walker makes, binds and leaves, because the function makes closures over it, or a default
+/// of its makes a function.
 pub(super) fn compile(decl: &FuncDecl) -> Result<Code, Why> {
-    let framed = decl.rest.is_some() || decl.params.iter().any(|(_, d)| d.as_ref().is_some_and(holds_expr));
+    let framed = decl.params.iter().any(|(_, d)| d.as_ref().is_some_and(holds_expr));
     match compile_as(decl, framed) {
         Err(Why::Frame) => compile_as(decl, true),
         r => r,
@@ -58,6 +58,7 @@ fn compile_as(decl: &FuncDecl, framed: bool) -> Result<Code, Why> {
     // cap only keeps the count in range.
     code.nparams = u16::try_from(decl.params.len()).unwrap_or(u16::MAX);
     code.defaults = decl.params.iter().map(|(_, d)| d.as_ref().and_then(super::vm::literal)).collect();
+    code.rest = decl.rest.is_some();
     Ok(code)
 }
 
@@ -1734,6 +1735,7 @@ impl Compiler {
             nregs,
             nparams: 0,
             defaults: Box::default(),
+            rest: false,
             nlocals: self.nlocals,
             fn_scope_len: self.fn_len,
             loops: self.loops_seen,
