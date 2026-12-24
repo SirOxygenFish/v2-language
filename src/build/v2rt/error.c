@@ -450,6 +450,14 @@ static void render_frames(Buf *out, const TraceEnt *trace, Str *const *texts, in
     free(lines);
 }
 
+/* v2_kind_text as the report shows it: a type is any text. */
+static void shown_kind(Buf *out, Err *e) {
+    Buf kind = {0};
+    v2_kind_text(&kind, e);
+    v2_shown_path(out, kind.p, kind.len);
+    free(kind.p);
+}
+
 void v2_report(Err *e) {
     Buf out = {0};
     const char *p = e->msg->p, *end = p + e->msg->len, *ls = "";
@@ -464,7 +472,7 @@ void v2_report(Err *e) {
         int pad = placed ? x->pad : s->pad;
         if (placed) v2_buf_fmt(&out, "%s:%d:%d: ", x->file->p, x->line, x->col);
         else v2_buf_fmt(&out, "%s:%d:%d: ", v2_prog->files[s->file].display->p, s->line, s->col);
-        v2_kind_text(&out, e);
+        shown_kind(&out, e);
         v2_buf_str(&out, ": ");
         v2_shown_text(&out, ls, ln);
         v2_buf_str(&out, "\n");
@@ -475,7 +483,7 @@ void v2_report(Err *e) {
         v2_buf_str(&out, "^\n");
     } else {
         v2_buf_str(&out, "v2: ");
-        v2_kind_text(&out, e);
+        shown_kind(&out, e);
         v2_buf_str(&out, ": ");
         v2_shown_text(&out, ls, ln);
         v2_buf_str(&out, "\n");
@@ -500,7 +508,7 @@ void v2_report(Err *e) {
         size_t cn = 0;
         next_line(&q, qe, &cl, &cn);
         v2_buf_str(&out, "  caused by: ");
-        v2_kind_text(&out, c);
+        shown_kind(&out, c);
         v2_buf_str(&out, ": ");
         v2_shown_text(&out, cl, cn);
         v2_buf_str(&out, "\n");

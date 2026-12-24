@@ -1,0 +1,10 @@
+// exit: 1
+// stderr: A\u{1b}[31m\nB: second
+// An error's type is any text: the report escapes it as it does the message (INTERNALS 2.4), a
+// line break too.
+try {
+    throw error("K\u{1b}[2JX", "first")
+} catch e {
+    print(e.type == "K\u{1b}[2JX", len(str(e)))
+    throw error("A\u{1b}[31m\nB", "second")
+}

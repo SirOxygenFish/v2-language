@@ -1,0 +1,9 @@
+// requires: py
+// exit: 1
+// stderr: ForeignError: Bad\u{1b}[2J: boom
+// stderr: caused by: ForeignError: First\u{1b}[31m: why
+// A class's name is any text, a cause's too: the report escapes both (INTERNALS 2.4).
+@py {
+    bad, first = (type(name, (Exception,), {}) for name in ("Bad\x1b[2J", "First\x1b[31m"))
+    raise bad("boom") from first("why")
+}

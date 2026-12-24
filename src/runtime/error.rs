@@ -4,7 +4,7 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 
 use super::value::Value;
-use crate::syntax::span::{shown_text, SourceMap, Span};
+use crate::syntax::span::{shown_path, shown_text, SourceMap, Span};
 use crate::syntax::Diag;
 
 /// An error value (5.1, 5.9). `span` and `trace` are set by the first raise, so a rethrow keeps
@@ -452,11 +452,11 @@ pub fn render_error(sm: &SourceMap, e: &ErrorValue) -> String {
     let mut out = match e.span.get().copied() {
         Some(span) => {
             let display = &sm.file(span.file).display;
-            let mut s = format!("{display}:{}:{}: {}: {}\n", span.line, span.col, kind_text(e), shown_text(first));
+            let mut s = format!("{display}:{}:{}: {}: {}\n", span.line, span.col, shown_path(&kind_text(e)), shown_text(first));
             s.push_str(&excerpt(sm, span));
             s
         }
-        None => format!("v2: {}: {}\n", kind_text(e), shown_text(first)),
+        None => format!("v2: {}: {}\n", shown_path(&kind_text(e)), shown_text(first)),
     };
     for line in rest {
         out.push_str(&format!("    {}\n", shown_text(line)));
@@ -473,7 +473,7 @@ pub fn render_error(sm: &SourceMap, e: &ErrorValue) -> String {
     let mut cause = &e.cause;
     for _ in 0..MAX_CAUSES {
         let Value::Error(c) = cause else { break };
-        out.push_str(&format!("  caused by: {}: {}\n", kind_text(c), shown_text(split_message(&c.message).0)));
+        out.push_str(&format!("  caused by: {}: {}\n", shown_path(&kind_text(c)), shown_text(split_message(&c.message).0)));
         if let Some(trace) = c.trace.get() {
             render_frames(&mut out, trace, "    ");
         }
