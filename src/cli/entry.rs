@@ -64,12 +64,13 @@ fn link_line(file: &str, path: &Path, link: &crate::runtime::module::LinkProblem
 }
 
 fn folder_message(file: &str, path: &Path, command: &str) -> Vec<String> {
+    // What the command does: `check` or `build`, and `v2` alone runs.
+    let what = command.strip_prefix("v2 ").unwrap_or("run");
     let scripts = match v2_files(path) {
         Ok(s) => s,
         // A folder V2 may not list (a deny on it): not one without .v2 files.
         Err(e) => {
             let sep = if file.ends_with('/') { "" } else { "/" };
-            let what = if command == "v2" { "run" } else { "check" };
             return vec![
                 format!("'{file}' is a folder, not a script, and V2 can't list it: {}", os_message(&e)),
                 format!("{what} a .v2 file in it by its name: {command} {}", quoted(&format!("{file}{sep}FILE.v2"))),
@@ -80,7 +81,6 @@ fn folder_message(file: &str, path: &Path, command: &str) -> Vec<String> {
     match pick {
         Some(name) => {
             let sep = if file.ends_with('/') { "" } else { "/" };
-            let what = if command == "v2" { "run" } else { "check" };
             vec![format!("'{file}' is a folder, not a script"), format!("{what} one of its .v2 files, for example: {command} {}", quoted(&format!("{file}{sep}{name}")))]
         }
         None => {

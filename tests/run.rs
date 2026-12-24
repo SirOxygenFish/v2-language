@@ -655,6 +655,8 @@ fn first_run_mistakes_say_what_to_do_next() {
         (vec!["help"], 2, "for help, type: v2 --help".into()),
         (vec!["check", "hello"], 2, "did you mean 'hello.v2'?".into()),
         (vec!["proj"], 2, "'proj' is a folder, not a script\nrun one of its .v2 files, for example: v2 proj/main.v2".into()),
+        (vec!["check", "proj"], 2, "'proj' is a folder, not a script\ncheck one of its .v2 files, for example: v2 check proj/main.v2".into()),
+        (vec!["build", "proj"], 2, "'proj' is a folder, not a script\nbuild one of its .v2 files, for example: v2 build proj/main.v2".into()),
         (
             vec!["app.js"],
             1,
@@ -7445,7 +7447,7 @@ fn a_folder_v2_may_not_read_says_so() {
     let (code, _, stderr) = run_in_home(d, &["nolist/nothere.v2"], &[]);
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.ends_with(&format!("\nV2 can't list that folder: {why} (check the name, or the folder's permissions)\n")), "{stderr}");
-    for (command, what) in [(&["nolist"][..], "run"), (&["check", "nolist"][..], "check")] {
+    for (command, what) in [(&["nolist"][..], "run"), (&["check", "nolist"][..], "check"), (&["build", "nolist"][..], "build")] {
         let (code, _, stderr) = run_in_home(d, command, &[]);
         let typed = command[..command.len() - 1].iter().map(|w| format!(" {w}")).collect::<String>();
         let want = format!("v2: 'nolist' is a folder, not a script, and V2 can't list it: {why}\n{what} a .v2 file in it by its name: v2{typed} nolist/FILE.v2\n");
