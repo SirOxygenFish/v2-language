@@ -20,7 +20,7 @@ use std::rc::Rc;
 mod numbers;
 
 use numbers::{bin_c, bin_ty, c_type, int_lit, join, truthy, Refuse, Ty, NUMBERS};
-use crate::syntax::ast::{Arg, BinOp, Body, Expr, ExprKind, ForIter, FuncBody, FuncDecl, Loc, Name, Stmt, StmtKind, Target, UnOp};
+use crate::syntax::ast::{Arg, BinOp, Body, Expr, ExprKind, ForIter, FuncBody, FuncDecl, Loc, Name, Part, Stmt, StmtKind, Target, UnOp};
 use crate::syntax::span::FileId;
 
 type R<T> = Result<T, Refuse>;
@@ -867,42 +867,23 @@ fn store(v: &str, x: &str, t: Ty) -> String {
 
 /// The loop statements of `s` and below, each with the loops inside it.
 fn loops_in<'a>(s: &'a Stmt, out: &mut Vec<(&'a Stmt, Vec<usize>)>) {
-    let inner_of = |b: &'a Body, out: &mut Vec<(&'a Stmt, Vec<usize>)>| {
-        for x in &b.stmts {
-            loops_in(x, out);
+    let at = out.len();
+    let is_loop = matches!(s.kind, StmtKind::While { .. } | StmtKind::For { .. });
+    if is_loop {
+        out.push((s, Vec::new()));
+    }
+    s.parts(&mut |p| {
+        if let Part::Body(b) = p {
+            b.stmts.iter().for_each(|x| loops_in(x, out));
         }
-    };
-    match &s.kind {
-        StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
-            let at = out.len();
-            out.push((s, Vec::new()));
-            inner_of(body, out);
-            let inner: Vec<usize> = out[at + 1..].iter().map(|(x, _)| addr(*x)).collect();
-            out[at].1 = inner;
+    });
+    if let StmtKind::Func(d) = &s.kind {
+        if let FuncBody::Block(b) = &d.body {
+            b.stmts.iter().for_each(|x| loops_in(x, out));
         }
-        StmtKind::If { arms, else_ } => {
-            for (_, b) in arms {
-                inner_of(b, out);
-            }
-            if let Some(b) = else_ {
-                inner_of(b, out);
-            }
-        }
-        StmtKind::Try { body, catch, finally } => {
-            inner_of(body, out);
-            if let Some((_, b)) = catch {
-                inner_of(b, out);
-            }
-            if let Some(b) = finally {
-                inner_of(b, out);
-            }
-        }
-        StmtKind::Func(d) => {
-            if let FuncBody::Block(b) = &d.body {
-                inner_of(b, out);
-            }
-        }
-        _ => {}
+    }
+    if is_loop {
+        out[at].1 = out[at + 1..].iter().map(|(x, _)| addr(*x)).collect();
     }
 }
 

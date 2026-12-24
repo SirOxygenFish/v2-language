@@ -437,65 +437,70 @@ pub(crate) fn walk_stmts<'a>(stmts: &'a [Stmt], fs: &mut impl FnMut(&'a Stmt), f
     }
 }
 
-fn walk_body<'a>(b: &'a Body, fs: &mut impl FnMut(&'a Stmt), fe: &mut impl FnMut(&'a Expr)) {
-    walk_stmts(&b.stmts, fs, fe);
-}
-
 fn walk_stmt<'a>(s: &'a Stmt, fs: &mut impl FnMut(&'a Stmt), fe: &mut impl FnMut(&'a Expr)) {
     fs(s);
-    match &s.kind {
-        StmtKind::Let(_, Some(e)) | StmtKind::Const(_, e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) | StmtKind::Throw(e) => walk_expr(e, fs, fe),
-        StmtKind::Lang { entries, .. } => entries.iter().for_each(|(_, e)| walk_expr(e, fs, fe)),
-        StmtKind::Assign { target, value, .. } => {
-            match target {
-                Target::Name(..) => {}
-                Target::Member(o, _) => walk_expr(o, fs, fe),
-                Target::Index(o, k, _) => {
-                    walk_expr(o, fs, fe);
-                    walk_expr(k, fs, fe);
+    if let StmtKind::Func(d) = &s.kind {
+        return walk_func(d, fs, fe);
+    }
+    s.parts(&mut |p| match p {
+        Part::Expr(e) => walk_expr(e, fs, fe),
+        Part::Body(b) => walk_stmts(&b.stmts, fs, fe),
+    });
+}
+
+/// What is directly in a statement.
+pub enum Part<'a> {
+    Expr(&'a Expr),
+    Body(&'a Body),
+}
+
+impl Stmt {
+    /// `f` on each expression and body directly in this one, in source order: a block's args too, but
+    /// nothing of a function it declares.
+    pub fn parts<'a>(&'a self, f: &mut impl FnMut(Part<'a>)) {
+        match &self.kind {
+            StmtKind::Let(_, Some(e)) | StmtKind::Const(_, e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) | StmtKind::Throw(e) => f(Part::Expr(e)),
+            StmtKind::Lang { entries, .. } => entries.iter().for_each(|(_, e)| f(Part::Expr(e))),
+            StmtKind::Assign { target, value, .. } => {
+                match target {
+                    Target::Name(..) => {}
+                    Target::Member(o, _) => f(Part::Expr(o)),
+                    Target::Index(o, k, _) => {
+                        f(Part::Expr(o));
+                        f(Part::Expr(k));
+                    }
                 }
+                f(Part::Expr(value));
             }
-            walk_expr(value, fs, fe);
-        }
-        StmtKind::If { arms, else_ } => {
-            for (c, b) in arms {
-                walk_expr(c, fs, fe);
-                walk_body(b, fs, fe);
-            }
-            if let Some(b) = else_ {
-                walk_body(b, fs, fe);
-            }
-        }
-        StmtKind::While { cond, body } => {
-            walk_expr(cond, fs, fe);
-            walk_body(body, fs, fe);
-        }
-        StmtKind::For { iter, body, .. } => {
-            match iter {
-                ForIter::Value(e) => walk_expr(e, fs, fe),
-                ForIter::Range(a, b) => {
-                    walk_expr(a, fs, fe);
-                    walk_expr(b, fs, fe);
+            StmtKind::If { arms, else_ } => {
+                for (c, b) in arms {
+                    f(Part::Expr(c));
+                    f(Part::Body(b));
                 }
+                else_.iter().for_each(|b| f(Part::Body(b)));
             }
-            walk_body(body, fs, fe);
+            StmtKind::While { cond, body } => {
+                f(Part::Expr(cond));
+                f(Part::Body(body));
+            }
+            StmtKind::For { iter, body, .. } => {
+                match iter {
+                    ForIter::Value(e) => f(Part::Expr(e)),
+                    ForIter::Range(a, b) => {
+                        f(Part::Expr(a));
+                        f(Part::Expr(b));
+                    }
+                }
+                f(Part::Body(body));
+            }
+            StmtKind::Try { body, catch, finally } => {
+                f(Part::Body(body));
+                catch.iter().for_each(|(_, b)| f(Part::Body(b)));
+                finally.iter().for_each(|b| f(Part::Body(b)));
+            }
+            StmtKind::Block(b) => b.args.iter().for_each(|(_, e)| f(Part::Expr(e))),
+            StmtKind::Func(_) | StmtKind::Let(_, None) | StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue | StmtKind::Import { .. } | StmtKind::EngineImport(_) | StmtKind::Extern(_) => {}
         }
-        StmtKind::Try { body, catch, finally } => {
-            walk_body(body, fs, fe);
-            if let Some((_, b)) = catch {
-                walk_body(b, fs, fe);
-            }
-            if let Some(b) = finally {
-                walk_body(b, fs, fe);
-            }
-        }
-        StmtKind::Func(d) => walk_func(d, fs, fe),
-        StmtKind::Block(b) => {
-            for (_, e) in &b.args {
-                walk_expr(e, fs, fe);
-            }
-        }
-        StmtKind::Let(_, None) | StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue | StmtKind::Import { .. } | StmtKind::EngineImport(_) | StmtKind::Extern(_) => {}
     }
 }
 
@@ -507,12 +512,12 @@ pub(crate) fn walk_func<'a>(d: &'a FuncDecl, fs: &mut impl FnMut(&'a Stmt), fe: 
         }
     }
     match &d.body {
-        FuncBody::Block(b) => walk_body(b, fs, fe),
+        FuncBody::Block(b) => walk_stmts(&b.stmts, fs, fe),
         FuncBody::Expr(e) => walk_expr(e, fs, fe),
     }
 }
 
-fn walk_expr<'a>(e: &'a Expr, fs: &mut impl FnMut(&'a Stmt), fe: &mut impl FnMut(&'a Expr)) {
+pub(crate) fn walk_expr<'a>(e: &'a Expr, fs: &mut impl FnMut(&'a Stmt), fe: &mut impl FnMut(&'a Expr)) {
     fe(e);
     match &e.kind {
         ExprKind::Func(d) => walk_func(d, fs, fe),

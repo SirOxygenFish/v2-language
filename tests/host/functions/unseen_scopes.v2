@@ -1,0 +1,146 @@
+// Scopes with no name that a function made in them uses: a built program makes no frame for one, and
+// the functions made there find the names further out all the same.
+let base = 1000
+func sums(xs, k) {
+    let out = []
+    for i, x in xs {
+        let twice = x * 2
+        if i > 0 {
+            let note = "after the first"
+            out.push(xs.map(y => y + k + base))
+        } else {
+            out.push([twice, i])
+        }
+    }
+    return out
+}
+print(sums([1, 2, 3], 10))
+
+func outer(k) {
+    let made = []
+    func mid(xs, label) {
+        let copy = xs.map(x => x * k)
+        made.push(() => k + len(made))
+        return "${label}: ${copy}"
+    }
+    let text = mid([1, 2], "first") + "; " + mid([3], "second")
+    k += 1
+    return [text, mid([1], "third"), made.map(f => f())]
+}
+print(outer(5))
+
+func layers(a) {
+    let unused = a
+    return (b) => {
+        let c = b + 1
+        return (d) => [d].map(v => v + c + base)
+    }
+}
+print(layers(1)(2)(3))
+
+// Functions declared in one: called by name, passed on, changed; one that calls itself.
+func tidy(n) {
+    func double(a) { return a * 2 }
+    func halve(a) { return a / 2 }
+    let got = [double(n), halve(n)]
+    for f in [double, halve] { got.push(f(n + 1)) }
+    double = a => a * 20
+    got.push(double(n))
+    return got
+}
+print(tidy(4))
+func count(n) {
+    func down(m) { return m == 0 ? "done" : down(m - 1) }
+    return down(n)
+}
+print(count(3))
+
+// One scope that is used makes those around it frames too.
+func keepers(xs) {
+    let made = []
+    for x in xs {
+        let unused = x + 1
+        if x > 1 {
+            let own = x * 10
+            made.push(() => own)
+        }
+        made.push(() => base)
+    }
+    return made
+}
+print(keepers([1, 2, 3]).map(f => f()))
+func inside() {
+    let out = []
+    for i in 0..2 {
+        func tell(x) { return base + x }
+        if i == 1 {
+            let own = i
+            out.push(() => own)
+            out.push(tell(7))
+        }
+    }
+    return [out[0](), out[1]]
+}
+print(inside())
+
+// Left by an error, a `continue` and at their end.
+func guarded(n) {
+    let log = []
+    for i in 0..n {
+        try {
+            let all = [3, 1, 2]
+            all.sort(key: v => -v)
+            if i == 1 { throw error("ValueError", "one", all) }
+            if i == 2 { continue }
+            log.push(all)
+        } catch e {
+            log.push([e.message, e.data.map(v => v + base)])
+        } finally {
+            let done = [i].map(v => v * 100)
+            log.push(done)
+        }
+    }
+    return log
+}
+print(guarded(4))
+
+// A name that isn't there is looked for in every scope, and one that isn't there yet says so.
+func wrong(total) {
+    let other = 1
+    let f = () => totol
+    try { return f() } catch e { return [e.message, e.hint] }
+}
+print(wrong(1))
+func early() {
+    let see = () => late
+    for i in 0..1 {
+        let mine = i
+        let again = () => late
+        try { see() } catch e { print(e.message) }
+        try { again() } catch e { print(e.message) }
+    }
+    let late = 2
+    return see()
+}
+print(early())
+
+// Beside a loop on numbers, in a function with a default that makes a function, at the top level.
+func mixed(n) {
+    let s = 0
+    for i in 0..n { s += i % 3 }
+    return [s].map(v => v + 1)[0] + s
+}
+print(mixed(1000))
+func with_default(x, f = v => v + x) {
+    let y = 2
+    return [y].map(v => v * 2)[0] + f(1)
+}
+print(with_default(10), with_default(10, v => v))
+func free_default(x, f = v => v + base) {
+    return [x].map(v => v * 2)[0] + f(1)
+}
+print(free_default(10), free_default(10, v => v), free_default(f: v => v, x: 3))
+for i in 0..3 {
+    let square = i * i
+    print([square].map(v => v + 1), square)
+}

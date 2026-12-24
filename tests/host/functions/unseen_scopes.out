@@ -1,0 +1,18 @@
+[[2, 0], [1011, 1012, 1013], [1011, 1012, 1013]]
+["first: [5, 10]; second: [15]", "third: [6]", [9, 9, 9]]
+[1006]
+[8, 2.0, 10, 2.5, 80]
+done
+[1000, 20, 1000, 30, 1000]
+[1, 1007]
+[[3, 2, 1], [0], ["one", [1003, 1002, 1001]], [100], [200], [3, 2, 1], [300]]
+["'totol' is not declared — did you mean 'total'?", null]
+'late' is used before it is declared: its declaration comes later
+'late' is used before it is declared: its declaration comes later
+2
+1999
+15 5
+1021 21 7
+[1] 0
+[2] 1
+[5] 4

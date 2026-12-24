@@ -644,17 +644,39 @@ pub(super) fn names_engine_builtin(program: &[Stmt]) -> bool {
     named
 }
 
-/// Whether no closure can see into a function's scopes, so they can be C variables (23.2):
-/// nothing in it, its defaults included, makes a function, imports a file or holds a block (the
-/// resolver's holders, 5.6).
+/// Whether a function's scopes can be C variables (23.2): no function made in them uses their names
+/// (`Names::hollow`), and nothing in it imports or holds a block. (Its defaults are evaluated in the
+/// binder's frame.)
 pub(super) fn sealed(d: &FuncDecl) -> bool {
+    d.layout.hollow()
+        && match &d.body {
+            FuncBody::Block(b) => unseen(&b.stmts),
+            FuncBody::Expr(e) => !holds_block(e),
+        }
+}
+
+/// The same of a body's scope, and of those of the bodies in it.
+fn unseen_body(b: &Body) -> bool {
+    b.reusable || b.layout.as_ref().is_none_or(|l| l.hollow()) && unseen(&b.stmts)
+}
+
+fn unseen(stmts: &[Stmt]) -> bool {
+    stmts.iter().all(|s| {
+        let mut ok = !matches!(s.kind, StmtKind::Import { .. } | StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Lang { .. } | StmtKind::Block(_));
+        s.parts(&mut |p| {
+            ok &= match p {
+                Part::Expr(e) => !holds_block(e),
+                Part::Body(b) => unseen_body(b),
+            }
+        });
+        ok
+    })
+}
+
+fn holds_block(e: &Expr) -> bool {
     let (mut by_stmt, mut by_expr) = (false, false);
-    walk_func(
-        d,
-        &mut |s| by_stmt |= matches!(s.kind, StmtKind::Func(_) | StmtKind::Import { .. } | StmtKind::EngineImport(_) | StmtKind::Extern(_) | StmtKind::Block(_)),
-        &mut |e| by_expr |= matches!(e.kind, ExprKind::Func(_) | ExprKind::Block(_)),
-    );
-    !by_stmt && !by_expr
+    walk_expr(e, &mut |s| by_stmt |= matches!(s.kind, StmtKind::Block(_)), &mut |e| by_expr |= matches!(e.kind, ExprKind::Block(_)));
+    by_stmt || by_expr
 }
 
 // -- the generator -------------------------------------------------------------------------------
@@ -766,8 +788,9 @@ struct Fun {
     /// `F`'s places, 0 while no scope was a frame.
     max_f: usize,
     scopes: Vec<Sc>,
-    /// The frame outside `scopes[0]`.
+    /// The frame outside `scopes[0]`, and which of the scopes there are frames, innermost first.
     root: String,
+    outer: Rc<[bool]>,
     /// `L`'s slots in use, and the most ever.
     nl: usize,
     max_l: usize,
@@ -922,7 +945,8 @@ struct Gen<'a> {
     /// `RegScopes` tables (`by_name`), by their scopes.
     reg_tables: HashMap<Vec<(usize, String)>, usize>,
     fns: HashMap<usize, usize>,
-    queue: Vec<&'a FuncDecl>,
+    /// Functions to compile, each with the scopes it was made in (`Fun.outer`).
+    queue: Vec<(&'a FuncDecl, Rc<[bool]>)>,
     /// The functions' C, one piece each.
     bodies: Vec<String>,
     name_arrays: HashMap<Vec<Rc<str>>, usize>,
@@ -1112,7 +1136,10 @@ impl<'a> Gen<'a> {
         }
         let i = self.fns.len();
         self.fns.insert(key, i);
-        self.queue.push(d);
+        // (The first to ask is where it is made: a `func` before any call of it.)
+        let own = self.f.scopes.iter().rev().map(|s| matches!(s, Sc::Heap(_)));
+        let made_in = own.chain(self.f.outer.iter().copied()).collect();
+        self.queue.push((d, made_in));
         format!("&FN{i}")
     }
 
@@ -1160,11 +1187,10 @@ impl<'a> Gen<'a> {
                 Sc::Reg { base, .. } => At::Reg(*base, hops),
             };
         }
-        let mut s = self.f.root.clone();
-        for _ in 0..(h - n) {
-            s.push_str("->parent");
-        }
-        At::Heap(s)
+        // (A function's scopes of C variables aren't there for those made in it, which use none of their names.)
+        debug_assert!(self.f.outer.get(h - n).is_none_or(|&frame| frame), "a name used in a function is in a frame");
+        let frames = self.f.outer.iter().take(h - n).filter(|&&frame| frame).count() + (h - n).saturating_sub(self.f.outer.len());
+        At::Heap(self.f.root.clone() + &"->parent".repeat(frames))
     }
 
     /// A slot's place: `slot_at` with its index in a scope of C variables added.
@@ -1290,8 +1316,8 @@ impl<'a> Gen<'a> {
         let mut main = self.module(0, file, program, true, &path);
         // Every function and module reached, compiled.
         loop {
-            if let Some(d) = self.queue.pop() {
-                self.function(d);
+            if let Some((d, made_in)) = self.queue.pop() {
+                self.function(d, made_in);
             } else if let Some(k) = self.module_queue.pop() {
                 let path = self.module_index.iter().find(|(_, &i)| i == k).map(|(p, _)| p.clone()).expect("a module's path");
                 match self.parsed.get(&path) {
@@ -1488,7 +1514,7 @@ impl<'a> Gen<'a> {
         let _ = writeln!(out, "}}\n");
     }
 
-    fn function(&mut self, d: &'a FuncDecl) {
+    fn function(&mut self, d: &'a FuncDecl, outer: Rc<[bool]>) {
         let i = self.fns[&(d as *const FuncDecl as usize)];
         let file = d.span.file;
         self.file_of(file);
@@ -1504,7 +1530,7 @@ impl<'a> Gen<'a> {
         let nslots = d.layout.len();
         let nargs = d.params.len() + usize::from(d.rest.is_some());
         if sealed {
-            self.f = Fun { scopes: vec![Sc::Reg { base: 0, n: nslots, layout: layout.clone() }], root: "P".into(), nl: nslots, max_l: nslots, err: "L_err".into(), ..Fun::default() };
+            self.f = Fun { scopes: vec![Sc::Reg { base: 0, n: nslots, layout: layout.clone() }], root: "P".into(), outer: outer.clone(), nl: nslots, max_l: nslots, err: "L_err".into(), ..Fun::default() };
             for entry in self.typed.fx_entry(d) {
                 self.line(entry);
             }
@@ -1514,7 +1540,7 @@ impl<'a> Gen<'a> {
                 self.line(format!("v2_put(&L[{slot}], a[{k}]); a[{k}].t = T_NULL;"));
             }
         } else {
-            self.f = Fun { scopes: vec![Sc::Heap("E0".into())], root: "E0->parent".into(), err: "L_err".into(), ..Fun::default() };
+            self.f = Fun { scopes: vec![Sc::Heap("E0".into())], root: "E0->parent".into(), outer: outer.clone(), err: "L_err".into(), ..Fun::default() };
         }
         match &d.body {
             FuncBody::Expr(e) => {
@@ -1551,7 +1577,7 @@ impl<'a> Gen<'a> {
         // The defaults, each evaluated in the call frame.
         let has_defaults = d.params.iter().any(|(_, def)| def.is_some());
         if has_defaults {
-            self.f = Fun { scopes: vec![Sc::Heap("E0".into())], root: "E0->parent".into(), err: "L_err".into(), ..Fun::default() };
+            self.f = Fun { scopes: vec![Sc::Heap("E0".into())], root: "E0->parent".into(), outer, err: "L_err".into(), ..Fun::default() };
             self.line("switch (i) {");
             for (k, (_, def)) in d.params.iter().enumerate() {
                 if let Some(e) = def {
@@ -1763,8 +1789,8 @@ impl<'a> Gen<'a> {
             if let StmtKind::Func(d) = &s.kind {
                 let slot = d.name.as_ref().expect("a func statement has a name").slot;
                 let fsym = self.func(d);
-                let env = self.env();
-                self.line(format!("v2_hoist({env}, {slot}, {fsym});"));
+                let (env, to) = (self.env(), self.place(0, slot).lvalue(slot));
+                self.line(format!("v2_hoist({env}, &{to}, {fsym});"));
             }
         }
     }
@@ -1773,7 +1799,7 @@ impl<'a> Gen<'a> {
     fn body(&mut self, b: &'a Body) {
         match &b.layout {
             Some(l) => {
-                let sc = self.open(l, b.reusable);
+                let sc = self.open(l, unseen_body(b));
                 self.enter(sc);
                 self.hoist(b.funcs.iter().map(|&k| &b.stmts[k]));
                 for s in &b.stmts {
@@ -2017,7 +2043,7 @@ impl<'a> Gen<'a> {
         if let Some((name, cbody)) = catch {
             let layout = cbody.layout.as_ref().expect("a catch body has a frame");
             self.f.err = if finally.is_some() { pending.clone() } else { cerr.clone().unwrap_or_else(|| outer.clone()) };
-            let sc = self.open(layout, cbody.reusable);
+            let sc = self.open(layout, unseen_body(cbody));
             self.enter(sc);
             let r = self.alloc();
             self.line(format!("V2_SET(t[{r}], T_ERROR, o, &v2_err->h); v2_err = NULL;"));
@@ -2104,7 +2130,7 @@ impl<'a> Gen<'a> {
                 self.f.sp = base;
                 self.put_label(&top);
                 self.line(format!("if (ri[{k}] >= re[{k}]) goto {brk};"));
-                let sc = self.open(layout, body.reusable);
+                let sc = self.open(layout, unseen_body(body));
                 self.enter(sc);
                 let first_slot = self.place(0, first.slot).lvalue(first.slot);
                 self.line(format!("V2_SET({first_slot}, T_INT, i, ri[{k}]); {first_slot}.konst = 0;"));
@@ -2169,7 +2195,7 @@ impl<'a> Gen<'a> {
                 } else {
                     self.line(format!("if (!v2_iter_next(&t[{s}], &it[{k}], {two}, &t[{a}], &t[{b}])) goto {brk};"));
                 }
-                let sc = self.open(layout, body.reusable);
+                let sc = self.open(layout, unseen_body(body));
                 self.enter(sc);
                 match second {
                     Some(sn) => {
@@ -3311,12 +3337,15 @@ impl<'a> Gen<'a> {
 
     /// The function a call names, when the program can call no other there and the call is right (`given`:
     /// each argument and the parameter it is for, the literals of those left out after them), and
-    /// the frame its name is in, which it was made in.
+    /// the frame it was made in.
     #[allow(clippy::type_complexity)]
     fn known(&self, callee: &Expr, args: &'a [Arg]) -> Option<(&'a FuncDecl, String, Vec<(usize, &'a Expr)>)> {
         let ExprKind::Name(_, Loc::Slot { hops, .. }) = &callee.kind else { return None };
         let d = self.typed.known(callee).filter(|d| d.rest.is_none())?;
-        let At::Heap(env) = self.slot_at(*hops) else { return None };
+        let env = match self.slot_at(*hops) {
+            At::Heap(env) => env,
+            At::Reg(..) => self.env(),
+        };
         let given = super::typed::Plan::given(d, args)?;
         given[args.len()..].iter().all(|(_, x)| super::carried::literal(x).is_some()).then_some((d, env, given))
     }
@@ -3324,9 +3353,10 @@ impl<'a> Gen<'a> {
     /// The call of a `known` function, straight to its C, into t[r].
     fn call_known(&mut self, d: &'a FuncDecl, env: &str, given: Vec<(usize, &'a Expr)>, callee: &Expr, r: usize) {
         let fsym = self.func(d);
-        let ExprKind::Name(name, Loc::Slot { index, .. }) = &callee.kind else { unreachable!("a known callee is a name") };
+        let ExprKind::Name(name, Loc::Slot { hops, index }) = &callee.kind else { unreachable!("a known callee is a name") };
         if cfg!(debug_assertions) {
-            self.line(format!("v2_known(&{env}->s[{index}], {fsym}, {env});"));
+            let at = self.place(*hops, *index).lvalue(*index);
+            self.line(format!("v2_known(&{at}, {fsym}, {env});"));
         }
         let (base, end) = (r + 1, r + 1 + d.params.len());
         self.f.max_t = self.f.max_t.max(end);

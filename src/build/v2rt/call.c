@@ -22,9 +22,9 @@ V v2_closure(const V2Fn *fn, Frame *env) {
     return v2_obj(T_FUNC, f);
 }
 
-void v2_hoist(Frame *f, uint32_t slot, const V2Fn *fn) {
-    V c = v2_closure(fn, f);
-    v2_decl(f, slot, &c, 0);
+void v2_hoist(Frame *env, V *slot, const V2Fn *fn) {
+    V c = v2_closure(fn, env);
+    v2_decl_slot(slot, &c, 0);
 }
 
 extern size_t v2_stack_size;
