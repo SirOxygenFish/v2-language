@@ -11,10 +11,8 @@ host language, `@py`, `@js`, `@ts` and `@lua` blocks, C, C++, Rust, Zig and Go b
 `@rust`, `@zig`, `@go`), `@export` and `import` (`@import` in blocks) across all of them, Python and
 npm packages, handles, callbacks, errors across languages, the run languages (`@ruby`, `@java`,
 `@cs`), custom languages (a `lang` statement or `[lang.<tag>]`; `run`, `build` or `adapter`),
-`extern` for native libraries, and `v2 build`, which compiles a V2 program into one executable (DOCS
-15.1; every block and import, `extern`, `lang`, `has_lang` and `extern` for native libraries,
-`v2 build`, which compiles a V2 program into one executable (DOCS 15.1; every block and import,
-`extern`, `lang`, `has_lang` and `parallel`), and `parallel`.
+`extern` for native libraries, `parallel`, and `v2 build`, which compiles a V2 program into one
+executable (DOCS 15.1; every block and import, `extern`, `lang`, `has_lang` and `parallel`).
 
 ## Running
 
