@@ -2,8 +2,11 @@
 // A value too big for a frame stops while it is encoded, so a huge list or a value that shares
 // its parts a billion times over takes no time at all (9.1).
 @py {
+    import resource
     def huge():
         return [0] * 200000000
+    def copied():  # the list is 1.5 GB, and nothing of it is copied before its size is known
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss > 2.5 * 2**20
     def shared():
         x = ["y" * 1000000] * 10
         for i in range(8):
@@ -26,9 +29,9 @@
     big = Big()
     def fits():
         return len([0] * 1000000)
-    @export { huge, shared, tuple_of_bytes, as_data, huge_dict, calls, big, fits }
+    @export { huge, copied, shared, tuple_of_bytes, as_data, huge_dict, calls, big, fits }
 }
-import { huge, shared, tuple_of_bytes, as_data, huge_dict, calls, big, fits } from @py
+import { huge, copied, shared, tuple_of_bytes, as_data, huge_dict, calls, big, fits } from @py
 func show(f) {
     try {
         f()
@@ -38,6 +41,7 @@ func show(f) {
     }
 }
 show(huge)
+print(copied())
 show(shared)
 show(tuple_of_bytes)
 show(as_data)

@@ -866,6 +866,9 @@ if __name__ == "__main__":
             if depth >= MAX_DEPTH:
                 raise NotPlain
             old = of(*want)
+            path.cost += 2 * sum(map(len, old))
+            if path.cost > LIMIT:  # before a copy of anything
+                raise NotPlain
             if want[0] is dict:
                 new = list(map(dict, old))
                 keys = list(flat(new))
@@ -879,9 +882,6 @@ if __name__ == "__main__":
             else:
                 new = list(map(list, old))
                 items = list(flat(new))
-            path.cost += 2 * len(items)
-            if path.cost > LIMIT:
-                raise NotPlain
             inner = set(map(type, items))
             under = above
             if not inner <= SCALARS:
