@@ -352,12 +352,6 @@ static inline double v2_dbits(uint64_t b) {
     return f;
 }
 
-/* A static object of the program (a literal): a new reference to it. */
-static inline V v2_lit(int t, void *o) {
-    ((Obj *)o)->rc++;
-    return v2_obj(t, o);
-}
-
 #define V2_STR_LIT(text) \
     { {V2_IMMORTAL, T_STR, 0, 0, 0}, sizeof(text) - 1, 0, -1, (char *)(text) }
 
@@ -370,7 +364,6 @@ Bytes *v2_bytes_alloc(size_t n);
 void v2_str_append(V *slot, const char *p, size_t n); /* in place when nothing else holds it */
 size_t v2_str_byte(Str *s, int64_t ch); /* the byte offset of character ch */
 Str *v2_str_cstr(const char *p);
-Str *v2_str_fmt(const char *fmt, ...);
 int64_t v2_str_chars(Str *s);
 V v2_str(Str *s);
 Bytes *v2_bytes_new(const uint8_t *p, size_t n);
@@ -422,6 +415,27 @@ void v2_buf_str(Buf *b, const char *s);
 void v2_buf_fmt(Buf *b, const char *fmt, ...);
 Str *v2_buf_take(Buf *b);
 
+/* The character of s (UTF-8, n bytes) at *i, and *i past it. */
+static inline uint32_t v2_utf8_next(const char *s, size_t n, size_t *i) {
+    unsigned char c = (unsigned char)s[*i];
+    uint32_t cp;
+    int extra;
+    if (c < 0x80) { (*i)++; return c; }
+    if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; extra = 1; }
+    else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; extra = 2; }
+    else { cp = c & 0x07; extra = 3; }
+    (*i)++;
+    while (extra-- && *i < n) cp = (cp << 6) | ((unsigned char)s[(*i)++] & 0x3F);
+    return cp;
+}
+
+void v2_utf8_put(Buf *b, uint32_t c);                       /* unicode.c */
+size_t v2_utf8_valid(const uint8_t *p, size_t n, int *cut); /* io.c */
+int v2_is_space(uint32_t c);
+int v2_is_stand_in(uint32_t c);
+void v2_trim(const char **p, size_t *n); /* methods.c */
+void v2_plain_digits(Buf *b, const char *d, int n, int e); /* value.c */
+
 void v2_float_text(Buf *b, double x);
 int v2_shortest(double x, char *digits, int *e10, int even);
 const char *v2_strerror(int e); /* glibc's text, as V2 prints it */
@@ -435,7 +449,6 @@ int v2_order(V a, V b, const char *op, int *out); /* -1, 0, 1, or 2 for unordere
 int v2_binop(int op, V *a, V *b, int site, int ha, int hb, V *out);
 int v2_neg(V *a, int site, V *out);
 int v2_same_text(V *a, V *b); /* two strings, consumed */
-int v2_contains(V y, V x, int *out); /* borrows */
 
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_POW, OP_EQ, OP_NE, OP_LT, OP_GT, OP_LE, OP_GE, OP_IN, OP_NOTIN };
 
@@ -641,14 +654,6 @@ int v2_lookup(Frame *env, int name, V *out);     /* by name, from env; NameError
 int v2_assign(Frame *env, Frame *at, uint32_t i, V *v, int name); /* a write by position */
 int v2_assign_name(Frame *env, V *v, int name);  /* a write by name */
 int v2_not_declared(Frame *env, int name, int assigning);
-static inline int v2_get(Frame *env, Frame *at, uint32_t i, int name, V *out) {
-    V v = at->s[i];
-    if (v.t == T_EMPTY) return v2_lookup(env, name, out);
-    v.konst = 0;
-    v2_inc(v);
-    *out = v;
-    return 0;
-}
 /* -- calls (call.c) ---------------------------------------------------------------------------- */
 
 typedef struct CallRec {
@@ -686,7 +691,7 @@ int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Meth
 int v2_call_method(V *o, V *f, const Method *m, int n, int nn, Str *const *names, int site, V *out);
 int v2_call_method_lists(V *o, V *f, const Method *m, V *args, V *named, Str *const *names, int site, V *out);
 
-/* -- members, indexing (value.c) ---------------------------------------------------------------- */
+/* -- members, indexing (access.c) --------------------------------------------------------------- */
 
 int v2_member(V *o, Str *name, int site, V *out);
 int v2_set_member(V *o, Str *name, V *v, int site);
@@ -935,6 +940,8 @@ int v2_errout(const char *p, size_t n); /* 0, or the errno of a failed write (EP
 int v2_write_all(int fd, const char *p, size_t n);
 Str *v2_lossy(const char *s, size_t n);   /* as Rust's String::from_utf8_lossy */
 void v2_shown_path(Buf *b, const char *p, size_t n); /* a path as messages show it (2.1) */
+void v2_shell_word(Buf *b, const char *s, size_t n);
+size_t v2_read_cap(void);
 void v2_shown_text(Buf *b, const char *p, size_t n); /* a message as the report shows it (2.4) */
 Str *v2_script_dir_of(int site);
 extern const char *v2_program_dir; /* the program's folder, when it isn't the executable's */
@@ -1016,5 +1023,32 @@ void v2_setup(int argc, char **argv, const Program *p);
 int v2_run_entry(void);
 void v2_kind_text(Buf *b, Err *e); /* `ForeignError: ZeroDivisionError` when the foreign class is known (2.4) */
 void v2_frame_text(Buf *b, TraceEnt t);
+
+/* -- the arguments of builtins and methods ----------------------------------------------------- */
+
+static inline int v2_arg_str(V v, const char *f, const char *param, Str **out) {
+    if (V2_HANDLE(v)) return v2_str_handle_fail(f, param);
+    if (v.t != T_STR) return v2_fail("TypeError", "%s() argument '%s' must be a str, got %s", f, param, v2_type_name(v));
+    *out = (Str *)v.o;
+    return 0;
+}
+static inline int v2_arg_int(V v, const char *f, const char *param, int64_t *out) {
+    if (v.t != T_INT) return v2_fail("TypeError", "%s() argument '%s' must be an int, got %s", f, param, v2_type_name(v));
+    *out = v.i;
+    return 0;
+}
+static inline int v2_arg_bool(V v, const char *f, const char *param, int *out) {
+    if (v.t != T_BOOL) return v2_fail("TypeError", "%s() argument '%s' must be a bool, got %s", f, param, v2_type_name(v));
+    *out = (int)v.i;
+    return 0;
+}
+/* Index i, from the end when negative, as a place in `len` items; 0: out of range. */
+static inline int v2_place(int64_t i, size_t len, size_t *n) {
+    int64_t k = i;
+    if (i < 0 && __builtin_add_overflow(i, (int64_t)len, &k)) return 0;
+    if (k < 0 || (uint64_t)k >= len) return 0;
+    *n = (size_t)k;
+    return 1;
+}
 
 #endif

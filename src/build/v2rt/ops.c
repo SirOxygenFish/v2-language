@@ -1,4 +1,4 @@
-/* Equality, ordering, operators, members, indexing, iteration, f-strings (INTERNALS 5.2-5.5, 5.8). */
+/* Equality, ordering, operators (INTERNALS 5.2-5.5). */
 #include "v2rt.h"
 
 #include <math.h>
@@ -442,5 +442,3 @@ static int contains(V y, V x, int *out) {
     if (V2_HANDLE(y)) return v2_handle_fail(y, "x in h", "h.includes(x)", "h[x] ~= nil", "'in' needs a list, dict, str or bytes on the right, got handle");
     return v2_fail("TypeError", "'in' needs a list, dict, str or bytes on the right, got %s", v2_type_name(y));
 }
-
-int v2_contains(V y, V x, int *out) { return contains(y, x, out); }

@@ -238,31 +238,6 @@ static int hex4(JP *p, unsigned *out) {
     return 0;
 }
 
-static void put_cp(Buf *b, uint32_t c) {
-    char u[4];
-    size_t n;
-    if (c < 0x80) {
-        u[0] = (char)c;
-        n = 1;
-    } else if (c < 0x800) {
-        u[0] = (char)(0xC0 | (c >> 6));
-        u[1] = (char)(0x80 | (c & 0x3F));
-        n = 2;
-    } else if (c < 0x10000) {
-        u[0] = (char)(0xE0 | (c >> 12));
-        u[1] = (char)(0x80 | ((c >> 6) & 0x3F));
-        u[2] = (char)(0x80 | (c & 0x3F));
-        n = 3;
-    } else {
-        u[0] = (char)(0xF0 | (c >> 18));
-        u[1] = (char)(0x80 | ((c >> 12) & 0x3F));
-        u[2] = (char)(0x80 | ((c >> 6) & 0x3F));
-        u[3] = (char)(0x80 | (c & 0x3F));
-        n = 4;
-    }
-    v2_buf_add(b, u, n);
-}
-
 static int escape(JP *p, Buf *b) {
     if (p->i >= p->n) return err(p, "EOF while parsing a string");
     unsigned char c = p->s[p->i++];
@@ -282,7 +257,7 @@ static int escape(JP *p, Buf *b) {
     if (hex4(p, &n)) return 1;
     if (n >= 0xDC00 && n <= 0xDFFF) return err(p, SURROGATE);
     if (n < 0xD800 || n > 0xDBFF) {
-        put_cp(b, n);
+        v2_utf8_put(b, n);
         return 0;
     }
     /* A leading surrogate: `\u` and a trailing one must follow. */
@@ -293,7 +268,7 @@ static int escape(JP *p, Buf *b) {
     unsigned n2;
     if (hex4(p, &n2)) return 1;
     if (n2 < 0xDC00 || n2 > 0xDFFF) return err(p, SURROGATE);
-    put_cp(b, (((n - 0xD800) << 10) | (n2 - 0xDC00)) + 0x10000);
+    v2_utf8_put(b, (((n - 0xD800) << 10) | (n2 - 0xDC00)) + 0x10000);
     return 0;
 }
 
@@ -597,19 +572,7 @@ static void jfloat(JW *w, double x) {
     int n = v2_shortest(x, d, &e, 1);
     int k = e - 1; /* x = d.ddd * 10^k */
     if (k >= -5 && k <= 15) {
-        if (e <= 0) {
-            v2_buf_str(b, "0.");
-            for (int i = 0; i < -e; i++) v2_buf_add(b, "0", 1);
-            v2_buf_add(b, d, (size_t)n);
-        } else if (n <= e) {
-            v2_buf_add(b, d, (size_t)n);
-            for (int i = n; i < e; i++) v2_buf_add(b, "0", 1);
-            v2_buf_str(b, ".0");
-        } else {
-            v2_buf_add(b, d, (size_t)e);
-            v2_buf_add(b, ".", 1);
-            v2_buf_add(b, d + e, (size_t)(n - e));
-        }
+        v2_plain_digits(b, d, n, e);
     } else {
         v2_buf_add(b, d, 1);
         if (n > 1) {

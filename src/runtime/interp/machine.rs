@@ -366,7 +366,7 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.a = reg(a);
             v.b = reg(b);
             v.n = temps(a, b);
-            numeric(pick4(s, a, b), float(op)[0], v)
+            numeric(pick4(s, a, b), float(op), v)
         }
         Op::BinI { op, dst, a, imm, .. } => {
             let Some(s) = bin_ri(op) else { return step };
@@ -374,7 +374,7 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.a = reg(a);
             v.imm = i64::from(imm);
             v.n = temps(a, 0);
-            numeric(pick2(s, a), float(op)[1], v)
+            numeric(pick2(s, a), &OP_NUM, v)
         }
         Op::JumpCmp { op, a, b, to, .. } => {
             let Some(s) = jcmp_rr(op) else { return step };
@@ -382,7 +382,7 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.b = reg(b);
             v.jump = to as usize;
             v.n = temps(a, b);
-            numeric(pick4(s, a, b), jump_float(op)[0], v)
+            numeric(pick4(s, a, b), jump_float(op), v)
         }
         Op::JumpCmpI { op, a, imm, to, .. } => {
             let Some(s) = jcmp_ri(op) else { return step };
@@ -390,7 +390,7 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.imm = i64::from(imm);
             v.jump = to as usize;
             v.n = temps(a, 0);
-            numeric(pick2(s, a), jump_float(op)[1], v)
+            numeric(pick2(s, a), &OP_NUM, v)
         }
         Op::Jump { to } => {
             v.jump = to as usize;
@@ -459,7 +459,7 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
                 BinOp::Div => return sure(&OP_FDIV_RI, v),
                 _ => return step,
             };
-            numeric(s, float(op)[1], v)
+            numeric(s, &OP_NUM, v)
         }
         Op::Compound { op, r, rhs, .. } => {
             (v.a, v.d) = (reg(r), reg(r));
@@ -473,7 +473,7 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
                 BinOp::Div => return sure(&OP_FDIV_RR, v),
                 _ => return step,
             };
-            numeric(pick2(s, rhs), if op == BinOp::Add { &OP_APPEND } else { float(op)[0] }, v)
+            numeric(pick2(s, rhs), if op == BinOp::Add { &OP_APPEND } else { float(op) }, v)
         }
         Op::Clear { r } => {
             v.a = reg(r);
@@ -633,32 +633,33 @@ fn bin_ri(op: BinOp) -> Option<[&'static Stencil; 2]> {
     })
 }
 
-/// An operator on numbers with a float among them: its right side a register, an immediate.
-fn float(op: BinOp) -> [&'static Stencil; 2] {
+/// An operator on two registers with a float among them (with an immediate, the operator's own
+/// stencil does floats too).
+fn float(op: BinOp) -> &'static Stencil {
     match op {
-        BinOp::Add => [&OP_FADD_RR, &OP_FADD_RI],
-        BinOp::Sub => [&OP_FSUB_RR, &OP_FSUB_RI],
-        BinOp::Mul => [&OP_FMUL_RR, &OP_FMUL_RI],
-        BinOp::Lt => [&OP_FLT_RR, &OP_FLT_RI],
-        BinOp::Le => [&OP_FLE_RR, &OP_FLE_RI],
-        BinOp::Gt => [&OP_FGT_RR, &OP_FGT_RI],
-        BinOp::Ge => [&OP_FGE_RR, &OP_FGE_RI],
-        BinOp::Eq => [&OP_FEQ_RR, &OP_FEQ_RI],
-        BinOp::Ne => [&OP_FNE_RR, &OP_FNE_RI],
-        _ => [&OP_NUM, &OP_NUM],
+        BinOp::Add => &OP_FADD_RR,
+        BinOp::Sub => &OP_FSUB_RR,
+        BinOp::Mul => &OP_FMUL_RR,
+        BinOp::Lt => &OP_FLT_RR,
+        BinOp::Le => &OP_FLE_RR,
+        BinOp::Gt => &OP_FGT_RR,
+        BinOp::Ge => &OP_FGE_RR,
+        BinOp::Eq => &OP_FEQ_RR,
+        BinOp::Ne => &OP_FNE_RR,
+        _ => &OP_NUM,
     }
 }
 
 /// The same for a comparison that jumps.
-fn jump_float(op: BinOp) -> [&'static Stencil; 2] {
+fn jump_float(op: BinOp) -> &'static Stencil {
     match op {
-        BinOp::Lt => [&OP_FJLT_RR, &OP_FJLT_RI],
-        BinOp::Le => [&OP_FJLE_RR, &OP_FJLE_RI],
-        BinOp::Gt => [&OP_FJGT_RR, &OP_FJGT_RI],
-        BinOp::Ge => [&OP_FJGE_RR, &OP_FJGE_RI],
-        BinOp::Eq => [&OP_FJEQ_RR, &OP_FJEQ_RI],
-        BinOp::Ne => [&OP_FJNE_RR, &OP_FJNE_RI],
-        _ => [&OP_NUM, &OP_NUM],
+        BinOp::Lt => &OP_FJLT_RR,
+        BinOp::Le => &OP_FJLE_RR,
+        BinOp::Gt => &OP_FJGT_RR,
+        BinOp::Ge => &OP_FJGE_RR,
+        BinOp::Eq => &OP_FJEQ_RR,
+        BinOp::Ne => &OP_FJNE_RR,
+        _ => &OP_NUM,
     }
 }
 

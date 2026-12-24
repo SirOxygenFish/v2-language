@@ -31,22 +31,6 @@ typedef struct RangeRow {
 
 #define LEN(a) (sizeof(a) / sizeof((a)[0]))
 
-uint32_t v2_utf8_next(const char *s, size_t n, size_t *i) {
-    unsigned char c = (unsigned char)s[*i];
-    uint32_t cp;
-    int extra;
-    if (c < 0x80) {
-        (*i)++;
-        return c;
-    }
-    if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; extra = 1; }
-    else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; extra = 2; }
-    else { cp = c & 0x07; extra = 3; }
-    (*i)++;
-    while (extra-- && *i < n) cp = (cp << 6) | ((unsigned char)s[(*i)++] & 0x3F);
-    return cp;
-}
-
 void v2_utf8_put(Buf *b, uint32_t c) {
     char t[4];
     size_t n;
@@ -55,6 +39,18 @@ void v2_utf8_put(Buf *b, uint32_t c) {
     else if (c < 0x10000) { t[0] = (char)(0xE0 | (c >> 12)); t[1] = (char)(0x80 | ((c >> 6) & 0x3F)); t[2] = (char)(0x80 | (c & 0x3F)); n = 3; }
     else { t[0] = (char)(0xF0 | (c >> 18)); t[1] = (char)(0x80 | ((c >> 12) & 0x3F)); t[2] = (char)(0x80 | ((c >> 6) & 0x3F)); t[3] = (char)(0x80 | (c & 0x3F)); n = 4; }
     v2_buf_add(b, t, n);
+}
+
+/* Unicode White_Space (methods.c's space_at reads it as bytes). */
+int v2_is_space(uint32_t c) {
+    return (c >= 9 && c <= 13) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
+           c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
+}
+
+/* What WSL writes for a character that a Windows file name can't hold: U+F03A for `:` (5.10). */
+int v2_is_stand_in(uint32_t c) {
+    return (c >= 0xF001 && c <= 0xF01F) || c == 0xF022 || c == 0xF02A || c == 0xF03A || c == 0xF03C || c == 0xF03E ||
+           c == 0xF03F || c == 0xF05C || c == 0xF07C;
 }
 
 static const CaseRow *case_row(const CaseRow *t, size_t n, uint32_t c) {

@@ -1,7 +1,7 @@
 /* parallel(items, f, workers: null) (DOCS 3.11, INTERNALS 5.15): f over a list's items in forked
  * copies of the program, with the results, the output and the first failure a loop calling f on
  * each item in turn would give, as src/runtime/parallel.rs does. */
-#include "v2rt.h"
+#include "bytes.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -32,21 +32,6 @@ enum { E_NULL, E_FALSE, E_TRUE, E_INT, E_FLOAT, E_STR, E_BYTES, E_LIST, E_DICT, 
 
 /* -- a result as bytes, from a copy to the program that made it ----------------------------- */
 
-static void put_u64(Buf *b, uint64_t x) { v2_buf_add(b, (const char *)&x, 8); }
-static void put_u32(Buf *b, uint32_t x) { v2_buf_add(b, (const char *)&x, 4); }
-static void put_byte(Buf *b, int x) {
-    char c = (char)x;
-    v2_buf_add(b, &c, 1);
-}
-static void put_str(Buf *b, const Str *s) {
-    put_u64(b, s->len);
-    v2_buf_add(b, s->p, s->len);
-}
-static void put_opt(Buf *b, const Str *s) {
-    put_byte(b, s != NULL);
-    if (s) put_str(b, s);
-}
-
 /* The path to what can't come back, outermost first: an index, a key, or an error's field
  * (`.data`, `.cause`). */
 static struct {
@@ -66,7 +51,7 @@ static void step(int depth, int64_t i, const Str *k, const char *field) {
 static int encode(V v, Buf *b, int depth, int *at);
 
 static int encode_err(Err *e, Buf *b, int depth, int *at) {
-    put_byte(b, E_ERROR);
+    put_u8(b, E_ERROR);
     put_str(b, e->kind);
     put_str(b, e->msg);
     put_opt(b, e->hint);
@@ -87,33 +72,33 @@ static int encode_err(Err *e, Buf *b, int depth, int *at) {
 static int encode(V v, Buf *b, int depth, int *at) {
     if (depth > MAX_DEPTH) return 2;
     switch (v.t) {
-    case T_NULL: put_byte(b, E_NULL); return 0;
-    case T_BOOL: put_byte(b, v.i ? E_TRUE : E_FALSE); return 0;
+    case T_NULL: put_u8(b, E_NULL); return 0;
+    case T_BOOL: put_u8(b, v.i ? E_TRUE : E_FALSE); return 0;
     case T_INT:
-        put_byte(b, E_INT);
+        put_u8(b, E_INT);
         put_u64(b, (uint64_t)v.i);
         return 0;
     case T_FLOAT: {
         uint64_t bits;
         memcpy(&bits, &v.f, 8);
-        put_byte(b, E_FLOAT);
+        put_u8(b, E_FLOAT);
         put_u64(b, bits);
         return 0;
     }
     case T_STR:
-        put_byte(b, E_STR);
+        put_u8(b, E_STR);
         put_str(b, (Str *)v.o);
         return 0;
     case T_BYTES: {
         Bytes *x = (Bytes *)v.o;
-        put_byte(b, E_BYTES);
+        put_u8(b, E_BYTES);
         put_u64(b, x->len);
         v2_buf_add(b, (const char *)x->p, x->len);
         return 0;
     }
     case T_LIST: {
         List *l = (List *)v.o;
-        put_byte(b, E_LIST);
+        put_u8(b, E_LIST);
         put_u64(b, l->len);
         for (size_t i = 0; i < l->len; i++) {
             step(depth, (int64_t)i, NULL, NULL);
@@ -124,7 +109,7 @@ static int encode(V v, Buf *b, int depth, int *at) {
     }
     case T_DICT: {
         Dict *d = (Dict *)v.o;
-        put_byte(b, E_DICT);
+        put_u8(b, E_DICT);
         put_u64(b, d->n);
         for (size_t i = 0; i < d->used; i++) {
             if (!d->e[i].k) continue;
@@ -143,73 +128,49 @@ static int encode(V v, Buf *b, int depth, int *at) {
     }
 }
 
-typedef struct Reader {
-    const uint8_t *p;
-} Reader;
-
-static uint64_t get_u64(Reader *r) {
-    uint64_t x;
-    memcpy(&x, r->p, 8);
-    r->p += 8;
-    return x;
-}
-static uint32_t get_u32(Reader *r) {
-    uint32_t x;
-    memcpy(&x, r->p, 4);
-    r->p += 4;
-    return x;
-}
-static Str *get_str(Reader *r) {
-    size_t n = (size_t)get_u64(r);
-    Str *s = v2_str_new((const char *)r->p, n);
-    r->p += n;
-    return s;
-}
-static Str *get_opt(Reader *r) { return *r->p++ ? get_str(r) : NULL; }
-
-static V decode(Reader *r) {
-    switch (*r->p++) {
+static V decode(const uint8_t **p) {
+    switch (get_u8(p)) {
     case E_NULL: return V2_NULLV;
     case E_FALSE: return v2_bool(0);
     case E_TRUE: return v2_bool(1);
-    case E_INT: return v2_int((int64_t)get_u64(r));
-    case E_FLOAT: return v2_float(v2_dbits(get_u64(r)));
-    case E_STR: return v2_str(get_str(r));
+    case E_INT: return v2_int((int64_t)get_u64(p));
+    case E_FLOAT: return v2_float(v2_dbits(get_u64(p)));
+    case E_STR: return v2_str(get_str(p));
     case E_BYTES: {
-        size_t n = (size_t)get_u64(r);
-        Bytes *b = v2_bytes_new(r->p, n);
-        r->p += n;
+        size_t n = (size_t)get_u64(p);
+        Bytes *b = v2_bytes_new(*p, n);
+        *p += n;
         return v2_obj(T_BYTES, b);
     }
     case E_LIST: {
-        size_t n = (size_t)get_u64(r);
+        size_t n = (size_t)get_u64(p);
         List *l = v2_list_new(n);
-        for (size_t i = 0; i < n; i++) v2_list_add(l, decode(r));
+        for (size_t i = 0; i < n; i++) v2_list_add(l, decode(p));
         return v2_obj(T_LIST, l);
     }
     case E_DICT: {
-        size_t n = (size_t)get_u64(r);
+        size_t n = (size_t)get_u64(p);
         Dict *d = v2_dict_new();
         for (size_t i = 0; i < n; i++) {
-            Str *k = get_str(r);
-            v2_dict_put(d, k, decode(r));
+            Str *k = get_str(p);
+            v2_dict_put(d, k, decode(p));
         }
         return v2_obj(T_DICT, d);
     }
     default: {
-        Str *kind = get_str(r), *msg = get_str(r);
+        Str *kind = get_str(p), *msg = get_str(p);
         Err *e = v2_error_new(kind, msg, V2_NULLV);
-        e->hint = get_opt(r);
-        e->detail = get_opt(r);
-        e->site = (int)get_u32(r);
-        e->ntrace = (int)get_u64(r);
+        e->hint = get_opt(p);
+        e->detail = get_opt(p);
+        e->site = (int)get_u32(p);
+        e->ntrace = (int)get_u64(p);
         e->trace = e->ntrace ? v2_alloc((size_t)e->ntrace * sizeof(TraceEnt)) : NULL;
         for (int i = 0; i < e->ntrace; i++) {
-            e->trace[i].name = get_opt(r);
-            e->trace[i].site = (int)get_u32(r);
+            e->trace[i].name = get_opt(p);
+            e->trace[i].site = (int)get_u32(p);
         }
-        e->data = decode(r);
-        e->cause = decode(r);
+        e->data = decode(p);
+        e->cause = decode(p);
         return v2_obj(T_ERROR, e);
     }
     }
@@ -268,7 +229,7 @@ static void say(int kind, Buf *body) {
     if (!copy_same) take(copy_err, &e);
     Buf f = {0};
     put_u32(&f, (uint32_t)copy_item);
-    put_byte(&f, kind);
+    put_u8(&f, kind);
     put_u64(&f, body->len);
     put_u64(&f, o.len);
     put_u64(&f, e.len);
@@ -281,13 +242,13 @@ static void say(int kind, Buf *body) {
     free(e.p);
 }
 
-/* exit() in a copy: the program exits there, after what the items before printed. */
 /* The live copies, for Ctrl+Z (io.c's `on_tstp`): they share the program's process group, so a
  * stop sent to the program alone doesn't reach them. Set and cleared on the program's thread,
  * which alone takes stop signals; a reaped copy's entry is 0. */
 volatile pid_t *v2_copy_pids;
 volatile int v2_copy_count;
 
+/* exit() in a copy: the program exits there, after what the items before printed. */
 _Noreturn void v2_copy_exit(int code) {
     Buf body = {0};
     put_u32(&body, (uint32_t)code);
@@ -695,20 +656,20 @@ int v2b_parallel(V *a, int site, V *out) {
     else if (first < 0) {
         List *res = v2_list_new(n);
         for (size_t i = 0; i < n; i++) {
-            Reader r = {(const uint8_t *)said[i].body.p};
-            v2_list_add(res, decode(&r));
+            const uint8_t *p = (const uint8_t *)said[i].body.p;
+            v2_list_add(res, decode(&p));
         }
         v2_put(out, v2_obj(T_LIST, res));
         rc = 0;
     } else {
         Said *s = &said[first];
-        Reader r = {(const uint8_t *)s->body.p};
+        const uint8_t *p = (const uint8_t *)s->body.p;
         if (s->kind == RAISED) {
-            V e = decode(&r);
+            V e = decode(&p);
             v2_set_error((Err *)e.o);
         } else if (s->kind == EXITED) {
             /* the program ends here, as at an exit() in the loop */
-            v2_exit((int)get_u32(&r));
+            v2_exit((int)get_u32(&p));
         } else {
             Buf m = {0};
             v2_buf_fmt(&m, "parallel(): the copy of the program running items[%lld] ", (long long)first);

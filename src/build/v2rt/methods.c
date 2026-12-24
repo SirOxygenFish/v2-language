@@ -9,27 +9,6 @@
 int v2_call_one(V f, V *x, int site, V *out);
 int v2_key_error(Str *key, Dict *d);
 
-static int str_arg(V v, const char *f, const char *param, Str **out) {
-    if (V2_HANDLE(v)) return v2_str_handle_fail(f, param);
-    if (v.t != T_STR) return v2_fail("TypeError", "%s() argument '%s' must be a str, got %s", f, param, v2_type_name(v));
-    *out = (Str *)v.o;
-    return 0;
-}
-
-static int int_arg(V v, const char *f, const char *param, int64_t *out) {
-    if (v.t != T_INT) return v2_fail("TypeError", "%s() argument '%s' must be an int, got %s", f, param, v2_type_name(v));
-    *out = v.i;
-    return 0;
-}
-
-static int normalize(int64_t i, size_t len, size_t *n) {
-    int64_t k = i;
-    if (i < 0 && __builtin_add_overflow(i, (int64_t)len, &k)) return 0;
-    if (k < 0 || (uint64_t)k >= len) return 0;
-    *n = (size_t)k;
-    return 1;
-}
-
 /* Unicode White_Space at p (n bytes left): its length, or 0. */
 static size_t space_at(const char *p, size_t n) {
     unsigned char c = (unsigned char)p[0];
@@ -52,6 +31,14 @@ static size_t space_before(const char *p, size_t n) {
         if (s == k) return k;
     }
     return 0;
+}
+
+/* The text without the White_Space around it. */
+void v2_trim(const char **p, size_t *n) {
+#define MAYBE(c) ((unsigned char)((c) - 33) > 93) /* not a visible ASCII character */
+    for (size_t k; *n && MAYBE((*p)[0]) && (k = space_at(*p, *n)); *p += k) *n -= k;
+    for (size_t k; *n && MAYBE((*p)[*n - 1]) && (k = space_before(*p, *n));) *n -= k;
+#undef MAYBE
 }
 
 static V substr(const char *p, size_t n) { return v2_str(n == 1 ? v2_str_char(p, 1) : v2_str_new(p, n)); }
@@ -117,10 +104,10 @@ int v2m_str_trim(V *self, V *a, int site, V *out) {
     (void)a;
     (void)site;
     Str *s = (Str *)self->o;
-    size_t x = 0, y = s->len, k;
-    while (x < y && (k = space_at(s->p + x, y - x))) x += k;
-    while (y > x && (k = space_before(s->p + x, y - x))) y -= k;
-    v2_put(out, substr(s->p + x, y - x));
+    const char *p = s->p;
+    size_t n = s->len;
+    v2_trim(&p, &n);
+    v2_put(out, substr(p, n));
     return 0;
 }
 
@@ -141,7 +128,7 @@ int v2m_str_split(V *self, V *a, int site, V *out) {
         return 0;
     }
     Str *sep;
-    if (str_arg(a[0], "str.split", "sep", &sep)) {
+    if (v2_arg_str(a[0], "str.split", "sep", &sep)) {
         v2_decref_obj(&l->h);
         return 1;
     }
@@ -184,7 +171,7 @@ int v2m_str_lines(V *self, V *a, int site, V *out) {
 int v2m_str_replace(V *self, V *a, int site, V *out) {
     (void)site;
     Str *s = (Str *)self->o, *old, *new;
-    if (str_arg(a[0], "str.replace", "old", &old) || str_arg(a[1], "str.replace", "new", &new)) return 1;
+    if (v2_arg_str(a[0], "str.replace", "old", &old) || v2_arg_str(a[1], "str.replace", "new", &new)) return 1;
     if (!old->len) return v2_fail("ValueError", "str.replace() argument 'old' must not be empty");
     size_t start = 0;
     const char *hit;
@@ -225,7 +212,7 @@ int v2m_str_replace(V *self, V *a, int site, V *out) {
 int v2m_str_starts_with(V *self, V *a, int site, V *out) {
     (void)site;
     Str *s = (Str *)self->o, *p;
-    if (str_arg(a[0], "str.starts_with", "p", &p)) return 1;
+    if (v2_arg_str(a[0], "str.starts_with", "p", &p)) return 1;
     v2_put(out, v2_bool(p->len <= s->len && v2_same(s->p, p->p, p->len)));
     return 0;
 }
@@ -233,7 +220,7 @@ int v2m_str_starts_with(V *self, V *a, int site, V *out) {
 int v2m_str_ends_with(V *self, V *a, int site, V *out) {
     (void)site;
     Str *s = (Str *)self->o, *p;
-    if (str_arg(a[0], "str.ends_with", "p", &p)) return 1;
+    if (v2_arg_str(a[0], "str.ends_with", "p", &p)) return 1;
     v2_put(out, v2_bool(p->len <= s->len && v2_same(s->p + s->len - p->len, p->p, p->len)));
     return 0;
 }
@@ -241,7 +228,7 @@ int v2m_str_ends_with(V *self, V *a, int site, V *out) {
 int v2m_str_index_of(V *self, V *a, int site, V *out) {
     (void)site;
     Str *s = (Str *)self->o, *sub;
-    if (str_arg(a[0], "str.index_of", "sub", &sub)) return 1;
+    if (v2_arg_str(a[0], "str.index_of", "sub", &sub)) return 1;
     const char *hit = sub->len == 0 ? s->p : sub->len <= s->len ? memmem(s->p, s->len, sub->p, sub->len) : NULL;
     if (!hit) {
         v2_put(out, v2_int(-1));
@@ -263,28 +250,12 @@ int v2m_str_encode(V *self, V *a, int site, V *out) {
 
 /* -- bytes --------------------------------------------------------------------------------------- */
 
-/* Where valid UTF-8 ends in p, or n when all of it is. */
-static size_t valid_up_to(const uint8_t *p, size_t n) {
-    size_t i = 0;
-    while (i < n) {
-        uint8_t c = p[i];
-        size_t len = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
-        if (!len || i + len > n) return i;
-        for (size_t k = 1; k < len; k++)
-            if ((p[i + k] & 0xC0) != 0x80) return i;
-        if (len == 2 && c < 0xC2) return i;
-        if (len == 3 && ((c == 0xE0 && p[i + 1] < 0xA0) || (c == 0xED && p[i + 1] >= 0xA0))) return i;
-        if (len == 4 && ((c == 0xF0 && p[i + 1] < 0x90) || (c == 0xF4 && p[i + 1] >= 0x90) || c > 0xF4)) return i;
-        i += len;
-    }
-    return n;
-}
-
 int v2m_bytes_decode(V *self, V *a, int site, V *out) {
     (void)a;
     (void)site;
     Bytes *b = (Bytes *)self->o;
-    size_t ok = valid_up_to(b->p, b->len);
+    int cut;
+    size_t ok = v2_utf8_valid(b->p, b->len, &cut);
     if (ok < b->len)
         return v2_fail_hint("ValueError", "V2's decode() reads UTF-8 only: for another encoding, decode in a block, as in @py(b) { b.decode(\"cp1254\") }",
                             "invalid UTF-8 at byte offset %zu", ok);
@@ -317,27 +288,20 @@ static List *copy_items(List *l) {
     return c;
 }
 
+/* The method table's entry, by which v2_call_method knows push and does it itself. */
 int v2m_list_push(V *self, V *a, int site, V *out) {
-    (void)site;
-    List *items = copy_items((List *)a[0].o);
-    List *l = (List *)self->o;
-    for (size_t i = 0; i < items->len; i++) {
-        v2_list_push(l, items->items[i]);
-        items->items[i] = V2_NULLV;
-    }
-    v2_decref_obj(&items->h);
-    v2_put(out, V2_NULLV);
-    return 0;
+    (void)self, (void)a, (void)site, (void)out;
+    abort();
 }
 
 int v2m_list_pop(V *self, V *a, int site, V *out) {
     (void)site;
     int64_t i;
-    if (int_arg(a[0], "list.pop", "i", &i)) return 1;
+    if (v2_arg_int(a[0], "list.pop", "i", &i)) return 1;
     List *l = (List *)self->o;
     if (!l->len) return v2_fail("IndexError", "pop from empty list");
     size_t k;
-    if (!normalize(i, l->len, &k)) return v2_fail("IndexError", "list index %lld out of range (length %zu)", (long long)i, l->len);
+    if (!v2_place(i, l->len, &k)) return v2_fail("IndexError", "list index %lld out of range (length %zu)", (long long)i, l->len);
     v2_put(out, l->items[k]);
     memmove(l->items + k, l->items + k + 1, (l->len - k - 1) * sizeof(V));
     l->len--;
@@ -347,10 +311,10 @@ int v2m_list_pop(V *self, V *a, int site, V *out) {
 int v2m_list_get(V *self, V *a, int site, V *out) {
     (void)site;
     int64_t i;
-    if (int_arg(a[0], "list.get", "i", &i)) return 1;
+    if (v2_arg_int(a[0], "list.get", "i", &i)) return 1;
     List *l = (List *)self->o;
     size_t k;
-    v2_put(out, normalize(i, l->len, &k) ? l->items[k] : a[1]);
+    v2_put(out, v2_place(i, l->len, &k) ? l->items[k] : a[1]);
     v2_inc(*out);
     return 0;
 }
@@ -358,7 +322,7 @@ int v2m_list_get(V *self, V *a, int site, V *out) {
 int v2m_list_insert(V *self, V *a, int site, V *out) {
     (void)site;
     int64_t i;
-    if (int_arg(a[0], "list.insert", "i", &i)) return 1;
+    if (v2_arg_int(a[0], "list.insert", "i", &i)) return 1;
     List *l = (List *)self->o;
     int64_t len = (int64_t)l->len, k = i;
     if (i < 0 && __builtin_add_overflow(i, len, &k)) k = INT64_MIN;
@@ -427,7 +391,7 @@ int v2m_list_filter(V *self, V *a, int site, V *out) {
 
 int v2m_list_join(V *self, V *a, int site, V *out) {
     Str *sep;
-    if (str_arg(a[0], "list.join", "sep", &sep)) return 1;
+    if (v2_arg_str(a[0], "list.join", "sep", &sep)) return 1;
     List *l = (List *)self->o;
     size_t texts = 0, len = 0;
     while (texts < l->len && l->items[texts].t == T_STR) len += ((Str *)l->items[texts++].o)->len;
@@ -664,7 +628,7 @@ int v2m_dict_values(V *self, V *a, int site, V *out) {
 int v2m_dict_get(V *self, V *a, int site, V *out) {
     (void)site;
     Str *k;
-    if (str_arg(a[0], "dict.get", "k", &k)) return 1;
+    if (v2_arg_str(a[0], "dict.get", "k", &k)) return 1;
     V *v = v2_dict_get((Dict *)self->o, k->p, k->len);
     v2_put(out, v ? *v : a[1]);
     v2_inc(*out);
@@ -674,7 +638,7 @@ int v2m_dict_get(V *self, V *a, int site, V *out) {
 int v2m_dict_remove(V *self, V *a, int site, V *out) {
     (void)site;
     Str *k;
-    if (str_arg(a[0], "dict.remove", "k", &k)) return 1;
+    if (v2_arg_str(a[0], "dict.remove", "k", &k)) return 1;
     Dict *d = (Dict *)self->o;
     if (v2_dict_remove(d, k->p, k->len, out)) return 0;
     return v2_key_error(k, d);

@@ -186,7 +186,6 @@ int v2_error_field(Err *e, Str *name, V *out) {
 /* -- did-you-mean (5.9) -------------------------------------------------------------------------- */
 
 void v2_case(const char *s, size_t n, int upper, Buf *out);
-uint32_t v2_utf8_next(const char *s, size_t n, size_t *i);
 uint32_t *v2_nfd(const char *s, size_t len, size_t *n);
 
 typedef struct Cps {
@@ -219,16 +218,15 @@ static Cps folded(const char *s, size_t len) {
     for (size_t i = 0; i < n; i++) {
         if (d[i] >= 0x300 && d[i] <= 0x36F) continue;
         Buf one = {0};
-        char t[4];
-        size_t k = 0;
         uint32_t c = d[i];
-        if (c < 0x80) t[k++] = (char)c;
-        else if (c < 0x800) { t[k++] = (char)(0xC0 | (c >> 6)); t[k++] = (char)(0x80 | (c & 0x3F)); }
-        else if (c < 0x10000) { t[k++] = (char)(0xE0 | (c >> 12)); t[k++] = (char)(0x80 | ((c >> 6) & 0x3F)); t[k++] = (char)(0x80 | (c & 0x3F)); }
-        else { t[k++] = (char)(0xF0 | (c >> 18)); t[k++] = (char)(0x80 | ((c >> 12) & 0x3F)); t[k++] = (char)(0x80 | ((c >> 6) & 0x3F)); t[k++] = (char)(0x80 | (c & 0x3F)); }
         /* char::to_lowercase, one char at a time (no final sigma) */
         if (c == 0x3A3) v2_buf_str(&one, "\xCF\x83");
-        else v2_case(t, k, 0, &one);
+        else {
+            Buf t = {0};
+            v2_utf8_put(&t, c);
+            v2_case(t.p, t.len, 0, &one);
+            free(t.p);
+        }
         v2_buf_add(&b, one.p, one.len);
         free(one.p);
     }

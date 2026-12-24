@@ -4,8 +4,6 @@
 
 #include <stdio.h>
 
-uint32_t v2_utf8_next(const char *s, size_t n, size_t *i);
-void v2_utf8_put(Buf *b, uint32_t c);
 int v2_numeric(uint32_t c);
 int v2_parse_f64(const char *t, size_t n, double *x);
 

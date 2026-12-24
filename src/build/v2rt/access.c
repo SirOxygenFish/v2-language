@@ -200,16 +200,6 @@ static int index_of(V k, const char *what, int64_t *i) {
     return v2_fail("TypeError", "%s index must be an int, got %s", what, v2_type_name(k));
 }
 
-static int normalize(int64_t i, size_t len, size_t *n) {
-    int64_t k = i;
-    if (i < 0) {
-        if (__builtin_add_overflow(i, (int64_t)len, &k)) return 0;
-    }
-    if (k < 0 || (uint64_t)k >= len) return 0;
-    *n = (size_t)k;
-    return 1;
-}
-
 static int index_error(const char *what, int64_t i, size_t len) {
     return v2_fail("IndexError", "%s index %lld out of range (length %zu)", what, (long long)i, len);
 }
@@ -221,7 +211,7 @@ static int do_index(V o, V k, V *out) {
     case T_LIST: {
         List *l = (List *)o.o;
         if (index_of(k, "list", &i)) return 1;
-        if (!normalize(i, l->len, &n)) return index_error("list", i, l->len);
+        if (!v2_place(i, l->len, &n)) return index_error("list", i, l->len);
         v2_put(out, l->items[n]);
         v2_inc(*out);
         return 0;
@@ -230,7 +220,7 @@ static int do_index(V o, V k, V *out) {
         Str *s = (Str *)o.o;
         if (index_of(k, "string", &i)) return 1;
         size_t len = (size_t)v2_str_chars(s);
-        if (!normalize(i, len, &n)) return index_error("string", i, len);
+        if (!v2_place(i, len, &n)) return index_error("string", i, len);
         size_t a = v2_str_byte(s, (int64_t)n), b = v2_str_byte(s, (int64_t)n + 1);
         v2_put(out, v2_str(v2_str_char(s->p + a, b - a)));
         return 0;
@@ -238,7 +228,7 @@ static int do_index(V o, V k, V *out) {
     case T_BYTES: {
         Bytes *b = (Bytes *)o.o;
         if (index_of(k, "bytes", &i)) return 1;
-        if (!normalize(i, b->len, &n)) return index_error("bytes", i, b->len);
+        if (!v2_place(i, b->len, &n)) return index_error("bytes", i, b->len);
         v2_put(out, v2_int(b->p[n]));
         return 0;
     }
@@ -308,28 +298,12 @@ int v2_index_old(V *o, V *k, int site, V *out) {
     return 0;
 }
 
-static int set_index(V o, V k, V *v) {
+/* Why `o[k] = v` isn't done: v2_set_index and v2_set_index_slow have done what can be. */
+static int no_set_index(V o, V k) {
     int64_t i;
-    size_t n;
     switch (o.t) {
-    case T_LIST: {
-        List *l = (List *)o.o;
-        if (index_of(k, "list", &i)) return 1;
-        if (!normalize(i, l->len, &n)) return index_error("list", i, l->len);
-        v2_stored(&l->h, v->t);
-        V old = l->items[n];
-        l->items[n] = *v;
-        l->items[n].konst = 0;
-        v->t = T_NULL;
-        v2_dec(old);
-        return 0;
-    }
-    case T_DICT:
-        if (k.t != T_STR) return v2_fail("TypeError", "dict keys must be str, got %s", v2_type_name(k));
-        k.o->rc++;
-        v2_dict_set((Dict *)o.o, (Str *)k.o, *v);
-        v->t = T_NULL;
-        return 0;
+    case T_LIST: return index_of(k, "list", &i) ? 1 : index_error("list", i, ((List *)o.o)->len);
+    case T_DICT: return v2_fail("TypeError", "dict keys must be str, got %s", v2_type_name(k));
     case T_STR: return v2_fail_hint("TypeError", "build a new string instead, as in s = s[0:i] + \"a\" + s[i + 1:]", "str is immutable");
     case T_BYTES: return v2_fail("TypeError", "bytes is immutable");
     case T_ERROR: return v2_fail("TypeError", "error values are read-only");
@@ -345,7 +319,7 @@ int v2_set_index_slow(V *o, V *k, V *v, int site) {
         v2_rel(o);
         return 0;
     }
-    int r = V2_HANDLE(*o) ? v2_foreign_set_index(*o, *k, *v, site) : set_index(*o, *k, v);
+    int r = V2_HANDLE(*o) ? v2_foreign_set_index(*o, *k, *v, site) : no_set_index(*o, *k);
     v2_rel(v);
     v2_rel(k);
     v2_rel(o);
@@ -440,17 +414,19 @@ int v2_get_old(Frame *env, Frame *at, uint32_t i, int name, V *out) {
 
 static int plus_str(int op, V *old, V *rhs) { return op == OP_ADD && old->t == T_STR && rhs->t == T_STR; }
 
+/* `x += piece` of two strings where the slot still holds x: added there (5.10), 1; else 0 and
+ * nothing is done. */
+static inline __attribute__((always_inline)) int append_here(V *slot, V *old, V *rhs) {
+    if (!slot || slot->t != T_STR || slot->konst || slot->o != old->o) return 0;
+    v2_rel(old);
+    Str *piece = (Str *)rhs->o;
+    v2_str_append(slot, piece->p, piece->len);
+    v2_rel(rhs);
+    return 1;
+}
+
 int v2_compound_store(Frame *env, Frame *at, uint32_t i, int op, int opsite, int name, V *old, V *rhs) {
-    if (at && plus_str(op, old, rhs)) {
-        V *slot = &at->s[i];
-        if (slot->t == T_STR && !slot->konst && slot->o == old->o) {
-            v2_rel(old);
-            Str *piece = (Str *)rhs->o;
-            v2_str_append(slot, piece->p, piece->len);
-            v2_rel(rhs);
-            return 0;
-        }
-    }
+    if (at && plus_str(op, old, rhs) && append_here(&at->s[i], old, rhs)) return 0;
     V r;
     if (v2_binop(op, old, rhs, opsite, -1, -1, &r)) return 1;
     if (at) return v2_assign(env, at, i, &r, name);
@@ -458,13 +434,7 @@ int v2_compound_store(Frame *env, Frame *at, uint32_t i, int op, int opsite, int
 }
 
 int v2_compound_slot(V *s, int op, int opsite, V *old, V *rhs) {
-    if (plus_str(op, old, rhs) && s->t == T_STR && !s->konst && s->o == old->o) {
-        v2_rel(old);
-        Str *piece = (Str *)rhs->o;
-        v2_str_append(s, piece->p, piece->len);
-        v2_rel(rhs);
-        return 0;
-    }
+    if (plus_str(op, old, rhs) && append_here(s, old, rhs)) return 0;
     V r;
     if (v2_bin(op, old, rhs, opsite, -1, -1, &r)) return 1;
     if (v2_rset(s, &r) == 0) return 0;
@@ -501,16 +471,9 @@ int v2_compound_r(Frame *env, const RegScopes *rs, V *L, V *s, Frame *at, int ho
 }
 
 int v2_compound_member(V *o, Str *name, int op, int site, int opsite, V *old, V *rhs) {
-    if (o->t == T_DICT && plus_str(op, old, rhs)) {
-        V *slot = v2_dict_get((Dict *)o->o, name->p, name->len);
-        if (slot && slot->t == T_STR && slot->o == old->o) {
-            v2_rel(old);
-            Str *piece = (Str *)rhs->o;
-            v2_str_append(slot, piece->p, piece->len);
-            v2_rel(rhs);
-            v2_rel(o);
-            return 0;
-        }
+    if (o->t == T_DICT && plus_str(op, old, rhs) && append_here(v2_dict_get((Dict *)o->o, name->p, name->len), old, rhs)) {
+        v2_rel(o);
+        return 0;
     }
     V r;
     if (v2_binop(op, old, rhs, opsite, -1, -1, &r)) {
@@ -524,13 +487,9 @@ int v2_compound_index(V *o, V *k, int op, int site, int opsite, V *old, V *rhs) 
     if (plus_str(op, old, rhs)) {
         V *slot = NULL;
         size_t n;
-        if (o->t == T_LIST && k->t == T_INT && normalize(k->i, ((List *)o->o)->len, &n)) slot = &((List *)o->o)->items[n];
+        if (o->t == T_LIST && k->t == T_INT && v2_place(k->i, ((List *)o->o)->len, &n)) slot = &((List *)o->o)->items[n];
         if (o->t == T_DICT && k->t == T_STR) slot = v2_dict_get((Dict *)o->o, ((Str *)k->o)->p, ((Str *)k->o)->len);
-        if (slot && slot->t == T_STR && slot->o == old->o) {
-            v2_rel(old);
-            Str *piece = (Str *)rhs->o;
-            v2_str_append(slot, piece->p, piece->len);
-            v2_rel(rhs);
+        if (append_here(slot, old, rhs)) {
             v2_rel(k);
             v2_rel(o);
             return 0;

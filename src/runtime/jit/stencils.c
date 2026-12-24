@@ -190,6 +190,9 @@ static inline int rc_kind(const Reg *p) { return (uint8_t)(TAG(p) - T_STR) <= T_
 static inline void count_up(uint64_t w1, uint64_t w2) { *(uint64_t *)(w1 ? w1 : w2) += 1; }
 static inline int64_t *count(const Reg *p) { return (int64_t *)(p->w[1] ? p->w[1] : p->w[2]); }
 
+// A register's three words read, and written into another: read before any is written.
+#define WORDS(p) uint64_t w0 = (p)->w[0], w1 = (p)->w[1], w2 = (p)->w[2]
+#define PUT3(d) ((d)->w[0] = w0, (d)->w[1] = w1, (d)->w[2] = w2)
 static inline void put_int(Reg *d, int64_t x) {
     d->w[0] = T_INT;
     d->w[1] = (uint64_t)x;
@@ -310,7 +313,7 @@ static inline int texts(Reg *a, Reg *b, int64_t *order) {
 #define FPUT(x) do { double z = (x); put_float(REG(_JIT_D), z); NEXT; } while (0)
 #define FBOOL(x) do { int z = (x); put_bool(REG(_JIT_D), z); NEXT; } while (0)
 #define FJUMP(x) do { if (x) NEXT; JUMP; } while (0)
-#define FARITH(name, OP) FLOATS(name##_rr, FRR, 0, 0, FD, FPUT(p OP q)) FLOATS(name##_ri, FRI, 0, 0, FD, FPUT(p OP q))
+#define FARITH(name, OP) FLOATS(name##_rr, FRR, 0, 0, FD, FPUT(p OP q))
 FARITH(op_fadd, +)
 // The string `y` put after `x`'s text, where it is (5.3; `Str::append`): `x` grew before and has room, nothing
 // else holds it, not even the char cache (a weak count of its own), and `y` is short and ASCII. By whole
@@ -351,9 +354,7 @@ FLOATS(op_fdiv_rr, FRR, 0, 1, FD && q != 0, FPUT(p / q))
 FLOATS(op_fdiv_ri, FRI, 0, 1, FD && q != 0, FPUT(p / q))
 #define FCMP(name, OP)                                                                 \
     FLOATS_OR(op_f##name##_rr, FRR, 1, 0, FD, FBOOL(p OP q), TEXTS(TD, FBOOL(order OP 0))) \
-    FLOATS(op_f##name##_ri, FRI, 1, 0, FD, FBOOL(p OP q))                              \
-    FLOATS_OR(op_fj##name##_rr, FRR, 1, 0, 1, FJUMP(p OP q), TEXTS(1, FJUMP(order OP 0))) \
-    FLOATS(op_fj##name##_ri, FRI, 1, 0, 1, FJUMP(p OP q))
+    FLOATS_OR(op_fj##name##_rr, FRR, 1, 0, 1, FJUMP(p OP q), TEXTS(1, FJUMP(order OP 0)))
 FCMP(lt, <)
 FCMP(le, <=)
 FCMP(gt, >)
@@ -387,11 +388,9 @@ PN int64_t op_int(Reg *r, St *st) {
 PN int64_t op_move(Reg *r, St *st) {
     Reg *d = REG(_JIT_D), *a = REG(_JIT_A);
     if (!PLAIN(d)) SLOW;
-    uint64_t w0 = a->w[0], w1 = a->w[1], w2 = a->w[2];
+    WORDS(a);
     EMPTY(a);
-    d->w[0] = w0;
-    d->w[1] = w1;
-    d->w[2] = w2;
+    PUT3(d);
     NEXT;
 }
 
@@ -403,12 +402,10 @@ PN int64_t op_move(Reg *r, St *st) {
         Reg *d = REG(_JIT_D), *a = REG(_JIT_A);                                         \
         int rc = rc_kind(a);                                                            \
         if ((!PLAIN(a) && !rc) || IS(a, T_NONE) || !PLAIN(d)) ELSE;                \
-        uint64_t w0 = a->w[0], w1 = a->w[1], w2 = a->w[2];                              \
+        WORDS(a);                                                                  \
         if (rc && !(TEMP)) count_up(w1, w2);                                            \
         FORGET(_JIT_A, TEMP);                                                           \
-        d->w[0] = w0;                                                                   \
-        d->w[1] = w1;                                                                   \
-        d->w[2] = w2;                                                                   \
+        PUT3(d);                                                                        \
         NEXT;                                                                           \
     }
 GET(op_get, 0, SLOW)
@@ -421,11 +418,9 @@ PN int64_t op_lit(Reg *r, St *st) {
     const Reg *k = konst();
     int rc = rc_kind(k);
     if (!PLAIN(d) || (!rc && !PLAIN(k))) SLOW;
-    uint64_t w0 = k->w[0], w1 = k->w[1], w2 = k->w[2];
+    WORDS(k);
     if (rc) count_up(w1, w2);
-    d->w[0] = w0;
-    d->w[1] = w1;
-    d->w[2] = w2;
+    PUT3(d);
     NEXT;
 }
 
@@ -476,11 +471,9 @@ static inline Reg *item(St *st, const Reg *d, const Reg *k, int write) {
 #define LET(p) do { if (!PLAIN(p)) { if (!COUNTS(p)) SLOW; *count(p) -= 1; } EMPTY(p); } while (0)
 // `e`, plain or copied by its count, into `d`.
 #define COPY(d, e) do {                                                                \
-        uint64_t w0 = (e)->w[0], w1 = (e)->w[1], w2 = (e)->w[2];                        \
+        WORDS(e);                                                                      \
         if (rc_kind(e)) count_up(w1, w2);                                               \
-        (d)->w[0] = w0;                                                                 \
-        (d)->w[1] = w1;                                                                 \
-        (d)->w[2] = w2;                                                                 \
+        PUT3(d);                                                                        \
     } while (0)
 
 // The string `d`'s character at the int `k` as a string (`st->chars`), or null: `d` is all ASCII, as a
@@ -523,16 +516,12 @@ PN int64_t op_index(Reg *r, St *st) {
 // free, or it is the VM's.
 #define CAN_TAKE(v, d, keep) (PLAIN(d) && (PLAIN(v) || (rc_kind(v) && PLAIN(keep))))
 #define TAKE(v, d, keep) do {                                                          \
-        uint64_t w0 = (v)->w[0], w1 = (v)->w[1], w2 = (v)->w[2];                        \
+        WORDS(v);                                                                      \
         if (!PLAIN(v)) {                                                               \
             count_up(w1, w2);                                                          \
-            (keep)->w[0] = w0;                                                          \
-            (keep)->w[1] = w1;                                                          \
-            (keep)->w[2] = w2;                                                          \
+            PUT3(keep);                                                                \
         }                                                                              \
-        (d)->w[0] = w0;                                                                 \
-        (d)->w[1] = w1;                                                                 \
-        (d)->w[2] = w2;                                                                 \
+        PUT3(d);                                                                       \
     } while (0)
 #define ITER_NEXT(name, TWO)                                                           \
     PN int64_t name(Reg *r, St *st) {                                                  \
@@ -580,14 +569,12 @@ static inline const Reg *local_item(const Reg *a, int64_t i) {
 #define PLUS(k, n) ((int64_t)((uint64_t)INT(k) + (uint64_t)(n)))
 #define PUT_ITEM(d, e) do {                                                            \
         if (!(e) || !PLAIN(d)) SLOW;                                                    \
-        uint64_t w0 = (e)->w[0], w1 = (e)->w[1], w2 = (e)->w[2];                        \
+        WORDS(e);                                                                       \
         if (!PLAIN(e)) {                                                               \
             if (!rc_kind(e)) SLOW;                                                      \
             count_up(w1, w2);                                                          \
         }                                                                              \
-        (d)->w[0] = w0;                                                                 \
-        (d)->w[1] = w1;                                                                 \
-        (d)->w[2] = w2;                                                                 \
+        PUT3(d);                                                                       \
         JUMP;                                                                          \
     } while (0)
 PN int64_t op_local_item_i(Reg *r, St *st) {
@@ -631,9 +618,7 @@ PN int64_t op_local_item_2(Reg *r, St *st) {
         }                                                                               \
         uint64_t w0 = (W0), w1 = (W1), w2 = (W2);                                       \
         if (v && rc_kind(v)) count_up(w1, w2);                                          \
-        e->w[0] = w0;                                                                   \
-        e->w[1] = w1;                                                                   \
-        e->w[2] = w2;                                                                   \
+        PUT3(e);                                                                        \
         JUMP;                                                                          \
     }
 LOCAL_SET(op_local_set, REG(_JIT_N), !IS(v, T_NONE) && (PLAIN(v) || rc_kind(v)), v->w[0], v->w[1], v->w[2])
@@ -703,9 +688,7 @@ PN int64_t op_set_index(Reg *r, St *st) {
     }
     if (!e || LAST(d) || !PLAIN(e)) SLOW;
     uint64_t w0 = d[2].w[0], w1 = d[2].w[1], w2 = d[2].w[2];
-    e->w[0] = w0;
-    e->w[1] = w1;
-    e->w[2] = w2;
+    PUT3(e);
     LET_GO(d);
     DROP_KEY(d + 1);
     EMPTY(d + 2);
@@ -735,9 +718,7 @@ PN int64_t op_push(Reg *r, St *st) {
     if (*(int64_t *)(l + HOLE(_JIT_LI_FLAG)) != 0 || n >= *(uint64_t *)(l + HOLE(_JIT_LI_CAP))) SLOW;
     Reg *e = *(Reg **)(l + HOLE(_JIT_LI_PTR)) + n;
     uint64_t w0 = d[1].w[0], w1 = d[1].w[1], w2 = d[1].w[2];
-    e->w[0] = w0;
-    e->w[1] = w1;
-    e->w[2] = w2;
+    PUT3(e);
     *len = n + 1;
     st->counts->made += 2;
     *(int64_t *)l -= 1;
@@ -761,10 +742,8 @@ PN int64_t op_dict_get(Reg *r, St *st) {
         COPY(d, e);
         if (two && !PLAIN(x)) *count(x) -= 1;
     } else if (two) {
-        uint64_t w0 = x->w[0], w1 = x->w[1], w2 = x->w[2];
-        d->w[0] = w0;
-        d->w[1] = w1;
-        d->w[2] = w2;
+        WORDS(x);
+        PUT3(d);
     } else {
         d->w[0] = T_NULL;
     }
@@ -790,9 +769,7 @@ PN int64_t op_set_member(Reg *r, St *st) {
     Reg *e = field(d, 1);
     if (!e || LAST(d) || !PLAIN(e) || IS(d + 1, T_NONE)) SLOW;
     uint64_t w0 = d[1].w[0], w1 = d[1].w[1], w2 = d[1].w[2];
-    e->w[0] = w0;
-    e->w[1] = w1;
-    e->w[2] = w2;
+    PUT3(e);
     LET_GO(d);
     EMPTY(d + 1);
     NEXT;
@@ -907,16 +884,10 @@ CMP(op_gt_ri, BIN_RI, RI, >)
 CMP(op_ge_ri, BIN_RI, RI, >=)
 CMP(op_eq_ri, BIN_RI, RI, ==)
 CMP(op_ne_ri, BIN_RI, RI, !=)
-#undef RR
-#undef RI
-#define RR INT(REG(_JIT_B)), IS(REG(_JIT_B), T_INT), 0, 0
-#define RI IMM, 1, 0, 0
-REM(op_rem_rr, BIN_RR, RR)
-REM(op_rem_ri, BIN_RI, RI)
-#undef RR
-#undef RI
-#define RR INT(REG(_JIT_B)), IS(REG(_JIT_B), T_INT), IS(REG(_JIT_B), T_FLOAT), as_float(REG(_JIT_B))
-#define RI IMM, 1, 1, (double)IMM
+#define MRR INT(REG(_JIT_B)), IS(REG(_JIT_B), T_INT), 0, 0
+#define MRI IMM, 1, 0, 0
+REM(op_rem_rr, BIN_RR, MRR)
+REM(op_rem_ri, BIN_RI, MRI)
 
 // `JumpCmp` and `JumpCmpI` on the same: to `_JIT_JUMP` when the comparison is false.
 #define JCMP(name, B_INT, B_OK, B_FL, B_NUM, TA, TB, OP)                               \
@@ -939,19 +910,19 @@ REM(op_rem_ri, BIN_RI, RI)
     JCMP(name##_tb, BI, BO, BF, BN, 0, 1, OP) JCMP(name##_tab, BI, BO, BF, BN, 1, 1, OP)
 #define JCMP_RI(name, BI, BO, BF, BN, OP) JCMP(name, BI, BO, BF, BN, 0, 0, OP) JCMP(name##_ta, BI, BO, BF, BN, 1, 0, OP)
 // A macro's arguments split only after they expand: these pass `RR`/`RI` through once more.
-#define JC(X, name, B, OP) X(name, B, OP)
-JC(JCMP_RR, op_jlt_rr, RR, <)
-JC(JCMP_RR, op_jle_rr, RR, <=)
-JC(JCMP_RR, op_jgt_rr, RR, >)
-JC(JCMP_RR, op_jge_rr, RR, >=)
-JC(JCMP_RR, op_jeq_rr, RR, ==)
-JC(JCMP_RR, op_jne_rr, RR, !=)
-JC(JCMP_RI, op_jlt_ri, RI, <)
-JC(JCMP_RI, op_jle_ri, RI, <=)
-JC(JCMP_RI, op_jgt_ri, RI, >)
-JC(JCMP_RI, op_jge_ri, RI, >=)
-JC(JCMP_RI, op_jeq_ri, RI, ==)
-JC(JCMP_RI, op_jne_ri, RI, !=)
+#define CO(X, name, B, ...) X(name, B, __VA_ARGS__)
+CO(JCMP_RR, op_jlt_rr, RR, <)
+CO(JCMP_RR, op_jle_rr, RR, <=)
+CO(JCMP_RR, op_jgt_rr, RR, >)
+CO(JCMP_RR, op_jge_rr, RR, >=)
+CO(JCMP_RR, op_jeq_rr, RR, ==)
+CO(JCMP_RR, op_jne_rr, RR, !=)
+CO(JCMP_RI, op_jlt_ri, RI, <)
+CO(JCMP_RI, op_jle_ri, RI, <=)
+CO(JCMP_RI, op_jgt_ri, RI, >)
+CO(JCMP_RI, op_jge_ri, RI, >=)
+CO(JCMP_RI, op_jeq_ri, RI, ==)
+CO(JCMP_RI, op_jne_ri, RI, !=)
 
 PN int64_t op_jump(Reg *r, St *st) { JUMP; }
 
@@ -1046,7 +1017,6 @@ PN int64_t op_declare_int(Reg *r, St *st) {
     }
 #define CO_RI(name, BI, BO, BF, BN, ...) COMPOUND(name, BI, BO, BF, BN, 0, __VA_ARGS__)
 #define CO_RR(name, BI, BO, BF, BN, ...) COMPOUND(name, BI, BO, BF, BN, 0, __VA_ARGS__) COMPOUND(name##_tb, BI, BO, BF, BN, 1, __VA_ARGS__)
-#define CO(X, name, B, ...) X(name, B, __VA_ARGS__)
 CO(CO_RI, op_cadd_ri, RI, __builtin_add_overflow, +)
 CO(CO_RI, op_csub_ri, RI, __builtin_sub_overflow, -)
 CO(CO_RI, op_cmul_ri, RI, __builtin_mul_overflow, *)
@@ -1172,11 +1142,9 @@ HOPS(ENV_GET, op_env_get)
             if (!COUNTS(v)) SLOW;                                                      \
             *count(v) -= 1;                                                            \
         }                                                                              \
-        uint64_t w0 = a->w[0], w1 = a->w[1], w2 = a->w[2];                             \
+        WORDS(a);                                                                      \
         EMPTY(a);                                                                      \
-        v->w[0] = w0;                                                                  \
-        v->w[1] = w1;                                                                  \
-        v->w[2] = w2;                                                                  \
+        PUT3(v);                                                                       \
         NEXT;                                                                          \
     }
 HOPS(ENV_SET, op_env_set)
@@ -1466,11 +1434,9 @@ CALL_REST(op_call_named, SLOW)
                 else LET_REG(_JIT_IMM);                                                    \
             }                                                                              \
         }                                                                                  \
-        uint64_t w0 = v->w[0], w1 = v->w[1], w2 = v->w[2];                                 \
+        WORDS(v);                                                                          \
         EMPTY(v);                                                                          \
-        d->w[0] = w0;                                                                      \
-        d->w[1] = w1;                                                                      \
-        d->w[2] = w2;                                                                      \
+        PUT3(d);                                                                           \
         NEXT;                                                                              \
     }
 CALLED(op_called, 0)

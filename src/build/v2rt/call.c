@@ -151,7 +151,6 @@ out:
     return 0;
 }
 
-/* bind_spec for a builtin or a method: every parameter gets a value, defaults filled in. */
 /* Builtins and methods have at most this many parameters (the interpreter's tables: 4 today). */
 #define MAX_PARAMS 16
 
@@ -184,6 +183,7 @@ static int bind_plain(const Param *ps, int np, V *pos, int n, int nn, V *a) {
     return 1;
 }
 
+/* A builtin's or a method's arguments: every parameter gets a value, defaults filled in. */
 static int bind_spec(const char *fname, const Param *ps, int np, V *pos, int n, V *named, Str *const *names, int nn, V *a) {
     if (bind_plain(ps, np, pos, n, nn, a)) return 0;
     BParam bp[MAX_PARAMS];

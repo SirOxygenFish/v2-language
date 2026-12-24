@@ -86,7 +86,7 @@ typedef struct V2Prog {
     int (*depth)(void);
     void (*frame)(int i, const char **name, size_t *name_len, const char **file, size_t *file_len, int *line);
     /* What a name is where the block being run is: 0 nothing, 1 the builtin of that name, 2 a
-     * func, 3 a function or an object of a language, 4 another variable. */
+     * func, 3 a function or an object of a language, 4 another variable, 5 a native pointer. */
     int (*name)(const char *name, size_t n);
     /* A file's top-level name by now (13.6): 0 not declared (yet), 1 a variable, 2 a constant,
      * its value in *out. `file` is the runtime's id of the file. */

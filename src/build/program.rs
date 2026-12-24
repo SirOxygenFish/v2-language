@@ -28,6 +28,7 @@ use crate::syntax::{check, lexer, parser};
 /// The runtime, written out with the generated code.
 const RUNTIME: &[(&str, &str)] = &[
     ("v2rt.h", include_str!("v2rt/v2rt.h")),
+    ("bytes.h", include_str!("v2rt/bytes.h")),
     ("value.c", include_str!("v2rt/value.c")),
     ("ops.c", include_str!("v2rt/ops.c")),
     ("access.c", include_str!("v2rt/access.c")),

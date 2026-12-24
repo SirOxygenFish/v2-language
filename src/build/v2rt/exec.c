@@ -14,7 +14,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-uint32_t v2_utf8_next(const char *s, size_t n, size_t *i);
 void v2_joined_path(Buf *out, const char *cwd, const char *name, size_t n);
 int v2_extension(const char *s, size_t n, size_t *k, size_t *e);
 extern char **environ;
@@ -22,38 +21,12 @@ extern char **environ;
 /* The group of the program exec runs, for the stop path (6.5): killed with V2. */
 volatile pid_t v2_exec_group;
 
-static size_t read_cap(void) {
-#ifdef V2_DEBUG
-    const char *t = getenv("V2_TEST_MAX_READ");
-    if (t && *t) {
-        char *end;
-        unsigned long long v = strtoull(t, &end, 10);
-        if (!*end && *t != '-' && *t != '+') return (size_t)v;
-    }
-#endif
-    return (size_t)1 << 30;
-}
-
-char *v2_os_path(const char *p, size_t n);
-
-/* stat and access of a path as the OS is given it (v2_os_path). */
-static int os_stat(const char *p, struct stat *st) {
-    char *z = v2_os_path(p, strlen(p));
-    int r = stat(z, st);
-    free(z);
-    return r;
-}
-
-static int os_access(const char *p, int mode) {
-    char *z = v2_os_path(p, strlen(p));
-    int r = access(z, mode);
-    free(z);
-    return r;
-}
+void v2_stop_signals(int how, sigset_t *old); /* builtins.c */
+int v2_thread(pthread_t *t, void *(*f)(void *), void *arg);
 
 static int is_regular(const char *p) {
     struct stat st;
-    return os_stat(p, &st) == 0 && S_ISREG(st.st_mode);
+    return stat(p, &st) == 0 && S_ISREG(st.st_mode);
 }
 
 static int has_sep(const char *s, size_t n) { return memchr(s, '/', n) || memchr(s, '\\', n); }
@@ -81,7 +54,7 @@ static int first_program(const char *name, size_t n, const char *path, const cha
             v2_buf_add(&p, d, dn);
             if (p.p[p.len - 1] != '/') v2_buf_add(&p, "/", 1);
             v2_buf_add(&p, name, n);
-            if (is_regular(p.p) && os_access(p.p, X_OK) == 0) {
+            if (is_regular(p.p) && access(p.p, X_OK) == 0) {
                 *out = p;
                 return 1;
             }
@@ -106,7 +79,7 @@ static int shell_command_hint(Str *name, Str **words, size_t nw, Buf *h) {
     int found = 0;
     for (size_t i = 0; i < sizeof SH / sizeof *SH && !found; i++) found = lower_is(name->p, name->len, SH[i]);
     if (!found) return 0;
-    if (lower_is(name->p, name->len, "cd") || lower_is(name->p, name->len, "chdir")) {
+    if (lower_is(name->p, name->len, "cd")) {
         Buf line = {0};
         v2_buf_str(&line, "cd ");
         if (nw > 1) v2_buf_add(&line, words[1]->p, words[1]->len);
@@ -168,22 +141,9 @@ static int script_call(const char *name, size_t n, Buf *call, Buf *ext) {
  * alone). */
 static int unmarked_hint(const char *file, const char *shown, size_t sn, int bare, Buf *h) {
     struct stat st;
-    if (os_stat(file, &st) || !S_ISREG(st.st_mode) || (st.st_mode & 0111)) return 0;
+    if (stat(file, &st) || !S_ISREG(st.st_mode) || (st.st_mode & 0111)) return 0;
     Buf word = {0};
-    int plain = 1;
-    for (size_t i = 0; i < sn; i++) {
-        char c = shown[i];
-        if (!(((c | 32) >= 'a' && (c | 32) <= 'z') || (c >= '0' && c <= '9') || (c && strchr("._/-+", c)))) plain = 0;
-    }
-    if (plain) v2_buf_add(&word, shown, sn);
-    else {
-        v2_buf_add(&word, "'", 1);
-        for (size_t i = 0; i < sn; i++) {
-            if (shown[i] == '\'') v2_buf_str(&word, "'\\''");
-            else v2_buf_add(&word, shown + i, 1);
-        }
-        v2_buf_add(&word, "'", 1);
-    }
+    v2_shell_word(&word, shown, sn);
     Buf q = {0}, mark = {0}, call = {0}, ext = {0};
     v2_quoted(&q, shown, sn);
     if (bare) {
@@ -224,24 +184,9 @@ static int npm_tool(const char *name, size_t n, const char *cwd) {
         if (!slash) break;
         d.len = slash == d.p ? 1 : (size_t)(slash - d.p);
         d.p[d.len] = 0;
-        if (d.len == 1 && d.p[0] == '/') {
-            /* the root itself, once */
-            Buf r = {0};
-            v2_buf_str(&r, "/node_modules/.bin/");
-            v2_buf_add(&r, name, n);
-            there = is_regular(r.p);
-            free(r.p);
-            free(d.p);
-            return there;
-        }
     }
     free(d.p);
     return 0;
-}
-
-static int is_space(uint32_t c) {
-    return (c >= 9 && c <= 13) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
-           c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
 }
 
 /* -- running it (process.rs run_captured_as) ------------------------------------------------------ */
@@ -323,20 +268,6 @@ static void *writer(void *arg) {
     return NULL;
 }
 
-/* A thread with the stop signals blocked: only the program's thread takes them. */
-static int start_thread(pthread_t *t, void *(*f)(void *), void *arg) {
-    sigset_t set, old;
-    sigemptyset(&set);
-    sigaddset(&set, SIGINT);
-    sigaddset(&set, SIGTERM);
-    sigaddset(&set, SIGHUP);
-    sigaddset(&set, SIGQUIT);
-    pthread_sigmask(SIG_BLOCK, &set, &old);
-    int r = pthread_create(t, NULL, f, arg);
-    pthread_sigmask(SIG_SETMASK, &old, NULL);
-    return r;
-}
-
 /* A child's output as text: UTF-16 after its byte-order mark, else UTF-8 (what isn't, U+FFFD). */
 static Str *child_text(const char *p, size_t n) {
     const unsigned char *b = (const unsigned char *)p;
@@ -357,28 +288,7 @@ static Str *child_text(const char *p, size_t n) {
                 }
             }
             if (c >= 0xD800 && c <= 0xDFFF) c = 0xFFFD;
-            char e[4];
-            size_t len;
-            if (c < 0x80) {
-                e[0] = (char)c;
-                len = 1;
-            } else if (c < 0x800) {
-                e[0] = (char)(0xC0 | c >> 6);
-                e[1] = (char)(0x80 | (c & 0x3F));
-                len = 2;
-            } else if (c < 0x10000) {
-                e[0] = (char)(0xE0 | c >> 12);
-                e[1] = (char)(0x80 | ((c >> 6) & 0x3F));
-                e[2] = (char)(0x80 | (c & 0x3F));
-                len = 3;
-            } else {
-                e[0] = (char)(0xF0 | c >> 18);
-                e[1] = (char)(0x80 | ((c >> 12) & 0x3F));
-                e[2] = (char)(0x80 | ((c >> 6) & 0x3F));
-                e[3] = (char)(0x80 | (c & 0x3F));
-                len = 4;
-            }
-            v2_buf_add(&out, e, len);
+            v2_utf8_put(&out, c);
         }
         if ((n - 2) & 1) v2_buf_str(&out, "\xEF\xBF\xBD");
         return v2_buf_take(&out);
@@ -434,10 +344,7 @@ static char **child_env(void) {
 /* Run the program at `path` with `argv` (argv[0] the name as written); 0, or the errno that kept
  * it from starting. */
 static int run(const char *path, char **argv, const char *input, size_t in_len, int has_input, Ran *r) {
-    /* The environment the child gets: a Python program writes UTF-8 to the pipe unless the user
-     * chose otherwise. */
     char **envp = child_env();
-    char *os = v2_os_path(path, strlen(path));
     int in[2] = {-1, -1}, out[2], err[2], rep[2];
     if (has_input) {
         if (pipe2(in, O_CLOEXEC)) return errno;
@@ -448,27 +355,20 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
     if (pipe2(out, O_CLOEXEC) || pipe2(err, O_CLOEXEC) || pipe2(rep, O_CLOEXEC)) {
         int e = errno;
         free(envp);
-        free(os);
         return e;
     }
     pid_t host = getpid();
     /* The stop signals wait from the fork until the child is v2_exec_group, as v2 spawns under the
      * watchdog's lock (6.5): a stop in between found no group while the child's program started
      * its own (`sh -c "sleep 60 &"`), which outlived the program. Only this thread takes them. */
-    sigset_t stops, old_mask;
-    sigemptyset(&stops);
-    sigaddset(&stops, SIGINT);
-    sigaddset(&stops, SIGTERM);
-    sigaddset(&stops, SIGHUP);
-    sigaddset(&stops, SIGQUIT);
-    pthread_sigmask(SIG_BLOCK, &stops, &old_mask);
+    sigset_t old_mask;
+    v2_stop_signals(SIG_BLOCK, &old_mask);
     pid_t pid = fork();
     if (pid > 0) v2_exec_group = pid;
     if (pid != 0) pthread_sigmask(SIG_SETMASK, &old_mask, NULL);
     if (pid < 0) {
         int e = errno;
         free(envp);
-        free(os);
         return e;
     }
     if (pid == 0) {
@@ -494,7 +394,7 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
          * started stay ignored. */
         if (!e) {
             environ = envp;
-            execvp(os, argv);
+            execvp(path, argv);
             e = errno;
         }
         ssize_t w = write(rep[1], &e, sizeof e);
@@ -502,7 +402,6 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
         _exit(1);
     }
     free(envp);
-    free(os);
     close(in[0]);
     close(out[1]);
     close(err[1]);
@@ -530,7 +429,7 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
         }
     }
 #endif
-    size_t cap = read_cap();
+    size_t cap = v2_read_cap();
     Reader ro = {out[0], pid, cap, {0}, 0}, re = {err[0], pid, cap, {0}, 0};
     pthread_t to, te, tw;
     if (has_input) {
@@ -539,16 +438,16 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
         w->n = in_len;
         w->p = v2_alloc(in_len ? in_len : 1);
         memcpy(w->p, input, in_len);
-        if (start_thread(&tw, writer, w) == 0) pthread_detach(tw);
+        if (v2_thread(&tw, writer, w) == 0) pthread_detach(tw);
         else {
             close(in[1]);
             free(w->p);
             free(w);
         }
     }
-    int ok_o = start_thread(&to, reader, &ro) == 0;
+    int ok_o = v2_thread(&to, reader, &ro) == 0;
     if (!ok_o) reader(&ro);
-    int ok_e = start_thread(&te, reader, &re) == 0;
+    int ok_e = v2_thread(&te, reader, &re) == 0;
     if (!ok_e) reader(&re);
     int status = 0;
     /* Waited for unreaped, so its group's number isn't reused while the group is killed. */
@@ -595,7 +494,7 @@ int v2b_exec(V *a, int site, V *out) {
             while (i <= s->len) {
                 size_t at = i;
                 uint32_t c = i < s->len ? v2_utf8_next(s->p, s->len, &i) : (i++, ' ');
-                if (is_space(c) || at == s->len) {
+                if (v2_is_space(c) || at == s->len) {
                     if (in) {
                         if (nw == cap) words = v2_realloc(words, (cap *= 2) * sizeof *words);
                         words[nw++] = v2_str_new(s->p + start, at - start);
@@ -683,7 +582,7 @@ int v2b_exec(V *a, int site, V *out) {
             Buf p = {0};
             v2_joined_path(&p, cwd, name->p, name->len);
             struct stat st;
-            int there = os_stat(p.p, &st) == 0;
+            int there = stat(p.p, &st) == 0;
             if (there && S_ISDIR(st.st_mode)) {
                 v2_buf_fmt(&msg, "exec: cannot start '%s': it is a folder, not a program", name->p);
                 r = io_hint(&msg, NULL);

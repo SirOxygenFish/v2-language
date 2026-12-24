@@ -127,20 +127,26 @@ static void *flusher(void *arg) {
     return NULL;
 }
 
-/* A thread that never takes the stop signals: only the program's thread does (6.5). */
-static int helper_thread(void *(*f)(void *)) {
-    sigset_t set, old;
+/* The stop signals (6.5) blocked or unblocked in this thread; *old, unless NULL: the mask before.
+ * Only the program's thread takes them, as only v2's interpreter thread does, so a program can't
+ * run on past one while another thread handles it (exec's program just killed, say). */
+void v2_stop_signals(int how, sigset_t *old) {
+    sigset_t set;
     sigemptyset(&set);
     sigaddset(&set, SIGINT);
     sigaddset(&set, SIGTERM);
     sigaddset(&set, SIGHUP);
     sigaddset(&set, SIGQUIT);
-    pthread_sigmask(SIG_BLOCK, &set, &old);
-    pthread_t t;
-    int r = pthread_create(&t, NULL, f, NULL);
+    pthread_sigmask(how, &set, old);
+}
+
+/* A thread that never takes the stop signals: 0, or the errno. */
+int v2_thread(pthread_t *t, void *(*f)(void *), void *arg) {
+    sigset_t old;
+    v2_stop_signals(SIG_BLOCK, &old);
+    int r = pthread_create(t, NULL, f, arg);
     pthread_sigmask(SIG_SETMASK, &old, NULL);
-    if (!r) pthread_detach(t);
-    return r == 0;
+    return r;
 }
 
 /* A failed write's IOError; what it couldn't write goes with it (6.5). */
@@ -159,11 +165,8 @@ static int native_first(void) {
     return V2_CARRY ? v2_carried_flush_native() : 0;
 }
 
-int v2_out(const char *p, size_t n) {
-    if (out_tty < 0) out_tty = isatty(1);
-    int ne = native_first();
-    if (ne) return out_raise(ne);
-    pthread_mutex_lock(&out_mu);
+/* p after what is held; out_mu is taken. */
+static inline __attribute__((always_inline)) void hold(const char *p, size_t n) {
     if (out_len + n + 1 > out_cap) {
         size_t cap = out_cap ? out_cap : OUT_CAP;
         while (cap < out_len + n + 1) cap *= 2;
@@ -172,8 +175,20 @@ int v2_out(const char *p, size_t n) {
     }
     memcpy(out_buf + out_len, p, n);
     out_len += n;
+}
+
+int v2_out(const char *p, size_t n) {
+    if (out_tty < 0) out_tty = isatty(1);
+    int ne = native_first();
+    if (ne) return out_raise(ne);
+    pthread_mutex_lock(&out_mu);
+    hold(p, n);
     if (!out_tty && out_len < OUT_CAP && now() - last_flush < 0.1) {
-        if (!flusher_up) flusher_up = helper_thread(flusher) ? 1 : -1;
+        if (!flusher_up) {
+            pthread_t t;
+            flusher_up = v2_thread(&t, flusher, NULL) ? -1 : 1;
+            if (flusher_up == 1) pthread_detach(t);
+        }
         flusher_wake = 1;
         pthread_cond_signal(&out_cv);
         pthread_mutex_unlock(&out_mu);
@@ -190,14 +205,7 @@ int v2_out_now(const char *p, size_t n) {
     int ne = native_first();
     if (ne) return out_raise(ne);
     pthread_mutex_lock(&out_mu);
-    if (out_len + n + 1 > out_cap) {
-        size_t cap = out_cap ? out_cap : OUT_CAP;
-        while (cap < out_len + n + 1) cap *= 2;
-        out_buf = v2_realloc(out_buf, cap);
-        out_cap = cap;
-    }
-    memcpy(out_buf + out_len, p, n);
-    out_len += n;
+    hold(p, n);
     int e = drain_locked();
     last_flush = now();
     pthread_mutex_unlock(&out_mu);
@@ -267,12 +275,10 @@ int v2_errout(const char *p, size_t n) {
     return 0;
 }
 
-static int same_stream(void) {
+int v2_same_stream(void) {
     struct stat a, b;
     return fstat(1, &a) == 0 && fstat(2, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
-
-int v2_same_stream(void) { return same_stream(); }
 
 /* V2's own text for stderr (a report, a note): a write that fails is ignored, as v2's stderr!
  * ignores it; only the program's own stderr text ends the run when its reader went away. */
@@ -286,7 +292,7 @@ void v2_report_text(const char *p, size_t n) {
 /* Before a report of V2's own: a line break when the program left its line unfinished (2.4). */
 void v2_start_line(void) {
     int any = last_byte && last_byte != '\n', err = last_err_byte && last_err_byte != '\n';
-    if ((any || err) && (same_stream() ? any : err)) v2_report_text("\n", 1);
+    if ((any || err) && (v2_same_stream() ? any : err)) v2_report_text("\n", 1);
 }
 
 /* The end of the run's output (6.5): what can't be written is reported, before an uncaught
@@ -333,7 +339,6 @@ char **g_argv;
 static Str *exe_dir;
 const char *v2_program_dir;
 
-/* Text that may not be UTF-8, with U+FFFD for each bad sequence (lossy, as Rust decodes). */
 /* Text as Rust's String::from_utf8_lossy makes it: each maximal invalid part (a lead byte and
  * the continuation bytes it allows, cut short) one U+FFFD. */
 Str *v2_lossy(const char *s, size_t n) {
@@ -487,19 +492,6 @@ int v2_run_entry(void) {
 char *v2_stack_base;
 size_t v2_stack_limit, v2_stack_size;
 
-/* The stop signals (6.5): only the program's thread takes them, as only v2's interpreter thread
- * does, so a program can't run on past one while another thread handles it (exec's program just
- * killed, say). */
-static void stop_signals(int how) {
-    sigset_t set;
-    sigemptyset(&set);
-    sigaddset(&set, SIGINT);
-    sigaddset(&set, SIGTERM);
-    sigaddset(&set, SIGHUP);
-    sigaddset(&set, SIGQUIT);
-    pthread_sigmask(how, &set, NULL);
-}
-
 /* How much of the main thread's stack the program may use when no thread of its own could start
    (a memory limit, ulimit -v): half the address space still free (the heap needs the rest), at
    most `most` and within the stack's own limit, in whole MiB (so programs of slightly different
@@ -533,7 +525,7 @@ __attribute__((noinline)) static void touch_stack(size_t n) {
 }
 
 static void *thread_main(void *code) {
-    stop_signals(SIG_UNBLOCK);
+    v2_stop_signals(SIG_UNBLOCK, NULL);
     /* the frame's own address: a local's may be elsewhere (ASan's fake stacks) */
     v2_stack_base = __builtin_frame_address(0);
     *(int *)code = v2_run_entry();
@@ -675,7 +667,7 @@ int v2_main(int argc, char **argv, const Program *p) {
     pthread_attr_init(&attr);
     size_t sizes[] = {(size_t)256 << 20, (size_t)64 << 20, (size_t)16 << 20};
     int started = 0;
-    stop_signals(SIG_BLOCK);
+    v2_stop_signals(SIG_BLOCK, NULL);
     for (int i = 0; i < 3 && !started; i++) {
         v2_stack_size = sizes[i];
         v2_stack_limit = sizes[i] / 8 * 7;
@@ -697,27 +689,6 @@ int v2_main(int argc, char **argv, const Program *p) {
     v2_exit(code);
 }
 
-/* -- argument helpers --------------------------------------------------------------------------- */
-
-static int str_arg(V v, const char *f, const char *param, Str **out) {
-    if (V2_HANDLE(v)) return v2_str_handle_fail(f, param);
-    if (v.t != T_STR) return v2_fail("TypeError", "%s() argument '%s' must be a str, got %s", f, param, v2_type_name(v));
-    *out = (Str *)v.o;
-    return 0;
-}
-
-static int bool_arg(V v, const char *f, const char *param, int *out) {
-    if (v.t != T_BOOL) return v2_fail("TypeError", "%s() argument '%s' must be a bool, got %s", f, param, v2_type_name(v));
-    *out = (int)v.i;
-    return 0;
-}
-
-static int int_arg(V v, const char *f, const char *param, int64_t *out) {
-    if (v.t != T_INT) return v2_fail("TypeError", "%s() argument '%s' must be an int, got %s", f, param, v2_type_name(v));
-    *out = v.i;
-    return 0;
-}
-
 /* -- builtins (5.10) ---------------------------------------------------------------------------- */
 
 int v2_not_built(V *a, int site, V *out) {
@@ -730,7 +701,7 @@ int v2_not_built(V *a, int site, V *out) {
 int v2b_print(V *a, int site, V *out) {
     Str *sep, *end;
     int on_stderr;
-    if (str_arg(a[1], "print", "sep", &sep) || str_arg(a[2], "print", "end", &end) || bool_arg(a[3], "print", "stderr", &on_stderr)) return 1;
+    if (v2_arg_str(a[1], "print", "sep", &sep) || v2_arg_str(a[2], "print", "end", &end) || v2_arg_bool(a[3], "print", "stderr", &on_stderr)) return 1;
     List *values = (List *)a[0].o;
     Buf b = {0};
     for (size_t i = 0; i < values->len; i++) {
@@ -757,7 +728,7 @@ int v2b_print(V *a, int site, V *out) {
 int v2b_error(V *a, int site, V *out) {
     (void)site;
     Str *kind, *msg;
-    if (str_arg(a[0], "error", "type", &kind)) return 1;
+    if (v2_arg_str(a[0], "error", "type", &kind)) return 1;
     if (!kind->len) return v2_fail("ValueError", "error() argument 'type' must not be empty");
     if (a[1].t == T_NULL)
         {
@@ -769,7 +740,7 @@ int v2b_error(V *a, int site, V *out) {
             v2_buf_str(&m, "\" throws a plain Error");
             return v2_fail_str("ArityError", v2_buf_take(&m));
         }
-    if (str_arg(a[1], "error", "message", &msg)) return 1;
+    if (v2_arg_str(a[1], "error", "message", &msg)) return 1;
     kind->h.rc++;
     msg->h.rc++;
     v2_inc(a[2]);
@@ -823,35 +794,6 @@ static int null_number(const char *f) {
                         "%s() can't convert null", f);
 }
 
-static int is_ws(unsigned char c) { return c == ' ' || (c >= 9 && c <= 13); }
-
-/* Rust's str::trim (Unicode whitespace; the ASCII ones and the common others). */
-static void trim(const char *p, size_t n, const char **tp, size_t *tn) {
-    size_t a = 0, b = n;
-    for (;;) {
-        if (a < b && is_ws((unsigned char)p[a])) { a++; continue; }
-        if (a + 1 < b && (unsigned char)p[a] == 0xC2 && ((unsigned char)p[a + 1] == 0x85 || (unsigned char)p[a + 1] == 0xA0)) { a += 2; continue; }
-        if (a + 2 < b && (unsigned char)p[a] == 0xE2 && (unsigned char)p[a + 1] == 0x80 &&
-            (((unsigned char)p[a + 2] >= 0x80 && (unsigned char)p[a + 2] <= 0x8A) || (unsigned char)p[a + 2] == 0xA8 || (unsigned char)p[a + 2] == 0xA9 || (unsigned char)p[a + 2] == 0xAF)) { a += 3; continue; }
-        if (a + 2 < b && (unsigned char)p[a] == 0xE3 && (unsigned char)p[a + 1] == 0x80 && (unsigned char)p[a + 2] == 0x80) { a += 3; continue; }
-        if (a + 2 < b && (((unsigned char)p[a] == 0xE1 && (unsigned char)p[a + 1] == 0x9A && (unsigned char)p[a + 2] == 0x80) ||
-                          ((unsigned char)p[a] == 0xE2 && (unsigned char)p[a + 1] == 0x81 && (unsigned char)p[a + 2] == 0x9F))) { a += 3; continue; }
-        break;
-    }
-    for (;;) {
-        if (b > a && is_ws((unsigned char)p[b - 1])) { b--; continue; }
-        if (b >= a + 2 && (unsigned char)p[b - 2] == 0xC2 && ((unsigned char)p[b - 1] == 0x85 || (unsigned char)p[b - 1] == 0xA0)) { b -= 2; continue; }
-        if (b >= a + 3 && (unsigned char)p[b - 3] == 0xE2 && (unsigned char)p[b - 2] == 0x80 &&
-            (((unsigned char)p[b - 1] >= 0x80 && (unsigned char)p[b - 1] <= 0x8A) || (unsigned char)p[b - 1] == 0xA8 || (unsigned char)p[b - 1] == 0xA9 || (unsigned char)p[b - 1] == 0xAF)) { b -= 3; continue; }
-        if (b >= a + 3 && (unsigned char)p[b - 3] == 0xE3 && (unsigned char)p[b - 2] == 0x80 && (unsigned char)p[b - 1] == 0x80) { b -= 3; continue; }
-        if (b >= a + 3 && (((unsigned char)p[b - 3] == 0xE1 && (unsigned char)p[b - 2] == 0x9A && (unsigned char)p[b - 1] == 0x80) ||
-                           ((unsigned char)p[b - 3] == 0xE2 && (unsigned char)p[b - 2] == 0x81 && (unsigned char)p[b - 1] == 0x9F))) { b -= 3; continue; }
-        break;
-    }
-    *tp = p + a;
-    *tn = b - a;
-}
-
 int v2b_int(V *a, int site, V *out) {
     (void)site;
     V x = a[0];
@@ -872,9 +814,9 @@ int v2b_int(V *a, int site, V *out) {
     }
     case T_STR: {
         Str *s = (Str *)x.o;
-        const char *t;
-        size_t n;
-        trim(s->p, s->len, &t, &n);
+        const char *t = s->p;
+        size_t n = s->len;
+        v2_trim(&t, &n);
         size_t i = n && (t[0] == '+' || t[0] == '-') ? 1 : 0;
         int ok = i < n;
         for (size_t k = i; k < n && ok; k++) ok = t[k] >= '0' && t[k] <= '9';
@@ -951,10 +893,10 @@ int v2b_float(V *a, int site, V *out) {
     case T_BOOL: v2_put(out, v2_float((double)x.i)); return 0;
     case T_STR: {
         Str *s = (Str *)x.o;
-        const char *t;
-        size_t n;
+        const char *t = s->p;
+        size_t n = s->len;
         double d;
-        trim(s->p, s->len, &t, &n);
+        v2_trim(&t, &n);
         if (!v2_parse_f64(t, n, &d)) {
             quoted_fail("invalid float: '", s, "'");
             v2_number_hint(t, n, 0);
@@ -978,7 +920,7 @@ int v2_range_bounds(V *g, int n, int site, int64_t *start, int64_t *step, uint64
     else if (n == 3) { s = g[0]; e = g[1]; st = g[2]; }
     else return v2_fail("ArityError", "range() takes 3 positional arguments but %d were given", n);
     int64_t a, b, c;
-    if (int_arg(s, "range", "start", &a) || int_arg(e, "range", "end", &b) || int_arg(st, "range", "step", &c)) return 1;
+    if (v2_arg_int(s, "range", "start", &a) || v2_arg_int(e, "range", "end", &b) || v2_arg_int(st, "range", "step", &c)) return 1;
     if (c == 0) return v2_fail("ValueError", "range() step must not be zero");
     __int128 span = (__int128)b - a;
     __int128 cnt = 0;
@@ -1023,7 +965,7 @@ int v2b_exit(V *a, int site, V *out) {
     (void)site;
     (void)out;
     int64_t code;
-    if (int_arg(a[0], "exit", "code", &code)) return 1;
+    if (v2_arg_int(a[0], "exit", "code", &code)) return 1;
     if (code < INT32_MIN || code > INT32_MAX)
         return v2_fail_hint("ValueError", "exit() takes a code from -2147483648 to 2147483647, and a shell sees only 0-255: use those for a code a shell checks",
                             "exit code %lld is out of range", (long long)code);
@@ -1033,7 +975,7 @@ int v2b_exit(V *a, int site, V *out) {
 int v2b_assert(V *a, int site, V *out) {
     (void)site;
     Str *msg;
-    if (str_arg(a[1], "assert", "message", &msg)) return 1;
+    if (v2_arg_str(a[1], "assert", "message", &msg)) return 1;
     if (v2_truthy(a[0])) {
         v2_put(out, V2_NULLV);
         return 0;
@@ -1045,7 +987,7 @@ int v2b_assert(V *a, int site, V *out) {
 int v2b_env(V *a, int site, V *out) {
     (void)site;
     Str *name;
-    if (str_arg(a[0], "env", "name", &name)) return 1;
+    if (v2_arg_str(a[0], "env", "name", &name)) return 1;
     if (memchr(name->p, 0, name->len)) {
         Buf q = {0};
         v2_quoted(&q, name->p, name->len);
@@ -1202,7 +1144,7 @@ static int round_exact(double x, int64_t digits, double *out) {
 int v2b_round(V *a, int site, V *out) {
     (void)site;
     int64_t digits;
-    if (int_arg(a[1], "round", "digits", &digits)) return 1;
+    if (v2_arg_int(a[1], "round", "digits", &digits)) return 1;
     if (digits < 0) return v2_fail("ValueError", "round() argument 'digits' must be >= 0, got %lld", (long long)digits);
     if (a[0].t == T_INT) {
         v2_put(out, a[0]);
@@ -1246,7 +1188,7 @@ int v2b_round(V *a, int site, V *out) {
 int v2b_div(V *a, int site, V *out) {
     (void)site;
     int64_t x, y;
-    if (int_arg(a[0], "div", "a", &x) || int_arg(a[1], "div", "b", &y)) return 1;
+    if (v2_arg_int(a[0], "div", "a", &x) || v2_arg_int(a[1], "div", "b", &y)) return 1;
     if (y == 0) return v2_fail("ValueError", "division by zero");
     if (x == INT64_MIN && y == -1) return v2_fail("ValueError", "integer overflow in div()");
     int64_t q = x / y;

@@ -205,13 +205,8 @@ void *v2_obj_new(size_t size, int kind) {
 /* -- strings ----------------------------------------------------------------------------------- */
 
 Str *v2_str_new(const char *p, size_t n) {
-    Str *s = v2_obj_new(sizeof(Str) + n + 1, T_STR);
-    s->len = n;
-    s->cap = 0;
-    s->chars = -1;
-    s->p = (char *)(s + 1);
+    Str *s = v2_str_alloc(n);
     if (n) memcpy(s->p, p, n);
-    s->p[n] = 0;
     return s;
 }
 
@@ -305,22 +300,6 @@ size_t v2_str_byte(Str *s, int64_t ch) {
 
 Str *v2_str_cstr(const char *p) { return v2_str_new(p, strlen(p)); }
 
-Str *v2_str_fmt(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    char small[256];
-    int n = vsnprintf(small, sizeof small, fmt, ap);
-    va_end(ap);
-    if (n < (int)sizeof small) return v2_str_new(small, (size_t)n);
-    char *big = v2_alloc((size_t)n + 1);
-    va_start(ap, fmt);
-    vsnprintf(big, (size_t)n + 1, fmt, ap);
-    va_end(ap);
-    Str *s = v2_str_new(big, (size_t)n);
-    free(big);
-    return s;
-}
-
 V v2_str(Str *s) { return v2_obj(T_STR, s); }
 
 int64_t v2_str_chars(Str *s) {
@@ -331,9 +310,7 @@ int64_t v2_str_chars(Str *s) {
 /* -- bytes, lists ------------------------------------------------------------------------------ */
 
 Bytes *v2_bytes_new(const uint8_t *p, size_t n) {
-    Bytes *b = v2_obj_new(sizeof(Bytes) + n + 1, T_BYTES);
-    b->len = n;
-    b->p = (uint8_t *)(b + 1);
+    Bytes *b = v2_bytes_alloc(n);
     if (n) memcpy(b->p, p, n);
     return b;
 }
@@ -759,7 +736,8 @@ int v2_shortest(double x, char *digits, int *e10, int even) {
         }
         from = 16;
     }
-    for (int p = from; p <= 17; p++) {
+    /* 17 digits end it: they read back, unless native code changed the rounding mode. */
+    for (int p = from;; p++) {
         snprintf(buf, sizeof buf, "%.*e", p - 1, x);
         int ok = strtod(buf, NULL) == x;
         if (!ok && p < 17) {
@@ -828,7 +806,7 @@ int v2_shortest(double x, char *digits, int *e10, int even) {
                 if (strtod(cand, NULL) == x) memcpy(buf, cand, strlen(cand) + 1);
             }
         }
-        if (ok) {
+        if (ok || p == 17) {
             char *e = strchr(buf, 'e');
             int n = 0;
             for (char *q = buf; q < e; q++)
@@ -839,15 +817,23 @@ int v2_shortest(double x, char *digits, int *e10, int even) {
             return n;
         }
     }
-    snprintf(buf, sizeof buf, "%.16e", x);
-    char *e = strchr(buf, 'e');
-    int n = 0;
-    for (char *q = buf; q < e; q++)
-        if (*q >= '0' && *q <= '9') digits[n++] = *q;
-    while (n > 1 && digits[n - 1] == '0') n--;
-    digits[n] = 0;
-    *e10 = atoi(e + 1) + 1;
-    return n;
+}
+
+/* The n digits d with the point after the first e of them: 0.0012, 1200.0, 12.5. */
+void v2_plain_digits(Buf *b, const char *d, int n, int e) {
+    if (e <= 0) {
+        v2_buf_str(b, "0.");
+        for (int i = 0; i < -e; i++) v2_buf_add(b, "0", 1);
+        v2_buf_add(b, d, (size_t)n);
+    } else if (n <= e) {
+        v2_buf_add(b, d, (size_t)n);
+        for (int i = n; i < e; i++) v2_buf_add(b, "0", 1);
+        v2_buf_str(b, ".0");
+    } else {
+        v2_buf_add(b, d, (size_t)e);
+        v2_buf_add(b, ".", 1);
+        v2_buf_add(b, d + e, (size_t)(n - e));
+    }
 }
 
 void v2_float_text(Buf *b, double x) {
@@ -871,19 +857,7 @@ void v2_float_text(Buf *b, double x) {
     int e;
     int n = v2_shortest(x, d, &e, 0);
     if (x >= 1e-4 && x < 1e16) {
-        if (e <= 0) {
-            v2_buf_str(b, "0.");
-            for (int i = 0; i < -e; i++) v2_buf_add(b, "0", 1);
-            v2_buf_add(b, d, (size_t)n);
-        } else if (n <= e) {
-            v2_buf_add(b, d, (size_t)n);
-            for (int i = n; i < e; i++) v2_buf_add(b, "0", 1);
-            v2_buf_str(b, ".0");
-        } else {
-            v2_buf_add(b, d, (size_t)e);
-            v2_buf_add(b, ".", 1);
-            v2_buf_add(b, d + e, (size_t)(n - e));
-        }
+        v2_plain_digits(b, d, n, e);
     } else {
         v2_buf_add(b, d, 1);
         if (n > 1) {
@@ -896,43 +870,19 @@ void v2_float_text(Buf *b, double x) {
 
 /* -- quoting (5.10) ---------------------------------------------------------------------------- */
 
-/* The next character of s at *i, as a code point. */
-static uint32_t next_cp(const char *s, size_t n, size_t *i) {
-    unsigned char c = (unsigned char)s[*i];
-    uint32_t cp;
-    int extra;
-    if (c < 0x80) { (*i)++; return c; }
-    if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; extra = 1; }
-    else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; extra = 2; }
-    else { cp = c & 0x07; extra = 3; }
-    (*i)++;
-    while (extra-- && *i < n) cp = (cp << 6) | ((unsigned char)s[(*i)++] & 0x3F);
-    return cp;
-}
-
-static int is_space_cp(uint32_t c) {
-    return (c >= 9 && c <= 13) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
-           c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
-}
-
-static int stand_in(uint32_t c) {
-    return (c >= 0xF001 && c <= 0xF01F) || c == 0xF022 || c == 0xF02A || c == 0xF03A || c == 0xF03C || c == 0xF03E ||
-           c == 0xF03F || c == 0xF05C || c == 0xF07C;
-}
-
 void v2_quoted(Buf *b, const char *s, size_t n) {
     v2_buf_add(b, "\"", 1);
     /* Code points first: a joiner looks at its neighbours. */
     size_t cap = n + 1, m = 0;
     uint32_t small[256];
     uint32_t *cps = cap <= 256 ? small : v2_alloc(cap * sizeof(uint32_t));
-    for (size_t i = 0; i < n;) cps[m++] = next_cp(s, n, &i);
+    for (size_t i = 0; i < n;) cps[m++] = v2_utf8_next(s, n, &i);
     size_t byte = 0;
     for (size_t k = 0; k < m; k++) {
         uint32_t c = cps[k];
         size_t start = byte;
         size_t tmp = byte;
-        next_cp(s, n, &tmp);
+        v2_utf8_next(s, n, &tmp);
         byte = tmp;
         switch (c) {
         case '"': v2_buf_str(b, "\\\""); continue;
@@ -942,14 +892,14 @@ void v2_quoted(Buf *b, const char *s, size_t n) {
         case '\t': v2_buf_str(b, "\\t"); continue;
         }
         if (c == 0x200C || c == 0x200D) {
-            int before = k > 0 && cps[k - 1] >= 0x80 && !is_space_cp(cps[k - 1]);
-            int after = k + 1 < m && cps[k + 1] >= 0x80 && !is_space_cp(cps[k + 1]);
+            int before = k > 0 && cps[k - 1] >= 0x80 && !v2_is_space(cps[k - 1]);
+            int after = k + 1 < m && cps[k + 1] >= 0x80 && !v2_is_space(cps[k + 1]);
             if (before && after) {
                 v2_buf_add(b, s + start, byte - start);
                 continue;
             }
         }
-        if (c < 0x20 || (c >= 0x7F && c <= 0x9F) || stand_in(c) || c == 0xA0 || c == 0xAD || c == 0x1680 ||
+        if (c < 0x20 || (c >= 0x7F && c <= 0x9F) || v2_is_stand_in(c) || c == 0xA0 || c == 0xAD || c == 0x1680 ||
             (c >= 0x2000 && c <= 0x200F) || (c >= 0x2028 && c <= 0x202F) || (c >= 0x205F && c <= 0x2064) || c == 0x3000 ||
             c == 0xFEFF) {
             v2_buf_fmt(b, "\\u{%x}", c);

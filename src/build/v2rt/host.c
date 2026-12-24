@@ -2,8 +2,7 @@
  * this program as a shared object and calls v2_carried; the program asks it for what its blocks
  * need (V2Host), and it calls the V2 functions blocks were given (V2Prog). Only programs built
  * with V2_CARRIED have this file. */
-#include "v2rt.h"
-
+#include "bytes.h"
 #include "v2host.h"
 
 #include <setjmp.h>
@@ -29,21 +28,6 @@ enum { X_NULL, X_FALSE, X_TRUE, X_INT, X_FLOAT, X_STR, X_BYTES, X_LIST, X_DICT, 
 #define X_DEPTH 1024
 enum { HOST_FUNC = 1, HOST_CALLABLE = 2, HOST_NATIVE = 4 };
 
-static void put_u8(Buf *b, int x) {
-    char c = (char)x;
-    v2_buf_add(b, &c, 1);
-}
-static void put_u32(Buf *b, uint32_t x) { v2_buf_add(b, (const char *)&x, 4); }
-static void put_u64(Buf *b, uint64_t x) { v2_buf_add(b, (const char *)&x, 8); }
-static void put_text(Buf *b, const char *p, size_t n) {
-    put_u64(b, n);
-    if (n) v2_buf_add(b, p, n);
-}
-static void put_str(Buf *b, Str *s) { put_text(b, s->p, s->len); }
-static void put_opt(Buf *b, Str *s) {
-    put_u8(b, s != NULL);
-    if (s) put_str(b, s);
-}
 /* A list's head: its items follow. id 0: one made here, which nothing refers to. */
 static void put_list(Buf *b, void *id, size_t n) {
     put_u8(b, X_LIST);
@@ -246,27 +230,10 @@ typedef struct Rd {
     size_t n, cap;
 } Rd;
 
-static int rd_u8(Rd *r) { return *r->p++; }
-static uint32_t rd_u32(Rd *r) {
-    uint32_t x;
-    memcpy(&x, r->p, 4);
-    r->p += 4;
-    return x;
-}
-static uint64_t rd_u64(Rd *r) {
-    uint64_t x;
-    memcpy(&x, r->p, 8);
-    r->p += 8;
-    return x;
-}
-static Str *rd_str(Rd *r) {
-    size_t n = (size_t)rd_u64(r);
-    Str *s = v2_str_new((const char *)r->p, n);
+static void rd_skip(Rd *r) {
+    uint64_t n = get_u64(&r->p);
     r->p += n;
-    return s;
 }
-static Str *rd_opt(Rd *r) { return rd_u8(r) ? rd_str(r) : NULL; }
-static void rd_skip(Rd *r) { r->p += rd_u64(r); }
 
 static void rd_open(Rd *r, uint64_t id, Obj *o) {
     if (r->n == r->cap) {
@@ -314,42 +281,42 @@ static void refill(Obj *mine, V fresh) {
 /* An error of the runtime's, with every field the run's has and what its place shows when it is
  * uncaught (2.4). */
 static V rd_error(Rd *r) {
-    Str *kind = rd_str(r), *msg = rd_str(r);
+    Str *kind = get_str(&r->p), *msg = get_str(&r->p);
     V data = rd_value(r);
     Err *e = v2_error_new(kind, msg, data);
     e->cause = rd_value(r);
-    e->hint = rd_opt(r);
-    e->detail = rd_opt(r);
+    e->hint = get_opt(&r->p);
+    e->detail = get_opt(&r->p);
     ErrX *x = v2_alloc(sizeof(ErrX));
     memset(x, 0, sizeof *x);
-    x->lang = rd_opt(r);
-    x->foreign_type = rd_opt(r);
-    if (rd_u8(r)) {
-        rd_u32(r);
-        x->line = (int)rd_u32(r);
-        x->col = (int)rd_u32(r);
-        x->file = rd_str(r);
-        x->text = rd_str(r);
-        x->pad = (int)rd_u32(r);
+    x->lang = get_opt(&r->p);
+    x->foreign_type = get_opt(&r->p);
+    if (get_u8(&r->p)) {
+        get_u32(&r->p);
+        x->line = (int)get_u32(&r->p);
+        x->col = (int)get_u32(&r->p);
+        x->file = get_str(&r->p);
+        x->text = get_str(&r->p);
+        x->pad = (int)get_u32(&r->p);
     }
     x->nframes = -1;
-    if (rd_u8(r)) {
-        x->nframes = (int)rd_u32(r);
+    if (get_u8(&r->p)) {
+        x->nframes = (int)get_u32(&r->p);
         x->frames = v2_alloc(((size_t)x->nframes + 1) * sizeof(Str *));
-        for (int i = 0; i < x->nframes; i++) x->frames[i] = rd_str(r);
+        for (int i = 0; i < x->nframes; i++) x->frames[i] = get_str(&r->p);
     }
-    x->id = rd_u64(r);
+    x->id = get_u64(&r->p);
     e->x = x;
     return v2_obj(T_ERROR, e);
 }
 
 static V rd_value(Rd *r) {
-    switch (rd_u8(r)) {
+    switch (get_u8(&r->p)) {
     /* A native call's answer (`v2_foreign_call`): the list after it. */
     case X_WROTE: return rd_value(r);
     /* A list or dict the call was given, after it: C's values copied back into that one (12.2). */
     case X_SAME: {
-        uint64_t id = rd_u64(r);
+        uint64_t id = get_u64(&r->p);
         V fresh = rd_value(r);
         for (size_t i = 0; answering && i < answering->n; i++) {
             Obj *mine = answering->p[i];
@@ -364,18 +331,18 @@ static V rd_value(Rd *r) {
     case X_NULL: return V2_NULLV;
     case X_FALSE: return v2_bool(0);
     case X_TRUE: return v2_bool(1);
-    case X_INT: return v2_int((int64_t)rd_u64(r));
-    case X_FLOAT: return v2_float(v2_dbits(rd_u64(r)));
-    case X_STR: return v2_str(rd_str(r));
+    case X_INT: return v2_int((int64_t)get_u64(&r->p));
+    case X_FLOAT: return v2_float(v2_dbits(get_u64(&r->p)));
+    case X_STR: return v2_str(get_str(&r->p));
     case X_BYTES: {
-        size_t n = (size_t)rd_u64(r);
+        size_t n = (size_t)get_u64(&r->p);
         Bytes *b = v2_bytes_new(r->p, n);
         r->p += n;
         return v2_obj(T_BYTES, b);
     }
     case X_LIST: {
-        uint64_t id = rd_u64(r);
-        size_t n = (size_t)rd_u64(r);
+        uint64_t id = get_u64(&r->p);
+        size_t n = (size_t)get_u64(&r->p);
         List *l = v2_list_new(n);
         rd_open(r, id, &l->h);
         for (size_t i = 0; i < n; i++) v2_list_add(l, rd_value(r));
@@ -383,19 +350,19 @@ static V rd_value(Rd *r) {
         return v2_obj(T_LIST, l);
     }
     case X_DICT: {
-        uint64_t id = rd_u64(r);
-        size_t n = (size_t)rd_u64(r);
+        uint64_t id = get_u64(&r->p);
+        size_t n = (size_t)get_u64(&r->p);
         Dict *d = v2_dict_new();
         rd_open(r, id, &d->h);
         for (size_t i = 0; i < n; i++) {
-            Str *k = rd_str(r);
+            Str *k = get_str(&r->p);
             v2_dict_put(d, k, rd_value(r));
         }
         r->n--;
         return v2_obj(T_DICT, d);
     }
     case X_REF: {
-        uint64_t id = rd_u64(r);
+        uint64_t id = get_u64(&r->p);
         for (size_t i = r->n; i-- > 0;) {
             if (r->ids[i] != id) continue;
             v2_stored(r->objs[i], T_LIST); /* it will hold itself */
@@ -407,28 +374,28 @@ static V rd_value(Rd *r) {
     case X_ERROR: return rd_error(r);
     case X_FN: {
         /* One of this program's own functions, which the runtime holds while it sends it. */
-        Func *f = (Func *)(uintptr_t)rd_u64(r);
-        rd_u8(r);
+        Func *f = (Func *)(uintptr_t)get_u64(&r->p);
+        get_u8(&r->p);
         rd_skip(r);
-        for (uint32_t n = rd_u32(r); n > 0; n--) {
+        for (uint32_t n = get_u32(&r->p); n > 0; n--) {
             rd_skip(r);
-            rd_u8(r);
+            get_u8(&r->p);
         }
-        if (rd_u8(r)) rd_skip(r);
+        if (get_u8(&r->p)) rd_skip(r);
         f->h.rc++;
         return v2_obj(T_FUNC, f);
     }
     case X_HOST: {
         Foreign *f = v2_alloc(sizeof(Foreign));
         f->h = (Obj){1, T_FOREIGN, 0, 0, 0};
-        f->id = rd_u64(r);
-        int flags = rd_u8(r);
+        f->id = get_u64(&r->p);
+        int flags = get_u8(&r->p);
         f->func = (flags & HOST_FUNC) != 0;
         f->callable = (flags & HOST_CALLABLE) != 0;
         f->native = (flags & HOST_NATIVE) != 0;
-        f->tag = rd_str(r);
-        f->type = rd_str(r);
-        f->plain = rd_opt(r);
+        f->tag = get_str(&r->p);
+        f->type = get_str(&r->p);
+        f->plain = get_opt(&r->p);
         return v2_obj(T_FOREIGN, f);
     }
     }
