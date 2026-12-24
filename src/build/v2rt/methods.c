@@ -661,7 +661,7 @@ int v2m_dict_get(V *self, V *a, int site, V *out) {
     (void)site;
     Str *k;
     if (v2_arg_str(a[0], "dict.get", "k", &k)) return 1;
-    V *v = v2_dict_get((Dict *)self->o, k->p, k->len);
+    V *v = v2_dict_get((Dict *)self->o, k);
     v2_put(out, v ? *v : a[1]);
     v2_inc(*out);
     return 0;
@@ -672,7 +672,7 @@ int v2m_dict_remove(V *self, V *a, int site, V *out) {
     Str *k;
     if (v2_arg_str(a[0], "dict.remove", "k", &k)) return 1;
     Dict *d = (Dict *)self->o;
-    if (v2_dict_remove(d, k->p, k->len, out)) return 0;
+    if (v2_dict_remove(d, k, out)) return 0;
     return v2_key_error(k, d);
 }
 

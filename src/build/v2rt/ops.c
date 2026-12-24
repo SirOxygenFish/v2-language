@@ -69,7 +69,7 @@ static int eq_at(V a, V b, int depth, int *out) {
         if (x->n != y->n) { *out = 0; return 0; }
         for (size_t i = 0; i < x->used; i++) {
             if (!x->e[i].k) continue;
-            V *q = v2_dict_get(y, x->e[i].k->p, x->e[i].k->len);
+            V *q = v2_dict_get(y, x->e[i].k);
             int e = 0;
             if (q && eq_at(x->e[i].v, *q, depth + 1, &e)) return 1;
             if (!q || !e) { *out = 0; return 0; }
@@ -446,7 +446,7 @@ int v2_in_at(const V *x, const V *y) {
         for (size_t i = 0; i < l->len && !e; i++) e = v2_same_at(&l->items[i], x);
         return e;
     }
-    case T_DICT: return x->t == T_STR && v2_dict_get((Dict *)y->o, ((Str *)x->o)->p, ((Str *)x->o)->len) != NULL;
+    case T_DICT: return x->t == T_STR && v2_dict_get((Dict *)y->o, (Str *)x->o) != NULL;
     case T_STR: return x->t == T_STR ? in_text((Str *)x->o, (Str *)y->o) : -1;
     }
     return -1;

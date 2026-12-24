@@ -17,6 +17,7 @@ use indexmap::IndexSet;
 
 mod calls;
 mod known;
+mod texts;
 
 use super::packed::Ask;
 use super::typed::{infer, Held};
@@ -1349,6 +1350,14 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// The declaration of a name that starts as the C int `v`.
+    fn decl_int(&mut self, slot: u32, v: &str) {
+        match self.place(0, slot) {
+            At::Number { .. } => self.decl_number(slot, v),
+            at => self.line(format!("V2_SET({}, T_INT, i, {v});", at.lvalue(slot))),
+        }
+    }
+
     /// The scope of `b`, a body, opened: a frame at the next depth, or, when nothing in it makes a
     /// closure (`unseen_body`), its slots in `L`, empty; then `enter` it.
     fn open(&mut self, b: &Body) -> Sc {
@@ -2276,15 +2285,34 @@ impl<'a> Gen<'a> {
                 self.line(format!("if (ri[{k}] >= re[{k}]) goto {brk};"));
                 let sc = self.open(body);
                 self.enter(sc);
-                match self.place(0, first.slot) {
-                    At::Number { .. } => self.decl_number(first.slot, &format!("ri[{k}]")),
-                    at => self.line(format!("V2_SET({}, T_INT, i, ri[{k}]);", at.lvalue(first.slot))),
-                }
+                self.decl_int(first.slot, &format!("ri[{k}]"));
                 self.loop_body(body, d, &brk, &cont, fins);
                 self.put_label(&cont);
                 self.line(format!("ri[{k}]++;"));
                 self.line(format!("goto {top};"));
                 self.put_label(&brk);
+            }
+            ForIter::Value(e) if self.typed.kinds(e) == infer::STR => {
+                let (s, k) = (self.alloc(), self.f.iters);
+                self.f.iters += 1;
+                self.expr_into(e, s);
+                self.f.sp = s + 1;
+                self.line(format!("it[{k}].i = it[{k}].n = 0;"));
+                self.put_label(&top);
+                self.line(format!("if (it[{k}].i >= ((Str *)t[{s}].o)->len) goto {brk};"));
+                let sc = self.open(body);
+                self.enter(sc);
+                if second.is_some() {
+                    self.decl_int(first.slot, &format!("(int64_t)it[{k}].n"));
+                }
+                let slot = second.unwrap_or(first).slot;
+                let to = self.place(0, slot).lvalue(slot);
+                self.line(format!("V2_LIT({to}, T_STR, v2_next_char((Str *)t[{s}].o, &it[{k}]));"));
+                self.loop_body(body, d, &brk, &cont, fins);
+                self.put_label(&cont);
+                self.line(format!("goto {top};"));
+                self.put_label(&brk);
+                self.line(format!("v2_rel(&t[{s}]);"));
             }
             ForIter::Value(e) => {
                 let s = self.alloc();
@@ -2395,7 +2423,7 @@ impl<'a> Gen<'a> {
     fn assign(&mut self, target: &'a Target, op: Option<(BinOp, Span)>, value: &'a Expr) {
         match target {
             Target::Name(n, loc) => {
-                if self.set_number(n, *loc, op, value) {
+                if self.set_number(n, *loc, op, value) || self.grow_text(n, *loc, op, value) {
                     return;
                 }
                 let ns = self.name_site(&n.text, n.span);
@@ -2673,7 +2701,7 @@ impl<'a> Gen<'a> {
     /// member, an item or `==` may be another language's code.
     fn still(&self, e: &Expr) -> bool {
         let own = |x: &Expr| self.carried.is_none() || self.typed.kinds(x) & infer::FOREIGN == 0;
-        let flat = |x: &Expr| self.carried.is_none() || self.typed.kinds(x) & !(infer::PLAIN | infer::STR | infer::BYTES) == 0;
+        let flat = |x: &Expr| self.flat(x);
         match &e.kind {
             ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Name(..) => true,
             ExprKind::Unary(UnOp::Neg, _, x) => self.still(x),
@@ -2689,8 +2717,19 @@ impl<'a> Gen<'a> {
                 let of = if let ExprKind::Member { obj, .. } = &callee.kind { self.still(obj) } else { true };
                 of && args.iter().all(|a| matches!(a, Arg::Pos(x) | Arg::Named(_, x) if flat(x) && self.still(x)))
             }
+            ExprKind::FStr(parts) => parts.iter().all(|p| self.still_piece(p)),
             _ => false,
         }
+    }
+
+    /// Whether `e`'s value holds nothing of another language, whose text and `==` would be that one's code.
+    fn flat(&self, e: &Expr) -> bool {
+        self.carried.is_none() || self.typed.kinds(e) & !(infer::PLAIN | infer::STR | infer::BYTES) == 0
+    }
+
+    /// `still`, of an f-string's piece.
+    fn still_piece(&self, p: &FPart) -> bool {
+        matches!(p, FPart::Lit(_)) || matches!(p, FPart::Expr { expr, .. } if self.flat(expr) && self.still(expr))
     }
 
     // -- expressions -------------------------------------------------------------------------------
@@ -3156,7 +3195,7 @@ impl<'a> Gen<'a> {
         if ready.is_empty() && self.known_item(e) {
             return self.read_item(e, to);
         }
-        if ready.is_empty() && self.known_call(e, to, false) {
+        if ready.is_empty() && (self.known_call(e, to, false) || self.char_of(e, to)) {
             return;
         }
         let fast: Vec<(String, String)> = match self.written(e, to) {
@@ -3388,22 +3427,8 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Name(n, loc) => self.name(n, *loc, e.span, r),
             ExprKind::FStr(parts) => {
-                self.line(format!("V2_SET(t[{r}], T_STR, o, &v2_str_alloc(0)->h);"));
-                for p in parts {
-                    match p {
-                        FPart::Lit(text) => {
-                            let sym = self.s(text);
-                            self.line(format!("v2_fstr_lit(&t[{r}], {sym});"));
-                        }
-                        FPart::Expr { expr, fixed } => {
-                            let v = self.expr(expr);
-                            let site = self.site(expr.span);
-                            let fixed = fixed.map_or(-1, |n| n as i32);
-                            self.check(format!("v2_fstr_add(&t[{r}], &t[{v}], {fixed}, {site})"));
-                            self.f.sp = r + 1;
-                        }
-                    }
-                }
+                self.kept(|s| s.fstring(parts, r));
+                self.f.sp = r + 1;
             }
             ExprKind::List(_) | ExprKind::Dict(_) => self.literal(e, r),
             ExprKind::Unary(op, span, x) => {
@@ -3601,7 +3626,7 @@ impl<'a> Gen<'a> {
             self.f.sp = r + 1;
             return;
         }
-        if self.known_call(e, &format!("t[{r}]"), short.is_some()) {
+        if self.known_call(e, &format!("t[{r}]"), short.is_some()) || short.is_none() && self.char_of(e, &format!("t[{r}]")) {
             return;
         }
         match &e.kind {

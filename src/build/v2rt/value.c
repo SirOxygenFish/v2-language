@@ -125,7 +125,14 @@ void v2_obj_free(Obj *o) {
         block_free(o, o->small);
         return;
     }
-    v2_held -= (o->kind == T_FRAME ? FRAME_SIZE(((Frame *)o)->l->n) / 16 : o->at) * 16;
+    size_t c = o->kind == T_FRAME ? FRAME_SIZE(((Frame *)o)->l->n) / 16 : o->at;
+#ifdef V2_DEBUG
+    if (c < SMALL) {
+        fprintf(stderr, "v2: internal error: the size of a long text or bytes was lost\n");
+        abort();
+    }
+#endif
+    v2_held -= c * 16;
     free(o);
 }
 
@@ -294,32 +301,20 @@ void *v2_obj_new(size_t size, int kind) { return obj_new(size, kind); }
 
 /* -- strings ----------------------------------------------------------------------------------- */
 
-Str *v2_str_new(const char *p, size_t n) {
-    Str *s = v2_str_alloc(n);
-    if (n) memcpy(s->p, p, n);
-    return s;
+static inline uint64_t word(const char *p) {
+    uint64_t w;
+    memcpy(&w, p, 8);
+    return w;
 }
 
-/* A string of one ASCII character is the same object everywhere: made at the first of them. */
-Str *v2_str_char(const char *p, size_t n) {
-    static struct { Str s; char p[2]; } chars[128];
-    unsigned char c = (unsigned char)p[0];
-    if (c < 128) {
-        Str *s = &chars[c].s;
-        if (!s->p) {
-            *s = (Str){{V2_IMMORTAL, T_STR, 0, 0, 0}, 1, 0, 1, chars[c].p};
-            chars[c].p[0] = (char)c;
-        }
-        s->h.rc++;
-        return s;
-    }
-    Str *s = v2_str_new(p, n);
-    s->chars = 1;
-    return s;
+static inline uint64_t half(const char *p) {
+    uint32_t w;
+    memcpy(&w, p, 4);
+    return w;
 }
 
-Str *v2_str_alloc(size_t n) {
-    Str *s = v2_obj_new(sizeof(Str) + n + 1, T_STR);
+static inline __attribute__((always_inline)) Str *str_alloc(size_t n) {
+    Str *s = obj_new(sizeof(Str) + n + 1, T_STR);
     s->len = n;
     s->cap = 0;
     s->chars = -1;
@@ -328,7 +323,99 @@ Str *v2_str_alloc(size_t n) {
     return s;
 }
 
+Str *v2_str_alloc(size_t n) { return str_alloc(n); }
+
+Str *v2_str_new(const char *p, size_t n) {
+    Str *s = str_alloc(n);
+    v2_bytes(s->p, p, n);
+    return s;
+}
+
+Char1 v2_char1[128];
+
+Str *v2_str_char(const char *p, size_t n) {
+    unsigned char c = (unsigned char)p[0];
+    if (c < 128) {
+        Char1 *one = &v2_char1[c];
+        if (!one->s.p) {
+            one->s = (Str){{V2_IMMORTAL, T_STR, 0, 1, 0}, 1, 0, 1, one->p};
+            one->p[0] = (char)c;
+        }
+        return &one->s;
+    }
+    Str *s = v2_str_new(p, n);
+    s->chars = 1;
+    return s;
+}
+
+/* x, below 10^8, as its eight digits, the first in the lowest byte: its two halves at once, then the two
+ * pairs of each, then the two digits of each pair. */
+static inline uint64_t eight(uint64_t x) {
+    x = x < 10000 ? x << 32 : x / 10000 | x % 10000 << 32;
+    uint64_t tens = x * 10486 >> 20 & 0x0000007f0000007f;
+    x = tens | (x - tens * 100) << 16;
+    tens = x * 103 >> 10 & 0x000f000f000f000f;
+    return tens | (x - tens * 10) << 8;
+}
+
+#define E8 UINT64_C(100000000)
+
+size_t v2_int_text(char *to, int64_t i) {
+    uint64_t u = i < 0 ? 0 - (uint64_t)i : (uint64_t)i, first = u < E8 ? u : u < E8 * E8 ? u / E8 : u / (E8 * E8);
+    size_t n = i < 0;
+    to[0] = '-';
+    /* The first digits, without the zeros ahead of them; then the rest by eight. */
+    uint64_t d = eight(first);
+    int zeros = __builtin_ctzll(d | UINT64_C(1) << 56) / 8;
+    d = (d | 0x3030303030303030) >> zeros * 8;
+    memcpy(to + n, &d, 8);
+    n += 8 - (size_t)zeros;
+    for (uint64_t by = u < E8 ? 0 : u < E8 * E8 ? 1 : E8; by; by /= E8, n += 8) {
+        d = eight(u / by % E8) | 0x3030303030303030;
+        memcpy(to + n, &d, 8);
+    }
+    return n;
+}
+
+Str *v2_str_int(int64_t i) {
+    char t[24];
+    size_t n = v2_int_text(t, i);
+    Str *s = str_alloc(n);
+    memcpy(s->p, t, n < 16 ? 16 : 24); /* (Its block has room for them.) */
+    s->p[n] = 0;
+    s->chars = (int64_t)n;
+    return s;
+}
+
+/* Made at once, all its pieces known (5.4). */
+Str *v2_join(const Piece *g, int k) {
+    size_t n = 0;
+    for (int i = 0; i < k; i++) n += g[i].n;
+    Str *s = str_alloc(n);
+    char *to = s->p;
+    for (int i = 0; i < k; i++) {
+        v2_bytes(to, g[i].p, g[i].n);
+        to += g[i].n;
+    }
+    return s;
+}
+
+/* Whether all of up to 16 bytes are ASCII. */
+static inline int short_ascii(const char *p, size_t n) {
+    uint64_t a = 0, b = 0;
+    if (n >= 8) {
+        a = word(p);
+        b = word(p + n - 8);
+    } else if (n >= 4) {
+        a = half(p) | half(p + n - 4);
+    } else if (n) {
+        a = (unsigned char)(p[0] | p[n / 2] | p[n - 1]);
+    }
+    return ((a | b) & 0x8080808080808080ull) == 0;
+}
+
 static int64_t utf8_chars(const char *p, size_t n) {
+    if (n <= 16 && short_ascii(p, n)) return (int64_t)n;
     size_t i = 0;
     /* ASCII, eight bytes at a time; from the first that isn't, one by one. */
     for (uint64_t w; i + 8 <= n; i += 8) {
@@ -338,6 +425,13 @@ static int64_t utf8_chars(const char *p, size_t n) {
     int64_t c = (int64_t)i;
     for (; i < n; i++) c += ((unsigned char)p[i] & 0xC0) != 0x80;
     return c;
+}
+
+/* (r may be x's own.) */
+void v2_str_grow(V *x, Str *r) {
+    r->h.rc++;
+    v2_str_append(x, r->p, r->len);
+    v2_decref_obj(&r->h);
 }
 
 /* s += piece (5.1): in place when the slot's string is held by nothing else. A counted string
@@ -360,10 +454,10 @@ void v2_str_append(V *slot, const char *p, size_t n) {
             v2_held += cap - s->cap;
             s->cap = cap;
         }
-        if (n == 1) s->p[s->len] = *p;
-        else memcpy(s->p + s->len, p, n);
+        v2_bytes(s->p + s->len, p, n);
         s->len += n;
         s->p[s->len] = 0;
+        if (s->h.small) s->h.at = 0; /* (its hash) */
         if (s->chars >= 0) s->chars += utf8_chars(p, n);
         return;
     }
@@ -476,18 +570,6 @@ static inline uint64_t fold(uint64_t h, uint64_t x) {
     return (uint64_t)m ^ (uint64_t)(m >> 64);
 }
 
-static inline uint64_t word(const char *p) {
-    uint64_t w;
-    memcpy(&w, p, 8);
-    return w;
-}
-
-static inline uint64_t half(const char *p) {
-    uint32_t w;
-    memcpy(&w, p, 4);
-    return w;
-}
-
 static inline __attribute__((always_inline)) uint64_t hash(const char *p, size_t n) {
     uint64_t h = secret;
     if (n >= 8) {
@@ -501,8 +583,18 @@ static inline __attribute__((always_inline)) uint64_t hash(const char *p, size_t
     return fold(h, n);
 }
 
+/* k's hash, never 0: kept in `at`, which a long text made while the program runs has for its size. */
+static inline uint32_t hash_of(Str *k) {
+    if (k->h.small && k->h.at) return k->h.at;
+    uint32_t h = (uint32_t)hash(k->p, k->len);
+    h += h == 0;
+    if (k->h.small) k->h.at = h;
+    return h;
+}
+#define LONG_KEY (SMALL * 16 - 16 - sizeof(Str)) /* from this length on `at` may be a size */
+
 /* (Usually the very text: a key written in the program is one string wherever it is written.) */
-static inline int key_is(Str *k, const char *p, size_t n) { return k && k->len == n && (k->p == p || v2_same(k->p, p, n)); }
+static inline int key_is(const Str *a, const Str *k) { return a == k || (a->len == k->len && v2_same(a->p, k->p, k->len)); }
 
 static inline void index_put(DIdx *idx, size_t icap, DIdx x) {
     size_t at = x.hash & (icap - 1);
@@ -530,34 +622,30 @@ static void index_rebuild(Dict *d, int moved) {
                 if (old[i].slot > 0) index_put(d->idx, cap, old[i]);
         } else {
             for (size_t j = 0; j < d->used; j++)
-                if (d->e[j].k) index_put(d->idx, cap, (DIdx){(int32_t)j + 1, (uint32_t)hash(d->e[j].k->p, d->e[j].k->len)});
+                if (d->e[j].k) index_put(d->idx, cap, (DIdx){(int32_t)j + 1, hash_of(d->e[j].k)});
         }
     }
     v2_held -= old_cap * sizeof(DIdx);
     free(old);
 }
 
-/* The slot of key k, or -1; *pos is where the index holds it. h: its hash, when d has an index. */
-static inline __attribute__((always_inline)) long find_hashed(Dict *d, const char *k, size_t n, uint32_t h, size_t *pos) {
+/* The slot of key k, whose hash is h, or -1; *pos is where the index holds it. */
+static inline __attribute__((always_inline)) long find(const Dict *d, const Str *k, uint32_t h, size_t *pos) {
     if (!d->idx) {
-        for (size_t j = 0; j < d->used; j++)
-            if (key_is(d->e[j].k, k, n)) return (long)j;
+        for (size_t j = 0; j < d->used; j++) {
+            Str *a = d->e[j].k;
+            if (a && ((a->h.at ? a->h.at : hash_of(a)) == h || k->len >= LONG_KEY) && key_is(a, k)) return (long)j;
+        }
         return -1;
     }
-    size_t at = h & (d->icap - 1);
-    for (;;) {
+    for (size_t at = h & (d->icap - 1);; at = (at + 1) & (d->icap - 1)) {
         DIdx x = d->idx[at];
         if (x.slot == 0) return -1;
-        if (x.hash == h && x.slot > 0 && key_is(d->e[x.slot - 1].k, k, n)) {
+        if (x.hash == h && x.slot > 0 && key_is(d->e[x.slot - 1].k, k)) {
             if (pos) *pos = at;
             return x.slot - 1;
         }
-        at = (at + 1) & (d->icap - 1);
     }
-}
-
-static long find(Dict *d, const char *k, size_t n, size_t *pos) {
-    return find_hashed(d, k, n, d->idx ? (uint32_t)hash(k, n) : 0, pos);
 }
 
 /* The dict methods' names, a bit for each first byte and length: a key without its bit is none of them. */
@@ -636,17 +724,38 @@ Dict *v2_dict_copy(Dict *d) {
     return c;
 }
 
-V *v2_dict_get(Dict *d, const char *k, size_t n) {
-    long j = find(d, k, n, NULL);
+static __attribute__((noinline)) V *get_far(Dict *d, Str *k, uint32_t h) {
+    long j = find(d, k, h, NULL);
     return j < 0 ? NULL : &d->e[j].v;
 }
+
+/* The value of k, whose hash is h. (What needs a call is in get_far: a function that calls nothing saves no registers.) */
+static __attribute__((noinline)) V *get(Dict *d, Str *k, uint32_t h) {
+    const DEnt *e = d->e, *end = e + d->used;
+    if (d->idx) {
+        size_t last = d->icap - 1, at = h & last;
+        for (DIdx x; (x = d->idx[at]).hash != h || x.slot <= 0; at = (at + 1) & last)
+            if (x.slot == 0) return NULL;
+        e += d->idx[at].slot - 1;
+        end = e + 1;
+    }
+    for (; e < end; e++) {
+        const Str *a = e->k;
+        if (a == k) return (V *)&e->v;
+        if (!a || (a->h.at && a->h.at != h)) continue;
+        return a->h.at && a->len == k->len && k->len <= 16 && v2_same(a->p, k->p, k->len) ? (V *)&e->v : get_far(d, k, h);
+    }
+    return k->len < LONG_KEY ? NULL : get_far(d, k, h);
+}
+
+V *v2_dict_get(Dict *d, Str *k) { return get(d, k, hash_of(k)); }
 
 void v2_dict_set(Dict *d, Str *k, V v) {
     v2_stored(&d->h, v.t);
     v2_dict_put(d, k, v);
 }
 
-/* A key that d doesn't have, with its hash when d has an index. */
+/* A key that d doesn't have, with its hash. */
 static void add_hashed(Dict *d, Str *k, V v, uint32_t h) {
     if (d->used == d->cap) {
         size_t cap = d->cap ? d->cap * 2 : 4;
@@ -667,11 +776,11 @@ static void add_hashed(Dict *d, Str *k, V v, uint32_t h) {
     index_put(d->idx, d->icap, (DIdx){(int32_t)d->used, h});
 }
 
-void v2_dict_add(Dict *d, Str *k, V v) { add_hashed(d, k, v, d->idx ? (uint32_t)hash(k->p, k->len) : 0); }
+void v2_dict_add(Dict *d, Str *k, V v) { add_hashed(d, k, v, hash_of(k)); }
 
 void v2_dict_put(Dict *d, Str *k, V v) {
-    uint32_t h = d->idx ? (uint32_t)hash(k->p, k->len) : 0;
-    long j = find_hashed(d, k->p, k->len, h, NULL);
+    uint32_t h = hash_of(k);
+    long j = find(d, k, h, NULL);
     if (j < 0) {
         add_hashed(d, k, v, h);
         return;
@@ -682,9 +791,9 @@ void v2_dict_put(Dict *d, Str *k, V v) {
     drop_o(&k->h);
 }
 
-int v2_dict_remove(Dict *d, const char *k, size_t n, V *out) {
+int v2_dict_remove(Dict *d, Str *k, V *out) {
     size_t pos = 0;
-    long j = find(d, k, n, &pos);
+    long j = find(d, k, hash_of(k), &pos);
     if (j < 0) return 0;
     drop_o(&d->e[j].k->h);
     d->e[j].k = NULL;
@@ -771,23 +880,12 @@ void v2_buf_room(Buf *b, size_t n) {
 
 void v2_buf_add(Buf *b, const char *p, size_t n) {
     v2_buf_room(b, n);
-    if (n) memcpy(b->p + b->len, p, n);
+    v2_bytes(b->p + b->len, p, n);
     b->len += n;
     b->p[b->len] = 0;
 }
 
 void v2_buf_str(Buf *b, const char *s) { v2_buf_add(b, s, strlen(s)); }
-
-size_t v2_int_text(char *to, int64_t i) {
-    char t[24];
-    size_t n = 0, len = 0;
-    uint64_t u = i < 0 ? 0 - (uint64_t)i : (uint64_t)i;
-    do t[n++] = (char)('0' + u % 10);
-    while (u /= 10);
-    if (i < 0) to[len++] = '-';
-    while (n) to[len++] = t[--n];
-    return len;
-}
 
 void v2_buf_int(Buf *b, int64_t i) {
     char t[24];
@@ -1207,8 +1305,7 @@ int v2_str_of(V *v, int site, V *out) {
         return 0;
     }
     if (v->t == T_INT) {
-        char t[24];
-        v2_put(out, v2_str(v2_str_new(t, v2_int_text(t, v->i))));
+        v2_put(out, v2_str(v2_str_int(v->i)));
         return 0;
     }
     Buf b = {0};

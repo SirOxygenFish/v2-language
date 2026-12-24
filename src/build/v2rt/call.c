@@ -490,7 +490,7 @@ int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Meth
         return 0;
     }
     if (o->t == T_DICT) {
-        V *v = v2_dict_get((Dict *)o->o, n, name->len);
+        V *v = v2_dict_get((Dict *)o->o, name);
         /* A function, or a foreign one got as a value (DOCS 3.6); other handles are data. */
         if (v && (v->t == T_FUNC || (V2_FOREIGN(*v) && ((Foreign *)v->o)->callable))) {
             *f = *v;
@@ -517,7 +517,7 @@ int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Meth
         }
     }
     Buf own = {0};
-    const V *held = o->t == T_DICT ? v2_dict_get((Dict *)o->o, n, name->len) : NULL;
+    const V *held = o->t == T_DICT ? v2_dict_get((Dict *)o->o, name) : NULL;
     const char *h = v2_habit(*o, n, &own);
     if (held) {
         v2_fail("TypeError", "'%s' is %s here, not a function", n, v2_a_type_name(*held));

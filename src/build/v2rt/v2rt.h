@@ -49,7 +49,7 @@ typedef struct Obj {
     uint8_t kind;
     uint8_t gc; /* the cycle collector's colour and flags */
     uint16_t small; /* value.c: its size in 16 bytes, 0 when malloc gave it */
-    uint32_t at; /* a marked container: its place in gc.c's roots; a string or bytes that malloc gave: its size as `small` */
+    uint32_t at; /* a marked container: its place in gc.c's roots; a string or bytes that malloc gave: its size as `small`; another string: its hash, once a dict asked */
 } Obj;
 
 /* The count of what is never freed. A string or bytes written in the program isn't counted up where it
@@ -359,20 +359,72 @@ static inline double v2_dbits(uint64_t b) {
     return f;
 }
 
+/* (`small`: nothing frees it, and its `at` is free for its hash.) */
 #define V2_STR_LIT(text) \
-    { {V2_IMMORTAL, T_STR, 0, 0, 0}, sizeof(text) - 1, 0, -1, (char *)(text) }
+    { {V2_IMMORTAL, T_STR, 0, 1, 0}, sizeof(text) - 1, 0, -1, (char *)(text) }
 
 /* -- values (value.c) -------------------------------------------------------------------------- */
 
 Str *v2_str_new(const char *p, size_t n);
 Str *v2_str_alloc(size_t n); /* n bytes to fill, NUL after them */
 Str *v2_str_char(const char *p, size_t n); /* the text of one character, of n bytes */
+Str *v2_str_int(int64_t i);
+/* A piece of an f-string. */
+typedef struct {
+    const char *p;
+    size_t n;
+} Piece;
+#define V2_PIECE(v) {((Str *)(v)->o)->p, ((Str *)(v)->o)->len}
+Str *v2_join(const Piece *g, int k);
 Bytes *v2_bytes_alloc(size_t n);
 void v2_str_append(V *slot, const char *p, size_t n); /* in place when nothing else holds it */
 size_t v2_str_byte(Str *s, int64_t ch); /* the byte offset of character ch */
 Str *v2_str_cstr(const char *p);
 int64_t v2_str_chars(Str *s);
 static inline int64_t v2_chars(Str *s) { return s->chars >= 0 ? s->chars : v2_str_chars(s); }
+/* n bytes, most often few: a call of memcpy is most of what copying a short text costs. */
+static inline void v2_bytes(char *to, const char *from, size_t n) {
+#define V2_ENDS(T) ({ T x, y; memcpy(&x, from, sizeof x); memcpy(&y, from + n - sizeof y, sizeof y); memcpy(to, &x, sizeof x); memcpy(to + n - sizeof y, &y, sizeof y); })
+    if (n > 32) memcpy(to, from, n);
+    else if (n > 16) V2_ENDS(unsigned __int128);
+    else if (n >= 8) V2_ENDS(uint64_t);
+    else if (n >= 4) V2_ENDS(uint32_t);
+    else if (n) {
+        char a = from[0], b = from[n / 2], c = from[n - 1];
+        to[0] = a, to[n / 2] = b, to[n - 1] = c;
+    }
+#undef V2_ENDS
+}
+/* The texts of one ASCII character are the same objects everywhere, each made at the first of it. */
+typedef struct {
+    Str s;
+    char p[16];
+} Char1;
+extern Char1 v2_char1[128];
+/* The character that is c, one of ASCII, or NULL when it isn't made yet. */
+static inline Str *v2_ascii(unsigned char c) { return v2_char1[c].s.p ? &v2_char1[c].s : NULL; }
+Str *v2_char_far(Str *s, int64_t i);
+/* s[i], NULL when there is no such character. */
+static inline Str *v2_char_of(Str *s, int64_t i) {
+    Str *c;
+    if (s->chars == (int64_t)s->len && (uint64_t)i < s->len && (c = v2_ascii((unsigned char)s->p[i]))) return c;
+    return v2_char_far(s, i);
+}
+void v2_str_grow(V *x, Str *r);
+/* x += r, both texts (5.1). */
+static inline void v2_str_add(V *x, Str *r) {
+    Str *s = (Str *)x->o;
+    size_t n = r->len, end = s->len + n;
+    if (s->h.rc != 1 || end >= s->cap || n > 32) {
+        v2_str_grow(x, r);
+        return;
+    }
+    if (s->chars >= 0) s->chars += v2_chars(r);
+    v2_bytes(s->p + s->len, r->p, n);
+    s->p[end] = 0;
+    s->len = end;
+    if (s->h.small) s->h.at = 0; /* (its hash) */
+}
 V v2_str(Str *s);
 Bytes *v2_bytes_new(const uint8_t *p, size_t n);
 List *v2_list_new(size_t cap);
@@ -399,13 +451,13 @@ static inline int v2_same(const char *a, const char *b, size_t n) {
 Dict *v2_dict_sized(size_t cap); /* with room for so many keys */
 Dict *v2_dict_copy(Dict *d);
 static inline Dict *v2_dict_new(void) { return v2_dict_sized(0); }
-V *v2_dict_get(Dict *d, const char *k, size_t n);
+V *v2_dict_get(Dict *d, Str *k);
 void v2_dict_set(Dict *d, Str *k, V v); /* takes k's reference and v */
 /* The same while d is being made and nothing else can reach it, so that it closes no cycle: of any
  * key, and of one that d doesn't have. */
 void v2_dict_put(Dict *d, Str *k, V v);
 void v2_dict_add(Dict *d, Str *k, V v);
-int v2_dict_remove(Dict *d, const char *k, size_t n, V *out);
+int v2_dict_remove(Dict *d, Str *k, V *out);
 
 const char *v2_type_name(V v);
 const char *v2_a_type_name(V v);
@@ -794,7 +846,7 @@ static inline __attribute__((always_inline)) int v2_index(V *o, V *k, int site, 
         int64_t i = k->i < 0 ? k->i + (int64_t)l->len : k->i;
         if ((uint64_t)i < l->len) at = &l->items[i];
     } else if (o->t == T_DICT && k->t == T_STR) {
-        at = v2_dict_get((Dict *)o->o, ((Str *)k->o)->p, ((Str *)k->o)->len);
+        at = v2_dict_get((Dict *)o->o, (Str *)k->o);
     }
     if (!at) return v2_index_slow(o, k, site, nh, flags, out);
     uint8_t t = at->t;
@@ -806,12 +858,15 @@ static inline __attribute__((always_inline)) int v2_index(V *o, V *k, int site, 
     out->i = p;
     return 0;
 }
-int v2_char_at(Str *s, int64_t i, V *out);
 /* `x[i]`, `x[k]` and `d.name` of what a slot holds, read where it is: 1 and the value (a new reference)
- * for a list's item, an ASCII string's character or a dict's entry, else 0 with nothing done, and the
+ * for a list's item, a string's character or a dict's entry, else 0 with nothing done, and the
  * general code runs, with its errors. */
 static inline int v2_at(const V *o, int64_t i, V *out) {
-    if (o->t != T_LIST) return o->t == T_STR && v2_char_at((Str *)o->o, i, out);
+    if (o->t != T_LIST) {
+        Str *c = o->t == T_STR ? v2_char_of((Str *)o->o, i) : NULL;
+        if (c) V2_SET(*out, T_STR, o, &c->h);
+        return c != NULL;
+    }
     List *l = (List *)o->o;
     if (i < 0) i += (int64_t)l->len;
     if ((uint64_t)i >= l->len) return 0;
@@ -887,7 +942,7 @@ static inline int v2_target(V *o, uint64_t places, uint32_t *at, Str *name, int 
 static inline int v2_got(V *o, const Method *m, V *a, int n) {
     if (o->t != T_DICT || !m || a->t != T_STR) return 0;
     Str *k = (Str *)a->o;
-    const V *v = v2_dict_get((Dict *)o->o, k->p, k->len);
+    const V *v = v2_dict_get((Dict *)o->o, k);
     uint8_t t = T_NULL;
     int64_t p = 0;
     if (v) {
@@ -947,7 +1002,7 @@ static inline V *v2_ds(const V *o, const Str *k, uint32_t *at) {
     uint32_t j = *at;
     return j < d->used && d->e[j].k == k ? &d->e[j].v : v2_slot_slow(o, k, at);
 }
-static inline V *v2_dt(const V *o, const V *k) { return v2_dict_get((Dict *)o->o, ((Str *)k->o)->p, ((Str *)k->o)->len); }
+static inline V *v2_dt(const V *o, const V *k) { return v2_dict_get((Dict *)o->o, (Str *)k->o); }
 V2_COLD int v2_no_item(const V *o, int64_t i, int site, int nh, int flags);
 V2_COLD int v2_no_key(const V *o, Str *k, int site, int nh, int member);
 V2_COLD int v2_no_place(const V *o, int64_t i, int site);
@@ -1029,6 +1084,16 @@ typedef struct Iter {
 int v2_iter_init(V *x, Iter *it, int site, int hint, const char *pairs, const char *pairs_hint); /* x becomes the snapshot */
 /* 1 while there is one: with two variables *a is the index (a dict's key) and *b the item (its value); with one, *b alone */
 int v2_iter_next_slow(V *x, Iter *it, int two, V *a, V *b);
+Str *v2_next_char_far(const Str *s, Iter *it);
+/* The next character of s, which has one more: it->i is its byte, it->n its index. */
+static inline Str *v2_next_char(const Str *s, Iter *it) {
+    unsigned char b = (unsigned char)s->p[it->i];
+    Str *c = b < 128 ? v2_ascii(b) : NULL;
+    if (!c) return v2_next_char_far(s, it);
+    it->i++;
+    it->n++;
+    return c;
+}
 static inline int v2_iter_next(V *x, Iter *it, int two, V *a, V *b) {
     if (it->kind != 0) return v2_iter_next_slow(x, it, two, a, b);
     if (it->i >= it->n) return 0;
@@ -1046,8 +1111,7 @@ int v2_is_builtin(V f, const char *name);
 
 /* -- f-strings ----------------------------------------------------------------------------------- */
 
-int v2_fstr_add(V *s, V *v, int fixed, int site); /* fixed: -1 none, else the decimals */
-void v2_fstr_lit(V *s, Str *lit);
+int v2_fstr_text(V *v, int fixed, int site); /* v becomes its text; fixed: -1 none, else the decimals */
 
 /* -- output, builtins (builtins.c) ------------------------------------------------------------- */
 

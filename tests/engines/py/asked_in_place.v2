@@ -2,7 +2,9 @@
 // What a built program borrows while it works out an argument (INTERNALS 23.2) may be changed by it: here Python is
 // asked for a length, a text or a truth, and calls back.
 let rows = [["a"], ["b"], ["c"], ["d"], ["e"]]
+let mark = "m"
 func shift() {
+    mark += "!"
     rows.insert(0, [len(rows)])
     return len(rows)
 }
@@ -32,3 +34,4 @@ rows[0].push(str([1]) + type(h))
 print(was)
 print(rows)
 print(h == null, null != h, rows[0] == null)
+print("${mark}${h}${mark}")

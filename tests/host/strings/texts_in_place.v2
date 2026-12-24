@@ -1,0 +1,190 @@
+// Texts whose names can hold nothing else: a built program (INTERNALS 23.2) makes an f-string at once, does `+=` where
+// the text is, reads its characters with no call, and a text that is looked up in a dict keeps its hash.
+func told(f) {
+    try {
+        return f()
+    } catch e {
+        return "${e.type}: ${e.message}"
+    }
+}
+
+// -- f-strings
+let n = 7
+let word = "ab"
+let part = 2.5
+let none = ""
+print("${n}|${word}|${part}|${n > 3}|${null}|${[n, word]}|${{k: word}}|${none}|")
+print("${none}${none}" == "", "${word}", "é${n}é", len("é${word}é"), "a${"b${n}"}c")
+print("${n:.2f} ${part:.1f} ${n:.0f} ${1.0 / 3:.4f}")
+for x in [0, -1, 9, 10, 1234567, 99999999, 100000000, -100000000, 9999999999999999, 10000000000000000, 9223372036854775807, -9223372036854775807 - 1] {
+    print("<${x}>", str(x), len(str(x)), "${x}" == str(x))
+}
+// (Each piece's text is made in its turn, before what comes after it.)
+let xs = [1]
+func more() {
+    xs.push(len(xs) + 1)
+    return len(xs)
+}
+print("${xs}${more()}${xs}${more()}")
+let held = "x"
+func longer() {
+    held += "y"
+    return held
+}
+print("${held}${longer()}${held}${longer()}", held)
+print(told(() => "${word}${n}${more()}${div(n, 0)}${more()}"), len(xs))
+print(told(() => "${word}${word:.2f}${more()}"), len(xs))
+print(len("${"0123456789" * 30}${n}${"-" * 300}"), "${"0123456789" * 30}${n}"[295:])
+
+// -- +=
+let s = word
+s += s
+s += s[0]
+s += s
+print(s, len(s))
+let before = s
+s += "!"
+print(before, s)
+let twice = word + "-"
+for i in 0..7 { twice += twice }
+print(len(twice), twice == "ab-" * 128)
+let g = ""
+for i in 0..1000 {
+    g += "é"
+    g += word
+    g += str(i)
+    g += "${i % 10}"
+}
+print(len(g), len(g.encode()), g[0:10], g[len(g) - 7:])
+let w = "a"
+func grow() {
+    w += "-"
+    return "b"
+}
+w += grow()
+print(w)
+func inner() {
+    let a = "x"
+    let add = () => {
+        a += "y"
+        return "z"
+    }
+    a += add()
+    a += add()
+    return a
+}
+print(inner())
+const kept = "k"
+print(told(() => {
+    kept += word
+}), kept)
+
+// -- characters
+let name = "héllo"
+print(name[0], name[1], name[-1], name[4], name[-5], word[0], word[-1])
+let zero = "a\u{0}b"
+let mid = zero[1]
+print(len(zero), mid == word[0], mid == "\0", zero[2])
+for i in [5, -6] { print(told(() => name[i])) }
+for i in [2, -3] { print(told(() => word[i])) }
+print(told(() => none[0]))
+let swapped = "abc"
+let table = {a: 1}
+func swap() {
+    swapped = "xyz"
+    table = {a: 2}
+    return 1
+}
+print(swapped[swap()], swapped[1])
+table = {a: 1, a1: 3}
+print(table["a${swap()}"], table)
+let at = 0
+while word[at] != "b" { at += 1 }
+print(at)
+func spell(text) {
+    let out = []
+    for ch in text { out.push(ch) }
+    return out
+}
+print(spell("aé€😀z"), spell(none))
+for i, ch in "né😀b" { print(i, ch, len(ch)) }
+let grows = word
+for ch in grows { grows += ch * 2 }
+print(grows)
+func first(text, what) {
+    for i, ch in text {
+        if ch == what { return i }
+    }
+    return -1
+}
+print(first("hello", "l"), first("héllo", "o"), first(none, "x"))
+let letters = ""
+for ch in "a-b-c!d" {
+    if ch == "-" { continue }
+    if ch == "!" { break }
+    letters += ch
+}
+print(letters)
+let later = []
+for i, ch in "pq" { later.push(() => ch * (i + 1)) }
+print(later.map((f) => f()))
+let pairs = 0
+for a in "abca" {
+    for b in "xay" {
+        if a == b { pairs += 1 }
+    }
+}
+print(pairs)
+
+// -- keys: a text that was looked up and then grows is another key
+let few = {a: 1, ab: 2, abcd: 4}
+let many = {}
+for i in 0..40 { many["k${i}"] = i }
+for k, v in few { many[k] = v }
+func grown(d) {
+    let out = []
+    let k = ""
+    for ch in "abcd" {
+        k += ch
+        out.push(k in d ? d[k] : -1)
+    }
+    return out
+}
+print(grown(few), grown(many), many["k${n}"], len(many))
+let key = "k"
+many[key] = 100
+key += "0"
+many[key] += 1
+print(many["k"], many["k0"], many.remove("k" + "0"), "k0" in many, len(many))
+// (Long ones, on both sides of the length from which none is kept.)
+func long(count) {
+    let d = {}
+    for i in 0..count { d["y" * (236 + i)] = i }
+    let right = 0
+    for i in 0..count {
+        if d["y" * (236 + i)] == i && !("y" * (236 + i) + "." in d) { right += 1 }
+    }
+    d["y" * 241] += 100
+    return [right, len(d), d.remove("y" * 241), "y" * 241 in d, len(d)]
+}
+print(long(6), long(30))
+
+// -- all of it let go of
+func pages() { return int(read_file("/proc/self/statm").split(" ")[1]) }
+func work(count) {
+    let start = pages()
+    let total = 0
+    for i in 0..count {
+        let t = "${i}-${word * 60}-${part}"
+        t += t
+        t += str(i)
+        for ch in "é${i}" { total += len(ch) }
+        let line = "-" * 300
+        line += word
+        line += word
+        if len(line) != 304 { return "never" }
+        if t[len(t) - 1] == "x" || told(() => "${t}${div(i, 0)}") == t { return "never" }
+    }
+    return pages() - start < 1000 ? "let go" : "kept"
+}
+print(work(env("V2_TEST_BUILD") == null ? 100 : 100000))

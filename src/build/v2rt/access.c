@@ -134,7 +134,7 @@ static int member(V o, Str *name, V *out) {
     const char *n = name->p;
     switch (o.t) {
     case T_DICT: {
-        V *v = v2_dict_get((Dict *)o.o, n, name->len);
+        V *v = v2_dict_get((Dict *)o.o, name);
         if (!v) return member_key_error(name, (Dict *)o.o);
         v2_put(out, *v);
         v2_inc(*out);
@@ -219,10 +219,9 @@ static int do_index(V o, V k, V *out) {
     case T_STR: {
         Str *s = (Str *)o.o;
         if (index_of(k, "string", &i)) return 1;
-        size_t len = (size_t)v2_str_chars(s);
-        if (!v2_place(i, len, &n)) return index_error("string", i, len);
-        size_t a = v2_str_byte(s, (int64_t)n), b = v2_str_byte(s, (int64_t)n + 1);
-        v2_put(out, v2_str(v2_str_char(s->p + a, b - a)));
+        Str *c = v2_char_of(s, i);
+        if (!c) return index_error("string", i, (size_t)v2_str_chars(s));
+        v2_put(out, v2_str(c));
         return 0;
     }
     case T_BYTES: {
@@ -235,7 +234,7 @@ static int do_index(V o, V k, V *out) {
     case T_DICT: {
         if (k.t != T_STR) return v2_fail("TypeError", "dict keys must be str, got %s", v2_type_name(k));
         Str *key = (Str *)k.o;
-        V *v = v2_dict_get((Dict *)o.o, key->p, key->len);
+        V *v = v2_dict_get((Dict *)o.o, key);
         if (!v) {
             key_error(key->p, key->len, (Dict *)o.o);
             if (!memmem(v2_err->msg->p, v2_err->msg->len, "did you mean", 12))
@@ -251,18 +250,17 @@ static int do_index(V o, V k, V *out) {
     return v2_fail("TypeError", "cannot index %s", v2_type_name(o));
 }
 
-int v2_char_at(Str *s, int64_t i, V *out) {
-    if (v2_str_chars(s) != (int64_t)s->len) return 0;
-    if (i < 0) i += (int64_t)s->len;
-    if ((uint64_t)i >= s->len) return 0;
-    v2_put(out, v2_str(v2_str_char(s->p + i, 1)));
-    return 1;
+Str *v2_char_far(Str *s, int64_t i) {
+    size_t n;
+    if (!v2_place(i, (size_t)v2_str_chars(s), &n)) return NULL;
+    size_t a = v2_str_byte(s, (int64_t)n), b = v2_str_byte(s, (int64_t)n + 1);
+    return v2_str_char(s->p + a, b - a);
 }
 
 V *v2_slot_slow(const V *o, const Str *k, uint32_t *at) {
     if (o->t != T_DICT) return NULL;
     Dict *d = (Dict *)o->o;
-    V *v = v2_dict_get(d, k->p, k->len);
+    V *v = v2_dict_get(d, (Str *)k);
     if (v) *at = (uint32_t)((DEnt *)((char *)v - offsetof(DEnt, v)) - d->e);
     return v;
 }
@@ -529,7 +527,7 @@ int v2_compound_r(Frame *env, const RegScopes *rs, V *L, V *a, V *s, Frame *at, 
 }
 
 int v2_compound_member(V *o, Str *name, int op, int site, int opsite, V *old, V *rhs) {
-    if (o->t == T_DICT && plus_str(op, old, rhs) && append_here(v2_dict_get((Dict *)o->o, name->p, name->len), old, rhs)) {
+    if (o->t == T_DICT && plus_str(op, old, rhs) && append_here(v2_dict_get((Dict *)o->o, name), old, rhs)) {
         v2_rel(o);
         return 0;
     }
@@ -546,7 +544,7 @@ int v2_compound_index(V *o, V *k, int op, int site, int opsite, V *old, V *rhs) 
         V *slot = NULL;
         size_t n;
         if (o->t == T_LIST && k->t == T_INT && v2_place(k->i, ((List *)o->o)->len, &n)) slot = &((List *)o->o)->items[n];
-        if (o->t == T_DICT && k->t == T_STR) slot = v2_dict_get((Dict *)o->o, ((Str *)k->o)->p, ((Str *)k->o)->len);
+        if (o->t == T_DICT && k->t == T_STR) slot = v2_dict_get((Dict *)o->o, (Str *)k->o);
         if (append_here(slot, old, rhs)) {
             v2_rel(k);
             v2_rel(o);
@@ -638,6 +636,14 @@ int v2_iter_init(V *x, Iter *it, int site, int hint, const char *pairs, const ch
     return v2_raise(site);
 }
 
+Str *v2_next_char_far(const Str *s, Iter *it) {
+    size_t start = it->i, end = start + 1;
+    while (end < s->len && ((unsigned char)s->p[end] & 0xC0) == 0x80) end++;
+    it->i = end;
+    it->n++;
+    return v2_str_char(s->p + start, end - start);
+}
+
 int v2_iter_next_slow(V *x, Iter *it, int two, V *a, V *b) {
     if (V2_CARRY && it->kind == IT_FOREIGN) return v2_foreign_next(x, it, two, a, b);
     switch (it->kind) {
@@ -660,12 +666,8 @@ int v2_iter_next_slow(V *x, Iter *it, int two, V *a, V *b) {
     case IT_STR: {
         Str *s = (Str *)x->o;
         if (it->i >= s->len) return 0;
-        size_t start = it->i, end = start + 1;
-        while (end < s->len && ((unsigned char)s->p[end] & 0xC0) == 0x80) end++;
-        v2_put(b, v2_str(v2_str_char(s->p + start, end - start)));
         if (two) *a = v2_int((int64_t)it->n);
-        it->n++;
-        it->i = end;
+        v2_put(b, v2_str(v2_next_char(s, it)));
         return 1;
     }
     case IT_RANGE: {
@@ -703,27 +705,8 @@ int v2_range_iter(V *args, int n, Iter *it) {
 
 /* -- f-strings (5.4) ---------------------------------------------------------------------------- */
 
-void v2_fstr_lit(V *s, Str *lit) { v2_str_append(s, lit->p, lit->len); }
-
-int v2_fstr_add(V *s, V *v, int fixed, int site) {
-    if (fixed < 0) {
-        if (v->t == T_STR) {
-            Str *t = (Str *)v->o;
-            v2_str_append(s, t->p, t->len);
-            v2_rel(v);
-            return 0;
-        }
-        if (v->t == T_INT) {
-            char buf[24];
-            v2_str_append(s, buf, v2_int_text(buf, v->i));
-            return 0;
-        }
-        V t;
-        if (v2_str_of(v, site, &t)) return 1;
-        v2_str_append(s, ((Str *)t.o)->p, ((Str *)t.o)->len);
-        v2_rel(&t);
-        return 0;
-    }
+int v2_fstr_text(V *v, int fixed, int site) {
+    if (fixed < 0) return v2_str_of(v, site, v);
     Buf b = {0};
     if (v->t == T_INT) {
         v2_buf_int(&b, v->i);
@@ -740,8 +723,7 @@ int v2_fstr_add(V *s, V *v, int fixed, int site) {
         v2_rel(v);
         return v2_raise(site);
     }
-    v2_str_append(s, b.p, b.len);
-    free(b.p);
     v2_rel(v);
+    v2_put(v, v2_str(v2_buf_take(&b)));
     return 0;
 }

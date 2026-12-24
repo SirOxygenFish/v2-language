@@ -17,6 +17,8 @@ pub(super) enum Inline<'e> {
     Int(&'e Expr),
     Float(&'e Expr),
     Round(&'e Expr),
+    /// `str` of an int.
+    Digits(&'e Expr),
     Push(&'e Expr, &'e Expr),
     Pop(&'e Expr),
     /// `get` of a list or a dict: its key, and the default.
@@ -112,6 +114,7 @@ impl<'a> Gen<'a> {
             ("int", [Arg::Pos(x)]) if number(kinds(x)) => Inline::Int(x),
             ("float", [Arg::Pos(x)]) if number(kinds(x)) => Inline::Float(x),
             ("round", [Arg::Pos(x)]) if number(kinds(x)) => Inline::Round(x),
+            ("str", [Arg::Pos(x)]) if kinds(x) == INT => Inline::Digits(x),
             ("max", [Arg::Pos(x), Arg::Pos(y)]) if number(kinds(x)) && kinds(x) == kinds(y) => Inline::Most(x, y, '>'),
             ("min", [Arg::Pos(x), Arg::Pos(y)]) if number(kinds(x)) && kinds(x) == kinds(y) => Inline::Most(x, y, '<'),
             ("div", [Arg::Pos(x), Arg::Pos(y)]) if (kinds(x), kinds(y)) == (INT, INT) => Inline::Div(x, y),
@@ -201,7 +204,7 @@ impl<'a> Gen<'a> {
                 self.let_go_of(held);
                 n
             }
-            Inline::Push(..) => unreachable!("it gives null"),
+            Inline::Push(..) | Inline::Digits(_) => unreachable!("they give no number"),
         }
     }
 
@@ -234,6 +237,10 @@ impl<'a> Gen<'a> {
     fn inline_value(&mut self, e: &'a Expr, how: Inline<'a>, to: &str) -> bool {
         let ExprKind::Call { callee, .. } = &e.kind else { unreachable!("a call") };
         match how {
+            Inline::Digits(x) => {
+                let v = self.num(x, INT);
+                self.line(format!("V2_LIT({to}, T_STR, v2_str_int({v}));"));
+            }
             Inline::Push(xs, x) => {
                 self.push(xs, x);
                 self.line(format!("V2_SET({to}, T_NULL, i, 0);"));
