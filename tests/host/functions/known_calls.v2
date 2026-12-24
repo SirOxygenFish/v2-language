@@ -1,0 +1,43 @@
+// Calls of a function that its name always means: a built program goes straight to its code.
+func show(a, b = 10, c = "x") { return "${a} ${b} ${c}" }
+func say(x) {
+    print("arg", x)
+    return x
+}
+// Arguments are evaluated as written, whatever their parameters' order.
+print(show(say(1), c: say(3), b: say(2)))
+print(show(c: say([say(4)]), a: show(b: say(5), a: 6)))
+
+// A default is made anew for each call.
+func grown(x, xs = []) {
+    xs.push(x)
+    return xs
+}
+print(grown(1), grown(2), grown(3, [0]), grown(xs: grown(4), x: 5))
+
+// A function made in another one, called by one that outlives the call that made both.
+func maker(n) {
+    func twice(x) { return x * 2 + n }
+    return (x) => twice(twice(x))
+}
+let f = maker(1)
+let g = maker(100)
+print(f(1), g(1), f(1.5))
+
+// A name that is assigned somewhere means what it holds now, for a call too.
+func changed(x) { return x }
+func change() { changed = (x) => "new ${x}" }
+print(changed(1))
+change()
+print(changed(1))
+print([changed(2), changed((() => { changed = (x) => "newer ${x}"; return 3 })()), changed(4)])
+
+// Errors: the one of an argument, of the body, and of too many calls.
+func fails(n) {
+    if n == 0 { throw error("ValueError", "at the bottom") }
+    return fails(n - 1) + 1
+}
+try { show(1, fails(2)) } catch e { print(e.type, e.message, len(e.trace)) }
+func forever(xs) { return forever(xs) }
+try { forever([1]) } catch e { print(e.type, e.message) }
+print(show(1, c: null))

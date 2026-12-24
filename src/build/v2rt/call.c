@@ -9,7 +9,8 @@
 #define MAX_CALLS 10000
 
 CallRec *v2_calls;
-int v2_ncalls;
+int v2_ncalls, v2_calls_max;
+uintptr_t v2_stack_low;
 static int calls_cap;
 
 V v2_closure(const V2Fn *fn, Frame *env) {
@@ -26,14 +27,12 @@ void v2_hoist(Frame *f, uint32_t slot, const V2Fn *fn) {
     v2_decl(f, slot, &c, 0);
 }
 
-extern char *v2_stack_base;
-extern size_t v2_stack_limit, v2_stack_size;
+extern size_t v2_stack_size;
 
 int v2_enter(Str *name, int site) {
     if (v2_ncalls >= MAX_CALLS) return v2_fail_at(site, "RecursionError", "maximum call depth (%d) exceeded", MAX_CALLS);
     /* The stack guard (5.9): deep calls of big functions stop before the thread's stack does. */
-    char *here = __builtin_frame_address(0);
-    if (v2_stack_base && (size_t)(v2_stack_base - here) > v2_stack_limit) {
+    if (V2_STACK_LOW) {
         if (v2_stack_size < ((size_t)256 << 20))
             return v2_fail_at(site, "RecursionError", "maximum call depth exceeded at %d calls deep: a memory limit for this shell (ulimit -v) left V2 a smaller stack", v2_ncalls);
         return v2_fail_at(site, "RecursionError", "maximum call depth (%d) exceeded", MAX_CALLS);
@@ -41,25 +40,40 @@ int v2_enter(Str *name, int site) {
     if (v2_ncalls == calls_cap) {
         calls_cap = calls_cap ? calls_cap * 2 : 256;
         v2_calls = v2_realloc(v2_calls, (size_t)calls_cap * sizeof(CallRec));
+        v2_calls_max = calls_cap < MAX_CALLS ? calls_cap : MAX_CALLS;
     }
     v2_calls[v2_ncalls++] = (CallRec){name, site};
     return 0;
 }
 
 /* Typed code's room (INTERNALS 23.2): the calls it may make before 5.9's limit, or the stack
- * guard, would stop the general code, whose calls take at most `bound` bytes of stack each; and
- * the stack's lowest address, for its own guard. */
-int64_t v2_typed_room(int64_t bound, uintptr_t *floor) {
+ * guard, would stop the general code, whose calls take at most `bound` bytes of stack each. */
+int64_t v2_typed_room(int64_t bound) {
     int64_t d = MAX_CALLS - v2_ncalls;
-    *floor = 0;
-    if (v2_stack_base) {
-        char *here = __builtin_frame_address(0);
-        size_t used = (size_t)(v2_stack_base - here);
-        int64_t room = used < v2_stack_limit ? (int64_t)((v2_stack_limit - used) / (size_t)bound) : 0;
+    if (v2_stack_low) {
+        int64_t room = V2_STACK_LOW ? 0 : (int64_t)((uintptr_t)__builtin_frame_address(0) - v2_stack_low) / bound;
         if (room < d) d = room;
-        *floor = (uintptr_t)(v2_stack_base - v2_stack_limit);
     }
     return d;
+}
+
+#ifdef V2_DEBUG
+void v2_known(const V *f, const V2Fn *fn, const Frame *env) {
+    if (f->t == T_FUNC && ((Func *)f->o)->fn == fn && ((Func *)f->o)->env == env) return;
+    fprintf(stderr, "v2: internal error: a function's name holds something else\n");
+    abort();
+}
+#endif
+
+int v2_framed(const V2Fn *fn, Frame *env, V *a, V *out) {
+    Frame *f = v2_frame(fn->layout, env);
+    for (int i = 0; i < fn->np; i++) {
+        v2_put(&f->s[fn->pslots[i]], a[i]);
+        a[i].t = T_NULL;
+    }
+    int r = fn->body(f, out);
+    v2_leave(f);
+    return r;
 }
 
 /* -- the binder (5.7) --------------------------------------------------------------------------- */
@@ -294,8 +308,7 @@ static int call_closure(Func *f, V *pos, int n, V *named, Str *const *names, int
     V res = V2_NULLV;
     if (!r) r = fn->body(fr, &res);
     v2_leave(fr);
-    v2_end_call();
-    if (r) return 1;
+    if (v2_left(r)) return 1;
     v2_put(out, res);
     return 0;
 }
@@ -373,8 +386,7 @@ static __attribute__((noinline)) int call_placed(V *c, int n, int nn, Str *const
         }
     }
     V res = V2_NULLV;
-    int r = fn->direct(f->env, a, &res);
-    v2_end_call();
+    int r = v2_left(fn->direct(f->env, a, &res));
     v2_rel(c);
     if (r) return 1;
     v2_put(out, res);
@@ -388,31 +400,14 @@ int v2_call(V *c, int n, int nn, Str *const *names, int site, V *out) {
         Func *f = (Func *)c->o;
         const V2Fn *fn = f->fn;
         if (fn && fn->np == n && nn == 0 && fn->rest_slot < 0) {
-            if (v2_enter(fn->name, site)) {
-                for (int i = 0; i < n; i++) v2_rel(&c[1 + i]);
-                v2_rel(c);
+            if (v2_enter_in(fn->name, site)) {
+                release(c, 1 + n);
                 return 1;
             }
-            V res = V2_NULLV;
-            int r;
-            if (fn->direct) {
-                r = fn->direct(f->env, c + 1, &res);
-            } else {
-                Frame *fr = v2_frame(fn->layout, f->env);
-                for (int i = 0; i < n; i++) {
-                    V *slot = &fr->s[fn->pslots[i]];
-                    v2_put(slot, c[1 + i]);
-                    c[1 + i].t = T_NULL;
-                }
-                r = fn->body(fr, &res);
-                v2_leave(fr);
-            }
-            v2_end_call();
-            v2_rel(c);
-            if (r) return 1;
-            out->t = res.t;
-            out->i = res.i;
-            return 0;
+            c->t = T_NULL; /* (out may be c: f is held here) */
+            int r = v2_left(fn->direct ? fn->direct(f->env, c + 1, out) : v2_framed(fn, f->env, c + 1, out));
+            v2_decref_obj(&f->h);
+            return r;
         }
         int r = fn && fn->direct && fn->rest_slot < 0 ? call_placed(c, n, nn, names, site, out) : -1;
         if (r >= 0) return r;

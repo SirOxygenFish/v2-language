@@ -453,7 +453,7 @@ int v2_import(int k, int site, V *out) {
     import_stack[import_depth++] = k;
     V ns = V2_NULLV;
     int r = m->run(&ns);
-    v2_end_call();
+    v2_left(0);
     import_depth--;
     if (r) {
         mod_state[k] = MOD_FAILED;
@@ -488,9 +488,8 @@ int v2_run_entry(void) {
     return 0;
 }
 
-/* The program's thread: its stack's top and how much of it calls may use (5.9's guard). */
-char *v2_stack_base;
-size_t v2_stack_limit, v2_stack_size;
+/* The program's thread's stack, of which its calls may use seven eighths (5.9's guard). */
+size_t v2_stack_size;
 
 /* How much of the main thread's stack the program may use when no thread of its own could start
    (a memory limit, ulimit -v): half the address space still free (the heap needs the rest), at
@@ -526,8 +525,8 @@ __attribute__((noinline)) static void touch_stack(size_t n) {
 
 static void *thread_main(void *code) {
     v2_stop_signals(SIG_UNBLOCK, NULL);
-    /* the frame's own address: a local's may be elsewhere (ASan's fake stacks) */
-    v2_stack_base = __builtin_frame_address(0);
+    /* (The frame's own address: a local's may be elsewhere, on ASan's fake stacks.) */
+    v2_stack_low = (uintptr_t)__builtin_frame_address(0) - v2_stack_size / 8 * 7;
     *(int *)code = v2_run_entry();
     return NULL;
 }
@@ -670,7 +669,6 @@ int v2_main(int argc, char **argv, const Program *p) {
     v2_stop_signals(SIG_BLOCK, NULL);
     for (int i = 0; i < 3 && !started; i++) {
         v2_stack_size = sizes[i];
-        v2_stack_limit = sizes[i] / 8 * 7;
         pthread_attr_setstacksize(&attr, sizes[i]);
         if (pthread_create(&t, &attr, thread_main, &code) == 0) {
             started = 1;
@@ -683,7 +681,6 @@ int v2_main(int argc, char **argv, const Program *p) {
         size_t room = main_stack_room((size_t)8 << 20);
         touch_stack(room);
         v2_stack_size = room;
-        v2_stack_limit = room / 8 * 7;
         thread_main(&code);
     }
     v2_exit(code);

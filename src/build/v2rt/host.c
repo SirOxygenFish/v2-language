@@ -1034,8 +1034,7 @@ static int prog_name(const char *name, size_t n) {
     return kind;
 }
 
-extern char *v2_stack_base;
-extern size_t v2_stack_limit, v2_stack_size;
+extern size_t v2_stack_size;
 
 __attribute__((visibility("default"))) int v2_carried(const V2Host *h, V2Prog *prog, int argc, char **argv, size_t stack, int *early) {
     host = h;
@@ -1045,9 +1044,8 @@ __attribute__((visibility("default"))) int v2_carried(const V2Host *h, V2Prog *p
     v2_program_dir = h->dir;
     /* The runtime's thread, signals and streams are as a run's: only the program's own state. */
     v2_setup(argc, argv, v2_program);
-    v2_stack_base = __builtin_frame_address(0);
     v2_stack_size = stack;
-    v2_stack_limit = stack / 8 * 7;
+    v2_stack_low = (uintptr_t)__builtin_frame_address(0) - stack / 8 * 7;
     Entry top;
     top.outer = NULL;
     entry = &top;

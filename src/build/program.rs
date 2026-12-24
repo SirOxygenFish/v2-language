@@ -2980,6 +2980,8 @@ impl<'a> Gen<'a> {
                         _ => String::new(),
                     };
                     self.check(format!("{done}v2_call_builtin({c}, &t[{r}], {n}, {site}, &t[{r}])"));
+                } else if let Some((d, env, given)) = self.known(callee, args) {
+                    self.call_known(d, &env, given, callee, r);
                 } else {
                     self.chain(callee, r, short);
                     self.f.sp = r + 1;
@@ -3000,6 +3002,46 @@ impl<'a> Gen<'a> {
             return None;
         }
         self.builtin_c.get(BUILTINS[*i as usize].name).copied()
+    }
+
+    /// The function a call names, when the program can call no other there and the call is right (`given`:
+    /// each argument and the parameter it is for, the literals of those left out after them), and
+    /// the frame its name is in, which it was made in.
+    #[allow(clippy::type_complexity)]
+    fn known(&self, callee: &Expr, args: &'a [Arg]) -> Option<(&'a FuncDecl, String, Vec<(usize, &'a Expr)>)> {
+        let ExprKind::Name(_, Loc::Slot { hops, .. }) = &callee.kind else { return None };
+        let d = self.typed.known(callee).filter(|d| d.rest.is_none())?;
+        let At::Heap(env) = self.slot_at(*hops) else { return None };
+        let given = super::typed::Plan::given(d, args)?;
+        given[args.len()..].iter().all(|(_, x)| super::carried::literal(x).is_some()).then_some((d, env, given))
+    }
+
+    /// The call of a `known` function, straight to its C, into t[r].
+    fn call_known(&mut self, d: &'a FuncDecl, env: &str, given: Vec<(usize, &'a Expr)>, callee: &Expr, r: usize) {
+        let fsym = self.func(d);
+        let ExprKind::Name(name, Loc::Slot { index, .. }) = &callee.kind else { unreachable!("a known callee is a name") };
+        if cfg!(debug_assertions) {
+            self.line(format!("v2_known(&{env}->s[{index}], {fsym}, {env});"));
+        }
+        let (base, end) = (r + 1, r + 1 + d.params.len());
+        self.f.max_t = self.f.max_t.max(end);
+        let mut next = 0;
+        for (i, x) in given {
+            self.f.sp = end;
+            if i >= next {
+                self.expr_into(x, base + i);
+                next = i + 1;
+            } else {
+                // One out of order (by name): what makes a value may use every place after its own.
+                let v = self.expr(x);
+                self.line(format!("v2_put(&t[{}], t[{v}]); t[{v}].t = T_NULL;", base + i));
+            }
+        }
+        let name = self.s(name);
+        let site = self.site(callee.span);
+        self.check(format!("v2_enter_in({name}, {site})"));
+        let call = if sealed(d) { format!("{}({env}", fsym.replace("&FN", "fx")) } else { format!("v2_framed({fsym}, {env}") };
+        self.check(format!("v2_left({call}, &t[{base}], &t[{r}]))"));
     }
 
     /// The call of t[c], whose callee is `callee`, with `args`, into t[out] (5.7).

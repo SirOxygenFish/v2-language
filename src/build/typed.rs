@@ -82,6 +82,8 @@ struct Index<'a> {
     names: HashMap<Scope, Vec<Rc<str>>>,
     /// The functions a file's top level declares (`func`), by address.
     module_fns: HashSet<usize>,
+    /// Every name the program assigns to.
+    assigned: HashSet<&'a str>,
     /// A name whose hops led to another name: the scopes here are not the resolver's, so nothing
     /// gets typed code.
     broken: bool,
@@ -198,6 +200,7 @@ impl<'a> Index<'a> {
                 self.expr(value);
                 match target {
                     Target::Name(n, loc) => {
+                        self.assigned.insert(&n.text);
                         if let Some(v) = self.var(*loc, &n.text) {
                             self.uses.insert(addr(n), v);
                         }
@@ -333,15 +336,15 @@ pub(super) struct Plan<'a> {
 impl<'a> Plan<'a> {
     pub(super) fn new(files: &[(FileId, &'a [Stmt])]) -> Plan<'a> {
         let mut p = Plan::default();
-        // Debug builds' `V2_TEST_NO_TYPED` (22.2): the general code alone, to compare with.
-        if cfg!(debug_assertions) && std::env::var_os("V2_TEST_NO_TYPED").is_some() {
-            return p;
-        }
         for &(file, program) in files {
             p.ix.file(file, program);
         }
         if p.ix.broken {
             return Plan::default();
+        }
+        // Debug builds' `V2_TEST_NO_TYPED` (22.2): the general code alone, to compare with.
+        if cfg!(debug_assertions) && std::env::var_os("V2_TEST_NO_TYPED").is_some() {
+            return p;
         }
         // Each function's argument types at its calls, as guessed: the first lists to make.
         let mut wants = Vec::new();
@@ -364,6 +367,15 @@ impl<'a> Plan<'a> {
             }
         }
         p
+    }
+
+    /// The function `callee` names, when nothing can change that: a `func` whose name the program never
+    /// assigns to.
+    pub(super) fn known(&self, callee: &Expr) -> Option<&'a FuncDecl> {
+        match self.ix.decls.get(self.ix.uses.get(&addr(callee))?)? {
+            Decl::Func(d) if !self.ix.assigned.contains(&*d.name.as_ref()?.text) => Some(d),
+            _ => None,
+        }
     }
 
     /// The function a name holds, if typed code can call it: a `func` of a file's top level
@@ -473,7 +485,7 @@ impl<'a> Plan<'a> {
         let params: String = s.args.iter().enumerate().map(|(i, &t)| format!("{} p{i}, ", c_type(t).unwrap_or("int"))).collect();
         let _ = writeln!(o, "static inline {} tw{k}({params}int64_t d) {{", c_type(s.ret).unwrap_or("int"));
         o.push_str(&w.decls());
-        let _ = writeln!(o, "    if (d < 0 || (uintptr_t)__builtin_frame_address(0) < v2t_floor) goto bail;");
+        let _ = writeln!(o, "    if (d < 0 || V2_STACK_LOW) goto bail;");
         o.push_str(&w.code);
         let _ = writeln!(o, "    return 0;\nbail:\n    v2t_leave();\n}}\n");
         o
@@ -549,7 +561,7 @@ impl<'a> Plan<'a> {
 
     /// What a call gives: each argument in the order it is written, with the parameter it is for,
     /// then the defaults of those left out. `None` for a call that fails or spreads a list.
-    fn given(d: &'a FuncDecl, args: &'a [Arg]) -> Option<Vec<(usize, &'a Expr)>> {
+    pub(super) fn given(d: &'a FuncDecl, args: &'a [Arg]) -> Option<Vec<(usize, &'a Expr)>> {
         let mut all: Vec<(usize, &Expr)> = Vec::new();
         for (k, a) in args.iter().enumerate() {
             let (i, x) = match a {
@@ -668,7 +680,7 @@ impl<'a> Plan<'a> {
         o.push_str("\n/* Typed code (INTERNALS 23.2). */\n#include <math.h>\n");
         o.push_str(NUMBERS);
         let nentries = ok.len() + self.regions.len();
-        let _ = writeln!(o, "static uintptr_t v2t_floor;\nstatic int v2t_bails[{}];", nentries.max(1));
+        let _ = writeln!(o, "static int v2t_bails[{}];", nentries.max(1));
         o.push_str(LEAVE);
         for (&v, &id) in self.statics.borrow().iter() {
             if let Some(ct) = c_type(self.guess(v)).filter(|_| self.guess(v) != Ty::Null) {
@@ -725,7 +737,7 @@ impl<'a> Plan<'a> {
             let _ = writeln!(o, "    if (v2t_bails[{b}] >= {MAX_BAILS}) return 0;");
             entry_checks(&mut o, &u, "P", fx);
             o.push_str(&loads(&u, "P"));
-            let _ = writeln!(o, "    int64_t d = v2_typed_room({}, &v2t_floor);", bound(&u));
+            let _ = writeln!(o, "    int64_t d = v2_typed_room({});", bound(&u));
             let _ = writeln!(o, "    if (__builtin_setjmp(v2t_out)) {{ v2t_bails[{b}]++; return 0; }}");
             let args: String = s.args.iter().enumerate().map(|(i, &t)| format!("{}, ", if t == Ty::Null { "0".into() } else { load(&format!("a[{i}]"), t) })).collect();
             let _ = writeln!(o, "    {} r = tw{k}({args}d);", c_type(s.ret).unwrap_or("int"));
@@ -758,7 +770,7 @@ impl<'a> Plan<'a> {
                 }
             }
             o.push_str(&loads(&u, "M"));
-            let _ = writeln!(o, "    int64_t d = v2_typed_room({}, &v2t_floor); (void)d;", bound(&u));
+            let _ = writeln!(o, "    int64_t d = v2_typed_room({}); (void)d;", bound(&u));
             if !u.callees.is_empty() {
                 let _ = writeln!(o, "    if (__builtin_setjmp(v2t_out)) goto bail;");
             }

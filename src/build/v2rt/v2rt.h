@@ -398,7 +398,7 @@ int v2_dict_remove(Dict *d, const char *k, size_t n, V *out);
 const char *v2_type_name(V v);
 const char *v2_a_type_name(V v);
 int v2_truthy(V v); /* borrows */
-int64_t v2_typed_room(int64_t bound, uintptr_t *floor);
+int64_t v2_typed_room(int64_t bound);
 static inline int v2_truth(V *v) {
     int b = v->t == T_BOOL ? (int)v->i : v2_truthy(*v);
     v2_rel(v);
@@ -668,6 +668,9 @@ typedef struct CallRec {
 } CallRec;
 extern CallRec *v2_calls;
 extern int v2_ncalls;
+extern int v2_calls_max; /* how many v2_calls has room for, at most 5.9's limit */
+extern uintptr_t v2_stack_low; /* the stack guard (5.9): the lowest address a call may start at, 0 for none */
+#define V2_STACK_LOW ((uintptr_t)__builtin_frame_address(0) < v2_stack_low)
 
 V v2_closure(const V2Fn *fn, Frame *env);
 void v2_hoist(Frame *f, uint32_t slot, const V2Fn *fn);
@@ -688,7 +691,20 @@ void v2_note_once(int site, const char *text);   /* a note on stderr, once per s
 void v2_set_error(Err *e);                       /* takes e as the error being raised */
 void v2_comma_hint(int h);
 int v2_enter(Str *name, int site);
-static inline void v2_end_call(void) { v2_ncalls--; }
+static inline int v2_enter_in(Str *name, int site) {
+    if (v2_ncalls >= v2_calls_max || V2_STACK_LOW) return v2_enter(name, site);
+    v2_calls[v2_ncalls++] = (CallRec){name, site};
+    return 0;
+}
+static inline int v2_left(int r) {
+    v2_ncalls--;
+    return r;
+}
+/* A call, entered already, of a function with a frame: exactly its positional arguments, consumed. */
+int v2_framed(const V2Fn *fn, Frame *env, V *a, V *out);
+#ifdef V2_DEBUG
+void v2_known(const V *f, const V2Fn *fn, const Frame *env); /* aborts unless f is fn, made in env */
+#endif
 
 /* r.name(args): the callee resolved first (5.7): a function under a dict key into *f, else the
  * method into *m. Borrows o. */
