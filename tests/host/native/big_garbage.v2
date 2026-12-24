@@ -3,6 +3,10 @@
 let built = env("V2_TEST_BUILD") != null
 func pages() { return int(read_file("/proc/self/statm").split(" ")[1]) }
 let long = "x" * 200000
+func deep(n) {
+    if n == 0 { throw "deep" }
+    return deep(n - 1) + 1
+}
 let ways = {
     // the scope goes when it ends: only its own functions hold it
     parser: i => {
@@ -17,7 +21,21 @@ let ways = {
     inner_scope: i => { let f = null; if i >= 0 { let text = long + str(i); f = () => [f, text] }; return f()[1][0] },
     // small ones, many in each: their memory is used again, so it stops growing only when they are collected in time
     lists: i => { let xs = []; for k in 0..2500 { xs.push([i, k]) }; let d = {xs: xs}; d.me = d; return d.me.xs[7][1] == 7 ? "x" : "?" },
-    texts: i => { let xs = []; for k in 0..2500 { xs.push("text ${i} number ${k}") }; let d = {xs: xs}; d.me = d; return d.me.xs[7][-1] == "7" ? "x" : "?" }
+    texts: i => { let xs = []; for k in 0..2500 { xs.push("text ${i} number ${k}") }; let d = {xs: xs}; d.me = d; return d.me.xs[7][-1] == "7" ? "x" : "?" },
+    // an error holds the calls it came from, 16 bytes each
+    errors: i => {
+        let job = {errors: []}
+        job.count = () => len(job.errors)
+        for k in 0..2 { try { deep(9000) } catch e { job.errors.push(e) } }
+        return job.count() == 2 ? "x" : "?"
+    },
+    not_raised: i => {
+        let last = null
+        for k in 0..2500 { last = error("Failed", "step", last) }
+        let d = {last: last}
+        d.me = d
+        return d.me.last.data.message == "step" ? "x" : "?"
+    }
 }
 for name, way in ways {
     let before = pages()

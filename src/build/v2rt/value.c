@@ -240,7 +240,7 @@ static void free_one(Obj *o) {
         if (e->detail) drop_o(&e->detail->h);
         for (int i = 0; i < e->ntrace; i++)
             if (e->trace[i].name) drop_o(&e->trace[i].name->h);
-        free(e->trace);
+        v2_arr_free(e->trace, (size_t)e->ntrace * sizeof(TraceEnt));
         if (V2_CARRY && e->x) v2_errx_free(e->x);
         break;
     }

@@ -8,8 +8,7 @@
 Err *v2_err;
 
 Err *v2_error_new(Str *kind, Str *msg, V data) {
-    Err *e = v2_alloc(sizeof(Err));
-    e->h = (Obj){1, T_ERROR, 0, 0, 0};
+    Err *e = v2_obj_new(sizeof(Err), T_ERROR);
     e->kind = kind;
     e->msg = msg;
     data.konst = 0;
@@ -88,7 +87,7 @@ int v2_raise(int site) {
     if (!e || e->site >= 0 || site < 0 || (e->x && e->x->file)) return 1;
     e->site = site;
     e->ntrace = v2_ncalls + 1;
-    e->trace = v2_alloc((size_t)e->ntrace * sizeof(TraceEnt));
+    e->trace = v2_arr((size_t)e->ntrace * sizeof(TraceEnt));
     int loc = site, k = 0;
     for (int i = v2_ncalls - 1; i >= 0; i--) {
         Str *name = v2_calls[i].name;

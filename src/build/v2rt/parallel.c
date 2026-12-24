@@ -164,7 +164,7 @@ static V decode(const uint8_t **p) {
         e->detail = get_opt(p);
         e->site = (int)get_u32(p);
         e->ntrace = (int)get_u64(p);
-        e->trace = e->ntrace ? v2_alloc((size_t)e->ntrace * sizeof(TraceEnt)) : NULL;
+        e->trace = v2_arr((size_t)e->ntrace * sizeof(TraceEnt));
         for (int i = 0; i < e->ntrace; i++) {
             e->trace[i].name = get_opt(p);
             e->trace[i].site = (int)get_u32(p);

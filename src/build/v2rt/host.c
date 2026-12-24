@@ -287,7 +287,7 @@ static V rd_error(Rd *r) {
     e->cause = rd_value(r);
     e->hint = get_opt(&r->p);
     e->detail = get_opt(&r->p);
-    ErrX *x = v2_alloc(sizeof(ErrX));
+    ErrX *x = v2_arr(sizeof(ErrX));
     memset(x, 0, sizeof *x);
     x->lang = get_opt(&r->p);
     x->foreign_type = get_opt(&r->p);
@@ -302,7 +302,7 @@ static V rd_error(Rd *r) {
     x->nframes = -1;
     if (get_u8(&r->p)) {
         x->nframes = (int)get_u32(&r->p);
-        x->frames = v2_alloc(((size_t)x->nframes + 1) * sizeof(Str *));
+        x->frames = v2_arr((size_t)x->nframes * sizeof(Str *));
         for (int i = 0; i < x->nframes; i++) x->frames[i] = get_str(&r->p);
     }
     x->id = get_u64(&r->p);
@@ -386,8 +386,7 @@ static V rd_value(Rd *r) {
         return v2_obj(T_FUNC, f);
     }
     case X_HOST: {
-        Foreign *f = v2_alloc(sizeof(Foreign));
-        f->h = (Obj){1, T_FOREIGN, 0, 0, 0};
+        Foreign *f = v2_obj_new(sizeof(Foreign), T_FOREIGN);
         f->id = get_u64(&r->p);
         int flags = get_u8(&r->p);
         f->func = (flags & HOST_FUNC) != 0;
@@ -429,9 +428,9 @@ void v2_errx_free(ErrX *x) {
     for (int i = 0; i < 4; i++)
         if (strs[i]) v2_decref_obj(&strs[i]->h);
     for (int i = 0; i < x->nframes; i++) v2_decref_obj(&x->frames[i]->h);
-    free(x->frames);
+    if (x->nframes > 0) v2_arr_free(x->frames, (size_t)x->nframes * sizeof(Str *));
     if (x->id) release_later(x->id);
-    free(x);
+    v2_arr_free(x, sizeof(ErrX));
 }
 
 /* Where the call of the runtime in progress is: a V2 function called back meanwhile is called

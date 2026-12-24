@@ -211,7 +211,7 @@ static void release_white(Obj *o) {
         if (e->detail) v2_decref_obj(&e->detail->h);
         for (int i = 0; i < e->ntrace; i++)
             if (e->trace[i].name) v2_decref_obj(&e->trace[i].name->h);
-        free(e->trace);
+        v2_arr_free(e->trace, (size_t)e->ntrace * sizeof(TraceEnt));
         if (V2_CARRY && e->x) v2_errx_free(e->x);
         break;
     }
