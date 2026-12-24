@@ -692,19 +692,23 @@ fn missing_package_hint(message: &str, site: &Site, python: Option<&PipFor>) -> 
             None => format!("if '{name}' isn't misspelled, install it with pip for the Python that v2 doctor shows; README.md, \"Python and npm packages\", has the steps"),
         };
         // A virtual environment made in the project (the file's folder or up to three above it),
-        // but not named in a v2.toml.
+        // but not named in a v2.toml; not another project's, whose v2.toml this run doesn't read.
+        let ours = |d: &&Path| *d == site.root || !d.join("v2.toml").is_file();
         let venv = (!venv_set)
-            .then(|| dir.ancestors().take(4).flat_map(|d| [d.join(".venv"), d.join("venv")]).find(|v| v.join("pyvenv.cfg").is_file()))
+            .then(|| dir.ancestors().take(4).filter(ours).flat_map(|d| [d.join(".venv"), d.join("venv")]).find(|v| v.join("pyvenv.cfg").is_file()))
             .flatten();
         return Some(match (venv, python) {
             // That one is the activated venv V2 couldn't use: what is wrong with it.
             (Some(v), Some(PipFor::Passed(active, _))) if crate::engines::resolve::same_path(&v, active) => install,
-            // That one is the venv of the Python V2 uses (found on PATH): its own install line.
-            (Some(v), Some(PipFor::OnPath(_, used))) if crate::engines::resolve::same_path(&v, used) => install,
+            // That one is the venv of the Python V2 uses (found on PATH), or was made on Windows,
+            // while V2 uses one of this system: the install line of the one V2 uses.
+            (Some(v), Some(PipFor::OnPath(_, used))) if crate::engines::resolve::same_path(&v, used) || crate::engines::resolve::made_on_windows(&v) => install,
             (Some(v), _) => format!(
-                "there is a virtual environment in {}, which V2 isn't using: name it in a v2.toml next to it, [python] venv = \"{}\"; {} {install}",
+                "there is a virtual environment in {}, which {}; {} {install}",
                 v.display(),
-                v.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+                crate::engines::resolve::foreign_venv(&v, &crate::engines::resolve::Lookup::from_env()).unwrap_or_else(|| {
+                    format!("V2 isn't using: name it in a v2.toml next to it, [python] venv = \"{}\"", v.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())
+                }),
                 if matches!(python, Some(PipFor::Passed(..))) { "and" } else { "or" }
             ),
             (None, _) => install,
@@ -2007,6 +2011,12 @@ mod tests {
         std::fs::create_dir_all(proj.join("sub")).unwrap();
         let expected = format!("there is a virtual environment in {}, which V2 isn't using: name it in a v2.toml next to it, [python] venv = \".venv\"; or {pip}", proj.join(".venv").display());
         assert_eq!(hint("No module named 'numpy'", &proj.join("sub")), expected);
+        // One made on Windows, which V2 would refuse in a v2.toml: what to do about it (7.6).
+        let foreign = temp("venv-windows").join(".venv");
+        std::fs::create_dir_all(&foreign).unwrap();
+        std::fs::write(foreign.join("pyvenv.cfg"), "home = C:\\Python312\n").unwrap();
+        let advice = crate::engines::resolve::foreign_venv(&foreign, &crate::engines::resolve::Lookup::from_env()).unwrap();
+        assert_eq!(hint("No module named 'numpy'", foreign.parent().unwrap()), format!("there is a virtual environment in {}, which {advice}; or {pip}", foreign.display()));
         // A Python V2 was told to use (a venv in v2.toml): its own install command.
         let venv_python = proj.join(".venv").join("bin").join("python");
         assert_eq!(
@@ -2205,6 +2215,9 @@ mod tests {
             hint(&other),
             format!("there is a virtual environment in {}, which V2 isn't using: name it in a v2.toml next to it, [python] venv = \".venv\"; or {install}", other.join(".venv").display())
         );
+        // One made on Windows: V2 uses one for this system already.
+        std::fs::write(other.join(".venv").join("pyvenv.cfg"), "home = C:\\Python312\n").unwrap();
+        assert_eq!(hint(&other), install);
     }
 
     #[test]
@@ -2383,8 +2396,12 @@ mod tests {
             std::fs::create_dir_all(root.join("scripts")).unwrap();
             std::fs::write(root.join("v2.toml"), "[python]\nvenv = \".venv\"\n").unwrap();
             let scripts = root.join("scripts");
-            let hint = missing_package_hint("No module named 'acme'", &Site { dir: &scripts, file: "lib.v2", root: &glue, toml: true }, None).unwrap();
+            let site = Site { dir: &scripts, file: "lib.v2", root: &glue, toml: true };
+            let hint = missing_package_hint("No module named 'acme'", &site, None).unwrap();
             assert!(hint.starts_with(&format!("lib.v2 belongs to another project ({}, ", root.display())), "{entry}: {hint}");
+            // One it hasn't: its v2.toml, which this run doesn't read, isn't where to name that venv.
+            std::fs::write(root.join(".venv/pyvenv.cfg"), "home = x\n").unwrap();
+            assert!(missing_package_hint("No module named 'acmex'", &site, None).unwrap().starts_with("if 'acmex' isn't misspelled, install it"), "{entry}");
         }
         let pkg = base.join("pkgproj");
         std::fs::create_dir_all(pkg.join("acme")).unwrap();

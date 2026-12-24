@@ -693,24 +693,25 @@ fn npm_fix(path: &Path) -> Option<String> {
 
 /// A venv made on Windows, which may still use it (one project folder used from there and from
 /// WSL), so never made again here (7.6). The rest of the message after the venv's name: where it
-/// was made, and a venv for this system beside it (made with `venv_maker`'s Python), named in
-/// `V2_LANG_PY`.
+/// was made, and a venv for this system beside it (made with `venv_maker`'s Python, unless it is
+/// there), named in `V2_LANG_PY`.
 pub fn foreign_venv(venv: &Path, l: &Lookup) -> Option<String> {
     if !made_on_windows(venv) {
         return None;
     }
     let new = venv.parent().unwrap_or(venv).join(".venv-linux");
     let word = |p: &Path| crate::cli::shell_word(&p.display().to_string());
+    let python = new.join("bin").join("python");
+    let (verb, made) = if python.is_file() { ("use the one", String::new()) } else { ("make one", with_maker(venv_maker(None, l), ", ", &word(&new))) };
     Some(format!(
-        "was made on Windows: keep it, make one for this system beside it{}, and name its python in V2_LANG_PY, which wins over [python] venv (export V2_LANG_PY={}), or run V2 on that system",
-        with_maker(venv_maker(None, l), ", ", &word(&new)),
-        word(&new.join("bin").join("python"))
+        "was made on Windows: keep it, {verb} for this system beside it{made}, and name its python in V2_LANG_PY, which wins over [python] venv (export V2_LANG_PY={})",
+        word(&python)
     ))
 }
 
 /// Whether `venv` was made on Windows: it has a `Scripts/python.exe`, or its `pyvenv.cfg`'s
 /// `home` starts with a drive letter or `\\`.
-fn made_on_windows(venv: &Path) -> bool {
+pub fn made_on_windows(venv: &Path) -> bool {
     let home = pyvenv_value(venv, "home").unwrap_or_default();
     let h = home.as_bytes();
     let drive = h.len() >= 3 && h[0].is_ascii_alphabetic() && h[1] == b':' && matches!(h[2], b'\\' | b'/');
@@ -775,9 +776,14 @@ pub fn activated_venv_problem(venv: &Path, skipped: &[(PathBuf, String)], l: &Lo
         Some(target) => format!("{who} has a python that links to {}, which isn't there (was Python upgraded?), so V2 can't use it: {}", target.display(), remake_venv(venv, l)),
         None if !venv.is_dir() => {
             let make = with_maker(venv_maker(None, l), ", ", &crate::cli::shell_word(&venv.display().to_string()));
-            format!("{who} isn't there, so V2 can't use it: run deactivate, or make it again{make}")
+            // Windows' activate script, run in WSL, sets a Windows path (C:\…): no folder to make.
+            let again = if venv.is_absolute() { format!(", or make it again{make}") } else { String::new() };
+            format!("{who} isn't there, so V2 can't use it: run deactivate{again}")
         }
-        None => format!("{who} has no bin/python, so V2 can't use it: {}", remake_venv(venv, l)),
+        None => match foreign_venv(venv, l) {
+            Some(advice) => format!("{who} {advice}"),
+            None => format!("{who} has no bin/python, so V2 can't use it: {}", remake_venv(venv, l)),
+        },
     })
 }
 
@@ -1052,6 +1058,9 @@ impl Resolver<'_> {
             let dangling = candidates.iter().find_map(|c| dangling_target(c));
             let message = if let Some(target) = dangling {
                 format!("[python] venv '{shown}' has a python that links to {}, which isn't there (was Python upgraded?): {}", target.display(), remake_venv(venv, l))
+            } else if let Some(advice) = Some(inside.unwrap_or(venv)).filter(|f| is_venv(f)).and_then(|f| foreign_venv(f, l)) {
+                // Made on Windows, which may still use it: kept.
+                format!("[python] venv '{shown}' {advice}")
             } else if venv.is_file() {
                 // `.venv/bin/python`: the interpreter, not its folder.
                 let above = venv.parent().and_then(Path::parent);
@@ -1084,9 +1093,6 @@ impl Resolver<'_> {
             } else if let Some(folder) = inside {
                 let create = if !free(folder) { String::new() } else { format!(" (create it{})", make(None, ": ", &pasted(folder))) };
                 format!("[python] venv '{shown}' is inside a virtual environment, and venv names the environment's folder: write {}{create}", write(folder))
-            } else if let Some(advice) = foreign_venv(venv, l).filter(|_| is_venv(venv)) {
-                // Made on Windows, which may still use it: kept.
-                format!("[python] venv '{shown}' {advice}")
             } else if is_venv(venv) {
                 // A venv made on another system, or damaged.
                 format!("[python] venv '{shown}' has no {want}, so it was made on another system or is damaged: make it again here{}", make(Some(venv), ", ", &format!("--clear {}", pasted(venv))))
@@ -1099,7 +1105,7 @@ impl Resolver<'_> {
                 .flatten()
                 .flatten()
                 .map(|e| e.path())
-                .filter(|p| p.is_dir() && is_venv(p))
+                .filter(|p| p.is_dir() && is_venv(p) && !made_on_windows(p))
                 .min()
             {
                 format!("[python] venv '{shown}' has no {want}; there is a virtual environment in {}: did you mean {}?", near.display(), write(&near))
@@ -1634,6 +1640,11 @@ mod tests {
         assert_eq!(
             activated_venv_problem(&venv, &[], &none),
             Some(format!("{who} isn't there, so V2 can't use it: run deactivate, or make it again with the Python you want, its {exe_name} -m venv {}", venv.display()))
+        );
+        // Activated with Windows' own script, in WSL: a Windows path, no folder to make.
+        assert_eq!(
+            activated_venv_problem(Path::new(r"C:\proj\.venv"), &[], &with_py),
+            Some(r"the activated venv C:\proj\.venv (VIRTUAL_ENV) isn't there, so V2 can't use it: run deactivate".to_string())
         );
     }
 
@@ -2405,22 +2416,29 @@ mod tests {
             }
             v
         };
+        let new = d.join(".venv-linux");
+        let advice = |one: &str| {
+            let python = crate::cli::shell_word(&new.join("bin").join("python").display().to_string());
+            format!("was made on Windows: keep it, {one}, and name its python in V2_LANG_PY, which wins over [python] venv (export V2_LANG_PY={python})")
+        };
+        let make_one = advice(&format!("make one for this system beside it with the Python you want, its python3 -m venv {}", crate::cli::shell_word(&new.display().to_string())));
         // Its python alone, its home alone, or both.
-        for v in [make("both", home, true), make("python", "x", true), make("home", home, false)] {
+        let (both, python, home) = (make("both", home, true), make("python", "x", true), make("home", home, false));
+        // A folder in it, or its python, isn't answered with "write venv = " and the venv itself.
+        for v in [both.clone(), python, home, both.join("Scripts"), both.join("Scripts").join("python.exe")] {
             let nf = resolve_with(&at(&v), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
-            let want = {
-                let new = d.join(".venv-linux");
-                format!(
-                    "[python] venv '{}' was made on Windows: keep it, make one for this system beside it with the Python you want, its python3 -m venv {}, and name its python in V2_LANG_PY, which wins over [python] venv (export V2_LANG_PY={}), or run V2 on that system",
-                    v.display(),
-                    crate::cli::shell_word(&new.display().to_string()),
-                    crate::cli::shell_word(&new.join("bin").join("python").display().to_string())
-                )
-            };
-            assert_eq!(nf.message, want);
-            assert!(!nf.message.contains("--clear"), "{}", nf.message);
+            assert_eq!(nf.message, format!("[python] venv '{}' {make_one}", v.display()));
             assert_eq!((nf.status, nf.from.as_deref()), (Status::Broken, Some("venv")));
         }
+        // An activated one: the same, never make it again there (--clear).
+        assert_eq!(activated_venv_problem(&both, &[], &lookup(&[])), Some(format!("the activated venv {} (VIRTUAL_ENV) {make_one}", both.display())));
+        // A v2.toml that names the one for this system, not made yet: no "did you mean" Windows'.
+        let nf = resolve_with(&at(&new), &lookup(&[]), &p, &mut ProbeCache::off(), "py").unwrap_err();
+        assert!(nf.message.ends_with(&format!(" has no bin/python (create it with the Python you want: its python3 -m venv {})", new.display())), "{}", nf.message);
+        // The one for this system is made: only its name is left to say.
+        fake_venv(&d, ".venv-linux", "home = x\n");
+        std::fs::write(new.join("bin").join("python"), "").unwrap();
+        assert_eq!(foreign_venv(&both, &lookup(&[])), Some(advice("use the one for this system beside it")));
     }
 
     #[test]
