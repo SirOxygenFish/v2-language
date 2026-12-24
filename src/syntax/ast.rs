@@ -495,7 +495,7 @@ fn walk_stmt<'a>(s: &'a Stmt, fs: &mut impl FnMut(&'a Stmt), fe: &mut impl FnMut
                 walk_expr(e, fs, fe);
             }
         }
-        _ => {}
+        StmtKind::Let(_, None) | StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue | StmtKind::Import { .. } | StmtKind::EngineImport(_) | StmtKind::Extern(_) => {}
     }
 }
 
