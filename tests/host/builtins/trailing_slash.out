@@ -6,3 +6,4 @@ cannot remove '~/v2_slash.txt/.': it is a file, not a folder | leave out the sla
 cannot write '~/v2_slash_new.txt/': with the slash at its end it names a folder, which isn't there | leave out the slash at its end: write_file("~/v2_slash_new.txt", …)
 false false data
 true true
+true false

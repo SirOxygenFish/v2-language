@@ -1035,7 +1035,8 @@ int v2b_write_file(V *a, int site, V *out) {
     return 0;
 }
 
-/* exists(path): whether the path's metadata can be read, links followed; never an error. */
+/* exists(path): whether the path's metadata can be read, links followed. Only a path a shell would
+ * expand is an error. */
 int v2b_exists(V *a, int site, V *out) {
     (void)site;
     Str *s;
@@ -1045,9 +1046,7 @@ int v2b_exists(V *a, int site, V *out) {
         return 0;
     }
     if (shorthand("check", s->p, s->len)) return 1;
-    size_t nn = trim_seps(s->p, s->len), k, e;
-    if (nn < s->len && file_name(s->p, nn, &k, &e)) *out = v2_bool(is_dir_(s->p, nn));
-    else *out = v2_bool(exists_(s->p, s->len));
+    *out = v2_bool(exists_(s->p, s->len));
     return 0;
 }
 

@@ -19,3 +19,5 @@ show(() => write_file(home + "/v2_slash_new.txt/", "x"))
 print(exists(f + "/"), exists(home + "/v2_slash_new.txt"), read_file(f))
 // A folder with a slash is a folder.
 print(exists(home + "/"), len(list_dir(home + "/")) > 0)
+// Whatever stops the system from looking makes exists() false: here a path past its 4,095 bytes.
+print(exists(home + "/" + "./" * 100), exists(home + "/" + "./" * 2048))

@@ -1551,7 +1551,8 @@ fn slash_after_a_file(verb: &str, path: &str) -> Exec<()> {
     Err(Flow::Error(Rc::new(err)))
 }
 
-/// `exists(path)`: whether `fs::metadata` succeeds, symlinks followed; never an error (5.10).
+/// `exists(path)`: whether `fs::metadata` succeeds, symlinks followed. Only a path a shell would
+/// expand is an error (5.10).
 fn exists(_it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let path = str_arg(&args[0], "exists", "path")?;
     if path.is_empty() {
