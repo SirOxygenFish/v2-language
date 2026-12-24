@@ -882,10 +882,12 @@ share out.
   items' order, whose call fails decides it, after what the items before it printed. Copies busy
   with later items are stopped and what they printed is dropped, but what they did to files
   stays done. A copy that dies (killed, out of memory) is an `Error` naming its item.
-- A copy reads no standard input (`input()` gives `null`), and it can't run a block or call into
-  a language that runs in a process of its own (a function or handle from Python, JavaScript,
+- A copy reads no standard input (`input()` gives `null`), and it can't run a block or call into a
+  language that runs in a process of its own (a function or handle from Python, JavaScript,
   TypeScript or Lua): that's an `Error` in the copy, so do that part before or after `parallel`.
-  `extern` functions, and functions of compiled blocks that have run, work there.
+  `extern` functions work there, and so do the functions of a `@c`, `@cpp`, `@rust` or `@zig` block
+  once one of them was called before `parallel`. A `@go` function doesn't (an `Error` too): Go's own
+  threads aren't copied.
 - A `parallel` inside `f` makes copies of its own. Ctrl+C stops them all.
 - A copy takes about a millisecond to start (more for a program holding a lot of memory), so
   `parallel` pays off when each item takes a millisecond or more: give it a list of slices, not a

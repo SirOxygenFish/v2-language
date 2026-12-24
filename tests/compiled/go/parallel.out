@@ -1,0 +1,6 @@
+8 24 9
+Error: parallel(): a copy of the program can't call double(): Go's threads aren't copied
+Error: parallel(): a copy of the program can't call spread(): Go's threads aren't copied
+Error: parallel(): a copy of the program can't call double(): Go's threads aren't copied
+10 30 11
+[3, 6, 9]

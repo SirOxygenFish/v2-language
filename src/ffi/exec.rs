@@ -152,6 +152,12 @@ impl Interp {
         // call needs no scope.
         let r = match &f.compiled {
             Some(c) => {
+                // Go's threads aren't in a copy, and a call that waits for one would never end (5.15).
+                if crate::runtime::parallel::in_copy() && c.tag == "go" {
+                    self.xdepth -= 1;
+                    let what = format!("call {}(): Go's threads aren't copied", f.sig.name);
+                    return Err(self.raise(crate::runtime::parallel::refused(&what), at));
+                }
                 let _calling = crate::build::Calling::enter(f);
                 self.native_call_scope(Some(c.unit), at, || super::call::call_native(f, args, named))
             }

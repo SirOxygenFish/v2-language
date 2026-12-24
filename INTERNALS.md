@@ -254,7 +254,7 @@ On Linux x86_64 compiled code runs as copy-and-patch machine code (`runtime/jit`
 ### 5.15 `parallel`
 `parallel(items, f, workers: null)` (`runtime/parallel.rs`; `v2rt/parallel.c` step for step) runs `f` over a list snapshot in `fork`ed copies and gives what a loop would: results, output in item order, the first failure in item order.
 - Before forking, output is flushed and the locks a helper thread could hold are taken (`process::fork_lock`). The watchdog tracks copies (`copy_started`, `copy_reaped`) so Ctrl+Z stops them too.
-- A copy: `PR_SET_PDEATHSIG` SIGTERM, stdin `/dev/null`, output to memfds; it can't run blocks or reach workers (`in_copy()`); it ends with `_exit(0)`. Only data comes back.
+- A copy: `PR_SET_PDEATHSIG` SIGTERM, stdin `/dev/null`, output to memfds; it can't run blocks, reach workers or call `@go` functions, whose threads aren't copied (`in_copy()`); it ends with `_exit(0)`. Only data comes back.
 - The first failing item stops the rest (SIGTERM, SIGKILL after 500 ms).
 
 ---

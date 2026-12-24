@@ -1,0 +1,27 @@
+// requires: go
+// timeout: 120
+// DOCS 3.11: a copy of the program can't call a @go function: Go's own threads aren't copied, and a call that waits
+// for one would never end. The program's own calls go on as before.
+@go {
+    import "sync"
+    @export { double, spread }
+    func double(n int) int { return n * 2 }
+    func spread(n int) int {
+        var wg sync.WaitGroup
+        out := make([]int, 4)
+        for i := range out {
+            wg.Add(1)
+            go func(k int) { defer wg.Done(); out[k] = n * k }(i)
+        }
+        wg.Wait()
+        return out[0] + out[1] + out[2] + out[3]
+    }
+}
+import { double, spread } from @go
+func plus_one(x) { return double(x) + 1 }
+print(double(4), spread(4), plus_one(4))
+for f in [double, spread, plus_one] {
+    try { print(parallel([1, 2, 3], f)) } catch e { print("${e.type}: ${e.message}") }
+}
+print(double(5), spread(5), plus_one(5))
+print(parallel([1, 2, 3], x => x * 3))
