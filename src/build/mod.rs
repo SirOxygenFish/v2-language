@@ -452,6 +452,18 @@ fn compile_args(lang: Lang, library: bool, dir: &Path, flags: &[String]) -> Vec<
     args
 }
 
+/// Links in the new folder `view` to all that is in `dir` but its programs (ELF files with no extension); false where it
+/// has none.
+fn links_to_all_but_programs(dir: &Path, view: &Path) -> bool {
+    use std::io::Read;
+    let Ok(all) = std::fs::read_dir(dir) else { return false };
+    let (programs, rest): (Vec<PathBuf>, Vec<PathBuf>) = all.flatten().map(|e| e.path()).partition(|p| {
+        let mut magic = [0; 4];
+        p.extension().is_none() && p.is_file() && std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut magic)).is_ok() && magic == *b"\x7fELF"
+    });
+    !programs.is_empty() && std::fs::create_dir(view).is_ok() && rest.iter().all(|p| p.file_name().is_some_and(|n| std::os::unix::fs::symlink(p, view.join(n)).is_ok()))
+}
+
 /// A cargo build (15.7): cargo, the rustc it builds with, and `Cargo.toml` with `{pkg}`.
 struct Cargo {
     program: OsString,
@@ -868,7 +880,13 @@ impl Interp {
             Some(c) => vec![c.program.clone()],
             None => program.to_vec(),
         };
-        argv.extend(tail.iter().map(|a| OsString::from(a.replace("{src}", gen.file).replace("{out}", name).replace("{pkg}", &pkg))));
+        // C++'s own headers are named as programs are, <string> say: the .v2 folder (V2's `-I`, the first) without those in it.
+        let view = tmp.join("include");
+        let dir = tail.iter().find_map(|a| a.strip_prefix("-I")).filter(|d| lang == Lang::Cpp && links_to_all_but_programs(Path::new(d), &view));
+        argv.extend(tail.iter().map(|a| match dir {
+            Some(d) if a.strip_prefix("-I") == Some(d) => OsString::from(format!("-I{}", view.display())),
+            _ => OsString::from(a.replace("{src}", gen.file).replace("{out}", name).replace("{pkg}", &pkg)),
+        }));
         // Diagnostics in English, whatever the user's locale (15.7).
         let mut env = vec![(OsString::from("LC_ALL"), OsString::from("C"))];
         let target = root.join("cargo");
@@ -907,6 +925,10 @@ impl Interp {
                 cargo_output(&String::from_utf8_lossy(&done.stdout), &String::from_utf8_lossy(&done.stderr))
             }
             None => format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr)),
+        };
+        let output = match dir {
+            Some(d) => output.replace(&*view.to_string_lossy(), d),
+            None => output,
         };
         let _ = std::fs::write(tmp.join("build.log"), format!("{}\n\n{output}", shown.join(" ")));
         if !done.status.success() || !tmp.join(name).is_file() {

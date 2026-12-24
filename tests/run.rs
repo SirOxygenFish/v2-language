@@ -8224,6 +8224,28 @@ fn c_blocks_find_files_next_to_the_script_and_the_v2_toml() {
     assert!(stderr.contains("LibraryError: cannot load the library of block 'local': ") && stderr.contains("libv2dep.so"), "{stderr}");
 }
 
+/// The .v2 folder is an include directory (DOCS 11.1), but a program in it, as `v2 build string.v2` makes one, isn't the
+/// C++ header <string>. The folder's own headers are found, and an error in one names its file.
+#[test]
+fn a_program_beside_a_cpp_block_isnt_taken_for_a_header() {
+    if !needs("cpp", "a_program_beside_a_cpp_block_isnt_taken_for_a_header") {
+        return;
+    }
+    let src = "@cpp {\n    #include <string>\n    #include <by_name.h>\n    #include \"by_path.h\"\n    int size(const std::string& s) { return s.size() + HUNDRED + TEN; }\n    @export { size }\n}\n\
+               import { size } from @cpp\ntry { print(size(\"abc\")) } catch e { print(e.data[\"output\"]) }\n";
+    let home = TempHome::new();
+    std::fs::copy("/bin/true", home.0.join("string")).unwrap();
+    std::fs::create_dir(home.0.join("sub")).unwrap();
+    for (name, text) in [("a.v2", src), ("by_name.h", "#define HUNDRED 100\n"), ("by_path.h", "#include \"sub/ten.h\"\n"), ("sub/ten.h", "#define TEN 10\n")] {
+        std::fs::write(home.0.join(name), text).unwrap();
+    }
+    let (code, stdout, stderr) = run_in_home(&home.0, &["a.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "113\n"), "{stderr}");
+    std::fs::write(home.0.join("by_path.h"), "#error no good\n").unwrap();
+    let (_, stdout, stderr) = run_in_home(&home.0, &["a.v2"], &[]);
+    assert!(stdout.contains(&format!("{}/by_path.h:1:2: error: #error no good\n", home.0.display())), "{stdout}{stderr}");
+}
+
 #[test]
 fn the_python_adapter_runs_its_code_from_the_cache() {
     // INTERNALS 14.1 (6.6): py.py's code, compiled at a first start and kept in the owner-only
