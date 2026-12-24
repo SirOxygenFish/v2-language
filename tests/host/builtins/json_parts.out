@@ -5,6 +5,7 @@ invalid JSON at line 1 column 1006: nested deeper than 1000 levels
 invalid JSON at line 1 column 1002: EOF while parsing a string true
 invalid JSON at line 1 column 1001: expected value invalid JSON at line 1 column 1999: EOF while parsing a list
 JSON at line 1 column 7 holds an integer beyond V2's 64-bit range JSON at line 1 column 1 holds an integer beyond V2's 64-bit range JSON at line 1 column 2 holds an integer beyond V2's 64-bit range
+invalid JSON at line 1 column 20: trailing characters invalid JSON at line 1 column 21: expected `,` or `]` invalid JSON at line 1 column 25: expected `,` or `]`
 2101 [{}, [{}], 1]
 [9223372036854775807, -9223372036854775808, 999999999999999999, 1000000000000000000]
 [1e30, 9.223372036854776e18, -1e19, 1e18, 1.2345678901234568e20]

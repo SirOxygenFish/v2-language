@@ -15,6 +15,7 @@ typedef struct JP {
     const unsigned char *s;
     size_t n, i;
     int depth;
+    int far; /* an integer past 64 bits was read, as a float: `scan` says what is wrong with it */
     /* How many items the last list, and the last dict, of each of the first levels had: rows have as many. */
     uint8_t items[8], entries[8];
 } JP;
@@ -228,7 +229,7 @@ static int number(JP *p, size_t start, int positive, V *out) {
             v2_put(out, v2_int(v == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)v));
             return 0;
         }
-        if (v || over) return err(p, "number out of range"); /* (`scan` says it) */
+        if (v || over) p->far = 1;
     }
     char small[64];
     char *t = len < sizeof small ? small : v2_alloc(len + 1);
@@ -529,6 +530,10 @@ int v2b_from_json(V *a, int site, V *out) {
     }
     if (bad) {
         scan(p.s, p.n); /* (Its error comes first.) */
+        return 1;
+    }
+    if (p.far && scan(p.s, p.n)) {
+        v2_rel(&v);
         return 1;
     }
     v2_put(out, v);
