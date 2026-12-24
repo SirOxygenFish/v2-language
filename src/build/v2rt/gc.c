@@ -9,23 +9,21 @@
  * and bytes hold nothing. Worklists, not recursion: a chain a million long is fine. */
 #include "v2rt.h"
 
-#include <fcntl.h>
 #include <stdlib.h>
-#include <unistd.h>
 
 enum { BLACK = 0, GRAY = 1, WHITE = 2, COLOR = 3, MARKED = 4 };
 
-static Obj **roots; /* the marked ones, NULL for one that was freed; `Obj.pad2` is its place */
+static Obj **roots; /* the marked ones, NULL for one that was freed; `Obj.at` is its place */
 static size_t nroots, roots_cap;
-static size_t live, dead; /* the last collection: containers found alive, objects freed */
-static size_t limit = 10000, next = 10000; /* look through roots at so many; collect when so many are left */
-static size_t left, every = 10000;         /* the last collection left so many; the next comes after as many more */
-/* Memory sets a collection off too, as few marked ones may hold a lot: when the program has `full` bytes, which is
- * looked at once `taken` were asked of malloc. */
+/* A collection comes once `next` marked ones are left without the freed ones (`roots` is looked through at `limit`), or
+ * once the values have `full` bytes, as few marked ones may hold a lot. */
+#define MARKS ((size_t)10000)
 #define MORE ((size_t)64 << 20)
-static size_t full = MORE, taken = MORE;
+static size_t limit = MARKS, next = MARKS, full = MORE;
+static size_t live; /* what the last collection walked and found alive: bytes, about, without the texts */
 static int collecting;
 int v2_freeing(void);
+void v2_sweep(int on);
 
 static int container(Obj *o) { return o->kind >= T_LIST && o->kind != T_STR && o->kind != T_BYTES && o->rc < V2_IMMORTAL; }
 static int color(Obj *o) { return o->gc & COLOR; }
@@ -50,39 +48,40 @@ static void child_v(Stack *s, V v) {
     if (V2_ISOBJ(v.t) && container(v.o)) push(s, v.o);
 }
 
-/* The containers o refers to, onto s. */
-static void children(Obj *o, Stack *s) {
+/* The containers o refers to, onto s; how many values it has. */
+static size_t children(Obj *o, Stack *s) {
     switch (o->kind) {
     case T_LIST: {
         List *l = (List *)o;
         for (size_t i = 0; i < l->len; i++) child_v(s, l->items[i]);
-        break;
+        return l->len;
     }
     case T_DICT: {
         Dict *d = (Dict *)o;
         for (size_t i = 0; i < d->used; i++)
             if (d->e[i].k) child_v(s, d->e[i].v);
-        break;
+        return d->used;
     }
     case T_FUNC: {
         Func *f = (Func *)o;
         if (f->env && container(&f->env->h)) push(s, &f->env->h);
-        break;
+        return 1;
     }
     case T_ERROR: {
         Err *e = (Err *)o;
         child_v(s, e->data);
         child_v(s, e->cause);
-        break;
+        return 2;
     }
     case T_FRAME: {
         Frame *f = (Frame *)o;
         for (int i = 0; i < f->l->n; i++)
             if (f->s[i].t != T_EMPTY) child_v(s, f->s[i]);
         if (f->parent && container(&f->parent->h)) push(s, &f->parent->h);
-        break;
+        return (size_t)f->l->n;
     }
     }
+    return 0;
 }
 
 /* -- the roots ---------------------------------------------------------------------------------- */
@@ -90,19 +89,19 @@ static void children(Obj *o, Stack *s) {
 static void look(void);
 
 void v2_mark(Obj *o) {
-    if ((nroots >= limit || v2_taken >= taken) && !collecting && !v2_freeing()) look();
+    if ((nroots >= limit || v2_held >= full) && !collecting && !v2_freeing()) look();
     if (nroots == roots_cap) {
         roots_cap = roots_cap ? roots_cap * 2 : 1024;
         roots = v2_realloc(roots, roots_cap * sizeof(Obj *));
     }
     o->gc = MARKED;
-    o->pad2 = (uint32_t)nroots;
+    o->at = (uint32_t)nroots;
     roots[nroots++] = o;
 }
 
 /* A marked object is freed: its place is emptied. */
 void v2_gc_forget(Obj *o) {
-    roots[o->pad2] = NULL;
+    roots[o->at] = NULL;
     while (nroots && !roots[nroots - 1]) nroots--;
     o->gc = 0;
 }
@@ -111,7 +110,7 @@ static void close_up(void) {
     size_t w = 0;
     for (size_t i = 0; i < nroots; i++) {
         if (!roots[i]) continue;
-        roots[i]->pad2 = (uint32_t)w;
+        roots[i]->at = (uint32_t)w;
         roots[w++] = roots[i];
     }
     nroots = w;
@@ -145,9 +144,8 @@ static void scan_black(Obj *root) {
     push(&work, root);
     while (work.n) {
         Obj *o = work.p[--work.n];
-        live++;
         kids.n = 0;
-        children(o, &kids);
+        live += 128 + children(o, &kids) * sizeof(V);
         for (size_t i = 0; i < kids.n; i++) {
             Obj *c = kids.p[i];
             c->rc++;
@@ -180,13 +178,8 @@ static void scan(Obj *root) {
 /* What a white object holds that isn't a container (strings), and its arrays: its containers
  * are white too, or black with the reference already taken off their count. The object itself
  * is freed by the caller, after every white object's turn. */
-static void drop(Obj *o) {
-    dead += o->rc == 1;
-    v2_decref_obj(o);
-}
-
 static void drop_plain(V v) {
-    if (V2_ISOBJ(v.t) && !container(v.o)) drop(v.o);
+    if (V2_ISOBJ(v.t) && !container(v.o)) v2_decref_obj(v.o);
 }
 
 static void release_white(Obj *o) {
@@ -201,11 +194,10 @@ static void release_white(Obj *o) {
         Dict *d = (Dict *)o;
         for (size_t i = 0; i < d->used; i++)
             if (d->e[i].k) {
-                drop(&d->e[i].k->h);
+                v2_decref_obj(&d->e[i].k->h);
                 drop_plain(d->e[i].v);
             }
-        v2_arr_free(d->e, d->cap * sizeof(DEnt));
-        if (d->idx) free(d->idx);
+        v2_dict_arrays_free(d);
         break;
     }
     case T_FUNC: break;
@@ -238,7 +230,7 @@ static void collect_white(Obj *root, Stack *garbage) {
         Obj *o = work.p[--work.n];
         if (color(o) != WHITE) continue;
         paint(o, BLACK);
-        if (o->gc) roots[o->pad2] = NULL;
+        if (o->gc) roots[o->at] = NULL;
         push(garbage, o);
         kids.n = 0;
         children(o, &kids);
@@ -248,7 +240,7 @@ static void collect_white(Obj *root, Stack *garbage) {
 
 static void collect(void) {
     collecting = 1;
-    live = dead = 0;
+    live = 0;
     for (size_t i = 0; i < nroots; i++) mark_gray(roots[i]);
     for (size_t i = 0; i < nroots; i++) scan(roots[i]);
     Stack garbage = {0};
@@ -257,50 +249,28 @@ static void collect(void) {
     /* Two passes: what each garbage object holds that isn't garbage goes first, while every
      * garbage object can still be read (one freed early would be read by the next's), then
      * their memory. */
+    v2_sweep(1);
     for (size_t i = 0; i < garbage.n; i++) {
         garbage.p[i]->gc = 0;
         release_white(garbage.p[i]);
     }
     for (size_t i = 0; i < garbage.n; i++) v2_obj_free(garbage.p[i]);
-    dead += garbage.n;
+    v2_sweep(0);
     free(garbage.p);
     close_up();
     collecting = 0;
 }
 
-/* The memory the program has, in bytes; 0 when the system doesn't say. */
-static size_t memory(void) {
-    char t[128];
-    int fd = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
-    ssize_t n = fd < 0 ? 0 : read(fd, t, sizeof t - 1);
-    if (fd >= 0) close(fd);
-    t[n > 0 ? n : 0] = 0;
-    char *pages = t + strcspn(t, " ");
-    return strtoull(pages, NULL, 10) * (size_t)sysconf(_SC_PAGESIZE);
-}
-
 static void look(void) {
     close_up();
-    size_t has = v2_taken >= taken ? memory() : 0;
-    if (nroots < next && has < full) {
-        if (v2_taken >= taken) taken = v2_taken + (full - has > MORE / 4 ? full - has : MORE / 4);
+    if (nroots < next && v2_held < full) {
         limit = nroots + nroots / 2 + 100;
         if (limit < next) limit = next;
         return;
     }
-    if (has >= full && nroots - left < every) every = nroots - left;
     collect();
-    /* What lives costs each mark O(1), however big it is: unless this one freed more than it walked for nothing,
-     * the next comes once as many are marked as it found alive, or memory has doubled. After one that memory set
-     * off, the others come as soon, for as long as they pay: what they free is used again first, so memory
-     * grows only with more garbage than that. */
-    int paid = dead >= live + 100;
-    if (!paid) every = 10000;
-    left = nroots;
-    limit = next = nroots + (every == 10000 && live > every ? live : every);
-    if (has) {
-        has = memory();
-        full = has + (paid || has < MORE ? MORE : has);
-        taken = v2_taken + MORE;
-    }
+    /* The next one walks what lives again: it comes after a mark for every 160 bytes of that (a list of two), or after as
+     * many new bytes, so each mark and each byte pays for O(1) of the walk. */
+    limit = next = nroots + (live / 160 > MARKS ? live / 160 : MARKS);
+    full = v2_held + (live > MORE ? live : MORE);
 }

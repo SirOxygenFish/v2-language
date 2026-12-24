@@ -49,7 +49,7 @@ typedef struct Obj {
     uint8_t kind;
     uint8_t gc; /* the cycle collector's colour and flags */
     uint16_t small; /* value.c: its size in 16 bytes, 0 when malloc gave it */
-    uint32_t pad2;
+    uint32_t at; /* a marked container: its place in gc.c's roots; a string or bytes that malloc gave: its size as `small` */
 } Obj;
 
 #define V2_IMMORTAL (INT64_C(1) << 60)
@@ -125,6 +125,7 @@ typedef struct Frame {
     struct Frame *parent;
     V s[];
 } Frame;
+#define FRAME_SIZE(n) (sizeof(Frame) + (size_t)(n) * sizeof(V))
 
 typedef struct Param {
     Str *name;
@@ -281,7 +282,7 @@ static inline const MTable *v2_methods_of(V o) {
     return k <= T_DICT - T_STR && v2_prog->methods[k].n ? &v2_prog->methods[k] : NULL;
 }
 extern Err *v2_err;       /* the error being raised */
-extern size_t v2_taken;   /* value.c */
+extern size_t v2_held;    /* the bytes of memory the values have (value.c) */
 extern Frame *v2_builtins; /* the builtins' frame, the root of every chain */
 
 /* -- memory ------------------------------------------------------------------------------------ */
@@ -291,6 +292,7 @@ void *v2_obj_new(size_t size, int kind);
 void v2_obj_free(Obj *o); /* its memory only */
 void *v2_arr(size_t bytes);
 void v2_arr_free(void *p, size_t bytes);
+void v2_dict_arrays_free(Dict *d);
 void *v2_alloc(size_t n);
 void *v2_realloc(void *p, size_t n);
 

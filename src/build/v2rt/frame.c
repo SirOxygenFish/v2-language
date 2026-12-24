@@ -8,7 +8,7 @@ Frame *v2_builtins;
 
 Frame *v2_frame(const Layout *l, Frame *parent) {
     int n = l->n;
-    Frame *f = v2_obj_new(sizeof(Frame) + (size_t)n * sizeof(V), T_FRAME);
+    Frame *f = v2_obj_new(FRAME_SIZE(n), T_FRAME);
     f->l = l;
     f->parent = parent;
     if (parent) parent->h.rc++;

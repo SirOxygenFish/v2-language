@@ -1027,8 +1027,10 @@ C11, libc only, `src/build/v2rt/`, message for message with the Rust runtime (`j
 **Cycles** (`gc.c`). A container refers to older ones when it is made, so a cycle has a list or dict that a container was stored in later (`v2_stored`; also host.c's back references), or the scope of a function in it. These are marked (`v2_mark`), the scope when it ends and something still holds it (`v2_leave`). When only the functions in its own names hold it, it goes at once, with them. A count that goes down costs only the count. Code that fills a list or dict nothing can reach yet uses `v2_list_add`, `v2_dict_put` or `v2_dict_add`, which mark nothing.
 
 Trial deletion runs from the marked ones, at a mark (`look`):
-- once 10,000 more of them live than the last collection left, or as many more as the containers it found alive if that is more;
-- once the program has 64 MB more memory than the last collection for memory left, or twice as much when that one didn't pay (it freed less than it found alive). Few marked ones may hold a lot, so the next collections come after as many marks as this one had, for as long as they pay. `/proc/self/statm` is read only after `malloc` gave another 16 to 64 MB (`v2_taken`).
+- once 10,000 more of them live than the last collection left, or one more for every 160 bytes of the containers it found alive (a list of two) if that is more;
+- once the values have 64 MB more than the last collection left them, or as much more as the containers it found alive have, as few marked ones may hold a lot.
+
+So walking what lives costs each mark and each byte O(1). `v2_held` counts the values' memory: a large block by its size, small ones by the 64 KB they come from. The small ones that a collection frees are set apart in batches (`v2_sweep`), and a batch counts again when it is used.
 
 ### 23.4 Conformance
 

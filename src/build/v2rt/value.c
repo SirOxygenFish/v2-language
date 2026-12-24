@@ -22,19 +22,15 @@ _Noreturn static void out_of_memory(size_t n) {
     abort();
 }
 
-size_t v2_taken; /* the bytes asked of malloc so far: gc.c looks at the program's memory after so many */
-
 void *v2_alloc(size_t n) {
     void *p = malloc(n ? n : 1);
     if (!p) out_of_memory(n);
-    v2_taken += n;
     return p;
 }
 
 void *v2_realloc(void *p, size_t n) {
     void *q = realloc(p, n ? n : 1);
     if (!q) out_of_memory(n);
-    v2_taken += n;
     return q;
 }
 
@@ -50,9 +46,33 @@ static int freeing;
  * those from blocks of 64 KB: malloc and free are most of what a short string or a small list costs.
  * So do the items of a list and the entries of a dict (`v2_arr`), whose size is what `cap` says. */
 #define SMALL 19
+#define CHUNK ((size_t)1 << 16)
 static Obj *freed[SMALL];
 static char *fresh;
 static size_t fresh_left;
+
+/* The bytes of memory that values have (gc.c collects when there are many more): a large block by its size, small ones
+ * by the 64 KB they come from, as counting each costs a program 4 to 7%. The small ones that a collection frees are set
+ * apart in batches of 64 KB (`spare`, linked by the second word of a batch's first block): a batch counts again when it
+ * is used. */
+size_t v2_held;
+static Obj *spare[SMALL];
+#define BATCH(c) (CHUNK / ((c) * 16)) /* blocks in one of class c */
+
+/* The first block of a batch of class c, or NULL and `fresh` has room again. */
+static __attribute__((noinline)) Obj *batch(size_t c) {
+    Obj *o = spare[c];
+    if (o) {
+        spare[c] = ((Obj **)o)[1];
+        freed[c] = *(Obj **)o;
+        v2_held += BATCH(c) * c * 16;
+        return o;
+    }
+    fresh = v2_alloc(CHUNK);
+    fresh_left = CHUNK;
+    v2_held += CHUNK;
+    return NULL;
+}
 
 /* A block of c times 16 bytes, c from 1 to SMALL - 1. */
 static inline void *block(size_t c) {
@@ -61,10 +81,7 @@ static inline void *block(size_t c) {
         freed[c] = *(Obj **)o;
         return o;
     }
-    if (fresh_left < c * 16) {
-        fresh_left = 1 << 16;
-        fresh = v2_alloc(fresh_left);
-    }
+    if (fresh_left < c * 16 && (o = batch(c))) return o;
     o = (Obj *)fresh;
     fresh += c * 16;
     fresh_left -= c * 16;
@@ -76,25 +93,65 @@ static inline void block_free(void *p, size_t c) {
     freed[c] = p;
 }
 
+/* Before and after a collection frees: the small blocks it freed are set apart. */
+void v2_sweep(int on) {
+    static Obj *kept[SMALL];
+    if (on) {
+        memcpy(kept, freed, sizeof freed);
+        memset(freed, 0, sizeof freed);
+        return;
+    }
+    for (size_t c = 1; c < SMALL; c++) {
+        for (Obj *o = freed[c], *end = o; o; o = end = freed[c]) {
+            size_t n = 1;
+            for (; n < BATCH(c) && *(Obj **)end; n++) end = *(Obj **)end;
+            if (n < BATCH(c)) {
+                *(Obj **)end = kept[c];
+                kept[c] = o;
+                break;
+            }
+            freed[c] = *(Obj **)end;
+            *(Obj **)end = NULL;
+            ((Obj **)o)[1] = spare[c];
+            spare[c] = o;
+            v2_held -= BATCH(c) * c * 16;
+        }
+        freed[c] = kept[c];
+    }
+}
+
 void v2_obj_free(Obj *o) {
-    if (o->small) block_free(o, o->small);
-    else free(o);
+    if (o->small) {
+        block_free(o, o->small);
+        return;
+    }
+    v2_held -= (o->kind == T_FRAME ? FRAME_SIZE(((Frame *)o)->l->n) / 16 : o->at) * 16;
+    free(o);
 }
 
 /* An array of so many bytes (NULL for 0), its free, and it with room for more. */
 void *v2_arr(size_t bytes) {
     size_t c = (bytes + 15) / 16;
-    return !c ? NULL : c < SMALL ? block(c) : v2_alloc(bytes);
+    if (c < SMALL) return c ? block(c) : NULL;
+    v2_held += bytes;
+    return v2_alloc(bytes);
 }
 
 void v2_arr_free(void *p, size_t bytes) {
     size_t c = (bytes + 15) / 16;
-    if (c && c < SMALL) block_free(p, c);
-    else free(p);
+    if (c && c < SMALL) {
+        block_free(p, c);
+        return;
+    }
+    v2_held -= bytes;
+    free(p);
 }
 
 static void *arr_grow(void *p, size_t old, size_t bytes) {
-    if ((old + 15) / 16 >= SMALL) return v2_realloc(p, bytes);
+    if ((old + 15) / 16 >= SMALL) {
+        v2_held += bytes - old;
+        return v2_realloc(p, bytes);
+    }
     void *q = v2_arr(bytes);
     if (old) {
         memcpy(q, p, old);
@@ -111,12 +168,24 @@ static void drop_o(Obj *o) {
     if (o) v2_decref_obj(o);
 }
 
+static inline __attribute__((always_inline)) void dict_arrays_free(Dict *d) {
+    v2_arr_free(d->e, d->cap * sizeof(DEnt));
+    if (!d->idx) return;
+    v2_held -= d->icap * sizeof(DIdx);
+    free(d->idx);
+}
+
+void v2_dict_arrays_free(Dict *d) { dict_arrays_free(d); }
+
 static void free_one(Obj *o) {
     if (o->gc) v2_gc_forget(o);
     switch (o->kind) {
     case T_STR: {
         Str *s = (Str *)o;
-        if (s->cap) free(s->p);
+        if (s->cap) {
+            v2_held -= s->cap;
+            free(s->p);
+        }
         break;
     }
     case T_BYTES: break;
@@ -137,8 +206,7 @@ static void free_one(Obj *o) {
                 drop_v(d->e[i].v);
             }
         }
-        v2_arr_free(d->e, d->cap * sizeof(DEnt));
-        if (d->idx) free(d->idx);
+        dict_arrays_free(d);
         break;
     }
     case T_FUNC: {
@@ -192,13 +260,14 @@ void v2_free(Obj *o) {
 void *v2_obj_new(size_t size, int kind) {
     size_t c = (size + 15) / 16;
     Obj *o;
-    if (c >= SMALL) {
-        o = v2_alloc(size);
-        c = 0;
-    } else {
+    if (c < SMALL) {
         o = block(c);
+        *o = (Obj){1, (uint8_t)kind, 0, (uint16_t)c, 0};
+    } else {
+        o = v2_alloc(size);
+        *o = (Obj){1, (uint8_t)kind, 0, 0, (uint32_t)c};
+        v2_held += c * 16;
     }
-    *o = (Obj){1, (uint8_t)kind, 0, (uint16_t)c, 0};
     return o;
 }
 
@@ -262,10 +331,12 @@ void v2_str_append(V *slot, const char *p, size_t n) {
             memcpy(q, s->p, s->len);
             s->p = q;
             s->cap = cap;
+            v2_held += cap;
         } else if (need > s->cap) {
             size_t cap = s->cap * 2;
             while (cap < need) cap *= 2;
             s->p = v2_realloc(s->p, cap);
+            v2_held += cap - s->cap;
             s->cap = cap;
         }
         memcpy(s->p + s->len, p, n);
@@ -326,9 +397,10 @@ Bytes *v2_bytes_alloc(size_t n) {
 List *v2_list_try(size_t cap) {
     if (cap > SIZE_MAX / sizeof(V)) return NULL;
     size_t bytes = cap * sizeof(V);
-    V *items = (bytes + 15) / 16 < SMALL ? v2_arr(bytes) : malloc(bytes);
+    int small = (bytes + 15) / 16 < SMALL;
+    V *items = small ? v2_arr(bytes) : malloc(bytes);
     if (cap && !items) return NULL;
-    v2_taken += bytes;
+    if (!small) v2_held += bytes;
     List *l = v2_obj_new(sizeof(List), T_LIST);
     l->len = 0;
     l->cap = cap;
@@ -338,10 +410,11 @@ List *v2_list_try(size_t cap) {
 
 /* A string of n bytes to fill, or NULL when memory has none. */
 Str *v2_str_try(size_t n) {
-    Str *s = malloc(sizeof(Str) + n + 1);
+    size_t c = (sizeof(Str) + n + 1 + 15) / 16;
+    Str *s = malloc(c * 16);
     if (!s) return NULL;
-    v2_taken += n;
-    s->h = (Obj){1, T_STR, 0, 0, 0};
+    v2_held += c * 16;
+    s->h = (Obj){1, T_STR, 0, 0, (uint32_t)c};
     s->len = n;
     s->cap = 0;
     s->chars = -1;
@@ -430,6 +503,7 @@ static void index_rebuild(Dict *d, int moved) {
         while (cap < d->used * 3) cap *= 2; /* room for half as many again, deleted ones included */
         d->icap = cap;
         d->idx = v2_alloc(cap * sizeof(DIdx));
+        v2_held += cap * sizeof(DIdx);
         memset(d->idx, 0, cap * sizeof(DIdx));
         if (old && !moved) {
             for (size_t i = 0; i < old_cap; i++)
@@ -439,7 +513,8 @@ static void index_rebuild(Dict *d, int moved) {
                 if (d->e[j].k) index_put(d->idx, cap, (DIdx){(int32_t)j + 1, (uint32_t)hash(d->e[j].k->p, d->e[j].k->len)});
         }
     }
-    if (old) free(old);
+    v2_held -= old_cap * sizeof(DIdx);
+    free(old);
 }
 
 /* The slot of key k, or -1; *pos is where the index holds it. h: its hash, when d has an index. */

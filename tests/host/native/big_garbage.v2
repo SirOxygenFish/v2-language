@@ -48,3 +48,17 @@ func adder(n) { return x => x + n }
 func doubled(f) { return x => f(x) * 2 }
 let f = itself()
 print(f()() == f, doubled(adder(5))(1))
+
+// Garbage of big texts beside much that lives: the memory it had isn't taken for memory that is needed.
+func keep(i) { let me = {id: i}; me.f = () => me; return me }
+let live = []
+for i in 0..(built ? 60000 : 20) { live.push(keep(i)) }
+let start = pages()
+let top = 0
+for i in 0..(built ? 6000 : 20) {
+    let me = {text: long + str(i)}
+    me.f = () => me
+    if i % 50 == 0 { top = max(top, pages() - start) }
+}
+if built && top > 40000 { print("beside what lives:", top, "pages") }
+print(len(live) == (built ? 60000 : 20))

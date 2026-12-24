@@ -1,0 +1,13 @@
+// Garbage of much memory doesn't leave a built program's collector coming for every small one after it: each time it walks
+// all that lives (INTERNALS 23.3). A run leaves cycles of lists and dicts alone (5.1), so it makes few.
+let built = env("V2_TEST_BUILD") != null
+let data = range(built ? 3000000 : 20)
+let long = "x" * 1000000
+func make(n, text) { let me = {text: text, parts: range(n).map(i => [i])}; me.f = () => me }
+func ticks() { let f = read_file("/proc/self/stat").split(" "); return int(f[13]) + int(f[14]) }
+for i in 0..(built ? 200 : 20) { make(110, long + str(i)) }
+let before = ticks()
+for i in 0..(built ? 30000 : 20) { make(3, "small") }
+let took = ticks() - before
+if built && took > 200 { print("took", took / 100, "s of CPU time") }
+print(len(data) == (built ? 3000000 : 20))
