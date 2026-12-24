@@ -242,8 +242,9 @@ fn repeat_str(s: &str, count: i64) -> Exec<Value> {
     if out.try_reserve_exact(n).is_err() {
         return value_error("repetition result too large");
     }
-    for _ in 0..count.max(0) {
-        out.push_str(s);
+    out.push_str(s);
+    while out.len() < n {
+        out.extend_from_within(..out.len().min(n - out.len()));
     }
     Ok(Value::Str(out.into()))
 }
@@ -257,8 +258,9 @@ fn repeat_list(items: &[Value], count: i64) -> Exec<Value> {
     if out.try_reserve_exact(n).is_err() {
         return value_error("repetition result too large");
     }
-    for _ in 0..count.max(0) {
-        out.extend_from_slice(items);
+    out.extend_from_slice(items);
+    while out.len() < n {
+        out.extend_from_within(..out.len().min(n - out.len()));
     }
     Ok(Value::list(out))
 }

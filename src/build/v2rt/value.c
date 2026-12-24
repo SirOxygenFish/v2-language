@@ -411,6 +411,7 @@ List *v2_list_try(size_t cap) {
 /* A string of n bytes to fill, or NULL when memory has none. */
 Str *v2_str_try(size_t n) {
     size_t c = (sizeof(Str) + n + 1 + 15) / 16;
+    if (c < SMALL) return v2_str_alloc(n);
     Str *s = malloc(c * 16);
     if (!s) return NULL;
     v2_held += c * 16;

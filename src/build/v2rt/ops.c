@@ -177,12 +177,21 @@ static int repeat_capacity(size_t len, int64_t count, uint64_t limit, const char
     return 0;
 }
 
+/* The first n of the `all` bytes at p, again and again up to the end: twice as many each time. */
+static void repeat(void *p, size_t n, size_t all) {
+    for (size_t more; n < all; n += more) {
+        more = n < all - n ? n : all - n;
+        memcpy((char *)p + n, p, more);
+    }
+}
+
 static int repeat_str(Str *s, int64_t count, V *out) {
     size_t n;
     if (repeat_capacity(s->len, count, (uint64_t)1 << 30, "bytes of text", "1 GiB", &n)) return 1;
     Str *r = v2_str_try(n);
     if (!r) return v2_fail("ValueError", "repetition result too large");
-    for (int64_t i = 0; n && i < count; i++) memcpy(r->p + (size_t)i * s->len, s->p, s->len);
+    if (n) memcpy(r->p, s->p, s->len);
+    if (n) repeat(r->p, s->len, n);
     v2_put(out, v2_str(r));
     return 0;
 }
@@ -192,12 +201,12 @@ static int repeat_list(List *l, int64_t count, V *out) {
     if (repeat_capacity(l->len, count, MAX_ITEMS, "items", "100000000", &n)) return 1;
     List *r = v2_list_try(n);
     if (!r) return v2_fail("ValueError", "repetition result too large");
-    size_t len = l->len;
-    for (int64_t c = 0; c < count && n; c++)
-        for (size_t i = 0; i < len; i++) {
-            v2_inc(l->items[i]);
-            r->items[r->len++] = l->items[i];
-        }
+    for (size_t i = 0; n && i < l->len; i++) {
+        r->items[i] = l->items[i];
+        if (V2_ISOBJ(r->items[i].t)) r->items[i].o->rc += count;
+    }
+    if (n) repeat(r->items, l->len * sizeof(V), n * sizeof(V));
+    r->len = n;
     v2_put(out, v2_obj(T_LIST, r));
     return 0;
 }
