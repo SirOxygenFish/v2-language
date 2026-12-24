@@ -7,3 +7,4 @@ IOError: cannot read '': the path is empty
 IOError: cannot write '': the path is empty
 ValueError: exec() argument 'argv' holds a NUL character at [1]: "a\u{0}b": a program's name and arguments can't contain one
 ValueError: invalid environment variable name: "A\u{0}B": a name can't contain a NUL character
+IOError: cannot read 'notes\new.txt': No such file or directory | in "…", a backslash starts an escape (\n is a line break, \t a tab): write the path with /, as in "notes/new.txt"

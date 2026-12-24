@@ -788,7 +788,7 @@ static int file_error(const char *verb, const char *p, size_t n, int e, Buf *giv
     Buf h = {0};
     size_t at, len, k, ke;
     if (has_control(p, n))
-        v2_buf_str(&h, "in \"…\", a backslash starts an escape (\\n is a line break, \\t a tab): write Windows paths with / or \\\\, "
+        v2_buf_str(&h, "in \"…\", a backslash starts an escape (\\n is a line break, \\t a tab): write the path with /, "
                        "as in \"notes/new.txt\"");
     else if (lossy_hint(p, n, &h)) {
     } else if (has_hint) {

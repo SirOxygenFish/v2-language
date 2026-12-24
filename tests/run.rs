@@ -5818,7 +5818,7 @@ fn a_path_with_a_control_character_gets_the_escape_hint() {
     let (code, _out, err, _home) = run_with_files(&[("p.v2", "read_file(\"notes\\new.txt\")\n")], &["p.v2"]);
     assert_eq!(code, Some(1), "{err}");
     assert!(err.starts_with("p.v2:1:1: IOError: cannot read 'notes\\new.txt': "), "{err}");
-    let hint = "\n  hint: in \"…\", a backslash starts an escape (\\n is a line break, \\t a tab): write Windows paths with / or \\\\, as in \"notes/new.txt\"\n";
+    let hint = "\n  hint: in \"…\", a backslash starts an escape (\\n is a line break, \\t a tab): write the path with /, as in \"notes/new.txt\"\n";
     assert!(err.contains(hint), "{err}");
 }
 

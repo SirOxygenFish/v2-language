@@ -581,7 +581,7 @@ fn file_error_hint<T>(verb: &str, path: &str, e: &std::io::Error, hint: Option<S
     if path.chars().any(char::is_control) {
         let _ = err
             .hint
-            .set(r#"in "…", a backslash starts an escape (\n is a line break, \t a tab): write Windows paths with / or \\, as in "notes/new.txt""#.into());
+            .set(r#"in "…", a backslash starts an escape (\n is a line break, \t a tab): write the path with /, as in "notes/new.txt""#.into());
     } else if let Some(h) = lossy_hint(path) {
         let _ = err.hint.set(h.into());
     } else if let Some(h) = hint {

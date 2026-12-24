@@ -1027,7 +1027,7 @@ impl<'a> Lexer<'a> {
             return "an apostrophe inside '…' ends the string: put the text in \"…\", as in \"it's me\"".into();
         }
         if rest.trim_end().ends_with(&format!("\\{quote}")) {
-            return format!("\\{quote} is a quote inside the string, so it goes on: end a Windows path with / or \\\\, as in \"C:/temp/\"");
+            return format!("\\{quote} is a quote inside the string, so it goes on: write \\\\ for a backslash, and end a path with /, as in \"notes/\"");
         }
         format!("end the string with {quote} on this line; for text over several lines, write \\n for a line break, or use a \"\"\" string: \"\"\" at the end of the line, the text on the lines after it, and \"\"\" alone on the last line")
     }
@@ -2441,7 +2441,7 @@ let n = names
         };
         assert!(hint("print(\"hello\u{201D})").starts_with("the line has a curly quote \u{201D} where the string should end"));
         assert!(hint("print('it's me')").starts_with("an apostrophe inside '…' ends the string"));
-        assert!(hint("let p = \"C:\\temp\\\"").starts_with("\\\" is a quote inside the string, so it goes on"));
+        assert_eq!(hint("let p = \"C:\\temp\\\""), "\\\" is a quote inside the string, so it goes on: write \\\\ for a backslash, and end a path with /, as in \"notes/\"");
         assert!(hint("print(\"hello)").starts_with("end the string with \" on this line; for text over several lines"));
     }
 
