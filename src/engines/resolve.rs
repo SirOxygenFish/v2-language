@@ -67,7 +67,7 @@ fn search(name: &str, l: &Lookup, wanted: usize) -> Vec<PathBuf> {
         }
     };
     let as_path = Path::new(name);
-    if name.contains(['/', '\\']) {
+    if name.contains('/') {
         // `./x` without the `.`.
         let p: PathBuf = l.cwd.join(as_path).components().collect();
         consider(&mut hits, p, false);
@@ -442,10 +442,10 @@ pub fn source_label(from: &ConfigSource) -> String {
     }
 }
 
-/// A `V2_LANG_<TAG>` value that is `~` or starts with `~/` (`~\`), which config joined to the
+/// A `V2_LANG_<TAG>` value that is `~` or starts with `~/`, which config joined to the
 /// cwd as any relative path (18.4): what to do (7.6). After `~/`, the variable set with the path
 /// written out, as a shell expands it in double quotes: `V2_LANG_PY="$HOME/bin/python3"`; a bare
-/// `~` (or `~/`, `~\`), the home folder and no program, gets no example.
+/// `~` (or `~/`), the home folder and no program, gets no example.
 fn env_tilde(var: &str, name: &str) -> Option<String> {
     let p = Path::new(name);
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -453,13 +453,13 @@ fn env_tilde(var: &str, name: &str) -> Option<String> {
     let what = format!("V2 doesn't expand ~ in {var}: write the path out");
     let rest = match written.strip_prefix('~')? {
         "" => "",
-        r if r.starts_with(['/', '\\']) => &r[1..],
+        r if r.starts_with('/') => &r[1..],
         _ => return None,
     };
     if rest.is_empty() {
         return Some(what);
     }
-    Some(format!("{what}, as in {var}=\"$HOME/{}\"", rest.replace('\\', "/")))
+    Some(format!("{what}, as in {var}=\"$HOME/{rest}\""))
 }
 
 /// A configured program's path as messages and doctor show it: its control characters escaped
@@ -2171,7 +2171,7 @@ mod tests {
         // A ~ that quotes kept, joined to the cwd as config does (18.4, round 20). A bare ~ is the
         // home folder, no program: the hint gives no example (the second review of round 20).
         let cwd = std::env::current_dir().unwrap();
-        for (value, path) in [("~/tools 1/bin/python3", "tools 1/bin/python3"), ("~", ""), ("~/", ""), ("~\\", "")] {
+        for (value, path) in [("~/tools 1/bin/python3", "tools 1/bin/python3"), ("~", ""), ("~/", "")] {
             let joined = if value == "~" { value.into() } else { cwd.join(value).to_string_lossy().into_owned() };
             let cfg = with_command("py", &[&joined], ConfigSource::Env("V2_LANG_PY".into()));
             let nf = resolve_with(&cfg, &lookup(&[&d]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();

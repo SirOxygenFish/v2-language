@@ -689,7 +689,7 @@ fn shell_shorthand(verb: &str, path: &str) -> Exec<()> {
     if path.is_empty() {
         return io_error(format!("cannot {verb} '': the path is empty"));
     }
-    let mut first = path.split(['/', '\\']).next().unwrap_or_default();
+    let first = path.split('/').next().unwrap_or_default();
     let home = "HOME";
     let user = other_home(path);
     let write = if first == "~" {
@@ -698,7 +698,6 @@ fn shell_shorthand(verb: &str, path: &str) -> Exec<()> {
             rest => format!("env(\"{home}\") + \"{rest}\""),
         }
     } else if let Some(user) = user {
-        first = &path[..=user.len()];
         format!("the path of {user}'s home folder (what {first} is in a shell)")
     } else if crate::config::unexpanded(first) == Some(first) {
         let name = first.trim_matches(['%', '$', '{', '}']).trim_start_matches("env:");
@@ -1422,7 +1421,7 @@ fn read_file(it: &mut Interp, args: Vec<Value>, at: Span) -> Exec<Value> {
             let p = std::path::Path::new(path);
             let beside = it.sm.file(at.file).path.parent().filter(|dir| e.kind() == std::io::ErrorKind::NotFound && p.is_relative() && dir.join(p).is_file());
             let hint = beside.map(|_| {
-                format!("relative paths start in the folder you ran v2 from; for the file next to the script: read_file(\"${{script_dir()}}/{}\")", path.replace('\\', "/"))
+                format!("relative paths start in the folder you ran v2 from; for the file next to the script: read_file({})", super::module::beside_script(path))
             });
             return file_error_hint("read", path, &e, hint);
         }
@@ -1623,7 +1622,7 @@ fn script_dir(it: &mut Interp, _args: Vec<Value>, at: Span) -> Exec<Value> {
 
 /// Whether `name` is a program in a node_modules/.bin of the current folder or one above it.
 fn npm_tool(name: &str) -> bool {
-    if name.contains(['/', '\\']) {
+    if name.contains('/') {
         return false;
     }
     let Ok(cwd) = std::env::current_dir() else { return false };
@@ -1695,7 +1694,7 @@ fn exec(it: &mut Interp, args: Vec<Value>, _at: Span) -> Exec<Value> {
     let lookup = Lookup::from_env();
     argv[0] = match first_program(name, &lookup) {
         Some(p) => p.into_os_string(),
-        None if name.contains(['/', '\\']) => {
+        None if name.contains('/') => {
             let p: std::path::PathBuf = lookup.cwd.join(name).components().collect();
             if p.is_dir() {
                 return io_error(format!("exec: cannot start '{name}': it is a folder, not a program"));

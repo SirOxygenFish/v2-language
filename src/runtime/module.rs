@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::runtime::error::render_diag;
+use crate::runtime::interp::quoted_text;
 use crate::syntax::ast::*;
 use crate::syntax::span::{absolute_clean, display_path, os_message, shown_path, FileId, LoadError, SourceMap, Span};
 use crate::syntax::{check, lexer, parser, Diag};
@@ -239,34 +240,35 @@ fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, I
         let stem = &file[..file.len() - 3];
         let plain = stem.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') && stem.chars().all(|c| c.is_alphanumeric() || c == '_');
         let alias = if plain && file != "FILE.v2" { stem } else { "m" };
-        let joined = format!("{}/{file}", spec.trim_end_matches(['/', '\\']));
-        return Err((format!("cannot import '{spec}': it is a folder, and import loads a .v2 file, as in import \"{joined}\" as {alias}"), None));
+        let joined = quoted_text(&format!("{}/{file}", spec.trim_end_matches('/')));
+        return Err((format!("cannot import '{spec}': it is a folder, and import loads a .v2 file, as in import {joined} as {alias}"), None));
     }
     // `import` loads V2 files: another language's file, or data, is used another way.
     let ext = found.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
     let Some(ext) = ext.filter(|e| e != "v2") else { return Ok(found) };
-    let rel = spec.strip_prefix("./").or_else(|| spec.strip_prefix(".\\")).unwrap_or(spec);
+    let rel = spec.strip_prefix("./").unwrap_or(spec);
     let next = match ext.as_str() {
         "py" if !rel.contains("..") && Path::new(rel).is_relative() => {
-            let module = rel.trim_end_matches(".py").replace(['/', '\\'], ".");
+            let module = rel.trim_end_matches(".py").replace('/', ".");
             format!("a Python file is imported with import {{ name }} from py.{module}")
         }
         "py" => "a Python file next to a .v2 file is imported with import { name } from py.NAME".to_string(),
-        "js" | "mjs" | "cjs" => format!("a JavaScript file is imported with import {{ name }} from js.\"{spec}\""),
-        "ts" | "mts" | "cts" => format!("a TypeScript file is imported with import {{ name }} from ts.\"{spec}\""),
+        "js" | "mjs" | "cjs" => format!("a JavaScript file is imported with import {{ name }} from js.{}", quoted_text(spec)),
+        "ts" | "mts" | "cts" => format!("a TypeScript file is imported with import {{ name }} from ts.{}", quoted_text(spec)),
         "lua" if !rel.contains("..") && Path::new(rel).is_relative() => {
-            let module = rel.trim_end_matches(".lua").replace(['/', '\\'], ".");
+            let module = rel.trim_end_matches(".lua").replace('/', ".");
             format!("a Lua file is imported with import {{ name }} from lua.{module}")
         }
         // An absolute path is read as it is: script_dir() would come before it (round 17).
-        _ if Path::new(rel).is_absolute() || Path::new(rel).has_root() => {
-            let mut path = String::new();
-            crate::runtime::value::quoted(&rel.replace('\\', "/"), &mut path);
-            format!("read a data file with read_file({path})")
-        }
-        _ => format!("read a data file with read_file(\"${{script_dir()}}/{}\")", rel.replace('\\', "/")),
+        _ if Path::new(rel).is_absolute() => format!("read a data file with read_file({})", quoted_text(rel)),
+        _ => format!("read a data file with read_file({})", beside_script(rel)),
     };
     Err((format!("cannot import '{spec}': import loads .v2 files; {next}"), None))
+}
+
+/// The path of a file next to the script, as V2 writes it: `"${script_dir()}/data.csv"`.
+pub fn beside_script(rel: &str) -> String {
+    format!("\"${{script_dir()}}/{}", &quoted_text(rel)[1..])
 }
 
 /// After a lookup of `name` in `folder` failed: a name there that is `name` in another Unicode
@@ -363,7 +365,7 @@ fn nearby_module(target: &Path, spec: &str) -> (String, Option<String>) {
         return (String::new(), None);
     };
     let spec = trim_separators(spec);
-    let written = match spec.rfind(['/', '\\']) {
+    let written = match spec.rfind('/') {
         Some(i) => format!("{}{found}", &spec[..=i]),
         None => found.to_string(),
     };

@@ -173,7 +173,7 @@ fn absolute_shown(p: &Path) -> String {
 fn missing_hint(file: &str, path: &Path, folder: &Path, rest: &[&str], command: &str) -> String {
     let next = rest.first().copied();
     let word = file.to_ascii_lowercase();
-    let plain = !file.contains(['/', '\\']) && path.extension().is_none();
+    let plain = !file.contains('/') && path.extension().is_none();
     if plain {
         match word.as_str() {
             "run" | "exec" | "start" => {
@@ -246,7 +246,7 @@ fn missing_hint(file: &str, path: &Path, folder: &Path, rest: &[&str], command: 
     let stem = |s: &str| s.strip_suffix(".v2").unwrap_or(s).to_string();
     let stems: Vec<String> = scripts.iter().map(|s| stem(s)).collect();
     if let Some(close) = did_you_mean(&stem(&name), stems.iter().map(String::as_str)).map(|c| format!("{c}.v2")) {
-        let suggestion = match written.rfind(['/', '\\']) {
+        let suggestion = match written.rfind('/') {
             Some(i) => format!("{}{close}", &written[..=i]),
             None => close.to_string(),
         };

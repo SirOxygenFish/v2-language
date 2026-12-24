@@ -253,7 +253,7 @@ fn getenv_advice(var: Option<&str>) -> String {
 }
 
 /// `s` as a V2 string literal.
-fn quoted_text(s: &str) -> String {
+pub(crate) fn quoted_text(s: &str) -> String {
     let mut out = String::new();
     quoted(s, &mut out);
     out

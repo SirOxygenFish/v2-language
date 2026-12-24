@@ -59,7 +59,7 @@ pub fn load(spec: &str, file_dir: &Path) -> Result<&'static LoadedLib, LoadError
     let (candidates, search_dir) = match spec {
         "c" => (c_runtime(), false),
         "m" => (math_library(), false),
-        _ if spec.contains(['/', '\\']) => {
+        _ if spec.contains('/') => {
             let path = std::path::absolute(file_dir.join(spec)).unwrap_or_else(|_| file_dir.join(spec));
             // Only a failed load of a path that isn't there is "not found".
             return match open_path(&path, spec) {
@@ -246,6 +246,12 @@ mod tests {
         }
         assert_eq!(versioned(&dir, &["libq.so".into()]), Some(dir.join("libq.so.10")));
         assert_eq!(versioned(&dir, &["libnone.so".into()]), None);
+    }
+
+    #[test]
+    fn a_backslash_is_part_of_a_librarys_name() {
+        let e = load(r"a\b", Path::new("/nonexistent")).err().unwrap();
+        assert!(e.message.contains(r"/nonexistent/liba\b.so: not found"), "{}", e.message);
     }
 
     #[test]

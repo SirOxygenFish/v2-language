@@ -340,10 +340,10 @@ fn package_selector(text: &str) -> Option<String> {
 /// Another .v2 file, named where a package goes: V2's own import of it, the whole file, with
 /// `alias` or the file's name, and how a name from it is reached (2.4).
 fn v2_file_hint(path: &str, alias: Option<&str>, name: Option<&str>) -> String {
-    let stem = path.rsplit(['/', '\\']).next().unwrap_or(path).trim_end_matches(".v2");
+    let stem = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".v2");
     let alias = alias.map_or_else(|| alias_for(stem), str::to_string);
     let then = name.map(|n| format!(", then {alias}.{n}(…)")).unwrap_or_default();
-    format!("another .v2 file is imported whole: import \"{path}\" as {alias}{then}")
+    format!("another .v2 file is imported whole: import {} as {alias}{then}", crate::runtime::interp::quoted_text(path))
 }
 
 /// Python's `import numpy as np` (or `import os.path`) as V2 writes it.
@@ -2359,6 +2359,8 @@ if x and x {
         assert_eq!(hint("import util from \"./util.v2\""), "another .v2 file is imported whole: import \"./util.v2\" as util");
         assert_eq!(hint("import * as u from \"./util.v2\""), "another .v2 file is imported whole: import \"./util.v2\" as u");
         assert_eq!(hint("import { f } from js.\"./util.v2\""), "another .v2 file is imported whole: import \"./util.v2\" as util");
+        // A backslash is part of the name, and the hint's path a V2 string.
+        assert_eq!(hint(r#"import { f } from "./a\\b.v2""#), r#"another .v2 file is imported whole: import "./a\\b.v2" as a_b, then a_b.f(…)"#);
         assert_eq!(hint("from statistics import mean"), "V2 imports names with import { mean } from py.statistics");
         assert_eq!(hint("from os.path import join, exists as e"), "V2 imports names with import { join, exists as e } from py.os.path");
         // The selector as written: a label, a tag, JavaScript's quoted package, a dashed name.

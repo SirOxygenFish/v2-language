@@ -250,20 +250,20 @@ fn unquoted(s: &str) -> &str {
 /// name is left for the PATH walk (18.1, 18.4).
 fn from_cwd(cwd: &Path, v: &Path) -> PathBuf {
     let text = v.to_string_lossy();
-    if text.contains(['/', '\\']) || v.is_absolute() {
+    if text.contains('/') {
         cwd.join(v)
     } else {
         v.to_path_buf()
     }
 }
 
-/// `~`, `~/x` or `~\x` as a path in the home folder (18.1), as a shell would read it; `None` for
+/// `~` or `~/x` as a path in the home folder (18.1), as a shell would read it; `None` for
 /// anything else or when there is no home folder.
 fn home_relative(text: &str) -> Option<PathBuf> {
     let rest = text.strip_prefix('~')?;
     let rest = match rest.chars().next() {
         None => "",
-        Some('/' | '\\') => &rest[1..],
+        Some('/') => &rest[1..],
         Some(_) => return None,
     };
     Some(home_dir()?.join(rest))
@@ -421,7 +421,7 @@ impl File {
     /// `~/x` with no home folder set (`env -i`, a service without one): an error, not a folder
     /// named `~` next to the file (18.1).
     fn no_home(&self, what: &str, text: &str) -> Result<(), ConfigError> {
-        let tilde = text == "~" || text.starts_with("~/") || text.starts_with("~\\");
+        let tilde = text == "~" || text.starts_with("~/");
         if tilde && home_dir().is_none() {
             let text = crate::syntax::span::shown_path(text);
             return Err(self.error(format!("{what}: '{text}' starts with ~, but {HOME_VAR} isn't set, so there is no home folder for it: write the full path")));
@@ -484,9 +484,9 @@ impl File {
                 self.no_home(what, a)?;
             }
             let p = Path::new(a.as_str());
-            let path_like = a.contains(['/', '\\']);
+            let path_like = a.contains('/');
             let candidate = !a.starts_with('-') && !a.contains('{') && !p.has_root();
-            let dotted = ["./", "../", ".\\", "..\\"].iter().any(|d| a.starts_with(d));
+            let dotted = ["./", "../"].iter().any(|d| a.starts_with(d));
             let join = if i == 0 {
                 path_like && p.is_relative()
             } else {
@@ -500,10 +500,10 @@ impl File {
     }
 
     /// A compiler flag with a relative path made absolute against this file's folder (DOCS
-    /// 11.1, 18.1): one that starts with `./` or `../` (or `.\`, `..\`), on its own or right after
-    /// `-I` or `-L`. Other flags stay as written.
+    /// 11.1, 18.1): one that starts with `./` or `../`, on its own or right after `-I` or `-L`.
+    /// Other flags stay as written.
     fn flag_path(&self, flag: &str) -> String {
-        let dotted = |s: &str| ["./", "../", ".\\", "..\\"].iter().any(|d| s.starts_with(d));
+        let dotted = |s: &str| ["./", "../"].iter().any(|d| s.starts_with(d));
         for prefix in ["", "-I", "-L"] {
             if let Some(rest) = flag.strip_prefix(prefix).filter(|r| dotted(r)) {
                 return format!("{prefix}{}", self.base.join(rest).to_string_lossy());
@@ -1156,6 +1156,13 @@ mod tests {
         let home = home_dir().expect("a home folder in tests");
         assert_eq!(project("tilde", "[python]\nvenv = \"~/venvs/x\"\n").unwrap().python_venv.unwrap().value, home.join("venvs/x"));
         assert_eq!(project("tilde2", "[lang.py]\nprogram = [\"~/py/bin/python3\", \"-X\"]\n").unwrap().engines["py"].command.as_ref().unwrap().value[0], home.join("py/bin/python3").to_string_lossy());
+        // `/` alone separates a path's parts (18.1): `~\x` is a name in the v2.toml's folder, and a
+        // program `a\b` a name for the PATH walk.
+        let cfg = project("backname", "[python]\nvenv = '~\\x'\n[lang.js]\nprogram = ['a\\b', '.\\c']\n").unwrap();
+        assert_eq!(cfg.python_venv.unwrap().value, cfg.root.join("~\\x"));
+        assert_eq!(cfg.engines["js"].command.as_ref().unwrap().value, ["a\\b", ".\\c"]);
+        let cfg = project_env("backenv", "", &[("V2_LANG_JS", "a\\b")]).unwrap();
+        assert_eq!(cfg.engines["js"].command.as_ref().unwrap().value, ["a\\b"]);
         // A section and its key on one line, as a sentence shows them.
         let e = project("oneline", "[lang.js] program = [\"node\"]\n").unwrap_err().0;
         assert!(e.ends_with("\n  hint: a section's name goes on a line of its own, its keys on the lines below it:\n    [lang.js]\n    program = [\"node\"]"), "{e}");

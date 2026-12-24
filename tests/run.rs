@@ -5759,6 +5759,57 @@ fn a_relative_path_next_to_the_script_gets_a_hint() {
 }
 
 #[test]
+fn a_backslash_is_part_of_a_name() {
+    // `/` alone separates a path's parts on Linux: `back\slash.v2` is one name in a did-you-mean
+    // (19.1, 6.4) and in read_file's hint, a V2 string (5.10); `x\y` is looked up on PATH (7.5),
+    // also for a custom language (7.4); `~\x` isn't in the home folder; and a Lua block finds the
+    // module next to its file (13.5).
+    let home = TempHome::new();
+    let proj = home.0.join("proj");
+    std::fs::create_dir_all(proj.join("bin")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(proj.join(name), text).unwrap();
+    write(r"back\slash.v2", "print(1)\n");
+    write(r"bin/x\y", "#!/bin/sh\necho ran\n");
+    executable(proj.join(r"bin/x\y"));
+    let (code, _, stderr) = run_in_home(&home.0, &[r"proj/back\slas.v2"], &[]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.ends_with("\ndid you mean 'proj/back\\slash.v2'?\n"), "{stderr}");
+    write("typo.v2", r#"import "./back\\slas.v2" as m"#);
+    let (code, _, stderr) = run_in_home(&home.0, &["proj/typo.v2"], &[]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains(" — did you mean './back\\slash.v2'?\n"), "{stderr}");
+    write("data.v2", r#"import "./a\\b.txt" as m"#);
+    write(r"a\b.txt", "x");
+    let (_, _, stderr) = run_in_home(&home.0, &["proj/data.v2"], &[]);
+    assert!(stderr.contains(r#"read a data file with read_file("${script_dir()}/a\\b.txt")"#), "{stderr}");
+    // A built program as the run.
+    write("app.v2", r#"try { read_file("a\\b.txt") } catch e { print(e.hint) }
+print(exec(["x\\y"]).stdout.trim(), exists("~\\x"))
+"#);
+    let path = std::env::join_paths(std::iter::once(proj.join("bin")).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
+    let want = "relative paths start in the folder you ran v2 from; for the file next to the script: read_file(\"${script_dir()}/a\\\\b.txt\")\nran false\n";
+    let (code, stdout, stderr) = run_in_home(&home.0, &["proj/app.v2"], &[("PATH", &path)]);
+    assert_eq!((code, stdout.as_str()), (Some(0), want), "{stderr}");
+    let (code, _, stderr) = run_in_home(&home.0, &["build", "proj/app.v2"], &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let mut built = program_command(&proj.join("app"), &home.0);
+    let out = built.current_dir(&home.0).env("PATH", &path).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}", String::from_utf8_lossy(&out.stderr));
+    write("v2.toml", "[lang.odd]\nrun = ['x\\y', \"{file}\"]\next = \"odd\"\n");
+    write("odd.v2", "@odd {\n}\n");
+    let (code, stdout, stderr) = run_in_home(&home.0, &["proj/odd.v2"], &[("PATH", &path)]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "ran\n"), "{stderr}");
+    if needs("lua", "a_backslash_is_part_of_a_name") {
+        std::fs::create_dir_all(proj.join("lib")).unwrap();
+        write("lib/one.lua", "return 1\n");
+        write(r"lib/a\b.v2", "func f() { return @lua {\n    require(\"one\")\n} }\n");
+        write("lua.v2", "import \"./lib/a\\\\b.v2\" as m\nprint(m.f())\n");
+        let (code, stdout, stderr) = run_in_home(&home.0, &["proj/lua.v2"], &[]);
+        assert_eq!((code, stdout.as_str()), (Some(0), "1\n"), "{stderr}");
+    }
+}
+
+#[test]
 fn a_path_with_a_control_character_gets_the_escape_hint() {
     // 5.10: "notes\new.txt" holds a line break: the message shows it escaped, with a hint.
     let (code, _out, err, _home) = run_with_files(&[("p.v2", "read_file(\"notes\\new.txt\")\n")], &["p.v2"]);

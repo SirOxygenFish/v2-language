@@ -811,7 +811,8 @@ reads, write a new file and rename it over the old one (`os.replace` in a `@py` 
 own stream, after what `print` wrote, and `read_file("/dev/stdin")` reads the rest of standard
 input, after what `input()` read. The file functions raise `IOError` when they fail (`exists` just
 returns `false`); a write to a read-only file says how to make it writable (`chmod u+w`). Paths are
-taken as written: `~` and `$HOME` are a shell's, so a path whose first part is one is an `IOError`
+taken as written: `/` alone separates their parts (a backslash is part of a name), and `~` and
+`$HOME` are a shell's, so a path whose first part is one is an `IOError`
 in every file function, `exists` too (`cannot read '~/notes.txt': V2 doesn't expand ~ in paths`,
 `./~` for a folder really named so), and so is another user's home folder, `~root/x`, when there is
 such a user (Word's `~WRL0001.tmp` is just a name): build such a path with `env` (the error's hint

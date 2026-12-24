@@ -720,7 +720,7 @@ const nodeWarnings = process.listeners('warning');
 process.removeAllListeners('warning');
 process.on('warning', (w) => {
   const text = w && typeof w.message === 'string' ? w.message : String(w);
-  if (/^Failed to load the ES module: /.test(text) && !/[\\/]node_modules[\\/]/.test(text)) return;
+  if (/^Failed to load the ES module: /.test(text) && !/\/node_modules\//.test(text)) return;
   for (const l of nodeWarnings) l.call(process, w);
 });
 
@@ -1843,7 +1843,7 @@ function moduleReply(unit, names) {
 }
 
 // A package name, as require takes it from npm (not a path, a URL or Node's own module).
-const isBare = (spec) => typeof spec === 'string' && !/^(?:\.|\/|\\|[A-Za-z]:|node:|file:)/.test(spec) && !Module.builtinModules.includes(spec);
+const isBare = (spec) => typeof spec === 'string' && !/^(?:\.|\/|node:|file:)/.test(spec) && !Module.builtinModules.includes(spec);
 
 // The conditions Node's import() matches in a package's `exports`.
 const IMPORT_CONDITIONS = new Set(['node', 'import', 'module-sync', 'node-addons', 'default']);

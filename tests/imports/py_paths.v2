@@ -1,6 +1,7 @@
 // Round 18: a file's path given for a Python module (INTERNALS 13.5). Below the .v2 file's
 // folder it is that dotted name; below the project root (tests/, which has a v2.toml) the name
 // from there; anywhere else the hint says how Python finds modules. Nothing is sent to Python.
+// A backslash is part of a name, so a Windows path is read with / only when that names a module.
 func show(f) {
     try {
         f()
@@ -10,6 +11,10 @@ func show(f) {
 }
 show(() => {
     import { add } from py."./lib/helper.py"
+    return add
+})
+show(() => {
+    import { add } from py."fixtures\\helper"
     return add
 })
 show(() => {

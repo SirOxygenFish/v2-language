@@ -109,7 +109,7 @@ impl Registry {
         use crate::config::ConfigSource;
         let c = spec.custom.as_ref().expect("a custom spec");
         let program = &c.command[0];
-        let path_like = program.contains(['/', '\\']) || std::path::Path::new(program).is_absolute();
+        let path_like = program.contains('/');
         let found = if path_like {
             let p = std::path::PathBuf::from(program);
             (p.is_file() && super::resolve::executable(&p)).then_some(p)

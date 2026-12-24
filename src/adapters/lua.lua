@@ -1154,7 +1154,7 @@ end
 ------------------------------------------------------------------------------------------------
 -- Request handlers
 
-local function dir_of(p) return type(p) == "string" and p:match("^(.*)[/\\][^/\\]*$") or nil end
+local function dir_of(p) return type(p) == "string" and p:match("^(.*)/[^/]*$") or nil end
 
 local function set_paths(file)
   local first = {}

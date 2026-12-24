@@ -29,7 +29,7 @@ static int is_regular(const char *p) {
     return stat(p, &st) == 0 && S_ISREG(st.st_mode);
 }
 
-static int has_sep(const char *s, size_t n) { return memchr(s, '/', n) || memchr(s, '\\', n); }
+static int has_sep(const char *s, size_t n) { return memchr(s, '/', n) != NULL; }
 
 /* engines::resolve::first_program: a name with a separator from the current folder (a regular
  * file), else the first executable regular file of that name in PATH's absolute folders. */

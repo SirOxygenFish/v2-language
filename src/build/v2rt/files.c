@@ -589,16 +589,13 @@ static int shorthand(const char *verb, const char *p, size_t n) {
     V2_STOP_POINT();
     if (!n) return v2_fail("IOError", "cannot %s '': the path is empty", verb);
     size_t fl = 0;
-    while (fl < n && p[fl] != '/' && p[fl] != '\\') fl++;
+    while (fl < n && p[fl] != '/') fl++;
     Buf write = {0};
-    size_t first = fl;
-    size_t ul = 0;
-    while (ul < n && p[ul] != '/') ul++;
     int user = 0;
-    if (!(fl == 1 && p[0] == '~') && ul > 1 && p[0] == '~' && !memchr(p, 0, ul)) {
-        char *name = v2_alloc(ul);
-        memcpy(name, p + 1, ul - 1);
-        name[ul - 1] = 0;
+    if (fl > 1 && p[0] == '~' && !memchr(p, 0, fl)) {
+        char *name = v2_alloc(fl);
+        memcpy(name, p + 1, fl - 1);
+        name[fl - 1] = 0;
         user = getpwnam(name) != NULL;
         free(name);
     }
@@ -611,11 +608,10 @@ static int shorthand(const char *verb, const char *p, size_t n) {
             v2_buf_str(&write, "\"");
         }
     } else if (user) {
-        first = ul;
         v2_buf_str(&write, "the path of ");
-        v2_buf_add(&write, p + 1, ul - 1);
+        v2_buf_add(&write, p + 1, fl - 1);
         v2_buf_str(&write, "'s home folder (what ");
-        v2_buf_add(&write, p, ul);
+        v2_buf_add(&write, p, fl);
         v2_buf_str(&write, " is in a shell)");
     } else if (unexpanded(p, fl, &at, &len) && at == 0 && len == fl) {
         const char *v;
@@ -629,14 +625,14 @@ static int shorthand(const char *verb, const char *p, size_t n) {
     Buf msg = {0}, hint = {0};
     cannot(&msg, verb, p, n);
     v2_buf_str(&msg, "V2 doesn't expand ");
-    v2_buf_add(&msg, p, first);
+    v2_buf_add(&msg, p, fl);
     v2_buf_str(&msg, " in paths");
     v2_buf_str(&hint, "write ");
     v2_buf_add(&hint, write.p, write.len);
     v2_buf_str(&hint, ", or ./");
-    v2_buf_add(&hint, p, first);
+    v2_buf_add(&hint, p, fl);
     v2_buf_str(&hint, " for a folder that is really named ");
-    v2_buf_add(&hint, p, first);
+    v2_buf_add(&hint, p, fl);
     free(write.p);
     return io_fail(&msg, &hint);
 }
@@ -929,10 +925,13 @@ int v2b_read_file(V *a, int site, V *out) {
             v2_buf_add(&beside, dir->p, dir->len);
             push(&beside, s->p, s->len);
             if (is_file_(beside.p, beside.len)) {
+                Buf q = {0};
+                v2_quoted(&q, s->p, s->len);
                 v2_buf_str(&hint, "relative paths start in the folder you ran v2 from; for the file next to the script: "
                                   "read_file(\"${script_dir()}/");
-                for (size_t i = 0; i < s->len; i++) v2_buf_add(&hint, s->p[i] == '\\' ? "/" : s->p + i, 1);
-                v2_buf_str(&hint, "\")");
+                v2_buf_add(&hint, q.p + 1, q.len - 1);
+                v2_buf_str(&hint, ")");
+                free(q.p);
             }
             free(beside.p);
             V dv = v2_obj(T_STR, dir);

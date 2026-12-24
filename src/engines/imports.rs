@@ -1072,7 +1072,7 @@ pub(crate) fn block_module_hint(message: &str, code: &str) -> Option<String> {
     };
     let importer = Path::new(importer);
     let block = importer.extension().is_some_and(|e| e.eq_ignore_ascii_case("v2"));
-    if !block || spec.is_empty() || spec.starts_with(['.', '/', '\\']) || spec.contains(':') {
+    if !block || spec.is_empty() || spec.starts_with(['.', '/']) || spec.contains(':') {
         return None;
     }
     // As for an @import, in the block's words.
@@ -1695,7 +1695,10 @@ impl Interp {
     /// one of those two folders is that name; any other folder has to be on `sys.path`.
     fn py_path_hint(&self, file: FileId, name: &str) -> String {
         let dir = self.sm.folder(file);
-        let target = absolute_clean(&dir.join(name.trim_end_matches(".py").replace('\\', "/")));
+        let path = |name: &str| absolute_clean(&dir.join(name.trim_end_matches(".py")));
+        // A Windows path, `lib\helper`: the module at that path with `/`, when there is one.
+        let slashed = Some(path(&name.replace('\\', "/"))).filter(|p| p.is_dir() || p.with_extension("py").is_file());
+        let target = slashed.unwrap_or_else(|| path(name));
         // The dotted name of `target` from `base`, when each part is a name.
         let dotted = |base: &Path| target.strip_prefix(base).ok().and_then(py_dotted);
         if let Some(module) = dotted(&dir) {

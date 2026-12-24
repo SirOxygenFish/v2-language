@@ -314,7 +314,7 @@ A custom engine resolves by finding `command[0]` only: `LangNotFoundError: 'perl
 
 ### 7.5 Finding an executable
 
-`find_program`: a name with `/` joins its base (18.1); else absolute `PATH` entries passing `X_OK`, never the cwd or relative entries (`~` ones: `tilde_skips`). Hits are regular files, spawned by absolute path.
+`first_program`: a name with `/` joins its base (18.1), a `\` being part of a name as in every path; else absolute `PATH` entries passing `X_OK`, never the cwd or relative entries (`~` ones: `tilde_skips`). Hits are regular files, spawned by absolute path.
 
 ### 7.6 Per-engine rules
 
