@@ -882,6 +882,14 @@ fn number(e: &Expr) -> Option<NumCode> {
     Some(NumCode { guard: "1".into(), value, tag, field })
 }
 
+/// The byte of a text that is one ASCII character.
+fn byte(text: &str) -> Option<u8> {
+    match text.as_bytes() {
+        [b @ 1..=127] => Some(*b),
+        _ => None,
+    }
+}
+
 /// The C that lets go of the temporaries `k`, a line each.
 fn let_go(k: std::ops::Range<usize>) -> String {
     k.map(|k| format!("v2_rel(&t[{k}]);\n")).collect()
@@ -1510,8 +1518,7 @@ impl<'a> Gen<'a> {
         }
         match &d.body {
             FuncBody::Expr(e) => {
-                let r = self.expr(e);
-                self.line(format!("ret->t = t[{r}].t; ret->i = t[{r}].i; t[{r}].t = T_NULL;"));
+                self.give(e);
                 self.line("goto L_ret;");
             }
             FuncBody::Block(b) => {
@@ -1845,7 +1852,7 @@ impl<'a> Gen<'a> {
             StmtKind::Return(value) => {
                 let plain = self.f.fins.is_empty();
                 match value {
-                    Some(e) if plain => self.fill(e, "*ret", "", |g, r| g.line(format!("v2_put(ret, t[{r}]); t[{r}].t = T_NULL;"))),
+                    Some(e) if plain => self.give(e),
                     None if plain => self.line("*ret = V2_NULLV;"),
                     value => {
                         // A return a finally abandoned left its value in rv: released first.
@@ -2558,6 +2565,10 @@ impl<'a> Gen<'a> {
     /// of any kind that needs no look inside (a list, a dict), the other comparisons of texts. With
     /// `bytes`, for an `s[i]` of an ASCII text, whose character is a byte.
     fn same_code(&mut self, op: BinOp, a: &Expr, b: &Expr, bytes: bool, g: &mut Guard) -> Option<String> {
+        if matches!(op, BinOp::In | BinOp::NotIn) {
+            let q = self.in_code(a, b, bytes, g)?;
+            return Some(if op == BinOp::In { q } else { format!("!{q}") });
+        }
         let literal = |e: &Expr| matches!(e.kind, ExprKind::Str(_) | ExprKind::Null | ExprKind::Bool(_));
         let (a, b, op) = match op {
             _ if !literal(a) => (a, b, op),
@@ -2578,10 +2589,6 @@ impl<'a> Gen<'a> {
         };
         let not = if op == BinOp::Ne { "!" } else { "" };
         let item = |e: &Expr| matches!(e.kind, ExprKind::Index { .. });
-        let byte = |text: &str| match text.as_bytes() {
-            [b @ 1..=127] => Some(*b),
-            _ => None,
-        };
         if bytes {
             return match (&b.kind, item(a), item(b)) {
                 (ExprKind::Str(text), true, _) => {
@@ -2602,16 +2609,9 @@ impl<'a> Gen<'a> {
         }
         let p = self.held(a, g)?;
         match &b.kind {
-            ExprKind::Null if equal => Some(format!("({} {c} T_NULL)", field(&p, "t"))),
-            ExprKind::Bool(b) if equal => Some(format!("{not}({} == T_BOOL && {} == {})", field(&p, "t"), field(&p, "i"), *b as u8)),
+            _ if equal && literal(b) => Some(format!("{not}{}", self.is_literal(&p, b)?)),
             ExprKind::Str(text) => {
                 let s = self.s(text);
-                if equal {
-                    return Some(match byte(text) {
-                        Some(b) => format!("{not}v2_is_byte({p}, {b})"),
-                        None => format!("{not}v2_is_text({p}, {s})"),
-                    });
-                }
                 g.add(format!("{} == T_STR", field(&p, "t")));
                 Some(match byte(text) {
                     Some(b) => format!("(v2_order_byte({p}, {b}) {c} 0)"),
@@ -2629,6 +2629,67 @@ impl<'a> Gen<'a> {
                 g.add(format!("{} == T_STR", field(&p, "t")));
                 g.add(format!("{} == T_STR", field(&y, "t")));
                 Some(format!("(v2_order_text((Str *){}, (Str *){}) {c} 0)", field(&p, "o"), field(&y, "o")))
+            }
+        }
+    }
+
+    /// Whether what `p` points to is the text, `null` or bool `e`.
+    fn is_literal(&mut self, p: &str, e: &Expr) -> Option<String> {
+        Some(match &e.kind {
+            ExprKind::Null => format!("({} == T_NULL)", field(p, "t")),
+            ExprKind::Bool(b) => format!("({} == T_BOOL && {} == {})", field(p, "t"), field(p, "i"), *b as u8),
+            ExprKind::Str(text) => match byte(text) {
+                Some(b) => format!("v2_is_byte({p}, {b})"),
+                None => format!("v2_is_text({p}, {})", self.s(text)),
+            },
+            _ => return None,
+        })
+    }
+
+    /// `a in b` in C, read where they are, once `g` holds, with `bytes` as `same_code` has it: in what a
+    /// `spot` finds, a text or a list of literals.
+    fn in_code(&mut self, a: &Expr, b: &Expr, bytes: bool, g: &mut Guard) -> Option<String> {
+        // Whether the byte `c` is one of the ASCII characters `set`.
+        let one_of = |c: &str, set: &mut dyn Iterator<Item = u8>| {
+            let m = set.filter(u8::is_ascii).fold(0u128, |m, b| m | 1 << b);
+            format!("(({c} < 64 ? {:#x}ULL : {:#x}ULL) >> ({c} & 63) & 1)", m as u64, (m >> 64) as u64)
+        };
+        let c = if bytes { Some(self.byte_at(a, g)?) } else { None };
+        match (&b.kind, c) {
+            (ExprKind::Str(text), Some(c)) => Some(one_of(&c, &mut text.bytes())),
+            (ExprKind::Str(text), None) => {
+                let (p, c) = (self.held(a, g)?, self.new_q());
+                g.add(format!("({c} = v2_byte_of({p})) >= 0"));
+                Some(one_of(&c, &mut text.bytes()))
+            }
+            (ExprKind::List(items), c) if !items.is_empty() => {
+                if let Some(c) = c {
+                    let texts: Option<Vec<&str>> = items.iter().map(|x| if let ExprKind::Str(t) = &x.kind { Some(&**t) } else { None }).collect();
+                    return Some(one_of(&c, &mut texts?.into_iter().filter_map(byte)));
+                }
+                let ints: Option<Vec<i64>> = items.iter().map(|x| if let ExprKind::Int(n) = x.kind { Some(n) } else { None }).collect();
+                let tests: Option<Vec<String>> = if let Some(ints) = ints {
+                    let (v, false) = self.int_expr(a, g)? else { return None };
+                    ints.iter().map(|&n| (n != i64::MIN).then(|| format!("{v} == INT64_C({n})"))).collect()
+                } else {
+                    let p = self.held(a, g)?;
+                    items.iter().map(|x| self.is_literal(&p, x)).collect()
+                };
+                Some(format!("({})", tests?.join(" || ")))
+            }
+            (_, c) => {
+                let y = self.held(b, g)?;
+                let q = self.new_q();
+                let find = match (&a.kind, c) {
+                    (_, Some(c)) => format!("v2_byte_in({c}, {y})"),
+                    (ExprKind::Str(k), _) => {
+                        let find = format!("v2_has({y}, {}", self.s(k));
+                        format!("{find}, {})", self.key_at(&find, g))
+                    }
+                    _ => format!("v2_in_at({}, {y})", self.held(a, g)?),
+                };
+                g.add(format!("({q} = {find}) >= 0"));
+                Some(q)
             }
         }
     }
@@ -2870,6 +2931,11 @@ impl<'a> Gen<'a> {
         store(self, r);
         (self.f.general, self.f.slow) = (general, slow);
         self.line("}");
+    }
+
+    /// `e`'s value as the function's result.
+    fn give(&mut self, e: &'a Expr) {
+        self.fill(e, "*ret", "", |g, r| g.line(format!("v2_put(ret, t[{r}]); t[{r}].t = T_NULL;")));
     }
 
     /// `e`'s value in a new temporary, its index; the ones above it are free again.

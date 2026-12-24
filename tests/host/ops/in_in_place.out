@@ -1,0 +1,23 @@
+"a" [true, false, false, false] [true, false, false, true, true] [true, true, true, false, true]
+"Z" [true, false, false, true] [false, false, false, false, true] [false, false, true, false, true]
+"9" [true, false, false, true] [false, false, false, false, true] [false, true, true, false, true]
+"~" [true, false, false, true] [false, false, false, false, true] [false, false, true, false, true]
+"é" [false, true, false, true] [false, true, false, false, true] [false, false, true, false, true]
+"\n" [false, true, false, true] [false, false, false, false, true] [false, false, true, false, true]
+"" [true, true, true, false] [false, false, false, false, false] [false, false, true, false, true]
+"xyz" [false, false, false, true] [true, false, false, false, true] [false, false, true, false, true]
+1 TypeError: 'in' on a str needs a str, got int [false, false, true, true, true] [true, false, true, false, true]
+1.0 TypeError: 'in' on a str needs a str, got float [false, false, true, true, true] [true, false, true, false, true]
+true TypeError: 'in' on a str needs a str, got bool [false, true, false, false, true] [false, false, true, false, true]
+false TypeError: 'in' on a str needs a str, got bool [false, false, false, false, true] [false, false, true, false, true]
+null TypeError: 'in' on a str needs a str, got null [false, true, false, false, true] [true, false, true, false, true]
+[2] TypeError: 'in' on a str needs a str, got list [false, false, false, false, true] [true, false, true, false, true]
+tly.t.l.ty.t.. tly.t.y. tl.ty.
+IndexError: string index 3 out of range (length 3) TypeError: 'in' needs a list, dict, str or bytes on the right, got int
+[1, 3, 7, 13, 17, 23, 27]
+NameError 'later' is used before it is declared: its declaration comes later
+NameError 'later' is used before it is declared: its declaration comes later
+NameError 'later' is used before it is declared: its declaration comes later
+TypeError 'in' needs a list, dict, str or bytes on the right, got int
+TypeError 'in' on a str needs a str, got int
+false true false

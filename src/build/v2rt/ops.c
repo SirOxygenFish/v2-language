@@ -421,7 +421,34 @@ int v2_neg(V *a, int site, V *out) {
 
 /* -- membership (5.3) --------------------------------------------------------------------------- */
 
+static int in_text(const Str *x, const Str *y) {
+    if (x->len == 1) return memchr(y->p, x->p[0], y->len) != NULL;
+    return x->len == 0 || (x->len <= y->len && memmem(y->p, y->len, x->p, x->len) != NULL);
+}
+
+int v2_in_at(const V *x, const V *y) {
+    switch (y->t) {
+    case T_LIST: {
+        const List *l = (const List *)y->o;
+        int e = 0;
+        for (size_t i = 0; i < l->len && !e; i++) e = v2_same_at(&l->items[i], x);
+        return e;
+    }
+    case T_DICT: return x->t == T_STR && v2_dict_get((Dict *)y->o, ((Str *)x->o)->p, ((Str *)x->o)->len) != NULL;
+    case T_STR: return x->t == T_STR ? in_text((Str *)x->o, (Str *)y->o) : -1;
+    }
+    return -1;
+}
+
+int v2_byte_in(int64_t c, const V *y) {
+    char p = (char)c;
+    V x = v2_str(v2_str_char(&p, 1));
+    return v2_in_at(&x, y);
+}
+
 static int contains(V y, V x, int *out) {
+    *out = v2_in_at(&x, &y);
+    if (*out >= 0) return 0;
     switch (y.t) {
     case T_LIST: {
         List *l = (List *)y.o;
@@ -433,17 +460,9 @@ static int contains(V y, V x, int *out) {
         *out = 0;
         return 0;
     }
-    case T_DICT:
-        *out = x.t == T_STR && v2_dict_get((Dict *)y.o, ((Str *)x.o)->p, ((Str *)x.o)->len) != NULL;
-        return 0;
     case T_STR:
         if (V2_HANDLE(x)) return v2_handle_fail(x, "h in text", "text.includes(h)", "text:find(h, 1, true) ~= nil", "'in' on a str needs a str, got %s", v2_type_name(x));
-        if (x.t != T_STR) return v2_fail("TypeError", "'in' on a str needs a str, got %s", v2_type_name(x));
-        {
-            Str *s = (Str *)y.o, *sub = (Str *)x.o;
-            *out = sub->len == 0 || (sub->len <= s->len && memmem(s->p, s->len, sub->p, sub->len) != NULL);
-        }
-        return 0;
+        return v2_fail("TypeError", "'in' on a str needs a str, got %s", v2_type_name(x));
     case T_BYTES: {
         Bytes *b = (Bytes *)y.o;
         if (x.t == T_BYTES) {

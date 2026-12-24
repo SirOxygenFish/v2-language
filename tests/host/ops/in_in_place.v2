@@ -1,0 +1,47 @@
+// `in` and `not in` where the values are: names, members and items, characters, literals on either side.
+func say(f) {
+    try { return f() } catch e { return "${e.type}: ${e.message}" }
+}
+func texts(x) { return [x in "aZ9~", x in "é\n1", x in "", x not in "abc"] }
+func lists(x) { return [x in ["a", "xyz"], x in [null, true, "é"], x in [1, 2, -7], x in [1, "a"], x not in ["", "b"]] }
+func held(x, d) { return [x in d.items, x in d.keys, "a" in d.items, "a" not in d.keys, null in d.items] }
+let d = {items: ["a", 1, null, [2]], keys: {a: 1, "9": 2}}
+for x in ["a", "Z", "9", "~", "é", "\n", "", "xyz", 1, 1.0, true, false, null, [2]] {
+    print(to_json(x), say(() => texts(x)), lists(x), held(x, d))
+}
+
+// The characters of a text, one of them past its end, and of one that is not ASCII.
+func chars(s, y) {
+    let seen = ""
+    for i in 0..len(s) {
+        if s[i] in "ab\u{7f}z" { seen += "t" }
+        if s[i] in ["a", "bb", "c"] { seen += "l" }
+        if s[i] in y && s[i] not in "c" { seen += "y" }
+        seen += "."
+    }
+    return seen
+}
+print(chars("abcz\u{7f}\0", "az"), chars("abé", {a: 1, é: 2}), chars("ab", ["b", 1]))
+print(say(() => "abc"[3] in "abc"), say(() => chars("a", 5)))
+
+// Numbers worked out first, and conditions made of several.
+func picks(n) {
+    let out = []
+    for i in 0..n {
+        if i % 10 in [3, 7] || i * 2 in [2, 40] && i not in [20] { out.push(i) }
+    }
+    return out
+}
+print(picks(30))
+
+// What is on the right is looked for first by its name, and what can't be searched says so.
+func missing() {
+    try { print("a" in later) } catch e { print(e.type, e.message) }
+    try { print(later in "a") } catch e { print(e.type, e.message) }
+    try { print(later in ["a"]) } catch e { print(e.type, e.message) }
+    let later = 1
+    try { print("a" in later) } catch e { print(e.type, e.message) }
+    try { print(later in "a") } catch e { print(e.type, e.message) }
+    print(later in ["a"], later in [1], later in {a: 1})
+}
+missing()

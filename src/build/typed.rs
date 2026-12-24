@@ -754,7 +754,7 @@ impl<'a> Plan<'a> {
             o.push_str(&stores(&u, "P"));
             let _ = writeln!(o, "    {}", if s.ret == Ty::Null { "*ret = V2_NULLV;".to_string() } else { store("(*ret)", "r", s.ret) });
             if s.ret != Ty::Null {
-                let _ = writeln!(o, "    ret->t = {};", tag(s.ret));
+                let _ = writeln!(o, "    ret->w = {};", tag(s.ret));
             }
             let _ = writeln!(o, "    return 1;\n}}\n");
             b += 1;

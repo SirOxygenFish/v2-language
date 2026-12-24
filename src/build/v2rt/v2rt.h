@@ -466,6 +466,15 @@ static inline int v2_is_byte(const V *v, int64_t c) {
     const Str *x = (const Str *)v->o;
     return v->t == T_STR && x->len == 1 && (unsigned char)x->p[0] == c;
 }
+/* That byte, or -1. */
+static inline int v2_byte_of(const V *v) {
+    const Str *x = (const Str *)v->o;
+    return v->t == T_STR && x->len == 1 ? (unsigned char)x->p[0] : -1;
+}
+/* Whether x, the ASCII character c or the text k is in y: 1 or 0, -1 when that takes a look inside an item, or
+ * it fails. */
+int v2_in_at(const V *x, const V *y);
+int v2_byte_in(int64_t c, const V *y);
 static inline int v2_order_byte(const V *v, int c) {
     const Str *x = (const Str *)v->o;
     int d = (unsigned char)x->p[0] - c;
@@ -618,13 +627,6 @@ void v2_ended(Frame **F, int nf, V *t, int nt, V *L, int nl); /* aborts if one o
 #endif
 Frame *v2_frame(const Layout *l, Frame *parent); /* holds parent */
 void v2_leave(Frame *f);                         /* a scope ends: its frame, trimmed if held (5.6) */
-static inline void v2_decl(Frame *f, uint32_t i, V *v, int konst) {
-    V old = f->s[i];
-    f->s[i] = *v;
-    f->s[i].konst = (uint8_t)konst;
-    v->t = T_NULL;
-    if (old.t != T_EMPTY) v2_dec(old);
-}
 /* A slot of a scope whose slots are C variables (23.2) or of a frame, read and written in place:
  * 1 when it goes by name instead (empty: not declared yet; a write to a constant), nothing done. */
 /* (Field by field: a value copied whole goes through a vector register, and reading its tag back
@@ -641,7 +643,7 @@ static inline int v2_rset(V *s, V *v) {
     uint8_t ot = s->t;
     if (ot == T_EMPTY || s->konst) return 1;
     Obj *oo = s->o;
-    s->t = v->t;
+    s->w = v->t;
     s->i = v->i;
     v->t = T_NULL;
     if (V2_ISOBJ(ot)) v2_decref_obj(oo);
@@ -650,11 +652,13 @@ static inline int v2_rset(V *s, V *v) {
 static inline void v2_decl_slot(V *s, V *v, int konst) {
     uint8_t ot = s->t;
     Obj *oo = s->o;
-    s->t = v->t;
-    s->konst = (uint8_t)konst;
+    s->w = v->t | (uint64_t)(uint8_t)konst << 8;
     s->i = v->i;
     v->t = T_NULL;
     if (V2_ISOBJ(ot)) v2_decref_obj(oo);
+}
+static inline void v2_decl(Frame *f, uint32_t i, V *v, int konst) {
+    v2_decl_slot(&f->s[i], v, konst);
 }
 /* The scopes whose slots are C variables open at a by-name site, outermost first: each a layout
  * and where its slots start in the function's array. */
@@ -804,6 +808,11 @@ static inline V *v2_slot(const V *o, const Str *k, uint32_t *at) {
         if (j < d->used && d->e[j].k == k) return &d->e[j].v;
     }
     return v2_slot_slow(o, k, at);
+}
+static inline int v2_has(const V *y, Str *k, uint32_t *at) {
+    if (y->t == T_DICT) return v2_slot(y, k, at) != NULL;
+    V x = {.w = T_STR, .o = &k->h};
+    return v2_in_at(&x, y);
 }
 /* `o.push(v)`, `len(x)`, and max or min of two numbers of one kind, their result in the first one's place: 1, or 0
  * with nothing done for anything else, which v2_call_method and v2_call_builtin do. */
