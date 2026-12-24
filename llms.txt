@@ -44,18 +44,18 @@ executable (DOCS 15.1; every block and import, `extern`, `lang`, `has_lang` and 
   `python3`), system libraries of `extern`. Environment variables (`PYTHONPATH`) aren't carried.
   The machine needs glibc as new as the build's.
 - No other flags besides `--version` and `--help`; no REPL; scripts aren't read from standard input.
-- Speed: a script without blocks, `extern`, `lang` and `has_lang` runs as a compiled program from its
-  second run: after a run of 50 ms or more, V2 builds it in the background with cc/gcc/clang and
-  caches it in ~/.v2/cache/run; `v2 file.v2` then runs that program until a file changes (same
-  output, errors and exit codes). In it, functions and loops that only work on numbers run as C on
-  plain numbers. Other scripts (and every script without a C compiler) run on the interpreter,
-  which compiles functions and loops to machine code as they first run. Number code: near C built,
-  17-190x Python 3.14, and 1.3-7x Python on the interpreter; text, dicts, lists, calls, strings:
-  1.1-6.5x Python built, 1.7x slower to 2.5x faster on the interpreter; JSON in and out about 1.4x
-  slower than Python; Node 24: 3-6x slower on number code, 1.5-3.7x faster on calls, dicts,
-  strings, text, JSON. A heavy number loop in a script with blocks is faster in a compiled block. A
-  call across languages costs about 10 µs: pass whole lists, not one item per call. V2 runs on one
-core; `parallel` spreads a list's items over all of them.
+- Speed: a script without blocks, imports from packages, `extern`, `lang` and `has_lang` runs as a
+  built program from its second run: after a run of 50 ms or more, V2 builds it in the background
+  with cc/gcc/clang and caches it in ~/.v2/cache/run; `v2 file.v2` then runs that program until a
+  file changes (same output, errors and exit codes). In it, functions and loops that only work on
+  numbers run as C on plain numbers. Other scripts (and every script without a C compiler) run on
+  the interpreter, which compiles functions and loops to machine code as they first run. Number
+  code: near C built, 17-190x Python 3.14, and 1.3-7x Python on the interpreter; text, dicts, lists,
+  calls, strings: 1.1-6.5x Python built, 1.7x slower to 2.5x faster on the interpreter; JSON in and
+  out about 1.4x slower than Python; Node 24: 3-6x slower on number code, 1.5-3.7x faster on calls,
+  dicts, strings, text, JSON. A heavy number loop in a script with blocks is faster in a compiled
+  block. A call across languages costs about 10 µs: pass whole lists, not one item per call. V2 runs
+  on one core; `parallel` spreads a list's items over all of them.
 
 ## The host language
 
@@ -197,9 +197,10 @@ one of them was called before `parallel`. Starting a copy costs about a millisec
 
 File paths are relative to the working directory; for a file next to the script write
 `"${script_dir()}/data.csv"`. `~` and `$HOME` aren't expanded (use `env`). A file function that
-fails, or an `exec` whose program can't start, raises `IOError` (a non-zero `code` is no error);
-`from_json` raises `ValueError` for bad JSON, as `int` and `float` do for bad text. Anything else
-(dates, regex, HTTP, random numbers, math) comes from a block or an `import`.
+fails (`exists` just returns `false`), or an `exec` whose program can't start, raises `IOError` (a
+non-zero `code` is no error); `from_json` raises `ValueError` for bad JSON, as `int` and `float` do
+for bad text. Anything else (dates, regex, HTTP, random numbers, math) comes from a block or an
+`import`.
 
 ## Blocks
 
@@ -370,11 +371,12 @@ print(@lua(xs: [1, 2, 3]) { #xs })    // 3
   (`V2.null` inside lists and dicts); a table with keys 1..n is a list, one with string keys a dict,
   `{}` an empty list (`V2.dict()` an empty dict); a string that isn't UTF-8 is a `ConvertError`
   (`V2.bytes(s)` sends bytes).
-- Functions, coroutines, userdata, tables with a metatable and tables holding functions come back
-  as handles: `h.x`, `h[k]` (Lua's keys: a list's first item is `h[1]`), `len(h)` (`#`), `str(h)`.
-  `h.m(a)` is `h:m(a)` when `m` was written with `:` (first parameter `self`) or `h` is userdata,
-  else `h.m(a)`. `for x in h`: a list's items, a table's keys (`for k, v`: pairs), an iterator
-  function's values (`string.gmatch`), a coroutine's yields.
+- Functions, coroutines, userdata, tables with a metatable, tables holding functions by name and
+  tables with any other keys (`{1, 2, x = 3}`) come back as handles: `h.x`, `h[k]` (Lua's keys: a
+  list's first item is `h[1]`), `len(h)` (`#`), `str(h)`. `h.m(a)` is `h:m(a)` when `m` was written
+  with `:` (first parameter `self`) or `h` is userdata, else `h.m(a)`. `for x in h`: a list's items,
+  a table's keys (`for k, v`: pairs), an iterator function's values (`string.gmatch`), a coroutine's
+  yields.
 - `import { f } from lua.mod` is `require("mod")` (the `.v2` file's folder and the project root
   first); `import lua.mod as m` gives the module as a handle. No named arguments into Lua.
 - `error("x")` is a `ForeignError` with `foreign_type` `"error"`; `error({type = "Bad", message =
@@ -474,8 +476,8 @@ print(answer)                                // 42
 - `static` variables keep their values between calls. Compile errors are a `BuildError` at the `.v2`
   line (`e.data.diagnostics`); a program's non-zero exit is `ExitError`.
 - `[lang.c] flags` add compiler flags (`./` paths are relative to the `v2.toml`); the `.v2` file's
-  folder is an include directory and where linked libraries load from. `v2 cache clean` empties the
-  cache.
+  folder is an include directory and, for a block with `@export`, where linked libraries load from.
+  `v2 cache clean` empties the cache.
 
 ## Native libraries: `extern`
 
@@ -511,14 +513,14 @@ c.free(p)
   (a struct may point at itself); a `char*` read so is a `str`. Unions, bitfields and packed or
   aligned layouts are refused; an enum has the size C gives it.
 - Callbacks: a function-pointer parameter (`int (*cmp)(const int*, const int*)`) takes a V2
-  function, valid for the rest of the run, one C pointer per function (read back, it is the V2
-  function again); its errors are raised when the C call returns. A
-  declaration ending in `...` is variadic: extra ints go as `long long` (`%lld`), floats as
-  `double`, strs as `const char*`. `#include <sqlite3.h>` in the body (which then needs
-  `as name`) reads a header through the C compiler of `@c` blocks and binds every function the
-  library has.
+  function, valid for the rest of the run, one C pointer per function and C signature (read back, it
+  is the V2 function again); its errors are raised when the C call returns. A declaration ending in
+  `...` is variadic: extra ints go as `long long` (`%lld`), floats as `double`, strs as
+  `const char*`. `#include <sqlite3.h>` in the body (which then needs `as name`) reads a header
+  through the C compiler of `@c` blocks and binds every function the library has.
 - Errors: `LibraryError` (the library or a function isn't there; the message lists every place
-  tried), `ConvertError`, and a `SyntaxError` for a declaration V2 can't read. A wrong declaration
+  tried), `ConvertError`, and a `SyntaxError` for a declaration V2 can't read (in a body with an
+  `#include` or another `#` line, a `LibraryError` when the program reaches it). A wrong declaration
   can crash the program: `extern` is trusted code, with no timeout.
 
 ## `v2.toml`

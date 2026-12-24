@@ -3,7 +3,7 @@
 > **V2 runs on Linux on 64-bit Intel/AMD (x86-64).** What's here works and is tested there; on
 > Windows, install it inside WSL. v0.1.0-alpha.2 was the last build for Windows and macOS. V2 is
 > young: things can still change ([Known limitations](#known-limitations)). Found a bug? [Tell
-> us](#reporting-bugs).
+> me](#reporting-bugs).
 
 V2 is a small scripting language for gluing other languages together. One `.v2` file holds Python,
 JavaScript, TypeScript, Lua, C, C++, Rust, Zig and Go code in blocks, and its functions call each

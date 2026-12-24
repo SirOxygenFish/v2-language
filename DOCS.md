@@ -305,17 +305,17 @@ More of V2, in short:
   alone on the line that closes it.
 - **From the shell:** `$1` is `args()[0]`, `$(cmd)` is `exec([...]).stdout.trim()` and `$?` its
   `.code`. `exec` starts one program, not a shell, so for a pipe, a glob, `cd dir && make` or
-  `VAR=x cmd`, start a shell: `exec(["sh", "-c", "cd build && make"])`. It returns when the
-  program ends, with all its output; to see the output as it comes, run the program from a `@py` block with `subprocess.run`
-  (what it prints goes to standard error). In a `@py` block, `shutil.rmtree(path)` removes a
-  folder, `os.replace(a, b)` renames or moves a file, and `shutil.copy2(a, b)` copies one.
-  `read_file("/dev/stdin")` reads the rest of standard input at once, after what `input()` read (anywhere:
-  `input()` in a loop until it gives `null`), and `write_file("/dev/stdout", data)` writes text
-  or bytes after what `print` wrote. A program `exec` starts has no terminal, so it can't ask
-  for a password (`sudo -n`, ssh keys and git's credential helpers don't need one) or show a
-  full-screen program such as `vi`. What it starts stops when it ends: to leave a job running,
-  `exec(["setsid", "-w", "sh", "-c", "job > job.log 2>&1 < /dev/null &"])`. Pass values to
-  `sh -c` as arguments, not inside the command: `exec(["sh", "-c", "cd \"$1\" && make", "sh", dir])`.
+  `VAR=x cmd`, start a shell: `exec(["sh", "-c", "cd build && make"])`. It returns when the program
+  ends, with all its output; to see the output as it comes, run the program from a `@py` block with
+  `subprocess.run` (what it prints goes to standard error). In a `@py` block, `shutil.rmtree(path)`
+  removes a folder, `os.replace(a, b)` renames or moves a file, and `shutil.copy2(a, b)` copies one.
+  `read_file("/dev/stdin")` reads the rest of standard input at once, after what `input()` read
+  (line by line: `input()` in a loop until it gives `null`), and `write_file("/dev/stdout", data)`
+  writes text or bytes after what `print` wrote. A program `exec` starts has no terminal, so it
+  can't ask for a password (`sudo -n`, ssh keys and git's credential helpers don't need one) or show
+  a full-screen program such as `vi`. What it starts stops when it ends: to leave a job running,
+  `exec(["setsid", "-w", "sh", "-c", "job > job.log 2>&1 < /dev/null &"])`. Pass values to `sh -c`
+  as arguments, not inside the command: `exec(["sh", "-c", "cd \"$1\" && make", "sh", dir])`.
 
 ---
 
@@ -417,7 +417,7 @@ count += 1             // also -=, *=, /=, %=
   loop tests would never change. Write `i = i + 1` (or `i += 1`).
 - Lists and dicts that point at each other (a parent pointer, a doubly linked list, a list holding
   itself) are not freed on V2's interpreter (a script's first run, and any script with blocks):
-  break the link when you are done. A compiled program (`v2 build`'s, or the one V2 makes for a
+  break the link when you are done. A built program (`v2 build`'s, or the one V2 makes for a
   script's later runs) frees them.
 - `x += y` always means `x = x + y`. On a list that makes a **new** list, a full copy each time:
   other names for the old list don't see the change, so build long lists with `.push()`, which
@@ -801,23 +801,23 @@ Relative paths in the file functions and in `exec` are relative to the folder yo
 working directory), like in Python and Node. For a file next to your script, use `script_dir()`:
 `read_file("${script_dir()}/data.csv")`. `import` paths and `extern` library paths are relative to
 the `.v2` file instead. A block that changes its working directory (`os.chdir`, `process.chdir`)
-changes it for its own language only: V2's file functions and `exec` keep V2's. A compiled block or
-an `extern` function runs inside V2's process, so its `chdir` changes V2's too. Paths go through
-symbolic links: `script_dir()` is the real folder of the script, where the search for `v2.toml`
-starts too. A link on the way that leads nowhere or in a loop is named in the error, with what fixes
-it. `write_file` replaces a file's contents in place, not all at once: for a file another program
-reads, write a new file and rename it over the old one (`os.replace` in a `@py` block).
-`write_file("/dev/stdout", data)` (and `/dev/stderr`, `/dev/fd/1`, `/dev/fd/2`) writes through V2's
-own stream, after what `print` wrote, and `read_file("/dev/stdin")` reads the rest of standard
-input, after what `input()` read. The file functions raise `IOError` when they fail (`exists` just
-returns `false`); a write to a read-only file says how to make it writable (`chmod u+w`). Paths are
-taken as written: `/` alone separates their parts (a backslash is part of a name), and `~` and
-`$HOME` are a shell's, so a path whose first part is one is an `IOError`
-in every file function, `exists` too (`cannot read '~/notes.txt': V2 doesn't expand ~ in paths`,
-`./~` for a folder really named so), and so is another user's home folder, `~root/x`, when there is
-such a user (Word's `~WRL0001.tmp` is just a name): build such a path with `env` (the error's hint
-says so). An empty path is an `IOError` too (`exists("")` is `false`). `env` and `args()` turn
-invalid UTF-8 into U+FFFD instead of failing.
+changes it for its own language only: V2's file functions and `exec` keep V2's. A function that a
+compiled block exports, or an `extern` function, runs inside V2's process, so its `chdir` changes
+V2's too. Paths go through symbolic links: `script_dir()` is the real folder of the script, where
+the search for `v2.toml` starts too. A link on the way that leads nowhere or in a loop is named in
+the error, with what fixes it. `write_file` replaces a file's contents in place, not all at once:
+for a file another program reads, write a new file and rename it over the old one (`os.replace` in a
+`@py` block). `write_file("/dev/stdout", data)` (and `/dev/stderr`, `/dev/fd/1`, `/dev/fd/2`) writes
+through V2's own stream, after what `print` wrote, and `read_file("/dev/stdin")` reads the rest of
+standard input, after what `input()` read. The file functions raise `IOError` when they fail
+(`exists` just returns `false`); a write to a read-only file says how to make it writable
+(`chmod u+w`). Paths are taken as written: `/` alone separates their parts (a backslash is part of a
+name), and `~` and `$HOME` are a shell's, so a path whose first part is one is an `IOError` in every
+file function, `exists` too (`cannot read '~/notes.txt': V2 doesn't expand ~ in paths`, `./~` for a
+folder really named so), and so is another user's home folder, `~root/x`, when there is such a user
+(Word's `~WRL0001.tmp` is just a name): build such a path with `env` (the error's hint says so). An
+empty path is an `IOError` too (`exists("")` is `false`). `env` and `args()` turn invalid UTF-8 into
+U+FFFD instead of failing.
 
 `exec` runs a program directly, without a shell, so its arguments reach it exactly as given:
 
@@ -1109,7 +1109,7 @@ mean the same thing: `@python stats` and `@py stats` are the same block kind.
 | ------------------------------------------------- | --------------------------------------- |
 | `{` on the line after the tag                     | `SyntaxError` with a hint               |
 | code after the `{` of a multi-line block          | `SyntaxError` with a hint               |
-| block never closed, or closing `}` mid-line       | `SyntaxError` at the opening line, suggesting the fence form |
+| block never closed, or closing `}` mid-line       | `SyntaxError` at the opening line, suggesting the fence form (or, for a `}` that ends its line, a line of its own for it) |
 | args on a compiled block (`@c(x) { }`)            | `SyntaxError`                           |
 | two blocks with the same label                    | `SyntaxError`                           |
 | unknown tag, e.g. `@pyhton`                       | `UnknownLangError` (did you mean `py`?) |
@@ -1138,10 +1138,11 @@ with `@export` / `import`, plus the [built-in run languages](#built-in-run-langu
 | `zig`                  | Zig        | Zig 0.14+                              | compiled    |
 | `go`                   | Go         | Go 1.21+                               | compiled    |
 
-Interpreted languages run in a **worker process** that starts the first time your program needs
-that language and stays until your program ends, so everything in it survives. Compiled languages
-build a native library the first time a block is needed, cache it, and call it directly inside the
-V2 process.
+Interpreted languages run in a **worker process** that starts the first time your program needs that
+language and stays until your program ends, so everything in it survives. Compiled languages build a
+native library (a program, for a block without `@export`:
+[11.4](#114-compiled-action-blocks-run-a-program)) the first time a block is needed, cache it, and
+call the library directly inside the V2 process.
 
 ### When a language starts
 
@@ -1753,13 +1754,14 @@ Plain data is **copied** when it crosses between languages:
 JSON text is used automatically only when compiled code calls other languages through `@import`
 ([11.6](#116-calling-other-languages-from-compiled-code)).
 
-Only plain `list`, `tuple` and `dict` values convert; subclasses such as `namedtuple`,
-`OrderedDict` or `Counter` come back as handles (9.2), and so does a JavaScript object with methods
-of its own, which would lose `this` as a copy, or a Lua table with a metatable or functions in it. Subclasses of `int`, `float` and `str`
-arrive as the plain value, so an `IntEnum` member is just its number. Functions go *into* foreign
-code as callables. Foreign functions, methods and classes that come *back* as values are callable
-handles (`type()` says `"handle"`); names you bring in with `import` are ordinary `func` values,
-and passed back to their own language they arrive as the original function or class.
+Only plain `list`, `tuple` and `dict` values convert; subclasses such as `namedtuple`, `OrderedDict`
+or `Counter` come back as handles (9.2), and so does a JavaScript object with methods of its own,
+which would lose `this` as a copy, or a Lua table with a metatable, with functions by name, or with
+keys that are neither 1 to n nor all strings. Subclasses of `int`, `float` and `str` arrive as the
+plain value, so an `IntEnum` member is just its number. Functions go *into* foreign code as
+callables. Foreign functions, methods and classes that come *back* as values are callable handles
+(`type()` says `"handle"`); names you bring in with `import` are ordinary `func` values, and passed
+back to their own language they arrive as the original function or class.
 
 Because data is copied, a Python function that changes a list you passed in does **not** change your
 V2 list. Return the new value instead. One value crossing between processes can't exceed 64 MiB as
@@ -1922,9 +1924,9 @@ missing language is an error.
 
 ## 11. Compiled blocks
 
-A compiled block (C, C++, Rust, Zig or Go) is built into a native library the first time it is
-needed, cached, loaded into the V2 process and called directly — no worker process, no per-call overhead beyond converting
-arguments.
+A compiled block with `@export` (C, C++, Rust, Zig or Go) is built into a native library the first
+time it is needed, cached, loaded into the V2 process and called directly — no worker process, no
+per-call overhead beyond converting arguments.
 
 ### 11.1 You write normal functions
 
@@ -1991,9 +1993,10 @@ instead of crashing your program.
 
 **Files next to the script.** The `.v2` file's folder is an include directory for C and C++, so
 `#include "helpers.h"` finds a header there, and native libraries the block links against are found
-there when it loads (only for a block with `@export`; a program block's must be where the system
-looks). In `flags`, a path starting with `./` or `../` — on its own or right after `-I` or `-L` — is
-relative to the folder of the `v2.toml`.
+there when it loads (only for a block with `@export`; the libraries of one without it, which runs as
+a program ([11.4](#114-compiled-action-blocks-run-a-program)), must be where the system looks). In
+`flags`, a path starting with `./` or `../` — on its own or right after `-I` or `-L` — is relative
+to the folder of the `v2.toml`.
 
 ### 11.2 Types
 
@@ -2418,9 +2421,9 @@ sq.sqlite3_exec(db[0], "select 6 * 7", (data, n, values, names) => {
 
 - An `extern` with `#include` needs `as name`: a header declares many names (a system one,
   hundreds), so they go under `name.` rather than into your scope.
-- V2 runs the header through the C compiler it uses for `@c` blocks (`gcc`, `clang` or `cc`,
-  [11](#11-compiled-blocks)), with the `.v2` file's folder searched for `"local.h"`
-  headers (whatever the current folder), and keeps the result until a header changes.
+- V2 runs the header through the C compiler it uses for `@c` blocks (`cc`, else `gcc` or `clang`,
+  [chapter 5](#5-languages)), with the `.v2` file's folder searched for `"local.h"` headers
+  (whatever the current folder), and keeps the result until a header changes.
 - Every function the headers declare that the library has is bound; one it doesn't have is left
   out. Structs and typedefs come too. A declaration V2 can't read (a macro that only C can
   expand, a union) is skipped; write it out in the body if you need it, where it wins.
@@ -2589,7 +2592,7 @@ an array of strings; `flags` is always an array. Relative paths are relative to 
 `v2.toml`, and a `venv` or a command's first word that starts with `~` is in your home folder;
 nothing else is expanded (`$HOME`: the message says so). In `"…"` a backslash starts an escape
 (`"a\new"` holds a line break): write the path with `/`, `"a/new"`, or in single quotes, `'a\new'`,
-when a backslash is part of a name; a path that holds such a character says so.
+when a backslash is part of a name.
 
 ```toml
 [lang.py]
@@ -2642,8 +2645,8 @@ section (now `[lang.<tag>]`), a built-in language's `command` (now `program`), a
 `kind` and `command` (now `run` or `adapter`), and a `V2_ENGINE_<TAG>` variable with a value
 (now `V2_LANG_<TAG>`).
 
-V2 writes nothing into your project: temporary files go to a private folder in your system's
-temp directory, and caches live in `~/.v2/`.
+A run writes nothing into your project: temporary files go to a private folder in your system's temp
+directory, and caches live in `~/.v2/`.
 
 ---
 
@@ -2781,9 +2784,9 @@ Ctrl+C (a server); after any other end nothing is built.
 - A language that this run didn't start is packed from the list alone. If one of its files is gone
   (after an update of Python, say), or the list has none of the program it runs on now, nothing is
   built, and the message says so: run it once with arguments that reach that language.
-- `--pack=py` or `--pack=py,js` packs only those languages; the others must be on the machine.
-  PyPy as `@py` or a LuaJIT engine is packed like any other: they compile while the program runs.
-  What `v2 build` compiles (`@c`, `@rust`, …) is in the program already.
+- `--pack=py` or `--pack=py,js` packs only those languages; the others must be on the machine. PyPy
+  as `@py`, or LuaJIT as a language of your own, is packed like any other: they compile while the
+  program runs. What `v2 build` compiles (`@c`, `@rust`, …) is in the program already.
 - Read the `packed:` list before you give the program to someone: a file with a password that a
   block read is in it. It names your project's files, those that a link in the project leads to, and
   those in the folder of a language installed outside the system's folders (a folder in them with
@@ -3264,9 +3267,9 @@ shows the shim, and VERSION the version it picks there.
 
 **Do TypeScript blocks check my types?** No: `@ts` blocks run on Node.js with the types removed, so
 `add("2", 3)` runs. Run `tsc` yourself for checking. Only TypeScript whose types can simply be
-removed runs: not decorators, `enum` and a few others ([TypeScript](#typescript--ts) lists them,
-with what to write instead). How `.ts` files import each other, and what to do with `.tsx` and
-`.jsx` files, is in [chapter 7](#7-importing-foreign-packages).
+removed runs: not decorators, nor `enum` and a few others that [TypeScript](#typescript--ts) lists,
+with what to write instead. How `.ts` files import each other, and what to do with `.tsx` and `.jsx`
+files, is in [chapter 7](#7-importing-foreign-packages).
 
 **Does V2 leave files around?** No. Temporary files go to a private folder in your temp directory
 and are removed when V2 exits (if V2 was killed, a later script that runs a block removes them);
@@ -3280,8 +3283,8 @@ other users can write to, such as `/tmp`.
 
 **Is it fast?** Yes: faster than Python on most code, and near C on number code. A script without
 blocks (no block, `import` from a block or package, `extern`, `lang` statement or `has_lang` in it
-or the files it imports) runs as a compiled program from its second run on. After a run that took
-more than about 50 ms, V2 builds it in the background with your system's C compiler (`cc`, `gcc` or
+or the files it imports) runs as a built program from its second run on. After a run that took more
+than about 50 ms, V2 builds it in the background with your system's C compiler (`cc`, `gcc` or
 `clang`), as `v2 build` would, and keeps the program in `~/.v2/cache/run`; from then on `v2 app.v2`
 starts that program instead, while the script and the files it imports stay as they are (after a
 change, the script runs once more and V2 builds it again). It does what the script does, with the

@@ -52,11 +52,11 @@ One binary crate (edition 2021, stable Rust) for Linux on x86-64; CI: 22.5.
 - **Workers**, one per bridged engine, started at first need (12.7): `py.py`, `js.js` (`@js`, `@ts`), `lua.lua`, custom adapters.
 - **Per-use children**: run engines, compiled programs, `exec`, compilers, probes. All follow 8.3.
 ### 1.2 Module map
-`main.rs` (threads, run-dir guard, exits), `cli/`, `config/`, `doctor/`; `syntax/` (`span`, `token`, `lexer`, `scan`, `directives`, `parser`, `check`, `resolve`, `ast`); `runtime/` (`value`, `env`, `interp` + `interp/compile`, `vm`, `machine`; `jit`, `call`, `ops`, `methods`, `strings`, `builtins`, `error`, `module`, `parallel`); `codec/`; `engines/` (`process` owns every child, the watchdog and 6.5; `spec`, `registry`, `resolve`, `session`, `vep`, `units`, `imports`, `handles`, `traces`, `runonly`); `adapters/` (embedded with `include_str!`); `build/` (ch. 15, 23); `ffi/` (ch. 16).
+`main.rs` (threads, run-dir guard, exits), `alloc.rs` (the program's allocator, 5.1), `cli/`, `config/`, `doctor/`; `syntax/` (`span`, `token`, `lexer`, `scan`, `directives`, `parser`, `check`, `resolve`, `ast`); `runtime/` (`value`, `env`, `interp` + `interp/compile`, `vm`, `machine`; `jit`, `call`, `ops`, `methods`, `strings`, `builtins`, `error`, `module`, `parallel`); `codec/`; `engines/` (`process` owns every child, the watchdog and 6.5; `spec`, `registry`, `resolve`, `session`, `vep`, `units`, `imports`, `handles`, `traces`, `runonly`); `adapters/` (embedded with `include_str!`); `build/` (ch. 15, 23); `ffi/` (ch. 16).
 ### 1.3 Threads
 - **Main.** Interpreter stack 256 MiB, else 64, else 16 (`INTERP_STACKS`); under `RLIMIT_AS` none above a quarter of it but the last (`stack_cap`), and glibc's `M_ARENA_MAX` is 1. No thread: `v2: cannot start the interpreter thread: <why>`, exit 1. SIGXFSZ is ignored; children get the default.
 - **Interpreter.** The only thread that touches `Value`, session pipes, native libraries and `Out`, and the only one that spawns processes. It serves worker and native callbacks while it waits (9.7, 15.9); host functions called from native code use `catch_unwind`.
-- **Watchdog.** Kills child trees at deadlines; runs the interrupt path and Ctrl+Z (6.5). SIGINT, SIGTERM, SIGHUP, SIGQUIT only set `INTERRUPTED`.
+- **Watchdog.** Kills child trees at deadlines; runs the interrupt path and Ctrl+Z (6.5). SIGINT, SIGTERM, SIGHUP, SIGQUIT only set `INTERRUPTED` and keep the first signal (`SIGNALED`).
 ### 1.4 Dependencies
 `serde_json` (`preserve_order`, `float_roundtrip`, `unbounded_depth`), `serde` (traits), `toml`, `indexmap`, `libloading`, `libffi` (vendored: needs a C compiler), `sha2`, `unicode-normalization`, `libc`. No async, CLI, regex or `rand` crate.
 
@@ -103,7 +103,7 @@ Bracket stack: `Paren`, `BlockArgs` (a block head's `( … )`), `Bracket`, `Dict
 
 A line break is one `Newline` unless: (1) the top is `Paren`, `BlockArgs`, `Bracket`, `Dict` or `Interp`; (2) the previous token is `,` `=>` `=` `+=` `-=` `*=` `/=` `%=` `+` `-` `*` `/` `%` `**` `==` `!=` `<` `>` `<=` `>=` `&&` `||` `??` `?` `:` `!` `.` `?.` `..` `...` `in` `not` `as` `from`; (3) the next code line starts with `.` (not `..`) or `?.`. `Newline`s before `elif`, `else`, `catch`, `finally` are skipped. A body `{` must be on its header's line.
 ### 3.4 Numbers
-DOCS 3.1. Above 2^63: `integer literal does not fit in 64 bits`; 2^63 only under unary minus. Floats: `str::parse::<f64>`; ±inf is an error. The parser makes a minus right before a number part of it (`-1` is a literal, `-2 ** 2` isn't one).
+DOCS 3.2. Above 2^63: `integer literal does not fit in 64 bits`; 2^63 only under unary minus. Floats: `lexer::parse_float` (5.10); ±inf is an error. The parser makes a minus right before a number part of it (`-1` is a literal, `-2 ** 2` isn't one).
 ### 3.5 Strings and bytes
 DOCS 3.5. Triple-quoted escapes decode after dedent. In a `"…"` or `"""…"""` string (not `'…'`, `r`, `b`), `${` lexes recursively on a fresh stack; a string with one is an `FStr` token, else a `Str`. The only format is `:.Nf` (N ≤ 99). An `f` prefix: `strings fill in ${...} by themselves now: drop the f`.
 ### 3.6 The `@` sigil
@@ -126,11 +126,11 @@ statement = let | const | if | while | for | "break" | "continue" | return | thr
   | import | extern | lang | block | expr [ assign_op expr ]
 let = "let" NAME [ "=" expr ] ;  const = "const" NAME "=" expr ;  throw = "throw" expr
 if = "if" expr body { "elif" expr body } [ "else" body ] ;  while = "while" expr body
-for = "for" ( for_head | "(" for_head ")" ) body ;  for_head = NAME [ "," NAME ] "in" expr [ ".." expr ]
+for = "for" ( for_head | "(" for_head ")" ) body ;  for_head = NAME [ "," NAME ] "in" expr | NAME "in" expr ".." expr
 func = "func" NAME "(" params ")" body ;  params = [ param { "," param } [ "," ] ]
 param = NAME [ "=" expr ] | "..." NAME ;  return = "return" [ expr ]
 assign_op = "=" | "+=" | "-=" | "*=" | "/=" | "%="
-try = "try" body [ "catch" [ NAME | "(" NAME ")" ] body ] [ "finally" body ]
+try = "try" body [ "catch" [ NAME | "(" NAME ")" ] body ] [ "finally" body ]   (* a catch, a finally or both *)
 import = "import" ( STRING "as" NAME | "{" items "}" "from" selector | selector "as" NAME )
 extern = "extern" STRING [ "as" NAME ] RAW
 lang = "lang" NAME "{" [ entry { "," entry } [ "," ] ] "}"   (* "lang" is a NAME token *)
@@ -697,7 +697,7 @@ Only from the calling thread during the call: `V2 can only be called from the th
 
 ### 16.1 The `extern` statement
 
-Bodies parse at once: errors are `SyntaxError`s (a body with `#include`: at first reach, `LibraryError`s). First reach loads the library and every symbol (`LibraryError: not found in library 'm' (libm.so.6): cosf128, foo`; nothing bound), one `NativeFn` each, cached on the node. Binds names as `const`s, or `as ns` as a dict. Not hoisted.
+Bodies parse at once: errors are `SyntaxError`s (a body with a preprocessor line, `#include`, `#pragma` or another: at first reach, `LibraryError`s). First reach loads the library and every symbol (`LibraryError: not found in library 'm' (libm.so.6): cosf128, foo`; nothing bound), one `NativeFn` each, cached on the node. Binds names as `const`s, or `as ns` as a dict. Not hoisted.
 
 ### 16.2 Library resolution
 
@@ -760,7 +760,7 @@ A command is a list of non-empty strings, or a string `config::split_command` sp
 
 ### 17.2 Registration
 
-A table named after a built-in tag configures it (18.2). `lang NAME { key: value, … }` (4.1, `StmtKind::Lang`) is a statement: the parser checks its keys (SyntaxErrors: `unknown key 'comand' in lang r` with a did-you-mean, or for `kind`/`command` a hint naming `run:`/`adapter:`; `'run' is given twice in lang r`; `lang r takes run: or adapter:, not both`; `lang r takes build: with run: or alone, not with adapter: (an adapter runs the code itself)`; `lang r needs run: (a command with {file}), build: (a command with {file} and {out}) or adapter: (the command that starts an adapter)`). When it runs, the walker evaluates the values in source order (the VM leaves a body holding one to the walker) and `builtins::declare_lang` validates them as a table, its errors `ValueError`s prefixed `lang: ` at the statement: a value no table holds (`'run' can't be null`), 17.1's, `lang: 'py' is a built-in language — configure it in [lang.py] in v2.toml` and `lang: language 'r' is already declared (main.v2:3)`. It starts nothing. `has_lang(name)` only checks that `command[0]` resolves. `define_engine` and `engine_available` (before 11.6) are NameErrors whose message names `lang` and `has_lang` (`interp::name_habit`).
+A table named after a built-in tag configures it (18.2). `lang NAME { key: value, … }` (4.1, `StmtKind::Lang`) is a statement: the parser checks its keys (SyntaxErrors: `unknown key 'comand' in lang r` with a did-you-mean, or for `kind`/`command` a hint naming `run:`/`adapter:`; `'run' is given twice in lang r`; `lang r takes run: or adapter:, not both`; `lang r takes build: with run: or alone, not with adapter: (an adapter runs the code itself)`; `lang r needs run: (a command with {file}), build: (a command with {file} and {out}) or adapter: (the command that starts an adapter)`). When it runs, the walker evaluates the values in source order (the VM leaves a body holding one to the walker) and `builtins::declare_lang` validates them as a table, its errors `ValueError`s prefixed `lang: ` at the statement: a value no table holds (`'run' can't be null`), 17.1's, `lang: 'py' is a built-in language — configure it in [lang.py] in v2.toml` and `lang: language 'r' is already declared (main.v2:3)`. It starts nothing. `has_lang(name)` only checks that `command[0]` resolves. `define_engine` and `engine_available` (the old names) are NameErrors whose message names `lang` and `has_lang` (`interp::name_habit`).
 
 ### 17.3 Run engines
 
@@ -804,7 +804,7 @@ The project's `v2.toml` is the only file. `~` is `$HOME` (`config::home_dir()`, 
 
 ### 18.2 Schema
 
-`[lang.T] program` (a command, 17.1: the whole argv with `{file}` for ruby, java, cs; no `{file}` for a worker), `flags` (c, cpp, rust, zig, go; an array), `startup_timeout` (30; py, js, lua, adapter), `call_timeout` (0); `run`, `build` or `adapter`, `ext` (custom, 17.1); `[python] venv`. Errors: `[lang.ruby]: program must contain {file}`; `[lang.ts]: ts runs on the js language; configure [lang.js]`; `[lang.node] names a program, not a language: …`; `built-in language 'py' can't take 'run': name its program with program = …`. The names before 11.6: `[engines.py] is [lang.py] now: rename the section`; `[lang.py] command is program now: rename the key`; a custom table with `kind` or `command`: `[lang.r]: a custom language's command is run = "…" (with {file}) or adapter = "…" now, in place of kind and command`.
+`[lang.T] program` (a command, 17.1: the whole argv with `{file}` for ruby, java, cs; no `{file}` for a worker), `flags` (c, cpp, rust, zig, go; an array), `startup_timeout` (30; py, js, lua, adapter), `call_timeout` (0); `run`, `build` or `adapter`, `ext` (custom, 17.1); `[python] venv`. Errors: `[lang.ruby]: program must contain {file}`; `[lang.ts]: ts runs on the js language; configure [lang.js]`; `[lang.node] names a program, not a language: …`; `built-in language 'py' can't take 'run': name its program with program = …`. The old names: `[engines.py] is [lang.py] now: rename the section`; `[lang.py] command is program now: rename the key`; a custom table with `kind` or `command`: `[lang.r]: a custom language's command is run = "…" (with {file}) or adapter = "…" now, in place of kind and command`.
 
 ### 18.3 Layers and merging
 
@@ -812,7 +812,7 @@ Defaults < `v2.toml` < `V2_LANG_<TAG>`. Both `[python] venv` and `[lang.py] prog
 
 ### 18.4 Environment overrides
 
-`V2_LANG_<X>`: one path, upper-case name. It replaces a built-in bridged or compiled engine's whole `program`, else its first word. A `V2_ENGINE_<X>` (the name before 11.6) with a value is a config error, `V2_ENGINE_PY is V2_LANG_PY now: rename the variable`: ignored, it would run another program than the one it names.
+`V2_LANG_<X>`: one path, upper-case name. It replaces a built-in bridged or compiled engine's whole `program`, else its first word. A `V2_ENGINE_<X>` (the old name) with a value is a config error, `V2_ENGINE_PY is V2_LANG_PY now: rename the variable`: ignored, it would run another program than the one it names.
 
 ### 18.5 Parsing and validation
 
@@ -822,7 +822,7 @@ Errors exit 2: `<path>:12:5: config error: <toml message>`; `<path>: config erro
 
 ### 19.1 Commands and exit codes
 
-`v2 FILE [ARGS...]`, `check`, `doctor`, `cache clean`, `build`, `--version`, `--help`. Exits: 0 success; n `exit(n)`; 1 uncaught error; 2 usage or config error; 3 uncaught LangNotFoundError; 130 interrupt; 141 closed stdout; 101 internal panic.
+`v2 FILE [ARGS...]`, `check`, `doctor`, `cache clean`, `build`, `--version`, `--help`. Exits: 0 success; n `exit(n)`; 1 uncaught error; 2 usage or config error; 3 uncaught LangNotFoundError; an interrupt ends v2 by its signal (6.5; a shell shows 130 for Ctrl+C, 143 for `kill`), else 130; 141 closed stdout; 101 internal panic.
 
 ### 19.2 v2 doctor
 
@@ -925,7 +925,7 @@ Rows: failures with effects past the error raised; static SyntaxErrors aren't li
 
 ### 22.2 The `.v2` harness
 
-Each `tests/**/*.v2` outside `fixtures/` runs as `v2 <file>` in its folder; headers `requires`, `exit`, `stderr`, `args`, `timeout`, `built` (why the output differs built: `V2_TEST_BUILD` skips the test, 23.6); stdout must equal `<name>.out`, and is empty without one. Fresh `HOME`. `V2_TEST_REQUIRE` makes SKIPs fail. Debug-only `V2_TEST_` switches: `PANIC`, `NO_VM`, `NO_JIT`, `JIT_ALL`, `PANIC_STEP`, `PANIC_COPY`, `NO_TYPED`, `MAX_READ`, `EXEC_PAUSE`, `UID`, `VM_WHY`, `VM_DUMP`, `BUILD_OUT`, `BUILD_KEEP`. `V2_TEST_BUILD`, `V2_TEST_BUILT_RUN`: 23.4.
+Each `tests/**/*.v2` outside `fixtures/` runs as `v2 <file>` in its folder; headers `requires`, `exit`, `stderr`, `args`, `timeout`, `built` (why the output differs built: `V2_TEST_BUILD` skips the test, 23.6); stdout must equal `<name>.out`, and is empty without one. Fresh `HOME`. `V2_TEST_REQUIRE` makes SKIPs fail; `V2_TEST_ONLY=text` runs the tests whose path holds the text. Debug-only `V2_TEST_` switches: `PANIC`, `NO_VM`, `NO_JIT`, `JIT_ALL`, `PANIC_STEP`, `PANIC_COPY`, `NO_TYPED`, `MAX_READ`, `EXEC_PAUSE`, `UID`, `VM_WHY`, `VM_DUMP`, `BUILD_OUT`, `BUILD_KEEP`. `V2_TEST_BUILD`, `V2_TEST_BUILT_RUN`: 23.4.
 
 ### 22.3 Rust unit and protocol tests
 
