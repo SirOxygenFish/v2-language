@@ -2273,10 +2273,12 @@ impl Interp {
             name.method.set(kind << 16 | i as u32);
         }
         let Some(def) = found.map(|i| &table[i]) else {
-            let msg = match habit(o, &name.text) {
-                Some(h) => format!("{} has no method '{}' — {h}", o.type_name(), name.text),
+            let held = if let Value::Dict(d) = o { d.borrow().get(&name.text).map(Value::a_type_name) } else { None };
+            let msg = match (held, habit(o, &name.text)) {
+                (Some(kind), _) => format!("'{}' is {kind} here, not a function", name.text),
+                (None, Some(h)) => format!("{} has no method '{}' — {h}", o.type_name(), name.text),
                 // An imported .v2 file is a dict of its names: those are the likely ones.
-                None => match o {
+                (None, None) => match o {
                     Value::Dict(d) => {
                         let keys: Vec<Rc<str>> = d.borrow().keys().cloned().collect();
                         let msg = format!("dict has no key or method '{}'", name.text);

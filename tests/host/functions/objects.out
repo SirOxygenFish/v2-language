@@ -10,9 +10,12 @@
 6 26
 1
 2
-dict has no key or method 'f'
+'f' is an int here, not a function
 dict has no key or method 'f'
 3
+'f' is null here, not a function
+'length' is an int here, not a function
+dict has no method 'length' — V2 writes len(x)
 ["own keys", "own x", ["a"], 1]
 [20, 10, 12, 1, null]
 [500, "RecursionError", 3]

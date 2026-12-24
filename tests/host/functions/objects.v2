@@ -65,7 +65,10 @@ for i in 0..7 { print(i, fails(i)) }
 func calls(o) {
     try { return o.f(1) } catch e { return e.message }
 }
-for o in [{f: k => k}, {f: k => k + 1}, {f: 5}, {}, {g: 1, f: k => k + 2}] { print(calls(o)) }
+for o in [{f: k => k}, {f: k => k + 1}, {f: 5}, {}, {g: 1, f: k => k + 2}, {f: null}] { print(calls(o)) }
+// A name other languages have a method of (`length`) is the key too, when it is there.
+try { ({length: 5}).length() } catch e { print(e.message) }
+try { ({}).length() } catch e { print(e.message) }
 
 // A name every dict has a method of: the dict's own function goes first.
 func own() {

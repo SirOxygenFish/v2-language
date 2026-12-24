@@ -514,8 +514,11 @@ int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Meth
         }
     }
     Buf own = {0};
+    const V *held = o->t == T_DICT ? v2_dict_get((Dict *)o->o, n, name->len) : NULL;
     const char *h = v2_habit(*o, n, &own);
-    if (h) {
+    if (held) {
+        v2_fail("TypeError", "'%s' is %s here, not a function", n, v2_a_type_name(*held));
+    } else if (h) {
         v2_fail("TypeError", "%s has no method '%s' — %s", v2_type_name(*o), n, h);
     } else {
         int nc = t->n;
