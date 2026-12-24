@@ -380,7 +380,7 @@ fn pip_style(name: &str) -> bool {
 }
 
 /// `lib.sub` for the relative folder `lib/sub`, when each folder's name is a `py_part`.
-fn py_dotted(rel: &Path) -> Option<String> {
+pub(crate) fn py_dotted(rel: &Path) -> Option<String> {
     let parts: Vec<String> = rel.iter().map(|c| c.to_string_lossy().into_owned()).collect();
     (!parts.is_empty() && parts.iter().all(|p| py_part(p))).then(|| parts.join("."))
 }

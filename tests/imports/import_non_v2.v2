@@ -15,6 +15,17 @@ try {
 } catch e {
     print(e.type, e.message)
 }
+// A name that isn't one in V2: Python can't import it, and Lua's goes in quotes.
+try {
+    import "./fixtures/my-mod.py" as m
+} catch e {
+    print(e.type, e.message)
+}
+try {
+    import "./fixtures/my-mod.lua" as m
+} catch e {
+    print(e.type, e.message)
+}
 try {
     import "./fixtures" as f
 } catch e {

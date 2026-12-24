@@ -247,16 +247,17 @@ fn locate_raw(sm: &SourceMap, importer: FileId, spec: &str) -> Result<PathBuf, I
     let ext = found.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
     let Some(ext) = ext.filter(|e| e != "v2") else { return Ok(found) };
     let rel = spec.strip_prefix("./").unwrap_or(spec);
+    let dotted = crate::engines::imports::py_dotted(&Path::new(rel).with_extension(""));
     let next = match ext.as_str() {
-        "py" if !rel.contains("..") && Path::new(rel).is_relative() => {
-            let module = rel.trim_end_matches(".py").replace('/', ".");
-            format!("a Python file is imported with import {{ name }} from py.{module}")
-        }
-        "py" => "a Python file next to a .v2 file is imported with import { name } from py.NAME".to_string(),
+        "py" => match dotted {
+            Some(module) => format!("a Python file is imported with import {{ name }} from py.{module}"),
+            None => "a Python file next to a .v2 file is imported with import { name } from py.NAME".to_string(),
+        },
         "js" | "mjs" | "cjs" => format!("a JavaScript file is imported with import {{ name }} from js.{}", quoted_text(spec)),
         "ts" | "mts" | "cts" => format!("a TypeScript file is imported with import {{ name }} from ts.{}", quoted_text(spec)),
         "lua" if !rel.contains("..") && Path::new(rel).is_relative() => {
-            let module = rel.trim_end_matches(".lua").replace('/', ".");
+            // Lua takes any name, but V2 wants one such as `my-mod` in quotes.
+            let module = dotted.unwrap_or_else(|| quoted_text(&rel.trim_end_matches(".lua").replace('/', ".")));
             format!("a Lua file is imported with import {{ name }} from lua.{module}")
         }
         // An absolute path is read as it is: script_dir() would come before it (round 17).
