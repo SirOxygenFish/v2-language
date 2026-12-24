@@ -357,7 +357,7 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.d = reg(dst);
             v.a = reg(a);
             v.imm = i64::from(imm);
-            v.n = temps(a, 0);
+            v.n = i64::from(temp(a));
             sure(&OP_FDIV_RI, v)
         }
         Op::Bin { op, dst, a, b, .. } => {
@@ -373,7 +373,7 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.d = reg(dst);
             v.a = reg(a);
             v.imm = i64::from(imm);
-            v.n = temps(a, 0);
+            v.n = i64::from(temp(a));
             numeric(pick2(s, a), &OP_NUM, v)
         }
         Op::JumpCmp { op, a, b, to, .. } => {
@@ -389,7 +389,7 @@ fn piece(code: &Code, pc: usize, op: &Op) -> Piece {
             v.a = reg(a);
             v.imm = i64::from(imm);
             v.jump = to as usize;
-            v.n = temps(a, 0);
+            v.n = i64::from(temp(a));
             numeric(pick2(s, a), &OP_NUM, v)
         }
         Op::Jump { to } => {

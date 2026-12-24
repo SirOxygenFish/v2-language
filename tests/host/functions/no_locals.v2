@@ -1,0 +1,30 @@
+// Functions without a parameter or a name of their own, many times (machine code): what waits for a number stays.
+let total = 6
+let xs = [10, 20, 30, 40]
+let text = "abcd"
+let made = []
+func half(x) { return x / 2 }
+let ways = {
+    called: () => half(total / 2),
+    builtin: () => max(1, total / 4),
+    index: () => xs[int(total / 3)],
+    letter: () => text[int(total / 2)],
+    pushed: () => made.push(total / 4),
+    slice: () => xs[1:int(total / 2)],
+    list: () => [half, total / 2, total / 3][1:],
+    dict: () => ({a: total / 2, b: [total / 4]}).b,
+    method: () => text.replace("b", str(total / 4)),
+    sum: () => half(total / 2 + total / 4) - half(total * 2) * half(total - 1),
+    less: () => [half(total / 4 < 2 ? 8 : 4), half(total / 4 >= 2 ? 8 : 4)],
+    joined: () => "${half(total / 4)} and ${total / 4}",
+}
+for name, way in ways {
+    let first = way()
+    for i in 0..500 { if way() != first { print(name, i, way()) } }
+    print(name, first)
+}
+print(len(made), made[0], made[-1])
+func wrong() { return text[total / 4] }
+for i in 0..500 {
+    try { wrong(); print("no error") } catch e { if i % 499 == 0 { print(e.type, e.message) } }
+}

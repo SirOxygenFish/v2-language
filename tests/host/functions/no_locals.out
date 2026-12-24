@@ -1,0 +1,15 @@
+called 1.5
+builtin 1.5
+index 30
+letter d
+pushed null
+slice [20, 30]
+list [3.0, 2.0]
+dict [1.5]
+method a1.5cd
+sum -12.75
+less [4.0, 2.0]
+joined 0.75 and 1.5
+501 1.5 1.5
+TypeError string index must be an int, got float
+TypeError string index must be an int, got float
