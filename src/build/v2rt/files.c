@@ -833,22 +833,28 @@ static int file_error(const char *verb, const char *p, size_t n, int e, Buf *giv
 
 /* -- the builtins ------------------------------------------------------------------------------- */
 
+/* What comes next from fd, after what b has: 1, 0 at the end, -errno on a failure, V2_PAST_CAP when b would hold more than
+ * `cap` bytes. */
+int v2_read_on(int fd, Buf *b, size_t cap) {
+    static char chunk[65536]; /* (the program's stack can be small) */
+    ssize_t r;
+    while ((r = read(fd, chunk, sizeof chunk)) < 0 && errno == EINTR) {
+    }
+    if (r <= 0) return r < 0 ? -errno : 0;
+    if (b->len + (size_t)r > cap) return V2_PAST_CAP;
+    /* (Room for the whole cap and a NUL, where doubling would ask for twice the cap.) */
+    if (b->len + (size_t)r >= b->cap && b->cap > cap / 2) b->p = v2_realloc(b->p, b->cap = cap + 1);
+    v2_buf_add(b, chunk, (size_t)r);
+    return 1;
+}
+
 /* Read fd to its end into b; 0 past `cap` (nothing kept), -errno on a failure, else 1. */
 static int read_capped(int fd, size_t cap, Buf *b) {
-    char chunk[65536];
-    for (;;) {
-        ssize_t r = read(fd, chunk, sizeof chunk);
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            return -errno;
-        }
-        if (r == 0) return 1;
-        if (b->len + (size_t)r > cap) {
-            b->len = 0;
-            return 0;
-        }
-        v2_buf_add(b, chunk, (size_t)r);
+    int r;
+    while ((r = v2_read_on(fd, b, cap)) == 1) {
     }
+    if (r == V2_PAST_CAP) b->len = 0;
+    return r == V2_PAST_CAP ? 0 : r ? r : 1;
 }
 
 /* The bytes at path: 1, 0 past the cap, -errno on a failure. Standard input by any of its

@@ -1220,6 +1220,8 @@ Str *v2_lossy(const char *s, size_t n);   /* as Rust's String::from_utf8_lossy *
 void v2_shown_path(Buf *b, const char *p, size_t n); /* a path as messages show it (2.1) */
 void v2_shell_word(Buf *b, const char *s, size_t n);
 size_t v2_read_cap(void);
+enum { V2_PAST_CAP = -(1 << 20) }; /* (no errno) */
+int v2_read_on(int fd, Buf *b, size_t cap);
 void v2_shown_text(Buf *b, const char *p, size_t n); /* a message as the report shows it (2.4) */
 Str *v2_script_dir_of(int site);
 extern const char *v2_program_dir; /* the program's folder, when it isn't the executable's */

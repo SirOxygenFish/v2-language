@@ -143,15 +143,6 @@ void v2_stop_signals(int how, sigset_t *old) {
     pthread_sigmask(how, &set, old);
 }
 
-/* A thread that never takes the stop signals: 0, or the errno. */
-int v2_thread(pthread_t *t, void *(*f)(void *), void *arg) {
-    sigset_t old;
-    v2_stop_signals(SIG_BLOCK, &old);
-    int r = pthread_create(t, NULL, f, arg);
-    pthread_sigmask(SIG_SETMASK, &old, NULL);
-    return r;
-}
-
 /* A failed write's IOError; what it couldn't write goes with it (6.5). */
 static int out_raise(int e) {
     if (!e) return 0;
@@ -189,7 +180,10 @@ int v2_out(const char *p, size_t n) {
     if (!out_tty && out_len < OUT_CAP && now() - last_flush < 0.1) {
         if (!flusher_up) {
             pthread_t t;
-            flusher_up = v2_thread(&t, flusher, NULL) ? -1 : 1;
+            sigset_t old;
+            v2_stop_signals(SIG_BLOCK, &old);
+            flusher_up = pthread_create(&t, NULL, flusher, NULL) ? -1 : 1;
+            pthread_sigmask(SIG_SETMASK, &old, NULL);
             if (flusher_up == 1) pthread_detach(t);
         }
         flusher_wake = 1;
@@ -636,6 +630,8 @@ int v2_main(int argc, char **argv, const Program *p) {
     signal(SIGPIPE, SIG_IGN);
     /* A write past the file size limit fails with EFBIG, as in v2, instead of ending the run. */
     signal(SIGXFSZ, SIG_IGN);
+    /* Ignored by who started the program, it would take the exit codes of exec's programs away. */
+    signal(SIGCHLD, SIG_DFL);
     void v2_catch_tstp(void);
     v2_catch_tstp();
     /* A stop ignored when the program starts (nohup) stays ignored. */

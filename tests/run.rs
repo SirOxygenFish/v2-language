@@ -4685,6 +4685,57 @@ fn a_built_programs_exec_that_cant_start_closes_its_pipes() {
     }
 }
 
+/// `exec` in a built program has no helper threads, which a limit on memory or on the stack can keep from starting or
+/// crash: its program's input and both outputs still go through.
+#[test]
+fn a_built_programs_exec_works_under_tight_limits() {
+    let src = "let r = exec([\"tee\", \"/dev/stderr\"], \"x\" * 300000)\nprint(r.code, len(r.stdout), len(r.stderr))\n";
+    let (code, _, err, home) = run_with_files(&[("x.v2", src)], &["build", "x.v2"]);
+    assert_eq!(code, Some(0), "{err}");
+    for limit in ["-v 28000", "-v 34000", "-s 64"] {
+        let mut cmd = program_command(Path::new("sh"), &home.0);
+        cmd.args(["-c", &format!("ulimit {limit}; exec timeout 20 ./x")]).current_dir(&home.0).stdin(Stdio::null());
+        let o = cmd.output().unwrap();
+        assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref()), (Some(0), "0 300000 300000\n"), "{limit}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+}
+
+/// A read past the most V2 reads at once (5.10; here 64 MiB) asks for no more memory than that: under a limit on it the
+/// error comes, not the program's end.
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "the V2_TEST_MAX_READ cap exists in debug builds only")]
+fn a_built_programs_read_past_the_most_needs_no_more_memory() {
+    let src = "for f in [() => read_file(\"/dev/zero\"), () => exec([\"cat\", \"/dev/zero\"])] {\n    try { f() } catch e { print(e.type) }\n}\n";
+    let (code, _, err, home) = run_with_files(&[("x.v2", src)], &["build", "x.v2"]);
+    assert_eq!(code, Some(0), "{err}");
+    let mut cmd = program_command(Path::new("sh"), &home.0);
+    cmd.args(["-c", "ulimit -v 120000; exec ./x"]).env("V2_TEST_MAX_READ", (64 << 20).to_string()).current_dir(&home.0).stdin(Stdio::null());
+    let o = cmd.output().unwrap();
+    assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref()), (Some(0), "IOError\nIOError\n"), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+/// 8.3: an inherited `SIGCHLD = SIG_IGN` would have the kernel reap `exec`'s programs at once, and their exit codes with them.
+#[test]
+fn exec_sees_exit_codes_where_sigchld_was_ignored() {
+    use std::os::unix::process::CommandExt;
+    let src = "print(exec([\"sh\", \"-c\", \"exit 7\"]).code, exec([\"sh\", \"-c\", \"kill -9 $$\"]).code)\n";
+    let (code, _, err, home) = run_with_files(&[("x.v2", src)], &["build", "x.v2"]);
+    assert_eq!(code, Some(0), "{err}");
+    for (program, args) in [(PathBuf::from(BIN), &["x.v2"][..]), (home.0.join("x"), &[])] {
+        let mut cmd = program_command(&program, &home.0);
+        cmd.args(args).current_dir(&home.0).stdin(Stdio::null());
+        // SAFETY: signal is async-signal-safe and touches only the child.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+                Ok(())
+            });
+        }
+        let o = cmd.output().unwrap();
+        assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref()), (Some(0), "7 137\n"), "{program:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+}
+
 /// 5.9, 5.11: a module imported where the stack guard already stops calls isn't run, and the call stack
 /// stays as it was: the trace of the next error names its function.
 #[test]
@@ -8969,7 +9020,7 @@ fn built_programs_stop_what_exec_started() {
             };
             // SAFETY: a signal to the child this test started and hasn't reaped.
             unsafe { libc::kill(pid, sig) };
-            let o = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).unwrap();
+            let o = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).unwrap_or_else(|e| panic!("{what}: {e}"));
             let deadline = Instant::now() + Duration::from_secs(3);
             let mut left = in_session(sid);
             while !left.is_empty() && Instant::now() < deadline {

@@ -1,0 +1,13 @@
+// exec's input goes in while both outputs come out, however much of it the program reads.
+let big = "0123456789abcdef" * 20000
+let r = exec(["sh", "-c", "tee /dev/stderr; exit 3"], big)
+print(r.code, r.stdout == big, r.stderr == big)
+print(exec(["true"], big).code, exec(["head", "-c", "5"], big).stdout, exec(["cat"], "").stdout == "", exec(["cat"]).stdout == "")
+// A program that closes its outputs is still waited for, and gets its whole input.
+r = exec(["sh", "-c", "exec >&- 2>&-; test $(wc -c) = 320000 && exit 7"], big)
+print(r.code, to_json(r.stdout), to_json(r.stderr))
+// What it leaves behind goes with it, also while that writes.
+let start = time()
+print(exec(["sh", "-c", "sleep 20 & echo here"]).stdout.trim(), exec(["sh", "-c", "yes & sleep 0.1; exit 4"]).code, time() - start < 10)
+// What has a session of its own stays: the output is read until it closes it.
+print(to_json(exec(["setsid", "-w", "sh", "-c", "(sleep 0.3; echo late) & echo first"]).stdout))

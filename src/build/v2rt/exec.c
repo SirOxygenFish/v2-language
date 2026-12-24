@@ -5,13 +5,14 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <pthread.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 void v2_joined_path(Buf *out, const char *cwd, const char *name, size_t n);
@@ -22,7 +23,6 @@ extern char **environ;
 volatile pid_t v2_exec_group;
 
 void v2_stop_signals(int how, sigset_t *old); /* builtins.c */
-int v2_thread(pthread_t *t, void *(*f)(void *), void *arg);
 
 static int is_regular(const char *p) {
     struct stat st;
@@ -227,47 +227,6 @@ static void kill_tree(pid_t pid) {
     v2_kill_session(pid);
 }
 
-typedef struct Reader {
-    int fd;
-    pid_t pid;
-    size_t cap;
-    Buf b;
-    int over;
-} Reader;
-
-static void *reader(void *arg) {
-    Reader *r = arg;
-    char chunk[65536];
-    for (;;) {
-        ssize_t n = read(r->fd, chunk, sizeof chunk);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        if (r->b.len + (size_t)n > r->cap) {
-            r->over = 1;
-            kill_tree(r->pid);
-            break;
-        }
-        v2_buf_add(&r->b, chunk, (size_t)n);
-    }
-    close(r->fd);
-    return NULL;
-}
-
-typedef struct Writer {
-    int fd;
-    char *p;
-    size_t n;
-} Writer;
-
-static void *writer(void *arg) {
-    Writer *w = arg;
-    v2_write_all(w->fd, w->p, w->n);
-    close(w->fd);
-    free(w->p);
-    free(w);
-    return NULL;
-}
-
 /* A child's output as text: UTF-16 after its byte-order mark, else UTF-8 (what isn't, U+FFFD). */
 static Str *child_text(const char *p, size_t n) {
     const unsigned char *b = (const unsigned char *)p;
@@ -339,6 +298,11 @@ static char **child_env(void) {
     qsort(envp, k, sizeof *envp, by_name);
     envp[k] = NULL;
     return envp;
+}
+
+static void done(struct pollfd *p) {
+    if (p->fd >= 0) close(p->fd);
+    p->fd = -1;
 }
 
 /* A program that can't be started: what `run` made for it goes. The errno why. */
@@ -426,45 +390,46 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
         }
     }
 #endif
-    size_t cap = v2_read_cap();
-    Reader ro = {out[0], pid, cap, {0}, 0}, re = {err[0], pid, cap, {0}, 0};
-    pthread_t to, te, tw;
-    if (has_input) {
-        Writer *w = v2_alloc(sizeof *w);
-        w->fd = in[1];
-        w->n = in_len;
-        w->p = v2_alloc(in_len ? in_len : 1);
-        memcpy(w->p, input, in_len);
-        if (v2_thread(&tw, writer, w) == 0) pthread_detach(tw);
-        else {
-            close(in[1]);
-            free(w->p);
-            free(w);
+    /* One thread writes, reads and waits: a helper thread can fail to start under a memory limit. (fd -1: done with.) */
+    struct pollfd p[4] = {{has_input ? in[1] : -1, POLLOUT, 0}, {out[0], POLLIN, 0}, {err[0], POLLIN, 0},
+                          {(int)syscall(SYS_pidfd_open, pid, 0), POLLIN, 0}}; /* the program's end; without it, a look every 20 ms */
+    if (has_input) fcntl(in[1], F_SETFL, O_NONBLOCK);
+    for (int ended = 0;;) {
+        /* The program ended: what it left behind goes with it. Unreaped, so its group's number isn't another's while the
+         * group is killed. */
+        siginfo_t info = {0};
+        if (!ended && (waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT | WNOHANG) || info.si_pid)) {
+            ended = 1;
+            kill_tree(pid);
+            done(&p[3]);
+        }
+        if (ended && p[1].fd < 0 && p[2].fd < 0) break;
+        if (poll(p, 4, ended || p[3].fd >= 0 ? -1 : 20) <= 0) continue;
+        if (p[0].revents) {
+            ssize_t n = write(p[0].fd, input, in_len);
+            if (n > 0) input += n, in_len -= (size_t)n;
+            if (!in_len || (n < 0 && errno != EAGAIN && errno != EINTR)) done(&p[0]);
+        }
+        for (int k = 1; k < 3; k++) {
+            int more = p[k].revents ? v2_read_on(p[k].fd, k == 1 ? &r->out : &r->err, v2_read_cap()) : 1;
+            if (more == 1) continue;
+            if (more == V2_PAST_CAP) {
+                r->over = 1;
+                kill_tree(pid);
+            }
+            done(&p[k]);
         }
     }
-    int ok_o = v2_thread(&to, reader, &ro) == 0;
-    if (!ok_o) reader(&ro);
-    int ok_e = v2_thread(&te, reader, &re) == 0;
-    if (!ok_e) reader(&re);
-    int status = 0;
-    /* Waited for unreaped, so its group's number isn't reused while the group is killed. */
-    siginfo_t info;
-    while (waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT) < 0 && errno == EINTR) {
-    }
-    kill_tree(pid);
-    if (ok_o) pthread_join(to, NULL);
-    if (ok_e) pthread_join(te, NULL);
-    kill_tree(pid);
+    done(&p[0]);
+    kill_tree(pid); /* what a process forked while the first look went through the session */
     v2_exec_group = 0; /* before the reap: a reaped child's number may be another's */
+    int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
     r->has_code = 1;
     if (WIFSIGNALED(status)) r->signal = WTERMSIG(status);
     else if (WIFEXITED(status)) r->code = WEXITSTATUS(status);
     else r->has_code = 0;
-    r->over = ro.over || re.over;
-    r->out = ro.b;
-    r->err = re.b;
     return 0;
 }
 
