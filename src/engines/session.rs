@@ -27,7 +27,8 @@ pub type SessionId = usize;
 /// Cross-language crossings in progress at most, across all engines (9.7, DOCS 8.4).
 pub const MAX_XDEPTH: u32 = 64;
 
-/// What each worker has after `bye` to end in, not counting the time it waits for a CPU (8.7).
+/// What each worker has after `bye` to end in, not counting the time it waits for a CPU (8.7); one
+/// whose output has ended, to end by itself (8.6).
 const GRACE: Duration = Duration::from_secs(1);
 /// The most all of them have, waits for a CPU included.
 const BUSY_GRACE: Duration = Duration::from_secs(10);
@@ -493,6 +494,11 @@ impl Interp {
     /// The worker's stdout ended, or a write to it failed: an interrupt (not reported), a timer
     /// that killed it, or a crash (8.5, 8.6).
     fn worker_gone(&mut self, s: SessionId, pending: &Pending, at: Span) -> Flow {
+        // Its output can end a moment before it does, and only its own exit status says why.
+        if let Some(c) = &self.sessions[s].child {
+            let _timer = process::push_timer(Some(GRACE), c.kill_handle());
+            c.wait_exit();
+        }
         process::stop_if_interrupted();
         let tag = self.tag(s);
         let fired = pending.timer.as_ref().is_some_and(TimerGuard::fired);

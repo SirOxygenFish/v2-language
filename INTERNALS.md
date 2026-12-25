@@ -347,7 +347,7 @@ Before a request the host checks the child and the depth limit and sends queued 
 
 ### 8.6 Crash detection
 
-EOF, a pipe error, exit or a fatal protocol error kill and reap the worker. The pending request gets `LangCrashError: language 'py' (pid 4242) exited during a call to 'ratio' (exit code 3); see its error output above, if any`; an idle death shows at the next use as `… exited while idle (exit code 1)`. EOFs from an interrupt aren't reported.
+EOF, a pipe error, exit or a fatal protocol error kill and reap the worker. After an EOF or a pipe error it first has 1 s to end by itself: only its own exit status says why it ended. The pending request gets `LangCrashError: language 'py' (pid 4242) exited during a call to 'ratio' (exit code 3); see its error output above, if any`; an idle death shows at the next use as `… exited while idle (exit code 1)`. EOFs from an interrupt aren't reported.
 
 ### 8.7 Shutdown and interrupts
 

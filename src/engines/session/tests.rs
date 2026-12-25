@@ -495,6 +495,15 @@ fn worker_main() {
             w.recv_t("call");
             std::process::exit(3);
         }
+        // Its output ends a moment before it does.
+        "crash_slowly" => {
+            w.start();
+            w.recv_t("call");
+            // SAFETY: nothing here writes to fd 1 or opens a file after this.
+            unsafe { libc::close(1) };
+            std::thread::sleep(Duration::from_millis(50));
+            std::process::exit(3);
+        }
         "slow" => {
             w.start();
             let f = w.recv_t("call");
@@ -566,12 +575,14 @@ fn spawned_worker_lifecycle() {
 #[test]
 fn a_crash_during_a_call_names_the_exit_code() {
     let _serial = crate::engines::process::tests::serial();
-    let (mut it, _) = interp();
-    let s = start(&mut it, "crash", no_timeouts()).expect("started");
-    let e = err_of(it.request(s, call("ratio"), "a call to 'ratio'", at()));
-    assert_eq!(&*e.message, "language 'py' (pid 4242) exited during a call to 'ratio' (exit code 3); see its error output above, if any");
-    let again = err_of(it.request(s, call("f"), "a call to 'f'", at()));
-    assert_eq!(&*again.message, "language 'py' is not running (stopped earlier: exited with code 3 during a call to 'ratio' at main.v2:1); languages are not restarted");
+    for script in ["crash", "crash_slowly"] {
+        let (mut it, _) = interp();
+        let s = start(&mut it, script, no_timeouts()).expect("started");
+        let e = err_of(it.request(s, call("ratio"), "a call to 'ratio'", at()));
+        assert_eq!(&*e.message, "language 'py' (pid 4242) exited during a call to 'ratio' (exit code 3); see its error output above, if any", "{script}");
+        let again = err_of(it.request(s, call("f"), "a call to 'f'", at()));
+        assert_eq!(&*again.message, "language 'py' is not running (stopped earlier: exited with code 3 during a call to 'ratio' at main.v2:1); languages are not restarted");
+    }
 }
 
 static SLEEPY: BuiltinDef = BuiltinDef { name: "sleepy", params: &[], f: sleepy };
