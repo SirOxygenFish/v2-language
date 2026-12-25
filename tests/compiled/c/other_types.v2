@@ -81,5 +81,21 @@ try { import { answer } from lib } catch e { print(e.message) }
 }
 import { known } from asks
 print(known(1))
+// One that only a callback takes; and of two definitions the one that V2 can follow, which the compiler has too.
+@c only {
+    #define PACKED __attribute__((packed))
+    struct odd { char tag; int n; } PACKED;
+    #ifdef NOT_DEFINED
+    typedef struct { int on : 1; int n; } flags;
+    #else
+    typedef struct { int on; int n; } flags;
+    #endif
+    int tell(int (*f)(const struct odd* o)) { static struct odd o = {1, 7}; return f(&o); }
+    int total(flags f) { return f.on + f.n; }
+    @export { tell, total }
+}
+import { tell, total } from only
+told(() => tell(o => o.n))
+print(total({on: 1, n: 2}))
 try { import { ask } from asks } catch e { print(e.message) }
 try { import { far } from lib } catch e { print(e.message) }

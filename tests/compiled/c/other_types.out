@@ -9,5 +9,7 @@ ConvertError: argument 1 ('p', const part*) of 'last': expected a native pointer
 'value' was left out of @export { * } in block 'lib': the result: struct item is refused: for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition)
 'answer' was left out of @export { * } in block 'lib': a callback's result: number is refused: for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition)
 1
+TypeError: native pointers support no operations — pass them to extern functions
+3
 'ask' was left out of @export { * } in block 'asks': one of its types: for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition)
 'far' was left out of @export { * } in block 'lib': the result: number is refused: for the compiler it is another type than V2 reads here (packed by a macro, or an #if or a header gives another definition)
