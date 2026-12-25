@@ -41,7 +41,7 @@
 - **Spans everywhere**: a thrown error without a location is a bug. **Explicit tables** (7.2, 3.8, ch. 10, 16.4, error kinds), each walked by a test.
 - **Data, never source**: V2 values never enter foreign code.
 - **Machine-independent syntax**: lexing and parsing read no config, environment or toolchain.
-- **Nothing in the project**: per-run files go in one private run dir, removed on every exit path (6.5); user files only in `~/.v2/`.
+- **Nothing in the project**: a run's files go in one private run dir, removed at every exit that V2 makes itself (20.3), V2's caches in `~/.v2/cache`; only `v2 build` writes beside the script (ch. 23).
 
 ---
 
@@ -55,8 +55,9 @@ One binary crate (edition 2021, stable Rust) for Linux on x86-64; CI: 22.5.
 `main.rs` (threads, run-dir guard, exits), `alloc.rs` (the program's allocator, 5.1), `cli/`, `config/`, `doctor/`; `syntax/` (`span`, `token`, `lexer`, `scan`, `directives`, `parser`, `check`, `resolve`, `ast`); `runtime/` (`value`, `env`, `interp` + `interp/compile`, `vm`, `machine`; `jit`, `call`, `ops`, `methods`, `strings`, `builtins`, `error`, `module`, `parallel`); `codec/`; `engines/` (`process` owns every child, the watchdog and 6.5; `spec`, `registry`, `resolve`, `session`, `vep`, `units`, `imports`, `handles`, `traces`, `runonly`); `adapters/` (embedded with `include_str!`); `build/` (ch. 15, 23); `ffi/` (ch. 16).
 ### 1.3 Threads
 - **Main.** Interpreter stack 256 MiB, else 64, else 16 (`INTERP_STACKS`); under `RLIMIT_AS` none above a quarter of it but the last (`stack_cap`), and glibc's `M_ARENA_MAX` is 1. No thread: `v2: cannot start the interpreter thread: <why>`, exit 1. SIGXFSZ is ignored; children get the default.
-- **Interpreter.** The only thread that touches `Value`, session pipes, native libraries and `Out`, and the only one that spawns processes. It serves worker and native callbacks while it waits (9.7, 15.9); host functions called from native code use `catch_unwind`.
-- **Watchdog.** Kills child trees at deadlines; runs the interrupt path and Ctrl+Z (6.5). SIGINT, SIGTERM, SIGHUP, SIGQUIT only set `INTERRUPTED` and keep the first signal (`SIGNALED`).
+- **Interpreter.** The only thread that touches `Value` and, while the program runs, session pipes and native libraries. It starts every child but `v2 build`'s compilers and trial run, and serves worker and native callbacks while it waits (9.7, 15.9); host functions called from native code use `catch_unwind`.
+- **Helpers**, all through `process::spawn_helper`, which blocks the interrupts in them: they write what `Out` has held for 100 ms (5.10) or holds at an interrupt (6.5), copy children's pipes, read the workers' last output (8.7), and for `v2 build` start the compilers and the trial run and compress what is packed.
+- **Watchdog.** Kills child trees at deadlines; runs the interrupt path and Ctrl+Z (6.5).
 ### 1.4 Dependencies
 `serde_json` (`preserve_order`, `float_roundtrip`, `unbounded_depth`), `serde` (traits), `toml`, `indexmap`, `libloading`, `libffi` (vendored: needs a C compiler), `sha2`, `unicode-normalization`, `libc`. No async, CLI, regex or `rand` crate.
 
@@ -66,7 +67,7 @@ One binary crate (edition 2021, stable Rust) for Linux on x86-64; CI: 22.5.
 ### 2.1 Source files
 `SourceFile { path, display, text, line_starts }` in a `SourceMap`; `FileId` 0 is the entry, then its `import "…"` files depth-first, then files met at run time. `path` (`fs::canonicalize`) is the dedupe key and what adapters get. `display` (`e.file`) is relative with `/` under the cwd (unless it is `/`), else absolute. Every path V2 prints goes through `span::shown_path` (controls, bidi and `is_stand_in` characters escaped). Only V2 source files are in the map, whatever their extension.
 ### 2.2 Spans
-`Span { file, lo, hi, line, col }`: bytes of the normalized text; 1-based `line`/`col` of `lo`, `col` in scalar values (a tab is 1). The caret is at the operator, the callee's last name (else `(`), `[`, the member name, `throw`, the block's `@tag`, the failing `@import` item, or the offending token. `throw` sets span and trace only when empty.
+`Span { file, lo, hi, line, col }`: bytes of the normalized text; 1-based `line`/`col` of `lo`, `col` in scalar values (a tab is 1). The caret is at the operator, the callee's last name (else `(`), `[`, the member name, `throw`, the block's `@tag`, the failing `import` or `@import` item, or the offending token. `throw` sets span and trace only when empty.
 ### 2.3 Unit locations
 `UnitLoc { body_first_line, body_col, dedent_width, line_count, kept, escaped }` per block (4.4). Adapters compile a unit under the `.v2` path with line offset `body_first_line - 1`; directive lines are blanked, never removed. `UnitLoc::col`: line 1 -> `body_col + fcol - 1`; a `kept` line -> `fcol`; else `dedent_width + fcol`; `escaped` lines +1 after the `@`; no column -> the first non-blank one. The reporting engine's first block covering the line wins.
 ### 2.4 Diagnostics
@@ -83,11 +84,10 @@ One binary crate (edition 2021, stable Rust) for Linux on x86-64; CI: 22.5.
 ```
 - Location: the span; a `ForeignError`'s innermost mapped foreign frame, else its call site; none: `v2: <Type>: …`.
 - `builtins::start_line` first ends a line the program left open (`same_stream` when fds 1 and 2 are one file).
-- Excerpt: controls print as Control Pictures; the caret goes by terminal columns (`error.rs` `columns`); lines over 120 chars are windowed with `...`.
+- Excerpt: a tab prints as a space, C0 controls and DEL as Control Pictures, C1 controls as U+FFFD, bidi characters escaped; the caret goes by terminal columns (`error.rs` `columns`); lines over 120 chars are windowed with `...`.
 - `hint` is never part of `e.message`. Another language's spelling gets a `parser.rs` `habit` hint.
-- Message lines, detail, hint, frames and causes print through `span::shown_text` (v2rt `v2_shown_text`): control and bidi characters escaped as in `shown_path`, line breaks and tabs kept; an error's type through `shown_path`. `e.type` and `e.message` stay raw.
+- Message lines, detail, notes, hint, frames and causes print through `span::shown_text` (v2rt `v2_shown_text`): control and bidi characters escaped as in `shown_path`, line breaks and tabs kept; an error's type through `shown_path`. `e.type` and `e.message` stay raw.
 - `caused by:` 8 levels. Repeated frames fold (`  ... the frame above repeated N more times`); past 100 lines: 50, `  ... N frames omitted`, 20.
-- `SyntaxError`: the entry file prints all in source order and exits 1 before running; an imported file's `import` raises `ImportError` (6.4).
 ### 2.5 Frames and messages
 Trace entries: `parse_port (main.v2:4)`, `func@main.v2:7 (main.v2:7)`, `main.v2:10`, `ratio (main.v2:3, in @py risky)`, `mean (/usr/lib/python3.12/statistics.py:430, in py)`. Parse errors read `expected <what>, found <token>`. Messages start lower-case, have no final period, put names in `'…'` and never show Rust `Debug`.
 
@@ -113,51 +113,40 @@ The `{` or fence (N ≥ 3 backticks) ends the header's last line. The profile sc
 ### 3.8 Scanning profiles
 By tag text only (`syntax/scan`, kept in step with 7.2 by a test): Python; CLike (Js, C, C++, Rust, Zig, Go); Lua; Plain (other tags; every brace counts). The scanner counts braces and skips each language's comments, strings, chars, raw strings, templates and Js regex literals. Each line records whether it starts in code (`RawBody.starts_in_code`).
 ### 3.9 `extern` bodies
-Scanned as C under C1 and C2, no fence; parsed by `ffi::cdecl` at parse time (16.3).
+Scanned as C under C1 and C2, no fence; parsed by `ffi::cdecl` at parse time (16.3), or when the statement first runs if it has preprocessor lines (16.11).
 
 ---
 
 ## 4. Grammar and AST
 ### 4.1 Grammar
-`SEP` is `Newline` or `;`; `RAW` is a block or `extern` body; `expr` and `primary`: 4.2, DOCS 3.
+`SEP` is `Newline` or `;`; `RAW` is a block or `extern` body; `WORD` is a NAME or a keyword; `expr` and `primary`: 4.2, DOCS 3. What isn't here is as DOCS 18 has it.
 ```ebnf
 program = stmts EOF ;  body = "{" stmts "}" ;  stmts = { SEP } { statement ( SEP { SEP } | &"}" | &EOF ) }
 statement = let | const | if | while | for | "break" | "continue" | return | throw | try | func
-  | import | extern | lang | block | expr [ assign_op expr ]
-let = "let" NAME [ "=" expr ] ;  const = "const" NAME "=" expr ;  throw = "throw" expr
-if = "if" expr body { "elif" expr body } [ "else" body ] ;  while = "while" expr body
-for = "for" ( for_head | "(" for_head ")" ) body ;  for_head = NAME [ "," NAME ] "in" expr | NAME "in" expr ".." expr
-func = "func" NAME "(" params ")" body ;  params = [ param { "," param } [ "," ] ]
-param = NAME [ "=" expr ] | "..." NAME ;  return = "return" [ expr ]
-assign_op = "=" | "+=" | "-=" | "*=" | "/=" | "%="
-try = "try" body [ "catch" [ NAME | "(" NAME ")" ] body ] [ "finally" body ]   (* a catch, a finally or both *)
-import = "import" ( STRING "as" NAME | "{" items "}" "from" selector | selector "as" NAME )
+  | import | extern | lang | block | expr [ ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expr ]
 extern = "extern" STRING [ "as" NAME ] RAW
-lang = "lang" NAME "{" [ entry { "," entry } [ "," ] ] "}"   (* "lang" is a NAME token *)
-items = item { "," item } [ "," ] ;  item = ( NAME | STRING ) [ "as" NAME ]
-selector = AT_TAG [ "." NAME ] | NAME | NAME "." segment { "." segment } | "v2" ;  segment = NAME | STRING
+selector = AT_TAG [ "." NAME ] | NAME | NAME "." segment { "." segment } | "v2"
 block = BLOCK_HEAD [ "(" [ block_arg { "," block_arg } [ "," ] ] ")" ] RAW ;  block_arg = NAME [ ":" expr ]
 postfix = primary { "(" [ arg { "," arg } [ "," ] ] ")" | "[" subscript "]" | ( "." | "?." ) NAME }
 arg = expr | WORD ":" expr | "..." expr ;  subscript = expr | [ expr ] ":" [ expr ]
-lambda = ( NAME | "(" params ")" ) "=>" ( body | expr )
-entry = ( WORD | STRING | "[" expr "]" ) ":" expr   (* WORD = NAME | KEYWORD *)
+entry = ( WORD | STRING | "[" expr "]" ) ":" expr   (* a dict's, and a `lang` statement's *)
 ```
 - A block outside statement position is a whole `expr` and must be an action block; an operator on it needs parentheses.
 - `lambda` is a primary. A `(` holds parameters only when `=>` follows its `)` (`after_parens`; looked for only when a `)`, `...`, `*`, `**`, or a name and then `,` `)` or `=`, follows the `(`). A body whose first statement starts `NAME:`, `STRING:` or `KEYWORD:` is `` a `{` after `=>` starts a function body, not a dict `` (hint `=> ({a: 1})`). An anonymous `func(` is `an anonymous function is written (x) => ... now`. The tree is a `FuncDecl` with no name.
-- `lang` is a name, not a keyword: a statement is `lang` only when it starts with the names `lang` and NAME and a `{` follows (`Parser::lang_stmt`); `let lang = 1`, `f(lang)`, `e.lang` are names. Its entries are a dict's (`dict_entries`); the keys must be `run`, `build`, `adapter`, `ext`, `startup_timeout`, `call_timeout` (17.1), once each: `run`, `build` or both, or `adapter` alone of the three. The tree is `StmtKind::Lang { name, entries }` (17.2).
+- `lang` is a name, not a keyword: a statement is `lang` only when it starts with the names `lang` and NAME and a `{` follows (`Parser::lang_stmt`); `let lang = 1`, `f(lang)`, `e.lang` are names. Its entries are a dict's (`dict_entries`), their keys checked (17.2). The tree is `StmtKind::Lang { name, entries }` (17.2).
 - `import` then a string is a V2 module (`StmtKind::Import`, 6.4); then `{`, a name, `@TAG` or `*`, an import from blocks or packages (`StmtKind::EngineImport`, `Parser::engine_import`); then anything else, `expected a path string after import`. `@import` in V2 code is `in V2 code, @import is written import now`, with the statement rewritten as its hint when it is on one line (`rewritten_import`). Other languages' forms get V2's in their hints: `import numpy as np` (the label `numpy`, then `as`) names `import py.numpy as np`, JavaScript's `from "x"` names `js.x`, a `.v2` path after `from` names `import "./x.v2" as x`.
 - Assignment is a statement. Limits: 256 nested levels (`nested too deeply`), operator chains 10,000 deep (`expression too long`).
 ### 4.2 Precedence
 DOCS 3.4's table.
 ### 4.3 AST
-`EngineBlock`: `UnitId` (file + byte offset of the `@`), tag, label, args, processed `body`, `UnitLoc`, `exports` (present: a definition block), inner `@import`s. `Selector` keeps text as written. `Extern` holds the `Sig`s parsed at parse time.
+`EngineBlock`: `UnitId` (file + byte offset of the `@`), tag, label, args, processed `body`, `UnitLoc`, `exports` (present: a definition block), inner `@import`s. `Selector` keeps text as written. `Extern` holds the `Sig`s parsed at parse time, or its preprocessor lines and no `Sig` (3.9).
 ### 4.4 Block bodies: lines, directives, dedent
 `syntax/directives.rs`:
 1. **Lines**: a one-line body is trimmed, never dedented; multi-line bodies drop the header and closing lines.
 2. **Directives**: a line whose first token is `@export` or `@import` is V2's, whatever the foreign string state; `@@` escapes it. Its lines are blanked. `@export { * | NAME | KEYWORD | STRING, … }`; several merge; compiled blocks export bare function names.
 3. **Dedent**: m = the fewest leading spaces and tabs over code lines with text that isn't only a comment (Plain knows no comments); their first m chars must match (`block indentation mixes tabs and spaces`). m chars come off every line that starts with them; the rest go in `UnitLoc.kept`. The body ends with `\n`.
 ### 4.5 Static checks
-Lexing and parsing stop at the first error. A parsed file gets every check of `syntax/check`, reported in source order, as `v2 check` does: labels, placement, imports, redeclarations, loops, unused values. A compiled block's rules are parse errors (args in `Parser`, the rest in `directives.rs` `compiled_directives`). Unknown tags are checked at run time.
+Lexing and parsing stop at the first error. A parsed file gets every check of `syntax/check`, reported in source order, as `v2 check` does: labels, placement, imports, redeclarations, loops, unused values. A compiled block's rules are parse errors (args in `Parser`, the rest in `directives.rs` `compiled_directives`).
 
 ---
 
@@ -263,7 +252,7 @@ On Linux x86_64 compiled code runs as copy-and-patch machine code (`runtime/jit`
 ### 6.1 Startup and the run
 
 1. Parse argv (19.1) and load the config (ch. 18). A usage or config error, or an unreadable script, exits 2.
-2. Parse and check the entry file and, transitively, every `import "…"` file, once each (ch. 3, 4). An entry-file `SyntaxError` prints `file:line:col: SyntaxError: msg` (2.4) and exits 1 before anything runs; an imported file's diagnostics wait for its `import`. Tags aren't checked (0.1). `v2 check` stops here.
+2. Parse and check the entry file and, transitively, every `import "…"` file, once each (ch. 3, 4). An entry-file `SyntaxError` prints `file:line:col: SyntaxError: msg` (2.4) and exits 1 before anything runs; an imported file's diagnostics wait for its `import`. `v2 check` stops here.
 3. A script whose built program is in the cache runs as that program (23.5). Else build the entry `FileScope`, hoist top-level `func`s, run, end (6.5).
 
 ### 6.2 FileScope
@@ -272,12 +261,12 @@ One per file (`engines/imports.rs`), kept for the run: module frame, definition 
 
 ### 6.3 Blocks as statements and expressions
 
-Action blocks are expressions; as statements the value is discarded (`want_value: false`: awaited, never encoded). Definition blocks are statements (4.5). Compiled and `run` programs: as expressions, stdout is collected (one trailing newline stripped); as statements, `Out` is flushed and stdout inherited. Stdin is null; a non-zero exit raises `ExitError` with stderr's last 4 KiB (17.3); the process tree dies with the block or V2.
+Action blocks are expressions; as statements the value is discarded (`want_value: false`: awaited, never encoded). Definition blocks are statements (4.5). The value of a compiled or `run` program is its stdout (17.3).
 
 ### 6.4 V2 modules
 
 `import "PATH" as name` declares `name` in the current frame.
-1. PATH resolves against the importing file's folder, then `fs::canonicalize`. `runtime/module.rs` `locate` refuses missing files (`ImportError: cannot find module './util.v2' (looked for /p/util.v2)`), broken links, pipes, folders and other extensions, for the startup parse, `v2 check` and the import alike, so none is read. A case-only mismatch is a missing file, with the right name as the hint; in a folder that ignores case it works.
+1. PATH resolves against the importing file's folder, then `fs::canonicalize`. `runtime/module.rs` `locate` refuses missing files (`ImportError: cannot find module './util.v2' (looked for /p/util.v2)`), broken links, pipes, folders and other extensions, for the startup parse, `v2 check` and the import alike, so none is read. A case-only mismatch is a missing file whose message names the right one (`did you mean './Util.v2'?`); in a folder that ignores case it works.
 2. `Interp.modules` is keyed by canonical path or file identity (`SourceMap::same_file`). `Done(ns)` binds; `Failed(e)` rethrows (a top level never runs twice); `Running` is `ImportError: circular import: a.v2 -> b.v2 -> a.v2`; stored diagnostics fail with `ImportError: cannot import './util.v2': util.v2:3:9: SyntaxError: <message>` (`data`: all of them). Else check depth (5.9), push `import_stack` and a `CallRecord`, mark `Running`, run.
 3. The namespace is a new dict of the module's bindings minus `_` names: shared, a snapshot. A failure is stored and propagates. Modules share the entry's project root and config.
 
@@ -346,7 +335,7 @@ First need spawns (never `has_lang`); the `init` reply makes it Ready; requests 
 
 ### 8.3 Spawning and child processes
 
-A worker gets the host's cwd and env plus `spec.env`, piped stdin and stdout (or 9.9's fds), inherited stderr. A spawn error is `LangNotFoundError: could not start '<path>': <OS message>`. Every child gets `setsid()` and `PR_SET_PDEATHSIG` SIGKILL (bound to the spawning thread, so spawns run on the interpreter thread). `kill_tree`, every kill: `kill(-pgid, SIGKILL)`, then each process of the child's session (`getsid` over `/proc`). Exit is seen with `WNOWAIT`, then `kill_tree`, then `wait()`.
+A worker gets the host's cwd and env plus `spec.env`, piped stdin and stdout (or 9.9's fds), inherited stderr. A spawn error is `LangNotFoundError: could not start '<path>': <OS message>`. Every child gets `setsid()` and `PR_SET_PDEATHSIG` SIGKILL (bound to the spawning thread, which therefore outlives it: the interpreter thread, or a helper that waits for it, 1.3). `kill_tree`, every kill: `kill(-pgid, SIGKILL)`, then each process of the child's session (`getsid` over `/proc`). Exit is seen with `WNOWAIT`, then `kill_tree`, then `wait()`.
 
 ### 8.4 Handshake
 
@@ -799,7 +788,7 @@ Conformance kit: `cargo run --example vep_check -- KIT.json -- COMMAND [ARG …]
 
 ### 18.1 Files, project root and relative paths
 
-The project's `v2.toml` is the only file. `~` is `$HOME` (`config::home_dir()`, absolute); `~/.v2` holds only caches. Root: from the entry file's real folder (doctor: the cwd) up to the first regular `v2.toml` that the user (`config::user_id`, debug: `V2_TEST_UID`) or root owns, the file and a link to it both (`find_root`); others' go in `Config.skipped`, a doctor note. Relative paths resolve from `v2.toml`'s folder (`V2_LANG_*`: the cwd).
+The project's `v2.toml` is the only file. `~` is `$HOME` (`config::home_dir()`, absolute); V2 writes only `cache/` in `~/.v2`; `install.sh` puts `v2` in its `bin/`. Root: from the entry file's real folder (doctor: the cwd) up to the first regular `v2.toml` that the user (`config::user_id`, debug: `V2_TEST_UID`) or root owns, the file and a link to it both (`find_root`); others' go in `Config.skipped`, a doctor note. Relative paths resolve from `v2.toml`'s folder (`V2_LANG_*`: the cwd).
 
 ### 18.2 Schema
 
@@ -821,7 +810,7 @@ Errors exit 2: `<path>:12:5: config error: <toml message>`; `<path>: config erro
 
 ### 19.1 Commands and exit codes
 
-`v2 FILE [ARGS...]`, `check`, `doctor`, `cache clean`, `build`, `--version`, `--help`. Exits: 0 success; n `exit(n)`; 1 uncaught error; 2 usage or config error; 3 uncaught LangNotFoundError; an interrupt ends v2 by its signal (6.5; a shell shows 130 for Ctrl+C, 143 for `kill`), else 130; 141 closed stdout; 101 internal panic.
+`v2 FILE [ARGS...]`, `check`, `doctor`, `cache clean`, `build`, `--version`, `--help`. Exits: 0 success; n `exit(n)`; 1 uncaught error; 2 usage or config error; 3 uncaught LangNotFoundError; an interrupt ends v2 by its signal (6.5; a shell shows 130 for Ctrl+C, 143 for `kill`), else 130; 141 closed stdout or stderr; 101 internal panic.
 
 ### 19.2 v2 doctor
 
@@ -833,7 +822,7 @@ Parses FILE and its imports, reports SyntaxErrors, `import`s of `.v2` files that
 
 ### 19.4 v2 cache clean
 
-Deletes `~/.v2/cache/`; exit 0 (2: no home).
+Deletes what is in `~/.v2/cache/` and lists what it can't; exit 0 either way (2: no home).
 
 ### 19.5 v2 build
 
@@ -851,7 +840,7 @@ Temp files are private and created new (`v2 build`'s staged program too: `put_in
 
 ### 20.3 The private run directory
 
-`<run>` = `temp_dir()/v2-{pid}-{32 hex}`, mode 0700, owner-checked. Error: `cannot create a private temp folder in {base}`. Dead runs' folders (5 s old, `MARGIN`) are removed. Removed at every exit but a hard kill.
+`<run>` = `temp_dir()/v2-{pid}-{32 hex}`, mode 0700, owner-checked. Error: `cannot create a private temp folder in {base}`. V2 removes it at every exit that it makes itself (6.5). One left by a hard kill, a native crash, a library's `exit()` or running out of memory (21.2) is removed by the next run that makes its own, once it is 5 s old (`MARGIN`).
 
 ## 21. Failure-mode matrix
 
