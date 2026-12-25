@@ -65,8 +65,8 @@ try {
 } catch e {
     print(e.type + ": " + e.message)
 }
-// What only the compiler sees: a packed struct behind a macro, and a name with another type, also in a struct's
-// field, a result and a callback.
+// What only the compiler sees: a struct that a macro packs, and an enum, also behind a struct's field, a result and
+// a callback's parameter.
 func refused(f, what) {
     try {
         f()
@@ -85,33 +85,37 @@ func macro() {
 refused(macro, "'getn': static assertion failed")
 func named() {
     @c lon {
-        #define LONG long
-        void fill(LONG* xs, int n) { for (int i = 0; i < n; i++) xs[i] = i; }
+        #define PACKED __attribute__((packed))
+        enum small { LOW, HIGH } PACKED;
+        void fill(enum small* xs, int n) { for (int i = 0; i < n; i++) xs[i] = HIGH; }
         @export { fill }
     }
 }
-refused(named, "V2 cannot follow how LONG* is laid out")
+refused(named, "V2 cannot follow how enum small* is laid out")
 func in_a_field() {
     @c fld {
-        #define LONG long
-        struct run { int n; LONG* xs; };
-        long sum(const struct run* r) { long s = 0; for (int i = 0; i < r->n; i++) s += r->xs[i]; return s; }
+        #define PACKED __attribute__((packed))
+        enum small { LOW, HIGH } PACKED;
+        struct run { int n; enum small* xs; };
+        int sum(const struct run* r) { int s = 0; for (int i = 0; i < r->n; i++) s += r->xs[i]; return s; }
         @export { sum }
     }
 }
 refused(in_a_field, "V2 cannot follow how struct run.xs is laid out")
 func given_back() {
     @c giv {
-        #define LONG long
-        LONG* pair(void) { static LONG xs[2] = {1, 2}; return xs; }
+        #define PACKED __attribute__((packed))
+        enum small { LOW, HIGH } PACKED;
+        enum small* pair(void) { static enum small xs[2] = {LOW, HIGH}; return xs; }
         @export { pair }
     }
 }
 refused(given_back, "'pair': static assertion failed")
 func called_back() {
     @c cbk {
-        #define LONG long
-        int each(int (*f)(LONG* xs)) { LONG xs[2] = {1, 2}; return f(xs); }
+        #define PACKED __attribute__((packed))
+        enum small { LOW, HIGH } PACKED;
+        int each(int (*f)(enum small* xs)) { enum small xs[2] = {LOW, HIGH}; return f(xs); }
         @export { each }
     }
 }

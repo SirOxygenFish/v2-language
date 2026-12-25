@@ -693,7 +693,7 @@ Bodies parse at once: errors are `SyntaxError`s (a body with a preprocessor line
 
 ### 16.3 The C declaration parser (`ffi/cdecl`)
 
-Modes: a definition head, an `extern` body, a header. Calling conventions and attributes are ignored; unknown names only before `*`; Windows typedef names (`DWORD`, `HANDLE`, `LPCSTR`…) are known everywhere; layout attributes are refused, and so is a struct that `#pragma pack(n)` lays out otherwise (`n` below its alignment) or that has an `#if` or `#include` among its fields. Messages (unit-tested): `unions are not supported in extern: pass a pointer to one, or wrap the function in a @c block`; `only functions can be declared in extern`; `unknown type 'SQLITE_API' — remove macros from copied declarations`; `type 'long double' is not supported`; `cannot read this declaration`.
+Modes: a definition head, an `extern` body, a header. Calling conventions and attributes are ignored; unknown names only before `*`; typedef names such as `int32_t` and `size_t` are known everywhere; layout attributes are refused, and so is a struct that `#pragma pack(n)` lays out otherwise (`n` below its alignment) or that has an `#if` or `#include` among its fields. Messages (unit-tested): `unions are not supported in extern: pass a pointer to one, or wrap the function in a @c block`; `only functions can be declared in extern`; `unknown type 'SQLITE_API' — declare it with a typedef, or remove macros from copied declarations`; `type 'long double' is not supported`; `cannot read this declaration`.
 
 ### 16.4 `CType` and platform sizes
 

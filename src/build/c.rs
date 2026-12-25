@@ -28,7 +28,6 @@ const STATEMENTS: &[&str] = &["if", "else", "for", "while", "do", "switch", "ret
 
 /// Attribute groups and calling conventions, left out when judging a head (15.3).
 const ATTRIBUTE_CALLS: &[&str] = &["__declspec", "__attribute__", "alignas", "_Alignas"];
-const CALLCONV: &[&str] = &["__cdecl", "_cdecl", "__stdcall", "_stdcall", "__fastcall", "_fastcall", "WINAPI", "WINAPIV", "APIENTRY", "CALLBACK"];
 
 /// Every top-level function definition of `body`, in order (15.3).
 pub fn definitions(body: &str, dialect: Dialect) -> Vec<Def> {
@@ -86,7 +85,7 @@ fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect) -> Option<Def> {
                 i = group_after(head, i + 1, '(', ')').unwrap_or(head.len());
                 continue;
             }
-            CT::Ident(w) if CALLCONV.contains(&w) => {}
+            CT::Ident(w) if cdecl::CALLCONV.contains(&w) => {}
             // C++ `[[…]]`, which may hold parentheses (`[[deprecated("…")]]`).
             CT::Punct('[') if matches!(head.get(i + 1).map(|t| t.kind), Some(CT::Punct('['))) => {
                 i = group_after(head, i, '[', ']').unwrap_or(head.len());
@@ -136,19 +135,7 @@ fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect) -> Option<Def> {
     // 15.3's table first, so a plain head keeps its plain shim; otherwise 16.8's types, with the
     // body's types above it.
     let plain = cdecl::parse_definition_head(text, dialect).map_err(|e| e.message);
-    // A name of V2's own typedefs (`LONG`) the body typedefs itself is the body's.
-    let redefined = || {
-        let names = head.iter().filter_map(|t| match t.kind {
-            CT::Ident(w) if cdecl::builtin_typedef(w) => Some(w),
-            _ => None,
-        });
-        let mut names = names.peekable();
-        names.peek().is_some() && {
-            let own = cdecl::typedef_names(&body[..head[0].lo], dialect);
-            names.any(|w| own.iter().any(|o| &**o == w))
-        }
-    };
-    if plain.as_ref().is_ok_and(|s| lower(s.clone(), false).is_ok()) && !redefined() {
+    if plain.as_ref().is_ok_and(|s| lower(s.clone(), false).is_ok()) {
         def.head = plain;
         return Some(def);
     }
@@ -309,13 +296,6 @@ mod tests {
         assert_eq!(c("union u { int a; };\nint f(union u x) { }").unwrap_err(), "unions are not supported: pass a pointer to one");
         assert_eq!(c("int f(int x, ...) { }").unwrap_err(), "it takes ...");
         assert_eq!(low("int f(int (*)(int)) { return 0; }", Dialect::Cpp).unwrap_err(), "name parameter 1 to export it");
-        // V2's own typedef names are names too, in a plain head and in a rich one.
-        for dialect in [Dialect::C, Dialect::Cpp] {
-            let s = low("LONG WORD(int BYTE, const char* CHAR, int* LONG) { }", dialect).unwrap();
-            assert_eq!((&*s.name, s.ret, &*s.params[0].spelling, s.params[0].name.as_deref()), ("WORD", CType::Int { size: 4, signed: true }, "int", Some("BYTE")));
-            assert_eq!((s.params[1].name.as_deref(), s.params[2].decl.as_deref()), (Some("CHAR"), Some("int * @")));
-            assert!(low("int WORD(int BYTE) { }", dialect).is_ok_and(|s| s.params[0].decl.is_none()));
-        }
         // C++: std::string beside a rich parameter; references refused.
         let s = low("#include <string>\nstruct P { int x; };\nstd::string f(const std::string& s, P* p) { return s; }", Dialect::Cpp).unwrap();
         assert_eq!((s.ret, s.params[0].ty, s.params[0].non_null, s.params[1].ty), (CType::OwnedStr, CType::Str, true, CType::Ptr));
@@ -343,7 +323,7 @@ mod tests {
             "typedef int (*rec)(int) [[gnu::ms_abi]];",
             "typedef int (*rec [[gnu::ms_abi]])(int);",
         ] {
-            assert_eq!(typed(t).unwrap_err(), "unknown type 'rec' — remove macros from copied declarations", "{t}");
+            assert_eq!(typed(t).unwrap_err(), "unknown type 'rec' — declare it with a typedef, or remove macros from copied declarations", "{t}");
         }
         assert_eq!(low("int f(int* p [[gnu::aligned(16)]]) { return 0; }", Dialect::Cpp).unwrap_err(), "'aligned' changes how the type is laid out, which V2 can't follow: pass a pointer to it");
         assert_eq!(low("int f(int (*g)(int) [[gnu::ms_abi]]) { return 0; }", Dialect::Cpp).unwrap_err(), "'ms_abi' changes how the function is called, which V2 can't follow");

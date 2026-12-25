@@ -83,29 +83,13 @@ pub fn parse_rich_head(before: &str, head: &str, dialect: Dialect) -> Result<Sig
     h.header_items();
     let mut p = P::with_mode_in(head, Mode::Extern, std::mem::take(&mut h.tables), cpp);
     p.decls = true;
-    p.naming = true;
     p.rich_head().map_err(|e| e.message)
-}
-
-/// Whether `name` is one of V2's own typedef names (`LONG`, `size_t`, 16.3).
-pub fn builtin_typedef(name: &str) -> bool {
-    typedef(name).is_some()
-}
-
-/// The typedef names `before` (a body above a head) defines (15.3): its own `typedef long LONG;`
-/// is C's, not V2's.
-pub fn typedef_names(before: &str, dialect: Dialect) -> Vec<Rc<str>> {
-    let mut h = P::with_mode_in(before, Mode::Header, Tables::default(), dialect == Dialect::Cpp);
-    h.header_items();
-    h.tables.typedefs.into_keys().collect()
 }
 
 /// A compiled C/C++ definition head by itself, for a plain signature (15.3): what needs the body's
 /// types is `parse_rich_head`'s. No parameter keeps its declaration, so the shim is the plain one.
 pub fn parse_definition_head(text: &str, dialect: Dialect) -> Result<Sig, CdeclError> {
-    let mut p = P::with_mode_in(text, Mode::Head, Tables::default(), dialect == Dialect::Cpp);
-    p.naming = true;
-    p.rich_head()
+    P::with_mode_in(text, Mode::Head, Tables::default(), dialect == Dialect::Cpp).rich_head()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -256,8 +240,6 @@ enum Base {
     Int { size: u8, signed: bool, plain_char: bool },
     F32,
     F64,
-    /// A typedef that is itself a pointer (`HANDLE`, `LPSTR`) or `const char*` (`LPCSTR`).
-    PtrTypedef(CType),
     /// An unknown identifier: valid only before `*`.
     Opaque(String),
     /// C++ `std::string` (`&` in `Specs::reference`).
@@ -334,26 +316,14 @@ fn typedef(name: &str) -> Option<Base> {
         "uint32_t" => int(4, false),
         "int64_t" | "ssize_t" | "intptr_t" | "ptrdiff_t" => int(8, true),
         "uint64_t" | "size_t" | "uintptr_t" => int(8, false),
-        "BOOL" | "INT" | "LONG" | "HRESULT" => int(4, true),
-        "DWORD" | "UINT" | "ULONG" => int(4, false),
-        "BYTE" | "UCHAR" => int(1, false),
-        "CHAR" => Some(Base::Int { size: 1, signed: true, plain_char: true }),
-        "WORD" | "USHORT" => int(2, false),
-        "SHORT" => int(2, true),
-        "LONGLONG" | "LPARAM" | "LRESULT" | "INT_PTR" | "LONG_PTR" => int(8, true),
-        "ULONGLONG" | "DWORD64" | "SIZE_T" | "WPARAM" | "UINT_PTR" | "ULONG_PTR" | "DWORD_PTR" => int(8, false),
-        "HANDLE" | "HWND" | "HMODULE" | "HINSTANCE" | "LPVOID" | "LPCVOID" | "LPWSTR" | "LPCWSTR" | "LPSTR" => {
-            Some(Base::PtrTypedef(CType::Ptr))
-        }
-        "LPCSTR" => Some(Base::PtrTypedef(CType::Str)),
         _ => None,
     }
 }
 
 const QUALS: &[&str] = &["const", "volatile", "restrict", "__restrict", "__restrict__"];
-const CALLCONV: &[&str] = &["__cdecl", "_cdecl", "__stdcall", "_stdcall", "__fastcall", "_fastcall", "WINAPI", "WINAPIV", "APIENTRY", "CALLBACK"];
+pub(crate) const CALLCONV: &[&str] = &["__cdecl", "_cdecl", "__stdcall", "_stdcall", "__fastcall", "_fastcall", "WINAPI", "WINAPIV", "APIENTRY", "CALLBACK"];
 const IGNORED: &[&str] = &[
-    "extern", "static", "inline", "__inline", "__inline__", "__extension__", "WINBASEAPI", "WINUSERAPI", "_Noreturn", "__noreturn__",
+    "extern", "static", "inline", "__inline", "__inline__", "__extension__", "_Noreturn", "__noreturn__",
     "_Nullable", "_Nonnull", "_Null_unspecified", "__nullable", "__nonnull",
 ];
 pub(crate) const INT_WORDS: &[&str] = &["signed", "unsigned", "char", "short", "int", "long"];
@@ -385,7 +355,7 @@ struct P<'a> {
     packs: Vec<Pack>,
     /// The tokens that an `#if`, `#else`, `#endif` or `#include` line comes before.
     cuts: Vec<usize>,
-    /// Reading a typedef or a compiled head: V2's own typedef names are names it can give.
+    /// Reading a typedef: V2's own typedef names are names it can give.
     naming: bool,
     /// A rich head's parameters keep their declarations (`Param.decl`).
     decls: bool,
@@ -406,9 +376,7 @@ fn type_word(w: &str) -> bool {
     keyword_type(w) || typedef(w).is_some()
 }
 
-/// A C keyword that is part of a type. A typedef can name V2's own typedef names (`LONG`,
-/// `size_t`) again: a header's `typedef long LONG;` is C's (16.8). To a compiled block that
-/// doesn't include such a header they are names like any other (15.3).
+/// A C keyword that is part of a type. (A header's typedef names `size_t` and the like again: 16.8.)
 fn keyword_type(w: &str) -> bool {
     INT_WORDS.contains(&w) || QUALS.contains(&w) || UNSUPPORTED.contains(&w) || matches!(w, "void" | "bool" | "_Bool" | "float" | "double" | "struct" | "union" | "enum")
 }
@@ -831,7 +799,6 @@ impl<'a> P<'a> {
                     w if self.tables.several.contains(format!("type '{w}'").as_str()) => {
                         return Err(self.err_tok(self.pos, several(&format!("type '{w}'"))));
                     }
-                    // A typedef of the text first: a header's own `typedef long LONG;` wins.
                     w if self.tables.typedefs.contains_key(w) => {
                         let (t, konst) = self.tables.typedefs[w].clone();
                         is_const |= konst;
@@ -870,7 +837,7 @@ impl<'a> P<'a> {
                             let refused = ["", "struct ", "enum "].iter().find_map(|k| self.tables.refused.get(format!("{k}{w}").as_str()));
                             return Err(self.err_tok(self.pos, match refused {
                                 Some(why) => format!("{w} is refused: {why}"),
-                                None => format!("unknown type '{w}' — remove macros from copied declarations"),
+                                None => unknown_type(w),
                             }));
                         }
                     },
@@ -1045,7 +1012,7 @@ impl<'a> P<'a> {
         let CTy::Func(f) = ty else {
             // `int SQLITE_STDCALL f(void)`: a macro between the type and the name.
             if matches!(self.peek(), Some(CT::Ident(_))) && self.paren_before_semicolon() {
-                return Err(CdeclError::new(format!("unknown type '{name}' — remove macros from copied declarations"), lo, hi));
+                return Err(CdeclError::new(unknown_type(&name), lo, hi));
             }
             if matches!(self.peek(), Some(CT::ColonColon)) {
                 return Err(self.err_here("cannot read this declaration"));
@@ -1391,12 +1358,6 @@ impl<'a> P<'a> {
             Base::Int { size, signed, plain_char } => CTy::Int { size: *size, signed: *signed, plain_char: *plain_char },
             Base::F32 => CTy::F32,
             Base::F64 => CTy::F64,
-            Base::PtrTypedef(CType::Str) => CTy::Ptr { to: Rc::new(CTy::Int { size: 1, signed: true, plain_char: true }), konst: true },
-            // `LPSTR` is `char*`; the other pointer typedefs point at what V2 doesn't know.
-            Base::PtrTypedef(_) if specs.spelling.split_whitespace().last() == Some("LPSTR") => {
-                CTy::Ptr { to: Rc::new(CTy::Int { size: 1, signed: true, plain_char: true }), konst: false }
-            }
-            Base::PtrTypedef(_) => CTy::Ptr { to: Rc::new(CTy::Opaque(specs.spelling.clone().into())), konst: false },
             Base::Opaque(n) | Base::Unsupported(n) => CTy::Opaque(n.as_str().into()),
             Base::Named(t) => match t {
                 CTy::Opaque(n) => match n.strip_prefix("struct ").and_then(|tag| self.tables.structs.get(tag)) {
@@ -1642,7 +1603,7 @@ impl<'a> P<'a> {
             }
             let c = value_type(&ty, false).map_err(|m| CdeclError::new(self.refused_why(&ty, m), specs.lo, specs.hi))?;
             let byte_pointer = matches!(&ty, CTy::Ptr { to, konst: false } if matches!(**to, CTy::Int { size: 1, .. }));
-            let char_buffer = !specs.is_const && (byte_pointer || specs.spelling.split_whitespace().last() == Some("LPSTR"));
+            let char_buffer = !specs.is_const && byte_pointer;
             params.push(Param { ty: c, spelling: spell(&specs, &base, &ty).into(), name: name.map(|(n, ..)| n), non_null: false, char_buffer, c: settle(ty), decl, slice: false });
             match self.peek() {
                 Some(CT::Punct(',')) => self.pos += 1,
@@ -1680,6 +1641,10 @@ fn value_type(t: &CTy, is_return: bool) -> Result<CType, String> {
     })
 }
 
+fn unknown_type(n: &str) -> String {
+    format!("unknown type '{n}' — declare it with a typedef, or remove macros from copied declarations")
+}
+
 /// Why a type V2 doesn't know the inside of can't be a value, by its name (16.3): through a
 /// typedef too.
 fn opaque_reason(n: &str) -> String {
@@ -1692,7 +1657,7 @@ fn opaque_reason(n: &str) -> String {
     } else if n.starts_with("enum ") {
         format!("V2 couldn't work out the values of {n}, so it doesn't know its size: declare it with numbers")
     } else {
-        format!("unknown type '{n}' — remove macros from copied declarations")
+        unknown_type(n)
     }
 }
 
@@ -1966,9 +1931,9 @@ mod tests {
         assert_eq!(names(&h), ["h"]);
         assert_eq!(h[0].ret_c, int(4, false));
         // glibc's `__extension__ typedef`, and a header's typedef of a name V2 also knows.
-        let (h, _) = parse_with_header("__extension__ typedef struct { long long quot; long long rem; } lldiv_t; lldiv_t lldiv(long long a, long long b); typedef long LONG; LONG big(void);", "").unwrap();
+        let (h, _) = parse_with_header("__extension__ typedef struct { long long quot; long long rem; } lldiv_t; lldiv_t lldiv(long long a, long long b); typedef long unsigned int size_t; size_t big(void);", "").unwrap();
         assert_eq!(names(&h), ["lldiv", "big"]);
-        assert_eq!(h[1].ret_c, int(8, true));
+        assert_eq!(h[1].ret_c, int(8, false));
         assert_eq!(err("unsigned size_t f(void);"), "cannot read the type 'unsigned size_t'", "only a typedef names V2's own typedef names again");
         // A later declaration's `__asm__` label names the symbol, and the body's own declaration keeps it.
         let decl = "long strtol(const char* s, char** e, int b)";
@@ -2014,8 +1979,7 @@ mod tests {
         assert_eq!(one("long f(void);").ret, CType::Int { size: 8, signed: true });
         assert_eq!(one("unsigned char f(void);").ret, CType::Int { size: 1, signed: false });
         assert_eq!(one("int f(int a[]);").params[0].ty, CType::Ptr);
-        let m = one("int WINAPI MessageBoxA(HWND hWnd, LPCSTR text, LPCSTR caption, UINT type);");
-        assert_eq!(m.params.iter().map(|p| p.ty).collect::<Vec<_>>(), vec![CType::Ptr, CType::Str, CType::Str, CType::Int { size: 4, signed: false }]);
+        assert_eq!(one("void APIENTRY glClear(unsigned int mask);").name.as_ref(), "glClear");
         assert_eq!(one("__declspec(dllimport) int __cdecl f(void);").name.as_ref(), "f");
         assert_eq!(one("int __fastcall g(int a);").name.as_ref(), "g");
         assert_eq!(one("int f(register const char* s, register int n);").params.iter().map(|p| &*p.spelling).collect::<Vec<_>>(), ["const char*", "int"]);
@@ -2036,7 +2000,7 @@ mod tests {
         assert_eq!(err("void f(int (*cb)(int, ...));"), "a callback can't take `...`");
         assert_eq!(err("struct s { struct t inner; };"), "field 'inner' has type struct t, which V2 can't lay out: declare its fields first, or make the field a pointer");
         assert_eq!(err("extern int errno;"), "only functions can be declared in extern");
-        assert_eq!(err("SQLITE_API int sqlite3_open(const char* f, sqlite3** db);"), "unknown type 'SQLITE_API' — remove macros from copied declarations");
+        assert_eq!(err("SQLITE_API int sqlite3_open(const char* f, sqlite3** db);"), "unknown type 'SQLITE_API' — declare it with a typedef, or remove macros from copied declarations");
         assert_eq!(err("long double f(void);"), "type 'long double' is not supported");
         assert_eq!(err("wchar_t f(void);"), "type 'wchar_t' is not supported");
         assert_eq!(err("int a(void), b(void);"), "declare one function per declaration");
@@ -2047,7 +2011,7 @@ mod tests {
         // `register` is a parameter's alone, among its type's words.
         assert!(parse_extern("int f(const register int x, int register y);").is_ok());
         for t in ["struct s { register int x; };", "typedef register int n;", "register int f(void);"] {
-            assert_eq!(err(t), "unknown type 'register' — remove macros from copied declarations", "{t}");
+            assert_eq!(err(t), "unknown type 'register' — declare it with a typedef, or remove macros from copied declarations", "{t}");
         }
         assert_eq!(err("int f(int * register p);"), "cannot read this declaration");
         assert_eq!(err("int f(int x) register;"), "expected `;` after the declaration");
@@ -2096,7 +2060,7 @@ mod tests {
         assert_eq!(err("int f(size_t) size_t a;"), "expected `;` after the declaration", "size_t is a type, not a K&R name");
         assert_eq!(err("int (WINAPI *f)(void);"), "only functions can be declared in extern");
         assert!(parse_extern("void f(int (__cdecl *cb)(int));").is_ok());
-        assert_eq!(at("int SQLITE_STDCALL f(void);"), ("unknown type 'SQLITE_STDCALL' — remove macros from copied declarations".into(), "SQLITE_STDCALL".into()));
+        assert_eq!(at("int SQLITE_STDCALL f(void);"), ("unknown type 'SQLITE_STDCALL' — declare it with a typedef, or remove macros from copied declarations".into(), "SQLITE_STDCALL".into()));
         assert_eq!(err("int SOME_MACRO x;"), "only functions can be declared in extern");
         // Type errors point at the type, not at ignored words before it.
         assert_eq!(at("extern struct point f(void);").1, "struct point");
@@ -2173,8 +2137,8 @@ mod tests {
         // One function per head.
         assert_eq!(parse_definition_head("int a(void), b(void)", Dialect::C).unwrap_err().message, "its signature cannot be read");
         // A C++ trailer or an attribute after `)` is not a K&R declaration list.
-        assert_eq!(cpp("int f(Foo) noexcept").message, "unknown type 'Foo' — remove macros from copied declarations");
-        assert_eq!(err("int f(x) __attribute__((pure));"), "unknown type 'x' — remove macros from copied declarations");
+        assert_eq!(cpp("int f(Foo) noexcept").message, "unknown type 'Foo' — declare it with a typedef, or remove macros from copied declarations");
+        assert_eq!(err("int f(x) __attribute__((pure));"), "unknown type 'x' — declare it with a typedef, or remove macros from copied declarations");
         assert_eq!(err("int f(a) register int a;"), "cannot read this declaration");
         // References: only `const std::string&` reads.
         assert_eq!(at_cpp("void f(std::string&& s)"), ("cannot read this declaration".into(), "&".into()));
@@ -2185,7 +2149,7 @@ mod tests {
         // A type word after a complete type is never a name.
         assert_eq!(at("int double f(void);"), ("cannot read the type 'int double'".into(), "double".into()));
         assert_eq!(err("double float(void);"), "cannot read the type 'double float'");
-        assert_eq!(err("int f(DWORD int);"), "cannot read the type 'DWORD int'");
+        assert_eq!(err("int f(size_t int);"), "cannot read the type 'size_t int'");
         assert_eq!(err("unsigned size_t f(void);"), "cannot read the type 'unsigned size_t'");
         assert_eq!(err("int return(int x);"), "cannot read this declaration");
         assert_eq!(cpp("std::string int f(void)").message, "cannot read the type 'std::string int'");
@@ -2199,7 +2163,6 @@ mod tests {
 
     #[test]
     fn spellings_are_the_type_as_written() {
-        assert_eq!(&*one("WINUSERAPI HWND WINAPI FindWindowA(LPCSTR a, LPCSTR b);").ret_spelling, "HWND");
         assert_eq!(&*one("extern size_t strlen(const char *s);").ret_spelling, "size_t");
         assert_eq!(&*one("__declspec(dllimport) int __cdecl g(void);").ret_spelling, "int");
         assert_eq!(&*one("static inline sqlite3* open_it(void);").ret_spelling, "sqlite3*");

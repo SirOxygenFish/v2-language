@@ -860,7 +860,7 @@ mod tests {
         assert_eq!(int_range(4, true), (-2147483648, 2147483647));
         assert_eq!(int_range(8, false), (0, 18446744073709551615));
         let buffers = |decl: &str| super::super::cdecl::parse_extern(decl).unwrap().sigs[0].0.params.iter().map(|p| p.char_buffer).collect::<Vec<_>>();
-        assert_eq!(buffers("void f(char* a, unsigned char* b, CHAR* c, BYTE* d, LPSTR e, uint8_t* g);"), [true; 6]);
-        assert_eq!(buffers("void f(const char* a, char** b, void* c, LPCSTR d, const LPSTR e, int* g);"), [false; 6]);
+        assert_eq!(buffers("void f(char* a, unsigned char* b, uint8_t* g);"), [true; 3]);
+        assert_eq!(buffers("void f(const char* a, char** b, void* c, int* g);"), [false; 4]);
     }
 }

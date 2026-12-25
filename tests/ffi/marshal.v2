@@ -1,6 +1,7 @@
 // What doesn't fit (16.5, 16.6): ConvertError with the argument, its name and C type; R24's
 // extern cases.
 extern "c" as c {
+    typedef char CHAR; typedef char* LPSTR;
     int abs(int x);
     size_t strlen(const char* s);
     void* malloc(size_t n);
