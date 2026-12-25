@@ -1,10 +1,10 @@
 /* What a built program with blocks and the V2 runtime it carries call of each other (INTERNALS
  * 23.6). `build/carried.rs` has the same two structs.
  *
- * Values cross copied, as tagged bytes (host.c's X_* nodes; carried.rs's `Enc` and `Dec`): one
- * buffer a value, allocated with malloc by its sender and freed by its receiver. A handle and a
- * function of a block stay in the runtime, and a V2 function stays in the program: each crosses
- * as an id. */
+ * Values cross copied, as tagged bytes (host.c's X_* nodes; carried.rs's `Enc` and `Dec`): an
+ * answer in a buffer that its sender allocates with malloc and its receiver frees, a call's
+ * arguments in the caller's own, read during the call. A handle and a function of a block stay in
+ * the runtime, and a V2 function stays in the program: each crosses as an id. */
 #ifndef V2HOST_H
 #define V2HOST_H
 
@@ -22,9 +22,9 @@ typedef struct V2At {
     uint32_t file, line, col;
 } V2At;
 
-/* What the program calls. Each returns 0 with the value in *out, 1 with the error in *out, or 2
- * when exit() ran in a V2 function called meanwhile, the code in *out. `id` names a value the
- * runtime keeps for the program until `release`. */
+/* What the program calls. One with an `out` returns 0 with the value in *out, 1 with the error in
+ * *out, or 2 when exit() ran in a V2 function called meanwhile, the code in *out. `id` names a
+ * value the runtime keeps for the program until `release`. */
 typedef struct V2Host {
     /* A block with args is reached (12.1): what comes before they are evaluated (true, or false
      * when the reach is over), then the block with them (a list). */

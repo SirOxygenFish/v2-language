@@ -171,7 +171,7 @@ pub struct V2At {
     col: u32,
 }
 
-/// What the compiled code calls. Each returns 0 with the value in `*out`, 1 with the error in
+/// What the compiled code calls. One with an `out` returns 0 with the value in `*out`, 1 with the error in
 /// `*out`, or 2 when `exit()` ran in a V2 function called meanwhile (its code in `*out`).
 #[repr(C)]
 pub struct V2Host {
