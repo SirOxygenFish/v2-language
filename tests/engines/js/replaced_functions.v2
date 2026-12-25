@@ -1,0 +1,17 @@
+// requires: js
+// A block, or a library it loads, replaced Function.prototype.toString, which V2's worker asks what
+// kind of function it calls or iterates with: both go on when it throws (DOCS 9.2).
+@js {
+    Object.getPrototypeOf(require).toString = function () { throw new Error("replaced") }
+}
+@js lib {
+    class Box { constructor(n) { this.n = n } }
+    function box(n) { return new Box(n) }
+    @export { box }
+}
+import { box } from lib
+print(box(5).n)
+let numbers = @js { new Set([7, 8]) }
+for n in numbers {
+    print(n)
+}

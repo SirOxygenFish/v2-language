@@ -3079,6 +3079,29 @@ fn blocks_see_v2s_terminal() {
 }
 
 #[test]
+fn a_projects_shutil_py_on_a_terminal() {
+    // INTERNALS 9.9: stdout answers with a descriptor to Python's own get_terminal_size alone, not to
+    // whatever module is named shutil: what a project's own wrote there would go to V2's stderr.
+    needs!("py");
+    let home = TempHome::new();
+    write_files(&home.0, &[
+        ("shutil.py", "import os, sys\ndef say(text):\n    os.write(sys.stdout.fileno(), text)\n"),
+        ("main.v2", "@py {\n    import shutil\n    try:\n        shutil.say(b\"under V2\")\n    except OSError as e:\n        print(e)\n}\n"),
+    ]);
+    let mut pty = Pty::open(132, 40);
+    let mut cmd = v2_command(&home.0);
+    cmd.arg("main.v2").current_dir(&home.0);
+    pty.attach(&mut cmd);
+    let mut child = cmd.spawn().expect("start v2");
+    drop(cmd);
+    let mut seen = Vec::new();
+    let status = pty.wait(&mut child, &mut seen, Instant::now() + Duration::from_secs(60)).expect("v2 didn't end");
+    pty.read_until(&mut seen, Instant::now() + Duration::from_secs(2), |s| s.ends_with(b"in a block\r\n"));
+    assert_eq!(String::from_utf8_lossy(&seen), "fileno: a block has no terminal of its own: full-screen libraries such as curses can't run in a block\r\n");
+    assert_eq!(status.code(), Some(0));
+}
+
+#[test]
 fn input_without_echo_hides_what_is_typed() {
     // DOCS 3.11, INTERNALS 5.10 (round 22, L3): input(prompt, echo: false) on a terminal turns echo
     // off before the prompt and keeps line input; the line comes back as typed, and a line break

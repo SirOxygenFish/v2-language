@@ -1,0 +1,5 @@
+// requires: py
+// A get_terminal_size that a project's own shutil.py has is the one that is called (DOCS 7).
+import { get_terminal_size } from py.shutil
+print(get_terminal_size())
+print(@py { import shutil; shutil.get_terminal_size() })

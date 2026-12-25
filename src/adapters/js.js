@@ -122,11 +122,11 @@ let parts = []; // the current frame's earlier chunks, which hold no line break
 let partsLength = 0;
 const chunk = Buffer.allocUnsafe(1 << 20);
 
-// The next frame often comes within microseconds: on Linux recv waits for it awake for a moment,
+// The next frame often comes within microseconds: recv waits for it awake for a moment,
 // reading a non-blocking twin of the protocol pipe (its own open of /proc/self/fd), so a call
-// isn't a sleep and a wake-up each time (6.5). Elsewhere, or if the twin can't be opened, it
-// just blocks. The moment is SPIN_ROUNDS reads, about 50 µs: a count, as a block may replace or
-// freeze the clocks (fake timers).
+// isn't a sleep and a wake-up each time (6.5). If the twin can't be opened, it just blocks. The
+// moment is SPIN_ROUNDS reads, about 50 µs: a count, as a block may replace or freeze the clocks
+// (fake timers).
 const SPIN_ROUNDS = 64;
 const spinFd = (() => {
   try {
@@ -701,7 +701,7 @@ let nextHid = 0;
 function typeName(obj) {
   if (typeof obj === 'symbol') return 'symbol';
   if (typeof obj === 'bigint') return 'bigint';
-  if (typeof obj === 'function') return /^class[\s{]/.test(Function.prototype.toString.call(obj)) ? 'class' : 'function';
+  if (typeof obj === 'function') return isClass(obj) ? 'class' : 'function';
   try {
     const c = obj && obj.constructor;
     if (c && typeof c.name === 'string' && c.name) return c.name;
@@ -1986,9 +1986,11 @@ function handleEntry(hid) {
 // block has its own realm, so they are recognized by name and native code, not identity.
 const PLAIN_NATIVES = new Set(['Number', 'String', 'Boolean', 'Symbol', 'BigInt']);
 const NATIVE_CODE = /\{\s*\[native code\]\s*\}\s*$/;
+// A function's source, by Node's own toString: a library may put another one there.
+const sourceOf = Function.prototype.call.bind(Function.prototype.toString);
 
 function isNative(f) {
-  return typeof f === 'function' && NATIVE_CODE.test(Function.prototype.toString.call(f));
+  return typeof f === 'function' && NATIVE_CODE.test(sourceOf(f));
 }
 
 // Whether a function's source starts with `class`, which can't change: found once per function,
@@ -1998,7 +2000,7 @@ const IS_CLASS = new WeakMap();
 function isClass(f) {
   let known = IS_CLASS.get(f);
   if (known === undefined) {
-    known = /^class[\s{]/.test(Function.prototype.toString.call(f));
+    known = /^class[\s{]/.test(sourceOf(f));
     IS_CLASS.set(f, known);
   }
   return known;
@@ -2390,8 +2392,8 @@ function bye() {
   leave();
 }
 
+// Frames other than requests and replies.
 function dispatchOther(m) {
-  // Frames other than requests and replies; false when there is nothing to do.
   if (m.t === 'release') {
     releaseHandles(Array.isArray(m.h) ? m.h : []);
   } else if (m.t === 'bye') {
