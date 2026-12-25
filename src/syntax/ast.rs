@@ -3,7 +3,6 @@
 use std::rc::Rc;
 
 use super::span::{FileId, Span, UnitLoc};
-use super::token::Delim;
 use crate::ffi::types::Sig;
 
 #[derive(Debug, Clone)]
@@ -341,8 +340,6 @@ pub struct EngineBlock {
     /// The processed body and its location (4.4, 2.3).
     pub body: Rc<str>,
     pub loc: UnitLoc,
-    pub body_span: Span,
-    pub delimiter: Delim,
     pub directives: Directives,
     /// From the `@` to the closing delimiter.
     pub span: Span,
@@ -378,6 +375,16 @@ pub struct EngineImport {
     pub items: ImportItems,
     pub selector: Selector,
     pub span: Span,
+}
+
+impl EngineImport {
+    /// The names it binds (the alias, else the name), each where it is written.
+    pub fn names(&self) -> Vec<(Rc<str>, Span)> {
+        match &self.items {
+            ImportItems::Names(items) => items.iter().map(|i| i.alias.as_ref().map_or_else(|| (i.name.clone(), i.span), |a| (a.text.clone(), a.span))).collect(),
+            ImportItems::Module(alias) => vec![(alias.text.clone(), alias.span)],
+        }
+    }
 }
 
 #[derive(Debug)]

@@ -291,7 +291,7 @@ fn folded(text: &str) -> Option<String> {
 /// A name V2 can write bare: an identifier that is not a keyword (13.4).
 pub fn is_plain_name(s: &str) -> bool {
     let mut cs = s.chars();
-    cs.next().is_some_and(is_ident_start) && cs.all(is_ident_continue) && crate::syntax::token::Kw::from_word(s).is_none()
+    cs.next().is_some_and(is_ident_start) && cs.all(is_ident_continue) && Kw::from_text(s).is_none()
 }
 
 fn is_ident_start(c: char) -> bool {
@@ -369,9 +369,7 @@ impl<'a> Lexer<'a> {
     /// Returns the `:.Nf` format spec that ended an interpolation, if any.
     fn run(&mut self) -> Result<Option<u8>, Diag> {
         loop {
-            while matches!(self.peek(), Some(' ' | '\t')) {
-                self.bump();
-            }
+            self.skip_blanks();
             if self.stack.len() == 1 && self.stack[0].0 == Open::Interp {
                 if let Some(n) = self.format_spec() {
                     return Ok(Some(n));
@@ -418,9 +416,9 @@ impl<'a> Lexer<'a> {
                 c if is_ident_start(c) => self.word(m)?,
                 '0'..='9' => self.number(m)?,
                 '{' => self.open_brace(m),
-                '}' => {
-                    if let Some(fixed) = self.close(m, '}')? {
-                        return Ok(fixed);
+                '}' | ')' | ']' => {
+                    if self.close(m, c)? {
+                        return Ok(None);
                     }
                 }
                 '(' | '[' => {
@@ -429,9 +427,6 @@ impl<'a> Lexer<'a> {
                     self.push(Tok::Op(op), m);
                     let span = self.span_from(m);
                     self.stack.push((open, span));
-                }
-                ')' | ']' => {
-                    self.close(m, c)?;
                 }
                 ';' => {
                     self.bump();
@@ -561,8 +556,7 @@ impl<'a> Lexer<'a> {
     // -- line breaks (3.3) --------------------------------------------------------------------
 
     fn line_break(&mut self, m: Mark) -> Result<(), Diag> {
-        let in_interp = self.stack.iter().any(|(o, _)| *o == Open::Interp);
-        if in_interp && !self.interp_newlines {
+        if !self.interp_newlines {
             return Err(Diag::new(
                 "a line break inside ${…} is only allowed in a \"\"\" string",
                 Span { hi: m.pos as u32 + 1, ..self.span_from(m) },
@@ -636,8 +630,8 @@ impl<'a> Lexer<'a> {
         self.stack.push((open, span));
     }
 
-    /// Close `)`, `]` or `}`. Returns `Some(fixed)` when the `}` ends the current interpolation.
-    fn close(&mut self, m: Mark, c: char) -> Result<Option<Option<u8>>, Diag> {
+    /// Close `)`, `]` or `}`. Returns whether the `}` ended the current interpolation.
+    fn close(&mut self, m: Mark, c: char) -> Result<bool, Diag> {
         let here = self.span_here(1);
         let Some(&(open, open_span)) = self.stack.last() else {
             return Err(Diag::new(format!("unmatched `{c}`"), here));
@@ -662,7 +656,7 @@ impl<'a> Lexer<'a> {
         self.bump();
         self.stack.pop();
         match (c, open) {
-            ('}', Open::Interp) => return Ok(Some(None)),
+            ('}', Open::Interp) => return Ok(true),
             ('}', _) => self.push(Tok::RBrace, m),
             (')', Open::BlockArgs) => {
                 self.push(Tok::Op(Op::RParen), m);
@@ -672,44 +666,12 @@ impl<'a> Lexer<'a> {
             (')', _) => self.push(Tok::Op(Op::RParen), m),
             _ => self.push(Tok::Op(Op::RBracket), m),
         }
-        Ok(None)
+        Ok(false)
     }
 
     // -- operators ----------------------------------------------------------------------------
 
     fn operator(&mut self, m: Mark) -> Result<(), Diag> {
-        const OPS: &[(&str, Op)] = &[
-            ("...", Op::Ellipsis),
-            ("**", Op::StarStar),
-            ("..", Op::DotDot),
-            ("?.", Op::QDot),
-            ("??", Op::QQ),
-            ("=>", Op::FatArrow),
-            ("==", Op::EqEq),
-            ("!=", Op::Ne),
-            ("<=", Op::Le),
-            (">=", Op::Ge),
-            ("&&", Op::AndAnd),
-            ("||", Op::OrOr),
-            ("+=", Op::PlusEq),
-            ("-=", Op::MinusEq),
-            ("*=", Op::StarEq),
-            ("/=", Op::SlashEq),
-            ("%=", Op::PercentEq),
-            ("+", Op::Plus),
-            ("-", Op::Minus),
-            ("*", Op::Star),
-            ("/", Op::Slash),
-            ("%", Op::Percent),
-            ("=", Op::Eq),
-            ("<", Op::Lt),
-            (">", Op::Gt),
-            ("!", Op::Bang),
-            ("?", Op::Question),
-            (":", Op::Colon),
-            (".", Op::Dot),
-            (",", Op::Comma),
-        ];
         let r = self.rest();
         for bad in ["<<", ">>", "&", "|", "^", "~"] {
             if r.starts_with(bad) && !r.starts_with("&&") && !r.starts_with("||") {
@@ -727,9 +689,9 @@ impl<'a> Lexer<'a> {
                 });
             }
         }
-        for &(text, op) in OPS {
-            if r.starts_with(text) {
-                self.bump_n(text.len());
+        for n in [3, 2, 1] {
+            if let Some(op) = r.get(..n).and_then(Op::from_text) {
+                self.bump_n(n);
                 self.push(Tok::Op(op), m);
                 return Ok(());
             }
@@ -766,10 +728,7 @@ impl<'a> Lexer<'a> {
             let after_as = matches!(self.toks.last().map(|t| &t.tok), Some(Tok::Kw(Kw::As)));
             return Err(d.hint(quote_import_hint(self.rest(), after_as, true)));
         }
-        Err(match hint {
-            Some(h) => d.hint(h),
-            None => d,
-        })
+        Err(Diag { hint, ..d })
     }
 
     /// Inside the `{ }` of a V2-level `import { … }` (or `@import { … }`, refused by the parser).
@@ -783,9 +742,7 @@ impl<'a> Lexer<'a> {
 
     fn word(&mut self, m: Mark) -> Result<(), Diag> {
         let start = self.pos;
-        while self.peek().is_some_and(is_ident_continue) {
-            self.bump();
-        }
+        self.eat_word();
         let w = &self.src[start..self.pos];
         if matches!(self.peek(), Some('"' | '\'')) {
             let kind = match w {
@@ -810,7 +767,7 @@ impl<'a> Lexer<'a> {
             }
         }
         let after_dot = matches!(self.toks.last().map(|t| &t.tok), Some(Tok::Op(Op::Dot | Op::QDot)));
-        let tok = match Kw::from_word(w) {
+        let tok = match Kw::from_text(w) {
             Some(k) if !after_dot => Tok::Kw(k),
             _ => Tok::Ident(intern(w)),
         };
@@ -892,13 +849,9 @@ impl<'a> Lexer<'a> {
             }
         }
         if int_part.len() > 1 && int_part.starts_with('0') {
-            let d = Diag::new("a number can't start with 0 (leading zeros)", span);
             let before = self.comma_groups_before(m.pos);
             let hint = if before.is_empty() { None } else { decimal_comma_hint(&[before, vec![text], self.comma_groups_after()].concat()) };
-            return Err(match hint {
-                Some(h) => d.hint(h),
-                None => d,
-            });
+            return Err(Diag { hint, ..Diag::new("a number can't start with 0 (leading zeros)", span) });
         }
         let clean = text.replace('_', "");
         if is_float {
@@ -968,18 +921,15 @@ impl<'a> Lexer<'a> {
         let quote = self.peek().unwrap_or('"');
         let triple = quote == '"' && self.rest().starts_with("\"\"\"");
         let parts = if triple { self.triple_body(kind, m)? } else { self.one_line_body(kind, quote)? };
-        let filled = parts.iter().any(|p| matches!(p, RawPart::Interp { .. }));
-        let tok = match kind {
-            StrKind::Bytes => {
-                let mut out = Vec::new();
-                for p in &parts {
-                    if let RawPart::Lit(raw) = p {
-                        decode_into_bytes(raw, &mut out);
-                    }
-                }
-                Tok::Bytes(out.into())
-            }
-            StrKind::Plain if filled => {
+        let tok = match &parts[..] {
+            // Without a `${…}` the text is one piece.
+            [RawPart::Lit(raw)] => match kind {
+                StrKind::Raw => Tok::Str(raw.as_str().into()),
+                StrKind::Plain => Tok::Str(decode(raw).into()),
+                // Its chars are ASCII, or a \xNN's byte.
+                StrKind::Bytes => Tok::Bytes(decode(raw).chars().map(|c| c as u8).collect()),
+            },
+            _ => {
                 let mut fparts = Vec::new();
                 for p in parts {
                     match p {
@@ -993,19 +943,6 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 Tok::FStr(fparts)
-            }
-            StrKind::Plain | StrKind::Raw => {
-                let mut s = String::new();
-                for p in &parts {
-                    if let RawPart::Lit(raw) = p {
-                        if kind == StrKind::Raw {
-                            s.push_str(raw);
-                        } else {
-                            s.push_str(&decode(raw));
-                        }
-                    }
-                }
-                Tok::Str(s.into())
             }
         };
         self.push(tok, m);
@@ -1069,9 +1006,7 @@ impl<'a> Lexer<'a> {
     /// `"""…"""` with the closing-line dedent rule (3.5).
     fn triple_body(&mut self, kind: StrKind, m: Mark) -> Result<Vec<RawPart>, Diag> {
         self.bump_n(3);
-        while matches!(self.peek(), Some(' ' | '\t')) {
-            self.bump();
-        }
+        self.skip_blanks();
         if self.peek() != Some('\n') {
             return Err(Diag::new(
                 "the text of a \"\"\" string starts on the line after the opening \"\"\"",
@@ -1082,7 +1017,7 @@ impl<'a> Lexer<'a> {
         // Raw content up to the closing quotes, with interpolations already lexed.
         let mut parts: Vec<RawPart> = Vec::new();
         let mut lit = String::new();
-        // Each content line's start (index into its Lit part and the line's mark), for dedent.
+        // Is the line so far only spaces and tabs?
         let mut line_ws_only = true;
         loop {
             if self.rest().starts_with("\"\"\"") {
@@ -1164,7 +1099,7 @@ impl<'a> Lexer<'a> {
                     } else if let Some(stripped) = rest.strip_prefix(w.as_str()) {
                         rest = stripped;
                     } else {
-                        let lo = self.line_offset(m, line_no) as u32;
+                        let lo = self.src.split_inclusive('\n').take(line_no as usize - 1).map(str::len).sum::<usize>() as u32;
                         let span = Span { file: self.file, lo, hi: lo + 1, line: line_no, col: 1 };
                         let start = Span { file: self.file, lo: m.pos as u32, hi: m.pos as u32 + 3, line: m.line, col: m.col };
                         return Err(Diag::new("indented less than the closing \"\"\", or with different tabs/spaces", span)
@@ -1192,22 +1127,6 @@ impl<'a> Lexer<'a> {
             *text = out;
         }
         Ok(parts)
-    }
-
-    /// Byte offset where `line` starts, scanning forward from mark `m` (on an earlier line).
-    fn line_offset(&self, m: Mark, line: u32) -> usize {
-        let mut cur = m.line;
-        let mut pos = m.pos;
-        for (i, b) in self.src.as_bytes()[m.pos..].iter().enumerate() {
-            if cur == line {
-                break;
-            }
-            if *b == b'\n' {
-                cur += 1;
-                pos = m.pos + i + 1;
-            }
-        }
-        pos
     }
 
     /// Validate one escape at a backslash and copy it raw into `lit` (decoded later, after
@@ -1366,16 +1285,14 @@ impl<'a> Lexer<'a> {
         let lm = self.mark();
         match self.peek() {
             Some(c) if is_ident_start(c) => {
-                while self.peek().is_some_and(is_ident_continue) {
-                    self.bump();
-                }
+                self.eat_word();
                 let w = &self.src[lm.pos..self.pos];
                 let shown_tag = scan::canonical_tag(&tag);
                 if w == "func" {
                     return Err(Diag::new(format!("expected {{ or a ``` fence after @{shown_tag}"), self.span_of_mark(at, 1 + tag.len()))
                         .hint(DECORATOR_HINT));
                 }
-                if Kw::from_word(w).is_some() {
+                if Kw::from_text(w).is_some() {
                     return Err(Diag::new(format!("a block label can't be the keyword `{w}`"), self.span_from(lm)));
                 }
                 label = Some((Rc::<str>::from(w), self.span_from(lm)));
@@ -1604,7 +1521,7 @@ impl<'a> Lexer<'a> {
                     text_span,
                     open,
                     close,
-                    delim: Delim::Fence(n.min(255) as u8),
+                    delim: Delim::Fence,
                     starts_in_code: scan::line_states(text, profile),
                 });
             }
@@ -1639,11 +1556,9 @@ impl<'a> Lexer<'a> {
             if !self.peek().is_some_and(is_ident_start) {
                 return Err(Diag::new("expected a name after `as`", self.span_here(1)));
             }
-            while self.peek().is_some_and(is_ident_continue) {
-                self.bump();
-            }
+            self.eat_word();
             let name = &self.src[nm.pos..self.pos];
-            if Kw::from_word(name).is_some() {
+            if Kw::from_text(name).is_some() {
                 return Err(Diag::new(format!("expected a name after `as`, found keyword `{name}`"), self.span_from(nm)));
             }
             self.push(Tok::Ident(intern(name)), nm);
@@ -1871,7 +1786,7 @@ fn check_underscores(digits: &str) -> Result<(), &'static str> {
 }
 
 /// Decode validated escapes in a raw string part.
-fn decode(raw: &str) -> String {
+pub(super) fn decode(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars();
     while let Some(c) = chars.next() {
@@ -1897,28 +1812,6 @@ fn decode(raw: &str) -> String {
         }
     }
     out
-}
-
-fn decode_into_bytes(raw: &str, out: &mut Vec<u8>) {
-    let mut chars = raw.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c as u8);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push(b'\n'),
-            Some('t') => out.push(b'\t'),
-            Some('r') => out.push(b'\r'),
-            Some('0') => out.push(0),
-            Some('x') => {
-                let h: String = chars.by_ref().take(2).collect();
-                out.push(u8::from_str_radix(&h, 16).unwrap_or(0));
-            }
-            Some(other) => out.push(other as u8),
-            None => {}
-        }
-    }
 }
 
 #[cfg(test)]
@@ -2141,11 +2034,6 @@ let n = names
         assert_eq!(err("@ {"), "expected a language tag after @");
         assert_eq!(err("@py for { }"), "a block label can't be the keyword `for`");
         // Labels are names, never strings (3.7).
-        let diag = |src: &str| {
-            let mut sm = SourceMap::new();
-            let id = sm.add(PathBuf::from("t.v2"), "t.v2".into(), src);
-            lex(&sm, id).unwrap_err()
-        };
         for src in ["@py \"\" { }", "@py \"odd name\" { }", "@py 'stats' { }", "let x = @js \"a\"(n: 1) { n }"] {
             let d = diag(src);
             assert_eq!((d.message.as_str(), d.hint.as_deref()), ("a block label can't be a string", Some(LABEL_HINT)), "{src}");
@@ -2165,9 +2053,7 @@ let n = names
         // A decorator on the same line as func, or before it with a comment between.
         assert_eq!(err("@memo func f() {}"), "expected { or a ``` fence after @memo");
         assert_eq!(err("@memo\n// note\nfunc f() {}"), "expected { or a ``` fence after @memo");
-        let mut sm = SourceMap::new();
-        let id = sm.add(PathBuf::from("t.v2"), "t.v2".into(), "@memo func f() {}");
-        let d = lex(&sm, id).unwrap_err();
+        let d = diag("@memo func f() {}");
         assert!(d.hint.as_deref().unwrap_or("").contains("no decorators"));
         // Messages print canonical tags; C1 points at the opening line with a note at the `}`.
         let (msg, line, col) = err_at("let x = 1\n@python stats {\n  x = 1 }");
@@ -2177,19 +2063,15 @@ let n = names
         assert!(lex_str("extern r\"/opt/my\\libs/libx.so\" { int f(void); }").is_ok());
         assert_eq!(err("extern b\"m\" { }"), "the library name must be a plain \"…\" or raw r\"…\" string");
         assert_eq!(err("extern \"m\" as for { }"), "expected a name after `as`, found keyword `for`");
-        let id = sm.add(PathBuf::from("e.v2"), "e.v2".into(), "extern \"m\" {\n  double cos(double x); }");
-        let d = lex(&sm, id).unwrap_err();
+        let d = diag("extern \"m\" {\n  double cos(double x); }");
         assert!(!d.hint.as_deref().unwrap_or("").contains("fence"), "extern has no fence form");
-        let id = sm.add(PathBuf::from("e2.v2"), "e2.v2".into(), "extern \"m\" { double cos(double x); } junk");
-        let d = lex(&sm, id).unwrap_err();
+        let d = diag("extern \"m\" { double cos(double x); } junk");
         assert!(!d.hint.as_deref().unwrap_or("").contains("parentheses"));
     }
 
     #[test]
     fn unterminated_block_points_at_the_at_with_notes() {
-        let mut sm = SourceMap::new();
-        let id = sm.add(PathBuf::from("t.v2"), "t.v2".into(), "print(1)\n\n@py {\n    d = {\n    s = \"\"\"\n");
-        let d = lex(&sm, id).unwrap_err();
+        let d = diag("print(1)\n\n@py {\n    d = {\n    s = \"\"\"\n");
         assert_eq!(d.message, "@py block is never closed");
         assert_eq!((d.span.line, d.span.col), (3, 1));
         let notes: Vec<&str> = d.notes.iter().map(|(t, _)| t.as_str()).collect();
@@ -2201,11 +2083,6 @@ let n = names
     fn a_fence_closed_with_more_on_its_line_is_pointed_at() {
         // Round 23, 4.2: `` ```) `` doesn't close a fence; the never-closed error points at the
         // first line that starts with the closing backticks and goes on, and says what to move.
-        let diag = |src: &str| {
-            let mut sm = SourceMap::new();
-            let id = sm.add(PathBuf::from("t.v2"), "t.v2".into(), src);
-            lex(&sm, id).unwrap_err()
-        };
         let d = diag("t(() => @js ```\n    \"a{\"\n  ```)\nprint(1)\n```), 2\n");
         assert_eq!(d.message, "@js block is never closed");
         let notes: Vec<(&str, u32, u32)> = d.notes.iter().map(|(t, s)| (t.as_str(), s.line, s.col)).collect();
@@ -2291,9 +2168,7 @@ let n = names
         // A Japanese or Chinese input method left on (round 20): its space by code point, its
         // full-width forms with their ASCII ones, its corner quotes as quotes (3.2).
         let both = |src: &str| {
-            let mut sm = SourceMap::new();
-            let id = sm.add(PathBuf::from("t.v2"), "t.v2".into(), src);
-            let d = lex(&sm, id).unwrap_err();
+            let d = diag(src);
             (d.message, d.hint.unwrap_or_default())
         };
         let pair = |m: &str, h: &str| (m.to_string(), h.to_string());
@@ -2327,9 +2202,7 @@ let n = names
         assert_eq!(err("a & b"), "V2 has no bitwise operators");
         assert_eq!(err("a << 1"), "V2 has no bitwise operators");
         // `^` is Python's and JavaScript's xor, and a power in other languages.
-        let mut sm = SourceMap::new();
-        let id = sm.add(PathBuf::from("t.v2"), "t.v2".into(), "print(2 ^ 3)");
-        assert_eq!(lex(&sm, id).unwrap_err().hint.as_deref(), Some("V2 writes a power as 2 ** 3"));
+        assert_eq!(diag("print(2 ^ 3)").hint.as_deref(), Some("V2 writes a power as 2 ** 3"));
         assert_eq!(kinds("a && b || c"), "a && b || c EOF");
     }
 
@@ -2420,11 +2293,6 @@ let n = names
 
     #[test]
     fn copied_markdown_and_ctrl_z_say_what_they_are() {
-        let diag = |src: &str| {
-            let mut sm = SourceMap::new();
-            let id = sm.add(PathBuf::from("t.v2"), "t.v2".into(), src);
-            lex(&sm, id).unwrap_err()
-        };
         assert_eq!(diag("```v2\nprint(1)\n```\n").hint.as_deref(), Some("```v2 and ``` mark an example in a Markdown file: copy only the lines between them"));
         assert_eq!(diag("print(`x`)").hint.as_deref(), Some("V2 writes a template string as \"text ${x}\""));
         let z = diag("print(1)\n\u{1A}");
@@ -2434,11 +2302,7 @@ let n = names
     #[test]
     fn an_unterminated_string_says_why() {
         // 3.2: the cause on the line itself, before the advice for text over several lines.
-        let hint = |src: &str| {
-            let mut sm = SourceMap::new();
-            let id = sm.add(PathBuf::from("t.v2"), "t.v2".into(), src);
-            lex(&sm, id).unwrap_err().hint.unwrap_or_default()
-        };
+        let hint = |src: &str| diag(src).hint.unwrap_or_default();
         assert!(hint("print(\"hello\u{201D})").starts_with("the line has a curly quote \u{201D} where the string should end"));
         assert!(hint("print('it's me')").starts_with("an apostrophe inside '…' ends the string"));
         assert_eq!(hint("let p = \"C:\\temp\\\""), "\\\" is a quote inside the string, so it goes on: write \\\\ for a backslash, and end a path with /, as in \"notes/\"");
@@ -2454,11 +2318,7 @@ let n = names
         assert_eq!(err("9223372036854775809"), "integer literal does not fit in 64 bits");
         assert_eq!(err("007"), "a number can't start with 0 (leading zeros)");
         // `0,05`: a decimal comma before it (2.4).
-        let hint = |src: &str| {
-            let mut sm = SourceMap::new();
-            let id = sm.add(PathBuf::from("t.v2"), "t.v2".into(), src);
-            lex(&sm, id).unwrap_err().hint
-        };
+        let hint = |src: &str| diag(src).hint;
         assert_eq!(hint("let rabatt = 0,05").as_deref(), Some("decimal numbers use a point: write 0.05, not 0,05"));
         assert_eq!(hint("sleep(0,05)").as_deref(), Some("decimal numbers use a point: write 0.05, not 0,05"));
         assert_eq!(hint("f(0, 05)"), None);
@@ -2519,9 +2379,7 @@ let n = names
             ("f(len(xs) // 2, 3)", "len(xs)"),
             ("let h = n // 2 - 1", "n"),
         ] {
-            let mut sm = SourceMap::new();
-            let id = sm.add(PathBuf::from("t.v2"), "t.v2".into(), src);
-            let d = lex(&sm, id).unwrap_err();
+            let d = diag(src);
             assert_eq!(d.message, "`// 2` starts a comment in V2, so this line doesn't divide", "{src}");
             assert_eq!(d.hint.as_deref(), Some(&*format!("V2 divides rounding down with div(a, b), as in div({left}, 2)")), "{src}");
         }
@@ -2592,18 +2450,16 @@ let n = names
         }
         assert!(matches!(&lex_str(r#"b"${b}""#).unwrap()[0], Tok::Bytes(b) if &**b == b"${b}"));
         // An `f` prefix is an error that says what changed; other prefixes are unknown.
-        let diag = |src: &str| {
-            let mut sm = SourceMap::new();
-            let id = sm.add(PathBuf::from("t.v2"), "t.v2".into(), src);
-            let d = lex(&sm, id).unwrap_err();
+        let at = |src: &str| {
+            let d = diag(src);
             (d.message, d.span.col, d.span.hi - d.span.lo, d.hint)
         };
         let drop = "strings fill in ${...} by themselves now: drop the f".to_string();
-        assert_eq!(diag(r#"print(f"x ${y}")"#), (drop.clone(), 7, 1, None));
-        assert_eq!(diag("print(f\"\"\"\n  x\n  \"\"\")"), (drop.clone(), 7, 1, None));
-        assert_eq!(diag(r#"print(f'x')"#), (drop, 7, 1, Some("a '…' string keeps ${…} as text: write \"…\"".into())));
+        assert_eq!(at(r#"print(f"x ${y}")"#), (drop.clone(), 7, 1, None));
+        assert_eq!(at("print(f\"\"\"\n  x\n  \"\"\")"), (drop.clone(), 7, 1, None));
+        assert_eq!(at(r#"print(f'x')"#), (drop, 7, 1, Some("a '…' string keeps ${…} as text: write \"…\"".into())));
         for src in [r#"F"x""#, r#"rf"x""#, r#"fr"x""#] {
-            assert_eq!(diag(src).3.as_deref(), Some("a string takes at most one prefix: r or b (lower-case)"), "{src}");
+            assert_eq!(at(src).3.as_deref(), Some("a string takes at most one prefix: r or b (lower-case)"), "{src}");
         }
         assert!(lex_str("let f = 1\nprint(f, \"x\")").is_ok(), "a name f stays a name");
     }

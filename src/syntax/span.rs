@@ -356,17 +356,14 @@ pub fn absolute_clean(path: &Path) -> PathBuf {
     clean
 }
 
-/// Relative to the current directory with `/` separators when inside it, else absolute, with
-/// control characters escaped (2.1).
+/// Relative to the current directory when inside it, else absolute, with control characters
+/// escaped (2.1).
 pub fn display_path(canonical: &Path) -> Rc<str> {
     if let Ok(cwd) = std::env::current_dir().and_then(std::fs::canonicalize) {
         // Relative to a filesystem root (`cd /`), a path would only lose its first `/`.
         if cwd.parent().is_some() {
-            if let Ok(rel) = canonical.strip_prefix(&cwd) {
-                let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-                if !parts.is_empty() {
-                    return shown_path(&parts.join("/")).into();
-                }
+            if let Some(rel) = canonical.strip_prefix(&cwd).ok().filter(|r| !r.as_os_str().is_empty()) {
+                return shown_path(&rel.to_string_lossy()).into();
             }
         }
     }

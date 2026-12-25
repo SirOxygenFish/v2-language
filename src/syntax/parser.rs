@@ -21,22 +21,13 @@ const MAX_DEPTH: u32 = 256;
 /// is long, and later passes recurse over it.
 const MAX_LINKS: u32 = 10_000;
 
-/// The fixed compiled tags: no block args, exports by name only (4.5, 15.2).
-pub const COMPILED_TAGS: &[&str] = &["c", "cpp", "cxx", "rust", "rs", "zig", "go"];
-
 pub fn parse_program(sm: &SourceMap, toks: Vec<Token>) -> Result<Vec<Stmt>, Diag> {
     let mut p = Parser { sm, toks, pos: 0, depth: 0, links: 0, peak: 0 };
     let result = p.stmts(false).and_then(|stmts| match p.peek() {
         Tok::Eof => Ok(stmts),
         other => Err(Diag::new(format!("unexpected {other}"), p.span())),
     });
-    result.map_err(|d| match d.hint {
-        None => match habit(&p.toks, d.span, sm) {
-            Some(h) => d.hint(h),
-            None => d,
-        },
-        Some(_) => d,
-    })
+    result.map_err(|d| Diag { hint: d.hint.or_else(|| habit(&p.toks, d.span, sm)), ..d })
 }
 
 /// Python's `def f(a, **kwargs)`, written as `func f(a, **kw)` or `(**kw) => …` (2.4).
@@ -188,7 +179,7 @@ fn habit(toks: &[Token], at: Span, sm: &SourceMap) -> Option<String> {
             let before = |back: usize| open_at.and_then(|j| j.checked_sub(back)).map(|j| &toks[j].tok);
             match (before(2), before(1)) {
                 (Some(Tok::Kw(Kw::Func)), Some(Tok::Ident(_))) => KWARGS_PARAM_HINT.into(),
-                _ if open_at.is_some_and(|j| arrow_after(toks, j)) => KWARGS_PARAM_HINT.into(),
+                _ if open_at.is_some_and(|j| matches!(after_parens(toks, j), Some(Tok::Op(Op::FatArrow)))) => KWARGS_PARAM_HINT.into(),
                 (_, Some(Tok::Ident(_) | Tok::Op(Op::RParen | Op::RBracket) | Tok::Str(_))) => KWARGS_HINT.into(),
                 _ => return None,
             }
@@ -414,9 +405,9 @@ fn anonymous_function_before(toks: &[Token], i: usize) -> bool {
     false
 }
 
-/// Whether the `(` at `toks[j]` closes with a `)` that `=>` follows: a short function's
+/// The token after the `)` that closes the `(` at `toks[j]`: `=>` after a short function's
 /// parameters (4.1).
-fn arrow_after(toks: &[Token], j: usize) -> bool {
+fn after_parens(toks: &[Token], j: usize) -> Option<&Tok> {
     let mut depth = 0usize;
     for (k, t) in toks.iter().enumerate().skip(j) {
         match t.tok {
@@ -424,13 +415,13 @@ fn arrow_after(toks: &[Token], j: usize) -> bool {
             Tok::Op(Op::RParen) => {
                 depth -= 1;
                 if depth == 0 {
-                    return matches!(toks.get(k + 1).map(|t| &t.tok), Some(Tok::Op(Op::FatArrow)));
+                    return toks.get(k + 1).map(|t| &t.tok);
                 }
             }
             _ => {}
         }
     }
-    false
+    None
 }
 
 /// A parameter list: the parameters with their defaults, and `...rest`.
@@ -477,24 +468,7 @@ impl<'a> Parser<'a> {
     /// At `(` after the name `lambda`: does a parenthesized list follow that ends in `=>` or a
     /// body `{`, as in another language's `lambda(x) => …`? (16: V2 writes `(x) => …`.)
     fn lambda_follows(&self) -> bool {
-        if !matches!(self.peek(), Tok::Op(Op::LParen)) {
-            return false;
-        }
-        let mut depth = 0usize;
-        for n in 0.. {
-            match self.peek_at(n) {
-                Tok::Op(Op::LParen) => depth += 1,
-                Tok::Op(Op::RParen) => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return matches!(self.peek_at(n + 1), Tok::Op(Op::FatArrow) | Tok::LBrace(_));
-                    }
-                }
-                Tok::Eof => return false,
-                _ => {}
-            }
-        }
-        false
+        self.at_op(Op::LParen) && matches!(after_parens(&self.toks, self.pos), Some(Tok::Op(Op::FatArrow) | Tok::LBrace(_)))
     }
 
     /// After `(`: is it a short function's parameter list, closed by a `)` that `=>` follows
@@ -505,7 +479,7 @@ impl<'a> Parser<'a> {
             (self.peek(), self.peek_at(1)),
             (Tok::Op(Op::RParen | Op::Ellipsis | Op::Star | Op::StarStar), _) | (Tok::Ident(_), Tok::Op(Op::Comma | Op::RParen | Op::Eq))
         );
-        starts && arrow_after(&self.toks, self.pos - 1)
+        starts && matches!(after_parens(&self.toks, self.pos - 1), Some(Tok::Op(Op::FatArrow)))
     }
 
     fn span(&self) -> Span {
@@ -543,6 +517,16 @@ impl<'a> Parser<'a> {
         } else {
             Err(Diag::new(format!("expected `{}`, found {}", op.as_str(), self.peek()), self.span()))
         }
+    }
+
+    /// After an item of a list: its comma, or nothing where the list's `close` follows (`end`).
+    fn comma_or(&mut self, end: bool, close: char) -> Result<(), Diag> {
+        if self.at_op(Op::Comma) {
+            self.bump();
+        } else if !end {
+            return Err(Diag::new(format!("expected `,` or `{close}`, found {}", self.peek()), self.span()));
+        }
+        Ok(())
     }
 
     fn expect_name(&mut self, what: &str) -> Result<Name, Diag> {
@@ -863,13 +847,7 @@ impl<'a> Parser<'a> {
                 StmtKind::Import { path, alias: self.expect_name("a name after `as`")? }
             }
             // Before 11.8 V2 code imported from blocks and packages with `@import`.
-            Tok::DirImport => {
-                let d = Diag::new("in V2 code, @import is written import now", self.span());
-                return Err(match self.rewritten_import() {
-                    Some(stmt) => d.hint(stmt),
-                    None => d,
-                });
-            }
+            Tok::DirImport => return Err(Diag { hint: self.rewritten_import(), ..Diag::new("in V2 code, @import is written import now", self.span()) }),
             Tok::DirExport => {
                 return Err(Diag::new("@export is only valid inside an embedded block", self.span())
                     .hint("modules export every top-level name not starting with _"))
@@ -1066,14 +1044,9 @@ impl<'a> Parser<'a> {
                 };
                 params.push((n, default));
             }
-            if self.at_op(Op::Comma) {
-                self.bump();
-            } else if self.at_op(Op::Colon) {
-                return Err(Diag::new(format!("expected `,` or `)`, found {}", self.peek()), self.span())
-                    .hint("V2 has no type annotations; a default is written with =, as in func f(x, key = 1)"));
-            } else if !self.at_op(Op::RParen) {
-                return Err(Diag::new(format!("expected `,` or `)`, found {}", self.peek()), self.span()));
-            }
+            let typed = self.at_op(Op::Colon);
+            self.comma_or(self.at_op(Op::RParen), ')')
+                .map_err(|d| if typed { d.hint("V2 has no type annotations; a default is written with =, as in func f(x, key = 1)") } else { d })?;
         }
     }
 
@@ -1472,13 +1445,9 @@ impl<'a> Parser<'a> {
                         .note("first given here", prev.span));
                 }
                 args.push((name, value));
-                if self.at_op(Op::Comma) {
-                    self.bump();
-                } else if !self.at_op(Op::RParen) {
-                    return Err(Diag::new(format!("expected `,` or `)`, found {}", self.peek()), self.span()).hint(args_hint));
-                }
+                self.comma_or(self.at_op(Op::RParen), ')').map_err(|d| d.hint(args_hint))?;
             }
-            if COMPILED_TAGS.contains(&&*tag) && !args.is_empty() {
+            if directives::COMPILED_TAGS.contains(&&*tag) && !args.is_empty() {
                 return Err(Diag::new("compiled blocks take no args — @export a function and call it with arguments", open));
             }
         }
@@ -1489,17 +1458,7 @@ impl<'a> Parser<'a> {
         let processed = directives::process(self.sm, &raw, &tag)?;
         // A block arg may not share a name with what an inner @import binds (12.1, 13.7).
         for imp in &processed.directives.imports {
-            let bound: Vec<(Rc<str>, Span)> = match &imp.items {
-                ImportItems::Names(items) => items
-                    .iter()
-                    .map(|i| match &i.alias {
-                        Some(a) => (a.text.clone(), a.span),
-                        None => (i.name.clone(), i.span),
-                    })
-                    .collect(),
-                ImportItems::Module(alias) => vec![(alias.text.clone(), alias.span)],
-            };
-            for (name, at) in bound {
+            for (name, at) in imp.names() {
                 if let Some((arg, _)) = args.iter().find(|(n, _)| n.text == name) {
                     return Err(Diag::new(format!("'{name}' is already declared in this block"), arg.span)
                         .note("also bound by this @import", at));
@@ -1513,8 +1472,6 @@ impl<'a> Parser<'a> {
             args,
             body: processed.body,
             loc: processed.loc,
-            body_span: raw.text_span,
-            delimiter: raw.delim,
             directives: processed.directives,
             span: at.to(raw.close),
         }))
@@ -1564,33 +1521,33 @@ impl<'a> Parser<'a> {
         Ok(Expr { kind: ExprKind::Ternary(Box::new(cond), Box::new(a), Box::new(b)), span })
     }
 
-    /// Operands that `next` reads, with `op` between them, joined from the left by `make`.
-    fn joined(&mut self, op: Op, next: impl Fn(&mut Self) -> Result<Expr, Diag>, make: impl Fn(Box<Expr>, Box<Expr>) -> ExprKind) -> Result<Expr, Diag> {
+    /// Operands that `next` reads, with one of `ops` between them, joined from the left by `make`.
+    fn joined(&mut self, ops: &[Op], next: impl Fn(&mut Self) -> Result<Expr, Diag>, make: impl Fn(Op, Span, Box<Expr>, Box<Expr>) -> ExprKind) -> Result<Expr, Diag> {
         let mark = self.chain_begin();
         let mut e = next(self)?;
         let mut h = self.operand_height();
-        while self.at_op(op) {
+        while let Some(&op) = ops.iter().find(|op| self.at_op(**op)) {
             self.chain_link(&mark, h)?;
-            self.bump();
+            let s = self.bump().span;
             let r = next(self)?;
             h = self.after_link(h);
             let span = e.span.to(r.span);
-            e = Expr { kind: make(Box::new(e), Box::new(r)), span };
+            e = Expr { kind: make(op, s, Box::new(e), Box::new(r)), span };
         }
         self.chain_end(mark, h);
         Ok(e)
     }
 
     fn coalesce(&mut self) -> Result<Expr, Diag> {
-        self.joined(Op::QQ, Self::or, ExprKind::Coalesce)
+        self.joined(&[Op::QQ], Self::or, |_, _, l, r| ExprKind::Coalesce(l, r))
     }
 
     fn or(&mut self) -> Result<Expr, Diag> {
-        self.joined(Op::OrOr, Self::and, ExprKind::Or)
+        self.joined(&[Op::OrOr], Self::and, |_, _, l, r| ExprKind::Or(l, r))
     }
 
     fn and(&mut self) -> Result<Expr, Diag> {
-        self.joined(Op::AndAnd, Self::equality, ExprKind::And)
+        self.joined(&[Op::AndAnd], Self::equality, |_, _, l, r| ExprKind::And(l, r))
     }
 
     fn binary(&mut self, op: BinOp, op_span: Span, l: Expr, r: Expr) -> Expr {
@@ -1654,44 +1611,18 @@ impl<'a> Parser<'a> {
     }
 
     fn additive(&mut self) -> Result<Expr, Diag> {
-        let mark = self.chain_begin();
-        let mut e = self.term()?;
-        let mut h = self.operand_height();
-        loop {
-            let op = match self.peek() {
-                Tok::Op(Op::Plus) => BinOp::Add,
-                Tok::Op(Op::Minus) => BinOp::Sub,
-                _ => break,
-            };
-            self.chain_link(&mark, h)?;
-            let s = self.bump().span;
-            let r = self.term()?;
-            h = self.after_link(h);
-            e = self.binary(op, s, e, r);
-        }
-        self.chain_end(mark, h);
-        Ok(e)
+        self.joined(&[Op::Plus, Op::Minus], Self::term, |op, s, l, r| ExprKind::Binary(if op == Op::Plus { BinOp::Add } else { BinOp::Sub }, s, l, r))
     }
 
     fn term(&mut self) -> Result<Expr, Diag> {
-        let mark = self.chain_begin();
-        let mut e = self.unary()?;
-        let mut h = self.operand_height();
-        loop {
-            let op = match self.peek() {
-                Tok::Op(Op::Star) => BinOp::Mul,
-                Tok::Op(Op::Slash) => BinOp::Div,
-                Tok::Op(Op::Percent) => BinOp::Rem,
-                _ => break,
+        self.joined(&[Op::Star, Op::Slash, Op::Percent], Self::unary, |op, s, l, r| {
+            let op = match op {
+                Op::Star => BinOp::Mul,
+                Op::Slash => BinOp::Div,
+                _ => BinOp::Rem,
             };
-            self.chain_link(&mark, h)?;
-            let s = self.bump().span;
-            let r = self.unary()?;
-            h = self.after_link(h);
-            e = self.binary(op, s, e, r);
-        }
-        self.chain_end(mark, h);
-        Ok(e)
+            ExprKind::Binary(op, s, l, r)
+        })
     }
 
     fn unary(&mut self) -> Result<Expr, Diag> {
@@ -1833,11 +1764,7 @@ impl<'a> Parser<'a> {
                 }
                 args.push(if spread { Arg::Spread(value) } else { Arg::Pos(value) });
             }
-            if self.at_op(Op::Comma) {
-                self.bump();
-            } else if !self.at_op(Op::RParen) {
-                return Err(Diag::new(format!("expected `,` or `)`, found {}", self.peek()), self.span()));
-            }
+            self.comma_or(self.at_op(Op::RParen), ')')?;
         }
     }
 
@@ -1885,11 +1812,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                     items.push(self.expr()?);
-                    if self.at_op(Op::Comma) {
-                        self.bump();
-                    } else if !self.at_op(Op::RBracket) {
-                        return Err(Diag::new(format!("expected `,` or `]`, found {}", self.peek()), self.span()));
-                    }
+                    self.comma_or(self.at_op(Op::RBracket), ']')?;
                 }
                 ExprKind::List(items)
             }
@@ -1952,11 +1875,7 @@ impl<'a> Parser<'a> {
             }
             self.expect_op(Op::Colon)?;
             entries.push((key, self.expr()?));
-            if self.at_op(Op::Comma) {
-                self.bump();
-            } else if !matches!(self.peek(), Tok::RBrace) {
-                return Err(Diag::new(format!("expected `,` or `}}`, found {}", self.peek()), self.span()));
-            }
+            self.comma_or(matches!(self.peek(), Tok::RBrace), '}')?;
         }
     }
 
@@ -1984,12 +1903,9 @@ impl<'a> Parser<'a> {
                         return Err(Diag::new(ONLY_FIXED, colon).hint(format_hint(spec, written)));
                     }
                     if !matches!(sub.peek(), Tok::RBrace) || sub.pos + 1 != sub.toks.len() {
-                        let d = Diag::new(format!("expected `}}` to close the ${{…}}, found {}", sub.peek()), sub.span());
                         // `${3,5:.2f}`: a decimal comma.
-                        return Err(match decimal_comma(&sub.toks, sub.pos, self.sm) {
-                            Some(h) => d.hint(h),
-                            None => d,
-                        });
+                        let hint = decimal_comma(&sub.toks, sub.pos, self.sm);
+                        return Err(Diag { hint, ..Diag::new(format!("expected `}}` to close the ${{…}}, found {}", sub.peek()), sub.span()) });
                     }
                     out.push(FPart::Expr { expr, fixed });
                 }

@@ -13,7 +13,7 @@ use super::Diag;
 
 pub fn check(program: &[Stmt]) -> Vec<Diag> {
     let mut c = Checker { diags: Vec::new(), labels: HashMap::new(), scopes: Vec::new(), tail: None };
-    c.body(&program.iter().collect::<Vec<_>>(), Ctx { in_loop: false, in_func: false }, &[], Kind::Plain);
+    c.body(program, Ctx { in_loop: false, in_func: false }, &[], Kind::Plain);
     c.diags.sort_by_key(|d| (d.span.file.0, d.span.lo));
     c.diags
 }
@@ -45,7 +45,7 @@ struct Checker {
 impl Checker {
     /// One body: names declared directly in it (seeded with what the body introduces:
     /// parameters, loop variables, the catch name) must be unique (DOCS 3.3).
-    fn body(&mut self, stmts: &[&Stmt], ctx: Ctx, introduced: &[&Name], kind: Kind) {
+    fn body(&mut self, stmts: &[Stmt], ctx: Ctx, introduced: &[&Name], kind: Kind) {
         self.scopes.push(HashMap::new());
         for n in introduced {
             self.declare(n.text.clone(), n.span);
@@ -131,97 +131,36 @@ impl Checker {
         self.diags.push(Diag::new("this expression's value is not used", e.span).hint(hint));
     }
 
-    fn body_of(&mut self, body: &Body, ctx: Ctx, introduced: &[&Name]) {
-        self.body_kind(body, ctx, introduced, Kind::Plain);
-    }
-
-    fn body_kind(&mut self, body: &Body, ctx: Ctx, introduced: &[&Name], kind: Kind) {
-        let stmts: Vec<&Stmt> = body.stmts.iter().collect();
-        self.body(&stmts, ctx, introduced, kind);
-    }
-
     fn stmt(&mut self, s: &Stmt, ctx: Ctx) {
         match &s.kind {
-            StmtKind::Let(_, e) => {
-                if let Some(e) = e {
-                    self.expr(e, ctx);
-                }
-            }
-            StmtKind::Const(_, e) | StmtKind::Throw(e) => self.expr(e, ctx),
-            StmtKind::Lang { entries, .. } => entries.iter().for_each(|(_, e)| self.expr(e, ctx)),
-            StmtKind::Expr(e) => {
-                self.unused_value(e);
-                self.expr(e, ctx);
-            }
+            StmtKind::Expr(e) => self.unused_value(e),
             StmtKind::Break if !ctx.in_loop => self.diags.push(Diag::new("break outside a loop", s.span)),
             StmtKind::Continue if !ctx.in_loop => self.diags.push(Diag::new("continue outside a loop", s.span)),
-            StmtKind::Break | StmtKind::Continue => {}
-            StmtKind::Return(e) => {
-                if !ctx.in_func {
-                    self.diags.push(Diag::new("return outside a function", s.span));
-                }
-                if let Some(e) = e {
-                    self.expr(e, ctx);
-                }
-            }
-            StmtKind::Assign { target, value, .. } => {
-                match target {
-                    Target::Name(..) => {}
-                    Target::Member(obj, _) => self.expr(obj, ctx),
-                    Target::Index(obj, index, _) => {
-                        self.expr(obj, ctx);
-                        self.expr(index, ctx);
-                    }
-                }
-                self.expr(value, ctx);
-            }
-            StmtKind::If { arms, else_ } => {
-                for (cond, body) in arms {
-                    self.expr(cond, ctx);
-                    self.body_of(body, ctx, &[]);
-                }
-                if let Some(b) = else_ {
-                    self.body_of(b, ctx, &[]);
-                }
-            }
-            StmtKind::While { cond, body } => {
-                self.expr(cond, ctx);
-                self.body_kind(body, Ctx { in_loop: true, ..ctx }, &[], Kind::Loop);
-            }
-            StmtKind::For { first, second, iter, body } => {
-                match iter {
-                    ForIter::Value(e) => self.expr(e, ctx),
-                    ForIter::Range(a, b) => {
-                        self.expr(a, ctx);
-                        self.expr(b, ctx);
-                    }
-                }
-                let mut vars = vec![first];
-                if let Some(s) = second {
-                    vars.push(s);
-                }
-                self.body_kind(body, Ctx { in_loop: true, ..ctx }, &vars, Kind::Loop);
-            }
-            StmtKind::Try { body, catch, finally } => {
-                self.body_of(body, ctx, &[]);
-                if let Some((name, b)) = catch {
-                    let names: Vec<&Name> = name.iter().collect();
-                    self.body_of(b, ctx, &names);
-                }
-                if let Some(b) = finally {
-                    self.body_of(b, ctx, &[]);
-                }
-            }
+            StmtKind::Return(_) if !ctx.in_func => self.diags.push(Diag::new("return outside a function", s.span)),
             StmtKind::Func(f) => self.func(f),
-            StmtKind::Import { .. } | StmtKind::Extern(_) => {}
             StmtKind::EngineImport(imp) => {
                 if let Selector::V2 { span } = &imp.selector {
                     self.diags.push(Diag::new("the v2 selector is only valid inside a block", *span));
                 }
                 self.reserved_selector(&imp.selector);
             }
-            StmtKind::Block(b) => self.block(b, ctx),
+            StmtKind::Block(b) => return self.block(b, ctx),
+            _ => {}
         }
+        let is_loop = matches!(s.kind, StmtKind::While { .. } | StmtKind::For { .. });
+        let (inner, kind) = if is_loop { (Ctx { in_loop: true, ..ctx }, Kind::Loop) } else { (ctx, Kind::Plain) };
+        s.parts(&mut |p| match p {
+            Part::Expr(e) => self.expr(e, ctx),
+            Part::Body(b) => {
+                // What the body starts with: a loop's variables, a catch's error.
+                let introduced: Vec<&Name> = match &s.kind {
+                    StmtKind::For { first, second, .. } => std::iter::once(first).chain(second).collect(),
+                    StmtKind::Try { catch: Some((Some(n), c)), .. } if std::ptr::eq(b, c) => vec![n],
+                    _ => Vec::new(),
+                };
+                self.body(&b.stmts, inner, &introduced, kind);
+            }
+        });
     }
 
     fn func(&mut self, f: &FuncDecl) {
@@ -231,12 +170,9 @@ impl Checker {
                 self.expr(d, ctx);
             }
         }
-        let mut introduced: Vec<&Name> = f.params.iter().map(|(n, _)| n).collect();
-        if let Some(r) = &f.rest {
-            introduced.push(r);
-        }
+        let introduced: Vec<&Name> = f.params.iter().map(|(n, _)| n).chain(&f.rest).collect();
         match &f.body {
-            FuncBody::Block(b) => self.body_kind(b, ctx, &introduced, Kind::Func),
+            FuncBody::Block(b) => self.body(&b.stmts, ctx, &introduced, Kind::Func),
             FuncBody::Expr(e) => self.expr(e, ctx),
         }
     }
@@ -297,16 +233,7 @@ pub(crate) fn declarations(s: &Stmt) -> Vec<(Rc<str>, Span)> {
         StmtKind::Let(n, _) | StmtKind::Const(n, _) => vec![(n.text.clone(), n.span)],
         StmtKind::Func(f) => f.name.iter().map(|n| (n.text.clone(), n.span)).collect(),
         StmtKind::Import { alias, .. } => vec![(alias.text.clone(), alias.span)],
-        StmtKind::EngineImport(imp) => match &imp.items {
-            ImportItems::Names(items) => items
-                .iter()
-                .map(|i| match &i.alias {
-                    Some(a) => (a.text.clone(), a.span),
-                    None => (i.name.clone(), i.span),
-                })
-                .collect(),
-            ImportItems::Module(alias) => vec![(alias.text.clone(), alias.span)],
-        },
+        StmtKind::EngineImport(imp) => imp.names(),
         StmtKind::Extern(x) => match &x.alias {
             Some(a) => vec![(a.text.clone(), a.span)],
             None => x.decls.iter().zip(&x.decl_spans).map(|(d, sp)| (d.name.clone(), *sp)).collect(),

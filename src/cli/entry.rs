@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::runtime::error::did_you_mean;
-use crate::syntax::span::{os_message, shown_path};
+use crate::syntax::span::{absolute_clean, os_message, shown_path};
 
 /// Words people type expecting a command V2 doesn't have; with no such file they get a hint.
 const NOT_COMMANDS: &[&str] = &[
@@ -39,21 +39,13 @@ fn entry_lines(file: &str, rest: &[&str], command: &str) -> Option<Vec<String>> 
         }
         Ok(m) if m.len() > DATA_LIMIT && path.extension().is_some_and(|x| !x.eq_ignore_ascii_case("v2")) => Some(vec![
             format!("'{file}' is {} MB and isn't a .v2 script", m.len().div_ceil(1 << 20)),
-            format!("to give it to a script, type: v2 SCRIPT.v2 {}", quoted(file)),
+            format!("to give it to a script, type: v2 SCRIPT.v2 {}", shell_word(file)),
         ]),
         Ok(_) => None,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(missing_message(file, path, rest, command)),
-        Err(_) => other_message(file, path),
+        // Through a link in a loop. Else the loader says what the OS said.
+        Err(_) => crate::runtime::module::link_problem(path).map(|link| vec![format!("cannot find '{file}'"), link_line(file, path, &link)]),
     }
-}
-
-/// FILE that the OS can't even look for: through a link in a loop. `None`: the loader says what the
-/// OS said.
-fn other_message(file: &str, path: &Path) -> Option<Vec<String>> {
-    if let Some(link) = crate::runtime::module::link_problem(path) {
-        return Some(vec![format!("cannot find '{file}'"), link_line(file, path, &link)]);
-    }
-    None
 }
 
 /// The line for a link on FILE's way that leads nowhere or in a loop, and what fixes it.
@@ -66,23 +58,20 @@ fn link_line(file: &str, path: &Path, link: &crate::runtime::module::LinkProblem
 fn folder_message(file: &str, path: &Path, command: &str) -> Vec<String> {
     // What the command does: `check` or `build`, and `v2` alone runs.
     let what = command.strip_prefix("v2 ").unwrap_or("run");
+    let sep = if file.ends_with('/') { "" } else { "/" };
     let scripts = match v2_files(path) {
         Ok(s) => s,
         // A folder V2 may not list (a deny on it): not one without .v2 files.
         Err(e) => {
-            let sep = if file.ends_with('/') { "" } else { "/" };
             return vec![
                 format!("'{file}' is a folder, not a script, and V2 can't list it: {}", os_message(&e)),
-                format!("{what} a .v2 file in it by its name: {command} {}", quoted(&format!("{file}{sep}FILE.v2"))),
+                format!("{what} a .v2 file in it by its name: {command} {}", shell_word(&format!("{file}{sep}FILE.v2"))),
             ];
         }
     };
     let pick = scripts.iter().find(|n| n.eq_ignore_ascii_case("main.v2")).or(scripts.first());
     match pick {
-        Some(name) => {
-            let sep = if file.ends_with('/') { "" } else { "/" };
-            vec![format!("'{file}' is a folder, not a script"), format!("{what} one of its .v2 files, for example: {command} {}", quoted(&format!("{file}{sep}{name}")))]
-        }
+        Some(name) => vec![format!("'{file}' is a folder, not a script"), format!("{what} one of its .v2 files, for example: {command} {}", shell_word(&format!("{file}{sep}{name}")))],
         None => {
             // An editor's `hallo.v2.txt`, as `v2 hallo.v2` inside that folder says too.
             let saved_txt = std::fs::read_dir(path).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).find(|n| n.ends_with(".v2.txt"));
@@ -131,7 +120,7 @@ fn missing_message(file: &str, path: &Path, rest: &[&str], command: &str) -> Vec
         while let Some(parent) = missing.parent().filter(|p| !p.as_os_str().is_empty() && !p.is_dir()) {
             missing = parent.to_path_buf();
         }
-        let shown = std::env::current_dir().map(|cwd| absolute_shown(&cwd.join(&missing))).unwrap_or_else(|_| missing.display().to_string());
+        let shown = std::env::current_dir().map(|cwd| absolute_clean(&cwd.join(&missing)).display().to_string()).unwrap_or_else(|_| missing.display().to_string());
         let name = missing.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let parent = missing.parent().filter(|p| !p.as_os_str().is_empty()).map_or_else(|| PathBuf::from("."), Path::to_path_buf);
         let folders: Vec<String> = std::fs::read_dir(&parent)
@@ -152,22 +141,6 @@ fn missing_message(file: &str, path: &Path, rest: &[&str], command: &str) -> Vec
     vec![first, missing_hint(file, path, &folder, rest, command)]
 }
 
-/// A path as messages show it, made absolute against the current folder and with `.` and `..`
-/// resolved where they can be, but not required to exist.
-fn absolute_shown(p: &Path) -> String {
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other),
-        }
-    }
-    out.display().to_string()
-}
-
 /// The one hint for a missing FILE: the command it looks like, the file it probably meant, or
 /// what is there.
 fn missing_hint(file: &str, path: &Path, folder: &Path, rest: &[&str], command: &str) -> String {
@@ -178,7 +151,7 @@ fn missing_hint(file: &str, path: &Path, folder: &Path, rest: &[&str], command: 
         match word.as_str() {
             "run" | "exec" | "start" => {
                 return match next {
-                    Some(script) => format!("there is no '{file}' command: to run {script}, type: v2 {}", quoted(script)),
+                    Some(script) => format!("there is no '{file}' command: to run {script}, type: v2 {}", shell_word(script)),
                     None => format!("there is no '{file}' command: to run a script, type: v2 FILE (for example: v2 hello.v2)"),
                 };
             }
@@ -204,7 +177,7 @@ fn missing_hint(file: &str, path: &Path, folder: &Path, rest: &[&str], command: 
     }
     if bare && !with_v2 {
         if let Some(twin) = crate::runtime::module::unicode_twin(folder, &format!("{name}.v2")) {
-            return format!("{twin}, and run {command} {}", quoted(&crate::runtime::module::composed_v2(file, &name)));
+            return format!("{twin}, and run {command} {}", shell_word(&crate::runtime::module::composed_v2(file, &name)));
         }
     }
     // `v2 mein spiel.v2`, `v2 my mod [v1].v2 arg`: the shell split a name with spaces; the
@@ -222,7 +195,7 @@ fn missing_hint(file: &str, path: &Path, folder: &Path, rest: &[&str], command: 
     let cased = commands.into_iter().find(|c| *c == word);
     if let Some(command) = cased.or_else(|| did_you_mean(&word, commands)).filter(|_| plain) {
         let rest = match (command, next) {
-            ("check", Some(script)) => format!(" {}", quoted(script)),
+            ("check", Some(script)) => format!(" {}", shell_word(script)),
             ("check", None) => " FILE".to_string(),
             ("cache", _) => " clean".to_string(),
             _ => String::new(),
@@ -302,10 +275,6 @@ pub fn shell_word(s: &str) -> String {
     } else {
         format!("\"{s}\"")
     }
-}
-
-fn quoted(s: &str) -> String {
-    shell_word(s)
 }
 
 /// A note for a file in another language given to V2, printed after its errors: `None` for
@@ -450,7 +419,7 @@ mod tests {
         let x = format!("{folder}/x.v2");
         assert_eq!(hint(&x), format!("there is no folder {}: there is a '{folder_nfd}' whose name looks the same but is written in {how}: rename it", d.join(folder).display()));
         // FILE without its .v2 (third pass): the note ends with the run that works once renamed.
-        let with_v2 = quoted(&format!("{}.v2", at(file)));
+        let with_v2 = shell_word(&format!("{}.v2", at(file)));
         assert_eq!(hint(file), format!("there is a '{file_nfd}.v2' whose name looks the same but is written in {how}: rename it, and run v2 {with_v2}"));
         let checked = entry_error(&at(file), &[], "v2 check").unwrap();
         assert!(checked.ends_with(&format!(": rename it, and run v2 check {with_v2}")), "{checked}");
@@ -470,7 +439,7 @@ mod tests {
         std::fs::remove_file(d.join(format!("{file}.v2"))).unwrap();
         // A decomposed name given for a composed `naïve.v2`: the run, with the name composed.
         std::fs::write(d.join("na\u{ef}ve.v2"), "").unwrap();
-        let composed = quoted(&format!("{}.v2", at("na\u{ef}ve")));
+        let composed = shell_word(&format!("{}.v2", at("na\u{ef}ve")));
         assert_eq!(hint("nai\u{308}ve"), format!("there is a 'na\u{ef}ve.v2' whose name looks the same, but the name given is written in {how}: type it again, and run v2 {composed}"));
         assert!(entry_error(&at("na\u{ef}ve.v2"), &[], "v2").is_none());
         // Renamed as the notes say: found, and the run they name works.
@@ -495,10 +464,10 @@ there is a 'hallo.v2.txt': your editor added '.txt', so rename it to 'hallo.v2'"
         std::fs::write(d.join("main.v2"), "").unwrap();
         let m = entry_error(&shown, &[], "v2").unwrap();
         let want = format!("{shown}/main.v2");
-        assert!(m.ends_with(&format!("run one of its .v2 files, for example: v2 {}", quoted(&want))), "{m}");
+        assert!(m.ends_with(&format!("run one of its .v2 files, for example: v2 {}", shell_word(&want))), "{m}");
         // `v2 check folder` suggests checking, not running.
         let m = entry_error(&shown, &[], "v2 check").unwrap();
-        assert!(m.ends_with(&format!("check one of its .v2 files, for example: v2 check {}", quoted(&want))), "{m}");
+        assert!(m.ends_with(&format!("check one of its .v2 files, for example: v2 check {}", shell_word(&want))), "{m}");
     }
 
     #[test]

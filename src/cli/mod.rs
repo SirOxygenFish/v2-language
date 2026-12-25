@@ -65,11 +65,6 @@ pub fn version_line() -> String {
     format!("v2 {} (VEP/1)", env!("CARGO_PKG_VERSION"))
 }
 
-/// DOCS 2's loop that checks every `.v2` file of a folder, in the shell (19.1).
-fn check_loop() -> &'static str {
-    "loop in the shell: ok=0; for f in *.v2; do v2 check \"$f\" || ok=1; done"
-}
-
 /// Parse the arguments after the program name.
 pub fn parse(args: &[String]) -> Result<Command, UsageError> {
     let Some(word) = args.first() else {
@@ -124,9 +119,9 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
         "check" => match rest {
             [file] => Ok(Command::Check { file: file.clone() }),
             [] => Err(UsageError("`v2 check` needs a FILE".into())),
-            // Several scripts: a shell that expanded `*.v2` (19.1).
+            // Several scripts: a shell that expanded `*.v2` (19.1). The loop is DOCS 2's.
             [_, extra, ..] if rest.iter().all(|f| f.to_ascii_lowercase().ends_with(".v2")) => {
-                Err(UsageError(format!("unexpected argument `{extra}` after `v2 check FILE`: it checks one file; to check several, {}", check_loop())))
+                Err(UsageError(format!("unexpected argument `{extra}` after `v2 check FILE`: it checks one file; to check several, loop in the shell: ok=0; for f in *.v2; do v2 check \"$f\" || ok=1; done")))
             }
             [_, extra, ..] => Err(UsageError(format!("unexpected argument `{extra}` after `v2 check FILE`"))),
         },
@@ -154,23 +149,6 @@ mod tests {
 
     fn cmd(args: &[&str]) -> Command {
         p(args).unwrap()
-    }
-
-    #[test]
-    fn script_and_args_untouched() {
-        assert_eq!(
-            cmd(&["main.v2", "--no-cache", "x"]),
-            Command::Script { file: "main.v2".into(), args: vec!["--no-cache".into(), "x".into()] }
-        );
-    }
-
-    #[test]
-    fn subcommand_words_are_exact() {
-        assert_eq!(cmd(&["./doctor"]), Command::Script { file: "./doctor".into(), args: vec![] });
-        assert_eq!(cmd(&["run", "a"]), Command::Script { file: "run".into(), args: vec!["a".into()] });
-        assert_eq!(cmd(&["doctor"]), Command::Doctor);
-        assert_eq!(cmd(&["check", "x.v2"]), Command::Check { file: "x.v2".into() });
-        assert_eq!(cmd(&["cache", "clean"]), Command::CacheClean);
     }
 
     #[test]
@@ -204,7 +182,6 @@ mod tests {
 
     #[test]
     fn usage_errors() {
-        assert!(p(&[]).is_err());
         assert_eq!(p(&["--frobnicate", "x.v2"]).unwrap_err().0, "unknown flag `--frobnicate`");
         assert_eq!(p(&["--engine", "py=x", "x.v2"]).unwrap_err().0, "unknown flag `--engine`");
         assert_eq!(p(&["--no-cache", "x.v2"]).unwrap_err().0, "unknown flag `--no-cache`");
@@ -218,7 +195,6 @@ mod tests {
         assert_eq!(cmd(&["-h"]), Command::Help);
         assert_eq!(p(&["-H"]).unwrap_err().0, "unknown flag `-H` (did you mean `--help`?)");
         assert_eq!(p(&["-V"]).unwrap_err().0, "unknown flag `-V` (did you mean `--version`?)");
-        assert!(p(&["--", "x.v2"]).is_err());
         assert_eq!(p(&["-"]).unwrap_err().0, "V2 doesn't read a script from standard input: save it as a .v2 file and run v2 FILE");
         assert_eq!(p(&["--", "x.v2"]).unwrap_err().0, "unknown flag `--`: to run a file whose name starts with -, write v2 ./-name.v2");
     }

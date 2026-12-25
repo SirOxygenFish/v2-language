@@ -81,10 +81,7 @@ fn address_limit() -> Option<libc::rlim_t> {
 /// the heap, and deep recursion ends in an abort ("memory allocation of 104 bytes failed")
 /// instead of V2's stack error.
 fn stack_cap() -> usize {
-    if let Some(limit) = address_limit() {
-        return usize::try_from(limit / 4).unwrap_or(usize::MAX);
-    }
-    usize::MAX
+    address_limit().map_or(usize::MAX, |limit| (limit / 4) as usize)
 }
 
 /// Exit code for usage and configuration errors (INTERNALS 18.5, 19.1).
@@ -258,17 +255,10 @@ pub(crate) fn load_config(start: &std::path::Path) -> Result<config::Config, i32
 }
 
 fn panic_message(info: &std::panic::PanicHookInfo<'_>) -> String {
-    let payload = info.payload();
-    let text = if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "unknown panic".to_string()
-    };
+    let text = info.payload_as_str().unwrap_or("unknown panic");
     match info.location() {
         Some(loc) => format!("{text} ({}:{})", loc.file(), loc.line()),
-        None => text,
+        None => text.to_string(),
     }
 }
 

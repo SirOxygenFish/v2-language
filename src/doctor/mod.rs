@@ -15,7 +15,7 @@ use crate::engines::spec::install_hint;
 use crate::engines::process::stop_if_interrupted;
 use crate::runtime::error::{render_diag, render_error, ErrorValue};
 use crate::runtime::module;
-use crate::syntax::span::{FileId, LoadError, SourceMap, Span};
+use crate::syntax::span::{shown_path, FileId, LoadError, SourceMap, Span};
 use crate::engines::imports::FileScope;
 use crate::runtime::builtins::BUILTINS;
 use crate::runtime::env;
@@ -63,16 +63,10 @@ impl Checker {
         self.problems.push(Problem { met: self.files, lo: 0, text });
     }
 
-    /// An import problem, shown as the `ImportError` the run would raise there (6.4), control
-    /// characters escaped (2.1).
-    fn import_error(&mut self, message: String, at: Span) {
-        self.import_error_hint(message, None, at);
-    }
-
-    /// `import_error` with the hint the run would give (a file another program has locked).
-    fn import_error_hint(&mut self, message: String, hint: Option<&str>, at: Span) {
+    /// An `ImportError` (6.4) or a `NameError` (5.9), as a run would raise it there, with its hint.
+    fn error(&mut self, kind: &str, message: impl Into<Rc<str>>, hint: Option<&str>, at: Span) {
         self.errors += 1;
-        let e = ErrorValue::new("ImportError", crate::syntax::span::shown_path(&message));
+        let e = ErrorValue::new(kind, message);
         if let Some(h) = hint {
             let _ = e.hint.set(h.into());
         }
@@ -81,9 +75,9 @@ impl Checker {
         self.problems.push(Problem { met: self.met[&at.file.0], lo: at.lo, text });
     }
 
-    /// Parse and check one file; its import sites, or `None` when it doesn't parse (a file that
-    /// fails to parse is reported and its imports are skipped, 19.3 step 1).
-    fn enter(&mut self, id: FileId) -> Option<Vec<(Rc<str>, Span)>> {
+    /// Parse and check one file; its import sites, none when it doesn't parse (a file that fails to
+    /// parse is reported and its imports are skipped, 19.3 step 1).
+    fn enter(&mut self, id: FileId) -> Vec<(Rc<str>, Span)> {
         self.files += 1;
         self.met.insert(id.0, self.files);
         let mut program = match lexer::lex(&self.sm, id).and_then(|toks| parser::parse_program(&self.sm, toks)) {
@@ -91,14 +85,14 @@ impl Checker {
             Err(d) => {
                 self.diag(&d);
                 self.stopped = true;
-                return None;
+                return Vec::new();
             }
         };
         for d in static_check::check(&program) {
             self.diag(&d);
         }
         self.undeclared(&mut program);
-        Some(module::import_sites(&program))
+        module::import_sites(&program)
     }
 
     /// 19.3 step 3: each name nothing declares, once per line, as the NameError a run reaching it
@@ -134,11 +128,7 @@ impl Checker {
             errors.push((text, u.span));
         }
         for (text, at) in errors {
-            self.errors += 1;
-            let e = ErrorValue::new("NameError", text);
-            let _ = e.span.set(at);
-            let text = render_error(&self.sm, &e);
-            self.problems.push(Problem { met: self.met[&at.file.0], lo: at.lo, text });
+            self.error("NameError", text, None, at);
         }
     }
 
@@ -146,18 +136,9 @@ impl Checker {
     /// chain can be longer than the host stack).
     fn walk(&mut self, entry: FileId) {
         // The files being checked, outermost first, and the same as a set.
-        let mut frames: Vec<Frame> = Vec::new();
-        let mut open: HashSet<PathBuf> = HashSet::new();
         let path = self.sm.file(entry).path.clone();
-        match self.enter(entry) {
-            Some(sites) => {
-                open.insert(path.clone());
-                frames.push((entry, path, sites.into_iter()));
-            }
-            None => {
-                self.done.insert(path);
-            }
-        }
+        let mut open = HashSet::from([path.clone()]);
+        let mut frames: Vec<Frame> = vec![(entry, path, self.enter(entry).into_iter())];
         while let Some((id, _, sites)) = frames.last_mut() {
             let id = *id;
             let Some((spec, at)) = sites.next() else {
@@ -169,7 +150,7 @@ impl Checker {
             let canonical = match module::locate(&self.sm, id, &spec) {
                 Ok(p) => p,
                 Err((msg, hint)) => {
-                    self.import_error_hint(msg, hint.as_deref(), at);
+                    self.error("ImportError", shown_path(&msg), hint.as_deref(), at);
                     continue;
                 }
             };
@@ -181,25 +162,20 @@ impl Checker {
                     .chain(std::iter::once(&canonical))
                     .map(|p| module::shown(p).to_string())
                     .collect();
-                self.import_error(format!("circular import: {}", chain.join(" -> ")), at);
+                self.error("ImportError", shown_path(&format!("circular import: {}", chain.join(" -> "))), None, at);
                 continue;
             }
             if self.done.contains(&canonical) {
                 continue;
             }
             match self.sm.load(&canonical) {
-                Ok(next) => match self.enter(next) {
-                    Some(sites) => {
-                        open.insert(canonical.clone());
-                        frames.push((next, canonical, sites.into_iter()));
-                    }
-                    None => {
-                        self.done.insert(canonical);
-                    }
-                },
+                Ok(next) => {
+                    open.insert(canonical.clone());
+                    frames.push((next, canonical, self.enter(next).into_iter()));
+                }
                 Err(LoadError::Io(msg, hint)) => {
                     self.done.insert(canonical);
-                    self.import_error_hint(format!("cannot import '{spec}': {msg}"), hint, at);
+                    self.error("ImportError", shown_path(&format!("cannot import '{spec}': {msg}")), hint, at);
                 }
                 Err(LoadError::NotUtf8 { display, line, col, message }) => {
                     self.done.insert(canonical);
@@ -255,11 +231,7 @@ pub fn check(file: &str) -> i32 {
     }
     let stopped = if c.stopped { " (a file with a syntax error shows only that error: fix it, then check again)" } else { "" };
     stdoutln!("check {display}: {}, {}{stopped}", plural(c.files, "file"), plural(c.errors, "error"));
-    if c.errors > 0 {
-        1
-    } else {
-        0
-    }
+    i32::from(c.errors > 0)
 }
 
 /// `v2 doctor` (19.2): every engine resolved with fresh probes, as a table on stdout, then
@@ -447,7 +419,6 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
                         "lua" => "Lua",
                         _ => "program",
                     };
-                    // A batch file passed over in a \\server\share folder: the program is fine.
                     let fix = crate::engines::resolve::probe_fix(&id, &nf.skipped, &crate::engines::spec::startup_variables(&id));
                     notes.push(match fix {
                         Some(fix) => format!("{id}: fix: {fix}"),
@@ -471,17 +442,10 @@ pub fn doctor(cfg: Rc<Config>) -> i32 {
     }
     // COMMAND goes last, so a long path (a venv deep in a project) runs on past the row instead of
     // pushing the other columns apart.
-    const ORDER: [usize; 5] = [0, 1, 3, 4, 2];
     let widths: Vec<usize> = (0..5).map(|c| rows.iter().map(|r| r[c].chars().count()).max().unwrap_or(0) + 2).collect();
     for row in &rows {
-        let mut line = String::new();
-        for (i, &c) in ORDER.iter().enumerate() {
-            if i + 1 < ORDER.len() {
-                line.push_str(&format!("{:<width$}", row[c], width = widths[c]));
-            } else {
-                line.push_str(&row[c]);
-            }
-        }
+        let mut line: String = [0, 1, 3, 4].iter().map(|&c| format!("{:<width$}", row[c], width = widths[c])).collect();
+        line.push_str(&row[2]);
         stdoutln!("{}", line.trim_end());
     }
     // Another user's v2.toml on the way up (18.1).

@@ -10,7 +10,7 @@ use super::ast::{Directives, EngineImport, ExportItem, Exports, ImportItem, Impo
 use super::lexer::LABEL_HINT;
 use super::scan::{canonical_tag, profile_for, Profile};
 use super::span::{FileId, SourceMap, Span, UnitLoc};
-use super::token::{Delim, Kw, RawBody};
+use super::token::{BraceKind, Delim, Kw, Op, RawBody, Tok};
 use super::Diag;
 
 /// The processed body of one block.
@@ -20,8 +20,8 @@ pub struct Processed {
     pub directives: Directives,
 }
 
-/// Tags whose `@export` items are function names only (4.4, 15.2).
-const COMPILED_TAGS: &[&str] = &["c", "cpp", "cxx", "rust", "rs", "zig", "go"];
+/// The fixed compiled tags: no block args, exports by function name only (4.4, 4.5, 15.2).
+pub(super) const COMPILED_TAGS: &[&str] = &["c", "cpp", "cxx", "rust", "rs", "zig", "go"];
 
 struct Line {
     text: String,
@@ -78,7 +78,7 @@ pub fn process(sm: &SourceMap, raw: &RawBody, tag: &str) -> Result<Processed, Di
                 lines.push(Line { text: l.into(), offset: base + o, in_code: state(i), header_line: false });
             }
         }
-        Delim::Fence(_) => {
+        Delim::Fence => {
             first_line = raw.open.line + 1;
             let n = if text.is_empty() || text.ends_with('\n') { pieces.len() - 1 } else { pieces.len() };
             for (i, &(o, l)) in pieces.iter().enumerate().take(n) {
@@ -122,11 +122,7 @@ pub fn process(sm: &SourceMap, raw: &RawBody, tag: &str) -> Result<Processed, Di
             if let Some((k, c)) = before.char_indices().next().filter(|_| before.chars().all(blank)) {
                 let lo = (lines[i].offset + lead + k) as u32;
                 let (shown, hint) = super::lexer::shown_char(c);
-                let d = Diag::new(format!("unexpected character {shown}"), sm.span(file, lo, lo + c.len_utf8() as u32));
-                return Err(match hint {
-                    Some(h) => d.hint(h),
-                    None => d,
-                });
+                return Err(Diag { hint, ..Diag::new(format!("unexpected character {shown}"), sm.span(file, lo, lo + c.len_utf8() as u32)) });
             }
             let lo = (lines[i].offset + lead + at) as u32;
             return Err(Diag::new(format!("{word} goes on a line of its own"), sm.span(file, lo, lo + word.len() as u32)));
@@ -157,11 +153,7 @@ pub fn process(sm: &SourceMap, raw: &RawBody, tag: &str) -> Result<Processed, Di
         if let Some((i, c)) = line.text[..lead].char_indices().find(|&(_, c)| !matches!(c, ' ' | '\t' | '\x0c')) {
             let (name, hint) = super::lexer::shown_char(c);
             let at = line.offset as u32 + i as u32;
-            let d = Diag::new(format!("unexpected character {name} in the block's indentation"), sm.span(file, at, at + c.len_utf8() as u32));
-            return Err(match hint {
-                Some(h) => d.hint(h),
-                None => d,
-            });
+            return Err(Diag { hint, ..Diag::new(format!("unexpected character {name} in the block's indentation"), sm.span(file, at, at + c.len_utf8() as u32)) });
         }
     }
 
@@ -185,48 +177,36 @@ pub fn process(sm: &SourceMap, raw: &RawBody, tag: &str) -> Result<Processed, Di
             line.text.clear();
         }
     }
+    // With no code line `m` is 0, and nothing is cut.
     let m = code.iter().map(|&k| lead_of(&lines[k].text)).min().unwrap_or(0);
-    if let Some(&first) = code.first() {
-        let prefix = lines[first].text[..m].to_string();
-        for &k in &code[1..] {
-            if lines[k].text[..m] != prefix {
-                // The shown lines don't show their indentation: say what each starts with.
-                let lead = |t: &str| indent_words(&t[..lead_of(t)]);
-                let hint = format!(
-                    "this line starts with {}, the block's first code line with {}: indent every line the same way",
-                    lead(&lines[k].text),
-                    lead(&lines[first].text)
-                );
-                return Err(Diag::new("block indentation mixes tabs and spaces", sm.span(file, lines[k].offset as u32, lines[k].offset as u32 + 1))
-                    .note("the first code line of the block", sm.span(file, lines[first].offset as u32, lines[first].offset as u32 + 1))
-                    .hint(hint));
-            }
+    let prefix = code.first().map_or(String::new(), |&k| lines[k].text[..m].to_string());
+    for &k in &code {
+        if lines[k].text[..m] != prefix {
+            // The shown lines don't show their indentation: say what each starts with.
+            let first = code[0];
+            let lead = |t: &str| indent_words(&t[..lead_of(t)]);
+            let hint = format!(
+                "this line starts with {}, the block's first code line with {}: indent every line the same way",
+                lead(&lines[k].text),
+                lead(&lines[first].text)
+            );
+            return Err(Diag::new("block indentation mixes tabs and spaces", sm.span(file, lines[k].offset as u32, lines[k].offset as u32 + 1))
+                .note("the first code line of the block", sm.span(file, lines[first].offset as u32, lines[first].offset as u32 + 1))
+                .hint(hint));
         }
-        let mut kept = Vec::new();
-        for (k, line) in lines.iter_mut().enumerate() {
-            if line.header_line || line.text.is_empty() {
-                continue;
-            }
-            if line.text.starts_with(&prefix) {
-                line.text.drain(..m);
-            } else {
-                kept.push(k as u32 + 1);
-            }
-        }
-        let escaped = escapes.iter().map(|&(k, lead)| (k as u32 + 1, if kept.contains(&(k as u32 + 1)) { lead + 1 } else { lead - m + 1 } as u32)).collect();
-        return Ok(finish(lines, first_line, header_col.unwrap_or(m as u32 + 1), (m as u32, kept, escaped), directives));
     }
-    let escaped = escapes.iter().map(|&(k, lead)| (k as u32 + 1, lead as u32 + 1)).collect();
-    Ok(finish(lines, first_line, header_col.unwrap_or(1), (0, Vec::new(), escaped), directives))
-}
-
-fn finish(
-    lines: Vec<Line>,
-    first_line: u32,
-    body_col: u32,
-    (dedent_width, kept, escaped): (u32, Vec<u32>, Vec<(u32, u32)>),
-    directives: Directives,
-) -> Processed {
+    let mut kept = Vec::new();
+    for (k, line) in lines.iter_mut().enumerate() {
+        if line.header_line || line.text.is_empty() {
+            continue;
+        }
+        if line.text.starts_with(&prefix) {
+            line.text.drain(..m);
+        } else {
+            kept.push(k as u32 + 1);
+        }
+    }
+    let escaped = escapes.iter().map(|&(k, lead)| (k as u32 + 1, if kept.contains(&(k as u32 + 1)) { lead + 1 } else { lead - m + 1 } as u32)).collect();
     let line_count = lines.len() as u32;
     let body: String = if lines.iter().all(|l| l.text.is_empty()) {
         String::new()
@@ -235,11 +215,11 @@ fn finish(
         s.push('\n');
         s
     };
-    Processed {
+    Ok(Processed {
         body: body.into(),
-        loc: UnitLoc { body_first_line: first_line, body_col, dedent_width, line_count, kept: kept.into(), escaped: escaped.into() },
+        loc: UnitLoc { body_first_line: first_line, body_col: header_col.unwrap_or(m as u32 + 1), dedent_width: m as u32, line_count, kept: kept.into(), escaped },
         directives,
-    }
+    })
 }
 
 /// `@export {` or `@import {` after code on a line, where it would reach the other language as
@@ -264,43 +244,24 @@ fn is_directive(t: &str, word: &str) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Directive-mode lexing and parsing (4.4 step 2)
 
-#[derive(Clone, Debug, PartialEq)]
-enum DK {
-    Export,
-    Import,
-    LBrace,
-    RBrace,
-    Comma,
-    Star,
-    Dot,
-    At(Rc<str>),
-    Name(Rc<str>),
-    /// A V2 keyword (3.2); right after `.` it lexes as a `Name` instead.
-    Kw(Rc<str>),
-    Str(Rc<str>),
-    /// A line break outside `{ }`: the directive ends.
-    End,
-}
-
 struct DTok {
-    kind: DK,
+    /// A `Newline` is a line break outside `{ }`: the directive ends.
+    kind: Tok,
     span: Span,
     /// Index of the body line the token is on.
     line: usize,
 }
 
-struct DirParser<'a> {
+struct DirParser {
     toks: Vec<DTok>,
     pos: usize,
-    sm: &'a SourceMap,
-    file: FileId,
     lex_error: Option<Diag>,
 }
 
-impl<'a> DirParser<'a> {
+impl DirParser {
     /// Lex one directive starting at `lines[first]`, byte `start`. Inside `{ }` it continues over
     /// line breaks; outside, the first line break ends it. `#` and `//` start a comment.
-    fn new(sm: &'a SourceMap, file: FileId, lines: &[Line], first: usize, start: usize) -> DirParser<'a> {
+    fn new(sm: &SourceMap, file: FileId, lines: &[Line], first: usize, start: usize) -> DirParser {
         let mut toks = Vec::new();
         let mut depth = 0i32;
         let mut lex_error = None;
@@ -323,15 +284,15 @@ impl<'a> DirParser<'a> {
                     '/' if rest.starts_with("//") => break,
                     '{' => {
                         depth += 1;
-                        (DK::LBrace, 1)
+                        (Tok::LBrace(BraceKind::Dict), 1)
                     }
                     '}' => {
                         depth -= 1;
-                        (DK::RBrace, 1)
+                        (Tok::RBrace, 1)
                     }
-                    ',' => (DK::Comma, 1),
-                    '*' => (DK::Star, 1),
-                    '.' => (DK::Dot, 1),
+                    ',' => (Tok::Op(Op::Comma), 1),
+                    '*' => (Tok::Op(Op::Star), 1),
+                    '.' => (Tok::Op(Op::Dot), 1),
                     '@' => {
                         // TAG is [A-Za-z_][A-Za-z0-9_]* (3.6).
                         let starts_ok = rest[1..].chars().next().is_some_and(|c| c == '_' || c.is_ascii_alphabetic());
@@ -341,24 +302,24 @@ impl<'a> DirParser<'a> {
                             String::new()
                         };
                         match word.as_str() {
-                            "export" => (DK::Export, 7),
-                            "import" => (DK::Import, 7),
+                            "export" => (Tok::DirExport, 7),
+                            "import" => (Tok::DirImport, 7),
                             "" => {
                                 lex_error.get_or_insert(Diag::new("expected a language tag after @", span(col, col + 1)));
                                 break 'lines;
                             }
-                            w => (DK::At(w.into()), 1 + w.len()),
+                            w => (Tok::AtTag(w.into()), 1 + w.len()),
                         }
                     }
                     '"' | '\'' => match dir_string(rest, false) {
-                        Ok((s, n)) => (DK::Str(s.into()), n),
+                        Ok((s, n)) => (Tok::Str(s.into()), n),
                         Err((msg, at)) => {
                             lex_error.get_or_insert(Diag::new(msg, span(col + at, col + at + 1)));
                             break 'lines;
                         }
                     },
                     'r' if matches!(rest[1..].chars().next(), Some('"' | '\'')) => match dir_string(&rest[1..], true) {
-                        Ok((s, n)) => (DK::Str(s.into()), n + 1),
+                        Ok((s, n)) => (Tok::Str(s.into()), n + 1),
                         Err((msg, at)) => {
                             lex_error.get_or_insert(Diag::new(msg, span(col + 1 + at, col + 2 + at)));
                             break 'lines;
@@ -374,8 +335,11 @@ impl<'a> DirParser<'a> {
                             );
                             break 'lines;
                         }
-                        let after_dot = matches!(toks.last(), Some(DTok { kind: DK::Dot, .. }));
-                        let kind = if Kw::from_word(w).is_some() && !after_dot { DK::Kw(w.into()) } else { DK::Name(w.into()) };
+                        let after_dot = matches!(toks.last(), Some(DTok { kind: Tok::Op(Op::Dot), .. }));
+                        let kind = match Kw::from_text(w) {
+                            Some(k) if !after_dot => Tok::Kw(k),
+                            _ => Tok::Ident(w.into()),
+                        };
                         (kind, n)
                     }
                     other => {
@@ -385,7 +349,7 @@ impl<'a> DirParser<'a> {
                         // list gets the comma. Any other character, or one before the `{` (a
                         // docstring's `@export – marks it`), gets the @@export one: the line may
                         // be the block's own text.
-                        let opened = depth > 0 || toks.iter().any(|t| t.kind == DK::LBrace);
+                        let opened = depth > 0 || toks.iter().any(|t| matches!(t.kind, Tok::LBrace(_)));
                         let after = &rest[len..];
                         let (shown, hint) = crate::syntax::lexer::shown_char(other);
                         let hint = match other {
@@ -398,18 +362,14 @@ impl<'a> DirParser<'a> {
                             }
                             _ => None,
                         };
-                        let d = Diag::new(format!("unexpected character {shown} in a directive"), span(col, col + len));
-                        let d = match hint {
-                            Some(h) => d.hint(h),
-                            None => d,
-                        };
+                        let d = Diag { hint, ..Diag::new(format!("unexpected character {shown} in a directive"), span(col, col + len)) };
                         // JavaScript's `$x` in an `@import { }` or `@export { }` list goes in quotes.
-                        let after_as = matches!(toks.last(), Some(DTok { kind: DK::Kw(w), .. }) if &**w == "as");
+                        let after_as = matches!(toks.last(), Some(DTok { kind: Tok::Kw(Kw::As), .. }));
                         let d = match toks.first().map(|t| &t.kind) {
-                            Some(DK::Import) if other == '$' && depth > 0 => d.hint(crate::syntax::lexer::quote_import_hint(rest, after_as, false)),
+                            Some(Tok::DirImport) if other == '$' && depth > 0 => d.hint(crate::syntax::lexer::quote_import_hint(rest, after_as, false)),
                             // `@export { show as $s }`: a rename, which @export can't do.
-                            Some(DK::Export) if other == '$' && depth > 0 && after_as => d.hint(rename_hint(toks.len().checked_sub(2).map(|i| &toks[i].kind))),
-                            Some(DK::Export) if other == '$' && depth > 0 => {
+                            Some(Tok::DirExport) if other == '$' && depth > 0 && after_as => d.hint(rename_hint(toks.len().checked_sub(2).map(|i| &toks[i].kind))),
+                            Some(Tok::DirExport) if other == '$' && depth > 0 => {
                                 let name: String = rest.chars().take_while(|c| *c == '$' || *c == '_' || c.is_alphanumeric()).collect();
                                 d.hint(format!("write a name that isn't a V2 name in quotes: @export {{ {name:?} }}"))
                             }
@@ -424,20 +384,20 @@ impl<'a> DirParser<'a> {
             }
             if depth <= 0 {
                 let end = span(text.len(), text.len());
-                toks.push(DTok { kind: DK::End, span: end, line: li });
+                toks.push(DTok { kind: Tok::Newline, span: end, line: li });
                 break;
             }
             li += 1;
             col = 0;
         }
-        if toks.last().is_none_or(|t| t.kind != DK::End) {
+        if !matches!(toks.last(), Some(DTok { kind: Tok::Newline, .. })) {
             let (line, span) = toks.last().map(|t| (t.line, t.span)).unwrap_or((first, sm.span(file, lines[first].offset as u32, lines[first].offset as u32)));
-            toks.push(DTok { kind: DK::End, span: Span { lo: span.hi, ..span }, line });
+            toks.push(DTok { kind: Tok::Newline, span: Span { lo: span.hi, ..span }, line });
         }
-        DirParser { toks, pos: 0, sm, file, lex_error }
+        DirParser { toks, pos: 0, lex_error }
     }
 
-    fn peek(&self) -> &DK {
+    fn peek(&self) -> &Tok {
         &self.toks[self.pos].kind
     }
 
@@ -460,7 +420,7 @@ impl<'a> DirParser<'a> {
         }
         let start = self.span();
         match self.peek().clone() {
-            DK::Export => {
+            Tok::DirExport => {
                 self.bump();
                 let exports = out.exports.get_or_insert_with(Exports::default);
                 exports.at.get_or_insert(start);
@@ -472,21 +432,20 @@ impl<'a> DirParser<'a> {
                 out.imports.push(import);
             }
         }
-        if *self.peek() != DK::End {
+        if !matches!(self.peek(), Tok::Newline) {
             return Err(Diag::new("unexpected text after the directive", self.span())
                 .hint("only a comment (# or //) may follow a directive on its line"));
         }
-        let _ = (self.sm, self.file);
         Ok(self.toks[self.pos].line)
     }
 
     fn export_list(&mut self, exports: &mut Exports, compiled: bool) -> Result<(), Diag> {
-        if *self.peek() != DK::LBrace {
+        if !matches!(self.peek(), Tok::LBrace(_)) {
             // A Python decorator named `export` (`@export.something`) is the language's own line.
             return Err(Diag::new("expected { after @export", self.span()).hint("a line that starts with @export is V2's; for code of the block's own language that starts with @export, write @@export"));
         }
         let open = self.bump().span;
-        if *self.peek() == DK::RBrace {
+        if matches!(self.peek(), Tok::RBrace) {
             return Err(Diag::new("an @export list can't be empty", open));
         }
         loop {
@@ -494,46 +453,47 @@ impl<'a> DirParser<'a> {
             let span = t.span;
             let item = t.kind.clone();
             match item.clone() {
-                DK::Star => {
+                Tok::Op(Op::Star) => {
                     exports.star.get_or_insert(span);
                 }
                 // Keywords are accepted bare here: they name foreign functions (4.4).
-                DK::Name(n) | DK::Kw(n) => push_export(exports, n, span)?,
+                Tok::Ident(n) => push_export(exports, n, span)?,
+                Tok::Kw(k) => push_export(exports, k.as_str().into(), span)?,
                 // Compiled blocks export functions by name (15.2).
-                DK::Str(_) if compiled => {
+                Tok::Str(_) if compiled => {
                     return Err(Diag::new("compiled blocks export functions by name", span)
                         .hint("export a wrapper function with a plain signature"))
                 }
-                DK::Str(s) => push_export(exports, s, span)?,
-                DK::End => return Err(Diag::new("unterminated @export list", open)),
-                other => return Err(Diag::new(format!("expected a name in the @export list, found {}", describe(&other)), span)),
+                Tok::Str(s) => push_export(exports, s, span)?,
+                Tok::Newline => return Err(Diag::new("unterminated @export list", open)),
+                other => return Err(Diag::new(format!("expected a name in the @export list, found {other}"), span)),
             }
             match self.peek().clone() {
-                DK::Comma => {
+                Tok::Op(Op::Comma) => {
                     self.bump();
-                    if *self.peek() == DK::RBrace {
+                    if matches!(self.peek(), Tok::RBrace) {
                         self.bump();
                         return Ok(());
                     }
                 }
-                DK::RBrace => {
+                Tok::RBrace => {
                     self.bump();
                     return Ok(());
                 }
-                DK::End => return Err(Diag::new("unterminated @export list", open)),
+                Tok::Newline => return Err(Diag::new("unterminated @export list", open)),
                 // JavaScript's `export { show as pyshow }`.
-                DK::Kw(k) if &*k == "as" => {
+                Tok::Kw(Kw::As) => {
                     return Err(Diag::new("expected `,` or `}` in the @export list, found keyword `as`", self.span()).hint(rename_hint(Some(&item))))
                 }
-                other => return Err(Diag::new(format!("expected `,` or `}}` in the @export list, found {}", describe(&other)), self.span())),
+                other => return Err(Diag::new(format!("expected `,` or `}}` in the @export list, found {other}"), self.span())),
             }
         }
     }
 
     fn import(&mut self, start: Span, tag: &str) -> Result<EngineImport, Diag> {
-        if *self.peek() == DK::LBrace {
+        if matches!(self.peek(), Tok::LBrace(_)) {
             let open = self.bump().span;
-            if *self.peek() == DK::Star {
+            if matches!(self.peek(), Tok::Op(Op::Star)) {
                 return Err(Diag::new("@import needs a list of names", self.span()).hint("list the names: @import { mean } from …"));
             }
             let items = {
@@ -542,15 +502,16 @@ impl<'a> DirParser<'a> {
                     let t = self.bump();
                     let span = t.span;
                     let name = match t.kind.clone() {
-                        DK::Name(n) | DK::Str(n) => n,
-                        DK::Kw(k) => {
+                        Tok::Ident(n) | Tok::Str(n) => n,
+                        Tok::Kw(k) => {
+                            let k = k.as_str();
                             return Err(Diag::new(format!("expected a name in the @import list, found keyword `{k}`"), span)
                                 .hint(format!("quote a name that is a V2 keyword: \"{k}\"")))
                         }
-                        DK::End => return Err(Diag::new("unterminated @import list", open)),
-                        other => return Err(Diag::new(format!("expected a name in the @import list, found {}", describe(&other)), span)),
+                        Tok::Newline => return Err(Diag::new("unterminated @import list", open)),
+                        other => return Err(Diag::new(format!("expected a name in the @import list, found {other}"), span)),
                     };
-                    let alias = if matches!(self.peek(), DK::Kw(w) if &**w == "as") {
+                    let alias = if matches!(self.peek(), Tok::Kw(Kw::As)) {
                         self.bump();
                         Some(self.name("a name after `as`")?)
                     } else {
@@ -558,24 +519,21 @@ impl<'a> DirParser<'a> {
                     };
                     items.push(ImportItem { name, alias, span });
                     match self.peek().clone() {
-                        DK::Comma => {
+                        Tok::Op(Op::Comma) => {
                             self.bump();
-                            if *self.peek() == DK::RBrace {
+                            if matches!(self.peek(), Tok::RBrace) {
                                 break;
                             }
                         }
-                        DK::RBrace => break,
-                        DK::End => return Err(Diag::new("unterminated @import list", open)),
-                        other => return Err(Diag::new(format!("expected `,` or `}}` in the @import list, found {}", describe(&other)), self.span())),
+                        Tok::RBrace => break,
+                        Tok::Newline => return Err(Diag::new("unterminated @import list", open)),
+                        other => return Err(Diag::new(format!("expected `,` or `}}` in the @import list, found {other}"), self.span())),
                     }
                 }
                 ImportItems::Names(items)
             };
-            if *self.peek() != DK::RBrace {
-                return Err(Diag::new("expected `}` to close the @import list", self.span()));
-            }
             self.bump();
-            if !matches!(self.peek(), DK::Kw(w) if &**w == "from") {
+            if !matches!(self.peek(), Tok::Kw(Kw::From)) {
                 return Err(Diag::new("expected `from` after the @import list", self.span()));
             }
             self.bump();
@@ -593,7 +551,7 @@ impl<'a> DirParser<'a> {
     fn whole_module_hint(&mut self, tag: &str) -> String {
         let names = "import names instead: @import { … } from …".to_string();
         let Ok(Selector::Module { lang, path }) = self.selector() else { return names };
-        if !matches!(self.peek(), DK::Kw(w) if &**w == "as") {
+        if !matches!(self.peek(), Tok::Kw(Kw::As)) {
             return names;
         }
         self.bump();
@@ -620,11 +578,11 @@ impl<'a> DirParser<'a> {
         let t = self.bump();
         let span = t.span;
         match t.kind.clone() {
-            DK::At(tag) => {
+            Tok::AtTag(tag) => {
                 let tag = Name::new(tag, span);
-                if *self.peek() == DK::Dot {
+                if matches!(self.peek(), Tok::Op(Op::Dot)) {
                     self.bump();
-                    if let DK::Str(_) = self.peek() {
+                    if matches!(self.peek(), Tok::Str(_)) {
                         return Err(Diag::new("a block label can't be a string", self.span()).hint(LABEL_HINT));
                     }
                     let label = self.segment()?;
@@ -633,11 +591,11 @@ impl<'a> DirParser<'a> {
                     Ok(Selector::Union { tag })
                 }
             }
-            DK::Name(n) => {
-                if *self.peek() == DK::Dot {
+            Tok::Ident(n) => {
+                if matches!(self.peek(), Tok::Op(Op::Dot)) {
                     let lang = Name::new(n, span);
                     let mut path = Vec::new();
-                    while *self.peek() == DK::Dot {
+                    while matches!(self.peek(), Tok::Op(Op::Dot)) {
                         self.bump();
                         path.push(self.segment()?);
                     }
@@ -648,24 +606,24 @@ impl<'a> DirParser<'a> {
                     Ok(Selector::Label { label: Name::new(n, span) })
                 }
             }
-            DK::Str(_) => Err(Diag::new("a block label can't be a string", span).hint(LABEL_HINT)),
-            other => Err(Diag::new(format!("expected a selector (@py, a block label, or py.module), found {}", describe(&other)), span)),
+            Tok::Str(_) => Err(Diag::new("a block label can't be a string", span).hint(LABEL_HINT)),
+            other => Err(Diag::new(format!("expected a selector (@py, a block label, or py.module), found {other}"), span)),
         }
     }
 
     fn segment(&mut self) -> Result<Name, Diag> {
         let t = self.bump();
         match t.kind.clone() {
-            DK::Name(n) | DK::Str(n) => Ok(Name::new(n, t.span)),
-            other => Err(Diag::new(format!("expected a name after `.`, found {}", describe(&other)), t.span)),
+            Tok::Ident(n) | Tok::Str(n) => Ok(Name::new(n, t.span)),
+            other => Err(Diag::new(format!("expected a name after `.`, found {other}"), t.span)),
         }
     }
 
     fn name(&mut self, what: &str) -> Result<Name, Diag> {
         let t = self.bump();
         match t.kind.clone() {
-            DK::Name(n) => Ok(Name::new(n, t.span)),
-            other => Err(Diag::new(format!("expected {what}, found {}", describe(&other)), t.span)),
+            Tok::Ident(n) => Ok(Name::new(n, t.span)),
+            other => Err(Diag::new(format!("expected {what}, found {other}"), t.span)),
         }
     }
 }
@@ -678,21 +636,23 @@ impl<'a> DirParser<'a> {
 /// dot (`py."os.path"`); `#` where the comment leaves the directive whole.
 fn fits(ascii: char, toks: &[DTok], depth: i32, after: &str) -> bool {
     let last = toks.last().map(|t| &t.kind);
-    let from = |k: &DK| matches!(k, DK::Kw(w) if &**w == "from");
-    let selector = depth <= 0 && toks.first().is_some_and(|t| t.kind == DK::Import) && toks.iter().any(|t| from(&t.kind));
-    let segment = matches!(last, Some(DK::Name(_) | DK::At(_) | DK::Str(_)));
+    let from = |k: &Tok| matches!(k, Tok::Kw(Kw::From));
+    let export = matches!(toks, [DTok { kind: Tok::DirExport, .. }, ..]);
+    let selector = depth <= 0 && matches!(toks, [DTok { kind: Tok::DirImport, .. }, ..]) && toks.iter().any(|t| from(&t.kind));
+    let segment = matches!(last, Some(Tok::Ident(_) | Tok::AtTag(_) | Tok::Str(_)));
+    let dot = matches!(last, Some(Tok::Op(Op::Dot)));
     match ascii {
         '{' => toks.len() == 1,
         ',' | '}' | '$' => depth > 0,
-        '*' => depth > 0 && toks.first().is_some_and(|t| t.kind == DK::Export),
-        '_' => depth > 0 || selector && (last.is_some_and(from) || last == Some(&DK::Dot)),
+        '*' => depth > 0 && export,
+        '_' => depth > 0 || selector && (last.is_some_and(from) || dot),
         // A quoted part only after a module path's dot: `py."os.path"`, not `from "x"` or `@py."x"`.
-        '"' | '\'' => depth > 0 || selector && last == Some(&DK::Dot) && toks.len() >= 2 && matches!(toks[toks.len() - 2].kind, DK::Name(_)),
+        '"' | '\'' => depth > 0 || selector && dot && toks.len() >= 2 && matches!(toks[toks.len() - 2].kind, Tok::Ident(_)),
         '@' => selector && last.is_some_and(from),
         '.' => selector && segment,
         // In a list that goes on below, after an @export's list, after an @import's selector.
         '#' if depth > 0 => !after.contains(['}', '\u{FF5D}']),
-        '#' => toks.iter().any(|t| t.kind == DK::RBrace) && (toks.first().is_some_and(|t| t.kind == DK::Export) || selector && segment),
+        '#' => toks.iter().any(|t| matches!(t.kind, Tok::RBrace)) && (export || selector && segment),
         _ => false,
     }
 }
@@ -700,11 +660,11 @@ fn fits(ascii: char, toks: &[DTok], depth: i32, after: &str) -> bool {
 /// JavaScript's `export { show as pyshow }`: the hint, with the item as each list writes it: a
 /// quoted name keeps its quotes (`"$x"`), and a V2 keyword, bare in @export, is quoted in import
 /// (DOCS 6.1, 6.2).
-fn rename_hint(item: Option<&DK>) -> String {
+fn rename_hint(item: Option<&Tok>) -> String {
     let (exported, imported) = match item {
-        Some(DK::Name(n)) => (n.to_string(), n.to_string()),
-        Some(DK::Kw(n)) => (n.to_string(), format!("{:?}", &**n)),
-        Some(DK::Str(n)) => (format!("{:?}", &**n), format!("{:?}", &**n)),
+        Some(Tok::Ident(n)) => (n.to_string(), n.to_string()),
+        Some(Tok::Kw(k)) => (k.as_str().to_string(), format!("{:?}", k.as_str())),
+        Some(Tok::Str(n)) => (format!("{:?}", &**n), format!("{:?}", &**n)),
         _ => ("name".to_string(), "name".to_string()),
     };
     format!("@export can't rename: export {exported} and rename it where it is imported, as in import {{ {imported} as other }} from …")
@@ -723,73 +683,34 @@ fn push_export(exports: &mut Exports, text: Rc<str>, span: Span) -> Result<(), D
 /// error message and the byte offset it points at.
 fn dir_string(rest: &str, raw: bool) -> Result<(String, usize), (String, usize)> {
     let quote = rest.chars().next().unwrap_or('"');
-    let mut out = String::new();
-    let mut chars = rest.char_indices().skip(1).peekable();
+    let number = |digits: &str| u32::from_str_radix(digits, 16).ok();
+    let mut chars = rest.char_indices().skip(1);
     while let Some((i, c)) = chars.next() {
         if c == quote {
-            return Ok((out, i + 1));
+            let text = &rest[1..i];
+            return Ok((if raw { text.to_string() } else { super::lexer::decode(text) }, i + 1));
         }
         if c != '\\' || raw {
-            out.push(c);
             continue;
         }
-        let bad = |what: String| Err((format!("unknown escape {what}"), i));
-        match chars.next() {
-            Some((_, 'n')) => out.push('\n'),
-            Some((_, 't')) => out.push('\t'),
-            Some((_, 'r')) => out.push('\r'),
-            Some((_, '0')) => out.push('\0'),
-            Some((_, e @ ('\\' | '"' | '\'' | '$'))) => out.push(e),
-            Some((j, 'x')) => {
-                let h = rest.get(j + 1..j + 3).unwrap_or("");
-                match u8::from_str_radix(h, 16) {
-                    Ok(b) if h.len() == 2 => {
-                        out.push(char::from(b));
-                        chars.next();
-                        chars.next();
-                    }
-                    _ => return Err(("\\x takes exactly 2 hex digits".into(), i)),
+        let after = &rest[i + 1..];
+        let len = match after.chars().next() {
+            Some('n' | 't' | 'r' | '0' | '\\' | '"' | '\'' | '$') => 1,
+            Some('x') if after.get(1..3).and_then(number).is_some() => 3,
+            Some('x') => return Err(("\\x takes exactly 2 hex digits".into(), i)),
+            Some('u') => {
+                let hex = after[1..].strip_prefix('{').and_then(|t| t.split_once('}')).map_or("", |(hex, _)| hex);
+                if !(1..=6).contains(&hex.len()) || number(hex).and_then(char::from_u32).is_none() {
+                    return Err(("\\u{…} must name a Unicode scalar value in 1 to 6 hex digits".into(), i));
                 }
+                hex.len() + 3
             }
-            Some((j, 'u')) => {
-                let tail = &rest[j + 1..];
-                let close = tail.find('}');
-                let hex = match (tail.starts_with('{'), close) {
-                    (true, Some(k)) => &tail[1..k],
-                    _ => "",
-                };
-                match u32::from_str_radix(hex, 16).ok().filter(|_| (1..=6).contains(&hex.len())).and_then(char::from_u32) {
-                    Some(ch) => {
-                        out.push(ch);
-                        for _ in 0..hex.len() + 2 {
-                            chars.next();
-                        }
-                    }
-                    None => return Err(("\\u{…} must name a Unicode scalar value in 1 to 6 hex digits".into(), i)),
-                }
-            }
-            Some((_, e)) => return bad(format!("\\{e}")),
-            None => return Err(("unterminated string".into(), 0)),
-        }
+            Some(e) => return Err((format!("unknown escape \\{e}"), i)),
+            None => break,
+        };
+        chars.nth(len - 1);
     }
     Err(("unterminated string".into(), 0))
-}
-
-fn describe(k: &DK) -> String {
-    match k {
-        DK::Export => "`@export`".into(),
-        DK::Import => "`@import`".into(),
-        DK::LBrace => "`{`".into(),
-        DK::RBrace => "`}`".into(),
-        DK::Comma => "`,`".into(),
-        DK::Star => "`*`".into(),
-        DK::Dot => "`.`".into(),
-        DK::At(t) => format!("a selector tag `@{t}`"),
-        DK::Name(n) => format!("name `{n}`"),
-        DK::Kw(k) => format!("keyword `{k}`"),
-        DK::Str(_) => "string".into(),
-        DK::End => "end of line".into(),
-    }
 }
 
 /// Compiled blocks' directive rules (4.5, 15.2), checked statically so `v2 check` finds them: a
@@ -809,16 +730,10 @@ fn compiled_directives(d: &Directives, tag: &str) -> Result<(), Diag> {
             return Err(Diag::new("a compiled block without @export runs as a program and can't @import", import.span)
                 .hint("export a function from this block, or call the other language from V2 code"));
         }
-        match &import.items {
-            ImportItems::Names(items) => {
-                for item in items {
-                    let (local, span) = item.alias.as_ref().map_or((&item.name, item.span), |a| (&a.text, a.span));
-                    if !native_ident(lang, local) {
-                        return Err(Diag::new(format!("'{local}' is not a valid {lang} identifier — rename it with 'as'"), span));
-                    }
-                }
+        for (local, span) in import.names() {
+            if !native_ident(lang, &local) {
+                return Err(Diag::new(format!("'{local}' is not a valid {lang} identifier — rename it with 'as'"), span));
             }
-            ImportItems::Module(_) => {}
         }
     }
     if let Some(ex) = &d.exports {
@@ -898,37 +813,30 @@ fn native_ident(lang: &str, name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::syntax::lexer::lex;
-    use crate::syntax::token::Tok;
     use std::path::PathBuf;
 
     /// Lex `src`, take its first block (tag, raw body) and process it.
-    fn run(src: &str) -> Result<(Processed, SourceMap), String> {
+    fn processed(src: &str) -> Result<(Processed, SourceMap), Diag> {
         let mut sm = SourceMap::new();
         let id = sm.add(PathBuf::from("t.v2"), "t.v2".into(), src);
-        let toks = lex(&sm, id).map_err(|d| d.message)?;
-        let tag = toks
-            .iter()
-            .find_map(|t| match &t.tok {
-                Tok::BlockHead { tag, .. } => Some(tag.clone()),
-                _ => None,
-            })
-            .expect("a block head");
-        let raw = toks
-            .iter()
-            .find_map(|t| match &t.tok {
-                Tok::BlockBody(b) => Some(b.clone()),
-                _ => None,
-            })
-            .expect("a block body");
-        let p = process(&sm, &raw, &tag).map_err(|d| d.message)?;
+        let toks = lex(&sm, id)?;
+        let tag = toks.iter().find_map(|t| if let Tok::BlockHead { tag, .. } = &t.tok { Some(tag.clone()) } else { None }).expect("a block head");
+        let raw = toks.iter().find_map(|t| if let Tok::BlockBody(b) = &t.tok { Some(b.clone()) } else { None }).expect("a block body");
+        let p = process(&sm, &raw, &tag)?;
         Ok((p, sm))
     }
 
+    fn run(src: &str) -> Result<(Processed, SourceMap), String> {
+        processed(src).map_err(|d| d.message)
+    }
+
+    /// The diagnostic for the first block in `src`.
+    fn diag(src: &str) -> Diag {
+        processed(src).err().unwrap_or_else(|| panic!("expected an error for {src:?}"))
+    }
+
     fn err(src: &str) -> String {
-        match run(src) {
-            Ok(_) => panic!("expected an error for {src:?}"),
-            Err(e) => e,
-        }
+        diag(src).message
     }
 
     #[test]
@@ -1043,28 +951,6 @@ mod tests {
         let (p, sm) = run("@py {\n    def f(): pass\n    @export { f }\n}").unwrap();
         let at = p.directives.exports.unwrap().at.unwrap();
         assert_eq!(sm.line_col(at.file, at.lo), (3, 5));
-    }
-
-    /// The diagnostic for the first block in `src`.
-    fn diag(src: &str) -> Diag {
-        let mut sm = SourceMap::new();
-        let id = sm.add(PathBuf::from("t.v2"), "t.v2".into(), src);
-        let toks = lex(&sm, id).unwrap();
-        let (tag, raw) = toks
-            .iter()
-            .find_map(|t| match &t.tok {
-                Tok::BlockHead { tag, .. } => Some(tag.clone()),
-                _ => None,
-            })
-            .zip(toks.iter().find_map(|t| match &t.tok {
-                Tok::BlockBody(b) => Some(b.clone()),
-                _ => None,
-            }))
-            .expect("a block");
-        match process(&sm, &raw, &tag) {
-            Ok(_) => panic!("expected an error for {src:?}"),
-            Err(d) => d,
-        }
     }
 
     #[test]

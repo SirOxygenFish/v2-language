@@ -81,8 +81,8 @@ enum Inner {
     LineComment,
     /// Rust block comments nest; the depth counts open `/*`.
     BlockComment { depth: u32, start: usize },
-    Str { quote: char, triple: bool, multiline: bool, start: usize },
-    Char { start: usize },
+    /// A string or a character literal, as `what` says.
+    Str { what: &'static str, quote: char, triple: bool, multiline: bool, start: usize },
     RawCpp { delim_start: usize, delim_end: usize, start: usize },
     RawRust { hashes: usize, start: usize },
     /// Go's `` `…` ``: no escapes, across lines.
@@ -96,8 +96,7 @@ impl Inner {
         match self {
             Inner::LineComment => None,
             Inner::BlockComment { start, .. } => Some((start, "block comment")),
-            Inner::Str { start, .. } => Some((start, "string")),
-            Inner::Char { start } => Some((start, "character literal")),
+            Inner::Str { what, start, .. } => Some((start, what)),
             Inner::RawCpp { start, .. } | Inner::RawRust { start, .. } | Inner::RawGo { start } => Some((start, "raw string")),
             Inner::Long { comment: true, start, .. } => Some((start, "block comment")),
             Inner::Long { comment: false, start, .. } => Some((start, "long string")),
@@ -230,10 +229,8 @@ impl<'a> Scanner<'a> {
             let c = self.text[i..].chars().next().unwrap_or('\0');
             let len = c.len_utf8();
             if c == '\n' {
-                match self.inner {
-                    Some(Inner::LineComment) | Some(Inner::Char { .. }) => self.inner = None,
-                    Some(Inner::Str { multiline: false, .. }) => self.inner = None,
-                    _ => {}
+                if let Some(Inner::LineComment | Inner::Str { multiline: false, .. }) = self.inner {
+                    self.inner = None;
                 }
                 self.states.push(self.in_code());
                 i += 1;
@@ -325,7 +322,7 @@ impl<'a> Scanner<'a> {
                     self.inner = Some(Inner::Long { level, comment: false, start: i });
                     i + level + 2
                 } else if c == '"' || c == '\'' {
-                    self.inner = Some(Inner::Str { quote: c, triple: false, multiline: false, start: i });
+                    self.inner = Some(Inner::Str { what: "string", quote: c, triple: false, multiline: false, start: i });
                     i + 1
                 } else {
                     i + c.len_utf8()
@@ -338,7 +335,7 @@ impl<'a> Scanner<'a> {
                 }
                 '"' | '\'' => {
                     let triple = rest.starts_with("\"\"\"") || rest.starts_with("'''");
-                    self.inner = Some(Inner::Str { quote: c, triple, multiline: triple, start: i });
+                    self.inner = Some(Inner::Str { what: "string", quote: c, triple, multiline: triple, start: i });
                     i + if triple { 3 } else { 1 }
                 }
                 _ => i + c.len_utf8(),
@@ -358,21 +355,12 @@ impl<'a> Scanner<'a> {
                     return i + 2;
                 }
                 match c {
-                    '"' => {
-                        self.inner = Some(Inner::Str { quote: '"', triple: false, multiline: dialect == Dialect::Rust, start: i });
+                    '\'' if dialect == Dialect::Rust => self.rust_quote(i),
+                    '"' | '\'' => {
+                        let what = if c == '"' || dialect == Dialect::Js { "string" } else { "character literal" };
+                        self.inner = Some(Inner::Str { what, quote: c, triple: false, multiline: dialect == Dialect::Rust, start: i });
                         i + 1
                     }
-                    '\'' => match dialect {
-                        Dialect::Js => {
-                            self.inner = Some(Inner::Str { quote: '\'', triple: false, multiline: false, start: i });
-                            i + 1
-                        }
-                        Dialect::Rust => self.rust_quote(i),
-                        Dialect::C | Dialect::Cpp | Dialect::Zig | Dialect::Go => {
-                            self.inner = Some(Inner::Char { start: i });
-                            i + 1
-                        }
-                    },
                     '`' if dialect == Dialect::Go => {
                         self.inner = Some(Inner::RawGo { start: i });
                         i + 1
@@ -434,7 +422,7 @@ impl<'a> Scanner<'a> {
         let mut chars = self.text[i + 1..].chars();
         match (chars.next(), chars.next()) {
             (Some('\\'), _) => {
-                self.inner = Some(Inner::Char { start: i });
+                self.inner = Some(Inner::Str { what: "character literal", quote: '\'', triple: false, multiline: false, start: i });
                 i + 1
             }
             (Some(x), Some('\'')) => i + 1 + x.len_utf8() + 1,
@@ -492,16 +480,6 @@ impl<'a> Scanner<'a> {
                         i + c.len_utf8()
                     }
                 } else if c == quote {
-                    self.inner = None;
-                    i + 1
-                } else {
-                    i + c.len_utf8()
-                }
-            }
-            Inner::Char { .. } => {
-                if c == '\\' {
-                    self.skip_escaped(i + 1)
-                } else if c == '\'' {
                     self.inner = None;
                     i + 1
                 } else {

@@ -393,26 +393,9 @@ impl Resolver {
 /// A statement that makes a closure over the body it sits in, not counting bodies nested in it,
 /// which have their own frames (5.6's cycle trimming goes by frame).
 fn creates_function(s: &Stmt) -> bool {
-    let block = |b: &EngineBlock| b.args.iter().any(|(_, e)| has_function(e));
-    match &s.kind {
-        StmtKind::Let(_, Some(e)) | StmtKind::Const(_, e) | StmtKind::Expr(e) | StmtKind::Throw(e) | StmtKind::Return(Some(e)) => has_function(e),
-        StmtKind::Assign { target, value, .. } => {
-            let t = match target {
-                Target::Name(..) => false,
-                Target::Member(o, _) => has_function(o),
-                Target::Index(o, i, _) => has_function(o) || has_function(i),
-            };
-            t || has_function(value)
-        }
-        StmtKind::If { arms, .. } => arms.iter().any(|(cond, _)| has_function(cond)),
-        StmtKind::While { cond, .. } => has_function(cond),
-        StmtKind::For { iter: ForIter::Value(e), .. } => has_function(e),
-        StmtKind::For { iter: ForIter::Range(a, b), .. } => has_function(a) || has_function(b),
-        StmtKind::Func(_) => true,
-        StmtKind::Block(b) => block(b),
-        StmtKind::Lang { entries, .. } => entries.iter().any(|(_, e)| has_function(e)),
-        _ => false,
-    }
+    let mut makes = matches!(s.kind, StmtKind::Func(_));
+    s.parts(&mut |p| makes |= matches!(p, Part::Expr(e) if has_function(e)));
+    makes
 }
 
 fn has_function(e: &Expr) -> bool {

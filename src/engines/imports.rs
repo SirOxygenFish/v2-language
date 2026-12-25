@@ -187,14 +187,8 @@ impl Walk {
 
     /// 13.4's rule for one `@import`, given that it is a direct statement of its file.
     fn import_may_wait(&self, imp: &EngineImport, entry: bool) -> bool {
-        let hidden = |local: &str| entry || local.starts_with('_');
-        match &imp.items {
-            ImportItems::Names(items) => items.iter().all(|i| {
-                let local = i.alias.as_ref().map_or(&i.name, |a| &a.text);
-                !self.not_called.contains(local) && hidden(local)
-            }),
-            ImportItems::Module(alias) => !self.not_member.contains(&alias.text) && hidden(&alias.text),
-        }
+        let used = if matches!(imp.items, ImportItems::Names(_)) { &self.not_called } else { &self.not_member };
+        imp.names().iter().all(|(local, _)| !used.contains(local) && (entry || local.starts_with('_')))
     }
 }
 
@@ -1566,12 +1560,8 @@ impl Interp {
         if !self.is_compiled(&key) {
             self.line.push(key, Waiting::Import(imp.clone(), seen.clone()));
         }
-        let locals: Vec<Rc<str>> = match &imp.items {
-            ImportItems::Names(items) => named_items(items).into_iter().map(|(_, alias, _)| alias).collect(),
-            ImportItems::Module(alias) => vec![alias.text.clone()],
-        };
         let reference = |local: Rc<str>| Callable::Waiting { import: imp.clone(), local, seen: seen.clone(), resolved: Default::default() };
-        Ok(locals.into_iter().map(|local| (local.clone(), Value::func(reference(local)))).collect())
+        Ok(imp.names().into_iter().map(|(local, _)| (local.clone(), Value::func(reference(local)))).collect())
     }
 
     /// What `imp` binds (13.4): each local name and its value. `seen`: the statement ran earlier

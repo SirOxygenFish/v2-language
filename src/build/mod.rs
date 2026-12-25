@@ -1289,13 +1289,7 @@ impl Interp {
     /// per-import functions of the run's Go library, which is generated before most of its blocks
     /// are reached.
     fn import_names(b: &EngineBlock) -> Vec<Rc<str>> {
-        let mut out = Vec::new();
-        for imp in &b.directives.imports {
-            if let crate::syntax::ast::ImportItems::Names(list) = &imp.items {
-                out.extend(list.iter().map(|i| i.alias.as_ref().map_or_else(|| i.name.clone(), |a| a.text.clone())));
-            }
-        }
-        out
+        b.directives.imports.iter().flat_map(|imp| imp.names()).map(|(name, _)| name).collect()
     }
 
     /// A Go block's `// require:` lines (15.7), or a BuildError at the first one V2 can't read.

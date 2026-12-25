@@ -56,8 +56,8 @@ pub struct RawBody {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Delim {
     Brace,
-    /// A fence of this many backticks.
-    Fence(u8),
+    /// A fence of backticks.
+    Fence,
 }
 
 #[derive(Clone, Debug)]
@@ -73,172 +73,44 @@ pub enum BraceKind {
     Dict,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Kw {
-    Let,
-    Const,
-    Func,
-    Return,
-    If,
-    Elif,
-    Else,
-    While,
-    For,
-    In,
-    Not,
-    Break,
-    Continue,
-    Try,
-    Catch,
-    Finally,
-    Throw,
-    Import,
-    As,
-    From,
-    Extern,
-    True,
-    False,
-    Null,
-}
-
-impl Kw {
-    pub fn from_word(w: &str) -> Option<Kw> {
-        Some(match w {
-            "let" => Kw::Let,
-            "const" => Kw::Const,
-            "func" => Kw::Func,
-            "return" => Kw::Return,
-            "if" => Kw::If,
-            "elif" => Kw::Elif,
-            "else" => Kw::Else,
-            "while" => Kw::While,
-            "for" => Kw::For,
-            "in" => Kw::In,
-            "not" => Kw::Not,
-            "break" => Kw::Break,
-            "continue" => Kw::Continue,
-            "try" => Kw::Try,
-            "catch" => Kw::Catch,
-            "finally" => Kw::Finally,
-            "throw" => Kw::Throw,
-            "import" => Kw::Import,
-            "as" => Kw::As,
-            "from" => Kw::From,
-            "extern" => Kw::Extern,
-            "true" => Kw::True,
-            "false" => Kw::False,
-            "null" => Kw::Null,
-            _ => return None,
-        })
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Kw::Let => "let",
-            Kw::Const => "const",
-            Kw::Func => "func",
-            Kw::Return => "return",
-            Kw::If => "if",
-            Kw::Elif => "elif",
-            Kw::Else => "else",
-            Kw::While => "while",
-            Kw::For => "for",
-            Kw::In => "in",
-            Kw::Not => "not",
-            Kw::Break => "break",
-            Kw::Continue => "continue",
-            Kw::Try => "try",
-            Kw::Catch => "catch",
-            Kw::Finally => "finally",
-            Kw::Throw => "throw",
-            Kw::Import => "import",
-            Kw::As => "as",
-            Kw::From => "from",
-            Kw::Extern => "extern",
-            Kw::True => "true",
-            Kw::False => "false",
-            Kw::Null => "null",
+/// An enum whose every name stands for one fixed text.
+macro_rules! texts {
+    ($ty:ident: $($name:ident $text:literal)*) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum $ty {
+            $($name),*
         }
-    }
-}
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Op {
-    StarStar,
-    Ellipsis,
-    DotDot,
-    QDot,
-    QQ,
-    FatArrow,
-    EqEq,
-    Ne,
-    Le,
-    Ge,
-    AndAnd,
-    OrOr,
-    PlusEq,
-    MinusEq,
-    StarEq,
-    SlashEq,
-    PercentEq,
-    Plus,
-    Minus,
-    Star,
-    Slash,
-    Percent,
-    Eq,
-    Lt,
-    Gt,
-    Bang,
-    Question,
-    Colon,
-    Dot,
-    Comma,
-    LParen,
-    RParen,
-    LBracket,
-    RBracket,
-}
+        impl $ty {
+            pub fn from_text(text: &str) -> Option<$ty> {
+                Some(match text {
+                    $($text => $ty::$name,)*
+                    _ => return None,
+                })
+            }
 
-impl Op {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Op::StarStar => "**",
-            Op::Ellipsis => "...",
-            Op::DotDot => "..",
-            Op::QDot => "?.",
-            Op::QQ => "??",
-            Op::FatArrow => "=>",
-            Op::EqEq => "==",
-            Op::Ne => "!=",
-            Op::Le => "<=",
-            Op::Ge => ">=",
-            Op::AndAnd => "&&",
-            Op::OrOr => "||",
-            Op::PlusEq => "+=",
-            Op::MinusEq => "-=",
-            Op::StarEq => "*=",
-            Op::SlashEq => "/=",
-            Op::PercentEq => "%=",
-            Op::Plus => "+",
-            Op::Minus => "-",
-            Op::Star => "*",
-            Op::Slash => "/",
-            Op::Percent => "%",
-            Op::Eq => "=",
-            Op::Lt => "<",
-            Op::Gt => ">",
-            Op::Bang => "!",
-            Op::Question => "?",
-            Op::Colon => ":",
-            Op::Dot => ".",
-            Op::Comma => ",",
-            Op::LParen => "(",
-            Op::RParen => ")",
-            Op::LBracket => "[",
-            Op::RBracket => "]",
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $($ty::$name => $text),*
+                }
+            }
         }
-    }
+    };
+}
+
+texts! { Kw:
+    Let "let" Const "const" Func "func" Return "return" If "if" Elif "elif" Else "else"
+    While "while" For "for" In "in" Not "not" Break "break" Continue "continue" Try "try"
+    Catch "catch" Finally "finally" Throw "throw" Import "import" As "as" From "from"
+    Extern "extern" True "true" False "false" Null "null"
+}
+
+texts! { Op:
+    StarStar "**" Ellipsis "..." DotDot ".." QDot "?." QQ "??" FatArrow "=>" EqEq "==" Ne "!="
+    Le "<=" Ge ">=" AndAnd "&&" OrOr "||" PlusEq "+=" MinusEq "-=" StarEq "*=" SlashEq "/="
+    PercentEq "%=" Plus "+" Minus "-" Star "*" Slash "/" Percent "%" Eq "=" Lt "<" Gt ">"
+    Bang "!" Question "?" Colon ":" Dot "." Comma "," LParen "(" RParen ")" LBracket "["
+    RBracket "]"
 }
 
 /// Human-readable token names for "expected …, found …" messages (INTERNALS 2.5).
