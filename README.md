@@ -189,7 +189,7 @@ machine, start-up taken off, at the median and at worst:
 
 |                            | Python 3.14's time         | Node.js 24's time            |
 | -------------------------- | -------------------------- | ---------------------------- |
-| a script's first run       | 0.4 of it, at worst the same | 2.5 times it, at worst 26  |
+| a script's first run       | 0.4 of it, at worst 1.1 times | 2.5 times it, at worst 26 |
 | a program from `v2 build`  | 0.1 of it, at worst 0.4    | 0.6 of it, at worst 4.4 times |
 
 After a run of more than 50 ms V2 builds a script without blocks in the background, so its later

@@ -3074,14 +3074,14 @@ with `--pack` its `.packlist`, next to the script.
 **Is a `.v2` file safe to run?** Like any script, it runs with your rights, every block in every
 language: only run scripts you trust ([chapter 16](#16-security-and-trust)).
 
-**Is it fast?** Faster than Python, and as a built program mostly faster than Node.js. I timed
-24 programs (loops, sorting, lists, dicts, strings, closures, JSON) on my machine, start-up taken
-off, against Python 3.14 (each program in its faster form: as a script, or inside a function) and
-Node.js 24:
+**Is it fast?** A built program is faster than Python and mostly faster than Node.js; a script's first
+run is mostly faster than Python. I timed 24 programs (loops, sorting, lists, dicts, strings,
+closures, JSON) on my machine, start-up taken off, against Python 3.14 (each program in its faster
+form: as a script, or inside a function) and Node.js 24:
 
 | | Python's time | Node.js's time |
 | --- | --- | --- |
-| a script's first run | 0.4 of it at the median, about the same at worst | 2.5 times it at the median, 26 times at worst |
+| a script's first run | 0.4 of it at the median, 1.1 times at worst | 2.5 times it at the median, 26 times at worst |
 | a built program | 0.1 of it at the median, 0.4 at worst | 0.6 of it at the median, 4.4 times at worst |
 
 The worst against Node.js is a loop that makes functions and drops them; the next worst takes 1.7
