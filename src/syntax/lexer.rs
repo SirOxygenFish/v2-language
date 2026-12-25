@@ -768,6 +768,8 @@ impl<'a> Lexer<'a> {
         }
         let after_dot = matches!(self.toks.last().map(|t| &t.tok), Some(Tok::Op(Op::Dot | Op::QDot)));
         let tok = match Kw::from_text(w) {
+            // `{extern: 1}`, `f(extern: 1)`: a name, as the parser takes every other keyword there.
+            Some(Kw::Extern) if self.rest().trim_start().starts_with(':') => Tok::Ident(intern(w)),
             Some(k) if !after_dot => Tok::Kw(k),
             _ => Tok::Ident(intern(w)),
         };
@@ -2024,6 +2026,7 @@ let n = names
         assert_eq!(err("extern m {}"), "expected a library name in quotes after extern, as in extern \"m\" { … }");
         assert_eq!(err("extern \"m\" {\n int f(); }"), "extern block closes at a } that does not start its line");
         assert_eq!(kinds("h.extern"), "h . extern EOF");
+        assert_eq!(kinds("{extern: 1, extern : 2}"), "{D extern : 1 , extern : 2 } EOF");
     }
 
     #[test]
