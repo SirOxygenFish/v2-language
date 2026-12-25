@@ -557,6 +557,15 @@ fn worker_main() {
             w.recv_t("bye");
             std::thread::sleep(Duration::from_secs(20));
         }
+        // Its output ends at `bye`; it goes on for 0.3 s, or for 20.
+        "closes_slowly" | "closes_and_stays" => {
+            w.start();
+            w.recv_t("bye");
+            // SAFETY: nothing here writes to fd 1 or opens a file after this.
+            unsafe { libc::close(1) };
+            std::thread::sleep(Duration::from_millis(if script == "closes_slowly" { 300 } else { 20_000 }));
+            std::process::exit(0);
+        }
         "idle_exit" => {
             w.start();
             std::process::exit(5);
@@ -1139,6 +1148,20 @@ fn the_timer_runs_again_after_a_reverse_call() {
     let e = err_of(it.request(s, frame, "a call to 'reverse'", at()));
     assert_eq!((&*e.kind, &*e.message), ("TimeoutError", "a call to 'reverse' in language 'py' exceeded call_timeout (0.3 s); the language was stopped"));
     assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+}
+
+/// 8.7: a worker whose output has ended may go on until its second is over too.
+#[test]
+fn a_worker_whose_output_ended_has_its_second_too() {
+    let _serial = crate::engines::process::tests::serial();
+    for (script, least, notes) in [("closes_slowly", 250, 0), ("closes_and_stays", 900, 1)] {
+        let (mut it, _) = interp();
+        start(&mut it, script, no_timeouts()).expect("started");
+        let started = Instant::now();
+        assert_eq!(it.shutdown_sessions().len(), notes, "{script}");
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(least) && took < Duration::from_secs(5), "{script}: {took:?}");
+    }
 }
 
 #[test]
