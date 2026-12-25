@@ -427,7 +427,7 @@ fn convert_rich(p: &Param, v: &Value, keep: &mut Keep, which: &str) -> Result<Sl
             let addr = super::mem::pointer_arg(&p.c, to, v, Some(keep))?;
             let count = match v {
                 Value::List(l) if knowable(to) => Some(l.borrow().len()),
-                Value::Dict(_) if matches!(**to, CTy::Struct(_)) => Some(1),
+                Value::Dict(_) if matches!(to.get(), CTy::Struct(_)) => Some(1),
                 _ => None,
             };
             if let (Some(count), false, true) = (count, *konst, addr != 0) {

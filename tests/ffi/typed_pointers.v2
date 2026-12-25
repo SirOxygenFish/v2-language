@@ -13,6 +13,8 @@ extern "c" as s {
     struct point { int x; int y; };
     void* memset(struct point* p, int value, size_t n);
     struct point* calloc(size_t count, size_t size);
+    void* memcpy(struct late* to, const struct late* from, size_t n);
+    struct late { int x; int y; };
 }
 let end = [null]
 print(c.strtol("42 apples", end, 10), end[0])
@@ -27,6 +29,10 @@ print(c.memcmp(a, b, 8), a, b)
 let pt = {x: 5, y: 6}
 s.memset(pt, 0, 4)
 print(pt)
+// Also when the struct's fields come after the function.
+let late = {x: 5, y: 6}
+s.memcpy(late, {x: 7, y: 8}, 8)
+print(late)
 
 // A pointer C returns: its fields and items, read and written.
 let p = s.calloc(1, 8)

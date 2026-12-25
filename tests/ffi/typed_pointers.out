@@ -2,6 +2,7 @@
 [0, 0, 3]
 0 [1, 2] [1, 2]
 {"x": 0, "y": 6}
+{"x": 7, "y": 8}
 3 -4 {"x": 3, "y": -4} handle
 TypeError: struct point has no field 'z'
 TypeError: struct point has no field 'xx' — did you mean 'x'?

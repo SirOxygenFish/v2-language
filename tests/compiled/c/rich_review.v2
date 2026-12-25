@@ -1,6 +1,6 @@
 // requires: c
 // The 5.6 review (INTERNALS 15.3, 15.4, 16.8): a struct typedef'd before its fields, by value
-// both ways; arrays of arrays, array typedefs and function-typed parameters; the body's own
+// both ways and by pointer; arrays of arrays, array typedefs and function-typed parameters; the body's own
 // typedef of a name V2 also knows (LONG, BOOL); a trailing packed attribute and types defined
 // differently under #if and #else refused, never guessed.
 @c fw {
@@ -8,6 +8,7 @@
     struct point { int x; int y; };
     int sum(point p) { return p.x + p.y; }
     point make(int x) { point p = {x, x + 1}; return p; }
+    void move(point* p, int by) { p->x += by; p->y += by; }
     int mm(int g[][2], int n) { g[1][1] = 7; return g[0][1] + n; }
     typedef double vec3[3];
     double norm1(vec3 v) { return v[0] + v[1] + v[2]; }
@@ -19,10 +20,13 @@
     LONG big(void) { return 5000000000L; }
     LONG twice(LONG x) { return x * 2; }
     BOOL even(int n) { return n % 2 == 0; }
-    @export { sum, make, mm, norm1, apply, apply2, big, twice, even }
+    @export { sum, make, move, mm, norm1, apply, apply2, big, twice, even }
 }
-import { sum, make, mm, norm1, apply, apply2, big, twice, even } from fw
+import { sum, make, move, mm, norm1, apply, apply2, big, twice, even } from fw
 print(sum({x: 1, y: 2}), make(1))
+let p = {x: 1, y: 2}
+move(p, 10)
+print(p)
 let gg = [[1, 2], [3, 4]]
 print(mm(gg, 0), gg)
 print(norm1([1.0, 2.0, 3.0]))
