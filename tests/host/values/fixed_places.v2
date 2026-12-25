@@ -166,3 +166,14 @@ func replaced() {
     return [p, q]
 }
 print(replaced())
+
+// -- the first number of keys that isn't in the dict's own block, and a list that code gets which can't be followed
+let eleven = {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10, k: 11}
+eleven.k += eleven.i
+print(eleven.a, eleven.i, eleven.k)
+let shared = [1, 2, 3]
+let unknown = from_json("{}")
+unknown.xs = shared
+print(shared[2], unknown.xs.pop(), shared[-1], tried(() => shared[2]))
+unknown.xs.push(7)
+print(shared[-1], shared[2], len(shared))
