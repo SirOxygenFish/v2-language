@@ -716,7 +716,7 @@ impl Interp {
             let exports = exports.into_iter().map(|(n, s, _, line)| (n, s, line)).collect();
             Ok(Rc::new(Artifact { path: entry.join(&name), entry: entry.clone(), cached, fresh, library, exports }))
         };
-        if entry.join(&name).is_file() {
+        if cache::held(&root, &k, &name).is_some() {
             return made(false, exports);
         }
         // Step 4: the toolchain, only now, and the build.
@@ -1073,8 +1073,8 @@ impl Interp {
         let io = |what: &str, e: std::io::Error| flow("IOError", format!("cannot build the block: {what}: {}", crate::syntax::span::os_message(&e)));
         let (root, _) = self.build_root(at, "cannot build the block: ")?;
         let name = cache::artifact_name(&k, false);
-        if root.join(&k).join(&name).is_file() {
-            return Ok(root.join(&k).join(&name));
+        if let Some(path) = cache::held(&root, &k, &name) {
+            return Ok(path);
         }
         cache::sweep(&root);
         let tmp = cache::temp_dir(&root, &k).map_err(|e| self.raise(io("cannot make a build folder", e), at))?;
@@ -1200,14 +1200,7 @@ impl Interp {
     /// 15.8: load and bind; a library from the cache whose image is damaged, or that lacks a
     /// symbol, is evicted and rebuilt once.
     fn load_library(&mut self, b: &EngineBlock, tag: &'static str, art: &Rc<Artifact>, routes: &[(Rc<str>, usize)]) -> Exec<Vec<Export>> {
-        // A cached library cut short is damaged before dlopen sees it: dlopen could map pages
-        // past its end and the run would die of SIGBUS (15.8).
-        let first = if art.cached && !art.fresh && !cache::elf_complete(&art.path) {
-            Err((String::new(), true))
-        } else {
-            self.bind_library(b, tag, art, &art.path, routes, None)
-        };
-        match first {
+        match self.bind_library(b, tag, art, &art.path, routes, None) {
             Ok(exports) => Ok(exports),
             Err((_, damaged)) if damaged && art.cached && !art.fresh => {
                 let _ = std::fs::remove_dir_all(&art.entry);
@@ -1361,8 +1354,7 @@ impl Interp {
         let (i, art) = self.go_unit(&group, b)?;
         // 15.8 step 1: a damaged cached image, which dlopen refused (so no Go runtime is loaded),
         // rebuilds the library once.
-        let first = if art.cached && !art.fresh && !cache::elf_complete(&art.path) { Err((String::new(), true)) } else { self.bind_library(b, tag, &art, &art.path, routes, Some(i)) };
-        match first {
+        match self.bind_library(b, tag, &art, &art.path, routes, Some(i)) {
             Ok(exports) => Ok(exports),
             Err((_, true)) if art.cached && !art.fresh && !crate::ffi::lib::is_loaded(&art.path) => {
                 let _ = std::fs::remove_dir_all(&art.entry);
@@ -1488,7 +1480,7 @@ impl Interp {
         let name = cache::artifact_name(&k, true);
         let entry = root.join(&k);
         let art = |fresh: bool| Rc::new(Artifact { path: entry.join(&name), entry: entry.clone(), cached, fresh, library: true, exports: Vec::new() });
-        if entry.join(&name).is_file() {
+        if cache::held(&root, &k, &name).is_some() {
             return Ok(Ok(art(false)));
         }
         let engine = self.registry.resolve_tag("go").map_err(|f| self.raise(f, at))?;

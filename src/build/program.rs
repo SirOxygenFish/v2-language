@@ -338,7 +338,7 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
     let objects: Vec<String> = runtime.iter().filter(|(n, _)| n.ends_with(".c")).map(|(n, _)| n.replace(".c", ".o")).collect();
     // Temp folders a killed build left behind, a day old (15.7).
     super::cache::sweep(&root);
-    if !objects.iter().all(|o| rt.join(o).is_file()) {
+    if !objects.iter().all(|o| super::cache::held(&root, &rt_name, o).is_some()) {
         let tmp = super::cache::temp_dir(&root, &rt_name).map_err(|e| Failure::Io(format!("cannot make a build folder in {}: {e}", root.display())))?;
         for (name, text) in &runtime {
             std::fs::write(tmp.join(name), text).map_err(|e| Failure::Io(format!("cannot write {name}: {e}")))?;

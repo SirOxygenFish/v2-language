@@ -258,35 +258,47 @@ pub fn commit(root: &Path, tmp: &Path, k: &str, artifact: &str) -> std::io::Resu
     std::fs::rename(tmp, &entry).map(|()| entry)
 }
 
+/// Entry `k`'s artifact, when the cache holds it whole; one cut short goes with its entry, so it
+/// is built again (15.8).
+pub fn held(root: &Path, k: &str, artifact: &str) -> Option<PathBuf> {
+    let path = root.join(k).join(artifact);
+    if !elf_complete(&path) {
+        let _ = std::fs::remove_dir_all(root.join(k));
+    }
+    path.is_file().then_some(path)
+}
+
 /// Whether an ELF file holds every byte its headers point at: a cached library cut short (a
 /// crash or a sync tool mid-write) would make `dlopen` fail with `cannot read file data`, or map
-/// pages past the end and die of SIGBUS, so it counts as damaged first (15.8). Not ELF, or not
-/// 64-bit little-endian: `true`, and `dlopen` says what it is.
+/// pages past the end and die of SIGBUS, and an emptied program would run as an empty script of
+/// `/bin/sh` (`execvp`). Not ELF but not empty, or not 64-bit little-endian: `true`, and `dlopen`
+/// or the kernel says what it is.
 pub fn elf_complete(path: &Path) -> bool {
-    let Ok(bytes) = std::fs::read(path) else { return true };
-    if bytes.len() < 4 || &bytes[..4] != b"\x7fELF" {
+    use std::os::unix::fs::FileExt;
+    let Ok(file) = std::fs::File::open(path) else { return true };
+    let len = file.metadata().map_or(0, |m| m.len());
+    let mut head = [0u8; 64];
+    let n = file.read_at(&mut head, 0).unwrap_or(0);
+    if !b"\x7fELF".starts_with(&head[..n.min(4)]) {
         return true;
     }
-    if bytes.len() < 64 {
+    if n < 64 {
         return false;
     }
-    if bytes[4] != 2 || bytes[5] != 1 {
+    if head[4] != 2 || head[5] != 1 {
         return true;
     }
-    let u16_at = |o: usize| u16::from_le_bytes([bytes[o], bytes[o + 1]]) as u64;
-    let u64_at = |o: usize| bytes.get(o..o + 8).map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes")));
-    let len = bytes.len() as u64;
-    let (Some(phoff), Some(shoff)) = (u64_at(0x20), u64_at(0x28)) else { return false };
+    let u16_at = |o: usize| u16::from_le_bytes([head[o], head[o + 1]]) as u64;
+    let u64_at = |b: &[u8], o: usize| u64::from_le_bytes(b[o..o + 8].try_into().expect("8 bytes"));
+    let (phoff, shoff) = (u64_at(&head, 0x20), u64_at(&head, 0x28));
     let (phentsize, phnum, shentsize, shnum) = (u16_at(0x36), u16_at(0x38), u16_at(0x3a), u16_at(0x3c));
-    let table_end = |off: u64, size: u64, n: u64| off.checked_add(size.saturating_mul(n));
-    if table_end(phoff, phentsize, phnum).is_none_or(|end| end > len) || table_end(shoff, shentsize, shnum).is_none_or(|end| end > len) {
+    let ends = |off: u64, size: u64| off.checked_add(size).is_some_and(|end| end <= len);
+    if !ends(phoff, phentsize * phnum) || !ends(shoff, shentsize * shnum) {
         return false;
     }
-    (0..phnum).all(|i| {
-        let h = (phoff + i * phentsize) as usize;
-        let (Some(offset), Some(filesz)) = (u64_at(h + 8), u64_at(h + 0x20)) else { return false };
-        offset.checked_add(filesz).is_some_and(|end| end <= len)
-    })
+    let mut table = vec![0u8; (phentsize * phnum) as usize];
+    file.read_exact_at(&mut table, phoff).is_ok()
+        && table.chunks(phentsize.max(1) as usize).all(|h| h.len() >= 0x28 && ends(u64_at(h, 8), u64_at(h, 0x20)))
 }
 
 /// `v2 cache clean` (19.4): everything under `~/.v2/cache/`, entry by entry, best effort; what

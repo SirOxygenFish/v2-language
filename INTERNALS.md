@@ -452,7 +452,7 @@ Plain data needs no tree of JSON between the text and the values: `json::plain_t
 
 ### 10.2 Numbers
 
-An `Int` within ±(2^53−1) is a JSON integer, else the `int` tag; a `Float` always has `.` or an exponent; NaN and ±∞ use the `float` tag. A literal without `.`/`e`/`E` that fits i64 decodes as `Int`, else `Float`. Adapters send integers outside i64 as handles.
+An `Int` within ±(2^53−1) is a JSON integer, else the `int` tag; a `Float` always has `.` or an exponent; NaN and ±∞ use the `float` tag. A literal without `.`/`e`/`E` that fits i64 decodes as `Int`, else `Float`; `-0` as `Float` too. Adapters send integers outside i64 as handles.
 
 ### 10.3 `$v2` tags
 
@@ -673,7 +673,7 @@ c: `-std=gnu11 -O2 -shared -fPIC -fvisibility=hidden -Wl,--no-undefined -IDIR -X
 
 ### 15.8 Loading, binding and calling
 
-A damaged cached image or a missing `__v2*` symbol: evict, rebuild once; then `LibraryError: not found in the library of block 'fast' (path): __v2x_f`. Never unloaded. The Go library loads with SIGINT, SIGTERM, SIGHUP, SIGQUIT blocked.
+A cached file cut short, or emptied (`cache::held` looks at its ELF headers; `execvp` would run an empty program as a script of `/bin/sh`), is evicted before it is used and built again. A damaged image or a missing `__v2*` symbol: evict, rebuild once; then `LibraryError: not found in the library of block 'fast' (path): __v2x_f`. Never unloaded. The Go library loads with SIGINT, SIGTERM, SIGHUP, SIGQUIT blocked.
 
 ### 15.9 Reverse calls (`host_call`)
 

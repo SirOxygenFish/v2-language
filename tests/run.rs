@@ -3916,12 +3916,21 @@ fn a_script_runs_as_its_program_from_the_next_start() {
     let built = wait_built();
     assert_eq!(built.len(), 1, "{built:?}");
     // The program is what runs now: a stand-in for it says so.
+    let whole = std::fs::read(&built[0]).unwrap();
     std::fs::write(&built[0], "#!/bin/sh\necho cached \"$@\"\n").unwrap();
     executable(&built[0]);
     assert_eq!(run("slow.v2").1, "cached\n");
     // One that can't start (ch. 21): the script runs.
     std::fs::set_permissions(&built[0], std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(run("slow.v2"), (Some(0), "50 2000\n".to_string(), String::new()));
+    // One cut short, or emptied, as by a crash (15.8): the script runs, and builds it again.
+    std::fs::set_permissions(&built[0], std::fs::Permissions::from_mode(0o755)).unwrap();
+    for cut in [0, 4000] {
+        std::fs::write(&built[0], &whole[..cut]).unwrap();
+        assert_eq!(run("slow.v2"), (Some(0), "50 2000\n".to_string(), String::new()), "cut to {cut} bytes");
+        assert_eq!(wait_built(), built);
+        assert!(std::fs::read(&built[0]).unwrap() == whole, "built again");
+    }
     // A file it imports changed: the script runs, and builds again, in place of the old one.
     std::fs::write(home.0.join("lib.v2"), "func word(i) {\n    return \"w\" + str(i % 40)\n}\n").unwrap();
     assert_eq!(run("slow.v2"), (Some(0), "40 2500\n".to_string(), String::new()));
@@ -7284,7 +7293,7 @@ fn a_cached_c_block_needs_no_compiler_and_a_damaged_one_is_rebuilt() {
     // symbols (rebuilt and loaded fresh, not the stale image dlopen keeps for that path); an
     // entry whose library is gone, build.log left.
     let good = std::fs::read(lib).unwrap();
-    for cut in [100usize, 4000] {
+    for cut in [0usize, 100, 4000] {
         std::fs::write(lib, &good[..cut]).unwrap();
         let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
         assert_eq!((code, stdout.as_str()), (Some(0), "3.0\n"), "cut to {cut} bytes: {stderr}");
@@ -7305,6 +7314,23 @@ fn a_cached_c_block_needs_no_compiler_and_a_damaged_one_is_rebuilt() {
     std::fs::remove_file(&prog).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["prog.v2"], &[]);
     assert_eq!((code, stdout.as_str()), (Some(0), "42\n"), "program gone: {stderr}");
+    // Emptied, execvp would run it as an empty script of /bin/sh: no output, exit 0.
+    let good = std::fs::read(&prog).unwrap();
+    for cut in [0usize, 4000] {
+        std::fs::write(&prog, &good[..cut]).unwrap();
+        let (code, stdout, stderr) = run_in_home(&home.0, &["prog.v2"], &[]);
+        assert_eq!((code, stdout.as_str()), (Some(0), "42\n"), "program cut to {cut} bytes: {stderr}");
+    }
+    // An object of `v2 build`'s runtime: the C compiler failed on it at every build.
+    let built = || build_in(&home.0, &home.0, &["prog.v2"]);
+    assert_eq!(built().0, Some(0));
+    let object = files_under(&build).into_iter().map(|(p, _, _)| p).find(|p| p.ends_with("value.o")).unwrap();
+    let good = std::fs::read(&object).unwrap();
+    for cut in [0usize, 4000] {
+        std::fs::write(&object, &good[..cut]).unwrap();
+        let (code, stdout, stderr) = built();
+        assert_eq!((code, stdout.as_str()), (Some(0), "built prog (1 file)\n"), "value.o cut to {cut} bytes: {stderr}");
+    }
 }
 
 #[test]
