@@ -27,10 +27,6 @@ pub fn entry_error(file: &str, rest: &[&str], command: &str) -> Option<String> {
 }
 
 fn entry_lines(file: &str, rest: &[&str], command: &str) -> Option<Vec<String>> {
-    // Windows' usual help switch.
-    if file == "/?" {
-        return Some(vec!["'/?' isn't a V2 command".into(), "for help, type: v2 --help".into()]);
-    }
     let path = Path::new(file);
     match std::fs::metadata(path) {
         Ok(m) if m.is_dir() => Some(folder_message(file, path, command)),
