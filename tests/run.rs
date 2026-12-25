@@ -4826,7 +4826,7 @@ fn doctor_names_the_programs_it_could_not_use() {
     let line = stdout.split(&*fix).nth(1).and_then(|r| r.lines().next()).unwrap_or_else(|| panic!("{stdout}"));
     assert!(line.contains("apt install libatomic1") || line.contains("dnf install libatomic"), "{stdout}");
     // The note, then the program it skipped and why, which "see why below" points at.
-    let below = format!("\n  js: language 'js' (JavaScript) was found but doesn't run (see why below)\n  js: skipped {node} (version probe failed (exit code 127): node: error while loading shared libraries: libatomic.so.1: cannot open shared object file: No such file or directory)\n");
+    let below = format!("\n  js: language 'js' (JavaScript) was found but doesn't run (see why below)\n  js: skipped {node} (version probe failed (exit code 127): error while loading shared libraries: libatomic.so.1: cannot open shared object file: No such file or directory)\n");
     assert!(stdout.contains(&below), "{stdout}");
     // ts runs on that node: js's notes, fix included, are its own (19.2).
     assert!(stdout.contains("\n  ts: @ts blocks run on the js language: see js above\n"), "{stdout}");

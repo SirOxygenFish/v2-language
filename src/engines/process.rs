@@ -382,7 +382,7 @@ impl Watch {
     /// The top timer is due before the watchdog's wait ends (8.5).
     fn due_sooner(&self, now: Instant) -> bool {
         match (self.timers.time_left(now), self.wake_at) {
-            (Some(left), Some(at)) => now + left < at,
+            (Some(left), Some(at)) => left < at.saturating_duration_since(now),
             _ => false,
         }
     }
@@ -1484,6 +1484,14 @@ pub(crate) mod tests {
         assert_eq!(s.expired(at(t0, 400)), None, "a fired timer fires once");
         s.push(3, None, t0);
         assert_eq!((s.expired(at(t0, 9_000)), s.time_left(t0)), (None, None), "no limit");
+        // A limit past the clock's own range (`call_timeout = 1e19`).
+        s.push(4, Some(Duration::MAX), t0);
+        let mut w = Watch { timers: s, wake_at: Some(at(t0, 100)), ..Watch::default() };
+        assert!(!w.due_sooner(t0));
+        w.timers.push(5, Some(Duration::from_millis(100)), t0);
+        assert!(!w.due_sooner(t0));
+        w.timers.push(6, Some(Duration::from_millis(99)), t0);
+        assert!(w.due_sooner(t0));
     }
 
     #[test]

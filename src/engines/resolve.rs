@@ -138,6 +138,9 @@ fn folder_hint(who: &str, id: &str, dir: &Path) -> String {
     }
 }
 
+/// How the dynamic loader's message begins, after the program's path.
+const LOADER: &str = "error while loading shared libraries: ";
+
 fn judge(spec: &EngineSpec, outcome: &ProbeOutcome, limit: Option<Duration>) -> Judged {
     match outcome {
         ProbeOutcome::SpawnFailed(msg) => Judged::Skipped(msg.clone()),
@@ -146,8 +149,10 @@ fn judge(spec: &EngineSpec, outcome: &ProbeOutcome, limit: Option<Duration>) -> 
         ProbeOutcome::Exited { code, output } => {
             if *code != Some(0) {
                 // What the program said, first line, so a missing library shows (7.6); a long one
-                // keeps its end, where a path's last folder is.
-                let said = output.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| format!(": {}", clip_middle(l, 160)));
+                // keeps its end, where a path's last folder is. The loader's line starts with the
+                // program's path, which the message has: a long one would cut what `library_fix` reads.
+                let said = output.lines().map(str::trim).find(|l| !l.is_empty());
+                let said = said.map(|l| format!(": {}", clip_middle(&l[l.find(LOADER).unwrap_or(0)..], 160)));
                 return Judged::Skipped(format!("version probe failed ({}){}", ExitInfo { code: *code, signal: None }.describe(), said.unwrap_or_default()));
             }
             let Some((args, pattern)) = &spec.probe else { return Judged::Skipped("no version probe".into()) };
@@ -459,8 +464,7 @@ pub struct NotFound {
 }
 
 impl NotFound {
-    /// `from`: doctor's FROM (19.2): `venv` for a `[python] venv`, as for one that works, but
-    /// `v2.toml` when an escape changed its path.
+    /// `from`: doctor's FROM (19.2), which says `venv` for a `[python] venv`, as for one that works.
     fn broken(message: String, command: String, from: String) -> NotFound {
         NotFound { status: Status::Broken, message, command: Some(command), from: Some(from), skipped: Vec::new() }
     }
@@ -914,7 +918,7 @@ impl Resolver<'_> {
             let shown = crate::syntax::span::shown_path(&venv.display().to_string());
             // `venv = "work\new"`: `\n` became a line break, so no venv to make there (18.5).
             if let Some(h) = crate::config::configured_escape_hint(venv, from, "venv") {
-                return Err(NotFound::broken(format!("[python] venv '{shown}' has no bin/python: {h}"), candidates[0].display().to_string(), source_label(from)));
+                return Err(NotFound::broken(format!("[python] venv '{shown}' has no bin/python: {h}"), candidates[0].display().to_string(), Origin::Venv.label()));
             }
             // What to write instead, as v2.toml's folder sees it (18.1).
             let base = match from {
@@ -1211,7 +1215,7 @@ fn library_fix_under(path: &Path, reason: &str, limit: Option<String>) -> Option
     if reason.starts_with("version probe failed (killed by signal") {
         return limit;
     }
-    let (_, rest) = reason.split_once("error while loading shared libraries: ")?;
+    let (_, rest) = reason.split_once(LOADER)?;
     let (lib, said) = rest.split_once(':').map_or((rest.trim(), ""), |(lib, said)| (lib.trim(), said.trim()));
     let program = path.display();
     if said.starts_with("cannot open shared object file") && said.contains("No such file or directory") {
@@ -1734,10 +1738,10 @@ mod tests {
             (ProbeOutcome::TimedOut, "version probe timed out (10 s)"),
             (ProbeOutcome::SpawnFailed("could not start 'x': boom".into()), "could not start 'x': boom"),
             (ProbeOutcome::Exited { code: Some(1), output: String::new() }, "version probe failed (exit code 1)"),
-            // What the program said: a node built for another system, missing a library.
+            // What the program said: a node built for another system, missing a library. Its own path isn't said again, however long.
             (
-                ProbeOutcome::Exited { code: Some(127), output: "\nnode: error while loading shared libraries: libatomic.so.1: cannot open shared object file\n".into() },
-                "version probe failed (exit code 127): node: error while loading shared libraries: libatomic.so.1: cannot open shared object file",
+                ProbeOutcome::Exited { code: Some(127), output: format!("\n/{}/node: error while loading shared libraries: libatomic.so.1: cannot open shared object file\n", "x".repeat(100)) },
+                "version probe failed (exit code 127): error while loading shared libraries: libatomic.so.1: cannot open shared object file",
             ),
             (says("node, but no version"), "no Node.js version in its --version output (it printed: node, but no version)"),
         ] {
@@ -2118,7 +2122,9 @@ mod tests {
         assert!(nf.message.ends_with(&format!("; {}", hint(r#"program = ["a/new", …]"#))), "{}", nf.message);
         let venv_says = |venv: &Path, from: ConfigSource| {
             let cfg = Config { python_venv: Some(Sourced { value: venv.to_path_buf(), from }), ..Config::default() };
-            resolve_with(&cfg, &lookup(&[]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err().message
+            let nf = resolve_with(&cfg, &lookup(&[]), &fake(|_| says("Python 3.12.1")), &mut ProbeCache::off(), "py").unwrap_err();
+            assert_eq!(nf.from.as_deref(), Some("venv"));
+            nf.message
         };
         let venv = d.join("work\new");
         let shown = crate::syntax::span::shown_path(&venv.display().to_string());
