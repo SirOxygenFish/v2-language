@@ -1,0 +1,26 @@
+// requires: py
+// exit: 1
+// stderr: Exception in thread first:
+// stderr: ZeroDivisionError: division by zero
+// stderr: Exception in thread second:
+// stderr: ValueError: in a thread
+// An exception that has no V2 call to go to is printed and ends the run with 1 also when Python's traceback can't print it
+// (INTERNALS 6.5, 9.9): the project's textwrap.py is in the place of the one that it uses, or an attribute is not what it
+// looks like.
+@py {
+    import threading
+
+    def first():
+        1 / 0
+
+    def second():
+        e = ValueError("in a thread")
+        e.exceptions = 5
+        raise e
+
+    for f in (first, second):
+        t = threading.Thread(target=f, name=f.__name__)
+        t.start()
+        t.join()
+}
+print("after")

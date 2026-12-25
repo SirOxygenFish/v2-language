@@ -1007,15 +1007,18 @@ if __name__ == "__main__":
         """An exception with no V2 call to attach to (1.1), as Python prints it, with the frames
         12.6 keeps."""
         try:
-            import traceback  # only now, so startup stays lean
-
-            te = traceback.TracebackException.from_exception(e)
+            text = python_traceback(e)
         except Exception:
-            # The project's own traceback.py, or Python is ending.
+            # The project's own traceback.py or textwrap.py, an exception whose attributes fail, or Python is ending.
             said = serialize(e)
             at = "".join('  File "%s", line %s, in %s\n' % (f["file"], f["line"], f["func"] or "<module>") for f in reversed(said["trace"]))
-            report("%sTraceback (most recent call last):\n%s%s: %s\n" % (header, at, type(e).__name__, said["message"]))
-            return
+            text = "Traceback (most recent call last):\n%s%s: %s\n" % (at, type(e).__name__, said["message"])
+        report(header + text)
+
+    def python_traceback(e):
+        import traceback  # only now, so startup stays lean
+
+        te = traceback.TracebackException.from_exception(e)
 
         def by_line(fs):
             # A block's frame loses its column: Python would put the caret under the dedented text.
@@ -1037,7 +1040,7 @@ if __name__ == "__main__":
                         t.__notes__ = list(getattr(t, "__notes__", None) or []) + ["raised in V2 at " + trace[0]]
                 todo += [(t.__cause__, getattr(x, "__cause__", None)), (t.__context__, getattr(x, "__context__", None))]
                 todo += list(zip(getattr(t, "exceptions", None) or (), getattr(x, "exceptions", None) or ()))
-        report(header + "".join(te.format()))
+        return "".join(te.format())
 
     def report(text):
         """An error no V2 call could raise, on V2's stderr and marked, so the run ends with exit 1
