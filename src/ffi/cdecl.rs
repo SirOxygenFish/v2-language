@@ -2001,6 +2001,9 @@ mod tests {
         assert_eq!(err("struct s { struct t inner; };"), "field 'inner' has type struct t, which V2 can't lay out: declare its fields first, or make the field a pointer");
         assert_eq!(err("extern int errno;"), "only functions can be declared in extern");
         assert_eq!(err("SQLITE_API int sqlite3_open(const char* f, sqlite3** db);"), "unknown type 'SQLITE_API' — declare it with a typedef, or remove macros from copied declarations");
+        // Windows' names have other sizes in Linux libraries (pcsc-lite's `LONG` has 64 bits).
+        assert_eq!(err("LONG f(void);"), "unknown type 'LONG' — declare it with a typedef, or remove macros from copied declarations");
+        assert_eq!(one("typedef long LONG; LONG f(void);").ret, CType::Int { size: 8, signed: true });
         assert_eq!(err("long double f(void);"), "type 'long double' is not supported");
         assert_eq!(err("wchar_t f(void);"), "type 'wchar_t' is not supported");
         assert_eq!(err("int a(void), b(void);"), "declare one function per declaration");
