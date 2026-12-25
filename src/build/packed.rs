@@ -555,8 +555,9 @@ pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &Ind
         out.items.entry(script.to_path_buf()).or_insert(Item::Folder);
     }
     let table = |title: &str, rows: &[(String, String)]| {
+        let rows: Vec<_> = rows.iter().map(|(a, b)| (shown_path(a), shown_path(b))).collect();
         let width = rows.iter().map(|(a, _)| a.chars().count()).max().unwrap_or(0);
-        let rows: String = rows.iter().map(|(a, b)| format!("  {a:width$}  {}\n", shown_path(b))).collect();
+        let rows: String = rows.iter().map(|(a, b)| format!("  {a:width$}  {b}\n")).collect();
         if rows.is_empty() { rows } else { format!("{title}\n{rows}") }
     };
     out.new = new.into_iter().map(|(id, command, p)| (id, command, p.is_dir(), p)).collect();

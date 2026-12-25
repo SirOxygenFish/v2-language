@@ -398,7 +398,7 @@ fn compile(files: &[(String, String)], out: &Path, cfg: Rc<crate::config::Config
         report.push_str(&c.report);
         match packing.list.add(&c.new) {
             Ok(0) => {}
-            Ok(n) => report.push_str(&format!("{}: {n} line{} added\n", packing.list.name(), if n == 1 { "" } else { "s" })),
+            Ok(n) => report.push_str(&format!("{}: {n} line{} added\n", shown_path(&packing.list.name()), if n == 1 { "" } else { "s" })),
             Err(e) => not_listed = Some(e),
         }
     }

@@ -248,7 +248,7 @@ fn folder_of(file: &str) -> std::path::PathBuf {
 /// Load the configuration, or print the error and give exit code 2 (18.5).
 pub(crate) fn load_config(start: &std::path::Path) -> Result<config::Config, i32> {
     config::load(start).map_err(|e| {
-        stderrln!("{}", e.0);
+        stderrln!("{}", syntax::span::shown_text(&e.0));
         EXIT_USAGE
     })
 }

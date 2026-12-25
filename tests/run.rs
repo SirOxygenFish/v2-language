@@ -1252,6 +1252,7 @@ fn a_config_error_exits_2_before_anything_runs() {
     for (toml, needle) in [
         ("[lang.py\n", "v2.toml:1:"),
         ("[lang.py]\nprogam = \"x\"\n", "v2.toml: config error: unknown key [lang.py] progam (did you mean 'program'?)"),
+        ("[lang.py]\n\"a\\u001b[2Jb\" = 1\n", "v2.toml: config error: unknown key [lang.py] a\\u{1b}[2Jb\n"),
     ] {
         let files = [("v2.toml", toml), ("app/main.v2", "print(\"ran\")\n")];
         let (code, stdout, stderr) = run_in_project(&files, ".", &["app/main.v2"]);
@@ -9044,12 +9045,12 @@ fn a_listed_file_the_run_wrote_or_was_given_is_only_packed() {
     let write = |name: &str, text: &str| std::fs::write(home.0.join(name), text).unwrap();
     write("given.txt", "mark-given");
     write("ot\u{1b}[2Jher.txt", "mark-other");
-    write("app.packlist", "[project]\ngiven.txt\nwritten.txt\n");
-    write("app.v2", "let a = args()\n@py(a) {\n    open(\"written.txt\", \"w\").write(\"mark-written\")\n    open(\"more.txt\", \"w\").write(\"mark\" + \"-more\")\n    for name in a + [\"written.txt\", \"more.txt\"]:\n        open(name).read()\n}\n");
-    let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "app.v2", "--", "given.txt", "ot\u{1b}[2Jher.txt"]);
+    write("ap\u{1b}p.packlist", "[project]\ngiven.txt\nwritten.txt\ngone.txt\n");
+    write("ap\u{1b}p.v2", "let a = args()\n@py(a) {\n    open(\"written.txt\", \"w\").write(\"mark-written\")\n    open(\"more.txt\", \"w\").write(\"mark\" + \"-more\")\n    for name in a + [\"written.txt\", \"more.txt\"]:\n        open(name).read()\n}\n");
+    let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "ap\u{1b}p.v2", "--", "given.txt", "ot\u{1b}[2Jher.txt"]);
     assert_eq!(code, Some(0), "{out}{err}");
-    let report = "\n  project  given.txt, written.txt, 1 KB\nnot packed:\n  project  more.txt: the trial run wrote it\n  project  ot\\u{1b}[2Jher.txt: an argument of the trial run\n";
-    assert!(before_the_list(&out).ends_with(report), "{out}");
+    let report = "\n  project  given.txt, written.txt, 1 KB\nnot packed:\n  ap\\u{1b}p.packlist  gone.txt: not there any more\n  project             more.txt: the trial run wrote it\n  project             ot\\u{1b}[2Jher.txt: an argument of the trial run\nap\\u{1b}p.packlist: ";
+    assert!(out.contains(report) && out.ends_with(" added\n"), "{out:?}");
 }
 
 #[test]
