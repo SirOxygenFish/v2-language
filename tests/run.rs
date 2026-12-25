@@ -9558,6 +9558,10 @@ fn a_trial_run_that_fails_builds_nothing() {
     executable(home.0.join("wrap.sh"));
     write("app.v2", "lang w { run: \"./wrap.sh {file}\", ext: \"w\" }\nlet x = @w { hi }\n");
     nothing(&["--pack", "app.v2"], 1, " /dev/null): name the program itself in its command (v2.toml's [lang.w], or its lang statement)\n");
+    // Without a home folder to keep it in, the trial run itself asks for Python's version: that isn't the script's.
+    write("app.v2", "@py { pass }\n");
+    let (code, out, err) = build_in(&home.0, Path::new("/nowhere"), &["--pack", "app.v2"]);
+    assert!(code == Some(0) && !out.contains("not packed:"), "{out}{err}");
     // A program with nothing to pack is built without a trial run.
     write("app.v2", "print(\"ran\")\n");
     let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "app.v2"]);
