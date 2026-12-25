@@ -9561,7 +9561,8 @@ fn a_trial_run_that_fails_builds_nothing() {
     // Without a home folder to keep it in, the trial run itself asks for Python's version: that isn't the script's.
     write("app.v2", "@py { pass }\n");
     let (code, out, err) = build_in(&home.0, Path::new("/nowhere"), &["--pack", "app.v2"]);
-    assert!(code == Some(0) && !out.contains("not packed:"), "{out}{err}");
+    assert!(code == Some(0) && out.lines().filter(|l| l.starts_with("  ")).all(|l| l.starts_with("  py ")), "{out}{err}");
+    std::fs::remove_file(home.0.join("app.packlist")).unwrap();
     // A program with nothing to pack is built without a trial run.
     write("app.v2", "print(\"ran\")\n");
     let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "app.v2"]);
