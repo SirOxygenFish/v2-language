@@ -16,3 +16,14 @@ print(twice(21), thrice(5))
 }
 import { WORD, LONG } from names
 print(WORD(6, 7), LONG(2, [30, 40]))
+// A `register` parameter is one of its type.
+@c old {
+    int sum(register const int* xs, register int n) {
+        int t = 0;
+        while (n > 0) t += xs[--n];
+        return t;
+    }
+    @export { sum }
+}
+import { sum } from old
+print(sum([1, 2, 3], 3))

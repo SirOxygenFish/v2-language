@@ -299,6 +299,8 @@ mod tests {
         assert!(c("char* f(int* p) { }").is_ok_and(|s| s.ret == CType::OwnedStr), "a char* result stays owned");
         let s = c("typedef struct { double x, y; } point;\npoint mid(point a, const point b) { }").unwrap();
         assert_eq!((s.ret, s.params[0].ty, s.params[1].decl.as_deref()), (CType::Struct, CType::Struct, Some("const point @")));
+        assert!(c("int f(register int x) { }").is_ok_and(|s| s.params[0].decl.is_none()));
+        assert_eq!(c("int f(register int* p) { }").unwrap().params[0].decl.as_deref(), Some("int * @"));
         let s = c("int apply(int (*f)(int), const char* out[], int m[][4]) { }").unwrap();
         let decls: Vec<_> = s.params.iter().map(|p| p.decl.as_deref().unwrap()).collect();
         assert_eq!(decls, ["int ( * @ ) ( int )", "const char * ( * @ )", "int ( * @ ) [ 4 ]"]);

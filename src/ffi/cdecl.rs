@@ -375,7 +375,7 @@ fn typedef(name: &str) -> Option<Base> {
 const QUALS: &[&str] = &["const", "volatile", "restrict", "__restrict", "__restrict__"];
 const CALLCONV: &[&str] = &["__cdecl", "_cdecl", "__stdcall", "_stdcall", "__fastcall", "_fastcall", "WINAPI", "WINAPIV", "APIENTRY", "CALLBACK"];
 const IGNORED: &[&str] = &[
-    "extern", "static", "inline", "__inline", "__inline__", "__extension__", "WINBASEAPI", "WINUSERAPI", "_Noreturn", "__noreturn__",
+    "extern", "static", "inline", "register", "__inline", "__inline__", "__extension__", "WINBASEAPI", "WINUSERAPI", "_Noreturn", "__noreturn__",
     "_Nullable", "_Nonnull", "_Null_unspecified", "__nullable", "__nonnull",
 ];
 pub(crate) const INT_WORDS: &[&str] = &["signed", "unsigned", "char", "short", "int", "long"];
@@ -2171,6 +2171,7 @@ mod tests {
         assert_eq!(m.params.iter().map(|p| p.ty).collect::<Vec<_>>(), vec![CType::Ptr, CType::Str, CType::Str, CType::Int { size: 4, signed: false }]);
         assert_eq!(one("__declspec(dllimport) int __cdecl f(void);").name.as_ref(), "f");
         assert_eq!(one("int __fastcall g(int a);").name.as_ref(), "g");
+        assert_eq!(one("int f(register const char* s, register int n);").params.iter().map(|p| &*p.spelling).collect::<Vec<_>>(), ["const char*", "int"]);
         assert_eq!(one("extern int f(); // comment\n/* block */").params.len(), 0);
         assert_eq!(parse_extern("int a(void); double b(double);").unwrap().sigs.len(), 2);
         assert_eq!(parse_extern("  // nothing\n").unwrap().sigs.len(), 0);
