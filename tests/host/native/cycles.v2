@@ -12,6 +12,7 @@ let ways = {
     item: i => { let xs = [text(i), 0]; xs[1] = xs; return xs[0] },
     item_from_end: i => { let xs = [text(i), 0]; let k = -1; xs[k] = {xs: xs}; return xs[0] },
     push: i => { let xs = [text(i)]; xs.push(xs); return xs[0] },
+    push_with_room: i => { let xs = from_json("[]"); xs.push(text(i), 0); xs.push(1); xs.push(xs); return xs[0] },
     push_method: i => { let xs = [text(i)]; let p = [xs, [xs]]; for x in p { xs.push(x) }; return xs[0] },
     insert: i => { let xs = [text(i)]; xs.insert(0, xs); return xs[1] },
     add_to: i => { let xs = [[text(i)]]; xs[0] += [xs]; return xs[0][0] },
