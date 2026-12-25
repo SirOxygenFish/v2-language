@@ -18,6 +18,26 @@ let w = @c {
     }
 }
 print(w)
+// A main that isn't written as `main(…) {` is one too: gcc took it for a function inside V2's own.
+print(@c {
+    #include <stdio.h>
+    int twice(int x) { return 2 * x; }
+    int main(argc, argv)
+    int argc;
+    char **argv;
+    {
+        printf("old style, %d", twice(argc));
+        return 0;
+    }
+}, @c {
+    #include <stdio.h>
+    #define BEGIN {
+    #define END }
+    int main(void) BEGIN
+        printf("its braces from macros");
+        return 0;
+    END
+})
 try {
     @c {
         fprintf(stderr, "going wrong\n");

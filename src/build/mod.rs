@@ -778,7 +778,11 @@ impl Interp {
             };
             return Ok((gen, exports));
         }
-        let has_main = defs.iter().any(|d| d.name == "main");
+        let has_main = defs.iter().any(|d| d.name == "main") || match lang {
+            Lang::C => c::names_main(&b.body, crate::ffi::cdecl::Dialect::C),
+            Lang::Cpp => c::names_main(&b.body, crate::ffi::cdecl::Dialect::Cpp),
+            _ => false,
+        };
         // A Rust block may define helpers without main: they are legal inside it (15.5); C,
         // C++, Zig and Go have no named functions inside functions.
         if lang != Lang::Rust && !has_main && !defs.is_empty() {

@@ -82,6 +82,20 @@ pub fn definitions(body: &str, dialect: Dialect, unlike: &[String]) -> Vec<Def> 
     defs
 }
 
+/// Whether a body names a `main` at depth 0 (15.5): one that isn't among the definitions too, an old-style
+/// `int main(argc, argv) int argc; { … }` or one whose `{` comes from a macro.
+pub fn names_main(body: &str, dialect: Dialect) -> bool {
+    let mut depth = 0usize;
+    cdecl::tokenize_in(body, dialect == Dialect::Cpp).windows(2).any(|t| {
+        match t[0].kind {
+            CT::Punct('(' | '{') => depth += 1,
+            CT::Punct(')' | '}') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0 && t[0].kind == CT::Ident("main") && t[1].kind == CT::Punct('(')
+    })
+}
+
 /// `head` (the tokens before a depth-0 `{`) as a definition head, if it is one (15.3).
 fn definition(body: &str, head: &[Tok<'_>], dialect: Dialect, unlike: &[String]) -> Option<Def> {
     if let Some(CT::Ident(first)) = head.first().map(|t| t.kind) {
@@ -393,6 +407,20 @@ mod tests {
         // Only that brace and its own end are dropped, and only a linkage's.
         assert_eq!(names("extern \"C\" { int f(int a) { if (a) { } } }\nint g(void) { }"), ["f", "g"]);
         assert_eq!(names("struct s { int (*f)(int); };\nint g(void) { }"), ["g"]);
+    }
+
+    #[test]
+    fn a_main_that_no_definition_shows() {
+        for body in [
+            "int main(void) { return 0; }",
+            "int twice(x) int x; { return 2 * x; }\nint main(argc, argv)\nint argc;\nchar **argv;\n{ return 0; }",
+            "#define BEGIN {\nint main(void) BEGIN return 0; }",
+        ] {
+            assert!(names_main(body, Dialect::C) && names_main(body, Dialect::Cpp), "{body}");
+        }
+        for body in ["printf(\"main(\"); // main(", "int main = 3; f(main);", "if (x) { main(); }", "f(main());"] {
+            assert!(!names_main(body, Dialect::C), "{body}");
+        }
     }
 
     #[test]

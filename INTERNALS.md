@@ -661,7 +661,7 @@ Generated text holds no `.v2` path or line. Shim: `void __v2x_f(const v2_slot* v
 
 ### 15.5 Program mode (no `@export`)
 
-V2 wraps a body without `main`; one that defines functions, except in Rust, whose `main` may hold them: `BuildError: @c block at main.v2:12 defines functions but no main — write main yourself to use helper functions`. Runs by 17.3.
+V2 wraps a body without `main` (C's and C++'s is known by its name, however its head is written: `names_main`); one that defines functions, except in Rust, whose `main` may hold them: `BuildError: @c block at main.v2:12 defines functions but no main — write main yourself to use helper functions`. Runs by 17.3.
 
 ### 15.6 The build cache
 
