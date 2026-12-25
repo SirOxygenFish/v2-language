@@ -156,6 +156,8 @@ fn overflow<T>(op: &str) -> Exec<T> {
     value_error(format!("integer overflow in '{op}'"))
 }
 
+#[cold]
+#[inline(never)]
 fn unsupported<T>(op: &str, a: &Value, b: &Value) -> Exec<T> {
     let mut msg = format!("unsupported operand types for {op}: '{}' and '{}'", a.type_name(), b.type_name());
     let seq = |v: &Value| matches!(v, Value::Str(_) | Value::List(_) | Value::Bytes(_));

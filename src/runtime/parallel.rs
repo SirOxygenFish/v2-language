@@ -268,7 +268,7 @@ impl Reader<'_> {
 mod copies {
     use super::*;
     use std::fs::File;
-    use std::io::{Seek, Write};
+    use std::io::{Seek, SeekFrom, Write};
     use std::mem::ManuallyDrop;
     use std::os::fd::FromRawFd;
     use std::os::unix::{fs::FileExt, process::ExitStatusExt};
@@ -638,7 +638,7 @@ mod copies {
     fn take(fd: i32) -> Vec<u8> {
         // SAFETY: a memfd of this copy, which stays open.
         let mut f = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
-        let mut b = vec![0; f.metadata().map_or(0, |m| m.len() as usize)];
+        let mut b = vec![0; f.seek(SeekFrom::End(0)).unwrap_or(0) as usize];
         if !b.is_empty() {
             let _ = f.read_exact_at(&mut b, 0);
             let _ = f.set_len(0).and_then(|()| f.rewind());

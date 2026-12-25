@@ -718,8 +718,8 @@ pub fn put_values_not_in(env: &Env, all: &mut [Option<Value>], base: usize, cons
     }
 }
 
-/// A frame holding `slots` for a moment, not counted as made: what a compiled scope looks like to
-/// code that needs a real one (5.6's `NameError` hints). `unborrow` gives the slots back.
+/// A frame that holds `slots`, not counted as made (`new_frame` counts its own). A compiled scope
+/// lends its registers so to code that needs a real frame (5.6); `unborrow` gives them back.
 pub fn borrowed(layout: &Layout, slots: Vec<Option<Slot>>, parent: Option<&Env>) -> Env {
     Rc::new(Frame {
         layout: layout.clone(),

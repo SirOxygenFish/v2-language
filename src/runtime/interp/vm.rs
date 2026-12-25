@@ -2064,30 +2064,51 @@ impl Interp {
         self.name_lookup(code, base, site, captured, n, e.span, false)
     }
 
+    /// The register of the innermost scope open at `site` whose `name` has a value, and whether it is a constant.
+    #[inline]
+    fn open_reg(&mut self, code: &Code, base: usize, site: u32, name: &str) -> Option<(usize, bool)> {
+        code.sites[site as usize].open.iter().find_map(|&s| {
+            let scope = &code.scopes[s as usize];
+            let i = scope.layout.iter().position(|n| **n == *name)?;
+            let r = base + scope.first as usize + i;
+            self.reg(r).is_some().then(|| (r, scope.consts[i]))
+        })
+    }
+
     /// `name` looked up by name from the scopes open at `site` outward, or `not_declared`.
     #[cold]
     #[allow(clippy::too_many_arguments)]
     fn name_lookup(&mut self, code: &Code, base: usize, site: u32, captured: &Env, name: &str, span: Span, assigning: bool) -> Exec<Value> {
-        let s = &code.sites[site as usize];
-        for &sc in s.open.iter() {
-            let scope = &code.scopes[sc as usize];
-            if let Some(i) = scope.layout.iter().position(|n| **n == *name) {
-                if let Some(v) = self.reg(base + scope.first as usize + i) {
-                    return Ok(v.clone());
-                }
-            }
-        }
-        if let Some(v) = lookup(captured, name) {
+        let open = self.open_reg(code, base, site, name);
+        if let Some(v) = open.map_or_else(|| lookup(captured, name), |(r, _)| self.reg(r).clone()) {
             return Ok(v);
         }
         self.in_scopes(code, base, site, captured, |s, env| s.not_declared(name, span, env, assigning))
     }
 
-    /// `n = v` by name, or its error: a write by position that didn't happen (`write_failed`), over the
-    /// scopes open at `site`.
+    /// `n = v` by name, from the scopes open at `site` outward, or its error: a write by position that didn't happen, as
+    /// `write_failed` has it. Only an undeclared name's hint needs real frames.
     #[cold]
     fn write_named(&mut self, code: &Code, base: usize, site: u32, captured: &Env, n: &Name, e: env::WriteError) -> Exec<()> {
-        self.in_scopes(code, base, site, captured, |s, env| s.write_failed(n, e, env))
+        let e = match e {
+            env::WriteError::Const => env::AssignError::Const,
+            env::WriteError::Empty(v) => {
+                let done = match self.open_reg(code, base, site, &n.text) {
+                    Some((_, true)) => Err(env::AssignError::Const),
+                    Some((r, false)) => {
+                        *self.reg(r) = Some(v);
+                        Ok(())
+                    }
+                    None => env::assign(captured, &n.text, v),
+                };
+                let Err(e) = done else { return Ok(()) };
+                e
+            }
+        };
+        match e {
+            env::AssignError::NotDeclared => self.in_scopes(code, base, site, captured, |s, env| s.assign_failed(n, e, env)),
+            e => self.assign_failed(n, e, captured),
+        }
     }
 
     /// `Op::CallNamed` of the callee in `f`: in a window (`filled`), else as `direct_call_named` calls a closure the

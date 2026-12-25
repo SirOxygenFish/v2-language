@@ -893,17 +893,21 @@ impl Interp {
     #[cold]
     fn write_failed(&mut self, n: &Name, e: WriteError, env: &Env) -> Exec<()> {
         match e {
-            WriteError::Const => self.fail_at("TypeError", format!("cannot assign to constant '{}'", n.text), n.span),
+            WriteError::Const => self.assign_failed(n, AssignError::Const, env),
             WriteError::Empty(value) => self.assign_by_name(n, value, env),
         }
     }
 
     fn assign_by_name(&mut self, n: &Name, value: Value, env: &Env) -> Exec<()> {
-        match env::assign(env, &n.text, value) {
-            Ok(()) => Ok(()),
-            Err(AssignError::NotDeclared) => self.not_declared(&n.text, n.span, env, true),
-            Err(AssignError::Const) => self.fail_at("TypeError", format!("cannot assign to constant '{}'", n.text), n.span),
-            Err(AssignError::Builtin) => {
+        env::assign(env, &n.text, value).or_else(|e| self.assign_failed(n, e, env))
+    }
+
+    /// The error of a write by name; `env` has the names that an undeclared one's hint is found among.
+    fn assign_failed(&mut self, n: &Name, e: AssignError, env: &Env) -> Exec<()> {
+        match e {
+            AssignError::NotDeclared => self.not_declared(&n.text, n.span, env, true),
+            AssignError::Const => self.fail_at("TypeError", format!("cannot assign to constant '{}'", n.text), n.span),
+            AssignError::Builtin => {
                 self.fail_at("TypeError", format!("cannot assign to builtin '{}' — shadow it with let", n.text), n.span)
             }
         }
@@ -1803,6 +1807,7 @@ impl Interp {
     }
 
     /// Each parameter in order: its argument, or its default evaluated in `frame` (5.7 step 4).
+    #[inline]
     fn fill_params(&mut self, decl: &FuncDecl, frame: &Env, mut values: impl Iterator<Item = Option<Value>>) -> Exec<()> {
         for (pname, default) in &decl.params {
             let v = match (values.next().flatten(), default) {
