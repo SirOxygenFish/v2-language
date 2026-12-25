@@ -307,6 +307,13 @@ mod tests {
         assert_eq!(c("union u { int a; };\nint f(union u x) { }").unwrap_err(), "unions are not supported: pass a pointer to one");
         assert_eq!(c("int f(int x, ...) { }").unwrap_err(), "it takes ...");
         assert_eq!(low("int f(int (*)(int)) { return 0; }", Dialect::Cpp).unwrap_err(), "name parameter 1 to export it");
+        // V2's own typedef names are names too, in a plain head and in a rich one.
+        for dialect in [Dialect::C, Dialect::Cpp] {
+            let s = low("LONG WORD(int BYTE, const char* CHAR, int* LONG) { }", dialect).unwrap();
+            assert_eq!((&*s.name, s.ret, &*s.params[0].spelling, s.params[0].name.as_deref()), ("WORD", CType::Int { size: 4, signed: true }, "int", Some("BYTE")));
+            assert_eq!((s.params[1].name.as_deref(), s.params[2].decl.as_deref()), (Some("CHAR"), Some("int * @")));
+            assert!(low("int WORD(int BYTE) { }", dialect).is_ok_and(|s| s.params[0].decl.is_none()));
+        }
         // C++: std::string beside a rich parameter; references refused.
         let s = low("#include <string>\nstruct P { int x; };\nstd::string f(const std::string& s, P* p) { return s; }", Dialect::Cpp).unwrap();
         assert_eq!((s.ret, s.params[0].ty, s.params[0].non_null, s.params[1].ty), (CType::OwnedStr, CType::Str, true, CType::Ptr));

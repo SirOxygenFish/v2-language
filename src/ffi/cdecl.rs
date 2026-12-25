@@ -86,6 +86,7 @@ pub fn parse_rich_head(before: &str, head: &str, dialect: Dialect) -> Result<Sig
     let mut p = P::with_mode_in(head, Mode::Extern, std::mem::take(&mut h.tables), cpp);
     p.cpp = cpp;
     p.decls = true;
+    p.naming = true;
     p.rich_head().map_err(|e| e.message)
 }
 
@@ -404,7 +405,7 @@ struct P<'a> {
     tables: Tables,
     /// The `#pragma pack` lines, in order (16.8).
     packs: Vec<Pack>,
-    /// Reading a typedef: V2's own typedef names are names it can give.
+    /// Reading a typedef or a compiled head: V2's own typedef names are names it can give.
     naming: bool,
     /// A compiled head's parameters keep their declarations (`Param.decl`).
     decls: bool,
@@ -426,14 +427,15 @@ fn type_word(w: &str) -> bool {
 }
 
 /// A C keyword that is part of a type. A typedef can name V2's own typedef names (`LONG`,
-/// `size_t`) again: a header's `typedef long LONG;` is C's (16.8).
+/// `size_t`) again: a header's `typedef long LONG;` is C's (16.8). To a compiled block that
+/// doesn't include such a header they are names like any other (15.3).
 fn keyword_type(w: &str) -> bool {
     INT_WORDS.contains(&w) || QUALS.contains(&w) || UNSUPPORTED.contains(&w) || matches!(w, "void" | "bool" | "_Bool" | "float" | "double" | "struct" | "union" | "enum")
 }
 
 impl<'a> P<'a> {
     fn new(src: &'a str, dialect: Dialect) -> Result<P<'a>, CdeclError> {
-        Ok(P { src, toks: tokenize(src), pos: 0, cpp: dialect == Dialect::Cpp, mode: Mode::Head, tables: Tables::default(), packs: Vec::new(), naming: false, decls: false })
+        Ok(P { src, toks: tokenize(src), pos: 0, cpp: dialect == Dialect::Cpp, mode: Mode::Head, tables: Tables::default(), packs: Vec::new(), naming: true, decls: false })
     }
 
     /// An `extern` body or a header: preprocessor lines (a header's line markers) dropped, but

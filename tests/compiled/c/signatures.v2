@@ -8,3 +8,11 @@
 }
 import { twice, thrice } from attrs
 print(twice(21), thrice(5))
+// Names V2 knows as types of Windows' headers are a block's own to use (DOCS 11.2).
+@c names {
+    int WORD(int BYTE, int UINT) { return BYTE * UINT; }
+    int LONG(int BYTE, const int* INT) { return BYTE + INT[1]; }
+    @export { WORD, LONG }
+}
+import { WORD, LONG } from names
+print(WORD(6, 7), LONG(2, [30, 40]))
