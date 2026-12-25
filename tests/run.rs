@@ -8830,8 +8830,9 @@ fn a_packed_program_carries_node_and_its_packages() {
 fn a_program_packs_what_its_trial_run_read_and_nothing_private() {
     // INTERNALS 23.7: files given as arguments, in a folder or after `=` too, those the run wrote,
     // and a hidden one of the home folder the script is in stay out, and the report names them;
-    // one opened to write and only read goes in. Programs that are started are named. A module the trial
-    // run didn't use says so, and a hint that knows better stays.
+    // one opened to write and only read goes in. Programs that are started are named, the project's
+    // own too where exec() or a compiled block starts them: those don't look in the copy. A module the
+    // trial run didn't use says so, and a hint that knows better stays.
     needs!("py");
     let home = TempHome::new();
     let write = |name: &str, text: &str| std::fs::write(home.0.join(name), text).unwrap();
@@ -8842,10 +8843,17 @@ fn a_program_packs_what_its_trial_run_read_and_nothing_private() {
         write(name, &format!("mark-{name}"));
     }
     // Every way a run puts a file there: itself, by a name of its own first, V2, another program.
+    write("tool.sh", "#!/bin/sh\n: mark-tool\n");
+    executable(&home.0.join("tool.sh"));
     write("app.v2", r#"let f = args()[0]
 if f != "-" {
     write_file("v2.txt", "mark" + "-v2")
     exec(["sh", "-c", "echo mark''-exec > exec.txt"])
+    exec(["./tool.sh"])
+    @c {
+        #include <stdlib.h>
+        return system("./tool.sh; ls > /dev/null");
+    }
     @py(f) {
         import os, subprocess, sys
         open("out/made.txt", "w").write("mark" + "-made")
@@ -8868,10 +8876,10 @@ if f != "-" {
 "#);
     let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "app.v2", "--", "given.txt", "data", "--conf=conf.ini", "."]);
     assert_eq!(code, Some(0), "{out}{err}");
-    let report = "\n  project  kept.db, read.txt, 1 KB\nnot packed:\n  py       starts sh, uname, python3: they must be on the machine\n  exec()   starts sh: it must be on the machine\n  project  exec.txt, moved.txt, out/ (1 file), sub.txt, v2.txt: the trial run wrote them\n  project  conf.ini, data/ (1 file), given.txt: arguments of the trial run\n";
+    let report = "\n  project  kept.db, read.txt, 1 KB\nnot packed:\n  py       starts sh, uname, python3: they must be on the machine\n  exec()   starts sh, tool.sh: they must be on the machine\n  a block  starts sh, tool.sh, ls: they must be on the machine\n  project  exec.txt, moved.txt, out/ (1 file), sub.txt, v2.txt: the trial run wrote them\n  project  conf.ini, data/ (1 file), given.txt: arguments of the trial run\n";
     assert!(before_the_list(&out).ends_with(report), "{out}");
     let app = home.0.join("app");
-    let marks = ["given.txt", "data/rows.csv", "conf.ini", ".keys/key", "read.txt", "kept.db", "v2", "exec", "made", "moved", "sub"];
+    let marks = ["given.txt", "data/rows.csv", "conf.ini", ".keys/key", "read.txt", "kept.db", "tool", "v2", "exec", "made", "moved", "sub"];
     let held: Vec<&str> = marks.into_iter().filter(|m| file_holds(&app, &format!("mark-{m}"))).collect();
     assert_eq!(held, ["read.txt", "kept.db"]);
     let carried = "this program has only what its trial runs used, and not what it found through variables like PYTHONPATH: build it again with v2 build --pack, with arguments after -- that reach this place";

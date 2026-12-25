@@ -276,11 +276,11 @@ pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &Ind
         let one = names.len() == 1;
         format!("{}: {} must be on the machine", names.into_iter().collect::<Vec<_>>().join(", "), if one { "it" } else { "they" })
     };
-    // The programs a language started, but for those of the project, which are packed; one whose
+    // The programs started, but by a language those of the project, which are packed; one whose
     // `#!` line names a program of the project by its path wouldn't start from the copy.
     let alone = |p: &Path| in_project(&place(p)) && !super::trial::shebang(p).is_some_and(|(i, _)| in_project(Path::new(&i)));
-    let started = |others: &IndexSet<PathBuf>| {
-        let names: IndexSet<String> = others.iter().filter(|p| !alone(p)).map(|p| name_of(p).into_owned()).collect();
+    let started = |others: &IndexSet<PathBuf>, by_lang: bool| {
+        let names: IndexSet<String> = others.iter().filter(|p| !(by_lang && alone(p))).map(|p| name_of(p).into_owned()).collect();
         (!names.is_empty()).then(|| format!("starts {}", must(names)))
     };
     // The lines new to the list: section, command, path. And those of its own that name nothing,
@@ -473,7 +473,7 @@ pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &Ind
                 let v = now(id).1;
                 let program = command[0].to_string_lossy().into_owned();
                 lines.push((label.clone(), format!("{what} ({program}{})", v.map(|v| format!(", {v}")).unwrap_or_default())));
-                left_lines.extend(run.and_then(|r| started(&r.others)).map(|s| (id.clone(), s)));
+                left_lines.extend(run.and_then(|r| started(&r.others, true)).map(|s| (id.clone(), s)));
                 out.langs.push((id.clone(), v, command));
             } else if count > 0 {
                 lines.push((label.clone(), what));
@@ -487,7 +487,10 @@ pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &Ind
             left_lines.push((list.name(), format!("{}: {what}", first_of(names))));
         }
     }
-    left_lines.extend(trial.langs.get(EXEC).and_then(|run| started(&run.others)).map(|s| (EXEC.to_string(), s)));
+    // What exec() and a compiled block's program start they look for where the program runs, not in the copy.
+    for (by, label) in [(EXEC, EXEC), (BLOCK, "a block")] {
+        left_lines.extend(trial.langs.get(by).and_then(|run| started(&run.others, false)).map(|s| (label.to_string(), s)));
+    }
     // V2 loads a library of the project from the copy too; the others the machine's loader finds.
     let mut libs = IndexSet::new();
     let blocks = trial.langs.get(BLOCK).into_iter().flat_map(|b| b.files.iter()).filter(|(p, &opened)| opened && is_library(p));
