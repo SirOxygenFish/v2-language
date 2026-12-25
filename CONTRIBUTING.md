@@ -17,10 +17,10 @@ something is welcome as an issue too.
 
 ## Building and testing
 
-V2 builds and runs on Linux on 64-bit Intel/AMD (x86-64) only. You need Rust (stable) and a C
-compiler, as in [README.md](README.md#build-from-source), and for the engine tests Python 3.10+,
-Node.js 22.13+, Lua 5.4+, g++, Zig 0.14+ and Go 1.21+ (tests that need a missing one are skipped and
-listed as `SKIP`).
+V2 builds and runs on Linux on 64-bit Intel/AMD (x86-64) only. You need Rust (stable), a C
+compiler and `make`, as in [README.md](README.md#build-from-source), and for the engine tests Python
+3.10+, Node.js 22.13+, Lua 5.4+, g++, Zig 0.14+ and Go 1.21+ (tests that need a missing one are
+skipped and listed as `SKIP`).
 
 ```bash
 cargo build                    # target/debug/v2

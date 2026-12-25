@@ -54,7 +54,7 @@ A script without blocks needs nothing else. For the others you need their langua
 
 ### Build from source
 
-With Rust (stable, from [rustup.rs](https://rustup.rs)) and a C compiler,
+With Rust (stable, from [rustup.rs](https://rustup.rs)), a C compiler and `make`,
 `git clone https://github.com/SirOxygenFish/v2-language`, then `cargo install --path .` in that
 folder.
 

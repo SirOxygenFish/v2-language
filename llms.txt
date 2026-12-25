@@ -196,9 +196,9 @@ functions work in a copy, and so do the functions of a `@c`, `@cpp`, `@rust` or 
 one of them was called before `parallel`. Starting a copy costs about a millisecond.
 
 File paths are relative to the working directory; for a file next to the script write
-`"${script_dir()}/data.csv"`. `~` and `$HOME` aren't expanded (use `env`). A file function that
-fails (`exists` just returns `false`), or an `exec` whose program can't start, raises `IOError` (a
-non-zero `code` is no error); `from_json` raises `ValueError` for bad JSON, as `int` and `float` do
+`"${script_dir()}/data.csv"`. A path that starts with `~` or `$HOME` is an `IOError`, in `exists` too
+(use `env`). A file function that fails (`exists` just returns `false`), or an `exec` whose program
+can't start, raises `IOError` (a non-zero `code` is no error); `from_json` raises `ValueError` for bad JSON, as `int` and `float` do
 for bad text. Anything else (dates, regex, HTTP, random numbers, math) comes from a block or an
 `import`.
 
@@ -221,7 +221,7 @@ print(avg, up)
   languages, custom languages. Labels are unique per file.
 - The code goes to the other language as written, minus the common indentation. A multi-line
   block's `{` ends the header line and its `}` starts a line of its own. For braces V2 can't match
-  (a regex like `/\{+/` in JS), use the fence form: three backticks after the header, closed by a
+  (a JS regex right after `)`, a C `#define` with one brace), use the fence form: three backticks after the header, closed by a
   line holding only the same backticks.
 - `(args)` copies V2 values in as variables: `@py(nums)`, `@py(label: expr)`. Blocks can't see V2
   variables otherwise, and V2 never pastes values into code. Compiled blocks (`@c`, `@rust`, …) take

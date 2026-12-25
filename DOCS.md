@@ -93,7 +93,7 @@ macros, decorators, type annotations, tuples, sets, comprehensions, pipes, bitwi
 
 [README.md](README.md#install) has the one-line command, and how to build V2 from source. The program
 is called `v2`. The ready-made one needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or
-later) and nothing else; on an older system, build from source. Each language you embed needs its own
+later); on an older system, build from source. Each language you embed needs its own
 toolchain ([chapter 5](#5-languages)): `v2 doctor` shows what V2 finds.
 
 #### What the install script does, and its settings
@@ -180,6 +180,7 @@ A language that isn't found, or is too old, gets a note that says what installs 
 ```text
 notes:
   js: not found; install: https://nodejs.org/en/download (distro packages may be older than 22.13); installed where PATH doesn't look: [lang.js] program in v2.toml, or V2_LANG_JS
+  ts: not found; install: https://nodejs.org/en/download (distro packages may be older than 22.13); installed where PATH doesn't look: [lang.js] program in v2.toml, or V2_LANG_JS
 config file: none
 v2 0.3.0 (VEP/1), linux x86_64
 ready: py
@@ -732,9 +733,9 @@ bigger come from the languages you embed.
 like in Python and Node. For a file next to your script, use `script_dir()`:
 `read_file("${script_dir()}/data.csv")`. (`import` and `extern` paths start at the `.v2` file's
 folder.) They are taken as written: `~` and `$HOME` are a shell's, so a path that starts with one is
-an `IOError`; write `env("HOME")`. A block that changes its working directory changes it for its own
-language only (a compiled block's exported functions and `extern` ones run inside V2: theirs is
-V2's).
+an `IOError`, in `exists` too; write `env("HOME")`. A block that changes its working directory
+changes it for its own language only (a compiled block's exported functions and `extern` ones run
+inside V2: theirs is V2's).
 
 **Files.** The file functions raise `IOError` when they fail (`exists` returns `false`).
 `write_file` replaces a file's contents in place: for a file another program reads, write a new one
@@ -752,10 +753,11 @@ if r.code == 0 { print(r.stdout.trim()) } else { print(r.stderr, stderr: true) }
 - `argv` is a list of strings. A program name without a `/` is searched on `PATH`, never in the current
   folder: a program there is run by its path, `exec(["./build.sh"])`.
 - A `str` or `bytes` `input` becomes the program's standard input, which is empty otherwise. The
-  program runs in V2's working directory and environment, with no timeout.
+  program runs in V2's working directory and environment (with `PYTHONIOENCODING=utf-8` added when it
+  isn't set), with no timeout.
 - The result is a dict `{code, stdout, stderr}`, both outputs captured whole (up to 1 GiB each) and
-  read as UTF-8 (other bytes become U+FFFD: have the program write binary data to a file). A
-  non-zero `code` is not an error; a program killed by a signal has `code` 128 + the signal's
+  read as UTF-8 (as UTF-16 after its byte order mark; other bytes become U+FFFD: have the program
+  write binary data to a file). A non-zero `code` is not an error; a program killed by a signal has `code` 128 + the signal's
   number. A program that can't start is an `IOError`.
 - `exec` returns when the program exits, and what the program started is stopped then, or on Ctrl+C
   ([chapter 2](#coming-from-the-shell) has the way to leave a job running; `exec` waits for one that
@@ -1326,7 +1328,8 @@ no `import { * }`.
 
 Inside a block, `@import` brings in functions only: a constant that a block or package exports, or a
 V2 variable that holds data, is an `ImportError` (`'VERSION' is a constant — pass it in as a block
-arg`).
+arg`): at the `@import` when V2 can already tell, else when the block calls the name. Until then it is
+a function, so `if DEBUG` is true.
 
 ### 6.3 Ambiguity rules
 
@@ -2264,7 +2267,7 @@ sq.sqlite3_exec(db[0], "select 6 * 7", (data, n, values, names) => {
 `LibraryError` (library not found — the message lists every place V2 looked — a declared function
 not in the library, or a header that can't be read), `ConvertError` (an argument or result doesn't
 fit), and a `SyntaxError` for a declaration V2 can't read (in an `extern` with a `#include` or
-`#pragma` line, a `LibraryError` when the program reaches it).
+another `#` line, a `LibraryError` when the program reaches it).
 
 ---
 
