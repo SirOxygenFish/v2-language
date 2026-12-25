@@ -233,8 +233,8 @@ static void say(int kind, Buf *body) {
 }
 
 /* The live copies, for Ctrl+Z (io.c's `on_tstp`): they share the program's process group, so a
- * stop sent to the program alone doesn't reach them. Set and cleared on the program's thread,
- * which alone takes stop signals; a reaped copy's entry is 0. */
+ * stop sent to the program alone doesn't reach them. Set and cleared on the program's thread, read
+ * on the one that Ctrl+Z reaches; a reaped copy's entry is 0. */
 volatile pid_t *v2_copy_pids;
 volatile int v2_copy_count;
 
@@ -454,6 +454,14 @@ static void lost(Said *s, int st, int known) {
     ended_text(&s->body, st, known);
 }
 
+/* A copy that Ctrl+Z stopped only after the program went on (it stops by itself, `on_tstp`) goes on too. */
+static void wake_copies(Copy *cs, int n) {
+    for (int k = 0; k < n; k++) {
+        siginfo_t info = {0};
+        if (!cs[k].reaped && !waitid(P_PID, (id_t)cs[k].pid, &info, WSTOPPED | WNOWAIT | WNOHANG) && info.si_pid) kill(cs[k].pid, SIGCONT);
+    }
+}
+
 /* Up to 100 ms of what the copies say; a copy whose pipe closed without its item's word failed it. */
 static void listen_copies(Copy *cs, int n, uint64_t *board, Said *said, size_t nitems, int64_t *first) {
     struct pollfd *fds = v2_alloc(sizeof(struct pollfd) * (size_t)n);
@@ -461,6 +469,7 @@ static void listen_copies(Copy *cs, int n, uint64_t *board, Said *said, size_t n
     for (int k = 0; k < n; k++)
         if (cs[k].fd >= 0) fds[m++] = (struct pollfd){cs[k].fd, POLLIN, 0};
     int r = poll(fds, (nfds_t)m, 100);
+    if (r <= 0) wake_copies(cs, n);
     for (int j = 0; r > 0 && j < m; j++) {
         if (!fds[j].revents) continue;
         int k = 0;
@@ -566,9 +575,10 @@ int v2b_parallel(V *a, int site, V *out) {
         cs[nc++] = (Copy){pid, p[0], {0}, 0, 0};
     }
     v2_out_fork_lock(0);
-    pid_t *pids = v2_alloc(sizeof(pid_t) * (size_t)(nc ? nc : 1));
-    for (int k = 0; k < nc; k++) pids[k] = cs[k].pid;
-    v2_copy_pids = pids;
+    /* (A smaller table isn't freed: Ctrl+Z may be reading it on another thread.) */
+    static int room;
+    if (nc > room) v2_copy_pids = v2_alloc(sizeof(pid_t) * (size_t)(room = nc));
+    for (int k = 0; k < nc; k++) v2_copy_pids[k] = cs[k].pid;
     v2_copy_count = nc;
     if (!nc) {
         v2_fail("Error", "parallel() cannot start a copy of the program%s%s", why ? ": " : "", why ? v2_strerror(why) : "");
@@ -648,8 +658,6 @@ int v2b_parallel(V *a, int site, V *out) {
     free(said);
 done_board:
     v2_copy_count = 0;
-    __atomic_signal_fence(__ATOMIC_SEQ_CST);
-    free(pids);
     for (int k = 0; k < nc; k++) free(cs[k].buf.p);
     free(cs);
     munmap(board, (size_t)(2 + w) * 8);

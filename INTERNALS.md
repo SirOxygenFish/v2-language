@@ -273,7 +273,7 @@ Action blocks are expressions; as statements the value is discarded (`want_value
 ### 6.5 Ending the run: exit codes and shutdown
 
 Exit codes: 19.1. A normal end, an uncaught error and `exit(code)` share one path: flush, print the error, shut sessions down (8.7), kill remaining child trees, flush again, print 8.7's notes; main removes the run dir.
-- **Ctrl+Z:** the watchdog (`process::suspend`) stops each child's group and `parallel()`'s copies (`process::copy_started`/`copy_reaped`), then v2, and continues them after.
+- **Ctrl+Z:** the watchdog (`process::suspend`) stops each child's group, passes the signal on to `parallel()`'s copies (each stops what it started, then itself) and stops v2, and continues them after. A copy that stops only after v2 went on is continued while v2 waits for the copies (`wake_copies`). In v2rt the handler does it (`on_tstp`).
 - **Interrupts** (SIGINT, SIGTERM, SIGHUP, SIGQUIT, unless ignored at start): the handler only sets `INTERRUPTED` and keeps the first signal (`SIGNALED`); only the interpreter thread has them unblocked. The watchdog kills every child tree, writes `Out` (≤ 300 ms), restores the terminal, removes `<run>`, then ends v2 by the same signal (`die_by_signal`), else `_exit(130)`: no `bye`, `catch` or `finally`. The interpreter thread then prints, spawns and catches nothing (`process::stop_if_interrupted`).
 - **Closed pipe:** `BrokenPipe` on stdout or stderr stops the run quietly with exit 141 (`process::exit_broken_pipe`). Other failed output writes are `IOError`s; a failed final flush prints `v2: cannot write to stdout: <os message>` and exit 0 becomes 1.
 - **Panic:** `v2: internal error: <message>`, exit 101.

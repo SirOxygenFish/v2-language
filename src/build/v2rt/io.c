@@ -127,10 +127,11 @@ void v2_echo_back(void) {
     echo_off = 0;
 }
 
-/* Ctrl+Z (6.5): the program exec runs stops with V2. While input(echo: false) waits, the terminal
- * first gets back the settings it had, so the shell shows what is typed while V2 is stopped; once
- * V2 goes on as the foreground job, echo goes off again. Gone on in the background, V2 waits for
- * the foreground first (tcdrain stops it with SIGTTOU, as its read would be by SIGTTIN). */
+/* Ctrl+Z (6.5): the program exec runs stops with V2. parallel()'s copies get Ctrl+Z too, not SIGSTOP:
+ * each stops what it started, then itself. While input(echo: false) waits, the terminal first gets
+ * back the settings it had, so the shell shows what is typed while V2 is stopped; once V2 goes on as
+ * the foreground job, echo goes off again. Gone on in the background, V2 waits for the foreground
+ * first (tcdrain stops it with SIGTTOU, as its read would be by SIGTTIN). */
 extern volatile pid_t v2_exec_group;
 extern volatile pid_t *v2_copy_pids;
 extern volatile int v2_copy_count;
@@ -146,7 +147,7 @@ static void on_tstp(int sig) {
     int saved_errno = errno;
     pid_t g = v2_exec_group;
     if (g > 0) kill(-g, SIGSTOP);
-    signal_copies(SIGSTOP);
+    signal_copies(SIGTSTP);
     int off = echo_off;
     if (off && !background()) tcsetattr(0, TCSANOW, &echo_saved);
     raise(SIGSTOP);

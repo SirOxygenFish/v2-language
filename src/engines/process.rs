@@ -491,15 +491,16 @@ fn wake() {
 }
 
 /// Ctrl+Z: every child's group stops, then v2 itself, as a shell's job would; when the job goes
-/// on (fg, bg, SIGCONT), so do they, and the calls' clocks skip the time stopped (6.5, 8.5). Around
-/// the stop, `input(echo: false)` gives the terminal its echo back (5.10).
+/// on (fg, bg, SIGCONT), so do they, and the calls' clocks skip the time stopped (6.5, 8.5). A copy
+/// gets Ctrl+Z too, not SIGSTOP: it stops what it started, then itself. Around the stop,
+/// `input(echo: false)` gives the terminal its echo back (5.10).
 fn suspend(w: &mut Watch) {
     for (_, kill) in &w.children {
         kill.signal_group(libc::SIGSTOP);
     }
     for &pid in &w.copies {
         // SAFETY: a plain signal to a copy not reaped yet.
-        unsafe { libc::kill(pid, libc::SIGSTOP) };
+        unsafe { libc::kill(pid, libc::SIGTSTP) };
     }
     let stopped = Instant::now();
     // SAFETY: a plain signal to this process; it stops every thread until SIGCONT.
@@ -612,6 +613,19 @@ pub fn copy_started(pid: libc::pid_t) {
 /// The copy `pid` is reaped: its pid may be another process's now.
 pub fn copy_reaped(pid: libc::pid_t) {
     lock().copies.retain(|&p| p != pid);
+}
+
+/// A copy that Ctrl+Z stopped only after v2 went on (it stops by itself, `suspend`) goes on too.
+pub fn wake_copies() {
+    for &pid in &lock().copies {
+        // SAFETY: waitid fills a zeroed struct; the copy isn't reaped yet, so its pid is its own.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            if libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WSTOPPED | libc::WNOWAIT | libc::WNOHANG) == 0 && info.si_pid() != 0 {
+                libc::kill(pid, libc::SIGCONT);
+            }
+        }
+    }
 }
 
 pub fn fork_lock() -> ForkLock {

@@ -2642,17 +2642,23 @@ fn runs_started_together_keep_their_run_dirs() {
     assert_eq!(names_in(&tmp), Vec::<String>::new(), "a run left its run dir");
 }
 
-/// Whether process `pid` still runs (not a zombie waiting for its new parent to reap it).
+/// Process `pid`'s state (`T`: stopped, `Z`: ended, not reaped yet) and its parent.
+fn state(pid: u32) -> Option<(char, u32)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut after = stat.rsplit(") ").next()?.split(' ');
+    Some((after.next()?.parse().ok()?, after.next()?.parse().ok()?))
+}
+
 fn running(pid: u32) -> bool {
-    // SAFETY: signal 0 only checks that the process exists.
-    if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-        return false;
-    }
-    // Where /proc exists, a zombie (state Z, after the parenthesized name) has ended.
-    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(stat) => !stat.rsplit(')').next().unwrap_or("").trim_start().starts_with('Z'),
-        Err(_) => true,
-    }
+    state(pid).is_some_and(|s| s.0 != 'Z')
+}
+
+fn stopped(pid: u32) -> bool {
+    state(pid).is_some_and(|s| s.0 == 'T')
+}
+
+fn children(pid: u32) -> Vec<u32> {
+    names_in(Path::new("/proc")).iter().filter_map(|n| n.parse().ok()).filter(|&p| state(p).is_some_and(|s| s.1 == pid)).collect()
 }
 
 #[test]
@@ -2663,11 +2669,10 @@ fn ctrl_z_stops_the_workers_with_v2() {
     let src = "@py {\n    import os, time\n    open(\"worker.pid\", \"w\").write(str(os.getpid()))\n    with open(\"progress.txt\", \"w\") as f:\n        for i in range(40):\n            f.write(\"x\\n\")\n            f.flush()\n            time.sleep(0.05)\n}\nprint(\"done\")\n";
     let home = home_with(&[("busy.v2", src)]);
     let child = start(v2_command(&home.0).arg("busy.v2").current_dir(&home.0));
-    let v2 = child.id() as libc::pid_t;
-    let worker = pid_in(&home.0.join("worker.pid")) as libc::pid_t;
-    let state = |pid: libc::pid_t| String::from_utf8_lossy(&Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap().stdout).trim().to_string();
-    signal(child.id(), libc::SIGTSTP);
-    assert!(wait_until(5, || state(v2).starts_with('T') && state(worker).starts_with('T')), "v2 ({}) and its worker ({}) weren't both stopped", state(v2), state(worker));
+    let v2 = child.id();
+    let worker = pid_in(&home.0.join("worker.pid"));
+    signal(v2, libc::SIGTSTP);
+    assert!(wait_until(5, || stopped(v2) && stopped(worker)), "v2 ({:?}) and its worker ({:?}) weren't both stopped", state(v2), state(worker));
     let lines = || std::fs::read_to_string(home.0.join("progress.txt")).map(|s| s.lines().count()).unwrap_or(0);
     let before = lines();
     std::thread::sleep(Duration::from_millis(500));
@@ -2700,14 +2705,12 @@ fn ctrl_z_stops_parallels_copies_with_v2() {
         for i in 0..4 {
             let _ = std::fs::remove_file(home.0.join(format!("progress-{i}.txt")));
         }
-        let child = cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        let v2 = child.id() as libc::pid_t;
+        let child = start(cmd.current_dir(&home.0));
+        let v2 = child.id();
         let lines = || (0..4).map(|i| std::fs::read_to_string(home.0.join(format!("progress-{i}.txt"))).map(|s| s.lines().count()).unwrap_or(0)).sum::<usize>();
         assert!(wait_until(30, || lines() >= 8), "the copies never started");
-        let state = |pid: libc::pid_t| String::from_utf8_lossy(&Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap().stdout).trim().to_string();
-        signal(child.id(), libc::SIGTSTP);
-        assert!(wait_until(5, || state(v2).starts_with('T')), "it wasn't stopped ({})", state(v2));
-        std::thread::sleep(Duration::from_millis(200));
+        signal(v2, libc::SIGTSTP);
+        assert!(wait_until(5, || stopped(v2) && children(v2).into_iter().all(stopped)), "it and its copies weren't all stopped");
         let before = lines();
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(lines(), before, "the copies ran on while the job was stopped");
@@ -2715,6 +2718,31 @@ fn ctrl_z_stops_parallels_copies_with_v2() {
         let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(30)).unwrap();
         assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned()), (Some(0), "[0, 2, 4, 6]\n".to_string()), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(lines(), 120);
+    }
+}
+
+/// 6.5: Ctrl+Z also stops the programs that the copies run, and a copy that stops late, when V2
+/// has gone on already, goes on too: each used to run on, or hang V2 after `fg`.
+#[test]
+fn ctrl_z_stops_what_parallels_copies_run() {
+    let src = "func work(i) {\n    exec([\"sleep\", \"60\"])\n    return i * 2\n}\nprint(parallel([0, 1, 2], work, workers: 3))\n";
+    let home = home_with(&[("busy.v2", src)]);
+    for (kind, mut cmd) in built_kinds(&home, "busy") {
+        let child = start(cmd.current_dir(&home.0));
+        let v2 = child.id();
+        let sleeps = || children(v2).into_iter().flat_map(children).collect::<Vec<_>>();
+        // (Each a copy's own until its exec made it `sleep`.)
+        let started = || sleeps().iter().filter(|p| std::fs::read_to_string(format!("/proc/{p}/comm")).is_ok_and(|c| c == "sleep\n")).count() == 3;
+        assert!(wait_until(30, started), "{kind}: the copies never started");
+        signal(v2, libc::SIGTSTP);
+        let all = || [vec![v2], children(v2), sleeps()].concat().into_iter().map(|p| state(p).map_or('-', |s| s.0)).collect::<String>();
+        assert!(wait_until(5, || all() == "TTTTTTT"), "{kind}: {}", all());
+        signal(v2, libc::SIGCONT);
+        assert!(wait_until(5, || !all().contains('T')), "{kind}: {}", all());
+        signal(children(v2)[0], libc::SIGSTOP);
+        sleeps().into_iter().for_each(|p| signal(p, libc::SIGKILL));
+        let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(30)).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).as_ref()), (Some(0), "[0, 2, 4]\n"), "{kind}: {}", String::from_utf8_lossy(&out.stderr));
     }
 }
 

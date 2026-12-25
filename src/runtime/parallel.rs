@@ -590,6 +590,7 @@ mod copies {
         // SAFETY: a valid array of pollfds.
         let r = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 100) };
         if r <= 0 {
+            process::wake_copies();
             return;
         }
         for p in fds.iter().filter(|p| p.revents != 0) {
