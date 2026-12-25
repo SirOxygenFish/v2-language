@@ -3,7 +3,6 @@
 //! `PATH`, and from `~/.v2` only as Python's compiled code, which `boot.py` keeps in the
 //! owner-only cache (INTERNALS 14.1, 20.2).
 
-use std::io::Write;
 use std::path::PathBuf;
 
 /// The Python adapter (14.3).
@@ -56,7 +55,7 @@ fn py_code() -> Option<std::ffi::OsString> {
 /// starts once per run, so each adapter is written once.
 pub fn materialize(file: &str, text: &str) -> Result<PathBuf, String> {
     let dir = crate::config::rundir::run_dir()?.join("adapters");
-    let failed = |e: std::io::Error| {
+    crate::config::rundir::write_new(&dir, file, text).map_err(|e| {
         let lang = language(file);
         let why = crate::syntax::span::os_message(&e);
         if e.raw_os_error() == Some(libc::ENOSPC) {
@@ -64,23 +63,7 @@ pub fn materialize(file: &str, text: &str) -> Result<PathBuf, String> {
             return format!("cannot start {lang}: the temp folder {} is full ({why}): free some space there, or set TMPDIR to a folder with room", temp.display());
         }
         format!("cannot start {lang}: V2 couldn't write its worker for it into {}: {why}", dir.display())
-    };
-    match std::fs::create_dir(&dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(failed(e)),
-    }
-    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(failed)?;
-    let path = dir.join(file);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let write = |mut f: std::fs::File| {
-        f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
-        f.write_all(text.as_bytes())
-    };
-    options.open(&path).and_then(write).map_err(failed)?;
-    Ok(path)
+    })
 }
 
 /// The language an adapter file starts, for its errors (20.3).

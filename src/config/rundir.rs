@@ -1,7 +1,7 @@
 //! The private run directory `<run>` (INTERNALS 20.3): created on first need, owner-only, and
 //! removed on every exit path (by main, or by the watchdog after an interrupt).
 
-use std::io::{Error, ErrorKind};
+use std::io::{Error, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
@@ -21,6 +21,21 @@ pub fn remove() {
     if let Some(Ok(dir)) = RUN_DIR.get() {
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// A new file `dir/name` (0600) that holds `text`. `dir`, a folder in the run dir, is made if it is
+/// missing (0700). Both modes are set, not left to the umask.
+pub fn write_new(dir: &Path, name: &str, text: &str) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    match std::fs::create_dir(dir) {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
+        _ => std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700))?,
+    }
+    let path = dir.join(name);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+    f.set_permissions(PermissionsExt::from_mode(0o600))?;
+    f.write_all(text.as_bytes())?;
+    Ok(path)
 }
 
 /// Whether `TMPDIR` names the temp folder; else it is the system's default.

@@ -78,20 +78,9 @@ fn arg_vars(args: &[(Rc<str>, Value, Span)]) -> Result<Vec<(OsString, OsString)>
 /// 17.3 step 1–2: the source written to a new file in the run dir.
 fn write_source(tag: &str, ext: &str, body: &str) -> Result<PathBuf, String> {
     let dir = crate::config::rundir::run_dir()?.join("run");
-    let failed = |e: std::io::Error| format!("cannot run @{tag}: V2 couldn't write the block into {}: {}", dir.display(), crate::syntax::span::os_message(&e));
-    match std::fs::create_dir(&dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(failed(e)),
-    }
-    let path = dir.join(format!("{tag}-{}.{ext}", NEXT_FILE.fetch_add(1, Ordering::Relaxed)));
-    let text = body.replace("\r\n", "\n");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut f = options.open(&path).map_err(failed)?;
-    f.write_all(text.as_bytes()).map_err(failed)?;
-    Ok(path)
+    let name = format!("{tag}-{}.{ext}", NEXT_FILE.fetch_add(1, Ordering::Relaxed));
+    crate::config::rundir::write_new(&dir, &name, &body.replace("\r\n", "\n"))
+        .map_err(|e| format!("cannot run @{tag}: V2 couldn't write the block into {}: {}", dir.display(), crate::syntax::span::os_message(&e)))
 }
 
 /// Removes the temp file on every path (17.3 step 6).

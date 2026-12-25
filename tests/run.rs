@@ -2082,12 +2082,12 @@ fn no_interpreter_thread_is_not_an_internal_error() {
 fn a_strict_umask_does_not_stop_a_worker() {
     // The run dir's insides have their modes set, not left to the umask (INTERNALS 20.3).
     needs!("py");
-    let home = home_with(&[("mask.v2", "print(@py { 1 + 1 })\n")]);
+    let home = home_with(&[("mask.v2", "lang sh { run: \"sh {file}\" }\nprint(@py { 1 + 1 })\nprint(@sh { echo three })\n")]);
     for umask in ["0222", "0277", "0777"] {
         let v2 = v2_command(&home.0).get_program().to_os_string();
         let script = format!("umask {umask}; exec \"$0\" mask.v2");
         let out = Command::new("sh").args(["-c", &script]).arg(&v2).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "2\n", "umask {umask}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "2\nthree\n", "umask {umask}: {}", String::from_utf8_lossy(&out.stderr));
     }
 }
 
