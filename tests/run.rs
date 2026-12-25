@@ -4204,6 +4204,11 @@ fn a_built_program_under_a_memory_limit_keeps_the_memory_for_its_values() {
         let o = cmd.output().unwrap();
         assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned()), (Some(0), format!("{n}\n")), "{kb}: {}", String::from_utf8_lossy(&o.stderr));
     }
+    // What is nested deeper than that stack has room for is let go of one after the other.
+    std::fs::write(home.0.join("deep.v2"), "let v = []\nfor i in 0..600000 { v = [v] }\nv = null\nprint(\"let go\")\n").unwrap();
+    ok(run_in_home(&home.0, &["build", "deep.v2"], &[]));
+    let got = finish(with_limit(program_command(&home.0.join("deep"), &home.0).current_dir(&home.0), libc::RLIMIT_AS, 80 << 20));
+    assert_eq!(got, (Some(0), "let go\n".into(), String::new()));
 }
 
 /// An `exec` that can't start its program leaves none of the pipes it made open: with room for 7 or 8 descriptors
