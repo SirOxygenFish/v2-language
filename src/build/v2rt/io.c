@@ -142,6 +142,22 @@ static void signal_copies(int sig) {
         if (v2_copy_pids[k] > 0) kill(v2_copy_pids[k], sig);
 }
 
+/* Stops the program until SIGCONT, as a Ctrl+Z that nothing handles does: not at all in a group that no shell could
+ * continue (`ssh -t HOST ./a`), where SIGSTOP would be for good. */
+static void stop_here(void) {
+    struct sigaction ours, plain;
+    sigset_t tstp;
+    memset(&plain, 0, sizeof plain);
+    plain.sa_handler = SIG_DFL;
+    sigemptyset(&tstp);
+    sigaddset(&tstp, SIGTSTP);
+    sigaction(SIGTSTP, &plain, &ours);
+    raise(SIGTSTP);
+    pthread_sigmask(SIG_UNBLOCK, &tstp, NULL); /* it comes now: blocked while its handler runs */
+    pthread_sigmask(SIG_BLOCK, &tstp, NULL);
+    sigaction(SIGTSTP, &ours, NULL);
+}
+
 static void on_tstp(int sig) {
     (void)sig;
     int saved_errno = errno;
@@ -150,7 +166,7 @@ static void on_tstp(int sig) {
     signal_copies(SIGTSTP);
     int off = echo_off;
     if (off && !background()) tcsetattr(0, TCSANOW, &echo_saved);
-    raise(SIGSTOP);
+    stop_here();
     if (off) {
         if (background()) tcdrain(0);
         if (!background()) {

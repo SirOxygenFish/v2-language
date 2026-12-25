@@ -371,6 +371,14 @@ static void signal_open(Copy *cs, int n, int sig) {
         if (cs[k].fd >= 0) kill(cs[k].pid, sig);
 }
 
+/* A copy that Ctrl+Z stopped only after the program went on (it stops by itself, `on_tstp`) goes on too. */
+static void wake_copies(Copy *cs, int n) {
+    for (int k = 0; k < n; k++) {
+        siginfo_t info = {0};
+        if (!cs[k].reaped && !waitid(P_PID, (id_t)cs[k].pid, &info, WSTOPPED | WNOWAIT | WNOHANG) && info.si_pid) kill(cs[k].pid, SIGCONT);
+    }
+}
+
 /* Until deadline (v2_now's), wait for the copies' pipes to close, reaping each. */
 static void wait_ends(Copy *cs, int n, double deadline) {
     struct pollfd *fds = v2_alloc(sizeof(struct pollfd) * (size_t)n);
@@ -380,7 +388,10 @@ static void wait_ends(Copy *cs, int n, double deadline) {
             if (cs[k].fd >= 0) fds[m++] = (struct pollfd){cs[k].fd, POLLIN, 0};
         double left = (deadline - v2_now()) * 1000;
         if (!m || left <= 0) break;
-        if (poll(fds, (nfds_t)m, left < 1 ? 1 : (int)left) <= 0) continue;
+        if (poll(fds, (nfds_t)m, left < 1 ? 1 : left > 100 ? 100 : (int)left) <= 0) {
+            wake_copies(cs, n);
+            continue;
+        }
         for (int j = 0; j < m; j++) {
             if (!fds[j].revents) continue;
             for (int k = 0; k < n; k++) {
@@ -452,14 +463,6 @@ static void lost(Said *s, int st, int known) {
     s->has = 1;
     s->kind = LOST;
     ended_text(&s->body, st, known);
-}
-
-/* A copy that Ctrl+Z stopped only after the program went on (it stops by itself, `on_tstp`) goes on too. */
-static void wake_copies(Copy *cs, int n) {
-    for (int k = 0; k < n; k++) {
-        siginfo_t info = {0};
-        if (!cs[k].reaped && !waitid(P_PID, (id_t)cs[k].pid, &info, WSTOPPED | WNOWAIT | WNOHANG) && info.si_pid) kill(cs[k].pid, SIGCONT);
-    }
 }
 
 /* Up to 100 ms of what the copies say; a copy whose pipe closed without its item's word failed it. */

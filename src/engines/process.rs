@@ -486,10 +486,7 @@ fn suspend(w: &mut Watch) {
         unsafe { libc::kill(pid, libc::SIGTSTP) };
     }
     let stopped = Instant::now();
-    // SAFETY: a plain signal to this process; it stops every thread until SIGCONT.
-    crate::runtime::builtins::echo_around_stop(|| unsafe {
-        libc::raise(libc::SIGSTOP);
-    });
+    crate::runtime::builtins::echo_around_stop(stop_here);
     for (_, kill) in &w.children {
         kill.signal_group(libc::SIGCONT);
     }
@@ -499,6 +496,19 @@ fn suspend(w: &mut Watch) {
     }
     let now = Instant::now();
     w.timers.skip(now.saturating_duration_since(stopped), now);
+}
+
+/// Stops every thread until SIGCONT, as a Ctrl+Z that nothing handles does: not at all in a group that no shell could
+/// continue (`ssh -t HOST v2 a.v2`), where SIGSTOP would be for good.
+fn stop_here() {
+    // SAFETY: `sigaction` gets zeroed, filled structs; the signal goes to this thread, which doesn't block it.
+    unsafe {
+        let (mut plain, mut ours): (libc::sigaction, libc::sigaction) = (std::mem::zeroed(), std::mem::zeroed());
+        plain.sa_sigaction = libc::SIG_DFL;
+        libc::sigaction(libc::SIGTSTP, &plain, &mut ours);
+        libc::raise(libc::SIGTSTP);
+        libc::sigaction(libc::SIGTSTP, &ours, std::ptr::null_mut());
+    }
 }
 
 /// Handle to the watchdog, held by main for the whole run.

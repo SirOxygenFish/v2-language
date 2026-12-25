@@ -2664,12 +2664,13 @@ fn children(pid: u32) -> Vec<u32> {
 
 #[test]
 fn ctrl_z_stops_the_workers_with_v2() {
+    use std::os::unix::process::CommandExt;
     // INTERNALS 6.5: SIGTSTP (Ctrl+Z) stops v2 and its workers' process groups, as a shell's job
     // is stopped; SIGCONT (fg, bg) goes on with all of them.
     needs!("py");
     let src = "@py {\n    import os, time\n    open(\"worker.pid\", \"w\").write(str(os.getpid()))\n    with open(\"progress.txt\", \"w\") as f:\n        for i in range(40):\n            f.write(\"x\\n\")\n            f.flush()\n            time.sleep(0.05)\n}\nprint(\"done\")\n";
     let home = home_with(&[("busy.v2", src)]);
-    let child = start(v2_command(&home.0).arg("busy.v2").current_dir(&home.0));
+    let child = start(v2_command(&home.0).arg("busy.v2").current_dir(&home.0).process_group(0));
     let v2 = child.id();
     let worker = pid_in(&home.0.join("worker.pid"));
     signal(v2, libc::SIGTSTP);
@@ -2699,6 +2700,7 @@ fn a_panic_in_a_parallel_copy_exits_101() {
 /// SIGCONT goes on with all of them: the results are a loop's.
 #[test]
 fn ctrl_z_stops_parallels_copies_with_v2() {
+    use std::os::unix::process::CommandExt;
     let src = "func work(i) {\n    for k in 0..30 {\n        write_file(\"progress-${i}.txt\", \"x\\n\", append: true)\n        sleep(0.05)\n    }\n    return i * 2\n}\nprint(parallel([0, 1, 2, 3], work, workers: 4))\n";
     let home = home_with(&[("busy.v2", src)]);
     // The program `v2 build` makes of it (v2rt's own Ctrl+Z), then the run.
@@ -2706,7 +2708,7 @@ fn ctrl_z_stops_parallels_copies_with_v2() {
         for i in 0..4 {
             let _ = std::fs::remove_file(home.0.join(format!("progress-{i}.txt")));
         }
-        let child = start(cmd.current_dir(&home.0));
+        let child = start(cmd.current_dir(&home.0).process_group(0));
         let v2 = child.id();
         let lines = || (0..4).map(|i| std::fs::read_to_string(home.0.join(format!("progress-{i}.txt"))).map(|s| s.lines().count()).unwrap_or(0)).sum::<usize>();
         assert!(wait_until(30, || lines() >= 8), "the copies never started");
@@ -2726,10 +2728,11 @@ fn ctrl_z_stops_parallels_copies_with_v2() {
 /// has gone on already, goes on too: each used to run on, or hang V2 after `fg`.
 #[test]
 fn ctrl_z_stops_what_parallels_copies_run() {
+    use std::os::unix::process::CommandExt;
     let src = "func work(i) {\n    exec([\"sleep\", \"60\"])\n    return i * 2\n}\nprint(parallel([0, 1, 2], work, workers: 3))\n";
     let home = home_with(&[("busy.v2", src)]);
     for (kind, mut cmd) in built_kinds(&home, "busy") {
-        let child = start(cmd.current_dir(&home.0));
+        let child = start(cmd.current_dir(&home.0).process_group(0));
         let v2 = child.id();
         let sleeps = || children(v2).into_iter().flat_map(children).collect::<Vec<_>>();
         // (Each a copy's own until its exec made it `sleep`.)
@@ -2744,6 +2747,67 @@ fn ctrl_z_stops_what_parallels_copies_run() {
         sleeps().into_iter().for_each(|p| signal(p, libc::SIGKILL));
         let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(30)).unwrap_or_else(|e| panic!("{kind}: {e}"));
         assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).as_ref()), (Some(0), "[0, 2, 4]\n"), "{kind}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+/// 6.5: Ctrl+Z where no shell could go on with V2 (`ssh -t HOST v2 a.v2`) does nothing, as to any program there: it used
+/// to stop V2 for good.
+#[test]
+fn ctrl_z_without_a_shell_doesnt_stop_v2() {
+    let home = home_with(&[("a.v2", "print(\"start\")\nprint(exec([\"sleep\", \"1\"]).code)\nprint(\"end\")\n")]);
+    for (kind, mut cmd) in built_kinds(&home, "a") {
+        let mut pty = Pty::open(80, 24);
+        pty.attach(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let (mut seen, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(20));
+        assert!(pty.read_until(&mut seen, deadline, |s| find(s, b"start\r\n").is_some()), "{kind}: {}", String::from_utf8_lossy(&seen));
+        pty.master.write_all(b"\x1a").unwrap();
+        let status = pty.wait(&mut child, &mut seen, deadline);
+        let seen = String::from_utf8_lossy(&seen);
+        assert_eq!((status.and_then(|s| s.code()), seen.as_ref()), (Some(0), "start\r\n^Z0\r\nend\r\n"), "{kind}");
+    }
+}
+
+/// 8.7: the time that Ctrl+Z stops isn't the last second's: what a language still does goes on after `fg`.
+#[test]
+fn time_stopped_doesnt_count_toward_the_last_second() {
+    use std::os::unix::process::CommandExt;
+    needs!("js");
+    let home = home_with(&[("a.v2", "@js { setTimeout(() => { console.log(\"timer done\") }, 600); 1 }\nwrite_file(\"ended\", \"\")\n")]);
+    let child = start(v2_command(&home.0).arg("a.v2").current_dir(&home.0).process_group(0));
+    let v2 = child.id();
+    assert!(wait_until(30, || home.0.join("ended").exists()));
+    std::thread::sleep(Duration::from_millis(100));
+    signal(v2, libc::SIGTSTP);
+    assert!(wait_until(5, || stopped(v2)), "{:?}", state(v2));
+    std::thread::sleep(Duration::from_millis(1500));
+    signal(v2, libc::SIGCONT);
+    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(30)).unwrap();
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).as_ref(), String::from_utf8_lossy(&out.stderr).as_ref()), (Some(0), "timer done\n", ""));
+}
+
+/// 5.15, 6.5: a copy that Ctrl+Z stopped late, when another one has failed, goes on to stop what it started.
+#[test]
+fn a_stopped_copy_still_ends_what_it_started() {
+    let src = "func work(i) {\n    if i == 0 {\n        while !exists(\"fail\") { sleep(0.01) }\n        throw \"no\"\n    }\n    exec([\"sh\", \"-c\", \"sleep 60; true\"])\n}\ntry { parallel([0, 1], work, workers: 2) } catch e { print(e.message) }\n";
+    let home = home_with(&[("a.v2", src)]);
+    for (kind, mut cmd) in built_kinds(&home, "a") {
+        let _ = std::fs::remove_file(home.0.join("fail"));
+        let child = start(cmd.current_dir(&home.0));
+        let v2 = child.id();
+        // The copy that has a shell, which has a sleep.
+        let sleep = || children(v2).into_iter().find_map(|c| children(c).into_iter().find_map(|sh| children(sh).first().map(|&s| (c, s))));
+        assert!(wait_until(30, || sleep().is_some()), "{kind}: nothing started");
+        let (copy, sleep) = sleep().unwrap();
+        // (The other fails within 10 ms: V2 looks for a stopped one every 100 ms while it waits.)
+        signal(copy, libc::SIGSTOP);
+        std::fs::write(home.0.join("fail"), "").unwrap();
+        let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(30)).unwrap();
+        let left = !wait_until(2, || !running(sleep));
+        if left {
+            signal(sleep, libc::SIGKILL);
+        }
+        assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).as_ref(), left), (Some(0), "no\n", false), "{kind}: {}", String::from_utf8_lossy(&out.stderr));
     }
 }
 
@@ -3300,8 +3364,8 @@ say("v2 ended %s, %s" % (os.waitstatus_to_exitcode(status), flags()))
     std::fs::write(home.0.join("shell.py"), shell).unwrap();
     let rest = "\r\ngot [s3cret]\r\nName: ada\r\nname [ada]\r\nv2 ended 0, echo=True icanon=True\r\n";
     let cases = [
-        ("ctrl_z", format!("Password: stopped by SIGSTOP, echo=True icanon=True\r\nfg\r\n{rest}")),
-        ("ctrl_z then bg", format!("Password: stopped by SIGSTOP, echo=True icanon=True\r\nstopped again\r\nfg\r\n{rest}")),
+        ("ctrl_z", format!("Password: stopped by SIGTSTP, echo=True icanon=True\r\nfg\r\n{rest}")),
+        ("ctrl_z then bg", format!("Password: stopped by SIGTSTP, echo=True icanon=True\r\nstopped again\r\nfg\r\n{rest}")),
         ("background", format!("stopped by SIGTTOU, echo=False icanon=False\r\nfg\r\nPassword: {rest}")),
     ];
     for (program, (case, want)) in programs.iter().flat_map(|p| cases.iter().map(move |c| (p, c))) {
@@ -8366,6 +8430,7 @@ fn a_built_program_reports_lost_output_once() {
 /// its children.
 #[test]
 fn a_built_program_with_blocks_stops_as_the_run_does() {
+    use std::os::unix::process::CommandExt;
     needs!("py");
     let held = "@py {\n    pass\n}\nprint(\"before\")\nwrite_file(\"ready\", \"1\")\nlet n = 0\nwhile true { n += 1 }\n";
     let finally = "@py {\n    pass\n}\ntry {\n    write_file(\"ready\", \"1\")\n    input()\n} finally {\n    print(\"finally ran\")\n}\n";
@@ -8422,7 +8487,7 @@ fn a_built_program_with_blocks_stops_as_the_run_does() {
         assert!(!home.0.join("after").exists(), "{name}: a file was written after the interrupt");
     }
     // Ctrl+Z stops the program exec runs (in a session of its own), and an interrupt ends it.
-    let child = self::start(program_command(&home.0.join("exec"), &home.0).current_dir(&home.0));
+    let child = self::start(program_command(&home.0.join("exec"), &home.0).current_dir(&home.0).process_group(0));
     let v2 = child.id() as libc::pid_t;
     let pid = pid_in(&home.0.join("child.pid")) as libc::pid_t;
     let state = |pid: libc::pid_t| String::from_utf8_lossy(&Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap().stdout).trim().to_string();
@@ -9479,6 +9544,28 @@ fn a_trial_run_that_fails_builds_nothing() {
     let other = TempHome::new();
     assert_eq!(run_packed(&home.0.join("app"), Some(&other.0), &[], &[]), (Some(0), "3\n".into(), String::new()));
     assert!(!other.0.join(".v2/cache/packed").exists());
+}
+
+/// 23.7: the build stops when the program of its trial run does (Ctrl+Z), and goes on with it: one that stopped only
+/// after `fg` used to stay stopped, and the build waited for it.
+#[test]
+fn ctrl_z_stops_a_trial_run_and_its_build() {
+    use std::os::unix::process::CommandExt;
+    needs!("py");
+    let home = home_with(&[("app.v2", "print(@py { 1 })\nwrite_file(\"started\", \"\")\nsleep(2)\nprint(\"end\")\n")]);
+    let child = start(v2_command(&home.0).args(["build", "--pack", "app.v2"]).current_dir(&home.0).process_group(0));
+    let build = child.id();
+    assert!(wait_until(60, || home.0.join("started").exists()));
+    let program = children(build)[0];
+    signal(build, libc::SIGTSTP);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!stopped(build), "it stopped before its program");
+    signal(program, libc::SIGTSTP);
+    assert!(wait_until(5, || stopped(build)), "{:?}, {:?}", state(build), state(program));
+    signal(build, libc::SIGCONT);
+    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(60)).unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.code() == Some(0) && stdout.starts_with("1\nend\nbuilt app (1 file)\n"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
 }
 
 #[test]

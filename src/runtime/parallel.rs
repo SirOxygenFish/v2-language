@@ -404,7 +404,8 @@ mod copies {
                     return;
                 }
                 // SAFETY: a valid array of pollfds.
-                if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, left.as_millis().max(1) as i32) } <= 0 {
+                if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, left.as_millis().clamp(1, 100) as i32) } <= 0 {
+                    process::wake_copies();
                     continue;
                 }
                 for p in fds.iter().filter(|p| p.revents != 0) {

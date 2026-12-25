@@ -154,6 +154,14 @@ pub fn of(exe: &Path, args: &[OsString]) -> Result<Trial, String> {
         libc::pthread_sigmask(libc::SIG_BLOCK, &int, &mut old);
         (int, old)
     };
+    // Ctrl+Z is the program's too: this build stops when it does (`stopped`).
+    // SAFETY: a filled struct; put back below.
+    let tstp = unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(libc::SIGTSTP, std::ptr::null(), &mut old);
+        libc::signal(libc::SIGTSTP, libc::SIG_IGN);
+        old
+    };
     // Its file, the last thing written before it starts, has the clock files get their times from.
     let since = std::fs::metadata(exe).map(|m| (m.ctime(), m.ctime_nsec())).unwrap_or_default();
     let (exe, args) = (exe.to_path_buf(), args.to_vec());
@@ -164,6 +172,7 @@ pub fn of(exe: &Path, args: &[OsString]) -> Result<Trial, String> {
         let now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         libc::sigtimedwait(&int, std::ptr::null_mut(), &now);
         libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+        libc::sigaction(libc::SIGTSTP, &tstp, std::ptr::null_mut());
     }
     let mut trial = ran.map_err(|why| format!("the trial run can't be watched: {why}"))?;
     trial.since = since;
@@ -184,7 +193,7 @@ fn run(exe: &Path, args: &[OsString]) -> Result<Trial, String> {
     let argv = args.iter().map(|a| nul(a)).collect::<Result<Vec<_>, _>>()?;
     let told = |what: &str, e: &std::io::Error| format!("{what}: {}", crate::syntax::span::os_message(e));
     let (main, mut why) = start(&exe, &argv).map_err(|(what, e)| told(what, &e))?;
-    let mut rec = Recorder::default();
+    let mut rec = Recorder { main, ..Recorder::default() };
     rec.procs.insert(main, Proc::default());
     loop {
         let mut status = 0;
@@ -229,7 +238,7 @@ fn start(exe: &CStr, argv: &[CString]) -> Result<(pid_t, std::io::PipeReader), (
             let mut none: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut none);
             libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
-            for sig in [libc::SIGPIPE, libc::SIGXFSZ] {
+            for sig in [libc::SIGPIPE, libc::SIGXFSZ, libc::SIGTSTP] {
                 libc::signal(sig, libc::SIG_DFL);
             }
             // Until the recorder watches it: nothing to read when it can't, and it ends.
@@ -267,6 +276,8 @@ fn start(exe: &CStr, argv: &[CString]) -> Result<(pid_t, std::io::PipeReader), (
 
 #[derive(Default)]
 struct Recorder {
+    /// The program itself.
+    main: pid_t,
     procs: HashMap<pid_t, Proc>,
     /// Processes that stopped before their parent's fork was seen, so whose is unknown yet.
     early: HashSet<pid_t>,
@@ -303,10 +314,15 @@ impl Recorder {
                 resume(pid, 0);
             }
             libc::PTRACE_EVENT_STOP => match sig {
-                // Stopped as Ctrl+Z stops it (V2 stops its workers with itself): it stays so until SIGCONT.
-                // SAFETY: a tracee of this thread, in a group stop.
+                // Stopped as Ctrl+Z stops it (V2 stops its workers with itself): it stays so until SIGCONT, and this
+                // build, which the shell waits for, stops and goes on with the program itself.
+                // SAFETY: a tracee of this thread, in a group stop; plain signals.
                 libc::SIGSTOP | libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU => unsafe {
                     libc::ptrace(libc::PTRACE_LISTEN, pid, 0, 0);
+                    if pid == self.main {
+                        libc::raise(libc::SIGSTOP);
+                        libc::kill(pid, libc::SIGCONT);
+                    }
                 },
                 _ if !self.procs.contains_key(&pid) => {
                     self.early.insert(pid);

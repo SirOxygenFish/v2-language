@@ -1151,17 +1151,19 @@ impl Interp {
         }
         // The workers cut off.
         let mut cut: Vec<SessionId> = Vec::new();
-        let start = Instant::now();
-        let mut looked = start;
+        let (mut looked, mut all) = (Instant::now(), Duration::ZERO);
         while !open.is_empty() {
             let used = open.iter().map(Ending::used).max().unwrap_or_default();
             let next = looked + GRACE.saturating_sub(used).clamp(Duration::from_millis(5), LOOK);
             let now = Instant::now();
             if now >= next {
+                // Woken much later than it asked: V2 was stopped (Ctrl+Z), and the workers with it (8.5).
+                let passed = (now - looked).min(2 * LOOK);
+                all += passed;
                 open.retain_mut(|e| {
                     let child = self.sessions[e.id].child.as_ref();
-                    e.look(child.map(|c| c.threads()).unwrap_or_default(), now - looked);
-                    if e.used() < GRACE && now - start < BUSY_GRACE {
+                    e.look(child.map(|c| c.threads()).unwrap_or_default(), passed);
+                    if e.used() < GRACE && all < BUSY_GRACE {
                         return true;
                     }
                     if let Some(child) = child {
