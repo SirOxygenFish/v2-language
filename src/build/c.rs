@@ -329,11 +329,15 @@ mod tests {
         for t in ["struct rec { char c; int x [[maybe_unused]]; };", "struct rec { [[maybe_unused]] static int n; [[maybe_unused]] char c; int x; };"] {
             assert!(typed(t).is_ok_and(|s| matches!(&s.params[0].c, CTy::Struct(d) if d.size == 8 && d.fields.len() == 2)), "{t}");
         }
+        for (t, word) in [
+            ("struct rec { char c; int x [[gnu::packed]]; };", "packed"),
+            ("struct rec { char c; int x [[using gnu: aligned(16)]]; };", "aligned"),
+            ("struct rec { char c; [[gnu::packed]] int x; };", "packed"),
+            ("struct rec { [[maybe_unused]] [[gnu::ms_abi]] int (*x)(int); };", "ms_abi"),
+        ] {
+            assert!(typed(t).unwrap_err().starts_with(&format!("rec is refused: '{word}' changes how")), "{t}");
+        }
         for t in [
-            "struct rec { char c; int x [[gnu::packed]]; };",
-            "struct rec { char c; int x [[using gnu: aligned(16)]]; };",
-            "struct rec { char c; [[gnu::packed]] int x; };",
-            "struct rec { [[maybe_unused]] [[gnu::ms_abi]] int (*x)(int); };",
             "typedef int rec [[gnu::mode(DI)]];",
             "typedef float rec [[__gnu__::__vector_size__(16)]];",
             "typedef int (*rec)(int) [[gnu::ms_abi]];",

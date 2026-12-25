@@ -1879,8 +1879,9 @@ print(apply(n => n * n, 7))                       // 49
   `[]T` and `*S` copy back, `[]const T` and `*const S` don't; in Go: `[]T` and `*S` copy back,
   `S` doesn't).
 - C and C++ read the structs, typedefs and enums the block defines above the function, as
-  `extern` reads them (unions, bitfields and packed layouts are refused, and so is a type
-  defined one way under `#if` and another under `#else`). Rust takes structs marked
+  `extern` reads them (unions, bitfields and packed layouts are refused, and so are a struct with
+  an `#if` among its fields and a type defined one way under `#if` and another under `#else`).
+  Rust takes structs marked
   `#[repr(C)]` (not `packed` or `align`), whose fields are numbers, `bool`, arrays `[T; N]` or
   such structs. Zig takes `extern struct`s whose fields are numbers, `bool`, arrays `[N]T` or such
   structs; Go, the block's struct types whose fields are numbers, `bool`, arrays `[N]T` or such
@@ -2157,9 +2158,9 @@ print(c.div(17, 5))               // {"quot": 3, "rem": 2}
   list of exactly that many items.
 - `typedef` works as in C: `typedef struct { int x; int y; } point;`, then `point`. An enum is
   the integer type C gives it (an `int` while its values fit).
-- Unions, bitfields and packed or aligned layouts (`__attribute__((packed))`, `#pragma pack`) are
-  refused; behind a pointer, a struct V2 doesn't know the fields of is a native pointer as
-  before.
+- Unions, bitfields, an `#if` among a struct's fields and packed or aligned layouts
+  (`__attribute__((packed))`, `#pragma pack`) are refused; behind a pointer, a struct V2 doesn't
+  know the fields of is a native pointer as before.
 
 ### 12.2 Pointers: out-parameters and arrays
 

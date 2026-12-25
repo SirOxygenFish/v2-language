@@ -37,3 +37,25 @@ for f in [getb, getat, getlead] {
         print(e.type + ": " + e.message)
     }
 }
+// A struct inside another one, which C++ knows only by its field; and structs without fields, behind a pointer.
+@cpp nest {
+    struct Line { struct End { char tag; int at; } from, to; struct End* far; };
+    struct Page { struct End { short at; } end; int n; };
+    struct None {};
+    struct Handle { static int made; };
+    int Handle::made = 0;
+    int span(const Line* l) { return l->to.at - l->from.at + (l->far ? 100 : 0); }
+    Line move(Line l, int by) { l.from.at += by; l.to.at += by; l.far = nullptr; return l; }
+    int last(Page* p) { return p->end.at * 10 + p->n; }
+    None* none() { static None n; return &n; }
+    int is_none(const None* n) { return n == none(); }
+    Handle* handle() { static Handle h; Handle::made++; return &h; }
+    int made(Handle* h) { return h ? h->made : -1; }
+    @export { span, move, last, none, is_none, handle, made }
+}
+import { span, move, last, none, is_none, handle, made } from nest
+let line = {from: {tag: 1, at: 5}, to: {tag: 2, at: 9}, far: null}
+print(span(line), last({end: {at: 4}, n: 2}))
+print(move(line, 10))
+handle()
+print(is_none(none()), made(handle()))

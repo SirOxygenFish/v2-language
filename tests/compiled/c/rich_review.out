@@ -7,6 +7,11 @@
 BuildError: 'getb' can't be exported: struct pk is refused: 'packed' changes how the type is laid out, which V2 can't follow: pass a pointer to it — write a wrapper with a plain signature
 BuildError: 'getb' can't be exported: type 'pt' has several definitions (under #if and #else), so V2 can't tell which one C builds: define it once — write a wrapper with a plain signature
 BuildError: 'getn' can't be exported: struct item is refused: field 'kind' has type enum kind, which V2 can't lay out: declare its fields first, or make the field a pointer — write a wrapper with a plain signature
-BuildError 81 true
-BuildError 89 true
-BuildError 103 true
+BuildError 82 true
+BuildError 90 true
+BuildError 99 true
+BuildError 107 true
+BuildError 115 true
+7
+ConvertError: argument 1 ('i', const item*) of 'third': expected a native pointer or null, got dict
+BuildError: 'value' can't be exported: item is refused: this struct has an #if or #include among its fields, which V2 can't follow: pass a pointer to it — write a wrapper with a plain signature

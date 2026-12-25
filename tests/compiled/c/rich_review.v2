@@ -65,7 +65,8 @@ try {
 } catch e {
     print(e.type + ": " + e.message)
 }
-// What only the compiler sees: a packed struct behind a macro, a name with another type, a field left out by #if.
+// What only the compiler sees: a packed struct behind a macro, and a name with another type, also in a struct's
+// field, a result and a callback.
 func refused(f, what) {
     try {
         f()
@@ -90,17 +91,62 @@ func named() {
     }
 }
 refused(named, "V2 cannot follow how LONG* is laid out")
-func left_out() {
-    @c iff {
-        struct item {
+func in_a_field() {
+    @c fld {
+        #define LONG long
+        struct run { int n; LONG* xs; };
+        long sum(const struct run* r) { long s = 0; for (int i = 0; i < r->n; i++) s += r->xs[i]; return s; }
+        @export { sum }
+    }
+}
+refused(in_a_field, "V2 cannot follow how struct run.xs is laid out")
+func given_back() {
+    @c giv {
+        #define LONG long
+        LONG* pair(void) { static LONG xs[2] = {1, 2}; return xs; }
+        @export { pair }
+    }
+}
+refused(given_back, "'pair': static assertion failed")
+func called_back() {
+    @c cbk {
+        #define LONG long
+        int each(int (*f)(LONG* xs)) { LONG xs[2] = {1, 2}; return f(xs); }
+        @export { each }
+    }
+}
+refused(called_back, "'each': static assertion failed")
+// V2 doesn't follow `#if`: a struct with one among its fields goes by pointer only.
+@c iff {
+    typedef struct {
+        int a;
+        #ifdef NOT_DEFINED
+        int b;
+        #endif
+        int c;
+    } item;
+    item* handle(int c) { static item i; i.c = c; return &i; }
+    int third(const item* i) { return i->c; }
+    @export { handle, third }
+}
+import { handle, third } from iff
+print(third(handle(7)))
+try {
+    third({a: 1, c: 3})
+} catch e {
+    print(e.type + ": " + e.message)
+}
+try {
+    @c ifv {
+        typedef struct {
             int a;
             #ifdef NOT_DEFINED
             int b;
             #endif
-            int c;
-        };
-        int third(const struct item* i) { return i->c; }
-        @export { third }
+        } item;
+        item value(void) { item i = {1}; return i; }
+        @export { value }
     }
+} catch e {
+    print(e.type + ": " + e.message)
 }
-refused(left_out, "in generated wrapper for 'third'")

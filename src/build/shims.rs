@@ -453,36 +453,46 @@ fn store_result(sig: &Sig, call: &str, owned: &str) -> String {
 
 /// The layouts V2 read in the text for an export's types, held against the compiler's own (16.8): a macro that is
 /// `packed`, a header's typedef and a flag such as `-fshort-enums` show only there. `seen`: what is checked already.
-fn layouts(sig: &Sig, cpp: bool, seen: &mut HashSet<Rc<str>>) -> String {
+fn layouts(sig: &Sig, cpp: bool, seen: &mut HashSet<String>) -> String {
+    let word = if cpp { "static_assert" } else { "_Static_assert" };
     let mut out = String::new();
-    let mut check = |what: &str, holds: String| {
-        let word = if cpp { "static_assert" } else { "_Static_assert" };
-        let _ = writeln!(out, "__extension__ {word}({holds}, \"V2 cannot follow how {what} is laid out (packed, or another type of that name?): write a wrapper with a plain signature\");");
-    };
-    let named = |t: &CTy| matches!(t, CTy::Struct(d) if !d.name.contains('{'));
-    // What a parameter points at (a std::string isn't one); a struct with a name is checked field by field below.
-    for p in sig.params.iter().filter(|p| p.ty == CType::Ptr) {
-        if let (Some(d), CTy::Ptr { to, .. }) = (&p.decl, &p.c) {
-            if let Some((size, _)) = to.size_align().filter(|_| !named(to.get()) && seen.insert(d.clone())) {
-                check(&p.spelling, format!("sizeof(*({})0) == {size}", d.replace('@', "")));
-            }
+    let mut check = |what: &str, holds: String, at: &str| {
+        let new = seen.insert(format!("{what} {holds}"));
+        if new {
+            let _ = writeln!(out, "__extension__ {word}({}, \"V2 cannot follow how {what} is laid out (packed, or another type of that name?): write a wrapper with a plain signature\");", holds.replace('@', at));
         }
-    }
-    let mut todo: Vec<&CTy> = sig.params.iter().map(|p| &p.c).chain([&sig.ret_c]).collect();
-    while let Some(t) = todo.pop() {
+        new
+    };
+    // The types to look at, each with what to call it and an expression of it: C++ knows a struct that stands in
+    // another one only by its field.
+    let spelled = |t, s: &str| (!s.contains(['(', '[', '&'])).then(|| (t, s.to_string(), format!("(*({s}*)0)")));
+    let by_layout = |t| matches!(t, CType::Ptr | CType::Struct);
+    let params = sig.params.iter().filter(|p| by_layout(p.ty));
+    let mut todo: Vec<(&CTy, String, String)> = params.filter_map(|p| Some((&p.c, p.spelling.to_string(), format!("(*({})0)", p.decl.as_ref()?.replace('@', "(*)"))))).collect();
+    todo.extend(spelled(&sig.ret_c, &sig.ret_spelling).filter(|_| by_layout(sig.ret)));
+    while let Some((t, what, at)) = todo.pop() {
         match t.get() {
-            CTy::Ptr { to, .. } | CTy::Array(to, _) => todo.push(to),
-            CTy::Func(f) => todo.extend(f.params.iter().map(|p| &p.c).chain([&f.ret])),
-            // One without a name is checked as a part of the struct it stands in.
-            t @ CTy::Struct(d) if named(t) && seen.insert(d.name.clone()) => {
-                let s = &d.name;
-                let mut holds = format!("sizeof({s}) == {}", d.size);
-                for f in &d.fields {
-                    let (n, size) = (&f.name, f.ty.size_align().map_or(0, |(size, _)| size));
-                    let _ = write!(holds, " && __builtin_offsetof({s}, {n}) == {} && sizeof((({s}*)0)->{n}) == {size}", f.offset);
+            CTy::Ptr { to, .. } | CTy::Array(to, _) => {
+                let at = format!("(*{at})");
+                if let Some((size, _)) = to.size_align().filter(|_| !matches!(to.get(), CTy::Struct(_))) {
+                    check(&what, format!("sizeof@ == {size}"), &at);
                 }
-                check(s, holds);
-                todo.extend(d.fields.iter().map(|f| &f.ty));
+                todo.push((to, what, at));
+            }
+            // (The types of a callback that is a struct's field may have names that C++ knows only in the struct.)
+            CTy::Func(f) if !cpp || !what.contains('.') => {
+                todo.extend(f.params.iter().filter_map(|p| spelled(&p.c, &p.spelling)).chain(spelled(&f.ret, &f.ret.spelling())));
+            }
+            CTy::Struct(d) if !d.fields.is_empty() => {
+                let what = if d.name.contains('{') { what } else { d.name.to_string() };
+                let mut holds = format!("sizeof@ == {}", d.size);
+                for f in &d.fields {
+                    let size = f.ty.size_align().map_or(0, |(size, _)| size);
+                    let _ = write!(holds, " && __builtin_offsetof(__typeof__@, {0}) == {1} && sizeof(@.{0}) == {size}", f.name, f.offset);
+                }
+                if check(&what, holds, &at) {
+                    todo.extend(d.fields.iter().map(|f| (&f.ty, format!("{what}.{}", f.name), format!("({at}.{})", f.name))));
+                }
             }
             _ => {}
         }

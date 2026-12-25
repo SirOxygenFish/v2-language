@@ -294,7 +294,7 @@ struct Tables {
     /// Typedef names and tags (`struct rec`) defined twice, differently (under `#if` and
     /// `#else`): V2 can't tell which one C builds (15.3).
     several: std::collections::HashSet<Rc<str>>,
-    /// Tags whose definition was refused, with why (a header skips it): a use by value says so.
+    /// Tags and typedefs whose definition was refused, with why (a header skips it): a use by value says so.
     refused: HashMap<Rc<str>, String>,
 }
 
@@ -383,6 +383,8 @@ struct P<'a> {
     tables: Tables,
     /// The `#pragma pack` lines, in order (16.8).
     packs: Vec<Pack>,
+    /// The tokens that an `#if`, `#else`, `#endif` or `#include` line comes before.
+    cuts: Vec<usize>,
     /// Reading a typedef or a compiled head: V2's own typedef names are names it can give.
     naming: bool,
     /// A rich head's parameters keep their declarations (`Param.decl`).
@@ -421,14 +423,19 @@ impl<'a> P<'a> {
     /// `with_mode`, in the C++ dialect when `cpp`.
     fn with_mode_in(src: &'a str, mode: Mode, tables: Tables, cpp: bool) -> P<'a> {
         let mut toks = Vec::new();
-        let mut packs = Vec::new();
+        let (mut packs, mut cuts) = (Vec::new(), Vec::new());
         let (mut now, mut saved): (Option<usize>, Vec<Option<usize>>) = (None, Vec::new());
         for t in tokenize_in(src, cpp) {
             if t.kind != CT::Preproc {
                 toks.push(t);
                 continue;
             }
-            let Some(args) = pragma_pack(&src[t.lo..t.hi]) else { continue };
+            let line = &src[t.lo..t.hi];
+            let word = line[1..].trim_start();
+            if ["if", "el", "endif", "include"].iter().any(|w| word.starts_with(w)) {
+                cuts.push(toks.len());
+            }
+            let Some(args) = pragma_pack(line) else { continue };
             let number = args.iter().find_map(|a| int_literal(a));
             if args.iter().any(|a| a == "push") {
                 saved.push(now);
@@ -442,7 +449,7 @@ impl<'a> P<'a> {
             }
             packs.push((toks.len(), now));
         }
-        P { src, toks, pos: 0, cpp, mode, tables, packs, naming: false, decls: false }
+        P { src, toks, pos: 0, cpp, mode, tables, packs, cuts, naming: false, decls: false }
     }
 
     /// A compiled definition head (15.3): `specs declarator` and nothing after but attributes and
@@ -860,7 +867,11 @@ impl<'a> P<'a> {
                             return Err(self.err_tok(k, "cannot read this declaration"));
                         }
                         None => {
-                            return Err(self.err_tok(self.pos, format!("unknown type '{w}' — remove macros from copied declarations")))
+                            let refused = ["", "struct ", "enum "].iter().find_map(|k| self.tables.refused.get(format!("{k}{w}").as_str()));
+                            return Err(self.err_tok(self.pos, match refused {
+                                Some(why) => format!("{w} is refused: {why}"),
+                                None => format!("unknown type '{w}' — remove macros from copied declarations"),
+                            }));
                         }
                     },
                 });
@@ -963,9 +974,14 @@ impl<'a> P<'a> {
                     }
                 },
                 Ok(None) => {}
-                Err(_) => {
+                Err(e) => {
                     self.pos = start;
                     self.skip_item();
+                    // `typedef struct { … } name;` with fields V2 can't follow: a use of the name by value says why.
+                    let _ = self.attributes();
+                    if let (Some(CT::Ident(name)), Some(CT::Punct(';'))) = (self.peek(), self.peek_at(1)) {
+                        self.tables.refused.entry(name.into()).or_insert(e.message);
+                    }
                 }
             }
         }
@@ -1148,6 +1164,10 @@ impl<'a> P<'a> {
                 return Err(self.err_tok(open, "this `{` is never closed"));
             }
             return Ok(CTy::Opaque(format!("union {}", tag.unwrap_or("{…}")).into()));
+        }
+        let end = group_after(&self.toks, open, '{', '}').unwrap_or(self.toks.len());
+        if self.cuts.iter().any(|&at| open < at && at < end) {
+            return Err(self.err_tok(open, "this struct has an #if or #include among its fields, which V2 can't follow: pass a pointer to it, or wrap the function in a @c block"));
         }
         self.pos += 1;
         let mut fields: Vec<(Rc<str>, CTy)> = Vec::new();
@@ -1921,6 +1941,17 @@ mod tests {
         assert!(parse_with_header("", "#pragma pack(4)\nstruct pp { char c; int i; };\nint f(struct pp* p);").is_ok(), "no field is aligned past 4");
         let (h, _) = parse_with_header("#pragma pack(1)\nstruct pp { char c; int i; };\nint f(struct pp* p);\nint g(struct pp p);", "").unwrap();
         assert_eq!(names(&h), ["f"]);
+        for line in ["#ifdef X", "# if 1", "#else", "#endif", "#include \"x.h\""] {
+            let e = parse_with_header("", &format!("struct s {{ int a;\n{line}\nint b; }}; int f(struct s* p);")).unwrap_err().message;
+            assert!(e.starts_with("this struct has an #if or #include among its fields"), "{line}: {e}");
+        }
+        assert!(parse_with_header("", "#if 1\nstruct s {\n#define A 1\nint a; };\n#endif\nint f(struct s* p);").is_ok());
+        // A use by value says why, by the struct's name or its typedef's.
+        let rich = |before: &str, head: &str, d| parse_rich_head(before, head, d).unwrap_err();
+        for (before, d) in [("typedef struct { int a : 3; } t;", Dialect::C), ("struct t { int a : 3; };", Dialect::Cpp), ("typedef struct u { int a : 3; } __attribute__((unused)) t;", Dialect::C)] {
+            assert!(rich(before, "t f(void)", d).starts_with("t is refused: bitfields are not supported"), "{before}");
+            assert!(parse_rich_head(before, "int f(t* p)", d).is_ok(), "{before}");
+        }
         // An enum is the integer type that holds its values (gcc's), or C23's own.
         let (h, _) = parse_with_header("enum big { A = 0, B = 0x100000000 }; enum small : unsigned char { S1, S2 = S1 + 2 }; enum neg { N = -1, M = 1 << 3 }; enum u { U = 0xffffffff }; enum big f(enum small s, enum neg n, enum u x);", "").unwrap();
         assert_eq!((&h[0].ret_c, &h[0].params[0].c, &h[0].params[1].c, &h[0].params[2].c), (&int(8, true), &int(1, false), &int(4, true), &int(4, false)));
