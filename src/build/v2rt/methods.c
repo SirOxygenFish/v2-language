@@ -106,9 +106,13 @@ int v2m_str_trim(V *self, V *a, int site, V *out) {
 
 int v2m_str_split(V *self, V *a, int site, V *out) {
     (void)site;
-    Str *s = (Str *)self->o;
+    Str *s = (Str *)self->o, *sep = NULL;
+    if (a[0].t != T_NULL) {
+        if (v2_arg_str(a[0], "str.split", "sep", &sep)) return 1;
+        if (!sep->len) return v2_fail("ValueError", "str.split() separator must not be empty");
+    }
     List *l = v2_list_new(0);
-    if (a[0].t == T_NULL) {
+    if (!sep) {
         size_t i = 0, k;
         while (i < s->len) {
             while (i < s->len && (k = space_at(s->p + i, s->len - i))) i += k;
@@ -119,15 +123,6 @@ int v2m_str_split(V *self, V *a, int site, V *out) {
         }
         v2_put(out, v2_obj(T_LIST, l));
         return 0;
-    }
-    Str *sep;
-    if (v2_arg_str(a[0], "str.split", "sep", &sep)) {
-        v2_decref_obj(&l->h);
-        return 1;
-    }
-    if (!sep->len) {
-        v2_decref_obj(&l->h);
-        return v2_fail("ValueError", "str.split() separator must not be empty");
     }
     size_t start = 0;
     for (;;) {
@@ -396,7 +391,7 @@ int v2m_list_join(V *self, V *a, int site, V *out) {
         if (i) v2_buf_add(&b, sep->p, sep->len);
         V x = items->items[i];
         if (x.t == T_STR) v2_buf_add(&b, ((Str *)x.o)->p, ((Str *)x.o)->len);
-        else if (v2_repr(&b, x, 0, site)) {
+        else if (v2_repr(&b, x, site)) {
             free(b.p);
             v2_decref_obj(&items->h);
             return 1;
@@ -429,22 +424,9 @@ int v2m_list_copy(V *self, V *a, int site, V *out) {
     return 0;
 }
 
-/* sort: 5.2's order over numbers (NaN last) or strings, stable */
-static int key_cmp(V a, V b) {
-    int an = a.t == T_FLOAT && isnan(a.f), bn = b.t == T_FLOAT && isnan(b.f);
-    if (an || bn) return an == bn ? 0 : an ? 1 : -1;
-    int c;
-    if (v2_order(a, b, "<", &c)) {
-        v2_decref_obj(&v2_err->h);
-        v2_err = NULL;
-        return 0;
-    }
-    return c == 2 ? 0 : c;
-}
-
-/* An item to sort: its place, and its key as a number in the same order. Where two numbers are the
- * same the keys may still differ (`exact` 0): a string's is its first eight bytes, an int's next to
- * floats the float nearest to it. */
+/* sort: 5.2's order over numbers (NaN last) or strings, stable. An item to sort: its place, and its
+ * key as a number in the same order. Where two numbers are the same the keys may still differ
+ * (`exact` 0): a string's is its first eight bytes, an int's next to floats the float nearest to it. */
 typedef struct Ranked {
     uint64_t rank;
     size_t at;
@@ -472,8 +454,9 @@ static uint64_t text_rank(Str *s) {
 static inline int goes_before(const Order *o, Ranked a, Ranked b) {
     if (a.rank != b.rank) return a.rank < b.rank;
     if (o->exact) return 0;
-    int c = key_cmp(o->keys[a.at], o->keys[b.at]);
-    return o->reverse ? c > 0 : c < 0;
+    int c = 0;
+    v2_order(o->keys[a.at], o->keys[b.at], "<", &c); /* (No error: they are all numbers or all strings. 2: two NaN.) */
+    return c != 2 && (o->reverse ? c > 0 : c < 0);
 }
 
 static void merge_sort(const Order *o, Ranked *x, Ranked *tmp, size_t n) {

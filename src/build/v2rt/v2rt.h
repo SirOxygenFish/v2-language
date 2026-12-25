@@ -17,6 +17,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -357,9 +358,20 @@ void *v2_arr(size_t bytes);
 void v2_arr_free(void *p, size_t bytes);
 void v2_items_free(List *l); /* its array */
 void v2_like(const Obj *k, V *to);
-void v2_dict_arrays_free(Dict *d);
+void v2_let_go_plain(Obj *o); /* value.c, for gc.c */
 void *v2_alloc(size_t n);
 void *v2_realloc(void *p, size_t n);
+/* Objects, one after another. */
+typedef struct Objs {
+    Obj **p;
+    size_t n, cap;
+} Objs;
+static inline void v2_objs_push(Objs *s, Obj *o) {
+    if (s->n == s->cap) s->p = v2_realloc(s->p, (s->cap = s->cap ? s->cap * 2 : 16) * sizeof(Obj *));
+    s->p[s->n++] = o;
+}
+/* What can hold another: a list, a dict, a function, a frame or an error. */
+static inline int v2_container(const Obj *o) { return o->kind >= T_LIST && o->rc < V2_IMMORTAL; }
 
 static inline void v2_inc(V v) {
     if (V2_ISOBJ(v.t)) v.o->rc++;
@@ -439,6 +451,7 @@ static inline double v2_dbits(uint64_t b) {
 
 Str *v2_str_new(const char *p, size_t n);
 Str *v2_str_alloc(size_t n); /* n bytes to fill, NUL after them */
+Str *v2_str_vfmt(const char *fmt, va_list ap);
 Str *v2_str_char(const char *p, size_t n); /* the text of one character, of n bytes */
 Str *v2_str_int(int64_t i);
 Str *v2_key(const char *p, size_t n); /* a key of data, which other dicts may have too: made once */
@@ -575,13 +588,12 @@ size_t v2_utf8_valid(const uint8_t *p, size_t n, int *cut); /* io.c */
 int v2_is_space(uint32_t c);
 int v2_is_stand_in(uint32_t c);
 void v2_trim(const char **p, size_t *n); /* methods.c */
-void v2_plain_digits(Buf *b, const char *d, int n, int e); /* value.c */
 
 void v2_float_text(Buf *b, double x);
-int v2_shortest(double x, char *digits, int *e10, int even);
+void v2_finite_text(Buf *b, double x, int json);
 const char *v2_strerror(int e); /* glibc's text, as V2 prints it */
 void v2_quoted(Buf *b, const char *s, size_t n);
-int v2_repr(Buf *b, V v, int depth, int site); /* str() of a value inside a container; borrows */
+int v2_repr(Buf *b, V v, int site); /* str() of a value inside a container; borrows */
 void v2_dict_setup(void);
 int v2_str_of(V *v, int site, V *out);         /* str(v) */
 
@@ -594,6 +606,7 @@ int v2_same_text(V *a, V *b); /* two strings, consumed */
  * takes a look inside, or one of them isn't declared yet. */
 int v2_same_at(const V *a, const V *b);
 int v2_order_text(const Str *a, const Str *b); /* below 0, 0 or above 0 */
+int v2_is_ascii(const char *s, size_t len);
 static inline int v2_is_text(const V *v, const Str *s) {
     const Str *x = (const Str *)v->o;
     return v->t == T_STR && (x == s || (x->len == s->len && v2_same(x->p, s->p, s->len)));
@@ -620,6 +633,18 @@ static inline int v2_order_byte(const V *v, int c) {
 
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_POW, OP_EQ, OP_NE, OP_LT, OP_GT, OP_LE, OP_GE, OP_IN, OP_NOTIN };
 
+/* x % y with y's sign, y not 0; then the same but for 0 and -1, which give 1 and no result. */
+static inline int64_t v2_mod(int64_t x, int64_t y) {
+    if (y == -1) return 0;
+    int64_t m = x % y;
+    return m != 0 && ((m < 0) != (y < 0)) ? m + y : m;
+}
+static inline int v2_irem(int64_t x, int64_t y, int64_t *r) {
+    if (y == 0 || y == -1) return 1;
+    *r = v2_mod(x, y);
+    return 0;
+}
+
 /* Two ints, the hottest path there is; anything else goes to v2_binop. */
 static inline int v2_bin(int op, V *a, V *b, int site, int ha, int hb, V *out) {
     if (a->t == T_INT && b->t == T_INT) {
@@ -644,9 +669,7 @@ static inline int v2_bin(int op, V *a, V *b, int site, int ha, int hb, V *out) {
         case OP_EQ: V2_SET(*out, T_BOOL, i, x == y); return 0;
         case OP_NE: V2_SET(*out, T_BOOL, i, x != y); return 0;
         case OP_REM:
-            if (y == 0 || y == -1) break;
-            r = x % y;
-            if (r != 0 && ((r < 0) != (y < 0))) r += y;
+            if (v2_irem(x, y, &r)) break;
             V2_SET(*out, T_INT, i, r);
             return 0;
         default: break;
@@ -688,12 +711,6 @@ static inline int v2_bin(int op, V *a, V *b, int site, int ha, int hb, V *out) {
 #define V2_COLD __attribute__((cold))
 V2_COLD int v2_overflow(int op, int site);
 V2_COLD int v2_by_zero(int site);
-/* x % y, y not 0; for floats too; x ** y of floats, but 0.0 to a power below 0. */
-static inline int64_t v2_mod(int64_t x, int64_t y) {
-    if (y == -1) return 0;
-    int64_t m = x % y;
-    return m != 0 && ((m < 0) != (y < 0)) ? m + y : m;
-}
 /* An int and a float, exactly (5.2): whether they are equal; -1, 0, 1, or 2 when f is NaN. */
 #define V2_TWO_63 9223372036854775808.0
 static inline int v2_eq_if(int64_t i, double f) {
@@ -713,16 +730,9 @@ static inline int64_t v2_div(int64_t x, int64_t y) {
     int64_t q = x / y;
     return x % y != 0 && ((x < 0) != (y < 0)) ? q - 1 : q;
 }
+/* x % y, y not 0; x ** y, but 0.0 to a power below 0 */
 __attribute__((const)) double v2_fmod(double x, double y);
 __attribute__((const)) double v2_fpow(double x, double y);
-/* x % y as V2 takes it (the sign of y), when y is neither 0 nor -1: 0; else 1. */
-static inline int v2_irem(int64_t x, int64_t y, int64_t *r) {
-    if (y == 0 || y == -1) return 1;
-    int64_t m = x % y;
-    if (m != 0 && ((m < 0) != (y < 0))) m += y;
-    *r = m;
-    return 0;
-}
 /* x op= y in place when x's slot holds a number that isn't constant and old (x as read) and rhs are
  * numbers whose result needs no error: 0; else 1, nothing done. */
 static inline int v2_cnum(V *s, int op, const V *old, const V *rhs) {
@@ -850,25 +860,20 @@ typedef struct RegScopes {
     const int *base;
     int args;
 } RegScopes;
-static inline Frame *v2_up(Frame *f, int hops) {
-    while (hops-- > 0) f = f->parent;
-    return f;
-}
 /* x op= y on a slot: 0 done, 1 an error, 2 the result in *rhs to be stored by name (the slot is
  * empty, or a constant). */
 int v2_compound_slot(V *s, int op, int opsite, V *old, V *rhs);
 /* 5.6's by-name paths from env with the scopes of C variables rs open (NULL: none), on frames
- * made of them (access.c), as one call where the generated code needs one. A slot's frame is
- * `at`, or (NULL) the one made of the scope `hops` out. */
+ * made of them (access.c), as one call where the generated code needs one. */
 int v2_lookup_r(Frame *env, const RegScopes *rs, V *L, V *a, int name, V *out);
-int v2_assign_r(Frame *env, const RegScopes *rs, V *L, V *a, Frame *at, int hops, uint32_t i, V *v, int name);
 int v2_assign_name_r(Frame *env, const RegScopes *rs, V *L, V *a, V *v, int name);
-int v2_get_old_r(Frame *env, const RegScopes *rs, V *L, V *a, int name, V *out);
+int v2_get_old_r(Frame *env, const RegScopes *rs, V *L, V *a, int name, V *out); /* x op= y: x read before y, NameError as for an assignment */
 int v2_compound_store_r(Frame *env, const RegScopes *rs, V *L, V *a, int op, int opsite, int name, V *old, V *rhs);
 /* x op= y on slot s (v2_compound_slot), stored by name when it must be */
-int v2_compound_r(Frame *env, const RegScopes *rs, V *L, V *a, V *s, Frame *at, int hops, uint32_t i, int op, int opsite, int name, V *old, V *rhs);
-int v2_lookup(Frame *env, int name, V *out);     /* by name, from env; NameError when undeclared */
-int v2_assign(Frame *env, Frame *at, uint32_t i, V *v, int name); /* a write by position */
+int v2_compound_r(Frame *env, const RegScopes *rs, V *L, V *a, V *s, int op, int opsite, int name, V *old, V *rhs);
+V *v2_slot_named(Frame *f, const char *name, size_t n);
+V *v2_find(Frame **f, const char *name, size_t n);
+int v2_lookup(Frame *env, int name, int assigning, V *out); /* by name, from env; NameError when undeclared */
 int v2_assign_name(Frame *env, V *v, int name);  /* a write by name */
 int v2_not_declared(Frame *env, int name, int assigning);
 /* -- calls (call.c) ---------------------------------------------------------------------------- */
@@ -1181,8 +1186,6 @@ int v2_member_old(V *o, Str *name, int site, V *out);                 /* borrows
 int v2_index_old(V *o, V *k, int site, V *out);                       /* borrows o, k */
 int v2_compound_member(V *o, Str *name, int op, int site, int opsite, V *old, V *rhs);
 int v2_compound_index(V *o, V *k, int op, int site, int opsite, V *old, V *rhs);
-int v2_get_old(Frame *env, Frame *at, uint32_t i, int name, V *out); /* x op= y: x read before y, NameError as for an assignment */
-int v2_compound_store(Frame *env, Frame *at, uint32_t i, int op, int opsite, int name, V *old, V *rhs); /* at NULL: by name */
 
 /* -- iteration -------------------------------------------------------------------------------- */
 
@@ -1215,7 +1218,7 @@ static inline int v2_iter_next(V *x, Iter *it, int two, V *a, V *b) {
     it->i++;
     return 1;
 }
-int v2_range_bounds(V *args, int n, int site, int64_t *start, int64_t *step, uint64_t *count);
+int v2_range_bounds(V *args, int n, int64_t *start, int64_t *step, uint64_t *count);
 int v2_range_iter(V *args, int n, Iter *it); /* for i in range(…): a counter, no list (5.8); consumes args */
 int v2_is_builtin(V f, const char *name);
 
@@ -1234,6 +1237,7 @@ Str *v2_lossy(const char *s, size_t n);   /* as Rust's String::from_utf8_lossy *
 void v2_shown_path(Buf *b, const char *p, size_t n); /* a path as messages show it (2.1) */
 void v2_shell_word(Buf *b, const char *s, size_t n);
 size_t v2_read_cap(void);
+int v2_io_fail(Buf *msg, Buf *hint); /* an IOError of msg, with hint (NULL: none), both taken */
 enum { V2_PAST_CAP = -(1 << 20) }; /* (no errno) */
 int v2_read_on(int fd, Buf *b, size_t cap);
 void v2_shown_text(Buf *b, const char *p, size_t n); /* a message as the report shows it (2.4) */
@@ -1300,6 +1304,7 @@ int v2_out_flush_held(void); /* before a call of the runtime: V2's output, not n
 int v2_out_ended(void);       /* the end of the output: 1 output lost (reported), 2 its reader gone */
 void v2_out_fork_lock(int lock); /* parallel (5.15): the output lock held while copies are made */
 void v2_out_drop(void);          /* in a copy: what the program held, dropped */
+double v2_now(void);             /* in seconds, by a clock that only goes on */
 #ifdef V2_CARRIED
 /* After an interrupt the program stops where the run's interpreter does (6.5): before a catch or
  * a finally, a file builtin, stderr text and a diagnostic. */

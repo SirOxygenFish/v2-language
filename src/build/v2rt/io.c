@@ -32,11 +32,9 @@ static int in_byte(int *err) {
 }
 
 /* What input() holds and has not given out: read_file("/dev/stdin") takes it first. */
-size_t v2_stdin_take(Buf *b) {
-    size_t n = in_len - in_pos;
-    v2_buf_add(b, (const char *)in_buf + in_pos, n);
+void v2_stdin_take(Buf *b) {
+    v2_buf_add(b, (const char *)in_buf + in_pos, in_len - in_pos);
     in_pos = in_len;
-    return n;
 }
 
 /* -- what text that isn't UTF-8 is (5.10) ------------------------------------------------------ */
@@ -121,16 +119,12 @@ static int echo_start(void) {
     return 1;
 }
 
-static void echo_stop(void) {
+/* Echo on again; also before the program ends at a write's broken pipe (builtins.c). */
+void v2_echo_back(void) {
     if (!echo_off) return;
     if (V2_CARRY) v2_carried_echo(0);
     else tcsetattr(0, TCSANOW, &echo_saved);
     echo_off = 0;
-}
-
-/* Before the program ends at a write's broken pipe (builtins.c). */
-void v2_echo_back(void) {
-    echo_stop();
 }
 
 /* Ctrl+Z (6.5): the program exec runs stops with V2. While input(echo: false) waits, the terminal
@@ -202,7 +196,7 @@ int v2b_input(V *a, int site, V *out) {
     v2_rel(&prompt);
     if (failed) {
         /* echo back on before it is reported */
-        if (quiet) echo_stop();
+        if (quiet) v2_echo_back();
         return 1;
     }
     Buf line = {0};
@@ -214,7 +208,7 @@ int v2b_input(V *a, int site, V *out) {
         if (c == '\n') break;
     }
     if (quiet) {
-        echo_stop();
+        v2_echo_back();
         /* The terminal didn't show the Enter that ended the line. */
         if (got && !err && v2_out("\n", 1)) {
             free(line.p);

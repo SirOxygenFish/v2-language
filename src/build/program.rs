@@ -681,11 +681,11 @@ enum Sc {
     Reg { base: usize, n: usize, layout: String, args: usize, held: Rc<[Held]>, objects: Rc<[bool]> },
 }
 
-/// Where a slot is: in a frame (its C expression), a C variable, `hops` scopes out, or a C number of a
-/// `kind`, `var`, with a C variable of its own, `slot`, for where a `V` is needed (`Gen::value_at`).
+/// Where a slot is: in a frame (its C expression), a C variable, or a C number of a `kind`, `var`, with a
+/// C variable of its own, `slot`, for where a `V` is needed (`Gen::value_at`).
 enum At {
     Heap(String),
-    Reg(String, u32),
+    Reg(String),
     Number { var: String, kind: u16, slot: String },
 }
 
@@ -693,18 +693,8 @@ impl At {
     fn lvalue(&self, index: u32) -> String {
         match self {
             At::Heap(f) => format!("{f}->s[{index}]"),
-            At::Reg(v, _) => v.clone(),
+            At::Reg(v) => v.clone(),
             At::Number { var, .. } => unreachable!("{var} is no V"),
-        }
-    }
-
-    /// The frame holding it and the hops to it on a by-name path's frames (`Gen::by_name`):
-    /// a frame's, or NULL and the hops to the frame made of its scope.
-    fn frame(&self) -> String {
-        match self {
-            At::Heap(f) => format!("{f}, 0"),
-            At::Reg(_, hops) => format!("NULL, {hops}"),
-            At::Number { var, .. } => unreachable!("{var} goes by no name"),
         }
     }
 }
@@ -1150,8 +1140,8 @@ impl<'a> Gen<'a> {
                     };
                     match held[index as usize] {
                         Held::Number(kind) => At::Number { var: number_of(&slot, kind), kind, slot },
-                        Held::Lent => At::Reg(lent::lent_var(&slot), hops),
-                        _ => At::Reg(slot, hops),
+                        Held::Lent => At::Reg(lent::lent_var(&slot)),
+                        _ => At::Reg(slot),
                     }
                 }
             };
@@ -2332,7 +2322,7 @@ impl<'a> Gen<'a> {
                         } else {
                             let ctx = self.by_name();
                             let ready = format!("{lv}.t <= T_FLOAT && !{lv}.konst && ");
-                            self.fill(value, &lv, &ready, |g, r| g.check(format!("v2_rset(&{lv}, &t[{r}]) && v2_assign_r({ctx}, {}, {i}, &t[{r}], {ns})", at.frame())));
+                            self.fill(value, &lv, &ready, |g, r| g.check(format!("v2_rset(&{lv}, &t[{r}]) && v2_assign_name_r({ctx}, &t[{r}], {ns})")));
                         }
                     }
                     (None, None) => {
@@ -2367,7 +2357,7 @@ impl<'a> Gen<'a> {
                         let op = op_name(op);
                         // (What was read by name stays.)
                         let (read, general_op) = match ctx {
-                            Some(ctx) => ("v2_rget", format!("v2_compound_r({ctx}, &{lv}, {}, {i}, {op}, {opsite}, {ns}, &t[{old}], &t[{r}])", at.frame())),
+                            Some(ctx) => ("v2_rget", format!("v2_compound_r({ctx}, &{lv}, {op}, {opsite}, {ns}, &t[{old}], &t[{r}])")),
                             None => ("v2_copy", format!("v2_compound_slot(&{lv}, {op}, {opsite}, &t[{old}], &t[{r}])")),
                         };
                         self.check(match steady {

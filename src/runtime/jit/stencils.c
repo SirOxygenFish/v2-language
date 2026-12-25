@@ -5,9 +5,9 @@
 //
 // A stencil does one VM op on V2's registers. Its fast path does only what it can finish: the
 // tags are checked first, an int op's overflow before any write, and a register is written only
-// over a value that needs no drop. Anything else goes to `op_step`'s path: the VM's own code runs
-// that op (`st->step`), and machine code goes on wherever the VM says. Values move in 8-byte
-// words (-mgeneral-regs-only): a 16-byte copy read back in halves stalls on store forwarding.
+// over a value that needs no drop. Anything else goes to `op_vm`'s path: the VM's own code runs
+// that op, and machine code goes on wherever the VM says. Values move in 8-byte words
+// (-mgeneral-regs-only): a 16-byte copy read back in halves stalls on store forwarding.
 #include <stddef.h>
 #include <stdint.h>
 
@@ -145,7 +145,7 @@ HOLE_DECL _JIT_DI_NAMED[];
 // An `Rc`'s value is 16 bytes into its allocation, after the counts (strong first): jit/mod.rs
 // checks it.
 #define RC_VALUE 16
-// Code holes: the next op, a jump's target, this op's slow path (op_step's copy for it).
+// Code holes: the next op, a jump's target, this op's slow path (op_vm's copy for it).
 extern Fn _JIT_CONTINUE, _JIT_JUMP, _JIT_SLOW, _JIT_AFTER;
 
 #define HOLE(h) ((intptr_t)(h))
@@ -371,12 +371,8 @@ FCMP(ne, !=)
         if (!next) return 0;                                                           \
         [[clang::musttail]] return next(st->r, st);                                    \
     } while (0)
-PN int64_t op_step(Reg *r, St *st) {
-    (void)r;
-    STEP;
-}
 
-// `Int`: an int literal that fits 32 bits (others take op_step).
+// `Int`: an int literal that fits 32 bits (others take op_vm).
 PN int64_t op_int(Reg *r, St *st) {
     Reg *d = REG(_JIT_D);
     if (!PLAIN(d)) SLOW;

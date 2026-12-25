@@ -25,31 +25,15 @@ static int collecting;
 int v2_freeing(void);
 void v2_sweep(int on);
 
-static int container(Obj *o) { return o->kind >= T_LIST && o->kind != T_STR && o->kind != T_BYTES && o->rc < V2_IMMORTAL; }
 static int color(Obj *o) { return o->gc & COLOR; }
 static void paint(Obj *o, int c) { o->gc = (uint8_t)((o->gc & ~COLOR) | c); }
 
-/* -- worklist ----------------------------------------------------------------------------------- */
-
-typedef struct Stack {
-    Obj **p;
-    size_t n, cap;
-} Stack;
-
-static void push(Stack *s, Obj *o) {
-    if (s->n == s->cap) {
-        s->cap = s->cap ? s->cap * 2 : 256;
-        s->p = v2_realloc(s->p, s->cap * sizeof(Obj *));
-    }
-    s->p[s->n++] = o;
-}
-
-static void child_v(Stack *s, V v) {
-    if (V2_ISOBJ(v.t) && container(v.o)) push(s, v.o);
+static void child_v(Objs *s, V v) {
+    if (V2_ISOBJ(v.t) && v2_container(v.o)) v2_objs_push(s, v.o);
 }
 
 /* The containers o refers to, onto s; how many values it has. */
-static size_t children(Obj *o, Stack *s) {
+static size_t children(Obj *o, Objs *s) {
     switch (o->kind) {
     case T_LIST: {
         List *l = (List *)o;
@@ -64,7 +48,7 @@ static size_t children(Obj *o, Stack *s) {
     }
     case T_FUNC: {
         Func *f = (Func *)o;
-        if (f->env && container(&f->env->h)) push(s, &f->env->h);
+        if (f->env && v2_container(&f->env->h)) v2_objs_push(s, &f->env->h);
         return 1;
     }
     case T_ERROR: {
@@ -77,7 +61,7 @@ static size_t children(Obj *o, Stack *s) {
         Frame *f = (Frame *)o;
         for (int i = 0; i < f->l->n; i++)
             if (f->s[i].t != T_EMPTY) child_v(s, f->s[i]);
-        if (f->parent && container(&f->parent->h)) push(s, &f->parent->h);
+        if (f->parent && v2_container(&f->parent->h)) v2_objs_push(s, &f->parent->h);
         return (size_t)f->l->n;
     }
     }
@@ -118,132 +102,67 @@ static void close_up(void) {
 
 /* -- the phases --------------------------------------------------------------------------------- */
 
-static Stack work, kids;
+static Objs work, kids;
 
-static void mark_gray(Obj *root) {
-    if (color(root) == GRAY) return;
-    paint(root, GRAY);
-    push(&work, root);
+/* root and all it reaches painted c, `by` added to the count of each for every reference to it from there. */
+static inline __attribute__((always_inline)) void paint_all(Obj *root, int c, int by) {
+    if (color(root) == c) return;
+    paint(root, c);
+    v2_objs_push(&work, root);
     while (work.n) {
         Obj *o = work.p[--work.n];
         kids.n = 0;
-        children(o, &kids);
+        size_t values = children(o, &kids);
+        if (c == BLACK) live += 128 + values * sizeof(V);
         for (size_t i = 0; i < kids.n; i++) {
-            Obj *c = kids.p[i];
-            c->rc--;
-            if (color(c) != GRAY) {
-                paint(c, GRAY);
-                push(&work, c);
-            }
-        }
-    }
-}
-
-static void scan_black(Obj *root) {
-    paint(root, BLACK);
-    push(&work, root);
-    while (work.n) {
-        Obj *o = work.p[--work.n];
-        kids.n = 0;
-        live += 128 + children(o, &kids) * sizeof(V);
-        for (size_t i = 0; i < kids.n; i++) {
-            Obj *c = kids.p[i];
-            c->rc++;
-            if (color(c) != BLACK) {
-                paint(c, BLACK);
-                push(&work, c);
+            Obj *k = kids.p[i];
+            k->rc += by;
+            if (color(k) != c) {
+                paint(k, c);
+                v2_objs_push(&work, k);
             }
         }
     }
 }
 
 static void scan(Obj *root) {
-    Stack todo = {0};
-    push(&todo, root);
+    Objs todo = {0};
+    v2_objs_push(&todo, root);
     while (todo.n) {
         Obj *o = todo.p[--todo.n];
         if (color(o) != GRAY) continue;
         if (o->rc > 0) {
-            scan_black(o);
+            paint_all(o, BLACK, 1);
             continue;
         }
         paint(o, WHITE);
         kids.n = 0;
         children(o, &kids);
-        for (size_t i = 0; i < kids.n; i++) push(&todo, kids.p[i]);
+        for (size_t i = 0; i < kids.n; i++) v2_objs_push(&todo, kids.p[i]);
     }
     free(todo.p);
 }
 
-/* What a white object holds that isn't a container (strings), and its arrays: its containers
- * are white too, or black with the reference already taken off their count. The object itself
- * is freed by the caller, after every white object's turn. */
-static void drop_plain(V v) {
-    if (V2_ISOBJ(v.t) && !container(v.o)) v2_decref_obj(v.o);
-}
-
-static void release_white(Obj *o) {
-    switch (o->kind) {
-    case T_LIST: {
-        List *l = (List *)o;
-        for (size_t i = 0; i < l->len; i++) drop_plain(l->items[i]);
-        v2_items_free(l);
-        break;
-    }
-    case T_DICT: {
-        Dict *d = (Dict *)o;
-        for (size_t i = 0; i < d->used; i++)
-            if (d->e[i].k) {
-                v2_decref_obj(&d->e[i].k->h);
-                drop_plain(d->e[i].v);
-            }
-        v2_dict_arrays_free(d);
-        break;
-    }
-    case T_FUNC: break;
-    case T_ERROR: {
-        Err *e = (Err *)o;
-        v2_decref_obj(&e->kind->h);
-        v2_decref_obj(&e->msg->h);
-        drop_plain(e->data);
-        drop_plain(e->cause);
-        if (e->hint) v2_decref_obj(&e->hint->h);
-        if (e->detail) v2_decref_obj(&e->detail->h);
-        for (int i = 0; i < e->ntrace; i++)
-            if (e->trace[i].name) v2_decref_obj(&e->trace[i].name->h);
-        v2_arr_free(e->trace, (size_t)e->ntrace * sizeof(TraceEnt));
-        if (V2_CARRY && e->x) v2_errx_free(e->x);
-        break;
-    }
-    case T_FRAME: {
-        Frame *f = (Frame *)o;
-        for (int i = 0; i < f->l->n; i++)
-            if (f->s[i].t != T_EMPTY) drop_plain(f->s[i]);
-        break;
-    }
-    }
-}
-
-static void collect_white(Obj *root, Stack *garbage) {
-    push(&work, root);
+static void collect_white(Obj *root, Objs *garbage) {
+    v2_objs_push(&work, root);
     while (work.n) {
         Obj *o = work.p[--work.n];
         if (color(o) != WHITE) continue;
         paint(o, BLACK);
         if (o->gc) roots[o->at] = NULL;
-        push(garbage, o);
+        v2_objs_push(garbage, o);
         kids.n = 0;
         children(o, &kids);
-        for (size_t i = 0; i < kids.n; i++) push(&work, kids.p[i]);
+        for (size_t i = 0; i < kids.n; i++) v2_objs_push(&work, kids.p[i]);
     }
 }
 
 static void collect(void) {
     collecting = 1;
     live = 0;
-    for (size_t i = 0; i < nroots; i++) mark_gray(roots[i]);
+    for (size_t i = 0; i < nroots; i++) paint_all(roots[i], GRAY, -1);
     for (size_t i = 0; i < nroots; i++) scan(roots[i]);
-    Stack garbage = {0};
+    Objs garbage = {0};
     for (size_t i = 0; i < nroots; i++)
         if (roots[i]) collect_white(roots[i], &garbage);
     /* Two passes: what each garbage object holds that isn't garbage goes first, while every
@@ -252,7 +171,7 @@ static void collect(void) {
     v2_sweep(1);
     for (size_t i = 0; i < garbage.n; i++) {
         garbage.p[i]->gc = 0;
-        release_white(garbage.p[i]);
+        v2_let_go_plain(garbage.p[i]);
     }
     for (size_t i = 0; i < garbage.n; i++) v2_obj_free(garbage.p[i]);
     v2_sweep(0);

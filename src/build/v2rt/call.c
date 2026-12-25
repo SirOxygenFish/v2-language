@@ -96,6 +96,10 @@ static void quoted_list(Buf *b, const char **names, int n) {
     }
 }
 
+static void release(V *v, int n) {
+    for (int i = 0; i < n; i++) v2_rel(&v[i]);
+}
+
 /* Bind: bound[i] is the value of parameter i, T_EMPTY when a default is to fill it; the rest
  * parameter's is a list. Consumes pos and named. */
 static int bind(const char *fname, const BParam *ps, int np, V *pos, int n, V *named, Str *const *names, int nn, V *bound) {
@@ -113,8 +117,8 @@ static int bind(const char *fname, const BParam *ps, int np, V *pos, int n, V *n
             v2_list_add(items, pos[i]);
         } else {
             r = v2_fail("ArityError", "%s() takes %d positional argument%s but %d %s given", fname, before, before == 1 ? "" : "s", n, n == 1 ? "was" : "were");
-            for (int k = i; k < n; k++) v2_rel(&pos[k]);
-            for (int k = 0; k < nn; k++) v2_rel(&named[k]);
+            release(pos + i, n - i);
+            release(named, nn);
             goto out;
         }
         pos[i].t = T_NULL;
@@ -142,7 +146,7 @@ static int bind(const char *fname, const BParam *ps, int np, V *pos, int n, V *n
             named[k].t = T_NULL;
             continue;
         }
-        for (int j = k; j < nn; j++) v2_rel(&named[j]);
+        release(named + k, nn - k);
         goto out;
     }
     {
@@ -162,8 +166,7 @@ static int bind(const char *fname, const BParam *ps, int np, V *pos, int n, V *n
     }
 out:
     if (r) {
-        for (int i = 0; i < np; i++)
-            if (bound[i].t != T_EMPTY) v2_rel(&bound[i]);
+        release(bound, np);
         if (items) v2_decref_obj(&items->h);
         return 1;
     }
@@ -239,10 +242,6 @@ static void utf8_only(const char *method, int utf8) {
                          : "V2's encode() writes UTF-8 only: for another encoding, encode in a block, as in @py(s) { s.encode(\"cp1254\") }");
 }
 
-static void release(V *v, int n) {
-    for (int i = 0; i < n; i++) v2_rel(&v[i]);
-}
-
 static int call_builtin(const Builtin *bi, V *pos, int n, V *named, Str *const *names, int nn, int site, V *out) {
     V a[MAX_PARAMS];
     if (nn && !strcmp(bi->name->p, "range")) {
@@ -288,8 +287,7 @@ static int call_closure(Func *f, V *pos, int n, V *named, Str *const *names, int
         }
     }
     if (v2_enter(fn->name, site)) {
-        for (int i = 0; i < all; i++)
-            if (b[i].t != T_EMPTY) v2_rel(&b[i]);
+        release(b, all);
         if (b != bound) free(b);
         return 1;
     }
@@ -300,8 +298,7 @@ static int call_closure(Func *f, V *pos, int n, V *named, Str *const *names, int
             V d;
             if (fn->dflt(i, fr, &d)) {
                 r = 1;
-                for (int k = i + 1; k < all; k++)
-                    if (b[k].t != T_EMPTY) v2_rel(&b[k]);
+                release(b + i + 1, all - i - 1);
                 break;
             }
             v2_decl(&fr->s[i], &d, 0);
@@ -320,25 +317,19 @@ static int call_closure(Func *f, V *pos, int n, V *named, Str *const *names, int
 }
 
 static int call_values(V *callee, V *pos, int n, V *named, Str *const *names, int nn, int site, V *out) {
-    /* A function of a block, or a handle (a callable object of its language, 11.6). */
-    if (V2_FOREIGN(*callee)) {
-        V res = V2_NULLV;
-        int r = v2_foreign_call(*callee, NULL, pos, n, named, names, nn, site, &res);
-        v2_rel(callee);
-        if (r) return 1;
-        v2_put(out, res);
-        return 0;
-    }
-    if (callee->t != T_FUNC) {
+    if (callee->t != T_FUNC && !V2_FOREIGN(*callee)) {
         release(pos, n);
         release(named, nn);
         v2_fail("TypeError", "'%s' is not callable", v2_type_name(*callee));
         v2_rel(callee);
         return v2_raise(site);
     }
+    /* (Foreign: a function of a block, or a handle, a callable object of its language: 11.6.) */
     Func *f = (Func *)callee->o;
     V res = V2_NULLV;
-    int r = f->bi ? call_builtin(f->bi, pos, n, named, names, nn, site, &res) : call_closure(f, pos, n, named, names, nn, site, &res);
+    int r = V2_FOREIGN(*callee) ? v2_foreign_call(*callee, NULL, pos, n, named, names, nn, site, &res)
+            : f->bi             ? call_builtin(f->bi, pos, n, named, names, nn, site, &res)
+                                : call_closure(f, pos, n, named, names, nn, site, &res);
     v2_rel(callee);
     if (r) return 1;
     v2_put(out, res);
@@ -380,7 +371,7 @@ static __attribute__((noinline)) int call_placed(V *c, int n, int nn, Str *const
     for (int i = n; i < np; i++)
         if (!from[i] && fn->hasdef[i] != 2) return -1;
     if (v2_enter(fn->name, site)) {
-        for (int i = 0; i <= n + nn; i++) v2_rel(&c[i]);
+        release(c, 1 + n + nn);
         return 1;
     }
     for (int i = 0; i < np; i++) {
@@ -441,23 +432,26 @@ int v2_spread(V *list, V *x, int site) {
     return 0;
 }
 
-/* callee, a list of the positional arguments, a list of the named ones' values (names: theirs) */
-int v2_call_lists(V *callee, V *args, V *named, Str *const *names, int site, V *out) {
-    List *a = (List *)args->o, *nl = (List *)named->o;
-    int n = (int)a->len, nn = (int)nl->len;
-    V *pos = v2_alloc((size_t)(n + nn + 1) * sizeof(V));
-    for (int i = 0; i < n; i++) {
-        pos[i] = a->items[i];
-        a->items[i] = V2_NULLV;
-    }
-    for (int i = 0; i < nn; i++) {
-        pos[n + i] = nl->items[i];
-        nl->items[i] = V2_NULLV;
-    }
+/* The items of two lists, both consumed, as one array: args' from [1] on, then named's. */
+static V *flat(V *args, V *named, int *n, int *nn) {
+    List *a = (List *)args->o, *b = (List *)named->o;
+    *n = (int)a->len;
+    *nn = (int)b->len;
+    V *v = v2_alloc((a->len + b->len + 1) * sizeof(V));
+    memcpy(v + 1, a->items, a->len * sizeof(V));
+    memcpy(v + 1 + a->len, b->items, b->len * sizeof(V));
+    a->len = b->len = 0;
     v2_rel(args);
     v2_rel(named);
-    int r = call_values(callee, pos, n, pos + n, names, nn, site, out);
-    free(pos);
+    return v;
+}
+
+/* callee, a list of the positional arguments, a list of the named ones' values (names: theirs) */
+int v2_call_lists(V *callee, V *args, V *named, Str *const *names, int site, V *out) {
+    int n, nn;
+    V *v = flat(args, named, &n, &nn);
+    int r = call_values(callee, v + 1, n, v + 1 + n, names, nn, site, out);
+    free(v);
     return r;
 }
 
@@ -545,18 +539,11 @@ int v2_method_target(V *o, Str *name, int site, int input_hint, V *f, const Meth
 
 /* o, then f (the value to call, or null for a method), then the arguments; all consumed. */
 int v2_call_method(V *o, V *f, const Method *m, int n, int nn, Str *const *names, int site, V *out) {
-    if (!m && V2_HANDLE(*o) && f->t == T_STR) {
-        V res = V2_NULLV;
-        int r = v2_foreign_call(*o, (Str *)f->o, f + 1, n, f + 1 + n, names, nn, site, &res);
-        v2_rel(f);
-        v2_rel(o);
-        if (r) return 1;
-        v2_put(out, res);
-        return 0;
-    }
+    V res = V2_NULLV;
     if (!m) {
-        V res = V2_NULLV;
-        int r = v2_call(f, n, nn, names, site, &res);
+        int r = V2_HANDLE(*o) && f->t == T_STR ? v2_foreign_call(*o, (Str *)f->o, f + 1, n, f + 1 + n, names, nn, site, &res)
+                                               : v2_call(f, n, nn, names, site, &res);
+        v2_rel(f);
         v2_rel(o);
         if (r) return 1;
         v2_put(out, res);
@@ -573,18 +560,9 @@ int v2_call_method(V *o, V *f, const Method *m, int n, int nn, Str *const *names
         v2_put(out, V2_NULLV);
         return 0;
     }
-    if (n == m->np && nn == 0 && !m->rest) {
-        V res = V2_NULLV;
-        int r = m->f(o, pos, site, &res);
-        release(pos, n);
-        v2_rel(o);
-        if (r) return v2_raise(site);
-        v2_put(out, res);
-        return 0;
-    }
-    V a[MAX_PARAMS];
+    V bound[MAX_PARAMS], *a = n == m->np && !nn && !m->rest ? pos : bound;
     /* The method's full name costs a snprintf, and only bind_spec's errors use it. */
-    if (!bind_plain(m->p, m->np, pos, n, nn, a)) {
+    if (a == bound && !bind_plain(m->p, m->np, pos, n, nn, a)) {
         char fname[96];
         snprintf(fname, sizeof fname, "%s.%s", v2_type_name(*o), m->name->p);
         int utf8 = m->np == 0 && names_utf8(pos, n, named, names, nn);
@@ -594,7 +572,6 @@ int v2_call_method(V *o, V *f, const Method *m, int n, int nn, Str *const *names
             return v2_raise(site);
         }
     }
-    V res = V2_NULLV;
     int r = m->f(o, a, site, &res);
     release(a, m->np);
     v2_rel(o);
@@ -604,28 +581,13 @@ int v2_call_method(V *o, V *f, const Method *m, int n, int nn, Str *const *names
 }
 
 int v2_call_method_lists(V *o, V *f, const Method *m, V *args, V *named, Str *const *names, int site, V *out) {
-    List *a = (List *)args->o, *nl = (List *)named->o;
-    int n = (int)a->len, nn = (int)nl->len;
-    V *buf = v2_alloc((size_t)(n + nn + 1) * sizeof(V));
-    buf[0] = *f;
+    int n, nn;
+    V *v = flat(args, named, &n, &nn);
+    v[0] = *f;
     f->t = T_NULL;
-    for (int i = 0; i < n; i++) {
-        buf[1 + i] = a->items[i];
-        a->items[i] = V2_NULLV;
-    }
-    for (int i = 0; i < nn; i++) {
-        buf[1 + n + i] = nl->items[i];
-        nl->items[i] = V2_NULLV;
-    }
-    v2_rel(args);
-    v2_rel(named);
-    V res = V2_NULLV;
-    int r = v2_call_method(o, buf, m, n, nn, names, site, &res);
-    for (int i = 0; i < n + nn + 1; i++) v2_rel(&buf[i]);
-    free(buf);
-    if (r) return 1;
-    v2_put(out, res);
-    return 0;
+    int r = v2_call_method(o, v, m, n, nn, names, site, out);
+    free(v);
+    return r;
 }
 
 int v2_is_builtin(V f, const char *name) {
@@ -652,11 +614,8 @@ int v2_call_one(V f, const V *x, int site, V *out) {
 
 /* sleep(0,5): a builtin without a rest parameter given more arguments than it takes (2.4). */
 int v2_comma_candidate(V f, int nargs) {
-    if (f.t != T_FUNC || !((Func *)f.o)->bi) return 0;
-    const Builtin *b = ((Func *)f.o)->bi;
-    for (int i = 0; i < b->np; i++)
-        if (b->p[i].rest) return 0;
-    return nargs > b->np;
+    const Builtin *b = f.t == T_FUNC ? ((Func *)f.o)->bi : NULL;
+    return b && !b->rest && nargs > b->np;
 }
 
 void v2_comma_hint(int h) {

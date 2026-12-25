@@ -6,7 +6,6 @@
 #include "v2host.h"
 
 #include <setjmp.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -37,33 +36,20 @@ static void put_list(Buf *b, void *id, size_t n) {
 
 /* The lists and dicts being written, outermost first: one met again inside itself goes as a
  * reference, so the runtime gets a value that holds itself (its 10.5 message is the run's). */
-typedef struct Open {
-    Obj **p;
-    size_t n, cap;
-} Open;
-
-static void put_value(Buf *b, V v, Open *open);
+static void put_value(Buf *b, V v, Objs *open);
 
 /* The lists and dicts a native call was given, each with a reference for the call: what its
  * answer names by `X_SAME` is one of these, or nothing (`v2_foreign_call`, 12.2). */
-typedef struct Sent {
-    Obj **p;
-    size_t n, cap;
-} Sent;
-static Sent *recording; /* while a call's arguments are written */
-static Sent *answering; /* while its answer is read */
+static Objs *recording; /* while a call's arguments are written */
+static Objs *answering; /* while its answer is read */
 
 static void sent_add(Obj *o) {
     if (!recording) return;
-    if (recording->n == recording->cap) {
-        recording->cap = recording->cap ? recording->cap * 2 : 8;
-        recording->p = v2_realloc(recording->p, recording->cap * sizeof(Obj *));
-    }
     o->rc++;
-    recording->p[recording->n++] = o;
+    v2_objs_push(recording, o);
 }
 
-static void put_error(Buf *b, Err *e, Open *open) {
+static void put_error(Buf *b, Err *e, Objs *open) {
     /* The runtime's own error goes back as itself: with the place and frames it got here, when
      * it had none of its own and a throw placed it (v2_place). */
     if (e->x && e->x->id && e->site >= 0) {
@@ -124,7 +110,7 @@ static void put_error(Buf *b, Err *e, Open *open) {
     put_u64(b, 0);
 }
 
-static void put_value(Buf *b, V v, Open *open) {
+static void put_value(Buf *b, V v, Objs *open) {
     switch (v.t) {
     case T_NULL: put_u8(b, X_NULL); return;
     case T_BOOL: put_u8(b, v.i ? X_TRUE : X_FALSE); return;
@@ -159,11 +145,7 @@ static void put_value(Buf *b, V v, Open *open) {
             put_u8(b, X_NULL);
             return;
         }
-        if (open->n == open->cap) {
-            open->cap = open->cap ? open->cap * 2 : 16;
-            open->p = v2_realloc(open->p, open->cap * sizeof(Obj *));
-        }
-        open->p[open->n++] = v.o;
+        v2_objs_push(open, v.o);
         sent_add(v.o);
         if (v.t == T_LIST) {
             List *l = (List *)v.o;
@@ -483,7 +465,7 @@ int v2_block_begin(uint32_t file, uint32_t offset, int site, V *go) {
 
 int v2_block(uint32_t file, uint32_t offset, V *args, int n, int want, int site, Frame *env, V *out) {
     Buf b = {0};
-    Open open = {0};
+    Objs open = {0};
     put_list(&b, NULL, (size_t)n);
     for (int i = 0; i < n; i++) put_value(&b, args[i], &open);
     free(open.p);
@@ -501,7 +483,7 @@ int v2_block(uint32_t file, uint32_t offset, V *args, int n, int want, int site,
 
 int v2_block_failed(uint32_t file, uint32_t offset, int site) {
     Buf b = {0};
-    Open open = {0};
+    Objs open = {0};
     put_error(&b, v2_err, &open);
     free(open.p);
     V2Buf buf = {0};
@@ -530,14 +512,9 @@ int v2_engine_import(uint32_t file, uint32_t lo, int site, int n, V *out) {
 
 /* As the run's import declares a name: by name, in the scope's own frame, a constant. */
 void v2_decl_named(Frame *f, Str *name, V *v) {
-    for (int i = 0; i < f->l->n; i++) {
-        Str *n = f->l->names[i];
-        if (n == name || (n->len == name->len && !memcmp(n->p, name->p, n->len))) {
-            v2_decl(&f->s[i], v, 1);
-            return;
-        }
-    }
-    v2_rel(v);
+    V *s = v2_slot_named(f, name->p, name->len);
+    if (s) v2_decl(s, v, 1);
+    else v2_rel(v);
 }
 
 /* Each file's top-level frame, by its index, once its top level starts: kept for the run, as the
@@ -568,10 +545,10 @@ int v2_follow(V *o, Str *name, int site) {
 
 int v2_foreign_call(V f, Str *method, V *pos, int n, V *named, Str *const *names, int nn, int site, V *out) {
     Buf b = {0};
-    Open open = {0};
+    Objs open = {0};
     /* A function may be an extern's or a compiled block's: what it is given is kept for its
      * answer (X_SAME). */
-    Sent sent = {0};
+    Objs sent = {0};
     if (!method && ((Foreign *)f.o)->func) recording = &sent;
     put_list(&b, NULL, 2);
     put_list(&b, NULL, (size_t)n);
@@ -594,7 +571,7 @@ int v2_foreign_call(V f, Str *method, V *pos, int n, V *named, Str *const *names
      * into what was given (12.2, 16.8). */
     int native = status == 0 && buf.p && buf.n && buf.p[0] == X_WROTE;
     V got = V2_NULLV;
-    Sent *outer_answer = answering;
+    Objs *outer_answer = answering;
     answering = &sent;
     int failed = crossed(outer, status, buf, native ? &got : out);
     answering = outer_answer;
@@ -621,7 +598,7 @@ int v2_foreign_call(V f, Str *method, V *pos, int n, V *named, Str *const *names
  * The argument is borrowed, as a builtin's are. */
 int v2_carried_builtin(const char *name, V *a, int n, int site, V *out) {
     Buf b = {0};
-    Open open = {0};
+    Objs open = {0};
     put_list(&b, NULL, 2);
     put_list(&b, NULL, (size_t)n);
     for (int i = 0; i < n; i++) put_value(&b, a[i], &open);
@@ -641,7 +618,7 @@ int v2b_has_lang(V *a, int site, V *out) {
 /* h.name or h[key]: key borrowed. */
 static int get(V o, int attr, V key, int site, V *out) {
     Buf b = {0};
-    Open open = {0};
+    Objs open = {0};
     put_value(&b, key, &open);
     free(open.p);
     V2Buf buf = {0};
@@ -653,7 +630,7 @@ static int get(V o, int attr, V key, int site, V *out) {
 
 static int set(V o, int attr, V key, V v, int site) {
     Buf b = {0};
-    Open open = {0};
+    Objs open = {0};
     put_list(&b, NULL, 2);
     put_value(&b, key, &open);
     put_value(&b, v, &open);
@@ -887,7 +864,7 @@ void v2_carried_stopped(void) {
 /* parallel's copies, made by the runtime (5.15): 1 before them (the output lock held, so the
  * flusher thread doesn't hold it in a copy), 0 after them, 2 in a copy (let go of; what is held
  * for stdout dropped, and what input() read ahead, which isn't the copy's). */
-size_t v2_stdin_take(Buf *b);
+void v2_stdin_take(Buf *b);
 
 __attribute__((visibility("default"))) void v2_carried_fork(int how) {
     v2_out_fork_lock(how == 1);
@@ -909,7 +886,7 @@ int v2_carried_flush_native(void) {
 
 static void give(V2Buf *out, V v) {
     Buf b = {0};
-    Open open = {0};
+    Objs open = {0};
     put_value(&b, v, &open);
     free(open.p);
     out->p = (uint8_t *)b.p;
@@ -995,34 +972,24 @@ static void prog_frame(int i, const char **name, size_t *name_len, const char **
     *line = s->line;
 }
 
-int v2_find(Frame *env, const char *name, size_t n, V *out);
-
 static int prog_top(uint32_t file, const char *name, size_t n, V2Buf *out) {
     for (int k = 0; k < v2_prog->nfiles; k++) {
         if (v2_file_ids[k] != file || !tops || !tops[k]) continue;
-        Frame *f = tops[k];
-        for (int i = 0; i < f->l->n; i++) {
-            Str *s = f->l->names[i];
-            if (f->s[i].t == T_EMPTY || s->len != n || memcmp(s->p, name, n)) continue;
-            V v = f->s[i];
-            v.konst = 0;
-            give(out, v);
-            return f->s[i].konst ? 2 : 1;
-        }
+        V *s = v2_slot_named(tops[k], name, n);
+        if (!s || s->t == T_EMPTY) continue;
+        give(out, *s);
+        return s->konst ? 2 : 1;
     }
     return 0;
 }
 
 static int prog_name(const char *name, size_t n) {
-    V v;
-    int kind = 0;
-    if (v2_find(cur_scope, name, n, &v)) {
-        Func *fn = v.t == T_FUNC ? (Func *)v.o : NULL;
-        if (fn && fn->bi) kind = fn->bi->name->len == n && !memcmp(fn->bi->name->p, name, n) ? 1 : 3;
-        else if (fn) kind = 2;
-        else kind = V2_NATIVE_PTR(v) ? 5 : v.t == T_FOREIGN ? 3 : 4;
-    }
-    return kind;
+    Frame *f = cur_scope;
+    V *s = v2_find(&f, name, n);
+    if (!s) return 0;
+    if (s->t != T_FUNC) return V2_NATIVE_PTR(*s) ? 5 : s->t == T_FOREIGN ? 3 : 4;
+    const Builtin *b = ((Func *)s->o)->bi;
+    return !b ? 2 : b->name->len == n && !memcmp(b->name->p, name, n) ? 1 : 3;
 }
 
 extern size_t v2_stack_size;

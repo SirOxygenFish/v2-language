@@ -138,11 +138,13 @@ static int ws(JP *p) {
 
 static int value(JP *p, V *out);
 
-static int ident(JP *p, const char *rest) {
-    for (; *rest; rest++) {
+/* The rest of `null`, `true` or `false`, which is v. */
+static int ident(JP *p, const char *rest, V v, V *out) {
+    for (p->i++; *rest; rest++) {
         if (p->i >= p->n) return err(p, "EOF while parsing a value");
         if (p->s[p->i++] != (unsigned char)*rest) return err(p, "expected ident");
     }
+    v2_put(out, v);
     return 0;
 }
 
@@ -377,28 +379,20 @@ static int list(JP *p, V *out) {
     if (deeper(p, p->items, &last)) return 1;
     List *l = v2_list_new(*last);
     V lv = v2_obj(T_LIST, l);
-    int first = 1;
-    for (;;) {
+    for (int first = 1;; first = 0) {
         int c = ws(p);
-        if (c < 0) {
-            v2_rel(&lv);
-            return peek_err(p, "EOF while parsing a list");
-        }
-        if (c == ']') break;
-        if (first) first = 0;
-        else if (c == ',') {
+        const char *bad = NULL;
+        if (c < 0) bad = "EOF while parsing a list";
+        else if (c == ']') break;
+        else if (!first && c != ',') bad = "expected `,` or `]`";
+        else if (!first) {
             p->i++;
             c = ws(p);
-            if (c == ']' || c < 0) {
-                v2_rel(&lv);
-                return peek_err(p, c < 0 ? "EOF while parsing a value" : "trailing comma");
-            }
-        } else {
-            v2_rel(&lv);
-            return peek_err(p, "expected `,` or `]`");
+            if (c < 0) bad = "EOF while parsing a value";
+            else if (c == ']') bad = "trailing comma";
         }
         V item;
-        if (value(p, &item)) {
+        if (bad ? peek_err(p, bad) : value(p, &item)) {
             v2_rel(&lv);
             return 1;
         }
@@ -445,16 +439,14 @@ static int dict(JP *p, V *out) {
         }
         c = ws(p);
         if (c != ':') {
-            V kv = v2_obj(T_STR, k);
-            v2_rel(&kv);
+            v2_decref_obj(&k->h);
             v2_rel(&dv);
             return peek_err(p, c < 0 ? "EOF while parsing an object" : "expected `:`");
         }
         p->i++;
         V x;
         if (value(p, &x)) {
-            V kv = v2_obj(T_STR, k);
-            v2_rel(&kv);
+            v2_decref_obj(&k->h);
             v2_rel(&dv);
             return 1;
         }
@@ -472,21 +464,9 @@ static int value(JP *p, V *out) {
     int c = ws(p);
     if (c < 0) return peek_err(p, "EOF while parsing a value");
     switch (c) {
-    case 'n':
-        p->i++;
-        if (ident(p, "ull")) return 1;
-        v2_put(out, V2_NULLV);
-        return 0;
-    case 't':
-        p->i++;
-        if (ident(p, "rue")) return 1;
-        v2_put(out, v2_bool(1));
-        return 0;
-    case 'f':
-        p->i++;
-        if (ident(p, "alse")) return 1;
-        v2_put(out, v2_bool(0));
-        return 0;
+    case 'n': return ident(p, "ull", V2_NULLV, out);
+    case 't': return ident(p, "rue", v2_bool(1), out);
+    case 'f': return ident(p, "alse", v2_bool(0), out);
     case '-': {
         size_t start = p->i++;
         return number(p, start, 0, out);
@@ -633,35 +613,6 @@ static void jstring(JW *w, const char *s, size_t n) {
     w->b.len += n + 2;
 }
 
-/* A float as serde_json writes it: the shortest digits (a tie to even), plain from 1e-5 up to
- * 1e16, else as 1.5e+16 or 1e-7. */
-static void jfloat(JW *w, double x) {
-    if (w->big) return;
-    Buf *b = &w->b;
-    if (x == 0.0) {
-        v2_buf_str(b, signbit(x) ? "-0.0" : "0.0");
-        return;
-    }
-    if (x < 0) {
-        v2_buf_add(b, "-", 1);
-        x = -x;
-    }
-    char d[32];
-    int e;
-    int n = v2_shortest(x, d, &e, 1);
-    int k = e - 1; /* x = d.ddd * 10^k */
-    if (k >= -5 && k <= 15) {
-        v2_plain_digits(b, d, n, e);
-    } else {
-        v2_buf_add(b, d, 1);
-        if (n > 1) {
-            v2_buf_add(b, ".", 1);
-            v2_buf_add(b, d + 1, (size_t)(n - 1));
-        }
-        v2_buf_fmt(b, "e%c%d", k < 0 ? '-' : '+', k < 0 ? -k : k);
-    }
-}
-
 static const char *const NOT_JSON_HINT[] = {
     [T_FLOAT] = "JSON has no NaN or infinity: store null instead (x != x is true for NaN), or write it with Python's json "
                 "in a block, as in @py(v) { __import__(\"json\").dumps(v) }",
@@ -728,7 +679,7 @@ static int write_value(JW *w, V v, size_t level) {
         return 0;
     case T_FLOAT:
         if (!isfinite(v.f)) return not_json(w, v);
-        jfloat(w, v.f);
+        if (!w->big) v2_finite_text(&w->b, v.f, 1);
         return 0;
     case T_STR: {
         Str *s = (Str *)v.o;

@@ -23,6 +23,7 @@ extern char **environ;
 volatile pid_t v2_exec_group;
 
 void v2_stop_signals(int how, sigset_t *old); /* builtins.c */
+int v2m_str_split(V *self, V *a, int site, V *out);
 
 static int is_regular(const char *p) {
     struct stat st;
@@ -74,36 +75,31 @@ static int lower_is(const char *s, size_t n, const char *word) {
 }
 
 /* A command of the shell (`cd`, `export`), not a program: what to write instead. */
-static int shell_command_hint(Str *name, Str **words, size_t nw, Buf *h) {
+static int shell_command_hint(const V *words, size_t nw, Buf *h) {
+    Str *name = (Str *)words[0].o;
     static const char *const SH[] = {"alias", "cd", "eval", "export", "set", "source", "ulimit", "umask", "unalias", "unset"};
     int found = 0;
     for (size_t i = 0; i < sizeof SH / sizeof *SH && !found; i++) found = lower_is(name->p, name->len, SH[i]);
     if (!found) return 0;
-    if (lower_is(name->p, name->len, "cd")) {
-        Buf line = {0};
+    int cd = lower_is(name->p, name->len, "cd");
+    Buf line = {0};
+    if (cd) {
         v2_buf_str(&line, "cd ");
-        if (nw > 1) v2_buf_add(&line, words[1]->p, words[1]->len);
+        if (nw > 1) v2_buf_add(&line, ((Str *)words[1].o)->p, ((Str *)words[1].o)->len);
         else v2_buf_str(&line, "folder");
         v2_buf_str(&line, " && program");
-        v2_buf_add(h, "'", 1);
-        v2_buf_add(h, name->p, name->len);
-        v2_buf_str(h, "' is a command of the shell, not a program: to run a program in another folder, write exec([\"sh\", \"-c\", ");
-        v2_quoted(h, line.p, line.len);
-        v2_buf_str(h, "])");
-        free(line.p);
-        return 1;
     }
-    Buf all = {0};
-    for (size_t i = 0; i < nw; i++) {
-        if (i) v2_buf_add(&all, " ", 1);
-        v2_buf_add(&all, words[i]->p, words[i]->len);
+    for (size_t i = 0; !cd && i < nw; i++) {
+        if (i) v2_buf_add(&line, " ", 1);
+        v2_buf_add(&line, ((Str *)words[i].o)->p, ((Str *)words[i].o)->len);
     }
     v2_buf_add(h, "'", 1);
     v2_buf_add(h, name->p, name->len);
-    v2_buf_str(h, "' is a command of the shell, not a program: write exec([\"sh\", \"-c\", ");
-    v2_quoted(h, all.p ? all.p : "", all.len);
+    v2_buf_fmt(h, "' is a command of the shell, not a program: %swrite exec([\"sh\", \"-c\", ",
+               cd ? "to run a program in another folder, " : "");
+    v2_quoted(h, line.p, line.len);
     v2_buf_str(h, "])");
-    free(all.p);
+    free(line.p);
     return 1;
 }
 
@@ -256,7 +252,7 @@ static Str *child_text(const char *p, size_t n) {
 }
 
 typedef struct Ran {
-    int code, signal, has_code, over;
+    int code, over;
     Buf out, err;
 } Ran;
 
@@ -314,13 +310,13 @@ static int not_run(char **envp, const int *fd) {
     return e;
 }
 
-/* Run the program at `path` with `argv` (argv[0] the name as written); 0, or the errno that kept
- * it from starting. */
-static int run(const char *path, char **argv, const char *input, size_t in_len, int has_input, Ran *r) {
+/* Run the program at `path` with `argv` (argv[0] the name as written) and `input` (NULL: none); 0, or the
+ * errno that kept it from starting. */
+static int run(const char *path, char **argv, const char *input, size_t in_len, Ran *r) {
     char **envp = child_env();
     int fd[8], *in = fd, *out = fd + 2, *err = fd + 4, *rep = fd + 6;
     memset(fd, -1, sizeof fd);
-    if (has_input ? pipe2(in, O_CLOEXEC) : (in[0] = open("/dev/null", O_RDONLY | O_CLOEXEC)) < 0) return not_run(envp, fd);
+    if (input ? pipe2(in, O_CLOEXEC) : (in[0] = open("/dev/null", O_RDONLY | O_CLOEXEC)) < 0) return not_run(envp, fd);
     if (pipe2(out, O_CLOEXEC) || pipe2(err, O_CLOEXEC) || pipe2(rep, O_CLOEXEC)) return not_run(envp, fd);
     pid_t host = getpid();
     /* The stop signals wait from the fork until the child is v2_exec_group, as v2 spawns under the
@@ -376,7 +372,7 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
         v2_exec_group = 0; /* before the reap: a reaped child's number may be another's */
         while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {
         }
-        if (has_input) close(in[1]);
+        if (input) close(in[1]);
         close(out[0]);
         close(err[0]);
         return child_err;
@@ -391,9 +387,9 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
     }
 #endif
     /* One thread writes, reads and waits: a helper thread can fail to start under a memory limit. (fd -1: done with.) */
-    struct pollfd p[4] = {{has_input ? in[1] : -1, POLLOUT, 0}, {out[0], POLLIN, 0}, {err[0], POLLIN, 0},
+    struct pollfd p[4] = {{input ? in[1] : -1, POLLOUT, 0}, {out[0], POLLIN, 0}, {err[0], POLLIN, 0},
                           {(int)syscall(SYS_pidfd_open, pid, 0), POLLIN, 0}}; /* the program's end; without it, a look every 20 ms */
-    if (has_input) fcntl(in[1], F_SETFL, O_NONBLOCK);
+    if (input) fcntl(in[1], F_SETFL, O_NONBLOCK);
     for (int ended = 0;;) {
         /* The program ended: what it left behind goes with it. Unreaped, so its group's number isn't another's while the
          * group is killed. */
@@ -426,17 +422,8 @@ static int run(const char *path, char **argv, const char *input, size_t in_len, 
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
-    r->has_code = 1;
-    if (WIFSIGNALED(status)) r->signal = WTERMSIG(status);
-    else if (WIFEXITED(status)) r->code = WEXITSTATUS(status);
-    else r->has_code = 0;
+    r->code = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
     return 0;
-}
-
-static int io_hint(Buf *msg, Buf *hint) {
-    v2_fail_str("IOError", v2_buf_take(msg));
-    if (hint && hint->p) v2_err->hint = v2_buf_take(hint);
-    return 1;
 }
 
 int v2b_exec(V *a, int site, V *out) {
@@ -445,54 +432,25 @@ int v2b_exec(V *a, int site, V *out) {
     if (a[0].t == T_STR) {
         /* `exec("git status")`: its words, as the list exec takes. */
         Str *s = (Str *)a[0].o;
-        size_t nw = 0, cap = 8;
-        Str **words = v2_alloc(cap * sizeof *words);
-        if (!memchr(s->p, 0, s->len) && is_regular(s->p)) {
-            s->h.rc++;
-            words[nw++] = s;
+        V words, any = V2_NULLV;
+        if (!memchr(s->p, 0, s->len) && is_regular(s->p)) words = v2_obj(T_LIST, v2_list_from(&a[0], 1));
+        else v2m_str_split(&a[0], &any, site, &words);
+        List *w = (List *)words.o;
+        Buf h = {0}, msg = {0};
+        if (!w->len || shell_command_hint(w->items, w->len, &h)) {
+            v2_fail("TypeError", "exec() argument 'argv' must be a list, got str");
+            if (h.p) v2_err->hint = v2_buf_take(&h);
         } else {
-            size_t i = 0, start = 0;
-            int in = 0;
-            while (i <= s->len) {
-                size_t at = i;
-                uint32_t c = i < s->len ? v2_utf8_next(s->p, s->len, &i) : (i++, ' ');
-                if (v2_is_space(c) || at == s->len) {
-                    if (in) {
-                        if (nw == cap) words = v2_realloc(words, (cap *= 2) * sizeof *words);
-                        words[nw++] = v2_str_new(s->p + start, at - start);
-                    }
-                    in = 0;
-                } else if (!in) {
-                    in = 1;
-                    start = at;
-                }
-            }
-        }
-        int r;
-        Buf h = {0};
-        if (!nw) r = v2_fail("TypeError", "exec() argument 'argv' must be a list, got str");
-        else if (shell_command_hint(words[0], words, nw, &h)) {
-            r = v2_fail("TypeError", "exec() argument 'argv' must be a list, got str");
-            v2_err->hint = v2_buf_take(&h);
-        } else {
-            Buf list = {0};
-            for (size_t k = 0; k < nw; k++) {
-                if (k) v2_buf_str(&list, ", ");
-                v2_quoted(&list, words[k]->p, words[k]->len);
-            }
-            Buf msg = {0};
             v2_buf_str(&msg, "exec() argument 'argv' must be a list, got str \xE2\x80\x94 as in exec([");
-            v2_buf_add(&msg, list.p, list.len);
+            for (size_t k = 0; k < w->len; k++) {
+                if (k) v2_buf_str(&msg, ", ");
+                v2_quoted(&msg, ((Str *)w->items[k].o)->p, ((Str *)w->items[k].o)->len);
+            }
             v2_buf_str(&msg, "]): exec runs a program, without a shell");
-            free(list.p);
-            r = v2_fail_str("TypeError", v2_buf_take(&msg));
+            v2_fail_str("TypeError", v2_buf_take(&msg));
         }
-        for (size_t k = 0; k < nw; k++) {
-            V wv = v2_obj(T_STR, words[k]);
-            v2_rel(&wv);
-        }
-        free(words);
-        return r;
+        v2_rel(&words);
+        return 1;
     }
     if (a[0].t != T_LIST) return v2_fail("TypeError", "exec() argument 'argv' must be a list, got %s", v2_type_name(a[0]));
     List *l = (List *)a[0].o;
@@ -513,25 +471,18 @@ int v2b_exec(V *a, int site, V *out) {
     Str *name = (Str *)l->items[0].o;
     const char *input = NULL;
     size_t in_len = 0;
-    int has_input = 0;
     if (a[1].t == T_STR) {
         input = ((Str *)a[1].o)->p;
         in_len = ((Str *)a[1].o)->len;
-        has_input = 1;
     } else if (a[1].t == T_BYTES) {
         input = (const char *)((Bytes *)a[1].o)->p;
         in_len = ((Bytes *)a[1].o)->len;
-        has_input = 1;
     } else if (a[1].t != T_NULL)
         return v2_fail("TypeError", "exec() argument 'input' must be a str, bytes or null, got %s", v2_type_name(a[1]));
-    /* The argv items as C strings. */
+    /* The items as C strings: the program sees the name as written (`ls`), as from a shell. */
     size_t n = l->len;
     char **argv = v2_alloc((n + 1) * sizeof(char *));
-    for (size_t i = 0; i < n; i++) {
-        Str *s = (Str *)l->items[i].o;
-        argv[i] = v2_alloc(s->len + 1);
-        memcpy(argv[i], s->p, s->len + 1);
-    }
+    for (size_t i = 0; i < n; i++) argv[i] = ((Str *)l->items[i].o)->p;
     argv[n] = NULL;
     const char *path = getenv("PATH");
     char *cwd = getcwd(NULL, 0);
@@ -547,10 +498,10 @@ int v2b_exec(V *a, int site, V *out) {
             int there = stat(p.p, &st) == 0;
             if (there && S_ISDIR(st.st_mode)) {
                 v2_buf_fmt(&msg, "exec: cannot start '%s': it is a folder, not a program", name->p);
-                r = io_hint(&msg, NULL);
+                r = v2_io_fail(&msg, NULL);
             } else if (!there) {
                 v2_buf_fmt(&msg, "exec: cannot start '%s': there is no such file", name->p);
-                r = io_hint(&msg, NULL);
+                r = v2_io_fail(&msg, NULL);
             } else
                 prog = p;
             if (r) free(p.p);
@@ -559,34 +510,21 @@ int v2b_exec(V *a, int site, V *out) {
             if (unset)
                 v2_buf_fmt(&msg, "exec: cannot start '%s': not found, as PATH isn't set: set it, or give the program's full path", name->p);
             else v2_buf_fmt(&msg, "exec: cannot start '%s': not found on PATH", name->p);
-            Str **words = v2_alloc(n * sizeof *words);
-            for (size_t i = 0; i < n; i++) words[i] = (Str *)l->items[i].o;
             Buf p3 = {0}, here = {0};
             Buf dotted = {0};
             v2_buf_str(&dotted, "./");
             v2_buf_add(&dotted, name->p, name->len);
             int python3 = !unset && name->len == 6 && !memcmp(name->p, "python", 6) && first_program("python3", 7, path, cwd, &p3);
             int is_here = first_program(dotted.p, dotted.len, path, cwd, &here);
-            if (shell_command_hint(name, words, n, &h)) {
+            if (shell_command_hint(l->items, n, &h)) {
             } else if (python3)
                 v2_buf_str(&h, "this system names it python3: write exec([\"python3\", \xE2\x80\xA6])");
             else if (is_here) {
-                /* ./NAME, as the file is named */
-                const char *slash = strrchr(here.p, '/');
-                Buf shown = {0};
-                v2_buf_str(&shown, "./");
-                v2_buf_str(&shown, slash ? slash + 1 : here.p);
-                Buf beside = {0};
-                v2_buf_str(&beside, cwd);
-                if (!beside.len || beside.p[beside.len - 1] != '/') v2_buf_add(&beside, "/", 1);
-                v2_buf_str(&beside, slash ? slash + 1 : here.p);
-                if (!unmarked_hint(beside.p, shown.p, shown.len, 1, &h)) {
+                if (!unmarked_hint(here.p, dotted.p, dotted.len, 1, &h)) {
                     v2_buf_str(&h, "V2 doesn't look in the current folder for a bare name: write exec([");
-                    v2_quoted(&h, shown.p, shown.len);
+                    v2_quoted(&h, dotted.p, dotted.len);
                     v2_buf_str(&h, "])");
                 }
-                free(shown.p);
-                free(beside.p);
             } else if (npm_tool(name->p, name->len, cwd)) {
                 v2_buf_add(&h, name->p, name->len);
                 v2_buf_str(&h, " is in node_modules/.bin, where npm puts a package's programs: run it with npx, as in exec([\"npx\", ");
@@ -596,35 +534,24 @@ int v2b_exec(V *a, int site, V *out) {
             free(p3.p);
             free(here.p);
             free(dotted.p);
-            free(words);
-            r = io_hint(&msg, &h);
+            r = v2_io_fail(&msg, &h);
         }
     }
     if (!r) {
         v2_out_flush();
-        free(argv[0]);
-        argv[0] = prog.p;
-        prog.p = NULL;
-        /* The program sees the name as written (`ls`), as from a shell: argv[0] is it, the path
-         * goes to exec. */
-        char *path0 = argv[0];
-        char **child_argv = v2_alloc((n + 1) * sizeof(char *));
-        child_argv[0] = name->p;
-        for (size_t i = 1; i <= n; i++) child_argv[i] = argv[i];
         Ran ran = {0};
-        int e = run(path0, child_argv, input, in_len, has_input, &ran);
-        free(child_argv);
+        int e = run(prog.p, argv, input, in_len, &ran);
         if (e) {
             Buf msg = {0}, h = {0};
             v2_buf_fmt(&msg, "exec: cannot start '%s': %s", name->p, v2_strerror(e));
             if (e == E2BIG) v2_buf_str(&h, "pass the data another way: as input (one per line), in a file, or a part at a time");
-            else if (!unmarked_hint(path0, name->p, name->len, 0, &h) && is_regular(path0)) {
+            else if (!unmarked_hint(prog.p, name->p, name->len, 0, &h) && is_regular(prog.p)) {
                 Buf call2 = {0}, ext = {0};
                 if (script_call(name->p, name->len, &call2, &ext)) v2_buf_fmt(&h, "a .%s file runs through its program: write %s", ext.p, call2.p);
                 free(call2.p);
                 free(ext.p);
             }
-            r = io_hint(&msg, &h);
+            r = v2_io_fail(&msg, &h);
         } else if (ran.over) {
             free(ran.out.p);
             free(ran.err.p);
@@ -632,11 +559,10 @@ int v2b_exec(V *a, int site, V *out) {
             v2_buf_str(&msg, "exec: '");
             v2_shown_path(&msg, name->p, name->len);
             v2_buf_str(&msg, "' wrote more than 1 GiB of output: send it to a file in the command, or read it in pieces in a block");
-            r = io_hint(&msg, NULL);
+            r = v2_io_fail(&msg, NULL);
         } else {
-            int64_t code = ran.signal ? 128 + ran.signal : ran.has_code ? ran.code : -1;
             Dict *d = v2_dict_new();
-            v2_dict_set(d, v2_str_cstr("code"), v2_int(code));
+            v2_dict_set(d, v2_str_cstr("code"), v2_int(ran.code));
             v2_dict_set(d, v2_str_cstr("stdout"), v2_str(child_text(ran.out.p ? ran.out.p : "", ran.out.len)));
             v2_dict_set(d, v2_str_cstr("stderr"), v2_str(child_text(ran.err.p ? ran.err.p : "", ran.err.len)));
             free(ran.out.p);
@@ -645,7 +571,6 @@ int v2b_exec(V *a, int site, V *out) {
         }
     }
     free(prog.p);
-    for (size_t i = 0; i < n; i++) free(argv[i]);
     free(argv);
     free(cwd);
     return r;

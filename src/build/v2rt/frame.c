@@ -99,80 +99,44 @@ void v2_leave(Frame *f) {
     v2_decref_obj(&f->h);
 }
 
-static int name_is(Str *a, Str *b) { return a == b || (a->len == b->len && memcmp(a->p, b->p, a->len) == 0); }
-
-/* Where `name` is declared by now in f itself: its slot, or -1. */
-static int position(Frame *f, Str *name) {
+/* The slot f itself has for `name` (T_EMPTY: not declared yet), or NULL. */
+V *v2_slot_named(Frame *f, const char *name, size_t n) {
     for (int i = 0; i < f->l->n; i++)
-        if (name_is(f->l->names[i], name)) return f->s[i].t == T_EMPTY ? -1 : i;
-    return -1;
+        if (f->l->names[i]->len == n && !memcmp(f->l->names[i]->p, name, n)) return &f->s[i];
+    return NULL;
 }
 
-/* `name` as the frames from env up have it by now: 1 with its value in *out (borrowed), else 0. */
-int v2_find(Frame *env, const char *name, size_t n, V *out) {
-    for (Frame *f = env; f; f = f->parent) {
-        for (int i = 0; i < f->l->n; i++) {
-            if (f->s[i].t == T_EMPTY || f->l->names[i]->len != n || memcmp(f->l->names[i]->p, name, n)) continue;
-            v2_put(out, f->s[i]);
-            return 1;
-        }
+/* `name` as the frames from *f up have it by now, *f then the one that has it; or NULL. */
+V *v2_find(Frame **f, const char *name, size_t n) {
+    for (; *f; *f = (*f)->parent) {
+        V *s = v2_slot_named(*f, name, n);
+        if (s && s->t != T_EMPTY) return s;
     }
-    return 0;
+    return NULL;
 }
 
-int v2_lookup(Frame *env, int name, V *out) {
-    Str *n = v2_prog->names[name].name;
-    for (Frame *f = env; f; f = f->parent) {
-        int i = position(f, n);
-        if (i >= 0) {
-            v2_put(out, f->s[i]);
-            v2_inc(*out);
-            return 0;
-        }
+int v2_lookup(Frame *env, int name, int assigning, V *out) {
+    const NameSite *ns = &v2_prog->names[name];
+    Frame *f = env;
+    V *s = v2_find(&f, ns->name->p, ns->name->len);
+    if (s) {
+        v2_copy(s, out);
+        return 0;
     }
-    v2_not_declared(env, name, 0);
-    return v2_raise(v2_prog->names[name].site);
+    v2_not_declared(env, name, assigning);
+    return v2_raise(ns->site);
 }
 
 int v2_assign_name(Frame *env, V *v, int name) {
-    Str *n = v2_prog->names[name].name;
-    int site = v2_prog->names[name].site;
-    for (Frame *f = env; f; f = f->parent) {
-        int i = position(f, n);
-        if (i < 0) continue;
-        if (!f->parent) {
-            v2_rel(v);
-            return v2_fail_at(site, "TypeError", "cannot assign to builtin '%s' — shadow it with let", n->p);
-        }
-        if (f->s[i].konst) {
-            v2_rel(v);
-            return v2_fail_at(site, "TypeError", "cannot assign to constant '%s'", n->p);
-        }
-        V old = f->s[i];
-        f->s[i] = *v;
-        f->s[i].konst = 0;
-        v->t = T_NULL;
-        v2_dec(old);
-        return 0;
-    }
+    const NameSite *ns = &v2_prog->names[name];
+    Frame *f = env;
+    V *s = v2_find(&f, ns->name->p, ns->name->len);
+    if (s && f->parent && !v2_rset(s, v)) return 0;
     v2_rel(v);
-    v2_not_declared(env, name, 1);
-    return v2_raise(site);
-}
-
-int v2_assign(Frame *env, Frame *at, uint32_t i, V *v, int name) {
-    V *slot = &at->s[i];
-    if (slot->t == T_EMPTY) return v2_assign_name(env, v, name);
-    if (slot->konst) {
-        v2_rel(v);
-        return v2_fail_at(v2_prog->names[name].site, "TypeError", "cannot assign to constant '%s'", v2_prog->names[name].name->p);
-    }
-    V old = *slot;
-    *slot = *v;
-    slot->konst = 0;
-    v->t = T_NULL;
-    v2_dec(old);
-    return 0;
+    if (!s) v2_not_declared(env, name, 1);
+    else if (f->parent) v2_fail("TypeError", "cannot assign to constant '%s'", ns->name->p);
+    else v2_fail("TypeError", "cannot assign to builtin '%s' — shadow it with let", ns->name->p);
+    return v2_raise(ns->site);
 }
 
 typedef struct Names {
@@ -200,9 +164,7 @@ int v2_not_declared(Frame *env, int name, int assigning) {
     const char *n = ns->name->p;
     /* Declared, but further on: no did-you-mean, as it isn't a typo. */
     for (Frame *f = env; f; f = f->parent) {
-        int found = 0;
-        for (int i = 0; i < f->l->n && !found; i++) found = name_is(f->l->names[i], ns->name);
-        if (!found) continue;
+        if (!v2_slot_named(f, n, ns->name->len)) continue;
         if (f->l->module >= 0) {
             const FileInfo *fi = &v2_prog->files[f->l->module];
             for (int k = 0; k < fi->ntop; k++)

@@ -723,7 +723,7 @@ mod tests {
     fn falling_back_after_the_loops_costs_nothing() {
         // A code whose loops are machine code gives up only for runs handed to the VM before
         // its last loop's end (`tail`), when more than a quarter of its runs are (past 64).
-        let piece = || super::Piece { stencil: &super::stencils::OP_RET, vals: super::Vals { a: 0xffff, ..Default::default() }, slow: Some(&super::stencils::OP_STEP) };
+        let piece = || super::Piece { stencil: &super::stencils::OP_RET, vals: super::Vals { a: 0xffff, ..Default::default() }, slow: None };
         let words = super::VmWords { top: 0, regs_len: 0, frames: 0, frames_len: 0, iters: 0, iters_len: 0 };
         let m = super::assemble(&[piece()], 1, true, &words).expect("machine code");
         for _ in 0..1000 {

@@ -53,29 +53,25 @@ int v2_is_stand_in(uint32_t c) {
            c == 0xF03F || c == 0xF05C || c == 0xF07C;
 }
 
-static const CaseRow *case_row(const CaseRow *t, size_t n, uint32_t c) {
-    size_t lo = 0, hi = n;
-    while (lo < hi) {
-        size_t mid = (lo + hi) / 2;
-        if (t[mid].cp < c) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo < n && t[lo].cp == c ? &t[lo] : NULL;
+/* The row of a table for a character, a range that has it, or a pair of characters; or NULL. */
+static int by_cp(const void *key, const void *row) {
+    uint32_t c = *(const uint32_t *)key, r = *(const uint32_t *)row;
+    return c < r ? -1 : c > r;
 }
-
-static int in_ranges(const RangeRow *t, size_t n, uint32_t c) {
-    size_t lo = 0, hi = n;
-    while (lo < hi) {
-        size_t mid = (lo + hi) / 2;
-        if (t[mid].hi < c) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo < n && t[lo].lo <= c && c <= t[lo].hi;
+static int by_range(const void *key, const void *row) {
+    uint32_t c = *(const uint32_t *)key;
+    const uint32_t *r = row;
+    return c < r[0] ? -1 : c > r[1];
 }
+static int by_pair(const void *key, const void *row) {
+    int first = by_cp(key, row);
+    return first ? first : by_cp((const uint32_t *)key + 1, (const uint32_t *)row + 1);
+}
+#define FIND(t, by, ...) bsearch(((uint32_t[]){__VA_ARGS__}), t, LEN(t), sizeof *(t), by)
 
 /* Unicode's Cased and Case_Ignorable, as Rust's final sigma reads them. */
-static int cased(uint32_t c) { return in_ranges(CASED, LEN(CASED), c); }
-static int ignorable(uint32_t c) { return in_ranges(IGNORABLE, LEN(IGNORABLE), c); }
+static int cased(uint32_t c) { return FIND(CASED, by_range, c) != NULL; }
+static int ignorable(uint32_t c) { return FIND(IGNORABLE, by_range, c) != NULL; }
 
 /* The code point that ends just before byte i of s. */
 static uint32_t prev_cp(const char *s, size_t *i) {
@@ -126,7 +122,7 @@ void v2_case(const char *s, size_t n, int upper, Buf *out) {
             v2_utf8_put(out, final_sigma(s, n, at) ? 0x3C2 : 0x3C3);
             continue;
         }
-        const CaseRow *r = upper ? case_row(UPPER, LEN(UPPER), c) : case_row(LOWER, LEN(LOWER), c);
+        const CaseRow *r = upper ? FIND(UPPER, by_cp, c) : FIND(LOWER, by_cp, c);
         if (!r) v2_buf_add(out, s + at, i - at);
         else
             for (int k = 0; k < 3 && r->to[k]; k++) v2_utf8_put(out, r->to[k]);
@@ -134,13 +130,8 @@ void v2_case(const char *s, size_t n, int upper, Buf *out) {
 }
 
 static int ccc(uint32_t c) {
-    size_t lo = 0, hi = LEN(CCC);
-    while (lo < hi) {
-        size_t mid = (lo + hi) / 2;
-        if (CCC[mid].hi < c) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo < LEN(CCC) && CCC[lo].lo <= c && c <= CCC[lo].hi ? CCC[lo].k : 0;
+    const CccRow *r = FIND(CCC, by_range, c);
+    return r ? r->k : 0;
 }
 
 typedef struct Cps {
@@ -164,17 +155,9 @@ static void decompose(uint32_t c, Cps *out) {
         if (t != 0x11A7) cps_add(out, t);
         return;
     }
-    size_t lo = 0, hi = LEN(DECOMP);
-    while (lo < hi) {
-        size_t mid = (lo + hi) / 2;
-        if (DECOMP[mid].cp < c) lo = mid + 1;
-        else hi = mid;
-    }
-    if (lo < LEN(DECOMP) && DECOMP[lo].cp == c) {
-        for (uint32_t k = 0; k < DECOMP[lo].n; k++) cps_add(out, DECOMP_CHARS[DECOMP[lo].at + k]);
-        return;
-    }
-    cps_add(out, c);
+    const DecompRow *r = FIND(DECOMP, by_cp, c);
+    if (!r) cps_add(out, c);
+    for (uint32_t k = 0; r && k < r->n; k++) cps_add(out, DECOMP_CHARS[r->at + k]);
 }
 
 /* The NFD form of s as code points, combining marks in canonical order; *n set. */
@@ -203,13 +186,8 @@ static uint32_t compose(uint32_t a, uint32_t b) {
     /* Hangul: L + V, and LV + T. */
     if (a >= 0x1100 && a < 0x1113 && b >= 0x1161 && b < 0x1176) return 0xAC00 + ((a - 0x1100) * 21 + (b - 0x1161)) * 28;
     if (a >= 0xAC00 && a <= 0xD7A3 && (a - 0xAC00) % 28 == 0 && b > 0x11A7 && b < 0x11C3) return a + (b - 0x11A7);
-    size_t lo = 0, hi = LEN(COMPOSE);
-    while (lo < hi) {
-        size_t mid = (lo + hi) / 2;
-        if (COMPOSE[mid].a < a || (COMPOSE[mid].a == a && COMPOSE[mid].b < b)) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo < LEN(COMPOSE) && COMPOSE[lo].a == a && COMPOSE[lo].b == b ? COMPOSE[lo].c : 0;
+    const ComposeRow *r = FIND(COMPOSE, by_pair, a, b);
+    return r ? r->c : 0;
 }
 
 /* The NFC form of s as code points (Unicode's canonical composition of the NFD form); *n set. */
@@ -244,11 +222,11 @@ uint32_t *v2_nfc(const char *s, size_t len, size_t *n) {
 /* char::is_alphanumeric. */
 int v2_alnum(uint32_t c) {
     if (c < 0x80) return (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z');
-    return in_ranges(ALNUM, LEN(ALNUM), c);
+    return FIND(ALNUM, by_range, c) != NULL;
 }
 
 /* char::is_numeric. */
 int v2_numeric(uint32_t c) {
     if (c < 0x80) return c >= '0' && c <= '9';
-    return in_ranges(NUMERIC, LEN(NUMERIC), c);
+    return FIND(NUMERIC, by_range, c) != NULL;
 }

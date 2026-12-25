@@ -687,7 +687,7 @@ fn jcmp_ri(op: BinOp) -> Option<[&'static Stencil; 2]> {
     })
 }
 
-/// The VM from the op machine code gives it (`op_step`): the rest of the run, so the VM's loop
+/// The VM from the op machine code gives it (`STEP` in stencils.c): the rest of the run, so the VM's loop
 /// stays as it is (`vm_loop`). Null: machine code leaves with the result.
 extern "C" fn step(st: &mut St) -> *const u8 {
     if st.panic.is_some() {

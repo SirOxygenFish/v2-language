@@ -80,13 +80,11 @@ static int zero_digit(uint32_t c) {
 
 /* -- the cases ---------------------------------------------------------------------------------- */
 
+static T no_sign(T t) { return t.n && (t.p[0] == '+' || t.p[0] == '-') ? (T){t.p + 1, t.n - 1} : t; }
+
 /* `1 234,5`, `1’234.5`, `1,234.56`: digits in groups of three with one separator between them. */
 static int grouped_hint(T t, int is_int, Buf *h) {
-    T body = t;
-    if (body.n && (body.p[0] == '+' || body.p[0] == '-')) {
-        body.p++;
-        body.n--;
-    }
+    T body = no_sign(t);
     size_t first = 0;
     while (first < body.n && body.p[first] >= '0' && body.p[first] <= '9') first++;
     if (first >= body.n) return 0;
@@ -131,11 +129,7 @@ static int grouped_hint(T t, int is_int, Buf *h) {
 /* `1.234`, `-1,234`: one point or comma before exactly three digits; the mark and the text
  * without it. */
 static int thousands(T t, char *mark, Buf *whole) {
-    T body = t;
-    if (body.n && (body.p[0] == '+' || body.p[0] == '-')) {
-        body.p++;
-        body.n--;
-    }
+    T body = no_sign(t);
     size_t at = 0;
     while (at < body.n && body.p[at] != '.' && body.p[at] != ',') at++;
     if (at == body.n) return 0;
@@ -162,6 +156,14 @@ static T arabic_marks(T t, Buf *plain, Buf *replaces) {
     return b;
 }
 
+/* The characters of t when each is numeric, else 0. */
+static size_t numerals(T t) {
+    size_t k = 0;
+    for (size_t i = 0; i < t.n; k++)
+        if (!v2_numeric(v2_utf8_next(t.p, t.n, &i))) return 0;
+    return k;
+}
+
 /* Whether the marks `mark` in t, in digits of another script, can be between thousands. */
 static int between_thousands(T t, char mark) {
     /* (whole, part): split at the first `,` `.` or U+066B that isn't `mark` */
@@ -178,53 +180,27 @@ static int between_thousands(T t, char mark) {
     T whole = {t.p, cut}, part = {t.p + after, t.n - after};
     if (memchr(part.p, mark, part.n)) return 0;
     /* groups of `whole` split at mark */
-    size_t start = 0, gi = 0, last = 0;
-    int ok = 1;
+    size_t start = 0, groups = 0, last = 0;
     for (size_t i = 0; i <= whole.n; i++) {
         if (i < whole.n && whole.p[i] != mark) continue;
         T g = {whole.p + start, i - start};
-        size_t count = 0;
-        int all = 1;
-        for (size_t k = 0; k < g.n;) {
-            uint32_t c = v2_utf8_next(g.p, g.n, &k);
-            if (!v2_numeric(c)) all = 0;
-            count++;
-        }
-        if (!all) count = 0;
-        if (gi == 0) {
+        if (!groups++) {
             /* the first group, after a sign and bidi marks */
-            size_t k = 0;
-            for (;;) {
-                size_t at = k;
-                if (k >= g.n) break;
+            for (size_t k = 0; k < g.n; k = 0) {
                 uint32_t c = v2_utf8_next(g.p, g.n, &k);
-                if (!(c == '+' || c == '-' || c == 0x61C || c == 0x200E || c == 0x200F)) {
-                    k = at;
-                    break;
-                }
+                if (!(c == '+' || c == '-' || c == 0x61C || c == 0x200E || c == 0x200F)) break;
+                g = (T){g.p + k, g.n - k};
             }
-            T first = {g.p + k, g.n - k};
-            size_t fc = 0;
-            int fall = 1;
-            for (size_t q = 0; q < first.n;) {
-                uint32_t c = v2_utf8_next(first.p, first.n, &q);
-                if (!v2_numeric(c)) fall = 0;
-                fc++;
-            }
-            if (!fall) fc = 0;
-            if (fc < 1 || fc > 3) ok = 0;
-            if (first.n) {
-                size_t q = 0;
-                if (zero_digit(v2_utf8_next(first.p, first.n, &q))) ok = 0;
-            }
+            size_t q = 0;
+            last = numerals(g);
+            if (last < 1 || last > 3 || zero_digit(v2_utf8_next(g.p, g.n, &q))) return 0;
         } else {
-            if (count < 2 || count > 3) ok = 0;
-            last = count;
+            last = numerals(g);
+            if (last < 2 || last > 3) return 0;
         }
-        gi++;
         start = i + 1;
     }
-    return ok && gi > 1 && last == 3;
+    return groups > 1 && last == 3;
 }
 
 /* The replaces that make t, in digits of another script, text Python's float() reads. */
@@ -240,7 +216,7 @@ static void other_digits(T t, Buf *r) {
 
 static int number_hint(T t, int is_int, Buf *h);
 
-static int minus_hint(T t, int is_int, Buf *h) {
+static void minus_hint(T t, int is_int, Buf *h) {
     const char *f = is_int ? "int" : "float";
     Buf pb = {0};
     T plain = replaced(&pb, t, 0x2212, "-");
@@ -257,7 +233,6 @@ static int minus_hint(T t, int is_int, Buf *h) {
         free(then.p);
     }
     free(pb.p);
-    return 1;
 }
 
 static int number_hint(T t, int is_int, Buf *h) {
@@ -274,43 +249,31 @@ static int number_hint(T t, int is_int, Buf *h) {
     else if (memchr(t.p, '_', t.n) && number(replaced(&tmp, t, '_', "")))
         v2_buf_fmt(h, "%s() reads digits without _: %s(x.replace(\"_\", \"\"))", f, f);
     else if ((has_cp(t, 0x66B) || has_cp(t, 0x66C)) && number(arabic_marks(t, &tmp, &tmp2))) {
-        Buf rep = {0}, pl = {0};
-        T plain = arabic_marks(t, &pl, &rep);
-        const char *g = (is_int ? parses_i64(plain) : number(plain)) ? f : "float";
+        const char *g = !is_int || parses_i64((T){tmp.p, tmp.len}) ? f : "float";
         int th = has_cp(t, 0x66C), dec = has_cp(t, 0x66B);
         const char *has = th && dec ? "U+066C and U+066B, the Arabic thousands and decimal separators"
                         : th        ? "U+066C, the Arabic thousands separator"
                                     : "U+066B, the Arabic decimal separator";
         v2_buf_fmt(h, "the text has %s: %s(x", has, g);
-        v2_buf_add(h, rep.p, rep.len);
+        v2_buf_add(h, tmp2.p, tmp2.len);
         v2_buf_str(h, ")");
-        free(rep.p);
-        free(pl.p);
     } else if (grouped_hint(t, is_int, h)) {
     } else {
         /* spaces between digits */
-        int seen[4] = {0};
         static const uint32_t sp[4] = {' ', 0xA0, 0x2009, 0x202F};
-        int any = 0;
         tmp.len = 0;
         v2_buf_add(&tmp, "", 0);
         for (size_t i = 0; i < t.n;) {
             size_t at = i;
-            uint32_t c = v2_utf8_next(t.p, t.n, &i);
-            if (is_space(c)) {
-                any = 1;
-                for (int k = 0; k < 4; k++)
-                    if (sp[k] == c) seen[k] = 1;
-            } else
-                v2_buf_add(&tmp, t.p + at, i - at);
+            if (!is_space(v2_utf8_next(t.p, t.n, &i))) v2_buf_add(&tmp, t.p + at, i - at);
         }
         const char *lastc = memrchr(t.p, ',', t.n), *lastp = memrchr(t.p, '.', t.n);
         char mark;
         Buf whole = {0};
-        if (any && number((T){tmp.p, tmp.len})) {
+        if (tmp.len < t.n && number((T){tmp.p, tmp.len})) {
             v2_buf_fmt(h, "%s() reads digits without spaces between them: %s(x", f, f);
             for (int k = 0; k < 4; k++)
-                if (seen[k]) {
+                if (has_cp(t, sp[k])) {
                     v2_buf_str(h, ".replace(\"");
                     char_text(h, sp[k]);
                     v2_buf_str(h, "\", \"\")");

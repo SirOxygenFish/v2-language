@@ -16,7 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 
-size_t v2_stdin_take(Buf *b);
+void v2_stdin_take(Buf *b);
 int v2_same_stream(void);
 
 /* Set in a copy (v2_exit ends it through v2_copy_exit). */
@@ -26,7 +26,7 @@ int v2_in_copy;
 enum { DONE, RAISED, EXITED, PANICKED, LOST };
 #define HEAD (4 + 1 + 8 * 3)
 /* How long a stopped copy gets to end on its own before it is killed (6.5). */
-#define STOP_WAIT_MS 500
+#define STOP_WAIT 0.5
 
 enum { E_NULL, E_FALSE, E_TRUE, E_INT, E_FLOAT, E_STR, E_BYTES, E_LIST, E_DICT, E_ERROR };
 
@@ -211,16 +211,6 @@ static void take(int fd, Buf *b) {
     lseek(fd, 0, SEEK_SET);
 }
 
-static void send_all(int fd, const char *p, size_t n) {
-    while (n) {
-        ssize_t w = write(fd, p, n);
-        if (w < 0 && errno == EINTR) continue;
-        if (w <= 0) _exit(1);
-        p += w;
-        n -= (size_t)w;
-    }
-}
-
 /* The copy says what came of its item, with what the item printed. */
 static void say(int kind, Buf *body) {
     v2_out_flush();
@@ -236,7 +226,7 @@ static void say(int kind, Buf *body) {
     v2_buf_add(&f, body->p ? body->p : "", body->len);
     v2_buf_add(&f, o.p ? o.p : "", o.len);
     v2_buf_add(&f, e.p ? e.p : "", e.len);
-    send_all(copy_pipe, f.p, f.len);
+    if (v2_write_all(copy_pipe, f.p, f.len)) _exit(1);
     free(f.p);
     free(o.p);
     free(e.p);
@@ -286,14 +276,13 @@ static void path_text(Buf *b, int n) {
     }
 }
 
-_Noreturn static void copy_main(List *items, V f, int site, int k, int pipe_w, uint64_t *board, int same, pid_t parent, int *others, int nothers) {
+_Noreturn static void copy_main(List *items, V f, int site, int k, int pipe_w, uint64_t *board, int same, pid_t parent) {
     v2_out_fork_lock(0);
     v2_out_drop();
     v2_in_copy = 1;
     v2_copy_count = 0;
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     if (getppid() != parent) _exit(1);
-    for (int i = 0; i < nothers; i++) close(others[i]);
     if (own_pipe >= 0) close(own_pipe);
     own_pipe = copy_pipe = pipe_w;
     int null = open("/dev/null", O_RDONLY | O_CLOEXEC);
@@ -383,20 +372,14 @@ static void signal_open(Copy *cs, int n, int sig) {
         if (cs[k].fd >= 0) kill(cs[k].pid, sig);
 }
 
-static double now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (double)t.tv_sec * 1000 + (double)t.tv_nsec / 1e6;
-}
-
-/* Until deadline (ms), wait for the copies' pipes to close, reaping each. */
+/* Until deadline (v2_now's), wait for the copies' pipes to close, reaping each. */
 static void wait_ends(Copy *cs, int n, double deadline) {
     struct pollfd *fds = v2_alloc(sizeof(struct pollfd) * (size_t)n);
     for (;;) {
         int m = 0;
         for (int k = 0; k < n; k++)
             if (cs[k].fd >= 0) fds[m++] = (struct pollfd){cs[k].fd, POLLIN, 0};
-        double left = deadline - now_ms();
+        double left = (deadline - v2_now()) * 1000;
         if (!m || left <= 0) break;
         if (poll(fds, (nfds_t)m, left < 1 ? 1 : (int)left) <= 0) continue;
         for (int j = 0; j < m; j++) {
@@ -420,10 +403,10 @@ static void wait_ends(Copy *cs, int n, double deadline) {
 static void stop_all(Copy *cs, int n, uint64_t *board, int gentle) {
     __atomic_store_n(&board[1], 1, __ATOMIC_SEQ_CST);
     if (!gentle) signal_open(cs, n, SIGTERM);
-    wait_ends(cs, n, now_ms() + STOP_WAIT_MS);
+    wait_ends(cs, n, v2_now() + STOP_WAIT);
     if (gentle) {
         signal_open(cs, n, SIGTERM);
-        wait_ends(cs, n, now_ms() + STOP_WAIT_MS);
+        wait_ends(cs, n, v2_now() + STOP_WAIT);
     }
     signal_open(cs, n, SIGKILL);
     for (int k = 0; k < n; k++) {
@@ -445,22 +428,15 @@ static void signal_name(Buf *b, int sig) {
         {SIGCHLD, "SIGCHLD"}, {SIGCONT, "SIGCONT"}, {SIGSTOP, "SIGSTOP"}, {SIGTSTP, "SIGTSTP"}, {SIGTTIN, "SIGTTIN"},
         {SIGTTOU, "SIGTTOU"}, {SIGURG, "SIGURG"}, {SIGXCPU, "SIGXCPU"}, {SIGXFSZ, "SIGXFSZ"}, {SIGVTALRM, "SIGVTALRM"},
         {SIGPROF, "SIGPROF"}, {SIGWINCH, "SIGWINCH"}, {SIGIO, "SIGIO"}, {SIGSYS, "SIGSYS"},
-#ifdef SIGSTKFLT
-        {SIGSTKFLT, "SIGSTKFLT"},
-#endif
-#ifdef SIGPWR
-        {SIGPWR, "SIGPWR"},
-#endif
+        {SIGSTKFLT, "SIGSTKFLT"}, {SIGPWR, "SIGPWR"},
     };
     for (size_t i = 0; i < sizeof known / sizeof known[0]; i++)
         if (known[i].sig == sig) {
             v2_buf_fmt(b, " (%s)", known[i].name);
             return;
         }
-#ifdef SIGRTMIN
     if (sig == SIGRTMIN) v2_buf_str(b, " (SIGRTMIN)");
     else if (sig > SIGRTMIN && sig <= SIGRTMAX) v2_buf_fmt(b, " (SIGRTMIN+%d)", sig - SIGRTMIN);
-#endif
 }
 
 static void ended_text(Buf *b, int st, int known) {
@@ -546,11 +522,7 @@ int v2b_parallel(V *a, int site, V *out) {
         workers = a[2].i;
     } else if (a[2].t != T_NULL) return v2_fail("TypeError", "parallel() argument 'workers' must be an int or null, got %s", v2_type_name(a[2]));
     /* a snapshot of the list, as the copies see it */
-    List *src = (List *)a[0].o, *items = v2_list_new(src->len);
-    for (size_t i = 0; i < src->len; i++) {
-        v2_inc(src->items[i]);
-        v2_list_add(items, src->items[i]);
-    }
+    List *src = (List *)a[0].o, *items = v2_list_from(src->items, src->len);
     size_t n = items->len;
     if (!n) {
         v2_put(out, v2_obj(T_LIST, items));
@@ -570,7 +542,6 @@ int v2b_parallel(V *a, int site, V *out) {
     int same = v2_same_stream();
     Copy *cs = v2_alloc(sizeof(Copy) * (size_t)w);
     memset(cs, 0, sizeof(Copy) * (size_t)w);
-    int *fdlist = v2_alloc(sizeof(int) * (size_t)(w + 1));
     int nc = 0, why = 0;
     pid_t parent = getpid();
     v2_out_fork_lock(1);
@@ -582,9 +553,9 @@ int v2b_parallel(V *a, int site, V *out) {
         }
         pid_t pid = fork();
         if (pid == 0) {
-            for (int j = 0; j < nc; j++) fdlist[j] = cs[j].fd;
-            fdlist[nc] = p[0];
-            copy_main(items, a[1], site, k, p[1], board, same, parent, fdlist, nc + 1);
+            for (int j = 0; j < nc; j++) close(cs[j].fd);
+            close(p[0]);
+            copy_main(items, a[1], site, k, p[1], board, same, parent);
         }
         if (pid < 0) {
             why = errno;
@@ -596,7 +567,6 @@ int v2b_parallel(V *a, int site, V *out) {
         cs[nc++] = (Copy){pid, p[0], {0}, 0, 0};
     }
     v2_out_fork_lock(0);
-    free(fdlist);
     pid_t *pids = v2_alloc(sizeof(pid_t) * (size_t)(nc ? nc : 1));
     for (int k = 0; k < nc; k++) pids[k] = cs[k].pid;
     v2_copy_pids = pids;
@@ -632,14 +602,11 @@ int v2b_parallel(V *a, int site, V *out) {
         int open = 0;
         for (int k = 0; k < nc; k++) open |= cs[k].fd >= 0;
         if (!open) {
-            /* every copy ended, and an item has no word: a copy ended between taking it and saying so */
-            size_t i = shown;
-            while (i < n && said[i].has) i++;
-            int st = 0, known = 0;
-            for (int k = 0; k < nc && !known; k++)
-                if (cs[k].status) st = cs[k].status, known = 1;
-            lost(&said[i < n ? i : shown], st, known);
-            if (first < 0 || (int64_t)i < first) first = (int64_t)i;
+            /* every copy ended, and this item has no word: a copy ended between taking it and saying so */
+            int st = 0;
+            for (int k = 0; k < nc && !st; k++) st = cs[k].status;
+            lost(&said[shown], st, st != 0);
+            first = (int64_t)shown;
             continue;
         }
         listen_copies(cs, nc, board, said, n, &first);
@@ -687,8 +654,7 @@ done_board:
     for (int k = 0; k < nc; k++) free(cs[k].buf.p);
     free(cs);
     munmap(board, (size_t)(2 + w) * 8);
-done_items:;
-    V l = v2_obj(T_LIST, items);
-    v2_rel(&l);
+done_items:
+    v2_decref_obj(&items->h);
     return rc;
 }

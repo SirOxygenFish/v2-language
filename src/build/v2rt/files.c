@@ -15,7 +15,7 @@
 
 uint32_t *v2_nfc(const char *s, size_t len, size_t *n);
 int v2_alnum(uint32_t c);
-size_t v2_stdin_take(Buf *b);
+void v2_stdin_take(Buf *b);
 const char *v2_not_utf8_kind(const uint8_t *b, size_t n, int start);
 int v2_cut_utf8(const uint8_t *good, size_t n, int cut);
 const char *v2_code_page_way(void);
@@ -23,14 +23,11 @@ extern int g_argc;
 extern char **g_argv;
 extern char **environ;
 
-/* Errors that aren't the OS's: Rust's own for a path holding NUL (InvalidInput), and
- * create_dir_all's for a root it can't make. */
+/* An error that isn't the OS's: Rust's own for a path holding NUL (InvalidInput). */
 #define NUL_ERR (-1000)
-#define TREE_ERR (-1001)
 
 static const char *os_msg(int e) {
     if (e == NUL_ERR) return "file name contained an unexpected NUL byte";
-    if (e == TREE_ERR) return "failed to create whole tree";
     return v2_strerror(e);
 }
 
@@ -79,8 +76,8 @@ static int has_control(const char *p, size_t n) {
     return 0;
 }
 
-/* An IOError of msg, with hint (either may be taken as is). */
-static int io_fail(Buf *msg, Buf *hint) {
+/* An IOError of msg, with hint. */
+int v2_io_fail(Buf *msg, Buf *hint) {
     v2_fail_str("IOError", v2_buf_take(msg));
     if (hint && hint->p) v2_err->hint = v2_buf_take(hint);
     return 1;
@@ -108,12 +105,7 @@ static void shell_word(Buf *b, const char *s, size_t n) {
     for (size_t i = 0; i < n; i++)
         if (strchr("$`\"\\!", s[i]) && s[i]) special = 1;
     if (special) {
-        v2_buf_add(b, "'", 1);
-        for (size_t i = 0; i < n; i++) {
-            if (s[i] == '\'') v2_buf_str(b, "'\\''");
-            else v2_buf_add(b, s + i, 1);
-        }
-        v2_buf_add(b, "'", 1);
+        v2_shell_word(b, s, n);
         return;
     }
     for (size_t i = 0; i < n && plain;) {
@@ -130,23 +122,20 @@ static void shell_word(Buf *b, const char *s, size_t n) {
 
 /* -- the OS, as Rust's std::fs calls it --------------------------------------------------------- */
 
-/* A NUL-terminated copy of p, or NUL_ERR when p holds a NUL (Rust refuses such a path). */
-static int zpath(const char *p, size_t n, char **z) {
+/* p for a call of the OS, in z; or why none can take it: NUL_ERR (Rust refuses such a path), or too long, as each of
+ * them would say. (Who has such a buffer isn't inlined: the program's stack can be small.) */
+static int zpath(const char *p, size_t n, char z[PATH_MAX]) {
     if (memchr(p, 0, n)) return NUL_ERR;
-    *z = v2_alloc(n + 1);
-    memcpy(*z, p, n);
-    (*z)[n] = 0;
+    if (n >= PATH_MAX) return ENAMETOOLONG;
+    memcpy(z, p, n);
+    z[n] = 0;
     return 0;
 }
 
-static int p_stat(const char *p, size_t n, struct stat *st, int follow) {
-    char *z;
-    int e = zpath(p, n, &z);
-    if (e) return e;
-    int r = follow ? stat(z, st) : lstat(z, st);
-    e = r ? errno : 0;
-    free(z);
-    return e;
+static __attribute__((noinline)) int p_stat(const char *p, size_t n, struct stat *st, int follow) {
+    char z[PATH_MAX];
+    int e = zpath(p, n, z);
+    return e ? e : (follow ? stat(z, st) : lstat(z, st)) ? errno : 0;
 }
 
 static int exists_(const char *p, size_t n) {
@@ -193,27 +182,12 @@ static int last_comp(const char *s, size_t n, size_t *k, size_t *e) {
 
 /* Path::parent: the length of the prefix of s that is its parent; 0 when there is none. */
 static int parent(const char *s, size_t n, size_t *pn) {
-    size_t k, e;
+    size_t k, e, before;
     if (!last_comp(s, n, &k, &e)) {
-        if (n && s[0] == '.' && before_body(s, n)) {
-            *pn = 0;
-            return 1;
-        }
-        return 0;
+        *pn = 0;
+        return n && s[0] == '.' && before_body(s, n);
     }
-    size_t b = before_body(s, n), end = k;
-    for (;;) {
-        while (end > b && s[end - 1] == '/') end--;
-        if (end <= b) break;
-        size_t st = end;
-        while (st > b && s[st - 1] != '/') st--;
-        if (end - st == 1 && s[st] == '.') {
-            end = st;
-            continue;
-        }
-        break;
-    }
-    *pn = end;
+    if (!last_comp(s, k, &before, pn)) *pn = before_body(s, k);
     return 1;
 }
 
@@ -290,7 +264,7 @@ static void pop(Buf *b) {
 
 /* module::link_target: where the link `at` points, a relative target from the link's folder,
  * made absolute and its `.` and `..` parts taken out (span::absolute_clean). */
-static void link_target(const char *at, size_t an, const char *to, size_t tn, Buf *out) {
+static __attribute__((noinline)) void link_target(const char *at, size_t an, const char *to, size_t tn, Buf *out) {
     if (tn && to[0] == '/') {
         v2_buf_add(out, to, tn);
         return;
@@ -303,63 +277,34 @@ static void link_target(const char *at, size_t an, const char *to, size_t tn, Bu
         fn = pn;
     }
     Buf j = {0};
-    char *z, *real = NULL;
-    if (!zpath(folder, fn, &z)) {
-        real = realpath(z, NULL);
-        free(z);
-    }
+    char z[PATH_MAX], *real = zpath(folder, fn, z) ? NULL : realpath(z, NULL);
     if (real) v2_buf_str(&j, real);
     else v2_buf_add(&j, folder, fn);
     free(real);
     push(&j, to, tn);
     Buf abs = {0};
-    if (j.len && j.p[0] == '/') v2_buf_add(&abs, j.p, j.len);
-    else {
-        char *cwd = getcwd(NULL, 0);
-        if (cwd) {
-            v2_buf_str(&abs, cwd);
-            push(&abs, j.p, j.len);
-            free(cwd);
-        } else
-            v2_buf_add(&abs, j.p, j.len);
-    }
+    char *cwd = getcwd(NULL, 0);
+    if (cwd) v2_buf_str(&abs, cwd);
+    free(cwd);
+    push(&abs, j.p, j.len);
     free(j.p);
-    Buf clean = {0};
-    v2_buf_add(&clean, "", 0);
+    v2_buf_add(out, "", 0);
     It it = {abs.p, abs.len, 0, 0};
     size_t k, e;
     char kind;
     while (next_comp(&it, &k, &e, &kind)) {
         if (kind == 'C') continue;
-        if (kind == 'P') pop(&clean);
-        else push(&clean, abs.p + k, e - k);
+        if (kind == 'P') pop(out);
+        else push(out, abs.p + k, e - k);
     }
     free(abs.p);
-    v2_buf_add(out, clean.p, clean.len);
-    free(clean.p);
 }
 
-static int read_link(const char *p, size_t n, Buf *out) {
-    char *z;
-    if (zpath(p, n, &z)) return 0;
-    size_t cap = 256;
-    for (;;) {
-        char *buf = v2_alloc(cap);
-        ssize_t r = readlink(z, buf, cap);
-        if (r < 0) {
-            free(buf);
-            free(z);
-            return 0;
-        }
-        if ((size_t)r < cap) {
-            v2_buf_add(out, buf, (size_t)r);
-            free(buf);
-            free(z);
-            return 1;
-        }
-        free(buf);
-        cap *= 2;
-    }
+static __attribute__((noinline)) int read_link(const char *p, size_t n, Buf *out) {
+    char z[PATH_MAX], to[PATH_MAX];
+    ssize_t r = zpath(p, n, z) ? -1 : readlink(z, to, sizeof to);
+    if (r >= 0) v2_buf_add(out, to, (size_t)r);
+    return r >= 0;
 }
 
 /* -- links that lead nowhere (module::link_problem, link_error; DOCS 3.10) ---------------------- */
@@ -451,26 +396,24 @@ static int link_error(const char *verb, const char *s, size_t n) {
     free(fix.p);
     free(name.p);
     free(L.target.p);
-    return io_fail(&msg, &hint);
+    return v2_io_fail(&msg, &hint);
 }
 
 /* -- names in another Unicode form (module::unicode_twin, folder_twin) -------------------------- */
-
-static int is_ascii(const char *s, size_t n) {
-    for (size_t i = 0; i < n; i++)
-        if ((unsigned char)s[i] >= 0x80) return 0;
-    return 1;
-}
 
 static int same_cps(const uint32_t *a, size_t an, const uint32_t *b, size_t bn) {
     return an == bn && (!an || !memcmp(a, b, an * sizeof *a));
 }
 
-static int unicode_twin(const char *folder, size_t fn, const char *name, size_t nn, Buf *out) {
-    char *z;
-    if (zpath(folder, fn, &z)) return 0;
+static int unicode_twin(const char *s, size_t n, Buf *out) {
+    size_t k, e, up;
+    if (!file_name(s, n, &k, &e)) return 0;
+    const char *name = s + k;
+    size_t nn = e - k;
+    char z[PATH_MAX];
+    if (!parent(s, n, &up) || !up) strcpy(z, ".");
+    else if (zpath(s, up, z)) return 0;
     DIR *d = opendir(z);
-    free(z);
     if (!d) return 0;
     size_t wn;
     uint32_t *want = v2_nfc(name, nn, &wn);
@@ -482,7 +425,7 @@ static int unicode_twin(const char *folder, size_t fn, const char *name, size_t 
         if (!strcmp(t, ".") || !strcmp(t, "..")) continue;
         int cut;
         if (v2_utf8_valid((const uint8_t *)t, tn, &cut) != tn) continue;
-        if ((tn == nn && !memcmp(t, name, nn)) || (is_ascii(t, tn) && is_ascii(name, nn))) continue;
+        if ((tn == nn && !memcmp(t, name, nn)) || (v2_is_ascii(t, tn) && v2_is_ascii(name, nn))) continue;
         size_t cn;
         uint32_t *c = v2_nfc(t, tn, &cn);
         if (same_cps(c, cn, want, wn)) {
@@ -511,43 +454,31 @@ static int folder_twin(const char *s, size_t n, Buf *out) {
     if (!parent(s, n, &m) || !m || is_dir_(s, m)) return 0;
     size_t up;
     while (parent(s, m, &up) && up && !is_dir_(s, up)) m = up;
-    size_t k, e;
-    if (!file_name(s, m, &k, &e)) return 0;
-    if (parent(s, m, &up) && up) return unicode_twin(s, up, s + k, e - k, out);
-    return unicode_twin(".", 1, s + k, e - k, out);
+    return unicode_twin(s, m, out);
 }
 
 /* -- shell shorthand (5.10) --------------------------------------------------------------------- */
 
 /* config::unexpanded: the first shell variable in s (`%X%`, `$env:X`, `${X}`, `$X` with no
- * lowercase letter), as [*at, *at + *len). */
-static int unexpanded(const char *b, size_t n, size_t *at, size_t *len) {
+ * lowercase letter), at *at: its length, or 0. */
+static size_t unexpanded(const char *b, size_t n, size_t *at) {
 #define STARTS(i) ((i) < n && (((b[i] | 32) >= 'a' && (b[i] | 32) <= 'z') || b[i] == '_'))
     for (size_t i = 0; i < n; i++) {
+        *at = i;
         if (b[i] == '%' && STARTS(i + 1)) {
             size_t e = i + 1;
             while (e < n && (((b[e] | 32) >= 'a' && (b[e] | 32) <= 'z') || (b[e] >= '0' && b[e] <= '9') || b[e] == '_' || b[e] == '(' || b[e] == ')')) e++;
-            if (e < n && b[e] == '%') {
-                *at = i;
-                *len = e + 1 - i;
-                return 1;
-            }
+            if (e < n && b[e] == '%') return e + 1 - i;
         } else if (b[i] == '$') {
             if (n - i - 1 >= 4 && !memcmp(b + i + 1, "env:", 4) && STARTS(i + 5)) {
                 size_t e = i + 5;
                 while (e < n && (((b[e] | 32) >= 'a' && (b[e] | 32) <= 'z') || (b[e] >= '0' && b[e] <= '9') || b[e] == '_')) e++;
-                *at = i;
-                *len = e - i;
-                return 1;
+                return e - i;
             }
             if (i + 1 < n && b[i + 1] == '{' && STARTS(i + 2)) {
                 size_t e = i + 2;
                 while (e < n && (((b[e] | 32) >= 'a' && (b[e] | 32) <= 'z') || (b[e] >= '0' && b[e] <= '9') || b[e] == '_')) e++;
-                if (e < n && b[e] == '}') {
-                    *at = i;
-                    *len = e + 1 - i;
-                    return 1;
-                }
+                if (e < n && b[e] == '}') return e + 1 - i;
             } else if (STARTS(i + 1)) {
                 size_t e = i + 1;
                 int lower = 0;
@@ -555,11 +486,7 @@ static int unexpanded(const char *b, size_t n, size_t *at, size_t *len) {
                     lower |= b[e] >= 'a' && b[e] <= 'z';
                     e++;
                 }
-                if (!lower) {
-                    *at = i;
-                    *len = e - i;
-                    return 1;
-                }
+                if (!lower) return e - i;
             }
         }
     }
@@ -599,7 +526,7 @@ static int shorthand(const char *verb, const char *p, size_t n) {
         user = getpwnam(name) != NULL;
         free(name);
     }
-    size_t at, len;
+    size_t at;
     if (fl == 1 && p[0] == '~') {
         if (n == 1) v2_buf_str(&write, "env(\"HOME\")");
         else {
@@ -613,7 +540,7 @@ static int shorthand(const char *verb, const char *p, size_t n) {
         v2_buf_str(&write, "'s home folder (what ");
         v2_buf_add(&write, p, fl);
         v2_buf_str(&write, " is in a shell)");
-    } else if (unexpanded(p, fl, &at, &len) && at == 0 && len == fl) {
+    } else if (fl && unexpanded(p, fl, &at) == fl) {
         const char *v;
         size_t vn;
         var_name(p, fl, &v, &vn);
@@ -634,7 +561,7 @@ static int shorthand(const char *verb, const char *p, size_t n) {
     v2_buf_str(&hint, " for a folder that is really named ");
     v2_buf_add(&hint, p, fl);
     free(write.p);
-    return io_fail(&msg, &hint);
+    return v2_io_fail(&msg, &hint);
 }
 
 /* `f.txt/` names a folder: refused when the name before the slash is a file (or anything but a
@@ -659,7 +586,7 @@ static int slash_after_a_file(const char *verb, const char *p, size_t n) {
     v2_buf_fmt(&hint, "leave out the slash at its end: %s(", builtin_name(verb));
     v2_quoted(&hint, p, nn);
     v2_buf_str(&hint, !strcmp(verb, "write") ? ", …)" : ")");
-    return io_fail(&msg, &hint);
+    return v2_io_fail(&msg, &hint);
 }
 
 /* -- an OS failure (builtins.rs file_error_hint) ------------------------------------------------ */
@@ -736,14 +663,8 @@ static int file_error(const char *verb, const char *p, size_t n, int e, Buf *giv
         if (given) free(given->p);
         return 1;
     }
-    Buf hint = {0};
-    int has_hint = 0;
-    if (given && given->p) {
-        hint = *given;
-        has_hint = 1;
-    } else {
-        has_hint = read_only_hint(verb, p, n, e, &hint);
-    }
+    Buf hint = given ? *given : (Buf){0};
+    if (!hint.p) read_only_hint(verb, p, n, e, &hint);
     int dir = is_dir_(p, n), file = is_file_(p, n);
     /* A file where the path goes on, or a folder that isn't there. */
     size_t way = 0, cur = n, pn;
@@ -791,7 +712,7 @@ static int file_error(const char *verb, const char *p, size_t n, int e, Buf *giv
         v2_buf_str(&h, "in \"…\", a backslash starts an escape (\\n is a line break, \\t a tab): write the path with /, "
                        "as in \"notes/new.txt\"");
     else if (lossy_hint(p, n, &h)) {
-    } else if (has_hint) {
+    } else if (hint.p) {
         h = hint;
         hint.p = NULL;
     } else if (link && slash) {
@@ -802,15 +723,9 @@ static int file_error(const char *verb, const char *p, size_t n, int e, Buf *giv
         v2_buf_str(&h, "a @py block removes a folder with what is in it: @py(path) { import shutil; shutil.rmtree(path) }");
     else {
         Buf twin = {0};
-        int twin_found = 0;
-        if (e == ENOENT && file_name(p, n, &k, &ke)) {
-            size_t fpn;
-            if (parent(p, n, &fpn) && fpn) twin_found = unicode_twin(p, fpn, p + k, ke - k, &twin);
-            else twin_found = unicode_twin(".", 1, p + k, ke - k, &twin);
-            if (!twin_found) twin_found = folder_twin(p, n, &twin);
-        }
-        if (twin_found) v2_shown_path(&h, twin.p, twin.len);
-        else if (unexpanded(p, n, &at, &len) && !exists_(p, n)) {
+        if (e == ENOENT && file_name(p, n, &k, &ke) && (unicode_twin(p, n, &twin) || folder_twin(p, n, &twin)))
+            v2_shown_path(&h, twin.p, twin.len);
+        else if ((len = unexpanded(p, n, &at)) && !exists_(p, n)) {
             const char *v;
             size_t vn;
             var_name(p + at, len, &v, &vn);
@@ -828,7 +743,7 @@ static int file_error(const char *verb, const char *p, size_t n, int e, Buf *giv
         free(twin.p);
     }
     free(hint.p);
-    return io_fail(&msg, &h);
+    return v2_io_fail(&msg, &h);
 }
 
 /* -- the builtins ------------------------------------------------------------------------------- */
@@ -848,58 +763,31 @@ int v2_read_on(int fd, Buf *b, size_t cap) {
     return 1;
 }
 
-/* Read fd to its end into b; 0 past `cap` (nothing kept), -errno on a failure, else 1. */
-static int read_capped(int fd, size_t cap, Buf *b) {
-    int r;
+/* The bytes at path: 0, V2_PAST_CAP, or the error. Standard input by any of its names is V2's own stream, as for
+ * input(). */
+static int read_path(const char *p, size_t n, Buf *b) {
+    size_t cap = v2_read_cap();
+    int in = (n == 10 && !memcmp(p, "/dev/stdin", 10)) || (n == 9 && !memcmp(p, "/dev/fd/0", 9)) ||
+             (n == 15 && !memcmp(p, "/proc/self/fd/0", 15));
+    int fd = 0, r;
+    if (in) {
+        v2_stdin_take(b);
+        if (b->len > cap) return V2_PAST_CAP;
+    } else {
+        char z[PATH_MAX];
+        if ((r = zpath(p, n, z))) return r;
+        if ((fd = open(z, O_RDONLY | O_CLOEXEC)) < 0) return errno;
+        struct stat st;
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size > (uint64_t)cap) {
+            close(fd);
+            return V2_PAST_CAP;
+        }
+    }
     while ((r = v2_read_on(fd, b, cap)) == 1) {
     }
-    if (r == V2_PAST_CAP) b->len = 0;
-    return r == V2_PAST_CAP ? 0 : r ? r : 1;
-}
-
-/* The bytes at path: 1, 0 past the cap, -errno on a failure. Standard input by any of its
- * names is V2's own stream, as for input(). */
-static int read_path(const char *p, size_t n, Buf *b, int *err) {
-    size_t cap = v2_read_cap();
-    if ((n == 10 && !memcmp(p, "/dev/stdin", 10)) || (n == 9 && !memcmp(p, "/dev/fd/0", 9)) ||
-        (n == 15 && !memcmp(p, "/proc/self/fd/0", 15))) {
-        v2_stdin_take(b);
-        if (b->len > cap) {
-            b->len = 0;
-            return 0;
-        }
-        int r = read_capped(0, cap, b);
-        if (r == -EBADF) return 1; /* (As input(): nothing comes.) */
-        if (r < 0) *err = -r;
-        return r;
-    }
-    char *z;
-    int e = zpath(p, n, &z);
-    if (e) {
-        *err = e;
-        return -1;
-    }
-    int fd = open(z, O_RDONLY | O_CLOEXEC);
-    e = errno;
-    free(z);
-    if (fd < 0) {
-        *err = e;
-        return -1;
-    }
-    struct stat st;
-    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size > (uint64_t)cap) {
-        close(fd);
-        return 0;
-    }
-    int r = read_capped(fd, cap, b);
-    close(fd);
-    if (r < 0) *err = -r;
-    return r;
-}
-
-static int ends_with(const char *s, const char *end) {
-    size_t n = strlen(s), m = strlen(end);
-    return n >= m && !strcmp(s + n - m, end);
+    if (!in) close(fd);
+    else if (r == -EBADF) return 0; /* (As input(): nothing comes.) */
+    return r == V2_PAST_CAP ? r : -r;
 }
 
 /* read_file(path, binary: false) (5.10). */
@@ -909,8 +797,8 @@ int v2b_read_file(V *a, int site, V *out) {
     int binary;
     if (v2_arg_bool(a[1], "read_file", "binary", &binary) || slash_after_a_file("read", s->p, s->len)) return 1;
     Buf b = {0};
-    int e = 0, r = read_path(s->p, s->len, &b, &e);
-    if (r == 0) {
+    int e = read_path(s->p, s->len, &b);
+    if (e == V2_PAST_CAP) {
         free(b.p);
         Buf msg = {0}, hint = {0};
         v2_buf_str(&msg, "cannot read '");
@@ -919,9 +807,9 @@ int v2b_read_file(V *a, int site, V *out) {
         v2_buf_str(&hint, "for its first MiB: @py(path) { open(path, \"rb\").read(1 << 20) }");
         if (is_file_(s->p, s->len))
             v2_buf_str(&hint, "; for its last: @py(path) { f = open(path, \"rb\"); f.seek(-(1 << 20), 2); f.read() }");
-        return io_fail(&msg, &hint);
+        return v2_io_fail(&msg, &hint);
     }
-    if (r < 0) {
+    if (e) {
         free(b.p);
         /* A relative path starts in the folder the program runs in; the file may be next to the
          * script. */
@@ -966,22 +854,22 @@ int v2b_read_file(V *a, int site, V *out) {
     Buf msg = {0}, hint = {0};
     v2_buf_add(&msg, "'", 1);
     v2_shown_path(&msg, s->p, s->len);
-    if (ends_with(kind, "Windows-1252") && v2_cut_utf8(t, bom + ok, cut)) {
+    if (strstr(kind, "Windows-1252") && v2_cut_utf8(t, bom + ok, cut)) {
         free(b.p);
         v2_buf_str(&msg, "' is UTF-8 but ends inside a character (a program may still be writing it)");
         v2_buf_str(&hint, "read it again once it is written, or without the cut character: @py(path) { open(path, "
                           "encoding=\"utf-8-sig\", errors=\"ignore\", newline=\"\").read() }");
-        return io_fail(&msg, &hint);
+        return v2_io_fail(&msg, &hint);
     }
     free(b.p);
     v2_buf_fmt(&msg, "' is not valid UTF-8: %s", kind);
-    if (ends_with(kind, "binary data")) v2_buf_str(&hint, "read it with binary: true");
+    if (strstr(kind, "binary data")) v2_buf_str(&hint, "read it with binary: true");
     else if (!strncmp(kind, "it is UTF-16", 12))
         v2_buf_str(&hint, "save it as UTF-8, or read it in a @py block: @py(path) { open(path, encoding=\"utf-16\").read() }");
     else if (!strncmp(kind, "it is UTF-32", 12))
         v2_buf_str(&hint, "save it as UTF-8, or read it in a @py block: @py(path) { open(path, encoding=\"utf-32\").read() }");
     else v2_buf_fmt(&hint, "save it as UTF-8, or read it in a @py block with %s", v2_code_page_way());
-    return io_fail(&msg, &hint);
+    return v2_io_fail(&msg, &hint);
 }
 
 /* write_file(path, data, append: false) (5.10). */
@@ -1025,16 +913,12 @@ int v2b_write_file(V *a, int site, V *out) {
         return 0;
     }
     if (slash_after_a_file("write", p, n)) return 1;
-    char *z;
-    int e = zpath(p, n, &z);
+    char z[PATH_MAX];
+    int e = zpath(p, n, z);
     if (!e) {
         int fd = open(z, O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC), 0666);
-        e = fd < 0 ? errno : 0;
-        free(z);
-        if (fd >= 0) {
-            e = v2_write_all(fd, data, dn);
-            close(fd);
-        }
+        e = fd < 0 ? errno : v2_write_all(fd, data, dn);
+        if (fd >= 0) close(fd);
     }
     if (e) return file_error("write", p, n, e, NULL);
     v2_put(out, V2_NULLV);
@@ -1056,38 +940,23 @@ int v2b_exists(V *a, int site, V *out) {
     return 0;
 }
 
-static int by_bytes(const void *x, const void *y) {
-    Str *a = *(Str *const *)x, *b = *(Str *const *)y;
-    size_t n = a->len < b->len ? a->len : b->len;
-    int c = memcmp(a->p, b->p, n);
-    return c ? c : (a->len > b->len) - (a->len < b->len);
-}
+static int by_text(const void *x, const void *y) { return v2_order_text((Str *)((const V *)x)->o, (Str *)((const V *)y)->o); }
 
 /* list_dir(path): the names, sorted by code point. */
 int v2b_list_dir(V *a, int site, V *out) {
     (void)site;
     Str *s;
     if (v2_arg_str(a[0], "list_dir", "path", &s) || shorthand("list", s->p, s->len)) return 1;
-    char *z;
-    int e = zpath(s->p, s->len, &z);
-    DIR *d = NULL;
-    if (!e) {
-        d = opendir(z);
-        e = d ? 0 : errno;
-        free(z);
-    }
-    if (e) return file_error("list", s->p, s->len, e, NULL);
-    size_t cnt = 0, cap = 16;
-    Str **names = v2_alloc(cap * sizeof *names);
-    int failed = 0;
+    char z[PATH_MAX];
+    int e = zpath(s->p, s->len, z);
+    DIR *d = e ? NULL : opendir(z);
+    if (!d) return file_error("list", s->p, s->len, e ? e : errno, NULL);
+    List *l = v2_list_new(16);
     for (;;) {
         errno = 0;
         struct dirent *ent = readdir(d);
         if (!ent) {
-            if (errno) {
-                failed = errno;
-                e = errno;
-            }
+            e = errno;
             break;
         }
         const char *t = ent->d_name;
@@ -1095,52 +964,36 @@ int v2b_list_dir(V *a, int site, V *out) {
         size_t tn = strlen(t);
         int cut;
         if (v2_utf8_valid((const uint8_t *)t, tn, &cut) != tn) {
-            Str *l = v2_lossy(t, tn);
+            Str *shown = v2_lossy(t, tn);
             Buf msg = {0}, hint = {0};
             v2_buf_str(&msg, "cannot list '");
             v2_shown_path(&msg, s->p, s->len);
             v2_buf_str(&msg, "': the name '");
-            v2_shown_path(&msg, l->p, l->len);
+            v2_shown_path(&msg, shown->p, shown->len);
             v2_buf_str(&msg, "' is not valid UTF-8 (\xEF\xBF\xBD marks what isn't), and V2's strings are: rename it");
             v2_buf_str(&hint, "to list such names as they are, keep them as bytes in a @py block: @py(d) { import os; "
                               "os.listdir(os.fsencode(d)) }, and open one there with os.path.join(os.fsencode(d), name)");
-            V lv = v2_obj(T_STR, l);
-            v2_rel(&lv);
-            for (size_t i = 0; i < cnt; i++) {
-                V nv = v2_obj(T_STR, names[i]);
-                v2_rel(&nv);
-            }
-            free(names);
+            v2_decref_obj(&shown->h);
+            v2_decref_obj(&l->h);
             closedir(d);
-            return io_fail(&msg, &hint);
+            return v2_io_fail(&msg, &hint);
         }
-        if (cnt == cap) names = v2_realloc(names, (cap *= 2) * sizeof *names);
-        names[cnt++] = v2_str_new(t, tn);
+        v2_list_push(l, v2_str(v2_str_new(t, tn)));
     }
     closedir(d);
-    if (failed) {
-        for (size_t i = 0; i < cnt; i++) {
-            V nv = v2_obj(T_STR, names[i]);
-            v2_rel(&nv);
-        }
-        free(names);
+    if (e) {
+        v2_decref_obj(&l->h);
         return file_error("list", s->p, s->len, e, NULL);
     }
-    qsort(names, cnt, sizeof *names, by_bytes);
-    List *l = v2_list_new(cnt);
-    for (size_t i = 0; i < cnt; i++) v2_list_push(l, v2_str(names[i]));
-    free(names);
+    qsort(l->items, l->len, sizeof(V), by_text);
     v2_put(out, v2_obj(T_LIST, l));
     return 0;
 }
 
-static int mkdir_(const char *p, size_t n) {
-    char *z;
-    int e = zpath(p, n, &z);
-    if (e) return e;
-    e = mkdir(z, 0777) ? errno : 0;
-    free(z);
-    return e;
+static __attribute__((noinline)) int mkdir_(const char *p, size_t n) {
+    char z[PATH_MAX];
+    int e = zpath(p, n, z);
+    return e ? e : mkdir(z, 0777) ? errno : 0;
 }
 
 /* fs::create_dir_all. */
@@ -1150,7 +1003,7 @@ static int create_dir_all(const char *p, size_t n) {
     if (!e) return 0;
     if (e != ENOENT) return is_dir_(p, n) ? 0 : e;
     size_t pn;
-    if (!parent(p, n, &pn)) return TREE_ERR;
+    if (!parent(p, n, &pn)) return e;
     e = create_dir_all(p, pn);
     if (e) return e;
     e = mkdir_(p, n);
@@ -1163,11 +1016,6 @@ int v2b_make_dir(V *a, int site, V *out) {
     Str *s;
     if (v2_arg_str(a[0], "make_dir", "path", &s) || shorthand("create", s->p, s->len)) return 1;
     int e = create_dir_all(s->p, s->len);
-    if (!e && !is_dir_(s->p, s->len)) {
-        struct stat st;
-        e = p_stat(s->p, s->len, &st, 1);
-        if (!e) e = ENOENT;
-    }
     if (e) return file_error("create", s->p, s->len, e, NULL);
     v2_put(out, V2_NULLV);
     return 0;
@@ -1179,12 +1027,9 @@ int v2b_remove_file(V *a, int site, V *out) {
     Str *s;
     if (v2_arg_str(a[0], "remove_file", "path", &s) || shorthand("remove", s->p, s->len) || slash_after_a_file("remove", s->p, s->len))
         return 1;
-    char *z;
-    int e = zpath(s->p, s->len, &z);
-    if (!e) {
-        e = unlink(z) ? errno : 0;
-        free(z);
-    }
+    char z[PATH_MAX];
+    int e = zpath(s->p, s->len, z);
+    if (!e && unlink(z)) e = errno;
     if (e) return file_error("remove", s->p, s->len, e, NULL);
     v2_put(out, V2_NULLV);
     return 0;

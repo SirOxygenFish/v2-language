@@ -1,7 +1,6 @@
 /* Errors: raising, traces, fields, did-you-mean and the uncaught report (INTERNALS 2.4, 5.9). */
 #include "v2rt.h"
 
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -30,21 +29,7 @@ static int set_err(Err *e) {
 }
 
 static int vfail(const char *kind, const char *hint, const char *fmt, va_list ap) {
-    char small[512];
-    va_list cp;
-    va_copy(cp, ap);
-    int n = vsnprintf(small, sizeof small, fmt, cp);
-    va_end(cp);
-    Str *msg;
-    if (n < (int)sizeof small) {
-        msg = v2_str_new(small, (size_t)n);
-    } else {
-        char *big = v2_alloc((size_t)n + 1);
-        vsnprintf(big, (size_t)n + 1, fmt, ap);
-        msg = v2_str_new(big, (size_t)n);
-        free(big);
-    }
-    Err *e = v2_error_new(v2_str_cstr(kind), msg, V2_NULLV);
+    Err *e = v2_error_new(v2_str_cstr(kind), v2_str_vfmt(fmt, ap), V2_NULLV);
     if (hint) e->hint = v2_str_cstr(hint);
     return set_err(e);
 }
@@ -146,13 +131,10 @@ int v2_error_field(Err *e, Str *name, V *out) {
     /* One from the runtime has its own place, frames and languages' fields (23.6). */
     const ErrX *x = e->x;
     int placed = x && x->file;
-    if (!strcmp(n, "type")) { e->kind->h.rc++; v2_put(out, v2_str(e->kind)); }
-    else if (!strcmp(n, "message")) { e->msg->h.rc++; v2_put(out, v2_str(e->msg)); }
-    else if (!strcmp(n, "file")) {
-        if (placed) *out = opt_str(x->file);
-        else if (s) { Str *d = v2_prog->files[s->file].display; d->h.rc++; v2_put(out, v2_str(d)); }
-        else *out = V2_NULLV;
-    } else if (!strcmp(n, "line")) *out = placed ? v2_int(x->line) : s ? v2_int(s->line) : V2_NULLV;
+    if (!strcmp(n, "type")) *out = opt_str(e->kind);
+    else if (!strcmp(n, "message")) *out = opt_str(e->msg);
+    else if (!strcmp(n, "file")) *out = opt_str(placed ? x->file : s ? v2_prog->files[s->file].display : NULL);
+    else if (!strcmp(n, "line")) *out = placed ? v2_int(x->line) : s ? v2_int(s->line) : V2_NULLV;
     else if (!strcmp(n, "col")) *out = placed ? v2_int(x->col) : s ? v2_int(s->col) : V2_NULLV;
     else if (!strcmp(n, "trace")) {
         int nf = x && x->nframes >= 0 ? x->nframes : e->ntrace;
@@ -171,10 +153,8 @@ int v2_error_field(Err *e, Str *name, V *out) {
     else if (!strcmp(n, "lang")) *out = opt_str(x ? x->lang : NULL);
     else if (!strcmp(n, "foreign_type")) *out = opt_str(x ? x->foreign_type : NULL);
     else if (!strcmp(n, "cause")) { v2_put(out, e->cause); v2_inc(*out); }
-    else if (!strcmp(n, "hint")) {
-        if (e->hint) { e->hint->h.rc++; v2_put(out, v2_str(e->hint)); }
-        else *out = V2_NULLV;
-    } else {
+    else if (!strcmp(n, "hint")) *out = opt_str(e->hint);
+    else {
         const char *s2 = v2_did_you_mean(n, FIELDS, 11);
         if (s2) return v2_fail("TypeError", "error has no field '%s' — did you mean '%s'?", n, s2);
         return v2_fail("TypeError", "error has no field '%s'", n);
@@ -216,17 +196,10 @@ static Cps folded(const char *s, size_t len) {
     Buf b = {0};
     for (size_t i = 0; i < n; i++) {
         if (d[i] >= 0x300 && d[i] <= 0x36F) continue;
-        Buf one = {0};
-        uint32_t c = d[i];
         /* char::to_lowercase, one char at a time (no final sigma) */
-        if (c == 0x3A3) v2_buf_str(&one, "\xCF\x83");
-        else {
-            Buf t = {0};
-            v2_utf8_put(&t, c);
-            v2_case(t.p, t.len, 0, &one);
-            free(t.p);
-        }
-        v2_buf_add(&b, one.p, one.len);
+        Buf one = {0};
+        v2_utf8_put(&one, d[i]);
+        v2_case(one.p, one.len, 0, &b);
         free(one.p);
     }
     free(d);
@@ -245,7 +218,7 @@ static Cps folded(const char *s, size_t len) {
     return out;
 }
 
-static int is_ascii(const char *s, size_t len) {
+int v2_is_ascii(const char *s, size_t len) {
     for (size_t i = 0; i < len; i++)
         if ((unsigned char)s[i] >= 0x80) return 0;
     return 1;
@@ -297,7 +270,7 @@ int v2_did_you_mean_n(const char *name, size_t nlen, const char *const *cands, c
     Cps target = lower(name, nlen);
     size_t tn = target.n;
     size_t limit = tn <= 5 ? 1 : ((tn + 2) / 3 < 3 ? (tn + 2) / 3 : 3);
-    int ascii = is_ascii(name, nlen);
+    int ascii = v2_is_ascii(name, nlen);
     Cps plain = {0}, composed = {0};
     int best = -1;
     size_t bd = 0;
@@ -305,7 +278,7 @@ int v2_did_you_mean_n(const char *name, size_t nlen, const char *const *cands, c
         const char *c = cands[k];
         size_t clen = lens[k];
         if (clen == nlen && memcmp(c, name, nlen) == 0) continue;
-        int both = ascii && is_ascii(c, clen);
+        int both = ascii && v2_is_ascii(c, clen);
         if (!both) {
             if (!composed.p) composed.p = v2_nfd(name, nlen, &composed.n);
             Cps cn = {0};
@@ -414,25 +387,19 @@ static void render_frames(Buf *out, const TraceEnt *trace, Str *const *texts, in
                 br = reps;
             }
         }
+        for (int k = 0; k < (bp ? bp : 1); k++) {
+            Buf b = {0};
+            v2_buf_str(&b, "at ");
+            put_frame(&b, trace, texts, i + k);
+            lines[nl++] = (Line){b.p, 1};
+        }
         if (bp) {
-            for (int k = 0; k < bp; k++) {
-                Buf b = {0};
-                v2_buf_str(&b, "at ");
-                put_frame(&b, trace, texts, i + k);
-                lines[nl++] = (Line){b.p, 1};
-            }
             Buf b = {0};
             if (bp == 1) v2_buf_fmt(&b, "... the frame above repeated %d more times", br - 1);
             else v2_buf_fmt(&b, "... the %d frames above repeated %d more times", bp, br - 1);
             lines[nl++] = (Line){b.p, (size_t)(bp * (br - 1))};
-            i += bp * br;
-        } else {
-            Buf b = {0};
-            v2_buf_str(&b, "at ");
-            put_frame(&b, trace, texts, i);
-            lines[nl++] = (Line){b.p, 1};
-            i++;
         }
+        i += bp ? bp * br : 1;
     }
     if (nl > 100) {
         size_t omitted = 0;
@@ -447,19 +414,25 @@ static void render_frames(Buf *out, const TraceEnt *trace, Str *const *texts, in
     free(lines);
 }
 
-/* v2_kind_text as the report shows it: a type is any text. */
-static void shown_kind(Buf *out, Err *e) {
+/* `Kind: first line` and a line break (the kind as text: a type is any); where the message goes on. */
+static const char *put_head(Buf *out, Err *e) {
     Buf kind = {0};
+    const char *p = e->msg->p, *ls = "";
+    size_t ln = 0;
+    next_line(&p, p + e->msg->len, &ls, &ln);
     v2_kind_text(&kind, e);
     v2_shown_path(out, kind.p, kind.len);
     free(kind.p);
+    v2_buf_str(out, ": ");
+    v2_shown_text(out, ls, ln);
+    v2_buf_str(out, "\n");
+    return p;
 }
 
 void v2_report(Err *e) {
     Buf out = {0};
-    const char *p = e->msg->p, *end = p + e->msg->len, *ls = "";
-    size_t ln = 0;
-    next_line(&p, end, &ls, &ln);
+    const char *p, *end = e->msg->p + e->msg->len, *ls;
+    size_t ln;
     /* One from the runtime has its own place and frames (23.6). */
     const ErrX *x = e->x;
     if (e->site >= 0 || (x && x->file)) {
@@ -469,10 +442,7 @@ void v2_report(Err *e) {
         int pad = placed ? x->pad : s->pad;
         if (placed) v2_buf_fmt(&out, "%s:%d:%d: ", x->file->p, x->line, x->col);
         else v2_buf_fmt(&out, "%s:%d:%d: ", v2_prog->files[s->file].display->p, s->line, s->col);
-        shown_kind(&out, e);
-        v2_buf_str(&out, ": ");
-        v2_shown_text(&out, ls, ln);
-        v2_buf_str(&out, "\n");
+        p = put_head(&out, e);
         v2_buf_str(&out, "    ");
         v2_buf_str(&out, text);
         v2_buf_str(&out, "\n    ");
@@ -480,10 +450,7 @@ void v2_report(Err *e) {
         v2_buf_str(&out, "^\n");
     } else {
         v2_buf_str(&out, "v2: ");
-        shown_kind(&out, e);
-        v2_buf_str(&out, ": ");
-        v2_shown_text(&out, ls, ln);
-        v2_buf_str(&out, "\n");
+        p = put_head(&out, e);
     }
     while (next_line(&p, end, &ls, &ln)) {
         v2_buf_str(&out, "    ");
@@ -501,14 +468,8 @@ void v2_report(Err *e) {
     V cause = e->cause;
     for (int k = 0; k < 8 && cause.t == T_ERROR; k++) {
         Err *c = (Err *)cause.o;
-        const char *q = c->msg->p, *qe = q + c->msg->len, *cl = "";
-        size_t cn = 0;
-        next_line(&q, qe, &cl, &cn);
         v2_buf_str(&out, "  caused by: ");
-        shown_kind(&out, c);
-        v2_buf_str(&out, ": ");
-        v2_shown_text(&out, cl, cn);
-        v2_buf_str(&out, "\n");
+        put_head(&out, c);
         if (c->x && c->x->nframes >= 0) render_frames(&out, NULL, c->x->frames, c->x->nframes, "    ");
         else if (c->site >= 0) render_frames(&out, c->trace, NULL, c->ntrace, "    ");
         cause = c->cause;

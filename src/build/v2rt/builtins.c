@@ -50,7 +50,7 @@ void v2_share_last_bytes(volatile unsigned char *any, volatile unsigned char *er
     flush_at = wrote_at;
 }
 
-static double now(void) {
+double v2_now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
@@ -70,38 +70,27 @@ _Noreturn static void broken_pipe(void) {
     _exit(141);
 }
 
-int v2_write_all(int fd, const char *p, size_t n) {
-    while (n) {
-        ssize_t w = write(fd, p, n);
-        if (w < 0) {
-            if (errno == EINTR) continue;
-            return errno;
-        }
-        if (w == 0) return EIO;
-        p += w;
-        n -= (size_t)w;
+/* p's n bytes to fd: 0 or the errno; *done: how many went. */
+static int write_on(int fd, const char *p, size_t n, size_t *done) {
+    for (*done = 0; *done < n;) {
+        ssize_t w = write(fd, p + *done, n - *done);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return w ? errno : EIO;
+        *done += (size_t)w;
     }
     return 0;
+}
+
+int v2_write_all(int fd, const char *p, size_t n) {
+    size_t done;
+    return write_on(fd, p, n, &done);
 }
 
 /* Write what is held, keeping what stdout didn't take; the lock is held. A closed stdout takes
  * everything, as Rust's does. */
 static int drain_locked(void) {
-    size_t done = 0;
-    int e = 0;
-    while (done < out_len) {
-        ssize_t w = write(1, out_buf + done, out_len - done);
-        if (w < 0) {
-            if (errno == EINTR) continue;
-            e = errno;
-            break;
-        }
-        if (w == 0) {
-            e = EIO;
-            break;
-        }
-        done += (size_t)w;
-    }
+    size_t done;
+    int e = write_on(1, out_buf, out_len, &done);
     if (e == EBADF) {
         e = 0;
         done = out_len;
@@ -147,9 +136,7 @@ void v2_stop_signals(int how, sigset_t *old) {
 static int out_raise(int e) {
     if (!e) return 0;
     if (e == EPIPE) broken_pipe();
-    pthread_mutex_lock(&out_mu);
-    out_len = 0;
-    pthread_mutex_unlock(&out_mu);
+    v2_out_drop();
     return v2_fail("IOError", "cannot write to stdout: %s", v2_strerror(e));
 }
 
@@ -171,13 +158,14 @@ static inline __attribute__((always_inline)) void hold(const char *p, size_t n) 
     out_len += n;
 }
 
-int v2_out(const char *p, size_t n) {
+/* `soon`: without a wait for more of it. */
+static inline __attribute__((always_inline)) int put_out(const char *p, size_t n, int soon) {
     if (out_tty < 0) out_tty = isatty(1);
     int ne = native_first();
     if (ne) return out_raise(ne);
     pthread_mutex_lock(&out_mu);
     hold(p, n);
-    if (!out_tty && out_len < OUT_CAP && now() - last_flush < 0.1) {
+    if (!soon && !out_tty && out_len < OUT_CAP && v2_now() - last_flush < 0.1) {
         if (!flusher_up) {
             pthread_t t;
             sigset_t old;
@@ -192,28 +180,21 @@ int v2_out(const char *p, size_t n) {
         return 0;
     }
     int e = drain_locked();
-    last_flush = now();
+    last_flush = v2_now();
     pthread_mutex_unlock(&out_mu);
     return out_raise(e);
 }
 
+int v2_out(const char *p, size_t n) { return put_out(p, n, 0); }
+
 /* p, and what is held before it, written now: input()'s prompt. */
-int v2_out_now(const char *p, size_t n) {
-    int ne = native_first();
-    if (ne) return out_raise(ne);
-    pthread_mutex_lock(&out_mu);
-    hold(p, n);
-    int e = drain_locked();
-    last_flush = now();
-    pthread_mutex_unlock(&out_mu);
-    return out_raise(e);
-}
+int v2_out_now(const char *p, size_t n) { return put_out(p, n, 1); }
 
 /* Write what is held: 0, or the errno (it stays held). */
 static int held_flush(void) {
     pthread_mutex_lock(&out_mu);
     int e = out_len ? drain_locked() : 0;
-    last_flush = now();
+    last_flush = v2_now();
     pthread_mutex_unlock(&out_mu);
     return e;
 }
@@ -515,12 +496,6 @@ static void *thread_main(void *code) {
  * printed, and the program ends by the signal, which a shell shows as 128 + its number. */
 extern volatile pid_t v2_exec_group;
 
-static double since(const struct timespec *t0) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (double)(t.tv_sec - t0->tv_sec) + (double)(t.tv_nsec - t0->tv_nsec) / 1e9;
-}
-
 void v2_kill_session(pid_t sid);
 
 /* The settings of stdin, stdout and stderr that were terminals when the program started, which
@@ -564,17 +539,16 @@ static void stop(int sig) {
     /* What is held goes out under the output lock, so no other writer has it half written; all
      * of it within half a second, as v2's interrupt path waits at most that long for a reader
      * that stopped reading (this thread may be the one stopped inside a write, holding it). */
-    struct timespec t0;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
+    double t0 = v2_now();
     int locked = 0;
-    while (!(locked = pthread_mutex_trylock(&out_mu) == 0) && since(&t0) < 0.5) {
+    while (!(locked = pthread_mutex_trylock(&out_mu) == 0) && v2_now() - t0 < 0.5) {
         struct timespec ts = {0, 10 * 1000 * 1000};
         nanosleep(&ts, NULL);
     }
     if (locked) {
         size_t n = out_buf ? out_len : 0, done = 0;
         while (done < n) {
-            int left = (int)((0.5 - since(&t0)) * 1000);
+            int left = (int)((0.5 - (v2_now() - t0)) * 1000);
             struct pollfd pf = {1, POLLOUT, 0};
             if (left <= 0 || poll(&pf, 1, left) <= 0) break;
             size_t k = n - done < 4096 ? n - done : 4096;
@@ -604,7 +578,7 @@ static void stop(int sig) {
 void v2_setup(int argc, char **argv, const Program *p) {
     v2_prog = p;
     v2_dict_setup();
-    last_flush = now();
+    last_flush = v2_now();
     g_argc = argc;
     g_argv = argv;
     v2_builtins = v2_frame(p->builtin_layout, NULL);
@@ -691,7 +665,7 @@ int v2b_print(V *a, int site, V *out) {
         V v = values->items[i];
         if (v.t == T_STR) v2_buf_add(&b, ((Str *)v.o)->p, ((Str *)v.o)->len);
         else if (v.t == T_INT) v2_buf_int(&b, v.i);
-        else if (v2_repr(&b, v, 0, site)) {
+        else if (v2_repr(&b, v, site)) {
             free(b.p);
             return 1;
         }
@@ -893,8 +867,7 @@ int v2b_float(V *a, int site, V *out) {
     return v2_fail("TypeError", "float() can't convert %s", v2_type_name(x));
 }
 
-int v2_range_bounds(V *g, int n, int site, int64_t *start, int64_t *step, uint64_t *count) {
-    (void)site;
+int v2_range_bounds(V *g, int n, int64_t *start, int64_t *step, uint64_t *count) {
     V s = v2_int(0), e, st = v2_int(1);
     if (n == 0) return v2_fail("ArityError", "range() missing required argument 'end'");
     if (n == 1) e = g[0];
@@ -917,10 +890,11 @@ int v2_range_bounds(V *g, int n, int site, int64_t *start, int64_t *step, uint64
 }
 
 int v2b_range(V *a, int site, V *out) {
+    (void)site;
     List *given = (List *)a[0].o;
     int64_t start, step;
     uint64_t count;
-    if (v2_range_bounds(given->items, (int)given->len, site, &start, &step, &count)) return 1;
+    if (v2_range_bounds(given->items, (int)given->len, &start, &step, &count)) return 1;
     if (count > 100000000ULL)
         return v2_fail_hint("ValueError", "for a long loop, write for i in 0..n, which makes no list", "range too large: a list of %llu items (100000000 at most)", (unsigned long long)count);
     List *l = v2_list_try((size_t)count);
@@ -1137,22 +1111,8 @@ int v2b_round(V *a, int site, V *out) {
     if (a[0].t != T_FLOAT) return v2_fail("TypeError", "round() argument 'x' must be an int or float, got %s", v2_type_name(a[0]));
     double x = a[0].f;
     if (digits == 0) {
-        char buf[512];
-        if (isfinite(x)) {
-            snprintf(buf, sizeof buf, "%.0f", x);
-            char *end;
-            errno = 0;
-            long long n = strtoll(buf, &end, 10);
-            if (!errno && !*end) {
-                v2_put(out, v2_int(n));
-                return 0;
-            }
-        }
-        Buf b = {0};
-        v2_float_text(&b, x);
-        v2_fail("ValueError", "cannot convert %s to int", b.p);
-        free(b.p);
-        return 1;
+        V whole = v2_float(rint(x)); /* (half to even) */
+        return v2b_int(&whole, site, out);
     }
     if (digits >= 324 || !isfinite(x)) {
         v2_put(out, a[0]);
@@ -1175,8 +1135,7 @@ int v2b_div(V *a, int site, V *out) {
     if (v2_arg_int(a[0], "div", "a", &x) || v2_arg_int(a[1], "div", "b", &y)) return 1;
     if (y == 0) return v2_fail("ValueError", "division by zero");
     if (x == INT64_MIN && y == -1) return v2_fail("ValueError", "integer overflow in div()");
-    int64_t q = x / y;
-    v2_put(out, v2_int(x % y != 0 && ((x < 0) != (y < 0)) ? q - 1 : q));
+    v2_put(out, v2_int(v2_div(x, y)));
     return 0;
 }
 

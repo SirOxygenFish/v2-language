@@ -357,44 +357,32 @@ int v2_no_pop(int site) {
 }
 
 /* x[a:b] like Python (5.4) */
-static int bound(V *v, int *has, int64_t *b) {
-    *has = 0;
-    if (v->t == T_EMPTY) return 0;
-    if (v->t != T_INT) return v2_fail("TypeError", "slice bounds must be int, got %s", v2_type_name(*v));
-    *has = 1;
-    *b = v->i;
-    return 0;
-}
-
-static size_t fix(int has, int64_t b, size_t def, size_t len) {
-    if (!has) return def;
-    if (b < 0) {
-        int64_t k = b + (int64_t)len;
-        return k < 0 ? 0 : (size_t)k;
-    }
-    return (uint64_t)b < len ? (size_t)b : len;
+static size_t bound(const V *v, size_t none, size_t len) {
+    if (v->t == T_EMPTY) return none;
+    int64_t b = v->i < 0 ? v->i + (int64_t)len : v->i;
+    return b < 0 ? 0 : (uint64_t)b < len ? (size_t)b : len;
 }
 
 int v2_slice(V *o, V *lo, V *hi, int site, V *out) {
-    int hl, hh;
-    int64_t a, b;
+    const V *bad = lo->t != T_EMPTY && lo->t != T_INT ? lo : hi->t != T_EMPTY && hi->t != T_INT ? hi : NULL;
     int r = 0;
     V res = V2_NULLV;
-    if (bound(lo, &hl, &a) || bound(hi, &hh, &b)) r = 1;
-    else if (o->t == T_LIST) {
+    if (bad) {
+        r = v2_fail("TypeError", "slice bounds must be int, got %s", v2_type_name(*bad));
+    } else if (o->t == T_LIST) {
         List *l = (List *)o->o;
-        size_t x = fix(hl, a, 0, l->len), y = fix(hh, b, l->len, l->len);
+        size_t x = bound(lo, 0, l->len), y = bound(hi, l->len, l->len);
         if (y < x) y = x;
         res = v2_obj(T_LIST, v2_list_from(l->items + x, y - x));
     } else if (o->t == T_BYTES) {
         Bytes *bs = (Bytes *)o->o;
-        size_t x = fix(hl, a, 0, bs->len), y = fix(hh, b, bs->len, bs->len);
+        size_t x = bound(lo, 0, bs->len), y = bound(hi, bs->len, bs->len);
         if (y < x) y = x;
         res = v2_obj(T_BYTES, v2_bytes_new(bs->p + x, y - x));
     } else if (o->t == T_STR) {
         Str *s = (Str *)o->o;
         size_t len = (size_t)v2_str_chars(s);
-        size_t x = fix(hl, a, 0, len), y = fix(hh, b, len, len);
+        size_t x = bound(lo, 0, len), y = bound(hi, len, len);
         if (y < x) y = x;
         size_t p = v2_str_byte(s, (int64_t)x), q = v2_str_byte(s, (int64_t)y);
         Str *n = v2_str_new(s->p + p, q - p);
@@ -415,28 +403,6 @@ int v2_slice(V *o, V *lo, V *hi, int site, V *out) {
 
 /* -- x op= y (5.3) ------------------------------------------------------------------------------ */
 
-int v2_get_old(Frame *env, Frame *at, uint32_t i, int name, V *out) {
-    if (at && at->s[i].t != T_EMPTY) {
-        v2_put(out, at->s[i]);
-        v2_inc(*out);
-        return 0;
-    }
-    /* by name, as a read; undeclared: the assignment's NameError */
-    for (Frame *f = env; f; f = f->parent) {
-        const Layout *l = f->l;
-        for (int j = 0; j < l->n; j++) {
-            if (f->s[j].t != T_EMPTY && l->names[j]->len == v2_prog->names[name].name->len &&
-                !memcmp(l->names[j]->p, v2_prog->names[name].name->p, l->names[j]->len)) {
-                v2_put(out, f->s[j]);
-                v2_inc(*out);
-                return 0;
-            }
-        }
-    }
-    v2_not_declared(env, name, 1);
-    return v2_raise(v2_prog->names[name].site);
-}
-
 static int plus_str(int op, V *old, V *rhs) { return op == OP_ADD && old->t == T_STR && rhs->t == T_STR; }
 
 /* `x += piece` of two strings where the slot still holds x: added there (5.10), 1; else 0 and
@@ -448,14 +414,6 @@ static inline __attribute__((always_inline)) int append_here(V *slot, V *old, V 
     v2_str_append(slot, piece->p, piece->len);
     v2_rel(rhs);
     return 1;
-}
-
-int v2_compound_store(Frame *env, Frame *at, uint32_t i, int op, int opsite, int name, V *old, V *rhs) {
-    if (at && plus_str(op, old, rhs) && append_here(&at->s[i], old, rhs)) return 0;
-    V r;
-    if (v2_binop(op, old, rhs, opsite, -1, -1, &r)) return 1;
-    if (at) return v2_assign(env, at, i, &r, name);
-    return v2_assign_name(env, &r, name);
 }
 
 int v2_compound_slot(V *s, int op, int opsite, V *old, V *rhs) {
@@ -508,24 +466,21 @@ static void regs_out(Frame *f, const RegScopes *rs, V *L, V *a) {
     if (rs) regs_out(R, rs, L, a);                      \
     return e_
 
-int v2_lookup_r(Frame *env, const RegScopes *rs, V *L, V *a, int name, V *out) { ON_FRAMES(v2_lookup(R, name, out)); }
-
-int v2_assign_r(Frame *env, const RegScopes *rs, V *L, V *a, Frame *at, int hops, uint32_t i, V *v, int name) {
-    ON_FRAMES(v2_assign(R, at ? at : v2_up(R, hops), i, v, name));
-}
+int v2_lookup_r(Frame *env, const RegScopes *rs, V *L, V *a, int name, V *out) { ON_FRAMES(v2_lookup(R, name, 0, out)); }
 
 int v2_assign_name_r(Frame *env, const RegScopes *rs, V *L, V *a, V *v, int name) { ON_FRAMES(v2_assign_name(R, v, name)); }
 
-int v2_get_old_r(Frame *env, const RegScopes *rs, V *L, V *a, int name, V *out) { ON_FRAMES(v2_get_old(R, NULL, 0, name, out)); }
+int v2_get_old_r(Frame *env, const RegScopes *rs, V *L, V *a, int name, V *out) { ON_FRAMES(v2_lookup(R, name, 1, out)); }
 
 int v2_compound_store_r(Frame *env, const RegScopes *rs, V *L, V *a, int op, int opsite, int name, V *old, V *rhs) {
-    ON_FRAMES(v2_compound_store(R, NULL, 0, op, opsite, name, old, rhs));
+    V r;
+    if (v2_binop(op, old, rhs, opsite, -1, -1, &r)) return 1;
+    return v2_assign_name_r(env, rs, L, a, &r, name);
 }
 
-int v2_compound_r(Frame *env, const RegScopes *rs, V *L, V *a, V *s, Frame *at, int hops, uint32_t i, int op, int opsite, int name, V *old, V *rhs) {
+int v2_compound_r(Frame *env, const RegScopes *rs, V *L, V *a, V *s, int op, int opsite, int name, V *old, V *rhs) {
     int c = v2_compound_slot(s, op, opsite, old, rhs);
-    if (c != 2) return c;
-    return v2_assign_r(env, rs, L, a, at, hops, i, rhs, name);
+    return c != 2 ? c : v2_assign_name_r(env, rs, L, a, rhs, name);
 }
 
 int v2_compound_member(V *o, Str *name, int op, int site, int opsite, V *old, V *rhs) {
@@ -569,24 +524,18 @@ _Static_assert(IT_FOREIGN == V2_IT_FOREIGN && IT_LIST == 0, "v2rt.h's V2_IT_FORE
 
 int v2_iter_init(V *x, Iter *it, int site, int hint, const char *pairs, const char *pairs_hint) {
     it->i = 0;
-    /* A handle's items come from its language as the loop goes (11.4); `for k, v in h.items()`
-     * is the TypeError a list's is. */
-    if (V2_HANDLE(*x) && !pairs) {
-        v2_foreign_iter(it, site);
-        return 0;
-    }
-    if (V2_HANDLE(*x)) {
+    if (pairs && (V2_HANDLE(*x) || x->t == T_LIST)) {
         v2_fail_hint("TypeError", pairs_hint, "%s", pairs);
         v2_rel(x);
         return v2_raise(site);
     }
+    /* (A handle's items come from its language as the loop goes: 11.4.) */
+    if (V2_HANDLE(*x)) {
+        v2_foreign_iter(it, site);
+        return 0;
+    }
     switch (x->t) {
     case T_LIST: {
-        if (pairs) {
-            v2_fail_hint("TypeError", pairs_hint, "%s", pairs);
-            v2_rel(x);
-            return v2_raise(site);
-        }
         List *l = (List *)x->o;
         it->kind = IT_LIST;
         it->n = l->len;
@@ -691,7 +640,7 @@ int v2_iter_next_slow(V *x, Iter *it, int two, V *a, V *b) {
 int v2_range_iter(V *args, int n, Iter *it) {
     int64_t start, step;
     uint64_t count;
-    int r = v2_range_bounds(args, n, -1, &start, &step, &count);
+    int r = v2_range_bounds(args, n, &start, &step, &count);
     for (int k = 0; k < n; k++) v2_rel(&args[k]);
     if (r) return 1;
     it->kind = IT_RANGE;

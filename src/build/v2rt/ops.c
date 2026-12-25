@@ -220,11 +220,6 @@ static int int_pow(int64_t base, int64_t exp, V *out) {
         v2_put(out, v2_float(pow((double)base, (double)exp)));
         return 0;
     }
-    if (exp > 4294967295LL) {
-        if (base == 0 || base == 1) { v2_put(out, v2_int(base)); return 0; }
-        if (base == -1) { v2_put(out, v2_int(exp % 2 == 0 ? 1 : -1)); return 0; }
-        return overflow("**");
-    }
     int64_t r = 1, b = base;
     uint64_t e = (uint64_t)exp;
     /* checked_pow: square and multiply, failing on any overflow on the way */
@@ -313,9 +308,7 @@ static int binop(int op, V a, V b, V *r) {
     case OP_REM:
         if (a.t == T_INT && b.t == T_INT) {
             if (b.i == 0) return v2_fail("ValueError", "division by zero");
-            int64_t m = b.i == -1 ? 0 : a.i % b.i;
-            if (m != 0 && ((m < 0) != (b.i < 0))) m += b.i;
-            v2_put(r, v2_int(m));
+            v2_put(r, v2_int(v2_mod(a.i, b.i)));
             return 0;
         }
         if (num(a, &x) && num(b, &y)) {

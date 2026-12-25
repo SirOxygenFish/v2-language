@@ -5,7 +5,6 @@
 #include <float.h>
 
 #include <math.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/auxv.h>
@@ -174,14 +173,6 @@ static void *arr_grow(void *p, size_t old, size_t bytes, int own) {
     return q;
 }
 
-static void drop_v(V v) {
-    if (V2_ISOBJ(v.t)) v2_decref_obj(v.o);
-}
-
-static void drop_o(Obj *o) {
-    if (o) v2_decref_obj(o);
-}
-
 /* A key is most often one written in the program: no write to the count that all its uses share. */
 static void drop_key(Str *k) {
     if (k->h.rc < V2_IMMORTAL / 2) v2_decref_obj(&k->h);
@@ -201,8 +192,6 @@ static inline __attribute__((always_inline)) void dict_arrays_free(Dict *d) {
     free(d->idx);
 }
 
-void v2_dict_arrays_free(Dict *d) { dict_arrays_free(d); }
-
 void v2_free_flat(Obj *o) {
     List *l = o->kind == T_LIST ? (List *)o : NULL;
     Dict *d = l ? NULL : (Dict *)o;
@@ -220,8 +209,13 @@ void v2_free_flat(Obj *o) {
     v2_obj_free(o);
 }
 
-static void free_one(Obj *o) {
-    if (o->gc) v2_gc_forget(o);
+static inline __attribute__((always_inline)) void let(V v, int plain) {
+    if (!(plain && V2_ISOBJ(v.t) && v2_container(v.o))) v2_dec(v);
+}
+
+/* What o holds is let go of, and its arrays are freed. `plain`: o is garbage, and a container in it is too, or has the
+ * reference taken off its count already (gc.c). */
+static inline __attribute__((always_inline)) void let_go(Obj *o, int plain) {
     switch (o->kind) {
     case T_BYTES: break;
     case T_FOREIGN:
@@ -229,7 +223,7 @@ static void free_one(Obj *o) {
         break;
     case T_LIST: {
         List *l = (List *)o;
-        for (V *x = l->items, *end = x + l->len; x < end; x++) drop_v(*x);
+        for (V *x = l->items, *end = x + l->len; x < end; x++) let(*x, plain);
         v2_items_free(l);
         break;
     }
@@ -238,7 +232,7 @@ static void free_one(Obj *o) {
         for (DEnt *e = d->e, *end = e + d->used; e < end; e++) {
             if (e->k) {
                 drop_key(e->k);
-                drop_v(e->v);
+                let(e->v, plain);
             }
         }
         dict_arrays_free(d);
@@ -246,19 +240,19 @@ static void free_one(Obj *o) {
     }
     case T_FUNC: {
         Func *f = (Func *)o;
-        if (f->env) drop_o(&f->env->h);
+        if (!plain && f->env) v2_decref_obj(&f->env->h);
         break;
     }
     case T_ERROR: {
         Err *e = (Err *)o;
-        drop_o(&e->kind->h);
-        drop_o(&e->msg->h);
-        drop_v(e->data);
-        drop_v(e->cause);
-        if (e->hint) drop_o(&e->hint->h);
-        if (e->detail) drop_o(&e->detail->h);
+        v2_decref_obj(&e->kind->h);
+        v2_decref_obj(&e->msg->h);
+        let(e->data, plain);
+        let(e->cause, plain);
+        if (e->hint) v2_decref_obj(&e->hint->h);
+        if (e->detail) v2_decref_obj(&e->detail->h);
         for (int i = 0; i < e->ntrace; i++)
-            if (e->trace[i].name) drop_o(&e->trace[i].name->h);
+            if (e->trace[i].name) v2_decref_obj(&e->trace[i].name->h);
         v2_arr_free(e->trace, (size_t)e->ntrace * sizeof(TraceEnt));
         if (V2_CARRY && e->x) v2_errx_free(e->x);
         break;
@@ -266,13 +260,20 @@ static void free_one(Obj *o) {
     case T_FRAME: {
         Frame *f = (Frame *)o;
         for (int i = 0; i < f->l->n; i++)
-            if (f->s[i].t != T_EMPTY) drop_v(f->s[i]);
-        if (f->parent) drop_o(&f->parent->h);
+            if (f->s[i].t != T_EMPTY) let(f->s[i], plain);
+        if (!plain && f->parent) v2_decref_obj(&f->parent->h);
         break;
     }
     }
+}
+
+static void free_one(Obj *o) {
+    if (o->gc) v2_gc_forget(o);
+    let_go(o, 0);
     v2_obj_free(o);
 }
+
+void v2_let_go_plain(Obj *o) { let_go(o, 1); }
 
 int v2_freeing(void) { return freeing; }
 
@@ -899,15 +900,15 @@ void v2_dict_put(Dict *d, Str *k, V v) {
     }
     V old = d->e[j].v;
     v2_put(&d->e[j].v, v);
-    drop_v(old);
-    drop_o(&k->h);
+    v2_dec(old);
+    v2_decref_obj(&k->h);
 }
 
 int v2_dict_remove(Dict *d, Str *k, V *out) {
     size_t pos = 0;
     long j = find(d, k, hash_of(k), &pos);
     if (j < 0) return 0;
-    drop_o(&d->e[j].k->h);
+    v2_decref_obj(&d->e[j].k->h);
     d->e[j].k = NULL;
     v2_put(out, d->e[j].v);
     d->n--;
@@ -1004,22 +1005,25 @@ void v2_buf_int(Buf *b, int64_t i) {
     v2_buf_add(b, t, v2_int_text(t, i));
 }
 
+/* What fmt gives, at b's end; none of what goes in may be b's own text. */
+static void buf_vfmt(Buf *b, const char *fmt, va_list ap) {
+    va_list again;
+    va_copy(again, ap);
+    v2_buf_room(b, 63);
+    size_t left = b->cap - b->len, n = (size_t)vsnprintf(b->p + b->len, left, fmt, ap);
+    if (n >= left) {
+        v2_buf_room(b, n);
+        vsnprintf(b->p + b->len, n + 1, fmt, again);
+    }
+    va_end(again);
+    b->len += n;
+}
+
 void v2_buf_fmt(Buf *b, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    char small[256];
-    int n = vsnprintf(small, sizeof small, fmt, ap);
+    buf_vfmt(b, fmt, ap);
     va_end(ap);
-    if (n < (int)sizeof small) {
-        v2_buf_add(b, small, (size_t)n);
-        return;
-    }
-    char *big = v2_alloc((size_t)n + 1);
-    va_start(ap, fmt);
-    vsnprintf(big, (size_t)n + 1, fmt, ap);
-    va_end(ap);
-    v2_buf_add(b, big, (size_t)n);
-    free(big);
 }
 
 Str *v2_buf_take(Buf *b) {
@@ -1030,9 +1034,15 @@ Str *v2_buf_take(Buf *b) {
     return s;
 }
 
+Str *v2_str_vfmt(const char *fmt, va_list ap) {
+    Buf b = {0};
+    buf_vfmt(&b, fmt, ap);
+    return v2_buf_take(&b);
+}
+
 /* -- floats as Rust's {:?} prints them (5.10) -------------------------------------------------- */
 
-/* `v2_shortest` in whole numbers, for 1e-5 <= x < 2^53; 0 when x is another. With x = m / 2^s, the
+/* `shortest` in whole numbers, for 1e-5 <= x < 2^53; 0 when x is another. With x = m / 2^s, the
  * decimals of k places nearest to x are N / 10^k for N next to x * 10^k. One reads back as x when it is
  * within half a step of m: |2m * 10^k - N * 2^(s+1)| < 10^k. (Never at half a step: that point has more
  * decimals than x, which is exact sooner.) The first k with one is the shortest form. All of it fits:
@@ -1070,7 +1080,7 @@ static int shortest_exact(double x, char *digits, int *e10, int even) {
 /* The shortest digits that read back as x (x > 0, finite), and the exponent e with
  * x = 0.DIGITS * 10^e. Exactly halfway between two such forms, Rust's {:?} rounds away from
  * zero and serde_json's writer (to_json) to even: `even` picks the second. */
-int v2_shortest(double x, char *digits, int *e10, int even) {
+static int shortest(double x, char *digits, int *e10, int even) {
     int quick = shortest_exact(x, digits, e10, even);
     if (quick) return quick;
     char buf[64];
@@ -1175,7 +1185,7 @@ int v2_shortest(double x, char *digits, int *e10, int even) {
 }
 
 /* The n digits d with the point after the first e of them: 0.0012, 1200.0, 12.5. */
-void v2_plain_digits(Buf *b, const char *d, int n, int e) {
+static void plain_digits(Buf *b, const char *d, int n, int e) {
     if (e <= 0) {
         v2_buf_str(b, "0.");
         for (int i = 0; i < -e; i++) v2_buf_add(b, "0", 1);
@@ -1191,15 +1201,9 @@ void v2_plain_digits(Buf *b, const char *d, int n, int e) {
     }
 }
 
-void v2_float_text(Buf *b, double x) {
-    if (isnan(x)) {
-        v2_buf_str(b, "nan");
-        return;
-    }
-    if (isinf(x)) {
-        v2_buf_str(b, x > 0 ? "inf" : "-inf");
-        return;
-    }
+/* x, finite, as Rust's {:?} writes it, or (`json`) as serde_json does: a tie to even, plain digits from 1e-5 on, a + before
+ * an exponent. */
+void v2_finite_text(Buf *b, double x, int json) {
     if (x == 0.0) {
         v2_buf_str(b, signbit(x) ? "-0.0" : "0.0");
         return;
@@ -1210,35 +1214,32 @@ void v2_float_text(Buf *b, double x) {
     }
     char d[32];
     int e;
-    int n = v2_shortest(x, d, &e, 0);
-    if (x >= 1e-4 && x < 1e16) {
-        v2_plain_digits(b, d, n, e);
-    } else {
-        v2_buf_add(b, d, 1);
-        if (n > 1) {
-            v2_buf_add(b, ".", 1);
-            v2_buf_add(b, d + 1, (size_t)(n - 1));
-        }
-        v2_buf_fmt(b, "e%d", e - 1);
+    int n = shortest(x, d, &e, json);
+    if (x >= (json ? 1e-5 : 1e-4) && x < 1e16) {
+        plain_digits(b, d, n, e);
+        return;
     }
+    v2_buf_add(b, d, 1);
+    if (n > 1) {
+        v2_buf_add(b, ".", 1);
+        v2_buf_add(b, d + 1, (size_t)(n - 1));
+    }
+    v2_buf_fmt(b, json ? "e%+d" : "e%d", e - 1);
+}
+
+void v2_float_text(Buf *b, double x) {
+    if (isfinite(x)) v2_finite_text(b, x, 0);
+    else v2_buf_str(b, isnan(x) ? "nan" : x > 0 ? "inf" : "-inf");
 }
 
 /* -- quoting (5.10) ---------------------------------------------------------------------------- */
 
 void v2_quoted(Buf *b, const char *s, size_t n) {
     v2_buf_add(b, "\"", 1);
-    /* Code points first: a joiner looks at its neighbours. */
-    size_t cap = n + 1, m = 0;
-    uint32_t small[256];
-    uint32_t *cps = cap <= 256 ? small : v2_alloc(cap * sizeof(uint32_t));
-    for (size_t i = 0; i < n;) cps[m++] = v2_utf8_next(s, n, &i);
-    size_t byte = 0;
-    for (size_t k = 0; k < m; k++) {
-        uint32_t c = cps[k];
-        size_t start = byte;
-        size_t tmp = byte;
-        v2_utf8_next(s, n, &tmp);
-        byte = tmp;
+    uint32_t last = 0;
+    for (size_t i = 0; i < n;) {
+        size_t start = i;
+        uint32_t before = last, c = last = v2_utf8_next(s, n, &i);
         switch (c) {
         case '"': v2_buf_str(b, "\\\""); continue;
         case '\\': v2_buf_str(b, "\\\\"); continue;
@@ -1247,10 +1248,11 @@ void v2_quoted(Buf *b, const char *s, size_t n) {
         case '\t': v2_buf_str(b, "\\t"); continue;
         }
         if (c == 0x200C || c == 0x200D) {
-            int before = k > 0 && cps[k - 1] >= 0x80 && !v2_is_space(cps[k - 1]);
-            int after = k + 1 < m && cps[k + 1] >= 0x80 && !v2_is_space(cps[k + 1]);
-            if (before && after) {
-                v2_buf_add(b, s + start, byte - start);
+            /* A joiner stays as it is between two characters it can join. */
+            size_t j = i;
+            uint32_t after = i < n ? v2_utf8_next(s, n, &j) : 0;
+            if (before >= 0x80 && !v2_is_space(before) && after >= 0x80 && !v2_is_space(after)) {
+                v2_buf_add(b, s + start, i - start);
                 continue;
             }
         }
@@ -1260,9 +1262,8 @@ void v2_quoted(Buf *b, const char *s, size_t n) {
             v2_buf_fmt(b, "\\u{%x}", c);
             continue;
         }
-        v2_buf_add(b, s + start, byte - start);
+        v2_buf_add(b, s + start, i - start);
     }
-    if (cps != small) free(cps);
     v2_buf_add(b, "\"", 1);
 }
 
@@ -1292,23 +1293,10 @@ static void bytes_repr(Buf *b, Bytes *x) {
 
 #define MAX_VALUE_DEPTH 1000
 
-typedef struct Path {
-    Obj **at;
-    size_t n, cap;
-} Path;
-
-static int on_path(Path *p, Obj *o) {
-    for (size_t i = 0; i < p->n; i++)
-        if (p->at[i] == o) return 1;
+static int on_path(Objs *path, Obj *o) {
+    for (size_t i = 0; i < path->n; i++)
+        if (path->p[i] == o) return 1;
     return 0;
-}
-
-static void path_push(Path *p, Obj *o) {
-    if (p->n == p->cap) {
-        p->cap = p->cap ? p->cap * 2 : 16;
-        p->at = v2_realloc(p->at, p->cap * sizeof(Obj *));
-    }
-    p->at[p->n++] = o;
 }
 
 /* Where the str() in progress is: a handle's text is asked of its language there (11.3). */
@@ -1316,7 +1304,7 @@ static int repr_site;
 
 /* Another language's object may run V2's code to give its text, and that code may change what is being printed. So a
  * program that carries the runtime prints a copy of each container, made when its text begins, as a run does. */
-static int repr_at(Buf *b, V v, Path *path) {
+static int repr_at(Buf *b, V v, Objs *path) {
     V held = V2_NULLV;
     if (V2_FOREIGN(v)) return v2_foreign_str(b, v, repr_site);
     switch (v.t) {
@@ -1339,58 +1327,32 @@ static int repr_at(Buf *b, V v, Path *path) {
         v2_buf_add(b, e->msg->p, e->msg->len);
         return 0;
     }
-    case T_LIST: {
-        List *l = (List *)v.o;
-        if (on_path(path, v.o)) {
-            v2_buf_str(b, "[...]");
-            return 0;
-        }
-        if (path->n >= MAX_VALUE_DEPTH) return v2_fail("RecursionError", "value nested too deeply (or cyclic)");
-        path_push(path, v.o);
-        if (V2_CARRY) {
-            v2m_list_copy(&v, NULL, repr_site, &held);
-            l = (List *)held.o;
-        }
-        v2_buf_add(b, "[", 1);
-        for (size_t i = 0; i < l->len; i++) {
-            if (i) v2_buf_str(b, ", ");
-            if (repr_at(b, l->items[i], path)) {
-                v2_rel(&held);
-                return 1;
-            }
-        }
-        v2_rel(&held);
-        v2_buf_add(b, "]", 1);
-        path->n--;
-        return 0;
-    }
+    case T_LIST:
     case T_DICT: {
-        Dict *d = (Dict *)v.o;
+        int list = v.t == T_LIST;
         if (on_path(path, v.o)) {
-            v2_buf_str(b, "{...}");
+            v2_buf_str(b, list ? "[...]" : "{...}");
             return 0;
         }
         if (path->n >= MAX_VALUE_DEPTH) return v2_fail("RecursionError", "value nested too deeply (or cyclic)");
-        path_push(path, v.o);
-        if (V2_CARRY) {
-            v2m_dict_copy(&v, NULL, repr_site, &held);
-            d = (Dict *)held.o;
-        }
-        v2_buf_add(b, "{", 1);
-        int first = 1;
-        for (size_t i = 0; i < d->used; i++) {
-            if (!d->e[i].k) continue;
-            if (!first) v2_buf_str(b, ", ");
-            first = 0;
-            v2_quoted(b, d->e[i].k->p, d->e[i].k->len);
-            v2_buf_str(b, ": ");
-            if (repr_at(b, d->e[i].v, path)) {
-                v2_rel(&held);
-                return 1;
+        v2_objs_push(path, v.o);
+        if (V2_CARRY) (list ? v2m_list_copy : v2m_dict_copy)(&v, NULL, repr_site, &held);
+        List *l = (List *)(V2_CARRY ? held.o : v.o);
+        Dict *d = (Dict *)l;
+        v2_buf_add(b, list ? "[" : "{", 1);
+        int r = 0;
+        for (size_t i = 0, shown = 0, n = list ? l->len : d->used; !r && i < n; i++) {
+            if (!list && !d->e[i].k) continue;
+            if (shown++) v2_buf_add(b, ", ", 2);
+            if (!list) {
+                v2_quoted(b, d->e[i].k->p, d->e[i].k->len);
+                v2_buf_add(b, ": ", 2);
             }
+            r = repr_at(b, list ? l->items[i] : d->e[i].v, path);
         }
         v2_rel(&held);
-        v2_buf_add(b, "}", 1);
+        if (r) return 1;
+        v2_buf_add(b, list ? "]" : "}", 1);
         path->n--;
         return 0;
     }
@@ -1398,14 +1360,13 @@ static int repr_at(Buf *b, V v, Path *path) {
     return 0;
 }
 
-int v2_repr(Buf *b, V v, int depth, int site) {
-    (void)depth;
-    Path path = {0};
+int v2_repr(Buf *b, V v, int site) {
+    Objs path = {0};
     int outer = repr_site;
     repr_site = site;
     int r = repr_at(b, v, &path);
     repr_site = outer;
-    free(path.at);
+    free(path.p);
     if (r) return site >= 0 ? v2_raise(site) : 1;
     return 0;
 }
@@ -1421,7 +1382,7 @@ int v2_str_of(V *v, int site, V *out) {
         return 0;
     }
     Buf b = {0};
-    if (v2_repr(&b, *v, 0, site)) {
+    if (v2_repr(&b, *v, site)) {
         free(b.p);
         v2_rel(v);
         return 1;
