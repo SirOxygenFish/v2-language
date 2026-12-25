@@ -313,7 +313,7 @@ A custom engine resolves by finding `command[0]` only: `LangNotFoundError: 'perl
 
 ### 7.7 Version probes and the probe cache
 
-A probe runs `argv + probe args` (stdin null, the user's cwd, 8.3's rules) for 10 s, or a longer `startup_timeout`. Only usable results are cached, in `~/.v2/cache/toolchains.json` (`{"format": 1, "entries"}`), keyed by sha256 of argv, path, size, mtime, V2's version and the engine's spec (for a venv's python also its `pyvenv.cfg` and the Python that names); rustup's proxy, which picks a toolchain by folder, is never cached; doctor re-probes.
+A probe runs `argv + probe args` (stdin null, the user's cwd, 8.3's rules) for 10 s; a configured program's or venv's for `startup_timeout` if that is longer (30 s by default; 0 = no limit). Only usable results are cached, in `~/.v2/cache/toolchains.json` (`{"format": 1, "entries"}`), keyed by sha256 of argv, path, size, mtime, V2's version and the engine's spec (for a venv's python also its `pyvenv.cfg` and the Python that names); rustup's proxy, which picks a toolchain by folder, is never cached; doctor re-probes.
 
 ### 7.8 LangNotFoundError messages
 
@@ -331,7 +331,7 @@ A probe runs `argv + probe args` (stdin null, the user's cwd, 8.3's rules) for 1
 
 ### 8.2 State machine
 
-First need spawns (never `has_lang`); the `init` reply makes it Ready; requests nest on the pending stack; EOF, exit, timeout or a protocol error make it Dead; program exit, Closing then Closed. Dead is final: every use raises `LangCrashError: language 'py' is not running (stopped earlier: <why>); languages are not restarted`, and SpawnFailed re-raises its `LangNotFoundError`. Its releases are dropped; its blocks stay `Loaded`.
+First need spawns; the `init` reply makes it Ready; requests nest on the pending stack; EOF, exit, timeout or a protocol error make it Dead; program exit, Closing then Closed. Dead is final: every use raises `LangCrashError: language 'py' is not running (stopped earlier: <why>); languages are not restarted`, and SpawnFailed re-raises its `LangNotFoundError`. Its releases are dropped; its blocks stay `Loaded`.
 
 ### 8.3 Spawning and child processes
 
@@ -339,7 +339,7 @@ A worker gets the host's cwd and env plus `spec.env`, piped stdin and stdout (or
 
 ### 8.4 Handshake
 
-One deadline, `startup_timeout` (default 30 s; 0 = none), covers spawn, `hello` and the `init` reply. A `hello` version below 7.2's minimum: `LangNotFoundError: Python 3.9.6 at <path> is too old (needs 3.10+)`. An `init` `err`: `LangCrashError: language 'py' failed to start: <message>`. Early EOF: `LangCrashError: language 'py' exited during startup (exit code 1); see its error output above, if any`, plus clauses (`wrapper_note`, `startup_variables`, `limit_fix`). Deadline: `TimeoutError: language 'py' did not start within 30 s (<path>); raise [lang.py] startup_timeout if it is only slow`.
+One deadline, `startup_timeout` (default 30 s; 0 = none), set once the worker is spawned, covers `hello` and the `init` reply. A `hello` version below 7.2's minimum: `LangNotFoundError: Python 3.9.6 at <path> is too old (needs 3.10+)`. An `init` `err`: `LangCrashError: language 'py' failed to start: <message>`. Early EOF: `LangCrashError: language 'py' exited during startup (exit code 1); see its error output above, if any`, plus clauses (`wrapper_note`, `startup_variables`, `limit_fix`). Deadline: `TimeoutError: language 'py' did not start within 30 s (<path>); raise [lang.py] startup_timeout if it is only slow`.
 
 ### 8.5 Requests and call_timeout
 
@@ -351,7 +351,7 @@ EOF, a pipe error, exit or a fatal protocol error kill and reap the worker. Afte
 
 ### 8.7 Shutdown and interrupts
 
-On an orderly exit each live session, newest first, gets `bye` and stdin EOF. The drain forwards `out` frames and gives each worker 1 s (`GRACE`), 10 s at most in all (`BUSY_GRACE`): the time a thread of it was ready to run and waited for a CPU doesn't count (`Ending`, from `/proc/PID/task/*/schedstat`: a busy computer, or one that runs it only when idle, as CachyOS does Node), but a second of CPU time ends it too, as its own threads can wait for each other. A worker whose second is over is killed then and gets one note, `v2: note: Python was still running 1 s after the script ended (…), and was stopped: …`; the exit code stays. Interrupts and panics send no `bye`.
+On an orderly exit each live session, newest first, gets `bye` and stdin EOF. The drain forwards `out` frames and gives each worker 1 s (`GRACE`), 10 s at most in all (`BUSY_GRACE`): the time a thread of it was ready to run and waited for a CPU doesn't count (`Ending`, from `/proc/PID/task/*/schedstat`: a busy computer, or one that runs it only when idle), but a second of CPU time ends it too, as its own threads can wait for each other. A worker whose second is over is killed then and gets one note, `v2: note: Python was still running 1 s after the script ended (…), and was stopped: …`; the exit code stays. Interrupts and panics send no `bye`.
 
 ---
 
@@ -363,8 +363,8 @@ VEP/1 is frozen: any change is a VEP/2, announced by `hello`'s `vep`. Host side:
 
 - Host→worker frames go on the worker's stdin, worker→host on its stdout (or 9.9's fds). Worker stderr is never parsed.
 - A frame is one compact UTF-8 JSON object, `t` first, ended by a single `\n` (control characters in strings escaped). Readers split raw bytes on `\n` only; one `\r` before it is tolerated.
-- **64 MiB per frame, both ways.** The host won't send more (`ConvertError: value too large to send to language 'py' (70 MiB, limit 64 MiB)`); a longer incoming line is fatal (`ProtocolError: frame from language 'py' exceeds 64 MiB`). Adapters never send more: a reply becomes `err` `ConvertError`, a stub call raises it, `out` text is chunked.
-- An adapter exits 0 on stdin EOF or broken stdout, 2 on an unparseable line or unexpected reply.
+- **64 MiB per frame, both ways.** The host won't send more (`ConvertError: value too large to send to language 'py' (70 MiB, limit 64 MiB)`); a longer incoming line is fatal (`ProtocolError: frame from language 'py' exceeds 64 MiB`). Adapters never send more: a reply becomes `err` `MarshalError` (9.6), a stub call raises `ConvertError`, `out` text is chunked.
+- An adapter exits 0 on stdin EOF or broken stdout (lua dies of SIGPIPE there), 2 on an unparseable line or unexpected reply.
 - Unknown members are ignored; an unknown `t` is fatal from a worker, and an adapter answers one carrying an `id` with `err` `ProtocolError`.
 
 ### 9.2 Frame catalogue
@@ -389,31 +389,31 @@ VEP/1 is frozen: any change is a VEP/2, announced by `hello`'s `vep`. Host side:
 
 - `hello` comes before any user code. `vep` must be `1`, else fatal (`ProtocolError: language 'py' speaks VEP/2; this V2 speaks VEP/1`). `version` is the interpreter's (8.4 checks it); `pid` its own pid, or `0`.
 - `caps` are strings: `modules`, `handles`, `kwargs`, `reverse` (17.5); others are ignored. py sends all four, js and lua all but `kwargs`.
-- Before `hello`, non-JSON stdout lines, and text before `{"t":"hello"`, go to the host's stderr. Any other first frame is fatal: `ProtocolError: language 'py' sent 'ret' before hello`.
+- Before `hello`, stdout lines that aren't a JSON object, and text before `{"t":"hello"`, go to the host's stderr. Any other first frame is fatal: `ProtocolError: language 'py' sent 'ret' before hello`.
 - `init` is always the first request, answered with `ret` `null` (an `err` kills the worker). Its `caps` are the host's extras (`[]`; `buffer` is reserved). `project_root` is the canonical folder holding `v2.toml`, else the entry script's. `terminals` is `{"stdout": [columns, rows], "stderr": null}` (`null`: not a terminal).
 
 ### 9.4 Units: `load` and `module`
 
-- A block's `unit` is `"<FileId>:<byte offset of @>"`; a module's `"<canonical tag>:<name>"` (`py:statistics`; ts uses js), one per module per session. `module`'s `name` is the selector's names after the tag joined with `.`.
-- `imports` entries are `{"as","unit","name"}` (plus `route` for a block unit): a stub that looks `name` up in that same-session unit at each call; or `{"as","route"}`: a stub for a host route (13.6).
+- A block's `unit` is `"<FileId>:<byte offset of @>"`; a module's `"<canonical tag>:<name>"` (`py:statistics`; ts uses js; a JS path, `./x.js`, as its absolute path), one per module per session. `module`'s `name` is the selector's names after the tag joined with `.`.
+- `imports` entries are `{"as","unit","name"}` (plus `route` for a block unit): that same-session unit's own object once it has loaded (13.7); or `{"as","route"}`: a stub for a host route (13.6).
 - The reply carries `value`, `exports` (`{"name","kind","value"?}`; `kind` `"func"` or `"value"`, `value` only for constants, copied at load) and `missing` (names not defined; the host raises `ImportError`). A module's reply may add `names` and `hint` (malformed ones count as absent). A foreign syntax error is `ForeignError` with `foreign_type: "SyntaxError"`.
 - The host never sends `module` without the `modules` cap.
 
 ### 9.5 `call` and `op`
 
-`target` is `{"unit","name"}` (host: a Proxy call, looked up on arrival), `{"h"}` or `{"h","method"}` (host: a handle or its method), `{"route"}` (worker: an inner `@import`'s route) or `{"fn"}` (worker: a callable it received). A worker `call` with a `unit` or `h` target, or without `reverse`, is fatal; an adapter answers a host `route`/`fn` call with `err` `ProtocolError`. An unknown `route`/`fn` id gets `err` `ProtocolError: unknown callable id 42`, not fatal.
+`target` is `{"unit","name"}` (host: a Proxy call, looked up on arrival), `{"h"}` or `{"h","method"}` (host: a handle or its method), `{"route"}` (worker: an inner `@import`'s route) or `{"fn"}` (worker: a callable it received). An adapter answers a host `route`/`fn` call with `err` `ProtocolError`, and the host an unknown `route`/`fn` id with `err` `ProtocolError: unknown callable id 42`; 9.11 has the `call`s that are fatal.
 
 `op` (host→worker, only with `handles`): `getattr {h,name}`, `setattr {h,name,value}`, `getitem {h,key}`, `setitem {h,key,value}`, `len {h}`, `iter {h,pairs?}`, `next {h,n}`, `str {h}`, `value {h}`. `setattr`/`setitem` answer `null`, `iter` `{"it":<h tag>,"mapping":bool}`, `next` `{"items":[…],"done":bool}`.
 
 ### 9.6 `ret` and `err`
 
-`err.error` has `type` (only `ForeignError`, `ImportError`, `NameError`, `ValueError`, `MarshalError`, `ProtocolError` or `Error`; VEP/1 is frozen, so `MarshalError` stays the wire's name for V2's `ConvertError` both ways, `engines/vep.rs` `kind_from_wire`/`kind_to_wire`, and the adapters' `V2Error` says `ConvertError`), `message`, `foreign_type` (class or `null`), `trace` (`{"file","line","col","func"}`, innermost first, `col` in code points or `null`), and optionally `cause` (≤ 8 deep), `text`, `v2` (a passing V2 error's `error` tag), `data` (≤ 32 simple fields) and `hint`. Any other `type` becomes `ForeignError` with `foreign_type` set to it. With `v2` the host restores that error. The adapter's `hint` wins for `ImportError` and `ConvertError`. When a worker's `call` fails, the host's `err` carries `v2` with a per-session `ref`; adapters raise it as `V2Error`, so uncaught it comes back as it was, with the frames of the language it passed between the callback's and those below the request (`foreign_error_at`).
+`err.error` has `type` (the host sends any V2 kind, and takes from a worker only `ForeignError`, `ImportError`, `NameError`, `ValueError`, `MarshalError`, `ProtocolError` or `Error`; VEP/1 is frozen, so `MarshalError` stays the wire's name for V2's `ConvertError` both ways, `engines/vep.rs` `kind_from_wire`/`kind_to_wire`, and the adapters' `V2Error` says `ConvertError`), `message`, `foreign_type` (class or `null`), `trace` (`{"file","line","col","func"}`, innermost first, `col` in code points or `null`), and optionally `cause` (≤ 8 deep), `text`, `v2` (a passing V2 error's `error` tag), `data` (≤ 32 simple fields) and `hint`. Any other `type` becomes `ForeignError` with `foreign_type` set to it. With `v2` the host restores that error. The adapter's `hint` wins over the host's for `ForeignError`, `ImportError` and `ConvertError`, and is ignored for the others. When a worker's `call` fails, the host's `err` carries `v2` with a per-session `ref`; adapters raise it as `V2Error`, so uncaught it comes back as it was, with the frames of the language it passed between the callback's and those below the request (`foreign_error_at`).
 
 ### 9.7 Ids, depth and the re-entrant loop
 
 - Each side numbers its own requests from 1 per session (u64, never reused); replies echo the other side's id.
 - A reply must answer the receiver's innermost outstanding request, else fatal (`… reply to request 7, which is not the innermost pending request`).
-- `xdepth` counts crossings in progress across engines (requests, served calls, native calls, `host_call`s). The 65th raises `RecursionError: cross-language call depth limit (64) exceeded`.
+- `xdepth` counts crossings in progress across engines (requests, served calls, native calls, C callbacks, `host_call`s). The 65th raises `RecursionError: cross-language call depth limit (64) exceeded`.
 - While awaiting a reply, the host (`Interp::await_reply`, from `Interp::request`) serves the worker's `call`s (its timer paused), prints `out` and applies `release`; anything else is fatal. `exit()` inside a served call sends no reply.
 - Request handlers catch everything: `sys.exit()` and `process.exit()` become errors, never the worker's end.
 
@@ -423,18 +423,18 @@ Only while the innermost entry on the adapter's stack is an executing host reque
 
 ### 9.9 Output and worker stdio
 
-- py moves the protocol off fds 0 and 1 (fd 0 → null device, fd 1 → stderr). Node and Lua get it on fds 3 and 4 (`protocol_fds`; `V2_VEP_FDS=3,4`, removed by the adapter), fd 0 null, fd 1 the host's stderr. A custom adapter without `dup2` keeps fds 0 and 1 and must wrap its language's output and input.
+- py moves the protocol off fds 0 and 1 (fd 0 → null device, fd 1 → stderr). Node and Lua get it on fds 3 and 4 (`protocol_fds`; `V2_VEP_FDS=3,4`, which js removes and lua, which can't, keeps from its children), fd 0 null, fd 1 the host's stderr. A custom adapter without `dup2` keeps fds 0 and 1 and must wrap its language's output and input.
 - Language-level output goes as `out` frames in program order, before the request's reply; fd-level output goes to stderr. Blocks can't read stdin and see `init`'s `terminals` as theirs.
 - Adapters write frames only during a request or `bye`, flushing output at a newline, a size threshold (64 KiB), a flush and before any other frame; js also at every write.
 - The host prints `out` text through `Out` (stderr after flushing it); `error: true` turns exit 0 into 1.
 
 ### 9.10 `release` and `bye`
 
-`release` lists one id per dropped reference; no reply, unknown ids ignored, never sent without `handles`. Finalizers only queue; the queue goes as one `release` before that side's next frame, minus ids that frame names. `bye` comes on every orderly exit, possibly into a blocked stub: the adapter flushes, runs the language's exit handlers, flushes again and exits 0. One that comes into a blocked stub never unwinds through user `except`/`finally` code. With no call waiting, js first runs its event loop until nothing is left (timers, promises), within 8.7's time.
+`release` lists one id per dropped reference; no reply, unknown ids ignored; the host sends none without `handles`. Finalizers only queue; the queue goes as one `release` before that side's next frame, the host's minus ids that frame names (an adapter keeps the stubs a frame names alive until it is written). `bye` comes on every orderly exit, possibly into a blocked stub: the adapter flushes, runs the language's exit handlers, flushes again and exits 0. One that comes into a blocked stub never unwinds through user `except`/`finally` code. With no call waiting, js first runs its event loop until nothing is left (timers, promises), within 8.7's time.
 
 ### 9.11 Malformed input and `ProtocolError`
 
-A fatal error kills the worker and raises `ProtocolError: language 'py' broke the protocol: <what> (got: <first 80 bytes, escaped>)`. Fatal: a line that isn't a JSON object, invalid UTF-8, a lone-surrogate escape, over 64 MiB or nested past 1,000; a bad first frame or `vep`; an unknown `t` or a missing or mistyped member; a reply out of order; a frame a worker may not send (`init`, `load`, `module`, `op`, `bye`, a `call` to `unit`/`h` or without `reverse`, an `h` tag without `handles`); a bad `$v2` tag, an `int` tag outside i64, nesting past 256. Not fatal: an unknown `route`/`fn` id as a `call`'s target (in an `fn` tag it is fatal); an adapter's `err` `ProtocolError`.
+A fatal error kills the worker and raises `ProtocolError: language 'py' broke the protocol: <what> (got: <first 80 bytes, escaped>)`, or 9.1's or 9.3's message. Fatal: a line that isn't a JSON object, invalid UTF-8, a lone-surrogate escape, over 64 MiB or nested past 1,000; a bad first frame or `vep`; an unknown `t` or a missing or mistyped member; a reply out of order; a frame a worker may not send (a second `hello`, `init`, `load`, `module`, `op`, `bye`, a `call` to `unit`/`h` or without `reverse`, an `h` tag without `handles`); a bad `$v2` tag, an `int` tag outside i64, nesting past 256. Not fatal: an unknown `route`/`fn` id as a `call`'s target (in an `fn` tag it is fatal); an adapter's `err` `ProtocolError`.
 
 ### 9.12 Why it cannot deadlock
 
@@ -446,7 +446,7 @@ One thread of control spans all processes. The host writes only to reading worke
 
 ### 10.1 One codec
 
-`codec/` is the only JSON code: serde_json in a plain mode (`from_json`, `to_json`, `V2_ARG_*`, compiled reverse calls; no tags) and a VEP mode with `$v2` tags (`Wire`). A byte scan refuses nesting past 1,000 before any other error, and for `from_json` integers outside i64 too; `from_json` parses first and scans only when that failed or read a float of 2^63 or more. VEP then enforces 256. Decoding is top-down (never `object_hook` or a reviver). A failed encode rolls back its callable counts.
+`codec/` turns V2 values into JSON and back: serde_json in a plain mode (`from_json`, `to_json`, `V2_ARG_*`, compiled reverse calls; no tags) and a VEP mode with `$v2` tags (`Wire`). A byte scan refuses nesting past 1,000 before any other error, and for `from_json` integers outside i64 too; `from_json` parses first and scans only when that failed or read a float of 2^63 or more. VEP then enforces 256. Decoding is top-down (never `object_hook` or a reviver). A failed encode rolls back its callable counts.
 
 Plain data needs no tree of JSON between the text and the values: `json::plain_text` writes a list or dict, and `plain_frame` reads a `ret` or `call` that has only 9.2's always-present members. Either gives up at the first thing that isn't plain (a tag or what needs one, a cycle, level 257, another member), and the tree's code then does it from the start, and words the errors. The py and js adapters take the values of a frame without `"$v2"` in its text as they are; lua always converts them, as its lists and dicts are marked tables (10.9).
 
@@ -468,9 +468,9 @@ Lists and dicts are copied both ways. Nesting past 256 is `ConvertError: value n
 
 ### 10.6 Python
 
-Python → V2: `None`, `bool`, ints (outside i64: handle), floats and `str`, their subclasses and numpy's bools, ints and floats too, exactly `bytes`, exactly `list`/`tuple`, exactly `dict` with `str` keys, stubs and `V2Error`s convert; everything else, a subclass of `bytes` or of a container included, is a handle.
+Python → V2: `None`, `bool`, ints (outside i64: handle), floats and `str`, their subclasses, any other `numbers.Integral` and numpy's bools and floats too, exactly `bytes`, exactly `list`/`tuple`, exactly `dict` with `str` keys, stubs and `V2Error`s convert; everything else, a subclass of `bytes` or of a container included, is a handle.
 
-A list or dict of 16 or more goes a level at a time (`encode_plain`: 3 to 10 times as fast) when all in it is plain, else item by item, which words the errors. Another thread or the value's own code may change a container meanwhile, so each is copied in one step before it is looked at.
+A list or dict of 16 or more goes a level at a time (`encode_plain`: 3 to 10 times as fast) when all in it is plain, else item by item, which words the errors. Another thread or the value's own code may change a container meanwhile, so a dict, and in `encode_plain` a list too, is copied in one step before it is looked at.
 
 ### 10.7 JavaScript
 
@@ -482,7 +482,7 @@ Named arguments travel in `kwargs`, only to sessions with the cap; others get `A
 
 ### 10.9 Lua
 
-`null` is `nil` alone and `V2.null` in containers; lists and dicts are tables marked `V2.list`/`V2.dict`. An unmarked table without a metatable converts as a list (keys 1..n), a dict (string keys, sorted; no function, V2's included, among the values) or `[]`; any other table is a handle, as are functions, userdata and threads.
+`null` is `nil` alone and `V2.null` in containers; lists and dicts are tables marked `V2.list`/`V2.dict`. An unmarked table without a metatable converts as a list (keys 1..n), a dict (string keys, sorted; no function, V2's included, among the values) or `[]`; `V2.bytes`, `V2Error`s and stubs convert too; any other table is a handle, as are other functions, userdata and threads.
 
 ---
 
@@ -496,7 +496,7 @@ hid → object and count, plus an identity map. Sending reuses a live id or take
 
 ### 11.2 Host side and releases
 
-`HandleRef { session, tag, id, type_name, callable, releases }`: one per decoded tag. `Drop` only queues the id; the queue goes as one `release` before the host's next frame to that session, holding back ids that frame names. Dead sessions' queues are dropped.
+`HandleRef { session, tag, id, type_name, callable, releases, pointee }`: one per decoded tag, or a native pointer (no `releases`, 16.6; `pointee`, 16.8). `Drop` only queues the id (9.10). A dead session's queue is never sent.
 
 ### 11.3 Operations
 
@@ -504,11 +504,11 @@ Attribute, item, `len`, `str`, call and iteration map to 9.5's frames; `h.m(…)
 
 ### 11.4 Iteration
 
-`for x in h` sends `op iter`, then `op next` with `n: 64` until `done`. Only eager built-in containers return several items per `next`.
+`for x in h` sends `op iter`, then `op next` with `n: 64` until `done`. Only what iterates without running user code returns several items per `next`: built-in containers, numpy's `ndarray`, Lua tables without `__pairs`.
 
 ### 11.5 `to_data(h)`
 
-`op value` converts the object in the worker to plain data (depth 256), trying `to_dict` and `tolist` (py and js; Lua copies a table by 10.9's rule, its metatable ignored); what can't convert is a `ConvertError` naming a block that would, for an item only when the object's items all have its type (else what to do with each such item).
+`op value` converts the object in the worker to plain data (depth 256), trying `to_dict` and `tolist` (py and js; Lua copies a table by 10.9's rule, its metatable ignored); what can't convert is a `ConvertError` naming a block that would. For an item, py and js name one when the object's items all have its type, else what to do with each such item; lua says only where the item is.
 
 ### 11.6 Callable handles, identity, diagnostics
 
@@ -536,7 +536,7 @@ Host: `engines/units.rs`.
 
 Definition blocks keep a state in `Interp.units` and load once, never retried; action blocks run on every reach, fresh. `exec_block`:
 1. State: `Loaded`/`Waiting` → `null`, args unevaluated; `Failed(e)` → `ImportError: block 'stats' failed to load: <message>`; `Loading` → `ImportError: block 'stats' is still loading (reached again during its own load)`; else `Loading`.
-2. Resolve the engine. 3. A run engine with `@export` or `@import`: `ImportError: @{tag} blocks cannot @export or @import — '{tag}' is a run language`.
+2. Resolve the engine (a compiled block's only when the build cache hasn't got it, 15.1). 3. A run engine with `@export` or `@import`: `ImportError: @{tag} blocks cannot @export or @import — '{tag}' is a run language`.
 4. Args, left to right. 5. Inner imports → `imports` entries (13.7). 6. Dispatch: `load`, ch. 15 or 17.3.
 7. Register exports, `Loaded`; an error in steps 2–7 is stored as `Failed`, then thrown. 8. Value: `ret.value` with `want_value`, compiled or run stdout (6.3), else `null`.
 
@@ -558,16 +558,16 @@ ts blocks run in the js session after `module.stripTypeScriptTypes` (positions k
 
 ### 12.6 Foreign positions to .v2 positions
 
-Adapters report `.v2` lines; the host maps frames in a block body to body lines and columns (2.3).
+Adapters report `.v2` lines; in a block's body the host turns the column, which is the body's, into the file's (2.3).
 
-The py adapter's traces leave out its own frames and the import machinery's (CPython names those `<frozen …>`, PyPy `<builtin>/frozen …`). On PyPy it also names datetime's types by `datetime`, not `_pydatetime`, and takes a module's AttributeError's module from the message (PyPy leaves `obj` unset), so errors and hints read as on CPython (DOCS 5).
+The py adapter's traces leave out its own frames and the import machinery's. On PyPy the adapter's own errors and hints read as on CPython; PyPy's messages differ (DOCS 5).
 
 ### 12.7 The waiting line
 
 A language starts only when needed; once its session exists (`Dead` too) it is running and nothing of it waits.
 - `Interp.line` holds, in program order, what waits: top-level definition blocks with no args and no inner `@import … from v2`, and eligible `import`s (13.4) from a package, or whose names are all in `Waiting` blocks. Compiled blocks and `import`s from them wait too, but have no place in the line: the first call, or a use that can't wait, loads the block (`load_waiting`). At reach, step 3 of 12.1 runs first.
 - The first need (a block that can't wait, a waiting name used, a route resolved) starts the session (`session_for`) and runs the line, repeatedly taking the first place whose language runs. `xdepth` is saved, zeroed and restored around each place. A failure doesn't stop the line; the first error goes to the need; `exit()` stops it.
-- A waiting `import` binds `Callable::Waiting`, settled at first use (`Interp::run_for`), its errors raised at the `import`.
+- A waiting `import` binds `Callable::Waiting`, settled at first use (`Interp::settle`), its errors raised at the `import` (`Interp::run_for`).
 
 ## 13. Import resolution and routing
 
@@ -575,19 +575,19 @@ A language starts only when needed; once its session exists (`Dead` too) it is r
 
 ### 13.1 Selectors
 
-`@py` (every py definition block), `stats` (label), `@py.stats` (label and engine), `py.mod`/`js."pkg"` (module), `v2` (blocks only). js and ts are one engine.
+DOCS 6.2's table (`Selector`). js and ts are one engine (`Interp::engine_key`).
 
-### 13.2 ExportRegistry
+### 13.2 Loaded units' exports
 
 `Interp.units` keeps loaded units' exports (Proxies, native callables, constants), never removed.
 
 ### 13.3 Resolving a name from a block selector
 
-A use that can't wait first starts the languages of the `Waiting` blocks `sel` matches. A candidate (a definition block `sel` matches, reached or not) **provides** `name` if its `@export` lists it, or it is `Loaded` and its `*` took it.
+A use that can't wait first starts the languages of the `Waiting` blocks `sel` matches; one that can only fail starts nothing (`certain_failure`). A candidate (a definition block `sel` matches, reached or not) **provides** `name` if its `@export` lists it, or it is `Loaded` and its `*` took it.
 1. No candidate: `ImportError: no block in this file is labeled 'stat'` (or `… exports nothing …`), with a did-you-mean.
 2. `hits` = the candidates that provide `name`. 3. One `Loaded` hit: its entry.
 4. Several: `ImportError: Import of 'mean' from '@py' is ambiguous (exported by blocks 'stats' and 'calc') — use @py.stats or @py.calc`.
-5. One not `Loaded`: `ImportError: block 'stats' has not run yet — move this import below it`, `… is still loading — …` or `… failed to load: <message>`.
+5. One not `Loaded`, or no hit but a `*` candidate that isn't `Loaded` (it may take `name`): `ImportError: block 'stats' has not run yet — move this import below it`, `… is still loading — …` or `… failed to load: <message>`.
 6. Else `ImportError: 'x' is not exported by 'stats'`, with a did-you-mean.
 
 ### 13.4 Binding into the V2 scope
@@ -618,26 +618,26 @@ Embedded (`include_str!`, `src/adapters/mod.rs`), written create-new, 0600, to `
 
 ### 14.2 Shared skeleton
 
-- One `ret`/`err` per request, innermost first. `bye`: flush, exit 0. Unknown `t`: `err` ProtocolError. Unparseable frame: exit 2. EOF: exit 0.
+- The loop, its replies and its ends: 9.1, 9.2, 9.7, 9.10.
 - A stub calls V2 only while a host request is on top: else `V2 function 'progress' called outside an active V2 call`.
-- `send` holds the send lock; a reply over 64 MiB becomes `err` MarshalError (V2's ConvertError). Finalizers only queue releases.
-- `err.error`: `type`, `foreign_type`, `trace` (12.6), no `text`.
+- py's `send` holds a lock (`_send_lock`), as a block's other threads print too (js and lua have none); a reply over 64 MiB becomes `err` MarshalError (V2's ConvertError). Finalizers only queue releases.
+- `err.error` has a `trace` (12.6), never `text`.
 
 ### 14.3 py.py
 
-Under `if __name__ == "__main__":`. Imports its stdlib before project folders join `sys.path`, without `inspect` and `traceback` (8 ms; the second only to print an exception no V2 call can get, in Python's words, or shorter where the project's own `traceback.py` is in its place); then `gc.freeze()`, so no collection goes over what start-up loaded, the ones at Python's end included; protocol on `os.dup` copies of fds 0/1, `os.dup2(2, 1)`, SIGINT ignored. Floor: Python 3.10.
+Under `if __name__ == "__main__":`. Imports its stdlib before project folders join `sys.path`, without `inspect` and `traceback` (8 ms); then `gc.freeze()`, so no collection goes over what start-up loaded, the ones at Python's end included; SIGINT ignored.
 
 ### 14.4 js.js
 
-Wraps the stdio getters, `console`, `fs` on fds 0–2 and `child_process` stdio before anything touches them; `process.exit` throws. Never-settling Promise: `the block's value is a Promise that can never settle: nothing is left for it to wait on`. `gc()` after 200 stubs (`GC_AFTER`), got at its first use, with V8's flags put back at once: while they differ from Node's, V8 refuses Node's compiled code of its built-ins (2 ms more for each one a block requires). Floor: Node 22.13 (not 23.0, 23.1).
+Wraps the stdio getters, `console`, `fs` on fds 0–2 and `child_process` stdio before anything touches them; `process.exit` throws. Never-settling Promise: `the block's value is a Promise that can never settle: nothing is left for it to wait on`. `gc()` after 200 stubs (`GC_AFTER`), got at its first use, with V8's flags put back at once: while they differ from Node's, V8 refuses Node's compiled code of its built-ins (2 ms more for each one a block requires).
 
 ### 14.5 Custom bridged adapters
 
-May port either file (17.6); map lines with a `line - 1` offset; `col: null` when unknown.
+May port any of the three files (17.6); map lines with a `line - 1` offset; `col: null` when unknown.
 
 ### 14.6 lua.lua
 
-Lua 5.4, 5.5. Protocol on `V2_VEP_FDS`, else stdin/stdout. `os.exit(n)` raises `ForeignError: os.exit(3) can't end V2's Lua worker; …`. Value: `return (<source>)` first. `attempt to yield across a call into V2 (the coroutine is still in a V2 function it called)`.
+Protocol on `V2_VEP_FDS`, else stdin/stdout. `os.exit(n)` raises `ForeignError: os.exit(3) can't end V2's Lua worker; …`. Value: `return (<source>)` first. `attempt to yield across a call into V2 (the coroutine is still in a V2 function it called)`.
 
 ## 15. Compiled blocks: the build bridge
 
@@ -733,7 +733,7 @@ Users call engines languages (DOCS 5, 13): a custom engine is a "custom language
 
 ### 17.1 Specs and validation
 
-One validator, `engines/spec::validate`, for a table and a statement's values (as TOML values: a V2 str, int, float, bool or list of them); `base_dir` is the project root, or the folder of the statement's file.
+One validator, `engines/spec::validate`, for a table and a statement's values (as TOML values: a V2 str, int, float, bool or list of them). The caller then rewrites the command's paths (18.1) against the project root, or the folder of the statement's file (`config::rewrite_command`).
 
 | Key | Kinds | Rule | Default |
 |---|---|---|---|
@@ -748,7 +748,7 @@ A command is a list of non-empty strings, or a string `config::split_command` sp
 
 ### 17.2 Registration
 
-A table named after a built-in tag configures it (18.2). `lang NAME { key: value, … }` (4.1, `StmtKind::Lang`) is a statement: the parser checks its keys (SyntaxErrors: `unknown key 'comand' in lang r` with a did-you-mean, or for `kind`/`command` a hint naming `run:`/`adapter:`; `'run' is given twice in lang r`; `lang r takes run: or adapter:, not both`; `lang r takes build: with run: or alone, not with adapter: (an adapter runs the code itself)`; `lang r needs run: (a command with {file}), build: (a command with {file} and {out}) or adapter: (the command that starts an adapter)`). When it runs, the walker evaluates the values in source order (the VM leaves a body holding one to the walker) and `builtins::declare_lang` validates them as a table, its errors `ValueError`s prefixed `lang: ` at the statement: a value no table holds (`'run' can't be null`), 17.1's, `lang: 'py' is a built-in language — configure it in [lang.py] in v2.toml` and `lang: language 'r' is already declared (main.v2:3)`. It starts nothing. `has_lang(name)` only checks that `command[0]` resolves. `define_engine` and `engine_available` (the old names) are NameErrors whose message names `lang` and `has_lang` (`interp::name_habit`).
+A table named after a built-in tag configures it (18.2). `lang NAME { key: value, … }` (4.1, `StmtKind::Lang`) is a statement: the parser checks its keys (SyntaxErrors: `unknown key 'rnu' in lang r` with a did-you-mean, else the list of keys, or for `kind`/`command` a hint naming `run:`/`adapter:`; `'run' is given twice in lang r`; `lang r takes run: or adapter:, not both`; `lang r takes build: with run: or alone, not with adapter: (an adapter runs the code itself)`; `lang r needs run: (a command with {file}), build: (a command with {file} and {out}) or adapter: (the command that starts an adapter)`). When it runs, the walker evaluates the values in source order (the VM leaves a body holding one to the walker) and `builtins::declare_lang` validates them as a table, its errors `ValueError`s prefixed `lang: ` at the statement: a value no table holds (`'run' can't be null`), 17.1's, `lang: 'py' is a built-in language — configure it in [lang.py] in v2.toml` and `lang: language 'r' is already declared (main.v2:3)`. It starts nothing. `define_engine` and `engine_available` (the old names) are NameErrors whose message names `lang` and `has_lang` (`interp::name_habit`).
 
 ### 17.3 Run engines
 
@@ -759,7 +759,7 @@ A table named after a built-in tag configures it (18.2). `lang NAME { key: value
 5. Wait, kill the tree, reap; delete the file.
 6. Non-zero: ExitError `@{tag} block exited with status {code}` or `@{tag} block was killed by signal {n} ({SIGNAME})`, `data = {status, signal, stderr}`. Else a statement gives `null`, an expression its output minus one trailing newline. An expression's output past 1 GiB stops the tree: IOError `@{tag} block wrote more than 1 GiB of output: …`.
 
-A `build` language (`build` without `run`, `build::built_custom`) replaces steps 1-2 and 5: the body is built once per run (memoized as 15.1's), in 15.6's cache under the key of `{engine: tag, mode: "build", command, flags: [ext], source}`, into `prog`: on a miss, a temp build folder is the cwd, `{file}` becomes `block.{ext}` and `{out}` `prog`, the output is captured (to `build.log`), and only `prog` and `build.log` stay. The program then runs as steps 3-6 with no args but 17.4's variables. `command[0]` must resolve (cache hit or not). A failed command, or one that made no executable `prog`: BuildError `@{tag} block at {file}:{line} failed to compile: {reason}`; the build folder's path (as given and canonical, then `/`) is taken out of the output, and `block.{ext}:N[:C]` in it becomes the `.v2` place (`UnitLoc`); `reason` is, for a command that succeeded, `the command ended without making {out} (prog)` or `{out} (prog) isn't an executable file`, else the first line that says `error:` (any case) else the last line else `the compiler failed ({status})`, without its leading place; the error is at the reason's place, else the output's first, else the tag; `data = {output}` (mapped, 64 KiB), and uncaught it prints up to 20 other lines.
+A `build` language (`build` without `run`, `build::built_custom`) replaces steps 1-2, and 5 has no file to delete: the body is built once per run (memoized as 15.1's), in 15.6's cache under the key of `{engine: tag, mode: "build", command, flags: [ext], source}`, into `prog`: on a miss, a temp build folder is the cwd, `{file}` becomes `block.{ext}` and `{out}` `prog`, the output is captured (to `build.log`), and only `prog` and `build.log` stay. The program then runs as steps 3-6 with no args but 17.4's variables. `command[0]` must resolve (cache hit or not). A failed command, or one that made no executable `prog`: BuildError `@{tag} block at {file}:{line} failed to compile: {reason}`, `data = {output}` (at most 64 KiB, with `block.{ext}:N[:C]` as the `.v2` place), and uncaught it prints up to 20 other lines. How the reason and the error's place are chosen: `custom_build_error`.
 
 ### 17.4 Block args as environment variables
 
@@ -767,14 +767,14 @@ Inherited environment minus every `V2_ARG_*`, plus `V2_ARG_<name>` per arg: a `s
 
 ### 17.5 Bridged engines
 
-One worker per tag per run, started lazily, VEP on stdin/stdout, cwd and environment inherited. `hello` must come within `startup_timeout` with `vep: 1` and `caps`. The adapter documents its block value and what `@export { * }` takes.
+One worker per tag per run, started lazily, VEP on stdin/stdout, cwd and environment inherited. The handshake: 8.4, 9.3. The adapter documents its block value and what `@export { * }` takes.
 
 | Cap | Without it, the host raises |
 |---|---|
 | `modules` | ImportError `language '{tag}' cannot import packages` |
 | `handles` | nothing sent; an `h` tag is a ProtocolError |
 | `kwargs` | ArityError `{tag} functions take positional arguments only (got '{kw}')` |
-| `reverse` | ImportError `@import inside @{tag} blocks needs the 'reverse' capability`; ConvertError `language '{tag}' can't receive V2 functions (no 'reverse' capability)` |
+| `reverse` | ImportError `@import inside @{tag} blocks needs the 'reverse' capability` for an entry that has only a route (13.7); ConvertError `language '{tag}' can't receive V2 functions (no 'reverse' capability)` |
 
 ### 17.6 Adapter checklist
 
@@ -909,11 +909,11 @@ Rows: failures with effects past the error raised; static SyntaxErrors aren't li
 
 ### 22.1 Layout
 
-`tests/run.rs` (harness, CLI tests); `tests/{host, engines, cross, imports, sweep, docs, install, compiled, ffi, custom, build}`; `examples/{fake_adapter, vep_check}.rs`.
+`tests/run.rs` (harness, CLI tests); `tests/{host, engines, cross, imports, sweep, docs, install, compiled, ffi, custom, build}`; `examples/{fake_adapter, vep_check}.rs`. The `.out` files in `sweep` are written from DOCS.md, never copied from what `v2` prints.
 
 ### 22.2 The `.v2` harness
 
-Each `tests/**/*.v2` outside `fixtures/` runs as `v2 <file>` in its folder; headers `requires`, `exit`, `stderr`, `args`, `timeout`, `built` (why the output differs built: `V2_TEST_BUILD` skips the test, 23.6); stdout must equal `<name>.out`, and is empty without one. Fresh `HOME`. `V2_TEST_REQUIRE` makes SKIPs fail; `V2_TEST_ONLY=text` runs the tests whose path holds the text. Debug-only `V2_TEST_` switches: `PANIC`, `NO_VM`, `NO_JIT`, `JIT_ALL`, `PANIC_STEP`, `PANIC_COPY`, `NO_TYPED`, `MAX_READ`, `EXEC_PAUSE`, `UID`, `VM_WHY`, `VM_DUMP`, `BUILD_OUT`, `BUILD_KEEP`. `V2_TEST_BUILD`, `V2_TEST_BUILT_RUN`: 23.4.
+Each `tests/**/*.v2` outside `fixtures/` runs as `v2 <file>` in its folder; headers `requires`, `exit`, `stderr`, `args`, `timeout`, `built` (why the output differs built: `V2_TEST_BUILD` skips the test, 23.6); stdout must equal `<name>.out`, and is empty without one. Fresh `HOME`. A test whose language is missing is a SKIP, or a failure when `V2_TEST_REQUIRE=py,js` names that language; `V2_TEST_ONLY=text` runs the tests whose path holds the text. Debug-only `V2_TEST_` switches: `PANIC`, `NO_VM`, `NO_JIT`, `JIT_ALL`, `PANIC_STEP`, `PANIC_COPY`, `NO_TYPED`, `MAX_READ`, `EXEC_PAUSE`, `UID`, `VM_WHY`, `VM_DUMP`, `BUILD_OUT`, `BUILD_KEEP`. `V2_TEST_BUILD`, `V2_TEST_BUILT_RUN`: 23.4.
 
 ### 22.3 Rust unit and protocol tests
 
@@ -921,7 +921,7 @@ Each `tests/**/*.v2` outside `fixtures/` runs as `v2 <file>` in its folder; head
 
 ### 22.4 Mandatory regression list
 
-IDs are in the tests' comments or names (not R13, R28, R68, R69).
+IDs are in the tests' comments (not R13, R28, R68, R69).
 - R01 `cr_args`: `\r`, `\r\n`, U+2028 round-trip; replies stay in step.
 - R02 `float_kind`: py keeps `1.0` a float; js makes it `1`.
 - R03 `nonfinite`: NaN and ±inf round-trip.
@@ -957,7 +957,7 @@ IDs are in the tests' comments or names (not R13, R28, R68, R69).
 - R33 `idle_timer`: a timer calling V2 gets 9.8's Error.
 - R34 `subprocess`: a child's stdout goes to stderr.
 - R35 `custom/run`: run engine output, `V2_ARG_*`, ExitError.
-- R37 `custom/bridged`: each fake-adapter mode gives its ch. 21 row.
+- R37 `custom/bridged`: the fake adapter works (modes `ok`, `noise`); each other mode gives its ch. 21 row.
 - R38 `depth`: depth 64 works; 65 is RecursionError.
 - R39 `bom_crlf`: BOM and CRLF files run.
 - R40 run.rs: SIGINT or SIGTERM in a `@py` block → V2 ends by the signal, cleaned up.
@@ -974,7 +974,7 @@ IDs are in the tests' comments or names (not R13, R28, R68, R69).
 - R52 `inner_lazy`: `block 'b' has not run yet — 'f' can't be called before it loads`.
 - R53 `mapping_iter`: `for` over handles.
 - R54 `constructors`: js classes called with `new`.
-- R55 `ambiguity_order`: ambiguity counts blocks that ran.
+- R55 `ambiguity_order`: ambiguity counts blocks that haven't run too, but `*` ones only once they have.
 - R56 run.rs: C blocks find files beside the script and `v2.toml`.
 - R57 `signatures`: exports behind attributes.
 - R58 `shells`, run.rs doctor: `@sh` is UnknownLangError; doctor lists run engines.
@@ -994,7 +994,7 @@ IDs are in the tests' comments or names (not R13, R28, R68, R69).
 
 ### 22.6 Release builds and the install check
 
-`release.yml` builds `x86_64-unknown-linux-gnu` on ubuntu-22.04 (glibc 2.35), runs `smoke.sh` and `paths.sh`, and makes a draft. The tag must be `v` + the crate version, which `install.sh` names.
+`release.yml` builds `x86_64-unknown-linux-gnu` on ubuntu-22.04 (glibc 2.35), runs `smoke.sh` and `paths.sh`, and makes a draft. The tag must be `v` + the crate version, and `install.sh` must name it, else nothing is built.
 
 ## 23. Built programs (`v2 build`)
 

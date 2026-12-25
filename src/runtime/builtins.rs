@@ -497,7 +497,7 @@ fn toml_of(v: &Value) -> Option<toml::Value> {
 
 /// `lang NAME { key: value, … }` (DOCS 13.3, INTERNALS 17.2): a custom language declared when
 /// the statement runs, its keys and values (the parser checked the keys) through `v2.toml`'s
-/// validator, with the statement's file's folder as `base_dir`.
+/// validator, its commands' paths against the statement's file's folder.
 pub(crate) fn declare_lang(it: &mut Interp, tag: &str, entries: Vec<(&str, Value)>, at: Span) -> Exec<Value> {
     fn refuse<T>(m: String) -> Exec<T> {
         value_error(format!("lang: {m}"))
