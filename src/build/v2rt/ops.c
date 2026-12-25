@@ -16,7 +16,7 @@ int v2_same_at(const V *a, const V *b) {
     if (a->t != b->t) {
         if (a->t == T_INT && b->t == T_FLOAT) return v2_eq_if(a->i, b->f);
         if (a->t == T_FLOAT && b->t == T_INT) return v2_eq_if(b->i, a->f);
-        return a->t == T_EMPTY || b->t == T_EMPTY ? -1 : 0;
+        return 0;
     }
     switch (a->t) {
     case T_NULL: return 1;

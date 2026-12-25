@@ -602,8 +602,8 @@ int v2_order(V a, V b, const char *op, int *out); /* -1, 0, 1, or 2 for unordere
 int v2_binop(int op, V *a, V *b, int site, int ha, int hb, V *out);
 int v2_neg(V *a, int site, V *out);
 int v2_same_text(V *a, V *b); /* two strings, consumed */
-/* Comparisons of values where they are. Whether a and b are equal, as v2_eq has it: 1 or 0, -1 when that
- * takes a look inside, or one of them isn't declared yet. */
+/* Comparisons of values where they are, both declared. Whether a and b are equal, as v2_eq has it: 1 or 0, -1
+ * when that takes a look inside. */
 int v2_same_at(const V *a, const V *b);
 int v2_order_text(const Str *a, const Str *b); /* below 0, 0 or above 0 */
 int v2_is_ascii(const char *s, size_t len);
