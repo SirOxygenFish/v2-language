@@ -21,7 +21,9 @@ pub struct Processed {
 }
 
 /// The fixed compiled tags: no block args, exports by function name only (4.4, 4.5, 15.2).
-pub(super) const COMPILED_TAGS: &[&str] = &["c", "cpp", "cxx", "rust", "rs", "zig", "go"];
+pub(super) fn compiled_tag(tag: &str) -> bool {
+    matches!(canonical_tag(tag), "c" | "cpp" | "rust" | "zig" | "go")
+}
 
 struct Line {
     text: String,
@@ -88,7 +90,7 @@ pub fn process(sm: &SourceMap, raw: &RawBody, tag: &str) -> Result<Processed, Di
     }
 
     // Step 2: directives.
-    let compiled = COMPILED_TAGS.contains(&tag);
+    let compiled = compiled_tag(tag);
     let mut directives = Directives::default();
     let mut escapes = Vec::new(); // (line index, byte where the `@` was)
     let mut i = 0;
@@ -718,9 +720,9 @@ fn dir_string(rest: &str, raw: bool) -> Result<(String, usize), (String, usize)>
 /// `*`; every local name must be an identifier of the block's language, because V2 generates a
 /// function with that name (15.4).
 fn compiled_directives(d: &Directives, tag: &str) -> Result<(), Diag> {
-    let lang = match tag {
+    let lang = match canonical_tag(tag) {
         "c" => "C",
-        "cpp" | "cxx" => "C++",
+        "cpp" => "C++",
         "zig" => "Zig",
         "go" => "Go",
         _ => "Rust",

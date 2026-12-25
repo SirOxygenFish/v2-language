@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use sha2::{Digest, Sha256};
+use crate::build::cache;
 
 /// What the preprocessor printed for `lines` (the body's `#include` and `#define` lines), run in
 /// `dir` (the `.v2` file's folder), so `"local.h"` is found there whatever the current folder;
@@ -17,14 +17,13 @@ pub(crate) fn preprocess(compiler: &[OsString], lines: &[std::rc::Rc<str>], dir:
     argv.push(dir.as_os_str().to_os_string());
     argv.push("-".into());
     let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    let mut hasher = Sha256::new();
+    let mut key = Vec::new();
     for a in &argv {
-        hasher.update(a.as_encoded_bytes());
-        hasher.update([0]);
+        key.extend_from_slice(a.as_encoded_bytes());
+        key.push(0);
     }
-    hasher.update(input.as_bytes());
-    let key: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    let entry = crate::build::cache::root().map(|r| r.join("headers").join(format!("{}.i", &key[..32])));
+    key.extend_from_slice(input.as_bytes());
+    let entry = cache::root().map(|r| r.join("headers").join(format!("{}.i", &cache::sha256_hex(&key)[..32])));
     if let Some(text) = entry.as_deref().and_then(|e| cached(e, dir)) {
         return Ok(text);
     }

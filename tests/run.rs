@@ -8880,7 +8880,7 @@ fn a_program_packs_what_its_trial_run_read_and_nothing_private() {
     }
     // Every way a run puts a file there: itself, by a name of its own first, V2, another program.
     write("tool.sh", "#!/bin/sh\n: mark-tool\n");
-    executable(&home.0.join("tool.sh"));
+    executable(home.0.join("tool.sh"));
     write("app.v2", r#"let f = args()[0]
 if f != "-" {
     write_file("v2.txt", "mark" + "-v2")

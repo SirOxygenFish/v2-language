@@ -111,7 +111,7 @@ DOCS 3.5. Triple-quoted escapes decode after dedent. In a `"…"` or `"""…"""`
 ### 3.7 Block heads and raw bodies
 The `{` or fence (N ≥ 3 backticks) ends the header's last line. The profile scanner (3.8) finds the `}`. **C1**: a multi-line body's `}` starts its line (`@py block closes at a } that does not start its line`). **C2**: after it, only blank, a comment, or `)`, `]`, `}`, `,`, `;` (`unexpected text after the } that closes the @py block`). A fence ends at a line of exactly N backticks; its body is never scanned for its end. EOF first: `@py block is never closed`. C1, C2 and a brace body never closed hint at the fence form (a C1 `}` that ends its line: `put the } that ends the block on a line of its own`), but never for `extern`, which has none. Checked before C1: code after the `{` of a multi-line block is `a multi-line block starts on the line after its {`.
 ### 3.8 Scanning profiles
-By tag text only (`syntax/scan`, kept in step with 7.2 by a test): Python; CLike (Js, C, C++, Rust, Zig, Go); Lua; Plain (other tags; every brace counts). The scanner counts braces and skips each language's comments, strings, chars, raw strings, templates and Js regex literals. Each line records whether it starts in code (`RawBody.starts_in_code`).
+By tag text only (`syntax/scan`; an alias, 7.3, as the tag it stands for): Python; CLike (Js, C, C++, Rust, Zig, Go); Lua; Plain (other tags; every brace counts). The scanner counts braces and skips each language's comments, strings, chars, raw strings, templates and Js regex literals. Each line records whether it starts in code (`RawBody.starts_in_code`).
 ### 3.9 `extern` bodies
 Scanned as C under C1 and C2, no fence; parsed by `ffi::cdecl` at parse time (16.3), or when the statement first runs if it has preprocessor lines (16.11).
 
@@ -294,7 +294,7 @@ An `EngineSpec` (`kind` `Bridged | Compiled | Run`; `session_of` `js` for ts) re
 
 ### 7.3 Tags, UnknownLangError and `has_lang`
 
-`canonical(tag)` maps aliases everywhere. `resolve_tag` raises `UnknownLangError: unknown language '@pyhton' (did you mean '@py'?)`, or `… — known languages: …; declare it in [lang.perl] in v2.toml, or with a lang statement` (shell tags: `registry::shell_engine`, whose hint is `lang sh { run: "bash {file}", ext: "sh" }`). `has_lang(name)` (`Registry::engine_available`) is `false` for an unknown tag, else whether resolution succeeds; it never starts a session.
+`canonical_tag` (`scan::ALIASES`) maps aliases everywhere. `resolve_tag` raises `UnknownLangError: unknown language '@pyhton' (did you mean '@py'?)`, or `… — known languages: …; declare it in [lang.perl] in v2.toml, or with a lang statement` (shell tags: `registry::shell_engine`, whose hint is `lang sh { run: "bash {file}", ext: "sh" }`). `has_lang(name)` (`Registry::engine_available`) is `false` for an unknown tag, else whether resolution succeeds; it never starts a session.
 
 ### 7.4 Custom engines in the registry
 

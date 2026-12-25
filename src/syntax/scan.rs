@@ -30,12 +30,12 @@ pub enum Dialect {
 }
 
 pub fn profile_for(tag: &str) -> Profile {
-    match tag {
-        "py" | "python" => Profile::Python,
-        "js" | "javascript" | "ts" | "typescript" => Profile::CLike(Dialect::Js),
+    match canonical_tag(tag) {
+        "py" => Profile::Python,
+        "js" | "ts" => Profile::CLike(Dialect::Js),
         "c" => Profile::CLike(Dialect::C),
-        "cpp" | "cxx" => Profile::CLike(Dialect::Cpp),
-        "rust" | "rs" => Profile::CLike(Dialect::Rust),
+        "cpp" => Profile::CLike(Dialect::Cpp),
+        "rust" => Profile::CLike(Dialect::Rust),
         "zig" => Profile::CLike(Dialect::Zig),
         "go" => Profile::CLike(Dialect::Go),
         "lua" => Profile::Lua,

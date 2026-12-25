@@ -1447,7 +1447,7 @@ impl<'a> Parser<'a> {
                 args.push((name, value));
                 self.comma_or(self.at_op(Op::RParen), ')').map_err(|d| d.hint(args_hint))?;
             }
-            if directives::COMPILED_TAGS.contains(&&*tag) && !args.is_empty() {
+            if directives::compiled_tag(&tag) && !args.is_empty() {
                 return Err(Diag::new("compiled blocks take no args — @export a function and call it with arguments", open));
             }
         }

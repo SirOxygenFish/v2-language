@@ -698,12 +698,9 @@ pub fn off() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use sha2::Digest;
-
     #[test]
     fn the_stencils_are_those_of_stencils_c() {
-        let digest = sha2::Sha256::digest(include_bytes!("stencils.c"));
-        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let hex = crate::build::cache::sha256_hex(include_bytes!("stencils.c"));
         assert_eq!(hex, super::stencils::SOURCE_SHA256, "stencils.c changed: run python3 src/runtime/jit/gen.py");
     }
 
