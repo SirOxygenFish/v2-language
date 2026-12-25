@@ -1212,7 +1212,9 @@ pub fn library_fix(id: &str, path: &Path, reason: &str) -> Option<String> {
 /// stopped, is that limit's doing (`ulimit -v`, round 23). Anything else names no fix: the
 /// skipped line shows the loader's words.
 fn library_fix_under(path: &Path, reason: &str, limit: Option<String>) -> Option<String> {
-    if reason.starts_with("version probe failed (killed by signal") {
+    // The loader's words for too little memory, and Go's own.
+    let lower = reason.to_ascii_lowercase();
+    if reason.starts_with("version probe failed (killed by signal") || ["failed to map segment", "cannot allocate", "out of memory", "failed to reserve"].iter().any(|w| lower.contains(w)) {
         return limit;
     }
     let (_, rest) = reason.split_once(LOADER)?;
@@ -1228,10 +1230,6 @@ fn library_fix_under(path: &Path, reason: &str, limit: Option<String>) -> Option
     }
     if said.starts_with("cannot open shared object file") && said.contains("Permission denied") {
         return Some(format!("{program} can't read {lib}: check that file's permissions"));
-    }
-    let lower = said.to_ascii_lowercase();
-    if lower.contains("failed to map segment") || lower.contains("cannot allocate memory") {
-        return limit;
     }
     None
 }
@@ -2014,7 +2012,10 @@ mod tests {
         let unmapped = "version probe failed (exit code 127): /usr/bin/node: error while loading shared libraries: libbrotlienc.so.1: failed to map segment from shared object";
         let no_memory = "version probe failed (exit code 127): /usr/bin/node: error while loading shared libraries: libc.so.6: cannot create shared object descriptor: Cannot allocate memory";
         let killed = "version probe failed (killed by signal 11 (SIGSEGV))";
-        for reason in [unmapped, no_memory, killed] {
+        let threads = "version probe failed (exit code 127): cannot allocate TLS data structures for initial thread";
+        let go = ["fatal error: failed to reserve page summary memory", "runtime: out of memory: cannot allocate 4194304-byte block (0 in use)", "fatal error: out of memory allocating heap arena map"]
+            .map(|said| format!("version probe failed (exit code 2): {said}"));
+        for reason in [unmapped, no_memory, killed, threads, &go[0], &go[1], &go[2]] {
             assert_eq!(library_fix_under(node, reason, limit()), limit(), "{reason}");
             assert_eq!(library_fix_under(node, reason, None), None, "{reason}");
         }

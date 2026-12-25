@@ -563,7 +563,12 @@ pub fn limit_fix(id: &str) -> Option<String> {
 pub fn limit_fix_at(id: &str, bytes: Option<u64>) -> Option<String> {
     // ts runs on Node.js too (7.6).
     let node = matches!(id, "js" | "ts");
-    let enough: u64 = if node { 2 << 30 } else { 256 << 20 };
+    let enough: u64 = match id {
+        // (Go doesn't start below about 750 MB, and not at 1.2 GB either; rustc and zig from 330 on.)
+        "js" | "ts" | "go" => 2 << 30,
+        "rust" | "zig" => 1 << 30,
+        _ => 256 << 20,
+    };
     let needs = if node { "Node.js reserves about 1 GB" } else { "the language may need more" };
     bytes.filter(|&b| b < enough).map(|b| format!("a memory limit (ulimit -v) of {} MB is set for this shell, and {needs} as it starts: raise it", b >> 20))
 }
@@ -775,6 +780,10 @@ mod tests {
         assert_eq!(limit_fix_at("js", None), None);
         assert_eq!(limit_fix_at("py", Some(100 << 20)).as_deref(), Some("a memory limit (ulimit -v) of 100 MB is set for this shell, and the language may need more as it starts: raise it"));
         assert_eq!(limit_fix_at("py", Some(1 << 30)), None);
+        for (id, enough) in [("go", 2 << 30), ("rust", 1 << 30), ("zig", 1 << 30), ("py", 256 << 20)] {
+            assert!(limit_fix_at(id, Some(enough - 1)).is_some_and(|f| f.contains("the language may need more")), "{id}");
+            assert_eq!(limit_fix_at(id, Some(enough)), None, "{id}");
+        }
     }
 
     #[test]
