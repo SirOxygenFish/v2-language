@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 static RUN_DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
-/// The run dir, created on first need: `temp_dir()/v2-{pid}-{32 hex}`.
+/// The run dir, created on first need: `v2-{pid}-{32 hex}` in the temp folder.
 pub fn run_dir() -> Result<&'static Path, String> {
     match RUN_DIR.get_or_init(create) {
         Ok(p) => Ok(p),
@@ -38,21 +38,27 @@ pub fn write_new(dir: &Path, name: &str, text: &str) -> std::io::Result<PathBuf>
     Ok(path)
 }
 
-/// Whether `TMPDIR` names the temp folder; else it is the system's default.
-fn tmpdir_set() -> bool {
-    std::env::var_os("TMPDIR").is_some_and(|x| !x.is_empty())
+/// The folder `TMPDIR` names, absolute, as programs that run in other folders get it and paths in
+/// it; `None` when it is unset or empty.
+pub fn tmpdir() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("TMPDIR").filter(|x| !x.is_empty())?);
+    Some(std::path::absolute(&dir).unwrap_or(dir))
+}
+
+fn temp_folder() -> PathBuf {
+    tmpdir().unwrap_or_else(|| "/tmp".into())
 }
 
 /// What is wrong with the temp folder blocks need, and what to do (20.3): `None` when it is a
 /// folder. Doctor says it too (19.2).
 pub fn temp_problem() -> Option<String> {
-    let base = std::env::temp_dir();
+    let base = temp_folder();
     if base.is_dir() {
         return None;
     }
     let what = if base.exists() { "isn't a folder" } else { "doesn't exist" };
     let shown = shown(&base);
-    Some(match tmpdir_set() {
+    Some(match tmpdir().is_some() {
         true => format!("TMPDIR names {shown}, which {what}: blocks can't run until it names a folder you can write to"),
         false => format!("the temp folder {shown} {what}: blocks can't run until it does"),
     })
@@ -68,12 +74,12 @@ fn shown(base: &Path) -> String {
 }
 
 fn create() -> Result<PathBuf, String> {
-    let base = std::env::temp_dir();
+    let base = temp_folder();
     let fail = |e: Option<&Error>| {
         let why = e.map_or_else(String::new, |e| format!(": {}", crate::syntax::span::os_message(e)));
         // A folder made but not private: its file system has no owner and mode to set.
         let shared = e.is_some_and(|e| e.to_string().contains(NOT_PRIVATE));
-        let next = match (temp_problem(), tmpdir_set()) {
+        let next = match (temp_problem(), tmpdir().is_some()) {
             (Some(problem), _) => format!("; {problem}"),
             (None, true) if shared => "; set TMPDIR to a folder on the computer's own file system, such as /tmp".to_string(),
             (None, true) => "; TMPDIR must name a folder you can write to".to_string(),

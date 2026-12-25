@@ -888,6 +888,9 @@ impl ChildProc {
         let mut cmd = Command::new(program);
         if let Some(dir) = s.cwd {
             cmd.current_dir(dir);
+            if let Some(tmp) = crate::config::rundir::tmpdir() {
+                cmd.env("TMPDIR", tmp);
+            }
         }
         // `ls: cannot access …` as from a shell, not `/usr/bin/ls: …`.
         if let Some(name) = arg0 {

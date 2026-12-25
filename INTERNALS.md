@@ -840,7 +840,7 @@ Temp files are private and created new (`v2 build`'s staged program too: `put_in
 
 ### 20.3 The private run directory
 
-`<run>` = `temp_dir()/v2-{pid}-{32 hex}`, mode 0700, owner-checked. The adapters and run blocks written into it have their modes set too (folder 0700, file 0600), whatever the umask (`rundir::write_new`). Error: `cannot create a private temp folder in {base}`. V2 removes it at every exit that it makes itself (6.5). One left by a hard kill, a native crash, a library's `exit()` or running out of memory (21.2) is removed by the next run that makes its own, once it is 5 s old (`MARGIN`).
+`<run>` = `v2-{pid}-{32 hex}` in `TMPDIR`'s folder (made absolute, also for the programs that V2 starts in another folder), or in `/tmp` when it is unset or empty; mode 0700, owner-checked. The adapters and run blocks written into it have their modes set too (folder 0700, file 0600), whatever the umask (`rundir::write_new`). Error: `cannot create a private temp folder in {base}`. V2 removes it at every exit that it makes itself (6.5). One left by a hard kill, a native crash, a library's `exit()` or running out of memory (21.2) is removed by the next run that makes its own, once it is 5 s old (`MARGIN`).
 
 ## 21. Failure-mode matrix
 
