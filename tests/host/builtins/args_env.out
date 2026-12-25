@@ -1,5 +1,5 @@
-["one", "\"two", "words\"", "3"] 4
-4
+["one", "\"two", "words\"", "--help", "3"] 5
+5
 null fallback
 str
 ValueError: invalid environment variable name: 'A=B'

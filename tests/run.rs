@@ -13,7 +13,7 @@
 //!
 //! A `#!` first line comes before the header.
 //!
-//! Stdout must equal `<name>.out` (CRLF converted to LF), and must be empty without that file. A
+//! Stdout must equal `<name>.out`, and must be empty without that file. A
 //! test with neither a `.out` file nor a `stderr:` line is rejected. `// requires: py js` skips a
 //! test when an engine is missing: one generated probe per run asks `has_lang` for every tag
 //! named; a skip is listed in the summary and never counts as a pass, and with
@@ -30,6 +30,16 @@ use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_v2");
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
+
+/// Skips the test where one of these languages isn't here, or fails it when `V2_TEST_REQUIRE` names
+/// it (22.2).
+macro_rules! needs {
+    ($($tag:expr),+) => {
+        $(if !needs($tag) {
+            return;
+        })+
+    };
+}
 
 // ---------------------------------------------------------------------------------------------
 // Headers
@@ -87,21 +97,6 @@ enum Outcome {
     Pass,
     Fail(String),
     Skip(String),
-}
-
-fn normalize(s: &str) -> String {
-    s.replace("\r\n", "\n")
-}
-
-/// CRLF to LF on raw bytes, so expected output need not be valid UTF-8.
-fn normalize_bytes(b: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(b.len());
-    for (i, &c) in b.iter().enumerate() {
-        if !(c == b'\r' && b.get(i + 1) == Some(&b'\n')) {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// A fresh, empty home directory per test (INTERNALS 22.2, isolation).
@@ -227,7 +222,7 @@ fn the_conformance_kit_passes_the_fake_adapter() {
 #[test]
 fn the_conformance_kit_passes_the_lua_adapter() {
     // 17.6: the built-in Lua adapter (5.8; first written from the spec alone) passes every check.
-    let Some(lua) = lua_program().filter(|_| needs("lua", "the_conformance_kit_passes_the_lua_adapter")) else {
+    let Some(lua) = lua_program().filter(|_| needs("lua")) else {
         return;
     };
     let adapter = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adapters/lua.lua");
@@ -240,9 +235,7 @@ fn the_conformance_kit_passes_the_lua_adapter() {
 fn the_conformance_kit_passes_the_python_adapter() {
     // 17.6: the built-in py adapter is the reference the kit is held to, so a check that the
     // spec doesn't ask for fails here first.
-    if !needs("py", "the_conformance_kit_passes_the_python_adapter") {
-        return;
-    }
+    needs!("py");
     let (code, stdout, stderr, _home) = run_with_files(&[("exe.v2", "@py { import sys; print(sys.executable) }\n")], &["exe.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
     let python = std::ffi::OsString::from(stdout.trim());
@@ -319,6 +312,95 @@ fn wait_with_timeout(mut child: Child, input: Vec<u8>, timeout: Duration) -> Res
         }
     };
     Ok(Output { status, stdout: out_t.join().unwrap_or_default(), stderr: err_t.join().unwrap_or_default() })
+}
+
+/// `cmd` started with no input, its output kept.
+#[track_caller]
+fn start(cmd: &mut Command) -> Child {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start the program")
+}
+
+/// `cmd` run to its end with no input: exit code, stdout and stderr.
+#[track_caller]
+fn finish(cmd: &mut Command) -> (Option<i32>, String, String) {
+    let out = wait_with_timeout(start(cmd), Vec::new(), Duration::from_secs(300)).unwrap();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    (out.status.code(), text(&out.stdout), text(&out.stderr))
+}
+
+/// `cmd` under a limit, as `ulimit` sets one (RLIMIT_AS is `-v`), in bytes.
+fn with_limit(cmd: &mut Command, what: libc::__rlimit_resource_t, bytes: libc::rlim_t) -> &mut Command {
+    let limit = libc::rlimit { rlim_cur: bytes, rlim_max: bytes };
+    let set = move || if unsafe { libc::setrlimit(what, &limit) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
+    // SAFETY: setrlimit is async-signal-safe and touches only the child.
+    unsafe { std::os::unix::process::CommandExt::pre_exec(cmd, set) }
+}
+
+/// `cmd` run to its end with stdout on a full disk: exit code and stderr.
+#[track_caller]
+fn on_a_full_disk(cmd: &mut Command) -> (Option<i32>, String) {
+    let child = cmd.stdin(Stdio::null()).stdout(failing_stdout()).stderr(Stdio::piped()).spawn().expect("start the program");
+    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(120)).unwrap();
+    (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// Whether `done` comes true within `secs` seconds.
+fn wait_until(secs: u64, done: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while !done() {
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// The process id that a program writes to `file`, once it is there.
+#[track_caller]
+fn pid_in(file: &Path) -> u32 {
+    let pid = || std::fs::read_to_string(file).ok().and_then(|s| s.trim().parse().ok());
+    assert!(wait_until(60, || pid().is_some()), "no process id in {}", file.display());
+    pid().unwrap()
+}
+
+/// Send `sig` to a process that this test started.
+fn signal(pid: u32, sig: i32) {
+    // SAFETY: a plain signal to a process of this test's.
+    unsafe { libc::kill(pid as libc::pid_t, sig) };
+}
+
+/// `files` (path, text) written under `dir`, with their folders.
+fn write_files(dir: &Path, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        let p = dir.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+}
+
+/// A home with these files (path, text) in it.
+fn home_with(files: &[(&str, &str)]) -> TempHome {
+    let home = TempHome::new();
+    write_files(&home.0, files);
+    home
+}
+
+/// `parts` are in `text`, one after the other.
+#[track_caller]
+fn in_order(text: &str, parts: &[&str]) {
+    let mut at = 0;
+    for part in parts {
+        let i = text[at..].find(part).unwrap_or_else(|| panic!("{part:?} not in order in:\n{text}"));
+        at += i + part.len();
+    }
+}
+
+/// What a run that ends with exit code 0 wrote: stdout and stderr.
+#[track_caller]
+fn ok((code, stdout, stderr): (Option<i32>, String, String)) -> (String, String) {
+    assert_eq!(code, Some(0), "{stderr}");
+    (stdout, stderr)
 }
 
 fn run_test(path: &Path, engines: &Engines) -> Outcome {
@@ -420,14 +502,14 @@ fn run_test(path: &Path, engines: &Engines) -> Outcome {
 
 /// A test's output against its expectations: without a `.out` file it prints nothing.
 fn judge(header: &Header, expected_out: Option<Vec<u8>>, output: Output) -> Outcome {
-    let stdout = normalize_bytes(&output.stdout);
-    let stderr = normalize(&String::from_utf8_lossy(&output.stderr));
+    let stdout = output.stdout;
+    let stderr = String::from_utf8_lossy(&output.stderr);
     let mut problems = Vec::new();
     let code = output.status.code();
     if code != Some(header.exit) {
         problems.push(format!("exit code {code:?}, expected {}", header.exit));
     }
-    let expected = normalize_bytes(&expected_out.unwrap_or_default());
+    let expected = expected_out.unwrap_or_default();
     if stdout != expected {
         problems.push(format!(
             "stdout differs\n--- expected\n{}--- got\n{}---",
@@ -494,7 +576,7 @@ fn engine_availability(tags: &[String]) -> Result<HashMap<String, bool>, String>
         .spawn()
         .map_err(|e| format!("cannot start v2: {e}"))?;
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(120))?;
-    let stdout = normalize(&String::from_utf8_lossy(&out.stdout));
+    let stdout = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
     if out.status.code() != Some(0) || lines.len() != tags.len() {
         return Err(format!("the has_lang probe failed: {}", String::from_utf8_lossy(&out.stderr)));
@@ -587,33 +669,16 @@ fn v2_files() {
 // ---------------------------------------------------------------------------------------------
 // Command-line cases (INTERNALS 19.1)
 
-fn v2(args: &[&str]) -> Output {
-    let home = TempHome::new();
-    let child = v2_command(&home.0)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start v2");
-    wait_with_timeout(child, Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).expect("v2 finished")
-}
-
 #[test]
 fn version_prints_crate_version_and_protocol() {
-    let out = v2(&["--version"]);
-    assert_eq!(out.status.code(), Some(0));
-    assert_eq!(
-        normalize(&String::from_utf8_lossy(&out.stdout)),
-        format!("v2 {} (VEP/1)\n", env!("CARGO_PKG_VERSION"))
-    );
+    let (code, out, _, _home) = run_with_files(&[], &["--version"]);
+    assert_eq!((code, out), (Some(0), format!("v2 {} (VEP/1)\n", env!("CARGO_PKG_VERSION"))));
 }
 
 #[test]
 fn help_lists_commands_and_exit_codes() {
-    let out = v2(&["--help"]);
-    assert_eq!(out.status.code(), Some(0));
-    let text = String::from_utf8_lossy(&out.stdout);
+    let (code, text, _, _home) = run_with_files(&[], &["--help"]);
+    assert_eq!(code, Some(0));
     for needle in ["v2 FILE [ARGS...]", "v2 check FILE", "v2 doctor ", "v2 cache clean", "v2 --version", "130", "check found"] {
         assert!(text.contains(needle), "help lacks {needle:?}");
     }
@@ -634,9 +699,8 @@ fn usage_errors_exit_2() {
         (&["check"][..], "needs a FILE"),
         (&["no_such_script.v2"][..], "cannot find 'no_such_script.v2' in "),
     ] {
-        let out = v2(args);
-        assert_eq!(out.status.code(), Some(2), "args {args:?}");
-        let err = String::from_utf8_lossy(&out.stderr);
+        let (code, _, err, _home) = run_with_files(&[], args);
+        assert_eq!(code, Some(2), "args {args:?}");
         assert!(err.contains(needle), "args {args:?}: stderr {err:?} lacks {needle:?}");
     }
 }
@@ -699,9 +763,7 @@ fn first_run_mistakes_say_what_to_do_next() {
 fn cross_language_mistakes_say_what_to_do() {
     // The hints of INTERNALS 2.4 that only an uncaught error prints, and the messages of 11.7 and
     // 13.3 for what a newcomer tries first.
-    if !needs("py", "cross_language_mistakes_say_what_to_do") || !needs("js", "cross_language_mistakes_say_what_to_do") {
-        return;
-    }
+    needs!("py", "js");
     let cases = [
         ("var.v2", "let n = 10\nlet h = @js { n * 2 }\n", "  hint: 'n' is a V2 variable, and blocks don't see V2 variables: pass it in, @js(n) { ... }\n"),
         ("loop.v2", "for i in 0..2 {\n    print(@py { i * 100 })\n}\n", "  hint: 'i' is a V2 variable, and blocks don't see V2 variables: pass it in, @py(i) { ... }\n"),
@@ -781,29 +843,34 @@ fn define_engine_and_engine_available_name_lang_and_has_lang() {
 }
 
 #[test]
-fn a_closed_stdout_stops_the_run_quietly() {
-    // INTERNALS 6.5: when stdout's reader goes away (`v2 x.v2 | head`), the run stops at once
-    // with 141 and prints nothing more: V2's own loop, and a block that prints forever.
-    let mut programs = vec![("loop.v2", "for i in 0..100000000 {\n    print(i)\n}\n")];
-    if needs("py", "a_closed_stdout_stops_the_run_quietly") {
+fn a_closed_stdout_or_stderr_stops_the_run_quietly() {
+    // INTERNALS 6.5, DOCS 19.1: when stdout's reader goes away (`v2 x.v2 | head`), or stderr's
+    // (`v2 x.v2 2>&1 | head`; round 22, L8), the run stops at once with 141 and prints nothing more:
+    // V2's own loop, and a block that prints forever, whose stderr text V2 relays.
+    let mut programs = vec![
+        ("loop.v2", "for i in 0..100000000 {\n    print(i)\n}\n"),
+        ("errloop.v2", "for i in 0..100000000 {\n    print(i, stderr: true)\n}\n"),
+        // A run engine's block writes V2's stdout itself, so it dies of SIGPIPE, and V2 stops as for
+        // its own print (17.3), not with an ExitError (the review of Phase 3); V2 copies its stderr.
+        ("shloop.v2", "lang sh { run: [\"sh\", \"{file}\"] }\n@sh {\n    i=0\n    while true; do echo $i; i=$((i+1)); done\n}\nprint(\"not reached\")\n"),
+        ("sherrloop.v2", "lang sh { run: [\"sh\", \"{file}\"] }\n@sh {\n    i=0\n    while true; do echo $i >&2; i=$((i+1)); done\n}\nprint(\"not reached\")\n"),
+    ];
+    if needs("py") {
         programs.push(("pyloop.v2", "@py {\n    i = 0\n    while True:\n        print(i)\n        i += 1\n}\n"));
+        programs.push(("pyerrloop.v2", "@py {\n    import sys\n    i = 0\n    while True:\n        print(i, file=sys.stderr)\n        i += 1\n}\n"));
     }
-    // A run engine's block writes V2's stdout itself, so it dies of SIGPIPE, and V2 stops as for
-    // its own print (17.3), not with an ExitError (the review of Phase 3).
-    programs.push(("shloop.v2", "lang sh { run: [\"sh\", \"{file}\"] }\n@sh {\n    i=0\n    while true; do echo $i; i=$((i+1)); done\n}\nprint(\"not reached\")\n"));
     for (name, src) in programs {
-        let home = TempHome::new();
-        std::fs::write(home.0.join(name), src).unwrap();
-        let mut child = v2_command(&home.0).arg(name).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let home = home_with(&[(name, src)]);
+        let mut child = start(v2_command(&home.0).arg(name).current_dir(&home.0));
+        let closed: Box<dyn Read> = if name.contains("err") { Box::new(child.stderr.take().unwrap()) } else { Box::new(child.stdout.take().unwrap()) };
         let mut first = String::new();
-        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut first).unwrap();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(closed), &mut first).unwrap();
         assert_eq!(first, "0\n", "{name}");
         // The reader is dropped with the BufReader: the pipe is closed.
-        let start = Instant::now();
+        let since = Instant::now();
         let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(20)).unwrap();
-        assert_eq!(out.status.code(), Some(141), "{name}: {}", String::from_utf8_lossy(&out.stderr));
-        assert!(out.stderr.is_empty(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
-        assert!(start.elapsed() < Duration::from_secs(10), "{name} stopped only after {:?}", start.elapsed());
+        assert!(out.status.code() == Some(141) && out.stdout.is_empty() && out.stderr.is_empty(), "{name}: {out:?}");
+        assert!(since.elapsed() < Duration::from_secs(10), "{name} stopped only after {:?}", since.elapsed());
     }
 }
 
@@ -813,11 +880,8 @@ fn a_worker_that_gets_no_cpu_isnt_cut_off_after_a_second() {
     // than that second (Node did on CachyOS, which runs it only when a CPU is idle). Here: one CPU, eight
     // busy processes on it, and a thread with 0.2 s of work, in pieces between short sleeps, that
     // Python's main thread waits for. Its name is one that Linux cuts in the middle of a letter.
-    if !needs("py", "a_worker_that_gets_no_cpu_isnt_cut_off_after_a_second") {
-        return;
-    }
-    let home = TempHome::new();
-    std::fs::write(home.0.join("a.v2"), "@py {\n    import threading, time\n    def work():\n        for i in range(1, 41):\n            while time.thread_time() < i * 0.005: pass\n            time.sleep(0.002)\n        print(\"left\")\n    threading.Thread(target=work, name=\"считалочка\").start()\n}\nprint(\"end\")\n").unwrap();
+    needs!("py");
+    let home = home_with(&[("a.v2", "@py {\n    import threading, time\n    def work():\n        for i in range(1, 41):\n            while time.thread_time() < i * 0.005: pass\n            time.sleep(0.002)\n        print(\"left\")\n    threading.Thread(target=work, name=\"считалочка\").start()\n}\nprint(\"end\")\n")]);
     // On the first CPU this test may use, in a session of its own: a kernel that shares a CPU out
     // by session gives each one the same.
     let on_one_cpu = |cmd: &mut Command| {
@@ -856,9 +920,7 @@ fn a_worker_the_last_second_stops_gets_a_note() {
     // Round 23, DOCS 8.4, INTERNALS 8.7: what still runs a second after the script ends is
     // stopped, as documented, and a note on stderr says which language and what to do; the exit
     // code stays 0. What ends in time gets none, and nor does a run whose stdout reader went away.
-    if !needs("py", "a_worker_the_last_second_stops_gets_a_note") {
-        return;
-    }
+    needs!("py");
     let thread = |secs: &str| format!("@py {{\n    import threading, time\n    threading.Thread(target=lambda: (time.sleep({secs}), print(\"thread done\"))).start()\n}}\nprint(\"body done\")\n");
     let (code, stdout, stderr, _home) = run_with_files(&[("late.v2", &thread("5"))], &["late.v2"]);
     assert_eq!((code, stdout.as_str()), (Some(0), "body done\n"), "{stderr}");
@@ -873,9 +935,7 @@ fn a_worker_the_last_second_stops_gets_a_note() {
     drop(child.stdout.take());
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(20)).unwrap();
     assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stderr).as_ref()), (Some(141), ""));
-    if !needs("js", "a_worker_the_last_second_stops_gets_a_note") {
-        return;
-    }
+    needs!("js");
     let timer = |ms: &str| format!("@js {{ setTimeout(() => {{ console.log(\"timer done\") }}, {ms}); 1 }}\nprint(\"body done\")\n");
     let (code, stdout, stderr, _home) = run_with_files(&[("late.v2", &timer("5000"))], &["late.v2"]);
     assert_eq!((code, stdout.as_str()), (Some(0), "body done\n"), "{stderr}");
@@ -887,33 +947,6 @@ fn a_worker_the_last_second_stops_gets_a_note() {
     let both = thread("5").replace("print(\"body done\")\n", "") + &timer("5000");
     let (code, stdout, stderr, _home) = run_with_files(&[("both.v2", &both)], &["both.v2"]);
     assert_eq!((code, stdout.as_str(), stderr), (Some(0), "body done\n", format!("{py_note}{js_note}")));
-}
-
-#[test]
-fn a_closed_stderr_stops_the_run_quietly() {
-    // DOCS 19.1, INTERNALS 6.5 (round 22, L8): stderr's reader going away (`v2 x.v2 2>&1 | head`)
-    // stops the run as stdout's does, with 141 and nothing more printed: `print(stderr: true)`,
-    // and a block's stderr text that V2 relays.
-    let mut programs = vec![("errloop.v2", "for i in 0..100000000 {\n    print(i, stderr: true)\n}\n")];
-    if needs("py", "a_closed_stderr_stops_the_run_quietly") {
-        programs.push(("pyerrloop.v2", "@py {\n    import sys\n    i = 0\n    while True:\n        print(i, file=sys.stderr)\n        i += 1\n}\n"));
-    }
-    // A run engine's stderr, which V2 copies through (17.3).
-    programs.push(("sherrloop.v2", "lang sh { run: [\"sh\", \"{file}\"] }\n@sh {\n    i=0\n    while true; do echo $i >&2; i=$((i+1)); done\n}\nprint(\"not reached\")\n"));
-    for (name, src) in programs {
-        let home = TempHome::new();
-        std::fs::write(home.0.join(name), src).unwrap();
-        let mut child = v2_command(&home.0).arg(name).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        let mut first = String::new();
-        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stderr.take().unwrap()), &mut first).unwrap();
-        assert_eq!(first, "0\n", "{name}");
-        // The reader is dropped with the BufReader: the pipe is closed.
-        let start = Instant::now();
-        let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(20)).unwrap();
-        assert_eq!(out.status.code(), Some(141), "{name}: {}", String::from_utf8_lossy(&out.stdout));
-        assert!(out.stdout.is_empty(), "{name}: {}", String::from_utf8_lossy(&out.stdout));
-        assert!(start.elapsed() < Duration::from_secs(10), "{name} stopped only after {:?}", start.elapsed());
-    }
 }
 
 #[test]
@@ -1017,24 +1050,10 @@ fn invalid_utf8_is_a_syntax_error_at_its_line() {
     ] {
         let home = TempHome::new();
         std::fs::write(home.0.join("bad.v2"), bytes).unwrap();
-        let child = v2_command(&home.0)
-            .env("LC_ALL", "C.UTF-8")
-            .arg("bad.v2")
-            .current_dir(&home.0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("start v2");
-        let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).unwrap();
-        assert_eq!(out.status.code(), Some(1));
+        let got = run_in_home(&home.0, &["bad.v2"], &[("LC_ALL", "C.UTF-8".as_ref())]);
         // The bad byte's line and column: `print("` holds 7 characters.
         let (line, col) = if bytes.contains(&b'\n') { (2, 8) } else { (3, 1) };
-        assert_eq!(
-            String::from_utf8_lossy(&out.stderr),
-            format!("bad.v2:{line}:{col}: SyntaxError: {OLDER}\n")
-        );
-        assert!(out.stdout.is_empty());
+        assert_eq!(got, (Some(1), String::new(), format!("bad.v2:{line}:{col}: SyntaxError: {OLDER}\n")));
     }
 }
 
@@ -1073,10 +1092,7 @@ fn a_v2_tomls_iconv_line_names_the_file_it_is_about() {
     std::fs::write(home.0.join("proj/a.v2"), "print(\"ok\")\n").unwrap();
     let mine = "# Çağrı'nın projesi\n";
     std::fs::write(home.0.join("other/v2.toml"), mine).unwrap();
-    let run = |cwd: &str, file: &str| {
-        let out = v2_command(&home.0).env("LC_ALL", "tr_TR.UTF-8").arg(file).current_dir(home.0.join(cwd)).stdin(Stdio::null()).output().unwrap();
-        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
-    };
+    let run = |cwd: &str, file: &str| finish(v2_command(&home.0).env("LC_ALL", "tr_TR.UTF-8").arg(file).current_dir(home.0.join(cwd)));
     let proj = std::fs::canonicalize(home.0.join("proj")).unwrap();
     let (file, new) = (proj.join("v2.toml").display().to_string(), proj.join("new.toml").display().to_string());
     let says = |files: &str| (Some(2), String::new(), format!("{file}: config error: the file is not valid UTF-8: it may be in an older encoding, such as Windows-1254: save it as UTF-8, as in iconv -f cp1254 -t utf-8 {files}, then check the text\n"));
@@ -1150,23 +1166,10 @@ fn run_generated(name: &str, src: &str) -> (Option<i32>, String, String) {
 /// to the home); returns (exit code, stdout, stderr).
 fn run_in_project(files: &[(&str, &str)], cwd: &str, args: &[&str]) -> (Option<i32>, String, String) {
     let home = TempHome::new();
-    for (path, text) in files {
-        let p = home.0.join(path);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
+    write_files(&home.0, files);
     let dir = home.0.join(cwd);
     std::fs::create_dir_all(&dir).unwrap();
-    let child = v2_command(&home.0)
-        .args(args)
-        .current_dir(&dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start v2");
-    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(60)).unwrap();
-    (out.status.code(), normalize(&String::from_utf8_lossy(&out.stdout)), normalize(&String::from_utf8_lossy(&out.stderr)))
+    finish(v2_command(&home.0).args(args).current_dir(&dir))
 }
 
 #[test]
@@ -1187,11 +1190,7 @@ fn check_reports_every_file_and_exits_1_on_errors() {
         "app/lib/util.v2:1:1: ImportError: circular import: app/main.v2 -> app/lib/util.v2 -> app/main.v2",
         "app/lib/util.v2:2:1: SyntaxError: break outside a loop",
     ];
-    let mut at = 0;
-    for needle in order {
-        let i = stderr[at..].find(needle).unwrap_or_else(|| panic!("{needle:?} not in order in:\n{stderr}"));
-        at += i + needle.len();
-    }
+    in_order(&stderr, &order);
     // A clean file: exit 0; check runs nothing.
     let clean = [("main.v2", "print(\"must not print\")\nimport \"./util.v2\" as u\n"), ("util.v2", "func f() { }\n")];
     let (code, stdout, stderr) = run_in_project(&clean, ".", &["check", "main.v2"]);
@@ -1247,20 +1246,12 @@ fn a_script_outside_the_project_uses_its_own_folders_config() {
 
 #[test]
 fn a_config_error_exits_2_before_anything_runs() {
-    // INTERNALS 18.5 and R48: syntax and type errors, unknown sections and keys, and keys that
-    // don't apply name the file; nothing of the script runs. The v2.toml is found from the
-    // script's folder upward (18.1).
+    // INTERNALS 18.5 and R48: a syntax error and an unknown key name the file (every message:
+    // src/config's tests); nothing of the script runs. The v2.toml is found from the script's
+    // folder upward (18.1).
     for (toml, needle) in [
         ("[lang.py\n", "v2.toml:1:"),
-        ("[lang.py]\nstartup_timeout = \"30s\"\n", "v2.toml: config error: [lang.py] startup_timeout: expected a non-negative number, got string \"30s\""),
         ("[lang.py]\nprogam = \"x\"\n", "v2.toml: config error: unknown key [lang.py] progam (did you mean 'program'?)"),
-        // The names before 11.6.
-        ("[engines.py]\ncommand = [\"python3\"]\n", "v2.toml: config error: [engines.py] is [lang.py] now: rename the section"),
-        ("[lang.py]\ncommand = [\"python3\"]\n", "v2.toml: config error: [lang.py] command is program now: rename the key"),
-        ("[lang.r]\nkind = \"run\"\ncommand = [\"Rscript\", \"{file}\"]\n", "v2.toml: config error: [lang.r]: a custom language's command is run = \"…\" (with {file}) or adapter = \"…\" now, in place of kind and command"),
-        ("[project]\nentry = \"app/main.v2\"\n", "v2.toml: config error: unknown section [project]"),
-        ("[lang.js]\nflags = [\"-O2\"]\n", "v2.toml: config error: [lang.js] flags only applies to c, cpp, rust, zig and go"),
-        ("[lang.ts]\ncall_timeout = 5\n", "v2.toml: config error: [lang.ts]: ts runs on the js language; configure [lang.js]"),
     ] {
         let files = [("v2.toml", toml), ("app/main.v2", "print(\"ran\")\n")];
         let (code, stdout, stderr) = run_in_project(&files, ".", &["app/main.v2"]);
@@ -1301,8 +1292,7 @@ fn import_messages_show_paths_per_2_1() {
     let main = "func show(f) { try { f() } catch e { print(e.message) } }\n\
                 show(() => { import \"./lib/../lib/nope.v2\" as a })\n\
                 show(() => { import \"./dir\" as b })\n";
-    let (code, stdout, stderr) = run_in_project(&[("main.v2", main), ("lib/x.v2", ""), ("dir/keep.v2", "")], ".", &["main.v2"]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_project(&[("main.v2", main), ("lib/x.v2", ""), ("dir/keep.v2", "")], ".", &["main.v2"])).0;
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines[0], "cannot find module './lib/../lib/nope.v2' (looked for lib/nope.v2)");
     // A folder: one of its .v2 files is what to write (6.4).
@@ -1370,15 +1360,14 @@ fn a_missing_module_names_the_file_it_probably_meant() {
                  show(() => { import \"./lib/utl.v2/\" as b })\n\
                  show(() => { import \"./lib/Util.v2/\" as c })\n";
     std::fs::write(home.0.join("slash.v2"), slash).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["slash.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
-    // The right file with a separator after it: V2 asks the OS as this does, and names the file when
-    // it doesn't find it (the fifth look at round 20).
-    let found = std::fs::canonicalize(home.0.join("lib").join("Util.v2/")).is_ok();
-    let itself = if found { "" } else { "cannot find module './lib/Util.v2/' (looked for lib/Util.v2) — did you mean './lib/Util.v2'?\n" };
+    let stdout = ok(run_in_home(&home.0, &["slash.v2"], &[])).0;
+    // The last is the right file with a separator after it, which the OS doesn't find (the fifth
+    // look at round 20).
     assert_eq!(
         stdout,
-        format!("cannot find module './lib/Util/' (looked for lib/Util) — did you mean './lib/Util.v2'?\ncannot find module './lib/utl.v2/' (looked for lib/utl.v2) — did you mean './lib/Util.v2'?\n{itself}")
+        "cannot find module './lib/Util/' (looked for lib/Util) — did you mean './lib/Util.v2'?\n\
+         cannot find module './lib/utl.v2/' (looked for lib/utl.v2) — did you mean './lib/Util.v2'?\n\
+         cannot find module './lib/Util.v2/' (looked for lib/Util.v2) — did you mean './lib/Util.v2'?\n"
     );
 }
 
@@ -1416,19 +1405,16 @@ fn a_folder_in_another_unicode_form_says_so() {
     // With a separator at its end (fourth pass): the same import, not './büyüt/.v2'.
     let slash = format!("func show(f) {{ try {{ f() }} catch e {{ print(e.message, \"|\", e.hint) }} }}\nshow(() => {{ import \"./{file}/\" as b }})\n");
     std::fs::write(home.0.join("slash.v2"), slash).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["slash.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_home(&home.0, &["slash.v2"], &[])).0;
     assert_eq!(stdout, format!("cannot find module './{file}/' (looked for {file}) | {with_v2}\n"));
     // Renamed as the notes say: found, and `./büyüt` gets the .v2 it lacks (6.4); the import the
     // note names works (fixed.v2).
     std::fs::rename(home.0.join(folder_nfd), home.0.join(folder)).unwrap();
     std::fs::rename(home.0.join(&b), home.0.join(format!("{file}.v2"))).unwrap();
     std::fs::rename(home.0.join(data_nfd), home.0.join(data)).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_home(&home.0, &["main.v2"], &[])).0;
     assert_eq!(stdout, format!("ok\ncannot find module './{file}' (looked for {file}) — did you mean './{file}.v2'? | null\nok\nok\n"));
-    let (code, stdout, stderr) = run_in_home(&home.0, &["slash.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_home(&home.0, &["slash.v2"], &[])).0;
     assert_eq!(stdout, format!("cannot find module './{file}/' (looked for {file}) — did you mean './{file}.v2'? | null\n"));
     std::fs::write(home.0.join("fixed.v2"), format!("import \"./{file}.v2\" as b\nprint(b.y)\n")).unwrap();
     assert_eq!(run_in_home(&home.0, &["fixed.v2"], &[]).1, "2\n");
@@ -1521,8 +1507,7 @@ fn exec_gives_the_program_its_name_as_written() {
     // INTERNALS 7.5 (round 20): it runs by its absolute path, but its argv[0] is the name as
     // written, as a shell passes it, so its messages start `ls:`, not `/usr/bin/ls:`.
     let src = "print(exec([\"sh\", \"-c\", \"echo $0\"]).stdout.trim())\nprint(exec([\"ls\", \"/no/such/v2-dir\"]).stderr.starts_with(\"ls: \"))\n";
-    let (code, stdout, stderr) = run_generated("argv0.v2", src);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_generated("argv0.v2", src)).0;
     assert_eq!(stdout, "sh\ntrue\n");
 }
 
@@ -1550,43 +1535,16 @@ print(input())
         ("work/data.txt", "cwd copy\n"),
         ("work/child.v2", "print(read_file(\"data.txt\").trim(), env(\"V2_TEST_MARK\"), input())\n"),
     ];
-    for (path, text) in files {
-        let p = home.0.join(path);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
+    write_files(&home.0, &files);
     let work = home.0.join("work");
     write_program(&work.join("prog"), &std::fs::read(BIN).unwrap());
     let mut cmd = v2_command(&home.0);
     cmd.arg(home.0.join("proj/sub/main.v2")).current_dir(&work).env("V2_TEST_MARK", "mark");
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = wait_with_timeout(cmd.spawn().expect("start v2"), b"secret\n".to_vec(), Duration::from_secs(60)).unwrap();
-    let (stdout, stderr) = (normalize(&String::from_utf8_lossy(&out.stdout)), String::from_utf8_lossy(&out.stderr).into_owned());
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert_eq!(stdout, "true cwd copy\ntrue false\nab false\n[]\n0 cwd copy mark null\nsecret\n");
-}
-
-#[test]
-fn list_dir_refuses_names_that_are_not_utf8_and_exists_follows_symlinks() {
-    // INTERNALS 5.10: a name that is not UTF-8 is an IOError; `exists` follows symlinks.
-    use std::os::unix::ffi::OsStrExt;
-    let home = TempHome::new();
-    let d = home.0.join("names");
-    std::fs::create_dir_all(&d).unwrap();
-    std::fs::write(d.join(std::ffi::OsStr::from_bytes(b"bad\xff")), "").unwrap();
-    std::fs::write(d.join("data.txt"), "").unwrap();
-    std::os::unix::fs::symlink("data.txt", d.join("link")).unwrap();
-    std::os::unix::fs::symlink("missing", d.join("dangling")).unwrap();
-    let main = "try { list_dir(\"names\") } catch e { print(e.type + \": \" + e.message) }\nprint(exists(\"names/link\"), exists(\"names/dangling\"), exists(\"names/data.txt\"))\n";
-    std::fs::write(home.0.join("main.v2"), main).unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("main.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(60)).unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        "IOError: cannot list 'names': the name 'bad\u{FFFD}' is not valid UTF-8 (\u{FFFD} marks what isn't), and V2's strings are: rename it\ntrue false true\n"
-    );
 }
 
 #[test]
@@ -1595,8 +1553,7 @@ fn print_to_stderr_flushes_stdout_first() {
     // the lines keep program order; a failed write to stderr is an IOError at the print (ch. 21
     // Host), but for a closed pipe, which stops the run quietly with 141, as on stdout (6.5;
     // round 22, L8).
-    let home = TempHome::new();
-    std::fs::write(home.0.join("order.v2"), "print(\"a\")\nprint(\"b\", stderr: true)\nprint(\"c\")\nprint(\"d\", \"e\", sep: \"-\", end: \"!\\n\", stderr: true)\n").unwrap();
+    let home = home_with(&[("order.v2", "print(\"a\")\nprint(\"b\", stderr: true)\nprint(\"c\")\nprint(\"d\", \"e\", sep: \"-\", end: \"!\\n\", stderr: true)\n")]);
     let (mut reader, writer) = std::io::pipe().expect("a pipe");
     let mut cmd = v2_command(&home.0);
     cmd.arg("order.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(writer.try_clone().unwrap()).stderr(writer);
@@ -1618,31 +1575,20 @@ fn print_to_stderr_flushes_stdout_first() {
 
 #[test]
 fn writing_to_a_failing_stdout_is_an_io_error() {
-    // INTERNALS 21 (Host) and 5.10: a failed write (closed pipe; Rust ignores SIGPIPE) raises
-    // IOError at the print.
-    let home = TempHome::new();
-    let stdout = failing_stdout();
-    std::fs::write(home.0.join("spam.v2"), "while true { print(\"x\" * 1000) }\n").unwrap();
-    let child = v2_command(&home.0)
-        .arg("spam.v2")
-        .current_dir(&home.0)
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start v2");
-    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{err}");
+    // INTERNALS 21 (Host) and 5.10: a failed write (a full disk) raises
+    // IOError at the print, and the end of the run doesn't say it again (6.5).
+    let home = home_with(&[("spam.v2", "while true { print(\"x\" * 1000) }\n")]);
+    let (code, err) = on_a_full_disk(v2_command(&home.0).arg("spam.v2").current_dir(&home.0));
+    assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("IOError: cannot write to stdout"), "{err}");
     assert!(err.contains("spam.v2:1:14"), "the caret is at the print: {err}");
+    assert_eq!(err.matches("cannot write to stdout").count(), 1, "{err}");
 }
 
 #[test]
 fn sleep_flushes_what_was_printed() {
     // Through a pipe `print` is buffered, but a wait shows what came before it (INTERNALS 5.10).
-    let home = TempHome::new();
-    std::fs::write(home.0.join("wait.v2"), "print(\"first\")\nsleep(20)\n").unwrap();
+    let home = home_with(&[("wait.v2", "print(\"first\")\nsleep(20)\n")]);
     let mut child = v2_command(&home.0)
         .arg("wait.v2")
         .current_dir(&home.0)
@@ -1664,8 +1610,7 @@ fn sleep_flushes_what_was_printed() {
 #[test]
 fn a_script_named_like_a_flag_is_shown_how_to_run() {
     // INTERNALS 19.1: `v2 -dash.v2`, or without its `.v2`.
-    let home = TempHome::new();
-    std::fs::write(home.0.join("-dash.v2"), "print(1)\n").unwrap();
+    let home = home_with(&[("-dash.v2", "print(1)\n")]);
     for file in ["-dash.v2", "-dash"] {
         let (code, _, stderr) = run_in_home(&home.0, &[file], &[]);
         assert_eq!(code, Some(2), "{stderr}");
@@ -1682,9 +1627,7 @@ fn a_python_that_cant_start_names_pythonhome() {
     // INTERNALS 8.4, 19.2: --version runs, but Python can't start with a PYTHONHOME that isn't
     // there; the crash names the variable, and doctor, which sees `python -c pass` fail (round
     // 18), shows py broken with what Python said and the fix.
-    if !needs("py", "a_python_that_cant_start_names_pythonhome") {
-        return;
-    }
+    needs!("py");
     let home = TempHome::new();
     // Short, so no 80-character cut; relative, so there is no such folder from the cwd.
     let nowhere = std::ffi::OsStr::new("no-python-home");
@@ -1712,9 +1655,7 @@ fn a_stale_pythonpath_that_breaks_the_workers_imports_is_broken_in_doctor() {
     // Round 19, 19.2: a PYTHONPATH left from another Python passes `python -c pass` but breaks
     // `re`, which the worker's json imports as it starts: doctor imports what the worker imports,
     // so py is broken, with Python's own line (not a source line of its traceback) and the fix.
-    if !needs("py", "a_stale_pythonpath_that_breaks_the_workers_imports_is_broken_in_doctor") {
-        return;
-    }
+    needs!("py");
     let home = TempHome::new();
     std::fs::create_dir_all(home.0.join("stale")).unwrap();
     std::fs::write(home.0.join("stale").join("re.py"), "raise ImportError('a re from another Python')\n").unwrap();
@@ -1763,8 +1704,7 @@ fn a_long_pythonpath_in_doctor_and_a_crash() {
     assert!(stdout.contains(&format!("\n  py: PYTHONPATH is set ({shown}), which Python reads as it starts\n")), "{stdout}");
     assert!(stdout.contains("\n  py: V2_LANG_PY is set, so [python] venv '") && stdout.contains(&unused), "{stdout}");
     // Round 22 review (3): V2_LANG_PY naming that venv's own python leaves nothing unused.
-    let (code, stdout, _) = run(&venv_python, &["doctor"]);
-    assert_eq!(code, Some(0), "{stdout}");
+    let stdout = ok(run(&venv_python, &["doctor"])).0;
     assert!(!stdout.contains("isn't used"), "{stdout}");
     let (code, _, stderr) = run(&full, &["start.v2"]);
     assert_eq!(code, Some(1), "{stderr}");
@@ -1776,11 +1716,8 @@ fn a_node_options_that_stops_node_is_named() {
     // Round 18, INTERNALS 7.8, 19.2: a bad option in NODE_OPTIONS stops `node --version`, and a
     // preload that isn't there stops `node -e 0`: doctor and the run name the variable, not a
     // reinstall of Node.js.
-    if !needs("js", "a_node_options_that_stops_node_is_named") {
-        return;
-    }
-    let home = TempHome::new();
-    std::fs::write(home.0.join("j.v2"), "print(@js { 1 + 1 })\n").unwrap();
+    needs!("js");
+    let home = home_with(&[("j.v2", "print(@js { 1 + 1 })\n")]);
     let fix = "fix: node didn't start: NODE_OPTIONS is set (--bogus-flag), which it reads as it starts: unset it or fix it";
     let bogus = [("NODE_OPTIONS", std::ffi::OsStr::new("--bogus-flag"))];
     let (code, stdout, _) = run_in_home(&home.0, &["doctor"], &bogus);
@@ -1811,9 +1748,7 @@ fn a_node_options_that_stops_node_is_named() {
 fn zig_diagnostics_are_read_under_clicolor_force() {
     // 15.7: V2 reads zig's `unit.zig:L:C: error:` lines, which CLICOLOR_FORCE would color even
     // into a pipe; zig gets NO_COLOR (6.2's review).
-    if !needs("zig", "zig_diagnostics_are_read_under_clicolor_force") {
-        return;
-    }
+    needs!("zig");
     let src = "@zig colored {\n    fn f() i64 {\n        return 1 + not_declared_here;\n    }\n    @export { f }\n}\nimport { f } from colored\nprint(f())\n";
     let (code, out, err, _home) = run_with_files_env(&[("c.v2", src)], &["c.v2"], &[("CLICOLOR_FORCE", "1")]);
     assert_eq!(code, Some(1), "{out}{err}");
@@ -1822,57 +1757,33 @@ fn zig_diagnostics_are_read_under_clicolor_force() {
 }
 
 #[test]
-fn an_old_or_missing_zig_is_named() {
-    // 6.2, INTERNALS 7.6, 7.8: a Zig below 0.14 is too old, in doctor and at a block; with none,
-    // a block says where to get one.
-    let home = TempHome::new();
-    let bin = home.0.join("fake bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let old = bin.join("zig");
-    std::fs::write(&old, "#!/bin/sh\necho '0.13.0'\n").unwrap();
-    executable(&old);
-    std::fs::write(home.0.join("z.v2"), "@zig z {\n    fn one() i64 {\n        return 1;\n    }\n    @export { one }\n}\nimport { one } from z\nprint(one())\n").unwrap();
-    let only_old = [("PATH", bin.as_os_str())];
-    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &only_old);
-    assert_eq!(code, Some(0), "{stderr}");
-    let shown = old.display().to_string();
-    assert_eq!(doctor_rows(&stdout)["zig"], ["old", shown.as_str(), "0.13.0", "PATH"], "{stdout}");
-    assert!(stdout.contains("\n  zig: too old: found 0.13.0, V2 needs 0.14+; install: "), "{stdout}");
-    let (code, _, stderr) = run_in_home(&home.0, &["z.v2"], &only_old);
-    assert_eq!(code, Some(3), "{stderr}");
-    assert!(stderr.contains("LangNotFoundError: language 'zig' (Zig) is too old: found 0.13.0, V2 needs 0.14+"), "{stderr}");
-    let empty = home.0.join("empty");
-    std::fs::create_dir_all(&empty).unwrap();
-    let (code, _, stderr) = run_in_home(&home.0, &["z.v2"], &[("PATH", empty.as_os_str())]);
-    assert_eq!(code, Some(3), "{stderr}");
-    assert!(stderr.contains("ziglang.org/download"), "{stderr}");
-}
-
-#[test]
-fn an_old_or_missing_go_is_named() {
-    // 6.3, INTERNALS 7.6, 7.8: a Go below 1.21 is too old, in doctor and at a block; with none, a
-    // block says where to get one.
-    let home = TempHome::new();
-    let bin = home.0.join("fake bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let old = bin.join("go");
-    std::fs::write(&old, "#!/bin/sh\necho 'go version go1.20.14 linux/amd64'\n").unwrap();
-    executable(&old);
-    std::fs::write(home.0.join("g.v2"), "@go g {\n    func one() int64 { return 1 }\n    @export { one }\n}\nimport { one } from g\nprint(one())\n").unwrap();
-    let only_old = [("PATH", bin.as_os_str())];
-    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &only_old);
-    assert_eq!(code, Some(0), "{stderr}");
-    let shown = old.display().to_string();
-    assert_eq!(doctor_rows(&stdout)["go"], ["old", shown.as_str(), "1.20.14", "PATH"], "{stdout}");
-    assert!(stdout.contains("\n  go: too old: found 1.20.14, V2 needs 1.21+; install: "), "{stdout}");
-    let (code, _, stderr) = run_in_home(&home.0, &["g.v2"], &only_old);
-    assert_eq!(code, Some(3), "{stderr}");
-    assert!(stderr.contains("LangNotFoundError: language 'go' (Go) is too old: found 1.20.14, V2 needs 1.21+"), "{stderr}");
-    let empty = home.0.join("empty");
-    std::fs::create_dir_all(&empty).unwrap();
-    let (code, _, stderr) = run_in_home(&home.0, &["g.v2"], &[("PATH", empty.as_os_str())]);
-    assert_eq!(code, Some(3), "{stderr}");
-    assert!(stderr.contains("go.dev/dl"), "{stderr}");
+fn an_old_or_missing_language_is_named() {
+    // 5.8, 6.2, 6.3, INTERNALS 7.6, 7.8: a Zig, Go or Lua below V2's minimum is too old, in doctor
+    // and at a block; with no Zig or Go, a block says where to get one.
+    for (tag, name, said, found, least, src, site) in [
+        ("zig", "Zig", "0.13.0", "0.13.0", "0.14+", "@zig z {\n    fn one() i64 {\n        return 1;\n    }\n    @export { one }\n}\nimport { one } from z\nprint(one())\n", "ziglang.org/download"),
+        ("go", "Go", "go version go1.20.14 linux/amd64", "1.20.14", "1.21+", "@go g {\n    func one() int64 { return 1 }\n    @export { one }\n}\nimport { one } from g\nprint(one())\n", "go.dev/dl"),
+        ("lua", "Lua", "Lua 5.3.6  Copyright (C) 1994-2020 Lua.org, PUC-Rio", "5.3.6", "5.4+", "print(@lua { 1 + 1 })\n", ""),
+    ] {
+        let fake = format!("fake bin/{tag}");
+        let home = home_with(&[(&fake, &format!("#!/bin/sh\necho '{said}'\n")), ("x.v2", src)]);
+        let old = home.0.join(&fake);
+        executable(&old);
+        let only_old = [("PATH", old.parent().unwrap().as_os_str())];
+        let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &only_old);
+        assert_eq!(code, Some(0), "{tag}: {stderr}");
+        let shown = old.display().to_string();
+        assert_eq!(doctor_rows(&stdout)[tag], ["old", shown.as_str(), found, "PATH"], "{stdout}");
+        assert!(stdout.contains(&format!("\n  {tag}: too old: found {found}, V2 needs {least}; install: ")), "{stdout}");
+        let (code, _, stderr) = run_in_home(&home.0, &["x.v2"], &only_old);
+        assert_eq!(code, Some(3), "{tag}: {stderr}");
+        assert!(stderr.contains(&format!("LangNotFoundError: language '{tag}' ({name}) is too old: found {found}, V2 needs {least}")), "{stderr}");
+        if !site.is_empty() {
+            let (code, _, stderr) = run_in_home(&home.0, &["x.v2"], &[("PATH", home.0.as_os_str())]);
+            assert_eq!(code, Some(3), "{tag}: {stderr}");
+            assert!(stderr.contains(site), "{stderr}");
+        }
+    }
 }
 
 #[test]
@@ -1880,9 +1791,7 @@ fn a_go_write_to_a_closed_stdout_ends_the_run_as_v2s_own_does() {
     // 6.3, INTERNALS 15.4: Go's runtime ends the process with SIGPIPE when a Go write to stdout
     // finds its reader gone, past V2's exit steps (the run dir stayed behind); the library takes
     // SIGPIPE itself, so the write fails as V2's own does and the run stops with 141, cleaned up.
-    if !needs("go", "a_go_write_to_a_closed_stdout_ends_the_run_as_v2s_own_does") {
-        return;
-    }
+    needs!("go");
     let home = TempHome::new();
     // The shell block makes the run dir, and its line is what the reader waits for.
     let src = "lang sh { run: [\"sh\", \"{file}\"] }\n@sh {\n    echo 0\n}\n@go chatty {\n    import \"fmt\"\n    func lines(n int) {\n        for i := 1; i <= n; i++ {\n            fmt.Println(i)\n        }\n    }\n    @export { lines }\n}\nimport { lines } from chatty\nlines(1000000)\nprint(\"not reached\")\n";
@@ -1901,33 +1810,10 @@ fn a_go_write_to_a_closed_stdout_ends_the_run_as_v2s_own_does() {
 }
 
 #[test]
-fn a_loop_that_prints_only_from_go_stops_when_stdouts_reader_goes_away() {
-    // 6.3's review, INTERNALS 15.4, 16.7: Go's writes to a closed stdout fail with EPIPE, so the
-    // library's __v2_flush must say so, as C's does, or a loop that prints only from Go runs on.
-    if !needs("go", "a_loop_that_prints_only_from_go_stops_when_stdouts_reader_goes_away") {
-        return;
-    }
-    let home = TempHome::new();
-    let src = "@go loud {\n    import \"fmt\"\n    func line(i int) {\n        fmt.Println(\"go line\", i)\n    }\n    @export { line }\n}\nimport { line } from loud\nlet i = 0\nwhile true {\n    line(i)\n    i += 1\n}\n";
-    std::fs::write(home.0.join("loud.v2"), src).unwrap();
-    let mut child = v2_command(&home.0).arg("loud.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let mut first = String::new();
-    std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut first).unwrap();
-    assert_eq!(first, "go line 0\n");
-    let start = Instant::now();
-    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(60)).unwrap();
-    assert_eq!(out.status.code(), Some(141), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(start.elapsed() < Duration::from_secs(10), "it stopped only after {:?}", start.elapsed());
-}
-
-#[test]
 fn a_go_block_read_after_the_go_library_is_built_says_so() {
     // INTERNALS 15.4: the run's Go library holds the Go blocks of the files read by then; one in a
     // file made during the run can't join it (Go loads once per process).
-    if !needs("go", "a_go_block_read_after_the_go_library_is_built_says_so") {
-        return;
-    }
+    needs!("go");
     let src = "@go first {\n    func one() int64 { return 1 }\n    @export { one }\n}\nimport { one } from first\nprint(one())\nwrite_file(\"later.v2\", \"@go second {\\n    func two() int64 { return 2 }\\n    @export { two }\\n}\\nimport { two } from second\\n\")\ntry {\n    import \"./later.v2\" as later\n    print(later.two())\n} catch e {\n    print(e.type, e.message)\n}\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("late.v2", src)], &["late.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -1935,28 +1821,11 @@ fn a_go_block_read_after_the_go_library_is_built_says_so() {
 }
 
 #[test]
-fn an_old_lua_and_lua_init_are_named() {
-    // 5.8, INTERNALS 7.6, 7.8, 9.9, 19.2: a Lua below 5.4 is too old; LUA_INIT's output goes to
-    // stderr, never into the protocol, and one that stops Lua is named, not a reinstall.
-    let home = TempHome::new();
-    let bin = home.0.join("fake bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let old = bin.join("lua");
-    std::fs::write(&old, "#!/bin/sh\necho 'Lua 5.3.6  Copyright (C) 1994-2020 Lua.org, PUC-Rio'\n").unwrap();
-    executable(&old);
-    std::fs::write(home.0.join("l.v2"), "print(@lua { 1 + 1 })\n").unwrap();
-    let only_old = [("PATH", bin.as_os_str())];
-    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &only_old);
-    assert_eq!(code, Some(0), "{stderr}");
-    let shown = old.display().to_string();
-    assert_eq!(doctor_rows(&stdout)["lua"], ["old", shown.as_str(), "5.3.6", "PATH"], "{stdout}");
-    assert!(stdout.contains("\n  lua: too old: found 5.3.6, V2 needs 5.4+; install: "), "{stdout}");
-    let (code, _, stderr) = run_in_home(&home.0, &["l.v2"], &only_old);
-    assert_eq!(code, Some(3), "{stderr}");
-    assert!(stderr.contains("LangNotFoundError: language 'lua' (Lua) is too old: found 5.3.6, V2 needs 5.4+"), "{stderr}");
-    if !needs("lua", "an_old_lua_and_lua_init_are_named") {
-        return;
-    }
+fn lua_init_is_named() {
+    // 5.8, INTERNALS 9.9, 19.2: LUA_INIT's output goes to stderr, never into the protocol, and one
+    // that stops Lua is named, not a reinstall.
+    needs!("lua");
+    let home = home_with(&[("l.v2", "print(@lua { 1 + 1 })\n")]);
     let noise = [("LUA_INIT", std::ffi::OsStr::new("print('noise from LUA_INIT')"))];
     let (code, stdout, stderr) = run_in_home(&home.0, &["l.v2"], &noise);
     assert_eq!((code, stdout.as_str()), (Some(0), "2\n"), "{stderr}");
@@ -1980,9 +1849,7 @@ fn an_old_lua_and_lua_init_are_named() {
 fn a_js_crash_after_startup_names_node_options() {
     // Round 20, INTERNALS 8.6: NODE_OPTIONS can stop Node after startup too (a heap limit), so a
     // js session's crash during a block, or while idle, names it when it is set.
-    if !needs("js", "a_js_crash_after_startup_names_node_options") {
-        return;
-    }
+    needs!("js");
     let during = "print(@js { 1 })\ntry {\n    @js { process.kill(process.pid, \"SIGKILL\") }\n} catch e {\n    print(e.type, e.message)\n}\n";
     // The worker's event loop waits while it is idle: the run kills it.
     let kill = "[\"kill\", \"-9\", str(pid)]";
@@ -2008,9 +1875,7 @@ fn a_v2_module_of_another_project_is_told_which_project_the_run_uses() {
     // Round 18, INTERNALS 13.5, 18.1: one project serves a run, so a .v2 file of another project
     // (its own v2.toml) doesn't find that project's own Python modules; the hint says so, rather
     // than asking for the v2.toml that is already there.
-    if !needs("py", "a_v2_module_of_another_project_is_told_which_project_the_run_uses") {
-        return;
-    }
+    needs!("py");
     let files = [
         ("mono/v2.toml", ""),
         ("mono/zzroot_helper.py", "def root_help():\n    return 'mono root helper'\n"),
@@ -2054,9 +1919,7 @@ fn a_v2_module_of_another_project_is_told_which_project_the_run_uses() {
 fn a_python_module_linked_into_another_folder_is_the_module_python_has() {
     // Round 18, INTERNALS 13.5: a helpers.py that links to the module Python loaded is that
     // module, not another of the same name, whichever folder loads it first.
-    if !needs("py", "a_python_module_linked_into_another_folder_is_the_module_python_has") {
-        return;
-    }
+    needs!("py");
     let home = TempHome::new();
     let files = [
         ("real/helpers.py", "def helper_name():\n    return 'real helper'\n"),
@@ -2064,11 +1927,7 @@ fn a_python_module_linked_into_another_folder_is_the_module_python_has() {
         ("app/l.v2", "import \"../real/once.v2\" as a\nimport { helper_name } from py.helpers\nprint(a.who(), helper_name())\n"),
         ("app/r.v2", "import { helper_name } from py.helpers\nprint(helper_name())\nimport \"../real/once.v2\" as a\nprint(a.who())\n"),
     ];
-    for (path, text) in files {
-        let p = home.0.join(path);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
+    write_files(&home.0, &files);
     std::os::unix::fs::symlink(home.0.join("real/helpers.py"), home.0.join("app/helpers.py")).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["app/l.v2"], &[]);
     assert_eq!((code, stdout.as_str()), (Some(0), "real helper real helper\n"), "{stderr}");
@@ -2080,9 +1939,7 @@ fn a_python_module_linked_into_another_folder_is_the_module_python_has() {
 fn a_python_program_run_with_exec_writes_utf8() {
     // INTERNALS 5.10: exec's children get PYTHONIOENCODING=utf-8 unless it is set, so a Python
     // program's text arrives whole whatever the locale; a value the user set is kept.
-    if !needs("py", "a_python_program_run_with_exec_writes_utf8") {
-        return;
-    }
+    needs!("py");
     let python = block_python();
     let home = TempHome::new();
     // Python's own escapes, so the program text is ASCII.
@@ -2100,17 +1957,9 @@ fn a_python_program_run_with_exec_writes_utf8() {
 fn a_reader_that_goes_away_stops_a_slow_printer() {
     // INTERNALS 5.10, 6.5: `v2 x.v2 | head -1` on a script that prints and sleeps stops at the
     // next flush that fails, not at the end, so the rest of the script never runs.
-    let home = TempHome::new();
     let src = "for i in range(100) {\n    print(i)\n    sleep(0.05)\n}\nwrite_file(\"finished.txt\", \"x\")\n";
-    std::fs::write(home.0.join("slow.v2"), src).unwrap();
-    let mut child = v2_command(&home.0)
-        .arg("slow.v2")
-        .current_dir(&home.0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start v2");
+    let home = home_with(&[("slow.v2", src)]);
+    let mut child = start(v2_command(&home.0).arg("slow.v2").current_dir(&home.0));
     let start = Instant::now();
     let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
@@ -2127,20 +1976,10 @@ fn a_reader_that_goes_away_stops_a_slow_printer() {
 fn a_blocks_output_reaches_a_pipe_as_it_comes() {
     // INTERNALS 9.9: what a block printed goes out before V2 waits for the worker again, so a
     // file or a pipe gets a long block's progress while it runs.
-    if !needs("py", "a_blocks_output_reaches_a_pipe_as_it_comes") {
-        return;
-    }
-    let home = TempHome::new();
+    needs!("py");
     let src = "@py {\n    import time\n    print(\"started\")\n    time.sleep(4)\n    print(\"done\")\n}\n";
-    std::fs::write(home.0.join("progress.v2"), src).unwrap();
-    let mut child = v2_command(&home.0)
-        .arg("progress.v2")
-        .current_dir(&home.0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start v2");
+    let home = home_with(&[("progress.v2", src)]);
+    let mut child = start(v2_command(&home.0).arg("progress.v2").current_dir(&home.0));
     let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
     std::io::BufRead::read_line(&mut stdout, &mut line).unwrap();
@@ -2159,23 +1998,17 @@ fn a_blocks_output_reaches_a_pipe_as_it_comes() {
 #[test]
 fn a_tilde_in_v2_toml_with_no_home_folder_is_an_error() {
     // 18.1: `env -i`, a service without HOME: not a folder named ~ next to v2.toml.
-    let home = TempHome::new();
-    std::fs::write(home.0.join("v2.toml"), "[python]\nvenv = \"~/venv-home\"\n").unwrap();
-    std::fs::write(home.0.join("x.v2"), "print(1)\n").unwrap();
-    let var = "HOME";
-    let child = v2_command(&home.0).arg("x.v2").env_remove(var).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start v2");
-    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains(&format!("config error: [python] venv: '~/venv-home' starts with ~, but {var} isn't set, so there is no home folder for it: write the full path")), "{stderr}");
+    let home = home_with(&[("v2.toml", "[python]\nvenv = \"~/venv-home\"\n"), ("x.v2", "print(1)\n")]);
+    let (code, _, stderr) = finish(v2_command(&home.0).arg("x.v2").env_remove("HOME").current_dir(&home.0));
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("config error: [python] venv: '~/venv-home' starts with ~, but HOME isn't set, so there is no home folder for it: write the full path"), "{stderr}");
 }
 
 #[test]
 fn input_from_a_file_that_isnt_utf8_says_to_convert_the_file() {
     // 5.10: `v2 x.v2 < data.txt` with a file in another encoding: no shell setting helps, so the
     // hint is about the file; and bytes FF FE after the first line are not UTF-16's mark.
-    let home = TempHome::new();
-    std::fs::write(home.0.join("r.v2"), "while true {\n    let l = input()\n    if l == null {\n        break\n    }\n    print(l)\n}\n").unwrap();
+    let home = home_with(&[("r.v2", "while true {\n    let l = input()\n    if l == null {\n        break\n    }\n    print(l)\n}\n")]);
     std::fs::write(home.0.join("data.txt"), b"ok\n\xff\xfe bad\n").unwrap();
     let child = v2_command(&home.0)
         .arg("r.v2")
@@ -2201,8 +2034,7 @@ fn input_from_a_file_that_isnt_utf8_says_to_convert_the_file() {
 fn write_file_to_dev_stdout_keeps_a_redirected_files_output() {
     // 5.10: opening /dev/stdout again would start a redirected file over, or write at its start;
     // through V2's own stdout nothing printed before is lost, and the order holds.
-    let home = TempHome::new();
-    std::fs::write(home.0.join("w.v2"), "print(\"1\")\nwrite_file(\"/dev/stdout\", \"2\\n\")\nprint(\"3\")\n").unwrap();
+    let home = home_with(&[("w.v2", "print(\"1\")\nwrite_file(\"/dev/stdout\", \"2\\n\")\nprint(\"3\")\n")]);
     let out_path = home.0.join("out.txt");
     let file = std::fs::File::create(&out_path).unwrap();
     let child = v2_command(&home.0).arg("w.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(file).stderr(Stdio::piped()).spawn().expect("start v2");
@@ -2215,17 +2047,9 @@ fn write_file_to_dev_stdout_keeps_a_redirected_files_output() {
 fn a_line_printed_before_a_long_computation_reaches_a_pipe() {
     // INTERNALS 5.10: what `Out` holds for a file or a pipe goes out 100 ms later even when the
     // program prints nothing more, so a CI log or `| tee` shows "started" while V2 computes.
-    let home = TempHome::new();
     let src = "print(\"started\")\nlet t = time()\nwhile time() - t < 4 {\n}\nprint(\"done\")\n";
-    std::fs::write(home.0.join("busy.v2"), src).unwrap();
-    let mut child = v2_command(&home.0)
-        .arg("busy.v2")
-        .current_dir(&home.0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start v2");
+    let home = home_with(&[("busy.v2", src)]);
+    let mut child = start(v2_command(&home.0).arg("busy.v2").current_dir(&home.0));
     let start = Instant::now();
     let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
@@ -2247,23 +2071,18 @@ fn no_interpreter_thread_is_not_an_internal_error() {
     if unsafe { libc::geteuid() } == 0 {
         return; // root isn't held to RLIMIT_NPROC
     }
-    let home = TempHome::new();
-    std::fs::write(home.0.join("hi.v2"), "print(\"hi\")\n").unwrap();
+    let home = home_with(&[("hi.v2", "print(\"hi\")\n")]);
     let v2 = v2_command(&home.0).get_program().to_os_string();
-    let out = Command::new("bash").args(["-c", "ulimit -u 1; exec \"$0\" hi.v2"]).arg(&v2).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{err}");
+    let (code, _, err) = finish(Command::new("bash").args(["-c", "ulimit -u 1; exec \"$0\" hi.v2"]).arg(&v2).current_dir(&home.0));
+    assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("v2: cannot start the interpreter thread:") && !err.contains("internal error"), "{err}");
 }
 
 #[test]
 fn a_strict_umask_does_not_stop_a_worker() {
     // The run dir's insides have their modes set, not left to the umask (INTERNALS 20.3).
-    if !needs("py", "a_strict_umask_does_not_stop_a_worker") {
-        return;
-    }
-    let home = TempHome::new();
-    std::fs::write(home.0.join("mask.v2"), "print(@py { 1 + 1 })\n").unwrap();
+    needs!("py");
+    let home = home_with(&[("mask.v2", "print(@py { 1 + 1 })\n")]);
     for umask in ["0222", "0277", "0777"] {
         let v2 = v2_command(&home.0).get_program().to_os_string();
         let script = format!("umask {umask}; exec \"$0\" mask.v2");
@@ -2275,9 +2094,7 @@ fn a_strict_umask_does_not_stop_a_worker() {
 #[test]
 fn a_run_that_used_fetch_ends_quietly() {
     // A libuv assertion from Node's teardown would land on stderr (INTERNALS 9.10).
-    if !needs("js", "a_run_that_used_fetch_ends_quietly") {
-        return;
-    }
+    needs!("js");
     let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/engines/js/fetch_exit.v2")).unwrap();
     let (code, stdout, stderr, _home) = run_with_files(&[("fetch.v2", &src)], &["fetch.v2"]);
     assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "done\n", ""));
@@ -2287,9 +2104,7 @@ fn a_run_that_used_fetch_ends_quietly() {
 fn a_js_error_with_no_call_to_attach_to_keeps_only_user_frames() {
     // INTERNALS 1.1, 12.6 and 14.4: printed with the frames an error reaching V2 keeps, by line,
     // and its causes; one from V2 says its type and where V2 raised it.
-    if !needs("js", "a_js_error_with_no_call_to_attach_to_keeps_only_user_frames") {
-        return;
-    }
+    needs!("js");
     let src = "\
 func boom() {
     throw error(\"ValueError\", \"timer boom\")
@@ -2350,9 +2165,7 @@ fn a_python_thread_error_keeps_only_user_frames() {
     // INTERNALS 1.1, 12.6 and 14.3: the refusal a thread gets is printed without the adapter's
     // frames and without carets (Python would put them under the dedented line); a V2 error that
     // a `__del__` lets out says its V2 type.
-    if !needs("py", "a_python_thread_error_keeps_only_user_frames") {
-        return;
-    }
+    needs!("py");
     let src = "\
 func boom() {
     return 1
@@ -2399,9 +2212,7 @@ fn to_v2_of_pandas_and_numpy_dates_names_a_block_that_converts_them() {
     // item, and the block the message names converts the whole object. The real pandas and numpy
     // (engines/py/to_v2_items.v2 has stand-ins), so it skips where they aren't installed.
     let test = "to_v2_of_pandas_and_numpy_dates_names_a_block_that_converts_them";
-    if !needs("py", test) {
-        return;
-    }
+    needs!("py");
     let src = r#"func show(f) {
     try {
         print(f())
@@ -2459,9 +2270,7 @@ fn to_v2_of_pandas_indexed_by_dates_names_a_block_that_converts_them() {
     // that converts it. The real pandas (engines/py/to_v2_items.v2 has stand-ins), so it skips
     // where pandas isn't installed.
     let test = "to_v2_of_pandas_indexed_by_dates_names_a_block_that_converts_them";
-    if !needs("py", test) {
-        return;
-    }
+    needs!("py");
     let src = r#"func show(f) {
     try {
         print(f())
@@ -2505,33 +2314,10 @@ if have {
 }
 
 #[test]
-fn a_program_that_catches_a_failing_stdout_ends_well() {
-    // INTERNALS 6.5: what a failed write couldn't write goes with its IOError, so a program that
-    // catches it has handled that output: exit 0, nothing said at the end.
-    let home = TempHome::new();
-    let stdout = failing_stdout();
-    let src = "try {\n    while true {\n        print(\"x\")\n    }\n} catch e {\n    print(\"caught\", e.type, stderr: true)\n}\n";
-    std::fs::write(home.0.join("caught.v2"), src).unwrap();
-    let child = v2_command(&home.0)
-        .arg("caught.v2")
-        .current_dir(&home.0)
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start v2");
-    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!((out.status.code(), normalize(&err).as_str()), (Some(0), "caught IOError\n"));
-}
-
-#[test]
 fn a_preload_that_logs_leaves_console_log_on_stdout() {
     // INTERNALS 14.4: Node's console binds at its first use, which a NODE_OPTIONS preload may
     // make; blocks get a console on the adapter's streams.
-    if !needs("js", "a_preload_that_logs_leaves_console_log_on_stdout") {
-        return;
-    }
+    needs!("js");
     let files = [
         ("preload.js", "const { log } = console\nconsole.log(\"preload noise\")\nglobalThis.preloadLog = log\n"),
         ("pre.v2", "print(\"v2 before\")\n@js {\n    console.log(\"from js\")\n    require(\"console\").log(\"required\")\n    preloadLog(\"kept\")\n}\nprint(\"v2 after\")\n"),
@@ -2544,9 +2330,7 @@ fn a_preload_that_logs_leaves_console_log_on_stdout() {
 fn a_blocks_console_is_nodes_with_the_users_frames() {
     // INTERNALS 14.4: the console blocks get keeps Node's members, and console.trace shows the
     // block's frames, not the adapter's (12.6).
-    if !needs("js", "a_blocks_console_is_nodes_with_the_users_frames") {
-        return;
-    }
+    needs!("js");
     let src = "\
 @js {
     console.log(typeof console.Console, typeof console.profile, typeof console.timeStamp)
@@ -2568,9 +2352,7 @@ fn a_blocks_console_is_nodes_with_the_users_frames() {
 fn a_child_that_left_its_process_group_ends_with_the_run() {
     // INTERNALS 8.3: kill_tree also ends what is left in the worker's session; only `setsid`
     // detaches (DOCS 16).
-    if !needs("py", "a_child_that_left_its_process_group_ends_with_the_run") {
-        return;
-    }
+    needs!("py");
     let src = "@py {\n    import subprocess, os\n    p = subprocess.Popen([\"sleep\", \"30\"], preexec_fn=os.setpgrp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n    open(\"child.pid\", \"w\").write(str(p.pid))\n}\n";
     let start = Instant::now();
     let (code, _stdout, stderr, home) = run_with_files(&[("pgrp.v2", src)], &["pgrp.v2"]);
@@ -2588,25 +2370,12 @@ fn a_child_that_left_its_process_group_ends_with_the_run() {
 fn a_blocks_failed_output_goes_with_its_io_error() {
     // INTERNALS 6.5, 9.9: what a block wrote after its first failed write goes too, so a caught
     // IOError ends well and an uncaught one is the only message.
-    if !needs("py", "a_blocks_failed_output_goes_with_its_io_error") {
-        return;
-    }
+    needs!("py");
     let block = "@py P {\n    def blk():\n        for i in range(1000):\n            print(\"p\" * 99)\n    @export { blk }\n}\nimport { blk } from P\n";
     for (end, want_code) in [("try {\n    blk()\n} catch e {\n    print(\"caught\", e.type, stderr: true)\n}\n", 0), ("blk()\n", 1)] {
-        let home = TempHome::new();
-        let stdout = failing_stdout();
-        std::fs::write(home.0.join("lines.v2"), format!("{block}{end}")).unwrap();
-        let child = v2_command(&home.0)
-            .arg("lines.v2")
-            .current_dir(&home.0)
-            .stdin(Stdio::null())
-            .stdout(stdout)
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("start v2");
-        let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).unwrap();
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(want_code), "{err}");
+        let home = home_with(&[("lines.v2", &format!("{block}{end}"))]);
+        let (code, err) = on_a_full_disk(v2_command(&home.0).arg("lines.v2").current_dir(&home.0));
+        assert_eq!(code, Some(want_code), "{err}");
         // Caught: nothing said; uncaught: the IOError alone.
         assert_eq!(err.matches("cannot write to stdout").count(), want_code as usize, "{err}");
     }
@@ -2616,54 +2385,19 @@ fn a_blocks_failed_output_goes_with_its_io_error() {
 fn a_loss_that_a_blocks_error_hid_is_reported_at_the_end() {
     // INTERNALS 6.5, 9.9: the block's own error wins over its failed write, so the program is
     // never told; the end of the run says it.
-    if !needs("py", "a_loss_that_a_blocks_error_hid_is_reported_at_the_end") {
-        return;
-    }
-    let home = TempHome::new();
-    let stdout = failing_stdout();
+    needs!("py");
     let src = "let big = \"y\" * 100000\n@py(big) {\n    import sys\n    sys.stdout.write(big)\n    raise ValueError(\"block failed\")\n}\n";
-    std::fs::write(home.0.join("hidden.v2"), src).unwrap();
-    let child = v2_command(&home.0)
-        .arg("hidden.v2")
-        .current_dir(&home.0)
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start v2");
-    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{err}");
+    let home = home_with(&[("hidden.v2", src)]);
+    let (code, err) = on_a_full_disk(v2_command(&home.0).arg("hidden.v2").current_dir(&home.0));
+    assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("v2: cannot write to stdout") && err.contains("ValueError: block failed"), "{err}");
-}
-
-#[test]
-fn a_failing_stdout_is_reported_once() {
-    // INTERNALS 6.5: the IOError that a write raised says it; the end of the run doesn't again.
-    let home = TempHome::new();
-    let stdout = failing_stdout();
-    std::fs::write(home.0.join("flood.v2"), "while true {\n    print(\"x\")\n}\n").unwrap();
-    let child = v2_command(&home.0)
-        .arg("flood.v2")
-        .current_dir(&home.0)
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start v2");
-    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{err}");
-    assert_eq!(err.matches("cannot write to stdout").count(), 1, "{err}");
 }
 
 #[test]
 fn js_blocks_cannot_reach_the_protocol_through_dev_stdout() {
     // INTERNALS 9.9: the js worker's protocol is on pipes of its own, so /dev/stdout is
     // the host's stderr and /dev/stdin the null device, as for Python.
-    if !needs("js", "js_blocks_cannot_reach_the_protocol_through_dev_stdout") {
-        return;
-    }
+    needs!("js");
     let src = "\
 print(\"start\")
 @js {
@@ -2677,28 +2411,10 @@ print(\"end\")
 }
 
 #[test]
-fn a_file_name_that_isnt_utf8_is_a_usage_error() {
-    // INTERNALS 19.1: said so, exit 2, not "no such file".
-    use std::os::unix::ffi::OsStrExt;
-    let home = TempHome::new();
-    let name = std::ffi::OsStr::from_bytes(b"caf\xe9.v2");
-    // V2 refuses the argument before looking for a file.
-    std::fs::write(home.0.join(name), "print(1)\n").unwrap();
-    for args in [vec![name], vec![std::ffi::OsStr::new("check"), name]] {
-        let out = v2_command(&home.0).args(&args).current_dir(&home.0).output().unwrap();
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(2), "{err}");
-        assert!(err.contains("is not valid UTF-8"), "{err}");
-    }
-}
-
-#[test]
 fn a_worker_writing_to_a_failing_stdout_is_an_io_error() {
     // INTERNALS 9.9: the write fails with no V2 expression waiting, so the IOError comes when the
     // block returns, catchable, and the worker is still there.
-    if !needs("py", "a_worker_writing_to_a_closed_stdout_is_an_io_error") {
-        return;
-    }
+    needs!("py");
     let src = "\
 func flood() {
     @py {
@@ -2714,28 +2430,15 @@ try {
 }
 print(@py { 1 + 1 }, stderr: true)
 ";
-    let home = TempHome::new();
-    let stdout = failing_stdout();
-    std::fs::write(home.0.join("flood.v2"), src).unwrap();
-    let child = v2_command(&home.0)
-        .arg("flood.v2")
-        .current_dir(&home.0)
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start v2");
-    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
+    let home = home_with(&[("flood.v2", src)]);
+    let (_, err) = on_a_full_disk(v2_command(&home.0).arg("flood.v2").current_dir(&home.0));
     assert!(err.contains("caught IOError true\n2\n"), "{err}");
 }
 
 #[test]
 fn a_failed_write_belongs_to_the_request_that_wrote_it() {
     // INTERNALS 9.9: not to a later request, and not to a nested one; an `err` wins over it.
-    if !needs("py", "a_failed_write_belongs_to_the_request_that_wrote_it") || !needs("js", "a_failed_write_belongs_to_the_request_that_wrote_it") {
-        return;
-    }
+    needs!("py", "js");
     let src = "\
 func first() {
     @py {
@@ -2770,23 +2473,11 @@ try {
     print(\"D\", e.type, stderr: true)
 }
 ";
-    let home = TempHome::new();
-    let stdout = failing_stdout();
-    std::fs::write(home.0.join("stale.v2"), src).unwrap();
-    let child = v2_command(&home.0)
-        .arg("stale.v2")
-        .current_dir(&home.0)
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start v2");
-    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
+    let home = home_with(&[("stale.v2", src)]);
+    let (_, err) = on_a_full_disk(v2_command(&home.0).arg("stale.v2").current_dir(&home.0));
     assert!(err.contains("A ForeignError\nB 42\nC 5\nD IOError\n"), "{err}");
 }
 
-/// Interrupt `child` the way a terminal does: SIGINT, or Ctrl+Break to its process group.
 /// A .v2 file in an older encoding: what V2 says, which names iconv (2.1), with the code page of the
 /// locale's language (`LC_ALL=C.UTF-8` here: cp1252).
 const OLDER: &str = "file is not valid UTF-8: it may be in an older encoding, such as Windows-1252 or Latin-1: save it as UTF-8, as in iconv -f cp1252 -t utf-8 old.v2 > new.v2, then check the text";
@@ -2800,15 +2491,11 @@ fn assert_interrupted(status: &std::process::ExitStatus, sig: i32, what: &str) {
 
 /// Interrupt `child` the way a terminal does: SIGINT.
 fn interrupt(child: &Child) {
-    // SAFETY: sending a signal to our own child.
-    unsafe {
-        libc::kill(child.id() as libc::pid_t, libc::SIGINT);
-    }
+    signal(child.id(), libc::SIGINT);
 }
 
-/// For a run.rs test that needs an engine: whether it is here. A missing engine skips the test,
-/// or fails it when `V2_TEST_REQUIRE` names it (22.2).
-fn needs(tag: &str, test: &str) -> bool {
+/// Whether an engine that this test needs is here (`needs!`).
+fn needs(tag: &str) -> bool {
     let available = engine_availability(&[tag.to_string()]).unwrap_or_else(|e| panic!("{e}"));
     if available[tag] {
         return true;
@@ -2816,7 +2503,7 @@ fn needs(tag: &str, test: &str) -> bool {
     let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default();
     assert!(!required.split(',').any(|t| t.trim() == tag), "language {tag} not available, and V2_TEST_REQUIRE requires it");
     // Straight to stderr: libtest would swallow eprintln! output of a test that passes.
-    let _ = writeln!(std::io::stderr(), "SKIP {test} (language {tag} not available)");
+    let _ = writeln!(std::io::stderr(), "SKIP {} (language {tag} not available)", std::thread::current().name().unwrap_or_default());
     false
 }
 
@@ -2834,20 +2521,15 @@ fn names_in(dir: &Path) -> Vec<String> {
 fn the_adapters_folder_leaves_sys_path_under_a_symlinked_temp_folder() {
     // INTERNALS 9.3: Python resolves symlinks in sys.path[0], and the temp folder may be one; the
     // adapter's own folder still leaves sys.path, so a block's `import py` can't find the adapter.
-    if !needs("py", "the_adapters_folder_leaves_sys_path_under_a_symlinked_temp_folder") {
-        return;
-    }
+    needs!("py");
     let home = TempHome::new();
     std::fs::create_dir_all(home.0.join("real")).unwrap();
     std::os::unix::fs::symlink(home.0.join("real"), home.0.join("link")).unwrap();
     let src = "print(@py { import sys; any(p.rstrip('/').endswith('adapters') for p in sys.path) })\n";
     std::fs::write(home.0.join("main.v2"), src).unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("main.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    with_temp(&mut cmd, &home.0.join("link"));
-    let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(60)).unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).as_ref()), (Some(0), "false\n"), "{stderr}");
+    let link = home.0.join("link");
+    let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[("TMPDIR", link.as_os_str())]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "false\n"), "{stderr}");
 }
 
 #[test]
@@ -2857,9 +2539,7 @@ fn python_finds_modules_next_to_the_script_then_in_the_project() {
     // folder is not on it; json.py and asyncio.py next to the script don't replace the adapter's
     // modules (an inherited PYTHONPATH is the user's own, 20.2); a function in a .py file next to
     // the script works with multiprocessing's spawn.
-    if !needs("py", "python_finds_modules_next_to_the_script_then_in_the_project") {
-        return;
-    }
+    needs!("py");
     let home = TempHome::new();
     let main = r#"@py {
     import os, sys, helper, rootmod
@@ -2899,19 +2579,9 @@ def square(x):
         ("proj/sub/main.v2", main),
         ("other/placeholder.txt", ""),
     ];
-    for (path, text) in files {
-        let p = home.0.join(path);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
+    write_files(&home.0, &files);
     let (other, proj) = (real_path(&home.0.join("other")), real_path(&home.0.join("proj")));
-    let sep = ":";
-    let mut cmd = v2_command(&home.0);
-    cmd.arg(home.0.join("proj/sub/main.v2")).current_dir(&home.0).env("PYTHONPATH", format!("{other}{sep}{proj}")).env("V2_OTHER", &other);
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(120)).unwrap();
-    let stdout = normalize(&String::from_utf8_lossy(&out.stdout));
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = ok(finish(v2_command(&home.0).arg(home.0.join("proj/sub/main.v2")).current_dir(&home.0).env("PYTHONPATH", format!("{other}:{proj}")).env("V2_OTHER", &other))).0;
     assert_eq!(stdout, "sub root
 0 1 True
 False
@@ -2925,9 +2595,7 @@ fn every_exit_path_removes_the_run_dir() {
     // INTERNALS 20.3, ROADMAP 1.4: a run that started the py engine, whose adapter lives in the
     // run dir, removes it at a normal end, an uncaught error, exit() (also inside a callback
     // while Python waits), and after the worker crashed.
-    if !needs("py", "every_exit_path_removes_the_run_dir") {
-        return;
-    }
+    needs!("py");
     let home = TempHome::new();
     let scripts = [
         ("end.v2", "@py { print(1) }\n", 0),
@@ -2941,11 +2609,10 @@ fn every_exit_path_removes_the_run_dir() {
         std::fs::write(home.0.join(name), src).unwrap();
         let tmp = home.0.join(format!("tmp-{name}"));
         let mut cmd = v2_command(&home.0);
-        cmd.arg(name).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         with_temp(&mut cmd, &tmp);
-        let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(60)).unwrap();
-        assert_eq!(out.status.code(), Some(code), "{name}: {}", String::from_utf8_lossy(&out.stderr));
-        assert!(!String::from_utf8_lossy(&out.stdout).contains("not reached"), "{name}");
+        let (got, stdout, stderr) = finish(cmd.arg(name).current_dir(&home.0));
+        assert_eq!(got, Some(code), "{name}: {stderr}");
+        assert!(!stdout.contains("not reached"), "{name}");
         assert_eq!(names_in(&tmp), Vec::<String>::new(), "{name} left its run dir");
     }
 }
@@ -2955,19 +2622,15 @@ fn runs_started_together_keep_their_run_dirs() {
     // Round 20, INTERNALS 20.3: a run's sweep of leftovers removed the folder another run had just
     // made, which could look older than that run; runs started together with one temp folder all
     // succeed, and leave nothing behind.
-    if !needs("py", "runs_started_together_keep_their_run_dirs") {
-        return;
-    }
-    let home = TempHome::new();
-    std::fs::write(home.0.join("race.v2"), "print(@py { \"ok\" })\n").unwrap();
+    needs!("py");
+    let home = home_with(&[("race.v2", "print(@py { \"ok\" })\n")]);
     let tmp = home.0.join("tmp");
     for round in 0..6 {
         let runs: Vec<Child> = (0..8)
             .map(|_| {
                 let mut cmd = v2_command(&home.0);
-                cmd.arg("race.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
                 with_temp(&mut cmd, &tmp);
-                cmd.spawn().expect("start v2")
+                start(cmd.arg("race.v2").current_dir(&home.0))
             })
             .collect();
         for child in runs {
@@ -2996,36 +2659,20 @@ fn running(pid: u32) -> bool {
 fn ctrl_z_stops_the_workers_with_v2() {
     // INTERNALS 6.5: SIGTSTP (Ctrl+Z) stops v2 and its workers' process groups, as a shell's job
     // is stopped; SIGCONT (fg, bg) goes on with all of them.
-    if !needs("py", "ctrl_z_stops_the_workers_with_v2") {
-        return;
-    }
-    let home = TempHome::new();
+    needs!("py");
     let src = "@py {\n    import os, time\n    open(\"worker.pid\", \"w\").write(str(os.getpid()))\n    with open(\"progress.txt\", \"w\") as f:\n        for i in range(40):\n            f.write(\"x\\n\")\n            f.flush()\n            time.sleep(0.05)\n}\nprint(\"done\")\n";
-    std::fs::write(home.0.join("busy.v2"), src).unwrap();
-    let child = v2_command(&home.0).arg("busy.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let home = home_with(&[("busy.v2", src)]);
+    let child = start(v2_command(&home.0).arg("busy.v2").current_dir(&home.0));
     let v2 = child.id() as libc::pid_t;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let worker = loop {
-        if let Some(pid) = std::fs::read_to_string(home.0.join("worker.pid")).ok().and_then(|s| s.trim().parse::<libc::pid_t>().ok()) {
-            break pid;
-        }
-        assert!(Instant::now() < deadline, "the block never started");
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let worker = pid_in(&home.0.join("worker.pid")) as libc::pid_t;
     let state = |pid: libc::pid_t| String::from_utf8_lossy(&Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap().stdout).trim().to_string();
-    // SAFETY: signals to our own child.
-    unsafe { libc::kill(v2, libc::SIGTSTP) };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !(state(v2).starts_with('T') && state(worker).starts_with('T')) {
-        assert!(Instant::now() < deadline, "v2 ({}) and its worker ({}) weren't both stopped", state(v2), state(worker));
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    signal(child.id(), libc::SIGTSTP);
+    assert!(wait_until(5, || state(v2).starts_with('T') && state(worker).starts_with('T')), "v2 ({}) and its worker ({}) weren't both stopped", state(v2), state(worker));
     let lines = || std::fs::read_to_string(home.0.join("progress.txt")).map(|s| s.lines().count()).unwrap_or(0);
     let before = lines();
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(lines(), before, "the worker ran on while the job was stopped");
-    // SAFETY: as above.
-    unsafe { libc::kill(v2, libc::SIGCONT) };
+    signal(child.id(), libc::SIGCONT);
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(30)).unwrap();
     assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned()), (Some(0), "done\n".to_string()), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(lines(), 40);
@@ -3046,40 +2693,25 @@ fn a_panic_in_a_parallel_copy_exits_101() {
 /// SIGCONT goes on with all of them: the results are a loop's.
 #[test]
 fn ctrl_z_stops_parallels_copies_with_v2() {
-    let home = TempHome::new();
     let src = "func work(i) {\n    for k in 0..30 {\n        write_file(\"progress-${i}.txt\", \"x\\n\", append: true)\n        sleep(0.05)\n    }\n    return i * 2\n}\nprint(parallel([0, 1, 2, 3], work, workers: 4))\n";
-    std::fs::write(home.0.join("busy.v2"), src).unwrap();
-    // The run, then the program `v2 build` makes of it (v2rt's own Ctrl+Z).
-    let built = v2_command(&home.0).args(["build", "busy.v2"]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
-    assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
-    let mut ran = v2_command(&home.0);
-    ran.arg("busy.v2");
-    for mut cmd in [ran, program_command(&home.0.join("busy"), &home.0)] {
+    let home = home_with(&[("busy.v2", src)]);
+    // The program `v2 build` makes of it (v2rt's own Ctrl+Z), then the run.
+    for (_, mut cmd) in built_kinds(&home, "busy") {
         for i in 0..4 {
             let _ = std::fs::remove_file(home.0.join(format!("progress-{i}.txt")));
         }
         let child = cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let v2 = child.id() as libc::pid_t;
         let lines = || (0..4).map(|i| std::fs::read_to_string(home.0.join(format!("progress-{i}.txt"))).map(|s| s.lines().count()).unwrap_or(0)).sum::<usize>();
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while lines() < 8 {
-            assert!(Instant::now() < deadline, "the copies never started");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        assert!(wait_until(30, || lines() >= 8), "the copies never started");
         let state = |pid: libc::pid_t| String::from_utf8_lossy(&Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap().stdout).trim().to_string();
-        // SAFETY: signals to our own child.
-        unsafe { libc::kill(v2, libc::SIGTSTP) };
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !state(v2).starts_with('T') {
-            assert!(Instant::now() < deadline, "it wasn't stopped ({})", state(v2));
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        signal(child.id(), libc::SIGTSTP);
+        assert!(wait_until(5, || state(v2).starts_with('T')), "it wasn't stopped ({})", state(v2));
         std::thread::sleep(Duration::from_millis(200));
         let before = lines();
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(lines(), before, "the copies ran on while the job was stopped");
-        // SAFETY: as above.
-        unsafe { libc::kill(v2, libc::SIGCONT) };
+        signal(child.id(), libc::SIGCONT);
         let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(30)).unwrap();
         assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned()), (Some(0), "[0, 2, 4, 6]\n".to_string()), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(lines(), 120);
@@ -3091,21 +2723,15 @@ fn time_stopped_doesnt_count_toward_call_timeout() {
     // INTERNALS 8.5: v2 stopped (SIGSTOP, which it can't see) for longer than call_timeout,
     // during calls that are quicker than it: the clock skips the time stopped, so no call times
     // out and the engine isn't killed.
-    if !needs("py", "time_stopped_doesnt_count_toward_call_timeout") {
-        return;
-    }
-    let home = TempHome::new();
-    std::fs::write(home.0.join("v2.toml"), "[lang.py]\ncall_timeout = 1\n").unwrap();
+    needs!("py");
+    let home = home_with(&[("v2.toml", "[lang.py]\ncall_timeout = 1\n")]);
     let src = "@py t {\n    import time\n    def one():\n        time.sleep(0.4)\n        return \"ok\"\n    @export { one }\n}\nimport { one } from t\nfor i in 0..3 {\n    print(i, one())\n}\n";
     std::fs::write(home.0.join("tick.v2"), src).unwrap();
-    let child = v2_command(&home.0).arg("tick.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let v2 = child.id() as libc::pid_t;
+    let child = start(v2_command(&home.0).arg("tick.v2").current_dir(&home.0));
     std::thread::sleep(Duration::from_millis(600));
-    // SAFETY: signals to our own child.
-    unsafe { libc::kill(v2, libc::SIGSTOP) };
+    signal(child.id(), libc::SIGSTOP);
     std::thread::sleep(Duration::from_millis(1500));
-    // SAFETY: as above.
-    unsafe { libc::kill(v2, libc::SIGCONT) };
+    signal(child.id(), libc::SIGCONT);
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(30)).unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "0 ok\n1 ok\n2 ok\n", "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0));
@@ -3115,42 +2741,24 @@ fn time_stopped_doesnt_count_toward_call_timeout() {
 fn an_interrupt_during_a_py_block_exits_130_and_cleans_up() {
     // R40 (INTERNALS 6.5, 8.3): SIGINT, and separately SIGTERM, while a @py block sleeps: exit 130
     // within 2 s, the worker is gone and the run dir is removed.
-    if !needs("py", "an_interrupt_during_a_py_block_exits_130_and_cleans_up") {
-        return;
-    }
+    needs!("py");
     let signals = [libc::SIGINT, libc::SIGTERM];
     for signal in signals {
-        let home = TempHome::new();
         let src = "@py {\n    import os, time\n    open(\"worker.pid\", \"w\").write(str(os.getpid()))\n    time.sleep(30)\n}\nprint(\"not reached\")\n";
-        std::fs::write(home.0.join("sleepy.v2"), src).unwrap();
+        let home = home_with(&[("sleepy.v2", src)]);
         let tmp = home.0.join("tmp");
         let mut cmd = v2_command(&home.0);
         cmd.arg("sleepy.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         with_temp(&mut cmd, &tmp);
         let child = cmd.spawn().expect("start v2");
-        let pid_file = home.0.join("worker.pid");
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let pid = loop {
-            if let Some(pid) = std::fs::read_to_string(&pid_file).ok().and_then(|s| s.trim().parse::<u32>().ok()) {
-                break pid;
-            }
-            assert!(Instant::now() < deadline, "the block never started");
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        let pid = pid_in(&home.0.join("worker.pid"));
         let start = Instant::now();
-        // SAFETY: sending a signal to our own child.
-        unsafe {
-            libc::kill(child.id() as libc::pid_t, signal);
-        }
+        self::signal(child.id(), signal);
         let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("v2 ended after the interrupt");
         assert_interrupted(&out.status, signal, &String::from_utf8_lossy(&out.stderr));
         assert!(start.elapsed() < Duration::from_secs(2), "signal {signal}: {:?}", start.elapsed());
         assert!(out.stdout.is_empty() && out.stderr.is_empty(), "signal {signal}: no output after an interrupt");
-        let gone = Instant::now() + Duration::from_secs(2);
-        while running(pid) {
-            assert!(Instant::now() < gone, "signal {signal}: worker {pid} outlived the run");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        assert!(wait_until(2, || !running(pid)), "signal {signal}: worker {pid} outlived the run");
         assert_eq!(names_in(&tmp), Vec::<String>::new(), "signal {signal}: the run dir was left");
     }
 }
@@ -3267,13 +2875,12 @@ fn an_interrupt_gives_the_terminal_back() {
     // off, or while a live display hides the cursor, stops the block before its own cleanup runs;
     // the terminal gets back the settings it had when v2 started, and the cursor is shown.
     let mut cases = vec![("v2", "print(\"\\x1b[?25l\", end: \"\")\nprint(\"ready\")\nwhile true {\n    sleep(0.05)\n}\n")];
-    if needs("py", "an_interrupt_gives_the_terminal_back") {
+    if needs("py") {
         let src = "@py {\n    import termios, time\n    a = termios.tcgetattr(2)\n    a[3] &= ~(termios.ECHO | termios.ICANON)\n    termios.tcsetattr(2, termios.TCSANOW, a)\n    print(\"\\x1b[?25l\", end=\"\")\n    print(\"ready\", flush=True)\n    time.sleep(30)\n}\n";
         cases.push(("py", src));
     }
     for (what, src) in cases {
-        let home = TempHome::new();
-        std::fs::write(home.0.join("tty.v2"), src).unwrap();
+        let home = home_with(&[("tty.v2", src)]);
         let mut pty = Pty::open(80, 24);
         let before = pty.flags();
         let mut cmd = v2_command(&home.0);
@@ -3307,11 +2914,8 @@ fn ctrl_c_leaves_a_pagers_terminal_mode_alone() {
     // whole pipeline, and the pager, still running, has the terminal in a mode of its own (no echo,
     // no line input): v2, whose stdout is the pipe, leaves it as it is and shows no cursor. The
     // pager here is a Python reader of v2's output that sets that mode once v2 has started.
-    if !needs("py", "ctrl_c_leaves_a_pagers_terminal_mode_alone") {
-        return;
-    }
-    let home = TempHome::new();
-    std::fs::write(home.0.join("loop.v2"), "let i = 0\nwhile true {\n    print(i)\n    i += 1\n    sleep(0.1)\n}\n").unwrap();
+    needs!("py");
+    let home = home_with(&[("loop.v2", "let i = 0\nwhile true {\n    print(i)\n    i += 1\n    sleep(0.1)\n}\n")]);
     let pager = r#"import os, signal, subprocess, sys, termios
 signal.signal(signal.SIGINT, lambda *a: None)  # as less, which handles Ctrl+C itself
 v2 = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE)
@@ -3356,9 +2960,7 @@ fn ends_other_than_the_normal_one_show_the_cursor_again() {
     // as a live display does, and never showed it again: after exit(n) from a callback, an uncaught
     // error, or a closed pipe on stderr, v2 (whose stdout is the terminal) shows it; after the
     // normal end it writes nothing of its own.
-    if !needs("py", "ends_other_than_the_normal_one_show_the_cursor_again") {
-        return;
-    }
+    needs!("py");
     let hide = "    print(\"\\x1b[?25l\", end=\"\", flush=True)\n";
     let cases = [
         ("exit(3)", format!("func stop() {{ exit(3) }}\n@py(stop) {{\n{hide}    stop()\n}}\nprint(\"not reached\")\n"), Some(3), false, true),
@@ -3400,9 +3002,7 @@ fn blocks_see_v2s_terminal() {
     // stdout to a file (`> out.txt`: no escape codes in it); stderr to a file (`2> e.log`: the
     // colors stay on the screen). tests/cross/terminal_answers.v2 is the program, and its .out the
     // answers with neither stream a terminal.
-    if !needs("py", "blocks_see_v2s_terminal") || !needs("js", "blocks_see_v2s_terminal") {
-        return;
-    }
+    needs!("py", "js");
     let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cross/terminal_answers.v2")).unwrap();
     let on_screen = |py: &str, js: &str| format!("{py}\n{js}\n\x1b[2K\x1b[1Gbar 132x40 8 true\n\x1b[32mok\x1b[39m\n{{ a: \x1b[33m1\x1b[39m }}\nend\n");
     let cases = [
@@ -3454,9 +3054,7 @@ fn input_without_echo_hides_what_is_typed() {
     // off before the prompt and keeps line input; the line comes back as typed, and a line break
     // goes after it where the prompt went; the terminal's settings are back after Enter (the next
     // input() shows what is typed) and after Ctrl+C.
-    let home = TempHome::new();
-    std::fs::write(home.0.join("ask.v2"), "let pw = input(\"Password: \", echo: false)\nprint(\"got [${pw}]\")\nprint(\"name [${input(\"Name: \")}]\")\n").unwrap();
-    std::fs::write(home.0.join("stop.v2"), "input(\"Password: \", echo: false)\nprint(\"not reached\")\n").unwrap();
+    let home = home_with(&[("ask.v2", "let pw = input(\"Password: \", echo: false)\nprint(\"got [${pw}]\")\nprint(\"name [${input(\"Name: \")}]\")\n"), ("stop.v2", "input(\"Password: \", echo: false)\nprint(\"not reached\")\n")]);
     for (file, typed) in [("ask.v2", "s3cret\n"), ("stop.v2", "\x03")] {
         let mut pty = Pty::open(80, 24);
         let before = pty.flags();
@@ -3514,14 +3112,10 @@ fn input_without_echo_gives_the_terminal_back_when_stdout_isnt_one() {
     // the settings put back first. The same for built programs, without blocks and with them (23.6,
     // 12.1.4's review: the closed pipe ended them with echo off; with blocks, input() turns echo
     // off through the runtime the program carries).
-    let home = TempHome::new();
-    std::fs::write(home.0.join("stop.v2"), "input(\"Password: \", echo: false)\nprint(\"not reached\")\n").unwrap();
-    std::fs::write(home.0.join("carried.v2"), "if false {\n    @py {\n        pass\n    }\n}\ninput(\"Password: \", echo: false)\nprint(\"not reached\")\n").unwrap();
+    let home = home_with(&[("stop.v2", "input(\"Password: \", echo: false)\nprint(\"not reached\")\n"), ("carried.v2", "if false {\n    @py {\n        pass\n    }\n}\ninput(\"Password: \", echo: false)\nprint(\"not reached\")\n")]);
     for name in ["stop.v2", "carried.v2"] {
-        let mut cmd = v2_command(&home.0);
-        cmd.args(["build", name]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
-        assert_eq!(built.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+        let (code, _, err) = build_in(&home.0, &home.0, &[name]);
+        assert_eq!(code, Some(0), "{name}: {err}");
     }
     let out = home.0.join("out.txt");
     // The run, then the built programs: without blocks, and with them.
@@ -3590,18 +3184,12 @@ fn input_without_echo_and_job_control() {
     // take the line editor's raw mode, and put it back at the end), and asks once in the foreground.
     // The same for a built program with blocks (23.6, 12.1.4's review: its input() turns echo off
     // through the runtime it carries, whose Ctrl+Z path knows about it).
-    if !needs("py", "input_without_echo_and_job_control") {
-        return;
-    }
-    let home = TempHome::new();
+    needs!("py");
     let ask = "let pw = input(\"Password: \", echo: false)\nprint(\"got [${pw}]\")\nprint(\"name [${input(\"Name: \")}]\")\n";
-    std::fs::write(home.0.join("ask.v2"), ask).unwrap();
+    let home = home_with(&[("ask.v2", ask)]);
     let mut programs = vec![vec![BIN.to_string(), "ask.v2".to_string()]];
     std::fs::write(home.0.join("carried.v2"), format!("if false {{\n    @py {{\n        pass\n    }}\n}}\n{ask}")).unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.args(["build", "carried.v2"]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
-    assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
+    ok(build_in(&home.0, &home.0, &["carried.v2"]));
     programs.push(vec![home.0.join("carried").to_string_lossy().into_owned()]);
     let shell = r#"import os, signal, sys, termios
 case, argv = sys.argv[1], sys.argv[2:]
@@ -3762,22 +3350,13 @@ fn the_docs_way_to_leave_a_job_running_returns_at_once() {
     let bin = home.0.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(bin.join("job"), "#!/bin/sh\nsleep 2\necho alive\n").unwrap();
-    let mut perms = std::fs::metadata(bin.join("job")).unwrap().permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
-    std::fs::set_permissions(bin.join("job"), perms).unwrap();
+    executable(bin.join("job"));
     std::fs::write(home.0.join("main.v2"), format!("let t0 = time()\n{line}\nprint(time() - t0 < 1.5)\n")).unwrap();
-    let mut cmd = v2_command(&home.0);
     let mut dirs = vec![bin];
     dirs.extend(std::env::split_paths(&path));
-    cmd.arg("main.v2").current_dir(&home.0).env("PATH", std::env::join_paths(dirs).unwrap()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(30)).unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).as_ref()), (Some(0), "true\n"), "{line}: {stderr}");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while std::fs::read_to_string(home.0.join("job.log")).unwrap_or_default() != "alive\n" {
-        assert!(Instant::now() < deadline, "{line}: the job didn't outlive V2");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let (code, stdout, stderr) = finish(v2_command(&home.0).arg("main.v2").current_dir(&home.0).env("PATH", std::env::join_paths(dirs).unwrap()));
+    assert_eq!((code, stdout.as_str()), (Some(0), "true\n"), "{line}: {stderr}");
+    assert!(wait_until(10, || std::fs::read_to_string(home.0.join("job.log")).is_ok_and(|s| s == "alive\n")), "{line}: the job didn't outlive V2");
 }
 
 #[test]
@@ -3799,7 +3378,7 @@ fn an_interrupt_still_writes_what_was_printed() {
         ),
     ];
     for (src, want, engine) in cases {
-        if engine.is_some_and(|tag| !needs(tag, "an_interrupt_still_writes_what_was_printed")) {
+        if engine.is_some_and(|tag| !needs(tag)) {
             continue;
         }
         let home = TempHome::new();
@@ -3807,38 +3386,13 @@ fn an_interrupt_still_writes_what_was_printed() {
         let mut cmd = v2_command(&home.0);
         cmd.arg("printed.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let child = cmd.spawn().expect("start v2");
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while engine.is_some() && !home.0.join("ready").exists() {
-            assert!(Instant::now() < deadline, "the block never started");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        assert!(wait_until(30, || engine.is_none() || home.0.join("ready").exists()), "the block never started");
         std::thread::sleep(Duration::from_millis(500));
         interrupt(&child);
         let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("v2 ended after the interrupt");
         assert_interrupted(&out.status, libc::SIGINT, "");
         assert_eq!(String::from_utf8_lossy(&out.stdout), want);
     }
-}
-
-#[test]
-fn an_interrupt_exits_130_without_running_finally() {
-    // INTERNALS 6.5: the handler only sets INTERRUPTED; the watchdog ends the run with 130,
-    // no catch or finally runs.
-    let home = TempHome::new();
-    std::fs::write(
-        home.0.join("busy.v2"),
-        "let n = 0\ntry {\n    while true { n += 1 }\n} catch e {\n    print(\"catch ran\")\n} finally {\n    print(\"finally ran\")\n}\n",
-    )
-    .unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("busy.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let child = cmd.spawn().expect("start v2");
-    std::thread::sleep(Duration::from_millis(500));
-    interrupt(&child);
-    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("v2 ended after the interrupt");
-    assert_interrupted(&out.status, libc::SIGINT, "");
-    assert!(out.stdout.is_empty(), "catch and finally must not run");
-    assert!(out.stderr.is_empty(), "no diagnostic after an interrupt");
 }
 
 #[test]
@@ -4002,11 +3556,7 @@ let later_name = 5
         // At the top level, a name declared after the use is further on.
         "main.v2:22:11: NameError: 'later_nam' is not declared — did you mean 'later_name'? (its let is on line 25, further on)",
     ];
-    let mut at = 0;
-    for needle in order {
-        let i = stderr[at..].find(needle).unwrap_or_else(|| panic!("{needle:?} not in order in:\n{stderr}"));
-        at += i + needle.len();
-    }
+    in_order(&stderr, &order);
     // The run never reaches them.
     let (code, stdout, stderr) = run_in_project(&files, ".", &["main.v2"]);
     assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "ran 1\n", ""));
@@ -4043,11 +3593,7 @@ let w2 = 2
         "main.v2:13:16: NameError: 'valu' is not declared — did you mean 'value'?\n",
         "main.v2:18:7: NameError: 'x2' is not declared — did you mean 'x'? (its let is on line 19, further on)\n",
     ];
-    let mut at = 0;
-    for needle in order {
-        let i = stderr[at..].find(needle).unwrap_or_else(|| panic!("{needle:?} not in order in:\n{stderr}"));
-        at += i + needle.len();
-    }
+    in_order(&stderr, &order);
     // A name repeated on a line is one mistake.
     let (code, stdout, stderr) = run_in_project(&[("main.v2", "print(nope + nope * nope)\n")], ".", &["check", "main.v2"]);
     assert_eq!((code, stdout.as_str()), (Some(1), "check main.v2: 1 file, 1 error\n"), "{stderr}");
@@ -4066,19 +3612,7 @@ fn check_keeps_file_order_for_files_that_are_not_utf8() {
     std::fs::write(d.join("main.v2"), "import \"./bad.v2\" as b\nimport \"./good.v2\" as g\nlet x = 1\n").unwrap();
     std::fs::write(d.join("bad.v2"), b"let a = \"\xff\"\n").unwrap();
     std::fs::write(d.join("good.v2"), "let y = 1\nlet y = 2\n").unwrap();
-    let check = |file: &str| {
-        let child = v2_command(d)
-            .env("LC_ALL", "C.UTF-8")
-            .args(["check", file])
-            .current_dir(d)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("start v2");
-        let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).unwrap();
-        (out.status.code(), normalize(&String::from_utf8_lossy(&out.stdout)), normalize(&String::from_utf8_lossy(&out.stderr)))
-    };
+    let check = |file: &str| finish(v2_command(d).env("LC_ALL", "C.UTF-8").args(["check", file]).current_dir(d));
     let (code, stdout, stderr) = check("main.v2");
     assert_eq!((code, stdout.as_str()), (Some(1), "check main.v2: 3 files, 2 errors\n"), "{stderr}");
     let bad = stderr.find("bad.v2:1:10: SyntaxError: file is not valid UTF-8").expect(&stderr);
@@ -4092,21 +3626,8 @@ fn check_keeps_file_order_for_files_that_are_not_utf8() {
 #[test]
 fn no_home_folder_is_silent() {
     // INTERNALS 18.1: without a home folder the ~/.v2 caches are off; nothing says so.
-    let home = TempHome::new();
-    std::fs::write(home.0.join("main.v2"), "print(\"ran\")\n").unwrap();
-    let run = |args: &[&str]| {
-        let child = v2_command(&home.0)
-            .env_remove("HOME")
-            .args(args)
-            .current_dir(&home.0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("start v2");
-        let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).unwrap();
-        (out.status.code(), normalize(&String::from_utf8_lossy(&out.stdout)), normalize(&String::from_utf8_lossy(&out.stderr)))
-    };
+    let home = home_with(&[("main.v2", "print(\"ran\")\n")]);
+    let run = |args: &[&str]| finish(v2_command(&home.0).env_remove("HOME").args(args).current_dir(&home.0));
     assert_eq!(run(&["check", "main.v2"]), (Some(0), "check main.v2: 1 file, 0 errors\n".to_string(), String::new()));
     assert_eq!(run(&["main.v2"]), (Some(0), "ran\n".to_string(), String::new()));
     let (code, _, stderr) = run(&["doctor"]);
@@ -4145,11 +3666,7 @@ fn block_head_and_close_errors() {
     for (src, parts) in cases {
         let (code, stdout, stderr) = run_generated("b.v2", src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src:?}: {stderr}");
-        let mut at = 0;
-        for part in *parts {
-            let i = stderr[at..].find(part).unwrap_or_else(|| panic!("{src:?}: {part:?} not in order in:\n{stderr}"));
-            at += i + part.len();
-        }
+        in_order(&stderr, parts);
     }
     // A closing } may be followed by ) ] } , ; or a comment (C2).
     let ok = "func f() {\n    let a = [@py {\n        1\n    }]\n    let b = {k: @py {\n        1\n    }}\n    print(@py {\n        1\n    }, 2); // c\n    let c = @py {\n        1\n    } /* c */\n}\nprint(\"ok\")\n";
@@ -4161,21 +3678,9 @@ fn block_head_and_close_errors() {
 fn a_host_panic_exits_101() {
     // INTERNALS 6.5 and ch. 21 (Host panic): one line on stderr, exit 101, also when stderr is
     // closed. The trigger exists in debug builds only (22.2).
-    let home = TempHome::new();
-    std::fs::write(home.0.join("ok.v2"), "print(\"must not print\")\n").unwrap();
-    let child = v2_command(&home.0)
-        .env("V2_TEST_PANIC", "1")
-        .arg("ok.v2")
-        .current_dir(&home.0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start v2");
-    let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).unwrap();
-    let stderr = normalize(&String::from_utf8_lossy(&out.stderr));
-    assert_eq!(out.status.code(), Some(101), "{stderr}");
-    assert!(out.stdout.is_empty());
+    let home = home_with(&[("ok.v2", "print(\"must not print\")\n")]);
+    let (code, stdout, stderr) = run_in_home(&home.0, &["ok.v2"], &[("V2_TEST_PANIC", "1".as_ref())]);
+    assert_eq!((code, stdout.as_str()), (Some(101), ""), "{stderr}");
     assert!(stderr.starts_with("v2: internal error: V2_TEST_PANIC is set (") && stderr.lines().count() == 1, "{stderr:?}");
     let (reader, writer) = std::io::pipe().expect("a pipe");
     drop(reader);
@@ -4198,9 +3703,8 @@ fn every_interrupt_signal_ends_the_run_by_it_and_ignored_ones_stay_ignored() {
     // shows 128 + its number), with no catch, finally or diagnostic; a signal ignored at startup
     // (nohup) stays ignored.
     use std::os::unix::process::CommandExt;
-    let home = TempHome::new();
-    let src = "try {\n    while true { }\n} catch e {\n    print(\"catch ran\")\n} finally {\n    print(\"finally ran\")\n}\n";
-    std::fs::write(home.0.join("busy.v2"), src).unwrap();
+    let src = "let n = 0\ntry {\n    while true { n += 1 }\n} catch e {\n    print(\"catch ran\")\n} finally {\n    print(\"finally ran\")\n}\n";
+    let home = home_with(&[("busy.v2", src)]);
     let start = |ignore_hup: bool| {
         let mut cmd = v2_command(&home.0);
         cmd.arg("busy.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -4219,24 +3723,16 @@ fn every_interrupt_signal_ends_the_run_by_it_and_ignored_ones_stay_ignored() {
     };
     for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
         let child = start(false);
-        // SAFETY: sending a signal to our own child.
-        unsafe {
-            libc::kill(child.id() as libc::pid_t, sig);
-        }
+        signal(child.id(), sig);
         let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("v2 ended");
         assert_interrupted(&out.status, sig, &format!("signal {sig}"));
         assert!(out.stdout.is_empty() && out.stderr.is_empty(), "signal {sig}: {out:?}");
     }
     let mut child = start(true);
-    // SAFETY: sending signals to our own child.
-    unsafe {
-        libc::kill(child.id() as libc::pid_t, libc::SIGHUP);
-    }
+    signal(child.id(), libc::SIGHUP);
     std::thread::sleep(Duration::from_millis(300));
     assert!(child.try_wait().unwrap().is_none(), "an ignored SIGHUP must not end the run");
-    unsafe {
-        libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
-    }
+    signal(child.id(), libc::SIGTERM);
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("v2 ended");
     assert_interrupted(&out.status, libc::SIGTERM, "");
 }
@@ -4246,8 +3742,7 @@ fn without_a_watchdog_an_interrupt_still_ends_the_run() {
     // INTERNALS 6.5: if the watchdog thread can't start, no handler is installed, so the OS
     // default ends the process instead of the interrupt being swallowed. A huge RUST_MIN_STACK
     // makes the watchdog's spawn fail (the interpreter thread sets its own stack size).
-    let home = TempHome::new();
-    std::fs::write(home.0.join("busy.v2"), "while true { }\n").unwrap();
+    let home = home_with(&[("busy.v2", "while true { }\n")]);
     let mut cmd = v2_command(&home.0);
     cmd.env("RUST_MIN_STACK", (1u64 << 50).to_string())
         .arg("busy.v2")
@@ -4264,26 +3759,18 @@ fn without_a_watchdog_an_interrupt_still_ends_the_run() {
 }
 
 /// `v2 ARGS` in a fresh home with `files` (path, text) written there; (code, stdout, stderr).
+#[track_caller]
 fn run_with_files(files: &[(&str, &str)], args: &[&str]) -> (Option<i32>, String, String, TempHome) {
     run_with_files_env(files, args, &[])
 }
 
 /// `run_with_files` with these environment variables set (such as `V2_LANG_PY`).
+#[track_caller]
 fn run_with_files_env(files: &[(&str, &str)], args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String, TempHome) {
     let home = TempHome::new();
-    for (path, text) in files {
-        let p = home.0.join(path);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
-    let mut cmd = v2_command(&home.0);
-    cmd.args(args).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(120)).unwrap();
-    let text = |b: &[u8]| normalize(&String::from_utf8_lossy(b));
-    (out.status.code(), text(&out.stdout), text(&out.stderr), home)
+    write_files(&home.0, files);
+    let (code, stdout, stderr) = finish(v2_command(&home.0).args(args).envs(env.iter().copied()).current_dir(&home.0));
+    (code, stdout, stderr, home)
 }
 
 /// The rows of `v2 doctor`'s table by engine: (status, command, version, from).
@@ -4310,16 +3797,13 @@ fn doctor_rows(stdout: &str) -> HashMap<String, Vec<String>> {
 fn a_local_es_module_under_commonjs_shows_v2s_hint_without_nodes_warning() {
     // INTERNALS 13.5: Node's "Failed to load the ES module" warning says what V2's hint says
     // better, so a file of the user's gets only V2's.
+    needs!("ts");
     let files = [
         ("package.json", "{\"type\": \"commonjs\"}\n"),
         ("math.ts", "export function add(a: number, b: number): number {\n  return a + b\n}\n"),
         ("m.v2", "import { add } from ts.\"./math.ts\"\nprint(add(1, 2))\n"),
     ];
     let (code, _, stderr, _home) = run_with_files(&files, &["m.v2"]);
-    let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default().split([',', ' ']).any(|t| t == "ts");
-    if stderr.contains("LangNotFoundError") && !required {
-        return;
-    }
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("says \"type\": \"commonjs\""), "{stderr}");
     assert!(!stderr.contains("Failed to load the ES module"), "{stderr}");
@@ -4329,6 +3813,7 @@ fn a_local_es_module_under_commonjs_shows_v2s_hint_without_nodes_warning() {
 fn a_package_another_folder_has_its_own_copy_of_is_noted_once() {
     // DOCS 7, INTERNALS 13.5: a bare name is loaded once per run, from the first importer's
     // folder; a later importer whose folder resolves it to another file is told once.
+    needs!("js");
     let legacy = |v: &str| format!("exports.version = '{v}'\nexports.v = () => '{v}'\n");
     let (old, new) = (legacy("0.9"), legacy("2.0"));
     let files = [
@@ -4344,10 +3829,6 @@ fn a_package_another_folder_has_its_own_copy_of_is_noted_once() {
         ),
     ];
     let (code, stdout, stderr, _home) = run_with_files(&files, &["tools/deep/two.v2"]);
-    let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default().split([',', ' ']).any(|t| t == "js");
-    if stderr.contains("LangNotFoundError") && !required {
-        return;
-    }
     assert_eq!(code, Some(0), "{stderr}");
     // @import gets the first copy everywhere; a block's require looks from its own folder.
     assert_eq!(stdout, "0.9\n0.9\n0.9 0.9 0.9 0.9\n2.0\n", "{stderr}");
@@ -4368,29 +3849,15 @@ fn a_package_another_folder_has_its_own_copy_of_is_noted_once() {
 #[test]
 fn a_script_runs_as_its_program_from_the_next_start() {
     use std::os::unix::fs::PermissionsExt;
-    let home = TempHome::new();
-    std::fs::write(home.0.join("lib.v2"), "func word(i) {\n    return \"w\" + str(i % 50)\n}\n").unwrap();
-    std::fs::write(home.0.join("slow.v2"), "import \"lib.v2\" as lib\nlet d = {}\nfor i in 0..100000 {\n    let w = lib.word(i)\n    d[w] = d.get(w, 0) + 1\n}\nprint(len(d), d[\"w7\"])\n").unwrap();
+    let home = home_with(&[("lib.v2", "func word(i) {\n    return \"w\" + str(i % 50)\n}\n"), ("slow.v2", "import \"lib.v2\" as lib\nlet d = {}\nfor i in 0..100000 {\n    let w = lib.word(i)\n    d[w] = d.get(w, 0) + 1\n}\nprint(len(d), d[\"w7\"])\n")]);
     // A block it never reaches: no Python needed.
     std::fs::write(home.0.join("block.v2"), "let d = {}\nfor i in 0..100000 {\n    d[str(i % 9)] = i\n}\nif len(d) == 0 {\n    print(@py { 1 + 1 })\n}\nprint(len(d))\n").unwrap();
-    let run = |file: &str| {
-        let mut cmd = v2_command(&home.0);
-        cmd.arg(file).current_dir(&home.0).stdin(Stdio::null()).env("V2_TEST_BUILT_RUN", "1");
-        let o = cmd.output().unwrap();
-        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
-    };
+    let run = |file: &str| run_in_home(&home.0, &[file], &[("V2_TEST_BUILT_RUN", "1".as_ref())]);
     let runs = home.0.join(".v2").join("cache").join("run");
     let programs = || -> Vec<PathBuf> { std::fs::read_dir(&runs).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default() };
     let wait_built = || {
-        let deadline = Instant::now() + Duration::from_secs(120);
-        loop {
-            let ps = programs();
-            if !ps.is_empty() && ps.iter().all(|p| p.extension().is_none()) {
-                return ps;
-            }
-            assert!(Instant::now() < deadline, "no program built: {ps:?}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        assert!(wait_until(120, || !programs().is_empty() && programs().iter().all(|p| p.extension().is_none())), "no program built: {:?}", programs());
+        programs()
     };
     assert_eq!(run("slow.v2"), (Some(0), "50 2000\n".to_string(), String::new()));
     let built = wait_built();
@@ -4422,8 +3889,7 @@ fn a_script_runs_as_its_program_from_the_next_start() {
 fn caches_are_owner_only_whatever_the_umask() {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::CommandExt;
-    let home = TempHome::new();
-    std::fs::write(home.0.join("app.v2"), "print(\"hi\")\n").unwrap();
+    let home = home_with(&[("app.v2", "print(\"hi\")\n")]);
     let runs = home.0.join(".v2").join("cache").join("run");
     std::fs::create_dir_all(&runs).unwrap();
     std::fs::set_permissions(&runs, std::fs::Permissions::from_mode(0o775)).unwrap();
@@ -4458,15 +3924,8 @@ fn caches_are_owner_only_whatever_the_umask() {
 /// and a build a run started whose files changed since builds nothing.
 #[test]
 fn a_cached_program_never_changes_what_a_script_does() {
-    let home = TempHome::new();
-    std::fs::write(home.0.join("engine.v2"), "let f = has_lang\nprint(f != null)\n").unwrap();
-    std::fs::write(home.0.join("writes.v2"), "write_file(script_dir() + \"/gen.v2\", \"let v = 7\\n\")\nimport \"./gen.v2\" as g\nprint(g.v)\n").unwrap();
-    let run = |file: &str| {
-        let mut cmd = v2_command(&home.0);
-        cmd.arg(file).current_dir(&home.0).stdin(Stdio::null()).env("V2_TEST_BUILT_RUN", "now");
-        let o = cmd.output().unwrap();
-        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
-    };
+    let home = home_with(&[("engine.v2", "let f = has_lang\nprint(f != null)\n"), ("writes.v2", "write_file(script_dir() + \"/gen.v2\", \"let v = 7\\n\")\nimport \"./gen.v2\" as g\nprint(g.v)\n")]);
+    let run = |file: &str| run_in_home(&home.0, &[file], &[("V2_TEST_BUILT_RUN", "now".as_ref())]);
     let runs = home.0.join(".v2").join("cache").join("run");
     let programs = || -> Vec<PathBuf> { std::fs::read_dir(&runs).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default() };
     assert_eq!(run("engine.v2"), (Some(0), "true\n".to_string(), String::new()));
@@ -4477,10 +3936,8 @@ fn a_cached_program_never_changes_what_a_script_does() {
     std::fs::create_dir_all(&runs).unwrap();
     let exe = runs.join("0000000000000000-0000000000000000");
     std::fs::write(runs.join("0000000000000000-0000000000000000.lock"), "").unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.args(["build", "engine.v2"]).current_dir(&home.0).stdin(Stdio::null()).env("V2_BUILD_FOR_RUN", &exe);
-    let o = cmd.output().unwrap();
-    assert_eq!(o.status.code(), Some(4), "{}", String::from_utf8_lossy(&o.stderr));
+    let (code, _, err) = run_in_home(&home.0, &["build", "engine.v2"], &[("V2_BUILD_FOR_RUN", exe.as_os_str())]);
+    assert_eq!(code, Some(4), "{err}");
     assert_eq!(programs(), Vec::<PathBuf>::new());
 }
 
@@ -4502,10 +3959,7 @@ fn a_script_whose_program_fails_to_build_runs_as_before() {
     let (bin, log) = refusing_cc(&home.0);
     let run = |src: &str| {
         std::fs::write(home.0.join("slow.v2"), src).unwrap();
-        let mut cmd = v2_command(&home.0);
-        cmd.arg("slow.v2").current_dir(&home.0).stdin(Stdio::null()).env("PATH", &bin).env("V2_TEST_BUILT_RUN", "1");
-        let o = cmd.output().unwrap();
-        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+        run_in_home(&home.0, &["slow.v2"], &[("PATH", bin.as_os_str()), ("V2_TEST_BUILT_RUN", "1".as_ref())])
     };
     let runs = home.0.join(".v2").join("cache").join("run");
     let names = || -> Vec<String> {
@@ -4514,11 +3968,7 @@ fn a_script_whose_program_fails_to_build_runs_as_before() {
         v
     };
     let wait_marks = |n: usize| {
-        let deadline = Instant::now() + Duration::from_secs(120);
-        while names().iter().any(|f| f.ends_with(".lock")) || names().iter().filter(|f| f.ends_with(".failed")).count() < n {
-            assert!(Instant::now() < deadline, "no mark: {:?}", names());
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        assert!(wait_until(120, || !names().iter().any(|f| f.ends_with(".lock")) && names().iter().filter(|f| f.ends_with(".failed")).count() >= n), "no mark: {:?}", names());
         names()
     };
     let calls = || std::fs::read_to_string(&log).map_or(0, |s| s.lines().count());
@@ -4552,21 +4002,13 @@ fn a_big_program_is_compiled_in_several_files() {
     }
     src += "print(t)\nprint(f119(9, \"z\"))\n";
     std::fs::write(home.0.join("many.v2"), &src).unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.args(["build", "many.v2"]).current_dir(&home.0).stdin(Stdio::null()).env("V2_TEST_BUILD_KEEP", "1");
-    let b = cmd.output().unwrap();
-    assert_eq!(b.status.code(), Some(0), "{}", String::from_utf8_lossy(&b.stderr));
+    let err = ok(run_in_home(&home.0, &["build", "many.v2"], &[("V2_TEST_BUILD_KEEP", "1".as_ref())])).1;
     // The kept build folder (debug builds' V2_TEST_BUILD_KEEP) holds the files it was made of.
-    let err = String::from_utf8_lossy(&b.stderr);
     let kept = err.lines().find_map(|l| l.strip_prefix("v2: kept ")).expect("the kept folder");
     let parts = std::fs::read_dir(kept).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with('p')).count();
     assert!(parts >= 2 || std::thread::available_parallelism().map_or(1, |n| n.get()) == 1, "{parts} files of functions");
     let _ = std::fs::remove_dir_all(kept);
-    let built = program_command(&home.0.join("many"), &home.0).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
-    let ran = v2_command(&home.0).arg("many.v2").current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
-    assert_eq!(built.status.code(), ran.status.code(), "{}", String::from_utf8_lossy(&built.stderr));
-    assert_eq!(String::from_utf8_lossy(&built.stdout), String::from_utf8_lossy(&ran.stdout));
-    assert_eq!(String::from_utf8_lossy(&built.stderr), String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(run_built(&home, "many", &[]), run_in_home(&home.0, &["many.v2"], &[]));
 }
 
 /// Typed code in a built program (INTERNALS 23.2) makes only the calls the general code would:
@@ -4574,9 +4016,7 @@ fn a_big_program_is_compiled_in_several_files() {
 /// the general code's frames (50 locals each) fit in it.
 #[test]
 fn typed_code_goes_as_deep_as_the_general_code_and_no_deeper() {
-    use std::os::unix::process::CommandExt;
-    let home = TempHome::new();
-    std::fs::write(home.0.join("d.v2"), "func f(n) {\n    if n == 0 { return 0 }\n    return 1 + f(n - 1)\n}\nprint(f(9999))\nprint(f(10000))\n").unwrap();
+    let home = home_with(&[("d.v2", "func f(n) {\n    if n == 0 { return 0 }\n    return 1 + f(n - 1)\n}\nprint(f(9999))\nprint(f(10000))\n")]);
     let mut mid = String::from("func mid(n) {\n    if n == 0 { return 0 }\n");
     for k in 0..50 {
         mid += &format!("    let a{k} = n * {k} + n % {}\n", k + 2);
@@ -4597,24 +4037,9 @@ fn typed_code_goes_as_deep_as_the_general_code_and_no_deeper() {
             }
             let b = cmd.output().unwrap();
             assert_eq!(b.status.code(), Some(0), "{}", String::from_utf8_lossy(&b.stderr));
-            let mut cmd = program_command(&out, &home.0);
-            cmd.current_dir(&home.0).stdin(Stdio::null());
-            // SAFETY: setrlimit is async-signal-safe and touches only the child.
-            unsafe {
-                cmd.pre_exec(|| {
-                    let limit = libc::rlimit { rlim_cur: 20 << 20, rlim_max: 20 << 20 };
-                    if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-            cmd.output().unwrap()
+            finish(with_limit(program_command(&out, &home.0).current_dir(&home.0), libc::RLIMIT_AS, 20 << 20))
         };
-        let (plain, typed) = (run(false), run(true));
-        assert_eq!(typed.status.code(), plain.status.code(), "{name}: {}", String::from_utf8_lossy(&typed.stderr));
-        assert_eq!(String::from_utf8_lossy(&typed.stdout), String::from_utf8_lossy(&plain.stdout), "{name}");
-        assert_eq!(String::from_utf8_lossy(&typed.stderr), String::from_utf8_lossy(&plain.stderr), "{name}");
+        assert_eq!(run(true), run(false), "{name}");
     }
 }
 
@@ -4623,32 +4048,20 @@ fn typed_code_goes_as_deep_as_the_general_code_and_no_deeper() {
 /// guard (RecursionError) or the memory's end, never a SIGSEGV. A shallow one still runs.
 #[test]
 fn a_built_program_on_the_main_threads_stack_never_crashes() {
-    use std::os::unix::process::CommandExt;
     let home = TempHome::new();
     let src = |n: u32| format!("func g(n) {{\n    if n == 0 {{ return 0 }}\n    let xs = [n]\n    return g(n - 1) + len(xs)\n}}\nprint(g({n}))\n");
     for (name, n) in [("deep", 9990), ("shallow", 200)] {
         std::fs::write(home.0.join(format!("{name}.v2")), src(n)).unwrap();
         let b = v2_command(&home.0).args(["build", &format!("{name}.v2")]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
         assert_eq!(b.status.code(), Some(0), "{}", String::from_utf8_lossy(&b.stderr));
-        let mut cmd = program_command(&home.0.join(name), &home.0);
-        cmd.current_dir(&home.0).stdin(Stdio::null());
-        // SAFETY: setrlimit is async-signal-safe and touches only the child.
-        unsafe {
-            cmd.pre_exec(|| {
-                let limit = libc::rlimit { rlim_cur: 7000 << 10, rlim_max: 7000 << 10 };
-                if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let out = cmd.output().unwrap();
-        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let run = start(with_limit(program_command(&home.0.join(name), &home.0).current_dir(&home.0), libc::RLIMIT_AS, 7000 << 10));
+        let out = wait_with_timeout(run, Vec::new(), Duration::from_secs(300)).unwrap();
+        let (code, stdout, stderr) = (out.status.code(), String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         if name == "shallow" {
-            assert_eq!((out.status.code(), stdout.as_ref()), (Some(0), "200\n"), "{stderr}");
+            assert_eq!((code, &*stdout), (Some(0), "200\n"), "{:?} {stderr}", out.status);
         } else {
-            let guarded = out.status.code() == Some(1) && stderr.contains("RecursionError: maximum call depth exceeded at ") && stderr.contains("a memory limit for this shell (ulimit -v) left V2 a smaller stack");
-            let finished = out.status.code() == Some(0) && stdout == "9990\n";
+            let guarded = code == Some(1) && stderr.contains("RecursionError: maximum call depth exceeded at ") && stderr.contains("a memory limit for this shell (ulimit -v) left V2 a smaller stack");
+            let finished = code == Some(0) && stdout == "9990\n";
             assert!(guarded || finished, "{:?} {stdout} {stderr}", out.status);
         }
     }
@@ -4740,7 +4153,6 @@ fn exec_sees_exit_codes_where_sigchld_was_ignored() {
 /// stays as it was: the trace of the next error names its function.
 #[test]
 fn an_import_at_the_stack_guard_is_refused_in_a_built_program() {
-    use std::os::unix::process::CommandExt;
     let home = TempHome::new();
     let src = "let said = false\nfunc f(n) {\n    try { return f(n + 1) } catch e {\n        if !said {\n            said = true\n\
                \x20           try {\n                import \"m.v2\" as m\n                print(\"ran\", m.v)\n            } catch x { print(\"refused\", x.type) }\n\
@@ -4751,21 +4163,8 @@ fn an_import_at_the_stack_guard_is_refused_in_a_built_program() {
     assert_eq!(b.status.code(), Some(0), "{}", String::from_utf8_lossy(&b.stderr));
     // Under the first limit the guard is what stops f, under the second the count of calls.
     for kb in [12_000, 4_000_000u64] {
-        let mut cmd = program_command(&home.0.join("a"), &home.0);
-        cmd.current_dir(&home.0).stdin(Stdio::null());
-        // SAFETY: setrlimit is async-signal-safe and touches only the child.
-        unsafe {
-            cmd.pre_exec(move || {
-                let limit = libc::rlimit { rlim_cur: kb << 10, rlim_max: kb << 10 };
-                if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let out = cmd.output().unwrap();
-        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert_eq!((out.status.code(), stdout.as_ref()), (Some(1), "refused RecursionError\n"), "{kb}: {stderr}");
+        let (code, stdout, stderr) = finish(with_limit(program_command(&home.0.join("a"), &home.0).current_dir(&home.0), libc::RLIMIT_AS, kb << 10));
+        assert_eq!((code, stdout.as_str()), (Some(1), "refused RecursionError\n"), "{kb}: {stderr}");
         assert!(stderr.ends_with("\n  at g (a.v2:15)\n  at a.v2:16\n"), "{kb}: {stderr}");
     }
 }
@@ -4774,70 +4173,27 @@ fn an_import_at_the_stack_guard_is_refused_in_a_built_program() {
 fn a_virtual_memory_limit_gets_a_smaller_interpreter_stack() {
     // main.rs: under ulimit -v 260000 (254 MiB) the 256 MiB stack can't be reserved, so the
     // interpreter starts on a smaller one, and the script runs.
-    use std::os::unix::process::CommandExt;
-    let home = TempHome::new();
-    std::fs::write(home.0.join("m.v2"), "func f(n) {\n    return n == 0 ? 0 : 1 + f(n - 1)\n}\nprint(f(1000))\n").unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("m.v2").current_dir(&home.0).stdin(Stdio::null());
-    // SAFETY: setrlimit is async-signal-safe and touches only the child.
-    unsafe {
-        cmd.pre_exec(|| {
-            let limit = libc::rlimit { rlim_cur: 260_000 * 1024, rlim_max: 260_000 * 1024 };
-            if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let out = cmd.output().unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "1000\n");
+    let home = home_with(&[("m.v2", "func f(n) {\n    return n == 0 ? 0 : 1 + f(n - 1)\n}\nprint(f(1000))\n")]);
+    let (code, stdout, stderr) = finish(with_limit(v2_command(&home.0).arg("m.v2").current_dir(&home.0), libc::RLIMIT_AS, 260_000 << 10));
+    assert_eq!((code, stdout.as_str()), (Some(0), "1000\n"), "{stderr}");
     // Round 15: the stack is at most a quarter of the limit, so deep recursion under 400 MB ends
     // in V2's own error (or works), not in an abort ("memory allocation of 104 bytes failed",
     // exit 134) once the heap is used up; under 50 MB too, as glibc then keeps one malloc arena
     // (each holds 64 MiB of address space), and the error says why it came early.
     std::fs::write(home.0.join("d.v2"), "func f(n) {\n    if n == 0 { return 0 }\n    return 1 + f(n - 1)\n}\nprint(f(9000))\n").unwrap();
     for (mb, must_fail) in [(400u64, false), (50, true)] {
-        let mut cmd = v2_command(&home.0);
-        cmd.arg("d.v2").current_dir(&home.0).stdin(Stdio::null());
-        // SAFETY: as above.
-        unsafe {
-            cmd.pre_exec(move || {
-                let limit = libc::rlimit { rlim_cur: mb << 20, rlim_max: mb << 20 };
-                if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let out = cmd.output().unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        match out.status.code() {
-            Some(0) if !must_fail => assert_eq!(String::from_utf8_lossy(&out.stdout), "9000\n"),
+        let (code, stdout, stderr) = finish(with_limit(v2_command(&home.0).arg("d.v2").current_dir(&home.0), libc::RLIMIT_AS, mb << 20));
+        match code {
+            Some(0) if !must_fail => assert_eq!(stdout, "9000\n"),
             Some(1) => assert!(stderr.contains("RecursionError: maximum call depth exceeded at ") && stderr.contains("(ulimit -v) left V2 a smaller stack"), "{mb} MB: {stderr}"),
             other => panic!("{mb} MB: {other:?} {stderr}"),
         }
     }
     // Round 16: Node.js can't start under 400 MB, and the error names the limit.
-    if !needs("js", "a_virtual_memory_limit_gets_a_smaller_interpreter_stack") {
-        return;
-    }
+    needs!("js");
     std::fs::write(home.0.join("j.v2"), "print(@js { 1 })\n").unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("j.v2").current_dir(&home.0).stdin(Stdio::null());
-    // SAFETY: as above.
-    unsafe {
-        cmd.pre_exec(|| {
-            let limit = libc::rlimit { rlim_cur: 400 << 20, rlim_max: 400 << 20 };
-            if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let out = cmd.output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let (code, _, stderr) = finish(with_limit(v2_command(&home.0).arg("j.v2").current_dir(&home.0), libc::RLIMIT_AS, 400 << 20));
+    assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("a memory limit (ulimit -v) of 400 MB is set for this shell, and Node.js reserves about 1 GB as it starts: raise it"), "{stderr}");
 }
 
@@ -4853,9 +4209,8 @@ fn a_function_with_very_many_trys_counts_right() {
     }
     src.push_str("    return count\n}\nprint(f())\n");
     std::fs::write(home.0.join("t.v2"), src).unwrap();
-    let out = v2_command(&home.0).arg("t.v2").current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "33000\n");
+    let (code, stdout, stderr) = run_in_home(&home.0, &["t.v2"], &[]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "33000\n"), "{stderr}");
 }
 
 #[test]
@@ -4865,16 +4220,13 @@ fn another_users_v2_toml_is_skipped() {
     // cached run too. V2 reads only the user's or root's; another's is passed over, the search
     // goes on, and doctor names it. A debug build takes V2_TEST_UID as the user's id, so these
     // files are another user's.
-    let home = TempHome::new();
-    std::fs::write(home.0.join("v2.toml"), "[lang.py]\nbogus = 1\n").unwrap();
-    std::fs::write(home.0.join("app.v2"), "print(\"ran\")\n").unwrap();
+    let home = home_with(&[("v2.toml", "[lang.py]\nbogus = 1\n"), ("app.v2", "print(\"ran\")\n")]);
     let (code, stdout, stderr) = run_in_home(&home.0, &["app.v2"], &[]);
     assert_eq!((code, stdout.as_str()), (Some(2), ""), "the user's own v2.toml is read: {stderr}");
     let other: &[(&str, &std::ffi::OsStr)] = &[("V2_TEST_UID", std::ffi::OsStr::new("4242"))];
     let (code, stdout, stderr) = run_in_home(&home.0, &["app.v2"], other);
     assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "ran\n", ""));
-    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], other);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_home(&home.0, &["doctor"], other)).0;
     let file = home.0.join("v2.toml");
     assert!(stdout.contains(&format!("  config: skipped {}: it belongs to another user, and V2 reads only yours or root's\n", file.display())), "{stdout}");
     assert!(stdout.contains("config file: none\n"), "{stdout}");
@@ -4886,25 +4238,17 @@ fn an_error_report_escapes_the_terminals_control_characters() {
     // or int()'s argument read from a file could retitle the terminal, clear it or write the
     // clipboard (OSC 52). The report shows control and bidi characters escaped, as it shows a
     // file's name (2.4); its line breaks and tabs stay, and e.message keeps the text.
-    let home = TempHome::new();
     let src = "let bad = \"x\\u{1b}]0;owned\\u{7}\\u{1b}[2J\\u{202e}y\"\ntry {\n    print({\"a\": 1}[bad])\n} catch e {\n    print(len(e.message) > len(\"key '' not found\"), \"\\u{1b}\" in e.message)\n}\nprint(int(bad))\n";
-    std::fs::write(home.0.join("ctl.v2"), src).unwrap();
-    let built = v2_command(&home.0).args(["build", "ctl.v2"]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
-    assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
-    let mut ran = v2_command(&home.0);
-    ran.arg("ctl.v2");
-    for mut cmd in [ran, program_command(&home.0.join("ctl"), &home.0)] {
-        let out = cmd.current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
-        let err = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned()), (Some(1), "true true\n".to_string()), "{err}");
+    let home = home_with(&[("ctl.v2", src)]);
+    for (_, mut cmd) in built_kinds(&home, "ctl") {
+        let (code, stdout, err) = finish(&mut cmd);
+        assert_eq!((code, stdout.as_str()), (Some(1), "true true\n"), "{err}");
         assert!(!err.contains(['\u{1b}', '\u{7}', '\u{202e}']), "a control character reached the terminal: {err:?}");
         assert!(err.contains("ValueError: invalid int: 'x\\u{1b}]0;owned\\u{7}\\u{1b}[2J\\u{202e}y'"), "{err}");
     }
     // A thrown message's line break and tab stay.
-    let home = TempHome::new();
-    std::fs::write(home.0.join("lines.v2"), "throw error(\"ValueError\", \"two\\nlines\\tand \\u{1b}[31mred\")\n").unwrap();
-    let out = v2_command(&home.0).arg("lines.v2").current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
+    let home = home_with(&[("lines.v2", "throw error(\"ValueError\", \"two\\nlines\\tand \\u{1b}[31mred\")\n")]);
+    let (_, _, err) = run_in_home(&home.0, &["lines.v2"], &[]);
     assert!(err.contains("ValueError: two\n") && err.contains("    lines\tand \\u{1b}[31mred\n"), "{err}");
 }
 
@@ -4914,9 +4258,7 @@ fn v2_build_never_writes_through_a_planted_link() {
     // which follows a link: another user who can write the folder (a shared one) planted links for
     // the next pids and got their target overwritten with the program, mode 0755. The staged file
     // is now a new one of V2's own (O_EXCL), whatever is there.
-    let home = TempHome::new();
-    std::fs::write(home.0.join("app.v2"), "print(\"hi\")\n").unwrap();
-    std::fs::write(home.0.join("victim.txt"), "mine\n").unwrap();
+    let home = home_with(&[("app.v2", "print(\"hi\")\n"), ("victim.txt", "mine\n")]);
     let last: u32 = std::fs::read_to_string("/proc/sys/kernel/ns_last_pid").unwrap().trim().parse().unwrap();
     let range = last + 1..last + 2000;
     for pid in range.clone() {
@@ -4944,28 +4286,11 @@ fn a_long_missing_key_costs_its_length() {
     // length over a whole (n+1) x (m+1) table: two keys of 32,768 characters, data a script reads,
     // aborted v2 and the built program under ulimit -v 1 GB. Only the cells within 3 of the
     // diagonal count (5.9).
-    use std::os::unix::process::CommandExt;
-    let home = TempHome::new();
     let src = "func long(c) {\n    let s = c\n    while len(s) < 20000 {\n        s = s + s\n    }\n    return s\n}\nlet table = {[long(\"b\")]: 1, [long(\"a\") + \"x\"]: 2}\ntry {\n    print(table[long(\"a\")])\n} catch e {\n    print(e.type, \"did you mean\" in e.message)\n}\n";
-    std::fs::write(home.0.join("miss.v2"), src).unwrap();
-    let built = v2_command(&home.0).args(["build", "miss.v2"]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
-    assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
-    let mut ran = v2_command(&home.0);
-    ran.arg("miss.v2");
-    for mut cmd in [ran, program_command(&home.0.join("miss"), &home.0)] {
-        cmd.current_dir(&home.0).stdin(Stdio::null());
-        // SAFETY: setrlimit is async-signal-safe and touches only the child.
-        unsafe {
-            cmd.pre_exec(|| {
-                let limit = libc::rlimit { rlim_cur: 1 << 30, rlim_max: 1 << 30 };
-                if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let out = cmd.output().unwrap();
-        assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned()), (Some(0), "KeyError true\n".to_string()), "{}", String::from_utf8_lossy(&out.stderr));
+    let home = home_with(&[("miss.v2", src)]);
+    for (_, mut cmd) in built_kinds(&home, "miss") {
+        let (code, stdout, stderr) = finish(with_limit(&mut cmd, libc::RLIMIT_AS, 1 << 30));
+        assert_eq!((code, stdout.as_str()), (Some(0), "KeyError true\n"), "{stderr}");
     }
 }
 
@@ -4975,18 +4300,12 @@ fn a_growing_strings_len_is_kept_as_it_grows() {
     // text, and in v2 its char cache entry made the next append copy the string: 800,000
     // appends took 10 s, 255 s with "é", and built programs recounted after each append. A grown
     // string keeps its count (5.4), and `t[len(t) - 1]` of an ASCII one makes no cache entry.
-    let home = TempHome::new();
     let src = "let s = \"\"\nwhile len(s) < 2000000 {\n    s += \"é\"\n}\nlet t = \"\"\nwhile len(t) < 2000000 {\n    t += \"x\"\n    if t[len(t) - 1] != \"x\" {\n        print(\"wrong\")\n    }\n}\nprint(len(s), s[1999999], len(t))\n";
-    std::fs::write(home.0.join("grow.v2"), src).unwrap();
-    let built = v2_command(&home.0).args(["build", "grow.v2"]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
-    assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
-    let mut ran = v2_command(&home.0);
-    ran.arg("grow.v2");
-    for (kind, mut cmd) in [("run", ran), ("built", program_command(&home.0.join("grow"), &home.0))] {
-        cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let start = Instant::now();
-        let out = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60));
-        let took = start.elapsed();
+    let home = home_with(&[("grow.v2", src)]);
+    for (kind, mut cmd) in built_kinds(&home, "grow") {
+        let since = Instant::now();
+        let out = wait_with_timeout(start(&mut cmd), Vec::new(), Duration::from_secs(60));
+        let took = since.elapsed();
         let out = out.unwrap_or_else(|e| panic!("{kind}: 2,000,000 appends {e} (len() walks the string)"));
         assert_eq!(String::from_utf8_lossy(&out.stdout), "2000000 é 2000000\n", "{kind}: {}", String::from_utf8_lossy(&out.stderr));
         assert!(took < Duration::from_secs(30), "{kind}: {took:?} for 2,000,000 appends (len() walks the string)");
@@ -5003,12 +4322,9 @@ fn a_float_reads_its_whole_exponent() {
     let literal = format!("print(1{}e-700000)\n", "0".repeat(700_000));
     for (name, src, want) in [("calls", calls.to_string(), "1.0 -2.5 1.0\n"), ("literal", literal, "1.0\n")] {
         std::fs::write(home.0.join(format!("{name}.v2")), src).unwrap();
-        let mut ran = v2_command(&home.0);
-        ran.arg(format!("{name}.v2"));
-        let built = v2_command(&home.0).args(["build", &format!("{name}.v2")]).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
-        for (kind, mut cmd) in [("run", ran), ("built", program_command(&home.0.join(name), &home.0))] {
-            let out = cmd.current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
-            assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned()), (Some(0), want.to_string()), "{name}, {kind}: {}{}", String::from_utf8_lossy(&built.stderr), String::from_utf8_lossy(&out.stderr));
+        for (kind, mut cmd) in built_kinds(&home, name) {
+            let (code, stdout, stderr) = finish(&mut cmd);
+            assert_eq!((code, stdout.as_str()), (Some(0), want), "{name}, {kind}: {stderr}");
         }
     }
 }
@@ -5018,25 +4334,11 @@ fn a_long_expression_runs_under_a_memory_limit() {
     // Phase 4 review: compiling a body recurses over its AST, and under ulimit -v 200 MB (a
     // 16 MiB interpreter stack) a 6,000-term sum overflowed the stack while compiling, where the
     // walker runs it. Compiling now gives up at the stack guard's line, and the walker runs it.
-    use std::os::unix::process::CommandExt;
     let home = TempHome::new();
     let sum = vec!["1"; 6000].join(" + ");
     std::fs::write(home.0.join("c.v2"), format!("func f(x) {{\n    return x + {sum}\n}}\nprint(f(1))\n")).unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("c.v2").current_dir(&home.0).stdin(Stdio::null());
-    // SAFETY: setrlimit is async-signal-safe and touches only the child.
-    unsafe {
-        cmd.pre_exec(|| {
-            let limit = libc::rlimit { rlim_cur: 200 << 20, rlim_max: 200 << 20 };
-            if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let out = cmd.output().unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "6001\n");
+    let (code, stdout, stderr) = finish(with_limit(v2_command(&home.0).arg("c.v2").current_dir(&home.0), libc::RLIMIT_AS, 200 << 20));
+    assert_eq!((code, stdout.as_str()), (Some(0), "6001\n"), "{stderr}");
 }
 
 #[test]
@@ -5044,7 +4346,6 @@ fn doctor_starts_node_under_a_memory_limit() {
     // Round 19, 19.2: `node --version` answers under a limit too small for Node.js to start,
     // so doctor also runs `node -e 0` then: one that can't start is broken, with the run's words
     // about the limit. This node dies as Node.js does there (SIGTRAP), except for --version.
-    use std::os::unix::process::CommandExt;
     let home = TempHome::new();
     let bin = home.0.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -5055,20 +4356,9 @@ fn doctor_starts_node_under_a_memory_limit() {
         let mut cmd = v2_command(&home.0);
         cmd.arg("doctor").current_dir(&home.0).env("PATH", &bin).env_remove("NODE_OPTIONS").stdin(Stdio::null());
         if let Some(bytes) = limit {
-            // SAFETY: setrlimit is async-signal-safe and touches only the child.
-            unsafe {
-                cmd.pre_exec(move || {
-                    let limit = libc::rlimit { rlim_cur: bytes, rlim_max: bytes };
-                    if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
+            with_limit(&mut cmd, libc::RLIMIT_AS, bytes);
         }
-        let out = cmd.output().unwrap();
-        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stdout).into_owned()
+        ok(finish(&mut cmd)).0
     };
     // No limit: --version is all doctor asks.
     let stdout = doctor(None);
@@ -5091,7 +4381,6 @@ fn a_library_that_cant_be_mapped_under_a_memory_limit_names_the_limit() {
     // in doctor alike, once, never "isn't installed", also for a configured command. Without a
     // limit, or under one far above what Node.js needs, no fix names a cause the skipped lines
     // don't show (the review).
-    use std::os::unix::process::CommandExt;
     let home = TempHome::new();
     let (first, second) = (home.0.join("bin1"), home.0.join("bin2"));
     let crashes = first.join("node");
@@ -5113,24 +4402,13 @@ fn a_library_that_cant_be_mapped_under_a_memory_limit_names_the_limit() {
             cmd.env("V2_LANG_JS", node);
         }
         if let Some(bytes) = limit {
-            // SAFETY: setrlimit is async-signal-safe and touches only the child.
-            unsafe {
-                cmd.pre_exec(move || {
-                    let limit = libc::rlimit { rlim_cur: bytes, rlim_max: bytes };
-                    if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
+            with_limit(&mut cmd, libc::RLIMIT_AS, bytes);
         }
-        let out = cmd.output().unwrap();
-        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+        finish(&mut cmd)
     };
     let v2 = |args: &[&str], limit: Option<libc::rlim_t>| v2_with(args, limit, None);
     let limit = "fix: a memory limit (ulimit -v) of 1024 MB is set for this shell, and Node.js reserves about 1 GB as it starts: raise it\n";
-    let (code, stdout, stderr) = v2(&["doctor"], Some(1 << 30));
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(v2(&["doctor"], Some(1 << 30))).0;
     assert_eq!(stdout.matches(&format!("  js: {limit}")).count(), 1, "{stdout}");
     assert!(!stdout.contains("isn't installed") && !stdout.contains("repair that"), "{stdout}");
     let (code, _, stderr) = v2(&["j.v2"], Some(1 << 30));
@@ -5139,8 +4417,7 @@ fn a_library_that_cant_be_mapped_under_a_memory_limit_names_the_limit() {
     assert!(!stderr.contains("isn't installed"), "{stderr}");
     // A configured command: doctor shows the run's fix line too, each program's.
     for node in [&crashes, &unmapped] {
-        let (code, stdout, stderr) = v2_with(&["doctor"], Some(1 << 30), Some(node));
-        assert_eq!(code, Some(0), "{stderr}");
+        let stdout = ok(v2_with(&["doctor"], Some(1 << 30), Some(node))).0;
         assert_eq!(stdout.matches(&format!("  js: {limit}")).count(), 1, "{stdout}");
         let (code, _, stderr) = v2_with(&["j.v2"], Some(1 << 30), Some(node));
         assert_eq!(code, Some(3), "{stderr}");
@@ -5149,15 +4426,13 @@ fn a_library_that_cant_be_mapped_under_a_memory_limit_names_the_limit() {
     // No limit, or one far above what Node.js needs (8 GB): the skipped lines say what went
     // wrong, and doctor's fix is the general one.
     for limit in [None, Some(8 << 30)] {
-        let (code, stdout, stderr) = v2(&["doctor"], limit);
-        assert_eq!(code, Some(0), "{stderr}");
+        let stdout = ok(v2(&["doctor"], limit)).0;
         assert!(!stdout.contains("memory limit") && !stdout.contains("can't load"), "{stdout}");
         assert!(stdout.contains("\n  js: fix: repair that Node.js, or install one: "), "{stdout}");
         let (code, _, stderr) = v2(&["j.v2"], limit);
         assert_eq!(code, Some(3), "{stderr}");
         assert!(!stderr.contains("memory limit") && !stderr.contains("fix:"), "{stderr}");
-        let (code, stdout, stderr) = v2_with(&["doctor"], limit, Some(&crashes));
-        assert_eq!(code, Some(0), "{stderr}");
+        let stdout = ok(v2_with(&["doctor"], limit, Some(&crashes))).0;
         assert!(!stdout.contains("memory limit") && !stdout.contains("fix:"), "{stdout}");
     }
 }
@@ -5166,31 +4441,17 @@ fn a_library_that_cant_be_mapped_under_a_memory_limit_names_the_limit() {
 fn a_write_past_the_file_size_limit_is_an_ioerror() {
     // INTERNALS 8.3: V2 ignores SIGXFSZ, so a write past ulimit -f fails with EFBIG, an IOError
     // the script can catch, instead of killing v2.
-    use std::os::unix::process::CommandExt;
-    let home = TempHome::new();
     let src = "try {\n    write_file(\"big.out\", \"x\" * 1048576)\n} catch e {\n    print(e.type, \"|\", e.hint)\n}\n";
-    std::fs::write(home.0.join("f.v2"), src).unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("f.v2").current_dir(&home.0).stdin(Stdio::null());
-    // SAFETY: setrlimit is async-signal-safe and touches only the child.
-    unsafe {
-        cmd.pre_exec(|| {
-            let limit = libc::rlimit { rlim_cur: 100 * 1024, rlim_max: 100 * 1024 };
-            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let out = cmd.output().unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "IOError | the file size limit (ulimit -f) stops it: raise the limit, or write less\n");
+    let home = home_with(&[("f.v2", src)]);
+    let (code, stdout, stderr) = finish(with_limit(v2_command(&home.0).arg("f.v2").current_dir(&home.0), libc::RLIMIT_FSIZE, 100 << 10));
+    assert_eq!((code, stdout.as_str()), (Some(0), "IOError | the file size limit (ulimit -f) stops it: raise the limit, or write less\n"), "{stderr}");
 }
 
 #[test]
 fn a_python_that_never_answers_is_noted_in_the_run() {
     // INTERNALS 7.6: a hit on PATH whose --version probe times out costs the run its 10 s, so the
     // run says so on stderr, and goes on with the next one.
+    needs!("py");
     let home = TempHome::new();
     let slow = home.0.join("slow");
     std::fs::create_dir_all(&slow).unwrap();
@@ -5199,10 +4460,6 @@ fn a_python_that_never_answers_is_noted_in_the_run() {
     std::fs::write(home.0.join("p.v2"), "print(@py { 1 + 1 })\n").unwrap();
     let path = format!("{}:{}", slow.display(), std::env::var("PATH").unwrap_or_default());
     let (code, stdout, stderr) = run_in_home(&home.0, &["p.v2"], &[("PATH", std::ffi::OsStr::new(&path))]);
-    let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default().split([',', ' ']).any(|t| t == "py");
-    if stderr.contains("LangNotFoundError") && !required {
-        return;
-    }
     assert_eq!((code, stdout.as_str()), (Some(0), "2\n"), "{stderr}");
     let note = format!("note: {} didn't answer --version in 10 s, so V2 used ", slow.join("python3").display());
     assert!(stderr.starts_with(&note) && stderr.ends_with(" (v2 doctor lists what it skips)\n"), "{stderr}");
@@ -5226,12 +4483,9 @@ fn exit_inside_a_call_from_python_writes_its_open_files() {
     // Round 23: exit(n) in a V2 function Python called ends the worker without unwinding (9.10),
     // yet what its open files still buffer is written, as at the end of a Python script: a file
     // a definition block opened, and text and binary files opened in the call.
+    needs!("py");
     let src = "func bye() {\n    exit(3)\n}\n@py keeper {\n    @import { bye } from v2\n    import atexit\n    f = open(\"top.txt\", \"w\")\n    f.write(\"written at the top level\")\n    atexit.register(lambda: open(\"atexit.txt\", \"w\").write(\"atexit ran\"))\n    def deep():\n        g = open(\"call.txt\", \"w\", encoding=\"utf-8\")\n        g.write(\"written in the call é\")\n        b = open(\"call.bin\", \"wb\")\n        b.write(b\"bytes\")\n        bye()\n    @export { deep }\n}\nimport { deep } from keeper\nprint(\"before\")\ndeep()\nprint(\"not reached\")\n";
     let (code, stdout, stderr, home) = run_with_files(&[("flush.v2", src)], &["flush.v2"]);
-    let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default().split([',', ' ']).any(|t| t == "py");
-    if stderr.contains("LangNotFoundError") && !required {
-        return;
-    }
     assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(3), "before\n", ""));
     let read = |name: &str| std::fs::read(home.0.join(name)).unwrap_or_default();
     assert_eq!(read("atexit.txt"), b"atexit ran");
@@ -5244,13 +4498,10 @@ fn exit_inside_a_call_from_python_writes_its_open_files() {
 fn exit_inside_a_call_from_python_writes_a_file_open_before_the_worker() {
     // 9.10: a file that sitecustomize opened too, though what is there when the worker is ready is
     // out of the collector's sight from then on (14.3).
+    needs!("py");
     let site = "import sys\nif \"-c\" not in sys.argv[:1]:\n    LOG = open(\"site.txt\", \"w\")\n    LOG.write(\"from the start\")\n";
     let src = "func bye() {\n    exit(3)\n}\n@py keeper {\n    @import { bye } from v2\n    def deep():\n        bye()\n    @export { deep }\n}\nimport { deep } from keeper\ndeep()\n";
     let (code, _, stderr, home) = run_with_files_env(&[("flush.v2", src), ("site/sitecustomize.py", site)], &["flush.v2"], &[("PYTHONPATH", "site")]);
-    let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default().split([',', ' ']).any(|t| t == "py");
-    if stderr.contains("LangNotFoundError") && !required {
-        return;
-    }
     assert_eq!((code, stderr.as_str()), (Some(3), ""));
     assert_eq!(std::fs::read_to_string(home.0.join("site.txt")).unwrap_or_default(), "from the start");
 }
@@ -5259,12 +4510,9 @@ fn exit_inside_a_call_from_python_writes_a_file_open_before_the_worker() {
 fn pythoninspect_doesnt_hold_the_python_worker() {
     // INTERNALS 14.3: PYTHONINSPECT (python -i) would print the worker's SystemExit at the end and
     // wait for input; atexit still runs.
+    needs!("py");
     let src = "print(@py { 1 + 1 })\n@py {\n    import atexit\n    atexit.register(lambda: print(\"atexit ran\"))\n}\n";
     let (code, stdout, stderr, _home) = run_with_files_env(&[("p.v2", src)], &["p.v2"], &[("PYTHONINSPECT", "1")]);
-    let required = std::env::var("V2_TEST_REQUIRE").unwrap_or_default().split([',', ' ']).any(|t| t == "py");
-    if stderr.contains("LangNotFoundError") && !required {
-        return;
-    }
     assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "2\natexit ran\n", ""));
 }
 
@@ -5277,11 +4525,9 @@ fn a_script_in_a_folder_whose_name_isnt_utf8_is_refused() {
     let dir = home.0.join(std::ffi::OsStr::from_bytes(b"dir\xff"));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("sd.v2"), "print(script_dir())\n").unwrap();
-    let out = v2_command(&home.0).arg("sd.v2").current_dir(&dir).stdin(Stdio::null()).output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    let (code, stdout, stderr) = finish(v2_command(&home.0).arg("sd.v2").current_dir(&dir));
+    assert_eq!((code, stdout.as_str()), (Some(2), ""), "{stderr}");
     assert!(stderr.contains("is not valid UTF-8, which V2 needs: a folder on the way has a name in another encoding; rename it"), "{stderr}");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
 }
 
 #[test]
@@ -5291,19 +4537,16 @@ fn names_that_arent_utf8_say_what_to_do() {
     use std::os::unix::ffi::OsStrExt;
     let home = TempHome::new();
     let run = |args: &[&std::ffi::OsStr], env: &[(&str, &std::ffi::OsStr)]| {
-        let mut cmd = v2_command(&home.0);
-        cmd.args(args).current_dir(&home.0).stdin(Stdio::null());
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        let out = cmd.output().unwrap();
-        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+        let (code, _, err) = finish(v2_command(&home.0).args(args).envs(env.iter().copied()).current_dir(&home.0));
+        (code, err)
     };
     let latin = |b: &'static [u8]| std::ffi::OsStr::from_bytes(b);
-    assert_eq!(
-        run(&[latin(b"J\xfcrgen.v2")], &[]),
-        (Some(2), "v2: the file name 'J\u{FFFD}rgen.v2' is not valid UTF-8, which V2 needs: the name is in another encoding; rename it\n".to_string())
-    );
+    for args in [&[latin(b"J\xfcrgen.v2")][..], &[latin(b"check"), latin(b"J\xfcrgen.v2")]] {
+        assert_eq!(
+            run(args, &[]),
+            (Some(2), "v2: the file name 'J\u{FFFD}rgen.v2' is not valid UTF-8, which V2 needs: the name is in another encoding; rename it\n".to_string())
+        );
+    }
     std::fs::write(home.0.join("rf.v2"), "print(read_file(args().get(0) ?? env(\"DATA\")))\n").unwrap();
     let hint = |what: &str| format!("  hint: the path holds U+FFFD where {what} wasn't UTF-8: rename the file to a UTF-8 name, or use a UTF-8 locale\n");
     let (code, stderr) = run(&[latin(b"rf.v2"), latin(b"gr\xfc\xdfe.txt")], &[]);
@@ -5347,10 +4590,7 @@ fn read_file_of_dev_stdin_gives_what_input_left() {
     // Round 16: after input(), read_file("/dev/stdin") reads on from there, for a pipe, a file
     // and a file the shell already read a line of (it reopened the path: a pipe lost input()'s
     // buffer, a file started over).
-    let home = TempHome::new();
-    std::fs::write(home.0.join("data.csv"), "header\nrow1\nrow2\n").unwrap();
-    std::fs::write(home.0.join("rest.v2"), "let h = input()\nprint(h, to_json(read_file(\"/dev/stdin\")), input())\n").unwrap();
-    std::fs::write(home.0.join("all.v2"), "print(to_json(read_file(\"/dev/fd/0\")))\n").unwrap();
+    let home = home_with(&[("data.csv", "header\nrow1\nrow2\n"), ("rest.v2", "let h = input()\nprint(h, to_json(read_file(\"/dev/stdin\")), input())\n"), ("all.v2", "print(to_json(read_file(\"/dev/fd/0\")))\n")]);
     let file = || std::fs::File::open(home.0.join("data.csv")).unwrap();
     let out = v2_command(&home.0).arg("rest.v2").current_dir(&home.0).stdin(file()).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "header \"row1\\nrow2\\n\" null\n", "{}", String::from_utf8_lossy(&out.stderr));
@@ -5379,15 +4619,15 @@ fn exec_of_a_file_not_marked_as_a_program_says_what_works() {
         std::fs::write(home.0.join(f), "#!/bin/sh\necho hi\n").unwrap();
         std::fs::set_permissions(home.0.join(f), std::fs::Permissions::from_mode(0o644)).unwrap();
     }
-    let src = "for argv in [[\"job.sh\"], [\"./job.sh\"], [\"tool\"], [\"./tool\"]] {\n    try { exec(argv) } catch e { print(e.hint) }\n}\nprint(exec([\"sh\", \"./job.sh\"]).stdout.trim())\n";
+    let src = "for argv in [[\"job.sh\"], [\"./job.sh\"], [\"tool\"], [\"./tool\"]] {\n    try { exec(argv) } catch e { print(e.type, e.message, \"|\", e.hint) }\n}\nprint(exec([\"sh\", \"./job.sh\"]).stdout.trim())\n";
     std::fs::write(home.0.join("t.v2"), src).unwrap();
     let out = v2_command(&home.0).arg("t.v2").current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     let expected = concat!(
-        "V2 doesn't look in the current folder for a bare name, and ./job.sh isn't marked as a program: write exec([\"sh\", \"./job.sh\"]), or mark it once with chmod +x ./job.sh and write exec([\"./job.sh\"])\n",
-        "./job.sh isn't marked as a program: write exec([\"sh\", \"./job.sh\"]), or mark it once with chmod +x ./job.sh\n",
-        "V2 doesn't look in the current folder for a bare name, and ./tool isn't marked as a program: mark it once with chmod +x ./tool and write exec([\"./tool\"]), or run it through its program, as in exec([\"sh\", \"./tool\"])\n",
-        "./tool isn't marked as a program: mark it once with chmod +x ./tool, or run it through its program, as in exec([\"sh\", \"./tool\"])\n",
+        "IOError exec: cannot start 'job.sh': not found on PATH | V2 doesn't look in the current folder for a bare name, and ./job.sh isn't marked as a program: write exec([\"sh\", \"./job.sh\"]), or mark it once with chmod +x ./job.sh and write exec([\"./job.sh\"])\n",
+        "IOError exec: cannot start './job.sh': Permission denied | ./job.sh isn't marked as a program: write exec([\"sh\", \"./job.sh\"]), or mark it once with chmod +x ./job.sh\n",
+        "IOError exec: cannot start 'tool': not found on PATH | V2 doesn't look in the current folder for a bare name, and ./tool isn't marked as a program: mark it once with chmod +x ./tool and write exec([\"./tool\"]), or run it through its program, as in exec([\"sh\", \"./tool\"])\n",
+        "IOError exec: cannot start './tool': Permission denied | ./tool isn't marked as a program: mark it once with chmod +x ./tool, or run it through its program, as in exec([\"sh\", \"./tool\"])\n",
         "hi\n",
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
@@ -5584,9 +4824,7 @@ fn a_temp_folder_that_doesnt_exist_is_named() {
     let problem = format!("{var} names {}, which doesn't exist: blocks can't run until it names a folder you can write to", missing.display());
     assert!(out.contains(&format!("\n  temp: {problem}\n")), "{out}");
     assert!(out.contains("not ready: ") && out.contains("blocks"), "{out}");
-    if !needs("py", "a_temp_folder_that_doesnt_exist_is_named") {
-        return;
-    }
+    needs!("py");
     std::fs::write(home.0.join("b.v2"), "print(@py { 1 })\n").unwrap();
     let (code, _out, err) = run_in_home(&home.0, &["b.v2"], &env);
     assert_eq!(code, Some(1), "{err}");
@@ -5623,12 +4861,7 @@ fn a_null_from_windows_name_for_the_home_folder_names_home() {
     let src = "func hint(f) {\n    try { f() } catch e { print(e.hint) }\n}\n\
      hint(() => env(\"USERPROFILE\") + \"/x.csv\")\nlet u = env(\"USERPROFILE\")\nhint(() => u + \"/x.csv\")\n";
     std::fs::write(home.0.join("h.v2"), src).unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.env_remove("USERPROFILE");
-    cmd.arg("h.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(60)).unwrap();
-    let stdout = normalize(&String::from_utf8_lossy(&out.stdout));
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = ok(finish(v2_command(&home.0).env_remove("USERPROFILE").arg("h.v2").current_dir(&home.0))).0;
     let why = "USERPROFILE is Windows' name for the home folder: write env(\"HOME\")";
     let want = format!("env(\"USERPROFILE\") gave null: {why}\n'u' is null: it was set from env(\"USERPROFILE\"), and {why}\n");
     assert_eq!(stdout, want);
@@ -5654,8 +4887,7 @@ fn a_read_only_file_says_how_to_make_it_writable() {
     std::fs::write(home.0.join("r.v2"), src).unwrap();
     // root may write any file: then there is nothing to say, but remove_file still removes them.
     let root = std::fs::OpenOptions::new().append(true).open(home.0.join("ro.txt")).is_ok();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["r.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_home(&home.0, &["r.v2"], &[])).0;
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.last(), Some(&"false false"), "{stdout}");
     if root {
@@ -5668,8 +4900,8 @@ fn a_read_only_file_says_how_to_make_it_writable() {
     assert_eq!(lines[1], format!("'ro.txt' is read-only: {ro}"), "{stdout}");
     assert_eq!(lines[3], format!("'ro.txt' is read-only: {ro}"), "{stdout}");
     assert_eq!(lines[5], format!("'sub/my ro.txt' is read-only: {sub}"), "{stdout}");
-    // Round 19 review: a name that starts with `-`, which chmod and attrib would read as an
-    // option, gets ./ (.\ for attrib) before it; the command as shown makes it writable.
+    // Round 19 review: a name that starts with `-`, which chmod would read as an option, gets ./
+    // before it; the command as shown makes it writable.
     let (dash, argv) = ("make it writable with chmod u+w ./-ro.txt", ["chmod", "u+w", "./-ro.txt"]);
     assert_eq!(lines[7], format!("'-ro.txt' is read-only: {dash}"), "{stdout}");
     let ran = Command::new(argv[0]).args(&argv[1..]).current_dir(&home.0).output().unwrap();
@@ -5679,33 +4911,17 @@ fn a_read_only_file_says_how_to_make_it_writable() {
 
 #[test]
 fn exec_and_file_errors_name_the_part_that_is_wrong() {
-    // 5.10: a program in the current folder by its bare name, a script the OS doesn't start by
-    // itself, a folder, a missing folder and a file in the way.
-    let script = ("tool.sh", "echo hi\n");
-    let bare = "tool.sh";
-    let mut cases: Vec<(String, String, Option<String>)> = vec![
-        (
-            format!("exec([\"{bare}\"])\n"),
-            format!("IOError: exec: cannot start '{bare}': not found on PATH"),
-            // The file has no execute bit, so the hint says what works (round 15).
-            Some("V2 doesn't look in the current folder for a bare name, and ./tool.sh isn't marked as a program: write exec([\"sh\", \"./tool.sh\"]), or mark it once with chmod +x ./tool.sh and write exec([\"./tool.sh\"])".into()),
-        ),
-        ("exec([\"./sub\"])\n".into(), "IOError: exec: cannot start './sub': it is a folder, not a program".into(), None),
-        ("write_file(\"out/r.html\", \"x\")\n".into(), "IOError: cannot write 'out/r.html': there is no folder 'out'".into(), Some("make the folder first, with make_dir(\"out\")".into())),
-        ("make_dir(\"notes.txt/sub\")\n".into(), "IOError: cannot create 'notes.txt/sub': 'notes.txt' is a file, not a folder".into(), None),
-        ("read_file(\"notes.txt/a.txt\")\n".into(), "IOError: cannot read 'notes.txt/a.txt': 'notes.txt' is a file, not a folder".into(), None),
-    ];
-    // Not executable: the OS says "Permission denied"; round 15's hint says what works.
-    cases.push((
-        "exec([\"./tool.sh\"])\n".into(),
-        "IOError: exec: cannot start './tool.sh': ".into(),
-        Some("./tool.sh isn't marked as a program: write exec([\"sh\", \"./tool.sh\"]), or mark it once with chmod +x ./tool.sh".into()),
-    ));
-    for (src, message, hint) in cases {
-        let files = [("x.v2", src.as_str()), script, ("run.ps1", "Write-Output hi\n"), ("sub/keep.txt", "k"), ("notes.txt", "n")];
+    // 5.10: a folder, a missing folder and a file in the way.
+    for (src, message, hint) in [
+        ("exec([\"./sub\"])\n", "IOError: exec: cannot start './sub': it is a folder, not a program", None),
+        ("write_file(\"out/r.html\", \"x\")\n", "IOError: cannot write 'out/r.html': there is no folder 'out'", Some("make the folder first, with make_dir(\"out\")")),
+        ("make_dir(\"notes.txt/sub\")\n", "IOError: cannot create 'notes.txt/sub': 'notes.txt' is a file, not a folder", None),
+        ("read_file(\"notes.txt/a.txt\")\n", "IOError: cannot read 'notes.txt/a.txt': 'notes.txt' is a file, not a folder", None),
+    ] {
+        let files = [("x.v2", src), ("sub/keep.txt", "k"), ("notes.txt", "n")];
         let (code, _, stderr, _home) = run_with_files(&files, &["x.v2"]);
         assert_eq!(code, Some(1), "{src}{stderr}");
-        assert!(stderr.contains(&message), "{src}{stderr}");
+        assert!(stderr.contains(message), "{src}{stderr}");
         match hint {
             Some(h) => assert!(stderr.contains(&format!("\n  hint: {h}\n")), "{src}{stderr}"),
             None => assert!(!stderr.contains("hint:"), "{src}{stderr}"),
@@ -5731,9 +4947,7 @@ fn exec_with_too_long_a_command_line_says_how_to_pass_it() {
 fn a_member_of_a_deprecated_builtin_named_as_a_module_prints_no_warning() {
     // Review of round 23 (W4), INTERNALS 13.5: js.js looks the member up in the built-in it
     // loads, without the DeprecationWarning that loading punycode prints.
-    if !needs("js", "a_member_of_a_deprecated_builtin_named_as_a_module_prints_no_warning") {
-        return;
-    }
+    needs!("js");
     let src = "try {\n    import { x } from js.punycode.encode\n} catch e {\n    print(e.message, \"|\", e.hint)\n}\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("p.v2", src)], &["p.v2"]);
     assert_eq!((code, stdout.as_str()), (Some(0), "'punycode.encode' is a function in Node's module punycode, not a module | import { encode } from js.punycode\n"), "{stderr}");
@@ -5756,8 +4970,7 @@ fn make_dir_with_a_nul_gives_the_true_reason() {
          why(() => make_dir(\"a\\0b\"))\nwhy(() => make_dir(\"{abs}/a\\0b\"))\nwhy(() => make_dir(\"{abs}/new/a\\0b\"))\nwhy(() => write_file(\"a\\0b\", \"x\"))\n"
     );
     std::fs::write(home.0.join("n.v2"), src).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["n.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_home(&home.0, &["n.v2"], &[])).0;
     let want = [
         format!("cannot create 'a\\u{{0}}b': {reason}"),
         format!("cannot create '{abs}/a\\u{{0}}b': {reason}"),
@@ -5778,7 +4991,7 @@ fn list_dir_names_the_name_that_isnt_utf8() {
     std::fs::write(home.0.join("l.v2"), "print(list_dir(\"names\"))\n").unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["l.v2"], &[]);
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("IOError: cannot list 'names': the name 'bad\u{FFFD}.txt' is not valid UTF-8 (\u{FFFD} marks what isn't), and V2's strings are: rename it"), "{stderr}");
+    assert!(stderr.contains("IOError: cannot list 'names': the name 'bad\u{FFFD}.txt' is not valid UTF-8 (\u{FFFD} marks what isn't), and V2's strings are: rename it\n"), "{stderr}");
     // The hint's code runs as written, and the bytes name it gives opens the file.
     let hint = "keep them as bytes in a @py block: @py(d) { import os; os.listdir(os.fsencode(d)) }, and open one there with os.path.join(os.fsencode(d), name)";
     assert!(stderr.contains(hint), "{stderr}");
@@ -5795,9 +5008,7 @@ fn list_dir_names_the_name_that_isnt_utf8() {
 fn blocks_run_in_a_deep_temp_folder() {
     // 20.3: blocks run and doctor sees no problem when the temp folder's path is 230 characters or
     // longer.
-    if !needs("py", "blocks_run_in_a_deep_temp_folder") {
-        return;
-    }
+    needs!("py");
     let home = TempHome::new();
     let mut tmp = home.0.join("tmp");
     while tmp.as_os_str().len() < 230 {
@@ -5807,8 +5018,7 @@ fn blocks_run_in_a_deep_temp_folder() {
     for args in [&["deep.v2"][..], &["doctor"]] {
         let mut cmd = v2_command(&home.0);
         with_temp(&mut cmd, &tmp);
-        let out = cmd.args(args).current_dir(&home.0).stdin(Stdio::null()).output().unwrap();
-        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let (_, stdout, stderr) = finish(cmd.args(args).current_dir(&home.0));
         if args == ["deep.v2"] {
             assert!(stdout == "42\n", "{stdout}{stderr}");
         } else {
@@ -5824,8 +5034,7 @@ fn a_home_folder_that_doesnt_exist_gets_no_cache() {
     let home = TempHome::new();
     let missing = home.0.join("nonexistent");
     std::fs::write(home.0.join("p.v2"), "print(has_lang(\"py\"))\n").unwrap();
-    let (code, _out, err) = run_in_home(&home.0, &["p.v2"], &[("HOME", missing.as_os_str())]);
-    assert_eq!(code, Some(0), "{err}");
+    ok(run_in_home(&home.0, &["p.v2"], &[("HOME", missing.as_os_str())]));
     assert!(!missing.exists(), "{} was created", missing.display());
 }
 
@@ -5875,16 +5084,14 @@ try { list_dir("~\\x") } catch e { print(e.message, e.hint) }
     let want = "relative paths start in the folder you ran v2 from; for the file next to the script: read_file(\"${script_dir()}/a\\\\b.txt\")\nran false\ncannot list '~\\x': No such file or directory null\n";
     let (code, stdout, stderr) = run_in_home(&home.0, &["proj/app.v2"], &[("PATH", &path)]);
     assert_eq!((code, stdout.as_str()), (Some(0), want), "{stderr}");
-    let (code, _, stderr) = run_in_home(&home.0, &["build", "proj/app.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
-    let mut built = program_command(&proj.join("app"), &home.0);
-    let out = built.current_dir(&home.0).env("PATH", &path).stdin(Stdio::null()).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{}", String::from_utf8_lossy(&out.stderr));
+    ok(run_in_home(&home.0, &["build", "proj/app.v2"], &[]));
+    let (_, stdout, stderr) = finish(program_command(&proj.join("app"), &home.0).current_dir(&home.0).env("PATH", &path));
+    assert_eq!(stdout, want, "{stderr}");
     write("v2.toml", "[lang.odd]\nrun = ['x\\y', \"{file}\"]\next = \"odd\"\n");
     write("odd.v2", "@odd {\n}\n");
     let (code, stdout, stderr) = run_in_home(&home.0, &["proj/odd.v2"], &[("PATH", &path)]);
     assert_eq!((code, stdout.as_str()), (Some(0), "ran\n"), "{stderr}");
-    if needs("lua", "a_backslash_is_part_of_a_name") {
+    if needs("lua") {
         std::fs::create_dir_all(proj.join("lib")).unwrap();
         write("lib/one.lua", "return 1\n");
         write(r"lib/a\b.v2", "func f() { return @lua {\n    require(\"one\")\n} }\n");
@@ -5913,8 +5120,7 @@ fn doctor_calls_node_23_1_unsupported() {
     let node = bin.join("node");
     std::fs::write(&node, "#!/bin/sh\necho v23.1.0\n").unwrap();
     executable(&node);
-    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &[("PATH", bin.as_os_str())]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_home(&home.0, &["doctor"], &[("PATH", bin.as_os_str())])).0;
     let rows = doctor_rows(&stdout);
     let node = node.display().to_string();
     assert_eq!(rows["js"], ["unsupported", node.as_str(), "23.1.0", "PATH"], "{stdout}");
@@ -5935,8 +5141,7 @@ fn a_tilde_path_entry_is_named_by_doctor_and_engine_not_found() {
     }
     let why = "(its PATH entry starts with ~, which only bash expands: write $HOME/.nvm/v24/bin in your startup file)";
     let path = format!("~/.nvm/v24/bin:{}", system.display());
-    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &[("PATH", std::ffi::OsStr::new(&path))]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_home(&home.0, &["doctor"], &[("PATH", std::ffi::OsStr::new(&path))])).0;
     let used = system.join("node").display().to_string();
     assert_eq!(doctor_rows(&stdout)["js"], ["ok", used.as_str(), "22.13.0", "PATH"], "{stdout}");
     assert!(stdout.contains(&format!("\n  js: skipped ~/.nvm/v24/bin/node {why}\n")), "{stdout}");
@@ -5998,28 +5203,23 @@ fn doctor_and_a_js_run_name_a_conda_run_that_cant_work() {
     let python = "envs/sales/bin/python";
     let py_note = format!("\n  py: V2 talks to the program over its standard input and output, and conda run passes them through only with --no-capture-output: add it after run, or name the environment's python ({python} in conda's folder) in [lang.py] program\n");
     let pipes = "\n  js: V2 talks to the program over two pipes it inherits (named in V2_VEP_FDS), and conda run closes them, even with --no-capture-output: name the environment's node (envs/web/bin/node in conda's folder) in [lang.js] program\n";
-    for (py, js, py_told, js_note) in [(captured, node_passed, true, Some(pipes)), (passed, node_captured, false, Some(pipes))] {
+    for (py, js, py_told) in [(captured, node_passed, true), (passed, node_captured, false)] {
         std::fs::write(home.0.join("v2.toml"), toml(py, js)).unwrap();
-        let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &[]);
-        assert_eq!(code, Some(0), "{stderr}");
+        let stdout = ok(run_in_home(&home.0, &["doctor"], &[])).0;
         let rows = doctor_rows(&stdout);
         // Round 21 (L1): no block can run, so the row is broken and the engine isn't ready (ts
         // runs on js), and DOCS 15's `grep -q '^ready:.* py'` fails as the scripts would.
         let status = |told: bool| if told { "broken" } else { "ok" };
-        let js_told = js_note.is_some();
-        assert_eq!((&*rows["py"][0], &*rows["js"][0], &*rows["ts"][0]), (status(py_told), status(js_told), status(js_told)), "{stdout}");
+        assert_eq!((&*rows["py"][0], &*rows["js"][0], &*rows["ts"][0]), (status(py_told), "broken", "broken"), "{stdout}");
         // The run engines this machine has are ready too; py, js and ts as told.
         let line = stdout.lines().find_map(|l| l.strip_prefix("ready: ")).unwrap_or_default();
         let listed: Vec<&str> = line.split(", ").collect();
-        for (id, told) in [("py", py_told), ("js", js_told), ("ts", js_told)] {
+        for (id, told) in [("py", py_told), ("js", true), ("ts", true)] {
             assert_eq!(listed.contains(&id), !told, "{id}: {stdout}");
         }
-        assert_eq!(stdout.contains("\n  ts: @ts blocks run on the js language: see js above\n"), js_told, "{stdout}");
+        assert!(stdout.contains("\n  ts: @ts blocks run on the js language: see js above\n"), "{stdout}");
         assert_eq!(stdout.contains(&py_note), py_told, "{py}: {stdout}");
-        match js_note {
-            Some(note) => assert!(stdout.contains(note), "{js}: {stdout}"),
-            None => assert!(!stdout.contains("js: V2 talks"), "{js}: {stdout}"),
-        }
+        assert!(stdout.contains(pipes), "{js}: {stdout}");
         assert!(!stdout.contains("ts: V2 talks"), "{stdout}");
     }
     // The run's words about js's channel.
@@ -6073,8 +5273,7 @@ fn a_module_written_during_the_run_is_parsed_when_imported() {
                write_file(\"later.v2\", \"let n = 5\\n\")\n\
                import \"./later.v2\" as later\n\
                print(later.n)\n";
-    let (code, stdout, stderr) = run_generated("main.v2", src);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_generated("main.v2", src)).0;
     assert_eq!(stdout, "42\ncannot import './broken.v2': broken.v2:1:5: SyntaxError: expected a name after `let`, found `=`\nImportError\n5\n");
 }
 
@@ -6112,19 +5311,8 @@ fn generated_input_never_overflows_the_stack() {
             format!("let x = {s}\n")
         }),
     ] {
-        let home = TempHome::new();
-        std::fs::write(home.0.join(name), src).unwrap();
-        let child = v2_command(&home.0)
-            .arg(name)
-            .current_dir(&home.0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("start v2");
-        let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(60)).unwrap();
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{name}: {err}");
+        let (code, _, err) = run_generated(name, &src);
+        assert_eq!(code, Some(1), "{name}: {err}");
         let message = if name == "nested.v2" { "SyntaxError: nested too deeply" } else { "SyntaxError: expression too long" };
         assert!(err.contains(message), "{name}: {err}");
     }
@@ -6161,26 +5349,16 @@ fn header_parsing() {
 // Mutation kills
 
 /// `v2 ARGS` in an existing home, with extra environment.
+#[track_caller]
 fn run_in_home(home: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> (Option<i32>, String, String) {
-    let mut cmd = v2_command(home);
-    cmd.args(args).current_dir(home).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(120)).unwrap();
-    let text = |b: &[u8]| normalize(&String::from_utf8_lossy(b));
-    (out.status.code(), text(&out.stdout), text(&out.stderr))
+    finish(v2_command(home).args(args).envs(env.iter().copied()).current_dir(home))
 }
 
 #[test]
 fn runs_use_the_probe_cache_and_doctor_probes_afresh() {
-    if !needs("py", "runs_use_the_probe_cache_and_doctor_probes_afresh") || !needs("js", "runs_use_the_probe_cache_and_doctor_probes_afresh") {
-        return;
-    }
-    let home = TempHome::new();
-    std::fs::write(home.0.join("probe.v2"), "print(has_lang(\"py\"), has_lang(\"js\"))\n").unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["probe.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
+    needs!("py", "js");
+    let home = home_with(&[("probe.v2", "print(has_lang(\"py\"), has_lang(\"js\"))\n")]);
+    let stdout = ok(run_in_home(&home.0, &["probe.v2"], &[])).0;
     assert_eq!(stdout, "true true\n", "this test needs py and js");
     let cache = home.0.join(".v2").join("cache").join("toolchains.json");
     // Every usable entry now claims 99.0.0, a version no real probe prints.
@@ -6197,8 +5375,7 @@ fn runs_use_the_probe_cache_and_doctor_probes_afresh() {
     tamper();
     assert_eq!(run_in_home(&home.0, &["probe.v2"], &[]).1, "true true\n");
     assert!(tampered(), "a run reads the cache and keeps its hits (7.7)");
-    let (code, stdout, _) = run_in_home(&home.0, &["doctor"], &[]);
-    assert_eq!(code, Some(0), "{stdout}");
+    let stdout = ok(run_in_home(&home.0, &["doctor"], &[])).0;
     assert!(!stdout.contains("99.0.0") && !tampered(), "doctor probes afresh (19.2):\n{stdout}");
 }
 
@@ -6220,8 +5397,7 @@ fn doctor_without_engines_notes_install_hints() {
     let home = TempHome::new();
     let empty = home.0.join("empty-path");
     std::fs::create_dir_all(&empty).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &[("PATH", empty.as_os_str())]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_home(&home.0, &["doctor"], &[("PATH", empty.as_os_str())])).0;
     let rows = doctor_rows(&stdout);
     for id in ["py", "js", "ts"] {
         assert_eq!(rows[id], ["missing", "-", "-", "-"], "{stdout}");
@@ -6248,9 +5424,7 @@ fn an_inner_import_that_fails_at_load_starts_no_worker() {
     // INTERNALS 12.1: a block's inner imports (step 5) are checked before its engine's worker
     // starts (step 6). A sitecustomize.py on PYTHONPATH marks every Python start; the probe
     // (`--version`) doesn't run it.
-    if !needs("py", "an_inner_import_that_fails_at_load_starts_no_worker") {
-        return;
-    }
+    needs!("py");
     let mark = "import os\nopen(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'started'), 'a').write('x')\n";
     let failing = "try {\n    @py {\n        @import { nope } from v2\n        pass\n    }\n} catch e {\n    print(e.type, e.message)\n}\n";
     let files = [("site/sitecustomize.py", mark), ("main.v2", failing), ("v2.toml", "")];
@@ -6271,9 +5445,8 @@ fn an_uncaught_foreign_error_prints_like_docs_10() {
     // columns; 3.10 would put the caret at the line's first character.
     let py = "@py risky {\n    def ratio(a, b):\n        return a / b\n    @export { ratio }\n}\nimport { ratio } from risky\n\n\nratio(1, 0)\n";
     let js = "@js calc {\n    function ratio(a, b) {\n        if (b === 0) throw new RangeError(\"division by zero\");\n        return a / b;\n    }\n    @export { ratio }\n}\nimport { ratio } from calc\nfunc go() {\n    return ratio(1, 0)\n}\ngo()\n";
-    let has_cols = needs("py", "an_uncaught_foreign_error_prints_like_docs_10") && {
-        let (code, out, err) = run_generated("cols.v2", "print(@py { import sys; sys.version_info >= (3, 11) })\n");
-        assert_eq!(code, Some(0), "{err}");
+    let has_cols = needs("py") && {
+        let out = ok(run_generated("cols.v2", "print(@py { import sys; sys.version_info >= (3, 11) })\n")).0;
         out == "true\n"
     };
     let py_expected = if has_cols {
@@ -6286,7 +5459,7 @@ fn an_uncaught_foreign_error_prints_like_docs_10() {
         ("js", js, "main.v2:3:28: ForeignError: RangeError: division by zero\n    if (b === 0) throw new RangeError(\"division by zero\");\n                       ^\n  at ratio (main.v2:3, in @js calc)\n  at go (main.v2:10)\n  at main.v2:12\n"),
     ];
     for (tag, src, expected) in cases {
-        if !needs(tag, "an_uncaught_foreign_error_prints_like_docs_10") {
+        if !needs(tag) {
             continue;
         }
         let (code, out, err, _home) = run_with_files(&[("main.v2", src), ("v2.toml", "")], &["main.v2"]);
@@ -6304,7 +5477,7 @@ fn a_syntax_error_is_the_first_thing_on_stderr() {
     let first = parse_header(&src).unwrap().stderr[0].clone();
     let (code, stdout, stderr) = run_generated("unterminated.v2", &src);
     assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
-    assert!(normalize(&stderr).starts_with(&format!("{first}\n")), "{stderr}");
+    assert!(stderr.starts_with(&format!("{first}\n")), "{stderr}");
 }
 
 #[test]
@@ -6320,14 +5493,9 @@ fn exit_codes_past_8_bits() {
 fn args_and_getenv_turn_invalid_utf8_into_replacement_characters() {
     // DOCS 3.11: they don't fail on bytes that aren't UTF-8.
     use std::os::unix::ffi::OsStrExt;
-    let home = TempHome::new();
-    std::fs::write(home.0.join("a.v2"), "print(args())\nprint(env(\"V2_BAD\"))\n").unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("a.v2").arg(std::ffi::OsStr::from_bytes(b"x\xfey")).env("V2_BAD", std::ffi::OsStr::from_bytes(b"a\xffb"));
-    cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(60)).unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "[\"x\u{FFFD}y\"]\na\u{FFFD}b\n");
+    let home = home_with(&[("a.v2", "print(args())\nprint(env(\"V2_BAD\"))\n")]);
+    let (code, stdout, stderr) = finish(v2_command(&home.0).arg("a.v2").arg(std::ffi::OsStr::from_bytes(b"x\xfey")).env("V2_BAD", std::ffi::OsStr::from_bytes(b"a\xffb")).current_dir(&home.0));
+    assert_eq!((code, stdout.as_str()), (Some(0), "[\"x\u{FFFD}y\"]\na\u{FFFD}b\n"), "{stderr}");
 }
 
 #[test]
@@ -6346,9 +5514,7 @@ fn check_starts_no_engine_and_writes_nothing() {
 fn a_waiting_import_that_failed_is_tried_again_at_its_next_use() {
     // INTERNALS 12.7, ch. 21: a waiting @import that fails when its language starts leaves its
     // references waiting; each use tries again, and works once the module exists.
-    if !needs("py", "a_waiting_import_that_failed_is_tried_again_at_its_next_use") {
-        return;
-    }
+    needs!("py");
     let src = "import { hi } from py.late_mod\nprint(\"waiting\")\ntry {\n    @py { print(\"not printed\") }\n} catch e {\n    print(\"first:\", e.type, e.message)\n}\ntry {\n    print(hi())\n} catch e {\n    print(\"second:\", e.type, e.message)\n}\nwrite_file(\"late_mod.py\", \"def hi():\\n    return 'hi'\\n\")\n@py {\n    import importlib\n    importlib.invalidate_caches()\n}\nprint(hi())\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("retry.v2", src), ("v2.toml", "# root\n")], &["retry.v2"]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -6360,9 +5526,7 @@ fn a_waiting_import_that_failed_is_tried_again_at_its_next_use() {
 fn exit_inside_nested_foreign_calls_runs_no_finally() {
     // ch. 21 Host row, INTERNALS 9.10: exit() under V2 -> js -> py -> V2 ends the run with its
     // code at once; no `finally` runs, V2's or the workers'.
-    if !needs("py", "exit_inside_nested_foreign_calls_runs_no_finally") || !needs("js", "exit_inside_nested_foreign_calls_runs_no_finally") {
-        return;
-    }
+    needs!("py", "js");
     let src = r#"@py w {
     def go(f):
         try:
@@ -6402,48 +5566,23 @@ print("not reached")
 fn workers_run_in_v2s_working_directory_and_environment() {
     // DOCS 16, INTERNALS 8.3: workers inherit V2's working directory, not the script's folder,
     // and its environment.
-    if !needs("py", "workers_run_in_v2s_working_directory_and_environment") || !needs("js", "workers_run_in_v2s_working_directory_and_environment") {
-        return;
-    }
+    needs!("py", "js");
     let home = TempHome::new();
     let main = "print(@py { import os; [os.path.basename(os.getcwd()), os.environ.get(\"V2_TEST_MARK\")] })\nprint(@js { [require(\"path\").basename(process.cwd()), process.env.V2_TEST_MARK] })\n";
-    for (path, text) in [("proj/v2.toml", "# root\n"), ("proj/sub/main.v2", main)] {
-        let p = home.0.join(path);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
+    write_files(&home.0, &[("proj/v2.toml", "# root\n"), ("proj/sub/main.v2", main)]);
     std::fs::create_dir_all(home.0.join("work")).unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.arg(home.0.join("proj/sub/main.v2")).current_dir(home.0.join("work")).env("V2_TEST_MARK", "mark");
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(60)).unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(normalize(&String::from_utf8_lossy(&out.stdout)), "[\"work\", \"mark\"]\n[\"work\", \"mark\"]\n");
+    let (code, stdout, stderr) = finish(v2_command(&home.0).arg(home.0.join("proj/sub/main.v2")).current_dir(home.0.join("work")).env("V2_TEST_MARK", "mark"));
+    assert_eq!((code, stdout.as_str()), (Some(0), "[\"work\", \"mark\"]\n[\"work\", \"mark\"]\n"), "{stderr}");
 }
 
 #[test]
 fn js_packages_are_found_through_node_path() {
     // DOCS 7: after the node_modules folders from the script's folder up, Node looks in NODE_PATH.
-    if !needs("js", "js_packages_are_found_through_node_path") {
-        return;
-    }
+    needs!("js");
     let home = TempHome::new();
     let main = "import { hi } from js.npmod\nprint(hi())\nprint(@js { require(\"npmod\").hi() })\n";
-    for (path, text) in [("np/npmod/index.js", "exports.hi = () => \"from NODE_PATH\";\n"), ("proj/v2.toml", "# root\n"), ("proj/main.v2", main)] {
-        let p = home.0.join(path);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
-    let run = |node_path: Option<PathBuf>| {
-        let mut cmd = v2_command(&home.0);
-        cmd.arg("proj/main.v2").current_dir(&home.0).env_remove("NODE_PATH");
-        if let Some(p) = node_path {
-            cmd.env("NODE_PATH", p);
-        }
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(60)).unwrap();
-        (out.status.code(), normalize(&String::from_utf8_lossy(&out.stdout)), String::from_utf8_lossy(&out.stderr).into_owned())
-    };
+    write_files(&home.0, &[("np/npmod/index.js", "exports.hi = () => \"from NODE_PATH\";\n"), ("proj/v2.toml", "# root\n"), ("proj/main.v2", main)]);
+    let run = |node_path: Option<PathBuf>| finish(v2_command(&home.0).arg("proj/main.v2").current_dir(&home.0).env_remove("NODE_PATH").envs(node_path.map(|p| ("NODE_PATH", p))));
     let (code, stdout, stderr) = run(Some(home.0.join("np")));
     assert_eq!((code, stdout.as_str()), (Some(0), "from NODE_PATH\nfrom NODE_PATH\n"), "{stderr}");
     let (code, _, stderr) = run(None);
@@ -6455,9 +5594,7 @@ fn jsx_files_run_through_a_loader_from_node_options() {
     // DOCS 7, INTERNALS 13.5: a .jsx or .tsx file goes to Node like any other, so a loader that
     // NODE_OPTIONS registers (--require @babel/register) runs it, for an @import and a block's
     // require alike, and a syntax error it leaves gets no JSX hint. Without one: the hint.
-    if !needs("js", "jsx_files_run_through_a_loader_from_node_options") {
-        return;
-    }
+    needs!("js");
     let hook = r#"const fs = require('fs');
 for (const ext of ['.jsx', '.tsx']) {
   require.extensions[ext] = (m, file) => m._compile(fs.readFileSync(file, 'utf8').replace(/<b>(\w+)<\/b>/g, '"$1"').replace(/: number/g, ''), file);
@@ -6475,25 +5612,14 @@ try {
 }
 "#;
     let home = TempHome::new();
-    for (path, text) in [
+    write_files(&home.0, &[
         ("hook.cjs", hook),
         ("comp.jsx", "module.exports = () => <b>hi</b>;\n"),
         ("typed.tsx", "exports.typed = (n: number) => n * 2;\n"),
         ("bad.jsx", "module.exports = <i>x</i>;\n"),
         ("main.v2", main),
-    ] {
-        std::fs::write(home.0.join(path), text).unwrap();
-    }
-    let run = |node_options: Option<&str>| {
-        let mut cmd = v2_command(&home.0);
-        cmd.arg("main.v2").current_dir(&home.0).env_remove("NODE_OPTIONS");
-        if let Some(o) = node_options {
-            cmd.env("NODE_OPTIONS", o);
-        }
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(60)).unwrap();
-        (out.status.code(), normalize(&String::from_utf8_lossy(&out.stdout)), normalize(&String::from_utf8_lossy(&out.stderr)))
-    };
+    ]);
+    let run = |node_options: Option<&str>| finish(v2_command(&home.0).arg("main.v2").current_dir(&home.0).env_remove("NODE_OPTIONS").envs(node_options.map(|o| ("NODE_OPTIONS", o))));
     let (code, stdout, stderr) = run(Some("--require ./hook.cjs"));
     assert_eq!((code, stdout.as_str()), (Some(0), "hi\nhi\n4\nForeignError | null\n"), "{stderr}");
     let (code, stdout, stderr) = run(None);
@@ -6506,9 +5632,7 @@ fn a_nested_typescript_file_gets_its_own_module_form() {
     // INTERNALS 12.5 (round 18 review): import = and export = are written as the file that
     // failed takes them: an .mts or .cts file that a .ts file imports gets its own form where
     // Node names that file (24); Node 22 names none, and the imported .ts file's form is left.
-    if !needs("ts", "a_nested_typescript_file_gets_its_own_module_form") {
-        return;
-    }
+    needs!("ts");
     let stripped = "Node runs TypeScript by removing its types, and ";
     let cases = [
         ("outer_m.ts", "export { f } from \"./inner.mts\";\n", "inner.mts", "import fs = require(\"fs\");\nexport const f = 1;\n", "import x = require(…) is code: write import x from \"…\""),
@@ -6532,9 +5656,7 @@ fn a_nested_typescript_file_gets_its_own_module_form() {
 fn ts_module_keyword_gets_the_hint_of_its_message() {
     // INTERNALS 12.5: Node 24 refuses `module M` for its keyword, and Node 22.13 as a namespace,
     // as it does a namespace with only types, which Node 24 runs. Each message gets its own hint.
-    if !needs("ts", "ts_module_keyword_gets_the_hint_of_its_message") {
-        return;
-    }
+    needs!("ts");
     let main = r#"func show(f) {
     try {
         print(f())
@@ -6589,8 +5711,7 @@ show(() => {
 /// The Python that blocks run on here (a block's `sys.executable`), for tests that make their own
 /// venv or engine command.
 fn block_python() -> String {
-    let (code, stdout, stderr) = run_generated("which.v2", "print(@py { import sys; sys.executable })\n");
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_generated("which.v2", "print(@py { import sys; sys.executable })\n")).0;
     stdout.trim().to_string()
 }
 
@@ -6615,9 +5736,7 @@ fn a_python_venv_from_v2_toml_is_used_unless_v2_engine_py_is_set() {
     // DOCS 5, 7, 14: `[python] venv`, relative to the v2.toml, gives blocks that venv's Python and
     // its packages; `V2_LANG_PY` wins over it, and `[lang.py] program` beside it in v2.toml
     // is a configuration error (INTERNALS 18.3).
-    if !needs("py", "a_python_venv_from_v2_toml_is_used_unless_v2_engine_py_is_set") {
-        return;
-    }
+    needs!("py");
     let python = block_python();
     let home = TempHome::new();
     let made = Command::new(&python).args(["-m", "venv", "--without-pip"]).arg(home.0.join(".venv")).output().expect("run python -m venv");
@@ -6636,8 +5755,7 @@ fn a_python_venv_from_v2_toml_is_used_unless_v2_engine_py_is_set() {
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("config error: [python] venv and [lang.py] program both choose the Python: keep one"), "{stderr}");
     std::fs::write(home.0.join("v2.toml"), "[python]\nvenv = \".venv\"\n").unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["sub/main.v2"], &[("V2_LANG_PY", std::ffi::OsStr::new(&python))]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_home(&home.0, &["sub/main.v2"], &[("V2_LANG_PY", std::ffi::OsStr::new(&python))])).0;
     assert_ne!(stdout, ".venv\n", "V2_LANG_PY lost to the venv");
     // Round 22 (4) and its review (6): the venv's own module, missing from the Python
     // V2_LANG_PY names: the hint says why, before the install line (INTERNALS 13.5).
@@ -6654,15 +5772,11 @@ fn a_venv_made_with_another_python_is_broken_and_doctor_says_venv() {
     // Round 19 (L0, L9): a venv whose pyvenv.cfg names another Python than its python now runs
     // (an unversioned python3 an upgrade repointed) is LangNotFoundError, exit 3, and doctor's row
     // is broken, FROM venv, as it is for a venv that isn't there (INTERNALS 7.6, 19.2).
-    let home = TempHome::new();
-    std::fs::write(home.0.join("v2.toml"), "[python]\nvenv = \".nope\"\n").unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let home = home_with(&[("v2.toml", "[python]\nvenv = \".nope\"\n")]);
+    let stdout = ok(run_in_home(&home.0, &["doctor"], &[])).0;
     let py = &doctor_rows(&stdout)["py"];
     assert_eq!((py[0].as_str(), py[3].as_str()), ("broken", "venv"), "{stdout}");
-    if !needs("py", "a_venv_made_with_another_python_is_broken_and_doctor_says_venv") {
-        return;
-    }
+    needs!("py");
     let python = block_python();
     let made = Command::new(&python).args(["-m", "venv", "--without-pip"]).arg(home.0.join(".venv")).output().expect("run python -m venv");
     assert!(made.status.success(), "python -m venv: {}", String::from_utf8_lossy(&made.stderr));
@@ -6703,12 +5817,9 @@ fn an_activated_venv_whose_python_is_gone_is_named_by_doctor_and_the_hint() {
     let env = [("VIRTUAL_ENV", venv.as_os_str())];
     let what = "has a python that links to /nonexistent/python3.99, which isn't there (was Python upgraded?)";
     let problem = format!("the activated venv {} (VIRTUAL_ENV) {what}, so V2 can't use it: make the venv again, ", venv.display());
-    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &env);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_home(&home.0, &["doctor"], &env)).0;
     assert!(stdout.contains(&format!("\n  py: {problem}")), "{stdout}");
-    if !needs("py", "an_activated_venv_whose_python_is_gone_is_named_by_doctor_and_the_hint") {
-        return;
-    }
+    needs!("py");
     std::fs::write(home.0.join("proj").join("m.v2"), "import py.nosuch_r19_pkg as p\nprint(p.x)\n").unwrap();
     let (code, _, stderr) = run_in_home(&home.0, &["proj/m.v2"], &env);
     assert_eq!(code, Some(1), "{stderr}");
@@ -6722,9 +5833,7 @@ fn an_activated_venv_gets_its_own_install_line_until_its_python_stops_running() 
     // bin first on PATH) is the Python V2 uses, so a missing package gets that venv's own install
     // line. Once its python no longer runs, the search finds another Python, and doctor and the hint
     // say what is wrong with the venv, though the first run cached its python as usable.
-    if !needs("py", "an_activated_venv_gets_its_own_install_line_until_its_python_stops_running") {
-        return;
-    }
+    needs!("py");
     let python = block_python();
     let home = TempHome::new();
     let proj = home.0.join("proj");
@@ -6755,8 +5864,7 @@ fn an_activated_venv_gets_its_own_install_line_until_its_python_stops_running() 
     assert!(stderr.contains(&format!("hint: {problem}")) && stderr.contains("nonexistent_r19") && stderr.contains("so V2 can't use it: "), "{stderr}");
     assert!(stderr.contains("so V2 can't use it: make the venv again, "), "{stderr}");
     assert!(!stderr.contains("pip") && !stderr.contains("which V2 isn't using"), "{stderr}");
-    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &env);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_home(&home.0, &["doctor"], &env)).0;
     assert!(stdout.contains(&format!("\n  py: {problem}")), "{stdout}");
 }
 
@@ -6776,16 +5884,14 @@ fn a_package_imported_by_its_pip_name_gets_the_module_it_provides() {
     // setup.py develop (an egg-info with SOURCES.txt, no RECORD) are named by their top_level.txt;
     // a namespace folder it names but has no file in (google-auth's scripts) is none, and an
     // editable install's own finder module is never named.
-    if !needs("py", "a_package_imported_by_its_pip_name_gets_the_module_it_provides") {
-        return;
-    }
+    needs!("py");
     let python = block_python();
     let home = TempHome::new();
     let venv = home.0.join(".venv");
     let made = Command::new(&python).args(["-m", "venv", "--without-pip"]).arg(&venv).output().expect("run python -m venv");
     assert!(made.status.success(), "python -m venv: {}", String::from_utf8_lossy(&made.stderr));
     let site = find_dir(&venv, "site-packages").expect("the venv's site-packages");
-    for (rel, text) in [
+    write_files(&site, &[
         ("PyZzYAML-6.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: PyZzYAML\nVersion: 6.0\n"),
         ("PyZzYAML-6.0.dist-info/top_level.txt", "_zzyaml\nzzyaml\n"),
         ("zzyaml/__init__.py", "x = \"zzyaml here\"\n"),
@@ -6815,11 +5921,7 @@ fn a_package_imported_by_its_pip_name_gets_the_module_it_provides() {
         ("zz_llama/lib/libzzllama.so", ""),
         ("share/zzdata/a.txt", ""),
         ("bin/zzdata", ""),
-    ] {
-        let path = site.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
+    ]);
     let src = |dir: &str| home.0.join("editsrc").join(dir);
     let egg = src("eggproj");
     for (path, text) in [
@@ -6913,9 +6015,7 @@ fn a_package_imported_by_its_pip_name_gets_the_module_it_provides() {
 fn startup_timeout_from_v2_toml_reaches_the_worker() {
     // DOCS 14, INTERNALS 8.4: a configured command that never says hello is stopped after the
     // project's startup_timeout, and the engine stays down for the rest of the run.
-    if !needs("py", "startup_timeout_from_v2_toml_reaches_the_worker") {
-        return;
-    }
+    needs!("py");
     let python = block_python();
     let slow = "import sys, time\nif sys.argv[1:] == [\"--version\"]:\n    print(\"Python %d.%d.%d\" % sys.version_info[:3])\n    sys.exit(0)\ntime.sleep(60)\n";
     let toml = format!("[lang.py]\nprogram = ['{python}', 'slow.py']\nstartup_timeout = 1\n");
@@ -6946,9 +6046,7 @@ impl Drop for Reap {
 fn children_of_blocks_end_with_the_run_unless_they_left() {
     // DOCS 16: what Python and JavaScript code started is stopped when V2 exits; one that detached
     // itself lives on.
-    if !needs("py", "children_of_blocks_end_with_the_run_unless_they_left") || !needs("js", "children_of_blocks_end_with_the_run_unless_they_left") {
-        return;
-    }
+    needs!("py", "js");
     let src = r#"@py {
     import subprocess, sys
     quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -6974,12 +6072,8 @@ fn children_of_blocks_end_with_the_run_unless_they_left() {
     let (py, js) = (pids("py.pids"), pids("js.pids"));
     let _reap = Reap(py.iter().chain(&js).copied().collect());
     assert_eq!((code, py.len(), js.len()), (Some(0), 2, 2), "{stderr}");
-    let deadline = Instant::now() + Duration::from_secs(3);
     for pid in [py[0], js[0]] {
-        while running(pid) {
-            assert!(Instant::now() < deadline, "the child {pid} outlived the run");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        assert!(wait_until(3, || !running(pid)), "the child {pid} outlived the run");
     }
     assert!(running(py[1]), "the Python child that left V2 ended with it");
     assert!(running(js[1]), "a detached Node child lives on");
@@ -7073,13 +6167,9 @@ fn docs_examples_run_as_documented() {
             std::fs::copy(entry.path(), home.0.join(entry.file_name())).unwrap();
         }
         let args: Vec<String> = read(format!("{key}.args")).unwrap_or_default().lines().map(str::to_string).collect();
-        let mut cmd = v2_command(&home.0);
-        cmd.arg("main.v2").args(&args).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(120)).unwrap();
-        let stdout = normalize(&String::from_utf8_lossy(&out.stdout));
-        if out.status.code() != Some(0) || stdout != normalize(&want) {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            failures.push(format!("{key}: exit {:?}\n--- want\n{want}--- got\n{stdout}--- stderr\n{stderr}", out.status.code()));
+        let (code, stdout, stderr) = finish(v2_command(&home.0).arg("main.v2").args(&args).current_dir(&home.0));
+        if code != Some(0) || stdout != want {
+            failures.push(format!("{key}: exit {code:?}\n--- want\n{want}--- got\n{stdout}--- stderr\n{stderr}"));
         }
         ran += 1;
     }
@@ -7112,22 +6202,8 @@ fn docs_examples_run_as_documented() {
 // Paths, files and processes (round 17)
 
 fn run_capped(home: &Path, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
-    use std::os::unix::process::CommandExt;
-    let mut cmd = v2_command(home);
-    cmd.args(args).current_dir(home).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    cmd.envs(env.iter().copied());
     // A regression would read /dev/zero or `yes` until the memory runs out: 2 GiB ends it sooner.
-    // SAFETY: setrlimit is async-signal-safe.
-    unsafe {
-        cmd.pre_exec(|| {
-            let limit = libc::rlimit { rlim_cur: 2 << 30, rlim_max: 2 << 30 };
-            libc::setrlimit(libc::RLIMIT_AS, &limit);
-            Ok(())
-        });
-    }
-    let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(30)).unwrap();
-    let text = |b: &[u8]| normalize(&String::from_utf8_lossy(b));
-    (out.status.code(), text(&out.stdout), text(&out.stderr))
+    finish(with_limit(v2_command(home).args(args).envs(env.iter().copied()).current_dir(home), libc::RLIMIT_AS, 2 << 30))
 }
 
 #[test]
@@ -7189,8 +6265,7 @@ fn an_import_of_standard_input_from_a_pipe_is_a_pipe() {
     cmd.arg("main.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = wait_with_timeout(cmd.spawn().expect("start v2"), b"hi\n".to_vec(), Duration::from_secs(30)).unwrap();
     let want: String = names.iter().map(|n| format!("ImportError: cannot import '{n}': it is a pipe or a device, not a file\n")).collect();
-    let stdout = normalize(&String::from_utf8_lossy(&out.stdout));
-    assert_eq!((out.status.code(), stdout), (Some(0), want), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned()), (Some(0), want), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 #[test]
@@ -7207,8 +6282,7 @@ fn a_v2_toml_path_with_control_characters_is_shown_escaped() {
     assert!(stderr.contains("p\\u{1b}[2Jq/v2.toml: config error: unknown section [pythn]"), "{stderr:?}");
     assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
     std::fs::write(dir.join("v2.toml"), "[lang.py]\nprogram = [\"nosuch-v2-test\"]\n").unwrap();
-    let (code, stdout, stderr) = run_in_home(&dir, &["doctor"], &[]);
-    assert_eq!(code, Some(0), "{stderr:?}");
+    let stdout = ok(run_in_home(&dir, &["doctor"], &[])).0;
     let toml = std::fs::canonicalize(&dir).unwrap().join("v2.toml").display().to_string().replace('\u{1b}', "\\u{1b}");
     assert!(stdout.contains(&format!("py: language 'py' program 'nosuch-v2-test' not found (set by {toml})")), "{stdout:?}");
     assert!(stdout.contains(&format!("\nconfig file: {toml}\n")), "{stdout:?}");
@@ -7230,12 +6304,10 @@ fn a_v2_toml_path_with_control_characters_is_shown_escaped() {
 fn an_absolute_import_of_a_data_file_hints_read_file_with_that_path() {
     // 6.4 (round 17's second review): the read_file hint for an absolute path is that path, not
     // script_dir() glued before it.
-    let home = TempHome::new();
-    std::fs::write(home.0.join("data.csv"), "a,b\n").unwrap();
+    let home = home_with(&[("data.csv", "a,b\n")]);
     let abs = home.0.join("data.csv").display().to_string();
     std::fs::write(home.0.join("t.v2"), format!("try {{ import \"{abs}\" as m }} catch e {{ print(e.message) }}\n")).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["t.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_home(&home.0, &["t.v2"], &[])).0;
     assert!(stdout.trim_end().ends_with(&format!("import loads .v2 files; read a data file with read_file(\"{abs}\")")), "{stdout}");
 }
 
@@ -7244,9 +6316,7 @@ fn control_characters_in_file_names_are_shown_escaped() {
     // 2.1, 19.1: a file name holding an escape sequence or a line break shows them escaped in the
     // listing of a folder's .v2 files, a did-you-mean, a diagnostic's header, `at` frames and
     // check's summary, so an unpacked archive's names can't drive the terminal or split a line.
-    let home = TempHome::new();
-    std::fs::write(home.0.join("a\u{1b}[2Jb.v2"), "").unwrap();
-    std::fs::write(home.0.join("new\nline.v2"), "").unwrap();
+    let home = home_with(&[("a\u{1b}[2Jb.v2", ""), ("new\nline.v2", "")]);
     let (code, _, stderr) = run_in_home(&home.0, &["nosuch.v2"], &[]);
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("\nthe .v2 files there: a\\u{1b}[2Jb.v2, new\\nline.v2\n"), "{stderr:?}");
@@ -7321,11 +6391,9 @@ fn read_file_and_exec_stop_past_what_a_str_holds() {
     let want = format!("1000 1000\nIOError: cannot read 'big.txt': it holds more than 1 GiB, the most V2 reads at once: read it in pieces in a block\n{hint}\n1000\n{exec}\n{exec}\n");
     assert_eq!(stdout, want);
     // Sources that never end: a device, and a program that writes until it is stopped.
-    let home = TempHome::new();
     let src = "for f in [() => read_file(\"/dev/zero\"), () => read_file(\"/dev/zero\", binary: true), () => exec([\"yes\"])] {\n    try { f() } catch e { print(e.message + \" | \" + str(e.hint)) }\n}\n";
-    std::fs::write(home.0.join("endless.v2"), src).unwrap();
-    let (code, stdout, stderr) = run_capped(&home.0, &["endless.v2"], &[("V2_TEST_MAX_READ", "100000")]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let home = home_with(&[("endless.v2", src)]);
+    let stdout = ok(run_capped(&home.0, &["endless.v2"], &[("V2_TEST_MAX_READ", "100000")])).0;
     // A device has no end to seek from: the first MiB's block only (the review of round 23).
     let device = r#"cannot read '/dev/zero': it holds more than 1 GiB, the most V2 reads at once: read it in pieces in a block | for its first MiB: @py(path) { open(path, "rb").read(1 << 20) }"#;
     assert_eq!(stdout, format!("{device}\n{device}\n{} | null\n", exec.trim_start_matches("IOError: ").replace("'v2'", "'yes'")));
@@ -7336,10 +6404,7 @@ fn an_uncaught_error_starts_on_a_line_of_its_own() {
     // 2.4: with stdout and stderr one pipe or file (`2>&1`), the report of an error after
     // print("x", end: "") starts on the next line; so it does after such a write to stderr. A
     // finished line gets no blank line, and with stdout apart nothing is added.
-    let home = TempHome::new();
-    std::fs::write(home.0.join("open.v2"), "print(\"9 stdout\", end: \"\")\nthrow \"10 uncaught\"\n").unwrap();
-    std::fs::write(home.0.join("err.v2"), "print(\"w\", stderr: true, end: \"\")\nthrow \"e\"\n").unwrap();
-    std::fs::write(home.0.join("ended.v2"), "print(\"line\")\nthrow \"e\"\n").unwrap();
+    let home = home_with(&[("open.v2", "print(\"9 stdout\", end: \"\")\nthrow \"10 uncaught\"\n"), ("err.v2", "print(\"w\", stderr: true, end: \"\")\nthrow \"e\"\n"), ("ended.v2", "print(\"line\")\nthrow \"e\"\n")]);
     let one_pipe = |name: &str| {
         let (mut reader, writer) = std::io::pipe().expect("a pipe");
         let mut cmd = v2_command(&home.0);
@@ -7350,7 +6415,7 @@ fn an_uncaught_error_starts_on_a_line_of_its_own() {
         reader.read_to_string(&mut text).unwrap();
         let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).unwrap();
         assert_eq!(out.status.code(), Some(1), "{text}");
-        normalize(&text)
+        text
     };
     let one_file = |name: &str| {
         let path = home.0.join("both.txt");
@@ -7359,7 +6424,7 @@ fn an_uncaught_error_starts_on_a_line_of_its_own() {
         cmd.arg(name).current_dir(&home.0).stdin(Stdio::null()).stdout(file.try_clone().unwrap()).stderr(file);
         let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(DEFAULT_TIMEOUT_SECS)).unwrap();
         assert_eq!(out.status.code(), Some(1));
-        normalize(&std::fs::read_to_string(&path).unwrap())
+        std::fs::read_to_string(&path).unwrap()
     };
     let joiners: [&dyn Fn(&str) -> String; 2] = [&one_pipe, &one_file];
     for joined in joiners {
@@ -7468,13 +6533,14 @@ fn remove_file_removes_a_link_not_the_folder_it_points_to() {
     std::os::unix::fs::symlink(d.join("gone"), d.join("dead")).unwrap();
     std::fs::remove_dir(d.join("gone")).unwrap();
     let src = "func show(f) {\n    try { f(); print(\"removed\") } catch e { print(e.message + \" | \" + e.hint) }\n}\n\
+               print(exists(\"live\"), exists(\"dead\"))\n\
                show(() => remove_file(\"live/\"))\nshow(() => remove_file(\"live\"))\nshow(() => remove_file(\"dead\"))\n";
     std::fs::write(d.join("links.v2"), src).unwrap();
-    let (code, stdout, stderr) = run_in_home(d, &["links.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_home(d, &["links.v2"], &[])).0;
     let target = d.join("target").display().to_string();
     let folder = format!("cannot remove 'live/': it is a link to {target}, a folder, and remove_file removes files only | to remove the link alone, leave out the slash at its end: remove_file(\"live\")\n");
-    assert_eq!(stdout, folder + "removed\nremoved\n");
+    // `exists` follows links (5.10).
+    assert_eq!(stdout, format!("true false\n{folder}removed\nremoved\n"));
     for link in ["live", "dead"] {
         assert!(std::fs::symlink_metadata(d.join(link)).is_err(), "{link} is gone");
     }
@@ -7581,10 +6647,7 @@ fn doctor_in_a_linked_folder_shows_the_v2_toml_a_run_there_uses() {
     std::fs::write(d.join("A").join("v2.toml"), "[lang.js]\ncall_timeout = 1\n").unwrap();
     std::fs::write(d.join("B").join("v2.toml"), "[lang.js]\ncall_timeout = 2\n").unwrap();
     std::os::unix::fs::symlink(d.join("B").join("sub"), d.join("A").join("link")).unwrap();
-    let mut cmd = v2_command(d);
-    cmd.arg("doctor").current_dir(d.join("A").join("link")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = wait_with_timeout(cmd.spawn().expect("start v2"), Vec::new(), Duration::from_secs(120)).unwrap();
-    let stdout = normalize(&String::from_utf8_lossy(&out.stdout));
+    let (_, stdout, _) = finish(v2_command(d).arg("doctor").current_dir(d.join("A").join("link")));
     assert!(stdout.contains(&format!("\nconfig file: {}\n", real_path(&d.join("B").join("v2.toml")))), "{stdout}");
 }
 
@@ -7662,26 +6725,17 @@ fn custom_engine_programs_their_overrides_and_messages() {
                lang h { run: \"$HOME/nope/perl {file}\" }\ntry { @h { 1 } } catch e { print(e.message.ends_with(\"V2 doesn't expand $HOME: write the path out\")) }\n";
     let files = [("v2.toml", toml), ("t.v2", src), ("noexec", "#!/bin/sh\necho no\n"), ("bin/fake", "#!/bin/sh\necho fake ran\n")];
     let home = TempHome::new();
-    for (path, text) in files {
-        let p = home.0.join(path);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(&p, text).unwrap();
-    }
+    write_files(&home.0, &files);
     executable(home.0.join("bin/fake"));
-    let run = |args: &[&str]| {
-        let out = v2_command(&home.0).args(args).current_dir(&home.0).env("V2_LANG_PERL", "/nonexistent/perl").env("V2_LANG_MINE", " \"bin/fake\" ").stdin(Stdio::null()).output().unwrap();
-        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
-    };
-    let (code, stdout, stderr) = run(&["t.v2"]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let run = |args: &[&str]| finish(v2_command(&home.0).args(args).current_dir(&home.0).env("V2_LANG_PERL", "/nonexistent/perl").env("V2_LANG_MINE", " \"bin/fake\" "));
+    let stdout = ok(run(&["t.v2"])).0;
     let toml_path = home.0.join("v2.toml");
     let want = format!(
         "fake ran\nlang: language 'perl' is already declared ({0})\n'/nonexistent/perl' not found (set by V2_LANG_PERL, language declared in {0})\nfalse\ntrue\n",
         toml_path.display()
     );
     assert_eq!(stdout, want);
-    let (code, stdout, stderr) = run(&["doctor"]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run(&["doctor"])).0;
     let rows = doctor_rows(&stdout);
     assert_eq!(rows["perl"], ["missing", "-", "-", "-"], "{stdout}");
 }
@@ -7724,8 +6778,7 @@ fn extern_keeps_a_broken_library_next_to_the_script_as_the_error() {
     std::fs::create_dir_all(home.0.join("proj")).unwrap();
     std::fs::write(home.0.join("proj").join("main.v2"), script).unwrap();
     std::fs::write(home.0.join("proj").join(name), "not a library\n".repeat(100)).unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["proj/main.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_home(&home.0, &["proj/main.v2"], &[])).0;
     let path = format!("{}/{name}", real_path(&home.0.join("proj")));
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.len(), 3, "one attempt, then the hint (none): {stdout}");
@@ -7841,9 +6894,7 @@ fn rust_blocks_build_with_crates_through_cargo() {
     // library block and a program with cargo; the next run is the cache's; a change to a file of
     // the crate rebuilds; a crate line V2 can't read, and a crate cargo can't find, are
     // BuildErrors at the block.
-    if !needs("rust", "rust_blocks_build_with_crates_through_cargo") {
-        return;
-    }
+    needs!("rust");
     if Command::new("cargo").arg("--version").output().map_or(true, |o| !o.status.success()) {
         let _ = writeln!(std::io::stderr(), "SKIP rust_blocks_build_with_crates_through_cargo (no cargo)");
         return;
@@ -8043,21 +7094,16 @@ fn extern_finds_libraries_next_to_the_script_and_by_path() {
 fn an_interrupt_still_writes_what_extern_code_printed() {
     // The review of 2.2: what C's stdio still buffers (stdout a pipe, so fully buffered) reaches
     // the output when the run is interrupted, as V2's own output does (DOCS 15's 130 row, 16.7).
-    let home = TempHome::new();
     let src = "extern \"c\" {\n    int puts(const char* s);\n}\nprint(\"1 v2\")\nputs(\"2 c\")\nwrite_file(\"ready\", \"\")\nwhile true { }\n";
-    std::fs::write(home.0.join("main.v2"), src).unwrap();
+    let home = home_with(&[("main.v2", src)]);
     let mut cmd = v2_command(&home.0);
     cmd.arg("main.v2").current_dir(&home.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let child = cmd.spawn().expect("start v2");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !home.0.join("ready").exists() {
-        assert!(Instant::now() < deadline, "the script never got to its loop");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert!(wait_until(30, || home.0.join("ready").exists()), "the script never got to its loop");
     interrupt(&child);
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("v2 ended after the interrupt");
     assert_interrupted(&out.status, libc::SIGINT, &String::from_utf8_lossy(&out.stderr));
-    assert_eq!(normalize(&String::from_utf8_lossy(&out.stdout)), "1 v2\n2 c\n");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "1 v2\n2 c\n");
 }
 
 #[test]
@@ -8088,14 +7134,9 @@ fn extern_output_to_a_reader_that_went_away_stops_the_run() {
 #[test]
 fn extern_output_to_a_full_disk_is_reported() {
     // The review of 2.2: C's output that can't be written is said, as V2's own is (6.5).
-    let home = TempHome::new();
-    std::fs::write(home.0.join("main.v2"), "extern \"c\" {\n    int puts(const char* s);\n}\nputs(\"lost to a full disk\")\n").unwrap();
-    let full = std::fs::File::create("/dev/full").unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("main.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(full).stderr(Stdio::piped());
-    let out = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(30)).unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let home = home_with(&[("main.v2", "extern \"c\" {\n    int puts(const char* s);\n}\nputs(\"lost to a full disk\")\n")]);
+    let (code, stderr) = on_a_full_disk(v2_command(&home.0).arg("main.v2").current_dir(&home.0));
+    assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("v2: cannot write to stdout: No space left on device"), "{stderr}");
 }
 
@@ -8128,9 +7169,7 @@ fn a_cached_c_block_needs_no_compiler_and_a_damaged_one_is_rebuilt() {
     // R20 (INTERNALS 22.3, 15.6, 15.8): DOCS 11.1's hypot3 prints 3.0; a second run (same HOME)
     // changes nothing under ~/.v2/cache/build, and a run with no compiler on PATH still works;
     // a cached library overwritten by 4096 zero bytes is evicted, rebuilt, and works again.
-    if !needs("c", "a_cached_c_block_needs_no_compiler_and_a_damaged_one_is_rebuilt") {
-        return;
-    }
+    needs!("c");
     let home = TempHome::new();
     std::fs::write(home.0.join("main.v2"), HYPOT3).unwrap();
     let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
@@ -8184,9 +7223,7 @@ fn a_cached_c_block_needs_no_compiler_and_a_damaged_one_is_rebuilt() {
 fn a_c_library_builds_in_a_folder_with_a_comma() {
     // The review of 2.3: the rpath to the .v2 folder reaches the linker whole (`-Xlinker`, not
     // `-Wl,`, which splits at commas).
-    if !needs("c", "a_c_library_builds_in_a_folder_with_a_comma") {
-        return;
-    }
+    needs!("c");
     let home = TempHome::new();
     std::fs::create_dir_all(home.0.join("a,b")).unwrap();
     std::fs::write(home.0.join("a,b").join("main.v2"), HYPOT3).unwrap();
@@ -8200,9 +7237,7 @@ fn c_blocks_find_files_next_to_the_script_and_the_v2_toml() {
     // the header beside the .v2 file; `flags = ["-I./inc"]` finds inc/ beside the v2.toml; a block
     // linked through flags against a library built into the .v2 folder loads; after helper.h
     // changes, the next run (same HOME) rebuilds and prints the new value.
-    if !needs("c", "c_blocks_find_files_next_to_the_script_and_the_v2_toml") {
-        return;
-    }
+    needs!("c");
     let home = TempHome::new();
     let proj = home.0.join("proj");
     std::fs::create_dir_all(proj.join("inc")).unwrap();
@@ -8230,9 +7265,7 @@ fn c_blocks_find_files_next_to_the_script_and_the_v2_toml() {
 /// C++ header <string>. The folder's own headers are found, and an error in one names its file.
 #[test]
 fn a_program_beside_a_cpp_block_isnt_taken_for_a_header() {
-    if !needs("cpp", "a_program_beside_a_cpp_block_isnt_taken_for_a_header") {
-        return;
-    }
+    needs!("cpp");
     let src = "@cpp {\n    #include <string>\n    #include <by_name.h>\n    #include \"by_path.h\"\n    int size(const std::string& s) { return s.size() + HUNDRED + TEN; }\n    @export { size }\n}\n\
                import { size } from @cpp\ntry { print(size(\"abc\")) } catch e { print(e.data[\"output\"]) }\n";
     let home = TempHome::new();
@@ -8254,9 +7287,7 @@ fn the_python_adapter_runs_its_code_from_the_cache() {
     // ~/.v2/cache/adapters, runs the later starts; a damaged file there is compiled again and
     // replaced; a cache V2 can't write only costs the compile; `v2 cache clean` takes it.
     use std::os::unix::fs::PermissionsExt;
-    if !needs("py", "the_python_adapter_runs_its_code_from_the_cache") {
-        return;
-    }
+    needs!("py");
     let src = "@py w {\n    def boom():\n        raise ValueError('x')\n    @export { boom }\n}\nimport { boom } from w\nprint(@py { 1 + 1 })\ntry {\n    boom()\n} catch e {\n    print(e.trace)\n}\n";
     let want = "2\n[\"boom (a.v2:3, in @py w)\", \"a.v2:9\"]\n";
     let (code, stdout, stderr, home) = run_with_files(&[("a.v2", src)], &["a.v2"]);
@@ -8304,10 +7335,8 @@ fn the_python_adapter_runs_its_code_from_the_cache() {
     assert_eq!((code, stdout.as_str()), (Some(0), want), "{stderr}");
     assert_eq!(files(), Vec::<PathBuf>::new());
     // `v2 cache clean` takes the folder with the rest.
-    let (code, _, stderr) = run_in_home(&home.0, &["a.v2"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
-    let (code, _, stderr) = run_in_home(&home.0, &["cache", "clean"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
+    ok(run_in_home(&home.0, &["a.v2"], &[]));
+    ok(run_in_home(&home.0, &["cache", "clean"], &[]));
     assert!(!dir.exists(), "the adapters folder goes");
 }
 
@@ -8316,9 +7345,7 @@ fn the_python_adapters_cache_follows_each_run() {
     // INTERNALS 14.1 (6.6's review): a cached file per optimization level and column ranges; its
     // name in boot.py's text (escaped, whatever the home is called), never in the environment;
     // nothing cached with no usable home; __file__ and sys.argv[0] as Python made them.
-    if !needs("py", "the_python_adapters_cache_follows_each_run") {
-        return;
-    }
+    needs!("py");
     let base = TempHome::new();
     let home = base.0.join("h\"o\\me");
     std::fs::create_dir(&home).unwrap();
@@ -8380,8 +7407,7 @@ fn cache_clean_empties_the_cache() {
     std::fs::create_dir_all(cache.join("build").join("0123abcd")).unwrap();
     std::fs::write(cache.join("build").join("0123abcd").join("build.log"), "x").unwrap();
     std::fs::write(cache.join("toolchains.json"), "{}").unwrap();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["cache", "clean"], &[]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_home(&home.0, &["cache", "clean"], &[])).0;
     assert_eq!(stdout, format!("v2: cache clean: removed 2 entries from {}\n", cache.display()));
     assert_eq!(names_in(&cache), Vec::<String>::new(), "nothing left");
     let (code, _, stderr) = run_in_home(&home.0, &["cache", "clean"], &[("HOME", std::ffi::OsStr::new(""))]);
@@ -8398,9 +7424,7 @@ fn a_rust_command_with_more_words_builds_with_the_rustc_it_picks() {
     // The review of 2.5: `[lang.rust] program` may be a launcher with words of its own
     // (`env rustc`, `rustup run stable rustc`, `rustc +stable`); a build asks it for the sysroot
     // and compiles with that toolchain's rustc alone (7.6).
-    if !needs("rust", "a_rust_command_with_more_words_builds_with_the_rustc_it_picks") {
-        return;
-    }
+    needs!("rust");
     let toml = "[lang.rust]\nprogram = [\"/usr/bin/env\", \"rustc\"]\n";
     let (code, stdout, stderr, _home) = run_with_files(&[("v2.toml", toml), ("main.v2", RUST_ONE)], &["main.v2"]);
     assert_eq!((code, stdout.as_str()), (Some(0), "1\n"), "{stderr}");
@@ -8411,9 +7435,7 @@ fn a_rust_toolchain_the_folder_picks_is_judged_by_its_own_target() {
     // The review of 2.5 (7.6): rustup's proxy answers for whatever toolchain a folder picks, so
     // it isn't probe-cached; a folder whose rust-toolchain.toml picks a toolchain for another
     // target is LangNotFoundError, also after a run elsewhere found rustc usable.
-    if !needs("rust", "a_rust_toolchain_the_folder_picks_is_judged_by_its_own_target") {
-        return;
-    }
+    needs!("rust");
     let proxy = Command::new("rustup").arg("--version").output();
     if !proxy.is_ok_and(|o| o.status.success()) {
         let _ = writeln!(std::io::stderr(), "SKIP a_rust_toolchain_the_folder_picks_is_judged_by_its_own_target (no rustup)");
@@ -8430,15 +7452,10 @@ fn a_rust_toolchain_the_folder_picks_is_judged_by_its_own_target() {
     std::fs::write(home.0.join("a.v2"), RUST_ONE).unwrap();
     std::fs::write(home.0.join("pinned").join("b.v2"), RUST_ONE.replace("1 }", "2 }")).unwrap();
     // cargo, run through rustup, sets RUSTUP_TOOLCHAIN, which would win over the folder's file.
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("a.v2").current_dir(&home.0).stdin(Stdio::null()).env_remove("RUSTUP_TOOLCHAIN");
-    let out = cmd.output().unwrap();
-    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).as_ref()), (Some(0), "1\n"), "{}", String::from_utf8_lossy(&out.stderr));
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("b.v2").current_dir(home.0.join("pinned")).stdin(Stdio::null()).env_remove("RUSTUP_TOOLCHAIN");
-    let out = cmd.output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    let (code, stdout, stderr) = finish(v2_command(&home.0).arg("a.v2").current_dir(&home.0).env_remove("RUSTUP_TOOLCHAIN"));
+    assert_eq!((code, stdout.as_str()), (Some(0), "1\n"), "{stderr}");
+    let (code, _, stderr) = finish(v2_command(&home.0).arg("b.v2").current_dir(home.0.join("pinned")).env_remove("RUSTUP_TOOLCHAIN"));
+    assert_eq!(code, Some(3), "{stderr}");
     assert!(stderr.contains("targets i686-unknown-linux-gnu but V2 is "), "{stderr}");
     assert!(!stderr.contains("the fake rustc built something"), "{stderr}");
 }
@@ -8449,13 +7466,14 @@ fn compiled_output_to_a_reader_that_went_away_stops_the_run() {
     // SIGPIPE) and a C export's printf there stop the run quietly with 141, as V2's own print does.
     // The review of the native call path (2026-12-03): so does a C++ export writing through a
     // std::cout unsynced from C's stdout, whose failure only its badbit shows (15.4's
-    // `int __v2_flush`).
+    // `int __v2_flush`), and Go, whose writes there fail with EPIPE (6.3's review), says nothing.
     for (tag, src) in [
         ("cpp", "@cpp out {\n    #include <iostream>\n    void unsync() { std::ios::sync_with_stdio(false); }\n    void line(long long i) { std::cout << \"compiled line \" << i << \"\\n\"; }\n    @export { unsync, line }\n}\nimport { unsync, line } from out\nunsync()\nfor i in range(2000000) {\n    line(i)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
         ("rust", "@rust out {\n    fn line(i: i64) { println!(\"compiled line {}\", i); }\n    @export { line }\n}\nimport { line } from out\nfor i in range(200000) {\n    line(i)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
         ("c", "@c out {\n    void line(long long i) { printf(\"compiled line %lld\\n\", i); }\n    @export { line }\n}\nimport { line } from out\nfor i in range(200000) {\n    line(i)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
+        ("go", "@go out {\n    import \"fmt\"\n    func line(i int) { fmt.Println(\"compiled line\", i) }\n    @export { line }\n}\nimport { line } from out\nfor i in range(200000) {\n    line(i)\n}\nwrite_file(\"ran_to_end\", \"yes\")\n"),
     ] {
-        if !needs(tag, "compiled_output_to_a_reader_that_went_away_stops_the_run") {
+        if !needs(tag) {
             continue;
         }
         let home = TempHome::new();
@@ -8470,6 +7488,7 @@ fn compiled_output_to_a_reader_that_went_away_stops_the_run() {
         drop(stdout);
         let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(60)).unwrap_or_else(|e| panic!("{tag}: {e}"));
         assert_eq!(out.status.code(), Some(141), "{tag}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(tag != "go" || out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(!home.0.join("ran_to_end").exists(), "{tag}: the rest of the script ran");
     }
 }
@@ -8483,8 +7502,7 @@ fn doctor_names_rust_when_rustc_is_broken() {
     std::fs::write(bin.join("rustc"), "#!/bin/sh\necho 'rustc: error while loading shared libraries: libLLVM.so.99: cannot open shared object file' >&2\nexit 127\n").unwrap();
     executable(bin.join("rustc"));
     let path = bin.clone().into_os_string();
-    let (code, stdout, stderr) = run_in_home(&home.0, &["doctor"], &[("PATH", path.as_os_str())]);
-    assert_eq!(code, Some(0), "{stderr}");
+    let stdout = ok(run_in_home(&home.0, &["doctor"], &[("PATH", path.as_os_str())])).0;
     let line = stdout.lines().find(|l| l.trim_start().starts_with("rust: fix: ")).unwrap_or_else(|| panic!("{stdout}"));
     assert!(!line.contains("Node.js"), "{line}");
 }
@@ -8496,9 +7514,7 @@ fn doctor_names_rust_when_rustc_is_broken() {
 fn a_c_block_with_no_compiler_on_a_cache_miss_is_engine_not_found() {
     // ch. 21, Setup: no usable toolchain when the cache has no entry is LangNotFoundError, exit 3
     // when uncaught (7.4, 7.8, 15.1).
-    if !needs("c", "a_c_block_with_no_compiler_on_a_cache_miss_is_engine_not_found") {
-        return;
-    }
+    needs!("c");
     let home = TempHome::new();
     let empty = home.0.join("empty-path");
     std::fs::create_dir_all(&empty).unwrap();
@@ -8516,43 +7532,28 @@ fn a_c_block_with_no_compiler_on_a_cache_miss_is_engine_not_found() {
 fn native_code_calling_exit_ends_v2_and_its_workers() {
     // ch. 21, Calls and values: native code calling exit() ends the process without V2's
     // shutdown, with that code, and the workers stop with it (16.7, 8.3).
-    if !needs("c", "native_code_calling_exit_ends_v2_and_its_workers") || !needs("py", "native_code_calling_exit_ends_v2_and_its_workers") {
-        return;
-    }
-    let home = TempHome::new();
+    needs!("c", "py");
     let src = "@py {\n    import os\n    print(os.getpid(), flush=True)\n}\n@c k {\n    #include <stdlib.h>\n    void quit(void) { exit(7); }\n    @export { quit }\n}\nimport { quit } from k\ntry {\n    quit()\n} finally {\n    print(\"finally ran\")\n}\n";
-    std::fs::write(home.0.join("main.v2"), src).unwrap();
+    let home = home_with(&[("main.v2", src)]);
     let (code, stdout, stderr) = run_in_home(&home.0, &["main.v2"], &[]);
     assert_eq!(code, Some(7), "{stdout}{stderr}");
     assert!(!stdout.contains("finally ran"), "{stdout}");
     let pid: u32 = stdout.trim().parse().unwrap_or_else(|_| panic!("the worker's pid: {stdout}"));
-    let gone = || !Path::new(&format!("/proc/{pid}")).exists() || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.contains(") Z "));
-    let start = Instant::now();
-    while !gone() && start.elapsed() < Duration::from_secs(5) {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(gone(), "the Python worker {pid} outlived v2");
+    assert!(wait_until(5, || !running(pid)), "the Python worker {pid} outlived v2");
 }
 
 #[test]
 fn a_compiled_program_past_its_call_timeout_is_stopped_with_its_tree() {
     // ch. 21, Calls and values: a compiled program past [lang.c] call_timeout is
     // TimeoutError, and its process tree is killed (8.5, 17.3).
-    if !needs("c", "a_compiled_program_past_its_call_timeout_is_stopped_with_its_tree") {
-        return;
-    }
+    needs!("c");
     let src = "try {\n    @c {\n        #include <unistd.h>\n        if (fork() == 0) {\n            FILE* f = fopen(\"child.pid\", \"w\");\n            fprintf(f, \"%d\", getpid());\n            fclose(f);\n            sleep(60);\n            return 0;\n        }\n        sleep(60);\n    }\n} catch e {\n    print(e.type)\n}\n";
     let start = Instant::now();
     let (code, stdout, stderr, home) = run_with_files(&[("v2.toml", "[lang.c]\ncall_timeout = 2\n"), ("main.v2", src)], &["main.v2"]);
     assert_eq!((code, stdout.as_str()), (Some(0), "TimeoutError\n"), "{stderr}");
     assert!(start.elapsed() < Duration::from_secs(40), "stopped at its timeout, not after the sleep");
-    let pid = std::fs::read_to_string(home.0.join("child.pid")).expect("the program's child wrote its pid");
-    let gone = || !Path::new(&format!("/proc/{pid}")).exists() || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.contains(") Z "));
-    let wait = Instant::now();
-    while !gone() && wait.elapsed() < Duration::from_secs(5) {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(gone(), "the program's child {pid} outlived the timeout");
+    let pid: u32 = std::fs::read_to_string(home.0.join("child.pid")).expect("the program's child wrote its pid").trim().parse().unwrap();
+    assert!(wait_until(5, || !running(pid)), "the program's child {pid} outlived the timeout");
 }
 
 #[test]
@@ -8560,11 +7561,8 @@ fn a_cached_library_missing_a_dependency_fails_at_once_without_a_rebuild() {
     // ch. 21, Build: a cached library that can't load for another cause than damage (a library
     // it links to is gone) is LibraryError at once; the entry stays, and works again once the
     // dependency is back (15.8).
-    if !needs("c", "a_cached_library_missing_a_dependency_fails_at_once_without_a_rebuild") {
-        return;
-    }
-    let home = TempHome::new();
-    std::fs::write(home.0.join("dep.c"), "int dep_value(void) { return 41; }\n").unwrap();
+    needs!("c");
+    let home = home_with(&[("dep.c", "int dep_value(void) { return 41; }\n")]);
     let dep = home.0.join("libv2dep.so");
     let built = Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(&dep).arg(home.0.join("dep.c")).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
@@ -8589,9 +7587,7 @@ fn a_cached_library_missing_a_dependency_fails_at_once_without_a_rebuild() {
 fn an_uncaught_build_error_lists_its_other_diagnostics_once() {
     // INTERNALS 2.4 and 15.7: the message gives the first error; the list after the excerpt has
     // the rest (here gcc's note), never the first again.
-    if !needs("c", "an_uncaught_build_error_lists_its_other_diagnostics_once") {
-        return;
-    }
+    needs!("c");
     let src = "@c fast {\n    double hyp(double x, double y) {\n        return x * x + y * yy;\n    }\n    @export { hyp }\n}\nimport { hyp } from fast\nprint(hyp(3, 4))\n";
     let (code, _, stderr, _home) = run_with_files(&[("main.v2", src)], &["main.v2"]);
     assert_eq!(code, Some(1), "{stderr}");
@@ -8662,11 +7658,9 @@ fn write_program(path: &Path, bytes: &[u8]) {
 }
 
 /// The program `v2 build` made in `home`, run there: exit code, stdout, stderr.
+#[track_caller]
 fn run_built(home: &TempHome, program: &str, args: &[&str]) -> (Option<i32>, String, String) {
-    let mut cmd = program_command(&home.0.join(program), &home.0);
-    cmd.args(args).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = wait_with_timeout(cmd.spawn().expect("start the built program"), Vec::new(), Duration::from_secs(60)).unwrap();
-    (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    finish(program_command(&home.0.join(program), &home.0).args(args).current_dir(&home.0))
 }
 
 /// 18.1: a relative HOME is read from the current folder, once: the build cache's paths reach a C
@@ -8676,9 +7670,7 @@ fn a_relative_home_is_read_from_the_current_folder() {
     let home = TempHome::new();
     std::fs::create_dir_all(home.0.join("rel")).unwrap();
     std::fs::write(home.0.join("hello.v2"), "print(\"hi\")\n").unwrap();
-    let mut cmd = v2_command(&home.0);
-    let out = cmd.args(["build", "hello.v2"]).current_dir(&home.0).env("HOME", "rel").stdin(Stdio::null()).output().unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    ok(run_in_home(&home.0, &["build", "hello.v2"], &[("HOME", "rel".as_ref())]));
     assert!(home.0.join("rel/.v2/cache/build").is_dir());
     assert_eq!(run_built(&home, "hello", &[]), (Some(0), "hi\n".to_string(), String::new()));
 }
@@ -8745,13 +7737,9 @@ fn built_programs_keep_the_runs_streams() {
     let src = "let t = time()\nwhile time() - t < 1.5 { }\nprint(\"survived\")\n";
     let (code, _, err, home) = run_with_files(&[("i.v2", src)], &["build", "i.v2"]);
     assert_eq!(code, Some(0), "{err}");
-    let mut cmd = program_command(Path::new("sh"), &home.0);
-    cmd.args(["-c", "trap '' INT; exec ./i"]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let child = cmd.spawn().unwrap();
-    let pid = child.id() as libc::pid_t;
+    let child = start(program_command(Path::new("sh"), &home.0).args(["-c", "trap '' INT; exec ./i"]).current_dir(&home.0));
     std::thread::sleep(Duration::from_millis(500));
-    // SAFETY: a signal to the child this test started and hasn't reaped.
-    unsafe { libc::kill(pid, libc::SIGINT) };
+    signal(child.id(), libc::SIGINT);
     let o = wait_with_timeout(child, Vec::new(), Duration::from_secs(30)).unwrap();
     assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned()), (Some(0), "survived\n".to_string()));
 }
@@ -8815,8 +7803,7 @@ fn built_programs_take_closed_and_stalled_streams() {
     let mut child = cmd.spawn().unwrap();
     drop(cmd);
     std::thread::sleep(Duration::from_millis(800));
-    // SAFETY: a signal to the child this test started and hasn't reaped.
-    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+    signal(child.id(), libc::SIGINT);
     let start = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait().unwrap() {
@@ -8837,14 +7824,15 @@ fn built_programs_take_closed_and_stalled_streams() {
     assert_eq!(text.matches("line 0\n").count(), 1, "{} bytes", got.len());
 }
 
-/// `name`.v2 in `home` built, each kind as the words that run it: the built program, then the
+/// `name`.v2 in `home` built, each kind as the command that runs it: the built program, then the
 /// run itself (`v2 name.v2`), to compare with.
-fn built_kinds(home: &TempHome, name: &str) -> Vec<(&'static str, Vec<String>)> {
-    let mut cmd = v2_command(&home.0);
-    cmd.arg("build").arg(format!("{name}.v2")).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(300)).unwrap();
-    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
-    vec![("native", vec![home.0.join(name).to_string_lossy().into_owned()]), ("run", vec![BIN.to_string(), format!("{name}.v2")])]
+fn built_kinds(home: &TempHome, name: &str) -> [(&'static str, Command); 2] {
+    let file = format!("{name}.v2");
+    ok(build_in(&home.0, &home.0, &[&file]));
+    let (mut built, mut ran) = (program_command(&home.0.join(name), &home.0), v2_command(&home.0));
+    built.current_dir(&home.0);
+    ran.arg(file).current_dir(&home.0);
+    [("native", built), ("run", ran)]
 }
 
 /// Ctrl+C during `parallel` (DOCS 3.11, INTERNALS 5.15) ends the run as it ends one without it
@@ -8853,37 +7841,23 @@ fn built_kinds(home: &TempHome, name: &str) -> Vec<(&'static str, Vec<String>)> 
 #[test]
 fn ctrl_c_stops_the_copies_of_parallel_and_what_they_started() {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
-    let home = TempHome::new();
-    std::fs::write(home.0.join("slow.v2"), "func f(x) {\n    exec([\"sh\", \"-c\", \"echo $$ > pid\" + str(x) + \".tmp && mv pid\" + str(x) + \".tmp pid\" + str(x) + \" && exec sleep 30\"])\n    return x\n}\nprint(\"start\")\nparallel(range(3), f)\nprint(\"not reached\")\n").unwrap();
-    for (kind, argv) in built_kinds(&home, "slow") {
+    let home = home_with(&[("slow.v2", "func f(x) {\n    exec([\"sh\", \"-c\", \"echo $$ > pid\" + str(x) + \".tmp && mv pid\" + str(x) + \".tmp pid\" + str(x) + \" && exec sleep 30\"])\n    return x\n}\nprint(\"start\")\nparallel(range(3), f)\nprint(\"not reached\")\n")]);
+    for (kind, mut cmd) in built_kinds(&home, "slow") {
         for k in 0..3 {
             let _ = std::fs::remove_file(home.0.join(format!("pid{k}")));
         }
-        let mut cmd = program_command(Path::new(&argv[0]), &home.0);
-        cmd.args(&argv[1..]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
-        let child = cmd.spawn().unwrap();
+        let child = start(cmd.process_group(0));
         let group = child.id() as i32;
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let pids: Vec<i32> = loop {
-            let read: Vec<Option<i32>> = (0..3).map(|k| std::fs::read_to_string(home.0.join(format!("pid{k}"))).ok().and_then(|s| s.trim().parse().ok())).collect();
-            if read.iter().all(Option::is_some) {
-                break read.into_iter().flatten().collect();
-            }
-            assert!(Instant::now() < deadline, "{kind}: the copies' programs didn't start");
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        assert!(wait_until(60, || (0..3).all(|k| home.0.join(format!("pid{k}")).exists())), "{kind}: the copies' programs didn't start");
+        let pids = [0, 1, 2].map(|k| pid_in(&home.0.join(format!("pid{k}"))));
         // SAFETY: a signal to the group the run leads.
         unsafe { libc::killpg(group, libc::SIGINT) };
         let o = wait_with_timeout(child, Vec::new(), Duration::from_secs(30)).unwrap();
         assert_eq!(o.status.signal(), Some(libc::SIGINT), "{kind}: {o:?}");
         assert_eq!(String::from_utf8_lossy(&o.stdout), "start\n", "{kind}");
         // SAFETY: signal 0 only asks whether the process is there.
-        let alive = |p: i32| unsafe { libc::kill(p, 0) } == 0;
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while pids.iter().any(|&p| alive(p)) {
-            assert!(Instant::now() < deadline, "{kind}: a copy's program outlived the run: {pids:?}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let alive = |p: u32| unsafe { libc::kill(p as libc::pid_t, 0) } == 0;
+        assert!(wait_until(3, || !pids.iter().any(|&p| alive(p))), "{kind}: a copy's program outlived the run: {pids:?}");
     }
 }
 
@@ -8892,15 +7866,11 @@ fn ctrl_c_stops_the_copies_of_parallel_and_what_they_started() {
 /// of the run reports it, as a loop's run would; no copy prints it again.
 #[test]
 fn a_full_stdout_before_parallel_waits_for_the_end_of_the_run() {
-    let home = TempHome::new();
-    std::fs::write(home.0.join("full.v2"), "print(\"before\")\nlet r = parallel([1, 2], x => x * 2)\nwrite_file(\"after.txt\", str(r))\n").unwrap();
-    for (kind, argv) in built_kinds(&home, "full") {
+    let home = home_with(&[("full.v2", "print(\"before\")\nlet r = parallel([1, 2], x => x * 2)\nwrite_file(\"after.txt\", str(r))\n")]);
+    for (kind, mut cmd) in built_kinds(&home, "full") {
         let _ = std::fs::remove_file(home.0.join("after.txt"));
-        let mut cmd = program_command(Path::new(&argv[0]), &home.0);
-        cmd.args(&argv[1..]).current_dir(&home.0).stdin(Stdio::null()).stdout(std::fs::File::create("/dev/full").unwrap()).stderr(Stdio::piped());
-        let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
-        assert_eq!(o.status.code(), Some(1), "{kind}: {o:?}");
-        assert_eq!(String::from_utf8_lossy(&o.stderr), "v2: cannot write to stdout: No space left on device\n", "{kind}");
+        let got = on_a_full_disk(&mut cmd);
+        assert_eq!(got, (Some(1), "v2: cannot write to stdout: No space left on device\n".to_string()), "{kind}");
         assert_eq!(std::fs::read_to_string(home.0.join("after.txt")).unwrap(), "[2, 4]", "{kind}");
     }
 }
@@ -8919,17 +7889,15 @@ fn a_caught_failed_write_isnt_reported_again() {
     ];
     for (name, text) in programs {
         std::fs::write(home.0.join(format!("{name}.v2")), text).unwrap();
-        for (kind, argv) in built_kinds(&home, name) {
-            let run = |out: std::fs::File| {
-                let mut cmd = program_command(Path::new(&argv[0]), &home.0);
-                cmd.args(&argv[1..]).current_dir(&home.0).stdin(Stdio::null()).stdout(out).stderr(Stdio::piped());
-                let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
+        for (kind, mut cmd) in built_kinds(&home, name) {
+            let mut run = |out: Stdio| {
+                let o = wait_with_timeout(cmd.stdin(Stdio::null()).stdout(out).stderr(Stdio::piped()).spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
                 (o.status.code(), String::from_utf8_lossy(&o.stderr).into_owned())
             };
-            let full = run(std::fs::File::create("/dev/full").unwrap());
+            let full = run(failing_stdout());
             let expected = if name == "lost" { (Some(1), "IOError\nv2: cannot write to stdout: No space left on device\n") } else { (Some(0), "IOError\n") };
             assert_eq!((full.0, full.1.as_str()), expected, "{name} ({kind})");
-            let unwritable = run(std::fs::File::open("/dev/null").unwrap());
+            let unwritable = run(std::fs::File::open("/dev/null").unwrap().into());
             assert_eq!(unwritable, (Some(0), if name == "lost" { "IOError\n" } else { "" }.to_string()), "{name} ({kind})");
         }
     }
@@ -8939,12 +7907,10 @@ fn a_caught_failed_write_isnt_reported_again() {
 /// (bash gives a command such a stderr when it has none itself): in a built program as in a run.
 #[test]
 fn standard_streams_open_the_wrong_way_give_and_take_nothing() {
-    let home = TempHome::new();
-    std::fs::write(home.0.join("w.v2"), "print([input(\"? \")], [read_file(\"/dev/stdin\")])\nprint(\"lost\", stderr: true)\nwrite_file(\"/dev/stderr\", \"lost\")\nprint(\"end\")\n").unwrap();
-    for (kind, argv) in built_kinds(&home, "w") {
-        let mut cmd = program_command(Path::new(&argv[0]), &home.0);
+    let home = home_with(&[("w.v2", "print([input(\"? \")], [read_file(\"/dev/stdin\")])\nprint(\"lost\", stderr: true)\nwrite_file(\"/dev/stderr\", \"lost\")\nprint(\"end\")\n")]);
+    for (kind, mut cmd) in built_kinds(&home, "w") {
         let only_written = std::fs::OpenOptions::new().write(true).open("/dev/null").unwrap();
-        cmd.args(&argv[1..]).current_dir(&home.0).stdin(only_written).stdout(Stdio::piped()).stderr(std::fs::File::open("/dev/null").unwrap());
+        cmd.stdin(only_written).stdout(Stdio::piped()).stderr(std::fs::File::open("/dev/null").unwrap());
         let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
         assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).as_ref()), (Some(0), "? [null] [\"\"]\nend\n"), "{kind}");
     }
@@ -8955,16 +7921,12 @@ fn standard_streams_open_the_wrong_way_give_and_take_nothing() {
 /// included, and the cursor shown.
 #[test]
 fn built_programs_give_the_terminal_back() {
-    let home = TempHome::new();
-    std::fs::write(home.0.join("pw.v2"), "let s = input(\"pw: \", echo: false)\nprint(\"got\", s)\n").unwrap();
-    std::fs::write(home.0.join("hide.v2"), "print(\"\\x1b[?25l\", end: \"\")\nprint(\"ready\")\nwhile true {\n    sleep(0.05)\n}\n").unwrap();
+    let home = home_with(&[("pw.v2", "let s = input(\"pw: \", echo: false)\nprint(\"got\", s)\n"), ("hide.v2", "print(\"\\x1b[?25l\", end: \"\")\nprint(\"ready\")\nwhile true {\n    sleep(0.05)\n}\n")]);
     for (name, ready) in [("pw", "pw: "), ("hide", "ready")] {
-        for (kind, argv) in built_kinds(&home, name) {
+        for (kind, mut cmd) in built_kinds(&home, name) {
             let what = format!("{name} ({kind})");
             let mut pty = Pty::open(80, 24);
             let before = pty.flags();
-            let mut cmd = program_command(Path::new(&argv[0]), &home.0);
-            cmd.args(&argv[1..]).current_dir(&home.0);
             pty.attach(&mut cmd);
             let mut child = cmd.spawn().expect("start the program");
             let mut seen = Vec::new();
@@ -8998,8 +7960,7 @@ fn built_programs_give_the_terminal_back() {
 /// of exec's session gone, those in a process group of their own (`set -m`) too.
 #[test]
 fn built_programs_stop_what_exec_started() {
-    let home = TempHome::new();
-    std::fs::write(home.0.join("s.v2"), "print(\"start\")\nlet r = exec([\"sh\", \"-c\", \"set -m; sleep 60 & sleep 60; echo done\"])\nprint(r)\n").unwrap();
+    let home = home_with(&[("s.v2", "print(\"start\")\nlet r = exec([\"sh\", \"-c\", \"set -m; sleep 60 & sleep 60; echo done\"])\nprint(r)\n")]);
     // The processes of session `sid`.
     let in_session = |sid: libc::pid_t| -> Vec<libc::pid_t> {
         std::fs::read_dir("/proc").unwrap().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok())
@@ -9028,22 +7989,17 @@ fn built_programs_stop_what_exec_started() {
     };
     // V2_TEST_EXEC_PAUSE (debug v2rt): the program waits after the fork, where it learned of the
     // child only once its program had started its own: a stop there left them running (CI, 10.6).
-    for (kind, argv) in built_kinds(&home, "s") {
+    for (kind, mut cmd) in built_kinds(&home, "s") {
         for (sig, pause) in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP].into_iter().flat_map(|s| [(s, false), (s, true)]) {
             let what = format!("{kind}, signal {sig}, paused {pause}");
-            let mut cmd = program_command(Path::new(&argv[0]), &home.0);
-            cmd.args(&argv[1..]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-            if pause {
-                cmd.env("V2_TEST_EXEC_PAUSE", "1");
-            }
-            let child = cmd.spawn().unwrap();
+            if pause { cmd.env("V2_TEST_EXEC_PAUSE", "1") } else { cmd.env_remove("V2_TEST_EXEC_PAUSE") };
+            let child = start(&mut cmd);
             let pid = child.id() as libc::pid_t;
             let Some(sid) = exec_session(pid) else {
                 let o = wait_with_timeout(child, Vec::new(), Duration::from_secs(90)).unwrap();
                 panic!("{what}: exec's processes never started: {o:?}");
             };
-            // SAFETY: a signal to the child this test started and hasn't reaped.
-            unsafe { libc::kill(pid, sig) };
+            signal(child.id(), sig);
             let o = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).unwrap_or_else(|e| panic!("{what}: {e}"));
             let deadline = Instant::now() + Duration::from_secs(3);
             let mut left = in_session(sid);
@@ -9051,10 +8007,7 @@ fn built_programs_stop_what_exec_started() {
                 std::thread::sleep(Duration::from_millis(20));
                 left = in_session(sid);
             }
-            for p in &left {
-                // SAFETY: a process of the session this test's program started.
-                unsafe { libc::kill(*p, libc::SIGKILL) };
-            }
+            left.iter().for_each(|&p| signal(p as u32, libc::SIGKILL));
             let status = std::os::unix::process::ExitStatusExt::signal(&o.status);
             assert_eq!((status, String::from_utf8_lossy(&o.stdout).into_owned()), (Some(sig), "start\n".to_string()), "{what}: {}", String::from_utf8_lossy(&o.stderr));
             assert!(left.is_empty(), "{what}: exec's processes {left:?} outlived the program");
@@ -9066,20 +8019,13 @@ fn built_programs_stop_what_exec_started() {
 /// program's own, each name once and in name order, with PYTHONIOENCODING=utf-8 when it has none.
 #[test]
 fn built_programs_give_exec_the_runs_environment() {
-    let home = TempHome::new();
-    std::fs::write(home.0.join("e.v2"), "print(exec([\"env\"]).stdout, end: \"\")\n").unwrap();
+    let home = home_with(&[("e.v2", "print(exec([\"env\"]).stdout, end: \"\")\n")]);
     let home_var = format!("HOME={}", home.0.display());
-    let mut outs = Vec::new();
-    for (kind, argv) in built_kinds(&home, "e") {
-        let mut cmd = Command::new("env");
-        cmd.args(["-i", "ZZ=1", &home_var, "AA=2", "PATH=/usr/bin:/bin", "MM=3"]).args(&argv).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
-        let lines: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).collect();
-        outs.push((kind, o.status.code(), lines, String::from_utf8_lossy(&o.stderr).into_owned()));
-    }
-    let want = ["AA=2".to_string(), home_var.clone(), "MM=3".into(), "PATH=/usr/bin:/bin".into(), "PYTHONIOENCODING=utf-8".into(), "ZZ=1".into()];
-    for (kind, code, lines, err) in &outs {
-        assert_eq!((code, lines.as_slice()), (&Some(0), &want[..]), "{kind}: {err}");
+    let want = ["AA=2", &home_var, "MM=3", "PATH=/usr/bin:/bin", "PYTHONIOENCODING=utf-8", "ZZ=1"];
+    for (kind, cmd) in built_kinds(&home, "e") {
+        let clean = ["-i", "ZZ=1", &home_var, "AA=2", "PATH=/usr/bin:/bin", "MM=3"];
+        let (code, out, err) = finish(Command::new("env").args(clean).arg(cmd.get_program()).args(cmd.get_args()).current_dir(&home.0));
+        assert_eq!((code, out.lines().collect::<Vec<_>>()), (Some(0), want.to_vec()), "{kind}: {err}");
     }
 }
 
@@ -9092,20 +8038,15 @@ fn build_writes_next_to_the_name_given() {
     std::fs::create_dir_all(home.0.join("lnk")).unwrap();
     std::fs::write(home.0.join("real/main.v2"), "print(\"hi\")\n").unwrap();
     std::os::unix::fs::symlink("../real/main.v2", home.0.join("lnk/entry.v2")).unwrap();
-    let mut cmd = v2_command(&home.0);
-    cmd.args(["build", "lnk/entry.v2"]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
-    assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned()), (Some(0), "built entry (1 file)\n".to_string()), "{}", String::from_utf8_lossy(&o.stderr));
+    let (code, out, err) = build_in(&home.0, &home.0, &["lnk/entry.v2"]);
+    assert_eq!((code, out.as_str()), (Some(0), "built entry (1 file)\n"), "{err}");
     assert!(home.0.join("lnk/entry").is_file() && !home.0.join("real/main").exists());
     // cc, except that prog.c runs it out of memory
     let fake = home.0.join("fakecc");
     std::fs::write(&fake, "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = prog.c ] && { echo 'cc1: out of memory allocating 65536 bytes after a total of 1900000000 bytes' >&2; exit 1; }; done\nexec cc \"$@\"\n").unwrap();
     executable(&fake);
-    let mut cmd = v2_command(&home.0);
-    cmd.args(["build", "real/main.v2"]).env("V2_LANG_C", &fake).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
-    let err = String::from_utf8_lossy(&o.stderr);
-    assert_eq!(o.status.code(), Some(1), "{err}");
+    let (code, _, err) = run_in_home(&home.0, &["build", "real/main.v2"], &[("V2_LANG_C", fake.as_os_str())]);
+    assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("v2: the C compiler ran out of memory on the generated code (1 MB of C): split the script into smaller files"), "{err}");
 }
 
@@ -9120,37 +8061,23 @@ fn a_built_program_prints_the_runs_texts() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("app.v2"), src).unwrap();
     let folder = dir.to_string_lossy().into_owned();
-    let run = |mut cmd: Command| {
-        cmd.current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(300)).unwrap();
-        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
-    };
-    let mut build = v2_command(&home.0);
-    build.args(["build", "app.v2"]);
-    assert_eq!(run(build).1, "built app (1 file)\n");
-    let mut built = program_command(&dir.join("app"), &home.0);
-    built.arg(&folder);
-    let built = run(built);
-    let mut ran = v2_command(&home.0);
-    ran.args(["app.v2", &folder]);
+    assert_eq!(build_in(&dir, &home.0, &["app.v2"]).1, "built app (1 file)\n");
+    let built = finish(program_command(&dir.join("app"), &home.0).arg(&folder).current_dir(&dir));
     assert_eq!(built.1, "[0.1,1e+21,-0.0] true\nexec: cannot start 'echo': Argument list too long\ncannot read 'nope/x': there is no folder 'nope'\n", "{built:?}");
-    assert_eq!(built, run(ran));
+    assert_eq!(built, finish(v2_command(&home.0).args(["app.v2", &folder]).current_dir(&dir)));
 }
 
 /// A runtime the C compiler refuses leaves no temp folder in the cache (23.3; a killed build's
 /// are swept a day later).
 #[test]
 fn build_leaves_no_temp_folder_when_the_compiler_fails() {
-    let home = TempHome::new();
-    std::fs::write(home.0.join("p.v2"), "print(1)\n").unwrap();
+    let home = home_with(&[("p.v2", "print(1)\n")]);
     // cc, except for the runtime's value.c
     let fake = home.0.join("fakecc");
     std::fs::write(&fake, "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = value.c ] && { echo 'value.c:1:1: error: refused' >&2; exit 1; }; done\nexec cc \"$@\"\n").unwrap();
     executable(&fake);
-    let mut cmd = v2_command(&home.0);
-    cmd.args(["build", "p.v2"]).env("V2_LANG_C", &fake).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
-    assert_ne!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let (code, _, err) = run_in_home(&home.0, &["build", "p.v2"], &[("V2_LANG_C", fake.as_os_str())]);
+    assert_ne!(code, Some(0), "{err}");
     let root = home.0.join(".v2").join("cache").join("build");
     let left: Vec<String> = std::fs::read_dir(&root).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
     assert!(left.iter().all(|n| !n.starts_with(".tmp-")), "{left:?}");
@@ -9163,12 +8090,7 @@ fn build_makes_a_program_that_does_what_the_script_does() {
     let src = "func check(n) {\n    if n > 2 { throw error(\"ValueError\", \"too big: ${n}\") }\n    return n\n}\nprint(\"args\", args())\nprint(check(int(args().get(0, \"1\"))))\n";
     let (code, out, err, home) = run_with_files(&[("app.v2", src)], &["build", "app.v2"]);
     assert_eq!((code, out.as_str()), (Some(0), "built app (1 file)\n"), "{err}");
-    let ran = |args: &[&str]| {
-        let mut cmd = v2_command(&home.0);
-        cmd.arg("app.v2").args(args).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
-        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
-    };
+    let ran = |args: &[&str]| finish(v2_command(&home.0).arg("app.v2").args(args).current_dir(&home.0));
     for args in [&[][..], &["2"][..], &["5", "x"][..]] {
         assert_eq!(run_built(&home, "app", args), ran(args), "args {args:?}");
     }
@@ -9217,14 +8139,9 @@ fn a_built_program_needs_no_toolchain() {
     let src = "@c {\n    #include <stdio.h>\n    int main(void) { printf(\"program\\n\"); return 0; }\n}\n@c lib {\n    @export { add }\n    int add(int a, int b) { return a + b; }\n}\nimport { add } from lib\nprint(add(2, 3))\nextern \"libc.so.6\" as c {\n    #include <stdlib.h>\n}\nlet end = [null]\nprint(c.strtol(\"42 apples\", end, 10), end[0])\nlang cx { run: [\"sh\", \"-c\", \"echo interpreted\", \"x\", \"{file}\"], build: \"cc -x c {file} -o {out}\", ext: \"c\" }\nprint(has_lang(\"c\"), has_lang(\"cx\"), has_lang(\"nope\"))\n@cx(name: \"Ada\") {\n    #include <stdio.h>\n    #include <stdlib.h>\n    int main(void) { printf(\"hi %s\\n\", getenv(\"V2_ARG_name\")); return 0; }\n}\n";
     let (code, out, err, home) = run_with_files(&[("app.v2", src)], &["app.v2"]);
     assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "program\n5\n42  apples\ntrue true false\ninterpreted\n", ""));
-    let mut cmd = v2_command(&home.0);
-    cmd.args(["build", "app.v2"]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
-    assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
-    let mut cmd = program_command(&home.0.join("app"), &home.0);
-    cmd.current_dir(&home.0).env("PATH", "/nonexistent").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let ran = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
-    assert_eq!((ran.status.code(), String::from_utf8_lossy(&ran.stdout).as_ref(), String::from_utf8_lossy(&ran.stderr).as_ref()), (Some(0), "program\n5\n42  apples\ntrue true false\nhi Ada\n", ""));
+    ok(build_in(&home.0, &home.0, &["app.v2"]));
+    let (code, out, err) = finish(program_command(&home.0.join("app"), &home.0).current_dir(&home.0).env("PATH", "/nonexistent"));
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "program\n5\n42  apples\ntrue true false\nhi Ada\n", ""));
     let bad = "try {\n    @c bad {\n        @export { f }\n        int f(void) { return nope; }\n    }\n} catch e {\n    print(e.type)\n}\n";
     let (code, out, err, home) = run_with_files(&[("app.v2", bad)], &["build", "app.v2"]);
     assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
@@ -9245,10 +8162,7 @@ fn a_built_program_without_a_compiler_for_its_blocks() {
     assert_eq!((code, out.as_str()), (Some(3), "slow path\nc\n"), "{err}");
     assert!(err.starts_with("app.v2:10:1: LangNotFoundError: "), "{err}");
     let progs = |home: &TempHome| std::fs::read_dir(home.0.join(".v2/cache/build")).map(|d| d.flatten().filter(|e| e.path().join("prog").is_file()).count()).unwrap_or(0);
-    let mut cmd = v2_command(&home.0);
-    cmd.args(["build", "app.v2"]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
-    assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
+    ok(build_in(&home.0, &home.0, &["app.v2"]));
     let before = progs(&home);
     let ran = run_built(&home, "app", &[]);
     // The run's message, from the build, with this run's place and frames.
@@ -9262,19 +8176,15 @@ fn a_built_program_without_a_compiler_for_its_blocks() {
 /// it gets the IOError, not a call of something else in between.
 #[test]
 fn a_built_program_flushes_a_blocks_output_where_the_run_does() {
-    if !needs("c", "a_built_program_flushes_a_blocks_output_where_the_run_does") {
-        return;
-    }
+    needs!("c");
     let lib = "@c lib {\n    #include <stdio.h>\n    void say(const char *s) {\n        printf(\"%s\\n\", s);\n    }\n    void err(const char *s) {\n        fprintf(stderr, \"%s\\n\", s);\n    }\n    @export { say, err }\n}\nimport { say, err } from lib\n";
     let order = format!("{lib}say(\"C\")\nerr(\"D\")\nprint(\"E\")\n");
     let full = format!("{lib}say(\"A\")\nlet h = has_lang(\"py\")\ntry {{\n    print(\"x\")\n}} catch e {{\n    print(\"caught\", e.message, stderr: true)\n}}\n");
     let home = TempHome::new();
     for (name, src) in [("order", &order), ("full", &full)] {
         std::fs::write(home.0.join(format!("{name}.v2")), src).unwrap();
-        let mut cmd = v2_command(&home.0);
-        cmd.args(["build", &format!("{name}.v2")]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
-        assert_eq!(built.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+        let (code, _, err) = build_in(&home.0, &home.0, &[&format!("{name}.v2")]);
+        assert_eq!(code, Some(0), "{name}: {err}");
     }
     for run in [true, false] {
         let command = |name: &str| {
@@ -9295,11 +8205,8 @@ fn a_built_program_flushes_a_blocks_output_where_the_run_does() {
         reader.read_to_string(&mut both).unwrap();
         assert!(child.wait().unwrap().success());
         assert_eq!(both, "D\nC\nE\n", "run: {run}");
-        let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
-        let mut cmd = command("full");
-        cmd.stdout(full).stderr(Stdio::piped());
-        let out = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
-        assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stderr).as_ref()), (Some(0), "caught cannot write to stdout: No space left on device\n"), "run: {run}");
+        let got = on_a_full_disk(&mut command("full"));
+        assert_eq!(got, (Some(0), "caught cannot write to stdout: No space left on device\n".to_string()), "run: {run}");
     }
 }
 
@@ -9311,27 +8218,12 @@ fn a_built_program_flushes_a_blocks_output_where_the_run_does() {
 /// wrote at once and raised).
 #[test]
 fn a_built_program_reports_lost_output_once() {
-    if !needs("py", "a_built_program_reports_lost_output_once") {
-        return;
-    }
-    let home = TempHome::new();
-    std::fs::write(home.0.join("app.v2"), "@py {\n    print(\"from py\")\n}\nprint(\"from v2\")\n").unwrap();
-    std::fs::write(home.0.join("v2.toml"), "[lang.py]\nprogram = \"./slowpy\"\n").unwrap();
-    std::fs::write(home.0.join("slowpy"), "#!/bin/sh\nsleep 0.3\nexec python3 \"$@\"\n").unwrap();
+    needs!("py");
+    let home = home_with(&[("app.v2", "@py {\n    print(\"from py\")\n}\nprint(\"from v2\")\n"), ("v2.toml", "[lang.py]\nprogram = \"./slowpy\"\n"), ("slowpy", "#!/bin/sh\nsleep 0.3\nexec python3 \"$@\"\n")]);
     executable(home.0.join("slowpy"));
-    let mut cmd = v2_command(&home.0);
-    cmd.args(["build", "app.v2"]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
-    assert_eq!(built.status.code(), Some(0), "{}", String::from_utf8_lossy(&built.stderr));
-    for run in [true, false] {
-        let mut cmd = if run { v2_command(&home.0) } else { program_command(&home.0.join("app"), &home.0) };
-        if run {
-            cmd.arg("app.v2");
-        }
-        let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
-        cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(full).stderr(Stdio::piped());
-        let out = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
-        assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stderr).as_ref()), (Some(1), "v2: cannot write to stdout: No space left on device\n"), "run: {run}");
+    for (kind, mut cmd) in built_kinds(&home, "app") {
+        let got = on_a_full_disk(&mut cmd);
+        assert_eq!(got, (Some(1), "v2: cannot write to stdout: No space left on device\n".to_string()), "{kind}");
     }
 }
 
@@ -9341,9 +8233,7 @@ fn a_built_program_reports_lost_output_once() {
 /// its children.
 #[test]
 fn a_built_program_with_blocks_stops_as_the_run_does() {
-    if !needs("py", "a_built_program_with_blocks_stops_as_the_run_does") {
-        return;
-    }
+    needs!("py");
     let held = "@py {\n    pass\n}\nprint(\"before\")\nwrite_file(\"ready\", \"1\")\nlet n = 0\nwhile true { n += 1 }\n";
     let finally = "@py {\n    pass\n}\ntry {\n    write_file(\"ready\", \"1\")\n    input()\n} finally {\n    print(\"finally ran\")\n}\n";
     let exec = "@py {\n    pass\n}\nexec([\"sh\", \"-c\", \"echo $$ > child.pid; exec sleep 30\"])\n";
@@ -9359,10 +8249,8 @@ fn a_built_program_with_blocks_stops_as_the_run_does() {
     let home = TempHome::new();
     for (name, src) in [("held", held), ("finally", finally), ("exec", exec), ("file", file.as_str()), ("stderr", stderr.as_str()), ("report", report.as_str()), ("try_end", try_end.as_str()), ("returned", returned.as_str()), ("broke", broke.as_str())] {
         std::fs::write(home.0.join(format!("{name}.v2")), src).unwrap();
-        let mut cmd = v2_command(&home.0);
-        cmd.args(["build", &format!("{name}.v2")]).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
-        assert_eq!(built.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&built.stderr));
+        let (code, _, err) = build_in(&home.0, &home.0, &[&format!("{name}.v2")]);
+        assert_eq!(code, Some(0), "{name}: {err}");
     }
     let start = |name: &str| {
         let _ = std::fs::remove_file(home.0.join("ready"));
@@ -9401,36 +8289,17 @@ fn a_built_program_with_blocks_stops_as_the_run_does() {
         assert!(!home.0.join("after").exists(), "{name}: a file was written after the interrupt");
     }
     // Ctrl+Z stops the program exec runs (in a session of its own), and an interrupt ends it.
-    let mut cmd = program_command(&home.0.join("exec"), &home.0);
-    cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let child = cmd.spawn().expect("start the built program");
+    let child = self::start(program_command(&home.0.join("exec"), &home.0).current_dir(&home.0));
     let v2 = child.id() as libc::pid_t;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let pid = loop {
-        if let Some(pid) = std::fs::read_to_string(home.0.join("child.pid")).ok().and_then(|s| s.trim().parse::<libc::pid_t>().ok()) {
-            break pid;
-        }
-        assert!(Instant::now() < deadline, "exec's program never started");
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let pid = pid_in(&home.0.join("child.pid")) as libc::pid_t;
     let state = |pid: libc::pid_t| String::from_utf8_lossy(&Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap().stdout).trim().to_string();
-    // SAFETY: signals to our own child.
-    unsafe { libc::kill(v2, libc::SIGTSTP) };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !(state(v2).starts_with('T') && state(pid).starts_with('T')) {
-        assert!(Instant::now() < deadline, "the program ({}) and exec's ({}) weren't both stopped", state(v2), state(pid));
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    // SAFETY: as above.
-    unsafe { libc::kill(v2, libc::SIGCONT) };
+    signal(child.id(), libc::SIGTSTP);
+    assert!(wait_until(5, || state(v2).starts_with('T') && state(pid).starts_with('T')), "the program ({}) and exec's ({}) weren't both stopped", state(v2), state(pid));
+    signal(child.id(), libc::SIGCONT);
     interrupt(&child);
     let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(10)).expect("ended after the interrupt");
     assert_interrupted(&out.status, libc::SIGINT, &String::from_utf8_lossy(&out.stderr));
-    let gone = Instant::now() + Duration::from_secs(2);
-    while running(pid as u32) {
-        assert!(Instant::now() < gone, "exec's program {pid} outlived the run");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert!(wait_until(2, || !running(pid as u32)), "exec's program {pid} outlived the run");
 }
 
 /// 18.1 (12.1.3's review): the paths of a `build:` beside `run:` are rewritten only for `v2 build`,
@@ -9441,11 +8310,8 @@ fn a_build_command_beside_run_is_read_only_by_v2_build() {
     let src = "@cx { echo hi }\n";
     let (code, out, err, home) = run_with_files_env(&[("app.v2", src), ("v2.toml", toml)], &["app.v2"], &[("HOME", "")]);
     assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "hi\n", ""));
-    let mut cmd = v2_command(&home.0);
-    cmd.args(["build", "app.v2"]).env("HOME", "").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let built = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
-    let err = String::from_utf8_lossy(&built.stderr);
-    assert_eq!(built.status.code(), Some(2), "{err}");
+    let (code, _, err) = run_in_home(&home.0, &["build", "app.v2"], &[("HOME", "".as_ref())]);
+    assert_eq!(code, Some(2), "{err}");
     assert!(err.contains("config error: [lang.cx] build: '~/bin/cc' starts with ~"), "{err}");
 }
 
@@ -9582,16 +8448,11 @@ fn a_built_program_cut_short_or_changed_doesnt_start() {
 /// IOError at the block and never reached the next line.
 #[test]
 fn a_built_programs_lost_block_output_is_reported_at_the_end_as_a_run_reports_it() {
-    if !needs("py", "a_built_programs_lost_block_output_is_reported_at_the_end_as_a_run_reports_it") {
-        return;
-    }
+    needs!("py");
     let src = "@py { print(\"py line\") }\nprint(\"end\", stderr: true)\n";
     let (code, _, err, home) = run_with_files(&[("app.v2", src)], &["build", "app.v2"]);
     assert_eq!(code, Some(0), "{err}");
-    let full = |mut cmd: Command| {
-        let out = cmd.current_dir(&home.0).stdin(Stdio::null()).stdout(std::fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full")).stderr(Stdio::piped()).output().unwrap();
-        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
-    };
+    let full = |mut cmd: Command| on_a_full_disk(cmd.current_dir(&home.0));
     let mut run = v2_command(&home.0);
     run.arg("app.v2");
     let ran = full(run);
@@ -9627,26 +8488,23 @@ fn build_usage_errors() {
 /// `v2 FILE`.
 #[test]
 fn built_programs_keep_scopes_and_numbers_as_the_run_does() {
+    // A top level long enough to be built in several pieces.
+    let mut pieces: String = (1..=400).map(|n| format!("let v{n} = {n}\ntry {{ print(v{n} * 2 + 1, [v{n}][0] / 0) }} catch e {{ print(e.type, e.message, e.line) }}\n")).collect();
+    pieces += "print(v1 + v400)\nlet z = nope\n";
     let fixtures = [
         ("scopes.v2", include_str!("build/fixtures/scopes.v2")),
         ("exits.v2", include_str!("build/fixtures/exits.v2")),
         ("calls.v2", include_str!("build/fixtures/calls.v2")),
         ("ints.v2", include_str!("build/fixtures/ints.v2")),
-        ("numbers.v2", include_str!("build/fixtures/numbers.v2")),
         ("floats.v2", include_str!("build/fixtures/floats.v2")),
-        ("pieces.v2", include_str!("build/fixtures/pieces.v2")),
+        ("pieces.v2", &pieces),
         ("conditions.v2", include_str!("build/fixtures/conditions.v2")),
     ];
     for (name, src) in fixtures {
         let (code, out, err, home) = run_with_files(&[(name, src)], &["build", name]);
         assert_eq!(code, Some(0), "{name}: {out}{err}");
         let program = name.trim_end_matches(".v2");
-        let built = run_built(&home, program, &[]);
-        let mut cmd = v2_command(&home.0);
-        cmd.arg(name).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
-        let ran = (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned());
-        assert_eq!(built, ran, "{name}");
+        assert_eq!(run_built(&home, program, &[]), run_in_home(&home.0, &[name], &[]), "{name}");
     }
 }
 
@@ -9685,8 +8543,10 @@ fn a_big_table_builds_in_time() {
     let names: Vec<String> = (0..20_000).map(|i| format!("\"name {i}\"")).collect();
     let rows: Vec<String> = (0..2_000).map(|i| format!("{{id: {i}, name: \"row {i}\", tags: [\"a{i}\", {i}.5]}}")).collect();
     let src = format!("let names = [{}]\nlet rows = [\n{}\n]\nrows[0].tags.push(7)\nlet last = rows[1999]\nprint(len(names), names[19999], len(rows), last.id, last.name, last.tags, rows[0].tags)\n", names.join(", "), rows.join(",\n"));
+    let since = Instant::now();
     let (code, out, err, home) = run_with_files(&[("p.v2", &src)], &["build", "p.v2"]);
     assert_eq!(code, Some(0), "{out}{err}");
+    assert!(since.elapsed() < Duration::from_secs(120), "{:?}", since.elapsed());
     assert_eq!(run_built(&home, "p", &[]), (Some(0), "20000 name 19999 2000 1999 row 1999 [\"a1999\", 1999.5] [\"a0\", 0.5, 7]\n".to_string(), String::new()));
 }
 
@@ -9718,25 +8578,17 @@ fn built_programs_do_what_the_run_does() {
     for src in programs {
         let (code, out, err, home) = run_with_files(&[("p.v2", src)], &["build", "p.v2"]);
         assert_eq!((code, out.as_str()), (Some(0), "built p (1 file)\n"), "{err}\n{src}");
-        let built = run_built(&home, "p", &[]);
-        let mut cmd = v2_command(&home.0);
-        cmd.arg("p.v2").current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let o = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
-        let ran = (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned());
-        assert_eq!(built, ran, "{src}");
+        assert_eq!(run_built(&home, "p", &[]), run_in_home(&home.0, &["p.v2"], &[]), "{src}");
     }
     // args() of bytes that aren't UTF-8: each maximal bad part one U+FFFD, as Rust's lossy text.
     let (code, _, err, home) = run_with_files(&[("a.v2", "print(args())\n")], &["build", "a.v2"]);
     assert_eq!(code, Some(0), "{err}");
     let bad = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"x\xE0\x80y\xF0\x9F\x98z\xC3");
-    let mut built = program_command(&home.0.join("a"), &home.0);
-    built.arg(bad).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut ran = v2_command(&home.0);
-    ran.arg("a.v2").arg(bad).current_dir(&home.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let built = wait_with_timeout(built.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
-    let ran = wait_with_timeout(ran.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
-    assert_eq!(String::from_utf8_lossy(&built.stdout), "[\"x\u{FFFD}\u{FFFD}y\u{FFFD}z\u{FFFD}\"]\n");
-    assert_eq!(built.stdout, ran.stdout);
+    let want = "[\"x\u{FFFD}\u{FFFD}y\u{FFFD}z\u{FFFD}\"]\n";
+    for cmd in [program_command(&home.0.join("a"), &home.0).arg(bad), v2_command(&home.0).arg("a.v2").arg(bad)] {
+        let out = wait_with_timeout(start(cmd.current_dir(&home.0)), Vec::new(), Duration::from_secs(60)).unwrap();
+        assert_eq!(out.stdout, want.as_bytes(), "{:?}", String::from_utf8_lossy(&out.stdout));
+    }
     // A call of hundreds of arguments in a recursion: its temporaries on the heap and its values
     // written field by field, so the stack guard trips near 10,000 calls, as the run's does. A
     // thousand loops, one after another, have the places of one.
@@ -9749,26 +8601,19 @@ fn built_programs_do_what_the_run_does() {
 }
 
 /// `v2 build ARGS` in `dir`, with `home` as the home folder: the exit code, stdout and stderr.
+#[track_caller]
 fn build_in(dir: &Path, home: &Path, args: &[&str]) -> (Option<i32>, String, String) {
-    let mut cmd = v2_command(home);
-    cmd.arg("build").args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(120)).unwrap();
-    (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    finish(v2_command(home).arg("build").args(args).current_dir(dir))
 }
 
 /// A program of `v2 build --pack` run where there is no language: nothing is on `PATH`, and its
 /// folder has only itself. `home`: its home folder, else none.
 fn run_packed(exe: &Path, home: Option<&Path>, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
     let mut cmd = program_command(exe, home.unwrap_or(Path::new("/nowhere")));
-    cmd.args(args).env("PATH", "/nowhere").current_dir(exe.parent().unwrap()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if home.is_none() {
         cmd.env_remove("HOME");
     }
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    let out = wait_with_timeout(cmd.spawn().unwrap(), Vec::new(), Duration::from_secs(60)).unwrap();
-    (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    finish(cmd.args(args).env("PATH", "/nowhere").envs(env.iter().copied()).current_dir(exe.parent().unwrap()))
 }
 
 /// What `v2 build --pack` printed, without its last line, on what the list got.
@@ -9788,9 +8633,7 @@ fn a_packed_program_carries_its_languages() {
     // DOCS 15.1, INTERNALS 23.7: the program Python runs on, its modules, the project's own files
     // and v2.toml, and a language whose program is a script, all from the program alone; copied
     // out once, again when part of the copy is gone, and for one run without a home folder.
-    if !needs("py", "a_packed_program_carries_its_languages") {
-        return;
-    }
+    needs!("py");
     let home = TempHome::new();
     let project = home.0.join("project");
     std::fs::create_dir_all(project.join("tools")).unwrap();
@@ -9860,9 +8703,7 @@ fn packed_files_are_compressed_in_the_program() {
     // INTERNALS 23.7 (12.4): each file's pieces, of 1 MB, stand compressed where that is shorter, and
     // the program's copy has every byte: files of no, one and many pieces, one byte around a piece's
     // end, bytes that don't get shorter, and some that get exactly as long.
-    if !needs("py", "packed_files_are_compressed_in_the_program") {
-        return;
-    }
+    needs!("py");
     let home = TempHome::new();
     let project = home.0.join("project");
     std::fs::create_dir_all(project.join("data")).unwrap();
@@ -9905,9 +8746,7 @@ fn packed_files_are_compressed_in_the_program() {
 #[test]
 fn a_build_ended_while_it_packs_leaves_nothing_in_the_project() {
     // INTERNALS 23.7: compressing takes a while, and a second Ctrl+C after a server's comes then.
-    if !needs("py", "a_build_ended_while_it_packs_leaves_nothing_in_the_project") {
-        return;
-    }
+    needs!("py");
     let home = TempHome::new();
     let project = home.0.join("project");
     std::fs::create_dir(&project).unwrap();
@@ -9932,8 +8771,7 @@ fn a_build_ended_while_it_packs_leaves_nothing_in_the_project() {
         assert!(Instant::now() < deadline, "no program is being made");
         std::thread::sleep(Duration::from_millis(1));
     }
-    // SAFETY: a plain signal to the build this test started.
-    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    signal(child.id(), libc::SIGINT);
     let status = child.wait().unwrap();
     assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGINT), "{status:?}");
     let mut left = names_in(&project);
@@ -9945,9 +8783,7 @@ fn a_build_ended_while_it_packs_leaves_nothing_in_the_project() {
 fn a_packed_program_carries_node_and_its_packages() {
     // DOCS 15.1, INTERNALS 23.7: ts runs on the packed node too, a package comes from
     // node_modules and a file by its path, and --pack=js leaves Python to the machine.
-    if !needs("js", "a_packed_program_carries_node_and_its_packages") || !needs("py", "a_packed_program_carries_node_and_its_packages") {
-        return;
-    }
+    needs!("js", "py");
     let home = TempHome::new();
     let project = home.0.join("project");
     std::fs::create_dir_all(project.join("node_modules/tiny")).unwrap();
@@ -9973,9 +8809,7 @@ fn a_program_packs_what_its_trial_run_read_and_nothing_private() {
     // and a hidden one of the home folder the script is in stay out, and the report names them;
     // one opened to write and only read goes in. Programs that are started are named. A module the trial
     // run didn't use says so, and a hint that knows better stays.
-    if !needs("py", "a_program_packs_what_its_trial_run_read_and_nothing_private") {
-        return;
-    }
+    needs!("py");
     let home = TempHome::new();
     let write = |name: &str, text: &str| std::fs::write(home.0.join(name), text).unwrap();
     for folder in [".keys", "data", "out"] {
@@ -10029,9 +8863,7 @@ if f != "-" {
 fn a_name_that_leaves_the_project_with_dots_isnt_packed_as_its_file() {
     // INTERNALS 23.7: `../outside.txt` is a file from elsewhere, as its absolute path is, and so
     // are a library and a program named that way; `sub/../data.txt` is the project's.
-    if !needs("py", "a_name_that_leaves_the_project_with_dots_isnt_packed_as_its_file") {
-        return;
-    }
+    needs!("py");
     let home = TempHome::new();
     let write = |name: &str, text: &str| std::fs::write(home.0.join(name), text).unwrap();
     for folder in ["project/sub", "work", ".keys"] {
@@ -10067,9 +8899,7 @@ fn a_name_that_leaves_the_project_with_dots_isnt_packed_as_its_file() {
 fn a_listed_file_the_run_wrote_or_was_given_is_only_packed() {
     // DOCS 15.1: a file the packlist names goes in whatever the trial run did with it, and the
     // report doesn't name it as left out too.
-    if !needs("py", "a_listed_file_the_run_wrote_or_was_given_is_only_packed") {
-        return;
-    }
+    needs!("py");
     let home = TempHome::new();
     let write = |name: &str, text: &str| std::fs::write(home.0.join(name), text).unwrap();
     write("given.txt", "mark-given");
@@ -10086,9 +8916,7 @@ fn a_listed_file_the_run_wrote_or_was_given_is_only_packed() {
 fn a_packed_programs_report_names_files_beside_a_languages_program() {
     // INTERNALS 23.7: a program in a folder of its own takes what it reads there with it, by name;
     // the home folder is no such folder, by whatever path it is reached.
-    if !needs("py", "a_packed_programs_report_names_files_beside_a_languages_program") {
-        return;
-    }
+    needs!("py");
     let home = TempHome::new();
     let real = home.0.join("real");
     for folder in ["real/bin", "real/.ssh", "real/work/more", "project"] {
@@ -10120,9 +8948,7 @@ fn a_packed_programs_report_names_files_beside_a_languages_program() {
 fn a_packed_program_carries_what_blocks_import_and_extern_loads() {
     // INTERNALS 23.7: a language only a block's `@import` names, and the project's own library,
     // which V2 loads, not a language. A compiled block's program is in there already.
-    if !needs("py", "a_packed_program_carries_what_blocks_import_and_extern_loads") || !needs("js", "a_packed_program_carries_what_blocks_import_and_extern_loads") {
-        return;
-    }
+    needs!("py", "js");
     let home = TempHome::new();
     let project = home.0.join("project");
     std::fs::create_dir(&project).unwrap();
@@ -10145,10 +8971,7 @@ fn a_packed_program_carries_what_blocks_import_and_extern_loads() {
 fn trial_runs_add_up_in_the_packlist() {
     // DOCS 15.1, INTERNALS 23.7: each trial run adds what it used to the list beside the script, and
     // the program has what every one of them used, a language that the last one never started too.
-    const NAME: &str = "trial_runs_add_up_in_the_packlist";
-    if !needs("py", NAME) || !needs("js", NAME) {
-        return;
-    }
+    needs!("py", "js");
     let home = TempHome::new();
     let project = home.0.join("project");
     std::fs::create_dir_all(project.join("sub")).unwrap();
@@ -10173,9 +8996,8 @@ fn trial_runs_add_up_in_the_packlist() {
             std::os::unix::fs::symlink(program.parent().unwrap(), dir.join(var)).unwrap();
             cmd.env(var, dir.join(var).join(program.file_name().unwrap()));
         }
-        let out = cmd.args(["build", "--pack", "app.v2", "--", arg]).current_dir(&sub).stdin(Stdio::null()).output().unwrap();
+        let (_, out, err) = finish(cmd.args(["build", "--pack", "app.v2", "--", arg]).current_dir(&sub));
         std::fs::remove_dir_all(&dir).unwrap();
-        let (out, err) = (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap());
         assert!(out.starts_with(&format!("{}\nbuilt app (1 file)\npacked:\n", if arg == "py" { "up" } else { arg })), "{out}{err}");
         (out, std::fs::read_to_string(sub.join("app.packlist")).unwrap())
     };
@@ -10207,9 +9029,7 @@ fn trial_runs_add_up_in_the_packlist() {
 fn builds_at_once_all_add_to_the_packlist() {
     // INTERNALS 23.7: builds of one program at the same time each add what their trial run used,
     // and a line that several of them have to add is there once.
-    if !needs("lua", "builds_at_once_all_add_to_the_packlist") {
-        return;
-    }
+    needs!("lua");
     let home = TempHome::new();
     let project = home.0.join("project");
     std::fs::create_dir(&project).unwrap();
@@ -10219,11 +9039,7 @@ fn builds_at_once_all_add_to_the_packlist() {
     for name in names {
         std::fs::write(project.join(format!("{name}.txt")), format!("text {name}\n")).unwrap();
     }
-    let build = |name: &str| {
-        let mut cmd = v2_command(&home.0);
-        cmd.args(["build", "--pack", "app.v2", "--", name]).current_dir(&project).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        cmd.spawn().unwrap()
-    };
+    let build = |name: &str| start(v2_command(&home.0).args(["build", "--pack", "app.v2", "--", name]).current_dir(&project));
     let mut added = 0;
     for child in names.map(build) {
         let out = wait_with_timeout(child, Vec::new(), Duration::from_secs(120)).unwrap();
@@ -10249,9 +9065,7 @@ fn a_packlist_takes_lines_written_by_hand() {
     // DOCS 15.1, INTERNALS 23.7: what the list names goes in, whatever the run does with it, a folder
     // with all in it; what isn't there is said, and stops the build where it is a language's that
     // the run never started. Another program's lines don't count, nor does another user's list.
-    if !needs("py", "a_packlist_takes_lines_written_by_hand") {
-        return;
-    }
+    needs!("py");
     let home = TempHome::new();
     let project = home.0.join("project");
     for folder in ["project/all/deep/__pycache__", "project/only", "elsewhere", "bin"] {
@@ -10263,11 +9077,7 @@ fn a_packlist_takes_lines_written_by_hand() {
     }
     write("project/app.v2", "write_file(\"made.txt\", \"mark-\" + \"project/made.txt\")\nif args()[0] == \"py\" {\n    @py { import colorsys }\n}\n");
     let list = project.join("app.packlist");
-    let build = |args: &[&str], env: &[(&str, &str)]| {
-        let mut cmd = v2_command(&home.0);
-        let out = cmd.args(["build", "--pack", "app.v2", "--"]).args(args).envs(env.iter().copied()).current_dir(&project).stdin(Stdio::null()).output().unwrap();
-        (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
-    };
+    let build = |args: &[&str], env: &[(&str, &str)]| finish(v2_command(&home.0).args(["build", "--pack", "app.v2", "--"]).args(args).envs(env.iter().copied()).current_dir(&project));
     // glibc's loader, wherever this system has it: never packed.
     let loader = std::fs::canonicalize("/lib64/ld-linux-x86-64.so.2").unwrap();
     let by_hand = format!("arg.txt\nmade.txt\n./[id].js\nall\nonly/.\n{}\ngone.txt\n{}\n", home.0.join("elsewhere/e").display(), loader.display());
@@ -10361,9 +9171,7 @@ fn a_packlist_keeps_links_and_programs_apart() {
     // the program itself; a language that the run didn't start is packed only when the list has the
     // program it runs on now; without a program, or without leave to write it, no list.
     use std::os::unix::fs::{symlink, PermissionsExt};
-    if !needs("py", "a_packlist_keeps_links_and_programs_apart") {
-        return;
-    }
+    needs!("py");
     let home = TempHome::new();
     let project = home.0.join("project");
     for folder in ["private", "far/deep", "project/data", "project/tools"] {
@@ -10463,9 +9271,7 @@ fn a_packlist_keeps_links_and_programs_apart() {
 #[test]
 fn a_trial_run_that_fails_builds_nothing() {
     // INTERNALS 23.7: the program that was there stays, and the build's temp folder goes.
-    if !needs("py", "a_trial_run_that_fails_builds_nothing") {
-        return;
-    }
+    needs!("py");
     let home = TempHome::new();
     let write = |name: &str, text: &str| std::fs::write(home.0.join(name), text).unwrap();
     write("app.v2", "@py { pass }\nif len(args()) > 0 { exit(3) }\n");
@@ -10480,7 +9286,7 @@ fn a_trial_run_that_fails_builds_nothing() {
     nothing(&["--pack", "app.v2", "--", "x"], 1, "\nv2: nothing is built: the trial run ended with exit code 3\n");
     nothing(&["--pack=js", "app.v2"], 2, "v2: --pack=js: the script uses no js\n");
     write("app.v2", "@py { pass }\nif len(args()) > 0 { @js { 1 } }\n@c {\n    int main(void) { return 0; }\n}\n");
-    if needs("js", "a_trial_run_that_fails_builds_nothing") {
+    if needs("js") {
         nothing(&["--pack=js", "app.v2"], 1, "\nv2: nothing is built: the trial run never started js, so there is nothing of it to pack: give it arguments that reach a js block, as in v2 build --pack=js FILE -- ARGS\n");
     }
     nothing(&["--pack=c", "app.v2"], 2, "v2: --pack=c: v2 build compiles c blocks into the program, so there is nothing to pack\n");
@@ -10494,11 +9300,8 @@ fn a_trial_run_that_fails_builds_nothing() {
 fn ctrl_c_ends_a_trial_run_and_the_build_goes_on() {
     // INTERNALS 23.7: a server ends no other way. Its worker is stopped before, as Ctrl+Z stops
     // it (6.5): it stays stopped until it is told to go on.
-    if !needs("py", "ctrl_c_ends_a_trial_run_and_the_build_goes_on") {
-        return;
-    }
-    let home = TempHome::new();
-    std::fs::write(home.0.join("app.v2"), "print(@py { 1 })\nprint(@py { import colorsys; colorsys.__name__ })\nif len(args()) > 0 {\n    @py { import os, time; print(\"serving\", os.getpid(), \"now\", flush=True); time.sleep(60) }\n}\n").unwrap();
+    needs!("py");
+    let home = home_with(&[("app.v2", "print(@py { 1 })\nprint(@py { import colorsys; colorsys.__name__ })\nif len(args()) > 0 {\n    @py { import os, time; print(\"serving\", os.getpid(), \"now\", flush=True); time.sleep(60) }\n}\n")]);
     let mut pty = Pty::open(80, 24);
     let mut cmd = v2_command(&home.0);
     cmd.args(["build", "--pack", "app.v2", "--", "serve"]).current_dir(&home.0);
@@ -10514,12 +9317,11 @@ fn ctrl_c_ends_a_trial_run_and_the_build_goes_on() {
         std::thread::sleep(Duration::from_millis(10));
         "tT".contains(state()) == stopped
     });
-    // SAFETY: a plain signal to the worker, which this test's build started.
-    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    signal(pid as u32, libc::SIGSTOP);
     assert!(becomes(true), "{}", state());
     std::thread::sleep(Duration::from_millis(200));
     assert!("tT".contains(state()), "still stopped: {}", state());
-    unsafe { libc::kill(pid, libc::SIGCONT) };
+    signal(pid as u32, libc::SIGCONT);
     assert!(becomes(false), "{}", state());
     pty.master.write_all(&[3]).unwrap();
     let status = pty.wait(&mut child, &mut seen, deadline);

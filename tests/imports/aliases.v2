@@ -14,5 +14,5 @@ print(mean([1, 2]), m2([2, 4]), m3([3, 5]), mean == m2, m2 == m3)
 import { median } from python.statistics
 import { median as med2 } from py.statistics
 print(median([1, 2, 3]), median == med2)
-print(@py { __import__("sys").v2_shared })
+print(@py { __import__("sys").v2_shared }, "/", @python { __import__("sys").v2_shared })
 print(str(mean), str(median))

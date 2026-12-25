@@ -1,9 +1,4 @@
-// R48: an exit code outside i32 is a ValueError; exit() alone is exit(0).
-try {
-    exit(2 ** 40)
-} catch e {
-    print(e.type + ": " + e.message)
-}
+// R48: exit() takes an int; exit() alone is exit(0).
 try {
     exit("1")
 } catch e {

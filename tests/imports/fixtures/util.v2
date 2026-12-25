@@ -7,7 +7,7 @@ import { mean } from py.statistics
         return "util's block"
     @export { local }
 }
-import { local } from helpers
+import { local } from @py
 
 // `@py` here means util.v2's blocks only, so this finds only `helpers`, not main's `stats`.
 func from_main_py() {
@@ -15,6 +15,6 @@ func from_main_py() {
         import { mean } from @py
         return mean([1])
     } catch e {
-        return e.message
+        return e.type + ": " + e.message
     }
 }

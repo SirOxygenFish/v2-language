@@ -23,4 +23,5 @@ try {
 } catch e {
     print(e.type, "|", e.message)
 }
+try { @py { 1 } } catch e { print(e.type) }
 print("the script continues")

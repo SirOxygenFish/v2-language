@@ -80,16 +80,19 @@ print(@js { Object.keys(globalThis).includes("V2Error") })
 // Python, V2 and JS in one chain.
 @js chain {
     @import { square } from calc
+    @import { square as by_tag } from @py
+    @import { square as exact } from @py.calc
     function run(xs) { return xs.map((x) => square(x)); }
-    @export { run }
+    function each_way(x) { return [square(x), by_tag(x), exact(x)]; }
+    @export { run, each_way }
 }
 @py calc {
     def square(x):
         return x * x
     @export { square }
 }
-import { run } from chain
-print(run([1, 2, 3]))
+import { run, each_way } from chain
+print(run([1, 2, 3]), each_way(4))
 // Foreign errors.
 @py risky {
     def ratio(a, b):

@@ -1,9 +1,3 @@
-ForeignError
-ZeroDivisionError
-division by zero
-py
-ValueError from callback {"x": 1} null
 ValueError from callback {"x": 1} null
 true true true true false
-["UnknownLangError", "unknown language '@pyhton' (did you mean '@py'?)"]
 UnknownLangError

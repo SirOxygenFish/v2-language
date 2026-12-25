@@ -933,7 +933,7 @@ Each `tests/**/*.v2` outside `fixtures/` runs as `v2 <file>` in its folder; head
 
 ### 22.4 Mandatory regression list
 
-IDs are in the tests' comments or names (not R28, R68, R69).
+IDs are in the tests' comments or names (not R13, R28, R68, R69).
 - R01 `cr_args`: `\r`, `\r\n`, U+2028 round-trip; replies stay in step.
 - R02 `float_kind`: py keeps `1.0` a float; js makes it `1`.
 - R03 `nonfinite`: NaN and ±inf round-trip.
@@ -946,7 +946,7 @@ IDs are in the tests' comments or names (not R28, R68, R69).
 - R10 `kwargs`: py gets keywords; js raises ArityError.
 - R11 `async`: Promises and coroutines are awaited.
 - R12 `js/packages`: Node packages import; a missing one is ImportError.
-- R13 `tour`: DOCS 17.1 prints `22`, `20`, `44`, `47`.
+- R13 `docs/17.1-1`: DOCS 17.1 prints `22`, `20`, `44`, `47`.
 - R14 `py/callbacks`: V2 callbacks; errors cross Python.
 - R15 `datetime`: a py handle's attributes, methods, errors.
 - R16 `trace_lines`: `e.line` and frames point at `.v2` lines.
@@ -981,7 +981,7 @@ IDs are in the tests' comments or names (not R28, R68, R69).
 - R47 `tree_kill`: a run block's children die with it.
 - R48 `exit_codes`: exits 7, 1, 2, 3.
 - R49 `import_syntax`: a module's syntax errors → ImportError.
-- R50 `calls_py`, `reverse_*`: reverse calls, `v2_last_error()`, `exit(4)`.
+- R50 `docs/8.3-1`, `reverse_*`: reverse calls, `v2_last_error()`, `exit(4)`.
 - R51 `build_error`: BuildError at the `.v2` line.
 - R52 `inner_lazy`: `block 'b' has not run yet — 'f' can't be called before it loads`.
 - R53 `mapping_iter`: `for` over handles.

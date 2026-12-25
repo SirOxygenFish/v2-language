@@ -9,8 +9,8 @@ ValueError from v2 {"x": 1} null
 ["ValueError", "from v2", {"x": 1}]
 [true, "ValueError", "from v2"]
 false
-[1, 4, 9]
-ForeignError ZeroDivisionError division by zero py 96
+[1, 4, 9] [16, 16, 16]
+ForeignError ZeroDivisionError division by zero py 99
 ValueError outer ZeroDivisionError division by zero null
 ForeignError ForeignError: nope
 ForeignError: plain string

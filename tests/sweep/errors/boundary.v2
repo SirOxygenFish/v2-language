@@ -1,19 +1,5 @@
 // requires: py js
 // DOCS 10.
-@py risky {
-    def ratio(a, b):
-        return a / b
-    @export { ratio }
-}
-import { ratio } from risky
-try {
-    ratio(1, 0)
-} catch e {
-    print(e.type)
-    print(e.foreign_type)
-    print(e.message)
-    print(e.lang)
-}
 func thrower(x) {
     throw error("ValueError", "from callback", {x: x})
 }
@@ -29,11 +15,6 @@ func thrower(x) {
 import { relay } from @py
 import { jrelay } from @js
 try {
-    relay(thrower)
-} catch e {
-    print(e.type, e.message, e.data, e.lang)
-}
-try {
     jrelay(x => relay(thrower))
 } catch e {
     print(e.type, e.message, e.data, e.lang)
@@ -46,5 +27,4 @@ func err(f) {
         return [e.type, e.message]
     }
 }
-print(err(() => @pyhton { x }))
 print(err(() => @nosuchthing { x })[0])

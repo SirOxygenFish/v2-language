@@ -1,4 +1,4 @@
-// args: one "two words" 3
+// args: one "two words" --help 3
 // args() and env() (DOCS 3.11, INTERNALS 5.10).
 print(args(), len(args()))
 let a = args()

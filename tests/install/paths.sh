@@ -32,7 +32,7 @@ count() { # FILE TEXT: the lines of FILE that contain TEXT
     if [ -f "$1" ]; then grep -cF -- "$2" "$1" || true; else echo 0; fi
 }
 says() { case "$out" in *"$1"*) return 0 ;; *) return 1 ;; esac; }
-result() { # NAME, after a test that set ok
+result() { # NAME, after its checks, which set ok=no when one fails
     if [ "$ok" = yes ]; then
         echo "PASS $1"
     else
@@ -40,6 +40,7 @@ result() { # NAME, after a test that set ok
         printf '%s\n' "$out" | sed 's/^/    /'
         failed=1
     fi
+    ok=yes
 }
 expect() { [ "$1" = "$2" ] || { echo "    $3: got '$1', want '$2'"; ok=no; }; }
 # finds SHELL FLAG [SETUP]: that shell, started with FLAG from HOME's startup files, finds this
@@ -52,10 +53,10 @@ finds() {
 
 # bash: .bashrc for new terminals, and the login file: .profile, or .bash_profile when it exists.
 # Once per folder.
+ok=yes
 login=.profile
 fresh
 install /bin/bash
-ok=yes
 expect "$code" 0 "exit code"
 expect "$(count "$h/.bashrc" "$line")" 1 ".bashrc lines"
 expect "$(count "$h/$login" "$line")" 1 "$login lines"
@@ -73,7 +74,6 @@ result "bash: .bashrc and $login, once per folder"
 fresh
 : >"$h/.bash_profile"
 install /bin/bash
-ok=yes
 expect "$(count "$h/.bash_profile" "$line")" 1 ".bash_profile lines"
 expect "$([ -e "$h/.profile" ] && echo yes || echo no)" no ".profile written"
 finds bash -lc
@@ -83,7 +83,6 @@ result "bash: an existing .bash_profile is the login file"
 fresh
 printf 'alias ll="ls -l"' >"$h/.bashrc"
 install /bin/bash
-ok=yes
 expect "$(sed -n 1p "$h/.bashrc")" 'alias ll="ls -l"' "first line"
 expect "$(sed -n 2p "$h/.bashrc")" '# V2 (added by install.sh)' "second line"
 result "a last line without a line break"
@@ -91,7 +90,6 @@ result "a last line without a line break"
 # zsh: .zshenv (every zsh reads it), in ZDOTDIR when that is set; nothing else.
 fresh
 install /usr/bin/zsh
-ok=yes
 expect "$(count "$h/.zshenv" "$line")" 1 ".zshenv lines"
 expect "$(ls -A "$h")" ".v2
 .zshenv" "files written"
@@ -103,7 +101,6 @@ result "zsh: .zshenv"
 # fish: a conf.d file with a global setting (deleting the file undoes it).
 fresh
 install /usr/bin/fish
-ok=yes
 expect "$(cat "$h/.config/fish/conf.d/v2.fish" 2>/dev/null | sed -n 2p)" "contains \"$h/.v2/bin\" \$PATH; or set -gx PATH \"$h/.v2/bin\" \$PATH" "v2.fish"
 if command -v fish >/dev/null 2>&1; then finds fish -c; fi
 result "fish: conf.d/v2.fish"
@@ -111,7 +108,6 @@ result "fish: conf.d/v2.fish"
 # Other shells, or no SHELL at all: .profile.
 fresh
 install /bin/dash
-ok=yes
 expect "$(count "$h/.profile" "$line")" 1 ".profile lines"
 finds sh -lc
 fresh
@@ -128,14 +124,12 @@ result "other shells: .profile"
 for value in 1 true YES; do
     fresh
     install /bin/bash V2_NO_MODIFY_PATH="$value"
-    ok=yes
     expect "$(ls -A "$h")" .v2 "files written"
     says "Add $h/.v2/bin to your PATH to use v2" || { echo "    no 'Add' line"; ok=no; }
     result "V2_NO_MODIFY_PATH=$value"
 done
 fresh
 install /bin/bash V2_NO_MODIFY_PATH=0
-ok=yes
 expect "$(count "$h/.bashrc" "$line")" 1 ".bashrc lines"
 result "V2_NO_MODIFY_PATH=0 changes PATH"
 
@@ -144,7 +138,6 @@ fresh
 mkdir "$h/dl"
 cp "$archive" "$archive.sha256" "$h/dl/"
 install /bin/bash V2_INSTALL_DIR='~/tools/v2' V2_ARCHIVE="~/dl/$(basename "$archive")"
-ok=yes
 expect "$code" 0 "exit code"
 expect "$([ -x "$h/tools/v2/v2" ] && echo yes || echo no)" yes "~/tools/v2/v2 installed"
 expect "$(count "$h/.bashrc" 'export PATH="$HOME/tools/v2:$PATH"')" 1 ".bashrc lines"
@@ -159,7 +152,6 @@ result "~ and relative paths"
 fresh
 : >"$h/afile"
 install /bin/bash V2_INSTALL_DIR="$h/afile"
-ok=yes
 expect "$code" 1 "exit code"
 says "V2_INSTALL_DIR names a file, not a folder: $h/afile" || { echo "    no message"; ok=no; }
 result "V2_INSTALL_DIR names a file"
@@ -167,7 +159,6 @@ result "V2_INSTALL_DIR names a file"
 # A folder with ':' or a line break, which PATH would split: refused before anything is made.
 fresh
 install /bin/bash V2_INSTALL_DIR="$h/a:b"
-ok=yes
 expect "$code" 1 "exit code for ':'"
 says "$h/a:b has a ':' in it, which PATH uses between folders: set V2_INSTALL_DIR to a folder without one" || { echo "    no ':' message"; ok=no; }
 expect "$([ -e "$h/a:b" ] && echo yes || echo no)" no "the folder with ':'"
@@ -186,7 +177,6 @@ inner=$(find "$h/x" -name v2 -type f)
 cp "$inner" "$h/flat/v2"
 (cd "$h/flat" && tar -czf "$h/flat.tar.gz" v2)
 install /bin/bash V2_ARCHIVE="$h/flat.tar.gz" V2_NO_MODIFY_PATH=1
-ok=yes
 expect "$code" 0 "exit code"
 says "there is no flat.tar.gz.sha256 next to the archive" || { echo "    no sha256 note"; ok=no; }
 expect "$("$h/.v2/bin/v2" --version | cut -d ' ' -f 1)" v2 "the installed v2 runs"
@@ -198,7 +188,6 @@ cp "$archive" "$h/v2.tar.gz"
 cp "$archive.sha256" "$h/v2.tar.gz.sha256"
 printf 'x' >>"$h/v2.tar.gz"
 install /bin/bash V2_ARCHIVE="$h/v2.tar.gz"
-ok=yes
 expect "$code" 1 "exit code"
 says "v2.tar.gz is damaged (its SHA-256 doesn't match): download v2.tar.gz and its .sha256 again" || { echo "    no message"; ok=no; }
 expect "$(ls -A "$h")" "v2.tar.gz
@@ -213,7 +202,6 @@ printf '#!/bin/sh\necho "cannot start" >&2\nexit 1\n' >"$h/pack/v2"
 if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum "$h/broken.tar.gz"); else sum=$(shasum -a 256 "$h/broken.tar.gz"); fi
 printf '%s  broken.tar.gz\n' "${sum%% *}" >"$h/broken.tar.gz.sha256"
 install /bin/bash V2_ARCHIVE="$h/broken.tar.gz"
-ok=yes
 expect "$code" 1 "exit code"
 says "the v2 in broken.tar.gz doesn't run here (see above): " || { echo "    no message"; ok=no; }
 result "an archive whose v2 doesn't run"
@@ -224,13 +212,11 @@ result "an archive whose v2 doesn't run"
 if [ "$(id -u)" = 0 ] && [ "$(uname -s)" = Linux ] && mkdir -p "$tmp/noexec" && mount -t tmpfs -o noexec tmpfs "$tmp/noexec" 2>/dev/null; then
     fresh
     install /bin/bash TMPDIR="$tmp/noexec"
-    ok=yes
     expect "$code" 0 "exit code"
     expect "$("$h/.v2/bin/v2" --version | cut -d ' ' -f 1)" v2 "the installed v2 runs"
     result "a temp folder mounted noexec"
     fresh
     install /bin/bash V2_INSTALL_DIR="$tmp/noexec/bin"
-    ok=yes
     expect "$code" 1 "exit code"
     says "$tmp/noexec/bin doesn't let programs run (its file system is mounted noexec): install into a folder that does, with V2_INSTALL_DIR" || { echo "    no message"; ok=no; }
     # Only that line: not the shell's own "v2.new: Permission denied" before it.
@@ -244,7 +230,6 @@ if [ "$(id -u)" = 0 ] && [ "$(uname -s)" = Linux ] && mkdir -p "$tmp/noexec" && 
         fresh
         code=0
         out=$(cd "$h" && env -i HOME="$h" SHELL=/bin/bash PATH="$sys" V2_ARCHIVE="$archive" LANG="$loc" V2_INSTALL_DIR="$tmp/noexec/bin" bash "$root/install.sh" 2>&1) || code=$?
-        ok=yes
         expect "$code" 1 "exit code"
         says "$tmp/noexec/bin doesn't let programs run (its file system is mounted noexec): install into a folder that does, with V2_INSTALL_DIR" || { echo "    no message"; ok=no; }
         ! says "v2.new" || { echo "    the shell's error is shown too"; ok=no; }
@@ -261,7 +246,6 @@ fi
 fresh
 mkdir "$h/$login"
 install /bin/bash
-ok=yes
 expect "$code" 1 "exit code"
 says "install.sh: could not write ~/$login, so new terminals may not find v2: add this line to it yourself:" || { echo "    no message"; ok=no; }
 says "already put" && { echo "    an 'already' line"; ok=no; }
@@ -272,7 +256,6 @@ result "a startup file that can't be written"
 fresh
 printf '# %s\n' "$line" >"$h/.bashrc"
 install /bin/bash
-ok=yes
 expect "$(grep -cxF "$line" "$h/.bashrc")" 1 "exact .bashrc lines"
 result "a commented-out line"
 
@@ -280,7 +263,6 @@ result "a commented-out line"
 fresh
 mkdir "$h/tools"
 install /bin/bash V2_INSTALL_DIR="$h/tools/"
-ok=yes
 says " as $h/tools/v2" || { echo "    not installed as $h/tools/v2"; ok=no; }
 install /bin/bash V2_INSTALL_DIR="$h/tools"
 expect "$(count "$h/.bashrc" 'export PATH="$HOME/tools:$PATH"')" 1 ".bashrc lines"
@@ -297,7 +279,6 @@ result "a trailing slash and ."
 fresh
 mkdir -p "$h/.v2/bin/v2"
 install /bin/bash
-ok=yes
 expect "$code" 1 "exit code"
 says "$h/.v2/bin/v2 is a folder, so v2 can't go there: move it away, then run this again" || { echo "    no message"; ok=no; }
 expect "$(ls -A "$h/.v2/bin/v2")" "" "the folder's files"
@@ -310,7 +291,6 @@ mkdir -p "$h/stage/v2-$other"
 printf '#!/bin/sh\n' >"$h/stage/v2-$other/v2"
 tar -czf "$h/v2-$other.tar.gz" -C "$h/stage" "v2-$other"
 install /bin/bash V2_ARCHIVE="$h/v2-$other.tar.gz"
-ok=yes
 expect "$code" 1 "exit code"
 says "v2-$other.tar.gz is the download for another computer ($other): this one needs $mine" || { echo "    no message"; ok=no; }
 cp "$archive" "$h/v2-x86_64-pc-windows-msvc.zip"
@@ -324,7 +304,6 @@ fresh
 odd="$h/my \"v2\" \$x \`t\` dir"
 mkdir -p "$odd"
 install /bin/bash V2_INSTALL_DIR="$odd"
-ok=yes
 expect "$code" 0 "exit code"
 found=$(env -i HOME="$h" PATH="$sys" bash -lc 'command -v v2' 2>&1 || true)
 expect "$found" "$odd/v2" "bash -lc finds"
@@ -343,7 +322,6 @@ fresh
 odd="$h/we\$ird \`dir\`"
 mkdir -p "$odd"
 install /bin/bash V2_INSTALL_DIR="$odd"
-ok=yes
 expect "$code" 0 "exit code"
 cmd=$(now 'Open a new terminal to use v2 (or, in this one, run: ')
 found=$(env -i HOME="$h" PATH="$sys" sh -c "$cmd; command -v v2" 2>&1 || true)
@@ -376,7 +354,6 @@ result "the command for this terminal, for a folder named with \$ and \`"
 fresh
 sysdir="$tmp/system bin $n"
 install /bin/bash PATH="$sysdir:$sys" V2_INSTALL_DIR="$sysdir"
-ok=yes
 says "$sysdir is already on your PATH, so no startup file was changed" || { echo "    no message"; ok=no; }
 expect "$(ls -A "$h")" "" "files written"
 result "a system folder already on PATH"
@@ -385,7 +362,6 @@ result "a system folder already on PATH"
 # the startup files still get the setting, and a shell that reads two files has it once.
 fresh
 install /bin/bash PATH="$h/.v2/bin:$sys"
-ok=yes
 says "Added $h/.v2/bin to PATH in ~/.bashrc and ~/." || { echo "    no 'Added' line"; ok=no; }
 says "New terminals will find v2 too" || { echo "    no 'new terminals' line"; ok=no; }
 found=$(env -i HOME="$h" PATH="$sys" bash -lc 'command -v v2' 2>&1 || true)
@@ -398,7 +374,6 @@ result "the home folder's v2 on PATH already, and only once"
 # fish's startup folder follows XDG_CONFIG_HOME.
 fresh
 install /usr/bin/fish XDG_CONFIG_HOME="$h/xdg"
-ok=yes
 expect "$([ -f "$h/xdg/fish/conf.d/v2.fish" ] && echo yes || echo no)" yes "xdg/fish/conf.d/v2.fish"
 result "fish with XDG_CONFIG_HOME"
 
@@ -408,7 +383,6 @@ mkdir "$h/old"
 printf '#!/bin/sh\necho old\n' >"$h/old/v2"
 chmod 755 "$h/old/v2"
 install /bin/bash PATH="$h/old:$sys"
-ok=yes
 says "Note: this terminal runs another v2, $h/old/v2; new terminals run this one. To update that one instead, run this again with V2_INSTALL_DIR=\"\$HOME/old\"" || { echo "    no note"; ok=no; }
 # The folder it names works when pasted, also with $ and a backtick, in the home folder or not.
 for odd in "$h/o\$ld \`x\`" "$tmp/o\$ld \`x\` $n"; do
@@ -430,7 +404,6 @@ mkdir "$h/old"
 printf '#!/bin/sh\necho old\n' >"$h/old/v2"
 chmod 755 "$h/old/v2"
 install /bin/bash PATH="$h/old:$h/.v2/bin:$sys"
-ok=yes
 says "Note: another v2 comes first on your PATH: $h/old/v2" || { echo "    no note"; ok=no; }
 install /bin/bash PATH="$h/old:$sys" V2_NO_MODIFY_PATH=1
 says "Note: a terminal finds another v2 now: $h/old/v2" || { echo "    no note with V2_NO_MODIFY_PATH"; ok=no; }
