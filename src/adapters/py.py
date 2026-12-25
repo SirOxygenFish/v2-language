@@ -84,7 +84,7 @@ if __name__ == "__main__":
             saved = sys.path[:]
             sys.path[:] = ORIGINAL_PATH
             try:
-                importlib.import_module(name)
+                __import__(name)
             finally:
                 sys.path[:] = saved
         return sys.modules[name]
@@ -379,11 +379,12 @@ if __name__ == "__main__":
             if self._fd == 2:
                 return 2
             try:
-                caller = sys._getframe(1).f_globals.get("__name__")
+                asker = sys._getframe(1)
+                caller, function = asker.f_globals.get("__name__"), asker.f_code.co_name
             except (AttributeError, ValueError):
-                caller = None
-            if caller == "shutil" and any(_terminals["stdout"] or ()):
-                return 1  # its get_terminal_size gives it to os.get_terminal_size, which is V2's (below)
+                caller = function = None
+            if (caller, function) == ("shutil", "get_terminal_size") and any(_terminals["stdout"] or ()):
+                return 1  # for os.get_terminal_size, which is V2's (below)
             if caller in ("subprocess", "os"):
                 raise io.UnsupportedOperation("fileno: a block's stdout is V2's and has no file descriptor: leave stdout= out "
                                               "(the output then goes to stderr), or capture it (capture_output=True, text=True) "
