@@ -24,6 +24,7 @@ use crate::engines::process::spawn_helper;
 use crate::engines::resolve::{Origin, ResolvedEngine};
 use crate::engines::spec::{EngineSpec, Version};
 use crate::runtime::error::ErrorValue;
+use crate::syntax::span::shown_path;
 
 /// `v2 build --pack[=LANGS] FILE -- ARGS`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -543,7 +544,7 @@ pub fn choose(trial: &Trial, list: &List, needs: &IndexSet<String>, chosen: &Ind
     out.items.entry(script.to_path_buf()).or_insert(Item::Folder);
     let table = |title: &str, rows: &[(String, String)]| {
         let width = rows.iter().map(|(a, _)| a.chars().count()).max().unwrap_or(0);
-        let rows: String = rows.iter().map(|(a, b)| format!("  {a:width$}  {b}\n")).collect();
+        let rows: String = rows.iter().map(|(a, b)| format!("  {a:width$}  {}\n", shown_path(b))).collect();
         if rows.is_empty() { rows } else { format!("{title}\n{rows}") }
     };
     out.new = new.into_iter().map(|(id, command, p)| (id, command, p.is_dir(), p)).collect();

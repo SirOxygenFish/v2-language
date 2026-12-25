@@ -4250,6 +4250,16 @@ fn an_error_report_escapes_the_terminals_control_characters() {
     let home = home_with(&[("lines.v2", "throw error(\"ValueError\", \"two\\nlines\\tand \\u{1b}[31mred\")\n")]);
     let (_, _, err) = run_in_home(&home.0, &["lines.v2"], &[]);
     assert!(err.contains("ValueError: two\n") && err.contains("    lines\tand \\u{1b}[31mred\n"), "{err}");
+    // A SyntaxError quotes the script: its message, and its hint.
+    let home = home_with(&[("key.v2", "lang r { \"a\\u{1b}[31mb\": 1 }\n"), ("from.v2", "import x from \"a\\u{1b}[31mb\"\n")]);
+    for (args, want) in [
+        (&["key.v2"][..], "key.v2:1:10: SyntaxError: unknown key 'a\\u{1b}[31mb' in lang r\n"),
+        (&["check", "key.v2"], "key.v2:1:10: SyntaxError: unknown key 'a\\u{1b}[31mb' in lang r\n"),
+        (&["from.v2"], "\n  hint: V2 imports a JavaScript default export with import { \"default\" as x } from js.\"a\\u{1b}[31mb\"\n"),
+    ] {
+        let (_, _, err) = run_in_home(&home.0, args, &[]);
+        assert!(err.contains(want) && !err.contains('\u{1b}'), "{err:?}");
+    }
 }
 
 #[test]
@@ -4450,10 +4460,11 @@ fn a_write_past_the_file_size_limit_is_an_ioerror() {
 #[test]
 fn a_python_that_never_answers_is_noted_in_the_run() {
     // INTERNALS 7.6: a hit on PATH whose --version probe times out costs the run its 10 s, so the
-    // run says so on stderr, and goes on with the next one.
+    // run says so on stderr, and goes on with the next one. Its folder's name can't act on the
+    // terminal (2.1).
     needs!("py");
     let home = TempHome::new();
-    let slow = home.0.join("slow");
+    let slow = home.0.join("slow\u{1b}[2J");
     std::fs::create_dir_all(&slow).unwrap();
     std::fs::write(slow.join("python3"), "#!/bin/sh\nsleep 60\n").unwrap();
     executable(slow.join("python3"));
@@ -4461,7 +4472,7 @@ fn a_python_that_never_answers_is_noted_in_the_run() {
     let path = format!("{}:{}", slow.display(), std::env::var("PATH").unwrap_or_default());
     let (code, stdout, stderr) = run_in_home(&home.0, &["p.v2"], &[("PATH", std::ffi::OsStr::new(&path))]);
     assert_eq!((code, stdout.as_str()), (Some(0), "2\n"), "{stderr}");
-    let note = format!("note: {} didn't answer --version in 10 s, so V2 used ", slow.join("python3").display());
+    let note = format!("note: {} didn't answer --version in 10 s, so V2 used ", slow.join("python3").display()).replace('\u{1b}', "\\u{1b}");
     assert!(stderr.starts_with(&note) && stderr.ends_with(" (v2 doctor lists what it skips)\n"), "{stderr}");
 }
 
@@ -6337,6 +6348,16 @@ fn control_characters_in_file_names_are_shown_escaped() {
     for text in [&stdout, &stderr] {
         assert!(!text.contains('\u{1b}'), "{text:?}");
     }
+    // What `v2 build` made or couldn't, and the folder `v2 cache clean` empties.
+    let out = home.0.join("z\u{1b}[2Jz");
+    let build = || run_in_home(&home.0, &["build", name], &[]);
+    assert_eq!(ok(build()).0, "built z\\u{1b}[2Jz (1 file)\n");
+    std::fs::remove_file(&out).unwrap();
+    std::fs::create_dir(&out).unwrap();
+    let (code, _, stderr) = build();
+    assert!(code == Some(1) && stderr.starts_with("v2: cannot write z\\u{1b}[2Jz: "), "{stderr:?}");
+    let stdout = ok(run_in_home(&home.0, &["cache", "clean"], &[("HOME", out.as_os_str())])).0;
+    assert!(stdout.starts_with("v2: cache clean: removed 0 entries from ") && stdout.ends_with("/z\\u{1b}[2Jz/.v2/cache\n"), "{stdout:?}");
 }
 
 #[test]
@@ -8903,12 +8924,12 @@ fn a_listed_file_the_run_wrote_or_was_given_is_only_packed() {
     let home = TempHome::new();
     let write = |name: &str, text: &str| std::fs::write(home.0.join(name), text).unwrap();
     write("given.txt", "mark-given");
-    write("other.txt", "mark-other");
+    write("ot\u{1b}[2Jher.txt", "mark-other");
     write("app.packlist", "[project]\ngiven.txt\nwritten.txt\n");
     write("app.v2", "let a = args()\n@py(a) {\n    open(\"written.txt\", \"w\").write(\"mark-written\")\n    open(\"more.txt\", \"w\").write(\"mark\" + \"-more\")\n    for name in a + [\"written.txt\", \"more.txt\"]:\n        open(name).read()\n}\n");
-    let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "app.v2", "--", "given.txt", "other.txt"]);
+    let (code, out, err) = build_in(&home.0, &home.0, &["--pack", "app.v2", "--", "given.txt", "ot\u{1b}[2Jher.txt"]);
     assert_eq!(code, Some(0), "{out}{err}");
-    let report = "\n  project  given.txt, written.txt, 1 KB\nnot packed:\n  project  more.txt: the trial run wrote it\n  project  other.txt: an argument of the trial run\n";
+    let report = "\n  project  given.txt, written.txt, 1 KB\nnot packed:\n  project  more.txt: the trial run wrote it\n  project  ot\\u{1b}[2Jher.txt: an argument of the trial run\n";
     assert!(before_the_list(&out).ends_with(report), "{out}");
 }
 

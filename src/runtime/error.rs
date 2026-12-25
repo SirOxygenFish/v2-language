@@ -548,17 +548,17 @@ fn render_frames(out: &mut String, trace: &[Rc<str>], indent: &str) {
 pub fn render_diag(sm: &SourceMap, d: &Diag) -> String {
     let display = &sm.file(d.span.file).display;
     let (first, rest) = split_message(&d.message);
-    let mut out = format!("{display}:{}:{}: SyntaxError: {first}\n", d.span.line, d.span.col);
+    let mut out = format!("{display}:{}:{}: SyntaxError: {}\n", d.span.line, d.span.col, shown_text(first));
     out.push_str(&excerpt(sm, d.span));
     for line in rest {
-        out.push_str(&format!("    {line}\n"));
+        out.push_str(&format!("    {}\n", shown_text(line)));
     }
     for (text, span) in &d.notes {
         let file = &sm.file(span.file).display;
-        out.push_str(&format!("  note: {text} ({file}:{}:{})\n", span.line, span.col));
+        out.push_str(&format!("  note: {} ({file}:{}:{})\n", shown_text(text), span.line, span.col));
     }
     if let Some(h) = &d.hint {
-        out.push_str(&format!("  hint: {h}\n"));
+        out.push_str(&format!("  hint: {}\n", shown_text(h)));
     }
     out
 }

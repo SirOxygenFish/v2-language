@@ -297,13 +297,14 @@ pub fn clean() -> i32 {
         return 2;
     };
     let cache = home.join(".v2").join("cache");
+    let shown = |path: &Path| crate::syntax::span::shown_path(&path.display().to_string());
     let mut removed = 0usize;
     let mut kept: Vec<String> = Vec::new();
     let mut remove = |path: &Path| {
         let r = if path.is_dir() && !path.is_symlink() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
         match r {
             Ok(()) => removed += 1,
-            Err(e) => kept.push(format!("{}: {}", path.display(), crate::syntax::span::os_message(&e))),
+            Err(e) => kept.push(format!("{}: {}", shown(path), crate::syntax::span::os_message(&e))),
         }
     };
     let build = cache.join("build");
@@ -317,9 +318,9 @@ pub fn clean() -> i32 {
     }
     let _ = std::fs::remove_dir(&build);
     if kept.is_empty() {
-        stdoutln!("v2: cache clean: removed {removed} {} from {}", if removed == 1 { "entry" } else { "entries" }, cache.display());
+        stdoutln!("v2: cache clean: removed {removed} {} from {}", if removed == 1 { "entry" } else { "entries" }, shown(&cache));
     } else {
-        stdoutln!("v2: cache clean: removed {removed} {} from {}; these could not be removed:", if removed == 1 { "entry" } else { "entries" }, cache.display());
+        stdoutln!("v2: cache clean: removed {removed} {} from {}; these could not be removed:", if removed == 1 { "entry" } else { "entries" }, shown(&cache));
         for k in &kept {
             stdoutln!("  {k}");
         }

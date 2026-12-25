@@ -20,7 +20,7 @@ use crate::runtime::interp::Interp;
 use crate::runtime::parallel::Reader;
 use crate::runtime::value::{Callable, DictMap, Func, Value};
 use crate::syntax::ast::{EngineBlock, EngineImport};
-use crate::syntax::span::{FileId, SourceMap, Span};
+use crate::syntax::span::{shown_path, FileId, SourceMap, Span};
 
 // -- the file --------------------------------------------------------------------------------------
 
@@ -1397,7 +1397,7 @@ pub(crate) fn compile_blocks(sm: &SourceMap, entry: &std::path::Path, cfg: Rc<cr
                 if let Some(before) = declared.insert(tag.clone(), build) {
                     if before || build {
                         let f = it.sm.file(at.file);
-                        stderrln!("{}:{}:{}: v2 build can't build a second lang statement for '{tag}', a build: language: run the script with v2 {path}", f.display, at.line, at.col);
+                        stderrln!("{}:{}:{}: v2 build can't build a second lang statement for '{tag}', a build: language: run the script with v2 {}", f.display, at.line, at.col, shown_path(path));
                         return Err(1);
                     }
                 }
@@ -1463,7 +1463,7 @@ pub(crate) fn compile_blocks(sm: &SourceMap, entry: &std::path::Path, cfg: Rc<cr
             Ok(Some((name, path))) => match std::fs::read(&path) {
                 Ok(bytes) => out.push((name, bytes)),
                 Err(e) => {
-                    stderrln!("v2: cannot read {}: {}", path.display(), crate::syntax::span::os_message(&e));
+                    stderrln!("v2: cannot read {}: {}", shown_path(&path.display().to_string()), crate::syntax::span::os_message(&e));
                     return Err(1);
                 }
             },
@@ -1519,7 +1519,7 @@ pub(crate) struct Sites {
 /// A program `v2 build` made, run: the exit code (6.5).
 pub fn run(found: Found) -> i32 {
     let damaged = |why: &str| {
-        stderrln!("v2: this program can't start: {why}");
+        stderrln!("v2: this program can't start: {}", shown_path(why));
         1
     };
     const CHANGED: &str = "its file was cut short or changed: copy or build it again";

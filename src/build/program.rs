@@ -29,7 +29,7 @@ use crate::runtime::methods::{MethodDef, BYTES_METHODS, DICT_METHODS, LIST_METHO
 use crate::runtime::value::Value;
 use crate::syntax::ast::*;
 use crate::runtime::module::Parsed;
-use crate::syntax::span::{FileId, LoadError, SourceMap, Span};
+use crate::syntax::span::{shown_path, shown_text, FileId, LoadError, SourceMap, Span};
 
 /// The runtime, written out with the generated code.
 const RUNTIME: &[(&str, &str)] = &[
@@ -108,7 +108,7 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
     for (_, prog) in &programs {
         if let Some(span) = computed_lang(prog) {
             let f = sm.file(span.file);
-            stderrln!("{}:{}:{}: v2 build can't build a lang statement's value that isn't a literal: run the script with v2 {path}", f.display, span.line, span.col);
+            stderrln!("{}:{}:{}: v2 build can't build a lang statement's value that isn't a literal: run the script with v2 {}", f.display, span.line, span.col, shown_path(path));
             return 1;
         }
     }
@@ -171,7 +171,7 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
     }
     let packing = match pack.map(|ask| Packing::new(ask, &needs, reg.as_ref(), sm.file(file).path.parent().unwrap_or(Path::new("/")), &out, &cfg)) {
         Some(Err(msg)) => {
-            stderrln!("v2: {msg}");
+            stderrln!("v2: {}", shown_path(&msg));
             return 2;
         }
         Some(Ok(p)) if p.needs.is_empty() => {
@@ -183,20 +183,20 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
     match compile(&c, &out, cfg.clone(), sources.as_deref(), packing.as_ref()) {
         Ok((report, not_listed)) => {
             let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            stdoutln!("built {name} ({nfiles} file{})", if nfiles == 1 { "" } else { "s" });
+            stdoutln!("built {} ({nfiles} file{})", shown_path(&name), if nfiles == 1 { "" } else { "s" });
             stdout!("{report}");
             if let Some(msg) = not_listed {
-                stderrln!("v2: {msg}: the next build won't know what this trial run used");
+                stderrln!("v2: {}: the next build won't know what this trial run used", shown_path(&msg));
                 return 1;
             }
             0
         }
         Err(Failure::NotPacked(msg)) => {
-            stderrln!("v2: nothing is built: {msg}");
+            stderrln!("v2: nothing is built: {}", shown_path(&msg));
             1
         }
         Err(Failure::NoCompiler(msg)) => {
-            stderrln!("v2: {msg}");
+            stderrln!("v2: {}", shown_text(&msg));
             3
         }
         // The machine's limit, not V2's mistake: a very big script makes a lot of C (23.2).
@@ -212,7 +212,7 @@ fn build_to(path: &str, pack: Option<&Ask>, cfg: Rc<crate::config::Config>, for_
             101
         }
         Err(Failure::Io(msg)) => {
-            stderrln!("v2: {msg}");
+            stderrln!("v2: {}", shown_path(&msg));
             1
         }
     }
@@ -543,7 +543,7 @@ fn import_outcomes(sm: &mut SourceMap, entry: FileId, program: &[Stmt], parsed: 
                             LoadError::Io(m, hint) => (m, hint),
                             LoadError::NotUtf8 { message, .. } => (message.into(), None),
                         };
-                        Found::Error(crate::syntax::span::shown_path(&format!("cannot import '{spec}': {msg}")), hint.map(str::to_string))
+                        Found::Error(shown_path(&format!("cannot import '{spec}': {msg}")), hint.map(str::to_string))
                     }
                     Ok(_) => Found::Error(format!("cannot import '{spec}': it changed while it was being built"), None),
                 },
@@ -1443,7 +1443,7 @@ impl<'a> Gen<'a> {
     fn failed_module(&mut self, k: usize, path: &Path, diags: &[crate::runtime::module::ModuleDiag]) -> String {
         let spec = self.module_specs.get(&k).cloned().unwrap_or_default();
         let d = &diags[0];
-        let msg = format!("cannot import '{}': {}:{}:{}: SyntaxError: {}", crate::syntax::span::shown_path(&spec), d.display, d.line, d.col, d.message);
+        let msg = format!("cannot import '{}': {}:{}:{}: SyntaxError: {}", shown_path(&spec), d.display, d.line, d.col, d.message);
         let mut out = String::new();
         let _ = writeln!(out, "int mod{k}(V *ns) {{\n    (void)ns;");
         let _ = writeln!(out, "    List *l = v2_list_new({});", diags.len());

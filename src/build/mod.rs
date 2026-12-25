@@ -1551,7 +1551,7 @@ unsafe extern "C" fn host_fatal(_unit: u64, message: *const u8, len: usize) -> !
             // interrupt path writes it, from any thread (6.5).
             _ => {
                 crate::runtime::builtins::write_pending(std::time::Duration::from_millis(300));
-                stderr!("v2: ForeignError: panic: {text}\n");
+                stderr!("v2: ForeignError: panic: {}\n", crate::syntax::span::shown_text(&text));
             }
         }
     }));
