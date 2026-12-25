@@ -9,12 +9,13 @@
 //! The C side of all of it is `v2rt/host.c`, with the two structs in `v2rt/v2host.h`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
+use crate::ffi::mem::WRITTEN;
 use crate::runtime::error::{ErrorValue, Exec, Flow};
 use crate::runtime::interp::Interp;
 use crate::runtime::parallel::Reader;
@@ -289,7 +290,7 @@ thread_local! {
     /// The answer `serve` sends is a native call's (`X_WROTE`), with what its arguments were made
     /// from (`X_SAME`).
     static WROTE: Cell<bool> = const { Cell::new(false) };
-    static SAME: RefCell<HashMap<usize, (u64, Value)>> = RefCell::new(HashMap::new());
+    static SAME: RefCell<Same> = RefCell::default();
     /// The interpreter the compiled code's calls reach: `run`'s, or inside a call of a V2
     /// function the borrow that call was made with (as `build::ACTIVE`, 15.9).
     static HOST: Cell<*mut Interp> = const { Cell::new(std::ptr::null_mut()) };
@@ -342,7 +343,8 @@ const X_PLACED: u8 = 13;
 /// call raised (12.2, 16.8).
 const X_WROTE: u8 = 14;
 /// Before a list or dict of a native call's answer that is still the one the compiled code
-/// sent: its id there, so it is copied back into that one (12.2).
+/// sent: its id there, so C's values are copied back into that one (12.2); a null after it when
+/// none were in the run (a `const` pointer, a call that failed).
 const X_SAME: u8 = 15;
 
 const HOST_FUNC: u8 = 1;
@@ -350,13 +352,20 @@ const HOST_CALLABLE: u8 = 2;
 /// A handle that is a native pointer, whose messages are 16.6's.
 const HOST_NATIVE: u8 = 4;
 
+/// For a native call's answer (`X_SAME`): the lists and dicts the compiled code sent, by address
+/// here, with its id for each (each held, so no other takes its address meanwhile), and those that
+/// C's values went back into.
+#[derive(Default)]
+struct Same {
+    sent: HashMap<usize, (u64, Value)>,
+    written: HashSet<usize>,
+}
+
 struct Enc<'a> {
     b: Vec<u8>,
     open: Vec<usize>,
     sm: &'a SourceMap,
-    /// A native call's answer: the lists and dicts the compiled code sent, by address here, with
-    /// its id for each (`X_SAME`); each held, so no other takes its address meanwhile.
-    same: HashMap<usize, (u64, Value)>,
+    same: Same,
 }
 
 impl Enc<'_> {
@@ -378,6 +387,18 @@ impl Enc<'_> {
         if let Some(s) = s {
             self.str(s);
         }
+    }
+
+    /// The list or dict at `addr`, if the compiled code sent it: `X_SAME`, and whether that is all.
+    fn same(&mut self, addr: usize) -> bool {
+        let Some(&(id, _)) = self.same.sent.get(&addr) else { return false };
+        self.b.push(X_SAME);
+        self.u64(id);
+        let unwritten = !self.same.written.contains(&addr);
+        if unwritten {
+            self.b.push(X_NULL);
+        }
+        unwritten
     }
 
     fn value(&mut self, v: &Value) {
@@ -406,9 +427,8 @@ impl Enc<'_> {
                     self.b.push(X_REF);
                     return self.u64(l.addr() as u64);
                 }
-                if let Some(&(id, _)) = self.same.get(&l.addr()) {
-                    self.b.push(X_SAME);
-                    self.u64(id);
+                if self.same(l.addr()) {
+                    return;
                 }
                 let items = l.borrow().clone();
                 self.b.push(X_LIST);
@@ -425,9 +445,8 @@ impl Enc<'_> {
                     self.b.push(X_REF);
                     return self.u64(d.addr() as u64);
                 }
-                if let Some(&(id, _)) = self.same.get(&d.addr()) {
-                    self.b.push(X_SAME);
-                    self.u64(id);
+                if self.same(d.addr()) {
+                    return;
                 }
                 let entries: Vec<(Rc<str>, Value)> = d.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
                 self.b.push(X_DICT);
@@ -513,10 +532,10 @@ impl Enc<'_> {
 }
 
 fn encode(sm: &SourceMap, v: &Value) -> Vec<u8> {
-    encode_same(sm, v, HashMap::new())
+    encode_same(sm, v, Same::default())
 }
 
-fn encode_same(sm: &SourceMap, v: &Value, same: HashMap<usize, (u64, Value)>) -> Vec<u8> {
+fn encode_same(sm: &SourceMap, v: &Value, same: Same) -> Vec<u8> {
     let mut enc = Enc { b: Vec::new(), open: Vec::new(), sm, same };
     enc.value(v);
     enc.b
@@ -880,7 +899,9 @@ unsafe extern "C" fn host_call(id: u64, method: *const c_char, method_len: usize
                 // function gives C's values back in the lists and dicts, also when it raised
                 // (12.2, 16.8).
                 let given: Vec<Value> = pos.iter().map(|v| if matches!(v, Value::List(_) | Value::Dict(_)) { v.clone() } else { Value::Null }).collect();
+                let outer = WRITTEN.replace(Some(HashSet::new()));
                 let r = it.call_value(&f, pos, named, at).map_err(|f| it.raise(f, at));
+                let written = WRITTEN.replace(outer).unwrap_or_default();
                 if !reached_native(&f) {
                     return r;
                 }
@@ -890,7 +911,7 @@ unsafe extern "C" fn host_call(id: u64, method: *const c_char, method_len: usize
                     Err(other) => return Err(other),
                 };
                 WROTE.set(true);
-                SAME.set(made);
+                SAME.set(Same { sent: made, written });
                 return Ok(Value::list(vec![v, Value::list(given), Value::Bool(raised)]));
             }
             (f, false) => it.call_value(&f, pos, named, at),

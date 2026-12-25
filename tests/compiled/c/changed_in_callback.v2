@@ -1,0 +1,67 @@
+// requires: c
+// DOCS 11.2, INTERNALS 16.8: a callback changes a list or dict that the function has a copy of. C's
+// values go back over the items the list still has; through a `const` pointer or into a struct passed
+// by value nothing goes back, so the callback's change stays (built programs lost it).
+@c lib {
+    #include <stdint.h>
+    typedef struct { int64_t a, b; } pair;
+    typedef struct { const pair *in; int64_t n; } reads;
+    typedef struct { pair *in; int64_t n; } writes;
+    void set(int64_t *xs, void (*f)(int64_t)) { f(5); xs[0] = 2; }
+    void look(const int64_t *xs, void (*f)(int64_t)) { f(5); }
+    void set_pair(pair *p, void (*f)(int64_t)) { p->a += 1; f(5); }
+    void look_pair(const pair *p, void (*f)(int64_t)) { f(5); }
+    void by_value(pair p, void (*f)(int64_t)) { f(5); }
+    void in_const(reads *r, void (*f)(int64_t)) { r->n += 1; f(5); }
+    void in_plain(writes *w, void (*f)(int64_t)) { w->n += 1; w->in->a += 1; f(5); }
+    @export { set, look, set_pair, look_pair, by_value, in_const, in_plain }
+}
+import { set, look, set_pair, look_pair, by_value, in_const, in_plain } from lib
+
+let xs = [0]
+set(xs, x => { xs.push(x) })
+print("push", xs)
+xs = [0, 1, 2]
+set(xs, x => { xs.pop() })
+print("pop", xs)
+xs = [0, 1, 2]
+set(xs, x => { xs.insert(0, x) })
+print("insert", xs)
+xs = [0, 1, 2]
+set(xs, x => { xs[1] = x })
+print("store", xs)
+xs = [0]
+try { set(xs, x => {
+    xs.push(x)
+    throw "no"
+}) } catch e { print("throw", e.message, xs) }
+xs = [0, 1, 2]
+look(xs, x => { xs[1] = x })
+look(xs, x => { xs.push(x) })
+print("const", xs)
+
+let p = {a: 1, b: 2}
+set_pair(p, x => {
+    p.b = x
+    p.c = x
+})
+print("pair", p)
+p = {a: 1, b: 2}
+look_pair(p, x => { p.b = x })
+print("const pair", p)
+p = {a: 1, b: 2}
+by_value(p, x => { p.b = x })
+print("by value", p)
+
+let inner = {a: 1, b: 2}
+let o = {in: inner, n: 1}
+in_const(o, x => { inner.b = x })
+print("const inside", o, inner)
+inner = {a: 1, b: 2}
+o = {in: inner, n: 1}
+in_plain(o, x => { inner.b = x })
+print("inside", o, inner)
+o = {in: inner, n: 1}
+in_plain(o, x => { o.in = {a: 7, b: 8} })
+inner.b = 9
+print("replaced", o, inner)

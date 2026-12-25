@@ -42,3 +42,21 @@ try {
 }
 // The library stays loaded and usable.
 print(fails(7))
+// A function that throws gives nothing back: the list has what the callback left in it (16.8).
+@cpp late {
+    #include <cstdint>
+    #include <stdexcept>
+    void fails_late(int64_t *xs, void (*f)(int64_t)) {
+        xs[0] = 9;
+        f(5);
+        throw std::runtime_error("late");
+    }
+    @export { fails_late }
+}
+import { fails_late } from late
+let xs = [0]
+try {
+    fails_late(xs, x => { xs.push(x) })
+} catch e {
+    print(e.message, xs)
+}

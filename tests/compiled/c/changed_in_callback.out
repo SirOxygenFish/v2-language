@@ -1,0 +1,12 @@
+push [2, 5]
+pop [2, 1]
+insert [2, 1, 2, 2]
+store [2, 1, 2]
+throw no [2, 5]
+const [0, 5, 2, 5]
+pair {"a": 2, "b": 2, "c": 5}
+const pair {"a": 1, "b": 5}
+by value {"a": 1, "b": 5}
+const inside {"in": {"a": 1, "b": 5}, "n": 2} {"a": 1, "b": 5}
+inside {"in": {"a": 2, "b": 2}, "n": 2} {"a": 2, "b": 2}
+replaced {"in": {"a": 3, "b": 9}, "n": 2} {"a": 3, "b": 9}

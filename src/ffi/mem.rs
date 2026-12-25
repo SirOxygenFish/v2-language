@@ -2,6 +2,7 @@
 //! pointer and a typed pointer read and write. `extern` is trusted: an address C gave is read as
 //! the declaration says, unchecked.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_void, CStr, CString};
 use std::rc::Rc;
@@ -22,6 +23,12 @@ pub(crate) struct Keep {
     /// The lists and dicts copied in, by the address of their copy: what a pointer C leaves at
     /// one reads back as (16.8).
     made: HashMap<usize, Made>,
+}
+
+thread_local! {
+    /// The lists and dicts that C's values went back into, by address, while a built program's
+    /// call asks (23.6).
+    pub(crate) static WRITTEN: RefCell<Option<HashSet<usize>>> = const { RefCell::new(None) };
 }
 
 /// A list (`count` items of `elem`) or a dict (`count` 1, `elem` its struct) copied in.
@@ -323,6 +330,11 @@ pub(crate) fn copy_back(at: usize, keep: &Keep, done: &mut HashSet<usize>) -> Re
     let m = &keep.made[&at];
     let p = at as *const u8;
     done.insert(at);
+    WRITTEN.with_borrow_mut(|w| match (w, &m.value) {
+        (Some(w), Value::List(l)) => w.insert(l.addr()),
+        (Some(w), Value::Dict(d)) => w.insert(d.addr()),
+        _ => false,
+    });
     match &m.value {
         Value::List(l) => {
             let size = m.elem.size_align().map_or(0, |(s, _)| s);

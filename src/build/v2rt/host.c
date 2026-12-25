@@ -230,25 +230,21 @@ static void rd_open(Rd *r, uint64_t id, Obj *o) {
 static V rd_value(Rd *r);
 
 /* After a native call (16.8, DOCS 12.2): a list or dict it was given takes the values the run's
- * copy has after the call, its own items replaced as the run replaces them (the run keeps a list
- * or dict inside as itself only where C held a pointer to its copy: that one comes as X_SAME). */
+ * copy has after the call, its own items replaced as the run replaces them: over what a callback
+ * left of the list (the run keeps a list or dict inside as itself only where C held a pointer to
+ * its copy: that one comes as X_SAME). */
 static void refill(Obj *mine, V fresh) {
     if (fresh.t == T_LIST) {
         List *a = (List *)mine, *b = (List *)fresh.o;
-        for (size_t i = 0; i < b->len; i++) {
+        for (size_t i = 0; i < b->len && i < a->len; i++) {
             V x = b->items[i];
             v2_inc(x);
-            if (i >= a->len) {
-                v2_list_push(a, x);
-                continue;
-            }
             v2_stored(mine, x.t);
             V old = a->items[i];
             a->items[i] = x;
             v2_rel(&old);
         }
-        while (a->len > b->len) v2_rel(&a->items[--a->len]);
-    } else {
+    } else if (fresh.t == T_DICT) {
         Dict *a = (Dict *)mine, *b = (Dict *)fresh.o;
         for (size_t i = 0; i < b->used; i++) {
             DEnt *e = &b->e[i];
@@ -296,13 +292,13 @@ static V rd_value(Rd *r) {
     switch (get_u8(&r->p)) {
     /* A native call's answer (`v2_foreign_call`): the list after it. */
     case X_WROTE: return rd_value(r);
-    /* A list or dict the call was given, after it: C's values copied back into that one (12.2). */
+    /* A list or dict the call was given, after it: C's values copied back into that one (12.2), or null. */
     case X_SAME: {
         uint64_t id = get_u64(&r->p);
         V fresh = rd_value(r);
         for (size_t i = 0; answering && i < answering->n; i++) {
             Obj *mine = answering->p[i];
-            if ((uint64_t)(uintptr_t)mine != id || mine->kind != fresh.t) continue;
+            if ((uint64_t)(uintptr_t)mine != id) continue;
             refill(mine, fresh);
             v2_rel(&fresh);
             mine->rc++;

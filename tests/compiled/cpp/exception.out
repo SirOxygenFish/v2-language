@@ -4,3 +4,4 @@ ForeignError cpp true bad 14
 std::runtime_error
 ForeignError cpp unknown unknown C++ exception
 7
+late [0, 5]
