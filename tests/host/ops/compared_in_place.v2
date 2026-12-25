@@ -35,6 +35,8 @@ func different(xs) {
     return n
 }
 print("kinds:", different(kinds), "wrong,", 1 == 1.0, kinds[4] == 1.0, kinds[5] == 5 / 2)
+let two = [2, 2.0]
+print("2 and 2.0:", two[0] == two[1], two[1] == two[0], two[1] != two[0])
 
 // Characters, from both ends, of a text with and without letters past ASCII; and the same with a list.
 func marks(s) {

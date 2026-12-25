@@ -35,6 +35,10 @@ let grows = [1]
 grows.push(calls(() => { for i in 0..100 { grows.push(i) }; grows[0] = "new" }), 2)
 print(grows)
 print(len(grows), grows[0])
+let later = [1]
+later.push(calls(() => { later[2] = "new"; later.pop() }), 2, 3)
+print(later)
+print(len(later), later[2])
 let more = {a: 1}
 more.h = calls(() => { for i in 0..100 { more["k${i}"] = i }; more.remove("z") })
 more.z = [3]
